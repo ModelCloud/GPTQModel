@@ -200,26 +200,40 @@ class AdapterManager:
         from ..models.dispatch import DispatchModel
 
         model = self._model
-        if type(forward) is not DispatchModel or forward.model is not model or forward.family != "llama":
+        if type(forward) is not DispatchModel or forward.model is not model or model.training:
             return frozenset()
-        from ..models.ports.native.llama.modeling_llama import (
-            LlamaAttn,
-            LlamaDecoderLayer,
-            LlamaForCausalLM,
-            LlamaMLP,
-            LlamaModel,
-        )
+        # Keep the check exact. In particular, the corresponding MoE and
+        # multimodal variants can route, duplicate or reorder projection rows.
+        if forward.family == "llama":
+            from ..models.ports.native.llama import modeling_llama as llama
+
+            head, decoder, layer = llama.LlamaForCausalLM, llama.LlamaModel, llama.LlamaDecoderLayer
+            attn, mlp = llama.LlamaAttn, llama.LlamaMLP
+        elif forward.family == "qwen2":
+            from ..models.ports.native.qwen2 import modeling_qwen2 as qwen2
+
+            head, decoder, layer = qwen2.Qwen2ForCausalLM, qwen2.Qwen2Model, qwen2.Qwen2DecoderLayer
+            attn, mlp = qwen2.Qwen2Attn, qwen2.Qwen2MLP
+        elif forward.family == "qwen3":
+            from ..models.ports.native.qwen3 import modeling_qwen3 as qwen3
+
+            head, decoder, layer = qwen3.Qwen3ForCausalLM, qwen3.Qwen3Model, qwen3.Qwen3DecoderLayer
+            attn, mlp = qwen3.Qwen3Attn, qwen3.Qwen3MLP
+        else:
+            return frozenset()
         from ..nn_modules.qlinear.torch import TorchLinear
 
-        if type(model) is not LlamaForCausalLM or type(model.model) is not LlamaModel or model.training:
+        if type(model) is not head or type(model.model) is not decoder:
+            return frozenset()
+        if "forward" in vars(model) or "forward" in vars(model.model):
             return frozenset()
         allowed = set()
         for block in model.model.layers:
-            if type(block) is not LlamaDecoderLayer or "forward" in vars(block):
+            if type(block) is not layer or "forward" in vars(block):
                 return frozenset()
             for owner, kind, names in (
-                (block.self_attn, LlamaAttn, ("q", "k", "v", "out")),
-                (block.mlp, LlamaMLP, ("gate", "up", "down")),
+                (block.self_attn, attn, ("q", "k", "v", "out")),
+                (block.mlp, mlp, ("gate", "up", "down")),
             ):
                 if type(owner) is not kind or "forward" in vars(owner):
                     continue

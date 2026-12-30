@@ -232,14 +232,15 @@ Keep model topology, dtype and device placement fixed while serving.
 
 Use `model.continuous_dispatch(group_adapters=True)` or
 `model.continuous_batcher(group_adapters=True)` to let compatible requests
-share a single base forward. This opt-in path supports native Llama causal
-decoders in evaluation mode. Every selected adapter must target ordinary
-TorchLinear attention or MLP projections that preserve row order. A one-token
+share a single base forward. This opt-in path supports native dense Llama,
+Qwen2 and Qwen3 causal decoders in evaluation mode. Every selected adapter
+must target ordinary TorchLinear attention or MLP projections that preserve row order. A one-token
 step then runs each base projection once for the batch and adds each low-rank
 update to its own rows. This also works with weighted selections and base rows.
 
-Each selection keeps its own cache namespace. Other models, shared or custom
-projections, replay and full-prompt execution retain separate registration
+Each selection keeps its own cache namespace. MoE and multimodal variants,
+other models, shared or custom projections, replay and full-prompt execution
+retain separate registration
 groups or their private execution path. Hardware and batch shape affect
 whether grouping improves throughput. Compare both settings with your request
 distribution before enabling it in production.

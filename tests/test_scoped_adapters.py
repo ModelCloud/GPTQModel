@@ -15,8 +15,8 @@ from gptqmodel.models.base import BaseQModel
 from gptqmodel.nn_modules.qlinear.torch import TorchLinear
 
 
-def _linear():
-    module = TorchLinear(4, 32, False, True, 32, 32, compile=False)
+def _linear(width=32, *, bias=False):
+    module = TorchLinear(4, 32, False, True, 32, width, bias=bias, compile=False)
     module.scales.fill_(1)
     module.qweight.zero_()
     module.qzeros.zero_()
@@ -317,25 +317,37 @@ def test_weighted_worker_pins_each_registration(device):
 
 @pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(
     not torch.cuda.is_available(), reason="requires a GPU"))])
+@pytest.mark.parametrize("family", ["llama", "qwen2", "qwen3"])
 @torch.no_grad()
-def test_mixed_lora_single_forward_and_independent_radix_roots(device):
+def test_mixed_lora_single_forward_and_independent_radix_roots(device, family):
     from types import SimpleNamespace
 
     from gptqmodel.models.ports.native.llama.modeling_llama import LlamaConfig, LlamaForCausalLM
+    from gptqmodel.models.ports.native.qwen2.modeling_qwen2 import Qwen2Config, Qwen2ForCausalLM
+    from gptqmodel.models.ports.native.qwen3.modeling_qwen3 import Qwen3Config, Qwen3ForCausalLM
 
     torch.manual_seed(77)
-    config = LlamaConfig(vocab_size=64, hidden_size=32, num_hidden_layers=1, intermediate_size=32,
-                         num_attention_heads=4, num_key_value_heads=4, head_dim=8)
+    config_cls, model_cls = {
+        "llama": (LlamaConfig, LlamaForCausalLM),
+        "qwen2": (Qwen2Config, Qwen2ForCausalLM),
+        "qwen3": (Qwen3Config, Qwen3ForCausalLM),
+    }[family]
+    config = config_cls(vocab_size=64, hidden_size=32, num_hidden_layers=1, intermediate_size=32,
+                        num_attention_heads=4, num_key_value_heads=2, head_dim=8)
     config._attn_implementation = "eager"
-    model = LlamaForCausalLM(config).eval()
+    model = model_cls(config).eval()
     block = model.model.layers[0]
-    block.self_attn.v = _linear()
+    # GQA has fewer KV channels, and Qwen2 also has a projection bias.
+    block.self_attn.v = _linear(16, bias=block.self_attn.v.bias is not None)
+    if block.self_attn.v.bias is not None:
+        block.self_attn.v.bias.copy_(torch.linspace(-0.2, 0.2, 16))
     block.mlp.down = _linear()
     model.to(device)
     manager = AdapterManager(model)
     wrapper = SimpleNamespace(model=model, forward=model, adapters=manager, kv_quant=None)
     for name, path in (("a", "self_attn.v"), ("b", "mlp.down")):
-        adapter = Lora(rank=2, lora_A=torch.randn(32, 2) / 8, lora_B=torch.randn(2, 32) / 8)
+        width = block.get_submodule(path).out_features
+        adapter = Lora(rank=2, lora_A=torch.randn(32, 2) / 8, lora_B=torch.randn(2, width) / 8)
         manager.register(name, {f"model.layers.0.{path}": adapter}, dtype=torch.float32)
     prompt = [1, 2, 3]
     selections = ("a", None, "b", {"a": -1, "b": 0.5})
@@ -347,7 +359,7 @@ def test_mixed_lora_single_forward_and_independent_radix_roots(device):
     assert not torch.allclose(expected[0], expected[1])
     assert not torch.allclose(expected[2], expected[1])
     calls = []
-    model.register_forward_hook(lambda _, args, output: calls.append(output.logits[:, -1].clone()))
+    hook = model.register_forward_hook(lambda _, args, output: calls.append(output.logits[:, -1].clone()))
     engine = BaseQModel.continuous_dispatch(wrapper, page_size=2, group_adapters=True)
     for ident, selection in enumerate(selections):
         engine.submit(ident, prompt, adapters=selection, max_new_tokens=1)
@@ -359,11 +371,19 @@ def test_mixed_lora_single_forward_and_independent_radix_roots(device):
     assert [token for _, token, _ in result] == expected.argmax(-1).tolist()
     assert engine.cache_stats().prefix_pages == 8  # one complete page and one partial tail per registration
     for ident, selection in enumerate(reversed(selections)):
-        engine.submit(ident, prompt, adapters=selection, max_new_tokens=1)
+        engine.submit(ident, prompt, adapters=selection, max_new_tokens=2)
     assert len(engine.step()) == 4
     assert len(calls) == 4
     torch.testing.assert_close(calls[-1], expected.flip(0), rtol=1e-4, atol=1e-5)
     assert engine.cache_stats().reused_tokens == 8
+    assert len(engine.step()) == 4
+    assert len(calls) == 5
+    hook.remove()
+    for row, selection in enumerate(reversed(selections)):
+        with manager.use(selection):
+            tokens = prompt + [expected.flip(0)[row].argmax().item()]
+            logits = model(input_ids=torch.tensor([tokens], device=device)).logits[0, -1]
+        torch.testing.assert_close(calls[-1][row], logits, rtol=1e-4, atol=1e-5)
 
 
 def test_mixed_adapter_opt_in_unverified_model_falls_back_to_registration_groups():
