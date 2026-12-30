@@ -3113,8 +3113,8 @@
         ["input_layernorm:!"],
         ["self_attn.q", "self_attn.k", "self_attn.v"],
         ["self_attn.out"],
-        ["mlp.fc_in"],
-        ["mlp.fc_out"]
+        ["mlp.up"],
+        ["mlp.down"]
       ]
     },
     "DecisionTransformerQModel/gptq": {
@@ -4986,9 +4986,9 @@
         ["norm_attn_norm.self_attn.fused_qkv"],
         ["norm_attn_norm.self_attn.out"],
         ["norm_attn_norm.norm_2:!"],
-        ["ffn.router.layer:!"],
-        ["ffn.experts.{expert_index}.gate", "ffn.experts.{expert_index}.up"],
-        ["ffn.experts.{expert_index}.down"]
+        ["mlp.router.layer:!"],
+        ["mlp.experts.{expert_index}.gate", "mlp.experts.{expert_index}.up"],
+        ["mlp.experts.{expert_index}.down"]
       ]
     },
     "DeepSeekV2QModel/gptq": {
