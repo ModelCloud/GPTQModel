@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Shared normalization policies for decoder layers and grouped scan outputs."""
 
+from contextlib import nullcontext
 from enum import Enum
 
 import torch
@@ -43,6 +44,21 @@ class RMSNorm(nn.Module):
 
     def extra_repr(self):
         return f"{tuple(self.weight.shape)}, eps={self.variance_epsilon}"
+
+
+def pre_norm_residual(hidden, norm, residual_in_fp32):
+    """Cast only the norm branch to its gain dtype. Preserve the source residual."""
+    signal = norm(hidden.to(norm.weight.dtype))
+    residual = hidden.float() if residual_in_fp32 else hidden
+    return signal, residual
+
+
+def scan_precision(signal):
+    """Prevent autocast from narrowing explicit FP32 state contractions."""
+    device = signal.device.type
+    if device != "meta" and torch.is_autocast_enabled(device):
+        return torch.autocast(device, enabled=False)
+    return nullcontext()
 
 
 def scan_gate_output(scan, gate, normalize, output_dtype):

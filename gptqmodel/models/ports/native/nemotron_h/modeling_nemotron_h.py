@@ -9,6 +9,7 @@ from torch import nn
 
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.llama_layers import Float32GainRMSNorm
+from gptqmodel_torch.norm import pre_norm_residual
 from gptqmodel_torch.ssd_config import Zamba2MixerConfig
 
 from ...runtime import GradientCheckpointingLayer, MoeModelOutputWithPast, OutputRecorder, use_experts_implementation
@@ -140,8 +141,7 @@ class NemotronHBlock(GradientCheckpointingLayer):
             self.mixer = NemotronHMoE(config) if self.block_type == "moe" else NemotronHMLP(config)
 
     def forward(self, hidden_states, attention_mask=None, cache=None, **kwargs):
-        x = self.norm(hidden_states.to(self.norm.weight.dtype))
-        residual = hidden_states.float() if self.residual_in_fp32 else hidden_states
+        x, residual = pre_norm_residual(hidden_states, self.norm, self.residual_in_fp32)
         if self.block_type == "full_attention":
             update, _ = self.mixer(x, attention_mask=attention_mask, cache=cache, **kwargs)
         elif self.block_type == "linear_attention":

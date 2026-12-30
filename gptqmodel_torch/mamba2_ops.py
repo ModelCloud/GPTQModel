@@ -6,6 +6,7 @@ import torch
 from torch.nn import functional as F
 
 from .norm import gated_rms_norm as gated_rms_norm
+from .norm import scan_precision
 
 
 def segment_sum(x):
@@ -59,5 +60,6 @@ def selective_scan(
         state = previous * decay[:, :, None, None] + drive
         y = (state * c[:, 0, :, None, :]).sum(-1).unsqueeze(1) + x * direct[:, None]
     else:
-        y, state = chunk_scan(x, dt, a, b, c, direct, chunk_size, previous)
+        with scan_precision(x):
+            y, state = chunk_scan(x, dt, a, b, c, direct, chunk_size, previous)
     return y, state

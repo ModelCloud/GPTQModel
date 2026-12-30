@@ -7,7 +7,7 @@ from torch import nn
 from torch.nn import functional as F
 
 from gptqmodel_torch.activations import ACT2FN
-from gptqmodel_torch.norm import gated_rms_norm, scan_gate_output
+from gptqmodel_torch.norm import gated_rms_norm, scan_gate_output, scan_precision
 
 from ...runtime import (
     ALL_ATTN_FUNCTIONS,
@@ -209,7 +209,8 @@ class FalconH1Mixer(nn.Module):
         )
         signal = signal.unflatten(-1, (self.num_heads, self.head_dim))
         b, c = (v.unflatten(-1, (self.n_groups, self.ssm_state_size)) for v in (b, c))
-        y, state = _scan(signal, dt, b, c, self, initial)
+        with scan_precision(signal):
+            y, state = _scan(signal, dt, b, c, self, initial)
         if cache is not None:
             cache.update_recurrent_state(state, self.layer_idx)
         if self.config.mamba_rms_norm:

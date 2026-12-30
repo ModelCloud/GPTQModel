@@ -20,7 +20,7 @@ def _name(expr):
 def _narrowing(expr, casts):
     # Follow shape-only operations between the cast and the consumer.
     while (isinstance(expr, ast.Call) and isinstance(expr.func, ast.Attribute)
-           and expr.func.attr in {"flatten", "reshape", "view", "contiguous"}):
+           and expr.func.attr in {"flatten", "unflatten", "reshape", "view", "contiguous", "transpose", "permute"}):
         expr = expr.func.value
     if isinstance(expr, ast.Name):
         return expr.id in casts
@@ -55,26 +55,34 @@ class _NormCheck(ast.NodeVisitor):
         self.generic_visit(node)
         self.owner, self.casts = previous
 
+    def _track_cast(self, target, value):
+        if isinstance(target, ast.Name):
+            if _narrowing(value, self.casts):
+                self.casts.add(target.id)
+            else:
+                self.casts.discard(target.id)
+
     def visit_Assign(self, node):
         self.visit(node.value)
         for target in node.targets:
-            if isinstance(target, ast.Name):
-                if _narrowing(node.value, self.casts):
-                    self.casts.add(target.id)
-                else:
-                    self.casts.discard(target.id)
+            self._track_cast(target, node.value)
+
+    def visit_AnnAssign(self, node):
+        if node.value is not None:
+            self.visit(node.value)
+            self._track_cast(node.target, node.value)
 
     def visit_Call(self, node):
         name = _name(node.func)
         if "norm" in self.owner.lower() and name in {"rsqrt", "var_mean", "var", "mean"}:
             self.reductions.add(self.owner)
-        if name in {"gate_output", "gated_rms_norm", "scan_gate_output"} or (
+        if name in {"gate_output", "gated_rms_norm", "scan_gate_output", "pre_norm_residual"} or (
             name == "norm" and (
                 (len(node.args) >= 2 and _name(node.args[1]) == "gate")
                 or any(kw.arg == "gate" for kw in node.keywords)
             )
         ):
-            inputs = node.args[:1] or [kw.value for kw in node.keywords if kw.arg in {"x", "hidden_states", "y", "scan"}]
+            inputs = node.args[:1] or [kw.value for kw in node.keywords if kw.arg in {"x", "hidden", "hidden_states", "y", "scan"}]
             for arg in inputs:
                 if _narrowing(arg, self.casts):
                     self.rounding.append(node.lineno)
@@ -109,6 +117,18 @@ def mixer(self, y, gate, hidden):
     assert check.rounding == [12, 13, 14]
 
 
+def test_residual_guard_tracks_annotated_alias_and_reassignment():
+    check = _check("""
+def block(self, hidden):
+    branch: Tensor = hidden.to(self.norm.weight.dtype).transpose(0, 1)
+    pre_norm_residual(branch, self.norm, True)
+    pre_norm_residual(hidden=hidden.bfloat16(), norm=self.norm, residual_in_fp32=True)
+    branch = hidden
+    return pre_norm_residual(branch, self.norm, True)
+""")
+    assert check.rounding == [4, 5]
+
+
 def test_model_norm_precision_contract():
     reductions = set()
     rounding = []
@@ -124,5 +144,5 @@ def test_model_norm_precision_contract():
             check = _check(source)
             reductions.update(f"{name}:{owner}" for owner in check.reductions)
             rounding.extend(f"{name}:{line}" for line in check.rounding)
-    assert not rounding, f"Preserve scan precision until after gated normalization: {rounding}"
+    assert not rounding, f"Preserve scan and residual precision at normalization boundaries: {rounding}"
     assert not reductions, f"Move local reductions to shared normalization operators: {sorted(reductions)}"
