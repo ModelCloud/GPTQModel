@@ -1,5 +1,6 @@
 Data2Vec Vision native port copyright 2026 ModelCloud.ai, licensed Apache-2.0.
 
+- facebook/data2vec-vision-base at 72a7bdadab41d0e9a2c8d6887b9f8a50eebb8e0f
 - facebook/data2vec-vision-base-ft1k at 9c7678bab4dcde1342510d62f201db7f8e98e6ff
 - data2vec: A General Framework for Self-supervised Learning in Speech, Vision and Language, arXiv:2202.03555
 - Transformers 5.26.0 for external numerical validation
