@@ -18,6 +18,7 @@ from ..runtime import (
     GradientCheckpointingLayer,
     OutputRecorder,
     SequenceClassifierOutput,
+    TokenClassifierOutput,
     can_return_tuple,
     capture_outputs,
     create_bidirectional_mask,
@@ -352,4 +353,29 @@ class Wav2Vec2ForSequenceClassification(Wav2Vec2UtteranceModel):
         loss = None if labels is None else nn.functional.cross_entropy(logits, labels.reshape(-1))
         return SequenceClassifierOutput(
             loss=loss, logits=logits, hidden_states=output.hidden_states, attentions=output.attentions,
+        )
+
+
+class Wav2Vec2ForAudioFrameClassification(Wav2Vec2UtteranceModel):
+    """Classify each acoustic frame, retaining the padded time dimension."""
+
+    def __init__(self, config):
+        super().__init__(config)
+        self.classifier = nn.Linear(config.hidden_size, config.num_labels)
+        self.post_init()
+
+    @can_return_tuple
+    @merge_with_config_defaults
+    def forward(self, input_values, attention_mask=None, labels=None, **kwargs):
+        state, output = self.encode_utterance(input_values, attention_mask, **kwargs)
+        logits = self.classifier(state)
+        loss = None
+        if labels is not None:
+            targets = labels.reshape(-1, logits.size(-1)).argmax(-1)
+            loss = nn.functional.cross_entropy(logits.flatten(0, 1), targets)
+        return TokenClassifierOutput(
+            loss=loss,
+            logits=logits,
+            hidden_states=output.hidden_states if kwargs.get("output_hidden_states", self.config.output_hidden_states) else None,
+            attentions=output.attentions,
         )
