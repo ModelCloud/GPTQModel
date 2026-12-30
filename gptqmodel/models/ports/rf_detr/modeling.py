@@ -1,5 +1,7 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
+"""RF-DETR Nano inference with a windowed DINOv2 backbone and one proposal level."""
+
 import torch
 from torch import nn
 from torch.nn import functional as F
@@ -23,6 +25,7 @@ class WindowLayer(DinoV2Layer):
     def forward(self, hidden_states, attention_mask=None, use_cache=False):
         if self.local:
             return super().forward(hidden_states)
+        # Keep the window axis folded into batch between blocks for calibration replay.
         joined = hidden_states.unflatten(0, (-1, self.count)).flatten(1, 2)
         return super().forward(joined).reshape_as(hidden_states)
 
@@ -103,8 +106,12 @@ class QueryAttn(nn.Module):
         self.out = nn.Linear(d, d)
 
     def forward(self, x, p):
-        q, k, _ = self.fused_qkv(x + p).chunk(3, -1)
-        v = F.linear(x, self.fused_qkv.weight.chunk(3)[2], self.fused_qkv.bias.chunk(3)[2])
+        # Only Q and K include the anchor position. Keep the released fused tensor owner.
+        width = x.shape[-1]
+        w_qk, w_v = self.fused_qkv.weight.split((2 * width, width))
+        b_qk, b_v = self.fused_qkv.bias.split((2 * width, width))
+        q, k = F.linear(x + p, w_qk, b_qk).chunk(2, -1)
+        v = F.linear(x, w_v, b_v)
         q, k, v = (a.unflatten(-1, (self.heads, -1)).transpose(1, 2) for a in (q, k, v))
         a = ((q * q.size(-1) ** -0.5) @ k.transpose(-1, -2)).softmax(-1)
         return self.out((a @ v).transpose(1, 2).flatten(2))
@@ -164,11 +171,20 @@ class RfDetrForObjectDetection(DinoV2ModelBase):
     def get_input_embeddings(self):
         return self.backbone.embedder.patch_embedding
 
-    def forward(self, pixel_values, pixel_mask=None, **kwargs):
+    def forward(self, pixel_values, pixel_mask=None, labels=None, **kwargs):
+        if labels is not None:
+            raise ValueError("RF-DETR supports inference only")
+        if (
+            pixel_values.ndim != 4
+            or pixel_values.shape[1] != self.config.backbone_config.channels
+            or not pixel_values.numel()
+        ):
+            raise ValueError("RF-DETR requires a non-empty image batch")
         if pixel_values.shape[-2:] != (self.config.backbone_config.image_size,) * 2 or (
-            pixel_mask is not None and not pixel_mask.all()
+            pixel_mask is not None and (pixel_mask.shape != pixel_values[:, 0].shape or not pixel_mask.all())
         ):
             raise ValueError("RF-DETR expects fixed unpadded input")
+        # All training groups own checkpoint tensors. Inference uses the first bank.
         f = self.projector(self.backbone(pixel_values))
         memory = f.flatten(2).transpose(1, 2)
         shape = f.shape[-2:]

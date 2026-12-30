@@ -34,10 +34,16 @@ class RfDetrConfig(ModelingConfig):
     decoder_n_points: int = 2
     decoder_ffn_dim: int = 2048
     c2f_num_blocks: int = 3
+    hidden_expansion: float = 0.5
+    decoder_activation_function: str = "relu"
     projector_scale_factors: list[float] | tuple[float, ...] = (1.0,)
 
     def __post_init__(self, **kwargs):
         super().__post_init__(**kwargs)
+        if self.architectures and self.architectures != ["RfDetrForObjectDetection"]:
+            raise ValueError("RF-DETR only supports object detection")
+        if self.hidden_expansion != 0.5 or self.decoder_activation_function != "relu":
+            raise ValueError("RF-DETR requires half-width bottlenecks and a ReLU decoder")
         if (
             self.feature_levels != 1
             or tuple(self.projector_scale_factors) != (1.0,)
