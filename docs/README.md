@@ -357,6 +357,7 @@ pages below document specific features, compatibility boundaries, and implementa
 - [Column-major aliased Cholesky factors](gpu-linalg.md#column-major-aliased-factors)
 - [Mixed Hadamard repair scratch](kernel-scratch-lifecycle.md#mixed-hadamard-repair-scratch)
 - [Native fast Hadamard launcher staging](kernel-scratch-lifecycle.md#native-fast-hadamard-launcher-staging)
+- [Row-streamed Hadamard transforms](kernel-scratch-lifecycle.md#row-streamed-hadamard-transforms)
 - [Dense rotation and folded-Hadamard weight tiles](kernel-scratch-lifecycle.md#dense-rotation-and-folded-hadamard-weight-tiles)
 - [CUDA and HIP linear algebra](gpu-linalg.md)
 - [ROCm default process environment](rocm-default-environment.md)

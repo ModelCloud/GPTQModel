@@ -130,6 +130,34 @@ Previously the wrapper kept the factor as a plain CPU attribute and every
 mixed-width CUDA replay moved it again. The saved checkpoint inventory is
 unchanged.
 
+## Row-streamed Hadamard scratch
+
+The portable widened butterfly and mixed-width online factor product keep
+their full-plane formulation for decode-sized and differentiable calls.  Once
+the operand plane exceeds 32 MiB on CPU or 64 MiB on CUDA for a mixed width,
+or the portable FP16/BF16 work plane exceeds 32 MiB, rows stream through one
+bounded tile into a preallocated output.  Every row keeps its exact summation
+tree, the native repair kernel runs in place per tile, and the fallback FP64
+recovery batches stay aligned with the previous full-plane row boundaries.
+
+```mermaid
+flowchart TD
+    A["matmul_hadU_cuda or _TorchHadamardTransform"] --> B{"decode, grad, or plane below threshold?"}
+    B -- "yes" --> C["full-plane formulation"]
+    B -- "no" --> D["allocate output plane"]
+    D --> E["row tile: 8 MiB CPU or 16 MiB CUDA mixed; 32 MiB portable work"]
+    E --> F["transform and factor multiply into output slice"]
+    F --> G["in-place native repair or aligned fallback tile"]
+    G --> H{"more rows?"}
+    H -- "yes" --> E
+    H -- "no" --> I["return output"]
+    C --> I
+```
+
+No backend or configuration selector changes.  The full lifecycle, before and
+after table, benchmark numbers and kernel contract are in
+[row-streamed Hadamard transforms](kernel-scratch-lifecycle.md#row-streamed-hadamard-transforms).
+
 ## Wide accumulation for range-risky Walsh inputs
 
 | Stage | Before | After |
