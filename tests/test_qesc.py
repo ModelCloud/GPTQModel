@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import math
 from pathlib import Path
 
 import pytest
@@ -55,6 +56,172 @@ def test_qesc_ties_resolve_by_lower_expert_index():
     values, indices = qesc.qesc_teacher_mask(logits, top_k=1)
     assert indices.tolist() == [[0]]
     assert values.tolist() == [[1.0]]
+
+
+@pytest.mark.parametrize(
+    "device",
+    [
+        "cpu",
+        pytest.param(
+            "cuda",
+            marks=pytest.mark.skipif(
+                not torch.cuda.is_available(), reason="requires an accelerator"
+            ),
+        ),
+    ],
+)
+def test_qesc_direct_and_precomputed_paths_agree_on_adjacent_fp64_values(device):
+    qesc = _qesc()
+    adjacent = math.nextafter(1.0, 2.0)
+    logits = torch.tensor([[1.0, adjacent]], dtype=torch.float64, device=device)
+    student = torch.ones(1, 1, device=device)
+    weight = torch.zeros(2, 1, device=device)
+
+    values, indices = qesc.qesc_teacher_mask(logits, top_k=1)
+    assert values.dtype is torch.float64
+    assert indices.tolist() == [[1]]
+
+    direct_w, direct_loss = qesc.qesc_calibrate_router(
+        logits, student, weight, top_k=1, steps=1
+    )
+    cached_w, cached_loss = qesc.qesc_calibrate_router(
+        None,
+        student,
+        weight,
+        top_k=1,
+        steps=1,
+        teacher_top_values=values,
+        teacher_top_indices=indices,
+    )
+    assert direct_w[0].abs().sum().item() == 0
+    assert direct_w[1].abs().sum().item() > 0
+    assert torch.equal(direct_w, cached_w)
+    assert torch.equal(direct_loss, cached_loss)
+
+
+@pytest.mark.parametrize(
+    "device",
+    [
+        "cpu",
+        pytest.param(
+            "cuda",
+            marks=pytest.mark.skipif(
+                not torch.cuda.is_available(), reason="requires an accelerator"
+            ),
+        ),
+    ],
+)
+def test_qesc_direct_and_precomputed_paths_agree_on_exact_fp64_ties(device):
+    qesc = _qesc()
+    logits = torch.tensor([[1.0, 1.0, 0.0]], dtype=torch.float64, device=device)
+    student = torch.ones(1, 1, device=device)
+    weight = torch.zeros(3, 1, device=device)
+
+    values, indices = qesc.qesc_teacher_mask(logits, top_k=2)
+    assert indices.tolist() == [[0, 1]]
+
+    direct_w, direct_loss = qesc.qesc_calibrate_router(
+        logits, student, weight, top_k=2, steps=1
+    )
+    cached_w, cached_loss = qesc.qesc_calibrate_router(
+        None,
+        student,
+        weight,
+        top_k=2,
+        steps=1,
+        teacher_top_values=values,
+        teacher_top_indices=indices,
+    )
+    assert direct_w[0].abs().sum().item() > 0
+    assert direct_w[1].abs().sum().item() > 0
+    assert direct_w[2].abs().sum().item() == 0
+    assert torch.equal(direct_w, cached_w)
+    assert torch.equal(direct_loss, cached_loss)
+
+
+@pytest.mark.parametrize(
+    "device",
+    [
+        "cpu",
+        pytest.param(
+            "cuda",
+            marks=pytest.mark.skipif(
+                not torch.cuda.is_available(), reason="requires an accelerator"
+            ),
+        ),
+    ],
+)
+def test_qesc_direct_and_precomputed_paths_agree_across_mask_chunks(device, monkeypatch):
+    qesc = _qesc()
+    monkeypatch.setattr(qesc, "_QESC_MASK_CHUNK_ELEMENTS", 1024, raising=False)
+    adjacent = math.nextafter(1.0, 2.0)
+    rows = 1025
+    boundary_rows = [0, 511, 512, 1023, 1024]
+    logits = torch.ones(rows, 2, dtype=torch.float64, device=device)
+    for row in boundary_rows:
+        logits[row, 1] = adjacent
+    student = torch.ones(rows, 1, device=device)
+    weight = torch.zeros(2, 1, device=device)
+
+    values, indices = qesc.qesc_teacher_mask(logits, 1)
+    expected_indices = torch.zeros((rows, 1), dtype=torch.int64, device=device)
+    expected_indices[boundary_rows, 0] = 1
+    assert torch.equal(indices, expected_indices)
+
+    direct_w, direct_loss = qesc.qesc_calibrate_router(
+        logits, student, weight, top_k=1, steps=1
+    )
+    cached_w, cached_loss = qesc.qesc_calibrate_router(
+        None,
+        student,
+        weight,
+        top_k=1,
+        steps=1,
+        teacher_top_values=values,
+        teacher_top_indices=indices,
+    )
+    assert torch.equal(direct_w, cached_w)
+    assert torch.equal(direct_loss, cached_loss)
+    expected_weight = torch.tensor(
+        [[(rows - len(boundary_rows)) / rows], [len(boundary_rows) / rows]],
+        dtype=torch.float32,
+        device=device,
+    )
+    torch.testing.assert_close(direct_w, expected_weight, atol=1e-6, rtol=0)
+
+
+@pytest.mark.parametrize(
+    "device",
+    [
+        "cpu",
+        pytest.param(
+            "cuda",
+            marks=pytest.mark.skipif(
+                not torch.cuda.is_available(), reason="requires an accelerator"
+            ),
+        ),
+    ],
+)
+def test_qesc_teacher_value_conversion_preserves_finite_checks(device):
+    qesc = _qesc()
+    student = torch.ones(1, 1, device=device)
+    weight = torch.zeros(2, 1, device=device)
+    logits = torch.tensor([[1e300, 1.0]], dtype=torch.float64, device=device)
+    with pytest.raises(ValueError, match="non-finite"):
+        qesc.qesc_calibrate_router(logits, student, weight, top_k=1, steps=1)
+
+    values = torch.tensor([[1e300]], dtype=torch.float64, device=device)
+    indices = torch.tensor([[0]], dtype=torch.int64, device=device)
+    with pytest.raises(ValueError, match="non-finite"):
+        qesc.qesc_calibrate_router(
+            None,
+            student,
+            weight,
+            top_k=1,
+            steps=1,
+            teacher_top_values=values,
+            teacher_top_indices=indices,
+        )
 
 
 def test_qesc_zero_student_input_stops_without_update():

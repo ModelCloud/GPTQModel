@@ -64,6 +64,13 @@ for actual ties. For the expert-parallel combine, reverse two expert slots
 with opposite outputs and unequal FP32 weights. Check the residual after
 restoring slot order and the returned expert dtype.
 
+For teacher-mask calibration with direct logits and precomputed top-k inputs,
+rank in the teacher/source precision and cast only the selected values to the
+optimizer precision. Test both public paths on adjacent FP64 values, exact
+ties, and chunk boundaries; compare selected indices, loss, and updated
+weights. Casting the full logits tensor to compute dtype first can collapse
+adjacent values into a tie and select a different expert.
+
 For [grouped selection](../../../../tests/test_grouped_router_selection.py),
 make **every corrected score negative**. With two groups of two, keep one
 group and select two experts. Use corrected scores `[-0.1, -0.4, -0.7, -0.8]`
