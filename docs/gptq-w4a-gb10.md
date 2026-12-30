@@ -1445,3 +1445,20 @@ speed goal is not yet met. A fused SM121 GEMM should consume that cache,
 perform all group products, apply the original GPTQ scales after each group,
 and write one result. Keep the independent oracle and saved INT4 checkpoint
 invariants as acceptance gates.
+
+### Portable NVFP4 decode and accumulation scratch
+
+The Torch fallbacks of `nvfp4_decode` and `nvfp4_accumulate_group` in
+[`w4a_nvfp4_cuda.py`](../gptqmodel/nn_modules/qlinear/w4a_nvfp4_cuda.py)
+run whenever the NVRTC driver is unavailable or a dimension exceeds the native
+kernel's launch grid. They previously allocated full output-sized FP32 value,
+product and total planes beside the caller-owned output. Both now process
+bounded 16 MiB row chunks: decode uses a signed E2M1 lookup and in-place
+local/global scaling, while accumulation keeps the original single pass while
+it fits and otherwise reuses the accumulator or one chunk-sized work plane.
+Per-element arithmetic, signed zero, output dtypes and CUDA-graph capture are
+unchanged; the native CUDA kernels are untouched. The diagrams, before/after
+measurements and contract are in
+[W4A NVFP4 portable fallback scratch](kernel-scratch-lifecycle.md#w4a-nvfp4-portable-fallback-scratch).
+[Tests](../tests/kernels/test_w4a_nvfp4_fallback_scratch.py),
+[Benchmark](../scripts/bench_w4a_nvfp4_fallback_scratch.py).
