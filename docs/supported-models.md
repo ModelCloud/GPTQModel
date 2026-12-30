@@ -1773,6 +1773,15 @@ token IDs, bounding boxes, an attention mask and optional page pixels as for
 Ignore special tokens and padding when mapping predictions back to OCR words.
 GPTQ and plain AWQ pack 72 encoder projections and keep the linear classifier dense.
 
+Check token labels on representative forms before deployment. In a CPU BF16 probe,
+calibration used four random page images with the same two ordinary tokens.
+With group size 32, GPTQ and AWQ matched both FP32 labels on that token sequence
+but only two of six on a second synthetic sequence. For a more conservative option,
+use `group_size=16` and `dynamic={r"-:^layoutlmv3[.]encoder[.]layer[.][0-9][.]": {}}`
+to pack only the final two blocks. GPTQ then matched six of six labels on the second
+sequence and AWQ matched five. These counts measure agreement with FP32 on synthetic
+inputs. They do not estimate accuracy on the FUNSD dataset.
+
 ### VisualBERT NLVR2
 
 Load the [VisualBERT NLVR2 safetensors revision](https://huggingface.co/uclanlp/visualbert-nlvr2/tree/3f1de120616e16fba676e16e2ccb9dc4852bd9a3)
