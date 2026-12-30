@@ -1749,6 +1749,53 @@ def test_kernel_identity_rotation_when_kotms_disabled():
     assert int(kernel.twla_enabled.item()) == 0
 
 
+@pytest.mark.parametrize("omitted", ["left", "right"])
+def test_kernel_pack_rejects_one_sided_rotation(omitted):
+    trits, scales, shifts, g_idx, linear, left, right = _synthetic_layer(
+        32, 4, group_size=16, seed=22
+    )
+    kernel = _make_kernel(in_features=32, out_features=4, group_size=16, dtype=torch.float32)
+    factors = {"left": left, "right": right}
+    factors[omitted] = None
+    with pytest.raises(ValueError, match="requires both `left` and `right`"):
+        kernel.pack(
+            linear,
+            qweight=pack_trits(trits),
+            scales=scales,
+            shifts=shifts,
+            g_idx=g_idx,
+            left=factors["left"],
+            right=factors["right"],
+        )
+
+
+def test_kernel_pack_defaults_missing_rotation_pair_to_identity():
+    trits, scales, shifts, g_idx, linear, _left, _right = _synthetic_layer(
+        32, 4, group_size=16, seed=22
+    )
+    kernel = _make_kernel(in_features=32, out_features=4, group_size=16, dtype=torch.float32)
+    kernel.pack(
+        linear,
+        qweight=pack_trits(trits),
+        scales=scales,
+        shifts=shifts,
+        g_idx=g_idx,
+        kotms_enabled=False,
+    )
+    torch.testing.assert_close(kernel.twla_l, torch.eye(kernel.dim_l), rtol=0, atol=0)
+    torch.testing.assert_close(kernel.twla_r, torch.eye(kernel.dim_r), rtol=0, atol=0)
+
+
+def test_kernel_pack_preserves_both_rotation_factors():
+    trits, scales, shifts, g_idx, linear, left, right = _synthetic_layer(
+        32, 4, group_size=16, seed=22
+    )
+    kernel = _make_kernel(in_features=32, out_features=4, group_size=16, dtype=torch.float32)
+    _pack_kernel(kernel, linear, trits, scales, shifts, g_idx, left, right)
+    torch.testing.assert_close(kernel.twla_l, left, rtol=0, atol=0)
+    torch.testing.assert_close(kernel.twla_r, right, rtol=0, atol=0)
+
+
 @pytest.mark.parametrize("device", ["cpu", "cuda"])
 def test_kernel_fp16_rotation_preserves_finite_weighted_sum(device):
     if device == "cuda" and not torch.cuda.is_available():
