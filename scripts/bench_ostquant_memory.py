@@ -344,6 +344,8 @@ def _shape_profile(device: torch.device) -> dict[str, int]:
             "outer_vocab": 32768,
             "outer_hidden": 2048,
             "stiefel_size": 2048,
+        "womi_width": 4096,
+        "womi_rows": 11008,
             "train_vocab": 65536,
             "train_seq": 256,
             "train_hidden": 512,
@@ -365,6 +367,8 @@ def _shape_profile(device: torch.device) -> dict[str, int]:
         "outer_vocab": 16384,
         "outer_hidden": 512,
         "stiefel_size": 1024,
+        "womi_width": 1024,
+        "womi_rows": 4096,
         "train_vocab": 8192,
         "train_seq": 128,
         "train_hidden": 256,
@@ -623,7 +627,159 @@ def main(argv: list[str] | None = None) -> int:
         warm_device=warm_device,
     )
 
-    # 6. One uncached teacher+student training step on a small Llama model.
+    # 6. WMI covariance and eigensolve scratch.
+    womi_width = profile["womi_width"]
+    womi_rows = profile["womi_rows"]
+    projection = torch.randn(
+        womi_rows, womi_width, dtype=torch.float16, device=device
+    )
+    womi_generator = torch.Generator().manual_seed(1)
+
+    def womi_call(module):
+        womi_generator.manual_seed(1)
+        return module._womi_matrix(
+            [projection],
+            width=womi_width,
+            generator=womi_generator,
+            device=device,
+            dtype=torch.float32,
+        )
+
+    _measure_case(
+        f"WOMI covariance {womi_rows}x{womi_width}",
+        (lambda: womi_call(base.state)) if base is not None else None,
+        lambda: womi_call(cand_state),
+        [projection],
+        device=device,
+        args=args,
+        iters=args.iters,
+        sync=sync,
+        warm_device=warm_device,
+    )
+
+    # 7. Fusion of one decoder layer.
+    fuse_model, fuse_owner, _ = _make_training_fixture(
+        device,
+        vocab_size=512,
+        sequence_length=8,
+        hidden=profile["layer_hidden"],
+        inter=profile["layer_inter"],
+        heads=profile["layer_heads"],
+        kv_heads=profile["layer_kv_heads"],
+        layers=1,
+        dtype=torch.float16 if device.type == "cuda" else torch.float32,
+    )
+    fuse_state_base = (
+        base.state.build_ost_state(
+            fuse_owner,
+            device=device,
+            dtype=next(fuse_model.parameters()).dtype,
+            seed=1,
+            womi=False,
+            bits=4,
+            group_size=-1,
+            sym=True,
+            lm_head=False,
+        )
+        if base is not None
+        else None
+    )
+    fuse_state_cand = cand_state.build_ost_state(
+        fuse_owner,
+        device=device,
+        dtype=next(fuse_model.parameters()).dtype,
+        seed=1,
+        womi=False,
+        bits=4,
+        group_size=-1,
+        sym=True,
+        lm_head=False,
+    )
+
+    def fuse_call(module, state):
+        rollback = module.fuse_state(state, fuse_model)
+        rollback()
+
+    fuse_ignore = _training_ignore(
+        fuse_model,
+        {},
+        [fuse_state_cand] + ([fuse_state_base] if fuse_state_base else []),
+    )
+    _measure_case(
+        "fuse_state one layer",
+        (lambda: fuse_call(base.state, fuse_state_base))
+        if base is not None
+        else None,
+        lambda: fuse_call(cand_state, fuse_state_cand),
+        fuse_ignore,
+        device=device,
+        args=args,
+        iters=args.iters,
+        sync=sync,
+        warm_device=warm_device,
+    )
+
+    # 8. One Stiefel optimizer step, including retraction.
+    opt_size = profile["stiefel_size"]
+    initial_rotation, _ = torch.linalg.qr(
+        torch.randn(opt_size, opt_size, device=device, dtype=torch.float32)
+    )
+    rotation_gradient = torch.randn(
+        opt_size, opt_size, device=device, dtype=torch.float32
+    )
+    base_rotation = torch.nn.Parameter(initial_rotation.clone())
+    cand_rotation = torch.nn.Parameter(initial_rotation.clone())
+    base_optimizer = (
+        base.optim.OstOptimizer(
+            [("rotation", base_rotation)],
+            [],
+            rotation_learning_rate=0.02,
+            scaling_learning_rate=0.0,
+        )
+        if base is not None
+        else None
+    )
+    cand_optimizer = cand_optim.OstOptimizer(
+        [("rotation", cand_rotation)],
+        [],
+        rotation_learning_rate=0.02,
+        scaling_learning_rate=0.0,
+    )
+
+    def optimizer_call(rotation, optimizer):
+        with torch.no_grad():
+            rotation.copy_(initial_rotation)
+        optimizer._step = 0
+        optimizer._orthogonal_m[0].zero_()
+        optimizer._orthogonal_v[0].zero_()
+        rotation.grad = rotation_gradient.clone()
+        optimizer.step(2)
+
+    optimizer_ignore = [
+        initial_rotation,
+        rotation_gradient,
+        base_rotation,
+        cand_rotation,
+    ]
+    for optimizer in (base_optimizer, cand_optimizer):
+        if optimizer is not None:
+            optimizer_ignore.extend(optimizer._orthogonal_m)
+            optimizer_ignore.extend(optimizer._orthogonal_v)
+    _measure_case(
+        f"optimizer retraction {opt_size}",
+        (lambda: optimizer_call(base_rotation, base_optimizer))
+        if base is not None
+        else None,
+        lambda: optimizer_call(cand_rotation, cand_optimizer),
+        optimizer_ignore,
+        device=device,
+        args=args,
+        iters=args.iters,
+        sync=sync,
+        warm_device=warm_device,
+    )
+
+    # 9. One uncached teacher+student training step on a small Llama model.
     train_dtype = torch.float16 if device.type == "cuda" else torch.float32
     model, owner, batch = _make_training_fixture(
         device,

@@ -321,7 +321,7 @@ pages below document specific features, compatibility boundaries, and implementa
 - [EXL3 grouped routed-expert prefill chunks](kernel-scratch-lifecycle.md#exl3-grouped-routed-expert-prefill-chunks)
 - [EXL3 held-out scoring scratch](kernel-scratch-lifecycle.md#exl3-held-out-scoring-scratch)
 - [EXL3 Python codebook scratch](kernel-scratch-lifecycle.md#exl3-python-codebook-scratch)
-- [OSTQuant training and fusion scratch](kernel-scratch-lifecycle.md#ostquant-training-and-fusion-scratch)
+- [OSTQuant training, fusion, WOMI and retraction scratch](kernel-scratch-lifecycle.md#ostquant-training-and-fusion-scratch)
 - [BitBLAS conversion module lifetime and FP8 lean-prescale launch scratch](kernel-scratch-lifecycle.md#bitblas-conversion-module-lifetime-and-fp8-lean-prescale-launch-scratch)
 - [BitBLAS affine pack and weight-transform fallback scratch](kernel-scratch-lifecycle.md#bitblas-affine-pack-and-weight-transform-fallback-scratch)
 - [AWQ packing, affine rounding and repack scratch](kernel-scratch-lifecycle.md#awq-packing-affine-rounding-and-repack-scratch)
