@@ -20,6 +20,10 @@ _SOURCE = Path(__file__).resolve().parents[3] / "gptqmodel_ext/bitsandbytes/dequ
 _OUTPUTS = (torch.float32, torch.float16, torch.bfloat16)
 _ABSMAX_ARGS = (ctypes.c_void_p,) * 5 + (ctypes.c_longlong,)
 _DECODE_ARGS = (ctypes.c_void_p,) * 4 + (ctypes.c_longlong,)
+# Elements expanded per chunk by the portable compressed-scale fallback.
+# Keeping this bounded avoids materializing a full-width INT64 index tensor
+# beside the FP32 scale vector on ROCm, CPU and installations without NVRTC.
+_PORTABLE_EXPAND_CHUNK = 1 << 16
 
 
 @functools.cache
@@ -46,6 +50,55 @@ def _launch(out, kind, blocksize, args):
         _check(driver.cuLaunchKernel(kernel, blocks, 1, 1, 256, 1, 1, 0, stream, (args, types), 0))
 
 
+def _compressed_scale_metadata(quant_state):
+    """Return the nested codebook, scales, offset and block size.
+
+    ``compress_statistics`` stores ``absmax`` as blockwise-quantized ``uint8``;
+    the nested metadata expands it to a scale tensor, never a dequantized
+    weight.  Validate the nested block size before either the native CUDA or
+    portable expansion reads it.
+    """
+
+    absmax = quant_state.absmax
+    state2 = getattr(quant_state, "state2", None)
+    if state2 is None:
+        raise RuntimeError("bitsandbytes compressed absmax is missing its nested state")
+    code = state2.code
+    nested = state2.absmax
+    blocksize = int(state2.blocksize)
+    offset = quant_state.offset
+    if blocksize <= 0 or nested.numel() * blocksize < absmax.numel():
+        raise ValueError("Invalid bitsandbytes nested block size or scales")
+    return code, nested, offset, blocksize
+
+
+def _expand_absmax_portable(absmax, code, nested, blocksize, offset) -> torch.Tensor:
+    """Expand compressed absmax in bounded chunks without a full index vector."""
+
+    flat = absmax.reshape(-1)
+    size = flat.numel()
+    out = torch.empty(size, dtype=torch.float32, device=absmax.device)
+    if size == 0:
+        return out
+    groups = max(1, _PORTABLE_EXPAND_CHUNK // blocksize)
+    step = groups * blocksize
+    for start in range(0, size, step):
+        stop = min(start + step, size)
+        values = code.index_select(0, flat[start:stop].long())
+        first_group = start // blocksize
+        full = (stop - start) // blocksize
+        if full:
+            values[: full * blocksize].view(full, blocksize).mul_(
+                nested[first_group : first_group + full, None]
+            )
+        remainder = (stop - start) - full * blocksize
+        if remainder:
+            values[full * blocksize :].mul_(nested[first_group + full])
+        values.add_(offset)
+        out[start:stop] = values
+    return out
+
+
 def _absmax_fp32(quant_state) -> torch.Tensor:
     """Return a flat FP32 absmax vector for ``quant_state``.
 
@@ -59,15 +112,9 @@ def _absmax_fp32(quant_state) -> torch.Tensor:
     if absmax.dtype != torch.uint8:
         return absmax.reshape(-1).float().contiguous()
 
-    state2 = getattr(quant_state, "state2", None)
-    if state2 is None:
-        raise RuntimeError("bitsandbytes compressed absmax is missing its nested state")
-    code = state2.code.to(torch.float32)
-    nested = state2.absmax.to(torch.float32).reshape(-1)
-    blocksize = int(state2.blocksize)
-    offset = quant_state.offset
-    if blocksize <= 0 or nested.numel() * blocksize < absmax.numel():
-        raise ValueError("Invalid bitsandbytes nested block size or scales")
+    code, nested, offset, blocksize = _compressed_scale_metadata(quant_state)
+    code = code.to(torch.float32)
+    nested = nested.to(torch.float32).reshape(-1)
     if (
         _supported(absmax.device) and absmax.is_contiguous() and absmax.numel() > 0
         and code.is_contiguous() and code.ndim == 1 and code.numel() >= 256
@@ -82,15 +129,7 @@ def _absmax_fp32(quant_state) -> torch.Tensor:
         ))
         return out
 
-    expanded = torch.index_select(code, 0, absmax.reshape(-1).long())
-    # Broadcast one scale per group, including a partial last block. Do
-    # not materialize a second full vector of repeated scales on ROCm.
-    groups, tail = divmod(expanded.numel(), blocksize)
-    if groups:
-        expanded[:groups * blocksize].view(groups, blocksize).mul_(nested[:groups, None])
-    if tail:
-        expanded[-tail:].mul_(nested[groups])
-    return expanded.add_(offset)
+    return _expand_absmax_portable(absmax, code, nested, blocksize, offset)
 
 
 def _codebook(quant_state, device) -> torch.Tensor:
