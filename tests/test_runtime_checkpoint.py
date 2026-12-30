@@ -93,9 +93,17 @@ def test_owned_conversion_mapping_matches_framework_table():
     assert owned.keys() - framework.keys() == _NATIVE_ONLY
     assert framework.keys() - owned.keys() == _FRAMEWORK_ONLY
 
-    def signature(transform, *, oracle=False):
+    def signature(transform, *, oracle=None):
         targets = list(transform.target_patterns)
-        if oracle and targets == [".attention_residual_gate.weight"]:
+        if oracle in {"sarvam_moe", "param2moe"}:
+            # Both families share the same native projection and router names.
+            targets = {
+                ("model.embed_tokens.",): ["model.token_embedding."],
+                ("q_proj", "k_proj", "v_proj"): ["q", "k", "v"],
+                (".self_attn.o_proj.",): [".self_attn.out."],
+                (".mlp.gate.e_score_correction_bias",): [".mlp.router.e_score_correction_bias"],
+            }.get(tuple(targets), targets)
+        elif oracle and targets == [".attention_residual_gate.weight"]:
             targets = [".attn_residual_gate.weight"]
         elif oracle and targets == [r"layers.\1.attention_input.query"]:
             targets = [r"layers.\1.attn_input.query"]
@@ -117,7 +125,7 @@ def test_owned_conversion_mapping_matches_framework_table():
     # exactly the known differences, so additions and stale exceptions fail.
     differences = {
         name for name in owned.keys() & framework.keys()
-        if list(map(signature, owned[name])) != [signature(rule, oracle=True) for rule in framework[name]]
+        if list(map(signature, owned[name])) != [signature(rule, oracle=name) for rule in framework[name]]
     }
     assert differences == {
         "Molmo3TextModel", "Molmo3VisionModel", "molmo3", "deepseek_v4", "step3p7", "unlimited_ocr",
