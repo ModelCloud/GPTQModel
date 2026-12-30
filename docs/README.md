@@ -270,6 +270,7 @@ pages below document specific features, compatibility boundaries, and implementa
 - [Device thread pool shutdown](device-thread-pool-shutdown.md)
 - [EXL3 inference buffer lifecycle](exl3-native-bias-lifecycle.md)
 - [ExLlamaV2 descriptor lifecycle](exllamav2-descriptor-lifecycle.md)
+- [ExLlamaV2 dense fallback column tiles](kernel-scratch-lifecycle.md#exllamav2-dense-fallback-column-tiles)
 - [Packed FP8 weight lifecycle](fp8-packed-weight-lifecycle.md)
 - [Input capture cleanup lifecycle](input-capture-cleanup-lifecycle.md)
 - [Kernel and thread selection (KernelConfig)](kernel-config.md)

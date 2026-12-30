@@ -188,10 +188,13 @@ __global__ void cutlass_reconstruct_gptq_kernel
     const int groupsize,
     const int groups,
     half* __restrict__ b,
-    const int rows_4
+    const int rows_4,
+    const int col_start,
+    const int tile_width,
+    const int out_width
 )
 {
-    MatrixView_half_rw b_(b, size_k, size_n);
+    MatrixView_half_rw b_(b, size_k, out_width);
     MatrixView_q4_row b_gptq_qzeros_(b_gptq_qzeros, groups, size_n);
     MatrixView_half b_gptq_scales_(b_gptq_scales, groups, size_n);
 
@@ -211,10 +214,15 @@ __global__ void cutlass_reconstruct_gptq_kernel
             perm[t] = b_q_perm[offset_k + t];
     }
 
+    // All threads must reach the barrier before inactive columns return.
+    __syncthreads();
+
     // Column
 
-    int n = offset_n + t * 4;
-    if (n >= size_n) return;
+    int n_out = offset_n + t * 4;
+    if (n_out >= tile_width) return;
+    int n = col_start + n_out;
+    if (n + 3 >= size_n) return;
 
     // Find initial group
 
@@ -239,8 +247,6 @@ __global__ void cutlass_reconstruct_gptq_kernel
     dequant_4bit_8_prep_zero((zeros[1]) & 0x0f, z1z16[1], y1y16[1]);
     dequant_4bit_8_prep_zero((zeros[2]) & 0x0f, z1z16[2], y1y16[2]);
     dequant_4bit_8_prep_zero((zeros[3]) & 0x0f, z1z16[3], y1y16[3]);
-
-    __syncthreads();
 
     int k = offset_k;
     int lk = 0;
@@ -277,8 +283,8 @@ __global__ void cutlass_reconstruct_gptq_kernel
                 for (int j = 0; j < 4; j++)
                 {
                     for (int v = 0; v < 4; v++) dq[v][j] = __hmul2(scales[v], dq[v][j]);
-                    b_.set4(perm[lk++], n, __low2half(dq[0][j]), __low2half(dq[1][j]), __low2half(dq[2][j]), __low2half(dq[3][j]));
-                    b_.set4(perm[lk++], n, __high2half(dq[0][j]), __high2half(dq[1][j]), __high2half(dq[2][j]), __high2half(dq[3][j]));
+                    b_.set4(perm[lk++], n_out, __low2half(dq[0][j]), __low2half(dq[1][j]), __low2half(dq[2][j]), __low2half(dq[3][j]));
+                    b_.set4(perm[lk++], n_out, __high2half(dq[0][j]), __high2half(dq[1][j]), __high2half(dq[2][j]), __high2half(dq[3][j]));
                 }
             }
             else
@@ -286,8 +292,8 @@ __global__ void cutlass_reconstruct_gptq_kernel
                 for (int j = 0; j < 4; j++)
                 {
                     for (int v = 0; v < 4; v++) dq[v][j] = __hmul2(scales[v], dq[v][j]);
-                    b_.set4(offset_k + lk++, n, __low2half(dq[0][j]), __low2half(dq[1][j]), __low2half(dq[2][j]), __low2half(dq[3][j]));
-                    b_.set4(offset_k + lk++, n, __high2half(dq[0][j]), __high2half(dq[1][j]), __high2half(dq[2][j]), __high2half(dq[3][j]));
+                    b_.set4(offset_k + lk++, n_out, __low2half(dq[0][j]), __low2half(dq[1][j]), __low2half(dq[2][j]), __low2half(dq[3][j]));
+                    b_.set4(offset_k + lk++, n_out, __high2half(dq[0][j]), __high2half(dq[1][j]), __high2half(dq[2][j]), __high2half(dq[3][j]));
                 }
             }
         }
@@ -315,10 +321,13 @@ __global__ void cutlass_reconstruct_kernel
     const int rows_5,
     const int rows_4,
     const int rows_3,
-    const int rows_2
+    const int rows_2,
+    const int col_start,
+    const int tile_width,
+    const int out_width
 )
 {
-    MatrixView_half_rw b_(b, size_k, size_n);
+    MatrixView_half_rw b_(b, size_k, out_width);
     MatrixView_q4_row b_q_scale_(b_q_scale, groups, size_n);
 
     int offset_k = BLOCK_KN_SIZE * blockIdx.y;
@@ -331,9 +340,14 @@ __global__ void cutlass_reconstruct_kernel
     if (offset_k + t < size_k)
         perm[t] = b_q_perm[offset_k + t];
 
+    // All threads must reach the barrier before inactive columns return.
+    __syncthreads();
+
     // Column
 
-    int n = offset_n + t;
+    int n_out = offset_n + t;
+    if (n_out >= tile_width) return;
+    int n = col_start + n_out;
     if (n >= size_n) return;
 
     // Find initial group
@@ -364,8 +378,6 @@ __global__ void cutlass_reconstruct_kernel
     int k = offset_k;
     int lk = 0;
 
-    __syncthreads();
-
     while (k < rows_8 && k < end_k)
     {
         if (k == nextgroup) { group++; qs_h = dq_scale(b_q_scale_.item(group, n), b_q_scale_max[group]); nextgroup += groupsize; qs_h2 = __halves2half2(qs_h, qs_h); }
@@ -377,7 +389,7 @@ __global__ void cutlass_reconstruct_kernel
             dequant_8bit_8(q_0, q_1, dq, size_n);
             for (int j = 0; j < 4; j++) dq[j] = __hmul2(dq[j], qs_h2);
             half* dqh = (half*) dq;
-            for (int j = 0; j < 8; j++) b_.set(perm[lk++], n, dqh[j]);
+            for (int j = 0; j < 8; j++) b_.set(perm[lk++], n_out, dqh[j]);
         }
         k += 32;
     }
@@ -394,7 +406,7 @@ __global__ void cutlass_reconstruct_kernel
             dequant_6bit_16(q_0, q_1, q_2, dq, size_n);
             for (int j = 0; j < 8; j++) dq[j] = __hmul2(dq[j], qs_h2);
             half* dqh = (half*) dq;
-            for (int j = 0; j < 16; j++) b_.set(perm[lk++], n, dqh[j]);
+            for (int j = 0; j < 16; j++) b_.set(perm[lk++], n_out, dqh[j]);
         }
         k += 32;
     }
@@ -413,7 +425,7 @@ __global__ void cutlass_reconstruct_kernel
             dequant_5bit_32(q_0, q_1, q_2, q_3, q_4, dq, size_n);
             for (int j = 0; j < 16; j++) dq[j] = __hmul2(dq[j], qs_h2);
             half* dqh = (half*) dq;
-            for (int j = 0; j < 32; j++) b_.set(perm[lk++], n, dqh[j]);
+            for (int j = 0; j < 32; j++) b_.set(perm[lk++], n_out, dqh[j]);
         }
         k += 32;
     }
@@ -428,7 +440,7 @@ __global__ void cutlass_reconstruct_kernel
             dequant_4bit_8(q_0, dq, size_n);
             for (int j = 0; j < 4; j++) dq[j] = __hmul2(dq[j], qs_h2);
             half* dqh = (half*) dq;
-            for (int j = 0; j < 8; j++) b_.set(perm[lk++], n, dqh[j]);
+            for (int j = 0; j < 8; j++) b_.set(perm[lk++], n_out, dqh[j]);
         }
         k += 32;
     }
@@ -445,7 +457,7 @@ __global__ void cutlass_reconstruct_kernel
             dequant_3bit_32(q_0, q_1, q_2, dq, size_n);
             for (int j = 0; j < 16; j++) dq[j] = __hmul2(dq[j], qs_h2);
             half* dqh = (half*) dq;
-            for (int j = 0; j < 32; j++) b_.set(perm[lk++], n, dqh[j]);
+            for (int j = 0; j < 32; j++) b_.set(perm[lk++], n_out, dqh[j]);
         }
         k += 32;
     }
@@ -460,14 +472,16 @@ __global__ void cutlass_reconstruct_kernel
             dequant_2bit_16(q_0, dq, size_n);
             for (int j = 0; j < 8; j++) dq[j] = __hmul2(dq[j], qs_h2);
             half* dqh = (half*) dq;
-            for (int j = 0; j < 16; j++) b_.set(perm[lk++], n, dqh[j]);
+            for (int j = 0; j < 16; j++) b_.set(perm[lk++], n_out, dqh[j]);
         }
         k += 32;
     }
 }
 
-void QMatrix::reconstruct(half* out)
+void QMatrix::reconstruct(half* out, int col_start, int tile_width, int out_width)
 {
+    const int tile = tile_width > 0 ? tile_width : width;
+    const int out_width_eff = out_width > 0 ? out_width : width;
     dim3 blockDim, gridDim;
     blockDim.x = BLOCK_KN_SIZE;
     blockDim.y = 1;
@@ -475,7 +489,7 @@ void QMatrix::reconstruct(half* out)
 
     if (!is_gptq)
     {
-        gridDim.x = DIVIDE(width, BLOCK_KN_SIZE);
+        gridDim.x = DIVIDE(tile, BLOCK_KN_SIZE);
         cutlass_reconstruct_kernel<<<gridDim, blockDim, 0, at::cuda::getCurrentCUDAStream()>>>
         (
             cuda_q_weight,
@@ -493,12 +507,15 @@ void QMatrix::reconstruct(half* out)
             rows_5,
             rows_4,
             rows_3,
-            rows_2
+            rows_2,
+            col_start,
+            tile,
+            out_width_eff
         );
     }
     else
     {
-        gridDim.x = DIVIDE(width, BLOCK_KN_SIZE * 4);
+        gridDim.x = DIVIDE(tile, BLOCK_KN_SIZE * 4);
         cutlass_reconstruct_gptq_kernel<<<gridDim, blockDim, 0, at::cuda::getCurrentCUDAStream()>>>
         (
             cuda_q_weight,
@@ -511,7 +528,10 @@ void QMatrix::reconstruct(half* out)
             groupsize,
             groups,
             out,
-            rows_4
+            rows_4,
+            col_start,
+            tile,
+            out_width_eff
         );
     }
 }

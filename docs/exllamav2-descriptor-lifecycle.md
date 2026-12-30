@@ -87,8 +87,9 @@ FP16 and `0.001953125` for BF16 on both GPUs (acceptance: `rtol=atol=2e-3`).
 The fused 512-by-2048 layer retains 512 KiB of INT4 `qweight`; source leaves
 hold views into that allocation. Additional packed-weight cache and retained
 dense-weight bytes are both zero. The existing large-row fallback allocates a
-transient FP16 reconstruction (2 MiB for that shape) during its GEMM and
-releases it before returning; BF16 also creates a transient FP32 cast.
+transient bounded FP16 column tile (the full 2 MiB reconstruction for that
+shape) during its GEMM and releases it before returning; BF16 uses the bounded
+FP32 column tile and activation cast.
 
 RTX 4090, FP16 Llama MLP parent, 512 input channels, 1024 output channels per
 projection; median of five CUDA-event measurements of 100 calls after 20
@@ -112,11 +113,11 @@ result is exactly 16384.
 ```mermaid
 flowchart TD
     A["gemm_half_q_half with a GPTQ or AWQ descriptor"] --> B{"FP16 activation"}
-    B -->|no| C["QMatrix::reconstruct_gptq into transient FP32 weights"]
+    B -->|no| C["QMatrix::reconstruct_gptq into a bounded FP32 column tile"]
     C --> D["FP32 matmul"]
     B -->|yes| E{"Native packed GEMM selected"}
     E -->|yes| F["gemm_half_q_half_cuda"]
-    E -->|no| G["Existing FP16 reconstruction and cuBLAS product"]
+    E -->|no| G["Existing FP16 column tile and cuBLAS product"]
     G --> H["QMatrix::repair_gptq_prefill checks nonfinite results"]
     H -->|wide packed coefficient| I["Recompute output from packed codes in FP64"]
     H -->|ordinary output| J["Keep cuBLAS result"]
@@ -130,3 +131,11 @@ flowchart TD
 between the two extensions. Reconstruction and repair use the current CUDA
 stream. Any dense reconstruction belongs to the active operation. FP16
 packed GEMM continues using the existing native path.
+
+The dense fallback reconstructs one output-column tile at a time: FP16 tiles
+are capped at 16 MiB and FP32 tiles at 64 MiB, with activation casts capped at
+32 MiB and FP32 product tiles at 16 MiB. This replaces the full `K x N` weight
+materialization that previously reached 86 MiB for FP16 and 172 MiB for FP32
+on a `4096 x 11008` layer. Tiles are call-local and released before the next
+column tile; the output copy and the post-tile nonfinite repair are unchanged.
+See [ExLlamaV2 dense fallback column tiles](kernel-scratch-lifecycle.md#exllamav2-dense-fallback-column-tiles).

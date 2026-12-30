@@ -6,6 +6,7 @@
 #include "cuda/q_gemm.cuh"
 #include "config.h"
 #include "q_matrix_clone.h"
+#include "dense_fallback.h"
 
 int64_t make_q_matrix(
     torch::Tensor q_weight,
@@ -142,54 +143,28 @@ void gemm_half_q_half(
     const at::cuda::OptionalCUDAGuard device_guard(device_of(a));
 
     if (qm->is_gptq && a.scalar_type() != at::kHalf) {
-        auto weights = torch::empty({qm->height, qm->width}, a.options().dtype(at::kFloat));
-        qm->reconstruct_gptq(weights.data_ptr<float>());
-        const c10::impl::ExcludeDispatchKeyGuard no_autocast(c10::DispatchKey::AutocastCUDA);
-        c.copy_(at::matmul(a.to(at::kFloat), weights));
+        gptqmodel_exllamav2::dense_float_fallback(qm, a, c);
         return;
     }
 
     if (a.scalar_type() != at::kHalf || (a.size(0) > MAX_Q_GEMM_ROWS && !force_cuda)) {
-        auto weights = torch::empty({qm->height, qm->width}, a.options().dtype(at::kHalf));
-        qm->reconstruct(reinterpret_cast<half*>(weights.data_ptr()));
         if (a.scalar_type() == at::kHalf) {
-            // FP16 activations keep FP16 operands and FP32 accumulation in
-            // cuBLAS. A wide (FP32) output is requested when the caller adds a
-            // bias before the single visible cast, so write the FP32
-            // accumulator directly instead of copying both operands to FP32
-            // and running an FP32 SGEMM (#5715).
-            if (wide_output) {
-                gemm_half_half_float_cuda(
-                    at::cuda::getCurrentCUDABlasHandle(),
-                    (const half*) a.data_ptr(),
-                    (const half*) weights.data_ptr(),
-                    c.data_ptr<float>(),
-                    c.size(0),
-                    c.size(1),
-                    a.size(1),
-                    true
-                );
-            } else {
-                gemm_half_half_cuda(
-                    at::cuda::getCurrentCUDABlasHandle(),
-                    (const half*) a.data_ptr(),
-                    (const half*) weights.data_ptr(),
-                    (half*) c.data_ptr(),
-                    c.size(0),
-                    c.size(1),
-                    a.size(1),
-                    true
-                );
-            }
-            if (qm->is_gptq) {
-                qm->repair_gptq_prefill(
-                    reinterpret_cast<const half*>(a.data_ptr()),
-                    wide_output ? nullptr : reinterpret_cast<half*>(c.data_ptr()),
-                    wide_output ? c.data_ptr<float>() : nullptr,
-                    c.size(0));
-            }
+            gptqmodel_exllamav2::dense_half_fallback(
+                qm,
+                reinterpret_cast<const half*>(a.data_ptr()),
+                c.scalar_type() == at::kHalf
+                    ? reinterpret_cast<half*>(c.data_ptr())
+                    : nullptr,
+                c.scalar_type() == at::kFloat
+                    ? c.data_ptr<float>()
+                    : nullptr,
+                static_cast<int>(c.size(0)),
+                static_cast<int>(c.size(1)),
+                static_cast<int>(a.size(1)),
+                at::cuda::getCurrentCUDABlasHandle(),
+                a.device());
         } else {
-            c.copy_(at::matmul(a.to(at::kFloat), weights.to(at::kFloat)));
+            gptqmodel_exllamav2::dense_float_fallback(qm, a, c);
         }
         return;
     }

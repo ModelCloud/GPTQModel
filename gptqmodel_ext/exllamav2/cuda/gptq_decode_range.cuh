@@ -41,15 +41,17 @@ static GptqDecodeView gptq_decode_view(const QMatrix& matrix)
             matrix.cuda_q_perm, matrix.height, matrix.width, matrix.groupsize};
 }
 
-static __global__ void cutlass_reconstruct_gptq_float(GptqDecodeView view, float* output)
+static __global__ void cutlass_reconstruct_gptq_float(
+    GptqDecodeView view, float* output, int col_start, int tile_width, int out_width)
 {
-    const int64_t elements = int64_t(view.height) * view.width;
+    const int64_t elements = int64_t(view.height) * tile_width;
     for (int64_t index = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
          index < elements; index += int64_t(gridDim.x) * blockDim.x)
     {
-        const int column = index % view.width;
-        const int row = index / view.width;
-        output[int64_t(view.input_index(row)) * view.width + column] = view.weight(row, column);
+        const int column = index % tile_width;
+        const int row = index / tile_width;
+        output[int64_t(view.input_index(row)) * out_width + column] =
+            view.weight(row, col_start + column);
     }
 }
 
@@ -85,14 +87,16 @@ static __global__ void cutlass_repair_gptq_half_prefill(
     }
 }
 
-void QMatrix::reconstruct_gptq(float* out) const
+void QMatrix::reconstruct_gptq(float* out, int col_start, int tile_width, int out_width) const
 {
     constexpr int threads = 256;
-    const int64_t elements = int64_t(height) * width;
+    const int tile = tile_width > 0 ? tile_width : width;
+    const int out_width_eff = out_width > 0 ? out_width : width;
+    const int64_t elements = int64_t(height) * tile;
     if (elements == 0) return;
     const int blocks = std::min<int64_t>((elements + threads - 1) / threads, 4096);
     cutlass_reconstruct_gptq_float<<<blocks, threads, 0, at::cuda::getCurrentCUDAStream()>>>(
-        gptq_decode_view(*this), out);
+        gptq_decode_view(*this), out, col_start, tile, out_width_eff);
 }
 
 void QMatrix::repair_gptq_prefill(const half* input, half* out, float* wide_out, int rows) const
