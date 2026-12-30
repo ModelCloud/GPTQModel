@@ -218,12 +218,12 @@ can exceed 65,535 rows.
 | Contract | Behavior |
 | --- | --- |
 | Selection | Explicit NVIDIA backend with CUDA Python bindings and NVRTC. AUTO stays on the portable kernel. |
-| Layout | Contiguous FP16, BF16 or FP32 input rows, byte-packed codes and FP32 checkpoint metadata. Bias can have an arbitrary stride. |
+| Layout | Contiguous, row-strided and non-viewable FP16, BF16 or FP32 activation rows. Row-strided views pass row and column strides; non-viewable leading layouts of up to four dimensions resolve row offsets from scalar sizes and strides inside the kernel. Byte-packed codes and FP32 checkpoint metadata. Bias can have an arbitrary stride. |
 | Rotation | Up to 8192 input columns and 128 odd chunks. For multiple chunks the power-of-two chunk width must be at most 1024. |
-| Resources | One row per tile below 16 rows. Prefill shares a decoded tile across up to four rows while keeping the FP32 rotation buffer at or below 32 KiB. |
+| Resources | One row per tile below 16 rows. Prefill shares a decoded tile across up to four rows while keeping the FP32 rotation buffer at or below 32 KiB. The activation is read in place, with no full staging copy for supported non-contiguous layouts. |
 | Numerics | FP32 rotation, dot product, tail and bias. One final cast to the input dtype. No atomics. |
-| Execution | Current CUDA device and stream of the input. Eager execution only. Unsupported widths and noncanonical metadata layouts use Torch. |
-| Verification | [Decoder tests](../tests/kernels/test_tetra_cuda_linear.py) compare with independent Torch decoding, including partial tiles, strided bias, oversized widths and large batches. |
+| Execution | Current CUDA device and stream of the input. Eager execution only. Unsupported widths and noncanonical metadata layouts use Torch. Small non-viewable batches (below 32 rows) or deeper than four leading dimensions stage a short contiguous copy. |
+| Verification | [Decoder tests](../tests/kernels/test_tetra_cuda_linear.py) compare with independent Torch decoding, including partial tiles, strided bias, oversized widths, large batches and non-contiguous row layouts. |
 
 
 On NVIDIA GB10, the CUDA launcher beat the previous Triton launcher for 1,
@@ -236,6 +236,21 @@ synthetic packed weights, so the medians describe this operation alone.
 | 1024 × 1024 | FP16 | 421.30 → 54.43 µs | 903.66 → 221.73 µs |
 | 1024 × 1024 | BF16 | 422.80 → 53.92 µs | 905.68 → 227.20 µs |
 | 4096 × 4096 | FP32 | 31942.90 → 139.36 µs | 33384.80 → 6118.34 µs |
+
+Non-contiguous activations are no longer flattened through a full contiguous
+staging copy.  The launcher classifies contiguous rows, row-strided views and
+non-viewable leading layouts, passing the strides or up to four leading shape
+and stride scalars to the same kernel; only small non-viewable batches or
+deeper leading ranks keep a short staging copy.  The packed buffers, launch
+geometry, arithmetic order and output dtype are unchanged.  See
+[Tetra CUDA strided-row staging scratch](kernel-scratch-lifecycle.md#tetra-cuda-strided-row-staging-scratch).
+
+| Aspect (4096 × 4096 FP16, row-strided) | Before | After |
+| --- | ---: | ---: |
+| Staging copy per 512-row forward | 4.0 MiB | 0.0 MiB |
+| Peak above resident inputs, 512 rows | 8.0 MiB | 4.0 MiB |
+| Peak above resident inputs, 2048 rows | 32.0 MiB | 16.0 MiB |
+| 2048-row median latency | 46.304 ms | 46.407 ms |
 
 `TetraLinear` and `TetraCudaLinear` keep only the packed payload: `codes`
 (`uint8` `[out, nblocks, 6]`, little-endian words), `row_scales`,

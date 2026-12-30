@@ -335,9 +335,9 @@ def test_cuda_prefill_reuses_packed_decode_across_rows(monkeypatch):
     launched = []
     kernel = tetra_cuda_kernel._kernel
 
-    def recorded(device, dtype, width, bm, tile):
+    def recorded(device, dtype, width, bm, tile, mode):
         launched.append((bm, tile))
-        return kernel(device, dtype, width, bm, tile)
+        return kernel(device, dtype, width, bm, tile, mode)
 
     monkeypatch.setattr(tetra_cuda_kernel, "_kernel", recorded)
     with torch.inference_mode():
@@ -371,3 +371,113 @@ def test_native_forward_rejects_short_checkpoint_buffers():
     fused.codes = fused.codes[:-1]
     with pytest.raises(ValueError, match="Tetra CUDA requires"):
         fused(torch.randn(1, 49, device="cuda"))
+
+
+def _layout_mode(x):
+    from gptqmodel.quantization.tetra_cuda_kernel import _layout
+
+    _, mode, *_ = _layout(x, x.shape[-1], x.numel() // x.shape[-1])
+    return mode
+
+
+def test_strided_layout_modes():
+    from gptqmodel.quantization.tetra_cuda_kernel import (
+        _CONTIGUOUS,
+        _ROW_STRIDE_MIN_ROWS,
+        _ROW_STRIDES,
+        _STRIDED_ROWS,
+    )
+
+    width = 120
+    contiguous = torch.randn(64, width)
+    assert _layout_mode(contiguous) == _CONTIGUOUS
+
+    row_strided = torch.randn(64, width * 2)[:, ::2]
+    assert _layout_mode(row_strided) == _STRIDED_ROWS
+
+    expanded = torch.randn(1, width).expand(64, width)
+    assert _layout_mode(expanded) == _STRIDED_ROWS
+
+    transposed = torch.randn(32, 2, width).transpose(0, 1)
+    assert _layout_mode(transposed) == _ROW_STRIDES
+
+    # Small non-viewable batches keep the short contiguous staging copy.
+    small = torch.randn(2, 2, width).transpose(0, 1)
+    assert small.numel() // width < _ROW_STRIDE_MIN_ROWS
+    assert _layout_mode(small) == _CONTIGUOUS
+
+    # More than four leading dimensions also stage.
+    rank_six = torch.randn(2, 2, 2, 2, 2, width).permute(1, 0, 2, 3, 4, 5)
+    assert _layout_mode(rank_six) == _CONTIGUOUS
+
+
+def _peak_bytes(fn) -> int:
+    fn()
+    torch.cuda.synchronize()
+    torch.cuda.empty_cache()
+    torch.cuda.reset_peak_memory_stats()
+    baseline = torch.cuda.memory_allocated()
+    output = fn()
+    torch.cuda.synchronize()
+    peak = torch.cuda.max_memory_allocated() - baseline
+    del output
+    torch.cuda.empty_cache()
+    return peak
+
+
+def _layout_input(layout, rows, width, dtype):
+    if layout == "row_strided":
+        return torch.randn(rows, width * 2, dtype=dtype)[:, ::2]
+    if layout == "expanded_rows":
+        return torch.randn(1, width, dtype=dtype).expand(rows, width)
+    if layout == "transposed_3d":
+        return torch.randn(rows // 2, 2, width, dtype=dtype).transpose(0, 1)
+    if layout == "transposed_4d":
+        return torch.randn(2, 2, rows // 4, width, dtype=dtype).permute(1, 0, 2, 3)
+    if layout == "transposed_6d":
+        return torch.randn(2, 2, 2, 2, 2, width, dtype=dtype).permute(1, 0, 2, 3, 4, 5)
+    raise AssertionError(layout)
+
+
+@requires_gpu
+@pytest.mark.parametrize(
+    "layout,rows",
+    (
+        ("row_strided", 64),
+        ("expanded_rows", 64),
+        ("transposed_3d", 64),
+        ("transposed_4d", 64),
+        ("transposed_6d", 32),
+    ),
+)
+@pytest.mark.parametrize("dtype", (torch.float16, torch.float32))
+def test_noncontiguous_rows_match_contiguous_oracle(layout, rows, dtype):
+    linear = nn.Linear(120, 64, bias=True)
+    reference, fused = _build_pair(linear, _synthetic_result(120, 64), dtype)
+    reference, fused = reference.cuda(), fused.cuda()
+    source = _layout_input(layout, rows, 120, dtype).cuda()
+    with torch.inference_mode():
+        expected = fused(source.contiguous())
+        actual = fused(source)
+        oracle = reference(source)
+    assert torch.equal(actual, expected)
+    torch.testing.assert_close(actual, oracle, rtol=2e-3, atol=2e-3)
+
+
+@requires_gpu
+@pytest.mark.parametrize("layout", ("row_strided", "transposed_3d"))
+def test_strided_forward_does_not_stage_full_activation(layout):
+    in_features, out_features, rows = 2048, 2048, 1024
+    linear = nn.Linear(in_features, out_features, bias=False)
+    _, fused = _build_pair(linear, _synthetic_result(in_features, out_features), torch.float16)
+    fused = fused.cuda()
+    source = _layout_input(layout, rows, in_features, torch.float16).cuda()
+    output_bytes = rows * out_features * 2
+    with torch.inference_mode():
+        expected = fused(source.contiguous())
+        actual = fused(source)
+        assert torch.equal(actual, expected)
+        peak = _peak_bytes(lambda: fused(source))
+    # The pre-fix forward allocated a full activation copy beside the output
+    # (2x output bytes here).  The direct kernel reads the strided layout.
+    assert peak <= output_bytes + 512 * 1024, f"strided forward peak was {peak / 2**20:.1f} MiB"

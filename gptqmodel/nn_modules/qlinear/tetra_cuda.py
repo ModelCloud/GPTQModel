@@ -82,10 +82,12 @@ class TetraCudaLinear(TetraLinear):
             if tensor.device != x.device or tensor.dtype != dtype or (name != "bias" and not tensor.is_contiguous()):
                 return super().forward(x)
 
-        flat = x.reshape(-1, self.in_features).contiguous()
-        with torch.cuda.device(flat.device):
+        # Hand the activation view to the kernel unchanged so it can consume
+        # contiguous, row-strided and non-viewable row layouts without a full
+        # contiguous staging copy.
+        with torch.cuda.device(x.device):
             out = tetra_cuda_forward(
-                flat,
+                x,
                 self.codes,
                 self.row_scales,
                 self.gain_centroids,

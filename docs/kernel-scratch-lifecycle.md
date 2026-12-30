@@ -4719,6 +4719,94 @@ noise floor.  The regression is
 On the unmodified base both new FP16/BF16 bounds and both tiled epilogue
 bounds fail (six failures, with the FP32 control passing).
 
+## Tetra CUDA strided-row staging scratch
+
+`TetraCudaLinear.forward` used to call `x.reshape(-1, in_features).contiguous()`
+before every fused launch.  For a non-contiguous activation (a sliced column
+view, a transposed 3-D or 4-D tensor, or an expanded row view) that allocated
+a full `rows x in_features` staging copy beside the output, even though the
+kernel reads each activation row once.  The fused kernel itself already bound
+its shared rotation buffer to 32 KiB per CTA; the remaining transient cost was
+this host-side staging copy.
+
+The launcher now classifies the activation layout in
+`gptqmodel/quantization/tetra_cuda_kernel.py`.  Contiguous rows keep the flat
+kernel.  A row-strided view passes its row and column strides directly.  A
+non-viewable leading layout (for example a transposed 3-D activation) passes
+up to four leading sizes and strides as scalar kernel arguments, and the
+kernel resolves each row's storage offset from them.  Small non-viewable
+batches (fewer than 32 rows) and layouts with more than four leading
+dimensions keep the short contiguous copy, where staging a few KiB is cheaper
+than the extra layout arithmetic.  The packed buffers, output dtype, launch
+geometry and arithmetic order are unchanged, and no row-offset tensor or
+workspace is allocated.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Old Tetra CUDA forward"]
+        X1["activation rows"] --> F1["reshape to 2-D"]
+        F1 --> C1{"contiguous?"}
+        C1 -- no --> S1["allocate M x K staging copy"]
+        S1 --> K1["cutlass_tetra_forward"]
+        C1 -- yes --> K1
+        K1 --> O1["output"]
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW["New Tetra CUDA forward"]
+        X2["activation rows"] --> L2{"_layout"}
+        L2 -- "contiguous" --> K2["cutlass_tetra_forward MODE=0"]
+        L2 -- "row-strided" --> K3["cutlass_tetra_forward MODE=1"]
+        L2 -- "non-viewable, 32 or more rows, up to 4 leading dims" --> K4["cutlass_tetra_forward MODE=2"]
+        L2 -- "small or deeper rank" --> S2["short contiguous copy"] --> K2
+        K2 --> O2["output"]
+        K3 --> O2
+        K4 --> O2
+    end
+```
+
+| Scratch | Previous lifetime | Current lifetime |
+| --- | --- | --- |
+| Contiguous activation staging copy | Allocated for every non-contiguous input before each launch, sized `M x K` elements | Not allocated for row-strided or non-viewable layouts of 32 or more rows within four leading dimensions; read directly by the kernel |
+| Row offsets for non-viewable layouts | Not applicable (full staging copy) | Resolved in kernel registers from four scalar leading sizes and strides; no device tensor |
+| Small non-viewable or deep-rank copy | Full activation copy | Kept only below 32 rows or above four leading dimensions, where the copy is a few KiB |
+
+Measured with `python -m scripts.bench_tetra_cuda_strided_scratch --device cuda:0
+--in-features 4096 --out-features 4096 --rows 1 4 16 512 2048 --rounds 4
+--iters 5 --warmup 2 --warm-gpu-seconds 0.5` (and `--in-features 8192`) on an
+idle NVIDIA GeForce RTX 4090 (GPU 3, SM89, PyTorch 2.15.0+cu132, CUDA 13.2)
+on a shared host whose load average was 4-7; GPU 3 was otherwise idle.  The
+`scripts/bench_ab.py` self-check measured 1.01x within its 3.0% noise floor.
+Peaks are CUDA allocator peaks above the resident inputs and packed buffers in
+MiB; latencies are alternating A/B medians in milliseconds.  Both arms run the
+module's dispatch checks; the legacy arm adds only the contiguous staging copy.
+
+| Layer shape (out x in) | Layout | Rows | Before peak | After peak | Before median | After median | Verdict |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | --- |
+| 4096 x 4096 | row-strided | 1 | 0.0 MiB | 0.0 MiB | 0.091 ms | 0.086 ms | 1.05x faster |
+| 4096 x 4096 | row-strided | 512 | 8.0 MiB | 4.0 MiB | 11.619 ms | 11.643 ms | within noise |
+| 4096 x 4096 | row-strided | 2048 | 32.0 MiB | 16.0 MiB | 46.304 ms | 46.407 ms | within noise |
+| 4096 x 4096 | transposed 3-D | 512 | 8.0 MiB | 4.0 MiB | 11.620 ms | 11.601 ms | within noise |
+| 4096 x 4096 | transposed 3-D | 2048 | 32.0 MiB | 16.0 MiB | 46.308 ms | 46.253 ms | within noise |
+| 4096 x 8192 | row-strided | 512 | 12.0 MiB | 4.0 MiB | 47.196 ms | 47.180 ms | within noise |
+| 4096 x 8192 | row-strided | 2048 | 48.0 MiB | 16.0 MiB | 188.186 ms | 188.516 ms | within noise |
+| 4096 x 8192 | transposed 3-D | 512 | 12.0 MiB | 4.0 MiB | 47.121 ms | 47.062 ms | within noise |
+| 4096 x 8192 | transposed 3-D | 2048 | 48.0 MiB | 16.0 MiB | 188.147 ms | 188.166 ms | within noise |
+
+The peak columns include the output tensor, so the staging copy removed by
+this change is the before-minus-after delta: 4 MiB at 512 rows and 16 MiB at
+2048 rows on a 4096 x 4096 layer, and 8 MiB and 32 MiB on a 4096 x 8192 layer.
+Small decode rows are within the 3.0% noise floor apart from the row-strided
+one-row case, where skipping the copy is a small win.  The regression is
+[tests/kernels/test_tetra_cuda_linear.py](../tests/kernels/test_tetra_cuda_linear.py):
+`test_noncontiguous_rows_match_contiguous_oracle`,
+`test_strided_forward_does_not_stage_full_activation` and
+`test_strided_layout_modes`.  On the unmodified base commit `3ae987caf`, both
+memory-bound cases fail at 8.0 MiB against the 4.5 MiB bound while the parity
+cases pass, and the layout test cannot import the new mode helper.
+
 ## Tetra, LLVQ and SqueezeLLM codec scratch
 
 The Tetra and LLVQ codecs previously expanded every packed word into full
