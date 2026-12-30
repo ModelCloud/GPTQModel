@@ -13,6 +13,11 @@ A module may fail only on a missing optional dependency: a
 `ModuleNotFoundError` for a package from an optional extra that is really not
 installed, or an `ImportError` that carries the `pip install 'gptqmodel[...]'`
 hint. Anything else (a missing name, `AttributeError`, `NameError`) fails.
+
+CUDA-only modules (NVRTC kernels) need `cuda.bindings`, which no extra
+declares: the CUDA builds of torch depend on `cuda-bindings`, the CPU builds do
+not. Those modules may fail on a missing `cuda` only when the installed torch
+does not declare it; a CUDA torch without it is a broken install and fails.
 """
 
 import os
@@ -37,6 +42,10 @@ OPTIONAL_IMPORT_ROOTS = {
     "einops": ("media", "einops"),
     "mlx": ("mlx", "mlx"),
 }
+# Import root -> distribution that the CUDA builds of torch require.
+TORCH_BUILD_IMPORT_ROOTS = {
+    "cuda": "cuda-bindings",
+}
 MEDIA_ROOTS = ",".join(root for root, (extra, _dist) in OPTIONAL_IMPORT_ROOTS.items() if extra == "media")
 
 _SCAN = """
@@ -49,6 +58,7 @@ import sys
 blocked = {name for name in sys.argv[1].split(",") if name}
 optional = set(sys.argv[2].split(","))
 packages = sys.argv[3].split(",")
+torch_build = dict(item.split("=", 1) for item in sys.argv[4].split(",") if item)
 
 if blocked:
     original_find_spec = importlib.util.find_spec
@@ -72,6 +82,26 @@ def absent(root):
     return root in blocked or importlib.util.find_spec(root) is None
 
 
+def torch_requires(dist):
+    from importlib.metadata import requires
+
+    from packaging.requirements import Requirement
+
+    for line in requires("torch") or []:
+        req = Requirement(line)
+        if req.name.lower() == dist and (req.marker is None or req.marker.evaluate({"extra": ""})):
+            return True
+    return False
+
+
+def allowed_missing(root):
+    if root in optional:
+        return absent(root)
+    if root in torch_build:
+        return absent(root) and not torch_requires(torch_build[root])
+    return False
+
+
 count, failures = 0, []
 for package in packages:
     module = importlib.import_module(package)
@@ -81,7 +111,7 @@ for package in packages:
             importlib.import_module(info.name)
         except ModuleNotFoundError as exc:
             root = (exc.name or "").split(".")[0]
-            if not (root in optional and absent(root)):
+            if not allowed_missing(root):
                 failures.append(f"{info.name}: {type(exc).__name__}: {exc}")
         except ImportError as exc:
             if "pip install 'gptqmodel[" not in str(exc):
@@ -107,11 +137,38 @@ def test_optional_import_roots_are_optional_extras():
         assert dist in declared, f"{dist} ({root}) is not declared in the `{extra}` extra"
 
 
-@pytest.mark.parametrize("blocked", ["", MEDIA_ROOTS, "triton"], ids=["installed", "without-media", "without-triton"])
-def test_every_port_module_imports(blocked):
+def _scan(blocked):
     env = {**os.environ, "CUDA_VISIBLE_DEVICES": "", "HF_HUB_OFFLINE": "1"}
-    result = subprocess.run(
-        [sys.executable, "-s", "-c", textwrap.dedent(_SCAN), blocked, ",".join(OPTIONAL_IMPORT_ROOTS), ",".join(PACKAGES)],
+    return subprocess.run(
+        [
+            sys.executable, "-s", "-c", textwrap.dedent(_SCAN), blocked, ",".join(OPTIONAL_IMPORT_ROOTS),
+            ",".join(PACKAGES), ",".join(f"{root}={dist}" for root, dist in TORCH_BUILD_IMPORT_ROOTS.items()),
+        ],
         cwd=ROOT, env=env, capture_output=True, text=True, timeout=600,
     )
+
+
+def _torch_requires(dist):
+    from importlib.metadata import requires
+
+    for line in requires("torch") or []:
+        req = Requirement(line)
+        if req.name.lower() == dist and (req.marker is None or req.marker.evaluate({"extra": ""})):
+            return True
+    return False
+
+
+@pytest.mark.parametrize("blocked", ["", MEDIA_ROOTS, "triton"], ids=["installed", "without-media", "without-triton"])
+def test_every_port_module_imports(blocked):
+    result = _scan(blocked)
     assert result.returncode == 0, result.stderr[-6000:]
+
+
+def test_cuda_torch_without_cuda_bindings_is_reported():
+    # The `cuda` allowance covers CPU torch builds only. A CUDA torch declares
+    # `cuda-bindings`, so its absence there is a broken install and must fail.
+    if not _torch_requires("cuda-bindings"):
+        pytest.skip("this torch build does not declare cuda-bindings")
+    result = _scan("cuda")
+    assert result.returncode != 0
+    assert "gptqmodel_torch._nvrtc: ModuleNotFoundError" in result.stderr, result.stderr[-3000:]
