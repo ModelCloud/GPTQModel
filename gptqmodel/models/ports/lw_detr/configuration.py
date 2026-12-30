@@ -8,6 +8,12 @@ from ..runtime import SubConfigSpec
 class LwDetrVisionConfig(DepthAnythingDinoV2Config):
     model_type = "lw_detr_vit"
     attribute_map = {"layerscale_value": "cae_init_values"}
+    image_size: int = 1024
+    patch_size: int = 16
+    hidden_size: int = 192
+    num_hidden_layers: int = 6
+    num_attention_heads: int = 12
+    out_indices: list[int] | tuple[int, ...] = (2, 4, 6)
     cae_init_values: float = 0.1
     num_windows_side: int = 4
     num_windows: int = 16
@@ -19,7 +25,11 @@ class LwDetrVisionConfig(DepthAnythingDinoV2Config):
         super().__post_init__(**kwargs)
         if self.windows_side < 1 or self.windows != self.windows_side**2:
             raise ValueError("LW-DETR requires a square grid of windows")
-        if not self.use_absolute_position_embeddings or self.pretrain_image_size % self.patch_size:
+        if (
+            not self.use_absolute_position_embeddings
+            or self.pretrain_image_size < self.patch_size
+            or self.pretrain_image_size % self.patch_size
+        ):
             raise ValueError("LW-DETR requires a square pretrained patch grid")
 
 
@@ -51,7 +61,11 @@ class LwDetrConfig(ModelingConfig):
     projector_out_channels: int = 256
 
     def __post_init__(self, **kwargs):
-        if isinstance(self.backbone_config, dict):
+        if self.backbone_config is None:
+            self.backbone_config = LwDetrVisionConfig()
+        elif isinstance(self.backbone_config, dict):
+            if self.backbone_config.get("model_type", "lw_detr_vit") != "lw_detr_vit":
+                raise ValueError("LW-DETR requires a windowed ViT backbone")
             self.backbone_config = LwDetrVisionConfig.from_dict(self.backbone_config)
         super().__post_init__(**kwargs)
         if not isinstance(self.backbone_config, LwDetrVisionConfig):

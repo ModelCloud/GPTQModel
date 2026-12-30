@@ -38,6 +38,16 @@ def test_released_inventory_and_window_plan():
         assert LwDetrQModel.awq_fold_declarations(None, layer) == []
 
 
+def test_single_scale_backbone_configuration():
+    assert LwDetrConfig().backbone_config.layers_hidden == 6
+    with pytest.raises(ValueError, match="single-scale"):
+        LwDetrConfig(num_feature_levels=2)
+    with pytest.raises(ValueError, match="windowed ViT"):
+        LwDetrConfig(backbone_config={"model_type": "dinov2"})
+    with pytest.raises(ValueError, match="pretrained patch grid"):
+        LwDetrConfig(backbone_config={"pretrain_image_size": 0})
+
+
 def _model():
     config = LwDetrConfig(
         backbone_config={
