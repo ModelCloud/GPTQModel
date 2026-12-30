@@ -6999,8 +6999,12 @@ class AWQProcessor(RotaryReplayMixin, LoopProcessor):
             raise ValueError(
                 f"AWQ OSAQ module `{module_label}` has no calibration rows for its Hessian."
             )
+        # MPS cannot allocate the default FP64 Gram. Stage only one chunk at a time.
+        device = rows.device
+        if device.type == "mps" and work_dtype == torch.float64:
+            device = torch.device("cpu")
         hessian = torch.zeros(
-            (columns, columns), dtype=work_dtype, device=rows.device
+            (columns, columns), dtype=work_dtype, device=device
         )
         bytes_per_row = max(
             1, columns * torch.empty((), dtype=work_dtype).element_size()
@@ -7015,6 +7019,8 @@ class AWQProcessor(RotaryReplayMixin, LoopProcessor):
                     f"AWQ OSAQ activation features for `{module_label}` contain "
                     "non-finite values."
                 )
+            if chunk.device != device:
+                chunk = chunk.cpu()
             work = chunk.to(dtype=work_dtype)
             hessian.addmm_(work.transpose(0, 1), work)
         hessian.div_(float(total_rows))

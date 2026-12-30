@@ -666,3 +666,18 @@ def test_adding_dead_channels_leaves_live_output_invariant():
         return_aux=True,
     )
     assert single_live.weight[0, 0].item() == pytest.approx(1e-3 / (1.0 + 1e-3), abs=1e-12)
+
+
+@pytest.mark.skipif(not torch.backends.mps.is_available(), reason="requires MPS")
+@pytest.mark.parametrize("rows,energy", [(1, 1.), (1, 0.), (0, 1.)])
+def test_osaq_mps_fp64_auxiliaries_stay_on_cpu(rows, energy):
+    weight = torch.tensor([[4., 1., -1.]])[:rows]
+    hessian = torch.diag(torch.tensor([1., 4., 9.])) * energy
+    expected = osaq_preprocess(weight, hessian, return_aux=True)
+    actual = osaq_preprocess(weight.to("mps"), hessian.to("mps"), return_aux=True)
+    assert actual.weight.device.type == "mps" and actual.weight.dtype == weight.dtype
+    assert torch.equal(actual.weight.cpu(), expected.weight)
+    for name in ("coefficients", "basis"):
+        aux = getattr(actual, name)
+        assert aux.device.type == "cpu" and aux.dtype == torch.float64
+        assert torch.equal(aux, getattr(expected, name))

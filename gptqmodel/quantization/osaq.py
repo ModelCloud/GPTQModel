@@ -180,6 +180,8 @@ def _select_basis(
 ) -> tuple[torch.Tensor, torch.Tensor, int, float, float, float]:
     """Symmetrize, eigendecompose in FP64, and select the low-curvature basis."""
 
+    if hessian.device.type == "mps":
+        hessian = hessian.cpu()
     h = safe_move_to(hessian, compute_device, dtype=torch.float64, copy=True)
     if not _all_finite(h):
         raise ValueError("OSAQ received non-finite Hessian values.")
@@ -294,7 +296,7 @@ def osaq_preprocess(
             ``H = X^T X / T`` units. Eigenvectors and K are invariant to a
             positive scale; diagnostics use the scaled energy.
         return_aux: Return the basis and coefficient matrix for tests or
-            diagnostics. Production callers should leave it off.
+            diagnostics. FP64 auxiliaries for MPS weights stay on CPU.
 
     Returns:
         An :class:`OSAQResult` holding a corrected copy of ``weight`` in the
@@ -337,6 +339,10 @@ def osaq_preprocess(
         # Run the arithmetic on the host and move the corrected copy back.
         compute_device = torch.device("cpu")
 
+    aux_device = weight.device
+    if aux_device.type == "mps" and work_dtype == torch.float64:
+        aux_device = torch.device("cpu")
+
     basis_fp64, _, k, total_energy, selected_energy, energy_fraction = _select_basis(
         hessian,
         gamma=gamma,
@@ -353,12 +359,12 @@ def osaq_preprocess(
             energy_fraction=0.0,
             skipped=True,
             coefficients=(
-                torch.empty((rows, 0), dtype=work_dtype, device=weight.device)
+                torch.empty((rows, 0), dtype=work_dtype, device=aux_device)
                 if return_aux
                 else None
             ),
             basis=(
-                torch.empty((0, columns), dtype=work_dtype, device=weight.device)
+                torch.empty((0, columns), dtype=work_dtype, device=aux_device)
                 if return_aux
                 else None
             ),
@@ -375,12 +381,12 @@ def osaq_preprocess(
             energy_fraction=energy_fraction,
             skipped=False,
             coefficients=(
-                torch.empty((0, k), dtype=work_dtype, device=weight.device)
+                torch.empty((0, k), dtype=work_dtype, device=aux_device)
                 if return_aux
                 else None
             ),
             basis=(
-                safe_move_to(basis, weight.device, copy=True) if return_aux else None
+                safe_move_to(basis, aux_device, copy=True) if return_aux else None
             ),
         )
         return result
@@ -405,7 +411,10 @@ def osaq_preprocess(
 
     for start in range(0, rows, chunk_rows):
         stop = min(rows, start + chunk_rows)
-        w_chunk = safe_move_to(weight[start:stop], compute_device, dtype=work_dtype)
+        w_chunk = weight[start:stop]
+        if w_chunk.device.type == "mps" and work_dtype == torch.float64:
+            w_chunk = w_chunk.cpu()
+        w_chunk = safe_move_to(w_chunk, compute_device, dtype=work_dtype)
         if not _all_finite(w_chunk):
             raise ValueError("OSAQ received non-finite values after dtype conversion.")
         absolute = w_chunk.abs()
@@ -454,8 +463,8 @@ def osaq_preprocess(
     coefficients_out = None
     basis_out = None
     if return_aux:
-        coefficients_out = safe_move_to(coefficients_full, weight.device, copy=True)
-        basis_out = safe_move_to(basis, weight.device, copy=True)
+        coefficients_out = safe_move_to(coefficients_full, aux_device, copy=True)
+        basis_out = safe_move_to(basis, aux_device, copy=True)
 
     return OSAQResult(
         weight=output,

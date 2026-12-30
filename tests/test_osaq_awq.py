@@ -179,3 +179,21 @@ def test_awq_osaq_dynamic_disable_and_override():
     )
     assert torch.equal(override_wq, reference_wq)
     assert override_state["osaq_diagnostics"]["k"] > 0
+
+
+@pytest.mark.skipif(not torch.backends.mps.is_available(), reason="requires MPS")
+def test_awq_osaq_mps_default_precision_matches_cpu():
+    features = torch.tensor([[1., 0., 0.], [0., 2., 0.], [0., 0., 3.]])
+    weight = torch.tensor([[4., 1., -1.]])
+    processor = object.__new__(AWQProcessor)
+
+    def correct(device):
+        return processor._apply_osaq_to_module(
+            _named_stub(), "proj", {"proj": features.to(device)}, weight.to(device), 3, cfg=OSAQConfig(),
+        )
+
+    expected = correct("cpu")
+    assert not torch.equal(expected, weight)
+    actual = correct("mps")
+    assert actual.device.type == "mps" and actual.dtype == weight.dtype
+    assert torch.equal(actual.cpu(), expected)

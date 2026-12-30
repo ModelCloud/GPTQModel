@@ -144,7 +144,8 @@ The eigensolve and row solves are bounded by the input matrix size; row work
 is chunked by an internal byte budget, and the solver returns only the
 corrected copy unless diagnostics request auxiliary tensors. Production calls
 leave auxiliary tensors disabled. MPS runs the float64 spectral and row
-arithmetic on the host and returns the corrected copy to the source device.
+arithmetic on the host and returns the corrected copy to the source device. For MPS inputs, AWQ builds its FP64 Gram
+on the CPU in chunks. Optional FP64 basis and coefficient tensors stay on the CPU.
 
 ## Source map
 
