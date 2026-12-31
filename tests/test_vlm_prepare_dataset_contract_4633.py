@@ -235,7 +235,8 @@ def test_conversation_path_rejects_concat_size(cls):
         )
 
 
-def test_voxtral_realtime_preserves_pretokenized_and_processor_rows():
+@pytest.mark.parametrize("container", ["mapping", "generator", "torch_dataset"])
+def test_voxtral_realtime_preserves_pretokenized_and_processor_rows(container):
     model = _make_model(definitions.VoxtralRealtimeQModel)
     pretokenized = model.prepare_dataset(
         [{"input_ids": list(range(12)), "attention_mask": [1] * 12}],
@@ -248,13 +249,40 @@ def test_voxtral_realtime_preserves_pretokenized_and_processor_rows():
     row = {
         "input_ids": torch.tensor([[1, 2]]),
         "attention_mask": torch.tensor([[1, 1]]),
-        "input_features": torch.zeros(1, 6),
+        "input_features": torch.arange(12).reshape(1, 2, 6).float(),
     }
+    if container == "mapping":
+        dataset = row
+    elif container == "generator":
+        dataset = iter([row])
+    else:
+        datasets = pytest.importorskip("datasets")
+        dataset = datasets.Dataset.from_dict({key: [value.tolist()] for key, value in row.items()}).with_format("torch")
 
-    batches = model.prepare_dataset((item for item in [row]), batch_size=1)
+    batches = model.prepare_dataset(dataset, batch_size=1)
 
     assert batches[0]["input_ids"].tolist() == [[1, 2, 99]]
     assert batches[0]["attention_mask"].tolist() == [[1, 1, 1]]
+    torch.testing.assert_close(batches[0]["input_features"], row["input_features"])
+
+
+@pytest.mark.parametrize("container", ["dataframe", "pandas", "arrow"])
+def test_voxtral_realtime_keeps_tabular_token_rows(container, monkeypatch):
+    cls = definitions.VoxtralRealtimeQModel
+    monkeypatch.setattr(cls, "load_processor", _fail_load_processor, raising=False)
+    model = _make_model(cls)
+    tokens = [list(range(1, 13)), list(range(20, 34))]
+    masks = [[1] * 12, [1] * 6 + [0] + [1] * 7]
+    columns = {"input_ids": tokens, "attention_mask": masks}
+    if container == "dataframe":
+        dataset = pytest.importorskip("pandas").DataFrame(columns)
+    else:
+        dataset = pytest.importorskip("datasets").Dataset.from_dict(columns).with_format(container)
+
+    batches = model.prepare_dataset(dataset, batch_size=1)
+
+    assert [batch["input_ids"].tolist() for batch in batches] == [[row] for row in tokens]
+    assert [batch["attention_mask"].tolist() for batch in batches] == [[row] for row in masks]
 
 
 @pytest.mark.parametrize(
