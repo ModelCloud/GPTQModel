@@ -1031,7 +1031,7 @@ class TorchLinear(PackableQuantLinear):
         # If the kernel inherits Torch kernel only for training and can do its own inference in v1 (IPEX, Marlin) then
         # we can support training for all these v1 kernels by enabling this flag. We need to switch qzero states
         # by overriding module train() and swapping qzero back between v1 and v2 (Torch kernel requires v2)
-        if (KERNEL_FEATURE.TRAINING_USE_TORCH_KERNEL in self.SUPPORTS):
+        if KERNEL_FEATURE.TRAINING_USE_TORCH_KERNEL in self.SUPPORTS:
             # training starts
             if mode:
                 # one time clone v1 qzeros and save both v1 and v2 qzeros in memory

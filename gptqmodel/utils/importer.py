@@ -617,7 +617,7 @@ def get_kernel_backends(cls: Type[BaseQuantLinear], quant_method: Optional[METHO
 def _declares_format(cls: Type[BaseQuantLinear], fmt: FORMAT) -> bool:
     """Whether ``cls`` declares support for ``fmt`` (enum or string key)."""
 
-    formats = getattr(getattr(cls, "CONSTRAINTS", None), "formats", None) or {}
+    formats = cls.CONSTRAINTS.formats or {}
     if fmt in formats:
         return True
     wanted = fmt.value
@@ -630,7 +630,7 @@ def _declares_format(cls: Type[BaseQuantLinear], fmt: FORMAT) -> bool:
 def _declares_method(cls: Type[BaseQuantLinear], method: METHOD) -> bool:
     """Whether ``cls`` declares support for ``method`` (enum or string entry)."""
 
-    methods = getattr(getattr(cls, "CONSTRAINTS", None), "methods", None) or ()
+    methods = cls.CONSTRAINTS.methods or ()
     if method in methods:
         return True
     wanted = method.value
@@ -1108,14 +1108,14 @@ def _kernel_declaration_triples(
 ) -> List[Tuple[BACKEND, METHOD, FORMAT]]:
     """Return the normalized ``(backend, method, format)`` triples ``cls`` claims."""
 
-    formats = getattr(getattr(cls, "CONSTRAINTS", None), "formats", None)
+    formats = cls.CONSTRAINTS.formats
     if not isinstance(formats, Mapping) or not formats:
         raise ValueError(
             f"{cls.__name__}.CONSTRAINTS.formats must be a non-empty dict of FORMAT -> priority."
         )
-    if not getattr(getattr(cls, "CONSTRAINTS", None), "backends", None):
+    if not cls.CONSTRAINTS.backends:
         raise ValueError(f"{cls.__name__}.CONSTRAINTS.backends must declare at least one backend.")
-    if not getattr(getattr(cls, "CONSTRAINTS", None), "methods", None):
+    if not cls.CONSTRAINTS.methods:
         raise ValueError(f"{cls.__name__}.CONSTRAINTS.methods must declare at least one method.")
 
     # Normalize and validate every format/priority pair before returning a
@@ -1842,7 +1842,7 @@ def _needs_shape_safe_gptq_kernel(
         return False
     if not issubclass(kernel_cls, PackedGroupedQuantLinear):
         return False
-    return (KERNEL_FEATURE.AUTO_PADDING in getattr(kernel_cls, "SUPPORTS", ())) is not True
+    return KERNEL_FEATURE.AUTO_PADDING not in getattr(kernel_cls, "SUPPORTS", ())
 
 
 class _ShapeAwareKernelMeta(type):
@@ -2113,9 +2113,8 @@ def _hf_legacy_qzeros_quant_linear(
         # declared capability set so the generated subclass passes the same
         # kernel contract as its parent.
         namespace = {
-            name: getattr(cls, name)
-            for name in dir(cls)
-            if name in ("TRAITS", "CONSTRAINTS")
+            "TRAITS": cls.TRAITS,
+            "CONSTRAINTS": cls.CONSTRAINTS,
         }
         namespace.update(
             {
@@ -2631,7 +2630,7 @@ def select_quant_linear(
             layer_contracts = list(_iter_dynamic_contracts(dynamic, bits, group_size, desc_act, sym, pack_dtype, format))
         for k, cls in allow_quant_linears:
             if not allow_marlin and marlin_backends.intersection(
-                get_kernel_backends(cls, quant_method) if getattr(getattr(cls, "CONSTRAINTS", None), "backends", None) else ()
+                get_kernel_backends(cls, quant_method) if getattr(cls.CONSTRAINTS, "backends", ()) else ()
             ):
                 if os.environ.get("DEBUG"):
                     log.info(f"skip {k} because Marlin selection is disabled")
@@ -2688,7 +2687,7 @@ def select_quant_linear(
             # kernels first so per-module loaders pick one that can be
             # fine-tuned.
             validated_qlinears.sort(
-                key=lambda cls: not bool((KERNEL_FEATURE.TRAINING in getattr(cls, "SUPPORTS", ())))
+                key=lambda cls: KERNEL_FEATURE.TRAINING not in getattr(cls, "SUPPORTS", ())
             )
 
         if len(validated_qlinears) == 0:

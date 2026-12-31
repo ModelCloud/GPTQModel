@@ -444,7 +444,7 @@ class TorchAtenLinear(PackableQuantLinear):
             # so a later `eval()` could never recover (#4907).
             self.linear_mode = None
 
-        if (KERNEL_FEATURE.TRAINING_USE_TORCH_KERNEL in self.SUPPORTS):
+        if KERNEL_FEATURE.TRAINING_USE_TORCH_KERNEL in self.SUPPORTS:
             if mode:
                 if self.qzero_format() == 1:
                     if not hasattr(self, "qzeros_data_v1"):

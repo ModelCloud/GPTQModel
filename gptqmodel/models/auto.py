@@ -1784,15 +1784,24 @@ class GPTQModel:
         from .attn_support import attn_issue
 
         issues = []
-        requested = ATTN.AUTO if attn is None else ATTN(getattr(attn, "backend", attn))
+        try:
+            requested = ATTN.AUTO if attn is None else ATTN(getattr(attn, "backend", attn))
+        except ValueError as exc:
+            issues.append(CompatibilityIssue("attn", str(exc)))
+            requested = ATTN.AUTO
         try:
             cls.capabilities(model_type, config=config).validate(model_type, requested)
         except (KeyError, ValueError) as exc:
             issues.append(CompatibilityIssue("model", str(exc)))
         else:
-            reason = attn_issue(requested, config, device, dtype, local_only=local_only)
+            try:
+                reason = attn_issue(requested, config, device, dtype, local_only=local_only)
+            except (ValueError, RuntimeError, ImportError, OSError) as exc:
+                reason = str(exc)
             if reason:
                 issues.append(CompatibilityIssue("attn", reason))
+        if "multi_select" in selection:
+            raise TypeError("compatibility checks one selection. Use list_kernels for discovery.")
         kernel = None
         try:
             kernel = select_quant_linear(

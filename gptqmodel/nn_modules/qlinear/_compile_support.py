@@ -206,7 +206,7 @@ def graph_capture_safe(kernel: Any) -> bool:
     even though it inherits the hook from ``GGUFTorchLinear``.
     """
 
-    declared = bool((KERNEL_FEATURE.GRAPH_CAPTURE in getattr(kernel, "SUPPORTS", ())))
+    declared = KERNEL_FEATURE.GRAPH_CAPTURE in getattr(kernel, "SUPPORTS", ())
     if not isinstance(kernel, type) and declared:
         refine = getattr(kernel, "supports_graph_capture", None)
         if callable(refine):
@@ -223,7 +223,7 @@ def reaches_level(kernel: Any, level: COMPILE_LEVEL) -> bool:
 def supports_compiled_generation(kernel: Any) -> bool:
     """The #4669 policy answer: is a compiled generation path not a pessimization?"""
 
-    return bool((KERNEL_FEATURE.COMPILE in getattr(kernel, "SUPPORTS", ())))
+    return KERNEL_FEATURE.COMPILE in getattr(kernel, "SUPPORTS", ())
 
 
 def compile_policy_reason(kernel: Any) -> Optional[str]:

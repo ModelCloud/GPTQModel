@@ -188,14 +188,14 @@ def test_qqq_marlin_kernel_declares_cuda_only():
     assert DEVICE.ROCM not in qqq_module.QQQLinear.CONSTRAINTS.devices
     # The portable kernel is the ROCm/CPU replacement. Explicit families keep
     # it available on every supported backend without admitting XLA by accident.
-    assert qqq_module.QQQTorchLinear.CONSTRAINTS.devices == [
+    assert qqq_module.QQQTorchLinear.CONSTRAINTS.devices == (
         DEVICE.CPU,
         DEVICE.CUDA,
         DEVICE.ROCM,
         DEVICE.XPU,
         DEVICE.NPU,
         DEVICE.MPS,
-    ]
+    )
 
 
 def test_qqq_linear_rejects_rocm_with_actionable_error(monkeypatch):

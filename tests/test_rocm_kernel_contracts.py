@@ -181,7 +181,7 @@ def test_platform_restricted_kernels_declare_reachable_families():
 def test_specialized_loader_kernel_declarations(cls, devices):
     # These nn.Module implementations use dedicated loader paths rather than
     # BaseQuantLinear's registry; their device contracts must be explicit too.
-    assert cls.CONSTRAINTS.devices == devices
+    assert cls.CONSTRAINTS.devices == tuple(devices)
 
 
 @pytest.mark.parametrize("is_rocm", [False, True])

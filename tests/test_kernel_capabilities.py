@@ -6,7 +6,7 @@ from dataclasses import FrozenInstanceError
 import pytest
 import torch
 
-from gptqmodel import KERNEL_FEATURE, KERNEL_TRAIT, GPTQModel
+from gptqmodel import KERNEL_FEATURE, KERNEL_TRAIT, Flash4Attn, GPTQModel
 from gptqmodel.models._const import DEVICE
 from gptqmodel.nn_modules.qlinear import GroupedQuantLinear, PackedGroupedQuantLinear, WeightOnlyQuantLinear
 from gptqmodel.nn_modules.qlinear.torch import TorchLinear
@@ -58,3 +58,11 @@ def test_compatibility_collects_independent_failures():
     assert [i.component for i in report.issues] == ["model", "kernel"]
     assert "unknown_arch" in report.explain()
     assert "bits" in report.explain()
+
+def test_attn_rejection_is_separate_from_kernel_selection():
+    report = GPTQModel.compatibility(
+        "llama", backend="torch", attn=Flash4Attn(), device="cpu", dtype=torch.float16,
+    )
+    assert report.kernel is TorchLinear
+    assert not report.compatible
+    assert [issue.component for issue in report.issues] == ["attn"]

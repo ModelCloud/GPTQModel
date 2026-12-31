@@ -34,7 +34,7 @@ class _ScalarReadRecorder(TorchDispatchMode):
 
 def test_kernel_declarations_and_validation():
     SqueezeLLMLinear.verify_supports_params()
-    assert SqueezeLLMLinear.CONSTRAINTS.bits == list(SQUEEZELLM_BITS)
+    assert SqueezeLLMLinear.CONSTRAINTS.bits == tuple(SQUEEZELLM_BITS)
     assert SqueezeLLMLinear.CONSTRAINTS.desc_act == (False,)
     assert SqueezeLLMLinear.CONSTRAINTS.sym == (False,)
     assert SqueezeLLMLinear.CONSTRAINTS.backends == (BACKEND.SQUEEZELLM_TORCH,)

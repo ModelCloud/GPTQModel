@@ -626,7 +626,7 @@ class TorchFusedLinear(PackableQuantLinear):
             # dequantization after a later `eval()` (#4907).
             self.linear_mode = None
 
-        if (KERNEL_FEATURE.TRAINING_USE_TORCH_KERNEL in self.SUPPORTS):
+        if KERNEL_FEATURE.TRAINING_USE_TORCH_KERNEL in self.SUPPORTS:
             # training starts
             if mode:
                 # one time clone v1 qzeros and save both v1 and v2 qzeros in memory
