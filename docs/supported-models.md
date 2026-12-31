@@ -2285,6 +2285,13 @@ For a PIL image, `model(**model.processor(image)).logits` returns ImageNet
 class scores. The processor resizes the shorter side to 384 pixels and
 takes a square center crop.
 
+For standalone features, set `"architectures": ["ViTHybridModel"]` in a
+local copy of this release's `config.json` alongside the weights and processor
+settings. Load that directory with `GPTQModel.load` and read
+`model(**model.processor(image)).last_hidden_state`. Each image yields
+577 vectors of width 768, with the class token followed by 576 patch tokens.
+The encoder omits the classifier and has no pooling layer.
+
 For calibration, provide a list of `dict(model.processor(image))` samples.
 GPTQ and plain AWQ pack the six linear projections in each of 12 ViT
 blocks. The convolutional backbone, patch projection, embeddings, norms

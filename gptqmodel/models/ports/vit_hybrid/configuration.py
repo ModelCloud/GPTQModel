@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""Normalize the fixed-stride BiT profile used by the hybrid ViT classifier."""
+"""Normalize the fixed-stride BiT profile used by the hybrid ViT encoder."""
 
 from ..vit.configuration import ViTConfig
 
@@ -13,8 +13,8 @@ class ViTHybridConfig(ViTConfig):
 
     def __post_init__(self, **kwargs):
         super().__post_init__(**kwargs)
-        if self.architectures and self.architectures != ["ViTHybridForImageClassification"]:
-            raise ValueError("ViT Hybrid supports image classification only")
+        if self.architectures and self.architectures not in (["ViTHybridForImageClassification"], ["ViTHybridModel"]):
+            raise ValueError("ViT Hybrid supports image classification and feature extraction")
         spec = {
             "model_type": "bit", "layer_type": "bottleneck", "num_channels": self.channels,
             "embedding_size": 64, "num_groups": 32, "hidden_act": "relu", "depths": [3, 4, 9],
