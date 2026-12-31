@@ -571,7 +571,14 @@ def test_qesc_prepass_calibrates_multiple_routers_from_batch_slices(monkeypatch)
         torch.testing.assert_close(router.weight.detach(), expected, atol=0, rtol=0)
 
 
-def test_qesc_prepass_invalid_later_batch_leaves_all_routers_unchanged():
+@pytest.mark.parametrize(
+    "field,invalid,match",
+    [
+        ("top_indices", [[0, 0], [0, 0]], "indices"),
+        ("top_values", [[1.0, 0.0], [1e40, 0.0]], "non-finite"),
+    ],
+)
+def test_qesc_prepass_invalid_later_batch_leaves_all_routers_unchanged(field, invalid, match):
     torch.manual_seed(17)
     model = _ToyDualMoe()
     masks = [
@@ -590,11 +597,10 @@ def test_qesc_prepass_invalid_later_batch_leaves_all_routers_unchanged():
     cache = qesc.collect_qesc_teacher_cache(
         model, teacher_batches, top_k=2, device=torch.device("cpu")
     )
-    # The second batch is valid for the first router but has duplicate
-    # expert indices for the second router.
-    cache[id(model.router_b)][1]["top_indices"] = torch.tensor(
-        [[0, 0], [0, 0]], dtype=torch.int64
-    )
+    # The failure comes after the first router's solve. The FP64 case
+    # overflows only when narrowed to the solver's FP32 compute dtype.
+    dtype = torch.int64 if field == "top_indices" else torch.float64
+    cache[id(model.router_b)][1][field] = torch.tensor(invalid, dtype=dtype)
     student_hidden = [torch.randn(shape) for shape in hidden_shapes]
     processor = QESCProcessor(
         tokenizer=None,
@@ -607,7 +613,7 @@ def test_qesc_prepass_invalid_later_batch_leaves_all_routers_unchanged():
         id(router): router.weight.detach().clone()
         for router in (model.router_a, model.router_b)
     }
-    with pytest.raises(ValueError, match="indices"):
+    with pytest.raises(ValueError, match=match):
         processor.prepare_subset_forward_capture(
             layer_module=model,
             subset=subset,

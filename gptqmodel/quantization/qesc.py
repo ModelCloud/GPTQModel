@@ -81,10 +81,11 @@ def _teacher_mask_from_logits(
     *,
     device: torch.device,
     dtype: torch.dtype,
-) -> Tuple[torch.Tensor, torch.Tensor]:
+    store_values: bool = True,
+) -> Tuple[Optional[torch.Tensor], torch.Tensor]:
     """Stream Top-K in teacher precision, then convert selected values to ``dtype``."""
     rows, experts = logits.shape
-    values = torch.empty((rows, top_k), dtype=dtype, device=device)
+    values = torch.empty((rows, top_k), dtype=dtype, device=device) if store_values else None
     indices = torch.empty((rows, top_k), dtype=torch.int64, device=device)
     if rows == 0:
         return values, indices
@@ -102,7 +103,8 @@ def _teacher_mask_from_logits(
         converted_values = chunk_values.to(dtype=dtype)
         if narrows_values and not bool(torch.isfinite(converted_values).all()):
             raise ValueError("QESC teacher logits contain non-finite values.")
-        values[start:stop].copy_(converted_values)
+        if values is not None:
+            values[start:stop].copy_(converted_values)
         indices[start:stop].copy_(chunk_indices)
         del chunk, chunk_values, converted_values, chunk_indices
     return values, indices
@@ -200,12 +202,11 @@ def _qesc_chunk_tensor(
         source = metas[batch_index][key]
         if dest == 0 and source.device == device and source.dtype == dtype:
             return source[start:stop]
-        out = torch.empty((stop - start, width), dtype=dtype, device=device)
-        out.copy_(source[start:stop])
-        return out
     out = torch.empty((chunk_len, width), dtype=dtype, device=device)
     for batch_index, start, stop, dest in segments:
         source = metas[batch_index][key][start:stop]
+        if device.type == "mps" and source.dtype == torch.float64:
+            source = source.to(dtype=dtype)
         out[dest:dest + (stop - start)].copy_(source)
     return out
 
@@ -232,7 +233,7 @@ def _qesc_chunk_inputs(
         del student, teacher
     else:
         design = student
-    top_values = _qesc_chunk_tensor(
+    top_values = None if shared else _qesc_chunk_tensor(
         metas, segments, chunk_len, "top_values", top_k, compute_dtype, device
     )
     top_indices = _qesc_chunk_tensor(
@@ -532,16 +533,21 @@ def qesc_calibrate_from_batches(
                     f"QESC teacher logits expert width {teacher_logits.shape[1]} does not match "
                     f"router weight experts {experts}."
                 )
+            # CPU captures keep their prepared mask on the host. Only the
+            # current solver chunk needs to be resident on the router device.
+            mask_device = teacher_logits.device if teacher_logits.device.type == "cpu" else device
             top_values, top_indices = _teacher_mask_from_logits(
-                teacher_logits, top_k, device=device, dtype=compute_dtype
+                teacher_logits,
+                top_k,
+                device=mask_device,
+                dtype=compute_dtype,
+                store_values=variant == "frozen_teacher",
             )
         else:
             if teacher_top_values is None or teacher_top_indices is None:
                 raise ValueError(
                     "QESC teacher_top_values and teacher_top_indices must be provided together."
                 )
-            if not _isfinite_all(teacher_top_values):
-                raise ValueError("QESC teacher top-k values contain non-finite values.")
             if teacher_top_indices.shape != teacher_top_values.shape:
                 raise ValueError(
                     "QESC teacher top-k values and indices must have the same shape."
@@ -550,6 +556,11 @@ def qesc_calibrate_from_batches(
                 raise ValueError("QESC teacher top-k indices must be 2-D.")
             if teacher_top_indices.shape[0] != rows:
                 raise ValueError("QESC teacher and student row counts must match.")
+            if teacher_top_indices.shape[1] != top_k:
+                raise ValueError(
+                    f"QESC teacher top-k width {teacher_top_indices.shape[1]} does not match "
+                    f"top_k={top_k}."
+                )
             if teacher_top_indices.dtype not in (
                 torch.uint8,
                 torch.int8,
@@ -567,27 +578,25 @@ def qesc_calibrate_from_batches(
                     raise ValueError(
                         "QESC teacher top-k indices exceed the router expert count."
                     )
+            top_values = teacher_top_values
+            top_indices = teacher_top_indices
+            value_dtype = (
+                compute_dtype if top_values.dtype == torch.float64 else top_values.dtype
+            )
+            check_rows = max(1, _QESC_MASK_CHUNK_ELEMENTS // top_k)
+            for start in range(0, rows, check_rows):
+                stop = min(start + check_rows, rows)
+                values = top_values[start:stop].to(dtype=value_dtype)
+                if not bool(torch.isfinite(values).all()):
+                    raise ValueError("QESC teacher top-k values contain non-finite values.")
+                del values
                 if top_k > 1:
-                    ordered = torch.sort(
-                        teacher_top_indices, dim=-1, stable=True
-                    ).values
+                    ordered = torch.sort(top_indices[start:stop], dim=-1, stable=True).values
                     if (ordered[:, 1:] == ordered[:, :-1]).any():
                         raise ValueError(
                             "QESC teacher top-k indices must be distinct within each row."
                         )
-            if teacher_top_indices.shape[1] != top_k:
-                raise ValueError(
-                    f"QESC teacher top-k width {teacher_top_indices.shape[1]} does not match "
-                    f"top_k={top_k}."
-                )
-            top_values = teacher_top_values
-            if top_values.dtype == torch.float64 and compute_dtype == torch.float32:
-                top_values = top_values.float()
-                if not _isfinite_all(top_values):
-                    raise ValueError(
-                        "QESC teacher top-k values contain non-finite values."
-                    )
-            top_indices = teacher_top_indices
+                    del ordered
         if variant == "shared_w":
             if teacher_inputs is None:
                 raise ValueError("QESC shared_w control requires teacher_inputs.")
