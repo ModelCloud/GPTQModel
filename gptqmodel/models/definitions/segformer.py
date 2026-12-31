@@ -47,7 +47,15 @@ class SegformerClassificationQModel(SegformerQModel):
     lm_head = "classifier"
 
 
+class SegformerFeaturesQModel(SegformerQModel):
+    loader = replace(SegformerQModel.loader, model_class="gptqmodel.models.ports.segformer.modeling.SegformerModel")
+    modality = []
+    lm_head = "encoder.stages.3.norm"
+
+
 def segformer_definition(architectures):
+    if architectures and list(architectures) == ["SegformerModel"]:
+        return SegformerFeaturesQModel
     if architectures and list(architectures) == ["SegformerForImageClassification"]:
         return SegformerClassificationQModel
     if architectures and list(architectures) != ["SegformerForSemanticSegmentation"]:

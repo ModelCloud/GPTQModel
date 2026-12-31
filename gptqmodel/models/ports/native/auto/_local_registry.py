@@ -350,6 +350,7 @@ CONFIG = vendored.CONFIG | _entries({
 MODEL = vendored.MODEL | _entries({
     "data2vec-vision": "data2vec_vision.modeling.Data2VecVisionModel",
     "ijepa": "ijepa.modeling.IJepaModel",
+    "segformer": "segformer.modeling.SegformerModel",
     "vit_msn": "vit_msn.modeling.ViTMSNModel",
     "vjepa2": "vjepa2.modeling.VJEPA2Model",
     "dinov2": "dinov2.modeling.Dinov2Model",
