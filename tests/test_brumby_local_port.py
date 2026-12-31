@@ -512,3 +512,14 @@ def test_awq_quantizes_and_packs_every_supported_linear(tmp_path, hidden_size, f
     assert folded_changed, "AWQ scale search did not fold any scale"
     with torch.inference_mode():
         assert torch.isfinite(model.model(**calibration[0], use_cache=False).logits).all()
+
+
+@torch.inference_mode()
+@pytest.mark.parametrize("keep", [0, 2])
+def test_aligned_loss_with_accumulation_count(keep):
+    model = BrumbyForCausalLM(tiny_config()).eval()
+    ids = torch.tensor([[1, 4, 5, 2]])
+    targets = torch.tensor([[4, 5, 2, -100]])[:, -keep:]
+    output = model(ids, labels=ids, logits_to_keep=keep, shift_labels=targets, num_items_in_batch=6, use_cache=False)
+    expected = torch.nn.functional.cross_entropy(output.logits.float().transpose(1, 2), targets, reduction="sum") / 6
+    torch.testing.assert_close(output.loss, expected)

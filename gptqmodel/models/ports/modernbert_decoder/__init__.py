@@ -196,6 +196,8 @@ class ModernBertDecoderForCausalLM(Gemma3ModelBase, GenerationMixin):
     def forward(self, input_ids=None, labels=None, logits_to_keep=0, **kwargs):
         outputs = self.model(input_ids=input_ids, **kwargs)
         logits = self.decoder(self.lm_head(slice_logits_to_keep(outputs.last_hidden_state, logits_to_keep)))
-        loss = None if labels is None else self.loss_function(logits=logits, labels=labels, vocab_size=self.config.vocab)
+        loss = None if labels is None else self.loss_function(
+            logits=logits, labels=labels, vocab_size=self.config.vocab, **kwargs,
+        )
         return CausalLMOutputWithPast(loss=loss, logits=logits, cache=outputs.cache,
                                       hidden_states=outputs.hidden_states, attentions=outputs.attentions)

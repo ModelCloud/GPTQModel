@@ -4,6 +4,7 @@
 import json
 from pathlib import Path
 
+import pytest
 import torch
 from datashoal import SafeTensors
 from tokenizers import Tokenizer
@@ -184,3 +185,13 @@ def test_molmo3_awq_plain_quantization_packs_the_language_decoder(tmp_path):
     assert {name for name, module in model.model.named_modules() if isinstance(module, BaseQuantLinear)} == expected
     with torch.inference_mode():
         assert torch.isfinite(model.model(input_ids=ids[:1, :8], use_cache=False).logits).all()
+
+
+@pytest.mark.parametrize("keep", [0, 2])
+def test_aligned_loss_and_accumulation_count(keep):
+    model = Molmo3ForConditionalGeneration.build(tiny_molmo3_config(), attn_implementation="eager").eval()
+    ids = torch.tensor([[1, 4, 5, 2]])
+    targets = torch.tensor([[4, 5, 2, -100]])[:, -keep:]
+    output = model(ids, labels=ids, shift_labels=targets, logits_to_keep=keep, num_items_in_batch=6)
+    expected = torch.nn.functional.cross_entropy(output.logits.transpose(1, 2), targets, reduction="sum") / 6
+    torch.testing.assert_close(output.loss, expected)

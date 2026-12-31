@@ -169,11 +169,11 @@ def _pack_exllama_oracle(codes: torch.Tensor, zeros: torch.Tensor, bits: int) ->
 
     rows, columns = codes.shape
     code_rows = codes.cpu().tolist()
-    qweight = torch.zeros((rows // 8, columns), dtype=torch.int32, device=codes.device)
-    for group in range(rows // 8):
+    qweight = torch.zeros((math.ceil(rows / 8), columns), dtype=torch.int32, device=codes.device)
+    for group in range(math.ceil(rows / 8)):
         for column in range(columns):
             word = 0
-            for lane in range(8):
+            for lane in range(min(8, rows - group * 8)):
                 word |= (int(code_rows[group * 8 + lane][column]) & 15) << (4 * lane)
             qweight[group, column] = _signed32(word)
 
@@ -313,7 +313,7 @@ def test_pack_exllama_matches_reference(bits):
     assert torch.equal(actual_zeros, expected_zeros)
 
 
-@pytest.mark.parametrize("bits,rows", [(2, 10), (8, 10), (2, 33), (8, 33)])
+@pytest.mark.parametrize("bits,rows", [(4, 1), (4, 9), (4, 17), (2, 10), (8, 10), (2, 33), (8, 33)])
 def test_pack_exllama_partial_tail_matches_reference(bits, rows):
     torch.manual_seed(22)
     columns = 24
@@ -327,7 +327,7 @@ def test_pack_exllama_partial_tail_matches_reference(bits, rows):
     assert torch.equal(actual_zeros, expected_zeros)
 
 
-@pytest.mark.parametrize("bits,rows", [(2, 33), (3, 33), (5, 33), (8, 33)])
+@pytest.mark.parametrize("bits,rows", [(4, 1), (4, 9), (4, 17), (2, 33), (3, 33), (5, 33), (8, 33)])
 def test_unpack_reorder_pack_partial_tail_matches_reference(bits, rows):
     torch.manual_seed(23)
     columns = 24

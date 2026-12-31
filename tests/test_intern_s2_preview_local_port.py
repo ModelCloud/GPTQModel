@@ -465,3 +465,13 @@ def test_native_qwen3_5_moe_modules_and_device_map_split_names():
     # Every declared block must exist, or accelerate would split decoder/vision/TS layers.
     assert no_split <= present
     assert {"Qwen3_5MoeDecoderLayer", "Qwen3_5MoeVisionBlock", "InternS2PreviewTimeSeriesEncoderLayer"} <= no_split
+
+
+@pytest.mark.parametrize("keep", [0, 2])
+def test_aligned_loss_and_accumulation_count(keep):
+    model = InternS2PreviewForConditionalGeneration(tiny_config()).eval()
+    ids = torch.tensor([[1, 4, 5, 2]])
+    targets = torch.tensor([[4, 5, 2, -100]])[:, -keep:]
+    output = model(ids, labels=ids, shift_labels=targets, logits_to_keep=keep, num_items_in_batch=6)
+    expected = torch.nn.functional.cross_entropy(output.logits.transpose(1, 2), targets, reduction="sum") / 6
+    torch.testing.assert_close(output.loss, expected)

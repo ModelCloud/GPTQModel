@@ -41,6 +41,23 @@ def _solve(w, h, c, g, **kwargs):
     return solve_kronq_weight(w, h, c, g, **args)
 
 
+@pytest.mark.parametrize("device", ["cpu"] + (["cuda"] if torch.cuda.is_available() else []))
+def test_hadamard_solve_accepts_trainable_projection(device):
+    layer = torch.nn.Linear(16, 16, bias=False, device=device)
+    original = layer.weight.detach().clone()
+    hessian = torch.eye(16, device=device)
+    covariance = torch.eye(16, device=device)
+    expected = solve_kronq_weight(original, hessian, gradient_cov=covariance)
+    with torch.enable_grad():
+        actual = solve_kronq_weight(layer.weight, hessian, gradient_cov=covariance)
+        assert torch.is_grad_enabled()
+    assert layer.weight.requires_grad
+    assert torch.equal(layer.weight, original)
+    assert not actual.quantized_weight.requires_grad
+    assert torch.equal(actual.codes, expected.codes)
+    assert torch.equal(actual.quantized_weight, expected.quantized_weight)
+
+
 def test_solve_roundtrip_and_buffer_contract():
     w, h, c, g = _fixture()
     result = _solve(w, h, c, g)
@@ -349,3 +366,14 @@ def test_solve_kronq_weight_ignores_ambient_autocast(device):
             assert observed is None
         else:
             torch.testing.assert_close(observed, expected, rtol=0, atol=0)
+
+
+def test_solve_accepts_live_linear_weight():
+    _, h, c, g = _fixture()
+    weight = torch.nn.Linear(8, 4, bias=False).weight
+    original = weight.detach().clone()
+    expected = _solve(original, h, c, g, rotation="none")
+    actual = _solve(weight, h, c, g, rotation="none")
+    assert torch.equal(weight, original)
+    assert torch.equal(actual.codes, expected.codes)
+    assert torch.equal(actual.quantized_weight, expected.quantized_weight)

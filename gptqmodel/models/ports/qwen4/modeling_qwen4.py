@@ -357,7 +357,7 @@ class Qwen4Head(Qwen4ExpModelBase):
     _can_compile_fullgraph = False
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
     _no_split_modules = ["Qwen4DecoderLayer", "Qwen4ExpVisionBlock"]
-    accepts_loss_kwargs = False
+    accepts_loss_kwargs = True
 
     def __init__(self, config):
         Qwen4ExpModelBase.__init__(self, config)
@@ -379,7 +379,7 @@ class Qwen4Head(Qwen4ExpModelBase):
             output_router_logits=output_router_logits, **kwargs,
         )
         logits = self.lm_head(slice_logits_to_keep(result.last_hidden_state, logits_to_keep))
-        loss = None if labels is None else self.loss_function(logits, labels, text.vocab)
+        loss = None if labels is None else self.loss_function(logits, labels, text.vocab, **kwargs)
         aux_loss = None
         if output_router_logits and result.router_logits:
             aux_loss = load_balancing_loss_func(result.router_logits, text.experts, text.experts_per_token, attention_mask)
