@@ -53,3 +53,19 @@ def packed(request, tmp_path_factory):
 ])
 def test_modernbert_mixed_attention(packed, tmp_path, device):
     compare_decoding(packed, tmp_path, device)
+
+
+@pytest.mark.parametrize("keep", [0, 2])
+def test_aligned_loss_and_accumulation_count(keep):
+    from gptqmodel.models.ports.modernbert_decoder import ModernBertDecoderConfig, ModernBertDecoderForCausalLM
+
+    config = ModernBertDecoderConfig(
+        vocab_size=96, hidden_size=64, intermediate_size=128, num_hidden_layers=2, num_attention_heads=4,
+        max_position_embeddings=128, local_attention=6, pad_token_id=0, bos_token_id=1, eos_token_id=2,
+    )
+    model = ModernBertDecoderForCausalLM(config).eval()
+    ids = torch.tensor([[1, 4, 5, 2]])
+    targets = torch.tensor([[4, 5, 2, -100]])[:, -keep:]
+    output = model(ids, labels=ids, shift_labels=targets, logits_to_keep=keep, num_items_in_batch=6)
+    expected = torch.nn.functional.cross_entropy(output.logits.transpose(1, 2), targets, reduction="sum") / 6
+    torch.testing.assert_close(output.loss, expected)

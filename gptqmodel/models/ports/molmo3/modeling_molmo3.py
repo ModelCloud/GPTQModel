@@ -353,7 +353,7 @@ class Molmo3ForConditionalGeneration(Molmo3ModelBase, GenerationMixin):
             **kwargs,
         )
         logits = self.lm_head(slice_logits_to_keep(result.last_hidden_state, logits_to_keep))
-        loss = None if labels is None else self.loss_function(logits, labels, self.config.text_config.vocab)
+        loss = None if labels is None else self.loss_function(logits, labels, self.config.text_config.vocab, **kwargs)
         return MolmoGenerationOutput(
             loss=loss, logits=logits, cache=result.cache, attentions=result.attentions, hidden_states=result.hidden_states,
             image_outputs=result.image_outputs, grounding_queries=result.grounding_queries, grounding_ids=result.grounding_ids,
