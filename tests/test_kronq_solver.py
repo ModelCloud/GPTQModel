@@ -349,3 +349,14 @@ def test_solve_kronq_weight_ignores_ambient_autocast(device):
             assert observed is None
         else:
             torch.testing.assert_close(observed, expected, rtol=0, atol=0)
+
+
+def test_solve_accepts_live_linear_weight():
+    _, h, c, g = _fixture()
+    weight = torch.nn.Linear(8, 4, bias=False).weight
+    original = weight.detach().clone()
+    expected = _solve(original, h, c, g, rotation="none")
+    actual = _solve(weight, h, c, g, rotation="none")
+    assert torch.equal(weight, original)
+    assert torch.equal(actual.codes, expected.codes)
+    assert torch.equal(actual.quantized_weight, expected.quantized_weight)

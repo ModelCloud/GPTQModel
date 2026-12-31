@@ -988,3 +988,15 @@ def test_kronq_grid_fit_preserves_bfloat16_scoring_under_autocast(device):
 
     torch.testing.assert_close(scale, expected_scale, rtol=0, atol=0)
     torch.testing.assert_close(zero, expected_zero, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_grid_scores_accept_parameters_and_preserve_scale_gradient(device):
+    values = torch.nn.Parameter(torch.tensor([[-2.0, 0.0, 1.0]], device=device))
+    scale, zero = fit_kronq_grid(values, 4)
+    expected_scale, expected_zero = fit_kronq_grid(values.detach(), 4)
+    assert torch.equal(scale, expected_scale)
+    assert torch.equal(zero, expected_zero)
+    scale.sum().backward()
+    expected_grad = values.new_tensor([[-1.0, 0.0, 1.0]]) * expected_scale / 3
+    torch.testing.assert_close(values.grad, expected_grad)
