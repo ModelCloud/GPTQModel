@@ -11,6 +11,7 @@ import pytest
 import torch
 from eager_ssm_kernels import eager_torch_ssm_kernels
 
+from gptqmodel import KVCacheConfig, RadixConfig
 from gptqmodel.models.base import BaseQModel
 
 
@@ -33,7 +34,7 @@ def test_interleaved_native_decoder(family, spec, module, name):
     config._attn_implementation = "eager"
     torch.manual_seed(128)
     model = getattr(importlib.import_module(base + module), name)(config).eval()
-    dispatch = BaseQModel.continuous_dispatch(SimpleNamespace(model=model, forward=model), page_size=2)
+    dispatch = BaseQModel.continuous_dispatch(SimpleNamespace(model=model, forward=model), kv=KVCacheConfig(backend="paged", page_size=2, radix=RadixConfig()))
     prompts = {"first": [3, 7, 4, 6], "late": [3, 7, 5], "twin": [3, 7, 4, 6]}
     with torch.no_grad(), eager_torch_ssm_kernels():
         expected = {}
@@ -95,7 +96,7 @@ def test_registered_standalone_decoder_dispatch(family):
     torch.manual_seed(247)
     model = model_type(config).eval()
     owner = SimpleNamespace(model=model, forward=model)
-    dispatch = BaseQModel.continuous_dispatch(owner, page_size=2, max_batch_size=2)
+    dispatch = BaseQModel.continuous_dispatch(owner, kv=KVCacheConfig(backend="paged", page_size=2, radix=RadixConfig()), max_batch_size=2)
     prompts = [[3, 7, 4], [3, 7, 5]]
     generated = [[], []]
     with torch.no_grad():

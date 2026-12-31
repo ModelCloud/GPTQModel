@@ -1753,6 +1753,7 @@ def build_probes() -> Dict[str, Callable[[], Any]]:
         )
 
     def turboquant_cache() -> bool:
+        from gptqmodel import KVBitsConfig
         from gptqmodel.models.ports.native.llama.configuration_llama import LlamaConfig
         from gptqmodel.utils.turboquant import TurboQuantConfig, make_turboquant_cache
 
@@ -1767,7 +1768,7 @@ def build_probes() -> Dict[str, Callable[[], Any]]:
             max_position_embeddings=64,
         )
         cache = make_turboquant_cache(
-            config, TurboQuantConfig(key_bits=4, value_bits=3)
+            config, TurboQuantConfig(bits=KVBitsConfig(4, 3))
         )
         key = torch.randn(1, 2, 1, 32, device="cuda")
         value = torch.randn_like(key)

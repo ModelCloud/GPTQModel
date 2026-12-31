@@ -30,7 +30,7 @@ def _config(layer_types):
 
 
 _POLICIES = [
-    pytest.param(TurboQuantConfig(key_bits=4, value_bits=4), TurboQuantLayer, id="turboquant"),
+    pytest.param(TurboQuantConfig(bits=KVBitsConfig(4, 4)), TurboQuantLayer, id="turboquant"),
     pytest.param(SealKVConfig(bits=KVBitsConfig(4, 2)), SealKVLayer, id="sealkv"),
 ]
 
@@ -77,7 +77,7 @@ def test_quant_bytes_retains_dummy_indices_and_matches_cache_total(policy, packe
 def test_quant_bytes_without_dummy_layers_is_unchanged():
     cache = make_kv_quant_cache(
         _config(["full_attention", "full_attention"]),
-        TurboQuantConfig(key_bits=4, value_bits=4),
+        TurboQuantConfig(bits=KVBitsConfig(4, 4)),
     )
     generator = torch.Generator().manual_seed(11)
     keys = torch.randn((1, 2, 3, 32), generator=generator, dtype=torch.float32)

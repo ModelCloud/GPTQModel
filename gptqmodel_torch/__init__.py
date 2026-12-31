@@ -6,8 +6,11 @@
 
 
 from .kv_codec import KVBitsConfig as KVBitsConfig
+from .kv_policy import KVCacheConfig as KVCacheConfig
+from .kv_policy import RadixConfig as RadixConfig
+from .kv_policy import SealKVConfig as SealKVConfig
+from .kv_policy import TurboQuantConfig as TurboQuantConfig
 from .paged_kv import CacheStats as CacheStats
-from .paged_kv import PagedKVConfig as PagedKVConfig
 
 
 def load_llama_checkpoint(src, *, device="cpu", dtype=None):

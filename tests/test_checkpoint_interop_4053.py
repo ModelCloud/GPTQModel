@@ -33,7 +33,7 @@ from transformers import (
     MistralForCausalLM,
 )
 
-from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, HubConfig
+from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, HubConfig, KVCacheConfig, RadixConfig
 from gptqmodel.nn_modules.qlinear.exllamav2 import ExllamaV2Linear
 from gptqmodel.nn_modules.qlinear.gemv_fast_awq import pack_intweight
 from gptqmodel.nn_modules.qlinear.marlin import MarlinLinear
@@ -1244,7 +1244,7 @@ def test_native_paged_dispatch_interleaved_quantized_model(tmp_path, device, fam
         tiny = GraniteForCausalLM(config).half()
     _build_gptq_v1_checkpoint(path, (config, tiny))
     wrapper = _load(path, device=runtime_device)
-    dispatch = wrapper.continuous_dispatch(page_size=2, max_batch_size=2)
+    dispatch = wrapper.continuous_dispatch(kv=KVCacheConfig(backend="paged", page_size=2, radix=RadixConfig()), max_batch_size=2)
     prompts = {"a": [1, 7, 8, 3, 4], "b": [1, 7, 9], "c": [1, 7, 8, 3, 5]}
     expected = {}
     for name, prompt in prompts.items():
@@ -1272,7 +1272,7 @@ def test_native_paged_dispatch_interleaved_quantized_model(tmp_path, device, fam
     assert actual == expected
     assert finished == set(prompts)
 
-    with wrapper.continuous_batcher(page_size=2, max_batch_size=2) as batcher:
+    with wrapper.continuous_batcher(kv=KVCacheConfig(backend="paged", page_size=2, radix=RadixConfig()), max_batch_size=2) as batcher:
         futures = [batcher.submit(prompt, max_new_tokens=3) for prompt in prompts.values()]
         assert [future.result(timeout=60) for future in futures] == list(expected.values())
         eos = expected["a"][0]

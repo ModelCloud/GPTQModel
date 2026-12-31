@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import pytest
 import torch
 
-from gptqmodel import KVBitsConfig, PagedKVConfig, SealKVConfig
+from gptqmodel import KVBitsConfig, KVCacheConfig, RadixConfig, SealKVConfig, TurboQuantConfig
 from gptqmodel.models.base import BaseQModel
 from gptqmodel.models.ports.native.llama.modeling_llama import LlamaConfig, LlamaForCausalLM
 from gptqmodel_torch.dispatch import ContinuousDispatch, _BatchCache, _Page, _Request
@@ -62,7 +62,7 @@ def _model():
                          num_attention_heads=4, num_key_value_heads=2, head_dim=8)
     config._attn_implementation = "eager"
     model = LlamaForCausalLM(config).eval()
-    return SimpleNamespace(model=model, forward=model, kv_quant=None)
+    return SimpleNamespace(model=model, forward=model, kv_config=None)
 
 
 def _run(dispatch, prompt):
@@ -79,10 +79,11 @@ def _run(dispatch, prompt):
 @pytest.mark.parametrize("quantize", [False, True, KVBitsConfig(3, 2)])
 def test_warm_cold_and_branch_ownership(quantize):
     model = _model()
-    policy = PagedKVConfig(page_size=4, quantize=quantize)
-    dispatch = BaseQModel.continuous_dispatch(model, kv_cache=policy)
-    control = BaseQModel.continuous_dispatch(model, kv_cache=PagedKVConfig(
-        page_size=4, max_prefix_pages=0, attn="gather", quantize=quantize,
+    quant = SealKVConfig(bits=quantize if isinstance(quantize, KVBitsConfig) else KVBitsConfig()) if quantize else None
+    policy = KVCacheConfig(backend="paged", page_size=4, radix=RadixConfig(), quant=quant)
+    dispatch = BaseQModel.continuous_dispatch(model, kv=policy)
+    control = BaseQModel.continuous_dispatch(model, kv=KVCacheConfig(
+        backend="paged", page_size=4, attn="gather", quant=quant,
     ))
     for prompt in ([1, 2, 3, 4, 5], [1, 2, 3, 4, 6], [1, 2, 3, 8, 9]):
         assert _run(dispatch, prompt) == _run(control, prompt)
@@ -104,23 +105,36 @@ def test_warm_cold_and_branch_ownership(quantize):
     assert dispatch.cache_stats().shared_bytes == 0
 
 
-def test_default_sealkv_and_explicit_disable():
+def test_paged_policy_replacement_and_snapshot():
     model = _model()
-    assert PagedKVConfig().bits is None
-    assert PagedKVConfig(quantize=True).bits == KVBitsConfig(4, 4)
-    BaseQModel.enable_kv_quant(model)
-    assert model.kv_quant == SealKVConfig(bits=KVBitsConfig(4, 4))
-    dispatch = BaseQModel.continuous_dispatch(model, page_size=4)
-    assert dispatch.kv_cache.bits == model.kv_quant.bits
-    BaseQModel.enable_kv_quant(model, None)
-    assert model.kv_quant is None and dispatch.kv_cache.bits == KVBitsConfig()
-    with pytest.raises(ValueError, match="limits"):
-        BaseQModel.continuous_dispatch(model, page_size=2, kv_cache=PagedKVConfig())
+    policy = KVCacheConfig(backend="paged", page_size=4, radix=RadixConfig(max_pages=7),
+                           quant=SealKVConfig(bits=KVBitsConfig(4, 3), seed=8))
+    BaseQModel.configure_kv(model, policy)
+    dispatch = BaseQModel.continuous_dispatch(model)
+    assert dispatch.kv_config.quant.bits == KVBitsConfig(4, 3)
+    assert dispatch.kv_config.quant.seed == 8 and dispatch.max_prefix_pages == 7
+    dense = BaseQModel.continuous_dispatch(model, kv=KVCacheConfig(backend="paged"))
+    assert dense.kv_config.quant is None and dense.max_prefix_pages == 0
+    assert model.kv_config is policy
+    BaseQModel.configure_kv(model, None)
+    assert model.kv_config is None and dispatch.kv_config.quant.bits == KVBitsConfig(4, 3)
+
+
+@pytest.mark.parametrize("options", [
+    {"backend": "static", "quant": SealKVConfig()},
+    {"backend": "dynamic", "radix": RadixConfig()},
+    {"backend": "paged", "quant": TurboQuantConfig()},
+    {"backend": "paged", "page_size": 0},
+    {"backend": "paged", "quant": SealKVConfig(balance=True)},
+])
+def test_invalid_kv_policy(options):
+    with pytest.raises(ValueError):
+        KVCacheConfig(**options)
 
 
 def test_incomplete_page_fork_and_eviction():
     model = _model()
-    dispatch = BaseQModel.continuous_dispatch(model, kv_cache=PagedKVConfig(page_size=8, max_prefix_pages=1))
+    dispatch = BaseQModel.continuous_dispatch(model, kv=KVCacheConfig(backend="paged", page_size=8, radix=RadixConfig(max_pages=1)))
     first = _run(dispatch, [1, 2, 3])
     _run(dispatch, [1, 2, 4])
     assert dispatch.cache_stats().reused_tokens == 2
@@ -137,7 +151,7 @@ def test_seal_page_matches_existing_codec(bits):
 
     torch.manual_seed(47)
     pair = KVBitsConfig(bits, bits)
-    codec = PageCodec(PagedKVConfig(quantize=pair), torch.device("cpu"))
+    codec = PageCodec(SealKVConfig(bits=pair), torch.device("cpu"))
     layer = SealKVLayer(_SealKVState(SealKVConfig(bits=pair)))
     data = torch.randn(1, 2, 16, 32)
     layer.lazy_initialization(data, data)
@@ -153,7 +167,7 @@ def test_seal_page_matches_existing_codec(bits):
 @pytest.mark.parametrize("options", [{"full_prefill": True}, {"replay_prefix": True}, {"sliding_window": 8}])
 def test_unsupported_quantization_rejects_silent_fallback(options):
     with pytest.raises(ValueError, match="SealKV"):
-        ContinuousDispatch(None, device="cpu", dtype=torch.float32, kv_cache=PagedKVConfig(quantize=True), **options)
+        ContinuousDispatch(None, device="cpu", dtype=torch.float32, kv=KVCacheConfig(backend="paged", quant=SealKVConfig()), **options)
 
 
 def test_standalone_uses_shared_kernel_and_batcher_stats():
@@ -169,10 +183,11 @@ def test_standalone_uses_shared_kernel_and_batcher_stats():
         "intermediate_size": 64, "hidden_act": "silu", "max_position_embeddings": 128,
         "rope_theta": 10000.0, "rms_norm_eps": 1e-5,
     })
-    reference = model.continuous_dispatch(kv_cache=PagedKVConfig(
-        page_size=4, attn="gather", max_prefix_pages=0, quantize=True,
-    ))
-    with model.continuous_batcher(kv_cache=PagedKVConfig(page_size=4, quantize=True)) as batcher:
+    reference = model.continuous_dispatch(
+        kv=KVCacheConfig(backend="paged", page_size=4, attn="gather", quant=SealKVConfig())
+    )
+    policy = KVCacheConfig(backend="paged", page_size=4, radix=RadixConfig(), quant=SealKVConfig())
+    with model.continuous_batcher(kv=policy) as batcher:
         for prompt in ([1, 2, 3, 4, 5], [1, 2, 3, 4, 9]):
             assert batcher.submit(prompt, max_new_tokens=2).result(timeout=15) == _run(reference, prompt)
         stats = batcher.cache_stats()
@@ -181,7 +196,7 @@ def test_standalone_uses_shared_kernel_and_batcher_stats():
 
 def test_disabled_partial_prefix_and_full_page_replay():
     model = _model()
-    dispatch = BaseQModel.continuous_dispatch(model, kv_cache=PagedKVConfig(page_size=4, partial_prefix=False))
+    dispatch = BaseQModel.continuous_dispatch(model, kv=KVCacheConfig(backend="paged", page_size=4, radix=RadixConfig(partial_prefix=False)))
     _run(dispatch, [1, 2, 3, 4, 5])
     _run(dispatch, [1, 2, 3, 6])
     assert dispatch.cache_stats().reused_tokens == 0
@@ -195,7 +210,7 @@ def test_failed_step_never_publishes_partly_written_page():
         cache.update(values, values, 0)
         raise RuntimeError("failed after cache write")
 
-    dispatch = ContinuousDispatch(fail, device="cpu", dtype=torch.float32, kv_cache=PagedKVConfig(page_size=1))
+    dispatch = ContinuousDispatch(fail, device="cpu", dtype=torch.float32, kv=KVCacheConfig(backend="paged", page_size=1, radix=RadixConfig()))
     dispatch.submit("bad", [1], max_new_tokens=1)
     with pytest.raises(RuntimeError, match="failed after cache write"):
         dispatch.step()
@@ -211,7 +226,7 @@ def test_cuda_fused_pages(monkeypatch, dtype, width, packed):
     if torch.cuda.get_device_capability()[0] < 8:
         pytest.skip("SM80 required")
     torch.manual_seed(11)
-    codec = PageCodec(PagedKVConfig(quantize=True, seed=31), "cuda")
+    codec = PageCodec(SealKVConfig(seed=31), "cuda")
     q = torch.randn(3, 8, 1, width, device="cuda", dtype=dtype)
     current = [torch.randn(3, 2, 1, width, device="cuda", dtype=dtype) for _ in range(2)]
     requests, expected = [], []
@@ -253,10 +268,10 @@ def test_cuda_fused_pages(monkeypatch, dtype, width, packed):
 def test_cuda_k4v4_storage_matches_separate_fields(width):
     torch.manual_seed(42)
     data = torch.randn(3, 16, width, device="cuda", dtype=torch.bfloat16)
-    codec = PageCodec(PagedKVConfig(quantize=True), data.device)
+    codec = PageCodec(SealKVConfig(), data.device)
     # Asymmetric policies retain separate allocations. Their key uses
     # the same four-bit encoding and provides an independent layout.
-    reference = PageCodec(PagedKVConfig(quantize=KVBitsConfig(4, 3)), data.device).pack(data, 0)
+    reference = PageCodec(SealKVConfig(bits=KVBitsConfig(4, 3)), data.device).pack(data, 0)
     packed = codec.pack(data, 0)
     assert reference.storage is None
     assert packed.storage.nbytes == packed.nbytes == reference.nbytes
@@ -274,7 +289,7 @@ def test_cuda_page_table_reuse_and_fork():
     from gptqmodel_torch.paged_kv_cuda import decode
 
     torch.manual_seed(91)
-    codec = PageCodec(PagedKVConfig(quantize=True), "cuda")
+    codec = PageCodec(SealKVConfig(), "cuda")
     q = torch.randn(4, 1, 64, device="cuda", dtype=torch.float16)
     layers = {(i, slot): q.new_empty(2, 16, 64).normal_() for i in range(2) for slot in range(2)}
     packed = codec.pack_page(layers)

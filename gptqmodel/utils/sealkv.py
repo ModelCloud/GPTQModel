@@ -3,21 +3,22 @@
 """SealKV reference cache for arXiv:2612.02036."""
 
 from collections.abc import Mapping
-from dataclasses import dataclass, field, replace
+from dataclasses import replace
 from itertools import groupby
-from typing import Literal
 
 import torch
 
 from gptqmodel_torch.kv_codec import (
-    _CPTC_TAPS,
-    KVBitsConfig,
+    KVBitsConfig as KVBitsConfig,
+)
+from gptqmodel_torch.kv_codec import (
     _codec_tables,
     _unrotate,
     replay_rows,
     seal_rows,
 )
 from gptqmodel_torch.kv_codec import _encode as _encode
+from gptqmodel_torch.kv_policy import SealKVConfig as SealKVConfig
 
 from .turboquant import (
     TurboQuantDynamicCache,
@@ -26,79 +27,15 @@ from .turboquant import (
 )
 
 
-_ValueScaleFit = Literal["per-token", "four-token"]
-_TwoDirectionFit = bool | _ValueScaleFit
+def sealkv_for_module(config, name):
+    if config.dynamic is None:
+        return config
+    from ..quantization.config import dynamic_get
 
-
-@dataclass(frozen=True, kw_only=True)
-class SealKVConfig:
-    """Shared cache settings and optional per-attention-module feature overrides."""
-
-    bits: KVBitsConfig = field(default_factory=KVBitsConfig)
-    seed: int = 0
-    codebook: str = "cptc"
-    balance: bool = False
-    two_direction_fit: _TwoDirectionFit = False
-    dynamic: dict[str, dict[str, _TwoDirectionFit]] | None = None
-
-    def for_module(self, name):
-        if self.dynamic is None:
-            return self
-        from ..quantization.config import dynamic_get
-
-        features = dynamic_get(self.dynamic, name)
-        if features is False:
-            features = {"balance": False, "two_direction_fit": False}
-        return replace(self, dynamic=None, **(features or {}))
-
-    @classmethod
-    def qk_balanced_rate2(cls, *, seed=0):
-        """Qubitium's experimental Qwen3 MLX preset for RoPE-pair balancing."""
-        return cls(bits=KVBitsConfig(2, 2), seed=seed, codebook="cptc-rate2", balance=True)
-
-    @classmethod
-    def qk_balanced_rate3(cls, *, seed=0):
-        """Experimental K3V3 with the rate-3 CPTC table and QK balancing."""
-        return cls(bits=KVBitsConfig(3, 3), seed=seed, codebook="cptc-rate3", balance=True)
-
-    @classmethod
-    def qk_balanced_rate4(cls, *, seed=0):
-        """Experimental K4V4 with the stock rate-4 CPTC table and QK balancing."""
-        return cls(bits=KVBitsConfig(4, 4), seed=seed, codebook="cptc", balance=True)
-
-    @classmethod
-    def value_contrast_rate2(cls, *, seed=0, value_scales: _ValueScaleFit | None = None):
-        """Qubitium's MLX K2V2 fit, optionally with per-token or four-token value scales."""
-        if value_scales is not None and value_scales not in ("per-token", "four-token"):
-            raise ValueError('value_scales must be "per-token", "four-token", or None')
-        fit = True if value_scales is None else value_scales
-        return cls(bits=KVBitsConfig(2, 2), seed=seed, codebook="cptc-rate2", two_direction_fit=fit)
-
-    def __post_init__(self):
-        if not isinstance(self.bits, KVBitsConfig):
-            raise TypeError("bits must be a KVBitsConfig")
-        if type(self.balance) is not bool:
-            raise TypeError("balance must be boolean")
-        fit = self.two_direction_fit
-        if not isinstance(fit, bool) and (not isinstance(fit, str) or fit not in ("per-token", "four-token")):
-            raise ValueError('two_direction_fit must be boolean, "per-token", or "four-token"')
-        if self.dynamic is not None:
-            if not isinstance(self.dynamic, dict) or not all(isinstance(key, str) for key in self.dynamic):
-                raise TypeError("dynamic must map module patterns to feature overrides")
-            for overrides in self.dynamic.values():
-                if not isinstance(overrides, dict) or overrides.keys() - {"balance", "two_direction_fit"}:
-                    raise ValueError("SealKV dynamic rules accept balance and two_direction_fit")
-                replace(self, dynamic=None, **overrides)
-        if self.two_direction_fit and (self.bits.key, self.bits.value, self.codebook) != (2, 2, "cptc-rate2"):
-            raise ValueError("SealKV value contrast requires shared cptc-rate2 K2V2")
-        if self.codebook not in (*_CPTC_TAPS, "1mad"):
-            raise ValueError("SealKV codebook must be cptc, cptc-rate2, cptc-rate3 or 1mad")
-        if self.balance and (
-            self.bits.key != self.bits.value or self.codebook != {2: "cptc-rate2", 3: "cptc-rate3", 4: "cptc"}[self.bits.key]
-        ):
-            raise ValueError("QK balancing requires matching K/V widths and the corresponding CPTC table")
-        if type(self.seed) is not int:
-            raise TypeError("SealKV seed must be an integer")
+    features = dynamic_get(config.dynamic, name)
+    if features is False:
+        features = {"balance": False, "two_direction_fit": False}
+    return replace(config, dynamic=None, **(features or {}))
 
 
 class _DenseTail(dict):

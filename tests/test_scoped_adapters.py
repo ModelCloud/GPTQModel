@@ -9,6 +9,7 @@ import pytest
 import torch
 from safetensors.torch import save_file
 
+from gptqmodel import KVCacheConfig, RadixConfig
 from gptqmodel.adapter.adapter import Lora
 from gptqmodel.adapter.manager import AdapterManager
 from gptqmodel.models.base import BaseQModel
@@ -362,7 +363,7 @@ def test_mixed_lora_single_forward_and_independent_radix_roots(device, family, l
     block.mlp.down = linear()
     model.to(device)
     manager = AdapterManager(model)
-    wrapper = SimpleNamespace(model=model, forward=model, adapters=manager, kv_quant=None)
+    wrapper = SimpleNamespace(model=model, forward=model, adapters=manager, kv_config=None)
     for name, path in (("a", "self_attn.v"), ("b", "mlp.down")):
         width = block.get_submodule(path).out_features
         adapter = Lora(rank=2, lora_A=torch.randn(32, 2) / 8, lora_B=torch.randn(2, width) / 8)
@@ -378,7 +379,7 @@ def test_mixed_lora_single_forward_and_independent_radix_roots(device, family, l
     assert not torch.allclose(expected[2], expected[1])
     calls = []
     hook = model.register_forward_hook(lambda _, args, output: calls.append(output.logits[:, -1].clone()))
-    engine = BaseQModel.continuous_dispatch(wrapper, page_size=2, group_adapters=True)
+    engine = BaseQModel.continuous_dispatch(wrapper, kv=KVCacheConfig(backend="paged", page_size=2, radix=RadixConfig()), group_adapters=True)
     for ident, selection in enumerate(selections):
         engine.submit(ident, prompt, adapters=selection, max_new_tokens=1)
     assert engine.step() == []

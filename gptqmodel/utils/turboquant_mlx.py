@@ -146,12 +146,12 @@ class TurboQuantMlxCache:
         self.config = config
         self.head_dim = int(head_dim)
         self.dtype = dtype
-        self.key_mse_bits = config.key_bits - 1 if config.use_qjl else config.key_bits
+        self.key_mse_bits = config.bits.key - 1 if config.use_qjl else config.bits.key
         self.key_centroids, self.key_bounds = _codebook(
             self.head_dim, self.key_mse_bits, config.codebook,
         )
         self.value_centroids, self.value_bounds = _codebook(
-            self.head_dim, config.value_bits, config.codebook,
+            self.head_dim, config.bits.value, config.codebook,
         )
         self.mse_signs = _signs(self.head_dim, config.seed)
         self.qjl_signs = _signs(self.head_dim, config.seed + 1)
@@ -195,7 +195,7 @@ class TurboQuantMlxCache:
         chunk.update(
             k_indices=_pack_codes(key_indices, self.key_mse_bits),
             k_rms=key_rms,
-            v_indices=_pack_codes(value_indices, self.config.value_bits),
+            v_indices=_pack_codes(value_indices, self.config.bits.value),
             v_rms=value_rms,
         )
         return chunk, mu_k, center_applied
@@ -218,7 +218,7 @@ class TurboQuantMlxCache:
         key_rms = mx.concatenate([chunk["k_rms"] for chunk in chunks], axis=-1)
         value_indices = _unpack_codes(
             mx.concatenate([chunk["v_indices"] for chunk in chunks], axis=-2),
-            self.config.value_bits,
+            self.config.bits.value,
             self.head_dim,
         )
         value_rms = mx.concatenate([chunk["v_rms"] for chunk in chunks], axis=-1)

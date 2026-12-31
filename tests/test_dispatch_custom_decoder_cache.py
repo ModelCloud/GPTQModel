@@ -5,6 +5,7 @@ from types import SimpleNamespace
 import pytest
 import torch
 
+from gptqmodel import KVCacheConfig, RadixConfig
 from gptqmodel.models.base import BaseQModel
 
 
@@ -93,7 +94,7 @@ def test_native_prefill_then_cached_decode_keeps_request_state(family, device):
         return actual
 
     dispatch = BaseQModel.continuous_dispatch(
-        SimpleNamespace(model=model, forward=forward), page_size=2, max_batch_size=2
+        SimpleNamespace(model=model, forward=forward), kv=KVCacheConfig(backend="paged", page_size=2, radix=RadixConfig()), max_batch_size=2
     )
     assert dispatch.full_prefill and not dispatch.replay_prefix
     for i, prompt in enumerate(prompts):
