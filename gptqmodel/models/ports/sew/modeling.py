@@ -59,6 +59,7 @@ class SEWEncoder(Wav2Vec2Encoder):
 
 
 class SEWModel(Wav2Vec2Model):
+    return_extract_features = False
     config_class = SEWConfig
     encoder_class = SEWEncoder
     feature_projection_class = SEWFeatureProjection
