@@ -366,6 +366,127 @@ def test_cholesky_failure_reports_condition_and_does_not_retry(monkeypatch):
     assert len(calls) == 1
 
 
+def test_batched_cholesky_failure_reports_first_row_before_consuming_factors(monkeypatch):
+    rows, columns = 4, 3
+    generator = torch.Generator().manual_seed(11890)
+    weight = torch.randn((rows, columns), generator=generator, dtype=torch.float64)
+    hessian = torch.eye(columns, dtype=torch.float64)
+    real_cholesky_ex = torch.linalg.cholesky_ex
+    real_cholesky_solve = torch.cholesky_solve
+    calls: list[tuple[int, ...]] = []
+    failure_injected = [False]
+
+    def injecting_cholesky_ex(matrices, *args, **kwargs):
+        calls.append(tuple(matrices.shape))
+        factor, info = real_cholesky_ex(matrices, *args, **kwargs)
+        if matrices.ndim == 3:
+            failure_injected[0] = True
+            info = info.clone()
+            info[1] = 2
+            info[2] = 1
+        elif len(calls) == 2:
+            # A per-row implementation would fail at the second row here.
+            failure_injected[0] = True
+            info = info.clone()
+            info[0] = 2
+        return factor, info
+
+    def guarded_cholesky_solve(*args, **kwargs):
+        if failure_injected[0]:
+            raise AssertionError("consumed factors before checking factorization status")
+        return real_cholesky_solve(*args, **kwargs)
+
+    monkeypatch.setattr(torch.linalg, "cholesky_ex", injecting_cholesky_ex)
+    monkeypatch.setattr(torch, "cholesky_solve", guarded_cholesky_solve)
+    with pytest.raises(ValueError) as excinfo:
+        osaq_preprocess(
+            weight,
+            hessian,
+            gamma=0.5,
+            temperature=0.1,
+            mu1=1e-3,
+            mu2=1e-3,
+        )
+
+    message = str(excinfo.value)
+    assert "Cholesky factorization failed at output row 1" in message
+    assert "condition number" in message
+    assert "refusing to silently increase regularization" in message
+    token = message.split("condition number ", 1)[1].split(";", 1)[0].strip()
+    assert math.isfinite(float(token))
+    assert calls == [(rows, columns, columns)]
+
+
+def test_full_rank_repeated_spectrum_batched_solves_match_qr_oracle(monkeypatch):
+    from gptqmodel.quantization import osaq as osaq_module
+
+    rows, columns = 6, 16
+    hessian_np = np.diag([1e-6] * 4 + [1.0] * (columns - 4))
+    rng = np.random.Generator(np.random.PCG64(11890))
+    weight_np = rng.standard_normal((rows, columns))
+    gamma, temperature, mu1, mu2 = 1e-4, 0.1, 1e-3, 1e-3
+
+    # Two matrices per row plus factors: force a batch size of two so the
+    # full-rank repeated spectrum crosses several solve batches.
+    monkeypatch.setattr(
+        osaq_module,
+        "_WORK_BYTES",
+        2 * 2 * columns * columns * 8,
+    )
+    expected_weight, expected_coeff, expected_basis, expected_k = _oracle_osaq(
+        weight_np,
+        hessian_np,
+        gamma=gamma,
+        temperature=temperature,
+        mu1=mu1,
+        mu2=mu2,
+    )
+    result = osaq_preprocess(
+        torch.from_numpy(weight_np),
+        torch.from_numpy(hessian_np),
+        gamma=gamma,
+        temperature=temperature,
+        mu1=mu1,
+        mu2=mu2,
+        return_aux=True,
+    )
+
+    assert result.k == expected_k == columns
+    assert _relative_error(_np64(result.weight), expected_weight) <= 1e-10
+    assert _relative_error(_np64(result.coefficients), expected_coeff) <= 1e-10
+    assert np.max(np.abs(_np64(result.basis) - expected_basis)) <= 1e-10
+    assert result.max_residual <= 1e-8
+
+
+def test_batched_nonfinite_coefficient_reports_unsolvable_row_system(monkeypatch):
+    rows, columns = 4, 3
+    generator = torch.Generator().manual_seed(11891)
+    weight = torch.randn((rows, columns), generator=generator, dtype=torch.float64)
+    hessian = torch.eye(columns, dtype=torch.float64)
+    real_cholesky_solve = torch.cholesky_solve
+    calls: list[tuple[int, ...]] = []
+
+    def injecting_cholesky_solve(rhs, factor, *args, **kwargs):
+        calls.append(tuple(rhs.shape))
+        result = real_cholesky_solve(rhs, factor, *args, **kwargs)
+        if result.ndim == 3:
+            result = result.clone()
+            result[1, 0, 0] = float("nan")
+        return result
+
+    monkeypatch.setattr(torch, "cholesky_solve", injecting_cholesky_solve)
+    with pytest.raises(ValueError, match="non-finite row coefficient"):
+        osaq_preprocess(
+            weight,
+            hessian,
+            gamma=0.5,
+            temperature=0.1,
+            mu1=1e-3,
+            mu2=1e-3,
+        )
+    assert calls == [(rows, columns, 1)]
+
+
 def test_hessian_spectrum_scaling_is_invariant_and_scale_only_affects_diagnostics():
     columns = 5
     eigenvalues = [0.2, 0.5, 1.5, 4.0, 10.0]

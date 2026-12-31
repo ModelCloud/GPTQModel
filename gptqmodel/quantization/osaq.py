@@ -181,17 +181,25 @@ def _condition_number(matrix: torch.Tensor) -> Optional[float]:
     return value if math.isfinite(value) else None
 
 
-def _solve_cholesky(
-    matrix: torch.Tensor,
+def _solve_cholesky_batch(
+    matrices: torch.Tensor,
     rhs: torch.Tensor,
     *,
-    row_index: int,
+    row_start: int,
 ) -> torch.Tensor:
-    """Solve ``matrix @ x = -rhs`` by Cholesky, without regularizing retries."""
+    """Solve batched ``matrix @ x = -rhs`` systems by Cholesky.
 
-    factor, info = torch.linalg.cholesky_ex(matrix)
-    if int(info.item()) != 0:
-        condition = _condition_number(matrix)
+    Factorization status is checked on the whole batch before any factor is
+    consumed. A failing batch reports its first failing output row and the
+    condition number of that row's system.
+    """
+
+    factor, info = torch.linalg.cholesky_ex(matrices)
+    failed = info != 0
+    if bool(failed.any()):
+        failed_index = int(torch.nonzero(failed, as_tuple=False)[0, 0].item())
+        row_index = row_start + failed_index
+        condition = _condition_number(matrices[failed_index])
         condition_text = "unavailable" if condition is None else f"{condition:.6g}"
         raise ValueError(
             "OSAQ: Cholesky factorization failed at output row "
@@ -199,7 +207,7 @@ def _solve_cholesky(
             "unavailable before factorization); refusing to "
             "silently increase regularization."
         )
-    return torch.cholesky_solve((-rhs).unsqueeze(1), factor).squeeze(1)
+    return torch.cholesky_solve((-rhs).unsqueeze(-1), factor).squeeze(-1)
 
 
 def _select_basis(
@@ -476,6 +484,9 @@ def osaq_preprocess(
     element_size = torch.empty(0, dtype=work_dtype).element_size()
     row_bytes = max(1, (columns + k) * element_size)
     chunk_rows = max(1, min(rows, _WORK_BYTES // row_bytes))
+    # A solve batch holds both the system matrices and their Cholesky factors.
+    solve_bytes = max(1, 2 * k * k * element_size)
+    solve_batch_rows = max(1, _WORK_BYTES // solve_bytes)
     max_residual = 0.0
 
     for start in range(0, rows, chunk_rows):
@@ -501,26 +512,67 @@ def osaq_preprocess(
         coefficients = torch.empty(
             (stop - start, k), dtype=work_dtype, device=compute_device
         )
-        for offset in range(stop - start):
-            row_index = start + offset
-            s = weights[offset]
-            matrix = (basis * s.unsqueeze(0)) @ basis.T
-            matrix.diagonal().add_(float(mu1))
-            if mu2 != 0.0:
-                matrix.add_(vv, alpha=float(mu2))
-            rhs = basis @ (s * w_chunk[offset])
-            coefficient = _solve_cholesky(matrix, rhs, row_index=row_index)
-            if not bool(torch.isfinite(coefficient).all()):
-                raise ValueError(
-                    "OSAQ produced a non-finite row coefficient; the row system "
-                    "is numerically unsolvable in the configured precision."
-                )
-            coefficients[offset].copy_(coefficient)
-            residual = (matrix @ coefficient + rhs).abs().max().item()
-            if not math.isfinite(float(residual)):
+        chunk_count = stop - start
+        batch_rows = min(chunk_count, solve_batch_rows)
+        for batch_start in range(0, chunk_count, batch_rows):
+            batch_stop = min(chunk_count, batch_start + batch_rows)
+            batch_count = batch_stop - batch_start
+            matrices = torch.empty(
+                (batch_count, k, k), dtype=work_dtype, device=compute_device
+            )
+            rhs_batch = torch.empty(
+                (batch_count, k), dtype=work_dtype, device=compute_device
+            )
+            for local_offset in range(batch_count):
+                offset = batch_start + local_offset
+                s = weights[offset]
+                if preserve_grad:
+                    matrix = (basis * s.unsqueeze(0)) @ basis.T
+                    matrix.diagonal().add_(float(mu1))
+                    if mu2 != 0.0:
+                        matrix.add_(vv, alpha=float(mu2))
+                    matrices[local_offset].copy_(matrix)
+                    rhs_batch[local_offset].copy_(basis @ (s * w_chunk[offset]))
+                else:
+                    scaled = basis * s.unsqueeze(0)
+                    torch.mm(scaled, basis.T, out=matrices[local_offset])
+                    matrices[local_offset].diagonal().add_(float(mu1))
+                    if mu2 != 0.0:
+                        matrices[local_offset].add_(vv, alpha=float(mu2))
+                    torch.mm(
+                        basis,
+                        (s * w_chunk[offset]).unsqueeze(1),
+                        out=rhs_batch[local_offset].unsqueeze(1),
+                    )
+            coefficient_batch = _solve_cholesky_batch(
+                matrices, rhs_batch, row_start=start + batch_start
+            )
+            coefficient_finite = torch.isfinite(coefficient_batch).all(dim=1)
+            residual = (
+                (matrices @ coefficient_batch.unsqueeze(-1)).squeeze(-1)
+                + rhs_batch
+            )
+            row_residual = residual.abs().amax(dim=1)
+            summary_residual = torch.where(
+                coefficient_finite,
+                row_residual,
+                row_residual.new_full(row_residual.shape, float("nan")),
+            )
+            batch_residual = float(summary_residual.amax().item())
+            if not math.isfinite(batch_residual):
+                bad_coefficient = ~coefficient_finite
+                bad_residual = ~torch.isfinite(row_residual)
+                bad = bad_coefficient | bad_residual
+                first_bad = int(torch.nonzero(bad, as_tuple=False)[0, 0].item())
+                if bool(bad_coefficient[first_bad]):
+                    raise ValueError(
+                        "OSAQ produced a non-finite row coefficient; the row system "
+                        "is numerically unsolvable in the configured precision."
+                    )
                 raise ValueError("OSAQ row residual is non-finite.")
-            if residual > max_residual:
-                max_residual = float(residual)
+            if batch_residual > max_residual:
+                max_residual = batch_residual
+            coefficients[batch_start:batch_stop].copy_(coefficient_batch)
         if coefficients_full is not None:
             coefficients_full[start:stop].copy_(coefficients)
         if preserve_grad:
