@@ -168,7 +168,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | Wav2Vec2-BERT CTC | `wav2vec2-bert` |
 | Wav2Vec2-Conformer CTC | `wav2vec2-conformer` |
 | [Data2Vec Audio encoder and CTC](#data2vec-audio-ctc) | `data2vec-audio` |
-| UniSpeech CTC | `unispeech` |
+| [UniSpeech CTC](#unispeech-ctc), [encoder](#unispeech-encoder) | `unispeech` |
 | [UniSpeech-SAT CTC](#unispeech-sat-ctc), [encoder](#unispeech-sat-encoder), [UniSpeech-SAT XVector](#unispeech-sat-xvector), [diarization](#unispeech-sat-diarization) | `unispeech-sat` |
 | MPT | `mpt` |
 | Muse Glimmer | `muse_glimmer` |
@@ -4307,6 +4307,34 @@ flowchart LR
     C --> D["Use the native audio processor"]
     D --> E["Acoustic encoder and CTC frame IDs"]
     E --> F["Tokenicer phoneme decode"]
+```
+
+### UniSpeech encoder
+
+To extract features from the [Spanish release](https://huggingface.co/microsoft/unispeech-1350-en-168-es-ft-1h),
+set `"architectures": ["UniSpeechModel"]` in a local copy of `config.json`
+alongside the checkpoint and preprocessor assets. Load the directory with
+`model = GPTQModel.load(local_path, convert_bin=True)`. For a 16 kHz mono
+waveform, call `batch = model.processor(waveform, sampling_rate=16000)`,
+then `output = model(**batch)`. Each frame has 512 normalized convolution
+features in `output.extract_features` and 1,024 contextual features in
+`output.last_hidden_state`. This path skips the phoneme tokenizer and CTC
+head. GPTQ and plain AWQ pack 144 projections across 24 encoder blocks.
+
+Previously every UniSpeech checkpoint reached CTC validation. Dense and
+packed loads now use the same architecture check.
+
+```mermaid
+flowchart TD
+    A["local_model_loader_for_config and select_model_definition"] --> B{"unispeech_definition receives only UniSpeechModel?"}
+    B -->|Yes| C["UniSpeechEncoderQModel"]
+    C --> D["Wav2Vec2AudioProcessor and UniSpeechModel"]
+    B -->|No| E["UniSpeechCTCQModel"]
+    E --> F{"DecoderCheckpointLoader accepts the architecture?"}
+    F -->|Yes| G["UniSpeechProcessor and UniSpeechForCTC"]
+    F -->|No| H["Reject mismatched checkpoint"]
+    classDef error fill:#fee,color:#500,stroke:#b00
+    class H error
 ```
 
 ### UniSpeech-SAT CTC
