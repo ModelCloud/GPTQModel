@@ -2804,6 +2804,8 @@ def ModelWriter(cls):
             shard = replace(shard, layer_prefixes=self.extract_layers_node())
 
         if getattr(self.quantize_config, "method", None) == METHOD.TT_BLOCKFLOAT:
+            if quantizer is not None or eora_dst is not None:
+                raise ValueError("Block float checkpoints do not support quantizer or eora_dst")
             # Block float is a pre-quantized storage format: the modules already
             # hold packed codes on the hardware grid, so the generic writer has
             # nothing to pack and would rebuild a dense model it cannot

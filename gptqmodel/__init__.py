@@ -577,7 +577,7 @@ from .quantization import (
     VQRoundConfig,
     WeightOnlyConfig,
 )
-from .reshard import ShardConfig, ShardLayout, reshard
+from .reshard import SaveConfig, ShardConfig, ShardLayout, reshard
 from .utils import BACKEND, PROFILE
 from .utils.engram import EngramConfig
 from .utils.kernel import KernelConfig  # noqa: F401

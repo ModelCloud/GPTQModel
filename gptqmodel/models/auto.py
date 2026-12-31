@@ -1835,7 +1835,7 @@ class GPTQModel:
             profile: Union[str, int, PROFILE] = PROFILE.AUTO,
             hub: Optional[HubConfig] = None,
             remote: Optional[RemoteCodeConfig] = None,
-            adapter: Optional[Adapter | Dict | RemoteAdapter] = None,
+            adapter: Optional[Adapter | RemoteAdapter] = None,
             fuse: bool = False,
             module_tree: Optional[Union[str, List[Any], tuple]] = None,
             runtime: Optional[RuntimeConfig] = None,
@@ -1846,6 +1846,8 @@ class GPTQModel:
             kv: Optional[KVCacheConfig] = None,
             **kwargs,
     ):
+        if adapter is not None and not isinstance(adapter, (Adapter, RemoteAdapter)):
+            raise TypeError("adapter must be an Adapter or RemoteAdapter")
         if "kernel" in kwargs:
             raise TypeError("Use a typed backend and runtime=RuntimeConfig(...) instead of kernel=")
         if "device" in kwargs or "p2p" in kwargs:

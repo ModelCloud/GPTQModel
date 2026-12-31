@@ -230,7 +230,7 @@ if TYPE_CHECKING:
     from ..looper.named_module import NamedModule
     from ..measure.config import MeasureConfig
     from ..measure.report import MeasurementReport
-    from ..reshard import ShardConfig
+    from ..reshard import SaveConfig
     from .fusion import FusionPlanner
 
 
@@ -6282,48 +6282,31 @@ class BaseQModel(nn.Module):
             self,
             dst: Union[str, os.PathLike[str]],
             *,
-            meta: Optional[Dict[str, str]] = None,
-            shard: Optional[ShardConfig] = None,
-            quantizer: Optional[str] = None,
-            eora_dst: Optional[str] = None,
+            config: Optional[SaveConfig] = None,
             **kwargs,
     ):
-        from ..reshard import ShardConfig
+        """Publish a dense or quantized checkpoint with one save policy."""
+        from ..reshard import SaveConfig, ShardConfig
 
-        policy = ShardConfig.for_save(shard)
+        options = SaveConfig.resolve(config, dense=not self.quantized)
+        retired = {"meta", "quantizer", "shard", "eora_dst"}
+        if self.quantized or retired.intersection(kwargs):
+            accepted = ("dst", "config", *sorted(retired))
+            details = []
+            for key in sorted(kwargs if self.quantized else retired.intersection(kwargs)):
+                matches = difflib.get_close_matches(key, accepted, n=1)
+                details.append(f"`{key}`" + (f" (did you mean `{matches[0]}`?)" if matches else ""))
+            if details:
+                raise TypeError(
+                    "GPTQModel.save: unexpected keyword argument(s) " + ", ".join(details)
+                    + ". Pass checkpoint options with config=SaveConfig(...)."
+                )
+        policy = ShardConfig.for_save(options.shard)
         timer = getattr(self, "quant_region_timer", None)
         start_time = time.perf_counter() if timer else None
 
         try:
             if self.quantized:
-                # The quantized branch has no `save_pretrained` passthrough, so
-                # any extra keyword used to be discarded without a word — a
-                # typo of a real parameter, or an HF option such as
-                # `push_to_hub=True`, reported success and did nothing (#4686).
-                # This is the save-side counterpart of #4052/#4057.
-                if kwargs:
-                    accepted = (
-                        "dst",
-                        "meta",
-                        "shard",
-                        "quantizer",
-                        "eora_dst",
-                    )
-                    details = []
-                    for key in sorted(kwargs):
-                        matches = difflib.get_close_matches(key, accepted, n=1)
-                        details.append(
-                            f"`{key}`" + (f" (did you mean `{matches[0]}`?)" if matches else "")
-                        )
-                    raise TypeError(
-                        "GPTQModel.save: unexpected keyword argument(s) for a quantized "
-                        "model: "
-                        + ", ".join(details)
-                        + ". A quantized save accepts "
-                        + ", ".join(f"`{name}`" for name in accepted)
-                        + "."
-                    )
-
                 # Saving an already quantized model (for example one loaded from
                 # an older checkpoint) is the last point where a `dynamic` rule
                 # the fused engines cannot honor can be reported.
@@ -6336,7 +6319,7 @@ class BaseQModel(nn.Module):
                     # Replacement exports preserve the source layout and cannot export adapters.
                     unsupported = [
                         name
-                        for name, value in (("eora_dst", eora_dst), ("shard", shard))
+                        for name, value in (("eora_dst", options.eora_dst), ("shard", options.shard))
                         if value is not None
                     ]
                     if unsupported:
@@ -6347,15 +6330,15 @@ class BaseQModel(nn.Module):
                             "(module-replacement) checkpoint; only `dst`, "
                             "`meta` and `quantizer` apply."
                         )
-                    self._save_module_replacements(dst=dst, meta=meta, quantizer=quantizer)
+                    self._save_module_replacements(dst=dst, meta=options.meta, quantizer=options.quantizer)
                 else:
+                    if options.eora_dst is not None and not getattr(self, "lora_results", None):
+                        raise ValueError("eora_dst requires generated EoRA adapter weights")
                     self._save_quantized(
-                        dst=dst, meta=meta, shard=policy, quantizer=quantizer, eora_dst=eora_dst,
+                        dst=dst, meta=options.meta, shard=policy, quantizer=options.quantizer, eora_dst=options.eora_dst,
                     )
             else:
-                if meta is not None:
-                    kwargs["meta"] = meta
-                return self.model.save(dst, shard=policy, **kwargs)
+                return self.model.save(dst, config=SaveConfig(meta=options.meta, shard=policy), **kwargs)
         finally:
             # The per-run offload bundles are *not* released here: the quantized
             # modules stay on meta with an offload hook that reads them, so an
