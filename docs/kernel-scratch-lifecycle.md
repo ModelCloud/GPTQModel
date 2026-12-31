@@ -306,6 +306,86 @@ when a caller prefers that trade-off.  The regression is
 fail at 86.0 MiB and 43.0 MiB, while the bounded build reports 28.8 MiB and
 0.0 MiB.
 
+## AllSpark CUDA GPTQ repack scratch
+
+`AllSparkLinear._repack` derives the CUDA N32K16 kernel layout from the
+checkpoint's GPTQ `(K/4, N)` int32 `qweight`.  The previous implementation
+first materialized a full `(K, N)` uint8 `codes` plane by viewing the int32
+words as bytes, permuting the code axis ahead of `N`, and reshaping (a copy),
+then passed that plane to the native repack.  The packed output buffer and the
+temporary code plane were both live during the call, so repacking a layer
+peaked at twice its packed weight (for a 4096 x 11008 layer, 86 MiB instead of
+43 MiB).
+
+The native repack now has a packed-GPTQ loader: it reads the checkpoint's int32
+words directly and extracts byte `(k & 3)` of word `(k >> 2, n)` while keeping
+the shared N32K16 reorder and store.  The Python layer calls
+`allspark_repack_gptq_packed`, which invokes the
+`rearrange_gptq_packed_weight_as_n32k16_order` op; `allspark_repack` keeps its
+existing `(K, N)` uint8 signature for callers that already hold an unpacked
+plane.  The HIP path is unchanged because its WMMA repack still takes an
+unpacked byte plane.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Old: full uint8 code plane"]
+        Q0["qweight (K/4, N) int32<br/>K x N bytes"] --> V0["byte view + permute"]
+        V0 --> C0["codes (K, N) uint8<br/>full-plane copy, K x N bytes"]
+        C0 --> K0["rearrange_kn_weight_as_n32k16_order"]
+        K0 --> P0["qweight_packed N32K16<br/>persistent, K x N bytes"]
+        Q0 -.->|"live while repacking"| P0
+        C0 -.->|"transient"| K0
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW["New: packed-word loader"]
+        Q1["qweight (K/4, N) int32<br/>K x N bytes"] --> K1["rearrange_gptq_packed_weight_as_n32k16_order<br/>reads int32 words directly"]
+        K1 --> P1["qweight_packed N32K16<br/>persistent, K x N bytes"]
+        K1 -.->|"shared N32K16 reorder/store"| R1["no uint8 code plane"]
+    end
+```
+
+`cutlass_rearrange_kn_weight_as_n32k16_order_ldg16_kernel<FType, true>` loads
+four 16-byte windows per K row to gather the 16 output columns (one uint32 per
+output column, one byte lane per K row) instead of one 16-byte load from an
+unpacked plane.  That is four times the global loads in the repack kernel, but
+it removes the Python-side copy and the extra `torch::empty`; measured repack
+latency still dropped (below).  The reorder and store are shared with the
+unpacked path, so the packed layout is bit-identical.
+
+Measured with [`scripts/bench_allspark_repack_memory.py`](../scripts/bench_allspark_repack_memory.py)
+on a shared host whose selected GPU was idle, comparing
+`origin/main` (`f5b465228`) with the candidate in separate processes and
+private JIT build roots.  Peak is the `torch.cuda.max_memory_allocated` delta
+over the already-resident checkpoint; latency is the median of eight
+`post_init` repacks.  `scripts/bench_ab.py --self-check` measured a 3.0% A/A
+noise floor on both GPUs.
+
+| GPU | K x N | Group | Peak before | Peak after | Saved | Repack before | Repack after |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| RTX 4090 (SM89) | 1024 x 4096 | -1 | 8.01 MiB | 4.01 MiB | 4.00 MiB | 0.056 ms | 0.041 ms |
+| RTX 4090 (SM89) | 4096 x 11008 | -1 | 86.02 MiB | 43.02 MiB | 43.00 MiB | 0.195 ms | 0.119 ms |
+| RTX 4090 (SM89) | 4096 x 11008 | 32 | 88.69 MiB | 45.69 MiB | 43.00 MiB | 0.229 ms | 0.152 ms |
+| RTX 5090 (SM120) | 1024 x 4096 | -1 | 8.01 MiB | 4.01 MiB | 4.00 MiB | 0.057 ms | 0.047 ms |
+| RTX 5090 (SM120) | 4096 x 11008 | -1 | 86.02 MiB | 43.02 MiB | 43.00 MiB | 0.118 ms | 0.059 ms |
+| RTX 5090 (SM120) | 4096 x 11008 | 32 | 88.69 MiB | 45.69 MiB | 43.00 MiB | 0.162 ms | 0.078 ms |
+
+The inference forward path is untouched.  Same-commit
+`scripts/bench_allspark_native_scratch.py` A/B runs on the 4096 x 11008 layer
+showed unchanged scratch and latency within the 3% noise floor: on RTX 4090,
+M=1/4/16/64 decode stayed within 0.977-1.000x and M=2048/16385 prefill within
+0.972-0.991x; on RTX 5090, M=1/16 decode stayed at 1.007-1.014x and
+M=2048/16385 prefill at 1.001-1.003x.
+
+The regression is [`tests/test_allspark_repack_memory.py`](../tests/test_allspark_repack_memory.py).
+It compares the packed module cache against an independent Torch N32K16
+reconstruction over K/N partial tiles, per-channel and grouped scales, FP16 and
+BF16, and pins the repack peak.  On `origin/main` the peak test fails at
+8.0 MiB (bound 6.0 MiB) while the layout parity tests pass as the control; the
+change passes all 19 nodes.
+
 ## AllSpark HIP scratch
 
 `AllSparkLinear.forward` and `AllSparkAwqLinear.forward` reach

@@ -154,6 +154,7 @@ pages below document specific features, compatibility boundaries, and implementa
 
 - [3-bit zero-point packing width contract](3bit-zero-point-packing.md)
 - [AllSpark CUDA scratch](kernel-scratch-lifecycle.md#allspark-cuda-scratch)
+- [AllSpark CUDA GPTQ repack scratch](kernel-scratch-lifecycle.md#allspark-cuda-gptq-repack-scratch)
 - [AllSpark HIP scratch](kernel-scratch-lifecycle.md#allspark-hip-scratch)
 - [AllSpark W8A16 bias epilogue](allspark-bias-epilogue.md)
 - [Automatic NF12 source storage](auto-nf12-dtype-cast.md)
