@@ -741,15 +741,22 @@ class OmniQuantProcessor(GPTQProcessor):
             meta = self._omni_fold_meta.pop(id(layer), None)
         if meta is None:
             return
-        fold_let_scales(
-            layer,
-            norm_groups=meta["norm_groups"],
-            v_out=meta["v_out"],
-            let_scales=meta["let_scales"],
-            v_scale_expansion=meta["v_scale_expansion"],
-            include_linear_weights=False,
-            include_linear_biases=False,
-        )
+        try:
+            fold_let_scales(
+                layer,
+                norm_groups=meta["norm_groups"],
+                v_out=meta["v_out"],
+                let_scales=meta["let_scales"],
+                v_scale_expansion=meta["v_scale_expansion"],
+                include_linear_weights=False,
+                include_linear_biases=False,
+            )
+        except BaseException:
+            # The live layer is still untouched after a rejected fold, so keep
+            # the pending fold metadata available to the next replay attempt.
+            with self._omni_lock:
+                self._omni_fold_meta.setdefault(id(layer), meta)
+            raise
 
     def _release_run_data(self):
         with self._omni_lock:

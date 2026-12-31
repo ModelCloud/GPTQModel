@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""Quantize Beit classifier encoder blocks."""
+"""Quantize BEiT encoder blocks."""
 
 from gptqmodel import capabilities as caps
 
@@ -24,6 +24,22 @@ class BeitQModel(ViTQModel):
     checkpoint_key_for_lazy_load = staticmethod(checkpoint_key)
     calibration_device_modules = ("beit.embedder",)
     module_tree = ["beit", *ViTQModel.module_tree[1:]]
+
+
+class BeitFeaturesQModel(BeitQModel):
+    TRAITS = frozenset({caps.TRAIT.VISION})
+    SUPPORTS = caps.SDPA
+
+    # The direct key mapper covers both bare and classifier-prefixed checkpoints.
+    CHECKPOINT_MAP = ()
+    loader = LocalModelLoader(
+        config_class=BeitQModel.loader.config_class,
+        model_class="gptqmodel.models.ports.beit.modeling.BeitModel",
+        processor_class=BeitQModel.loader.processor_class,
+        checkpoint_key_for_load=checkpoint_key,
+    )
+    modality = []
+    lm_head = "beit.final_layernorm"
 
 
 class BeitSegmentationQModel(BeitQModel):
@@ -56,6 +72,8 @@ class BeitMaskedQModel(BeitQModel):
 
 
 def beit_definition(architectures):
+    if architectures == ["BeitModel"]:
+        return BeitFeaturesQModel
     if architectures == ["BeitForMaskedImageModeling"]:
         return BeitMaskedQModel
     if architectures == ["BeitForSemanticSegmentation"]:

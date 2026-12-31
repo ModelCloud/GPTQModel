@@ -1,4 +1,4 @@
-Native VideoMAE classification and reconstruction copyright 2026 ModelCloud.ai, Apache-2.0.
+Native VideoMAE features, classification and reconstruction copyright 2026 ModelCloud.ai, Apache-2.0.
 References for geometry and public tensor names:
 - VideoMAE (arXiv:2203.12602)
 - MCG-NJU/videomae-base at dc740ceda42fce44faed2ea03c6d447db72f6af9

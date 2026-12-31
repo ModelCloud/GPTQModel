@@ -108,6 +108,38 @@ live in [FP8 block-scale decode output-column tiling](kernel-scratch-lifecycle.m
 | Runtime contract | No host sync or data-dependent branch; supports explicit CUDA-graph capture when the plan is warmed.  `torch.compile`/`export` keep the Torch decode; autocast keeps the wide path. |
 | Selectability | n/a; internal single-pass path selected by `_block_decode_eligible(fused=False)`.  The fused product remains selectable through the row threshold and payload gate. |
 
+## W8A8 per-token epilogue and wide-fallback row tiling
+
+`TorchFP8Linear._forward_quantized_wide_matmul` is the explicit per-token W8A8
+path.  Its block-scale fast branch used to allocate a full `[M, N]` FP64 plane
+for the per-token scale epilogue, and its FP64 wide fallback materialised the
+full `[M, K]` FP64 activation plane, a full-`M` FP64 product per column chunk,
+and a `parts` list that `torch.cat` copied into a second `[M, N]` output.
+
+The epilogue now scales and rounds bounded row slices under
+`_FP8_W8A8_EPILOGUE_SCRATCH_BYTES` (24 MiB) and copies directly into the
+activation-dtype output.  The wide fallback keeps its original whole-batch
+path while the FP64 activation plane fits `_FP8_W8A8_WIDE_ROW_BYTES`
+(128 MiB); above that it slices rows into 1024-row-aligned chunks, decodes each
+FP64 weight column chunk once and writes every row slice straight into the
+preallocated output.  The weight chunk budget stays 64 MiB.
+
+The old/new flow and measured before/after table are in
+[FP8 W8A8 per-token epilogue and wide-fallback row tiling](kernel-scratch-lifecycle.md#fp8-w8a8-per-token-epilogue-and-wide-fallback-row-tiling).
+
+| W8A8 block-scale path | Contract |
+| --- | --- |
+| Operation | Quantize each activation row to FP8 codes plus one FP32 inverse scale; compute the unscaled block-scaled product (FP32 single-pass block decode when the decoded-weight bound is safe, otherwise the FP64 wide fallback); apply the per-token scale, optional bias and one rounding to the activation dtype. |
+| Regimes | Explicit `activation_quant_method="per_token"` block-scale payloads. Small-M decode (M = 1, 16, 128) keeps its original whole-batch planes and latency; large-M prefill (M >= 2048) slices the epilogue, and the FP64 fallback slices rows only when `M * K * 8 > 128 MiB`. |
+| Dispatch domain | The block fast branch runs when the decoded-weight bound and the block-product bound fit FP32; otherwise the FP64 fallback runs. Both are opt-in through `activation_quant_method="per_token"`; `torch._scaled_mm` handles other per-token payloads when enabled. |
+| Layouts | Weight `[out, in]` FP8 and block scale `[out/br, in/bc]`; activations `[M, in]` in the activation dtype; output contiguous `[M, out]` in the activation dtype. |
+| Numerics | Fast branch: native FP32 block decode, FP32 GEMM, FP64 per-token scale/bias, one cast. Wide fallback: FP64 decoded weight, FP64 product, FP64 scale and bias, one cast. Row slices preserve the per-element arithmetic order; measured activation-dtype outputs are bitwise identical to the unbounded paths on the dispatch shapes. |
+| Determinism | Tile and row widths depend only on shape, dtype and block rows. No data-dependent host branch; repeated runs are bitwise identical. |
+| Arch coverage | NVIDIA SM89 (RTX 4090) and SM120 (RTX 5090) measured; ROCm and CPU keep the portable Torch path. No new native kernel. |
+| Resources | Epilogue FP64 working plane bounded to 24 MiB; wide fallback FP64 activation-plus-product row slice bounded to 128 MiB (1024-row alignment, minimum 1024 rows); FP64 weight chunk 64 MiB; plus the activation-dtype output. No persistent scratch. |
+| Runtime contract | No host sync or data-dependent allocation; CUDA-graph capturable. The output dtype equals the activation dtype. |
+| Selectability | n/a; internal row budgets only, no environment switches or backend config. The baseline is reproduced by restoring the row budgets. |
+
 ## Device and format qualification
 
 The former single-pass decode used a Triton tile for every supported payload.
@@ -208,6 +240,12 @@ cached with the plan. The native launcher checks its inputs independently.
 | `...::test_fp8_block_decode_tiled_path_is_cuda_graph_capturable` | Tiled eager and captured/replayed outputs stay bitwise equal before and after changing the static input |
 | `...::test_fp8_block_decode_keeps_no_tiled_panel_after_forward` | Every decoded panel is released before the forward returns; no decoded tensor is retained on the module |
 | `...::test_fp8_block_tiled_grad_path_matches_full_panel` | The differentiable tiled branch matches the full-panel output, input gradient and bias gradient on a fixed fixture |
+| `tests/kernels/test_fp8_forward_scratch_bounds.py::test_fp8_w8a8_block_fast_epilogue_bounds_fp64_plane` | An 8192 x 4096 W8A8 block fast branch at M=2048 keeps its peak under 192 MiB and matches the analytic output; fails on the base tree at 232.0 MiB |
+| `...::test_fp8_w8a8_block_wide_row_chunks_bound_activation_plane` | A 4096 x 14336 W8A8 block wide fallback at M=2048 keeps its peak under 260 MiB and matches the analytic `2**127` output; fails on the base tree at 338.1 MiB |
+| `...::test_fp8_w8a8_epilogue_row_chunks_are_bitwise_identical` | Row-sliced per-token epilogues are bitwise identical to the unbounded plane for block/row scales, inverse/multiplier semantics, FP16/BF16 and bias, and match an independent FP64 oracle |
+| `...::test_fp8_w8a8_block_wide_row_chunks_match_unbounded` | The 1024-row-sliced FP64 wide fallback matches the unbounded whole-batch output bitwise |
+| `...::test_fp8_w8a8_row_slices_are_cuda_graph_capturable` | Captured/replayed row-sliced outputs match eager before and after changing the static input |
+| `scripts/bench_fp8_block_w8a8_scratch.py` | Interleaved same-process budget A/B for the fast epilogue and FP64 wide fallback, reporting peak memory and decode/prefill latency |
 | `scripts/bench_fp8_block_scratch.py` | Interleaved same-commit full-panel vs tiled A/B for small-M decode and large-M prefill shapes, reporting peak memory and latency |
 
 Measured on sm_89 (torch 2.15.0+cu132, Triton 3.9) with an L2 flush before each

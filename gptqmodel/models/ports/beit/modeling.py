@@ -6,7 +6,7 @@ from torch import nn
 
 from ..depth_anything.modeling import DinoV2Attn, DinoV2Layer, DinoV2ModelBase
 from ..native.clip.modeling_clip import CLIPEncoder
-from ..runtime import ImageClassifierOutput, can_return_tuple, capture_outputs
+from ..runtime import BaseModelOutputWithPooling, ImageClassifierOutput, can_return_tuple, capture_outputs
 from ..runtime import initialization as init
 from .checkpoint import normalize_checkpoint_state
 from .configuration import BeitConfig
@@ -93,8 +93,12 @@ class BeitBackbone(BeitTokenEncoder):
         self.final_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
 
     def forward(self, pixels):
+        config = self.encoder.config
+        if pixels.ndim != 4 or pixels.shape[1:] != (config.channels, config.image_size, config.image_size):
+            raise ValueError(f"{config.model_type} requires batched channel-first pixels at the configured image size")
         tokens = self.encoder(self.embedder(pixels)).last_hidden_state
-        return self.final_layernorm(tokens[:, 1:].mean(dim=1))
+        pooled = self.final_layernorm(tokens[:, 1:].mean(dim=1))
+        return BaseModelOutputWithPooling(last_hidden_state=tokens, pooler_output=pooled)
 
 
 class BeitModelBase(DinoV2ModelBase):
@@ -120,6 +124,20 @@ class BeitModelBase(DinoV2ModelBase):
         return None
 
 
+class BeitModel(BeitModelBase):
+    _keys_to_ignore_on_load_unexpected = [r"^classifier\.(weight|bias)$"]
+
+    def __init__(self, config):
+        super().__init__(config)
+        self.beit = BeitBackbone(config)
+        self.post_init()
+
+    @can_return_tuple
+    @capture_outputs(tie_last_hidden_states=False)
+    def forward(self, pixel_values, **kwargs):
+        return self.beit(pixel_values)
+
+
 class BeitForImageClassification(BeitModelBase):
     def __init__(self, config):
         super().__init__(config)
@@ -132,6 +150,4 @@ class BeitForImageClassification(BeitModelBase):
     def forward(self, pixel_values, labels=None, **kwargs):
         if labels is not None:
             raise NotImplementedError(f"{self.config.model_type} supports classifier inference only")
-        if pixel_values.ndim != 4 or pixel_values.shape[1:] != (self.config.channels, self.config.image_size, self.config.image_size):
-            raise ValueError(f"{self.config.model_type} requires batched channel-first pixels at the configured image size")
-        return ImageClassifierOutput(logits=self.classifier(self.base_model(pixel_values)))
+        return ImageClassifierOutput(logits=self.classifier(self.base_model(pixel_values).pooler_output))

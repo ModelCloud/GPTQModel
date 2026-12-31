@@ -8,7 +8,7 @@ from torch.nn import functional as F
 from ..depth_anything.modeling import DepthAnythingOutput
 from ..model_entry import TypedModelBase
 from ..runtime import can_return_tuple
-from ..segformer.modeling import SegformerEncoder
+from ..segformer.modeling import SegformerEncoder, SegformerModel
 from .checkpoint import normalize_checkpoint_state
 from .configuration import GLPNConfig
 
@@ -87,3 +87,9 @@ class GLPNForDepthEstimation(TypedModelBase):
         features = self.encoder(pixel_values)
         depth = self.depth_head(self.decoder(features)).squeeze(1).sigmoid() * self.config.max_depth
         return DepthAnythingOutput(predicted_depth=depth, hidden_states=features if trace else None)
+
+
+class GLPNModel(SegformerModel):
+    config_class = GLPNConfig
+    _normalize_checkpoint_state_dict = staticmethod(normalize_checkpoint_state)
+    _keys_to_ignore_on_load_unexpected = [r"^decoder\.stages\.", r"^head\.head\.", r"^depth_head\."]

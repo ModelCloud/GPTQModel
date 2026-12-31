@@ -119,4 +119,10 @@ clones the input once and updates each tile in place, while
 `_awq_bound_affine_codes_inplace` applies the same mask updates to freshly
 owned dense-repair codes without allocating a second code plane. FP64 sources,
 small grids, scalar shapes and sparse indexed repair keep their existing
-paths. See [AWQ packing, affine rounding and repack scratch](kernel-scratch-lifecycle.md#awq-packing-affine-rounding-and-repack-scratch).
+paths. `_awq_round_affine_codes` also accepts an explicit `result_dtype`;
+`quantize_awq_weight` uses `torch.uint8` because every code fits in one byte.
+For `uint8` codes, `_awq_bound_affine_into` keeps the decoded endpoint in the
+scale/zero dtype instead of casting it back to the code dtype, so overflow
+detection is unchanged. The packed checkpoint bytes remain bitwise identical.
+See [AWQ packing, affine rounding and repack scratch](kernel-scratch-lifecycle.md#awq-packing-affine-rounding-and-repack-scratch)
+and [AWQ quantization uint8 code plane](kernel-scratch-lifecycle.md#awq-quantization-uint8-code-plane).

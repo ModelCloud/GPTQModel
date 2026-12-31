@@ -189,12 +189,17 @@ recomputes one tile at a time in backward; each tile contains whole output
 rows, so group min/max, clipping, scale and zero-point results are unchanged.
 The float32 block clone is materialized directly through a deepcopy memo, the
 linear wrapper reuses that storage, and LET folds update one owned FP32 plane
-in place before casting back.  No dense weight copy survives training or
-folding, and the exported GPTQ payload is unchanged.
+in place before casting back.  `_OmniLinear._weight_bias` quantizes the owned
+float32 weight directly when no LET scale is active, and folds LET channel
+scales out of place so autograd saves the resident base buffer and 1-D scale
+vectors instead of a cloned full `[out, in]` plane; the bias is cloned only
+when it is scaled.  No dense weight copy survives training or folding, and the
+exported GPTQ payload is unchanged.
 
 Measured peak and latency comparisons, the before/after tensor flows and the
 scratch contract are in
-[OmniQuant quantization and block-training scratch](kernel-scratch-lifecycle.md#omniquant-quantization-and-block-training-scratch).
+[OmniQuant quantization and block-training scratch](kernel-scratch-lifecycle.md#omniquant-quantization-and-block-training-scratch)
+and [OmniQuant LET fold scratch](kernel-scratch-lifecycle.md#omniquant-let-fold-scratch).
 The regression lives in [tests/test_omniquant_memory.py](../tests/test_omniquant_memory.py).
 
 ## Limitations

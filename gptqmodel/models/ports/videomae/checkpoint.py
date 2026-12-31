@@ -15,6 +15,8 @@ def checkpoint_key(name):
         return "decoder.final_layernorm." + name.removeprefix("decoder.norm.")
     if name.startswith("decoder.head."):
         return "decoder.prediction." + name.removeprefix("decoder.head.")
+    if name.startswith(("embeddings.", "encoder.layer.", "layers.", "layernorm.")):
+        name = "videomae." + name
     if name.startswith("videomae."):
         path = name.removeprefix("videomae.")
         path = path.replace(".attention.attention.q_bias", ".attention.attention.query.bias")

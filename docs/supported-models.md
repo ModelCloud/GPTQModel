@@ -195,16 +195,16 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [I-JEPA ViT-H/14](#i-jepa-vit-h14) | `ijepa` |
 | [ViT-MSN Small](#vit-msn-small) | `vit_msn` |
 | [V-JEPA 2 ViT-L/16](#v-jepa-2-video-features) | `vjepa2` |
-| [BEiT Base](#beit-base), [masked BEiT](#masked-beit), [DiT RVL-CDIP](#dit-rvl-cdip) | `beit` |
+| [BEiT Base features and classification](#beit-base), [masked BEiT](#masked-beit), [DiT RVL-CDIP](#dit-rvl-cdip) | `beit` |
 | [FocalNet Tiny classification and features](#focalnet-tiny) | `focalnet` |
 | [ConvNeXt Tiny classification and features](#convnext-tiny) | `convnext` |
 | [Hiera Tiny features and classification](#hiera-tiny), [Hiera Tiny MAE](#hiera-tiny-mae) | `hiera` |
 | [SwiftFormer L3 classification and features](#swiftformer-l3) | `swiftformer` |
 | [ConvNeXt V2 Tiny features and classification](#convnext-v2-tiny) | `convnextv2` |
 | [Data2Vec Vision Base](#data2vec-vision-base) | `data2vec-vision` |
-| [DeiT Tiny Distilled](#deit-tiny-distilled) | `deit` |
-| [VideoMAE Base](#videomae-video-classification), [VideoMAE reconstruction](#videomae-reconstruction) | `videomae` |
-| [ViViT B/16x2](#vivit-video-classification) | `vivit` |
+| [DeiT Tiny Distilled features and classification](#deit-tiny-distilled) | `deit` |
+| [VideoMAE Base](#videomae-video-classification), [VideoMAE features](#videomae-features), [VideoMAE reconstruction](#videomae-reconstruction) | `videomae` |
+| [ViViT B/16x2](#vivit-video-classification), [video features](#vivit-features) | `vivit` |
 | [TimeSformer Base](#timesformer-video-classification), [video features](#timesformer-video-features) | `timesformer` |
 | [ViT-MAE Base](#vit-mae-base) | `vit_mae` |
 | [CLIP ViT-B/32](#clip-vit-b32) | `clip` |
@@ -234,7 +234,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [Mask2Former Swin Tiny](#mask2former-swin-tiny) | `mask2former` |
 | [UperNet ConvNeXt Tiny](#upernet-convnext-tiny) | `upernet` |
 | [SuperGlue Outdoor](#superglue-outdoor) | `superglue` |
-| [GLPN KITTI](#glpn-kitti) | `glpn` |
+| [GLPN KITTI depth and features](#glpn-kitti) | `glpn` |
 | [ViTPose Base Simple](#vitpose-base-simple), [ViTPose++ Small](#vitpose-small) | `vitpose` |
 | [SAM ViT-B](#sam-vit-b) | `sam` |
 | [SAM HQ ViT-B](#sam-hq-vit-b) | `sam_hq` |
@@ -286,7 +286,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | Qwen 2 / 2.5 / 3 VL / 3 VL MoE | `qwen2_vl`, `qwen2_vl_text`, `qwen2_5_vl`, `qwen2_5_vl_text`, `qwen3_vl`, `qwen3_vl_moe` |
 | Qwen 2.5 / 3 Omni | `qwen2_5_omni`, `qwen3_omni_moe` |
 | Qwen-Drive 1.0 | `qwen_drive` |
-| [Audio Spectrogram Transformer](#audio-spectrogram-transformer) | `audio-spectrogram-transformer` |
+| [Audio Spectrogram Transformer (classification and features)](#audio-spectrogram-transformer) | `audio-spectrogram-transformer` |
 | [Audio Flamingo 3](#audio-flamingo-3) | `audioflamingo3` |
 | [Music Flamingo](#music-flamingo) | `musicflamingo` |
 | Qwen2-Audio | `qwen2_audio` |
@@ -1417,6 +1417,22 @@ Both methods pack the four attention and two MLP projections in all 12
 blocks. Patch projection, relative position tables, residual scales,
 normalization and the classifier stay dense.
 
+To extract features, copy the release to a local directory and set
+`"architectures": ["BeitModel"]` in its `config.json`. Load the directory
+with `GPTQModel.load` and process images as above. For each image,
+`last_hidden_state` contains 197 tokens of width 768, starting with the
+class token. The 768 values in `pooler_output` come from applying layer
+normalization to the mean of the 196 patch tokens. The same calibration
+recipe packs all 72 projections and omits the classifier from the export.
+
+For higher feature agreement, add
+`dynamic={r"-:^beit\.encoder\.layers\.[0-9]\.": {}}` to the four-bit
+configuration. This packs only the last two blocks. On one held-out
+synthetic invoice image, cosine similarity to the flattened FP32 token sequence rose
+from 0.792 to 0.970 for GPTQ and from 0.778 to 0.976 for plain AWQ.
+This CPU check used group size 32, two calibration photos and their
+horizontal flips. Check the tradeoff on your images.
+
 ### Masked BEiT
 
 [BEiT Base Patch16 224 PT22K](https://huggingface.co/microsoft/beit-base-patch16-224-pt22k/tree/49128b46539bd7dfad519b5e1014b050edabd9f6)
@@ -1638,7 +1654,21 @@ print(outputs.logits.argmax(-1).item())
 For GPTQ or plain AWQ, calibrate with one processor output per image. Use
 group size 64 for the 192-wide encoder. Both methods pack 72 attention and
 MLP projections. The embeddings, norms and both classifiers stay dense.
-Support covers the two-head `DeiTForImageClassificationWithTeacher` layout.
+
+For image features, make a local copy of the release and set `architectures`
+in its `config.json` to `["DeiTModel"]`. Load that directory with the same
+arguments. The encoder skips both classifiers and returns `last_hidden_state`
+with shape `[batch, 198, 192]`. The first two tokens represent the class and
+distillation features, followed by 196 patch tokens. The checkpoint has no
+trained pooler. Keep the original `DeiTForImageClassificationWithTeacher`
+configuration to obtain ImageNet predictions.
+
+For higher feature fidelity on Tiny Distilled, try
+`dynamic={r"-:^encoder\.layers\.[0-9]\.": {}}` in `GPTQConfig` or `AWQConfig`
+for `DeiTModel`. This packs 12 projections in the final two blocks and keeps
+the first ten blocks dense. On one held-out photo, cosine similarity to FP32
+features rose from 0.9075 to 0.9964 for GPTQ and from 0.7891 to 0.9952 for
+plain AWQ. Check this tradeoff on your own images.
 
 ### VideoMAE reconstruction
 
@@ -1656,6 +1686,24 @@ Each vector covers two frames of 16 by 16 RGB pixels. The released model
 uses channel-wise normalized reconstruction targets. GPTQ and plain AWQ
 pack the 72 encoder projections. The tubelet embedder, final layer norm,
 mask embedding and four-layer decoder stay dense.
+
+### VideoMAE features
+
+In a local copy of the [Kinetics classifier](#videomae-video-classification),
+set `"architectures": ["VideoMAEModel"]` in `config.json`. Keep
+`use_mean_pooling` enabled. The loader skips the pooling norm and
+classification head. The original architecture still returns class logits.
+
+Follow the classification example below with the local directory as
+the first argument to `GPTQModel.load`. Read `model(**inputs).last_hidden_state`.
+Each 16-frame clip yields 1,568 vectors of width 768. An optional boolean
+`bool_masked_pos` of shape `[batch, 1568]` removes marked tubelets before
+attention. Leave the same positive number of visible tubelets in each clip.
+
+With two synthetic panning clips for calibration and one held out,
+4-bit GPTQ and plain AWQ each reached 0.9972 cosine similarity to FP32
+features on the held-out clip. Both runs used group size 32 and the
+blocks 8–11 filter below. This checks feature fidelity on one example.
 
 ### VideoMAE video classification
 
@@ -1720,6 +1768,21 @@ Pass eight sampled RGB frames through the same processor and read
 196 patch locations each contribute eight consecutive frame tokens.
 GPTQ and plain AWQ pack the same 84 projections under `encoder.layers`.
 The standalone export reloads directly with `GPTQModel.load(path, device="cpu")`.
+
+### ViViT features
+
+In a local copy of the [Kinetics-400 checkpoint](#vivit-video-classification),
+set `"architectures": ["VivitModel"]` in `config.json`. Load the directory
+with `GPTQModel.load(path, device="cpu", convert_bin=True)`. This omits
+the action classifier. The release has no trained pooler.
+
+Process 32 sampled RGB frames with `model.processor(videos=frames, return_tensors="pt")`.
+Read `model(**inputs).last_hidden_state` for the normalized class token
+followed by 3,136 tubelet tokens, with shape `[batch, 3137, 768]`.
+For 4-bit GPTQ or plain AWQ with group size 32, use
+`dynamic={r"-:^vivit[.]encoder[.]layers[.][0-7][.]": {}}` to pack the
+24 projections in blocks 8–11. Reload the saved features model with
+`GPTQModel.load(path, device="cpu")`.
 
 ### ViViT video classification
 
@@ -2422,8 +2485,30 @@ Use `output = model(**model.processor(image))` and
 `model.processor.post_process_depth_estimation(output, [(image.height, image.width)])[0]["predicted_depth"]`
 to restore a depth map to the original image size.
 
-Pass processor outputs as calibration batches. GPTQ and plain AWQ pack the
-18 attention and MLP projections in the final encoder stage. Earlier stages,
+For image features, copy the converted checkpoint, processor and configuration
+to a local directory. Set `"architectures": ["GLPNModel"]` in its `config.json`
+and load that directory. The encoder omits the decoder and depth head.
+Use `output = model(**model.processor(image), output_hidden_states=True)` for
+four BCHW maps. For a 128 × 192 input, `output.last_hidden_state` has shape
+`(1, 512, 4, 6)`.
+
+| Local `architectures` | Previous loader | Current loader |
+| --- | --- | --- |
+| `["GLPNModel"]` | Depth estimation | Image features |
+| Missing or `["GLPNForDepthEstimation"]` | Depth estimation | Depth estimation |
+| Other nonempty declarations | Depth estimation | Error |
+
+```mermaid
+flowchart LR
+    A["GPTQModel.load"] --> B{"glpn_definition"}
+    B -->|GLPNModel| C["GLPNFeaturesQModel"] --> D["GLPNModel"]
+    B -->|Depth or default| E["GLPNQModel"] --> F["GLPNForDepthEstimation"]
+    B -->|Ambiguous or unsupported| G["ValueError"]
+    style G stroke:#d33,stroke-width:2px
+```
+
+For either architecture, pass processor outputs as calibration batches.
+GPTQ and plain AWQ pack the 18 attention and MLP projections in the final encoder stage. Earlier stages,
 depthwise convolutions, normalization, feature fusion and the depth head stay dense.
 
 ### ViTPose Base Simple
@@ -2732,6 +2817,13 @@ rows. GPTQ and plain AWQ pack the 72 attention and feed-forward projections in
 the 12 encoder layers. Patch projection, detection tokens and prediction heads
 stay dense. This port covers the biased Tiny architecture with input positions
 only. [Released checkpoint](https://huggingface.co/hustvl/yolos-tiny/tree/95a90f3c189fbfca3bcfc6d7315b9e84d95dc2de)
+
+For image features, set `"architectures": ["YolosModel"]` in the local copy of
+the Tiny detector’s `config.json` and load that directory. The encoder omits
+the prediction heads and has no pooler. Its `last_hidden_state` contains the
+class token, one token per 16 × 16 patch of the padded image, then 100 detection
+tokens. For example, a 240 × 320 batch produces 401 tokens of width 192 per
+image. Both quantizers pack the same 72 projections as in the detector.
 
 In a two-photo smoke test with 13 separate calibration images, symmetric 4-bit
 GPTQ at group sizes 16 and 64 and asymmetric 4-bit AWQ at group size 64
@@ -4825,6 +4917,12 @@ The [MIT AudioSet checkpoint](https://huggingface.co/MIT/ast-finetuned-audioset-
 classifies 16 kHz mono audio across 527 sound categories. Supply at least
 400 samples per waveform. The processor pads or truncates log mel features
 to 1,024 frames and normalizes them with the released AudioSet statistics.
+
+To extract features, set `architectures` to `["ASTModel"]` in a local copy
+of the checkpoint’s `config.json` and pass that directory to `GPTQModel.load`.
+The encoder omits the classification head and returns `last_hidden_state`
+with shape `(batch, 1214, 768)`. Its `pooler_output` averages the normalized
+classification and distillation tokens. Quantized exports preserve this selection.
 
 ```python
 from gptqmodel import GPTQModel

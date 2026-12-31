@@ -20,8 +20,10 @@ from gptqmodel.quantization import FORMAT, METHOD
 from gptqmodel.utils import importer
 from gptqmodel.utils.backend import BACKEND
 from gptqmodel.utils.humming import (
+    _HUMMING_TILED_AWQ,
     HUMMING_AWQ_BITS,
     HUMMING_GPTQ_BITS,
+    _convert_awq_humming_tensors,
     humming_apply_linear,
     humming_compute_config,
     humming_import_exception,
@@ -332,6 +334,67 @@ def test_awq_humming_matches_dequantized_reference(bits: int, group_size: int):
         x, codes.to(_device()), scales, zeros, effective_group, bias
     )
     _assert_matches_reference(got, ref, atol=0.05)
+
+
+@requires_humming
+@pytest.mark.parametrize(
+    ("in_features", "out_features", "group_size"),
+    [
+        (512, 256, 32),
+        (512, 256, 64),
+        (512, 256, 128),
+        (640, 256, 128),
+        (384, 192, 128),
+        (512, 256, -1),
+    ],
+)
+def test_awq_humming_tiled_conversion_is_bitwise_equal(
+    in_features: int, out_features: int, group_size: int
+):
+    """The tiled converter must reproduce humming's schema conversion exactly."""
+
+    if not _HUMMING_TILED_AWQ:
+        pytest.skip("installed humming has no tiled AWQ conversion support")
+
+    from humming.schema import BaseWeightSchema
+
+    torch.manual_seed(101 + in_features + out_features + group_size)
+    weight = torch.randn(out_features, in_features, dtype=torch.float16) * 0.5
+    codes, scales, zeros = _quantize(weight, bits=4, group_size=group_size, sym=False)
+    qweight = _pack_awq(codes.T.contiguous(), 4)
+    qzeros = _pack_awq(zeros.T.contiguous(), 4)
+    bias = torch.randn(out_features, dtype=torch.float16)
+
+    device = _device()
+    source = {
+        "qweight": qweight.to(device),
+        "scales": scales.T.contiguous().to(device),
+        "qzeros": qzeros.to(device),
+        "bias": bias.to(device),
+    }
+    config = {"quant_method": "awq", "bits": 4, "group_size": group_size, "zero_point": True}
+    schema = BaseWeightSchema.from_config(config)
+    ref_schema, ref = schema.convert_humming(
+        tensors=dict(source),
+        shape_n_stacks=[out_features],
+        shape_k_stacks=[in_features],
+        param_dtype=torch.float16,
+        device=device,
+        allow_inplace=True,
+    )
+    got_schema, got = _convert_awq_humming_tensors(
+        schema,
+        source_tensors=dict(source),
+        shape_n=out_features,
+        shape_k=in_features,
+        param_dtype=torch.float16,
+        device=device,
+        allow_inplace=True,
+    )
+    assert got_schema == ref_schema
+    assert set(got) == set(ref)
+    for name in ref:
+        assert torch.equal(got[name], ref[name]), f"{name} differs from humming schema"
 
 
 @requires_humming

@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Quantize AST audio encoder projections."""
 
+from dataclasses import replace
+
 from gptqmodel import capabilities as caps
 
 from ..base import BaseQModel
@@ -37,3 +39,12 @@ class ASTQModel(BaseQModel):
 
     def awq_fold_declarations(self, layer):
         return []
+
+
+class ASTFeaturesQModel(ASTQModel):
+    TRAITS = frozenset({caps.TRAIT.AUDIO})
+    SUPPORTS = caps.SDPA
+
+    loader = replace(ASTQModel.loader, model_class="gptqmodel.models.ports.ast.modeling.ASTModel")
+    modality = []
+    lm_head = "final_layernorm"

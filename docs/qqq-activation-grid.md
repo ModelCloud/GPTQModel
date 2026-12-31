@@ -199,6 +199,15 @@ error while adding zero teacher energy. The small-energy fallback is applied
 to the full projection. The previous weighted average counted each local
 fallback as additional teacher energy.
 
+The fitter also keeps the candidate grid compact: a full grid is a 16-byte
+expanded `uint8` view, `qqq_candidate_values` owns one FP32 work plane instead
+of materializing shifted, multiplied and rounded planes beside each other, and
+the relaxation step reuses its Gumbel-noise and score planes in place. The
+selected codes, scores and histories are bitwise identical to the previous
+formula; see
+[GSQ local-refinement candidate scratch](kernel-scratch-lifecycle.md#gsq-local-refinement-candidate-scratch)
+for the diagrams and measurements.
+
 ```mermaid
 flowchart LR
     A["refine_qqq_codes row chunks"] --> B["Local normalized error and teacher energy"]

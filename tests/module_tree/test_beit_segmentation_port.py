@@ -11,12 +11,13 @@ from PIL import Image
 
 from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, DtypeConfig, EagerAttn, GPTQConfig, GPTQModel, HubConfig
 from gptqmodel.models.auto import select_model_definition
-from gptqmodel.models.definitions.beit import BeitQModel, BeitSegmentationQModel
+from gptqmodel.models.definitions.beit import BeitFeaturesQModel, BeitQModel, BeitSegmentationQModel
 from gptqmodel.models.local import local_model_loader_for_config
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.beit.checkpoint import checkpoint_key
 from gptqmodel.models.ports.beit.configuration import BeitConfig
 from gptqmodel.models.ports.beit.masked import BeitForMaskedImageModeling
+from gptqmodel.models.ports.beit.modeling import BeitForImageClassification, BeitModel
 from gptqmodel.models.ports.beit.segmentation import BeitForSemanticSegmentation
 from gptqmodel.models.ports.native.auto import NativeForSemanticSegmentation
 from gptqmodel.weight_loader import safe_open
@@ -207,3 +208,63 @@ def test_masked_beit_reload(tmp_path, method):
     loaded = GPTQModel.load(dst, device="cpu", **options)
     with torch.inference_mode():
         torch.testing.assert_close(loaded(**rows[0]).logits, wrapped(**rows[0]).logits, atol=0, rtol=0)
+
+
+_FEATURES = {
+    **_TINY,
+    "architectures": ["BeitModel"],
+    "num_hidden_layers": 2,
+    "image_size": 32,
+    "segmentation_indices": [1, 2],
+}
+
+
+@torch.inference_mode()
+def test_beit_features_reference():
+    reference = pytest.importorskip("transformers", minversion="5.26.0")
+    oracle = reference.BeitModel(reference.BeitConfig(**_FEATURES, attn_implementation="eager")).eval()
+    config = BeitConfig(**_FEATURES, attn_implementation="eager")
+    assert select_model_definition("beit", config) is BeitFeaturesQModel
+    assert local_model_loader_for_config(config.to_dict()) is BeitFeaturesQModel.loader
+    model = BeitModel(config).eval()
+    state = {checkpoint_key(key): value for key, value in oracle.state_dict().items()}
+    state.update({k: v for k, v in model.state_dict().items() if k.endswith(".relative_position_index")})
+    model.load_state_dict(state, strict=True)
+    pixels = torch.randn(2, 3, 32, 32)
+    expected = oracle(pixels, output_hidden_states=True)
+    actual = model(pixels, output_hidden_states=True)
+    torch.testing.assert_close(actual.hidden_states, expected.hidden_states)
+    torch.testing.assert_close(actual.last_hidden_state, expected.last_hidden_state)
+    torch.testing.assert_close(actual.pooler_output, expected.pooler_output)
+
+
+@pytest.mark.parametrize("method", [GPTQConfig, AWQConfig])
+def test_beit_features_from_classifier(tmp_path, method):
+    model = BeitForImageClassification(BeitConfig(**{**_FEATURES, "architectures": ["BeitForImageClassification"]}))
+    model.save(tmp_path)
+    config = tmp_path / "config.json"
+    config.write_text(json.dumps({**json.loads(config.read_text()), "architectures": ["BeitModel"]}))
+    (tmp_path / "preprocessor_config.json").write_text(json.dumps({"size": 32}))
+    options = {
+        "backend": BACKEND.TORCH,
+        "dtypes": DtypeConfig(compute=torch.bfloat16),
+        "attn": EagerAttn(),
+        "hub": HubConfig(offline=True),
+    }
+    quant = method(bits=4, group_size=32, device="cpu", offload_to_disk=method is GPTQConfig, fallback=None)
+    wrapped = GPTQModel.load(tmp_path, quant=quant, **options)
+    rows = [{"pixel_values": torch.randn(1, 3, 32, 32)} for _ in range(3)]
+    wrapped.quantize(CalibrationConfig(dataset=rows, batch_size=1, min_length=1), backend=BACKEND.TORCH)
+    dst = tmp_path / "packed"
+    wrapped.save(dst)
+    with safe_open(dst / "model.safetensors", framework="pt") as checkpoint:
+        assert not any(name.startswith("classifier.") for name in checkpoint.keys())
+        assert {name for name in checkpoint.keys() if name.endswith(".qweight")} == {
+            f"beit.encoder.layers.{index}.{leaf}.qweight" for index in range(2) for leaf in _TARGETS
+        }
+    loaded = GPTQModel.load(dst, device="cpu", **options)
+    with torch.inference_mode():
+        expected = wrapped(**rows[0])
+        actual = loaded(**rows[0])
+        torch.testing.assert_close(actual.last_hidden_state, expected.last_hidden_state, atol=0, rtol=0)
+        torch.testing.assert_close(actual.pooler_output, expected.pooler_output, atol=0, rtol=0)

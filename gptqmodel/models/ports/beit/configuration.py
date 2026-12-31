@@ -22,7 +22,7 @@ class BeitConfig(ViTConfig):
     use_auxiliary_head: bool = True
 
     classifier_architecture = "BeitForImageClassification"
-    feature_architecture = None
+    feature_architecture = "BeitModel"
 
     @property
     def layerscale_value(self):
@@ -55,7 +55,7 @@ class BeitConfig(ViTConfig):
             self.model_type != "beit" or self.architectures != [self.classifier_architecture]
         ):
             raise ValueError("Absolute positions require a BEiT image classifier")
-        if features:
+        if features and self.model_type != "beit":
             if self.use_mean_pooling or self.use_relative_position_bias or not self.use_shared_relative_position_bias:
                 raise ValueError(f"{self.model_type} features require shared relative position bias without mean pooling")
         elif not masked:

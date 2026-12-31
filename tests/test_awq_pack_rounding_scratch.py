@@ -396,7 +396,33 @@ def test_quantize_awq_weight_bounds_full_code_planes():
         quantize_awq_weight(weight, bits=4, group_size=128)
 
     assert probe.max_bytes <= weight.nbytes
-    assert probe.peak_bytes < 2.5 * weight.nbytes
+    assert probe.peak_bytes < 1.8 * weight.nbytes
+
+
+@pytest.mark.parametrize("bits", [4, 8])
+def test_quantize_awq_weight_keeps_codes_uint8_and_bounds_scratch(bits):
+    torch.manual_seed(16)
+    weight = torch.randn(4096, 3072, dtype=torch.float16)
+    with _AllocationProbe([weight]) as probe:
+        quantize_awq_weight(weight, bits=bits, group_size=128)
+
+    # The full code plane is uint8 (no float code plane) and the only
+    # FP32 tile is the 4M-element affine-rounding tile.
+    assert probe.max_bytes < weight.nbytes
+    assert probe.peak_bytes < 1.3 * weight.nbytes
+
+
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16, torch.float32])
+def test_bound_affine_codes_uint8_matches_wide_reference(dtype):
+    torch.manual_seed(17)
+    codes = torch.randint(0, 16, (64, 128), dtype=torch.int32).to(torch.uint8)
+    zeros = torch.randint(0, 16, (64, 1), dtype=torch.int32).to(dtype)
+    scales = torch.rand(64, 1, dtype=dtype) * 0.5 + 0.5
+    scales[::5] = torch.tensor(torch.finfo(dtype).max / 4, dtype=dtype)
+
+    actual = _awq_bound_affine_codes(codes, zeros, scales, 15)
+    expected = _bound_affine_reference(codes.to(dtype), zeros, scales, 15).to(torch.uint8)
+    assert torch.equal(actual, expected)
 
 
 def test_pack_contiguous_bounds_int32_code_plane():
@@ -473,7 +499,7 @@ def test_quantize_awq_weight_cuda_peak_below_full_code_planes():
     quantize_awq_weight(weight, bits=4, group_size=128)
     torch.cuda.synchronize(device)
     peak = torch.cuda.max_memory_allocated(device) - baseline
-    assert peak <= 2.5 * weight.nbytes
+    assert peak <= 1.15 * weight.nbytes
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA peak test")

@@ -394,15 +394,28 @@ def fold_let_scales(
     if not let_scales:
         return
 
-    def _replace_param(module: nn.Module, name: str, value: torch.Tensor) -> None:
-        old = getattr(module, name, None)
-        if old is None:
-            return
-        requires_grad = bool(getattr(old, "requires_grad", False))
-        value = checked_let_parameter(name, value, old)
-        setattr(module, name, nn.Parameter(value, requires_grad=requires_grad))
+    # Resolve every target and its ordered transforms before touching the live
+    # block. Only 1-D scale vectors are retained; full weight planes are
+    # recomputed one target at a time below so validation stays atomic without
+    # accumulating large linear scratch.
+    def _build_plan() -> Tuple[Dict[Tuple[int, str], Dict[str, Any]], List[Tuple[int, str]]]:
+        plan: Dict[Tuple[int, str], Dict[str, Any]] = {}
+        order: List[Tuple[int, str]] = []
 
-    with torch.no_grad():
+        def _add_op(
+            module: nn.Module,
+            name: str,
+            kind: str,
+            scale: torch.Tensor,
+        ) -> None:
+            key = (id(module), name)
+            entry = plan.get(key)
+            if entry is None:
+                entry = {"module": module, "name": name, "operations": []}
+                plan[key] = entry
+                order.append(key)
+            entry["operations"].append((kind, scale))
+
         for norm_path, linear_paths in norm_groups.items():
             scale = let_scales.get(str(norm_path))
             if scale is None:
@@ -411,63 +424,95 @@ def fold_let_scales(
             norm_weight = getattr(norm, "weight", None)
             if norm_weight is None:
                 raise ValueError(f"norm `{norm_path}` has no weight")
-            target = norm_weight.device
-            scale_t = scale.detach().to(device=target, dtype=torch.float32)
-            _replace_param(
-                norm,
-                "weight",
-                (_fresh_float32_copy(norm_weight).div_(scale_t)).to(dtype=norm_weight.dtype),
-            )
-            norm_bias = getattr(norm, "bias", None)
-            if norm_bias is not None:
-                _replace_param(
-                    norm,
-                    "bias",
-                    (_fresh_float32_copy(norm_bias).div_(scale_t)).to(dtype=norm_bias.dtype),
-                )
+            scale_t = scale.detach().to(device=norm_weight.device, dtype=torch.float32)
+            _add_op(norm, "weight", "div", scale_t)
+            if getattr(norm, "bias", None) is not None:
+                _add_op(norm, "bias", "div", scale_t)
             if include_linear_weights:
                 for path in linear_paths:
                     linear = block.get_submodule(str(path))
                     weight = linear.weight
-                    scale_l = scale.detach().to(device=weight.device, dtype=torch.float32)
-                    _replace_param(
-                        linear,
-                        "weight",
-                        (_fresh_float32_copy(weight).mul_(scale_l[None, :])).to(dtype=weight.dtype),
+                    scale_l = scale.detach().to(
+                        device=weight.device, dtype=torch.float32
                     )
+                    _add_op(linear, "weight", "mul_cols", scale_l)
 
         v_path, out_path = (str(v_out[0]), str(v_out[1]))
         scale = let_scales.get(v_path)
-        if scale is None:
-            return
-        v_linear = block.get_submodule(v_path)
-        v_weight = v_linear.weight
-        scale_v = scale.detach().to(device=v_weight.device, dtype=torch.float32)
-        if include_linear_weights:
-            _replace_param(
-                v_linear,
-                "weight",
-                (_fresh_float32_copy(v_weight).div_(scale_v[:, None])).to(dtype=v_weight.dtype),
+        if scale is not None:
+            v_linear = block.get_submodule(v_path)
+            v_weight = v_linear.weight
+            scale_v = scale.detach().to(
+                device=v_weight.device, dtype=torch.float32
             )
-        v_bias = getattr(v_linear, "bias", None)
-        if v_bias is not None and include_linear_biases:
-            _replace_param(
-                v_linear,
-                "bias",
-                (_fresh_float32_copy(v_bias).div_(scale_v)).to(dtype=v_bias.dtype),
+            if include_linear_weights:
+                _add_op(v_linear, "weight", "div_rows", scale_v)
+            v_bias = getattr(v_linear, "bias", None)
+            if v_bias is not None and include_linear_biases:
+                _add_op(v_linear, "bias", "div", scale_v)
+            if include_linear_weights:
+                out_linear = block.get_submodule(out_path)
+                out_weight = out_linear.weight
+                scale_o = scale.detach().to(
+                    device=out_weight.device, dtype=torch.float32
+                )
+                if v_scale_expansion is not None:
+                    num_kv_heads, num_heads = v_scale_expansion
+                    scale_o = expand_kv_scale(
+                        scale_o, num_kv_heads=num_kv_heads, num_heads=num_heads
+                    )
+                _add_op(out_linear, "weight", "mul_cols", scale_o)
+
+        return plan, order
+
+    def _apply_operations(
+        module: nn.Module,
+        name: str,
+        operations: Sequence[Tuple[str, torch.Tensor]],
+    ) -> torch.Tensor:
+        current = getattr(module, name, None)
+        if current is None:
+            raise ValueError(f"LET fold target `{name}` has no parameter")
+        for kind, scale_t in operations:
+            work = _fresh_float32_copy(current)
+            if kind == "div":
+                work.div_(scale_t)
+            elif kind == "div_rows":
+                work.div_(scale_t[:, None])
+            elif kind == "mul_cols":
+                work.mul_(scale_t[None, :])
+            else:
+                raise ValueError(f"unknown LET fold operation: {kind}")
+            current = checked_let_parameter(
+                name, work.to(dtype=current.dtype), current
             )
-        if include_linear_weights:
-            out_linear = block.get_submodule(out_path)
-            out_weight = out_linear.weight
-            scale_o = scale.detach().to(device=out_weight.device, dtype=torch.float32)
-            if v_scale_expansion is not None:
-                num_kv_heads, num_heads = v_scale_expansion
-                scale_o = expand_kv_scale(scale_o, num_kv_heads=num_kv_heads, num_heads=num_heads)
-            _replace_param(
-                out_linear,
-                "weight",
-                (_fresh_float32_copy(out_weight).mul_(scale_o[None, :])).to(dtype=out_weight.dtype),
+            del work
+        return current
+
+    with torch.no_grad():
+        plan, order = _build_plan()
+
+        # Validate every target in its storage dtype before committing any
+        # replacement. Large transformed planes are discarded per target.
+        for key in order:
+            entry = plan[key]
+            value = _apply_operations(
+                entry["module"], entry["name"], entry["operations"]
             )
+            del value
+
+        for key in order:
+            entry = plan[key]
+            module = entry["module"]
+            name = entry["name"]
+            old = getattr(module, name, None)
+            if old is None:
+                continue
+            requires_grad = bool(getattr(old, "requires_grad", False))
+            del old
+            value = _apply_operations(module, name, entry["operations"])
+            setattr(module, name, nn.Parameter(value, requires_grad=requires_grad))
+            del value
 
 
 def _clone_block(block: nn.Module, device: torch.device) -> nn.Module:
@@ -583,21 +628,33 @@ class _OmniLinear(nn.Module):
         self._lwc_refs = ((low_raw_ref, up_raw_ref),) if low_raw_ref is not None and up_raw_ref is not None else ()
 
     def _weight_bias(self):
-        output_scale = self._output_scale_refs[0] if self._output_scale_refs else None
-        if output_scale is not None:
-            output_scale = _ste_stabilize_let_scale(output_scale)
-        input_scale = None
-        input_expansion = None
+        if not self._output_scale_refs and not self._input_scale_refs:
+            # No LET channel scales: quantize the owned float32 buffer
+            # directly instead of cloning a folded-weight plane.
+            return self.weight, self.bias
+        weight = self.weight
+        bias = self.bias
+        if self._output_scale_refs:
+            scale = _ste_stabilize_let_scale(self._output_scale_refs[0]).to(
+                device=weight.device, dtype=torch.float32
+            )
+            # Out-of-place scaling saves the owned base weight and the
+            # one-dimensional scale instead of an in-place full-weight clone.
+            weight = weight / scale[:, None]
+            if bias is not None:
+                bias = bias.to(dtype=torch.float32) / scale
         if self._input_scale_refs:
             input_scale, input_expansion = self._input_scale_refs[0]
-            input_scale = _ste_stabilize_let_scale(input_scale)
-        return fold_linear_parameters(
-            self.weight,
-            self.bias,
-            input_scale=input_scale,
-            input_scale_expansion=input_expansion,
-            output_scale=output_scale,
-        )
+            scale = _ste_stabilize_let_scale(input_scale).to(
+                device=self.weight.device, dtype=torch.float32
+            )
+            if input_expansion is not None:
+                num_kv_heads, num_heads = input_expansion
+                scale = expand_kv_scale(
+                    scale, num_kv_heads=num_kv_heads, num_heads=num_heads
+                )
+            weight = weight * scale[None, :]
+        return weight, bias
 
     def forward(self, x):
         weight, bias = self._weight_bias()

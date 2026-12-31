@@ -23,8 +23,9 @@ from gptqmodel.models.ports.data2vec_vision.checkpoint import checkpoint_key as 
 from gptqmodel.models.ports.data2vec_vision.configuration import Data2VecVisionConfig
 from gptqmodel.models.ports.data2vec_vision.modeling import Data2VecVisionForImageClassification, Data2VecVisionModel
 from gptqmodel.models.ports.deit.checkpoint import checkpoint_key as deit_key
+from gptqmodel.models.ports.deit.checkpoint import feature_key as deit_feature_key
 from gptqmodel.models.ports.deit.configuration import DeiTConfig
-from gptqmodel.models.ports.deit.modeling import DeiTForImageClassificationWithTeacher
+from gptqmodel.models.ports.deit.modeling import DeiTForImageClassificationWithTeacher, DeiTModel
 from gptqmodel.models.ports.ijepa.configuration import IJepaConfig
 from gptqmodel.models.ports.ijepa.modeling import IJepaModel
 from gptqmodel.models.ports.vit.checkpoint import checkpoint_key
@@ -65,11 +66,12 @@ _VARIANTS = pytest.mark.parametrize(
         (Data2VecVisionConfig, Data2VecVisionModel, data2vec_vision_key, "", "last_hidden_state"),
         (ViTConfig, ViTForImageClassification, checkpoint_key, "vit.", "logits"),
         (ViTConfig, ViTModel, msn_key, "", "pooler_output"),
+        (DeiTConfig, DeiTModel, deit_feature_key, "", "last_hidden_state"),
         (DeiTConfig, DeiTForImageClassificationWithTeacher, deit_key, "deit.", "logits"),
         (IJepaConfig, IJepaModel, msn_key, "", "last_hidden_state"),
         (ViTMSNConfig, ViTMSNModel, msn_key, "", "last_hidden_state"),
     ],
-    ids=["beit", "data2vec_vision", "data2vec_features", "vit", "vit_features", "deit", "ijepa", "vit_msn"],
+    ids=["beit", "data2vec_vision", "data2vec_features", "vit", "vit_features", "deit_features", "deit", "ijepa", "vit_msn"],
 )
 
 
@@ -151,6 +153,21 @@ def test_deit_released_projection_plan():
         DeiTConfig(architectures=["DeiTForImageClassification"])
 
 
+def test_deit_feature_inventory():
+    config = DeiTConfig.load(Path(__file__).parents[1] / "fixtures" / "ports" / "deit")
+    config.architectures = ["DeiTModel"]
+    with torch.device("meta"):
+        model = DeiTModel(config)
+    released = {
+        "embeddings.cls_token": (1, 1, 192),
+        "embeddings.distillation_token": (1, 1, 192),
+        "embeddings.position_embeddings": (1, 198, 192),
+    }
+    _check_encoder_inventory(model, released, deit_feature_key, "19c1c47e9c5f9530889dc510ec9385b375df440a075e92f255330b5b993d3fa0")
+    with pytest.raises(ValueError, match="Multiple DeiT"):
+        model._normalize_checkpoint_state_dict({"deit.embeddings.distillation_token": 1, "embedder.distillation_embedding": 2})
+
+
 def test_vit_msn_released_projection_plan():
     config = ViTMSNConfig.load(Path(__file__).parents[1] / "fixtures" / "ports" / "vit_msn")
     with torch.device("meta"):
@@ -185,7 +202,8 @@ def test_vit_matches_reference(config_cls, model_cls, key_fn, prefix, field):
         opts["use_relative_position_bias"] = True
     if model_cls is Data2VecVisionModel:
         opts.update(_FEATURES)
-    reference = getattr(oracle, model_cls.__name__)(getattr(oracle, config_cls.__name__)(**opts)).eval()
+    kwargs = {"add_pooling_layer": False} if model_cls is DeiTModel else {}
+    reference = getattr(oracle, model_cls.__name__)(getattr(oracle, config_cls.__name__)(**opts), **kwargs).eval()
     native = model_cls(config_cls(**opts)).eval()
     assert (prefix + "embeddings.cls_token" in reference.state_dict()) == (model_cls is not IJepaModel)
     if model_cls is Data2VecVisionModel:
@@ -224,8 +242,8 @@ def test_dit_packed_reload(tmp_path, recipe):
 def _packed_reload(tmp_path, recipe, config_cls, model_cls, key_fn, prefix, field, *, dit=False):
     source = tmp_path / "variants/base"
     options = _FEATURES if model_cls is Data2VecVisionModel else {}
-    if model_cls is ViTModel:
-        options = {"architectures": ["ViTModel"]}
+    if model_cls in (ViTModel, DeiTModel):
+        options = {"architectures": [model_cls.__name__]}
     elif dit:
         options = _DIT
     dense = model_cls(config_cls(**_TINY, **options)).eval().bfloat16()
@@ -243,8 +261,8 @@ def _packed_reload(tmp_path, recipe, config_cls, model_cls, key_fn, prefix, fiel
     state[prefix + "encoder.layer.0.attention.attention.query.weight"] = state.pop(
         prefix + "encoder.layers.0.self_attn.q.weight"
     )
-    if prefix == "deit.":
-        state["deit.embeddings.distillation_token"] = state.pop("deit.embedder.distillation_embedding")
+    if config_cls is DeiTConfig:
+        state[prefix + "embeddings.distillation_token"] = state.pop(prefix + "embedder.distillation_embedding")
     if dit:
         state["beit.embeddings.position_embeddings"] = state.pop("beit.embedder.position_embedding")
     elif prefix in {"beit.", "data2vec_vision."}:
@@ -256,6 +274,11 @@ def _packed_reload(tmp_path, recipe, config_cls, model_cls, key_fn, prefix, fiel
         ):
             state[f"{prefix}encoder.layer.0.{old}"] = state.pop(f"{prefix}encoder.layers.0.{new}")
     assert set(map(key_fn, state)) == set(dense.state_dict())
+    if model_cls is DeiTModel:
+        state = {"deit." + key: tensor for key, tensor in state.items()}
+        for head in ("cls_classifier", "distillation_classifier"):
+            state[f"{head}.weight"] = torch.zeros(dense.config.num_labels, dense.config.hidden_size)
+            state[f"{head}.bias"] = torch.zeros(dense.config.num_labels)
     dense.save(source, state_dict=state)
     (source / "preprocessor_config.json").write_text(json.dumps({"size": 16, "crop_size": 16}), encoding="utf-8")
     options = {"backend": BACKEND.TORCH, "attn": EagerAttn(), "dtypes": DtypeConfig(compute=torch.bfloat16)}

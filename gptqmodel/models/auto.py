@@ -405,7 +405,7 @@ from .definitions.florence2 import Florence2QModel  # noqa: E402
 from .definitions.fastvlm import FastVlmQModel  # noqa: E402
 from .definitions.pp_chart2table import PPChart2TableQModel  # noqa: E402
 from .definitions.pp_formulanet import PPFormulaNetQModel  # noqa: E402
-from .definitions.ast import ASTQModel  # noqa: E402
+from .definitions.ast import ASTFeaturesQModel, ASTQModel  # noqa: E402
 from .definitions.swin2sr import Swin2SRQModel  # noqa: E402
 from .definitions.swinv2 import Swinv2QModel, swinv2_definition  # noqa: E402
 from .definitions.focalnet import FocalNetFeaturesQModel, FocalNetQModel  # noqa: E402
@@ -427,9 +427,9 @@ from .definitions.mask2former import Mask2FormerQModel  # noqa: E402
 from .definitions.swin import SwinQModel, swin_definition  # noqa: E402
 from .definitions.beit import BeitQModel, beit_definition  # noqa: E402
 from .definitions.data2vec_vision import Data2VecVisionQModel, data2vec_vision_definition  # noqa: E402
-from .definitions.deit import DeiTQModel  # noqa: E402
+from .definitions.deit import DeiTFeaturesQModel, DeiTQModel  # noqa: E402
 from .definitions.videomae import VideoMAEQModel, videomae_definition  # noqa: E402
-from .definitions.vivit import VivitQModel  # noqa: E402
+from .definitions.vivit import VivitQModel, vivit_definition  # noqa: E402
 from .definitions.timesformer import TimesformerFeaturesQModel, TimesformerQModel  # noqa: E402
 from .definitions.vit_mae import ViTMAEQModel  # noqa: E402
 from .definitions.clip import CLIPQModel, CLIPVisionQModel  # noqa: E402
@@ -455,7 +455,7 @@ from .definitions.vit_msn import ViTFeaturesQModel, ViTMSNQModel  # noqa: E402
 from .definitions.vjepa2 import VJEPA2QModel  # noqa: E402
 from .definitions.pvt import PvtQModel, pvt_definition  # noqa: E402
 from .definitions.pvt_v2 import PvtV2QModel, pvt_v2_definition  # noqa: E402
-from .definitions.glpn import GLPNQModel  # noqa: E402
+from .definitions.glpn import GLPNQModel, glpn_definition  # noqa: E402
 from .definitions.segformer import SegformerQModel, segformer_definition  # noqa: E402
 from .definitions.upernet import UperNetQModel  # noqa: E402
 from .definitions.depth_anything import DepthAnythingQModel  # noqa: E402
@@ -525,7 +525,7 @@ from .definitions.pp_doclayout_v4 import PPDocLayoutV4QModel  # noqa: E402
 from .definitions.rt_detr_v2 import RTDetrQModel, RTDetrV2QModel  # noqa: E402
 from .definitions.owlvit import OwlViTQModel  # noqa: E402
 from .definitions.owlv2 import Owlv2QModel  # noqa: E402
-from .definitions.yolos import YolosQModel  # noqa: E402
+from .definitions.yolos import YolosFeaturesQModel, YolosQModel  # noqa: E402
 from .definitions.d_fine import DFineQModel  # noqa: E402
 from .definitions.deimv2 import Deimv2QModel  # noqa: E402
 from .definitions.fsmt import FSMTQModel
@@ -1375,6 +1375,8 @@ def select_model_definition(model_type: str, config) -> type:
     if model_type in ("dinov2", "dinov2_with_registers"):
         return dinov2_definition(model_type, getattr(config, "architectures", None))
 
+    if model_type == "vivit":
+        return vivit_definition(getattr(config, "architectures", None))
     if model_type == "videomae":
         return videomae_definition(getattr(config, "architectures", None))
 
@@ -1402,6 +1404,8 @@ def select_model_definition(model_type: str, config) -> type:
     if model_type == "pvt_v2":
         return pvt_v2_definition(getattr(config, "architectures", None))
 
+    if model_type == "glpn":
+        return glpn_definition(getattr(config, "architectures", None))
     if model_type == "segformer":
         return segformer_definition(getattr(config, "architectures", None))
 
@@ -1411,6 +1415,8 @@ def select_model_definition(model_type: str, config) -> type:
     if model_type == "detr":
         return detr_definition(getattr(config, "architectures", None))
 
+    if model_type == "audio-spectrogram-transformer" and getattr(config, "architectures", None) == ["ASTModel"]:
+        return ASTFeaturesQModel
     if model_type == "cvt" and getattr(config, "architectures", None) == ["CvtModel"]:
         return CvtFeaturesQModel
 
@@ -1433,8 +1439,12 @@ def select_model_definition(model_type: str, config) -> type:
         return dpt_definition(getattr(config, "architectures", None))
     if model_type == "timesformer" and getattr(config, "architectures", None) == ["TimesformerModel"]:
         return TimesformerFeaturesQModel
+    if model_type == "yolos" and getattr(config, "architectures", None) == ["YolosModel"]:
+        return YolosFeaturesQModel
     if model_type == "vit" and getattr(config, "architectures", None) == ["ViTModel"]:
         return ViTFeaturesQModel
+    if model_type == "deit" and getattr(config, "architectures", None) == ["DeiTModel"]:
+        return DeiTFeaturesQModel
     if model_type == "data2vec-vision":
         return data2vec_vision_definition(getattr(config, "architectures", None))
     if model_type == "beit":

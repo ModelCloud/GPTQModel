@@ -634,7 +634,11 @@ class DuQuantLinear(WeightOnlyQuantLinear):
             del codes, delta, zero
             rows_per_tile = max(1, self.DECODE_TILE_VALUES // max(1, self.in_features))
             bias = getattr(self, "bias", None)
-            chunks = []
+            out = torch.empty(
+                (rows, self.out_features),
+                dtype=dtype,
+                device=x.device,
+            )
             for start in range(0, self.out_features, rows_per_tile):
                 stop = min(start + rows_per_tile, self.out_features)
                 weight = decode_weight(
@@ -645,12 +649,11 @@ class DuQuantLinear(WeightOnlyQuantLinear):
                 )
                 tile = torch.nn.functional.linear(transformed, weight)
                 if bias is not None:
-                    tile = tile + bias[start:stop].to(torch.float32)
-                chunks.append(tile)
+                    tile.add_(bias[start:stop].to(torch.float32))
+                out[:, start:stop].copy_(tile)
                 del weight, tile
-            out = chunks[0] if len(chunks) == 1 else torch.cat(chunks, dim=-1)
-            del chunks, transformed
-        return out.reshape(*x.shape[:-1], self.out_features).to(dtype)
+            del transformed
+        return out.reshape(*x.shape[:-1], self.out_features)
 
     def extra_repr(self) -> str:
         return (

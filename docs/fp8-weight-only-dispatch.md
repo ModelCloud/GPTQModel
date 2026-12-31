@@ -75,6 +75,10 @@ casting to the input dtype. The block path uses an FP64 reduction when the
 decoded weights and unscaled activation codes could exceed the FP32 range
 or their smallest nonzero product could fall below the FP32 normal range.
 The token scale can bring that product back into range after reduction.
+The per-token scale and bias are applied in bounded row slices, and the FP64
+wide fallback bounds its activation and product planes with 1024-row-aligned
+slices above 128 MiB; see
+[FP8 W8A8 per-token epilogue and wide-fallback row tiling](kernel-scratch-lifecycle.md#fp8-w8a8-per-token-epilogue-and-wide-fallback-row-tiling).
 
 The opt-in is the module method `set_activation_quant_method`, or the
 `activation_quant_method` constructor keyword:

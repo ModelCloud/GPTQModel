@@ -62,6 +62,10 @@ HUMMING_GROUP_SIZES: Tuple[int, ...] = (-1, 32, 64, 128)
 
 _HUMMING_IMPORT_ERROR: Optional[BaseException] = None
 _HUMMING_SPLIT_TRANSFORM = False
+_HUMMING_TILED_AWQ = False
+
+_HUMMING_AWQ_UNINTERLEAVE = (0, 4, 1, 5, 2, 6, 3, 7)
+_HUMMING_AWQ_TILE_ROWS = 256
 
 try:
     from humming.forward import humming_forward as _humming_forward
@@ -86,6 +90,13 @@ try:
         _check_and_pad_tensors = None
         _prepare_layer_config = None
         _transform_humming_tensors = None
+    try:
+        from humming import ops as _humming_ops
+    except Exception:  # pragma: no cover - older humming releases
+        _humming_ops = None
+    _HUMMING_TILED_AWQ = _humming_ops is not None and all(
+        hasattr(_humming_ops, name) for name in ("unpack_weight", "pack_weight")
+    )
 except Exception as exc:  # pragma: no cover - depends on the installed wheels
     _humming_forward = None
     _BaseWeightSchema = None
@@ -94,6 +105,8 @@ except Exception as exc:  # pragma: no cover - depends on the installed wheels
     _check_and_pad_tensors = None
     _prepare_layer_config = None
     _transform_humming_tensors = None
+    _humming_ops = None
+    _HUMMING_TILED_AWQ = False
     # This import is often first attempted lazily from inside ``quantize()``
     # (kernel selection imports every qlinear module). Keeping the exception's
     # traceback would pin that whole caller stack -- including the model and
@@ -229,6 +242,75 @@ def humming_compute_config(*, batch_invariant: bool = False, f16_accum: bool = F
     )
 
 
+def _humming_awq_unpack_and_uninterleave(
+    tensor: torch.Tensor, bits: int
+) -> torch.Tensor:
+    """Restore classic AWQ columns from one packed tensor without a full plane."""
+
+    unpacked = _humming_ops.unpack_weight(tensor, bits, dtype=torch.uint8)
+    unpacked = unpacked.view(*unpacked.shape[:-1], -1, 8)
+    unpacked = unpacked[..., _HUMMING_AWQ_UNINTERLEAVE]
+    return unpacked.view(*unpacked.shape[:-2], -1)
+
+
+def _convert_awq_humming_tensors(
+    schema,
+    *,
+    source_tensors: Dict[str, torch.Tensor],
+    shape_n: int,
+    shape_k: int,
+    param_dtype: torch.dtype,
+    device: torch.device,
+    allow_inplace: bool,
+):
+    """Convert AWQ weights in K-row tiles so the unpacked plane stays bounded."""
+
+    humming_schema = schema.to_humming_schema(param_dtype)
+    bits = schema.bits
+    qweight = source_tensors["qweight"]
+    if qweight.device != device:
+        qweight = qweight.to(device)
+
+    # Humming's AWQ converter expands every 4-bit word into a full uint8 plane
+    # and then transposes another full plane before packing. Tile along K so
+    # only one small unpack/transpose/pack window overlaps the checkpoint.
+    weight = torch.empty(
+        (shape_n, shape_k * bits // 32),
+        dtype=torch.int32,
+        device=qweight.device,
+    )
+    for start in range(0, shape_k, _HUMMING_AWQ_TILE_ROWS):
+        end = min(start + _HUMMING_AWQ_TILE_ROWS, shape_k)
+        tile = _humming_awq_unpack_and_uninterleave(qweight[start:end], bits)
+        tile = tile.transpose(0, 1).contiguous()
+        packed = _humming_ops.pack_weight(tile, bits)
+        weight[:, start * bits // 32 : end * bits // 32].copy_(packed)
+        del tile, packed
+
+    scales = source_tensors["scales"]
+    if scales.device != device:
+        scales = scales.to(device)
+    output_tensors = {
+        "weight": weight,
+        "weight_scale": scales.to(param_dtype).transpose(-1, -2).contiguous(),
+    }
+
+    if humming_schema.has_zero_point:
+        zero_point = source_tensors["qzeros"]
+        if zero_point.device != device:
+            zero_point = zero_point.to(device)
+        zero_point = _humming_awq_unpack_and_uninterleave(zero_point, bits)
+        zero_point = _humming_ops.pack_weight(zero_point, bits)
+        output_tensors["zero_point"] = zero_point.transpose(-1, -2).contiguous()
+
+    if "bias" in source_tensors:
+        output_tensors["bias"] = source_tensors["bias"]
+
+    return humming_schema.convert_symmetric_integer_weight(
+        output_tensors, allow_inplace=allow_inplace
+    )
+
+
 def _prepare_humming_tensors(
     *,
     source_tensors: Dict[str, torch.Tensor],
@@ -247,14 +329,25 @@ def _prepare_humming_tensors(
     schema = _BaseWeightSchema.from_config(weight_schema)
     conversion_inputs = dict(source_tensors)
     source_tensors.clear()
-    humming_schema, tensors = schema.convert_humming(
-        tensors=conversion_inputs,
-        shape_n_stacks=[shape_n],
-        shape_k_stacks=[shape_k],
-        param_dtype=param_dtype,
-        device=device,
-        allow_inplace=True,
-    )
+    if _HUMMING_TILED_AWQ and weight_schema.get("quant_method") == "awq":
+        humming_schema, tensors = _convert_awq_humming_tensors(
+            schema,
+            source_tensors=conversion_inputs,
+            shape_n=shape_n,
+            shape_k=shape_k,
+            param_dtype=param_dtype,
+            device=device,
+            allow_inplace=True,
+        )
+    else:
+        humming_schema, tensors = schema.convert_humming(
+            tensors=conversion_inputs,
+            shape_n_stacks=[shape_n],
+            shape_k_stacks=[shape_k],
+            param_dtype=param_dtype,
+            device=device,
+            allow_inplace=True,
+        )
 
     if tensors is not conversion_inputs:
         conversion_inputs.clear()

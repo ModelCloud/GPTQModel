@@ -166,10 +166,14 @@ def collect_kronq_gradients(
                             "KronQ gradient calibration produced non-finite sampling probabilities."
                         )
                     flat_probs = probs.reshape(-1, probs.shape[-1])
-                    for sample in range(fisher_samples):
-                        sampled = torch.multinomial(
-                            flat_probs, 1, generator=rng
-                        ).reshape(shift_logits.shape[:2])
+                    sampled_labels = [
+                        torch.multinomial(flat_probs, 1, generator=rng).reshape(
+                            shift_logits.shape[:2]
+                        )
+                        for _ in range(fisher_samples)
+                    ]
+                    del probs, flat_probs
+                    for sample_index, sampled in enumerate(sampled_labels):
                         loss = cross_entropy(
                             shift_logits.float().reshape(-1, shift_logits.shape[-1]),
                             sampled.reshape(-1),
@@ -179,8 +183,8 @@ def collect_kronq_gradients(
                             raise KronQGradientError(
                                 "KronQ gradient calibration produced a non-finite loss."
                             )
-                        loss.backward(retain_graph=sample + 1 < fisher_samples)
-                    del logits, shift_logits, probs, flat_probs
+                        loss.backward(retain_graph=sample_index + 1 < fisher_samples)
+                    del logits, shift_logits, sampled_labels
                     sequences += 1
                     if sequences % 16 == 0:
                         log.info(
