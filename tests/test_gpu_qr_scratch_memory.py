@@ -44,16 +44,15 @@ def _output_bytes(q, r):
         ((8, 64, 128), 128 * 1024),
     ],
 )
-def test_qr_peak_allocation_excludes_full_workspace(gpu_device, shape, allowance):
+def test_qr_peak_allocation_respects_workspace_budget(gpu_device, shape, allowance):
     generator = torch.Generator().manual_seed(347)
     matrix = torch.randn(shape, generator=generator, dtype=torch.float32).to(gpu_device)
-    peak, (q, r) = _peak_bytes(lambda: qr(matrix))
+    peak, (q, r) = _peak_bytes(lambda: qr(matrix, mode="reduced"))
     returned = _output_bytes(q, r)
-    # HIP keeps one packed-reflector workspace for tall reduced inputs.
-    # CUDA uses the in-place path and keeps the tighter budget.
-    tall_reduced = matrix.shape[-2] > matrix.shape[-1]
-    workspace = matrix.numel() * matrix.element_size() if torch.version.hip and tall_reduced else 0
-    budget = allowance + workspace
+    # HIP needs one packed-reflector buffer for the tall reduced case.
+    budget = allowance
+    if torch.version.hip is not None and matrix.shape[-2] > matrix.shape[-1]:
+        budget += matrix.numel() * matrix.element_size()
     assert peak <= returned + budget, (
         f"QR peak {peak / MIB:.2f} MiB exceeded outputs {returned / MIB:.2f} MiB "
         f"plus {budget / MIB:.2f} MiB for shape {shape}"
