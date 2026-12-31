@@ -22,12 +22,12 @@ def _set_workspace_sizes(cublas_bytes: int, cublaslt_bytes: int) -> None:
 
 @contextmanager
 def isolated_blas_workspace():
-    """Exclude cuBLAS and hipBLASLt workspace from a measured call.
+    """Exclude BLAS workspace from a measured call.
 
-    PyTorch obtains GEMM workspaces from the caching allocator, so
-    ``max_memory_allocated`` includes them even after the same shape was
-    warmed up. Disable both workspaces for the measured call and restore the
-    caller's values afterwards, including when the measured call fails.
+    PyTorch can allocate GEMM workspace after warmup, and
+    ``max_memory_allocated`` counts those bytes. Set both BLAS and BLASLt
+    workspace limits to zero for the scope and restore the caller's values
+    on exit.
     """
 
     saved = _workspace_sizes()
@@ -36,3 +36,19 @@ def isolated_blas_workspace():
         yield
     finally:
         _set_workspace_sizes(*saved)
+
+
+def cuda_peak_bytes(fn, *, warmup: int = 1) -> tuple[int, torch.Tensor]:
+    """Measure peak live bytes above the warmed baseline on the current device."""
+
+    with isolated_blas_workspace(), torch.inference_mode():
+        for _ in range(warmup):
+            fn()
+        torch.cuda.synchronize()
+        torch.cuda.empty_cache()
+        torch.cuda.reset_peak_memory_stats()
+        baseline = torch.cuda.memory_allocated()
+        output = fn()
+        torch.cuda.synchronize()
+        peak = torch.cuda.max_memory_allocated() - baseline
+    return peak, output

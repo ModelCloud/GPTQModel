@@ -9,7 +9,7 @@ import torch
 from tests.kernels.blas_workspace import isolated_blas_workspace
 
 
-_HAS_WORKSPACE_CONTROLS = all(
+_HAS_WORKSPACE_CONTROLS = torch.backends.cuda.is_built() and all(
     hasattr(torch.backends.cuda, name)
     for name in ("cublas_workspace_size", "cublaslt_workspace_size")
 )
