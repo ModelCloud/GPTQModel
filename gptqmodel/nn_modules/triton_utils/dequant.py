@@ -438,7 +438,9 @@ def _decode_for_matmul(dtype, qweight, scales, qzeros, g_idx, bits, pack_bits, m
     """Decode a full weight or panel without slicing or copying its packed operands."""
     width = scales.shape[1] if columns is None else columns[1] - columns[0]
     # Whole weights avoid the slicing overhead of the Triton tile launcher.
-    limit = (4 if columns is None else 8) * 1024**2
+    limit = 4 * 1024**2
+    if columns is not None:
+        limit = (16 if scales.dtype == dtype else 8) * 1024**2
     if (g_idx.numel() * width <= limit
             and pack_bits == 32 and bits in (2, 4, 8) and maxq == (1 << bits) - 1
             and qweight.is_cuda and not IS_ROCM and not torch.compiler.is_compiling()):

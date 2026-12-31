@@ -147,3 +147,28 @@ def test_whole_weight_cuda_limit(monkeypatch, bits):
             assert torch.equal(value, scales.new_full((2048, width), (1 << bits) - 1))
         else:
             assert value is fallback
+
+
+@pytest.mark.parametrize("bits", [2, 4, 8])
+def test_cuda_column_limit_uses_tile_size(monkeypatch, bits):
+    pytest.importorskip("triton")
+    from gptqmodel.nn_modules.triton_utils import dequant as backend
+
+    fallback = object()
+    monkeypatch.setattr(backend, "dequant", lambda *args, **kwargs: fallback)
+    groups = torch.arange(4096, device="cuda", dtype=torch.int32) // 128
+    width = 4160
+    words = groups.new_full((128 * bits, width), -1)
+    scales = torch.ones((32, width), device="cuda", dtype=torch.float16)
+    scales[:, :32] = 0
+    zeros = groups.new_zeros((32, width // 32 * bits))
+    mask = (1 << bits) - 1
+    args = torch.float16, words, scales, zeros, groups, bits, 32, mask
+
+    # A nonzero offset checks that the decoder reads the parent row pitch.
+    tile = backend._decode_for_matmul(*args, columns=(32, 4128))
+    assert tile.shape == (4096, 4096)
+    assert torch.all(tile == mask)
+    assert backend._decode_for_matmul(*args, columns=(32, 4160)) is fallback
+    mixed = (torch.float16, words, scales.bfloat16(), zeros, groups, bits, 32, mask)
+    assert backend._decode_for_matmul(*mixed, columns=(32, 4128)) is fallback
