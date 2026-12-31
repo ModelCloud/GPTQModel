@@ -496,7 +496,7 @@ from .definitions.wav2vec2 import Wav2Vec2CTCQModel, wav2vec2_definition  # noqa
 from .definitions.fun_asr_nano import FunAsrNanoQModel  # noqa: E402
 from .definitions.granite_speech5 import GraniteSpeech5CTCQModel  # noqa: E402
 from .definitions.lasr import LasrCTCQModel  # noqa: E402
-from .definitions.wav2vec2_bert import Wav2Vec2BertCTCQModel  # noqa: E402
+from .definitions.wav2vec2_bert import Wav2Vec2BertCTCQModel, wav2vec2_bert_definition  # noqa: E402
 from .definitions.wav2vec2_conformer import Wav2Vec2ConformerCTCQModel  # noqa: E402
 from .definitions.moss_transcribe_diarize import MossTranscribeDiarizeQModel  # noqa: E402
 from .definitions.musicgen import (  # noqa: E402
@@ -1398,6 +1398,9 @@ def select_model_definition(model_type: str, config) -> type:
         return hubert_definition(getattr(config, "architectures", None))
     if model_type == "wav2vec2":
         return wav2vec2_definition(getattr(config, "architectures", None))
+
+    if model_type == "wav2vec2-bert":
+        return wav2vec2_bert_definition(getattr(config, "architectures", None))
 
     if model_type == "sew":
         return sew_definition(getattr(config, "architectures", None))

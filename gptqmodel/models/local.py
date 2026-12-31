@@ -308,6 +308,11 @@ def local_model_loader_for_config(payload):
 
         return wav2vec2_definition(payload.get("architectures")).loader
 
+    if payload.get("model_type") == "wav2vec2-bert":
+        from .definitions.wav2vec2_bert import wav2vec2_bert_definition
+
+        return wav2vec2_bert_definition(payload.get("architectures")).loader
+
     if payload.get("model_type") == "segformer":
         from .definitions.segformer import segformer_definition
 
