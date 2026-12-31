@@ -6822,6 +6822,97 @@ no comparable residual: its StreamK workspace query is at most 0.50 MiB on the
 tested decode shapes and zero on prefill shapes, and its biased forward holds
 only the call-owned FP32 image plus the final activation-dtype cast.
 
+## Swordfish prepack scratch
+
+Swordfish's packed ABI v1 weight is `(NB, KB, 512|1024)` int32 block-linear:
+64-column N blocks, 64-row K blocks, and 512 words per 4-bit block or 1024
+words per 8-bit block. Before this change, `swordfish_prepack_B` called
+`gptq_marlin_repack` into a flat Marlin buffer and then launched
+`retile_marlin_to_blocks` into a second, full Swordfish output buffer. Both
+planes were live during the retile, so a GPTQ repack peaked at twice the
+packed weight. `AwqSwordfishLinear.post_init` also called
+`repack_awq_packed_to_gptq` before native prepack, which materialized a full
+GPTQ-packed staging plane first; AWQ repacking therefore peaked at three times
+the packed weight.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Old Swordfish prepack"]
+        Q0["GPTQ qweight: K/4 x N"] --> M0["gptq_marlin_repack<br/>flat Marlin plane"]
+        A0["AWQ qweight: K x N/8"] --> R0["repack_awq_packed_to_gptq<br/>full GPTQ staging plane"]
+        R0 --> M0
+        M0 --> T0["retile_marlin_to_blocks<br/>full Swordfish output"]
+    end
+```
+
+`cutlass_swordfish_prepack_gptq_kernel` now computes the Swordfish block
+offset inside the repack kernel and writes each k16 x n64 Marlin tile directly
+into its `(nb, kb, tile_in_block)` destination. The new
+`cutlass_prepack_awq4_to_blocks` kernel reads one 64 x 64 block of AWQ's
+N-packed words into shared memory, undoes AWQ's nibble interleave, and emits
+the Swordfish block words directly. `AwqSwordfishLinear.post_init` calls the
+new `swordfish_prepack_awq_B` op instead of
+`repack_awq_packed_to_gptq` plus `swordfish_prepack_B`. The existing
+`swordfish_prepack_B` host API and the packed weight layout are unchanged.
+
+```mermaid
+flowchart LR
+    subgraph NEW["New Swordfish prepack"]
+        Q1["GPTQ qweight: K/4 x N"] --> P1["cutlass_swordfish_prepack_gptq_kernel<br/>direct block write"]
+        A1["AWQ qweight: K x N/8"] --> P2["cutlass_prepack_awq4_to_blocks<br/>direct block write"]
+        P1 --> O1["Swordfish output: NB x KB x 512 or 1024 words"]
+        P2 --> O1
+    end
+```
+
+Measured with `scripts/bench_ab.py` on an idle RTX 4090 (GPU 0, SM89, torch
+2.15.0+cu132). The full Swordfish extension targets SM100/SM103/SM110 and was
+not executed on Ada; the old and new prepack CUDA sources were compiled as
+standalone SM89 modules, and their outputs were compared bitwise for GPTQ
+4-bit and 8-bit, a permuted 4-bit case, and AWQ 4-bit shapes from 64x64
+through 512x1024, including an independent Torch layout oracle. The
+measurement alternates the old and new arms in one process for 8 rounds with
+30 iterations per round for GPTQ and 20 for AWQ; the observed noise floor was
+3.0-5.8%. Peak is the `torch.cuda.max_memory_allocated` delta over the
+already-resident checkpoint input.
+
+| Path | K x N | Peak before (MiB) | Peak after (MiB) | Saved (MiB) | Before (us) | After (us) | Speedup |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| GPTQ 4-bit | 4096 x 4096 | 16.00 | 8.00 | 8.00 | 28.4 | 21.8 | 1.30x |
+| GPTQ 4-bit | 4096 x 11008 | 43.00 | 21.50 | 21.50 | 59.3 | 43.2 | 1.37x |
+| GPTQ 4-bit | 14336 x 4096 | 56.00 | 28.00 | 28.00 | 99.8 | 49.1 | 2.03x |
+| GPTQ 8-bit | 4096 x 4096 | 32.00 | 16.00 | 16.00 | 70.7 | 60.1 | 1.18x |
+| GPTQ 8-bit | 4096 x 11008 | 86.00 | 43.00 | 43.00 | 213.5 | 144.7 | 1.48x |
+| GPTQ 8-bit | 14336 x 4096 | 112.00 | 56.00 | 56.00 | 288.2 | 187.0 | 1.54x |
+| AWQ 4-bit | 4096 x 4096 | 24.00 | 8.00 | 16.00 | 2928.2 | 16.7 | 175.5x |
+| AWQ 4-bit | 4096 x 11008 | 64.50 | 21.50 | 43.00 | 8541.6 | 31.0 | 275.6x |
+| AWQ 4-bit | 14336 x 4096 | 84.00 | 28.00 | 56.00 | 10137.9 | 37.3 | 271.8x |
+
+At the smallest boundary shape, `192 x 256`, GPTQ 4-bit fell from 0.05 MiB /
+14.6 us to 0.02 MiB / 10.9 us and AWQ 4-bit from 0.26 MiB / 200.8 us to
+0.02 MiB / 9.1 us. Every measured cell was faster; no dispatch cell regressed.
+
+The forward path is unchanged, so the wrapper benchmark
+(`scripts/bench_cutlass_fwd_scratch.py --iters 20 --warmup 2`) was run against
+the base and candidate trees with the SM100 entry points mocked by call-local
+stand-ins. Small-M decode and large-M prefill stayed within noise:
+
+| Scenario (FP16, K=4096) | Peak before | Peak after | Median before | Median after |
+| --- | ---: | ---: | ---: | ---: |
+| Swordfish bias decode M=1, N=4096 | 40.14 MiB | 40.14 MiB | 0.1156 ms | 0.1157 ms |
+| Swordfish bias prefill M=4096, N=4096 | 104.12 MiB | 104.12 MiB | 0.8858 ms | 0.8818 ms |
+| Swordfish permuted activation M=2048, N=64 | 16.25 MiB | 16.25 MiB | 0.0860 ms | 0.0821 ms |
+
+The native layout and scratch regressions are
+[tests/kernels/test_swordfish_prepack_scratch.py](../tests/kernels/test_swordfish_prepack_scratch.py)
+and
+[tests/test_packed_repack_scratch.py](../tests/test_packed_repack_scratch.py).
+On the base tree the Python staging assertions fail because
+`AwqSwordfishLinear.post_init` materializes a full GPTQ plane; the candidate
+passes both the no-staging and peak-ceiling checks. The native parity and peak
+tests require a Blackwell runtime and were skipped on SM89; the standalone
+SM89 build above provides the parity and memory evidence for this host.
+
 ## ExLlamaV2 and ExLlamaV2-AWQ bias epilogue
 
 `ExllamaV2Linear` and `AwqExllamaV2Linear` run their native GEMM into an FP32

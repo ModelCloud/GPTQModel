@@ -59,6 +59,12 @@ def _post_init(layer) -> None:
             sfmod,
             "swordfish_prepack_B",
             side_effect=lambda packed, *args, **kwargs: packed,
+        ),
+        mock.patch.object(
+            sfmod,
+            "swordfish_prepack_awq_B",
+            side_effect=lambda packed, *args, **kwargs: packed,
+            create=True,
         )
     ]
     if isinstance(layer, AwqSwordfishLinear):
