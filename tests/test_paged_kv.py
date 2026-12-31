@@ -318,3 +318,18 @@ def test_cuda_page_table_reuse_and_fork():
     with torch.cuda.stream(stream):
         assert run(1, 4) is not second
     torch.cuda.current_stream().wait_stream(stream)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available() or torch.version.hip is not None, reason="NVIDIA CUDA required")
+def test_cuda_paged_decode_respects_negative_query_view():
+    pytest.importorskip("cuda.bindings.nvrtc")
+    if torch.cuda.get_device_capability()[0] < 8:
+        pytest.skip("SM80 required")
+    from gptqmodel_torch.paged_kv_cuda import decode
+
+    page = torch.ones(1, 16, 64, device="cuda", dtype=torch.bfloat16)
+    tail = -page
+    query = torch._neg_view(page[:, :1])
+    # Logits are -64 for the first page and +64 for the last token.
+    actual = decode(query, [(page, page), (tail, tail)], 1, 1.0)
+    assert torch.equal(actual, tail[:, :1])
