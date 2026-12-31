@@ -121,7 +121,7 @@ def test_direct_native_constructor_normalizes_generic_config(omni_port):
     "family",
     ["lfm3", "nemotron_h", "afmoe", "ernie4_5_vl_moe_text"],
 )
-def test_direct_native_constructor_normalizes_stock_framework_config(family):
+def test_direct_native_construction_from_external_metadata(family):
     pytest.importorskip("transformers")
     prefix = "gptqmodel.models.ports.native."
     if family == "lfm3":
@@ -176,8 +176,10 @@ def test_direct_native_constructor_normalizes_stock_framework_config(family):
     local_config_class = getattr(importlib.import_module(prefix + config_module), config_name)
     model_class = getattr(importlib.import_module(prefix + model_module), model_name)
     original = supplied.to_dict()
-    model = model_class(supplied)
+    config = local_config_class.from_dict(supplied.to_dict(), attn_implementation="eager")
+    model = model_class(config)
 
+    assert model.config is config
     assert type(model.config) is local_config_class
     assert supplied.to_dict() == original
     assert model.config.vocab == 96
@@ -185,9 +187,23 @@ def test_direct_native_constructor_normalizes_stock_framework_config(family):
     assert model.config._attn_implementation == "eager"
 
 
-def test_direct_native_constructor_preserves_stock_subconfig_implementations():
-    transformers = pytest.importorskip("transformers")
+@pytest.mark.parametrize("causal_lm", [False, True], ids=["decoder", "causal_lm"])
+def test_direct_native_constructor_rejects_foreign_config_before_serializing(causal_lm):
+    from gptqmodel.models.ports.native.lfm3.modeling_lfm3 import Lfm3ForCausalLM, Lfm3Model
 
+    class Foreign:
+        _attn_implementation = "eager"
+        _experts_implementation = "eager"
+
+        def to_dict(self):
+            pytest.fail("the model constructor called a foreign config serializer")
+
+    model_class = Lfm3ForCausalLM if causal_lm else Lfm3Model
+    with pytest.raises(TypeError, match=r"Lfm3Config\.from_dict"):
+        model_class(Foreign())
+
+
+def test_direct_native_constructor_preserves_nested_package_config_implementations():
     from gptqmodel.models.ports.native.qwen3_5_moe.configuration_qwen3_5_moe import Qwen3_5MoeConfig
     from gptqmodel.models.ports.native.qwen3_5_moe.modeling_qwen3_5_moe import Qwen3_5MoeForConditionalGeneration
 
@@ -195,7 +211,16 @@ def test_direct_native_constructor_preserves_stock_subconfig_implementations():
     payload = json.loads(fixture.read_text())["config"]
     attn_implementation = {"": "sdpa", "text_config": "eager", "vision_config": "sdpa"}
     experts_implementation = {"": "grouped_mm", "text_config": "eager"}
-    supplied = transformers.Qwen3_5MoeConfig.from_dict(payload)
+    class NestedConfig(ConfigBase):
+        sub_configs = {"text_config": ConfigBase, "vision_config": ConfigBase}
+
+    supplied = NestedConfig(
+        **{
+            **payload,
+            "text_config": ConfigBase.from_dict(payload["text_config"]),
+            "vision_config": ConfigBase.from_dict(payload["vision_config"]),
+        },
+    )
     supplied._attn_implementation = attn_implementation
     supplied._experts_implementation = experts_implementation
     original = supplied.to_dict()

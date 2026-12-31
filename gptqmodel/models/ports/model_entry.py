@@ -1,11 +1,11 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""Normalize external and generic package configs at the native model constructor boundary."""
+"""Normalize generic package configs at the native model constructor boundary."""
 
 from functools import wraps
 
 from .configuration import ModelingConfig
-from .runtime import ModelBase
+from .runtime import ConfigBase, ModelBase
 
 
 def _config_implementation(config, attribute):
@@ -32,6 +32,11 @@ class TypedModelBase(ModelBase):
         family = cls.config_class
         if family is None or not issubclass(family, ModelingConfig):
             return config
+        if not isinstance(config, ConfigBase):
+            raise TypeError(
+                f"{cls.__name__} requires a GPT-QModel ConfigBase instance. "
+                f"Convert external metadata with {family.__name__}.from_dict() before construction."
+            )
         to_dict = getattr(config, "to_dict", None)
         if not callable(to_dict):
             return config
