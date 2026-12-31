@@ -1,6 +1,8 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 
+import hashlib
+import json
 from pathlib import Path
 
 import pytest
@@ -12,7 +14,7 @@ from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.dinov2.processing import Dinov2ImageProcessor
 from gptqmodel.models.ports.focalnet.checkpoint import checkpoint_key
 from gptqmodel.models.ports.focalnet.configuration import FocalNetConfig
-from gptqmodel.models.ports.focalnet.modeling import FocalNetForImageClassification
+from gptqmodel.models.ports.focalnet.modeling import FocalNetForImageClassification, FocalNetModel
 from gptqmodel.nn_modules.qlinear import BaseQuantLinear
 
 
@@ -24,6 +26,14 @@ _TARGETS = {"mlp.up", "mlp.down", "modulation.projection_out"}
 def test_focalnet_released_layout_and_plan():
     with torch.device("meta"):
         model = FocalNetForImageClassification(FocalNetConfig.load(_RELEASE))
+        features = FocalNetModel(FocalNetConfig.load(_RELEASE))
+    assert model.state_dict().keys() - features.state_dict().keys() == {"classifier.weight", "classifier.bias"}
+    # Translated encoder tensors in microsoft/focalnet-tiny@20d638e48e9b0f915874420a937b55f0a104f85c.
+    shapes = {key: list(value.shape) for key, value in features.state_dict().items()}
+    assert len(shapes) == 210
+    assert hashlib.sha256(json.dumps(shapes, sort_keys=True).encode()).hexdigest() == (
+        "9483f98d6b6e26192cd111ff49811fa5b0c97c51520f00f42be4beb9367a69eb"
+    )
     assert len(model.state_dict()) == 212
     assert model.classifier.weight.shape == (1000, 768)
     assert len(model.encoder.layers) == 12
@@ -52,20 +62,54 @@ def test_focalnet_reference_including_partial_patches():
     reference = oracle.FocalNetForImageClassification(oracle.FocalNetConfig(**opts)).eval()
     native = FocalNetForImageClassification(FocalNetConfig(**opts)).eval()
     native.load_state_dict({checkpoint_key(k): v for k, v in reference.state_dict().items()}, strict=True)
+    features = FocalNetModel(FocalNetConfig(**opts)).eval()
+    features.load_state_dict({checkpoint_key(k): v for k, v in reference.focalnet.state_dict().items()}, strict=True)
     for width in (64, 81):
         pixels = torch.linspace(0, 1, 3 * 64 * width).reshape(1, 3, 64, width)
         actual = native(pixels, output_hidden_states=True)
         expected = reference(pixels, output_hidden_states=True)
         torch.testing.assert_close(actual.hidden_states, expected.hidden_states, rtol=1e-5, atol=1e-6)
         torch.testing.assert_close(actual.logits, expected.logits, rtol=1e-5, atol=1e-6)
+        encoded = features(pixels, output_hidden_states=True)
+        oracle_output = reference.focalnet(pixels, output_hidden_states=True)
+        for key in ("last_hidden_state", "pooler_output", "hidden_states", "reshaped_hidden_states"):
+            torch.testing.assert_close(encoded[key], oracle_output[key], atol=1e-6, rtol=1e-5)
+        torch.testing.assert_close(features(pixels, return_dict=False), (encoded.last_hidden_state, encoded.pooler_output))
+
+
+def test_focalnet_feature_dispatch(tmp_path):
+    from gptqmodel.models.ports.native.auto import MODEL_MAPPING
+
+    assert MODEL_MAPPING["focalnet"] is FocalNetModel
+    classifier = FocalNetForImageClassification(FocalNetConfig(**_TINY)).eval()
+    classifier.save(tmp_path, state_dict={
+        k if k.startswith("classifier.") else "focalnet." + k: v for k, v in classifier.state_dict().items()
+    })
+    Dinov2ImageProcessor.load(_RELEASE).save(tmp_path)
+    config = tmp_path / "config.json"
+    config.write_text(json.dumps({**json.loads(config.read_text()), "architectures": ["FocalNetModel"]}))
+    wrapper = GPTQModel.load(
+        tmp_path, device="cpu", hub=HubConfig(offline=True), backend=BACKEND.TORCH,
+        dtypes=DtypeConfig(compute=torch.float32),
+    )
+    assert type(wrapper.model) is FocalNetModel
+    assert not hasattr(wrapper.model, "classifier")
+    pixels = torch.randn(2, 3, 64, 81)
+    with torch.inference_mode():
+        output = wrapper(pixel_values=pixels)
+        assert output.last_hidden_state.shape == (2, 6, 256)
+        torch.testing.assert_close(classifier.classifier(output.pooler_output), classifier(pixels).logits)
+    with pytest.raises(ValueError, match="FocalNetModel"):
+        FocalNetConfig(architectures=["FocalNetBackbone"])
 
 
 @pytest.mark.parametrize("method", [GPTQConfig, AWQConfig])
-def test_focalnet_packed_reload(tmp_path, method):
+@pytest.mark.parametrize("model_cls", [FocalNetForImageClassification, FocalNetModel])
+def test_focalnet_packed_reload(tmp_path, method, model_cls):
     src = tmp_path / "assets"
     with torch.random.fork_rng():
         torch.manual_seed(33)
-        model = FocalNetForImageClassification(FocalNetConfig(**_TINY)).eval()
+        model = model_cls(FocalNetConfig(**_TINY)).eval()
     state = model.state_dict()
     for source, target in (
         ("stages.2.downsample.projection.weight", "layers.9.downsample.projection.weight"),
@@ -83,6 +127,7 @@ def test_focalnet_packed_reload(tmp_path, method):
     saved = tmp_path / "packed"
     wrapper.save(saved)
     loaded = GPTQModel.load(saved, hub=HubConfig(offline=True), device="cpu", **options)
+    assert type(loaded.model) is model_cls
     targets = {
         f"encoder.layers.{i}.{name}" for i in range(12) for name in _TARGETS
     }
@@ -95,4 +140,4 @@ def test_focalnet_packed_reload(tmp_path, method):
     with torch.inference_mode():
         pixels = loaded.processor(image)
         torch.testing.assert_close(dict(pixels), rows[0], rtol=0, atol=0)
-        torch.testing.assert_close(loaded(**pixels).logits, wrapper(**pixels).logits, atol=0, rtol=0)
+        torch.testing.assert_close(dict(loaded(**pixels)), dict(wrapper(**pixels)), atol=0, rtol=0)

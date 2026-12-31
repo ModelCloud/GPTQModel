@@ -29,8 +29,8 @@ class FocalNetConfig(ModelingConfig):
 
     def __post_init__(self, **kwargs):
         super().__post_init__(**kwargs)
-        if self.architectures and "FocalNetForImageClassification" not in self.architectures:
-            raise ValueError("FocalNet requires an image classification checkpoint")
+        if self.architectures and "FocalNetForImageClassification" not in self.architectures and self.architectures != ["FocalNetModel"]:
+            raise ValueError("FocalNet requires FocalNetModel or FocalNetForImageClassification")
         if tuple(self.depths) != TINY_DEPTHS or tuple(self.focal_levels) != (2,) * 4:
             raise ValueError("FocalNet Tiny requires depths 2, 2, 6 and 2 with two focal levels")
         if tuple(self.focal_windows) != (3,) * 4 or self.hidden_act != "gelu" or self.patch_size < 1:

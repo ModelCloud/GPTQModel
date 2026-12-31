@@ -196,7 +196,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [ViT-MSN Small](#vit-msn-small) | `vit_msn` |
 | [V-JEPA 2 ViT-L/16](#v-jepa-2-video-features) | `vjepa2` |
 | [BEiT Base](#beit-base), [masked BEiT](#masked-beit), [DiT RVL-CDIP](#dit-rvl-cdip) | `beit` |
-| [FocalNet Tiny](#focalnet-tiny) | `focalnet` |
+| [FocalNet Tiny classification and features](#focalnet-tiny) | `focalnet` |
 | [ConvNeXt Tiny classification and features](#convnext-tiny) | `convnext` |
 | [Hiera Tiny](#hiera-tiny), [Hiera Tiny MAE](#hiera-tiny-mae) | `hiera` |
 | [SwiftFormer L3](#swiftformer-l3) | `swiftformer` |
@@ -1490,6 +1490,14 @@ plain AWQ pack the modulation output and both MLP projections in each of
 the 12 blocks. The joint modulation input stays dense because its three gate
 outputs make its width unaligned. Convolutions, norms and the classifier also
 stay dense. CPU validation used 4 bits and group size 32.
+
+For standalone features, set `"architectures": ["FocalNetModel"]` in a local
+copy of the release's `config.json` before loading or quantizing the directory.
+Use `convert_bin=True` for the original weights. The loader omits the classifier.
+For a 224 × 224 crop, `output = model(**model.processor(images=image))` returns
+49 normalized tokens of width 768 in `output.last_hidden_state` and their mean
+in `output.pooler_output`. Pass `output_hidden_states=True` to also get the patch
+and stage features as tokens and channel-first grids.
 
 ### ConvNeXt Tiny
 

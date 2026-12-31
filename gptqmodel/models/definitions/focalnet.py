@@ -1,6 +1,8 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 
+from dataclasses import replace
+
 from ..local import LocalModelLoader
 from ..ports.focalnet.checkpoint import checkpoint_key
 from .vit import ViTQModel
@@ -25,3 +27,12 @@ class FocalNetQModel(ViTQModel):
         "norm2:!": (),
         "mlp": ("up:1", "down:2"),
     }]
+
+
+class FocalNetFeaturesQModel(FocalNetQModel):
+    loader = replace(
+        FocalNetQModel.loader,
+        model_class="gptqmodel.models.ports.focalnet.modeling.FocalNetModel",
+    )
+    modality = []
+    lm_head = "layernorm"

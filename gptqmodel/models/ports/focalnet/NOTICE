@@ -1,5 +1,5 @@
-GPT-QModel independently implements FocalNet Tiny image classification.
+GPT-QModel independently implements FocalNet Tiny features and image classification.
 Behavior references
 - Yang et al., Focal Modulation Networks, https://arxiv.org/abs/2203.11926
 - https://huggingface.co/microsoft/focalnet-tiny/tree/20d638e48e9b0f915874420a937b55f0a104f85c
-- Transformers 5.26 FocalNetForImageClassification and BitImageProcessor outputs
+- Transformers 5.26 FocalNetModel, FocalNetForImageClassification and BitImageProcessor outputs
