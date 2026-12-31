@@ -30,7 +30,7 @@ jobs:
       - name: Install CPU runtime
         run: |
           python -m pip install uv
-          uv pip install --system --torch-backend cpu -r requirements.txt pytest
+          uv pip install --system --torch-backend cpu -r requirements.txt -r requirements/test.txt pytest
       - name: Check inventories, generated matrices and CPU execution
         run: |
           python -m pytest -o addopts= -o log_cli=false -q \
