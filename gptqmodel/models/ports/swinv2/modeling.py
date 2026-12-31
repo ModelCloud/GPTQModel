@@ -15,7 +15,7 @@ from ..donut.modeling import (
 )
 from ..runtime import initialization as init
 from ..swin.checkpoint import normalize_checkpoint_state
-from ..swin.modeling import SwinEncoder, SwinForImageClassification
+from ..swin.modeling import SwinEncoder, SwinForImageClassification, SwinModel
 from .checkpoint import checkpoint_key
 from .configuration import Swinv2Config
 
@@ -128,11 +128,19 @@ class Swinv2Encoder(SwinEncoder):
             init.constant_(module.logit_scale, math.log(10))
 
 
+def _normalize_checkpoint_state(state_dict):
+    return normalize_checkpoint_state(state_dict, checkpoint_key)
+
+
+class Swinv2Model(SwinModel):
+    config_class = Swinv2Config
+    encoder_class = Swinv2Encoder
+    _supports_sdpa = False
+    _normalize_checkpoint_state_dict = staticmethod(_normalize_checkpoint_state)
+
+
 class Swinv2ForImageClassification(SwinForImageClassification):
     config_class = Swinv2Config
     encoder_class = Swinv2Encoder
     _supports_sdpa = False
-
-    @staticmethod
-    def _normalize_checkpoint_state_dict(state_dict):
-        return normalize_checkpoint_state(state_dict, checkpoint_key)
+    _normalize_checkpoint_state_dict = staticmethod(_normalize_checkpoint_state)

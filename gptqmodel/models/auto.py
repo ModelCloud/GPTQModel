@@ -406,7 +406,7 @@ from .definitions.pp_chart2table import PPChart2TableQModel  # noqa: E402
 from .definitions.pp_formulanet import PPFormulaNetQModel  # noqa: E402
 from .definitions.ast import ASTQModel  # noqa: E402
 from .definitions.swin2sr import Swin2SRQModel  # noqa: E402
-from .definitions.swinv2 import Swinv2QModel  # noqa: E402
+from .definitions.swinv2 import Swinv2QModel, swinv2_definition  # noqa: E402
 from .definitions.focalnet import FocalNetQModel  # noqa: E402
 from .definitions.superglue import SuperGlueQModel  # noqa: E402
 from .definitions.lightglue import LightGlueQModel  # noqa: E402
@@ -1366,6 +1366,8 @@ def select_model_definition(model_type: str, config) -> type:
         return VisualBertReasoningQModel
     if model_type == "hiera":
         return hiera_definition(getattr(config, "architectures", None))
+    if model_type == "swinv2":
+        return swinv2_definition(getattr(config, "architectures", None))
     if model_type == "swin":
         return swin_definition(getattr(config, "architectures", None))
 
