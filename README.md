@@ -750,7 +750,7 @@ GPT-QModel covers all 204 model types in the Transformers 5.27.1 causal-LM regis
 | [SigLIP2 Base NaFlex](docs/supported-models.md#siglip2-base-naflex) | `siglip2` |
 | [ViT Base](docs/supported-models.md#vit-image-classification), [ViT Base features](docs/supported-models.md#vit-base-features) | `vit` |
 | [ViT Hybrid](docs/supported-models.md#vit-hybrid) | `vit-hybrid` |
-| [PVT Tiny](docs/supported-models.md#pvt-tiny) | `pvt` |
+| [PVT Tiny classification and token features](docs/supported-models.md#pvt-tiny) | `pvt` |
 | [PVTv2 B0](docs/supported-models.md#pvtv2-b0) | `pvt_v2` |
 | [SegFormer B0](docs/supported-models.md#segformer-b0), [MiT-B0](docs/supported-models.md#mit-b0), [MiT-B0 features](docs/supported-models.md#mit-b0-features) | `segformer` |
 | [LightGlue SuperPoint](docs/supported-models.md#lightglue-superpoint) | `lightglue` |
