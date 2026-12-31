@@ -711,3 +711,37 @@ def test_exllamav3_torch_autocast_keeps_fp32_hadamard_and_projection(dtype):
     assert actual.dtype == dtype
     assert torch.isfinite(actual).all()
     torch.testing.assert_close(actual, expected, rtol=2e-6, atol=2e-3)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA device required")
+@pytest.mark.parametrize("bits", [1, 2, 3, 5, 8])
+def test_exllamav3_torch_unpack_indices_window_scratch_is_bounded(bits):
+    """The state-window unpack must not materialize a whole ``warmup+1`` plane."""
+    device = torch.device("cuda:0")
+    tiles_k, tiles_n = 256, 32
+    in_features, out_features = tiles_k * 16, tiles_n * 16
+    generator = torch.Generator().manual_seed(1705 + bits)
+    symbols = torch.randint(
+        0, 1 << bits, (tiles_k, tiles_n, 256), dtype=torch.int64, generator=generator
+    )
+    module = _make_module(
+        bits=bits,
+        trellis=_pack_symbols(symbols, bits),
+        in_features=in_features,
+        out_features=out_features,
+    ).to(device)
+    expected = _encode_symbols(symbols, bits)
+
+    torch.cuda.synchronize(device)
+    torch.cuda.empty_cache()
+    torch.cuda.reset_peak_memory_stats(device)
+    baseline = torch.cuda.memory_allocated(device)
+    actual = module._unpack_indices(0, tiles_n)
+    torch.cuda.synchronize(device)
+    peak = (torch.cuda.max_memory_allocated(device) - baseline) / 2**20
+
+    assert torch.equal(actual.cpu(), expected)
+    assert peak <= 140.0, (
+        f"bits={bits}: unpack window scratch peaked at {peak:.1f} MiB; "
+        "the bounded window chunks must stay under 140 MiB"
+    )

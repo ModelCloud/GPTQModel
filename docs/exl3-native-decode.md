@@ -460,6 +460,12 @@ transient state, nibble and bitstream planes to tile-row slices and retain no
 decoded weight cache.  [EXL3 Python codebook scratch](kernel-scratch-lifecycle.md#exl3-python-codebook-scratch)
 lists the chunk constants and measured peaks.
 
+The standard EXL3 Torch fallback also bounds its transient planes: the eager
+pre-scale/re-scale row-chunk their FP32/FP64 planes, and `_unpack_indices`
+builds the tail-biting state windows in slices of at most 6M int64 elements.
+[EXL3 Python fallback scratch](kernel-scratch-lifecycle.md#exl3-python-fallback-scratch)
+records the constants, bitwise parity and measured peaks.
+
 ### AUTO selection on RDNA4
 
 Before #5836, `ExllamaV3Linear.CONSTRAINTS.devices` was `[DEVICE.CUDA]`, so

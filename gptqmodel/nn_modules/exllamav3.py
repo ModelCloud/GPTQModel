@@ -59,6 +59,37 @@ def _torch_dtype(value: Any) -> torch.dtype:
     raise TypeError(f"Unsupported torch dtype value: {value!r}")
 
 
+def _iter_row_chunks(
+    tensor: torch.Tensor,
+    scale: torch.Tensor,
+    budget: int,
+):
+    """Yield bounded leading-dimension slices of ``tensor`` and ``scale``.
+
+    Each slice contains at most ``budget`` elements of ``tensor`` (except a
+    single leading axis wider than the budget, which is then split on the next
+    axis). Only leading dimensions are split, so every element keeps its own
+    arithmetic and the caller's per-row values stay bit-identical.
+    """
+    width = tensor.shape[-1]
+    max_rows = max(1, budget // max(1, width))
+    lead = tensor.shape[:-1]
+
+    def walk(dim: int, prefix: tuple):
+        if dim == len(lead):
+            yield prefix, tensor[prefix], scale[prefix]
+            return
+        remainder = 1
+        for size in lead[dim + 1:]:
+            remainder *= max(1, size)
+        step = max(1, max_rows // remainder)
+        for start in range(0, lead[dim], step):
+            stop = min(start + step, lead[dim])
+            yield from walk(dim + 1, prefix + (slice(start, stop),))
+
+    yield from walk(0, ())
+
+
 class ExllamaV3Linear(ForwardDtypeLockMixin, nn.Module):
     QUANT_TYPE = "exl3"
     # The trellis codes and sign vectors are the EXL3 payload. The sign
@@ -605,6 +636,13 @@ class ExllamaV3Linear(ForwardDtypeLockMixin, nn.Module):
     # 32 MiB in FP64. A whole prefill would otherwise allocate a full widened
     # copy of the activation (8 bytes/element for BF16) on every warm-up.
     _SCALED_AMAX_CHUNK_ELEMENTS = 1 << 22
+    # Bounded row budgets for the eager pre-scale/re-scale planes. Decode
+    # stays under the budget and keeps the single-expression path; prefill
+    # splits into row chunks so no full FP32/FP64 activation or output plane
+    # exists. The pre-scale's larger budget trades 16 MiB for fewer launches;
+    # the re-scale keeps 1M elements because its FP64 output already dominates.
+    _PRESCALE_CHUNK_ELEMENTS = (1 << 21)
+    _RESCALE_CHUNK_ELEMENTS = (1 << 20)
 
     def _scaled_row_amax(
         self, x: torch.Tensor, suh: torch.Tensor, bound_dtype: torch.dtype, *,
@@ -657,14 +695,26 @@ class ExllamaV3Linear(ForwardDtypeLockMixin, nn.Module):
             torch.pow(2.0, exponent.to(row_amax.dtype)),
             torch.ones_like(row_amax),
         )
-        normalized = x / output_scale
         suh = getattr(self, "suh", None)
-        if suh is not None:
-            # Remove finite zero-scale lanes before narrowing. In particular,
-            # a large value must not convert to infinity and then meet zero.
-            inactive = (suh[:x.shape[-1]] == 0) & torch.isfinite(x)
-            normalized.masked_fill_(inactive, 0)
-        return normalized.to(torch.float16), output_scale
+        zero_lanes = suh[:x.shape[-1]] == 0 if suh is not None else None
+        if x.numel() <= self._PRESCALE_CHUNK_ELEMENTS:
+            normalized = x / output_scale
+            if zero_lanes is not None:
+                # Remove finite zero-scale lanes before narrowing. In
+                # particular, a large value must not convert to infinity and
+                # then meet zero.
+                inactive = zero_lanes & torch.isfinite(x)
+                normalized.masked_fill_(inactive, 0)
+            return normalized.to(torch.float16), output_scale
+        normalized = torch.empty(x.shape, dtype=torch.float16, device=x.device)
+        for prefix, chunk, scale_chunk in _iter_row_chunks(
+            x, output_scale, self._PRESCALE_CHUNK_ELEMENTS
+        ):
+            part = chunk / scale_chunk
+            if zero_lanes is not None:
+                part.masked_fill_(zero_lanes & torch.isfinite(chunk), 0)
+            normalized[prefix] = part.to(torch.float16)
+        return normalized, output_scale
 
     def _rescale_native_output(
         self, result: torch.Tensor, output_scale: torch.Tensor
@@ -675,11 +725,23 @@ class ExllamaV3Linear(ForwardDtypeLockMixin, nn.Module):
         The fused path writes the requested dtype; this keeps FP32/FP64 until then.
         """
         bias = getattr(self, "bias", None)
-        output = result.float() * output_scale.reshape(*result.shape[:-1], 1)
-        if bias is None:
-            return output
-        bias = bias[:self.out_features].to(torch.float32)
-        return output + bias
+        if result.numel() <= self._RESCALE_CHUNK_ELEMENTS:
+            output = result.float() * output_scale.reshape(*result.shape[:-1], 1)
+            if bias is None:
+                return output
+            bias = bias[:self.out_features].to(torch.float32)
+            return output + bias
+        output_dtype = torch.promote_types(torch.float32, output_scale.dtype)
+        output = torch.empty(result.shape, dtype=output_dtype, device=result.device)
+        bias = None if bias is None else bias[:self.out_features].to(torch.float32)
+        for prefix, chunk, scale_chunk in _iter_row_chunks(
+            result, output_scale, self._RESCALE_CHUNK_ELEMENTS
+        ):
+            part = chunk.float() * scale_chunk
+            if bias is not None:
+                part.add_(bias)
+            output[prefix] = part
+        return output
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         input_dtype = x.dtype
