@@ -107,10 +107,18 @@ Quantization processes source rows in 3M-element FP64 chunks and writes the
 packed code, scale, zero and replay planes directly, so no full-layer FP64
 weight, decoded-row or selected-grid plane is materialized. The 4-bit clipping
 search reuses one FP64 trial plane per candidate ratio. `low_bit_delta` and
-`collect_mixllm_scores` likewise keep the full FP64 delta on the host and
-process row chunks of at most 3M elements and 1M elements respectively; the
-collector never materializes a full `[out_features, in_features]` weight
-gradient, delta copy or elementwise product.
+the quantizer process row chunks of at most 3M FP64 elements; the collector
+processes row chunks of at most 1M elements and never materializes a full
+`[out_features, in_features]` weight gradient, delta plane or elementwise
+product. Because the standard W4 delta is row-local, the collector evaluates
+`low_bit_delta` on each bounded source-weight row slice during scoring instead
+of retaining a full FP64 delta per projection. Arbitrary delta callbacks keep
+the full-input precompute path.
+
+The standard path trades delta recomputation per sequence for bounded host
+memory and removes the CPU-to-device delta transfer. Scores and global row
+choices remain bitwise identical to the full-plane path, including tied scores,
+repeated calls and partial chunks.
 
 `MixLLMLinear.forward` keeps the original single-cast FP32 staging for decode
 batches of at most 16 rows. Larger prefill batches cast one activation chunk

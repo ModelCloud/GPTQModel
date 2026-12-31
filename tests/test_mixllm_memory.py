@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import weakref
+from functools import partial
 from types import SimpleNamespace
 
 import pytest
@@ -19,7 +20,7 @@ from gptqmodel.nn_modules.qlinear.mixllm import MixLLMLinear
 from gptqmodel.quantization.config import MixLLMConfig
 from gptqmodel.quantization.mixllm import MixLLM, low_bit_delta
 from gptqmodel.quantization.mixllm_codec import decode_w4_codes, decode_w8_codes
-from gptqmodel.quantization.mixllm_selection import collect_mixllm_scores
+from gptqmodel.quantization.mixllm_selection import collect_mixllm_scores, select_high_rows
 
 
 DEVICES = ["cpu"] + (["cuda"] if torch.cuda.is_available() else [])
@@ -289,6 +290,139 @@ def test_collector_bounds_full_weight_gradient_and_matches_single_chunk(device):
     finally:
         mixllm_selection._SCORE_CHUNK_ELEMENTS = original
     assert torch.equal(scores, expected)
+
+
+@pytest.mark.parametrize("device", DEVICES)
+@pytest.mark.parametrize(
+    "low_delta_fn",
+    [low_bit_delta, partial(low_bit_delta, bits=4, group_size=128)],
+    ids=["direct", "partial"],
+)
+def test_collector_standard_delta_recomputed_in_bounded_row_chunks(device, low_delta_fn):
+    class ToyLM(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.emb = nn.Embedding(16, 1024)
+            self.proj = nn.Linear(1024, 2048, bias=False)
+            self.head = nn.Linear(2048, 16)
+
+        def get_input_embeddings(self):
+            return self.emb
+
+        def forward(self, input_ids, use_cache=False):
+            del use_cache
+            return SimpleNamespace(logits=self.head(self.proj(self.emb(input_ids))))
+
+    torch.manual_seed(5)
+    model = ToyLM().to(device)
+    ids = torch.randint(0, 16, (1, 8), device=device)
+    full_numel = model.proj.weight.numel()
+    tracker = AllocationTracker(target_numel=full_numel, target_dtype=torch.float64)
+    with tracker:
+        scores = collect_mixllm_scores(
+            model,
+            {"proj": model.proj},
+            [{"input_ids": ids}],
+            device=device,
+            low_delta_fn=low_delta_fn,
+        )["proj"]
+    assert scores.shape == (2048,)
+    assert tracker.total_full == 0
+    assert tracker.max_numel <= SCORE_CHUNK_ELEMENTS
+
+    expected = collect_mixllm_scores(
+        model,
+        {"proj": model.proj},
+        [{"input_ids": ids}],
+        device=device,
+        low_delta_fn=lambda weight: low_bit_delta(weight),
+    )["proj"]
+    assert torch.equal(scores, expected)
+
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_collector_row_local_matches_full_for_projects_ties_chunks_and_repeats(device, monkeypatch):
+    class ToyLM(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.emb = nn.Embedding(8, 128)
+            self.proj_a = nn.Linear(128, 67, bias=False)
+            self.proj_b = nn.Linear(128, 35, bias=False)
+            self.head = nn.Linear(102, 8, bias=False)
+
+        def get_input_embeddings(self):
+            return self.emb
+
+        def forward(self, input_ids, use_cache=False):
+            del use_cache
+            hidden = self.emb(input_ids)
+            return SimpleNamespace(logits=self.head(torch.cat((self.proj_a(hidden), self.proj_b(hidden)), dim=-1)))
+
+    torch.manual_seed(13)
+    model = ToyLM().to(device)
+    with torch.no_grad():
+        model.proj_b.weight.zero_()
+    ids = torch.randint(0, 8, (1, 7), device=device)
+    projections = {"proj_a": model.proj_a, "proj_b": model.proj_b}
+
+    def collect(delta_fn, chunk_elements):
+        monkeypatch.setattr(mixllm_selection, "_SCORE_CHUNK_ELEMENTS", chunk_elements)
+        return collect_mixllm_scores(
+            model,
+            projections,
+            [{"input_ids": ids}],
+            device=device,
+            low_delta_fn=delta_fn,
+        )
+
+    row_small = collect(low_bit_delta, 1 << 10)
+    row_small_repeat = collect(low_bit_delta, 1 << 10)
+    row_single = collect(low_bit_delta, 1 << 30)
+    full_single = collect(lambda weight: low_bit_delta(weight), 1 << 30)
+
+    for other in (row_small_repeat, row_single, full_single):
+        for name in projections:
+            assert torch.equal(row_small[name], other[name]), name
+    selected = select_high_rows(row_small, 77)
+    assert selected == select_high_rows(full_single, 77)
+    assert selected["proj_a"] == list(range(67))
+    assert selected["proj_b"] == list(range(10))
+
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_collector_full_callback_receives_whole_weight(device):
+    class ToyLM(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.emb = nn.Embedding(8, 128)
+            self.proj = nn.Linear(128, 64, bias=False)
+            self.head = nn.Linear(64, 8, bias=False)
+
+        def get_input_embeddings(self):
+            return self.emb
+
+        def forward(self, input_ids, use_cache=False):
+            del use_cache
+            return SimpleNamespace(logits=self.head(self.proj(self.emb(input_ids))))
+
+    torch.manual_seed(17)
+    model = ToyLM().to(device)
+    ids = torch.randint(0, 8, (1, 5), device=device)
+    calls = []
+
+    def full_weight_delta(weight):
+        calls.append(tuple(weight.shape))
+        return low_bit_delta(weight) * (1.0 + weight.to(torch.float64).mean())
+
+    scores = collect_mixllm_scores(
+        model,
+        {"proj": model.proj},
+        [{"input_ids": ids}],
+        device=device,
+        low_delta_fn=full_weight_delta,
+    )["proj"]
+    assert calls == [(64, 128)]
+    assert scores.shape == (64,)
 
 
 @pytest.mark.parametrize("device", DEVICES)
