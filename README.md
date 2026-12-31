@@ -307,6 +307,8 @@ EXL3 held-out scoring bounds its FP64 Hessian and weight-difference scratch to 6
 
 Quantization helpers bound NVFP4 block search and QDQ, SmoothMSE shrink search, held-out producer measurement, and FEED pair casts in row or block chunks, and reuse the `quantize_prepared` work plane in place; see [quantization helper scratch](docs/kernel-scratch-lifecycle.md#quantization-helper-scratch). Weight smoothers and FP8 token QDQ also evaluate [bounded row or column chunks](docs/kernel-scratch-lifecycle.md#quantization-helper-smooth-and-fp8-scratch) so wide blocks do not materialize full FP32 planes.
 
+FEED pair differences and norms run in 2M-element row tiles, and producer calibration's `BoundaryMaximum` computes its amax from scalar `amax`/`amin` reductions without a full-plane `abs` copy; see [calibration capture and producer amax scratch](docs/kernel-scratch-lifecycle.md#calibration-capture-and-producer-amax-scratch).
+
 MagR solver work planes, finiteness masks and proximal projections are bounded by row chunks (8 MiB work plane, 4 MiB finite mask, 8 MiB projection input) while preserving per-row math and the full normalized Hessian; see [MagR solver scratch](docs/kernel-scratch-lifecycle.md#magr-solver-scratch) and [MagR memory and scratch](docs/magr.md#memory-and-scratch).
 
 OSAQ symmetrizes its Hessian in bounded lower-triangle blocks, tiles finiteness checks, reuses one row-chunk plane for the softmax and correction, and lets GPTQ and AWQ hand over disposable working buffers instead of allocating duplicate full planes; see [OSAQ spectral and row scratch](docs/kernel-scratch-lifecycle.md#osaq-spectral-and-row-scratch) and [OSAQ memory and scratch](docs/osaq.md#memory-and-scratch).

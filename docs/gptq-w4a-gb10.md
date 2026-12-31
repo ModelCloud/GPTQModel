@@ -277,7 +277,12 @@ provide an FP8/FP4 KV cache or fully low-precision internal attention math.
 The portable NVFP4 rounder and block-scale search process bounded block slices
 instead of full FP32 candidate planes, while held-out producer measurement
 decodes and scores bounded row chunks; both preserve the per-block or per-row
-math. See [quantization helper scratch](kernel-scratch-lifecycle.md#quantization-helper-scratch).
+math. Producer scale fitting's `BoundaryMaximum.observe` reduces `amax`/`amin`
+to device scalars instead of materializing a full-plane `abs` copy, so fitting
+does not add an activation-sized tensor. See
+[quantization helper scratch](kernel-scratch-lifecycle.md#quantization-helper-scratch)
+and
+[calibration capture and producer amax scratch](kernel-scratch-lifecycle.md#calibration-capture-and-producer-amax-scratch).
 
 The guarded dtype audit runs a short forward pass and a cached two-token
 generation on a saved checkpoint. It records selected W4A Linear, RMSNorm,
