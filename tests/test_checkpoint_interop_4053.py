@@ -678,6 +678,19 @@ def test_legacy_floor_width_qzeros_loads_through_hf_bridge(tmp_path, device):
         _hf_bridge_load(current_dir, device)
 
 
+def test_canonical_bridge_rejects_export_id_only_in_shards(tmp_path):
+    """A shard export identifier must be reflected by the loaded config."""
+
+    current_dir, _ = _build_legacy_qzeros_checkpoint(tmp_path)
+    config_path = current_dir / "config.json"
+    config = json.loads(config_path.read_text(encoding="utf-8"))
+    config["quantization_config"]["meta"].pop("gptqmodel_export_id")
+    config_path.write_text(json.dumps(config), encoding="utf-8")
+
+    with pytest.raises(RuntimeError, match="missing from the loaded config"):
+        _hf_bridge_load(current_dir, "cpu")
+
+
 def test_legacy_floor_width_asymmetric_qzeros_rejected(tmp_path):
     """The truncated tail is unrecoverable when ``sym=False``."""
 

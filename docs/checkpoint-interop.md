@@ -24,22 +24,25 @@ GPT-QModel's normal writer publishes canonical tensor names and keeps a
 save-specific identifier in both the config and the safetensors headers.
 While Optimum's Transformers bridge still owns its released module names,
 the package-owned GPTQ format hook reads the matching canonical payloads
-into its existing buffers before the qzero conversion. It compares the
-selected publication identifier before restoring any tensor and keeps
-ordinary released-name checkpoints on their normal load path.
+into its existing buffers before the qzero conversion. When a publication
+identifier is present, the hook requires the config and every shard to agree;
+legacy GPT-QModel and external GPTQ checkpoints that predate the identifier
+remain loadable through their known canonical key layouts. Ordinary
+released-name checkpoints stay on their normal load path.
 
 | Selected artifact | Previous behavior | Current behavior |
 | --- | --- | --- |
 | Canonical GPTQ export and released Transformers model | Alias tensors stay unused and logits can be invalid | Restore aliased payloads before kernel initialization |
 | Released names that already match | Load existing weights | Load existing weights |
-| Canonical artifact without matching export metadata | Load can return uninitialized packed slots | Raise an actionable checkpoint error |
+| Legacy canonical artifact without publication metadata | Load can return uninitialized packed slots | Restore known canonical payloads before kernel initialization |
+| Shard publication identifier absent from or different than config | Load can return uninitialized packed slots | Raise an actionable checkpoint error |
 
 ```mermaid
 flowchart TD
     H["Optimum calls hf_convert_gptq_v1_to_v2_format"] --> R["_restore_hf_bridge_canonical_weights"]
-    R --> I{"Matching config and shard publication identifier?"}
-    I -->|Canonical artifact requires confirmation| E["Raise and direct the caller to GPTQModel.load"]
-    I -->|Matching publication| M["Resolve canonical tensor names to existing Transformers slots"]
+    R --> I{"Config and shard publication identifiers consistent?"}
+    I -->|Mismatch or shard-only identifier| E["Raise and direct the caller to GPTQModel.load"]
+    I -->|Matching identifiers or legacy export| M["Resolve canonical tensor names to existing Transformers slots"]
     I -->|Released checkpoint and no aliases| C["Continue with existing weights"]
     M --> C["Copy exact payloads before qzero conversion"]
     C --> P["Continue standard Transformers kernel post-initialization"]
