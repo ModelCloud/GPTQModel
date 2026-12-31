@@ -14236,8 +14236,9 @@ Contracts:
 
 - `quantize_awq_weight` keeps `qweight`, `qzeros` and `scales` bitwise equal
   to the previous FP16/BF16/FP32 code-plane path for every bit width and
-  overflow-repair fixture; the independent scalar oracle and CUDA bitwise
-  parity cover bits 2-8 and FP16/BF16/FP32 weights.
+  overflow-repair fixture; the independent scalar oracle covers bits
+  2,3,4,5,8 and CUDA bitwise parity covers bits 2-8, FP16/BF16/FP32 weights
+  and the overflow-repair fixtures.
 - `_awq_round_affine_codes(..., result_dtype=...)` defaults to the source
   weight dtype, so `_awq_round_affine_codes` and `_quantize_affine_groups`
   keep their existing dtype and results for looper and GPTQ callers.
