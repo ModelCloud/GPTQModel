@@ -404,9 +404,8 @@ def test_budgeted_thinking_matches_source_two_native_generation_stages(tmp_path)
 
 @pytest.mark.parametrize("media", [False, True])
 def test_saved_generation_policy_reaches_native_decoder_and_two_reloads(tmp_path, media):
-    from transformers import GenerationConfig
-
     from gptqmodel import GPTQModel
+    from gptqmodel.models.ports.runtime import GenerationConfig
 
     model = _model()
     # Non-defaults mirror the released policy's sampling and EOS-list structure.
