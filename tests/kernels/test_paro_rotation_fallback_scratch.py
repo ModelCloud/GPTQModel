@@ -296,6 +296,111 @@ def test_paro_rotation_fallback_cuda_peak_bounded():
     assert peak < 160 * MIB, f"Paro rotation fallback CUDA peak {peak / MIB:.1f} MiB exceeded 160 MiB"
 
 
+def test_paro_rotation_fallback_tile_scratch_bounded_cpu():
+    torch.manual_seed(53)
+    rows, hidden = 2048, 4096
+    x, pairs, theta, scales = _rotation_case(
+        torch.device("cpu"),
+        torch.float16,
+        rows=rows,
+        hidden=hidden,
+        group_size=64,
+        krot=4,
+    )
+
+    def _rotate():
+        return apply_paro_rotation(x, pairs, theta, scales, group_size=64)
+
+    with torch.no_grad():
+        peak = _cpu_peak(_rotate, (x, pairs, theta, scales))
+    scratch = peak - rows * hidden * x.element_size()
+    assert scratch < 30 * MIB, f"Paro rotation fallback tile scratch {scratch / MIB:.1f} MiB exceeded 30 MiB"
+
+
+@requires_cuda
+@pytest.mark.cuda
+@pytest.mark.parametrize("rows", [2048, 8192])
+def test_paro_rotation_fallback_tile_scratch_bounded_cuda(rows):
+    torch.manual_seed(59)
+    hidden = 4096
+    device = torch.device("cuda", torch.cuda.current_device())
+    x, pairs, theta, scales = _rotation_case(
+        device,
+        torch.float16,
+        rows=rows,
+        hidden=hidden,
+        group_size=64,
+        krot=4,
+    )
+
+    def _rotate():
+        return apply_paro_rotation(x, pairs, theta, scales, group_size=64)
+
+    with torch.no_grad():
+        peak = _cuda_peak(_rotate)
+    scratch = peak - rows * hidden * x.element_size()
+    assert scratch < 30 * MIB, f"Paro rotation fallback tile scratch {scratch / MIB:.1f} MiB exceeded 30 MiB"
+
+
+@requires_cuda
+@pytest.mark.cuda
+@pytest.mark.parametrize(
+    "rows,limit_mib",
+    [(1, 0.20), (4, 0.35), (8, 0.55), (16, 0.95)],
+)
+def test_paro_rotation_fallback_decode_scratch_bounded_cuda(rows, limit_mib):
+    torch.manual_seed(61)
+    hidden = 4096
+    device = torch.device("cuda", torch.cuda.current_device())
+    x, pairs, theta, scales = _rotation_case(
+        device,
+        torch.float16,
+        rows=rows,
+        hidden=hidden,
+        group_size=64,
+        krot=4,
+    )
+
+    def _rotate():
+        return apply_paro_rotation(x, pairs, theta, scales, group_size=64)
+
+    with torch.no_grad():
+        peak = _cuda_peak(_rotate)
+    scratch = peak - rows * hidden * x.element_size()
+    assert scratch < limit_mib * MIB, (
+        f"Paro rotation fallback decode scratch {scratch / MIB:.3f} MiB exceeded {limit_mib} MiB"
+    )
+
+
+@pytest.mark.parametrize("device_type", ["cpu", "cuda"])
+@pytest.mark.parametrize("dtype", [torch.float16, torch.float32])
+@pytest.mark.parametrize("with_scales", [True, False])
+def test_paro_rotation_fallback_inference_does_not_mutate_inputs(device_type, dtype, with_scales):
+    if device_type == "cuda" and not torch.cuda.is_available():
+        pytest.skip("CUDA or ROCm accelerator required")
+    torch.manual_seed(67)
+    device = torch.device(device_type)
+    x, pairs, theta, scales = _rotation_case(
+        device,
+        dtype,
+        rows=9,
+        hidden=256,
+        group_size=64,
+        krot=4,
+        with_scales=with_scales,
+    )
+    x_before = x.clone()
+    scales_before = None if scales is None else scales.clone()
+
+    with torch.no_grad():
+        actual = apply_paro_rotation(x, pairs, theta, scales, group_size=64)
+
+    assert torch.equal(x, x_before)
+    if scales_before is not None:
+        assert torch.equal(scales, scales_before)
+    assert actual.dtype == x.dtype and actual.shape == x.shape
+
+
 def test_paro_compiled_cpu_fallback_matches_eager():
     torch.manual_seed(43)
     x, pairs, theta, _ = _rotation_case(

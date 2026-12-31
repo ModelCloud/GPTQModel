@@ -10740,8 +10740,8 @@ required output.
 
 The unfused forward now calls `apply_paro_rotation_vectorized`, which splits
 the activation rows into `_PARO_ROTATION_TILE_BYTES` (8 MiB) work tiles.  Each
-tile keeps one FP32/FP64 work plane and one per-stage copy, writes the
-activation-dtype slice directly into the required output, and releases the
+tile keeps one FP32/FP64 work plane and two reusable half-width planes, writes
+the activation-dtype slice directly into the required output, and releases the
 work plane before the next tile.  Row tiles do not change per-row arithmetic,
 so the output bits match the reference.  `apply_paro_rotation_autograd` keeps
 the whole-tensor reference fallback because tiled accumulation would change
@@ -10802,6 +10802,96 @@ in
 On the unmodified base commit, its CPU and CUDA peak tests fail at 130.7 MiB
 and 261.2 MiB against 100 MiB and 160 MiB bounds; the 38 parity, padding,
 autograd, tile-tail, compile and CUDA-graph tests pass on both trees.
+
+### Paro rotation fallback tile plane reuse
+
+The row-tiled fallback still allocated an 8 MiB work plane, cloned the whole
+tile into `next_out` for every Givens stage, and materialized each multiply and
+add expression before scattering.  It also kept the previous tile alive until
+the next loop assignment.  At `8192 x 4096` FP16 the required output was
+64 MiB, while the transient tile scratch was 44.2 MiB.
+
+The inference path now reuses one half-width result plane and one product
+plane per stage, scatters both column halves back into the already-owned work
+plane, releases the gathered operands at the end of each stage, and deletes
+each finished tile after its output copy.  The scale multiply is promoted
+directly into the FP32/FP64 work plane instead of materializing a cast copy
+first.  A single-tile call converts one rotation row of `pairs`/`theta` at a
+time, while multi-tile prefill converts those tables once and reuses them.
+Differentiable calls keep the previous out-of-place expression path so every
+autograd graph and gradient stays unchanged.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Old: full-tile clone and expression planes"]
+        W0["out tile 8 MiB FP32"] --> G0["gather xi and xj<br/>4 MiB each"]
+        G0 --> M0["mul, add and where<br/>expression planes up to 8 MiB"]
+        W0 --> C0["clone next_out<br/>8 MiB"]
+        M0 --> S0["scatter into next_out"]
+        C0 --> S0
+        S0 --> K0["previous tile retained<br/>until the next loop iteration"]
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW["New: reusable result and product planes"]
+        W1["out tile 8 MiB FP32"] --> G1["gather xi and xj<br/>4 MiB each"]
+        G1 --> R1["reusable rotated and product<br/>4 MiB each"]
+        R1 --> M1["mul, add or sub and where in place"]
+        M1 --> S1["scatter into out<br/>release gathered and scratch planes"]
+        S1 --> D1["delete tile after output copy"]
+    end
+```
+
+| Area | Before | After |
+| --- | --- | --- |
+| Work-plane scale | Cast the tile to FP32/FP64, then multiply | One promoting `torch.mul` when scales are present; one cast when no scales |
+| Givens stage | Clone `next_out` plus full-size multiply, add and `where` temporaries | Two reusable half-width planes; `mul`, `add`/`sub` and `where` run with `out=` |
+| Scatter target | Cloned tile | Existing work plane, safe because both gathered operands are copies |
+| Loop lifetime | Previous `tile` remained referenced while the next tile ran | Explicit `del tile` after each output slice copy |
+| Small decode tables | Whole `pairs` int64 and `theta` FP32 copies before the tile | Single-tile calls convert one rotation row at a time; multi-tile calls still convert once |
+| Autograd | Cloned out-of-place stage expressions | Unchanged; differentiable operands keep the previous path |
+
+`scripts/bench_paro_rotation_fallback_ab.py` runs the pre-change legacy arm and
+the shipped arm in one process, alternating order through `scripts/bench_ab.py`.
+Peak is the allocator or live-storage delta around one call; scratch subtracts
+the required output.  Measured on an idle RTX 4090 (SM 8.9, GPU 0), torch
+`2.15.0+cu132`, FP16, hidden 4096, group size 64, `krot=4`, eight rounds of 15
+iterations after three warmups:
+
+```bash
+CUDA_VISIBLE_DEVICES=0 PYTHONPATH=. python \
+  scripts/bench_paro_rotation_fallback_ab.py --device cuda:0 \
+  --rows 1,4,8,16,512,2048,8192 --rounds 8 --iters 15
+```
+
+| Regime | Rows | Peak before | Peak after | Scratch before | Scratch after | Median before | Median after | Verdict |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| Decode | 1 | 0.309 MiB | 0.176 MiB | 0.301 MiB | 0.168 MiB | 0.624 ms | 0.584 ms | within noise |
+| Decode | 4 | 0.533 MiB | 0.322 MiB | 0.502 MiB | 0.291 MiB | 0.684 ms | 0.627 ms | within noise |
+| Decode | 8 | 0.846 MiB | 0.541 MiB | 0.783 MiB | 0.479 MiB | 0.599 ms | 0.580 ms | 1.03x |
+| Decode | 16 | 1.471 MiB | 0.979 MiB | 1.346 MiB | 0.854 MiB | 0.600 ms | 0.582 ms | 1.03x |
+| Prefill | 512 | 40.221 MiB | 28.104 MiB | 36.221 MiB | 24.104 MiB | 0.609 ms | 0.584 ms | within noise |
+| Prefill | 2048 | 60.221 MiB | 40.221 MiB | 44.221 MiB | 24.221 MiB | 2.378 ms | 2.197 ms | 1.08x |
+| Prefill | 8192 | 108.221 MiB | 88.221 MiB | 44.221 MiB | 24.221 MiB | 8.936 ms | 8.175 ms | 1.09x |
+
+Every output digest matched bitwise between arms, including decode rows 1-16.
+The measured `bench_ab.py --self-check` noise floor was 3.0%; per-shape spreads
+ranged from 3.0% to 13.1% on the tiny decode calls.  No row regressed, and the
+2048 and 8192-row prefill calls improved by 8-9% beyond their 3.0% noise floor.
+On the shared CPU host the same change reduced the live peak from 60.189 to
+40.189 MiB at 2048 rows and from 76.189 to 56.189 MiB at 4096 rows, with
+scratch at 24.189 MiB instead of 44.189 MiB; CPU medians were omitted because
+background load varied more than the change.
+
+The regression tests live in
+[`tests/kernels/test_paro_rotation_fallback_scratch.py`](../tests/kernels/test_paro_rotation_fallback_scratch.py).
+On the unmodified base commit, the new CPU/CUDA tile-scratch tests fail at
+44.2 MiB against the 30 MiB bound and the four decode bounds fail at
+0.301/0.502/0.783/1.346 MiB against 0.20/0.35/0.55/0.95 MiB; the candidate
+passes all 55 tests, including bitwise parity across FP16/BF16/FP32, padded
+pairs, autograd, row tails, `torch.compile`, and CUDA graph replay.
 
 ## Paro rotation backward scratch
 
