@@ -7,7 +7,7 @@ import pytest
 import torch
 from datashoal import SafeTensors
 
-from gptqmodel_torch import BatchingConfig, KVCacheConfig, RadixConfig, load_checkpoint
+from gptqmodel_torch import BatchConfig, KVCacheConfig, RadixConfig, load_checkpoint
 from gptqmodel_torch.checkpoint import checkpoint_tensors, quantize_checkpoint, runtime_checkpoint_key_map
 from tests.test_minicpmv_local_port import MiniCPMV, tiny_config
 from tests.test_standalone_beam import unpack_weights
@@ -120,7 +120,7 @@ def test_minicpmv_packed_media_and_interleaved_decoding(tmp_path, version, batch
     if version >= 2.5:
         assert torch.equal(rows["tgt_sizes"][0], generated_tiles["tgt_sizes"][0])
 
-    engine = model.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=4, attn="gather", radix=RadixConfig()), batching=BatchingConfig(max_batch_size=3))
+    engine = model.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=4, attn="gather", radix=RadixConfig()), batching=BatchConfig(batch=3))
     expected = {}
     prefill = {}
     text = {"input_ids": rows["input_ids"][:, :8]}

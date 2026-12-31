@@ -6,7 +6,7 @@ import json
 import pytest
 import torch
 
-from gptqmodel_torch import BatchingConfig, KVCacheConfig, RadixConfig
+from gptqmodel_torch import BatchConfig, KVCacheConfig, RadixConfig
 from tests.test_qwen2_vl_local_port import _tiny_tokenizer, native_model, tiny_config
 
 
@@ -101,7 +101,7 @@ def test_qwen_raw_image_packed_decode_and_dispatch(tmp_path, device):
     assert all(torch.equal(value, reloaded[key]) for key, value in rows[0].items())
     model = load_checkpoint(target, device=device, dtype=torch.float32)
     oracle = Qwen2VLImageProcessor(**metadata)
-    dispatch = model.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=4, attn="gather", radix=RadixConfig()), batching=BatchingConfig(max_batch_size=2))
+    dispatch = model.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=4, attn="gather", radix=RadixConfig()), batching=BatchConfig(batch=2))
     expected = {}
     for label, row in enumerate(rows):
         options = {key: value.to(device) for key, value in row.items()}

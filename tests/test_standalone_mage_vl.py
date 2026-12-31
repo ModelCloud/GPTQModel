@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 import torch
 
-from gptqmodel_torch import BatchingConfig, KVCacheConfig, RadixConfig
+from gptqmodel_torch import BatchConfig, KVCacheConfig, RadixConfig
 
 
 _GROUP = 16
@@ -116,7 +116,7 @@ def _worker(source, packed, mode, device):
     traces, expected = _trace(model, device)
     assert not torch.equal(traces["left_pad_image.prefill"], traces["different_image.prefill"])
     requests = _requests(device)
-    dispatcher = model.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=2, attn="gather", radix=RadixConfig()), batching=BatchingConfig(max_batch_size=3))
+    dispatcher = model.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=2, attn="gather", radix=RadixConfig()), batching=BatchConfig(batch=3))
 
     def drain(names, *, compare_media=False):
         emitted = {name: [] for name in names}

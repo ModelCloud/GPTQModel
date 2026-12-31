@@ -14,7 +14,7 @@ from gptqmodel.adapter.manager import AdapterManager
 from gptqmodel.models.base import BaseQModel
 from gptqmodel.nn_modules.qlinear.torch import TorchLinear
 from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
-from gptqmodel_torch import BatchingConfig, KVCacheConfig, RadixConfig
+from gptqmodel_torch import BatchConfig, KVCacheConfig, RadixConfig
 
 
 def _linear(width=32, *, bias=False):
@@ -166,7 +166,7 @@ def _adapter_dispatch(capacity=4, device="cpu", **kwargs):
         return SimpleNamespace(logits=torch.nn.functional.one_hot(score.long() % 32, 32)[:, None])
 
     engine = ContinuousDispatch(
-        forward, device=device, dtype=torch.float32, batching=BatchingConfig(max_batch_size=4), kv=KVCacheConfig(backend="paged", tokens_per_page=2, attn="gather", radix=RadixConfig(max_pages=capacity)),
+        forward, device=device, dtype=torch.float32, batching=BatchConfig(batch=4), kv=KVCacheConfig(backend="paged", tokens_per_page=2, attn="gather", radix=RadixConfig(max_pages=capacity)),
          adapter_manager=manager, **kwargs,
     )
     return engine, manager, calls

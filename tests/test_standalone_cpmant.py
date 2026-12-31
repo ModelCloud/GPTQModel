@@ -9,7 +9,7 @@ from collections import defaultdict
 import pytest
 import torch
 
-from gptqmodel_torch import BatchingConfig, KVCacheConfig, RadixConfig
+from gptqmodel_torch import BatchConfig, KVCacheConfig, RadixConfig
 from tests.test_standalone_llama import _worker
 
 
@@ -128,7 +128,7 @@ def test_cpmant_packed_prompt_relative_bias_and_dispatch(cpmant_checkpoint, devi
     torch.testing.assert_close(cached.logits, expected.logits, atol=8e-5, rtol=2e-5)
 
     prompts = {"left": [0, 3, 5, 7, 11], "right": [0, 3, 5, 7, 13], "short": [5, 3, 7]}
-    engine = model.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=2, attn="gather", radix=RadixConfig(max_pages=16)), batching=BatchingConfig(max_batch_size=3))
+    engine = model.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=2, attn="gather", radix=RadixConfig(max_pages=16)), batching=BatchConfig(batch=3))
     for name in ("left", "right"):
         engine.submit(name, prompts[name], max_new_tokens=3)
     events = engine.step()

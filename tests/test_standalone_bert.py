@@ -5,7 +5,7 @@
 import pytest
 import torch
 
-from gptqmodel_torch import BatchingConfig, KVCacheConfig, RadixConfig
+from gptqmodel_torch import BatchConfig, KVCacheConfig, RadixConfig
 from tests.test_standalone_llama import compare_decoding, convert_sharded
 
 
@@ -99,7 +99,7 @@ def conditioned_rocbert_probe(model, mode, device):
     ids = torch.tensor([[1, 11, 9, 22, 7]], device=device)
     result, actual = {}, {}
     if mode == "standalone":
-        dispatch = model.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=2, attn="gather", radix=RadixConfig()), batching=BatchingConfig(max_batch_size=2))
+        dispatch = model.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=2, attn="gather", radix=RadixConfig()), batching=BatchConfig(batch=2))
     for index, key in enumerate(("left", "right")):
         shape = (ids + 11 * index) % 73
         sounds = (ids.flip(-1) + 7 * index) % 65
@@ -145,7 +145,7 @@ def test_source_cross_attention_and_type_embeddings(packed_bert):
                          {"input_shape_ids": shape, "input_pronunciation_ids": sound}):
             torch.testing.assert_close(packed(input_ids=ids, **features, **args).logits,
                                        reference(input_ids=ids, **features, **args).logits, atol=1e-3, rtol=2e-3)
-        scheduler = packed.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=2, attn="gather", radix=RadixConfig()), batching=BatchingConfig(max_batch_size=2))
+        scheduler = packed.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=2, attn="gather", radix=RadixConfig()), batching=BatchConfig(batch=2))
         expected = {}
         for key, aux in (("shape", shape), ("other", shape.flip(-1))):
             features = {"input_shape_ids": aux, "input_pronunciation_ids": sound}

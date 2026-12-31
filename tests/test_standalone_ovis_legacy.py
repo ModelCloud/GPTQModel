@@ -12,7 +12,7 @@ import pytest
 import torch
 from datashoal import SafeTensors
 
-from gptqmodel_torch import BatchingConfig, KVCacheConfig, RadixConfig
+from gptqmodel_torch import BatchConfig, KVCacheConfig, RadixConfig
 
 
 _ROOT = Path(__file__).resolve().parents[1]
@@ -277,7 +277,7 @@ def _worker(source, packed, output, variant, fmt, device):
             torch.testing.assert_close(result, outputs["image.prefill"], atol=0, rtol=0)
         with pytest.raises(ValueError, match="image atoms and visual crops"):
             model(ids.repeat(2, 1), pixel_values=[None, crops.repeat(2, 1, 1, 1)])
-    dispatch = model.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=4, attn="gather", radix=RadixConfig()), batching=BatchingConfig(max_batch_size=3))
+    dispatch = model.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=4, attn="gather", radix=RadixConfig()), batching=BatchConfig(batch=3))
     for label, (ids, pixels) in requests.items():
         inputs = None if pixels is None else {"input_ids": ids, "pixel_values": pixels}
         dispatch.submit(label, ids[0].tolist(), max_new_tokens=2, processor_inputs=inputs)

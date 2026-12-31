@@ -28,8 +28,8 @@ Read external quantization metadata with `QuantizeConfig.from_quant_config(paylo
 | Calibration capture | `CalibrationConfig(dataset=..., device=...)` |
 | Torch linear kernel compilation | `RuntimeConfig(torch_compile=False)` |
 | Generation compilation and cache | `model.generate(..., compile=CompileConfig(enabled=False), kv=KVCacheConfig(backend="static", max_cache_len=2048))` |
-| Request scheduling | `batching=BatchingConfig(...)` on the dispatcher or `ServeConfig` |
-| Serving | `model.serve(ServeConfig(port=8000))` |
+| Request scheduling | `batching=BatchConfig(...)` on the dispatcher or `ServerConfig(batch=2, queue=4)` for serving |
+| Serving | `model.serve(ServerConfig(port=8000))` |
 | Checkpoint publication | `model.save(dst, config=SaveConfig(...))` |
 
 Dynamic rules accept fields declared by the selected recipe, including fields
@@ -39,11 +39,11 @@ fixed fields `group_size`, `sym` and `desc_act`.
 
 `model.serve()` now runs the server in a background thread by default, with
 or without the Python GIL. Omit the old `async_mode=True` argument. Save the
-returned handle with `ready = model.serve(ServeConfig(port=8000))`. Use
+returned handle with `ready = model.serve(ServerConfig(port=8000))`. Use
 `await ready` in async code or `ready.result(timeout=30)` in synchronous code.
 The handle resolves to `True` once the server is listening and raises on startup
 failure. Call `model.serve_shutdown()` when finished. To block until shutdown, use
-`model.serve(ServeConfig(mode="sync"))`.
+`model.serve(ServerConfig(mode="sync"))`.
 
 The port must be an integer from 0 to 65535. Port 0 asks the operating system
 to choose a free port.

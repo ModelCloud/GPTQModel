@@ -12,7 +12,7 @@ import pytest
 import torch
 from datashoal import SafeTensors
 
-from gptqmodel_torch import BatchingConfig, KVCacheConfig, RadixConfig
+from gptqmodel_torch import BatchConfig, KVCacheConfig, RadixConfig
 from tests.test_standalone_beam import unpack_weights
 
 
@@ -170,7 +170,7 @@ def test_original_inkling_prefill_cache_and_dispatch(source, tmp_path, fmt, devi
     ids = torch.tensor([[1, *([62, 61, 61] if context else [3, 4, 5]), 7, 8, 13]], device=device)
     control = torch.tensor([[1, 3, 4, 5, 7, 8, 13, 15]], device=device)
     tail = torch.tensor([[21, 23]], device=device)
-    engine = model.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=2, attn="gather", radix=RadixConfig()), batching=BatchingConfig(max_batch_size=2))
+    engine = model.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=2, attn="gather", radix=RadixConfig()), batching=BatchConfig(batch=2))
     engine.submit("seed", control[0].tolist(), max_new_tokens=1)
     for _ in range(control.size(1) + 1):
         engine.step()

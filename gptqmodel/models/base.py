@@ -28,7 +28,7 @@ import torch
 import torch.nn as nn
 
 from gptqmodel.kernel_capabilities import KERNEL_FEATURE
-from gptqmodel_torch.kv_policy import BatchingConfig
+from gptqmodel_torch.kv_policy import BatchConfig
 from gptqmodel_torch.tokenization import Tokenicer, render_chat
 
 from .. import DEVICE_THREAD_POOL
@@ -136,7 +136,7 @@ from ..utils.host import module_to_cpu
 from ..utils.importer import _dynamic_bits_supported, select_quant_linear
 from ..utils.kv_cache import KVCacheEstimate, estimate_kv_cache
 from ..utils.kv_policy import KVCacheConfig, generate_paged, resolve_kv, validate_generation_controls
-from ..utils.load_policy import ServeConfig, ServerReady
+from ..utils.load_policy import ServerConfig, ServerReady
 from ..utils.loading import (
     CheckpointSelection,
     autofix_model_config,
@@ -6066,7 +6066,7 @@ class BaseQModel(nn.Module):
             merged["cache_implementation"] = None
         return merged
 
-    def continuous_batcher(self, *, batching: BatchingConfig | None = None, kv: KVCacheConfig | None = None, **kwargs):
+    def continuous_batcher(self, *, batching: BatchConfig | None = None, kv: KVCacheConfig | None = None, **kwargs):
         """Start a continuous generation worker for this model."""
         from gptqmodel_torch.dispatch import ContinuousBatcher
         from gptqmodel_torch.musicgen_dispatch import MusicgenBatcher, MusicgenDispatch
@@ -6080,7 +6080,7 @@ class BaseQModel(nn.Module):
         return ContinuousBatcher(dispatcher)
 
     def continuous_dispatch(
-        self, *, batching: BatchingConfig | None = None, generation_kwargs=None, kv: KVCacheConfig | None = None,
+        self, *, batching: BatchConfig | None = None, generation_kwargs=None, kv: KVCacheConfig | None = None,
         group_adapters: bool = False,
     ):
         """Schedule native decoding with model-specific cache and generation semantics."""
@@ -6528,7 +6528,7 @@ class BaseQModel(nn.Module):
 
         return self
 
-    def serve(self, config: ServeConfig = ServeConfig()) -> ServerReady:
+    def serve(self, config: ServerConfig = ServerConfig()) -> ServerReady:
         """Start serving. Await the returned handle before sending requests.
 
         The default background mode returns immediately. Explicit sync mode
@@ -6536,11 +6536,10 @@ class BaseQModel(nn.Module):
         """
         from ..utils.openai_server import OpenAiServer
 
-        if not isinstance(config, ServeConfig):
-            raise TypeError("serve requires a ServeConfig")
+        if not isinstance(config, ServerConfig):
+            raise TypeError("serve requires a ServerConfig")
         self.server = OpenAiServer(model=self, api_key=config.api_key, allowed_hosts=config.allowed_hosts,
-                                   batching=config.batching, kv=config.kv,
-                                   concurrency=config.concurrency, queue_size=config.queue_size)
+                                   batch=config.batch, kv=config.kv, queue=config.queue)
         try:
             return self.server.start(host=config.host, port=config.port, mode=config.mode)
         except BaseException:

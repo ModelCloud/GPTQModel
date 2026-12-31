@@ -997,10 +997,10 @@ background worker. Keep the model in evaluation mode without CPU offload hooks. 
 `placement=PlacementConfig(device="cuda:0")`. The futures return only the newly generated token IDs.
 
 ```python
-from gptqmodel import BatchingConfig, KVCacheConfig, RadixConfig
+from gptqmodel import BatchConfig, KVCacheConfig, RadixConfig
 
 kv = KVCacheConfig(backend="paged", tokens_per_page=16, radix=RadixConfig(max_pages=256))
-with model.continuous_batcher(batching=BatchingConfig(max_batch_size=8), kv=kv) as batcher:
+with model.continuous_batcher(batching=BatchConfig(batch=8), kv=kv) as batcher:
     first = batcher.submit([1, 42, 73], max_new_tokens=32, eos_token_ids=[2])
     second = batcher.submit([1, 42, 91], max_new_tokens=16, eos_token_ids=[2])
     first_tokens = first.result()

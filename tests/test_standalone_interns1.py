@@ -12,7 +12,7 @@ import pytest
 import torch
 from datashoal import SafeTensors
 
-from gptqmodel_torch import BatchingConfig, KVCacheConfig, RadixConfig
+from gptqmodel_torch import BatchConfig, KVCacheConfig, RadixConfig
 
 
 def _prompts():
@@ -62,7 +62,7 @@ def _clean_worker(source, packed, output, fmt, calibrated):
         traces["projected"] = model.get_image_features(pixels)
         with pytest.raises(ValueError, match="image placeholder tokens"):
             model(prompts["mixed"]["input_ids"], pixel_values=pixels[:1])
-    engine = model.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=4, attn="gather", radix=RadixConfig()), batching=BatchingConfig(max_batch_size=4))
+    engine = model.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=4, attn="gather", radix=RadixConfig()), batching=BatchConfig(batch=4))
     observed = {label: [] for label in prompts}
     calls = []
     with model.model.vision_tower.register_forward_hook(lambda *args: calls.append(True)):

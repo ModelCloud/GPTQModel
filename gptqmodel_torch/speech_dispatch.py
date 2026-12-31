@@ -106,7 +106,7 @@ class SpeechDispatch:
             raise ValueError("SpeechDispatch requires an evaluation-mode Parakeet RNNT or TDT head")
         self.device = next(model.encoder.parameters()).device
         self.stream = torch.cuda.current_stream(self.device) if self.device.type == "cuda" else None
-        self.max_batch_size = dispatch_batch_size(batching)
+        self.batch = dispatch_batch_size(batching)
         self._pending = OrderedDict()
         self._condition = Condition()
         self._step_lock = Lock()
@@ -234,7 +234,7 @@ class SpeechDispatch:
                     return []
                 signature = next(iter(self._pending.values())).group()
                 matches = ((key, req) for key, req in self._pending.items() if req.group() == signature)
-                selected = list(islice(matches, self.max_batch_size))
+                selected = list(islice(matches, self.batch))
                 for key, _ in selected:
                     self._pending.move_to_end(key)
             requests = [req for _, req in selected]

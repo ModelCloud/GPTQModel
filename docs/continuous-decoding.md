@@ -85,46 +85,53 @@ use contiguous attention operands instead of native page attention.
 budget covers reusable recurrent snapshots. Disable `partial_prefix` for
 whole-page matches only.
 
-### HTTP concurrency and queue limits
+### HTTP batch and queue limits
 
-`model.serve(ServeConfig(concurrency=4, queue_size=8))` enables continuous
-batching. It admits up to four simultaneous chat requests and holds eight
-additional requests in arrival order before tokenization. A new request when
-all twelve slots are occupied receives HTTP 429 with `Retry-After: 1`. Wait at
-least that many seconds before retrying. Admitted requests release their slots
-on completion or error. Shutdown rejects queued requests with HTTP 503.
+Native serving uses continuous batching by default. Each active chat request
+holds a slot from tokenization through response generation. A forward pass
+can contain fewer rows when requests are at different decoding steps.
 
-| Setting | Default | Meaning |
+| ServerConfig setting | Default | Meaning |
 | --- | --- | --- |
-| `concurrency` | Batch size when batching is set, otherwise one serial request | Positive integer. Setting it alone creates a batch policy of that size. With an explicit batch policy it cannot exceed `max_batch_size`. |
-| `queue_size` | 64 | Additional waiting chat requests per server. Set zero to reject overflow immediately. |
+| `batch` | 2 | Maximum active requests and maximum sequences per native batch. Must be positive. |
+| `queue` | 4 | Additional FIFO waiters before tokenization. Zero rejects overflow immediately. |
 
-The HTTP limits do not apply to direct calls to `continuous_batcher()`.
-Native continuous batching requires a supported resident model and greedy
-decoding. For sampled generation, omit both `concurrency` and `batching`.
+```python
+from gptqmodel import ServerConfig
+
+async def start(model):
+    ready = model.serve(ServerConfig(port=8000, batch=2, queue=4))
+    if await ready:
+        print("Ready for requests")
+```
+
+With two active requests and four waiting, a seventh receives HTTP 429
+with `Retry-After: 1`. Shutdown rejects queued requests with HTTP 503.
+Native batched chat requires a resident model and greedy decoding with
+one choice and no stop strings. HTTP queue limits apply only to serving.
 
 ### Batch limits
 
 Previously each dispatcher read its own size argument and validated it independently.
-Use `batching=BatchingConfig(max_batch_size=4)` for `continuous_dispatch`,
-`continuous_batcher` or `generate_batch`. Import `BatchingConfig` from either
+Use `batching=BatchConfig(batch=4)` for `continuous_dispatch`,
+`continuous_batcher` or `generate_batch`. Import `BatchConfig` from either
 `gptqmodel` or `gptqmodel_torch`. For serving, pass
-`ServeConfig(batching=BatchingConfig(max_batch_size=4), kv=policy)`.
+`ServerConfig(batch=4, kv=policy)`.
 
 ```mermaid
 flowchart TD
-    A["BatchingConfig"] --> B{"Positive integer limits or None?"}
+    A["BatchConfig"] --> B{"Positive integer limits or None?"}
     B -->|No| C["Reject before admitting requests"]
     B -->|Yes| D["Native dispatcher"]
     B -->|Yes| E["Runtime batch scheduler"]
-    D --> F["Fixed request cap, default 8"]
+    D --> F["Fixed request cap, default 2"]
     E --> G["Resolve workload and memory limits on a copy"]
     G --> H["Cap active requests by the token budget"]
 ```
 
 The native dispatcher requires a fixed request cap. Only the runtime scheduler
 supports `max_batch_tokens` and automatic request sizing with
-`max_batch_size=None`. For additional runtime options, use
+`batch=None`. For additional runtime options, use
 `ContinuousBatchingConfig(batching=limits)` and omit the separate `batching`
 argument. Destroy a cached runtime manager before changing its batch limits.
 
@@ -353,7 +360,7 @@ def generate_with_image(model, processor, prompt, image):
 - Parakeet returns transcription tokens and durations. MusicGen returns
   aligned codebook frames. LocateAnything dispatch uses the greedy language
   head. Use native generation for multi-token localization.
-- For HTTP chat, `model.serve(continuous_batching=True)` accepts compatible
+- For HTTP chat, `model.serve(ServerConfig())` accepts compatible
   single-choice greedy text requests with an EOS token or token limit.
 
 [Dispatcher tests](../tests/test_continuous_dispatch.py) · [Model-family parity tests](../tests/test_continuous_dispatch_families.py)

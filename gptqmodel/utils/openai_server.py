@@ -18,10 +18,10 @@ from contextlib import asynccontextmanager
 
 import torch
 
-from gptqmodel_torch.kv_policy import BatchingConfig, KVCacheConfig
+from gptqmodel_torch.kv_policy import DEFAULT_BATCH, BatchConfig, KVCacheConfig
 
 from .generation_result import GenerationResult
-from .load_policy import DEFAULT_QUEUE_SIZE, ServeConfig, ServerReady, validate_serve_mode
+from .load_policy import DEFAULT_QUEUE_SIZE, ServerConfig, ServerReady, validate_serve_mode
 
 
 try:
@@ -374,12 +374,12 @@ def _coerce_generation_results(outputs) -> list:
 class _Admission:
     """Limit work before tokenization, with FIFO handoff across request event loops."""
 
-    def __init__(self, capacity, queue_size):
+    def __init__(self, capacity, queue):
         # A generation worker waits for the batcher future. Keep those waits
         # off Starlette's shared limiter so health and shutdown remain available.
         self.workers = CapacityLimiter(capacity)
         self._free = capacity
-        self._queue_size = queue_size
+        self._queue = queue
         self._waiting = deque()
         self._lock = threading.Lock()
         self._closed = False
@@ -397,7 +397,7 @@ class _Admission:
                 raise HTTPException(status_code=503, detail="Server is shutting down.")
             if self._free:
                 self._free -= 1
-            elif len(self._waiting) < self._queue_size:
+            elif len(self._waiting) < self._queue:
                 ticket = Future()
                 self._waiting.append(ticket)
             else:
@@ -497,11 +497,9 @@ class _ServingUvicorn(uvicorn.Server):
 
 class OpenAiServer:
     def __init__(self, model, api_key: str = None, allowed_hosts: list = None,
-                 batching: BatchingConfig | None = None, kv: KVCacheConfig | None = None,
-                 concurrency: int | None = None, queue_size: int = DEFAULT_QUEUE_SIZE):
-        config = ServeConfig(batching=batching, kv=kv, concurrency=concurrency, queue_size=queue_size)
-        batching = config.batching
-        capacity = concurrency or (batching.max_batch_size if batching else 1)
+                 batch: int = DEFAULT_BATCH, kv: KVCacheConfig | None = None, queue: int = DEFAULT_QUEUE_SIZE):
+        config = ServerConfig(batch=batch, kv=kv, queue=queue)
+
         self.uvicorn_server = None
         self.app = FastAPI()
         self.model = model
@@ -515,15 +513,15 @@ class OpenAiServer:
         # Endpoints close over this holder rather than over `self`: FastAPI's
         # process-wide callable caches never release an endpoint, so a closure
         # over `self` would pin the model forever.
-        self._endpoint_state = _EndpointState(self, model, _Admission(capacity, queue_size))
+        self._endpoint_state = _EndpointState(self, model, _Admission(config.batch, config.queue))
         self._generation_lock = self._endpoint_state.generation_lock
         self.app.add_middleware(BodySizeLimitMiddleware, max_bytes=MAX_REQUEST_BODY_BYTES)
         if self.api_keys:
             self.app.add_middleware(AuthenticationMiddleware, tokens=self.api_keys)
         self.setup_routes()
-        if batching is not None:
+        if callable(getattr(model, "continuous_batcher", None)) and getattr(model, "_runtime_generate", None) is None:
             self._endpoint_state.batcher = model.continuous_batcher(
-                batching=batching, kv=kv,
+                batching=BatchConfig(batch=config.batch), kv=config.kv,
             )
 
     def _token_matches(self, authorization: str) -> bool:

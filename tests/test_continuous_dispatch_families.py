@@ -13,7 +13,7 @@ from eager_ssm_kernels import eager_torch_ssm_kernels
 
 from gptqmodel import KVCacheConfig, RadixConfig
 from gptqmodel.models.base import BaseQModel
-from gptqmodel_torch import BatchingConfig
+from gptqmodel_torch import BatchConfig
 
 
 _FIXTURES = Path(__file__).parent / "fixtures" / "ports" / "native_parity"
@@ -28,14 +28,20 @@ def _token_heads():
 
 
 @pytest.mark.parametrize(("family", "spec", "module", "name"), list(_token_heads()))
-def test_interleaved_native_decoder(family, spec, module, name):
+@pytest.mark.parametrize("batch", [2, 3])
+def test_interleaved_native_decoder(family, spec, module, name, batch):
     base = f"gptqmodel.models.ports.native.{family}."
     config_class = getattr(importlib.import_module(base + spec["config_module"]), spec["config_class"])
     config = config_class.from_dict(spec["config"])
     config._attn_implementation = "eager"
     torch.manual_seed(128)
     model = getattr(importlib.import_module(base + module), name)(config).eval()
-    dispatch = BaseQModel.continuous_dispatch(SimpleNamespace(model=model, forward=model), kv=KVCacheConfig(backend="paged", tokens_per_page=2, radix=RadixConfig()))
+    dispatch = BaseQModel.continuous_dispatch(
+        SimpleNamespace(model=model, forward=model),
+        kv=KVCacheConfig(backend="paged", tokens_per_page=2, radix=RadixConfig()),
+        batching=None if batch == 2 else BatchConfig(batch=batch),
+    )
+    assert dispatch.batch == batch
     prompts = {"first": [3, 7, 4, 6], "late": [3, 7, 5], "twin": [3, 7, 4, 6]}
     with torch.no_grad(), eager_torch_ssm_kernels():
         expected = {}
@@ -65,7 +71,12 @@ def test_interleaved_native_decoder(family, spec, module, name):
         assert finished == set(expected)
         if not (dispatch.full_prefill or dispatch.replay_prefix or dispatch._requires_rotary_context):
             stats = dispatch.cache_stats()
-            assert stats.hits == 2 and stats.reused_tokens == 4
+            assert stats.hits == 2
+            # Only models supporting partial pages can reuse the extra token.
+            assert stats.partial_hits in (0, 1) if batch == 2 else stats.partial_hits == 0
+            assert stats.reused_tokens == 4 + stats.partial_hits
+            if name == "LlamaForCausalLM":
+                assert stats.partial_hits == int(batch == 2)
             assert stats.kv_bytes or stats.prefix_state_bytes
 
 
@@ -97,7 +108,7 @@ def test_registered_standalone_decoder_dispatch(family):
     torch.manual_seed(247)
     model = model_type(config).eval()
     owner = SimpleNamespace(model=model, forward=model)
-    dispatch = BaseQModel.continuous_dispatch(owner, kv=KVCacheConfig(backend="paged", tokens_per_page=2, radix=RadixConfig()), batching=BatchingConfig(max_batch_size=2))
+    dispatch = BaseQModel.continuous_dispatch(owner, kv=KVCacheConfig(backend="paged", tokens_per_page=2, radix=RadixConfig()), batching=BatchConfig(batch=2))
     prompts = [[3, 7, 4], [3, 7, 5]]
     generated = [[], []]
     with torch.no_grad():

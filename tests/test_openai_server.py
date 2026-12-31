@@ -9,7 +9,7 @@ import unittest
 
 import pytest
 
-from gptqmodel import GPTQModel, ServeConfig
+from gptqmodel import GPTQModel, ServerConfig
 
 
 # The OpenAI client is only used to exercise the served API; the module is an
@@ -44,7 +44,7 @@ class TestOpeniServer(unittest.TestCase):
 
 
     def test_openai_server(self):
-        ready = self.model.serve(ServeConfig(host=self.HOST, port=self.PORT, mode="async"))
+        ready = self.model.serve(ServerConfig(host=self.HOST, port=self.PORT, mode="async"))
         ready.result(timeout=30)
         client = openai.Client(base_url=f"http://{self.HOST}:{self.PORT}/v1", api_key="None")
         messages = [

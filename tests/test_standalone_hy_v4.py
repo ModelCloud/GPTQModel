@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 import torch
 
-from gptqmodel_torch import BatchingConfig, KVCacheConfig, RadixConfig
+from gptqmodel_torch import BatchConfig, KVCacheConfig, RadixConfig
 from tests.test_standalone_chatglm import _NEW_TOKENS, _PROMPTS, _serial_tokens
 
 
@@ -178,7 +178,7 @@ def _worker(mode, source, root, checkpoint_format, device):
     torch.testing.assert_close(bool_mask_logits, isolated.logits, rtol=3e-4, atol=3e-5)
     tokens = _serial_tokens(model, device)
     if mode == "standalone":
-        dispatch = model.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=2, attn="gather", radix=RadixConfig()), batching=BatchingConfig(max_batch_size=2))
+        dispatch = model.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=2, attn="gather", radix=RadixConfig()), batching=BatchConfig(batch=2))
         outputs = [[] for _ in _PROMPTS]
         dispatch.submit(0, _PROMPTS[0], max_new_tokens=_NEW_TOKENS)
         for _ in range(dispatch.page_size):

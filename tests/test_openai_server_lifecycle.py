@@ -28,7 +28,7 @@ pytest.importorskip("uvicorn")
 
 from fastapi.dependencies import models as fastapi_dependency_models
 
-from gptqmodel import ServeConfig
+from gptqmodel import ServerConfig
 from gptqmodel.models.base import BaseQModel
 from gptqmodel.utils.openai_server import OpenAiServer
 from tests.accelerator_gates import requires_nvidia_cuda
@@ -68,7 +68,7 @@ def _free_port() -> int:
 
 def _start(model):
     port = _free_port()
-    ready = model.serve(ServeConfig(host="127.0.0.1", port=port))
+    ready = model.serve(ServerConfig(host="127.0.0.1", port=port))
     assert ready.result(timeout=15) is True
     return model.server, port
 
@@ -250,7 +250,7 @@ def test_gpu_memory_does_not_grow_across_serve_cycles():
     for _ in range(2):
         model = GPTQModel.load(_GPU_MODEL_PATH, backend=BACKEND.MARLIN, placement=PlacementConfig(device="cuda:0"))
         port = _free_port()
-        ready = model.serve(ServeConfig(host="127.0.0.1", port=port, mode="async"))
+        ready = model.serve(ServerConfig(host="127.0.0.1", port=port, mode="async"))
         assert ready.result(timeout=60) is True
         model.serve_shutdown()
         assert model.server is None
@@ -278,7 +278,7 @@ def test_ready_waits_for_listener_and_survives_one_waiter_timing_out(monkeypatch
     monkeypatch.setattr(uvicorn.Server, "startup", delayed)
     model = _ServeStub()
     port = _free_port()
-    ready = model.serve(ServeConfig(port=port))
+    ready = model.serve(ServerConfig(port=port))
 
     async def check():
         with pytest.raises(TimeoutError):
@@ -301,7 +301,7 @@ def test_ready_reports_bind_failure():
     with socket.socket() as occupied:
         occupied.bind(("127.0.0.1", 0))
         occupied.listen()
-        ready = model.serve(ServeConfig(port=occupied.getsockname()[1]))
+        ready = model.serve(ServerConfig(port=occupied.getsockname()[1]))
         try:
             with pytest.raises(RuntimeError, match="startup failed"):
                 asyncio.run(asyncio.wait_for(ready, timeout=10))

@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import pytest
 import torch
 
-from gptqmodel_torch import BatchingConfig, KVCacheConfig, RadixConfig
+from gptqmodel_torch import BatchConfig, KVCacheConfig, RadixConfig
 from gptqmodel_torch.dispatch import ContinuousBatcher
 from gptqmodel_torch.lfm3_omni_dispatch import Lfm3OmniDispatch, OmniAudioFrame
 
@@ -71,7 +71,7 @@ def _finish(dispatcher, *, steps=20):
 
 def test_omni_interleaves_audio_with_radix_text_and_keeps_codes_private():
     model = _OmniProbe()
-    dispatch = Lfm3OmniDispatch(model, kv=KVCacheConfig(backend="paged", tokens_per_page=1, attn="gather", radix=RadixConfig()), batching=BatchingConfig(max_batch_size=2))
+    dispatch = Lfm3OmniDispatch(model, kv=KVCacheConfig(backend="paged", tokens_per_page=1, attn="gather", radix=RadixConfig()), batching=BatchConfig(batch=2))
     dispatch.submit("warm", [1, 2, 3], max_new_tokens=1)
     assert _finish(dispatch) == [("warm", 3, True)]
     assert dispatch._prefix

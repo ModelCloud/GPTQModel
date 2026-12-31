@@ -629,7 +629,7 @@ class ContinuousDispatch:
         page_size = kv.tokens_per_page
         max_prefix_pages = kv.radix.max_pages if kv.radix else 0
         max_prefix_state_bytes = kv.radix.max_state_bytes if kv.radix else 0
-        max_batch_size = dispatch_batch_size(batching)
+        batch = dispatch_batch_size(batching)
         if max_prefix_position is not None and (type(max_prefix_position) is not int or max_prefix_position < 0):
             raise ValueError("max_prefix_position must be a nonnegative integer")
         if sliding_window is not None and (type(sliding_window) is not int or sliding_window < 1):
@@ -670,7 +670,7 @@ class ContinuousDispatch:
         self.vocab_size = vocab_size
         self.stream = torch.cuda.current_stream(self.device) if self.device.type == "cuda" else None
         self.page_size = page_size
-        self.max_batch_size = max_batch_size
+        self.batch = batch
         self.max_prefix_pages = max_prefix_pages
         self.max_prefix_position = max_prefix_position
         self.kv_config = kv
@@ -794,7 +794,7 @@ class ContinuousDispatch:
             return True
 
     def _admit(self):
-        while self._waiting and len(self._active) < self.max_batch_size:
+        while self._waiting and len(self._active) < self.batch:
             ident, req = self._waiting.popleft()
             self._active[ident] = req
             if req.context is not None or self.replay_prefix or self.full_prefill:
