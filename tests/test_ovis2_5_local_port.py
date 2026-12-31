@@ -179,6 +179,7 @@ def test_partial_window_tiles_match_independent_equations(frames):
 @pytest.mark.parametrize("backend", ["eager", "sdpa"])
 @torch.no_grad()
 def test_vision_attention_training_dropout_matches_reference(dtype, backend):
+    pytest.importorskip("transformers")
     from transformers import Ovis2_5VisionConfig
     from transformers.models.ovis2_5.modeling_ovis2_5 import Ovis2_5VisionAttention
 
