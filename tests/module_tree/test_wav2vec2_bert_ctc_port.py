@@ -7,7 +7,8 @@ import json
 import pytest
 import torch
 
-from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, DtypeConfig, GPTQConfig, GPTQModel
+from gptqmodel import ATTN, BACKEND, TRAIT, AWQConfig, CalibrationConfig, DtypeConfig, GPTQConfig, GPTQModel, SDPAttn
+from gptqmodel.capabilities import capabilities_for
 from gptqmodel.models.definitions.wav2vec2_bert import Wav2Vec2BertCTCQModel, Wav2Vec2BertEncoderQModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.seamless_m4t.processing import SeamlessM4TFeatureExtractor
@@ -236,7 +237,7 @@ def test_standalone_bert_encoder_round_trip(tmp_path, method):
         weights["wav2vec2_bert." + key if method is GPTQConfig else key] = tensor
     baseline.save(tmp_path, state_dict=weights)
     quant = method(bits=4, group_size=16, device="cpu", offload_to_disk=method is GPTQConfig, fallback=None)
-    options = {"dtypes": DtypeConfig(compute=torch.bfloat16), "backend": BACKEND.TORCH}
+    options = {"dtypes": DtypeConfig(compute=torch.bfloat16), "backend": BACKEND.TORCH, "attn": SDPAttn()}
     wrapped = GPTQModel.load(tmp_path, quant=quant, **options)
     assert type(wrapped) is Wav2Vec2BertEncoderQModel
     assert wrapped.tokenizer is None
@@ -246,6 +247,8 @@ def test_standalone_bert_encoder_round_trip(tmp_path, method):
     wrapped.save(output)
     packed = GPTQModel.load(output, device="cpu", **options)
     assert type(packed.model) is Wav2Vec2BertModel
+    assert wrapped.attn is packed.attn is ATTN.SDPA
+    assert packed.model.encoder.layers[0].self_attn.config._attn_implementation == "sdpa"
     assert packed.tokenizer is None
     for block in packed.model.encoder.layers:
         assert sum(hasattr(module, "qweight") for module in block.modules()) == 8
@@ -257,3 +260,11 @@ def test_standalone_bert_encoder_round_trip(tmp_path, method):
         result = packed(**batch)
         assert torch.isfinite(result.last_hidden_state).all()
         torch.testing.assert_close(result.to_tuple(), wrapped(**batch).to_tuple(), atol=0, rtol=0)
+
+
+def test_standalone_bert_attention_capabilities():
+    declared = capabilities_for(Wav2Vec2BertEncoderQModel, "wav2vec2-bert")
+    assert declared.traits == {TRAIT.AUDIO}
+    assert declared.attention == {ATTN.EAGER, ATTN.SDPA}
+    with pytest.raises(ValueError, match="does not support"):
+        declared.validate("wav2vec2-bert", ATTN.FLASH2)
