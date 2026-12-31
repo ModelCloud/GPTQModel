@@ -145,7 +145,7 @@ class Ernie4_5_VLMoeQModel(BaseQModel):
             offload_to_disk(
                 model=parent,
                 module=module,
-                disk_path=self.quantize_config.offload_to_disk_path,
+                disk_path=self.quantize_config.offload.path,
             )
             return
         # setattr() requires the attribute *name*; passing the module object
@@ -168,7 +168,7 @@ class Ernie4_5_VLMoeQModel(BaseQModel):
     def pre_quantize_generate_hook_end(self):
         core_model = self._core_multimodal_model()
         language_model = core_model.language_model
-        disk = self.quantize_config.offload_to_disk
+        disk = self.quantize_config.offload.enabled
 
         # The same four releases serve both configurations. Routing them through
         # one helper keeps the `meta` handling identical: a partially

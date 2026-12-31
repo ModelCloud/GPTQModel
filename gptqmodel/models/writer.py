@@ -2990,7 +2990,7 @@ def ModelWriter(cls):
                     dict.fromkeys([*declared, *dense_modules])
                 )
 
-        offload_root = self.quantize_config.offload_to_disk_path if getattr(self.quantize_config, "offload_to_disk", False) else None
+        offload_root = self.quantize_config.offload.path if getattr(getattr(self.quantize_config, "offload", None), "enabled", False) else None
 
         # Ordinary shell saves need native runtime tensors materialized. Exact
         # checkpoint passthrough instead reads untouched tensors directly under

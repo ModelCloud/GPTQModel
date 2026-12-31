@@ -714,6 +714,22 @@ def _normalize_sink_policies(raw) -> Tuple["SinkTokenPolicy", ...]:
         seen.add(policy.token_id)
     return policies
 
+@dataclass(kw_only=True)
+class OffloadConfig:
+    """Quantization scratch storage. An omitted path selects a private temporary directory."""
+
+    enabled: bool = True
+    path: str | os.PathLike | None = field(default=None, compare=False)
+
+    def __post_init__(self):
+        if type(self.enabled) is not bool:
+            raise TypeError("OffloadConfig.enabled must be a bool")
+        if self.path is not None:
+            self.path = os.fspath(self.path)
+            if not isinstance(self.path, str) or not self.path:
+                raise ValueError("OffloadConfig.path must be a nonempty text path")
+
+
 @dataclass(frozen=True)
 class CalibrationConfig:
     """Calibration data and preparation policy for ``quantize()``/``requantize()``.
@@ -755,11 +771,22 @@ class CalibrationConfig:
     # files are deleted once nothing references them. ``None`` keeps the
     # inputs in memory.
     spill_path: Optional[Union[str, os.PathLike]] = None
+    # Captured rows can remain on one device or rotate across the compute pool.
+    device: str | torch.device | None = None
     # The model's dataset preparer, bound by ``quantize()`` through ``bind()``.
     # It is not a constructor argument: preparation belongs to the model.
     prepare_dataset: Optional[Any] = field(default=None, init=False, repr=False, compare=False)
 
     def __post_init__(self):
+        if self.device is not None:
+            if isinstance(self.device, str) and self.device.lower() == "balanced":
+                object.__setattr__(self, "device", "balanced")
+            elif isinstance(self.device, (str, torch.device)):
+                from ..utils.looper_helpers import _canonical_device
+
+                object.__setattr__(self, "device", _canonical_device(torch.device(self.device)))
+            else:
+                raise TypeError("CalibrationConfig.device requires a device or 'balanced'")
         for name in ("dataset", "adapter_dataset"):
             value = getattr(self, name)
             if isinstance(value, (str, bytes)):
@@ -7931,8 +7958,6 @@ _SERIALIZED_META_FIELD_NAMES = (
     "moe_vram_strategy_devices",
     "moe",
     "p2p",
-    "offload_to_disk",
-    "offload_to_disk_path",
     "pack_impl",
     "mse",
     "mock_quantization",
@@ -7971,6 +7996,10 @@ def _lift_serialized_meta_fields(payload: Dict[str, Any]) -> Dict[str, Any]:
     if not isinstance(meta_payload, dict) or not meta_payload:
         return payload
     lifted = dict(payload)
+    if "offload" not in lifted and ("offload_to_disk" in meta_payload or "offload_to_disk_path" in meta_payload):
+        lifted["offload"] = OffloadConfig(
+            enabled=meta_payload.get("offload_to_disk", True), path=meta_payload.get("offload_to_disk_path")
+        )
     for field_name in _SERIALIZED_META_FIELD_NAMES:
         if field_name not in lifted and field_name in meta_payload:
             lifted[field_name] = meta_payload.get(field_name)
@@ -8045,6 +8074,11 @@ class QuantizeConfigMeta(type):
                     f"{cls.__name__}: unexpected keyword `{key}`. "
                     "Read serialized checkpoints with from_quant_config()."
                 )
+        if "offload" in kwargs:
+            if not isinstance(kwargs["offload"], OffloadConfig):
+                raise TypeError("offload must be an OffloadConfig")
+            # Scratch allocation and algorithm-specific disabling belong to this instance.
+            kwargs["offload"] = replace(kwargs["offload"])
         if cls is QuantizeConfig:
             target_cls = _resolve_quantize_config_class(kwargs)
             target_kwargs = _prepare_target_quantize_config_kwargs(target_cls, kwargs)
@@ -9353,8 +9387,8 @@ _UNAPPLIED_OPTION_RULES = (
     ),
     (
         METHOD.OMNIQUANT,
-        "offload_to_disk",
-        lambda value: value is True,
+        "offload",
+        lambda value: isinstance(value, OffloadConfig) and value.enabled,
         "OmniQuant requires resident decoder blocks; leave `offload_to_disk=False`.",
     ),
     (
@@ -10127,14 +10161,7 @@ class BaseQuantizeConfig(metaclass=QuantizeConfigMeta):
     adapter: Optional[Union[Dict[str, Any], Lora]] = field(default=None)
 
     # controls cpu memory saving by offloading layers/modules to disk in the slow quantization process
-    offload_to_disk: bool = field(
-        default=True,
-        metadata={"help": "Offload completed module memory to disk during quantization loop"},
-    )
-    offload_to_disk_path: str = field(
-        default=None,
-        metadata={"help": "Offload disk path. Only applicable if Offload to disk is enabled"},
-    )
+    offload: OffloadConfig = field(default_factory=OffloadConfig)
     _offload_temp_dir: Optional[_SharedTemporaryDirectory] = field(default=None, init=False, repr=False, compare=False)
 
     # Keep the per-processor log file that a quantization run writes to `logs/`.
@@ -10151,11 +10178,6 @@ class BaseQuantizeConfig(metaclass=QuantizeConfigMeta):
     fallback: Optional[Fallback] = field(default_factory=Fallback)
 
     # Device for storing calibration data during input capture
-    calibration_data_device: Optional[Union[str, torch.device]] = field(
-        default=None,
-        metadata={"help": "Device for storing calibration data. 'balanced' = round-robin across GPUs, or specify device like 'cuda:1'."}
-    )
-
     auto_forward_data_parallel: bool = field(
         default=True,
         metadata={"help": "When multi-gpu is detected, we may data clone modules to each gpu for data parallelism "
@@ -10344,10 +10366,10 @@ class BaseQuantizeConfig(metaclass=QuantizeConfigMeta):
         return self._DEFAULT_DESC_ACT
 
     def _ensure_offload_temp_dir(self) -> None:
-        if self.offload_to_disk and not self.offload_to_disk_path:
+        if self.offload.enabled and not self.offload.path:
             self._offload_temp_dir = _create_temp_offload_dir()
-            self.offload_to_disk_path = self._offload_temp_dir.name
-            log.info(f"QuantizeConfig: offload_to_disk_path auto set to temporary dir `{self.offload_to_disk_path}`")
+            self.offload.path = self._offload_temp_dir.name
+            log.info(f"QuantizeConfig: offload_to_disk_path auto set to temporary dir `{self.offload.path}`")
 
     def _normalize_serialization_fields(self) -> None:
         """Normalize fields that ``to_dict`` serializes with enum/dataclass assumptions.
@@ -10563,9 +10585,9 @@ class BaseQuantizeConfig(metaclass=QuantizeConfigMeta):
 
         # Rotation fuses orthogonal transforms into the weights and requires
         # materialized tensors; meta-device/shell loading cannot be used.
-        if self.model_rotation and self.offload_to_disk:
+        if self.model_rotation and self.offload.enabled:
             log.warn(f"{self.__class__.__name__}: `rotation` is incompatible with `offload_to_disk`; disabling disk offload.")
-            self.offload_to_disk = False
+            self.offload.enabled = False
 
         self._ensure_offload_temp_dir()
 
@@ -10586,20 +10608,6 @@ class BaseQuantizeConfig(metaclass=QuantizeConfigMeta):
         if self.placement.plan is not None:
             raise ValueError("Quantization placement accepts a device pool, not a module plan")
         self._normalize_runtime_config()
-
-        # Normalize calibration_data_device to canonical form if it's a specific device (not "balanced")
-        if self.calibration_data_device is not None:
-            if isinstance(self.calibration_data_device, str):
-                if self.calibration_data_device.lower() == "balanced":
-                    self.calibration_data_device = "balanced"
-                else:
-                    # Import here to avoid circular import
-                    from ..utils.looper_helpers import _canonical_device
-                    self.calibration_data_device = _canonical_device(torch.device(self.calibration_data_device))
-            elif isinstance(self.calibration_data_device, torch.device):
-                # Also normalize when passed as torch.device object
-                from ..utils.looper_helpers import _canonical_device
-                self.calibration_data_device = _canonical_device(self.calibration_data_device)
 
     def extension_set(self, key: str, value: Any):
         if self.adapter is None:
@@ -11160,7 +11168,7 @@ class BaseQuantizeConfig(metaclass=QuantizeConfigMeta):
                 "smooth": smooth,
             }
 
-        meta_payload["offload_to_disk"] = self.offload_to_disk
+        meta_payload["offload_to_disk"] = self.offload.enabled
         meta_payload["telemetry"] = asdict(self.telemetry)
         meta_payload["p2p"] = self.placement.p2p.to_dict() if self.placement.p2p is not None else None
         # ``offload_to_disk_path`` is a local scratch directory chosen for this
@@ -12364,7 +12372,7 @@ class TWLAConfig(GPTQConfig):
             raise ValueError("TWLAConfig: `ila_amp_seq_len` must be positive.")
         if self.ila_amp and self.act_bits != 16:
             raise ValueError("TWLAConfig: `ila_amp=True` selects activation bits itself; leave `act_bits=16`.")
-        if self.ila_amp and self.offload_to_disk:
+        if self.ila_amp and self.offload.enabled:
             # ILA-AMP scores the packed model after every layer is finalized.
             # Disk offload replaces those layers with placement placeholders,
             # so the NLL search would either fail or silently measure the
@@ -12373,7 +12381,7 @@ class TWLAConfig(GPTQConfig):
                 "TWLAConfig: `ila_amp=True` is incompatible with disk offload; "
                 "disabling `offload_to_disk`."
             )
-            self.offload_to_disk = False
+            self.offload.enabled = False
 
 
 def _admmq_default_mse(bits: Union[int, str, GGUFBits]) -> MSEConfig:
@@ -12882,7 +12890,7 @@ class TesseraQConfig(GPTQConfig):
     group_size: int = field(default=128)
     desc_act: Optional[bool] = field(default=False)
     sym: bool = field(default=False)
-    offload_to_disk: bool = field(default=False)
+    offload: OffloadConfig = field(default_factory=lambda: OffloadConfig(enabled=False))
     fallback: Optional[Fallback] = field(default=None)
     damp_percent: Optional[float] = field(default=0.0)
     damp_auto_increment: Optional[float] = field(default=0.0)
@@ -12929,7 +12937,7 @@ class TesseraQConfig(GPTQConfig):
             raise ValueError(f"{owner}: preprocessors and smoothers are not supported.")
         if self.fallback is not None:
             raise ValueError(f"{owner}: `fallback` is not supported.")
-        if self.offload_to_disk:
+        if self.offload.enabled:
             raise ValueError(f"{owner}: `offload_to_disk=True` is not supported.")
         if self.lm_head:
             raise ValueError(f"{owner}: `lm_head` quantization is not supported.")
@@ -13183,12 +13191,12 @@ class OstQuantConfig(GPTQConfig):
         # time. The transformation stage needs the whole model resident, so
         # follow the model-wide rotation precedent and disable it instead of
         # rejecting the default (`offload_to_disk` defaults to True).
-        if self.offload_to_disk:
+        if self.offload.enabled:
             log.warn(
                 "OstQuantConfig: `offload_to_disk` is incompatible with OSTQuant; "
                 "disabling disk offload."
             )
-            self.offload_to_disk = False
+            self.offload.enabled = False
         super().__post_init__()
         self._validate_ost_options()
         if self.desc_act:
@@ -15468,10 +15476,7 @@ class QescConfig(GPTQConfig):
     format: FORMAT = field(default=FORMAT.GPTQ)
     # Teacher capture replays the full-precision model before quantization, so
     # its weights must remain resident rather than being staged from disk.
-    offload_to_disk: bool = field(
-        default=False,
-        metadata={"help": "Offload completed module memory to disk during quantization loop"},
-    )
+    offload: OffloadConfig = field(default_factory=lambda: OffloadConfig(enabled=False))
     # Router calibration mutates the live router during the first quantized-
     # prefix replay; device-parallel replicas would calibrate copies instead.
     auto_forward_data_parallel: bool = field(
@@ -15498,12 +15503,12 @@ class QescConfig(GPTQConfig):
         # Validate bool fields before the QESC-specific overrides below, so a
         # truthy non-bool (for example "False") cannot silently disable them.
         self._validate_bool_fields()
-        if self.offload_to_disk:
+        if self.offload.enabled:
             log.warn(
                 "QescConfig: `offload_to_disk` is incompatible with teacher capture; "
                 "disabling disk offload."
             )
-            self.offload_to_disk = False
+            self.offload.enabled = False
         if self.auto_forward_data_parallel:
             log.warn(
                 "QescConfig: `auto_forward_data_parallel` is incompatible with live router "
@@ -16565,12 +16570,12 @@ class ReCastConfig(GPTQConfig):
             raise ValueError(
                 "ReCastConfig: `lm_head` quantization is not supported; leave `lm_head=False`."
             )
-        if self.offload_to_disk:
+        if self.offload.enabled:
             log.warn(
                 "ReCastConfig: block-level prefix optimization requires resident "
                 "modules; disabling `offload_to_disk`."
             )
-            self.offload_to_disk = False
+            self.offload.enabled = False
 
     def supported_bit_widths(self) -> Tuple[int, ...]:
         return RECAST_VALID_BITS
@@ -16646,7 +16651,7 @@ class AffineQuantConfig(GPTQConfig):
     mask_block_size: Optional[int] = field(default=None)
     layout_version: str = field(default=AFFINEQUANT_LAYOUT_VERSION)
 
-    offload_to_disk: bool = field(default=False)
+    offload: OffloadConfig = field(default_factory=lambda: OffloadConfig(enabled=False))
 
     _METHOD = METHOD.AFFINEQUANT
     _EXPORT_FORMATS = AFFINEQUANT_EXPORT_FORMATS
@@ -16686,17 +16691,17 @@ class AffineQuantConfig(GPTQConfig):
                     f"{self.__class__.__name__}: `{name}` must be a bool, "
                     f"got {type(value).__name__} ({value!r})."
                 )
-        if not isinstance(self.offload_to_disk, bool):
+        if not isinstance(self.offload.enabled, bool):
             raise TypeError(
                 f"{self.__class__.__name__}: `offload_to_disk` must be a bool, "
-                f"got {type(self.offload_to_disk).__name__} ({self.offload_to_disk!r})."
+                f"got {type(self.offload.enabled).__name__} ({self.offload.enabled!r})."
             )
-        if self.offload_to_disk:
+        if self.offload.enabled:
             log.warn(
                 "AffineQuantConfig: block-level optimization requires resident "
                 "modules; disabling `offload_to_disk`."
             )
-            self.offload_to_disk = False
+            self.offload.enabled = False
         super().__post_init__()
         if isinstance(self.bits, bool) or not isinstance(self.bits, int):
             raise ValueError(
@@ -17028,7 +17033,7 @@ class FlatQuantConfig(GPTQConfig):
     warmup_steps: int = field(default=0)
     layout_version: str = field(default=FLATQUANT_LAYOUT_VERSION)
 
-    offload_to_disk: bool = field(default=False)
+    offload: OffloadConfig = field(default_factory=lambda: OffloadConfig(enabled=False))
 
     _METHOD = METHOD.FLATQUANT
     _EXPORT_FORMATS = FLATQUANT_EXPORT_FORMATS
@@ -17070,16 +17075,16 @@ class FlatQuantConfig(GPTQConfig):
                 raise TypeError(
                     f"{self.__class__.__name__}: `{name}` must be a bool, got {type(value).__name__} ({value!r})."
                 )
-        if not isinstance(self.offload_to_disk, bool):
+        if not isinstance(self.offload.enabled, bool):
             raise TypeError(
                 f"{self.__class__.__name__}: `offload_to_disk` must be a bool, "
-                f"got {type(self.offload_to_disk).__name__} ({self.offload_to_disk!r})."
+                f"got {type(self.offload.enabled).__name__} ({self.offload.enabled!r})."
             )
-        if self.offload_to_disk:
+        if self.offload.enabled:
             log.warn(
                 "FlatQuantConfig: block-level optimization requires resident modules; disabling `offload_to_disk`."
             )
-            self.offload_to_disk = False
+            self.offload.enabled = False
         super().__post_init__()
         if isinstance(self.bits, bool) or not isinstance(self.bits, int):
             raise ValueError(
@@ -17729,7 +17734,7 @@ class OmniQuantConfig(GPTQConfig):
     desc_act: Optional[bool] = field(default=False)
     sym: bool = field(default=False)
     lm_head: bool = field(default=False)
-    offload_to_disk: bool = field(default=False)
+    offload: OffloadConfig = field(default_factory=lambda: OffloadConfig(enabled=False))
 
     lwc: bool = field(default=True)
     let: bool = field(default=False)
@@ -17817,12 +17822,12 @@ class OmniQuantConfig(GPTQConfig):
                         f"{layer_name!r} may only set `bits` "
                         f"(got {', '.join(unsupported)})."
                     )
-        if self.offload_to_disk:
+        if self.offload.enabled:
             log.warn(
                 "OmniQuantConfig: block-level optimization requires resident decoder "
                 "blocks; disabling `offload_to_disk`."
             )
-            self.offload_to_disk = False
+            self.offload.enabled = False
 
         super().__post_init__()
 
@@ -17887,7 +17892,7 @@ class OmniQuantConfig(GPTQConfig):
             raise ValueError("OmniQuantConfig: `gsq` is not supported.")
         if self.gsq_training is not None:
             raise ValueError("OmniQuantConfig: `gsq_training` is not supported.")
-        if self.offload_to_disk:
+        if self.offload.enabled:
             raise ValueError("OmniQuantConfig: `offload_to_disk` is not supported.")
         if self.placement.p2p is not None:
             raise ValueError("OmniQuantConfig: `p2p` is not supported.")
@@ -19228,9 +19233,9 @@ class EXL3Config(PreProcessorConfig):
 
         # Rotation fuses orthogonal transforms into the weights and requires
         # materialized tensors; meta-device/shell loading cannot be used.
-        if self.model_rotation and self.offload_to_disk:
+        if self.model_rotation and self.offload.enabled:
             log.warn(f"{self.__class__.__name__}: `rotation` is incompatible with `offload_to_disk`; disabling disk offload.")
-            self.offload_to_disk = False
+            self.offload.enabled = False
 
         self._ensure_offload_temp_dir()
 
@@ -19555,12 +19560,12 @@ class SINQConfig(RTNConfig):
         # weight-only looper runs. The disk-offload meta shell has no weights
         # to forward, so `_calibrate_sinq_awq` rejects it; disable the shell
         # here, where the rest of SINQ's incompatible options are normalized.
-        if self.awq and self.offload_to_disk:
+        if self.awq and self.offload.enabled:
             log.warn(
                 "SINQConfig: A-SINQ calibrates the materialized model, so "
                 "`offload_to_disk` is incompatible; disabling disk offload."
             )
-            self.offload_to_disk = False
+            self.offload.enabled = False
         if type(self.awq_samples) is not int or self.awq_samples <= 0:
             raise ValueError(
                 "SINQConfig: `awq_samples` must be a positive integer, "

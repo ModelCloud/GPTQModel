@@ -241,10 +241,12 @@ class ModuleLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAssignm
         *,
         extensions=(),
         disk_write_expected: bool = False,
+        calibration=None,
     ):
         """Initialize loop state, device policy, and callback wiring."""
 
         self.processors = processors
+        self.calibration = calibration
         self.extensions = LoopExtensions(extensions)
         if getattr(model, "quantization_layer_boundary_checkpoint", None) is not None:
             # Fail before any work instead of quantizing without the caller's
@@ -2017,7 +2019,7 @@ class ModuleLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAssignm
         for processor in self.processors:
             processor.release_calibration_dataset()
 
-        if self.gptq_model.quantize_config.offload_to_disk:
+        if self.gptq_model.quantize_config.offload.enabled:
             log.info("Offloading base modules to disk...")
             base_modules = self.gptq_model.get_base_modules(model=self.gptq_model.model)
             if self.embed_quant_mode is not None:
@@ -2033,7 +2035,7 @@ class ModuleLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAssignm
             offload_to_disk(
                 model=self.gptq_model.model,
                 module=base_modules,
-                disk_path=self.gptq_model.quantize_config.offload_to_disk_path,
+                disk_path=self.gptq_model.quantize_config.offload.path,
                 source_root=self.gptq_model.model_local_path,
                 source_checkpoint=getattr(self.gptq_model, "checkpoint_file_name", None),
                 source_tensor_resolver=getattr(

@@ -598,7 +598,7 @@ class ForwardExecutor:
                         ] = module_output[-1]
 
                     if module_output is not None:
-                        calib_device_cfg = self.looper.gptq_model.quantize_config.calibration_data_device
+                        calib_device_cfg = getattr(getattr(self.looper, "calibration", None), "device", None)
                         target_device = input_device if calib_device_cfg is not None else cur_layer_device
                         update_replay_kwargs = getattr(
                             self.looper.gptq_model,
@@ -617,8 +617,8 @@ class ForwardExecutor:
                         if module_output is not None:
                             primary = module_output[0] if isinstance(module_output, tuple) else module_output
                             # Move output back to the same device where input was stored
-                            # This preserves calibration data placement when calibration_data_device is set
-                            calib_device_cfg = self.looper.gptq_model.quantize_config.calibration_data_device
+                            # This preserves calibration data placement when CalibrationConfig.device is set
+                            calib_device_cfg = getattr(getattr(self.looper, "calibration", None), "device", None)
                             target_device = input_device if calib_device_cfg is not None else cur_layer_device
                             self._store_output(outputs, batch_idx, primary, target_device=target_device)
                         else:
@@ -793,7 +793,7 @@ class ForwardExecutor:
                 num_devices = len(forward_devices)
 
                 # Check if balanced mode is active - if so, assign batches where data already resides
-                calib_device_cfg = self.looper.gptq_model.quantize_config.calibration_data_device
+                calib_device_cfg = getattr(getattr(self.looper, "calibration", None), "device", None)
                 is_balanced_mode = calib_device_cfg == "balanced"
 
                 if is_balanced_mode:

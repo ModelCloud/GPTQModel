@@ -278,7 +278,7 @@ class StageInputsCapture:
 
         # materialize / move.to CPU for initial input capture and for first layer to minimize VRAM usage, inputs will be stored on CPU
         # and to mimic behavior of offload_to_disk=False for offload_to_disk=True
-        # Use calibration_data_device to specify device for calibration data (or "balanced" for round-robin across GPUs)
+        # Use CalibrationConfig.device to specify device for calibration data (or "balanced" for round-robin across GPUs)
         def _materialize_capture_layer(index: int, path: Optional[str]) -> torch.nn.Module:
             layer = layers[index]
             layer_device = resident_execution_device(layer)
@@ -320,8 +320,8 @@ class StageInputsCapture:
             layers[0] = _materialize_capture_layer(0, module_path)
         cur_layer_device = CPU
 
-        # Use calibration_data_device if specified, otherwise use cur_layer_device
-        calib_device_cfg = self.gptq_model.quantize_config.calibration_data_device
+        # Use CalibrationConfig.device if specified, otherwise use cur_layer_device
+        calib_device_cfg = getattr(getattr(self.looper, "calibration", None), "device", None)
 
         # Prepare devices for balanced mode
         balanced_devices: List[torch.device] = []

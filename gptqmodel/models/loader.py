@@ -887,12 +887,12 @@ def configure_native_floatx_source_quantization(
     # Direct HF loading coerces packed floatx weights into the shell dtype and
     # loses their scale metadata. CheckpointSource preserves the original storage and
     # is what makes module-local decoding possible.
-    if not quantize_config.offload_to_disk:
+    if not quantize_config.offload.enabled:
         log.info(
             "Loader: enabling checkpoint-backed module decoding for native %s source weights.",
             source_format.upper(),
         )
-        quantize_config.offload_to_disk = True
+        quantize_config.offload.enabled = True
     quantize_config._ensure_offload_temp_dir()
 
     log.info(
@@ -3747,9 +3747,9 @@ def ModelLoader(cls):
 
         # XIELUActivation will use some weights when activation init, so can't use init_empty_weights
         if hasattr(config, "hidden_act") and config.hidden_act == "xielu":
-            quantize_config.offload_to_disk = False
+            quantize_config.offload.enabled = False
 
-        if quantize_config.offload_to_disk:
+        if quantize_config.offload.enabled:
             shell_config = copy.deepcopy(config)
             try:
                 model = build_shell_model(cls.loader, config=shell_config, **model_init_kwargs_without_internal)
@@ -4528,7 +4528,7 @@ def ModelLoader(cls):
         dispatch_placement = _Placement(dispatch_entries)
         log.info(f"Loader: placement = {load_placement!r}")
         if load_placement.needs_offload_dir and offload_dir is None:
-            offload_dir = getattr(qcfg, "offload_to_disk_path", None)
+            offload_dir = getattr(getattr(qcfg, "offload", None), "path", None)
 
         # Multi-device loading moves shards between GPUs. Pre-enable peer access
         # once so the first transfer is already direct (PyTorch would otherwise

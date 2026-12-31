@@ -156,48 +156,48 @@ class BaseQwen2_5_OmniGPTQ(OmniThinkerCheckpointLayoutMixin, BaseQModel):
     def pre_quantize_generate_hook_end(self):
         text_model = thinker_text_model(self.model)
         mm_model = thinker_multimodal_model(self.model)
-        if self.quantize_config.offload_to_disk:
+        if self.quantize_config.offload.enabled:
             offload_to_disk(model=text_model,
                             module=text_model.token_embedding,
-                            disk_path=self.quantize_config.offload_to_disk_path,
+                            disk_path=self.quantize_config.offload.path,
                             )
 
             offload_to_disk(model=mm_model,
                             module=mm_model.visual,
-                            disk_path=self.quantize_config.offload_to_disk_path,
+                            disk_path=self.quantize_config.offload.path,
                             )
 
             offload_to_disk(model=mm_model,
                             module=mm_model.audio_tower,
-                            disk_path=self.quantize_config.offload_to_disk_path,
+                            disk_path=self.quantize_config.offload.path,
                             )
 
             offload_to_disk(model=mm_model,
                             module=mm_model.visual.rotary_pos_emb,
-                            disk_path=self.quantize_config.offload_to_disk_path,
+                            disk_path=self.quantize_config.offload.path,
                             )
 
             offload_to_disk(model=text_model,
                             module=text_model.rotary_emb,
-                            disk_path=self.quantize_config.offload_to_disk_path,
+                            disk_path=self.quantize_config.offload.path,
                             )
 
             if hasattr(self.model, "talker"):
                 offload_to_disk(model=self.model,
                                 module=self.model.talker,
-                                disk_path=self.quantize_config.offload_to_disk_path,
+                                disk_path=self.quantize_config.offload.path,
                                 )
             if hasattr(self.model, "token2wav"):
                 offload_to_disk(model=self.model,
                                 module=self.model.token2wav,
-                                disk_path=self.quantize_config.offload_to_disk_path,
+                                disk_path=self.quantize_config.offload.path,
                                 )
 
             for layer in text_model.layers:
                 if hasattr(layer.self_attn, "rotary_emb"):
                     offload_to_disk(model=text_model,
                                     module=layer.self_attn.rotary_emb,
-                                    disk_path=self.quantize_config.offload_to_disk_path,
+                                    disk_path=self.quantize_config.offload.path,
                                     )
 
             return

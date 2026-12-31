@@ -2725,7 +2725,7 @@ class ParoProcessor(RotaryReplayMixin, LoopProcessor):
                         feat = torch.empty(0)
                     self._log_quant_result(named_module, feat, result.val_loss, 0.0)
 
-                if mode == "compute_block" and getattr(self.qcfg, "offload_to_disk", False):
+                if mode == "compute_block" and getattr(getattr(self.qcfg, "offload", None), "enabled", False):
                     flush_group = optimizable or starved_modules
                     flush_device = self._module_weight_matrix(flush_group[0]).device if flush_group else None
                     torch_empty_cache(device=flush_device, gc=False, sync=True)

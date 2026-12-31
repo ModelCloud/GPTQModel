@@ -183,41 +183,41 @@ class Qwen3OmniMoeGPTQ(DeepStackReplayMixin, OmniThinkerCheckpointLayoutMixin, B
         self._stop_outer_replay_capture()
         text_model = thinker_text_model(self.model)
         mm_model = thinker_multimodal_model(self.model)
-        if self.quantize_config.offload_to_disk:
+        if self.quantize_config.offload.enabled:
             offload_to_disk(model=text_model,
                             module=text_model.token_embedding,
-                            disk_path=self.quantize_config.offload_to_disk_path,
+                            disk_path=self.quantize_config.offload.path,
                             )
 
             offload_to_disk(model=mm_model,
                             module=mm_model.visual,
-                            disk_path=self.quantize_config.offload_to_disk_path,
+                            disk_path=self.quantize_config.offload.path,
                             )
 
             offload_to_disk(model=mm_model,
                             module=mm_model.audio_tower,
-                            disk_path=self.quantize_config.offload_to_disk_path,
+                            disk_path=self.quantize_config.offload.path,
                             )
 
             offload_to_disk(model=mm_model,
                             module=mm_model.visual.rotary_pos_emb,
-                            disk_path=self.quantize_config.offload_to_disk_path,
+                            disk_path=self.quantize_config.offload.path,
                             )
 
             offload_to_disk(model=text_model,
                             module=text_model.rotary_emb,
-                            disk_path=self.quantize_config.offload_to_disk_path,
+                            disk_path=self.quantize_config.offload.path,
                             )
 
             if hasattr(self.model, "talker"):
                 offload_to_disk(model=self.model,
                                 module=self.model.talker,
-                                disk_path=self.quantize_config.offload_to_disk_path,
+                                disk_path=self.quantize_config.offload.path,
                                 )
             if hasattr(self.model, "code2wav"):
                 offload_to_disk(model=self.model,
                                 module=self.model.code2wav,
-                                disk_path=self.quantize_config.offload_to_disk_path,
+                                disk_path=self.quantize_config.offload.path,
                                 )
             return
 

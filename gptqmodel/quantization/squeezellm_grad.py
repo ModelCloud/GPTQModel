@@ -635,7 +635,7 @@ def collect_model_squeezellm_fishers(
             device=device,
             exclude_token_ids=exclude_token_ids,
             accumulator_budget_bytes=getattr(config, "fisher_accumulator_bytes", None),
-            storage_dir=getattr(config, "offload_to_disk_path", None),
+            storage_dir=getattr(getattr(config, "offload", None), "path", None),
         )
     finally:
         model.to(original_device)

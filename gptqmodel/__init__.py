@@ -501,6 +501,7 @@ from .quantization import (
     BestOf,
     BitsAndBytesConfig,
     CalibrationConfig,
+    OffloadConfig,
     CDQuantConfig,
     CodebookConfig,
     CodeBookSearchConfig,

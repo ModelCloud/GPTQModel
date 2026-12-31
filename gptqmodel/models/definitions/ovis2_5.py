@@ -75,22 +75,22 @@ class Ovis2_5QModel(BaseQModel):
         self.model.visual_tokenizer.vit.vision_model.encoder.rotary_pos_emb = rotary_pos_emb
 
     def pre_quantize_generate_hook_end(self):
-        if self.quantize_config.offload_to_disk:
+        if self.quantize_config.offload.enabled:
             offload_to_disk(model=self.model.llm,
                             module=self.model.llm.model.token_embedding,
-                            disk_path=self.quantize_config.offload_to_disk_path,
+                            disk_path=self.quantize_config.offload.path,
                             )
             offload_to_disk(model=self.model.llm,
                             module=self.model.llm.model.rotary_emb,
-                            disk_path=self.quantize_config.offload_to_disk_path,
+                            disk_path=self.quantize_config.offload.path,
                             )
             offload_to_disk(model=self.model,
                             module=self.model.visual_tokenizer,
-                            disk_path=self.quantize_config.offload_to_disk_path,
+                            disk_path=self.quantize_config.offload.path,
                             )
             offload_to_disk(model=self.model,
                             module=self.model.vte,
-                            disk_path=self.quantize_config.offload_to_disk_path,
+                            disk_path=self.quantize_config.offload.path,
                             )
             return
 

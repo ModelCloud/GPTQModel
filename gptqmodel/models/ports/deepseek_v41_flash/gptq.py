@@ -11,6 +11,7 @@ import torch
 from torch import nn
 
 from gptqmodel.utils.load_policy import PlacementConfig
+from gptqmodel.quantization.config import OffloadConfig
 from gptqmodel.weight_loader import safe_open
 
 from ....looper.gptq_processor import clone_gptq_config_for_module
@@ -167,7 +168,7 @@ def _quantize_q4nx_projection(model, path, module, inputs, config):
     # Q4NX consumes the observed BF16 rows at the native Flash route boundary.
     capture_config = GPTQConfig(
         bits=max(2, int(config.runtime_bits)), group_size=-1, desc_act=False,
-        act_group_aware=False, offload_to_disk=False, placement=PlacementConfig(device=device),
+        act_group_aware=False, offload=OffloadConfig(enabled=False), placement=PlacementConfig(device=device),
     )
     capture = GPTQ(nn.Linear(k, n, bias=False, device="meta"), qcfg=capture_config)
     try:

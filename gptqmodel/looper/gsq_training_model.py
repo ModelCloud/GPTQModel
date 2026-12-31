@@ -11,6 +11,7 @@ from pathlib import Path
 import torch
 
 from gptqmodel.utils.load_policy import PlacementConfig
+from gptqmodel.quantization.config import OffloadConfig
 
 from ..quantization.gsq_training import staged_projection_names
 from ..quantization.gsq_training_config import GSQTrainingConfig
@@ -585,7 +586,7 @@ def prepare_llama_gsq_export(model, run, *, blocks=None):
     qcfg = GPTQConfig(bits=uniform if uniform is not None else
                       (run['bits'] if not isinstance(run['bits'], dict) else min(widths)),
                       group_size=run['group_size'], sym=True, desc_act=False,
-                      act_group_aware=False, format=FORMAT.GPTQ_V2, offload_to_disk=False,
+                      act_group_aware=False, format=FORMAT.GPTQ_V2, offload=OffloadConfig(enabled=False),
                       placement=PlacementConfig(device=str(next(model.parameters()).device)))
     if len(widths) > 1:
         # Load-time module construction resolves per-module bits from `dynamic`

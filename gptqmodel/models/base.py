@@ -5283,10 +5283,10 @@ class BaseQModel(nn.Module):
 
                     install_w4a_llama_replay(self.model, self.quantize_config)
                 module_looper = ModuleLooper(
-                    self, processors=processors, embed_quant_config=embed_quant_config,
+                    self, processors=processors, embed_quant_config=embed_quant_config, calibration=calibration,
                     extensions=(extension,) if extension is not None else (),
                     disk_write_expected=(
-                        bool(self.quantize_config.offload_to_disk) or checkpoint is not None
+                        bool(self.quantize_config.offload.enabled) or checkpoint is not None
                     ),
                 )
                 use_cache = getattr(self.model.config, "use_cache", False)
@@ -5642,7 +5642,7 @@ class BaseQModel(nn.Module):
             )
 
             # prepare processor worker (looper)
-            module_looper = ModuleLooper(model=self, processors=processors)
+            module_looper = ModuleLooper(model=self, processors=processors, calibration=calibration)
 
             try:
                 module_looper.loop()
@@ -6770,12 +6770,12 @@ class BaseQModel(nn.Module):
         for path in self.calibration_device_module_paths():
             parent, name = get_module_parent(self.model, path)
             module = getattr(parent, name)
-            if self.quantize_config.offload_to_disk:
+            if self.quantize_config.offload.enabled:
                 # The offload directory is named relative to the immediate parent.
                 offload_to_disk(
                     model=parent,
                     module=module,
-                    disk_path=self.quantize_config.offload_to_disk_path,
+                    disk_path=self.quantize_config.offload.path,
                 )
             else:
                 setattr(parent, name, move_to(module, device=CPU))

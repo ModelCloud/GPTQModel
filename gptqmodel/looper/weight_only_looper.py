@@ -855,9 +855,9 @@ class WeightOnlyLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAss
     def _offload_quantized_module(self, module: NamedModule) -> None:
         """Persist an already-quantized module to disk when offload is enabled."""
         quant_config = self.gptq_model.quantize_config
-        if not quant_config or not getattr(quant_config, "offload_to_disk", False):
+        if not quant_config or not getattr(getattr(quant_config, "offload", None), "enabled", False):
             return
-        offload_path = getattr(quant_config, "offload_to_disk_path", None)
+        offload_path = getattr(getattr(quant_config, "offload", None), "path", None)
         if not offload_path:
             return
 
@@ -1056,7 +1056,7 @@ class WeightOnlyLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAss
         embed_only = bool(embedding_targets) and self.embed_only
         self.gptq_model._model_free_weight_only_replacements_only = False
         if embed_only:
-            quant_config.offload_to_disk = False
+            quant_config.offload.enabled = False
             log.info("`embed_only` does not support `offload_to_disk=True`; setting `offload_to_disk` to `False`.")
 
         self._configure_embedding_dynamic_defaults(embedding_targets)
@@ -1108,7 +1108,7 @@ class WeightOnlyLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAss
                     module_path=module_name,
                 )
 
-        if quant_config.offload_to_disk:
+        if quant_config.offload.enabled:
             log.info("Offloading base modules to disk...")
             base_modules = self.gptq_model.get_base_modules(model=self.gptq_model.model)
             self._offloaded_base_modules = capture_offloaded_base_modules(
@@ -1117,7 +1117,7 @@ class WeightOnlyLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAss
             offload_to_disk(
                 model=self.gptq_model.model,
                 module=base_modules,
-                disk_path=quant_config.offload_to_disk_path,
+                disk_path=quant_config.offload.path,
                 source_root=self.gptq_model.model_local_path,
                 source_checkpoint=getattr(self.gptq_model, "checkpoint_file_name", None),
                 source_tensor_resolver=getattr(

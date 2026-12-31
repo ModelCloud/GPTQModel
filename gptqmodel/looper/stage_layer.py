@@ -198,7 +198,7 @@ def _should_empty_cache_after_sync_finalize(
     """
     if looper.gptq_model.quantize_config.activation_mode in {"w4afp8", "w4a_nvfp4"}:
         return True
-    if not getattr(looper.gptq_model.quantize_config, "offload_to_disk", False):
+    if not getattr(getattr(looper.gptq_model.quantize_config, "offload", None), "enabled", False):
         return False
     return any(getattr(process, "heavy_finalize", False) for process, *_ in finalize_tasks)
 
@@ -1318,8 +1318,8 @@ def run_layer_stage(
                         # Disk offload (lifecycle TODO note preserved)
                         if getattr(process, "offloads_finalized_modules", False):
                             quant_config = looper.gptq_model.quantize_config
-                            if quant_config and getattr(quant_config, "offload_to_disk", False):
-                                offload_path = getattr(quant_config, "offload_to_disk_path", None)
+                            if quant_config and getattr(getattr(quant_config, "offload", None), "enabled", False):
+                                offload_path = getattr(getattr(quant_config, "offload", None), "path", None)
                                 if offload_path:
                                     module_full_name = getattr(module, "full_name", None)
                                     if module_full_name not in requant_endpoint_names:

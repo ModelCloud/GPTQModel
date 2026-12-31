@@ -187,12 +187,12 @@ class Apertus1p5QModel(BaseQModel):
             (core_model, "audio_tokenizer"),
         )
 
-        if self.quantize_config.offload_to_disk:
+        if self.quantize_config.offload.enabled:
             for parent, name in modules:
                 offload_to_disk(
                     model=parent,
                     module=getattr(parent, name),
-                    disk_path=self.quantize_config.offload_to_disk_path,
+                    disk_path=self.quantize_config.offload.path,
                 )
             return
 
