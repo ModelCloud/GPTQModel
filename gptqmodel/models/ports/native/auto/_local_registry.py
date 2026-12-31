@@ -361,6 +361,7 @@ MODEL = vendored.MODEL | _entries({
     "segformer": "segformer.modeling.SegformerModel",
     "timesformer": "timesformer.modeling.TimesformerModel",
     "vit_msn": "vit_msn.modeling.ViTMSNModel",
+    "videomae": "videomae.modeling.VideoMAEModel",
     "vjepa2": "vjepa2.modeling.VJEPA2Model",
     "dinov2": "dinov2.modeling.Dinov2Model",
     "dinov2_with_registers": "dinov2.modeling.Dinov2WithRegistersModel",

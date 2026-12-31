@@ -24,6 +24,15 @@ class VideoMAEQModel(ViTQModel):
     module_tree = ["videomae", *ViTQModel.module_tree[1:]]
 
 
+class VideoMAEFeaturesQModel(VideoMAEQModel):
+    loader = replace(
+        VideoMAEQModel.loader,
+        model_class="gptqmodel.models.ports.videomae.modeling.VideoMAEModel",
+    )
+    modality = []
+    lm_head = "videomae.final_layernorm"
+
+
 class VideoMAEPreTrainingQModel(VideoMAEQModel):
     loader = replace(
         VideoMAEQModel.loader,
@@ -34,6 +43,8 @@ class VideoMAEPreTrainingQModel(VideoMAEQModel):
 
 
 def videomae_definition(architectures):
+    if architectures and list(architectures) == ["VideoMAEModel"]:
+        return VideoMAEFeaturesQModel
     if architectures and list(architectures) == ["VideoMAEForPreTraining"]:
         return VideoMAEPreTrainingQModel
     if architectures and list(architectures) != ["VideoMAEForVideoClassification"]:

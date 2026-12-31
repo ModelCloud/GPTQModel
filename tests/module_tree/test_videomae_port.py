@@ -12,7 +12,11 @@ from gptqmodel.models.definitions.videomae import VideoMAEQModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.videomae.checkpoint import checkpoint_key
 from gptqmodel.models.ports.videomae.configuration import VideoMAEConfig
-from gptqmodel.models.ports.videomae.modeling import VideoMAEForPreTraining, VideoMAEForVideoClassification
+from gptqmodel.models.ports.videomae.modeling import (
+    VideoMAEForPreTraining,
+    VideoMAEForVideoClassification,
+    VideoMAEModel,
+)
 from gptqmodel.weight_loader import safe_open
 
 
@@ -33,6 +37,9 @@ def test_videomae_released_projection_plan():
     config = VideoMAEConfig.load(Path(__file__).parents[1] / "fixtures" / "ports" / "videomae")
     with torch.device("meta"):
         model = VideoMAEForVideoClassification(config)
+        features = VideoMAEModel(config)
+    assert len(features.state_dict()) == 182
+    assert set(features.state_dict()) == {key for key in model.state_dict() if key.startswith("videomae.")}
     assert len(model.state_dict()) == 186
     assert model.classifier.weight.shape == (400, 768)
     plan = ModulePlan.from_tree(VideoMAEQModel.module_tree)
@@ -60,6 +67,44 @@ def test_videomae_classifier_matches_reference():
         torch.testing.assert_close(actual[field], expected[field], rtol=2e-5, atol=2e-6)
     with pytest.raises(ValueError, match="frame count"):
         native(pixels[:, :-1])
+
+
+@pytest.mark.parametrize("mean_pooling", [True, False])
+@torch.inference_mode()
+def test_videomae_features(mean_pooling):
+    oracle = pytest.importorskip("transformers", minversion="5.26.0")
+    opts = dict(**_TINY, attn_implementation="eager", use_mean_pooling=mean_pooling)
+    with torch.random.fork_rng():
+        torch.manual_seed(54)
+        reference = oracle.VideoMAEModel(oracle.VideoMAEConfig(**opts)).eval()
+    native = VideoMAEModel(VideoMAEConfig(**opts)).eval()
+    native.load_state_dict({checkpoint_key(k): v for k, v in reference.state_dict().items()}, strict=True)
+    pixels = torch.linspace(-1, 1, 2 * 4 * 3 * 16 * 16).reshape(2, 4, 3, 16, 16)
+    mask = torch.arange(32)[None] % 4 != torch.tensor([[0], [3]])
+    for positions in (None, mask):
+        inputs = {"pixel_values": pixels, "bool_masked_pos": positions, "output_attentions": True, "output_hidden_states": True}
+        actual, expected = native(**inputs), reference(**inputs)
+        for field in ("last_hidden_state", "hidden_states", "attentions"):
+            torch.testing.assert_close(actual[field], expected[field], rtol=2e-5, atol=2e-6)
+    torch.testing.assert_close(native(pixels, torch.zeros_like(mask), return_dict=False)[0], native(pixels).last_hidden_state)
+
+
+@torch.inference_mode()
+def test_videomae_classifier_as_features(tmp_path):
+    classifier = VideoMAEForVideoClassification(VideoMAEConfig(**_TINY)).eval()
+    classifier.save(tmp_path, save_original_format=False)
+    config = tmp_path / "config.json"
+    data = json.loads(config.read_text())
+    data["architectures"] = ["VideoMAEModel"]
+    config.write_text(json.dumps(data))
+    features = VideoMAEModel.load(tmp_path, local_files_only=True, dtype=torch.float32).eval()
+    torch.testing.assert_close(features.videomae.state_dict(), classifier.videomae.state_dict(), rtol=0, atol=0)
+    clips = torch.zeros(2, 4, 3, 16, 16)
+    hidden = features(clips).last_hidden_state
+    assert hidden.shape == (2, 32, 32)
+    torch.testing.assert_close(classifier.classifier(classifier.fc_norm(hidden.mean(1))), classifier(clips).logits)
+    with pytest.raises(ValueError, match="visible"):
+        features(clips, torch.ones((2, 32), dtype=torch.bool))
 
 
 def test_pretraining_decoder_inventory():
@@ -92,7 +137,7 @@ def test_pretraining_masked_tubelet_order():
     assert actual.logits.shape == (2, 24, 96)
     torch.testing.assert_close(actual.logits, expected.logits, atol=2e-6, rtol=2e-5)
     torch.testing.assert_close(actual.loss, expected.loss, atol=2e-6, rtol=2e-5)
-    for bad in (mask.long(), mask[:, :-1], torch.ones_like(mask)):
+    for bad in (mask.long(), mask[:, :-1], torch.ones_like(mask), torch.zeros_like(mask), None):
         with pytest.raises(ValueError):
             native(pixels, bool_masked_pos=bad)
     mask[0, 0] = True
@@ -100,7 +145,9 @@ def test_pretraining_masked_tubelet_order():
         native(pixels, bool_masked_pos=mask)
 
 
-@pytest.mark.parametrize("architecture,options", [(VideoMAEForVideoClassification, _TINY), (VideoMAEForPreTraining, _PRETRAIN)])
+@pytest.mark.parametrize("architecture,options", [
+    (VideoMAEForVideoClassification, _TINY), (VideoMAEForPreTraining, _PRETRAIN), (VideoMAEModel, _TINY),
+])
 @pytest.mark.parametrize("recipe", [GPTQConfig, AWQConfig])
 def test_videomae_nested_checkpoint_and_packed_reload(tmp_path, recipe, architecture, options):
     source = tmp_path / "variants/base"
@@ -142,4 +189,5 @@ def test_videomae_nested_checkpoint_and_packed_reload(tmp_path, recipe, architec
         inputs["bool_masked_pos"] = torch.arange(32)[None] % 2 == 0
     assert inputs.pixel_values.shape == (1, 4, 3, 16, 16)
     with torch.inference_mode():
-        torch.testing.assert_close(packed(**inputs).logits, working(**inputs).logits, atol=0, rtol=0)
+        field = "last_hidden_state" if architecture is VideoMAEModel else "logits"
+        torch.testing.assert_close(packed(**inputs)[field], working(**inputs)[field], atol=0, rtol=0)
