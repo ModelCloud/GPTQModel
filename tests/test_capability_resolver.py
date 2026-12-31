@@ -103,3 +103,11 @@ def test_awq_default_reader_and_invalid_format():
     assert report.selected_kernel is AwqTorchLinear
     invalid = GPTQModel.compatibility("llama", method="awq", format="gptq")
     assert invalid.issues[0].component == "quantization"
+
+
+def test_solver_constraints_apply_before_export_kernel_selection():
+    # GPTQ can read two-bit weights, but ADMM-Q cannot produce them.
+    report = GPTQModel.compatibility("llama", method=METHOD.ADMMQ, bits=2, device="cpu")
+    assert report.selected_kernel is None
+    assert report.issues[0].component == "quantization"
+    assert "bits" in report.issues[0].reason

@@ -1840,14 +1840,19 @@ class GPTQModel:
                 selection.update(fields)
                 if device is None:
                     device = recipe.placement.device
+            explicit_method = "method" in selection
             method = METHOD(selection.pop("method", METHOD.GPTQ))
             domain = cls.method_capabilities(recipe if recipe is not None else method).constraints
             fmt = FORMAT(selection.pop("format", domain.formats[0]))
             if fmt not in domain.formats:
                 raise ValueError(f"{method.value} does not support {fmt.value}")
             if recipe is None:
-                from ..quantization.config import _resolve_export_quant_method
+                from ..quantization.config import _normalize_quant_bits, _resolve_export_quant_method
 
+                if explicit_method and "bits" in selection:
+                    selection["bits"] = _normalize_quant_bits(
+                        selection["bits"], format_value=fmt, valid_bit_widths=domain.bits, method=method,
+                    )
                 method = _resolve_export_quant_method(fmt, fallback_method=method)
         except (TypeError, ValueError, KeyError, AttributeError) as exc:
             issues.append(CompatibilityIssue("quantization", str(exc)))
