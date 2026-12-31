@@ -31,14 +31,17 @@ __device__ void write(void* data, Index i, float value) {
 // One warp reads one row of 128 E2M1 values and eight swizzled scales.
 extern "C" __global__ void cutlass_nvfp4_decode(
     const unsigned char* packed, const unsigned char* scales, const float* global,
-    void* out, int width, Index padded, Index rows) {
+    void* out, int width, Index rows,
+    Index packed_row_stride, Index packed_col_stride,
+    Index scale_group_stride, Index scale_col_stride) {
     Index row = Index(blockIdx.x) * 4 + threadIdx.x / 32;
     if (row >= rows) return;
     Index group = blockIdx.y;
     int lane = threadIdx.x % 32;
     int block = lane / 4;
-    Index off = group * padded * 8 + (row / 128) * 1024 + (block / 4) * 512
-                + (row % 32) * 16 + ((row % 128) / 32) * 4 + block % 4;
+    Index scale_col = (row / 128) * 1024 + (block / 4) * 512
+                      + (row % 32) * 16 + ((row % 128) / 32) * 4 + block % 4;
+    Index off = group * scale_group_stride + scale_col * scale_col_stride;
     Half scale = scales[off];
     unsigned halves;
     asm("cvt.rn.f16x2.e4m3x2 %0, %1;" : "=r"(halves) : "h"(scale));
@@ -53,8 +56,8 @@ extern "C" __global__ void cutlass_nvfp4_decode(
     Pack result;
     #pragma unroll
     for (int j = 0; j < 2; ++j) {
-        Index i = base + lane * 4 + j * 2;
-        Half pair = packed[i / 2];
+        Index col = group * 64 + lane * 2 + j;
+        Half pair = packed[row * packed_row_stride + col * packed_col_stride];
         #pragma unroll
         for (int k = 0; k < 2; ++k) {
             // Twice the E2M1 magnitudes fit in eight packed nibbles.
