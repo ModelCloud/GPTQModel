@@ -12,6 +12,7 @@ use the ordinary affine form ``scale * (code - zero)``.
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import Sequence
 
 import torch
@@ -221,7 +222,7 @@ def _check_metadata_tensors(
     in_features: int,
     group_size: int,
     base_bits: int | None,
-) -> tuple[list[int], list[int]]:
+) -> _SlimLLMLayout:
     out_features = _positive_int(out_features, "out_features")
     in_features = _positive_int(in_features, "in_features")
     lengths = slim_llm_group_lengths(in_features, group_size)
@@ -235,7 +236,9 @@ def _check_metadata_tensors(
             )
     if not isinstance(codes, torch.Tensor) or codes.dtype != torch.uint8 or codes.ndim != 1:
         raise ValueError("SliM-LLM codes must be a one-dimensional uint8 tensor.")
-    expected_bytes = out_features * sum(group_byte_lengths(lengths, widths))
+    byte_lengths = group_byte_lengths(lengths, widths)
+    row_bytes = sum(byte_lengths)
+    expected_bytes = out_features * row_bytes
     if codes.numel() != expected_bytes:
         raise ValueError(
             f"SliM-LLM codes must have {expected_bytes} bytes, got {codes.numel()}."
@@ -258,28 +261,55 @@ def _check_metadata_tensors(
                 raise ValueError("SliM-1-bit scales must be non-negative.")
         elif bool((scale <= 0).any()):
             raise ValueError("SliM-2+-bit scales must be positive.")
-    return lengths, widths
+    return _SlimLLMLayout(
+        lengths=lengths,
+        widths=tuple(widths),
+        byte_lengths=byte_lengths,
+        row_bytes=row_bytes,
+    )
 
 
 def _validate_padding(
     codes: torch.Tensor,
     out_features: int,
-    lengths: Sequence[int],
-    widths: Sequence[int],
+    layout: _SlimLLMLayout,
 ) -> None:
-    byte_lengths = group_byte_lengths(lengths, widths)
-    row_bytes = sum(byte_lengths)
-    if row_bytes == 0:
+    if layout.row_bytes == 0:
         return
-    view = codes.reshape(out_features, row_bytes)
+    view = codes.reshape(out_features, layout.row_bytes)
     cursor = 0
-    for length, bits, byte_length in zip(lengths, widths, byte_lengths):
-        remainder = (int(length) * int(bits)) % 8
+    for length, bits, byte_length in zip(layout.lengths, layout.widths, layout.byte_lengths):
+        remainder = (length * bits) % 8
         if remainder:
             mask = (0xFF << remainder) & 0xFF
             if bool((view[:, cursor + byte_length - 1].to(torch.int32) & mask).any()):
                 raise ValueError("SliM-LLM group has non-zero padding bits.")
         cursor += byte_length
+
+
+def _validate_slim_llm_tensors_layout(
+    codes: torch.Tensor,
+    group_bits: torch.Tensor,
+    scales: torch.Tensor,
+    zeros: torch.Tensor,
+    *,
+    out_features: int,
+    in_features: int,
+    group_size: int,
+    base_bits: int | None = None,
+) -> _SlimLLMLayout:
+    layout = _check_metadata_tensors(
+        codes,
+        group_bits,
+        scales,
+        zeros,
+        out_features=out_features,
+        in_features=in_features,
+        group_size=group_size,
+        base_bits=base_bits,
+    )
+    _validate_padding(codes, int(out_features), layout)
+    return layout
 
 
 def validate_slim_llm_tensors(
@@ -295,7 +325,7 @@ def validate_slim_llm_tensors(
 ) -> None:
     """Validate every persisted SliM-LLM payload tensor before use."""
 
-    lengths, widths = _check_metadata_tensors(
+    _validate_slim_llm_tensors_layout(
         codes,
         group_bits,
         scales,
@@ -305,7 +335,76 @@ def validate_slim_llm_tensors(
         group_size=group_size,
         base_bits=base_bits,
     )
-    _validate_padding(codes, int(out_features), lengths, widths)
+
+
+@dataclass(frozen=True, slots=True)
+class _SlimLLMLayout:
+    lengths: tuple[int, ...]
+    widths: tuple[int, ...]
+    byte_lengths: tuple[int, ...]
+    row_bytes: int
+
+
+def _build_slim_llm_layout(
+    in_features: int,
+    group_size: int,
+    group_bits: torch.Tensor,
+) -> _SlimLLMLayout:
+    lengths = slim_llm_group_lengths(in_features, group_size)
+    widths = tuple(int(value) for value in group_bits.tolist())
+    byte_lengths = group_byte_lengths(lengths, widths)
+    return _SlimLLMLayout(
+        lengths=lengths,
+        widths=widths,
+        byte_lengths=byte_lengths,
+        row_bytes=sum(byte_lengths),
+    )
+
+
+def _decode_slim_llm_rows_with_layout(
+    codes: torch.Tensor,
+    scales: torch.Tensor,
+    zeros: torch.Tensor,
+    *,
+    out_features: int,
+    in_features: int,
+    layout: _SlimLLMLayout,
+    row_start: int = 0,
+    row_stop: int | None = None,
+    dtype: torch.dtype = torch.float64,
+) -> torch.Tensor:
+    out_features = _positive_int(out_features, "out_features")
+    in_features = _positive_int(in_features, "in_features")
+    if row_stop is None:
+        row_stop = out_features
+    if row_start < 0 or row_stop > out_features or row_start > row_stop:
+        raise ValueError(
+            f"SliM-LLM row range [{row_start}, {row_stop}) is outside [0, {out_features}]."
+        )
+    device = codes.device
+    tile_rows = row_stop - row_start
+    if tile_rows == 0:
+        return torch.empty((0, in_features), dtype=dtype, device=device)
+    packed_rows = codes.reshape(out_features, layout.row_bytes)[row_start:row_stop]
+    work_dtype = torch.float64 if dtype == torch.float64 else torch.float32
+    out = torch.empty((tile_rows, in_features), dtype=dtype, device=device)
+    cursor = 0
+    column = 0
+    for group_index, (length, bits, byte_length) in enumerate(
+        zip(layout.lengths, layout.widths, layout.byte_lengths)
+    ):
+        packed_group = packed_rows[:, cursor : cursor + byte_length]
+        q_codes = unpack_codes(packed_group, length, bits).to(work_dtype)
+        scale = scales[row_start:row_stop, group_index].to(work_dtype).unsqueeze(1)
+        zero = zeros[row_start:row_stop, group_index].to(work_dtype).unsqueeze(1)
+        if bits == 1:
+            decoded = zero + (2.0 * q_codes - 1.0) * scale
+        else:
+            decoded = scale * (q_codes - zero)
+        out[:, column : column + length] = decoded
+        cursor += byte_length
+        column += length
+    return out.to(dtype)
 
 
 def decode_slim_llm_rows(
@@ -332,8 +431,9 @@ def decode_slim_llm_rows(
         raise ValueError(
             f"SliM-LLM row range [{row_start}, {row_stop}) is outside [0, {out_features}]."
         )
+    layout: _SlimLLMLayout | None = None
     if validate:
-        validate_slim_llm_tensors(
+        layout = _validate_slim_llm_tensors_layout(
             codes,
             group_bits,
             scales,
@@ -342,32 +442,21 @@ def decode_slim_llm_rows(
             in_features=in_features,
             group_size=group_size,
         )
-    device = codes.device
-    tile_rows = row_stop - row_start
-    if tile_rows == 0:
-        return torch.empty((0, in_features), dtype=dtype, device=device)
-    lengths = slim_llm_group_lengths(in_features, group_size)
-    widths = [int(value) for value in group_bits.tolist()]
-    byte_lengths = group_byte_lengths(lengths, widths)
-    row_bytes = sum(byte_lengths)
-    packed_rows = codes.reshape(out_features, row_bytes)[row_start:row_stop]
-    work_dtype = torch.float64 if dtype == torch.float64 else torch.float32
-    out = torch.empty((tile_rows, in_features), dtype=dtype, device=device)
-    cursor = 0
-    column = 0
-    for group_index, (length, bits, byte_length) in enumerate(zip(lengths, widths, byte_lengths)):
-        packed_group = packed_rows[:, cursor : cursor + byte_length]
-        q_codes = unpack_codes(packed_group, int(length), int(bits)).to(work_dtype)
-        scale = scales[row_start:row_stop, group_index].to(work_dtype).unsqueeze(1)
-        zero = zeros[row_start:row_stop, group_index].to(work_dtype).unsqueeze(1)
-        if bits == 1:
-            decoded = zero + (2.0 * q_codes - 1.0) * scale
-        else:
-            decoded = scale * (q_codes - zero)
-        out[:, column : column + int(length)] = decoded
-        cursor += byte_length
-        column += int(length)
-    return out.to(dtype)
+    if row_stop == row_start:
+        return torch.empty((0, in_features), dtype=dtype, device=codes.device)
+    if layout is None:
+        layout = _build_slim_llm_layout(in_features, group_size, group_bits)
+    return _decode_slim_llm_rows_with_layout(
+        codes,
+        scales,
+        zeros,
+        out_features=out_features,
+        in_features=in_features,
+        layout=layout,
+        row_start=row_start,
+        row_stop=row_stop,
+        dtype=dtype,
+    )
 
 
 def decode_slim_llm_weight(
