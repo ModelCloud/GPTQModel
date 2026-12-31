@@ -584,6 +584,20 @@ def test_v41_candidate_order_does_not_depend_on_masked_tail():
     torch.testing.assert_close(blocks, torch.tensor([[[2, 0]]], dtype=torch.int32))
 
 
+def test_v41_checkpoint_round_trips_framework_generation_config(model, tmp_path):
+    config_cls = pytest.importorskip("transformers").GenerationConfig
+    model.model.generation_config = config_cls(do_sample=False, max_new_tokens=7, eos_token_id=[1, 3])
+
+    output = tmp_path / "saved"
+    model.save(output)
+
+    reloaded = GPTQModel.load(output, device="cpu")
+    policy = reloaded.model.generation_config
+    assert policy.do_sample is False
+    assert policy.max_new_tokens == 7
+    assert policy.eos_token_id == [1, 3]
+
+
 def test_v41_gptq_export_preserves_engram_and_mtp(v41_checkpoint, tmp_path):
     from gptqmodel.quantization.config import CalibrationConfig, QuantizeConfig
 

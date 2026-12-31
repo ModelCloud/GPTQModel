@@ -241,3 +241,22 @@ def test_framework_generation_config_strict_fallback_keeps_declared_policy(tmp_p
     payload = json.loads((tmp_path / "generation_config.json").read_text(encoding="utf-8"))
     assert payload["do_sample"] is False
     assert payload["temperature"] == 0.5
+
+
+@pytest.mark.parametrize("framework", [False, True], ids=["owned", "transformers"])
+def test_dense_checkpoint_save_rejects_invalid_generation_config(tmp_path, framework):
+    config_cls = GenerationConfig
+    if framework:
+        config_cls = pytest.importorskip("transformers").GenerationConfig
+
+    model = _tiny_causal_lm()
+    policy = config_cls(do_sample=False, temperature=0.5, max_new_tokens=4)
+    policy.max_new_tokens = 0
+    model.generation_config = policy
+
+    output = tmp_path / "saved"
+    with pytest.raises(ValueError, match="max_new_tokens.*must be greater than 0"):
+        model.save(output)
+
+    assert not (output / "generation_config.json").exists()
+    assert not (output / "model.safetensors").exists()

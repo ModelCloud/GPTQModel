@@ -13,6 +13,7 @@ import json
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
 import torch
 from safetensors.torch import save_file
 
@@ -87,10 +88,10 @@ def test_module_replacement_save_writes_the_live_generation_config(tmp_path):
 
 
 def test_module_replacement_save_writes_a_framework_generation_config(tmp_path):
-    from transformers import GenerationConfig as FrameworkGenerationConfig
+    config_cls = pytest.importorskip("transformers").GenerationConfig
 
     writer = _writer(tmp_path)
-    writer.model.generation_config = FrameworkGenerationConfig(max_new_tokens=23)
+    writer.model.generation_config = config_cls(max_new_tokens=23)
     output = tmp_path / "saved"
 
     writer.save(dst=output)
