@@ -73,6 +73,11 @@ once on that input and the reduced base. The helpers retain no tensors.
 | Torch fused GPTQ and AWQ | Keep the fused or fallback base precision | Restore FP32 for FP32 input |
 | Machete and Marlin | Consume the backend result including any bias | Preserve the adapter result |
 
+The portable AWQ GEMM and Torch GPTQ dense fallback share a column-major
+activation layout for the measured wide-output ROCm prefill shapes. This
+layout changes the base GEMM's operands' strides. LoRA receives the original
+activation.
+
 Only the GEMV family passes a pending bias. Its result buffer must be writable
 and have enough precision for the addition. A biased result from other paths
 must never receive a second bias. The adapter must receive the original

@@ -27,7 +27,7 @@ from ._adapter_output import adapter_base_dtype, finish_adapter
 from ._awq_decode import AwqDecodeRangeMixin
 from ._checkpoint_layout import awq_gemm_tensor_rules
 from ._compile_support import COMPILE_LEVEL
-from ._numerics import autocast_active, linear_wide_bias, matmul_fp32_reduce
+from ._numerics import autocast_active, linear_wide_bias, matmul_fp32_reduce, rocm_wide_prefill_input
 from ._runtime_cache import carry_decode_ranges, tensor_cache_key
 
 
@@ -610,8 +610,11 @@ class AwqTorchLinear(AwqDecodeRangeMixin, AWQuantLinear):
                 # Skip its device and bias dispatch for this resolved projection.
                 output = torch.matmul(x_flat, weight)
             elif half_compute and weight.dtype == compute_dtype and not wide_autocast_bias:
+                matmul_input = x_flat
+                if base_dtype == torch.float32:
+                    matmul_input = rocm_wide_prefill_input(x_flat, weight)
                 output = matmul_fp32_reduce(
-                    x_flat, weight, bias=bias, out_dtype=base_dtype
+                    matmul_input, weight, bias=bias, out_dtype=base_dtype
                 )
             else:
                 # Reduce in FP32 or FP64 with the stored bias before rounding to

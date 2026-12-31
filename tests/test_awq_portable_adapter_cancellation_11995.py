@@ -131,3 +131,31 @@ def test_awq_gemv_tiled_adapter_uses_each_bias_slice(monkeypatch):
     # The product and adapter delta are +65536 and -65536 in every column.
     # The output must preserve each bias, including its bits below FP32.
     torch.testing.assert_close(output, layer.bias.to(x.dtype).unsqueeze(0), atol=0, rtol=0)
+
+
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+def test_awq_torch_rocm_wide_prefill_keeps_cancellation(dtype, monkeypatch):
+    from gptqmodel.nn_modules.qlinear import torch_awq
+    from gptqmodel.utils.arch import rocm_arch
+
+    if not torch.cuda.is_available() or rocm_arch(torch.device("cuda")) != "gfx1201":
+        pytest.skip("Requires the tuned ROCm prefill path")
+
+    layer = _make_layer(AwqTorchLinear, "cuda", in_features=4096, out_features=4096)
+    layer.bias = torch.ones(4096, dtype=torch.float32, device="cuda")
+    _bind_cancelling_adapter(layer, "cuda")
+    x = torch.full((512, 4096), 16., dtype=dtype, device="cuda")
+    matmul = torch_awq.matmul_fp32_reduce
+    layouts = []
+
+    def record_layout(inputs, weight, *, bias, out_dtype):
+        layouts.append((inputs.stride(), out_dtype))
+        return matmul(inputs, weight, bias=bias, out_dtype=out_dtype)
+
+    monkeypatch.setattr(torch_awq, "matmul_fp32_reduce", record_layout)
+    with torch.inference_mode():
+        output = layer(x)
+
+    assert layouts == [((1, 512), torch.float32)]
+    # The base product and the LoRA delta cancel, exposing the bias.
+    torch.testing.assert_close(output, torch.ones_like(x), atol=0, rtol=0)
