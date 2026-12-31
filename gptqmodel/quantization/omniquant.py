@@ -583,21 +583,33 @@ class _OmniLinear(nn.Module):
         self._lwc_refs = ((low_raw_ref, up_raw_ref),) if low_raw_ref is not None and up_raw_ref is not None else ()
 
     def _weight_bias(self):
-        output_scale = self._output_scale_refs[0] if self._output_scale_refs else None
-        if output_scale is not None:
-            output_scale = _ste_stabilize_let_scale(output_scale)
-        input_scale = None
-        input_expansion = None
+        if not self._output_scale_refs and not self._input_scale_refs:
+            # No LET channel scales: quantize the owned float32 buffer
+            # directly instead of cloning a folded-weight plane.
+            return self.weight, self.bias
+        weight = self.weight
+        bias = self.bias
+        if self._output_scale_refs:
+            scale = _ste_stabilize_let_scale(self._output_scale_refs[0]).to(
+                device=weight.device, dtype=torch.float32
+            )
+            # Out-of-place scaling saves the owned base weight and the
+            # one-dimensional scale instead of an in-place full-weight clone.
+            weight = weight / scale[:, None]
+            if bias is not None:
+                bias = bias.to(dtype=torch.float32) / scale
         if self._input_scale_refs:
             input_scale, input_expansion = self._input_scale_refs[0]
-            input_scale = _ste_stabilize_let_scale(input_scale)
-        return fold_linear_parameters(
-            self.weight,
-            self.bias,
-            input_scale=input_scale,
-            input_scale_expansion=input_expansion,
-            output_scale=output_scale,
-        )
+            scale = _ste_stabilize_let_scale(input_scale).to(
+                device=self.weight.device, dtype=torch.float32
+            )
+            if input_expansion is not None:
+                num_kv_heads, num_heads = input_expansion
+                scale = expand_kv_scale(
+                    scale, num_kv_heads=num_kv_heads, num_heads=num_heads
+                )
+            weight = weight * scale[None, :]
+        return weight, bias
 
     def forward(self, x):
         weight, bias = self._weight_bias()
