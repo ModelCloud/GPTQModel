@@ -67,3 +67,50 @@ def test_clip_image_calibration_and_dual_reload(tmp_path, recipe):
         torch.testing.assert_close(result.logits_per_image, result.logits_per_text.T)
         torch.testing.assert_close(packed.model.text_model.final_layernorm.weight,
                                    native.text_model.final_layernorm.weight.bfloat16())
+
+
+@pytest.mark.parametrize("recipe", [GPTQConfig, AWQConfig])
+def test_clip_projected_encoder(tmp_path, recipe):
+    from gptqmodel.models.ports.native.clip.configuration_clip import CLIPVisionConfig
+    from gptqmodel.models.ports.native.clip.modeling_clip import CLIPVisionModelWithProjection
+
+    native = CLIPVisionModelWithProjection(CLIPVisionConfig(**TINY["vision_config"], projection_dim=32)).eval()
+    native.save(tmp_path)
+    options = {"dtypes": DtypeConfig(compute=torch.bfloat16), "attn": EagerAttn(),
+               "backend": BACKEND.TORCH, "hub": HubConfig(offline=True)}
+    quant = recipe(bits=4, group_size=32, device="cpu", fallback=None, offload_to_disk=False)
+    loaded = GPTQModel.load(tmp_path, quant=quant, **options)
+    images = torch.randint(0, 256, (2, 3, 72, 80), dtype=torch.uint8, generator=torch.Generator().manual_seed(9))
+    rows = [dict(loaded.processor(image, return_tensors="pt")) for image in images]
+    loaded.quantize(CalibrationConfig(dataset=rows, batch_size=1, min_length=1), backend=BACKEND.TORCH)
+    dst = tmp_path / "packed"
+    loaded.save(dst)
+    packed = GPTQModel.load(dst, device="cpu", **options)
+    assert {name for name, module in packed.model.named_modules() if isinstance(module, BaseQuantLinear)} == {
+        f"vision_model.encoder.layers.{i}.{path}" for i in range(2) for path in TARGETS
+    }
+    with torch.inference_mode():
+        pixels = packed.processor(images, return_tensors="pt").pixel_values.bfloat16()
+        result = packed.model(pixels)
+        assert result.image_embeds.shape == (2, 32)
+        torch.testing.assert_close(result.image_embeds, loaded.model(pixels).image_embeds, atol=0, rtol=0)
+        torch.testing.assert_close(packed.model.visual_projection.weight, native.visual_projection.weight.bfloat16())
+
+
+def test_clip_vision_projected_plan():
+    from gptqmodel.models.auto import select_model_definition
+    from gptqmodel.models.ports.native.clip.configuration_clip import CLIPVisionConfig
+    from gptqmodel.models.ports.native.clip.modeling_clip import CLIPVisionModelWithProjection
+
+    config = CLIPVisionConfig.load(Path(__file__).parents[1] / "fixtures/ports/clip_vision_model")
+    definition = select_model_definition(config.model_type, config)
+    with torch.device("meta"):
+        model = CLIPVisionModelWithProjection(config)
+    assert model.visual_projection.weight.shape == (1024, 1280)
+    assert len(model.vision_model.encoder.layers) == 32
+    plan = ModulePlan.from_tree(definition.module_tree)
+    owners = {name.rpartition(".")[0] for name in model.vision_model.encoder.layers[0].state_dict()}
+    assert {owner for owner in owners if plan.find(owner).quantize} == TARGETS
+    config.architectures = ["CLIPVisionModel"]
+    with pytest.raises(ValueError, match="CLIPVisionModelWithProjection"):
+        select_model_definition(config.model_type, config)
