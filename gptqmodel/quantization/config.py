@@ -1614,7 +1614,8 @@ def _normalize_quant_bits(
 ) -> Union[int, float, GGUFBits]:
     """Normalize and validate a generic quant bit field.
 
-    Scalar layouts require integer bit widths. FTQ encodes in 1/8 bpw increments. ``method``
+    Scalar layouts require integer bit widths. FTQ encodes in 1/8 bpw increments.
+    FITQ supports discrete rates including 2.5 and 3.5 bpw. ``method``
     narrows the accepted widths to what that method's packer and kernels
     support; without it the generic 1-8 range is used.
     """
@@ -1624,6 +1625,8 @@ def _normalize_quant_bits(
 
     if format_value == FORMAT.FTQ or method == METHOD.FTQ:
         return normalize_ftq_bits(bits, field=field)
+    if format_value == FORMAT.FITQ or method == METHOD.FITQ:
+        return _normalize_fitq_bits(bits, field=field)
 
     if valid_bit_widths is None:
         # 12 is NF12's lossless width. `quant_bits_width` reaches this helper
