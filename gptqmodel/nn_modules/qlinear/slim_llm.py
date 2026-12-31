@@ -20,6 +20,10 @@ from ...quantization import FORMAT, METHOD
 from ...quantization.slim_llm_codec import (
     SLIM_LLM_LAYOUT_VERSION,
     SLIM_LLM_SUPPORTED_BITS,
+    _build_slim_llm_layout,
+    _decode_slim_llm_rows_with_layout,
+    _SlimLLMLayout,
+    _validate_slim_llm_tensors_layout,
     decode_slim_llm_rows,
     decode_slim_llm_weight,
     group_byte_lengths,
@@ -381,11 +385,11 @@ class SlimLLMLinear(WeightOnlyQuantLinear):
             state_dict, prefix, local_metadata, strict, missing_keys, unexpected_keys, error_msgs
         )
 
-    def _validate_loaded_state(self) -> None:
+    def _validate_loaded_state_layout(self) -> Optional[_SlimLLMLayout]:
         self._packed_validated = False
         if self.checkpoint_payload_is_meta():
-            return
-        validate_slim_llm_tensors(
+            return None
+        layout = _validate_slim_llm_tensors_layout(
             self.slim_codes,
             self.slim_bits,
             self.slim_scales,
@@ -408,6 +412,10 @@ class SlimLLMLinear(WeightOnlyQuantLinear):
             if not bool(torch.isfinite(bias).all()):
                 raise ValueError("SlimLLMLinear: bias must be finite.")
         self._packed_validated = True
+        return layout
+
+    def _validate_loaded_state(self) -> None:
+        self._validate_loaded_state_layout()
 
     def validate_decode_range(self) -> None:
         self._validate_loaded_state()
@@ -431,25 +439,49 @@ class SlimLLMLinear(WeightOnlyQuantLinear):
             dtype = getattr(torch, dtype)
         return self.dequantize_weight(dtype=dtype)
 
-    def _decoded_rows(self, start: int, stop: int) -> torch.Tensor:
-        return decode_slim_llm_rows(
+    def _decoded_rows(
+        self,
+        start: int,
+        stop: int,
+        *,
+        layout: Optional[_SlimLLMLayout] = None,
+    ) -> torch.Tensor:
+        if layout is None:
+            return decode_slim_llm_rows(
+                self.slim_codes,
+                self.slim_bits,
+                self.slim_scales,
+                self.slim_zeros,
+                out_features=self.out_features,
+                in_features=self.in_features,
+                group_size=self.group_size,
+                row_start=start,
+                row_stop=stop,
+                dtype=torch.float32,
+                validate=False,
+            )
+        return _decode_slim_llm_rows_with_layout(
             self.slim_codes,
-            self.slim_bits,
             self.slim_scales,
             self.slim_zeros,
             out_features=self.out_features,
             in_features=self.in_features,
-            group_size=self.group_size,
+            layout=layout,
             row_start=start,
             row_stop=stop,
             dtype=torch.float32,
-            validate=False,
         )
 
     def _linear_tile(
-        self, x: torch.Tensor, start: int, stop: int, *, out: Optional[torch.Tensor] = None
+        self,
+        x: torch.Tensor,
+        start: int,
+        stop: int,
+        *,
+        out: Optional[torch.Tensor] = None,
+        layout: Optional[_SlimLLMLayout] = None,
     ) -> torch.Tensor:
-        weight = self._decoded_rows(start, stop)
+        weight = self._decoded_rows(start, stop, layout=layout)
         if out is None:
             return torch.nn.functional.linear(x, weight)
         return torch.nn.functional.linear(x, weight, out=out)
@@ -470,10 +502,13 @@ class SlimLLMLinear(WeightOnlyQuantLinear):
             raise RuntimeError(
                 f"{type(self).__name__}({self.name}) expected input width {self.in_features}, got {x.shape[-1]}."
             )
+        layout: Optional[_SlimLLMLayout] = None
         if not self._packed_validated:
-            self._validate_loaded_state()
+            layout = self._validate_loaded_state_layout()
         dtype = x.dtype
         rows_per_tile = max(1, self.DECODE_TILE_VALUES // max(1, self.in_features))
+        if layout is None:
+            layout = _build_slim_llm_layout(self.in_features, self.group_size, self.slim_bits)
         with fp32_epilogue_context(x.device.type):
             bias = self.bias
             tracks_grad = torch.is_grad_enabled() and (
@@ -490,7 +525,7 @@ class SlimLLMLinear(WeightOnlyQuantLinear):
                 out = torch.empty((rows, self.out_features), dtype=torch.float32, device=x.device)
                 for start in range(0, self.out_features, rows_per_tile):
                     stop = min(start + rows_per_tile, self.out_features)
-                    weight = self._decoded_rows(start, stop)
+                    weight = self._decoded_rows(start, stop, layout=layout)
                     tile = torch.nn.functional.linear(flat, weight)
                     out[:, start:stop].copy_(tile)
                     del weight, tile
@@ -513,7 +548,7 @@ class SlimLLMLinear(WeightOnlyQuantLinear):
                 )
                 for start in range(0, self.out_features, prefill_rows_per_tile):
                     stop = min(start + prefill_rows_per_tile, self.out_features)
-                    weight = self._decoded_rows(start, stop)
+                    weight = self._decoded_rows(start, stop, layout=layout)
                     for row_start in range(0, rows, chunk_rows):
                         row_stop = min(row_start + chunk_rows, rows)
                         chunk = flat_rows[row_start:row_stop].to(torch.float32)
@@ -533,6 +568,7 @@ class SlimLLMLinear(WeightOnlyQuantLinear):
                     flat,
                     start,
                     stop,
+                    layout=layout,
                     use_reentrant=False,
                     preserve_rng_state=False,
                 )
