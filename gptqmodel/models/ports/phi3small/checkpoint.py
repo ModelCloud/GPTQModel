@@ -10,6 +10,7 @@ _TOP_LEVEL = (
 )
 
 _LAYER = (
+    ("post_attention_layernorm", "post_attn_layernorm"),
     ("self_attn.query_key_value", "self_attn.fused_qkv"),
     ("self_attn.dense", "self_attn.out"),
     ("mlp.up_proj", "mlp.fused_gate_up"),
@@ -42,9 +43,8 @@ def _unchanged_name(name):
     if layer is None:
         return None
     _, tail = layer
-    for prefix in ("input_layernorm", "post_attn_layernorm"):
-        if tail == prefix or tail.startswith(prefix + "."):
-            return name
+    if tail == "input_layernorm" or tail.startswith("input_layernorm."):
+        return name
     return None
 
 
@@ -61,6 +61,8 @@ def runtime_checkpoint_name(name):
     if layer is None:
         return None
     index, tail = layer
+    if tail == "post_attn_layernorm" or tail.startswith("post_attn_layernorm."):
+        return name
     mapped = _replace_prefix(tail, _LAYER)
     if mapped is None:
         return None
