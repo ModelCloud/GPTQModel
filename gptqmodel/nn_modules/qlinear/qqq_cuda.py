@@ -40,7 +40,7 @@ _DTYPES = (torch.float32, torch.float16, torch.bfloat16)
 
 
 @functools.cache
-def _kernel(device, dtype, threads, items, vec):
+def _kernel(device, dtype, threads, items, vec, negative):
     major, minor = torch.cuda.get_device_capability(device)
     return compile_cuda(
         _SOURCE,
@@ -51,6 +51,7 @@ def _kernel(device, dtype, threads, items, vec):
             f"-DTHREADS={threads}",
             f"-DITEMS={items}",
             f"-DVEC={vec}",
+            f"-DQQQ_NEGATIVE_VIEW={int(negative)}",
             "--ftz=false",
         ],
     )
@@ -99,7 +100,7 @@ def dynamic_quant(x):
         items = ((width + threads * vec - 1) // (threads * vec)) * vec
         with torch.cuda.device(x.device):
             with _LOCK:
-                _, kernel = _kernel(x.device, x.dtype, threads, items, vec)
+                _, kernel = _kernel(x.device, x.dtype, threads, items, vec, x.is_neg())
             stream = torch.cuda.current_stream(x.device).cuda_stream
             leftover_strides = [0] * leftover_dims
             stride = 1

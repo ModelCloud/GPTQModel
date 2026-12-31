@@ -636,7 +636,7 @@ class BailingForCausalLM(BailingModelBase, GenerationMixin):
             return self.lm_head(hidden).float()
 
         logits = compute_logits(output.last_hidden_state[:, selection])
-        loss = None if labels is None else self.loss_function(logits, labels, self.config.vocab)
+        loss = None if labels is None else self.loss_function(logits, labels, self.config.vocab, **kwargs)
         mtp_logits = tuple(compute_logits(hidden) for hidden in output.mtp_hidden_states or ())
         mtp_loss = []
         if labels is not None:

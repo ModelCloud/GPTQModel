@@ -122,7 +122,9 @@ class HyperCLOVAXVisionV2ForConditionalGeneration(ImageTokenGeneration, HyperCLO
             mm_encoder_outputs=mm_encoder_outputs, use_cache=use_cache, return_dict=True, **kwargs,
         )
         logits = self.lm_head(slice_logits_to_keep(result.last_hidden_state, logits_to_keep))
-        loss = None if labels is None else self.loss_function(logits=logits, labels=labels, vocab_size=logits.shape[-1])
+        loss = None if labels is None else self.loss_function(
+            logits=logits, labels=labels, vocab_size=logits.shape[-1], **kwargs,
+        )
         return self.output_type(
             loss=loss, logits=logits, cache=result.cache, hidden_states=result.hidden_states,
             attentions=result.attentions, image_outputs=result.image_outputs, video_outputs=result.video_outputs,

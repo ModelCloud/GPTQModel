@@ -791,7 +791,7 @@ class NF12Linear(WeightOnlyQuantLinear):
             return out
 
         if self.input_rows(x) == 0:
-            return self.empty_linear_output(x)
+            return self.empty_linear_output(x, operands=(bias,))
 
         # Answer the empty-rows case before the online rotation. The rotation
         # used to run first and both its native and Torch implementations

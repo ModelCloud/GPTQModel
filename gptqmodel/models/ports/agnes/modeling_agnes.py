@@ -1098,7 +1098,7 @@ class AgnesForConditionalGeneration(AgnesModelBase, GenerationMixin):
         logits = self.lm_head(slice_logits_to_keep(out.last_hidden_state, logits_to_keep))
         loss = None
         if labels is not None:
-            loss = self.loss_function(logits=logits, labels=labels, vocab_size=self.config.text_config.vocab)
+            loss = self.loss_function(logits=logits, labels=labels, vocab_size=self.config.text_config.vocab, **kwargs)
         result = AgnesCausalLMOutput(
             loss=loss, logits=logits, cache=out.cache,
             hidden_states=out.hidden_states, attentions=out.attentions, rope_deltas=out.rope_deltas,

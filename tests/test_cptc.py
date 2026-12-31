@@ -4,6 +4,7 @@
 import json
 import math
 import weakref
+from types import SimpleNamespace
 
 import pytest
 import torch
@@ -45,7 +46,7 @@ from gptqmodel.quantization.cptc import (
     unpack_states,
     viterbi_encode,
 )
-from gptqmodel.quantization.cptc_hessian import HessianSketch
+from gptqmodel.quantization.cptc_hessian import HessianSketch, collect_hessian_sketches
 from gptqmodel.quantization.cptc_parity import encode_parity, packed_scale_codes
 from gptqmodel.quantization.cptc_yaqa import (
     _wavefront_tiles,
@@ -1304,6 +1305,49 @@ def test_cptc_ada_seventeen_rows_use_native_mma(cptc_gpu, monkeypatch, out_featu
     assert native_calls == [17]
 
 
+@pytest.mark.parametrize("fail", [False, True])
+def test_yaqa_hessian_collection_restores_mixed_training_modes(fail):
+    class Teacher(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.embedding = torch.nn.Embedding(8, 4)
+            self.dropout = torch.nn.Dropout(1.0)
+            self.proj = torch.nn.Linear(4, 8)
+
+        def get_input_embeddings(self):
+            return self.embedding
+
+        def forward(self, input_ids, use_cache=False):
+            logits = self.proj(self.dropout(self.embedding(input_ids)))
+            return SimpleNamespace(logits=logits)
+
+    model = Teacher().train()
+    model.dropout.eval()
+    model.proj.bias.requires_grad_(False)
+    ids = torch.tensor([[1, 2, 3]])
+    before = model(ids).logits.detach()
+    modes = [m.training for m in model.modules()]
+    gradients = [p.requires_grad for p in model.parameters()]
+
+    def batches():
+        assert not any(m.training for m in model.modules())
+        yield {"input_ids": ids}
+        if fail:
+            raise RuntimeError("calibration interrupted")
+
+    def collect():
+        return collect_hessian_sketches(model, {"proj": model.proj}, batches(), device="cpu", seed=1)
+
+    if fail:
+        with pytest.raises(RuntimeError, match="calibration interrupted"):
+            collect()
+    else:
+        assert collect()["proj"].input.trace() > 0
+    assert [m.training for m in model.modules()] == modes
+    assert [p.requires_grad for p in model.parameters()] == gradients
+    assert torch.equal(model(ids).logits, before)
+
+
 @pytest.mark.parametrize("device", ("cpu", "cuda"))
 @pytest.mark.parametrize("tokens", (11, 64))
 def test_yaqa_hessian_accumulates_in_fp32_under_autocast(device, tokens):
@@ -1515,6 +1559,26 @@ def test_yaqa_short_partial_trace_preserves_cancellation_direction(device, expon
 
     reference = HessianSketch(expected.float().to(device), expected_output.float().to(device))
     assert torch.equal(pack(sketch), pack(reference))
+
+
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+@pytest.mark.parametrize("transpose", [False, True])
+def test_yaqa_short_partial_trace_preserves_underflowing_token_norm(device, transpose):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires CUDA")
+    inputs = torch.zeros(1, 2, 32, dtype=torch.bfloat16, device=device)
+    grads = torch.zeros_like(inputs)
+    # The first row has a zero FP32 squared norm but a representable contribution.
+    # The second row is genuinely zero.
+    inputs[0, 0, 0] = 2.0**-80
+    grads[0, 0, 0] = 2.0**40
+    if transpose:
+        inputs, grads = grads, inputs
+    gradient = grads[0].double().T @ inputs[0].double()
+    sketch = HessianSketch.empty(32, 32, device)
+    sketch.add(inputs, grads)
+    torch.testing.assert_close(sketch.input.double(), gradient.T @ gradient, rtol=0, atol=0)
+    torch.testing.assert_close(sketch.output.double(), gradient @ gradient.T, rtol=0, atol=0)
 
 
 @pytest.mark.parametrize("transpose", [False, True])

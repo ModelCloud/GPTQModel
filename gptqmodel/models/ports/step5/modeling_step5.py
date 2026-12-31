@@ -1181,7 +1181,7 @@ class Step5ForCausalLM(NativeModelBase, GenerationMixin):
             logits = self.lm_head(selected).float()
         else:
             full_logits = self.lm_head(hidden_states).float()
-            loss = self.loss_function(logits=full_logits, labels=labels, vocab_size=config.vocab)
+            loss = self.loss_function(logits=full_logits, labels=labels, vocab_size=config.vocab, **kwargs)
             logits = _select_logits_positions(full_logits, logits_to_keep)
         return MoeCausalLMOutputWithPast(
             loss=loss,
@@ -1892,7 +1892,7 @@ class Step5ForConditionalGeneration(NativeModelBase, GenerationMixin):
             logits = self.lm_head(selected).float()
         else:
             full_logits = self.lm_head(hidden_states).float()
-            loss = self.loss_function(logits=full_logits, labels=labels, vocab_size=text_config.vocab)
+            loss = self.loss_function(logits=full_logits, labels=labels, vocab_size=text_config.vocab, **kwargs)
             logits = _select_logits_positions(full_logits, logits_to_keep)
         return MultimodalMoeCausalLMOutputWithPast(
             loss=loss,

@@ -202,3 +202,13 @@ def test_molmo2_visual_residual_and_cached_logits_match_oracle(tiny_release):
             model.generate(**batch, **greedy),
             model.generate(**batch, **greedy, cache_implementation="static", disable_compile=True),
         )
+
+
+@pytest.mark.parametrize("keep", [0, 2])
+def test_molmo2_aligned_loss_and_accumulation_count(keep):
+    model = Molmo2ForConditionalGeneration(Molmo2Config(**tiny_config())).eval()
+    ids = torch.tensor([[1, 4, 5, 2]])
+    targets = torch.tensor([[4, 5, 2, -100]])[:, -keep:]
+    output = model(ids, labels=ids, shift_labels=targets, logits_to_keep=keep, num_items_in_batch=6)
+    expected = torch.nn.functional.cross_entropy(output.logits.transpose(1, 2), targets, reduction="sum") / 6
+    torch.testing.assert_close(output.loss, expected)

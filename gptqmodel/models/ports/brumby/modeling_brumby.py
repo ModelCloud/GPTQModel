@@ -333,7 +333,7 @@ class BrumbyForCausalLM(BrumbyModelBase, GenerationMixin):
             indices = slice(-logits_to_keep, None) if isinstance(logits_to_keep, int) else logits_to_keep
             logits = self.lm_head(outputs.last_hidden_state[:, indices, :])
             loss = (
-                self.loss_function(logits=logits, labels=labels, vocab_size=self.config.vocab)
+                self.loss_function(logits=logits, labels=labels, vocab_size=self.config.vocab, **kwargs)
                 if labels is not None
                 else None
             )

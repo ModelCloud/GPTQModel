@@ -185,10 +185,7 @@ def _repack_divisible_weight(qweight: torch.Tensor, bits: int) -> torch.Tensor:
     rows, words = qweight.shape
     pack_num = 32 // bits
     cols = words * pack_num
-    if bits == 4:
-        groups = rows // pack_num
-    else:
-        groups = math.ceil(rows / pack_num)
+    groups = math.ceil(rows / pack_num)
     out = torch.empty((groups, cols), dtype=torch.int32, device=qweight.device)
     if groups == 0 or cols == 0:
         return out
@@ -210,7 +207,7 @@ def _repack_divisible_weight(qweight: torch.Tensor, bits: int) -> torch.Tensor:
             else:
                 out_view[:full_groups].copy_(codes)
             del codes
-    if bits != 4 and full_groups < groups:
+    if full_groups < groups:
         tail = qweight[full_groups * pack_num :]
         last = out_view[full_groups]
         last.zero_()
@@ -317,15 +314,27 @@ def _repack_contiguous_zeros(qzeros: torch.Tensor, bits: int) -> torch.Tensor:
 def pack_exllama(iweights: torch.Tensor, izeros: torch.Tensor, bits: int):
     if bits == 4:
         shifts = torch.arange(0, 32, bits, device=iweights.device)
-        if iweights.device.type == "npu":
-            iweights = iweights.view(iweights.shape[0] // 8, 8, -1)
+        rows, cols = iweights.shape
+        full_rows = rows // 8 * 8
+        if rows == 0 or cols == 0:
+            qweight = iweights.new_empty((math.ceil(rows / 8), cols), dtype=torch.int32)
+        elif iweights.device.type == "npu":
+            if rows != full_rows:
+                iweights = torch.nn.functional.pad(iweights, (0, 0, 0, 8 - rows % 8))
+            iweights = iweights.view(iweights.shape[0] // 8, 8, cols)
             powers = torch.pow(torch.full_like(shifts, 2, dtype=torch.int64), shifts.to(torch.int64))
             qweight = (iweights.to(torch.int64) * powers[None, :, None]).sum(dim=1).to(torch.int32)
         else:
             # Pack one lane at a time in INT32, in bounded group-row chunks.
             # The modulo-2^32 sum matches the previous INT64 sum narrowed to
             # INT32, while avoiding a full-width shifted copy of every code.
-            qweight = _pack_exllama_4bit_weight(iweights)
+            qweight = iweights.new_empty((math.ceil(rows / 8), cols), dtype=torch.int32)
+            if full_rows:
+                _pack_exllama_4bit_weight(iweights[:full_rows], qweight[:full_rows // 8])
+            if rows != full_rows:
+                # Pad only the last word to keep scratch independent of K.
+                tail = torch.nn.functional.pad(iweights[full_rows:], (0, 0, 0, 8 - rows % 8))
+                _pack_exllama_4bit_weight(tail, qweight[-1:])
         if izeros.device.type == "npu":
             izeros = izeros.view(-1, izeros.shape[1] // 8, 8)
             powers = torch.pow(torch.full_like(shifts, 2, dtype=torch.int64), shifts.to(torch.int64))

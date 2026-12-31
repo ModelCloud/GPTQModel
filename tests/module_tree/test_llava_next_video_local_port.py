@@ -127,3 +127,13 @@ def test_multimodal_quantization_reload(tmp_path, checkpoint, method):
         assert sum(hasattr(part, "qweight") for part in layer.modules()) == 7
     torch.testing.assert_close(loaded.model.model.video_pool.weight, initial.model.video_pool.weight.bfloat16())
     assert loaded.generate(**prepared, max_new_tokens=2).shape[1] > prepared.input_ids.shape[1]
+
+
+@pytest.mark.parametrize("keep", [0, 2])
+def test_aligned_loss_and_accumulation_count(checkpoint, keep):
+    model, _ = checkpoint
+    ids = torch.tensor([[1, 4, 5, 2]])
+    targets = torch.tensor([[4, 5, 2, -100]])[:, -keep:]
+    output = model(ids, labels=ids, shift_labels=targets, logits_to_keep=keep, num_items_in_batch=6)
+    expected = torch.nn.functional.cross_entropy(output.logits.transpose(1, 2), targets, reduction="sum") / 6
+    torch.testing.assert_close(output.loss, expected)

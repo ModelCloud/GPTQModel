@@ -652,19 +652,23 @@ def fit_kronq_grid(values: torch.Tensor, bits: int) -> Tuple[torch.Tensor, torch
             p = 1.0 - index / _GRID_DENOM
             scale = p * span / maxq
             zero = torch.round(-p * xmin / scale)
-            torch.div(chunk, scale[:, None], out=chunk_codes)
-            chunk_codes.round_()
-            chunk_codes.add_(zero[:, None])
-            chunk_codes.clamp_(0, maxq)
-            torch.sub(chunk_codes, zero[:, None], out=chunk_residual)
-            chunk_residual.mul_(scale[:, None])
-            # The row span is constant across candidates. Normalize before the
-            # power and reduction to keep the score in range.
-            chunk_residual.sub_(chunk)
-            chunk_residual.div_(span[:, None])
-            chunk_residual.abs_()
-            chunk_residual.pow_(_GRID_NORM)
-            error = chunk_residual.sum(dim=1)
+            # Scores only select candidates. Keep the reusable out= buffers
+            # off the autograd graph even when values is a live Parameter.
+            # The selected scale and zero retain their original gradients.
+            with torch.no_grad():
+                torch.div(chunk, scale[:, None], out=chunk_codes)
+                chunk_codes.round_()
+                chunk_codes.add_(zero[:, None])
+                chunk_codes.clamp_(0, maxq)
+                torch.sub(chunk_codes, zero[:, None], out=chunk_residual)
+                chunk_residual.mul_(scale[:, None])
+                # The row span is constant across candidates. Normalize before the
+                # power and reduction to keep the score in range.
+                chunk_residual.sub_(chunk)
+                chunk_residual.div_(span[:, None])
+                chunk_residual.abs_()
+                chunk_residual.pow_(_GRID_NORM)
+                error = chunk_residual.sum(dim=1)
             # A subnormal scale can round down far enough to make zero exceed maxq.
             valid_grid = (scale > 0) & (zero >= 0) & (zero <= maxq)
             better = valid_grid & (error < best)
@@ -1008,6 +1012,7 @@ def _to_fp16_checked(
     return stored
 
 
+@torch.no_grad()
 @_preserve_working_precision("weight")
 def solve_kronq_weight(
     weight: torch.Tensor,
@@ -1028,6 +1033,10 @@ def solve_kronq_weight(
     replay_dtype: Optional[torch.dtype] = None,
 ) -> KronQQuantResult:
     """Solve one projection and return the persisted ``kronq-v1`` payload.
+
+    Fisher gradients are collected before this post-training solve. Keep the
+    transformed Hessian and the persisted payload independent of the source
+    parameter graph so factorization can reuse its Cholesky buffer.
 
     ``replay_dtype`` identifies the model weight dtype when the solver receives a
     widened working copy.
