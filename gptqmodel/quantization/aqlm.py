@@ -703,7 +703,11 @@ class AQLM:
         # nor vanish for extreme FP32/BF16 rows. Keep stored scales unchanged.
         magnitude = torch.maximum(weight32.abs().amax(dim=1), scales.abs())
         exponent = torch.frexp(magnitude).exponent
-        factor = torch.ldexp(torch.ones_like(scales), (-exponent).clamp(-126, 126))
+        # Evaluate the power of two in FP32 so CUDA stays bit-exact over [-126, 126]
+        # without calling ``torch.ldexp`` (which launches on the current device, #5263).
+        factor = torch.pow(2.0, (-exponent).clamp(-126, 126).to(dtype=torch.float32)).to(
+            dtype=scales.dtype
+        )
         scaled_scales = scales * factor
         if beam_size <= 1:
             return self._greedy_search(
