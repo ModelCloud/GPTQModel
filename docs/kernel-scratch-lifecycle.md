@@ -6063,8 +6063,11 @@ The fallback now selects a bounded path by shape and row count:
 - Up to 2 decode rows, plus 3-4 rows for layers whose full weight is at least
   64 MiB, on NVIDIA CUDA with FP16 compute: the vendor 4-bit GEMM receives an
   FP32 activation and the stored FP32 bias, returns FP32, and casts once to
-  the input dtype.  No dense weight is materialized.  Grad-enabled calls keep
-  the differentiable full path.
+  the input dtype.  No dense weight is materialized.  The vendor fast kernel
+  requires `in_features` to be a multiple of the block size; misaligned widths
+  fall through to the bounded tile path when eligible instead of taking the
+  vendor's slow full-weight fallback.  Grad-enabled calls keep the
+  differentiable full path.
 - Larger output widths (`out_features > 4096`) with a full weight of at least
   48 MiB: `dequantize_4bit_rows` decodes aligned output-row tiles directly
   from the packed bytes and block scales, and `linear_wide_bias_tiled` folds
@@ -6096,7 +6099,7 @@ flowchart LR
 
 ```mermaid
 flowchart TD
-    X1["x"] --> R1{"rows <= 2<br/>or <= 4 for large layers?"}
+    X1["x"] --> R1{"rows <= 2<br/>or <= 4 for large layers?<br/>and K aligned?"}
     R1 -->|"yes, FP16 NVIDIA CUDA"| F1["vendor matmul_4bit<br/>FP32 activation and FP32 bias"]
     F1 --> O1["cast to input dtype"]
     R1 -->|"no"| R2{"out_features > 4096<br/>and weight >= 48 MiB<br/>and measured family?"}
@@ -6162,9 +6165,9 @@ were run; other NVIDIA families and ROCm were not measured.
 [Tests](../tests/test_bitsandbytes_wide_bias_scratch.py) cover independent
 FP64 parity across compressed and uncompressed scales, forced multi-tile
 decode and prefill, partial trailing tiles, the FP32-bias cancellation boundary
-across tile boundaries, CUDA graph replay, the CPU row-tile path, the
-grad-enabled fallback, and the peak ceilings that fail on the full-weight
-revision.
+across tile boundaries, misaligned decode peak ceilings and cancellation, CUDA
+graph replay, the CPU row-tile path, the grad-enabled fallback, and the peak
+ceilings that fail on the full-weight revision.
 
 ## Marlin and AWQ-Marlin preparation scratch
 

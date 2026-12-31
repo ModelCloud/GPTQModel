@@ -1323,6 +1323,13 @@ class BitsAndBytesLinear(WeightOnlyQuantLinear):
             return None
         self._ensure_unpacked()
         quant_state = self._refresh_quant_state()
+        blocksize = int(getattr(quant_state, "blocksize", 0) or 0)
+        if blocksize <= 0 or self.in_features % blocksize != 0:
+            # The vendor kernel only keeps its fast path when the inner
+            # dimension is block-aligned. Otherwise it warns and materializes
+            # the full dense weight before a slow FP32 GEMM; let eligible
+            # layers fall through to the bounded row-tile path instead.
+            return None
         bnb = import_bitsandbytes()
         out = bnb.matmul_4bit(
             x_compute.float(),

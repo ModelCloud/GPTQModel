@@ -100,7 +100,10 @@ staging:
   64 MiB, on NVIDIA CUDA with FP16 compute and an FP32 1-D bias: the vendor
   `matmul_4bit` takes an FP32 activation and the stored FP32 bias, accumulates
   in FP32, and casts once to the input dtype.  No dense weight is materialized.
-  Grad-enabled calls keep the differentiable full path.
+  The vendor fast kernel requires `in_features` to be a multiple of the block
+  size; misaligned widths fall through to the bounded tile path when eligible
+  instead of taking the vendor's slow full-weight fallback.  Grad-enabled calls
+  keep the differentiable full path.
 - Larger output widths (`out_features > 4096`) whose full weight is at least
   48 MiB: `dequantize_4bit_rows` decodes aligned output-row tiles directly from
   the packed bytes and block scales, and `linear_wide_bias_tiled` adds the
@@ -129,8 +132,9 @@ plane or reconstructed weight survives the forward.
 covers independent FP64 parity for compressed and uncompressed scales in FP16
 and BF16, forced multi-tile decode and prefill, partial trailing tiles, the
 FP32-bias cancellation boundary across tile boundaries, small decode through
-the vendor FP32 activation path, the grad-enabled fallback, CUDA graph replay
-and the CPU row-tile path.  The peak ceilings fail on the full-weight revision.
+the vendor FP32 activation path, misaligned decode peak ceilings and
+cancellation, the grad-enabled fallback, CUDA graph replay and the CPU
+row-tile path.  The peak ceilings fail on the full-weight revision.
 
 See
 [BitsAndBytes 4-bit wide-bias fallback scratch](kernel-scratch-lifecycle.md#bitsandbytes-4-bit-wide-bias-fallback-scratch)

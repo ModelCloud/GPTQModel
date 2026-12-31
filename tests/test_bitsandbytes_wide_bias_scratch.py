@@ -12,6 +12,7 @@ peak ceilings that fail on the full-weight path.
 from __future__ import annotations
 
 import sys
+import warnings
 
 import pytest
 import torch
@@ -223,7 +224,14 @@ def test_wide_bias_4bit_tiled_matches_fp64_oracle(monkeypatch, compressed, dtype
 
 @pytest.mark.cuda
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="wide 4-bit bias is CUDA-only")
-def test_wide_bias_4bit_tiled_cancellation_boundary(monkeypatch):
+@pytest.mark.parametrize(
+    ("in_features", "compress"),
+    [(512, True), (520, False)],
+)
+@pytest.mark.parametrize("rows", [1, 17])
+def test_wide_bias_4bit_tiled_cancellation_boundary(
+    monkeypatch, in_features, compress, rows
+):
     """A wide FP32 bias cancels across every tile boundary before FP16 rounding."""
 
     bnb_module = sys.modules[BitsAndBytesLinear.__module__]
@@ -236,7 +244,7 @@ def test_wide_bias_4bit_tiled_cancellation_boundary(monkeypatch):
     monkeypatch.setattr(bnb_module, "_WIDE_BIAS_MIN_OUTFEATURES", 16)
     monkeypatch.setattr(bnb_module, "_WIDE_BIAS_MIN_FULL_BYTES", 0)
 
-    in_features, out_features = 512, 128
+    out_features = 128
     linear = nn.Linear(in_features, out_features, bias=True).float().eval()
     with torch.no_grad():
         linear.weight.zero_()
@@ -252,7 +260,7 @@ def test_wide_bias_4bit_tiled_cancellation_boundary(monkeypatch):
         bias=True,
         format="nf4",
         block_size=64,
-        compress_statistics=True,
+        compress_statistics=compress,
         dtype=torch.float16,
         kernel=KernelConfig(bitsandbytes_triton=False),
         register_buffers=False,
@@ -264,7 +272,7 @@ def test_wide_bias_4bit_tiled_cancellation_boundary(monkeypatch):
     quant_state = kernel._refresh_quant_state()
     assert bnb_module._wide_bias_4bit_tile_width(quant_state, 1) < out_features
 
-    x = torch.zeros(17, in_features, device="cuda", dtype=torch.float16)
+    x = torch.zeros(rows, in_features, device="cuda", dtype=torch.float16)
     x[:, 0] = 32768.0
     expected = (32768.0 + linear.bias.detach()).to(torch.float16).cuda()
     with torch.inference_mode():
@@ -310,6 +318,45 @@ def test_wide_bias_4bit_fp32_decode_matches_fp64_oracle(monkeypatch, rows):
     scale = max(expected.to(torch.float64).abs().max().item(), 1.0)
     error = (actual.to(torch.float64) - expected.to(torch.float64)).abs().max().item()
     assert error <= 4e-3 * scale, f"max error {error} exceeds {4e-3 * scale}"
+
+
+@pytest.mark.cuda
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="wide 4-bit bias is CUDA-only")
+@pytest.mark.parametrize("compressed", [False, True])
+@pytest.mark.parametrize("rows", [1, 2, 4])
+def test_wide_bias_4bit_misaligned_decode_peak_is_bounded(
+    monkeypatch, compressed, rows
+):
+    """A width that misses block alignment must not take the vendor fallback."""
+
+    bnb_module = sys.modules[BitsAndBytesLinear.__module__]
+    # Exercise the bounded tile path on either test GPU family.
+    monkeypatch.setattr(bnb_module, "tuning_family", lambda device: "ada")
+
+    in_features, out_features = 4128, 8192
+    kernel, _ = _build_kernel(
+        in_features=in_features,
+        out_features=out_features,
+        dtype=torch.float16,
+        compress=compressed,
+    )
+    kernel = kernel.cuda()
+    torch.manual_seed(rows)
+    x = torch.randn(rows, in_features, device="cuda", dtype=torch.float16)
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        peak, out = _peak_delta(lambda: kernel(x))
+    assert out.shape == (rows, out_features)
+    assert out.dtype == torch.float16
+    assert not any(
+        "not aligned for fast kernel" in str(warning.message)
+        for warning in caught
+    ), "misaligned decode must not enter the vendor slow fallback"
+    assert peak <= 64 * MIB, (
+        f"misaligned decode peaked at {peak / MIB:.1f} MiB; "
+        "it must use the bounded tile path instead of the vendor fallback"
+    )
 
 
 @pytest.mark.cuda
