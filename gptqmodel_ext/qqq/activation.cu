@@ -25,10 +25,14 @@ __device__ float read_value(Scalar x) {
 
 extern "C" __global__ void __launch_bounds__(THREADS) cutlass_qqq_quantize(
     const Scalar* x, signed char* codes, float* scales, int width,
-    long long row_stride, long long col_stride) {
+    long long row_stride, long long col_stride, long long outer_stride) {
     // Input may be a strided view; output codes are always row-major contiguous.
-    long long in_base = (long long)blockIdx.x * row_stride;
-    long long out_base = (long long)blockIdx.x * width;
+    // A higher-rank strided input is split into a 2-D grid whose y dimension
+    // walks the collapsed outer dimensions, so no contiguous copy is needed.
+    long long outer = (long long)blockIdx.y;
+    long long row = outer * (long long)gridDim.x + (long long)blockIdx.x;
+    long long in_base = outer * outer_stride + (long long)blockIdx.x * row_stride;
+    long long out_base = row * (long long)width;
     int lane = threadIdx.x % 32;
     int warp = threadIdx.x / 32;
     unsigned peak = 0;
@@ -65,7 +69,7 @@ extern "C" __global__ void __launch_bounds__(THREADS) cutlass_qqq_quantize(
     float scale = peak ? __uint_as_float(peak) * (1.f / 127.f) : 1.f;
     if (scale == 0.f) scale = __uint_as_float(1);
 #endif
-    if (!threadIdx.x) scales[blockIdx.x] = scale;
+    if (!threadIdx.x) scales[row] = scale;
     #pragma unroll
     for (int i = 0; i < ITEMS; i += VEC) {
         int col = threadIdx.x * VEC + i * THREADS;
