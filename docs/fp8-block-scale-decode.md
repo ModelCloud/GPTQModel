@@ -66,7 +66,7 @@ flowchart TD
 | `_forward_block_gemv` (`gptqmodel/utils/fp8_block_triton.py`) | reads the 1 B/element payload once; no decoded temporary | block payload, `float8_e4m3fn`/`float8_e5m2`, CUDA, a target that can lower that FP8 operand, FP16/BF16 activations, exact divisible 128-wide column blocks, decoded weights within the activation dtype's finite range, no autocast or autograd graph, row count at or below the measured fused limit |
 | `_forward_block_decode` | reads 1 B/element once per bounded output-column panel; holds one decoded panel and its FP32 product | exactly divisible NVIDIA payloads with native CUDA support, decoded weights within range, autocast disabled |
 | `_forward_lean_scaled_matmul` | reads 1 B/element, no decoded temporary | row/tensor scales (unchanged, #5146) |
-| portable decode | the two-pass cast and scale | every payload the predicates above reject: E8M0, AMD `fnuz` formats, padded/cropped block scales, non-CUDA, ROCm, an FP8 operand the target cannot lower, `torch.compile`/`export`, autocast, non-contiguous activations |
+| portable decode | the two-pass cast and scale, in bounded output-column panels | every payload the predicates above reject: E8M0, AMD `fnuz` formats, padded/cropped block scales, non-CUDA, ROCm, an FP8 operand the target cannot lower, `torch.compile`/`export`, autocast, non-contiguous activations |
 
 The fused limit is not a correctness boundary. It is where a general GEMM
 overtakes the decode-in-the-loop tiling that the fused kernel uses; past it the
@@ -94,6 +94,15 @@ every column.
 
 The old/new flow, measured before/after table, and CUDA-graph/determinism notes
 live in [FP8 block-scale decode output-column tiling](kernel-scratch-lifecycle.md#fp8-block-scale-decode-output-column-tiling).
+
+The portable block branch of `_forward_lean_scaled_matmul` shares the same
+80 MiB decoded-panel-plus-product budget.  It checks native eligibility before
+any weight cast, and otherwise decodes one block-row-aligned output-column
+panel at a time, writes each panel result into the activation-dtype output, and
+keeps full-width staging only when the bias cannot be sliced along output
+columns or the whole panel already fits.  The old/new flow, contract and
+measurements live in
+[FP8 portable block-scale lean output-column tiling](kernel-scratch-lifecycle.md#fp8-portable-block-scale-lean-output-column-tiling).
 
 | Single-pass decode | Contract |
 | --- | --- |
@@ -269,6 +278,14 @@ cached with the plan. The native launcher checks its inputs independently.
 | `scripts/bench_fp8_block_w8a8_scratch.py` | Interleaved same-process budget A/B for the fast epilogue and FP64 wide fallback, reporting peak memory and decode/prefill latency |
 | `scripts/bench_fp8_w8a8_block_fast_scratch.py` | Interleaved same-commit whole-plane vs tiled fast-branch A/B for decode and prefill shapes, reporting peak memory and latency |
 | `scripts/bench_fp8_block_scratch.py` | Interleaved same-commit full-panel vs tiled A/B for small-M decode and large-M prefill shapes, reporting peak memory and latency |
+| `tests/kernels/test_fp8_lean_block_scratch.py::test_fp8_lean_block_portable_bounds_peak_scratch` | The portable block lean path splits 14336 output columns, stays under 200 MiB at M=2048 and matches the analytic output; the base tree holds the full weight and product at about 280 MiB |
+| `tests/kernels/test_fp8_lean_block_scratch.py::test_fp8_lean_block_tiled_path_matches_fp64_oracle` | Bounded panels match an independent FP64 oracle for FP16/BF16, inverse/multiplier semantics and scalar, 1-D and `1 x N` bias |
+| `tests/kernels/test_fp8_lean_block_scratch.py::test_fp8_lean_block_tiled_fixture_is_bitwise_equal` | Exact fixtures stay bitwise equal across a tile boundary |
+| `tests/kernels/test_fp8_lean_block_scratch.py::test_fp8_lean_block_tiled_bias_gradient_matches_full_width` | Trainable bias keeps its exact gradient through the paneled path |
+| `tests/kernels/test_fp8_lean_block_scratch.py::test_fp8_lean_block_tiled_path_is_cuda_graph_capturable` | Captured/replayed portable block panels match eager before and after changing the static input |
+| `tests/kernels/test_fp8_lean_block_scratch.py::test_fp8_lean_block_tiled_path_is_fullgraph_compilable` | The paneled portable branch traces as one full graph and matches the analytic output |
+| `tests/kernels/test_fp8_lean_block_scratch.py::test_fp8_lean_block_checks_native_eligibility_before_cast` | An eligible direct call returns the native single-pass decode without casting the full weight; the base tree casts it first |
+| `scripts/bench_fp8_lean_block_scratch.py` | Interleaved same-commit full-width vs paneled portable block A/B for decode and prefill shapes, reporting peak memory and latency |
 
 Measured on sm_89 (torch 2.15.0+cu132, Triton 3.9) with an L2 flush before each
 timed call, batch-1 decode:
