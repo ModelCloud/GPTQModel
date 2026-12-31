@@ -130,6 +130,7 @@ pages below document specific features, compatibility boundaries, and implementa
 - [CDQuant affine group-grid quantization](cdquant.md)
 - [RPTQ channel-cluster affine quantization](rptq.md)
 - [KronQ bidirectional incoherence quantization](kronq.md)
+- [KronQ solver and gradient scratch](kernel-scratch-lifecycle.md#kronq-quantization-solver-and-gradient-scratch)
 - [OWQ outlier-aware weak-column quantization](owq.md)
 - [MixLLM output-channel mixed precision](mixllm.md)
 - [QUIK mixed-precision outlier-column quantization](quik.md)

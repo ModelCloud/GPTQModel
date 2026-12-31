@@ -46,6 +46,134 @@ _GRID_NORM = 2.4
 _GRID_DENOM = 100.0
 _SCALE_FLOOR = 1e-8
 _NORM_DENOM_FLOOR = 1e-12
+# Bound the row chunk of the grid search so its two FP32 working planes stay
+# small on large projections.  Rows are independent in every grid candidate.
+_GRID_CHUNK_BYTES = 8 * 1024 * 1024
+# Bound the row chunk of the post-solve decode/recover/effective verification.
+_VERIFY_CHUNK_BYTES = 8 * 1024 * 1024
+# Bound the row chunks used by the block feedback propagation and the
+# descending-activation permutation.
+_SOLVE_CHUNK_BYTES = 8 * 1024 * 1024
+# Bound the row chunk of finiteness scans so no full-size comparison plane
+# overlaps the solver's working tensors.
+_CHECK_CHUNK_BYTES = 4 * 1024 * 1024
+
+
+def _all_finite(tensor: torch.Tensor) -> bool:
+    if tensor.numel() == 0:
+        return True
+    if tensor.ndim == 0:
+        return bool(torch.isfinite(tensor))
+    rows = int(tensor.shape[0])
+    if rows <= 0:
+        return True
+    row_bytes = max(1, (tensor.numel() * tensor.element_size()) // rows)
+    chunk_rows = max(1, min(rows, _CHECK_CHUNK_BYTES // row_bytes))
+    for start in range(0, rows, chunk_rows):
+        if not bool(torch.isfinite(tensor[start : start + chunk_rows]).all()):
+            return False
+    return True
+
+
+def _column_sq_sum(
+    matrix: torch.Tensor, dead: Optional[torch.Tensor] = None
+) -> torch.Tensor:
+    """Return ``(matrix * matrix).sum(dim=0)`` with bounded column chunks."""
+
+    rows, columns = matrix.shape
+    chunk_cols = max(
+        1,
+        min(
+            columns,
+            _CHECK_CHUNK_BYTES
+            // max(1, rows * matrix.element_size()),
+        ),
+    )
+    out = torch.empty(
+        (columns,), dtype=matrix.dtype, device=matrix.device
+    )
+    for start in range(0, columns, chunk_cols):
+        stop = min(columns, start + chunk_cols)
+        part = matrix[:, start:stop]
+        squared = part * part
+        if dead is not None:
+            squared[:, dead[start:stop]] = 0
+        out[start:stop] = squared.sum(dim=0)
+    return out
+
+
+def _row_sq_sum(matrix: torch.Tensor) -> torch.Tensor:
+    """Return ``(matrix * matrix).sum(dim=1)`` with bounded row chunks."""
+
+    rows, columns = matrix.shape
+    chunk_rows = max(
+        1,
+        min(
+            rows,
+            _CHECK_CHUNK_BYTES
+            // max(1, columns * matrix.element_size()),
+        ),
+    )
+    out = torch.empty((rows,), dtype=matrix.dtype, device=matrix.device)
+    for start in range(0, rows, chunk_rows):
+        stop = min(rows, start + chunk_rows)
+        part = matrix[start:stop]
+        out[start:stop] = (part * part).sum(dim=1)
+    return out
+
+
+def _left_hadamard_columns(
+    matrix: torch.Tensor, chunk_bytes: int = _VERIFY_CHUNK_BYTES
+) -> None:
+    """Apply the row-dimension Hadamard transform in bounded column chunks."""
+
+    rows, columns = matrix.shape
+    chunk_cols = max(
+        1,
+        min(
+            columns,
+            chunk_bytes // max(1, rows * matrix.element_size()),
+        ),
+    )
+    for start in range(0, columns, chunk_cols):
+        stop = min(columns, start + chunk_cols)
+        part = matrix[:, start:stop]
+        part.copy_(matmul_hadU(part.T).T)
+
+
+def _write_effective(
+    source: torch.Tensor,
+    output_mul: torch.Tensor,
+    input_mul: torch.Tensor,
+    out: torch.Tensor,
+    replay_dtype: torch.dtype,
+    *,
+    chunk_bytes: int = _VERIFY_CHUNK_BYTES,
+) -> None:
+    """Apply the folded multipliers and replay cast into ``out`` by columns."""
+
+    rows, columns = source.shape
+    chunk_cols = max(
+        1,
+        min(
+            columns,
+            chunk_bytes // max(1, rows * source.element_size()),
+        ),
+    )
+    for start in range(0, columns, chunk_cols):
+        stop = min(columns, start + chunk_cols)
+        part = source[:, start:stop] * output_mul[:, None]
+        part.mul_(input_mul[start:stop][None, :])
+        if not _all_finite(part):
+            raise KronQConfigError(
+                "KronQ effective weight contains non-finite values."
+            )
+        part = part.to(dtype=replay_dtype)
+        if not _all_finite(part):
+            raise KronQConfigError(
+                f"KronQ replay weight overflows `{replay_dtype}`."
+            )
+        out[:, start:stop].copy_(part)
 
 
 def _preserve_working_precision(tensor_arg: str):
@@ -143,7 +271,7 @@ def _validate_finite_tensor(tensor, name: str) -> None:
         raise KronQConfigError(f"KronQ {name} must be a torch.Tensor.")
     if not tensor.is_floating_point():
         raise KronQConfigError(f"KronQ {name} must be a floating tensor.")
-    if not bool(torch.isfinite(tensor).all()):
+    if not _all_finite(tensor):
         raise KronQConfigError(f"KronQ {name} contains non-finite values.")
 
 
@@ -151,6 +279,23 @@ def _seed_for_side(seed: int, module_name: str, side: str) -> int:
     payload = f"{int(seed)}|{module_name}|{side}".encode("utf-8")
     digest = hashlib.sha256(payload).digest()
     return int.from_bytes(digest[:8], "little")
+
+
+def _permute_square_chunked(
+    matrix: torch.Tensor, perm: torch.Tensor, chunk_rows: int
+) -> torch.Tensor:
+    """Return ``matrix[perm][:, perm]`` with bounded row-chunk staging."""
+
+    rows, columns = matrix.shape
+    out = torch.empty(
+        (rows, columns), dtype=matrix.dtype, device=matrix.device
+    )
+    for start in range(0, rows, chunk_rows):
+        stop = min(rows, start + chunk_rows)
+        out[start:stop] = matrix.index_select(
+            0, perm[start:stop]
+        ).index_select(1, perm)
+    return out
 
 
 def kronq_signs(
@@ -186,15 +331,6 @@ def kronq_signs(
     return draw(in_features, "in"), draw(out_features, "out")
 
 
-def _rht_square(matrix: torch.Tensor, signs: torch.Tensor) -> torch.Tensor:
-    """Return ``T^T diag(signs) matrix diag(signs) T`` for a square matrix."""
-
-    scaled = matrix * signs[:, None] * signs[None, :]
-    # Right-multiply by T, then use the transpose to left-multiply by T^T.
-    left = matmul_hadUt(scaled.T).T
-    return matmul_hadUt(left)
-
-
 @_preserve_working_precision("weight")
 def biip_preprocess(
     weight: torch.Tensor,
@@ -206,6 +342,9 @@ def biip_preprocess(
     sign_in: Optional[torch.Tensor] = None,
     sign_out: Optional[torch.Tensor] = None,
     return_gradient_cov: bool = False,
+    _owned_weight: bool = False,
+    _owned_hessian: bool = False,
+    _owned_drift: bool = False,
 ) -> BiIPResult:
     """Apply dead-channel neutralization and bidirectional incoherence."""
 
@@ -223,7 +362,8 @@ def biip_preprocess(
     _validate_finite_tensor(hessian, "hessian")
     if hessian.device != weight.device:
         raise KronQConfigError("KronQ hessian must be on the same device as weight.")
-    if drift is None:
+    drift_missing = drift is None
+    if drift_missing:
         drift = torch.zeros_like(hessian)
     elif not isinstance(drift, torch.Tensor) or tuple(drift.shape) != (columns, columns):
         raise KronQConfigError(
@@ -243,6 +383,9 @@ def biip_preprocess(
     w = weight.to(dtype=work_dtype)
     h = hessian.to(dtype=work_dtype)
     c = drift.to(dtype=work_dtype)
+    w_owned = _owned_weight or w is not weight
+    h_owned = _owned_hessian or h is not hessian
+    c_owned = _owned_drift or drift_missing or c is not drift
     g = None
     if gradient_cov is not None:
         if (
@@ -262,14 +405,18 @@ def biip_preprocess(
             raise KronQConfigError("KronQ rotating the gradient covariance requires a full matrix.")
 
     dead = torch.diagonal(h) == 0
-    if bool(dead.any()):
-        h = h.clone()
-        w = w.clone()
-        c = c.clone()
-        h[dead, dead] = 1
-        w[:, dead] = 0
-        c[:, dead] = 0
+    has_dead = bool(dead.any())
     if rotation == "none":
+        if has_dead:
+            if not h_owned:
+                h = h.clone()
+            if not w_owned:
+                w = w.clone()
+            if not c_owned:
+                c = c.clone()
+            h[dead, dead] = 1
+            w[:, dead] = 0
+            c[:, dead] = 0
         g_out = None
         if return_gradient_cov:
             if g is None:
@@ -310,7 +457,7 @@ def biip_preprocess(
         )
     sign_in = sign_in.to(device=weight.device, dtype=work_dtype)
     sign_out = sign_out.to(device=weight.device, dtype=work_dtype)
-    if not bool(torch.isfinite(sign_in).all()) or not bool(torch.isfinite(sign_out).all()):
+    if not _all_finite(sign_in) or not _all_finite(sign_out):
         raise KronQConfigError(
             "KronQ sign vectors must be finite."
         )
@@ -321,9 +468,36 @@ def biip_preprocess(
             "KronQ sign vectors must contain only +/-1."
         )
 
-    h_max = h.abs().max().clamp(min=_NORM_DENOM_FLOOR)
-    h = h / h_max
-    c = c / h_max
+    # A dead channel's diagonal is neutralized to one before normalization.
+    # The maximum absolute entry only needs the extrema, so no full-plane
+    # absolute value copy is needed.  Owned operands are normalized in place;
+    # borrowed operands get one new plane that the remaining stages update in
+    # place.
+    if has_dead and h_owned:
+        h[dead, dead] = 1
+    h_extreme = torch.maximum(h.amax(), -h.amin())
+    if has_dead and not h_owned:
+        h_extreme = torch.maximum(
+            h_extreme,
+            torch.ones((), dtype=work_dtype, device=weight.device),
+        )
+    h_max = h_extreme.clamp(min=_NORM_DENOM_FLOOR)
+    if h_owned:
+        h.div_(h_max)
+    else:
+        h = h / h_max
+        if has_dead:
+            h[dead, dead] = torch.ones(
+                (), dtype=work_dtype, device=weight.device
+            ) / h_max
+    if c_owned:
+        if has_dead:
+            c[:, dead] = 0
+        c.div_(h_max)
+    else:
+        c = c / h_max
+        if has_dead:
+            c[:, dead] = 0
     grad_diag = g if g.ndim == 1 else g.diagonal()
     dead_g = grad_diag == 0
     grad_diag = grad_diag.masked_fill(dead_g, 1)
@@ -332,44 +506,63 @@ def biip_preprocess(
     g_max = grad_diag.max().clamp(min=_NORM_DENOM_FLOOR)
 
     diag_h = torch.diagonal(h).clamp(min=_SCALE_FLOOR)
-    col_sq = (w * w).sum(dim=0).clamp(min=_SCALE_FLOOR)
+    col_sq = _column_sq_sum(
+        w, dead if has_dead else None
+    ).clamp(min=_SCALE_FLOOR)
     scale_h = (diag_h / col_sq).sqrt().sqrt().clamp(min=_SCALE_FLOOR)
-    w = w * scale_h[None, :]
-    h = h / scale_h[None, :] / scale_h[:, None]
-    c = c / scale_h[None, :] / scale_h[:, None]
+    if w_owned:
+        w.mul_(scale_h[None, :])
+    else:
+        w = w * scale_h[None, :]
+    if has_dead:
+        w[:, dead] = 0
+    h.div_(scale_h[None, :]).div_(scale_h[:, None])
+    c.div_(scale_h[None, :]).div_(scale_h[:, None])
 
     diag_g = (grad_diag / g_max).clamp(min=_SCALE_FLOOR)
-    row_sq = (w * w).sum(dim=1).clamp(min=_SCALE_FLOOR)
+    row_sq = _row_sq_sum(w).clamp(min=_SCALE_FLOOR)
     scale_g = (diag_g / row_sq).sqrt().sqrt().clamp(min=_SCALE_FLOOR)
-    w = w * scale_g[:, None]
+    w.mul_(scale_g[:, None])
 
     if not (
-        bool(torch.isfinite(w).all())
-        and bool(torch.isfinite(h).all())
-        and bool(torch.isfinite(c).all())
-        and bool(torch.isfinite(scale_g).all())
+        _all_finite(w)
+        and _all_finite(h)
+        and _all_finite(c)
+        and _all_finite(scale_g)
     ):
         raise KronQConfigError(
             "BiIP produced non-finite working statistics."
         )
 
-    signed = (w * sign_out[:, None]) * sign_in[None, :]
-    b = matmul_hadUt(matmul_hadUt(signed.T).T)
-    h_rot = _rht_square(h, sign_in)
-    h_rot = (h_rot + h_rot.T) / 2
-    c_rot = _rht_square(c, sign_in)
+    # Each transform consumes its owned input buffer before allocating the
+    # next pass, so only two full-size planes overlap at a time.
+    w.mul_(sign_out[:, None]).mul_(sign_in[None, :])
+    w = matmul_hadUt(w.T).T
+    w = matmul_hadUt(w)
+    h.mul_(sign_in[:, None]).mul_(sign_in[None, :])
+    h = matmul_hadUt(h.T).T
+    h = matmul_hadUt(h)
+    h = torch.add(h, h.T)
+    h.div_(2)
+    c.mul_(sign_in[:, None]).mul_(sign_in[None, :])
+    c = matmul_hadUt(c.T).T
+    c = matmul_hadUt(c)
     g_rot = None
     if return_gradient_cov:
-        g_scaled = (g / g_max) / scale_g[None, :] / scale_g[:, None]
-        g_rot = _rht_square(g_scaled, sign_out)
-        g_rot = (g_rot + g_rot.T) / 2
+        g_rot = g / g_max
+        g_rot.div_(scale_g[None, :]).div_(scale_g[:, None])
+        g_rot.mul_(sign_out[:, None]).mul_(sign_out[None, :])
+        g_rot = matmul_hadUt(g_rot.T).T
+        g_rot = matmul_hadUt(g_rot)
+        g_rot = torch.add(g_rot, g_rot.T)
+        g_rot.div_(2)
 
     input_mul = sign_in / scale_h
     output_mul = sign_out / scale_g
     return BiIPResult(
-        weight=b,
-        hessian=h_rot,
-        drift=c_rot,
+        weight=w,
+        hessian=h,
+        drift=c,
         gradient_cov=g_rot,
         scale_in=scale_h,
         scale_out=scale_g,
@@ -419,50 +612,77 @@ def fit_kronq_grid(values: torch.Tensor, bits: int) -> Tuple[torch.Tensor, torch
     dtype = values.dtype
     maxq = (1 << bits) - 1
     zero_scalar = torch.zeros((), dtype=dtype, device=values.device)
-    xmin = torch.minimum(values.min(dim=1).values, zero_scalar)
-    xmax = torch.maximum(values.max(dim=1).values, zero_scalar)
-    all_zero = (xmin == 0) & (xmax == 0)
-    if bool(all_zero.any()):
-        xmin = xmin.clone()
-        xmax = xmax.clone()
-        xmin[all_zero] = -1
-        xmax[all_zero] = 1
+    row_bytes = max(1, columns * values.element_size())
+    chunk_rows = max(1, min(rows, _GRID_CHUNK_BYTES // row_bytes))
+    # Reuse one pair of scratch planes across every candidate and row chunk.
+    codes = torch.empty(
+        (chunk_rows, columns), dtype=dtype, device=values.device
+    )
+    residual = torch.empty(
+        (chunk_rows, columns), dtype=dtype, device=values.device
+    )
+    out_scale = torch.zeros((rows,), dtype=dtype, device=values.device)
+    out_zero = torch.zeros((rows,), dtype=dtype, device=values.device)
+    for start in range(0, rows, chunk_rows):
+        stop = min(rows, start + chunk_rows)
+        chunk = values[start:stop]
+        chunk_rows_here = stop - start
+        chunk_codes = codes[:chunk_rows_here]
+        chunk_residual = residual[:chunk_rows_here]
+        xmin = torch.minimum(chunk.min(dim=1).values, zero_scalar)
+        xmax = torch.maximum(chunk.max(dim=1).values, zero_scalar)
+        all_zero = (xmin == 0) & (xmax == 0)
+        if bool(all_zero.any()):
+            xmin = xmin.clone()
+            xmax = xmax.clone()
+            xmin[all_zero] = -1
+            xmax[all_zero] = 1
 
-    span = xmax - xmin
-    if not bool(torch.isfinite(span).all()) or not bool((span > 0).all()):
-        raise KronQConfigError("KronQ grid fit span is non-finite or non-positive.")
-    best = torch.full((rows,), float("inf"), dtype=dtype, device=values.device)
-    best_scale = torch.zeros_like(best)
-    best_zero = torch.zeros_like(best)
-    for index in range(_GRID_STEPS):
-        p = 1.0 - index / _GRID_DENOM
-        scale = p * span / maxq
-        zero = torch.round(-p * xmin / scale)
-        codes = torch.clamp(
-            torch.round(values / scale[:, None]) + zero[:, None], 0, maxq
+        span = xmax - xmin
+        if not _all_finite(span) or not bool((span > 0).all()):
+            raise KronQConfigError(
+                "KronQ grid fit span is non-finite or non-positive."
+            )
+        best = torch.full(
+            (chunk_rows_here,), float("inf"), dtype=dtype, device=values.device
         )
-        decoded = scale[:, None] * (codes - zero[:, None])
-        # The row span is constant across candidates. Normalize before the
-        # power and reduction to keep the score in range.
-        residual = (decoded - values) / span[:, None]
-        error = residual.abs().pow(_GRID_NORM).sum(dim=1)
-        # A subnormal scale can round down far enough to make zero exceed maxq.
-        valid_grid = (scale > 0) & (zero >= 0) & (zero <= maxq)
-        better = valid_grid & (error < best)
-        # Keep the exact parameters that were scored, including the rounding
-        # of the scalar shrink multiplication for FP16 and BF16 inputs.
-        best = torch.where(better, error, best)
-        best_scale = torch.where(better, scale, best_scale)
-        best_zero = torch.where(better, zero, best_zero)
-    if not bool(torch.isfinite(best).all()):
-        raise KronQConfigError(
-            "KronQ grid fit found no valid candidate for one or more rows."
-        )
-    return best_scale, best_zero
+        best_scale = torch.zeros_like(best)
+        best_zero = torch.zeros_like(best)
+        for index in range(_GRID_STEPS):
+            p = 1.0 - index / _GRID_DENOM
+            scale = p * span / maxq
+            zero = torch.round(-p * xmin / scale)
+            torch.div(chunk, scale[:, None], out=chunk_codes)
+            chunk_codes.round_()
+            chunk_codes.add_(zero[:, None])
+            chunk_codes.clamp_(0, maxq)
+            torch.sub(chunk_codes, zero[:, None], out=chunk_residual)
+            chunk_residual.mul_(scale[:, None])
+            # The row span is constant across candidates. Normalize before the
+            # power and reduction to keep the score in range.
+            chunk_residual.sub_(chunk)
+            chunk_residual.div_(span[:, None])
+            chunk_residual.abs_()
+            chunk_residual.pow_(_GRID_NORM)
+            error = chunk_residual.sum(dim=1)
+            # A subnormal scale can round down far enough to make zero exceed maxq.
+            valid_grid = (scale > 0) & (zero >= 0) & (zero <= maxq)
+            better = valid_grid & (error < best)
+            # Keep the exact parameters that were scored, including the rounding
+            # of the scalar shrink multiplication for FP16 and BF16 inputs.
+            best = torch.where(better, error, best)
+            best_scale = torch.where(better, scale, best_scale)
+            best_zero = torch.where(better, zero, best_zero)
+        if not _all_finite(best):
+            raise KronQConfigError(
+                "KronQ grid fit found no valid candidate for one or more rows."
+            )
+        out_scale[start:stop] = best_scale
+        out_zero[start:stop] = best_zero
+    return out_scale, out_zero
 
 
-@_preserve_working_precision("weight")
-def kronq_quantize_working(
+def _kronq_quantize_impl(
     weight: torch.Tensor,
     hessian: torch.Tensor,
     drift: Optional[torch.Tensor],
@@ -474,6 +694,9 @@ def kronq_quantize_working(
     alpha: float = 0.25,
     block_size: int = 128,
     desc_act: bool = False,
+    _owned_weight: bool = False,
+    _owned_hessian: bool = False,
+    _release_owner: Optional[BiIPResult] = None,
 ) -> KronQWorkingResult:
     """Quantize a weight already expressed in the working coordinate frame."""
 
@@ -538,7 +761,11 @@ def kronq_quantize_working(
         if any(t.dtype == torch.float64 for t in (weight, hessian, drift))
         else torch.float32
     )
-    w = weight.to(dtype=dtype).clone()
+    w = (
+        weight.to(dtype=dtype)
+        if _owned_weight
+        else weight.to(dtype=dtype, copy=True)
+    )
     h = hessian.to(dtype=dtype)
     c = drift.to(dtype=dtype)
     maxq = (1 << bits) - 1
@@ -546,11 +773,21 @@ def kronq_quantize_working(
     if desc_act:
         perm = torch.argsort(torch.diagonal(h), descending=True, stable=True)
         w = w[:, perm]
-        h = h[perm][:, perm]
-        c = c[perm][:, perm]
+        perm_chunk_rows = max(
+            1,
+            min(
+                columns,
+                _SOLVE_CHUNK_BYTES
+                // max(1, 2 * columns * h.element_size()),
+            ),
+        )
+        h = _permute_square_chunked(h, perm, perm_chunk_rows)
+        c = _permute_square_chunked(c, perm, perm_chunk_rows)
         invperm = torch.argsort(perm, stable=True)
+        hessian_owned = True
     else:
         invperm = None
+        hessian_owned = _owned_hessian
 
     diag_mean = torch.diagonal(h).mean()
     if not bool(torch.isfinite(diag_mean)) or float(diag_mean) <= 0.0:
@@ -558,19 +795,20 @@ def kronq_quantize_working(
             "KronQ hessian diagonal must have positive finite mean."
         )
 
-    h_for_factor = h.clone()
+    orig_diag = torch.diagonal(h).clone()
+    h_for_factor = h if hessian_owned else h.clone()
     factor, used_damp = recover_damped_hessian_factor(
         h_for_factor,
         damp_percent=float(damp_percent),
         damp_auto_increment=float(damp_auto_increment),
         name="kronq",
     )
-    if factor is None or not bool(torch.isfinite(factor).all()):
+    if factor is None or not _all_finite(factor):
         raise KronQConfigError(
             "KronQ hessian factorization failed (Cholesky decomposition)."
         )
     if damp_auto_increment == 0.0 and not torch.equal(
-        h_for_factor.diagonal(), h.diagonal()
+        h_for_factor.diagonal(), orig_diag
     ):
         raise KronQConfigError(
             "KronQ Hessian factorization failed with the configured damping "
@@ -580,15 +818,33 @@ def kronq_quantize_working(
         raise KronQConfigError(
             "KronQ hessian factor has non-positive diagonal."
         )
+    h = None
+    h_for_factor = None
+    orig_diag = None
+    hessian = None
+    if _release_owner is not None:
+        _release_owner.hessian = None
 
     if float(alpha) > 0.0:
-        p = (c @ factor.T).triu_(diagonal=1).mul_(float(alpha)) @ factor
-        if not bool(torch.isfinite(p).all()):
+        p = c @ factor.T
+        # The drift is no longer needed once its product with the factor is
+        # materialized; release it before the second matrix product.
+        c = None
+        drift = None
+        if _release_owner is not None:
+            _release_owner.drift = None
+        p.triu_(diagonal=1).mul_(float(alpha))
+        p = p @ factor
+        if not _all_finite(p):
             raise KronQConfigError(
                 "KronQ drift correction matrix is non-finite."
             )
     else:
         p = None
+        c = None
+        drift = None
+        if _release_owner is not None:
+            _release_owner.drift = None
 
     grouped = group_size > 0
     group_width = columns if not grouped else int(group_size)
@@ -617,20 +873,24 @@ def kronq_quantize_working(
         if i1 % group_width == 0:
             fit_group(i1)
         count = i2 - i1
-        w1 = w[:, i1:i2].clone()
-        err1 = torch.zeros_like(w1)
+        w1 = w[:, i1:i2]
+        err1 = torch.zeros(
+            (rows, count), dtype=w.dtype, device=w.device
+        )
         hinv1 = factor[i1:i2, i1:i2]
         p1 = p[i1:i2, i1:i2] if p is not None else None
         # The trailing drift update below must see each column's pre-update
         # working value, as the in-block drift term and GPTAQ's W1_pre do.
         w1_pre = (
-            torch.empty_like(w1) if p is not None and i2 < columns else None
+            torch.empty((rows, count), dtype=w.dtype, device=w.device)
+            if p is not None and i2 < columns
+            else None
         )
         for i in range(count):
             col = i1 + i
-            w_orig = w1[:, i].clone()
+            w_orig = w1[:, i]
             if w1_pre is not None:
-                w1_pre[:, i] = w_orig
+                w1_pre[:, i].copy_(w_orig)
             scale = current_scale
             zero = current_zero
             c_col = torch.clamp(torch.round(w_orig / scale) + zero, 0, maxq)
@@ -640,18 +900,29 @@ def kronq_quantize_working(
             e = (w_orig - q_col) / d
             err1[:, i] = e
             column_losses[col] = ((w_orig - q_col) ** 2 / (d * d)).sum()
-            if p1 is None:
-                w1[:, i:] -= e.unsqueeze(1) * hinv1[i, i:].unsqueeze(0)
-            else:
-                w1[:, i:] -= (
-                    e.unsqueeze(1) * hinv1[i, i:].unsqueeze(0)
-                    - w_orig.unsqueeze(1) * p1[i, i:].unsqueeze(0)
-                )
+            delta = e.unsqueeze(1) * hinv1[i, i:].unsqueeze(0)
+            if p1 is not None:
+                delta -= w_orig.unsqueeze(1) * p1[i, i:].unsqueeze(0)
+            w1[:, i:] -= delta
         if i2 < columns:
             update = err1 @ factor[i1:i2, i2:]
             if p is not None:
-                update = update - w1_pre @ p[i1:i2, i2:]
-            w[:, i2:] -= update
+                product = w1_pre @ p[i1:i2, i2:]
+                update.sub_(product)
+                del product
+            tail = columns - i2
+            write_rows = max(
+                1,
+                min(
+                    rows,
+                    _CHECK_CHUNK_BYTES
+                    // max(1, tail * w.element_size()),
+                ),
+            )
+            for r0 in range(0, rows, write_rows):
+                r1 = min(rows, r0 + write_rows)
+                w[r0:r1, i2:] -= update[r0:r1]
+            del update
 
     # The sum of finite FP32 column losses can exceed the FP32 range.
     # Reduce in FP64, staging only the column totals on devices without FP64.
@@ -685,13 +956,43 @@ def kronq_quantize_working(
     )
 
 
+@_preserve_working_precision("weight")
+def kronq_quantize_working(
+    weight: torch.Tensor,
+    hessian: torch.Tensor,
+    drift: Optional[torch.Tensor],
+    *,
+    bits: int = 4,
+    group_size: int = -1,
+    damp_percent: float = 0.01,
+    damp_auto_increment: float = 0.0,
+    alpha: float = 0.25,
+    block_size: int = 128,
+    desc_act: bool = False,
+) -> KronQWorkingResult:
+    """Quantize a weight already expressed in the working coordinate frame."""
+
+    return _kronq_quantize_impl(
+        weight,
+        hessian,
+        drift,
+        bits=bits,
+        group_size=group_size,
+        damp_percent=damp_percent,
+        damp_auto_increment=damp_auto_increment,
+        alpha=alpha,
+        block_size=block_size,
+        desc_act=desc_act,
+    )
+
+
 def _to_fp16_checked(
     tensor: torch.Tensor, name: str, *, nonzero: bool = False
 ) -> torch.Tensor:
-    if not bool(torch.isfinite(tensor).all()):
+    if not _all_finite(tensor):
         raise KronQConfigError(f"KronQ {name} contains non-finite values.")
     stored = tensor.to(torch.float16)
-    if not bool(torch.isfinite(stored).all()):
+    if not _all_finite(stored):
         raise KronQConfigError(
             f"KronQ {name} overflows FP16 storage; refusing to persist a bad value."
         )
@@ -785,18 +1086,37 @@ def solve_kronq_weight(
         )
         else torch.float32
     )
-    w = weight.to(device=device, dtype=work_dtype)
-    h = hessian.to(device=device, dtype=work_dtype)
-    c = None if drift is None else drift.to(device=device, dtype=work_dtype)
-    g = None if gradient_cov is None else gradient_cov.to(device=device, dtype=work_dtype)
-
     sign_in, sign_out = kronq_signs(
         seed, module_name, columns, rows, dtype=work_dtype, device=device
     )
     biip = biip_preprocess(
-        w, h, c, g, rotation=rotation, sign_in=sign_in, sign_out=sign_out
+        weight,
+        hessian if hessian.device == device else hessian.to(device=device),
+        None
+        if drift is None
+        else (drift if drift.device == device else drift.to(device=device)),
+        None
+        if gradient_cov is None
+        else (
+            gradient_cov
+            if gradient_cov.device == device
+            else gradient_cov.to(device=device)
+        ),
+        rotation=rotation,
+        sign_in=sign_in,
+        sign_out=sign_out,
+        _owned_hessian=hessian.device != device,
+        _owned_drift=drift is not None and drift.device != device,
     )
-    working = kronq_quantize_working(
+    weight_owned = (
+        biip.weight.untyped_storage().data_ptr()
+        != weight.untyped_storage().data_ptr()
+    )
+    hessian_owned = (
+        biip.hessian.untyped_storage().data_ptr()
+        != hessian.untyped_storage().data_ptr()
+    )
+    working = _kronq_quantize_impl(
         biip.weight,
         biip.hessian,
         biip.drift,
@@ -807,7 +1127,11 @@ def solve_kronq_weight(
         alpha=alpha,
         block_size=block_size,
         desc_act=desc_act,
+        _owned_weight=weight_owned,
+        _owned_hessian=hessian_owned,
+        _release_owner=biip,
     )
+    biip.weight = None
 
     scale_work = working.scale
     zero_work = working.zero
@@ -822,62 +1146,110 @@ def solve_kronq_weight(
     output_mul16 = _to_fp16_checked(biip.output_mul, "output_mul", nonzero=True)
     del biip
 
-    work_decoded = decode_affine(
-        working.codes,
-        scale_work,
-        zero_work,
-        bits,
-        gid=working.gid,
-        group_size=group_size,
-        dtype=work_dtype,
-    )
     scale_stored = scale16.to(dtype=work_dtype)
     zero_stored = zero16.to(dtype=work_dtype)
-    recovered = recover_codes(
-        work_decoded,
-        scale_stored,
-        zero_stored,
-        bits,
-        gid=working.gid,
-        group_size=group_size,
-    )
-    # A code difference is in [-15, 15] for the supported grids.
-    mismatch = recovered.to(torch.int8).sub_(working.codes.to(torch.int8))
-    mismatch_count = int(mismatch.count_nonzero().item())
-    mismatch_max = int(mismatch.abs_().amax().item())
-    del mismatch
-
-    decoded_stored = decode_affine(
-        recovered,
-        scale_stored,
-        zero_stored,
-        bits,
-        gid=working.gid,
-        group_size=group_size,
-        dtype=work_dtype,
-    )
-    recon_error = float(work_decoded.sub_(decoded_stored).abs_().amax().item())
-    del work_decoded
-    if not math.isfinite(recon_error):
-        raise KronQConfigError("KronQ stored-grid reconstruction is not finite.")
-
-    packed = pack_codes(recovered, bits)
     input_mul_f = input_mul16.to(dtype=work_dtype)
     output_mul_f = output_mul16.to(dtype=work_dtype)
-    effective = kronq_effective_weight(
-        decoded_stored, input_mul_f, output_mul_f, rotation=rotation
-    )
-    if not bool(torch.isfinite(effective).all()):
-        raise KronQConfigError("KronQ effective weight contains non-finite values.")
     if replay_dtype is None:
         replay_dtype = (
             weight.dtype
             if weight.dtype in (torch.float16, torch.bfloat16, torch.float32)
             else torch.float32
         )
-    effective = effective.to(dtype=replay_dtype)
-    if not bool(torch.isfinite(effective).all()):
-        raise KronQConfigError(f"KronQ replay weight overflows `{replay_dtype}`.")
+    packed = torch.empty(
+        (rows, columns // per_byte),
+        dtype=torch.uint8,
+        device=working.codes.device,
+    )
+    effective = torch.empty(
+        (rows, columns),
+        dtype=replay_dtype,
+        device=working.codes.device,
+    )
+    verify_rows = max(
+        1,
+        min(
+            rows,
+            _VERIFY_CHUNK_BYTES
+            // max(1, columns * scale_work.element_size()),
+        ),
+    )
+    mismatch_count = 0
+    mismatch_max = 0
+    recon_error = 0.0
+    rotated = (
+        torch.empty(
+            (rows, columns),
+            dtype=work_dtype,
+            device=working.codes.device,
+        )
+        if rotation == "hadamard"
+        else None
+    )
+    for start in range(0, rows, verify_rows):
+        stop = min(rows, start + verify_rows)
+        codes_chunk = working.codes[start:stop]
+        work_decoded = decode_affine(
+            codes_chunk,
+            scale_work[start:stop],
+            zero_work[start:stop],
+            bits,
+            gid=working.gid,
+            group_size=group_size,
+            dtype=work_dtype,
+        )
+        scale_chunk = scale_stored[start:stop]
+        zero_chunk = zero_stored[start:stop]
+        recovered = recover_codes(
+            work_decoded,
+            scale_chunk,
+            zero_chunk,
+            bits,
+            gid=working.gid,
+            group_size=group_size,
+        )
+        # A code difference is in [-15, 15] for the supported grids.
+        mismatch = recovered.to(torch.int8).sub_(codes_chunk.to(torch.int8))
+        mismatch_count += int(mismatch.count_nonzero().item())
+        mismatch_max = max(mismatch_max, int(mismatch.abs_().amax().item()))
+        del mismatch
+
+        decoded_stored = decode_affine(
+            recovered,
+            scale_chunk,
+            zero_chunk,
+            bits,
+            gid=working.gid,
+            group_size=group_size,
+            dtype=work_dtype,
+        )
+        chunk_error = float(
+            work_decoded.sub_(decoded_stored).abs_().amax().item()
+        )
+        if not math.isfinite(chunk_error):
+            raise KronQConfigError("KronQ stored-grid reconstruction is not finite.")
+        if chunk_error > recon_error:
+            recon_error = chunk_error
+        del work_decoded
+
+        packed[start:stop].copy_(pack_codes(recovered, bits))
+        if rotated is not None:
+            # Right-multiply by the input Hadamard factor per row chunk.  The
+            # row-dimension factor is applied after the loop in column chunks.
+            rotated[start:stop].copy_(matmul_hadU(decoded_stored))
+        else:
+            _write_effective(
+                decoded_stored,
+                output_mul_f[start:stop],
+                input_mul_f,
+                effective[start:stop],
+                replay_dtype,
+            )
+    if rotated is not None:
+        _left_hadamard_columns(rotated)
+        _write_effective(
+            rotated, output_mul_f, input_mul_f, effective, replay_dtype
+        )
 
     validate_kronq_tensors(
         packed,
