@@ -25,7 +25,7 @@ from safetensors.torch import save_file
 from torch import nn
 
 from gptqmodel.models import loader
-from gptqmodel.models.loader import _requires_tokenizer
+from gptqmodel.models.loader import _lazy_checkpoint_aliases, _requires_tokenizer
 from gptqmodel.quantization import QuantizeConfig
 
 
@@ -170,3 +170,76 @@ def test_requires_tokenizer_defaults_to_true_when_absent():
         pass
 
     assert _requires_tokenizer(_Definition) is True
+
+
+def test_lazy_checkpoint_aliases_defaults_and_hooks():
+    config = _FakeConfig()
+
+    class _Plain:
+        pass
+
+    class _StaticAliases:
+        lazy_checkpoint_aliases = ((r"^a\.", "b."),)
+
+    seen = []
+
+    class _HookAliases:
+        lazy_checkpoint_aliases = ((r"^unused\.", "x."),)
+
+        @staticmethod
+        def get_lazy_checkpoint_aliases(cfg):
+            seen.append(cfg)
+            return ((r"^c\.", "d."),)
+
+    assert _lazy_checkpoint_aliases(_Plain, config) == ()
+    assert _lazy_checkpoint_aliases(_StaticAliases, config) == ((r"^a\.", "b."),)
+    assert _lazy_checkpoint_aliases(_HookAliases, config) == ((r"^c\.", "d."),)
+    assert seen == [config]
+
+
+@pytest.mark.parametrize(
+    ("aliases_hook", "shard_headers", "expected_aliases", "expected_headers"),
+    [
+        (None, None, (), False),
+        (lambda cfg: ((r"^old\.", "new."),), True, ((r"^old\.", "new."),), True),
+    ],
+)
+def test_load_source_forwards_optional_checkpoint_source_options(
+    monkeypatch,
+    tmp_path,
+    aliases_hook,
+    shard_headers,
+    expected_aliases,
+    expected_headers,
+):
+    source_dir = tmp_path / "source"
+    source_dir.mkdir()
+    _write_safetensors_source(source_dir)
+    base_config = _FakeConfig()
+    _install_loader_stubs(
+        monkeypatch,
+        tokenizer_calls=[],
+        source_dir=source_dir,
+        base_config=base_config,
+    )
+    captured = {}
+
+    def _capture_load(**kwargs):
+        captured.update(kwargs)
+        return object()
+
+    monkeypatch.setattr(loader.CheckpointSource, "load", staticmethod(_capture_load))
+
+    definition = _dummy_qmodel(declare_flag=True)
+    if aliases_hook is not None:
+        definition.get_lazy_checkpoint_aliases = staticmethod(aliases_hook)
+    if shard_headers is not None:
+        definition.loader.checkpoint_index_from_shard_headers = shard_headers
+
+    definition._load_source(
+        str(source_dir),
+        quantize_config=QuantizeConfig(bits=4, group_size=128),
+        trust_remote_code=False,
+    )
+    assert captured["checkpoint_aliases"] == expected_aliases
+    assert captured["index_from_shard_headers"] is expected_headers
