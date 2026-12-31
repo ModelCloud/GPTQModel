@@ -17392,6 +17392,93 @@ the wide-block nodes fail with the 1024-column limit, the dispatch nodes see
 the Torch fallback or a second final-block call, and the fallback probe
 reports 12.0 MiB of rank-one scratch growth against the 10.0 MiB bound.
 
+## TWLA quantization scratch
+
+`twla_block_quantize` keeps the caller's weight immutable, but its mutable
+working clone and the returned reconstruction used to coexist as two full
+FP32 planes.  E2M Stage I also materialized separate full-size residual,
+centered, ternary, product and reconstruction tensors, while `pack_trits`
+widened an entire layer to INT64 and `quantize_activation` created a second
+FP32 copy when a partial group needed padding.
+
+The working clone now becomes the reconstruction in place: each finished
+block overwrites the columns it already consumed after its feedback update,
+so no `recon_all` allocation is needed.  Stage I keeps one reusable product
+scratch beside centered weights and ternary codes, and every in-place
+arithmetic step preserves the previous operation order.  Packing processes
+row tiles whose INT64 codes and shifted values share an 8 MiB budget, and a
+padded activation is converted, clamped and padded into one owned FP32
+buffer.
+
+```mermaid
+flowchart TD
+    subgraph OLD["Before: full-layer transients"]
+        W0["w clone"] --> E0["E2M Stage I"]
+        E0 --> C0["centered FP32"]
+        E0 --> T0["ternary FP32"]
+        E0 --> R0["reconstruction FP32"]
+        E0 --> X0["residual and product FP32"]
+        W0 --> A0["recon_all FP32"]
+        E0 --> A0
+        T0 --> P0["pack_trits full INT64 expansion"]
+        P0 --> PW0["packed INT32 words"]
+        XA0["activation with partial group"] --> WIDE0["wide FP32 copy"]
+        WIDE0 --> PAD0["separate padded FP32 copy"]
+        PAD0 --> AQ0["quantized FP32 and output copy"]
+    end
+```
+
+```mermaid
+flowchart TD
+    subgraph NEW["After: reused and row-tiled buffers"]
+        W1["w clone"] --> E1["E2M Stage I reuses centered, trits and reconstruction"]
+        E1 --> F1["feedback updates trailing columns"]
+        F1 --> R1["finished block copied into w"]
+        R1 --> OUT1["w returned as reconstruction"]
+        T1["ternary int8"] --> P1["pack_trits row tile under 8 MiB"]
+        P1 --> PW1["packed INT32 words"]
+        XA1["activation with partial group"] --> W1B["one FP32 convert and pad buffer"]
+        W1B --> AQ1["quantized in place and narrowed once"]
+    end
+```
+
+| Mechanism | Before | After |
+| --- | --- | --- |
+| Full-layer reconstruction | Separate `recon_all` FP32 plane beside the mutable clone | Finished blocks overwrite consumed columns of the clone |
+| E2M Stage I | Separate residual, centered, ternary, product and reconstruction planes | Reused centered, ternary and reconstruction buffers plus one row-product scratch |
+| Ternary packing | Full-layer INT64 code and shifted-value tensors | Row tile bounded by `_PACK_TILE_BYTES = 8 MiB`; same INT64 arithmetic and INT32 output |
+| Padded activation quantization | Widened FP32 activation plus a separate padded FP32 copy | One owned FP32 buffer converted, clamped, padded and rounded in place |
+
+Measured with [`scripts/bench_twla_quant_scratch.py`](../scripts/bench_twla_quant_scratch.py)
+on a shared host with an NVIDIA GeForce RTX 4090 (`CUDA_VISIBLE_DEVICES=0`,
+device `cuda:0`, torch 2.15.0+cu132, CUDA 13.2).  Both arms ran in one process
+through `scripts/bench_ab.py` with eight alternating rounds; the standalone A/A
+self-check was 3.0% and the per-case noise floor was 3.0-3.1%.  Peak is the
+CUDA allocator delta above the preallocated inputs and outputs.
+
+| Case | Shape | Peak before (MiB) | Peak after (MiB) | Latency before | Latency after |
+| --- | --- | ---: | ---: | ---: | ---: |
+| `pack_trits` | 2048 x 4096 | 132.0 | 24.0 | 476.3 us | 455.5 us |
+| `e2m_atq`, 4 iterations | 2048 x 4096 | 200.0 | 104.0 | 3367.3 us | 2617.9 us |
+| `twla_block_quantize`, per-channel | 2048 x 4096 | 272.0 | 168.0 | 3876.1 us | 3007.8 us |
+| `twla_block_quantize`, grouped | 2048 x 4096 | 146.9 | 90.9 | 3374.5 us | 3242.5 us |
+| `quantize_activation`, padded group | 2048 x 4100 | 82.9 | 50.9 | 348.5 us | 298.4 us |
+| `quantize_activation`, exact group | 2048 x 4096 | 49.8 | 49.8 | 259.6 us | 259.5 us |
+
+The exact-group activation row is the unchanged control.  Inference was
+unchanged and bitwise identical: decode rows 1 and 16 stayed at 8.2 and 8.6
+MiB peak, prefill rows 512 and 2048 stayed at 24.1 and 72.1 MiB, and every
+latency difference stayed within the 3.0-3.1% per-case noise floor.
+
+The regressions are in
+[`tests/kernels/test_twla_memory_scratch.py`](../tests/kernels/test_twla_memory_scratch.py)
+(`test_pack_trits_bounds_widening_scratch_and_matches_oracle`,
+`test_e2m_atq_bounds_stage_one_scratch_and_matches_reference`,
+`test_twla_block_quantize_reuses_weight_storage_for_reconstruction`,
+`test_quantize_activation_bounds_padded_buffer_scratch`).  On the base commit
+the four memory bounds fail at 33.0, 50.0, 34.0 and 20.7 MiB against limits of
+12, 42, 28 and 16 MiB.
+
 ## VPTQ CUDA dense decode scratch
 
 VPTQ's native dense path reconstructs weight rows from packed codebook indices

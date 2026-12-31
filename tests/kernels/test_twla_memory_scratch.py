@@ -22,8 +22,10 @@ from gptqmodel.nn_modules.qlinear import twla as twla_module
 from gptqmodel.nn_modules.qlinear.twla import TwlaTorchLinear
 from gptqmodel.quantization.twla import (
     TRITS_PER_WORD,
+    e2m_atq,
     pack_trits,
     quantize_activation,
+    twla_block_quantize,
     unpack_trits,
 )
 from gptqmodel.utils.arch import tuning_family
@@ -209,6 +211,51 @@ def _reference_quantize(x, bits, group_size):
     return dequant.reshape(x.shape).to(x.dtype)
 
 
+def _reference_pack_trits(trits):
+    """Independent lane-by-lane packing oracle for a small row count."""
+
+    rows, cols = trits.shape
+    words = cols // TRITS_PER_WORD
+    packed = torch.zeros((words, rows), dtype=torch.int32)
+    for row in range(rows):
+        for word in range(words):
+            value = 0
+            for lane in range(TRITS_PER_WORD):
+                code = int(trits[row, word * TRITS_PER_WORD + lane]) + 1
+                value += code << (2 * lane)
+            value &= 0xFFFFFFFF
+            if value >= 0x80000000:
+                value -= 0x100000000
+            packed[word, row] = value
+    return packed
+
+
+def _reference_e2m_stage_one(weight, iters):
+    """Independent expression-based Stage I reference for bitwise parity."""
+
+    w = weight.float()
+    mu = w.mean(dim=1)
+    centered = w - mu[:, None]
+    delta = 0.75 * centered.abs().mean(dim=1)
+    trits = torch.sign(centered) * (centered.abs() > delta[:, None])
+    support = trits.abs().sum(dim=1).clamp_min(1e-8)
+    alpha = (trits * centered).sum(dim=1) / support
+    recon = alpha[:, None] * trits + mu[:, None]
+    for _ in range(iters):
+        mu = mu + (w - recon).mean(dim=1)
+        centered = w - mu[:, None]
+        support = trits.abs().sum(dim=1).clamp_min(1e-8)
+        alpha = (trits * centered).sum(dim=1) / support
+        threshold = 0.5 * alpha.abs()
+        trits = torch.sign(centered) * (centered.abs() > threshold[:, None])
+        recon = alpha[:, None] * trits + mu[:, None]
+    centered = w - mu[:, None]
+    support = trits.abs().sum(dim=1).clamp_min(1e-8)
+    alpha = (trits * centered).sum(dim=1) / support
+    recon = alpha[:, None] * trits + mu[:, None]
+    return trits, alpha, mu, recon
+
+
 def test_unpack_trits_boundary_codes_and_scratch(device):
     in_features = out_features = 2048
     trits = torch.zeros((out_features, in_features), dtype=torch.int8)
@@ -245,6 +292,68 @@ def test_unpack_trits_boundary_codes_and_scratch(device):
         decoded_invalid,
         torch.full((1, TRITS_PER_WORD), 2, dtype=torch.int8, device=device),
     )
+
+
+def test_pack_trits_bounds_widening_scratch_and_matches_oracle(device):
+    rows, cols = 1024, 2048
+    generator = torch.Generator().manual_seed(20261231)
+    trits = torch.randint(-1, 2, (rows, cols), dtype=torch.int8, generator=generator)
+    trits = trits.to(device)
+
+    peak, packed = _peak_mib(lambda: pack_trits(trits), trits)
+    assert peak <= 12, f"pack_trits peak {peak:.1f} MiB exceeds 12 MiB"
+    expected_head = _reference_pack_trits(trits[:4].cpu()).to(device)
+    assert torch.equal(packed[:, :4], expected_head)
+    assert torch.equal(unpack_trits(packed, cols), trits)
+
+
+def test_e2m_atq_bounds_stage_one_scratch_and_matches_reference(device):
+    rows, cols = 512, 4096
+    generator = torch.Generator().manual_seed(20261232)
+    weight = (torch.randn(rows, cols, generator=generator) * 0.5).to(device)
+    peak, actual = _peak_mib(lambda: e2m_atq(weight, None, iters=4), weight)
+    assert peak <= 42, f"e2m_atq peak {peak:.1f} MiB exceeds 42 MiB"
+    expected = _reference_e2m_stage_one(weight, 4)
+    for got, want in zip(actual, expected, strict=True):
+        assert torch.equal(got, want)
+
+
+def test_twla_block_quantize_reuses_weight_storage_for_reconstruction(device):
+    rows, cols = 512, 2048
+    generator = torch.Generator().manual_seed(20261233)
+    weight = (torch.randn(rows, cols, generator=generator) * 0.5).to(device)
+    original = weight.clone()
+    kwargs = {
+        "group_size": -1,
+        "blocksize": cols,
+        "e2m_iters": 4,
+        "metadata_dtype": torch.float16,
+    }
+    peak, result = _peak_mib(
+        lambda: twla_block_quantize(weight, None, None, **kwargs), weight
+    )
+    assert peak <= 28, f"twla_block_quantize peak {peak:.1f} MiB exceeds 28 MiB"
+    assert torch.equal(weight, original), "twla_block_quantize mutated its input"
+    groups = torch.arange(cols, device=device) // cols
+    expected = (
+        result["trits"].float() * result["scales"][:, groups]
+        + result["shifts"][:, groups]
+    )
+    assert torch.equal(result["reconstruction"], expected)
+
+
+def test_quantize_activation_bounds_padded_buffer_scratch(device):
+    rows, cols = 512, 4100
+    generator = torch.Generator().manual_seed(20261234)
+    x = (torch.randn(rows, cols, generator=generator) * 2.0).to(
+        device=device, dtype=torch.float16
+    )
+    peak, actual = _peak_mib(
+        lambda: quantize_activation(x, 4, group_size=128), x
+    )
+    assert peak <= 16, f"padded activation peak {peak:.1f} MiB exceeds 16 MiB"
+    expected = _reference_quantize(x.cpu(), 4, 128).to(device)
+    assert torch.equal(actual, expected)
 
 
 @pytest.mark.parametrize("group_size", [128, -1])

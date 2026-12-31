@@ -247,6 +247,17 @@ per-block path.
 
 Scratch lifetimes and measurements are in [TWLA column-feedback scratch](kernel-scratch-lifecycle.md#twla-column-feedback-scratch).
 
+### Quantization scratch bounds
+
+`twla_block_quantize` returns its reconstruction through the same mutable
+weight clone that the feedback pass updates, instead of allocating a second
+full-layer FP32 plane.  E2M Stage I reuses one row-product scratch beside the
+centered weights and ternary codes; `pack_trits` tiles its INT64 widening
+under an 8 MiB budget; and `quantize_activation` converts and pads a partial
+group into one owned FP32 buffer.  The operation order and outputs are
+unchanged.  See [TWLA quantization scratch](kernel-scratch-lifecycle.md#twla-quantization-scratch)
+for the before/after diagrams, peak measurements and regression nodes.
+
 ## Checkpoint layout
 
 Per quantized linear, stored in safetensors:
