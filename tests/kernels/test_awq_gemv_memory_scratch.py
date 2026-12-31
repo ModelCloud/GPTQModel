@@ -22,6 +22,7 @@ from gptqmodel.nn_modules.qlinear.gemv_fast_awq import (
 from gptqmodel.utils.arch import tuning_family
 from gptqmodel.utils.gemv import calculate_zeros_width
 from gptqmodel.utils.model_dequant import _dequantize_awq_gemv_fast
+from tests.kernels.blas_workspace import cuda_peak_bytes
 
 
 MIB = 1024 * 1024
@@ -61,19 +62,6 @@ def _cpu_peak_bytes(fn) -> tuple[int, torch.Tensor]:
         if live > peak:
             peak = live
     return peak, out
-
-
-def _cuda_peak_bytes(fn) -> tuple[int, torch.Tensor]:
-    with torch.inference_mode():
-        fn()
-    torch.cuda.synchronize()
-    torch.cuda.empty_cache()
-    torch.cuda.reset_peak_memory_stats()
-    baseline = torch.cuda.memory_allocated()
-    with torch.inference_mode():
-        out = fn()
-    torch.cuda.synchronize()
-    return torch.cuda.max_memory_allocated() - baseline, out
 
 
 def _gemv_buffers(out_features: int, in_features: int, seed: int):
@@ -385,17 +373,11 @@ def test_gemv_fast_portable_forward_peak_is_bounded():
     module = module.cuda()
     x = torch.randn(1, in_features, dtype=torch.float16, device="cuda")
 
-    with torch.inference_mode():
-        module(x)
-    torch.cuda.synchronize()
-    torch.cuda.empty_cache()
-    torch.cuda.reset_peak_memory_stats()
-    baseline = torch.cuda.memory_allocated()
+    peak, _ = cuda_peak_bytes(lambda: module(x))
+
+    # The workspace limit can change GEMM rounding. Compare under the caller's settings.
     with torch.inference_mode():
         actual = module(x)
-    torch.cuda.synchronize()
-    peak = torch.cuda.max_memory_allocated() - baseline
-
     expected = _gemv_fast_oracle(
         x, codes.cuda(), scales[:32].cuda(), qzeros[:32].cuda()
     ) + module.bias
@@ -433,17 +415,10 @@ def test_gemv_fast_portable_forward_peak_is_bounded_for_batched_rows():
     module = module.cuda()
     x = torch.randn(rows, in_features, dtype=torch.float16, device="cuda")
 
-    with torch.inference_mode():
-        module(x)
-    torch.cuda.synchronize()
-    torch.cuda.empty_cache()
-    torch.cuda.reset_peak_memory_stats()
-    baseline = torch.cuda.memory_allocated()
+    peak, _ = cuda_peak_bytes(lambda: module(x))
+
     with torch.inference_mode():
         actual = module(x)
-    torch.cuda.synchronize()
-    peak = torch.cuda.max_memory_allocated() - baseline
-
     expected = _gemv_fast_oracle(
         x, codes.cuda(), scales[:32].cuda(), qzeros[:32].cuda()
     ) + module.bias
@@ -780,7 +755,9 @@ def test_gemv_fast_legacy_forward_peak_is_bounded():
     module = module.cuda()
     x = torch.randn(rows, in_features, dtype=torch.float16, device="cuda")
 
-    peak, actual = _cuda_peak_bytes(lambda: module(x))
+    peak, _ = cuda_peak_bytes(lambda: module(x))
+    with torch.inference_mode():
+        actual = module(x)
     expected = _gemv_fast_oracle(
         x, codes.cuda(), scales[:32].cuda(), qzeros[:32].cuda()
     ) + module.bias
