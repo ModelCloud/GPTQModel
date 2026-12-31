@@ -15,12 +15,14 @@ class ViTMAEConfig(ViTConfig):
 
     def __post_init__(self, **kwargs):
         super().__post_init__(**kwargs)
-        if not 0 < self.mask_ratio <= 1:
-            raise ValueError("ViT-MAE requires a positive mask ratio up to one")
+        if not 0 <= self.mask_ratio <= 1:
+            raise ValueError("ViT-MAE mask ratio must be between zero and one")
+        if self.mask_ratio == 0 and self.architectures != ["ViTMAEModel"]:
+            raise ValueError("ViT-MAE reconstruction requires a positive mask ratio")
         if self.hidden_size % 4 or self.decoder_hidden_size % 4:
             raise ValueError("ViT-MAE position widths must be multiples of four")
-        if self.architectures and "ViTMAEForPreTraining" not in self.architectures:
-            raise ValueError("ViT-MAE requires a reconstruction decoder")
+        if self.architectures and self.architectures not in (["ViTMAEForPreTraining"], ["ViTMAEModel"]):
+            raise ValueError("ViT-MAE requires ViTMAEModel or ViTMAEForPreTraining")
 
     def decoder_config(self):
         return ViTConfig(

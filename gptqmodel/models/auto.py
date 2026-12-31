@@ -431,7 +431,7 @@ from .definitions.deit import DeiTFeaturesQModel, DeiTQModel  # noqa: E402
 from .definitions.videomae import VideoMAEQModel, videomae_definition  # noqa: E402
 from .definitions.vivit import VivitQModel, vivit_definition  # noqa: E402
 from .definitions.timesformer import TimesformerFeaturesQModel, TimesformerQModel  # noqa: E402
-from .definitions.vit_mae import ViTMAEQModel  # noqa: E402
+from .definitions.vit_mae import ViTMAEFeaturesQModel, ViTMAEQModel  # noqa: E402
 from .definitions.clip import CLIPQModel, CLIPVisionQModel  # noqa: E402
 from .definitions.xclip import XCLIPQModel  # noqa: E402
 from .definitions.flava import FlavaQModel  # noqa: E402
@@ -1455,6 +1455,8 @@ def select_model_definition(model_type: str, config) -> type:
         return TimesformerFeaturesQModel
     if model_type == "yolos" and getattr(config, "architectures", None) == ["YolosModel"]:
         return YolosFeaturesQModel
+    if model_type == "vit_mae" and getattr(config, "architectures", None) == ["ViTMAEModel"]:
+        return ViTMAEFeaturesQModel
     if model_type == "vit" and getattr(config, "architectures", None) == ["ViTModel"]:
         return ViTFeaturesQModel
     if model_type == "vit-hybrid" and getattr(config, "architectures", None) == ["ViTHybridModel"]:

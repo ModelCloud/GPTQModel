@@ -8,11 +8,21 @@ from torch import nn
 
 from ..depth_anything.modeling import DinoV2Embeddings
 from ..model_entry import TypedModelBase
-from ..runtime import ModelOutput, can_return_tuple
+from ..runtime import ModelOutput, can_return_tuple, capture_outputs
 from ..runtime import initialization as init
-from ..vit.modeling import ViTBackbone, ViTEncoder
-from .checkpoint import normalize_checkpoint_state
+from ..vit.checkpoint import normalize_checkpoint_state as normalize_vit_state
+from ..vit.modeling import ViTAttn, ViTEncoder, ViTLayer
+from .checkpoint import encoder_checkpoint_key, normalize_checkpoint_state
 from .configuration import ViTMAEConfig
+
+
+@dataclass
+class ViTMAEEncoderOutput(ModelOutput):
+    last_hidden_state: torch.Tensor | None = None
+    mask: torch.Tensor | None = None
+    ids_restore: torch.Tensor | None = None
+    hidden_states: tuple[torch.Tensor, ...] | None = None
+    attentions: tuple[torch.Tensor, ...] | None = None
 
 
 @dataclass
@@ -48,7 +58,7 @@ class ReconstructionDecoder(ViTEncoder):
         return self.prediction(self.final_layernorm(decoded))[:, 1:]
 
 
-class ViTMAEForPreTraining(TypedModelBase):
+class ViTMAEBase(TypedModelBase):
     config_class = ViTMAEConfig
     base_model_prefix = "vit"
     main_input_name = "pixel_values"
@@ -56,14 +66,6 @@ class ViTMAEForPreTraining(TypedModelBase):
     _supports_sdpa = True
     _supports_attention_backend = True
     _no_split_modules = ["ViTLayer"]
-    _normalize_checkpoint_state_dict = staticmethod(normalize_checkpoint_state)
-
-    def __init__(self, config):
-        super().__init__(config)
-        self.vit = ViTBackbone(config)
-        self.vit.embedder.position_embedding.requires_grad_(False)
-        self.decoder = ReconstructionDecoder(config)
-        self.post_init()
 
     def _init_weights(self, module):
         super()._init_weights(module)
@@ -84,6 +86,52 @@ class ViTMAEForPreTraining(TypedModelBase):
     def get_input_embeddings(self):
         return None
 
+
+class ViTMAEModel(ViTMAEBase):
+    _can_record_outputs = {"attentions": ViTAttn, "hidden_states": ViTLayer}
+
+    def __init__(self, config):
+        super().__init__(config)
+        self.embedder = DinoV2Embeddings(config)
+        self.embedder.position_embedding.requires_grad_(False)
+        self.encoder = ViTEncoder(config)
+        self.final_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
+        self.post_init()
+
+    @staticmethod
+    def _normalize_checkpoint_state_dict(state):
+        return normalize_vit_state(state, key_fn=encoder_checkpoint_key)
+
+    @can_return_tuple
+    @capture_outputs(tie_last_hidden_states=False)
+    def forward(self, pixel_values, noise=None, **kwargs):
+        if pixel_values.shape[1:] != (self.config.channels, self.config.image_size, self.config.image_size):
+            raise ValueError("ViT-MAE requires batched pixels at the configured image size")
+        tokens = self.embedder(pixel_values)
+        batch, count = tokens.size(0), tokens.size(1) - 1
+        if noise is None:
+            noise = torch.rand(batch, count, device=tokens.device)
+        if noise.shape != (batch, count):
+            raise ValueError("Provide one noise value per image patch")
+        keep = int(count * (1 - self.config.mask_ratio))
+        order = noise.to(tokens.device).argsort(dim=1, stable=True)
+        restore = order.argsort(dim=1, stable=True)
+        mask = (restore >= keep).float()
+        visible = _select(tokens[:, 1:], order[:, :keep])
+        sequence = torch.cat((tokens[:, :1], visible), dim=1)
+        hidden = self.encoder(sequence).last_hidden_state
+        return ViTMAEEncoderOutput(last_hidden_state=self.final_layernorm(hidden), mask=mask, ids_restore=restore)
+
+
+class ViTMAEForPreTraining(ViTMAEBase):
+    _normalize_checkpoint_state_dict = staticmethod(normalize_checkpoint_state)
+
+    def __init__(self, config):
+        super().__init__(config)
+        self.vit = ViTMAEModel(config)
+        self.decoder = ReconstructionDecoder(config)
+        self.post_init()
+
     def patchify(self, pixels):
         patch = self.config.patch_size
         side = self.config.image_size // patch
@@ -98,22 +146,9 @@ class ViTMAEForPreTraining(TypedModelBase):
 
     @can_return_tuple
     def forward(self, pixel_values, noise=None, **kwargs):
-        if pixel_values.shape[1:] != (self.config.channels, self.config.image_size, self.config.image_size):
-            raise ValueError("ViT-MAE requires batched pixels at the configured image size")
-        tokens = self.vit.embedder(pixel_values)
-        batch, count = tokens.size(0), tokens.size(1) - 1
-        if noise is None:
-            noise = torch.rand(batch, count, device=tokens.device)
-        if noise.shape != (batch, count):
-            raise ValueError("Provide one noise value per image patch")
-        keep = int(count * (1 - self.config.mask_ratio))
-        order = noise.to(tokens.device).argsort(dim=1, stable=True)
-        restore = order.argsort(dim=1, stable=True)
-        mask = (restore >= keep).float()
-        visible = _select(tokens[:, 1:], order[:, :keep])
-        sequence = torch.cat((tokens[:, :1], visible), dim=1)
-        hidden = self.vit.encoder(sequence).last_hidden_state
-        logits = self.decoder(self.vit.final_layernorm(hidden), restore)
+        encoded = self.vit(pixel_values, noise=noise, return_dict=True)
+        mask, restore = encoded.mask, encoded.ids_restore
+        logits = self.decoder(encoded.last_hidden_state, restore)
         target = self.patchify(pixel_values).to(logits.device)
         if self.config.norm_pix_loss:
             variance, mean = torch.var_mean(target, dim=-1, keepdim=True)
