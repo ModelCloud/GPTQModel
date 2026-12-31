@@ -2106,6 +2106,11 @@ def _dequantize_awq_gemv_fast(
         if tile.dtype != torch.int16:
             tile = tile.to(torch.int16)
         words = tile.reshape(stop - start, blocks, 64)
+        # A strided checkpoint buffer (for example, one loaded with
+        # ``assign=True``) can leave a non-unit last stride after reshape,
+        # which the byte view below rejects.  Copy only the bounded tile.
+        if words.stride(-1) != 1:
+            words = words.contiguous()
         packed_bytes = words.view(torch.uint8)
         nibbles = torch.empty(
             (stop - start, blocks, 128, 2),

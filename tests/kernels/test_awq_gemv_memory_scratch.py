@@ -16,6 +16,7 @@ from torch.profiler import ProfilerActivity, profile
 from gptqmodel.nn_modules.qlinear.gemv_awq import AwqGEMVTorchLinear
 from gptqmodel.nn_modules.qlinear.gemv_fast_awq import (
     AwqGEMVFastTorchLinear,
+    LLMAwqTorchLinear,
     pack_intweight,
 )
 from gptqmodel.utils.arch import tuning_family
@@ -523,6 +524,92 @@ def test_gemv_fast_portable_non_tileable_bias_keeps_full_path():
     expected = expected.to(x.dtype)
     assert actual.shape == (rows, out_features)
     assert actual.dtype == x.dtype
+    assert torch.equal(actual, expected)
+
+
+@pytest.mark.cpu
+@pytest.mark.parametrize(
+    "kernel_cls,zeros_name",
+    [
+        pytest.param(AwqGEMVFastTorchLinear, "qzeros", id="gemv_fast"),
+        pytest.param(LLMAwqTorchLinear, "scaled_zeros", id="llm_awq"),
+    ],
+)
+@pytest.mark.parametrize("assign", [False, True], ids=["copy", "assign"])
+def test_gemv_fast_portable_forward_accepts_strided_qweight(
+    kernel_cls, zeros_name, assign
+):
+    in_features = out_features = 128
+
+    def layer():
+        return kernel_cls(
+            bits=4,
+            group_size=GROUP_SIZE,
+            sym=False,
+            desc_act=False,
+            in_features=in_features,
+            out_features=out_features,
+            bias=False,
+            register_buffers=True,
+        ).eval()
+
+    state = layer().state_dict()
+    qweight = torch.empty(
+        (in_features, out_features // 4), dtype=torch.int16
+    ).t()
+    qweight[0::2].fill_(0x4321)
+    qweight[1::2].fill_(0x2222)
+    assert qweight.stride() == (1, 32) and not qweight.is_contiguous()
+    state["qweight"] = qweight
+    state[zeros_name].fill_(-1)
+    state["scales"].fill_(1)
+
+    module = layer()
+    module.load_state_dict(state, assign=assign)
+    module.post_init()
+    if assign:
+        assert module.qweight.stride() == (1, 32)
+
+    x = torch.ones(1, in_features, dtype=torch.float16)
+    with torch.inference_mode():
+        actual = module(x)
+
+    # A 0x4321 packed row has nibble lanes [1, 2, 3, 4] (mean 2.5); a 0x2222
+    # row has lanes [2, 2, 2, 2]. With offset -1 and unit scale, every output
+    # row of a block sums to 128 * (mean - 1): 192 or 128 respectively.
+    block = torch.tensor([192.0] * 4 + [128.0] * 4, dtype=torch.float16)
+    expected = block.repeat(out_features // 8).unsqueeze(0)
+    assert actual.dtype == x.dtype and actual.shape == (1, out_features)
+    assert torch.equal(actual, expected)
+
+
+@pytest.mark.cpu
+@pytest.mark.parametrize("layout", ["transposed", "column_slice"])
+def test_gemv_fast_dequant_accepts_strided_qweight(layout):
+    in_features = out_features = 128
+    _, qweight, qzeros, scales = _gemv_fast_buffers(
+        out_features, in_features, seed=79
+    )
+    if layout == "transposed":
+        strided = torch.empty(
+            (in_features, out_features // 4), dtype=qweight.dtype
+        ).t()
+    else:
+        wide = torch.empty(
+            (out_features // 4, in_features * 2), dtype=qweight.dtype
+        )
+        strided = wide[:, ::2]
+    strided.copy_(qweight)
+    assert strided.shape == qweight.shape
+    assert strided.stride(-1) != 1
+    assert torch.equal(strided, qweight)
+
+    actual = _dequantize_awq_gemv_fast(
+        strided, qzeros, scales, bits=4, group_size=GROUP_SIZE
+    )
+    expected = _reference_dequantize_awq_gemv_fast(
+        qweight, qzeros, scales, bits=4, group_size=GROUP_SIZE
+    )
     assert torch.equal(actual, expected)
 
 
