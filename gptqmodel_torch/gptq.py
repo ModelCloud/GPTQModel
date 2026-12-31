@@ -175,26 +175,27 @@ class GPTQLinear(nn.Module):
             return torch.empty((*x.shape[:-1], 0), dtype=x.dtype, device=x.device)
         if x.numel() == 0:
             # Empty batches skip the tile loop, but still enforce input preconditions.
-            if x.ndim == 0 or x.shape[-1] != self.in_features:
+            if x.shape[-1] != self.in_features:
                 raise ValueError(
                     f"Expected input with last dimension {self.in_features}, got shape {tuple(x.shape)}."
                 )
+            if self.in_features == 0:
+                raise ValueError("GPTQLinear requires positive input width")
             if x.device != self.qweight.device:
                 raise RuntimeError(
                     f"Expected all tensors to be on the same device, but found "
                     f"{self.qweight.device} and {x.device}."
                 )
-            if torch.is_grad_enabled() and (
-                x.requires_grad or (self.bias is not None and self.bias.requires_grad)
-            ):
-                # A zero-width weight keeps autograd connected without decoding any tiles.
-                weight = x.new_empty((self.out_features, 0))
-                bias = self.bias.to(x.dtype) if self.bias is not None else None
-                with torch.autocast(x.device.type, enabled=False):
-                    return torch.nn.functional.linear(x[..., :0], weight, bias)
-            return torch.empty(
-                (*x.shape[:-1], self.out_features), dtype=x.dtype, device=x.device
-            )
+            torch.finfo(x.dtype)  # Apply the same dtype check as the tiled path.
+            shape = (*x.shape[:-1], self.out_features)
+            if not torch.is_grad_enabled():
+                return x.new_empty(shape)
+            output = x.reshape(shape).clone() if x.requires_grad else x.new_empty(shape)
+            # Empty slices give trainable operands shaped zero grads without reading their values.
+            for operand in (self.scales, self.bias):
+                if operand is not None and operand.requires_grad:
+                    output = output + operand[:0].sum(dtype=x.dtype)
+            return output
         # Tile outputs so peak expanded weight memory stays bounded on wide FFNs.
         tile = max(8, 8 * ((2**20 // self.in_features) // 8))
         groups = self.g_idx.long()
