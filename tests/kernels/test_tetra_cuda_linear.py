@@ -110,9 +110,7 @@ def test_fused_kernel_matches_torch_oracle(in_features, out_features, dtype):
 @pytest.mark.parametrize("in_features", (24, 40, 56))
 def test_fused_chunk_mix_respects_rotation_bounds(in_features):
     linear = nn.Linear(in_features, 65, bias=False)
-    reference, fused = _build_pair(
-        linear, _synthetic_result(in_features, linear.out_features), torch.float32
-    )
+    reference, fused = _build_pair(linear, _synthetic_result(in_features, linear.out_features), torch.float32)
     reference, fused = reference.to("cuda"), fused.to("cuda")
 
     # The view is a complete, contiguous rotation matrix. The next elements
@@ -120,7 +118,7 @@ def test_fused_chunk_mix_respects_rotation_bounds(in_features):
     small = fused.rotation_small
     padding = small.new_full((8 - fused.rotation_k,), float("nan"))
     storage = torch.cat((small.flatten(), padding))
-    fused.rotation_small = storage[:small.numel()].view_as(small)
+    fused.rotation_small = storage[: small.numel()].view_as(small)
 
     x = torch.randn(3, in_features, device="cuda")
     with torch.inference_mode():
@@ -233,9 +231,14 @@ def test_fused_forward_retains_no_dense_weight():
         "bias",
     }
     for name, value in fused.__dict__.items():
-        if isinstance(value, torch.Tensor) and value.dim() == 2 and value.shape == (
-            fused.out_features,
-            fused.in_features,
+        if (
+            isinstance(value, torch.Tensor)
+            and value.dim() == 2
+            and value.shape
+            == (
+                fused.out_features,
+                fused.in_features,
+            )
         ):
             pytest.fail(f"TetraCudaLinear retained a dense weight in `{name}`")
     for name, _ in fused.named_buffers():
@@ -291,9 +294,7 @@ def test_oversize_tiles_take_the_portable_fallback(in_features):
 def test_explicit_backend_resolves_to_the_fused_kernel():
     from gptqmodel.utils import importer
 
-    assert importer.get_kernel_for_backend(
-        BACKEND.TETRA_CUDA, METHOD.TETRA, FORMAT.TETRA
-    ) is TetraCudaLinear
+    assert importer.get_kernel_for_backend(BACKEND.TETRA_CUDA, METHOD.TETRA, FORMAT.TETRA) is TetraCudaLinear
     from gptqmodel.utils.backend import normalize_backend
 
     for old in ("tetra_triton", BACKEND.TRITON):
@@ -376,14 +377,13 @@ def test_native_forward_rejects_short_checkpoint_buffers():
 def _layout_mode(x):
     from gptqmodel.quantization.tetra_cuda_kernel import _layout
 
-    _, mode, *_ = _layout(x, x.shape[-1], x.numel() // x.shape[-1])
+    _, mode, *_ = _layout(x, x.shape[-1])
     return mode
 
 
 def test_strided_layout_modes():
     from gptqmodel.quantization.tetra_cuda_kernel import (
         _CONTIGUOUS,
-        _ROW_STRIDE_MIN_ROWS,
         _ROW_STRIDES,
         _STRIDED_ROWS,
     )
@@ -401,14 +401,27 @@ def test_strided_layout_modes():
     transposed = torch.randn(32, 2, width).transpose(0, 1)
     assert _layout_mode(transposed) == _ROW_STRIDES
 
-    # Small non-viewable batches keep the short contiguous staging copy.
+    # Small non-viewable batches are read in place instead of staging a copy.
     small = torch.randn(2, 2, width).transpose(0, 1)
-    assert small.numel() // width < _ROW_STRIDE_MIN_ROWS
-    assert _layout_mode(small) == _CONTIGUOUS
+    assert _layout_mode(small) == _ROW_STRIDES
 
-    # More than four leading dimensions also stage.
+    # Size-one dimensions drop and contiguous leading runs merge before the
+    # effective dimension count is compared with the kernel layout limit.
     rank_six = torch.randn(2, 2, 2, 2, 2, width).permute(1, 0, 2, 3, 4, 5)
-    assert _layout_mode(rank_six) == _CONTIGUOUS
+    assert _layout_mode(rank_six) == _ROW_STRIDES
+
+    # Eight effective leading dimensions still resolve in the kernel.
+    deep = torch.randn(*([2] * 8), width).permute(1, 0, 3, 2, 5, 4, 7, 6, 8)
+    assert _layout_mode(deep) == _ROW_STRIDES
+
+    # Seventeen effective leading dimensions exceed the bounded kernel layout
+    # and keep the defensive contiguous copy.
+    huge = torch.empty(*([2] * 17), 4, dtype=torch.uint8)
+    order = []
+    for index in range(0, 16, 2):
+        order.extend((index + 1, index))
+    order.extend((16, 17))
+    assert _layout_mode(huge.permute(*order)) == _CONTIGUOUS
 
 
 def _peak_bytes(fn) -> int:
@@ -436,6 +449,13 @@ def _layout_input(layout, rows, width, dtype):
         return torch.randn(2, 2, rows // 4, width, dtype=dtype).permute(1, 0, 2, 3)
     if layout == "transposed_6d":
         return torch.randn(2, 2, 2, 2, 2, width, dtype=dtype).permute(1, 0, 2, 3, 4, 5)
+    if layout == "transposed_8d":
+        return torch.randn(*([2] * 8), width, dtype=dtype).permute(1, 0, 3, 2, 5, 4, 7, 6, 8)
+    if layout == "deep_rank":
+        if rows < 16 or rows % 16:
+            raise AssertionError("deep_rank requires a multiple of 16 rows")
+        inner = rows // 16
+        return torch.randn(2, 2, 2, 2, inner, width, dtype=dtype).permute(1, 0, 3, 2, 4, 5)
     raise AssertionError(layout)
 
 
@@ -445,9 +465,13 @@ def _layout_input(layout, rows, width, dtype):
     (
         ("row_strided", 64),
         ("expanded_rows", 64),
+        ("transposed_3d", 16),
         ("transposed_3d", 64),
         ("transposed_4d", 64),
         ("transposed_6d", 32),
+        ("transposed_8d", 256),
+        ("deep_rank", 16),
+        ("deep_rank", 512),
     ),
 )
 @pytest.mark.parametrize("dtype", (torch.float16, torch.float32))
@@ -481,6 +505,33 @@ def test_strided_forward_does_not_stage_full_activation(layout):
     # The pre-fix forward allocated a full activation copy beside the output
     # (2x output bytes here).  The direct kernel reads the strided layout.
     assert peak <= output_bytes + 512 * 1024, f"strided forward peak was {peak / 2**20:.1f} MiB"
+
+
+@requires_gpu
+@pytest.mark.parametrize(
+    "layout,rows",
+    (
+        ("transposed_3d", 16),
+        ("deep_rank", 32),
+        ("deep_rank", 512),
+    ),
+)
+def test_small_and_deep_layouts_do_not_stage_full_activation(layout, rows):
+    in_features, out_features = 2048, 2048
+    linear = nn.Linear(in_features, out_features, bias=False)
+    _, fused = _build_pair(linear, _synthetic_result(in_features, out_features), torch.float16)
+    fused = fused.cuda()
+    source = _layout_input(layout, rows, in_features, torch.float16).cuda()
+    output_bytes = rows * out_features * 2
+    with torch.inference_mode():
+        expected = fused(source.contiguous())
+        actual = fused(source)
+        assert torch.equal(actual, expected)
+        peak = _peak_bytes(lambda: fused(source))
+    # The base forward staged a full activation copy beside the output.  The
+    # direct kernel reads small non-viewable batches and deeper leading layouts
+    # in place, so the peak stays near the output alone.
+    assert peak <= output_bytes + output_bytes // 2, f"{layout} {rows}-row forward peak was {peak / 2**20:.1f} MiB"
 
 
 def _cuda_input_width(kind, in_features):
