@@ -732,3 +732,85 @@ def test_gemv_fast_cpu_legacy_forward_peak_is_bounded():
         / expected.double().norm()
     ).item()
     assert relative <= 2e-3, f"GEMV_FAST CPU legacy relative error {relative}"
+
+
+@pytest.mark.cpu
+@pytest.mark.parametrize("out_features", [1088, 2048])
+def test_portable_gemv_forward_tiled_bias_exact_and_partial_tiles(out_features):
+    dtype = torch.float16
+    in_features = 1024
+    qweight, qzeros, scales = _gemv_buffers(out_features, in_features, seed=79)
+    module = AwqGEMVTorchLinear(
+        bits=4,
+        group_size=GROUP_SIZE,
+        sym=False,
+        desc_act=False,
+        in_features=in_features,
+        out_features=out_features,
+        bias=True,
+        dtype=dtype,
+        pack_dtype=torch.int32,
+        register_buffers=True,
+    ).eval()
+    bias = (torch.arange(out_features, dtype=dtype) % 7) - 3.0
+    with torch.no_grad():
+        module.qweight.copy_(qweight)
+        module.qzeros.copy_(qzeros)
+        module.scales.copy_(scales)
+        module.bias.copy_(bias)
+    module.post_init()
+
+    generator = torch.Generator().manual_seed(83)
+    x = torch.randn((2, 3, in_features), generator=generator, dtype=dtype)
+    weight = _gemv_weight(qweight, qzeros, scales)
+    expected = (
+        torch.matmul(x.reshape(-1, in_features).float(), weight.t().contiguous())
+        + bias.float()
+    ).to(dtype).reshape(2, 3, out_features)
+
+    with torch.inference_mode():
+        actual = module(x)
+        second = module(x)
+
+    assert actual.dtype == dtype and actual.shape == expected.shape
+    assert torch.equal(actual, expected)
+    assert torch.equal(second, expected)
+
+
+@pytest.mark.cpu
+def test_portable_gemv_forward_tiled_fp64_bias_preserves_low_bits():
+    in_features = 1024
+    out_features = 1088
+    module = AwqGEMVTorchLinear(
+        bits=4,
+        group_size=GROUP_SIZE,
+        sym=False,
+        desc_act=False,
+        in_features=in_features,
+        out_features=out_features,
+        bias=True,
+        pack_dtype=torch.int32,
+        register_buffers=True,
+    ).eval()
+    with torch.no_grad():
+        module.qweight.fill_(0x22222222)
+        module.qzeros.fill_(0x11111111)
+        module.scales.fill_(1)
+    # 16384 * 1024 = 2^24 (exact in FP32); +/- 0.25..0.75 drops out if bias is
+    # narrowed to FP32 before cancellation.
+    deltas = ((torch.arange(out_features, dtype=torch.float64) % 7) - 3.0) * 0.25
+    module.bias = -torch.full((out_features,), 2.0**24, dtype=torch.float64) + deltas
+    module.post_init()
+
+    x = torch.full((1, in_features), 16384.0, dtype=torch.float16)
+    expected = deltas.to(torch.float16).reshape(1, out_features)
+    narrowed = (torch.full((1, out_features), 2.0**24, dtype=torch.float32) + module.bias.float()).to(
+        torch.float16
+    )
+
+    with torch.inference_mode():
+        actual = module(x)
+
+    assert actual.dtype == torch.float16 and actual.shape == (1, out_features)
+    assert torch.equal(actual, expected)
+    assert not torch.equal(actual, narrowed)
