@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Native Wav2Vec2 acoustic encoder, CTC decoder and audio classifier."""
 
+from dataclasses import dataclass
+
 import torch
 from torch import nn
 
@@ -16,6 +18,7 @@ from ..runtime import (
     CausalLMOutput,
     GenerationMixin,
     GradientCheckpointingLayer,
+    ModelOutput,
     OutputRecorder,
     SequenceClassifierOutput,
     TokenClassifierOutput,
@@ -88,7 +91,8 @@ class Wav2Vec2FeatureProjection(nn.Module):
         self.dropout = nn.Dropout(config.feat_proj_dropout)
 
     def forward(self, state):
-        return self.dropout(self.projection(self.layernorm(state)))
+        features = self.layernorm(state)
+        return self.dropout(self.projection(features)), features
 
 
 class Wav2Vec2PositionEmbedding(nn.Module):
@@ -205,7 +209,16 @@ class Wav2Vec2MaskEmbedding(nn.Module):
         return torch.where(mask[..., None], self.weight.to(state), state)
 
 
+@dataclass
+class Wav2Vec2BaseModelOutput(ModelOutput):
+    last_hidden_state: torch.Tensor
+    extract_features: torch.Tensor | None = None
+    hidden_states: tuple[torch.Tensor, ...] | None = None
+    attentions: tuple[torch.Tensor, ...] | None = None
+
+
 class Wav2Vec2Model(TypedModelBase):
+    return_extract_features = True
     config_class = Wav2Vec2Config
     encoder_class = Wav2Vec2Encoder
     feature_projection_class = Wav2Vec2FeatureProjection
@@ -240,13 +253,22 @@ class Wav2Vec2Model(TypedModelBase):
         lengths = self.feature_lengths(attention_mask.sum(-1))
         return torch.arange(frames, device=lengths.device) < lengths[:, None]
 
+    @can_return_tuple
     @merge_with_config_defaults
     def forward(self, input_values, attention_mask=None, mask_time_indices=None, **kwargs):
-        state = self.feature_projection(self.feature_encoder(input_values))
+        state, features = self.feature_projection(self.feature_encoder(input_values))
         if self.config.apply_spec_augment and mask_time_indices is not None and self.mask_embedding is not None:
             state = self.mask_embedding(state, mask_time_indices)
         mask = None if attention_mask is None else self.feature_mask(attention_mask, state.size(1))
-        return self.encoder(state, attention_mask=mask, **kwargs)
+        output = self.encoder(state, attention_mask=mask, **kwargs)
+        if not self.return_extract_features:
+            return output
+        return Wav2Vec2BaseModelOutput(
+            last_hidden_state=output.last_hidden_state,
+            extract_features=features,
+            hidden_states=output.hidden_states,
+            attentions=output.attentions,
+        )
 
 
 class Wav2Vec2ForCTC(TypedModelBase, GenerationMixin):
