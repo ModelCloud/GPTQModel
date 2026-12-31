@@ -7,12 +7,24 @@ from pathlib import Path
 import pytest
 import torch
 
-from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, DtypeConfig, EagerAttn, GPTQConfig, GPTQModel, HubConfig
-from gptqmodel.models.definitions.vit_mae import ViTMAEQModel
+from gptqmodel import (
+    ATTN,
+    BACKEND,
+    AWQConfig,
+    CalibrationConfig,
+    DtypeConfig,
+    EagerAttn,
+    FlexAttn,
+    GPTQConfig,
+    GPTQModel,
+    HubConfig,
+    SDPAttn,
+)
+from gptqmodel.models.definitions.vit_mae import ViTMAEFeaturesQModel, ViTMAEQModel
 from gptqmodel.models.module_plan import ModulePlan
-from gptqmodel.models.ports.vit_mae.checkpoint import checkpoint_key
+from gptqmodel.models.ports.vit_mae.checkpoint import checkpoint_key, encoder_checkpoint_key
 from gptqmodel.models.ports.vit_mae.configuration import ViTMAEConfig
-from gptqmodel.models.ports.vit_mae.modeling import ViTMAEForPreTraining
+from gptqmodel.models.ports.vit_mae.modeling import ViTMAEForPreTraining, ViTMAEModel
 from gptqmodel.weight_loader import safe_open
 
 
@@ -37,7 +49,9 @@ def test_vit_mae_released_projection_plan():
         model = ViTMAEForPreTraining(config)
     assert len(model.state_dict()) == 334
     assert model.decoder.prediction.weight.shape == (768, 512)
-    plan = ModulePlan.from_tree(ViTMAEQModel.module_tree)
+    assert len(model.vit.state_dict()) == 198
+    assert ViTMAEFeaturesQModel.module_tree == ViTMAEQModel.module_tree[1:]
+    plan = ModulePlan.from_tree(ViTMAEFeaturesQModel.module_tree)
     for layer in model.vit.encoder.layers:
         owners = {name.rsplit(".", 1)[0] for name in layer.state_dict()}
         assert {name for name in owners if plan.find(name).quantize} == _PROJECTIONS
@@ -61,8 +75,62 @@ def test_vit_mae_matches_reference(normalize):
         native(pixels, noise=noise[:, 1:])
 
 
+@pytest.mark.parametrize("ratio", [0.0, 0.75])
+@torch.inference_mode()
+def test_vit_mae_encoder_matches_reference(ratio):
+    oracle = pytest.importorskip("transformers", minversion="5.26.0")
+    opts = {**_TINY, "attn_implementation": "eager", "architectures": ["ViTMAEModel"], "mask_ratio": ratio}
+    reference = oracle.ViTMAEModel(oracle.ViTMAEConfig(**opts)).eval()
+    native = ViTMAEModel(ViTMAEConfig(**opts)).eval()
+    native.load_state_dict({encoder_checkpoint_key(key): value for key, value in reference.state_dict().items()}, strict=True)
+    pixels = torch.linspace(-1, 1, 1536).reshape(2, 3, 16, 16)
+    noise = torch.rand(2, 16, generator=torch.Generator().manual_seed(33))
+    actual = native(pixels, noise=noise, output_attentions=True, output_hidden_states=True)
+    expected = reference(pixels, noise=noise, output_attentions=True, output_hidden_states=True)
+    assert actual.keys() == expected.keys()
+    for key in expected:
+        torch.testing.assert_close(actual[key], expected[key], rtol=2e-5, atol=2e-6)
+
+
+def test_vit_mae_reconstruction_requires_masked_patches():
+    with pytest.raises(ValueError, match="positive mask ratio"):
+        ViTMAEConfig(**_TINY, mask_ratio=0.0)
+
+
+@pytest.mark.parametrize("bare", [True, False])
+@torch.inference_mode()
+def test_vit_mae_feature_checkpoint(tmp_path, bare):
+    dense = ViTMAEForPreTraining(ViTMAEConfig(**_TINY, attn_implementation="eager")).eval()
+    source = dense.vit if bare else dense
+    state = {name.replace("embedder.class_embedding", "embeddings.cls_token"): value
+             for name, value in source.state_dict().items()}
+    source.save(tmp_path, state_dict=state)
+    config = tmp_path / "config.json"
+    config.write_text(json.dumps({**json.loads(config.read_text()), "architectures": ["ViTMAEModel"]}))
+    (tmp_path / "preprocessor_config.json").write_text(json.dumps({"size": 16, "crop_size": 16}))
+    with pytest.raises(ValueError, match="vit_mae does not support"):
+        GPTQModel.load(tmp_path, device="cpu", backend=BACKEND.TORCH, attn=FlexAttn())
+    model = GPTQModel.load(
+        tmp_path, device="cpu", backend=BACKEND.TORCH, attn=SDPAttn() if bare else EagerAttn(),
+        dtypes=DtypeConfig(compute=torch.float32),
+    )
+    assert model.attn is (ATTN.SDPA if bare else ATTN.EAGER)
+    assert type(model) is ViTMAEFeaturesQModel
+    assert type(model.model) is ViTMAEModel
+    torch.testing.assert_close(model.model.state_dict(), dense.vit.state_dict(), rtol=0, atol=0)
+    pixels = torch.linspace(-1, 1, 1536).reshape(2, 3, 16, 16)
+    noise = torch.rand(2, 16, generator=torch.Generator().manual_seed(143))
+    actual = model(pixel_values=pixels, noise=noise)
+    assert actual.last_hidden_state.shape == (2, 5, 32)
+    torch.testing.assert_close(actual.ids_restore, noise.argsort(1).argsort(1))
+    torch.testing.assert_close(actual.mask, (actual.ids_restore >= 4).float())
+    logits = dense.decoder(actual.last_hidden_state, actual.ids_restore)
+    torch.testing.assert_close(logits, dense(pixels, noise=noise).logits)
+
+
 @pytest.mark.parametrize("recipe", [GPTQConfig, AWQConfig])
-def test_vit_mae_packed_reload(tmp_path, recipe):
+@pytest.mark.parametrize("features", [False, True])
+def test_vit_mae_packed_reload(tmp_path, recipe, features):
     source = tmp_path / "variants/base"
     dense = ViTMAEForPreTraining(ViTMAEConfig(**_TINY)).eval().bfloat16()
     state = dense.state_dict()
@@ -73,6 +141,9 @@ def test_vit_mae_packed_reload(tmp_path, recipe):
     )
     assert set(map(checkpoint_key, state)) == set(dense.state_dict())
     dense.save(source, state_dict=state)
+    if features:
+        config = source / "config.json"
+        config.write_text(json.dumps({**json.loads(config.read_text()), "architectures": ["ViTMAEModel"]}))
     (source / "preprocessor_config.json").write_text(json.dumps({"size": 16, "crop_size": 16}), encoding="utf-8")
     options = {"backend": BACKEND.TORCH, "attn": EagerAttn(), "dtypes": DtypeConfig(compute=torch.bfloat16)}
     quant = recipe(bits=4, group_size=16, device="cpu", fallback=None)
@@ -83,10 +154,13 @@ def test_vit_mae_packed_reload(tmp_path, recipe):
     working.quantize(CalibrationConfig(dataset=rows, batch_size=1, min_length=1), backend=BACKEND.TORCH)
     dest = tmp_path / "packed"
     working.save(dest)
-    paths = {f"vit.encoder.layers.{idx}.{name}" for idx in range(2) for name in _PROJECTIONS}
+    prefix = "" if features else "vit."
+    paths = {f"{prefix}encoder.layers.{idx}.{name}" for idx in range(2) for name in _PROJECTIONS}
     with safe_open(dest / "model.safetensors", framework="pt") as tensors:
         assert {name.removesuffix(".qweight") for name in tensors.keys() if name.endswith(".qweight")} == paths
-        for key, weight in dense.state_dict().items():
+        if features:
+            assert not any(name.startswith("decoder.") for name in tensors.keys())
+        for key, weight in (dense.vit if features else dense).state_dict().items():
             if key.removesuffix(".weight") not in paths:
                 torch.testing.assert_close(tensors.get_tensor(key), weight, rtol=0, atol=0)
     packed = GPTQModel.load(dest, device="cpu", hub=HubConfig(offline=True), **options)
@@ -95,4 +169,7 @@ def test_vit_mae_packed_reload(tmp_path, recipe):
     assert inputs.pixel_values.shape == (1, 3, 16, 16)
     inputs["noise"] = torch.rand(1, 16, generator=rng)
     with torch.inference_mode():
-        torch.testing.assert_close(packed(**inputs).logits, working(**inputs).logits, atol=0, rtol=0)
+        actual = packed(**inputs)
+        expected = working(**inputs)
+        for key in ("last_hidden_state" if features else "logits", "mask", "ids_restore"):
+            torch.testing.assert_close(actual[key], expected[key], atol=0, rtol=0)

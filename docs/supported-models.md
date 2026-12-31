@@ -1828,6 +1828,19 @@ prediction errors over those positions. Use dictionaries containing
 72 attention and MLP projections in the 12 encoder blocks. The patch
 embedding, normalization layers and complete reconstruction decoder stay dense.
 
+For standalone features, use a local copy of Base and set
+`"architectures": ["ViTMAEModel"]` in `config.json`. Keep the processor
+configuration with the weights. Load the directory with
+`model = GPTQModel.load(path, device="cpu")` and pass the same pixels and
+noise as above. At the default masking ratio, `output.last_hidden_state`
+contains the class token followed by 49 visible patches in noise order. Set
+`"mask_ratio": 0.0` in the encoder configuration and pass ascending noise
+values to retain all 196 patches in image order.
+`output.ids_restore` maps each original patch position to its shuffled rank.
+`output.mask` is one for each hidden patch. Encoder-only exports omit the
+reconstruction decoder. Use explicit noise for reproducible comparisons
+before and after quantization.
+
 ### X-CLIP Base
 
 Load [Microsoft X-CLIP Base](https://huggingface.co/microsoft/xclip-base-patch32/tree/a2e27a78a2b5d802e894b8a1ef14f3a8ce490963) with `model = GPTQModel.load("microsoft/xclip-base-patch32", device="cpu")`.
