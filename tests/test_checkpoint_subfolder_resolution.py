@@ -168,6 +168,35 @@ def test_shared_checkpoint_selection_materializes_without_model_frameworks(tmp_p
     subprocess.run([sys.executable, "-c", script, str(tmp_path)], cwd=Path(__file__).resolve().parents[1], check=True)
 
 
+def test_gptqmodel_torch_exports_resolve_lazily():
+    script = dedent("""
+        import sys
+
+        import gptqmodel_torch
+
+        names = {"KVBitsConfig", "CacheStats", "KVCacheConfig", "RadixConfig", "SealKVConfig", "TurboQuantConfig"}
+        assert names <= set(dir(gptqmodel_torch))
+        assert not hasattr(gptqmodel_torch, "does_not_exist")
+        assert "torch" not in sys.modules, "Discovering package exports loaded torch"
+        assert "gptqmodel_torch.kv_codec" not in sys.modules
+        assert "gptqmodel_torch.kv_policy" not in sys.modules
+        assert "gptqmodel_torch.paged_kv" not in sys.modules
+
+        from gptqmodel_torch import CacheStats, KVBitsConfig, KVCacheConfig, RadixConfig, SealKVConfig, TurboQuantConfig
+
+        codec = sys.modules["gptqmodel_torch.kv_codec"]
+        cache = sys.modules["gptqmodel_torch.paged_kv"]
+        assert KVBitsConfig is codec.KVBitsConfig
+        assert CacheStats is cache.CacheStats
+        policy = sys.modules["gptqmodel_torch.kv_policy"]
+        assert KVCacheConfig is policy.KVCacheConfig
+        assert RadixConfig is policy.RadixConfig
+        assert SealKVConfig is policy.SealKVConfig
+        assert TurboQuantConfig is policy.TurboQuantConfig
+    """)
+    subprocess.run([sys.executable, "-c", script], cwd=Path(__file__).resolve().parents[1], check=True)
+
+
 def test_loader_resolves_adapter_manifest_under_subfolder(tmp_path, monkeypatch):
     """`GPTQModel.load` must hand the subfolder root to the manifest resolver."""
     from gptqmodel.models.base import BaseQModel

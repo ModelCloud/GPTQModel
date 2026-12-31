@@ -704,8 +704,12 @@ class AQLM:
         # operands by the same power of two so squared errors neither overflow
         # nor vanish for extreme FP32/BF16 rows. Keep stored scales unchanged.
         magnitude = torch.maximum(weight32.abs().amax(dim=1), scales.abs())
-        exponent = torch.frexp(magnitude).exponent
-        factor = torch.ldexp(torch.ones_like(scales), (-exponent).clamp(-126, 126))
+        exponent = (-torch.frexp(magnitude).exponent).clamp(-126, 126)
+        # These powers are normal FP32 values with zero sign and fraction bits.
+        # Encode the biased exponent directly to avoid pow rounding on ROCm
+        # and ldexp's current-device dependency (#5263).
+        factor_bits = torch.bitwise_left_shift(exponent + 127, 23)
+        factor = factor_bits.view(torch.float32).to(dtype=scales.dtype)
         scaled_scales = scales * factor
         if beam_size <= 1:
             return self._greedy_search(

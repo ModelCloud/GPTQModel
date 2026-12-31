@@ -32,7 +32,7 @@ from packaging import version
 from torch.nn.modules.conv import _ConvNd
 
 from gptqmodel.kernel_capabilities import KERNEL_FEATURE, KERNEL_TRAIT
-from gptqmodel_torch.layout import is_transformers_conv1d
+from gptqmodel_torch.conv1d import is_conv1d
 from gptqmodel_torch.model_nodes import inherit_module_node
 from gptqmodel_torch.projection_bias import ProjectionBias
 
@@ -511,16 +511,24 @@ def nested_move_to(v, device, dtype: torch.dtype = None):
         return v
 
 
-def find_modules(module: nn.Module, layers=None, name: str="") -> Dict[str, nn.Module]:
+def find_modules(
+    module: nn.Module, layers=None, name: str = "", *, include_external_conv1d: bool = False,
+) -> Dict[str, nn.Module]:
+    """Find matching leaves by dotted path, optionally accepting the Conv1D layout."""
     if not layers:
         layers = SUPPORTS_MODULE_TYPES
 
-    if isinstance(module, tuple(layers)):
-       return {name: module}
+    if isinstance(module, tuple(layers)) or (include_external_conv1d and is_conv1d(module)):
+        return {name: module}
 
     res = {}
-    for name1, child in module.named_children():
-        res.update(find_modules(child, layers=layers, name=name + "." + name1 if name != "" else name1))
+    for child_name, child in module.named_children():
+        child_path = f"{name}.{child_name}" if name else child_name
+        res.update(
+            find_modules(
+                child, layers=layers, name=child_path, include_external_conv1d=include_external_conv1d,
+            )
+        )
     return res
 
 
@@ -934,7 +942,7 @@ def create_quant_module(
     elif isinstance(submodule, _ConvNd):
         in_features = submodule.in_channels
         out_features = submodule.out_channels
-    elif is_transformers_conv1d(submodule):
+    elif is_conv1d(submodule):
         in_features = submodule.weight.shape[0]
         out_features = submodule.weight.shape[1]
     elif isinstance(submodule, BaseQuantLinear):
@@ -1034,7 +1042,7 @@ def create_quant_module(
     if format == FORMAT.VPTQ:
         # Conv1D stores [in, out] in a dense checkpoint. Keep that layout
         # available to the writer after replacing the source projection.
-        new_layer.dense_weight_transposed = isinstance(submodule, Conv1D) or getattr(
+        new_layer.dense_weight_transposed = is_conv1d(submodule) or getattr(
             submodule, "dense_weight_transposed", False
         )
     if isinstance(new_layer, TorchQuantEmbeddings):

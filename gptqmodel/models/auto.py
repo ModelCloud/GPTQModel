@@ -12,8 +12,7 @@ from .._alloc_conf import apply_default_alloc_conf
 from ..utils.logger import setup_logger
 from ..utils.engram import EngramConfig, quantize_engrams
 from ..utils.leapquant import LeapQuantConfig
-from ..utils.sealkv import SealKVConfig
-from ..utils.turboquant import TurboQuantConfig
+from ..utils.kv_policy import KVCacheConfig
 from ..utils.quant_metadata import describe_unsupported_metadata, find_unsupported_metadata
 
 log = setup_logger()
@@ -1849,7 +1848,7 @@ class GPTQModel:
             tokenizer: Optional[TokenizerBase] = None,
             convert_bin: bool = False,
             engram: Optional[EngramConfig] = None,
-            kv: Optional[bool | TurboQuantConfig | SealKVConfig] = None,
+            kv: Optional[KVCacheConfig] = None,
             **kwargs,
     ):
         if dtypes is not None:
@@ -1881,7 +1880,7 @@ class GPTQModel:
         validate_checkpoint_auth(auth)
         ensure_nofile_limit()
         for key in (
-            "_dense_dtypes", "token", "use_auth_token", "torch_dtype", "quantize_config", "state_quant", "kv_quant",
+            "_dense_dtypes", "token", "use_auth_token", "torch_dtype", "quantize_config", "state_quant", "kv_quant", "kv_cache", "kv_config",
             "auto_bin_to_safetensor", "allow_remote_adapter", "adapter_revision", "adapter_sha256",
         ):
             if key in kwargs:
@@ -1891,9 +1890,9 @@ class GPTQModel:
         if dtype is not None:
             kwargs["dtype"] = dtype
         quantize_config = quant
-        if type(kv) is bool:
-            kv = SealKVConfig() if kv else None
-        if state is not None and kv is not None:
+        if kv is not None and not isinstance(kv, KVCacheConfig):
+            raise TypeError("kv must be a KVCacheConfig")
+        if state is not None and kv is not None and kv.quant is not None:
             raise ValueError(
                 "GPTQModel.load: `state` (LeapQuant) and `kv` "
                 "cannot be combined yet."
@@ -2099,7 +2098,7 @@ class GPTQModel:
         if state is not None:
             m.enable_state_quant(state)
         if kv is not None:
-            m.enable_kv_quant(kv)
+            m.configure_kv(kv)
 
         # Weight quantization does not change the cache, so state what context
         # costs as soon as a model is loaded for inference.

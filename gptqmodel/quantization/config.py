@@ -7487,6 +7487,7 @@ def _default_damp_auto_increment(method: METHOD) -> float:
         return 0.0
     if method in (
         METHOD.ADMMQ,
+        METHOD.AQLM,
         METHOD.QUANTEASE,
         METHOD.SIGNROUND,
         METHOD.VQROUND,
@@ -8529,6 +8530,12 @@ _UNAPPLIED_OPTION_RULES = (
         _damp_auto_increment_requested,
         "ADMM-Q damps the Hessian once with `damp_percent` and runs no incremental damp-recovery grid; "
         "leave `damp_auto_increment=0` (the default).",
+    ),
+    (
+        METHOD.AQLM,
+        "damp_auto_increment",
+        _damp_auto_increment_requested,
+        "AQLM does not run incremental damp recovery; leave `damp_auto_increment=0` (the default).",
     ),
     (
         METHOD.QUANTEASE,
@@ -14543,7 +14550,6 @@ class AQLMConfig(GPTQConfig):
         self.group_size = self.in_group_size
         if self.damp_percent is None:
             self.damp_percent = 0.0
-        self.damp_auto_increment = 0.0
         super().__post_init__()
 
 

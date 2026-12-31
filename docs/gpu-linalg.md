@@ -471,6 +471,28 @@ Torch on resident operands at batch sizes 8, 13, 24, and 32.
 PYTHONPATH=. python scripts/bench_gpu_qr.py --sweep-rectangular --iterations 3 --samples 7
 ```
 
+### Compact QR scratch
+
+The compact Householder factorization no longer allocates a full
+`batch x rows x columns` workspace beside Q and R. Square, wide and complete
+tall shapes write the packed reflectors into the R output storage, form Q into
+its own buffer, clear the lower triangle in place and return R as a
+transposed column-major view. Square and tall reduced shapes can instead write
+the packed reflectors into the Q buffer and overwrite them with the in-place Q
+formation kernel once every block has read the reflectors. Tall reduced shapes
+use that in-place path when the eliminated workspace is at least 1 MiB and the
+cooperative grid fits the device; smaller grids, tall reduced batches above 16,
+grids above 256 blocks and HIP tall reduced shapes retain the workspace. The
+layout and dtype of Q and R are unchanged, and both remain deterministic.
+
+On RTX 4090 and RTX 5090 the 98-cell and 95-cell dispatch sweeps showed no cell
+slower than the pre-change kernel beyond noise. Peak allocation fell by one
+full packed matrix: FP32 `(8, 512, 64)` reduced dropped from 2.13 MiB to
+1.13 MiB and ran 1.11x/1.15x faster on the 4090/5090; FP64
+`(8, 256, 256)` reduced dropped from 12.02 MiB to 8.02 MiB. Details and
+diagrams are in
+[compact QR reflector workspace](kernel-scratch-lifecycle.md#compact-qr-reflector-workspace).
+
 ## Vector norm row coverage
 
 The vector norm dispatcher selects supported row shapes separately for

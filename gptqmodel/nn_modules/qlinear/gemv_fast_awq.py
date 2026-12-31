@@ -583,14 +583,6 @@ class AwqGEMVFastTorchLinear(AwqGEMVFastLinear):
                 input_tile_rows = _gemv_fast_input_tile_rows(
                     rows, self.in_features, tile_rows
                 )
-                positions = torch.arange(
-                    64, device=inputs.device, dtype=torch.long
-                )
-                src = (
-                    (positions % 8) * 4
-                    + (positions % 32) // 8
-                    + 32 * (positions // 32)
-                )
                 wide_inputs = (
                     inputs.to(torch.float32)
                     if rows <= input_tile_rows
@@ -608,7 +600,6 @@ class AwqGEMVFastTorchLinear(AwqGEMVFastLinear):
                         scales[:, out_start:out_stop],
                         bits=self.bits,
                         group_size=self.group_size,
-                        src=src,
                     )
                     if weight.device != inputs.device:
                         weight = weight.to(device=inputs.device)

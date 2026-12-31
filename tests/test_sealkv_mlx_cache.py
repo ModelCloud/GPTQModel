@@ -13,6 +13,7 @@ from transformers import LlamaConfig
 
 mx = pytest.importorskip("mlx.core")
 
+from gptqmodel import KVCacheConfig
 from gptqmodel.utils.sealkv import KVBitsConfig, SealKVConfig
 from gptqmodel.utils.sealkv_mlx_cache import SealKVMlxCache, make_sealkv_mlx_cache
 from gptqmodel.utils.turboquant import make_kv_quant_cache
@@ -516,27 +517,27 @@ def test_mlx_generate_builds_sealkv_prompt_cache(monkeypatch):
     assert all(isinstance(item, SealKVMlxCache) for item in cache)
 
 
-def test_enable_kv_quant_accepts_sealkv_on_mlx_runtime():
+def test_configure_kv_accepts_sealkv_on_mlx_runtime():
     from gptqmodel.models.base import BaseQModel
 
     holder = SimpleNamespace(
         _mlx_runtime=True,
         _runtime_generate=object(),
         state_quant=None,
-        kv_quant=None,
+        kv_config=None,
     )
     config = SealKVConfig()
-    BaseQModel.enable_kv_quant(holder, config)
-    assert holder.kv_quant is config
+    BaseQModel.configure_kv(holder, KVCacheConfig(quant=config))
+    assert holder.kv_config.quant is config
 
     from gptqmodel.utils.turboquant import TurboQuantConfig
 
     turbo = TurboQuantConfig()
-    BaseQModel.enable_kv_quant(holder, turbo)
-    assert holder.kv_quant is turbo
+    BaseQModel.configure_kv(holder, KVCacheConfig(quant=turbo))
+    assert holder.kv_config.quant is turbo
 
     with pytest.raises(TypeError):
-        BaseQModel.enable_kv_quant(holder, object())
+        BaseQModel.configure_kv(holder, object())
 
 
 def test_mlx_sealkv_cache_runs_through_llama_attention():

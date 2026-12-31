@@ -275,6 +275,29 @@ def _measure_wider_activation(
     )
 
 
+def _measure_nonviewable_wider_activation(
+    device: torch.device, module, in_f: int, out_f: int, rows: int
+):
+    batch = 2
+    if rows % batch:
+        raise SystemExit("--wider-rows must be even for the non-viewable fixture")
+    sequence = rows // batch
+    backing = torch.randn(sequence, batch, in_f, dtype=torch.float32, device=device)
+    x = backing.transpose(0, 1)
+    assert not x.is_contiguous()
+    assert x.reshape(-1, in_f).data_ptr() != x.data_ptr()
+    torch.cuda.synchronize(device)
+    base = torch.cuda.memory_allocated(device)
+    torch.cuda.reset_peak_memory_stats(device)
+    module(x)
+    torch.cuda.synchronize(device)
+    peak = torch.cuda.max_memory_allocated(device) - base
+    print(
+        f"[wider_fp32_nonviewable] rows={rows} out={out_f} "
+        f"forward_peak={peak / 2**20:.3f} MiB"
+    )
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--in-features", type=int, default=4096)
@@ -310,6 +333,9 @@ def main() -> None:
     wider_module = _make_gptq(device, in_f, out_f, True)
     wider_module.post_init()
     _measure_wider_activation(device, wider_module, in_f, out_f, args.wider_rows)
+    _measure_nonviewable_wider_activation(
+        device, wider_module, in_f, out_f, args.wider_rows
+    )
 
 
 if __name__ == "__main__":

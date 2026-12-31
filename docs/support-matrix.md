@@ -32,6 +32,8 @@ reference inventories, not a promise that every combination works on every devic
 | [LLVQ](llvq.md)            | ✅          | x | x | x | x             |
 | [Tetra](tetra.md)          | ✅          | x | x | x | x             |
 | [FITQ](fitq.md)            | ✅          | x | x | x | x             |
+| [FTQ](ftq.md)              | ✅          | x | x | x | x             |
+| [MDBF](onecompression-ptq.md#mdbf) | ✅ | x | x | x | x             |
 | [CDQuant](cdquant.md)      | ✅          | x | x | x | x             |
 | [RPTQ](rptq.md)            | ✅          | x | x | x | x             |
 | [KronQ](kronq.md)          | ✅          | x | x | x | x             |
@@ -204,6 +206,8 @@ which can mix precisions inside a merged module.
 | `METHOD.NVFP4` | `FORMAT.NVFP4` | `BACKEND.NVFP4_TORCH`, `BACKEND.MLX` on Apple Silicon |
 | `METHOD.NF12` (`nf12`) | `FORMAT.NF12` (`nf12`) | `BACKEND.NF12` (`nf12`) |
 | `METHOD.CPTC` (`cptc`) | `FORMAT.CPTC` (`cptc`) | `BACKEND.CPTC` (`cptc`) with a native CPU encoder (AVX2/AVX-512 when available), SM80+ CUDA, gfx1200/gfx1201 ROCm, `BACKEND.MLX` on Apple Silicon (direct and YAQA layouts), and Torch fallback |
+| `METHOD.FTQ` (`ftq`) | `FORMAT.FTQ` (`ftq`) | `BACKEND.FTQ` (GB10 CUDA when available; portable Torch fallback on CPU, CUDA, ROCm, and XPU), `BACKEND.FTQ_TORCH` |
+| `METHOD.MDBF` (`mdbf`) | `FORMAT.MDBF` (`mdbf_v1`) | `BACKEND.MDBF_NATIVE` (SM89/SM120/gfx1201), `BACKEND.MDBF_TRITON` (CUDA/ROCm with Triton), `BACKEND.MDBF_TORCH` (portable CPU/CUDA/ROCm/MPS) |
 | `METHOD.SINQ` (`sinq`) | `FORMAT.SINQ` (`sinq`) | `BACKEND.GPTQ_TORCH` (portable Torch decode; CPU, NVIDIA CUDA, and AMD ROCm), `BACKEND.MLX` for uniform 1D tiling on Apple Silicon |
 | `METHOD.CDQUANT` (`cdquant`) | `FORMAT.CDQUANT` (`cdquant`) | `BACKEND.CDQUANT_TORCH` (portable Torch decode; CPU, CUDA, and ROCm) |
 | `METHOD.RPTQ` (`rptq`) | `FORMAT.RPTQ` (`rptq`) | `BACKEND.RPTQ_TORCH` (portable Torch decode; CPU, CUDA, and ROCm) |

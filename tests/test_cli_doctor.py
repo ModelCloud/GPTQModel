@@ -99,7 +99,7 @@ def test_no_subcommand_is_a_usage_error():
     assert raised.value.code == 2
 
 
-def _write_custom_checkpoint(tmp_path):
+def _write_custom_checkpoint(tmp_path, marker):
     """A checkpoint whose config needs custom Python, like a remote-code model."""
 
     (tmp_path / "config.json").write_text(
@@ -111,14 +111,11 @@ def _write_custom_checkpoint(tmp_path):
             }
         )
     )
-    # transformers copies a dynamic module into a temporary directory before
-    # importing it, so the marker path comes from the environment.
     (tmp_path / "configuration_custom.py").write_text(
-        "import os\n"
         "from pathlib import Path\n"
-        "Path(os.environ['CLI_DOCTOR_EXECUTED']).write_text('yes')\n"
-        "from transformers import PretrainedConfig\n\n"
-        "class CustomConfig(PretrainedConfig):\n"
+        "from gptqmodel.models.ports.runtime import ConfigBase\n\n"
+        f"Path({str(marker)!r}).write_text('yes')\n\n"
+        "class CustomConfig(ConfigBase):\n"
         "    model_type = 'custom'\n"
     )
     return tmp_path
@@ -127,32 +124,36 @@ def _write_custom_checkpoint(tmp_path):
 def test_a_custom_config_is_not_executed_by_default(monkeypatch, tmp_path):
     marker = tmp_path / "EXECUTED"
     monkeypatch.setenv("GPTQ_BYPASS_SAFETY_CHECKS", "1")
-    monkeypatch.setenv("CLI_DOCTOR_EXECUTED", str(marker))
-    model = _write_custom_checkpoint(tmp_path)
+    model = _write_custom_checkpoint(tmp_path, marker)
 
     checks = doctor._model_checks(str(model))
 
     assert checks[0].status == doctor.FAIL
-    assert "trust_remote_code" in checks[0].detail.lower()
+    assert "--trust-remote-code" in checks[0].detail
+    assert "GPTQ_BYPASS_SAFETY_CHECKS=1" in checks[0].detail
     assert not marker.exists()
 
 
 def test_remote_code_needs_both_the_flag_and_the_repository_bypass(monkeypatch, tmp_path):
     marker = tmp_path / "EXECUTED"
-    monkeypatch.setenv("CLI_DOCTOR_EXECUTED", str(marker))
-    model = _write_custom_checkpoint(tmp_path)
+    model = _write_custom_checkpoint(tmp_path, marker)
     monkeypatch.delenv("GPTQ_BYPASS_SAFETY_CHECKS", raising=False)
 
     refused = doctor._model_checks(str(model), trust_remote_code=True)
 
     assert refused[0].name == "remote code"
     assert refused[0].status == doctor.FAIL
+    assert "GPTQ_BYPASS_SAFETY_CHECKS=1" in refused[0].detail
     assert not marker.exists()
 
     monkeypatch.setenv("GPTQ_BYPASS_SAFETY_CHECKS", "1")
     allowed = doctor._model_checks(str(model), trust_remote_code=True)
 
-    assert not any(check.status == doctor.FAIL for check in allowed)
+    failures = [check.detail for check in allowed if check.status == doctor.FAIL]
+    assert not failures, failures
+    by_name = {check.name: check for check in allowed}
+    assert by_name["architectures"].detail == "Custom"
+    assert by_name["model_type"].detail == "custom"
     assert marker.exists()
 
 
@@ -270,7 +271,7 @@ def test_a_port_backed_model_is_not_told_to_enable_checkpoint_python():
 
 
 def test_the_8k_kv_total_uses_bounded_storage():
-    from transformers import MistralConfig
+    from gptqmodel.models.ports.native.mistral.configuration_mistral import MistralConfig
 
     config = MistralConfig(
         hidden_size=64,

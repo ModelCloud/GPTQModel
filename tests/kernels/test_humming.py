@@ -469,6 +469,51 @@ def test_humming_wider_activation_round_trips_its_dtype():
     assert out.shape == (4, out_features)
 
 
+@requires_humming
+@pytest.mark.parametrize(("batch", "sequence"), [(2, 256), (3, 128)])
+def test_humming_nonviewable_wider_activation_matches_reference(
+    batch: int, sequence: int
+):
+    """Flattening a non-viewable wider activation must not change the result."""
+
+    in_features, out_features = 512, 256
+    bits, group_size = 4, 128
+    module, codes, scales, zeros, bias = _make_gptq(
+        in_features=in_features,
+        out_features=out_features,
+        bits=bits,
+        group_size=group_size,
+        sym=True,
+        dtype=torch.float16,
+        bias=True,
+    )
+    backing = torch.randn(
+        sequence, batch, in_features, dtype=torch.float32, device=_device()
+    )
+    x = backing.transpose(0, 1)
+    flat = x.reshape(-1, in_features)
+    assert flat.data_ptr() != x.data_ptr(), "fixture must force a non-viewable flatten"
+
+    got = module(x)
+    control = module(x.contiguous())
+    assert control.shape == got.shape
+    assert control.dtype == got.dtype == torch.float32
+
+    # The Humming kernel runs in the layer's fp16 compute dtype and casts the
+    # public result back to fp32. Compare against the dequantized fp16-compute
+    # oracle rounded once to fp16, then widened by the public dtype cast.
+    ref = _reference_linear(
+        flat.to(torch.float16),
+        codes.to(_device()),
+        scales,
+        zeros,
+        group_size,
+        bias,
+    ).to(torch.float16)
+    _assert_matches_reference(got.reshape(-1, out_features), ref, atol=0.05)
+    _assert_matches_reference(control.reshape(-1, out_features), ref, atol=0.05)
+
+
 def test_humming_compute_config_uses_explicit_arguments():
     assert json.loads(humming_compute_config()) == {
         "use_batch_invariant": False,

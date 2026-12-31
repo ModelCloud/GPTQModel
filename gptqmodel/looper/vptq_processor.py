@@ -8,7 +8,7 @@ from typing import Callable, Dict, Optional, Tuple
 import torch
 from torch.nn import Module
 
-from gptqmodel_torch.conv1d import Conv1D
+from gptqmodel_torch.conv1d import is_conv1d
 
 from ..looper.loop_processor import (
     CalibrationTypes,
@@ -151,7 +151,7 @@ class VPTQProcessor(SharedInputCaptureProcessor):
     def _replay_weight(module: NamedModule, weight: torch.Tensor) -> torch.Tensor:
         """Restore the quantized weight to the live module's native layout."""
 
-        if isinstance(module.module, Conv1D):
+        if is_conv1d(module.module):
             # VPTQ stores `(out_features, in_features)`; `Conv1D`
             # keeps the transposed `(in_features, out_features)` layout.
             return weight.t()

@@ -7,6 +7,7 @@ from copy import copy
 import mlx.core as mx
 from mlx import nn
 
+from ....utils.sealkv import sealkv_for_module
 from ....utils.sealkv_mlx_cache import SealKVMlxCache
 
 
@@ -61,7 +62,7 @@ def with_sealkv_attn(model, config):
     for i, source in enumerate(model.layers):
         layer = copy(source)
         attn = source.self_attn
-        if config.for_module(f"model.layers.{i}.self_attn").balance:
+        if sealkv_for_module(config, f"model.layers.{i}.self_attn").balance:
             attn = copy(attn)
             attn.q_norm = copy(attn.q_norm)
             attn.k_norm = copy(attn.k_norm)

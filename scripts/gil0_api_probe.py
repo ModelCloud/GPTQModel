@@ -1729,6 +1729,16 @@ def build_probes() -> Dict[str, Callable[[], Any]]:
         packed = _pack_codes(codes, 3)
         return torch.equal(_unpack_codes(packed, 3, 65), codes)
 
+    def fp32_exponent_view() -> None:
+        expected = torch.tensor([math.ldexp(1.0, e) for e in range(-126, 127)], dtype=torch.float32)
+        for device_index in (0, 1):
+            with torch.cuda.device(device_index):
+                exponents = torch.arange(1, 254, dtype=torch.int32, device="cuda")
+                bits = torch.bitwise_left_shift(exponents, 23)
+                powers = bits.view(torch.float32)
+                if powers.data_ptr() != bits.data_ptr() or not torch.equal(powers.cpu(), expected):
+                    raise AssertionError("FP32 exponent view changed its values or storage")
+
     def turboquant_trapezoid() -> bool:
         x = torch.linspace(-1.0, 1.0, 4097, dtype=torch.float64, device="cuda")
         density = (1.0 - x.square()).clamp_min(0.0).pow(2.0)
@@ -1753,6 +1763,7 @@ def build_probes() -> Dict[str, Callable[[], Any]]:
         )
 
     def turboquant_cache() -> bool:
+        from gptqmodel import KVBitsConfig
         from gptqmodel.models.ports.native.llama.configuration_llama import LlamaConfig
         from gptqmodel.utils.turboquant import TurboQuantConfig, make_turboquant_cache
 
@@ -1767,7 +1778,7 @@ def build_probes() -> Dict[str, Callable[[], Any]]:
             max_position_embeddings=64,
         )
         cache = make_turboquant_cache(
-            config, TurboQuantConfig(key_bits=4, value_bits=3)
+            config, TurboQuantConfig(bits=KVBitsConfig(4, 3))
         )
         key = torch.randn(1, 2, 1, 32, device="cuda")
         value = torch.randn_like(key)
@@ -2150,6 +2161,7 @@ def build_probes() -> Dict[str, Callable[[], Any]]:
         "torch.bitwise_or": lambda: torch.bitwise_or(torch.arange(1024, device="cuda"), torch.arange(1024, device="cuda")),
         "torch.bitwise_xor": lambda: torch.bitwise_xor(torch.arange(1024, device="cuda"), torch.arange(1024, device="cuda")),
         "torch.bitwise_left_shift + torch.bitwise_right_shift": turboquant_bitpack,
+        "Tensor.view(dtype) FP32 exponent": fp32_exponent_view,
         "torch.bucketize": turboquant_bucketize,
         "torch.cumulative_trapezoid + torch.trapezoid": turboquant_trapezoid,
         "torch.searchsorted": turboquant_searchsorted,
@@ -2226,6 +2238,7 @@ def _requires_two_gpus(name: str) -> bool:
                 "VPTQ deterministic segment sum",
                 "Native CUDA/HIP QR",
                 "Tensor.record_stream",
+                "Tensor.view(dtype) FP32 exponent",
                 "Tensor.numpy strided visibility rows",
             ))
 
@@ -2277,6 +2290,7 @@ def run_child(name: str) -> int:
         "GPT-QModel native vector norm",
         "Native CUDA/HIP QR",
         "Tensor.record_stream",
+        "Tensor.view(dtype) FP32 exponent",
         "Tensor.numpy strided visibility rows",
     } and getattr(
         sys, "_is_gil_enabled", lambda: True

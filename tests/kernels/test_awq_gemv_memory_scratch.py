@@ -62,6 +62,19 @@ def _cpu_peak_bytes(fn) -> tuple[int, torch.Tensor]:
     return peak, out
 
 
+def _cuda_peak_bytes(fn) -> tuple[int, torch.Tensor]:
+    with torch.inference_mode():
+        fn()
+    torch.cuda.synchronize()
+    torch.cuda.empty_cache()
+    torch.cuda.reset_peak_memory_stats()
+    baseline = torch.cuda.memory_allocated()
+    with torch.inference_mode():
+        out = fn()
+    torch.cuda.synchronize()
+    return torch.cuda.max_memory_allocated() - baseline, out
+
+
 def _gemv_buffers(out_features: int, in_features: int, seed: int):
     generator = torch.Generator().manual_seed(seed)
     groups = in_features // GROUP_SIZE
@@ -142,6 +155,62 @@ def _gemv_fast_weight(codes, scales, offsets) -> torch.Tensor:
 def _gemv_fast_oracle(x, codes, scales, offsets):
     weight = _gemv_fast_weight(codes, scales, offsets)
     return torch.matmul(x.to(torch.float32), weight.t())
+
+
+def _reference_dequantize_awq_gemv_fast(
+    qweight, zeros, scales, bits: int, group_size: int, *, src=None
+) -> torch.Tensor:
+    """Pre-tiling GEMV_FAST decode, kept as the bitwise reference arm."""
+
+    assert bits == 4
+    in_features = qweight.shape[1]
+    row_blocks = qweight.shape[0]
+    out_features = row_blocks * 4
+    device = qweight.device
+    blocks = in_features // 64
+    packed = qweight.to(torch.int32)
+    if src is None:
+        positions = torch.arange(64, device=device, dtype=torch.long)
+        src = (
+            (positions % 8) * 4
+            + (positions % 32) // 8
+            + 32 * (positions // 32)
+        )
+    weight = torch.empty(
+        (out_features, in_features), dtype=torch.float32, device=device
+    )
+    words = packed.view(row_blocks, blocks, 64)
+    for lane in range(4):
+        lane_words = words[:, :, lane * 16 : (lane + 1) * 16]
+        nibbles = torch.stack(
+            [(lane_words >> shift) & 0xF for shift in (0, 4, 8, 12)],
+            dim=-1,
+        )
+        codes = (
+            nibbles.reshape(row_blocks, blocks, 64)
+            .index_select(-1, src)
+            .reshape(row_blocks, in_features)
+        )
+        weight[lane::4].copy_(codes)
+    if group_size is None or int(group_size) <= 0:
+        group_size = in_features
+    group_size = int(group_size)
+    if in_features % group_size == 0:
+        num_groups = in_features // group_size
+        scale = scales[:num_groups].to(torch.float32).t().unsqueeze(-1)
+        offset = zeros[:num_groups].to(torch.float32).t().unsqueeze(-1)
+        weight.view(out_features, num_groups, group_size).mul_(scale).add_(offset)
+        return weight
+    groups = torch.arange(in_features, device=device) // group_size
+    scale_table = scales.to(torch.float32).t()
+    offset_table = zeros.to(torch.float32).t()
+    tile_rows = max(1, (8 * MIB) // max(1, in_features * 4))
+    for start in range(0, out_features, tile_rows):
+        stop = min(start + tile_rows, out_features)
+        weight[start:stop].mul_(scale_table[start:stop, groups]).add_(
+            offset_table[start:stop, groups]
+        )
+    return weight
 
 
 @pytest.mark.cpu
@@ -496,3 +565,170 @@ def test_gemv_fast_portable_rows_above_tile_limit_keep_full_path():
         / expected.double().norm()
     ).item()
     assert relative <= 2e-3, f"GEMV_FAST legacy dispatch error {relative}"
+
+
+@pytest.mark.cpu
+@pytest.mark.parametrize(
+    "in_features,out_features,group_size,use_src",
+    [
+        (128, 128, 128, False),
+        (192, 128, 128, False),
+        (256, 192, 128, True),
+        (512, 512, 128, False),
+    ],
+)
+def test_gemv_fast_dequant_bounded_tile_is_bitwise_exact(
+    in_features, out_features, group_size, use_src
+):
+    codes, qweight, qzeros, scales = _gemv_fast_buffers(
+        out_features, in_features, seed=61
+    )
+    positions = torch.arange(64, dtype=torch.long)
+    src = (
+        (positions % 8) * 4
+        + (positions % 32) // 8
+        + 32 * (positions // 32)
+    )
+    actual = _dequantize_awq_gemv_fast(
+        qweight,
+        qzeros,
+        scales,
+        bits=4,
+        group_size=group_size,
+        src=src if use_src else None,
+    )
+    expected = _reference_dequantize_awq_gemv_fast(
+        qweight,
+        qzeros,
+        scales,
+        bits=4,
+        group_size=group_size,
+        src=src if use_src else None,
+    )
+    assert torch.equal(actual, expected)
+    # The bounded decoder must not retain a dense weight after the call.
+    assert actual.dtype == torch.float32 and actual.shape == (
+        out_features,
+        in_features,
+    )
+
+
+@pytest.mark.cuda
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA device required")
+@pytest.mark.parametrize("out_features", [4096, 11008])
+def test_gemv_fast_dequant_tiled_intermediates_are_bounded(out_features):
+    in_features = 4096
+    codes, qweight, qzeros, scales = _gemv_fast_buffers(
+        out_features, in_features, seed=67
+    )
+    qweight = qweight.cuda()
+    qzeros = qzeros.cuda()
+    scales = scales.cuda()
+    weight_bytes = out_features * in_features * 4
+
+    with torch.inference_mode():
+        _dequantize_awq_gemv_fast(
+            qweight, qzeros, scales, bits=4, group_size=GROUP_SIZE
+        )
+    torch.cuda.synchronize()
+    torch.cuda.empty_cache()
+    torch.cuda.reset_peak_memory_stats()
+    baseline = torch.cuda.memory_allocated()
+    with torch.inference_mode():
+        actual = _dequantize_awq_gemv_fast(
+            qweight, qzeros, scales, bits=4, group_size=GROUP_SIZE
+        )
+    torch.cuda.synchronize()
+    peak = torch.cuda.max_memory_allocated() - baseline
+
+    expected = _reference_dequantize_awq_gemv_fast(
+        qweight, qzeros, scales, bits=4, group_size=GROUP_SIZE
+    )
+    assert torch.equal(actual, expected)
+    # Base decoded full INT32 packed, nibble, and code planes beside the
+    # weight: 144 MiB for 4096x4096 and 387 MiB for 11008x4096.  Bounded tiles
+    # add at most 36 MiB over the returned weight.
+    assert peak <= weight_bytes + 36 * MIB, (
+        f"GEMV_FAST {out_features}x{in_features} decode peaked "
+        f"{peak / MIB:.1f} MiB"
+    )
+
+
+@pytest.mark.cuda
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA device required")
+def test_gemv_fast_legacy_forward_peak_is_bounded():
+    in_features = out_features = 4096
+    rows = 512
+    codes, qweight, qzeros, scales = _gemv_fast_buffers(
+        out_features, in_features, seed=71
+    )
+    module = AwqGEMVFastTorchLinear(
+        bits=4,
+        group_size=GROUP_SIZE,
+        sym=False,
+        desc_act=False,
+        in_features=in_features,
+        out_features=out_features,
+        bias=True,
+        pack_dtype=torch.int16,
+        register_buffers=True,
+    )
+    with torch.no_grad():
+        module.qweight.copy_(qweight)
+        module.scales.copy_(scales)
+        module.qzeros.copy_(qzeros)
+        module.bias.copy_(torch.linspace(-1, 1, out_features, dtype=torch.float16))
+    module = module.cuda()
+    x = torch.randn(rows, in_features, dtype=torch.float16, device="cuda")
+
+    peak, actual = _cuda_peak_bytes(lambda: module(x))
+    expected = _gemv_fast_oracle(
+        x, codes.cuda(), scales[:32].cuda(), qzeros[:32].cuda()
+    ) + module.bias
+    expected = expected.to(x.dtype)
+    assert actual.dtype == x.dtype and actual.shape == (rows, out_features)
+    assert peak <= 124 * MIB, f"GEMV_FAST legacy forward peaked {peak / MIB:.1f} MiB"
+    relative = (
+        (actual.double() - expected.double()).norm()
+        / expected.double().norm()
+    ).item()
+    assert relative <= 2e-3, f"GEMV_FAST legacy relative error {relative}"
+
+
+@pytest.mark.cpu
+def test_gemv_fast_cpu_legacy_forward_peak_is_bounded():
+    in_features = out_features = 4096
+    rows = 512
+    codes, qweight, qzeros, scales = _gemv_fast_buffers(
+        out_features, in_features, seed=73
+    )
+    module = AwqGEMVFastTorchLinear(
+        bits=4,
+        group_size=GROUP_SIZE,
+        sym=False,
+        desc_act=False,
+        in_features=in_features,
+        out_features=out_features,
+        bias=True,
+        pack_dtype=torch.int16,
+        register_buffers=True,
+    )
+    with torch.no_grad():
+        module.qweight.copy_(qweight)
+        module.scales.copy_(scales)
+        module.qzeros.copy_(qzeros)
+        module.bias.copy_(torch.linspace(-1, 1, out_features, dtype=torch.float16))
+    x = torch.randn(rows, in_features, dtype=torch.float16)
+
+    peak, actual = _cpu_peak_bytes(lambda: module(x))
+    expected = _gemv_fast_oracle(
+        x, codes, scales[:32], qzeros[:32]
+    ) + module.bias
+    expected = expected.to(x.dtype)
+    assert actual.dtype == x.dtype and actual.shape == (rows, out_features)
+    assert peak <= 112 * MIB, f"GEMV_FAST CPU legacy forward peaked {peak / MIB:.1f} MiB"
+    relative = (
+        (actual.double() - expected.double()).norm()
+        / expected.double().norm()
+    ).item()
+    assert relative <= 2e-3, f"GEMV_FAST CPU legacy relative error {relative}"
