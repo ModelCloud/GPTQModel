@@ -390,8 +390,12 @@ def test_deepseek_v4_estimate_matches_port_cache(attention, dtype):
 
 
 @pytest.mark.parametrize("attention", ["compressed_sparse_attention", "heavily_compressed_attention"])
-@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
-def test_deepseek_v4_estimate_matches_loaded_half_precision_cache(tmp_path, attention, dtype):
+@pytest.mark.parametrize(
+    ("compute_dtype", "weight_dtype"),
+    [(torch.float16, torch.float16), (torch.bfloat16, torch.bfloat16), (torch.float16, torch.bfloat16)],
+    ids=["fp16", "bf16", "fp16-compute-bf16-weights"],
+)
+def test_deepseek_v4_estimate_matches_loaded_half_precision_cache(tmp_path, attention, compute_dtype, weight_dtype):
     from gptqmodel import GPTQModel
     from gptqmodel.dtypes import DtypeConfig
     from tests.test_deepseek_v4_local_port import native_model, save_tokenizer
@@ -405,12 +409,14 @@ def test_deepseek_v4_estimate_matches_loaded_half_precision_cache(tmp_path, atte
     ).save(model_dir)
     save_tokenizer(model_dir)
 
-    loaded = GPTQModel.load(
+    wrapper = GPTQModel.load(
         str(model_dir),
-        dtypes=DtypeConfig(compute=dtype, weights=dtype),
+        dtypes=DtypeConfig(compute=compute_dtype, weights=weight_dtype),
         device="cpu",
-    ).model
-    expected_tail_dtype = torch.float32 if dtype == torch.float16 else dtype
+    )
+    loaded = wrapper.model
+    assert loaded.get_input_embeddings().weight.dtype == weight_dtype
+    expected_tail_dtype = torch.float32 if compute_dtype == torch.float16 else compute_dtype
     compressor = loaded.model.layers[0].self_attn.compressor
     assert compressor.kv_proj.weight.dtype == expected_tail_dtype
     assert compressor.gate.weight.dtype == expected_tail_dtype
@@ -419,7 +425,7 @@ def test_deepseek_v4_estimate_matches_loaded_half_precision_cache(tmp_path, atte
         assert compressor.indexer.kv_proj.weight.dtype == expected_tail_dtype
         assert compressor.indexer.gate.weight.dtype == expected_tail_dtype
 
-    estimate = estimate_kv_cache(loaded.config, dtype=dtype)
+    estimate = wrapper.kv_cache_estimate()
     assert estimate is not None
     assert estimate.is_exact
 
@@ -432,6 +438,8 @@ def test_deepseek_v4_estimate_matches_loaded_half_precision_cache(tmp_path, atte
                 assert layer.compression_tails[stream].dtype == expected_tail_dtype
             measured = _retained_cache_bytes(layer)
             assert estimate.kv_bytes_for(tokens) == measured, (tokens, measured)
+    assert estimate.dtype == compute_dtype
+    assert wrapper.kv_cache_estimate(dtype=torch.float32).dtype == torch.float32
 
 
 def test_compressed_attention_fp8_keeps_fp32_tail_bytes():
