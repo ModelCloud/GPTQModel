@@ -18,8 +18,9 @@ import torch
 from torch.nn import functional as F
 from torch.utils._python_dispatch import TorchDispatchMode
 
+from gptqmodel.models.ports.differential import bitnet_linear
 from gptqmodel_torch.awq_quantize import _quantize_affine_groups
-from gptqmodel_torch.bitnet_ops import bitnet_input, ternary_weights
+from gptqmodel_torch.bitnet_ops import _sum_abs_tile_fp64, bitnet_input, ternary_weights
 from gptqmodel_torch.gptq import GPTQLinear, _pack_last, _unpack_last, quantize_gptq_weight
 from gptqmodel_torch.mx import (
     E8M0Linear,
@@ -356,6 +357,87 @@ def test_ternary_weights_special_values_match_fp64_oracle(device, dtype):
         actual = ternary_weights(weight)
         expected = _fp64_ternary_weights(weight)
         torch.testing.assert_close(actual, expected, atol=1e-6, rtol=1e-6, equal_nan=True)
+
+
+@pytest.mark.parametrize("device", DEVICES)
+@pytest.mark.parametrize(
+    "dtype", [torch.bfloat16, torch.float32, torch.float64],
+    ids=["bf16", "fp32", "fp64"],
+)
+def test_ternary_weights_extreme_finite_exponents_match_fp64_oracle(device, dtype):
+    device = torch.device(device)
+    for power in (115, 116, 126, 127):
+        weight = torch.full((64, 64), 2.0**power, dtype=dtype, device=device)
+        actual = ternary_weights(weight)
+        assert not actual.isnan().any()
+        assert torch.equal(actual, _fp64_ternary_weights(weight))
+
+    mixed = torch.full((64, 64), 2.0**116, dtype=dtype, device=device)
+    mixed[32:] = -(2.0**116)
+    actual_mixed = ternary_weights(mixed)
+    assert not actual_mixed.isnan().any()
+    assert torch.equal(actual_mixed, _fp64_ternary_weights(mixed))
+
+    if dtype in (torch.bfloat16, torch.float32):
+        for power in (115, 116, 126, 127):
+            layer = torch.nn.Linear(64, 64, bias=False, device=device, dtype=dtype)
+            with torch.no_grad():
+                layer.weight.fill_(2.0**power)
+            x = torch.eye(64, device=device, dtype=dtype)[:1]
+            y = bitnet_linear(layer, x, True)
+            assert not y.isnan().any()
+            assert y.requires_grad
+            with torch.no_grad():
+                assert torch.equal(y, layer(x))
+
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_ternary_weights_extreme_exponents_across_scale_tiles(device):
+    device = torch.device(device)
+    weight = torch.full((2049, 2048), 2.0**116, dtype=torch.bfloat16, device=device)
+    weight[2048:] = -(2.0**115)
+    actual = ternary_weights(weight)
+    assert not actual.isnan().any()
+    assert torch.equal(actual, _fp64_ternary_weights(weight))
+
+
+def test_sum_abs_tile_fp64_mps_scaled_path(monkeypatch):
+    from gptqmodel_torch import bitnet_ops
+
+    extreme = torch.full((64, 64), 2.0**116, dtype=torch.float32)
+    with torch.no_grad():
+        result = _sum_abs_tile_fp64(extreme.clone(), mps=True)
+        assert result.dtype == torch.float64 and result.device.type == "cpu"
+        assert result.item() == 4096.0 * (2.0**116)
+
+        mixed = torch.tensor([2.0**116, 2.0**115], dtype=torch.float32)
+        assert _sum_abs_tile_fp64(mixed, mps=True).item() == 1.5 * (2.0**116)
+
+        zeros = torch.zeros((4, 4), dtype=torch.float32)
+        assert _sum_abs_tile_fp64(zeros, mps=True).item() == 0.0
+
+        with_inf = torch.tensor([1.0, float("inf")], dtype=torch.float32)
+        assert torch.isinf(_sum_abs_tile_fp64(with_inf, mps=True))
+
+        with_nan = torch.tensor([1.0, float("nan")], dtype=torch.float32)
+        assert torch.isnan(_sum_abs_tile_fp64(with_nan, mps=True))
+
+        subnormal = torch.tensor([2.0**-149, 2.0**-149], dtype=torch.float32)
+        assert _sum_abs_tile_fp64(subnormal, mps=True).item() == 2.0 * (2.0**-149)
+
+    seen = []
+    real_sum = bitnet_ops._sum_abs_tile_fp64
+
+    def spy_mps(tile, _mps):
+        seen.append((torch.is_grad_enabled(), tile.requires_grad))
+        return real_sum(tile, True)
+
+    monkeypatch.setattr(bitnet_ops, "_sum_abs_tile_fp64", spy_mps)
+    weight = torch.full((64, 64), 2.0**116, dtype=torch.float32, requires_grad=True)
+    out = ternary_weights(weight)
+    assert seen == [(False, False)]
+    assert not out.isnan().any()
+    assert torch.equal(out, _fp64_ternary_weights(weight.detach()))
 
 
 @pytest.mark.parametrize(

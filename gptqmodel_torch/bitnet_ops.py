@@ -15,6 +15,20 @@ _BITNET_ACTIVATION_TILE_ELEMENTS = 1 << 23
 _BITNET_WIDE_AMAX_ELEMENTS = 1 << 22
 
 
+def _sum_abs_tile_fp64(tile, mps):
+    # Private helper called under torch.no_grad() on a non-negative scratch tile;
+    # the MPS branch may rescale `tile` in place to avoid FP32 sum overflow.
+    if not mps:
+        return tile.sum(dtype=torch.float64)
+    peak = tile.amax()
+    if torch.isfinite(peak) and peak > 0:
+        tile.div_(peak)
+        return tile.sum().to(device="cpu", dtype=torch.float64) * peak.to(
+            device="cpu", dtype=torch.float64
+        )
+    return tile.sum().to(device="cpu", dtype=torch.float64)
+
+
 def ternary_weights(weight):
     if weight.ndim == 0:
         scale = weight.float().abs().mean().clamp_min(1e-5).reciprocal()
@@ -26,15 +40,13 @@ def ternary_weights(weight):
     chunk_rows = max(1, _BITNET_TILE_ELEMENTS // max(1, row_elements))
     mps = weight.device.type == "mps"
     total = torch.zeros((), dtype=torch.float64, device="cpu" if mps else weight.device)
-    for start in range(0, weight.shape[0], scale_rows):
-        stop = min(weight.shape[0], start + scale_rows)
-        tile = weight[start:stop].to(torch.float32, copy=True)
-        tile.abs_()
-        if mps:
-            total += tile.sum().to(device="cpu", dtype=torch.float64)
-        else:
-            total += tile.sum().to(dtype=torch.float64)
-        del tile
+    with torch.no_grad():
+        for start in range(0, weight.shape[0], scale_rows):
+            stop = min(weight.shape[0], start + scale_rows)
+            tile = weight[start:stop].to(torch.float32, copy=True)
+            tile.abs_()
+            total += _sum_abs_tile_fp64(tile, mps)
+            del tile
     scale = (total / weight.numel()).to(
         device=weight.device, dtype=torch.float32
     ).clamp_min(1e-5).reciprocal()
