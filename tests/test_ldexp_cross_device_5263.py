@@ -8,11 +8,10 @@ current device stays 0 -- aborts the process with an illegal memory access
 (#5263). EXL3's BF16 pre-scale hit it on the default bf16 dtype of the
 checkpoints, before the first GEMM.
 
-The paths that only need a power of two now use ``torch.pow(2, exponent)``,
-which is bit-exact over the whole exponent range. The remaining four sites
-(NVFP4 candidate search, bitsandbytes INT8 FP32 epilogue, MACAQ residual
-screen, and ReCast token loss) keep ``ldexp`` for exact scaling across their
-operand ranges and enter the tensors' device instead.
+EXL3 and E8M0 use ``torch.pow``, and AQLM encodes normal FP32 powers of two
+directly. The remaining four sites (NVFP4 candidate search, bitsandbytes INT8
+FP32 epilogue, MACAQ residual screen, and ReCast token loss) keep ``ldexp`` for
+exact scaling across their operand ranges and enter the tensors' device.
 """
 
 from __future__ import annotations
@@ -184,11 +183,22 @@ def test_nvfp4_block_search_enters_the_tensor_device(monkeypatch):
     assert all(device == blocks.device for device in recorded)
 
 
-@pytest.mark.parametrize("device", ["cpu", "cuda"])
-def test_aqlm_beam_search_never_calls_ldexp(monkeypatch, device):
-    if device == "cuda" and not HAS_CUDA:
-        pytest.skip("CUDA device required")
+@pytest.fixture(params=[
+    "cpu",
+    pytest.param("cuda", marks=requires_cuda),
+    pytest.param("cuda:1", marks=requires_two_gpus),
+])
+def ldexp_device(request):
+    device = torch.device(request.param)
+    if device.index == 1:
+        with torch.cuda.device(0):
+            yield device
+    else:
+        yield device
 
+
+def test_aqlm_beam_search_never_calls_ldexp(monkeypatch, ldexp_device):
+    device = ldexp_device
     aqlm = object.__new__(AQLM)
     captured = {}
 
@@ -198,8 +208,8 @@ def test_aqlm_beam_search_never_calls_ldexp(monkeypatch, device):
         return codes
 
     monkeypatch.setattr(aqlm, "_greedy_search", _capture_greedy)
-    # Sweep every exponent in [-126, 126] (including exponents where CUDA
-    # pow(2.0, e.double()) drifts by 1 ULP) plus finite low/high clamped rows.
+    # Sweep every exponent in [-126, 126], including the powers that pow
+    # rounds on ROCm, plus finite low/high clamped rows.
     exps = torch.arange(-126, 127, dtype=torch.int32)
     sweep_vals = torch.ldexp(torch.ones(exps.shape, dtype=torch.float64), exps - 1)
     for dtype, lo_val, hi_val in (
@@ -237,14 +247,17 @@ def test_aqlm_beam_search_never_calls_ldexp(monkeypatch, device):
         assert torch.equal(captured["scaled_scales"], expected_scaled)
 
 
-def test_recast_token_loss_enters_the_tensor_device(monkeypatch):
+def test_recast_token_loss_enters_the_tensor_device(monkeypatch, ldexp_device):
     recorded, active_depth = _record_cuda_device_guards(monkeypatch)
     real_ldexp = torch.ldexp
     ldexp_depths = []
 
-    def _spy_ldexp(*args, **kwargs):
+    def _spy_ldexp(operand, exponent):
         ldexp_depths.append(active_depth[0])
-        return real_ldexp(*args, **kwargs)
+        # Check before launching so a missing guard fails without faulting.
+        if operand.is_cuda:
+            assert torch.cuda.current_device() == operand.device.index
+        return real_ldexp(operand, exponent)
 
     monkeypatch.setattr(torch, "ldexp", _spy_ldexp)
     cases = (
@@ -268,16 +281,18 @@ def test_recast_token_loss_enters_the_tensor_device(monkeypatch):
         cpu_refs[(dtype, scale, token_floor)] = (loss.detach(), produced.grad.detach())
     assert recorded == []
 
-    if not HAS_CUDA:
+    if ldexp_device.type == "cpu":
         return
+    original_device = torch.cuda.current_device()
     for dtype, scale, token_floor in cases:
         recorded.clear()
         ldexp_depths.clear()
         produced = (
-            torch.tensor([[1.0, 2.0]], dtype=dtype, device="cuda") * scale
+            torch.tensor([[1.0, 2.0]], dtype=dtype, device=ldexp_device) * scale
         ).requires_grad_()
-        target = torch.tensor([[1.5, 2.5]], dtype=dtype, device="cuda") * scale
+        target = torch.tensor([[1.5, 2.5]], dtype=dtype, device=ldexp_device) * scale
         loss = recast_token_loss(produced, target, token_floor=token_floor)
+        assert torch.cuda.current_device() == original_device
         assert torch.isfinite(loss)
         loss.backward()
         assert produced.grad is not None and bool(torch.isfinite(produced.grad).all())
