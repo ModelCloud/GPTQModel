@@ -14,6 +14,7 @@ from safetensors import safe_open
 from safetensors.torch import save_file
 
 from gptqmodel import ShardConfig
+from gptqmodel.kernel_capabilities import KERNEL_FEATURE
 from gptqmodel.models.auto import check_and_get_model_definition
 from gptqmodel.models.base import BaseQModel
 from gptqmodel.models.local import LocalModelLoader
@@ -26,8 +27,8 @@ from gptqmodel.utils.model import TensorSource
 
 
 class _DummyKernel:
-    REQUIRES_FORMAT_V2 = False
-    SUPPORTS_SHARDS = True
+    TRAITS = frozenset([])
+    SUPPORTS = frozenset([KERNEL_FEATURE.SHARDS])
 
 
 class _DummyQuantizeConfig:

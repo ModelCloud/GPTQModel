@@ -15,6 +15,8 @@ from typing import Optional, Tuple
 
 import torch
 
+from gptqmodel.kernel_capabilities import KERNEL_FEATURE, KERNEL_TRAIT, KernelConstraints
+
 from ...models._const import DEVICE, PLATFORM
 from ...quantization import FORMAT
 from ...quantization.paro.modules.dequant import paro_dequantize
@@ -88,36 +90,17 @@ class ParoTritonLinear(ParoLinear):
     # Measured on GB10 (sm_121), torch 2.11.0+cu130: eager, dynamo, aot_eager,
     # inductor and reduce-overhead pass, and an explicit torch.cuda.graph
     # capture succeeds with output matching eager.
-    SUPPORTS_COMPILE_LEVEL = COMPILE_LEVEL.CUDAGRAPH
-    SUPPORTS_GRAPH_CAPTURE = True
     # A single-layer trace is clean, but under a static-cache `generate()` the
     # Paro Triton decode recompiles per step (24-115 graph breaks) and runs
     # 1.3-8x slower than eager on RTX 4090/5090, so the #4669 policy stays off
     # (#4984). Re-measure the model-level decode before opting in.
-    SUPPORTS_COMPILE = False
-    SUPPORTS_COMPILE_EAGER_REASON = (
-        "single-layer trace is clean, but static-cache generate recompiles per "
-        "step and is 1.3-8x slower than eager (#4984)"
-    )
 
-    SUPPORTS_BACKENDS = [BACKEND.PARO_TRITON]
-    SUPPORTS_METHODS = ParoLinear.SUPPORTS_METHODS
     # A positive priority makes this kernel AUTO-eligible. On CUDA the native
     # ``PARO_CUDA`` AWQ GEMM in ``ParoLinear`` keeps the higher declared rank
     # (55), so the measured CUDA order is unchanged. On ROCm that extension
     # cannot run and ``ParoLinear`` falls back to a per-forward dense
     # dequantize, so ``auto_select_priority`` promotes this kernel above it
     # (#4914).
-    SUPPORTS_FORMATS = {FORMAT.PARO: 10}
-    SUPPORTS_BITS = ParoLinear.SUPPORTS_BITS
-    SUPPORTS_GROUP_SIZE = ParoLinear.SUPPORTS_GROUP_SIZE
-    SUPPORTS_DESC_ACT = ParoLinear.SUPPORTS_DESC_ACT
-    SUPPORTS_SYM = ParoLinear.SUPPORTS_SYM
-    SUPPORTS_SHARDS = ParoLinear.SUPPORTS_SHARDS
-    SUPPORTS_TRAINING = ParoLinear.SUPPORTS_TRAINING
-    SUPPORTS_AUTO_PADDING = ParoLinear.SUPPORTS_AUTO_PADDING
-    SUPPORTS_IN_FEATURES_DIVISIBLE_BY = ParoLinear.SUPPORTS_IN_FEATURES_DIVISIBLE_BY
-    SUPPORTS_OUT_FEATURES_DIVISIBLE_BY = ParoLinear.SUPPORTS_OUT_FEATURES_DIVISIBLE_BY
     # The Triton kernels in ``quantization/paro/modules/triton/gemm.py``
     # use only portable language features: ``tl.load/store``, integer shifts,
     # ``tl.interleave`` (a ``tl.join`` + ``tl.reshape`` composition) and
@@ -131,11 +114,35 @@ class ParoTritonLinear(ParoLinear):
     # outranks ``ParoLinear``'s dense fallback; on CUDA ``ParoLinear`` keeps
     # its higher rank and an explicit ``BACKEND.PARO_TRITON`` request still
     # reaches this kernel.
-    SUPPORTS_DEVICES = [DEVICE.CUDA, DEVICE.ROCM]
-    SUPPORTS_PLATFORM = [PLATFORM.LINUX, PLATFORM.WIN32]
-    SUPPORTS_PACK_DTYPES = ParoLinear.SUPPORTS_PACK_DTYPES
-    SUPPORTS_ADAPTERS = ParoLinear.SUPPORTS_ADAPTERS
-    SUPPORTS_DTYPES = ParoLinear.SUPPORTS_DTYPES
+    TRAITS = frozenset({KERNEL_TRAIT.GROUPED, KERNEL_TRAIT.PACKED_GROUPED})
+    SUPPORTS = frozenset({
+        KERNEL_FEATURE.SHARDS,
+        KERNEL_FEATURE.SHARDED_LOAD,
+        KERNEL_FEATURE.TRAINING,
+        KERNEL_FEATURE.GRAPH_CAPTURE,
+        KERNEL_FEATURE.CPU_OFFLOAD,
+        KERNEL_FEATURE.BACKEND_SELECTION,
+        KERNEL_FEATURE.RAW_PACKING,
+    })
+    CONSTRAINTS = KernelConstraints(
+        compile_level=COMPILE_LEVEL.CUDAGRAPH,
+        compile_eager_reason="single-layer trace is clean, but static-cache generate recompiles per "
+            "step and is 1.3-8x slower than eager (#4984)",
+        backends=(BACKEND.PARO_TRITON,),
+        methods=ParoLinear.CONSTRAINTS.methods,
+        formats={FORMAT.PARO: 10},
+        bits=ParoLinear.CONSTRAINTS.bits,
+        group_sizes=ParoLinear.CONSTRAINTS.group_sizes,
+        desc_act=ParoLinear.CONSTRAINTS.desc_act,
+        sym=ParoLinear.CONSTRAINTS.sym,
+        in_features_divisible_by=ParoLinear.CONSTRAINTS.in_features_divisible_by,
+        out_features_divisible_by=ParoLinear.CONSTRAINTS.out_features_divisible_by,
+        devices=(DEVICE.CUDA, DEVICE.ROCM),
+        platforms=(PLATFORM.LINUX, PLATFORM.WIN32),
+        pack_dtypes=ParoLinear.CONSTRAINTS.pack_dtypes,
+        adapters=ParoLinear.CONSTRAINTS.adapters,
+        dtypes=ParoLinear.CONSTRAINTS.dtypes,
+    )
     QUANT_TYPE = "awq_paro_triton"
     PARO_TRITON_AUTOTUNE = True
     PARO_TRITON_AUTOTUNE_WARMUP = 2
@@ -155,7 +162,7 @@ class ParoTritonLinear(ParoLinear):
         rank and this kernel only stays behind it as a fallback.
         """
 
-        priority = cls.SUPPORTS_FORMATS.get(fmt, 0)
+        priority = cls.CONSTRAINTS.formats.get(fmt, 0)
         if IS_ROCM:
             return priority
         return 0

@@ -21,6 +21,8 @@ from typing import Optional
 import torch
 import torch.nn as nn
 
+from gptqmodel.kernel_capabilities import KERNEL_FEATURE, KERNEL_TRAIT, KernelConstraints
+
 from ...adapter.adapter import Adapter, Lora
 from ...models._const import DEVICE, PLATFORM
 from ...quantization import FORMAT, METHOD
@@ -144,30 +146,34 @@ class MacaqLinear(WeightOnlyQuantLinear):
     # Measured on GB10 (sm_121), torch 2.11.0+cu130: every compile level passes,
     # but explicit capture fails because `dequantize_mxfp4` copies the CPU
     # `E2M1_MAGNITUDES` table to the device on each call.
-    SUPPORTS_COMPILE_LEVEL = COMPILE_LEVEL.CUDAGRAPH
-    SUPPORTS_GRAPH_CAPTURE = False
     # The policy flag is about dynamo, not the eager capture: a static-cache
     # `generate()` traces this forward to one graph with zero breaks and the
     # compiled decode is up to 9x faster than the eager torch path (0.73 s vs
     # 6.67 s, #4984), so the auto-compile must stay on for `MACAQ_TORCH`.
-    SUPPORTS_COMPILE = True
 
-    SUPPORTS_BACKENDS = [BACKEND.MACAQ_TORCH]
-    SUPPORTS_METHODS = [METHOD.MACAQ]
-    SUPPORTS_FORMATS = {FORMAT.MXFP4_MACAQ: 100, FORMAT.MXFP4: 100}
-    SUPPORTS_BITS = [4]
-    SUPPORTS_SHARDS = True
-    SUPPORTS_TRAINING = False
-    SUPPORTS_AUTO_PADDING = False
-    SUPPORTS_IN_FEATURES_DIVISIBLE_BY = [32]
-    SUPPORTS_OUT_FEATURES_DIVISIBLE_BY = [1]
-    SUPPORTS_DEVICES = [DEVICE.ALL]
-    SUPPORTS_PLATFORM = [PLATFORM.ALL]
-    SUPPORTS_PACK_DTYPES = [torch.int32, torch.uint8]
-    SUPPORTS_ADAPTERS = [Lora]
-    SUPPORTS_DTYPES = [torch.float16, torch.bfloat16, torch.float32]
 
-    REQUIRES_FORMAT_V2 = False
+    TRAITS = frozenset({KERNEL_TRAIT.WEIGHT_ONLY})
+    SUPPORTS = frozenset({
+        KERNEL_FEATURE.SHARDS,
+        KERNEL_FEATURE.SHARDED_LOAD,
+        KERNEL_FEATURE.COMPILE,
+        KERNEL_FEATURE.BACKEND_SELECTION,
+        KERNEL_FEATURE.RAW_PACKING,
+    })
+    CONSTRAINTS = KernelConstraints(
+        compile_level=COMPILE_LEVEL.CUDAGRAPH,
+        backends=(BACKEND.MACAQ_TORCH,),
+        methods=(METHOD.MACAQ,),
+        formats={FORMAT.MXFP4_MACAQ: 100, FORMAT.MXFP4: 100},
+        bits=(4,),
+        in_features_divisible_by=(32,),
+        out_features_divisible_by=(1,),
+        devices=(DEVICE.ALL,),
+        platforms=(PLATFORM.ALL,),
+        pack_dtypes=(torch.int32, torch.uint8),
+        adapters=(Lora,),
+        dtypes=(torch.float16, torch.bfloat16, torch.float32),
+    )
     QUANT_TYPE = "macaq"
     # The Hadamard block and the smoothing pre-scale are built in
     # `compute_dtype` and multiply the activations at the activation dtype.
@@ -763,27 +769,32 @@ class MacaqTritonLinear(MacaqLinear):
     # Measured on GB10 (sm_121), torch 2.11.0+cu130: eager runs and an explicit
     # torch.cuda.graph capture succeeds, but dynamo breaks on
     # `torch.cuda.device_count()` (non-Tensor return): EAGER only.
-    SUPPORTS_COMPILE_LEVEL = COMPILE_LEVEL.EAGER
-    SUPPORTS_GRAPH_CAPTURE = True
     # The torch path's #4984 opt-in covers `MacaqLinear`'s straight-line
     # MXFP4 dequant; this Triton decode breaks the dynamo graph on
     # `torch.cuda.device_count()`, so it must not inherit the opt-in.
-    SUPPORTS_COMPILE = False
 
-    SUPPORTS_BACKENDS = [BACKEND.MACAQ_TRITON]
-    SUPPORTS_METHODS = [METHOD.MACAQ]
-    SUPPORTS_FORMATS = {FORMAT.MXFP4_MACAQ: 100, FORMAT.MXFP4: 100}
-    SUPPORTS_BITS = [4]
-    SUPPORTS_SHARDS = True
-    SUPPORTS_TRAINING = False
-    SUPPORTS_AUTO_PADDING = False
-    SUPPORTS_IN_FEATURES_DIVISIBLE_BY = [32]
-    SUPPORTS_OUT_FEATURES_DIVISIBLE_BY = [1]
-    SUPPORTS_PACK_DTYPES = [torch.int32, torch.uint8]
-    SUPPORTS_ADAPTERS = [Lora]
-    SUPPORTS_DEVICES = [DEVICE.CUDA, DEVICE.ROCM]
-    SUPPORTS_PLATFORM = [PLATFORM.ALL]
-    SUPPORTS_DTYPES = [torch.float16, torch.bfloat16, torch.float32]
+    TRAITS = frozenset({KERNEL_TRAIT.WEIGHT_ONLY})
+    SUPPORTS = frozenset({
+        KERNEL_FEATURE.SHARDS,
+        KERNEL_FEATURE.SHARDED_LOAD,
+        KERNEL_FEATURE.GRAPH_CAPTURE,
+        KERNEL_FEATURE.BACKEND_SELECTION,
+        KERNEL_FEATURE.RAW_PACKING,
+    })
+    CONSTRAINTS = KernelConstraints(
+        compile_level=COMPILE_LEVEL.EAGER,
+        backends=(BACKEND.MACAQ_TRITON,),
+        methods=(METHOD.MACAQ,),
+        formats={FORMAT.MXFP4_MACAQ: 100, FORMAT.MXFP4: 100},
+        bits=(4,),
+        in_features_divisible_by=(32,),
+        out_features_divisible_by=(1,),
+        pack_dtypes=(torch.int32, torch.uint8),
+        adapters=(Lora,),
+        devices=(DEVICE.CUDA, DEVICE.ROCM),
+        platforms=(PLATFORM.ALL,),
+        dtypes=(torch.float16, torch.bfloat16, torch.float32),
+    )
 
     @classmethod
     def validate_once(cls):

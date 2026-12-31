@@ -9,7 +9,7 @@ CUDA update keeps its existing native path.
 QQQ has two inference kernels:
 
 - `QQQLinear` — the Marlin-derived W4A8 CUDA kernel, declared
-  `SUPPORTS_DTYPES = [torch.float16, torch.bfloat16]`: the INT32 reduction and
+  `CONSTRAINTS.dtypes = [torch.float16, torch.bfloat16]`: the INT32 reduction and
   FP32 scales feed an FP16 or a BF16 output epilogue.
 - `QQQTorchLinear` — the portable Torch kernel for FP16, BF16 and FP32
   activations on CPU, CUDA, ROCm, XPU, NPU and MPS.
@@ -179,7 +179,7 @@ reuse the packed cache.
 | Determinism | The repacker writes each output word once. GEMM uses a fixed K-block reduction order with no atomics. |
 | Arch coverage | The fused path was exercised on CUDA and ROCm. The Blackwell profile shares the CUDA tile configuration. |
 | Resources | The cold repacker writes four bits per weight and forms the nibbles in registers. It allocates the packed layout and small scale and permutation operands. The warmed path reuses its packed operands. The native GEMM's per-call INT32 reduce scratch is sized to the live rows the batch indexes: `M` rows for `M <= 64` (one row for single-token decode), and `64 * min(max_par, M // 64)` rows above; see [QQQ small-batch reduce scratch](kernel-scratch-lifecycle.md#qqq-small-batch-reduce-scratch). Activation quantization reads strided higher-rank views directly with a two-dimensional grid instead of copying the input; see [QQQ higher-rank activation quantization scratch](kernel-scratch-lifecycle.md#qqq-higher-rank-activation-quantization-scratch). |
-| Runtime contract | `SUPPORTS_COMPILE_LEVEL` allows Inductor's `reduce-overhead` mode. `SUPPORTS_GRAPH_CAPTURE = False` covers explicit graph capture. The module invalidates the cache on placement and checkpoint transitions. |
+| Runtime contract | `CONSTRAINTS.compile_level` allows Inductor's `reduce-overhead` mode. `no KERNEL_FEATURE.GRAPH_CAPTURE` covers explicit graph capture. The module invalidates the cache on placement and checkpoint transitions. |
 | Selectability | `BACKEND.QQQ_TORCH` selects the portable module. Its family and input gate chooses the fused or Torch path. |
 
 | Mechanism | Before | After |

@@ -16,6 +16,8 @@ from typing import Optional
 import torch
 import torch.nn as nn
 
+from gptqmodel.kernel_capabilities import KERNEL_FEATURE, KERNEL_TRAIT, KernelConstraints
+
 from ...models._const import DEVICE, PLATFORM
 from ...quantization import FORMAT, METHOD
 from ...quantization.affinequant_codec import (
@@ -54,27 +56,31 @@ class AffineQuantLinear(WeightOnlyQuantLinear):
         "aq_shift",
     )
 
-    SUPPORTS_BACKENDS = [BACKEND.AFFINEQUANT_TORCH]
-    SUPPORTS_METHODS = [METHOD.AFFINEQUANT]
-    SUPPORTS_FORMATS = {FORMAT.AFFINEQUANT: 100}
-    SUPPORTS_BITS = list(SUPPORTED_BITS)
-    SUPPORTS_DESC_ACT = [False]
-    SUPPORTS_SYM = [True, False]
-    SUPPORTS_SHARDS = True
-    SUPPORTS_TRAINING = False
-    SUPPORTS_COMPILE_LEVEL = COMPILE_LEVEL.EAGER
-    SUPPORTS_GRAPH_CAPTURE = False
-    SUPPORTS_COMPILE_EAGER_REASON = "AffineQuant decodes codes and applies the inverse transform per tile in forward."
-    SUPPORTS_AUTO_PADDING = False
-    SUPPORTS_IN_FEATURES_DIVISIBLE_BY = [1]
-    SUPPORTS_OUT_FEATURES_DIVISIBLE_BY = [1]
-    SUPPORTS_DEVICES = [DEVICE.CPU, DEVICE.CUDA, DEVICE.ROCM]
-    SUPPORTS_PLATFORM = [PLATFORM.ALL]
-    SUPPORTS_PACK_DTYPES = [torch.int32]
-    SUPPORTS_ADAPTERS = []
-    SUPPORTS_DTYPES = [torch.float16, torch.bfloat16, torch.float32]
 
-    REQUIRES_FORMAT_V2 = False
+    TRAITS = frozenset({KERNEL_TRAIT.WEIGHT_ONLY})
+    SUPPORTS = frozenset({
+        KERNEL_FEATURE.SHARDS,
+        KERNEL_FEATURE.SHARDED_LOAD,
+        KERNEL_FEATURE.BACKEND_SELECTION,
+        KERNEL_FEATURE.RAW_PACKING,
+    })
+    CONSTRAINTS = KernelConstraints(
+        backends=(BACKEND.AFFINEQUANT_TORCH,),
+        methods=(METHOD.AFFINEQUANT,),
+        formats={FORMAT.AFFINEQUANT: 100},
+        bits=tuple(SUPPORTED_BITS),
+        desc_act=(False,),
+        sym=(True, False),
+        compile_level=COMPILE_LEVEL.EAGER,
+        compile_eager_reason="AffineQuant decodes codes and applies the inverse transform per tile in forward.",
+        in_features_divisible_by=(1,),
+        out_features_divisible_by=(1,),
+        devices=(DEVICE.CPU, DEVICE.CUDA, DEVICE.ROCM),
+        platforms=(PLATFORM.ALL,),
+        pack_dtypes=(torch.int32,),
+        adapters=(),
+        dtypes=(torch.float16, torch.bfloat16, torch.float32),
+    )
     QUANT_TYPE = "affinequant"
 
     MODEL_FRAME_WEIGHT_SUPPORTED = True

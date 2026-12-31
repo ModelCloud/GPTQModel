@@ -23,6 +23,8 @@ from typing import Optional
 import torch
 import torch.nn as nn
 
+from gptqmodel.kernel_capabilities import KERNEL_FEATURE, KERNEL_TRAIT, KernelConstraints
+
 from ...models._const import DEVICE, PLATFORM
 from ...quantization.config import FORMAT, METHOD
 from ...quantization.twla import (
@@ -84,20 +86,6 @@ class TwlaTorchLinear(WeightOnlyQuantLinear):
         "act_clip",
     )
 
-    SUPPORTS_BACKENDS = [BACKEND.TWLA_TORCH]
-    SUPPORTS_METHODS = [METHOD.TWLA]
-    SUPPORTS_FORMATS = {FORMAT.TWLA: 100}
-    SUPPORTS_BITS = [2]
-    SUPPORTS_SHARDS = True
-    SUPPORTS_TRAINING = False
-    SUPPORTS_AUTO_PADDING = False
-    SUPPORTS_IN_FEATURES_DIVISIBLE_BY = [TRITS_PER_WORD]
-    SUPPORTS_OUT_FEATURES_DIVISIBLE_BY = [1]
-    SUPPORTS_DEVICES = [DEVICE.CPU, DEVICE.CUDA, DEVICE.ROCM]
-    SUPPORTS_PLATFORM = [PLATFORM.ALL]
-    SUPPORTS_PACK_DTYPES = [torch.int32]
-    SUPPORTS_ADAPTERS = []
-    SUPPORTS_DTYPES = [torch.float16, torch.bfloat16, torch.float32]
 
     # Portable torch forward, measured on CPU with tests/kernels/compile_probe.py
     # on the default runtime state (kotms=True, act_bits=16): eager=True,
@@ -107,16 +95,31 @@ class TwlaTorchLinear(WeightOnlyQuantLinear):
     # not measured here; the forward also allocates its output in Python, so the
     # class does not claim capture.  The fused GPU kernel is skipped while
     # Dynamo traces, so compiled calls keep this portable path.
-    SUPPORTS_COMPILE_LEVEL = COMPILE_LEVEL.INDUCTOR
-    SUPPORTS_GRAPH_CAPTURE = False
-    SUPPORTS_COMPILE = False
-    SUPPORTS_COMPILE_EAGER_REASON = (
-        "portable TWLA decode has no measured static-cache win (#4984)"
-    )
 
-    REQUIRES_FORMAT_V2 = False
     QUANT_TYPE = "twla"
-    SUPPORTS_CPU_OFFLOAD = True
+    TRAITS = frozenset({KERNEL_TRAIT.WEIGHT_ONLY})
+    SUPPORTS = frozenset({
+        KERNEL_FEATURE.SHARDS,
+        KERNEL_FEATURE.SHARDED_LOAD,
+        KERNEL_FEATURE.CPU_OFFLOAD,
+        KERNEL_FEATURE.BACKEND_SELECTION,
+        KERNEL_FEATURE.RAW_PACKING,
+    })
+    CONSTRAINTS = KernelConstraints(
+        backends=(BACKEND.TWLA_TORCH,),
+        methods=(METHOD.TWLA,),
+        formats={FORMAT.TWLA: 100},
+        bits=(2,),
+        in_features_divisible_by=(TRITS_PER_WORD,),
+        out_features_divisible_by=(1,),
+        devices=(DEVICE.CPU, DEVICE.CUDA, DEVICE.ROCM),
+        platforms=(PLATFORM.ALL,),
+        pack_dtypes=(torch.int32,),
+        adapters=(),
+        dtypes=(torch.float16, torch.bfloat16, torch.float32),
+        compile_level=COMPILE_LEVEL.INDUCTOR,
+        compile_eager_reason="portable TWLA decode has no measured static-cache win (#4984)",
+    )
     # The rotation factors are small and stay in FP32: narrowing them would
     # perturb every activation before the ternary matmul.  The forward casts
     # them to the activation dtype per call.  Scales, shifts and the clip keep

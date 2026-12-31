@@ -43,7 +43,8 @@ def marlin_auto(monkeypatch):
     stubbed so the selection logic is testable without CUDA.
     """
 
-    monkeypatch.setattr(MarlinLinear, "SUPPORTS_DEVICES", [DEVICE.ALL], raising=False)
+    from dataclasses import replace
+    monkeypatch.setattr(MarlinLinear, "CONSTRAINTS", replace(MarlinLinear.CONSTRAINTS, devices=[DEVICE.ALL]))
     monkeypatch.setattr(
         MarlinLinear, "cached_validate_once", classmethod(lambda cls: (True, None))
     )

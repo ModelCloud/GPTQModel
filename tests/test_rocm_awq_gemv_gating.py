@@ -46,8 +46,8 @@ def test_native_awq_gemv_kernels_declare_cuda_only():
     # Advertising DEVICE.ROCM made AUTO select these kernels on gfx1201 and then
     # raise at forward time inside the failed JIT build.
     for cls, _format in NATIVE_AWQ_GEMV_KERNELS:
-        assert cls.SUPPORTS_DEVICES == [DEVICE.CUDA], cls.__name__
-        assert DEVICE.ROCM not in cls.SUPPORTS_DEVICES, cls.__name__
+        assert cls.CONSTRAINTS.devices == (DEVICE.CUDA,), cls.__name__
+        assert DEVICE.ROCM not in cls.CONSTRAINTS.devices, cls.__name__
 
 
 def _legal_awq_gemv_shape(cls, in_features=128, out_features=128):
@@ -55,14 +55,14 @@ def _legal_awq_gemv_shape(cls, in_features=128, out_features=128):
 
     ``AwqGEMVLinear``/``LLMAwqLinear`` require ``out_features`` divisible by 64
     and ``AwqGEMVFastLinear`` requires 128, so a shared case must satisfy every
-    kernel's ``SUPPORTS_OUT_FEATURES_DIVISIBLE_BY``. Device-family validation is
+    kernel's ``CONSTRAINTS.out_features_divisible_by``. Device-family validation is
     what these tests assert; an illegal shape would reject for the wrong reason.
     """
     out_align = 1
-    for value in cls.SUPPORTS_OUT_FEATURES_DIVISIBLE_BY:
+    for value in cls.CONSTRAINTS.out_features_divisible_by:
         out_align = out_align * value // math.gcd(out_align, value)
     in_align = 1
-    for value in cls.SUPPORTS_IN_FEATURES_DIVISIBLE_BY:
+    for value in cls.CONSTRAINTS.in_features_divisible_by:
         in_align = in_align * value // math.gcd(in_align, value)
     return (
         in_features + (-in_features % in_align),
@@ -81,7 +81,7 @@ def test_native_awq_gemv_validate_rejects_rocm_placement():
             sym=True,
             in_features=in_features,
             out_features=out_features,
-            pack_dtype=cls.SUPPORTS_PACK_DTYPES[0],
+            pack_dtype=cls.CONSTRAINTS.pack_dtypes[0],
             device=DEVICE.ROCM,
         )
         assert ok is False, cls.__name__
@@ -102,7 +102,7 @@ def test_native_awq_gemv_validate_still_accepts_cuda(monkeypatch):
             sym=True,
             in_features=in_features,
             out_features=out_features,
-            pack_dtype=cls.SUPPORTS_PACK_DTYPES[0],
+            pack_dtype=cls.CONSTRAINTS.pack_dtypes[0],
             device=DEVICE.CUDA,
         )
         assert ok and error is None, cls.__name__
@@ -116,7 +116,7 @@ def test_native_awq_gemv_validate_rejects_unaligned_out_features(monkeypatch):
     monkeypatch.setattr("gptqmodel.models._const.IS_ROCM", False)
     for cls, _format in NATIVE_AWQ_GEMV_KERNELS:
         in_features, _ = _legal_awq_gemv_shape(cls)
-        alignment = math.lcm(*cls.SUPPORTS_OUT_FEATURES_DIVISIBLE_BY)
+        alignment = math.lcm(*cls.CONSTRAINTS.out_features_divisible_by)
         ok, error = cls.validate(
             bits=4,
             group_size=128,
@@ -124,7 +124,7 @@ def test_native_awq_gemv_validate_rejects_unaligned_out_features(monkeypatch):
             sym=True,
             in_features=in_features,
             out_features=alignment - 1,
-            pack_dtype=cls.SUPPORTS_PACK_DTYPES[0],
+            pack_dtype=cls.CONSTRAINTS.pack_dtypes[0],
             device=DEVICE.CUDA,
         )
         assert ok is False, cls.__name__
@@ -138,7 +138,7 @@ def test_native_awq_gemv_refusal_message_is_actionable():
     assert "AWQ_GEMM_TRITON" in AWQ_GEMV_ROCM_UNSUPPORTED
     assert "ROCm" in AWQ_GEMV_ROCM_UNSUPPORTED
     for cls, _format in NATIVE_AWQ_GEMV_KERNELS:
-        assert torch.float16 in cls.SUPPORTS_DTYPES, cls.__name__
+        assert torch.float16 in cls.CONSTRAINTS.dtypes, cls.__name__
 
 
 def test_loader_rejects_native_awq_gemv_gemv_on_rocm(monkeypatch):
@@ -275,11 +275,11 @@ def test_awq_gemv_cpu_placement_selects_the_portable_torch_reader_on_rocm(
 def test_triton_gemv_declares_rocm_and_native_stays_cuda_only():
     from gptqmodel.nn_modules.qlinear.gemv_awq import AwqGEMVTritonLinear
 
-    assert DEVICE.ROCM in AwqGEMVTritonLinear.SUPPORTS_DEVICES
+    assert DEVICE.ROCM in AwqGEMVTritonLinear.CONSTRAINTS.devices
     # Priority 0 is the documented "supported but never AUTO-selected" marker.
-    assert AwqGEMVTritonLinear.SUPPORTS_FORMATS[FORMAT.GEMV] == 0
+    assert AwqGEMVTritonLinear.CONSTRAINTS.formats[FORMAT.GEMV] == 0
     for cls, _format in NATIVE_AWQ_GEMV_KERNELS:
-        assert DEVICE.ROCM not in cls.SUPPORTS_DEVICES, cls.__name__
+        assert DEVICE.ROCM not in cls.CONSTRAINTS.devices, cls.__name__
 
 
 def test_awq_gemv_auto_backend_resolves_triton_on_rocm():
@@ -339,12 +339,12 @@ def test_awq_gemv_fast_selects_the_portable_torch_reader_on_rocm(fmt, torch_cls)
 
 def test_awq_gemv_fast_portable_readers_declare_rocm_and_cpu_only_native_ones_do_not():
     for cls in (AwqGEMVFastTorchLinear, LLMAwqTorchLinear):
-        assert DEVICE.ROCM in cls.SUPPORTS_DEVICES, cls.__name__
-        assert DEVICE.CPU in cls.SUPPORTS_DEVICES, cls.__name__
+        assert DEVICE.ROCM in cls.CONSTRAINTS.devices, cls.__name__
+        assert DEVICE.CPU in cls.CONSTRAINTS.devices, cls.__name__
         # Explicit-only: AUTO order on CUDA must not change.
-        assert all(priority == 0 for priority in cls.SUPPORTS_FORMATS.values()), cls.__name__
+        assert all(priority == 0 for priority in cls.CONSTRAINTS.formats.values()), cls.__name__
     for cls, _fmt in NATIVE_AWQ_GEMV_KERNELS:
-        assert DEVICE.ROCM not in cls.SUPPORTS_DEVICES, cls.__name__
+        assert DEVICE.ROCM not in cls.CONSTRAINTS.devices, cls.__name__
 
 
 def test_awq_gemv_auto_quantize_selects_triton_on_rocm(monkeypatch):

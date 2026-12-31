@@ -35,7 +35,7 @@ def _pack_awq_tensor(unpacked: torch.Tensor, bits: int) -> torch.Tensor:
 
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
 def test_awq_torch_matches_manual_dequant(dtype):
-    if dtype not in AwqTorchLinear.SUPPORTS_DTYPES:
+    if dtype not in AwqTorchLinear.CONSTRAINTS.dtypes:
         pytest.skip(f"dtype {dtype} not supported by AwqTorchLinear")
     torch.manual_seed(0)
 

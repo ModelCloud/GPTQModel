@@ -103,9 +103,9 @@ def _patch_backend(monkeypatch, backend, calls):
 
 
 def test_awq_triton_declared_shapes_match_kernel_contract():
-    assert AwqGEMMTritonLinear.SUPPORTS_GROUP_SIZE == [-1, 32, 64, 128]
-    assert AwqGEMMTritonLinear.SUPPORTS_IN_FEATURES_DIVISIBLE_BY == [32]
-    assert AwqGEMMTritonLinear.SUPPORTS_OUT_FEATURES_DIVISIBLE_BY == [8]
+    assert AwqGEMMTritonLinear.CONSTRAINTS.group_sizes == (-1, 32, 64, 128)
+    assert AwqGEMMTritonLinear.CONSTRAINTS.in_features_divisible_by == (32,)
+    assert AwqGEMMTritonLinear.CONSTRAINTS.out_features_divisible_by == (8,)
 
 
 @pytest.mark.parametrize("backend", ["jit", "triton"])

@@ -8,6 +8,8 @@ from typing import Optional
 
 import torch
 
+from gptqmodel.kernel_capabilities import KERNEL_FEATURE, KERNEL_TRAIT, KernelConstraints
+
 from ...adapter.adapter import Adapter
 from ...looper.linear_mode import LinearMode
 from ...models._const import DEVICE
@@ -71,35 +73,38 @@ class TorchFusedAwqLinear(AwqDecodeRangeMixin, AWQuantLinear):
     # FP32 product, and inductor cannot lower
     # `aten::_weight_int4pack_mm_for_cpu` with a fused operand cast (#4068), so
     # that case stays eager. CPU/XPU-only, so no CUDA graph capture applies.
-    SUPPORTS_COMPILE_LEVEL = COMPILE_LEVEL.INDUCTOR
-    SUPPORTS_COMPILE_EAGER_REASON = (
-        "static-cache generate() auto-compile stays off: no CPU win was measured "
-        "for this kernel in this change; the INDUCTOR level is opt-in via "
-        "optimize() (#4984 policy unchanged)."
-    )
-    SUPPORTS_GRAPH_CAPTURE = False
 
-    SUPPORTS_BACKENDS = [BACKEND.AWQ_TORCH_FUSED]
-    SUPPORTS_METHODS = [METHOD.AWQ]
-    SUPPORTS_FORMATS = {FORMAT.GEMM: 20}
 
     # inherit from torch fused
-    SUPPORTS_BITS = TorchFusedLinear.SUPPORTS_BITS
-    SUPPORTS_GROUP_SIZE = TorchFusedLinear.SUPPORTS_GROUP_SIZE
-    SUPPORTS_DESC_ACT = TorchFusedLinear.SUPPORTS_DESC_ACT
-    SUPPORTS_SYM = TorchFusedLinear.SUPPORTS_SYM
-    SUPPORTS_SHARDS = TorchFusedLinear.SUPPORTS_SHARDS
-    SUPPORTS_TRAINING = TorchFusedLinear.SUPPORTS_TRAINING
-    SUPPORTS_AUTO_PADDING = TorchFusedLinear.SUPPORTS_AUTO_PADDING
-    SUPPORTS_IN_FEATURES_DIVISIBLE_BY = TorchFusedLinear.SUPPORTS_IN_FEATURES_DIVISIBLE_BY
-    SUPPORTS_OUT_FEATURES_DIVISIBLE_BY = TorchFusedLinear.SUPPORTS_OUT_FEATURES_DIVISIBLE_BY
-    SUPPORTS_DEVICES = TorchFusedLinear.SUPPORTS_DEVICES
-    SUPPORTS_PLATFORM = TorchFusedLinear.SUPPORTS_PLATFORM
-    SUPPORTS_PACK_DTYPES = TorchFusedLinear.SUPPORTS_PACK_DTYPES
-    SUPPORTS_ADAPTERS = TorchFusedLinear.SUPPORTS_ADAPTERS
-    REQUIRES_FORMAT_V2 = False
 
-    SUPPORTS_DTYPES = [torch.float32, torch.float16, torch.bfloat16]
+    TRAITS = frozenset({KERNEL_TRAIT.GROUPED, KERNEL_TRAIT.PACKED_GROUPED})
+    SUPPORTS = frozenset({
+        KERNEL_FEATURE.SHARDS,
+        KERNEL_FEATURE.SHARDED_LOAD,
+        KERNEL_FEATURE.TRAINING,
+        KERNEL_FEATURE.AUTO_PADDING,
+        KERNEL_FEATURE.BACKEND_SELECTION,
+    })
+    CONSTRAINTS = KernelConstraints(
+        compile_level=COMPILE_LEVEL.INDUCTOR,
+        compile_eager_reason="static-cache generate() auto-compile stays off: no CPU win was measured "
+            "for this kernel in this change; the INDUCTOR level is opt-in via "
+            "optimize() (#4984 policy unchanged).",
+        backends=(BACKEND.AWQ_TORCH_FUSED,),
+        methods=(METHOD.AWQ,),
+        formats={FORMAT.GEMM: 20},
+        bits=TorchFusedLinear.CONSTRAINTS.bits,
+        group_sizes=TorchFusedLinear.CONSTRAINTS.group_sizes,
+        desc_act=TorchFusedLinear.CONSTRAINTS.desc_act,
+        sym=TorchFusedLinear.CONSTRAINTS.sym,
+        in_features_divisible_by=TorchFusedLinear.CONSTRAINTS.in_features_divisible_by,
+        out_features_divisible_by=TorchFusedLinear.CONSTRAINTS.out_features_divisible_by,
+        devices=TorchFusedLinear.CONSTRAINTS.devices,
+        platforms=TorchFusedLinear.CONSTRAINTS.platforms,
+        pack_dtypes=TorchFusedLinear.CONSTRAINTS.pack_dtypes,
+        adapters=TorchFusedLinear.CONSTRAINTS.adapters,
+        dtypes=(torch.float32, torch.float16, torch.bfloat16),
+    )
 
     def __init__(
         self,
@@ -697,8 +702,8 @@ class TorchFusedAwqLinear(AwqDecodeRangeMixin, AWQuantLinear):
         return out.reshape(out_shape)
 
     def assert_supported_dtype(self, dtype: torch.dtype):
-        if dtype not in self.SUPPORTS_DTYPES:
-            supported = ", ".join(str(d) for d in self.SUPPORTS_DTYPES)
+        if dtype not in self.CONSTRAINTS.dtypes:
+            supported = ", ".join(str(d) for d in self.CONSTRAINTS.dtypes)
             raise TypeError(
                 f"{self.__class__.__name__} only supports input dtypes [{supported}], but received {dtype}."
             )

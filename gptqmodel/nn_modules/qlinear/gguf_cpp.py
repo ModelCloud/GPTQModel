@@ -19,6 +19,8 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 
+from gptqmodel.kernel_capabilities import KERNEL_FEATURE, KERNEL_TRAIT, KernelConstraints
+
 from ...adapter.adapter import Adapter, Lora
 from ...models._const import DEVICE, PLATFORM
 from ...quantization.config import FORMAT, METHOD
@@ -1794,26 +1796,31 @@ class GGUFCppKernel(GGUFTorchLinear):
     # and no fake/meta implementation. The ggml bridge is also built lazily
     # under a lock on first use. There is no torch op for torch.compile to
     # lower and no host-sync-free eager path to capture, so
-    # ``SUPPORTS_GRAPH_CAPTURE=False`` for the same reason.
-    SUPPORTS_COMPILE_LEVEL = COMPILE_LEVEL.EAGER
-    SUPPORTS_GRAPH_CAPTURE = False
+    # ``no KERNEL_FEATURE.GRAPH_CAPTURE`` for the same reason.
 
-    SUPPORTS_BACKENDS = [BACKEND.GGUF_CPP_CPU]
-    SUPPORTS_METHODS = [METHOD.GGUF]
-    SUPPORTS_FORMATS = {FORMAT.GGUF: 25}
-    SUPPORTS_BITS = [1, 2, 3, 4, 5, 6, 8]
-    SUPPORTS_SHARDS = True
-    SUPPORTS_TRAINING = False
-    SUPPORTS_AUTO_PADDING = True
-    SUPPORTS_IN_FEATURES_DIVISIBLE_BY = [1]
-    SUPPORTS_OUT_FEATURES_DIVISIBLE_BY = [1]
-    SUPPORTS_DEVICES = [DEVICE.CPU]
-    SUPPORTS_PLATFORM = [PLATFORM.ALL]
-    SUPPORTS_PACK_DTYPES = [torch.int8, torch.int16, torch.int32]
-    SUPPORTS_ADAPTERS = [Lora]
-    SUPPORTS_DTYPES = [torch.float16, torch.bfloat16, torch.float32]
 
-    REQUIRES_FORMAT_V2 = False
+    TRAITS = frozenset({KERNEL_TRAIT.WEIGHT_ONLY})
+    SUPPORTS = frozenset({
+        KERNEL_FEATURE.SHARDS,
+        KERNEL_FEATURE.SHARDED_LOAD,
+        KERNEL_FEATURE.AUTO_PADDING,
+        KERNEL_FEATURE.BACKEND_SELECTION,
+    })
+    CONSTRAINTS = KernelConstraints(
+        compile_level=COMPILE_LEVEL.EAGER,
+        backends=(BACKEND.GGUF_CPP_CPU,),
+        methods=(METHOD.GGUF,),
+        formats={FORMAT.GGUF: 25},
+        bits=(1, 2, 3, 4, 5, 6, 8),
+        in_features_divisible_by=(1,),
+        out_features_divisible_by=(1,),
+        devices=(DEVICE.CPU,),
+        platforms=(PLATFORM.ALL,),
+        pack_dtypes=(torch.int8, torch.int16, torch.int32),
+        adapters=(Lora,),
+        dtypes=(torch.float16, torch.bfloat16, torch.float32),
+        compile_eager_reason=GGUFTorchLinear.CONSTRAINTS.compile_eager_reason,
+    )
     AUTOTUNE = False
 
     QUANT_TYPE = "gguf"
@@ -2034,30 +2041,35 @@ class GGUFCudaKernel(GGUFTorchLinear):
     # `llama-cpp-python` is not installed on this host, so the ggml CUDA bridge
     # cannot build. The forward also takes a device lock and mutates the plan
     # cache on the host. Static: EAGER, no capture.
-    SUPPORTS_COMPILE_LEVEL = COMPILE_LEVEL.EAGER
-    SUPPORTS_GRAPH_CAPTURE = False
 
-    SUPPORTS_BACKENDS = [BACKEND.GGUF_CPP_CUDA]
-    SUPPORTS_METHODS = [METHOD.GGUF]
-    SUPPORTS_FORMATS = {FORMAT.GGUF: 35}
     # `bits` alone cannot express this: 1-bit Q1_0/IQ1_S/IQ1_M and 2-bit
     # Q2_K/IQ2_* run through ggml CUDA, but TQ1_0 (1-bit) and TQ2_0 (2-bit)
     # have no GPU convert kernel and abort the process. `__init__` rejects them
     # with NotImplementedError so AUTO can fall back to GGUF_TORCH, and
     # `quantized_matmul_cuda` re-checks as defence in depth.
-    SUPPORTS_BITS = [1, 2, 3, 4, 5, 6, 8]
-    SUPPORTS_SHARDS = True
-    SUPPORTS_TRAINING = False
-    SUPPORTS_AUTO_PADDING = True
-    SUPPORTS_IN_FEATURES_DIVISIBLE_BY = [1]
-    SUPPORTS_OUT_FEATURES_DIVISIBLE_BY = [1]
-    SUPPORTS_DEVICES = [DEVICE.CUDA]
-    SUPPORTS_PLATFORM = [PLATFORM.ALL]
-    SUPPORTS_PACK_DTYPES = [torch.int8, torch.int16, torch.int32]
-    SUPPORTS_ADAPTERS = [Lora]
-    SUPPORTS_DTYPES = [torch.float16, torch.bfloat16, torch.float32]
 
-    REQUIRES_FORMAT_V2 = False
+    TRAITS = frozenset({KERNEL_TRAIT.WEIGHT_ONLY})
+    SUPPORTS = frozenset({
+        KERNEL_FEATURE.SHARDS,
+        KERNEL_FEATURE.SHARDED_LOAD,
+        KERNEL_FEATURE.AUTO_PADDING,
+        KERNEL_FEATURE.BACKEND_SELECTION,
+    })
+    CONSTRAINTS = KernelConstraints(
+        compile_level=COMPILE_LEVEL.EAGER,
+        backends=(BACKEND.GGUF_CPP_CUDA,),
+        methods=(METHOD.GGUF,),
+        formats={FORMAT.GGUF: 35},
+        bits=(1, 2, 3, 4, 5, 6, 8),
+        in_features_divisible_by=(1,),
+        out_features_divisible_by=(1,),
+        devices=(DEVICE.CUDA,),
+        platforms=(PLATFORM.ALL,),
+        pack_dtypes=(torch.int8, torch.int16, torch.int32),
+        adapters=(Lora,),
+        dtypes=(torch.float16, torch.bfloat16, torch.float32),
+        compile_eager_reason=GGUFTorchLinear.CONSTRAINTS.compile_eager_reason,
+    )
     AUTOTUNE = False
 
     QUANT_TYPE = "gguf"

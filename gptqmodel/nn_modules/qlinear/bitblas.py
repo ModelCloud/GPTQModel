@@ -17,6 +17,8 @@ import pcre
 import torch
 from packaging import version
 
+from gptqmodel.kernel_capabilities import KERNEL_FEATURE, KERNEL_TRAIT, KernelConstraints
+
 from ...adapter.adapter import Adapter, Lora
 from ...models._const import DEVICE, PLATFORM
 from ...nn_modules.qlinear import BaseQuantLinear, GroupedQuantLinear
@@ -668,9 +670,9 @@ class BitblasBaseQuantLinear(GroupedQuantLinear):
         register_buffers: bool = False,
         **kwargs,
     ) -> None:
-        if dtype not in self.SUPPORTS_DTYPES:
+        if dtype not in self.CONSTRAINTS.dtypes:
             raise ValueError(
-                f"{self.__class__.__name__} only supports dtypes {self.SUPPORTS_DTYPES}: actual dtype = {dtype}"
+                f"{self.__class__.__name__} only supports dtypes {self.CONSTRAINTS.dtypes}: actual dtype = {dtype}"
             )
 
         super().__init__(
@@ -749,13 +751,13 @@ class BitblasBaseQuantLinear(GroupedQuantLinear):
         # the hard upstream packing constraint we confirmed is K/in_features divisible by 8 / bits
         # for quant-compressed weights. We keep the stricter gate here until the relaxed shapes are
         # regression-tested across the full load/repack/forward path.
-        if any(in_features % divisor != 0 for divisor in self.SUPPORTS_IN_FEATURES_DIVISIBLE_BY):
+        if any(in_features % divisor != 0 for divisor in self.CONSTRAINTS.in_features_divisible_by):
             raise ValueError(
-                f"`in_features` must be divisible by {self.SUPPORTS_IN_FEATURES_DIVISIBLE_BY} for BitBLAS"
+                f"`in_features` must be divisible by {self.CONSTRAINTS.in_features_divisible_by} for BitBLAS"
             )
-        if any(out_features % divisor != 0 for divisor in self.SUPPORTS_OUT_FEATURES_DIVISIBLE_BY):
+        if any(out_features % divisor != 0 for divisor in self.CONSTRAINTS.out_features_divisible_by):
             raise ValueError(
-                f"`out_features` must be divisible by {self.SUPPORTS_OUT_FEATURES_DIVISIBLE_BY} for BitBLAS"
+                f"`out_features` must be divisible by {self.CONSTRAINTS.out_features_divisible_by} for BitBLAS"
             )
         if self.group_size not in (-1, in_features) and in_features % self.group_size != 0:
             raise ValueError("`in_features` must be divisible by `group_size`.")
@@ -996,7 +998,7 @@ class BitblasBaseQuantLinear(GroupedQuantLinear):
         out = out_2d.view(*orig_shape, self.out_features)
         del out_2d
 
-        return finish_adapter(x, out, self.adapter, output_dtype=input_dtype if input_dtype in self.SUPPORTS_DTYPES else None)
+        return finish_adapter(x, out, self.adapter, output_dtype=input_dtype if input_dtype in self.CONSTRAINTS.dtypes else None)
 
     def _invoke_bitblas_matmul(self, args: List[torch.Tensor]) -> torch.Tensor:
         # BitBLAS launches its prebuilt CUDA library through ctypes, so the kernel executes in the
@@ -1014,35 +1016,39 @@ class BitblasBaseQuantLinear(GroupedQuantLinear):
 # BitBLAS repacks incoming GPTQ/AWQ tensors into its own operator layout, so the
 # destination module only needs grouped quantization state, not GPTQ qzero-format state.
 class BitblasLinear(BitblasBaseQuantLinear):
-    SUPPORTS_BACKENDS = [BACKEND.GPTQ_BITBLAS]
-    SUPPORTS_FORMATS = {FORMAT.BITBLAS: 30, FORMAT.GPTQ: 30, FORMAT.GPTQ_V2: 30}
-    SUPPORTS_BITS = BITBLAS_SUPPORTED_BITS
-    SUPPORTS_GROUP_SIZE = BITBLAS_SUPPORTED_GROUP_SIZES
     # BitBLAS' public matmul API does not expose GPTQ activation-order metadata (`g_idx` /
     # permutation tensors). Keep desc_act disabled until upstream adds a supported act-order path.
-    SUPPORTS_DESC_ACT = [False]
-    SUPPORTS_SYM = BITBLAS_SUPPORTED_SYM
-    SUPPORTS_SHARDS = True
-    SUPPORTS_TRAINING = False
-    SUPPORTS_AUTO_PADDING = False
-    SUPPORTS_IN_FEATURES_DIVISIBLE_BY = [16]
-    SUPPORTS_OUT_FEATURES_DIVISIBLE_BY = [16]
 
-    SUPPORTS_DEVICES = [DEVICE.CUDA]
-    SUPPORTS_PLATFORM = [PLATFORM.LINUX, PLATFORM.WIN32]
-    SUPPORTS_PACK_DTYPES = [torch.int32]
-    SUPPORTS_ADAPTERS = [Lora]
 
-    SUPPORTS_DTYPES = [torch.float16, torch.bfloat16]
 
     # bitblas is not installed on this host. The forward hands raw pointers to
     # a ctypes CUDA library and enters a device context, so dynamo breaks:
     # conservative EAGER, no capture measured.
-    SUPPORTS_COMPILE_LEVEL = COMPILE_LEVEL.EAGER
-    SUPPORTS_GRAPH_CAPTURE = False
 
     QUANT_TYPE = "gptq_bitblas"
-    SUPPORTS_METHODS = [METHOD.GPTQ]
+    TRAITS = frozenset({KERNEL_TRAIT.GROUPED})
+    SUPPORTS = frozenset({
+        KERNEL_FEATURE.SHARDS,
+        KERNEL_FEATURE.SHARDED_LOAD,
+        KERNEL_FEATURE.BACKEND_SELECTION,
+    })
+    CONSTRAINTS = KernelConstraints(
+        backends=(BACKEND.GPTQ_BITBLAS,),
+        formats={FORMAT.BITBLAS: 30, FORMAT.GPTQ: 30, FORMAT.GPTQ_V2: 30},
+        bits=BITBLAS_SUPPORTED_BITS,
+        group_sizes=BITBLAS_SUPPORTED_GROUP_SIZES,
+        desc_act=(False,),
+        sym=BITBLAS_SUPPORTED_SYM,
+        in_features_divisible_by=(16,),
+        out_features_divisible_by=(16,),
+        devices=(DEVICE.CUDA,),
+        platforms=(PLATFORM.LINUX, PLATFORM.WIN32),
+        pack_dtypes=(torch.int32,),
+        adapters=(Lora,),
+        dtypes=(torch.float16, torch.bfloat16),
+        compile_level=COMPILE_LEVEL.EAGER,
+        methods=(METHOD.GPTQ,),
+    )
 
     def repack_from_gptq(self, gptq_module: BaseQuantLinear) -> None:
         bits = self.bits
@@ -1071,7 +1077,7 @@ class BitblasLinear(BitblasBaseQuantLinear):
             # fields; shift them back to logical zero points first. Non-v2
             # sources already carry logical values regardless of the flag.
             if (
-                getattr(type(gptq_module), "REQUIRES_FORMAT_V2", False)
+                (KERNEL_TRAIT.REQUIRES_FORMAT_V2 in getattr(type(gptq_module), "TRAITS", ()))
                 and getattr(gptq_module, "qzero_format", lambda: 2)() == 1
             ):
                 intzeros.add_(1).bitwise_and_(zero_mask)

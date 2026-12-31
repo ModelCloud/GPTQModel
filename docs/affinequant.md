@@ -180,7 +180,7 @@ The regressions are in
 | Layouts | `aq_codes`, `aq_scales`, optional `aq_zeros`, `aq_inverse`, `aq_shift`, and folded bias as described above. `affinequant-v1` uses `[K]` for diagonal inverse and `[K, K]` for matrix inverse. Buffers and metadata are validated on pack and on the first forward after state-dict loading. |
 | Numerics | FP16, BF16, and FP32 activation dtypes with matching output dtype. The transform, decode reduction, and bias addition run in FP32. The first eager forward fixes the activation dtype; later dtype changes raise. |
 | Determinism | Same inputs, weights, and device produce the same result. No atomics, split-K, or device-dependent reduction ordering are used. |
-| Graph capture | Not supported (`SUPPORTS_GRAPH_CAPTURE = False`); eager only. |
+| Graph capture | Not supported (`no KERNEL_FEATURE.GRAPH_CAPTURE`); eager only. |
 | Devices | CPU, NVIDIA CUDA, and AMD ROCm through portable Torch. No CUDA/HIP/Triton kernel is added. |
 | Storage lifetime | The module retains only packed codes, scales, zero points, inverse (vector or square), shift, and folded bias. Decoded weight tiles, the FP32 inverse column tile and the transformed plane are temporary inside `forward`; `dequantize_weight` and `effective_weight` are explicit export APIs. |
 

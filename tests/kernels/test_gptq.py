@@ -68,15 +68,15 @@ def _kernel_skip_reason(kernel_cls, device: torch.device) -> str | None:
     """Return why ``kernel_cls`` cannot run on ``device``, or ``None``.
 
     HIP reuses torch's ``cuda`` namespace, so ``torch.cuda.is_available()`` is
-    true on ROCm as well. Ask the kernel instead: its ``SUPPORTS_DEVICES``
+    true on ROCm as well. Ask the kernel instead: its ``CONSTRAINTS.devices``
     family declaration, its device rules (compute capability, ROCm) and its
     runtime availability all come from the kernel that has to execute.
     """
 
     family = normalize_device(device)
-    if DEVICE_FAMILY.ALL not in kernel_cls.SUPPORTS_DEVICES:
-        if family not in kernel_cls.SUPPORTS_DEVICES:
-            supported = ", ".join(declared.value for declared in kernel_cls.SUPPORTS_DEVICES)
+    if DEVICE_FAMILY.ALL not in kernel_cls.CONSTRAINTS.devices:
+        if family not in kernel_cls.CONSTRAINTS.devices:
+            supported = ", ".join(declared.value for declared in kernel_cls.CONSTRAINTS.devices)
             return f"{kernel_cls.__name__} supports {supported} only, not {family.value}"
         try:
             kernel_cls.validate_device(device)
@@ -101,7 +101,10 @@ def test_input_shape_plan_expands_each_sample_once():
 
 
 class _AvailableKernel:
-    SUPPORTS_DEVICES = [DEVICE_FAMILY.ALL]
+    TRAITS = frozenset([])
+    SUPPORTS = frozenset([])
+    from types import SimpleNamespace
+    CONSTRAINTS = SimpleNamespace(devices=[DEVICE_FAMILY.ALL])
 
     @classmethod
     def cached_validate_once(cls):
@@ -109,7 +112,10 @@ class _AvailableKernel:
 
 
 class _UnavailableKernel:
-    SUPPORTS_DEVICES = [DEVICE_FAMILY.ALL]
+    TRAITS = frozenset([])
+    SUPPORTS = frozenset([])
+    from types import SimpleNamespace
+    CONSTRAINTS = SimpleNamespace(devices=[DEVICE_FAMILY.ALL])
 
     @classmethod
     def cached_validate_once(cls):
@@ -117,7 +123,10 @@ class _UnavailableKernel:
 
 
 class _RaisingKernel:
-    SUPPORTS_DEVICES = [DEVICE_FAMILY.ALL]
+    TRAITS = frozenset([])
+    SUPPORTS = frozenset([])
+    from types import SimpleNamespace
+    CONSTRAINTS = SimpleNamespace(devices=[DEVICE_FAMILY.ALL])
 
     @classmethod
     def cached_validate_once(cls):
@@ -125,7 +134,10 @@ class _RaisingKernel:
 
 
 class _CudaOnlyKernel:
-    SUPPORTS_DEVICES = [DEVICE_FAMILY.CUDA]
+    TRAITS = frozenset([])
+    SUPPORTS = frozenset([])
+    from types import SimpleNamespace
+    CONSTRAINTS = SimpleNamespace(devices=[DEVICE_FAMILY.CUDA])
 
     @classmethod
     def cached_validate_once(cls):  # pragma: no cover - must not be reached
@@ -133,7 +145,10 @@ class _CudaOnlyKernel:
 
 
 class _DeviceRejectingKernel:
-    SUPPORTS_DEVICES = [DEVICE_FAMILY.CPU]
+    TRAITS = frozenset([])
+    SUPPORTS = frozenset([])
+    from types import SimpleNamespace
+    CONSTRAINTS = SimpleNamespace(devices=[DEVICE_FAMILY.CPU])
 
     @classmethod
     def validate_device(cls, device):

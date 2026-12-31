@@ -263,7 +263,7 @@ def test_legacy_symmetric_checkpoint_loads_on_a_cpu_only_budget(tmp_path):
     quantized = [module for module in model.modules() if hasattr(module, "qweight")]
     assert quantized
     for module in quantized:
-        supported = type(module).SUPPORTS_DEVICES or []
+        supported = type(module).CONSTRAINTS.devices or []
         assert DEVICE.CPU in supported or DEVICE.ALL in supported, type(module).__name__
         assert module.qweight.device.type == "cpu"
     reference = GPTQModel.load(

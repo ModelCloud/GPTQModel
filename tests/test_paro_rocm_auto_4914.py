@@ -3,7 +3,7 @@
 # GPU=-1
 """AUTO selection and graph capture for ParoQuant on ROCm (#4914).
 
-``ParoLinear`` declares ``SUPPORTS_FORMATS = {FORMAT.PARO: 55}`` and the native
+``ParoLinear`` declares ``CONSTRAINTS.formats = {FORMAT.PARO: 55}`` and the native
 AWQ GEMM it dispatches to is a CUDA-only extension. On ROCm that path can never
 run, so every forward falls through to ``_forward_dense`` and re-dequantizes
 the whole packed weight. ``ParoTritonLinear`` is the native ROCm path but used
@@ -12,7 +12,7 @@ to keep priority 0, which opts a kernel out of AUTO selection entirely.
 The dense fallback also built its extraction offsets with
 ``torch.tensor([...], device=...)``, a host-to-device copy that an explicit
 ``torch.cuda.CUDAGraph`` capture rejects. The declaration
-``SUPPORTS_GRAPH_CAPTURE = True`` was therefore false on every ROCm host.
+``KERNEL_FEATURE.GRAPH_CAPTURE`` was therefore false on every ROCm host.
 
 These tests pin both behaviours: AUTO must pick the native Triton kernel on
 ROCm (and keep ``ParoLinear`` first on CUDA), and a dense ``ParoLinear``
@@ -58,7 +58,7 @@ def _patch_rocm(monkeypatch, rocm: bool):
 def test_paro_triton_is_auto_eligible():
     # Priority 0 opts a kernel out of AUTO selection; a positive rank keeps the
     # Triton kernel reachable from the auto map.
-    assert ParoTritonLinear.SUPPORTS_FORMATS[FORMAT.PARO] > 0
+    assert ParoTritonLinear.CONSTRAINTS.formats[FORMAT.PARO] > 0
     auto_map = get_auto_backend_kernel_mapping()[METHOD.PARO][FORMAT.PARO]
     assert BACKEND.PARO_TRITON in auto_map
 

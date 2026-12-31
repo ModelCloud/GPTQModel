@@ -8,6 +8,7 @@ from typing import Optional
 
 import torch
 
+from gptqmodel.kernel_capabilities import KERNEL_FEATURE, KERNEL_TRAIT, KernelConstraints
 from gptqmodel_torch.awq import awq_affine_codes
 from gptqmodel_torch.projection_bias import ProjectionBias
 
@@ -102,49 +103,55 @@ def _awq_torch_tile_columns(
 
 
 class AwqTorchLinear(AwqDecodeRangeMixin, AWQuantLinear):
-    SUPPORTS_BACKENDS = [BACKEND.AWQ_TORCH]
-    SUPPORTS_METHODS = [METHOD.AWQ]
-    SUPPORTS_FORMATS = {FORMAT.GEMM: 10}
-    SUPPORTS_BITS = [2, 3, 4, 5, 6, 7, 8]
-    SUPPORTS_GROUP_SIZE = [-1, 16, 32, 64, 128]
-    SUPPORTS_DESC_ACT = [True, False]
-    SUPPORTS_SYM = [True, False]
-    SUPPORTS_SHARDS = True
-    SUPPORTS_TRAINING = True
     # Measured, not assumed: the reporter of #4669 saw a static-cache
     # `generate()` improve from 1.36 s to 0.76 s on Llama-3.2-1B (4090), and
     # this host's tiny Llama fixture measured parity (0.167 s dynamic vs
     # 0.155 s static steady state). The eager dequantize path is slow enough
     # that compiling it is not a pessimization, unlike the custom-op kernels.
-    SUPPORTS_COMPILE = True
     # Measured on NVIDIA GB10 (sm_121), torch 2.11.0+cu130: dynamo, aot_eager,
     # inductor and reduce-overhead all pass. Eager CUDA-graph capture used to
     # fail because dequantize_gemm built its shift table with a host-to-device
     # copy; #5094 keeps that table out of the global cache during capture, and
     # the eager forward now captures and replays on RTX 4090 (sm_89), torch
     # 2.15.0+cu132 (tests/test_awq_shift_capture_5094.py).
-    SUPPORTS_COMPILE_LEVEL = COMPILE_LEVEL.CUDAGRAPH
     # CPU, torch 2.16.0.dev20261021+cpu: eager=True, graph_breaks=0, and
     # dynamo/aot_eager/inductor all reach it. CUDA-graph capture is CUDA-only,
     # so the CPU forward's ceiling is INDUCTOR.
-    SUPPORTS_COMPILE_LEVEL_BY_DEVICE = {"cpu": COMPILE_LEVEL.INDUCTOR}
-    SUPPORTS_GRAPH_CAPTURE = True
-    SUPPORTS_AUTO_PADDING = False
-    SUPPORTS_IN_FEATURES_DIVISIBLE_BY = [1]
-    SUPPORTS_OUT_FEATURES_DIVISIBLE_BY = [8]
 
-    SUPPORTS_DEVICES = [DEVICE.CPU, DEVICE.CUDA, DEVICE.ROCM, DEVICE.XPU, DEVICE.NPU, DEVICE.MPS]
     # `post_init` only refreshes derived decode metadata; the persistent packed
     # tensors stay exactly as loaded, so the offload hook may keep them in an offload
     # map while the layer is materialized for `post_init`.
-    SUPPORTS_CPU_OFFLOAD = True
-    SUPPORTS_PLATFORM = [PLATFORM.ALL]
-    SUPPORTS_PACK_DTYPES = [torch.int32]
-    SUPPORTS_ADAPTERS = [Lora]
 
-    SUPPORTS_DTYPES = [torch.float16, torch.bfloat16]
 
-    REQUIRES_FORMAT_V2 = False
+    TRAITS = frozenset({KERNEL_TRAIT.GROUPED, KERNEL_TRAIT.PACKED_GROUPED})
+    SUPPORTS = frozenset({
+        KERNEL_FEATURE.SHARDS,
+        KERNEL_FEATURE.SHARDED_LOAD,
+        KERNEL_FEATURE.TRAINING,
+        KERNEL_FEATURE.COMPILE,
+        KERNEL_FEATURE.GRAPH_CAPTURE,
+        KERNEL_FEATURE.CPU_OFFLOAD,
+        KERNEL_FEATURE.BACKEND_SELECTION,
+        KERNEL_FEATURE.RAW_PACKING,
+    })
+    CONSTRAINTS = KernelConstraints(
+        backends=(BACKEND.AWQ_TORCH,),
+        methods=(METHOD.AWQ,),
+        formats={FORMAT.GEMM: 10},
+        bits=(2, 3, 4, 5, 6, 7, 8),
+        group_sizes=(-1, 16, 32, 64, 128),
+        desc_act=(True, False),
+        sym=(True, False),
+        compile_level=COMPILE_LEVEL.CUDAGRAPH,
+        compile_level_by_device={"cpu": COMPILE_LEVEL.INDUCTOR},
+        in_features_divisible_by=(1,),
+        out_features_divisible_by=(8,),
+        devices=(DEVICE.CPU, DEVICE.CUDA, DEVICE.ROCM, DEVICE.XPU, DEVICE.NPU, DEVICE.MPS),
+        platforms=(PLATFORM.ALL,),
+        pack_dtypes=(torch.int32,),
+        adapters=(Lora,),
+        dtypes=(torch.float16, torch.bfloat16),
+    )
 
     QUANT_TYPE = "awq_torch"
     # The bias is added after a wide reduction (`matmul_fp32_reduce`), so it

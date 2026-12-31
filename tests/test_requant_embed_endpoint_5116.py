@@ -249,7 +249,7 @@ def test_requantize_output_rehomes_a_cuda_only_awq_kernel_before_replay():
     modules = [
         module for module in model.model.modules() if isinstance(module, BaseQuantLinear)
     ]
-    assert all(DEVICE.CPU in module.SUPPORTS_DEVICES for module in modules)
+    assert all(DEVICE.CPU in module.CONSTRAINTS.devices for module in modules)
     assert all(type(module) is AwqTorchLinear for module in modules)
     with torch.inference_mode():
         logits = model.model(input_ids=torch.tensor([[4, 5, 6, 7]])).logits
@@ -273,8 +273,8 @@ def test_requantize_uses_the_recorded_placement_not_the_post_loop_probe(monkeypa
         module for module in model.model.modules() if isinstance(module, BaseQuantLinear)
     ]
     assert modules
-    assert all(DEVICE.CPU in module.SUPPORTS_DEVICES for module in modules)
-    assert all(DEVICE.CUDA not in module.SUPPORTS_DEVICES for module in modules)
+    assert all(DEVICE.CPU in module.CONSTRAINTS.devices for module in modules)
+    assert all(DEVICE.CUDA not in module.CONSTRAINTS.devices for module in modules)
     for module in modules:
         monkeypatch.setattr(module, "runtime_device", lambda: torch.device("cuda:0"))
 

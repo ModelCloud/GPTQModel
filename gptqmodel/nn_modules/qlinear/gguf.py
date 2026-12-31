@@ -12,6 +12,8 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
+from gptqmodel.kernel_capabilities import KERNEL_FEATURE, KERNEL_TRAIT, KernelConstraints
+
 from ...adapter.adapter import Adapter, Lora
 from ...models._const import DEVICE, PLATFORM
 from ...quantization.config import (
@@ -1373,7 +1375,7 @@ def _fallback_gguf_quantize(weight: np.ndarray, tensor_qtype: str) -> np.ndarray
         quantized_blocks = _gguf_quantize_q8_1(blocks)
     elif tensor_qtype == "Q8_K":
         quantized_blocks = _gguf_quantize_q8_k(blocks)
-    else:  # pragma: no cover - guarded by class SUPPORTS_BITS
+    else:  # pragma: no cover - guarded by class CONSTRAINTS.bits
         raise NotImplementedError(f"Unsupported GGUF qtype: {tensor_qtype}")
 
     bytes_per_block = qtype_info["type_size"]
@@ -2050,38 +2052,43 @@ class GGUFTorchLinear(WeightOnlyQuantLinear):
     # compiled path runs IEEE FP32, which is the more accurate direction and far
     # inside the 4-bit quantization error). The CUDA declaration follows the
     # measurement above: declaring base INDUCTOR over-claimed it (#5110).
-    SUPPORTS_COMPILE_LEVEL = COMPILE_LEVEL.EAGER
-    SUPPORTS_COMPILE_LEVEL_BY_DEVICE = {"cpu": COMPILE_LEVEL.INDUCTOR}
-    SUPPORTS_COMPILE_EAGER_REASON = (
-        "static-cache generate() auto-compile stays off: no CPU win was measured "
-        "for this kernel in this change; the INDUCTOR level is opt-in via "
-        "optimize() (#4984 policy unchanged)."
-    )
-    SUPPORTS_GRAPH_CAPTURE = True
 
     #: GGUF tensor types whose eager forward is safe under an explicit
     #: ``torch.cuda.CUDAGraph`` capture. Every other type dequantizes through
     #: numpy on the host and therefore cannot be captured.
     GRAPH_CAPTURE_QTYPES = frozenset({"Q4_0", "Q8_0", "Q4_K", "Q5_K", "Q6_K"})
 
-    SUPPORTS_BACKENDS = [BACKEND.GGUF_TORCH]
-    SUPPORTS_METHODS = [METHOD.GGUF]
-    SUPPORTS_FORMATS = {FORMAT.GGUF: 15}
-    SUPPORTS_BITS = [1, 2, 3, 4, 5, 6, 8]
-    SUPPORTS_SHARDS = True
-    SUPPORTS_TRAINING = True
-    SUPPORTS_AUTO_PADDING = True
-    SUPPORTS_IN_FEATURES_DIVISIBLE_BY = [1]
-    SUPPORTS_OUT_FEATURES_DIVISIBLE_BY = [1]
 
-    SUPPORTS_DEVICES = [DEVICE.CPU, DEVICE.CUDA, DEVICE.ROCM, DEVICE.XPU, DEVICE.NPU, DEVICE.MPS]
-    SUPPORTS_PLATFORM = [PLATFORM.ALL]
-    SUPPORTS_PACK_DTYPES = [torch.int8, torch.int16, torch.int32]
-    SUPPORTS_ADAPTERS = [Lora]
 
-    SUPPORTS_DTYPES = [torch.float16, torch.bfloat16, torch.float32]
 
-    REQUIRES_FORMAT_V2 = False
+    TRAITS = frozenset({KERNEL_TRAIT.WEIGHT_ONLY})
+    SUPPORTS = frozenset({
+        KERNEL_FEATURE.SHARDS,
+        KERNEL_FEATURE.SHARDED_LOAD,
+        KERNEL_FEATURE.TRAINING,
+        KERNEL_FEATURE.GRAPH_CAPTURE,
+        KERNEL_FEATURE.AUTO_PADDING,
+        KERNEL_FEATURE.BACKEND_SELECTION,
+        KERNEL_FEATURE.RAW_PACKING,
+    })
+    CONSTRAINTS = KernelConstraints(
+        compile_level=COMPILE_LEVEL.EAGER,
+        compile_level_by_device={"cpu": COMPILE_LEVEL.INDUCTOR},
+        compile_eager_reason="static-cache generate() auto-compile stays off: no CPU win was measured "
+            "for this kernel in this change; the INDUCTOR level is opt-in via "
+            "optimize() (#4984 policy unchanged).",
+        backends=(BACKEND.GGUF_TORCH,),
+        methods=(METHOD.GGUF,),
+        formats={FORMAT.GGUF: 15},
+        bits=(1, 2, 3, 4, 5, 6, 8),
+        in_features_divisible_by=(1,),
+        out_features_divisible_by=(1,),
+        devices=(DEVICE.CPU, DEVICE.CUDA, DEVICE.ROCM, DEVICE.XPU, DEVICE.NPU, DEVICE.MPS),
+        platforms=(PLATFORM.ALL,),
+        pack_dtypes=(torch.int8, torch.int16, torch.int32),
+        adapters=(Lora,),
+        dtypes=(torch.float16, torch.bfloat16, torch.float32),
+    )
     # The fused-vs-dense forward is selected by the static shape gates alone.
     # Timing the two implementations made the arithmetic a module used depend on
     # unrelated CPU/GPU load, so two identical runs returned different logits
@@ -2306,8 +2313,8 @@ class GGUFTorchLinear(WeightOnlyQuantLinear):
     ) -> tuple[torch.device, torch.dtype]:
         target_device = self.qweight.device if device is None else torch.device(device)
         target_dtype = torch.float32 if dtype is None else dtype
-        if target_dtype not in self.SUPPORTS_DTYPES:
-            supported = ", ".join(str(dt).removeprefix("torch.") for dt in self.SUPPORTS_DTYPES)
+        if target_dtype not in self.CONSTRAINTS.dtypes:
+            supported = ", ".join(str(dt).removeprefix("torch.") for dt in self.CONSTRAINTS.dtypes)
             raise ValueError(
                 f"{self.__class__.__name__} only supports GGUF dequantization dtypes {{{supported}}}, got `{target_dtype}`."
             )
@@ -2365,7 +2372,7 @@ class GGUFTorchLinear(WeightOnlyQuantLinear):
     def supports_graph_capture(self) -> bool:
         """Whether *this* instance's eager forward is CUDA-graph capturable.
 
-        The class declares ``SUPPORTS_GRAPH_CAPTURE = True`` for the formats
+        The class declares ``KERNEL_FEATURE.GRAPH_CAPTURE`` for the formats
         whose dequant runs on the device. A checkpoint stored in one of the
         host-dequantized formats (Q2_K/Q3_K and the remaining codebook types)
         still cannot be captured, so callers that capture a specific layer ask
@@ -2376,7 +2383,7 @@ class GGUFTorchLinear(WeightOnlyQuantLinear):
         declaration, never widen it.
         """
 
-        if not type(self).SUPPORTS_GRAPH_CAPTURE:
+        if KERNEL_FEATURE.GRAPH_CAPTURE not in type(self).SUPPORTS:
             return False
         return self.gguf_tensor_qtype in self.GRAPH_CAPTURE_QTYPES
 

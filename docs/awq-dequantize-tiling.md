@@ -210,7 +210,7 @@ flowchart TD
 The `AwqTorchLinear` and `ParoLinear` dense forwards reach this through the
 shared `_dequantize_weight_for_inference`, and the CPU kernels call the same
 `dequantize_gemm`; fixing the helper covers all of them. `AwqTorchLinear` now
-declares `SUPPORTS_GRAPH_CAPTURE = True`, matching the measured first-call
+declares `KERNEL_FEATURE.GRAPH_CAPTURE`, matching the measured first-call
 capture on RTX 4090.
 
 ## Before and after

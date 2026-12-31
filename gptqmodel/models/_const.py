@@ -42,7 +42,7 @@ DEFAULT_MAX_SHARD_SIZE = "4GB"
 class DEVICE(str, Enum):
     """GPTQModel hardware families, distinct from PyTorch's runtime namespace.
 
-    In SUPPORTS_DEVICES, CUDA declares NVIDIA and ROCM declares AMD. HIP also
+    In CONSTRAINTS.devices, CUDA declares NVIDIA and ROCM declares AMD. HIP also
     calls its runtime devices "cuda"; normalize requests with normalize_device
     and translate back only at Torch boundaries, never in support declarations.
     """

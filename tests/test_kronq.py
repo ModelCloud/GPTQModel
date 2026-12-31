@@ -136,11 +136,11 @@ def test_kernel_selection_and_declarations():
         pack=True,
     )
     assert kernel is KronQLinear
-    assert KronQLinear.SUPPORTS_METHODS == [METHOD.KRONQ]
-    assert KronQLinear.SUPPORTS_BITS == [2, 4]
-    assert KronQLinear.SUPPORTS_SYM == [False]
-    assert KronQLinear.SUPPORTS_DESC_ACT == [False, True]
-    assert KronQLinear.SUPPORTS_BACKENDS == [BACKEND.KRONQ_TORCH]
+    assert KronQLinear.CONSTRAINTS.methods == (METHOD.KRONQ,)
+    assert KronQLinear.CONSTRAINTS.bits == (2, 4)
+    assert KronQLinear.CONSTRAINTS.sym == (False,)
+    assert KronQLinear.CONSTRAINTS.desc_act == (False, True)
+    assert KronQLinear.CONSTRAINTS.backends == (BACKEND.KRONQ_TORCH,)
     assert BACKEND.KRONQ_TORCH.value == "kronq_torch"
     assert any(cls is KronQLinear for cls in iter_quant_linear_kernels())
     KronQLinear.verify_supports_params()

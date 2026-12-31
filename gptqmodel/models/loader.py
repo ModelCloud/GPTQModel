@@ -26,6 +26,8 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional, Sequence, Union
 import pcre
 import torch
 
+from gptqmodel.kernel_capabilities import KERNEL_TRAIT
+
 from .. import _model_global_state
 from ..utils.artifact_security import UnsafeModelArtifactError, validate_checkpoint_artifacts
 from ..utils.kernel import KernelConfig, configure_kernel
@@ -2871,7 +2873,7 @@ def _reject_native_awq_gemv_on_rocm(
 
 
 # The GEMV/GEMV_FAST/LLM_AWQ layouts are read by kernels that declare
-# ``SUPPORTS_DTYPES = [torch.float16]``. AUTO has not resolved a concrete kernel
+# ``CONSTRAINTS.dtypes = [torch.float16]``. AUTO has not resolved a concrete kernel
 # at load time, but every kernel AUTO can select for these layouts is fp16-only,
 # so the format alone decides the dtype.
 _AWQ_FP16_ONLY_FORMATS = (FORMAT.GEMV, FORMAT.GEMV_FAST, FORMAT.LLM_AWQ)
@@ -2903,7 +2905,7 @@ def _coerce_quantized_awq_dtype(
             qlinear = get_kernel_for_backend(backend, qcfg.quant_method, format_code)
         except ValueError:
             return dtype
-        supported_dtypes = getattr(qlinear, "SUPPORTS_DTYPES", None) or []
+        supported_dtypes = getattr(getattr(qlinear, "CONSTRAINTS", None), "dtypes", None) or []
         kernel_name = qlinear.__name__
 
     if dtype in supported_dtypes or torch.float16 not in supported_dtypes:
@@ -4555,7 +4557,7 @@ def ModelLoader(cls):
                     )
 
                 if any(
-                    isinstance(m, BaseQuantLinear) and getattr(m, "REQUIRES_FORMAT_V2", False)
+                    isinstance(m, BaseQuantLinear) and (KERNEL_TRAIT.REQUIRES_FORMAT_V2 in getattr(m, "TRAITS", ()))
                     for m in model.modules()
                 ):
                     model = convert_gptq_v1_to_v2_format(model, quant=qcfg)

@@ -461,8 +461,14 @@ from .backend import (  # noqa: F401
     TorchConfig,
     TTBlockFloatConfig,
 )
-from .capabilities import ATTN, FEATURE, TRAIT, ModelCapabilities  # noqa: E402, F401
+from .capabilities import ATTN, FEATURE, MODEL_FEATURE, MODEL_TRAIT, TRAIT, ModelCapabilities  # noqa: E402, F401
 from .dtypes import DtypeConfig, DtypePlan  # noqa: F401
+from .kernel_capabilities import (  # noqa: E402, F401
+    KERNEL_FEATURE,
+    KERNEL_TRAIT,
+    KernelCapabilities,
+    KernelConstraints,
+)
 from .load_config import HubConfig, RemoteCodeConfig  # noqa: F401
 from .looper.checkpoint import CheckpointStopped
 from .looper.checkpoint_store import CheckpointConfig

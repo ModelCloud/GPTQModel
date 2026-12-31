@@ -10,6 +10,8 @@ from typing import Any, Dict, Optional, Tuple
 import torch
 import torch.nn as nn
 
+from gptqmodel.kernel_capabilities import KERNEL_FEATURE, KERNEL_TRAIT, KernelConstraints
+
 from ...models._const import DEVICE, PLATFORM
 from ...quantization import FORMAT, METHOD
 from ...quantization.tetra_codec import (
@@ -103,37 +105,35 @@ class TetraLinear(WeightOnlyQuantLinear):
         "bias",
     )
 
-    SUPPORTS_BACKENDS = [BACKEND.TETRA_TORCH]
-    SUPPORTS_METHODS = [METHOD.TETRA]
-    SUPPORTS_FORMATS = {FORMAT.TETRA: 100}
-    SUPPORTS_BITS = [2]
-    SUPPORTS_SHARDS = True
-    SUPPORTS_TRAINING = False
-    SUPPORTS_COMPILE_LEVEL = COMPILE_LEVEL.EAGER
     # The full-graph CPU compile probe reaches Inductor with PyTorch 2.15.
-    SUPPORTS_COMPILE_LEVEL_BY_DEVICE = {"cpu": COMPILE_LEVEL.INDUCTOR}
-    SUPPORTS_GRAPH_CAPTURE = False
-    SUPPORTS_COMPILE_EAGER_REASON = "Tetra uses eager generation pending a static-cache generation benchmark."
-    SUPPORTS_AUTO_PADDING = True
     # Any width is divisible by 1.  `validate` additionally bounds the odd
     # rotation factor (TETRA_MAX_ROTATION_K), because `rotation_small` is a
     # dense k x k checkpoint payload.
-    SUPPORTS_IN_FEATURES_DIVISIBLE_BY = [1]
-    SUPPORTS_OUT_FEATURES_DIVISIBLE_BY = [1]
-    SUPPORTS_DEVICES = [
-        DEVICE.CPU,
-        DEVICE.CUDA,
-        DEVICE.ROCM,
-        DEVICE.XPU,
-        DEVICE.NPU,
-        DEVICE.MPS,
-    ]
-    SUPPORTS_PLATFORM = [PLATFORM.ALL]
-    SUPPORTS_PACK_DTYPES = [torch.int32]
-    SUPPORTS_ADAPTERS = []
-    SUPPORTS_DTYPES = [torch.float16, torch.bfloat16, torch.float32]
 
-    REQUIRES_FORMAT_V2 = False
+    TRAITS = frozenset({KERNEL_TRAIT.WEIGHT_ONLY})
+    SUPPORTS = frozenset({
+        KERNEL_FEATURE.SHARDS,
+        KERNEL_FEATURE.SHARDED_LOAD,
+        KERNEL_FEATURE.AUTO_PADDING,
+        KERNEL_FEATURE.BACKEND_SELECTION,
+        KERNEL_FEATURE.RAW_PACKING,
+    })
+    CONSTRAINTS = KernelConstraints(
+        backends=(BACKEND.TETRA_TORCH,),
+        methods=(METHOD.TETRA,),
+        formats={FORMAT.TETRA: 100},
+        bits=(2,),
+        compile_level=COMPILE_LEVEL.EAGER,
+        compile_level_by_device={"cpu": COMPILE_LEVEL.INDUCTOR},
+        compile_eager_reason="Tetra uses eager generation pending a static-cache generation benchmark.",
+        in_features_divisible_by=(1,),
+        out_features_divisible_by=(1,),
+        devices=(DEVICE.CPU, DEVICE.CUDA, DEVICE.ROCM, DEVICE.XPU, DEVICE.NPU, DEVICE.MPS),
+        platforms=(PLATFORM.ALL,),
+        pack_dtypes=(torch.int32,),
+        adapters=(),
+        dtypes=(torch.float16, torch.bfloat16, torch.float32),
+    )
     QUANT_TYPE = "tetra"
 
     # Bound the decoded-weight scratch to about 4 MiB of FP32 per tile.  The
@@ -213,7 +213,7 @@ class TetraLinear(WeightOnlyQuantLinear):
             in_features=int(in_features),
             out_features=int(out_features),
             bias=bias,
-            backend=backend or self.SUPPORTS_BACKENDS[0],
+            backend=backend or self.CONSTRAINTS.backends[0],
             adapter=adapter,
             name=name,
             register_buffers=False,

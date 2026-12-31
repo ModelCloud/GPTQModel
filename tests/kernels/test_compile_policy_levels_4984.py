@@ -3,11 +3,11 @@
 """A trace-clean kernel must not be forced eager by the #4669 policy (#4984).
 
 `BaseQModel._kernels_support_compile()` turns transformers' static-cache
-auto-compile off unless every quantized linear declares `SUPPORTS_COMPILE`.
-That flag is derived from the same measurement as `SUPPORTS_COMPILE_LEVEL`, but
+auto-compile off unless every quantized linear declares `KERNEL_FEATURE.COMPILE`.
+That flag is derived from the same measurement as `CONSTRAINTS.compile_level`, but
 the two declarations drifted apart: `BitsAndBytesLinear` and `MacaqLinear` both
 declare `CUDAGRAPH` (and both trace to one graph with zero breaks), yet both
-inherited `SUPPORTS_COMPILE = False`. Every bitsandbytes checkpoint on CUDA is
+inherited `no KERNEL_FEATURE.COMPILE`. Every bitsandbytes checkpoint on CUDA is
 therefore 2.2-3.5x slower under `generate(cache_implementation="static")` than
 the compiled path it suppresses (#4984).
 
@@ -15,7 +15,7 @@ The tests here re-measure the trace on real hardware and require the policy to
 agree with it: a forward that reaches `INDUCTOR`/`CUDAGRAPH` with zero graph
 breaks either opts into compiled generation, or records the measured loss that
 justifies staying eager. They use only the pre-#4984 declaration surface
-(`SUPPORTS_COMPILE`, `SUPPORTS_COMPILE_LEVEL`, `tests/kernels/compile_probe.py`),
+(`KERNEL_FEATURE.COMPILE`, `CONSTRAINTS.compile_level`, `tests/kernels/compile_probe.py`),
 so the same file is red on unmodified `main` and green with the fix.
 """
 
@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import pytest
 
+from gptqmodel.kernel_capabilities import KERNEL_FEATURE
 from gptqmodel.nn_modules.qlinear._compile_support import COMPILE_LEVEL, compile_level
 from gptqmodel.nn_modules.qlinear.bitsandbytes import BitsAndBytesLinear
 from gptqmodel.nn_modules.qlinear.macaq import MacaqLinear
@@ -72,7 +73,7 @@ CASES = [
 def _eager_reason(kernel_cls) -> str:
     """The recorded policy reason, read without the #4984 helper."""
 
-    return (getattr(kernel_cls, "SUPPORTS_COMPILE_EAGER_REASON", "") or "").strip()
+    return (getattr(getattr(kernel_cls, "CONSTRAINTS", None), "compile_eager_reason", '') or "").strip()
 
 
 @pytest.mark.parametrize("kernel_cls,build,unavailable", CASES)
@@ -104,11 +105,11 @@ def test_a_trace_clean_kernel_is_not_forced_eager(kernel_cls, build, unavailable
         f"({result.break_reasons[:3]})"
     )
 
-    if not getattr(kernel_cls, "SUPPORTS_COMPILE", False):
+    if KERNEL_FEATURE.COMPILE not in getattr(kernel_cls, "SUPPORTS", ()):
         assert _eager_reason(kernel_cls), (
             f"{kernel_cls.__name__} traces to {result.max_level.name} with 0 graph "
             "breaks, so the static-cache auto-compile is not a pessimization, yet "
-            "SUPPORTS_COMPILE is False and no SUPPORTS_COMPILE_EAGER_REASON is "
+            "KERNEL_FEATURE.COMPILE is False and no CONSTRAINTS.compile_eager_reason is "
             "recorded. Opt the kernel in, or record the measured loss (#4984)."
         )
 
@@ -122,7 +123,7 @@ def test_every_compile_capable_kernel_pairs_its_policy_with_a_reason():
         level = compile_level(kernel_cls)
         if level < POLICY_FLOOR:
             continue
-        opted_in = bool(getattr(kernel_cls, "SUPPORTS_COMPILE", False))
+        opted_in = bool((KERNEL_FEATURE.COMPILE in getattr(kernel_cls, "SUPPORTS", ())))
         reason = _eager_reason(kernel_cls)
         if not opted_in and not reason:
             missing.append(f"{kernel_cls.__name__} ({level.name})")
@@ -131,10 +132,10 @@ def test_every_compile_capable_kernel_pairs_its_policy_with_a_reason():
 
     assert not missing, (
         "these kernels declare a compile level at or above "
-        f"{POLICY_FLOOR.name} but keep SUPPORTS_COMPILE=False with no recorded "
+        f"{POLICY_FLOOR.name} but keep no KERNEL_FEATURE.COMPILE with no recorded "
         "loss: " + ", ".join(missing)
     )
     assert not stale, (
         "these kernels opt into compiled generation but still carry a stale "
-        "SUPPORTS_COMPILE_EAGER_REASON: " + ", ".join(stale)
+        "CONSTRAINTS.compile_eager_reason: " + ", ".join(stale)
     )

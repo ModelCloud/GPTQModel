@@ -491,7 +491,7 @@ class WeightLoader:
             # checkpoint state and have no offload-store entry to reload. A
             # CPU execution target keeps packed buffers resident: kernels such
             # as ``TorchCpuAvx512Linear`` transform them in ``post_init`` and
-            # do not declare ``SUPPORTS_CPU_OFFLOAD``.
+            # do not declare ``KERNEL_FEATURE.CPU_OFFLOAD``.
             buffer_can_offload = not (
                 name in buffer_names and target.execution.type == "cpu"
             )
@@ -592,7 +592,7 @@ class WeightLoader:
                     # A ``disk>`` target stores packed buffers too, unless the
                     # execution device is CPU: the CPU ATen/AVX512 kernels
                     # rewrite their packed tensors in ``post_init`` and do not
-                    # declare ``SUPPORTS_CPU_OFFLOAD``.
+                    # declare ``KERNEL_FEATURE.CPU_OFFLOAD``.
                     offload_buffers=self.offload_buffers
                     or (target.on_disk and target.execution.type != "cpu"),
                     module_name=name,

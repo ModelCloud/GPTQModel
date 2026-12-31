@@ -145,4 +145,4 @@ def test_keyword_map_without_a_visible_accelerator_selects_a_cpu_kernel(monkeypa
         device_map="auto",
         in_features=128,
     )
-    assert DEVICE.CPU in kernel.SUPPORTS_DEVICES
+    assert DEVICE.CPU in kernel.CONSTRAINTS.devices

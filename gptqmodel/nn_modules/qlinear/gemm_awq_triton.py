@@ -8,6 +8,8 @@ from typing import Optional, Tuple
 
 import torch
 
+from gptqmodel.kernel_capabilities import KERNEL_FEATURE, KERNEL_TRAIT, KernelConstraints
+
 from ...adapter.adapter import Adapter, Lora
 from ...models._const import DEVICE, PLATFORM
 from ...nn_modules.qlinear import AWQuantLinear, empty_linear_output, input_rows
@@ -546,34 +548,15 @@ class AwqGemmTritonFn(torch.autograd.Function):
 
 
 class AwqGEMMTritonLinear(AWQuantLinear):
-    SUPPORTS_BACKENDS = [BACKEND.AWQ_GEMM_TRITON]
-    SUPPORTS_METHODS = [METHOD.AWQ]
-    SUPPORTS_FORMATS = {FORMAT.GEMM: 50}
-    SUPPORTS_BITS = [4]
     # The Triton kernel broadcasts one scale/zero per BK tile and has only
     # been validated for these packing group sizes.  G=16 is module metadata
     # from a different AWQ backend and must not reach this kernel.
-    SUPPORTS_GROUP_SIZE = [-1, 32, 64, 128]
-    SUPPORTS_DESC_ACT = [True, False]
-    SUPPORTS_SYM = [True, False]
-    SUPPORTS_SHARDS = True
-    SUPPORTS_TRAINING = True
-    SUPPORTS_AUTO_PADDING = False
     # BK is at least 32 and every tile boundary must stay group-aligned.
-    SUPPORTS_IN_FEATURES_DIVISIBLE_BY = [32]
-    SUPPORTS_OUT_FEATURES_DIVISIBLE_BY = [8]
 
-    SUPPORTS_DEVICES = [DEVICE.CUDA, DEVICE.ROCM]
     # The Triton kernel runs after the offload hook materializes the layer on the execution
     # device, so a CPU-mapped layer loads correctly.
-    SUPPORTS_CPU_OFFLOAD = True
-    SUPPORTS_PLATFORM = [PLATFORM.LINUX, PLATFORM.WIN32]
-    SUPPORTS_PACK_DTYPES = [torch.int32]
-    SUPPORTS_ADAPTERS = [Lora]
 
-    SUPPORTS_DTYPES = [torch.float16, torch.bfloat16]
 
-    REQUIRES_FORMAT_V2 = False
 
     # Preserve both affine scales and bias at their checkpoint precision.
     MODEL_DTYPE_BUFFERS = ()
@@ -583,8 +566,32 @@ class AwqGEMMTritonLinear(AWQuantLinear):
     # Measured on GB10 (sm_121), torch 2.11.0+cu130: dynamo breaks in
     # AwqGemmTritonFn.forward on the host-side plan selection / capture query,
     # but an explicit eager CUDA-graph capture succeeds with matching output.
-    SUPPORTS_COMPILE_LEVEL = COMPILE_LEVEL.EAGER
-    SUPPORTS_GRAPH_CAPTURE = True
+    TRAITS = frozenset({KERNEL_TRAIT.GROUPED, KERNEL_TRAIT.PACKED_GROUPED})
+    SUPPORTS = frozenset({
+        KERNEL_FEATURE.SHARDS,
+        KERNEL_FEATURE.SHARDED_LOAD,
+        KERNEL_FEATURE.TRAINING,
+        KERNEL_FEATURE.GRAPH_CAPTURE,
+        KERNEL_FEATURE.CPU_OFFLOAD,
+        KERNEL_FEATURE.BACKEND_SELECTION,
+    })
+    CONSTRAINTS = KernelConstraints(
+        backends=(BACKEND.AWQ_GEMM_TRITON,),
+        methods=(METHOD.AWQ,),
+        formats={FORMAT.GEMM: 50},
+        bits=(4,),
+        group_sizes=(-1, 32, 64, 128),
+        desc_act=(True, False),
+        sym=(True, False),
+        in_features_divisible_by=(32,),
+        out_features_divisible_by=(8,),
+        devices=(DEVICE.CUDA, DEVICE.ROCM),
+        platforms=(PLATFORM.LINUX, PLATFORM.WIN32),
+        pack_dtypes=(torch.int32,),
+        adapters=(Lora,),
+        dtypes=(torch.float16, torch.bfloat16),
+        compile_level=COMPILE_LEVEL.EAGER,
+    )
 
     @classmethod
     def auto_select_priority(cls, fmt, dtype=None):

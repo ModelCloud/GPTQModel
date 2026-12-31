@@ -15,6 +15,8 @@ from typing import Optional
 import torch
 import torch.nn as nn
 
+from gptqmodel.kernel_capabilities import KERNEL_FEATURE, KERNEL_TRAIT, KernelConstraints
+
 from ...models._const import DEVICE, PLATFORM
 from ...quantization import FORMAT, METHOD
 from ...quantization.owq_codec import (
@@ -59,27 +61,31 @@ class OWQLinear(WeightOnlyQuantLinear):
     )
     VARIABLE_SHAPE_BUFFERS = ("owq_weak_weight", "owq_weak_indices")
 
-    SUPPORTS_BACKENDS = [BACKEND.OWQ_TORCH]
-    SUPPORTS_METHODS = [METHOD.OWQ]
-    SUPPORTS_FORMATS = {FORMAT.OWQ: 100}
-    SUPPORTS_BITS = list(OWQ_BITS)
-    SUPPORTS_DESC_ACT = [False]
-    SUPPORTS_SYM = [False]
-    SUPPORTS_SHARDS = True
-    SUPPORTS_TRAINING = False
-    SUPPORTS_COMPILE_LEVEL = COMPILE_LEVEL.EAGER
-    SUPPORTS_GRAPH_CAPTURE = False
-    SUPPORTS_COMPILE_EAGER_REASON = "OWQ decodes packed codes per tile inside forward."
-    SUPPORTS_AUTO_PADDING = False
-    SUPPORTS_IN_FEATURES_DIVISIBLE_BY = [1]
-    SUPPORTS_OUT_FEATURES_DIVISIBLE_BY = [1]
-    SUPPORTS_DEVICES = [DEVICE.CPU, DEVICE.CUDA, DEVICE.ROCM]
-    SUPPORTS_PLATFORM = [PLATFORM.ALL]
-    SUPPORTS_PACK_DTYPES = [torch.int32]
-    SUPPORTS_ADAPTERS = []
-    SUPPORTS_DTYPES = [torch.float16, torch.bfloat16, torch.float32]
 
-    REQUIRES_FORMAT_V2 = False
+    TRAITS = frozenset({KERNEL_TRAIT.WEIGHT_ONLY})
+    SUPPORTS = frozenset({
+        KERNEL_FEATURE.SHARDS,
+        KERNEL_FEATURE.SHARDED_LOAD,
+        KERNEL_FEATURE.BACKEND_SELECTION,
+        KERNEL_FEATURE.RAW_PACKING,
+    })
+    CONSTRAINTS = KernelConstraints(
+        backends=(BACKEND.OWQ_TORCH,),
+        methods=(METHOD.OWQ,),
+        formats={FORMAT.OWQ: 100},
+        bits=tuple(OWQ_BITS),
+        desc_act=(False,),
+        sym=(False,),
+        compile_level=COMPILE_LEVEL.EAGER,
+        compile_eager_reason="OWQ decodes packed codes per tile inside forward.",
+        in_features_divisible_by=(1,),
+        out_features_divisible_by=(1,),
+        devices=(DEVICE.CPU, DEVICE.CUDA, DEVICE.ROCM),
+        platforms=(PLATFORM.ALL,),
+        pack_dtypes=(torch.int32,),
+        adapters=(),
+        dtypes=(torch.float16, torch.bfloat16, torch.float32),
+    )
     QUANT_TYPE = "owq"
 
     MODEL_FRAME_WEIGHT_SUPPORTED = True

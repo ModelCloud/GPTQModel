@@ -108,7 +108,7 @@ def _fp8(device, dtype):
     return module
 
 
-# Every kernel that declares ``SUPPORTS_TRAINING`` and can be built from a
+# Every kernel that declares ``KERNEL_FEATURE.TRAINING`` and can be built from a
 # packed checkpoint without a model. ``devices`` lists the hosts the kernel
 # validates on in this environment.
 KERNELS = {

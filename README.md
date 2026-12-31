@@ -484,6 +484,7 @@ portable dense fallbacks keep bounded
 
 ## Model Support 🤖
 Compare [architecture capabilities](docs/model-capabilities.md) and [attention selection](docs/attention-support.md).
+Compare [QuantLinear kernels](docs/kernel-capabilities.md) or [check compatibility before loading](docs/kernel-contract.md).
 
 GPT-QModel covers all 204 model types in the Transformers 5.27.1 causal-LM registry. This includes the MusicGen and MusicGen Melody composite checkpoints and both Gemma 4 speculative assistants. See [choosing a decoder checkpoint](docs/supported-models.md#choosing-a-decoder-checkpoint) for architecture and calibration requirements.
 

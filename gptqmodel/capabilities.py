@@ -4,6 +4,7 @@
 
 from dataclasses import dataclass
 from enum import Enum
+from typing import Generic, TypeVar
 
 
 class TRAIT(str, Enum):
@@ -52,10 +53,26 @@ FLASH2 = frozenset({FEATURE.ATTN_FLASH2})
 TRANSFORMS = frozenset({FEATURE.ROTATION, FEATURE.OST, FEATURE.OMNI})
 
 
+MODEL_TRAIT = TRAIT
+MODEL_FEATURE = FEATURE
+T = TypeVar("T", bound=Enum)
+F = TypeVar("F", bound=Enum)
+
+
 @dataclass(frozen=True)
-class ModelCapabilities:
-    traits: frozenset[TRAIT]
-    supports: frozenset[FEATURE]
+class Capabilities(Generic[T, F]):
+    traits: frozenset[T]
+    supports: frozenset[F]
+
+    def has_trait(self, trait: T) -> bool:
+        return trait in self.traits
+
+    def supports_feature(self, feature: F) -> bool:
+        return feature in self.supports
+
+
+@dataclass(frozen=True)
+class ModelCapabilities(Capabilities[TRAIT, FEATURE]):
     attention_known: bool = True
 
     @property

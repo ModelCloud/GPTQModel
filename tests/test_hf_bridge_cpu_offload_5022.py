@@ -11,6 +11,7 @@ import pytest
 import torch
 from torch import nn
 
+from gptqmodel.kernel_capabilities import KERNEL_FEATURE
 from gptqmodel.weight_loader import disk_offload
 from tests.accelerator_gates import requires_nvidia_cuda
 from tests.offload_test_utils import cpu_offload
@@ -424,7 +425,8 @@ def test_offload_predicates_cover_cpu_and_disk():
 class _OffloadableLayer(nn.Module):
     """The contract `_post_init_offloaded` relies on, without a real kernel."""
 
-    SUPPORTS_CPU_OFFLOAD = True
+    TRAITS = frozenset([])
+    SUPPORTS = frozenset([KERNEL_FEATURE.CPU_OFFLOAD])
 
     def __init__(self):
         super().__init__()
@@ -448,7 +450,8 @@ class _OffloadableLayer(nn.Module):
 class _NonOffloadableLayer(_OffloadableLayer):
     """A CUDA-only kernel: its `post_init` needs resident tensors."""
 
-    SUPPORTS_CPU_OFFLOAD = False
+    TRAITS = frozenset([])
+    SUPPORTS = frozenset([])
 
 
 def test_post_init_offloaded_materializes_a_disk_layer_and_restores_meta():
@@ -484,7 +487,7 @@ def test_post_init_offloaded_rejects_a_kernel_without_the_declaration():
     cpu_offload(model, execution_device=torch.device("cpu"))
     assert layer.qweight.is_meta
 
-    with pytest.raises(RuntimeError, match="SUPPORTS_CPU_OFFLOAD"):
+    with pytest.raises(RuntimeError, match="KERNEL_FEATURE.CPU_OFFLOAD"):
         _post_init_offloaded(layer)
     assert layer.calls == 0
     assert layer.qweight.is_meta
@@ -666,7 +669,7 @@ def test_hf_reselect_preserves_legacy_qzeros_markers(monkeypatch):
     namespace = {
         name: getattr(MarlinLinear, name)
         for name in dir(MarlinLinear)
-        if name.startswith("SUPPORTS") and not callable(getattr(MarlinLinear, name))
+        if name in ("TRAITS", "SUPPORTS", "CONSTRAINTS")
     }
     namespace.update(
         {
@@ -717,7 +720,7 @@ def test_hf_post_init_all_cpu_materializes_deferred_qzeros(monkeypatch):
     namespace = {
         name: getattr(MarlinLinear, name)
         for name in dir(MarlinLinear)
-        if name.startswith("SUPPORTS") and not callable(getattr(MarlinLinear, name))
+        if name in ("TRAITS", "SUPPORTS", "CONSTRAINTS")
     }
     namespace.update(
         {

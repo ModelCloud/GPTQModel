@@ -61,12 +61,12 @@ def test_kernel_selection_and_declarations():
         out_features=5,
     )
     assert kernel is SpQRLinear
-    assert SpQRLinear.SUPPORTS_BACKENDS == [BACKEND.SPQR_TORCH]
-    assert SpQRLinear.SUPPORTS_METHODS == [METHOD.SPQR]
-    assert SpQRLinear.SUPPORTS_FORMATS == {FORMAT.SPQR: 100}
-    assert SpQRLinear.SUPPORTS_BITS == [3]
-    assert SpQRLinear.SUPPORTS_DESC_ACT == [False]
-    assert SpQRLinear.SUPPORTS_SYM == [False]
+    assert SpQRLinear.CONSTRAINTS.backends == (BACKEND.SPQR_TORCH,)
+    assert SpQRLinear.CONSTRAINTS.methods == (METHOD.SPQR,)
+    assert SpQRLinear.CONSTRAINTS.formats == {FORMAT.SPQR: 100}
+    assert SpQRLinear.CONSTRAINTS.bits == (3,)
+    assert SpQRLinear.CONSTRAINTS.desc_act == (False,)
+    assert SpQRLinear.CONSTRAINTS.sym == (False,)
     assert BACKEND.SPQR_TORCH.value == "spqr_torch"
     assert any(cls is SpQRLinear for cls in iter_quant_linear_kernels())
     SpQRLinear.verify_supports_params()

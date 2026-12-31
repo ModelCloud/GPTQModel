@@ -15,6 +15,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 from safetensors.torch import save_file
 
+from gptqmodel.kernel_capabilities import KERNEL_FEATURE
 from gptqmodel.nn_modules.qlinear.torch import TorchQuantEmbeddings
 from gptqmodel.quantization import FORMAT
 from gptqmodel.utils.model import find_modules, is_embeddings_module_quantized
@@ -66,7 +67,7 @@ def test_quantized_embedding_detection_reads_sharded_index(tmp_path):
 
 
 def test_embedding_kernel_is_role_only():
-    assert TorchQuantEmbeddings.SUPPORTS_BACKEND_SELECTION is False
+    assert (KERNEL_FEATURE.BACKEND_SELECTION in TorchQuantEmbeddings.SUPPORTS) is False
 
 
 # The row-decode gate is table-size based; use a table above the measured
@@ -299,12 +300,12 @@ def test_embedding_rejects_storage_widths_outside_layout_contract(
 
 
 def test_embedding_row_decode_matrix_covers_declared_support():
-    assert set(TorchQuantEmbeddings.SUPPORTS_BITS) == {2, 3, 4, 5, 6, 7, 8}
-    assert set(TorchQuantEmbeddings.SUPPORTS_DTYPES) == {
+    assert set(TorchQuantEmbeddings.CONSTRAINTS.bits) == {2, 3, 4, 5, 6, 7, 8}
+    assert set(TorchQuantEmbeddings.CONSTRAINTS.dtypes) == {
         torch.float16,
         torch.bfloat16,
     }
-    assert set(TorchQuantEmbeddings.SUPPORTS_PACK_DTYPES) == {
+    assert set(TorchQuantEmbeddings.CONSTRAINTS.pack_dtypes) == {
         torch.int8,
         torch.int16,
         torch.int32,

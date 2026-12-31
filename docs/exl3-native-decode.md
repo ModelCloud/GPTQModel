@@ -462,7 +462,7 @@ lists the chunk constants and measured peaks.
 
 ### AUTO selection on RDNA4
 
-Before #5836, `ExllamaV3Linear.SUPPORTS_DEVICES` was `[DEVICE.CUDA]`, so
+Before #5836, `ExllamaV3Linear.CONSTRAINTS.devices` was `[DEVICE.CUDA]`, so
 `_resolve_exl3_auto_backend` (`gptqmodel/models/loader.py:2184`) always fell
 through to `EXL3_TORCH` on ROCm even though `validate_device` already accepted
 gfx120x. The native HIP GEMV and WMMA GEMM were reachable only by passing
@@ -471,7 +471,7 @@ gfx120x. The native HIP GEMV and WMMA GEMM were reachable only by passing
 ```mermaid
 flowchart TD
     subgraph before["Before #5836"]
-        B1["backend=AUTO<br/>_resolve_exl3_auto_backend"] --> B2{"family in<br/>ExllamaV3Linear.SUPPORTS_DEVICES?"}
+        B1["backend=AUTO<br/>_resolve_exl3_auto_backend"] --> B2{"family in<br/>ExllamaV3Linear.CONSTRAINTS.devices?"}
         B2 -->|"CUDA"| B3["EXL3_EXLLAMA_V3"]
         B2 -->|"ROCm: list is [DEVICE.CUDA]"| B4["EXL3_TORCH<br/>packed HIP GEMV unreachable"]
     end
@@ -486,7 +486,7 @@ flowchart TD
     end
 ```
 
-`ExllamaV3Linear.SUPPORTS_DEVICES` is now the static family list
+`ExllamaV3Linear.CONSTRAINTS.devices` is now the static family list
 `[DEVICE.CUDA, DEVICE.ROCM]` (`gptqmodel/nn_modules/exllamav3.py:71`).
 `supports_device` (`exllamav3.py:82`) keeps the per-architecture gate: NVIDIA
 CUDA is always eligible, and ROCm is eligible only when

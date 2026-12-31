@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """PEFT LoRA must be able to wrap the FP8 kernel (#4948).
 
-``TorchFP8Linear`` advertises ``SUPPORTS_TRAINING = True`` and its backward is
+``TorchFP8Linear`` advertises ``KERNEL_FEATURE.TRAINING`` and its backward is
 correct, but PEFT routes every ``BaseQuantLinear`` through
 ``peft.tuners.lora.gptq.dispatch_gptq``, which runs
 

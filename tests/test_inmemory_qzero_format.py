@@ -21,6 +21,7 @@ from tokenizers.trainers import WordLevelTrainer
 from transformers import LlamaConfig, LlamaForCausalLM, PreTrainedTokenizerFast
 
 from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
+from gptqmodel.kernel_capabilities import KERNEL_TRAIT
 from gptqmodel.quantization import FORMAT
 from gptqmodel.quantization.config import RTNConfig
 
@@ -131,7 +132,7 @@ def test_pack_keeps_the_kernel_runtime_qzero_layout(quantized_model):
     model, _, _, _ = quantized_model
     module = model.model.get_submodule(_MODULE)
 
-    assert getattr(type(module), "REQUIRES_FORMAT_V2", False)
+    assert (KERNEL_TRAIT.REQUIRES_FORMAT_V2 in getattr(type(module), "TRAITS", ()))
     assert module.qzero_format() == 2
     assert module._checkpoint_format_on_disk == FORMAT.GPTQ
 

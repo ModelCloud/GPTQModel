@@ -7,6 +7,7 @@ import copy
 import gc
 import os
 import sys
+from collections.abc import Mapping
 
 
 if sys.platform == "darwin":
@@ -41,7 +42,7 @@ import shutil  # noqa: E402
 import tempfile  # noqa: E402
 import textwrap  # noqa: E402
 import unittest  # noqa: E402
-from collections.abc import Iterable, Mapping  # noqa: E402
+from collections.abc import Iterable  # noqa: E402
 
 import torch.cuda  # noqa: E402
 
@@ -1283,8 +1284,8 @@ class ModelTest(unittest.TestCase):
                 marlin_group_sizes = ()
                 marlin_sym = ()
             else:
-                marlin_group_sizes = tuple(getattr(MarlinLinear, "SUPPORTS_GROUP_SIZE", ()))
-                marlin_sym = tuple(getattr(MarlinLinear, "SUPPORTS_SYM", ()))
+                marlin_group_sizes = tuple(getattr(getattr(MarlinLinear, "CONSTRAINTS", None), "group_sizes", ()))
+                marlin_sym = tuple(getattr(getattr(MarlinLinear, "CONSTRAINTS", None), "sym", ()))
 
             requested_group_size = getattr(self, "GROUP_SIZE", None)
             requested_sym = getattr(self, "SYM", None)

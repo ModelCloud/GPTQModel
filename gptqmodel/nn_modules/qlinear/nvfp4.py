@@ -19,6 +19,8 @@ from typing import Optional
 import torch
 import torch.nn as nn
 
+from gptqmodel.kernel_capabilities import KERNEL_FEATURE, KERNEL_TRAIT, KernelConstraints
+
 from ...models._const import DEVICE, PLATFORM
 from ...quantization.config import FORMAT, METHOD
 from ...quantization.nvfp4 import (
@@ -60,27 +62,31 @@ class NVFP4Linear(WeightOnlyQuantLinear):
 
     CHECKPOINT_REQUIRED_BUFFERS = ("weight", "weight_scale", "weight_scale_2")
 
-    SUPPORTS_BACKENDS = [BACKEND.NVFP4_TORCH]
-    SUPPORTS_METHODS = [METHOD.NVFP4]
-    SUPPORTS_FORMATS = {FORMAT.NVFP4: 100}
-    SUPPORTS_BITS = [4]
-    SUPPORTS_SHARDS = True
-    SUPPORTS_TRAINING = False
-    SUPPORTS_AUTO_PADDING = False
-    SUPPORTS_IN_FEATURES_DIVISIBLE_BY = [NVFP4_BLOCK]
-    SUPPORTS_OUT_FEATURES_DIVISIBLE_BY = [1]
-    SUPPORTS_DEVICES = [DEVICE.CPU, DEVICE.CUDA, DEVICE.ROCM]
-    SUPPORTS_PLATFORM = [PLATFORM.ALL]
-    SUPPORTS_PACK_DTYPES = [torch.uint8, torch.int32]
-    SUPPORTS_ADAPTERS = []
-    SUPPORTS_DTYPES = [torch.float16, torch.bfloat16, torch.float32]
     # Declared as documented in docs/kernel-compile-matrix.md. The E2M1
     # codebook is cached per device and dtype; graph capture remains
     # unverified for this kernel.
-    SUPPORTS_COMPILE_LEVEL = COMPILE_LEVEL.EAGER
-    SUPPORTS_GRAPH_CAPTURE = False
 
-    REQUIRES_FORMAT_V2 = False
+    TRAITS = frozenset({KERNEL_TRAIT.WEIGHT_ONLY})
+    SUPPORTS = frozenset({
+        KERNEL_FEATURE.SHARDS,
+        KERNEL_FEATURE.SHARDED_LOAD,
+        KERNEL_FEATURE.BACKEND_SELECTION,
+        KERNEL_FEATURE.RAW_PACKING,
+    })
+    CONSTRAINTS = KernelConstraints(
+        backends=(BACKEND.NVFP4_TORCH,),
+        methods=(METHOD.NVFP4,),
+        formats={FORMAT.NVFP4: 100},
+        bits=(4,),
+        in_features_divisible_by=(NVFP4_BLOCK,),
+        out_features_divisible_by=(1,),
+        devices=(DEVICE.CPU, DEVICE.CUDA, DEVICE.ROCM),
+        platforms=(PLATFORM.ALL,),
+        pack_dtypes=(torch.uint8, torch.int32),
+        adapters=(),
+        dtypes=(torch.float16, torch.bfloat16, torch.float32),
+        compile_level=COMPILE_LEVEL.EAGER,
+    )
     QUANT_TYPE = "nvfp4"
     # The FP32 reduction uses the stored values even for half-precision activations.
     MODEL_DTYPE_BUFFERS = ()

@@ -1963,13 +1963,13 @@ def test_kernel_pack_rejects_metadata_that_overflows_fp16():
 
 
 def test_kernel_declares_expected_contract():
-    assert TwlaTorchLinear.SUPPORTS_METHODS == [METHOD.TWLA]
-    assert TwlaTorchLinear.SUPPORTS_FORMATS == {FORMAT.TWLA: 100}
-    assert TwlaTorchLinear.SUPPORTS_BACKENDS == [BACKEND.TWLA_TORCH]
-    assert TwlaTorchLinear.SUPPORTS_BITS == [2]
-    assert DEVICE.CPU in TwlaTorchLinear.SUPPORTS_DEVICES
-    assert DEVICE.CUDA in TwlaTorchLinear.SUPPORTS_DEVICES
-    assert DEVICE.ROCM in TwlaTorchLinear.SUPPORTS_DEVICES
+    assert TwlaTorchLinear.CONSTRAINTS.methods == (METHOD.TWLA,)
+    assert TwlaTorchLinear.CONSTRAINTS.formats == {FORMAT.TWLA: 100}
+    assert TwlaTorchLinear.CONSTRAINTS.backends == (BACKEND.TWLA_TORCH,)
+    assert TwlaTorchLinear.CONSTRAINTS.bits == (2,)
+    assert DEVICE.CPU in TwlaTorchLinear.CONSTRAINTS.devices
+    assert DEVICE.CUDA in TwlaTorchLinear.CONSTRAINTS.devices
+    assert DEVICE.ROCM in TwlaTorchLinear.CONSTRAINTS.devices
     assert get_kernel_for_backend(BACKEND.TWLA_TORCH, METHOD.TWLA, FORMAT.TWLA) is TwlaTorchLinear
 
 

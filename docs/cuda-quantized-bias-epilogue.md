@@ -233,7 +233,7 @@ flowchart TD
 | Path | Previous mechanism | Current mechanism |
 | --- | --- | --- |
 | Biased GEMV | `gemv_awq.py:390-401` requested FP16 output and added bias afterward | FP32 kernel result and bias sum, then one cast to the input dtype |
-| Training input | `gemv_awq.py:386-401` called Triton directly, so the output had no input gradient despite `SUPPORTS_TRAINING=True` | `_AwqGemvTritonFn.backward` computes the input gradient from bounded temporary unpacked tiles |
+| Training input | `gemv_awq.py:386-401` called Triton directly, so the output had no input gradient despite `KERNEL_FEATURE.TRAINING` | `_AwqGemvTritonFn.backward` computes the input gradient from bounded temporary unpacked tiles |
 | Empty bias gradient | `gemv_awq.py:362-366` returned an empty output without connecting bias | Empty output includes a zero bias gradient when requested |
 
 The line references are from before this change. This flow was introduced by

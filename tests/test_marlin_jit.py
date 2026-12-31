@@ -1270,7 +1270,7 @@ def test_awq_marlin_quant_linear_registers_runtime_buffers_in_compute_dtype(monk
         register_buffers=True,
     )
 
-    assert torch.bfloat16 in marlin_awq_qlinear_module.AwqMarlinLinear.SUPPORTS_DTYPES
+    assert torch.bfloat16 in marlin_awq_qlinear_module.AwqMarlinLinear.CONSTRAINTS.dtypes
     assert module.scales.dtype == torch.bfloat16
     assert module.bias.dtype == torch.bfloat16
 

@@ -480,7 +480,7 @@ def _incompatible(modules, family=None):
                 return "operand devices or dtypes differ"
             if tensor.requires_grad:
                 return "trainable quantized operands"
-        if not spec.cpu and spec.layout not in ("allspark", "int8") and module.scales.dtype not in module.SUPPORTS_DTYPES:
+        if not spec.cpu and spec.layout not in ("allspark", "int8") and module.scales.dtype not in module.CONSTRAINTS.dtypes:
             return "operand dtype is unsupported by the executor"
         if (module.bias is None) != (first.bias is None):
             return "bias layouts differ"

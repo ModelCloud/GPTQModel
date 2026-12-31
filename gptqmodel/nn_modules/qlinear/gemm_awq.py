@@ -9,6 +9,7 @@ from typing import Optional, Tuple
 import torch
 from torch import nn
 
+from gptqmodel.kernel_capabilities import KERNEL_FEATURE, KERNEL_TRAIT, KernelConstraints
 from gptqmodel_torch.awq import awq_affine_codes
 
 from ...adapter.adapter import Adapter, Lora
@@ -624,27 +625,9 @@ class AwqGemmFn(torch.autograd.Function):
 
 
 class AwqGEMMLinear(AWQuantLinear):
-    SUPPORTS_BACKENDS = [BACKEND.AWQ_GEMM]
-    SUPPORTS_METHODS = [METHOD.AWQ]
-    SUPPORTS_FORMATS = {FORMAT.GEMM: 60}
-    SUPPORTS_BITS = [4]
-    SUPPORTS_GROUP_SIZE = [-1, 32, 64, 128]
-    SUPPORTS_DESC_ACT = [True, False]
-    SUPPORTS_SYM = [True, False]
-    SUPPORTS_SHARDS = True
-    SUPPORTS_TRAINING = True
-    SUPPORTS_AUTO_PADDING = False
-    SUPPORTS_IN_FEATURES_DIVISIBLE_BY = [1]
-    SUPPORTS_OUT_FEATURES_DIVISIBLE_BY = [64]
 
-    SUPPORTS_DEVICES = [DEVICE.CUDA]
-    SUPPORTS_PLATFORM = [PLATFORM.ALL]
-    SUPPORTS_PACK_DTYPES = [torch.int32]
-    SUPPORTS_ADAPTERS = [Lora]
 
-    SUPPORTS_DTYPES = [torch.float16, torch.bfloat16]
 
-    REQUIRES_FORMAT_V2 = False
 
     # The bias is added after a wide FP32 reduction, so it keeps its checkpoint
     # width instead of following the model dtype at load time.
@@ -656,8 +639,32 @@ class AwqGEMMLinear(AWQuantLinear):
     # Measured on sm_80 (A100-class, torch 2.15.0.dev20260928+cu130): eager and an explicit
     # ``torch.cuda.graph`` capture both run with matching output. The native AWQ
     # GEMM op has no fake/meta kernel, so ``torch.compile`` stops at EAGER.
-    SUPPORTS_COMPILE_LEVEL = COMPILE_LEVEL.EAGER
-    SUPPORTS_GRAPH_CAPTURE = True
+    TRAITS = frozenset({KERNEL_TRAIT.GROUPED, KERNEL_TRAIT.PACKED_GROUPED})
+    SUPPORTS = frozenset({
+        KERNEL_FEATURE.SHARDS,
+        KERNEL_FEATURE.SHARDED_LOAD,
+        KERNEL_FEATURE.TRAINING,
+        KERNEL_FEATURE.GRAPH_CAPTURE,
+        KERNEL_FEATURE.BACKEND_SELECTION,
+        KERNEL_FEATURE.RAW_PACKING,
+    })
+    CONSTRAINTS = KernelConstraints(
+        backends=(BACKEND.AWQ_GEMM,),
+        methods=(METHOD.AWQ,),
+        formats={FORMAT.GEMM: 60},
+        bits=(4,),
+        group_sizes=(-1, 32, 64, 128),
+        desc_act=(True, False),
+        sym=(True, False),
+        in_features_divisible_by=(1,),
+        out_features_divisible_by=(64,),
+        devices=(DEVICE.CUDA,),
+        platforms=(PLATFORM.ALL,),
+        pack_dtypes=(torch.int32,),
+        adapters=(Lora,),
+        dtypes=(torch.float16, torch.bfloat16),
+        compile_level=COMPILE_LEVEL.EAGER,
+    )
 
     @classmethod
     def checkpoint_tensor_rules(cls, module_config):

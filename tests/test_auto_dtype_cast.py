@@ -17,6 +17,7 @@ from torch import nn
 
 import gptqmodel.models.base as base_module
 import gptqmodel.quantization.nf12 as nf12_quantization
+from gptqmodel.kernel_capabilities import KERNEL_FEATURE
 from gptqmodel.looper import gptq_processor
 from gptqmodel.looper.loop_processor import ForwardConfig
 from gptqmodel.looper.module_looper import ModuleLooper
@@ -100,7 +101,7 @@ def test_hooked_linear_cast_keeps_calibration_hook(monkeypatch):
     actual = packed(torch.randn(2, 64, dtype=torch.bfloat16))
 
     assert spec.kind == "hooked_linear"
-    assert not auto_dtype_cast.AutoNF12HookedLinear.SUPPORTS_BACKEND_SELECTION
+    assert KERNEL_FEATURE.BACKEND_SELECTION not in auto_dtype_cast.AutoNF12HookedLinear.SUPPORTS
     assert len(calls) == 1
     assert calls[0][0] is packed
     assert actual.dtype is torch.bfloat16

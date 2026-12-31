@@ -740,7 +740,7 @@ The current implementation removes that silent path.
 
 | Old mechanism | New mechanism | Evidence |
 | --- | --- | --- |
-| `TorchLinear.SUPPORTS_DEVICES = [DEVICE.ALL]` admitted every unknown family | Explicit non-XLA family list; `validate_device()` rejects XLA with guidance | `gptqmodel/nn_modules/qlinear/torch.py:189`, `torch.py:279` |
+| `TorchLinear.CONSTRAINTS.devices = [DEVICE.ALL]` admitted every unknown family | Explicit non-XLA family list; `validate_device()` rejects XLA with guidance | `gptqmodel/nn_modules/qlinear/torch.py:189`, `torch.py:279` |
 | Portable unpack accepted XLA | Raises instead of producing approximate codes | `gptqmodel/nn_modules/qlinear/torch.py:95` |
 | No XLA family existed | `DEVICE.XLA` is explicit and maps to `xla:N` | `gptqmodel/models/_const.py:56`, `_const.py:74` |
 | Device discovery did not distinguish runtime probes from imports | Runtime discovery returns XLA cards; module initialization uses a probe-free selector | `gptqmodel/utils/torch.py:604`, `torch.py:625` |
@@ -767,9 +767,9 @@ Both Tenstorrent kernels declare the **same** device family:
 
 ```python
 # nn_modules/qlinear/ttnn.py:121   native — owns the mesh itself
-SUPPORTS_DEVICES = [DEVICE.XLA]
+CONSTRAINTS.devices = [DEVICE.XLA]
 # nn_modules/qlinear/tt_xla.py:50  XLA — PJRT owns the mesh
-SUPPORTS_DEVICES = [DEVICE.XLA]
+CONSTRAINTS.devices = [DEVICE.XLA]
 ```
 
 So `device=DEVICE.XLA` cannot tell you *which runtime* runs the chips. It only

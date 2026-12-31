@@ -21,7 +21,6 @@ from ..models import BaseQModel
 from ..nn_modules.qlinear.gptvq import GPTVQLinear
 from ..quantization.config import FORMAT, METHOD
 from ..quantization.gptvq import GPTVQ
-from ..utils.backend import BACKEND
 from ..utils.logger import log_time_block, setup_logger
 from ..utils.model import move_to
 from ..utils.torch import CPU
@@ -157,7 +156,7 @@ class GPTVQProcessor(GPTQProcessor):
         module_label = getattr(module, "full_name", getattr(module, "name", ""))
 
         kernel = getattr(model, "qlinear_kernel", None) or self.linear_cls
-        backend = getattr(kernel, "SUPPORTS_BACKENDS", [BACKEND.GPTVQ_TORCH])[0]
+        backend = kernel.CONSTRAINTS.backends[0]
         qmodule = self.build_quant_module(
             module,
             model,

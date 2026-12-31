@@ -122,11 +122,11 @@ def test_kernel_selection_and_declarations():
         pack=True,
     )
     assert kernel is CDQuantLinear
-    assert CDQuantLinear.SUPPORTS_METHODS == [METHOD.CDQUANT]
-    assert CDQuantLinear.SUPPORTS_BITS == [2, 3, 4]
-    assert CDQuantLinear.SUPPORTS_SYM == [False]
-    assert CDQuantLinear.SUPPORTS_DESC_ACT == [False]
-    assert CDQuantLinear.SUPPORTS_BACKENDS == [BACKEND.CDQUANT_TORCH]
+    assert CDQuantLinear.CONSTRAINTS.methods == (METHOD.CDQUANT,)
+    assert CDQuantLinear.CONSTRAINTS.bits == (2, 3, 4)
+    assert CDQuantLinear.CONSTRAINTS.sym == (False,)
+    assert CDQuantLinear.CONSTRAINTS.desc_act == (False,)
+    assert CDQuantLinear.CONSTRAINTS.backends == (BACKEND.CDQUANT_TORCH,)
     assert BACKEND.CDQUANT_TORCH.value == "cdquant_torch"
     assert any(cls is CDQuantLinear for cls in iter_quant_linear_kernels())
     CDQuantLinear.verify_supports_params()

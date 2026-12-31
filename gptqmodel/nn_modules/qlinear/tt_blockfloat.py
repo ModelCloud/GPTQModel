@@ -31,6 +31,8 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
+from gptqmodel.kernel_capabilities import KERNEL_FEATURE, KernelConstraints
+
 from ...adapter.adapter import Adapter, Lora
 from ...models._const import DEVICE, PLATFORM
 from ...quantization import FORMAT, METHOD
@@ -427,28 +429,31 @@ class TTBlockfloatLinear(_BlockfloatStorage, BaseQuantLinear):
     # fake/meta support, so CUDA stays eager; the CPU dense decode is plain
     # tensor math. No CUDA-graph capture: the dequantize path reads
     # `code_shape` with `int()` (host sync).
-    SUPPORTS_COMPILE_LEVEL = COMPILE_LEVEL.EAGER
-    SUPPORTS_COMPILE_LEVEL_BY_DEVICE = {"cpu": COMPILE_LEVEL.INDUCTOR}
-    SUPPORTS_COMPILE_EAGER_REASON = (
-        "static-cache generate() auto-compile stays off: the portable CPU "
-        "block-float decode has no measured static-cache win (#4984)."
-    )
-    SUPPORTS_GRAPH_CAPTURE = False
 
-    SUPPORTS_BACKENDS = [BACKEND.TT_BLOCKFLOAT]
-    SUPPORTS_METHODS = [METHOD.TT_BLOCKFLOAT]
-    SUPPORTS_FORMATS = {FORMAT.TT_BLOCKFLOAT: 100}
-    SUPPORTS_BITS = [4, 8]
-    SUPPORTS_SHARDS = True
-    SUPPORTS_TRAINING = False
-    SUPPORTS_AUTO_PADDING = False
-    SUPPORTS_IN_FEATURES_DIVISIBLE_BY = [BLOCKFLOAT_BLOCK]
-    SUPPORTS_OUT_FEATURES_DIVISIBLE_BY = [1]
-    SUPPORTS_PACK_DTYPES = [torch.uint8]
-    SUPPORTS_ADAPTERS = [Lora]
-    SUPPORTS_DEVICES = [DEVICE.CPU, DEVICE.CUDA, DEVICE.ROCM, DEVICE.XPU, DEVICE.NPU, DEVICE.MPS]
-    SUPPORTS_PLATFORM = [PLATFORM.ALL]
-    SUPPORTS_DTYPES = [torch.float16, torch.bfloat16, torch.float32]
+    TRAITS = frozenset()
+    SUPPORTS = frozenset({
+        KERNEL_FEATURE.SHARDS,
+        KERNEL_FEATURE.SHARDED_LOAD,
+        KERNEL_FEATURE.BACKEND_SELECTION,
+        KERNEL_FEATURE.RAW_PACKING,
+    })
+    CONSTRAINTS = KernelConstraints(
+        compile_level=COMPILE_LEVEL.EAGER,
+        compile_level_by_device={"cpu": COMPILE_LEVEL.INDUCTOR},
+        compile_eager_reason="static-cache generate() auto-compile stays off: the portable CPU "
+            "block-float decode has no measured static-cache win (#4984).",
+        backends=(BACKEND.TT_BLOCKFLOAT,),
+        methods=(METHOD.TT_BLOCKFLOAT,),
+        formats={FORMAT.TT_BLOCKFLOAT: 100},
+        bits=(4, 8),
+        in_features_divisible_by=(BLOCKFLOAT_BLOCK,),
+        out_features_divisible_by=(1,),
+        pack_dtypes=(torch.uint8,),
+        adapters=(Lora,),
+        devices=(DEVICE.CPU, DEVICE.CUDA, DEVICE.ROCM, DEVICE.XPU, DEVICE.NPU, DEVICE.MPS),
+        platforms=(PLATFORM.ALL,),
+        dtypes=(torch.float16, torch.bfloat16, torch.float32),
+    )
 
     def __init__(
         self,

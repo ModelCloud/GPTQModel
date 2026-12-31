@@ -457,5 +457,5 @@ extrapolations from measured per-block rates, not a full 4B run.
 - `gptqmodel/looper/tetra_processor.py` wires the quantizer into the looper.
 
 A native kernel belongs in a new `Tetra*Linear` subclass with its own
-`SUPPORTS_DEVICES` declaration, and must keep the same checkpoint buffers so a
+`CONSTRAINTS.devices` declaration, and must keep the same checkpoint buffers so a
 portable and a native module can read one file.

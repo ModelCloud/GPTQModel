@@ -801,7 +801,7 @@ def test_ttnn_dispatch_is_registered_and_kept_out_of_auto():
     assert importer.get_kernel_for_backend(
         BACKEND.GPTQ_TTNN, fmt=FORMAT.GPTQ, quant_method=METHOD.GPTQ
     ) is TTNNLinear
-    assert BACKEND.GPTQ_TTNN in TTNNLinear.SUPPORTS_BACKENDS
+    assert BACKEND.GPTQ_TTNN in TTNNLinear.CONSTRAINTS.backends
     # AUTO keeps the XLA path ahead of the native one so existing model loads
     # do not silently switch execution backends.
     auto = importer.get_auto_backend_kernel_mapping()[METHOD.GPTQ][FORMAT.GPTQ]
@@ -1462,7 +1462,10 @@ def test_release_device_delegates_to_each_native_kernel(monkeypatch):
     released = []
 
     class _Native(torch.nn.Module):
-        SUPPORTS_BACKENDS = [BACKEND.GPTQ_TTNN]
+        TRAITS = frozenset([])
+        SUPPORTS = frozenset([])
+        from types import SimpleNamespace
+        CONSTRAINTS = SimpleNamespace(backends=[BACKEND.GPTQ_TTNN])
 
         def __init__(self, name):
             super().__init__()

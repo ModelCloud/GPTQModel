@@ -15,6 +15,7 @@ import json
 import pytest
 import torch
 
+from gptqmodel.kernel_capabilities import KERNEL_FEATURE
 from gptqmodel.nn_modules.qlinear.humming import AwqHummingLinear, HummingLinear
 from gptqmodel.quantization import FORMAT, METHOD
 from gptqmodel.utils import importer
@@ -558,16 +559,16 @@ def test_humming_batch_invariant_is_reproducible():
 
 
 def test_humming_backend_registration():
-    assert HummingLinear.SUPPORTS_BACKENDS == [BACKEND.HUMMING]
-    assert AwqHummingLinear.SUPPORTS_BACKENDS == [BACKEND.HUMMING]
-    assert HummingLinear.SUPPORTS_METHODS == [METHOD.GPTQ]
-    assert AwqHummingLinear.SUPPORTS_METHODS == [METHOD.AWQ]
-    assert FORMAT.GPTQ in HummingLinear.SUPPORTS_FORMATS
-    assert FORMAT.GPTQ_V2 in HummingLinear.SUPPORTS_FORMATS
-    assert FORMAT.GEMM in AwqHummingLinear.SUPPORTS_FORMATS
+    assert HummingLinear.CONSTRAINTS.backends == (BACKEND.HUMMING,)
+    assert AwqHummingLinear.CONSTRAINTS.backends == (BACKEND.HUMMING,)
+    assert HummingLinear.CONSTRAINTS.methods == (METHOD.GPTQ,)
+    assert AwqHummingLinear.CONSTRAINTS.methods == (METHOD.AWQ,)
+    assert FORMAT.GPTQ in HummingLinear.CONSTRAINTS.formats
+    assert FORMAT.GPTQ_V2 in HummingLinear.CONSTRAINTS.formats
+    assert FORMAT.GEMM in AwqHummingLinear.CONSTRAINTS.formats
     # Priority 0 = format support without changing AUTO's default kernel.
-    assert all(priority == 0 for priority in HummingLinear.SUPPORTS_FORMATS.values())
-    assert all(priority == 0 for priority in AwqHummingLinear.SUPPORTS_FORMATS.values())
+    assert all(priority == 0 for priority in HummingLinear.CONSTRAINTS.formats.values())
+    assert all(priority == 0 for priority in AwqHummingLinear.CONSTRAINTS.formats.values())
 
 
 def test_humming_is_registered_but_not_auto_selected(monkeypatch):
@@ -773,12 +774,12 @@ def test_humming_float_formats_registered():
         HummingMXFP4Linear,
     )
 
-    assert HummingFP8Linear.SUPPORTS_BACKENDS == [BACKEND.HUMMING]
-    assert HummingFP8Linear.SUPPORTS_METHODS == [METHOD.FP8]
-    assert HummingFP8Linear.SUPPORTS_FORMATS == {FORMAT.FP8: 0}
-    assert HummingMXFP4Linear.SUPPORTS_BACKENDS == [BACKEND.HUMMING]
-    assert HummingMXFP4Linear.SUPPORTS_METHODS == [METHOD.MACAQ]
-    assert HummingMXFP4Linear.SUPPORTS_FORMATS == {FORMAT.MXFP4: 0}
+    assert HummingFP8Linear.CONSTRAINTS.backends == (BACKEND.HUMMING,)
+    assert HummingFP8Linear.CONSTRAINTS.methods == (METHOD.FP8,)
+    assert HummingFP8Linear.CONSTRAINTS.formats == {FORMAT.FP8: 0}
+    assert HummingMXFP4Linear.CONSTRAINTS.backends == (BACKEND.HUMMING,)
+    assert HummingMXFP4Linear.CONSTRAINTS.methods == (METHOD.MACAQ,)
+    assert HummingMXFP4Linear.CONSTRAINTS.formats == {FORMAT.MXFP4: 0}
 
     assert (
         importer.get_kernel_for_backend(BACKEND.HUMMING, METHOD.FP8, FORMAT.FP8)
@@ -820,5 +821,5 @@ def test_humming_declares_neither_a_compiled_level_nor_graph_capture():
         HummingFP8Linear,
         HummingMXFP4Linear,
     ):
-        assert cls.SUPPORTS_COMPILE_LEVEL == COMPILE_LEVEL.EAGER, cls.__name__
-        assert cls.SUPPORTS_GRAPH_CAPTURE is False, cls.__name__
+        assert cls.CONSTRAINTS.compile_level == COMPILE_LEVEL.EAGER, cls.__name__
+        assert (KERNEL_FEATURE.GRAPH_CAPTURE in cls.SUPPORTS) is False, cls.__name__

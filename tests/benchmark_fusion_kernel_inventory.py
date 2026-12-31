@@ -30,16 +30,16 @@ def inventory():
             methods = set(importer.infer_quant_methods(cls))
             row = {"family": family.value, "kernel": cls.__name__, "module": cls.__module__,
                    "methods": sorted(method.value for method in methods),
-                   "declared_devices": [value.value for value in cls.SUPPORTS_DEVICES],
+                   "declared_devices": [value.value for value in cls.CONSTRAINTS.devices],
                    "fusion_layout": spec.layout if spec else None}
-            if DEVICE.ALL not in cls.SUPPORTS_DEVICES and family not in cls.SUPPORTS_DEVICES:
+            if DEVICE.ALL not in cls.CONSTRAINTS.devices and family not in cls.CONSTRAINTS.devices:
                 row["status"] = "different_hardware_family"
             elif not methods & {METHOD.GPTQ, METHOD.AWQ}:
                 row["status"] = "outside_gptq_awq_fusion_contract"
             else:
                 # Native eight-bit backends are tested as eight-bit, never by
                 # expanding the canonical four-bit checkpoint representation.
-                bits = 8 if cls.SUPPORTS_BITS == [8] else 4
+                bits = 8 if cls.CONSTRAINTS.bits == (8,) else 4
                 group = -1 if cls.__name__ in ("AllSparkLinear", "AllSparkAwqLinear") else 128
                 pack = torch.int16 if spec and spec.layout == "awq_fast" else torch.int32
                 row.update(bits=bits, group_size=group, pack_dtype=str(pack), contracts={})
@@ -66,7 +66,7 @@ def inventory():
     from gptqmodel.nn_modules.qlinear.fp4 import TorchFP4Linear
 
     specialized = [{"kernel": cls.__name__, "module": cls.__module__,
-                    "declared_devices": [value.value for value in cls.SUPPORTS_DEVICES],
+                    "declared_devices": [value.value for value in cls.CONSTRAINTS.devices],
                     "status": "outside_gptq_awq_fusion_contract"}
                    for cls in (ExllamaV3Linear, ExllamaV3TorchLinear, TorchFP4Linear)]
     return {"torch": torch.__version__, "hip": torch.version.hip, "python": platform.python_version(),

@@ -20,6 +20,7 @@ from typing import Any, Dict, List, Optional, Sequence, Union
 import pcre
 import torch
 
+from gptqmodel.kernel_capabilities import KERNEL_FEATURE
 from gptqmodel_torch.checkpoint_keys import canonicalize_checkpoint_leaf
 
 from .._quant_methods import (
@@ -2524,7 +2525,7 @@ def _export_shell_device(qcfg) -> Optional[DEVICE]:
     method = qcfg.export_quant_method()
     candidates = get_auto_backend_kernel_mapping().get(method, {}).get(fmt, {})
     if any(
-        DEVICE.ALL in cls.SUPPORTS_DEVICES or DEVICE.CPU in cls.SUPPORTS_DEVICES
+        DEVICE.ALL in cls.CONSTRAINTS.devices or DEVICE.CPU in cls.CONSTRAINTS.devices
         for cls in candidates.values()
     ):
         return DEVICE.CPU
@@ -2840,7 +2841,7 @@ def ModelWriter(cls):
 
         metadata_dict = _normalize_metadata(meta)
         max_shard_size_bytes = shard.max_shard_size if shard.per_layer else shard.limit
-        if not self.qlinear_kernel.SUPPORTS_SHARDS and max_shard_size_bytes is not None:
+        if KERNEL_FEATURE.SHARDS not in self.qlinear_kernel.SUPPORTS and max_shard_size_bytes is not None:
             log.warn("Sharding is not supported for this quant. Disabling sharding.")
             shard = replace(shard, max_shard_size=None)
 

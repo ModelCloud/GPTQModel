@@ -79,7 +79,7 @@ class TestBits(unittest.TestCase):
         calibration_dataset = ["gptqmodel is an easy-to-use model quantization library with user-friendly apis, based on GPTQ algorithm."]
 
         for quant_backend in self.pack_backends:
-            supports_bits = self.QLINEAR_DICT[quant_backend].SUPPORTS_BITS
+            supports_bits = self.QLINEAR_DICT[quant_backend].CONSTRAINTS.bits
             for bits in supports_bits:
                 print(f"-----------------------quant backend: {quant_backend}-- bits: {bits} ---------------------")
                 quantize_config = QuantizeConfig(bits=bits, group_size=128, sym=True, desc_act=True)
@@ -113,7 +113,7 @@ class TestBits(unittest.TestCase):
             del model
 
             for inference_backend in self.backends:
-                if quantize_config.bits not in self.QLINEAR_DICT[inference_backend].SUPPORTS_BITS:
+                if quantize_config.bits not in self.QLINEAR_DICT[inference_backend].CONSTRAINTS.bits:
                     # Skip inference_backend that does not support the current bits
                     continue
 

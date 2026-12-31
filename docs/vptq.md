@@ -489,7 +489,7 @@ flowchart TD
     I -->|No| K["_dequantize_cuda then GEMM"]
 ```
 
-Selection is by declared `SUPPORTS_FORMATS` rank, then the kernel's
+Selection is by declared `CONSTRAINTS.formats` rank, then the kernel's
 `validate_once` probe. `VPTQCudaLinear` declares `FORMAT.VPTQ: 110` against the
 portable kernel's `100`, so AUTO orders the native kernel first. `validate_once`
 then has the final say: it rejects ROCm (CUDA-only sources), a host without a
@@ -537,7 +537,7 @@ reconstruction exists only for the duration of the operation.
 ```mermaid
 flowchart TD
     A["GPTQModel.load(backend=BACKEND.AUTO or unset)"] --> B["select_quant_linear()<br/>METHOD.VPTQ / FORMAT.VPTQ"]
-    B --> C["Rank AUTO candidates by SUPPORTS_FORMATS<br/>VPTQCudaLinear 110, VPTQLinear 100"]
+    B --> C["Rank AUTO candidates by CONSTRAINTS.formats<br/>VPTQCudaLinear 110, VPTQLinear 100"]
     C --> D["VPTQCudaLinear.cached_validate_once()"]
     D --> E{"IS_ROCM?"}
     E -->|Yes| T["VPTQLinear<br/>portable Torch kernel"]
@@ -739,7 +739,7 @@ layers tile and concatenate their output columns.
 | Determinism | Each tile reconstructs rows independently and runs deterministic GEMM; no atomics or split-K state. Repeated calls are bitwise identical. A tiled GEMM may differ from an untiled single GEMM at the last FP bits because the GEMM width changes. |
 | Arch coverage | Measured on RTX 4090 (SM 8.9). SM 12.0 (RTX 5090) validation is recorded in the PR; compiled-only architectures are listed there. |
 | Resources | The tile budget is 96 MiB. FP32 native tiles reserve 8 bytes per element (twice the 4-byte output, including reduction staging); FP16/BF16 tiles keep the prior 6-10 byte estimate. At `in_features=14336, out_features=4096, M=8`, FP32 activation peak falls from 104.0 MiB to 55.9 MiB and wide FP16 peak from 232.7 MiB to 56.3 MiB; a 4096x4096 FP32-activation decode falls from 104.3 MiB to 72.3 MiB. Prefill above 64 rows keeps its single GEMM. |
-| Runtime contract | The tile loop has static Python bounds, no host sync on a prepared layer, and is captured/replayed by `torch.cuda.CUDAGraph` for both the regular and wide tiled paths. `SUPPORTS_GRAPH_CAPTURE` remains true; compile level stays `EAGER`. |
+| Runtime contract | The tile loop has static Python bounds, no host sync on a prepared layer, and is captured/replayed by `torch.cuda.CUDAGraph` for both the regular and wide tiled paths. `KERNEL_FEATURE.GRAPH_CAPTURE` remains true; compile level stays `EAGER`. |
 | Selectability | `BACKEND.VPTQ_TORCH` forces the portable reference kernel. The pre-change full-weight path is the same-commit baseline for A/B measurements by disabling the tile bounds; no environment switch selects it. |
 
 Measured on RTX 4090 (SM 8.9), FP16, `in_features=14336`,

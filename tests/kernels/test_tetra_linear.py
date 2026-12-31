@@ -404,10 +404,10 @@ def test_pack_rejects_non_finite_metadata():
 
 
 def test_declares_expected_device_families():
-    assert DEVICE.CUDA in TetraLinear.SUPPORTS_DEVICES
-    assert DEVICE.ROCM in TetraLinear.SUPPORTS_DEVICES
-    assert TetraLinear.SUPPORTS_BITS == [2]
-    assert TetraLinear.SUPPORTS_METHODS == [METHOD.TETRA]
+    assert DEVICE.CUDA in TetraLinear.CONSTRAINTS.devices
+    assert DEVICE.ROCM in TetraLinear.CONSTRAINTS.devices
+    assert TetraLinear.CONSTRAINTS.bits == (2,)
+    assert TetraLinear.CONSTRAINTS.methods == (METHOD.TETRA,)
 
 
 def test_validate_rejects_an_oversized_odd_rotation_factor():

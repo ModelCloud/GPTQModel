@@ -121,7 +121,7 @@ class AdapterManager:
         entries = {}
         for path, source in projections.items():
             module = self._model.get_submodule(path)
-            if not isinstance(module, BaseQuantLinear) or Lora not in (module.SUPPORTS_ADAPTERS or ()):
+            if not isinstance(module, BaseQuantLinear) or Lora not in (module.CONSTRAINTS.adapters or ()):
                 raise TypeError(f"{path} does not support quantized LoRA")
             if type(source) is not Lora or module in entries:
                 raise ValueError(f"Expected a single LoRA for {path}")

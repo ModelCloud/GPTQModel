@@ -3,7 +3,7 @@
 
 """QQQ on a BF16 model must build a kernel that can run the model dtype.
 
-Issue #4074 item 2 pinned the in-memory selector to the same ``SUPPORTS_DTYPES``
+Issue #4074 item 2 pinned the in-memory selector to the same ``CONSTRAINTS.dtypes``
 declaration the reload path uses. The native kernel now writes BF16 as well as
 FP16, so a reloaded BF16 checkpoint on CUDA selects ``QQQLinear`` when the JIT
 extension is available. The in-memory model keeps the portable kernel because
@@ -84,7 +84,7 @@ def _assert_kernel_runs_dtype(model, dtype):
     native, portable = _kernels(model)
     assert native or portable, "QQQ must have packed at least one linear"
     for module in native + portable:
-        assert dtype in type(module).SUPPORTS_DTYPES
+        assert dtype in type(module).CONSTRAINTS.dtypes
 
 
 def _assert_reload_uses_the_runtime_kernel(model, device):

@@ -71,7 +71,7 @@ branch regardless of the activation dtype, and `float64` stays exempt because
 autocast never narrows it.
 
 `_weight_dtype_is_lossless()` admits `float64` as well. It is outside
-`SUPPORTS_DTYPES`, but a caller that already holds float64 activations must not
+`CONSTRAINTS.dtypes`, but a caller that already holds float64 activations must not
 have the decoded weight, or the GEMM operands, narrowed to float32 on an
 accelerator. The wide scratch dtype therefore follows the activation:
 `float64` decodes and multiplies in float64, and every other wide case uses

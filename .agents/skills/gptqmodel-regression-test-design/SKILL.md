@@ -44,7 +44,7 @@ observable tensor values, selected policy, restored state, or released owners.
 
 **Test what importing a fixture does to the next caller.** A module-level kernel
 double can enter discovery during pytest collection. Give stand-ins that declare
-kernel formats `SUPPORTS_BACKEND_SELECTION = False`. In a fresh interpreter,
+kernel formats `no KERNEL_FEATURE.BACKEND_SELECTION`. In a fresh interpreter,
 resolve a known backend/method/format triple, import the fixture, then resolve
 it again and assert the same concrete class. Check explicit lookup as well as
 the AUTO map when both consume discovery. For a CPU model oracle, set the

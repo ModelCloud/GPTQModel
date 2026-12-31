@@ -82,8 +82,8 @@ def _kernel_supports_device(kernel_cls: type, device: torch.device) -> bool:
 
     family = model_const.normalize_device(device)
     return (
-        family in kernel_cls.SUPPORTS_DEVICES
-        or model_const.DEVICE.ALL in kernel_cls.SUPPORTS_DEVICES
+        family in kernel_cls.CONSTRAINTS.devices
+        or model_const.DEVICE.ALL in kernel_cls.CONSTRAINTS.devices
     )
 
 

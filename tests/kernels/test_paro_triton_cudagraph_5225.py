@@ -146,7 +146,7 @@ def test_nonidentity_layer_reaches_declared_cudagraph_level():
     result = probe(module, (x,))
     assert result.eager, result.eager_error
     assert result.graph_breaks == 0, result.break_reasons[:5]
-    assert result.reached(type(module).SUPPORTS_COMPILE_LEVEL), result.summary()
+    assert result.reached(type(module).CONSTRAINTS.compile_level), result.summary()
     assert result.graph_capture is True, result.graph_capture_error
 
 

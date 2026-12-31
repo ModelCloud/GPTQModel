@@ -201,7 +201,7 @@ compared only at the mathematical level.
 | Layouts | `fq_codes`, `fq_scales`, `fq_left`, `fq_right`, `fq_diag`, `fq_act_clip`, and optional `bias` as described above. Buffers are validated on pack and on the first forward after state-dict loading. |
 | Numerics | FP16, BF16, and FP32 activation dtypes with matching output dtype. The transform, activation quantization, weight decode, reduction, and bias addition run in FP32. The first eager forward fixes the activation dtype; later dtype changes raise. |
 | Determinism | Same inputs, weights, and device produce the same result. No atomics, split-K, or device-dependent reduction ordering are used. |
-| Graph capture | Not supported (`SUPPORTS_GRAPH_CAPTURE = False`); eager only (`SUPPORTS_COMPILE_LEVEL = EAGER`). |
+| Graph capture | Not supported (`no KERNEL_FEATURE.GRAPH_CAPTURE`); eager only (`CONSTRAINTS.compile_level = EAGER`). |
 | Devices | CPU, NVIDIA CUDA, and AMD ROCm through portable Torch. No CUDA/HIP/Triton kernel is added. |
 | Storage lifetime | The module retains only packed codes, scales, factors, channel scaling, activation clipping factors, and optional bias. Forward scales one owned FP32 activation plane in place, releases it before the second Kronecker matmul, quantizes activations in place in bounded row chunks, and fills one preallocated output in the input dtype from bounded decoded weight tiles. `dequantize_weight` and `effective_weight` are explicit export APIs. See [FlatQuant codec and forward scratch](kernel-scratch-lifecycle.md#flatquant-codec-and-forward-scratch). |
 

@@ -40,6 +40,7 @@ from transformers.models.qwen3.modeling_qwen3 import Qwen3Config, Qwen3ForCausal
 
 from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
 from gptqmodel.adapter.adapter import Lora
+from gptqmodel.kernel_capabilities import KERNEL_FEATURE
 from gptqmodel.nn_modules.qlinear import vptq_torch as vptq_torch_module
 from gptqmodel.nn_modules.qlinear.vptq_cuda import (
     VPTQCudaLinear,
@@ -688,8 +689,8 @@ def test_vptq_backend_mapping_separates_torch_and_cuda_implementations():
 
     assert get_kernel_for_backend(BACKEND.VPTQ_TORCH, METHOD.VPTQ, FORMAT.VPTQ) is VPTQLinear
     assert get_kernel_for_backend(BACKEND.VPTQ_CUDA, METHOD.VPTQ, FORMAT.VPTQ) is VPTQCudaLinear
-    assert VPTQLinear.SUPPORTS_BACKENDS == [BACKEND.VPTQ_TORCH]
-    assert VPTQCudaLinear.SUPPORTS_BACKENDS == [BACKEND.VPTQ_CUDA]
+    assert VPTQLinear.CONSTRAINTS.backends == (BACKEND.VPTQ_TORCH,)
+    assert VPTQCudaLinear.CONSTRAINTS.backends == (BACKEND.VPTQ_CUDA,)
 
 
 def _vptq_auto_select(device, *, dtype=torch.float16, backend=BACKEND.AUTO):
@@ -819,8 +820,8 @@ def test_vptq_cuda_post_init_requires_a_gpu_resident_layer(monkeypatch):
     from gptqmodel.nn_modules.qlinear.vptq_cuda import VPTQCudaLinear as cuda_cls
     from gptqmodel.utils.importer import select_quant_linear
 
-    assert VPTQCudaLinear.SUPPORTS_DEVICES == [DEVICE.CUDA]
-    assert VPTQCudaLinear.SUPPORTS_CPU_OFFLOAD is False
+    assert VPTQCudaLinear.CONSTRAINTS.devices == (DEVICE.CUDA,)
+    assert (KERNEL_FEATURE.CPU_OFFLOAD in VPTQCudaLinear.SUPPORTS) is False
 
     monkeypatch.setattr(cuda_cls, "cached_validate_once", classmethod(lambda cls: (True, None)))
     monkeypatch.setattr(cuda_cls, "validate_device", classmethod(lambda cls, _device: None))

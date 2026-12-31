@@ -34,10 +34,10 @@ class _ScalarReadRecorder(TorchDispatchMode):
 
 def test_kernel_declarations_and_validation():
     SqueezeLLMLinear.verify_supports_params()
-    assert SqueezeLLMLinear.SUPPORTS_BITS == list(SQUEEZELLM_BITS)
-    assert SqueezeLLMLinear.SUPPORTS_DESC_ACT == [False]
-    assert SqueezeLLMLinear.SUPPORTS_SYM == [False]
-    assert SqueezeLLMLinear.SUPPORTS_BACKENDS == [BACKEND.SQUEEZELLM_TORCH]
+    assert SqueezeLLMLinear.CONSTRAINTS.bits == tuple(SQUEEZELLM_BITS)
+    assert SqueezeLLMLinear.CONSTRAINTS.desc_act == (False,)
+    assert SqueezeLLMLinear.CONSTRAINTS.sym == (False,)
+    assert SqueezeLLMLinear.CONSTRAINTS.backends == (BACKEND.SQUEEZELLM_TORCH,)
     ok, err = SqueezeLLMLinear.validate(
         bits=4,
         group_size=-1,
@@ -596,9 +596,9 @@ def test_checkpoint_tensor_rules_declare_shapes_and_bounded_csr():
         {"in_features": 33, "out_features": 7, "bits": 4, "bias": False}
     )
     assert "bias" not in no_bias
-    assert set(SqueezeLLMLinear.SUPPORTS_BITS) == set(SQUEEZELLM_BITS)
-    assert SqueezeLLMLinear.SUPPORTS_METHODS == [METHOD.SQUEEZELLM]
-    assert SqueezeLLMLinear.SUPPORTS_DEVICES == [DEVICE.CPU, DEVICE.CUDA, DEVICE.ROCM]
+    assert set(SqueezeLLMLinear.CONSTRAINTS.bits) == set(SQUEEZELLM_BITS)
+    assert SqueezeLLMLinear.CONSTRAINTS.methods == (METHOD.SQUEEZELLM,)
+    assert SqueezeLLMLinear.CONSTRAINTS.devices == (DEVICE.CPU, DEVICE.CUDA, DEVICE.ROCM)
 
 
 def test_state_dict_roundtrip_resizes_variable_residual_buffers():

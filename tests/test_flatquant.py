@@ -163,11 +163,11 @@ def test_kernel_selection_and_declarations():
         pack=True,
     )
     assert kernel is FlatQuantLinear
-    assert FlatQuantLinear.SUPPORTS_METHODS == [METHOD.FLATQUANT]
-    assert FlatQuantLinear.SUPPORTS_BITS == [2, 3, 4, 8]
-    assert FlatQuantLinear.SUPPORTS_SYM == [True]
-    assert FlatQuantLinear.SUPPORTS_DESC_ACT == [False]
-    assert FlatQuantLinear.SUPPORTS_BACKENDS == [BACKEND.FLATQUANT_TORCH]
+    assert FlatQuantLinear.CONSTRAINTS.methods == (METHOD.FLATQUANT,)
+    assert FlatQuantLinear.CONSTRAINTS.bits == (2, 3, 4, 8)
+    assert FlatQuantLinear.CONSTRAINTS.sym == (True,)
+    assert FlatQuantLinear.CONSTRAINTS.desc_act == (False,)
+    assert FlatQuantLinear.CONSTRAINTS.backends == (BACKEND.FLATQUANT_TORCH,)
     assert BACKEND.FLATQUANT_TORCH.value == "flatquant_torch"
     assert any(cls is FlatQuantLinear for cls in iter_quant_linear_kernels())
     assert normalize_backend("torch", quant_method=METHOD.FLATQUANT) is BACKEND.FLATQUANT_TORCH

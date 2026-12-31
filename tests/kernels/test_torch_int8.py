@@ -598,7 +598,7 @@ def test_torch_int8_kernel_is_cpu_only():
 
 
 def test_torch_int8_supports_native_width_only():
-    assert TorchInt8Linear.SUPPORTS_BITS == [8]
+    assert TorchInt8Linear.CONSTRAINTS.bits == (8,)
     supported, error = TorchInt8Linear.validate(bits=8, group_size=32, pack_dtype=torch.int32,
                                                device=DEVICE.CPU, dynamic={".*": {"bits": 4}})
     assert not supported and error is not None

@@ -10,6 +10,8 @@ import torch
 import torch.nn as nn
 from torch.utils.checkpoint import checkpoint
 
+from gptqmodel.kernel_capabilities import KERNEL_FEATURE, KERNEL_TRAIT, KernelConstraints
+
 from ...adapter.adapter import Adapter, Lora
 from ...models._const import DEVICE, PLATFORM
 from ...quantization import FORMAT, METHOD
@@ -790,19 +792,10 @@ class TorchFP8Linear(WeightOnlyQuantLinear):
     # Measured on GB10 (sm_121), torch 2.11.0+cu130: eager, dynamo, aot_eager,
     # inductor and reduce-overhead pass, and an explicit torch.cuda.graph
     # capture succeeds with output matching eager.
-    SUPPORTS_COMPILE_LEVEL = COMPILE_LEVEL.CUDAGRAPH
     # CPU, torch 2.16.0.dev20261021+cpu: the CPU forward is plain tensor
     # math and reaches ``INDUCTOR`` (dynamo/aot_eager/inductor pass); only
     # the CUDA path is capture-safe, so the base stays ``CUDAGRAPH``.
-    SUPPORTS_COMPILE_LEVEL_BY_DEVICE = {"cpu": COMPILE_LEVEL.INDUCTOR}
-    SUPPORTS_GRAPH_CAPTURE = True
 
-    SUPPORTS_BACKENDS = [BACKEND.FP8_TORCH]
-    SUPPORTS_METHODS = [METHOD.FP8]
-    SUPPORTS_FORMATS = {FORMAT.FP8: 15}
-    SUPPORTS_BITS = [8]
-    SUPPORTS_SHARDS = True
-    SUPPORTS_TRAINING = True
     # Trace-clean: ``forward`` branches only on host-visible constants (device
     # type, dtypes, shapes, config strings) and every decision that needs a
     # device-to-host read -- the rowwise ``_scaled_mm`` contract and the
@@ -814,17 +807,33 @@ class TorchFP8Linear(WeightOnlyQuantLinear):
     # of #4669 measured 0.77 s -> 0.175 s on a 4090. FP8 is the format that
     # gains the most from the static-cache auto-compile, so opting out was a
     # 4x regression (#4739).
-    SUPPORTS_COMPILE = True
-    SUPPORTS_AUTO_PADDING = False
-    SUPPORTS_IN_FEATURES_DIVISIBLE_BY = [1]
-    SUPPORTS_OUT_FEATURES_DIVISIBLE_BY = [1]
     # torch-npu 2.9 exposes FP8 dtypes on CPU, but CANN rejects float8 tensors
     # on Ascend devices, so FP8 is not an NPU-capable torch backend yet.
-    SUPPORTS_DEVICES = [DEVICE.CPU, DEVICE.CUDA, DEVICE.ROCM, DEVICE.XPU, DEVICE.MPS]
-    SUPPORTS_PLATFORM = [PLATFORM.ALL]
-    SUPPORTS_PACK_DTYPES = [torch.int8, torch.int16, torch.int32, torch.int64]
-    SUPPORTS_ADAPTERS = [Lora]
-    SUPPORTS_DTYPES = [torch.float16, torch.bfloat16, torch.float32]
+    TRAITS = frozenset({KERNEL_TRAIT.WEIGHT_ONLY})
+    SUPPORTS = frozenset({
+        KERNEL_FEATURE.SHARDS,
+        KERNEL_FEATURE.SHARDED_LOAD,
+        KERNEL_FEATURE.TRAINING,
+        KERNEL_FEATURE.COMPILE,
+        KERNEL_FEATURE.GRAPH_CAPTURE,
+        KERNEL_FEATURE.BACKEND_SELECTION,
+        KERNEL_FEATURE.RAW_PACKING,
+    })
+    CONSTRAINTS = KernelConstraints(
+        compile_level=COMPILE_LEVEL.CUDAGRAPH,
+        compile_level_by_device={"cpu": COMPILE_LEVEL.INDUCTOR},
+        backends=(BACKEND.FP8_TORCH,),
+        methods=(METHOD.FP8,),
+        formats={FORMAT.FP8: 15},
+        bits=(8,),
+        in_features_divisible_by=(1,),
+        out_features_divisible_by=(1,),
+        devices=(DEVICE.CPU, DEVICE.CUDA, DEVICE.ROCM, DEVICE.XPU, DEVICE.MPS),
+        platforms=(PLATFORM.ALL,),
+        pack_dtypes=(torch.int8, torch.int16, torch.int32, torch.int64),
+        adapters=(Lora,),
+        dtypes=(torch.float16, torch.bfloat16, torch.float32),
+    )
 
     QUANT_TYPE = "fp8"
 

@@ -8,6 +8,7 @@ import torch
 import torch.nn as nn
 
 from gptqmodel import ShardConfig
+from gptqmodel.kernel_capabilities import KERNEL_FEATURE
 from gptqmodel.models.base import BaseQModel
 from gptqmodel.quantization.config import FORMAT, METHOD
 from gptqmodel.utils.checkpoint_paths import CheckpointPathError
@@ -15,8 +16,8 @@ from gptqmodel.weight_loader import load_into_existing
 
 
 class _DummyKernel:
-    REQUIRES_FORMAT_V2 = False
-    SUPPORTS_SHARDS = True
+    TRAITS = frozenset([])
+    SUPPORTS = frozenset([KERNEL_FEATURE.SHARDS])
 
 
 class _DummyQuantizeConfig:
@@ -38,12 +39,12 @@ class _DummyQuantizeConfig:
     lm_head = False
 
     def __init__(self):
-        self._meta = {}
+        self.meta = {}
 
     def __deepcopy__(self, memo):
         clone = type(self)()
         memo[id(self)] = clone
-        clone._meta = copy.deepcopy(self._meta, memo)
+        clone.meta = copy.deepcopy(self.meta, memo)
         return clone
 
     def has_dynamic_exclusions(self):
@@ -56,17 +57,17 @@ class _DummyQuantizeConfig:
         )
 
     def meta_set_versionable(self, key, value):
-        self._meta[key] = value
+        self.meta[key] = value
 
     def meta_set(self, key, value):
-        self._meta[key] = value
+        self.meta[key] = value
 
     def to_dict(self):
-        return {"meta": dict(self._meta)}
+        return {"meta": dict(self.meta)}
 
     def save(self, save_dir):
         with open(os.path.join(save_dir, "quantize_config.json"), "w", encoding="utf-8") as handle:
-            json.dump({"meta": dict(self._meta)}, handle)
+            json.dump({"meta": dict(self.meta)}, handle)
 
     def extract_adapter_rank_patterns(self):
         return {}
@@ -214,7 +215,7 @@ def test_save_quantized_split_by_layer_rejects_escaping_tensor_group(tmp_path, m
 def test_single_global_keeps_root_together_with_small_layer_limit(tmp_path, monkeypatch, supports_shards):
     writer = _build_writer(tmp_path)
     _patch_writer_env(monkeypatch)
-    writer.qlinear_kernel.SUPPORTS_SHARDS = supports_shards
+    writer.qlinear_kernel.SUPPORTS = frozenset({KERNEL_FEATURE.SHARDS}) if supports_shards else frozenset()
     shard = ShardConfig(layout="per_layer_with_single_global", max_shard_size=64)
     dst = tmp_path / "save"
     writer.save(dst=dst, shard=shard)

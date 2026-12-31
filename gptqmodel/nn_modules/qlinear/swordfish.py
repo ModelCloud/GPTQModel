@@ -11,6 +11,8 @@ from typing import List, Optional, Tuple
 
 import torch
 
+from gptqmodel.kernel_capabilities import KERNEL_FEATURE, KERNEL_TRAIT, KernelConstraints
+
 from ...adapter.adapter import Adapter, Lora
 from ...models._const import DEVICE, PLATFORM
 from ...nn_modules.qlinear import AWQuantLinear, GPTQQuantLinear
@@ -237,34 +239,36 @@ class SwordfishLinear(GPTQQuantLinear):
     # GPTQ sub-kernel of the shared Swordfish backend. ``BACKEND.SWORDFISH``
     # plus the checkpoint method/format selects this class; no separate
     # GPTQ-specific backend name is required.
-    SUPPORTS_BACKENDS = [BACKEND.SWORDFISH]
-    SUPPORTS_METHODS = [METHOD.GPTQ]
-    SUPPORTS_FORMATS = {FORMAT.GPTQ: 101}
-    SUPPORTS_BITS = [4, 8]
-    SUPPORTS_GROUP_SIZE = [-1, 32, 64, 128]
-    SUPPORTS_DESC_ACT = [True, False]
-    SUPPORTS_SYM = [True, False]
-    SUPPORTS_SHARDS = False
-    SUPPORTS_SHARDED_LOAD = False
-    SUPPORTS_TRAINING = False
-    SUPPORTS_AUTO_PADDING = False
-    SUPPORTS_IN_FEATURES_DIVISIBLE_BY = [64]
-    SUPPORTS_OUT_FEATURES_DIVISIBLE_BY = [64]
 
-    SUPPORTS_DEVICES = [DEVICE.CUDA]
-    SUPPORTS_PLATFORM = [PLATFORM.LINUX]
-    SUPPORTS_PACK_DTYPES = [torch.int32]
-    SUPPORTS_ADAPTERS = [Lora]
-    SUPPORTS_DTYPES = [torch.float16, torch.bfloat16]
 
-    REQUIRES_FORMAT_V2 = True
 
     QUANT_TYPE = "swordfish"
 
     # Swordfish's custom op has no fake/meta kernel, and the runtime only
     # targets sm100/sm103/sm110 (this GB10 is sm_121); dynamo cannot trace it.
-    SUPPORTS_COMPILE_LEVEL = COMPILE_LEVEL.EAGER
-    SUPPORTS_GRAPH_CAPTURE = False
+    TRAITS = frozenset({
+        KERNEL_TRAIT.REQUIRES_FORMAT_V2,
+        KERNEL_TRAIT.GROUPED,
+        KERNEL_TRAIT.PACKED_GROUPED,
+    })
+    SUPPORTS = frozenset({KERNEL_FEATURE.BACKEND_SELECTION})
+    CONSTRAINTS = KernelConstraints(
+        backends=(BACKEND.SWORDFISH,),
+        methods=(METHOD.GPTQ,),
+        formats={FORMAT.GPTQ: 101},
+        bits=(4, 8),
+        group_sizes=(-1, 32, 64, 128),
+        desc_act=(True, False),
+        sym=(True, False),
+        in_features_divisible_by=(64,),
+        out_features_divisible_by=(64,),
+        devices=(DEVICE.CUDA,),
+        platforms=(PLATFORM.LINUX,),
+        pack_dtypes=(torch.int32,),
+        adapters=(Lora,),
+        dtypes=(torch.float16, torch.bfloat16),
+        compile_level=COMPILE_LEVEL.EAGER,
+    )
 
     TYPE_MAP = {
         (4, True): scalar_types.uint4b8,
@@ -632,34 +636,32 @@ class AwqSwordfishLinear(AWQuantLinear):
     # AWQ sub-kernel of the shared Swordfish backend. ``BACKEND.SWORDFISH``
     # plus the checkpoint method/format selects this class; no separate
     # AWQ-specific backend name is required.
-    SUPPORTS_BACKENDS = [BACKEND.SWORDFISH]
-    SUPPORTS_METHODS = [METHOD.AWQ]
-    SUPPORTS_FORMATS = {FORMAT.GEMM: 101}
-    SUPPORTS_BITS = [4]
-    SUPPORTS_GROUP_SIZE = [-1, 32, 64, 128]
-    SUPPORTS_DESC_ACT = [False]
-    SUPPORTS_SYM = [True, False]
-    SUPPORTS_SHARDS = False
-    SUPPORTS_SHARDED_LOAD = False
-    SUPPORTS_TRAINING = False
-    SUPPORTS_AUTO_PADDING = False
-    SUPPORTS_IN_FEATURES_DIVISIBLE_BY = [64]
-    SUPPORTS_OUT_FEATURES_DIVISIBLE_BY = [64]
 
-    SUPPORTS_DEVICES = [DEVICE.CUDA]
-    SUPPORTS_PLATFORM = [PLATFORM.LINUX]
-    SUPPORTS_PACK_DTYPES = [torch.int32]
-    SUPPORTS_ADAPTERS = [Lora]
-    SUPPORTS_DTYPES = [torch.float16, torch.bfloat16]
 
-    REQUIRES_FORMAT_V2 = False
 
     QUANT_TYPE = "awq_swordfish"
 
     # Same Swordfish custom op as SwordfishLinear: no fake/meta kernel, and
     # this GB10 (sm_121) is outside its sm100/sm103/sm110 targets.
-    SUPPORTS_COMPILE_LEVEL = COMPILE_LEVEL.EAGER
-    SUPPORTS_GRAPH_CAPTURE = False
+    TRAITS = frozenset({KERNEL_TRAIT.GROUPED, KERNEL_TRAIT.PACKED_GROUPED})
+    SUPPORTS = frozenset({KERNEL_FEATURE.BACKEND_SELECTION})
+    CONSTRAINTS = KernelConstraints(
+        backends=(BACKEND.SWORDFISH,),
+        methods=(METHOD.AWQ,),
+        formats={FORMAT.GEMM: 101},
+        bits=(4,),
+        group_sizes=(-1, 32, 64, 128),
+        desc_act=(False,),
+        sym=(True, False),
+        in_features_divisible_by=(64,),
+        out_features_divisible_by=(64,),
+        devices=(DEVICE.CUDA,),
+        platforms=(PLATFORM.LINUX,),
+        pack_dtypes=(torch.int32,),
+        adapters=(Lora,),
+        dtypes=(torch.float16, torch.bfloat16),
+        compile_level=COMPILE_LEVEL.EAGER,
+    )
 
     TYPE_MAP = {
         (4, True): scalar_types.uint4b8,

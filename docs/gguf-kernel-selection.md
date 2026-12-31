@@ -2,7 +2,7 @@
 
 GGUF quantization and loading share one kernel selector,
 `select_quant_linear`. The selector orders the AUTO candidates by each kernel's
-`SUPPORTS_FORMATS` priority:
+`CONSTRAINTS.formats` priority:
 
 | Priority | Kernel | Layouts |
 | --- | --- | --- |
@@ -25,7 +25,7 @@ IQ4_NL are also 4-bit; width 5 is Q5_K_M by default but Q5_0 is also 5-bit.
 Selection therefore resolves the concrete `GGUFBits` spec to a ggml tensor type
 (`gguf_tensor_qtype`) and asks each candidate
 `supports_gguf_qtype(bits)`. `GGUFTritonKernel` declares
-`SUPPORTS_GGUF_QTYPES = {Q1_0, Q1_0_g128, Q4_K, Q5_K, Q6_K}`; every other GGUF
+`CONSTRAINTS.gguf_qtypes = {Q1_0, Q1_0_g128, Q4_K, Q5_K, Q6_K}`; every other GGUF
 kernel accepts any layout.
 
 Before this change the selector compared only the integer width, so Q4_0 and
@@ -58,7 +58,7 @@ flowchart TD
 ```mermaid
 flowchart TD
     A["select_quant_linear(bits)"] --> B["quant_bits_width(bits)<br/>4 / 5 / 6"]
-    B --> C{"bits in<br/>SUPPORTS_BITS?"}
+    B --> C{"bits in<br/>CONSTRAINTS.bits?"}
     C -- "yes" --> D["GGUFTritonKernel selected"]
     C -- "no" --> E["next candidate"]
     D --> F["constructor<br/>Q4_0 / Q5_0 rejected"]
@@ -73,7 +73,7 @@ flowchart TD
 | Mechanism | Before | After |
 | --- | --- | --- |
 | AUTO layout match | integer width only, `gptqmodel/utils/importer.py::select_quant_linear` | `supports_gguf_qtype(concrete_bits)`, `gptqmodel/nn_modules/qlinear/__init__.py::BaseQuantLinear.supports_gguf_qtype` |
-| Triton layout contract | constructor-only set literal, `gptqmodel/nn_modules/qlinear/gguf_triton.py::GGUFTritonKernel.__init__` | class declaration `SUPPORTS_GGUF_QTYPES`, checked before construction |
+| Triton layout contract | constructor-only set literal, `gptqmodel/nn_modules/qlinear/gguf_triton.py::GGUFTritonKernel.__init__` | class declaration `CONSTRAINTS.gguf_qtypes`, checked before construction |
 | Quantize fallback | one class, no retry, `gptqmodel/looper/weight_only_processor.py::submodule_finalize` | retries the AUTO candidate list on `NotImplementedError`, same as `gptqmodel/utils/model.py::create_quant_layer` |
 | Explicit backend | constructor error only | explicit selection of an incompatible GGUF kernel fails during selection |
 | Q5_0 torch packing | `NotImplementedError` (needs `llama-cpp-python`) | pure NumPy pack/dequant in `gptqmodel/nn_modules/qlinear/gguf.py` |

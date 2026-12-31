@@ -206,7 +206,7 @@ readers for CPU and ROCm (#4736, #5109). AUTO finds no kernel of its own for
 those layouts on a CPU or ROCm target, so `select_quant_linear()` then picks
 the layout's `PORTABLE_FALLBACK` reader, and only when that reader declares
 every family the target resolves to. These readers are explicit-only
-(`SUPPORTS_FORMATS` priority `0`), so the AUTO order on a family that has its
+(`CONSTRAINTS.formats` priority `0`), so the AUTO order on a family that has its
 own kernel does not change.
 
 ```mermaid

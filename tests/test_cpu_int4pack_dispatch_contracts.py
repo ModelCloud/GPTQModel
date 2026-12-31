@@ -17,6 +17,7 @@ import pytest
 import torch
 import torch.nn as nn
 
+from gptqmodel.kernel_capabilities import KERNEL_FEATURE
 from gptqmodel.models._const import DEVICE
 from gptqmodel.nn_modules.qlinear import torch_aten_kernel as aten_module
 from gptqmodel.nn_modules.qlinear import torch_fused as fused_module
@@ -93,14 +94,14 @@ def test_aten_out_features_must_be_divisible_by_16():
 def test_aten_does_not_advertise_auto_padding():
     """A partial group must not select the CPU int4pack kernel.
 
-    ``SUPPORTS_AUTO_PADDING`` tells the shape-blind HF bridge that a grouped
+    ``KERNEL_FEATURE.AUTO_PADDING`` tells the shape-blind HF bridge that a grouped
     kernel can build a layer whose ``in_features`` leaves a partial group, but
     the CPU int4pack op rejects that shape. Declaring True made a plain-HF
     AUTO load pick this kernel and crash during layer replacement instead of
     falling back to ``TorchLinear`` (#6336).
     """
 
-    assert TorchAtenLinear.SUPPORTS_AUTO_PADDING is False
+    assert (KERNEL_FEATURE.AUTO_PADDING in TorchAtenLinear.SUPPORTS) is False
     ok, err = _validate(
         TorchAtenLinear, group_size=32, in_features=48, out_features=64
     )

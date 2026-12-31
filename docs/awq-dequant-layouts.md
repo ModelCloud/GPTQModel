@@ -92,4 +92,4 @@ the decode path is never its own reference. All four layouts, the
   AWQ checkpoint is not guaranteed to load there. This change only makes
   `dequantize_model` read what GPTQModel writes.
 - `swordfish.py` still contains an 8-bit `[0,2,1,3]` undo path that is dead
-  while `SUPPORTS_BITS=[4]`.
+  while `CONSTRAINTS.bits=[4]`.

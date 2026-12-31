@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """``GPTQModel.load`` reaches the packed HIP EXL3 GEMV on RDNA4 (#5836).
 
-Before this fix ``ExllamaV3Linear.SUPPORTS_DEVICES`` was ``[DEVICE.CUDA]``, so
+Before this fix ``ExllamaV3Linear.CONSTRAINTS.devices`` was ``[DEVICE.CUDA]``, so
 ``backend=AUTO`` resolved to ``EXL3_TORCH`` on every ROCm host and a gfx1201
 checkpoint never built the native ``LinearEXL3`` wrapper. The packed GEMV was
 unreachable from the public loader without passing ``EXL3_EXLLAMA_V3``.

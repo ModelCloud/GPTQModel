@@ -206,7 +206,7 @@ bindings load the NVRTC-compiled kernel on the operand device.
 `torch.cuda.is_available()`
 is true on ROCm and `get_device_capability` reports a synthetic SM version, so
 neither can gate this backend. The kernels are declared NVIDIA-only through
-`SUPPORTS_DEVICES`, and validation resolves the requested target with
+`CONSTRAINTS.devices`, and validation resolves the requested target with
 `normalize_device()`, so `W4AFP8Linear` and `W4ANVFP4Linear` reject a ROCm
 target even when the caller leaves the device at `AUTO`. A saved activation
 policy pins the W4A kernel, so the checkpoint is refused rather than silently

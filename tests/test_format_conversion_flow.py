@@ -7,6 +7,7 @@ from unittest import mock
 
 import torch
 
+from gptqmodel.kernel_capabilities import KERNEL_TRAIT
 from gptqmodel.nn_modules.qlinear.torch import TorchLinear
 from gptqmodel.quantization import FORMAT, METHOD, GGUFConfig, QuantizeConfig, RTNConfig
 from gptqmodel.utils.model import pack_module
@@ -56,7 +57,8 @@ class _DummyQuantModule:
 def _run_pack(quant_cfg: QuantizeConfig, requires_v2: bool):
     class DummyKernel(_DummyQuantModule):
         PACK_ARGS = TorchLinear.PACK_ARGS
-        REQUIRES_FORMAT_V2 = requires_v2
+        TRAITS = frozenset([KERNEL_TRAIT.REQUIRES_FORMAT_V2])
+        SUPPORTS = frozenset([])
 
     dummy_module = DummyKernel()
     q_scales = torch.zeros(1, 1)

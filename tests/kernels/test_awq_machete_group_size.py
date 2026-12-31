@@ -77,9 +77,9 @@ def _auto_candidates(group_size: int) -> list[str]:
 
 
 def test_declares_only_native_machete_group_sizes():
-    assert AwqMacheteLinear.SUPPORTS_GROUP_SIZE == [-1, 64, 128]
+    assert AwqMacheteLinear.CONSTRAINTS.group_sizes == (-1, 64, 128)
     # Keep the AWQ and GPTQ sub-kernels of the same native backend in step.
-    assert AwqMacheteLinear.SUPPORTS_GROUP_SIZE == MacheteLinear.SUPPORTS_GROUP_SIZE
+    assert AwqMacheteLinear.CONSTRAINTS.group_sizes == MacheteLinear.CONSTRAINTS.group_sizes
 
 
 @pytest.mark.parametrize("group_size", [-1, 64, 128])

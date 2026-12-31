@@ -4,8 +4,8 @@
 
 Each case builds a real packed module on CPU, then measures it with
 ``tests/kernels/compile_probe.py`` on torch 2.16.0.dev20261021+cpu. The CPU
-level is read from ``SUPPORTS_COMPILE_LEVEL_BY_DEVICE["cpu"]`` when the kernel
-declares one, otherwise from ``SUPPORTS_COMPILE_LEVEL``.
+level is read from ``CONSTRAINTS.compile_level_by_device["cpu"]`` when the kernel
+declares one, otherwise from ``CONSTRAINTS.compile_level``.
 
 ``fullgraph=True`` is the "graph safe" bar here: reaching ``DYNAMO`` or above
 means dynamo traced the whole forward with zero graph breaks. A kernel whose

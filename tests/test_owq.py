@@ -84,9 +84,9 @@ def test_kernel_processor_and_checkpoint_registration():
         pack=True,
     )
     assert kernel is OWQLinear
-    assert OWQLinear.SUPPORTS_METHODS == [METHOD.OWQ]
-    assert OWQLinear.SUPPORTS_BITS == [3, 4]
-    assert OWQLinear.SUPPORTS_BACKENDS == [BACKEND.OWQ_TORCH]
+    assert OWQLinear.CONSTRAINTS.methods == (METHOD.OWQ,)
+    assert OWQLinear.CONSTRAINTS.bits == (3, 4)
+    assert OWQLinear.CONSTRAINTS.backends == (BACKEND.OWQ_TORCH,)
     assert processor_class(ProcessorStep.OWQ).__name__ == "OWQProcessor"
     plan = QuantizationRunPlan.build(
         OWQConfig(weak_columns=2),

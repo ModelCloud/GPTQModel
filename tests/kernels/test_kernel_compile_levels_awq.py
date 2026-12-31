@@ -412,7 +412,7 @@ def test_awq_kernel_reaches_declared_compile_level(case):
 
     if graph_capture_safe(case.cls):
         assert result.graph_capture is True, (
-            f"{case.cls.__name__}: declares SUPPORTS_GRAPH_CAPTURE=True but capture "
+            f"{case.cls.__name__}: declares KERNEL_FEATURE.GRAPH_CAPTURE but capture "
             f"failed: {result.graph_capture_error}"
         )
     elif result.graph_capture:

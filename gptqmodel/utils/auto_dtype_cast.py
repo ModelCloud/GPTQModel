@@ -9,6 +9,7 @@ from dataclasses import dataclass
 import torch
 from torch import nn
 
+from gptqmodel.kernel_capabilities import KERNEL_FEATURE
 from gptqmodel_torch.compile_state import dynamo_is_compiling
 
 from ..nn_modules.hooked_linear import (
@@ -310,7 +311,9 @@ def _source_weight_contract(weight: torch.Tensor) -> torch.Tensor:
 class AutoNF12HookedLinear(NF12Linear):
     """Packed linear replacement that keeps calibration-hook behavior."""
 
-    SUPPORTS_BACKEND_SELECTION = False
+    TRAITS = NF12Linear.TRAITS
+    SUPPORTS = NF12Linear.SUPPORTS - {KERNEL_FEATURE.BACKEND_SELECTION}
+    CONSTRAINTS = NF12Linear.CONSTRAINTS
 
     @classmethod
     def from_linear(cls, source: HookedLinear) -> "AutoNF12HookedLinear":
@@ -353,14 +356,6 @@ class AutoNF12HookedLinear(NF12Linear):
             if getattr(self, "forward_hook_last", False):
                 raise StopForward("Forwarding stopped")
         return _restore_output_device(output, original_device)
-
-
-# QuantLinear's validator inspects the concrete class dict, so mirror the
-# inherited capability declarations and keep backend selection disabled.
-for _name in dir(NF12Linear):
-    if _name.startswith("SUPPORTS_") and _name != "SUPPORTS_BACKEND_SELECTION":
-        setattr(AutoNF12HookedLinear, _name, getattr(NF12Linear, _name))
-AutoNF12HookedLinear.SUPPORTS_BACKEND_SELECTION = False
 
 
 def cast_source_module(module: nn.Module, spec: SourceModuleSpec) -> nn.Module:

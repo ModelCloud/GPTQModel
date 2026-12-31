@@ -7,6 +7,8 @@ from typing import NamedTuple, Optional, Tuple
 
 import torch
 
+from gptqmodel.kernel_capabilities import KERNEL_FEATURE, KERNEL_TRAIT, KernelConstraints
+
 from ...adapter.adapter import Lora
 from ...models._const import DEVICE, PLATFORM
 from ...quantization import FORMAT, METHOD
@@ -149,23 +151,28 @@ class CPTCLinear(WeightOnlyQuantLinear):
     MODEL_FRAME_WEIGHT_DTYPE = torch.float32
 
     QUANT_TYPE = "cptc"
-    SUPPORTS_BACKENDS = [BACKEND.CPTC]
-    SUPPORTS_METHODS = [METHOD.CPTC]
-    SUPPORTS_FORMATS = {FORMAT.CPTC: 100}
-    SUPPORTS_BITS = [1, 2, 3, 4, 5, 6]
-    SUPPORTS_SHARDS = True
-    SUPPORTS_TRAINING = False
-    SUPPORTS_AUTO_PADDING = False
-    SUPPORTS_IN_FEATURES_DIVISIBLE_BY = [1]
-    SUPPORTS_OUT_FEATURES_DIVISIBLE_BY = [1]
-    SUPPORTS_DEVICES = [DEVICE.CPU, DEVICE.CUDA, DEVICE.ROCM]
-    SUPPORTS_PLATFORM = [PLATFORM.ALL]
-    SUPPORTS_PACK_DTYPES = [torch.int8, torch.int16, torch.int32, torch.int64]
-    SUPPORTS_ADAPTERS = [Lora]
-    SUPPORTS_DTYPES = [torch.float16, torch.bfloat16, torch.float32]
-    SUPPORTS_CPU_OFFLOAD = True
-    SUPPORTS_COMPILE_LEVEL = COMPILE_LEVEL.EAGER
-    SUPPORTS_GRAPH_CAPTURE = False
+    TRAITS = frozenset({KERNEL_TRAIT.WEIGHT_ONLY})
+    SUPPORTS = frozenset({
+        KERNEL_FEATURE.SHARDS,
+        KERNEL_FEATURE.SHARDED_LOAD,
+        KERNEL_FEATURE.CPU_OFFLOAD,
+        KERNEL_FEATURE.BACKEND_SELECTION,
+        KERNEL_FEATURE.RAW_PACKING,
+    })
+    CONSTRAINTS = KernelConstraints(
+        backends=(BACKEND.CPTC,),
+        methods=(METHOD.CPTC,),
+        formats={FORMAT.CPTC: 100},
+        bits=(1, 2, 3, 4, 5, 6),
+        in_features_divisible_by=(1,),
+        out_features_divisible_by=(1,),
+        devices=(DEVICE.CPU, DEVICE.CUDA, DEVICE.ROCM),
+        platforms=(PLATFORM.ALL,),
+        pack_dtypes=(torch.int8, torch.int16, torch.int32, torch.int64),
+        adapters=(Lora,),
+        dtypes=(torch.float16, torch.bfloat16, torch.float32),
+        compile_level=COMPILE_LEVEL.EAGER,
+    )
     CHECKPOINT_REQUIRED_BUFFERS = ("cptc_packed", "cptc_table", "cptc_coeffs", "cptc_scale_bits")
     YAQA_BUFFERS = ("cptc_input_signs", "cptc_output_signs")
     MODEL_DTYPE_BUFFERS = ()
@@ -477,7 +484,7 @@ class CPTCLinear(WeightOnlyQuantLinear):
         self._validate_bias_dtype(getattr(self, "bias", None))
         if rows == 0:
             return self.empty_linear_output(x)
-        if x.dtype not in self.SUPPORTS_DTYPES:
+        if x.dtype not in self.CONSTRAINTS.dtypes:
             raise TypeError(f"CPTCLinear does not support input dtype {x.dtype}")
         if self.yaqa:
             signs = self.cptc_input_signs.to(x.device)

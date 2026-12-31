@@ -27,6 +27,7 @@ import pcre
 import torch
 import torch.nn as nn
 
+from gptqmodel.kernel_capabilities import KERNEL_FEATURE
 from gptqmodel_torch.tokenization import Tokenicer, render_chat
 
 from .. import DEVICE_THREAD_POOL
@@ -1240,7 +1241,7 @@ _IN_SESSION_KERNEL_METHODS = frozenset(
 def _kernel_supports_device(kernel, device) -> bool:
     """Whether a quant-linear class declares support for ``device``."""
 
-    supported = getattr(kernel, "SUPPORTS_DEVICES", None)
+    supported = getattr(getattr(kernel, "CONSTRAINTS", None), "devices", None)
     if not supported:
         return True
     family = normalize_device(device)
@@ -1444,7 +1445,7 @@ def _switch_quant_linear_class(module: BaseQuantLinear, target_cls, *, post_init
     init_runtime_state = getattr(target_cls, "_init_runtime_state", None)
     if callable(init_runtime_state):
         init_runtime_state(module)
-    backends = getattr(target_cls, "SUPPORTS_BACKENDS", None) or ()
+    backends = getattr(getattr(target_cls, "CONSTRAINTS", None), "backends", None) or ()
     if backends:
         module.backend = backends[0]
     if not hasattr(module, "compute_dtype"):
@@ -3956,7 +3957,7 @@ class BaseQModel(nn.Module):
                 pack_dtype=self.quantize_config.pack_dtype,
             )
             if export_quant_method == METHOD.QQQ and preferred_backend == BACKEND.AUTO:
-                preferred_backend = pack_kernel.SUPPORTS_BACKENDS[0]
+                preferred_backend = pack_kernel.CONSTRAINTS.backends[0]
                 self.quantize_backend = preferred_backend
 
         # Use the provided tokenizer if one is passed to quantize()
@@ -5908,12 +5909,12 @@ class BaseQModel(nn.Module):
         so CUDA-graph capture never covers a layer and each decode step pays
         for the fragments and guard checks: the static cache then runs 2-4x
         slower than eager (#4669). Kernels declare the answer with
-        ``BaseQuantLinear.SUPPORTS_COMPILE``, which defaults to False and
+        ``BaseQuantLinear.KERNEL_FEATURE.COMPILE``, which defaults to False and
         requires both a ``fullgraph=True`` trace with no graph breaks and a
         measured win on the hardware it claims (#4739). A kernel that declares
-        a compile-capable ``SUPPORTS_COMPILE_LEVEL`` (``>= INDUCTOR``) yet
+        a compile-capable ``CONSTRAINTS.compile_level`` (``>= INDUCTOR``) yet
         keeps the policy off has to record the measured loss in
-        ``SUPPORTS_COMPILE_EAGER_REASON``; otherwise the two declarations drift
+        ``CONSTRAINTS.compile_eager_reason``; otherwise the two declarations drift
         apart and a trace-clean kernel stays 2-9x slower than it could be
         (#4984).
 
@@ -5931,7 +5932,7 @@ class BaseQModel(nn.Module):
         # The native EXL3 kernel is a plain `nn.Module`, not a `BaseQuantLinear`,
         # so it has to be named here or a native EXL3 model looks dense and
         # keeps the auto-compile its `_ensure_inner` RLock breaks on every
-        # layer (#4917). It declares no `SUPPORTS_COMPILE`, so the lookup below
+        # layer (#4917). It declares no `KERNEL_FEATURE.COMPILE`, so the lookup below
         # answers False for it.
         modules = find_modules(
             model,
@@ -6785,7 +6786,7 @@ class BaseQModel(nn.Module):
             module
             for module in modules()
             if native_backends.intersection(
-                getattr(module, "SUPPORTS_BACKENDS", ()) or ()
+                getattr(getattr(module, "CONSTRAINTS", None), "backends", ()) or ()
             )
         ]
         if not owned:
@@ -9947,7 +9948,7 @@ class BaseQModel(nn.Module):
                     name
                     for name, module in model.named_modules()
                     if isinstance(module, BaseQuantLinear)
-                    and not module.SUPPORTS_TRAINING
+                    and KERNEL_FEATURE.TRAINING not in module.SUPPORTS
                     and not module.training
                 ]
                 if unsupported:

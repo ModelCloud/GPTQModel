@@ -337,9 +337,9 @@ def test_gptq_and_awq_reject_one_bit_kernel_selection():
     from gptqmodel.utils.backend import BACKEND
     from gptqmodel.utils.importer import select_quant_linear
 
-    assert 1 not in BitblasLinear.SUPPORTS_BITS
-    assert 1 not in AWQBitBlasKernel.SUPPORTS_BITS
-    assert 1 not in GPTQBitBLASMlxQuantLinear.SUPPORTS_BITS
+    assert 1 not in BitblasLinear.CONSTRAINTS.bits
+    assert 1 not in AWQBitBlasKernel.CONSTRAINTS.bits
+    assert 1 not in GPTQBitBLASMlxQuantLinear.CONSTRAINTS.bits
     with pytest.raises(ValueError):
         select_quant_linear(
             bits=1,

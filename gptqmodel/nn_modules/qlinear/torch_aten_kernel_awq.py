@@ -8,6 +8,8 @@ from typing import Optional, Tuple
 
 import torch
 
+from gptqmodel.kernel_capabilities import KERNEL_FEATURE, KERNEL_TRAIT, KernelConstraints
+
 from ...adapter.adapter import Adapter
 from ...models._const import DEVICE
 from ...quantization import FORMAT, METHOD
@@ -72,34 +74,36 @@ class TorchAtenAwqLinear(AwqDecodeRangeMixin, AWQuantLinear):
     # eager-only now. A biased FP16/BF16 layer needs an FP32 product, which
     # inductor cannot lower through a fused operand cast (#4068). CPU-only, so
     # no CUDA graph capture applies.
-    SUPPORTS_COMPILE_LEVEL = COMPILE_LEVEL.INDUCTOR
-    SUPPORTS_COMPILE_EAGER_REASON = (
-        "static-cache generate() auto-compile stays off: no CPU win was measured "
-        "for this kernel in this change; the INDUCTOR level is opt-in via "
-        "optimize() (#4984 policy unchanged)."
+
+
+
+    TRAITS = frozenset({KERNEL_TRAIT.GROUPED, KERNEL_TRAIT.PACKED_GROUPED})
+    SUPPORTS = frozenset({
+        KERNEL_FEATURE.SHARDS,
+        KERNEL_FEATURE.SHARDED_LOAD,
+        KERNEL_FEATURE.TRAINING,
+        KERNEL_FEATURE.BACKEND_SELECTION,
+    })
+    CONSTRAINTS = KernelConstraints(
+        compile_level=COMPILE_LEVEL.INDUCTOR,
+        compile_eager_reason="static-cache generate() auto-compile stays off: no CPU win was measured "
+            "for this kernel in this change; the INDUCTOR level is opt-in via "
+            "optimize() (#4984 policy unchanged).",
+        backends=(BACKEND.AWQ_TORCH_ATEN,),
+        methods=(METHOD.AWQ,),
+        formats={FORMAT.GEMM: 110},
+        bits=TorchAtenLinear.CONSTRAINTS.bits,
+        group_sizes=TorchAtenLinear.CONSTRAINTS.group_sizes,
+        desc_act=TorchAtenLinear.CONSTRAINTS.desc_act,
+        sym=TorchAtenLinear.CONSTRAINTS.sym,
+        in_features_divisible_by=TorchAtenLinear.CONSTRAINTS.in_features_divisible_by,
+        out_features_divisible_by=TorchAtenLinear.CONSTRAINTS.out_features_divisible_by,
+        devices=TorchAtenLinear.CONSTRAINTS.devices,
+        platforms=TorchAtenLinear.CONSTRAINTS.platforms,
+        pack_dtypes=TorchAtenLinear.CONSTRAINTS.pack_dtypes,
+        adapters=TorchAtenLinear.CONSTRAINTS.adapters,
+        dtypes=(torch.float16, torch.bfloat16),
     )
-    SUPPORTS_GRAPH_CAPTURE = False
-
-    SUPPORTS_BACKENDS = [BACKEND.AWQ_TORCH_ATEN]
-    SUPPORTS_METHODS = [METHOD.AWQ]
-    SUPPORTS_FORMATS = {FORMAT.GEMM: 110}
-
-    SUPPORTS_BITS = TorchAtenLinear.SUPPORTS_BITS
-    SUPPORTS_GROUP_SIZE = TorchAtenLinear.SUPPORTS_GROUP_SIZE
-    SUPPORTS_DESC_ACT = TorchAtenLinear.SUPPORTS_DESC_ACT
-    SUPPORTS_SYM = TorchAtenLinear.SUPPORTS_SYM
-    SUPPORTS_SHARDS = TorchAtenLinear.SUPPORTS_SHARDS
-    SUPPORTS_TRAINING = TorchAtenLinear.SUPPORTS_TRAINING
-    SUPPORTS_AUTO_PADDING = TorchAtenLinear.SUPPORTS_AUTO_PADDING
-    SUPPORTS_IN_FEATURES_DIVISIBLE_BY = TorchAtenLinear.SUPPORTS_IN_FEATURES_DIVISIBLE_BY
-    SUPPORTS_OUT_FEATURES_DIVISIBLE_BY = TorchAtenLinear.SUPPORTS_OUT_FEATURES_DIVISIBLE_BY
-    SUPPORTS_DEVICES = TorchAtenLinear.SUPPORTS_DEVICES
-    SUPPORTS_PLATFORM = TorchAtenLinear.SUPPORTS_PLATFORM
-    SUPPORTS_PACK_DTYPES = TorchAtenLinear.SUPPORTS_PACK_DTYPES
-    SUPPORTS_ADAPTERS = TorchAtenLinear.SUPPORTS_ADAPTERS
-    REQUIRES_FORMAT_V2 = False
-
-    SUPPORTS_DTYPES = [torch.float16, torch.bfloat16]
 
     gemm_int4_forward_kernel = None
 

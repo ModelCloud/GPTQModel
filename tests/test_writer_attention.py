@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 import torch
 
+from gptqmodel.kernel_capabilities import KERNEL_FEATURE
 from gptqmodel.models.base import BaseQModel
 from gptqmodel.models.ports.runtime import GenerationConfig
 from gptqmodel.models.writer import (
@@ -26,8 +27,8 @@ from gptqmodel.quantization.config import FORMAT, METHOD, EXL3Config
 
 
 class _DummyKernel:
-    REQUIRES_FORMAT_V2 = False
-    SUPPORTS_SHARDS = True
+    TRAITS = frozenset([])
+    SUPPORTS = frozenset([KERNEL_FEATURE.SHARDS])
 
 
 class _DummyQuantizeConfig:
@@ -48,22 +49,22 @@ class _DummyQuantizeConfig:
     lm_head = False
 
     def __init__(self):
-        self._meta = {}
+        self.meta = {}
 
     def __deepcopy__(self, memo):
         clone = type(self)()
         memo[id(self)] = clone
-        clone._meta = copy.deepcopy(self._meta, memo)
+        clone.meta = copy.deepcopy(self.meta, memo)
         return clone
 
     def meta_set_versionable(self, key, value):
-        self._meta[key] = value
+        self.meta[key] = value
 
     def meta_set(self, key, value):
-        self._meta[key] = value
+        self.meta[key] = value
 
     def to_dict(self):
-        return {"meta": dict(self._meta)}
+        return {"meta": dict(self.meta)}
 
     def save(self, _):  # pragma: no cover - not exercised in this test
         return None

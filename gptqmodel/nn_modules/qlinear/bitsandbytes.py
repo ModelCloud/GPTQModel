@@ -12,6 +12,8 @@ import torch
 import torch.nn as nn
 from packaging import version
 
+from gptqmodel.kernel_capabilities import KERNEL_FEATURE, KERNEL_TRAIT, KernelConstraints
+
 from ...models._const import DEVICE, PLATFORM
 from ...quantization import FORMAT, METHOD
 from ...quantization.config import (
@@ -763,40 +765,46 @@ class BitsAndBytesLinear(WeightOnlyQuantLinear):
     # replays the eager output. The accelerator path is straight-line; the CPU
     # packing branch is never taken on a device. (The old static `data_ptr()`
     # hit came from a comment, not an executed call.)
-    SUPPORTS_COMPILE_LEVEL = COMPILE_LEVEL.CUDAGRAPH
     # CPU, torch 2.16.0.dev20261021+cpu: the CPU forward is plain tensor
     # math and reaches ``INDUCTOR`` (dynamo/aot_eager/inductor pass); only
     # the CUDA path is capture-safe, so the base stays ``CUDAGRAPH``.
-    SUPPORTS_COMPILE_LEVEL_BY_DEVICE = {"cpu": COMPILE_LEVEL.INDUCTOR}
-    SUPPORTS_GRAPH_CAPTURE = True
     # ... and the #4669 policy flag follows the capability: a static-cache
     # `generate()` compiles this forward to one graph with zero breaks and the
     # compiled decode is 2.2-3.5x faster than eager on the same hardware
     # (#4984). AUTO selects this kernel for every BitsAndBytes checkpoint on
     # CUDA, so opting out here made the default 3.5x slower.
-    SUPPORTS_COMPILE = True
 
     @staticmethod
     def _weight_to_matrix(linear: nn.Module) -> torch.Tensor:
         """Expose the weight-only processor's reference-weight conversion hook."""
         return _weight_to_matrix(linear)
 
-    SUPPORTS_BACKENDS = [BACKEND.BITSANDBYTES]
-    SUPPORTS_METHODS = [METHOD.BITSANDBYTES]
-    SUPPORTS_FORMATS = {FORMAT.BITSANDBYTES: 40}
-    SUPPORTS_BITS = [4, 8]
-    SUPPORTS_SHARDS = True
-    SUPPORTS_TRAINING = False
-    SUPPORTS_AUTO_PADDING = False
-    SUPPORTS_IN_FEATURES_DIVISIBLE_BY = [1]
-    SUPPORTS_OUT_FEATURES_DIVISIBLE_BY = [1]
     # HIP uses torch's CUDA namespace for both the vendor 4/8-bit kernels and
     # our tuned 4-bit Triton path. Keep AMD explicit at the support-family gate.
-    SUPPORTS_DEVICES = [DEVICE.CPU, DEVICE.CUDA, DEVICE.ROCM]
-    SUPPORTS_PLATFORM = [PLATFORM.ALL]
-    SUPPORTS_PACK_DTYPES = [torch.int8, torch.int16, torch.int32, torch.int64]
-    SUPPORTS_ADAPTERS = []
-    SUPPORTS_DTYPES = [torch.float16, torch.bfloat16, torch.float32]
+    TRAITS = frozenset({KERNEL_TRAIT.WEIGHT_ONLY})
+    SUPPORTS = frozenset({
+        KERNEL_FEATURE.SHARDS,
+        KERNEL_FEATURE.SHARDED_LOAD,
+        KERNEL_FEATURE.COMPILE,
+        KERNEL_FEATURE.GRAPH_CAPTURE,
+        KERNEL_FEATURE.BACKEND_SELECTION,
+        KERNEL_FEATURE.RAW_PACKING,
+    })
+    CONSTRAINTS = KernelConstraints(
+        compile_level=COMPILE_LEVEL.CUDAGRAPH,
+        compile_level_by_device={"cpu": COMPILE_LEVEL.INDUCTOR},
+        backends=(BACKEND.BITSANDBYTES,),
+        methods=(METHOD.BITSANDBYTES,),
+        formats={FORMAT.BITSANDBYTES: 40},
+        bits=(4, 8),
+        in_features_divisible_by=(1,),
+        out_features_divisible_by=(1,),
+        devices=(DEVICE.CPU, DEVICE.CUDA, DEVICE.ROCM),
+        platforms=(PLATFORM.ALL,),
+        pack_dtypes=(torch.int8, torch.int16, torch.int32, torch.int64),
+        adapters=(),
+        dtypes=(torch.float16, torch.bfloat16, torch.float32),
+    )
 
     QUANT_TYPE = "bitsandbytes"
     MODEL_DTYPE_BUFFERS = ()

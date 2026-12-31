@@ -38,11 +38,11 @@ def w4a_kernels_available() -> bool:
     version there. Use this instead of the torch device namespace when gating a
     test that launches a W4A kernel.
 
-    The answer comes from the kernel's own ``SUPPORTS_DEVICES`` declaration
+    The answer comes from the kernel's own ``CONSTRAINTS.devices`` declaration
     compared against the resolved default family, so enabling ROCm later only
     needs the declaration to change.
     """
-    return normalize_device(0) in W4AFP8Linear.SUPPORTS_DEVICES
+    return normalize_device(0) in W4AFP8Linear.CONSTRAINTS.devices
 
 
 def _capability() -> tuple[int, int] | None:
