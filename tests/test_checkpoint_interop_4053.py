@@ -53,6 +53,7 @@ from gptqmodel.utils.gemv import calculate_zeros_width
 from gptqmodel.utils.model import convert_gptq_v2_to_v1_format
 from gptqmodel.utils.python import has_gil_disabled
 from gptqmodel_torch import BatchingConfig
+from tests.accelerator_gates import requires_nvidia_cuda
 from tests.tiny_tokenizer import write_tiny_tokenizer
 
 
@@ -800,8 +801,8 @@ def test_hf_bridge_save_pretrained_refuses_runtime_layout(tmp_path, backend, ker
     marks only the loaded instance, leaving Transformers untouched.
     """
 
-    if not torch.cuda.is_available():
-        pytest.skip("a Marlin/ExLlamaV2 runtime needs a CUDA device")
+    if not requires_nvidia_cuda():
+        pytest.skip("a Marlin/ExLlamaV2 runtime needs an NVIDIA CUDA device")
 
     from gptqmodel.utils.checkpoint_state import is_checkpoint_serialization
 
@@ -843,8 +844,8 @@ def test_native_writer_still_saves_runtime_layout_kernel(tmp_path, backend):
     loadable.
     """
 
-    if not torch.cuda.is_available():
-        pytest.skip("a Marlin/ExLlamaV2 runtime needs a CUDA device")
+    if not requires_nvidia_cuda():
+        pytest.skip("a Marlin/ExLlamaV2 runtime needs an NVIDIA CUDA device")
 
     source = _hf_bridge_checkpoint(tmp_path / "source")
     model = GPTQModel.load(
