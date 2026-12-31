@@ -390,16 +390,6 @@ def gradual_mask(
 # Transform helpers
 
 
-def _square_matrix(matrix: Any, *, name: str = "matrix") -> torch.Tensor:
-    if not torch.is_tensor(matrix):
-        raise AffineQuantError(f"{name} must be a torch.Tensor.")
-    if matrix.ndim != 2 or matrix.shape[0] != matrix.shape[1] or matrix.shape[0] == 0:
-        raise AffineQuantError(f"{name} must be a non-empty square matrix, got shape {tuple(matrix.shape)}.")
-    if not matrix.is_floating_point():
-        raise AffineQuantError(f"{name} must be a floating tensor.")
-    return matrix
-
-
 def _transform_values(matrix: Any, *, name: str = "matrix") -> torch.Tensor:
     if not torch.is_tensor(matrix):
         raise AffineQuantError(f"{name} must be a torch.Tensor.")
@@ -943,11 +933,6 @@ class _AffineQuantLinear(nn.Module):
         self.out_features = int(weight.shape[0])
         self.register_buffer("weight", weight)
         self.register_buffer("bias", bias)
-        self.register_buffer(
-            "mask",
-            torch.eye(self.in_features, dtype=torch.float32, device=device),
-            persistent=False,
-        )
 
         self.bits = int(spec.bits)
         self.group_size = int(spec.group_size)
@@ -960,6 +945,11 @@ class _AffineQuantLinear(nn.Module):
         diag = initial_diagonal.to(device=device, dtype=torch.float32).clone()
         if self.use_matrix:
             self.A = nn.Parameter(torch.diag(diag))
+            self.register_buffer(
+                "mask",
+                torch.eye(self.in_features, dtype=torch.float32, device=device),
+                persistent=False,
+            )
         else:
             self.a_diag = nn.Parameter(diag)
 
@@ -1015,9 +1005,8 @@ class _AffineQuantLinear(nn.Module):
             inverse = torch.linalg.inv(effective)
             z = torch.matmul(work - shift, inverse)
         else:
-            effective_diag = self.a_diag * self.mask.diagonal()
-            transformed = weight * effective_diag.unsqueeze(0)
-            z = (work - shift) * torch.reciprocal(effective_diag)
+            transformed = weight * self.a_diag.unsqueeze(0)
+            z = (work - shift) * torch.reciprocal(self.a_diag)
 
         quantized = fake_quantize_weight(
             transformed,
@@ -1156,6 +1145,8 @@ class AffineQuantBlockTrainer:
         epochs: int,
     ) -> None:
         for spec in specs:
+            if not spec.use_matrix:
+                continue
             wrapper = self._wrappers[spec.name]
             mask = gradual_mask(
                 wrapper.in_features,
@@ -1376,11 +1367,10 @@ class AffineQuantBlockTrainer:
         results: Dict[str, AffineQuantTargetResult] = {}
         for spec in self.specs:
             wrapper = self._wrappers[spec.name]
-            mask = wrapper.mask.detach()
             if spec.use_matrix:
-                transform = (wrapper.A.detach() * mask).to(dtype=torch.float32)
+                transform = wrapper.A.detach() * wrapper.mask
             else:
-                transform = (wrapper.a_diag.detach() * mask.diagonal()).to(dtype=torch.float32)
+                transform = wrapper.a_diag.detach()
             inverse = invert_transform(transform)
             source = self.pristine_block.get_submodule(spec.name)
             source_weight = _source_out_in_weight(source).to(device=self._device, dtype=torch.float32)

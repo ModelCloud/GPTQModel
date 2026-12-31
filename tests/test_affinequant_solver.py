@@ -641,7 +641,8 @@ def test_block_trainer_configuration_variants(use_matrix, use_shift, lwc):
         lwc_lr=1e-3,
         weight_decay=0.0,
     )
-    for result in results.values():
+    for name, result in results.items():
+        wrapper = trainer.working_block.get_submodule(name)
         assert torch.isfinite(result.transform).all()
         assert torch.isfinite(result.inverse).all()
         assert torch.isfinite(result.transformed_weight).all()
@@ -649,9 +650,11 @@ def test_block_trainer_configuration_variants(use_matrix, use_shift, lwc):
         assert result.stats["finite"] is True
         assert result.stats["invertible"] is True
         if use_matrix:
+            assert wrapper.mask.shape == result.transform.shape
             assert result.transform.ndim == 2
             assert result.inverse.ndim == 2
         else:
+            assert not any(buffer.ndim == 2 for key, buffer in wrapper.named_buffers() if key != "weight")
             assert result.transform.ndim == 1
             assert result.inverse.ndim == 1
             assert result.transform.shape == result.inverse.shape

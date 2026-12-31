@@ -317,8 +317,23 @@ def test_affinequant_inconsistent_metadata_is_rejected(tmp_path, field, value):
     )
     model = GPTQModel.load(str(source_dir), quant=qcfg, dtype=torch.float32)
     model.quantize(CalibrationConfig(dataset=_calibration(), batch_size=1, min_length=1))
+    rejected_dir = tmp_path / "rejected"
+    rejected_dir.mkdir()
+    saved_field = getattr(model.quantize_config, field)
+    setattr(model.quantize_config, field, value)
+    with pytest.raises(ValueError, match=rf"Cannot change {field} while saving an AffineQuant checkpoint"):
+        model.save(str(rejected_dir))
+    assert list(rejected_dir.iterdir()) == []
+    setattr(model.quantize_config, field, saved_field)
+
     output_dir = tmp_path / "quantized"
     model.save(str(output_dir))
+
+    reloaded = GPTQModel.load(str(output_dir), dtype=torch.float32, device="cpu")
+    setattr(reloaded.quantize_config, field, value)
+    with pytest.raises(ValueError, match=rf"Cannot change {field} while saving an AffineQuant checkpoint"):
+        reloaded.save(str(rejected_dir))
+    assert list(rejected_dir.iterdir()) == []
 
     model_config_path = output_dir / "config.json"
     model_payload = json.loads(model_config_path.read_text())

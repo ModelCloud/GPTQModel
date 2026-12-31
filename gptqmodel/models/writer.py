@@ -2888,6 +2888,21 @@ def ModelWriter(cls):
 
         quant_method, runtime_format = _quant_runtime_format(quantize_config)
 
+        if quant_method == METHOD.AFFINEQUANT:
+            from ..nn_modules.qlinear.affinequant import AffineQuantLinear
+
+            for name, module in self.model.named_modules():
+                if not isinstance(module, AffineQuantLinear):
+                    continue
+                for field in ("layout_version", "use_matrix"):
+                    packed_value = getattr(module, field)
+                    configured_value = getattr(quantize_config, field)
+                    if type(configured_value) is not type(packed_value) or configured_value != packed_value:
+                        raise ValueError(
+                            f"Cannot change {field} while saving an AffineQuant checkpoint: "
+                            f"`{name}` was packed with {packed_value!r}, got {configured_value!r}."
+                        )
+
         affine_gptq_checkpoint = quant_method == METHOD.GPTQ and runtime_format in (
             FORMAT.GPTQ, FORMAT.GPTQ_V2, FORMAT.GPTQ_P,
         )

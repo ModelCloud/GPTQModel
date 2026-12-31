@@ -16198,7 +16198,9 @@ column chunks or multiplies a diagonal vector after the in-place shift, and
 fills one preallocated output in the input dtype. The trainer computes the
 group grid once, runs the straight-through
 quantizer in checkpointed row chunks, and reuses already prepared inputs and
-targets when the clean stream is the same object.
+targets when the clean stream is the same object. Diagonal training uses the
+one-dimensional `a_diag` parameter directly, avoiding a square band mask per
+projection.
 
 ```mermaid
 flowchart LR

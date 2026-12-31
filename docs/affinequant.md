@@ -112,6 +112,8 @@ matrix layout. A legacy `affinequant-v1` checkpoint always stores a square
 inverse, including checkpoints produced from a diagonal transform, and remains
 loadable and resavable. A `v2` diagonal checkpoint rejects a square inverse and
 a `v2` matrix checkpoint rejects a vector inverse; `v1` rejects a vector.
+Saving requires `layout_version` and `use_matrix` to match the packed
+projections.
 
 Old flow:
 
@@ -127,7 +129,7 @@ New flow:
 
 ```mermaid
 flowchart LR
-    D1["diagonal transform values"] --> I1["invert vector in FP64"]
+    D1["train a_diag directly"] --> I1["invert_transform reciprocates in FP64"]
     I1 --> V1["store FP16 vector in aq_inverse"]
     V1 --> F1["subtract shift in FP32 then multiply vector"]
     F1 --> W1["effective weight scales decoded columns"]
@@ -136,7 +138,7 @@ flowchart LR
 
 | Area | Previous lifetime | Current lifetime |
 | --- | --- | --- |
-| Diagonal result | Square FP32 transform and inverse constructed for training | One-dimensional FP32 transform and inverse |
+| Diagonal training | Square mask refreshed each epoch; square FP32 transform and inverse at finalization | Train `a_diag` directly and invert the one-dimensional FP32 result |
 | Persistent inverse | FP16 square `[K, K]` for every layout | FP16 vector `[K]` for v2 diagonal; square for matrix and legacy v1 |
 | Forward transform | Dense matrix multiply in bounded tiles | Shift subtraction in FP32, then vector multiply in bounded rows |
 | Effective weight | `B @ inverse.T` | `B * inverse` column scaling for diagonal |
