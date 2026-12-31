@@ -312,7 +312,7 @@ The original `sealkv_cuda.encode` entry point remains available.
 | Width 32 | 1–4,096 | 1–4,096 | 1–4,096 |
 | Width 64 | 1–2,304 | 1–2,304 | 1–2,304 |
 | Width 128, 2/3 bits | 1–768 | 1–768 | 1–512 |
-| Width 128, 4 bits | 1–1,024 | 1–2,048 | 1–512 |
+| Width 128, 4 bits | 1–2,048 | 1–3,072 | 1–512 |
 | Width 256, 4 bits | 1–1,048,576 | 1–1,048,576 | None |
 | Width 256, 2 bits | 256–576 | 256–576 | None |
 | Width 256, 3 bits | 192–768 | 192–768 | None |
@@ -329,7 +329,7 @@ packed bytes and reports median CUDA event timings for both encoders.
 Run from the repository root with CUDA bindings and Triton installed.
 
 ```bash
-PYTHONPATH=. python scripts/benchmark_sealkv_trellis.py --width 128 --rows 1024 1025 1536 2048 2049
+PYTHONPATH=. python scripts/benchmark_sealkv_trellis.py --width 128 --rows 2048 2049 2560 3072 3073
 PYTHONPATH=. python scripts/benchmark_sealkv_trellis.py --width 256 --rows 65537 131072 262144 524288 1048576
 ```
 
