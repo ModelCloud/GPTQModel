@@ -303,6 +303,7 @@ pages below document specific features, compatibility boundaries, and implementa
 - [Native NFX CPU prefill scratch](kernel-scratch-lifecycle.md#native-nfx-cpu-prefill-scratch)
 - [Bounded checkpoint decode and tiled AVX512 unpack](kernel-scratch-lifecycle.md#bounded-checkpoint-decode-and-tiled-avx512-unpack)
 - [FP8 lean output-column tiling](kernel-scratch-lifecycle.md#fp8-lean-output-column-tiling)
+- [FP8 lean Torch fallback row and column staging](kernel-scratch-lifecycle.md#fp8-lean-torch-fallback-row-and-column-staging)
 - [FP8 block-scale decode output-column tiling](kernel-scratch-lifecycle.md#fp8-block-scale-decode-output-column-tiling)
 - [FP8 W8A8 per-token epilogue and wide-fallback row tiling](kernel-scratch-lifecycle.md#fp8-w8a8-per-token-epilogue-and-wide-fallback-row-tiling)
 - [FP8 W8A8 block fast-branch row and column tiling](kernel-scratch-lifecycle.md#fp8-w8a8-block-fast-branch-row-and-column-tiling)
