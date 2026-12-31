@@ -76,9 +76,8 @@ class MusicgenForConditionalGeneration(TypedModelBase, GenerationMixin):
             self.audio_enc_to_dec_proj = nn.Linear(config.chroma, dim)
         self.post_init()
 
-    def set_attn_implementation(self, attn_implementation, allow_all_kernels=False):
-        super().set_attn_implementation(attn_implementation, allow_all_kernels)
-        self.text_encoder.set_attn_implementation(self.config._attn_implementation)
+    def _apply_local_attn_implementation(self, implementation: str) -> None:
+        self.text_encoder.set_attn_implementation(implementation)
 
     def get_encoder(self):
         return self.text_encoder

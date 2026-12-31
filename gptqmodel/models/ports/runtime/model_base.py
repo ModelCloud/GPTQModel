@@ -153,7 +153,10 @@ class ModelBase(_ParallelPlanMixin, nn.Module):
         attn = self._check_and_adjust_attn_implementation(requested_attn, is_init_check=True)
         if attn != requested_attn:
             # Composite configs apply scalar writes recursively. Let each child resolve its own backend.
-            config._attn_implementation = {"": attn} if config.sub_configs else attn
+            if config.sub_configs:
+                config._attn_implementation_internal = attn
+            else:
+                config._attn_implementation = attn
         if config._experts_implementation is None:
             config._experts_implementation_internal = (
                 "grouped_mm" if self._can_set_experts_implementation() else "eager"
@@ -222,44 +225,257 @@ class ModelBase(_ParallelPlanMixin, nn.Module):
                 implementations[key] = subconfig._attn_implementation
         return implementations
 
-    def set_attn_implementation(self, attn_implementation: str | dict, allow_all_kernels: bool = False) -> None:
-        """Switch the attention backend on this model and its nested submodels.
+    def _apply_local_attn_implementation(self, implementation: str) -> None:
+        """Update any layers that cache their own attention backend outside ``self.config``."""
 
-        Mirrors the framework contract: a string applies to every submodel, a
-        dict may target the top level with ``""`` and registered sub-configs by
-        name. The backend is read from each config on every forward, so updating
-        the configs is enough for the vendored layers to pick it up.
-        """
-        requested = (
-            attn_implementation.get("", self.config._attn_implementation)
-            if isinstance(attn_implementation, dict)
-            else attn_implementation
-        )
-        requested = self._check_and_adjust_attn_implementation(
-            requested, is_init_check=False, allow_all_kernels=allow_all_kernels
-        )
-        self.config._attn_implementation = requested
+    def _attn_implementation_owners(
+        self,
+    ) -> tuple[
+        dict[str, tuple[list[ModelBase], list[object]]],
+        dict[int, list[tuple[str, ModelBase]]],
+        dict[int, list[tuple[str, object]]],
+    ]:
+        """Map component paths and sub-config keys to live owners and configs."""
+        named_models: dict[str, ModelBase] = {}
+        config_to_models: dict[int, list[tuple[str, ModelBase]]] = {}
+        owner_map: dict[str, tuple[list[ModelBase], list[object]]] = {}
+        for path, module in self.named_modules():
+            if not isinstance(module, ModelBase):
+                continue
+            named_models[path] = module
+            config_to_models.setdefault(id(module.config), []).append((path, module))
+            owner_map[path] = ([module], [module.config])
 
-        handled = {id(self.config)}
-        for module in self.modules():
-            if module is self or not isinstance(module, ModelBase):
-                continue
-            config = module.config
-            if id(config) in handled:
-                continue
-            config._attn_implementation = requested
-            handled.add(id(config))
+        derived_subconfigs: dict[int, list[tuple[str, object]]] = {}
+        subconfig_to_derived: dict[int, tuple[list[ModelBase], list[object]]] = {}
+        seen_derived_links: set[tuple[int, int]] = set()
+        for mod_path, mod in named_models.items():
+            for key in mod.config.sub_configs:
+                subconfig = getattr(mod.config, key, None)
+                if subconfig is None or id(subconfig) in config_to_models:
+                    continue
+                child_path = f"{mod_path}.{key}" if mod_path else key
+                derived = named_models.get(child_path)
+                if derived is None and mod.base_model is not mod and mod.base_model_prefix:
+                    prefixed = (
+                        f"{mod_path}.{mod.base_model_prefix}.{key}"
+                        if mod_path
+                        else f"{mod.base_model_prefix}.{key}"
+                    )
+                    derived = named_models.get(prefixed)
+                if derived is not None:
+                    link = (id(derived.config), id(subconfig))
+                    if link not in seen_derived_links:
+                        seen_derived_links.add(link)
+                        derived_subconfigs.setdefault(id(derived.config), []).append((key, subconfig))
+                    owners_list, configs_list = subconfig_to_derived.setdefault(
+                        id(subconfig), ([], [subconfig])
+                    )
+                    if all(owner is not derived for owner in owners_list):
+                        owners_list.append(derived)
+                    if all(cfg is not derived.config for cfg in configs_list):
+                        configs_list.insert(len(configs_list) - 1, derived.config)
 
         for key in self.config.sub_configs:
             subconfig = getattr(self.config, key, None)
-            if subconfig is None or id(subconfig) in handled:
+            if subconfig is None:
                 continue
-            sub_requested = requested
-            if isinstance(attn_implementation, dict) and key in attn_implementation:
-                value = attn_implementation[key]
-                sub_requested = value.get("", subconfig._attn_implementation) if isinstance(value, dict) else value
-            subconfig._attn_implementation = sub_requested
-            handled.add(id(subconfig))
+            direct = config_to_models.get(id(subconfig))
+            if direct:
+                owner_map[key] = ([mod for _, mod in direct], [subconfig])
+                continue
+            derived_entry = subconfig_to_derived.get(id(subconfig))
+            if derived_entry is not None:
+                owner_map[key] = (list(derived_entry[0]), list(derived_entry[1]))
+            else:
+                owner_map[key] = ([self], [subconfig])
+        return owner_map, config_to_models, derived_subconfigs
+
+    def _sync_derived_subconfig_attn(self) -> None:
+        """Keep detached sub-configs aligned with derived child models after construction."""
+        if not self.config.sub_configs:
+            return
+        _, config_to_models, derived_subconfigs = self._attn_implementation_owners()
+        for derived_cfg_id, pairs in derived_subconfigs.items():
+            owners = config_to_models.get(derived_cfg_id)
+            if not owners:
+                continue
+            effective = owners[0][1].config._attn_implementation
+            for _, subconfig in pairs:
+                subconfig._attn_implementation_internal = effective
+
+    @staticmethod
+    def _validate_component_attn(
+        owner: ModelBase, path: str, value: str | None, *, allow_all_kernels: bool
+    ) -> str:
+        try:
+            return owner._check_and_adjust_attn_implementation(
+                value, is_init_check=False, allow_all_kernels=allow_all_kernels
+            )
+        except ValueError as err:
+            label = path or "root"
+            raise ValueError(f"{err} (component {label!r})") from err
+
+    @staticmethod
+    def _record_attn_config(
+        planned: dict[int, tuple[str, object, str]],
+        cfg: object,
+        path: str,
+        resolved: str,
+    ) -> None:
+        cfg_id = id(cfg)
+        existing = planned.get(cfg_id)
+        if existing is not None and existing[2] != resolved:
+            prev_path, _, prev_resolved = existing
+            prev_label = prev_path or "root"
+            label = path or "root"
+            raise ValueError(
+                f"Conflicting attention implementations for shared config at "
+                f"{prev_label!r} ({prev_resolved!r}) and {label!r} ({resolved!r})."
+            )
+        planned[cfg_id] = (path, cfg, resolved)
+
+    def _plan_attn_entry(
+        self,
+        planned_configs: dict[int, tuple[str, object, str]],
+        path: str,
+        owners: list[ModelBase],
+        configs: list[object],
+        value: str | None,
+        *,
+        allow_all_kernels: bool,
+    ) -> None:
+        resolved_values = [
+            self._validate_component_attn(
+                owner, path, value, allow_all_kernels=allow_all_kernels
+            )
+            for owner in owners
+        ]
+        resolved = resolved_values[0]
+        if any(item != resolved for item in resolved_values[1:]):
+            label = path or "root"
+            raise ValueError(
+                f"Conflicting resolved attention implementations for shared component "
+                f"{label!r}: {resolved_values!r}."
+            )
+        for cfg in configs:
+            self._record_attn_config(planned_configs, cfg, path, resolved)
+
+    def _collect_attn_requests(
+        self,
+        attn_implementation: str | dict | None,
+        *,
+        allow_all_kernels: bool,
+        prefix: str,
+        planned_configs: dict[int, tuple[str, object, str]],
+        owner_map: dict[str, tuple[list[ModelBase], list[object]]] | None = None,
+    ) -> None:
+        if owner_map is None:
+            owner_map, _, _ = self._attn_implementation_owners()
+        if not isinstance(attn_implementation, dict):
+            for rel_path, (owners, configs) in owner_map.items():
+                full_path = f"{prefix}.{rel_path}" if prefix and rel_path else (prefix or rel_path)
+                self._plan_attn_entry(
+                    planned_configs,
+                    full_path,
+                    owners,
+                    configs,
+                    attn_implementation,
+                    allow_all_kernels=allow_all_kernels,
+                )
+            return
+
+        for key, value in attn_implementation.items():
+            if not isinstance(key, str):
+                raise ValueError(
+                    f"Attention implementation component keys must be strings, got {key!r}."
+                )
+            full_path = f"{prefix}.{key}" if prefix and key else (prefix or key)
+            if key not in owner_map:
+                raise ValueError(
+                    f"Unknown attention implementation component path {full_path!r}."
+                )
+            owners, configs = owner_map[key]
+            if len(owners) == 1 and owners[0] is not self:
+                if isinstance(value, dict) and not value:
+                    continue
+                owners[0]._collect_attn_requests(
+                    value,
+                    allow_all_kernels=allow_all_kernels,
+                    prefix=full_path,
+                    planned_configs=planned_configs,
+                )
+                continue
+            if isinstance(value, dict):
+                seen_dicts: set[int] = set()
+                while isinstance(value, dict) and set(value.keys()) == {""}:
+                    if id(value) in seen_dicts:
+                        label = full_path or "root"
+                        raise ValueError(
+                            f"Cyclic attention implementation mapping for component {label!r}."
+                        )
+                    seen_dicts.add(id(value))
+                    value = value[""]
+                if isinstance(value, dict):
+                    if not value:
+                        continue
+                    label = full_path or "root"
+                    raise ValueError(
+                        f"Nested component mapping is unsupported for path {label!r}: "
+                        f"{sorted(value.keys(), key=repr)!r}."
+                    )
+            self._plan_attn_entry(
+                planned_configs,
+                full_path,
+                owners,
+                configs,
+                value,
+                allow_all_kernels=allow_all_kernels,
+            )
+
+    def set_attn_implementation(
+        self, attn_implementation: str | dict | None, allow_all_kernels: bool = False
+    ) -> None:
+        """Switch the attention backend on this model and its nested submodels.
+
+        A scalar targets every registered component and resolves ``None`` per
+        owner. A mapping targets named component paths or sub-config keys (with
+        ``""`` targeting the root) while preserving omitted settings. All paths
+        are validated and checked for shared-config conflicts before any config
+        or layer backend is mutated.
+        """
+        owner_map, config_to_models, derived_subconfigs = self._attn_implementation_owners()
+        planned_configs: dict[int, tuple[str, object, str]] = {}
+        self._collect_attn_requests(
+            attn_implementation,
+            allow_all_kernels=allow_all_kernels,
+            prefix="",
+            planned_configs=planned_configs,
+            owner_map=owner_map,
+        )
+        for cfg_id, (req_path, _, resolved) in list(planned_configs.items()):
+            for sub_key, subconfig in derived_subconfigs.get(cfg_id, ()):
+                self._record_attn_config(planned_configs, subconfig, req_path or sub_key, resolved)
+
+        planned_modules: dict[int, tuple[ModelBase, str]] = {}
+        for cfg_id, (req_path, _, resolved) in planned_configs.items():
+            for mod_path, module in config_to_models.get(cfg_id, ()):
+                checked = self._validate_component_attn(
+                    module, mod_path, resolved, allow_all_kernels=allow_all_kernels
+                )
+                if checked != resolved:
+                    req_label = req_path or "root"
+                    mod_label = mod_path or "root"
+                    raise ValueError(
+                        f"Conflicting attention implementations for shared config at "
+                        f"{req_label!r} ({resolved!r}) and {mod_label!r} ({checked!r})."
+                    )
+                planned_modules[id(module)] = (module, resolved)
+
+        for _, cfg, resolved in planned_configs.values():
+            cfg._attn_implementation_internal = resolved
+        for module, resolved in planned_modules.values():
+            module._apply_local_attn_implementation(resolved)
 
     def get_encoder(self, modality: str | None = None):
         names = {
@@ -288,6 +504,8 @@ class ModelBase(_ParallelPlanMixin, nn.Module):
     ) -> str:
         if attn_implementation is None:
             return "sdpa" if self._supports_sdpa else "eager"
+        if not isinstance(attn_implementation, str):
+            raise ValueError(f"Unknown attention implementation {attn_implementation!r}.")
 
         backend = attn_backend_name(attn_implementation)
         if backend != "eager" and (backend not in ALL_ATTN_FUNCTIONS or backend.startswith("paged|")):
@@ -396,6 +614,7 @@ class ModelBase(_ParallelPlanMixin, nn.Module):
         # plans onto the top-most model before checkpoint loading. Without this,
         # `from_pretrained(tp_plan=...)` sees a `None` plan.
         self.init_parallel_plans()
+        self._sync_derived_subconfig_attn()
         self.all_tied_weights_keys = self.get_expanded_tied_weights_keys(all_submodels=False)
         self._keep_in_fp32_modules = set(self._keep_in_fp32_modules or ())
         self._keep_in_fp32_modules_strict = set(self._keep_in_fp32_modules_strict or ())

@@ -653,19 +653,104 @@ class ConfigBase(PushToHubMixin, RotaryEmbeddingConfigMixin, HeterogeneousConfig
     @_attn_implementation.setter
     def _attn_implementation(self, value: str | dict | None):
         """We set it recursively on the sub-configs as well"""
+        _keep = object()
+
+        def _unwrap_root(cfg, raw):
+            current = raw
+            seen_dicts: set[int] = set()
+            while isinstance(current, dict):
+                if id(current) in seen_dicts:
+                    raise ValueError(
+                        f"Cyclic attention implementation mapping for {type(cfg).__name__}."
+                    )
+                seen_dicts.add(id(current))
+                if not current:
+                    return _keep
+                if set(current.keys()) != {""}:
+                    raise ValueError(
+                        f"Unknown attention implementation component key(s) "
+                        f"{sorted(current.keys(), key=repr)!r} for {type(cfg).__name__}."
+                    )
+                current = current[""]
+            return current
+
+        def _validate_scalar(cfg, seen_cfgs: set[int]) -> None:
+            if id(cfg) in seen_cfgs:
+                return
+            seen_cfgs.add(id(cfg))
+            for subconfig_key in cfg.sub_configs:
+                subconfig = getattr(cfg, subconfig_key, None)
+                if subconfig is None:
+                    continue
+                if isinstance(subconfig, ConfigBase):
+                    _validate_scalar(subconfig, seen_cfgs)
+                elif not hasattr(subconfig, "_attn_implementation"):
+                    raise ValueError(
+                        f"Sub-config {subconfig_key!r} of {type(cfg).__name__} does not support "
+                        f"setting `_attn_implementation` (got {type(subconfig).__name__})."
+                    )
+
+        def _validate_mapping(cfg, mapping: dict, seen_dicts: set[int], seen_cfgs: set[int]) -> None:
+            if id(mapping) in seen_dicts:
+                raise ValueError(
+                    f"Cyclic attention implementation mapping for {type(cfg).__name__}."
+                )
+            seen_dicts.add(id(mapping))
+            try:
+                allowed = {"", *cfg.sub_configs}
+                unknown = [key for key in mapping if not isinstance(key, str) or key not in allowed]
+                if unknown:
+                    raise ValueError(
+                        f"Unknown attention implementation component key(s) {unknown!r} "
+                        f"for {type(cfg).__name__}."
+                    )
+                for key, sub_value in mapping.items():
+                    if key == "":
+                        if isinstance(sub_value, dict):
+                            _unwrap_root(cfg, sub_value)
+                        continue
+                    target = getattr(cfg, key, None)
+                    if target is None:
+                        continue
+                    if not isinstance(target, ConfigBase) and not hasattr(target, "_attn_implementation"):
+                        raise ValueError(
+                            f"Sub-config {key!r} of {type(cfg).__name__} does not support "
+                            f"setting `_attn_implementation` (got {type(target).__name__})."
+                        )
+                    if isinstance(sub_value, dict):
+                        if isinstance(target, ConfigBase):
+                            _validate_mapping(target, sub_value, seen_dicts, seen_cfgs)
+                        else:
+                            _unwrap_root(target, sub_value)
+                    elif isinstance(target, ConfigBase):
+                        _validate_scalar(target, seen_cfgs)
+            finally:
+                seen_dicts.discard(id(mapping))
+
+        if isinstance(value, dict):
+            _validate_mapping(self, value, set(), set())
+        else:
+            _validate_scalar(self, set())
         # Set if for current config
         current_attn = getattr(self, "_attn_implementation", None)
-        attn_implementation = value if not isinstance(value, dict) else value.get("", current_attn)
+        if isinstance(value, dict):
+            unwrapped = _unwrap_root(self, value[""]) if "" in value else _keep
+            attn_implementation = current_attn if unwrapped is _keep else unwrapped
+        else:
+            attn_implementation = value
         self._attn_implementation_internal = attn_implementation
 
         # Set it recursively on the subconfigs
         for subconfig_key in self.sub_configs:
+            if isinstance(value, dict) and subconfig_key not in value:
+                continue
             subconfig = getattr(self, subconfig_key, None)
             if subconfig is not None:
-                current_subconfig_attn = getattr(subconfig, "_attn_implementation", None)
-                sub_implementation = (
-                    value if not isinstance(value, dict) else value.get(subconfig_key, current_subconfig_attn)
-                )
+                sub_implementation = value[subconfig_key] if isinstance(value, dict) else value
+                if not isinstance(subconfig, ConfigBase) and isinstance(sub_implementation, dict):
+                    sub_implementation = _unwrap_root(subconfig, sub_implementation)
+                    if sub_implementation is _keep:
+                        continue
                 subconfig._attn_implementation = sub_implementation
 
     @property

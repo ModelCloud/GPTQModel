@@ -13,6 +13,7 @@ from ...runtime import (
     DynamicCache,
     capture_outputs,
     create_causal_mask,
+    is_flash_attn_requested,
     merge_with_config_defaults,
 )
 from ..llama.modeling_llama import (
@@ -117,6 +118,22 @@ class HrmTextModelBase(LlamaModelBase):
     config_class = HrmTextConfig
     _no_split_modules = ["HrmTextDecoderLayer"]
     _can_record_outputs = {"hidden_states": HrmTextDecoderLayer, "attentions": HrmTextAttn}
+
+    def _check_and_adjust_attn_implementation(
+        self, attn_implementation, is_init_check: bool = False, allow_all_kernels: bool = False
+    ) -> str:
+        resolved = super()._check_and_adjust_attn_implementation(
+            attn_implementation, is_init_check=is_init_check, allow_all_kernels=allow_all_kernels
+        )
+        if self.config.prefix_lm and is_flash_attn_requested(
+            requested_attention_implementation=resolved
+        ):
+            raise ValueError(
+                f"`attn_implementation={resolved!r}` is not supported when "
+                "`config.prefix_lm=True`: FlashAttention cannot represent the PrefixLM 4-D mask "
+                "overlay. Use `'sdpa'` (default) or `'flex_attention'`, or set `config.prefix_lm=False`."
+            )
+        return resolved
 
 
 class HrmTextModel(HrmTextModelBase):
