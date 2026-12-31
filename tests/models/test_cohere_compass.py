@@ -35,7 +35,7 @@ def test_cohere_compass_model_type_selects_definition(monkeypatch):
 def test_cohere_compass_module_tree_matches_parallel_residual_decoder():
     layer_modules = CohereCompassQModel.simple_layer_modules(
         model_config=SimpleNamespace(),
-        quantize_config=SimpleNamespace(dynamic=None),
+        quantization=SimpleNamespace(dynamic=None),
     )
 
     assert layer_modules == [

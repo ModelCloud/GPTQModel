@@ -43,7 +43,7 @@ def test_mixllm_accelerator_quantize_reload_round_trip(tmp_path, mixllm_source):
         bits=4, high_bits=8, group_size=128, high_percent=10,
         offload=OffloadConfig(enabled=False), placement=PlacementConfig(device="cuda"),
     )
-    model = GPTQModel.load(str(mixllm_source), quant=qcfg, dtypes=DtypeConfig(compute=torch.bfloat16))
+    model = GPTQModel.load(str(mixllm_source), quantization=qcfg, dtypes=DtypeConfig(compute=torch.bfloat16))
     calibration = [
         {"input_ids": torch.tensor([[1, 3, 5, 7, 9, 11, 13, 15]]),
          "attention_mask": torch.ones((1, 8), dtype=torch.int64)}
@@ -76,7 +76,7 @@ def test_mixllm_accelerator_quantize_reload_round_trip(tmp_path, mixllm_source):
 def test_mixllm_preserves_split_placement_on_calibration_rejection(mixllm_source):
     model = GPTQModel.load(
         str(mixllm_source),
-        quant=MixLLMConfig(offload=OffloadConfig(enabled=False), placement=PlacementConfig(device="cuda:0")),
+        quantization=MixLLMConfig(offload=OffloadConfig(enabled=False), placement=PlacementConfig(device="cuda:0")),
         dtypes=DtypeConfig(compute=torch.bfloat16),
     )
     projection = model.model.get_output_embeddings()

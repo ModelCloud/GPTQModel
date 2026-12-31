@@ -295,14 +295,14 @@ def test_public_load_uses_the_kernel_policy_to_choose_the_gguf_parser(tmp_path, 
     )
 
     # AUTO on a Q8_0 checkpoint redirects to the native quantized loader.
-    assert DummyQModel._load_source(checkpoint, quantize_config=None) == "redirected"
+    assert DummyQModel._load_source(checkpoint, quantization=None) == "redirected"
     assert len(redirected) == 1
 
     # An explicit opt-out resolves the dense import instead -- with the retired
     # environment variable still set to "0", which cannot force either path.
     result = DummyQModel._load_source(
         checkpoint,
-        quantize_config=None,
+        quantization=None,
         kernel=KernelConfig(gguf_native_quantized_loader=False),
         revision="pinned-source",
         local_files_only=True,

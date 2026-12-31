@@ -89,7 +89,7 @@ def test_live_checkpoint_weight_owners_and_alias(kv_heads, head_dim, sliding):
         max_window_layers=1,
     )
     model = OuroForCausalLM(config).eval()
-    wrapper = OuroQModel(model=model, quantized=False, quantize_config=None)
+    wrapper = OuroQModel(model=model, quantized=False, quantization=None)
     plan = wrapper.module_plan()
     assert MODEL_MAP["ouro"] is OuroQModel
     assert wrapper.extract_layers_node() == ["model.layers"]

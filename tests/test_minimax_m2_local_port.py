@@ -562,7 +562,7 @@ def test_public_awq_pack_infer_and_two_reloads(tmp_path, model_type, shared, pos
     path = tmp_path / "native"
     original, marker = hostile_checkpoint(path, model_type, shared=shared, postnorm=postnorm)
     config = AWQConfig(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=offload), fallback=None)
-    wrapper = GPTQModel.load(str(path), quant=config, dtypes=DtypeConfig(compute=torch.float16), backend=BACKEND.TORCH)
+    wrapper = GPTQModel.load(str(path), quantization=config, dtypes=DtypeConfig(compute=torch.float16), backend=BACKEND.TORCH)
     wrapper.quantize(
         CalibrationConfig(dataset=[{"input_ids": row[None], "attention_mask": torch.ones_like(row)[None]} for row in IDS], batch_size=1, min_length=1),
         backend=BACKEND.TORCH,

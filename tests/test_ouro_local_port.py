@@ -313,7 +313,7 @@ def test_public_owned_loader_hostile_metadata_and_same_path_retry(tmp_path, monk
         expected = source(ids, use_cache=False).logits
     loaded = GPTQModel.load(
         str(tmp_path),
-        quant=None,
+        quantization=None,
         remote=RemoteCodeConfig(model=trust, tokenizer=trust),
         placement=PlacementConfig(device="cpu"),
         dtypes=DtypeConfig(compute=torch.float32),
@@ -498,7 +498,7 @@ def test_public_awq_all_reused_linears_two_exact_reloads(tmp_path, kv_heads, off
         fallback=None,
         offload=OffloadConfig(enabled=offload, path=str(tmp_path / 'offload') if offload else None),
     )
-    loaded = GPTQModel.load(str(source_dir), quant=qcfg, backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16))
+    loaded = GPTQModel.load(str(source_dir), quantization=qcfg, backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16))
     assert (loaded.checkpoint_source is not None) is offload
     assert any(parameter.is_meta for parameter in loaded.model.parameters()) is offload
     calibration = [
@@ -584,7 +584,7 @@ def test_public_gptq_eora_calibrates_each_processor_on_its_own_capture(tmp_path)
 
     def quantize(adapter, **calibration):
         qcfg = QuantizeConfig(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=False), adapter=adapter)
-        loaded = GPTQModel.load(str(source_dir), quant=qcfg, backend=BACKEND.TORCH)
+        loaded = GPTQModel.load(str(source_dir), quantization=qcfg, backend=BACKEND.TORCH)
         loaded.quantize(CalibrationConfig(batch_size=1, min_length=1, **calibration), backend=BACKEND.TORCH)
         packed = {
             name: value.clone()

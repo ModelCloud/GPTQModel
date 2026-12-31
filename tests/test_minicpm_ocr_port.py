@@ -158,7 +158,7 @@ def test_public_ocr_calibration_packs_and_reloads_with_image_conditioning(tmp_pa
     options = {'backend': BACKEND.TORCH, 'dtypes': DtypeConfig(compute=torch.bfloat16)}
 
     with eager_torch_ssm_kernels(), torch.inference_mode():
-        model = GPTQModel.load(source, hub=HubConfig(subfolder=subfolder, offline=True), quant=qconfig, **options)
+        model = GPTQModel.load(source, hub=HubConfig(subfolder=subfolder, offline=True), quantization=qconfig, **options)
         rows = [red_prompt, blue_prompt]
         if method is AWQConfig:
             rows = [MiniCPMOcrQModel.prepare_inputs_for_conversations(processor, row) for row in rows]

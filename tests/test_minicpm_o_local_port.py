@@ -687,7 +687,7 @@ def test_actual_public_awq_image_capture_pack_infer_and_two_reloads(tmp_path, ve
         fallback=None,
         offload=OffloadConfig(enabled=offload, path=str(tmp_path / 'offload')),
     )
-    wrapper = GPTQModel.load(str(tmp_path), quant=config, backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16))
+    wrapper = GPTQModel.load(str(tmp_path), quantization=config, backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16))
     # AWQ folds its scales into the decoder input/post-attention norms; every
     # other non-decoder tensor and the per-head q/k norms stay dense.
     folded = ("input_layernorm.", "post_attn_layernorm.")
@@ -802,7 +802,7 @@ def test_public_save_keeps_released_remote_code_metadata(tmp_path):
 
     wrapper = GPTQModel.load(
         str(source),
-        quant=RTNConfig(
+        quantization=RTNConfig(
             bits=4,
             group_size=16,
             offload=OffloadConfig(enabled=False),

@@ -112,7 +112,7 @@ def _load_model(model_path: str, name: str, output_path: Path, args, tokenizer, 
     if not output_path.exists() or not (output_path / "config.json").exists():
         model = GPTQModel.load(
             model_path,
-            quant=quant_config,
+            quantization=quant_config,
             dtypes=DtypeConfig.from_compute(torch.float16),
             placement=PlacementConfig(device=args.device),
         )

@@ -11,7 +11,7 @@ from tests.test_nemotron_parse import tiny_config
 def test_nemotron_parse_decoder_projections():
     assert MODEL_MAP["nemotron_parse"] is NemotronParseQModel
     model = NemotronParseForConditionalGeneration(tiny_config())
-    wrapper = NemotronParseQModel(model=model, quantized=False, quantize_config=None)
+    wrapper = NemotronParseQModel(model=model, quantized=False, quantization=None)
     assert wrapper.extract_layers_node() == ["decoder.layers"]
     assert "encoder" in wrapper.get_base_modules(model)
     assert "decoder" not in wrapper.get_base_modules(model)

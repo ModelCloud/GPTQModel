@@ -40,7 +40,7 @@ class _DummyQModel(ModelDouble):
         super().__init__(
             model=model,
             support_batch_quantize=False,
-            quantize_config=types.SimpleNamespace(
+            quantization=types.SimpleNamespace(
                 placement=PlacementConfig(device=None),
                 dense_vram_strategy="exclusive",
                 dense_vram_strategy_devices=None,
@@ -707,7 +707,7 @@ def test_subset_pass_without_forward_skips_forward_device_overrides(monkeypatch)
         def layer_modules_for_prefix(self, prefix, *, planning=False):
             return None
         gptq_model = ModelDouble(
-            quantize_config=QuantizeConfig(bits=4, group_size=128),
+            quantization=QuantizeConfig(bits=4, group_size=128),
         )
 
         def _apply_forward_device_overrides(self, *_, **__):
@@ -783,7 +783,7 @@ def test_subset_pass_restored_capture_skips_forward(monkeypatch):
         def layer_modules_for_prefix(self, prefix, *, planning=False):
             return None
         gptq_model = ModelDouble(
-            quantize_config=QuantizeConfig(bits=4, group_size=128),
+            quantization=QuantizeConfig(bits=4, group_size=128),
         )
 
         def _prepare_layer_direct_state_for_forward(self, *_, **__):
@@ -1125,7 +1125,7 @@ def test_subset_pass_restored_recovery_frontier_is_validated_before_fanout(
         def layer_modules_for_prefix(self, prefix, *, planning=False):
             return None
         gptq_model = ModelDouble(
-            quantize_config=QuantizeConfig(bits=4, group_size=128),
+            quantization=QuantizeConfig(bits=4, group_size=128),
         )
 
         def _prepare_layer_direct_state_for_forward(self, *_args, **_kwargs):

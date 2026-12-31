@@ -182,7 +182,7 @@ def test_public_packed_round_trip(tmp_path, nested_checkpoint, method):
     common = {'backend': BACKEND.TORCH, 'attn': EagerAttn(), 'dtypes': DtypeConfig(compute=torch.bfloat16)}
     quant = method(bits=4, group_size=16, sym=method is GPTQConfig, placement=PlacementConfig(device="cpu"),
                    offload=OffloadConfig(enabled=method is GPTQConfig), fallback=None)
-    model = GPTQModel.load(root, hub=HubConfig(subfolder=subfolder, offline=True), quant=quant, **common)
+    model = GPTQModel.load(root, hub=HubConfig(subfolder=subfolder, offline=True), quantization=quant, **common)
     waveform = torch.sin(torch.arange(15000) / 160) / 8
     sample = model.processor(waveform)
     captured = model.prepare_dataset([sample])[0]

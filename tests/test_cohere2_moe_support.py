@@ -20,7 +20,7 @@ def test_cohere2_moe_model_type_selects_definition(tmp_path):
 def test_cohere2_moe_module_tree_expands_dense_and_sparse_moe_paths():
     layer_modules = Cohere2MoeQModel.simple_layer_modules(
         model_config=SimpleNamespace(num_experts=3),
-        quantize_config=SimpleNamespace(dynamic=None),
+        quantization=SimpleNamespace(dynamic=None),
     )
     flat_modules = {name for block in layer_modules for name in block}
 

@@ -297,7 +297,7 @@ def _quantize(
     )
     model = ParallelCalibrationQModel._load_source(
         str(tmp_path),
-        quantize_config=QuantizeConfig(
+        quantization=QuantizeConfig(
             bits=4, group_size=32, placement=PlacementConfig(device="cpu"), desc_act=False
         ),
         backend=BACKEND.TORCH,
@@ -450,7 +450,7 @@ def test_single_branch_replay_context_is_unchanged(tmp_path):
     )
     model = ParallelCalibrationQModel._load_source(
         str(tmp_path),
-        quantize_config=QuantizeConfig(
+        quantization=QuantizeConfig(
             bits=4, group_size=32, placement=PlacementConfig(device="cpu"), desc_act=False
         ),
         backend=BACKEND.TORCH,

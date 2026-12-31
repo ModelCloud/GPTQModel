@@ -144,7 +144,7 @@ class SharedInputCaptureMixin:
                 inner = getattr(model, "model", None)
                 plan = shared_input_plan(
                     model_config=getattr(inner, "config", None),
-                    quantize_config=getattr(model, "quantize_config", None),
+                    quantization=getattr(model, "quantize_config", None),
                 )
 
             self._shared_input_plan = plan

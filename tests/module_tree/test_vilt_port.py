@@ -67,7 +67,7 @@ def test_vilt_reload(tmp_path, recipe, cls):
         "hub": HubConfig(offline=True),
     }
     quant = recipe(bits=4, group_size=32, placement=PlacementConfig(device="cpu"), fallback=None, offload=OffloadConfig(enabled=recipe is GPTQConfig))
-    loaded = GPTQModel.load(tmp_path, quant=quant, **options)
+    loaded = GPTQModel.load(tmp_path, quantization=quant, **options)
     images = torch.randint(0, 256, (3, 3, 72, 80), dtype=torch.uint8, generator=torch.Generator().manual_seed(9))
     if paired:
         with pytest.raises(ValueError, match="two consecutive"):

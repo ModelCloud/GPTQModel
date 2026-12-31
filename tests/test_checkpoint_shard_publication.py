@@ -30,7 +30,7 @@ def _quantize(source, seed):
         _tiny_source(source)
     model = GPTQModel.load(
         str(source),
-        quant=QuantizeConfig(
+        quantization=QuantizeConfig(
             bits=4, group_size=32, desc_act=False, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=False),
         ),
         backend=BACKEND.TORCH,

@@ -50,7 +50,7 @@ def publish_checkpoint(root, mode):
 
         quant = AWQConfig(bits=4, group_size=32, sym=False, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=False), fallback=None)
         wrapper = GPTQModel.load(
-            str(root / "source"), quant=quant, backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16), attn=EagerAttn()
+            str(root / "source"), quantization=quant, backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16), attn=EagerAttn()
         )
         ids = torch.randint(3, 96, (5, 48), generator=torch.Generator().manual_seed(55))
         batches = [{"input_ids": row.tolist(), "attention_mask": [1] * len(row)} for row in ids]

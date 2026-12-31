@@ -557,7 +557,7 @@ class WeightOnlyProcessor(LoopProcessor):
                     scales=q_scales,
                     zeros=q_zeros,
                     g_idx=q_g_idx,
-                    quant=active_qcfg,
+                    quantization=active_qcfg,
                     device=module.state.get("quant_device"),
                     extra_scales=sinq_scale,
                     codes=sinq_codes,

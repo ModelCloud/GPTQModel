@@ -151,7 +151,7 @@ def test_flan_cpu_round_trip_keeps_t5_encoder_and_head_dense(checkpoint, tmp_pat
     source, head = checkpoint
     quant = quantizer(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=quantizer is GPTQConfig))
     quant.fallback = None
-    wrapper = GPTQModel.load(source, quant=quant, dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH)
+    wrapper = GPTQModel.load(source, quantization=quant, dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH)
     image = Image.new("RGB", (29, 19), "red")
     inputs = wrapper.processor(images=image, text="two birds are on a rock", return_tensors="pt")
     assert inputs.input_ids[0, :5].tolist() == [18, 18, 18, 7, 8]

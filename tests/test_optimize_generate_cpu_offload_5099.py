@@ -131,7 +131,7 @@ def offloaded_gptq_checkpoint(tmp_path_factory):
 
     model = GPTQModel.load(
         str(base),
-        quant=RTNConfig(bits=4, group_size=128, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=False)),
+        quantization=RTNConfig(bits=4, group_size=128, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=False)),
         backend=BACKEND.TORCH,
         dtypes=DtypeConfig(compute=torch.float16),
         attn=EagerAttn(),

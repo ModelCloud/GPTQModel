@@ -46,6 +46,12 @@ Follow the [declaration and test procedure](docs/attention-support.md#adding-or-
 and the model porting and module-plan skills. These declarations describe
 architecture capabilities.
 
+Use `quantization=` for weight recipes and KV compression settings. Preserve
+`model.quantize_config` and checkpoint keys. Check method declarations against
+the config factory and attention restrictions against `ATTN_REGISTRY`. Exercise
+new routes in `tests/test_capability_resolver.py` and qualify accelerator
+claims with `tests/test_attn_gpu_capabilities.py` and the affected kernel tests.
+
 Each concrete QuantLinear owns explicit `TRAITS` and `SUPPORTS` frozensets of
 `KERNEL_TRAIT` and `KERNEL_FEATURE`, plus frozen `CONSTRAINTS = KernelConstraints(...)`.
 Treat the declarations as authoritative. Never add parallel support flags.

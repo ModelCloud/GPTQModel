@@ -40,7 +40,7 @@ def parse_args() -> argparse.Namespace:
 def build(model_id: str, config, device: str, dtype: torch.dtype) -> GPTQModel:
     model = GPTQModel.load(
         model_id,
-        quant=config,
+        quantization=config,
         backend="gptq_torch",
         placement=PlacementConfig(device=device),
         dtypes=DtypeConfig.from_compute(dtype),

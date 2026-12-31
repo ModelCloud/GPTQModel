@@ -107,9 +107,9 @@ def _perplexity(model, chunks: torch.Tensor, device: torch.device) -> float:
     return float(torch.exp(torch.tensor(total_nll / total_tokens)))
 
 
-def _quantize_and_measure(model_path, quantize_config, calibration, chunks, tmp_path, label) -> float:
+def _quantize_and_measure(model_path, quantization, calibration, chunks, tmp_path, label) -> float:
     device = torch.device("cuda:0")
-    model = GPTQModel.load(model_path, quant=quantize_config, dtypes=DtypeConfig(compute=torch.float16))
+    model = GPTQModel.load(model_path, quantization=quantization, dtypes=DtypeConfig(compute=torch.float16))
     model.quantize(CalibrationConfig(device="cuda:0", dataset=calibration, batch_size=1, sort="desc"))
 
     save_path = tmp_path / label
@@ -192,7 +192,7 @@ def test_awq_quantize_with_batch_size_greater_than_one(tmp_path):
     }
     model = GPTQModel.load(
         str(MODEL_PATH),
-        quant=QuantizeConfig(method=METHOD.AWQ, **common),
+        quantization=QuantizeConfig(method=METHOD.AWQ, **common),
         dtypes=DtypeConfig(compute=torch.float16),
     )
     save_path = tmp_path / "awq-batch-size-4"

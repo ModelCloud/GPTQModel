@@ -51,7 +51,7 @@ def test_mimo_v2_flash_tree_resolves_dense_and_routed_experts():
     assert layer_names == ["model.layers.0", "model.layers.1"]
 
     blocks = MimoV2FlashQModel.simple_layer_modules(
-        model_config=model.config, quantize_config=SimpleNamespace(dynamic=None)
+        model_config=model.config, quantization=SimpleNamespace(dynamic=None)
     )
     resolved = set()
     for layer in layers:

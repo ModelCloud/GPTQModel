@@ -32,7 +32,7 @@ def test_openvla_model_type_selects_definition(monkeypatch):
 def test_openvla_module_tree_covers_llama_decoder_paths():
     layer_modules = OpenVLAQModel.simple_layer_modules(
         model_config=SimpleNamespace(),
-        quantize_config=SimpleNamespace(dynamic=None),
+        quantization=SimpleNamespace(dynamic=None),
     )
     flat_modules = {name for block in layer_modules for name in block}
 

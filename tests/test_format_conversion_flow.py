@@ -74,7 +74,7 @@ def _run_pack(quant_cfg: QuantizeConfig, requires_v2: bool):
             scales=q_scales,
             zeros=q_zeros,
             g_idx=q_g_idx,
-            quant=quant_cfg,
+            quantization=quant_cfg,
         )
 
     return convert_mock.call_count, dummy_module

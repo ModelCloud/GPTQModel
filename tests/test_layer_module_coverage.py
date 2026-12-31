@@ -248,7 +248,7 @@ def test_mixed_expert_block_does_not_duplicate_non_expert_specs():
     config = SimpleNamespace(num_experts=8, num_local_experts=8, num_shared_experts=1)
     blocks = AfMoeQModel.simple_layer_modules(
         model_config=config,
-        quantize_config=SimpleNamespace(dynamic=None),
+        quantization=SimpleNamespace(dynamic=None),
     )
 
     for index, block in enumerate(blocks):

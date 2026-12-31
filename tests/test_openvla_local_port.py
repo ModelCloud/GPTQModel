@@ -569,7 +569,7 @@ def test_openvla_public_image_awq_pack_and_two_exact_reloads(tmp_path, monkeypat
     dense = {k: v.clone() for k, v in original.state_dict().items()
              if k.rsplit(".", 1)[0] not in expected_paths and k not in folded}
     config = AWQConfig(placement=PlacementConfig(device="cpu"), group_size=16, fallback=None, offload=OffloadConfig(enabled=offload, path=str(tmp_path / 'offload')))
-    wrapper = GPTQModel.load(str(source), quant=config, backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16),
+    wrapper = GPTQModel.load(str(source), quantization=config, backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16),
                             remote=RemoteCodeConfig(model=False, tokenizer=False), attn=EagerAttn())
     image = Image.fromarray(np.arange(23 * 31 * 3, dtype=np.uint8).reshape(23, 31, 3))
     calibration = [[{"role": "user", "content": [

@@ -292,7 +292,7 @@ def quantized_checkpoint(tmp_path_factory):
     ]
     model = GPTQModel.load(
         str(source),
-        quant=GPTQConfig(bits=4, group_size=_GROUP_SIZE, dynamic={EXCLUSION: {}}, offload=OffloadConfig(enabled=False)),
+        quantization=GPTQConfig(bits=4, group_size=_GROUP_SIZE, dynamic={EXCLUSION: {}}, offload=OffloadConfig(enabled=False)),
         backend=BACKEND.TORCH,
         placement=PlacementConfig(device="cpu"),
         dtypes=DtypeConfig(compute=torch.float16),
@@ -476,7 +476,7 @@ def test_quantize_applies_dynamic_rules_with_released_names(quantized_checkpoint
     }
     config = GPTQConfig(bits=4, group_size=_GROUP_SIZE, dynamic=dynamic, offload=OffloadConfig(enabled=False))
     model = GPTQModel.load(
-        str(source), quant=config, placement=PlacementConfig(device="cpu"),
+        str(source), quantization=config, placement=PlacementConfig(device="cpu"),
     )
     dataset = [{"input_ids": torch.arange(32)[None]}] * 4
     model.quantize(CalibrationConfig(dataset=dataset, batch_size=1, min_length=1), backend=BACKEND.TORCH)

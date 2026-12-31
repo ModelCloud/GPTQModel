@@ -164,7 +164,7 @@ def test_processor_boundaries_and_packed_reload(checkpoint, tmp_path, quantizer)
 
     common = {"backend": BACKEND.TORCH, "dtypes": DtypeConfig(compute=torch.bfloat16), "attn": EagerAttn()}
     config = quantizer(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), fallback=None, offload=OffloadConfig(enabled=True))
-    model = GPTQModel.load(checkpoint, quant=config, hub=HubConfig(offline=True), **common)
+    model = GPTQModel.load(checkpoint, quantization=config, hub=HubConfig(offline=True), **common)
     model.quantize(CalibrationConfig(dataset=[batch], batch_size=1, min_length=1), backend=BACKEND.TORCH)
     destination = tmp_path / "packed"
     model.save(destination)

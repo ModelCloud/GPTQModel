@@ -96,7 +96,7 @@ class TestQuantAndEORA(ModelTest):
 
             model = GPTQModel.load(
                 src=self.NATIVE_MODEL_ID,
-                quant=quant_config,
+                quantization=quant_config,
                 # apply_chat_template=True,
             )
 

@@ -104,7 +104,7 @@ def _quantize_awq(model_dir, out_dir, *, with_eora):
     )
     model = GPTQModel.load(
         str(model_dir),
-        quant=config,
+        quantization=config,
         dtypes=DtypeConfig(compute=torch.bfloat16),
         backend=BACKEND.AWQ_TORCH,
     )

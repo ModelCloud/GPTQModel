@@ -85,7 +85,7 @@ def test_real_owner_inventory(paradigm, kv, device):
     assert Definition.fusable is None
     assert Definition.build_layer_modules(Definition.module_tree, include_capture_only=True) == EXPECTED_PLAN["blocks"]
     assert Definition.extract_layers_node() == EXPECTED_PLAN["layers"]
-    entries = Definition.simple_layer_modules(model_config=cfg, quantize_config=SimpleNamespace(method="gptq", dynamic=None))
+    entries = Definition.simple_layer_modules(model_config=cfg, quantization=SimpleNamespace(method="gptq", dynamic=None))
     assert set(sum(entries, [])) == names
 
 

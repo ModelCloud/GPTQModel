@@ -1027,7 +1027,7 @@ def test_tiny_quantization_cpu_roundtrip(work_dir, monkeypatch, method):
 
     wrapper = GPTQModel.load(
         str(source),
-        quant=config,
+        quantization=config,
         dtypes=DtypeConfig(compute=torch.float16),
         backend=backend,
         attn=EagerAttn(),

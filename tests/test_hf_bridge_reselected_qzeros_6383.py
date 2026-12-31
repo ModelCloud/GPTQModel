@@ -84,7 +84,7 @@ def _build_legacy_checkpoint(tmp_path):
 
     wrapped = GPTQModel.load(
         str(base),
-        quant=QuantizeConfig(
+        quantization=QuantizeConfig(
             bits=BITS, group_size=GROUP, desc_act=False, sym=True, placement=PlacementConfig(device="cpu")
         ),
         backend=BACKEND.GPTQ_TORCH,

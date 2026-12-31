@@ -324,7 +324,7 @@ def test_pangu_last_layer_gptq_beats_rtn(tmp_path):
         ("RTN", RTNConfig(bits=4, group_size=32, placement=PlacementConfig(device="cpu"))),
         ("GPTQ", GPTQConfig(bits=4, group_size=32, placement=PlacementConfig(device="cpu"))),
     ):
-        model = GPTQModel.load(str(path), quant=config, dtypes=DtypeConfig(compute=torch.float32))
+        model = GPTQModel.load(str(path), quantization=config, dtypes=DtypeConfig(compute=torch.float32))
         model.quantize(CalibrationConfig(dataset=calibration, batch_size=1))
         save_path = tmp_path / label
         model.save(str(save_path))
@@ -388,7 +388,7 @@ def test_pangu_unpadded_calibration_reaches_every_gptq_module(tmp_path, monkeypa
 
     model = GPTQModel.load(
         str(path),
-        quant=GPTQConfig(bits=4, group_size=32, placement=PlacementConfig(device="cpu")),
+        quantization=GPTQConfig(bits=4, group_size=32, placement=PlacementConfig(device="cpu")),
         dtypes=DtypeConfig(compute=torch.float32),
     )
     model.quantize(CalibrationConfig(dataset=calibration, batch_size=1))
@@ -434,7 +434,7 @@ def test_last_layer_replay_materializes_lazy_shell(tiny_pangu_2l):
 
     model = GPTQModel.load(
         str(tiny_pangu_2l),
-        quant=GPTQConfig(
+        quantization=GPTQConfig(
             bits=4, group_size=32, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=True)
         ),
         dtypes=DtypeConfig(compute=torch.float32),
@@ -524,7 +524,7 @@ def test_pangu_2_layer_quantize_completes(
 
     model = GPTQModel.load(
         str(tiny_pangu_2l),
-        quant=GPTQConfig(
+        quantization=GPTQConfig(
             bits=4,
             group_size=32,
             placement=PlacementConfig(device=device),

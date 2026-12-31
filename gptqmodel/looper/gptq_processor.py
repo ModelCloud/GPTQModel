@@ -1536,7 +1536,7 @@ class GPTQProcessor(SharedInputCaptureProcessor):
                         scales=q_scales,
                         zeros=q_zeros,
                         g_idx=q_g_idx,
-                        quant=self.qcfg,
+                        quantization=self.qcfg,
                         device=module.state.get("quant_device"),
                     )
                 finally:

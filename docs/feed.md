@@ -32,7 +32,7 @@ qcfg = QuantizeConfig(
         reject_target_miss=False,
     ),
 )
-model = GPTQModel.load("Qwen/Qwen3-30B-A3B", quant=qcfg)
+model = GPTQModel.load("Qwen/Qwen3-30B-A3B", quantization=qcfg)
 model.quantize(calibration_config)
 ```
 

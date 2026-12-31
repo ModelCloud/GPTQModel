@@ -184,7 +184,7 @@ def test_image_calibration_pack_save_reload(tmp_path, quant_config):
     source = tmp_path / "source"
     _save_fixture(source, 24)
     quant = quant_config(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), fallback=None, offload=OffloadConfig(enabled=True))
-    wrapper = GPTQModel.load(str(source), quant=quant, dtypes=DtypeConfig(compute=torch.bfloat16), hub=HubConfig(offline=True))
+    wrapper = GPTQModel.load(str(source), quantization=quant, dtypes=DtypeConfig(compute=torch.bfloat16), hub=HubConfig(offline=True))
     rows = [wrapper.processor(images=_image(), return_tensors="pt",
                               text=value) for value in ("hello world", "some random words")]
     wrapper.quantize(CalibrationConfig(dataset=rows, batch_size=1, min_length=1), backend=BACKEND.TORCH)

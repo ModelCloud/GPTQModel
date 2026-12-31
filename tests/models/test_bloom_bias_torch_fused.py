@@ -21,7 +21,7 @@ class TestBloom_With_Bias_TorchFused(ModelTest):
     def test_with_torch_fused_cpu(self, backend):
         origin_model = GPTQModel.load(
             self.NATIVE_MODEL_ID,
-            quant=QuantizeConfig(),
+            quantization=QuantizeConfig(),
             backend=backend,
         )
         tokenizer = self.load_tokenizer(self.NATIVE_MODEL_ID)

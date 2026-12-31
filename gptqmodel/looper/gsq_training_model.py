@@ -517,7 +517,7 @@ def quantize_llama_gsq_model(model, documents, *, bits, group_size, gsq=None, la
     return run
 
 
-def dynamic_layer_bits(quantize_config):
+def dynamic_layer_bits(quantization):
     """Resolve a `dynamic` map into ``{decoder_layer_index: bits}`` or ``None``.
 
     A budget-constrained bit-allocation search produces one width per decoder
@@ -529,7 +529,7 @@ def dynamic_layer_bits(quantize_config):
     """
     import pcre
 
-    dynamic = getattr(quantize_config, 'dynamic', None)
+    dynamic = getattr(quantization, 'dynamic', None)
     if not dynamic:
         return None
     pattern = pcre.compile(r'^model\.layers\.(\d+)$')

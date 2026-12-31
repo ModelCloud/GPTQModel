@@ -219,7 +219,7 @@ def test_quantize_does_not_scan_named_modules_per_linear(monkeypatch, tmp_path):
         offload=OffloadConfig(enabled=True, path=str(tmp_path / 'offload')),
         auto_dtype_cast=AutoDtypeCast.OFF,
     )
-    qmodel = GPTQModel.load(str(source), quant=qcfg, dtypes=DtypeConfig(compute=torch.float16))
+    qmodel = GPTQModel.load(str(source), quantization=qcfg, dtypes=DtypeConfig(compute=torch.float16))
     qmodel.quantize(
         CalibrationConfig(
             dataset=[

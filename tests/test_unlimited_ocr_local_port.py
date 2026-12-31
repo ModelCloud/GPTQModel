@@ -471,7 +471,7 @@ def test_public_image_awq_scale_search_pack_infer_two_reloads(tmp_path, monkeypa
 
     source = source_fixture(tmp_path / "source", legacy=True, layout=layout, released_vocab=True)
     qcfg = AWQConfig(placement=PlacementConfig(device="cpu"), group_size=16, fallback=None, offload=OffloadConfig(enabled=offload))
-    loaded = GPTQModel.load(str(tmp_path / "source"), quant=qcfg, backend=BACKEND.TORCH,
+    loaded = GPTQModel.load(str(tmp_path / "source"), quantization=qcfg, backend=BACKEND.TORCH,
                             dtypes=DtypeConfig(compute=torch.float16), attn=EagerAttn())
     update_module(source, cleanup_original=False)
     expected_count = {"dense": 14, "mixed": 26, "sparse": 38}[layout]

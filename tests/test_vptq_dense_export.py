@@ -94,7 +94,7 @@ def _quantize(source, *, external_projection=None, **overrides):
     kwargs.update(overrides)
     config = VPTQConfig(**kwargs)
     model = GPTQModel.load(
-        str(source), quant=config, dtypes=DtypeConfig(compute=torch.float16), backend=BACKEND.TORCH
+        str(source), quantization=config, dtypes=DtypeConfig(compute=torch.float16), backend=BACKEND.TORCH
     )
     if external_projection is not None:
         model.model.set_submodule("transformer.h.0.self_attn.fused_qkv", external_projection)

@@ -98,7 +98,7 @@ def test_loaded_quantized_resave_preserves_bf16_non_quantized_bits(tmp_path):
     )
     model = GPTQModel.load(
         str(source_dir),
-        quant=qcfg,
+        quantization=qcfg,
         backend=BACKEND.TORCH,
     )
     model.quantize(

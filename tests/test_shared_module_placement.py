@@ -119,7 +119,7 @@ def test_real_tied_embedding_alias_public_awq_default_and_explicit_reload(tmp_pa
     tokenizer.save(source)
     wrapped = GPTQModel.load(
         str(source),
-        quant=AWQConfig(placement=PlacementConfig(device="cpu"), group_size=16, fallback=None, offload=OffloadConfig(enabled=True)),
+        quantization=AWQConfig(placement=PlacementConfig(device="cpu"), group_size=16, fallback=None, offload=OffloadConfig(enabled=True)),
         dtypes=DtypeConfig(compute=torch.float16),
         backend=BACKEND.TORCH,
     )

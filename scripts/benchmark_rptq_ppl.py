@@ -189,7 +189,7 @@ def quantize(name, args, calibration, output_dir):
     started = time.perf_counter()
     torch.cuda.reset_peak_memory_stats(args.device)
     model = GPTQModel.load(
-        args.model, quant=qcfg, dtypes=DtypeConfig.from_compute(torch.float16), hub=HubConfig(offline=args.local_files_only)
+        args.model, quantization=qcfg, dtypes=DtypeConfig.from_compute(torch.float16), hub=HubConfig(offline=args.local_files_only)
     )
     model.quantize(
         CalibrationConfig(dataset=calibration, batch_size=args.batch_size),

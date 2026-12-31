@@ -67,7 +67,7 @@ def test_aaac_tiny_model_quantize_save_reload(tmp_path, device, mixed_layouts, m
         placement=PlacementConfig(device=device),
         dynamic=dynamic,
     )
-    model = GPTQModel.load(str(source_dir), quant=qcfg, dtypes=DtypeConfig(compute=torch.bfloat16))
+    model = GPTQModel.load(str(source_dir), quantization=qcfg, dtypes=DtypeConfig(compute=torch.bfloat16))
     if mixed_layouts:
         from gptqmodel.quantization.aaac import AAAC
 

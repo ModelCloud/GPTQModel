@@ -96,7 +96,7 @@ def test_falcon_h1_checkpoint_load_preserves_fp32_a_log(tmp_path, dtype):
 
     model = GPTQModel.load(
         str(tmp_path),
-        quant=AWQConfig(bits=4, group_size=32, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=False)),
+        quantization=AWQConfig(bits=4, group_size=32, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=False)),
         backend=BACKEND.TORCH,
         dtypes=DtypeConfig(compute=dtype),
     )
@@ -151,7 +151,7 @@ def test_awq_scales_the_parallel_branch_instead_of_falling_back(tmp_path, monkey
 
     model = GPTQModel.load(
         str(tmp_path / "source"),
-        quant=AWQConfig(bits=4, group_size=32, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=False)),
+        quantization=AWQConfig(bits=4, group_size=32, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=False)),
         backend=BACKEND.TORCH,
     )
     layer0 = model.model.model.layers[0]

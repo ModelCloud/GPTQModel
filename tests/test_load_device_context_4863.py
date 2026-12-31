@@ -137,7 +137,7 @@ def _quantized_checkpoint(target: Path, family: str) -> Path:
 
     model = GPTQModel.load(
         str(source),
-        quant=GPTQConfig(bits=4, group_size=32, placement=PlacementConfig(device="cpu")),
+        quantization=GPTQConfig(bits=4, group_size=32, placement=PlacementConfig(device="cpu")),
         dtypes=DtypeConfig(compute=torch.float16),
     )
     rows = []

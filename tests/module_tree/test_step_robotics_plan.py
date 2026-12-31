@@ -65,7 +65,7 @@ def test_every_decoder_weight_has_an_owner_and_only_linears_are_quantized():
         StepRoboticsQModel, model, cleanup_original=False
     )
     wrapper = StepRoboticsQModel(
-        model=model, quantized=False, quantize_config=None
+        model=model, quantized=False, quantization=None
     )
     plan = wrapper.module_plan()
     quantized = {

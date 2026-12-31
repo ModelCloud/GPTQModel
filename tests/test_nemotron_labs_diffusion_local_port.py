@@ -557,7 +557,7 @@ def test_public_awq_pack_infer_two_safetensors_cycles(tmp_path, paradigm, offloa
                                                                      "post_attn_layernorm.weight"))}
     marker = hostile_checkpoint(path, model)
     config = AWQConfig(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=offload), fallback=None)
-    loaded = GPTQModel.load(str(path), quant=config, backend=BACKEND.TORCH,
+    loaded = GPTQModel.load(str(path), quantization=config, backend=BACKEND.TORCH,
                            dtypes=DtypeConfig(compute=torch.float16), attn=EagerAttn())
     rows = [{"input_ids": torch.tensor([[1, 4, 7, 9, 10, 12, 15, 2]]), "attention_mask": torch.ones(1, 8, dtype=torch.long)},
             {"input_ids": torch.tensor([[1, 3, 6, 8, 11, 13, 16, 2]]), "attention_mask": torch.ones(1, 8, dtype=torch.long)}]

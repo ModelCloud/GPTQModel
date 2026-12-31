@@ -46,7 +46,7 @@ class _SelectorQModel(BaseQModel):
     seen_trees = []
 
     @classmethod
-    def should_quantize_module(cls, model, module_name, module, quantize_config):
+    def should_quantize_module(cls, model, module_name, module, quantization):
         cls.seen_trees.append(base_module._module_tree_for_class(cls))
         return module_name != "model.layers.1.self_attn.o_proj"
 

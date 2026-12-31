@@ -48,7 +48,7 @@ class Qwen2VLTextQModel(Qwen2VLQModel):
     conversation_calibration = False
 
     @classmethod
-    def _resolve_effective_module_tree(cls, model, quantize_config, detector=None):
+    def _resolve_effective_module_tree(cls, model, quantization, detector=None):
         # The headless tree is fixed; a requested `module_tree` is not applied.
         return copy.deepcopy(cls.module_tree)
 

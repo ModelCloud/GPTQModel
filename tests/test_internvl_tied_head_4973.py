@@ -155,7 +155,7 @@ def _calibration():
 def _load(src):
     return GPTQModel.load(
         str(src),
-        quant=GPTQConfig(bits=4, group_size=32, offload=OffloadConfig(enabled=True)),
+        quantization=GPTQConfig(bits=4, group_size=32, offload=OffloadConfig(enabled=True)),
         placement=PlacementConfig(device="cpu"),
         dtypes=DtypeConfig(compute=torch.float16),
     )

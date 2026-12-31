@@ -41,7 +41,7 @@ def test_real_checkpoint_owners_and_moe_consumers(layout):
     config = tiny_config(layout, num_nextn_predict_layers=1)
     with torch.device("meta"):
         model = definition.loader.build(config)
-    wrapper = definition(model=model, quantized=False, quantize_config=None)
+    wrapper = definition(model=model, quantized=False, quantization=None)
     plan = wrapper.module_plan()
     declared = {p for block in definition.simple_layer_modules(config, SimpleNamespace(dynamic=None)) for p in block}
     for layer in model.model.layers:
@@ -77,7 +77,7 @@ def test_awq_empty_policy_runs_real_plain_quantization_and_packing(layout, monke
     torch.manual_seed(19)
     config = tiny_config(layout, intermediate_size=32, moe_intermediate_size=16, v_head_dim=8)
     model = BailingForCausalLM(config).to(torch.bfloat16).eval()
-    definition = BailingMoeQModel(model=model, quantized=False, quantize_config=None)
+    definition = BailingMoeQModel(model=model, quantized=False, quantization=None)
     processor = _processor(model)
     processor.gptq_model = definition
     processor.qcfg = AWQConfig(group_size=-1, placement=PlacementConfig(device="cpu"))
@@ -163,7 +163,7 @@ def test_pinned_full_checkpoint_index_ownership_on_meta(layout, expected_count):
 def test_calibration_replay_matches_every_native_layer_including_mtp(layout):
     torch.manual_seed(81)
     model = BailingForCausalLM(tiny_config(layout, num_nextn_predict_layers=2)).eval()
-    wrapper = BailingMoeQModel(model=model, quantized=False, quantize_config=None)
+    wrapper = BailingMoeQModel(model=model, quantized=False, quantization=None)
     ids = torch.tensor([[0, 3, 8, 9, 4], [6, 8, 7, 5, 9]])
     mask = (ids != 0).long()
     positions = torch.arange(ids.shape[1])[None].expand(ids.shape[0], -1)

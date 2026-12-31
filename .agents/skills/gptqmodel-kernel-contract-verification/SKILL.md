@@ -13,6 +13,12 @@ Treat the declarations as authoritative. Never add parallel support flags.
 Check structural traits against the implementation, preserve format priorities,
 and validate runtime restrictions with the selector. Follow
 `docs/kernel-contract.md`, regenerate with `python -m scripts.kernel_capabilities`
+
+Use `quantization=` for weight recipes and KV compression settings. Preserve
+`model.quantize_config` and checkpoint keys. Check method declarations against
+the config factory and attention restrictions against `ATTN_REGISTRY`. Exercise
+new routes in `tests/test_capability_resolver.py` and qualify accelerator
+claims with `tests/test_attn_gpu_capabilities.py` and the affected kernel tests.
 and run `python -m pytest tests/test_kernel_capabilities.py` with affected dispatch tests.
 
 - For CUDA migrations, verify the native path without Triton installed and

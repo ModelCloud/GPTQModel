@@ -298,7 +298,7 @@ def _write_tiny_rtn_checkpoint(tmp_path: Path) -> Path:
 
     qcfg = RTNConfig(bits=4, group_size=32, offload=OffloadConfig(enabled=False), placement=PlacementConfig(device="cpu"))
     model = GPTQModel.load(
-        str(source), quant=qcfg, backend=BACKEND.GPTQ_TORCH
+        str(source), quantization=qcfg, backend=BACKEND.GPTQ_TORCH
     )
     model.quantize(backend=BACKEND.GPTQ_TORCH)
     model.save(str(checkpoint))

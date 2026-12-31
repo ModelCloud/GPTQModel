@@ -437,7 +437,7 @@ def _build_writer_from_real_model_config(model_local_path, expected_out_of_model
     instance = model_definition(
         model=model,
         quantized=True,
-        quantize_config=_DummyQuantizeConfig(),
+        quantization=_DummyQuantizeConfig(),
         tokenizer=None,
         qlinear_kernel=_DummyKernel(),
         load_quantized_model=False,

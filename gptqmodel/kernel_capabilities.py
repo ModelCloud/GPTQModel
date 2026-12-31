@@ -104,6 +104,22 @@ class Compatibility:
     def compatible(self) -> bool:
         return not self.issues
 
+    @property
+    def selected_kernel(self) -> type | None:
+        return self.kernel
+
+    @property
+    def recommendations(self) -> tuple[str, ...]:
+        guidance = {
+            "device": "Select a visible device ordinal or use CPU.",
+            "model": "Check list_models() and the architecture attention routes.",
+            "attn": "Check attn_capabilities() or select AutoAttn().",
+            "kv": "Check KVCacheConfig and the model cache layout.",
+            "quantization": "Check method_capabilities() and supply each setting once.",
+            "kernel": "Filter list_kernels() by device, format, bits and dtype.",
+        }
+        return tuple(guidance[issue.component] for issue in self.issues)
+
     def explain(self) -> str:
         return "\n".join(f"{issue.component}: {issue.reason}" for issue in self.issues) or "compatible"
 

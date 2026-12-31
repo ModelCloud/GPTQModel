@@ -641,7 +641,7 @@ def test_public_awq_scaled_all_owners_pack_infer_and_two_reloads(tmp_path, versi
         llada_version=version,
         backend=BACKEND.TORCH,
         dtypes=DtypeConfig(compute=torch.float16),
-        quant=AWQConfig(placement=PlacementConfig(device="cpu"), group_size=16, fallback=None, offload=OffloadConfig(enabled=offload)),
+        quantization=AWQConfig(placement=PlacementConfig(device="cpu"), group_size=16, fallback=None, offload=OffloadConfig(enabled=offload)),
     )
     assert wrapper.model.config.llada_version == version
     # Offloaded loads keep weights lazy, so snapshot the saved source norms.
@@ -821,7 +821,7 @@ def test_default_lazy_offload_preserves_strict_fp32_nonzero_bias(tmp_path, dtype
         str(tmp_path),
         dtypes=DtypeConfig(compute=dtype),
         backend=BACKEND.TORCH,
-        quant=AWQConfig(placement=PlacementConfig(device="cpu"), group_size=16, fallback=None),
+        quantization=AWQConfig(placement=PlacementConfig(device="cpu"), group_size=16, fallback=None),
     )
     calibration = [
         {

@@ -133,7 +133,7 @@ def test_vit_hybrid_nested_quantization(tmp_path, recipe, features):
         with pytest.raises(ValueError, match="vit-hybrid does not support"):
             GPTQModel.load(source, attn=Flash2Attn(), placement=PlacementConfig(device="cpu"), hub=HubConfig(offline=True))
     quant = recipe(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), fallback=None)
-    wrapped = GPTQModel.load(tmp_path, quant=quant, hub=HubConfig(subfolder="nested", offline=True), **options)
+    wrapped = GPTQModel.load(tmp_path, quantization=quant, hub=HubConfig(subfolder="nested", offline=True), **options)
     definition = ViTHybridFeaturesQModel if features else ViTHybridQModel
     assert type(wrapped) is definition
     assert wrapped.model.base_model.encoder.layers[0].self_attn.config._attn_implementation == attn.implementation

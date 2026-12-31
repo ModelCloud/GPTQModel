@@ -15,7 +15,7 @@ class _DummyModel(ModelDouble):
         super().__init__(
             support_batch_quantize=False,
             write_shared_kv_cache=write_shared_kv_cache,
-            quantize_config=types.SimpleNamespace(
+            quantization=types.SimpleNamespace(
                 placement=PlacementConfig(device=torch.device("cpu"), compute_device_filter=compute_device_filter),
                 dense_vram_strategy="exclusive",
                 dense_vram_strategy_devices=None,
@@ -126,7 +126,7 @@ def test_compute_device_filter_applies_to_forward_devices(monkeypatch):
 class _ForwardStubLooper:
     def __init__(self, compute_device_filter):
         self.gptq_model = ModelDouble(
-            quantize_config=SimpleNamespace(
+            quantization=SimpleNamespace(
                 placement=PlacementConfig(compute_device_filter=compute_device_filter),
                 auto_forward_data_parallel=True,
             ),

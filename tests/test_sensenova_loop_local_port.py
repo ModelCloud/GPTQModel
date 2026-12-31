@@ -564,7 +564,7 @@ def test_public_awq_quantizes_shared_linears_keeps_routers_and_aux_tensors(tmp_p
     source = tmp_path / "source"
     original, marker = write_checkpoint(source)
     qcfg = AWQConfig(placement=PlacementConfig(device="cpu"), group_size=16, fallback=None)
-    loaded = GPTQModel.load(str(source), quant=qcfg, backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16))
+    loaded = GPTQModel.load(str(source), quantization=qcfg, backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16))
     calibration = [{"input_ids": torch.tensor([[4, 5, 6, 7, 6, 5, 4, 7, 9, 11]]),
                     "attention_mask": torch.ones(1, 10, dtype=torch.long)}]
     loaded.quantize(CalibrationConfig(dataset=calibration, batch_size=1, min_length=1), backend=BACKEND.TORCH)

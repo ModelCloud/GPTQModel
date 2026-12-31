@@ -458,7 +458,7 @@ def test_plain_only_variant_still_quantizes_and_packs(tiny_llama, tmp_path):
         fallback=None,
     )
     wrapper = GPTQModel.load(
-        tiny_llama, quant=config, dtypes=DtypeConfig(compute=torch.float16), backend=BACKEND.TORCH
+        tiny_llama, quantization=config, dtypes=DtypeConfig(compute=torch.float16), backend=BACKEND.TORCH
     )
     # The concrete layer variant declares that no fold is qualified.
     wrapper.awq_fold_declarations = lambda layer: []

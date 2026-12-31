@@ -490,7 +490,7 @@ def test_public_image_awq_capture_all_linears_and_two_exact_roundtrips(tmp_path,
         "self_attn.q", "self_attn.k", "self_attn.v", "self_attn.out",
         "mlp.gate", "mlp.up", "mlp.down")}
     dense = {k: v.clone() for k, v in model.state_dict().items() if k not in quantized_weights}
-    wrapper = GPTQModel.load(str(tmp_path), quant=AWQConfig(
+    wrapper = GPTQModel.load(str(tmp_path), quantization=AWQConfig(
         placement=PlacementConfig(device="cpu"), group_size=16, fallback=None, offload=OffloadConfig(enabled=offload, path=str(tmp_path / 'offload'))), backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16))
     image = Image.fromarray(np.arange(192, dtype=np.uint8).reshape(8, 8, 3))
     calibration = [[{"role": "user", "content": [{"type": "image", "image": image},

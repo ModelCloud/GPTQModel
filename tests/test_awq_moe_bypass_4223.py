@@ -205,7 +205,7 @@ def test_awq_bypass_replay_scales_every_expert(tmp_path: Path, monkeypatch, capl
     )
     model = GPTQModel.load(
         str(model_dir),
-        quant=quantize_config,
+        quantization=quantize_config,
         backend=BACKEND.TORCH,
     )
     with caplog.at_level(logging.WARNING):

@@ -14,21 +14,21 @@ Quantize("gptq:int4", model="Qwen/Qwen3-0.6B", data=texts).Run().save("Qwen3-0.6
 `texts` is a list of a few hundred representative texts. Everything else has a default.
 You write out a setting only to change it.
 
-## Coming from `GPTQModel.load(quant=...)`
+## Coming from `GPTQModel.load(quantization=...)`
 
 The earlier form keeps working, and both produce the same checkpoint:
 
 ```python
 from gptqmodel import CalibrationConfig, GPTQConfig, GPTQModel
 
-model = GPTQModel.load(src="Qwen/Qwen3-0.6B", quant=GPTQConfig(bits=4, group_size=128))
+model = GPTQModel.load(src="Qwen/Qwen3-0.6B", quantization=GPTQConfig(bits=4, group_size=128))
 model.quantize(CalibrationConfig(dataset=texts, batch_size=1))
 model.save(dst="Qwen3-0.6B-GPTQ-4bit")
 ```
 
 | Before | Now |
 | --- | --- |
-| `GPTQModel.load(src=M, quant=Q)` | `Quantize(Q, model=M, ...)` |
+| `GPTQModel.load(src=M, quantization=Q)` | `Quantize(Q, model=M, ...)` |
 | `GPTQConfig(bits=4, group_size=128)` | `"gptq:int4"` |
 | `CalibrationConfig(dataset=texts)` | `data=texts` |
 | Load options: `device=`, `dtypes=`, `backend=`, `placement=` | The same names on `Quantize(...)` |

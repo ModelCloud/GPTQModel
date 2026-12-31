@@ -65,7 +65,7 @@ def decode(path, input_ids):
         backend="paged",
         tokens_per_page=16,
         radix=RadixConfig(max_pages=256, max_state_bytes=1 << 30, partial_prefix=True),
-        quant=SealKVConfig(bits=KVBitsConfig(key=4, value=3)),
+        quantization=SealKVConfig(bits=KVBitsConfig(key=4, value=3)),
     )
     model = GPTQModel.load(path, kv=policy)
     packed = model.generate(input_ids, max_new_tokens=32, do_sample=False)
@@ -121,7 +121,7 @@ MLX supports dynamic policies only.
 ### Quantization and ownership
 
 Both codecs use `bits=KVBitsConfig(key=4, value=4)` by default. Set
-`quant=None` to request dense KV explicitly.
+`quantization=None` to request dense KV explicitly.
 
 Paged SealKV seals each completed page after the forward succeeds. It stores
 packed codes, means, steps and scales. Unlike the ordinary generation cache,

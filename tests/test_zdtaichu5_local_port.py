@@ -413,7 +413,7 @@ def test_public_image_awq_scale_search_pack_infer_and_two_exact_cycles(
     source = ZDTaichu5_0_ForConditionalGeneration(public_config(layout=layout, kv_heads=kv_heads, bias=bias)).eval()
     source.save(tmp_path)
     release_assets(tmp_path)
-    model = GPTQModel.load(str(tmp_path), quant=AWQConfig(
+    model = GPTQModel.load(str(tmp_path), quantization=AWQConfig(
         placement=PlacementConfig(device="cpu"), bits=4, group_size=16, fallback=None, offload=OffloadConfig(enabled=offload, path=str(tmp_path / 'offloaded')),
     ), backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16))
     image = Image.frombytes("RGB", (16, 16), bytes(range(256)) * 3)

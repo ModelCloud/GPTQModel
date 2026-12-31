@@ -485,7 +485,7 @@ def test_public_awq_scales_and_quantizes_only_text_linears_and_reloads(tmp_path,
 
     source = tiny_model(kv_heads=kv_heads, bias=bias).half()
     write_checkpoint(tmp_path, source)
-    wrapper = GPTQModel.load(str(tmp_path), quant=AWQConfig(placement=PlacementConfig(device="cpu"), group_size=16, fallback=None),
+    wrapper = GPTQModel.load(str(tmp_path), quantization=AWQConfig(placement=PlacementConfig(device="cpu"), group_size=16, fallback=None),
                             backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16))
     # Fold sources (ffn_norm, conv-layer operator_norm) absorb AWQ scales; every
     # other norm, the attention head gate and the depthwise kernel stay exact.

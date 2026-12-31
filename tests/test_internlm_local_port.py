@@ -274,7 +274,7 @@ def test_internlm_awq_scale_search_quantizes_every_linear_and_reloads(tmp_path, 
     model.save(tmp_path)
     _write_release_tokenizer(tmp_path)
     qcfg = AWQConfig(placement=PlacementConfig(device="cpu"), group_size=16, fallback=None)
-    wrapper = GPTQModel.load(str(tmp_path), quant=qcfg, backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16))
+    wrapper = GPTQModel.load(str(tmp_path), quantization=qcfg, backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16))
     applied = []
     original_apply_scale = awq_processor.apply_scale
 

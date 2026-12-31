@@ -68,7 +68,7 @@ config = DuQuantConfig(
     smoothing=True,
     device="cuda:0",
 )
-model = GPTQModel.load("Qwen/Qwen2.5-0.5B-Instruct", quant=config)
+model = GPTQModel.load("Qwen/Qwen2.5-0.5B-Instruct", quantization=config)
 model.quantize(calibration, backend="duquant_torch")
 ```
 

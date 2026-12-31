@@ -91,7 +91,7 @@ def _run(method: str, calibration, args: argparse.Namespace, round_index: int) -
     started = time.perf_counter()
     model = GPTQModel.load(
         args.model,
-        quant=config,
+        quantization=config,
         dtypes=DtypeConfig.from_compute(torch.bfloat16),
         placement=PlacementConfig(device=args.device),
         attn=AttnConfig(args.attention),

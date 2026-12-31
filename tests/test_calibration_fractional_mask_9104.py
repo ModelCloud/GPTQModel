@@ -21,7 +21,7 @@ def test_fractional_positive_calibration_mask_keeps_the_same_hessian_rows(tmp_pa
 
     def quantize(positive_value):
         config = QuantizeConfig(bits=4, group_size=32, placement=PlacementConfig(device=device), offload=OffloadConfig(enabled=False))
-        model = GPTQModel.load(str(native), quant=config, backend=BACKEND.TORCH)
+        model = GPTQModel.load(str(native), quantization=config, backend=BACKEND.TORCH)
         masks = torch.ones_like(rows, dtype=torch.float32)
         masks[:, 0] = 0
         masks[:, 1:7] = positive_value

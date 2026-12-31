@@ -153,7 +153,7 @@ def _quantize_format(base: Path, destination: Path, name: str) -> None:
     qcfg, backend = formats[name]
     model = GPTQModel.load(
         str(base),
-        quant=qcfg,
+        quantization=qcfg,
         backend=backend,
         dtypes=DtypeConfig(compute=torch.float16),
         attn=EagerAttn(),

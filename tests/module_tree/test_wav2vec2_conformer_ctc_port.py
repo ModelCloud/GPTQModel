@@ -177,7 +177,7 @@ def test_ctc_round_trip(tmp_path, checkpoint, method):
     quant = method(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=method is GPTQConfig))
     if method is AWQConfig:
         quant.fallback = None
-    model = GPTQModel.load(tmp_path, quant=quant, dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH)
+    model = GPTQModel.load(tmp_path, quantization=quant, dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH)
     assert type(model) is Wav2Vec2ConformerCTCQModel
     if checkpoint.config.position_mode == "rotary":
         frequencies = checkpoint.state_dict()[ROTARY_KEY]
@@ -239,7 +239,7 @@ def test_standalone_conformer_features(tmp_path, checkpoint, method):
 
     options = {"dtypes": DtypeConfig(compute=torch.bfloat16), "backend": BACKEND.TORCH, "attn": SDPAttn()}
     quant = method(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=method is GPTQConfig), fallback=None)
-    model = GPTQModel.load(tmp_path, quant=quant, **options)
+    model = GPTQModel.load(tmp_path, quantization=quant, **options)
     rows = [model.processor(signal, sampling_rate=16000) for signal in waveforms()]
     model.quantize(CalibrationConfig(dataset=rows, batch_size=1, min_length=1), backend=BACKEND.TORCH)
     model.save(tmp_path / "packed")

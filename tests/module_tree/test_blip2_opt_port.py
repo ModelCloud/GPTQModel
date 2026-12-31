@@ -204,7 +204,7 @@ def test_quantization_selects_opt_and_preserves_image_queries(checkpoint, tmp_pa
     source, queries, image_id = checkpoint
     quant = quantizer(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=quantizer is GPTQConfig))
     quant.fallback = None
-    model = GPTQModel.load(source, quant=quant, dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH)
+    model = GPTQModel.load(source, quantization=quant, dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH)
     assert type(model) is Blip2QModel
     rows = [model.processor(images=Image.new("RGB", (31, 24), color), text="two birds are on a rock", return_tensors="pt")
             for color in ("red", "green")]

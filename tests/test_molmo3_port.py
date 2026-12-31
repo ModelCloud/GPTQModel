@@ -171,7 +171,7 @@ def test_molmo3_awq_plain_quantization_packs_the_language_decoder(tmp_path):
 
     quantize_config = AWQConfig(bits=4, group_size=-1, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=False), fallback=None)
     model = GPTQModel.load(
-        str(tmp_path), quant=quantize_config, dtypes=DtypeConfig(compute=torch.float16), backend=BACKEND.AWQ_TORCH, attn=EagerAttn(),
+        str(tmp_path), quantization=quantize_config, dtypes=DtypeConfig(compute=torch.float16), backend=BACKEND.AWQ_TORCH, attn=EagerAttn(),
     )
     expected = {
         name for name, module in model.model.named_modules()

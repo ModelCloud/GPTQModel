@@ -193,7 +193,7 @@ def test_qwen2_audio_module_tree_covers_decoder_paths():
     config = _tiny_qwen2_audio_config()
     layer_modules = Qwen2AudioGPTQ.simple_layer_modules(
         model_config=config,
-        quantize_config=SimpleNamespace(dynamic=None),
+        quantization=SimpleNamespace(dynamic=None),
     )
 
     assert layer_modules == [
@@ -388,7 +388,7 @@ def test_tiny_qwen2_audio_gptq_quantization_smoke(tmp_path):
 
     model = GPTQModel.load(
         str(model_dir),
-        quant=QuantizeConfig(bits=4, group_size=32, desc_act=False, placement=PlacementConfig(device="cpu")),
+        quantization=QuantizeConfig(bits=4, group_size=32, desc_act=False, placement=PlacementConfig(device="cpu")),
         backend=BACKEND.TORCH,
     )
     model.quantize(

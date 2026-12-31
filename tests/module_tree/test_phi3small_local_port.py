@@ -58,7 +58,7 @@ def _model_and_layers():
 
 def test_phi3small_plan_owns_every_decoder_weight():
     config, model, layers = _model_and_layers()
-    wrapper = Phi3SmallQModel(model=model, quantized=False, quantize_config=None)
+    wrapper = Phi3SmallQModel(model=model, quantized=False, quantization=None)
     plan = wrapper.module_plan()
     declared = [entry for block in wrapper.simple_layer_modules(config, QC) for entry in block]
 
@@ -87,7 +87,7 @@ def test_phi3small_plan_owns_every_decoder_weight():
 
 def test_phi3small_awq_policy_is_limited_to_norm_inputs():
     _, model, layers = _model_and_layers()
-    wrapper = Phi3SmallQModel(model=model, quantized=False, quantize_config=None)
+    wrapper = Phi3SmallQModel(model=model, quantized=False, quantization=None)
     for layer_index, layer in enumerate(layers):
         folds = wrapper.awq_fold_declarations(layer)
         assert [(fold.source, fold.targets) for fold in folds] == [
@@ -104,7 +104,7 @@ def test_phi3small_neutral_norm_folds_preserve_full_model_output(layer_index):
     torch.manual_seed(19)
     config = _config()
     model = Phi3SmallForCausalLM(config).eval()
-    wrapper = Phi3SmallQModel(model=model, quantized=False, quantize_config=None)
+    wrapper = Phi3SmallQModel(model=model, quantized=False, quantization=None)
     ids = torch.tensor([[5, 7, 9, 11, 13, 15, 17, 19]])
     with torch.inference_mode():
         reference = model(ids, use_cache=False).logits.clone()

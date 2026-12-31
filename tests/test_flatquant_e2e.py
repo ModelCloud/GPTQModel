@@ -61,7 +61,7 @@ def _calibration():
 def test_flatquant_failed_quantization_releases_packed_replay(tmp_path, monkeypatch):
     source_dir = _tiny_model_dir(tmp_path)
     qcfg = FlatQuantConfig(group_size=8, epochs=0, transform_init="identity", placement=PlacementConfig(device="cpu"))
-    model = GPTQModel.load(str(source_dir), quant=qcfg, dtypes=DtypeConfig(compute=torch.float32))
+    model = GPTQModel.load(str(source_dir), quantization=qcfg, dtypes=DtypeConfig(compute=torch.float32))
     process = FlatQuantProcessor.process
     captured = []
 
@@ -96,7 +96,7 @@ def test_flatquant_tiny_model_quantize_save_reload(tmp_path, a_bits):
         offload=OffloadConfig(enabled=False),
         placement=PlacementConfig(device="cpu"),
     )
-    model = GPTQModel.load(str(source_dir), quant=qcfg, dtypes=DtypeConfig(compute=torch.float32))
+    model = GPTQModel.load(str(source_dir), quantization=qcfg, dtypes=DtypeConfig(compute=torch.float32))
     model.quantize(
         CalibrationConfig(dataset=_calibration(), batch_size=1, min_length=1),
         backend=BACKEND.FLATQUANT_TORCH,
@@ -209,7 +209,7 @@ def test_flatquant_quantizes_moe_with_unobserved_experts(tmp_path, fallback):
     source = tmp_path / "source"
     _build_tiny_qwen3_moe_fixture(source, num_experts=8, num_experts_per_tok=1)
     qcfg = FlatQuantConfig(epochs=0, transform_init="identity", placement=PlacementConfig(device="cpu"), fallback=fallback)
-    model = GPTQModel.load(str(source), quant=qcfg, dtypes=DtypeConfig(compute=torch.float32))
+    model = GPTQModel.load(str(source), quantization=qcfg, dtypes=DtypeConfig(compute=torch.float32))
     # Four tokens with top-1 routing cannot cover all eight experts.
     calibration = _calibration()[:1]
     input_ids = calibration[0]["input_ids"]

@@ -79,8 +79,8 @@ class LocateAnythingQModel(BaseQModel):
         )
 
     @classmethod
-    def _resolve_effective_module_tree(cls, model, quantize_config, detector=None):
-        tree = super()._resolve_effective_module_tree(model, quantize_config, detector=detector)
+    def _resolve_effective_module_tree(cls, model, quantization, detector=None):
+        tree = super()._resolve_effective_module_tree(model, quantization, detector=detector)
         config = getattr(model, "config", None)
         if getattr(getattr(config, "text_config", None), "model_type", None) == "qwen3":
             tree[-1]["self_attn"] = tuple(dict.fromkeys(("q_norm:!", "k_norm:!", *tree[-1]["self_attn"])))

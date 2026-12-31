@@ -235,7 +235,7 @@ def _package_gguf(config: GGUFPackageConfig) -> Path:
         plan = _plan_tensors(
             reader=reader,
             tensor_map=tensor_map,
-            quantize_config=quantize_config,
+            quantization=quantize_config,
             spec=spec,
             graph=graph,
             model_config=model_config,
@@ -256,7 +256,7 @@ def _package_gguf(config: GGUFPackageConfig) -> Path:
             name=_model_name(config, model_config, model_dir),
             file_type=_file_type(gguf, quantize_config, config.file_type),
             generation_config=_load_generation_config(model_dir, model_config),
-            quantize_config=quantize_config,
+            quantization=quantize_config,
         )
     log.info(
         "package: wrote %s (%d tensors, %d derived buffers skipped)",
@@ -489,10 +489,10 @@ def _map_name(tensor_map: Any, canonical_map: Any, hf_name: str) -> Optional[str
     return tensor_map.get_name(hf_name, try_suffixes=(".weight", ".bias"))
 
 
-def _module_alias(quantize_config: Any, module: str) -> str:
+def _module_alias(quantization: Any, module: str) -> str:
     from ..quantization.config import clone_weight_only_config_for_module
 
-    return clone_weight_only_config_for_module(quantize_config, module).runtime_bits.to_string()
+    return clone_weight_only_config_for_module(quantization, module).runtime_bits.to_string()
 
 
 def _check_shape(
@@ -530,7 +530,7 @@ def _plan_tensors(
     *,
     reader: _ShardReader,
     tensor_map: Any,
-    quantize_config: Any,
+    quantization: Any,
     spec: ArchSpec,
     graph: Optional[TargetGraph],
     model_config: Mapping[str, Any],
@@ -570,7 +570,7 @@ def _plan_tensors(
             if gguf_name is None:
                 unmapped.append(name)
                 continue
-            alias = _module_alias(quantize_config, module)
+            alias = _module_alias(quantization, module)
             qtype = _GGUF_BITS_ALIAS_TO_TENSOR_QTYPE.get(alias)
             if qtype is None:
                 raise UnsupportedQuantTypeError(
@@ -725,10 +725,10 @@ def _model_name(config: GGUFPackageConfig, model_config: Mapping[str, Any], mode
     return os.path.basename(os.path.normpath(model_dir)) or "model"
 
 
-def _file_type(gguf: Any, quantize_config: Any, override: int) -> int:
+def _file_type(gguf: Any, quantization: Any, override: int) -> int:
     if override >= 0:
         return override
-    alias = quantize_config.runtime_bits.to_string()
+    alias = quantization.runtime_bits.to_string()
     member = getattr(gguf.LlamaFileType, f"MOSTLY_{alias.upper()}", None)
     return int(member) if member is not None else -1
 
@@ -758,7 +758,7 @@ def _write_gguf(
     name: str,
     file_type: int,
     generation_config: Mapping[str, Any],
-    quantize_config: Any,
+    quantization: Any,
 ) -> None:
     parent = os.path.dirname(out) or "."
     handle, temp_name = tempfile.mkstemp(prefix=".gguf-package-", suffix=".gguf", dir=parent)
@@ -778,7 +778,7 @@ def _write_gguf(
                 name=name,
                 file_type=file_type,
                 generation_config=generation_config,
-                quantize_config=quantize_config,
+                quantization=quantization,
             )
             for tensor in plan.tensors:
                 _add_tensor_info(writer, gguf, tensor)
@@ -822,7 +822,7 @@ def _add_metadata(
     name: str,
     file_type: int,
     generation_config: Mapping[str, Any],
-    quantize_config: Any,
+    quantization: Any,
 ) -> None:
     writer.add_name(name)
     if file_type >= 0:
@@ -831,7 +831,7 @@ def _add_metadata(
     writer.add_custom_alignment(config.alignment)
     # Generated provenance, written before the duplicate check below so a
     # caller's ``metadata`` cannot replace what produced the file.
-    _add_gptqmodel_fingerprint(writer, quantize_config)
+    _add_gptqmodel_fingerprint(writer, quantization)
 
     writer.add_block_count(n_blocks)
     if graph is not None:
@@ -885,7 +885,7 @@ def _add_metadata(
         _add_scalar(writer, key, value)
 
 
-def _add_gptqmodel_fingerprint(writer: Any, quantize_config: Any) -> None:
+def _add_gptqmodel_fingerprint(writer: Any, quantization: Any) -> None:
     """Write the GPT-QModel provenance keys llama.cpp ignores.
 
     ``gptqmodel.version`` is the packaging version, while
@@ -904,7 +904,7 @@ def _add_gptqmodel_fingerprint(writer: Any, quantize_config: Any) -> None:
     if commit:
         writer.add_string(FINGERPRINT_COMMIT_KEY, commit)
 
-    quantizers = quantize_config.meta_get(META_FIELD_QUANTIZER)
+    quantizers = quantization.meta_get(META_FIELD_QUANTIZER)
     if isinstance(quantizers, str):
         quantizers = [quantizers]
     quantizers = [entry for entry in (quantizers or ()) if isinstance(entry, str) and entry]

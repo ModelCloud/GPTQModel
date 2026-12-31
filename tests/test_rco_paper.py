@@ -301,7 +301,7 @@ def test_projection_materialization_packed_bytes_and_save_reload(tmp_path):
     tokenizer.save(tmp_path / 'dense')
     config = GPTQConfig(bits=2, group_size=32, format=FORMAT.GPTQ_V2, act_group_aware=False,
                         placement=PlacementConfig(device='cpu'), offload=OffloadConfig(enabled=False))
-    wrapper = LlamaQModel(model=model, quantized=False, quantize_config=config,
+    wrapper = LlamaQModel(model=model, quantized=False, quantization=config,
                           tokenizer=tokenizer, model_local_path=str(tmp_path / 'dense'))
     for width in (2, 3):
         quantize_llama_gsq_model(copy.deepcopy(model), [{'input_ids': list(range(1, 9))}],

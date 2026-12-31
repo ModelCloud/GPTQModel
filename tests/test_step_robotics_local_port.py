@@ -893,7 +893,7 @@ def test_tiny_gptq_calibration_pack_save_reload_and_generation():
     )
     model = GPTQModel.load(
         str(source),
-        quant=quantize_config,
+        quantization=quantize_config,
         dtypes=DtypeConfig(compute=torch.float16),
         backend=BACKEND.TORCH,
         attn=EagerAttn(),

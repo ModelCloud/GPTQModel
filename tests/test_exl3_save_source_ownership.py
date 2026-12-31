@@ -69,7 +69,7 @@ def exl3_source(tmp_path):
     expected = _add_auxiliary_weights(source)
 
     qcfg = EXL3Config(bits=3, offload=OffloadConfig(enabled=True, path=str(tmp_path / 'offload')))
-    model = GPTQModel.load(str(source), quant=qcfg, placement=PlacementConfig(device="cuda:0"), dtypes=DtypeConfig(compute=torch.float16))
+    model = GPTQModel.load(str(source), quantization=qcfg, placement=PlacementConfig(device="cuda:0"), dtypes=DtypeConfig(compute=torch.float16))
     tokens = torch.randint(4, 128, (8, 32), generator=torch.Generator().manual_seed(119)).tolist()
     dataset = [{"input_ids": row, "attention_mask": [1] * len(row)} for row in tokens]
     model.quantize(CalibrationConfig(dataset=dataset, batch_size=2))

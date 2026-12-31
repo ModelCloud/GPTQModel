@@ -87,7 +87,7 @@ class TestQuantization(ModelTest):
 
         model = GPTQModel.load(
             self.pretrained_model_id,
-            quant=quantize_config,
+            quantization=quantize_config,
         )
         model.quantize(
             CalibrationConfig(

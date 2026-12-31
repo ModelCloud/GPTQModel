@@ -263,7 +263,7 @@ def test_public_awq_scale_search_all_linears_and_two_exact_reloads(tmp_path, kvh
     model.save(tmp_path)
     _assets(tmp_path)
     qcfg = AWQConfig(placement=PlacementConfig(device="cpu"), group_size=16, fallback=None, offload=OffloadConfig(enabled=offload))
-    wrapper = GPTQModel.load(str(tmp_path), quant=qcfg, backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16),
+    wrapper = GPTQModel.load(str(tmp_path), quantization=qcfg, backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16),
                             attn=EagerAttn())
     calibration = [{"input_ids": torch.tensor([[4, 25718, 32471, 5, 9, 10, 11, 12]]),
                     "attention_mask": torch.ones(1, 8, dtype=torch.long)} for _ in range(2)]

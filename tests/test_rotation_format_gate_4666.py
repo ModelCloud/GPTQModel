@@ -104,7 +104,7 @@ def test_macaq_keeps_its_per_layer_rotation():
     assert config.model_rotation is None
 
 
-def _build_qmodel(tmp_path: Path, quantize_config) -> LlamaQModel:
+def _build_qmodel(tmp_path: Path, quantization) -> LlamaQModel:
     source = tmp_path / "source"
     config = LlamaConfig(
         vocab_size=32,
@@ -133,7 +133,7 @@ def _build_qmodel(tmp_path: Path, quantize_config) -> LlamaQModel:
         model=model,
         quantized=False,
         tokenizer=tokenizer,
-        quantize_config=quantize_config,
+        quantization=quantization,
         model_local_path=str(source),
     )
 

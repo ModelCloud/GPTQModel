@@ -254,7 +254,7 @@ def test_real_qwen25_awq_gemv_greedy_decode_stays_finite(tmp_path):
     )
     model = GPTQModel.load(
         str(QWEN25_DENSE_PATH),
-        quant=quantize_config,
+        quantization=quantize_config,
         backend=BACKEND.AWQ_GEMV,
         placement=PlacementConfig(device="cuda"),
         dtypes=DtypeConfig(compute=torch.float16),

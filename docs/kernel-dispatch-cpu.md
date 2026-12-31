@@ -205,7 +205,7 @@ flowchart TD
 ### Kernel declarations that pick the post-init, offload and pack route
 
 Processors pass the new kernel and the original layer directly to
-`pack_module(module, layer, name=name, scales=scales, zeros=zeros, g_idx=g_idx, quant=quant)`.
+`pack_module(module, layer, name=name, scales=scales, zeros=zeros, g_idx=g_idx, quantization=quant)`.
 The kernel class determines the packing arguments. The processor owns any
 parent lock and installs the kernel only after packing succeeds.
 

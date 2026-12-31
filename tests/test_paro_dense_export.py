@@ -66,7 +66,7 @@ def _quantize(source):
         bits=4, group_size=32, sym=True, desc_act=False, placement=PlacementConfig(device="cpu")
     )
     model = GPTQModel.load(
-        str(source), quant=config, dtypes=DtypeConfig(compute=torch.float16), backend=BACKEND.PARO
+        str(source), quantization=config, dtypes=DtypeConfig(compute=torch.float16), backend=BACKEND.PARO
     )
     model.quantize(CalibrationConfig(dataset=CALIBRATION, batch_size=2, min_length=1))
     return model

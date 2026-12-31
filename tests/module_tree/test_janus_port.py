@@ -156,7 +156,7 @@ def test_janus_nested_calibration_and_packed_reload(tmp_path, quantizer):
     _fixture(source, geometry=32)
     quant = quantizer(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=True), fallback=None)
     options = {'dtypes': DtypeConfig(compute=torch.bfloat16), 'backend': BACKEND.TORCH, 'attn': SDPAttn()}
-    wrapper = GPTQModel.load(tmp_path, hub=HubConfig(offline=True, subfolder=folder), quant=quant, **options)
+    wrapper = GPTQModel.load(tmp_path, hub=HubConfig(offline=True, subfolder=folder), quantization=quant, **options)
     rows = [_batch(wrapper.processor, color) for color in ("purple", "orange")]
     direct = JanusQModel.loader.load_processor(source, local_files_only=True)
     torch.testing.assert_close(dict(rows[0]), dict(_batch(direct, "purple")))

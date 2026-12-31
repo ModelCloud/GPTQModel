@@ -175,7 +175,7 @@ def test_lazy_calibration_materializes_either_stored_member(tmp_path, keep):
     assert (_HEAD in stored) is (keep == "head")
 
     model = GPTQModel.load(
-        str(source), quant=QuantizeConfig(bits=4, group_size=32, offload=OffloadConfig(enabled=True))
+        str(source), quantization=QuantizeConfig(bits=4, group_size=32, offload=OffloadConfig(enabled=True))
     )
     model.quantize(CalibrationConfig(dataset=_CALIBRATION_TEXT, batch_size=1))
 
@@ -210,7 +210,7 @@ def test_checkpoint_enabled_quantize_uses_selected_source_basename(tmp_path, ind
     for _ in range(2):
         model = GPTQModel.load(
             str(source),
-            quant=QuantizeConfig(bits=4, group_size=32, offload=OffloadConfig(enabled=True), placement=PlacementConfig(device="cpu")),
+            quantization=QuantizeConfig(bits=4, group_size=32, offload=OffloadConfig(enabled=True), placement=PlacementConfig(device="cpu")),
             backend=BACKEND.GPTQ_TORCH,
         )
         assert set(model.checkpoint_source.weight_map.values()) == {shard_name}

@@ -158,7 +158,7 @@ def test_phi3small_module_plan_targets_and_exclusions():
     with torch.device("meta"):
         model = Phi3SmallForCausalLM(config)
     _convert_model_with_defuser(Phi3SmallQModel, model, cleanup_original=False)
-    wrapper = Phi3SmallQModel(model=model, quantized=False, quantize_config=None)
+    wrapper = Phi3SmallQModel(model=model, quantized=False, quantization=None)
     plan = wrapper.module_plan()
     declared_blocks = wrapper.build_layer_modules(
         wrapper.module_tree, include_capture_only=True
@@ -227,7 +227,7 @@ def test_phi3small_gptq_capture_pack_save_reload_generate(tmp_path, device, monk
     )
     wrapper = GPTQModel.load(
         str(source),
-        quant=qcfg,
+        quantization=qcfg,
         backend=BACKEND.TORCH,
         dtypes=DtypeConfig(compute=torch.float16),
         attn=EagerAttn(),
@@ -298,7 +298,7 @@ def test_phi3small_awq_policy_replay_and_supported_paths(tmp_path, device):
     )
     wrapper = GPTQModel.load(
         str(source),
-        quant=qcfg,
+        quantization=qcfg,
         backend=BACKEND.TORCH,
         dtypes=DtypeConfig(compute=torch.float16),
         attn=EagerAttn(),

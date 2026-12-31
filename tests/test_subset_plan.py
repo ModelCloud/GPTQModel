@@ -34,7 +34,7 @@ def _make_looper():
     looper = MagicMock()
     looper.gptq_model = ModelDouble(
         lm_head="lm_head",
-        quantize_config=types.SimpleNamespace(
+        quantization=types.SimpleNamespace(
             auto_forward_data_parallel=True,
             moe=None,
         ),

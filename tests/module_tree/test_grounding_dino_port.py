@@ -169,7 +169,7 @@ def test_packed_detector_preserves_dense_owners_and_processor(checkpoint, tmp_pa
     }
     quant = method(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), fallback=None, sym=method is GPTQConfig,
                    offload=OffloadConfig(enabled=method is GPTQConfig))
-    model = GPTQModel.load(source, quant=quant, **options)
+    model = GPTQModel.load(source, quantization=quant, **options)
     image = Image.new("RGB", (65, 49), "#cd914e")
     rows = [model.processor(images=image, text=labels, do_resize=False)
             for labels in (["bird", "tree"], ["flower pot", "branch"], ["tree", "bird", "branch"])]

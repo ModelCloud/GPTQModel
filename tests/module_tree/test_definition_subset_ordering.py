@@ -34,7 +34,7 @@ def _blocks(model_type: str, **config_overrides):
     config = SimpleNamespace(model_type=model_type, **config_overrides)
     if isinstance(definition.dynamic_expert_index, str):
         setattr(config, definition.dynamic_expert_index, 2)
-    return definition.simple_layer_modules(model_config=config, quantize_config=QC)
+    return definition.simple_layer_modules(model_config=config, quantization=QC)
 
 
 def _subset_indices(blocks) -> dict[str, int]:
@@ -176,7 +176,7 @@ def _blocks_for(definition, model_type: str, **config_overrides):
     field = definition.dynamic_expert_index
     if isinstance(field, str) and not hasattr(config, field):
         setattr(config, field, 2)
-    return definition.simple_layer_modules(model_config=config, quantize_config=QC)
+    return definition.simple_layer_modules(model_config=config, quantization=QC)
 
 
 def _assert_after(indices, producer: str, consumer: str) -> None:

@@ -112,7 +112,7 @@ def test_whisper_quantizes_and_reloads_with_audio(checkpoint, tmp_path, method):
     quant = method(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=method is GPTQConfig))
     if method is AWQConfig:
         quant.fallback = None
-    wrapped = GPTQModel.load(tmp_path, quant=quant, dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH)
+    wrapped = GPTQModel.load(tmp_path, quantization=quant, dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH)
     if method is GPTQConfig:
         assert wrapped.checkpoint_source is not None
     processor = wrapped.processor
@@ -168,7 +168,7 @@ def test_whisper_classifier_without_tokenizer(tmp_path, recipe):
         "dtypes": DtypeConfig(compute=torch.bfloat16),
     }
     quant = recipe(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), fallback=None, offload=OffloadConfig(enabled=recipe is GPTQConfig))
-    wrapped = GPTQModel.load(tmp_path, quant=quant, **options)
+    wrapped = GPTQModel.load(tmp_path, quantization=quant, **options)
     rows = [dict(wrapped.processor(audio(f), sampling_rate=16000, return_tensors="pt")) for f in (300, 500)]
     dense_options = {**options, "dtypes": DtypeConfig(compute=torch.float32)}
     original = GPTQModel.load(tmp_path, placement=PlacementConfig(device="cpu"), **dense_options)

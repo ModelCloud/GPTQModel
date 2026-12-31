@@ -292,7 +292,7 @@ def test_the_compact_form_equals_the_long_form(checkpoint, tmp_path):
     data = CalibrationConfig(dataset=ROWS, min_length=1)
     artifact = Quantize("gptq:int4", model=checkpoint, data=data, **CPU).Run().save(tmp_path / "short")
 
-    model = GPTQModel.load(checkpoint, quant=GPTQConfig(bits=4, group_size=128), **CPU)
+    model = GPTQModel.load(checkpoint, quantization=GPTQConfig(bits=4, group_size=128), **CPU)
     model.quantize(data)
     model.save(tmp_path / "long")
 
@@ -362,7 +362,7 @@ def test_weight_only_recipes_need_no_data(checkpoint, tmp_path):
 @pytest.mark.parametrize("build, error, message", [
     (lambda: Quantize("gptq:int4", model="m").Run(), ValueError, "needs calibration data"),
     (lambda: Quantize("gptq:int4", model="m", data="one text"), TypeError, "list of texts"),
-    (lambda: Quantize("gptq:int4", model="m", quant=GPTQConfig()), TypeError, "first argument is the recipe"),
+    (lambda: Quantize("gptq:int4", model="m", quantization=GPTQConfig()), TypeError, "first argument is the recipe"),
     (lambda: Quantize("gptq:int4", model=torch.nn.Linear(1, 1)), TypeError, r"call `model.quantize\(...\)`"),
     (lambda: Quantize("rtn:int4", model="m").Run(device="cpu"), TypeError, "unexpected option `device`"),
     (lambda: Quantize("rtn:int4", model="m").Run(chekpoint=1), TypeError, "did you mean `checkpoint`"),

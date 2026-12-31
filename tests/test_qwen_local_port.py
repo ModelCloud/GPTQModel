@@ -332,7 +332,7 @@ def test_public_awq_all_linears_dense_exclusions_two_reloads(tmp_path, no_bias, 
     source, marker = checkpoint(path, no_bias=no_bias)
     qcfg = AWQConfig(placement=PlacementConfig(device="cpu"), group_size=16, fallback=None, offload=OffloadConfig(enabled=offload))
     model = GPTQModel.load(
-        str(path), quant=qcfg, backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16), attn=EagerAttn()
+        str(path), quantization=qcfg, backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16), attn=EagerAttn()
     )
     planner, emitted = model.awq_get_modules_for_scaling, []
 

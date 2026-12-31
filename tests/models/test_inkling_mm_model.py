@@ -98,7 +98,7 @@ def test_inkling_model_type_selects_definition(monkeypatch):
 def test_inkling_module_tree_covers_attention_dense_and_routed_experts():
     layer_modules = InklingMMQModel.simple_layer_modules(
         model_config=SimpleNamespace(text_config=SimpleNamespace(n_routed_experts=2)),
-        quantize_config=SimpleNamespace(dynamic=None),
+        quantization=SimpleNamespace(dynamic=None),
     )
     flat_modules = {name for block in layer_modules for name in block}
 

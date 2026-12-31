@@ -92,7 +92,7 @@ def _pack(entry, pack_dtype, pack_impl):
             scales=scales,
             zeros=zeros,
             g_idx=g_idx,
-            quant=_quantize_config(pack_dtype, pack_impl),
+            quantization=_quantize_config(pack_dtype, pack_impl),
             device="cpu",
         )
     module.post_init()

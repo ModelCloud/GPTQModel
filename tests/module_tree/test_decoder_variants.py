@@ -28,7 +28,7 @@ def test_all_decoder_tensor_owners_have_a_plan(model_type, prefix, specific):
         model = definition.loader.build(config)
     if model_type in ("axk1", "kolibri1"):
         assert _convert_model_with_defuser(definition, model, cleanup_original=True)
-    wrapper = definition(model=model, quantized=False, quantize_config=None)
+    wrapper = definition(model=model, quantized=False, quantization=None)
     plan = wrapper.module_plan()
     for layer in model.model.layers:
         assert wrapper.awq_fold_declarations(layer) == []

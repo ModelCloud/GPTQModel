@@ -180,7 +180,7 @@ def checkpoint(tmp_path):
 def test_ctc_quantize_save_and_reload(tmp_path, checkpoint, method):
     quant = method(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=method is GPTQConfig))
     quant.fallback = None
-    model = GPTQModel.load(tmp_path, quant=quant, dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH)
+    model = GPTQModel.load(tmp_path, quantization=quant, dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH)
     assert type(model) is Wav2Vec2BertCTCQModel
     assert model.processor.tokenizer.pad_token_id == 7
     assert model.processor.tokenizer.encode("A B") == [4, 3, 5]
@@ -250,7 +250,7 @@ def test_standalone_bert_encoder_round_trip(tmp_path, method):
     baseline.save(tmp_path, state_dict=weights)
     quant = method(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=method is GPTQConfig), fallback=None)
     options = {"dtypes": DtypeConfig(compute=torch.bfloat16), "backend": BACKEND.TORCH, "attn": SDPAttn()}
-    wrapped = GPTQModel.load(tmp_path, quant=quant, **options)
+    wrapped = GPTQModel.load(tmp_path, quantization=quant, **options)
     assert type(wrapped) is Wav2Vec2BertEncoderQModel
     assert wrapped.tokenizer is None
     rows = [dict(wrapped.processor(signal, sampling_rate=16000)) for signal in waveforms()]

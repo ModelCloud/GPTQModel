@@ -8058,7 +8058,7 @@ class AWQProcessor(RotaryReplayMixin, LoopProcessor):
                     scales=q_scales,
                     zeros=q_zeros,
                     g_idx=None,
-                    quant=self.qcfg,
+                    quantization=self.qcfg,
                     device=module.state.get("quant_device"),
                 )
         if timer is not None and pack_start is not None:

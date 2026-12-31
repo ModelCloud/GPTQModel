@@ -71,7 +71,7 @@ def _load_qmodel(source: Path, *, weight_only: bool = False):
     config_cls = RTNConfig if weight_only else QuantizeConfig
     return GPTQModel.load(
         str(source),
-        quant=config_cls(
+        quantization=config_cls(
             bits=4,
             group_size=32,
             desc_act=False,

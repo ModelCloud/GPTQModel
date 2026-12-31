@@ -38,7 +38,7 @@ def test_media_decoder_quantization(model_type, tmp_path):
     if model_type == "got_ocr2":
         batch["input_ids"][:, 1:5] = 63
         batch["pixel_values"] = torch.randn(1, 3, 32, 32, dtype=torch.float16)
-    wrapper = GPTQModel.load(str(original), quant=AWQConfig(placement=PlacementConfig(device="cpu"), bits=4, group_size=16,
+    wrapper = GPTQModel.load(str(original), quantization=AWQConfig(placement=PlacementConfig(device="cpu"), bits=4, group_size=16,
                              offload=OffloadConfig(enabled=False)), dtypes=DtypeConfig(compute=torch.float16), backend=BACKEND.TORCH, attn=EagerAttn())
     with torch.inference_mode():
         torch.testing.assert_close(wrapper.model(**batch).logits, reference(**batch).logits, rtol=1e-3, atol=1e-3)

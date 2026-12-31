@@ -70,7 +70,7 @@ def test_ebss_uses_generated_geometry_for_automatic_batching(tmp_path, monkeypat
         bits=4, group_size=32, desc_act=False, placement=PlacementConfig(device="cuda:0"), offload=OffloadConfig(enabled=False),
         moequant=MoEQuantConfig(agq=False, ebss=EBSSConfig(num_sentences=8, seq_len=12, width=2, seed=11)),
     )
-    model = GPTQModel.load(str(native), quant=qcfg, backend=BACKEND.TORCH)
+    model = GPTQModel.load(str(native), quantization=qcfg, backend=BACKEND.TORCH)
     shapes = []
     capture = StageInputsCapture.cache_inputs
 

@@ -203,7 +203,7 @@ def test_requantized_input_embedding_keeps_packed_layout_through_save(
 
     quantized_dir = tmp_path / "quantized"
     quantizer = GPTQModel.load(
-        str(tiny_dense), quant=QuantizeConfig(bits=4, group_size=32), placement=PlacementConfig(device="cpu")
+        str(tiny_dense), quantization=QuantizeConfig(bits=4, group_size=32), placement=PlacementConfig(device="cpu")
     )
     quantizer.quantize(CalibrationConfig(dataset=_calibration_texts(), batch_size=2))
     quantizer.save(str(quantized_dir))

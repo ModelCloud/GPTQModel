@@ -72,7 +72,7 @@ def test_llama3_2_1b_staged_gsq_gsm8k_platinum(method):
                            gsq_training=options)
         packed_type = AwqTorchLinear
 
-    model = GPTQModel.load(str(source), quant=config, dtypes=DtypeConfig(compute=torch.bfloat16),
+    model = GPTQModel.load(str(source), quantization=config, dtypes=DtypeConfig(compute=torch.bfloat16),
                            attn=EagerAttn())
     model.model.to("cuda:0")
     calibration_rows = int(os.environ.get("GPTQMODEL_GSQ_STAGED_CALIBRATION_ROWS", "128"))

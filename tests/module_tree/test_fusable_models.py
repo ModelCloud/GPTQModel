@@ -185,7 +185,7 @@ def test_actual_model_definition_reaches_fusion_planner(key, monkeypatch):
     monkeypatch.setattr(definition, "require_load_processor", False)
     monkeypatch.setattr(definition, "require_monkeypatch", False)
     monkeypatch.setattr(transformers.AutoProcessor, "from_pretrained", lambda *args, **kwargs: SimpleNamespace())
-    wrapper = definition(model, quantized=True, quantize_config=QuantizeConfig(bits=4, group_size=128, sym=True))
+    wrapper = definition(model, quantized=True, quantization=QuantizeConfig(bits=4, group_size=128, sym=True))
     plan = wrapper.module_plan()
     expected = set()
     for group in QUALIFIED[key]["groups"]:

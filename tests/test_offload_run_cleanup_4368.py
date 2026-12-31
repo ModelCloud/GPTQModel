@@ -68,7 +68,7 @@ def _build_writer(tmp_path: Path, offload_root: Path, value: float) -> LlamaQMod
     return LlamaQModel(
         model=model,
         quantized=True,
-        quantize_config=QuantizeConfig(
+        quantization=QuantizeConfig(
             group_size=32,
             offload=OffloadConfig(enabled=True, path=str(offload_root)),
         ),

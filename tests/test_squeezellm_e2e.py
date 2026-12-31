@@ -61,7 +61,7 @@ def test_squeezellm_tiny_model_quantize_save_reload(tmp_path, device):
         fisher_accumulator_bytes=16 * 1024,
         placement=PlacementConfig(device=device),
     )
-    model = GPTQModel.load(str(source_dir), quant=qcfg, dtypes=DtypeConfig(compute=torch.bfloat16))
+    model = GPTQModel.load(str(source_dir), quantization=qcfg, dtypes=DtypeConfig(compute=torch.bfloat16))
     calibration = [
         {
             "input_ids": torch.tensor(

@@ -91,7 +91,7 @@ def _run_tiny_lifecycle(tmp_path, device):
         offload=OffloadConfig(enabled=False),
         placement=PlacementConfig(device=device),
     )
-    model = GPTQModel.load(str(source), quant=qcfg, dtypes=dtypes)
+    model = GPTQModel.load(str(source), quantization=qcfg, dtypes=dtypes)
     model.quantize(
         CalibrationConfig(dataset=_calibration(), batch_size=1, min_length=1),
         backend=BACKEND.SLIM_LLM_TORCH,

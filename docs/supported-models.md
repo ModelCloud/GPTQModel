@@ -567,7 +567,7 @@ from gptqmodel import CalibrationConfig, GPTQConfig, GPTQModel
 
 
 def quantize_parser(pages, src="nvidia/NVIDIA-Nemotron-Parse-2.0"):
-    model = GPTQModel.load(src=src, quant=GPTQConfig(bits=4, group_size=128))
+    model = GPTQModel.load(src=src, quantization=GPTQConfig(bits=4, group_size=128))
     prompt = "</s><s><predict_bbox><predict_classes><output_markdown><predict_no_text_in_pic>"
     batches = [model.processor(images=page, text=prompt) for page in pages]  # PIL images
     model.quantize(CalibrationConfig(dataset=batches, batch_size=1, min_length=1))

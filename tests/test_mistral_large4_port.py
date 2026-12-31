@@ -702,7 +702,7 @@ def test_fp8_inventory_decode_and_publisher_loads(tmp_path):
     )
     lazy = GPTQModel.load(
         str(publisher),
-        quant=lazy_config,
+        quantization=lazy_config,
         tokenizer=tokenizer,
         dtypes=DtypeConfig(compute=torch.bfloat16),
     )
@@ -752,7 +752,7 @@ def test_gptq_quantization_roundtrip_and_awq_rejection(tmp_path):
     )
     wrapper = GPTQModel.load(
         str(source),
-        quant=quantize_config,
+        quantization=quantize_config,
         tokenizer=tokenizer,
         dtypes=DtypeConfig(compute=torch.float32),
     )
@@ -866,7 +866,7 @@ def test_gptq_quantization_roundtrip_and_awq_rejection(tmp_path):
         bits=4, group_size=32, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=False), fallback=None
     )
     with pytest.raises(NotImplementedError):
-        GPTQModel.load(str(source), quant=awq_config)
+        GPTQModel.load(str(source), quantization=awq_config)
 
 
 def test_saved_awq_checkpoint_is_rejected_before_tensor_loading(tmp_path):
@@ -1046,7 +1046,7 @@ def test_conversation_calibration(tmp_path):
     ]
     wrapper = GPTQModel.load(
         str(source),
-        quant=GPTQConfig(
+        quantization=GPTQConfig(
             bits=4,
             group_size=32,
             placement=PlacementConfig(device="cpu"),

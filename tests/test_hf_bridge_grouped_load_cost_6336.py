@@ -197,7 +197,7 @@ def tiny_aligned_gptq_checkpoint(tmp_path_factory):
         source,
         placement=PlacementConfig(device="cpu"),
         dtypes=DtypeConfig(compute=torch.float32),
-        quant=QuantizeConfig(bits=4, group_size=16, offload=OffloadConfig(enabled=False)),
+        quantization=QuantizeConfig(bits=4, group_size=16, offload=OffloadConfig(enabled=False)),
     )
     model.quantize(CalibrationConfig(dataset=[MPT_CALIBRATION_TEXT] * 4, batch_size=1))
     saved = root / "saved"

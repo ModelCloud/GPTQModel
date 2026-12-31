@@ -27,7 +27,7 @@ def test_actual_checkpoint_owners_plan_roles_lifecycle_and_looper(device, bias, 
         model = GrinMoeQModel.loader.build(config)
     _convert_model_with_defuser(GrinMoeQModel, model, cleanup_original=False)
     qcfg = QuantizeConfig(group_size=8, offload=OffloadConfig(enabled=False))
-    wrapper = GrinMoeQModel(model=model, quantized=False, quantize_config=qcfg)
+    wrapper = GrinMoeQModel(model=model, quantized=False, quantization=qcfg)
     assert MODEL_MAP["grinmoe"] is GrinMoeQModel
     assert {k for k, v in MODEL_MAP.items() if v is GrinMoeQModel} == {"grinmoe"}
     plan = wrapper.module_plan()

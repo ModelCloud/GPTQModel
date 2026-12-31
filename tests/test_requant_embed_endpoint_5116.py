@@ -148,7 +148,7 @@ def _calibration_texts(count: int = 8):
 def _quantized_checkpoint() -> str:
     source = _tiny_llama_dir()
     output = str(Path(tempfile.mkdtemp(prefix="requant_embed_5116_q_")) / "quantized")
-    model = GPTQModel.load(source, quant=QuantizeConfig(bits=4, group_size=32), placement=PlacementConfig(device="cpu"))
+    model = GPTQModel.load(source, quantization=QuantizeConfig(bits=4, group_size=32), placement=PlacementConfig(device="cpu"))
     model.quantize(CalibrationConfig(dataset=_calibration_texts(), batch_size=2))
     model.save(output)
     return output
@@ -159,7 +159,7 @@ def _awq_quantized_checkpoint() -> str:
     output = str(Path(tempfile.mkdtemp(prefix="requant_embed_5116_awq_")) / "quantized")
     model = GPTQModel.load(
         source,
-        quant=QuantizeConfig(bits=4, group_size=32, method=METHOD.AWQ, format=FORMAT.GEMM),
+        quantization=QuantizeConfig(bits=4, group_size=32, method=METHOD.AWQ, format=FORMAT.GEMM),
         placement=PlacementConfig(device="cpu"),
     )
     model.quantize(CalibrationConfig(dataset=_calibration_texts(), batch_size=2))

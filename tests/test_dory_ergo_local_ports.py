@@ -201,7 +201,7 @@ def test_plain_awq_public_pack_and_reload(tmp_path, family, offload):
     }
     settings = QuantizeConfig(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), desc_act=False, method=METHOD.AWQ,
                               format=FORMAT.GEMM, fallback=None, offload=OffloadConfig(enabled=offload, path=str(tmp_path / 'offload')))
-    wrapper = GPTQModel.load(str(source), quant=settings, backend=BACKEND.TORCH,
+    wrapper = GPTQModel.load(str(source), quantization=settings, backend=BACKEND.TORCH,
                              attn=EagerAttn(), dtypes=DtypeConfig(compute=torch.float16))
     if offload:
         from gptqmodel.weight_loader.source import materialize_all_meta_from_source

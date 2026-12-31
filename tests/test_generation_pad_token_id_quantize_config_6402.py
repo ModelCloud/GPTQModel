@@ -76,10 +76,10 @@ def _quantize_config():
     return QuantizeConfig(bits=4, group_size=16, placement=PlacementConfig(device="cpu"))
 
 
-def _load(path, *, quantize_config=False, tokenizer=None):
+def _load(path, *, quantization=False, tokenizer=None):
     kwargs = {'dtypes': DtypeConfig(compute=torch.float32), 'backend': BACKEND.TORCH, 'attn': EagerAttn()}
-    if quantize_config:
-        kwargs["quant"] = _quantize_config()
+    if quantization:
+        kwargs["quantization"] = _quantize_config()
     else:
         kwargs['placement'] = PlacementConfig(device='cpu')
     if tokenizer is not None:
@@ -107,7 +107,7 @@ def test_quantize_config_load_preserves_the_declared_generation_pad(
     path = tmp_path / "source"
     _write_checkpoint(path, generation_pad_token_id=pinned_pad_token_id)
 
-    loaded = _load(path, quantize_config=True)
+    loaded = _load(path, quantization=True)
 
     # The tokenizer really does disagree with the checkpoint policy (its pad is
     # 0), so a regression cannot pass by accident.
@@ -126,7 +126,7 @@ def test_quantize_config_load_matches_plain_hf_for_a_pinned_pad(tmp_path):
     reference = AutoModelForCausalLM.from_pretrained(str(path))
     assert reference.generation_config.pad_token_id == 1
 
-    loaded = _load(path, quantize_config=True)
+    loaded = _load(path, quantization=True)
     assert loaded.model.generation_config.pad_token_id == 1
 
 
@@ -137,7 +137,7 @@ def test_explicit_tokenizer_still_overrides_a_declared_generation_pad(tmp_path):
     _write_checkpoint(path, generation_pad_token_id=1)
     tokenizer = _tokenizer_with_other_pad_id(path)
 
-    loaded = _load(path, quantize_config=True, tokenizer=tokenizer)
+    loaded = _load(path, quantization=True, tokenizer=tokenizer)
 
     assert loaded.model.config.pad_token_id == 2
     assert loaded.model.generation_config.pad_token_id == 2
@@ -150,7 +150,7 @@ def test_explicit_tokenizer_repairs_an_unset_generation_pad(tmp_path):
     _write_checkpoint(path, generation_pad_token_id=None)
     tokenizer = _tokenizer_with_other_pad_id(path)
 
-    loaded = _load(path, quantize_config=True, tokenizer=tokenizer)
+    loaded = _load(path, quantization=True, tokenizer=tokenizer)
 
     assert loaded.model.generation_config.pad_token_id == 2
 
@@ -162,7 +162,7 @@ def test_quantize_and_save_keep_the_pinned_generation_pad(tmp_path):
     _write_checkpoint(source, generation_pad_token_id=1)
     assert json.loads((source / "generation_config.json").read_text())["pad_token_id"] == 1
 
-    loaded = _load(source, quantize_config=True)
+    loaded = _load(source, quantization=True)
     loaded.quantize(
         CalibrationConfig(
             dataset=CALIBRATION_TEXTS,
@@ -184,6 +184,6 @@ def test_missing_generation_config_still_inherits_the_derived_pad(tmp_path):
     path = tmp_path / "source"
     _write_checkpoint(path, generation_pad_token_id=None, write_generation_config=False)
 
-    loaded = _load(path, quantize_config=True)
+    loaded = _load(path, quantization=True)
 
     assert loaded.model.generation_config.pad_token_id == 0

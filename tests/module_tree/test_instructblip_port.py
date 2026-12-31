@@ -234,7 +234,7 @@ def test_pack_save_and_reload_with_two_tokenizers(checkpoint, tmp_path, quantize
     from PIL import Image
 
     quant = quantizer(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=quantizer is GPTQConfig), fallback=None)
-    wrapper = GPTQModel.load(checkpoint, quant=quant, dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH)
+    wrapper = GPTQModel.load(checkpoint, quantization=quant, dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH)
     image = Image.new("RGB", (28, 19), "blue")
     visual = image if media == "images" else [image, Image.new("RGB", image.size, "green")]
     inputs = wrapper.processor(**{media: visual}, text="birds", return_tensors="pt")

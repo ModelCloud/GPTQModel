@@ -209,7 +209,7 @@ def test_quantized_decoder_round_trip(tmp_path, method):
     source = tmp_path / "source"
     dense = build_checkpoint(source)
     quant = method(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=method is GPTQConfig), fallback=None)
-    wrapped = GPTQModel.load(source, quant=quant, dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH)
+    wrapped = GPTQModel.load(source, quantization=quant, dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH)
     rows = []
     for waveform, target in zip(waveforms(), ("en", "fr"), strict=True):
         prompt, = wrapped.processor.apply_transcription_request(waveform, target_language=target, tokenize=False)

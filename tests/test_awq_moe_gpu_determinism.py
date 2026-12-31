@@ -100,7 +100,7 @@ def _quantize(model_dir: Path, output_dir: Path) -> dict[str, torch.Tensor]:
         moe=MoEConfig(routing=ExpertsRoutingOverride()),
     )
     model = GPTQModel.load(
-        str(model_dir), quant=quantize_config, backend=BACKEND.TORCH
+        str(model_dir), quantization=quantize_config, backend=BACKEND.TORCH
     )
     model.quantize(
         CalibrationConfig(dataset=calibration, batch_size=1, min_length=1),

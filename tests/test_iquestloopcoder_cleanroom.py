@@ -861,7 +861,7 @@ def test_tiny_quantize_save_reload_generate(tmp_path, method, device):
         packed_type = TorchLinear
     wrapper = GPTQModel.load(
         str(source),
-        quant=qcfg,
+        quantization=qcfg,
         backend=BACKEND.TORCH,
         dtypes=DtypeConfig(compute=torch.float16),
         remote=RemoteCodeConfig(model=False, tokenizer=False),

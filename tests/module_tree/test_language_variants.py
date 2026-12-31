@@ -18,7 +18,7 @@ def test_decoder_weights_and_expert_owners(family, tmp_path):
     if hasattr(config, "n_routed_experts"):
         assert _convert_model_with_defuser(definition, model, cleanup_original=True)
         assert len(model.model.layers[-1].mlp.experts) == config.n_routed_experts
-    plan = definition(model=model, quantized=False, quantize_config=None).module_plan()
+    plan = definition(model=model, quantized=False, quantization=None).module_plan()
     for layer in model.model.layers:
         for name, module in layer.named_modules():
             if any(True for _ in module.parameters(recurse=False)):

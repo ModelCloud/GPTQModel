@@ -78,7 +78,7 @@ def test_llama3_2_1b_gsq_paper_budget_w3(staged):
                         act_group_aware=False, format=FORMAT.GPTQ_V2,
                         placement=PlacementConfig(device=DEVICE.CUDA), offload=OffloadConfig(enabled=False),
                         gsq_training=recipe)
-    wrapper = GPTQModel.load(str(source), quant=config, dtypes=DtypeConfig(compute=torch.bfloat16),
+    wrapper = GPTQModel.load(str(source), quantization=config, dtypes=DtypeConfig(compute=torch.bfloat16),
                              attn=SDPAttn())
     wrapper.model.to("cuda:0")
     train, validation, gptq = nm_calibration_documents(wrapper.tokenizer)

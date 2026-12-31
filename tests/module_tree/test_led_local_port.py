@@ -212,7 +212,7 @@ def test_released_namespace_quantization_round_trip(tmp_path, quant_type, device
     )
     quant = quant_type(bits=4, group_size=16, placement=PlacementConfig(device=device), fallback=None, offload=OffloadConfig(enabled=True))
     wrapper = GPTQModel.load(
-        root, hub=HubConfig(subfolder=folder, offline=True), quant=quant, dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH,
+        root, hub=HubConfig(subfolder=folder, offline=True), quantization=quant, dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH,
     )
     assert wrapper.checkpoint_source.resolve_tensor_source("model.encoder.layers.0.self_attn.k_global", "weight")[0] == (
         "led.encoder.layers.0.self_attn.longformer_self_attn.key_global.weight"

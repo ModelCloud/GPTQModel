@@ -435,7 +435,7 @@ def _make_one_proj_model(qcfg, in_features: int, out_features: int, *, dtype=tor
         tie_word_embeddings=False,
         model_type="model_frame_contract_fixture",
     )
-    return _OneProjection(model=native.eval(), quantized=False, quantize_config=qcfg, tokenizer=None)
+    return _OneProjection(model=native.eval(), quantized=False, quantization=qcfg, tokenizer=None)
 
 
 @pytest.mark.parametrize("shape", [(128, 128), (128, 64)], ids=["square", "rect"])

@@ -74,7 +74,7 @@ def test_smolvlm_module_tree_covers_decoder_paths():
     config, model = _tiny_smolvlm()
     layer_modules = SmolVLMQModel.simple_layer_modules(
         model_config=config,
-        quantize_config=SimpleNamespace(dynamic=None),
+        quantization=SimpleNamespace(dynamic=None),
     )
 
     assert layer_modules == [

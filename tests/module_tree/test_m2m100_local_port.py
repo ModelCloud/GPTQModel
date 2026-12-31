@@ -124,7 +124,7 @@ def test_m2m100_translation_round_trip(tmp_path, checkpoint, method):
     quant = method(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=method is GPTQConfig))
     if method is AWQConfig:
         quant.fallback = None
-    wrapped = GPTQModel.load(tmp_path, quant=quant, dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH)
+    wrapped = GPTQModel.load(tmp_path, quantization=quant, dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH)
     if method is GPTQConfig:
         assert wrapped.checkpoint_source is not None
         source, *_ = wrapped.checkpoint_source.resolve_tensor_source("model.encoder.token_embedding", "weight")

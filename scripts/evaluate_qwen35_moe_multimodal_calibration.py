@@ -790,7 +790,7 @@ def _run_model_cell(
     else:
         trust = kwargs["trust_remote_code"]
         model = GPTQModel.load(
-            config["model_path"], quant=qcfg, dtypes=DtypeConfig.from_compute(kwargs["dtype"]),
+            config["model_path"], quantization=qcfg, dtypes=DtypeConfig.from_compute(kwargs["dtype"]),
             remote=RemoteCodeConfig(model=trust, tokenizer=trust),
             hub=HubConfig(revision=config.get("revision")),
         )

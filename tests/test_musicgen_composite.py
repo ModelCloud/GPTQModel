@@ -69,7 +69,7 @@ def test_composite_generation(model):
     wave = model.generate(**generation, **options)
     assert wave.shape == (1, 1, codes.shape[-1] * 4)
     torch.testing.assert_close(wave, model.audio_encoder.decode(codes))
-    wrapped = MODEL_MAP[model.config.model_type](model=model, quantized=False, quantize_config=None)
+    wrapped = MODEL_MAP[model.config.model_type](model=model, quantized=False, quantization=None)
     assert wrapped.extract_layers_node() == ["decoder.model.decoder.layers"]
 
 
@@ -78,7 +78,7 @@ def test_composite_quantized_reload(tmp_path, model, method):
     write_tiny_tokenizer(tmp_path, vocab_size=64)
     model.save(tmp_path)
     (tmp_path / "preprocessor_config.json").write_text(json.dumps({"sampling_rate": 32000}))
-    wrapped = GPTQModel.load(str(tmp_path), quant=method(bits=4, group_size=16, placement=PlacementConfig(device="cpu"),
+    wrapped = GPTQModel.load(str(tmp_path), quantization=method(bits=4, group_size=16, placement=PlacementConfig(device="cpu"),
                               offload=OffloadConfig(enabled=False)), backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.bfloat16))
     calibration = batch_for(model)
     if "input_features" in calibration:

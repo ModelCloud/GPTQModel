@@ -100,7 +100,7 @@ def test_quantized_vision_round_trip(sample, tmp_path, method):
     model.save(tmp_path)
     processor.save(tmp_path)
     config = method(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=False))
-    wrapped = GPTQModel.load(str(tmp_path), quant=config, backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.bfloat16))
+    wrapped = GPTQModel.load(str(tmp_path), quantization=config, backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.bfloat16))
     ids = torch.arange(1, 32)[None]
     wrapped.quantize(CalibrationConfig(
         dataset=[{"input_ids": ids, "attention_mask": torch.ones_like(ids)}], batch_size=1, min_length=1,

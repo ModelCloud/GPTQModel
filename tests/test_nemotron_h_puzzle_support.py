@@ -19,7 +19,7 @@ def test_nemotron_h_puzzle_model_type_selects_definition(tmp_path):
 def test_nemotron_h_puzzle_module_tree_covers_hybrid_mixers_and_moe():
     layer_modules = NemotronHPuzzleQModel.simple_layer_modules(
         model_config=SimpleNamespace(n_routed_experts=3),
-        quantize_config=SimpleNamespace(dynamic=None),
+        quantization=SimpleNamespace(dynamic=None),
     )
     flat_modules = {name for block in layer_modules for name in block}
 
@@ -56,7 +56,7 @@ def test_nemotron_h_puzzle_module_tree_matches_checkpoint_layout():
 def test_nemotron_h_puzzle_moe_projection_order_matches_forward():
     layer_modules = NemotronHPuzzleQModel.simple_layer_modules(
         model_config=SimpleNamespace(n_routed_experts=2),
-        quantize_config=SimpleNamespace(dynamic=None),
+        quantization=SimpleNamespace(dynamic=None),
     )
 
     fc1_index = next(i for i, block in enumerate(layer_modules) if "mixer.fc1_latent_proj" in block)

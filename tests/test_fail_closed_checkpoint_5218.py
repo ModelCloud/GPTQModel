@@ -506,7 +506,7 @@ def _tiny_qwen2(directory: Path) -> None:
 def _quantize_weight_only(source: Path, destination: Path, config) -> None:
     from gptqmodel import GPTQModel
 
-    model = GPTQModel.load(str(source), quant=config)
+    model = GPTQModel.load(str(source), quantization=config)
     model.quantize(backend="torch")
     model.save(str(destination))
 

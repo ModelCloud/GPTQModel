@@ -5059,10 +5059,10 @@ def _reserve_dynamic_model_working_set(dynamic, model, module_count: int) -> int
 
 
 def configure_dynamic_override_cache_for_model(
-    model, quantize_config, *, layer_modules=None, layer_prefixes=None,
+    model, quantization, *, layer_modules=None, layer_prefixes=None,
 ) -> int:
     """Size for physical modules and the expanded dynamic module plan."""
-    dynamic = getattr(quantize_config, "dynamic", None)
+    dynamic = getattr(quantization, "dynamic", None)
     if not dynamic or not hasattr(model, "named_modules"):
         return _dynamic_override_cache_for(dynamic).maxsize
     prefixes = set(layer_prefixes or ())
@@ -7708,7 +7708,7 @@ def _resolve_export_quant_method(format_value: FORMAT, fallback_method: Optional
 
 def _serialize_export_quant_method(
     method: METHOD,
-    quantize_config: Any = None,
+    quantization: Any = None,
 ) -> str:
     """Return the HF-facing ``quant_method`` name for an export method.
 
@@ -11212,7 +11212,7 @@ class BaseQuantizeConfig(metaclass=QuantizeConfigMeta):
             METHOD_FIELD_CODE: self.method,
             QUANT_METHOD_FIELD: _serialize_export_quant_method(
                 self.export_quant_method(),
-                quantize_config=self,
+                quantization=self,
             ),
             FORMAT_FIELD_CODE: self.format,
             FORMAT_FIELD_CHECKPOINT: self.format,

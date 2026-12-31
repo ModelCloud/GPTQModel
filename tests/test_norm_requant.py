@@ -295,7 +295,7 @@ def test_packed_rmsnorm_tuning_save_reload_preserves_quantized_tensors(tmp_path,
         scales=scales.T.contiguous(),
         zeros=zeros.T.contiguous(),
         g_idx=student.proj.g_idx,
-        quant=QuantizeConfig(
+        quantization=QuantizeConfig(
             bits=4,
             group_size=16,
             sym=False,

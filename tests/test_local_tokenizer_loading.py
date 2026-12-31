@@ -409,7 +409,7 @@ def test_quantized_reload_retains_once_normalized_wrapper(tmp_path, monkeypatch,
         dtypes=DtypeConfig(compute=torch.float16),
         remote=RemoteCodeConfig(model=True, tokenizer=True),
         attn=EagerAttn(),
-        quant=AWQConfig(placement=PlacementConfig(device="cpu"), group_size=16, fallback=None, offload=OffloadConfig(enabled=False)),
+        quantization=AWQConfig(placement=PlacementConfig(device="cpu"), group_size=16, fallback=None, offload=OffloadConfig(enabled=False)),
         backend=BACKEND.TORCH,
     )
     assert len(normalized) == 1 and loaded.tokenizer is normalized[0]

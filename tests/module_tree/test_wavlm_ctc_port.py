@@ -168,7 +168,7 @@ def test_standalone_wavlm_round_trip(tmp_path, checkpoint, method):
         assert dense.awq_fold_declarations(block) == []
 
     quant = method(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=method is GPTQConfig), fallback=None)
-    model = GPTQModel.load(tmp_path, quant=quant, dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH)
+    model = GPTQModel.load(tmp_path, quantization=quant, dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH)
     rows = [dict(model.processor(signal, sampling_rate=16000)) for signal in waveforms()]
     model.quantize(CalibrationConfig(dataset=rows, batch_size=1, min_length=1), backend=BACKEND.TORCH)
     model.save(tmp_path / "packed")
@@ -193,7 +193,7 @@ def test_ctc_round_trip(tmp_path, checkpoint, method):
     quant = method(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=method is GPTQConfig))
     if method is AWQConfig:
         quant.fallback = None
-    model = GPTQModel.load(tmp_path, quant=quant, dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH)
+    model = GPTQModel.load(tmp_path, quantization=quant, dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH)
     assert type(model) is WavLMCTCQModel
     assert model.processor.tokenizer.encode("A B") == [4, 6, 5]
     rows = [model.processor(signal, sampling_rate=16000) for signal in waveforms()]
@@ -392,7 +392,7 @@ def test_speaker_round_trip(tmp_path, method, speaker_model, definition):
     Wav2Vec2FeatureExtractor(do_normalize=True).save(tmp_path)
     quant = method(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=method is GPTQConfig), fallback=None)
     options = {"dtypes": DtypeConfig(compute=torch.bfloat16), "backend": BACKEND.TORCH}
-    model = GPTQModel.load(tmp_path, quant=quant, hub=HubConfig(subfolder="speaker", offline=True), **options)
+    model = GPTQModel.load(tmp_path, quantization=quant, hub=HubConfig(subfolder="speaker", offline=True), **options)
     assert type(model) is definition
     plan = model.module_plan()
     for layer in model.model.base_model.encoder.layers:

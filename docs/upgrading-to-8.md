@@ -117,7 +117,7 @@ Use automatic selection unless you need a specific backend.
 | Task | 8.0 call or option |
 | --- | --- |
 | Open an existing packed checkpoint | `GPTQModel.load(src="./packed")` reads the saved quantization settings. |
-| Prepare dense weights for GPTQ | `GPTQModel.load(src="./dense", quant=GPTQConfig(bits=4))` |
+| Prepare dense weights for GPTQ | `GPTQModel.load(src="./dense", quantization=GPTQConfig(bits=4))` |
 | Supply calibration samples and batching | `model.quantize(CalibrationConfig(dataset=texts, batch_size=1))` |
 | Save the result | `model.save(dst="./packed")` uses flat output by default. Set `config=SaveConfig(shard=ShardConfig(layout="single"))` for one weight file. |
 | Control placement and precision | Use `placement=` for device placement and `dtypes=` for storage and compute policy. |

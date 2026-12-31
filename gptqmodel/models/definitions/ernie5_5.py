@@ -79,16 +79,16 @@ class Ernie5_5QModel(BaseQModel):
     ]
 
     @classmethod
-    def _load_source(cls, src, quantize_config=None, profile=PROFILE.AUTO, **kwargs):
-        if quantize_config is not None and quantize_config.method != METHOD.GPTQ:
+    def _load_source(cls, src, quantization=None, profile=PROFILE.AUTO, **kwargs):
+        if quantization is not None and quantization.method != METHOD.GPTQ:
             raise ValueError("ERNIE 5.5 projection quantization uses GPTQ only")
         if profile != PROFILE.AUTO:
             raise ValueError("ERNIE 5.5 Flash supports the default load profile")
         loaded = cls._load_quantized(src, **kwargs)
-        if quantize_config is not None:
+        if quantization is not None:
             if loaded.quantized:
                 raise ValueError("ERNIE 5.5 projection quantization requires a published source checkpoint")
-            loaded.quantize_config = quantize_config
+            loaded.quantize_config = quantization
         return loaded
 
     @classmethod
@@ -152,7 +152,7 @@ class Ernie5_5QModel(BaseQModel):
         quantized = bool(model.config.gptqmodel_ernie_projections)
         quantize_config = QuantizeConfig.from_quant_config(model.config.quantization_config) if quantized else None
         return cls(
-            model, quantized=quantized, quantize_config=quantize_config, tokenizer=tokenizer, model_local_path=local_path,
+            model, quantized=quantized, quantization=quantize_config, tokenizer=tokenizer, model_local_path=local_path,
         ).eval()
 
     @torch.compiler.disable

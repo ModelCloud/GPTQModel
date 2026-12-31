@@ -417,7 +417,7 @@ def test_public_plain_awq_pack_infer_and_two_reloads(tmp_path, offload, dtype, l
         fallback=None,
         offload=OffloadConfig(enabled=offload, path=str(tmp_path / 'offload')),
     )
-    wrapper = GPTQModel.load(str(source), quant=config, backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=dtype))
+    wrapper = GPTQModel.load(str(source), quantization=config, backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=dtype))
     assert (wrapper.checkpoint_source is not None) is offload
     assert any(parameter.is_meta for parameter in wrapper.model.parameters()) is offload
     wrapper.quantize(

@@ -90,7 +90,7 @@ def _quantize(model_dir: Path, output_dir: Path, magr, calibration, *, group_siz
     )
     model = GPTQModel.load(
         str(model_dir),
-        quant=quantize_config,
+        quantization=quantize_config,
         backend=BACKEND.TORCH,
         dtypes=DtypeConfig(compute=torch.bfloat16),
     )

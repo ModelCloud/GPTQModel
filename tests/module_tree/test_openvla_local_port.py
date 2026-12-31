@@ -65,7 +65,7 @@ def test_openvla_real_weight_owners_and_module_plans(llm, kv_heads, bias, device
                                     "qk_layernorm": bias},
         ))
     _convert_model_with_defuser(OpenVLAQModel, model, cleanup_original=False)
-    wrapper = OpenVLAQModel(model, quantized=False, quantize_config=None, model_local_path=processor_assets)
+    wrapper = OpenVLAQModel(model, quantized=False, quantization=None, model_local_path=processor_assets)
     plan = ModulePlan.from_tree(_canonical_tree(wrapper.effective_module_tree))
     phi = llm == "phi-2-3b"
     declared = {

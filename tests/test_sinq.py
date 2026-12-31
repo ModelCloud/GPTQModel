@@ -2616,7 +2616,7 @@ def test_sinq_nf4_pipeline_preserves_codes_in_near_constant_rows(tiling_mode, wi
         offload=OffloadConfig(enabled=False),
         placement=PlacementConfig(device=device, compute_device_filter=lambda devices: [d for d in devices if str(d) == device]),
     )
-    model = _TinyQModel(model=native, quantized=False, quantize_config=config, tokenizer=None)
+    model = _TinyQModel(model=native, quantized=False, quantization=config, tokenizer=None)
     model.quantize(backend=BACKEND.TORCH)
 
     packed = native.model.layers[0].mlp.up_proj.qweight
@@ -2645,7 +2645,7 @@ def test_baseqmodel_weight_only_sinq_pipeline():
     model = _TinyQModel(
         model=native,
         quantized=False,
-        quantize_config=config,
+        quantization=config,
         tokenizer=None,
     )
 
@@ -2723,7 +2723,7 @@ def test_sinq_quantize_save_reload_round_trip(
         offload=OffloadConfig(enabled=False),
         placement=PlacementConfig(device="cpu"),
     )
-    model = GPTQModel.load(str(source_dir), quant=qcfg, dtypes=DtypeConfig(compute=torch.bfloat16))
+    model = GPTQModel.load(str(source_dir), quantization=qcfg, dtypes=DtypeConfig(compute=torch.bfloat16))
     model.quantize(None)
 
     input_ids = torch.tensor([[1, 3, 5, 7, 9, 11]])
@@ -4117,7 +4117,7 @@ def test_sinq_awq_wrapper_uses_definition_output_head_name(lm_head):
     wrapper = _TinyHeadQModel(
         model=native,
         quantized=False,
-        quantize_config=qcfg,
+        quantization=qcfg,
         tokenizer=None,
     )
     wrapper.quantize(
@@ -4516,7 +4516,7 @@ def test_sinq_awq_conv1d_tiny_model_calibrates_and_quantizes(tmp_path, external)
         offload=OffloadConfig(enabled=False),
         placement=PlacementConfig(device="cpu"),
     )
-    model = GPTQModel.load(str(tmp_path), quant=qcfg, dtypes=DtypeConfig(compute=torch.float32))
+    model = GPTQModel.load(str(tmp_path), quantization=qcfg, dtypes=DtypeConfig(compute=torch.float32))
     name = "transformer.h.0.self_attn.fused_qkv"
     if external:
         model.model.set_submodule(name, source.transformer.h[0].attn.c_attn)
@@ -4635,7 +4635,7 @@ def test_sinq_awq_tiny_model_requires_and_uses_calibration(tmp_path):
         offload=OffloadConfig(enabled=False),
         placement=PlacementConfig(device="cpu"),
     )
-    model = GPTQModel.load(str(tmp_path), quant=qcfg, dtypes=DtypeConfig(compute=torch.float32))
+    model = GPTQModel.load(str(tmp_path), quantization=qcfg, dtypes=DtypeConfig(compute=torch.float32))
     with pytest.raises(ValueError, match="requires CalibrationConfig.dataset"):
         model.quantize()
 

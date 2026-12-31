@@ -45,7 +45,7 @@ def build(position, normalized, device="cpu"):
 def test_real_state_dict_owners_match_definition_and_checkpoint_layout(position, normalized, device):
     model = build(position, normalized, device)
     # The public loaded wrapper compiles the plan used by looper consumers.
-    wrapper = BaiChuanQModel(model=model, quantized=False, quantize_config=None)
+    wrapper = BaiChuanQModel(model=model, quantized=False, quantization=None)
     plan = wrapper.module_plan()
     assert isinstance(plan, ModulePlan)
     assert MODEL_MAP["baichuan"] is BaiChuanQModel
@@ -108,7 +108,7 @@ def test_awq_scale_folds_preserve_rope_and_alibi_layer_output(position, normaliz
 def test_awq_scaled_quantization_retains_all_five_real_projections(position, normalized, monkeypatch):
     torch.manual_seed(44)
     model = build(position, normalized)
-    wrapper = BaiChuanQModel(model=model, quantized=False, quantize_config=None)
+    wrapper = BaiChuanQModel(model=model, quantized=False, quantization=None)
     layer = model.model.layers[0]
     features, handles = {}, []
     for name in QUANTIZED:

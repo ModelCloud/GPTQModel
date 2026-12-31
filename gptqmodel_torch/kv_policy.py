@@ -199,12 +199,12 @@ class RadixConfig:
 
 @dataclass(frozen=True, kw_only=True)
 class KVCacheConfig:
-    """A complete cache policy. None for quant or radix disables that feature."""
+    """A complete cache policy. None for quantization or radix disables that feature."""
 
     backend: Literal["dynamic", "static", "paged"] = "dynamic"
     tokens_per_page: int | None = None
     radix: RadixConfig | None = None
-    quant: SealKVConfig | TurboQuantConfig | None = None
+    quantization: SealKVConfig | TurboQuantConfig | None = None
     state: LeapQuantConfig | None = None
     max_cache_len: int | None = None
     attn: Literal["native", "gather"] = "native"
@@ -216,18 +216,18 @@ class KVCacheConfig:
         if self.state is not None:
             if not isinstance(self.state, LeapQuantConfig):
                 raise TypeError("state requires LeapQuantConfig")
-            if self.quant is not None or self.backend != "dynamic":
+            if self.quantization is not None or self.backend != "dynamic":
                 raise ValueError("LeapQuant and KV quantization or non-dynamic caches cannot be combined")
         if self.backend not in ("dynamic", "static", "paged"):
             raise ValueError("KV backend must be dynamic, static or paged")
-        if self.quant is not None and not isinstance(self.quant, (SealKVConfig, TurboQuantConfig)):
-            raise TypeError("quant requires SealKVConfig, TurboQuantConfig or None")
+        if self.quantization is not None and not isinstance(self.quantization, (SealKVConfig, TurboQuantConfig)):
+            raise TypeError("quantization requires SealKVConfig, TurboQuantConfig or None")
         if self.radix is not None and not isinstance(self.radix, RadixConfig):
             raise TypeError("radix requires RadixConfig or None")
         if self.backend != "paged":
             if self.radix is not None or self.tokens_per_page is not None or self.attn != "native":
                 raise ValueError("radix, tokens_per_page and paged attention require the paged backend")
-            if self.backend == "static" and self.quant is not None:
+            if self.backend == "static" and self.quantization is not None:
                 raise ValueError("Static KV quantization is unsupported")
             return
         if self.tokens_per_page is None:
@@ -236,7 +236,7 @@ class KVCacheConfig:
             raise ValueError("tokens_per_page must be a positive integer")
         if self.attn not in ("native", "gather"):
             raise ValueError("attn must be native or gather")
-        quant = self.quant
+        quant = self.quantization
         if quant is not None and (
             not isinstance(quant, SealKVConfig) or quant.balance or quant.dynamic or quant.two_direction_fit
         ):

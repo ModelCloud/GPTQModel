@@ -101,7 +101,7 @@ def _wrapper(method="gptq", dtype=torch.float16, device="cpu", *, quantized=True
     qcfg = (QuantizeConfig if method == "gptq" else AWQConfig)(bits=bits, group_size=128 if aligned else 16,
                                                            sym=aligned, dynamic=dynamic)
     kwargs = {} if automatic is None else {"fusion_enabled": automatic}
-    wrapper = definition(model, quantized=quantized, quantize_config=qcfg, **kwargs)
+    wrapper = definition(model, quantized=quantized, quantization=qcfg, **kwargs)
     return wrapper, weights
 
 
@@ -1136,7 +1136,7 @@ def test_routed_static_lora_fuses_only_with_expert_override(dtype, device, famil
                 lora_B=torch.randn(rank, 128, dtype=dtype) / 8,
             )
             setattr(expert, name, module)
-    wrapper = definition(model, quantized=True, quantize_config=QuantizeConfig(bits=4, group_size=16))
+    wrapper = definition(model, quantized=True, quantization=QuantizeConfig(bits=4, group_size=16))
     ids = torch.tensor([[1, 2, 3, 4]], device=device)
     oracle = model(ids).logits
     assert not wrapper.fuse().groups
@@ -1176,7 +1176,7 @@ def test_routed_scoped_lora_keeps_packed_base_across_selections(device, dtype):
     expert = model.model.layers[0].mlp.experts[0]
     expert.gate = source.model.model.layers[0].mlp.gate
     expert.up = source.model.model.layers[0].mlp.up
-    wrapper = definition(model, quantized=True, quantize_config=QuantizeConfig(bits=4, group_size=16))
+    wrapper = definition(model, quantized=True, quantization=QuantizeConfig(bits=4, group_size=16))
     manager = wrapper.adapters
     for index, name in enumerate(("red", "blue", "partial")):
         rank = index + 1
@@ -1227,7 +1227,7 @@ def test_routed_weighted_lora_wide_cancellation_and_live_mutation():
         module.scales.zero_()
         module.bias = torch.full((module.out_features,), 80001.0)
         setattr(expert, name, module)
-    wrapper = definition(model, quantized=True, quantize_config=QuantizeConfig(bits=4, group_size=16))
+    wrapper = definition(model, quantized=True, quantization=QuantizeConfig(bits=4, group_size=16))
     manager = wrapper.adapters
     for name in ("a", "b"):
         manager.register(name, {

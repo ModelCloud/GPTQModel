@@ -425,7 +425,7 @@ def _has_per_expert_quantized_modules(model: Optional[torch.nn.Module]) -> bool:
 
 
 def hf_compat_warnings(
-    quantize_config: Any,
+    quantization: Any,
     runtime_format: FORMAT,
     model: Optional[torch.nn.Module] = None,
 ) -> List[str]:
@@ -439,7 +439,7 @@ def hf_compat_warnings(
 
     del runtime_format  # the caveats are format-independent
     warnings: List[str] = []
-    if bool(getattr(quantize_config, "lm_head", False)):
+    if bool(getattr(quantization, "lm_head", False)):
         warnings.append(
             "`lm_head=True` stores the output head as quantized `lm_head.qweight` "
             "and drops `lm_head.weight`, so `AutoModelForCausalLM.from_pretrained` "
@@ -447,8 +447,8 @@ def hf_compat_warnings(
             "checkpoint with `GPTQModel.load` or vLLM."
         )
     if (
-        getattr(quantize_config, "method", None) == METHOD.AWQ
-        and bool(getattr(quantize_config, "dynamic", None))
+        getattr(quantization, "method", None) == METHOD.AWQ
+        and bool(getattr(quantization, "dynamic", None))
     ):
         warnings.append(
             "This AWQ checkpoint carries `dynamic` per-module overrides "
@@ -459,8 +459,8 @@ def hf_compat_warnings(
             "checkpoint with `GPTQModel.load` to honor the overrides."
         )
     if (
-        getattr(quantize_config, "method", None) == METHOD.AWQ
-        and getattr(quantize_config, "bits", None) == 8
+        getattr(quantization, "method", None) == METHOD.AWQ
+        and getattr(quantization, "bits", None) == 8
     ):
         warnings.append(
             "8-bit AWQ is packed in GPT-QModel's natural lane order (lane i is "
@@ -469,7 +469,7 @@ def hf_compat_warnings(
             "wrong order and lose accuracy silently. Load 8-bit AWQ with "
             "`GPTQModel.load`, or export 4-bit AWQ for vLLM."
         )
-    if getattr(quantize_config, "method", None) == METHOD.GGUF:
+    if getattr(quantization, "method", None) == METHOD.GGUF:
         warnings.append(
             "Packed GGUF checkpoints are not readable by `transformers`' "
             "`GgufHfQuantizer`, which owns `quant_method: \"gguf\"` and expects a "
@@ -477,7 +477,7 @@ def hf_compat_warnings(
             f"`quant_method: \"{GGUF_EXPORT_QUANT_METHOD}\"` so it never "
             "collides with that name. Load it with `GPTQModel.load`."
         )
-    if getattr(quantize_config, "method", None) == METHOD.SINQ:
+    if getattr(quantization, "method", None) == METHOD.SINQ:
         warnings.append(
             "SINQ checkpoints use GPT-QModel's native GPTQ-shaped layout plus a "
             f"`sinq_scale` tensor and publish `quant_method: \"{SINQ_EXPORT_QUANT_METHOD}\"`. "
@@ -486,7 +486,7 @@ def hf_compat_warnings(
             "cannot read this checkpoint and random-initializes every linear "
             "layer. Load it with `GPTQModel.load`."
         )
-    method = getattr(quantize_config, "method", None)
+    method = getattr(quantization, "method", None)
     method_name = getattr(method, "value", method)
     if method_name == METHOD.AQLM.value:
         warnings.append(
@@ -533,17 +533,17 @@ def hf_compat_warnings(
 
 
 def _quantization_config_for_model_config(
-    quantize_config: Any,
+    quantization: Any,
     runtime_format: FORMAT,
 ) -> Dict[str, Any]:
     """Return the compact quantization descriptor embedded in config.json."""
-    payload = quantize_config.to_dict()
+    payload = quantization.to_dict()
     if runtime_format == FORMAT.EXL3:
         payload.pop("tensor_storage", None)
     return payload
 
 
-def _record_gguf_block_fallbacks(owner: Any, quantize_config: Any) -> None:
+def _record_gguf_block_fallbacks(owner: Any, quantization: Any) -> None:
     """Record every per-module block-size fallback in ``dynamic``.
 
     A GGUF K-quant/IQ row whose input width does not divide the type's block
@@ -554,7 +554,7 @@ def _record_gguf_block_fallbacks(owner: Any, quantize_config: Any) -> None:
     original rules still apply to other modules.
     """
 
-    if getattr(quantize_config, "method", None) != METHOD.GGUF:
+    if getattr(quantization, "method", None) != METHOD.GGUF:
         return
     model = getattr(owner, "model", None)
     if not isinstance(model, torch.nn.Module):
@@ -576,9 +576,9 @@ def _record_gguf_block_fallbacks(owner: Any, quantize_config: Any) -> None:
     for name, module in model.named_modules():
         if not isinstance(module, GGUFTorchLinear):
             continue
-        resolved_cfg = quantize_config.resolve_module_config(name)
+        resolved_cfg = quantization.resolve_module_config(name)
         resolved = clone_weight_only_config_for_module(
-            quantize_config, name, resolved_cfg=resolved_cfg
+            quantization, name, resolved_cfg=resolved_cfg
         )
         if resolved is None:
             continue
@@ -603,11 +603,11 @@ def _record_gguf_block_fallbacks(owner: Any, quantize_config: Any) -> None:
         overrides[f"^{pcre.escape(name)}$"] = override
     if not overrides:
         return
-    quantize_config.dynamic = {
+    quantization.dynamic = {
         **overrides,
         **{
             pattern: rule
-            for pattern, rule in (quantize_config.dynamic or {}).items()
+            for pattern, rule in (quantization.dynamic or {}).items()
             if pattern not in overrides
         },
     }
@@ -693,7 +693,7 @@ def _definition_dense_decoder_linears(
 
 
 def _gptq_explicit_quantized_modules(
-    quantize_config: Any,
+    quantization: Any,
     model: torch.nn.Module,
     owner: Any = None,
 ) -> Optional[List[List[str]]]:
@@ -710,7 +710,7 @@ def _gptq_explicit_quantized_modules(
     checkpoints without exclusions.
     """
 
-    if getattr(quantize_config, "method", None) not in (
+    if getattr(quantization, "method", None) not in (
         METHOD.GPTQ,
         METHOD.ADMMQ,
         METHOD.QUANTEASE,
@@ -724,7 +724,7 @@ def _gptq_explicit_quantized_modules(
     ):
         return None
     if (
-        not quantize_config.has_dynamic_exclusions()
+        not quantization.has_dynamic_exclusions()
         and not _definition_dense_decoder_linears(owner, model)
     ):
         return None
@@ -789,7 +789,7 @@ def _replacement_embedding_modules(owner, source_keys, rewritten_keys, removed_k
 def _gptq_block_name_to_quantize(
     owner: Any,
     model: torch.nn.Module,
-    quantize_config: Any,
+    quantization: Any,
 ) -> Optional[str]:
     """Return the decoder-block path Optimum should quantize for this model.
 
@@ -804,7 +804,7 @@ def _gptq_block_name_to_quantize(
     returned, and only when exactly one does.
     """
 
-    if getattr(quantize_config, "method", None) not in (
+    if getattr(quantization, "method", None) not in (
         METHOD.GPTQ,
         METHOD.ADMMQ,
         METHOD.QUANTEASE,
@@ -1034,7 +1034,7 @@ def _write_config_json(save_dir: str, config: Dict[str, Any], *, sort_keys: bool
         handle.write(json.dumps(config, indent=2, sort_keys=sort_keys) + "\n")
 
 
-def _stamp_quantizer_meta(quantize_config, quantizer: Optional[str]) -> None:
+def _stamp_quantizer_meta(quantization, quantizer: Optional[str]) -> None:
     """Write the GPT-QModel tooling fingerprint and URI into the config meta."""
     quantizers = [f"{META_QUANTIZER_GPTQMODEL}:{__version__}"]
     if quantizer:
@@ -1042,8 +1042,8 @@ def _stamp_quantizer_meta(quantize_config, quantizer: Optional[str]) -> None:
             quantizers.append(quantizer.replace(" ", ""))
         else:
             log.warn(f"quantizer: '{quantizer}' format is invalid, expected: 'quantizer_name:version'")
-    quantize_config.meta_set_versionable(key=META_FIELD_QUANTIZER, value=quantizers)
-    quantize_config.meta_set(key=META_FIELD_URI, value=META_VALUE_URI)
+    quantization.meta_set_versionable(key=META_FIELD_QUANTIZER, value=quantizers)
+    quantization.meta_set(key=META_FIELD_URI, value=META_VALUE_URI)
 
 
 def _solver_meta(config, *fields: str) -> Optional[Dict[str, Any]]:
@@ -1099,22 +1099,22 @@ _SAVE_META_FIELDS = (
 )
 
 
-def _stamp_save_meta(quantize_config) -> None:
+def _stamp_save_meta(quantization) -> None:
     """Write the save-only config fields into ``meta`` in one ordered pass."""
     for key, getter in _SAVE_META_FIELDS:
-        value = getter(quantize_config)
+        value = getter(quantization)
         if key == META_FIELD_OSAQ_ENABLED and value is None:
-            if quantize_config.meta is not None:
-                quantize_config.meta.pop(key, None)
+            if quantization.meta is not None:
+                quantization.meta.pop(key, None)
             continue
-        quantize_config.meta_set(key=key, value=value)
+        quantization.meta_set(key=key, value=value)
 
 
-def _quant_runtime_format(quantize_config) -> tuple[Any, FORMAT]:
-    method = getattr(quantize_config, "method", None)
+def _quant_runtime_format(quantization) -> tuple[Any, FORMAT]:
+    method = getattr(quantization, "method", None)
     if method == METHOD.QESC:
         method = METHOD.GPTQ
-    return method, resolve_quant_format(quantize_config.format, method)
+    return method, resolve_quant_format(quantization.format, method)
 
 
 def _save_tokenizer_and_processor(owner, save_dir: str) -> None:
@@ -1345,20 +1345,20 @@ _NF12_PAYLOAD_BUFFERS = (
 )
 
 
-def _module_declares_nf12_checkpoint(quantize_config, module_name: str) -> bool:
+def _module_declares_nf12_checkpoint(quantization, module_name: str) -> bool:
     """Report whether `module_name` is an NF12-quantized module for this config."""
 
-    if quantize_config is None:
+    if quantization is None:
         return False
-    resolver = getattr(quantize_config, "resolve_module_config", None)
+    resolver = getattr(quantization, "resolve_module_config", None)
     resolved = resolver(module_name) if callable(resolver) else None
     if resolved is not None and resolved.excluded:
         return False
-    module_format = getattr(quantize_config, "format", None)
+    module_format = getattr(quantization, "format", None)
     if resolved is not None:
         module_format = resolved.overrides.get("format", module_format)
     return (
-        resolve_quant_format(module_format, getattr(quantize_config, "method", None))
+        resolve_quant_format(module_format, getattr(quantization, "method", None))
         == FORMAT.NF12
     )
 

@@ -341,7 +341,7 @@ def test_moss_public_awq_all_linears_two_roundtrips(tmp_path, rotary, offload):
     model.save(tmp_path)
     _write_tokenizer(tmp_path)
     qcfg = AWQConfig(placement=PlacementConfig(device="cpu"), group_size=16, fallback=None, offload=OffloadConfig(enabled=offload))
-    wrapper = GPTQModel.load(str(tmp_path), quant=qcfg, backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16))
+    wrapper = GPTQModel.load(str(tmp_path), quantization=qcfg, backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16))
     calibration = [{"input_ids": torch.tensor([[3, 4, 5, 6, 7, 8, 9, 10]]),
                     "attention_mask": torch.ones(1, 8, dtype=torch.long)} for _ in range(2)]
     planner, emitted = wrapper.awq_get_modules_for_scaling, []

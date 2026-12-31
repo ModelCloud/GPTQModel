@@ -85,7 +85,7 @@ def test_qwen_drive_definition_contract_and_module_tree():
     assert QwenDriveQModel.rotary_embedding == "vlm.model.language_model.rotary_emb"
     assert QwenDriveQModel.extract_layers_node() == ["vlm.model.language_model.layers"]
 
-    blocks = QwenDriveQModel.simple_layer_modules(model_config=tiny_config(), quantize_config=QuantizeConfig())
+    blocks = QwenDriveQModel.simple_layer_modules(model_config=tiny_config(), quantization=QuantizeConfig())
     flat = {name for block in blocks for name in block}
     assert {
         "self_attn.q", "self_attn.k", "self_attn.v", "self_attn.out",

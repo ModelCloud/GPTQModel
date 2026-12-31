@@ -80,8 +80,8 @@ def _plan() -> SharedInputPlan:
 
 
 def _fake_model(plan: SharedInputPlan, qcfg):
-    def shared_input_plan(model_config=None, quantize_config=None, is_awq_quantize: bool = False):
-        del model_config, quantize_config, is_awq_quantize
+    def shared_input_plan(model_config=None, quantization=None, is_awq_quantize: bool = False):
+        del model_config, quantization, is_awq_quantize
         return plan
 
     return SimpleNamespace(

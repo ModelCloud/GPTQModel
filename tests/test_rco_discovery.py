@@ -29,7 +29,7 @@ class TaggedModel(BaseQModel):
     ]
 
     @classmethod
-    def should_quantize_module(cls, model, module_name, module, quantize_config):
+    def should_quantize_module(cls, model, module_name, module, quantization):
         return not getattr(module, 'keep_dense', False)
 
 

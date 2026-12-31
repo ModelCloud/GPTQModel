@@ -252,7 +252,7 @@ def test_nemotron_h_latent_moe_projections_are_declared_and_ordered():
         assert spec is not None, f"{path} is not declared"
         assert spec.quantize, (path, spec.flags)
 
-    blocks = NemotronHQModel.simple_layer_modules(model_config=config, quantize_config=QC)
+    blocks = NemotronHQModel.simple_layer_modules(model_config=config, quantization=QC)
     fc1 = next(i for i, block in enumerate(blocks) if "mixer.fc1_latent_proj" in block)
     experts = next(i for i, block in enumerate(blocks) if "mixer.experts.0.up" in block)
     fc2 = next(i for i, block in enumerate(blocks) if "mixer.fc2_latent_proj" in block)

@@ -57,7 +57,7 @@ def _source(tmp_path, *, bias=False):
 def _quantize(source):
     model = GPTQModel.load(
         str(source),
-        quant=NF12Config(bits=12, placement=PlacementConfig(device="cpu")),
+        quantization=NF12Config(bits=12, placement=PlacementConfig(device="cpu")),
         dtypes=DtypeConfig(compute=torch.float16),
         backend=BACKEND.NF12,
     )

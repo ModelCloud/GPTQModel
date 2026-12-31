@@ -191,7 +191,7 @@ def test_chatglm_released_tokenizer_awq_roundtrips(tmp_path, monkeypatch, releas
     _write_released_tokenizer(tmp_path, release)
     marker = _poison(tmp_path)
     _bypass(monkeypatch, True)
-    wrapper = GPTQModel.load(str(tmp_path), quant=AWQConfig(placement=PlacementConfig(device='cpu'), group_size=16, fallback=None),
+    wrapper = GPTQModel.load(str(tmp_path), quantization=AWQConfig(placement=PlacementConfig(device='cpu'), group_size=16, fallback=None),
                             remote=RemoteCodeConfig(model=True, tokenizer=True), backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16))
     # Calibrate actual released token IDs produced by the public tokenizer.
     calibration = [wrapper.tokenizer(sample['text'], return_tensors='pt') for sample in contract['texts']]
@@ -736,7 +736,7 @@ def test_chatglm_quantizes_fused_gate_up_from_checkpoint_source(tmp_path, projec
 
     model = GPTQModel.load(
         str(source),
-        quant=QuantizeConfig(bits=4, group_size=16, placement=PlacementConfig(device="cpu")),
+        quantization=QuantizeConfig(bits=4, group_size=16, placement=PlacementConfig(device="cpu")),
         backend=BACKEND.TORCH,
         dtypes=DtypeConfig(compute=torch.float16),
     )
@@ -836,7 +836,7 @@ def test_chatglm_awq_quantizes_all_linears_and_reloads(tmp_path, rope_ratio, pos
                    multi_query_attention=mqa)
     model.save(tmp_path)
     _write_tokenizer(tmp_path)
-    wrapper = GPTQModel.load(str(tmp_path), quant=AWQConfig(placement=PlacementConfig(device="cpu"), group_size=16, fallback=None),
+    wrapper = GPTQModel.load(str(tmp_path), quantization=AWQConfig(placement=PlacementConfig(device="cpu"), group_size=16, fallback=None),
                             backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16))
     calibration = [{"input_ids": torch.tensor([[4, 5, 6, 7, 8, 9, 10, 11]]),
                     "attention_mask": torch.ones(1, 8, dtype=torch.long)} for _ in range(2)]

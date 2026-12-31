@@ -170,7 +170,7 @@ def test_published_checkpoint_owners_after_quantization(checkpoint, tmp_path, qu
     from gptqmodel import OffloadConfig
 
     quant = quantize(bits=4, group_size=32, fallback=None, device="cpu", offload=OffloadConfig(enabled=True))
-    wrapper = GPTQModel.load(source, quant=quant, dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH)
+    wrapper = GPTQModel.load(source, quantization=quant, dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH)
     arguments = _page_arguments()
     arguments["images_kwargs"] = {"size": {"width": 8, "height": 8}}
     row = dict(wrapper.processor(**arguments))

@@ -81,7 +81,7 @@ def test_clap_reload(tmp_path, recipe, fused):
     opts = {"backend": BACKEND.TORCH, "attn": EagerAttn(), "hub": HubConfig(offline=True),
                 "dtypes": DtypeConfig(compute=torch.bfloat16)}
     q = recipe(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), fallback=None)
-    working = GPTQModel.load(root, quant=q, **{**opts, "hub": HubConfig(subfolder="nested/clap", offline=True)})
+    working = GPTQModel.load(root, quantization=q, **{**opts, "hub": HubConfig(subfolder="nested/clap", offline=True)})
     rows = [dict(working.processor(audio=torch.sin(torch.arange(24000) * rate))) for rate in (0.1, 0.2)]
     working.quantize(CalibrationConfig(dataset=rows, batch_size=1, min_length=1), backend=BACKEND.TORCH)
     dst = tmp_path / "packed"

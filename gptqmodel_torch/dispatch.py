@@ -675,10 +675,10 @@ class ContinuousDispatch:
         self.max_prefix_position = max_prefix_position
         self.kv_config = kv
         self._codec = None
-        if self.kv_config.quant is not None:
+        if self.kv_config.quantization is not None:
             if self.full_prefill or replay_prefix or requires_source or sliding_window or self.layer_windows:
                 raise ValueError("Paged SealKV requires token-wise full attention")
-            self._codec = PageCodec(self.kv_config.quant, self.device)
+            self._codec = PageCodec(self.kv_config.quantization, self.device)
         radix = self.kv_config.radix
         self._partial = bool(radix and radix.partial_prefix and not (sliding_window or self.layer_windows))
         self._text_forwards = self._mixed_adapter_forwards = self._mixed_adapter_rows = 0

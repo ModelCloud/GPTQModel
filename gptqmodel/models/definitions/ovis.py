@@ -72,8 +72,8 @@ class OvisQModel(BaseQModel):
         return [*super().get_base_modules(model), "visual_tokenizer", "vte"]
 
     @classmethod
-    def _resolve_effective_module_tree(cls, model, quantize_config, detector=None):
-        tree = super()._resolve_effective_module_tree(model, quantize_config, detector)
+    def _resolve_effective_module_tree(cls, model, quantization, detector=None):
+        tree = super()._resolve_effective_module_tree(model, quantization, detector)
         config = getattr(getattr(model, "config", None), "llm_config", None)
         if getattr(config, "model_type", None) == "gemma2":
             # Gemma 2 sandwich norms: `post_attn_layernorm` normalizes the

@@ -68,7 +68,7 @@ def test_registered_module_plan_fixture_matches_definition():
 def test_every_layer_weight_owner_has_the_exact_plan_spec(prefix):
     config = _fixture_config(prefix)
     model = Plamo3ForCausalLM(config).eval()
-    wrapper = Plamo3QModel(model=model, quantized=False, quantize_config=None)
+    wrapper = Plamo3QModel(model=model, quantized=False, quantization=None)
     plan = wrapper.module_plan()
     declared = [
         entry
@@ -121,7 +121,7 @@ def test_awq_plain_policy_for_each_layout(prefix):
     wrapper = Plamo3QModel(
         model=model,
         quantized=False,
-        quantize_config=AWQConfig(bits=4, group_size=16, placement=PlacementConfig(device="cpu")),
+        quantization=AWQConfig(bits=4, group_size=16, placement=PlacementConfig(device="cpu")),
     )
     for layer in model.model.layers:
         assert wrapper.awq_fold_declarations(layer) == []

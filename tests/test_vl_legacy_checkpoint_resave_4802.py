@@ -172,7 +172,7 @@ def _quantize_and_save(tmp_path, model_type, monkeypatch):
     )
     wrapped = GPTQModel.load(
         str(dense_dir),
-        quant=quantize_config,
+        quantization=quantize_config,
         backend=BACKEND.GPTQ_TORCH,
     )
     wrapped.quantize(

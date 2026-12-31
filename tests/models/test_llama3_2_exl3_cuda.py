@@ -212,7 +212,7 @@ def test_llama3_2_1b_instruct_exl3_w35_quantize_reload_and_quality(tmp_path):
 
     torch.manual_seed(_CALIBRATION_SEED)
     config = EXL3Config(bits=_BITS, codebook="mul1", offload=OffloadConfig(enabled=False))
-    quantized = GPTQModel.load(str(source), quant=config, placement=PlacementConfig(device=str(device)), dtypes=DtypeConfig(compute=torch.bfloat16))
+    quantized = GPTQModel.load(str(source), quantization=config, placement=PlacementConfig(device=str(device)), dtypes=DtypeConfig(compute=torch.bfloat16))
     quantized.quantize(CalibrationConfig(dataset=_calibration_rows(data_dir, tokenizer), batch_size=8))
     quantized.save(str(checkpoint))
     del quantized

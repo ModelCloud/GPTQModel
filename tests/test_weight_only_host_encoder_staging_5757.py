@@ -60,7 +60,7 @@ def _model(native: nn.Module, config) -> _OneProjection:
     return _OneProjection(
         model=native.eval(),
         quantized=False,
-        quantize_config=config,
+        quantization=config,
         tokenizer=None,
     )
 

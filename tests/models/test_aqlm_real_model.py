@@ -97,7 +97,7 @@ def test_tiny_qwen_aqlm_quantize_save_reload_and_official_layout(tmp_path, num_c
     )
     model = GPTQModel.load(
         str(source),
-        quant=qcfg,
+        quantization=qcfg,
         dtypes=DtypeConfig(compute=torch.float16),
     )
     ids = torch.randint(
@@ -279,7 +279,7 @@ def test_tiny_qwen_aqlm_paired12_layout_quantize_save_reload(tmp_path):
     )
     model = GPTQModel.load(
         str(source),
-        quant=qcfg,
+        quantization=qcfg,
         dtypes=DtypeConfig(compute=torch.float16),
     )
     ids = torch.randint(

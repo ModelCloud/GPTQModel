@@ -825,7 +825,7 @@ def test_integrated_gptq_calibration_pack_save_reload_and_generate(tmp_path):
     wrapper = GPTQModel.load(
         str(source),
         tokenizer=tokenizer,
-        quant=config,
+        quantization=config,
         backend=BACKEND.TORCH,
         dtypes=DtypeConfig(compute=torch.float16),
         attn=EagerAttn(),

@@ -48,7 +48,7 @@ def test_olmo3_model_type_selects_definition(tmp_path):
 def test_olmo3_quantization_groups_match_forward_boundaries():
     layer_modules = Olmo3QModel.simple_layer_modules(
         model_config=SimpleNamespace(),
-        quantize_config=SimpleNamespace(dynamic=None),
+        quantization=SimpleNamespace(dynamic=None),
     )
 
     assert layer_modules == [

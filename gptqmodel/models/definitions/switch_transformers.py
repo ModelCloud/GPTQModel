@@ -32,7 +32,7 @@ class SwitchTransformersQModel(T5QModel):
     }]
 
     @classmethod
-    def _model_module_tree(cls, model, quantize_config, detector=None):
+    def _model_module_tree(cls, model, quantization, detector=None):
         return cls.module_tree
 
     @classmethod

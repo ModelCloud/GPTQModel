@@ -127,7 +127,7 @@ def _load(model_dir: str, looper: str, *, offload: bool) -> GPTQModel:
             auto_dtype_cast=AutoDtypeCast.OFF,
         )
     return GPTQModel.load(
-        model_dir, quant=quantize_config, dtypes=DtypeConfig(compute=torch.float16)
+        model_dir, quantization=quantize_config, dtypes=DtypeConfig(compute=torch.float16)
     )
 
 

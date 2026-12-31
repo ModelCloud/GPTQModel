@@ -112,7 +112,7 @@ def _quantize(
         fallback=fallback,
         offload=OffloadConfig(path=str(model_dir.parent / 'offload')),
     )
-    model = GPTQModel.load(str(model_dir), quant=qcfg, backend=BACKEND.TORCH)
+    model = GPTQModel.load(str(model_dir), quantization=qcfg, backend=BACKEND.TORCH)
     model.quantize(
         CalibrationConfig(dataset=_calibration(tokenizer), batch_size=1, min_length=1),
         backend=BACKEND.TORCH,
@@ -277,7 +277,7 @@ def test_feed_rejects_checkpoint_before_calibration(tmp_path):
         placement=PlacementConfig(device="cpu"),
         offload=OffloadConfig(path=str(tmp_path / 'offload')),
     )
-    model = GPTQModel.load(str(model_dir), quant=qcfg, backend=BACKEND.TORCH)
+    model = GPTQModel.load(str(model_dir), quantization=qcfg, backend=BACKEND.TORCH)
     checkpoint = tmp_path / "checkpoint"
 
     with pytest.raises(NotImplementedError, match="FEED.*checkpoint"):
@@ -303,7 +303,7 @@ def test_feed_rejects_unsupported_model_before_preparing_calibration(tmp_path):
     LlamaForCausalLM(config).save(model_dir)
     _save_tokenizer(model_dir)
     qcfg = QuantizeConfig(feed=FeedConfig(tau=None), placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=False))
-    model = GPTQModel.load(str(model_dir), quant=qcfg, backend=BACKEND.TORCH)
+    model = GPTQModel.load(str(model_dir), quantization=qcfg, backend=BACKEND.TORCH)
 
     def calibration_rows():
         pytest.fail("unsupported FEED models must be rejected before reading calibration")

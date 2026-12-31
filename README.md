@@ -40,7 +40,7 @@
 - **Preview a quantization recipe.** [Quantize](docs/quantize-api.md) accepts a recipe string or a method config. Use `RecipeMix` to give experts a different precision, keep routers unchanged and inspect the rules with `.explain()` before loading weights.
 - **Calibration and replay.** GPTQ and related solvers isolate sensitive math from ambient autocast. [Calibration masks](docs/attention-mask-keep-classification.md) preserve padding across rows, and Gemma 4 replay uses the same per-layer visibility rules as native inference. MACaQ and Paro use CPU float64 for two operations unsupported on Apple MPS.
 
-- **Breaking API change.** Use `src=` for loading and `dst=` for saving. These replace the old path keywords in `GPTQModel.load`, `model.save`, `QuantizeConfig.load` and `config.save`. Positional calls keep their argument order. See the [migration guide](docs/loader-quantized-redirect.md) for `hub=`, `remote=`, disk placement, `attn=SDPAttn()`, `quant=`, `dtypes=DtypeConfig(...)`, `auth=`, sharding and `ModelConfig.build()`.
+- **Breaking API change.** Use `src=` for loading and `dst=` for saving. These replace the old path keywords in `GPTQModel.load`, `model.save`, `QuantizeConfig.load` and `config.save`. Positional calls keep their argument order. See the [migration guide](docs/loader-quantized-redirect.md) for `hub=`, `remote=`, disk placement, `attn=SDPAttn()`, `quantization=`, `dtypes=DtypeConfig(...)`, `auth=`, sharding and `ModelConfig.build()`.
 - **Standalone PyTorch.** Both packages dropped the [Triton install extra](docs/upgrading-to-8.md#triton-dependency-removal). The standalone wheel also removed its Triton solver. GPT-QModel now installs and runs without Transformers. The [native runtime](docs/standalone-transformers-coverage.md) handles generation, continuous batching, paged KV caches, processors and GGUF conversion for supported architectures. [Tokenicer](docs/standalone-transformers-coverage.md#tokenicer-integration) handles tokenization, chat templates and vocabulary conversion.
 - **External integrations.** Install Optimum and PEFT directly for LoRA interoperability and Evalution directly for task benchmarks. This replaces the `hf` and `eval` installation extras. [PEFT setup](docs/peft.md) · [Evaluation guide](docs/measurement.md)
 - **New model support.** New and expanded model families cover text and code generation, translation, long-document summarization, image and video understanding, OCR, speech recognition and music generation. See [supported models](docs/supported-models.md) for checkpoint, task and quantization limits.
@@ -485,6 +485,7 @@ portable dense fallbacks keep bounded
 ## Model Support 🤖
 Compare [architecture capabilities](docs/model-capabilities.md) and [attention selection](docs/attention-support.md).
 Compare [QuantLinear kernels](docs/kernel-capabilities.md) or [check compatibility before loading](docs/kernel-contract.md).
+Use [quantization and attention preflight](docs/kernel-contract.md#quantization-and-attention-preflight) to check a recipe before loading weights.
 
 GPT-QModel covers all 204 model types in the Transformers 5.27.1 causal-LM registry. This includes the MusicGen and MusicGen Melody composite checkpoints and both Gemma 4 speculative assistants. See [choosing a decoder checkpoint](docs/supported-models.md#choosing-a-decoder-checkpoint) for architecture and calibration requirements.
 
@@ -955,7 +956,7 @@ Write out only what you want to change:
 | Different settings for parts of the model | `RecipeMix("gptq:int4", experts="gptq:int3", router=KEEP)` |
 
 See [recipe syntax](docs/quantize-api.md) and [how to check module targets](docs/module-targets.md).
-For direct control over calibration, use `GPTQModel.load(quant=...)` followed
+For direct control over calibration, use `GPTQModel.load(quantization=...)` followed
 by `model.quantize(...)`. Load-only descriptors such as `FP8Config` describe
 existing checkpoints. See [configuration formats](docs/config-serialization.md).
 
@@ -1016,7 +1017,7 @@ The guide also covers multimodal requests and model-specific outputs.
 
 Paging stores KV in fixed-size blocks. Radix matching lets requests on the
 same dispatcher share complete pages and fork matching dense prefixes.
-Pass `kv=KVCacheConfig(backend="paged", radix=RadixConfig(), quant=SealKVConfig())`
+Pass `kv=KVCacheConfig(backend="paged", radix=RadixConfig(), quantization=SealKVConfig())`
 to select prefix reuse and SealKV K4V4 on supported text decoders. Omit
 `quant` for dense storage or omit `radix` to disable reuse. Use `batcher.cache_stats()` to see hits,
 reused tokens, evictions and storage savings.

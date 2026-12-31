@@ -40,13 +40,13 @@ def fake_load(monkeypatch, tmp_path):
         def _load_source(**kwargs):
             # Same resolution ModelLoader._load_source performs.
             selected, policy = resolve_quantize_backend(
-                kwargs["backend"], kwargs["quantize_config"], kwargs.get("kernel"), kwargs.get("runtime")
+                kwargs["backend"], kwargs["quantization"], kwargs.get("kernel"), kwargs.get("runtime")
             )
             calls.append((selected, policy))
             # Current GPTQModel.load logs the KV-cache estimate on the returned
             # model; this fake stops before a real model exists.
             return SimpleNamespace(
-                quantize_config=kwargs["quantize_config"],
+                quantize_config=kwargs["quantization"],
                 log_budget=lambda: None,
             )
 
@@ -58,8 +58,8 @@ def fake_load(monkeypatch, tmp_path):
     monkeypatch.setattr(auto, "load_model_config", lambda *args, **kwargs: SimpleNamespace())
     monkeypatch.setattr(auto, "_is_supported_quantization_config", lambda *args: False)
 
-    def load(quantize_config, **kwargs):
-        return GPTQModel.load(str(tmp_path), quant=quantize_config, **kwargs)
+    def load(quantization, **kwargs):
+        return GPTQModel.load(str(tmp_path), quantization=quantization, **kwargs)
 
     load.calls = calls
     try:

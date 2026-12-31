@@ -42,7 +42,7 @@ def test_internvl3_definition_matches_transformers_layout():
 
     modules = InternVLQModel.simple_layer_modules(
         model_config=None,
-        quantize_config=type("QuantizeConfig", (), {"dynamic": None})(),
+        quantization=type("QuantizeConfig", (), {"dynamic": None})(),
     )
     flattened = {name for block in modules for name in block}
     assert {

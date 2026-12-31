@@ -219,7 +219,7 @@ def test_public_awq_reload_preserves_nonzero_native_router_bias_after_failure(tm
     bias.copy_(torch.tensor([0.001234567, -0.1234567, 0.2345678]))
     reference.save_pretrained(source)
     model = GPTQModel.load(
-        str(source), quant=AWQConfig(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=False)),
+        str(source), quantization=AWQConfig(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=False)),
         backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=dtype), attn=EagerAttn(),
     )
     ids = torch.tensor([[1, 4, 5, 6, 7, 8, 9, 10]])

@@ -5695,7 +5695,7 @@ def test_cpu_wrapper_release_device_leaves_a_native_mesh_open():
             hidden_size=32, word_embed_proj_dim=32, ffn_dim=64,
             num_attention_heads=2, num_hidden_layers=1, vocab_size=32,
         )).eval(),
-        quantized=False, quantize_config=None,
+        quantized=False, quantization=None,
     )
     native = TTNNLinear(
         bits=4, group_size=32, sym=True, desc_act=False,

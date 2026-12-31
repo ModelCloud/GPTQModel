@@ -49,10 +49,10 @@ class IdeficsQModel(BaseQModel):
         return tuple((f"^{pcre.escape(runtime)}$", source) for source, runtime in gate_checkpoint_keys(config))
 
     @classmethod
-    def _model_module_tree(cls, model, quantize_config, detector=None):
-        if getattr(quantize_config, "lm_head", False):
+    def _model_module_tree(cls, model, quantization, detector=None):
+        if getattr(quantization, "lm_head", False):
             raise ValueError("IDEFICS requires a dense LM head for its separate output vocabularies")
-        return super()._model_module_tree(model, quantize_config, detector)
+        return super()._model_module_tree(model, quantization, detector)
 
     def calibration_device_module_paths(self):
         paths = super().calibration_device_module_paths()

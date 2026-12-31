@@ -47,7 +47,7 @@ def test_public_awq_native_fp32_pack_and_two_reloads(tmp_path, dtype, offload):
     config = AWQConfig(
         bits=4, group_size=16, placement=PlacementConfig(device="cpu"), fallback=None, offload=OffloadConfig(enabled=offload, path=str(tmp_path / 'offload')),
     )
-    model = GPTQModel.load(str(native), quant=config, backend=BACKEND.TORCH,
+    model = GPTQModel.load(str(native), quantization=config, backend=BACKEND.TORCH,
                           dtypes=DtypeConfig(compute=dtype), attn=EagerAttn(), remote=RemoteCodeConfig(model=False, tokenizer=False))
     assert (model.checkpoint_source is not None) is offload
     model.quantize(

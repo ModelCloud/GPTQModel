@@ -80,10 +80,10 @@ def _run(dispatch, prompt):
 def test_warm_cold_and_branch_ownership(quantize):
     model = _model()
     quant = SealKVConfig(bits=quantize if isinstance(quantize, KVBitsConfig) else KVBitsConfig()) if quantize else None
-    policy = KVCacheConfig(backend="paged", tokens_per_page=4, radix=RadixConfig(), quant=quant)
+    policy = KVCacheConfig(backend="paged", tokens_per_page=4, radix=RadixConfig(), quantization=quant)
     dispatch = BaseQModel.continuous_dispatch(model, kv=policy)
     control = BaseQModel.continuous_dispatch(model, kv=KVCacheConfig(
-        backend="paged", tokens_per_page=4, attn="gather", quant=quant,
+        backend="paged", tokens_per_page=4, attn="gather", quantization=quant,
     ))
     for prompt in ([1, 2, 3, 4, 5], [1, 2, 3, 4, 6], [1, 2, 3, 8, 9]):
         assert _run(dispatch, prompt) == _run(control, prompt)
@@ -111,25 +111,25 @@ def test_paged_policy_replacement_and_snapshot():
         KVCacheConfig(backend="paged", page_size=4)
     model = _model()
     policy = KVCacheConfig(backend="paged", tokens_per_page=4, radix=RadixConfig(max_pages=7),
-                           quant=SealKVConfig(bits=KVBitsConfig(4, 3), seed=8))
+                           quantization=SealKVConfig(bits=KVBitsConfig(4, 3), seed=8))
     BaseQModel.configure_kv(model, policy)
     dispatch = BaseQModel.continuous_dispatch(model)
-    assert dispatch.kv_config.quant.bits == KVBitsConfig(4, 3)
+    assert dispatch.kv_config.quantization.bits == KVBitsConfig(4, 3)
     assert dispatch.page_size == 4
-    assert dispatch.kv_config.quant.seed == 8 and dispatch.max_prefix_pages == 7
+    assert dispatch.kv_config.quantization.seed == 8 and dispatch.max_prefix_pages == 7
     dense = BaseQModel.continuous_dispatch(model, kv=KVCacheConfig(backend="paged"))
-    assert dense.kv_config.quant is None and dense.max_prefix_pages == 0
+    assert dense.kv_config.quantization is None and dense.max_prefix_pages == 0
     assert model.kv_config is policy
     BaseQModel.configure_kv(model, None)
-    assert model.kv_config is None and dispatch.kv_config.quant.bits == KVBitsConfig(4, 3)
+    assert model.kv_config is None and dispatch.kv_config.quantization.bits == KVBitsConfig(4, 3)
 
 
 @pytest.mark.parametrize("options", [
-    {"backend": "static", "quant": SealKVConfig()},
+    {"backend": "static", "quantization": SealKVConfig()},
     {"backend": "dynamic", "radix": RadixConfig()},
-    {"backend": "paged", "quant": TurboQuantConfig()},
+    {"backend": "paged", "quantization": TurboQuantConfig()},
     {"backend": "paged", "tokens_per_page": 0},
-    {"backend": "paged", "quant": SealKVConfig(balance=True)},
+    {"backend": "paged", "quantization": SealKVConfig(balance=True)},
 ])
 def test_invalid_kv_policy(options):
     with pytest.raises(ValueError):
@@ -171,7 +171,7 @@ def test_seal_page_matches_existing_codec(bits):
 @pytest.mark.parametrize("options", [{"full_prefill": True}, {"replay_prefix": True}, {"sliding_window": 8}])
 def test_unsupported_quantization_rejects_silent_fallback(options):
     with pytest.raises(ValueError, match="SealKV"):
-        ContinuousDispatch(None, device="cpu", dtype=torch.float32, kv=KVCacheConfig(backend="paged", quant=SealKVConfig()), **options)
+        ContinuousDispatch(None, device="cpu", dtype=torch.float32, kv=KVCacheConfig(backend="paged", quantization=SealKVConfig()), **options)
 
 
 def test_standalone_uses_shared_kernel_and_batcher_stats():
@@ -188,9 +188,9 @@ def test_standalone_uses_shared_kernel_and_batcher_stats():
         "rope_theta": 10000.0, "rms_norm_eps": 1e-5,
     })
     reference = model.continuous_dispatch(
-        kv=KVCacheConfig(backend="paged", tokens_per_page=4, attn="gather", quant=SealKVConfig())
+        kv=KVCacheConfig(backend="paged", tokens_per_page=4, attn="gather", quantization=SealKVConfig())
     )
-    policy = KVCacheConfig(backend="paged", tokens_per_page=4, radix=RadixConfig(), quant=SealKVConfig())
+    policy = KVCacheConfig(backend="paged", tokens_per_page=4, radix=RadixConfig(), quantization=SealKVConfig())
     with model.continuous_batcher(kv=policy) as batcher:
         for prompt in ([1, 2, 3, 4, 5], [1, 2, 3, 4, 9]):
             assert batcher.submit(prompt, max_new_tokens=2).result(timeout=15) == _run(reference, prompt)

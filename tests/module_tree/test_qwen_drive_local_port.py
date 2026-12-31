@@ -30,7 +30,7 @@ def test_explicit_released_plan_proposal_and_input_tags():
     assert QwenDriveQModel.extract_layers_node() == expected["layers"]
     assert QwenDriveQModel.build_layer_modules(tree, include_capture_only=True) == expected["blocks"]
     model = QwenDriveForConditionalGeneration(tiny_config())
-    wrapper = QwenDriveQModel(model, quantized=False, quantize_config=AWQConfig(placement=PlacementConfig(device="cpu"), group_size=16))
+    wrapper = QwenDriveQModel(model, quantized=False, quantization=AWQConfig(placement=PlacementConfig(device="cpu"), group_size=16))
     plan = wrapper.module_plan()
     for path in ("self_attn.q", "self_attn.k", "self_attn.v", "linear_attn.in_proj_qkv",
                  "linear_attn.in_proj_z", "mlp.gate", "mlp.up"):
@@ -45,7 +45,7 @@ def test_live_decoder_owners_plan_tags_and_aliases(layout, kv_heads, bias, devic
     with torch.device(device):
         model = QwenDriveForConditionalGeneration(tiny_config(layout, kv_heads, bias))
     _convert_model_with_defuser(QwenDriveQModel, model, cleanup_original=False)
-    wrapper = QwenDriveQModel(model, quantized=False, quantize_config=AWQConfig(placement=PlacementConfig(device="cpu"), group_size=16))
+    wrapper = QwenDriveQModel(model, quantized=False, quantization=AWQConfig(placement=PlacementConfig(device="cpu"), group_size=16))
     plan = wrapper.module_plan()
     assert wrapper.extract_layers_node() == ["vlm.model.language_model.layers"]
     assert wrapper.fusable is None

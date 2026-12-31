@@ -131,7 +131,7 @@ def _quantize(name: str, args: argparse.Namespace, calibration: list[str], outpu
     backend = BACKEND.AUTO if name.startswith("twla") else BACKENDS[args.backend]
     started = time.perf_counter()
     torch.cuda.reset_peak_memory_stats(args.device)
-    model = GPTQModel.load(args.model, quant=quant_config, dtypes=DtypeConfig.from_compute(torch.float16))
+    model = GPTQModel.load(args.model, quantization=quant_config, dtypes=DtypeConfig.from_compute(torch.float16))
     model.quantize(
         CalibrationConfig(device=args.device, dataset=calibration, batch_size=args.batch_size),
         backend=backend,

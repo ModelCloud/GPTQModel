@@ -80,7 +80,7 @@ class TestQwen3_8BFp8AutoDecoder(ModelTest):
             )
             model = model_definition._load_source(
                 src=self.NATIVE_MODEL_ID,
-                quantize_config=quantize_config,
+                quantization=quantize_config,
                 backend=self.LOAD_BACKEND,
                 trust_remote_code=self.TRUST_REMOTE_CODE,
                 dtype=self.TORCH_DTYPE,
@@ -150,7 +150,7 @@ class TestQwen3_8BFp8AutoDecoder(ModelTest):
             )
             model = model_definition._load_source(
                 src=self.NATIVE_MODEL_ID,
-                quantize_config=quantize_config,
+                quantization=quantize_config,
                 backend=self.LOAD_BACKEND,
                 trust_remote_code=self.TRUST_REMOTE_CODE,
                 dtype=self.TORCH_DTYPE,

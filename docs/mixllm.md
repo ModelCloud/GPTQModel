@@ -87,7 +87,7 @@ from gptqmodel.quantization.config import MixLLMConfig
 
 def load_for_mixllm(model_path):
     config = MixLLMConfig(bits=4, high_bits=8, high_percent=10, group_size=128)
-    return GPTQModel.load(model_path, quant=config)
+    return GPTQModel.load(model_path, quantization=config)
 ```
 
 | Runtime contract | MixLLM Torch |

@@ -165,7 +165,7 @@ def test_packed_grounded_caption_round_trip(checkpoint, tmp_path, method):
     source, dense = checkpoint
     config = method(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=method is GPTQConfig))
     config.fallback = None
-    model = GPTQModel.load(source, dtypes=DtypeConfig(compute=torch.bfloat16), quant=config, backend=BACKEND.TORCH)
+    model = GPTQModel.load(source, dtypes=DtypeConfig(compute=torch.bfloat16), quantization=config, backend=BACKEND.TORCH)
     if method is GPTQConfig:
         name, *_ = model.checkpoint_source.resolve_tensor_source("text_model.token_embedding", "weight")
         assert name == "text_model.model.embed_tokens.weight"

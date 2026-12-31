@@ -98,7 +98,7 @@ def test_offload_quantize_keeps_strict_fp32_router_bias(tmp_path):
 
     quantized = GPTQModel.load(
         str(source),
-        quant=RTNConfig(bits=4, group_size=32, placement=PlacementConfig(device=DEVICE), offload=OffloadConfig(enabled=True)),
+        quantization=RTNConfig(bits=4, group_size=32, placement=PlacementConfig(device=DEVICE), offload=OffloadConfig(enabled=True)),
     )
     quantized.quantize()
 

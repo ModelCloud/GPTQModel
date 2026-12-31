@@ -141,7 +141,7 @@ def test_pack_declared_linears_and_reload(tmp_path, family, quantizer):
         str(source),
         dtypes=DtypeConfig(compute=torch.float16),
         backend=BACKEND.TORCH,
-        quant=config_class(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=False), fallback=None),
+        quantization=config_class(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=False), fallback=None),
     )
     ids = torch.tensor([[3, 5, 9, 7, 4, 13], [4, 6, 8, 7, 9, 11]])
     expected = {

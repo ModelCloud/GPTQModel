@@ -287,7 +287,7 @@ def inkling2_case():
     previous = definition.require_load_processor
     definition.require_load_processor = False
     try:
-        wrapper = definition(model=model, quantized=False, quantize_config=None)
+        wrapper = definition(model=model, quantized=False, quantization=None)
     finally:
         definition.require_load_processor = previous
 
@@ -303,7 +303,7 @@ def inkling2_case():
 
 
 def _quantizable_specs(definition, config) -> tuple[str, ...]:
-    blocks = definition.simple_layer_modules(model_config=config, quantize_config=QC)
+    blocks = definition.simple_layer_modules(model_config=config, quantization=QC)
     return tuple(sorted({name.split(":", 1)[0] for block in blocks for name in block}))
 
 
@@ -516,7 +516,7 @@ def test_inkling2_loop_looper_and_moe_hooks_use_the_plan(inkling2_case):
     assert looper._extract_moe_group_key("mlp.experts.1.gate") == "mlp.experts.1"
     assert looper._extract_moe_group_key("mlp.gate") is None
 
-    blocks = definition.simple_layer_modules(model_config=inkling2_case.config, quantize_config=QC)
+    blocks = definition.simple_layer_modules(model_config=inkling2_case.config, quantization=QC)
     expert_blocks = [block for block in blocks if any(".experts." in name for name in block)]
     assert expert_blocks
 
@@ -704,7 +704,7 @@ def test_inkling2_loop_replay_rebuilds_block_states_and_masks():
     previous = definition.require_load_processor
     definition.require_load_processor = False
     try:
-        wrapper = definition(model=model, quantized=False, quantize_config=None)
+        wrapper = definition(model=model, quantized=False, quantization=None)
     finally:
         definition.require_load_processor = previous
 
@@ -816,7 +816,7 @@ def test_inkling2_loop_replay_serves_every_loop_invocation():
     previous = definition.require_load_processor
     definition.require_load_processor = False
     try:
-        wrapper = definition(model=model, quantized=False, quantize_config=None)
+        wrapper = definition(model=model, quantized=False, quantization=None)
     finally:
         definition.require_load_processor = previous
     wrapper.quantize_config = SimpleNamespace(
@@ -949,7 +949,7 @@ def test_inkling2_loop_looped_capture_populates_lm_head_banks():
     previous = definition.require_load_processor
     definition.require_load_processor = False
     try:
-        wrapper = definition(model=model, quantized=False, quantize_config=None)
+        wrapper = definition(model=model, quantized=False, quantization=None)
     finally:
         definition.require_load_processor = previous
     wrapper.quantize_config = SimpleNamespace(
@@ -1066,7 +1066,7 @@ def test_inkling2_loop_looped_lm_head_banks_use_batch_identity():
     previous = definition.require_load_processor
     definition.require_load_processor = False
     try:
-        wrapper = definition(model=model, quantized=False, quantize_config=None)
+        wrapper = definition(model=model, quantized=False, quantization=None)
     finally:
         definition.require_load_processor = previous
     wrapper.quantize_config = SimpleNamespace(
@@ -1417,7 +1417,7 @@ def inkling2_lm_head_case():
     previous = definition.require_load_processor
     definition.require_load_processor = False
     try:
-        wrapper = definition(model=model, quantized=False, quantize_config=None)
+        wrapper = definition(model=model, quantized=False, quantization=None)
     finally:
         definition.require_load_processor = previous
     wrapper.quantize_config = SimpleNamespace(

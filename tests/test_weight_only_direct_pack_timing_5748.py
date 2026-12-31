@@ -51,7 +51,7 @@ def _make_model(size: int = _SIZE) -> _OneProjection:
     return _OneProjection(
         model=native.eval(),
         quantized=False,
-        quantize_config=config,
+        quantization=config,
         tokenizer=None,
     )
 

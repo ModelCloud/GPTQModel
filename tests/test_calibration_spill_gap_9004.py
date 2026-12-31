@@ -46,7 +46,7 @@ def test_spill_keeps_empty_replay_batch_aligned(tmp_path, monkeypatch, device):
         config = QuantizeConfig(
             bits=4, group_size=32, placement=PlacementConfig(device=device), offload=OffloadConfig(enabled=False), auto_forward_data_parallel=False,
         )
-        model = GPTQModel.load(str(native), quant=config, backend=BACKEND.TORCH)
+        model = GPTQModel.load(str(native), quantization=config, backend=BACKEND.TORCH)
         calibration = CalibrationConfig(dataset=rows, batch_size=1, min_length=1, spill_path=spill_path)
         model.quantize(calibration, backend=BACKEND.TORCH)
         assert model.quantized

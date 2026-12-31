@@ -228,7 +228,7 @@ def test_default_offload_to_disk_quantizes_legacy_lfm3_vl_checkpoint(tmp_path):
 
     qcfg = GPTQConfig(placement=PlacementConfig(device="cpu"), bits=4, group_size=16)
     assert qcfg.offload.enabled is True
-    wrapper = GPTQModel.load(str(source), quant=qcfg, backend=BACKEND.TORCH,
+    wrapper = GPTQModel.load(str(source), quantization=qcfg, backend=BACKEND.TORCH,
                              dtypes=DtypeConfig(compute=torch.float16), attn=EagerAttn())
     assert wrapper.checkpoint_source is not None
     samples = [[{"role": "user", "content": [
@@ -309,7 +309,7 @@ def test_public_awq_quantization_packs_all_decoder_linears(tmp_path, kv_heads, b
     native_model(kv_heads=kv_heads, bias=bias).save(source)
     tiny_processor().save(source)
     qcfg = AWQConfig(placement=PlacementConfig(device="cpu"), group_size=16, fallback=None, offload=OffloadConfig(enabled=False))
-    wrapper = GPTQModel.load(str(source), quant=qcfg, backend=BACKEND.TORCH,
+    wrapper = GPTQModel.load(str(source), quantization=qcfg, backend=BACKEND.TORCH,
                             dtypes=DtypeConfig(compute=torch.float16), attn=EagerAttn())
     expected_names = {f"model.language_model.layers.{i}.{name}" for i in range(3)
                       for name in (["conv.in_proj", "conv.out_proj"] if i == 0 else

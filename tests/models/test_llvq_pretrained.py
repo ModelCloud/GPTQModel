@@ -58,7 +58,7 @@ def test_pretrained_llvq_perplexity_and_generation(tmp_path, record_property):
             pytest.skip(f"cache {MODEL}@{REVISION} or set GPTQMODEL_LLVQ_TEST_MODEL")
 
     config = LLVQConfig(placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=False))
-    wrapper = GPTQModel.load(source, quant=config, dtypes=DtypeConfig(compute=torch.float32))
+    wrapper = GPTQModel.load(source, quantization=config, dtypes=DtypeConfig(compute=torch.float32))
     sequences = [wrapper.tokenizer(text, return_tensors="pt").input_ids for text in HELD_OUT]
     dense_loss = _mean_token_loss(wrapper.model.eval(), sequences)
     wrapper.quantize(CalibrationConfig(dataset=CALIBRATION, batch_size=1, min_length=1))

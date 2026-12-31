@@ -1246,7 +1246,7 @@ class TestCalibrationDataDeviceIntegration:
 
         quantize_config = self._create_quantize_config()
 
-        model = GPTQModel.load(self.NATIVE_MODEL_ID, quant=quantize_config)
+        model = GPTQModel.load(self.NATIVE_MODEL_ID, quantization=quantize_config)
         model.quantize(CalibrationConfig(dataset=self.calibration_data, batch_size=1, device="cpu"))
 
         save_path = str(tmp_path / "quantized")
@@ -1271,7 +1271,7 @@ class TestCalibrationDataDeviceIntegration:
 
         quantize_config = self._create_quantize_config()
 
-        model = GPTQModel.load(self.NATIVE_MODEL_ID, quant=quantize_config)
+        model = GPTQModel.load(self.NATIVE_MODEL_ID, quantization=quantize_config)
         model.quantize(CalibrationConfig(dataset=self.calibration_data, batch_size=1, device="balanced"))
 
         save_path = str(tmp_path / "quantized_balanced")
@@ -1298,7 +1298,7 @@ class TestCalibrationDataDeviceIntegration:
             placement=PlacementConfig(compute_device_filter=compute_device_filter),
         )
 
-        model = GPTQModel.load(self.NATIVE_MODEL_ID, quant=quantize_config)
+        model = GPTQModel.load(self.NATIVE_MODEL_ID, quantization=quantize_config)
         model.quantize(CalibrationConfig(dataset=self.calibration_data, batch_size=1, device="cuda:1"))
 
         save_path = str(tmp_path / "quantized_cuda1")

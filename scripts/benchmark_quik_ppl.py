@@ -131,7 +131,7 @@ def quantize(name, args, calibration, output_dir):
     torch.cuda.reset_peak_memory_stats(args.device)
     model = GPTQModel.load(
         args.model,
-        quant=qcfg,
+        quantization=qcfg,
         dtypes=DtypeConfig.from_compute(torch.float16),
         hub=HubConfig(offline=args.local_files_only),
     )

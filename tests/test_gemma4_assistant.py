@@ -29,7 +29,7 @@ def test_assistant_checkpoint_and_shared_cache(tmp_path, classes):
                  })
     model = cls(config).eval()
     assert model.lm_head.weight is model.get_input_embeddings().weight
-    wrapper = MODEL_MAP[config.model_type](model=model, quantized=False, quantize_config=None)
+    wrapper = MODEL_MAP[config.model_type](model=model, quantized=False, quantization=None)
     assert wrapper.extract_layers_node() == ["model.layers"]
     assert {s for s in ("self_attn.q", "self_attn.out", "mlp.up", "mlp.gate", "mlp.down")
             if wrapper.module_plan().find(s).quantize} == {
@@ -98,7 +98,7 @@ def test_assistant_quantization_roundtrip(tmp_path, kind):
     model.save(tmp_path)
     write_tiny_tokenizer(tmp_path, vocab_size=64)
     quant_config = quant(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=False))
-    wrapper = GPTQModel.load(str(tmp_path), quant=quant_config, backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.bfloat16))
+    wrapper = GPTQModel.load(str(tmp_path), quantization=quant_config, backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.bfloat16))
     dtype = torch.bfloat16
     shared = {k: tuple(torch.randn(1, 2, 20, 8, dtype=dtype) for _ in range(2))
               for k in config.text_config.layer_types}

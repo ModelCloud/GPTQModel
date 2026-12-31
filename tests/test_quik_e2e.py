@@ -52,7 +52,7 @@ def test_quik_tiny_model_quantize_save_reload_resave(tmp_path):
         offload=OffloadConfig(enabled=False),
         placement=PlacementConfig(device="cpu"),
     )
-    model = GPTQModel.load(str(source_dir), quant=qcfg, dtypes=DtypeConfig(compute=torch.bfloat16))
+    model = GPTQModel.load(str(source_dir), quantization=qcfg, dtypes=DtypeConfig(compute=torch.bfloat16))
     calibration = [
         {
             "input_ids": torch.tensor([[1, 3, 5, 7, 9, 11, 13, 15]]),
@@ -157,7 +157,7 @@ def test_quik_a4_and_a16_round_trip(tmp_path, activation_bits, placement):
         offload=OffloadConfig(enabled=False),
         placement=PlacementConfig(device="cpu"),
     )
-    model = GPTQModel.load(str(source_dir), quant=qcfg, dtypes=DtypeConfig(compute=torch.float32))
+    model = GPTQModel.load(str(source_dir), quantization=qcfg, dtypes=DtypeConfig(compute=torch.float32))
     calibration = [
         {
             "input_ids": torch.tensor([[1, 3, 5, 7, 9, 11, 13, 15]]),

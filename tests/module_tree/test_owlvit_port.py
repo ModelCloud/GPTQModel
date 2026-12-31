@@ -150,7 +150,7 @@ def test_owlvit_packed_reload(tmp_path, method, model, aliases):
     write_clip_tokenizer(source)
     options = {"dtypes": DtypeConfig(compute=torch.bfloat16), "attn": EagerAttn(), "backend": BACKEND.TORCH}
     quant = method(bits=4, group_size=32, placement=PlacementConfig(device="cpu"), fallback=None, offload=OffloadConfig(enabled=method is GPTQConfig))
-    loaded = GPTQModel.load(tmp_path, quant=quant, hub=HubConfig(subfolder="nested", offline=True), **options)
+    loaded = GPTQModel.load(tmp_path, quantization=quant, hub=HubConfig(subfolder="nested", offline=True), **options)
     generator = torch.Generator().manual_seed(19)
     images = torch.randint(0, 256, (4, 3, 73, 82), dtype=torch.uint8, generator=generator)
     rows = [loaded.processor(images=image) for image in images]

@@ -53,7 +53,7 @@ def test_public_quantization_packs_decoder_projections(model_type, prefix, speci
     save_tokenizer(src)
     wrapper = GPTQModel.load(
         str(src),
-        quant=recipe(
+        quantization=recipe(
             placement=PlacementConfig(device="cpu"),
             bits=4,
             group_size=16,

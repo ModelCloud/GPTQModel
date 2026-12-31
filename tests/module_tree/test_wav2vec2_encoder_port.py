@@ -42,7 +42,7 @@ def check_encoder_round_trip(tmp_path, method, model_class, definition, prefix, 
     model.save(tmp_path, state_dict=weights)
     Wav2Vec2FeatureExtractor(return_attention_mask=True).save(tmp_path)
     quant = method(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=method is GPTQConfig), fallback=None)
-    wrapped = GPTQModel.load(tmp_path, quant=quant, dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH)
+    wrapped = GPTQModel.load(tmp_path, quantization=quant, dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH)
     assert type(wrapped) is definition
     assert wrapped.tokenizer is None
     rows = [dict(wrapped.processor(signal, sampling_rate=16000)) for signal in waveforms()]

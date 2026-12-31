@@ -50,7 +50,7 @@ def test_real_live_decoder_plan_every_weight_owner_and_exclusion(device, qlora, 
         model = Xing4_0QModel.loader.build(tiny_config(q_lora_rank=qlora, attention_bias=bias,
                                                            first_k_dense_replace=dense, hc_mult=hc))
     _convert_model_with_defuser(Xing4_0QModel, model, cleanup_original=False)
-    wrapper = Xing4_0QModel(model=model, quantized=False, quantize_config=None)
+    wrapper = Xing4_0QModel(model=model, quantized=False, quantization=None)
     plan = wrapper.module_plan()
     declared = {name for block in wrapper.simple_layer_modules(model.config, SimpleNamespace(dynamic=None)) for name in block}
     for layer in model.model.layers:
@@ -84,7 +84,7 @@ def test_registry_plan_is_unchanged_and_final_head_hook_collapses_streams():
     expected = inventory["cases"]["Xing4_0QModel/gptq"]
     assert Xing4_0QModel.build_layer_modules(Xing4_0QModel.module_tree, include_capture_only=True) == expected["blocks"]
     model = tiny_model()
-    wrapper = Xing4_0QModel(model=model, quantized=False, quantize_config=AWQConfig(placement=PlacementConfig(device="cpu")))
+    wrapper = Xing4_0QModel(model=model, quantized=False, quantization=AWQConfig(placement=PlacementConfig(device="cpu")))
     stream = torch.randn(2, 5, 3, 16)
     rows = [[stream.clone()]]
     result = wrapper.lm_head_pre_quantize_generate_hook(rows)

@@ -120,7 +120,7 @@ def test_lazy_loader_materialization_matches_resident(tmp_path):
     model, source = _checkpoint_source(tmp_path)
     loaded = GPTQModel.load(
         str(source),
-        quant=QuantizeConfig(
+        quantization=QuantizeConfig(
             placement=PlacementConfig(device="cpu"),
             group_size=-1,
             offload=OffloadConfig(enabled=True, path=str(tmp_path / 'offload')),

@@ -65,7 +65,7 @@ def _calibration():
 def _quantize(source, workdir, label, calibration, checkpoint=None):
     model = GPTQModel.load(
         str(source),
-        quant=GPTQConfig(
+        quantization=GPTQConfig(
             bits=4,
             group_size=32,
             placement=PlacementConfig(device="cpu"),

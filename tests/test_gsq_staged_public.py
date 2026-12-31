@@ -389,7 +389,7 @@ def test_staged_awq_gpu_survives_post_quantize_views(tmp_path, monkeypatch):
                 "batch_size": 1, "microbatch_size": 1}
     quant_config = AWQConfig(bits=4, group_size=32, sym=False, placement=PlacementConfig(device=DEVICE.CUDA),
                              offload=OffloadConfig(enabled=False), gsq_training=training)
-    wrapper = LlamaQModel(model=model, quantized=False, quantize_config=quant_config,
+    wrapper = LlamaQModel(model=model, quantized=False, quantization=quant_config,
                           tokenizer=tokenizer, model_local_path=str(tmp_path / "dense"))
     wrapper.quantize(
         CalibrationConfig(
@@ -467,7 +467,7 @@ def test_staged_llama_checkpoint_roundtrip(tmp_path, monkeypatch, method, bits, 
     else:
         quant_config = AWQConfig(bits=4, group_size=32, sym=False, placement=PlacementConfig(device=DEVICE.CPU),
                                  offload=OffloadConfig(enabled=False), gsq_training=training)
-    wrapper = LlamaQModel(model=model, quantized=False, quantize_config=quant_config,
+    wrapper = LlamaQModel(model=model, quantized=False, quantization=quant_config,
                           tokenizer=tokenizer, model_local_path=str(tmp_path / "dense"))
     wrapper.quantize(
         CalibrationConfig(

@@ -188,7 +188,7 @@ def test_processor_and_checkpoint_quantized_round_trip(tmp_path, quantizer):
 
     method = quantizer(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=True), fallback=None)
     load_options = {'dtypes': DtypeConfig(compute=torch.bfloat16), 'backend': BACKEND.TORCH, 'hub': HubConfig(offline=True)}
-    wrapped = GPTQModel.load(source, quant=method, **load_options)
+    wrapped = GPTQModel.load(source, quantization=method, **load_options)
     data = wrapped.processor(**args)
     assert data.image_grid_thw.tolist() == [[1, 2, 4]]
     assert data.video_grid_thw.tolist() == [[3, 2, 4]]

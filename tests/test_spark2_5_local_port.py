@@ -387,7 +387,7 @@ def test_real_public_awq_scaled_all_linears_and_two_exact_reloads(tmp_path, gate
     model.save(tmp_path)
     write_tokenizer(tmp_path)
     config = AWQConfig(placement=PlacementConfig(device="cpu"), group_size=16, fallback=None, offload=OffloadConfig(enabled=offload))
-    loaded = GPTQModel.load(str(tmp_path), quant=config, backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16))
+    loaded = GPTQModel.load(str(tmp_path), quantization=config, backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16))
     excluded = {
         key: value.half().clone()
         for key, value in model.state_dict().items()

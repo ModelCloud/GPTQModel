@@ -260,7 +260,7 @@ def test_document_packed_round_trip_and_native_processor(tmp_path, checkpoint, m
     quant = method(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=method is GPTQConfig))
     quant.fallback = None
     assert type(NativeConfig.load(tmp_path)) is DonutConfig
-    wrapped = GPTQModel.load(tmp_path, quant=quant, dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH, hub=HubConfig(offline=True))
+    wrapped = GPTQModel.load(tmp_path, quantization=quant, dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH, hub=HubConfig(offline=True))
     assert isinstance(wrapped, DonutQModel)
     assert wrapped.model._model_init_kwargs["local_files_only"] is True
     patch = wrapped.processor(images=_image())

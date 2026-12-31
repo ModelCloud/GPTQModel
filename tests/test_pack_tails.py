@@ -59,7 +59,7 @@ def _pack_linear(
         scales=scales.T.contiguous(),
         zeros=zeros.T.contiguous(),
         g_idx=g_idx,
-        quant=config,
+        quantization=config,
     )
     return module, linear
 

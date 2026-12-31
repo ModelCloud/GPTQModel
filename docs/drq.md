@@ -64,7 +64,7 @@ awq_cfg = QuantizeConfig(
 assert awq_cfg.method.value == "awq"
 ```
 
-Pass the config to `GPTQModel.load(..., quant=qcfg)` and run quantization with
+Pass the config to `GPTQModel.load(..., quantization=qcfg)` and run quantization with
 calibration data. `drq` accepts a `DRQConfig`, a plain `dict`, `True` for the
 defaults, or `False`/`None` to disable it. A `dynamic` rule can set or override
 `drq` for matched modules, including `False`/`None` to disable a run-level

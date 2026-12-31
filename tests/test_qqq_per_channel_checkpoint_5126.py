@@ -59,7 +59,7 @@ def _quantize_per_channel(source, out, device):
 
     model = GPTQModel.load(
         str(source),
-        quant=QQQConfig(
+        quantization=QQQConfig(
             bits=4,
             group_size=-1,
             desc_act=False,

@@ -45,7 +45,7 @@ class TestChatGlm(ModelTest):
 
         model = GPTQModel.load(
             self.NATIVE_MODEL_ID,
-            quant=None,
+            quantization=None,
             remote=RemoteCodeConfig(model=False, tokenizer=False),
             placement=PlacementConfig(device="cuda:0"),
         )

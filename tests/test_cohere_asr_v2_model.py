@@ -52,7 +52,7 @@ def test_speech_decoder_and_alignment(config):
     model = CohereAsrV2ForConditionalGeneration(config).eval()
     assert model.lm_head.weight is model.decoder.token_embedding.weight
     assert MODEL_MAP["cohere_asr_v2"] is CohereAsrV2QModel
-    wrapper = CohereAsrV2QModel(model=model, quantized=False, quantize_config=None)
+    wrapper = CohereAsrV2QModel(model=model, quantized=False, quantization=None)
     assert wrapper.extract_layers_node() == ["decoder.layers"]
     plan = wrapper.module_plan()
     assert all(plan.find(name).quantize for name, mod in model.decoder.layers[0].named_modules()
@@ -125,7 +125,7 @@ def test_speech_quantization_roundtrip(tmp_path, config, method):
                               "hop_length": 160, "preemphasis": 0.97, "max_audio_clip_s": 35},
     }))
     cfg = method(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=False))
-    wrapped = GPTQModel.load(str(tmp_path), quant=cfg, backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.bfloat16))
+    wrapped = GPTQModel.load(str(tmp_path), quantization=cfg, backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.bfloat16))
     data = {"input_features": torch.randn(1, 169, 16, dtype=torch.bfloat16),
             "attention_mask": torch.ones(1, 169, dtype=torch.bool),
             "decoder_input_ids": torch.randint(4, 55, (1, 24))}
