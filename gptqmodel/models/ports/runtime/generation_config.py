@@ -1619,6 +1619,8 @@ class CompileConfig:
     See [`torch.compile`](https://pytorch.org/docs/stable/generated/torch.compile.html) for more details on the arguments.
 
     Args:
+        enabled (`bool`, *optional*, defaults to `True`):
+            Whether to allow compilation. Omit the policy from the wrapper to select automatically.
         fullgraph (`bool`, *optional*, defaults to `False`):
             If False (default), attempts to discover compilable regions that will be optimized. If True, then require
             that the entire function be capturable into a single graph. If this is not possible (that is, if there are
@@ -1659,9 +1661,17 @@ class CompileConfig:
     # Used to flag our `generate` call to compile on e.g. CPU. Often not optimal, but useful for testing purposes.
     _compile_all_devices = None
 
+    enabled: bool = True
+
+    def __post_init__(self):
+        if type(self.enabled) is not bool:
+            raise TypeError("CompileConfig.enabled must be bool")
+
     def to_dict(self) -> dict[str, Any]:
-        """Serializes this instance to a Python dictionary."""
-        return copy.deepcopy({key: value for key, value in self.__dict__.items() if key != "_compile_all_devices"})
+        """Return only arguments accepted by torch.compile."""
+        return copy.deepcopy({
+            key: value for key, value in self.__dict__.items() if key not in ("_compile_all_devices", "enabled")
+        })
 
 
 

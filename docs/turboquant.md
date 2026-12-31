@@ -239,12 +239,12 @@ The implementation fails closed instead of silently degrading:
   of at least 8.
 - Sliding-window, chunked, hybrid, MLA, compressed and indexed attention
   layers are rejected when the cache is built.
-- Static and compiled caches are rejected. Pass `disable_compile=True` or
+- Static and compiled caches are rejected. Pass `compile=CompileConfig(enabled=False)` or
   leave compilation off.
 - Assistant decoding, prompt lookup, early-exit decoding, multi-token
   prediction and custom generation callbacks are rejected.
 - A caller-provided `cache` must be a `TurboQuantDynamicCache`.
-  `cache_implementation="dynamic"` selects the TurboQuant cache when enabled.
+  Select TurboQuant through `kv=KVCacheConfig(quant=TurboQuantConfig())`.
 - `crop`/rollback, offloading and starting from prepopulated dense cache
   data are rejected. Beam reorder, batch selection and explicit batch repeats
   work on packed data.

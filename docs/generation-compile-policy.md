@@ -3,6 +3,31 @@
 
 # Generation compile policy
 
+The public wrapper accepts `kv=KVCacheConfig(backend="static", max_cache_len=2048)`
+and `compile=CompileConfig(enabled=False)`. Import both types from `gptqmodel`.
+The static length reserves capacity across calls. Omit `compile` for automatic
+selection or supply `CompileConfig()` to opt into compilation on supported hardware.
+
+| Before | Current wrapper |
+| --- | --- |
+| `cache_implementation`, `max_cache_len` | `KVCacheConfig.backend`, `KVCacheConfig.max_cache_len` |
+| `cache_config` | Use a supported typed policy through `KVCacheConfig.quant` |
+| `disable_compile`, `compile_config` | `CompileConfig.enabled` and its compilation settings |
+
+```mermaid
+flowchart TD
+    A["BaseQModel.generate"] --> B["validate_generation_controls"]
+    B -->|Legacy key in inputs, kwargs or generation_config| X["TypeError"]
+    B -->|Valid| C["resolve_kv"]
+    C -->|Paged| D["generate_paged"]
+    C -->|Native dense or quantized| E["_generation_compile_kwargs"]
+    E --> F["_prepare_kv_quant_cache"]
+    F -->|Unsupported combination| Y["ValueError"]
+    F -->|Runtime arguments| G["model.generate"]
+```
+
+The older spellings below refer to runtime arguments and historical measurements.
+
 Transformers compiles the forward pass of a static-cache `generate()`
 (`CompileConfig`, `mode="reduce-overhead"`) so a decode loop can be captured as
 one CUDA graph. That only pays off when the kernels inside the loop are

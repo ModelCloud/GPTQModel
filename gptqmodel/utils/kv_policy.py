@@ -2,7 +2,19 @@
 # SPDX-License-Identifier: Apache-2.0
 """Runtime-only policy for generation and native continuous dispatch."""
 
+from collections.abc import Mapping
+
 from gptqmodel_torch.kv_policy import KVCacheConfig
+
+
+def validate_generation_controls(options):
+    """Reject framework selectors before dispatching to any generation backend."""
+    config = options.get("generation_config")
+    for key in ("cache_implementation", "cache_config", "max_cache_len", "disable_compile", "compile_config"):
+        value = config.get(key) if isinstance(config, Mapping) else getattr(config, key, None)
+        if key in options or value is not None:
+            target = "compile=CompileConfig(...)" if "compile" in key else "kv=KVCacheConfig(...)"
+            raise TypeError(f"Generation option {key} was removed. Use {target}")
 
 
 def resolve_kv(model, kv, *, configuring=False):

@@ -220,6 +220,12 @@ def resolve_compile_configs(
     else:
         decode_config = cb_config.decode_compile_config
 
+    # An explicit eager choice also suppresses fallback and level-based compilation.
+    if not getattr(varlen_config, "enabled", True):
+        varlen_config = None
+    if not getattr(decode_config, "enabled", True):
+        decode_config = None
+
     # For decode, we throw a warning if the fast decode path is not available and a compile config was found
     if not decode_fast_path_available and decode_config is not None:
         decode_config = None

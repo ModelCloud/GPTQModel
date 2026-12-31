@@ -206,9 +206,13 @@ class KVCacheConfig:
     radix: RadixConfig | None = None
     quant: SealKVConfig | TurboQuantConfig | None = None
     state: LeapQuantConfig | None = None
+    max_cache_len: int | None = None
     attn: Literal["native", "gather"] = "native"
 
     def __post_init__(self):
+        if self.max_cache_len is not None:
+            if self.backend != "static" or type(self.max_cache_len) is not int or self.max_cache_len < 1:
+                raise ValueError("max_cache_len requires a static cache and a positive integer")
         if self.state is not None:
             if not isinstance(self.state, LeapQuantConfig):
                 raise TypeError("state requires LeapQuantConfig")

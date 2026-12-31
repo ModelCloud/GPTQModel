@@ -134,7 +134,7 @@ from ..utils.fd_limit import ensure_nofile_limit
 from ..utils.host import module_to_cpu
 from ..utils.importer import _dynamic_bits_supported, select_quant_linear
 from ..utils.kv_cache import KVCacheEstimate, estimate_kv_cache
-from ..utils.kv_policy import KVCacheConfig, generate_paged, resolve_kv
+from ..utils.kv_policy import KVCacheConfig, generate_paged, resolve_kv, validate_generation_controls
 from ..utils.load_policy import ServeConfig
 from ..utils.loading import (
     CheckpointSelection,
@@ -215,7 +215,7 @@ from .fusable import FusableConfig, require_fusable_config
 from .loader import ModelLoader, _setup_rotation_online_had, model_load_lock
 from .local import LocalModelLoader, local_model_loader_for_config
 from .module_plan import ModulePlan, iter_variants, split_spec
-from .ports.runtime import ModelBase, ProcessorMixin, TokenizerBase
+from .ports.runtime import CompileConfig, ModelBase, ProcessorMixin, TokenizerBase
 from .quantization_run_plan import ProcessorStep, QuantizationRunPlan, processor_class
 from .shared_input import SharedInputPlan, build_shared_input_plan
 from .writer import ModelWriter
@@ -5956,7 +5956,7 @@ class BaseQModel(nn.Module):
         log.warn.once(
             "Generation: the selected quantized kernels break `torch.compile` graphs, so the "
             "static-cache auto-compile is disabled for this call; it would be slower than eager. "
-            "Pass `disable_compile=False` or a `compile_config` to compile anyway (#4669)."
+            "Pass `compile=CompileConfig()` to compile anyway (#4669)."
         )
         merged = dict(kwargs)
         if generation_config is not None:
@@ -5987,6 +5987,8 @@ class BaseQModel(nn.Module):
                 raise ValueError("cache_implementation conflicts with kv.backend")
             if kwargs.get("cache") is not None:
                 raise ValueError("Do not combine an explicit cache with a dense KV policy")
+            if policy.max_cache_len is not None:
+                kwargs = {**kwargs, "max_cache_len": policy.max_cache_len}
             return {**kwargs, "cache_implementation": policy.backend}
         if getattr(self, "_mlx_runtime", False):
             return kwargs
@@ -6027,7 +6029,7 @@ class BaseQModel(nn.Module):
         if _option("compile_config") is not None or _option("disable_compile") is False:
             raise ValueError(
                 "KV-cache quantization does not support compiled or "
-                "static-cache generation yet; pass `disable_compile=True`."
+                "static-cache generation yet; pass `compile=CompileConfig(enabled=False)`."
             )
 
         for name in ("assistant_model", "assistant_early_exit", "prompt_lookup_num_tokens", "custom_generate"):
@@ -6152,6 +6154,9 @@ class BaseQModel(nn.Module):
 
     @_global_state_reader
     def generate_batch(self, inputs, *args, kv: KVCacheConfig | None = None, **kwargs):
+        validate_generation_controls(kwargs)
+        if args:
+            validate_generation_controls({"generation_config": args[0]})
         policy = resolve_kv(self, kv)
         if policy is None:
             return self.model.generate_batch(inputs, *args, **kwargs)
@@ -6161,12 +6166,23 @@ class BaseQModel(nn.Module):
             return generate_paged(self, inputs, policy, kwargs, batch=True)
 
     @_global_state_reader
-    def generate(self, inputs=None, *, kv: KVCacheConfig | None = None, **kwargs):
+    def generate(
+        self, inputs=None, *, kv: KVCacheConfig | None = None, compile: CompileConfig | None = None, **kwargs,
+    ):
+        validate_generation_controls(kwargs)
+        if hasattr(inputs, "get") and not torch.is_tensor(inputs):
+            validate_generation_controls(inputs)
+            if "compile" in inputs or "kv" in inputs:
+                raise TypeError("Pass compile and kv as generation keywords")
         policy = resolve_kv(self, kv)
-        if kwargs.get("cache_implementation") == "paged" or (
-            hasattr(inputs, "get") and inputs.get("cache_implementation") == "paged"
-        ):
-            raise ValueError("Select native paging with kv=KVCacheConfig(backend='paged')")
+        if compile is not None:
+            if not isinstance(compile, CompileConfig):
+                raise TypeError("compile must be a CompileConfig")
+            if getattr(self, "_runtime_generate", None) is not None or (policy and policy.backend == "paged"):
+                raise ValueError("compile requires native dense or dynamic-cache generation")
+            kwargs["disable_compile"] = not compile.enabled
+            if compile.enabled:
+                kwargs["compile_config"] = compile
         # Torch/XLA represents a slice as an in-place view update during graph
         # construction. Inference tensors cannot receive a version counter, so
         # ``torch.inference_mode`` fails before model math on the TT PJRT path.

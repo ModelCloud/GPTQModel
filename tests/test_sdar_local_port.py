@@ -630,7 +630,7 @@ def test_generation_validation_and_partial_blocks():
 
 
 def test_gptqmodel_generate_accepts_tensor_and_tokenized_prompt(tmp_path):
-    from gptqmodel import BACKEND, GPTQModel, PlacementConfig
+    from gptqmodel import BACKEND, CompileConfig, GPTQModel, PlacementConfig
 
     tiny_model().save(tmp_path)
     write_tiny_tokenizer(tmp_path)
@@ -645,7 +645,7 @@ def test_gptqmodel_generate_accepts_tensor_and_tokenized_prompt(tmp_path):
         assert torch.equal(wrapper.generate(inputs, **options), expected)
     wrapper.model.config.return_dict = False
     torch.manual_seed(31)
-    actual = wrapper.generate(input_ids=prompt["input_ids"], disable_compile=True, **options)
+    actual = wrapper.generate(input_ids=prompt["input_ids"], compile=CompileConfig(enabled=False), **options)
     assert torch.equal(actual, expected)
 
 
