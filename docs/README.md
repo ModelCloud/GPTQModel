@@ -353,6 +353,7 @@ pages below document specific features, compatibility boundaries, and implementa
 - [Tetra CUDA strided-row staging scratch](kernel-scratch-lifecycle.md#tetra-cuda-strided-row-staging-scratch)
 - [TWLA column-feedback scratch](kernel-scratch-lifecycle.md#twla-column-feedback-scratch)
 - [Portable AWQ GEMV and GEMV_FAST decode scratch](kernel-scratch-lifecycle.md#portable-awq-gemv-and-gemv_fast-decode-scratch)
+- [GEMV_FAST decode intermediate-plane tiling](kernel-scratch-lifecycle.md#gemv_fast-decode-intermediate-plane-tiling)
 - [Legacy AWQ GEMM dequantize-then-GEMM scratch](kernel-scratch-lifecycle.md#legacy-awq-gemm-dequantize-then-gemm-scratch)
 - [Marlin and AWQ-Marlin forward fallback scratch](kernel-scratch-lifecycle.md#marlin-and-awq-marlin-forward-fallback-scratch) — Ada/Blackwell large-weight tile dispatch
 - [Marlin activation-order permutation scratch](kernel-scratch-lifecycle.md#marlin-activation-order-permutation-scratch) — bounded per-launch activation permutation
