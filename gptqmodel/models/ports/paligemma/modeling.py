@@ -157,7 +157,7 @@ class PaliGemmaForConditionalGeneration(ImageTokenGeneration, PaliGemmaModelBase
         cap = self.config.final_logit_softcapping
         if cap is not None:
             logits = (logits / cap).tanh() * cap
-        loss = None if labels is None else self.loss_function(logits=logits, labels=labels, vocab_size=logits.shape[-1])
+        loss = None if labels is None else self.loss_function(logits=logits, labels=labels, vocab_size=logits.shape[-1], **kwargs)
         return self.output_type(loss=loss, logits=logits, cache=output.cache, hidden_states=output.hidden_states,
                                 attentions=output.attentions, image_outputs=output.image_outputs)
 

@@ -214,5 +214,5 @@ class RecurrentGemmaForCausalLM(LlamaModelBase, GenerationMixin):
         logits = self.lm_head(output.last_hidden_state[:, indices])
         cap = self.config.logits_soft_cap
         logits = cap * (logits / cap).tanh() if cap else logits
-        loss = self.loss_function(logits=logits, labels=labels, vocab_size=self.config.vocab) if labels is not None else None
+        loss = self.loss_function(logits=logits, labels=labels, vocab_size=self.config.vocab, **kwargs) if labels is not None else None
         return CausalLMOutputWithPast(logits=logits, loss=loss, cache=output.cache, hidden_states=output.hidden_states)
