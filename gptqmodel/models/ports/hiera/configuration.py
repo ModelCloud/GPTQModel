@@ -35,7 +35,9 @@ class HieraConfig(ModelingConfig):
 
     def __post_init__(self, **kwargs):
         super().__post_init__(**kwargs)
-        if self.architectures and not self.masked and list(self.architectures) != ["HieraForImageClassification"]:
+        if self.architectures and not self.masked and tuple(self.architectures) not in {
+            ("HieraModel",), ("HieraForImageClassification",),
+        }:
             raise ValueError("Hiera unsupported checkpoint architecture")
         if tuple(self.depths) != TINY_DEPTHS or self.embed_dim_multiplier != 2:
             raise ValueError("Hiera Tiny requires depths 1, 2, 7, 2 and doubling stage widths")

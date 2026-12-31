@@ -353,6 +353,7 @@ MODEL = vendored.MODEL | _entries({
     "convnext": "convnext.modeling.ConvNextModel",
     "convnextv2": "convnext.modeling.ConvNextV2Model",
     "data2vec-vision": "data2vec_vision.modeling.Data2VecVisionModel",
+    "hiera": "hiera.modeling.HieraModel",
     "ijepa": "ijepa.modeling.IJepaModel",
     "mobilevit": "mobilevit.modeling.MobileViTModel",
     "levit": "levit.modeling.LevitModel",

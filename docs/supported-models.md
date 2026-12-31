@@ -198,7 +198,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [BEiT Base](#beit-base), [masked BEiT](#masked-beit), [DiT RVL-CDIP](#dit-rvl-cdip) | `beit` |
 | [FocalNet Tiny classification and features](#focalnet-tiny) | `focalnet` |
 | [ConvNeXt Tiny classification and features](#convnext-tiny) | `convnext` |
-| [Hiera Tiny](#hiera-tiny), [Hiera Tiny MAE](#hiera-tiny-mae) | `hiera` |
+| [Hiera Tiny features and classification](#hiera-tiny), [Hiera Tiny MAE](#hiera-tiny-mae) | `hiera` |
 | [SwiftFormer L3 classification and features](#swiftformer-l3) | `swiftformer` |
 | [ConvNeXt V2 Tiny features and classification](#convnext-v2-tiny) | `convnextv2` |
 | [Data2Vec Vision Base](#data2vec-vision-base) | `data2vec-vision` |
@@ -1494,12 +1494,25 @@ classifies 224 × 224 RGB images into 1,000 ImageNet classes. Load with
 Use `inputs = model.processor(image, return_tensors="pt")` and
 `model(**inputs).logits.argmax(-1)` for class IDs.
 
-This port covers the Tiny classifier with stage depths 1, 2, 7 and 2.
+For standalone features, set `architectures` to `["HieraModel"]` in a local
+copy of the release's `config.json` and load that directory. The loader
+omits the two classifier tensors and keeps the learned pooling normalization.
+With `features = model(**inputs, output_hidden_states=True)`, each image
+yields 49 tokens of width 768 in `features.last_hidden_state` and a
+768-element `features.pooler_output`. The five channel-last maps in
+`features.reshaped_hidden_states` cover the patch stem and four stage outputs.
+
+Both variants use the Tiny stage depths 1, 2, 7 and 2.
 Calibrate on dictionaries of `pixel_values`. Use 4-bit GPTQ or AWQ groups
 of 32 to accommodate the 96-channel first stage. Both methods pack 48
 projections across all 12 blocks, including the combined query, key and
 value projection in each block. Patch embeddings, residual projections,
-normalization and the classifier stay dense.
+normalization and the classifier, when present, stay dense.
+
+For higher feature fidelity, try quantizing only the final two blocks with
+`dynamic={r"-:^encoder[.]layers[.][0-9][.]": {}}`. This packs eight
+projections. Compare against dense features on your own images before
+choosing between the two plans.
 
 ### FocalNet Tiny
 
