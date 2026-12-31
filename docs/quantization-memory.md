@@ -416,7 +416,7 @@ flowchart LR
     subgraph NEW["After: bounded candidate and normalizer chunks"]
         A2["_mse_shrink_grid"] --> B2["32 MiB GPU / 16 MiB CPU default"]
         B2 --> C2["candidate chunk plane"]
-        D2["_mse_normalizer"] --> E2["256 KiB candidate-axis chunks<br/>one cloned chunk masked in place"]
+        D2["_mse_normalizer"] --> E2["budget-sized candidate-axis chunks<br/>at most 8 MiB, one clone masked in place"]
     end
 ```
 
@@ -425,8 +425,11 @@ grid default is unchanged at 16 MiB CPU / 256 MiB GPU. Measured on an RTX 4090,
 the `8192 x 128` 4-bit group fit drops from 269.26 MiB to 36.42 MiB and from
 8.37 ms to 3.63 ms; the `4096 x 4096` whole-row fit drops from 257.84 MiB to
 65.55 MiB and from 126.25 ms to 84.22 ms. The CPU default remains 16 MiB, so
-its full-fit peak and latency stay within noise; the normalizer alone drops
-from 15.12 MiB to 0.66 MiB on a `160 x 11008` candidate grid. See
+its full-fit peak and latency stay within noise. The shrink-grid path sizes
+normalizer scratch from the resolved budget, capped at 8 MiB, to avoid a
+launch-heavy sequence of tiny chunks on wide rows without increasing the
+full-fit peak; the direct helper default remains 256 KiB and drops from
+15.12 MiB to 0.66 MiB on a `160 x 11008` candidate grid. See
 [Quantizer shrink-grid workspace](kernel-scratch-lifecycle.md#quantizer-shrink-grid-workspace)
 and the regression
 [tests/test_quantizer_mse_grid_scratch.py](../tests/test_quantizer_mse_grid_scratch.py).

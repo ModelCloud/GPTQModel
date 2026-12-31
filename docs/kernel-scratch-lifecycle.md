@@ -18872,7 +18872,10 @@ The shrink grid now resolves an unset `grid_budget` to 16 MiB on CPU (unchanged)
 and 32 MiB on GPU; explicit budgets, including `0`, are preserved. The AWQ clip
 grid keeps its previous 16 MiB CPU / 256 MiB GPU default. `_mse_normalizer`
 folds the candidate axis in bounded chunks and masks one cloned chunk in place,
-so the masked candidate grid never exists beside `scales`. Candidate order, the
+so the masked candidate grid never exists beside `scales`. The shrink-grid path
+sizes those chunks from the resolved budget, reserving up to a quarter of it
+for normalizer scratch (minimum 256 KiB, maximum 8 MiB), so wide rows do not
+fall back to a launch-heavy sequence of tiny chunks. Candidate order, the
 strict first-minimum tie break, the power-of-two normalizer and the selected
 scale/zero remain bitwise identical. No persistent cache, environment switch or
 inference change is involved.
@@ -18956,9 +18959,11 @@ Scratch contract:
 - `_mse_shrink_grid` sizes its candidate chunk from the resolved budget; a
   single candidate can exceed the target for very wide rows. Candidate order,
   the strict first-minimum tie rule and NaN-to-`+inf` handling are unchanged.
-- `_mse_normalizer` folds the candidate axis in chunks of at most 256 KiB of
-  candidate-row elements, masks a clone of one chunk in place and never mutates
-  `scales`; the result is bitwise identical to the full-grid expression.
+- `_mse_normalizer` folds the candidate axis in chunks of candidate-row
+  elements, masks a clone of one chunk in place and never mutates `scales`; the
+  shrink-grid path caps one chunk at a quarter of the resolved search budget,
+  bounded between 256 KiB and 8 MiB. The result is bitwise identical to the
+  full-grid expression.
 - The selected grid, stored weights, code bounds and replay values are
   unchanged; no persistent cache or inference state is added.
 

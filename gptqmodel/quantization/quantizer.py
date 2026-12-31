@@ -261,7 +261,30 @@ def _tensor_version(tensor: torch.Tensor) -> int | None:
         return None
 
 
-def _mse_normalizer(scales: torch.Tensor) -> torch.Tensor:
+_MSE_NORMALIZER_MIN_SCRATCH_BYTES = 256 << 10
+_MSE_NORMALIZER_MAX_SCRATCH_BYTES = 8 << 20
+
+
+def _mse_normalizer_scratch_bytes(grid_budget: int) -> int:
+    """Bound normalizer scratch while keeping the search workspace usable.
+
+    A normalizer chunk is temporary and released before the shrink-grid
+    candidate plane is allocated.  Reserving up to a quarter of the search
+    budget for it avoids the tiny-chunk launch storm on wide rows while
+    keeping the scratch bounded for very large explicit budgets.
+    """
+
+    return max(
+        _MSE_NORMALIZER_MIN_SCRATCH_BYTES,
+        min(_MSE_NORMALIZER_MAX_SCRATCH_BYTES, grid_budget // 4),
+    )
+
+
+def _mse_normalizer(
+    scales: torch.Tensor,
+    *,
+    max_scratch_bytes: int = _MSE_NORMALIZER_MIN_SCRATCH_BYTES,
+) -> torch.Tensor:
     """Return one power-of-two residual normalizer per row for the shrink grid.
 
     The grid scores ``sum_j |deq_j - x_j| ** norm``.  Raising a residual to a
@@ -309,7 +332,10 @@ def _mse_normalizer(scales: torch.Tensor) -> torch.Tensor:
         # so it is bitwise identical to a single ``amax`` over the full grid.
         chunk = max(
             1,
-            min(candidates, (256 << 10) // max(1, rows * scales.element_size())),
+            min(
+                candidates,
+                max_scratch_bytes // max(1, rows * scales.element_size()),
+            ),
         )
         largest = None
         for start in range(0, candidates, chunk):
@@ -774,7 +800,11 @@ def _mse_shrink_grid(
     # absolute magnitude to zero for a high ``mse`` or a rescaled row.  The
     # division is exact in every supported dtype, so a zero error stays zero
     # and equal candidates stay equal.
-    normalizer = _mse_normalizer(scales).unsqueeze(-1)
+    budget = MSEConfig.resolve_grid_budget_bytes(grid_budget, dev)
+    normalizer = _mse_normalizer(
+        scales,
+        max_scratch_bytes=_mse_normalizer_scratch_bytes(budget),
+    ).unsqueeze(-1)
     # The affine path needs only the ``q`` workspace; trits additionally
     # hold two f32 dequant masks while forming the output.
     elem_size = torch.empty((), dtype=work_dtype).element_size()
@@ -788,7 +818,6 @@ def _mse_shrink_grid(
     # per-candidate launch storm and feeds the wide memory bus; on CPU the same
     # footprint only evicts the L3-resident working set the sequential loop
     # enjoyed, so ``None`` resolves to a small CPU default.
-    budget = MSEConfig.resolve_grid_budget_bytes(grid_budget, dev)
     chunk = max(
         1, min(n_candidates, budget // max(bytes_per_elem * rows * cols, 1))
     )

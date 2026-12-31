@@ -70,6 +70,19 @@ class _LiveBytesProbe(TorchDispatchMode):
         return result
 
 
+class _AmaxCounter(TorchDispatchMode):
+    """Count candidate-axis normalizer reductions during one fit."""
+
+    def __init__(self):
+        super().__init__()
+        self.amax_calls = 0
+
+    def __torch_dispatch__(self, func, types, args=(), kwargs=None):
+        if func == torch.ops.aten.amax.default:
+            self.amax_calls += 1
+        return func(*args, **(kwargs or {}))
+
+
 def _bitwise_equal(actual: torch.Tensor, expected: torch.Tensor) -> bool:
     if actual.shape != expected.shape or actual.dtype != expected.dtype:
         return False
@@ -129,6 +142,38 @@ def test_mse_normalizer_scratch_is_bounded_by_candidate_chunks():
     assert out.shape == (11008,)
     # The full-grid masked copy is about 16 MiB; chunked reduction stays under 2 MiB.
     assert probe.peak < 2 * MIB, f"normalizer scratch {probe.peak / MIB:.2f} MiB"
+
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_shrink_grid_normalizer_uses_workspace_sized_chunks(device):
+    """A wide row group must not fold 80 candidates two at a time.
+
+    The explicit 32 MiB search budget provides enough workspace to reduce the
+    normalizer in a handful of chunks.  The old 256 KiB cap forced 40 chunks
+    and 40 reductions for this shape, which is the latency regression.
+    """
+
+    torch.manual_seed(42)
+    rows = 28672
+    x = torch.randn(rows, 32, dtype=torch.float32, device=device)
+    qcfg = QuantizeConfig(
+        bits=4,
+        group_size=32,
+        sym=True,
+        mse=MSEConfig(norm=2.0, grid_budget=32 << 20),
+    )
+    quantizer = Quantizer(qcfg)
+    quantizer.configure(perchannel=True, grid=100, maxshrink=0.8)
+    limits = FitLimits.for_dtype(torch.float32)
+
+    counter = _AmaxCounter()
+    with counter:
+        grid = quantizer.fit_weight(x, limits)
+
+    assert grid.scale.shape == (rows, 1)
+    assert counter.amax_calls <= 4, (
+        f"normalizer reduced the candidate axis in {counter.amax_calls} chunks"
+    )
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA unavailable")
