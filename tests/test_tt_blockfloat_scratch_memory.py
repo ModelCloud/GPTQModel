@@ -146,3 +146,17 @@ def test_out_axis_tiled_decode_slices_whole_blocks(monkeypatch):
         actual = layer(x)
         expected = F.linear(x.float(), layer.dequantize(dtype=torch.float32), layer.bias.float()).to(x.dtype)
     assert torch.equal(actual, expected)
+
+
+@pytest.mark.parametrize("axis", ["in", "out"])
+@pytest.mark.parametrize("bits,block,n", [(2, 2, 6), (2, 2, 8), (4, 3, 9)])
+def test_tied_software_blocks_cross_byte_boundaries(monkeypatch, axis, bits, block, n):
+    from gptqmodel.utils.tt_blockfloat_quant import _pack_codes
+
+    table = tt_blockfloat_module.TTBlockfloatEmbedding(n, n, bits=bits, block=block, block_axis=axis)
+    codes = torch.arange(n * n).remainder((1 << bits) - 1).to(torch.uint8)
+    table.codes.copy_(_pack_codes(codes, bits))
+    table.exponents.copy_(torch.arange(table.exponents.numel()).view_as(table.exponents) % 4)
+    head = tt_blockfloat_module.TTBlockfloatTiedHead(table)
+    monkeypatch.setattr(tt_blockfloat_module, "_DENSE_LINEAR_SCRATCH_BUDGET_BYTES", block * n * 4)
+    assert torch.equal(head(torch.eye(n)), table.dequantize().T)
