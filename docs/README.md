@@ -376,6 +376,7 @@ pages below document specific features, compatibility boundaries, and implementa
 - [QQQ portable prefill activation-code chunks](kernel-scratch-lifecycle.md#qqq-portable-prefill-activation-code-chunks)
 - [QQQ small-batch reduce scratch](kernel-scratch-lifecycle.md#qqq-small-batch-reduce-scratch)
 - [QQQ unused prefill reduce scratch](kernel-scratch-lifecycle.md#qqq-unused-prefill-reduce-scratch)
+- [GPTQ small-M split-K reduction scratch](kernel-scratch-lifecycle.md#gptq-small-m-split-k-reduction-scratch)
 - [AVX512-BF16 INT4 recovery scratch](kernel-scratch-lifecycle.md#avx512-bf16-int4-recovery-scratch)
 - [VQRound solver scratch](kernel-scratch-lifecycle.md#vqround-solver-scratch)
 - [AQLM and GPTVQ inference scratch](kernel-scratch-lifecycle.md#aqlm-and-gptvq-inference-scratch)

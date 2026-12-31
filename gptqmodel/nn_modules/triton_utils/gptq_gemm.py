@@ -379,7 +379,7 @@ def _gptq_gemm_small_m_kernel(
 
     if split_k > 1:
         # Deterministic split-K: each program owns one K slice and writes an
-        # fp32 partial.  The caller reduces ``partials.sum(0)``; no atomics.
+        # fp32 partial.  The caller reduces the partials without atomics.
         tl.store(
             out_ptr
             + split * m * out_features
@@ -396,6 +396,75 @@ def _gptq_gemm_small_m_kernel(
         )
 
 
+_SPLIT_REDUCE_BLOCK_N = 256
+_SPLIT_REDUCE_MIN_OUT_FEATURES = 4096
+_SPLIT_REDUCE_WIDE_OUT_FEATURES = 8192
+_SPLIT_REDUCE_MIN_M = 32
+
+
+def _split_reduce_eligible(output_dtype, split_k: int, m: int, out_features: int) -> bool:
+    """Use the fused reduce where it does not regress the Torch sum+cast path.
+
+    Measured on RTX 4090 (SM 89) and RTX 5090 (SM 120): the fused reduce wins
+    for every M when ``N >= 8192``, and for ``M >= 32`` when ``N >= 4096``.
+    Narrower or smaller batches keep the Torch reduction and only release the
+    partials before the output cast.  FP32 outputs and exotic split counts
+    also keep the Torch path.
+    """
+
+    if output_dtype == torch.float32 or split_k not in (2, 4, 8):
+        return False
+    return out_features >= _SPLIT_REDUCE_WIDE_OUT_FEATURES or (
+        out_features >= _SPLIT_REDUCE_MIN_OUT_FEATURES and m >= _SPLIT_REDUCE_MIN_M
+    )
+
+
+@triton_jit
+def _gptq_gemm_split_reduce_kernel(
+    partial_ptr, out_ptr,
+    m, out_features,
+    split_k: tl.constexpr, block_n: tl.constexpr,
+):
+    """Reduce FP32 split-K partials straight into the visible output dtype.
+
+    Replaces ``partials.sum(0).to(output_dtype)``, which materialized an extra
+    FP32 ``(m, out_features)`` plane beside the partial buffer.  The eight-way
+    order matches the CUDA ``torch.sum(dim=0)`` accumulation order for an
+    ``(8, m, out_features)`` FP32 buffer; other split counts accumulate left
+    to right.  Either order is deterministic and stays inside the FP64 oracle
+    bound.
+    """
+
+    row = tl.program_id(0)
+    cols = tl.program_id(1) * block_n + tl.arange(0, block_n)
+    mask = cols < out_features
+    base = row * out_features + cols
+    stride = m * out_features
+    if split_k == 8:
+        acc = tl.load(
+            partial_ptr + base, mask, other=0.0,
+        ) + tl.load(
+            partial_ptr + 4 * stride + base, mask, other=0.0,
+        )
+        acc = acc + (
+            tl.load(partial_ptr + stride + base, mask, other=0.0)
+            + tl.load(partial_ptr + 5 * stride + base, mask, other=0.0)
+        )
+        acc = acc + (
+            tl.load(partial_ptr + 2 * stride + base, mask, other=0.0)
+            + tl.load(partial_ptr + 6 * stride + base, mask, other=0.0)
+        )
+        acc = acc + (
+            tl.load(partial_ptr + 3 * stride + base, mask, other=0.0)
+            + tl.load(partial_ptr + 7 * stride + base, mask, other=0.0)
+        )
+    else:
+        acc = tl.zeros((block_n,), tl.float32)
+        for s in tl.static_range(split_k):
+            acc += tl.load(partial_ptr + s * stride + base, mask, other=0.0)
+    tl.store(out_ptr + base, acc.to(out_ptr.dtype.element_ty), mask)
+
+
 def gptq_gemm(x: torch.Tensor, qweight: torch.Tensor, scales: torch.Tensor,
               qzeros: torch.Tensor, g_idx: torch.Tensor,
               out_dtype: torch.dtype = None, bits: int = 4, *,
@@ -408,7 +477,12 @@ def gptq_gemm(x: torch.Tensor, qweight: torch.Tensor, scales: torch.Tensor,
     the kernel then loads one scale/zero row per K-tile instead of gathering
     per row.  ``split_k=None`` selects the deterministic split factor from
     :func:`split_k_for`; pass ``1`` to force the single-pass path (which is
-    bitwise identical to the pre-rewrite kernel).
+    bitwise identical to the pre-rewrite kernel).  With ``split_k > 1`` the
+    FP32 partials are reduced by ``_gptq_gemm_split_reduce_kernel`` directly
+    into the requested output dtype where ``_split_reduce_eligible`` selects
+    it, so no separate FP32 reduction plane is allocated there.
+    Other shapes, FP32 outputs and exotic split counts keep the Torch sum
+    path, releasing the partials before the output cast.
     """
 
     cfg = launch_config(x.device)
@@ -456,5 +530,19 @@ def gptq_gemm(x: torch.Tensor, qweight: torch.Tensor, scales: torch.Tensor,
             num_warps=cfg.num_warps, num_stages=cfg.num_stages,
         )
     if split_k > 1:
-        return output.sum(0).to(output_dtype)
+        if _split_reduce_eligible(output_dtype, split_k, m, out_features):
+            result = torch.empty(
+                (m, out_features), device=x.device, dtype=output_dtype,
+            )
+            grid = (m, triton.cdiv(out_features, _SPLIT_REDUCE_BLOCK_N))
+            with torch.cuda.device(x.device):
+                _gptq_gemm_split_reduce_kernel[grid](
+                    output, result, m, out_features, split_k,
+                    _SPLIT_REDUCE_BLOCK_N, num_warps=4,
+                )
+            return result
+        reduced = output.sum(0)
+        # Release the partials before the cast so both planes never coexist.
+        del output
+        return reduced.to(output_dtype)
     return output
