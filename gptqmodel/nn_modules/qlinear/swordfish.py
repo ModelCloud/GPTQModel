@@ -21,7 +21,6 @@ from ...utils.backend import BACKEND
 from ...utils.logger import setup_logger
 from ...utils.marlin import replace_parameter
 from ...utils.marlin_scalar_type import scalar_types
-from ...utils.packed_repack import repack_awq_packed_to_gptq
 from ...utils.rocm import IS_ROCM
 from ...utils.swordfish import (
     _validate_swordfish_device_support,
@@ -32,6 +31,7 @@ from ...utils.swordfish import (
     swordfish_extension_available,
     swordfish_extension_error,
     swordfish_mm,
+    swordfish_prepack_awq_B,
     swordfish_prepack_B,
     swordfish_runtime_error,
 )
@@ -822,21 +822,14 @@ class AwqSwordfishLinear(AWQuantLinear):
     def post_init(self):
         device = self.qweight.device
 
-        # Repack the AWQ N-packed words into the contiguous GPTQ K-packed
-        # layout expected by swordfish_prepack_B without materialising the
-        # full [K, N] int32/int64 code matrices.
-        packed = repack_awq_packed_to_gptq(
+        # Convert AWQ's N-packed words straight into the Swordfish ABI block
+        # layout. The native op undoes AWQ's nibble interleave while writing
+        # the final packed weight, so no full GPTQ-packed staging plane exists.
+        prepacked = swordfish_prepack_awq_B(
             self.qweight.data,
-            self.weight_type,
-            _awq_undo_interleave_order(self.bits),
-        )
-
-        prepacked = swordfish_prepack_B(
-            packed,
             self.in_features,
             self.out_features,
             num_bits=self.bits,
-            perm=None,
         )
         replace_parameter(
             self,
