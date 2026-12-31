@@ -8,8 +8,19 @@ import pytest
 import torch
 from safetensors.torch import load_file
 
-from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, GPTQConfig, GPTQModel
-from gptqmodel.models.definitions.wav2vec2_conformer import Wav2Vec2ConformerCTCQModel
+from gptqmodel import (
+    ATTN,
+    BACKEND,
+    AWQConfig,
+    CalibrationConfig,
+    DtypeConfig,
+    EagerAttn,
+    Flash2Attn,
+    GPTQConfig,
+    GPTQModel,
+    SDPAttn,
+)
+from gptqmodel.models.definitions.wav2vec2_conformer import Wav2Vec2ConformerCTCQModel, Wav2Vec2ConformerEncoderQModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.wav2vec2.processing import Wav2Vec2FeatureExtractor
 from gptqmodel.models.ports.wav2vec2_conformer.checkpoint import checkpoint_key
@@ -192,3 +203,58 @@ def test_ctc_round_trip(tmp_path, checkpoint, method):
     assert output.sequences.shape == (2, 39)
     assert torch.isfinite(output.logits).all()
     assert len(packed.processor.batch_decode(output.sequences)) == 2
+
+
+@pytest.mark.parametrize("method", [GPTQConfig, AWQConfig])
+@torch.no_grad()
+def test_standalone_conformer_features(tmp_path, checkpoint, method):
+    config_path = tmp_path / "config.json"
+    config = json.loads(config_path.read_text())
+    config["architectures"] = ["Wav2Vec2ConformerModel"]
+    config_path.write_text(json.dumps(config))
+    with pytest.raises(ValueError, match="does not support"):
+        GPTQModel.load(tmp_path, device="cpu", attn=Flash2Attn())
+    dense = GPTQModel.load(
+        tmp_path, device="cpu", backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float32), attn=EagerAttn(),
+    )
+    assert dense.attn is ATTN.EAGER
+    assert type(dense) is Wav2Vec2ConformerEncoderQModel
+    inputs = dense.processor(waveforms(), sampling_rate=16000)
+    expected = checkpoint.wav2vec2_conformer(**inputs)
+    actual = dense(**inputs)
+    torch.testing.assert_close(actual.last_hidden_state, expected.last_hidden_state)
+    torch.testing.assert_close(actual.extract_features, expected.extract_features)
+
+    projections = {
+        "mlp_before.up", "mlp_before.down", "self_attn.q", "self_attn.k", "self_attn.v", "self_attn.out",
+        "mlp.up", "mlp.down",
+    }
+    plan = dense.module_plan()
+    for block in dense.model.encoder.layers:
+        owners = {name.rsplit(".", 1)[0] for name in block.state_dict()}
+        assert {name for name in owners if plan.find(name).quantize} == projections
+        assert dense.awq_fold_declarations(block) == []
+
+    options = {"dtypes": DtypeConfig(compute=torch.bfloat16), "backend": BACKEND.TORCH, "attn": SDPAttn()}
+    quant = method(bits=4, group_size=16, device="cpu", offload_to_disk=method is GPTQConfig, fallback=None)
+    model = GPTQModel.load(tmp_path, quant=quant, **options)
+    rows = [model.processor(signal, sampling_rate=16000) for signal in waveforms()]
+    model.quantize(CalibrationConfig(dataset=rows, batch_size=1, min_length=1), backend=BACKEND.TORCH)
+    model.save(tmp_path / "packed")
+    packed = GPTQModel.load(tmp_path / "packed", device="cpu", **options)
+    assert type(packed) is Wav2Vec2ConformerEncoderQModel
+    assert packed.attn is model.attn is ATTN.SDPA
+    for block in packed.model.encoder.layers:
+        assert {name for name, layer in block.named_modules() if hasattr(layer, "qweight")} == projections
+    if checkpoint.config.position_mode == "rotary":
+        torch.testing.assert_close(packed.model.encoder.rotary_emb.inv_freq, checkpoint.state_dict()[ROTARY_KEY], rtol=0, atol=0)
+    original = checkpoint.wav2vec2_conformer.state_dict()
+    for name, tensor in packed.model.state_dict().items():
+        if ".conv.batchnorm." in name or ".relative_k_proj." in name:
+            torch.testing.assert_close(tensor, original[name].to(tensor), rtol=0, atol=0)
+    batch = packed.processor(waveforms(), sampling_rate=16000).to(dtype=torch.bfloat16)
+    before = model(**batch)
+    after = packed(**batch)
+    assert torch.isfinite(after.last_hidden_state).all()
+    torch.testing.assert_close(after.last_hidden_state, before.last_hidden_state, atol=0, rtol=0)
+    torch.testing.assert_close(after.extract_features, before.extract_features, atol=0, rtol=0)

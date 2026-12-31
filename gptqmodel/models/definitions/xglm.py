@@ -1,10 +1,15 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
+from gptqmodel import capabilities as caps
+
 from ..base import BaseQModel
 from ..local import LocalModelLoader
 
 
 class XGLMQModel(BaseQModel):
+    TRAITS = frozenset({caps.TRAIT.CAUSAL})
+    SUPPORTS = caps.SDPA
+
     lazy_checkpoint_aliases = (
         (r"\.cross_attn\.", ".encoder_attn."),
         (r"\.cross_attn_layer_norm\.", ".encoder_attn_layer_norm."),

@@ -4,6 +4,8 @@
 
 from dataclasses import replace
 
+from gptqmodel import capabilities as caps
+
 from ...utils.model import MODALITY
 from ..base import BaseQModel
 from ..local import LocalModelLoader
@@ -11,6 +13,9 @@ from ..ports.swinv2.checkpoint import checkpoint_key
 
 
 class Swinv2QModel(BaseQModel):
+    TRAITS = frozenset({caps.TRAIT.VISION})
+    SUPPORTS = caps.EAGER
+
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.swinv2.configuration.Swinv2Config",
         model_class="gptqmodel.models.ports.swinv2.modeling.Swinv2ForImageClassification",
@@ -38,6 +43,9 @@ class Swinv2QModel(BaseQModel):
 
 
 class Swinv2FeaturesQModel(Swinv2QModel):
+    TRAITS = frozenset({caps.TRAIT.VISION})
+    SUPPORTS = caps.EAGER
+
     loader = replace(Swinv2QModel.loader, model_class="gptqmodel.models.ports.swinv2.modeling.Swinv2Model")
     modality = []
     lm_head = "final_layernorm"

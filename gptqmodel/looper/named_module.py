@@ -10,6 +10,8 @@ from torch import Tensor, nn
 from torch.nn import Parameter
 from torch.nn.modules.conv import _ConvNd
 
+from gptqmodel_torch.conv1d import is_conv1d
+
 from ..utils.logger import setup_logger
 from ..utils.module_locks import get_parent_lock
 from ..utils.stream import stream_sync as stream_sync_events
@@ -53,8 +55,6 @@ class NamedModule(torch.nn.Module):
         # print(f"NamedModule init: name: `{name}, full-name: `{full_name}`")
 
         # store original in/out features since weight.data will changed later on
-        from ..models.ports.runtime import Conv1D
-
         if isinstance(module, nn.Linear):
             in_features = module.in_features
             out_features = module.out_features
@@ -67,7 +67,7 @@ class NamedModule(torch.nn.Module):
         # elif isinstance(module, nn.Conv2d):
         #     in_features = module.in_channels
         #     out_features = module.out_channels
-        elif isinstance(module, Conv1D):
+        elif is_conv1d(module):
             in_features = module.weight.shape[0]
             out_features = module.weight.shape[1]
         else:

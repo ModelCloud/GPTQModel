@@ -24,6 +24,8 @@ import pcre
 import torch
 import torch.nn as nn
 
+from gptqmodel_torch.conv1d import is_conv1d
+
 from .. import DEVICE_THREAD_POOL
 from ..looper.inflight_layer import InflightLayerTracker
 from ..looper.input_cache import InputCache
@@ -1956,12 +1958,16 @@ class ModuleLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAssignm
             if missing_defaults:
                 self.gptq_model.quantize_config.dynamic = {**missing_defaults, **dynamic}
 
+        include_external_conv1d = self.gptq_model.quantize_config.method in (METHOD.PARO, METHOD.VPTQ)
         if self._resolve_lm_head_quantization():
             lm_head_module = get_module(self.gptq_model.model, key=self.gptq_model.lm_head)
             if get_module(self.gptq_model.model, key=self.gptq_model.lm_head) is None:
                 raise ValueError(f"could not find layer {self.gptq_model.lm_head} in the model, exit...")
 
-            if not isinstance(lm_head_module, tuple(SUPPORTS_MODULE_TYPES)):
+            if not (
+                isinstance(lm_head_module, tuple(SUPPORTS_MODULE_TYPES))
+                or (include_external_conv1d and is_conv1d(lm_head_module))
+            ):
                 raise NotImplementedError(f"This type({type(lm_head_module)}) of lm_head quantization is currently not "
                                           f"supported. SUPPORTS_MODULE_TYPES is {SUPPORTS_MODULE_TYPES}")
 
@@ -2143,6 +2149,7 @@ class ModuleLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAssignm
             finalize_progress_cls=FinalizeProgressInfo,
             embed_quant_mode=self.embed_quant_mode,
             embed_only=self.embed_only,
+            include_external_conv1d=include_external_conv1d,
             plan=plan,
             cursor=self.start_step,
             logger=log,

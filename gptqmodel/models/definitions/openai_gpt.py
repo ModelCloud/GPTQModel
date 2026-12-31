@@ -1,10 +1,15 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
+from gptqmodel import capabilities as caps
+
 from ..base import BaseQModel
 from ..local import LocalModelLoader
 
 
 class OpenAIGPTQModel(BaseQModel):
+    TRAITS = frozenset({caps.TRAIT.CAUSAL})
+    SUPPORTS = caps.EAGER
+
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.openai_gpt.OpenAIGPTConfig",
         model_class="gptqmodel.models.ports.openai_gpt.OpenAIGPTLMHeadModel",

@@ -9,7 +9,7 @@ from ..looper.gptq_processor import GPTQProcessor
 from ..quantization.config import FORMAT, METHOD
 from ..quantization.qesc import (
     find_routers,
-    qesc_calibrate_router,
+    qesc_calibrate_from_batches,
     validate_qesc_router,
 )
 
@@ -199,7 +199,7 @@ class QESCProcessor(GPTQProcessor):
                     "QESC router calibration observed a different batch set than "
                     "the teacher capture."
                 )
-            student_chunks = []
+            calibration_batches = []
             for batch_index in sorted(per_batch):
                 teacher = per_batch[batch_index]
                 teacher_rows = self._qesc_teacher_row_count(teacher)
@@ -209,44 +209,23 @@ class QESCProcessor(GPTQProcessor):
                         "QESC teacher/student row mismatch: "
                         f"{teacher_rows} vs {student.shape[0]}"
                     )
-                student_chunks.append(student)
+                batch = {"student_inputs": student}
+                if "top_values" in teacher:
+                    batch["teacher_top_values"] = teacher["top_values"]
+                    batch["teacher_top_indices"] = teacher["top_indices"]
+                else:
+                    batch["teacher_logits"] = teacher["logits"]
+                    batch["teacher_inputs"] = teacher["inputs"]
+                calibration_batches.append(batch)
 
-            if not student_chunks:
+            if not calibration_batches:
                 raise RuntimeError("QESC router calibration received no calibration batches.")
-            student_inputs = torch.cat(student_chunks, dim=0)
-            first_teacher = per_batch[sorted(per_batch)[0]]
-            if "top_values" in first_teacher:
-                teacher_batch = {
-                    "top_values": torch.cat(
-                        [per_batch[index]["top_values"] for index in sorted(per_batch)],
-                        dim=0,
-                    ),
-                    "top_indices": torch.cat(
-                        [per_batch[index]["top_indices"] for index in sorted(per_batch)],
-                        dim=0,
-                    ),
-                }
-            else:
-                teacher_batch = {
-                    "logits": torch.cat(
-                        [per_batch[index]["logits"] for index in sorted(per_batch)],
-                        dim=0,
-                    ),
-                    "inputs": torch.cat(
-                        [per_batch[index]["inputs"] for index in sorted(per_batch)],
-                        dim=0,
-                    ),
-                }
-            updated, _ = qesc_calibrate_router(
-                teacher_batch.get("logits"),
-                student_inputs,
+            updated, _ = qesc_calibrate_from_batches(
+                calibration_batches,
                 router.weight.detach(),
                 top_k=int(self.qcfg.qesc_top_k),
                 steps=int(self.qcfg.qesc_steps),
                 variant=str(self.qcfg.qesc_variant),
-                teacher_inputs=teacher_batch.get("inputs"),
-                teacher_top_values=teacher_batch.get("top_values"),
-                teacher_top_indices=teacher_batch.get("top_indices"),
             )
             updates.append((router, updated))
 

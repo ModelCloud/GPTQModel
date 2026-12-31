@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Quantize the Conformer attention and feed-forward projections."""
 
+from gptqmodel import capabilities as caps
+
 from ..base import BaseQModel
 from ..local import DecoderCheckpointLoader
 from ..ports.granite_speech5.checkpoint import checkpoint_key, conditioning_owner
@@ -9,6 +11,9 @@ from ..ports.granite_speech5.modeling import subsample_mask
 
 
 class GraniteSpeech5CTCQModel(BaseQModel):
+    TRAITS = frozenset({caps.TRAIT.AUDIO})
+    SUPPORTS = caps.SDPA
+
     loader = DecoderCheckpointLoader(
         config_class="gptqmodel.models.ports.granite_speech5.configuration.GraniteSpeech5CTCConfig",
         model_class="gptqmodel.models.ports.granite_speech5.modeling.GraniteSpeech5ForCTC",

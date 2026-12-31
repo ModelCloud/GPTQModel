@@ -1,12 +1,17 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 
+from gptqmodel import capabilities as caps
+
 from ..local import LocalModelLoader
 from ..ports.owlv2.checkpoint import checkpoint_key
 from .owlvit import OwlViTQModel
 
 
 class Owlv2QModel(OwlViTQModel):
+    TRAITS = frozenset({caps.TRAIT.VISION})
+    SUPPORTS = caps.SDPA
+
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.owlv2.configuration.Owlv2Config",
         model_class="gptqmodel.models.ports.owlv2.modeling.Owlv2ForObjectDetection",

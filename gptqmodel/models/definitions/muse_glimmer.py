@@ -5,6 +5,7 @@
 
 import torch
 
+from gptqmodel import capabilities as caps
 from gptqmodel.models.ports.runtime import create_causal_mask, create_sliding_window_causal_mask
 
 from ...utils.attn_mask import normalize_seq_mask
@@ -16,6 +17,9 @@ from ..local import LocalModelLoader
 
 
 class MuseGlimmerQModel(BaseQModel):
+    TRAITS = frozenset({caps.TRAIT.VISION})
+    SUPPORTS = caps.SDPA_FLEX | caps.FLASH
+
     fusable = FusableConfig("muse_glimmer").merge(LlamaFusableConfig())
 
     loader = LocalModelLoader(

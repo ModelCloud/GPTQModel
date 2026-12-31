@@ -7,6 +7,8 @@ from typing import List
 
 import torch
 
+from gptqmodel import capabilities as caps
+
 from ..base import BaseQModel
 from ..fusable import FusableConfig
 from ..local import LocalModelLoader
@@ -15,6 +17,9 @@ from ..moe_lifecycle import GateUpDownMoELifecycleHooks
 
 class Xing4_0QModel(BaseQModel):
     """Quantization layout for XingChen-AGI's Xing4.0 MLA/HC MoE model."""
+    TRAITS = frozenset({caps.TRAIT.MOE, caps.TRAIT.CAUSAL})
+    SUPPORTS = caps.SDPA
+
 
     awq_groups_from_tree_order = True
 

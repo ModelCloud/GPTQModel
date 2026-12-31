@@ -1,6 +1,8 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 
+from gptqmodel import capabilities as caps
+
 from ..base import BaseQModel
 from ..fusable import FusableConfig, LlamaFusableConfig
 from ..local import LocalModelLoader
@@ -9,6 +11,9 @@ from ..moe_lifecycle import GateUpDownMoELifecycleHooks
 
 class FlintQModel(BaseQModel):
     """RecursiveSI Flint hybrid-attention MoE model."""
+    TRAITS = frozenset({caps.TRAIT.MOE, caps.TRAIT.CAUSAL})
+    SUPPORTS = caps.FLEX | caps.FLASH
+
 
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.native.auto.NativeConfig",

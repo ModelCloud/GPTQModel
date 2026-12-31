@@ -17,6 +17,7 @@ import torch
 import torch.nn.functional as F
 from safetensors.torch import load_file, save_file
 
+from gptqmodel import KVCacheConfig, RadixConfig
 from gptqmodel.models.definitions.phi3small import Phi3SmallQModel
 from gptqmodel.models.ports.phi3small import (
     Phi3SmallConfig,
@@ -423,7 +424,7 @@ def test_continuous_dispatch_matches_cached_generation():
         )
         expected[request_id] = result[0, len(prompt):].tolist()
 
-    dispatch = wrapper.continuous_dispatch(page_size=2)
+    dispatch = wrapper.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=2, radix=RadixConfig()))
     actual = {request_id: [] for request_id in expected}
     for request_id, prompt in enumerate(prompts):
         dispatch.submit(request_id, prompt, max_new_tokens=2)

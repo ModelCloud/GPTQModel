@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Quantize mBART translations using paired source and target batches."""
 
+from gptqmodel import capabilities as caps
 from gptqmodel_torch.checkpoint_keys import BART_SHARED_EMBEDDING_ALIASES
 
 from ..base import BaseQModel
@@ -11,6 +12,9 @@ from .seq_decoders import MBartQModel
 
 
 class MBartTranslationQModel(BaseQModel):
+    TRAITS = frozenset({caps.TRAIT.ENCODER_DECODER})
+    SUPPORTS = caps.SDPA
+
     loader = DecoderCheckpointLoader(
         config_class=MBartQModel.loader.config_class,
         model_class="gptqmodel.models.ports.mbart.modeling.MBartForConditionalGeneration",

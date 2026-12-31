@@ -12,7 +12,8 @@ from weakref import WeakSet
 import torch
 
 from .compressed_cache import CompressedCacheMixin
-from .paged_kv import CacheStats, PageCodec, PagedKVConfig, SealedRows, paged_attn, read_rows
+from .kv_policy import KVCacheConfig, RadixConfig
+from .paged_kv import CacheStats, PageCodec, SealedRows, paged_attn, read_rows
 
 
 DEFAULT_PREFIX_STATE_BYTES = 1 << 30
@@ -620,16 +621,18 @@ class ContinuousDispatch:
         max_prefix_position=None,
         sliding_window=None,
         layer_windows=None,
-        kv_cache: PagedKVConfig | None = None,
+        kv: KVCacheConfig | None = None,
     ):
-        if kv_cache is not None:
-            if not isinstance(kv_cache, PagedKVConfig):
-                raise TypeError("kv_cache must be a PagedKVConfig")
+        if kv is not None:
+            if not isinstance(kv, KVCacheConfig):
+                raise TypeError("kv must be a KVCacheConfig")
+            if kv.backend != "paged":
+                raise ValueError("Continuous dispatch requires backend='paged'")
             if (page_size, max_prefix_pages, max_prefix_state_bytes) != (16, 256, DEFAULT_PREFIX_STATE_BYTES):
-                raise ValueError("Set page and prefix limits in kv_cache only")
-            page_size = kv_cache.page_size
-            max_prefix_pages = kv_cache.max_prefix_pages
-            max_prefix_state_bytes = kv_cache.max_prefix_state_bytes
+                raise ValueError("Set page and prefix limits in kv only")
+            page_size = kv.tokens_per_page
+            max_prefix_pages = kv.radix.max_pages if kv.radix else 0
+            max_prefix_state_bytes = kv.radix.max_state_bytes if kv.radix else 0
         if page_size < 1 or max_batch_size < 1 or max_prefix_pages < 0:
             raise ValueError("invalid page size, batch size or prefix cache capacity")
         if max_prefix_position is not None and (type(max_prefix_position) is not int or max_prefix_position < 0):
@@ -675,16 +678,17 @@ class ContinuousDispatch:
         self.max_batch_size = max_batch_size
         self.max_prefix_pages = max_prefix_pages
         self.max_prefix_position = max_prefix_position
-        self.kv_cache = kv_cache or PagedKVConfig(
-            page_size=page_size, max_prefix_pages=max_prefix_pages,
-            max_prefix_state_bytes=max_prefix_state_bytes, attn="gather",
+        self.kv_config = kv or KVCacheConfig(
+            backend="paged", tokens_per_page=page_size, attn="gather",
+            radix=RadixConfig(max_pages=max_prefix_pages, max_state_bytes=max_prefix_state_bytes),
         )
         self._codec = None
-        if self.kv_cache.bits:
+        if self.kv_config.quant is not None:
             if self.full_prefill or replay_prefix or requires_source or sliding_window or self.layer_windows:
                 raise ValueError("Paged SealKV requires token-wise full attention")
-            self._codec = PageCodec(self.kv_cache, self.device)
-        self._partial = self.kv_cache.partial_prefix and not (sliding_window or self.layer_windows)
+            self._codec = PageCodec(self.kv_config.quant, self.device)
+        radix = self.kv_config.radix
+        self._partial = bool(radix and radix.partial_prefix and not (sliding_window or self.layer_windows))
         self._text_forwards = self._mixed_adapter_forwards = self._mixed_adapter_rows = 0
         self._requests = self._hits = self._partial_hits = self._reused = self._native_calls = 0
         self._prefix = _PrefixPageIndex(max_prefix_pages, max_prefix_state_bytes)
@@ -862,7 +866,7 @@ class ContinuousDispatch:
             self._text_forwards += 1
             return self._text_choices(logits[:, -1])
         cache = _BatchCache(requests, self.page_size, self.layer_count, self.sliding_window, self.layer_windows)
-        cache.native = self.kv_cache.attn == "native" and requests[0].context is None and not self.full_prefill
+        cache.native = self.kv_config.attn == "native" and requests[0].context is None and not self.full_prefill
         exact_key = None
         if self._exact_prefix is not None and requests[0].context is None and positions[0] == 0:
             exact_key = _prefix_edge(requests[0], None, tuple(requests[0].tokens))

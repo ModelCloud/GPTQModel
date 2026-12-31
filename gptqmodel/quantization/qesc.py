@@ -81,10 +81,11 @@ def _teacher_mask_from_logits(
     *,
     device: torch.device,
     dtype: torch.dtype,
-) -> Tuple[torch.Tensor, torch.Tensor]:
+    store_values: bool = True,
+) -> Tuple[Optional[torch.Tensor], torch.Tensor]:
     """Stream Top-K in teacher precision, then convert selected values to ``dtype``."""
     rows, experts = logits.shape
-    values = torch.empty((rows, top_k), dtype=dtype, device=device)
+    values = torch.empty((rows, top_k), dtype=dtype, device=device) if store_values else None
     indices = torch.empty((rows, top_k), dtype=torch.int64, device=device)
     if rows == 0:
         return values, indices
@@ -102,7 +103,8 @@ def _teacher_mask_from_logits(
         converted_values = chunk_values.to(dtype=dtype)
         if narrows_values and not bool(torch.isfinite(converted_values).all()):
             raise ValueError("QESC teacher logits contain non-finite values.")
-        values[start:stop].copy_(converted_values)
+        if values is not None:
+            values[start:stop].copy_(converted_values)
         indices[start:stop].copy_(chunk_indices)
         del chunk, chunk_values, converted_values, chunk_indices
     return values, indices
@@ -155,6 +157,172 @@ def qesc_teacher_mask(logits: torch.Tensor, top_k: int) -> Tuple[torch.Tensor, t
         flat_indices[start:stop].copy_(chunk_indices)
         del chunk, chunk_values, chunk_indices
     return values, indices
+
+
+def _qesc_chunk_plans(row_counts: List[int], chunk_rows: int):
+    """Plan ordered row chunks across per-batch captures without concatenation."""
+    plans = []
+    batch_index = 0
+    offset = 0
+    remaining_total = sum(row_counts)
+    while remaining_total:
+        chunk_len = min(chunk_rows, remaining_total)
+        remaining = chunk_len
+        segments = []
+        dest = 0
+        while remaining:
+            while batch_index < len(row_counts) and row_counts[batch_index] == 0:
+                batch_index += 1
+                offset = 0
+            available = row_counts[batch_index] - offset
+            take = min(available, remaining)
+            segments.append((batch_index, offset, offset + take, dest))
+            offset += take
+            dest += take
+            remaining -= take
+            remaining_total -= take
+            if offset == row_counts[batch_index]:
+                batch_index += 1
+                offset = 0
+        plans.append((chunk_len, segments))
+    return plans
+
+
+def _qesc_chunk_tensor(
+    metas,
+    segments,
+    chunk_len: int,
+    key: str,
+    width: int,
+    dtype: torch.dtype,
+    device: torch.device,
+) -> torch.Tensor:
+    if len(segments) == 1:
+        batch_index, start, stop, dest = segments[0]
+        source = metas[batch_index][key]
+        if dest == 0 and source.device == device and source.dtype == dtype:
+            return source[start:stop]
+    out = torch.empty((chunk_len, width), dtype=dtype, device=device)
+    for batch_index, start, stop, dest in segments:
+        source = metas[batch_index][key][start:stop]
+        if device.type == "mps" and source.dtype == torch.float64:
+            source = source.to(dtype=dtype)
+        out[dest:dest + (stop - start)].copy_(source)
+    return out
+
+
+def _qesc_chunk_inputs(
+    metas,
+    segments,
+    chunk_len: int,
+    *,
+    hidden: int,
+    top_k: int,
+    compute_dtype: torch.dtype,
+    device: torch.device,
+    shared: bool,
+):
+    student = _qesc_chunk_tensor(
+        metas, segments, chunk_len, "student_inputs", hidden, compute_dtype, device
+    )
+    if shared:
+        teacher = _qesc_chunk_tensor(
+            metas, segments, chunk_len, "teacher_inputs", hidden, compute_dtype, device
+        )
+        design = student - teacher
+        del student, teacher
+    else:
+        design = student
+    top_values = None if shared else _qesc_chunk_tensor(
+        metas, segments, chunk_len, "top_values", top_k, compute_dtype, device
+    )
+    top_indices = _qesc_chunk_tensor(
+        metas, segments, chunk_len, "top_indices", top_k, torch.int64, device
+    )
+    return design, top_values, top_indices
+
+
+def _qesc_solve_batches(
+    metas,
+    initial_weight: torch.Tensor,
+    *,
+    top_k: int,
+    steps: int,
+    variant: str,
+) -> Tuple[torch.Tensor, torch.Tensor]:
+    original_dtype = initial_weight.dtype
+    compute_dtype = torch.float64 if original_dtype == torch.float64 else torch.float32
+    device = initial_weight.device
+    experts, hidden = initial_weight.shape
+    active = [meta for meta in metas if meta["student_inputs"].shape[0] > 0]
+    total_rows = sum(meta["student_inputs"].shape[0] for meta in active)
+    total_k = total_rows * top_k
+    chunk_rows = max(1, _QESC_INPUT_CHUNK_ELEMENTS // max(hidden, experts, 1))
+    plans = _qesc_chunk_plans(
+        [meta["student_inputs"].shape[0] for meta in active], chunk_rows
+    )
+    shared = variant == "shared_w"
+    weight = initial_weight.to(device=device, dtype=compute_dtype, copy=True)
+    grad = torch.zeros_like(weight) if steps else None
+    norm_sq = torch.zeros((), dtype=compute_dtype, device=device)
+    loss_sum = torch.zeros((), dtype=compute_dtype, device=device)
+    with native_correction_precision(device):
+        for chunk_len, segments in plans:
+            design, top_values, top_indices = _qesc_chunk_inputs(
+                active,
+                segments,
+                chunk_len,
+                hidden=hidden,
+                top_k=top_k,
+                compute_dtype=compute_dtype,
+                device=device,
+                shared=shared,
+            )
+            norm_sq.add_(design.square().sum())
+            logits = design @ weight.T
+            target = 0.0 if shared else top_values
+            diff = logits.gather(-1, top_indices) - target
+            loss_sum.add_(diff.square().sum())
+            if steps:
+                logits.zero_()
+                logits.scatter_(-1, top_indices, diff)
+                grad.addmm_(logits.T, design)
+            del design, top_values, top_indices, logits, diff
+        initial_loss = loss_sum / total_k
+        norm_value = norm_sq.item()
+        if not math.isfinite(norm_value):
+            raise ValueError("QESC router calibration has a non-finite input norm.")
+        if norm_value and steps:
+            alpha = total_k / (2.0 * norm_sq)
+            scale = 2.0 / total_k
+            for step in range(steps):
+                if step > 0:
+                    grad.zero_()
+                    for chunk_len, segments in plans:
+                        design, top_values, top_indices = _qesc_chunk_inputs(
+                            active,
+                            segments,
+                            chunk_len,
+                            hidden=hidden,
+                            top_k=top_k,
+                            compute_dtype=compute_dtype,
+                            device=device,
+                            shared=shared,
+                        )
+                        logits = design @ weight.T
+                        target = 0.0 if shared else top_values
+                        diff = logits.gather(-1, top_indices) - target
+                        logits.zero_()
+                        logits.scatter_(-1, top_indices, diff)
+                        grad.addmm_(logits.T, design)
+                        del design, top_values, top_indices, logits, diff
+                grad.mul_(scale)
+                grad.mul_(alpha)
+                weight.sub_(grad)
+    updated = weight.to(dtype=original_dtype)
+    if not _isfinite_all(updated) or not bool(torch.isfinite(initial_loss)):
+        raise ValueError("QESC router calibration produced a non-finite loss or stored weight.")
+    return updated, initial_loss.detach()
 
 
 def qesc_calibrate_router(
@@ -271,68 +439,187 @@ def qesc_calibrate_router(
             raise ValueError("Qesc shared_w control requires teacher_logits.")
         if teacher_inputs.shape != student_inputs.shape:
             raise ValueError("QESC shared_w teacher/student input shapes must match.")
-    shared = variant == "shared_w"
-    hidden = student_inputs.shape[1]
-    chunk_rows = max(1, _QESC_INPUT_CHUNK_ELEMENTS // max(hidden, experts, 1))
-    total_k = n_rows * top_k
-    weight = initial_weight.to(device=device, dtype=compute_dtype, copy=True)
-    grad = torch.zeros_like(weight) if steps else None
-    norm_sq = torch.zeros((), dtype=compute_dtype, device=device)
-    loss_sum = torch.zeros((), dtype=compute_dtype, device=device)
-    with native_correction_precision(device):
-        for start in range(0, n_rows, chunk_rows):
-            stop = min(start + chunk_rows, n_rows)
-            design = student_inputs[start:stop].to(device=device, dtype=compute_dtype)
-            if shared:
-                teacher_chunk = teacher_inputs[start:stop].to(
-                    device=device, dtype=compute_dtype
-                )
-                design = design - teacher_chunk
-                del teacher_chunk
-            norm_sq.add_(design.square().sum())
-            student = design @ weight.T
-            target = 0.0 if shared else top_values[start:stop]
-            diff = student.gather(-1, top_indices[start:stop]) - target
-            loss_sum.add_(diff.square().sum())
-            if steps:
-                student.zero_()
-                student.scatter_(-1, top_indices[start:stop], diff)
-                grad.addmm_(student.T, design)
-            del design, student, diff
-        initial_loss = loss_sum / total_k
-        norm_value = norm_sq.item()
-        if not math.isfinite(norm_value):
-            raise ValueError("QESC router calibration has a non-finite input norm.")
-        if norm_value and steps:
-            alpha = total_k / (2.0 * norm_sq)
-            scale = 2.0 / total_k
-            for step in range(steps):
-                if step > 0:
-                    grad.zero_()
-                    for start in range(0, n_rows, chunk_rows):
-                        stop = min(start + chunk_rows, n_rows)
-                        design = student_inputs[start:stop].to(device=device, dtype=compute_dtype)
-                        if shared:
-                            teacher_chunk = teacher_inputs[start:stop].to(
-                                device=device, dtype=compute_dtype
-                            )
-                            design = design - teacher_chunk
-                            del teacher_chunk
-                        student = design @ weight.T
-                        target = 0.0 if shared else top_values[start:stop]
-                        diff = student.gather(-1, top_indices[start:stop]) - target
-                        student.zero_()
-                        student.scatter_(-1, top_indices[start:stop], diff)
-                        grad.addmm_(student.T, design)
-                        del design, student, diff
-                grad.mul_(scale)
-                grad.mul_(alpha)
-                weight.sub_(grad)
+    meta = {
+        "student_inputs": student_inputs,
+        "top_values": top_values,
+        "top_indices": top_indices,
+        "teacher_inputs": teacher_inputs if variant == "shared_w" else None,
+    }
+    return _qesc_solve_batches(
+        [meta], initial_weight, top_k=top_k, steps=steps, variant=variant
+    )
 
-    updated = weight.to(dtype=original_dtype)
-    if not _isfinite_all(updated) or not bool(torch.isfinite(initial_loss)):
-        raise ValueError("QESC router calibration produced a non-finite loss or stored weight.")
-    return updated, initial_loss.detach()
+
+@torch.no_grad()
+def qesc_calibrate_from_batches(
+    batches: Iterable[Dict[str, Any]],
+    initial_weight: torch.Tensor,
+    *,
+    top_k: int,
+    steps: int = 20,
+    variant: str = "frozen_teacher",
+) -> Tuple[torch.Tensor, torch.Tensor]:
+    """Optimize a router copy from ordered per-batch captures without concatenation.
+
+    Each batch provides ``student_inputs`` and either precomputed teacher
+    ``teacher_top_values``/``teacher_top_indices`` or raw ``teacher_logits``
+    (and ``teacher_inputs`` for the ``shared_w`` control). Rows are consumed
+    in global order with chunk boundaries preserved across batch boundaries.
+    The solver computes gradients explicitly and returns a detached weight.
+    """
+    _validate_variant(variant)
+    if isinstance(top_k, bool) or not isinstance(top_k, int) or top_k <= 0:
+        raise ValueError(f"QESC teacher top-k must be a positive integer, got {top_k!r}.")
+    if isinstance(steps, bool) or not isinstance(steps, int) or steps < 0:
+        raise ValueError(f"QESC steps must be a non-negative integer, got {steps!r}.")
+    if not _isfinite_all(initial_weight):
+        raise ValueError("QESC student inputs or router weights contain non-finite values.")
+    if initial_weight.ndim != 2:
+        raise ValueError(
+            f"QESC router weight shape {tuple(initial_weight.shape)} must be 2-D [experts, hidden]."
+        )
+    original_dtype = initial_weight.dtype
+    compute_dtype = torch.float64 if original_dtype == torch.float64 else torch.float32
+    device = initial_weight.device
+    experts, hidden = initial_weight.shape
+    if top_k > experts:
+        raise ValueError(
+            f"QESC teacher top-k ({top_k}) exceeds the number of experts ({experts})."
+        )
+
+    student_batches = []
+    total_rows = 0
+    for batch in batches:
+        student = batch.get("student_inputs")
+        if not isinstance(student, torch.Tensor):
+            raise ValueError(
+                "QESC router calibration requires a student_inputs tensor for each batch."
+            )
+        if not _isfinite_all(student):
+            raise ValueError(
+                "QESC student inputs or router weights contain non-finite values."
+            )
+        if student.ndim != 2:
+            raise ValueError(
+                "QESC router calibration expects a 2-D [tokens, features] student input."
+            )
+        if student.shape[1] != hidden:
+            raise ValueError("QESC student input width does not match router weight width.")
+        rows = student.shape[0]
+        total_rows += rows
+        student_batches.append((batch, student, rows))
+    if total_rows == 0:
+        raise ValueError("QESC router calibration received zero token rows.")
+
+    metas = []
+    for batch, student, rows in student_batches:
+        teacher_top_values = batch.get("teacher_top_values")
+        teacher_top_indices = batch.get("teacher_top_indices")
+        teacher_logits = batch.get("teacher_logits")
+        teacher_inputs = batch.get("teacher_inputs")
+        if teacher_top_values is None and teacher_top_indices is None:
+            if teacher_logits is None:
+                raise ValueError(
+                    "QESC calibration requires teacher logits or a precomputed top-k mask."
+                )
+            if not _isfinite_all(teacher_logits):
+                raise ValueError("QESC teacher logits contain non-finite values.")
+            if teacher_logits.ndim != 2:
+                raise ValueError(
+                    "QESC router calibration expects 2-D [tokens, features] tensors."
+                )
+            if teacher_logits.shape[0] != rows:
+                raise ValueError("QESC teacher and student row counts must match.")
+            if teacher_logits.shape[1] != experts:
+                raise ValueError(
+                    f"QESC teacher logits expert width {teacher_logits.shape[1]} does not match "
+                    f"router weight experts {experts}."
+                )
+            # CPU captures keep their prepared mask on the host. Only the
+            # current solver chunk needs to be resident on the router device.
+            mask_device = teacher_logits.device if teacher_logits.device.type == "cpu" else device
+            top_values, top_indices = _teacher_mask_from_logits(
+                teacher_logits,
+                top_k,
+                device=mask_device,
+                dtype=compute_dtype,
+                store_values=variant == "frozen_teacher",
+            )
+        else:
+            if teacher_top_values is None or teacher_top_indices is None:
+                raise ValueError(
+                    "QESC teacher_top_values and teacher_top_indices must be provided together."
+                )
+            if teacher_top_indices.shape != teacher_top_values.shape:
+                raise ValueError(
+                    "QESC teacher top-k values and indices must have the same shape."
+                )
+            if teacher_top_indices.ndim != 2:
+                raise ValueError("QESC teacher top-k indices must be 2-D.")
+            if teacher_top_indices.shape[0] != rows:
+                raise ValueError("QESC teacher and student row counts must match.")
+            if teacher_top_indices.shape[1] != top_k:
+                raise ValueError(
+                    f"QESC teacher top-k width {teacher_top_indices.shape[1]} does not match "
+                    f"top_k={top_k}."
+                )
+            if teacher_top_indices.dtype not in (
+                torch.uint8,
+                torch.int8,
+                torch.int16,
+                torch.int32,
+                torch.int64,
+            ):
+                raise ValueError("QESC teacher top-k indices must be integers.")
+            if teacher_top_indices.numel() > 0:
+                if teacher_top_indices.min().item() < 0:
+                    raise ValueError(
+                        "QESC teacher top-k indices contain negative values."
+                    )
+                if teacher_top_indices.max().item() >= experts:
+                    raise ValueError(
+                        "QESC teacher top-k indices exceed the router expert count."
+                    )
+            top_values = teacher_top_values
+            top_indices = teacher_top_indices
+            value_dtype = (
+                compute_dtype if top_values.dtype == torch.float64 else top_values.dtype
+            )
+            check_rows = max(1, _QESC_MASK_CHUNK_ELEMENTS // top_k)
+            for start in range(0, rows, check_rows):
+                stop = min(start + check_rows, rows)
+                values = top_values[start:stop].to(dtype=value_dtype)
+                if not bool(torch.isfinite(values).all()):
+                    raise ValueError("QESC teacher top-k values contain non-finite values.")
+                del values
+                if top_k > 1:
+                    ordered = torch.sort(top_indices[start:stop], dim=-1, stable=True).values
+                    if (ordered[:, 1:] == ordered[:, :-1]).any():
+                        raise ValueError(
+                            "QESC teacher top-k indices must be distinct within each row."
+                        )
+                    del ordered
+        if variant == "shared_w":
+            if teacher_inputs is None:
+                raise ValueError("QESC shared_w control requires teacher_inputs.")
+            if teacher_logits is None:
+                raise ValueError("Qesc shared_w control requires teacher_logits.")
+            if teacher_inputs.shape != student.shape:
+                raise ValueError(
+                    "QESC shared_w teacher/student input shapes must match."
+                )
+        metas.append(
+            {
+                "student_inputs": student,
+                "top_values": top_values,
+                "top_indices": top_indices,
+                "teacher_inputs": teacher_inputs,
+            }
+        )
+
+    return _qesc_solve_batches(
+        metas, initial_weight, top_k=top_k, steps=steps, variant=variant
+    )
 
 
 def apply_router_calibration(
@@ -680,6 +967,7 @@ __all__ = [
     "clear_qesc_teacher_cache",
     "collect_qesc_teacher_cache",
     "find_routers",
+    "qesc_calibrate_from_batches",
     "qesc_calibrate_router",
     "qesc_teacher_mask",
     "validate_qesc_router",

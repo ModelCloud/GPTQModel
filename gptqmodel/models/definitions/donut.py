@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Quantize the mBART decoder in native Donut document-generation checkpoints."""
 
+from gptqmodel import capabilities as caps
+
 from ...utils.model import MODALITY
 from ..base import BaseQModel
 from ..local import LocalModelLoader
@@ -10,6 +12,9 @@ from .mbart import MBartTranslationQModel
 
 
 class DonutQModel(BaseQModel):
+    TRAITS = frozenset({caps.TRAIT.VISION})
+    SUPPORTS = caps.SDPA
+
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.donut.configuration.DonutConfig",
         model_class="gptqmodel.models.ports.donut.modeling.DonutForConditionalGeneration",

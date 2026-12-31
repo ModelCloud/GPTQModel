@@ -3,6 +3,8 @@
 # SPDX-License-Identifier: Apache-2.0
 # Contact: qubitium@modelcloud.ai, x.com/qubitium
 
+from gptqmodel import capabilities as caps
+
 from ..base import BaseQModel
 from ..local import LocalModelLoader
 from ..moe_lifecycle import GateUpDownMoELifecycleHooks
@@ -10,6 +12,9 @@ from ..moe_lifecycle import GateUpDownMoELifecycleHooks
 
 class SolarOpen2QModel(BaseQModel):
     """GPTQ definition for Solar Open 2's hybrid-attention MoE decoder."""
+    TRAITS = frozenset({caps.TRAIT.MOE, caps.TRAIT.CAUSAL})
+    SUPPORTS = caps.SDPA
+
 
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.solar_open2.configuration_solar_open2.SolarOpen2Config",

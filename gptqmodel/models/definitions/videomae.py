@@ -4,6 +4,8 @@
 
 from dataclasses import replace
 
+from gptqmodel import capabilities as caps
+
 from ...utils.model import MODALITY
 from ..local import LocalModelLoader
 from ..ports.videomae.checkpoint import checkpoint_key
@@ -11,6 +13,9 @@ from .vit import ViTQModel
 
 
 class VideoMAEQModel(ViTQModel):
+    TRAITS = frozenset({caps.TRAIT.VISION, caps.TRAIT.VIDEO})
+    SUPPORTS = caps.SDPA
+
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.videomae.configuration.VideoMAEConfig",
         model_class="gptqmodel.models.ports.videomae.modeling.VideoMAEForVideoClassification",
@@ -25,6 +30,9 @@ class VideoMAEQModel(ViTQModel):
 
 
 class VideoMAEFeaturesQModel(VideoMAEQModel):
+    TRAITS = frozenset({caps.TRAIT.VISION, caps.TRAIT.VIDEO})
+    SUPPORTS = caps.SDPA
+
     loader = replace(
         VideoMAEQModel.loader,
         model_class="gptqmodel.models.ports.videomae.modeling.VideoMAEModel",
@@ -34,6 +42,9 @@ class VideoMAEFeaturesQModel(VideoMAEQModel):
 
 
 class VideoMAEPreTrainingQModel(VideoMAEQModel):
+    TRAITS = frozenset({caps.TRAIT.VISION, caps.TRAIT.VIDEO})
+    SUPPORTS = caps.SDPA
+
     loader = replace(
         VideoMAEQModel.loader,
         model_class="gptqmodel.models.ports.videomae.modeling.VideoMAEForPreTraining",

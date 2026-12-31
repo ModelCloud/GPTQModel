@@ -10,6 +10,8 @@ import torch
 import torch.nn.functional as F
 from torch import nn
 
+from gptqmodel import capabilities as caps
+
 from ..local import LocalModelLoader
 from .deepseek_v3 import DeepSeekV3QModel
 
@@ -175,6 +177,9 @@ def patch_deepseek_v4_checkpoint_precision(model) -> dict[str, int]:
 
 
 class DeepSeekV4QModel(DeepSeekV3QModel):
+    TRAITS = frozenset({caps.TRAIT.MOE, caps.TRAIT.CAUSAL})
+    SUPPORTS = caps.EAGER
+
     shared_input_verified_model_types = frozenset({"deepseek_v4"})
 
     # Its fold declarations reproduce the tracker exactly (the V3 parent's differ).

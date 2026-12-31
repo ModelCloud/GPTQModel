@@ -82,7 +82,7 @@ def _fused_source(tmp_path, family):
     return path
 
 
-def _quantize(source, **overrides):
+def _quantize(source, *, external_projection=None, **overrides):
     kwargs = {
         "bits": 2,
         "group_size": 32,
@@ -96,6 +96,8 @@ def _quantize(source, **overrides):
     model = GPTQModel.load(
         str(source), quant=config, dtype=torch.float16, backend=BACKEND.TORCH
     )
+    if external_projection is not None:
+        model.model.set_submodule("transformer.h.0.self_attn.fused_qkv", external_projection)
     model.quantize(CalibrationConfig(dataset=CALIBRATION, batch_size=2, min_length=1))
     return model
 
@@ -505,7 +507,8 @@ def test_vptq_dense_export_publishes_loadable_hf_keys(tmp_path, family):
     _assert_dense_reload_is_seed_independent(dense)
 
 
-def test_vptq_dense_export_preserves_gpt2_conv1d_layout(tmp_path):
+@pytest.mark.parametrize("external", [False, True], ids=["owned", "external"])
+def test_vptq_dense_export_preserves_gpt2_conv1d_layout(tmp_path, external):
     source = tmp_path / "gpt2"
     config = AutoConfig.for_model(
         "gpt2",
@@ -519,10 +522,13 @@ def test_vptq_dense_export_preserves_gpt2_conv1d_layout(tmp_path):
         bos_token_id=1,
         eos_token_id=2,
     )
-    AutoModelForCausalLM.from_config(config).eval().half().save_pretrained(source)
+    stock = AutoModelForCausalLM.from_config(config).eval().half()
+    stock.save_pretrained(source)
     save_tokenizer(source)
-    model = _quantize(source)
+    projection = stock.transformer.h[0].attn.c_attn if external else None
+    model = _quantize(source, external_projection=projection)
     attn = model.model.transformer.h[0].self_attn
+    assert isinstance(attn.fused_qkv, VPTQLinear)
     qkv_weight = attn.fused_qkv.dequantize(dtype=torch.float32).detach()
     proj_weight = attn.out.dequantize(dtype=torch.float32).detach()
 

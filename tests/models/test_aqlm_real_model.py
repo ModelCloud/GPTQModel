@@ -260,3 +260,136 @@ def test_tiny_qwen_aqlm_quantize_save_reload_and_official_layout(tmp_path, num_c
 
     with pytest.raises(NotImplementedError, match="aqlm"):
         dequantize_model(str(saved), str(tmp_path / "dense"))
+
+
+def test_tiny_qwen_aqlm_paired12_layout_quantize_save_reload(tmp_path):
+    source, model_config = _make_source(tmp_path)
+    qcfg = AQLMConfig(
+        num_codebooks=2,
+        nbits_per_codebook=12,
+        in_group_size=8,
+        layout_version="paired12-v1",
+        beam_size=1,
+        steps_per_epoch=0,
+        epochs=0,
+        kmeans_iters=2,
+        kmeans_sample_limit=256,
+        offload_to_disk=False,
+        device="cpu",
+    )
+    model = GPTQModel.load(
+        str(source),
+        quant=qcfg,
+        dtypes=DtypeConfig(compute=torch.float16),
+    )
+    ids = torch.randint(
+        3,
+        model_config.vocab_size,
+        (4, 16),
+        generator=torch.Generator().manual_seed(7),
+    )
+    model.quantize(
+        CalibrationConfig(
+            dataset=[{"input_ids": row} for row in ids],
+            min_length=1,
+        )
+    )
+
+    assert model.quantize_config.layout_version == "paired12-v1"
+    packed_modules = _packed_modules(model)
+    assert len(packed_modules) == 7
+    expected_code_bytes = 0
+    for name, module in packed_modules:
+        state_keys = set(module.state_dict())
+        assert "weight" not in state_keys, name
+        assert {"codebooks", "codes", "scales"} <= state_keys
+        assert module.codebooks.dtype is torch.float16
+        assert module.scales.dtype is torch.float16
+        assert module.codes.dtype is torch.uint8
+        assert module.layout_version == "paired12-v1"
+        assert tuple(module.codebooks.shape) == (
+            2,
+            1 << 12,
+            1,
+            8,
+        )
+        assert tuple(module.codes.shape) == (
+            module.out_features,
+            module.in_features // module.in_group_size,
+            3,
+        )
+        expected_code_bytes += module.out_features * (module.in_features // 8) * 3
+        assert module.codes.nbytes == module.out_features * (module.in_features // 8) * 3
+        assert tuple(module.scales.shape) == (module.out_features, 1, 1, 1)
+
+    before = _packed_state(model)
+    inputs = torch.randint(
+        3,
+        model_config.vocab_size,
+        (1, 5),
+        generator=torch.Generator().manual_seed(11),
+    )
+    with torch.inference_mode():
+        expected_logits = model.model(input_ids=inputs, use_cache=False).logits
+    _assert_packed_state_equal(_packed_state(model), before)
+
+    saved = tmp_path / "aqlm-paired12"
+    model.quantize_config.layout_version = "signed"
+    with pytest.raises(ValueError, match="layout_version"):
+        model.save(str(saved))
+    assert not saved.exists()
+    model.quantize_config.layout_version = "paired12-v1"
+    model.save(str(saved), meta={"layout_version": "signed"})
+    descriptor = json.loads((saved / "config.json").read_text())["quantization_config"]
+    assert descriptor["quant_method"] == "aqlm"
+    assert descriptor["layout_version"] == "paired12-v1"
+    assert descriptor["num_codebooks"] == 2
+    assert descriptor["nbits_per_codebook"] == 12
+
+    checkpoint = saved / "model.safetensors"
+    with safe_open(str(checkpoint), framework="pt", device="cpu") as handle:
+        metadata = handle.metadata()
+    assert metadata["quant_method"] == metadata["checkpoint_format"] == "aqlm"
+    assert metadata["layout_version"] == "paired12-v1"
+    assert metadata["aqlm_num_codebooks"] == "2"
+    assert metadata["aqlm_nbits_per_codebook"] == "12"
+    assert metadata["aqlm_in_group_size"] == "8"
+    weights = load_file(str(checkpoint))
+    saved_code_bytes = 0
+    for name, _ in packed_modules:
+        assert f"{name}.weight" not in weights
+        assert f"{name}.codes" in weights
+        assert weights[f"{name}.codes"].dtype is torch.uint8
+        saved_code_bytes += weights[f"{name}.codes"].nbytes
+    assert saved_code_bytes == expected_code_bytes
+
+    restored = GPTQModel.load(
+        str(saved),
+        dtypes=DtypeConfig(compute=torch.float16),
+        device="cpu",
+    )
+    assert isinstance(restored.quantize_config, AQLMConfig)
+    assert restored.quantize_config.layout_version == "paired12-v1"
+    _assert_packed_state_equal(_packed_state(restored), before)
+    with torch.inference_mode():
+        actual_logits = restored.model(input_ids=inputs, use_cache=False).logits
+    torch.testing.assert_close(actual_logits, expected_logits, rtol=0, atol=0)
+
+    resaved = tmp_path / "aqlm-paired12-resaved"
+    restored.quantize_config.layout_version = "signed"
+    with pytest.raises(ValueError, match="layout_version"):
+        restored.save(str(resaved))
+    assert not resaved.exists()
+    restored.quantize_config.layout_version = "paired12-v1"
+    restored.save(str(resaved))
+    reloaded = GPTQModel.load(str(resaved), dtypes=DtypeConfig(compute=torch.float16), device="cpu")
+    _assert_packed_state_equal(_packed_state(reloaded), before)
+    with torch.inference_mode():
+        reloaded_logits = reloaded.model(input_ids=inputs, use_cache=False).logits
+    torch.testing.assert_close(reloaded_logits, expected_logits, rtol=0, atol=0)
+
+    codes_key = f"{packed_modules[0][0]}.codes"
+    weights[codes_key] = weights[codes_key].to(torch.int16)
+    save_file(weights, str(checkpoint), metadata=metadata)
+    with pytest.raises(ValueError, match=r"\.codes.*torch.int16.*torch.uint8"):
+        GPTQModel.load(str(saved), dtypes=DtypeConfig(compute=torch.float16), device="cpu")

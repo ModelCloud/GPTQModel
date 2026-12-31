@@ -97,6 +97,23 @@ _FP8_LEAN_TILE_BYTES = 64 * 1024 * 1024
 _FP8_LEAN_CODE_SMALL_ROW_BYTES = 32 * 1024 * 1024
 _FP8_LEAN_CODE_BYTES = 64 * 1024 * 1024
 
+#: Per-call budget for one row slice of the lean Torch fallback epilogue.  Its
+#: FP64 restore, scale and bias planes are bounded independently of the token
+#: count; the activation-dtype output stays whole.
+_FP8_LEAN_FALLBACK_EPILOGUE_BYTES = 16 * 1024 * 1024
+
+#: Decode-sized batches keep the cache-resident output-column tile; larger
+#: batches chunk rows so every GEMM keeps its full output width.  A row chunk
+#: targets this per-chunk budget for the activation operand and FP32 product,
+#: with a 512-row floor (1024 GEMM rows for the BF16 two-part operand) so
+#: cuBLAS keeps its prefill throughput.
+_FP8_LEAN_FALLBACK_COLUMN_TILE_ROWS = 16
+_FP8_LEAN_FALLBACK_CHUNK_BYTES = 32 * 1024 * 1024
+_FP8_LEAN_FALLBACK_MIN_CHUNK_ROWS = 512
+#: Below this whole-plane staging estimate, the original single-panel Torch
+#: path is already bounded and avoids the staging overhead.
+_FP8_LEAN_FALLBACK_FULL_BYTES = 64 * 1024 * 1024
+
 #: Candidate output-column tile widths.  GEMM throughput on the measured
 #: Ada/Blackwell shapes favours power-of-two widths; 512 is the normal floor,
 #: with 256 and 128 only reached for very large panels.
@@ -123,6 +140,17 @@ _FP8_W8A8_EPILOGUE_SCRATCH_BYTES = 24 * 1024 * 1024
 #: exceeds this, and keeps slices aligned to 1024 rows so the FP64 GEMM stays
 #: at full throughput on Ada and Blackwell.
 _FP8_W8A8_WIDE_ROW_BYTES = 128 * 1024 * 1024
+
+#: Combined budget for the full-plane activation and FP32 product of the W8A8
+#: block fast branch.  Below this size the original whole-plane path runs
+#: unchanged; above it the per-token block product tiles rows and columns so
+#: neither plane scales with the prefill token count.
+_FP8_W8A8_BLOCK_FULL_BYTES = 64 * 1024 * 1024
+
+#: Per-call budget for one FP32 activation row slice in the tiled W8A8 block
+#: fast branch.  Rows are independent in the block decode and per-token scale,
+#: so the FP8 code plane stays whole while the FP32 activation plane is bounded.
+_FP8_W8A8_BLOCK_ACT_BYTES = 64 * 1024 * 1024
 
 #: Upper bound on the decoded-weight panel and its FP32 product for the
 #: block-scale single-pass decode.  Output columns are independent, so a wide
@@ -151,8 +179,10 @@ def _lean_tile_columns(
     rows: int,
     budget_bytes: int,
     code_budget_bytes: int,
+    *,
+    product_rows: int | None = None,
 ) -> int:
-    """Width of one bounded BF16 lean output-column tile.
+    """Width of one bounded lean output-column tile.
 
     One tile holds the activation-dtype code panel (2 bytes per weight) and
     the FP32 GEMM product (4 bytes per output element).  Output columns are
@@ -160,11 +190,17 @@ def _lean_tile_columns(
     operands.  The code panel is also capped so a memory-bound decode tile
     stays cache-resident instead of streaming a wider panel than the GEMM can
     reuse.
+
+    ``product_rows`` overrides the row count of that FP32 product for the
+    Torch fallback, whose two-part BF16 activation operand doubles the GEMM
+    rows.  It defaults to ``rows``.
     """
 
     if out_features <= 0:
         return 0
-    per_column = 2 * in_features + 4 * rows
+    if product_rows is None:
+        product_rows = rows
+    per_column = 2 * in_features + 4 * product_rows
     total_bytes = out_features * per_column
     if total_bytes < budget_bytes:
         return out_features
@@ -177,6 +213,130 @@ def _lean_tile_columns(
             return width
     fallback = _FP8_LEAN_TILE_WIDTHS[-1]
     return min(out_features, fallback)
+
+
+def _lean_slice_metadata(
+    tensor: torch.Tensor | None,
+    start: int,
+    stop: int,
+    out_features: int,
+) -> torch.Tensor | None:
+    """Slice per-output metadata for one output-column tile, or broadcast it."""
+
+    if tensor is None:
+        return None
+    if tensor.dim() == 1 and tensor.shape[0] == out_features:
+        return tensor[start:stop]
+    return tensor
+
+
+def _lean_torch_epilogue(
+    product: torch.Tensor,
+    scale: torch.Tensor,
+    bias: torch.Tensor | None,
+    restore: torch.Tensor | None,
+    out: torch.Tensor,
+    *,
+    start: int,
+    stop: int,
+    inverse: bool,
+    scratch_bytes: int,
+) -> None:
+    """Write one Torch lean output-column tile into ``out[:, start:stop]``.
+
+    ``product`` is the fresh FP32 GEMM result for this tile, with two halves
+    when ``restore`` is present.  The activation-dtype code panel and FP32
+    product are already bounded by the caller's tile width.  The FP64 restore,
+    scale and bias planes are additionally sliced by rows under
+    ``scratch_bytes`` so a wide tile cannot recreate a full-plane FP64
+    temporary.  All arithmetic matches the untiled fallback element for
+    element.
+    """
+
+    columns = stop - start
+    if columns <= 0:
+        return
+    if restore is None:
+        scaled = product
+        if inverse:
+            torch.div(scaled, scale, out=scaled)
+        else:
+            torch.mul(scaled, scale, out=scaled)
+        if bias is not None:
+            scaled.add_(bias)
+        out[:, start:stop].copy_(scaled)
+        return
+
+    rows = out.shape[0]
+    restore_col = restore if restore.dim() == 2 else restore.unsqueeze(1)
+    shifted = restore_col > 1
+    # Each row slice holds a FP64 restored plane and a FP64 withheld plane.
+    chunk_rows = max(1, scratch_bytes // max(1, columns * 16))
+    for row_start in range(0, rows, chunk_rows):
+        row_stop = min(rows, row_start + chunk_rows)
+        large = product[row_start:row_stop]
+        small = product[rows + row_start:rows + row_stop]
+        restored = large.double()
+        restored.mul_(restore_col[row_start:row_stop])
+        withheld = small.double()
+        if bias is not None:
+            # The second GEMM half only contributes on shifted rows. Zeros
+            # multiplied by nonfinite codes can otherwise contaminate it.
+            withheld.masked_fill_(~shifted[row_start:row_stop], 0.0)
+        withheld.div_(_LEAN_SMALL_ACTIVATION_BOOST)
+        restored.add_(withheld)
+        del withheld
+        if inverse:
+            restored.div_(scale)
+        else:
+            restored.mul_(scale)
+        dest = out[row_start:row_stop, start:stop]
+        if bias is not None:
+            restored.add_(bias)
+            dest.copy_(restored)
+            continue
+        # Unshifted rows keep the original FP32 scale-and-round path.
+        if inverse:
+            torch.div(large, scale, out=large)
+        else:
+            torch.mul(large, scale, out=large)
+        dest.copy_(large)
+        torch.where(
+            shifted[row_start:row_stop],
+            restored.to(out.dtype),
+            dest,
+            out=dest,
+        )
+
+
+def _lean_full_output(
+    activations: torch.Tensor,
+    codes: torch.Tensor,
+    scale: torch.Tensor,
+    bias: torch.Tensor | None,
+    restore: torch.Tensor | None,
+    *,
+    inverse: bool,
+    dtype: torch.dtype,
+) -> torch.Tensor:
+    """The original whole-plane Torch lean output for small staging sizes."""
+
+    output = torch.mm(activations, codes.t(), out_dtype=torch.float32)
+    scale_output = torch.mul if not inverse else torch.div
+    if restore is None:
+        scaled = scale_output(output, scale)
+        if bias is not None:
+            scaled = scaled + bias
+        return scaled.to(dtype)
+    output, small_output = output.chunk(2, dim=0)
+    shifted = restore > 1
+    if bias is not None:
+        small_output = torch.where(shifted, small_output, 0.0)
+    restored = output.double() * restore + small_output.double() / _LEAN_SMALL_ACTIVATION_BOOST
+    restored = scale_output(restored, scale)
+    if bias is not None:
+        return (restored + bias).to(dtype)
+    return torch.where(shifted, restored.to(dtype), scale_output(output, scale).to(dtype))
 
 
 def _block_decode_tile_columns(
@@ -217,6 +377,32 @@ def _block_decode_tile_columns(
     return max(block_rows, min(out_features, width))
 
 
+def _w8a8_block_row_chunk(rows: int, in_features: int) -> int:
+    """Rows of one FP32 activation slice under the W8A8 block budget.
+
+    Activation rows are independent in the block decode and per-token scale.
+    The slice width is a multiple of 256 when the budget admits one, keeping
+    the FP32 GEMM tile at full throughput on Ada and Blackwell.
+    """
+
+    if rows <= 0:
+        return 0
+    row_bytes = max(1, in_features * 4)
+    budget_rows = max(1, _FP8_W8A8_BLOCK_ACT_BYTES // row_bytes)
+    aligned = (budget_rows // 256) * 256
+    if aligned > 0:
+        budget_rows = aligned
+    return min(rows, budget_rows)
+
+
+def _w8a8_block_fits_whole_plane(
+    rows: int, in_features: int, out_features: int
+) -> bool:
+    """Whether the whole FP32 activation and product fit the bloat budget."""
+
+    return rows * (in_features + out_features) * 4 <= _FP8_W8A8_BLOCK_FULL_BYTES
+
+
 def _scale_per_token_output(
     output: torch.Tensor,
     scale_a: torch.Tensor,
@@ -226,18 +412,30 @@ def _scale_per_token_output(
     weight_scale: Optional[torch.Tensor] = None,
     weight_scale_inverse: bool = True,
     bias: Optional[torch.Tensor] = None,
+    out: Optional[torch.Tensor] = None,
 ) -> torch.Tensor:
     """Apply the per-token and weight scales, bias and final rounding.
 
     ``output`` is the unscaled FP32 ``[rows, out_features]`` product.  Each
     output row only depends on its own ``scale_a`` row, so the FP64 scaled
-    plane is produced in bounded row slices and written into a fresh
-    activation-dtype output.  The arithmetic order (FP64 scale products, then
-    bias, then one rounding) is unchanged; only the working plane is bounded.
+    plane is produced in bounded row slices and written into an
+    activation-dtype output.  A caller that already owns a destination view
+    passes it as ``out`` and avoids a second output-sized copy.  The
+    arithmetic order (FP64 scale products, then bias, then one rounding) is
+    unchanged; only the working plane is bounded.
     """
 
     rows, out_features = output.shape
-    out = torch.empty((rows, out_features), dtype=out_dtype, device=out_device)
+    if out is None:
+        out = torch.empty((rows, out_features), dtype=out_dtype, device=out_device)
+    elif (
+        out.shape != (rows, out_features)
+        or out.dtype != out_dtype
+        or out.device != out_device
+    ):
+        raise ValueError(
+            "The per-token output destination must match the product shape, dtype and device."
+        )
     if rows == 0 or out_features == 0:
         return out
     chunk_rows = max(
@@ -1685,11 +1883,9 @@ class TorchFP8Linear(WeightOnlyQuantLinear):
         followed by ``matmul_fp32_reduce``.
         """
 
-        if self.weight_scale_method != "block" or _is_compiling() or autocast_active(x_flat.device.type):
+        if not x_flat.is_contiguous():
             return False
-        if not x_flat.is_contiguous() or x_flat.device != self.weight.device:
-            return False
-        if x_flat.dtype not in (torch.float16, torch.bfloat16, torch.float32):
+        if not self._block_decode_available(x_flat.device, x_flat.dtype):
             return False
         decode, fused_ok = self._block_decode_plan(x_flat.device, x_flat.dtype)
         if not fused:
@@ -1719,6 +1915,26 @@ class TorchFP8Linear(WeightOnlyQuantLinear):
                 or (self.bias is not None and self.bias.requires_grad)
             )
         )
+
+    def _block_decode_available(
+        self, device: torch.device, dtype: torch.dtype
+    ) -> bool:
+        """Whether a block decode may launch for *dtype* on *device*.
+
+        The payload plan is independent of the activation tensor's values, so
+        a caller holding only the FP8 code plane (the W8A8 per-token fast
+        branch) can test the same dispatch predicate without materialising the
+        FP32 activation plane first.
+        """
+
+        if self.weight_scale_method != "block" or _is_compiling() or autocast_active(device.type):
+            return False
+        if device != self.weight.device:
+            return False
+        if dtype not in (torch.float16, torch.bfloat16, torch.float32):
+            return False
+        decode, _ = self._block_decode_plan(device, dtype)
+        return decode
 
     def _forward_block_decode(
         self, x_flat: torch.Tensor, bias: torch.Tensor | None = None
@@ -1823,6 +2039,148 @@ class TorchFP8Linear(WeightOnlyQuantLinear):
             del codes
         if parts is not None:
             return torch.cat(parts, dim=1)
+        return out
+
+    def _forward_quantized_block_decode(
+        self,
+        x_q: torch.Tensor,
+        scale_a: torch.Tensor,
+        bias: torch.Tensor | None,
+        *,
+        out_dtype: torch.dtype,
+        out_device: torch.device,
+    ) -> torch.Tensor:
+        """Per-token W8A8 block product with bounded activation/product planes.
+
+        The FP8 code plane stays whole, but the FP32 activation copy and the
+        FP32 GEMM product are bounded to row and output-column slices.  Both
+        axes are independent in the block decode, the FP32 reduction and the
+        per-token epilogue, so each slice writes its rounded result straight
+        into the visible activation-dtype output.  When the whole planes
+        already fit ``_FP8_W8A8_BLOCK_FULL_BYTES`` the original whole-plane
+        path runs unchanged.
+        """
+
+        device = x_q.device
+        weight = self.weight
+        scale = self.weight_scale_inv
+        if weight.device != device:
+            weight = weight.to(device=device)
+        if scale.device != device or scale.dtype != torch.float32:
+            scale = scale.to(device=device, dtype=torch.float32)
+        rows, in_features = x_q.shape
+        out_features = weight.shape[0]
+        block_rows, block_cols = self.weight_block_size
+        block_rows, block_cols = int(block_rows), int(block_cols)
+        block_size = (block_rows, block_cols)
+        inverse = self.weight_scale_semantics != "multiplier"
+        bias_work = None if bias is None else bias.to(device=device)
+
+        if rows == 0 or out_features == 0:
+            return torch.empty(
+                (rows, out_features), dtype=out_dtype, device=out_device
+            )
+
+        if _w8a8_block_fits_whole_plane(rows, in_features, out_features):
+            activations = x_q.float()
+            product = self._forward_block_decode(activations)
+            del activations
+            return _scale_per_token_output(
+                product,
+                scale_a,
+                out_device=out_device,
+                out_dtype=out_dtype,
+                bias=bias_work,
+            )
+
+        row_chunk = _w8a8_block_row_chunk(rows, in_features)
+        col_tile = _block_decode_tile_columns(
+            out_features, in_features, row_chunk, torch.float32, block_rows
+        )
+        out = torch.empty((rows, out_features), dtype=out_dtype, device=out_device)
+        row_chunks = (rows + row_chunk - 1) // row_chunk
+        col_panels = (out_features + col_tile - 1) // col_tile
+        # Row-outer repeats the weight decode once per row chunk; column-outer
+        # repeats the FP8->FP32 activation conversion once per column panel.
+        # Pick the cheaper order from the shape alone (never from tensor data).
+        row_outer = row_chunks * out_features <= col_panels * rows
+
+        def bias_slice(
+            row_start: int, row_stop: int, col_start: int, col_stop: int
+        ) -> torch.Tensor | None:
+            if bias_work is None or bias_work.numel() == 1 or bias_work.ndim == 0:
+                return bias_work
+            if bias_work.ndim == 1:
+                return (
+                    bias_work[col_start:col_stop]
+                    if bias_work.shape[0] == out_features
+                    else bias_work
+                )
+            if bias_work.ndim == 2:
+                col = (
+                    bias_work[:, col_start:col_stop]
+                    if bias_work.shape[-1] == out_features
+                    else bias_work
+                )
+                if col.shape[0] == rows and col.shape[0] != 1:
+                    return col[row_start:row_stop]
+                return col
+            return bias_work
+
+        if row_outer:
+            for row_start in range(0, rows, row_chunk):
+                row_stop = min(rows, row_start + row_chunk)
+                activations = x_q[row_start:row_stop].float()
+                for col_start in range(0, out_features, col_tile):
+                    col_stop = min(out_features, col_start + col_tile)
+                    codes = fp8_block_decode(
+                        weight[col_start:col_stop],
+                        scale[col_start // block_rows : col_stop // block_rows],
+                        block_size=block_size,
+                        inverse=inverse,
+                        dtype=torch.float32,
+                    )
+                    part = matmul_fp32_reduce(activations, codes.t())
+                    del codes
+                    _scale_per_token_output(
+                        part,
+                        scale_a[row_start:row_stop],
+                        out_device=out_device,
+                        out_dtype=out_dtype,
+                        bias=bias_slice(
+                            row_start, row_stop, col_start, col_stop
+                        ),
+                        out=out[row_start:row_stop, col_start:col_stop],
+                    )
+                    del part
+                del activations
+        else:
+            for col_start in range(0, out_features, col_tile):
+                col_stop = min(out_features, col_start + col_tile)
+                codes = fp8_block_decode(
+                    weight[col_start:col_stop],
+                    scale[col_start // block_rows : col_stop // block_rows],
+                    block_size=block_size,
+                    inverse=inverse,
+                    dtype=torch.float32,
+                )
+                for row_start in range(0, rows, row_chunk):
+                    row_stop = min(rows, row_start + row_chunk)
+                    activations = x_q[row_start:row_stop].float()
+                    part = matmul_fp32_reduce(activations, codes.t())
+                    del activations
+                    _scale_per_token_output(
+                        part,
+                        scale_a[row_start:row_stop],
+                        out_device=out_device,
+                        out_dtype=out_dtype,
+                        bias=bias_slice(
+                            row_start, row_stop, col_start, col_stop
+                        ),
+                        out=out[row_start:row_stop, col_start:col_stop],
+                    )
+                    del part
+                del codes
         return out
 
     def _forward_block_gemv(
@@ -1971,30 +2329,102 @@ class TorchFP8Linear(WeightOnlyQuantLinear):
                 tile_columns=tile_columns,
             )
 
-        codes = weight.to(dtype=x_flat.dtype)
-        activations, restore = self._prescale_lean_activations(x_flat)
-        output = torch.mm(activations, codes.t(), out_dtype=torch.float32)
-        if restore is not None:
-            output, small_output = output.chunk(2, dim=0)
-        scale_output = torch.mul if not inverse else torch.div
-        if restore is None:
-            scaled = scale_output(output, scale)
-            if bias is not None:
-                scaled = scaled + bias_fp32
-            return scaled.to(x_flat.dtype)
+        rows, in_features = x_flat.shape
+        out_features = weight.shape[0]
+        two_part = x_flat.dtype == torch.bfloat16 and x_flat.numel() > 0
+        gemm_factor = 2 if two_part else 1
+        # The whole-plane path already stays small for narrow or short layers;
+        # keep its single-panel staging instead of paying tile/chunk overhead.
+        full_bytes = (
+            2 * out_features * in_features
+            + 4 * gemm_factor * rows * out_features
+            + (24 if two_part else 4) * rows * out_features
+            + 2 * rows * out_features
+        )
+        if out_features <= 0 or full_bytes <= _FP8_LEAN_FALLBACK_FULL_BYTES:
+            activations, restore = self._prescale_lean_activations(x_flat)
+            return _lean_full_output(
+                activations,
+                weight.to(dtype=x_flat.dtype),
+                scale,
+                bias_fp32,
+                restore,
+                inverse=inverse,
+                dtype=x_flat.dtype,
+            )
 
-        # Restoring the magnitude or applying the weight scale in FP32 could
-        # overflow before bias cancellation or underflow before a later gain.
-        shifted = restore > 1
-        if bias is not None:
-            # The second GEMM half only contributes on shifted rows. Zeros
-            # multiplied by nonfinite codes can otherwise contaminate it.
-            small_output = torch.where(shifted, small_output, 0.0)
-        restored = output.double() * restore + small_output.double() / _LEAN_SMALL_ACTIVATION_BOOST
-        restored = scale_output(restored, scale)
-        if bias is not None:
-            return (restored + bias_fp32).to(x_flat.dtype)
-        return torch.where(shifted, restored.to(x_flat.dtype), scale_output(output, scale).to(x_flat.dtype))
+        # Decode-sized batches cast and GEMM bounded output-column tiles, which
+        # stay cache-resident and never materialise the full code panel.  The
+        # two-part BF16 GEMM doubles the row count, so narrow-output wide-K
+        # shapes keep one full-width GEMM instead of splitting it.
+        if rows <= _FP8_LEAN_FALLBACK_COLUMN_TILE_ROWS and (
+            not two_part or out_features > in_features
+        ):
+            activations, restore = self._prescale_lean_activations(x_flat)
+            tile_columns = _lean_tile_columns(
+                out_features,
+                in_features,
+                rows,
+                _FP8_LEAN_TILE_SMALL_ROW_BYTES,
+                _FP8_LEAN_CODE_SMALL_ROW_BYTES,
+                product_rows=2 * rows if two_part else rows,
+            )
+            out = torch.empty(
+                (rows, out_features), dtype=x_flat.dtype, device=device
+            )
+            for start in range(0, out_features, tile_columns):
+                stop = min(out_features, start + tile_columns)
+                codes = weight[start:stop].to(dtype=x_flat.dtype)
+                product = torch.mm(activations, codes.t(), out_dtype=torch.float32)
+                del codes
+                _lean_torch_epilogue(
+                    product,
+                    _lean_slice_metadata(scale, start, stop, out_features),
+                    _lean_slice_metadata(bias_fp32, start, stop, out_features),
+                    restore,
+                    out,
+                    start=start,
+                    stop=stop,
+                    inverse=inverse,
+                    scratch_bytes=_FP8_LEAN_FALLBACK_EPILOGUE_BYTES,
+                )
+                del product
+            return out
+
+        # Larger batches keep the full output width per GEMM and bound the
+        # activation operand, FP32 product and FP64 epilogue by row chunks.
+        per_row = gemm_factor * (2 * in_features + 4 * out_features)
+        budget_rows = _FP8_LEAN_FALLBACK_CHUNK_BYTES // max(1, per_row)
+        if budget_rows > 0:
+            budget_rows = 1 << (budget_rows.bit_length() - 1)
+        chunk_rows = max(
+            1,
+            _FP8_LEAN_FALLBACK_MIN_CHUNK_ROWS,
+            budget_rows,
+        )
+        out = torch.empty(
+            (rows, out_features), dtype=x_flat.dtype, device=device
+        )
+        codes = weight.to(dtype=x_flat.dtype)
+        for start in range(0, rows, chunk_rows):
+            stop = min(rows, start + chunk_rows)
+            activations, restore = self._prescale_lean_activations(
+                x_flat[start:stop]
+            )
+            product = torch.mm(activations, codes.t(), out_dtype=torch.float32)
+            _lean_torch_epilogue(
+                product,
+                scale,
+                bias_fp32,
+                restore,
+                out[start:stop],
+                start=0,
+                stop=out_features,
+                inverse=inverse,
+                scratch_bytes=_FP8_LEAN_FALLBACK_EPILOGUE_BYTES,
+            )
+            del activations, restore, product
+        return out
 
     def _lean_prescale_limits(self) -> tuple[int, float]:
         fp8 = torch.finfo(self.fp8_dtype)
@@ -2313,14 +2743,20 @@ class TorchFP8Linear(WeightOnlyQuantLinear):
                     and cache[3]
                     and bound * code_sum_max <= torch.finfo(torch.float32).max / 2
                 ):
+                    if x_q.is_contiguous() and self._block_decode_available(
+                        device, torch.float32
+                    ):
+                        return self._forward_quantized_block_decode(
+                            x_q,
+                            scale_a,
+                            bias,
+                            out_dtype=x_flat.dtype,
+                            out_device=x_flat.device,
+                        )
                     activations = x_q.float()
-                    if self._block_decode_eligible(activations, fused=False):
-                        output = self._forward_block_decode(activations)
-                    else:
-                        weight = self.dequantize_weight(device=device, dtype=torch.float32)
-                        output = torch.mm(activations, weight)
-                        del weight
-                    del activations
+                    weight = self.dequantize_weight(device=device, dtype=torch.float32)
+                    output = torch.mm(activations, weight)
+                    del weight, activations
                 else:
                     rows, out_features = x_q.shape[0], self.out_features
                     if rows == 0 or out_features == 0:

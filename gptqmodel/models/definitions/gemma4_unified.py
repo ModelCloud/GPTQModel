@@ -5,6 +5,8 @@
 
 import torch
 
+from gptqmodel import capabilities as caps
+
 from ...utils.device import get_device
 from ...utils.model import get_module_by_name_prefix, move_to, nested_move_to
 from ..base import BaseQModel
@@ -96,6 +98,9 @@ class Gemma4UnifiedTextQModel(BaseQModel):
     those module-tree entries and the per-layer-input capture hooks are intentionally absent. The
     sliding/full rope boundaries still need the per-layer replay refresh below.
     """
+    TRAITS = frozenset({caps.TRAIT.CAUSAL})
+    SUPPORTS = caps.SDPA_FLEX | caps.FLASH
+
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.native.auto.NativeConfig",
         model_class="gptqmodel.models.ports.native.auto.NativeForCausalLM",
@@ -178,6 +183,9 @@ class Gemma4UnifiedForConditionalGenerationGPTQ(Gemma4UnifiedTextQModel):
 
     Same decoder as the text-only variant, nested under ``model.language_model``.
     """
+    TRAITS = frozenset({caps.TRAIT.VISION})
+    SUPPORTS = caps.SDPA_FLEX | caps.FLASH
+
     fusable = FusableConfig("gemma4_unified").merge(Gemma4UnifiedTextQModel.fusable)
 
     pre_lm_head_norm_module = "model.language_model.norm"

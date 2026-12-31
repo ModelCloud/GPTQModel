@@ -5,6 +5,7 @@
 
 from copy import deepcopy
 
+from gptqmodel import capabilities as caps
 from gptqmodel.models.ports.runtime import ProcessorMixin
 
 from ...utils.audio import process_audio_info
@@ -16,6 +17,9 @@ from ..local import LocalModelLoader
 
 
 class MiniCPMOQModel(BaseQModel):
+    TRAITS = frozenset({caps.TRAIT.VISION})
+    SUPPORTS = caps.SDPA_FLEX | caps.FLASH
+
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.minicpm_o.configuration_minicpmo.MiniCPMOConfig",
         model_class="gptqmodel.models.ports.minicpm_o.modeling_minicpmo.MiniCPMO",

@@ -245,6 +245,40 @@ def test_fused_forward_keeps_packed_weight_storage():
         ), f"{name} retains an expanded weight plane"
 
 
+@pytest.mark.parametrize("layout", ["permuted", "transposed"])
+def test_noncontiguous_nd_activation_avoids_full_input_copy(layout):
+    """A strided N-D prefill must not materialize an input-sized copy."""
+
+    _require_fused_family()
+    in_features, out_features = 4096, 64
+    module, _, _, _ = _build(
+        GROUP_SIZE, torch.bfloat16, in_features=in_features, out_features=out_features
+    )
+    if layout == "permuted":
+        base = torch.randn(2048, 2, in_features, dtype=torch.bfloat16, device="cuda")
+        x = base.permute(1, 0, 2)
+    else:
+        base = torch.randn(2, 2048, in_features, dtype=torch.bfloat16, device="cuda")
+        x = base.transpose(0, 1)
+    assert not x.is_contiguous()
+
+    with torch.inference_mode():
+        module(x)  # warm the packed operands
+        torch.cuda.synchronize()
+        torch.cuda.empty_cache()
+        torch.cuda.reset_peak_memory_stats()
+        baseline = torch.cuda.memory_allocated()
+        actual = module(x)
+        torch.cuda.synchronize()
+        peak = torch.cuda.max_memory_allocated() - baseline
+
+    expected = module(x.contiguous())
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+    # The old flattening copied 32 MiB of BF16 input before quantizing; only
+    # the 16 MiB INT8 codes, small output and scales should remain transient.
+    assert peak < 24 * 1024 * 1024, f"peak {peak / 1024 / 1024:.1f} MiB"
+
+
 @pytest.mark.parametrize(
     ("group_size", "in_features", "out_features"),
     [(-1, 64, 128), (GROUP_SIZE, 256, 64), (GROUP_SIZE, 256, 192)],

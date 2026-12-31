@@ -28,10 +28,12 @@ from ..utils.fallback import should_use_fallback
 from ..utils.logger import setup_logger
 from ..utils.p2p import safe_move_to
 from .aqlm_codec import (
+    AQLM_CODE_LAYOUT_SIGNED,
     AQLMQuantResult,
     decode_aqlm_weight,
     pack_codebook_indices,
     validate_aqlm_shapes,
+    validate_code_layout,
 )
 from .device_order import ordered_partial_devices
 
@@ -1161,12 +1163,25 @@ class AQLM:
         del hessian64, hessian32, weight32
 
         # Store codes in the official signed container and codebooks/scales in
-        # the documented shapes.  These are detached host copies; no dense
-        # decoded weight is retained by this result.
+        # the documented shapes, or pair 2x12 indices into three bytes when the
+        # configured layout requests it.  These are detached host copies; no
+        # dense decoded weight is retained by this result.
+        layout_version = getattr(
+            self.qcfg, "layout_version", AQLM_CODE_LAYOUT_SIGNED
+        )
+        layout_version = validate_code_layout(
+            layout_version,
+            bits=self.nbits_per_codebook,
+            num_codebooks=num_codebooks,
+        )
         codebooks_out = (
             stored_codebooks.reshape(num_codebooks, codebook_size, 1, in_group_size).to(device="cpu").contiguous()
         )
-        codes_out = pack_codebook_indices(codes, self.nbits_per_codebook).to("cpu")
+        codes_out = pack_codebook_indices(
+            codes,
+            self.nbits_per_codebook,
+            layout_version=layout_version,
+        ).to("cpu")
         scales_out = stored_scales.reshape(out_features, 1, 1, 1).to(device="cpu").contiguous()
         del codebooks, scales, codes, stored_codebooks, stored_scales
 
@@ -1176,6 +1191,7 @@ class AQLM:
             scales_out,
             in_features=in_features,
             out_features=out_features,
+            layout_version=layout_version,
         )
 
         decoded = decode_aqlm_weight(
@@ -1185,6 +1201,7 @@ class AQLM:
             out_dtype=target_dtype,
             device=weight.device,
             tile_rows=None,
+            layout_version=layout_version,
         )
         if not _all_finite(decoded):
             raise ValueError(f"AQLM rounded codebooks and scales decode to non-finite {target_dtype} values.")
@@ -1204,6 +1221,7 @@ class AQLM:
                 "steps_per_epoch": int(steps_per_epoch),
                 "epochs": int(epochs),
                 "optimizer_profile": str(getattr(self.qcfg, "optimizer_profile", "paper")),
+                "layout_version": layout_version,
             },
         )
         return result, float(loss)

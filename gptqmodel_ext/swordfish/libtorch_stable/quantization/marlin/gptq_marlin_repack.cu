@@ -16,12 +16,13 @@
 #include <torch/headeronly/util/Exception.h>
 
 #include "libtorch_stable/torch_utils.h"
+#include "../swordfish/swordfish_types.cuh"
 
 namespace marlin {
 
 template <int const num_threads, int const num_bits, bool const has_perm,
           bool is_a_8bit>
-__global__ void cutlass_gptq_marlin_repack_kernel(
+__global__ void cutlass_swordfish_prepack_gptq_kernel(
     uint32_t const* __restrict__ b_q_weight_ptr,
     uint32_t const* __restrict__ perm_ptr, uint32_t* __restrict__ out_ptr,
     int size_k, int size_n) {
@@ -201,7 +202,16 @@ __global__ void cutlass_gptq_marlin_repack_kernel(
 
     constexpr int tile_size =
         target_tile_k_size * target_tile_n_size / pack_factor;
-    int out_offset = (k_tile_id * n_tiles + n_tile_id) * tile_size;
+    // Write directly into the Swordfish (NB, KB, 512|1024) block-linear ABI.
+    // Each block holds four Marlin k16 x n64 tiles; k_tile_id selects the
+    // tile within its K block and n_tile_id is the output N block.
+    const int k_blocks = k_tiles / swordfish::kTilesPerBlock;
+    const int kb = k_tile_id / swordfish::kTilesPerBlock;
+    const int tile_in_block = k_tile_id % swordfish::kTilesPerBlock;
+    int out_offset =
+        (n_tile_id * k_blocks + kb) *
+            (swordfish::kTilesPerBlock * tile_size) +
+        tile_in_block * tile_size;
 
     // Result of:
     // https://github.com/NVIDIA/FasterTransformer/blob/main/src/fastertransformer/cutlass_extensions/include/cutlass_extensions/interleaved_numeric_conversion.h
@@ -281,19 +291,18 @@ __global__ void cutlass_gptq_marlin_repack_kernel(
   else if (num_bits == NUM_BITS && has_perm == HAS_PERM &&                  \
            is_a_8bit == IS_A_8BIT) {                                        \
     cudaFuncSetAttribute(                                                   \
-        marlin::cutlass_gptq_marlin_repack_kernel<marlin::repack_threads, NUM_BITS, \
+        marlin::cutlass_swordfish_prepack_gptq_kernel<marlin::repack_threads, NUM_BITS, \
                                           HAS_PERM, IS_A_8BIT>,             \
         cudaFuncAttributeMaxDynamicSharedMemorySize, max_shared_mem);       \
-    marlin::cutlass_gptq_marlin_repack_kernel<marlin::repack_threads, NUM_BITS,     \
+    marlin::cutlass_swordfish_prepack_gptq_kernel<marlin::repack_threads, NUM_BITS,     \
                                       HAS_PERM, IS_A_8BIT>                  \
         <<<blocks, marlin::repack_threads, max_shared_mem, stream>>>(       \
             b_q_weight_ptr, perm_ptr, out_ptr, size_k, size_n);             \
   }
 
-torch::stable::Tensor gptq_marlin_repack(torch::stable::Tensor& b_q_weight,
-                                         torch::stable::Tensor& perm,
-                                         int64_t size_k, int64_t size_n,
-                                         int64_t num_bits, bool is_a_8bit) {
+torch::stable::Tensor gptq_marlin_repack_swordfish(
+    torch::stable::Tensor& b_q_weight, torch::stable::Tensor& perm,
+    int64_t size_k, int64_t size_n, int64_t num_bits, bool is_a_8bit) {
   // Verify compatibility with marlin tile of 16x64
   STD_TORCH_CHECK(size_k % marlin::tile_k_size == 0, "size_k = ", size_k,
                   " is not divisible by tile_k_size = ", marlin::tile_k_size);
@@ -328,9 +337,12 @@ torch::stable::Tensor gptq_marlin_repack(torch::stable::Tensor& b_q_weight,
   torch::stable::accelerator::DeviceGuard device_guard(device_index);
   const cudaStream_t stream = get_current_cuda_stream(device_index);
 
-  // Alloc buffers
+  // Allocate the final Swordfish (NB, KB, 512|1024) layout directly. There is
+  // no flat Marlin intermediate: the repack kernel writes each tile into its
+  // Swordfish block in one pass.
   torch::stable::Tensor out = torch::stable::empty(
-      {size_k / marlin::tile_size, size_n * marlin::tile_size / pack_factor},
+      {size_n / swordfish::kBlockN, size_k / swordfish::kBlockK,
+       num_bits == 8 ? swordfish::kBlockInt32_8 : swordfish::kBlockInt32},
       b_q_weight.scalar_type(), std::nullopt, b_q_weight.device());
 
   // Detect if there is act_order

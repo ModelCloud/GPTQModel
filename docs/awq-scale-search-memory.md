@@ -288,3 +288,79 @@ The regressions are in
 independent FP64 replay and weight-statistics oracles plus allocation probes.
 The benchmark is
 [scripts/bench_awq_search_memory.py](../scripts/bench_awq_search_memory.py).
+
+## 4. Symmetric candidate staging and bound precheck
+
+The default AWQ grid is symmetric (`sym=True`). While the replay scoring above
+was tiled, the per-candidate staging in `_pseudo_quantize_tensor_into` still
+materialized the whole `abs(weight)` magnitude plane and a full FP32/FP64
+quotient plane for every one of the 20 ratios, and the bound precheck in
+`_awq_symmetric_bound_flags` still materialized the whole `abs(master)` plane
+once per scaling group.
+
+Both now walk whole flattened group rows in `_AWQ_SYMMETRIC_TILE_ELEMENTS`
+(4,194,304 elements; 16 MiB FP32) tiles. Each row's magnitude, scale, optional
+overflow repair and rounded code are independent, so the staged weight is
+bitwise identical to the previous full-plane path. When `src` and `dst` alias
+the live weight, each tile computes its quotient before overwriting those rows.
+The bound precheck accumulates per-column maxima with `torch.maximum`, which
+preserves NaN propagation and the conservative skip/guard decision. Weights up
+to the tile budget keep the single full-plane call.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Before: full-plane symmetric staging and precheck"]
+        W0["weight [out, in]"] --> A0["abs(): full magnitude plane"]
+        A0 --> M0["amax per group"]
+        M0 --> Q0["_awq_round_quotient<br/>full FP32 or FP64 plane"]
+        W0 --> Q0
+        Q0 --> D0["copy into dst weight"]
+        W0 --> B0["_awq_symmetric_bound_flags<br/>full abs(master) plane"]
+        B0 --> F0["column max + candidate flags"]
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW["After: bounded symmetric staging and precheck"]
+        W1["weight [out, in]"] --> T1["row tile <= 4M elements"]
+        T1 --> A1["abs tile + row amax"]
+        A1 --> S1["tile scales; optional repair"]
+        S1 --> Q1["_awq_round_quotient tile"]
+        Q1 --> C1["copy into dst tile"]
+        C1 --> G1["optional clamp; multiply scales"]
+        G1 --> N1{"more rows?"}
+        N1 -- yes --> T1
+        N1 -- no --> OUT1["dst weight"]
+        W1 --> BT1["master row tile <= 4M elements"]
+        BT1 --> BA1["abs tile + column amax"]
+        BA1 --> BM1["maximum accumulator"]
+        BM1 --> BN1{"more rows?"}
+        BN1 -- yes --> BT1
+        BN1 -- no --> BF1["candidate bound flags"]
+    end
+```
+
+| Operation | Before | After |
+| --- | --- | --- |
+| Symmetric staging 16384x4096 FP16/BF16 | Full 256 MiB FP32 quotient; peak 258.00 MiB | 4M-element row tiles; peak 16.00 MiB |
+| Symmetric staging 16384x4096 FP32 | Full FP32 result plus FP64 tiles; peak 268.00 MiB | 4M-element row tiles; peak 24.01 MiB |
+| Bound precheck 16384x4096 FP16/BF16 | Full 128 MiB `abs(master)`; peak 176.01 MiB | Row tiles with `torch.maximum`; peak 24.02 MiB |
+| Bound precheck 16384x4096 FP32 | Full 256 MiB `abs(master)`; peak 352.02 MiB | Row tiles with `torch.maximum`; peak 48.05 MiB |
+| Selected scales and checkpoint | Baseline | Bitwise identical |
+
+Measured on 2026-12-31 on a shared host with an idle RTX 4090 and `torch
+2.15.0+cu132`: the 16384x4096 FP16 staging median fell from 3013.7 us to
+1376.1 us, FP32 from 5047.0 us to 3644.6 us, the FP16 bound precheck from
+444.3 us to 358.3 us and the FP32 bound precheck from 880.2 us to 501.1 us.
+On CPU (8 threads, 4096x4096) staging FP16 fell from 23729.2 us to 4441.2 us
+and FP32 from 33124.4 us to 16408.1 us. Full details, commands and the full
+before/after table are in
+[kernel scratch lifecycle](kernel-scratch-lifecycle.md#awq-symmetric-search-staging-and-bound-precheck-scratch).
+
+The regressions are in
+[tests/test_awq_search_symmetric_scratch.py](../tests/test_awq_search_symmetric_scratch.py),
+with bitwise parity over dtypes, bits, group sizes, guard branches, supplied
+`abs_max` and in-place staging, plus an independent FP64 safe-grid oracle and
+allocation bounds. The benchmark is
+[scripts/bench_awq_search_symmetric_scratch.py](../scripts/bench_awq_search_symmetric_scratch.py).

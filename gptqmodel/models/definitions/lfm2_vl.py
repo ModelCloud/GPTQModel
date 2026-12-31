@@ -7,6 +7,7 @@ from types import SimpleNamespace
 
 import torch
 
+from gptqmodel import capabilities as caps
 from gptqmodel.models.ports.runtime import create_causal_mask
 from gptqmodel_torch.lfm2 import export_lfm_mlp_key, import_lfm_mlp_key
 
@@ -17,6 +18,9 @@ from ..local import LocalModelLoader
 
 
 class LFM2VLQModel(BaseQModel):
+    TRAITS = frozenset({caps.TRAIT.VISION})
+    SUPPORTS = caps.SDPA_FLEX | caps.FLASH
+
     awq_groups_from_tree_order = True
 
     fusable = FusableConfig("lfm2_vl").merge(LlamaFusableConfig())

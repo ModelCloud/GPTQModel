@@ -145,7 +145,13 @@ Configuration validation rejects:
 
 `iter_feed_chunks` casts only the selected `(i, j)` router pair rows to FP32
 and subtracts them in place instead of materializing the entire router weight
-in FP32. Pair order, zero-difference skips and FP32 differences are unchanged.
-See [quantization helper scratch](kernel-scratch-lifecycle.md#quantization-helper-scratch).
+in FP32. It also processes each pair chunk in row tiles of at most 2M elements
+(8 MiB in FP32), so the pair differences and the caller's norm never expand to
+the full synthetic chunk; `norm` must preserve each row independently. Pair
+order, zero-difference skips, FP32 differences, cast vectors and deterministic
+top-k tie order are unchanged. See
+[quantization helper scratch](kernel-scratch-lifecycle.md#quantization-helper-scratch)
+and
+[calibration capture and producer amax scratch](kernel-scratch-lifecycle.md#calibration-capture-and-producer-amax-scratch).
 
 FEED adds no persistent checkpoint tensors and no inference-time work.

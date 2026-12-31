@@ -307,3 +307,30 @@ def test_humming_forward_wider_activation_peak_is_bounded():
     # The contiguous fp32 copy and the fp16 kernel input must not overlap with
     # the fp16 result and its fp32 cast; only the two result buffers remain.
     assert peak <= int(1.6 * out_bytes), f"forward peak {peak} > 1.6 * out {out_bytes}"
+
+
+@requires_humming
+def test_humming_forward_nonviewable_wider_activation_peak_is_bounded():
+    module = _make_gptq(sym=True, in_features=512, out_features=256)
+    module.post_init()
+    batch, sequence = 2, 256
+    backing = torch.randn(
+        sequence, batch, module.in_features, dtype=torch.float32, device=_device()
+    )
+    x = backing.transpose(0, 1)
+    assert not x.is_contiguous()
+    assert x.reshape(-1, module.in_features).data_ptr() != x.data_ptr()
+
+    device = x.device
+    torch.cuda.synchronize(device)
+    base = torch.cuda.memory_allocated(device)
+    torch.cuda.reset_peak_memory_stats(device)
+    out = module(x)
+    torch.cuda.synchronize(device)
+    peak = torch.cuda.max_memory_allocated(device) - base
+    out_bytes = out.numel() * out.element_size()
+
+    assert out.dtype == torch.float32
+    # Flattening a non-viewable leading layout must not stage a second full
+    # plane beside the compute-dtype copy and the fp32 output cast.
+    assert peak <= int(1.6 * out_bytes), f"forward peak {peak} > 1.6 * out {out_bytes}"

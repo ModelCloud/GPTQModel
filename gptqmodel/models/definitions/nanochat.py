@@ -1,10 +1,15 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
+from gptqmodel import capabilities as caps
+
 from ..base import BaseQModel
 from ..local import LocalModelLoader
 
 
 class NanoChatQModel(BaseQModel):
+    TRAITS = frozenset({caps.TRAIT.CAUSAL})
+    SUPPORTS = caps.SDPA_FLEX | caps.FLASH
+
     lazy_checkpoint_aliases = (
         (r"\.mlp\.up\.", ".mlp.fc1."),
         (r"\.mlp\.down\.", ".mlp.fc2."),

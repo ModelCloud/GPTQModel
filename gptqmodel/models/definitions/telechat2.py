@@ -7,11 +7,16 @@ import inspect
 
 import torch
 
+from gptqmodel import capabilities as caps
+
 from ..base import BaseQModel
 from ..local import LocalModelLoader
 
 
 class TeleChat2QModel(BaseQModel):
+    TRAITS = frozenset({caps.TRAIT.CAUSAL})
+    SUPPORTS = caps.SDPA
+
     loader = LocalModelLoader(
         "gptqmodel.models.ports.telechat2.configuration_telechat2.Telechat2Config",
         "gptqmodel.models.ports.telechat2.modeling_telechat2.Telechat2ForCausalLM",

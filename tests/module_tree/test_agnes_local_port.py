@@ -34,11 +34,9 @@ RELEASED_CONFIG = {
     },
     "vision_config": {"out_hidden_size": 5120},
 }
-# sha256 of the sorted non-MTP canonical runtime tensor names. The canonical
-# inventory reverse-maps losslessly to the pre-rename runtime spelling
-# (``attn.fused_qkv`` -> ``attn.qkv``) with identical shapes; the vision tower
-# now also uses the canonical ``self_attn`` container.
-CANONICAL_KEYS_SHA256 = "4452b04c8892bb0caebf2ebe35668c8d973d729528c8ee0add7454102f92bad4"
+# SHA-256 of the pinned safetensors index's non-MTP keys in the runtime
+# namespace, including the canonical text and vision norm names.
+CANONICAL_KEYS_SHA256 = "f05cfe90299f63a2981ec203c0a91f079d9673e9e4fa2bbcc148931567db56ed"
 LAYER_KEYS = {
     "delta_attn": {f"delta_attn.{name}" for name in (
         "A_log", "conv1d.weight", "dt_bias", "in_proj_a.weight", "in_proj_b.weight", "in_proj_qkv.weight",

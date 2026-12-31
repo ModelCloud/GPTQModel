@@ -3,6 +3,8 @@
 # SPDX-License-Identifier: Apache-2.0
 # Contact: qubitium@modelcloud.ai, x.com/qubitium
 
+from gptqmodel import capabilities as caps
+
 from ..base import BaseQModel
 from ..local import LocalModelLoader
 
@@ -66,6 +68,9 @@ NEMOTRON_H_LAYER_MODULES = {
 
 
 class NemotronHQModel(BaseQModel):
+    TRAITS = frozenset({caps.TRAIT.CAUSAL})
+    SUPPORTS = caps.SDPA_FLEX | caps.FLASH
+
     loader = _NativeLoader(
         config_class="gptqmodel.models.ports.nemotron_h.NemotronHConfig",
         model_class="gptqmodel.models.ports.nemotron_h.NemotronHForCausalLM",

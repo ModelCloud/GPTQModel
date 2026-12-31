@@ -4,6 +4,8 @@
 
 from collections.abc import Mapping
 
+from gptqmodel import capabilities as caps
+
 from ..base import BaseQModel
 from ..local import LocalModelLoader
 from ..ports.fun_asr_nano.checkpoint import checkpoint_key
@@ -12,6 +14,9 @@ from .qwen3 import Qwen3QModel
 
 
 class FunAsrNanoQModel(BaseQModel):
+    TRAITS = frozenset({caps.TRAIT.AUDIO})
+    SUPPORTS = caps.SDPA
+
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.fun_asr_nano.configuration.FunAsrNanoConfig",
         model_class="gptqmodel.models.ports.fun_asr_nano.modeling.FunAsrNanoForConditionalGeneration",

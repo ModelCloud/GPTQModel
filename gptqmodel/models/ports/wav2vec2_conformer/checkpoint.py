@@ -3,6 +3,7 @@
 """Translate released Conformer checkpoint owners into package model paths."""
 
 from ..wav2vec2.checkpoint import checkpoint_key as acoustic_checkpoint_key
+from ..wav2vec2.checkpoint import encoder_checkpoint_key as acoustic_encoder_checkpoint_key
 
 
 _NAMES = {
@@ -30,3 +31,7 @@ def checkpoint_key(name):
     # This norm belongs to the convolution branch, not the block attention.
     name = name.replace(".conv_module.layer_norm.", ".conv_module.layernorm.")
     return ".".join(_NAMES.get(part, part) for part in acoustic_checkpoint_key(name).split("."))
+
+
+def encoder_checkpoint_key(name):
+    return acoustic_encoder_checkpoint_key(name, prefix="wav2vec2_conformer", normalize=checkpoint_key)

@@ -1,6 +1,7 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 
+from collections.abc import MutableMapping
 from typing import Dict, Optional
 
 import torch
@@ -58,7 +59,7 @@ class SqueezeLLMProcessor(LoopProcessor):
         forward=None,
         calculate_w_wq_diff: bool = False,
         *,
-        squeezellm_fishers: Optional[Dict[str, torch.Tensor]] = None,
+        squeezellm_fishers: Optional[MutableMapping[str, torch.Tensor]] = None,
     ):
         super().__init__(
             tokenizer=tokenizer,
@@ -68,9 +69,12 @@ class SqueezeLLMProcessor(LoopProcessor):
         )
         self.calculate_w_wq_diff = bool(calculate_w_wq_diff)
         self.avg_losses = []
-        self.squeezellm_fishers = (
-            {} if squeezellm_fishers is None else dict(squeezellm_fishers)
-        )
+        if squeezellm_fishers is None:
+            self.squeezellm_fishers = {}
+        elif isinstance(squeezellm_fishers, dict):
+            self.squeezellm_fishers = dict(squeezellm_fishers)
+        else:
+            self.squeezellm_fishers = squeezellm_fishers
 
     def is_skipped(self, module: NamedModule) -> bool:
         if self.qcfg.dynamic_get(module.full_name) is False:
@@ -91,7 +95,9 @@ class SqueezeLLMProcessor(LoopProcessor):
             return
         bind_resolved_module_config(module, resolved_cfg)
         self.qcfg_dynamic = qcfg_clone
+        module.state["squeezellm_cfg"] = qcfg_clone
 
+    def _take_fisher(self, module: NamedModule) -> torch.Tensor:
         fisher = self.squeezellm_fishers.pop(module.full_name, None)
         if fisher is None:
             raise RuntimeError(
@@ -113,8 +119,7 @@ class SqueezeLLMProcessor(LoopProcessor):
                 f"SqueezeLLM: Fisher for `{module.full_name}` must be finite and non-negative."
             )
 
-        module.state["squeezellm_cfg"] = qcfg_clone
-        module.state["squeezellm_fisher"] = fisher.to(dtype=torch.float32, copy=False)
+        return fisher.to(dtype=torch.float32, copy=False)
 
     @staticmethod
     def _result_to_cpu(result):
@@ -148,8 +153,7 @@ class SqueezeLLMProcessor(LoopProcessor):
 
         self.draw_progress(f"Quantizing {module.name} in layer")
         qcfg = module.state.pop("squeezellm_cfg")
-        fisher = module.state.pop("squeezellm_fisher")
-        task = self.task_cls(module=module, qcfg=qcfg, fisher=fisher)
+        task = self.task_cls(module=module, qcfg=qcfg, fisher=self._take_fisher(module))
         try:
             result, duration, avg_loss = task.quantize()
             nsamples = task.nsamples
@@ -229,6 +233,12 @@ class SqueezeLLMProcessor(LoopProcessor):
         model.quantize_config.format = FORMAT.SQUEEZELLM
         self.squeezellm_fishers.clear()
         super().finalize(model=model, **kwargs)
+
+    def release_failed_run(self) -> None:
+        try:
+            self.squeezellm_fishers.clear()
+        finally:
+            super().release_failed_run()
 
     @classmethod
     def name(cls) -> str:

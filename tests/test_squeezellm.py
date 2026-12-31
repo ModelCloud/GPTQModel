@@ -103,6 +103,21 @@ def test_config_serialization_and_factory_dispatch():
         QuantizeConfig(method="squeezellm", bits=4, sym=True)
 
 
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [(1024, 1024), ("256M", 256 * 1024**2), ("1G", 1024**3)],
+)
+def test_config_fisher_accumulator_budget_normalization(value, expected):
+    config = SqueezeLLMConfig(fisher_accumulator_bytes=value)
+    assert config.fisher_accumulator_bytes == expected
+
+
+@pytest.mark.parametrize("value", [0, -1, True, 1.5, "bad"])
+def test_config_fisher_accumulator_budget_validation(value):
+    with pytest.raises(ValueError):
+        SqueezeLLMConfig(fisher_accumulator_bytes=value)
+
+
 def test_dynamic_overrides_only_bits():
     config = SqueezeLLMConfig(bits=4, dynamic={r"+:.*down.*": {"bits": 3}})
     assert config.dynamic[r"+:.*down.*"]["bits"] == 3

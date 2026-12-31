@@ -3,12 +3,17 @@
 
 from dataclasses import replace
 
+from gptqmodel import capabilities as caps
+
 from ..local import LocalModelLoader
 from ..ports.chinese_clip.checkpoint import checkpoint_key
 from .vit import ViTQModel
 
 
 class VisualBertQModel(ViTQModel):
+    TRAITS = frozenset({caps.TRAIT.VISION})
+    SUPPORTS = caps.SDPA
+
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.visual_bert.configuration.VisualBertConfig",
         model_class="gptqmodel.models.ports.visual_bert.modeling.VisualBertForQuestionAnswering",
@@ -31,6 +36,9 @@ class VisualBertQModel(ViTQModel):
 
 
 class VisualBertReasoningQModel(VisualBertQModel):
+    TRAITS = frozenset({caps.TRAIT.VISION})
+    SUPPORTS = caps.SDPA
+
     loader = replace(
         VisualBertQModel.loader,
         model_class="gptqmodel.models.ports.visual_bert.modeling.VisualBertForVisualReasoning",
@@ -38,6 +46,9 @@ class VisualBertReasoningQModel(VisualBertQModel):
 
 
 class VisualBertMultipleChoiceQModel(VisualBertQModel):
+    TRAITS = frozenset({caps.TRAIT.VISION})
+    SUPPORTS = caps.SDPA
+
     loader = replace(
         VisualBertQModel.loader,
         model_class="gptqmodel.models.ports.visual_bert.modeling.VisualBertForMultipleChoice",

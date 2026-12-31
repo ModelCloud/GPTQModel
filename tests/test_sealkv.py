@@ -2419,12 +2419,14 @@ def test_full_tail_seal_does_not_materialize_a_shifted_tail(batch):
 
 
 def test_sealkv_dynamic_feature_scope_and_precedence():
+    from gptqmodel.utils.sealkv import sealkv_for_module
+
     policy = SealKVConfig(bits=KVBitsConfig(2, 2), codebook="cptc-rate2", two_direction_fit=True, dynamic={
         r"-:model\.layers\.1\.self_attn$": {},
         r"+:model\.layers\.[12]\.self_attn$": {"balance": True},
     })
     for i, expected in enumerate(((False, True), (False, False), (True, True))):
-        layer = policy.for_module(f"model.layers.{i}.self_attn")
+        layer = sealkv_for_module(policy, f"model.layers.{i}.self_attn")
         assert (layer.balance, layer.two_direction_fit) == expected
         assert layer.dynamic is None
         assert layer.bits == KVBitsConfig(2, 2)
@@ -2824,7 +2826,7 @@ def test_standalone_trellis_native_crossover(width, rows, bits, monkeypatch):
 
 
 @pytest.mark.skipif(not requires_nvidia_cuda(), reason="requires NVIDIA CUDA")
-@pytest.mark.parametrize("width,bits,limit", [(128, 2, 768), (128, 3, 768), (128, 4, 1024), (256, 4, 1 << 20)])
+@pytest.mark.parametrize("width,bits,limit", [(128, 2, 768), (128, 3, 768), (128, 4, 3072), (256, 4, 1 << 20)])
 def test_wide_standalone_trellis_dispatch(width, bits, limit, monkeypatch):
     from gptqmodel.utils import sealkv_cuda, sealkv_trellis
     from gptqmodel_torch.kv_codec import _codec_tables
@@ -2864,7 +2866,8 @@ def test_standalone_trellis_mid_batch_boundaries(bits, lower, upper, monkeypatch
 
 
 @pytest.mark.skipif(not requires_nvidia_cuda(), reason="requires NVIDIA CUDA")
-def test_engram_native_pack_does_not_import_fused_cache(monkeypatch):
+@pytest.mark.parametrize("chunk_rows", [16, 2048, 3072])
+def test_engram_native_pack_does_not_import_fused_cache(monkeypatch, chunk_rows):
     import sys
 
     from gptqmodel import utils
@@ -2875,11 +2878,15 @@ def test_engram_native_pack_does_not_import_fused_cache(monkeypatch):
     rows = torch.randn(17, 128, device="cuda")
     if sealkv_trellis.driver is None or not sealkv_trellis.standalone_encode_supported(rows):
         pytest.skip("requires native CUDA and SM80+")
-    table = PackedEngramEmbedding(17, 128, 4, device=rows.device, dtype=torch.float32)
+    if chunk_rows > 512 and torch.cuda.get_device_capability() != (12, 1):
+        pytest.skip("large native chunks require GB10")
+    table = PackedEngramEmbedding(chunk_rows + 1, 128, 4, device=rows.device, dtype=torch.float32)
     rotated = _unrotate(rows, table.signs)
     scale = rotated.square().mean(-1, keepdim=True).sqrt() * 0.5
     expected = _encode(rotated / scale, 4, table.book)
     monkeypatch.delattr(utils, "sealkv_cuda", raising=False)
     monkeypatch.setitem(sys.modules, "gptqmodel.utils.sealkv_cuda", None)
-    table.pack(rows, 16, rows.device)
-    assert torch.equal(table.codes, expected)
+    # Repeat a small independent oracle across a full chunk and a one-row tail.
+    indices = torch.arange(chunk_rows + 1, device=rows.device) % len(rows)
+    table.pack(rows[indices], chunk_rows, rows.device)
+    assert torch.equal(table.codes, expected[indices])

@@ -3,6 +3,8 @@
 
 from dataclasses import replace
 
+from gptqmodel import capabilities as caps
+
 from ...utils.model import MODALITY
 from ..local import LocalModelLoader
 from ..ports.dinov2.checkpoint import checkpoint_key
@@ -10,6 +12,9 @@ from .depth_anything import DepthAnythingQModel
 
 
 class Dinov2QModel(DepthAnythingQModel):
+    TRAITS = frozenset({caps.TRAIT.VISION})
+    SUPPORTS = caps.SDPA
+
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.dinov2.configuration.Dinov2Config",
         model_class="gptqmodel.models.ports.dinov2.modeling.Dinov2Model",
@@ -25,6 +30,9 @@ class Dinov2QModel(DepthAnythingQModel):
 
 
 class Dinov2WithRegistersQModel(Dinov2QModel):
+    TRAITS = frozenset({caps.TRAIT.VISION})
+    SUPPORTS = caps.SDPA
+
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.dinov2.configuration.Dinov2WithRegistersConfig",
         model_class="gptqmodel.models.ports.dinov2.modeling.Dinov2WithRegistersModel",
@@ -34,6 +42,9 @@ class Dinov2WithRegistersQModel(Dinov2QModel):
 
 
 class Dinov2ClassificationQModel(Dinov2QModel):
+    TRAITS = frozenset({caps.TRAIT.VISION})
+    SUPPORTS = caps.SDPA
+
     loader = replace(
         Dinov2QModel.loader,
         model_class="gptqmodel.models.ports.dinov2.modeling.Dinov2ForImageClassification",
@@ -43,6 +54,9 @@ class Dinov2ClassificationQModel(Dinov2QModel):
 
 
 class Dinov2WithRegistersClassificationQModel(Dinov2ClassificationQModel):
+    TRAITS = frozenset({caps.TRAIT.VISION})
+    SUPPORTS = caps.SDPA
+
     loader = replace(
         Dinov2WithRegistersQModel.loader,
         model_class="gptqmodel.models.ports.dinov2.modeling.Dinov2WithRegistersForImageClassification",

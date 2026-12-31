@@ -2,12 +2,17 @@
 # SPDX-License-Identifier: Apache-2.0
 """Pack PP-DocLayoutV3 projections using the shared intra-scale encoder plan."""
 
+from gptqmodel import capabilities as caps
+
 from ..local import LocalModelLoader
 from ..ports.pp_doclayout_v3.checkpoint import checkpoint_key
 from .d_fine import DFineQModel
 
 
 class PPDocLayoutV3QModel(DFineQModel):
+    TRAITS = frozenset({caps.TRAIT.VISION})
+    SUPPORTS = caps.SDPA
+
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.pp_doclayout_v3.configuration.PPDocLayoutV3Config",
         model_class="gptqmodel.models.ports.pp_doclayout_v3.modeling.PPDocLayoutV3ForObjectDetection",

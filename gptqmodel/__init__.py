@@ -430,12 +430,14 @@ def exllama_set_max_input_length(model, max_input_length: int):
 
 import torch
 
-from gptqmodel_torch.paged_kv import CacheStats, PagedKVConfig
+from gptqmodel_torch.kv_policy import KVCacheConfig, RadixConfig
+from gptqmodel_torch.paged_kv import CacheStats
 
 from . import extension
 from .adapter.remote import RemoteAdapter
 from .backend import (  # noqa: F401
     AttnConfig,
+    AutoAttn,
     AwqGemmConfig,
     AwqTorchConfig,
     AwqTritonConfig,
@@ -444,6 +446,9 @@ from .backend import (  # noqa: F401
     EagerAttn,
     EXL3CUDAConfig,
     Flash2Attn,
+    Flash3Attn,
+    Flash4Attn,
+    FlexAttn,
     GGUFCPPConfig,
     GGUFCUDAConfig,
     GGUFTorchConfig,
@@ -456,6 +461,7 @@ from .backend import (  # noqa: F401
     TorchConfig,
     TTBlockFloatConfig,
 )
+from .capabilities import ATTN, FEATURE, TRAIT, ModelCapabilities  # noqa: E402, F401
 from .dtypes import DtypeConfig, DtypePlan  # noqa: F401
 from .load_config import HubConfig, RemoteCodeConfig  # noqa: F401
 from .looper.checkpoint import CheckpointStopped

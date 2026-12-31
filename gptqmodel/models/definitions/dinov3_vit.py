@@ -1,12 +1,17 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 
+from gptqmodel import capabilities as caps
+
 from ..local import LocalModelLoader
 from ..ports.dinov3_vit.checkpoint import checkpoint_key
 from .dinov2 import Dinov2QModel
 
 
 class DINOv3ViTQModel(Dinov2QModel):
+    TRAITS = frozenset({caps.TRAIT.VISION})
+    SUPPORTS = caps.SDPA
+
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.dinov3_vit.configuration.DINOv3ViTConfig",
         model_class="gptqmodel.models.ports.dinov3_vit.modeling.DINOv3ViTModel",

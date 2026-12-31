@@ -22,6 +22,7 @@ from typing import Dict, List, Optional, Tuple
 
 import torch
 
+from gptqmodel_torch.conv1d import is_conv1d
 from gptqmodel_torch.defusing.modeling.replace_modules import materialize_model
 
 from .. import DEVICE_THREAD_POOL
@@ -133,6 +134,10 @@ class WeightOnlyLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAss
         configure_kernel(resolve_kernel_config(self.gptq_model.quantize_config, use_process_default=False))
         if len(cross_device_pool) > 1:
             enable_for_devices(cross_device_pool)
+
+    @property
+    def include_external_conv1d(self) -> bool:
+        return isinstance(self.gptq_model.quantize_config, SINQConfig)
 
     def execution_device_pools(self):
         return {
@@ -814,7 +819,10 @@ class WeightOnlyLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAss
         resolved = full.get(module_name)
         if resolved is None:
             resolved, _ = get_module_by_name_prefix(layer_module, module_name)
-            if resolved is not None and not isinstance(resolved, tuple(SUPPORTS_MODULE_TYPES)):
+            if resolved is not None and not (
+                isinstance(resolved, tuple(SUPPORTS_MODULE_TYPES))
+                or (self.include_external_conv1d and is_conv1d(resolved))
+            ):
                 # A declared name that ``find_modules`` skipped can still
                 # resolve to a placeholder. Nemotron-H declares
                 # ``mixer.fc1_latent_proj`` for the latent-MoE layout, and
@@ -1068,7 +1076,10 @@ class WeightOnlyLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAss
             lm_head_module = get_module(self.gptq_model.model, key=lm_head_name)
             if lm_head_module is None:
                 raise ValueError(f"could not find layer {lm_head_name} in the model, exit...")
-            if not isinstance(lm_head_module, tuple(SUPPORTS_MODULE_TYPES)):
+            if not (
+                isinstance(lm_head_module, tuple(SUPPORTS_MODULE_TYPES))
+                or (self.include_external_conv1d and is_conv1d(lm_head_module))
+            ):
                 raise NotImplementedError(
                     f"This type({type(lm_head_module)}) of lm_head quantization is currently not supported. SUPPORTS_MODULE_TYPES is {SUPPORTS_MODULE_TYPES}"
                 )
@@ -1258,7 +1269,11 @@ class WeightOnlyLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAss
                 # Resolve concrete submodules after any pre-quantization
                 # transforms so quantization targets the final layer layout.
                 materialize_model(module)
-                full = find_modules(module, name=lm_head_name if is_lm_head_module else "")
+                full = find_modules(
+                    module,
+                    name=lm_head_name if is_lm_head_module else "",
+                    include_external_conv1d=self.include_external_conv1d,
+                )
                 layer_strategy_modules = None if is_lm_head_module else planning_layer_modules
                 layer_strategy_device_map = self._build_layer_strategy_device_map(
                     full=full,

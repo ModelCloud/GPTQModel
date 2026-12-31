@@ -10,19 +10,28 @@ from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from .kv_codec import KVBitsConfig as KVBitsConfig
+    from .kv_policy import KVCacheConfig as KVCacheConfig
+    from .kv_policy import RadixConfig as RadixConfig
+    from .kv_policy import SealKVConfig as SealKVConfig
+    from .kv_policy import TurboQuantConfig as TurboQuantConfig
     from .paged_kv import CacheStats as CacheStats
-    from .paged_kv import PagedKVConfig as PagedKVConfig
 
 _LAZY_EXPORTS = {
     "KVBitsConfig": (".kv_codec", "KVBitsConfig"),
     "CacheStats": (".paged_kv", "CacheStats"),
-    "PagedKVConfig": (".paged_kv", "PagedKVConfig"),
+    "KVCacheConfig": (".kv_policy", "KVCacheConfig"),
+    "RadixConfig": (".kv_policy", "RadixConfig"),
+    "SealKVConfig": (".kv_policy", "SealKVConfig"),
+    "TurboQuantConfig": (".kv_policy", "TurboQuantConfig"),
 }
 
 __all__ = [
     "KVBitsConfig",
     "CacheStats",
-    "PagedKVConfig",
+    "KVCacheConfig",
+    "RadixConfig",
+    "SealKVConfig",
+    "TurboQuantConfig",
     "load_llama_checkpoint",
     "load_checkpoint",
     "load_tokenizer",

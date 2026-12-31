@@ -18,7 +18,7 @@ from typing import Callable, Optional, Tuple
 import torch
 
 from .gptaq import GPTAQ
-from .gptq import GPTQ
+from .gptq import GPTQ, native_correction_precision
 
 
 # Bound each temporary in the first-column update to about 4 MiB in FP32.
@@ -71,7 +71,10 @@ def estimate_spectral_norm(hessian: torch.Tensor, iterations: int = 30) -> float
     """Estimate the largest eigenvalue of a symmetric PSD matrix.
 
     The power iteration starts from a fixed, non-constant vector so repeated
-    calls are deterministic and independent of global random state.
+    calls are deterministic and independent of global random state. A second
+    start from the strongest diagonal channel can recover a direction missed
+    by the fixed seed. Return the larger finite Rayleigh quotient. Both starts
+    can miss the leading eigenspace.
     """
 
     if not torch.is_tensor(hessian) or hessian.ndim != 2:
@@ -86,40 +89,31 @@ def estimate_spectral_norm(hessian: torch.Tensor, iterations: int = 30) -> float
     n = hessian.shape[0]
     if n == 0:
         return 0.0
-    dtype = torch.float64 if hessian.dtype == torch.float64 else torch.float32
-    matrix = hessian.to(dtype=dtype)
-    index = torch.arange(1, n + 1, dtype=dtype, device=matrix.device)
-    vector = torch.sin(index * 12.9898 + 78.233)
-    norm = vector.norm()
-    fallback = torch.ones_like(index)
-    invalid_seed = ~torch.isfinite(norm) | (norm == 0)
-    vector = torch.where(invalid_seed, fallback, vector)
-    norm = torch.where(invalid_seed, fallback.norm(), norm)
-    vector = vector / norm
-    channel = matrix.diagonal().argmax()
-    restart = matrix.index_select(1, channel.reshape(1)).squeeze(1)
-    restart_magnitude = restart.abs().amax()
-    product = matrix @ vector
-    magnitude = product.abs().amax()
-    zero_magnitude = magnitude == 0
-    # The seed can lie in the null space of a nonzero Gram matrix. Restart
-    # with H @ e_j for the strongest observed channel. Once in the range of
-    # the symmetric PSD matrix, later power iterations remain in its range.
-    product = torch.where(zero_magnitude, restart, product)
-    magnitude = torch.where(zero_magnitude, restart_magnitude, magnitude)
-    for _ in range(iterations):
-        # Scale before squaring so FP32 can normalize large or tiny products.
-        product = product / magnitude
-        vector = product / product.norm()
-        if _ + 1 < iterations:
-            product = matrix @ vector
-            magnitude = product.abs().amax()
-    eigenvalue = vector @ (matrix @ vector)
-    result = torch.where(
-        torch.isfinite(eigenvalue) & (eigenvalue >= 0),
-        eigenvalue,
-        torch.zeros_like(eigenvalue),
-    )
+    with native_correction_precision(hessian.device, include_cpu=False):
+        dtype = torch.float64 if hessian.dtype == torch.float64 else torch.float32
+        matrix = hessian.to(dtype=dtype)
+        index = torch.arange(1, n + 1, dtype=dtype, device=matrix.device)
+        seed = torch.sin(index * 12.9898 + 78.233)
+        norm = seed.norm()
+        fallback = torch.ones_like(seed)
+        invalid_seed = ~torch.isfinite(norm) | (norm == 0)
+        seed = torch.where(invalid_seed, fallback, seed)
+        norm = torch.where(invalid_seed, fallback.norm(), norm)
+        seed = seed / norm
+
+        channel = matrix.diagonal().argmax()
+        restart = matrix.index_select(1, channel.reshape(1)).squeeze(1)
+        products = torch.stack((matrix @ seed, restart))
+        for _ in range(iterations):
+            # Scale before squaring. A nonzero row now has an entry of
+            # magnitude one, so clamping its norm only affects zero rows.
+            magnitude = products.abs().amax(dim=1, keepdim=True)
+            scaled = products / magnitude.masked_fill(magnitude == 0, 1)
+            vectors = scaled / scaled.norm(dim=1, keepdim=True).clamp_min(1)
+            # Share the reductions while keeping matvecs for both directions.
+            products = torch.stack((matrix @ vectors[0], matrix @ vectors[1]))
+        estimates = (vectors * products).sum(dim=1)
+        result = estimates.masked_fill(~torch.isfinite(estimates), 0).clamp_min(0).amax()
     return float(result.item())
 
 

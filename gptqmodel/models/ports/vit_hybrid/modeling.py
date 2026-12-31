@@ -7,7 +7,8 @@ from torch.nn import functional as F
 
 from ..depth_anything.modeling import DinoV2Embeddings
 from ..vit.modeling import ViTBackbone, ViTForImageClassification
-from .checkpoint import normalize_checkpoint_state
+from ..vit_msn.modeling import ViTMSNModel
+from .checkpoint import feature_key, normalize_checkpoint_state
 from .configuration import ViTHybridConfig
 
 
@@ -97,6 +98,16 @@ class HybridEmbeddings(DinoV2Embeddings):
     def forward(self, pixel_values):
         features = self.backbone(pixel_values.to(self.patch_embedding.weight.dtype))
         return super().forward(features)
+
+
+class ViTHybridModel(ViTMSNModel):
+    config_class = ViTHybridConfig
+    embedding_class = HybridEmbeddings
+    _keys_to_ignore_on_load_unexpected = [r"^classifier\.(weight|bias)$"]
+
+    @staticmethod
+    def _normalize_checkpoint_state_dict(state_dict):
+        return normalize_checkpoint_state(state_dict, key_fn=feature_key)
 
 
 class HybridBackbone(ViTBackbone):

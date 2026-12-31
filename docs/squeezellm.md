@@ -69,6 +69,17 @@ checkpointing, retains the captures until backward completes so the
 contributions still sum before squaring. Finiteness is checked on the final
 Fisher rather than on each intermediate plane.
 
+`SqueezeLLMConfig.fisher_accumulator_bytes` caps resident FP32 accumulators
+during collection. The default is 1 GiB or the largest selected projection's
+accumulator size, whichever is larger. An explicit budget must fit the
+largest accumulator. When the selected projections exceed the budget, the
+collector snapshots token IDs and attention masks and replays them in
+projection groups from the same dynamic RoPE state. Completed groups go to
+private temporary safetensors files. Each active solver loads its own Fisher
+just before solving. Set `offload_to_disk_path` to choose the scratch
+filesystem. The private directory is removed after the processor completes or
+fails, or when collection fails.
+
 The solver never materializes full-size FP32 copies of a BF16/FP16 weight and
 Fisher. It selects outliers in chunks while preserving the lowest-index tie
 rule, then casts, fits, packs and decodes bounded output-row chunks. Sparse
@@ -129,6 +140,8 @@ and `sym=False`. `sensitivity_percent` defaults to `0.05` and `outlier_percent`
 to `0.4`; `outlier_mode="iqr"` uses `outlier_iqr_range` (default `1.5`)
 instead. `max_iters` defaults to `50`. Per-layer `dynamic` overrides may only
 change `bits`, and `layout_version` is fixed at `squeezellm-v1`.
+`fisher_accumulator_bytes` accepts bytes or `K`/`M`/`G` suffixes and bounds
+calibration-time accumulator storage; it does not change the checkpoint.
 
 
 The portable Torch kernel is the only backend in this release; there is no

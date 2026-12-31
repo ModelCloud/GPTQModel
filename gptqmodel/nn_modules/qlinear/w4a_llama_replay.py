@@ -11,6 +11,7 @@ the GPTQ Hessian collector and Transformers control flow remain compatible.
 from __future__ import annotations
 
 import torch
+import torch.nn.functional as F
 
 from gptqmodel_torch.attention_keys import resolve_embedding_name, resolve_post_attn_layernorm, resolve_projection_name
 
@@ -57,6 +58,82 @@ def round_w4a_activation(x: torch.Tensor, mode: str,
 _round = round_w4a_activation
 
 
+#: Decode-sized replay projections stage at most this many bytes of FP32
+#: weight per output-column tile.  A narrow 2048-column prefill tile keeps
+#: cuBLAS's large-M efficiency while still bounding the weight cast; wider
+#: decode tiles add little scratch and amortize the cast over one GEMM.
+_REPLAY_DECODE_TILE_BYTES = 32 * 1024 * 1024
+_REPLAY_PREFILL_TILE_COLUMNS = 2048
+_REPLAY_DECODE_MAX_ROWS = 16
+
+
+def replay_dense_linear(
+    x: torch.Tensor,
+    weight: torch.Tensor,
+    bias: torch.Tensor | None,
+    output_dtype: torch.dtype | None,
+) -> torch.Tensor:
+    """Run one FP32 replay projection with bounded weight staging.
+
+    Replay computes the deployed FP32 GEMM against a model-dtype weight.  The
+    original path cast the whole weight to FP32 before one GEMM, which
+    transiently allocated a full layer-sized FP32 plane on every projection.
+    Output columns are independent, so the non-differentiable path stages one
+    bounded FP32 weight tile at a time and writes its model-dtype output
+    slice directly.  A call with any differentiable operand keeps the
+    single-GEMM path so autograd receives the original graph.
+    """
+    if x.ndim == 0 or weight.ndim != 2 or x.shape[-1] != weight.shape[1]:
+        raise ValueError(
+            "Replay linear expects matching inner dimensions, got "
+            f"{tuple(x.shape)} and {tuple(weight.shape)}."
+        )
+    output_dtype = output_dtype or x.dtype
+    n, k = weight.shape
+    out_shape = tuple(x.shape[:-1]) + (n,)
+    rows = 1
+    for dim in x.shape[:-1]:
+        rows *= dim
+    with torch.autocast(device_type=x.device.type, enabled=False):
+        differentiable = torch.is_grad_enabled() and (
+            x.requires_grad
+            or weight.requires_grad
+            or (bias is not None and bias.requires_grad)
+        )
+        if differentiable or k == 0:
+            result = F.linear(
+                x.float(), weight.float(), bias.float() if bias is not None else None
+            )
+            return result.to(output_dtype)
+        if rows == 0 or n == 0:
+            return torch.empty(out_shape, device=weight.device, dtype=output_dtype)
+        if rows <= _REPLAY_DECODE_MAX_ROWS:
+            tile_cols = max(
+                1, _REPLAY_DECODE_TILE_BYTES // (4 * max(1, k))
+            )
+        else:
+            tile_cols = _REPLAY_PREFILL_TILE_COLUMNS
+        tile_cols = min(n, tile_cols)
+        if tile_cols >= n:
+            result = F.linear(
+                x.float(), weight.float(), bias.float() if bias is not None else None
+            )
+            return result.to(output_dtype)
+        xf = (x if x.dtype == torch.float32 else x.float()).reshape(rows, k)
+        output = torch.empty((rows, n), device=weight.device, dtype=output_dtype)
+        weight_tile = torch.empty(
+            (tile_cols, k), device=weight.device, dtype=torch.float32
+        )
+        for start in range(0, n, tile_cols):
+            stop = min(n, start + tile_cols)
+            count = stop - start
+            tile = weight_tile[:count]
+            tile.copy_(weight[start:stop])
+            bias_tile = bias[start:stop].float() if bias is not None else None
+            output[:, start:stop].copy_(F.linear(xf, tile, bias_tile))
+    return output.reshape(out_shape)
+
+
 def round_w4a_replay_operand(x: torch.Tensor, mode: str, recipe=None, global_scale=None,
                              *, rounder=None) -> torch.Tensor:
     """Round one replay operand with the precision of its deployed carrier.
@@ -81,10 +158,9 @@ def _replay_linear_forward(self, x):
         return self._w4a_replay_original_forward(x)
     if not self._w4a_replay_custom_forward:
         # The operand already carries decoded W4A values in FP32.
-        with torch.autocast(device_type=x.device.type, enabled=False):
-            result = torch.nn.functional.linear(
-                x.float(), self.weight.float(), self.bias.float() if self.bias is not None else None
-            )
+        return replay_dense_linear(
+            x, self.weight, self.bias, self._w4a_replay_model_dtype
+        )
     else:
         # QAD's native-INT4/scale wrappers implement their own FP32 group
         # arithmetic and remain differentiable through the decoded operand.

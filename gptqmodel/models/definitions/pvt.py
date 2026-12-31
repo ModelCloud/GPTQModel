@@ -4,6 +4,8 @@
 
 from dataclasses import replace
 
+from gptqmodel import capabilities as caps
+
 from ...utils.model import MODALITY
 from ..base import BaseQModel
 from ..local import LocalModelLoader
@@ -11,6 +13,9 @@ from ..ports.pvt.checkpoint import checkpoint_key
 
 
 class PvtQModel(BaseQModel):
+    TRAITS = frozenset({caps.TRAIT.VISION})
+    SUPPORTS = caps.SDPA
+
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.pvt.configuration.PvtConfig",
         model_class="gptqmodel.models.ports.pvt.modeling.PvtForImageClassification",
@@ -39,6 +44,9 @@ class PvtQModel(BaseQModel):
 
 
 class PvtFeaturesQModel(PvtQModel):
+    TRAITS = frozenset({caps.TRAIT.VISION})
+    SUPPORTS = caps.SDPA
+
     loader = replace(PvtQModel.loader, model_class="gptqmodel.models.ports.pvt.modeling.PvtModel")
     modality = []
     lm_head = "encoder.final_layernorm"

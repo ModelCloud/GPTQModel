@@ -1,5 +1,7 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
+from gptqmodel import capabilities as caps
+
 from ..base import BaseQModel
 from ..local import LocalModelLoader
 from .llama import LlamaQModel
@@ -7,6 +9,9 @@ from .llama import LlamaQModel
 
 class BltQModel(BaseQModel):
     """Quantize the global latent transformer on patch representations produced from calibration bytes."""
+    TRAITS = frozenset({caps.TRAIT.CAUSAL})
+    SUPPORTS = caps.SDPA
+
 
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.blt.BltConfig", model_class="gptqmodel.models.ports.blt.BltForCausalLM"

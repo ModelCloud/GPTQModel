@@ -1,4 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
+from gptqmodel import capabilities as caps
+
 from ...utils.model import MODALITY
 from ..base import BaseQModel
 from ..local import LocalModelLoader
@@ -6,6 +8,9 @@ from .bert_decoders import BERT_ROBERTA_CHECKPOINT_ALIASES
 
 
 class GitQModel(BaseQModel):
+    TRAITS = frozenset({caps.TRAIT.CAUSAL, caps.TRAIT.VISION})
+    SUPPORTS = caps.SDPA
+
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.git.GitConfig",
         model_class="gptqmodel.models.ports.git.GitForCausalLM",

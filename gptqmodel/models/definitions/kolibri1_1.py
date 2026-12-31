@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 from types import SimpleNamespace
 
+from gptqmodel import capabilities as caps
+
 from ..base import BaseQModel
 from ..local import LocalModelLoader
 from ..looped_capture import LoopedLayerCaptureMixin
@@ -9,6 +11,9 @@ from ..moe_lifecycle import GateUpDownMoELifecycleHooks
 
 
 class Kolibri1_1QModel(LoopedLayerCaptureMixin, BaseQModel):
+    TRAITS = frozenset({caps.TRAIT.MOE, caps.TRAIT.CAUSAL})
+    SUPPORTS = caps.SDPA
+
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.kolibri1_1.Kolibri1_1Config",
         model_class="gptqmodel.models.ports.kolibri1_1.Kolibri1_1ForCausalLM",

@@ -3,6 +3,8 @@
 # SPDX-License-Identifier: Apache-2.0
 # Contact: qubitium@modelcloud.ai, x.com/qubitium
 
+from gptqmodel import capabilities as caps
+
 from ...utils.model import MODALITY
 from ..base import BaseQModel
 from ..fusable import FusableConfig
@@ -11,6 +13,9 @@ from .llama import LlamaQModel
 
 
 class SmolVLMQModel(BaseQModel):
+    TRAITS = frozenset({caps.TRAIT.VISION})
+    SUPPORTS = caps.SDPA_FLEX | caps.FLASH
+
     fusable = FusableConfig("smolvlm").merge(LlamaQModel.fusable)
 
     loader = LocalModelLoader(

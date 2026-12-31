@@ -877,13 +877,38 @@ measurements are in
 | Operation | Reverse Givens sweep of saved activation `x` and incoming gradient `g`, producing rotated outputs and `dL/dtheta = sum_rows(g_i x_j - g_j x_i)` for every rotation |
 | Regimes | Training backward for FP32 and FP16 CUDA activations; decode rows 1-16 and prefill rows 512-8192+; `krot` 1 or 8, group size 128 |
 | Dispatch domain | `gptqmodel_paro::rotate_pair_grad` on CUDA, FP32/FP16, `krot` 1/8, `group_size` 128, `cta_m` 4/8/16, `row_pad` 0/2; zero rows return empty outputs without a launch; other dtypes fall back to the Torch backward in `gptqmodel/utils/paro.py` |
-| Layouts | Contiguous `x`/`g` `[rows, hidden]`, `idx_ij` int16 `[krot, hidden]`, `theta` `[krot, hidden/2]`, `out_x`/`out_g` same shape/dtype as input, `grad_theta` FP32 `[krot, hidden/2]` |
+| Layouts | Contiguous `x`/`g` `[rows, hidden]`, `idx_ij` int16 `[krot, hidden]`, `theta` `[krot, hidden/2]`, `out_x`/`out_g` same shape/dtype as input (`out_x` is an empty placeholder when `write_x=False`), `grad_theta` FP32 `[krot, hidden/2]` |
 | Numerics | Shared-memory Givens sweep in the operand dtype; FP32 per-granule angle-gradient sums folded in ascending slot then granule order; non-chunked results are bitwise identical to the per-granule kernel; chunked results differ only in FP32 summation association (measured max drift 2.6e-4, fp64 oracle within 1e-4 relative / 1e-3 absolute); output dtype follows the input dtype |
 | Determinism | Fixed ascending slot and granule order, no atomics; bit-identical across repeated runs and all six `cta_m`/`row_pad` plans, including the chunked path |
-| Arch coverage | NVIDIA RTX 4090 (SM 8.9) run; RTX 5090, other CUDA architectures and ROCm/HIP were not built or run here |
-| Resources | Shared memory `2 * ROW_STRIDE * 128` elements for `x_grp`/`g_grp`; transient partials at most 16 MiB and 256 slots (`kRotateGradPartialBudgetBytes`, `kRotateGradMaxChunks`); no persistent scratch or cache |
+| Arch coverage | NVIDIA RTX 4090 (SM 8.9) benchmarked and tested; RTX 5090 (SM 12.0) passed the 30-case regression suite; other CUDA architectures and ROCm/HIP were not built or run here |
+| Resources | Shared memory `2 * ROW_STRIDE * 128` elements for `x_grp`/`g_grp`; transient partials at most 16 MiB and 256 slots (`kRotateGradPartialBudgetBytes`, `kRotateGradMaxChunks`); `write_x=False` omits the full-plane `out_x` allocation and store; no persistent scratch or cache |
 | Runtime contract | Launch shape comes from the existing `cta_m`/`row_pad` selection; no host sync or data-dependent host branch; unchanged stream and graph-capture behaviour; zero-row calls skip the launch |
 | Selectability | `cta_m`/`row_pad` overrides or autotune via `KernelConfig`; the Torch fallback is reached by `_fused_rotate_pair_grad_op` returning `None` (unsupported dtype/device); no new environment switch |
+
+### Bounded backward gradient planes
+
+The autograd wrapper does not consume the inverse-rotated activation returned
+by `rotate_pair_grad`, so it passes `write_x=False` and skips that full-plane
+allocation and store. Its Python backward saves only the operands its enabled
+gradients need, reuses the fresh input-gradient buffer for the FP32 channel
+scale product when the input gradient is not requested, fills the FP32 product
+in 8 MiB row chunks when operand dtypes differ, and multiplies or chunk-casts
+the input gradient in place. The channel-scale `sum(0)` still runs on the same
+assembled FP32 plane, so every gradient stays bit-identical to the previous
+out-of-place formula.
+
+The old/new diagrams, measurements and regression evidence are in
+[Paro rotation backward scratch](kernel-scratch-lifecycle.md#paro-rotation-backward-scratch).
+
+| Test | Invariant |
+| --- | --- |
+| `test_paro_rotate_pair_grad_skips_unused_activation_output` | `write_x=False` returns an empty activation placeholder and bit-identical input gradient and angle gradient across every launch plan and dtype |
+| `test_paro_rotate_pair_grad_skip_omits_activation_plane_peak` | Skipping the store removes one full activation plane from the native call's peak |
+| `test_paro_rotation_backward_peak_bounded` | Rotation-stage, all-gradient, angle-only and channel-scale-only backward peaks stay below their bounds (base fails all four) |
+| `test_paro_rotation_backward_scale_reuse_matches_out_of_place` | In-place and chunked gradient planes are bit-identical to the out-of-place formula across FP32/FP16/BF16 and scale dtypes |
+| `test_paro_rotation_backward_gradients_match_fp64_oracle` | Input, angle and channel-scale gradients match an independent FP64 reference |
+| `test_paro_rotate_pair_grad_skip_handles_empty_batch` | Zero-row calls return empty outputs without launching and keep the angle-gradient shape and zero fill |
+| `test_paro_rotate_pair_grad_meta_honours_write_x` | Fake-tensor tracing reports the empty activation placeholder and full gradient shapes |
 
 ### Module training path
 

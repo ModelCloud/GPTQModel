@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Optional
 
 from torch import nn
 
+from gptqmodel import capabilities as caps
 from gptqmodel.models.ports.runtime import ProcessorMixin
 
 from ...utils.calibration import batched_conversations
@@ -23,6 +24,9 @@ if TYPE_CHECKING:
 
 class NemotronOmniQModel(NemotronHQModel):
     """GPTQ wrapper for Nemotron Omni models that embed a Nemotron-H language backbone."""
+    TRAITS = frozenset({caps.TRAIT.VISION})
+    SUPPORTS = caps.SDPA | caps.FLASH
+
 
     # Kept on the tree tracker: the MoE group's `mixer` search feature (which
     # lets the processor split a starved routed expert, #4675) has no

@@ -32,6 +32,12 @@ tensors' values and dtypes, including BF16 tensors outside the FP16 range.
 The packed-weight decode and NVFP4 post-init packing scratch are bounded as
 described in [W4A nibble decode and NVFP4 weight packing](kernel-scratch-lifecycle.md#w4a-nibble-decode-and-nvfp4-weight-packing).
 
+During GPTQ calibration, W4A replay runs each dense projection in FP32 against
+the model-dtype weight.  The replay entry points stage that weight in bounded
+output-column FP32 tiles instead of casting the whole layer at once, so a
+4096 x 11008 projection keeps a 32 MiB tile rather than a 172 MiB FP32 weight
+plane.  See [W4A replay linear weight staging](kernel-scratch-lifecycle.md#w4a-replay-linear-weight-staging).
+
 The code-preserving NVFP4 RMSNorm computes reciprocal RMS in FP32 and
 applies it as a per-token multiplier to the carrier on the same device.
 This internal norm path does not materialize a host scalar. The public
@@ -271,7 +277,12 @@ provide an FP8/FP4 KV cache or fully low-precision internal attention math.
 The portable NVFP4 rounder and block-scale search process bounded block slices
 instead of full FP32 candidate planes, while held-out producer measurement
 decodes and scores bounded row chunks; both preserve the per-block or per-row
-math. See [quantization helper scratch](kernel-scratch-lifecycle.md#quantization-helper-scratch).
+math. Producer scale fitting's `BoundaryMaximum.observe` reduces `amax`/`amin`
+to device scalars instead of materializing a full-plane `abs` copy, so fitting
+does not add an activation-sized tensor. See
+[quantization helper scratch](kernel-scratch-lifecycle.md#quantization-helper-scratch)
+and
+[calibration capture and producer amax scratch](kernel-scratch-lifecycle.md#calibration-capture-and-producer-amax-scratch).
 
 The guarded dtype audit runs a short forward pass and a cached two-token
 generation on a saved checkpoint. It records selected W4A Linear, RMSNorm,

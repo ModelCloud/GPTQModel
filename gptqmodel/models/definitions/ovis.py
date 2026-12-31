@@ -9,6 +9,8 @@ from typing import Dict
 
 import torch
 
+from gptqmodel import capabilities as caps
+
 from ...utils.calibration import batched
 from ...utils.image import fetch_image
 from ...utils.model import MODALITY, move_to
@@ -18,6 +20,9 @@ from ._vlm_calibration import prepare_vlm_calibration_dataset
 
 
 class OvisQModel(BaseQModel):
+    TRAITS = frozenset({caps.TRAIT.VISION})
+    SUPPORTS = caps.SDPA
+
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.ovis.configuration_ovis.OvisConfig",
         model_class="gptqmodel.models.ports.ovis.modeling_ovis.Ovis",

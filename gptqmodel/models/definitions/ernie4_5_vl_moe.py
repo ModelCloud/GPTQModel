@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Any, Optional
 
 import torch
 
+from gptqmodel import capabilities as caps
 from gptqmodel.models.ports.runtime import create_causal_mask
 
 from ...utils.image import extract_vision_info, fetch_image
@@ -27,6 +28,9 @@ if TYPE_CHECKING:
 
 
 class Ernie4_5_VLMoeQModel(BaseQModel):
+    TRAITS = frozenset({caps.TRAIT.MOE, caps.TRAIT.VISION})
+    SUPPORTS = caps.SDPA_FLEX | caps.FLASH
+
     fusable = FusableConfig("ernie4_5_vl_moe").merge(LlamaFusableConfig(), profiles=("qkv",))
 
     loader = LocalModelLoader(

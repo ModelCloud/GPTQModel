@@ -399,6 +399,17 @@ def test_payload_bytes_and_stored_bpw_arithmetic():
         8 * (code_bytes + scale_bytes + zero_bytes + in_features * in_features * 2) / (in_features * out_features)
     )
     assert codec.stored_bpw(
+        out_features,
+        in_features,
+        128,
+        4,
+        False,
+        include_inverse=True,
+        inverse_layout="diagonal",
+    ) == pytest.approx(
+        8 * (code_bytes + scale_bytes + zero_bytes + in_features * 2) / (in_features * out_features)
+    )
+    assert codec.stored_bpw(
         out_features, in_features, 128, 4, True, include_shift=True, include_bias=True
     ) == pytest.approx(
         8 * (code_bytes + scale_bytes + in_features * 2 + out_features * 4) / (in_features * out_features)
@@ -410,6 +421,13 @@ def test_payload_bytes_and_stored_bpw_arithmetic():
     assert codec.stored_bpw(7, 3, 2, 4, False, include_inverse=True) == pytest.approx(
         8 * (codec.payload_bytes(7, 3, 2, 4, False) + 3 * 3 * 2) / (7 * 3)
     )
+    assert codec.stored_bpw(
+        7, 3, 2, 4, False, include_inverse=True, inverse_layout="diagonal"
+    ) == pytest.approx(
+        8 * (codec.payload_bytes(7, 3, 2, 4, False) + 3 * 2) / (7 * 3)
+    )
+    with pytest.raises(ValueError):
+        codec.stored_bpw(7, 3, 2, 4, False, include_inverse=True, inverse_layout="vector")
 
 
 def test_chunked_streams_match_small_oracle(monkeypatch):

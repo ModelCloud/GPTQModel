@@ -3,12 +3,17 @@
 
 from dataclasses import replace
 
+from gptqmodel import capabilities as caps
+
 from ..local import LocalModelLoader
 from ..ports.chinese_clip.checkpoint import checkpoint_key
 from .vit import ViTQModel
 
 
 class LayoutLMv3QModel(ViTQModel):
+    TRAITS = frozenset({caps.TRAIT.VISION})
+    SUPPORTS = caps.SDPA
+
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.layoutlmv3.configuration.LayoutLMv3Config",
         model_class="gptqmodel.models.ports.layoutlmv3.modeling.LayoutLMv3Model",
@@ -31,6 +36,9 @@ class LayoutLMv3QModel(ViTQModel):
 
 
 class LayoutLMv3TokenQModel(LayoutLMv3QModel):
+    TRAITS = frozenset({caps.TRAIT.VISION})
+    SUPPORTS = caps.SDPA
+
     loader = replace(
         LayoutLMv3QModel.loader,
         model_class="gptqmodel.models.ports.layoutlmv3.modeling.LayoutLMv3ForTokenClassification",
@@ -38,6 +46,9 @@ class LayoutLMv3TokenQModel(LayoutLMv3QModel):
 
 
 class LayoutLMv3QAModel(LayoutLMv3QModel):
+    TRAITS = frozenset({caps.TRAIT.VISION})
+    SUPPORTS = caps.SDPA
+
     loader = replace(
         LayoutLMv3QModel.loader,
         model_class="gptqmodel.models.ports.layoutlmv3.modeling.LayoutLMv3ForQuestionAnswering",

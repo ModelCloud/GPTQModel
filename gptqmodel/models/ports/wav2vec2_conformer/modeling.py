@@ -205,6 +205,9 @@ class Wav2Vec2ConformerEncoder(Wav2Vec2Encoder):
 
 
 class Wav2Vec2ConformerModel(Wav2Vec2Model):
+    _no_split_modules = ["Wav2Vec2ConformerEncoderLayer"]
+    _keep_in_fp32_modules_strict = ["rotary_emb"]
+    _keys_to_ignore_on_load_missing = [r"^encoder\.rotary_emb\.inv_freq$"]
     config_class = Wav2Vec2ConformerConfig
     encoder_class = Wav2Vec2ConformerEncoder
     _supports_sdpa = True

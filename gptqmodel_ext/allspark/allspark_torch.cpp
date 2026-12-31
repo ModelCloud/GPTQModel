@@ -26,6 +26,14 @@ void rearrange_kn_weight_as_n32k16_order(
     const int64_t k, const int64_t n, const int64_t n_32align,
     const int64_t group_size);
 
+void rearrange_gptq_packed_weight_as_n32k16_order(
+    torch::Tensor const& b_qweight_packed, torch::Tensor const& b_scales,
+    c10::optional<torch::Tensor> const& b_zeros, bool has_zp,
+    torch::Tensor& b_qweight_reorder, torch::Tensor& b_scales_reorder,
+    c10::optional<torch::Tensor> const& b_zeros_reorder,
+    const int64_t k, const int64_t n, const int64_t n_32align,
+    const int64_t group_size);
+
 namespace {
 
 void check_tensor(const torch::Tensor& tensor, const torch::Tensor& reference,
@@ -127,6 +135,47 @@ void rearrange_kn_weight_as_n32k16_order_dispatch(
   C10_CUDA_KERNEL_LAUNCH_CHECK();
 }
 
+void rearrange_gptq_packed_weight_as_n32k16_order_dispatch(
+    torch::Tensor b_qweight_packed, torch::Tensor b_scales,
+    std::optional<torch::Tensor> b_zeros, bool has_zp,
+    torch::Tensor b_qweight_reorder, torch::Tensor b_scales_reorder,
+    std::optional<torch::Tensor> b_zeros_reorder, int64_t k, int64_t n,
+    int64_t n_32align, int64_t group_size) {
+  TORCH_CHECK(b_qweight_packed.is_cuda(), "b_qweight_packed must be on CUDA");
+  const c10::cuda::CUDAGuard guard(b_qweight_packed.device());
+  TORCH_CHECK(k > 0 && n > 0 && k % 16 == 0 && n % 16 == 0 &&
+                  k % 4 == 0 && n_32align == (n + 31) / 32 * 32,
+              "N and K must be positive multiples of 16 with N rounded to 32");
+  if (group_size == -1) group_size = k;
+  TORCH_CHECK(group_size > 0 && k % group_size == 0 &&
+                  (group_size == k || group_size % 32 == 0),
+              "group_size must be -1, K, or a multiple of 32 dividing K");
+  const int64_t groups = k / group_size;
+  TORCH_CHECK(b_scales.scalar_type() == at::kHalf ||
+                  b_scales.scalar_type() == at::kBFloat16,
+              "scales must be float16 or bfloat16");
+  check_tensor(b_qweight_packed, b_qweight_packed, at::kInt,
+               (k / 4) * n, "b_qweight_packed");
+  check_tensor(b_scales, b_qweight_packed, b_scales.scalar_type(),
+               groups * n, "b_scales");
+  check_tensor(b_qweight_reorder, b_qweight_packed, at::kByte,
+               k * n_32align, "b_qweight_reorder");
+  check_tensor(b_scales_reorder, b_qweight_packed, b_scales.scalar_type(),
+               groups * n_32align, "b_scales_reorder");
+  TORCH_CHECK(has_zp == b_zeros.has_value() && has_zp == b_zeros_reorder.has_value(),
+              "has_zp must match zero buffers");
+  if (has_zp) {
+    check_tensor(*b_zeros, b_qweight_packed, b_scales.scalar_type(),
+                 groups * n, "b_zeros");
+    check_tensor(*b_zeros_reorder, b_qweight_packed, b_scales.scalar_type(),
+                 groups * n_32align, "b_zeros_reorder");
+  }
+  rearrange_gptq_packed_weight_as_n32k16_order(
+      b_qweight_packed, b_scales, b_zeros, has_zp, b_qweight_reorder,
+      b_scales_reorder, b_zeros_reorder, k, n, n_32align, group_size);
+  C10_CUDA_KERNEL_LAUNCH_CHECK();
+}
+
 }  // namespace
 
 TORCH_LIBRARY(gptqmodel_allspark, m) {
@@ -140,10 +189,18 @@ TORCH_LIBRARY(gptqmodel_allspark, m) {
       "Tensor? b_zeros, bool has_zp, Tensor(a!) b_qweight_reorder, "
       "Tensor(b!) b_scales_reorder, Tensor(c!)? b_zeros_reorder, int k, int n, "
       "int n_32align, int group_size) -> ()");
+  m.def(
+      "rearrange_gptq_packed_weight_as_n32k16_order("
+      "Tensor b_qweight_packed, Tensor b_scales, "
+      "Tensor? b_zeros, bool has_zp, Tensor(a!) b_qweight_reorder, "
+      "Tensor(b!) b_scales_reorder, Tensor(c!)? b_zeros_reorder, int k, int n, "
+      "int n_32align, int group_size) -> ()");
 }
 
 TORCH_LIBRARY_IMPL(gptqmodel_allspark, CUDA, m) {
   m.impl("allspark_w8a16_gemm", &allspark_w8a16_gemm_dispatch);
   m.impl("rearrange_kn_weight_as_n32k16_order",
          &rearrange_kn_weight_as_n32k16_order_dispatch);
+  m.impl("rearrange_gptq_packed_weight_as_n32k16_order",
+         &rearrange_gptq_packed_weight_as_n32k16_order_dispatch);
 }

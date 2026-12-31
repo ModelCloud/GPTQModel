@@ -2888,6 +2888,21 @@ def ModelWriter(cls):
 
         quant_method, runtime_format = _quant_runtime_format(quantize_config)
 
+        if quant_method == METHOD.AFFINEQUANT:
+            from ..nn_modules.qlinear.affinequant import AffineQuantLinear
+
+            for name, module in self.model.named_modules():
+                if not isinstance(module, AffineQuantLinear):
+                    continue
+                for field in ("layout_version", "use_matrix"):
+                    packed_value = getattr(module, field)
+                    configured_value = getattr(quantize_config, field)
+                    if type(configured_value) is not type(packed_value) or configured_value != packed_value:
+                        raise ValueError(
+                            f"Cannot change {field} while saving an AffineQuant checkpoint: "
+                            f"`{name}` was packed with {packed_value!r}, got {configured_value!r}."
+                        )
+
         affine_gptq_checkpoint = quant_method == METHOD.GPTQ and runtime_format in (
             FORMAT.GPTQ, FORMAT.GPTQ_V2, FORMAT.GPTQ_P,
         )
@@ -2896,6 +2911,24 @@ def ModelWriter(cls):
         # changed to a layout that cannot be converted exactly.
         if self.load_quantized_model:
             resolve_resave_format_conversion(quantize_config)
+
+        if quant_method == METHOD.AQLM:
+            from ..nn_modules.qlinear.aqlm_torch import AQLMLinear
+
+            layout_fields = (
+                "layout_version", "bits", "num_codebooks", "nbits_per_codebook", "in_group_size", "out_group_size",
+            )
+            for name, module in self.model.named_modules():
+                if not isinstance(module, AQLMLinear):
+                    continue
+                for field in layout_fields:
+                    stored = getattr(module, field)
+                    requested = getattr(quantize_config, field)
+                    if stored != requested:
+                        raise ValueError(
+                            f"Cannot save AQLM module {name!r} with {field}={requested!r}; "
+                            f"the packed module uses {stored!r}."
+                        )
 
         checkpoint_passthrough_plan = None
 
@@ -3153,6 +3186,7 @@ def ModelWriter(cls):
                 affinequant_bits=str(quantize_config.bits),
                 affinequant_group_size=str(quantize_config.group_size),
                 affinequant_sym=str(bool(quantize_config.sym)).lower(),
+                affinequant_use_matrix=str(bool(quantize_config.use_matrix)).lower(),
             )
         elif quant_method == METHOD.DUQUANT:
             metadata_dict.update(
@@ -3181,6 +3215,17 @@ def ModelWriter(cls):
                 flatquant_act_bits=str(quantize_config.a_bits),
                 flatquant_group_size=str(quantize_config.group_size),
                 flatquant_sym=str(bool(quantize_config.sym)).lower(),
+            )
+        elif quant_method == METHOD.AQLM:
+            metadata_dict.update(
+                quant_method=METHOD.AQLM.value,
+                checkpoint_format=FORMAT.AQLM.value,
+                layout_version=quantize_config.layout_version,
+                aqlm_bits=str(quantize_config.bits),
+                aqlm_num_codebooks=str(quantize_config.num_codebooks),
+                aqlm_nbits_per_codebook=str(quantize_config.nbits_per_codebook),
+                aqlm_in_group_size=str(quantize_config.in_group_size),
+                aqlm_out_group_size=str(quantize_config.out_group_size),
             )
         elif quant_method == METHOD.GPTVQ:
             metadata_dict.update(

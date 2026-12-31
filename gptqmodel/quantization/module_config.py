@@ -16,6 +16,7 @@ from typing import Any, Dict, Optional, Tuple
 import torch
 
 from .aaac_codec import scale_type_for_group_size
+from .aqlm_codec import AQLM_CODE_LAYOUT_SIGNED
 from .config import (
     FORMAT,
     FORMAT_FIELD_CODE,
@@ -393,6 +394,9 @@ def module_constructor_config(
             "nbits_per_codebook": module.nbits_per_codebook,
             "in_group_size": module.in_group_size,
             "out_group_size": module.out_group_size,
+            "layout_version": getattr(
+                module, "layout_version", AQLM_CODE_LAYOUT_SIGNED
+            ),
         }
     elif quant_type == "gptvq":
         options = {
@@ -419,6 +423,11 @@ def module_constructor_config(
             "clip_ratio_activation": float(module.clip_ratio_activation),
             "layout_version": module.layout_version,
             "rotation_groups": int(rotation_groups),
+        }
+    elif quant_type == "affinequant":
+        options = {
+            "layout_version": module.layout_version,
+            "use_matrix": module.use_matrix,
         }
     if quant_type == "qqq":
         kind = "qqq"

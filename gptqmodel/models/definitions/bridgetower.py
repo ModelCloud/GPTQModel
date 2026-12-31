@@ -4,12 +4,17 @@
 
 from dataclasses import replace
 
+from gptqmodel import capabilities as caps
+
 from ..local import LocalModelLoader
 from ..ports.bridgetower.checkpoint import checkpoint_key
 from .vit import ViTQModel
 
 
 class BridgeTowerQModel(ViTQModel):
+    TRAITS = frozenset({caps.TRAIT.VISION})
+    SUPPORTS = caps.SDPA
+
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.bridgetower.configuration.BridgeTowerConfig",
         model_class="gptqmodel.models.ports.bridgetower.modeling.BridgeTowerForImageAndTextRetrieval",
@@ -40,6 +45,9 @@ class BridgeTowerQModel(ViTQModel):
 
 
 class BridgeTowerMaskedQModel(BridgeTowerQModel):
+    TRAITS = frozenset({caps.TRAIT.VISION})
+    SUPPORTS = caps.SDPA
+
     loader = replace(
         BridgeTowerQModel.loader,
         model_class="gptqmodel.models.ports.bridgetower.modeling.BridgeTowerForMaskedLM",

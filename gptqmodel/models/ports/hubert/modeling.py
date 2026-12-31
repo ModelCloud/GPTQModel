@@ -7,6 +7,7 @@ from .configuration import HubertConfig
 
 
 class HubertModel(Wav2Vec2Model):
+    return_extract_features = False
     config_class = HubertConfig
 
 

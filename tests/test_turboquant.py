@@ -17,6 +17,7 @@ import pytest
 import torch
 from torch.utils._python_dispatch import TorchDispatchMode
 
+from gptqmodel import KVBitsConfig
 from gptqmodel.models.ports.native.llama.modeling_llama import LlamaConfig
 from gptqmodel.models.ports.runtime import DynamicCache
 from gptqmodel.utils.turboquant import (
@@ -102,7 +103,7 @@ def _states(batch=2, heads=2, length=10, dim=64, dtype=torch.float32, seed=0):
 def _make_cache(config=None, key_bits=4, value_bits=3):
     return make_turboquant_cache(
         config or _config(),
-        TurboQuantConfig(key_bits=key_bits, value_bits=value_bits),
+        TurboQuantConfig(bits=KVBitsConfig(key_bits, value_bits)),
     )
 
 
@@ -112,7 +113,7 @@ def _materialize(cache, key, value, layer=0):
 
 def test_config_defaults_and_validation():
     config = TurboQuantConfig()
-    assert (config.key_bits, config.value_bits) == (4, 4)
+    assert (config.bits.key, config.bits.value) == (4, 4)
     assert config.use_qjl is True
     assert config.seed == 0
     assert config.codebook == "beta"
@@ -120,10 +121,10 @@ def test_config_defaults_and_validation():
     assert config.center_min_tokens == 16
     assert TurboQuantConfig(codebook=" Gaussian ").codebook == "gaussian"
 
-    with pytest.raises(TypeError):
-        TurboQuantConfig(key_bits=True)
-    with pytest.raises(TypeError):
-        TurboQuantConfig(key_bits=4.0)
+    with pytest.raises(ValueError):
+        TurboQuantConfig(bits=KVBitsConfig(key=True))
+    with pytest.raises(ValueError):
+        TurboQuantConfig(bits=KVBitsConfig(key=4.0))
     with pytest.raises(TypeError):
         TurboQuantConfig(center_keys=1)
     with pytest.raises(TypeError):
@@ -131,9 +132,9 @@ def test_config_defaults_and_validation():
     with pytest.raises(ValueError):
         TurboQuantConfig(center_min_tokens=0)
     with pytest.raises(ValueError):
-        TurboQuantConfig(key_bits=1)
+        TurboQuantConfig(bits=KVBitsConfig(key=1))
     with pytest.raises(ValueError):
-        TurboQuantConfig(value_bits=5)
+        TurboQuantConfig(bits=KVBitsConfig(value=5))
     with pytest.raises(TypeError):
         TurboQuantConfig(use_qjl=1)
     with pytest.raises(TypeError):
@@ -141,7 +142,7 @@ def test_config_defaults_and_validation():
     with pytest.raises(ValueError):
         TurboQuantConfig(codebook="uniform")
     with pytest.raises(dataclasses.FrozenInstanceError):
-        config.key_bits = 3
+        config.bits.key = 3
 
 
 def test_codebook_matches_paper_closed_forms():
@@ -642,7 +643,7 @@ def test_cache_key_mean_does_not_clamp_non_finite_values(dtype, non_finite, chec
     key[0, 0, 0, 0] = non_finite
     value = torch.zeros_like(key)
     cache = make_turboquant_cache(
-        _config(), TurboQuantConfig(key_bits=4, value_bits=4, center_min_tokens=1)
+        _config(), TurboQuantConfig(bits=KVBitsConfig(4, 4), center_min_tokens=1)
     )
     keys, values = _materialize(cache, key, value)
 
@@ -675,7 +676,7 @@ def test_cache_centered_keys_stay_finite_at_large_finite_values(dtype, level):
     key = torch.full_like(key, level)
     expected_mu = key.double().mean(dim=-2)
     cache = make_turboquant_cache(
-        _config(), TurboQuantConfig(key_bits=4, value_bits=4)
+        _config(), TurboQuantConfig(bits=KVBitsConfig(4, 4))
     )
     keys, values = _materialize(cache, key, value)
 
@@ -757,7 +758,7 @@ def test_cache_centered_keys_stay_finite_when_centering_exceeds_fp32_range():
     key[:, :, 1:, :] = -limit
     value = torch.zeros_like(key)
     cache = make_turboquant_cache(
-        _config(), TurboQuantConfig(key_bits=4, value_bits=4)
+        _config(), TurboQuantConfig(bits=KVBitsConfig(4, 4))
     )
     keys, values = _materialize(cache, key, value)
 
@@ -793,7 +794,7 @@ def test_cache_can_retry_after_materialization_fails(monkeypatch):
 
 
 def test_cache_without_qjl_stores_only_mse_payload():
-    cache = make_turboquant_cache(_config(), TurboQuantConfig(key_bits=4, value_bits=3, use_qjl=False))
+    cache = make_turboquant_cache(_config(), TurboQuantConfig(bits=KVBitsConfig(4, 3), use_qjl=False))
     key, value = _states(batch=1, heads=1, length=1, dim=64)
     keys, values = _materialize(cache, key, value)
     assert keys.shape == values.shape == key.shape
@@ -818,7 +819,7 @@ def test_cache_centered_keys_remove_a_constant_channel_offset():
     key = key + offset
 
     plain = make_turboquant_cache(
-        _config(), TurboQuantConfig(key_bits=4, value_bits=4, center_keys=False)
+        _config(), TurboQuantConfig(bits=KVBitsConfig(4, 4), center_keys=False)
     )
     centered = _make_cache(key_bits=4, value_bits=4)
     plain_keys, _ = _materialize(plain, key, value)
@@ -837,7 +838,7 @@ def test_cache_centered_keys_remove_a_constant_channel_offset():
 
 def test_cache_key_mean_is_frozen_after_the_first_chunk():
     cache = make_turboquant_cache(
-        _config(), TurboQuantConfig(key_bits=4, value_bits=3, center_min_tokens=1)
+        _config(), TurboQuantConfig(bits=KVBitsConfig(4, 3), center_min_tokens=1)
     )
     key, value = _states(batch=1, heads=2, length=24, dim=64, seed=7)
     _materialize(cache, key[:, :, :8], value[:, :, :8])
@@ -858,7 +859,7 @@ def test_cache_short_first_chunk_disables_centering():
     assert centered.layers[0]._center_applied is False
 
     plain = make_turboquant_cache(
-        _config(), TurboQuantConfig(key_bits=4, value_bits=3, center_keys=False)
+        _config(), TurboQuantConfig(bits=KVBitsConfig(4, 3), center_keys=False)
     )
     plain_keys, plain_values = _materialize(plain, key, value)
     torch.testing.assert_close(centered.layers[0].materialize()[0], plain_keys, rtol=0, atol=0)
@@ -873,7 +874,7 @@ def test_cache_short_first_chunk_disables_centering():
 
 def test_cache_center_keys_can_be_disabled():
     cache = make_turboquant_cache(
-        _config(), TurboQuantConfig(key_bits=4, value_bits=3, center_keys=False)
+        _config(), TurboQuantConfig(bits=KVBitsConfig(4, 3), center_keys=False)
     )
     key, value = _states(batch=1, heads=1, length=32, dim=64, seed=11)
     _materialize(cache, key, value)
@@ -1006,7 +1007,7 @@ def test_codebook_and_rotation_signs_use_cpu_under_a_default_device_scope():
 
 
 def test_layer_flags_and_shared_state():
-    config = TurboQuantConfig(key_bits=4, value_bits=3, seed=9)
+    config = TurboQuantConfig(bits=KVBitsConfig(4, 3), seed=9)
     cache = make_turboquant_cache(_config(), config)
     assert isinstance(cache.layers[0], TurboQuantLayer)
     assert cache.layers[0].is_compileable is False

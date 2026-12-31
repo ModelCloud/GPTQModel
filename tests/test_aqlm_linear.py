@@ -266,6 +266,194 @@ def test_aqlm_linear_handles_empty_batch_and_locks_forward_dtype():
         layer(torch.ones(2, 4, dtype=torch.float16))
 
 
+PAIRED12_LAYOUT = "paired12-v1"
+
+
+def _paired12_result(out_features=3, in_features=16, in_group_size=8, storage_dtype=torch.float32):
+    num_codebooks = 2
+    num_groups = in_features // in_group_size
+    generator = torch.Generator().manual_seed(41)
+    codebooks = torch.randn(
+        (num_codebooks, 1 << 12, 1, in_group_size),
+        generator=generator,
+        dtype=storage_dtype,
+    )
+    indices = torch.tensor(
+        [
+            [[0, 4095], [2047, 2048]],
+            [[2048, 2047], [4095, 0]],
+            [[1, 4094], [4094, 1]],
+        ],
+        dtype=torch.int64,
+    )[:, :num_groups, :]
+    codes = pack_codebook_indices(indices, 12, layout_version=PAIRED12_LAYOUT)
+    scales = torch.rand((out_features, 1, 1, 1), generator=generator, dtype=storage_dtype) + 0.25
+    return codebooks, indices, codes, scales
+
+
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+def test_aqlm_linear_paired12_layout_forward_reload_and_bytes(device):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires CUDA or ROCm")
+    in_features, out_features, in_group_size = 16, 3, 8
+    codebooks, indices, codes, scales = _paired12_result(
+        out_features=out_features,
+        in_features=in_features,
+        in_group_size=in_group_size,
+    )
+    assert codes.dtype is torch.uint8
+    assert tuple(codes.shape) == (out_features, in_features // in_group_size, 3)
+    assert codes.nbytes == out_features * (in_features // in_group_size) * 3
+
+    layer = AQLMLinear(
+        bits=3,
+        in_features=in_features,
+        out_features=out_features,
+        bias=False,
+        backend=BACKEND.AQLM_TORCH,
+        num_codebooks=2,
+        nbits_per_codebook=12,
+        in_group_size=in_group_size,
+        out_group_size=1,
+        layout_version=PAIRED12_LAYOUT,
+        dtype=torch.float32,
+    )
+    result = type(
+        "AQLMResult",
+        (),
+        {"codebooks": codebooks, "codes": codes, "scales": scales, "stats": {}},
+    )()
+    layer.pack(linear=None, aqlm_result=result)
+    layer.to(device)
+    layer.DECODE_TILE_VALUES = 2 * in_features
+    assert layer.codes.dtype is torch.uint8
+    assert tuple(layer.codes.shape) == (out_features, in_features // in_group_size, 3)
+
+    x = torch.tensor(
+        [
+            [0.5, -1.0, 0.25, 2.0, -0.5, 1.5, 0.75, -1.25, 1.0, 0.5, -0.25, 0.75, 1.5, -0.75, 0.25, -0.5],
+            [1.0, 0.0, -0.5, 0.75, 0.25, -1.0, 0.5, 1.0, -0.5, 0.25, 1.0, -0.75, 0.5, -0.25, 1.0, 0.0],
+        ],
+        dtype=torch.float32,
+    )
+    expected_weight = _manual_weight(codebooks, indices, scales, in_features)
+    expected = x.to(torch.float64) @ expected_weight.t()
+    x = x.to(device)
+    actual = layer(x)
+    torch.testing.assert_close(actual.cpu(), expected.to(actual.dtype), atol=2e-6, rtol=2e-6)
+    torch.testing.assert_close(
+        layer.dequantize(device=torch.device(device)).cpu().to(torch.float64),
+        expected_weight,
+        atol=2e-6,
+        rtol=2e-6,
+    )
+
+    reloaded = AQLMLinear(
+        bits=3,
+        in_features=in_features,
+        out_features=out_features,
+        bias=False,
+        backend=BACKEND.AQLM_TORCH,
+        num_codebooks=2,
+        nbits_per_codebook=12,
+        in_group_size=in_group_size,
+        out_group_size=1,
+        layout_version=PAIRED12_LAYOUT,
+        dtype=torch.float32,
+        register_buffers=True,
+    ).to(device)
+    reloaded.DECODE_TILE_VALUES = layer.DECODE_TILE_VALUES
+    reloaded.load_state_dict(layer.state_dict(), strict=True)
+    for name in ("codebooks", "codes", "scales"):
+        assert torch.equal(
+            layer.state_dict()[name].view(torch.uint8),
+            reloaded.state_dict()[name].view(torch.uint8),
+        )
+    torch.testing.assert_close(reloaded(x), actual, rtol=0, atol=0)
+
+
+def test_aqlm_linear_rejects_mismatched_code_layouts():
+    codebooks, _, signed_codes, scales = _make_result(
+        out_features=3,
+        in_features=4,
+        in_group_size=2,
+        num_codebooks=2,
+        codebook_bits=12,
+        storage_dtype=torch.float32,
+    )
+    paired_codebooks, _, paired_codes, paired_scales = _paired12_result()
+    signed_result = type(
+        "AQLMResult",
+        (),
+        {"codebooks": codebooks, "codes": signed_codes, "scales": scales, "stats": {}},
+    )()
+    paired_result = type(
+        "AQLMResult",
+        (),
+        {
+            "codebooks": paired_codebooks,
+            "codes": paired_codes,
+            "scales": paired_scales,
+            "stats": {},
+        },
+    )()
+    paired_layer = AQLMLinear(
+        bits=3,
+        in_features=4,
+        out_features=3,
+        bias=False,
+        backend=BACKEND.AQLM_TORCH,
+        num_codebooks=2,
+        nbits_per_codebook=12,
+        in_group_size=2,
+        out_group_size=1,
+        layout_version=PAIRED12_LAYOUT,
+        dtype=torch.float32,
+    )
+    with pytest.raises((TypeError, ValueError), match="paired12|uint8|codes"):
+        paired_layer.pack(linear=None, aqlm_result=signed_result)
+
+    signed_layer = AQLMLinear(
+        bits=3,
+        in_features=16,
+        out_features=3,
+        bias=False,
+        backend=BACKEND.AQLM_TORCH,
+        num_codebooks=2,
+        nbits_per_codebook=12,
+        in_group_size=8,
+        out_group_size=1,
+        dtype=torch.float32,
+    )
+    with pytest.raises((TypeError, ValueError), match="int16|codes"):
+        signed_layer.pack(linear=None, aqlm_result=paired_result)
+
+
+@pytest.mark.parametrize("assign", [False, True])
+def test_aqlm_linear_rejects_wrong_paired12_state_dict_dtype_before_copy(assign):
+    codebooks, _, codes, scales = _paired12_result()
+    layer = AQLMLinear(
+        bits=3, in_features=16, out_features=3, num_codebooks=2,
+        nbits_per_codebook=12, layout_version=PAIRED12_LAYOUT,
+        dtype=torch.float32, register_buffers=True,
+    )
+    before = {name: value.clone() for name, value in layer.state_dict().items()}
+    state = {"codebooks": codebooks, "codes": codes, "scales": scales}
+    malformed = {**state, "codes": codes.to(torch.int16) + 256}
+
+    with pytest.raises(RuntimeError, match=r"codes.*torch.uint8.*torch.int16"):
+        layer.load_state_dict(malformed, assign=assign)
+    for name, value in layer.state_dict().items():
+        torch.testing.assert_close(value, before[name], rtol=0, atol=0)
+
+    layer.load_state_dict(state, assign=assign)
+    for name, value in layer.state_dict().items():
+        torch.testing.assert_close(value, state[name], rtol=0, atol=0)
+    layer(torch.ones(1, layer.in_features))
+    with pytest.raises(RuntimeError, match="first forward"):
+        layer.load_state_dict(state, assign=assign)
+
+
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA or ROCm")
 @pytest.mark.parametrize("codebook_bits", [8, 12])
 def test_aqlm_linear_accelerator_matches_cpu_oracle(codebook_bits):
@@ -357,3 +545,23 @@ def test_aqlm_lora_cancels_wide_base_without_retaining_decoded_weight(tile_value
 
     torch.testing.assert_close(actual, torch.zeros_like(actual), rtol=0, atol=0)
     assert not saved_shapes
+
+
+@pytest.mark.parametrize("assign", [False, True])
+@pytest.mark.parametrize("invalid", [-2049, 2048])
+def test_aqlm_linear_rejects_out_of_range_signed12_state_before_copy(assign, invalid):
+    layer = AQLMLinear(
+        bits=3, in_features=16, out_features=3, num_codebooks=2,
+        nbits_per_codebook=12, dtype=torch.float32, register_buffers=True,
+    )
+    before = {name: value.clone() for name, value in layer.state_dict().items()}
+    state = {name: torch.ones_like(value) for name, value in before.items()}
+    state["codes"][0, 0, 0] = invalid
+    with pytest.raises(RuntimeError, match="signed 12-bit"):
+        layer.load_state_dict(state, assign=assign)
+    for name, value in layer.state_dict().items():
+        assert torch.equal(value, before[name])
+
+    state["codes"][0, 0] = torch.tensor([-2048, 2047])
+    layer.load_state_dict(state, assign=assign)
+    assert torch.equal(layer.codes, state["codes"])

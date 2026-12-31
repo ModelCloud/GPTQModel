@@ -1,10 +1,15 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
+from gptqmodel import capabilities as caps
+
 from ..base import BaseQModel
 from ..local import LocalModelLoader
 
 
 class xLSTMQModel(BaseQModel):
+    TRAITS = frozenset({caps.TRAIT.CAUSAL})
+    SUPPORTS = frozenset()
+
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.xlstm.xLSTMConfig",
         model_class="gptqmodel.models.ports.xlstm.xLSTMForCausalLM",

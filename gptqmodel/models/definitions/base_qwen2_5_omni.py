@@ -10,6 +10,8 @@ from typing import TYPE_CHECKING, Optional
 
 import torch
 
+from gptqmodel import capabilities as caps
+
 from ...utils.audio import process_audio_info
 from ...utils.image import extract_vision_info, fetch_image
 from ...utils.model import MODALITY, thinker_multimodal_model, thinker_text_model, thinker_text_prefix
@@ -34,6 +36,9 @@ _THINKER_LAYER_MODULES = {
 
 
 class BaseQwen2_5_OmniGPTQ(OmniThinkerCheckpointLayoutMixin, BaseQModel):
+    TRAITS = frozenset({caps.TRAIT.VISION})
+    SUPPORTS = frozenset()
+
     ATTN_MASKS_REQUIRED_FOR_INPUT = True
     ATTN_MASKS_DTYPE = torch.long
     lazy_checkpoint_aliases = (

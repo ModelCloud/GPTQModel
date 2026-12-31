@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """GPT-QModel definition for the MiniCPM-SALA hybrid decoder."""
 
+from gptqmodel import capabilities as caps
+
 from ..base import BaseQModel
 from ..local import LocalModelLoader
 
@@ -13,6 +15,9 @@ def checkpoint_key_for_load(name):
 
 
 class MiniCPMSALAQModel(BaseQModel):
+    TRAITS = frozenset({caps.TRAIT.CAUSAL})
+    SUPPORTS = caps.SDPA
+
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.minicpm_sala.MiniCPMSALAConfig",
         model_class="gptqmodel.models.ports.minicpm_sala.MiniCPMSALAForCausalLM",

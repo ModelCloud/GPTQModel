@@ -12,8 +12,7 @@ from .._alloc_conf import apply_default_alloc_conf
 from ..utils.logger import setup_logger
 from ..utils.engram import EngramConfig, quantize_engrams
 from ..utils.leapquant import LeapQuantConfig
-from ..utils.sealkv import SealKVConfig
-from ..utils.turboquant import TurboQuantConfig
+from ..utils.kv_policy import KVCacheConfig
 from ..utils.quant_metadata import describe_unsupported_metadata, find_unsupported_metadata
 
 log = setup_logger()
@@ -45,7 +44,7 @@ if not os.environ.get("CUDA_DEVICE_ORDER", None):
 import os.path  # noqa: E402
 from os.path import isdir, join  # noqa: E402
 from typing import TYPE_CHECKING as _TYPE_CHECKING  # noqa: E402
-from typing import Any, Dict, List, Optional, Union  # noqa: E402
+from typing import Any, Dict, Iterable, List, Optional, Union  # noqa: E402
 
 import torch  # noqa: E402
 from gptqmodel_torch.checkpoint_paths import validate_checkpoint_auth  # noqa: E402
@@ -83,6 +82,7 @@ from ..utils.model import auto_dtype, find_modules  # noqa: E402
 from ..utils.kernel import KernelConfig, configure_kernel, resolve_kernel_config  # noqa: E402
 from ..dtypes import DtypeConfig, DtypePlan  # noqa: E402
 from ..load_config import HubConfig, RemoteCodeConfig, apply_load_controls  # noqa: E402
+from ..capabilities import ATTN, FEATURE, TRAIT, ModelCapabilities, capabilities_for
 from ..utils.backend_config import AttnConfig, Backend, RuntimeConfig, resolve_quantize_backend  # noqa: E402
 from ..utils.p2p import P2PConfig  # noqa: E402
 from ..utils.torch import torch_empty_cache  # noqa: E402
@@ -430,7 +430,7 @@ from .definitions.deit import DeiTFeaturesQModel, DeiTQModel  # noqa: E402
 from .definitions.videomae import VideoMAEQModel, videomae_definition  # noqa: E402
 from .definitions.vivit import VivitQModel, vivit_definition  # noqa: E402
 from .definitions.timesformer import TimesformerFeaturesQModel, TimesformerQModel  # noqa: E402
-from .definitions.vit_mae import ViTMAEQModel  # noqa: E402
+from .definitions.vit_mae import ViTMAEFeaturesQModel, ViTMAEQModel  # noqa: E402
 from .definitions.clip import CLIPQModel, CLIPVisionQModel  # noqa: E402
 from .definitions.xclip import XCLIPQModel  # noqa: E402
 from .definitions.flava import FlavaQModel  # noqa: E402
@@ -448,7 +448,7 @@ from .definitions.clipseg import CLIPSegQModel  # noqa: E402
 from .definitions.siglip import SiglipQModel  # noqa: E402
 from .definitions.siglip2 import Siglip2QModel  # noqa: E402
 from .definitions.vit import ViTQModel  # noqa: E402
-from .definitions.vit_hybrid import ViTHybridQModel  # noqa: E402
+from .definitions.vit_hybrid import ViTHybridFeaturesQModel, ViTHybridQModel  # noqa: E402
 from .definitions.ijepa import IJepaQModel  # noqa: E402
 from .definitions.vit_msn import ViTFeaturesQModel, ViTMSNQModel  # noqa: E402
 from .definitions.vjepa2 import VJEPA2QModel  # noqa: E402
@@ -484,18 +484,18 @@ from .definitions.speech_to_text import Speech2TextQModel  # noqa: E402
 from .definitions.seamless_m4t import SeamlessM4TQModel  # noqa: E402
 from .definitions.seamless_m4t_v2 import SeamlessM4Tv2QModel  # noqa: E402
 from .definitions.speecht5 import SpeechT5QModel  # noqa: E402
-from .definitions.data2vec_audio import Data2VecAudioCTCQModel  # noqa: E402
+from .definitions.data2vec_audio import Data2VecAudioCTCQModel, data2vec_audio_definition  # noqa: E402
 from .definitions.unispeech_sat import UniSpeechSatCTCQModel, unispeech_sat_definition  # noqa: E402
 from .definitions.hubert import HubertCTCQModel, hubert_definition  # noqa: E402
-from .definitions.unispeech import UniSpeechCTCQModel  # noqa: E402
-from .definitions.sew import SEWCTCQModel  # noqa: E402
-from .definitions.sew_d import SEWDCTCQModel  # noqa: E402
+from .definitions.unispeech import UniSpeechCTCQModel, unispeech_definition  # noqa: E402
+from .definitions.sew import SEWCTCQModel, sew_definition  # noqa: E402
+from .definitions.sew_d import SEWDCTCQModel, sewd_definition  # noqa: E402
 from .definitions.wavlm import WavLMCTCQModel, wavlm_definition  # noqa: E402
 from .definitions.wav2vec2 import Wav2Vec2CTCQModel, wav2vec2_definition  # noqa: E402
 from .definitions.fun_asr_nano import FunAsrNanoQModel  # noqa: E402
 from .definitions.granite_speech5 import GraniteSpeech5CTCQModel  # noqa: E402
 from .definitions.lasr import LasrCTCQModel  # noqa: E402
-from .definitions.wav2vec2_bert import Wav2Vec2BertCTCQModel  # noqa: E402
+from .definitions.wav2vec2_bert import Wav2Vec2BertCTCQModel, wav2vec2_bert_definition  # noqa: E402
 from .definitions.wav2vec2_conformer import Wav2Vec2ConformerCTCQModel  # noqa: E402
 from .definitions.moss_transcribe_diarize import MossTranscribeDiarizeQModel  # noqa: E402
 from .definitions.musicgen import (  # noqa: E402
@@ -1395,8 +1395,20 @@ def select_model_definition(model_type: str, config) -> type:
         return BlipRetrievalQModel
     if model_type == "hubert":
         return hubert_definition(getattr(config, "architectures", None))
+    if model_type == "wav2vec2-conformer":
+        from .definitions.wav2vec2_conformer import wav2vec2_conformer_definition
+
+        return wav2vec2_conformer_definition(getattr(config, "architectures", None))
     if model_type == "wav2vec2":
         return wav2vec2_definition(getattr(config, "architectures", None))
+
+    if model_type == "wav2vec2-bert":
+        return wav2vec2_bert_definition(getattr(config, "architectures", None))
+
+    if model_type == "sew":
+        return sew_definition(getattr(config, "architectures", None))
+    if model_type == "sew-d":
+        return sewd_definition(getattr(config, "architectures", None))
 
     if model_type == "pvt":
         return pvt_definition(getattr(config, "architectures", None))
@@ -1432,6 +1444,8 @@ def select_model_definition(model_type: str, config) -> type:
     if model_type == "mobilevit":
         return mobilevit_definition(getattr(config, "architectures", None))
 
+    if model_type == "unispeech":
+        return unispeech_definition(getattr(config, "architectures", None))
     if model_type == "unispeech-sat":
         return unispeech_sat_definition(getattr(config, "architectures", None))
     if model_type == "dpt":
@@ -1440,10 +1454,16 @@ def select_model_definition(model_type: str, config) -> type:
         return TimesformerFeaturesQModel
     if model_type == "yolos" and getattr(config, "architectures", None) == ["YolosModel"]:
         return YolosFeaturesQModel
+    if model_type == "vit_mae" and getattr(config, "architectures", None) == ["ViTMAEModel"]:
+        return ViTMAEFeaturesQModel
     if model_type == "vit" and getattr(config, "architectures", None) == ["ViTModel"]:
         return ViTFeaturesQModel
+    if model_type == "vit-hybrid" and getattr(config, "architectures", None) == ["ViTHybridModel"]:
+        return ViTHybridFeaturesQModel
     if model_type == "deit" and getattr(config, "architectures", None) == ["DeiTModel"]:
         return DeiTFeaturesQModel
+    if model_type == "data2vec-audio":
+        return data2vec_audio_definition(getattr(config, "architectures", None))
     if model_type == "data2vec-vision":
         return data2vec_vision_definition(getattr(config, "architectures", None))
     if model_type == "beit":
@@ -1695,6 +1715,30 @@ class GPTQModel:
         raise EnvironmentError("Use GPTQModel.load() to open a source or quantized checkpoint.")
 
     @staticmethod
+    def capabilities(model_type: str, *, config=None) -> ModelCapabilities:
+        """Inspect a registered architecture without fetching a checkpoint."""
+        key = model_type.lower()
+        definition = MODEL_MAP_CASEFOLD[key]
+        if config is not None:
+            definition = select_model_definition(key, config)
+        return capabilities_for(definition, key)
+
+    @classmethod
+    def supports(cls, model_type: str, feature: FEATURE) -> bool:
+        return feature in cls.capabilities(model_type).supports
+
+    @classmethod
+    def list_models(cls, *, traits: Iterable[TRAIT] = (), supports: Iterable[FEATURE] = ()) -> list[str]:
+        """Require every requested trait and feature, in registry order."""
+        required_traits, required_features = frozenset(traits), frozenset(supports)
+        result = []
+        for name in MODEL_MAP:
+            caps = cls.capabilities(name)
+            if required_traits <= caps.traits and required_features <= caps.supports:
+                result.append(name)
+        return result
+
+    @staticmethod
     def quantize_mlx(src: str, dst: str, method: str = "gptq", **kwargs):
         """Quantize a dense model directly in MLX and save an MLX-LM checkpoint.
 
@@ -1731,7 +1775,7 @@ class GPTQModel:
             tokenizer: Optional[TokenizerBase] = None,
             convert_bin: bool = False,
             engram: Optional[EngramConfig] = None,
-            kv: Optional[bool | TurboQuantConfig | SealKVConfig] = None,
+            kv: Optional[KVCacheConfig] = None,
             **kwargs,
     ):
         if dtypes is not None:
@@ -1760,11 +1804,10 @@ class GPTQModel:
         if attn is not None:
             if not isinstance(attn, AttnConfig):
                 raise TypeError("attn must be an AttnConfig or None")
-            kwargs["attn_implementation"] = attn.implementation
         validate_checkpoint_auth(auth)
         ensure_nofile_limit()
         for key in (
-            "_dense_dtypes", "token", "use_auth_token", "torch_dtype", "quantize_config", "state_quant", "kv_quant",
+            "_dense_dtypes", "token", "use_auth_token", "torch_dtype", "quantize_config", "state_quant", "kv_quant", "kv_cache", "kv_config",
             "auto_bin_to_safetensor", "allow_remote_adapter", "adapter_revision", "adapter_sha256",
         ):
             if key in kwargs:
@@ -1774,9 +1817,9 @@ class GPTQModel:
         if dtype is not None:
             kwargs["dtype"] = dtype
         quantize_config = quant
-        if type(kv) is bool:
-            kv = SealKVConfig() if kv else None
-        if state is not None and kv is not None:
+        if kv is not None and not isinstance(kv, KVCacheConfig):
+            raise TypeError("kv must be a KVCacheConfig")
+        if state is not None and kv is not None and kv.quant is not None:
             raise ValueError(
                 "GPTQModel.load: `state` (LeapQuant) and `kv` "
                 "cannot be combined yet."
@@ -1915,6 +1958,11 @@ class GPTQModel:
         definition = check_and_get_model_definition(
             src, trust_remote_code, _config=model_cfg, **config_load_kwargs,
         )
+        if attn is not None and attn.backend is not ATTN.AUTO:
+            if model_cfg is not None:
+                model_type = str(getattr(model_cfg, "gptqmodel_source_model_type", model_cfg.model_type)).lower()
+                capabilities_for(definition, model_type).validate(model_type, attn.backend)
+            kwargs["attn"] = attn
         if dtypes is not None and quantize_config is None:
             if (is_gptqmodel_quantized or native_floatx_source or get_gguf_load_kwargs(kwargs)
                     or getattr(definition, "owns_weight_dtypes", False)):
@@ -1977,7 +2025,7 @@ class GPTQModel:
         if state is not None:
             m.enable_state_quant(state)
         if kv is not None:
-            m.enable_kv_quant(kv)
+            m.configure_kv(kv)
 
         # Weight quantization does not change the cache, so state what context
         # costs as soon as a model is loaded for inference.

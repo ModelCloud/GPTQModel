@@ -4,6 +4,8 @@
 
 from __future__ import annotations
 
+from gptqmodel import capabilities as caps
+
 from ...utils.model import MODALITY
 from ..base import BaseQModel
 from ..local import LocalModelLoader
@@ -114,6 +116,9 @@ _MODULE_TREE = [
 
 class Step3p7QModel(BaseQModel):
     """Quantize language projections and expert linears; keep vision dense."""
+    TRAITS = frozenset({caps.TRAIT.MOE, caps.TRAIT.VISION})
+    SUPPORTS = caps.EAGER
+
 
     loader = Step3p7LocalModelLoader(
         config_class="gptqmodel.models.ports.step3p7.configuration_step3p7.Step3p7Config",

@@ -7,6 +7,7 @@ from typing import Any, Dict, List, Optional
 
 import torch
 
+from gptqmodel import capabilities as caps
 from gptqmodel.models.ports.runtime import create_causal_mask, create_sliding_window_causal_mask
 
 from ...utils.model import MODALITY, move_to
@@ -116,6 +117,9 @@ class Inkling2LoopQModel(LoopedLayerCaptureMixin, BaseQModel):
       W4A16/W8A16 kernels, and the dense bf16 weight is materialized only when
       the quantization processor packs that module.
     """
+    TRAITS = frozenset({caps.TRAIT.MOE, caps.TRAIT.VISION})
+    SUPPORTS = caps.EAGER
+
 
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.inkling2_loop.Inkling2LoopConfig",

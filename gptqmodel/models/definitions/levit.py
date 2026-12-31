@@ -3,12 +3,17 @@
 
 from dataclasses import replace
 
+from gptqmodel import capabilities as caps
+
 from ..local import LocalModelLoader
 from ..ports.levit.checkpoint import checkpoint_key
 from .vit import ViTQModel
 
 
 class LevitQModel(ViTQModel):
+    TRAITS = frozenset({caps.TRAIT.VISION})
+    SUPPORTS = caps.EAGER
+
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.levit.configuration.LevitConfig",
         model_class="gptqmodel.models.ports.levit.modeling.LevitForImageClassificationWithTeacher",
@@ -25,6 +30,9 @@ class LevitQModel(ViTQModel):
 
 
 class LevitFeaturesQModel(LevitQModel):
+    TRAITS = frozenset({caps.TRAIT.VISION})
+    SUPPORTS = caps.EAGER
+
     loader = replace(
         LevitQModel.loader,
         model_class="gptqmodel.models.ports.levit.modeling.LevitModel",

@@ -3,12 +3,17 @@
 # SPDX-License-Identifier: Apache-2.0
 # Contact: qubitium@modelcloud.ai, x.com/qubitium
 
+from gptqmodel import capabilities as caps
+
 from ..base import AWQFoldDeclaration, BaseQModel
 from ..local import LocalModelLoader
 from ..ports.exaone.checkpoint import NATIVE_CHECKPOINT_ALIASES
 
 
 class ExaOneQModel(BaseQModel):
+    TRAITS = frozenset({caps.TRAIT.CAUSAL})
+    SUPPORTS = caps.SDPA
+
     CHECKPOINT_MAP = NATIVE_CHECKPOINT_ALIASES
     awq_groups_from_tree_order = True
 

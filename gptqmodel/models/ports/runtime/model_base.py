@@ -297,17 +297,17 @@ class ModelBase(_ParallelPlanMixin, nn.Module):
             version = backend.removeprefix("flash_attention_")
             raise ValueError(
                 f"{self.__class__.__name__} does not support Flash Attention {version}. "
-                'Use `attn_implementation="eager"` or `"sdpa"`.'
+                'Use `attn=EagerAttn()` or `attn=SDPAttn()`.'
             )
         if backend == "flex_attention" and not self._supports_flex_attn:
             raise ValueError(
                 f"{self.__class__.__name__} does not support flex_attention. "
-                'Use `attn_implementation="eager"` or `"sdpa"`.'
+                'Use `attn=EagerAttn()` or `attn=SDPAttn()`.'
             )
         if backend == "sdpa" and not self._supports_sdpa:
             raise ValueError(
                 f"{self.__class__.__name__} does not support scaled_dot_product_attention (sdpa). "
-                'Use `attn_implementation="eager"`.'
+                'Use `attn=EagerAttn()`.'
             )
 
         return attn_implementation

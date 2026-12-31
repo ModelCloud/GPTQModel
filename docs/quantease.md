@@ -37,7 +37,11 @@ representable even when `B H` and `W H` are large.
 schedule: on zero-based rounds `1 mod 3` up to round 25, except the final round,
 live columns are updated continuously without projection. The final round always
 projects, so the returned weights lie on the grid. Set `relax_projection=False`
-for strict projected coordinate descent.
+for strict projected coordinate descent. With strict projection,
+`fixed_point_stop=True` can stop a row chunk after a complete sweep leaves
+every coordinate unchanged and the residual product finite. The relaxed
+schedule runs every configured sweep because the next round can change the
+projection rule. Fixed-point stopping is off by default.
 
 A calibration-dead column (zero Hessian diagonal) is not divided by zero; it
 takes its own round-to-nearest projection onto the fitted grid.
@@ -47,7 +51,8 @@ takes its own round-to-nearest projection onto the fitted grid.
 `QuantEaseConfig` accepts 2-8 bits and reuses GPTQ packing, kernels and
 checkpoint formats (`gptq`, `gptq_v2`, `gptq_p`, `marlin`, `bitblas`). The
 checkpoint publishes `quant_method: gptq` so existing runtimes read it as GPTQ,
-and records `method: quantease`, `rounds` and `relax_projection` in metadata.
+and records `method: quantease`, `rounds`, `relax_projection` and
+`fixed_point_stop` in metadata.
 
 `group_size=-1` fits one grid per output row; positive group sizes fit one grid
 per input group. `desc_act=True` uses the same stable Hessian-diagonal ordering
@@ -103,10 +108,10 @@ bit-width combinations depend on the selected packer.
 
 ## Solver scratch and bounded memory
 
-The solver processes independent output-row chunks through the full round
-schedule. Each chunk reuses its slice of the result plane as the working
-weight, keeps only a bounded residual product, and reads the Hessian one
-column at a time; the result is bitwise identical to a full-plane sweep. The
+The solver processes independent output-row chunks. Each chunk reuses its
+slice of the result plane as the working weight, keeps a bounded residual
+product, and reads the Hessian one column at a time. Independent row updates
+preserve bitwise parity with a full-plane sweep. The
 reconstruction objective accumulates the same quadratic form over bounded row
 chunks, and `desc_act` reorders owned columns in place. Full details and the
 old/new flowcharts live in [QuantEase solver and objective scratch](kernel-scratch-lifecycle.md#quantease-solver-and-objective-scratch).
@@ -119,6 +124,30 @@ old/new flowcharts live in [QuantEase solver and objective scratch](kernel-scrat
 | CPU `quantease_solve` 16384 x 1024 FP32, 1 round | 128.1 MiB | 96.1 MiB | 1320.8 ms | 1481.6 ms |
 
 The regression coverage is [tests/test_quantease_memory.py](../tests/test_quantease_memory.py).
+
+### Strict fixed-point stop flow
+
+With `fixed_point_stop=True` and multiple strict rounds, each row chunk uses
+two boolean masks. Before every nonfinal sweep, the solver clears the change mask, updates
+every column and residual product, then reduces the mask after the sweep. If
+all coordinates are unchanged, it checks the residual product for finiteness
+with a scalar reduction. A zero coordinate delta can still change the
+residual when multiplied by a non-finite Hessian entry.
+
+```mermaid
+flowchart TD
+    Start["quantease_solve row chunk"] --> Enabled{"Enabled for strict projection with multiple rounds?"}
+    Enabled -->|No| Full["Run all configured rounds"]
+    Enabled -->|Yes| Sweep["Run tracked sweep"]
+    Sweep --> Changed{"Any coordinate changed?"}
+    Changed -->|Yes| Next{"Is the next round final?"}
+    Changed -->|No| Finite{"Residual product finite?"}
+    Finite -->|Yes| Stop["Return chunk result"]
+    Finite -->|No| Next
+    Next -->|Yes| Final["Run final sweep"]
+    Next -->|No| Sweep
+    Final --> Stop
+```
 
 ## Outlier-aware variant
 

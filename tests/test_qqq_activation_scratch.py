@@ -176,9 +176,10 @@ def test_qqq_activation_noncontiguous_leading_shape_bounds_scratch(device):
         peak = _peak_bytes(qqq_activation_quantize, x, device)
 
     # The pre-fix direct path held several full 33.6 MiB FP32 planes (96 MiB
-    # peak).  The bounded path copies the input dtype once and uses one
-    # 16 MiB FP32 chunk plus the INT8 output (~40 MiB).
-    assert peak < 64 * MIB, f"peak {peak / MIB:.1f} MiB"
+    # peak).  Chunking the leading dimension reads the strided storage
+    # directly, so only the 16 MiB FP32 work chunk and 8 MiB INT8 output stay
+    # live (~24 MiB).  The old input-dtype copy pushed this case to ~40 MiB.
+    assert peak < 32 * MIB, f"peak {peak / MIB:.1f} MiB"
 
 
 @pytest.mark.parametrize("device", _devices())

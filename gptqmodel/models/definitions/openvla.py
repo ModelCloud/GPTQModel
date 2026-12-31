@@ -11,6 +11,8 @@ from typing import Any, Dict
 
 import torch
 
+from gptqmodel import capabilities as caps
+
 from ...utils.calibration import batched_conversations
 from ...utils.image import fetch_image
 from ...utils.model import MODALITY, get_module
@@ -27,6 +29,9 @@ class OpenVLAQModel(BaseQModel):
     root. Only the language decoder is quantized; the vision stack keeps its
     native dtype, matching the reference OpenVLA inference path.
     """
+    TRAITS = frozenset({caps.TRAIT.VISION})
+    SUPPORTS = caps.SDPA
+
 
     awq_groups_from_tree_order = True
     base_modules_include_root_siblings = True

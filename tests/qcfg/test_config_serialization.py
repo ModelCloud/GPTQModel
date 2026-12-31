@@ -248,7 +248,7 @@ _ADMMQ_META_TAIL = (
     "refresh_on_stagnation refresh_accept_rel pairswap_mode pairswap_rounds pairswap_pairs pairswap_batch "
     "pairswap_seed pairswap_condition_threshold grid_search"
 ).split()
-_QUANTEASE_META_TAIL = "rounds relax_projection".split()
+_QUANTEASE_META_TAIL = "rounds relax_projection fixed_point_stop".split()
 _VQROUND_META_TAIL = (
     "vector_dim codebook_size kmeans_iters initialization rounding_gamma rounding_zeta"
 ).split()

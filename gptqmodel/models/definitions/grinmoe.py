@@ -3,6 +3,8 @@
 # SPDX-License-Identifier: Apache-2.0
 # Contact: qubitium@modelcloud.ai, x.com/qubitium
 
+from gptqmodel import capabilities as caps
+
 from ..base import BaseQModel
 from ..local import LocalModelLoader
 from ..moe_lifecycle import ExpertProjectionMoELifecycleHooks
@@ -25,6 +27,9 @@ GRINMOE_CHECKPOINT_ALIASES = ((r"\.mlp\.", ".block_sparse_moe."),)
 
 
 class GrinMoeQModel(BaseQModel):
+    TRAITS = frozenset({caps.TRAIT.MOE, caps.TRAIT.CAUSAL})
+    SUPPORTS = caps.SDPA
+
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.grinmoe.configuration_grinmoe.GRINMoEConfig",
         model_class="gptqmodel.models.ports.grinmoe.modeling_grinmoe.GRINMoEForCausalLM",

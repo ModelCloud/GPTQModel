@@ -3,6 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # Contact: qubitium@modelcloud.ai, x.com/qubitium
 
+from gptqmodel import capabilities as caps
 from gptqmodel_torch.lfm2 import export_lfm_mlp_key, import_lfm_mlp_key
 from gptqmodel_torch.lfm2_moe import CHECKPOINT_EXPERT_NAMES, RUNTIME_EXPERT_NAMES, map_expert_projection
 
@@ -35,6 +36,9 @@ def checkpoint_key_for_load(name: str) -> str:
 
 
 class LFM2MoeQModel(BaseQModel):
+    TRAITS = frozenset({caps.TRAIT.MOE, caps.TRAIT.CAUSAL})
+    SUPPORTS = caps.SDPA_FLEX | caps.FLASH
+
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.native.auto.NativeConfig",
         model_class="gptqmodel.models.ports.native.auto.NativeForCausalLM",

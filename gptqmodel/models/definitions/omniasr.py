@@ -1,5 +1,7 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
+from gptqmodel import capabilities as caps
+
 from ..base import BaseQModel
 from ..local import LocalModelLoader
 from ..ports.omniasr import omniasr_ctc_loader
@@ -8,6 +10,9 @@ from .llama import LlamaQModel
 
 class OmniASRQModel(BaseQModel):
     """Quantize the Llama transcription decoder, preserving the acoustic frontend and projector."""
+    TRAITS = frozenset({caps.TRAIT.AUDIO})
+    SUPPORTS = caps.SDPA
+
 
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.omniasr.OmniASRConfig",
@@ -28,6 +33,9 @@ class OmniASRQModel(BaseQModel):
 
 class OmniASRCTCQModel(BaseQModel):
     """Quantize the six attention and MLP projections in each acoustic block."""
+    TRAITS = frozenset({caps.TRAIT.AUDIO})
+    SUPPORTS = caps.SDPA
+
 
     loader = omniasr_ctc_loader
     require_load_processor = True

@@ -33,6 +33,7 @@ from torch.nn import Module
 from torch.utils.checkpoint import checkpoint as torch_checkpoint
 
 from gptqmodel_torch.attention_keys import resolve_projection_role
+from gptqmodel_torch.conv1d import is_conv1d
 
 from ..looper.loop_processor import (
     CalibrationTypes,
@@ -588,9 +589,7 @@ class ParoProcessor(RotaryReplayMixin, LoopProcessor):
     @staticmethod
     def _storage_weight_matrix(module: NamedModule, weight: torch.Tensor) -> torch.Tensor:
         """Return an ``[out, in]`` matrix in the module's own storage layout."""
-        from ..models.ports.runtime import Conv1D
-
-        if isinstance(ParoProcessor._wrapped_module(module), Conv1D):
+        if is_conv1d(ParoProcessor._wrapped_module(module)):
             return weight.t().contiguous()
         return weight
 

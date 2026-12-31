@@ -36,9 +36,14 @@ _HIP_GLOBAL_BANDS = {
 #: feature-axis kernel even when its speed band does not include the shape.
 _FEATURE_NORM_FALLBACK_BYTES = 8 << 20
 
-#: Maximum elements in one Torch fallback tile for the remaining feature-axis
-#: orders and dtypes.
+#: Maximum elements in one Torch fallback tile for the base feature-axis FP64
+#: path when the native feature kernel is unavailable.
 _FEATURE_NORM_TILE_ELEMENTS = 1 << 20
+
+#: Maximum elements in one Torch fallback tile for last-axis and global FP64
+#: output.  A 4 Mi-element tile keeps launch overhead below Torch's full-plane
+#: path for the orders routed through the tiled/chunked fallback.
+_NORM_TILE_ELEMENTS = 4 << 20
 
 #: Maximum rows copied for one CPU exceptional-norm recomputation.
 _CPU_EXCEPTIONAL_ROW_ELEMENTS = 1 << 20
@@ -294,67 +299,52 @@ def _unchecked_vector_norm(x, ord=2, dim=None, keepdim=False, *, dtype=None, out
             dtype = torch.float32
     kernel = load_kernel("vector_norm", x.device)
     if x.dim() == 2 and dim in (0, -2):
-        return kernel.feature_norm(x, keepdim)
+        compute_dtype = torch.float64 if dtype == torch.float64 else torch.float32
+        result = kernel.feature_norm(x, keepdim, float(ord), compute_dtype)
+        if result.dtype != dtype:
+            result = result.to(dtype)
+        return result
     return kernel.vector_norm(x, dim is None, ord == math.inf, keepdim, dtype)
 
 
-def vector_norm_fallback(x: torch.Tensor, ord=2, dim=None, keepdim=False, *, dtype=None, out=None, **kwargs):
-    """Bounded-memory fallback for large feature-axis low-precision norms.
+_NORM_INPUT_DTYPES = (torch.float16, torch.bfloat16, torch.float32)
+_INT32_MAX = (1 << 31) - 1
 
-    Torch's CUDA ``vector_norm`` widens a non-last-axis FP16/BF16 input to a
-    full FP32 tensor before reducing.  The measured native feature kernel
-    reads the input directly and writes only one FP32 value per column, so it
-    is the bounded-memory path for L2 shapes outside the speed band.  Other
-    orders or wider output dtypes tile the reduced columns so one call never
-    materializes the whole widened operand.  Small tensors and every other
-    call keep Torch's exact semantics.
-    """
 
-    if (
-        kwargs
-        or out is not None
-        or type(x) is not torch.Tensor
-        or x.device.type != "cuda"
-        or x.dtype not in _LOW_PRECISION
-        or x.dim() != 2
-        or type(dim) is not int
-        or dim not in (0, -2)
-        or x.shape[0] == 0
-        or x.shape[1] == 0
-        or x.stride(1) != 1
-        or x.stride(0) < x.shape[1]
-        or type(ord) not in (int, float)
-        or type(keepdim) is not bool
-        or dtype not in (None, torch.float32, torch.float64)
-        or x.requires_grad
-        or x.is_neg()
-        or torch.compiler.is_compiling()
-        or torch.autograd.forward_ad._current_level >= 0
-        or torch._C._are_functorch_transforms_active()
-        or torch.is_autocast_enabled("cuda")
-    ):
+def _native_feature_norm(x: torch.Tensor, ord):
+    try:
+        kernel = load_kernel("vector_norm", x.device)
+    except KernelBuildError:
         return None
-    elements = x.numel()
-    if elements * torch.float32.itemsize < _FEATURE_NORM_FALLBACK_BYTES:
-        return None
-    if float(ord) == 2.0 and dtype in (None, torch.float32) and supported_device(x, kernel="vector_norm"):
-        try:
-            kernel = load_kernel("vector_norm", x.device)
-        except KernelBuildError:
-            pass
-        else:
-            result = kernel.feature_norm(x, keepdim)
-            return result.to(x.dtype) if dtype is None else result
+    return kernel.feature_norm(x, False, float(ord), torch.float64)
 
-    # Torch always widens to the full FP64 operand for a float64 result.  A
-    # tile's widened reduction needs up to three tile-sized buffers, so only
-    # replace the full cast when that tile peak is smaller.
-    if dtype != torch.float64:
+
+def _native_fp64_norm(x: torch.Tensor, ord, dim: int | None, keepdim: bool):
+    if float(ord) == 2.0:
+        maximum = False
+    elif ord == math.inf:
+        maximum = True
+    else:
         return None
-    if elements < 3 * _FEATURE_NORM_TILE_ELEMENTS:
+    if not x.is_contiguous() or x.numel() > _INT32_MAX:
         return None
+    width = x.numel() if dim is None else x.shape[-1]
+    if width % 4 or x.storage_offset() % 4:
+        return None
+    if x.data_ptr() % (x.element_size() * 4):
+        return None
+    try:
+        kernel = load_kernel("vector_norm", x.device)
+    except KernelBuildError:
+        return None
+    return kernel.vector_norm(x, dim is None, maximum, keepdim, torch.float64)
+
+
+def _tiled_feature_norm(x: torch.Tensor, ord, dtype: torch.dtype):
     rows, width = x.shape
     columns = max(1, _FEATURE_NORM_TILE_ELEMENTS // max(1, rows))
+    if columns >= width:
+        return None
     tiles = [
         torch.linalg.vector_norm(
             x[:, start : start + columns],
@@ -365,8 +355,206 @@ def vector_norm_fallback(x: torch.Tensor, ord=2, dim=None, keepdim=False, *, dty
         )
         for start in range(0, width, columns)
     ]
+    return torch.cat(tiles, dim=0)
+
+
+def _tiled_last_axis_norm(x: torch.Tensor, ord, dtype: torch.dtype, keepdim: bool):
+    if not x.is_contiguous():
+        return None
+    width = x.shape[-1]
+    if x.dim() == 2:
+        rows = x.shape[0]
+        values = x
+        leading = (rows,)
+    else:
+        values = x.reshape(-1, width)
+        rows = values.shape[0]
+        leading = x.shape[:-1]
+    per_tile = max(1, _NORM_TILE_ELEMENTS // max(1, width))
+    if per_tile >= rows:
+        return None
+    tiles = [
+        torch.linalg.vector_norm(
+            values[start : start + per_tile],
+            ord=ord,
+            dim=-1,
+            keepdim=False,
+            dtype=dtype,
+        )
+        for start in range(0, rows, per_tile)
+    ]
     result = torch.cat(tiles, dim=0)
-    return result.reshape(1, width) if keepdim else result
+    return result.reshape(leading + (1,) if keepdim else leading)
+
+
+def _chunked_global_norm(x: torch.Tensor, ord, keepdim: bool):
+    if not x.is_contiguous():
+        return None
+    flat = x.reshape(-1)
+    total = flat.numel()
+    if total <= _NORM_TILE_ELEMENTS:
+        return None
+    ord_value = float(ord)
+    tile = _NORM_TILE_ELEMENTS
+    if ord_value == 0.0:
+        accumulator = torch.zeros((), dtype=torch.float64, device=x.device)
+        for start in range(0, total, tile):
+            chunk = flat[start : start + tile]
+            accumulator = accumulator + chunk.ne(0).sum().to(torch.float64)
+        result = accumulator
+    elif ord_value == 1.0:
+        accumulator = torch.zeros((), dtype=torch.float64, device=x.device)
+        for start in range(0, total, tile):
+            wide = flat[start : start + tile].to(torch.float64)
+            wide.abs_()
+            accumulator = accumulator + wide.sum()
+        result = accumulator
+    elif ord_value == 3.0:
+        accumulator = torch.zeros((), dtype=torch.float64, device=x.device)
+        for start in range(0, total, tile):
+            wide = flat[start : start + tile].to(torch.float64)
+            wide.abs_().pow_(ord_value)
+            accumulator = accumulator + wide.sum()
+        result = accumulator.pow(1.0 / ord_value)
+    else:
+        return None
+    return result.reshape((1,) * x.dim()) if keepdim else result.reshape(())
+
+
+def vector_norm_fallback(x: torch.Tensor, ord=2, dim=None, keepdim=False, *, dtype=None, out=None, **kwargs):
+    """Bounded-memory fallback for large CUDA vector norms.
+
+    Torch's CUDA ``vector_norm`` materializes a full-plane temporary for a
+    non-last-axis reduction or a float64 result.  The native feature kernel
+    reads the input directly and writes one scalar per column; for FP64
+    output, last-axis and global reductions tile the reduced dimension or
+    chunk the global reduction only for orders measured faster than Torch.
+    Every other call keeps Torch's exact semantics.
+    """
+
+    if dtype != torch.float64:
+        # The measured feature-axis L2 path is unchanged from the base.
+        if (
+            not kwargs
+            and out is None
+            and type(x) is torch.Tensor
+            and x.device.type == "cuda"
+            and x.dim() == 2
+            and x.dtype in _LOW_PRECISION
+            and type(dim) is int
+            and dim in (0, -2)
+            and x.shape[0] > 0
+            and x.shape[1] > 0
+            and x.stride(1) == 1
+            and x.stride(0) >= x.shape[1]
+            and type(ord) in (int, float)
+            and float(ord) == 2.0
+            and type(keepdim) is bool
+            and dtype in (None, torch.float32)
+            and not x.requires_grad
+            and not x.is_neg()
+            and not torch.compiler.is_compiling()
+            and torch.autograd.forward_ad._current_level < 0
+            and not torch._C._are_functorch_transforms_active()
+            and not torch.is_autocast_enabled("cuda")
+            and x.numel() * torch.float32.itemsize >= _FEATURE_NORM_FALLBACK_BYTES
+            and supported_device(x, kernel="vector_norm")
+        ):
+            try:
+                kernel = load_kernel("vector_norm", x.device)
+            except KernelBuildError:
+                pass
+            else:
+                result = kernel.feature_norm(x, keepdim, 2.0, torch.float32)
+                return result.to(x.dtype) if dtype is None else result
+        return None
+
+    # Cheap rejection for FP64-output shapes that stay on Torch, so those
+    # calls do not pay for the full contract checks.
+    if type(x) is torch.Tensor and x.dim() >= 1:
+        if dim is None:
+            if x.numel() < 3 * _NORM_TILE_ELEMENTS:
+                return None
+        elif type(dim) is int:
+            axis = dim if dim >= 0 else dim + x.dim()
+            if axis < 0 or axis >= x.dim():
+                return None
+            if axis == x.dim() - 1:
+                if x.numel() < 3 * _NORM_TILE_ELEMENTS:
+                    return None
+            elif axis == 0 and x.dim() == 2:
+                if x.numel() * torch.float32.itemsize < _FEATURE_NORM_FALLBACK_BYTES:
+                    return None
+            else:
+                return None
+
+    if (
+        kwargs
+        or out is not None
+        or type(x) is not torch.Tensor
+        or x.device.type != "cuda"
+        or x.dim() < 1
+        or x.numel() == 0
+        or x.dtype not in _NORM_INPUT_DTYPES
+        or type(dim) not in (int, type(None))
+    ):
+        return None
+
+    elements = x.numel()
+    axis = None
+    if dim is not None:
+        axis = dim if dim >= 0 else dim + x.dim()
+        if x.dim() == 1:
+            axis = None
+
+    if (
+        type(ord) not in (int, float)
+        or (type(ord) is float and math.isnan(ord))
+        or type(keepdim) is not bool
+        or x.requires_grad
+        or x.is_neg()
+        or torch.compiler.is_compiling()
+        or torch.autograd.forward_ad._current_level >= 0
+        or torch._C._are_functorch_transforms_active()
+        or torch.is_autocast_enabled("cuda")
+    ):
+        return None
+    if elements * torch.float32.itemsize < _FEATURE_NORM_FALLBACK_BYTES:
+        return None
+    ord_value = float(ord)
+
+    if axis is None:
+        if ord_value == 2.0 or ord_value == math.inf:
+            return _native_fp64_norm(x, ord, None, keepdim)
+        if ord_value in (0.0, 1.0, 3.0):
+            return _chunked_global_norm(x, ord, keepdim)
+        return None
+
+    if axis == x.dim() - 1:
+        if ord_value == 2.0 or ord_value == math.inf:
+            result = _native_fp64_norm(x, ord, axis, keepdim)
+            if result is not None:
+                return result
+            return _tiled_last_axis_norm(x, ord, torch.float64, keepdim)
+        if ord_value in (0.0, 1.0, -math.inf):
+            return _tiled_last_axis_norm(x, ord, torch.float64, keepdim)
+        return None
+
+    if x.stride(1) != 1 or x.stride(0) < x.shape[1]:
+        return None
+
+    if supported_device(x, kernel="vector_norm"):
+        result = _native_feature_norm(x, ord)
+        if result is not None:
+            return result.reshape(1, x.shape[1]) if keepdim else result
+
+    # Keep the base column-tile fallback when the native feature kernel is not
+    # available on a low-precision input.
+    if x.dtype in _LOW_PRECISION and elements >= 3 * _FEATURE_NORM_TILE_ELEMENTS:
+        result = _tiled_feature_norm(x, ord, torch.float64)
+        if result is not None:
+            return result.reshape(1, x.shape[1]) if keepdim else result
+    return None
 
 
 def range_safe_vector_norm_rows(x: torch.Tensor) -> torch.Tensor:

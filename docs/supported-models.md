@@ -163,13 +163,13 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [SeamlessM4T v1 speech-to-text](#seamlessm4t-v1-speech-to-text) | `seamless_m4t` |
 | [SeamlessM4T v2 speech-to-text](#seamlessm4t-v2-speech-to-text) | `seamless_m4t_v2` |
 | [SpeechT5 ASR](#speecht5-asr) | `speecht5` |
-| Wav2Vec2 and HuBERT CTC, [Wav2Vec2 keyword spotting](#wav2vec2-keyword-spotting), [HuBERT audio classification](#hubert-audio-classification) | `wav2vec2`, `hubert` |
+| [Wav2Vec2 encoder](#wav2vec2-encoder), Wav2Vec2 and HuBERT CTC, [Wav2Vec2 keyword spotting](#wav2vec2-keyword-spotting), [HuBERT frame features](#hubert-frame-features), [HuBERT audio classification](#hubert-audio-classification) | `wav2vec2`, `hubert` |
 | [LASR CTC](#lasr-ctc) | `lasr_ctc` |
-| Wav2Vec2-BERT CTC | `wav2vec2-bert` |
+| [Wav2Vec2-BERT encoder](#wav2vec2-bert-encoder) and CTC | `wav2vec2-bert` |
 | Wav2Vec2-Conformer CTC | `wav2vec2-conformer` |
-| Data2Vec Audio CTC | `data2vec-audio` |
-| UniSpeech CTC | `unispeech` |
-| [UniSpeech-SAT CTC](#unispeech-sat-ctc), [UniSpeech-SAT XVector](#unispeech-sat-xvector), [diarization](#unispeech-sat-diarization) | `unispeech-sat` |
+| [Data2Vec Audio encoder and CTC](#data2vec-audio-ctc) | `data2vec-audio` |
+| [UniSpeech CTC](#unispeech-ctc), [encoder](#unispeech-encoder) | `unispeech` |
+| [UniSpeech-SAT CTC](#unispeech-sat-ctc), [encoder](#unispeech-sat-encoder), [UniSpeech-SAT XVector](#unispeech-sat-xvector), [diarization](#unispeech-sat-diarization) | `unispeech-sat` |
 | MPT | `mpt` |
 | Muse Glimmer | `muse_glimmer` |
 | MusicGen and MusicGen Melody | `musicgen`, `musicgen_melody`, `musicgen_decoder`, `musicgen_melody_decoder` |
@@ -320,9 +320,9 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | Qwen3 ASR | `qwen3_asr` |
 | [Fun-ASR-Nano](#fun-asr-nano) | `fun_asr_nano` |
 | [Granite Speech 5.0 TurboCTC](#granite-speech-50-turboctc) | `granite_speech5_ctc` |
-| [SEW CTC](#sew-ctc) | `sew` |
-| [SEW-D CTC](#sew-d-ctc) | `sew-d` |
-| [WavLM CTC](#wavlm-ctc), [WavLM XVector](#wavlm-xvector), [WavLM frame classification](#wavlm-frame-classification) | `wavlm` |
+| [SEW CTC and encoder features](#sew-ctc) | `sew` |
+| [SEW-D CTC and encoder features](#sew-d-ctc) | `sew-d` |
+| [WavLM encoder](#wavlm-encoder), [WavLM CTC](#wavlm-ctc), [WavLM XVector](#wavlm-xvector), [WavLM frame classification](#wavlm-frame-classification) | `wavlm` |
 | Whisper audio-to-text, standalone decoder and audio classification | `whisper` |
 | T5 and FLAN-T5 | `t5` |
 | mT5 | `mt5` |
@@ -1828,6 +1828,19 @@ prediction errors over those positions. Use dictionaries containing
 72 attention and MLP projections in the 12 encoder blocks. The patch
 embedding, normalization layers and complete reconstruction decoder stay dense.
 
+For standalone features, use a local copy of Base and set
+`"architectures": ["ViTMAEModel"]` in `config.json`. Keep the processor
+configuration with the weights. Load the directory with
+`model = GPTQModel.load(path, device="cpu")` and pass the same pixels and
+noise as above. At the default masking ratio, `output.last_hidden_state`
+contains the class token followed by 49 visible patches in noise order. Set
+`"mask_ratio": 0.0` in the encoder configuration and pass ascending noise
+values to retain all 196 patches in image order.
+`output.ids_restore` maps each original patch position to its shuffled rank.
+`output.mask` is one for each hidden patch. Encoder-only exports omit the
+reconstruction decoder. Use explicit noise for reproducible comparisons
+before and after quantization.
+
 ### X-CLIP Base
 
 Load [Microsoft X-CLIP Base](https://huggingface.co/microsoft/xclip-base-patch32/tree/a2e27a78a2b5d802e894b8a1ef14f3a8ce490963) with `model = GPTQModel.load("microsoft/xclip-base-patch32", device="cpu")`.
@@ -2284,6 +2297,13 @@ with `model = GPTQModel.load("google/vit-hybrid-base-bit-384", device="cpu")`.
 For a PIL image, `model(**model.processor(image)).logits` returns ImageNet
 class scores. The processor resizes the shorter side to 384 pixels and
 takes a square center crop.
+
+For standalone features, set `"architectures": ["ViTHybridModel"]` in a
+local copy of this release's `config.json` alongside the weights and processor
+settings. Load that directory with `GPTQModel.load` and read
+`model(**model.processor(image)).last_hidden_state`. Each image yields
+577 vectors of width 768, with the class token followed by 576 patch tokens.
+The encoder omits the classifier and has no pooling layer.
 
 For calibration, provide a list of `dict(model.processor(image))` samples.
 GPTQ and plain AWQ pack the six linear projections in each of 12 ViT
@@ -4078,6 +4098,19 @@ frontend, acoustic encoder, and tied token embedding and output head stay
 in floating point. Calibrate with one waveform and `text_target` transcript
 per row, or provide `decoder_input_ids` with processor-prepared waveforms.
 
+### HuBERT frame features
+
+A checkpoint declaring `"architectures": ["HubertModel"]` returns frame
+features in `model(**inputs).last_hidden_state` with shape
+`[batch, frames, hidden_size]`. Use the waveform processor at 16 kHz.
+No tokenizer or transcript is needed.
+
+To extract features from the SUPERB release below, set that architecture in
+a local copy of `config.json` alongside the weights and processor settings.
+The loader accepts the released `hubert.` prefix and ignores the emotion
+head. GPTQ and plain AWQ pack six projections per block and save a standalone
+encoder with unprefixed keys. Keep the original config for emotion prediction.
+
 ### HuBERT audio classification
 
 [SUPERB HuBERT Base ER](https://huggingface.co/superb/hubert-base-superb-er/tree/bac0e14e92f7f9fd56671c5060e572e883cad667)
@@ -4103,6 +4136,32 @@ print(model.model.config.id2label[label])
 GPTQ and AWQ pack six linear layers in each of the 12 encoder blocks. The
 convolutional front end, learned mixture of 13 hidden states, projector and
 classifier stay dense. Calibration uses waveform batches without transcripts.
+
+### Wav2Vec2 encoder
+
+Use a checkpoint with `architectures` set to `["Wav2Vec2Model"]` to extract
+frame representations without loading a tokenizer. For example, make a local
+copy of [SUPERB keyword spotting](https://huggingface.co/superb/wav2vec2-base-superb-ks/tree/372e0486cd83e6f0c05c20a27262e9ca09450d24)
+and change that field in its `config.json`. Keep the processor metadata and
+weights. The loader accepts both bare and `wav2vec2.`-prefixed weights and
+ignores the classifier. Use `convert_bin=True` for the original PyTorch ZIP.
+
+```python
+from gptqmodel import GPTQModel
+
+
+def extract_frames(waveform, checkpoint="./wav2vec2-encoder"):
+    model = GPTQModel.load(checkpoint, convert_bin=True)
+    inputs = model.processor(audio=waveform, sampling_rate=16_000).to(model.model.device)
+    output = model(**inputs)
+    return output.last_hidden_state, output.extract_features
+```
+
+For one second of mono audio, this checkpoint produces 49 frames with 768
+contextual features and 512 normalized convolution features each. Calibrate
+with one processed waveform per row. GPTQ and plain AWQ pack the four
+attention projections and two feed-forward projections per block. The
+waveform frontend and position convolution remain dense.
 
 <a id="wav2vec2-ctc"></a>
 
@@ -4153,6 +4212,33 @@ text = model.processor.batch_decode(ids, skip_special_tokens=True)
 The public Ghana and Ghana v2 checkpoints both use safetensors.
 [Ghana](https://huggingface.co/samwell/medasr-ghana) · [Ghana v2](https://huggingface.co/samwell/medasr-ghana-v2)
 
+### Wav2Vec2-BERT encoder
+
+Use `"architectures": ["Wav2Vec2BertModel"]` in the checkpoint configuration
+for standalone acoustic features. For example, set the `architectures` field
+in a local copy of the [English CV16 release](https://huggingface.co/hf-audio/wav2vec2-bert-CV16-en/tree/be3a861666d0d9379e1409e9d9f44fc98e535a1a).
+Keep the original safetensors and processor configuration. The encoder
+accepts bare or `wav2vec2_bert.`-prefixed weights and skips the CTC head.
+It needs no vocabulary or tokenizer.
+
+```python
+from gptqmodel import GPTQModel
+
+
+def encode_speech(checkpoint, waveform):
+    model = GPTQModel.load(checkpoint)
+    inputs = model.processor(audio=waveform, sampling_rate=16_000).to(model.model.device)
+    output = model(**inputs)
+    return output.last_hidden_state, output.extract_features
+```
+
+For one second of 16 kHz mono audio, CV16 produces 49 normalized input
+frames of width 160 in `extract_features` and 25 contextual frames of
+width 1024 after the adapter in `last_hidden_state`. GPTQ and plain AWQ
+target the four attention and four feed-forward linears per block. Calibrate
+with processed waveforms. The projection, relative-key embeddings,
+convolutions and adapter stay dense.
+
 ### Wav2Vec2-BERT CTC
 
 The released CV16 English and Cantonese checkpoints support native CTC
@@ -4182,7 +4268,24 @@ GPTQ and plain AWQ pack eight linears per encoder block. The feature projection,
 relative-key embeddings, convolution branches, subsampling adapter, and CTC
 head stay dense. Calibrate with one processed waveform per row.
 
+### Wav2Vec2-Conformer encoder
+
+To extract acoustic features from a [Conformer CTC release](#wav2vec2-conformer-ctc),
+set `"architectures": ["Wav2Vec2ConformerModel"]` in a local copy of
+`config.json` alongside the weights and preprocessor configuration. Load the
+directory with `model = GPTQModel.load(local_path)`. The original configuration
+continues to select the CTC head.
+
+Use `inputs = model.processor(waveforms, sampling_rate=16000)` with mono audio.
+Keep the padding mask for clips of different lengths. `model(**inputs)` returns
+normalized frontend features in `extract_features` and contextual frames in
+`last_hidden_state`. Use the processor batches for calibration. GPTQ and plain
+AWQ pack eight projections per block and retain the convolution branches,
+BatchNorm statistics and relative or rotary position parameters.
+
 ### Wav2Vec2-Conformer CTC
+
+For acoustic features without transcript decoding, see the [standalone encoder](#wav2vec2-conformer-encoder).
 
 The two Large LibriSpeech releases support native CTC inference, GPTQ, and
 plain AWQ. Enable `convert_bin=True` on the first load of the
@@ -4226,6 +4329,20 @@ The composite processor follows the released attention-mask setting. Pass
 GPTQ and plain AWQ pack six linears per encoder block. The waveform frontend,
 five positional convolutions, and CTC head stay dense.
 
+### Data2Vec Audio encoder
+
+For frame features, use a local copy of the
+[Base checkpoint](https://huggingface.co/facebook/data2vec-audio-base-960h/tree/32331f3123e703528918aa688a9a38232d58c872)
+and set `"architectures": ["Data2VecAudioModel"]` in its `config.json`.
+Keep `preprocessor_config.json` alongside the weights. Load the directory with
+`GPTQModel.load(path, convert_bin=True)` for the original PyTorch ZIP file.
+The encoder loads the acoustic weights and ignores the CTC head. It accepts
+16 kHz audio through `model.processor` without a tokenizer.
+Use `model(**inputs).last_hidden_state` for contextual frames and
+`model(**inputs).extract_features` for normalized convolutional features.
+GPTQ and plain AWQ pack six linears per layer. The frontend and stacked
+positional convolutions remain dense.
+
 ### UniSpeech CTC
 
 The Spanish and French UniSpeech releases take 16 kHz audio and produce
@@ -4254,6 +4371,34 @@ flowchart LR
     C --> D["Use the native audio processor"]
     D --> E["Acoustic encoder and CTC frame IDs"]
     E --> F["Tokenicer phoneme decode"]
+```
+
+### UniSpeech encoder
+
+To extract features from the [Spanish release](https://huggingface.co/microsoft/unispeech-1350-en-168-es-ft-1h),
+set `"architectures": ["UniSpeechModel"]` in a local copy of `config.json`
+alongside the checkpoint and preprocessor assets. Load the directory with
+`model = GPTQModel.load(local_path, convert_bin=True)`. For a 16 kHz mono
+waveform, call `batch = model.processor(waveform, sampling_rate=16000)`,
+then `output = model(**batch)`. Each frame has 512 normalized convolution
+features in `output.extract_features` and 1,024 contextual features in
+`output.last_hidden_state`. This path skips the phoneme tokenizer and CTC
+head. GPTQ and plain AWQ pack 144 projections across 24 encoder blocks.
+
+Previously every UniSpeech checkpoint reached CTC validation. Dense and
+packed loads now use the same architecture check.
+
+```mermaid
+flowchart TD
+    A["local_model_loader_for_config and select_model_definition"] --> B{"unispeech_definition receives only UniSpeechModel?"}
+    B -->|Yes| C["UniSpeechEncoderQModel"]
+    C --> D["Wav2Vec2AudioProcessor and UniSpeechModel"]
+    B -->|No| E["UniSpeechCTCQModel"]
+    E --> F{"DecoderCheckpointLoader accepts the architecture?"}
+    F -->|Yes| G["UniSpeechProcessor and UniSpeechForCTC"]
+    F -->|No| H["Reject mismatched checkpoint"]
+    classDef error fill:#fee,color:#500,stroke:#b00
+    class H error
 ```
 
 ### UniSpeech-SAT CTC
@@ -4306,16 +4451,28 @@ original waveform. The two speaker slots are local to the recording.
 GPTQ and plain AWQ pack 72 encoder projections. The frontend, learned layer
 mixture and frame classifier stay dense.
 
-<details>
-<summary>How UniSpeech-SAT selects a task head</summary>
+### UniSpeech-SAT encoder
 
-The previous loader treated frame classification as a CTC mismatch.
-Dense and packed loads now select the waveform processor and output
-head from the checkpoint architecture.
+To extract features from [Base Plus SV](https://huggingface.co/microsoft/unispeech-sat-base-plus-sv/tree/a492b4bf41b1bd2fa6e6d07c6eae573b3f711b66),
+copy the checkpoint locally and set `"architectures": ["UniSpeechSatModel"]`
+in the copy's `config.json`. Load it with
+`model = GPTQModel.load(local_path, convert_bin=True)`. The waveform processor
+accepts 16 kHz mono audio. Pass its batch to `model(**batch)` for
+`extract_features` and `last_hidden_state`. The speaker head is ignored.
+GPTQ and plain AWQ pack six projections per block and keep the frontend dense.
+The original configuration still loads the XVector head.
+
+<details>
+<summary>How UniSpeech-SAT selects an encoder or task head</summary>
+
+Dense and packed loads use the same architecture selector. Previously,
+a standalone encoder reached the CTC architecture check and failed.
 
 ```mermaid
 flowchart TD
     A["local_model_loader_for_config and select_model_definition"] --> B{"Single architecture in unispeech_sat_definition"}
+    B -->|UniSpeechSatModel| K["UniSpeechSatEncoderQModel"]
+    K --> L["Wav2Vec2AudioProcessor and UniSpeechSatModel"]
     B -->|UniSpeechSatForAudioFrameClassification| I["UniSpeechSatFrameClassificationQModel"]
     I --> J["Wav2Vec2AudioProcessor and UniSpeechSatForAudioFrameClassification"]
     B -->|UniSpeechSatForXVector| C["UniSpeechSatXVectorQModel"]
@@ -4413,6 +4570,14 @@ GPTQ and plain AWQ pack six linears per acoustic Transformer layer. The
 waveform frontend, strided position convolution, upsampling projection, and
 CTC head stay dense. Supply processor batches as calibration rows.
 
+For standalone features, load a checkpoint with `"architectures": ["SEWModel"]`
+in `config.json`. To use the Tiny release this way, change that field in a
+local copy and pass its directory to `GPTQModel.load`. Both bare weights and
+`sew.`-prefixed weights work. The audio processor needs no vocabulary. Read
+`model(**inputs).last_hidden_state` for the restored frame sequence. An
+incomplete final squeeze window yields zero-padded frames. The standalone
+export omits the CTC head and keeps the same six packed projections per layer.
+
 ### SEW-D CTC
 
 The ASAPP Tiny and Mid-K127 safetensors accept 16 kHz mono waveforms. Tokenicer
@@ -4432,6 +4597,13 @@ Supply processor batches as calibration rows. GPTQ and plain AWQ pack the
 six attention and MLP projections per acoustic Transformer layer. The
 waveform frontend, strided position convolution, relative embedding table,
 frame restoration projection, and CTC head stay dense.
+
+For standalone acoustic features, set `"architectures": ["SEWDModel"]` in
+the `config.json` of a local copy of the Tiny release. Pass its directory
+to `GPTQModel.load` and use the same waveform processor. Read
+`model(**inputs.to(model.model.device)).last_hidden_state` for the restored
+frames. Both bare and `sew_d.`-prefixed weights are supported. The standalone
+model uses eager relative attention and loads without a vocabulary or CTC head.
 
 ### WavLM CTC
 
@@ -4456,6 +4628,21 @@ waveforms and uses Tokenicer for CTC decoding. GPTQ and plain AWQ pack six
 linears per encoder block. The waveform frontend, position convolutions,
 shared relative position table, per-layer attention gates, and CTC head stay
 dense.
+
+### WavLM encoder
+
+For standalone acoustic features, load a checkpoint whose `config.json`
+declares `"architectures": ["WavLMModel"]`. To use the encoder from
+[Base Plus SV](#wavlm-xvector), set that field in a separate local copy and
+call `model = GPTQModel.load(local_path, convert_bin=True)`. The original
+configuration continues to select the speaker head.
+
+Pass 16 kHz mono waveforms to `inputs = model.processor(waveforms, sampling_rate=16000)`
+and retain the padding mask. `model(**inputs)` returns normalized convolutional
+features in `extract_features` and contextual frames in `last_hidden_state`.
+Calibration uses the same processor batches. GPTQ and plain AWQ pack six
+attention and MLP projections per block. The frontend, shared relative
+position table and per-layer gates stay dense.
 
 ### WavLM XVector
 

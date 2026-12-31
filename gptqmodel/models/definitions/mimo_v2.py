@@ -9,6 +9,7 @@ import os
 import torch
 from torch import nn
 
+from gptqmodel import capabilities as caps
 from gptqmodel.models.moe_lifecycle import GateUpDownMoELifecycleHooks
 
 from ...utils.device import get_device
@@ -32,6 +33,9 @@ def _replay_positions_match(position_ids, seq_len: int) -> bool:
 
 
 class MimoV2QModel(BaseQModel):
+    TRAITS = frozenset({caps.TRAIT.MOE, caps.TRAIT.CAUSAL})
+    SUPPORTS = caps.SDPA
+
     awq_groups_from_tree_order = True
 
     loader = LocalModelLoader(

@@ -27,7 +27,11 @@ short tail.
 the `(64 columns x 4 lanes)` tile as if transposed, so the lane index mixes with
 the low six column bits. Decoding scatters each nibble back with the inverse of
 that mapping (`_awq_gemv_fast_k_order` + a scatter in
-`gptqmodel/utils/model_dequant.py:1673`).
+`gptqmodel/utils/model_dequant.py`).  The decoder now reads the packed INT16
+words as bytes, extracts both nibbles per byte into a bounded output-row tile,
+and scatters one output lane at a time into the FP32 weight; no full INT32
+packed, nibble-stack, or code planes are materialized beside the weight.  See
+[GEMV_FAST decode intermediate-plane tiling](kernel-scratch-lifecycle.md#gemv_fast-decode-intermediate-plane-tiling).
 
 ## Flow
 

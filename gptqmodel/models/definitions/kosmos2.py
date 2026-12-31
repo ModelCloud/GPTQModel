@@ -4,6 +4,8 @@
 
 from collections.abc import Mapping
 
+from gptqmodel import capabilities as caps
+
 from ...utils.model import MODALITY
 from ..base import BaseQModel
 from ..local import LocalModelLoader
@@ -12,6 +14,9 @@ from ._vlm_calibration import finalize_conversation_batches, pop_conversation_ca
 
 
 class Kosmos2QModel(BaseQModel):
+    TRAITS = frozenset({caps.TRAIT.VISION})
+    SUPPORTS = caps.SDPA
+
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.kosmos2.configuration.Kosmos2Config",
         model_class="gptqmodel.models.ports.kosmos2.modeling.Kosmos2ForConditionalGeneration",

@@ -5,6 +5,8 @@ from typing import Any, Dict, Optional
 
 import torch
 
+from gptqmodel import capabilities as caps
+
 from ...nn_modules.hooked_linear import StopForward
 from ...utils.device import get_device
 from ...utils.model import move_to
@@ -120,6 +122,9 @@ class K2HorizonMoELifecycleHooks(GateUpDownMoELifecycleHooks):
 
 class K2HorizonQModel(BaseQModel):
     """GPT-QModel definition for K2 Horizon dense and MoVA checkpoints."""
+    TRAITS = frozenset({caps.TRAIT.MOE, caps.TRAIT.CAUSAL})
+    SUPPORTS = caps.SDPA_FLEX | caps.FLASH
+
 
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.k2_horizon.configuration_k2_horizon.K2HorizonConfig",

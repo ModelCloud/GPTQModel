@@ -620,7 +620,7 @@ Previously, `GPTQModel.load(src, attn_implementation="sdpa")` passed a string
 directly to the loader. That keyword now raises `TypeError`, even when set to
 `None`. Select a backend with an `AttnConfig` subclass for dense or packed
 checkpoints. `SDPAttn()` selects scaled dot product attention (`sdpa`).
-Use `EagerAttn()` for eager attention or `Flash2Attn()` for FlashAttention 2.
+See [attention selection](attention-support.md) for eager, FlexAttention and FlashAttention 2, 3 and 4 presets.
 
 ```python
 from gptqmodel import GPTQModel, SDPAttn

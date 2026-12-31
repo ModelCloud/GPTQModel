@@ -11,6 +11,8 @@ cannot be quantized by the ordinary looper. Native Transformers 5.22
 different tree: ``self_attn`` plus ``mlp.experts``/``mlp.shared_experts``.
 """
 
+from gptqmodel import capabilities as caps
+
 from ..base import BaseQModel
 from ..local import LocalModelLoader
 from ..moe_lifecycle import GateUpDownMoELifecycleHooks
@@ -55,6 +57,9 @@ _LAYER_MODULES = {
 
 class KimiLinearNativeQModel(BaseQModel):
     """Quantize native ``KimiLinearForCausalLM`` with the ordinary GPTQ looper."""
+    TRAITS = frozenset({caps.TRAIT.MOE})
+    SUPPORTS = caps.SDPA_FLEX | caps.FLASH
+
 
     # auto.py dispatches non-K3 ``kimi_linear`` configs here (not through
     # MODEL_MAP), so this class needs its own package-owned loader: the vendored

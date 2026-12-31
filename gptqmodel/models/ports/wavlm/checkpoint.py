@@ -3,6 +3,7 @@
 """Bind the released WavLM gate tensors and the shared relative bias table."""
 
 from ..wav2vec2.checkpoint import checkpoint_key as acoustic_checkpoint_key
+from ..wav2vec2.checkpoint import encoder_checkpoint_key as acoustic_encoder_checkpoint_key
 
 
 def checkpoint_key(name):
@@ -13,3 +14,7 @@ def checkpoint_key(name):
     if name.endswith(".attention.gru_rel_pos_const"):
         name = name.removesuffix("gru_rel_pos_const") + "relative_position_gate.scale"
     return acoustic_checkpoint_key(name)
+
+
+def encoder_checkpoint_key(name):
+    return acoustic_encoder_checkpoint_key(name, prefix="wavlm", normalize=checkpoint_key)

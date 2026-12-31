@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Quantize YOLOS encoder projections."""
 
+from gptqmodel import capabilities as caps
+
 from ..local import DecoderCheckpointLoader, LocalModelLoader
 from ..ports.vit.checkpoint import checkpoint_key
 from ..ports.yolos.checkpoint import feature_key
@@ -10,6 +12,9 @@ from .vit_msn import ViTMSNQModel
 
 
 class YolosQModel(ViTQModel):
+    TRAITS = frozenset({caps.TRAIT.VISION})
+    SUPPORTS = caps.SDPA
+
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.yolos.configuration.YolosConfig",
         model_class="gptqmodel.models.ports.yolos.modeling.YolosForObjectDetection",
@@ -21,6 +26,9 @@ class YolosQModel(ViTQModel):
 
 
 class YolosFeaturesQModel(ViTMSNQModel):
+    TRAITS = frozenset({caps.TRAIT.VISION})
+    SUPPORTS = caps.SDPA
+
     loader = DecoderCheckpointLoader(
         config_class=YolosQModel.loader.config_class,
         model_class="gptqmodel.models.ports.yolos.modeling.YolosModel",

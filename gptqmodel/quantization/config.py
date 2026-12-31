@@ -46,6 +46,11 @@ from .affinequant_codec import (
 from .affinequant_codec import (
     SUPPORTED_BITS as AFFINEQUANT_SUPPORTED_BITS,
 )
+from .aqlm_codec import (
+    AQLM_CODE_LAYOUT_PAIRED12,
+    AQLM_CODE_LAYOUT_SIGNED,
+    validate_code_layout,
+)
 from .cdquant_codec import CDQUANT_BITS, CDQUANT_LAYOUT_VERSION
 from .cptc import CPTC_CODEBOOK_BF16, CPTC_CODEBOOK_E2M5, CPTCSpec, validate_codebook_format
 from .duquant_codec import (
@@ -2669,20 +2674,25 @@ class HessianConfig:
 _MSE_BUDGET_UNITS = {"K": 10, "M": 20, "G": 30}
 
 
-def _normalize_budget_bytes(value: Union[int, str, None], field_name: str) -> Optional[int]:
+def _normalize_budget_bytes(
+    value: Union[int, str, None],
+    field_name: str,
+    *,
+    owner: str = "MSEConfig",
+) -> Optional[int]:
     """Normalize a workspace budget to bytes.
 
     ``int`` is a byte count; a string may carry a ``K``/``M``/``G`` postfix
-    (``"256M"``, ``"1G"``) with an optional trailing ``B``. ``None`` keeps the
-    device-derived default.
+    (``"256M"``, ``"1G"``) with an optional trailing ``B``. ``None`` leaves
+    the owning configuration's default resolution in place.
     """
     if value is None:
         return None
     if isinstance(value, bool):
-        raise ValueError(f"MSEConfig: `{field_name}` must be bytes (int) or a '256M'/'1G' string.")
+        raise ValueError(f"{owner}: `{field_name}` must be bytes (int) or a '256M'/'1G' string.")
     if isinstance(value, int):
         if value < 0:
-            raise ValueError(f"MSEConfig: `{field_name}` must be a non-negative amount of bytes.")
+            raise ValueError(f"{owner}: `{field_name}` must be a non-negative amount of bytes.")
         return value
     if isinstance(value, str):
         text = value.strip().upper()
@@ -2693,7 +2703,7 @@ def _normalize_budget_bytes(value: Union[int, str, None], field_name: str) -> Op
             text = text[:-1]
         if text.isdigit():
             return int(text) << unit
-    raise ValueError(f"MSEConfig: `{field_name}` must be bytes (int) or a '256M'/'1G' string.")
+    raise ValueError(f"{owner}: `{field_name}` must be bytes (int) or a '256M'/'1G' string.")
 
 
 #: Exponent of the automatic, input-weighted search. With the input energy as
@@ -2728,13 +2738,17 @@ class MSEConfig:
     memory: the AWQ path sizes several scratch buffers independently, and a
     single candidate or minimum product tile can exceed the target.
 
-    ``None`` selects a device-derived default (16 MiB on CPU, 256 MiB on GPU);
-    ``0`` forces single-candidate chunking (and one-token product tiles for
-    AWQ). When the active caching allocator pins ``max_split_size_mb``, the AWQ
-    clip budget is additionally capped just below that size so its scratch
-    segments stay splittable; that cap only changes chunk sizes, never the
-    selected bounds. These settings only affect calibration-time scratch, never
-    the stored quantized weights.
+    ``None`` selects a device-derived default: the shrink grid uses 16 MiB on
+    CPU and 32 MiB on GPU, while the AWQ clip grid uses 16 MiB on CPU and
+    256 MiB on GPU. The shrink grid's GPU default fits the per-group candidate
+    plane in cache and measured faster than the larger 256 MiB chunk on an
+    RTX 4090 while keeping the selected grid bitwise identical. ``0`` forces
+    single-candidate chunking (and one-token product tiles for AWQ). When the
+    active caching allocator pins ``max_split_size_mb``, the AWQ clip budget is
+    additionally capped just below that size so its scratch segments stay
+    splittable; that cap only changes chunk sizes, never the selected bounds.
+    These settings only affect calibration-time scratch, never the stored
+    quantized weights.
     """
 
     norm: Optional[float] = field(
@@ -2786,13 +2800,20 @@ class MSEConfig:
 
     @staticmethod
     def resolve_budget_bytes(budget: Optional[int], device: torch.device) -> int:
-        """Resolve a byte budget; ``None`` uses the device default."""
+        """Resolve the AWQ clip-grid byte budget; ``None`` uses the device default."""
         if budget is None:
             budget = (16 if device.type == "cpu" else 256) << 20
         return budget
 
+    @staticmethod
+    def resolve_grid_budget_bytes(budget: Optional[int], device: torch.device) -> int:
+        """Resolve the GPTQ/QQQ shrink-grid byte budget; ``None`` uses the device default."""
+        if budget is None:
+            budget = (16 if device.type == "cpu" else 32) << 20
+        return budget
+
     def grid_budget_bytes(self, device: torch.device) -> int:
-        return self.resolve_budget_bytes(self.grid_budget, device)
+        return self.resolve_grid_budget_bytes(self.grid_budget, device)
 
     def clip_grid_budget_bytes(self, device: torch.device) -> int:
         return self.resolve_budget_bytes(self.clip_grid_budget, device)
@@ -7466,6 +7487,7 @@ def _default_damp_auto_increment(method: METHOD) -> float:
         return 0.0
     if method in (
         METHOD.ADMMQ,
+        METHOD.AQLM,
         METHOD.QUANTEASE,
         METHOD.SIGNROUND,
         METHOD.VQROUND,
@@ -7759,6 +7781,7 @@ _ADMMQ_SOLVER_FIELDS = (
 _QUANTEASE_SOLVER_FIELDS = (
     "rounds",
     "relax_projection",
+    "fixed_point_stop",
 )
 # SignRound training controls. They only change calibration math and are
 # restored from `meta` on reload.
@@ -8507,6 +8530,12 @@ _UNAPPLIED_OPTION_RULES = (
         _damp_auto_increment_requested,
         "ADMM-Q damps the Hessian once with `damp_percent` and runs no incremental damp-recovery grid; "
         "leave `damp_auto_increment=0` (the default).",
+    ),
+    (
+        METHOD.AQLM,
+        "damp_auto_increment",
+        _damp_auto_increment_requested,
+        "AQLM does not run incremental damp recovery; leave `damp_auto_increment=0` (the default).",
     ),
     (
         METHOD.QUANTEASE,
@@ -12576,6 +12605,7 @@ class QuantEaseConfig(GPTQConfig):
     format: FORMAT = field(default=FORMAT.GPTQ)
     rounds: int = field(default=25)
     relax_projection: bool = field(default=True)
+    fixed_point_stop: bool = field(default=False)
 
     _METHOD = METHOD.QUANTEASE
     _META_FIELDS = _QUANTEASE_SOLVER_FIELDS
@@ -14300,6 +14330,7 @@ class AQLMConfig(GPTQConfig):
     kmeans_iters: int = field(default=10)
     kmeans_seed: int = field(default=42)
     kmeans_sample_limit: int = field(default=4096)
+    layout_version: str = field(default=AQLM_CODE_LAYOUT_SIGNED)
 
     _METHOD = METHOD.AQLM
     _EXPORT_FORMATS = AQLM_EXPORT_FORMATS
@@ -14322,6 +14353,7 @@ class AQLMConfig(GPTQConfig):
         "kmeans_iters",
         "kmeans_seed",
         "kmeans_sample_limit",
+        "layout_version",
     )
 
     def _derive_bits(self) -> int:
@@ -14398,6 +14430,7 @@ class AQLMConfig(GPTQConfig):
             "nbits_per_codebook": int(self.nbits_per_codebook),
             "in_group_size": int(self.in_group_size),
             "out_group_size": int(self.out_group_size),
+            "layout_version": self.layout_version,
         }
 
     def _update_output_payload(self, out: Dict[str, Any]) -> None:
@@ -14405,12 +14438,17 @@ class AQLMConfig(GPTQConfig):
 
     def calculate_bits_per_weight(self):
         nominal = self._derive_bits()
-        container_bits = 8 * ((self.nbits_per_codebook + 7) // 8)
-        index_rate = self.num_codebooks * container_bits / self.in_group_size
+        if self.layout_version == AQLM_CODE_LAYOUT_PAIRED12:
+            index_bits = self.num_codebooks * self.nbits_per_codebook
+        else:
+            container_bits = 8 * ((self.nbits_per_codebook + 7) // 8)
+            index_bits = self.num_codebooks * container_bits
+        index_rate = index_bits / self.in_group_size
         log.info(
             f"AQLM nominal rate: {nominal} bpw "
             f"({self.num_codebooks} x {self.nbits_per_codebook} / {self.in_group_size}); "
-            f"stored code-index width: {index_rate:g} bpw before shared codebooks and row scales"
+            f"stored code-index width ({self.layout_version}): {index_rate:g} bpw "
+            "before shared codebooks and row scales"
         )
 
     def __post_init__(self):
@@ -14461,6 +14499,11 @@ class AQLMConfig(GPTQConfig):
                 f"{sorted(AQLM_CODEBOOK_RECIPES)}; got "
                 f"({self.num_codebooks}, {self.nbits_per_codebook})."
             )
+        self.layout_version = validate_code_layout(
+            self.layout_version,
+            bits=self.nbits_per_codebook,
+            num_codebooks=self.num_codebooks,
+        )
         if self.in_group_size not in AQLM_GROUP_SIZES:
             raise ValueError(
                 f"AQLMConfig: `in_group_size` must be one of {AQLM_GROUP_SIZES}, "
@@ -14507,7 +14550,6 @@ class AQLMConfig(GPTQConfig):
         self.group_size = self.in_group_size
         if self.damp_percent is None:
             self.damp_percent = 0.0
-        self.damp_auto_increment = 0.0
         super().__post_init__()
 
 
@@ -14940,6 +14982,13 @@ class SqueezeLLMConfig(PreProcessorConfig):
     outlier_iqr_range: float = field(default=1.5)
     max_iters: int = field(default=50)
     layout_version: str = field(default=SQUEEZELLM_LAYOUT_VERSION)
+    fisher_accumulator_bytes: Optional[Union[int, str]] = field(
+        default=None,
+        metadata={
+            "help": "Resident FP32 Fisher accumulator budget in bytes "
+                    "(int or '256M'/'1G'); None uses at least 1 GiB and fits the largest projection"
+        },
+    )
 
     _METHOD = METHOD.SQUEEZELLM
     _EXPORT_FORMATS = SQUEEZELLM_EXPORT_FORMATS
@@ -15010,6 +15059,15 @@ class SqueezeLLMConfig(PreProcessorConfig):
             raise ValueError(
                 f"{owner}: `layout_version` must be {SQUEEZELLM_LAYOUT_VERSION!r}, "
                 f"got {self.layout_version!r}."
+            )
+        self.fisher_accumulator_bytes = _normalize_budget_bytes(
+            self.fisher_accumulator_bytes,
+            "fisher_accumulator_bytes",
+            owner=owner,
+        )
+        if self.fisher_accumulator_bytes is not None and self.fisher_accumulator_bytes <= 0:
+            raise ValueError(
+                f"{owner}: `fisher_accumulator_bytes` must be a positive byte count."
             )
         super().__post_init__()
 
@@ -16592,7 +16650,7 @@ class AffineQuantConfig(GPTQConfig):
     block output. A banded gradual mask limits off-diagonal updates during
     optimization, and the final inverse is validated before packing. The checkpoint layout
     ``affinequant-v1`` stores packed group codes, FP16 scales/zero points, the
-    FP16 inverse transform and shift, and the folded FP32 bias.
+    FP16 inverse matrix or diagonal vector, FP16 shift, and folded FP32 bias.
     """
 
     method: METHOD = field(default=METHOD.AFFINEQUANT)
@@ -16774,7 +16832,11 @@ class AffineQuantConfig(GPTQConfig):
             )
 
     def quant_linear_init_kwargs(self) -> Dict[str, Any]:
-        return {"kernel": resolve_kernel_config(self)}
+        return {
+            "kernel": resolve_kernel_config(self),
+            "layout_version": self.layout_version,
+            "use_matrix": bool(self.use_matrix),
+        }
 
 
 DUQUANT_VALID_BITS: Tuple[int, ...] = tuple(DUQUANT_SUPPORTED_BITS)

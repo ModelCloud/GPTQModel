@@ -86,3 +86,52 @@ scale vector or contiguous operand copy is retained after the call.
 See
 [BitsAndBytes Triton 4-bit GEMM scratch](kernel-scratch-lifecycle.md#bitsandbytes-triton-4-bit-gemm-scratch)
 for the old/new diagrams, measured peaks and the benchmark script.
+
+## Wide-bias fallback scratch
+
+When the stored bias is wider than the compute dtype (for example an FP32
+bias on an FP16 4-bit layer), `BitsAndBytesLinear.forward` cannot narrow the
+bias before the reduction.  The old fallback called `dequantize_weight()` and
+`linear_wide_bias`, materializing the full dense weight and FP32 product plane
+on every call.  The fallback now keeps the wide bias exact without that full
+staging:
+
+- Up to 2 decode rows, plus 3-4 rows for layers whose full weight is at least
+  64 MiB, on NVIDIA CUDA with FP16 compute and an FP32 1-D bias: the vendor
+  `matmul_4bit` takes an FP32 activation and the stored FP32 bias, accumulates
+  in FP32, and casts once to the input dtype.  No dense weight is materialized.
+  Grad-enabled calls keep the differentiable full path.
+- Larger output widths (`out_features > 4096`) whose full weight is at least
+  48 MiB: `dequantize_4bit_rows` decodes aligned output-row tiles directly from
+  the packed bytes and block scales, and `linear_wide_bias_tiled` adds the
+  FP32 bias once per row chunk before rounding the output.  Decode uses a
+  4096-column tile (6144 on Blackwell); Ada prefill uses a 2048-column tile,
+  and the tile is capped at 64 MiB.  Blackwell prefill and unmeasured device
+  families keep the full-weight path.
+- Smaller layers, non-tileable bias shapes, FP64 bias and the remaining shapes
+  keep the full-weight fallback; splitting them did not beat the full GEMM.
+
+`dequantize_4bit_rows` uses the native compressed-scale decode helper on
+NVIDIA CUDA and rebuilds a bounded nested `QuantState` for CPU and ROCm.  The
+forward dispatch itself selects row tiling only on measured Ada and Blackwell
+families, so CPU and ROCm forwards retain the full path.  No tile, product
+plane or reconstructed weight survives the forward.
+
+| Contract | Before | After |
+| --- | --- | --- |
+| Dense weight | Full `out_features x in_features` weight per call | Decode: none; tiled prefill: one aligned tile at most 64 MiB |
+| FP32 product | Full `rows x out_features` plane | Row chunk bounded by the 24 MiB `linear_wide_bias_tiled` budget |
+| Output dtype | Input dtype | Input dtype |
+| Autograd | Differentiable full path | Grad-enabled calls keep the full path |
+| Persistent state | None | None |
+
+[`tests/test_bitsandbytes_wide_bias_scratch.py`](../tests/test_bitsandbytes_wide_bias_scratch.py)
+covers independent FP64 parity for compressed and uncompressed scales in FP16
+and BF16, forced multi-tile decode and prefill, partial trailing tiles, the
+FP32-bias cancellation boundary across tile boundaries, small decode through
+the vendor FP32 activation path, the grad-enabled fallback, CUDA graph replay
+and the CPU row-tile path.  The peak ceilings fail on the full-weight revision.
+
+See
+[BitsAndBytes 4-bit wide-bias fallback scratch](kernel-scratch-lifecycle.md#bitsandbytes-4-bit-wide-bias-fallback-scratch)
+for the old/new diagrams, measured peaks and the benchmark script.
