@@ -18,19 +18,6 @@ from gptqmodel.looper.stage_inputs_capture import StageInputsCapture
 from gptqmodel.models.base import BaseQModel, _calibration_tokens_per_row
 
 
-class RecordingTokenizer:
-    def __init__(self, tokenizer):
-        self.tokenizer_owner = tokenizer
-        self.calls = Counter()
-
-    def __getattr__(self, name):
-        return getattr(self.tokenizer_owner, name)
-
-    def __call__(self, text, *args, **kwargs):
-        self.calls[text] += 1
-        return self.tokenizer_owner(text, *args, **kwargs)
-
-
 def test_text_auto_batch_measures_tokens_instead_of_character_order():
     from tokenizers import Tokenizer
     from tokenizers.models import WordLevel
@@ -48,7 +35,7 @@ def test_text_auto_batch_measures_tokens_instead_of_character_order():
     assert _calibration_tokens_per_row(model, config) == 19
 
 
-def test_text_auto_batch_tokenizes_once_and_packs_identically(tmp_path):
+def test_text_auto_batch_tokenizes_once_and_packs_identically(tmp_path, monkeypatch):
     native, _ = _tiny_native(tmp_path, "llama")
     qcfg = QuantizeConfig(bits=4, group_size=32, device="cpu")
     model = GPTQModel.load(str(native), quant=qcfg, backend=BACKEND.TORCH)
@@ -57,11 +44,22 @@ def test_text_auto_batch_tokenizes_once_and_packs_identically(tmp_path):
     expected_width = max(len(model.tokenizer(text)["input_ids"]) for text in texts)
     assert _calibration_tokens_per_row(model, config) == expected_width
 
-    recorder = RecordingTokenizer(model.tokenizer)
-    model.tokenizer = recorder
-    model.quantize(config, backend=BACKEND.TORCH)
+    from gptqmodel.models import base
+    from gptqmodel.utils import calibration
+
+    calls = Counter()
+    tokenize = calibration.tokenize_calibration_text
+
+    def record(tokenizer, text, **kwargs):
+        calls[text] += 1
+        return tokenize(tokenizer, text, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(base, "tokenize_calibration_text", record)
+        patch.setattr(calibration, "tokenize_calibration_text", record)
+        model.quantize(config, backend=BACKEND.TORCH)
     assert model.quantized
-    assert recorder.calls == Counter(texts)
+    assert calls == Counter(texts)
 
     other = GPTQModel.load(str(native), quant=QuantizeConfig(bits=4, group_size=32, device="cpu"),
                            backend=BACKEND.TORCH)

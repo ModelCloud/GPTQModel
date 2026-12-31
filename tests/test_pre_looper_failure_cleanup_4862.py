@@ -20,13 +20,14 @@ from pathlib import Path
 
 import pytest
 from tokenizers import Tokenizer, models
-from transformers import LlamaConfig, LlamaForCausalLM, PreTrainedTokenizerFast
+from transformers import LlamaConfig, LlamaForCausalLM
 
 import gptqmodel.models.base as base_module
 from gptqmodel import BACKEND, CalibrationConfig
 from gptqmodel.adapter.adapter import Lora
 from gptqmodel.looper.loop_processor import LoopProcessor
 from gptqmodel.models.definitions.llama import LlamaQModel
+from gptqmodel.models.ports.runtime import TokenizersBackend
 from gptqmodel.models.quantization_run_plan import (
     ProcessorStep,
 )
@@ -82,7 +83,7 @@ def _build_qmodel(tmp_path: Path) -> LlamaQModel:
     model = LlamaForCausalLM(config).eval()
     model.save_pretrained(source)
 
-    tokenizer = PreTrainedTokenizerFast(
+    tokenizer = TokenizersBackend(
         tokenizer_object=Tokenizer(
             models.WordLevel({"[PAD]": 0, "[UNK]": 1, "a": 2}, unk_token="[UNK]")
         ),
