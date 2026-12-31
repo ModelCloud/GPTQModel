@@ -420,6 +420,11 @@ def module_constructor_config(
             "layout_version": module.layout_version,
             "rotation_groups": int(rotation_groups),
         }
+    elif quant_type == "affinequant":
+        options = {
+            "layout_version": getattr(module, "layout_version", "affinequant-v2"),
+            "use_matrix": bool(getattr(module, "use_matrix", True)),
+        }
     if quant_type == "qqq":
         kind = "qqq"
     if quant_type == "macaq":

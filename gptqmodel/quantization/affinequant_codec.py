@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""Packed codec for AffineQuant (layout ``affinequant-v1``).
+"""Packed codec for AffineQuant (layout ``affinequant-v2``).
 
 The layout stores one FP16 scale per output row and contiguous input group,
 low-bit-first packed integer codes for the transformed weights, and (for the
@@ -16,9 +16,10 @@ from typing import Optional
 import torch
 
 
-LAYOUT_ID = "affinequant-v1"
+LAYOUT_ID = "affinequant-v2"
 LAYOUT_VERSION = LAYOUT_ID
 AFFINEQUANT_LAYOUT_VERSION = LAYOUT_VERSION
+LEGACY_LAYOUT_ID = "affinequant-v1"
 SUPPORTED_BITS = (2, 3, 4, 8)
 
 _MIN_SCALE = 1e-5
@@ -38,8 +39,11 @@ __all__ = [
     "LAYOUT_ID",
     "LAYOUT_VERSION",
     "AFFINEQUANT_LAYOUT_VERSION",
+    "LEGACY_LAYOUT_ID",
     "SUPPORTED_BITS",
     "AffineQuantGrid",
+    "inverse_is_diagonal",
+    "validate_layout_version",
     "validate_bits",
     "validate_group_size",
     "group_count",
@@ -76,6 +80,25 @@ def validate_bits(bits) -> int:
     if isinstance(bits, bool) or not isinstance(bits, int) or bits not in SUPPORTED_BITS:
         raise ValueError(f"AffineQuant bits must be one of {SUPPORTED_BITS}, got {bits!r}.")
     return int(bits)
+
+
+def validate_layout_version(layout_version) -> str:
+    """Validate a supported AffineQuant checkpoint layout version."""
+
+    if layout_version not in (LAYOUT_ID, LEGACY_LAYOUT_ID):
+        raise ValueError(
+            f"AffineQuant layout_version must be {LAYOUT_ID!r} or {LEGACY_LAYOUT_ID!r}, got {layout_version!r}."
+        )
+    return str(layout_version)
+
+
+def inverse_is_diagonal(layout_version, use_matrix: bool) -> bool:
+    """Whether a layout stores a one-dimensional diagonal inverse vector."""
+
+    layout_version = validate_layout_version(layout_version)
+    if not isinstance(use_matrix, bool):
+        raise TypeError(f"AffineQuant use_matrix must be a bool, got {use_matrix!r}.")
+    return layout_version == LAYOUT_ID and not use_matrix
 
 
 def validate_group_size(group_size):
@@ -163,6 +186,7 @@ def stored_bpw(
     include_inverse: bool = False,
     include_shift: bool = False,
     include_bias: bool = False,
+    inverse_layout: str = "matrix",
     inverse_bytes: int = 2,
     shift_bytes: int = 2,
     bias_bytes: int = 4,
@@ -178,13 +202,16 @@ def stored_bpw(
     ):
         if not isinstance(flag, bool):
             raise ValueError(f"AffineQuant {name} must be a bool, got {flag!r}.")
+    if inverse_layout not in ("matrix", "diagonal"):
+        raise ValueError(f"AffineQuant inverse_layout must be 'matrix' or 'diagonal', got {inverse_layout!r}.")
     inverse_bytes = _validate_nonnegative_int(inverse_bytes, "inverse_bytes")
     shift_bytes = _validate_nonnegative_int(shift_bytes, "shift_bytes")
     bias_bytes = _validate_nonnegative_int(bias_bytes, "bias_bytes")
 
     total = payload_bytes(out_features, in_features, group_size, bits, sym)
     if include_inverse:
-        total += in_features * in_features * inverse_bytes
+        inverse_count = in_features if inverse_layout == "diagonal" else in_features * in_features
+        total += inverse_count * inverse_bytes
     if include_shift:
         total += in_features * shift_bytes
     if include_bias:

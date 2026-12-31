@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""AffineQuant linear layer for the ``affinequant-v1`` packed layout.
+"""AffineQuant linear layer for the ``affinequant-v2`` packed layout.
 
 Each projection stores the packed codes of the transformed weight
 ``W @ A.T`` together with FP16 scales/zero points, the FP16 inverse
@@ -19,11 +19,14 @@ import torch.nn as nn
 from ...models._const import DEVICE, PLATFORM
 from ...quantization import FORMAT, METHOD
 from ...quantization.affinequant_codec import (
+    AFFINEQUANT_LAYOUT_VERSION,
     SUPPORTED_BITS,
     decode_weight,
     group_count,
+    inverse_is_diagonal,
     packed_bytes,
     packed_zero_bytes,
+    validate_layout_version,
     validate_tensors,
 )
 from ...utils.backend import BACKEND
@@ -205,6 +208,8 @@ class AffineQuantLinear(WeightOnlyQuantLinear):
         dtype: Optional[torch.dtype] = None,
         bias_dtype: Optional[torch.dtype] = None,
         backend: BACKEND = BACKEND.AFFINEQUANT_TORCH,
+        layout_version: str = AFFINEQUANT_LAYOUT_VERSION,
+        use_matrix: bool = True,
         name: Optional[str] = None,
         lm_head_name: Optional[str] = None,
         **kwargs,
@@ -243,6 +248,10 @@ class AffineQuantLinear(WeightOnlyQuantLinear):
         self.group_size = self.in_features if self.requested_group_size <= 0 else self.requested_group_size
         self.desc_act = bool(desc_act)
         self.sym = bool(sym)
+        self.layout_version = validate_layout_version(layout_version)
+        if not isinstance(use_matrix, bool):
+            raise TypeError(f"AffineQuantLinear `{name}`: use_matrix must be a bool, got {use_matrix!r}.")
+        self.use_matrix = use_matrix
         self._has_bias = bool(bias)
         self._packed_validated = False
         if register_buffers:
@@ -278,10 +287,16 @@ class AffineQuantLinear(WeightOnlyQuantLinear):
                         device=device,
                     ),
                 )
-            self.register_buffer(
-                "aq_inverse",
-                torch.eye(columns, dtype=torch.float16, device=device),
-            )
+            if self.inverse_is_diagonal:
+                self.register_buffer(
+                    "aq_inverse",
+                    torch.ones(columns, dtype=torch.float16, device=device),
+                )
+            else:
+                self.register_buffer(
+                    "aq_inverse",
+                    torch.eye(columns, dtype=torch.float16, device=device),
+                )
             self.register_buffer(
                 "aq_shift",
                 torch.zeros(columns, dtype=torch.float16, device=device),
@@ -299,6 +314,10 @@ class AffineQuantLinear(WeightOnlyQuantLinear):
 
     def clear_weight_cache(self) -> None:
         """AffineQuant keeps no decoded weight cache; nothing to clear."""
+
+    @property
+    def inverse_is_diagonal(self) -> bool:
+        return inverse_is_diagonal(self.layout_version, self.use_matrix)
 
     def pack(self, linear: nn.Module = None, *, affinequant_result=None, **kwargs):
         """Copy an ``AffineQuantQuantResult`` payload into the persistent buffers."""
@@ -327,6 +346,16 @@ class AffineQuantLinear(WeightOnlyQuantLinear):
             )
         if bool(result.sym) != self.sym:
             raise ValueError(f"AffineQuantLinear `{self.name}`: sym {self.sym} != result {result.sym}.")
+        if result.layout_version != self.layout_version:
+            raise ValueError(
+                f"AffineQuantLinear `{self.name}`: layout_version {self.layout_version!r} != "
+                f"result {result.layout_version!r}."
+            )
+        if bool(result.use_matrix) != self.use_matrix:
+            raise ValueError(
+                f"AffineQuantLinear `{self.name}`: use_matrix {self.use_matrix} != "
+                f"result {result.use_matrix}."
+            )
         validate_tensors(
             result.codes,
             result.scales,
@@ -339,10 +368,13 @@ class AffineQuantLinear(WeightOnlyQuantLinear):
         )
         inverse = result.inverse
         shift = result.shift
-        if tuple(inverse.shape) != (self.in_features, self.in_features):
+        expected_inverse_shape = (
+            (self.in_features,) if self.inverse_is_diagonal else (self.in_features, self.in_features)
+        )
+        if tuple(inverse.shape) != expected_inverse_shape:
             raise ValueError(
                 f"AffineQuantLinear `{self.name}`: inverse must be "
-                f"{(self.in_features, self.in_features)}, got {tuple(inverse.shape)}."
+                f"{expected_inverse_shape}, got {tuple(inverse.shape)}."
             )
         if tuple(shift.shape) != (self.in_features,):
             raise ValueError(
@@ -356,6 +388,10 @@ class AffineQuantLinear(WeightOnlyQuantLinear):
         if not bool(torch.isfinite(inverse_fp16).all()):
             raise ValueError(
                 "AffineQuantLinear `" + self.name + "`: inverse transform is not representable in float16."
+            )
+        if self.inverse_is_diagonal and bool((inverse_fp16 == 0).any()):
+            raise ValueError(
+                "AffineQuantLinear `" + self.name + "`: diagonal inverse must not underflow to zero."
             )
         if not bool(torch.isfinite(shift_fp16).all()):
             raise ValueError("AffineQuantLinear `" + self.name + "`: shift is not representable in float16.")
@@ -400,6 +436,9 @@ class AffineQuantLinear(WeightOnlyQuantLinear):
         self._packed_validated = False
         if self.checkpoint_payload_is_meta():
             return
+        validate_layout_version(self.layout_version)
+        if not isinstance(self.use_matrix, bool):
+            raise TypeError(f"AffineQuantLinear `{self.name}`: use_matrix must be a bool.")
         zeros = None if self.sym else getattr(self, "aq_zeros", None)
         validate_tensors(
             self.aq_codes,
@@ -411,13 +450,13 @@ class AffineQuantLinear(WeightOnlyQuantLinear):
             bits=self.bits,
             sym=self.sym,
         )
-        if tuple(self.aq_inverse.shape) != (self.in_features, self.in_features):
+        expected_inverse_shape = (
+            (self.in_features,) if self.inverse_is_diagonal else (self.in_features, self.in_features)
+        )
+        if tuple(self.aq_inverse.shape) != expected_inverse_shape:
             raise ValueError(
-                "AffineQuantLinear `"
-                + self.name
-                + "`: inverse transform must be square "
-                + str((self.in_features, self.in_features))
-                + "."
+                f"AffineQuantLinear `{self.name}`: inverse transform must have shape "
+                f"{expected_inverse_shape}, got {tuple(self.aq_inverse.shape)}."
             )
         if tuple(self.aq_shift.shape) != (self.in_features,):
             raise ValueError(
@@ -427,6 +466,8 @@ class AffineQuantLinear(WeightOnlyQuantLinear):
             raise ValueError("AffineQuantLinear `" + self.name + "`: inverse and shift must be stored as float16.")
         if not bool(torch.isfinite(self.aq_inverse).all()):
             raise ValueError("AffineQuantLinear `" + self.name + "`: inverse transform must be finite.")
+        if self.inverse_is_diagonal and bool((self.aq_inverse == 0).any()):
+            raise ValueError("AffineQuantLinear `" + self.name + "`: diagonal inverse must not be zero.")
         if not bool(torch.isfinite(self.aq_shift).all()):
             raise ValueError("AffineQuantLinear `" + self.name + "`: shift must be finite.")
         bias = getattr(self, "bias", None)
@@ -477,6 +518,8 @@ class AffineQuantLinear(WeightOnlyQuantLinear):
         transformed = self.dequantize_weight(torch.float32)
         inverse = self.aq_inverse.to(torch.float32)
         with fp32_epilogue_context(inverse.device.type):
+            if self.inverse_is_diagonal:
+                return transformed.mul(inverse).to(dtype)
             return (transformed @ inverse.T).to(dtype)
 
     @torch.no_grad()
@@ -502,14 +545,8 @@ class AffineQuantLinear(WeightOnlyQuantLinear):
                 device=device,
             )
             row_chunk = max(1, self.TRANSFORM_TILE_VALUES // max(1, self.in_features))
-            inverse_budget = min(
-                self.INVERSE_TILE_VALUES,
-                max(self.MIN_INVERSE_TILE_VALUES, (self.in_features * self.in_features) // 8),
-            )
-            inverse_columns = max(1, inverse_budget // max(1, self.in_features))
-            for column_start in range(0, self.in_features, inverse_columns):
-                column_stop = min(column_start + inverse_columns, self.in_features)
-                inverse_tile = self.aq_inverse[:, column_start:column_stop].to(torch.float32)
+            if self.inverse_is_diagonal:
+                inverse = self.aq_inverse.to(torch.float32)
                 for row_start in range(0, rows, row_chunk):
                     row_stop = min(row_start + row_chunk, rows)
                     work = flat[row_start:row_stop].to(torch.float32)
@@ -517,9 +554,29 @@ class AffineQuantLinear(WeightOnlyQuantLinear):
                         work = work - shift
                     else:
                         work.sub_(shift)
-                    transformed[row_start:row_stop, column_start:column_stop] = work @ inverse_tile
+                    work.mul_(inverse)
+                    transformed[row_start:row_stop] = work
                     del work
-                del inverse_tile
+                del inverse
+            else:
+                inverse_budget = min(
+                    self.INVERSE_TILE_VALUES,
+                    max(self.MIN_INVERSE_TILE_VALUES, (self.in_features * self.in_features) // 8),
+                )
+                inverse_columns = max(1, inverse_budget // max(1, self.in_features))
+                for column_start in range(0, self.in_features, inverse_columns):
+                    column_stop = min(column_start + inverse_columns, self.in_features)
+                    inverse_tile = self.aq_inverse[:, column_start:column_stop].to(torch.float32)
+                    for row_start in range(0, rows, row_chunk):
+                        row_stop = min(row_start + row_chunk, rows)
+                        work = flat[row_start:row_stop].to(torch.float32)
+                        if flat.dtype == torch.float32:
+                            work = work - shift
+                        else:
+                            work.sub_(shift)
+                        transformed[row_start:row_stop, column_start:column_stop] = work @ inverse_tile
+                        del work
+                    del inverse_tile
             rows_per_tile = max(1, self.DECODE_TILE_VALUES // max(1, self.in_features))
             bias = self.bias if getattr(self, "bias", None) is not None else getattr(self, "aq_bias", None)
             out = torch.empty(

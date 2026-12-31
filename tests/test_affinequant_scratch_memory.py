@@ -28,7 +28,7 @@ from gptqmodel.quantization.affinequant import (
     AffineQuantTargetSpec,
     fake_quantize_weight,
 )
-from gptqmodel.quantization.affinequant_codec import decode_weight, encode_weight
+from gptqmodel.quantization.affinequant_codec import decode_weight, encode_weight, payload_bytes
 from gptqmodel.quantization.config import FORMAT
 from gptqmodel.utils.backend import BACKEND
 
@@ -365,3 +365,123 @@ def test_affinequant_trainer_peak_memory(device):
     for result in results.values():
         assert torch.isfinite(result.transformed_weight).all()
         assert result.stats["finite"] is True
+
+
+def test_affinequant_diagonal_payload_bytes():
+    in_features, out_features, group_size = 4096, 8, 128
+    generator = torch.Generator(device="cpu").manual_seed(41)
+    weight = torch.randn((out_features, in_features), generator=generator, dtype=torch.float32)
+    diagonal = torch.linspace(0.25, 1.5, in_features, dtype=torch.float32)
+    grid = encode_weight(weight * diagonal.unsqueeze(0), bits=4, group_size=group_size, sym=False)
+    result = AffineQuantQuantResult(
+        codes=grid.codes,
+        scales=grid.scales,
+        zeros=grid.zeros_packed,
+        inverse=torch.reciprocal(diagonal),
+        shift=torch.zeros(in_features, dtype=torch.float32),
+        bias=None,
+        in_features=in_features,
+        out_features=out_features,
+        bits=4,
+        group_size=group_size,
+        sym=False,
+        layout_version="affinequant-v2",
+        use_matrix=False,
+    )
+    module = AffineQuantLinear(
+        bits=4,
+        in_features=in_features,
+        out_features=out_features,
+        bias=False,
+        group_size=group_size,
+        desc_act=False,
+        sym=False,
+        pack_dtype=torch.int32,
+        dtype=torch.float32,
+        backend=BACKEND.AFFINEQUANT_TORCH,
+        format=FORMAT.AFFINEQUANT,
+        layout_version="affinequant-v2",
+        use_matrix=False,
+    )
+    module.pack(linear=None, affinequant_result=result)
+    payload = sum(tensor.numel() * tensor.element_size() for tensor in module.state_dict().values())
+    expected = payload_bytes(out_features, in_features, group_size, 4, False)
+    expected += in_features * 2 + in_features * 2 + out_features * 4
+    legacy = expected + (in_features * in_features - in_features) * 2
+    assert module.aq_inverse.shape == (in_features,)
+    assert payload == expected
+    assert legacy - payload == 33_546_240
+
+
+def _diagonal_forward_payload(device: torch.device, *, in_features=4096, out_features=512):
+    generator = torch.Generator(device="cpu").manual_seed(19)
+    weight = torch.randn((out_features, in_features), generator=generator, dtype=torch.float32)
+    diagonal = torch.linspace(0.25, 1.5, in_features, dtype=torch.float32)
+    diagonal[0] = 1e-4
+    inverse = torch.reciprocal(diagonal)
+    shift = 0.1 * torch.randn(in_features, generator=generator, dtype=torch.float32)
+    bias = 0.1 * torch.randn(out_features, generator=generator, dtype=torch.float32)
+    transformed = (weight * diagonal.unsqueeze(0)).to(device)
+    grid = encode_weight(transformed, bits=4, group_size=128, sym=False)
+    result = AffineQuantQuantResult(
+        codes=grid.codes,
+        scales=grid.scales,
+        zeros=grid.zeros_packed,
+        inverse=inverse.to(device),
+        shift=shift.to(device),
+        bias=bias.to(device),
+        in_features=in_features,
+        out_features=out_features,
+        bits=4,
+        group_size=128,
+        sym=False,
+        layout_version="affinequant-v2",
+        use_matrix=False,
+    )
+    return result
+
+
+def _make_diagonal_forward_module(device: torch.device, result):
+    module = AffineQuantLinear(
+        bits=4,
+        in_features=result.in_features,
+        out_features=result.out_features,
+        bias=True,
+        group_size=128,
+        desc_act=False,
+        sym=False,
+        pack_dtype=torch.int32,
+        dtype=torch.float32,
+        backend=BACKEND.AFFINEQUANT_TORCH,
+        format=FORMAT.AFFINEQUANT,
+        layout_version="affinequant-v2",
+        use_matrix=False,
+    )
+    module.pack(linear=None, affinequant_result=result)
+    return module.to(device)
+
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_affinequant_diagonal_forward_peak_memory(device):
+    device = torch.device(device)
+    matrix_payload = _forward_payload(device)
+    matrix_module = _make_forward_module(device, matrix_payload)
+    diagonal_result = _diagonal_forward_payload(device)
+    diagonal_module = _make_diagonal_forward_module(device, diagonal_result)
+    rows_list = (1, 16) if device.type == "cpu" else (1, 16, 2048)
+    for rows in rows_list:
+        x = torch.randn((rows, 4096), dtype=torch.float32, device=device)
+        with torch.inference_mode():
+            matrix_peak, matrix_output = _measure_peak_mib(
+                lambda: matrix_module(x),
+                ignore=(x,) + tuple(matrix_module.buffers()),
+            )
+            diagonal_peak, diagonal_output = _measure_peak_mib(
+                lambda: diagonal_module(x),
+                ignore=(x,) + tuple(diagonal_module.buffers()),
+            )
+        assert matrix_output.shape == diagonal_output.shape == (rows, 512)
+        assert diagonal_peak < matrix_peak, f"rows={rows} matrix={matrix_peak:.1f} diagonal={diagonal_peak:.1f}"
+        assert matrix_peak - diagonal_peak >= 8.0, (
+            f"rows={rows} matrix={matrix_peak:.1f} diagonal={diagonal_peak:.1f}"
+        )

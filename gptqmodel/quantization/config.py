@@ -44,6 +44,9 @@ from .affinequant_codec import (
     LAYOUT_VERSION as AFFINEQUANT_LAYOUT_VERSION,
 )
 from .affinequant_codec import (
+    LEGACY_LAYOUT_ID as AFFINEQUANT_LEGACY_LAYOUT_VERSION,
+)
+from .affinequant_codec import (
     SUPPORTED_BITS as AFFINEQUANT_SUPPORTED_BITS,
 )
 from .cdquant_codec import CDQUANT_BITS, CDQUANT_LAYOUT_VERSION
@@ -267,7 +270,7 @@ class FORMAT(str, Enum):
     SQUEEZELLM = "squeezellm"
     # ReCast uniform group grid (layout recast-uniform-v1).
     RECAST = "recast"
-    # AffineQuant equivalent affine transform (layout affinequant-v1).
+    # AffineQuant equivalent affine transform (layout affinequant-v2).
     AFFINEQUANT = "affinequant"
     # FlatQuant Kronecker-factored affine transform (layout flatquant-v1).
     FLATQUANT = "flatquant"
@@ -16591,8 +16594,10 @@ class AffineQuantConfig(GPTQConfig):
     transform and translation per projection against the unquantized decoder
     block output. A banded gradual mask limits off-diagonal updates during
     optimization, and the final inverse is validated before packing. The checkpoint layout
-    ``affinequant-v1`` stores packed group codes, FP16 scales/zero points, the
-    FP16 inverse transform and shift, and the folded FP32 bias.
+    ``affinequant-v2`` stores packed group codes, FP16 scales/zero points, a
+    square FP16 inverse matrix or one-dimensional diagonal inverse vector,
+    the FP16 shift, and the folded FP32 bias. Legacy ``affinequant-v1``
+    square-inverse checkpoints remain loadable.
     """
 
     method: METHOD = field(default=METHOD.AFFINEQUANT)
@@ -16689,10 +16694,14 @@ class AffineQuantConfig(GPTQConfig):
                 f"AffineQuantConfig: `group_size` must be -1 or a positive integer, "
                 f"got {self.group_size!r}."
             )
-        if self.layout_version != AFFINEQUANT_LAYOUT_VERSION:
+        if self.layout_version not in (
+            AFFINEQUANT_LAYOUT_VERSION,
+            AFFINEQUANT_LEGACY_LAYOUT_VERSION,
+        ):
             raise ValueError(
                 f"AffineQuantConfig: `layout_version` must be "
-                f"{AFFINEQUANT_LAYOUT_VERSION!r}, got {self.layout_version!r}."
+                f"{AFFINEQUANT_LAYOUT_VERSION!r} or {AFFINEQUANT_LEGACY_LAYOUT_VERSION!r}, "
+                f"got {self.layout_version!r}."
             )
         if self.lm_head:
             raise ValueError(
@@ -16774,7 +16783,11 @@ class AffineQuantConfig(GPTQConfig):
             )
 
     def quant_linear_init_kwargs(self) -> Dict[str, Any]:
-        return {"kernel": resolve_kernel_config(self)}
+        return {
+            "kernel": resolve_kernel_config(self),
+            "layout_version": self.layout_version,
+            "use_matrix": bool(self.use_matrix),
+        }
 
 
 DUQUANT_VALID_BITS: Tuple[int, ...] = tuple(DUQUANT_SUPPORTED_BITS)

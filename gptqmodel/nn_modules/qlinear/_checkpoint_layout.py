@@ -469,9 +469,12 @@ def affinequant_tensor_rules(module_config) -> dict[str, TensorRule]:
     """Layout declared by the AffineQuant affine-transform module."""
 
     from ...quantization.affinequant_codec import (
+        AFFINEQUANT_LAYOUT_VERSION,
         group_count,
+        inverse_is_diagonal,
         packed_bytes,
         packed_zero_bytes,
+        validate_layout_version,
     )
 
     in_features = int(module_config["in_features"])
@@ -481,13 +484,21 @@ def affinequant_tensor_rules(module_config) -> dict[str, TensorRule]:
     group_size = -1 if group_size is None else int(group_size)
     sym = bool(module_config.get("sym", False))
     groups = group_count(in_features, group_size)
+    options = module_config.get("options") or {}
+    layout_version = validate_layout_version(
+        module_config.get("layout_version", options.get("layout_version", AFFINEQUANT_LAYOUT_VERSION))
+    )
+    use_matrix = module_config.get("use_matrix", options.get("use_matrix", True))
+    if not isinstance(use_matrix, bool):
+        raise TypeError(f"AffineQuant use_matrix must be a bool, got {use_matrix!r}.")
+    inverse_shape = (in_features,) if inverse_is_diagonal(layout_version, use_matrix) else (in_features, in_features)
     rules = {
         "aq_codes": TensorRule.fixed(
             (out_features, packed_bytes(in_features, bits)),
             (torch.uint8,),
         ),
         "aq_scales": TensorRule.fixed((out_features, groups), (torch.float16,)),
-        "aq_inverse": TensorRule.fixed((in_features, in_features), (torch.float16,)),
+        "aq_inverse": TensorRule.fixed(inverse_shape, (torch.float16,)),
         "aq_shift": TensorRule.fixed((in_features,), (torch.float16,)),
     }
     if not sym:

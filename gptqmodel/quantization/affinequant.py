@@ -52,7 +52,11 @@ class AffineQuantTargetSpec:
 
 @dataclass
 class AffineQuantTargetResult:
-    """Folded transform, inverse and transformed weight for one projection."""
+    """Folded transform, inverse and transformed weight for one projection.
+
+    ``transform`` and ``inverse`` are square matrices for matrix transforms
+    and one-dimensional vectors for diagonal transforms.
+    """
 
     name: str
     transform: torch.Tensor
@@ -396,6 +400,23 @@ def _square_matrix(matrix: Any, *, name: str = "matrix") -> torch.Tensor:
     return matrix
 
 
+def _transform_values(matrix: Any, *, name: str = "matrix") -> torch.Tensor:
+    if not torch.is_tensor(matrix):
+        raise AffineQuantError(f"{name} must be a torch.Tensor.")
+    if matrix.ndim == 1:
+        if matrix.numel() == 0:
+            raise AffineQuantError(f"{name} must be non-empty.")
+    elif matrix.ndim == 2 and matrix.shape[0] == matrix.shape[1] and matrix.shape[0] > 0:
+        pass
+    else:
+        raise AffineQuantError(
+            f"{name} must be a non-empty square matrix or diagonal vector, got shape {tuple(matrix.shape)}."
+        )
+    if not matrix.is_floating_point():
+        raise AffineQuantError(f"{name} must be a floating tensor.")
+    return matrix
+
+
 def _row_sum_norm(matrix: torch.Tensor) -> torch.Tensor:
     return matrix.abs().sum(dim=1).max()
 
@@ -403,8 +424,41 @@ def _row_sum_norm(matrix: torch.Tensor) -> torch.Tensor:
 def inverse_diagnostics(matrix: torch.Tensor) -> Dict[str, Any]:
     """Report row margin, infinity-norm condition number and inverse residual."""
 
-    matrix = _square_matrix(matrix, name="matrix")
+    matrix = _transform_values(matrix, name="matrix")
     work = matrix.detach().to(dtype=torch.float64)
+    if work.ndim == 1:
+        absolute = work.abs()
+        margin = float(absolute.min().item())
+        if not bool(torch.isfinite(work).all()):
+            return {
+                "min_row_margin": float("nan"),
+                "condition_number": float("inf"),
+                "residual_inf": float("inf"),
+                "finite": False,
+                "invertible": False,
+            }
+        if bool((absolute == 0).any()):
+            return {
+                "min_row_margin": margin,
+                "condition_number": float("inf"),
+                "residual_inf": float("inf"),
+                "finite": False,
+                "invertible": False,
+            }
+        inverse = torch.reciprocal(work)
+        residual = float((inverse * work - 1.0).abs().max().item())
+        norm_a = float(absolute.max().item())
+        norm_inv = float(inverse.abs().max().item())
+        condition = norm_a * norm_inv if math.isfinite(norm_a) and math.isfinite(norm_inv) else float("inf")
+        finite = math.isfinite(margin) and math.isfinite(residual) and math.isfinite(condition)
+        invertible = bool(finite and residual <= _INVERTIBLE_RESIDUAL)
+        return {
+            "min_row_margin": margin,
+            "condition_number": float(condition),
+            "residual_inf": residual,
+            "finite": bool(finite),
+            "invertible": invertible,
+        }
     if not bool(torch.isfinite(work).all()):
         return {
             "min_row_margin": float("nan"),
@@ -454,9 +508,9 @@ def inverse_diagnostics(matrix: torch.Tensor) -> Dict[str, Any]:
 
 
 def invert_transform(matrix: torch.Tensor, *, residual_tol: float = 1e-9) -> torch.Tensor:
-    """Invert ``matrix`` in FP64 and return the verified FP32 inverse."""
+    """Invert a square or diagonal transform in FP64 and return the FP32 inverse."""
 
-    matrix = _square_matrix(matrix, name="matrix")
+    matrix = _transform_values(matrix, name="matrix")
     if isinstance(residual_tol, bool) or not isinstance(residual_tol, (int, float)):
         raise AffineQuantError("residual_tol must be a finite positive number.")
     residual_tol = float(residual_tol)
@@ -466,6 +520,16 @@ def invert_transform(matrix: torch.Tensor, *, residual_tol: float = 1e-9) -> tor
     work = matrix.detach().to(dtype=torch.float64)
     if not bool(torch.isfinite(work).all()):
         raise AffineQuantError("AffineQuant transform matrix contains non-finite values.")
+    if work.ndim == 1:
+        if bool((work == 0).any()):
+            raise AffineQuantError("AffineQuant transform matrix is singular.")
+        inverse = torch.reciprocal(work)
+        residual = (inverse * work - 1.0).abs().max()
+        if not bool(torch.isfinite(residual)) or float(residual.item()) > residual_tol:
+            raise AffineQuantError(
+                f"AffineQuant inverse residual {float(residual.item()):.3e} exceeds tolerance {residual_tol:.3e}."
+            )
+        return inverse.to(dtype=torch.float32).detach()
     try:
         inverse = torch.linalg.inv(work)
     except Exception as exc:
@@ -483,35 +547,42 @@ def invert_transform(matrix: torch.Tensor, *, residual_tol: float = 1e-9) -> tor
 
 
 def transform_weight(weight: torch.Tensor, matrix: torch.Tensor) -> torch.Tensor:
-    """Return the transformed weight ``weight @ matrix.T``."""
+    """Return the transformed weight ``weight @ matrix.T`` or column scaling."""
 
     if not torch.is_tensor(weight) or weight.ndim != 2:
         raise AffineQuantError("transform_weight expects a 2D weight tensor.")
-    matrix = _square_matrix(matrix, name="matrix")
-    if weight.shape[1] != matrix.shape[0]:
+    matrix = _transform_values(matrix, name="matrix")
+    width = matrix.shape[0]
+    if weight.shape[1] != width:
         raise AffineQuantError(
             f"transform_weight shape mismatch: weight {tuple(weight.shape)}, matrix {tuple(matrix.shape)}."
         )
     dtype = torch.promote_types(weight.dtype, matrix.dtype)
+    if matrix.ndim == 1:
+        return weight.to(dtype=dtype) * matrix.to(dtype=dtype).unsqueeze(0)
     return torch.matmul(weight.to(dtype=dtype), matrix.to(dtype=dtype).transpose(0, 1))
 
 
 def transform_activation(x: torch.Tensor, inverse: torch.Tensor, shift: torch.Tensor) -> torch.Tensor:
-    """Apply ``(x - shift) @ inverse`` to activations."""
+    """Apply ``(x - shift) @ inverse`` or diagonal column scaling."""
 
     if not torch.is_tensor(x) or x.ndim < 1:
         raise AffineQuantError("transform_activation expects a tensor activation.")
-    inverse = _square_matrix(inverse, name="inverse")
-    if x.shape[-1] != inverse.shape[0]:
+    inverse = _transform_values(inverse, name="inverse")
+    width = inverse.shape[0]
+    if x.shape[-1] != width:
         raise AffineQuantError(
-            f"transform_activation input width {x.shape[-1]} does not match inverse size {inverse.shape[0]}."
+            f"transform_activation input width {x.shape[-1]} does not match inverse size {width}."
         )
-    if not torch.is_tensor(shift) or shift.shape[-1] != inverse.shape[0]:
-        raise AffineQuantError(f"transform_activation shift must end in {inverse.shape[0]} elements.")
+    if not torch.is_tensor(shift) or shift.shape[-1] != width:
+        raise AffineQuantError(f"transform_activation shift must end in {width} elements.")
     dtype = torch.promote_types(x.dtype, inverse.dtype)
     dtype = torch.promote_types(dtype, shift.dtype)
+    shifted = x.to(dtype=dtype) - shift.to(dtype=dtype)
+    if inverse.ndim == 1:
+        return shifted * inverse.to(dtype=dtype)
     return torch.matmul(
-        x.to(dtype=dtype) - shift.to(dtype=dtype),
+        shifted,
         inverse.to(dtype=dtype),
     )
 
@@ -1309,8 +1380,7 @@ class AffineQuantBlockTrainer:
             if spec.use_matrix:
                 transform = (wrapper.A.detach() * mask).to(dtype=torch.float32)
             else:
-                diag = wrapper.a_diag.detach() * mask.diagonal()
-                transform = torch.diag(diag).to(dtype=torch.float32)
+                transform = (wrapper.a_diag.detach() * mask.diagonal()).to(dtype=torch.float32)
             inverse = invert_transform(transform)
             source = self.pristine_block.get_submodule(spec.name)
             source_weight = _source_out_in_weight(source).to(device=self._device, dtype=torch.float32)

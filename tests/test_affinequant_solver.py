@@ -419,6 +419,57 @@ def test_inverse_diagnostics_and_invert_transform(device):
     with pytest.raises(AffineQuantError):
         invert_transform(singular)
 
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_diagonal_transform_helpers(device):
+    diagonal = torch.tensor([1e-4, 0.5, 2.0], dtype=torch.float64, device=device)
+    inverse = invert_transform(diagonal)
+    assert inverse.shape == diagonal.shape
+    assert inverse.dtype == torch.float32
+    expected_inverse = (1.0 / diagonal).to(torch.float32)
+    torch.testing.assert_close(inverse, expected_inverse, rtol=1e-6, atol=1e-8)
+
+    diagnostics = inverse_diagnostics(diagonal)
+    assert diagnostics["finite"] is True
+    assert diagnostics["invertible"] is True
+    assert diagnostics["min_row_margin"] == pytest.approx(float(diagonal.abs().min()))
+    expected_condition = float(diagonal.abs().max() / diagonal.abs().min())
+    assert diagnostics["condition_number"] == pytest.approx(expected_condition, rel=1e-6)
+    assert diagnostics["residual_inf"] < 1e-12
+
+    weight = torch.tensor(
+        [[1.0, 2.0, 3.0], [-1.0, 0.5, 4.0]],
+        dtype=torch.float32,
+        device=device,
+    )
+    torch.testing.assert_close(
+        transform_weight(weight, diagonal.to(torch.float32)),
+        weight * diagonal.to(torch.float32).unsqueeze(0),
+        rtol=0,
+        atol=0,
+    )
+
+    activation = torch.tensor(
+        [[0.5, -0.25, 1.5], [2.0, 0.75, -1.0]],
+        dtype=torch.float32,
+        device=device,
+    )
+    shift = torch.tensor([0.1, -0.2, 0.3], dtype=torch.float32, device=device)
+    torch.testing.assert_close(
+        transform_activation(activation, inverse, shift),
+        (activation - shift) * inverse,
+        rtol=0,
+        atol=0,
+    )
+
+    zero = torch.tensor([1.0, 0.0], dtype=torch.float32, device=device)
+    diagnostics = inverse_diagnostics(zero)
+    assert diagnostics["finite"] is False
+    assert diagnostics["invertible"] is False
+    assert diagnostics["condition_number"] == float("inf")
+    with pytest.raises(AffineQuantError):
+        invert_transform(zero)
+
     nonfinite = torch.tensor([[float("nan"), 0.0], [0.0, 1.0]], dtype=torch.float64, device=device)
     diag = inverse_diagnostics(nonfinite)
     assert diag["finite"] is False and diag["invertible"] is False
@@ -597,9 +648,13 @@ def test_block_trainer_configuration_variants(use_matrix, use_shift, lwc):
         assert torch.isfinite(result.shift).all()
         assert result.stats["finite"] is True
         assert result.stats["invertible"] is True
-        if not use_matrix:
-            off_diag = result.transform - torch.diag(result.transform.diagonal())
-            assert torch.equal(off_diag, torch.zeros_like(off_diag))
+        if use_matrix:
+            assert result.transform.ndim == 2
+            assert result.inverse.ndim == 2
+        else:
+            assert result.transform.ndim == 1
+            assert result.inverse.ndim == 1
+            assert result.transform.shape == result.inverse.shape
         if not use_shift:
             assert torch.equal(result.shift, torch.zeros_like(result.shift))
             assert result.folded_bias is not None  # source linear has a bias

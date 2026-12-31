@@ -102,6 +102,7 @@ def test_affinequant_failed_quantization_releases_packed_replay(tmp_path, monkey
         torch.testing.assert_close(live.weight, original_weight, rtol=0, atol=0)
 
 
+@pytest.mark.parametrize("use_matrix", [True, False])
 @pytest.mark.parametrize("sym", [False, True])
 @pytest.mark.parametrize(
     "quant_device,dtype",
@@ -114,7 +115,7 @@ def test_affinequant_failed_quantization_releases_packed_replay(tmp_path, monkey
         ),
     ],
 )
-def test_affinequant_tiny_model_quantize_save_reload(tmp_path, sym, quant_device, dtype):
+def test_affinequant_tiny_model_quantize_save_reload(tmp_path, sym, use_matrix, quant_device, dtype):
     source_dir = _tiny_model_dir(tmp_path, num_hidden_layers=2)
     qcfg = AffineQuantConfig(
         bits=4,
@@ -122,9 +123,10 @@ def test_affinequant_tiny_model_quantize_save_reload(tmp_path, sym, quant_device
         sym=sym,
         epochs=1,
         micro_batch=2,
-        use_matrix=True,
+        use_matrix=use_matrix,
         use_shift=True,
         lwc=True,
+        layout_version="affinequant-v2",
         offload_to_disk=False,
         device=quant_device,
     )
@@ -150,7 +152,8 @@ def test_affinequant_tiny_model_quantize_save_reload(tmp_path, sym, quant_device
     assert quantization["bits"] == 4
     assert quantization["group_size"] == 8
     assert quantization["sym"] is sym
-    assert quantization["layout_version"] == "affinequant-v1"
+    assert quantization["layout_version"] == "affinequant-v2"
+    assert quantization["use_matrix"] is use_matrix
 
     reloaded = GPTQModel.load(str(output_dir), dtype=dtype, device="cpu")
     modules = {
@@ -160,10 +163,18 @@ def test_affinequant_tiny_model_quantize_save_reload(tmp_path, sym, quant_device
     assert {module.bits for module in modules.values()} == {4}
     assert {module.group_size for module in modules.values()} == {8}
     assert {module.sym for module in modules.values()} == {sym}
-    attention_inverse = modules["model.layers.0.self_attn.out"].aq_inverse
-    assert torch.count_nonzero(attention_inverse[:8, 8:]) == 0
-    assert torch.count_nonzero(attention_inverse[8:, :8]) == 0
-    assert torch.count_nonzero(attention_inverse[:8, :8].triu(diagonal=1)) > 0
+    assert {module.layout_version for module in modules.values()} == {"affinequant-v2"}
+    assert {module.use_matrix for module in modules.values()} == {use_matrix}
+    attention_module = modules["model.layers.0.self_attn.out"]
+    attention_inverse = attention_module.aq_inverse
+    if use_matrix:
+        assert attention_inverse.shape == (attention_module.in_features, attention_module.in_features)
+        assert torch.count_nonzero(attention_inverse[:8, 8:]) == 0
+        assert torch.count_nonzero(attention_inverse[8:, :8]) == 0
+        assert torch.count_nonzero(attention_inverse[:8, :8].triu(diagonal=1)) > 0
+    else:
+        assert attention_inverse.shape == (attention_module.in_features,)
+        assert torch.isfinite(attention_inverse).all()
 
     checkpoint_path = output_dir / "model.safetensors"
     resave_dir = tmp_path / "resaved"
@@ -172,10 +183,11 @@ def test_affinequant_tiny_model_quantize_save_reload(tmp_path, sym, quant_device
         "format": "pt",
         "quant_method": "affinequant",
         "checkpoint_format": "affinequant",
-        "layout_version": "affinequant-v1",
+        "layout_version": "affinequant-v2",
         "affinequant_bits": "4",
         "affinequant_group_size": "8",
         "affinequant_sym": str(sym).lower(),
+        "affinequant_use_matrix": str(use_matrix).lower(),
     }
     with safe_open(checkpoint_path, framework="pt") as checkpoint:
         with safe_open(resave_dir / "model.safetensors", framework="pt") as resaved:
@@ -211,7 +223,10 @@ def test_affinequant_tiny_model_quantize_save_reload(tmp_path, sym, quant_device
                     module.bits,
                     module.sym,
                 )
-                expected += module.in_features * module.in_features * 2 + module.in_features * 2
+                inverse_elements = (
+                    module.in_features * module.in_features if use_matrix else module.in_features
+                )
+                expected += inverse_elements * 2 + module.in_features * 2
                 expected += module.out_features * 4
                 assert payload_bytes_sum == expected
                 assert stored_bpw(
@@ -223,6 +238,7 @@ def test_affinequant_tiny_model_quantize_save_reload(tmp_path, sym, quant_device
                     include_inverse=True,
                     include_shift=True,
                     include_bias=True,
+                    inverse_layout="matrix" if use_matrix else "diagonal",
                 ) == pytest.approx(8 * expected / (module.in_features * module.out_features))
 
     with torch.inference_mode():
@@ -231,3 +247,86 @@ def test_affinequant_tiny_model_quantize_save_reload(tmp_path, sym, quant_device
     resaved_model = GPTQModel.load(str(resave_dir), dtype=dtype, device="cpu")
     with torch.inference_mode():
         torch.testing.assert_close(resaved_model.model(input_ids).logits, before, rtol=0, atol=0)
+
+
+def test_affinequant_legacy_v1_square_load_and_resave(tmp_path):
+    source_dir = _tiny_model_dir(tmp_path)
+    qcfg = AffineQuantConfig(
+        bits=4,
+        group_size=8,
+        sym=True,
+        epochs=0,
+        use_matrix=False,
+        use_shift=True,
+        lwc=False,
+        layout_version="affinequant-v1",
+        device="cpu",
+    )
+    model = GPTQModel.load(str(source_dir), quant=qcfg, dtype=torch.float32)
+    model.quantize(CalibrationConfig(dataset=_calibration(), batch_size=1, min_length=1))
+    input_ids = torch.tensor([[1, 3, 5, 7]])
+    with torch.inference_mode():
+        before = model.model(input_ids).logits.clone()
+
+    output_dir = tmp_path / "legacy-v1"
+    model.save(str(output_dir))
+    payload = json.loads((output_dir / "config.json").read_text())
+    quantization = payload["quantization_config"]
+    assert quantization["layout_version"] == "affinequant-v1"
+    assert quantization["use_matrix"] is False
+
+    with safe_open(output_dir / "model.safetensors", framework="pt") as checkpoint:
+        inverse = checkpoint.get_tensor("model.layers.0.self_attn.q.aq_inverse")
+        assert inverse.shape[0] == inverse.shape[1]
+        assert checkpoint.metadata()["affinequant_use_matrix"] == "false"
+
+    reloaded = GPTQModel.load(str(output_dir), dtype=torch.float32, device="cpu")
+    with torch.inference_mode():
+        torch.testing.assert_close(reloaded.model(input_ids).logits, before, rtol=0, atol=0)
+    resave_dir = tmp_path / "legacy-v1-resaved"
+    reloaded.save(str(resave_dir))
+    with safe_open(resave_dir / "model.safetensors", framework="pt") as resaved:
+        assert torch.equal(
+            resaved.get_tensor("model.layers.0.self_attn.q.aq_inverse"),
+            inverse,
+        )
+    resaved_model = GPTQModel.load(str(resave_dir), dtype=torch.float32, device="cpu")
+    with torch.inference_mode():
+        torch.testing.assert_close(resaved_model.model(input_ids).logits, before, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("layout_version", "affinequant-v1"),
+        ("use_matrix", True),
+    ],
+)
+def test_affinequant_inconsistent_metadata_is_rejected(tmp_path, field, value):
+    source_dir = _tiny_model_dir(tmp_path)
+    qcfg = AffineQuantConfig(
+        bits=4,
+        group_size=8,
+        sym=True,
+        epochs=0,
+        use_matrix=False,
+        use_shift=True,
+        lwc=False,
+        layout_version="affinequant-v2",
+        device="cpu",
+    )
+    model = GPTQModel.load(str(source_dir), quant=qcfg, dtype=torch.float32)
+    model.quantize(CalibrationConfig(dataset=_calibration(), batch_size=1, min_length=1))
+    output_dir = tmp_path / "quantized"
+    model.save(str(output_dir))
+
+    model_config_path = output_dir / "config.json"
+    model_payload = json.loads(model_config_path.read_text())
+    model_payload["quantization_config"][field] = value
+    model_config_path.write_text(json.dumps(model_payload))
+    quant_config_path = output_dir / "quantize_config.json"
+    quant_payload = json.loads(quant_config_path.read_text())
+    quant_payload[field] = value
+    quant_config_path.write_text(json.dumps(quant_payload))
+    with pytest.raises((ValueError, RuntimeError)):
+        GPTQModel.load(str(output_dir), dtype=torch.float32, device="cpu")

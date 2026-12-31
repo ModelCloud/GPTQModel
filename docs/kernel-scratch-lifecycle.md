@@ -16194,9 +16194,9 @@ into preallocated results. `encode_weight` and `decode_weight` stream rows in
 `_CHUNK_ELEMENTS` slices, use `int32` stream unpacking, validate padding on the
 final byte only, and expand group metadata over a reshaped group view instead
 of a full column plane. `AffineQuantLinear.forward` casts the inverse in
-column chunks, transforms rows in bounded chunks, subtracts the shift in place
-on the FP32 activation copy, and fills one preallocated output in the input
-dtype. The trainer computes the group grid once, runs the straight-through
+column chunks or multiplies a diagonal vector after the in-place shift, and
+fills one preallocated output in the input dtype. The trainer computes the
+group grid once, runs the straight-through
 quantizer in checkpointed row chunks, and reuses already prepared inputs and
 targets when the clean stream is the same object.
 
@@ -16226,7 +16226,7 @@ flowchart LR
         U1 --> G2["grouped reshape decode"]
         G2 --> O2["preallocated decoded rows"]
         X1["input rows"] --> T1["FP32 row chunk and in-place shift"]
-        T1 --> M1["inverse column tile"]
+        T1 --> M1["matrix inverse column tile or diagonal vector"]
         M1 --> R1["transformed row/column slice"]
         R1 --> O3["preallocated output dtype"]
         F1["fake-quant chunk"] --> B1["checkpointed straight-through"]
@@ -16239,7 +16239,7 @@ flowchart LR
 | Codec stream packing | Full `int64` shifted, low/high and buffer planes per stream chunk | `int32` chunk and buffer planes, high byte only for widths whose bit span crosses a byte |
 | Codec encode | Full `int16` codes plus full scale-column, code-cast and zero-column FP32 planes | Row chunks fill preallocated packed codes, scales, zero points and decoded output; group math runs over reshaped groups |
 | Codec decode | Full `int64` unpacked codes and full FP32 scale/zero column planes | Row-chunk `int32` unpack into grouped reshape, cast directly into the requested dtype |
-| `AffineQuantLinear.forward` | Full FP32 inverse cast, full shifted copy, full transformed plane, output chunk list and concatenated copy | Column-chunked inverse cast, row-chunked transform with in-place shift, preallocated output in the input dtype |
+| `AffineQuantLinear.forward` | Full FP32 inverse cast, full shifted copy, full transformed plane, output chunk list and concatenated copy | Column-chunked matrix inverse or diagonal vector, row-chunked transform with in-place shift, preallocated output in the input dtype |
 | Fake quant | Full-width scaled, rounded, clamped, code and product planes | Grid bounds computed once; checkpointed row chunks fill one preallocated output |
 | Trainer inputs and kwargs | Processor cloned clean inputs and replay kwargs; trainer cloned them again | Clean inputs/targets reuse the trainer's prepared batches when identical; replay kwargs are cloned once by the trainer |
 

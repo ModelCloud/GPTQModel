@@ -55,9 +55,12 @@ def test_config_defaults_and_validation():
     assert config.use_shift is True
     assert config.aug_loss is False
     assert config.mask_block_size is None
-    assert config.layout_version == LAYOUT_VERSION == "affinequant-v1"
+    assert config.layout_version == LAYOUT_VERSION == "affinequant-v2"
     assert config.offload_to_disk is False
     assert config.lm_head is False
+    legacy = AffineQuantConfig(layout_version="affinequant-v1", use_matrix=False)
+    assert legacy.layout_version == "affinequant-v1"
+    assert legacy.use_matrix is False
 
     for bits in (2, 3, 4, 8):
         assert AffineQuantConfig(bits=bits).bits == bits
@@ -113,10 +116,16 @@ def test_config_serialization_and_factory_dispatch():
     payload = config.to_dict()
     assert payload["method"] == "affinequant"
     assert payload["format"] == "affinequant"
-    assert payload["layout_version"] == "affinequant-v1"
+    assert payload["layout_version"] == "affinequant-v2"
     reloaded = QuantizeConfig.from_quant_config(payload)
     assert isinstance(reloaded, AffineQuantConfig)
     assert reloaded.to_dict() == payload
+
+    legacy_payload = dict(payload, layout_version="affinequant-v1")
+    legacy = QuantizeConfig.from_quant_config(legacy_payload)
+    assert isinstance(legacy, AffineQuantConfig)
+    assert legacy.layout_version == "affinequant-v1"
+    assert legacy.to_dict() == legacy_payload
 
     direct = QuantizeConfig(method="affinequant", bits=4, group_size=128)
     assert isinstance(direct, AffineQuantConfig)
@@ -247,6 +256,51 @@ def test_checkpoint_tensor_rules_and_linear_buffers():
             )
             assert rules["aq_zeros"].dtypes == frozenset({torch.uint8})
 
+    diagonal_rules = affinequant_tensor_rules(
+        {
+            "in_features": 16,
+            "out_features": 8,
+            "bits": 4,
+            "group_size": 8,
+            "sym": True,
+            "bias": False,
+            "layout_version": "affinequant-v2",
+            "use_matrix": False,
+        }
+    )
+    assert diagonal_rules["aq_inverse"].shape == (DimensionRule.exact(16),)
+    assert diagonal_rules["aq_inverse"].dtypes == frozenset({torch.float16})
+
+    packed_diagonal_rules = affinequant_tensor_rules(
+        {
+            "in_features": 16,
+            "out_features": 8,
+            "bits": 4,
+            "group_size": 8,
+            "sym": True,
+            "bias": False,
+            "options": {"layout_version": "affinequant-v2", "use_matrix": False},
+        }
+    )
+    assert packed_diagonal_rules["aq_inverse"].shape == (DimensionRule.exact(16),)
+
+    legacy_diagonal_rules = affinequant_tensor_rules(
+        {
+            "in_features": 16,
+            "out_features": 8,
+            "bits": 4,
+            "group_size": 8,
+            "sym": True,
+            "bias": False,
+            "layout_version": "affinequant-v1",
+            "use_matrix": False,
+        }
+    )
+    assert legacy_diagonal_rules["aq_inverse"].shape == (
+        DimensionRule.exact(16),
+        DimensionRule.exact(16),
+    )
+
     module = AffineQuantLinear(
         bits=4,
         in_features=16,
@@ -257,6 +311,8 @@ def test_checkpoint_tensor_rules_and_linear_buffers():
         format=FORMAT.AFFINEQUANT,
         backend=BACKEND.AFFINEQUANT_TORCH,
     )
+    assert module.layout_version == "affinequant-v2"
+    assert module.use_matrix is True
     assert module.aq_codes.dtype == torch.uint8
     assert module.aq_scales.dtype == torch.float16
     assert module.aq_zeros.dtype == torch.uint8
@@ -265,6 +321,35 @@ def test_checkpoint_tensor_rules_and_linear_buffers():
     assert module.bias.dtype == torch.float32
     assert "weight" not in module.state_dict()
     assert "aq_codes" in module.CHECKPOINT_REQUIRED_BUFFERS
+
+    diagonal = AffineQuantLinear(
+        bits=4,
+        in_features=16,
+        out_features=8,
+        group_size=8,
+        sym=True,
+        bias=False,
+        format=FORMAT.AFFINEQUANT,
+        backend=BACKEND.AFFINEQUANT_TORCH,
+        layout_version="affinequant-v2",
+        use_matrix=False,
+    )
+    assert diagonal.aq_inverse.shape == (16,)
+    assert diagonal.aq_inverse.dtype == torch.float16
+
+    legacy_diagonal = AffineQuantLinear(
+        bits=4,
+        in_features=16,
+        out_features=8,
+        group_size=8,
+        sym=True,
+        bias=False,
+        format=FORMAT.AFFINEQUANT,
+        backend=BACKEND.AFFINEQUANT_TORCH,
+        layout_version="affinequant-v1",
+        use_matrix=False,
+    )
+    assert legacy_diagonal.aq_inverse.shape == (16, 16)
 
     biasless = AffineQuantLinear(
         bits=4,
@@ -291,3 +376,32 @@ def test_checkpoint_tensor_rules_and_linear_buffers():
     )
     assert "bias" not in biasless_rules
     assert "aq_bias" in biasless_rules
+
+
+def test_checkpoint_metadata_rejects_unknown_layout_and_bad_flags():
+    with pytest.raises(ValueError):
+        AffineQuantConfig(layout_version="affinequant-v3")
+    with pytest.raises(TypeError):
+        AffineQuantConfig(use_matrix="yes")
+
+    for bad in (
+        {"in_features": 16, "out_features": 8, "bits": 4, "layout_version": "affinequant-v3"},
+        {
+            "in_features": 16,
+            "out_features": 8,
+            "bits": 4,
+            "layout_version": "affinequant-v2",
+            "use_matrix": "yes",
+        },
+    ):
+        config = {
+            "in_features": 16,
+            "out_features": 8,
+            "bits": 4,
+            "group_size": 8,
+            "sym": True,
+            "bias": False,
+        }
+        config.update(bad)
+        with pytest.raises((TypeError, ValueError)):
+            affinequant_tensor_rules(config)

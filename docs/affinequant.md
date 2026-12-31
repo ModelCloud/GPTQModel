@@ -44,7 +44,7 @@ folded bias is added once after the output reduction.
 5. After optimization, the final transform is inverted in FP64 and checked for
    finite values and infinity-norm residual `<= 1e-9`; singular or inaccurate
    transforms fail rather than silently damping. The transformed weight is
-   encoded into the `affinequant-v1` packed layout.
+   encoded into the `affinequant-v2` packed layout.
 6. The block is replayed with the packed projection so the next block receives
    the quantized prefix output. Packed projections replace the live layers when
    the layer finalizes.
@@ -62,7 +62,7 @@ flowchart TD
 
 ## Storage layout
 
-The native checkpoint format is `affinequant-v1`:
+The native checkpoint format is `affinequant-v2`:
 
 * `aq_codes`: row-major `uint8` bytes, `out_features * ceil(in_features * bits / 8)`.
   Codes are packed low-bit-first across each row; unused high bits in the last
@@ -77,7 +77,9 @@ The native checkpoint format is `affinequant-v1`:
 * `aq_zeros`: for `sym=False` only, packed low-bit-first `uint8`
   `[out_features, ceil(groups * bits / 8)]`. Symmetric checkpoints omit this
   buffer.
-* `aq_inverse`: FP16 `[in_features, in_features]`, the stored `A^-1`.
+* `aq_inverse`: FP16 inverse transform. For a matrix transform it is
+  `[in_features, in_features]`; for a diagonal transform (`use_matrix=False`)
+  it is the one-dimensional `[in_features]` vector of `A^-1` diagonal values.
 * `aq_shift`: FP16 `[in_features]`, the stored `delta`.
 * Folded bias: FP32 `[out_features]`. When the source projection owns a bias,
   it is stored in the canonical `bias` buffer; when the source has no bias, the
@@ -86,23 +88,62 @@ The native checkpoint format is `affinequant-v1`:
 
 For `N = out_features`, `K = in_features`, `G` groups, `P = ceil(K * bits / 8)`
 code bytes and `Z = ceil(G * bits / 8)` zero bytes, the payload excluding the
-inverse is `N * (P + 2 * G + (0 if sym else Z))` bytes. The inverse adds
-`K * K * 2` bytes, the shift `K * 2` bytes, and the folded bias `N * 4` bytes.
+inverse is `N * (P + 2 * G + (0 if sym else Z))` bytes. A square inverse adds
+`K * K * 2` bytes; a diagonal inverse adds `K * 2` bytes. The shift adds
+`K * 2` bytes, and the folded bias adds `N * 4` bytes.
 Stored bits per weight is `8 * total_bytes / (N * K)`; it includes padding in
 the final byte and all owned metadata, and excludes file headers and
 unquantized layers. The inverse transform is shared conceptually by the
 projection. Each projection owns a separate inverse buffer in this layout.
 
 A square 4096 × 4096 projection with 4-bit asymmetric codes and groups of 128
-stores 42,295,296 bytes across 16,777,216 source weights, or 20.17 stored bits
-per weight. The per-projection inverse dominates that payload even with
-`use_matrix=False`, which trains a diagonal transform and stores its inverse
-in the same square buffer. The published inference procedure folds eligible
-transforms into neighboring operations. This layout applies its stored
-inverse during each forward.
+stores 42,295,296 bytes with a square inverse, or 20.17 stored bits per weight.
+With a diagonal transform (`use_matrix=False`) the same projection stores
+8,749,056 bytes, or 4.17 stored bits per weight, saving 33,546,240 payload
+bytes by replacing the 33,554,432-byte square inverse with an 8,192-byte
+vector. The published inference procedure folds eligible transforms into
+neighboring operations. This layout applies its stored inverse during each
+forward.
+
+### Diagonal inverse versioning
+
+`affinequant-v2` distinguishes the diagonal vector layout from the square
+matrix layout. A legacy `affinequant-v1` checkpoint always stores a square
+inverse, including checkpoints produced from a diagonal transform, and remains
+loadable and resavable. A `v2` diagonal checkpoint rejects a square inverse and
+a `v2` matrix checkpoint rejects a vector inverse; `v1` rejects a vector.
+
+Old flow:
+
+```mermaid
+flowchart LR
+    D0["diagonal transform values"] --> M0["torch.diag square matrix"]
+    M0 --> I0["invert and store square inverse"]
+    I0 --> F0["forward multiplies full inverse"]
+    F0 --> Z0["zero off-diagonal work in bounded tiles"]
+```
+
+New flow:
+
+```mermaid
+flowchart LR
+    D1["diagonal transform values"] --> I1["invert vector in FP64"]
+    I1 --> V1["store FP16 vector in aq_inverse"]
+    V1 --> F1["subtract shift in FP32 then multiply vector"]
+    F1 --> W1["effective weight scales decoded columns"]
+    L1["legacy v1 square inverse"] --> R1["load square and re-save unchanged"]
+```
+
+| Area | Previous lifetime | Current lifetime |
+| --- | --- | --- |
+| Diagonal result | Square FP32 transform and inverse constructed for training | One-dimensional FP32 transform and inverse |
+| Persistent inverse | FP16 square `[K, K]` for every layout | FP16 vector `[K]` for v2 diagonal; square for matrix and legacy v1 |
+| Forward transform | Dense matrix multiply in bounded tiles | Shift subtraction in FP32, then vector multiply in bounded rows |
+| Effective weight | `B @ inverse.T` | `B * inverse` column scaling for diagonal |
+| Metadata validation | Shape did not distinguish diagonal and square layouts | Layout version and `use_matrix` select the expected shape and reject mismatches |
 
 The reference repository and GPT-QModel use different packing containers and
-metadata layouts; `affinequant-v1` is not byte-compatible with the reference
+metadata layouts; `affinequant-v1` and `affinequant-v2` are not byte-compatible with the reference
 checkpoint format. The codec and the reference repository are compared only at
 the mathematical level.
 
@@ -115,11 +156,12 @@ into preallocated code, scale, zero-point and decoded outputs; packed streams
 unpack through `int32` chunk planes, and group metadata expands over a reshaped
 group view instead of a full column plane. `fake_quantize_weight` computes the
 group grid once and runs checkpointed row chunks into one preallocated output.
-`AffineQuantLinear.forward` casts the FP16 inverse in column tiles, applies the
-shift in place to a row chunk of the FP32 activation copy, and writes each
-decoded output-row tile into one preallocated output tensor in the activation
-dtype. The processor passes clean inputs and replay kwargs without an extra
-clone before the trainer prepares them.
+`AffineQuantLinear.forward` casts a matrix inverse in column tiles or a
+diagonal inverse once as a vector, applies the shift in place to a row chunk of
+the FP32 activation copy, and writes each decoded output-row tile into one
+preallocated output tensor in the activation dtype. The processor passes clean
+inputs and replay kwargs without an extra clone before the trainer prepares
+them.
 
 The codec and fake-quantization results and gradients are bitwise identical to
 the previous full-plane implementation. The bounded forward transform can
@@ -134,15 +176,15 @@ The regressions are in
 
 | Field | `AffineQuantLinear` |
 | --- | --- |
-| Operation | Apply `(x - shift) @ inverse` in FP32 in bounded row and inverse-column tiles, decode a bounded output-row tile of transformed codes on demand, reduce in FP32, add the folded FP32 bias once, and fill one preallocated output in the input dtype. |
+| Operation | Apply `(x - shift) @ inverse` for matrices or `(x - shift) * inverse` for diagonal vectors in FP32 with bounded rows and tiles, decode a bounded output-row tile of transformed codes on demand, reduce in FP32, add the folded FP32 bias once, and fill one preallocated output in the input dtype. |
 | Regimes | Decode and prefill share one portable Torch path. No specialized small-M or large-M kernel is provided. |
 | Dispatch domain | `METHOD.AFFINEQUANT` and `FORMAT.AFFINEQUANT` select `BACKEND.AFFINEQUANT_TORCH` through `AUTO` or explicit selection. Supported bits: 2, 3, 4, 8; group size positive or `-1`; symmetric and asymmetric grids; `desc_act=False`; arbitrary positive input/output widths. |
-| Layouts | `aq_codes`, `aq_scales`, optional `aq_zeros`, `aq_inverse`, `aq_shift`, and folded bias as described above. Buffers are validated on pack and on the first forward after state-dict loading. |
+| Layouts | `aq_codes`, `aq_scales`, optional `aq_zeros`, `aq_inverse`, `aq_shift`, and folded bias as described above. `affinequant-v2` uses `[K]` for diagonal inverse and `[K, K]` for matrix inverse; `affinequant-v1` requires `[K, K]`. Buffers and metadata are validated on pack and on the first forward after state-dict loading. |
 | Numerics | FP16, BF16, and FP32 activation dtypes with matching output dtype. The transform, decode reduction, and bias addition run in FP32. The first eager forward fixes the activation dtype; later dtype changes raise. |
 | Determinism | Same inputs, weights, and device produce the same result. No atomics, split-K, or device-dependent reduction ordering are used. |
 | Graph capture | Not supported (`SUPPORTS_GRAPH_CAPTURE = False`); eager only. |
 | Devices | CPU, NVIDIA CUDA, and AMD ROCm through portable Torch. No CUDA/HIP/Triton kernel is added. |
-| Storage lifetime | The module retains only packed codes, scales, zero points, inverse, shift, and folded bias. Decoded weight tiles, the FP32 inverse column tile and the transformed plane are temporary inside `forward`; `dequantize_weight` and `effective_weight` are explicit export APIs. |
+| Storage lifetime | The module retains only packed codes, scales, zero points, inverse (vector or square), shift, and folded bias. Decoded weight tiles, the FP32 inverse column tile and the transformed plane are temporary inside `forward`; `dequantize_weight` and `effective_weight` are explicit export APIs. |
 
 ## Configuration
 
@@ -151,7 +193,8 @@ The regressions are in
 `micro_batch=2`, `lwc=True`, `use_matrix=True`, `use_shift=True`, and
 `aug_loss=False`. Supported bit widths are 2, 3, 4, and 8. `desc_act=True`,
 `lm_head=True`, unsupported shared calibration options, and any
-`layout_version` other than `affinequant-v1` are rejected. Per-layer `dynamic`
+`layout_version` other than `affinequant-v2` or legacy `affinequant-v1` are
+rejected. New quantization defaults to `affinequant-v2`. Per-layer `dynamic`
 overrides may only change `bits`. Block optimization keeps modules resident, so
 `offload_to_disk=True` is disabled with a warning.
 
@@ -168,6 +211,6 @@ overrides may only change `bits`. Block optimization keeps modules resident, so
   transform once per input batch and decodes output tiles on demand.
 * The method is weight-only. It does not quantize activations, and it is not
   claimed to be a W4A4 implementation.
-* `affinequant-v1` checkpoints are native to GPT-QModel and are not readable by
-  Transformers, vLLM, or SGLang. Load them with `GPTQModel.load`; dense export
-  is not provided.
+* `affinequant-v1` and `affinequant-v2` checkpoints are native to GPT-QModel and
+  are not readable by Transformers, vLLM, or SGLang. Load them with
+  `GPTQModel.load`; dense export is not provided.

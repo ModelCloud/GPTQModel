@@ -3153,6 +3153,7 @@ def ModelWriter(cls):
                 affinequant_bits=str(quantize_config.bits),
                 affinequant_group_size=str(quantize_config.group_size),
                 affinequant_sym=str(bool(quantize_config.sym)).lower(),
+                affinequant_use_matrix=str(bool(quantize_config.use_matrix)).lower(),
             )
         elif quant_method == METHOD.DUQUANT:
             metadata_dict.update(
