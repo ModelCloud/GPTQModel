@@ -3,12 +3,14 @@
 
 import json
 import math
+import weakref
 
 import pytest
 import torch
 from safetensors import safe_open
 from safetensors.torch import load_file, save_file
 from tokenizers import Tokenizer, models
+from torch.utils._python_dispatch import TorchDispatchMode
 from transformers import LlamaConfig, LlamaForCausalLM, PreTrainedTokenizerFast
 
 from gptqmodel import (
@@ -1569,6 +1571,195 @@ def test_yaqa_long_weight_gradient_keeps_a_cancelled_residual(device_type):
     expected_payload = quantize_calibrated_weight(weight, spec, reference, **kwargs)
     for observed, canonical in zip(payload, expected_payload, strict=True):
         torch.testing.assert_close(observed, canonical, rtol=0, atol=0)
+
+
+class _LiveTensorProbe(TorchDispatchMode):
+    """Peak live tensor storage produced by Torch ops during one call."""
+
+    def __init__(self, ignore=()):
+        super().__init__()
+        self._refs = {}
+        self.peak = 0
+        self._ignore = {
+            tensor.untyped_storage().data_ptr()
+            for tensor in ignore
+            if isinstance(tensor, torch.Tensor) and tensor.numel() > 0
+        }
+
+    def _clean(self):
+        for ptr in [ptr for ptr, (ref, _) in self._refs.items() if ref() is None]:
+            del self._refs[ptr]
+
+    def _track(self, result):
+        if isinstance(result, torch.Tensor):
+            items = [result]
+        elif isinstance(result, (tuple, list)):
+            items = [item for item in result if isinstance(item, torch.Tensor)]
+        else:
+            items = []
+        self._clean()
+        for tensor in items:
+            if tensor.numel() == 0:
+                continue
+            storage = tensor.untyped_storage()
+            ptr = storage.data_ptr()
+            if ptr in self._refs or ptr in self._ignore:
+                continue
+            self._refs[ptr] = (weakref.ref(storage), storage.nbytes())
+        self.peak = max(self.peak, self._live_bytes())
+
+    def _live_bytes(self):
+        self._clean()
+        return sum(size for _, size in self._refs.values())
+
+    def __torch_dispatch__(self, func, types, args=(), kwargs=None):
+        result = func(*args, **(kwargs or {}))
+        self._track(result)
+        return result
+
+
+@pytest.mark.parametrize(("tokens", "k", "n"), ((2, 64, 32), (96, 32, 48)))
+def test_yaqa_hessian_add_preserves_fp32_inputs(tokens, k, n):
+    rng = torch.Generator().manual_seed(411)
+    x = torch.randn((1, tokens, k), generator=rng)
+    dy = torch.randn((1, tokens, n), generator=rng)
+    x_before, dy_before = x.clone(), dy.clone()
+    HessianSketch.empty(k, n, "cpu").add(x, dy)
+    assert torch.equal(x, x_before)
+    assert torch.equal(dy, dy_before)
+
+
+def test_yaqa_hessian_empty_tokens_are_a_noop():
+    sketch = HessianSketch.empty(16, 24, "cpu")
+    sketch.add(torch.empty(1, 0, 16), torch.empty(1, 0, 24))
+    assert torch.equal(sketch.input, torch.zeros(16, 16))
+    assert torch.equal(sketch.output, torch.zeros(24, 24))
+
+
+@pytest.mark.parametrize("device_type", ["cpu", "cuda"])
+@pytest.mark.parametrize(
+    ("tokens", "k", "n"),
+    (
+        (4096, 2048, 2048),
+        (1024, 2048, 4096),
+        (31, 32, 48),
+        (32, 32, 48),
+        (33, 32, 48),
+    ),
+)
+def test_yaqa_hessian_chunked_contraction_matches_fp64_oracle(device_type, tokens, k, n):
+    if device_type == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires CUDA")
+    device = torch.device(device_type)
+    rng = torch.Generator().manual_seed(20261231)
+    x = torch.randn((tokens, k), generator=rng).to(device)
+    dy = torch.randn((tokens, n), generator=rng).to(device)
+    sketch = HessianSketch.empty(k, n, device)
+    sketch.add(x[None], dy[None])
+
+    grad = dy.double().T @ x.double()
+    expected_input = grad.T @ grad
+    expected_output = grad @ grad.T
+    for observed, expected in ((sketch.input, expected_input), (sketch.output, expected_output)):
+        assert observed.dtype is torch.float32
+        assert torch.isfinite(observed).all()
+        error = torch.linalg.norm(observed.double() - expected) / torch.linalg.norm(expected)
+        assert error.item() < 1e-6
+
+
+@pytest.mark.parametrize("device_type", ["cpu", "cuda"])
+def test_yaqa_hessian_chunked_cancellation_matches_fp64_oracle(device_type):
+    if device_type == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires CUDA")
+    device = torch.device(device_type)
+
+    # Direct branch: cancelling rows straddle the token chunk boundary, leaving
+    # only a 1e-6 residual weight gradient in entry [0, 0].
+    tokens, k, n = 4096, 2048, 2048
+    x = torch.zeros((tokens, k), device=device)
+    dy = torch.zeros((tokens, n), device=device)
+    half = tokens // 2
+    for index in range(half):
+        x[index, 0] = 1.0
+        dy[index, 0] = 1.0
+        x[half + index, 0] = 1.0
+        dy[half + index, 0] = -1.0
+    x[0, 0] = 0.0
+    dy[0, 0] = 0.0
+    x[-1, 0] = 1e-3
+    dy[-1, 0] = 1e-3
+    sketch = HessianSketch.empty(k, n, device)
+    sketch.add(x[None], dy[None])
+    grad = dy.double().T @ x.double()
+    expected = (grad.T @ grad)[0, 0]
+    torch.testing.assert_close(sketch.input[0, 0], expected.float(), rtol=1e-5, atol=0)
+    torch.testing.assert_close(sketch.output[0, 0], (grad @ grad.T)[0, 0].float(), rtol=1e-5, atol=0)
+
+    # Short branch: a cancelling token pair and a tiny residual direction in
+    # the same feature columns, with chunking active on both projections.
+    tokens, k, n = 1536, 2048, 2048
+    x = torch.zeros((tokens, k), device=device)
+    dy = torch.zeros((tokens, n), device=device)
+    x[0, 0], dy[0, 0] = 1.0, 1.0
+    x[1, 0], dy[1, 0] = -1.0, 1.0
+    x[1, 1], dy[1, 1] = 1e-6, 1.0
+    x[2, 2], dy[2, 2] = 1.0, 1.0
+    sketch = HessianSketch.empty(k, n, device)
+    sketch.add(x[None], dy[None])
+    grad = dy.double().T @ x.double()
+    for observed, expected in (
+        (sketch.input, grad.T @ grad),
+        (sketch.output, grad @ grad.T),
+    ):
+        error = torch.linalg.norm(observed.double() - expected) / torch.linalg.norm(expected)
+        assert error.item() < 1e-6
+    torch.testing.assert_close(sketch.input[1, 1], (grad.T @ grad)[1, 1].float(), rtol=1e-5, atol=0)
+
+
+@pytest.mark.parametrize(
+    ("tokens", "k", "n", "budget_mib"),
+    ((1024, 2048, 4096, 74), (4096, 2048, 2048, 72)),
+)
+def test_yaqa_hessian_transient_scratch_is_bounded_cpu(tokens, k, n, budget_mib):
+    rng = torch.Generator().manual_seed(20261231)
+    x = torch.randn((tokens, k), generator=rng, dtype=torch.bfloat16)
+    dy = torch.randn((tokens, n), generator=rng, dtype=torch.bfloat16)
+    sketch = HessianSketch.empty(k, n, "cpu")
+    probe = _LiveTensorProbe(ignore=(x, dy, sketch.input, sketch.output))
+    with probe:
+        sketch.add(x[None], dy[None])
+    assert probe.peak < budget_mib * 1024 * 1024
+    assert torch.isfinite(sketch.input).all()
+    assert torch.isfinite(sketch.output).all()
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+@pytest.mark.parametrize(
+    ("tokens", "k", "n", "budget_mib"),
+    (
+        (2048, 4096, 11008, 340),
+        (2048, 11008, 4096, 340),
+        (4096, 4096, 11008, 320),
+        (4096, 11008, 4096, 340),
+        (4095, 4096, 11008, 700),
+    ),
+)
+def test_yaqa_hessian_transient_scratch_is_bounded_cuda(tokens, k, n, budget_mib):
+    device = torch.device("cuda", torch.cuda.current_device())
+    rng = torch.Generator().manual_seed(20261231)
+    x = torch.randn((tokens, k), generator=rng).to(device=device, dtype=torch.bfloat16)
+    dy = torch.randn((tokens, n), generator=rng).to(device=device, dtype=torch.bfloat16)
+    sketch = HessianSketch.empty(k, n, device)
+    torch.cuda.synchronize()
+    torch.cuda.empty_cache()
+    torch.cuda.reset_peak_memory_stats()
+    baseline = torch.cuda.memory_allocated()
+    sketch.add(x[None], dy[None])
+    torch.cuda.synchronize()
+    peak = torch.cuda.max_memory_allocated() - baseline
+    assert peak < budget_mib * 1024 * 1024
+    assert torch.isfinite(sketch.input).all()
+    assert torch.isfinite(sketch.output).all()
 
 
 @pytest.mark.parametrize("shape", ((32, 64), (64, 32), (64, 64)))

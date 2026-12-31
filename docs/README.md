@@ -323,6 +323,7 @@ pages below document specific features, compatibility boundaries, and implementa
 - [W4A replay linear weight staging](kernel-scratch-lifecycle.md#w4a-replay-linear-weight-staging)
 - [CPTC and FITQ CPU and Python residual scratch](kernel-scratch-lifecycle.md#cptc-and-fitq-cpu-and-python-residual-scratch)
 - [CPTC native MMA split-K partial](kernel-scratch-lifecycle.md#cptc-native-mma-split-k-partial)
+- [CPTC YAQA Hessian sketch scratch](kernel-scratch-lifecycle.md#cptc-yaqa-hessian-sketch-scratch)
 - [Paro and SINQ wide row-chunked reductions](kernel-scratch-lifecycle.md#paro-and-sinq-wide-row-chunked-reductions)
 - [Paro calibration pseudo-quantize and export scratch](kernel-scratch-lifecycle.md#paro-calibration-pseudo-quantize-and-export-scratch)
 - [SliM-LLM solver and inference scratch](kernel-scratch-lifecycle.md#slim-llm-solver-and-inference-scratch)

@@ -2716,6 +2716,130 @@ measured 0.19 -> 0.27 ms at 4096 x 4096, M=512, and capping the small-M split
 partial regressed M=64 from 0.070 to 0.086 ms on the same GPU. No bounded
 change without a latency regression was accepted for that path.
 
+## CPTC YAQA Hessian sketch scratch
+
+`HessianSketch.add` accumulates the two partial-trace Fisher sketches used by
+CPTC's YAQA calibration. For each captured sequence it forms the weight
+gradient `G = gradients.T @ inputs`, then adds `G.T @ G` to the input sketch
+and `G @ G.T` to the output sketch. The sketches are the only persistent state;
+every other tensor is call-local scratch.
+
+Previously both contraction branches materialized full operands and full-width
+elementwise planes. The long-token branch (`tokens >= min(k, n)`) cast the
+whole input and gradient to FP32, formed the full `[n, k]` weight gradient, and
+evaluated both norm reductions over it (including full-width norm copies). The
+short-token branch (`tokens < min(k, n)`) formed both `[tokens, features]`
+projections and two full-size elementwise planes inside each
+`_retains_column_energy` check. The FP64 cancellation fallback cast both whole
+operands before splitting 256-column panels.
+
+Now every transient contraction plane is bounded by a fixed byte budget:
+
+| Scratch | Budget | Owner |
+| --- | ---: | --- |
+| Direct token chunk (FP32 `x` and `dy` slices plus inline squared norms) | 48 MiB | `_add_direct_gradient` |
+| Gram check chunk (one reusable `tokens x features` buffer) | 8 MiB | `_retains_column_energy` |
+| FP64 fallback token chunk (`left` and `right` slices) | 16 MiB | `_add_weight_gradient_panels` |
+
+The remaining intermediates stay below the persistent sketches they update.
+In the long-token branch, `G` is `n x k` and the larger sketch is
+`max(k, n) x max(k, n)`. In the short-token branch, `tokens < min(k, n)` keeps
+both `[tokens, features]` projections below the `[k, k]` and `[n, n]` sketches
+and the token grams below both. The short branch still materializes both
+projections once, so its results stay bitwise identical to the previous path.
+The long branch changes only the FP32 token accumulation grouping; its measured
+error against the FP64 oracle stays within the previous full-GEMM error. Both
+retention checks still decide before any sketch update, and cancellation still
+falls back to FP64 contraction panels.
+
+```mermaid
+flowchart TD
+    subgraph OLD["Before: full-size transient planes"]
+        A["HessianSketch.add"] --> B{"short token axis?"}
+        B -- yes --> C["x.float() and dy.float() full casts"]
+        C --> D["x @ x.T and dy @ dy.T token grams"]
+        D --> E["dy_gram @ x and x_gram @ dy projections"]
+        E --> F["_retains_column_energy full rows*projected and rows.abs() planes"]
+        B -- no --> G["x.float() and dy.float() full casts"]
+        G --> H["grad_weight = dy.T @ x full n x k plane"]
+        H --> I["_retains_direct_energy full row and column norms"]
+        I --> J{"both axes retained?"}
+        F --> F2{"both sides retained?"}
+        F2 -- retained --> K["sketch.input and sketch.output addmm_"]
+        J -- retained --> K
+        F2 -- cancelled --> L["full FP64 x and dy casts"]
+        J -- cancelled --> L
+        L --> M["_add_weight_gradient_panels 256-column panels"]
+        M --> K
+    end
+```
+
+```mermaid
+flowchart TD
+    subgraph NEW["After: bounded chunked planes"]
+        A["HessianSketch.add"] --> B{"short token axis?"}
+        B -- yes --> C["x.float() and dy.float()"]
+        C --> D["_add_gram_gradient: token grams and projections"]
+        D --> E["_retains_column_energy reuses one 8 MiB feature buffer"]
+        E --> F{"both sides retain energy?"}
+        F -- yes --> G["sketch.input and sketch.output addmm_"]
+        F -- no --> H["_add_weight_gradient_panels"]
+        B -- no --> I["_add_direct_gradient: token chunks accumulate G and squared norms"]
+        I --> J["_retains_direct_energy uses _chunked_vector_norm bounded slices"]
+        J --> K{"both axes retain energy?"}
+        K -- yes --> L["sketch.input and sketch.output addmm_ from G"]
+        K -- no --> H
+        H --> M["16 MiB token chunks inside 256-column FP64 panels"]
+        M --> N["FP32 panel sketch update"]
+        N --> G
+    end
+```
+
+### Measurement and tests
+
+Measured on the same commit with `scripts/bench_cptc_hessian_scratch.py`, which
+loads the baseline `HessianSketch` from a base checkout and alternates both arms
+through `scripts/bench_ab.py`. GPU runs used an idle NVIDIA GeForce RTX 4090
+(GPU 3, 0% utilization and 1 MiB before and after; the host was shared with
+other agents on other GPUs), torch 2.15.0+cu132, BF16 inputs, 8 rounds x 5
+calls, and a 3.0% noise floor (`scripts/bench_ab.py --self-check`: 95.5 vs
+95.9 us). Peak is `torch.cuda.max_memory_allocated()` above the resident
+sketch and inputs.
+
+| Case (tokens x K -> N) | Peak before | Peak after | Latency before | Latency after | Parity |
+| --- | ---: | ---: | ---: | ---: | --- |
+| short 1 x 4096 -> 11008 | 8.24 MiB | 8.24 MiB | 1355.5 us | 1404.3 us | bitwise |
+| short 16 x 4096 -> 11008 | 9.97 MiB | 9.97 MiB | 1388.0 us | 1435.4 us | bitwise |
+| short 512 x 4096 -> 11008 | 104.04 MiB | 69.15 MiB | 3259.9 us | 3343.4 us | bitwise |
+| short 2048 x 4096 -> 11008 | 450.83 MiB | 292.10 MiB | 16478.4 us | 16337.2 us | bitwise |
+| short 2048 x 11008 -> 4096 | 450.83 MiB | 292.04 MiB | 16519.3 us | 16463.4 us | bitwise |
+| short 4095 x 4096 -> 11008 | 943.80 MiB | 623.92 MiB | 43587.6 us | 42988.9 us | bitwise |
+| direct 4096 x 4096 -> 11008 | 504.81 MiB | 228.18 MiB | 36997.8 us | 37309.7 us | rel 9.09e-7 / 1.06e-6 |
+| direct 4096 x 11008 -> 4096 | 504.91 MiB | 268.23 MiB | 33910.9 us | 34539.1 us | rel 1.06e-6 / 9.15e-7 |
+| direct 8192 x 4096 -> 11008 | 740.81 MiB | 228.18 MiB | 43952.6 us | 45112.9 us | rel 1.15e-6 / 1.45e-6 |
+
+Every GPU latency cell except the two tiny decode rows is within the 3.0% noise
+floor; the M=1 and M=16 rows measure 0.97x (about 49 us). The short branch is
+bitwise identical to the previous path. The direct branch reports its relative
+difference from the baseline sketch against the FP64 oracle error (9e-7 to
+1.5e-6), which is the same FP32 accumulation scale as the previous full GEMM.
+
+CPU runs used four Torch threads on the shared host, 5 rounds x 4 calls, and a
+3.0% noise floor. Peak is live tensor storage from a `TorchDispatchMode` probe.
+
+| Case (tokens x K -> N) | Peak before | Peak after | Latency before | Latency after | Parity |
+| --- | ---: | ---: | ---: | ---: | --- |
+| short 1024 x 2048 -> 4096 | 88.02 MiB | 64.06 MiB | 280.2 ms | 275.6 ms | bitwise |
+| direct 4096 x 2048 -> 2048 | 80.06 MiB | 64.02 MiB | 328.3 ms | 303.1 ms | bitwise |
+
+The new regressions in `tests/test_cptc.py` cover FP64-oracle parity at both
+token-axis boundaries, chunked cancellation fallback, input immutability,
+empty-token no-op, and CPU/CUDA peak caps. On the base commit, all seven peak
+assertions fail (for example 88.02 > 74 MiB and 504.81 > 320 MiB) while the
+parity and negative controls pass.
+[Tests](../tests/test_cptc.py) ·
+[Benchmark](../scripts/bench_cptc_hessian_scratch.py)
+
 ## FP8 W8A8 activation quantization scratch
 
 `TorchFP8Linear._quantize_input_for_scaled_mm` turns each activation row into
