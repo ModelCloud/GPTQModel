@@ -51,7 +51,7 @@ from gptqmodel.quantization import FORMAT, QuantizeConfig
 from gptqmodel.quantization.awq.utils.packing_utils import pack_awq
 from gptqmodel.utils.gemv import calculate_zeros_width
 from gptqmodel.utils.model import convert_gptq_v2_to_v1_format
-from gptqmodel.utils.python import has_gil_disabled
+from gptqmodel.utils.python import has_gil_disabled, is_free_threading_build
 from gptqmodel_torch import BatchingConfig
 from tests.tiny_tokenizer import write_tiny_tokenizer
 
@@ -947,19 +947,15 @@ def test_partial_load_state_dict_keeps_runtime_qzeros_layout(tmp_path):
     assert torch.equal(saved_qzeros, state[source_qzeros_key])
 
 
-def test_optimized_torch_linear_model_pickles(tmp_path, monkeypatch):
-    """`torch.save(model)` must survive `optimize()`'s compiled callable."""
+def test_optimized_torch_linear_model_pickles(tmp_path):
+    """A TorchLinear model must pickle after its optimization policy runs."""
 
-    import gptqmodel.nn_modules.qlinear.torch as torch_qlinear
-
-    monkeypatch.setattr(torch_qlinear, "has_gil_disabled", lambda: False, raising=False)
     source = tmp_path / "v1"
     _build_gptq_v1_checkpoint(str(source))
     model = _load(str(source))
     module = model.model.model.layers[0].self_attn.q
     assert module.optimized
-    if "dequantize_weight" not in module.__dict__:
-        pytest.skip("torch.compile is disabled for this TorchLinear")
+    assert ("dequantize_weight" in module.__dict__) is (not is_free_threading_build())
 
     target = tmp_path / "model.pt"
     torch.save(model.model, str(target))
@@ -1046,8 +1042,8 @@ def _assert_pickle_round_trip(tmp_path, kind, module, compiled_attr):
 def test_optimized_cpu_kernels_pickle_round_trip(tmp_path, kind):
     """#4091 item 6: kernels that store a compiled callable must pickle.
 
-    TorchLinear and VPTQLinear skip their per-layer wrapper under
-    free-threading (#5228), so the eager module must remain picklable instead.
+    TorchLinear on a free-threaded build and VPTQLinear with the GIL disabled
+    keep their eager decoders. Those modules must remain picklable too.
     """
 
     module = _optimized_pickle_kernel(kind).eval()
@@ -1061,14 +1057,9 @@ def test_optimized_cpu_kernels_pickle_round_trip(tmp_path, kind):
         "exl3": "_compiled_forward",
         "vptq": "dequantize",
     }[kind]
-    if kind in ("torch", "vptq") and has_gil_disabled():
-        # TorchLinear and VPTQLinear deliberately skip their per-layer wrapper
-        # under free-threading: one code object is shared by every layer and
-        # dynamo's per-code-object cache is not thread-safe. Keep the eager
-        # module picklable instead of requiring a compiled shadow.
+    if (kind == "torch" and is_free_threading_build()) or (kind == "vptq" and has_gil_disabled()):
         assert compiled_attr not in module.__dict__, (
-            f"{type(module).__name__} installed a per-layer compiled wrapper "
-            "with the GIL disabled"
+            f"{type(module).__name__} installed a per-layer compiled wrapper on the eager path"
         )
     else:
         assert compiled_attr in module.__dict__, f"{type(module).__name__} did not compile"
@@ -1283,6 +1274,13 @@ def test_native_paged_dispatch_interleaved_quantized_model(tmp_path, device, fam
         tiny = GraniteForCausalLM(config).half()
     _build_gptq_v1_checkpoint(path, (config, tiny))
     wrapper = _load(path, device=runtime_device)
+    if is_free_threading_build():
+        linears = [module for module in wrapper.model.modules() if isinstance(module, TorchLinear)]
+        assert linears, "this regression requires a TorchLinear checkpoint"
+        assert all(
+            module.optimized and "dequantize_weight" not in module.__dict__
+            for module in linears
+        )
     dispatch = wrapper.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=2, radix=RadixConfig()), batching=BatchingConfig(max_batch_size=2))
     prompts = {"a": [1, 7, 8, 3, 4], "b": [1, 7, 9], "c": [1, 7, 8, 3, 5]}
     expected = {}

@@ -64,7 +64,10 @@ pull request.
 - Prefer copies that are already device-to-device. Host staging through
   `cpu()` is correct but defeats P2P and doubles traffic.
 - Guard every fast path with a fallback that is correct without the fast path,
-  and test the fallback.
+  and test the fallback. If a compiler path also fails on a free-threaded
+  build with `PYTHON_GIL=1`, gate it with `is_free_threading_build()`. Test
+  the compiled control on a standard Python build and the fallback with both
+  GIL settings on a free-threaded build.
 
 ## Verifying
 

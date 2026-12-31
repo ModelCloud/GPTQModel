@@ -72,7 +72,7 @@ def test_weight_metadata_survives_transpose_and_reports_the_module():
 def test_compiled_dequantize_does_not_pin_the_module(monkeypatch):
     import gptqmodel.nn_modules.qlinear.torch as torch_linear
 
-    monkeypatch.setattr(torch_linear, "has_gil_disabled", lambda: False, raising=False)
+    monkeypatch.setattr(torch_linear, "is_free_threading_build", lambda: False, raising=False)
     monkeypatch.setattr(torch_linear, "torch_compile", lambda fn, **kwargs: fn)
 
     def build() -> weakref.ref:

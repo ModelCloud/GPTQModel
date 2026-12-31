@@ -187,7 +187,7 @@ results below for that build.
 | `torch.diagonal` | SAFE (concurrent) | math kernels | - |
 | `torch.matmul` | SAFE (concurrent) | calibration, Hessian | cuBLAS/hipBLAS handle per stream; safe. |
 | `torch.compile` / compiled MACaQ flip sweep | SAFE when serialized on ROCm `gfx1201`; rejected on free-threaded NVIDIA | optional MACaQ quantization speed path | NVIDIA free-threaded builds use the eager sweep even when importing a native extension re-enables the GIL at runtime; `sys._is_gil_enabled()` alone is not a safe gate. ROCm `gfx1201` keeps the per-call lock described above. |
-| `torch.compile` / per-layer TorchLinear decoder | UNSAFE under free-threading; skipped to eager | `TorchLinear` 2/4/8-bit packed decode | Every TorchLinear layer shares the `_decode_248_weight` code object, and dynamo's per-code-object cache is not free-thread safe. A CPU paged-dispatch sequence exited 139 in `dynamo_eval_custom_code` on a free-threaded 3.14 build with Torch 2.15. `TorchLinear.optimize()` now skips its per-layer compile while `has_gil_disabled()`; GIL builds keep the compiled path. Regression: `tests/test_torchlinear_free_threaded_compile_12037.py` and the paged-dispatch sequence in `tests/test_checkpoint_interop_4053.py`. |
+| `torch.compile` / per-layer TorchLinear decoder | UNSAFE on free-threaded builds; skipped to eager | `TorchLinear` 2/4/8-bit packed decode | CPU paged dispatch hit SIGSEGV in `dynamo_eval_custom_code` on a free-threaded build with the GIL disabled and with it enabled. `TorchLinear.optimize()` gates per-layer compilation on the Python build type. Regression: `tests/test_torchlinear_free_threaded_compile_12037.py` and the paged-dispatch sequence in `tests/test_checkpoint_interop_4053.py`. |
 | `torch.einsum` | SAFE (concurrent) | math kernels | - |
 | `torch.where` | SAFE (concurrent) | masking | - |
 | `torch.maximum` | SAFE (concurrent) | clamping | - |
@@ -577,12 +577,13 @@ warm compiled decode in a dispatch worker thread. The native stack reached
 `dynamo_eval_custom_code`. Skipping the per-layer wrapper removed the crash;
 sharing one wrapper between the layers did not.
 
-`TorchLinear.optimize()` now leaves the eager decoder in place while
-`has_gil_disabled()` is true. A GIL-enabled process keeps the compiled path,
-and an explicit model-level `optimize()` still compiles the model forward.
-Regression: `tests/test_torchlinear_free_threaded_compile_12037.py` pins both
-the skip and the GIL-enabled compile; the paged-dispatch sequence in
-`tests/test_checkpoint_interop_4053.py` covers the original crash trigger.
+A dispatch worker also crashed at the same entry on a free-threaded build
+with `PYTHON_GIL=1`. `TorchLinear.optimize()` now leaves the eager decoder in
+place on those builds regardless of the runtime GIL state. Standard Python
+builds keep the per-layer compiled path. Explicit model-level `optimize()`
+still compiles the model forward. The policy tests cover both build types,
+and `test_native_paged_dispatch_interleaved_quantized_model` checks that
+checkpoint loading preserves the eager decoder before dispatch.
 
 ## Adding a probe
 

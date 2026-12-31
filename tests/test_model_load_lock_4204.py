@@ -311,21 +311,27 @@ def _write_tiny_rtn_checkpoint(tmp_path: Path) -> Path:
 def test_first_compile_cannot_restore_dtype_over_a_concurrent_load(tmp_path, monkeypatch):
     """A first compile must not save/restore dtype across a load (#5127).
 
-    The load thread is held inside transformers' bf16 window while holding
-    ``_MODEL_LOAD_LOCK``. The forward thread then triggers dynamo's lazy first
-    trace, whose ``preserve_global_state`` saves bf16. If that trace is not
-    serialized with the load, it restores bf16 *after* the load restored fp32,
+    The load thread is held inside the native model construction's bf16 window
+    while holding the model-global-state writer. The forward thread triggers
+    Dynamo's lazy first trace, whose ``preserve_global_state`` saves bf16. A trace
+    that overlaps the load could restore bf16 after the load restored fp32,
     leaving the process default dtype wrong. The barriers make the interleaving
     deterministic instead of relying on the race window. The compiled callable
     is deliberately not a TorchLinear decoder: per-layer TorchLinear
-    compilation is disabled while the GIL is disabled.
+    compilation is disabled on free-threaded builds.
     """
 
     from gptqmodel.utils.torch import torch_compile
 
     dynamo = pytest.importorskip("torch._dynamo")
     checkpoint = _write_tiny_rtn_checkpoint(tmp_path)
-    compiled = torch_compile(lambda value: value * 2, backend="eager")
+    compile_dtypes = []
+
+    def record_compile(graph_module, _example_inputs):
+        compile_dtypes.append(torch.get_default_dtype())
+        return graph_module.forward
+
+    compiled = torch_compile(lambda value: value * 2, backend=record_compile)
     if getattr(compiled, "_torchdynamo_orig_callable", None) is None:
         pytest.skip("torch.compile is unavailable on this interpreter/torch build")
     dynamo.reset()
@@ -356,8 +362,8 @@ def test_first_compile_cannot_restore_dtype_over_a_concurrent_load(tmp_path, mon
             and dtype == torch.bfloat16
             and not load_bf16.is_set()
         ):
-            # Hold the load inside transformers' bf16 window while it owns
-            # the model-load lock.
+            # Hold native model construction in the bf16 window while it
+            # owns the model-global-state writer.
             load_bf16.set()
             release_load.wait(timeout=60)
         elif (
@@ -426,3 +432,5 @@ def test_first_compile_cannot_restore_dtype_over_a_concurrent_load(tmp_path, mon
     )
     assert not load_errors, f"concurrent load failed: {load_errors!r}"
     assert not forward_errors, f"concurrent first forward failed: {forward_errors!r}"
+    assert lock.waited.is_set(), "the first compile did not wait for model construction"
+    assert compile_dtypes == [original_dtype], "the first forward did not trace after dtype restoration"

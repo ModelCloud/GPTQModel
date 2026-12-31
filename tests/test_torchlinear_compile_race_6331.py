@@ -3,7 +3,8 @@
 # GPU=-1
 """#6331: a lazy inductor compile must not overlap an eager forward.
 
-``TorchLinear.post_init()`` installs a lazy ``torch.compile`` of its decode.
+On standard Python builds, ``TorchLinear.post_init()`` installs a lazy
+``torch.compile`` of its decode.
 Inductor traces on the first call for a shape, and AOTAutograd's ``make_fx``
 stage installs a ``torch.fx.Tracer``, which patches ``torch.nn.Module.__call__``
 and ``__getattr__`` on the class itself for the duration of the trace. The
@@ -37,6 +38,7 @@ from gptqmodel.nn_modules.qlinear.torch import (
     _CompiledDequantizeWeight,
 )
 from gptqmodel.utils.model import find_modules
+from gptqmodel.utils.python import is_free_threading_build
 from gptqmodel.utils.torch import dynamo_traced_frames, torch_compile
 from tests.test_model_load_lock_4204 import _write_tiny_rtn_checkpoint
 
@@ -65,11 +67,10 @@ class _RecordingLock(_ModelGlobalStateLock):
         return super().reader()
 
 
-@pytest.fixture(scope="module")
-def tiny_model(tmp_path_factory):
-    directory = tmp_path_factory.mktemp("race-6331")
+@pytest.fixture
+def tiny_model(tmp_path):
     try:
-        checkpoint = _write_tiny_rtn_checkpoint(directory)
+        checkpoint = _write_tiny_rtn_checkpoint(tmp_path)
     except Exception as exc:  # pragma: no cover - environment limitation
         pytest.skip(f"tiny TorchLinear checkpoint could not be built: {exc}")
     return GPTQModel.load(
@@ -213,27 +214,29 @@ def test_eager_forward_waits_out_a_trace(tiny_model, monkeypatch):
     assert results == [torch.Size([1, 4, 32]), torch.Size([1, 4, 32])]
 
 
-def test_single_threaded_generate_still_works_and_compiles(tiny_model, monkeypatch):
-    """The writer/reader split must not break the normal serial path."""
+def test_single_threaded_generate_still_works_and_compiles(tiny_model):
+    """Generate with the compile path supported by this interpreter."""
 
-    import gptqmodel.nn_modules.qlinear.torch as torch_linear_module
-
-    monkeypatch.setattr(torch_linear_module, "has_gil_disabled", lambda: False, raising=False)
     modules = find_modules(tiny_model.model, layers=[TorchLinear])
     assert modules, "the tiny checkpoint has no TorchLinear module"
-    for module in modules.values():
-        if "dequantize_weight" not in module.__dict__:
-            module.optimized = False
-            module.optimize()
-
+    free_threading_build = is_free_threading_build()
     ids = torch.tensor([[1, 2, 3, 4]])
+    generation_args = {"input_ids": ids, "max_new_tokens": 4, "do_sample": False}
+    if free_threading_build:
+        eager = tiny_model.generate(**generation_args)
+        tiny_model.optimize(backend="eager")
+        assert tiny_model.compiled
+
+    assert all(
+        isinstance(module.dequantize_weight, _CompiledDequantizeWeight) is (not free_threading_build)
+        for module in modules.values()
+    )
+
     frames_before = dynamo_traced_frames()
-    output = tiny_model.generate(input_ids=ids, max_new_tokens=4, do_sample=False)
+    output = tiny_model.generate(**generation_args)
     frames_after = dynamo_traced_frames()
 
     assert output.shape == (1, 8)
     assert frames_after > frames_before, "generate() did not trace/compile"
-    assert all(
-        isinstance(module.dequantize_weight, _CompiledDequantizeWeight)
-        for module in modules.values()
-    ), "the lazy decode compile was not installed"
+    if free_threading_build:
+        torch.testing.assert_close(output, eager)

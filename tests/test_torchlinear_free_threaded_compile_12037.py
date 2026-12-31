@@ -6,8 +6,8 @@ One ``_decode_248_weight`` code object is shared by every TorchLinear layer.
 Installing a separate ``torch.compile`` wrapper on each layer makes dynamo
 manage that shared code object's cache from several module wrappers and
 threads. On a free-threaded interpreter that path can crash while entering a
-warm compiled call, so per-layer compilation is skipped while the GIL is
-disabled. A GIL-enabled process keeps the compiled path.
+warm compiled call even with the GIL enabled. Standard Python builds keep
+the compiled path.
 """
 
 import torch
@@ -31,14 +31,14 @@ def _module():
     )
 
 
-def test_torchlinear_per_layer_compile_is_skipped_when_gil_is_disabled(monkeypatch):
+def test_torchlinear_per_layer_compile_is_skipped_on_free_threaded_builds(monkeypatch):
     calls = []
 
     def fake_compile(fn, **kwargs):
         calls.append(fn)
         return fn
 
-    monkeypatch.setattr(torch_linear_module, "has_gil_disabled", lambda: True, raising=False)
+    monkeypatch.setattr(torch_linear_module, "is_free_threading_build", lambda: True, raising=False)
     monkeypatch.setattr(torch_linear_module, "torch_compile", fake_compile)
 
     module = _module()
@@ -50,14 +50,14 @@ def test_torchlinear_per_layer_compile_is_skipped_when_gil_is_disabled(monkeypat
     assert module.dequantize_weight.__func__ is TorchLinear.dequantize_weight
 
 
-def test_torchlinear_per_layer_compile_runs_when_gil_is_enabled(monkeypatch):
+def test_torchlinear_per_layer_compile_runs_on_standard_builds(monkeypatch):
     calls = []
 
     def fake_compile(fn, **kwargs):
         calls.append(fn)
         return fn
 
-    monkeypatch.setattr(torch_linear_module, "has_gil_disabled", lambda: False, raising=False)
+    monkeypatch.setattr(torch_linear_module, "is_free_threading_build", lambda: False, raising=False)
     monkeypatch.setattr(torch_linear_module, "torch_compile", fake_compile)
 
     module = _module()
@@ -66,4 +66,3 @@ def test_torchlinear_per_layer_compile_runs_when_gil_is_enabled(monkeypatch):
     assert module.optimized is True
     assert calls == [torch_linear_module._decode_248_weight]
     assert type(module.dequantize_weight).__name__ == "_CompiledDequantizeWeight"
-
