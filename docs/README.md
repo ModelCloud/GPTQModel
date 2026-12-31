@@ -385,6 +385,7 @@ pages below document specific features, compatibility boundaries, and implementa
 - [Per-linear GSQ scalar refinement](gsq-scalar-refinement.md)
 - [GSQ staged-training and fused-relaxation scratch](kernel-scratch-lifecycle.md#gsq-staged-training-and-fused-relaxation-scratch)
 - [GSQ scalar-training initialization and eager-relaxation scratch](kernel-scratch-lifecycle.md#gsq-scalar-training-initialization-and-eager-relaxation-scratch)
+- [GSQ local-refinement candidate scratch](kernel-scratch-lifecycle.md#gsq-local-refinement-candidate-scratch)
 - [RCO discrete budget export](rco-budget-export.md)
 - [RCO weight-interpolation precision](rco-interpolation-precision.md)
 - [Runtime LoRA output composition](lora-runtime-output.md)

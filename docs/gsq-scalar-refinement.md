@@ -146,3 +146,10 @@ scale refit start from a better code assignment.
   so a marginal Gram gain does not replace a row.
 - The history still has one entry per configured step; a converged search
   repeats its final score, so consumers reading `history[-1]` are unaffected.
+
+The shared scalar refinement scratch is bounded in
+[GSQ local-refinement candidate scratch](kernel-scratch-lifecycle.md#gsq-local-refinement-candidate-scratch):
+`refine_affine_scalar` and the QQQ fitter decode through one owned FP32 work
+plane, keep full candidate grids as compact expanded views and apply the
+relaxation noise and temperature in place without changing selected codes or
+scores.
