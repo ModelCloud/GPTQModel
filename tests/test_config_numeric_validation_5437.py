@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""Every numeric quantize option must reject NaN/inf (#5437).
+"""Numeric quantize options reject NaN/inf except for documented sentinels (#5437).
 
 #5316 added ``_validate_finite_float`` for ``MSEConfig``, ``FOEMConfig``,
 ``GPTAQConfig`` and ``HessianConfig`` only. Every other config still accepted
@@ -29,6 +29,12 @@ from gptqmodel.quantization import config as config_module
 
 
 NON_FINITE = (float("nan"), float("inf"), float("-inf"))
+
+# Explicitly documented non-finite sentinels permitted on direct construction.
+# SpQR uses +inf to disable outlier selection and serializes it as "inf".
+ALLOWED_NON_FINITE = {
+    (config_module.SpQRConfig, "outlier_relative_threshold"): (float("inf"),),
+}
 
 # A rejected value may surface as ValueError/TypeError from an explicit check,
 # or as OverflowError from `int(inf)` where an integer field is coerced. All
@@ -72,13 +78,18 @@ def _numeric_fields(config_cls):
 @pytest.mark.cpu
 @pytest.mark.parametrize("config_cls", _config_classes())
 def test_every_numeric_option_rejects_non_finite_values(config_cls):
-    """No config may accept NaN/inf in a numeric field."""
+    """No config may accept NaN/inf in a numeric field unless explicitly allowed."""
 
     checked = 0
     for name in _numeric_fields(config_cls):
+        allowed = ALLOWED_NON_FINITE.get((config_cls, name), ())
         for bad in NON_FINITE:
-            with pytest.raises(REJECTED):
-                config_cls(**_config_kwargs(config_cls, offload=OffloadConfig(enabled=False), **{name: bad}))
+            kwargs = _config_kwargs(config_cls, offload=OffloadConfig(enabled=False), **{name: bad})
+            if bad in allowed:
+                assert getattr(config_cls(**kwargs), name) == bad
+            else:
+                with pytest.raises(REJECTED):
+                    config_cls(**kwargs)
             checked += 1
     assert checked, f"{config_cls.__name__} has no numeric field to validate"
 
