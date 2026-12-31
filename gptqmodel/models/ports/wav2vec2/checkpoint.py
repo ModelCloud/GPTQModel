@@ -34,3 +34,9 @@ def checkpoint_key(name):
         index = parts.index("layer_norm")
         parts[index] = "self_attn_layer_norm" if parts[1:3] == ["encoder", "layers"] else "layernorm"
     return ".".join(_OWNERS.get(part, part) for part in parts)
+
+
+def encoder_checkpoint_key(name, prefix="wav2vec2", normalize=checkpoint_key):
+    """Normalize bare and task-prefixed encoder weights through the same family mapping."""
+    root = prefix + "."
+    return normalize(root + name.removeprefix(root)).removeprefix(root)
