@@ -732,3 +732,111 @@ def test_gemv_fast_cpu_legacy_forward_peak_is_bounded():
         / expected.double().norm()
     ).item()
     assert relative <= 2e-3, f"GEMV_FAST CPU legacy relative error {relative}"
+
+
+def _capture_saved_tensors(fn):
+    saved = []
+
+    def pack(tensor):
+        saved.append((tuple(tensor.shape), tensor.untyped_storage().nbytes()))
+        return tensor.detach()
+
+    with torch.autograd.graph.saved_tensors_hooks(pack, lambda tensor: tensor):
+        output = fn()
+    return output, saved
+
+
+@pytest.mark.cpu
+@pytest.mark.parametrize(
+    "in_features,out_features",
+    [(128, 128), (2048, 4096)],
+)
+def test_portable_gemv_grad_mode_does_not_retain_decoded_tiles(
+    in_features, out_features
+):
+    qweight, qzeros, scales = _gemv_buffers(
+        out_features, in_features, seed=101
+    )
+    module = AwqGEMVTorchLinear(
+        bits=4,
+        group_size=GROUP_SIZE,
+        sym=False,
+        desc_act=False,
+        in_features=in_features,
+        out_features=out_features,
+        bias=False,
+        pack_dtype=torch.int32,
+        register_buffers=True,
+    ).eval()
+    with torch.no_grad():
+        module.qweight.copy_(qweight)
+        module.qzeros.copy_(qzeros)
+        module.scales.copy_(scales)
+
+    x = torch.ones(1, in_features, dtype=torch.float16, requires_grad=True)
+    actual, saved = _capture_saved_tensors(lambda: module(x))
+    control = module(x.detach())
+
+    assert torch.equal(actual, control)
+    assert torch.isfinite(actual).all()
+    decoded_bytes = in_features * out_features * 4
+    assert sum(size for _, size in saved) < decoded_bytes, (
+        f"grad-enabled GEMV retained decoded weights: {saved}"
+    )
+    assert not actual.requires_grad
+
+
+@pytest.mark.parametrize(
+    "device",
+    [
+        pytest.param("cpu", marks=pytest.mark.cpu),
+        pytest.param(
+            "cuda",
+            marks=[
+                pytest.mark.cuda,
+                pytest.mark.skipif(
+                    not torch.cuda.is_available(), reason="CUDA device required"
+                ),
+            ],
+        ),
+    ],
+)
+@pytest.mark.parametrize(
+    "rows,in_features,out_features",
+    [(1, 128, 128), (1, 2048, 4096), (129, 256, 128)],
+)
+def test_portable_gemv_fast_grad_mode_does_not_retain_decoded_weights(
+    device, rows, in_features, out_features
+):
+    _, qweight, qzeros, scales = _gemv_fast_buffers(
+        out_features, in_features, seed=103
+    )
+    module = AwqGEMVFastTorchLinear(
+        bits=4,
+        group_size=GROUP_SIZE,
+        sym=False,
+        desc_act=False,
+        in_features=in_features,
+        out_features=out_features,
+        bias=False,
+        pack_dtype=torch.int16,
+        register_buffers=True,
+    ).to(device).eval()
+    with torch.no_grad():
+        module.qweight.copy_(qweight.to(device))
+        module.scales.copy_(scales.to(device))
+        module.qzeros.copy_(qzeros.to(device))
+
+    x = torch.randn(
+        rows, in_features, dtype=torch.float16, device=device
+    ).requires_grad_()
+    actual, saved = _capture_saved_tensors(lambda: module(x))
+    control = module(x.detach())
+
+    assert torch.equal(actual, control)
+    assert torch.isfinite(actual).all()
+    decoded_bytes = in_features * out_features * 4
+    assert sum(size for _, size in saved) < decoded_bytes, (
+        f"grad-enabled GEMV_FAST retained decoded weights: {saved}"
+    )
+    assert not actual.requires_grad

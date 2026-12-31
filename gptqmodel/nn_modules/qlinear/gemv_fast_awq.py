@@ -510,6 +510,8 @@ class AwqGEMVFastTorchLinear(AwqGEMVFastLinear):
         kwargs.setdefault("backend", BACKEND.AWQ_TORCH)
         super().__init__(*args, **kwargs)
 
+    # Inference-only reader: never retain decoded weight tiles for autograd.
+    @torch.no_grad()
     def forward(self, x: torch.Tensor):
         out_shape = x.shape[:-1] + (self.out_features,)
         if self.input_rows(x) == 0:

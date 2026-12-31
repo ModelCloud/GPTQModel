@@ -602,6 +602,8 @@ class AwqGEMVTorchLinear(AwqGEMVLinear):
             0, self.out_features, shifts, code_mask, group_index, groups
         ).t().contiguous()
 
+    # Inference-only reader: never retain decoded weight tiles for autograd.
+    @torch.no_grad()
     def forward(self, x: torch.Tensor):
         out_shape = x.shape[:-1] + (self.out_features,)
         if self.input_rows(x) == 0:
