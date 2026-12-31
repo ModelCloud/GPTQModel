@@ -9377,6 +9377,117 @@ On the unmodified base commit, its CPU and CUDA peak tests fail at 130.7 MiB
 and 261.2 MiB against 100 MiB and 160 MiB bounds; the 38 parity, padding,
 autograd, tile-tail, compile and CUDA-graph tests pass on both trees.
 
+## Paro rotation backward scratch
+
+`_ParoRotateTensorFunc` (`gptqmodel/utils/paro.py`) wraps the fused CUDA
+rotation used by Paro calibration. Its native backward sweep
+`rotate_pair_grad` (`gptqmodel_ext/paro/rotation.cu`) returned three full-size
+results: the inverse-rotated activation, the input-side gradient and the angle
+gradient. The autograd wrapper discards the inverse-rotated activation, so that
+plane was pure transient scratch. The Python backward also materialized an
+out-of-place input-gradient plane and a separate FP32 product plane for the
+channel-scale gradient. On a 4096x4096 FP32 layer, the discarded activation
+plane and the two out-of-place planes added 128 MiB beside the required
+outputs; at 4096x14336 the same paths added 448 MiB.
+
+`rotate_pair_grad` now accepts `write_x` (default `True`, so direct callers and
+benchmarks keep the three-output behavior). The autograd wrapper passes
+`False`: the kernel still sweeps both operands through shared memory to
+accumulate the angle gradient, but skips the inverse-rotated activation store
+and returns an empty placeholder for that slot. The Python backward saves only
+the operands that its enabled gradients consume, reuses the fresh input-side
+gradient buffer for the FP32 `x * grad` plane when the input gradient is not
+requested, fills the FP32 product in 8 MiB row chunks when the operand dtypes
+differ, and multiplies or chunk-casts the input gradient in place. The
+channel-scale reduction still runs on the same assembled FP32 plane, so its
+summation order and every output bit are unchanged.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Old: three full planes beside the required outputs"]
+        F0["fused forward y"] --> B0["rotate_pair_grad writes out_x and out_g"]
+        B0 --> X0["out_x inverse-rotated activation"]
+        X0 -.-> D0["discarded by backward"]
+        B0 --> G0["grad = out_g"]
+        G0 --> P0["x.float() * grad.float(): full FP32 plane"]
+        P0 --> S0["sum(0) channel-scale gradient"]
+        G0 --> C0["grad * scale: full input-gradient plane"]
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW["New: required outputs only"]
+        F1["fused forward y"] --> B1["rotate_pair_grad write_x=False"]
+        B1 --> E1["out_x empty placeholder"]
+        B1 --> G1["out_g and angle gradient"]
+        G1 --> R1{"input gradient requested?"}
+        R1 -- "No" --> P1["reuse out_g for FP32 x * grad in place"]
+        R1 -- "Yes" --> P2["fill FP32 product in 8 MiB row chunks"]
+        P1 --> S1["sum(0) channel-scale gradient"]
+        P2 --> S1
+        G1 --> C1["input gradient multiplied or chunk-cast in place"]
+        C1 --> X1["x gradient or none"]
+    end
+```
+
+| Area | Before | After |
+| --- | --- | --- |
+| Native sweep output | Allocated and stored the inverse-rotated activation plane even though the autograd caller dropped it | `write_x=False` skips the full-plane allocation and store; direct callers keep the default |
+| Saved tensors | Always saved `x`, `y` and the scale tensor for backward | Saves `y` only for an enabled angle gradient, `x` only for an enabled channel-scale gradient, and the scale tensor only when the layer has scales |
+| Channel-scale product | Allocated a full FP32 `x.float() * grad.float()` plane beside full cast planes for narrow inputs | Reuses the fresh input-gradient buffer in place when the input gradient is not requested; otherwise fills one FP32 plane in 8 MiB row chunks before the unchanged `sum(0)` |
+| Input gradient | Allocated a full promoted product and cast plane | Multiplies the fresh input-gradient buffer in place when dtypes match, or fills the required output plane in 8 MiB row chunks |
+| Reduction order and output bits | FP32 product plane followed by `sum(0)` | Same FP32 plane values and same `sum(0)`; every gradient is bit-identical to the old formula |
+
+The benchmark script
+`scripts/bench_paro_rotation_backward_scratch.py` compares the pre-change
+autograd function against the shipped `apply_paro_rotation_autograd` in one
+process with interleaved rounds. Measured on an idle RTX 4090 (SM 8.9, GPU 0),
+torch 2.15.0+cu132, FP32, hidden 4096, group size 128, `krot` 8, `rotation`
+mode (input frozen, angle and channel scales train), eight rounds of twenty
+iterations after five warmups, `scripts/bench_ab.py --self-check` at 1.00x with
+a 3.0% noise floor:
+
+```bash
+CUDA_VISIBLE_DEVICES=0 PYTHONPATH=. /root/venv/bin/python \
+  scripts/bench_paro_rotation_backward_scratch.py --device cuda:0 \
+  --rows 1,4,8,16,512,2048,4096 --hidden 4096 \
+  --modes rotation,all,theta,scale --rounds 8 --iters 20 --warmup 5
+```
+
+| Mode | Rows | Peak before (MiB) | Peak after (MiB) | Saved (MiB) | Before (ms) | After (ms) | Speedup |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| rotation | 1 | 0.3 | 0.2 | 0.0 | 0.0905 | 0.0885 | 1.02x (noise) |
+| rotation | 4 | 0.5 | 0.4 | 0.1 | 0.0911 | 0.0890 | 1.02x (noise) |
+| rotation | 8 | 0.8 | 0.6 | 0.1 | 0.1428 | 0.1405 | 1.02x (noise) |
+| rotation | 16 | 1.4 | 1.1 | 0.3 | 0.1457 | 0.1410 | 1.03x |
+| rotation | 512 | 40.2 | 32.1 | 8.0 | 0.1433 | 0.1412 | 1.01x (noise) |
+| rotation | 2048 | 224.2 | 160.2 | 64.0 | 0.3864 | 0.3180 | 1.22x |
+| rotation | 4096 | 416.2 | 288.2 | 128.0 | 0.8813 | 0.7812 | 1.13x |
+| all | 2048 | 256.2 | 192.2 | 64.0 | 0.4350 | 0.3792 | 1.15x |
+| all | 4096 | 480.2 | 352.2 | 128.0 | 1.0132 | 0.9346 | 1.08x |
+| theta only | 2048 | 136.1 | 104.1 | 32.0 | 0.2922 | 0.2359 | 1.24x |
+| theta only | 4096 | 272.1 | 208.1 | 64.0 | 0.6289 | 0.5446 | 1.15x |
+| scale only | 2048 | 192.1 | 160.1 | 32.0 | 0.2898 | 0.2636 | 1.10x |
+| scale only | 4096 | 352.1 | 288.1 | 64.0 | 0.6766 | 0.6533 | 1.04x |
+
+Peak is the synchronized `torch.cuda.max_memory_allocated` delta around one
+forward and backward above the caller's inputs and upstream gradient, including
+the required outputs. `all` enables gradients on the input, angle and channel
+scales. Decode rows 1-16 stay within the 3% noise floor; every mode's digest
+matched bitwise between arms. The host was shared with other agents, but GPU 0
+was at 0% utilization with 1 MiB resident before the run.
+
+The regression tests live in
+[tests/kernels/test_paro_rotation_backward_scratch.py](../tests/kernels/test_paro_rotation_backward_scratch.py).
+On unmodified base `f312f96b2`, the four peak tests fail at 224.2, 256.2, 136.1
+and 192.1 MiB against 190, 220, 120 and 176 MiB limits; the candidate passes all
+30 tests, including native `write_x=False` parity over every launch plan, the
+in-place/chunked gradient parity against the out-of-place formula for FP32,
+FP16 and BF16, empty-batch and fake-tensor metadata checks, and the independent
+FP64 oracle; the suite also passes on an RTX 5090 (SM 12.0). The native
+skip-flag tests exercise the new API and cannot run on the base tree.
+
 ## Torch INT8 activation and bias scratch
 
 `TorchInt8Linear` / `Int8PackedModule` runs one
