@@ -729,6 +729,13 @@ class NativeTokenizer:
         hub_class = declared or getattr(config, "tokenizer_class", None)
         hub_class = hub_class if isinstance(hub_class, str) and hub_class else None
         if (
+            model_type == "layoutlm"
+            and hub_class in {"LayoutLMTokenizer", "LayoutLMTokenizerFast"}
+            and _checkpoint_file(src, "tokenizer.json", **selection) is None
+        ):
+            # Older LayoutLM WordPiece releases ship vocab.txt under this alias.
+            hub_class = "BertTokenizer"
+        if (
             hub_class is not None
             and hub_class.removesuffix("Fast") == "LlamaTokenizer"
             and (registered_name or "").removesuffix("Fast") != "MistralCommonBackend"

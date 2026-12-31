@@ -27,3 +27,11 @@ class LayoutLMQuestionAnsweringQModel(LayoutLMQModel):
         model_class="gptqmodel.models.ports.layoutlm.modeling.LayoutLMForQuestionAnswering",
     )
     lm_head = "qa_outputs"
+
+
+class LayoutLMTokenQModel(LayoutLMQModel):
+    loader = replace(
+        LayoutLMQModel.loader,
+        model_class="gptqmodel.models.ports.layoutlm.modeling.LayoutLMForTokenClassification",
+    )
+    lm_head = "classifier"

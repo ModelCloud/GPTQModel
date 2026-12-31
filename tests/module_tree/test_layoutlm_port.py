@@ -1,6 +1,7 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 
+import json
 from pathlib import Path
 
 import pytest
@@ -10,7 +11,7 @@ from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, DtypeConfig, EagerA
 from gptqmodel.models.definitions.layoutlm import LayoutLMQModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.layoutlm.configuration import LayoutLMConfig
-from gptqmodel.models.ports.layoutlm.modeling import LayoutLMForQuestionAnswering, LayoutLMModel
+from gptqmodel.models.ports.layoutlm.modeling import LayoutLMForQuestionAnswering, LayoutLMForTokenClassification, LayoutLMModel
 from gptqmodel.nn_modules.qlinear import BaseQuantLinear
 
 
@@ -64,7 +65,24 @@ def test_layoutlm_boxes_and_positions():
             with pytest.raises(ValueError, match="bbox"):
                 native(**dict(row, bbox=bad))
     with pytest.raises(ValueError, match="base document"):
-        LayoutLMConfig(architectures=["LayoutLMForTokenClassification"])
+        LayoutLMConfig(architectures=["LayoutLMForSequenceClassification"])
+
+
+def test_layoutlm_token_classification():
+    import transformers
+
+    config = dict(TINY, num_labels=13, attn_implementation="eager")
+    ref = transformers.LayoutLMForTokenClassification(transformers.LayoutLMConfig(**config)).eval()
+    native = LayoutLMForTokenClassification(LayoutLMConfig(**config)).eval()
+    key = LayoutLMQModel.checkpoint_key_for_load
+    native.load_state_dict({key(name): weight for name, weight in ref.state_dict().items()})
+    row = _row(3)
+    row["token_type_ids"] = torch.tensor([[0, 1, 1, 0]])
+    with torch.inference_mode():
+        actual = native(**row).logits
+        assert actual.shape == (1, 4, 13)
+        torch.testing.assert_close(actual, ref(**row).logits)
+        assert not torch.equal(actual, native(**dict(row, bbox=None)).logits)
 
 
 def test_layoutlm_document_qa():
@@ -84,14 +102,16 @@ def test_layoutlm_document_qa():
 
 
 @pytest.mark.parametrize("recipe", [GPTQConfig, AWQConfig])
-@pytest.mark.parametrize("model_class", [LayoutLMModel, LayoutLMForQuestionAnswering])
+@pytest.mark.parametrize("model_class", [LayoutLMModel, LayoutLMForQuestionAnswering, LayoutLMForTokenClassification])
 def test_layoutlm_reload(tmp_path, recipe, model_class):
-    native = model_class(LayoutLMConfig(**TINY)).eval()
+    token_classifier = model_class is LayoutLMForTokenClassification
+    native = model_class(LayoutLMConfig(**TINY, num_labels=13 if token_classifier else 2)).eval()
     state = native.state_dict()
     state["layoutlm.embeddings.word_embeddings.weight"] = state.pop("layoutlm.embeddings.token_embedding.weight")
     native.save(tmp_path, state_dict=state)
     (tmp_path / "vocab.txt").write_text("[PAD]\n[CLS]\n[SEP]\n[UNK]\n[MASK]\ntotal\n")
-    (tmp_path / "tokenizer_config.json").write_text('{"tokenizer_class":"BertTokenizer"}')
+    provider = "LayoutLMTokenizer" if token_classifier else "BertTokenizer"
+    (tmp_path / "tokenizer_config.json").write_text(json.dumps({"tokenizer_class": provider}))
     options = {"dtypes": DtypeConfig(compute=torch.bfloat16), "attn": EagerAttn(), "backend": BACKEND.TORCH,
                "hub": HubConfig(offline=True)}
     quant = recipe(bits=4, group_size=32, device="cpu", fallback=None, offload_to_disk=recipe is GPTQConfig)
@@ -107,7 +127,15 @@ def test_layoutlm_reload(tmp_path, recipe, model_class):
     with torch.inference_mode():
         actual = packed.model(**rows[0])
         expected = loaded.model(**rows[0])
-        fields = ("start_logits", "end_logits") if model_class is LayoutLMForQuestionAnswering else ("last_hidden_state",)
+        fields = {
+            LayoutLMForQuestionAnswering: ("start_logits", "end_logits"),
+            LayoutLMModel: ("last_hidden_state",),
+            LayoutLMForTokenClassification: ("logits",),
+        }[model_class]
+        if token_classifier:
+            assert loaded.tokenizer("total")["input_ids"] == packed.tokenizer("total")["input_ids"] == [1, 5, 2]
+            assert actual.logits.shape == (1, 4, 13)
+            torch.testing.assert_close(packed.model.classifier.state_dict(), native.classifier.bfloat16().state_dict())
         for field in fields:
             assert actual[field].isfinite().all()
             torch.testing.assert_close(actual[field], expected[field], rtol=0, atol=0)

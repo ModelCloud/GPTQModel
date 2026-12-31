@@ -737,7 +737,7 @@ GPT-QModel covers all 204 model types in the Transformers 5.27.1 causal-LM regis
 | [FLAVA scoring and multimodal embeddings](docs/supported-models.md#flava) | `flava` |
 | [AltCLIP](docs/supported-models.md#altclip) | `altclip` |
 | [Chinese CLIP](docs/supported-models.md#chinese-clip) | `chinese_clip` |
-| [LayoutLM Base and document QA](docs/supported-models.md#layoutlm-base) | `layoutlm` |
+| [LayoutLM Base, document QA and token classification](docs/supported-models.md#layoutlm-base) | `layoutlm` |
 | [LXMERT VQA](docs/supported-models.md#lxmert-vqa) | `lxmert` |
 | [VisualBERT VQA](docs/supported-models.md#visualbert-vqa), [VisualBERT NLVR2](docs/supported-models.md#visualbert-nlvr2), [VisualBERT VCR](docs/supported-models.md#visualbert-vcr) | `visual_bert` |
 | [LayoutLMv3 Base](docs/supported-models.md#layoutlmv3-base), [FUNSD token classification](docs/supported-models.md#layoutlmv3-funsd), [document QA](docs/supported-models.md#layoutlmv3-document-qa) | `layoutlmv3` |
