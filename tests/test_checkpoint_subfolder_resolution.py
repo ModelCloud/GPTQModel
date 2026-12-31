@@ -168,6 +168,18 @@ def test_shared_checkpoint_selection_materializes_without_model_frameworks(tmp_p
     subprocess.run([sys.executable, "-c", script, str(tmp_path)], cwd=Path(__file__).resolve().parents[1], check=True)
 
 
+def test_gptqmodel_torch_exports_resolve_lazily():
+    import gptqmodel_torch
+    from gptqmodel_torch.kv_codec import KVBitsConfig
+    from gptqmodel_torch.paged_kv import CacheStats, PagedKVConfig
+
+    assert gptqmodel_torch.KVBitsConfig is KVBitsConfig
+    assert gptqmodel_torch.CacheStats is CacheStats
+    assert gptqmodel_torch.PagedKVConfig is PagedKVConfig
+    with pytest.raises(AttributeError):
+        _ = gptqmodel_torch.does_not_exist
+
+
 def test_loader_resolves_adapter_manifest_under_subfolder(tmp_path, monkeypatch):
     """`GPTQModel.load` must hand the subfolder root to the manifest resolver."""
     from gptqmodel.models.base import BaseQModel
