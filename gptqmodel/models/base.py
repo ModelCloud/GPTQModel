@@ -801,11 +801,12 @@ def _budget_for(inner: object, *, wrapper: object = None, reserve: float = 0.1,
 
 
 def _kv_cache_estimate_for(inner: object, *, dtype: Optional[torch.dtype] = None) -> Optional[KVCacheEstimate]:
-    """KV-cache estimate for a decoder module, dtype taken from its weights."""
+    """Estimate a decoder's KV cache using its compute dtype when available."""
 
+    compute_dtype = getattr(getattr(inner, "dtypes", None), "compute", None)
     return estimate_kv_cache(
         getattr(inner, "config", None),
-        dtype=dtype or _module_weight_dtype(inner),
+        dtype=dtype or compute_dtype or _module_weight_dtype(inner),
     )
 
 
