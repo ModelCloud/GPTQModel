@@ -204,7 +204,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [Data2Vec Vision Base](#data2vec-vision-base) | `data2vec-vision` |
 | [DeiT Tiny Distilled features and classification](#deit-tiny-distilled) | `deit` |
 | [VideoMAE Base](#videomae-video-classification), [VideoMAE features](#videomae-features), [VideoMAE reconstruction](#videomae-reconstruction) | `videomae` |
-| [ViViT B/16x2](#vivit-video-classification) | `vivit` |
+| [ViViT B/16x2](#vivit-video-classification), [video features](#vivit-features) | `vivit` |
 | [TimeSformer Base](#timesformer-video-classification), [video features](#timesformer-video-features) | `timesformer` |
 | [ViT-MAE Base](#vit-mae-base) | `vit_mae` |
 | [CLIP ViT-B/32](#clip-vit-b32) | `clip` |
@@ -1768,6 +1768,21 @@ Pass eight sampled RGB frames through the same processor and read
 196 patch locations each contribute eight consecutive frame tokens.
 GPTQ and plain AWQ pack the same 84 projections under `encoder.layers`.
 The standalone export reloads directly with `GPTQModel.load(path, device="cpu")`.
+
+### ViViT features
+
+In a local copy of the [Kinetics-400 checkpoint](#vivit-video-classification),
+set `"architectures": ["VivitModel"]` in `config.json`. Load the directory
+with `GPTQModel.load(path, device="cpu", convert_bin=True)`. This omits
+the action classifier. The release has no trained pooler.
+
+Process 32 sampled RGB frames with `model.processor(videos=frames, return_tensors="pt")`.
+Read `model(**inputs).last_hidden_state` for the normalized class token
+followed by 3,136 tubelet tokens, with shape `[batch, 3137, 768]`.
+For 4-bit GPTQ or plain AWQ with group size 32, use
+`dynamic={r"-:^vivit[.]encoder[.]layers[.][0-7][.]": {}}` to pack the
+24 projections in blocks 8–11. Reload the saved features model with
+`GPTQModel.load(path, device="cpu")`.
 
 ### ViViT video classification
 

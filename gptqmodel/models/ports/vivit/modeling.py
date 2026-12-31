@@ -1,12 +1,12 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""Tubelet projection and class-token action classification."""
+"""Video features and class-token action classification."""
 
 import torch
 from torch import nn
 
 from ..model_entry import TypedModelBase
-from ..runtime import SequenceClassifierOutput, can_return_tuple, capture_outputs
+from ..runtime import BaseModelOutput, SequenceClassifierOutput, can_return_tuple, capture_outputs
 from ..vit.modeling import ViTAttn, ViTBackbone, ViTLayer
 from .checkpoint import normalize_checkpoint_state
 from .configuration import VivitConfig
@@ -34,7 +34,7 @@ class VivitBackbone(ViTBackbone):
     embedder_class = VivitEmbeddings
 
 
-class VivitForVideoClassification(TypedModelBase):
+class VivitBase(TypedModelBase):
     config_class = VivitConfig
     base_model_prefix = "vivit"
     main_input_name = "pixel_values"
@@ -48,19 +48,39 @@ class VivitForVideoClassification(TypedModelBase):
     def __init__(self, config):
         super().__init__(config)
         self.vivit = VivitBackbone(config)
-        self.classifier = nn.Linear(config.hidden_size, config.num_labels)
-        self.post_init()
 
     def get_input_embeddings(self):
         return None
+
+    def _features(self, pixel_values):
+        config = self.config
+        if pixel_values.shape[1:] != (config.num_frames, config.channels, config.image_size, config.image_size):
+            raise ValueError("ViViT expects a batch of clips with the configured frame count and dimensions")
+        return self.vivit(pixel_values)
+
+
+class VivitModel(VivitBase):
+    _keys_to_ignore_on_load_unexpected = [r"^classifier\.(?:weight|bias)$"]
+
+    def __init__(self, config):
+        super().__init__(config)
+        self.post_init()
+
+    @can_return_tuple
+    @capture_outputs(tie_last_hidden_states=False)
+    def forward(self, pixel_values, **kwargs):
+        return BaseModelOutput(last_hidden_state=self._features(pixel_values))
+
+
+class VivitForVideoClassification(VivitBase):
+    def __init__(self, config):
+        super().__init__(config)
+        self.classifier = nn.Linear(config.hidden_size, config.num_labels)
+        self.post_init()
 
     @can_return_tuple
     @capture_outputs
     def forward(self, pixel_values, labels=None, **kwargs):
         if labels is not None:
             raise NotImplementedError("ViViT supports classifier inference only")
-        config = self.config
-        if pixel_values.shape[1:] != (config.num_frames, config.channels, config.image_size, config.image_size):
-            raise ValueError("ViViT expects a batch of clips with the configured frame count and dimensions")
-        pooled = self.vivit(pixel_values)[:, 0]
-        return SequenceClassifierOutput(logits=self.classifier(pooled))
+        return SequenceClassifierOutput(logits=self.classifier(self._features(pixel_values)[:, 0]))

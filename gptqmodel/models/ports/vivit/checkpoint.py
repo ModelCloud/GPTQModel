@@ -4,6 +4,8 @@ from ..vit.checkpoint import checkpoint_key as vit_key
 
 
 def checkpoint_key(name):
+    if name.startswith(("embeddings.", "layers.", "encoder.layer.", "layernorm.")):
+        name = "vivit." + name
     if name.startswith("vivit."):
         path = name.removeprefix("vivit.")
         return "vivit." + vit_key("vit." + path).removeprefix("vit.")
