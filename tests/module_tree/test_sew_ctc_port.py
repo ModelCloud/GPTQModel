@@ -8,11 +8,12 @@ import pytest
 import torch
 
 from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, GPTQConfig, GPTQModel, HubConfig
-from gptqmodel.models.definitions.sew import SEWCTCQModel
+from gptqmodel.models.definitions.sew import SEWCTCQModel, SEWEncoderQModel
+from gptqmodel.models.local import local_model_loader_for_config
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.sew.checkpoint import checkpoint_key
 from gptqmodel.models.ports.sew.configuration import SEWConfig
-from gptqmodel.models.ports.sew.modeling import SEWForCTC
+from gptqmodel.models.ports.sew.modeling import SEWForCTC, SEWModel
 from gptqmodel.models.ports.wav2vec2.processing import Wav2Vec2FeatureExtractor
 from gptqmodel.nn_modules.qlinear import BaseQuantLinear
 
@@ -30,6 +31,13 @@ def waveforms():
     return [torch.linspace(0, 12, 161).sin(), torch.linspace(0, 7, 105).cos()]
 
 
+def encoder_linears():
+    return {
+        f"encoder.layers.{index}.{path}" for index in range(2)
+        for path in ("self_attn.q", "self_attn.k", "self_attn.v", "self_attn.out", "mlp.up", "mlp.down")
+    }
+
+
 def test_released_checkpoint_inventory():
     config = SEWConfig(hidden_size=512, intermediate_size=2048, num_attention_heads=8, num_conv_pos_embeddings=31)
     with torch.device("meta"):
@@ -40,12 +48,17 @@ def test_released_checkpoint_inventory():
         "ef494e8074d362d8e11dd57b80b279d9843ef51c8845c12dd18363de642aadb1"
     )
     assert not any(".feature_projection.projection." in name for name in weights)
-    plan = ModulePlan.from_tree(SEWCTCQModel.module_tree)
-    for block in model.sew.encoder.layers:
+    verify_block_plan(SEWCTCQModel, model.sew)
+    verify_block_plan(SEWEncoderQModel, model.sew)
+
+
+def verify_block_plan(definition, encoder):
+    plan = ModulePlan.from_tree(definition.module_tree)
+    for block in encoder.encoder.layers:
         specs = [plan.find(name.rsplit(".", 1)[0]) for name in block.state_dict()]
         assert all(spec is not None and (spec.quantize or "!" in spec.flags) for spec in specs)
         assert sum(spec.quantize for spec in specs) == 12
-        assert SEWCTCQModel.awq_fold_declarations(None, block) == []
+        assert definition.awq_fold_declarations(None, block) == []
 
 
 @pytest.mark.parametrize(("feature_norm", "width", "kernel", "squeeze"), [("group", 8, 8, 2), ("layer", 32, 7, 4)])
@@ -98,7 +111,7 @@ def test_short_waveform_requires_one_complete_attention_window():
 
 
 @pytest.fixture
-def released_names(tmp_path):
+def released_names(tmp_path, request):
     assets = tmp_path / "release"
     assets.mkdir()
     vocab = {"<pad>": 0, "<s>": 1, "</s>": 2, "<unk>": 3, "A": 4, "B": 5, "|": 6, "C": 7}
@@ -108,6 +121,8 @@ def released_names(tmp_path):
     with torch.random.fork_rng():
         torch.manual_seed(361)
         model = SEWForCTC(SEWConfig(**settings())).eval()
+    with torch.no_grad():
+        model.sew.encoder.layers[0].self_attn_layer_norm.weight.fill_(0.625)
     weights = model.state_dict()
     renames = {
         "sew.feature_projection.layernorm.weight": "sew.layer_norm.weight",
@@ -115,10 +130,13 @@ def released_names(tmp_path):
         "sew.encoder.upsample.weight": "sew.encoder.upsample.projection.weight",
         "sew.encoder.position_embedding.conv.parametrizations.weight.original0": "sew.encoder.pos_conv_embed.conv.weight_g",
         "sew.encoder.position_embedding.conv.parametrizations.weight.original1": "sew.encoder.pos_conv_embed.conv.weight_v",
+        "sew.encoder.layers.0.self_attn_layer_norm.weight": "sew.encoder.layers.0.layer_norm.weight",
         "sew.encoder.layers.0.self_attn.q.weight": "sew.encoder.layers.0.attention.q_proj.weight",
     }
     for native, physical in renames.items():
         weights[physical] = weights.pop(native)
+    if getattr(request, "param", None) == "bare":
+        weights = {name.removeprefix("sew."): value for name, value in weights.items() if name.startswith("sew.")}
     model.save(assets, state_dict=weights)
     config = json.loads((assets / "config.json").read_text())
     config["auto_map"] = {"AutoModelForCTC": "untrusted.CustomModel"}
@@ -146,10 +164,7 @@ def test_packed_ctc_preserves_feature_projection_and_upsampling(tmp_path, releas
     destination = tmp_path / "packed"
     wrapped.save(destination)
     packed = GPTQModel.load(destination, device="cpu", **loader)
-    expected = {
-        f"sew.encoder.layers.{index}.{path}" for index in range(2)
-        for path in ("self_attn.q", "self_attn.k", "self_attn.v", "self_attn.out", "mlp.up", "mlp.down")
-    }
+    expected = {f"sew.{name}" for name in encoder_linears()}
     assert {name for name, module in packed.model.named_modules() if isinstance(module, BaseQuantLinear)} == expected
     for name in (
         "sew.feature_projection.projection.bias", "sew.feature_projection.layernorm.weight",
@@ -162,3 +177,52 @@ def test_packed_ctc_preserves_feature_projection_and_upsampling(tmp_path, releas
     assert output.sequences[1, 25:].count_nonzero() == 0
     assert torch.isfinite(output.logits).all()
     assert len(packed.processor.batch_decode(output.sequences)) == 2
+
+
+@pytest.mark.parametrize(
+    ("method", "released_names"), [(GPTQConfig, "prefixed"), (AWQConfig, "bare")], indirect=["released_names"],
+)
+def test_standalone_encoder_features_and_packed_reload(tmp_path, released_names, method):
+    assets = tmp_path / "release"
+    config_path = assets / "config.json"
+    config = json.loads(config_path.read_text())
+    config["architectures"] = ["SEWModel"]
+    config_path.write_text(json.dumps(config))
+    for name in ("vocab.json", "tokenizer_config.json"):
+        (assets / name).unlink()
+
+    assert local_model_loader_for_config(config) is SEWEncoderQModel.loader
+    dense = GPTQModel.load(assets, device="cpu", dtype=torch.float32, backend=BACKEND.TORCH)
+    assert type(dense) is SEWEncoderQModel
+    assert type(dense.model) is SEWModel
+    assert dense.tokenizer is None
+    batch = dense.processor(waveforms(), sampling_rate=16000)
+    torch.testing.assert_close(dense.model.state_dict(), released_names.sew.state_dict(), atol=0, rtol=0)
+    features = dense(**batch)
+    assert tuple(features.keys()) == ("last_hidden_state",)
+    torch.testing.assert_close(features.last_hidden_state, released_names.sew(**batch).last_hidden_state)
+
+    quant = method(bits=4, group_size=16, device="cpu", offload_to_disk=method is GPTQConfig, fallback=None)
+    loader = {"dtype": torch.bfloat16, "backend": BACKEND.TORCH}
+    wrapped = GPTQModel.load(assets, quant=quant, **loader)
+    if method is GPTQConfig:
+        assert wrapped.checkpoint_source.resolve_tensor_source("encoder.upsample", "weight")[0] == (
+            "sew.encoder.upsample.projection.weight"
+        )
+    rows = [wrapped.processor(signal, sampling_rate=16000) for signal in waveforms()]
+    wrapped.quantize(CalibrationConfig(dataset=rows, batch_size=1, min_length=1), backend=BACKEND.TORCH)
+    destination = tmp_path / "packed"
+    wrapped.save(destination)
+    packed = GPTQModel.load(destination, device="cpu", **loader)
+    assert type(packed) is SEWEncoderQModel
+    expected = encoder_linears()
+    assert {name for name, module in packed.model.named_modules() if isinstance(module, BaseQuantLinear)} == expected
+    for name in ("feature_projection.projection.weight", "encoder.upsample.weight", "encoder.upsample.bias"):
+        value = packed.model.get_parameter(name)
+        torch.testing.assert_close(value, released_names.sew.get_parameter(name).to(value), atol=0, rtol=0)
+    batch.input_values = batch.input_values.bfloat16()
+    actual = packed(**batch).last_hidden_state
+    assert actual.shape == (2, 39, 32)
+    assert torch.isfinite(actual).all()
+    assert actual[:, -1].count_nonzero() == 0
+    torch.testing.assert_close(actual, wrapped(**batch).last_hidden_state, atol=0, rtol=0)

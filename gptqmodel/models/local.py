@@ -152,13 +152,14 @@ class LocalModelLoader:
         return _local_class(self.model_class).load(src, **kwargs)
 
     def _native_key_mapping(self, src, config, *, subfolder=None):
-        """Exact legacy -> canonical renames for a direct Transformers load.
+        """Exact legacy -> canonical renames for direct checkpoint loading.
 
         The lazy loader validates each rename against the shell; the direct
-        path must hand Transformers the same mapping up front. Build the
+        path needs the same mapping up front. Build the
         runtime name set on ``meta`` so no weights are allocated.
         """
 
+        import pcre
         import torch
 
         from gptqmodel_torch.checkpoint_keys import native_checkpoint_key_mapping
@@ -189,7 +190,9 @@ class LocalModelLoader:
                 candidate = self.checkpoint_key_for_load(key)
                 if candidate in runtime:
                     mapping[key] = candidate
-        return mapping or None
+        # The conversion engine applies patterns in sequence. A discovered
+        # layer_norm.weight must never rewrite a nested self_attn_layer_norm.weight.
+        return {f"^{pcre.escape(source)}$": target for source, target in mapping.items()} or None
 
     def load_processor(self, src, **kwargs):
         if self.processor_class is None:
@@ -309,6 +312,12 @@ def local_model_loader_for_config(payload):
         from .definitions.segformer import segformer_definition
 
         return segformer_definition(payload.get("architectures")).loader
+
+    if payload.get("model_type") == "sew":
+        from .definitions.sew import sew_definition
+
+        return sew_definition(payload.get("architectures")).loader
+
     if payload.get("model_type") == "detr":
         from .definitions.detr import detr_definition
 
