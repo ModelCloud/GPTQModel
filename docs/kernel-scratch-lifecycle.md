@@ -7949,13 +7949,14 @@ The launcher now classifies the activation layout in
 `gptqmodel/quantization/tetra_cuda_kernel.py`.  Contiguous rows keep the flat
 kernel.  A row-strided view passes its row and column strides directly.  A
 non-viewable leading layout (for example a transposed 3-D activation) passes
-up to four leading sizes and strides as scalar kernel arguments, and the
-kernel resolves each row's storage offset from them.  Small non-viewable
-batches (fewer than 32 rows) and layouts with more than four leading
-dimensions keep the short contiguous copy, where staging a few KiB is cheaper
-than the extra layout arithmetic.  The packed buffers, output dtype, launch
-geometry and arithmetic order are unchanged, and no row-offset tensor or
-workspace is allocated.
+its leading sizes and strides in a compact struct and the kernel resolves each
+row's storage offset from them.  The first version of this change kept small
+non-viewable batches (fewer than 32 rows) and layouts with more than four raw
+leading dimensions on the contiguous copy; the
+[follow-up below](#tetra-cuda-deep-rank-and-small-batch-staging-scratch)
+removes that residual.  The packed buffers, output dtype, launch geometry and
+arithmetic order are unchanged, and no row-offset tensor or workspace is
+allocated.
 
 ```mermaid
 flowchart LR
@@ -7975,8 +7976,8 @@ flowchart LR
         X2["activation rows"] --> L2{"_layout"}
         L2 -- "contiguous" --> K2["cutlass_tetra_forward MODE=0"]
         L2 -- "row-strided" --> K3["cutlass_tetra_forward MODE=1"]
-        L2 -- "non-viewable, 32 or more rows, up to 4 leading dims" --> K4["cutlass_tetra_forward MODE=2"]
-        L2 -- "small or deeper rank" --> S2["short contiguous copy"] --> K2
+        L2 -- "compressed non-viewable, up to 16 leading dims" --> K4["cutlass_tetra_forward MODE=2"]
+        L2 -- "more than 16 effective leading dims" --> S2["defensive contiguous copy"] --> K2
         K2 --> O2["output"]
         K3 --> O2
         K4 --> O2
@@ -7985,9 +7986,9 @@ flowchart LR
 
 | Scratch | Previous lifetime | Current lifetime |
 | --- | --- | --- |
-| Contiguous activation staging copy | Allocated for every non-contiguous input before each launch, sized `M x K` elements | Not allocated for row-strided or non-viewable layouts of 32 or more rows within four leading dimensions; read directly by the kernel |
-| Row offsets for non-viewable layouts | Not applicable (full staging copy) | Resolved in kernel registers from four scalar leading sizes and strides; no device tensor |
-| Small non-viewable or deep-rank copy | Full activation copy | Kept only below 32 rows or above four leading dimensions, where the copy is a few KiB |
+| Contiguous activation staging copy | Allocated for every non-contiguous input before each launch, sized `M x K` elements | Not allocated for row-strided or compressed non-viewable layouts within sixteen effective leading dimensions; read directly by the kernel |
+| Row offsets for non-viewable layouts | Not applicable (full staging copy) | Resolved in kernel registers from a compact leading-size/stride struct; no device tensor |
+| Deep-rank copy | Full activation copy above four leading dimensions | Kept only above sixteen effective leading dimensions, which requires at least `2^17` rows |
 
 Measured with `python -m scripts.bench_tetra_cuda_strided_scratch --device cuda:0
 --in-features 4096 --out-features 4096 --rows 1 4 16 512 2048 --rounds 4
@@ -8022,6 +8023,92 @@ one-row case, where skipping the copy is a small win.  The regression is
 `test_strided_layout_modes`.  On the unmodified base commit `3ae987caf`, both
 memory-bound cases fail at 8.0 MiB against the 4.5 MiB bound while the parity
 cases pass, and the layout test cannot import the new mode helper.
+
+## Tetra CUDA deep-rank and small-batch staging scratch
+
+The strided-row launcher above still called
+`x.reshape(-1, in_features).contiguous()` whenever a non-viewable leading
+layout had fewer than 32 rows or more than four raw leading dimensions.  That
+left a full `M x K` staging copy beside the output for a small transposed 3-D
+decode batch and for a deeper-rank permuted prefill tensor (for example a
+rank-six permutation).
+
+The launcher now compresses the leading layout before the dimension check:
+size-one dimensions are dropped and adjacent runs merge when the outer stride
+equals the inner stride times the inner size.  Up to sixteen effective
+dimensions are passed inner-first in a compact `TetraRowLayout` struct, and
+`cutlass_tetra_forward` resolves each row's storage offset in a runtime loop
+over that struct.  The 32-row staging threshold is removed, so small
+non-viewable batches are read in place.  Only a layout with more than sixteen
+effective leading dimensions keeps the defensive contiguous copy; that
+requires at least `2^17` rows.  The packed buffers, output dtype, launch
+geometry and arithmetic order are unchanged, and no row-offset tensor or
+workspace is allocated.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Old Tetra CUDA residual"]
+        X1["non-viewable activation"] --> R1{"rows below 32<br/>or raw rank above 4?"}
+        R1 -- yes --> S1["allocate M x K staging copy"]
+        S1 --> K1["cutlass_tetra_forward MODE=0"]
+        R1 -- no --> K2["cutlass_tetra_forward MODE=2 with four dims"]
+        K1 --> O1["output"]
+        K2 --> O1
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW["New Tetra CUDA residual path"]
+        X2["non-viewable activation"] --> C2["compress leading dims<br/>drop size 1, merge contiguous runs"]
+        C2 --> D2{"effective dims <= 16?"}
+        D2 -- yes --> K3["cutlass_tetra_forward MODE=2<br/>runtime layout loop"]
+        D2 -- no --> S2["defensive contiguous copy"] --> K4["cutlass_tetra_forward"]
+        K3 --> O2["output"]
+        K4 --> O2
+    end
+```
+
+| Scratch | Previous lifetime | Current lifetime |
+| --- | --- | --- |
+| Small non-viewable batch staging copy | Allocated below 32 rows | Not allocated; row offsets resolve in kernel registers |
+| Deep-rank staging copy | Allocated above four raw leading dimensions | Not allocated up to sixteen compressed effective leading dimensions; resolved from the compact layout struct |
+| Deep-rank beyond sixteen effective leading dimensions | Full activation copy | Defensive contiguous copy only (requires at least `2^17` rows) |
+
+Measured with
+`python -m scripts.bench_tetra_cuda_deep_layout_scratch --device cuda:0
+--in-features 4096 --out-features 4096 --rows 4 16 32 512 2048 --rounds 6
+--iters 8 --warmup 3 --warm-gpu-seconds 1.5` on an otherwise idle NVIDIA
+GeForce RTX 4090 (physical GPU 3, exposed as `cuda:0`, SM89, PyTorch
+2.15.0+cu132, CUDA 13.2) on a shared host whose load average was 44-64.  The
+`scripts/bench_ab.py` self-check measured 1.00x within its 3.0% noise floor.
+Peaks are CUDA allocator peaks above the resident inputs and packed buffers in
+MiB; latencies are alternating A/B medians in milliseconds.  Both arms run the
+module's dispatch checks; the legacy arm adds only the contiguous staging
+copy.  A second spot check on an RTX 5090 (SM120) at rows 4, 16 and 512
+reproduced the same memory peaks and latencies within the 3.0% noise floor.
+
+| Layout | Rows | Before peak | After peak | Before median | After median | Verdict |
+| --- | ---: | ---: | ---: | ---: | ---: | --- |
+| transposed 3-D | 4 | 0.062 MiB | 0.031 MiB | 0.273 ms | 0.268 ms | within noise |
+| transposed 3-D | 16 | 0.250 MiB | 0.125 MiB | 0.424 ms | 0.418 ms | within noise |
+| five-leading-dim | 16 | 0.250 MiB | 0.125 MiB | 0.428 ms | 0.425 ms | within noise |
+| five-leading-dim | 32 | 0.500 MiB | 0.250 MiB | 0.774 ms | 0.773 ms | within noise |
+| five-leading-dim | 512 | 8.000 MiB | 4.000 MiB | 11.274 ms | 11.261 ms | within noise |
+| five-leading-dim | 2048 | 32.000 MiB | 16.000 MiB | 44.917 ms | 44.886 ms | within noise |
+
+The peak columns include the output tensor, so the staging copy removed by
+this change is the before-minus-after delta: 0.031 MiB at 4 rows, 0.125 MiB at
+16 rows, 0.250 MiB at 32 rows, 4.0 MiB at 512 rows and 16.0 MiB at 2048 rows
+on the 4096 x 4096 layer.  The regression is
+[tests/kernels/test_tetra_cuda_linear.py](../tests/kernels/test_tetra_cuda_linear.py):
+`test_strided_layout_modes`,
+`test_noncontiguous_rows_match_contiguous_oracle` and
+`test_small_and_deep_layouts_do_not_stage_full_activation`.  On the unmodified
+base commit `b46ee86e6`, the layout assertions for the small non-viewable and
+rank-six/deep-rank cases fail and all three memory-bound cases fail with
+peaks of 0.125, 0.250 and 4.000 MiB against bounds of 0.094, 0.188 and
+3.000 MiB, while the parity cases pass.
 
 ## Tetra, LLVQ and SqueezeLLM codec scratch
 
