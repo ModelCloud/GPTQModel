@@ -349,6 +349,7 @@ CONFIG = vendored.CONFIG | _entries({
 })
 MODEL = vendored.MODEL | _entries({
     "convnext": "convnext.modeling.ConvNextModel",
+    "convnextv2": "convnext.modeling.ConvNextV2Model",
     "data2vec-vision": "data2vec_vision.modeling.Data2VecVisionModel",
     "ijepa": "ijepa.modeling.IJepaModel",
     "segformer": "segformer.modeling.SegformerModel",

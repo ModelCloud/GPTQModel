@@ -200,7 +200,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [ConvNeXt Tiny classification and features](#convnext-tiny) | `convnext` |
 | [Hiera Tiny](#hiera-tiny), [Hiera Tiny MAE](#hiera-tiny-mae) | `hiera` |
 | [SwiftFormer L3](#swiftformer-l3) | `swiftformer` |
-| [ConvNeXt V2 Tiny](#convnext-v2-tiny) | `convnextv2` |
+| [ConvNeXt V2 Tiny features and classification](#convnext-v2-tiny) | `convnextv2` |
 | [Data2Vec Vision Base](#data2vec-vision-base) | `data2vec-vision` |
 | [DeiT Tiny Distilled](#deit-tiny-distilled) | `deit` |
 | [VideoMAE Base](#videomae-video-classification), [VideoMAE reconstruction](#videomae-reconstruction) | `videomae` |
@@ -1541,6 +1541,14 @@ and `model(**inputs).logits.argmax(dim=-1).item()` for its label ID.
 GPTQ and plain AWQ pack all 36 MLP projections with a group size of 32.
 Use processed image batches for calibration. Global response normalization,
 convolutions, layer normalization and the classifier stay dense.
+
+For features, set `"architectures": ["ConvNextV2Model"]` in a local copy of
+the release's `config.json` and pass the directory to `GPTQModel.load`.
+The V2 encoder keeps its global response normalization and omits the
+classifier. For 224 × 224 images, `model(**inputs).last_hidden_state`
+has shape `[batch, 768, 7, 7]` and `model(**inputs).pooler_output`
+contains 768 normalized features per image. The same 36 projections are
+eligible for quantization. Reloading a packed encoder preserves both outputs.
 
 ### DeiT Tiny Distilled
 

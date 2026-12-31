@@ -17,6 +17,7 @@ from gptqmodel.models.ports.convnext.modeling import (
     ConvNextForImageClassification,
     ConvNextModel,
     ConvNextV2ForImageClassification,
+    ConvNextV2Model,
     GlobalResponseNorm,
 )
 from gptqmodel.models.ports.convnext.processing import ConvNextImageProcessor
@@ -30,8 +31,9 @@ _VARIANTS = pytest.mark.parametrize(
         (ConvNextConfig, ConvNextForImageClassification),
         (ConvNextConfig, ConvNextModel),
         (ConvNextV2Config, ConvNextV2ForImageClassification),
+        (ConvNextV2Config, ConvNextV2Model),
     ],
-    ids=["convnext", "features", "convnextv2"],
+    ids=["convnext", "features", "convnextv2", "features-v2"],
 )
 _TINY = {"image_size": 64, "hidden_sizes": [32, 32, 64, 64], "num_labels": 5}
 _TARGETS = {"mlp.up", "mlp.down"}
@@ -42,13 +44,15 @@ def test_convnext_released_layout_and_plan(config_cls, model_cls):
     variant = ConvNextV2QModel if config_cls is ConvNextV2Config else ConvNextQModel
     with torch.device("meta"):
         model = model_cls(config_cls.load(_PORTS / config_cls.model_type))
-    if model_cls is ConvNextModel:
-        # facebook/convnext-tiny-224@6166b7613034066690a621d8bf25ffdf181a34f0 without its two classifier tensors.
+    if model_cls in (ConvNextModel, ConvNextV2Model):
+        # The two Tiny checkpoint inventories without the classifier tensors.
+        count, digest = {
+            ConvNextModel: (180, "298ab9578a75b032070eac077350941b8e0353906eee89ed3d976c1ec26b5741"),
+            ConvNextV2Model: (198, "0a18b00ba32f407b44860a9e28a671f707bd6dd28efa78f01058af45bfc92b80"),
+        }[model_cls]
         shapes = {key: list(value.shape) for key, value in model.state_dict().items()}
-        assert len(shapes) == 180
-        assert hashlib.sha256(json.dumps(shapes, sort_keys=True).encode()).hexdigest() == (
-            "298ab9578a75b032070eac077350941b8e0353906eee89ed3d976c1ec26b5741"
-        )
+        assert len(shapes) == count
+        assert hashlib.sha256(json.dumps(shapes, sort_keys=True).encode()).hexdigest() == digest
     else:
         assert len(model.state_dict()) == (200 if config_cls is ConvNextV2Config else 182)
         assert model.classifier.weight.shape == (1000, 768)
@@ -106,7 +110,7 @@ def test_convnext_reference_including_partial_patches(config_cls, model_cls):
         actual = native(pixels, output_hidden_states=True)
         expected = reference(pixels, output_hidden_states=True)
         torch.testing.assert_close(actual.hidden_states, expected.hidden_states, rtol=1e-5, atol=1e-6)
-        if model_cls is ConvNextModel:
+        if model_cls in (ConvNextModel, ConvNextV2Model):
             torch.testing.assert_close(actual.last_hidden_state, expected.last_hidden_state)
             torch.testing.assert_close(actual.pooler_output, expected.pooler_output)
             torch.testing.assert_close(native(pixels, return_dict=False), (actual.last_hidden_state, actual.pooler_output))
@@ -154,25 +158,41 @@ def test_convnext_packed_reload(tmp_path, method, config_cls, model_cls):
         torch.testing.assert_close(dict(loaded(**pixels)), dict(wrapper(**pixels)), atol=0, rtol=0)
 
 
-def test_convnext_feature_dispatch(tmp_path):
+@pytest.mark.parametrize(
+    "config_cls,classifier_cls,feature_cls",
+    [
+        (ConvNextConfig, ConvNextForImageClassification, ConvNextModel),
+        (ConvNextV2Config, ConvNextV2ForImageClassification, ConvNextV2Model),
+    ],
+)
+def test_convnext_feature_dispatch(tmp_path, config_cls, classifier_cls, feature_cls):
     from gptqmodel.models.ports.native.auto import MODEL_MAPPING
 
-    assert MODEL_MAPPING["convnext"] is ConvNextModel
-    classifier = ConvNextForImageClassification(ConvNextConfig(**_TINY)).eval()
-    classifier.save(tmp_path, state_dict={"convnext." + k: v for k, v in classifier.state_dict().items()})
-    ConvNextImageProcessor.load(_PORTS / "convnext").save(tmp_path)
+    assert MODEL_MAPPING[config_cls.model_type] is feature_cls
+    classifier = classifier_cls(config_cls(**_TINY)).eval()
+    if config_cls is ConvNextV2Config:
+        for block in classifier.encoder.layers:
+            assert not torch.count_nonzero(block.grn.weight)
+            assert not torch.count_nonzero(block.grn.bias)
+    classifier.save(tmp_path, state_dict={config_cls.model_type + "." + k: v for k, v in classifier.state_dict().items()})
+    ConvNextImageProcessor.load(_PORTS / config_cls.model_type).save(tmp_path)
     config = tmp_path / "config.json"
-    config.write_text(json.dumps({**json.loads(config.read_text()), "architectures": ["ConvNextModel"]}))
+    config.write_text(json.dumps({**json.loads(config.read_text()), "architectures": [feature_cls.__name__]}))
     features = GPTQModel.load(
         tmp_path, device="cpu", hub=HubConfig(offline=True), backend=BACKEND.TORCH,
         dtypes=DtypeConfig(compute=torch.float32),
     )
-    assert type(features.model) is ConvNextModel
+    assert type(features.model) is feature_cls
     assert not hasattr(features.model, "classifier")
     image = torch.randn(2, 3, 64, 96)
     with torch.inference_mode():
         output = features(pixel_values=image)
         assert output.last_hidden_state.shape == (2, 64, 2, 3)
         torch.testing.assert_close(classifier.classifier(output.pooler_output), classifier(image).logits)
+
+
+def test_convnext_rejects_mismatched_feature_architecture():
+    with pytest.raises(ValueError, match="ConvNextForImageClassification"):
+        ConvNextConfig(architectures=["ConvNextV2Model"])
     with pytest.raises(ValueError, match="ConvNextV2ForImageClassification"):
         ConvNextV2Config(architectures=["ConvNextModel"])

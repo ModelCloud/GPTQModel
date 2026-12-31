@@ -23,7 +23,11 @@ class ConvNextBaseConfig(ModelingConfig):
 
     def __post_init__(self, **kwargs):
         super().__post_init__(**kwargs)
-        standalone = self.model_type == "convnext" and self.architectures == ["ConvNextModel"]
+        standalone = (
+            self.model_type == "convnext" and self.architectures == ["ConvNextModel"]
+        ) or (
+            self.model_type == "convnextv2" and self.architectures == ["ConvNextV2Model"]
+        )
         if self.architectures and self._architecture not in self.architectures and not standalone:
             raise ValueError(f"ConvNeXt requires a {self._architecture} checkpoint")
         if tuple(self.depths) != TINY_DEPTHS or self.num_stages != 4 or len(self.hidden_sizes) != 4:
