@@ -31,13 +31,17 @@ sources compiled on demand by the [GPU dispatcher](../../docs/gpu-linalg.md).
 
 `_gpu_dispatch.linalg_dispatch` calls `try_gpu` first. For `vector_norm`, when
 no measured native envelope matches, `_gpu_vector_norm.vector_norm_fallback`
-avoids full-plane temporaries for large non-last-axis inputs and FP64 outputs:
-the native `feature_norm` reads FP16/BF16/FP32 inputs for every order and
-accumulates in FP32 or FP64; FP64 inputs and unsupported devices tile columns
-at one million elements. Last-axis and global FP64 outputs use the native
-`vector_norm` kernel for ord 2 or +inf when aligned, and otherwise tile rows or
-chunk the global reduction at one million elements. Small inputs, `out`,
-autograd, autocast, compiled and functorch calls keep Torch's path. CPU
+avoids full-plane temporaries for large non-last-axis inputs and FP64 outputs
+only where the native or tiled path measured at least as fast as Torch: the
+existing FP16/BF16 L2 path is unchanged; for `dtype=torch.float64`, the native
+`feature_norm` reads FP16/BF16/FP32 inputs for every order with an FP64
+accumulator, and the base one-million-element column tile remains only when
+the native kernel is unavailable on a low-precision input. Last-axis FP64
+output uses native `vector_norm` for ord 2/+inf (row tiles when alignment
+fails) and 4 Mi-element row tiles for ord 0/1/-inf; global FP64 output uses
+native `vector_norm` for ord 2/+inf and 4 Mi-element chunks for ord 0/1/3.
+Other orders, FP64 inputs, N-D feature axes, middle axes and small inputs stay
+on Torch, as do `out`, autograd, autocast, compiled and functorch calls. CPU
 `range_safe_vector_norm_rows` chunks exceptional FP64 recomputation at one
 million elements. The blocked FP64 QR kernel keeps one `n * kPanelColumns` WY
 scratch panel and recomputes it during Q replay.

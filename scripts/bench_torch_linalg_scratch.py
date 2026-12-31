@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import argparse
 import importlib.util
+import math
 import statistics
 import time
 import weakref
@@ -153,23 +154,63 @@ def bench_cuda_qr(repetitions: int) -> None:
 _LEGACY_TILE_ELEMENTS = 1 << 20
 _LEGACY_FALLBACK_BYTES = 8 << 20
 
+_NORM_SHAPES = {
+    "small": (512, 4096),
+    "large": (4096, 8192),
+    "square": (4096, 4096),
+    "prefill": (8192, 16384),
+    "nd": (8, 1024, 4096),
+    "nd_small": (16, 64, 4096),
+    "vec": (33554432,),
+}
 _NORM_CASES = (
-    ("feature_fp16_l2_none_large", (4096, 8192), torch.float16, 2, 0, None),
-    ("feature_fp16_l1_f32_large", (4096, 8192), torch.float16, 1, 0, torch.float32),
-    ("feature_fp16_l2_f64_large", (4096, 8192), torch.float16, 2, 0, torch.float64),
-    ("feature_fp16_l2_f64_small", (512, 4096), torch.float16, 2, 0, torch.float64),
-    ("feature_fp16_l1_f32_small", (512, 4096), torch.float16, 1, 0, torch.float32),
-    ("feature_fp32_l2_f32_large", (4096, 8192), torch.float32, 2, 0, torch.float32),
-    ("feature_fp32_l2_f64_large", (4096, 8192), torch.float32, 2, 0, torch.float64),
-    ("feature_fp64_l2_none_large", (4096, 8192), torch.float64, 2, 0, None),
-    ("feature_fp16_l2_f64_prefill", (8192, 16384), torch.float16, 2, 0, torch.float64),
-    ("last_fp16_l2_f64_large", (4096, 8192), torch.float16, 2, -1, torch.float64),
-    ("last_fp16_l1_f64_large", (4096, 8192), torch.float16, 1, -1, torch.float64),
-    ("last_fp32_l2_f64_large", (4096, 8192), torch.float32, 2, -1, torch.float64),
-    ("global_fp16_l2_f64_large", (4096, 8192), torch.float16, 2, None, torch.float64),
-    ("global_fp16_l1_f64_large", (4096, 8192), torch.float16, 1, None, torch.float64),
-    ("global_fp32_l2_f64_large", (4096, 8192), torch.float32, 2, None, torch.float64),
-    ("global_fp16_l2_f64_prefill", (8192, 16384), torch.float16, 2, None, torch.float64),
+    ("feature_fp16_l2_f64_small", _NORM_SHAPES["small"], torch.float16, 2, 0, torch.float64),
+    ("feature_fp16_l2_f64_large", _NORM_SHAPES["large"], torch.float16, 2, 0, torch.float64),
+    ("feature_bf16_l2_f64_large", _NORM_SHAPES["large"], torch.bfloat16, 2, 0, torch.float64),
+    ("feature_fp32_l2_f64_large", _NORM_SHAPES["large"], torch.float32, 2, 0, torch.float64),
+    ("feature_fp16_l1_f64_large", _NORM_SHAPES["large"], torch.float16, 1, 0, torch.float64),
+    ("feature_fp16_l0_f64_large", _NORM_SHAPES["large"], torch.float16, 0, 0, torch.float64),
+    ("feature_fp16_linf_f64_large", _NORM_SHAPES["large"], torch.float16, math.inf, 0, torch.float64),
+    ("feature_fp16_nlinf_f64_large", _NORM_SHAPES["large"], torch.float16, -math.inf, 0, torch.float64),
+    ("feature_fp16_l3_f64_large", (4097, 8191), torch.float16, 3, 0, torch.float64),
+    ("feature_fp16_lneg2_f64_large", (4097, 8191), torch.float16, -2, 0, torch.float64),
+    ("feature_fp16_l2_f64_prefill", _NORM_SHAPES["prefill"], torch.float16, 2, 0, torch.float64),
+    ("feature_fp16_l2_none_large", _NORM_SHAPES["large"], torch.float16, 2, 0, None),
+    ("feature_fp16_l2_f32_large", _NORM_SHAPES["large"], torch.float16, 2, 0, torch.float32),
+    ("feature_fp16_l1_f32_large", _NORM_SHAPES["large"], torch.float16, 1, 0, torch.float32),
+    ("feature_fp32_l2_f32_large", _NORM_SHAPES["large"], torch.float32, 2, 0, torch.float32),
+    ("feature_fp64_l2_none_large", _NORM_SHAPES["large"], torch.float64, 2, 0, None),
+    ("feature_fp64_l2_f64_large", _NORM_SHAPES["large"], torch.float64, 2, 0, torch.float64),
+    ("feature_fp16_l1_f32_small", _NORM_SHAPES["small"], torch.float16, 1, 0, torch.float32),
+    ("feature_nd_fp16_l2_f64", _NORM_SHAPES["nd_small"], torch.float16, 2, 0, torch.float64),
+    ("last_fp16_l2_f64_large", _NORM_SHAPES["large"], torch.float16, 2, -1, torch.float64),
+    ("last_fp32_l2_f64_large", _NORM_SHAPES["large"], torch.float32, 2, -1, torch.float64),
+    ("last_fp16_inf_f64_large", _NORM_SHAPES["large"], torch.float16, math.inf, -1, torch.float64),
+    ("last_fp16_l0_f64_large", _NORM_SHAPES["large"], torch.float16, 0, -1, torch.float64),
+    ("last_fp16_l1_f64_large", _NORM_SHAPES["large"], torch.float16, 1, -1, torch.float64),
+    ("last_fp16_nlinf_f64_large", _NORM_SHAPES["large"], torch.float16, -math.inf, -1, torch.float64),
+    ("last_fp16_l3_f64_large", _NORM_SHAPES["large"], torch.float16, 3, -1, torch.float64),
+    ("last_fp16_l4_f64_large", _NORM_SHAPES["square"], torch.float16, 4, -1, torch.float64),
+    ("last_fp32_l2_f64_nonvec", (4096, 8193), torch.float32, 2, -1, torch.float64),
+    ("last_fp16_l2_f64_small", _NORM_SHAPES["small"], torch.float16, 2, -1, torch.float64),
+    ("last_nd_fp16_l1_f64", _NORM_SHAPES["nd"], torch.float16, 1, -1, torch.float64),
+    ("last_nd_fp16_l2_f64", _NORM_SHAPES["nd"], torch.float16, 2, -1, torch.float64),
+    ("global_fp16_l2_f64_large", _NORM_SHAPES["square"], torch.float16, 2, None, torch.float64),
+    ("global_fp32_l2_f64_large", _NORM_SHAPES["square"], torch.float32, 2, None, torch.float64),
+    ("global_fp16_inf_f64_large", _NORM_SHAPES["square"], torch.float16, math.inf, None, torch.float64),
+    ("global_fp16_l0_f64_large", _NORM_SHAPES["square"], torch.float16, 0, None, torch.float64),
+    ("global_fp16_l1_f64_large", _NORM_SHAPES["square"], torch.float16, 1, None, torch.float64),
+    ("global_fp16_l3_f64_large", _NORM_SHAPES["square"], torch.float16, 3, None, torch.float64),
+    ("global_fp16_l4_f64_large", _NORM_SHAPES["square"], torch.float16, 4, None, torch.float64),
+    ("global_fp16_nlinf_f64_large", _NORM_SHAPES["square"], torch.float16, -math.inf, None, torch.float64),
+    ("middle_fp16_l1_f64", (8, 64, 4096), torch.float16, 1, 1, torch.float64),
+    ("global_fp16_n1_f64_large", _NORM_SHAPES["square"], torch.float16, -1, None, torch.float64),
+    ("global_fp16_l2_f64_small", _NORM_SHAPES["small"], torch.float16, 2, None, torch.float64),
+    ("global_fp16_l2_f64_prefill", _NORM_SHAPES["prefill"], torch.float16, 2, None, torch.float64),
+    ("global_fp16_l2_f64_1d", _NORM_SHAPES["vec"], torch.float16, 2, None, torch.float64),
+    ("global_fp16_l1_f64_1d", _NORM_SHAPES["vec"], torch.float16, 1, None, torch.float64),
+    ("global_nd_fp16_l2_f64", _NORM_SHAPES["nd"], torch.float16, 2, None, torch.float64),
+    ("global_nd_fp16_l1_f64", _NORM_SHAPES["nd"], torch.float16, 1, None, torch.float64),
 )
 
 def _load_legacy_feature(path: str | None):

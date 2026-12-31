@@ -47,17 +47,15 @@ def _assert_matches_oracle(actual, oracle, rtol=None):
 
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16, torch.float32])
 @pytest.mark.parametrize("order", [0, 1, 2, math.inf, -math.inf, 3, -2])
-@pytest.mark.parametrize("requested", [None, torch.float32, torch.float64])
-def test_feature_axis_native_norms_bounded_and_accurate(device, dtype, order, requested):
-    if requested is not None and torch.promote_types(dtype, requested) != requested:
-        pytest.skip("narrowing output dtype is rejected by Torch")
+def test_feature_axis_native_norms_bounded_and_accurate(device, dtype, order):
+    requested = torch.float64
     rows, width = 2048, 2048
     x = torch.randn((rows, width), device=device, dtype=dtype)
     peak, actual = _cuda_peak_allocated_delta(
         lambda: linalg_dispatch("vector_norm", x, ord=order, dim=0, dtype=requested)
     )
     assert peak < 2 * 1024 * 1024
-    assert actual.dtype == (dtype if requested is None else requested)
+    assert actual.dtype == requested
     assert actual.shape == (width,)
     oracle = torch.linalg.vector_norm(x.double(), ord=order, dim=0, dtype=torch.float64)
     _assert_matches_oracle(actual, oracle)
@@ -69,11 +67,11 @@ def test_feature_axis_split_rows_native_bounded(device, dtype, order):
     rows, width = 8193, 512
     x = torch.randn((rows, width), device=device, dtype=dtype)
     peak, actual = _cuda_peak_allocated_delta(
-        lambda: linalg_dispatch("vector_norm", x, ord=order, dim=0, dtype=torch.float32)
+        lambda: linalg_dispatch("vector_norm", x, ord=order, dim=0, dtype=torch.float64)
     )
     assert peak < 4 * 1024 * 1024
     oracle = torch.linalg.vector_norm(x.double(), ord=order, dim=0, dtype=torch.float64)
-    torch.testing.assert_close(actual.double(), oracle, rtol=1e-5, atol=0, equal_nan=True)
+    torch.testing.assert_close(actual, oracle, rtol=1e-10, atol=0, equal_nan=True)
 
 
 @pytest.mark.parametrize("order", [0, 1, 2, math.inf, -math.inf, 3, -2])
@@ -92,27 +90,18 @@ def test_feature_axis_native_special_values(device, order):
     torch.testing.assert_close(actual, oracle, rtol=1e-10, atol=1e-12, equal_nan=True)
 
 
-@pytest.mark.parametrize("order", [1, 3])
-@pytest.mark.parametrize(
-    ("dtype", "requested"),
-    [
-        (torch.float16, None),
-        (torch.float16, torch.float32),
-        (torch.bfloat16, torch.float32),
-        (torch.float32, torch.float64),
-        (torch.float64, None),
-    ],
-)
-def test_feature_axis_tiled_fallback_bounded(device, monkeypatch, dtype, requested, order):
+@pytest.mark.parametrize("order", [0, 1, 3, -math.inf])
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+def test_feature_axis_tiled_fallback_bounded(device, monkeypatch, dtype, order):
     monkeypatch.setattr(_gpu_vector_norm, "supported_device", lambda *args, **kwargs: False)
     rows, width = 2048, 4096
     x = torch.randn((rows, width), device=device, dtype=dtype)
     peak, actual = _cuda_peak_allocated_delta(
-        lambda: linalg_dispatch("vector_norm", x, ord=order, dim=0, dtype=requested)
+        lambda: linalg_dispatch("vector_norm", x, ord=order, dim=0, dtype=torch.float64)
     )
     assert peak < 40 * 1024 * 1024
-    oracle = torch.linalg.vector_norm(x.double(), ord=order, dim=0)
-    _assert_matches_oracle(actual, oracle)
+    oracle = torch.linalg.vector_norm(x.double(), ord=order, dim=0, dtype=torch.float64)
+    torch.testing.assert_close(actual, oracle, rtol=1e-10, atol=1e-10, equal_nan=True)
 
 
 @pytest.mark.parametrize(
@@ -129,7 +118,7 @@ def test_feature_axis_tiled_fallback_bounded(device, monkeypatch, dtype, request
     ],
 )
 def test_fp64_native_last_and_global_norm_bounded(device, dtype, order, dim):
-    rows, width = 2048, 4096
+    rows, width = 4096, 4096
     x = torch.randn((rows, width), device=device, dtype=dtype)
     peak, actual = _cuda_peak_allocated_delta(
         lambda: linalg_dispatch("vector_norm", x, ord=order, dim=dim, dtype=torch.float64)
@@ -143,23 +132,27 @@ def test_fp64_native_last_and_global_norm_bounded(device, dtype, order, dim):
 @pytest.mark.parametrize(
     ("dtype", "order", "dim"),
     [
+        (torch.float16, 0, -1),
         (torch.float16, 1, -1),
-        (torch.float16, 3, -1),
+        (torch.float16, -math.inf, -1),
+        (torch.float32, 0, -1),
         (torch.float32, 1, -1),
-        (torch.float32, 3, -1),
+        (torch.float32, -math.inf, -1),
+        (torch.float16, 0, None),
         (torch.float16, 1, None),
         (torch.float16, 3, None),
+        (torch.float32, 0, None),
         (torch.float32, 1, None),
         (torch.float32, 3, None),
     ],
 )
 def test_fp64_tiled_last_and_chunked_global_bounded(device, dtype, order, dim):
-    rows, width = 2048, 4096
+    rows, width = 4096, 8192
     x = torch.randn((rows, width), device=device, dtype=dtype)
     peak, actual = _cuda_peak_allocated_delta(
         lambda: linalg_dispatch("vector_norm", x, ord=order, dim=dim, dtype=torch.float64)
     )
-    assert peak < 40 * 1024 * 1024
+    assert peak < 80 * 1024 * 1024
     oracle = torch.linalg.vector_norm(x.double(), ord=order, dim=dim, dtype=torch.float64).to(
         torch.float64
     )
@@ -167,28 +160,31 @@ def test_fp64_tiled_last_and_chunked_global_bounded(device, dtype, order, dim):
 
 
 def test_fp64_last_axis_non_vector_width_tiles(device):
-    rows, width = 2048, 4097
+    rows, width = 4096, 8193
     x = torch.randn((rows, width), device=device, dtype=torch.float32)
     peak, actual = _cuda_peak_allocated_delta(
         lambda: linalg_dispatch(
             "vector_norm", x, ord=2, dim=-1, dtype=torch.float64, keepdim=True
         )
     )
-    assert peak < 40 * 1024 * 1024
+    assert peak < 80 * 1024 * 1024
     assert actual.shape == (rows, 1)
     oracle = torch.linalg.vector_norm(x.double(), ord=2, dim=-1, dtype=torch.float64, keepdim=True)
     torch.testing.assert_close(actual, oracle, rtol=1e-10, atol=1e-10)
 
 
-def test_global_chunked_handles_mixed_magnitudes_and_negative_orders(device):
-    rows, width = 2048, 4096
+def test_global_chunked_handles_mixed_magnitudes_and_positive_orders(device):
+    from gptqmodel_torch.linalg._gpu_vector_norm import vector_norm_fallback
+
+    rows, width = 4096, 8192
     x = torch.randn(rows, width, device=device, dtype=torch.float32)
     x[0, 0] = 2.0**126
     x[0, 1] = 2.0**-100
     x[1, :] = 0.0
     x[2, 0] = float("inf")
     x[3, 0] = float("nan")
-    for order in (1, 3, -1, -2):
+    for order in (0, 1, 3):
+        assert vector_norm_fallback(x, ord=order, dim=None, dtype=torch.float64) is not None
         actual = linalg_dispatch(
             "vector_norm", x, ord=order, dim=None, dtype=torch.float64, keepdim=True
         )
@@ -196,12 +192,14 @@ def test_global_chunked_handles_mixed_magnitudes_and_negative_orders(device):
             x.double(), ord=order, dim=None, dtype=torch.float64, keepdim=True
         )
         torch.testing.assert_close(actual, oracle, rtol=1e-10, atol=1e-10, equal_nan=True)
+    for order in (-1, -2, 4):
+        assert vector_norm_fallback(x, ord=order, dim=None, dtype=torch.float64) is None
 
 
 @pytest.mark.parametrize("dim", [None, -1, 0])
 @pytest.mark.parametrize("keepdim", [False, True])
 def test_fp64_fallback_keepdim_shapes(device, dim, keepdim):
-    rows, width = 2048, 4096
+    rows, width = 4096, 4096
     x = torch.randn((rows, width), device=device, dtype=torch.float16)
     actual = linalg_dispatch(
         "vector_norm", x, ord=2, dim=dim, keepdim=keepdim, dtype=torch.float64
@@ -220,12 +218,12 @@ def test_feature_axis_padded_columns_and_keepdim(device, dtype):
     backing = torch.randn((rows, width + pad), device=device, dtype=dtype)
     x = backing[:, :width]
     peak, actual = _cuda_peak_allocated_delta(
-        lambda: linalg_dispatch("vector_norm", x, ord=1, dim=0, keepdim=True, dtype=torch.float32)
+        lambda: linalg_dispatch("vector_norm", x, ord=1, dim=0, keepdim=True, dtype=torch.float64)
     )
     assert peak < 2 * 1024 * 1024
     assert actual.shape == (1, width)
-    oracle = torch.linalg.vector_norm(x.double(), ord=1, dim=0, keepdim=True)
-    torch.testing.assert_close(actual.double(), oracle, rtol=1e-5, atol=0)
+    oracle = torch.linalg.vector_norm(x.double(), ord=1, dim=0, keepdim=True, dtype=torch.float64)
+    torch.testing.assert_close(actual, oracle, rtol=1e-10, atol=0)
 
 
 def test_fallback_contract_cases_unchanged(device):
@@ -241,8 +239,34 @@ def test_fallback_contract_cases_unchanged(device):
     middle = torch.randn((8, 64, 4096), device=device, dtype=torch.float16)
     assert vector_norm_fallback(middle, ord=1, dim=1, dtype=torch.float32) is None
 
-    strided = torch.randn((2048, 2048), device=device, dtype=torch.float32).T
+    strided = torch.randn((4096, 4096), device=device, dtype=torch.float32).T
     assert vector_norm_fallback(strided, ord=1, dim=None, dtype=torch.float64) is None
+
+    large = torch.randn((4096, 4096), device=device, dtype=torch.float16)
+    large32 = torch.randn((4096, 4096), device=device, dtype=torch.float32)
+    x64 = torch.randn((2048, 2048), device=device, dtype=torch.float64)
+    nd = torch.randn((16, 64, 4096), device=device, dtype=torch.float16)
+
+    assert vector_norm_fallback(large, ord=1, dim=0, dtype=torch.float32) is None
+    assert vector_norm_fallback(large32, ord=2, dim=0, dtype=torch.float32) is None
+    assert vector_norm_fallback(x64, ord=2, dim=0, dtype=None) is None
+    assert vector_norm_fallback(x64, ord=2, dim=0, dtype=torch.float64) is None
+    assert vector_norm_fallback(nd, ord=2, dim=0, dtype=torch.float64) is None
+
+    assert vector_norm_fallback(large, ord=3, dim=-1, dtype=torch.float64) is None
+    assert vector_norm_fallback(large, ord=4, dim=-1, dtype=torch.float64) is None
+    assert vector_norm_fallback(large, ord=-1, dim=None, dtype=torch.float64) is None
+    assert vector_norm_fallback(large, ord=-math.inf, dim=None, dtype=torch.float64) is None
+    assert vector_norm_fallback(large, ord=4, dim=None, dtype=torch.float64) is None
+
+    small_last = torch.randn((512, 4096), device=device, dtype=torch.float16)
+    assert vector_norm_fallback(small_last, ord=2, dim=-1, dtype=torch.float64) is None
+    assert vector_norm_fallback(small_last, ord=2, dim=None, dtype=torch.float64) is None
+
+    assert vector_norm_fallback(large, ord=2, dim=-1, dtype=torch.float64) is not None
+    assert vector_norm_fallback(large, ord=2, dim=0, dtype=torch.float64) is not None
+    assert vector_norm_fallback(large, ord=1, dim=None, dtype=torch.float64) is not None
+    assert vector_norm_fallback(large, ord=3, dim=None, dtype=torch.float64) is not None
 
     actual = linalg_dispatch("vector_norm", x, ord=1, dim=0, dtype=torch.float32, out=out)
     assert actual is out
