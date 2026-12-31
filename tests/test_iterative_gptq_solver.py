@@ -330,8 +330,9 @@ def test_feed_augmented_rows_keep_refinement_and_fixed_grid():
     assert all(torch.equal(a, b) for a, b in zip(*outputs, strict=True))
 
 
+@pytest.mark.parametrize("device", [None, "cpu"])
 @torch.no_grad()
-def test_iterative_projection_ports(tmp_path):
+def test_iterative_projection_ports(tmp_path, device):
     from types import SimpleNamespace
 
     from safetensors.torch import save_file
@@ -355,7 +356,7 @@ def test_iterative_projection_ports(tmp_path):
     for port, args in ((ernie, (path, module)), (deepseek, (model, path, layer))):
         states = []
         for option in (None, IterativeGPTQConfig(2)):
-            cfg = GPTQConfig(bits=4, iterative=option, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=False))
+            cfg = GPTQConfig(bits=4, iterative=option, placement=PlacementConfig(device=device), offload=OffloadConfig(enabled=False))
             resolved = clone_gptq_config_for_module(cfg, path)
             result, spec, reports = port._quantize_projection(*args, [x], resolved)
             assert spec["sym"] == (option is None)

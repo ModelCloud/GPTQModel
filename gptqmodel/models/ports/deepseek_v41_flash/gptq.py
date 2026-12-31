@@ -99,7 +99,7 @@ def _source_weight(model, path, device):
 def _projection_devices(module, config):
     resident = module.qweight if isinstance(module, V41MarlinLinear) else module.weight
     destination = resident.device
-    return destination, destination if config.device is None else as_torch_device(config.device)
+    return destination, destination if config.placement.device is None else as_torch_device(config.placement.device)
 
 
 def _quantize_projection(model, path, module, inputs, config):
