@@ -276,7 +276,6 @@ def test_tsgo_config_defaults_and_roundtrip():
 
     for restored in (
         QuantizeConfig.from_quant_config(copy.deepcopy(payload)),
-        QuantizeConfig(**copy.deepcopy(payload)),
     ):
         assert isinstance(restored, TSGOConfig)
         assert restored.export_quant_method() == METHOD.GPTQ

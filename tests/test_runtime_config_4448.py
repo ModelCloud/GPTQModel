@@ -104,7 +104,7 @@ def test_concrete_class_round_trip_keeps_meta_held_fields(cls, overrides):
     cfg = cls(bits=4, **overrides)
     payload = cfg.to_dict()
     concrete = cls(**payload)
-    factory = QuantizeConfig(**payload)
+    factory = QuantizeConfig.from_quant_config(payload)
     for name, value in overrides.items():
         assert getattr(concrete, name) == value
         assert getattr(concrete, name) == getattr(factory, name)

@@ -174,7 +174,7 @@ def test_mla_awq_quantization_completes(tmp_path: Path):
     quantize_config = QuantizeConfig(
         bits=4,
         group_size=16,
-        quant_method=METHOD.AWQ,
+        method=METHOD.AWQ,
         device="cpu",
     )
     model = GPTQModel.load(str(model_dir), quant=quantize_config, backend=BACKEND.TORCH)

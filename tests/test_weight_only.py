@@ -502,7 +502,7 @@ def test_baseqmodel_quantize_allows_direct_gguf_export(
     assert model.quantized is True
     assert model.quantize_config.format == public_format
     assert model.quantize_config.bits == bit_width
-    assert model.quantize_config.quant_method == METHOD.GGUF
+    assert model.quantize_config.method == METHOD.GGUF
     assert model.quantize_config.export_quant_method() == METHOD.GGUF
     # ``quantize()`` re-homes the in-session model onto a kernel that supports
     # the device the packed layers actually live on. ``post_quantize`` leaves

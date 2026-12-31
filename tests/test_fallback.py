@@ -652,7 +652,7 @@ def test_awq_fallback_falls_back_to_rtn_when_no_activations(monkeypatch):
         group_size=-1,
         fallback={"strategy": "rtn", "threshold": "1.0%"},
         format=FORMAT.GEMM,
-        quant_method=METHOD.AWQ,
+        method=METHOD.AWQ,
     )
     processor = _StubAWQProcessor(
         qcfg=qcfg,

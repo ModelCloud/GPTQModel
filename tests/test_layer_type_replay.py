@@ -736,7 +736,7 @@ def test_awq_token_row_replay_uses_the_layer_attention_type():
 
     processor = AWQProcessor(
         tokenizer=None,
-        qcfg=QuantizeConfig(quant_method=METHOD.AWQ, format=FORMAT.GEMM, group_size=8),
+        qcfg=QuantizeConfig(method=METHOD.AWQ, format=FORMAT.GEMM, group_size=8),
         calibration=CalibrationConfig(),
         gptq_model=qmodel,
         model=model,

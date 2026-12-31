@@ -32,7 +32,7 @@ def test_init_and_storage_policies_round_trip(value):
     storage = cfg.iterative_gptq_storage_config()
     assert cfg.sym and not storage.sym
     payload = json.loads(json.dumps(storage.to_dict()))
-    for restored in (QuantizeConfig(**payload), QuantizeConfig.from_quant_config(payload)):
+    for restored in (QuantizeConfig.from_quant_config(payload), type(storage).from_quant_config(payload)):
         assert restored.iterative == cfg.iterative
         assert not restored.sym
         opted_out = clone_gptq_config_for_module(restored, "proj")

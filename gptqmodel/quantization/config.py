@@ -4603,7 +4603,8 @@ QUANT_CONFIG_ARG_SYNONYMS = {
     "q_group_size": GROUP_SIZE_FIELD_CODE,
 
     # AWQ compat
-    "version" : FORMAT_FIELD_CODE,
+    "version": FORMAT_FIELD_CODE,
+    "fmt": FORMAT_FIELD_CODE,
 
     # map deprecated aliases to canonical fields
     FORMAT_FIELD_CHECKPOINT: FORMAT_FIELD_CODE,
@@ -6628,12 +6629,8 @@ def apply_module_overrides(config: "BaseQuantizeConfig", resolved_cfg: ResolvedM
             config.mse = _normalize_mse(value, base=getattr(config, "mse", None))
             continue
         if canonical == "kernel":
-            # A per-module `kernel` rule is a partial override of the run-level
-            # policy. Publish the merged policy as the clone's resolved kernel
-            # too, because `resolve_kernel_config()` prefers that attribute
-            # over `kernel` (#5689).
-            config.kernel = _merge_dynamic_kernel_policy(config, value)
-            config._resolved_kernel = config.kernel
+            # Only the resolved module snapshot may differ from the run policy.
+            config._resolved_kernel = _merge_dynamic_kernel_policy(config, value)
             continue
         normalizer = normalizers.get(canonical)
         if normalizer is not None:
@@ -6959,18 +6956,6 @@ def _normalize_p2p_config(
     return P2PConfig(**value)
 
 
-def _normalize_kernel_config(
-    value: Optional[Union[KernelConfig, Dict[str, Any]]],
-) -> Optional[KernelConfig]:
-    if value is None:
-        return None
-    if isinstance(value, KernelConfig):
-        return value
-    if not isinstance(value, dict):
-        raise ValueError("QuantizeConfig: `kernel` must be a KernelConfig, dict, or None.")
-    return KernelConfig(**value)
-
-
 def _normalize_moe_config(value: Optional[Union[MoEConfig, Dict[str, Any]]]) -> Optional[MoEConfig]:
     if value is None:
         return None
@@ -7098,7 +7083,7 @@ def _validate_dynamic_layer_keys(owner, layer_name: str, layer_dict: Mapping) ->
     carries a field belonging to another backend still loads.
     """
 
-    allowed = _known_quantize_config_field_names() | _DYNAMIC_LEGACY_KEYS
+    allowed = _known_quantize_config_field_names() | _DYNAMIC_LEGACY_KEYS | {"kernel"}
     unknown = sorted(key for key in layer_dict if key not in allowed)
     if "exclude_attention_sinks" in unknown:
         # The sink rows are a property of the calibration batch, not of one
@@ -7788,10 +7773,6 @@ def _filter_quantize_config_payload_for_target_cls(target_cls, payload: Dict[str
 
 
 _QUANTIZE_CONFIG_CONSTRUCTOR_ONLY_KEYS = frozenset({"weight_only"})
-# Serialized payloads can carry derived keys that are not dataclass fields.
-# Accept them for the factory so `QuantizeConfig(**config.to_dict())` keeps
-# working; the field they derive from is authoritative when both are present.
-_QUANTIZE_CONFIG_LEGACY_SERIALIZED_KEYS = frozenset({"backend"})
 
 # Paro optimizer settings, written to `meta` in this order (`_META_FIELDS`).
 _PARO_OPT_FIELDS = (
@@ -7998,9 +7979,7 @@ def _lift_serialized_meta_fields(payload: Dict[str, Any]) -> Dict[str, Any]:
 def _validate_quantize_config_factory_kwargs(target_cls, payload: Dict[str, Any]) -> None:
     known_fields = _known_quantize_config_field_names()
     allowed_keys = (
-        known_fields
-        | _QUANTIZE_CONFIG_CONSTRUCTOR_ONLY_KEYS
-        | _QUANTIZE_CONFIG_LEGACY_SERIALIZED_KEYS
+        known_fields | _QUANTIZE_CONFIG_CONSTRUCTOR_ONLY_KEYS
     )
     unknown = sorted(key for key in payload if key not in allowed_keys)
     if unknown:
@@ -8056,86 +8035,22 @@ class QuantizeConfigMeta(type):
         return super().__subclasscheck__(subclass)
 
     def __call__(cls, *args, **kwargs):
-        kwargs = _normalize_quantize_config_constructor_kwargs(kwargs)
+        for key in kwargs:
+            if key in _CHECKPOINT_ONLY_KEYS:
+                raise TypeError(
+                    f"{cls.__name__}: unexpected keyword `{key}`. "
+                    "Read serialized checkpoints with from_quant_config()."
+                )
         if cls is QuantizeConfig:
-            # A serialized `to_dict()` payload keeps calibration/meta settings
-            # inside `meta`; lift them before class resolution so e.g. an RTN
-            # payload keeps its `weight_only` marker and is not read as AWQ.
-            kwargs = _lift_serialized_meta_fields(kwargs)
             target_cls = _resolve_quantize_config_class(kwargs)
-            # Only a serialized `to_dict()` payload can describe a checkpoint
-            # written before the #5583/#5302 rejections. A fresh construction
-            # must reach `validate_smoother_support`/`validate_applied_options`
-            # and fail instead of silently discarding the option (#6171).
-            serialized_payload = isinstance(kwargs.get(META_FIELD), Mapping) and bool(
-                kwargs.get(META_FIELD)
-            )
-            if serialized_payload:
-                kwargs = _drop_unapplied_smoothers(kwargs, target_cls)
-                kwargs = _drop_unapplied_options(kwargs, target_cls)
             target_kwargs = _prepare_target_quantize_config_kwargs(target_cls, kwargs)
             return type.__call__(target_cls, *args, **target_kwargs)
-        # A concrete class rebuilt from its own `to_dict()` payload must keep
-        # the same meta-held settings as the `QuantizeConfig` factory. Lift
-        # only the fields this class declares.
-        init_fields = {field.name for field in fields(cls) if field.init}
-        kwargs = {
-            key: value
-            for key, value in _lift_serialized_meta_fields(kwargs).items()
-            if key in kwargs or key in init_fields
-        }
         return super().__call__(*args, **kwargs)
 
 
-def _normalize_quantize_config_constructor_kwargs(kwargs: Dict[str, Any]) -> Dict[str, Any]:
-    if not kwargs:
-        return kwargs
-
-    normalized = dict(kwargs)
-    if FORMAT_FIELD_COMPAT_MARLIN in normalized:
-        # Third-party AutoGPTQ checkpoints write `is_marlin_format: false`.
-        # Only the legacy `true` value requested the removed runtime layout.
-        if _is_truthy_compat_flag(normalized.pop(FORMAT_FIELD_COMPAT_MARLIN)):
-            raise ValueError(
-                "QuantizeConfig: `is_marlin_format: true` is no longer supported. Use `format=\"marlin\"` only for legacy checkpoint inspection, "
-                "or `format=\"gptq\"` for new GPTQ quantization."
-            )
-    if METHOD_FIELD_CODE not in normalized and QUANT_METHOD_FIELD in normalized:
-        normalized[METHOD_FIELD_CODE] = normalized[QUANT_METHOD_FIELD]
-    normalized.pop(QUANT_METHOD_FIELD, None)
-
-    if FORMAT_FIELD_CODE not in normalized and FORMAT_FIELD_CHECKPOINT in normalized:
-        normalized[FORMAT_FIELD_CODE] = normalized[FORMAT_FIELD_CHECKPOINT]
-    normalized.pop(FORMAT_FIELD_CHECKPOINT, None)
-
-    # Serialized payloads also use the legacy `version`/`fmt` names for the
-    # checkpoint format and `wbits` for the bit width.
-    for legacy_key in ("version", "fmt"):
-        if legacy_key in normalized:
-            legacy_value = normalized.pop(legacy_key)
-            if FORMAT_FIELD_CODE not in normalized:
-                normalized[FORMAT_FIELD_CODE] = legacy_value
-    if "wbits" in normalized:
-        wbits = normalized.pop("wbits")
-        if BITS_FIELD_CODE not in normalized:
-            normalized[BITS_FIELD_CODE] = wbits
-
-    if "zero_point" in normalized:
-        zero_point = normalized.pop("zero_point")
-        if not isinstance(zero_point, bool):
-            raise TypeError("QuantizeConfig: `zero_point` must be a bool")
-        if SYMMETRIC_FIELD_CODE not in normalized:
-            normalized[SYMMETRIC_FIELD_CODE] = not zero_point
-
-    if MACAQ_ROTATION_FIELD in normalized:
-        # Factory round-trip of a MACaQ `to_dict()` payload (#4225).
-        normalized["rotation"] = normalized.pop(MACAQ_ROTATION_FIELD)
-    if KRONQ_ROTATION_FIELD in normalized:
-        # Factory round-trip of a KronQ `to_dict()` payload.
-        kronq_rotation = normalized.pop(KRONQ_ROTATION_FIELD)
-        if normalized.get("rotation") is None:
-            normalized["rotation"] = kronq_rotation
-    return normalized
+_CHECKPOINT_ONLY_KEYS = frozenset(QUANT_CONFIG_ARG_SYNONYMS) | frozenset(
+    QUANT_CONFIG_ARG_SYNONYMS_NEGATED
+) | {"fmt", FORMAT_FIELD_COMPAT_MARLIN, MACAQ_ROTATION_FIELD, KRONQ_ROTATION_FIELD, "backend"}
 
 
 def _is_truthy_compat_flag(value: Any) -> bool:
@@ -10262,17 +10177,6 @@ class BaseQuantizeConfig(metaclass=QuantizeConfigMeta):
                   "use_torch_replicate=...) or an equivalent dict. None uses the defaults."},
     )
 
-    # Kernel, numerical-path and thread-count selection. This is a runtime-only
-    # choice: it is not serialized into the checkpoint, because the kernels and
-    # the host that will load the checkpoint are not the ones that quantized it.
-    # ``None`` uses the KernelConfig defaults. Replaces the former
-    # GPTQMODEL_* / GPTQ_TORCH_* behaviour switches.
-    kernel: Optional[Union[KernelConfig, Dict[str, Any]]] = field(
-        default=None,
-        metadata={"help": "Kernel, numerical-path and thread-count selection. "
-                  "Pass KernelConfig(...) or an equivalent dict. None uses the defaults."},
-    )
-
     runtime: Optional[RuntimeConfig] = field(
         default=None,
         metadata={"help": "Shared quantizer, worker and host settings. Runtime-only; not serialized."},
@@ -10324,22 +10228,6 @@ class BaseQuantizeConfig(metaclass=QuantizeConfigMeta):
                   "Example to forward to all experts: "
                   "moe=MoEConfig(routing=ExpertsRoutingOverride(num_experts_per_tok='all'))"}
     )
-
-    @property
-    def quant_method(self) -> METHOD:
-        return self.method
-
-    @quant_method.setter
-    def quant_method(self, value: Union[str, METHOD]) -> None:
-        self.method = value
-
-    @property
-    def checkpoint_format(self):
-        return self.format
-
-    @checkpoint_format.setter
-    def checkpoint_format(self, value) -> None:
-        self.format = value
 
     @property
     def model_rotation(self) -> Optional[str]:
@@ -10548,7 +10436,7 @@ class BaseQuantizeConfig(metaclass=QuantizeConfigMeta):
             )
 
         # TODO FIXME awq compat which didn't have checkpoint_format before merging to gptqmodel
-        if self.quant_method == METHOD.AWQ and self.format not in AWQ_EXPORT_FORMATS:
+        if self.method == METHOD.AWQ and self.format not in AWQ_EXPORT_FORMATS:
             log.info(f"QuantizeConfig: Auto fix `format` to `{FORMAT.GEMM}`")
             self.format = FORMAT.GEMM
             format_family = self._resolve_checkpoint_format()
@@ -10708,7 +10596,6 @@ class BaseQuantizeConfig(metaclass=QuantizeConfigMeta):
         self.gc_mode = _normalize_gc_mode(self.gc_mode)
         self.moe = _normalize_moe_config(self.moe)
         self.p2p = _normalize_p2p_config(self.p2p)
-        self.kernel = _normalize_kernel_config(self.kernel)
         self._normalize_runtime_config()
 
         # Normalize calibration_data_device to canonical form if it's a specific device (not "balanced")
@@ -11406,10 +11293,6 @@ class BaseQuantizeConfig(metaclass=QuantizeConfigMeta):
         if self.runtime is not None:
             if not isinstance(self.runtime, RuntimeConfig):
                 raise TypeError("runtime must be a RuntimeConfig or None")
-            if self.kernel is not None:
-                from ..utils.backend_config import resolve_backend_config
-
-                resolve_backend_config(None, self.kernel, self.runtime)
 
 
 @dataclass
@@ -19373,7 +19256,6 @@ class EXL3Config(PreProcessorConfig):
         self.gc_mode = _normalize_gc_mode(self.gc_mode)
         self.moe = _normalize_moe_config(self.moe)
         self.p2p = _normalize_p2p_config(self.p2p)
-        self.kernel = _normalize_kernel_config(self.kernel)
         self._normalize_runtime_config()
 
     def _update_meta_payload(self, meta_payload: Dict[str, Any]) -> None:

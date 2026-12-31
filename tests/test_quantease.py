@@ -194,7 +194,7 @@ def test_quantease_config_roundtrip_keeps_method_and_export_split():
     assert payload["meta"]["relax_projection"] is False
     assert payload["meta"]["fixed_point_stop"] is True
 
-    rebuilt = QuantizeConfig(**payload)
+    rebuilt = QuantizeConfig.from_quant_config(payload)
     assert isinstance(rebuilt, QuantEaseConfig)
     assert rebuilt.method is METHOD.QUANTEASE
     assert rebuilt.rounds == 17

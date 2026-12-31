@@ -8,7 +8,7 @@ import pytest
 import torch
 from torch.utils._python_dispatch import TorchDispatchMode
 
-from gptqmodel import FITQConfig, QuantizeConfig
+from gptqmodel import FITQConfig, QuantizeConfig, RuntimeConfig
 from gptqmodel.nn_modules.qlinear.fitq import FITQCpuLinear, FITQCudaLinear, FITQLinear
 from gptqmodel.quantization import fitq as fitq_quant
 from gptqmodel.quantization import fitq_codec as codec
@@ -96,8 +96,8 @@ def test_kernel_config_selects_cpu_isa(monkeypatch, isa):
         return original(*args, **kwargs)
 
     monkeypatch.setattr(fitq_quant, "fitq_ldlq", record)
-    kernel = KernelConfig(fitq_cpu_isa=isa) if isa is not None else None
-    q = FITQ(lin, FITQConfig(bits=3, keep=16, scale_grid=(1.0,), kernel=kernel), bits=3)
+    runtime = RuntimeConfig(fitq_cpu_isa=isa) if isa is not None else None
+    q = FITQ(lin, FITQConfig(bits=3, keep=16, scale_grid=(1.0,), runtime=runtime), bits=3)
     q.add_batch(x)
     previous_policy = get_kernel_config()
     configure_kernel(KernelConfig(fitq_cpu_isa=2))

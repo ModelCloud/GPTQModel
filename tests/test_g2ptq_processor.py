@@ -164,7 +164,7 @@ def test_g2ptq_config_serializes_and_reloads():
         "kl_last_block": False,
         "seed": 1234,
     }
-    restored = QuantizeConfig(**json.loads(json.dumps(config.to_dict())))
+    restored = QuantizeConfig.from_quant_config(json.loads(json.dumps(config.to_dict())))
     assert restored.g2ptq is not None
     assert restored.g2ptq.alpha_mse == pytest.approx(0.25)
     assert restored.g2ptq.num_groups == 2
@@ -186,7 +186,7 @@ def test_g2ptq_config_accepts_booleans_and_dicts():
     # A serialized boolean must be lifted back to the object form.
     payload = json.loads(json.dumps(QuantizeConfig(bits=4, g2ptq=True).to_dict()))
     payload["meta"]["g2ptq"] = True
-    assert QuantizeConfig(**payload).g2ptq == G2PTQConfig()
+    assert QuantizeConfig.from_quant_config(payload).g2ptq == G2PTQConfig()
 
 
 @pytest.mark.parametrize(

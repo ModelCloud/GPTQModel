@@ -141,7 +141,7 @@ def _run_subset(layer, subset_names):
     quant_cfg = QuantizeConfig(
         bits=4,
         group_size=128,
-        quant_method=METHOD.GPTQ,
+        method=METHOD.GPTQ,
         format=FORMAT.GPTQ,
         device="cpu",
         dense_vram_strategy=VramStrategy.EXCLUSIVE,

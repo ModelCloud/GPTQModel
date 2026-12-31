@@ -73,7 +73,7 @@ def test_awq_missing_desc_act_defaults_to_false():
 
 
 def test_awq_to_dict_uses_zero_point():
-    cfg = QuantizeConfig(quant_method=METHOD.AWQ, format=FORMAT.GEMM, sym=False)
+    cfg = QuantizeConfig(method=METHOD.AWQ, format=FORMAT.GEMM, sym=False)
     payload = cfg.to_dict()
 
     assert payload["zero_point"] is True
@@ -83,7 +83,7 @@ def test_awq_to_dict_uses_zero_point():
 def test_awq_default_config_advertises_stored_zero_points():
     """Symmetric AWQ still stores midpoint zero points in `qzeros` (#6168)."""
 
-    payload = QuantizeConfig(quant_method=METHOD.AWQ, format=FORMAT.GEMM).to_dict()
+    payload = QuantizeConfig(method=METHOD.AWQ, format=FORMAT.GEMM).to_dict()
 
     assert payload["zero_point"] is True
     assert payload["sym"] is True
@@ -98,7 +98,7 @@ def test_awq_layouts_advertise_stored_zero_points(format_value):
     """Every AWQ layout writes a zeros tensor, symmetric or not."""
 
     payload = QuantizeConfig(
-        quant_method=METHOD.AWQ,
+        method=METHOD.AWQ,
         format=format_value,
         bits=4,
         group_size=128,
@@ -111,12 +111,12 @@ def test_awq_layouts_advertise_stored_zero_points(format_value):
 def test_awq_symmetric_config_round_trips_through_sorted_config_json():
     """`config.json` is sorted, so `sym` arrives before `zero_point`."""
 
-    payload = QuantizeConfig(quant_method=METHOD.AWQ, format=FORMAT.GEMM).to_dict()
+    payload = QuantizeConfig(method=METHOD.AWQ, format=FORMAT.GEMM).to_dict()
     sorted_payload = json.loads(json.dumps(payload, sort_keys=True))
 
     for restored in (
         QuantizeConfig.from_quant_config(sorted_payload),
-        QuantizeConfig(**sorted_payload),
+        type(QuantizeConfig(method=METHOD.AWQ, format=FORMAT.GEMM)).from_quant_config(sorted_payload),
     ):
         assert restored.sym is True
         assert restored.to_dict()["zero_point"] is True
@@ -126,7 +126,7 @@ def test_awq_symmetric_config_round_trips_through_sorted_config_json():
 def test_awq_checkpoint_config_json_round_trips_through_the_loader(tmp_path):
     """The writer embeds a sorted `quantization_config` in `config.json`."""
 
-    payload = QuantizeConfig(quant_method=METHOD.AWQ, format=FORMAT.GEMM).to_dict()
+    payload = QuantizeConfig(method=METHOD.AWQ, format=FORMAT.GEMM).to_dict()
     (tmp_path / "config.json").write_text(
         json.dumps({"model_type": "qwen2", "quantization_config": payload}, indent=2, sort_keys=True),
         encoding="utf-8",
@@ -141,7 +141,7 @@ def test_awq_checkpoint_config_json_round_trips_through_the_loader(tmp_path):
 def test_awq_save_writes_stored_zero_points(tmp_path):
     """`quantize_config.json` is the second copy vLLM/AutoAWQ readers use."""
 
-    QuantizeConfig(quant_method=METHOD.AWQ, format=FORMAT.GEMM).save(str(tmp_path))
+    QuantizeConfig(method=METHOD.AWQ, format=FORMAT.GEMM).save(str(tmp_path))
 
     on_disk = json.loads((tmp_path / "quantize_config.json").read_text(encoding="utf-8"))
     assert on_disk["zero_point"] is True
@@ -153,7 +153,7 @@ def test_awq_default_config_is_zero_point_for_transformers():
     from transformers.utils.quantization_config import AwqConfig
 
     payload = json.loads(json.dumps(QuantizeConfig(
-        quant_method=METHOD.AWQ,
+        method=METHOD.AWQ,
         format=FORMAT.GEMM,
     ).to_dict()))
 
@@ -161,7 +161,7 @@ def test_awq_default_config_is_zero_point_for_transformers():
 
 
 def test_gptq_to_dict_uses_sym():
-    cfg = QuantizeConfig(quant_method=METHOD.GPTQ, format=FORMAT.GPTQ, sym=False)
+    cfg = QuantizeConfig(method=METHOD.GPTQ, format=FORMAT.GPTQ, sym=False)
     payload = cfg.to_dict()
 
     assert payload["sym"] is False

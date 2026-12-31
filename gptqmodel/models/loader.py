@@ -602,7 +602,7 @@ _CHECKPOINT_BACKENDS = {
     # MLX transcodes the AWQ/GPTQ packing of Marlin and BitBLAS checkpoints into its Metal layout.
     FORMAT.MARLIN: ((BACKEND.MLX,), BACKEND.MARLIN, TypeError,
                     "FORMAT.MARLIN requires BACKEND.AUTO or BACKEND.MARLIN: actual = `{backend}`."),
-    FORMAT.BITBLAS: ((BACKEND.MLX,), lambda qcfg: BACKEND.AWQ_BITBLAS if qcfg.quant_method == METHOD.AWQ
+    FORMAT.BITBLAS: ((BACKEND.MLX,), lambda qcfg: BACKEND.AWQ_BITBLAS if qcfg.method == METHOD.AWQ
                      else BACKEND.GPTQ_BITBLAS, TypeError,
                      "FORMAT.BITBLAS requires BACKEND.AUTO or BACKEND.{auto.name}: actual = `{backend}`."),
 }
@@ -2891,7 +2891,7 @@ def _coerce_quantized_awq_dtype(
     run. An auto-selected dtype is fixed to fp16 and logged, and the loader then
     materializes the whole model in that dtype so the forward cannot mix dtypes.
     """
-    if qcfg.quant_method not in (METHOD.AWQ, METHOD.PARO):
+    if qcfg.method not in (METHOD.AWQ, METHOD.PARO):
         return dtype
     if not isinstance(dtype, torch.dtype):
         return dtype
@@ -2904,7 +2904,7 @@ def _coerce_quantized_awq_dtype(
         kernel_name = f"FORMAT.{format_code.name} AWQ GEMV"
     else:
         try:
-            qlinear = get_kernel_for_backend(backend, qcfg.quant_method, format_code)
+            qlinear = get_kernel_for_backend(backend, qcfg.method, format_code)
         except ValueError:
             return dtype
         supported_dtypes = getattr(getattr(qlinear, "CONSTRAINTS", None), "dtypes", None) or []

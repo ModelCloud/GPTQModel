@@ -810,7 +810,7 @@ def make_quant(
     if not pack and backend in [BACKEND.GPTQ_BITBLAS, BACKEND.AWQ_BITBLAS]:
         if format in (FORMAT.GPTQ, FORMAT.GPTQ_V2):
             backend = BACKEND.GPTQ_TORCH
-        elif qcfg.quant_method == METHOD.AWQ and format == FORMAT.GEMM:
+        elif qcfg.method == METHOD.AWQ and format == FORMAT.GEMM:
             backend = BACKEND.AWQ_TORCH
 
     # returns multiple validated kernels

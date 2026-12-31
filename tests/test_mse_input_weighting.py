@@ -266,7 +266,7 @@ def test_setting_survives_a_save(mse, saved):
     config = GPTQConfig(bits=4, group_size=128, mse=mse)
     payload = json.loads(json.dumps(config.to_dict(), default=str))
     assert payload["meta"]["mse"] == saved
-    assert QuantizeConfig(**payload).mse == config.mse
+    assert QuantizeConfig.from_quant_config(payload).mse == config.mse
 
 
 def test_per_module_rule_can_turn_the_search_off():

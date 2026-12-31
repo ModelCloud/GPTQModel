@@ -30,7 +30,7 @@ def test_qqq_default_damp_percent_matches_gptq():
     """
     assert QQQConfig(bits=4, group_size=128, offload_to_disk=False).damp_percent == 0.05
     assert QuantizeConfig(
-        bits=4, group_size=128, quant_method=METHOD.QQQ, format=FORMAT.QQQ,
+        bits=4, group_size=128, method=METHOD.QQQ, format=FORMAT.QQQ,
         offload_to_disk=False,
     ).damp_percent == 0.05
 
@@ -98,7 +98,7 @@ def test_quantize_config_factory_defaults_qqq_to_no_activation_order():
     config = QuantizeConfig(
         bits=4,
         group_size=128,
-        quant_method=METHOD.QQQ,
+        method=METHOD.QQQ,
         format=FORMAT.QQQ,
         offload_to_disk=False,
     )

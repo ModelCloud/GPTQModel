@@ -1111,7 +1111,7 @@ def _stamp_save_meta(quantize_config) -> None:
 
 
 def _quant_runtime_format(quantize_config) -> tuple[Any, FORMAT]:
-    method = getattr(quantize_config, "method", getattr(quantize_config, "quant_method", None))
+    method = getattr(quantize_config, "method", None)
     if method == METHOD.QESC:
         method = METHOD.GPTQ
     return method, resolve_quant_format(quantize_config.format, method)

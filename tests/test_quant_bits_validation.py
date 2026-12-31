@@ -228,33 +228,33 @@ def test_quantize_config_dispatcher_uses_method_support():
         ValueError,
         match=r"`bits=5` is not supported for method `awq`",
     ):
-        QuantizeConfig(quant_method=METHOD.AWQ, bits=5, offload_to_disk=False)
+        QuantizeConfig(method=METHOD.AWQ, bits=5, offload_to_disk=False)
 
     with pytest.raises(
         ValueError,
         match=r"`bits=3` is not supported for method `qqq`",
     ):
-        QuantizeConfig(quant_method=METHOD.QQQ, bits=3, offload_to_disk=False)
+        QuantizeConfig(method=METHOD.QQQ, bits=3, offload_to_disk=False)
 
     with pytest.raises(
         ValueError,
         match=r"`bits=3` is not supported for method `paro`",
     ):
-        QuantizeConfig(quant_method=METHOD.PARO, bits=3, offload_to_disk=False)
+        QuantizeConfig(method=METHOD.PARO, bits=3, offload_to_disk=False)
 
-    cfg = QuantizeConfig(quant_method=METHOD.AWQ, bits=4, offload_to_disk=False)
+    cfg = QuantizeConfig(method=METHOD.AWQ, bits=4, offload_to_disk=False)
     assert isinstance(cfg, AWQConfig)
 
     with pytest.raises(ValueError, match="must be one of"):
-        QuantizeConfig(quant_method=METHOD.SPQR, bits=4, offload_to_disk=False)
+        QuantizeConfig(method=METHOD.SPQR, bits=4, offload_to_disk=False)
 
-    cfg = QuantizeConfig(quant_method=METHOD.SPQR, bits=3, offload_to_disk=False)
+    cfg = QuantizeConfig(method=METHOD.SPQR, bits=3, offload_to_disk=False)
     assert isinstance(cfg, SpQRConfig)
 
     for bits in (2, 3):
-        assert isinstance(QuantizeConfig(quant_method=METHOD.AWQ, bits=bits, offload_to_disk=False), AWQConfig)
+        assert isinstance(QuantizeConfig(method=METHOD.AWQ, bits=bits, offload_to_disk=False), AWQConfig)
 
-    cfg = QuantizeConfig(quant_method=METHOD.AWQ, bits=8, offload_to_disk=False)
+    cfg = QuantizeConfig(method=METHOD.AWQ, bits=8, offload_to_disk=False)
     assert isinstance(cfg, AWQConfig)
 
 
@@ -332,9 +332,9 @@ def test_dispatcher_honors_explicit_gguf_method():
     an unsupported GGUF width bypass the GGUF width check entirely."""
 
     with pytest.raises(ValueError, match="supported bit widths"):
-        QuantizeConfig(quant_method=METHOD.GGUF, bits=7, offload_to_disk=False)
+        QuantizeConfig(method=METHOD.GGUF, bits=7, offload_to_disk=False)
 
-    cfg = QuantizeConfig(quant_method=METHOD.GGUF, bits=3, offload_to_disk=False)
+    cfg = QuantizeConfig(method=METHOD.GGUF, bits=3, offload_to_disk=False)
     assert isinstance(cfg, GGUFConfig)
     assert cfg.bits == 3
 

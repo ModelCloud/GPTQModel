@@ -28,7 +28,7 @@ from __future__ import annotations
 import pytest
 import torch
 
-from gptqmodel.backend import BACKEND, RuntimeConfig
+from gptqmodel.backend import BACKEND, RuntimeConfig, TorchConfig
 from gptqmodel.nn_modules.qlinear.torch import TorchLinear
 from gptqmodel.quantization import QuantizeConfig
 from gptqmodel.quantization.config import _dynamic_cache_key
@@ -74,17 +74,9 @@ def _torch_layer(kernel: KernelConfig) -> TorchLinear:
 def test_requested_config_is_input_never_execution_state():
     """One flow: resolve, build, mutate the request, then keep executing."""
 
-    requested = KernelConfig(
-        torch_streaming=True,
-        torch_stream_tile=16,
-        torch_triton_dequant=False,
-        torch_rocm_gemv=False,
-        cpu_pack_workers=2,
-    )
-    qcfg = QuantizeConfig(bits=4, kernel=requested)
-
-    # --- The API boundary resolves once and owns the result.
-    backend, snapshot = resolve_quantize_backend(BACKEND.GPTQ_TORCH, qcfg)
+    requested = TorchConfig(streaming=True, stream_tile=16, triton_dequant=False, rocm_gemv=False)
+    qcfg = QuantizeConfig(bits=4, runtime=RuntimeConfig(cpu_pack_workers=2))
+    backend, snapshot = resolve_quantize_backend(requested, qcfg)
     assert backend is BACKEND.GPTQ_TORCH
     assert snapshot is qcfg._resolved_kernel
 
@@ -107,13 +99,7 @@ def test_requested_config_is_input_never_execution_state():
     with torch.inference_mode():
         before = layer(x)
 
-    # --- The caller mutates its request AFTER resolution, three ways: in
-    # place on the legacy object, by replacing the config field, and by a
-    # later process-wide load.
-    requested.torch_stream_tile = 4096
-    requested.torch_streaming = False
-    requested.torch_rocm_gemv = True
-    qcfg.kernel = KernelConfig(torch_stream_tile=1, torch_streaming=False)
+    # Replacing the recipe and process default must leave the live layer unchanged.
     qcfg.runtime = RuntimeConfig(cpu_pack_workers=99)
     configure_kernel(KernelConfig(torch_stream_tile=7, torch_streaming=False))
 
@@ -142,17 +128,17 @@ def test_resolved_snapshot_is_value_keyed():
 
     # (3a) Identical requested values resolve to equal snapshots; a different
     # value resolves to a different snapshot.
-    left = KernelConfig(torch_stream_tile=16, cpu_pack_workers=2)
-    right = KernelConfig(torch_stream_tile=16, cpu_pack_workers=2)
-    other = KernelConfig(torch_stream_tile=32, cpu_pack_workers=2)
+    left = TorchConfig(stream_tile=16)
+    right = TorchConfig(stream_tile=16)
+    other = TorchConfig(stream_tile=32)
 
-    qcfg_left = QuantizeConfig(bits=4, kernel=left)
-    qcfg_right = QuantizeConfig(bits=4, kernel=right)
-    qcfg_other = QuantizeConfig(bits=4, kernel=other)
+    qcfg_left = QuantizeConfig(bits=4, runtime=RuntimeConfig(cpu_pack_workers=2))
+    qcfg_right = QuantizeConfig(bits=4, runtime=RuntimeConfig(cpu_pack_workers=2))
+    qcfg_other = QuantizeConfig(bits=4, runtime=RuntimeConfig(cpu_pack_workers=2))
 
-    _, snap_left = resolve_quantize_backend(BACKEND.GPTQ_TORCH, qcfg_left)
-    _, snap_right = resolve_quantize_backend(BACKEND.GPTQ_TORCH, qcfg_right)
-    _, snap_other = resolve_quantize_backend(BACKEND.GPTQ_TORCH, qcfg_other)
+    _, snap_left = resolve_quantize_backend(left, qcfg_left)
+    _, snap_right = resolve_quantize_backend(right, qcfg_right)
+    _, snap_other = resolve_quantize_backend(other, qcfg_other)
 
     assert snap_left == snap_right
     assert snap_left.to_dict() == snap_right.to_dict()
@@ -160,8 +146,8 @@ def test_resolved_snapshot_is_value_keyed():
 
     # (3b) A fresh resolution sees a changed request while the snapshot that
     # was already issued keeps its old value.
-    left.torch_stream_tile = 48
-    _, fresh = resolve_quantize_backend(BACKEND.GPTQ_TORCH, qcfg_left)
+    left = TorchConfig(stream_tile=48)
+    _, fresh = resolve_quantize_backend(left, qcfg_left)
     assert fresh.torch_stream_tile == 48
     assert fresh != snap_left
     assert snap_left.torch_stream_tile == 16

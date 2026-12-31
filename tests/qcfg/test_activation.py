@@ -11,7 +11,7 @@ from gptqmodel.quantization import METHOD, QuantizeConfig
 
 def test_act_group_aware_enabled_by_default_for_gptq():
     cfg = QuantizeConfig()
-    assert cfg.quant_method == METHOD.GPTQ
+    assert cfg.method == METHOD.GPTQ
     assert cfg.act_group_aware is True
     assert cfg.desc_act is False
 

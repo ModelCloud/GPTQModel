@@ -103,7 +103,7 @@ class TestSerialization(unittest.TestCase):
         self.assertIsInstance(cfg, GGUFConfig)
         self.assertEqual(cfg.format, "q_0")
         self.assertEqual(cfg.method, METHOD.GGUF)
-        self.assertEqual(cfg.quant_method, METHOD.GGUF)
+        self.assertEqual(cfg.method, METHOD.GGUF)
 
     def test_quantize_config_meta_only_fields_serialization(self):
         cfg = QuantizeConfig(

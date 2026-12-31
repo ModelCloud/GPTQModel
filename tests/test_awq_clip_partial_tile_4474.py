@@ -46,7 +46,7 @@ def test_clip_bounds_cover_every_output_row(out_features):
     weight = torch.randn(out_features, 96, generator=generator)
     input_feat = torch.randn(13, 96, generator=generator)
     qcfg = QuantizeConfig(
-        quant_method=METHOD.AWQ, format=FORMAT.GEMM, group_size=32,
+        method=METHOD.AWQ, format=FORMAT.GEMM, group_size=32,
         mse={"clip_grid_budget": 0},
     )
     processor = _ClipTestAWQProcessor(qcfg)
@@ -65,7 +65,7 @@ def test_clip_bounds_cover_every_output_row(out_features):
 def test_clip_search_rejects_non_2d_weight():
     """A genuinely invalid shape keeps an explicit error instead of a bare assert."""
 
-    qcfg = QuantizeConfig(quant_method=METHOD.AWQ, format=FORMAT.GEMM, group_size=32)
+    qcfg = QuantizeConfig(method=METHOD.AWQ, format=FORMAT.GEMM, group_size=32)
     processor = _ClipTestAWQProcessor(qcfg)
 
     with pytest.raises(ValueError, match="2-D weight tensor"):

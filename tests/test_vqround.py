@@ -202,7 +202,7 @@ def test_vqround_config_roundtrip_keeps_method_and_export_split():
     assert meta["rounding_gamma"] == pytest.approx(-0.2)
     assert meta["rounding_zeta"] == pytest.approx(1.2)
 
-    rebuilt = QuantizeConfig(**payload)
+    rebuilt = QuantizeConfig.from_quant_config(payload)
     assert isinstance(rebuilt, VQRoundConfig)
     assert rebuilt.method is METHOD.VQROUND
     assert rebuilt.vector_dim == 4

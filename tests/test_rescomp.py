@@ -180,7 +180,7 @@ def test_rescomp_config_serialization_roundtrip():
     payload = config.to_dict()
     assert payload["meta"]["rescomp"] == {"alpha": 0.25, "beta": 0.5, "device": "cpu"}
 
-    restored = QuantizeConfig(**payload)
+    restored = QuantizeConfig.from_quant_config(payload)
     assert isinstance(restored.rescomp, ResCompConfig)
     assert restored.rescomp.alpha == pytest.approx(0.25)
     assert restored.rescomp.beta == pytest.approx(0.5)
@@ -195,7 +195,7 @@ def test_rescomp_config_dynamic_override_roundtrip():
         dynamic={r".*\.q_proj$": {"rescomp": {"alpha": 1.0, "beta": 0.0, "device": "cpu"}}},
     )
     payload = config.to_dict()
-    restored = QuantizeConfig(**payload)
+    restored = QuantizeConfig.from_quant_config(payload)
     assert restored.dynamic[r".*\.q_proj$"]["rescomp"] == {
         "alpha": 1.0,
         "beta": 0.0,

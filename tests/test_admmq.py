@@ -181,7 +181,7 @@ def test_admmq_grid_search_config_roundtrip_and_validation():
 
     payload = cfg.to_dict()
     assert payload["meta"]["grid_search"] == "off"
-    restored = QuantizeConfig(**payload)
+    restored = QuantizeConfig.from_quant_config(payload)
     assert isinstance(restored, ADMMQConfig)
     assert restored.grid_search == "off"
 
@@ -198,7 +198,7 @@ def test_admmq_dynamic_grid_search_validates_and_applies(policy):
         return
 
     cfg = ADMMQConfig(grid_search="always", dynamic=dynamic)
-    restored = QuantizeConfig(**cfg.to_dict())
+    restored = QuantizeConfig.from_quant_config(cfg.to_dict())
     layer_config = clone_gptq_config_for_module(restored, "proj")
     assert layer_config.grid_search == "off"
     assert restored.grid_search == "always"
@@ -230,13 +230,13 @@ def test_admmq_bit_adaptive_mse_survives_factory_and_roundtrip():
 
     payload = ADMMQConfig(bits=3, group_size=128).to_dict()
     assert payload["meta"]["mse"]["norm"] == pytest.approx(2.0)
-    restored = QuantizeConfig(**payload)
+    restored = QuantizeConfig.from_quant_config(payload)
     assert isinstance(restored, ADMMQConfig)
     assert restored.mse.norm == pytest.approx(2.0)
 
     off_payload = ADMMQConfig(bits=3, group_size=128, mse=0.0).to_dict()
     assert off_payload["meta"]["mse"]["norm"] == pytest.approx(0.0)
-    restored_off = QuantizeConfig(**off_payload)
+    restored_off = QuantizeConfig.from_quant_config(off_payload)
     assert restored_off.mse.norm == pytest.approx(0.0)
 
 
@@ -295,7 +295,7 @@ def test_admmq_config_roundtrip_keeps_method_and_export_split():
     assert payload["meta"]["pairswap_mode"] == "off"
     assert payload["meta"]["adaptive_penalty"] is False
 
-    rebuilt = QuantizeConfig(**payload)
+    rebuilt = QuantizeConfig.from_quant_config(payload)
     assert isinstance(rebuilt, ADMMQConfig)
     for name in (
         "bits",
@@ -367,7 +367,6 @@ def test_pre_fix_admmq_checkpoint_drops_the_damp_recovery_grid():
 
     for restored in (
         QuantizeConfig.from_quant_config(payload),
-        QuantizeConfig(**payload),
     ):
         assert isinstance(restored, ADMMQConfig)
         assert restored.damp_auto_increment == 0.0

@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import copy
 import os
 
 from .._alloc_conf import apply_default_alloc_conf
@@ -1883,7 +1884,9 @@ class GPTQModel:
             kwargs["token"] = auth
         if dtype is not None:
             kwargs["dtype"] = dtype
-        quantize_config = quant
+        # Resolving policy, device pools and model-specific defaults mutates
+        # the working recipe. Never publish that state back to the caller.
+        quantize_config = copy.deepcopy(quant)
         if kv is not None and not isinstance(kv, KVCacheConfig):
             raise TypeError("kv must be a KVCacheConfig")
         if type(fuse) is not bool:

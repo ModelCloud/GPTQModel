@@ -37,8 +37,8 @@ def test_default_macaq_payload_round_trips_to_hadamard():
     assert restored.rotation == "hadamard"
     assert resolve_model_rotation(restored) is None
 
-    # `QuantizeConfig(**config.to_dict())` must accept the serialized form.
-    factory = QuantizeConfig(**payload)
+    # `QuantizeConfig.from_quant_config(config.to_dict())` must accept the serialized form.
+    factory = QuantizeConfig.from_quant_config(payload)
     assert isinstance(factory, MacaqConfig)
     assert factory.rotation == "hadamard"
 

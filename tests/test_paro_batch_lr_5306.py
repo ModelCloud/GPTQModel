@@ -26,7 +26,7 @@ from gptqmodel.quantization.config import FORMAT, METHOD, QuantizeConfig
 def _processor(**overrides):
     processor = ParoProcessor.__new__(ParoProcessor)
     processor.qcfg = QuantizeConfig(
-        quant_method=METHOD.PARO,
+        method=METHOD.PARO,
         format=FORMAT.PARO,
         bits=4,
         group_size=128,

@@ -117,7 +117,7 @@ class _BaseLlama3_2GGUFProtocol(ModelTest):
 
     def _assert_layer0_only_dynamic(self, cfg):
         assert isinstance(cfg, GGUFConfig)
-        assert cfg.quant_method == METHOD.GGUF
+        assert cfg.method == METHOD.GGUF
         # The compiler prefixes every exclusion selector with `.*(?:...)`:
         # protocol selectors use `pcre.search` while `dynamic` rules are
         # start-anchored (`pcre.match`), so the emitted key is not textually

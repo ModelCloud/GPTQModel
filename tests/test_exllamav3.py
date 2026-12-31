@@ -61,7 +61,7 @@ def test_exllamav3_torch_codebook_matches_native_half_law_all_states(codebook):
 def test_exllamav3_fractional_bits_fail_closed_instead_of_flooring():
     with pytest.raises(ValueError, match="not an integer trellis width"):
         QuantizeConfig(
-            quant_method=METHOD.EXL3,
+            method=METHOD.EXL3,
             format=FORMAT.EXL3,
             bits=2.25,
         )
@@ -88,7 +88,7 @@ def test_exllamav3_reconstruction_metrics_retain_bounded_tile_diagnostics():
 
 def test_exllamav3_integer_and_dynamic_bits_round_trip():
     cfg = QuantizeConfig(
-        quant_method=METHOD.EXL3,
+        method=METHOD.EXL3,
         format=FORMAT.EXL3,
         bits=2.0,
         head_bits=4.0,
@@ -98,7 +98,7 @@ def test_exllamav3_integer_and_dynamic_bits_round_trip():
     )
 
     assert isinstance(cfg, EXL3Config)
-    assert cfg.quant_method == METHOD.EXL3
+    assert cfg.method == METHOD.EXL3
     assert cfg.format == FORMAT.EXL3
     assert cfg.runtime_bits == 2
     assert cfg.uses_weight_only_lifecycle() is False

@@ -82,7 +82,7 @@ def _run_pack(quant_cfg: QuantizeConfig, requires_v2: bool):
 def test_pack_module_keeps_runtime_v2_and_marks_the_checkpoint_layout():
     """A v2 kernel must not leave the v1 checkpoint words in memory (#4063)."""
 
-    cfg = QuantizeConfig(bits=4, quant_method=METHOD.GPTQ, format=FORMAT.GPTQ, offload_to_disk=False)
+    cfg = QuantizeConfig(bits=4, method=METHOD.GPTQ, format=FORMAT.GPTQ, offload_to_disk=False)
     calls, module = _run_pack(cfg, requires_v2=True)
     assert calls == 0
     assert module.qzero_format() == 2
@@ -90,7 +90,7 @@ def test_pack_module_keeps_runtime_v2_and_marks_the_checkpoint_layout():
 
 
 def test_pack_module_skips_for_non_gptq_method():
-    cfg = QuantizeConfig(bits=4, quant_method=METHOD.AWQ, format=FORMAT.GEMM, offload_to_disk=False)
+    cfg = QuantizeConfig(bits=4, method=METHOD.AWQ, format=FORMAT.GEMM, offload_to_disk=False)
     calls, module = _run_pack(cfg, requires_v2=True)
     assert calls == 0
     assert not hasattr(module, "_checkpoint_format_on_disk")
@@ -119,7 +119,7 @@ def test_pack_module_skips_for_rtn_gguf_export():
 
 
 def test_pack_module_skips_when_kernel_uses_v1():
-    cfg = QuantizeConfig(bits=4, quant_method=METHOD.GPTQ, format=FORMAT.GPTQ, offload_to_disk=False)
+    cfg = QuantizeConfig(bits=4, method=METHOD.GPTQ, format=FORMAT.GPTQ, offload_to_disk=False)
     calls, module = _run_pack(cfg, requires_v2=False)
     assert calls == 0
     assert not hasattr(module, "_checkpoint_format_on_disk")

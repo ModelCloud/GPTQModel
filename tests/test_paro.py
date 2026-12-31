@@ -79,14 +79,14 @@ def _default_resolved_module_config(_module_name):
 def test_paro_quantize_config_dispatches_constructor():
     """Guard that Paro config fields survive direct construction."""
     cfg = QuantizeConfig(
-        quant_method=METHOD.PARO,
+        method=METHOD.PARO,
         format=FORMAT.PARO,
         bits=4,
         group_size=128,
         krot=8,
     )
 
-    assert cfg.quant_method == METHOD.PARO
+    assert cfg.method == METHOD.PARO
     assert cfg.format == FORMAT.PARO
     assert cfg.krot == 8
     # #5306: 128 rows cost +0.44% Llama-3.2-1B PPL even with the stage LRs
@@ -169,7 +169,7 @@ def test_paro_quantize_config_from_external_payload_round_trips():
     )
 
     assert isinstance(cfg, ParoConfig)
-    assert cfg.quant_method == METHOD.PARO
+    assert cfg.method == METHOD.PARO
     assert cfg.format == FORMAT.PARO
     assert cfg.krot == 8
     assert cfg.opt_rotation_epochs == 10
@@ -356,7 +356,7 @@ def test_paro_benchmark_config_preserves_opt_scope():
     """Benchmark helpers should propagate the requested optimization scope."""
     cfg = make_paro_config(dynamic={}, opt_scope="compute_block")
 
-    assert cfg.quant_method == METHOD.PARO
+    assert cfg.method == METHOD.PARO
     assert cfg.opt_scope == "compute_block"
     assert cfg.opt_gradient_checkpointing is False
 

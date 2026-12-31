@@ -231,7 +231,7 @@ def test_descact_sink_row_cap_survives_serialization():
     assert payload["meta"]["hessian"]["sink_row_cap_median_multiple"] == 2.5
     assert "sink_row_cap_median_multiple" not in payload
 
-    reloaded = QuantizeConfig(**payload)
+    reloaded = QuantizeConfig.from_quant_config(payload)
     assert reloaded.hessian.sink_row_cap_median_multiple == 2.5
 
 

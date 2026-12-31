@@ -29,7 +29,7 @@ def test_tesseraq_config_defaults_and_round_trip():
     cfg = TesseraQConfig()
 
     assert cfg.method is METHOD.TESSERAQ
-    assert cfg.quant_method == METHOD.TESSERAQ
+    assert cfg.method == METHOD.TESSERAQ
     assert cfg.export_quant_method() is METHOD.GPTQ
     assert cfg.format is FORMAT.GPTQ
     assert cfg.bits == 4

@@ -79,7 +79,7 @@ class TestQuantization(ModelTest):
                 sym=sym,
                 format=format,
                 damp_percent=0.05,
-                quant_method=method,
+                method=method,
                 mse=2.5,
             )
         else:

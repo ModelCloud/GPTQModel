@@ -1775,7 +1775,7 @@ class ModelTest(unittest.TestCase):
             )
 
         return QuantizeConfig(
-            quant_method=self.METHOD,
+            method=self.METHOD,
             format=self.FORMAT,
             bits=self.BITS,
             group_size=self.GROUP_SIZE,

@@ -162,7 +162,7 @@ class TestMultiVsSingleGPU(ModelTest):
                     raise StopMainLoop
 
         quant_config = QuantizeConfig(
-            quant_method=self.METHOD,
+            method=self.METHOD,
             format=self.FORMAT,
             bits=self.BITS,
             group_size=self.GROUP_SIZE,

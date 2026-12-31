@@ -375,7 +375,7 @@ def test_osa_config_accepts_nested_shapes_and_serializes():
     assert config.osaq.solver == "rtn"
     payload = config.to_dict()
     assert payload["meta"]["osaq"] == config.osaq.meta_payload()
-    restored = QuantizeConfig(**payload)
+    restored = QuantizeConfig.from_quant_config(payload)
     assert isinstance(restored, GPTQConfig)
     assert restored.osaq == config.osaq
 

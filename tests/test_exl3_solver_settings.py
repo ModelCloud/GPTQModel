@@ -63,7 +63,7 @@ def test_per_module_rules_change_only_the_fields_they_name():
             "+:.*up_proj": {"solver": GRID},
         },
     )
-    restored = QuantizeConfig(**json.loads(json.dumps(config.to_dict(), default=str)))
+    restored = QuantizeConfig.from_quant_config(json.loads(json.dumps(config.to_dict(), default=str)))
     for source in (config, restored):
         def resolve(name, source=source):
             return clone_exllamav3_config_for_module(source, f"model.layers.0.mlp.{name}")
@@ -76,7 +76,7 @@ def test_per_module_rules_change_only_the_fields_they_name():
 
 
 def test_returning_to_the_defaults_clears_the_saved_setting():
-    restored = QuantizeConfig(**EXL3Config(bits=3, solver={"damping": 0.1}).to_dict())
+    restored = QuantizeConfig.from_quant_config(EXL3Config(bits=3, solver={"damping": 0.1}).to_dict())
     restored.solver = LDLQSolverConfig()
     assert "solver" not in restored.to_dict()["meta"]
 

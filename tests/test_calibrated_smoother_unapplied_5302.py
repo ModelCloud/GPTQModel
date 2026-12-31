@@ -259,7 +259,7 @@ def test_pre_fix_checkpoint_drops_a_top_level_smoother_on_factory_reload():
     payload["smoother"] = {"type": "mad", "k": 1.0}
     payload["smooth"] = {"type": "mad", "k": 1.0}
 
-    restored = QuantizeConfig(**payload)
+    restored = QuantizeConfig.from_quant_config(payload)
 
     assert isinstance(restored, AWQConfig)
     assert restored.smoother is None

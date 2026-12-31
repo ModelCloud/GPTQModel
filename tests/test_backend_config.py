@@ -108,13 +108,10 @@ def test_conflicting_policies_fail_before_checkpoint_access():
         GPTQModel.load("does-not-exist", runtime=RuntimeConfig(cpu_workers=2), kernel=KernelConfig(cpu_workers=3))
 
 
-def test_legacy_policy_and_shared_runtime_compose():
-    runtime = RuntimeConfig(cpu_workers=2)
-    kernel = KernelConfig(cpu_bf16x3_matmul=False)
-    qcfg = QuantizeConfig(runtime=runtime, kernel=kernel)
+def test_shared_runtime_composes_resources_and_numerics():
+    qcfg = QuantizeConfig(runtime=RuntimeConfig(cpu_workers=2, cpu_bf16x3_matmul=False))
     policy = resolve_kernel_config(qcfg)
     assert policy.cpu_workers == 2 and policy.cpu_bf16x3_matmul is False
-    assert kernel.cpu_workers is None
 
 
 def test_shared_runtime_is_not_checkpoint_metadata():
@@ -414,7 +411,7 @@ def test_quantize_packs_with_the_default_backend(monkeypatch, make_config, devic
 
 
 def test_quantization_retains_independent_kernel_options_after_a_typed_load():
-    qcfg = QuantizeConfig(kernel=KernelConfig(cpu_bf16x3_matmul=False))
+    qcfg = QuantizeConfig(runtime=RuntimeConfig(cpu_bf16x3_matmul=False))
     resolve_quantize_backend(MarlinConfig(fp32=False), qcfg)
     _, policy = resolve_quantize_backend(BACKEND.AUTO, qcfg, inherit=True)
     assert policy.marlin_fp32 is False and policy.cpu_bf16x3_matmul is False
@@ -452,7 +449,7 @@ def test_public_entry_points_forward_typed_selection(monkeypatch, tmp_path, sour
         qcfg = captured["quantize_config"]
         assert captured["backend"] is kwargs["backend"]
         assert captured["kernel"] is None
-        assert qcfg.kernel is None
+        assert not hasattr(qcfg, "kernel")
         assert qcfg._backend_config == kwargs["backend"]
         policy = resolve_kernel_config(qcfg)
         assert policy.cpu_pack_workers == 2
@@ -520,10 +517,10 @@ def test_awq_native_options_are_passed_to_the_op_without_global_lookup(monkeypat
 
 
 def test_load_rejects_competing_quantization_controls():
-    quant = QuantizeConfig(runtime=RuntimeConfig(cpu_pack_workers=2), kernel=KernelConfig(cpu_workers=3))
+    quant = QuantizeConfig(runtime=RuntimeConfig(cpu_pack_workers=2, cpu_workers=3))
     with pytest.raises(ValueError, match="Conflicting runtime"):
         GPTQModel.load("unused", quant=quant, runtime=RuntimeConfig(cpu_pack_workers=4))
     with pytest.raises(TypeError, match="kernel="):
         GPTQModel.load("unused", quant=quant, kernel=KernelConfig(cpu_workers=4))
     assert quant.runtime.cpu_pack_workers == 2
-    assert quant.kernel.cpu_workers == 3
+    assert quant.runtime.cpu_workers == 3

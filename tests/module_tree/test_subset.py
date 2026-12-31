@@ -60,7 +60,7 @@ def _make_quant_config(device: torch.device | str = "cpu") -> QuantizeConfig:
     return QuantizeConfig(
         bits=4,
         group_size=128,
-        quant_method=METHOD.AWQ,
+        method=METHOD.AWQ,
         format=FORMAT.GEMM,
         device=device,
         dense_vram_strategy=VramStrategy.EXCLUSIVE,

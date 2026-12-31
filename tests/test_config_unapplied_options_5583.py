@@ -387,7 +387,6 @@ def test_pre_fix_awq_checkpoint_drops_desc_act_and_mse():
 
     for restored in (
         QuantizeConfig.from_quant_config(payload),
-        QuantizeConfig(**payload),
     ):
         assert isinstance(restored, AWQConfig)
         assert restored.desc_act is False
@@ -423,7 +422,6 @@ def test_pre_fix_qqq_checkpoint_drops_gptaq_and_act_group_aware():
 
     for restored in (
         QuantizeConfig.from_quant_config(payload),
-        QuantizeConfig(**payload),
     ):
         assert isinstance(restored, QQQConfig)
         assert restored.gptaq is None
@@ -461,11 +459,11 @@ def test_factory_rejects_the_unapplied_option_like_the_concrete_class():
     assert "`mse.clip_grid_budget`" in str(excinfo.value)
 
     with pytest.raises(ValueError) as excinfo:
-        QuantizeConfig(quant_method="awq", desc_act=True)
+        QuantizeConfig(method="awq", desc_act=True)
     assert "`desc_act`" in str(excinfo.value)
 
     with pytest.raises(ValueError) as excinfo:
-        QuantizeConfig(quant_method="awq", mse=2.0)
+        QuantizeConfig(method="awq", mse=2.0)
     assert "`mse.norm`" in str(excinfo.value)
 
 
@@ -498,7 +496,6 @@ def test_load_path_prunes_only_the_unapplied_mse_component():
 
     for restored in (
         QuantizeConfig.from_quant_config(payload),
-        QuantizeConfig(**payload),
     ):
         assert isinstance(restored, GPTQConfig)
         assert restored.mse.norm == pytest.approx(2.4)

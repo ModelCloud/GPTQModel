@@ -178,11 +178,11 @@ def test_quantize_config_allows_awq_bitblas():
     cfg = QuantizeConfig(
         bits=4,
         group_size=128,
-        quant_method=METHOD.AWQ,
+        method=METHOD.AWQ,
         format=FORMAT.BITBLAS,
     )
 
-    assert cfg.quant_method == METHOD.AWQ
+    assert cfg.method == METHOD.AWQ
     assert cfg.format == FORMAT.BITBLAS
 
 
