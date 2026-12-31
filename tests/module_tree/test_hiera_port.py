@@ -12,7 +12,7 @@ from gptqmodel.models.definitions.hiera import HieraQModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.hiera.checkpoint import checkpoint_key, normalize_checkpoint_state
 from gptqmodel.models.ports.hiera.configuration import HieraConfig
-from gptqmodel.models.ports.hiera.modeling import HieraForImageClassification, HieraForPreTraining
+from gptqmodel.models.ports.hiera.modeling import HieraForImageClassification, HieraForPreTraining, HieraModel
 from gptqmodel.weight_loader import safe_open
 
 
@@ -62,15 +62,31 @@ def test_hiera_matches_reference():
         torch.testing.assert_close(actual[field], expected[field], rtol=2e-5, atol=2e-6)
 
 
+@torch.inference_mode()
+def test_hiera_standalone_matches_reference():
+    oracle = pytest.importorskip("transformers", minversion="5.26.0")
+    options = {**_TINY, "image_size": [64, 96], "architectures": ["HieraModel"]}
+    reference = oracle.HieraModel(oracle.HieraConfig(**options, attn_implementation="eager")).eval()
+    native = HieraModel(HieraConfig(**options)).eval()
+    native.load_state_dict(normalize_checkpoint_state(reference.state_dict()), strict=True)
+    pixels = torch.randn(2, 3, 64, 96, generator=torch.Generator().manual_seed(27))
+    inputs = {"pixel_values": pixels, "output_hidden_states": True, "output_attentions": True}
+    actual, expected = native(**inputs), reference(**inputs)
+    for field in ("last_hidden_state", "pooler_output", "hidden_states", "reshaped_hidden_states", "attentions"):
+        torch.testing.assert_close(actual[field], expected[field], rtol=2e-5, atol=2e-6)
+    assert len(actual.reshaped_hidden_states) == 5
+    assert actual.reshaped_hidden_states[-1].shape == (2, 2, 3, 128)
+    with pytest.raises(ValueError, match="unsupported"):
+        HieraConfig(architectures=["HieraUnknown"])
+
+
 @pytest.mark.parametrize("recipe", [GPTQConfig, AWQConfig])
-@pytest.mark.parametrize("masked", [True, False])
-def test_hiera_nested_checkpoint_and_packed_reload(tmp_path, recipe, masked):
+@pytest.mark.parametrize("architecture", [HieraForPreTraining, HieraForImageClassification, HieraModel])
+def test_hiera_nested_checkpoint_and_packed_reload(tmp_path, recipe, architecture):
     source = tmp_path / "variants/base"
-    dense = (
-        (HieraForPreTraining(_masked_config()) if masked else HieraForImageClassification(HieraConfig(**_TINY)))
-        .eval()
-        .bfloat16()
-    )
+    masked = architecture is HieraForPreTraining
+    dense = (HieraForPreTraining(_masked_config()) if masked else HieraForImageClassification(HieraConfig(**_TINY)))
+    dense = dense.eval().bfloat16()
     state = dense.state_dict()
     for name in (
         "hiera.embeddings.position_embeddings",
@@ -80,6 +96,10 @@ def test_hiera_nested_checkpoint_and_packed_reload(tmp_path, recipe, masked):
     ):
         state[name] = state.pop(checkpoint_key(name))
     dense.save(source, state_dict=state)
+    if architecture is HieraModel:
+        config = json.loads((source / "config.json").read_text())
+        config["architectures"] = ["HieraModel"]
+        (source / "config.json").write_text(json.dumps(config))
     (source / "preprocessor_config.json").write_text(json.dumps({"size": 64, "crop_size": 64}), encoding="utf-8")
     options = {"backend": BACKEND.TORCH, "attn": EagerAttn(), "dtypes": DtypeConfig(compute=torch.bfloat16)}
     quant = recipe(bits=4, group_size=16, device="cpu", fallback=None)
@@ -87,13 +107,25 @@ def test_hiera_nested_checkpoint_and_packed_reload(tmp_path, recipe, masked):
     rng = torch.Generator().manual_seed(61)
     images = torch.randint(0, 256, (5, 3, 71, 69), generator=rng, dtype=torch.uint8)
     rows = [dict(working.processor(im, return_tensors="pt")) for im in images[:4]]
+    assert type(working.model) is architecture
+    if architecture is HieraModel:
+        assert not hasattr(working.model, "classifier")
+        with torch.inference_mode():
+            pixels = rows[0]["pixel_values"].bfloat16()
+            encoder = GPTQModel.load(source, device="cpu", hub=HubConfig(offline=True), **options)
+            features = encoder.model(pixel_values=pixels)
+            torch.testing.assert_close(dense.classifier(features.pooler_output), dense(pixels).logits)
     working.quantize(CalibrationConfig(dataset=rows, batch_size=1, min_length=1), backend=BACKEND.TORCH)
     dest = tmp_path / "packed"
     working.save(dest)
     paths = {f"encoder.layers.{idx}.{name}" for idx in range(12) for name in _PROJECTIONS}
     with safe_open(dest / "model.safetensors", framework="pt") as tensors:
         assert {name.removesuffix(".qweight") for name in tensors.keys() if name.endswith(".qweight")} == paths
+        if architecture is HieraModel:
+            assert not any(key.startswith("classifier.") for key in tensors.keys())
         for key, weight in dense.state_dict().items():
+            if architecture is HieraModel and key.startswith("classifier."):
+                continue
             if key.removesuffix(".weight") not in paths:
                 torch.testing.assert_close(tensors.get_tensor(key), weight, rtol=0, atol=0)
     packed = GPTQModel.load(dest, device="cpu", hub=HubConfig(offline=True), **options)
@@ -103,7 +135,13 @@ def test_hiera_nested_checkpoint_and_packed_reload(tmp_path, recipe, masked):
     if masked:
         inputs["noise"] = torch.rand(1, 4, generator=rng)
     with torch.inference_mode():
-        torch.testing.assert_close(packed(**inputs).logits, working(**inputs).logits, atol=0, rtol=0)
+        assert type(packed.model) is architecture
+        if architecture is HieraModel:
+            inputs["output_hidden_states"] = True
+        live, restored = working(**inputs), packed(**inputs)
+        fields = ("last_hidden_state", "pooler_output", "reshaped_hidden_states") if architecture is HieraModel else ("logits",)
+        for field in fields:
+            torch.testing.assert_close(restored[field], live[field], atol=0, rtol=0)
 
 
 def _masked_config():

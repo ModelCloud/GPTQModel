@@ -20,19 +20,20 @@ def checkpoint_key(name):
         index, tail = name.removeprefix("decoder.decoder_block.layers.").split(".", 1)
         owner, _, leaf = tail.rpartition(".")
         return f"decoder.layers.{index}.{_FIELDS.get(owner, owner)}.{leaf}"
-    if name.startswith("hiera.encoder.stages."):
-        stage, layers, index, tail = name.removeprefix("hiera.encoder.stages.").split(".", 3)
+    name = name.removeprefix("hiera.")
+    if name.startswith("encoder.stages."):
+        stage, layers, index, tail = name.removeprefix("encoder.stages.").split(".", 3)
         stage, index = int(stage), int(index)
         if layers != "layers" or not 0 <= stage < len(TINY_DEPTHS) or not 0 <= index < TINY_DEPTHS[stage]:
             raise ValueError(f"Invalid Hiera Tiny layer {name!r}")
         owner, _, leaf = tail.rpartition(".")
         offset = sum(TINY_DEPTHS[:stage]) + index
         return f"encoder.layers.{offset}.{_FIELDS.get(owner, owner)}.{leaf}"
-    if name == "hiera.embeddings.position_embeddings":
+    if name == "embeddings.position_embeddings":
         return "embeddings.position_embedding"
-    if name.startswith("hiera.embeddings.patch_embeddings.projection."):
+    if name.startswith("embeddings.patch_embeddings.projection."):
         return "embeddings.patch_embedding." + name.rsplit(".", 1)[1]
-    if name.startswith("hiera.pooler.layernorm."):
+    if name.startswith("pooler.layernorm."):
         return "final_layernorm." + name.rsplit(".", 1)[1]
     return name
 

@@ -29,6 +29,12 @@ class HieraQModel(ViTQModel):
     }]
 
 
+class HieraFeaturesQModel(HieraQModel):
+    loader = replace(HieraQModel.loader, model_class="gptqmodel.models.ports.hiera.modeling.HieraModel")
+    modality = []
+    lm_head = "final_layernorm"
+
+
 class HieraMaskedQModel(HieraQModel):
     loader = replace(HieraQModel.loader, model_class="gptqmodel.models.ports.hiera.modeling.HieraForPreTraining")
     modality = [MODALITY.MASKED_IMAGE_MODELING]
@@ -36,4 +42,6 @@ class HieraMaskedQModel(HieraQModel):
 
 
 def hiera_definition(architectures):
+    if architectures and list(architectures) == ["HieraModel"]:
+        return HieraFeaturesQModel
     return HieraMaskedQModel if architectures and list(architectures) == ["HieraForPreTraining"] else HieraQModel
