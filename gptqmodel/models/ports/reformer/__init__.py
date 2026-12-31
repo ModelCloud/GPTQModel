@@ -130,5 +130,5 @@ class ReformerModelWithLMHead(NativeModelBase, GenerationMixin):
                             cache=cache, use_cache=use_cache, **kwargs)
         indices = slice(-logits_to_keep, None) if isinstance(logits_to_keep, int) else logits_to_keep
         logits = self.lm_head(out.last_hidden_state[:, indices])
-        loss = self.loss_function(logits=logits, labels=labels, vocab_size=self.config.vocab) if labels is not None else None
+        loss = self.loss_function(logits=logits, labels=labels, vocab_size=self.config.vocab, **kwargs) if labels is not None else None
         return ReformerCausalLMOutput(logits=logits, loss=loss, cache=out.cache)

@@ -543,6 +543,7 @@ class Step3VL10BForCausalLM(
                 logits=logits,
                 labels=labels,
                 vocab_size=self.config.text_config.vocab,
+                **kwargs,
             )
         return CausalLMOutputWithPast(
             loss=loss,

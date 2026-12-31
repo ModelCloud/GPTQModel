@@ -77,7 +77,7 @@ class Qwen3ASRForConditionalGeneration(TypedModelBase, GenerationMixin):
             position_ids=position_ids, cache=cache, use_cache=use_cache, **kwargs,
         )
         logits = self.lm_head(slice_logits_to_keep(text.last_hidden_state, logits_to_keep))
-        loss = None if labels is None else self.loss_function(logits=logits, labels=labels, vocab_size=logits.shape[-1])
+        loss = None if labels is None else self.loss_function(logits=logits, labels=labels, vocab_size=logits.shape[-1], **kwargs)
         return CausalLMOutputWithPast(loss=loss, logits=logits, cache=text.cache, hidden_states=text.hidden_states,
                                       attentions=text.attentions)
 
