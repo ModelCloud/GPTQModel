@@ -220,14 +220,13 @@ flowchart TD
     I -->|No| K[Existing fallback]
 ```
 
-## Marlin checkpoint scales and SealKV encoding
+## Marlin checkpoint scales
 
 | Entry | Before | After |
 | --- | --- | --- |
 | `MarlinLinear._forward_checkpoint_scales` | Triton or Torch unpacking | Native CUDA for eligible INT4 and INT8 full weights and column tiles, with the same FP32 result |
 | `MarlinLinear._forward_checkpoint_scales` fallback tiling | Ada `M <= 64`, 32 MiB tile; all other rows full weight | Ada `M <= 64` keeps 32 MiB; Ada `M` 65..128 and Blackwell `M` 1..128 use 48 MiB when the full FP32 weight is at least 128 MiB; otherwise legacy full weight |
 | `AwqMarlinLinear.forward` fallback tiling | Ada `M <= 64`, 32 MiB tile; all other rows full weight | Ada `M <= 64` unchanged; Blackwell `M` 1..32 uses 64 MiB when the full FP32 weight is at least 128 MiB; otherwise legacy full weight |
-| `sealkv_cuda.encode` | Native through 2,048 rows at width 32 and 128 rows at width 128 | Native through 4,096 and 512 rows respectively |
 | `TorchFP8Linear` | Imported the fused block GEMV at module load | Defers the optional import to GPU planning and launch |
 
 ```mermaid
@@ -247,17 +246,13 @@ flowchart TD
     J --> K
     G -. Launch failure .-> L[Raise CUDA error]
     style L fill:#fcc,color:#111
-    M[sealkv_cuda.encode] --> N{Native available and within row limit or Triton absent?}
-    N -->|Yes| O[CUDA trellis encoder]
-    N -->|No| P[Existing fallback]
 ```
 
-## Rank-16 LoRA prefill and standalone encoding
+## Rank-16 LoRA prefill
 
 | Operation | Previous selection | Current selection |
 | --- | --- | --- |
 | Ada LoRA prefill | Required Triton for INT4 weights | CUDA reads full weights or column tiles directly. Unsupported inputs retain the previous fallback. |
-| SealKV standalone width 64 | CUDA through 2,048 rows when both backends are available | CUDA through 2,304 rows |
 | FTQ automatic selection | Imported the GB10 backend before checking capability | Checks for SM121 before loading the optional backend |
 
 ```mermaid
@@ -307,18 +302,25 @@ coordinates at a time. The forward trace still starts at the lowest-cost
 boundary and resolves ties by lowest state. The payload remains exactly
 `width * bits / 8` bytes per row.
 
-| GB10 input | Previous CUDA rows | Current CUDA rows |
-| --- | ---: | ---: |
-| Width 128, 2/3 bits | 1–768 | 1–768 |
-| Width 128, 4 bits | 1–768 | 1–1,024 |
-| Width 256, 4 bits | 1–16,384 | 1–65,536 |
-| Width 256, 2 bits | 256–576 | 256–576 |
-| Width 256, 3 bits | 192–768 | 192–768 |
+Engram calls [sealkv_trellis.encode](../gptqmodel/utils/sealkv_trellis.py)
+directly. Eligible CUDA calls skip loading the fused cache and Triton kernels.
+The original `sealkv_cuda.encode` entry point remains available.
+
+| Input | Previous GB10 CUDA rows | Current GB10 CUDA rows | Other NVIDIA SM80+ |
+| --- | ---: | ---: | ---: |
+| Width 8 or 16 | 1–8,192 | 1–8,192 | 1–8,192 |
+| Width 32 | 1–4,096 | 1–4,096 | 1–4,096 |
+| Width 64 | 1–2,304 | 1–2,304 | 1–2,304 |
+| Width 128, 2/3 bits | 1–768 | 1–768 | 1–512 |
+| Width 128, 4 bits | 1–1,024 | 1–1,024 | 1–512 |
+| Width 256, 4 bits | 1–65,536 | 1–1,048,576 | None |
+| Width 256, 2 bits | 256–576 | 256–576 | None |
+| Width 256, 3 bits | 192–768 | 192–768 | None |
 
 The ranges count flattened rows and include both endpoints. At width 256,
 the persistent encoder wins for small batches of 2-bit and 3-bit rows
 and recovers its advantage as batches grow. These ranges apply when both
-launchers are available. Other widths and architectures retain their previous limits. With CUDA bindings alone, native
+launchers are available. With CUDA bindings alone, native
 encoding handles every supported width. The fused cache encoder and attention
 paths are separate.
 
@@ -328,15 +330,17 @@ Run from the repository root with CUDA bindings and Triton installed.
 
 ```bash
 PYTHONPATH=. python scripts/benchmark_sealkv_trellis.py --width 128 --rows 769 1024 1025
-PYTHONPATH=. python scripts/benchmark_sealkv_trellis.py --width 256 --rows 16385 32768 65536 65537
+PYTHONPATH=. python scripts/benchmark_sealkv_trellis.py --width 256 --rows 65537 131072 262144 524288 1048576
 ```
 
 ```mermaid
 flowchart LR
     A[Standalone rows] --> B{CUDA bindings available?}
-    B -->|Yes| C{Within row range or only CUDA available?}
+    B -->|Yes| C{Within native row range?}
     C -->|Yes| D[Warp encoder with lane-private trace]
-    C -->|No| E[Persistent encoder]
+    C -->|No| F{Persistent encoder available?}
+    F -->|No| D
+    F -->|Yes| E[Persistent encoder]
     B -->|No, Triton installed| E
 ```
 

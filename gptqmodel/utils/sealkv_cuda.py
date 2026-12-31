@@ -6,10 +6,13 @@ import ctypes
 import functools
 import operator
 import threading
-from contextlib import nullcontext
 from pathlib import Path
 
 import torch
+
+from .sealkv_trellis import _check_book, _cuda_rows_supported, _current_stream, _device_context
+from .sealkv_trellis import encode as encode
+from .sealkv_trellis import standalone_encode_supported as standalone_encode_supported
 
 
 try:
@@ -35,7 +38,6 @@ _SINGLE_TYPES = (ctypes.c_void_p,) * 3 + (ctypes.c_longlong,)
 _ROTATE_DTYPES = (torch.float32, torch.float16, torch.bfloat16)
 
 
-_CAPABILITY_MAJOR = {}
 _SM_COUNT = {}
 _ENCODE_PROGRAMS_PER_SM = 16
 _ENCODE_BACKTRACE_BYTES = 16 << 20
@@ -54,30 +56,8 @@ def _encode_programs(rows, device, width, trace):
     return max(1, min(rows, sm * _ENCODE_PROGRAMS_PER_SM, budget))
 
 
-def _capability_major(device):
-    index = device.index
-    if index is None:
-        index = torch.cuda.current_device()
-    major = _CAPABILITY_MAJOR.get(index)
-    if major is None:
-        major = torch.cuda.get_device_capability(index)[0]
-        _CAPABILITY_MAJOR[index] = major
-    return major
-
-
 def supported(tensor):
     return tl is not None and _cuda_rows_supported(tensor)
-
-
-def _cuda_rows_supported(tensor):
-    return (
-        torch.version.cuda is not None
-        and tensor.is_cuda
-        and tensor.ndim > 0
-        and 8 <= tensor.shape[-1] <= 256
-        and tensor.shape[-1].bit_count() == 1
-        and _capability_major(tensor.device) >= 8
-    )
 
 
 if tl is not None:
@@ -170,89 +150,26 @@ if tl is not None:
             tl.debug_barrier()
 
 
-def _check_book(book, device):
-    if book.device != device or book.dtype != torch.float32 or book.shape != (1024,) or not book.is_contiguous():
-        raise ValueError("SealKV CUDA requires a contiguous 1024-entry FP32 codebook on the input device")
-
-
-_ENCODE_SOURCE = Path(__file__).resolve().parents[2] / "gptqmodel_ext/sealkv/encode.cu"
-_ENCODE_ARGS = (ctypes.c_void_p,) * 3
-_NATIVE_ENCODE_MAX_ROWS = {8: 8192, 16: 8192, 32: 4096, 64: 2304, 128: 512, 256: 0}
-
-
-@functools.cache
-def _native_encode_range(device, width, bits):
-    """Inclusive row counts where CUDA wins against the persistent encoder."""
-    if width >= 128 and torch.cuda.get_device_capability(device) == (12, 1):
-        if width == 128:
-            return 1, 1024 if bits == 4 else 768
-        if bits == 4:
-            return 1, 65536
-        # At 2 and 3 bits the persistent encoder wins on tiny and large batches.
-        return (256, 576) if bits == 2 else (192, 768)
-    return 1, _NATIVE_ENCODE_MAX_ROWS[width]
-
-
-@functools.cache
-def _trellis_kernel(device, width, bits):
-    major, minor = torch.cuda.get_device_capability(device)
-    return compile_cuda(_ENCODE_SOURCE, b"cutlass_sealkv_encode", [
-        f"-arch=sm_{major}{minor}", f"-DB={bits}", f"-DD={width}", "--fmad=false",
-    ])
-
-
-def standalone_encode_supported(rows):
-    """Standalone embedding encoding does not require the fused KV cache kernels."""
-    return (driver is not None or tl is not None) and _cuda_rows_supported(rows)
-
-
-def encode(rows, bits, book):
-    if bits not in (2, 3, 4) or rows.dtype != torch.float32 or not standalone_encode_supported(rows):
-        raise ValueError("SealKV CUDA encode requires FP32 rows with supported geometry and 2, 3 or 4 bits")
-    _check_book(book, rows.device)
-    width = rows.shape[-1]
-    flat = rows.contiguous().view(-1, width)
-    payload = rows.new_empty((len(flat), width * bits // 8), dtype=torch.uint8)
-    if not rows.numel():
-        return payload.reshape(*rows.shape[:-1], width * bits // 8)
-    device = rows.device.index
-    lower, upper = _native_encode_range(device, width, bits)
-    if driver is not None and (tl is None or lower <= len(flat) <= upper):
-        with _device_context(device):
-            _, kernel = _trellis_kernel(device, width, bits)
-            args = (flat.data_ptr(), book.data_ptr(), payload.data_ptr())
-            _check(driver.cuLaunchKernel(
-                kernel, len(flat), 1, 1, 32, 1, 1, 0, _current_stream(device), (args, _ENCODE_ARGS), 0,
-            ))
-        return payload.view(*rows.shape[:-1], -1)
+def _encode_persistent(flat, bits, book, payload):
+    width = flat.shape[1]
     states = 1 << (10 - bits)
     trace_states = states // (4 if bits == 2 else 2)
-    programs = _encode_programs(len(flat), rows.device, width, trace_states)
-    back = rows.new_empty((programs, width, trace_states), dtype=torch.uint8)
+    programs = _encode_programs(len(flat), flat.device, width, trace_states)
+    back = flat.new_empty((programs, width, trace_states), dtype=torch.uint8)
     # The 2-bit trellis has 256 predecessor states. Two warps give those
     # states more registers, while the smaller trellises fit in one warp.
     warps = 2 if bits == 2 else 1
-    with torch.cuda.device(rows.device):
+    with torch.cuda.device(flat.device):
         _encode_kernel[(programs,)](
             flat, book, back, payload, width, bits, len(flat),
             num_warps=warps, enable_fp_fusion=False,
         )
-    return payload.view(*rows.shape[:-1], -1)
 
 
 _ENCODE_SCRATCH = threading.local()
-_NULL_CONTEXT = nullcontext()
-_RAW_STREAM = getattr(torch._C, "_cuda_getCurrentRawStream", None)
 _IS_CAPTURING = getattr(torch._C, "_cuda_isCurrentStreamCapturing", None)
 if _IS_CAPTURING is None:
     _IS_CAPTURING = torch.cuda.is_current_stream_capturing
-_GET_DEVICE = getattr(torch._C, "_cuda_getDevice", None)
-if _GET_DEVICE is None:
-    _GET_DEVICE = torch.cuda.current_device
-
-
-def _device_context(device):
-    return torch.cuda.device(device) if _GET_DEVICE() != device else _NULL_CONTEXT
 
 
 def _check_encode_out(tensor, numel):
@@ -416,7 +333,7 @@ def _encode_scratch(
     )
 
 
-_FIT_SCALE_SOURCE = _ENCODE_SOURCE.with_name("fit_scale.cu")
+_FIT_SCALE_SOURCE = _ROTATE_SOURCE.with_name("fit_scale.cu")
 _FitArgs = ctypes.c_uint64 * 6
 
 
@@ -1897,12 +1814,6 @@ _ARENA_SIGNATURE = (
 )
 
 
-def _current_stream(device):
-    if _RAW_STREAM is not None:
-        return _RAW_STREAM(device)
-    return torch.cuda.current_stream(device).cuda_stream
-
-
 def _launch(kernel, grid, args, key, stream, device, *, direct_ready=None, direct_args=None, **options):
     # Short-context decode is launch-bound, and Triton's per-call argument
     # binder costs more than the launch itself. Reuse the compiled runner for
@@ -2085,9 +1996,7 @@ def _packed_attn(
         else:
             stride_specs = tuple(_specialization(value) for value in strides)
     device = query.device.index
-    current_device = _GET_DEVICE()
-    device_context = torch.cuda.device(device) if current_device != device else _NULL_CONTEXT
-    with device_context:
+    with _device_context(device):
         stream = _current_stream(device)
         # Scratch is shared only by ordered launches on the owning stream.
         # During graph capture the graph allocator owns its scratch instead.
