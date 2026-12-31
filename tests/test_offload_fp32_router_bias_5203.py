@@ -32,7 +32,8 @@ from gptqmodel.utils.loading import pin_keep_in_fp32_shell_tensors
 
 VOCAB = 128
 DEVICE = "cpu"
-BIAS_NAME = "model.layers.1.mlp.gate.e_score_correction_bias"
+SOURCE_BIAS_NAME = "model.layers.1.mlp.gate.e_score_correction_bias"
+CANONICAL_BIAS_NAME = "model.layers.1.mlp.router.e_score_correction_bias"
 
 
 def _write_source(tmp_path):
@@ -78,17 +79,17 @@ def _write_source(tmp_path):
         eos_token="</s>",
         unk_token="0",
     ).save_pretrained(source)
-    return source, dict(model.named_buffers())[BIAS_NAME].clone()
+    return source, dict(model.named_buffers())[SOURCE_BIAS_NAME].clone()
 
 
-def _saved_dtype(directory, name):
-    dtypes = []
+def _saved_tensor(directory, name):
+    tensors = []
     for path in glob.glob(f"{directory}/*.safetensors"):
         with safe_open(path, framework="pt") as handler:
             if name in handler.keys():
-                dtypes.append(handler.get_tensor(name).dtype)
-    assert dtypes, f"{name} missing from the saved safetensors shards"
-    return dtypes[0]
+                tensors.append(handler.get_tensor(name))
+    assert tensors, f"{name} missing from the saved safetensors shards"
+    return tensors[0]
 
 
 def test_offload_quantize_keeps_strict_fp32_router_bias(tmp_path):
@@ -101,7 +102,7 @@ def test_offload_quantize_keeps_strict_fp32_router_bias(tmp_path):
     )
     quantized.quantize()
 
-    live_bias = dict(quantized.model.named_buffers())[BIAS_NAME]
+    live_bias = dict(quantized.model.named_buffers())[CANONICAL_BIAS_NAME]
     assert live_bias.dtype == torch.float32
     assert torch.equal(live_bias.cpu(), source_bias), (
         "disk-offload materialization must not round the fp32 router bias"
@@ -109,10 +110,14 @@ def test_offload_quantize_keeps_strict_fp32_router_bias(tmp_path):
 
     saved = tmp_path / "quantized"
     quantized.save(str(saved))
-    assert _saved_dtype(saved, BIAS_NAME) == torch.float32
+    saved_bias = _saved_tensor(saved, CANONICAL_BIAS_NAME)
+    assert saved_bias.dtype == torch.float32
+    assert torch.equal(saved_bias, source_bias), (
+        "saved checkpoint must preserve the exact fp32 router bias"
+    )
 
     reloaded = GPTQModel.load(str(saved), dtypes=DtypeConfig(compute=torch.bfloat16), placement=PlacementConfig(device=DEVICE))
-    reloaded_bias = dict(reloaded.model.named_buffers())[BIAS_NAME]
+    reloaded_bias = dict(reloaded.model.named_buffers())[CANONICAL_BIAS_NAME]
     assert reloaded_bias.dtype == torch.float32
     assert torch.equal(reloaded_bias.cpu(), source_bias)
 
