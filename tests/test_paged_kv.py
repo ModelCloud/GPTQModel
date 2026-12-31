@@ -268,6 +268,23 @@ def test_cuda_fused_pages(monkeypatch, dtype, width, packed):
 
 
 @pytest.mark.skipif(not torch.cuda.is_available() or torch.version.hip is not None, reason="NVIDIA CUDA required")
+@pytest.mark.parametrize("exponent", [125, 127])
+def test_cuda_paged_decode_finite_bf16_average(exponent):
+    pytest.importorskip("cuda.bindings.nvrtc")
+    if torch.cuda.get_device_capability()[0] < 8:
+        pytest.skip("SM80 required")
+    from gptqmodel_torch.paged_kv_cuda import decode
+
+    keys = torch.zeros(1, 16, 64, device="cuda", dtype=torch.bfloat16)
+    values = torch.full_like(keys, 2.0 ** exponent)
+    pages = [(keys, values), (keys, values)]
+    actual = decode(keys[:, :1], pages, 1, 1.0)
+    # Uniform softmax across 17 tokens. Exercise both warp and final reductions.
+    reference = values[:, :1].double().expand(-1, 17, -1).mean(1, keepdim=True)
+    torch.testing.assert_close(actual.double(), reference, atol=0, rtol=0)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available() or torch.version.hip is not None, reason="NVIDIA CUDA required")
 @pytest.mark.parametrize("width", [64, 128])
 def test_cuda_k4v4_storage_matches_separate_fields(width):
     torch.manual_seed(42)
