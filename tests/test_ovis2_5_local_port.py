@@ -10,13 +10,16 @@ import pytest
 import torch
 from PIL import Image
 from torch.nn import functional as F
-from transformers import Qwen3Config, Qwen3ForCausalLM, SiglipImageProcessorPil
+from transformers import GenerationConfig as ReferenceGenerationConfig
+from transformers import Qwen3Config, Qwen3ForCausalLM
 
 from gptqmodel import CalibrationConfig
 from gptqmodel.models.definitions.ovis2_5 import Ovis2_5QModel
+from gptqmodel.models.ports.native.siglip.image_processing_pil_siglip import SiglipImageProcessorPil
 from gptqmodel.models.ports.ovis2_5.configuration_ovis2_5 import Ovis2_5_Config
 from gptqmodel.models.ports.ovis2_5.modeling_ovis2_5 import Ovis2_5
 from gptqmodel.models.ports.ovis2_5.processing_ovis2_5 import Ovis2_5Processor
+from gptqmodel.models.ports.runtime import GenerationConfig, TokenizersBackend
 
 
 def _config(text=None, vision=None, **kwargs):
@@ -44,19 +47,18 @@ def _assets(path):
     from tokenizers import Tokenizer
     from tokenizers.models import WordLevel
     from tokenizers.pre_tokenizers import Whitespace
-    from transformers import PreTrainedTokenizerFast
 
     backend = Tokenizer(WordLevel({"[PAD]": 0, "[BOS]": 1, "[EOS]": 2, "[UNK]": 3,
                                    **{str(i): i for i in range(4, 64)}}, unk_token="[UNK]"))
     backend.pre_tokenizer = Whitespace()
-    tokenizer = PreTrainedTokenizerFast(tokenizer_object=backend, pad_token="[PAD]", eos_token="[EOS]",
-                                        bos_token="[BOS]", unk_token="[UNK]")
+    tokenizer = TokenizersBackend(tokenizer_object=backend, pad_token="[PAD]", eos_token="[EOS]",
+                                  bos_token="[BOS]", unk_token="[UNK]")
     tokenizer.chat_template = ("{% for message in messages %}{% if message['content'] is string %}"
                                "{{ message['content'] }}{% else %}{% for item in message['content'] %}"
                                "{% if item['type'] == 'image' %}<image>{% elif item['type'] == 'video' %}<video>"
                                "{% else %}{{ item['text'] }}{% endif %}{% endfor %}{% endif %}{% endfor %}")
-    tokenizer.save_pretrained(path)
-    SiglipImageProcessorPil(size={"height": 8, "width": 8}).save_pretrained(path)
+    tokenizer.save(path)
+    SiglipImageProcessorPil(size={"height": 8, "width": 8}).save(path)
     return tokenizer
 
 
@@ -405,14 +407,24 @@ def test_budgeted_thinking_matches_source_two_native_generation_stages(tmp_path)
 @pytest.mark.parametrize("media", [False, True])
 def test_saved_generation_policy_reaches_native_decoder_and_two_reloads(tmp_path, media):
     from gptqmodel import GPTQModel
-    from gptqmodel.models.ports.runtime import GenerationConfig
 
     model = _model()
     # Non-defaults mirror the released policy's sampling and EOS-list structure.
-    policy = GenerationConfig(do_sample=True, top_k=20, top_p=.95, temperature=.6,
-                              repetition_penalty=1.05, eos_token_id=[2, 63], pad_token_id=0,
-                              bos_token_id=1, max_new_tokens=3, return_dict_in_generate=True,
-                              output_scores=True, multimodal_max_length=8192)
+    generation_options = {
+        "do_sample": True,
+        "top_k": 20,
+        "top_p": .95,
+        "temperature": .6,
+        "repetition_penalty": 1.05,
+        "eos_token_id": [2, 63],
+        "pad_token_id": 0,
+        "bos_token_id": 1,
+        "max_new_tokens": 3,
+        "return_dict_in_generate": True,
+        "output_scores": True,
+    }
+    policy = GenerationConfig(**generation_options, multimodal_max_length=8192)
+    reference_policy = ReferenceGenerationConfig(**generation_options)
     model.generation_config = copy.deepcopy(policy)
     inputs = _inputs() if media else {"input_ids": torch.tensor([[1, 5, 6]])}
     for cycle in range(3):
@@ -426,7 +438,7 @@ def test_saved_generation_policy_reaches_native_decoder_and_two_reloads(tmp_path
                 embeddings[ids == -301] = model.vte.weight[-4]
                 embeddings[ids == -302] = model.vte.weight[-3]
             torch.manual_seed(3525)
-            expected = reference.generate(inputs_embeds=embeddings, generation_config=copy.deepcopy(policy))
+            expected = reference.generate(inputs_embeds=embeddings, generation_config=copy.deepcopy(reference_policy))
             torch.manual_seed(3525)
             actual = model.generate(**inputs)
             assert hasattr(actual, "sequences"), "Saved root generation policy did not reach the native decoder"
