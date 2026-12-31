@@ -8,6 +8,7 @@ import difflib
 import hashlib
 import json
 import math
+import operator
 import os.path
 import tempfile
 import threading
@@ -8030,16 +8031,11 @@ def _validate_quantize_config_factory_kwargs(target_cls, payload: Dict[str, Any]
             f"`{target_cls.__name__}` cannot use it."
         )
     target_field_names = {field.name for field in fields(target_cls)}
-    ignored = sorted(
-        key
-        for key in payload
-        if key not in target_field_names and key not in _QUANTIZE_CONFIG_CONSTRUCTOR_ONLY_KEYS
-    )
-    if ignored:
-        log.warn(
-            f"QuantizeConfig: `{target_cls.__name__}` does not accept {ignored}; "
-            "these settings belong to another quantization method and are ignored. "
-            "Use the matching concrete config class to set them."
+    foreign = sorted(payload.keys() - target_field_names - _QUANTIZE_CONFIG_CONSTRUCTOR_ONLY_KEYS)
+    if foreign:
+        raise TypeError(
+            f"QuantizeConfig: `{target_cls.__name__}` does not accept {foreign}. "
+            "Use the matching quantization method or remove these settings."
         )
 
 
@@ -8077,6 +8073,16 @@ class QuantizeConfigMeta(type):
             kwargs["offload"] = replace(kwargs["offload"])
         if cls is QuantizeConfig:
             target_cls = _resolve_quantize_config_class(kwargs)
+            # Inference may fill an omitted selector, but cannot replace an explicit one.
+            method = kwargs.get(METHOD_FIELD_CODE)
+            fmt = kwargs.get(FORMAT_FIELD_CODE)
+            if method is not None and _normalize_quant_method(method) != target_cls._METHOD:
+                raise ValueError(
+                    f"QuantizeConfig: method={method!r} conflicts with format={fmt!r} "
+                    f"and the selected {target_cls.__name__}."
+                )
+            if fmt is not None and target_cls._FACTORY_FORMATS and _normalize_format(fmt) not in target_cls._FACTORY_FORMATS:
+                raise ValueError(f"QuantizeConfig: {target_cls.__name__} does not support format={fmt!r}.")
             target_kwargs = _prepare_target_quantize_config_kwargs(target_cls, kwargs)
             return type.__call__(target_cls, *args, **target_kwargs)
         return super().__call__(*args, **kwargs)
@@ -10429,12 +10435,6 @@ class BaseQuantizeConfig(metaclass=QuantizeConfigMeta):
                 f"{self.__class__.__name__}: `method` must be one of {[v.value for v in allowed_methods]}."
             )
 
-        # TODO FIXME awq compat which didn't have checkpoint_format before merging to gptqmodel
-        if self.method == METHOD.AWQ and self.format not in AWQ_EXPORT_FORMATS:
-            log.info(f"QuantizeConfig: Auto fix `format` to `{FORMAT.GEMM}`")
-            self.format = FORMAT.GEMM
-            format_family = self._resolve_checkpoint_format()
-
         valid_formats = self.supported_export_formats()
         if format_family not in valid_formats:
             raise ValueError(
@@ -11056,6 +11056,9 @@ class BaseQuantizeConfig(metaclass=QuantizeConfigMeta):
             normalized[FORMAT_FIELD_CODE] = None
 
         target_cls = cls if cls not in {BaseQuantizeConfig, QuantizeConfig} else _resolve_quantize_config_class(normalized)
+        # Early AWQ checkpoints could carry the default GPTQ format marker.
+        if issubclass(target_cls, AWQConfig) and normalized.get(FORMAT_FIELD_CODE) == FORMAT.GPTQ:
+            normalized[FORMAT_FIELD_CODE] = FORMAT.GEMM
         normalized = _drop_unapplied_smoothers(normalized, target_cls)
         normalized = _drop_unapplied_options(normalized, target_cls)
         if (
@@ -13375,11 +13378,6 @@ class AWQConfig(PreProcessorConfig):
     _DEFAULT_DESC_ACT = False
 
     def __post_init__(self):
-        self.method = _normalize_quant_method(self.method)
-        self.format = _normalize_format(self.format)
-        if self.format not in self.supported_export_formats():
-            log.info(f"QuantizeConfig: Auto fix `format` to `{FORMAT.GEMM}`")
-            self.format = FORMAT.GEMM
         super().__post_init__()
         # `modules_to_not_convert` is the AutoAWQ/HF compatibility spelling of
         # an exclusion. Fold it into `-:` dynamic rules here as well, using the
@@ -14446,8 +14444,8 @@ class AQLMConfig(GPTQConfig):
         self.num_codebooks = _validate_smooth_int(
             "AQLMConfig", "num_codebooks", self.num_codebooks
         )
-        self.nbits_per_codebook = _validate_smooth_int(
-            "AQLMConfig", "nbits_per_codebook", self.nbits_per_codebook
+        self.nbits_per_codebook = operator.index(
+            _validate_smooth_int("AQLMConfig", "nbits_per_codebook", self.nbits_per_codebook)
         )
         self.in_group_size = _validate_smooth_int(
             "AQLMConfig", "in_group_size", self.in_group_size

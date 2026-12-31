@@ -67,6 +67,29 @@ def images():
 
 
 @torch.no_grad()
+def test_calibration_keeps_patch_coordinates_exact():
+    config = settings()
+    config["vision_config"]["max_num_patches"] = 512
+    qmodel = object.__new__(Kosmos25QModel)
+    torch.nn.Module.__init__(qmodel)
+    qmodel.model = Kosmos25ForConditionalGeneration(Kosmos25Config(**config)).to(torch.bfloat16).eval()
+
+    # BF16 rounds these coordinates before the vision embedding can read them.
+    patches = torch.full((1, 1, 14), 0.125, dtype=torch.float32)
+    patches[..., :2] = torch.tensor([257.0, 259.0])
+    example, = qmodel.prepare_dataset({
+        "input_ids": torch.tensor([[4, 0, 0, 0, 5]]),
+        "flattened_patches": patches.clone(),
+        "image_embeds_position_mask": torch.tensor([[-1, 1, 1, 1, -1]]),
+    })
+    staged = qmodel.move_input_capture_example(example, torch.device("cpu"))
+
+    torch.testing.assert_close(staged["flattened_patches"], patches, rtol=0, atol=0)
+    logits = qmodel.model(**staged, use_cache=False).logits
+    assert logits.dtype == torch.bfloat16 and torch.isfinite(logits).all()
+
+
+@torch.no_grad()
 def test_processor_vision_segment_embeddings_and_cached_decode_match_reference():
     hf = pytest.importorskip("transformers")
     native_processor = Kosmos25ImageProcessor(patch_size={"height": 2, "width": 2}, max_patches=24)

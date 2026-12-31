@@ -171,21 +171,28 @@ class GPTQLinear(nn.Module):
         return weight
 
     def forward(self, x):
+        if x.ndim == 0 or x.shape[-1] != self.in_features:
+            raise ValueError(
+                f"Expected input with last dimension {self.in_features}, got shape {tuple(x.shape)}."
+            )
+        if x.device != self.qweight.device:
+            raise RuntimeError(
+                f"Expected all tensors to be on the same device, but found {self.qweight.device} and {x.device}."
+            )
         if self.out_features == 0:
-            return torch.empty((*x.shape[:-1], 0), dtype=x.dtype, device=x.device)
+            bias = self.bias
+            if bias is not None and bias.device != x.device:
+                raise RuntimeError(f"Expected bias on the same device as input, but found {bias.device} and {x.device}.")
+            if torch.is_grad_enabled() and (x.requires_grad or (bias is not None and bias.requires_grad)):
+                # Connect gradients using empty operands, without casting or flattening the input.
+                empty_input = x[..., :0]
+                if bias is None:
+                    return empty_input.clone()
+                return empty_input + bias.to(x.dtype)
+            return x.new_empty((*x.shape[:-1], 0))
         if x.numel() == 0:
-            # Empty batches skip the tile loop, but still enforce input preconditions.
-            if x.shape[-1] != self.in_features:
-                raise ValueError(
-                    f"Expected input with last dimension {self.in_features}, got shape {tuple(x.shape)}."
-                )
             if self.in_features == 0:
                 raise ValueError("GPTQLinear requires positive input width")
-            if x.device != self.qweight.device:
-                raise RuntimeError(
-                    f"Expected all tensors to be on the same device, but found "
-                    f"{self.qweight.device} and {x.device}."
-                )
             torch.finfo(x.dtype)  # Apply the same dtype check as the tiled path.
             shape = (*x.shape[:-1], self.out_features)
             if not torch.is_grad_enabled():

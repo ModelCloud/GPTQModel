@@ -41,7 +41,7 @@ class AQLMQuantResult:
 
 
 def _validate_bits(bits: int) -> int:
-    if isinstance(bits, bool) or not isinstance(bits, int) or bits not in SUPPORTED_CODEBOOK_BITS:
+    if type(bits) is not int or bits not in SUPPORTED_CODEBOOK_BITS:
         raise ValueError(f"AQLM codebook bits must be one of {SUPPORTED_CODEBOOK_BITS}, got {bits!r}.")
     return bits
 
@@ -56,7 +56,8 @@ def validate_code_layout(
     ``signed`` is the published Hugging Face container layout.  ``paired12-v1``
     stores two 12-bit indices in three bytes (little-endian 24-bit group value:
     codebook 0 in the low 12 bits, codebook 1 in the high 12 bits) and is
-    restricted to the ``2 x 12`` recipe.
+    restricted to the ``2 x 12`` recipe. When supplied, ``bits`` must be a
+    supported built-in integer.
     """
     if not isinstance(layout_version, str):
         raise TypeError(f"AQLM code layout must be a string, got {type(layout_version).__name__}.")
@@ -64,6 +65,8 @@ def validate_code_layout(
         raise ValueError(
             f"AQLM code layout must be one of {AQLM_CODE_LAYOUTS}, got {layout_version!r}."
         )
+    if bits is not None:
+        _validate_bits(bits)
     if layout_version == AQLM_CODE_LAYOUT_PAIRED12:
         if bits is not None and bits != 12:
             raise ValueError(
@@ -79,7 +82,7 @@ def validate_code_layout(
 
 def codebook_size_for_bits(bits: int) -> int:
     """Return ``K = 2**bits`` after validating the supported widths."""
-    return 1 << _validate_bits(int(bits))
+    return 1 << _validate_bits(bits)
 
 
 def codebook_bits_for_size(codebook_size: int) -> int:
@@ -98,7 +101,7 @@ def codebook_bits_for_size(codebook_size: int) -> int:
 
 def code_container_dtype(bits: int, *, layout_version: str = AQLM_CODE_LAYOUT_SIGNED) -> torch.dtype:
     """Return the code tensor dtype for the selected AQLM checkpoint layout."""
-    bits = _validate_bits(int(bits))
+    bits = _validate_bits(bits)
     validate_code_layout(layout_version, bits=bits)
     if layout_version == AQLM_CODE_LAYOUT_PAIRED12:
         return torch.uint8
@@ -119,7 +122,7 @@ def pack_codebook_indices(
     instead packs pairs of 12-bit indices into three little-endian bytes per
     group.
     """
-    bits = _validate_bits(int(bits))
+    bits = _validate_bits(bits)
     validate_code_layout(layout_version, bits=bits)
     if not isinstance(indices, torch.Tensor):
         raise TypeError(f"indices must be a torch.Tensor, got {type(indices).__name__}")
@@ -175,7 +178,7 @@ def unpack_codebook_indices(
     layout_version: str = AQLM_CODE_LAYOUT_SIGNED,
 ) -> torch.Tensor:
     """Recover unsigned indices from packed AQLM codes."""
-    bits = _validate_bits(int(bits))
+    bits = _validate_bits(bits)
     validate_code_layout(layout_version, bits=bits)
     expected = code_container_dtype(bits, layout_version=layout_version)
     if not isinstance(codes, torch.Tensor):

@@ -60,9 +60,11 @@ class BitNetConfig(LlamaConfig):
 def bitnet_linear(layer, x, online):
     if not online or not isinstance(layer, nn.Linear) or getattr(layer, "_bitnet_prepared", False):
         return layer(x)
-    rounded = ternary_weights(layer.weight)
+    with torch.no_grad():
+        rounded = ternary_weights(layer.weight)
     if torch.is_grad_enabled() and layer.weight.requires_grad:
-        rounded = layer.weight + (rounded - layer.weight).detach()
+        # The zero residual carries the straight-through weight gradient.
+        rounded.add_(layer.weight - layer.weight.detach())
     return F.linear(x, rounded, layer.bias)
 
 

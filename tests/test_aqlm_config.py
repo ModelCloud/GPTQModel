@@ -3,6 +3,7 @@
 
 """AQLM config recipes, checkpoint metadata and official HF config parsing."""
 
+from enum import IntEnum
 from types import SimpleNamespace
 
 import pytest
@@ -42,6 +43,24 @@ def test_aqlm_config_derives_supported_rate(num_codebooks, nbits, group_size, ex
     assert config.format is FORMAT.AQLM
     assert config.quant_linear_init_kwargs()["in_group_size"] == group_size
     assert config.quant_linear_init_kwargs()["nbits_per_codebook"] == nbits
+
+
+class _CodebookWidth(IntEnum):
+    SIGNED = 8
+    PAIRED = 12
+
+
+@pytest.mark.parametrize(("bits", "layout"), ((_CodebookWidth.SIGNED, "signed"), (_CodebookWidth.PAIRED, "paired12-v1")))
+def test_aqlm_config_normalizes_integer_subclasses_for_the_codec(bits, layout):
+    config = AQLMConfig(num_codebooks=2, nbits_per_codebook=bits, layout_version=layout)
+    assert config.nbits_per_codebook == bits
+    assert type(config.quant_linear_init_kwargs()["nbits_per_codebook"]) is int
+
+
+@pytest.mark.parametrize("bits", (8.0, 8.9, "8", True))
+def test_aqlm_config_rejects_non_integer_codebook_width(bits):
+    with pytest.raises(TypeError, match="nbits_per_codebook"):
+        AQLMConfig(num_codebooks=2, nbits_per_codebook=bits)
 
 
 @pytest.mark.parametrize(

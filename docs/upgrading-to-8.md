@@ -9,7 +9,13 @@ use the [7.15 README](https://github.com/ModelCloud/GPTQModel/blob/v7.15.0/READM
 
 ## Configuration ownership
 
-Use these names directly. The public constructors reject retired spellings.
+The public constructors reject retired spellings. `QuantizeConfig` also raises
+`TypeError` for fields owned by another method, even when set to their defaults.
+For example, remove GPTQ options such as `static_groups` and `damp_percent`
+when selecting AWQ.
+The factory can infer AWQ from `format="gemm"` alone. Specifying
+`method="gptq"` alongside that format raises `ValueError`. Use
+`QuantizeConfig(method="awq", format="gemm")` for an explicit AWQ recipe.
 Read external quantization metadata with `QuantizeConfig.from_quant_config(payload)`.
 
 | Control | Owner |

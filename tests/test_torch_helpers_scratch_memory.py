@@ -170,9 +170,9 @@ def _old_ternary_weights(weight):
 
 
 def _fp64_ternary_weights(weight):
-    mean = weight.float().abs().double().mean()
-    scale = mean.to(torch.float32).clamp_min(1e-5).reciprocal()
-    return ((weight.float() * scale).round().clamp(-1, 1) / scale).to(weight.dtype)
+    value = weight.float().double()
+    scale = value.abs().mean().float().clamp_min(1e-5).double()
+    return ((value / scale).round().clamp(-1, 1) * scale).to(weight.dtype)
 
 
 def _old_bitnet_input(x, online):
@@ -356,6 +356,102 @@ def test_ternary_weights_special_values_match_fp64_oracle(device, dtype):
         actual = ternary_weights(weight)
         expected = _fp64_ternary_weights(weight)
         torch.testing.assert_close(actual, expected, atol=1e-6, rtol=1e-6, equal_nan=True)
+
+
+@pytest.mark.parametrize("device", DEVICES)
+@pytest.mark.parametrize(
+    "dtype", [torch.bfloat16, torch.float32, torch.float64],
+    ids=["bf16", "fp32", "fp64"],
+)
+def test_ternary_weights_extreme_finite_exponents_match_fp64_oracle(device, dtype):
+    from gptqmodel.models.ports.differential import bitnet_linear
+
+    device = torch.device(device)
+    for power in (115, 116, 126, 127):
+        weight = torch.full((64, 64), 2.0**power, dtype=dtype, device=device)
+        actual = ternary_weights(weight)
+        assert not actual.isnan().any()
+        assert torch.equal(actual, _fp64_ternary_weights(weight))
+
+    mixed = torch.full((64, 64), 2.0**116, dtype=dtype, device=device)
+    mixed[32:] = -(2.0**116)
+    actual_mixed = ternary_weights(mixed)
+    assert not actual_mixed.isnan().any()
+    assert torch.equal(actual_mixed, _fp64_ternary_weights(mixed))
+
+    if dtype in (torch.bfloat16, torch.float32):
+        for power in (115, 116, 126, 127):
+            layer = torch.nn.Linear(64, 64, bias=False, device=device, dtype=dtype)
+            with torch.no_grad():
+                layer.weight.fill_(2.0**power)
+            x = torch.eye(64, device=device, dtype=dtype)[:1]
+            y = bitnet_linear(layer, x, True)
+            assert not y.isnan().any()
+            assert y.requires_grad
+            with torch.no_grad():
+                assert torch.equal(y, layer(x))
+
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_ternary_weights_extreme_exponents_across_scale_tiles(device):
+    device = torch.device(device)
+    weight = torch.full((2049, 2048), 2.0**116, dtype=torch.bfloat16, device=device)
+    weight[2048:] = -(2.0**115)
+    actual = ternary_weights(weight)
+    assert not actual.isnan().any()
+    assert torch.equal(actual, _fp64_ternary_weights(weight))
+
+
+@pytest.mark.parametrize("device", DEVICES)
+@pytest.mark.parametrize("shape", [(), (64, 64)], ids=["scalar", "matrix"])
+def test_ternary_weights_preserve_maximum_finite_fp32(device, shape):
+    weight = torch.full(shape, torch.finfo(torch.float32).max, device=device, dtype=torch.float32)
+    assert torch.equal(ternary_weights(weight), weight)
+
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_ternary_weights_scale_gradient(device):
+    weight = torch.tensor([[-1.0, 7.0]], device=device, requires_grad=True)
+    rounded = ternary_weights(weight)
+    assert torch.equal(rounded, weight.new_tensor([[0.0, 4.0]]))
+    rounded.sum().backward()
+    # Only the second code contributes, through the mean absolute weight.
+    assert torch.equal(weight.grad, weight.new_tensor([[-0.5, 0.5]]))
+
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_bitnet_linear_preserves_small_quantized_weight_with_grad(device):
+    from gptqmodel.models.ports.differential import bitnet_linear
+
+    layer = torch.nn.Linear(1024, 1, bias=False, device=device, dtype=torch.bfloat16)
+    with torch.no_grad():
+        layer.weight.zero_()
+        layer.weight[0, 0] = 1024
+    x = torch.zeros_like(layer.weight)
+    x[0, 0] = 1
+    x.requires_grad_()
+    expected_weight = x.detach()  # The mean absolute latent weight is 1.
+    with torch.no_grad():
+        reference = bitnet_linear(layer, x, True)
+    actual = bitnet_linear(layer, x, True)
+    assert torch.equal(reference, torch.ones_like(reference))
+    assert torch.equal(actual, reference)
+    actual.sum().backward()
+    assert torch.equal(x.grad, expected_weight)
+    assert torch.equal(layer.weight.grad, x)
+
+
+@pytest.mark.parametrize("device", [*DEVICES, pytest.param(
+    "mps", marks=pytest.mark.skipif(not torch.backends.mps.is_available(), reason="MPS unavailable"),
+)])
+def test_ternary_weights_exact_scale_at_rounding_boundary(device):
+    for exponent in (0, 124):
+        # The last value is exactly half the mean. Normalizing by the peak
+        # before an FP32 sum can move it above that tie and select code 1.
+        weight = torch.tensor([9.0, 11.0, 4.0], dtype=torch.float32) * 2.0**exponent
+        actual = ternary_weights(weight.to(device))
+        assert actual.dtype == weight.dtype and actual.device.type == device
+        assert torch.equal(actual.cpu(), _fp64_ternary_weights(weight))
 
 
 @pytest.mark.parametrize(
@@ -632,6 +728,15 @@ def test_ternary_weights_bounds_scratch(device):
     )
     peak = _measure_peak_mib(torch.device(device), lambda: ternary_weights(weight), (weight,))
     assert peak < 48, f"{device} ternary_weights peak {peak:.1f} MiB"
+    if weight.is_cuda:
+        torch.cuda.synchronize(weight.device)
+        baseline = torch.cuda.memory_allocated(weight.device)
+        torch.cuda.reset_peak_memory_stats(weight.device)
+        result = ternary_weights(weight)
+        torch.cuda.synchronize(weight.device)
+        peak = (torch.cuda.max_memory_allocated(weight.device) - baseline) / MIB
+        assert result.shape == weight.shape
+        assert peak < 48, f"{device} ternary_weights allocator peak {peak:.1f} MiB"
 
 
 @pytest.mark.parametrize("device", DEVICES)
@@ -828,6 +933,117 @@ def test_gptq_linear_empty_rows_and_columns(device):
     empty_layer = GPTQLinear(64, 0, 32, False).to(device)
     output = empty_layer(torch.zeros((2, 64), dtype=torch.float32, device=device))
     assert output.shape == (2, 0) and output.dtype == torch.float32
+
+
+@pytest.mark.parametrize("device", DEVICES)
+@pytest.mark.parametrize("bad_shape", [(2, 63), (2, 65), ()])
+def test_gptq_linear_zero_outputs_rejects_mismatched_input_width(device, bad_shape):
+    layer = GPTQLinear(64, 0, 32, True).to(device)
+    x = torch.ones(bad_shape, dtype=torch.float32, device=device)
+    with pytest.raises(ValueError, match="64"):
+        layer(x)
+
+
+@pytest.mark.parametrize("device", DEVICES)
+@pytest.mark.parametrize("bias,bias_requires_grad", [(False, False), (True, False), (True, True)])
+@pytest.mark.parametrize("x_requires_grad", [False, True])
+def test_gptq_linear_zero_outputs_preserves_autograd(device, bias, bias_requires_grad, x_requires_grad):
+    layer = GPTQLinear(64, 0, 32, bias).to(device)
+    if bias:
+        layer.bias.requires_grad_(bias_requires_grad)
+    x = torch.ones((2, 64), dtype=torch.float32, device=device, requires_grad=x_requires_grad)
+    y = layer(x)
+    assert y.shape == (2, 0) and y.dtype == x.dtype and y.device == x.device
+    expects_grad = x_requires_grad or bias_requires_grad
+    assert y.requires_grad is expects_grad
+    if expects_grad:
+        y.sum().backward()
+    if x_requires_grad:
+        assert x.grad is not None and x.grad.shape == x.shape and torch.equal(x.grad, torch.zeros_like(x))
+    else:
+        assert x.grad is None
+    if bias_requires_grad:
+        assert (
+            layer.bias.grad is not None
+            and layer.bias.grad.shape == (0,)
+            and layer.bias.grad.dtype == layer.bias.dtype
+            and layer.bias.grad.device == layer.bias.device
+        )
+    elif bias:
+        assert layer.bias.grad is None
+
+    with torch.no_grad():
+        detached = layer(x)
+    assert not detached.requires_grad and detached.shape == (2, 0)
+    with torch.inference_mode():
+        inferred = layer(x)
+    assert not inferred.requires_grad and inferred.shape == (2, 0)
+
+
+@pytest.mark.parametrize("device", DEVICES)
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16, torch.float64])
+def test_gptq_linear_zero_outputs_edge_dtypes_and_zero_shapes(device, dtype):
+    layer = GPTQLinear(64, 0, 32, True).to(device)
+    x = torch.ones((0, 64), dtype=dtype, device=device, requires_grad=True)
+    y = layer(x)
+    assert y.shape == (0, 0) and y.dtype == dtype and y.requires_grad
+    y.sum().backward()
+    assert x.grad is not None and x.grad.shape == (0, 64) and x.grad.dtype == dtype
+    assert layer.bias.grad is not None and layer.bias.grad.shape == (0,) and layer.bias.grad.dtype == torch.float32
+
+    zero_in = GPTQLinear(0, 0, 32, True).to(device)
+    xz = torch.empty((2, 0), dtype=torch.float32, device=device, requires_grad=False)
+    yz = zero_in(xz)
+    assert yz.shape == (2, 0) and yz.requires_grad
+    yz.sum().backward()
+    assert zero_in.bias.grad is not None and zero_in.bias.grad.shape == (0,)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA device mismatch check")
+def test_gptq_linear_zero_outputs_rejects_device_mismatch():
+    for bias in (False, True):
+        layer = GPTQLinear(64, 0, 32, bias).cuda()
+        x_cpu = torch.ones((2, 64), dtype=torch.float32, requires_grad=True)
+        with pytest.raises(RuntimeError, match="same device"):
+            layer(x_cpu)
+        with torch.no_grad(), pytest.raises(RuntimeError, match="same device"):
+            layer(x_cpu)
+
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_gptq_linear_zero_outputs_under_autocast_needs_no_activation_scratch(device):
+    layer = GPTQLinear(64, 0, 32, True).to(device)
+    x = torch.ones((2, 128, 64), device=device, dtype=torch.float32).transpose(0, 1).requires_grad_()
+    probe = _LiveBytesProbe(ignore=(x, layer.g_idx))
+    with torch.autocast(device), probe:
+        y = layer(x)
+
+    assert y.shape == (128, 2, 0) and y.dtype == x.dtype and y.device == x.device
+    assert y.untyped_storage().nbytes() == 0
+    assert probe.peak == 0, f"Zero-output forward allocated {probe.peak} scratch bytes"
+    y.sum().backward()
+    torch.testing.assert_close(x.grad, torch.zeros_like(x), atol=0, rtol=0)
+    torch.testing.assert_close(layer.bias.grad, torch.zeros_like(layer.bias), atol=0, rtol=0)
+
+
+@pytest.mark.parametrize("grad_enabled", [True, False])
+@pytest.mark.parametrize("bias_requires_grad", [True, False])
+def test_gptq_linear_zero_outputs_rejects_mismatched_bias_device(grad_enabled, bias_requires_grad):
+    layer = GPTQLinear(64, 0, 32, True)
+    layer.bias = torch.nn.Parameter(torch.empty(0, device="meta"), requires_grad=bias_requires_grad)
+    x = torch.ones(2, 64)
+    with torch.set_grad_enabled(grad_enabled), pytest.raises(RuntimeError, match="same device"):
+        layer(x)
+
+
+def test_gptq_linear_zero_outputs_supports_meta_autograd():
+    layer = GPTQLinear(64, 0, 32, True).to("meta")
+    x = torch.empty((2, 3, 64), device="meta", dtype=torch.float16, requires_grad=True)
+    y = layer(x)
+    assert y.shape == (2, 3, 0) and y.dtype == x.dtype and y.device == x.device
+    y.sum().backward()
+    assert x.grad is not None and x.grad.shape == x.shape and x.grad.is_meta
+    assert layer.bias.grad is not None and layer.bias.grad.shape == (0,) and layer.bias.grad.is_meta
 
 
 @pytest.mark.parametrize("device", DEVICES)

@@ -8,22 +8,44 @@ from torch import nn
 from gptqmodel.models.auto import MODEL_MAP
 
 
-# Tower path and input key each removed move_input_capture_example override
-# read on origin/main 8d52eb918.
+# Reviewed inventory of every definition that declares a calibration vision
+# tower, including inherited declarations and model-type aliases.
 EXPECTED = {
     "aria": ("model.vision_tower", ("pixel_values",)),
+    "blip": ("vision_model", ("pixel_values",)),
+    "blip-2": ("vision_model", ("pixel_values",)),
     "deepseek_ocr2": ("model.vision_tower", ("pixel_values",)),
     "deepseek_vl": ("model.vision_model", ("pixel_values",)),
+    "deepseek_vl_hybrid": ("model.vision_model", ("pixel_values",)),
     "deepseek_vl_v2": ("vision", ("images",)),
     "git": ("git.image_encoder", ("pixel_values",)),
+    "granite4_vision": ("model.vision_tower", ("pixel_values",)),
+    "hyperclovax_vision_v2": ("model.vision_tower", ("pixel_values",)),
+    "idefics": ("model.vision_model", ("pixel_values",)),
+    "instructblip": ("vision_model", ("pixel_values",)),
+    "instructblipvideo": ("vision_model", ("pixel_values",)),
+    "janus": ("model.vision_tower", ("pixel_values",)),
     "kimi_vl": ("vision_tower", ("pixel_values", "image_grid_hws")),
+    "kosmos-2": ("vision_model", ("pixel_values",)),
+    "lighton_ocr": ("model.vision_tower", ("pixel_values",)),
     "llava": ("model.vision_tower", ("pixel_values",)),
+    "llava_next": ("model.vision_tower", ("pixel_values",)),
+    "llava_next_video": ("model.vision_tower", ("pixel_values",)),
+    "llava_onevision": ("model.vision_tower", ("pixel_values",)),
     "locateanything": ("vision_model", ("pixel_values",)),
     "mistral_large4": ("model.vision_tower", ("pixel_values",)),
+    "molmo2": ("model.vision_tower", ("pixel_values",)),
+    "nemotron_parse": ("encoder", ("pixel_values",)),
+    "paddleocr_vl": ("visual", ("pixel_values",)),
+    "paligemma": ("model.vision_tower", ("pixel_values",)),
+    "phi3_v": ("vision_tower", ("pixel_values",)),
+    "video_llama_3": ("model.vision_tower", ("pixel_values",)),
+    "video_llava": ("model.vision_tower", ("pixel_values",)),
+    "vipllava": ("model.vision_tower", ("pixel_values",)),
 }
 
 
-def test_only_the_converted_definitions_declare_a_vision_tower():
+def test_declared_vision_towers_match_reviewed_inventory():
     declared = {
         model_type: (cls.calibration_vision_module, cls.calibration_vision_input_keys)
         for model_type, cls in MODEL_MAP.items()

@@ -341,7 +341,7 @@ _HIPIFY_REWRITTEN_SYMBOLS = frozenset({"__nv_bfloat16", "__nv_bfloat162"})
 # HIP-only NFX tiled GEMV path) are listed here too: they are compiler-provided,
 # not CUDA-only spellings that need a file-local shim.
 _HIP_NATIVE_SYMBOLS = frozenset("""
-    __syncthreads __syncthreads_or __activemask __ballot_sync
+    __syncthreads __syncthreads_or __activemask __ballot_sync __all_sync __any_sync
     __shfl_down __shfl_down_sync __shfl_sync __shfl_up_sync __shfl_xor_sync
     __int_as_float __float_as_int __uint_as_float __float_as_uint __byte_perm
     __funnelshift_r __funnelshift_l __funnelshift_rc __funnelshift_lc
@@ -640,6 +640,29 @@ def test_hip_shim_contract_accepts_hip_native_half_helpers():
 __device__ __half combine(__half2 value)
 {
     return __hfma(__low2half2(value), __high2half2(value), __low2half2(value));
+}
+""",
+    }
+    assert _hip_shim_violations(sources) == []
+
+
+def test_hip_shim_contract_accepts_hip_native_warp_vote_symbols():
+    # Mirror FITQ's wave32 mask: the same low 32 bits in each branch, with
+    # a 64-bit unsigned type on HIP. The scanner checks the intrinsic names.
+    sources = {
+        "gptqmodel_ext/fitq/example.cu": """\
+#if defined(__HIP_PLATFORM_AMD__) || defined(USE_ROCM)
+#include <hip/hip_runtime.h>
+#define EXAMPLE_FULL_MASK 0xffffffffull
+#else
+#include <cuda_runtime.h>
+#define EXAMPLE_FULL_MASK 0xffffffffu
+#endif
+
+__device__ bool warp_votes(bool pred)
+{
+    return __any_sync(EXAMPLE_FULL_MASK, pred) != 0
+        && __all_sync(EXAMPLE_FULL_MASK, pred) != 0;
 }
 """,
     }

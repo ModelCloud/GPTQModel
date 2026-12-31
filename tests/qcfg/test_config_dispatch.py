@@ -63,14 +63,30 @@ def test_quantize_config_dispatches_awq_constructor():
     assert cfg.sym is False
 
 
-def test_quantize_config_dispatches_awq_with_canonical_method_field():
-    cfg = QuantizeConfig(method=METHOD.AWQ, format=FORMAT.GEMM, sym=False)
-
+def test_awq_method_alone_uses_default_format():
+    cfg = QuantizeConfig(method=METHOD.AWQ)
     assert isinstance(cfg, AWQConfig)
-    assert cfg.method == METHOD.AWQ
-    assert cfg.method == METHOD.AWQ
     assert cfg.format == FORMAT.GEMM
-    assert cfg.sym is False
+
+
+@pytest.mark.parametrize("method,fmt", [
+    ("gptq", "gemm"), ("gptq", "gemv"), ("awq", "gptq"),
+    ("exl3", "fp8"), ("paro", "bitsandbytes"), ("paro", "gptq"),
+])
+def test_explicit_selectors_cannot_change_the_requested_recipe(method, fmt):
+    with pytest.raises(ValueError, match="format"):
+        QuantizeConfig(method=method, format=fmt)
+
+
+def test_explicit_awq_format_is_also_checked_on_concrete_class():
+    with pytest.raises(ValueError, match="format"):
+        AWQConfig(format=FORMAT.GPTQ)
+
+
+def test_awq_checkpoint_normalizes_old_format_marker():
+    cfg = QuantizeConfig.from_quant_config({"quant_method": "awq", "format": "gptq", "bits": 4})
+    assert isinstance(cfg, AWQConfig)
+    assert cfg.format == FORMAT.GEMM
 
 
 def test_quantize_config_dispatches_awq_from_format_without_explicit_method():
@@ -82,21 +98,10 @@ def test_quantize_config_dispatches_awq_from_format_without_explicit_method():
     assert cfg.sym is False
 
 
-def test_quantize_config_dispatches_awq_ignoring_legacy_gptq_only_kwargs():
-    cfg = QuantizeConfig(
-        method=METHOD.AWQ,
-        format=FORMAT.GEMM,
-        sym=False,
-        act_group_aware=True,
-        fallback=None,
-        damp_percent=0.05,
-        mse=0.0,
-    )
-
-    assert isinstance(cfg, AWQConfig)
-    assert cfg.method == METHOD.AWQ
-    assert cfg.format == FORMAT.GEMM
-    assert cfg.sym is False
+@pytest.mark.parametrize("name,value", [("act_group_aware", True), ("damp_percent", 0.05)])
+def test_awq_rejects_gptq_only_kwargs(name, value):
+    with pytest.raises(TypeError, match=f"AWQConfig.*{name}"):
+        QuantizeConfig(method=METHOD.AWQ, format=FORMAT.GEMM, sym=False, **{name: value})
 
 
 def test_quantize_config_rejects_unknown_constructor_kwargs_with_suggestion():
@@ -104,22 +109,18 @@ def test_quantize_config_rejects_unknown_constructor_kwargs_with_suggestion():
         QuantizeConfig(bits=4, damp_percnt=0.1)
 
 
-def test_quantize_config_warns_when_method_specific_fields_are_dropped(monkeypatch):
-    messages = []
-    monkeypatch.setattr(config_module.log, "warn", messages.append)
+@pytest.mark.parametrize("static_groups", [True, False])
+def test_factory_rejects_foreign_method_options_even_at_defaults(static_groups):
+    with pytest.raises(TypeError, match="AWQConfig.*gptaq.*static_groups"):
+        QuantizeConfig(method=METHOD.AWQ, format=FORMAT.GEMM, static_groups=static_groups, gptaq=True)
 
-    cfg = QuantizeConfig(
-        method=METHOD.AWQ,
-        format=FORMAT.GEMM,
-        static_groups=True,
-        gptaq=True,
-    )
 
+def test_checkpoint_reader_filters_foreign_method_options():
+    payload = {"quant_method": "awq", "format": "gemm", "bits": 4, "static_groups": True}
+    cfg = QuantizeConfig.from_quant_config(payload)
     assert isinstance(cfg, AWQConfig)
-    assert any(
-        "does not accept" in message and "static_groups" in message and "gptaq" in message
-        for message in messages
-    )
+    assert not hasattr(cfg, "static_groups")
+    assert payload["static_groups"] is True
 
 
 def test_from_quant_config_remains_lenient_for_legacy_checkpoint_json():
@@ -679,7 +680,8 @@ def test_third_party_subclass_method_overrides_still_decide():
     with pytest.raises(ValueError, match=r"`method` must be one of \['awq'\]"):
         subclass(GPTQConfig, allowed_quant_methods=lambda self: (METHOD.AWQ,))()
     narrowed = subclass(AWQConfig, supported_export_formats=lambda self: (FORMAT.GEMM,))
-    assert narrowed(format=FORMAT.GEMV).format == FORMAT.GEMM
+    with pytest.raises(ValueError, match="unsupported export"):
+        narrowed(format=FORMAT.GEMV)
     assert AWQConfig(format=FORMAT.GEMV).format == FORMAT.GEMV
     calibrated_rtn = subclass(RTNConfig, uses_weight_only_lifecycle=lambda self: False)()
     assert calibrated_rtn.requires_calibration_dataset() is True
