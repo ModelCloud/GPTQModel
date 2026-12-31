@@ -17,6 +17,7 @@ from gptqmodel.models.definitions.ovis2_5 import Ovis2_5QModel
 from gptqmodel.models.ports.ovis2_5.configuration_ovis2_5 import Ovis2_5_Config
 from gptqmodel.models.ports.ovis2_5.modeling_ovis2_5 import Ovis2_5
 from gptqmodel.models.ports.ovis2_5.processing_ovis2_5 import Ovis2_5Processor
+from gptqmodel.models.ports.runtime import TokenizersBackend
 
 
 def _config(text=None, vision=None, **kwargs):
@@ -44,18 +45,17 @@ def _assets(path):
     from tokenizers import Tokenizer
     from tokenizers.models import WordLevel
     from tokenizers.pre_tokenizers import Whitespace
-    from transformers import PreTrainedTokenizerFast
 
     backend = Tokenizer(WordLevel({"[PAD]": 0, "[BOS]": 1, "[EOS]": 2, "[UNK]": 3,
                                    **{str(i): i for i in range(4, 64)}}, unk_token="[UNK]"))
     backend.pre_tokenizer = Whitespace()
-    tokenizer = PreTrainedTokenizerFast(tokenizer_object=backend, pad_token="[PAD]", eos_token="[EOS]",
-                                        bos_token="[BOS]", unk_token="[UNK]")
+    tokenizer = TokenizersBackend(tokenizer_object=backend, pad_token="[PAD]", eos_token="[EOS]",
+                                  bos_token="[BOS]", unk_token="[UNK]")
     tokenizer.chat_template = ("{% for message in messages %}{% if message['content'] is string %}"
                                "{{ message['content'] }}{% else %}{% for item in message['content'] %}"
                                "{% if item['type'] == 'image' %}<image>{% elif item['type'] == 'video' %}<video>"
                                "{% else %}{{ item['text'] }}{% endif %}{% endfor %}{% endif %}{% endfor %}")
-    tokenizer.save_pretrained(path)
+    tokenizer.save(path)
     SiglipImageProcessorPil(size={"height": 8, "width": 8}).save_pretrained(path)
     return tokenizer
 
@@ -325,6 +325,12 @@ def test_direct_assignment_and_invalid_media_failure_then_retry(assign):
 
 def test_patchification_pixels_and_video_frame_order(tmp_path):
     tokenizer = _assets(tmp_path)
+    assert isinstance(tokenizer, TokenizersBackend)
+    assert (tmp_path / "tokenizer.json").is_file()
+    assert (tmp_path / "tokenizer_config.json").is_file()
+    assert [tokenizer.pad_token_id, tokenizer.bos_token_id, tokenizer.eos_token_id,
+            tokenizer.unk_token_id] == [0, 1, 2, 3]
+    assert tokenizer("4 5", add_special_tokens=False)["input_ids"] == [4, 5]
     processor = Ovis2_5Processor.load(tmp_path, config=_config(), tokenizer=tokenizer)
     frames = [Image.fromarray((np.arange(192).reshape(8, 8, 3) + i * 20).astype(np.uint8)) for i in range(3)]
     messages = [{"role": "user", "content": [{"type": "video", "video": frames}, {"type": "text", "text": "4 5"}]}]
@@ -341,7 +347,11 @@ def test_patchification_pixels_and_video_frame_order(tmp_path):
     assert grid.tolist() == [[3, 4, 4]] and ids[0].tolist() == [-303] + [-300] * 12 + [-304, 4, 5]
     saved = tmp_path / "processor"
     processor.save(saved)
+    assert (saved / "tokenizer.json").is_file()
+    assert (saved / "tokenizer_config.json").is_file()
     reloaded = Ovis2_5Processor.load(saved)
+    assert isinstance(reloaded.tokenizer, TokenizersBackend)
+    assert reloaded.tokenizer("4 5", add_special_tokens=False)["input_ids"] == [4, 5]
     again = reloaded.preprocess_inputs(messages, min_pixels=64, max_pixels=64)
     assert all(torch.equal(a, b) for a, b in zip((ids, pixels, grid), again))
 
