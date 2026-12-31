@@ -253,3 +253,29 @@ def test_default_restore_best_stays_off_without_held_out_batches():
                                       epochs=2)
     assert result['restored_best_validation_checkpoint'] is False
     assert result['best_validation_epoch'] == -1
+
+
+@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(
+    not torch.cuda.is_available(), reason="CUDA unavailable",
+))])
+def test_half_gumbel_endpoint_weights_and_gradients(device):
+    logits = torch.zeros((4, 1, 4), device=device, dtype=torch.float16, requires_grad=True)
+    scales = torch.ones((1, 1), device=device, requires_grad=True)
+    candidates = torch.arange(-2, 2, device=device, dtype=torch.float16)[:, None, None].expand_as(logits)
+    groups = torch.zeros(4, device=device, dtype=torch.long)
+    uniform = torch.full_like(logits, .5)
+    uniform[0, 0, 0] = 1
+    uniform[0, 0, 1] = 0
+    uniform[:, 0, 2] = 0
+    actual = relaxed_scalar_weights(
+        logits, scales, candidates, groups, uniform=uniform, temperature=1., multiplier=1.,
+    )
+    actual.sum().backward()
+
+    reference_logits = logits.detach().float().requires_grad_()
+    noise = -torch.log(-torch.log(uniform.float() + 1e-8) + 1e-8)
+    expected = ((reference_logits + noise).softmax(0) * candidates.float()).sum(0)
+    expected.sum().backward()
+    torch.testing.assert_close(actual.float(), expected, atol=1e-3, rtol=1e-3)
+    torch.testing.assert_close(logits.grad.float(), reference_logits.grad, atol=1e-3, rtol=1e-3)
+    torch.testing.assert_close(scales.grad, expected.sum(1, keepdim=True), atol=1e-3, rtol=1e-3)

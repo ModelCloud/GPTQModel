@@ -122,6 +122,10 @@ class _ScalarRelaxation(torch.autograd.Function):
             noise.add_(1e-8)
             noise.log_()
             noise.neg_()
+            if noise.dtype == torch.float16:
+                # Both 1e-8 terms round to zero in half. Restore the FP32
+                # endpoint values while preserving interior draws bit for bit.
+                noise.clamp_(-math.log(-math.log(1e-8) + 1e-8), -math.log(1e-8))
             chunk_logits = logits[:, start:stop]
             if valid is not None:
                 chunk_logits = chunk_logits.masked_fill(~valid[:, start:stop], -torch.inf)
