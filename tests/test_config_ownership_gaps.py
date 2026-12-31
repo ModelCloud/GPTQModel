@@ -5,7 +5,7 @@ from dataclasses import dataclass
 
 import pytest
 
-from gptqmodel import OffloadConfig, PlacementConfig, QuantizeConfig, RuntimeConfig, ServeConfig
+from gptqmodel import OffloadConfig, PlacementConfig, QuantizeConfig, RuntimeConfig, ServerConfig
 from gptqmodel.quantization import config as config_module
 from gptqmodel.quantization.config import AWQConfig, GPTQConfig, clone_config_for_module
 
@@ -63,7 +63,7 @@ def test_factory_rejects_fields_outside_gguf_constructor(key, value):
 ])
 def test_serve_config_rejects_wrong_types(kwargs):
     with pytest.raises(TypeError):
-        ServeConfig(**kwargs)
+        ServerConfig(**kwargs)
 
 
 @pytest.mark.parametrize("kwargs", [
@@ -71,13 +71,13 @@ def test_serve_config_rejects_wrong_types(kwargs):
 ])
 def test_serve_config_rejects_invalid_values(kwargs):
     with pytest.raises(ValueError):
-        ServeConfig(**kwargs)
+        ServerConfig(**kwargs)
 
 
 def test_serve_config_valid_limits_and_defaults():
-    assert ServeConfig().mode == "async"
-    assert ServeConfig(port=0, api_key=[]).port == 0
-    assert ServeConfig(port=65535, mode="async", allowed_hosts=["localhost"]).mode == "async"
+    assert ServerConfig().mode == "async"
+    assert ServerConfig(port=0, api_key=[]).port == 0
+    assert ServerConfig(port=65535, mode="async", allowed_hosts=["localhost"]).mode == "async"
 
 
 @pytest.mark.parametrize("mode", [None, "sync", "async"])
@@ -91,7 +91,7 @@ def test_serve_forwards_mode_to_server(mode):
         if mode is None:
             BaseQModel.serve(SimpleNamespace())
         else:
-            BaseQModel.serve(SimpleNamespace(), ServeConfig(mode=mode))
+            BaseQModel.serve(SimpleNamespace(), ServerConfig(mode=mode))
         server.return_value.start.assert_called_once_with(host="127.0.0.1", port=80, mode=mode or "async")
 
 

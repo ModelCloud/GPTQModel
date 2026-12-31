@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 import torch
 
-from gptqmodel_torch import BatchingConfig, KVCacheConfig, RadixConfig
+from gptqmodel_torch import BatchConfig, KVCacheConfig, RadixConfig
 from tests.test_standalone_llama import _block_model_dependencies
 
 
@@ -57,7 +57,7 @@ def _run_model(model, device, standalone):
     prompts = {"a": [3, 7, 11, 14, 8], "b": [3, 7, 11, 14, 6, 20]}
     tokens = {name: [] for name in prompts}
     if standalone:
-        batcher = model.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=2, attn="gather", radix=RadixConfig()), batching=BatchingConfig(max_batch_size=2))
+        batcher = model.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=2, attn="gather", radix=RadixConfig()), batching=BatchConfig(batch=2))
         batcher.submit("a", prompts["a"], max_new_tokens=4)
         for _ in range(32):
             for key, token, _ in batcher.step():

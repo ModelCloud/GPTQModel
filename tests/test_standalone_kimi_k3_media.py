@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 import torch
 
-from gptqmodel_torch import BatchingConfig, KVCacheConfig, RadixConfig
+from gptqmodel_torch import BatchConfig, KVCacheConfig, RadixConfig
 from tests.test_standalone_kimi_k3 import _converted_reference, _tiny_source
 
 
@@ -80,7 +80,7 @@ def _worker(source, target, mode, device):
     traces = _trace(model, device, standalone=True)
     assert not torch.equal(traces["0.prefill"], traces["1.prefill"])
 
-    dispatcher = model.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=2, attn="gather", radix=RadixConfig()), batching=BatchingConfig(max_batch_size=2))
+    dispatcher = model.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=2, attn="gather", radix=RadixConfig()), batching=BatchConfig(batch=2))
     for index, (ids, media) in enumerate(_media_requests(device)):
         dispatcher.submit(index, ids[0].tolist(), max_new_tokens=3, processor_inputs=media or None)
     emitted = [[], [], []]

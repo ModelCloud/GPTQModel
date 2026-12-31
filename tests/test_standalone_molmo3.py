@@ -7,7 +7,7 @@ import pytest
 import torch
 from datashoal import SafeTensors
 
-from gptqmodel_torch import BatchingConfig, KVCacheConfig, RadixConfig, load_checkpoint
+from gptqmodel_torch import BatchConfig, KVCacheConfig, RadixConfig, load_checkpoint
 from gptqmodel_torch.checkpoint import checkpoint_tensors, quantize_checkpoint
 from tests.test_standalone_beam import unpack_weights
 
@@ -138,7 +138,7 @@ def test_molmo3_packed_visual_generation_and_cache(tmp_path, device, fmt):
         expected = oracle(token, cache=expected.cache, use_cache=True)
         torch.testing.assert_close(actual.logits, expected.logits, atol=3e-6, rtol=3e-5)
 
-    dispatch = model.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=2, attn="gather", radix=RadixConfig()), batching=BatchingConfig(max_batch_size=3))
+    dispatch = model.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=2, attn="gather", radix=RadixConfig()), batching=BatchConfig(batch=3))
     requests = {"text": (text, {}), "media": (media, values), "other": (media, values | {"pixel_values": -values["pixel_values"]})}
     for name, (ids, inputs) in requests.items():
         dispatch.submit(name, ids.flatten().tolist(), max_new_tokens=3, processor_inputs=inputs or None)

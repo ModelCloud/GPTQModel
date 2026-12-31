@@ -12,7 +12,7 @@ import torch
 from datashoal import SafeTensors
 from safetensors.torch import load_file
 
-from gptqmodel_torch import BatchingConfig, KVCacheConfig, RadixConfig
+from gptqmodel_torch import BatchConfig, KVCacheConfig, RadixConfig
 from tests.test_standalone_llama import _block_model_dependencies
 
 
@@ -89,7 +89,7 @@ def _check_generation(model, *, device):
     cached = model(ids[:, -2:], cache=state, use_cache=True).logits
     tolerance = {"atol": 6e-6, "rtol": 5e-5} if model_dtype == torch.float32 else {"atol": 0.07, "rtol": 0.04}
     torch.testing.assert_close(cached, full[:, -2:], **tolerance)
-    engine = model.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=4, attn="gather", radix=RadixConfig()), batching=BatchingConfig(max_batch_size=2))
+    engine = model.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=4, attn="gather", radix=RadixConfig()), batching=BatchConfig(batch=2))
     assert engine.layer_count == 6
     alt = {**media, "pixel_values": -media["pixel_values"]}
     assert not torch.equal(full, model(ids, **alt).logits)

@@ -10,7 +10,7 @@ from safetensors.torch import save_file
 from torch.nn import functional as F
 
 from gptqmodel.models.ports.dream.modeling_dream import DreamModel
-from gptqmodel_torch import BatchingConfig, load_checkpoint
+from gptqmodel_torch import BatchConfig, load_checkpoint
 from gptqmodel_torch.checkpoint import checkpoint_tensors, quantize_checkpoint
 from tests.test_dream_local_port import oracle, tiny_config
 from tests.test_standalone_beam import unpack_weights
@@ -72,7 +72,7 @@ def test_packed_dream_recomputes_bidirectional_canvas_and_interleaves_requests(t
         for name, prompt in prompts.items()
     }
     assert all(len(output.history) == 3 for output in expected.values())
-    engine = model.continuous_dispatch(batching=BatchingConfig(max_batch_size=3))
+    engine = model.continuous_dispatch(batching=BatchConfig(batch=3))
     engine.submit("first", prompts["first"], max_new_tokens=budget)
     engine.submit("second", prompts["second"], max_new_tokens=budget)
     assert engine.step() == []

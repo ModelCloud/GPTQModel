@@ -77,7 +77,7 @@ class MusicgenDispatch:
         self.device = model.device
         self.stream = torch.cuda.current_stream(self.device) if self.device.type == "cuda" else None
         self.forward_context = forward_context
-        self.max_batch_size = dispatch_batch_size(batching)
+        self.batch = dispatch_batch_size(batching)
         self.page_size = index(page_size)
         if self.page_size < 1:
             raise ValueError("page_size must be positive")
@@ -289,7 +289,7 @@ class MusicgenDispatch:
                     self._admit_prefix(req)
                 signature = next(iter(self._pending.values())).group()
                 group = list(
-                    islice(((k, r) for k, r in self._pending.items() if r.group() == signature), self.max_batch_size)
+                    islice(((k, r) for k, r in self._pending.items() if r.group() == signature), self.batch)
                 )
                 for key, _ in group:
                     self._pending.move_to_end(key)

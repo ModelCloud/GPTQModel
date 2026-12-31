@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 import torch
 
-from gptqmodel_torch import BatchingConfig, KVCacheConfig, RadixConfig
+from gptqmodel_torch import BatchConfig, KVCacheConfig, RadixConfig
 
 
 def _media_tokenizer():
@@ -202,7 +202,7 @@ def _worker(mode, root, device):
         ids = torch.tensor([[10]], device=device)
         results[f"decode{i}"] = model(input_ids=ids, cache=out.cache, use_cache=True).logits.float()
     if mode == "standalone":
-        engine = model.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=3, attn="gather", radix=RadixConfig()), batching=BatchingConfig(max_batch_size=2))
+        engine = model.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=3, attn="gather", radix=RadixConfig()), batching=BatchConfig(batch=2))
         events = {i: [] for i in range(3)}
         for i, p in enumerate(prompts):
             engine.submit(i, p["input_ids"][0].tolist(), processor_inputs=p, max_new_tokens=3)

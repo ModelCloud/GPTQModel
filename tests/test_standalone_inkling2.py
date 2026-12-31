@@ -6,7 +6,7 @@ import pytest
 import torch
 from datashoal import SafeTensors
 
-from gptqmodel_torch import BatchingConfig, KVCacheConfig, RadixConfig, load_checkpoint
+from gptqmodel_torch import BatchConfig, KVCacheConfig, RadixConfig, load_checkpoint
 from gptqmodel_torch.checkpoint import checkpoint_tensors, quantize_checkpoint
 from tests.test_inkling2_local_port import tiny_config
 from tests.test_standalone_beam import unpack_weights
@@ -128,7 +128,7 @@ def test_inkling2_packed_logits_paged_and_radix(tmp_path, device, looped, fmt, m
         oracle(padded, attention_mask=mask).logits[mask.bool()], atol=3e-6, rtol=2e-5,
     )
 
-    scheduler = native.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=2, attn="gather", radix=RadixConfig()), batching=BatchingConfig(max_batch_size=2))
+    scheduler = native.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=2, attn="gather", radix=RadixConfig()), batching=BatchConfig(batch=2))
 
     def submit(key, tokens):
         scheduler.submit(key, tokens.flatten().tolist(), max_new_tokens=3)

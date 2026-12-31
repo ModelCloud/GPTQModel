@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 import torch
 
-from gptqmodel_torch import BatchingConfig, KVCacheConfig, RadixConfig
+from gptqmodel_torch import BatchConfig, KVCacheConfig, RadixConfig
 
 
 def _make_checkpoint(tmp_path_factory, causal):
@@ -171,7 +171,7 @@ def _run(mode, root, device):
             model.get_encoder().register_forward_hook(counter("encoder"))
         for index, layer in enumerate(model.decoder.layers):
             layer.cross_attn.k.register_forward_hook(counter(index))
-        engine = model.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=2, attn="gather", radix=RadixConfig()), batching=BatchingConfig(max_batch_size=len(sources)))
+        engine = model.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=2, attn="gather", radix=RadixConfig()), batching=BatchConfig(batch=len(sources)))
         tokens = {i: [] for i in range(len(sources))}
         engine.submit(0, prompts[0], processor_inputs=sources[0], max_new_tokens=4)
         for _ in range(10):

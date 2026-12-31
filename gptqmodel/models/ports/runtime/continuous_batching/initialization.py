@@ -116,18 +116,18 @@ def resolve_using_hints(cb_config: ContinuousBatchingConfig, workload_hints: Wor
             blocks_per_request = int(ceil(max_sequence_length / cb_config.kv.tokens_per_page)) + 1
             cb_config.max_blocks_per_request = blocks_per_request + (blocks_per_request % 2)
     # The maximum number of requests per batch is the minimum of the workload hints and the fallback default
-    if cb_config.batching.max_batch_size is None and workload_hints is not None:
+    if cb_config.batching.batch is None and workload_hints is not None:
         if workload_hints.num_requests > 0:  # guard against bad hints
             max_requests_per_batch = min(workload_hints.num_requests, FALLBACK_DEFAULTS["max_requests_per_batch"])
         else:
             max_requests_per_batch = FALLBACK_DEFAULTS["max_requests_per_batch"]
-        cb_config.batching = replace(cb_config.batching, max_batch_size=max_requests_per_batch)
+        cb_config.batching = replace(cb_config.batching, batch=max_requests_per_batch)
 
 
 def resolve_without_hints(cb_config: ContinuousBatchingConfig) -> None:
     """Fills any remaining unset/sentinel attribute with a fallback default."""
-    if cb_config.batching.max_batch_size is None:
-        cb_config.batching = replace(cb_config.batching, max_batch_size=FALLBACK_DEFAULTS["max_requests_per_batch"])
+    if cb_config.batching.batch is None:
+        cb_config.batching = replace(cb_config.batching, batch=FALLBACK_DEFAULTS["max_requests_per_batch"])
     if cb_config.max_blocks_per_request is None:
         cb_config.max_blocks_per_request = FALLBACK_DEFAULTS["max_blocks_per_request"]
     if cb_config.q_padding_interval_size == 0:
@@ -349,7 +349,7 @@ def update_cb_config_after_cache_creation(
     cb_config.batching = replace(
         cb_config.batching,
         max_batch_tokens=max_batch_tokens,
-        max_batch_size=min(cb_config.batching.max_batch_size, max_batch_tokens),
+        batch=min(cb_config.batching.batch, max_batch_tokens),
     )
     # TODO: add a cap based on the cache size to the number of concurrent requests if it's usefull
 

@@ -157,7 +157,7 @@ from gptqmodel.models.ports.runtime.continuous_batching import (
     scheduler,
     utils,
 )
-from gptqmodel_torch.kv_policy import BatchingConfig, KVCacheConfig
+from gptqmodel_torch.kv_policy import BatchConfig, KVCacheConfig
 
 
 def _config(
@@ -188,8 +188,8 @@ def _config(
 
 
 def _take_batching(values):
-    return BatchingConfig(
-        max_batch_size=values.pop("max_requests_per_batch"),
+    return BatchConfig(
+        batch=values.pop("max_requests_per_batch"),
         max_batch_tokens=values.pop("max_batch_tokens"),
     )
 
@@ -865,8 +865,8 @@ def test_resolve_continuous_batching_config_matches_framework(device_type):
         framework_update_cb_config_after_cache_creation(framework_resolved, num_blocks=12, max_batch_tokens=2) is None
     )
     assert package_resolved.__dict__ == _framework_fields(framework_resolved)
-    assert package_resolved.batching.max_batch_size == 2
-    assert package_cb.batching == BatchingConfig(max_batch_size=None, max_batch_tokens=64)
+    assert package_resolved.batching.batch == 2
+    assert package_cb.batching == BatchConfig(batch=None, max_batch_tokens=64)
 
 
 def test_resolve_decode_fast_path_on_cpu_matches_framework():
@@ -1686,7 +1686,7 @@ def test_generate_batch_matches_framework(monkeypatch, progress_bar, level):
     package_harness = _PackageHarness(package_manager, package_gen_config)
     framework_harness = _FrameworkHarness(framework_manager, framework_gen_config)
 
-    limits = BatchingConfig(max_batch_size=2, max_batch_tokens=16)
+    limits = BatchConfig(batch=2, max_batch_tokens=16)
     package_results = package_harness.generate_batch(
         [[1, 2], [3, 4]],
         max_new_tokens=3,
@@ -1720,8 +1720,8 @@ def test_generate_batch_matches_framework(monkeypatch, progress_bar, level):
     framework_hints = framework_harness.context_kwargs["workload_hints"]
     assert vars(package_hints) == vars(framework_hints)
     with pytest.raises(ValueError, match="Set batching once"):
-        package_harness.generate_batch([], batching=BatchingConfig(), continuous_batching_config=_package_batch_config(**_cb_kwargs()))
-    with pytest.raises(TypeError, match="BatchingConfig"):
+        package_harness.generate_batch([], batching=BatchConfig(), continuous_batching_config=_package_batch_config(**_cb_kwargs()))
+    with pytest.raises(TypeError, match="BatchConfig"):
         package_harness.generate_batch([], **{"max_requests_per_batch": 4})
     assert package_harness.generate_batch([], progress_bar=False) == {}
     assert framework_harness.generate_batch([], progress_bar=False) == {}

@@ -9,7 +9,7 @@ import torch
 from safetensors.torch import save_file
 
 from gptqmodel.models.ports.moshi import MoshiConfig, MoshiForCausalLM
-from gptqmodel_torch import BatchingConfig, KVCacheConfig, RadixConfig, load_checkpoint
+from gptqmodel_torch import BatchConfig, KVCacheConfig, RadixConfig, load_checkpoint
 from gptqmodel_torch.checkpoint import checkpoint_tensors, quantize_checkpoint, quantize_moshi_temporal_checkpoint
 from gptqmodel_torch.llama import decoder_class
 from tests.test_standalone_beam import unpack_weights
@@ -126,7 +126,7 @@ def test_moshi_temporal_pack_cache_and_isolated_fused_prompts(tmp_path, kind):
         )
         expected[label] = tokens[0, -4:].tolist()
     assert expected["positive"] != expected["negative"]
-    dispatch = loaded.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=2, attn="gather", radix=RadixConfig()), batching=BatchingConfig(max_batch_size=3))
+    dispatch = loaded.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=2, attn="gather", radix=RadixConfig()), batching=BatchConfig(batch=3))
     dispatch.submit("text", ids[0], max_new_tokens=4)
     first = dispatch.step()
     private = embeds.clone()
