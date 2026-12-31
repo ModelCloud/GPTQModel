@@ -8548,6 +8548,100 @@ Contracts:
 - The fused `cutlass_gsq_*` kernel path is unchanged; empty geometry and
   unsupported draws continue to use the eager fallback.
 
+## GSQ local-refinement candidate scratch
+
+The per-linear scalar refinement in `gsq_scalar.py` and the QQQ refinement in
+`gsq_qqq.py` search a candidate code grid for one row chunk at a time, bounded
+by `GSQConfig.max_candidate_bytes`. That budget bounded the logits tensor, but
+each relaxation step and decode still materialized several more full candidate
+planes beside it: QQQ built an int64 candidate bank (eight bytes per candidate,
+twice the configured budget), an all-true validity plane, and a full FP32
+decode plane per arithmetic stage. The affine relaxation likewise allocated an
+all-true validity plane, a separate Gumbel-noise plane and masked/added/divided
+score planes for every step.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Before: full candidate planes beside the bank"]
+        C0["QQQ candidates<br/>int64 [rows,width,choices]"] --> V0["values FP32"]
+        V0 --> A0["values - 16<br/>or values - 8"]
+        A0 --> P0["product plane"]
+        P0 --> R0["round and clamp planes"]
+        R0 --> O0["channel-scaled output"]
+        U0["uniform plane"] --> N0["noise plane"]
+        N0 --> M0["masked logits plane"]
+        M0 --> S0["added and divided score planes"]
+        S0 --> Q0["probabilities plane"]
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW["After: one owned work plane and in-place relaxation"]
+        C1["uint8 expanded grid<br/>16-byte storage"] --> V1["one FP32 work plane"]
+        V1 --> D1["add, remainder, sub, mul in place<br/>or sub, mul, round, clamp, mul"]
+        D1 --> O1["decode result"]
+        U1["Gumbel draw"] --> N1["log, neg, log, neg in place"]
+        L1["logits"] --> S1["clone or masked copy"]
+        N1 --> S1
+        S1 --> S2["add noise and divide tau in place"]
+        S2 --> Q1["softmax probabilities"]
+        S1 -.->|released before backward| F1["freed"]
+        N1 -.->|released before backward| F1
+    end
+```
+
+`qqq_candidate_values` now owns one FP32 work plane and applies the signed
+nibble map and channel multiplier in place. The channelwise signed map is
+exactly `((code + 8) % 16) - 8` for integer nibbles; the grouped branch still
+rounds, clamps and scales that same plane. `refine_qqq_codes` keeps the full
+grid as a 16-byte expanded `uint8` view and skips the all-true validity plane
+when every grid value is legal; it also builds logits, Gumbel noise and
+softmax scores in place and releases the score/noise planes before backward.
+`refine_affine_scalar` applies the same in-place noise, score and full-grid
+validity treatment. The Adam parameters and saved autograd probabilities stay
+unchanged, so results are bitwise identical to the pre-change formulas.
+
+Measured with
+[`scripts/bench_gsq_refinement_scratch.py`](../scripts/bench_gsq_refinement_scratch.py)
+on GPU 1, an idle NVIDIA GeForce RTX 4090 (SM 89, 48 GiB) on a shared host
+where GPU 0 held 498 MiB from another job, torch 2.15.0+cu132. Peak is the
+synchronized `torch.cuda.max_memory_allocated()` delta around one call with
+inputs and the identity metric factor preallocated outside the window;
+latency is the median of 5 synchronized calls. Shape 256 x 4096, group size
+64, 16 candidates, 64 MiB candidate budget, 2 optimization steps.
+
+| Path | Before peak | After peak | Peak change | Before latency | After latency |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| QQQ decode, grouped | 196.0 MiB | 132.0 MiB | -64.0 MiB | 1.52 ms | 1.31 ms |
+| QQQ decode, channelwise | 256.0 MiB | 64.0 MiB | -192.0 MiB | 1.43 ms | 1.11 ms |
+| QQQ refinement | 840.1 MiB | 609.1 MiB | -231.0 MiB | 17.47 ms | 14.39 ms |
+| Affine refinement | 736.4 MiB | 640.4 MiB | -96.0 MiB | 17.39 ms | 14.43 ms |
+
+The regression is
+[tests/test_gsq_refinement_scratch.py](../tests/test_gsq_refinement_scratch.py).
+On the unmodified base commit the three CUDA peak tests fail at the intended
+assertions (196.0 MiB > 160 MiB for grouped decode, 840.1 MiB > 700 MiB for
+QQQ refinement, 736.4 MiB > 700 MiB for affine refinement); the same tests pass
+on the candidate branch (132.0, 609.1 and 640.4 MiB). The 43 parity/oracle tests
+pass on both trees: `qqq_candidate_values` matches both the pre-change formula
+and an FP64 oracle bitwise across grouped/channelwise, 2-D/3-D and
+uint8/int32/int64/FP16/FP32/FP64 inputs, and the two refinement loops match
+their pre-change reference bitwise for full and partial candidate sets.
+
+Contracts:
+
+- QQQ candidate codes use a compact `uint8` grid; a full candidate set is a
+  zero-stride expanded view rather than an int64 plane, and the all-true
+  validity plane is omitted.
+- Candidate decode and relaxation own one FP32 work plane at a time and mutate
+  it in place; no full-plane intermediate is retained beside the candidate
+  bank or after backward.
+- `refine_qqq_codes` and `refine_affine_scalar` produce bitwise-identical
+  selected codes, weights, scales, before/after scores and histories, and
+  `qqq_candidate_values` is bitwise identical to the pre-change formula and an
+  FP64 oracle.
+
 ## Paro STE calibration scratch
 
 The Paro calibration loop evaluates the affine and symmetric

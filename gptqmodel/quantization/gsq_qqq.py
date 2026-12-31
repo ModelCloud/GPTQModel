@@ -36,13 +36,19 @@ def qqq_candidate_values(codes, scales, *, group_size, in_features, channel_scal
         raise ValueError("QQQ scales must be floating and on the codes device")
     if not torch.isfinite(scales).all() or (scales <= 0).any():
         raise ValueError("QQQ scales must be finite and positive")
-    if not torch.isfinite(codes).all() or (codes < 0).any() or (codes > 15).any():
+    if codes.is_floating_point():
+        if not torch.isfinite(codes).all() or (codes < 0).any() or (codes > 15).any():
+            raise ValueError("QQQ nibbles must be finite and in [0,15]")
+        if (codes != codes.round()).any():
+            raise ValueError("QQQ candidates must be integer nibbles")
+    elif (codes < 0).any() or (codes > 15).any():
         raise ValueError("QQQ nibbles must be finite and in [0,15]")
-    if codes.is_floating_point() and (codes != codes.round()).any():
-        raise ValueError("QQQ candidates must be integer nibbles")
     indices = torch.arange(in_features, device=codes.device) // group_size
     extra_axis = codes.ndim == 3
-    values = codes.float()
+    # Own one FP32 work plane and mutate it in place so the decode does not
+    # materialize the shifted, multiplied, rounded and clamped planes beside
+    # each other. ``copy=True`` also materializes an expanded candidate view.
+    values = codes.to(torch.float32, copy=True)
     if group_size == in_features:
         # QQQLinear.pack widens the producer scale to FP32 and only then divides
         # by ``2 ** (8 - bits)`` (16 for its sole supported width, 4 bit). A
@@ -52,9 +58,12 @@ def qqq_candidate_values(codes, scales, *, group_size, in_features, channel_scal
         channel = scales.float() / 16
         if not torch.isfinite(channel).all() or (channel <= 0).any():
             raise ValueError("QQQ channel scales must remain finite and positive after storage")
-        signed = torch.where(values >= 8, values - 16, values)
+        # Nibbles are exact integers in [0, 15], so this is the same signed
+        # two's-complement map as ``where(values >= 8, values - 16, values)``.
+        values.add_(8).remainder_(16).sub_(8)
         multiplier = channel.unsqueeze(-1) if extra_axis else channel
-        return signed * 16 * multiplier
+        values.mul_(16).mul_(multiplier)
+        return values
     if channel_scales is None or channel_scales.numel() != codes.shape[0]:
         raise ValueError("grouped QQQ requires one channel scale per output")
     if channel_scales.device != codes.device or not channel_scales.is_floating_point():
@@ -69,7 +78,10 @@ def qqq_candidate_values(codes, scales, *, group_size, in_features, channel_scal
     if extra_axis:
         ratio = ratio.unsqueeze(-1)
         channel = channel.unsqueeze(-1)
-    return ((values - 8) * ratio).round().clamp(-128, 127) * channel
+    values.sub_(8).mul_(ratio)
+    values = values.round()
+    values.clamp_(-128, 127).mul_(channel)
+    return values
 
 
 def qqq_calibration_moments(inputs, *, teacher_inputs=None):
@@ -197,16 +209,26 @@ def refine_qqq_codes(codes, scales, *, target, group_size, hessian, cross_moment
             logical = torch.where(logical >= 8, logical - 16, logical)
         lo, hi = (-8, 7) if channelwise else (0, 15)
         if count == 16:
-            candidate_logical = torch.arange(lo, hi + 1, device=codes.device).float().expand(*codes.shape, 16)
-            valid = torch.ones_like(candidate_logical, dtype=torch.bool)
+            # Every signed grid value is a legal choice. Keep the grid as a
+            # tiny expanded view instead of materializing a per-element
+            # candidate tensor, and skip the all-true validity plane.
+            grid = torch.arange(lo, hi + 1, device=codes.device, dtype=torch.float32)
+            candidate_logical = grid.expand(*codes.shape, 16)
+            valid = None
+            grid_codes = grid.remainder(16).to(torch.uint8)
+            candidates = grid_codes.expand(*codes.shape, 16)
         else:
             offsets = [0] + [(-1)**i * ((i + 1)//2) for i in range(1, count)]
-            candidate_logical = logical.unsqueeze(-1) + torch.tensor(offsets, device=codes.device)
+            candidate_logical = logical.unsqueeze(-1) + torch.tensor(
+                offsets, device=codes.device, dtype=torch.float32,
+            )
             valid = (candidate_logical >= lo) & (candidate_logical <= hi)
-            candidate_logical = candidate_logical.clamp(lo, hi)
-        candidates = candidate_logical.remainder(16).long()
+            candidate_logical = candidate_logical.clamp_(lo, hi)
+            candidates = candidate_logical.remainder(16).to(torch.uint8)
         values = decode(candidates).detach()
-        logits = (-0.5 * (candidate_logical - logical.unsqueeze(-1)).square()).requires_grad_()
+        logits = candidate_logical - logical.unsqueeze(-1)
+        logits.square_().mul_(-0.5).requires_grad_()
+        del candidate_logical
         optimizer = torch.optim.Adam([logits], lr=config.learning_rate)
         rng = torch.Generator(device=codes.device).manual_seed(config.seed + _row_start)
         before = float(loss(base_weight))
@@ -216,9 +238,13 @@ def refine_qqq_codes(codes, scales, *, target, group_size, hessian, cross_moment
         for step in range(config.steps):
             tau = config.temperature_start * (config.temperature_end / config.temperature_start) ** (
                 step / max(config.steps - 1, 1))
-            uniform = torch.rand(logits.shape, device=codes.device, generator=rng).clamp(1e-6, 1 - 1e-6)
-            noise = -(-uniform.log()).log()
-            probabilities = ((logits.masked_fill(~valid, -torch.inf) + noise) / tau).softmax(-1)
+            noise = torch.rand(logits.shape, device=codes.device, generator=rng)
+            noise.clamp_(1e-6, 1 - 1e-6)
+            noise.log_().neg_().log_().neg_()
+            scores = logits.clone() if valid is None else logits.masked_fill(~valid, -torch.inf)
+            scores.add_(noise).div_(tau)
+            probabilities = scores.softmax(-1)
+            del scores, noise
             objective = loss((probabilities * values).sum(-1))
             if not torch.isfinite(objective):
                 raise ValueError("non-finite QQQ GSQ relaxed objective")
@@ -228,8 +254,14 @@ def refine_qqq_codes(codes, scales, *, target, group_size, hessian, cross_moment
                 raise ValueError("non-finite QQQ GSQ gradient")
             optimizer.step()
             with torch.no_grad():
-                selected = logits.masked_fill(~valid, -torch.inf).argmax(-1, keepdim=True)
-                hard = candidates.gather(-1, selected).squeeze(-1)
+                selected = (
+                    logits.argmax(-1, keepdim=True) if valid is None else
+                    logits.masked_fill(~valid, -torch.inf).argmax(-1, keepdim=True)
+                )
+                if count == 16:
+                    hard = grid_codes[selected.squeeze(-1)]
+                else:
+                    hard = candidates.gather(-1, selected).squeeze(-1)
                 score = float(loss(decode(hard)))
                 if not torch.isfinite(torch.tensor(score)):
                     raise ValueError("non-finite QQQ GSQ hard objective")

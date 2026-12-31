@@ -897,7 +897,8 @@ def refine_affine_scalar(
         ).float()
         if count == 2**bits:
             codes = torch.arange(count, device=weight.device).float().expand(n, k, count)
-            valid = torch.ones((n, k, count), device=weight.device, dtype=torch.bool)
+            # The full grid is entirely valid; keep no all-true boolean plane.
+            valid = None
         else:
             offsets = torch.tensor([0] + [((-1)**i) * ((i+1)//2) for i in range(1, count)], device=weight.device)
             codes = base_codes.unsqueeze(-1) + offsets
@@ -907,7 +908,8 @@ def refine_affine_scalar(
         # as equally plausible alternatives to adjacent rounding choices. Use
         # the author's quadratic-distance prior, without its random initial
         # perturbation (sampling below already uses the private seeded RNG).
-        logits = (-0.5 * (codes - base_codes.unsqueeze(-1)).square()).requires_grad_()
+        logits = codes - base_codes.unsqueeze(-1)
+        logits.square_().mul_(-0.5).requires_grad_()
         scale_delta = torch.zeros_like(base_scales, requires_grad=config.learn_scales)
         parameters = [logits] + ([scale_delta] if config.learn_scales else [])
         optimizer = torch.optim.Adam(parameters, lr=config.learning_rate)
@@ -939,9 +941,13 @@ def refine_affine_scalar(
         for step in range(config.steps):
             tau = config.temperature_start * (config.temperature_end / config.temperature_start) ** (
                 step / max(config.steps-1, 1))
-            uniform = torch.rand(logits.shape, device=weight.device, generator=rng).clamp_(1e-6, 1-1e-6)
-            noise = -(-uniform.log()).log()
-            probabilities = ((logits.masked_fill(~valid, -torch.inf) + noise) / tau).softmax(-1)
+            noise = torch.rand(logits.shape, device=weight.device, generator=rng)
+            noise.clamp_(1e-6, 1-1e-6)
+            noise.log_().neg_().log_().neg_()
+            scores = logits.clone() if valid is None else logits.masked_fill(~valid, -torch.inf)
+            scores.add_(noise).div_(tau)
+            probabilities = scores.softmax(-1)
+            del scores, noise
             current_scales = base_scales * scale_delta.exp()
             soft_codes = (probabilities * codes).sum(-1)
             objective = loss(current_scales[:, groups] * (soft_codes - zero[:, groups]))
@@ -967,7 +973,9 @@ def refine_affine_scalar(
                 )
                 code_lo = code_lo[:, groups].unsqueeze(-1)
                 code_hi = code_hi[:, groups].unsqueeze(-1)
-                step_valid = valid & (codes >= code_lo) & (codes <= code_hi)
+                step_valid = (codes >= code_lo) & (codes <= code_hi)
+                if valid is not None:
+                    step_valid = valid & step_valid
                 selected = logits.masked_fill(~step_valid, -torch.inf).argmax(-1, keepdim=True)
                 hard_codes = codes.gather(-1, selected).squeeze(-1)
                 hard_codes = hard_codes.clamp(code_lo.squeeze(-1), code_hi.squeeze(-1))

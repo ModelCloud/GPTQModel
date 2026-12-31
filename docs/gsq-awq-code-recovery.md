@@ -67,6 +67,14 @@ uses the FP16 scale the checkpoint stores. A row with a non-finite replay or
 an out-of-grid recovered code is ineligible, and a failed trial keeps the
 initializer tensor verbatim.
 
+The candidate relaxation in `refine_affine_scalar` now owns one FP32 work
+plane per step: it omits the all-true validity plane on a full grid, applies
+the Gumbel noise and temperature scaling in place, and releases the noise and
+score planes before backward. The selected codes, learned scales, scores and
+histories remain bitwise identical to the previous out-of-place form; see
+[GSQ local-refinement candidate scratch](kernel-scratch-lifecycle.md#gsq-local-refinement-candidate-scratch)
+for the before/after measurements.
+
 ## Before and after
 
 | Mechanism and previous location | Previous behavior | Current contract |
