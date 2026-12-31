@@ -15049,6 +15049,145 @@ The regression tests are in
 benchmark is
 [scripts/bench_awq_search_memory.py](../scripts/bench_awq_search_memory.py).
 
+## AWQ symmetric search staging and bound precheck scratch
+
+`AWQProcessor._compute_best_scale` scores the 20-ratio candidate grid by
+staging each candidate in place on the live linear weight. The default AWQ
+grid is symmetric (`sym=True`), and the old staging path materialized two
+full-weight planes per candidate: `src_view.abs().amax(dim=1)` allocated the
+whole magnitude plane, and `_awq_round_quotient` widened the entire candidate
+to FP32 (FP16/BF16 sources) or a full FP32 result plus FP64 row tiles (FP32
+sources) before copying it back. `_awq_symmetric_bound_flags` also took a full
+`master.detach().abs()` plane once per scaling group to classify whether the
+symmetric overflow guards could be skipped.
+
+Both paths now walk whole flattened group rows in
+`_AWQ_SYMMETRIC_TILE_ELEMENTS` (4,194,304 elements; 16 MiB FP32) tiles. Every
+row's magnitude, scale, optional overflow repair and rounded code are
+independent, so each tile produces bitwise-identical values to the full-plane
+path. When source and destination alias the same live weight, a tile computes
+its quotient before copying into those rows. The bound precheck accumulates
+per-column maxima across row tiles with `torch.maximum`, preserving NaN
+propagation and the conservative flags.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Before: full-plane symmetric search scratch"]
+        W0["weight [out, in]"] --> A0["abs(): full magnitude plane"]
+        A0 --> M0["amax per group"]
+        M0 --> S0["scales; optional repair"]
+        W0 --> Q0["_awq_round_quotient<br/>full FP32 or FP64 plane"]
+        S0 --> Q0
+        Q0 --> D0["copy into dst weight"]
+        M0 --> B0["_awq_symmetric_bound_flags<br/>full abs(master) plane"]
+        B0 --> F0["column max + candidate flags"]
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW["After: bounded symmetric search scratch"]
+        W1["weight [out, in]"] --> T1["row tile <= 4M elements"]
+        T1 --> A1["abs tile + row amax"]
+        A1 --> S1["tile scales; optional repair"]
+        S1 --> Q1["_awq_round_quotient tile"]
+        Q1 --> C1["copy into dst tile"]
+        C1 --> G1["optional clamp; multiply scales"]
+        G1 --> N1{"more rows?"}
+        N1 -- yes --> T1
+        N1 -- no --> OUT1["dst weight"]
+        W1 --> BT1["master row tile <= 4M elements"]
+        BT1 --> BA1["abs tile + column amax"]
+        BA1 --> BM1["maximum accumulator"]
+        BM1 --> BN1{"more rows?"}
+        BN1 -- yes --> BT1
+        BN1 -- no --> BF1["candidate bound flags"]
+    end
+```
+
+| Operation | Before | After |
+| --- | --- | --- |
+| Symmetric staging 4096x4096 FP16 | Full `abs` plane then full 64 MiB FP32 quotient; peak 64.50 MiB | 4M-element row tiles; peak 16.00 MiB |
+| Symmetric staging 16384x4096 FP16/BF16 | Full 256 MiB FP32 quotient; peak 258.00 MiB | 4M-element row tiles; peak 16.00 MiB |
+| Symmetric staging 16384x4096 FP32 | Full FP32 result plus FP64 tiles; peak 268.00 MiB | 4M-element row tiles; peak 24.01 MiB |
+| Bound precheck 16384x4096 FP16/BF16 | Full 128 MiB `abs(master)`; peak 176.01 MiB | Row tiles with `torch.maximum`; peak 24.02 MiB |
+| Bound precheck 16384x4096 FP32 | Full 256 MiB `abs(master)`; peak 352.02 MiB | Row tiles with `torch.maximum`; peak 48.05 MiB |
+| Weights up to 4M elements | Single full-plane call | Same single call (no extra launch) |
+| Selected scales, packed checkpoint, inference kernels | Baseline | Bitwise identical |
+
+Measured on 2026-12-31 on a shared host with an idle RTX 4090
+(`CUDA_VISIBLE_DEVICES=0`), `torch 2.15.0+cu132`, load average 10-28, and 8
+CPU threads for CPU runs. CUDA peak is the synchronized
+`torch.cuda.max_memory_allocated` delta above live inputs; CPU peak is live
+storage from the `TorchDispatchMode` probe. Latency uses the alternating A/B
+protocol in `scripts/bench_ab.py`; CUDA noise floor was 3.0-4.8%, CPU noise
+floor 4.8-9.4%. Commands:
+
+```bash
+CUDA_VISIBLE_DEVICES=0 PYTHONPATH=. /root/venv/bin/python \
+  scripts/bench_awq_search_symmetric_scratch.py --device cuda:0 \
+  --size 4096 --rows 16384 --rounds 6 --iters 10 --skip-infer
+PYTHONPATH=. /root/venv/bin/python \
+  scripts/bench_awq_search_symmetric_scratch.py --device cpu \
+  --size 4096 --rows 4096 --dtypes fp16,fp32 --rounds 4 --iters 3 \
+  --threads 8 --skip-infer
+```
+
+| Device | Operation (shape) | Peak before | Peak after | Latency before | Latency after |
+| --- | --- | ---: | ---: | ---: | ---: |
+| RTX 4090 | staging FP16 (16384x4096) | 258.00 MiB | **16.00 MiB** | 3013.7 us | **1376.1 us** |
+| RTX 4090 | staging BF16 (16384x4096) | 258.00 MiB | **16.00 MiB** | 3015.6 us | **1374.2 us** |
+| RTX 4090 | staging FP32 (16384x4096) | 268.00 MiB | **24.01 MiB** | 5047.0 us | **3644.6 us** |
+| RTX 4090 | bound precheck FP16 (16384x4096) | 176.01 MiB | **24.02 MiB** | 444.3 us | **358.3 us** |
+| RTX 4090 | bound precheck BF16 (16384x4096) | 176.01 MiB | **24.02 MiB** | 443.6 us | **356.8 us** |
+| RTX 4090 | bound precheck FP32 (16384x4096) | 352.02 MiB | **48.05 MiB** | 880.2 us | **501.1 us** |
+| RTX 4090 | staging FP16 (4096x4096) | 64.50 MiB | **16.00 MiB** | 450.4 us | **328.8 us** |
+| RTX 4090 | bound precheck FP16 (4096x4096) | 80.01 MiB | **24.02 MiB** | 69.9 us | 98.2 us |
+| CPU, 8 threads | staging FP16 (4096x4096) | 64.50 MiB | **16.00 MiB** | 23729.2 us | **4441.2 us** |
+| CPU, 8 threads | staging FP32 (4096x4096) | 73.00 MiB | **24.01 MiB** | 33124.4 us | **16408.1 us** |
+| CPU, 8 threads | bound precheck FP16 (4096x4096) | 32.01 MiB | **8.02 MiB** | 5367.5 us | **1470.1 us** |
+| CPU, 8 threads | bound precheck FP32 (4096x4096) | 64.02 MiB | **16.05 MiB** | 8962.6 us | **3157.1 us** |
+
+The 4096x4096 RTX bound precheck runs once per scaling group, so its one-time
+tile loop is amortized across the 20 candidate replays; the larger
+16384x4096 bound precheck is faster after tiling.
+
+Full search parity and peak on one norm + linear group (`--full-search`):
+`width=4096, out=4096, rows=8` went from 112.4 MiB to **56.4 MiB** with
+identical selected scales (sum `4299.347656`) and loss (`0.541441202`);
+`out=16384` went from 258.6 MiB to **24.1 MiB** with identical scales (sum
+`4221.786133`) and loss (`0.552738428`). The 16384 full-search wall medians
+varied 246-544 ms under shared-host load and are not used as a speed claim;
+the interleaved per-function measurements above are the latency evidence.
+
+Inference parity: `AwqTorchLinear` 4096x4096 forward on the same RTX 4090
+measured 0.315 -> 0.323 ms at `M=1` decode, 0.312 -> 0.310 ms at `M=8`, 0.383
+-> 0.381 ms at `M=512` prefill and 0.708 -> 0.710 ms at `M=2048`, with
+identical output checksums on both trees and a 3.0-4.1% noise floor.
+
+Contracts:
+
+- `_pseudo_quantize_tensor_into` writes bitwise-identical values to the old
+  full-plane symmetric path over FP16/BF16/FP32, bits 2/3/4/8, group sizes 128
+  and -1, safe-skip and guarded overflow branches, a supplied `abs_max`, and
+  in-place `src == dst`; the final dtype clamp is unchanged.
+- `_awq_symmetric_bound_flags` returns identical flags for ordinary, overflow,
+  NaN, infinity and empty master weights; small weights retain the single
+  full-plane call.
+- `_AWQ_SYMMETRIC_TILE_ELEMENTS` is a fixed 4M-element budget; no scratch is
+  cached between calls and no dense/dequantized weight cache is added.
+- Inference modules, checkpoint layouts, deterministic selection order and
+  `cutlass_` kernel names are untouched.
+
+The regression is
+[tests/test_awq_search_symmetric_scratch.py](../tests/test_awq_search_symmetric_scratch.py)
+and the benchmark is
+[scripts/bench_awq_search_symmetric_scratch.py](../scripts/bench_awq_search_symmetric_scratch.py).
+On unmodified base `f5b465228`, eight peak assertions fail: staging peak
+64/72 MiB on CPU and CUDA against 28 MiB, and bound-precheck peak
+64/112/128/224 MiB against 56 MiB. The remaining 53 parity and oracle nodes
+pass on base; after the change all 61 nodes pass.
+
 ## EXL3 held-out scoring scratch
 
 `BestOf` scores each candidate with `held_out_error(weight, quantized,
