@@ -1,14 +1,17 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""FocalNet Tiny classification with spatially gated depthwise context."""
+"""FocalNet Tiny features and classification with spatially gated depthwise context."""
 
+from dataclasses import dataclass
+
+import torch
 from torch import nn
 from torch.nn import functional as F
 
 from ..convnext.modeling import ChannelNorm
 from ..donut.modeling import DonutVisionMLP
 from ..model_entry import TypedModelBase
-from ..runtime import ImageClassifierOutput, can_return_tuple
+from ..runtime import ImageClassifierOutput, ModelOutput, can_return_tuple
 from ..segformer.modeling import _pixels, _tokens
 from .checkpoint import normalize_checkpoint_state
 from .configuration import FocalNetConfig
@@ -80,15 +83,23 @@ class FocalEncoder(nn.Module):
             self.stage_ends.add(len(self.layers))
 
     def forward(self, grid, output_hidden_states):
-        states = [_tokens(grid)] if output_hidden_states else []
+        states = [grid] if output_hidden_states else []
         for index, layer in enumerate(self.layers, 1):
             grid = layer(grid)
             if output_hidden_states and index in self.stage_ends:
-                states.append(_tokens(grid))
+                states.append(grid)
         return _tokens(grid), tuple(states) or None
 
 
-class FocalNetForImageClassification(TypedModelBase):
+@dataclass
+class FocalNetOutput(ModelOutput):
+    last_hidden_state: torch.Tensor | None = None
+    pooler_output: torch.Tensor | None = None
+    hidden_states: tuple | None = None
+    reshaped_hidden_states: tuple | None = None
+
+
+class FocalNetBase(TypedModelBase):
     config_class = FocalNetConfig
     main_input_name = "pixel_values"
     input_modalities = ("image",)
@@ -100,17 +111,41 @@ class FocalNetForImageClassification(TypedModelBase):
         self.encoder = FocalEncoder(config)
         width = config.embed_dim << (len(config.depths) - 1)
         self.layernorm = nn.LayerNorm(width, eps=config.layer_norm_eps)
-        self.classifier = nn.Linear(width, config.num_labels)
-        self.post_init()
 
     def get_input_embeddings(self):
         return self.embeddings.projection
+
+    def _features(self, pixel_values, output_hidden_states):
+        pixels = pixel_values.to(dtype=self.get_input_embeddings().weight.dtype)
+        tokens, grids = self.encoder(self.embeddings(pixels), output_hidden_states)
+        tokens = self.layernorm(tokens)
+        return FocalNetOutput(
+            last_hidden_state=tokens,
+            pooler_output=tokens.mean(dim=1),
+            hidden_states=tuple(_tokens(grid) for grid in grids) if grids else None,
+            reshaped_hidden_states=grids,
+        )
+
+
+class FocalNetModel(FocalNetBase):
+    def __init__(self, config):
+        super().__init__(config)
+        self.post_init()
+
+    @can_return_tuple
+    def forward(self, pixel_values, output_hidden_states=False, **kwargs):
+        return self._features(pixel_values, output_hidden_states)
+
+
+class FocalNetForImageClassification(FocalNetBase):
+    def __init__(self, config):
+        super().__init__(config)
+        self.classifier = nn.Linear(self.layernorm.normalized_shape[0], config.num_labels)
+        self.post_init()
 
     @can_return_tuple
     def forward(self, pixel_values, output_hidden_states=False, labels=None, **kwargs):
         if labels is not None:
             raise ValueError("FocalNet supports classifier inference only")
-        pixels = pixel_values.to(dtype=self.get_input_embeddings().weight.dtype)
-        tokens, states = self.encoder(self.embeddings(pixels), output_hidden_states)
-        pooled = self.layernorm(tokens).mean(dim=1)
-        return ImageClassifierOutput(logits=self.classifier(pooled), hidden_states=states)
+        output = self._features(pixel_values, output_hidden_states)
+        return ImageClassifierOutput(logits=self.classifier(output.pooler_output), hidden_states=output.hidden_states)
