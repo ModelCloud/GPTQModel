@@ -280,11 +280,11 @@ NOT_EXECUTED_BLOCKS = {
         "uses placeholder `/path/to/model` checkpoint paths",
     ("docs/leapquant.md", "dce56ec99148"):
         "downloads `Kimi/Kimi-K3`; the prompt is the literal `...`",
-    ("docs/turboquant.md", "f1431454d106"):
+    ("docs/turboquant.md", "872558793322"):
         "downloads `meta-llama/Llama-3.1-8B-Instruct`; the prompt is the literal `...`",
-    ("docs/turboquant.md", "d027f10723e9"):
+    ("docs/turboquant.md", "3d59709c454b"):
         "continuation snippet: `model` is defined in the prose",
-    ("docs/turboquant.md", "2cbff9faf7a1"):
+    ("docs/turboquant.md", "e57cf0a15419"):
         "requires a supplied checkpoint path for SealKV generation",
     ("docs/looper-checkpoint-redesign.md", "282a7298280f"):
         "continuation snippet: `model_id` and `calibration` are defined in the prose",
