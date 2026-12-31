@@ -376,3 +376,18 @@ def test_gb10_native_reducer_matches_chunked_oracle(
         bias=bias,
     )
     torch.testing.assert_close(chunked, expected, rtol=2e-3, atol=2e-3)
+
+
+@CUDA_REQUIRED
+@pytest.mark.parametrize("gated", [False, True])
+def test_gb10_projection_spans_cuda_grid_limit(monkeypatch, gated):
+    """The 65,536th task plane must write the correct row and projection."""
+    monkeypatch.setattr(ftq_gb10, "driver", None)
+    tokens = (65536 // (2 if gated else 1)) * 16
+    n, k, rate = 8, 16, 16
+    args = _cases(tokens, n, k, rate, gated, None)
+    x = torch.randn(tokens, k, device="cuda", dtype=torch.float16)
+    kwargs = {"out_features": n, "rate": rate, "delta": 0.0, "output_dtype": x.dtype, "gated": gated}
+    expected = ftq_gb10.project(torch.cat((x[:16], x[-16:])), *args, **kwargs)
+    out = ftq_gb10.project(x, *args, **kwargs)
+    assert torch.equal(torch.cat((out[:16], out[-16:])), expected)
