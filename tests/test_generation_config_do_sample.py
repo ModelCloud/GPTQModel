@@ -205,3 +205,39 @@ def test_missing_fallback_serializer_propagates_strict_serialization_error(tmp_p
         _save_generation_config(config, str(tmp_path))
 
     assert caught.value is config.error
+
+
+def test_framework_generation_config_serializes_through_save_pretrained(tmp_path):
+    pytest.importorskip("transformers")
+    from transformers import GenerationConfig as FrameworkGenerationConfig
+
+    policy = FrameworkGenerationConfig(
+        max_new_tokens=7,
+        do_sample=True,
+        temperature=0.5,
+        eos_token_id=[1, 2],
+    )
+    assert not callable(getattr(policy, "save", None))
+
+    _save_generation_config(policy, str(tmp_path))
+
+    payload = json.loads((tmp_path / "generation_config.json").read_text(encoding="utf-8"))
+    expected = json.loads(GenerationConfig(
+        max_new_tokens=7,
+        do_sample=True,
+        temperature=0.5,
+        eos_token_id=[1, 2],
+    ).to_json_string())
+    assert payload == expected
+
+
+def test_framework_generation_config_strict_fallback_keeps_declared_policy(tmp_path):
+    pytest.importorskip("transformers")
+    from transformers import GenerationConfig as FrameworkGenerationConfig
+
+    policy = FrameworkGenerationConfig(do_sample=False, temperature=0.5, max_new_tokens=4)
+    _save_generation_config(policy, str(tmp_path))
+
+    payload = json.loads((tmp_path / "generation_config.json").read_text(encoding="utf-8"))
+    assert payload["do_sample"] is False
+    assert payload["temperature"] == 0.5

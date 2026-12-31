@@ -1152,18 +1152,30 @@ def _save_generation_config(generation_config, save_dir: str) -> None:
     Transformers >= 5 refuses to save a config whose sampling-only fields
     contradict a non-sampling ``do_sample``. GPT-QModel preserves the
     checkpoint's declared value, so fall back to the same serializer without
-    that strict check instead of flipping ``do_sample`` on.
+    that strict check instead of flipping ``do_sample`` on. Framework
+    ``GenerationConfig`` objects expose ``save_pretrained`` instead of the
+    package-owned ``save`` method.
     """
-    try:
-        generation_config.save(save_dir)
-        return
-    except ValueError as exc:
-        if "Fix these issues to save the configuration." not in str(exc):
-            raise
-        strict_error = exc
+    save = getattr(generation_config, "save", None)
+    if not callable(save):
+        save = getattr(generation_config, "save_pretrained", None)
+    if callable(save):
+        try:
+            save(save_dir)
+            return
+        except ValueError as exc:
+            if "Fix these issues to save the configuration." not in str(exc):
+                raise
+            strict_error = exc
+    else:
+        strict_error = None
 
     to_json_file = getattr(generation_config, "to_json_file", None)
     if not callable(to_json_file):
+        if strict_error is None:
+            raise AttributeError(
+                f"{type(generation_config).__name__!r} object has no attribute 'save' or 'save_pretrained'"
+            )
         # No fallback serializer: propagate the strict-serialization error
         # instead of a bare `raise` (which has no active exception here and
         # would surface as `RuntimeError: No active exception to reraise`).

@@ -1420,6 +1420,7 @@ def save(
         _normalize_metadata,
         _read_safetensors_weight_map,
         _retire_superseded_weight_shards,
+        _save_generation_config,
         _write_checkpoint_shards,
     )
 
@@ -1441,7 +1442,7 @@ def save(
     model.config.architectures = [model.__class__.__name__]
     model.config.save(dst)
     if model.can_generate():
-        model.generation_config.save(dst)
+        _save_generation_config(model.generation_config, dst)
 
     if state_dict is None:
         state_dict = model.state_dict()

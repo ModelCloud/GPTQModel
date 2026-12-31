@@ -86,6 +86,19 @@ def test_module_replacement_save_writes_the_live_generation_config(tmp_path):
     assert saved["max_new_tokens"] == 23
 
 
+def test_module_replacement_save_writes_a_framework_generation_config(tmp_path):
+    from transformers import GenerationConfig as FrameworkGenerationConfig
+
+    writer = _writer(tmp_path)
+    writer.model.generation_config = FrameworkGenerationConfig(max_new_tokens=23)
+    output = tmp_path / "saved"
+
+    writer.save(dst=output)
+
+    saved = json.loads((output / "generation_config.json").read_text(encoding="utf-8"))
+    assert saved["max_new_tokens"] == 23
+
+
 def test_module_replacement_save_does_not_invent_a_generation_config(tmp_path):
     writer = _writer(tmp_path, model_cls=_DenseModel)
     output = tmp_path / "saved"

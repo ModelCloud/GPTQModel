@@ -12,7 +12,7 @@ from ....quantization.config import FORMAT, METHOD
 from ....reshard import ShardConfig
 from ....utils.model import OffloadTensorRef, TensorSource, streaming_state_dict_to_shards
 from ....utils.offload import _read_safetensors_header
-from ...writer import _torch_dtype_from_safetensors_name
+from ...writer import _save_generation_config, _torch_dtype_from_safetensors_name
 from .checkpoint import _runtime_key
 
 
@@ -79,5 +79,5 @@ def save_checkpoint(wrapper, dst, *, meta, shard: ShardConfig, quantizer):
             (root / filename).write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
         wrapper.tokenizer.save(staging)
         if model.generation_config is not None:
-            model.generation_config.save(staging)
+            _save_generation_config(model.generation_config, staging)
         os.replace(root, destination)
