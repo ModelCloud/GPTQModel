@@ -91,7 +91,8 @@ class VoxtralRealtimeQModel(BaseQModel):
             first = list(islice(iterator, 1))
             if processor_prepared_rows(first) is not None:
                 rows = list(chain(first, iterator))
-            elif not isinstance(rows, _hf_dataset_types()):
+            elif not isinstance(rows, _hf_dataset_types()) or not callable(getattr(rows, "with_format", None)):
+                # A single-pass stream cannot replay the row consumed above.
                 rows = chain(first, iterator)
         prepared = processor_prepared_rows(rows)
         if prepared is not None:

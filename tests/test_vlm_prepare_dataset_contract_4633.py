@@ -266,8 +266,8 @@ def test_voxtral_realtime_preserves_pretokenized_and_processor_rows(container):
     torch.testing.assert_close(batches[0]["input_features"], row["input_features"])
 
 
-@pytest.mark.parametrize("container", ["dataframe", "pandas", "arrow"])
-def test_voxtral_realtime_keeps_tabular_token_rows(container, monkeypatch):
+@pytest.mark.parametrize("container", ["dataframe", "pandas", "arrow", "stream"])
+def test_voxtral_realtime_keeps_token_rows(container, monkeypatch):
     cls = definitions.VoxtralRealtimeQModel
     monkeypatch.setattr(cls, "load_processor", _fail_load_processor, raising=False)
     model = _make_model(cls)
@@ -276,6 +276,11 @@ def test_voxtral_realtime_keeps_tabular_token_rows(container, monkeypatch):
     columns = {"input_ids": tokens, "attention_mask": masks}
     if container == "dataframe":
         dataset = pytest.importorskip("pandas").DataFrame(columns)
+    elif container == "stream":
+        from datashoal import Dataset
+
+        rows = iter([{"input_ids": ids, "attention_mask": mask} for ids, mask in zip(tokens, masks)])
+        dataset = Dataset(lambda: rows)
     else:
         dataset = pytest.importorskip("datasets").Dataset.from_dict(columns).with_format(container)
 
