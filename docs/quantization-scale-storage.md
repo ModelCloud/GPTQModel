@@ -88,11 +88,13 @@ quarter-gigabyte candidate plane. The shrink grid now resolves an unset
 bitwise identical at every budget because candidate order and the strict
 first-minimum rule do not depend on the chunk boundary.
 
-`_mse_normalizer` also folds the candidate axis in chunks of at most 256 KiB of
-candidate-row elements and masks a clone of one chunk in place, instead of
-materializing a masked copy of the whole `[n_candidates, rows]` grid. Its
-per-row power-of-two normalizer and the input `scales` tensor are unchanged.
-See [Quantizer shrink-grid workspace](kernel-scratch-lifecycle.md#quantizer-shrink-grid-workspace)
+`_mse_normalizer` folds the candidate axis in chunks. The shrink-grid path
+targets a quarter of the resolved search budget for the mask and masked values
+in each chunk, clamped between 256 KiB and 8 MiB. A single candidate that exceeds
+the target is processed on its own. The reduction also holds per-row vectors.
+The larger chunks reduce launches on wide grids, and the per-row power-of-two
+normalizer remains bitwise identical. See
+[Quantizer shrink-grid workspace](kernel-scratch-lifecycle.md#quantizer-shrink-grid-workspace)
 for the measured peaks and regression evidence.
 
 ## SmoothMSE residual overflow
