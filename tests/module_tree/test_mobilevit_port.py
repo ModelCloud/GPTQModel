@@ -97,6 +97,19 @@ def test_mobilevit_segmentation_released_layout_and_plan():
         mobilevit_definition(["MobileViTForSemanticSegmentation", "MobileViTForImageClassification"])
 
 
+@pytest.mark.parametrize("setting", ["do_flip_channel_order", "do_flip_channels"])
+def test_mobilevit_channel_order_override(setting, tmp_path):
+    processor = MobileViTImageProcessor(do_resize=False, do_center_crop=False, **{setting: False})
+    processor.save(tmp_path)
+    loaded = MobileViTImageProcessor.load(tmp_path)
+    red = torch.zeros(3, 8, 8, dtype=torch.uint8)
+    red[0] = 255
+    rgb = red.float().unsqueeze(0) / 255
+    flipped = loaded(red, do_flip_channel_order=True, return_tensors="pt").pixel_values
+    torch.testing.assert_close(flipped, rgb.flip(1))
+    torch.testing.assert_close(loaded(red, return_tensors="pt").pixel_values, rgb)
+
+
 def test_mobilevit_channel_order_and_scale():
     red = torch.zeros(3, 288, 300, dtype=torch.uint8)
     red[0] = 255
