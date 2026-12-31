@@ -82,21 +82,10 @@ def test_quantize_config_dispatches_awq_from_format_without_explicit_method():
     assert cfg.sym is False
 
 
-def test_quantize_config_dispatches_awq_ignoring_legacy_gptq_only_kwargs():
-    cfg = QuantizeConfig(
-        method=METHOD.AWQ,
-        format=FORMAT.GEMM,
-        sym=False,
-        act_group_aware=True,
-        fallback=None,
-        damp_percent=0.05,
-        mse=0.0,
-    )
-
-    assert isinstance(cfg, AWQConfig)
-    assert cfg.method == METHOD.AWQ
-    assert cfg.format == FORMAT.GEMM
-    assert cfg.sym is False
+@pytest.mark.parametrize("name,value", [("act_group_aware", True), ("damp_percent", 0.05)])
+def test_awq_rejects_gptq_only_kwargs(name, value):
+    with pytest.raises(TypeError, match=f"AWQConfig.*{name}"):
+        QuantizeConfig(method=METHOD.AWQ, format=FORMAT.GEMM, sym=False, **{name: value})
 
 
 def test_quantize_config_rejects_unknown_constructor_kwargs_with_suggestion():
@@ -104,22 +93,18 @@ def test_quantize_config_rejects_unknown_constructor_kwargs_with_suggestion():
         QuantizeConfig(bits=4, damp_percnt=0.1)
 
 
-def test_quantize_config_warns_when_method_specific_fields_are_dropped(monkeypatch):
-    messages = []
-    monkeypatch.setattr(config_module.log, "warn", messages.append)
+@pytest.mark.parametrize("static_groups", [True, False])
+def test_factory_rejects_foreign_method_options_even_at_defaults(static_groups):
+    with pytest.raises(TypeError, match="AWQConfig.*gptaq.*static_groups"):
+        QuantizeConfig(method=METHOD.AWQ, format=FORMAT.GEMM, static_groups=static_groups, gptaq=True)
 
-    cfg = QuantizeConfig(
-        method=METHOD.AWQ,
-        format=FORMAT.GEMM,
-        static_groups=True,
-        gptaq=True,
-    )
 
+def test_checkpoint_reader_filters_foreign_method_options():
+    payload = {"quant_method": "awq", "format": "gemm", "bits": 4, "static_groups": True}
+    cfg = QuantizeConfig.from_quant_config(payload)
     assert isinstance(cfg, AWQConfig)
-    assert any(
-        "does not accept" in message and "static_groups" in message and "gptaq" in message
-        for message in messages
-    )
+    assert not hasattr(cfg, "static_groups")
+    assert payload["static_groups"] is True
 
 
 def test_from_quant_config_remains_lenient_for_legacy_checkpoint_json():

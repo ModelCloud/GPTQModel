@@ -247,15 +247,9 @@ def test_other_gptq_subclasses_reject_osaq(config_cls):
         config_cls(bits=4, group_size=128, osaq=OSAQConfig())
 
 
-def test_non_gptq_awq_methods_drop_osaq():
-    config = QuantizeConfig(
-        method="paro",
-        bits=4,
-        group_size=128,
-        osaq=OSAQConfig(),
-    )
-
-    assert not hasattr(config, "osaq")
+def test_paro_rejects_osaq():
+    with pytest.raises(TypeError, match="ParoConfig.*osaq"):
+        QuantizeConfig(method="paro", bits=4, group_size=128, osaq=OSAQConfig())
 
 
 def test_legacy_unsupported_method_checkpoint_drops_osaq():

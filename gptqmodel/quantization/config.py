@@ -8030,16 +8030,11 @@ def _validate_quantize_config_factory_kwargs(target_cls, payload: Dict[str, Any]
             f"`{target_cls.__name__}` cannot use it."
         )
     target_field_names = {field.name for field in fields(target_cls)}
-    ignored = sorted(
-        key
-        for key in payload
-        if key not in target_field_names and key not in _QUANTIZE_CONFIG_CONSTRUCTOR_ONLY_KEYS
-    )
-    if ignored:
-        log.warn(
-            f"QuantizeConfig: `{target_cls.__name__}` does not accept {ignored}; "
-            "these settings belong to another quantization method and are ignored. "
-            "Use the matching concrete config class to set them."
+    foreign = sorted(payload.keys() - target_field_names - _QUANTIZE_CONFIG_CONSTRUCTOR_ONLY_KEYS)
+    if foreign:
+        raise TypeError(
+            f"QuantizeConfig: `{target_cls.__name__}` does not accept {foreign}. "
+            "Use the matching quantization method or remove these settings."
         )
 
 
