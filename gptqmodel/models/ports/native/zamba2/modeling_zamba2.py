@@ -6,7 +6,8 @@ import torch
 from torch import nn
 
 from gptqmodel_torch.activations import ACT2FN
-from gptqmodel_torch.mamba2_ops import gated_rms_norm, selective_scan
+from gptqmodel_torch.mamba2_ops import selective_scan
+from gptqmodel_torch.norm import gated_rms_norm, scan_gate_output
 
 from ...dbrx_ops import apply_rotary_pos_emb, eager_attn_forward
 from ...runtime import ALL_ATTN_FUNCTIONS, GradientCheckpointingLayer
@@ -82,7 +83,7 @@ class Zamba2MambaMixer(nn.Module):
         )
         if cache is not None:
             cache.update_recurrent_state(state, self.layer_idx)
-        return self.out_proj(self.norm(y.flatten(-2), gate).to(hidden_states.dtype))
+        return self.out_proj(scan_gate_output(y, gate, self.norm, hidden_states.dtype))
 
 
 class Zamba2RotaryEmbedding(mistral.MistralRotaryEmbedding):

@@ -4,6 +4,8 @@
 import torch
 from torch import nn
 
+from gptqmodel_torch.feature_norm import global_response_norm
+
 from ..donut.modeling import DonutVisionMLP
 from ..model_entry import TypedModelBase
 from ..runtime import ImageClassifierOutput, can_return_tuple
@@ -63,9 +65,7 @@ class GlobalResponseNorm(nn.Module):
 
     def forward(self, tokens):
         # Each channel competes with the mean response of the same image.
-        response = torch.linalg.vector_norm(tokens, dim=1, keepdim=True)
-        relative = response / (response.mean(dim=-1, keepdim=True) + 1e-6)
-        return tokens + (self.weight.flatten() * (tokens * relative) + self.bias.flatten())
+        return global_response_norm(tokens, self.weight, self.bias)
 
 
 class ConvNextV2Block(ConvNextBaseBlock):

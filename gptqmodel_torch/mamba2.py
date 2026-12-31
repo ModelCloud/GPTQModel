@@ -9,7 +9,8 @@ from torch import nn
 
 from .llama import _positive_int, packed_linear
 from .mamba import StandaloneMamba, _convolve
-from .mamba2_ops import gated_rms_norm, selective_scan
+from .mamba2_ops import selective_scan
+from .norm import gated_rms_norm, scan_gate_output
 
 
 class _Mixer(nn.Module):
@@ -85,8 +86,7 @@ class _Mixer(nn.Module):
         )
         if cache is not None:
             cache.update_recurrent_state(state, self.index)
-        y = y.flatten(-2)
-        return self.out_proj(self.gate_output(y, gate).to(hidden.dtype))
+        return self.out_proj(scan_gate_output(y, gate, self.gate_output, hidden.dtype))
 
 
 class StandaloneMamba2(StandaloneMamba):

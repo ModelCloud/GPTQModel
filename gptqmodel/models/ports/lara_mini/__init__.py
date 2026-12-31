@@ -8,6 +8,7 @@ from torch.nn import functional as F
 
 from gptqmodel_torch.deltanet_config import LaraDeltaNetConfig
 from gptqmodel_torch.llama_layers import Float32GainRMSNorm
+from gptqmodel_torch.nn import rms_norm
 
 from ..configuration import ModelingConfig
 from ..configuration_group import GroupedConfigMixin
@@ -50,13 +51,9 @@ class LaraMiniRMSNormGated(nn.Module):
         self.activation = "silu"
 
     def forward(self, hidden_states, gate=None):
-        input_dtype = hidden_states.dtype
-        hidden_states = hidden_states.float()
-        variance = hidden_states.pow(2).mean(-1, keepdim=True)
-        hidden_states = hidden_states * torch.rsqrt(variance + self.variance_epsilon)
-        hidden_states = self.weight.float() * hidden_states
-        hidden_states = hidden_states * F.silu(gate.float())
-        return hidden_states.to(input_dtype)
+        values = self.weight.float() * rms_norm(hidden_states.float(), self.variance_epsilon)
+        values = values * F.silu(gate.float())
+        return values.to(hidden_states.dtype)
 
     def extra_repr(self):
         return f"{tuple(self.weight.shape)}, eps={self.variance_epsilon}"

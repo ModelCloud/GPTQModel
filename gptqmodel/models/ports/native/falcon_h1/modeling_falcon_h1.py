@@ -7,6 +7,7 @@ from torch import nn
 from torch.nn import functional as F
 
 from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.norm import gated_rms_norm, scan_gate_output, scan_precision
 
 from ...runtime import (
     ALL_ATTN_FUNCTIONS,
@@ -93,11 +94,7 @@ class FalconH1RMSNormGated(nn.Module):
         self.before = before
 
     def forward(self, x, z):
-        gate = F.silu(z.float())
-        v = x.float() if self.before else x.float() * gate
-        groups = v.unflatten(-1, (-1, self.group_size))
-        norm = (groups * (groups.square().mean(-1, keepdim=True) + self.eps).rsqrt()).flatten(-2)
-        return (self.weight * norm * (gate if self.before else 1)).to(x.dtype)
+        return gated_rms_norm(x, z, self.weight, self.group_size, self.eps, norm_before_gate=self.before)
 
 
 def _segment_sums(decay):
@@ -212,12 +209,13 @@ class FalconH1Mixer(nn.Module):
         )
         signal = signal.unflatten(-1, (self.num_heads, self.head_dim))
         b, c = (v.unflatten(-1, (self.n_groups, self.ssm_state_size)) for v in (b, c))
-        y, state = _scan(signal, dt, b, c, self, initial)
+        with scan_precision(signal):
+            y, state = _scan(signal, dt, b, c, self, initial)
         if cache is not None:
             cache.update_recurrent_state(state, self.layer_idx)
-        y = y.flatten(-2)
-        y = self.norm(y, gate) if self.config.mamba_rms_norm else y * F.silu(gate)
-        return self.out_proj(y.to(x.dtype))
+        if self.config.mamba_rms_norm:
+            return self.out_proj(scan_gate_output(y, gate, self.norm, x.dtype))
+        return self.out_proj((y.flatten(-2) * F.silu(gate)).to(x.dtype))
 
 
 class FalconH1DecoderLayer(GradientCheckpointingLayer):

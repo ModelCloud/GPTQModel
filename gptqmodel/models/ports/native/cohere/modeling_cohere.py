@@ -6,8 +6,9 @@ import torch
 from torch import nn
 
 from gptqmodel_torch.attention import eager_grouped_attn as eager_attn_forward
-from gptqmodel_torch.attention import repeat_kv
+from gptqmodel_torch.attention import repeat_kv as repeat_kv
 from gptqmodel_torch.nn import rotate_adjacent_pairs as rotate_half
+from gptqmodel_torch.norm import center_last, normalize_rms
 
 from ...residual_paths import lpcd_gqa, lpcd_residual_paths, parallel_residual_paths
 from ...rotary import INTERLEAVED, RotaryEmbedding
@@ -37,9 +38,7 @@ class CohereLayerNorm(nn.Module):
         self.bias = nn.Parameter(torch.zeros(hidden_size)) if bias else None
 
     def forward(self, hidden_states):
-        x = hidden_states.float()
-        centered = x - x.mean(dim=-1, keepdim=True)
-        normalized = centered * torch.rsqrt(centered.square().mean(dim=-1, keepdim=True) + self.variance_epsilon)
+        normalized = normalize_rms(center_last(hidden_states.float()), self.variance_epsilon)
         result = (normalized * self.weight.float()).to(hidden_states.dtype)
         return result if self.bias is None else result + self.bias
 

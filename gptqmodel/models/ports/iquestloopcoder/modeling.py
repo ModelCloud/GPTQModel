@@ -20,6 +20,7 @@ from gptqmodel_torch.iquestloopcoder_ops import (
     split_heads,
 )
 from gptqmodel_torch.model_nodes import describe_text_model, inherit_module_node
+from gptqmodel_torch.nn import rms_norm
 
 from ..model_entry import TypedModelBase
 from ..rotary import RotaryEmbedding
@@ -46,9 +47,7 @@ class _RMSNorm(nn.Module):
         self.eps = eps
 
     def forward(self, hidden):
-        values = hidden.float()
-        normalized = (values * torch.rsqrt(values.square().mean(-1, keepdim=True) + self.eps)).to(hidden.dtype)
-        return self.weight * normalized
+        return self.weight * rms_norm(hidden, self.eps)
 
 
 class QueryGate(nn.Module):

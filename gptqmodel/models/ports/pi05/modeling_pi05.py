@@ -6,6 +6,8 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from gptqmodel_torch.nn import rms_norm
+
 from ..native.auto import NativeModelBase
 from ..native.gemma.modeling_gemma import GemmaAttn, GemmaMLP, GemmaModel, GemmaRotaryEmbedding
 from ..native.siglip.modeling_siglip import SiglipVisionModel
@@ -23,12 +25,10 @@ class PI05AdaptiveNorm(nn.Module):
         self.eps = config.rms_norm_eps
 
     def forward(self, x, condition):
-        input_dtype = x.dtype
-        normalized = x.float()
-        normalized = normalized * torch.rsqrt(normalized.square().mean(-1, keepdim=True) + self.eps)
+        normalized = rms_norm(x.float(), self.eps)
         scale, shift, gate = self.dense(condition)[:, None, :].chunk(3, dim=-1)
         normalized = normalized * (1.0 + scale.float()) + shift.float()
-        return normalized.to(input_dtype), gate.to(input_dtype)
+        return normalized.to(x.dtype), gate.to(x.dtype)
 
 
 class PI05ActionBlock(GradientCheckpointingLayer):
