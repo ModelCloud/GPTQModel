@@ -237,7 +237,7 @@ compatible deployment engine.
 | **[FlatQuant](docs/flatquant.md)** | Block-wise calibration learns a Kronecker-factored input transform with channel scaling and learnable weight and activation clipping. The `flatquant-v1` format stores 2, 3, 4, or 8-bit weight codes, FP16 factors, and optional per-token activation quantization. Load through `GPTQModel.load` on CPU, CUDA and ROCm. |
 | **[DuQuant](docs/duquant.md)** | Calibrated smoothing, block rotations and zigzag permutation distribute activation outliers before 4-bit weight and activation quantization. The `duquant-v1` format stores nibble-packed codes, FP16 metadata and FP16 rotations. Load through `GPTQModel.load` on CPU, CUDA and ROCm. |
 | **[GPTVQ](docs/gptvq.md)** | Hessian-weighted vector quantization with one 4-bit index per pair of weights. Each 8×256 group shares a 16-entry codebook. Load packed `gptvq-d2-v1` checkpoints through `GPTQModel.load` on CPU, CUDA and ROCm. |
-| **[BitsAndBytes](https://github.com/ModelCloud/GPTQModel/wiki/BitsAndBytes)** | NF4/FP4 and INT8 quantization options. |
+| **[BitsAndBytes](https://github.com/ModelCloud/GPTQModel/wiki/BitsAndBytes)** | NF4/FP4 and INT8 quantization options; [4-bit decode and FP16 product-range guard](docs/bitsandbytes-4bit-decode.md). |
 | **[NF12](https://github.com/ModelCloud/GPTQModel/wiki/NF12)** | Lossless BF16 weight compression, distinct from lossy low-bit quantization. |
 | **[NF28 / NF57](gptqmodel_ext/nfx/README.md)** | Bit-exact FP32 and FP64 weight compression with native CPU, CUDA and ROCm projection kernels. |
 

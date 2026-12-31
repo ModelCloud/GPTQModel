@@ -114,6 +114,12 @@ _WIDE_BIAS_MIN_FULL_BYTES = 48 << 20
 _WIDE_BIAS_FP16_DECODE_MAX_ROWS = 4
 _WIDE_BIAS_FP16_DECODE_ALWAYS_ROWS = 2
 _WIDE_BIAS_FP16_DECODE_ROW34_MIN_BYTES = 64 << 20
+# The vendor 4-bit FP16 custom kernel forms individual products in FP16.  For
+# a layer whose weight bound can exceed one, that product can overflow even
+# when the final cancellation is representable.  Tiny row counts use the
+# vendor FP32-activation kernel; larger counts use the same dequantize +
+# F.linear fallback as bitsandbytes, whose GEMM accumulates in FP32.
+_BNB4_FP16_RANGE_GUARD_FP32_MAX_ROWS = 8
 _DTYPE_BYTES = {
     torch.float16: 2,
     torch.bfloat16: 2,
@@ -852,6 +858,7 @@ class BitsAndBytesLinear(WeightOnlyQuantLinear):
         self._cpu_packing_active = False
         self._cpu_packing_disabled = False
         self._int8_dense_disabled = False
+        self._bnb4_fp16_product_range_risky = None
 
         super().__init__(
             bits=bits,
@@ -1021,6 +1028,123 @@ class BitsAndBytesLinear(WeightOnlyQuantLinear):
         self._quant_state_signature = signature
         return self.quant_state
 
+    @staticmethod
+    def _tensor_max_abs(tensor: Optional[torch.Tensor]) -> float:
+        if tensor is None or tensor.numel() == 0:
+            return 0.0
+        return float(tensor.detach().abs().max().item())
+
+    def _update_4bit_product_range(self, quant_state=None) -> None:
+        """Cache whether FP16 products can overflow before cancellation.
+
+        ``quant_state.absmax`` is the per-block scale.  Compressed statistics
+        quantize that scale through a nested codebook, nested scale and offset;
+        the nested metadata gives a conservative bound without expanding the
+        full scale vector.  The bound is computed at ``post_init`` so the
+        forward path has no per-call host synchronization.
+        """
+
+        if not self.is_4bit:
+            self._bnb4_fp16_product_range_risky = False
+            return
+        if self.weight.device.type == "meta":
+            self._bnb4_fp16_product_range_risky = None
+            return
+
+        try:
+            if quant_state is None:
+                quant_state = self._refresh_quant_state()
+            if quant_state is None:
+                self._bnb4_fp16_product_range_risky = None
+                return
+
+            absmax = quant_state.absmax
+            if getattr(quant_state, "code", None) is None or absmax is None:
+                raise ValueError("4-bit state is missing its codebook or scales")
+            code_max = self._tensor_max_abs(quant_state.code)
+            if absmax.dtype == torch.uint8:
+                state2 = getattr(quant_state, "state2", None)
+                if state2 is None:
+                    raise ValueError("compressed 4-bit state is missing state2")
+                offset = getattr(quant_state, "offset", None)
+                offset_abs = (
+                    self._tensor_max_abs(offset)
+                    if isinstance(offset, torch.Tensor)
+                    else abs(float(offset or 0.0))
+                )
+                scale_max = (
+                    self._tensor_max_abs(state2.code)
+                    * self._tensor_max_abs(state2.absmax)
+                    + offset_abs
+                )
+            else:
+                scale_max = self._tensor_max_abs(absmax)
+
+            weight_max = code_max * scale_max
+            fp16_max = torch.finfo(torch.float16).max
+            product_max = weight_max * fp16_max
+            self._bnb4_fp16_product_range_risky = (
+                not math.isfinite(product_max) or product_max > fp16_max
+            )
+        except Exception as exc:
+            # A malformed or not-yet-materialized state must not disable the
+            # guard.  Keep the conservative path until post_init or checkpoint
+            # loading refreshes the metadata.
+            log.debug("bitsandbytes 4-bit range probe failed: %s", exc)
+            self._bnb4_fp16_product_range_risky = True
+
+    def _needs_fp16_product_range_guard(self) -> bool:
+        if self._bnb4_fp16_product_range_risky is None:
+            self._update_4bit_product_range()
+        return bool(self._bnb4_fp16_product_range_risky)
+
+    def _range_safe_4bit_linear(
+        self,
+        x_compute: torch.Tensor,
+        bias: Optional[torch.Tensor],
+        input_dtype: torch.dtype,
+    ) -> Optional[torch.Tensor]:
+        """Route range-risky FP16 4-bit calls through FP32-product arithmetic."""
+
+        if torch.version.hip is not None or self.weight.device.type != "cuda":
+            return None
+        if x_compute.dtype != torch.float16:
+            return None
+        if bias is not None and bias.dtype != torch.float16:
+            return None
+        if not self._needs_fp16_product_range_guard():
+            return None
+
+        rows = x_compute.numel() // self.in_features
+        if rows <= 0:
+            return None
+
+        if torch.is_grad_enabled() and self.weight.requires_grad:
+            return None
+        needs_grad = torch.is_grad_enabled() and (
+            x_compute.requires_grad or (bias is not None and bias.requires_grad)
+        )
+        if not needs_grad and rows < _BNB4_FP16_RANGE_GUARD_FP32_MAX_ROWS:
+            quant_state = self._refresh_quant_state()
+            bnb = import_bitsandbytes()
+            fp32_bias = None if bias is None else bias.to(torch.float32)
+            out = bnb.matmul_4bit(
+                x_compute.to(torch.float32),
+                self.weight,
+                quant_state=quant_state,
+                bias=fp32_bias,
+            )
+            return out.to(input_dtype)
+
+        # Do not let the vendor heuristic choose its shape-dependent FP16
+        # custom kernel for a range-risky layer.  Match the safe fallback:
+        # decode once for this call, then run a GEMM with FP32 accumulation.
+        weight = self.dequantize_weight()
+        if weight.dtype != x_compute.dtype:
+            weight = weight.to(x_compute.dtype)
+        out = torch.nn.functional.linear(x_compute, weight, bias)
+        return out.to(input_dtype)
+
     def _cpu_packing_supported(self, x: torch.Tensor, compute_dtype: torch.dtype) -> bool:
         if self._cpu_packing_disabled or not self.kernel.bitsandbytes_cpu_packed:
             return False
@@ -1178,6 +1302,7 @@ class BitsAndBytesLinear(WeightOnlyQuantLinear):
             error_msgs,
         )
         self._cpu_packing_disabled = False
+        self._bnb4_fp16_product_range_risky = None
 
     def _apply(self, fn, recurse=True):
         self._ensure_unpacked()
@@ -1207,7 +1332,8 @@ class BitsAndBytesLinear(WeightOnlyQuantLinear):
         self._ensure_unpacked()
         super().post_init()
         if self.is_4bit:
-            self._refresh_quant_state(force=True)
+            quant_state = self._refresh_quant_state(force=True)
+            self._update_4bit_product_range(quant_state)
 
     def model_frame_weight_dtype(self) -> Optional[torch.dtype]:
         if self.is_4bit:
@@ -1387,6 +1513,7 @@ class BitsAndBytesLinear(WeightOnlyQuantLinear):
 
         self._ensure_unpacked()
         self._cpu_packing_disabled = False
+        self._bnb4_fp16_product_range_risky = None
         bnb = import_bitsandbytes()
         weight = _apply_optional_smoother(
             to_cpu(_weight_to_matrix(linear)).clone(),
@@ -1526,6 +1653,14 @@ class BitsAndBytesLinear(WeightOnlyQuantLinear):
                             if tiled is not None:
                                 return tiled.to(input_dtype)
                 return linear_wide_bias(x_compute, self.dequantize_weight(), bias).to(input_dtype)
+            if self._bnb4_fp16_product_range_risky is None:
+                self._update_4bit_product_range()
+            if self._bnb4_fp16_product_range_risky:
+                range_safe = self._range_safe_4bit_linear(
+                    x_compute, bias, input_dtype
+                )
+                if range_safe is not None:
+                    return range_safe
             if bias is not None and bias.dtype != compute_dtype:
                 bias = bias.to(compute_dtype)
             if self._cpu_packing_active:
