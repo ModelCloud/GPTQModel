@@ -6536,7 +6536,7 @@ class BaseQModel(nn.Module):
         self.server = OpenAiServer(model=self, api_key=config.api_key, allowed_hosts=config.allowed_hosts,
                                    batching=config.batching, kv=config.kv)
         try:
-            self.server.start(host=config.host, port=config.port, async_mode=config.async_mode)
+            self.server.start(host=config.host, port=config.port, mode=config.mode)
         except BaseException:
             self.serve_shutdown()
             raise

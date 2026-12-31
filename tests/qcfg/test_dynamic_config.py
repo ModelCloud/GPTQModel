@@ -533,11 +533,11 @@ def test_dynamic_large_exact_config_no_pcre_regression():
 
 def test_dynamic_same_content_shares_fingerprint_cache_and_order_does_not():
     first = {
-        "+:^model\\.layers\\.0\\.mlp\\.proj$": {"bits": 2, "nested": {"kind": "a"}},
+        "+:^model\\.layers\\.0\\.mlp\\.proj$": {"bits": 2, "meta": {"kind": "a"}},
         "+:^model\\.layers\\.\\d+\\.mlp\\.proj$": {"bits": 8},
     }
     same = {
-        "+:^model\\.layers\\.0\\.mlp\\.proj$": {"bits": 2, "nested": {"kind": "a"}},
+        "+:^model\\.layers\\.0\\.mlp\\.proj$": {"bits": 2, "meta": {"kind": "a"}},
         "+:^model\\.layers\\.\\d+\\.mlp\\.proj$": {"bits": 8},
     }
     reordered = dict(reversed(list(first.items())))
@@ -556,7 +556,7 @@ def test_dynamic_results_are_defensive_copies_across_equal_configs():
     dynamic = {
         "+:^model\\.layers\\.0\\.mlp\\.proj$": {
             "bits": 2,
-            "nested": {"tag": "original"},
+            "meta": {"tag": "original"},
         }
     }
     cfg_a = QuantizeConfig(dynamic=dynamic, bits=4, group_size=128, sym=False)
@@ -565,16 +565,16 @@ def test_dynamic_results_are_defensive_copies_across_equal_configs():
 
     result_a = cfg_a.dynamic_get(module_name)
     result_a["bits"] = 8
-    result_a["nested"]["tag"] = "changed"
+    result_a["meta"]["tag"] = "changed"
 
     assert cfg_b.dynamic_get(module_name) == {
         "bits": 2,
-        "nested": {"tag": "original"},
+        "meta": {"tag": "original"},
     }
 
-    nested_b = cfg_b.dynamic_get(module_name, "nested")
+    nested_b = cfg_b.dynamic_get(module_name, "meta")
     nested_b["tag"] = "changed-again"
-    assert cfg_a.dynamic_get(module_name, "nested") == {"tag": "original"}
+    assert cfg_a.dynamic_get(module_name, "meta") == {"tag": "original"}
 
 
 def test_dynamic_in_place_nested_mutation_invalidates_regex_snapshot():

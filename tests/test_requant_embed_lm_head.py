@@ -323,7 +323,7 @@ def test_legacy_scale_search_dynamic_key_still_loads_and_is_stripped_on_save():
 
     reloaded = GPTQConfig.from_quant_config(payload)
 
-    assert reloaded.dynamic["model.embed_tokens"]["scale_search"] == "activation"
+    assert "scale_search" not in reloaded.dynamic["model.embed_tokens"]
     resaved = reloaded.to_dict()
     assert "scale_search" not in resaved["dynamic"]["model.embed_tokens"]
 

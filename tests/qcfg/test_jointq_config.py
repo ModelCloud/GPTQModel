@@ -284,8 +284,5 @@ def test_dynamic_jointq_device_round_trips(as_dict):
 
 @pytest.mark.parametrize("value", [True, {}, False, None])
 def test_weight_only_dynamic_jointq(value):
-    if value is False or value is None:
-        assert RTNConfig(dynamic={LAYER: {"jointq": value}}).uses_weight_only_lifecycle()
-    else:
-        with pytest.raises(ValueError, match="jointq.*calibrat"):
-            RTNConfig(dynamic={LAYER: {"jointq": value}})
+    with pytest.raises(TypeError, match="jointq"):
+        RTNConfig(dynamic={LAYER: {"jointq": value}})

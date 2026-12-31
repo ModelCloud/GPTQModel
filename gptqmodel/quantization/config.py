@@ -18,7 +18,7 @@ from collections import OrderedDict
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass, field, fields, is_dataclass, replace
 from enum import Enum
-from functools import total_ordering
+from functools import lru_cache, total_ordering
 from os.path import join
 from typing import Any, Callable, ClassVar, Dict, List, Optional, Tuple, Union, get_args, get_type_hints
 
@@ -6242,6 +6242,9 @@ def resolve_module_config_snapshot(config: "BaseQuantizeConfig", module_name: st
         return ResolvedModuleConfig(module_name, None, False, ())
     with _dynamic_lock_for(dynamic):
         pattern, values = _cached_dynamic_rule(dynamic, module_name)
+        # Rules are mutable. Reject newly inserted fields before setattr on a clone.
+        if isinstance(values, dict) and not values.keys() <= _module_inputs(type(config)):
+            _validate_dynamic_layer_keys(config, pattern, values)
         return ResolvedModuleConfig(
             module_name=module_name,
             source_pattern=pattern,
@@ -7018,23 +7021,16 @@ def _resolve_dynamic_group_size_error() -> str:
 
 _TYPE_HINTS_CACHE: Dict[type, Dict[str, Any]] = {}
 
-#: Keys a ``dynamic`` per-module rule may carry beyond the config field names.
-#: ``fmt`` is the documented legacy alias for ``format``; ``nested`` is an opaque
-#: passthrough whose contents the dynamic fingerprint and defensive-copy paths
-#: preserve verbatim, so it is accepted as-is rather than inspected. The
-#: ``bnb_*`` names are the legacy synonyms ``QUANT_CONFIG_ARG_SYNONYMS`` maps at
-#: the top level; the BnB per-module normalizer still translates them, so the
-#: key check must let them through (#4728).
-_DYNAMIC_LEGACY_KEYS = frozenset(
-    {
-        "nested",
-        # `optimize/requant_embed_lm_head.py` used to publish this no-op knob in
-        # every embed/lm_head override, so checkpoints it wrote carry it. No
-        # quantization config has the field; accept it on load (and strip it on
-        # save) instead of refusing a checkpoint GPT-QModel itself wrote (#5206).
-        "scale_search",
-    }
-)
+@lru_cache(maxsize=256)
+def _recipe_inputs(cls: type) -> frozenset[str]:
+    """Public initializer fields, including extensions on the concrete recipe."""
+    return frozenset(f.name for f in fields(cls) if f.init and not f.name.startswith("_"))
+
+
+@lru_cache(maxsize=256)
+def _module_inputs(cls: type) -> frozenset[str]:
+    # The module kernel snapshot is separate from the run's backend policy.
+    return (_recipe_inputs(cls) - {"dynamic", "method", "runtime", "placement", "offload"}) | {"kernel"}
 
 
 def _resolved_type_hints(cls) -> Dict[str, Any]:
@@ -7099,16 +7095,8 @@ def _numeric_annotated_fields(cls) -> set:
 
 
 def _validate_dynamic_layer_keys(owner, layer_name: str, layer_dict: Mapping) -> None:
-    """Reject unknown keys and uncompilable patterns in one ``dynamic`` rule (#4668).
-
-    A misspelled key used to be accepted, have no effect, and be serialized into
-    the checkpoint, so the saved mixed-precision layout silently differed from
-    the requested one. The allowed set is every field of every known
-    quantization config class plus the legacy aliases, so a checkpoint that
-    carries a field belonging to another backend still loads.
-    """
-
-    allowed = _known_quantize_config_field_names() | _DYNAMIC_LEGACY_KEYS | {"kernel"}
+    """Validate against the actual owner before cloning or writing a rule."""
+    allowed = _module_inputs(type(owner))
     unknown = sorted(key for key in layer_dict if key not in allowed)
     if "exclude_attention_sinks" in unknown:
         # The sink rows are a property of the calibration batch, not of one
@@ -8023,15 +8011,13 @@ def _validate_quantize_config_factory_kwargs(target_cls, payload: Dict[str, Any]
             + f". `{target_cls.__name__}` accepts fields from the quantization config classes."
         )
 
-    # Include init=False fields: the concrete class owns and normalises them,
-    # so passing one back from `to_dict` is not a foreign-method setting.
     if payload.get("feed") is not None and not issubclass(target_cls, GPTQConfig):
         raise ValueError(
             "QuantizeConfig: `feed` is only supported for GPTQ; "
             f"`{target_cls.__name__}` cannot use it."
         )
-    target_field_names = {field.name for field in fields(target_cls)}
-    foreign = sorted(payload.keys() - target_field_names - _QUANTIZE_CONFIG_CONSTRUCTOR_ONLY_KEYS)
+    # method selects the concrete class even when it is fixed on the result (GGUF).
+    foreign = sorted(payload.keys() - _recipe_inputs(target_cls) - _QUANTIZE_CONFIG_CONSTRUCTOR_ONLY_KEYS - {"method"})
     if foreign:
         raise TypeError(
             f"QuantizeConfig: `{target_cls.__name__}` does not accept {foreign}. "
@@ -11059,6 +11045,11 @@ class BaseQuantizeConfig(metaclass=QuantizeConfigMeta):
         # Early AWQ checkpoints could carry the default GPTQ format marker.
         if issubclass(target_cls, AWQConfig) and normalized.get(FORMAT_FIELD_CODE) == FORMAT.GPTQ:
             normalized[FORMAT_FIELD_CODE] = FORMAT.GEMM
+        # Strip the obsolete embed option only when the recipe has no scale_search field.
+        if isinstance(dynamic, Mapping) and "scale_search" not in _module_inputs(target_cls):
+            for rule in normalized["dynamic"].values():
+                if isinstance(rule, dict):
+                    rule.pop("scale_search", None)
         normalized = _drop_unapplied_smoothers(normalized, target_cls)
         normalized = _drop_unapplied_options(normalized, target_cls)
         if (
@@ -11249,8 +11240,6 @@ class BaseQuantizeConfig(metaclass=QuantizeConfigMeta):
                 # silently and only failed on the next `GPTQModel.load()`.
                 _validate_dynamic_layer_keys(self, layer_name, overrides)
                 overrides.pop("adapter", None)
-                # No-op keys written by older tools must not propagate.
-                overrides.pop("scale_search", None)
                 for key, value in overrides.items():
                     if key == "bits":
                         overrides[key] = serialize_quant_bits(value)
@@ -19729,9 +19718,6 @@ class GGUFConfig(PreProcessorConfig):
                 raise ValueError(
                     f"QuantizeConfig: Layer `{layer_name}` only support quantization of `{valid_bit_widths}` bits."
                 )
-
-        if "group_size" in layer_dict and layer_dict["group_size"] != -1 and layer_dict["group_size"] <= 0:
-            raise ValueError(_resolve_dynamic_group_size_error())
 
     def __post_init__(self):
         self._normalize_preprocessor_state()
