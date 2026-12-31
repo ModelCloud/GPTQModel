@@ -129,6 +129,8 @@ class ConvNextBase(TypedModelBase):
 
 
 class ConvNextModel(ConvNextBase):
+    _keys_to_ignore_on_load_unexpected = [r"^classifier\.(weight|bias)$"]
+
     def __init__(self, config):
         super().__init__(config)
         self.post_init()

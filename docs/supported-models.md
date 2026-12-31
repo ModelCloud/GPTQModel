@@ -1550,6 +1550,10 @@ has shape `[batch, 768, 7, 7]` and `model(**inputs).pooler_output`
 contains 768 normalized features per image. The same 36 projections are
 eligible for quantization. Reloading a packed encoder preserves both outputs.
 
+To limit packing to the six MLP projections in the final stage, pass
+`dynamic={r"-:^encoder[.]layers[.]([0-9]|1[0-4])[.]": {}}` to `GPTQConfig`
+or `AWQConfig`. This leaves blocks 0 through 14 dense.
+
 ### DeiT Tiny Distilled
 
 [DeiT Tiny Distilled Patch16 224](https://huggingface.co/facebook/deit-tiny-distilled-patch16-224/tree/488ad407f8f6bcfc79829ece3507658c46d15563)

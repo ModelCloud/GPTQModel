@@ -165,7 +165,7 @@ def test_convnext_packed_reload(tmp_path, method, config_cls, model_cls):
         (ConvNextV2Config, ConvNextV2ForImageClassification, ConvNextV2Model),
     ],
 )
-def test_convnext_feature_dispatch(tmp_path, config_cls, classifier_cls, feature_cls):
+def test_convnext_feature_dispatch(tmp_path, caplog, config_cls, classifier_cls, feature_cls):
     from gptqmodel.models.ports.native.auto import MODEL_MAPPING
 
     assert MODEL_MAPPING[config_cls.model_type] is feature_cls
@@ -183,6 +183,8 @@ def test_convnext_feature_dispatch(tmp_path, config_cls, classifier_cls, feature
         dtypes=DtypeConfig(compute=torch.float32),
     )
     assert type(features.model) is feature_cls
+    assert "classifier.weight" not in caplog.text
+    assert "classifier.bias" not in caplog.text
     assert not hasattr(features.model, "classifier")
     image = torch.randn(2, 3, 64, 96)
     with torch.inference_mode():
