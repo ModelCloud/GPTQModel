@@ -372,3 +372,20 @@ def test_blip_half_precision_matches_reference(dtype):
     actual = model(**inputs)
     for name in ("logits", "image_embeds", "attentions"):
         torch.testing.assert_close(getattr(actual, name), getattr(expected, name), atol=0, rtol=0)
+
+
+@torch.no_grad()
+def test_vqa_ignored_answer_labels_are_not_embedded():
+    model = BlipForQuestionAnswering(BlipConfig(**vqa_config())).eval()
+    labels = torch.tensor([[5, 12, 3], [5, 3, -100]])
+    inputs = {
+        "input_ids": torch.tensor([[2, 7, 3], [2, 11, 3]]),
+        "pixel_values": torch.randn(2, 3, 16, 16),
+        "decoder_attention_mask": labels.ne(-100),
+        "labels": labels,
+    }
+    expected = model(**inputs, decoder_input_ids=labels.masked_fill(labels == -100, 0))
+    actual = model(**inputs)
+    torch.testing.assert_close(actual.logits, expected.logits)
+    torch.testing.assert_close(actual.loss, expected.loss)
+    assert labels[1, -1] == -100
