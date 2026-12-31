@@ -32,6 +32,31 @@ tensors' values and dtypes, including BF16 tensors outside the FP16 range.
 The packed-weight decode and NVFP4 post-init packing scratch are bounded as
 described in [W4A nibble decode and NVFP4 weight packing](kernel-scratch-lifecycle.md#w4a-nibble-decode-and-nvfp4-weight-packing).
 
+### Native strided operands
+
+The native W4A packers, prepacked FP8 GEMM and NVFP4 pack/decode kernels read
+strided operands directly instead of copying them contiguous.  Row-strided and
+padded operands, scales, row scales and bias are consumed in place.  A
+column-strided FP8 activation or prepacked `q`/weight keeps a local contiguous
+staging because its column stride prevents vector loads; the activation
+staging is released before the GEMM output is allocated, and prepacked staging
+never outlives the call.  The contracts and measured peaks are in
+[W4A native strided operand scratch](kernel-scratch-lifecycle.md#w4a-native-strided-operand-scratch).
+
+| Path | Source | Strides consumed |
+| --- | --- | --- |
+| W4A FP8 activation quantizer | [`activation.cu`](../gptqmodel_ext/qqq/activation.cu) via [`_activation_layout.py`](../gptqmodel/nn_modules/qlinear/_activation_layout.py) | Row, column and collapsed outer strides from the activation view |
+| Prepacked FP8 GEMM | [`grouped.cu`](../gptqmodel_ext/fp8/grouped.cu) via [`w4a_cuda.py`](../gptqmodel/nn_modules/qlinear/w4a_cuda.py) | `q` row/column, E4M3 or packed weight row/column, group-scale row/column, row-scale and bias element strides |
+| NVFP4 activation pack | [`nvfp4_pack.cu`](../gptqmodel_ext/fp8/nvfp4_pack.cu) via [`w4a_nvfp4_cuda.py`](../gptqmodel/nn_modules/qlinear/w4a_nvfp4_cuda.py) | Input row and column strides; packed codes and swizzled scales remain dense |
+| NVFP4 decode | [`nvfp4.cu`](../gptqmodel_ext/fp8/nvfp4.cu) via [`w4a_nvfp4_cuda.py`](../gptqmodel/nn_modules/qlinear/w4a_nvfp4_cuda.py) | Packed-code row/column and swizzled-scale group/column strides |
+
+The packed codes, scales, row scales, bias and outputs are bitwise identical
+to the previous contiguous path, and the prepacked GEMM also matches an
+independent FP32 Torch group-wise oracle.  [Tests](../tests/kernels/test_w4a_strided_scratch.py)
+and [`scripts/bench_w4a_strided_scratch.py`](../scripts/bench_w4a_strided_scratch.py)
+cover decode- and prefill-sized padded, column-strided, permuted and
+higher-rank views.
+
 During GPTQ calibration, W4A replay runs each dense projection in FP32 against
 the model-dtype weight.  The replay entry points stage that weight in bounded
 output-column FP32 tiles instead of casting the whole layer at once, so a

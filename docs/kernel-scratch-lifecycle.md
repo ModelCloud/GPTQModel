@@ -3788,6 +3788,114 @@ The NVFP4 `post_init` packing path is pure Torch and was measured on SM 89 and
 SM 120; the NVFP4 forward GEMM remains gated to GB10 / SM 12.1 hardware.
 [Tests](../tests/kernels/test_w4a_packing_memory.py).
 
+## W4A native strided operand scratch
+
+The native W4A activation packers, prepacked FP8 GEMM and NVFP4 pack/decode
+kernels used to copy each strided operand into a full contiguous tensor before
+launching.  `activation.cu` already accepted row, column and outer strides, but
+`fp8_pack` and `fp8_linear` materialized `x.contiguous()` first; `grouped.cu`
+assumed dense `q`, weights, scales, row scales and bias; and
+`nvfp4_pack.cu`/`nvfp4.cu` addressed dense rows and scale columns.  The
+contiguous copies were input- or weight-sized and overlapped the output
+allocation.
+
+`_activation_layout.py` now derives the launch layout from tensor strides, and
+the native kernels accept explicit row, column, group and outer strides.  A
+row-strided or padded operand is read directly.  A column-strided FP8
+activation, or column-strided prepacked `q`/weight, keeps the contiguous
+staging the vectorized paths were tuned for because its column stride prevents
+vector loads; activation staging is released before the GEMM output is
+allocated, and prepacked staging is local to the GEMM.  NVFP4 pack and decode
+read row and column strides directly for both padded and column-strided views.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Before: contiguous copies before every launch"]
+        S0["strided activation, q, weight, scales, bias, codes"] --> C0["contiguous() copy"]
+        C0 --> K0["cutlass_w4a_quantize / cutlass_grouped_fp8_gemm / cutlass_nvfp4_pack / cutlass_nvfp4_decode"]
+        K0 --> O0["output or packed payload"]
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW["After: strides passed to the native kernels"]
+        S1["strided operand"] --> D1{"vector-friendly row layout?"}
+        D1 -- "row-strided or padded" --> K1["cutlass_w4a_quantize / cutlass_grouped_fp8_gemm reads strides"]
+        D1 -- "column-strided FP8" --> C1["local contiguous staging"]
+        C1 --> K1
+        S1 --> K2["cutlass_nvfp4_pack / cutlass_nvfp4_decode reads strides"]
+        K1 --> O1["contiguous output or packed payload"]
+        K2 --> O1
+        C1 -. "released before output allocation for fp8_linear" .-> O1
+    end
+```
+
+| Site | Previous transient | Current transient |
+| --- | --- | --- |
+| `fp8_pack` / `fp8_linear` padded or higher-rank row layout | Full `x.contiguous()` copy before quantization | `cutlass_w4a_quantize` reads row, column and outer strides; `q` and the GEMM output are the only full-size allocations |
+| `fp8_pack` / `fp8_linear` column-strided activation | Full contiguous copy, then the quantizer | The vectorized quantizer still stages a contiguous copy; in `fp8_linear` that staging is released before the GEMM output allocation |
+| `fp8_linear_prepacked` row-strided `q`, E4M3 weight and packed INT32 weight | Full contiguous copies of each operand | Vector-friendly row strides are read directly; only column-strided `q` or weight is normalized to contiguous |
+| `fp8_linear_prepacked` scales, row scale and bias | Full contiguous copies of each tensor | Element and row strides are passed directly; `COL_MASK` selects dense column indexing for each operand |
+| `nvfp4_pack_and_swizzle` | Full contiguous copy of `x` | `cutlass_nvfp4_pack` reads row and column strides; packed codes and swizzled scales remain dense |
+| `nvfp4_decode` | Full contiguous copies of `codes` and `scales` | `cutlass_nvfp4_decode` reads code row/column and scale group/column strides; output remains dense |
+
+Measured with
+[`scripts/bench_w4a_strided_scratch.py`](../scripts/bench_w4a_strided_scratch.py),
+which uses the alternating protocol in `scripts/bench_ab.py`.  On an idle RTX
+4090 (SM 89, GPU 3, torch 2.15.0+cu132, CUDA 13.2) with `width=4096`,
+`out=4096`, 12 rounds of 30 iterations and an A/A noise floor of 3.0%, peak is
+the `torch.cuda.max_memory_allocated` delta above preallocated operands and
+latency is the alternating median:
+
+```bash
+CUDA_DEVICE_ORDER=PCI_BUS_ID CUDA_VISIBLE_DEVICES=3 PYTHONPATH=. \
+  /root/venv/bin/python scripts/bench_w4a_strided_scratch.py \
+  --rounds 12 --iters 30
+```
+
+| Operation | M | Before peak | After peak | Before median | After median |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `fp8_pack` padded rows | 16 | 0.19 MiB | 0.06 MiB | 22.8 us | 21.2 us |
+| `fp8_pack` padded rows | 2048 | 24.01 MiB | 8.01 MiB | 27.8 us | 26.2 us |
+| `fp8_pack` column-strided | 16 | 0.19 MiB | 0.19 MiB | 22.9 us | 22.7 us |
+| `fp8_pack` column-strided | 2048 | 24.01 MiB | 24.01 MiB | 27.7 us | 28.8 us |
+| `fp8_linear` padded rows | 16 | 0.31 MiB | 0.19 MiB | 60.9 us | 59.3 us |
+| `fp8_linear` padded rows | 2048 | 40.01 MiB | 24.01 MiB | 639.5 us | 635.5 us |
+| `fp8_linear` column-strided | 16 | 0.31 MiB | 0.19 MiB | 61.2 us | 61.4 us |
+| `fp8_linear` column-strided | 2048 | 40.01 MiB | 24.01 MiB | 656.3 us | 636.5 us |
+| `fp8_linear_prepacked` row-strided `q` | 16 | 0.19 MiB | 0.12 MiB | 46.8 us | 41.9 us |
+| `fp8_linear_prepacked` row-strided `q` | 2048 | 24.00 MiB | 16.00 MiB | 607.8 us | 575.5 us |
+| `fp8_linear_prepacked` row-strided weight | 16 | 16.12 MiB | 0.12 MiB | 56.7 us | 43.7 us |
+| `fp8_linear_prepacked` row-strided weight | 2048 | 32.00 MiB | 16.00 MiB | 621.9 us | 622.2 us |
+| `fp8_linear_prepacked` row-strided packed weight | 16 | 8.12 MiB | 0.12 MiB | 64.4 us | 61.7 us |
+| `fp8_linear_prepacked` row-strided packed weight | 2048 | 24.00 MiB | 16.00 MiB | 524.8 us | 525.8 us |
+| `fp8_linear_prepacked` strided scales, row scale and bias | 16 | 0.64 MiB | 0.12 MiB | 54.3 us | 45.0 us |
+| `fp8_linear_prepacked` strided scales, row scale and bias | 2048 | 16.52 MiB | 16.00 MiB | 625.6 us | 630.1 us |
+| `nvfp4_pack` padded rows | 16 | 0.19 MiB | 0.06 MiB | 24.8 us | 20.1 us |
+| `nvfp4_pack` padded rows | 2048 | 20.50 MiB | 4.50 MiB | 158.8 us | 154.5 us |
+| `nvfp4_pack` column-strided | 16 | 0.19 MiB | 0.06 MiB | 24.8 us | 20.1 us |
+| `nvfp4_pack` column-strided | 2048 | 20.50 MiB | 4.50 MiB | 155.0 us | 151.0 us |
+| `nvfp4_decode` strided codes and scales | 16 | 0.19 MiB | 0.12 MiB | 24.1 us | 15.1 us |
+| `nvfp4_decode` strided codes and scales | 2048 | 20.50 MiB | 16.00 MiB | 30.5 us | 22.7 us |
+| `W4AFP8Linear` padded rows | 16 | 0.31 MiB | 0.19 MiB | 95.6 us | 95.9 us |
+| `W4AFP8Linear` padded rows | 2048 | 56.01 MiB | 40.01 MiB | 658.3 us | 661.1 us |
+
+The `fp8_pack` column-strided arm keeps the pre-existing contiguous staging
+path, so its peak is unchanged; its 2048-row latency difference is within the
+observed run-to-run spread.  The same peaks were reproduced on an idle RTX 5090
+(SM 120, GPU 2); its small-M latency run had a 42.5% A/A noise floor, so only
+the peaks and the large-M unchanged latency are reported there.
+
+The packed E4M3 codes, E2M1 codes, scales, row scales, bias and outputs are
+bitwise identical to the previous contiguous path, and the prepacked GEMM also
+matches an independent FP32 Torch group-wise oracle.  The forward dtype
+contract, `cutlass_` kernel prefixes, deterministic ordering and persistent
+cache policy are unchanged, and there are no environment switches.
+[Tests](../tests/kernels/test_w4a_strided_scratch.py)
+cover padded, column-strided, permuted three-dimensional, higher-rank and
+combined-strided operands on both decode- and prefill-sized batches.
+
 ## W4A NVFP4 portable fallback scratch
 
 The native W4A NVFP4 decode and group-accumulation kernels
@@ -20275,6 +20383,11 @@ Scratch contract:
 - W4A nibble decode writes one uint8 plane directly, and NVFP4 weight packing
   fills preallocated E2M1 planes in bounded output-column tiles; no full-layer
   FP32/INT64 scratch or redundant contiguous copy survives the call.
+- Row-strided W4A activations, weights, scales, row scales and bias are read in
+  place by the native packers, prepacked FP8 GEMM and NVFP4 pack/decode
+  kernels; column-strided FP8 activation staging is released before the GEMM
+  output is allocated and column-strided prepacked operands keep only local
+  contiguous staging, so no copy survives the forward.
 - The W4A NVFP4 portable decode and group-accumulation fallbacks process
   bounded row chunks (128-row-aligned for decode) into caller-owned outputs;
   their old full-output FP32 value, product and total planes do not survive,
