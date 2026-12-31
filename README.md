@@ -1011,9 +1011,9 @@ The guide also covers multimodal requests and model-specific outputs.
 
 Paging stores KV in fixed-size blocks. Radix matching lets requests on the
 same dispatcher share complete pages and fork matching dense prefixes.
-Set `max_prefix_pages=0` to disable reuse while keeping paging. Dense KV is
-the default. Pass `kv_cache=PagedKVConfig(quantize=True)` to select SealKV
-K4V4 on supported text decoders. Use `batcher.cache_stats()` to see hits,
+Pass `kv=KVCacheConfig(backend="paged", radix=RadixConfig(), quant=SealKVConfig())`
+to select prefix reuse and SealKV K4V4 on supported text decoders. Omit
+`quant` for dense storage or omit `radix` to disable reuse. Use `batcher.cache_stats()` to see hits,
 reused tokens, evictions and storage savings.
 [KV caching, configuration and examples](docs/continuous-decoding.md#kv-caching)
 

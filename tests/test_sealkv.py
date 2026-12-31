@@ -2419,12 +2419,14 @@ def test_full_tail_seal_does_not_materialize_a_shifted_tail(batch):
 
 
 def test_sealkv_dynamic_feature_scope_and_precedence():
+    from gptqmodel.utils.sealkv import sealkv_for_module
+
     policy = SealKVConfig(bits=KVBitsConfig(2, 2), codebook="cptc-rate2", two_direction_fit=True, dynamic={
         r"-:model\.layers\.1\.self_attn$": {},
         r"+:model\.layers\.[12]\.self_attn$": {"balance": True},
     })
     for i, expected in enumerate(((False, True), (False, False), (True, True))):
-        layer = policy.for_module(f"model.layers.{i}.self_attn")
+        layer = sealkv_for_module(policy, f"model.layers.{i}.self_attn")
         assert (layer.balance, layer.two_direction_fit) == expected
         assert layer.dynamic is None
         assert layer.bits == KVBitsConfig(2, 2)

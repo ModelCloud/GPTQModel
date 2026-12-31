@@ -27,7 +27,6 @@ import pcre
 import torch
 import torch.nn as nn
 
-from gptqmodel_torch.paged_kv import PagedKVConfig
 from gptqmodel_torch.tokenization import Tokenicer, render_chat
 
 from .. import DEVICE_THREAD_POOL
@@ -133,6 +132,7 @@ from ..utils.fd_limit import ensure_nofile_limit
 from ..utils.host import module_to_cpu
 from ..utils.importer import _dynamic_bits_supported, select_quant_linear
 from ..utils.kv_cache import KVCacheEstimate, estimate_kv_cache
+from ..utils.kv_policy import KVCacheConfig, generate_paged, resolve_kv
 from ..utils.loading import (
     CheckpointSelection,
     autofix_model_config,
@@ -1972,6 +1972,7 @@ class _UnsupportedModelLoader:
 
 
 class BaseQModel(nn.Module):
+    kv_config: KVCacheConfig | None = None
     TRAITS: frozenset[TRAIT] = frozenset()
     SUPPORTS: frozenset[FEATURE] = frozenset()
 
@@ -5976,18 +5977,27 @@ class BaseQModel(nn.Module):
             merged["disable_compile"] = True
         return merged
 
-    def _prepare_kv_quant_cache(self, kwargs: Dict[str, Any]) -> Dict[str, Any]:
+    def _prepare_kv_quant_cache(self, kwargs: Dict[str, Any], policy=None) -> Dict[str, Any]:
         """Return generation kwargs with the selected packed KV cache injected.
 
-        The policy is runtime state (``self.kv_quant``), so a fresh packed cache
+        The policy is runtime state (``self.kv_config``), so a fresh packed cache
         is built for every call that does not already carry one.  Generation
         paths that cannot keep the packed cache authoritative fail here instead
         of silently falling back to a dense cache.
         """
 
-        config = getattr(self, "kv_quant", None)
-        if config is None:
+        policy = resolve_kv(self, policy)
+        if policy is None:
             return kwargs
+        config = policy.quant
+        if config is None:
+            if kwargs.get("use_cache") is False:
+                return kwargs
+            if kwargs.get("cache_implementation") not in (None, policy.backend):
+                raise ValueError("cache_implementation conflicts with kv.backend")
+            if kwargs.get("cache") is not None:
+                raise ValueError("Do not combine an explicit cache with a dense KV policy")
+            return {**kwargs, "cache_implementation": policy.backend}
         if getattr(self, "_mlx_runtime", False):
             return kwargs
         if getattr(self, "_runtime_generate", None) is not None:
@@ -6069,13 +6079,13 @@ class BaseQModel(nn.Module):
             merged["cache_implementation"] = None
         return merged
 
-    def continuous_batcher(self, **kwargs):
+    def continuous_batcher(self, *, kv: KVCacheConfig | None = None, **kwargs):
         """Start a continuous generation worker for this model."""
         from gptqmodel_torch.dispatch import ContinuousBatcher
         from gptqmodel_torch.musicgen_dispatch import MusicgenBatcher, MusicgenDispatch
         from gptqmodel_torch.speech_dispatch import SpeechBatcher, SpeechDispatch
 
-        dispatcher = self.continuous_dispatch(**kwargs)
+        dispatcher = self.continuous_dispatch(kv=kv, **kwargs)
         if isinstance(dispatcher, MusicgenDispatch):
             return MusicgenBatcher(dispatcher)
         if isinstance(dispatcher, SpeechDispatch):
@@ -6083,7 +6093,7 @@ class BaseQModel(nn.Module):
         return ContinuousBatcher(dispatcher)
 
     def continuous_dispatch(
-        self, *, page_size=16, max_batch_size=8, max_prefix_pages=256, generation_kwargs=None, kv_cache: PagedKVConfig | None = None,
+        self, *, max_batch_size=8, generation_kwargs=None, kv: KVCacheConfig | None = None,
         group_adapters: bool = False,
     ):
         """Schedule native decoding with model-specific cache and generation semantics."""
@@ -6098,24 +6108,7 @@ class BaseQModel(nn.Module):
         model = self.model
         if model.training:
             raise ValueError("Continuous inference requires evaluation mode")
-        if kv_cache is not None and not isinstance(kv_cache, PagedKVConfig):
-            raise TypeError("kv_cache must be a PagedKVConfig")
-        quant = getattr(self, "kv_quant", None)
-        if quant is not None:
-            from ..utils.sealkv import SealKVConfig
-
-            if not isinstance(quant, SealKVConfig) or quant.balance or quant.dynamic or quant.two_direction_fit:
-                raise ValueError("Paged KV requires plain SealKV without MLX or value-fit options")
-            if kv_cache is None:
-                kv_cache = PagedKVConfig(page_size=page_size, max_prefix_pages=max_prefix_pages)
-                page_size, max_prefix_pages = 16, 256
-            if kv_cache.quantize and (kv_cache.bits, kv_cache.seed, kv_cache.codebook) != (
-                quant.bits, quant.seed, quant.codebook,
-            ):
-                raise ValueError("Conflicting model and paged SealKV policies")
-            kv_cache = dataclasses.replace(kv_cache, quantize=quant.bits, seed=quant.seed, codebook=quant.codebook)
-        if kv_cache and kv_cache.quantize and getattr(self, "state_quant", None) is not None:
-            raise ValueError("Paged SealKV cannot be combined with recurrent-state quantization")
+        policy = resolve_kv(self, kv)
         devices = {tensor.device for tensor in (*model.parameters(), *model.buffers())}
         if len(devices) != 1 or next(iter(devices)).type not in {"cpu", "cuda"} or has_cpu_offload_hooks(model):
             found = ", ".join(sorted(str(device) for device in devices)) or "no tensors"
@@ -6132,17 +6125,17 @@ class BaseQModel(nn.Module):
             )
         device = next(iter(devices))
         diffusion = supports_diffusion_dispatch(model)
-        if kv_cache and (diffusion or model.config.model_type in MUSICGEN_MODEL_TYPES | SPEECH_MODEL_TYPES):
-            raise ValueError("kv_cache requires a paged text dispatcher")
+        if policy and (diffusion or model.config.model_type in MUSICGEN_MODEL_TYPES | SPEECH_MODEL_TYPES):
+            raise ValueError("kv requires a paged text dispatcher")
         if model.config.model_type in MUSICGEN_MODEL_TYPES:
-            return MusicgenDispatch(model, page_size=page_size, max_batch_size=max_batch_size,
+            return MusicgenDispatch(model, max_batch_size=max_batch_size,
                                    generation_kwargs=generation_kwargs, forward_context=model_global_state_lock().reader)
         if generation_kwargs and not diffusion:
             raise ValueError("generation_kwargs is supported by the native diffusion sampler")
         if model.config.model_type in SPEECH_MODEL_TYPES:
             return create_speech_dispatch(model, max_batch_size=max_batch_size, forward_context=model_global_state_lock().reader)
         if diffusion:
-            return DiffusionDispatch(model, page_size=page_size, max_batch_size=max_batch_size,
+            return DiffusionDispatch(model, max_batch_size=max_batch_size,
                                      generation_kwargs=generation_kwargs, forward_context=model_global_state_lock().reader)
 
         adapter = resolve_dispatch_model(model, forward=self.forward)
@@ -6157,12 +6150,12 @@ class BaseQModel(nn.Module):
         conditional = ConditionalDispatchAdapter(model, device=device)
         return ContinuousDispatch(
             adapter if adapter is not None else self.forward, device=device, dtype=model.dtype, vocab_size=getattr(config, "vocab_size", None),
-            layer_count=getattr(config, "num_hidden_layers", 0), conditional=conditional, kv_cache=kv_cache,
+            layer_count=getattr(config, "num_hidden_layers", 0), conditional=conditional, kv=policy,
             model_masks=encoder_decoder or adapter.model_masks, replay_prefix=bool(adapter and adapter.replay_prefix),
             independent_prefix_replay=bool(adapter and adapter.independent_prefix_replay),
             adapter_manager=getattr(self, "adapters", None), group_adapters=group_adapters,
             requires_source=encoder_decoder, full_prefill=getattr(adapter, "full_prefill", False),
-            page_size=page_size, max_batch_size=max_batch_size, max_prefix_pages=max_prefix_pages,
+            max_batch_size=max_batch_size,
             forward_context=model_global_state_lock().reader,
         )
 
@@ -6174,7 +6167,20 @@ class BaseQModel(nn.Module):
         return AdapterManager(self.model)
 
     @_global_state_reader
-    def generate(self, inputs=None, **kwargs):
+    def generate_batch(self, inputs, *args, kv: KVCacheConfig | None = None, **kwargs):
+        policy = resolve_kv(self, kv)
+        if policy is None:
+            return self.model.generate_batch(inputs, *args, **kwargs)
+        if args or policy.backend != "paged":
+            raise ValueError("Native generate_batch requires paged KV and keyword generation options")
+        with torch.inference_mode():
+            return generate_paged(self, inputs, policy, kwargs, batch=True)
+
+    @_global_state_reader
+    def generate(self, inputs=None, *, kv: KVCacheConfig | None = None, **kwargs):
+        policy = resolve_kv(self, kv)
+        if kwargs.get("cache_implementation") == "paged":
+            raise ValueError("Select native paging with kv=KVCacheConfig(backend='paged')")
         # Torch/XLA represents a slice as an in-place view update during graph
         # construction. Inference tensors cannot receive a version counter, so
         # ``torch.inference_mode`` fails before model math on the TT PJRT path.
@@ -6196,6 +6202,8 @@ class BaseQModel(nn.Module):
             generate_context = torch.inference_mode()
         scope = self.adapters.use(kwargs.pop("adapters")) if "adapters" in kwargs else nullcontext()
         with generate_context, scope:
+            if policy is not None and policy.backend == "paged":
+                return generate_paged(self, inputs, policy, kwargs)
             # fix hf generate not applying correct pad token
             pad_token_id = kwargs.get("pad_token_id", None)
             if pad_token_id is None and self.tokenizer:
@@ -6203,7 +6211,7 @@ class BaseQModel(nn.Module):
 
             runtime_generate = getattr(self, "_runtime_generate", None)
             if runtime_generate is not None:
-                kv_config = getattr(self, "kv_quant", None)
+                kv_config = policy.quant if policy else None
                 if kv_config is not None:
                     if not getattr(self, "_mlx_runtime", False):
                         raise ValueError(
@@ -6235,7 +6243,7 @@ class BaseQModel(nn.Module):
                 inputs = inputs.to(_generate_prompt_device(self.model))
                 return self.model.generate(
                     **inputs,
-                    **self._prepare_kv_quant_cache(self._generation_compile_kwargs(kwargs)),
+                    **self._prepare_kv_quant_cache(self._generation_compile_kwargs(kwargs), policy),
                 )
 
             if hasattr(inputs, "get") and not torch.is_tensor(inputs):
@@ -6248,7 +6256,7 @@ class BaseQModel(nn.Module):
                 # policy has to see both sides before it injects a default.
                 return self.model.generate(
                     **self._prepare_kv_quant_cache(
-                        self._generation_compile_kwargs({**inputs, **kwargs})
+                        self._generation_compile_kwargs({**inputs, **kwargs}), policy
                     )
                 )
 
@@ -6260,7 +6268,7 @@ class BaseQModel(nn.Module):
 
             return self.model.generate(
                 inputs=inputs,
-                **self._prepare_kv_quant_cache(self._generation_compile_kwargs(kwargs)),
+                **self._prepare_kv_quant_cache(self._generation_compile_kwargs(kwargs), policy),
             )
 
     def prepare_inputs_for_generation(self, *args, **kwargs):
@@ -6669,7 +6677,7 @@ class BaseQModel(nn.Module):
         if config is not None and not isinstance(config, LeapQuantConfig):
             raise TypeError(f"state_quant must be a LeapQuantConfig or None, got {type(config).__name__}")
 
-        if config is not None and getattr(self, "kv_quant", None) is not None:
+        if config is not None and self.kv_config is not None and self.kv_config.quant is not None:
             raise ValueError(
                 "KV-cache quantization and LeapQuant recurrent-state "
                 "quantization cannot be combined yet."
@@ -6688,44 +6696,13 @@ class BaseQModel(nn.Module):
         self.state_quant = config
         return self
 
-    def enable_kv_quant(self, config=True):
-        """Enable or disable softmax-attention KV-cache quantization.
-
-        True (the default) selects SealKV K4V4. Pass a TurboQuantConfig or
-        SealKVConfig for an explicit policy, or False or None to restore the dense cache.
-        The runtime policy never changes checkpoints or ``quant_method``. Call
-        this before the first generation; an already-created cache keeps the
-        policy it was built with. The MLX runtime installs both policies into
-        ``mlx_lm`` generation through ``SealKVMlxCache`` and
-        ``TurboQuantMlxCache``.
-        """
-
-        from ..utils.sealkv import SealKVConfig
-        from ..utils.turboquant import TurboQuantConfig
-
-        if type(config) is bool:
-            config = SealKVConfig() if config else None
-        if config is not None and not isinstance(config, (TurboQuantConfig, SealKVConfig)):
-            raise TypeError(
-                f"kv must be a bool, TurboQuantConfig, SealKVConfig or None, got {type(config).__name__}"
-            )
-        if config is not None and getattr(self, "state_quant", None) is not None:
-            raise ValueError(
-                "KV-cache quantization and LeapQuant recurrent-state "
-                "quantization cannot be combined yet."
-            )
+    def configure_kv(self, kv: KVCacheConfig | None):
+        """Replace the policy for future calls. Existing dispatchers own their snapshots."""
+        policy = resolve_kv(self, kv) if kv is not None else None
+        config = policy.quant if policy is not None and policy.backend == "dynamic" else None
         if getattr(self, "_mlx_runtime", False):
-            from ..utils.turboquant import TurboQuantConfig
-
-            if config is not None and not isinstance(
-                config, (SealKVConfig, TurboQuantConfig)
-            ):
-                raise ValueError(
-                    "MLX runtime generation supports SealKVConfig and "
-                    "TurboQuantConfig KV-cache quantization"
-                )
-            self.kv_quant = config
-            return
+            self.kv_config = policy
+            return self
         if config is not None:
             if getattr(self, "_runtime_generate", None) is not None:
                 raise ValueError(
@@ -6755,7 +6732,7 @@ class BaseQModel(nn.Module):
                     f"{type(self.model).__name__} cannot use KV-cache "
                     f"quantization: {exc}"
                 ) from exc
-        self.kv_quant = config
+        self.kv_config = policy
         return self
 
     @classmethod

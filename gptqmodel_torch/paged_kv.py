@@ -3,43 +3,10 @@
 """Page storage policy and single-query attention for continuous decoding."""
 
 from dataclasses import dataclass
-from typing import Literal
 
 import torch
 
-from .kv_codec import _CPTC_TAPS, KVBitsConfig, _codec_tables, _unrotate, replay_rows, seal_rows
-
-
-@dataclass(frozen=True, kw_only=True)
-class PagedKVConfig:
-    """One immutable policy per dispatcher. True selects SealKV K4V4."""
-
-    page_size: int = 16
-    max_prefix_pages: int = 256
-    max_prefix_state_bytes: int = 1 << 30
-    partial_prefix: bool = True
-    attn: Literal["native", "gather"] = "native"
-    quantize: bool | KVBitsConfig = False
-    seed: int = 0
-    codebook: str = "cptc"
-
-    def __post_init__(self):
-        for name in ("page_size", "max_prefix_pages", "max_prefix_state_bytes"):
-            value = getattr(self, name)
-            if type(value) is not int or value < int(name == "page_size"):
-                raise ValueError(f"Invalid {name}")
-        if self.attn not in ("native", "gather"):
-            raise ValueError("attn must be native or gather")
-        if type(self.partial_prefix) is not bool or not isinstance(self.quantize, (bool, KVBitsConfig)):
-            raise TypeError("partial_prefix must be boolean and quantize must be boolean or KVBitsConfig")
-        if self.codebook not in (*_CPTC_TAPS, "1mad") or type(self.seed) is not int:
-            raise ValueError("Invalid SealKV codebook or seed")
-
-    @property
-    def bits(self):
-        if isinstance(self.quantize, KVBitsConfig):
-            return self.quantize
-        return KVBitsConfig() if self.quantize else None
+from .kv_codec import KVBitsConfig, _codec_tables, _unrotate, replay_rows, seal_rows
 
 
 @dataclass(frozen=True)

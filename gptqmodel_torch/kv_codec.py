@@ -26,7 +26,7 @@ class KVBitsConfig:
     def __post_init__(self):
         for width in (self.key, self.value):
             if type(width) is not int or width not in (2, 3, 4):
-                raise ValueError("SealKV key and value widths must be integers from 2 through 4")
+                raise ValueError("KV key and value widths must be integers from 2 through 4")
 
 
 def _hadamard(x: torch.Tensor) -> torch.Tensor:

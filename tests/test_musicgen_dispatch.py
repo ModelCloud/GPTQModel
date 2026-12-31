@@ -83,7 +83,7 @@ def test_musicgen_worker_returns_audio_frames(device):
     wrapper = MusicgenQModel.__new__(MusicgenQModel)
     torch.nn.Module.__init__(wrapper)
     wrapper.model = model
-    with wrapper.continuous_batcher(page_size=2) as batcher:
+    with wrapper.continuous_batcher() as batcher:
         actual = batcher.submit(ids, max_new_tokens=8).result(timeout=10)
     torch.testing.assert_close(
         actual, model.generate(ids, max_new_tokens=8, do_sample=False, decoder_start_token_id=32)

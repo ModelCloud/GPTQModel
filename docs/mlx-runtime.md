@@ -628,7 +628,7 @@ Viterbi as an MLX graph.
 The fused encode tests reproduce the Torch Viterbi codes bit-for-bit for
 2-, 3- and 4-bit payloads at widths 8, 32, 64, 128 and 256. Replay matches
 the FP32 Torch reference within `2e-6` absolute error in the tested cases.
-`GPTQModel.load(backend="mlx", kv=SealKVConfig(...))` installs
+`GPTQModel.load(backend="mlx", kv=KVCacheConfig(quant=SealKVConfig(...)))` installs
 `SealKVMlxCache` into `mlx_lm` generation. The cache mirrors the Torch layout
 (128-token dense sink, 16-token packed blocks, 256-token dense tail) and
 materializes keys and values for the stock `mlx_lm` attention path. At head

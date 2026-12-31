@@ -430,7 +430,8 @@ def exllama_set_max_input_length(model, max_input_length: int):
 
 import torch
 
-from gptqmodel_torch.paged_kv import CacheStats, PagedKVConfig
+from gptqmodel_torch.kv_policy import KVCacheConfig, RadixConfig
+from gptqmodel_torch.paged_kv import CacheStats
 
 from . import extension
 from .adapter.remote import RemoteAdapter

@@ -9,7 +9,7 @@ import time
 
 import torch
 
-from gptqmodel import BACKEND, DtypeConfig, EagerAttn, GPTQModel
+from gptqmodel import BACKEND, DtypeConfig, EagerAttn, GPTQModel, KVCacheConfig
 from gptqmodel.adapter.adapter import Lora
 
 
@@ -37,7 +37,7 @@ def benchmark(checkpoint, repeats):
     tokens = 8
 
     def run(grouped):
-        dispatch = model.continuous_dispatch(max_prefix_pages=0, group_adapters=grouped)
+        dispatch = model.continuous_dispatch(kv=KVCacheConfig(backend="paged"), group_adapters=grouped)
         results = [[] for _ in selections]
         torch.cuda.synchronize()
         torch.cuda.reset_peak_memory_stats()
