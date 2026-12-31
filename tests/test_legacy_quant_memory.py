@@ -22,6 +22,7 @@ from torch.utils._python_dispatch import TorchDispatchMode
 
 from gptqmodel.looper.named_module import NamedModule
 from gptqmodel.looper.native_processor import NATIVE_INPUTS_STATE_KEY
+from gptqmodel.models._const import DEVICE, normalize_device
 from gptqmodel.quantization import rtn as rtn_mod
 from gptqmodel.quantization.config import (
     FallbackStrategy,
@@ -382,9 +383,12 @@ def test_rtn_streamed_validates_each_row_chunk(monkeypatch):
         RTN(layer, _rtn_config(4, 16, True)).quantize()
 
 
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA is required")
-def test_rtn_streamed_cuda_peak_is_bounded():
+@pytest.mark.skipif(
+    not torch.cuda.is_available(), reason="CUDA or ROCm accelerator is required"
+)
+def test_rtn_streamed_gpu_peak_is_bounded():
     device = torch.device("cuda", torch.cuda.current_device())
+    assert normalize_device(device) in (DEVICE.CUDA, DEVICE.ROCM)
     rows, columns = 8192, 4096
     layer = nn.Linear(columns, rows, bias=False, dtype=torch.float16, device=device)
     with torch.no_grad():
@@ -402,7 +406,8 @@ def test_rtn_streamed_cuda_peak_is_bounded():
     # bounded group-fit scratch stay under 4x the FP16 weight; the legacy
     # path keeps two full FP32 planes plus the same fit scratch.
     assert peak <= int(4.0 * weight_bytes), (
-        f"RTN CUDA peak {peak / MIB:.2f} MiB exceeds {4.0 * weight_bytes / MIB:.2f} MiB"
+        f"RTN accelerator peak {peak / MIB:.2f} MiB exceeds "
+        f"{4.0 * weight_bytes / MIB:.2f} MiB"
     )
 
 
