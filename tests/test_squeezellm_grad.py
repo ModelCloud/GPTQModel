@@ -420,6 +420,28 @@ def test_model_collection_traverses_quantizable_projections():
         assert bool((tensor >= 0).all())
 
 
+def test_model_collection_uses_bounded_fisher_budget(tmp_path):
+    model = NestedToyLM()
+    _init_weights(model, seed=7)
+    config = SimpleNamespace(
+        device="cpu",
+        lm_head=True,
+        dynamic_get=lambda **kwargs: None,
+        fisher_accumulator_bytes=128,
+        offload_to_disk_path=str(tmp_path),
+    )
+    fishers = collect_model_squeezellm_fishers(
+        FakeQModel(model, config),
+        [_batch([1, 2, 3, 4, 5])],
+    )
+    assert set(fishers) == {"layers.0.proj", "lm_head"}
+    assert fishers["layers.0.proj"].shape == (4, 5)
+    assert fishers["lm_head"].shape == (7, 4)
+    assert any(tmp_path.iterdir())
+    fishers.clear()
+    assert list(tmp_path.iterdir()) == []
+
+
 def test_model_collection_rejects_cpu_offload_hooks(monkeypatch):
     import gptqmodel.utils.model as model_utils
 

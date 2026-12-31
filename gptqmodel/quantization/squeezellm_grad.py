@@ -4,6 +4,11 @@
 
 from __future__ import annotations
 
+import shutil
+import tempfile
+import weakref
+from collections.abc import Iterator, MutableMapping
+from pathlib import Path
 from typing import Dict, Iterable, Optional
 
 import torch
@@ -13,14 +18,114 @@ from torch.nn.functional import cross_entropy
 from gptqmodel_torch.conv1d import Conv1D
 
 from ..utils.logger import setup_logger
+from ..utils.safe import safetensors_load_file, safetensors_save_file
 from ..utils.torch import as_torch_device, tf32_high_precision_guard
 
 
 log = setup_logger()
 
+# The collector caps resident FP32 accumulators at this budget. Projections are
+# replayed in groups; completed group fishers spill to private temporary files
+# and are hydrated one at a time by the processor.
+DEFAULT_FISHER_ACCUMULATOR_BYTES = 1024**3
+_FLOAT32_BYTES = torch.finfo(torch.float32).bits // 8
+
 
 class SqueezeLLMGradientError(ValueError):
     """Explicit SqueezeLLM calibration or Fisher-collection error."""
+
+
+def _remove_tree(path: Path) -> None:
+    shutil.rmtree(path, ignore_errors=True)
+
+
+class SqueezeLLMFisherStore(MutableMapping[str, torch.Tensor]):
+    """Read-on-demand Fisher mapping backed by private safetensors files."""
+
+    def __init__(self, root: Path) -> None:
+        self._root = root
+        self._paths: Dict[str, Path] = {}
+        self._shapes: Dict[str, tuple[int, int]] = {}
+        self._next_index = 0
+        self._finalizer = weakref.finalize(self, _remove_tree, root)
+
+    @classmethod
+    def create(cls, storage_dir=None) -> "SqueezeLLMFisherStore":
+        parent = None
+        if storage_dir is not None:
+            parent = Path(storage_dir).expanduser().resolve()
+            parent.mkdir(parents=True, exist_ok=True)
+        root = Path(
+            tempfile.mkdtemp(prefix="squeezellm-fishers-", dir=parent)
+        )
+        return cls(root)
+
+    def put(self, name: str, fisher: torch.Tensor) -> None:
+        if not isinstance(name, str) or not name:
+            raise SqueezeLLMGradientError("SqueezeLLM Fisher name must be a non-empty string.")
+        if name in self._paths:
+            raise SqueezeLLMGradientError(f"SqueezeLLM Fisher for `{name}` was stored twice.")
+        if not isinstance(fisher, torch.Tensor) or fisher.ndim != 2:
+            raise SqueezeLLMGradientError(
+                f"SqueezeLLM Fisher for `{name}` must be a 2-D tensor."
+            )
+        if fisher.device.type != "cpu" or fisher.dtype != torch.float32:
+            raise SqueezeLLMGradientError(
+                f"SqueezeLLM Fisher for `{name}` must be a CPU FP32 tensor."
+            )
+        path = self._root / f"fisher-{self._next_index:06d}.safetensors"
+        safetensors_save_file({"fisher": fisher.contiguous()}, path)
+        self._paths[name] = path
+        self._shapes[name] = tuple(int(size) for size in fisher.shape)
+        self._next_index += 1
+
+    def __getitem__(self, name: str) -> torch.Tensor:
+        path = self._paths[name]
+        tensors = safetensors_load_file(str(path), device="cpu")
+        if set(tensors) != {"fisher"}:
+            raise SqueezeLLMGradientError(
+                f"SqueezeLLM Fisher storage for `{name}` has unexpected tensors."
+            )
+        fisher = tensors["fisher"]
+        if (
+            not isinstance(fisher, torch.Tensor)
+            or tuple(fisher.shape) != self._shapes[name]
+            or fisher.dtype != torch.float32
+        ):
+            raise SqueezeLLMGradientError(
+                f"SqueezeLLM Fisher storage for `{name}` has invalid geometry."
+            )
+        return fisher
+
+    def __setitem__(self, name: str, value: torch.Tensor) -> None:
+        if name in self._paths:
+            self.__delitem__(name)
+        self.put(name, value)
+
+    def __delitem__(self, name: str) -> None:
+        path = self._paths.pop(name)
+        self._shapes.pop(name)
+        path.unlink(missing_ok=True)
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self._paths)
+
+    def __len__(self) -> int:
+        return len(self._paths)
+
+    def __contains__(self, name: object) -> bool:
+        return name in self._paths
+
+    def clear(self) -> None:
+        self._paths.clear()
+        self._shapes.clear()
+        _remove_tree(self._root)
+        if self._finalizer is not None:
+            self._finalizer.detach()
+            self._finalizer = None
+
+    def __repr__(self) -> str:
+        return f"SqueezeLLMFisherStore({list(self._paths)!r})"
 
 
 def _projection_dims(module: nn.Module, name: str) -> tuple[int, int]:
@@ -120,39 +225,18 @@ def _accumulate_fisher_gradients(
     observed.add(name)
 
 
-@torch.inference_mode(False)
-def collect_squeezellm_fishers(
+def _collect_group_fishers(
     model: nn.Module,
     projections: Dict[str, nn.Module],
+    dims: Dict[str, tuple[int, int]],
     batches: Iterable[dict],
     *,
     device,
-    exclude_token_ids: Optional[Iterable[int]] = None,
+    excluded_set: set,
 ) -> Dict[str, torch.Tensor]:
-    """Collect mean per-weight squared gradients for SqueezeLLM projections.
+    """Replay calibration batches for one bounded group of projections."""
 
-    Each stripped calibration sequence contributes one shifted causal-LM
-    cross-entropy backward pass. For every projection, the sequence's full
-    weight gradient ``g^T x`` is formed from its captured input and output
-    gradient, squared in FP32, and accumulated on CPU. Each projection is then
-    divided by the number of sequences that contributed a loss. An unrouted
-    projection contributes a zero gradient for that sequence.
-    """
-
-    if not projections:
-        raise SqueezeLLMGradientError("SqueezeLLM Fisher collection requires at least one projection.")
-
-    dims = {name: _projection_dims(module, name) for name, module in projections.items()}
     names = list(projections)
-
-    try:
-        excluded = tuple(int(token_id) for token_id in exclude_token_ids) if exclude_token_ids is not None else ()
-    except (TypeError, ValueError) as exc:
-        raise SqueezeLLMGradientError(
-            "SqueezeLLM exclude_token_ids must be an iterable of integer token IDs."
-        ) from exc
-    excluded_set = set(excluded)
-
     try:
         embeddings = model.get_input_embeddings()
     except AttributeError as exc:
@@ -160,7 +244,6 @@ def collect_squeezellm_fishers(
     if embeddings is None:
         raise SqueezeLLMGradientError("SqueezeLLM Fisher calibration requires model.get_input_embeddings().")
 
-    device = as_torch_device(device)
     parameters = list(model.parameters())
     requires_grad = [parameter.requires_grad for parameter in parameters]
     training_modes = [(module, module.training) for module in model.modules()]
@@ -359,13 +442,133 @@ def collect_squeezellm_fishers(
             module.training = was_training
 
 
+def _partition_fisher_groups(
+    names: list[str],
+    dims: Dict[str, tuple[int, int]],
+    budget: int,
+) -> list[list[str]]:
+    sizes = {
+        name: dims[name][0] * dims[name][1] * _FLOAT32_BYTES
+        for name in names
+    }
+    largest_name = max(names, key=sizes.__getitem__)
+    if budget < sizes[largest_name]:
+        raise SqueezeLLMGradientError(
+            f"SqueezeLLM Fisher accumulator budget ({budget} bytes) is smaller than "
+            f"the largest projection `{largest_name}` accumulator ({sizes[largest_name]} bytes)."
+        )
+    groups: list[list[str]] = []
+    current: list[str] = []
+    used = 0
+    for name in names:
+        size = sizes[name]
+        if current and used + size > budget:
+            groups.append(current)
+            current = []
+            used = 0
+        current.append(name)
+        used += size
+    if current:
+        groups.append(current)
+    return groups
+
+
+@torch.inference_mode(False)
+def collect_squeezellm_fishers(
+    model: nn.Module,
+    projections: Dict[str, nn.Module],
+    batches: Iterable[dict],
+    *,
+    device,
+    exclude_token_ids: Optional[Iterable[int]] = None,
+    accumulator_budget_bytes: Optional[int] = DEFAULT_FISHER_ACCUMULATOR_BYTES,
+    storage_dir=None,
+) -> MutableMapping[str, torch.Tensor]:
+    """Collect mean per-weight squared gradients for SqueezeLLM projections.
+
+    Each stripped calibration sequence contributes one shifted causal-LM
+    cross-entropy backward pass. For every projection, the sequence's full
+    weight gradient ``g^T x`` is formed from its captured input and output
+    gradient, squared in FP32, and accumulated on CPU. Each projection is then
+    divided by the number of sequences that contributed a loss. An unrouted
+    projection contributes a zero gradient for that sequence.
+
+    Projections are replayed in groups whose FP32 accumulators fit within
+    ``accumulator_budget_bytes``. Completed groups spill to private temporary
+    safetensors files and hydrate one at a time; ``None`` keeps all accumulators
+    in memory.
+    """
+
+    if not projections:
+        raise SqueezeLLMGradientError("SqueezeLLM Fisher collection requires at least one projection.")
+
+    dims = {name: _projection_dims(module, name) for name, module in projections.items()}
+    names = list(projections)
+
+    try:
+        excluded = tuple(int(token_id) for token_id in exclude_token_ids) if exclude_token_ids is not None else ()
+    except (TypeError, ValueError) as exc:
+        raise SqueezeLLMGradientError(
+            "SqueezeLLM exclude_token_ids must be an iterable of integer token IDs."
+        ) from exc
+    excluded_set = set(excluded)
+    device = as_torch_device(device)
+
+    if accumulator_budget_bytes is not None:
+        if (
+            isinstance(accumulator_budget_bytes, bool)
+            or not isinstance(accumulator_budget_bytes, int)
+            or accumulator_budget_bytes <= 0
+        ):
+            raise SqueezeLLMGradientError(
+                "SqueezeLLM accumulator budget must be a positive integer byte count."
+            )
+    total_bytes = sum(
+        dims[name][0] * dims[name][1] * _FLOAT32_BYTES
+        for name in names
+    )
+    if accumulator_budget_bytes is None or total_bytes <= accumulator_budget_bytes:
+        return _collect_group_fishers(
+            model,
+            projections,
+            dims,
+            batches,
+            device=device,
+            excluded_set=excluded_set,
+        )
+
+    groups = _partition_fisher_groups(names, dims, accumulator_budget_bytes)
+    replay_batches = list(batches)
+    store = SqueezeLLMFisherStore.create(storage_dir)
+    try:
+        for group_names in groups:
+            group_projections = {
+                name: projections[name] for name in group_names
+            }
+            group_dims = {name: dims[name] for name in group_names}
+            fishers = _collect_group_fishers(
+                model,
+                group_projections,
+                group_dims,
+                replay_batches,
+                device=device,
+                excluded_set=excluded_set,
+            )
+            for name in group_names:
+                store.put(name, fishers.pop(name))
+        return store
+    except BaseException:
+        store.clear()
+        raise
+
+
 @torch.inference_mode(False)
 def collect_model_squeezellm_fishers(
     qmodel,
     batches,
     *,
     exclude_token_ids=None,
-) -> Dict[str, torch.Tensor]:
+) -> MutableMapping[str, torch.Tensor]:
     """Collect SqueezeLLM Fisher estimates for every quantizable projection."""
 
     from ..utils.model import get_layers_with_prefixes, has_cpu_offload_hooks
@@ -413,18 +616,25 @@ def collect_model_squeezellm_fishers(
         original_device = tensor.device if tensor is not None else torch.device("cpu")
     try:
         model.to(device)
+        budget = getattr(config, "fisher_accumulator_bytes", None)
+        if budget is None:
+            budget = DEFAULT_FISHER_ACCUMULATOR_BYTES
         return collect_squeezellm_fishers(
             model,
             projections,
             batches,
             device=device,
             exclude_token_ids=exclude_token_ids,
+            accumulator_budget_bytes=budget,
+            storage_dir=getattr(config, "offload_to_disk_path", None),
         )
     finally:
         model.to(original_device)
 
 
 __all__ = [
+    "DEFAULT_FISHER_ACCUMULATOR_BYTES",
+    "SqueezeLLMFisherStore",
     "SqueezeLLMGradientError",
     "collect_squeezellm_fishers",
     "collect_model_squeezellm_fishers",

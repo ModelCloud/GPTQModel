@@ -1,6 +1,7 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 
+from collections.abc import MutableMapping
 from typing import Dict, Optional
 
 import torch
@@ -58,7 +59,7 @@ class SqueezeLLMProcessor(LoopProcessor):
         forward=None,
         calculate_w_wq_diff: bool = False,
         *,
-        squeezellm_fishers: Optional[Dict[str, torch.Tensor]] = None,
+        squeezellm_fishers: Optional[MutableMapping[str, torch.Tensor]] = None,
     ):
         super().__init__(
             tokenizer=tokenizer,
@@ -68,9 +69,12 @@ class SqueezeLLMProcessor(LoopProcessor):
         )
         self.calculate_w_wq_diff = bool(calculate_w_wq_diff)
         self.avg_losses = []
-        self.squeezellm_fishers = (
-            {} if squeezellm_fishers is None else dict(squeezellm_fishers)
-        )
+        if squeezellm_fishers is None:
+            self.squeezellm_fishers = {}
+        elif isinstance(squeezellm_fishers, dict):
+            self.squeezellm_fishers = dict(squeezellm_fishers)
+        else:
+            self.squeezellm_fishers = squeezellm_fishers
 
     def is_skipped(self, module: NamedModule) -> bool:
         if self.qcfg.dynamic_get(module.full_name) is False:
@@ -229,6 +233,12 @@ class SqueezeLLMProcessor(LoopProcessor):
         model.quantize_config.format = FORMAT.SQUEEZELLM
         self.squeezellm_fishers.clear()
         super().finalize(model=model, **kwargs)
+
+    def release_failed_run(self) -> None:
+        try:
+            self.squeezellm_fishers.clear()
+        finally:
+            super().release_failed_run()
 
     @classmethod
     def name(cls) -> str:

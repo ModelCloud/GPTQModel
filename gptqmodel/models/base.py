@@ -5266,6 +5266,14 @@ class BaseQModel(nn.Module):
             # here or they outlive the attempt (#4862). The loop's own failure
             # branch releases again; that is idempotent.
             release_failed_run_processors(processors)
+            if squeezellm_fishers is not None:
+                try:
+                    squeezellm_fishers.clear()
+                except Exception:
+                    log.warn(
+                        "failed to release SqueezeLLM Fisher scratch while failing the quantization run",
+                        exc_info=True,
+                    )
             raise
         finally:
             if qesc_teacher_cache is not None:
