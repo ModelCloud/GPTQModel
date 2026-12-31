@@ -348,6 +348,7 @@ CONFIG = vendored.CONFIG | _entries({
     "mistral_large4_text": "mistral_large4.MistralLarge4TextConfig",
 })
 MODEL = vendored.MODEL | _entries({
+    "convnext": "convnext.modeling.ConvNextModel",
     "data2vec-vision": "data2vec_vision.modeling.Data2VecVisionModel",
     "ijepa": "ijepa.modeling.IJepaModel",
     "segformer": "segformer.modeling.SegformerModel",

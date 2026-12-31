@@ -8,7 +8,7 @@ from gptqmodel_torch.feature_norm import global_response_norm
 
 from ..donut.modeling import DonutVisionMLP
 from ..model_entry import TypedModelBase
-from ..runtime import ImageClassifierOutput, can_return_tuple
+from ..runtime import BaseModelOutputWithPooling, ImageClassifierOutput, can_return_tuple
 from ..runtime import initialization as init
 from .checkpoint import normalize_checkpoint_state
 from .configuration import ConvNextConfig, ConvNextV2Config
@@ -99,7 +99,7 @@ class ConvNextEncoder(nn.Module):
         return grid, tuple(states) or None
 
 
-class ConvNextForImageClassification(TypedModelBase):
+class ConvNextBase(TypedModelBase):
     config_class = ConvNextConfig
     block_class = ConvNextBlock
     main_input_name = "pixel_values"
@@ -111,8 +111,6 @@ class ConvNextForImageClassification(TypedModelBase):
         self.embeddings = PatchStem(config)
         self.encoder = ConvNextEncoder(config, self.block_class)
         self.layernorm = nn.LayerNorm(config.hidden_sizes[-1], eps=config.layer_norm_eps)
-        self.classifier = nn.Linear(config.hidden_sizes[-1], config.num_labels)
-        self.post_init()
 
     def _init_weights(self, module):
         super()._init_weights(module)
@@ -122,12 +120,37 @@ class ConvNextForImageClassification(TypedModelBase):
     def get_input_embeddings(self):
         return self.embeddings.patch_embeddings
 
+    def _features(self, pixel_values, output_hidden_states):
+        grid, states = self.encoder(self.embeddings(pixel_values), output_hidden_states)
+        return grid, self.layernorm(grid.mean(dim=(-2, -1))), states
+
+
+class ConvNextModel(ConvNextBase):
+    def __init__(self, config):
+        super().__init__(config)
+        self.post_init()
+
+    @can_return_tuple
+    def forward(self, pixel_values, output_hidden_states=False, **kwargs):
+        grid, pooled, states = self._features(pixel_values, output_hidden_states)
+        return BaseModelOutputWithPooling(
+            last_hidden_state=grid,
+            pooler_output=pooled,
+            hidden_states=states,
+        )
+
+
+class ConvNextForImageClassification(ConvNextBase):
+    def __init__(self, config):
+        super().__init__(config)
+        self.classifier = nn.Linear(config.hidden_sizes[-1], config.num_labels)
+        self.post_init()
+
     @can_return_tuple
     def forward(self, pixel_values, output_hidden_states=False, labels=None, **kwargs):
         if labels is not None:
             raise NotImplementedError("ConvNeXt supports classifier inference only")
-        grid, states = self.encoder(self.embeddings(pixel_values), output_hidden_states)
-        pooled = self.layernorm(grid.mean(dim=(-2, -1)))
+        _, pooled, states = self._features(pixel_values, output_hidden_states)
         return ImageClassifierOutput(logits=self.classifier(pooled), hidden_states=states)
 
 

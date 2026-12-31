@@ -1,6 +1,8 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 
+from dataclasses import replace
+
 from ..local import LocalModelLoader
 from ..ports.convnext.checkpoint import checkpoint_key
 from .vit import ViTQModel
@@ -24,6 +26,15 @@ class ConvNextQModel(ViTQModel):
         "layernorm:!": (),
         "mlp": ("up:0", "down:1"),
     }]
+
+
+class ConvNextFeaturesQModel(ConvNextQModel):
+    loader = replace(
+        ConvNextQModel.loader,
+        model_class="gptqmodel.models.ports.convnext.modeling.ConvNextModel",
+    )
+    modality = []
+    lm_head = "layernorm"
 
 
 class ConvNextV2QModel(ConvNextQModel):
