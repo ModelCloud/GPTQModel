@@ -6,7 +6,16 @@ import json
 import pytest
 import torch
 
-from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, DtypeConfig, GPTQConfig, GPTQModel, PlacementConfig
+from gptqmodel import (
+    BACKEND,
+    AWQConfig,
+    CalibrationConfig,
+    DtypeConfig,
+    GPTQConfig,
+    GPTQModel,
+    OffloadConfig,
+    PlacementConfig,
+)
 from gptqmodel.models.definitions.moonshine_streaming import MoonshineStreamingQModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.moonshine_streaming.configuration import MoonshineStreamingConfig
@@ -146,7 +155,7 @@ def test_gptq_and_plain_awq_round_trip(tmp_path, checkpoint, method):
     original, processor = checkpoint
     audio = signal(3253)
     calibration = processor(audio, text="transcribe this clip", sampling_rate=16000)
-    config = method(bits=4, group_size=16, device="cpu", offload_to_disk=method is GPTQConfig)
+    config = method(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=method is GPTQConfig))
     if method is AWQConfig:
         config.fallback = None
     wrapped = GPTQModel.load(tmp_path, quant=config, dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH)

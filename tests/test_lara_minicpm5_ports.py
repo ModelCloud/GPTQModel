@@ -8,6 +8,7 @@ from tokenizers import Tokenizer
 from tokenizers.models import WordLevel
 from transformers import AutoConfig, AutoModelForCausalLM, PreTrainedTokenizerFast
 
+from gptqmodel import OffloadConfig
 from gptqmodel.models.auto import MODEL_MAP
 from gptqmodel_torch.checkpoint_keys import canonicalize_checkpoint_key
 
@@ -140,7 +141,7 @@ def test_pack_declared_linears_and_reload(tmp_path, family, quantizer):
         str(source),
         dtypes=DtypeConfig(compute=torch.float16),
         backend=BACKEND.TORCH,
-        quant=config_class(bits=4, group_size=16, device="cpu", offload_to_disk=False, fallback=None),
+        quant=config_class(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=False), fallback=None),
     )
     ids = torch.tensor([[3, 5, 9, 7, 4, 13], [4, 6, 8, 7, 9, 11]])
     expected = {

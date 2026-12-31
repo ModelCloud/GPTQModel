@@ -5,9 +5,10 @@ import pytest
 import torch
 from test_checkpoint_quantization import _tiny_native
 
-from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, QuantizeConfig
+from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, OffloadConfig, QuantizeConfig
 from gptqmodel.looper import stage_layer
 from gptqmodel.nn_modules.hooked_linear import StopForward
+from gptqmodel.utils.load_policy import PlacementConfig
 
 
 @pytest.mark.parametrize("device", [
@@ -43,7 +44,7 @@ def test_spill_keeps_empty_replay_batch_aligned(tmp_path, monkeypatch, device):
 
     def quantize(spill_path):
         config = QuantizeConfig(
-            bits=4, group_size=32, device=device, offload_to_disk=False, auto_forward_data_parallel=False,
+            bits=4, group_size=32, placement=PlacementConfig(device=device), offload=OffloadConfig(enabled=False), auto_forward_data_parallel=False,
         )
         model = GPTQModel.load(str(native), quant=config, backend=BACKEND.TORCH)
         calibration = CalibrationConfig(dataset=rows, batch_size=1, min_length=1, spill_path=spill_path)

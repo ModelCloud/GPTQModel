@@ -10,7 +10,7 @@ import pytest
 import torch
 
 import gptqmodel.backend as configs
-from gptqmodel import DtypeConfig, GPTQModel, MarlinConfig, SDPAttn
+from gptqmodel import DtypeConfig, GPTQModel, MarlinConfig, OffloadConfig, SDPAttn
 from gptqmodel.backend import BACKEND, BackendConfig, RuntimeConfig, TorchConfig
 from gptqmodel.models._const import DEVICE, PLATFORM
 from gptqmodel.models.base import resolve_pack_backend
@@ -25,6 +25,7 @@ from gptqmodel.utils.backend_config import (
 )
 from gptqmodel.utils.importer import select_quant_linear
 from gptqmodel.utils.kernel import KernelConfig, configure_kernel, get_kernel_config, resolve_kernel_config
+from gptqmodel.utils.load_policy import PlacementConfig
 
 
 CONFIG_CLASSES = [
@@ -108,13 +109,10 @@ def test_conflicting_policies_fail_before_checkpoint_access():
         GPTQModel.load("does-not-exist", runtime=RuntimeConfig(cpu_workers=2), kernel=KernelConfig(cpu_workers=3))
 
 
-def test_legacy_policy_and_shared_runtime_compose():
-    runtime = RuntimeConfig(cpu_workers=2)
-    kernel = KernelConfig(cpu_bf16x3_matmul=False)
-    qcfg = QuantizeConfig(runtime=runtime, kernel=kernel)
+def test_shared_runtime_composes_resources_and_numerics():
+    qcfg = QuantizeConfig(runtime=RuntimeConfig(cpu_workers=2, cpu_bf16x3_matmul=False))
     policy = resolve_kernel_config(qcfg)
     assert policy.cpu_workers == 2 and policy.cpu_bf16x3_matmul is False
-    assert kernel.cpu_workers is None
 
 
 def test_shared_runtime_is_not_checkpoint_metadata():
@@ -142,7 +140,7 @@ def test_quantization_retains_and_can_replace_a_typed_load_choice():
 
 
 def _gptq_config():
-    return QuantizeConfig(bits=4, group_size=128, device="cuda:0")
+    return QuantizeConfig(bits=4, group_size=128, placement=PlacementConfig(device="cuda:0"))
 
 
 def test_an_inherited_inference_only_backend_is_not_the_pack_backend(monkeypatch):
@@ -205,7 +203,7 @@ def test_an_explicit_quantize_backend_is_not_inherited():
 
 
 def test_a_packable_retained_backend_is_kept():
-    qcfg = QuantizeConfig(bits=4, group_size=128, device="cpu")
+    qcfg = QuantizeConfig(bits=4, group_size=128, placement=PlacementConfig(device="cpu"))
     resolve_quantize_backend(BACKEND.GPTQ_TORCH, qcfg)
     retained = inherited_quantize_backend(qcfg, BACKEND.AUTO)
     selected, _ = resolve_quantize_backend(BACKEND.AUTO, qcfg, inherit=True)
@@ -221,7 +219,7 @@ def test_a_packable_retained_backend_is_kept():
 def test_an_unselectable_retained_backend_is_not_the_pack_backend(device):
     """A backend that cannot serve the quantize device falls back to AUTO."""
 
-    qcfg = QuantizeConfig(bits=4, group_size=128, device=device)
+    qcfg = QuantizeConfig(bits=4, group_size=128, placement=PlacementConfig(device=device))
     resolve_quantize_backend(BACKEND.MARLIN, qcfg)
     retained = inherited_quantize_backend(qcfg, BACKEND.AUTO)
     selected, _ = resolve_quantize_backend(BACKEND.AUTO, qcfg, inherit=True)
@@ -247,8 +245,8 @@ def test_retained_awq_gemm_uses_the_mixed_width_pack_contract(monkeypatch, confi
     qcfg = config_cls(
         bits=4,
         format=FORMAT.GEMM,
-        device="cpu",
-        offload_to_disk=False,
+        placement=PlacementConfig(device="cpu"),
+        offload=OffloadConfig(enabled=False),
         dynamic={"model.layers.0.mlp.down_proj": {"bits": 8}},
     )
     backend = BACKEND.AWQ_GEMM
@@ -275,7 +273,7 @@ def test_quantize_falls_back_from_an_inherited_auto_trainable_backend(tmp_path):
         torch.random.default_generator.manual_seed(0)
         LlamaForCausalLM(config).save_pretrained(tmp_path)
     write_tiny_tokenizer(tmp_path, vocab_size=config.vocab_size)
-    qcfg = qconfig.QQQConfig(bits=4, group_size=128, device="cpu", offload_to_disk=False)
+    qcfg = qconfig.QQQConfig(bits=4, group_size=128, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=False))
     model = GPTQModel.load(str(tmp_path), quant=qcfg, backend=BACKEND.AUTO_TRAINABLE, dtypes=DtypeConfig(compute=torch.float16))
     calibration = CalibrationConfig(
         dataset=[{"input_ids": list(range(start, start + 24))} for start in (4, 23, 49)],
@@ -294,55 +292,55 @@ def test_quantize_falls_back_from_an_inherited_auto_trainable_backend(tmp_path):
 
 # (config factory, quantize device, IS_ROCM, triton_mxfp4_available) -> AUTO pack backend.
 _DEFAULT_PACK_BACKEND_CASES = [
-    (lambda d: qconfig.AWQConfig(format=FORMAT.GEMM, device=d), "cuda:0", False, False, BACKEND.AWQ_GEMM),
-    (lambda d: qconfig.AWQConfig(format=FORMAT.GEMM, device=d), DEVICE.CUDA, True, False, BACKEND.AWQ_TORCH),
-    (lambda d: qconfig.AWQConfig(format=FORMAT.GEMM, device=d), "npu:0", False, False, BACKEND.AWQ_TORCH),
-    (lambda d: qconfig.AWQConfig(bits=8, format=FORMAT.GEMM, device=d), "cuda:0", False, False, BACKEND.AWQ_TORCH),
-    (lambda d: qconfig.RTNConfig(format=FORMAT.GEMM, device=d), "cuda:0", False, False, BACKEND.AWQ_TORCH),
-    (lambda d: qconfig.AWQConfig(format=FORMAT.BITBLAS, device=d), "cuda:0", False, False, BACKEND.AWQ_BITBLAS),
-    (lambda d: qconfig.AWQConfig(format=FORMAT.GEMV, device=d), "cuda:0", False, False, BACKEND.AWQ_GEMV),
-    (lambda d: qconfig.AWQConfig(format=FORMAT.GEMV, device=d), "cuda:0", True, False, BACKEND.AWQ_GEMV_TRITON),
-    (lambda d: qconfig.AWQConfig(format=FORMAT.GEMV, device=d), "cpu", False, False, BACKEND.AWQ_TORCH),
-    (lambda d: qconfig.AWQConfig(format=FORMAT.GEMV_FAST, device=d), "cuda:0", False, False, BACKEND.AWQ_GEMV_FAST),
-    (lambda d: qconfig.AWQConfig(format=FORMAT.LLM_AWQ, device=d), "cuda:0", True, False, BACKEND.AWQ_TORCH),
-    (lambda d: qconfig.AWQConfig(format=FORMAT.LLM_AWQ, device=d), "cpu", False, False, BACKEND.AWQ_TORCH),
-    (lambda d: qconfig.QQQConfig(device=d), torch.device("cuda", 0), False, False, BACKEND.AUTO),
-    (lambda d: qconfig.QQQConfig(device=d), "cuda:0", True, False, BACKEND.QQQ_TORCH),
-    (lambda d: qconfig.QQQConfig(device=d), "npu:0", False, False, BACKEND.QQQ_TORCH),
-    (lambda d: qconfig.MacaqConfig(device=d), "cuda:0", False, True, BACKEND.MACAQ_TRITON),
-    (lambda d: qconfig.MacaqConfig(device=d), "rocm", True, True, BACKEND.MACAQ_TRITON),
-    (lambda d: qconfig.MacaqConfig(device=d), "cuda:0", False, False, BACKEND.MACAQ_TORCH),
-    (lambda d: qconfig.MacaqConfig(device=d), "cpu", False, True, BACKEND.MACAQ_TORCH),
-    (lambda d: qconfig.VPTQConfig(device=d), "cuda:0", False, False, BACKEND.VPTQ_TORCH),
-    (lambda d: qconfig.NF12Config(device=d), "cuda:0", False, False, BACKEND.NF12),
-    (lambda d: qconfig.CPTCConfig(device=d), "cuda:0", False, False, BACKEND.CPTC),
-    (lambda d: qconfig.ParoConfig(device=d), "cuda:0", True, False, BACKEND.PARO_CUDA),
-    (lambda d: qconfig.EXL3Config(device=d), "cuda:0", False, False, BACKEND.EXL3_EXLLAMA_V3),
-    (lambda d: qconfig.GGUFConfig(device=d), "cpu", False, False, BACKEND.AUTO),
-    (lambda d: qconfig.BitsAndBytesConfig(device=d), "cpu", False, False, BACKEND.BITSANDBYTES),
-    (lambda d: qconfig.GPTQConfig(device=d), "cuda:0", False, False, BACKEND.GPTQ_TORCH),
-    (lambda d: qconfig.GPTQConfig(gptaq={}, device=d), DEVICE.ROCM, True, False, BACKEND.GPTQ_TORCH),
-    (lambda d: qconfig.ADMMQConfig(device=d), "cpu", False, False, BACKEND.GPTQ_TORCH),
-    (lambda d: qconfig.QuantEaseConfig(device=d), "cpu", False, False, BACKEND.GPTQ_TORCH),
-    (lambda d: qconfig.VQRoundConfig(device=d), "cpu", False, False, BACKEND.GPTQ_TORCH),
-    (lambda d: qconfig.RTNConfig(device=d), "cpu", False, False, BACKEND.GPTQ_TORCH),
-    (lambda d: qconfig.ReCastConfig(device=d), "cpu", False, False, BACKEND.RECAST_TORCH),
-    (lambda d: qconfig.ReCastConfig(device=d), "cuda:0", False, False, BACKEND.RECAST_TORCH),
-    (lambda d: qconfig.AffineQuantConfig(device=d), "cpu", False, False, BACKEND.AFFINEQUANT_TORCH),
-    (lambda d: qconfig.AffineQuantConfig(device=d), "cuda:0", False, False, BACKEND.AFFINEQUANT_TORCH),
-    (lambda d: qconfig.FlatQuantConfig(device=d), "cpu", False, False, BACKEND.FLATQUANT_TORCH),
-    (lambda d: qconfig.FlatQuantConfig(device=d), "cuda:0", False, False, BACKEND.FLATQUANT_TORCH),
-    (lambda d: qconfig.DuQuantConfig(device=d), "cpu", False, False, BACKEND.DUQUANT_TORCH),
-    (lambda d: qconfig.DuQuantConfig(device=d), "cuda:0", False, False, BACKEND.DUQUANT_TORCH),
-    (lambda d: qconfig.DuQuantConfig(device=d), "rocm", True, False, BACKEND.DUQUANT_TORCH),
-    (lambda d: qconfig.GPTVQConfig(device=d), "cpu", False, False, BACKEND.GPTVQ_TORCH),
-    (lambda d: qconfig.GPTVQConfig(device=d), "cuda:0", False, False, BACKEND.GPTVQ_TORCH),
-    (lambda d: qconfig.AAACConfig(device=d), "cpu", False, False, BACKEND.AAAC_TORCH),
-    (lambda d: qconfig.AAACConfig(device=d), "cuda:0", False, False, BACKEND.AAAC_TORCH),
-    (lambda d: qconfig.AAACConfig(device=d), "rocm", True, False, BACKEND.AAAC_TORCH),
-    (lambda d: qconfig.SpQRConfig(device=d), "cpu", False, False, BACKEND.SPQR_TORCH),
-    (lambda d: qconfig.SpQRConfig(device=d), "cuda:0", False, False, BACKEND.SPQR_TORCH),
-    (lambda d: qconfig.SpQRConfig(device=d), "rocm", True, False, BACKEND.SPQR_TORCH),
+    (lambda d: qconfig.AWQConfig(format=FORMAT.GEMM, placement=PlacementConfig(device=d)), "cuda:0", False, False, BACKEND.AWQ_GEMM),
+    (lambda d: qconfig.AWQConfig(format=FORMAT.GEMM, placement=PlacementConfig(device=d)), DEVICE.CUDA, True, False, BACKEND.AWQ_TORCH),
+    (lambda d: qconfig.AWQConfig(format=FORMAT.GEMM, placement=PlacementConfig(device=d)), "npu:0", False, False, BACKEND.AWQ_TORCH),
+    (lambda d: qconfig.AWQConfig(bits=8, format=FORMAT.GEMM, placement=PlacementConfig(device=d)), "cuda:0", False, False, BACKEND.AWQ_TORCH),
+    (lambda d: qconfig.RTNConfig(format=FORMAT.GEMM, placement=PlacementConfig(device=d)), "cuda:0", False, False, BACKEND.AWQ_TORCH),
+    (lambda d: qconfig.AWQConfig(format=FORMAT.BITBLAS, placement=PlacementConfig(device=d)), "cuda:0", False, False, BACKEND.AWQ_BITBLAS),
+    (lambda d: qconfig.AWQConfig(format=FORMAT.GEMV, placement=PlacementConfig(device=d)), "cuda:0", False, False, BACKEND.AWQ_GEMV),
+    (lambda d: qconfig.AWQConfig(format=FORMAT.GEMV, placement=PlacementConfig(device=d)), "cuda:0", True, False, BACKEND.AWQ_GEMV_TRITON),
+    (lambda d: qconfig.AWQConfig(format=FORMAT.GEMV, placement=PlacementConfig(device=d)), "cpu", False, False, BACKEND.AWQ_TORCH),
+    (lambda d: qconfig.AWQConfig(format=FORMAT.GEMV_FAST, placement=PlacementConfig(device=d)), "cuda:0", False, False, BACKEND.AWQ_GEMV_FAST),
+    (lambda d: qconfig.AWQConfig(format=FORMAT.LLM_AWQ, placement=PlacementConfig(device=d)), "cuda:0", True, False, BACKEND.AWQ_TORCH),
+    (lambda d: qconfig.AWQConfig(format=FORMAT.LLM_AWQ, placement=PlacementConfig(device=d)), "cpu", False, False, BACKEND.AWQ_TORCH),
+    (lambda d: qconfig.QQQConfig(placement=PlacementConfig(device=d)), torch.device("cuda", 0), False, False, BACKEND.AUTO),
+    (lambda d: qconfig.QQQConfig(placement=PlacementConfig(device=d)), "cuda:0", True, False, BACKEND.QQQ_TORCH),
+    (lambda d: qconfig.QQQConfig(placement=PlacementConfig(device=d)), "npu:0", False, False, BACKEND.QQQ_TORCH),
+    (lambda d: qconfig.MacaqConfig(placement=PlacementConfig(device=d)), "cuda:0", False, True, BACKEND.MACAQ_TRITON),
+    (lambda d: qconfig.MacaqConfig(placement=PlacementConfig(device=d)), "rocm", True, True, BACKEND.MACAQ_TRITON),
+    (lambda d: qconfig.MacaqConfig(placement=PlacementConfig(device=d)), "cuda:0", False, False, BACKEND.MACAQ_TORCH),
+    (lambda d: qconfig.MacaqConfig(placement=PlacementConfig(device=d)), "cpu", False, True, BACKEND.MACAQ_TORCH),
+    (lambda d: qconfig.VPTQConfig(placement=PlacementConfig(device=d)), "cuda:0", False, False, BACKEND.VPTQ_TORCH),
+    (lambda d: qconfig.NF12Config(placement=PlacementConfig(device=d)), "cuda:0", False, False, BACKEND.NF12),
+    (lambda d: qconfig.CPTCConfig(placement=PlacementConfig(device=d)), "cuda:0", False, False, BACKEND.CPTC),
+    (lambda d: qconfig.ParoConfig(placement=PlacementConfig(device=d)), "cuda:0", True, False, BACKEND.PARO_CUDA),
+    (lambda d: qconfig.EXL3Config(placement=PlacementConfig(device=d)), "cuda:0", False, False, BACKEND.EXL3_EXLLAMA_V3),
+    (lambda d: qconfig.GGUFConfig(placement=PlacementConfig(device=d)), "cpu", False, False, BACKEND.AUTO),
+    (lambda d: qconfig.BitsAndBytesConfig(placement=PlacementConfig(device=d)), "cpu", False, False, BACKEND.BITSANDBYTES),
+    (lambda d: qconfig.GPTQConfig(placement=PlacementConfig(device=d)), "cuda:0", False, False, BACKEND.GPTQ_TORCH),
+    (lambda d: qconfig.GPTQConfig(gptaq={}, placement=PlacementConfig(device=d)), DEVICE.ROCM, True, False, BACKEND.GPTQ_TORCH),
+    (lambda d: qconfig.ADMMQConfig(placement=PlacementConfig(device=d)), "cpu", False, False, BACKEND.GPTQ_TORCH),
+    (lambda d: qconfig.QuantEaseConfig(placement=PlacementConfig(device=d)), "cpu", False, False, BACKEND.GPTQ_TORCH),
+    (lambda d: qconfig.VQRoundConfig(placement=PlacementConfig(device=d)), "cpu", False, False, BACKEND.GPTQ_TORCH),
+    (lambda d: qconfig.RTNConfig(placement=PlacementConfig(device=d)), "cpu", False, False, BACKEND.GPTQ_TORCH),
+    (lambda d: qconfig.ReCastConfig(placement=PlacementConfig(device=d)), "cpu", False, False, BACKEND.RECAST_TORCH),
+    (lambda d: qconfig.ReCastConfig(placement=PlacementConfig(device=d)), "cuda:0", False, False, BACKEND.RECAST_TORCH),
+    (lambda d: qconfig.AffineQuantConfig(placement=PlacementConfig(device=d)), "cpu", False, False, BACKEND.AFFINEQUANT_TORCH),
+    (lambda d: qconfig.AffineQuantConfig(placement=PlacementConfig(device=d)), "cuda:0", False, False, BACKEND.AFFINEQUANT_TORCH),
+    (lambda d: qconfig.FlatQuantConfig(placement=PlacementConfig(device=d)), "cpu", False, False, BACKEND.FLATQUANT_TORCH),
+    (lambda d: qconfig.FlatQuantConfig(placement=PlacementConfig(device=d)), "cuda:0", False, False, BACKEND.FLATQUANT_TORCH),
+    (lambda d: qconfig.DuQuantConfig(placement=PlacementConfig(device=d)), "cpu", False, False, BACKEND.DUQUANT_TORCH),
+    (lambda d: qconfig.DuQuantConfig(placement=PlacementConfig(device=d)), "cuda:0", False, False, BACKEND.DUQUANT_TORCH),
+    (lambda d: qconfig.DuQuantConfig(placement=PlacementConfig(device=d)), "rocm", True, False, BACKEND.DUQUANT_TORCH),
+    (lambda d: qconfig.GPTVQConfig(placement=PlacementConfig(device=d)), "cpu", False, False, BACKEND.GPTVQ_TORCH),
+    (lambda d: qconfig.GPTVQConfig(placement=PlacementConfig(device=d)), "cuda:0", False, False, BACKEND.GPTVQ_TORCH),
+    (lambda d: qconfig.AAACConfig(placement=PlacementConfig(device=d)), "cpu", False, False, BACKEND.AAAC_TORCH),
+    (lambda d: qconfig.AAACConfig(placement=PlacementConfig(device=d)), "cuda:0", False, False, BACKEND.AAAC_TORCH),
+    (lambda d: qconfig.AAACConfig(placement=PlacementConfig(device=d)), "rocm", True, False, BACKEND.AAAC_TORCH),
+    (lambda d: qconfig.SpQRConfig(placement=PlacementConfig(device=d)), "cpu", False, False, BACKEND.SPQR_TORCH),
+    (lambda d: qconfig.SpQRConfig(placement=PlacementConfig(device=d)), "cuda:0", False, False, BACKEND.SPQR_TORCH),
+    (lambda d: qconfig.SpQRConfig(placement=PlacementConfig(device=d)), "rocm", True, False, BACKEND.SPQR_TORCH),
 ]
 
 
@@ -365,19 +363,19 @@ def test_default_pack_backend_per_method_format_and_device(monkeypatch, make_con
 def test_default_pack_backend_rejects_non_gemm_awq_on_npu(monkeypatch):
     with pytest.raises(ValueError, match="NPU AWQ quantization requires FORMAT.GEMM"):
         _auto_pack_backend(
-            monkeypatch, lambda d: qconfig.AWQConfig(format=FORMAT.GEMV, device=d), "npu:0", False, False
+            monkeypatch, lambda d: qconfig.AWQConfig(format=FORMAT.GEMV, placement=PlacementConfig(device=d)), "npu:0", False, False
         )
 
 
 @pytest.mark.parametrize(
     ("make_config", "device", "requested", "expected"),
     [
-        (lambda d: qconfig.QQQConfig(device=d), "cpu", BACKEND.AUTO, BACKEND.QQQ_TORCH),
-        (lambda d: qconfig.AWQConfig(format=FORMAT.GEMV, device=d), "cpu", None, BACKEND.AWQ_TORCH),
-        (lambda d: qconfig.ParoConfig(device=d), "cpu", BACKEND.AUTO, BACKEND.PARO_CUDA),
-        (lambda d: qconfig.GPTQConfig(device=d), "cpu", BACKEND.GPTQ_TORCH, BACKEND.GPTQ_TORCH),
-        (lambda d: qconfig.SpQRConfig(device=d), "cpu", BACKEND.AUTO, BACKEND.SPQR_TORCH),
-        (lambda d: qconfig.DuQuantConfig(device=d), "cpu", BACKEND.AUTO, BACKEND.DUQUANT_TORCH),
+        (lambda d: qconfig.QQQConfig(placement=PlacementConfig(device=d)), "cpu", BACKEND.AUTO, BACKEND.QQQ_TORCH),
+        (lambda d: qconfig.AWQConfig(format=FORMAT.GEMV, placement=PlacementConfig(device=d)), "cpu", None, BACKEND.AWQ_TORCH),
+        (lambda d: qconfig.ParoConfig(placement=PlacementConfig(device=d)), "cpu", BACKEND.AUTO, BACKEND.PARO_CUDA),
+        (lambda d: qconfig.GPTQConfig(placement=PlacementConfig(device=d)), "cpu", BACKEND.GPTQ_TORCH, BACKEND.GPTQ_TORCH),
+        (lambda d: qconfig.SpQRConfig(placement=PlacementConfig(device=d)), "cpu", BACKEND.AUTO, BACKEND.SPQR_TORCH),
+        (lambda d: qconfig.DuQuantConfig(placement=PlacementConfig(device=d)), "cpu", BACKEND.AUTO, BACKEND.DUQUANT_TORCH),
     ],
 )
 def test_quantize_packs_with_the_default_backend(monkeypatch, make_config, device, requested, expected):
@@ -414,7 +412,7 @@ def test_quantize_packs_with_the_default_backend(monkeypatch, make_config, devic
 
 
 def test_quantization_retains_independent_kernel_options_after_a_typed_load():
-    qcfg = QuantizeConfig(kernel=KernelConfig(cpu_bf16x3_matmul=False))
+    qcfg = QuantizeConfig(runtime=RuntimeConfig(cpu_bf16x3_matmul=False))
     resolve_quantize_backend(MarlinConfig(fp32=False), qcfg)
     _, policy = resolve_quantize_backend(BACKEND.AUTO, qcfg, inherit=True)
     assert policy.marlin_fp32 is False and policy.cpu_bf16x3_matmul is False
@@ -452,7 +450,7 @@ def test_public_entry_points_forward_typed_selection(monkeypatch, tmp_path, sour
         qcfg = captured["quantize_config"]
         assert captured["backend"] is kwargs["backend"]
         assert captured["kernel"] is None
-        assert qcfg.kernel is None
+        assert not hasattr(qcfg, "kernel")
         assert qcfg._backend_config == kwargs["backend"]
         policy = resolve_kernel_config(qcfg)
         assert policy.cpu_pack_workers == 2
@@ -520,10 +518,10 @@ def test_awq_native_options_are_passed_to_the_op_without_global_lookup(monkeypat
 
 
 def test_load_rejects_competing_quantization_controls():
-    quant = QuantizeConfig(runtime=RuntimeConfig(cpu_pack_workers=2), kernel=KernelConfig(cpu_workers=3))
+    quant = QuantizeConfig(runtime=RuntimeConfig(cpu_pack_workers=2, cpu_workers=3))
     with pytest.raises(ValueError, match="Conflicting runtime"):
         GPTQModel.load("unused", quant=quant, runtime=RuntimeConfig(cpu_pack_workers=4))
     with pytest.raises(TypeError, match="kernel="):
         GPTQModel.load("unused", quant=quant, kernel=KernelConfig(cpu_workers=4))
     assert quant.runtime.cpu_pack_workers == 2
-    assert quant.kernel.cpu_workers == 3
+    assert quant.runtime.cpu_workers == 3

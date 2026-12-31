@@ -14,6 +14,7 @@ from gptqmodel.models.definitions.clover_moe import CloverMoeQModel
 from gptqmodel.models.loader import _convert_model_with_defuser
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.clover_moe.modeling_clover_moe import CloverMoeModelLM
+from gptqmodel.utils.load_policy import PlacementConfig
 from tests.test_clover_moe_local_port import _config
 
 
@@ -139,7 +140,7 @@ def test_plain_awq_policy_quantizes_and_packs_every_supported_linear(
     assert not definition.awq_groups_from_tree_order
     processor = _processor(model)
     processor.gptq_model = definition
-    processor.qcfg = AWQConfig(group_size=-1, device="cpu")
+    processor.qcfg = AWQConfig(group_size=-1, placement=PlacementConfig(device="cpu"))
     processor.apply_clip = False
     processor._feature_task_names = set()
     processor._awq_feature_kwargs = {}

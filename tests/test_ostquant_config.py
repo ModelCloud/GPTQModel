@@ -75,7 +75,7 @@ def test_ostquant_config_defaults():
     assert config.ost_neutrality_tol == pytest.approx(1e-2)
     assert config.ost_stage_fused_checkpoint is False
     # Disk offload defaults to True on the base config; OSTQuant disables it.
-    assert config.offload_to_disk is False
+    assert config.offload.enabled is False
 
 
 def test_ostquant_default_group_size_is_per_channel_and_roundtrips():

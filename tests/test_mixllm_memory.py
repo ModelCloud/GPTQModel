@@ -16,6 +16,7 @@ from torch.utils._python_dispatch import TorchDispatchMode
 
 import gptqmodel.quantization.mixllm as mixllm_module
 import gptqmodel.quantization.mixllm_selection as mixllm_selection
+from gptqmodel import OffloadConfig
 from gptqmodel.nn_modules.qlinear.mixllm import MixLLMLinear
 from gptqmodel.quantization.config import MixLLMConfig
 from gptqmodel.quantization.mixllm import MixLLM, low_bit_delta
@@ -186,7 +187,7 @@ def test_quantizer_does_not_allocate_full_fp64_planes(device):
         group_size=128,
         high_percent=0,
         use_clip=False,
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
     )
     tracker = AllocationTracker(target_numel=2048 * 2048, target_dtype=torch.float64)
     with torch.inference_mode(), tracker:
@@ -223,7 +224,7 @@ def test_quantizer_chunks_match_single_chunk_bitwise(device, monkeypatch):
         group_size=128,
         high_percent=10,
         use_clip=True,
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
     )
     high_rows = [1, 7, 31]
     monkeypatch.setattr(mixllm_module, "_ROW_CHUNK_ELEMENTS", 1 << 30)

@@ -25,7 +25,7 @@ from typing import TYPE_CHECKING, Optional
 
 import torch
 
-from gptqmodel_torch.conv1d import Conv1D
+from gptqmodel_torch.conv1d import is_conv1d
 from gptqmodel_torch.linalg._gpu_dispatch import linalg_dispatch
 
 from ..utils.logger import setup_logger
@@ -985,14 +985,14 @@ class NVFP4Task:
             self.layer = module
             self.name = getattr(module, "name", module.__class__.__name__)
 
-        if not isinstance(self.layer, (torch.nn.Linear, Conv1D)):
+        if not (isinstance(self.layer, torch.nn.Linear) or is_conv1d(self.layer)):
             raise ValueError(
                 "NVFP4 supports only `nn.Linear` and `transformers.Conv1D` layers, "
                 f"got `{self.layer.__class__.__name__}`."
             )
 
         weight = self.layer.weight
-        if isinstance(self.layer, Conv1D):
+        if is_conv1d(self.layer):
             rows, columns = weight.shape[1], weight.shape[0]
         else:
             rows, columns = weight.shape[0], weight.shape[1]
@@ -1103,7 +1103,7 @@ class NVFP4Task:
         """Return the live source weight; the solver owns the FP32 work copy."""
 
         weight = self.layer.weight.data
-        if isinstance(self.layer, Conv1D):
+        if is_conv1d(self.layer):
             weight = weight.t()
         return weight
 

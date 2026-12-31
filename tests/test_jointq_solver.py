@@ -13,6 +13,7 @@ import copy
 import pytest
 import torch
 
+from gptqmodel import OffloadConfig
 from gptqmodel.looper.named_module import NamedModule
 from gptqmodel.models.ports.runtime import Conv1D
 from gptqmodel.nn_modules.qlinear import _scales_for_storage
@@ -627,7 +628,7 @@ def test_jointq_fp32_solver_keeps_stored_packet_under_autocast(device):
     samples[:, :10] += 0.6 * samples[:, 10:20]
     samples = samples.to(device)
     config = GPTQConfig(
-        bits=4, group_size=8, desc_act=False, offload_to_disk=False,
+        bits=4, group_size=8, desc_act=False, offload=OffloadConfig(enabled=False),
         jointq=JointQConfig(dtype="float32", regularization=0.125),
     )
 
@@ -710,7 +711,7 @@ def test_jointq_mixed_column_scales_stay_positive_and_pack():
         group_size=16,
         sym=True,
         desc_act=False,
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
         jointq=JointQConfig(device="cpu", dtype="float32", max_passes=2),
     )
 
@@ -1031,7 +1032,7 @@ def test_jointq_retry_checks_solver_precision_once(device):
     layer = torch.nn.Linear(32, 8, bias=False, device=device)
     samples = torch.randn(48, 32, device=device)
     config = GPTQConfig(
-        bits=4, group_size=16, desc_act=False, offload_to_disk=False,
+        bits=4, group_size=16, desc_act=False, offload=OffloadConfig(enabled=False),
         jointq=JointQConfig(regularization=0.0, adaptive_retry=True, retry_ratio=0.0, max_passes=2),
     )
     task, result = _run_quantizer(ObservedJointQ, layer, config, [samples])

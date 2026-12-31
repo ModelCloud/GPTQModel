@@ -12,7 +12,7 @@ import pytest
 import torch
 from datashoal import SafeTensors
 
-from gptqmodel_torch import KVCacheConfig, RadixConfig
+from gptqmodel_torch import BatchingConfig, KVCacheConfig, RadixConfig
 
 
 def _prepared_prompts():
@@ -112,7 +112,7 @@ def _clean_worker(source, packed, input_file, output_file, fmt, calibrated):
     quantize_checkpoint(source, packed, group_size=16, checkpoint_format=fmt, calibration_data=rows, desc_act=rows is not None)
     model = load_checkpoint(packed, dtype=torch.float32)
     traces, expected = _trace(model, prompts)
-    dispatcher = model.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=2, attn="gather", radix=RadixConfig()), max_batch_size=4)
+    dispatcher = model.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=2, attn="gather", radix=RadixConfig()), batching=BatchingConfig(max_batch_size=4))
     observed = {label: [] for label in prompts}
     calls = []
     with model.model.visual.register_forward_hook(lambda *_: calls.append(True)):

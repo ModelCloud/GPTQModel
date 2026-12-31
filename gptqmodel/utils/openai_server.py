@@ -14,8 +14,9 @@ import weakref
 
 import torch
 
+from gptqmodel_torch.kv_policy import BatchingConfig, KVCacheConfig
+
 from .generation_result import GenerationResult
-from .load_policy import BatchingConfig
 
 
 try:
@@ -413,7 +414,10 @@ class _EndpointState:
 
 
 class OpenAiServer:
-    def __init__(self, model, api_key: str = None, allowed_hosts: list = None, batching: BatchingConfig | None = None):
+    def __init__(self, model, api_key: str = None, allowed_hosts: list = None,
+                 batching: BatchingConfig | None = None, kv: KVCacheConfig | None = None):
+        if kv is not None and batching is None:
+            raise ValueError("kv requires batching")
         self.uvicorn_server = None
         self.app = FastAPI()
         self.model = model
@@ -437,7 +441,7 @@ class OpenAiServer:
             if not isinstance(batching, BatchingConfig):
                 raise TypeError("batching must be a BatchingConfig")
             self._endpoint_state.batcher = model.continuous_batcher(
-                max_batch_size=batching.max_batch_size, kv=batching.kv,
+                batching=batching, kv=kv,
             )
 
     def _token_matches(self, authorization: str) -> bool:

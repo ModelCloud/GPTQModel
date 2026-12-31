@@ -8,7 +8,7 @@ from safetensors.torch import save_file
 from test_jev_local_port import config
 from test_llama_local_port import save_tokenizer
 
-from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, EagerAttn, GPTQModel, PlacementConfig
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, EagerAttn, GPTQModel, OffloadConfig, PlacementConfig
 from gptqmodel.models.definitions.jev import JevQModel
 from gptqmodel.models.ports.jev import JevConfig, JevForDecision
 from gptqmodel.nn_modules.qlinear import BaseQuantLinear
@@ -72,7 +72,7 @@ def test_public_quantize_judge_and_reload(tmp_path, backbone):
         judge.save(source)
     save_tokenizer(source)
     quant = GPTQConfig(
-        bits=4, group_size=16, device="cpu", offload_to_disk=True, offload_to_disk_path=str(tmp_path / "offload")
+        bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=True, path=str(tmp_path / 'offload'))
     )
     loaded = GPTQModel.load(
         str(source), quant=quant, backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16), attn=EagerAttn()

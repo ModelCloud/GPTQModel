@@ -517,7 +517,7 @@ def test_awq_scaled_decoder_linears_pack_and_two_safetensors_roundtrips(tmp_path
     model = _model(text={"num_key_value_heads": kv, "attention_bias": bias})
     model.save(tmp_path)
     _processor_assets(tmp_path)
-    wrapper = GPTQModel.load(str(tmp_path), quant=AWQConfig(device="cpu", group_size=16, fallback=None),
+    wrapper = GPTQModel.load(str(tmp_path), quant=AWQConfig(placement=PlacementConfig(device="cpu"), group_size=16, fallback=None),
                              backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16))
     layer0 = wrapper.model.model.language_model.layers[0]
     features = {name: torch.zeros(1, module.in_features) for name, module in layer0.named_modules()

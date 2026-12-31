@@ -22,6 +22,8 @@ from pathlib import Path
 
 import torch
 
+from gptqmodel import OffloadConfig
+
 
 def parse_args():
     parser = argparse.ArgumentParser(description=__doc__,
@@ -103,8 +105,8 @@ def main():
     base = min(payload.get('projection_bits', payload.get('layer_bits', {})).values())
     group_size = payload.get('group_size', 128)
     config = GPTQConfig(bits=base, group_size=group_size, sym=True, desc_act=False,
-                        act_group_aware=False, format=FORMAT.GPTQ_V2, device=device,
-                        offload_to_disk=False)
+                        act_group_aware=False, format=FORMAT.GPTQ_V2, placement=PlacementConfig(device=device),
+                        offload=OffloadConfig(enabled=False))
     wrapper = GPTQModel.load(args.model, quant=config, dtypes=DtypeConfig.from_compute(torch.bfloat16),
                              attn=SDPAttn())
     model = wrapper.model.to(device)

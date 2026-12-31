@@ -18,6 +18,7 @@ from transformers import LlamaConfig, LlamaForCausalLM, PreTrainedTokenizerFast
 from gptqmodel import BACKEND, DtypeConfig, GPTQModel
 from gptqmodel.nn_modules.qlinear import BaseQuantLinear
 from gptqmodel.quantization import config as C
+from gptqmodel.utils.load_policy import PlacementConfig
 
 
 INVALID = [
@@ -157,7 +158,7 @@ def test_valid_smoother_config_still_quantizes(tmp_path):
         bits=4,
         group_size=32,
         desc_act=False,
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
         smoother=C.SmootherConfig(smooth=C.SmoothMAD(k=2.75)),
     )
     model = GPTQModel.load(str(source), quant=quantize_config, dtypes=DtypeConfig(compute=torch.float32))

@@ -5,7 +5,7 @@ import pytest
 import torch
 from torch import nn
 
-from gptqmodel import GPTQConfig, IterativeGPTQConfig
+from gptqmodel import GPTQConfig, IterativeGPTQConfig, OffloadConfig
 from gptqmodel.nn_modules.qlinear.torch import TorchLinear
 from gptqmodel.quantization import FORMAT, GPTQ
 from gptqmodel.quantization import iterative_gptq as iq
@@ -16,6 +16,7 @@ from gptqmodel.quantization.iterative_gptq import (
     _reencode,
     _refine_rows,
 )
+from gptqmodel.utils.load_policy import PlacementConfig
 
 
 @pytest.mark.parametrize("bits", [3, 4])
@@ -117,7 +118,7 @@ def test_rounded_tie_rejected_and_negative_step_accepted(monkeypatch, one_ulp_lo
 
 
 def _solve(layer, x, bits, option):
-    cfg = GPTQConfig(bits=bits, group_size=128, iterative=option, offload_to_disk=False)
+    cfg = GPTQConfig(bits=bits, group_size=128, iterative=option, offload=OffloadConfig(enabled=False))
     task = (IterativeGPTQ if option else GPTQ)(layer, cfg)
     task.quantizer.configure(perchannel=True)
     task.add_batch(x, layer(x))
@@ -317,7 +318,7 @@ def test_feed_augmented_rows_keep_refinement_and_fixed_grid():
     for threshold in (1, 512):
         config = GPTQConfig(
             bits=4, iterative=IterativeGPTQConfig(2), feed=FeedConfig(tau=128),
-            fallback=Fallback(threshold=threshold), offload_to_disk=False,
+            fallback=Fallback(threshold=threshold), offload=OffloadConfig(enabled=False),
         )
         task = IterativeGPTQ(layer, config)
         task.quantizer.configure(perchannel=True)
@@ -354,7 +355,7 @@ def test_iterative_projection_ports(tmp_path):
     for port, args in ((ernie, (path, module)), (deepseek, (model, path, layer))):
         states = []
         for option in (None, IterativeGPTQConfig(2)):
-            cfg = GPTQConfig(bits=4, iterative=option, device="cpu", offload_to_disk=False)
+            cfg = GPTQConfig(bits=4, iterative=option, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=False))
             resolved = clone_gptq_config_for_module(cfg, path)
             result, spec, reports = port._quantize_projection(*args, [x], resolved)
             assert spec["sym"] == (option is None)

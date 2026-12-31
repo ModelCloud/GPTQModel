@@ -11,7 +11,7 @@ import pytest
 import torch
 from safetensors import safe_open
 
-from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, PlacementConfig
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, OffloadConfig, PlacementConfig, SaveConfig
 from gptqmodel.nn_modules.qlinear.rptq import RPTQLinear
 from gptqmodel.quantization.config import RPTQConfig
 from gptqmodel.quantization.rptq_codec import LAYOUT_ID, payload_bytes
@@ -84,8 +84,8 @@ def test_rptq_tiny_model_w4a4_dynamic_save_reload(tmp_path, device):
                 "activation_bits": 8,
             }
         },
-        offload_to_disk=False,
-        device=device,
+        offload=OffloadConfig(enabled=False),
+        placement=PlacementConfig(device=device),
     )
     model = _quantize(source_dir, qcfg, device)
     input_ids = torch.tensor([[1, 3, 5, 7, 9, 11]], device=device)
@@ -98,7 +98,7 @@ def test_rptq_tiny_model_w4a4_dynamic_save_reload(tmp_path, device):
     output_dir = tmp_path / "quantized"
     model.save(
         str(output_dir),
-        meta={"layout_version": "caller-value", "description": "RPTQ fixture"},
+        config=SaveConfig(meta={"layout_version": "caller-value", "description": "RPTQ fixture"}),
     )
 
     payload = json.loads((output_dir / "config.json").read_text())
@@ -236,8 +236,8 @@ def test_rptq_tiny_model_static_round_trip(tmp_path, device, activation_bits):
         clusters=4,
         solver="rtn",
         hessian_mode="full",
-        offload_to_disk=False,
-        device=device,
+        offload=OffloadConfig(enabled=False),
+        placement=PlacementConfig(device=device),
     )
     model = _quantize(source_dir, qcfg, device)
     input_ids = torch.tensor([[1, 3, 5, 7, 9, 11]], device=device)

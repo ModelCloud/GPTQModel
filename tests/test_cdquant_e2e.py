@@ -11,7 +11,7 @@ import pytest
 import torch
 from safetensors import safe_open
 
-from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, PlacementConfig
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, OffloadConfig, PlacementConfig, SaveConfig
 from gptqmodel.nn_modules.qlinear.cdquant import CDQuantLinear
 from gptqmodel.quantization.config import CDQuantConfig
 
@@ -51,8 +51,8 @@ def test_cdquant_tiny_model_quantize_save_reload(tmp_path):
         block_size=2,
         seed=7,
         dynamic={r"+:^model\.layers\.0\.self_attn\.q$": {"bits": 2}},
-        offload_to_disk=False,
-        device="cpu",
+        offload=OffloadConfig(enabled=False),
+        placement=PlacementConfig(device="cpu"),
     )
     model = GPTQModel.load(str(source_dir), quant=qcfg, dtypes=DtypeConfig(compute=torch.bfloat16))
     calibration = [
@@ -72,7 +72,7 @@ def test_cdquant_tiny_model_quantize_save_reload(tmp_path):
         before = model.model(input_ids).logits.clone()
 
     output_dir = tmp_path / "quantized"
-    model.save(str(output_dir), meta={"layout_version": "caller-value", "description": "CDQuant fixture"})
+    model.save(str(output_dir), config=SaveConfig(meta={"layout_version": "caller-value", "description": "CDQuant fixture"}))
 
     payload = json.loads((output_dir / "config.json").read_text())
     quantization = payload["quantization_config"]

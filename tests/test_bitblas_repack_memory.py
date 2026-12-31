@@ -526,7 +526,7 @@ def _convert_qcfg():
         desc_act=False,
         sym=True,
         format=FORMAT.BITBLAS,
-        quant_method=METHOD.GPTQ,
+        method=METHOD.GPTQ,
         pack_dtype=torch.int32,
     )
 

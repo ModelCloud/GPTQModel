@@ -66,7 +66,7 @@ class _RecordingModule(torch.nn.Module):
 class _StubLooper:
     def __init__(self, *, write_shared_kv_cache: bool) -> None:
         self.gptq_model = SimpleNamespace(
-            quantize_config=SimpleNamespace(calibration_data_device=None),
+            quantize_config=SimpleNamespace(),
             write_shared_kv_cache=write_shared_kv_cache,
             prepare_layer_replay_kwargs=lambda **kwargs: kwargs["additional_inputs"],
             prepare_layer_replay_keep_mask=lambda **kwargs: kwargs["keep_mask"],

@@ -14,6 +14,8 @@ from random import Random
 import pytest
 import torch
 
+from gptqmodel import OffloadConfig
+
 
 def _q4nx_pack_oracle(suffixes, kv):
     stream = "".join(f"{suffix:0{kv}b}" for suffix in suffixes)
@@ -233,10 +235,9 @@ def test_exl3_tiny_llama_quantize_and_reload(tmp_path, bits, codebook):
     from safetensors.torch import load_file
     from transformers import LlamaConfig, LlamaForCausalLM
 
-    from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, PlacementConfig
+    from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, EXL3CUDAConfig, GPTQModel, PlacementConfig
     from gptqmodel.nn_modules.exllamav3 import ExllamaV3Linear
     from gptqmodel.quantization.config import EXL3Config
-    from gptqmodel.utils.kernel import KernelConfig
     from tests.tiny_remote_models import build_wordlevel_tokenizer
 
     source = tmp_path / "source"
@@ -257,10 +258,9 @@ def test_exl3_tiny_llama_quantize_and_reload(tmp_path, bits, codebook):
         bits=3 if mixed else bits,
         codebook="mcg" if mixed else codebook,
         dynamic={projection: {"bits": bits, "codebook": codebook}} if mixed else None,
-        offload_to_disk=False,
-        kernel=KernelConfig(exl3_tile_batch=4),
+        offload=OffloadConfig(enabled=False),
     )
-    model = GPTQModel.load(str(source), quant=cfg, placement=PlacementConfig(device="cuda:0"), dtypes=DtypeConfig(compute=torch.float16))
+    model = GPTQModel.load(str(source), quant=cfg, backend=EXL3CUDAConfig(tile_batch=4), placement=PlacementConfig(device="cuda:0"), dtypes=DtypeConfig(compute=torch.float16))
     tokens = torch.randint(4, 128, (8, 32), generator=torch.Generator().manual_seed(119)).tolist()
     dataset = [{"input_ids": row, "attention_mask": [1] * len(row)} for row in tokens]
     model.quantize(CalibrationConfig(dataset=dataset, batch_size=2))
@@ -279,10 +279,8 @@ def test_exl3_tiny_llama_quantize_and_reload(tmp_path, bits, codebook):
     for name, value in packed.state_dict().items():
         assert torch.equal(tensors[f"{projection}.{name}"], value.cpu())
 
-    loaded_policy = KernelConfig(exl3_tile_batch=2)
     restored = GPTQModel.load(
-        str(quantized), placement=PlacementConfig(device="cuda:0"), backend=BACKEND.EXL3_EXLLAMA_V3, dtypes=DtypeConfig(compute=torch.float16),
-        kernel=loaded_policy,
+        str(quantized), placement=PlacementConfig(device="cuda:0"), backend=EXL3CUDAConfig(tile_batch=2), dtypes=DtypeConfig(compute=torch.float16),
     )
     reloaded = restored.model.get_submodule(projection)
     assert isinstance(reloaded, ExllamaV3Linear)

@@ -9,7 +9,16 @@ from pathlib import Path
 import pytest
 import torch
 
-from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, DtypeConfig, GPTQConfig, GPTQModel, PlacementConfig
+from gptqmodel import (
+    BACKEND,
+    AWQConfig,
+    CalibrationConfig,
+    DtypeConfig,
+    GPTQConfig,
+    GPTQModel,
+    OffloadConfig,
+    PlacementConfig,
+)
 from gptqmodel.models.definitions.blip2 import Blip2QModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.blip2.checkpoint import checkpoint_key
@@ -140,7 +149,7 @@ def test_flan_cpu_round_trip_keeps_t5_encoder_and_head_dense(checkpoint, tmp_pat
     from PIL import Image
 
     source, head = checkpoint
-    quant = quantizer(bits=4, group_size=16, device="cpu", offload_to_disk=quantizer is GPTQConfig)
+    quant = quantizer(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=quantizer is GPTQConfig))
     quant.fallback = None
     wrapper = GPTQModel.load(source, quant=quant, dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH)
     image = Image.new("RGB", (29, 19), "red")

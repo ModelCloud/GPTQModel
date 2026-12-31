@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import gc
 from dataclasses import dataclass
 from pathlib import Path
@@ -172,7 +173,7 @@ class TestLlama3_2LazyTurtleMemory(ModelTest):
         dataset = None
         try:
             quantize_config = self._build_quantize_config()
-            quantize_config.device = torch.device("cuda")
+            quantize_config.placement = dataclasses.replace(quantize_config.placement, device=torch.device('cuda'))
             quantize_config.wait_for_submodule_finalizers = True
 
             model = GPTQModel.load(

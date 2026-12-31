@@ -171,7 +171,7 @@ def test_groupvit_roundtrip(tmp_path, recipe):
     write_clip_tokenizer(src)
     (src / "preprocessor_config.json").write_text(json.dumps({"size": 64, "crop_size": 64}))
     options = {"backend": BACKEND.TORCH, "attn": EagerAttn(), "dtypes": DtypeConfig(compute=torch.bfloat16)}
-    quant = recipe(bits=4, group_size=16, device="cpu", fallback=None)
+    quant = recipe(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), fallback=None)
     model = GPTQModel.load(tmp_path, quant=quant, hub=HubConfig(offline=True, subfolder="nested/groupvit"), **options)
     images = torch.randint(0, 256, (4, 3, 64, 64), dtype=torch.uint8, generator=torch.Generator().manual_seed(234))
     rows = [dict(model.processor(image)) for image in images]

@@ -269,7 +269,7 @@ def collect_model_kronq_gradients(
             "KronQ gradient calibration found no projections to quantize."
         )
 
-    device = as_torch_device(config.device)
+    device = as_torch_device(config.placement.device)
     materialize_remaining_meta_modules(qmodel)
     original_device = model.device
     try:

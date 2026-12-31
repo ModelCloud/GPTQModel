@@ -14,6 +14,7 @@ import pytest
 import torch
 import torch.nn as nn
 
+from gptqmodel import OffloadConfig
 from gptqmodel.quantization.config import QuantizeConfig
 from gptqmodel.quantization.gptq import GPTQ
 from gptqmodel.utils.kernel import KernelConfig, configure_kernel
@@ -45,7 +46,7 @@ def _task(
         damp_percent=0.01,
         fallback=None,
         mse=0,
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
     )
     task = GPTQ(layer, qcfg=qcfg)
     task.quantizer.configure(perchannel=True)

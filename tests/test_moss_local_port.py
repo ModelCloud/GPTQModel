@@ -9,7 +9,7 @@ import pytest
 import torch
 from torch.nn import functional as F
 
-from gptqmodel import CalibrationConfig
+from gptqmodel import CalibrationConfig, OffloadConfig
 from gptqmodel.models.definitions.moss import MossQModel
 from gptqmodel.models.ports.moss.configuration_moss import MossConfig
 from gptqmodel.models.ports.moss.modeling_moss import MossCache, MossForCausalLM
@@ -340,7 +340,7 @@ def test_moss_public_awq_all_linears_two_roundtrips(tmp_path, rotary, offload):
     model = _model(rotary_dim=rotary)
     model.save(tmp_path)
     _write_tokenizer(tmp_path)
-    qcfg = AWQConfig(device="cpu", group_size=16, fallback=None, offload_to_disk=offload)
+    qcfg = AWQConfig(placement=PlacementConfig(device="cpu"), group_size=16, fallback=None, offload=OffloadConfig(enabled=offload))
     wrapper = GPTQModel.load(str(tmp_path), quant=qcfg, backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16))
     calibration = [{"input_ids": torch.tensor([[3, 4, 5, 6, 7, 8, 9, 10]]),
                     "attention_mask": torch.ones(1, 8, dtype=torch.long)} for _ in range(2)]

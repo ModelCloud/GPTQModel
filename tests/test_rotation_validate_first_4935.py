@@ -33,6 +33,7 @@ from gptqmodel.models.ports.native.llama.configuration_llama import LlamaConfig
 from gptqmodel.models.ports.native.llama.modeling_llama import LlamaForCausalLM
 from gptqmodel.models.ports.runtime import TokenizersBackend
 from gptqmodel.quantization.config import GPTQConfig
+from gptqmodel.utils.load_policy import PlacementConfig
 
 
 # ``hidden_size`` and ``intermediate_size`` are powers of two, so the model has
@@ -64,7 +65,7 @@ def _quantize_config() -> GPTQConfig:
         bits=4,
         group_size=32,
         desc_act=False,
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
         rotation="hadamard",
     )
 

@@ -43,6 +43,7 @@ from gptqmodel.looper.awq_processor import (
     _is_replay_geometry_error,
 )
 from gptqmodel.quantization.config import AWQConfig
+from gptqmodel.utils.load_policy import PlacementConfig
 from gptqmodel.utils.model import resolve_position_limit
 
 
@@ -98,7 +99,7 @@ def _calibration(rows: int = 4, length: int = _ROW_TOKENS) -> list:
 
 
 def _awq_config(**kwargs) -> AWQConfig:
-    return AWQConfig(bits=4, group_size=16, device="cpu", **kwargs)
+    return AWQConfig(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), **kwargs)
 
 
 def _load(model_dir):

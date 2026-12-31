@@ -142,7 +142,7 @@ def _quantize(definition, source, monkeypatch):
         "prepare_dataset",
         lambda self, calibration_dataset, **kwargs: calibration_dataset,
     )
-    quantize_config = QuantizeConfig(bits=4, group_size=16, desc_act=False, lm_head=False, device="cpu")
+    quantize_config = QuantizeConfig(bits=4, group_size=16, desc_act=False, lm_head=False, placement=PlacementConfig(device="cpu"))
     model = GPTQModel.load(
         str(source),
         quant=quantize_config,

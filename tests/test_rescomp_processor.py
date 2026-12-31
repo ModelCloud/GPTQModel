@@ -15,7 +15,7 @@ from tokenizers.pre_tokenizers import Whitespace
 from torch import nn
 from transformers import LlamaConfig, LlamaForCausalLM, PreTrainedTokenizerFast
 
-from gptqmodel import BACKEND, DtypeConfig, GPTQModel, PlacementConfig
+from gptqmodel import BACKEND, DtypeConfig, GPTQModel, OffloadConfig, PlacementConfig
 from gptqmodel.looper.gptq_checkpoint import validate_checkpoint_support
 from gptqmodel.looper.gptq_processor import GPTQProcessor, clone_gptq_config_for_module
 from gptqmodel.looper.named_module import NamedModule
@@ -48,7 +48,7 @@ def _config(**kwargs):
     return GPTQConfig(
         bits=4,
         group_size=8,
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
         rescomp=ResCompConfig(alpha=0.25, beta=0.5, device="cpu"),
         **kwargs,
     )
@@ -73,7 +73,7 @@ def test_processor_selects_rescomp_task():
 @pytest.mark.parametrize("target", ["zero_coefficients", "routed_expert", "embedding"])
 def test_rescomp_uses_plain_gptq_when_correction_does_not_apply(target):
     if target == "zero_coefficients":
-        config = GPTQConfig(offload_to_disk=False, rescomp={"alpha": 0, "beta": 0})
+        config = GPTQConfig(offload=OffloadConfig(enabled=False), rescomp={"alpha": 0, "beta": 0})
     else:
         config = _config()
     if target == "embedding":
@@ -117,7 +117,7 @@ def test_clone_config_applies_dynamic_rescomp_override():
 def test_dynamic_rescomp_conflicts_with_run_level_gptaq():
     config = GPTQConfig(
         bits=4,
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
         gptaq=GPTAQConfig(alpha=0.25),
         dynamic={r".*\.q$": {"rescomp": {"alpha": 1.0, "beta": 1.0}}},
     )
@@ -128,7 +128,7 @@ def test_dynamic_rescomp_conflicts_with_run_level_gptaq():
 def test_dynamic_rescomp_conflicts_with_run_level_magr():
     config = GPTQConfig(
         bits=4,
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
         magr=MagRConfig(),
         dynamic={r".*\.q$": {"rescomp": {"alpha": 1.0, "beta": 1.0}}},
     )
@@ -139,7 +139,7 @@ def test_dynamic_rescomp_conflicts_with_run_level_magr():
 def test_dynamic_magr_conflicts_with_run_level_rescomp():
     config = GPTQConfig(
         bits=4,
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
         rescomp=ResCompConfig(),
         dynamic={r".*\.q$": {"magr": {"alpha": 0.5}}},
     )
@@ -150,7 +150,7 @@ def test_dynamic_magr_conflicts_with_run_level_rescomp():
 def test_dynamic_rescomp_conflicts_with_run_level_mock_quantization():
     config = GPTQConfig(
         bits=4,
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
         mock_quantization=True,
         dynamic={r".*\.q$": {"rescomp": {"alpha": 1.0, "beta": 1.0}}},
     )
@@ -168,7 +168,7 @@ def test_dynamic_rescomp_conflicts_with_run_level_mock_quantization():
     ids=["dynamic-disabled", "dynamic-zero", "run-level-zero"],
 )
 def test_inactive_rescomp_uses_mock_gptq(settings):
-    config = GPTQConfig(bits=4, offload_to_disk=False, mock_quantization=True, **settings)
+    config = GPTQConfig(bits=4, offload=OffloadConfig(enabled=False), mock_quantization=True, **settings)
     processor = GPTQProcessor(tokenizer=None, qcfg=config, calibration=CalibrationConfig())
     named = _named_linear("self_attn.q")
     processor.preprocess(named)
@@ -192,7 +192,7 @@ def test_native_capture_records_only_when_a_correction_is_active(rescomp, expect
     config = GPTQConfig(
         bits=4,
         group_size=8,
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
         rescomp=rescomp,
     )
     processor = NativeProcessor(
@@ -224,7 +224,7 @@ def test_native_capture_uses_rescomp_staging_device():
     config = GPTQConfig(
         bits=4,
         group_size=8,
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
         rescomp=ResCompConfig(alpha=0.25, beta=0.25, device="cpu"),
     )
     processor = NativeProcessor(
@@ -252,7 +252,7 @@ def test_rescomp_zero_coefficients_run_plan_omits_native_capture():
     config = GPTQConfig(
         bits=4,
         group_size=8,
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
         rescomp=ResCompConfig(alpha=0.0, beta=0.0),
     )
     plan = QuantizationRunPlan.build(
@@ -272,7 +272,7 @@ def test_checkpoint_resume_rejects_active_rescomp(alpha):
         bits=4,
         group_size=8,
         true_sequential=True,
-        offload_to_disk=True,
+        offload=OffloadConfig(enabled=True),
         rescomp=ResCompConfig(alpha=alpha, beta=0.0),
     )
     model = SimpleNamespace(
@@ -299,7 +299,7 @@ def test_checkpoint_resume_rejects_dynamic_rescomp(value, rejected):
         bits=4,
         group_size=8,
         true_sequential=True,
-        offload_to_disk=True,
+        offload=OffloadConfig(enabled=True),
         dynamic={r".*\.q$": {"rescomp": value}},
     )
     model = SimpleNamespace(
@@ -345,7 +345,7 @@ def test_rescomp_shared_input_adopts_h_and_dxxt():
     qcfg = GPTQConfig(
         bits=4,
         group_size=8,
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
         rescomp=ResCompConfig(alpha=0.25, beta=0.5, device="cpu"),
     )
     processor = GPTQProcessor(tokenizer=None, qcfg=qcfg, calibration=CalibrationConfig())
@@ -447,8 +447,8 @@ def test_rescomp_quantize_save_and_reload_tiny_model(tmp_path, legacy_mock):
         bits=4,
         group_size=32,
         sym=False,
-        device="cpu",
-        offload_to_disk=False,
+        placement=PlacementConfig(device="cpu"),
+        offload=OffloadConfig(enabled=False),
         rescomp=ResCompConfig(alpha=0.5, beta=0.75, device="cpu"),
     )
     model = GPTQModel.load(
@@ -497,8 +497,8 @@ def test_dynamic_rescomp_rule_quantizes_tiny_model(tmp_path):
     config = GPTQConfig(
         bits=4,
         group_size=32,
-        device="cpu",
-        offload_to_disk=False,
+        placement=PlacementConfig(device="cpu"),
+        offload=OffloadConfig(enabled=False),
         dynamic={
             r"+:model\.layers\.0\.self_attn\.q$": {
                 "rescomp": {"alpha": 0.5, "beta": 0.5, "device": "cpu"}

@@ -9,7 +9,7 @@ import torch
 from test_llama_local_port import save_tokenizer
 from transformers import AutoConfig, AutoModelForCausalLM
 
-from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, EagerAttn, GPTQModel, PlacementConfig
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, EagerAttn, GPTQModel, OffloadConfig, PlacementConfig
 from gptqmodel.models.auto import MODEL_MAP
 from gptqmodel.nn_modules.qlinear import BaseQuantLinear
 from gptqmodel.quantization.config import AWQConfig, GPTQConfig
@@ -53,7 +53,7 @@ def test_hybrid_decoder_public_float_quantization_and_packed_reload(tmp_path, fa
                                            "quantization_mode": "online"}
         path.write_text(json.dumps(metadata))
         oracle = AutoModelForCausalLM.from_pretrained(source, dtype=torch.float16, attn_implementation="eager").eval()
-    quant = recipe(device="cpu", bits=4, group_size=16, offload_to_disk=False)
+    quant = recipe(placement=PlacementConfig(device="cpu"), bits=4, group_size=16, offload=OffloadConfig(enabled=False))
     wrapper = GPTQModel.load(str(source), quant=quant, dtypes=DtypeConfig(compute=torch.float16),
                              backend=BACKEND.TORCH, attn=EagerAttn())
     assert type(wrapper) is MODEL_MAP[source_type]

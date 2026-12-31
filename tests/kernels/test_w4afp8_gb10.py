@@ -4,6 +4,7 @@
 import pytest
 import torch
 
+from gptqmodel import OffloadConfig
 from gptqmodel.looper.gptq_processor import enable_w4afp8_replay
 from gptqmodel.nn_modules.qlinear.w4a_cuda import fp8_linear_prepacked, fp8_pack
 from gptqmodel.nn_modules.qlinear.w4a_floatx import W4AFP8Linear
@@ -68,7 +69,7 @@ def _packed_linear(device="cpu", k=128, n=32):
 def test_activation_policy_round_trip(tmp_path):
     cfg = QuantizeConfig(
         bits=4, group_size=128, sym=True, desc_act=False,
-        offload_to_disk=False, activation="w4afp8",
+        offload=OffloadConfig(enabled=False), activation="w4afp8",
     )
     assert cfg.activation_mode == "w4afp8"
     assert backend_for_activation(cfg.activation_mode, BACKEND.AUTO) == BACKEND.GPTQ_W4AFP8
@@ -79,7 +80,7 @@ def test_activation_policy_round_trip(tmp_path):
     with pytest.raises(ValueError, match="unsupported field"):
         QuantizeConfig(
             bits=4, group_size=128, sym=True, desc_act=False,
-            offload_to_disk=False, activation={"version": 1, "mode": "w4afp8"},
+            offload=OffloadConfig(enabled=False), activation={"version": 1, "mode": "w4afp8"},
         )
 
 

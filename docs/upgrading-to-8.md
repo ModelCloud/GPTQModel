@@ -7,6 +7,25 @@ SPDX-License-Identifier: Apache-2.0 -->
 until you have compared both versions on the same inputs. For the published API,
 use the [7.15 README](https://github.com/ModelCloud/GPTQModel/blob/v7.15.0/README.md).
 
+## Configuration ownership
+
+Use these names directly. The public constructors reject retired spellings.
+Read external quantization metadata with `QuantizeConfig.from_quant_config(payload)`.
+
+| Control | Owner |
+| --- | --- |
+| Quantization method and storage | `method`, `format`, `bits`, `sym` |
+| Kernel selection and resource limits | Typed `backend=` and `runtime=RuntimeConfig(...)` |
+| Quantization worker pool | `quant.placement = PlacementConfig(device=..., compute_device_filter=..., p2p=...)` |
+| Inference placement | `GPTQModel.load(..., placement=PlacementConfig(...))` |
+| Scratch storage | `quant.offload = OffloadConfig(enabled=True, path=...)` |
+| Calibration capture | `CalibrationConfig(dataset=..., device=...)` |
+| Torch linear kernel compilation | `RuntimeConfig(torch_compile=False)` |
+| Generation compilation and cache | `model.generate(..., compile=CompileConfig(enabled=False), kv=KVCacheConfig(backend="static", max_cache_len=2048))` |
+| Request scheduling | `batching=BatchingConfig(...)` on the dispatcher or `ServeConfig` |
+| Checkpoint publication | `model.save(dst, config=SaveConfig(...))` |
+
+
 ## Start in a separate environment
 
 Use Python 3.11 or later and install a PyTorch build for your hardware
@@ -80,7 +99,7 @@ Use automatic selection unless you need a specific backend.
 | Open an existing packed checkpoint | `GPTQModel.load(src="./packed")` reads the saved quantization settings. |
 | Prepare dense weights for GPTQ | `GPTQModel.load(src="./dense", quant=GPTQConfig(bits=4))` |
 | Supply calibration samples and batching | `model.quantize(CalibrationConfig(dataset=texts, batch_size=1))` |
-| Save the result | `model.save(dst="./packed")` uses flat output by default. Set `shard=ShardConfig(layout="single")` for one weight file. |
+| Save the result | `model.save(dst="./packed")` uses flat output by default. Set `config=SaveConfig(shard=ShardConfig(layout="single"))` for one weight file. |
 | Control placement and precision | Use `placement=` for device placement and `dtypes=` for storage and compute policy. |
 | Load a Hub adapter | Supply a `RemoteAdapter` with a pinned revision and SHA-256 digest. |
 

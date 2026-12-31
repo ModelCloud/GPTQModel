@@ -110,7 +110,7 @@
 - **New `package()` API:** `gptqmodel.package(PackageConfig)` converts a quantized checkpoint into a single-file runtime container and is the long-term replacement for export. Its first target, `GGUFPackageConfig`, writes a llama.cpp `.gguf` byte-exactly, with no re-quantization ([GGUF packaging](docs/gguf-package.md)).
 - **Calibration accuracy:** `SinkTokenPolicy.exclude` (in `CalibrationConfig.attention_sink`) defaults to `None`, so each model decides. Llama 3 models exclude the BOS attention sink for GPTQ and QQQ by default. On Llama-3.2-1B this takes default QQQ from unusable (perplexity 135) to 10.9 ([attention sinks](docs/calibration-attention-sinks.md)).
 - **Calibration memory:** `CalibrationConfig(spill_path=...)` streams the layer-to-layer calibration activations to disk instead of RAM or VRAM, for every quantization method ([spilling layer inputs](docs/calibration-config.md#spilling-layer-inputs-to-disk)).
-- **Checkpoints:** Quantization runs can [resume at subset granularity](docs/looper-checkpoint-redesign.md), and resume validates the packed tensor schema. Interrupted and resumed GPTQ/AWQ runs produce bit-identical checkpoints. `model.save(..., shard=ShardConfig(layout="per_layer"))` is re-enabled and writes one directory per decoder layer; SGLang cannot load that layout yet, so save with `shard=None` for SGLang ([per-layer save](docs/quantization-guide.md)).
+- **Checkpoints:** Quantization runs can [resume at subset granularity](docs/looper-checkpoint-redesign.md), and resume validates the packed tensor schema. Interrupted and resumed GPTQ/AWQ runs produce bit-identical checkpoints. `model.save(..., config=SaveConfig(shard=ShardConfig(layout="per_layer")))` is re-enabled and writes one directory per decoder layer; SGLang cannot load that layout yet, so save with `config=SaveConfig(shard=None)` for SGLang ([per-layer save](docs/quantization-guide.md)).
 - **Inference:** New [TurboQuant](docs/turboquant.md) runtime KV-cache quantization for softmax attention (no checkpoint change). New [Humming](docs/humming.md) CUDA GEMM backend, a native BF16 epilogue for QQQ W4A8, and a retuned portable W4A8 GEMM. Whole-model `cpu>`/`disk>` placement keeps weights off the accelerator, tied embeddings stay with the output head under an explicit placement, and FNUZ FP8 checkpoints load. AWQ GEMV_FAST checkpoints dequantize much faster on ROCm.
 - **JIT kernel builds:** If `sccache` is on PATH it must be **0.18.0 or later**: older sccache breaks CUDA 13.3+ kernel builds, so GPT-QModel builds without it. Failed builds are remembered across processes; `RuntimeConfig(compiler_cache=...)` controls the compiler cache ([JIT kernel builds](docs/jit-kernel-builds.md)).
 - **GPU linear algebra** uses [shape-gated CUDA/HIP kernels](docs/gpu-linalg.md) on the RTX 4090, RTX 5090, and Radeon AI PRO R9700, including Cholesky factorization and inverse, symmetric eigendecomposition, reduced and complete QR, reduced SVD, pseudoinverse, pivoted LU, vector norms, and rank-2 triangular solves. Large FP64 vector-norm fallbacks for feature, last-axis and global reductions are bounded by [general vector-norm scratch](docs/kernel-scratch-lifecycle.md#general-vector-norm-fallbacks-and-fp64-output), with slower cells kept on Torch. Compact QR reuses its output storage for reflectors instead of a full-plane workspace, see [compact QR reflector workspace](docs/kernel-scratch-lifecycle.md#compact-qr-reflector-workspace). Jacobi SVD fills opt-in shared memory with the work buffer and whole right-vector columns before using its bounded global workspace, see [Jacobi SVD shared-column workspace](docs/kernel-scratch-lifecycle.md#jacobi-svd-shared-column-workspace).
@@ -994,10 +994,13 @@ For Apple silicon, use the [native MLX workflow](https://github.com/ModelCloud/G
 
 For a supported text decoder on one CPU or GPU, submit requests to a
 background worker. Keep the model in evaluation mode without CPU offload hooks. On a multi-GPU host, load on one device such as
-`device="cuda:0"`. The futures return only the newly generated token IDs.
+`placement=PlacementConfig(device="cuda:0")`. The futures return only the newly generated token IDs.
 
 ```python
-with model.continuous_batcher(max_batch_size=8, page_size=16, max_prefix_pages=256) as batcher:
+from gptqmodel import BatchingConfig, KVCacheConfig, RadixConfig
+
+kv = KVCacheConfig(backend="paged", tokens_per_page=16, radix=RadixConfig(max_pages=256))
+with model.continuous_batcher(batching=BatchingConfig(max_batch_size=8), kv=kv) as batcher:
     first = batcher.submit([1, 42, 73], max_new_tokens=32, eos_token_ids=[2])
     second = batcher.submit([1, 42, 91], max_new_tokens=16, eos_token_ids=[2])
     first_tokens = first.result()

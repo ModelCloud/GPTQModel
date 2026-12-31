@@ -38,6 +38,7 @@ from gptqmodel.quantization.config import (
     ExpertsRoutingOverride,
     MoEConfig,
 )
+from gptqmodel.utils.load_policy import PlacementConfig
 
 
 pytestmark = [pytest.mark.cuda]
@@ -95,7 +96,7 @@ def _quantize(model_dir: Path, output_dir: Path) -> dict[str, torch.Tensor]:
         desc_act=False,
         method=METHOD.AWQ,
         format=FORMAT.GEMM,
-        device="cuda:0",
+        placement=PlacementConfig(device="cuda:0"),
         moe=MoEConfig(routing=ExpertsRoutingOverride()),
     )
     model = GPTQModel.load(

@@ -60,7 +60,7 @@ def test_mpt_quantized_checkpoint_preserves_nonzero_projection_biases(tmp_path):
     source = tmp_path / "source"
     model.save(source)
     save_tokenizer(source)
-    wrapper = GPTQModel.load(str(source), quant=GPTQConfig(bits=4, group_size=32, device="cpu"),
+    wrapper = GPTQModel.load(str(source), quant=GPTQConfig(bits=4, group_size=32, placement=PlacementConfig(device="cpu")),
                              backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16))
     ids = torch.tensor([[1, 4, 5, 6, 7, 8, 9, 10]])
     sample = {"input_ids": ids, "attention_mask": torch.ones_like(ids)}

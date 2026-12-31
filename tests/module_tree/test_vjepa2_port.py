@@ -98,7 +98,7 @@ def test_vjepa2_nested_checkpoint_and_packed_reload(tmp_path, recipe):
     torch.testing.assert_close(direct.state_dict(), dense.state_dict(), rtol=0, atol=0)
     (source / "video_preprocessor_config.json").write_text(json.dumps({"size": 16, "crop_size": 16}), encoding="utf-8")
     options = {"backend": BACKEND.TORCH, "attn": EagerAttn(), "dtypes": DtypeConfig(compute=torch.bfloat16)}
-    quant = recipe(bits=4, group_size=16, device="cpu", fallback=None)
+    quant = recipe(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), fallback=None)
     working = GPTQModel.load(tmp_path, quant=quant, hub=HubConfig(subfolder="variants/base", offline=True), **options)
     rng = torch.Generator().manual_seed(61)
     clips = torch.randint(0, 256, (5, 4, 3, 21, 19), generator=rng, dtype=torch.uint8)

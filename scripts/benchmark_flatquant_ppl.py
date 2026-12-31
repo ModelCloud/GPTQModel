@@ -32,7 +32,7 @@ import torch
 from datashoal.hf_compat import load_dataset
 from huggingface_hub import hf_hub_download
 
-from gptqmodel import CalibrationConfig, DtypeConfig, GPTQModel, HubConfig, PlacementConfig
+from gptqmodel import CalibrationConfig, DtypeConfig, GPTQModel, HubConfig, OffloadConfig, PlacementConfig
 from gptqmodel.quantization.config import (
     FORMAT,
     FlatQuantConfig,
@@ -107,8 +107,7 @@ def _build_config(name: str, args: argparse.Namespace):
         "sym": True,
         "desc_act": False,
         "device": args.device,
-        "calibration_data_device": args.device,
-        "offload_to_disk": False,
+        "offload": OffloadConfig(enabled=False),
     }
     if name == "rtn":
         return RTNConfig(format=FORMAT.GPTQ, **common)
@@ -168,7 +167,7 @@ def _quantize(
         hub=HubConfig(offline=args.local_files_only),
     )
     model.quantize(
-        CalibrationConfig(dataset=calibration, batch_size=args.batch_size),
+        CalibrationConfig(device=args.device, dataset=calibration, batch_size=args.batch_size),
         backend=backend,
     )
     elapsed = time.perf_counter() - started

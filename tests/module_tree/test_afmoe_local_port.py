@@ -183,7 +183,7 @@ def test_awq_scale_search_quantizes_every_linear_and_reloads(tmp_path, monkeypat
         bos_token="[BOS]",
         unk_token="[UNK]",
     ).save_pretrained(tmp_path / "source")
-    qcfg = AWQConfig(device="cpu", group_size=16, fallback=None)
+    qcfg = AWQConfig(placement=PlacementConfig(device="cpu"), group_size=16, fallback=None)
     wrapper = GPTQModel.load(
         str(tmp_path / "source"), quant=qcfg, backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16)
     )

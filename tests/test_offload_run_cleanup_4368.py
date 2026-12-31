@@ -26,6 +26,7 @@ import torch
 from safetensors import safe_open
 from safetensors.torch import save_file
 
+from gptqmodel import OffloadConfig
 from gptqmodel.models.definitions.llama import LlamaQModel
 from gptqmodel.models.ports.native.llama.modeling_llama import LlamaConfig
 from gptqmodel.models.ports.runtime import ModelBase
@@ -69,8 +70,7 @@ def _build_writer(tmp_path: Path, offload_root: Path, value: float) -> LlamaQMod
         quantized=True,
         quantize_config=QuantizeConfig(
             group_size=32,
-            offload_to_disk=True,
-            offload_to_disk_path=str(offload_root),
+            offload=OffloadConfig(enabled=True, path=str(offload_root)),
         ),
         qlinear_kernel=TorchLinear,
         model_local_path=str(source),

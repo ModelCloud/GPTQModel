@@ -35,7 +35,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import torch
 from datashoal.hf_compat import load_dataset
 
-from gptqmodel import CalibrationConfig, DtypeConfig, GPTQModel, HubConfig, PlacementConfig
+from gptqmodel import CalibrationConfig, DtypeConfig, GPTQModel, HubConfig, OffloadConfig, PlacementConfig
 from gptqmodel.quantization.config import (
     FORMAT,
     GPTQConfig,
@@ -83,7 +83,7 @@ def _build_config(name: str, args: argparse.Namespace):
         "bits": args.bits,
         "sym": True,
         "desc_act": False,
-        "offload_to_disk": False,
+        "offload": OffloadConfig(enabled=False),
     }
     if name == "gptq":
         return GPTQConfig(group_size=args.group_size, format=FORMAT.GPTQ, **common)

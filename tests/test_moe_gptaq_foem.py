@@ -29,6 +29,7 @@ from gptqmodel.looper.native_processor import NATIVE_INPUTS_STATE_KEY
 from gptqmodel.quantization.config import FOEMConfig, GPTAQConfig, QuantizeConfig
 from gptqmodel.quantization.foem import FOEM
 from gptqmodel.quantization.gptaq import GPTAQ
+from gptqmodel.utils.load_policy import PlacementConfig
 
 
 def _routed_task(cls, qcfg, native_entries):
@@ -223,15 +224,15 @@ def test_tiny_qwen2_moe_gptaq_and_foem_quantize(tmp_path: Path, batch_size: int)
     config, tokenizer, calibration = _build_tiny_qwen2_moe(model_dir)
 
     controls = {
-        "gptq": QuantizeConfig(bits=4, group_size=32, desc_act=False, device=device),
+        "gptq": QuantizeConfig(bits=4, group_size=32, desc_act=False, placement=PlacementConfig(device=device)),
         "gptaq": QuantizeConfig(
-            bits=4, group_size=32, desc_act=False, device=device, gptaq=GPTAQConfig(alpha=0.25)
+            bits=4, group_size=32, desc_act=False, placement=PlacementConfig(device=device), gptaq=GPTAQConfig(alpha=0.25)
         ),
         "foem": QuantizeConfig(
             bits=4,
             group_size=32,
             desc_act=False,
-            device=device,
+            placement=PlacementConfig(device=device),
             foem=FOEMConfig(alpha=0.25, beta=0.2),
         ),
     }

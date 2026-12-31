@@ -9,6 +9,7 @@ import torch
 from safetensors.torch import save_file
 from torch import nn
 
+from gptqmodel import OffloadConfig
 from gptqmodel.exllamav3.modules.quant.exl3_lib.quantize import (
     reconstruction_error_metrics,
 )
@@ -61,7 +62,7 @@ def test_exllamav3_torch_codebook_matches_native_half_law_all_states(codebook):
 def test_exllamav3_fractional_bits_fail_closed_instead_of_flooring():
     with pytest.raises(ValueError, match="not an integer trellis width"):
         QuantizeConfig(
-            quant_method=METHOD.EXL3,
+            method=METHOD.EXL3,
             format=FORMAT.EXL3,
             bits=2.25,
         )
@@ -88,7 +89,7 @@ def test_exllamav3_reconstruction_metrics_retain_bounded_tile_diagnostics():
 
 def test_exllamav3_integer_and_dynamic_bits_round_trip():
     cfg = QuantizeConfig(
-        quant_method=METHOD.EXL3,
+        method=METHOD.EXL3,
         format=FORMAT.EXL3,
         bits=2.0,
         head_bits=4.0,
@@ -98,7 +99,7 @@ def test_exllamav3_integer_and_dynamic_bits_round_trip():
     )
 
     assert isinstance(cfg, EXL3Config)
-    assert cfg.quant_method == METHOD.EXL3
+    assert cfg.method == METHOD.EXL3
     assert cfg.format == FORMAT.EXL3
     assert cfg.runtime_bits == 2
     assert cfg.uses_weight_only_lifecycle() is False
@@ -134,8 +135,7 @@ def test_exllamav3_config_serialization_omits_machine_local_execution_state():
     }
     cfg = EXL3Config(
         bits=3.0,
-        offload_to_disk=True,
-        offload_to_disk_path="/private/quant/offload",
+        offload=OffloadConfig(enabled=True, path='/private/quant/offload'),
         pack_impl="gpu",
         wait_for_submodule_finalizers=True,
         auto_forward_data_parallel=False,

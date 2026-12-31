@@ -438,27 +438,27 @@ class InternVLChatQModel(BaseQModel):
         return [f"language_model.model.layers.{index}.attention.rotary_emb" for index in range(len(core.layers))]
 
     def pre_quantize_generate_hook_end(self):
-        if self.quantize_config.offload_to_disk:
+        if self.quantize_config.offload.enabled:
             offload_to_disk(
                 model=self.model.language_model.model,
                 module=self.model.get_input_embeddings(),
-                disk_path=self.quantize_config.offload_to_disk_path,
+                disk_path=self.quantize_config.offload.path,
             )
             for path in self._decoder_rotary_paths():
                 offload_to_disk(
                     model=self.model.language_model.model,
                     module=self.model.get_submodule(path),
-                    disk_path=self.quantize_config.offload_to_disk_path,
+                    disk_path=self.quantize_config.offload.path,
                 )
             offload_to_disk(
                 model=self.model,
                 module=self.model.vision_model,
-                disk_path=self.quantize_config.offload_to_disk_path,
+                disk_path=self.quantize_config.offload.path,
             )
             offload_to_disk(
                 model=self.model,
                 module=self.model.mlp1,
-                disk_path=self.quantize_config.offload_to_disk_path,
+                disk_path=self.quantize_config.offload.path,
             )
             return
 

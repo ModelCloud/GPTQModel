@@ -17,6 +17,7 @@ from gptqmodel import (
     GPTQConfig,
     GPTQModel,
     IterativeGPTQConfig,
+    OffloadConfig,
     PlacementConfig,
 )
 from gptqmodel.quantization import FORMAT
@@ -54,7 +55,7 @@ def tiny_model(tmp_path):
 def _run(source, ids, dest, bits, fmt, option, dynamic=None):
     config = GPTQConfig(
         bits=bits, group_size=128, format=fmt, iterative=option,
-        device="cpu", offload_to_disk=False, dynamic=dynamic,
+        placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=False), dynamic=dynamic,
     )
     model = GPTQModel.load(str(source), quant=config, backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.bfloat16))
     samples = [{"input_ids": x, "attention_mask": torch.ones_like(x)} for x in ids.split(1)]

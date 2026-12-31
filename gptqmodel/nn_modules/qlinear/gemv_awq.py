@@ -602,6 +602,8 @@ class AwqGEMVTorchLinear(AwqGEMVLinear):
             0, self.out_features, shifts, code_mask, group_index, groups
         ).t().contiguous()
 
+    # Inference-only reader: never retain decoded weight tiles for autograd.
+    @torch.no_grad()
     def forward(self, x: torch.Tensor):
         out_shape = x.shape[:-1] + (self.out_features,)
         if self.input_rows(x) == 0:
@@ -630,6 +632,9 @@ class AwqGEMVTorchLinear(AwqGEMVLinear):
             if self.bias is None
             else fp32_bias_operand(self.bias, inputs.device)
         )
+        bias_has_output_axis = (
+            bias is not None and bias.ndim > 0 and bias.shape[-1] == self.out_features
+        )
         tile_rows = max(
             64,
             (_AWQ_GEMV_TILE_BYTES // max(1, self.in_features * 4)) // 64 * 64,
@@ -646,7 +651,7 @@ class AwqGEMVTorchLinear(AwqGEMVLinear):
                 # old full-weight path used, so CPU BLAS rounding is unchanged.
                 product = torch.matmul(inputs_fp32, weight.t().contiguous())
                 if bias is not None:
-                    tile_bias = bias[start:stop]
+                    tile_bias = bias[..., start:stop] if bias_has_output_axis else bias
                     if tile_bias.dtype == torch.float64 and product.dtype != torch.float64:
                         # Preserve an FP64 bias's low bits through the add.
                         product = product + tile_bias

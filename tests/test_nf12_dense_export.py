@@ -17,9 +17,10 @@ from safetensors.torch import load_file
 from test_llama_local_port import save_tokenizer
 from transformers import AutoConfig, AutoModelForCausalLM
 
-from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, ShardConfig
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, SaveConfig, ShardConfig
 from gptqmodel.nn_modules.qlinear.nf12 import NF12Linear
 from gptqmodel.quantization import NF12Config
+from gptqmodel.utils.load_policy import PlacementConfig
 from gptqmodel.utils.model_dequant import dequantize_model, detect_format
 from gptqmodel_torch.attention_keys import default_checkpoint_attn_key
 from gptqmodel_torch.checkpoint_keys import default_checkpoint_leaf
@@ -56,7 +57,7 @@ def _source(tmp_path, *, bias=False):
 def _quantize(source):
     model = GPTQModel.load(
         str(source),
-        quant=NF12Config(bits=12, device="cpu"),
+        quant=NF12Config(bits=12, placement=PlacementConfig(device="cpu")),
         dtypes=DtypeConfig(compute=torch.float16),
         backend=BACKEND.NF12,
     )
@@ -92,7 +93,7 @@ def test_nf12_dense_export_matches_the_codec_weight(tmp_path, sharded):
 
     checkpoint = tmp_path / "checkpoint"
     shard = ShardConfig(layout="flat", max_shard_size="2KB") if sharded else None
-    model.save(dst=checkpoint, shard=shard)
+    model.save(dst=checkpoint, config=SaveConfig(shard=shard))
     assert detect_format(checkpoint, json.loads((checkpoint / "config.json").read_text())) == "nf12"
 
     dense = tmp_path / "dense"
@@ -112,7 +113,7 @@ def test_nf12_dense_export_preserves_bias_and_loads_in_transformers(tmp_path):
     assert biases
 
     checkpoint = tmp_path / "checkpoint"
-    model.save(dst=checkpoint, shard=ShardConfig(layout="flat", max_shard_size="2KB"))
+    model.save(dst=checkpoint, config=SaveConfig(shard=ShardConfig(layout="flat", max_shard_size="2KB")))
     dense = tmp_path / "dense"
     dequantize_model(src=checkpoint, dst=dense, dtype=torch.float16, device="cpu")
 

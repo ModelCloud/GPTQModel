@@ -41,6 +41,7 @@ from transformers import (
 from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
 from gptqmodel.quantization import FORMAT, METHOD
 from gptqmodel.quantization.config import QuantizeConfig
+from gptqmodel.utils.load_policy import PlacementConfig
 
 
 os.environ.setdefault("CUDA_VISIBLE_DEVICES", "")
@@ -131,7 +132,7 @@ def _quantize(model_dir: Path, rows: list[dict]):
         bits=4,
         group_size=32,
         desc_act=False,
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
         method=METHOD.AWQ,
         format=FORMAT.GEMM,
     )

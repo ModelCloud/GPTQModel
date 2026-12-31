@@ -18,6 +18,7 @@ from tokenizers import Tokenizer, models, pre_tokenizers
 from transformers import DynamicCache, GenerationConfig, LlamaConfig, LlamaForCausalLM, PreTrainedTokenizerFast
 
 from gptqmodel import (
+    CompileConfig,
     DtypeConfig,
     GPTQModel,
     KVBitsConfig,
@@ -259,30 +260,21 @@ def test_generate_input_forms_and_no_cache(loaded_models):
     assert no_cache_tokens.shape[1] == ids.shape[1] + 3
 
 
-@pytest.mark.parametrize("option_source", ["keyword", "call_config", "model_config"])
-def test_generate_with_explicit_dynamic_cache_implementation(loaded_models, monkeypatch, option_source):
+def test_generate_with_inherited_dynamic_cache_implementation(loaded_models, monkeypatch):
     _, quant = loaded_models
-    options = {}
-    generation_config = GenerationConfig(cache_implementation="dynamic")
-    model_default = "dynamic" if option_source == "model_config" else "static"
-    monkeypatch.setattr(quant.model.generation_config, "cache_implementation", model_default)
-    if option_source == "keyword":
-        options["cache_implementation"] = "dynamic"
-    elif option_source == "call_config":
-        options["generation_config"] = generation_config
+    monkeypatch.setattr(quant.model.generation_config, "cache_implementation", "dynamic")
     ids = _ids(batch=1)
     for name in (None, "cache"):
         cache = make_turboquant_cache(quant.model.config, quant.kv_config.quant)
         extra = {name: cache} if name else {}
         output = quant.generate(
-            ids, max_new_tokens=2, return_dict_in_generate=True, **options, **extra
+            ids, max_new_tokens=2, return_dict_in_generate=True, **extra
         )
         assert isinstance(output.cache, TurboQuantDynamicCache)
         assert output.cache.get_seq_length() == output.sequences.shape[1] - 1
         if extra:
             assert output.cache is cache
-    assert generation_config.cache_implementation == "dynamic"
-    assert quant.model.generation_config.cache_implementation == model_default
+    assert quant.model.generation_config.cache_implementation == "dynamic"
 
 
 def test_generate_honors_inherited_use_cache(loaded_models, monkeypatch):
@@ -340,10 +332,10 @@ def test_generate_rejects_unsupported_paths(loaded_models):
     )
     with pytest.raises(ValueError, match="does not match"):
         quant.generate(inputs=ids, max_new_tokens=2, cache=mismatched)
-    with pytest.raises(ValueError, match="dynamic cache"):
+    with pytest.raises(TypeError, match="KVCacheConfig"):
         quant.generate(inputs=ids, max_new_tokens=2, cache_implementation="static")
     with pytest.raises(ValueError, match="compiled or"):
-        quant.generate(inputs=ids, max_new_tokens=2, compile_config=object())
+        quant.generate(inputs=ids, max_new_tokens=2, compile=CompileConfig())
     with pytest.raises(ValueError, match="assistant_model"):
         quant.generate(inputs=ids, max_new_tokens=2, assistant_model=object())
     with pytest.raises(ValueError, match="prompt_lookup_num_tokens"):
@@ -462,7 +454,12 @@ def test_paged_generation_and_batching_share_policy(source):
         assert list(worker.submit(ids[0].tolist(), max_new_tokens=3).result()) == generated[0, 3:].tolist()
     assert model.kv_config == policy
     dense = model.generate(ids, kv=KVCacheConfig(), **options)
-    assert torch.equal(dense, model.generate(ids, kv=KVCacheConfig(backend="static"), **options))
+    static = model.generate(
+        ids, kv=KVCacheConfig(backend="static", max_cache_len=32), compile=CompileConfig(enabled=False),
+        return_dict_in_generate=True, **options,
+    )
+    assert torch.equal(dense, static.sequences)
+    assert static.cache.layers[0].max_cache_len == 32
     assert model.kv_config == policy
     with pytest.raises(ValueError, match="greedy"):
         model.generate(ids, do_sample=True, **options)

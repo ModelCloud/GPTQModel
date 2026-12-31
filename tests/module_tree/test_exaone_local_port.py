@@ -138,7 +138,7 @@ def test_awq_scale_search_quantizes_packs_every_linear_and_round_trips(tmp_path,
             norms[name] = value.half().clone()
     model.save(tmp_path)
     write_tokenizer(tmp_path)
-    qcfg = AWQConfig(device="cpu", group_size=16, fallback=None)
+    qcfg = AWQConfig(placement=PlacementConfig(device="cpu"), group_size=16, fallback=None)
     wrapper = GPTQModel.load(str(tmp_path), quant=qcfg, backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16))
     calibration = [{"input_ids": torch.tensor([[4, 5, 6, 7, 8, 9, 10, 11]]),
                     "attention_mask": torch.ones(1, 8, dtype=torch.long)} for _ in range(2)]

@@ -5,7 +5,7 @@
 import pytest
 import torch
 
-from gptqmodel import ShardConfig
+from gptqmodel import SaveConfig, ShardConfig
 from tests.test_standalone_llama import convert_sharded
 from tests.test_standalone_mixtral import check_packed_moe
 
@@ -51,7 +51,7 @@ def granite_swa_source(request, tmp_path_factory):
         for layer in model.model.layers:
             layer.self_attn.sinks.copy_(torch.tensor([-3, -1, 1, 3]))
     source = root / "dense"
-    model.save(source, shard=ShardConfig(layout="flat", max_shard_size="40KB"), save_original_format=False)
+    model.save(source, config=SaveConfig(shard=ShardConfig(layout="flat", max_shard_size="40KB")), save_original_format=False)
     save_tokenizer(source)
     projections_per_layer = 7 if shared is None else 4 + 4 * 3 + 2 * bool(shared)
     return source, family, projections_per_layer * len(model.model.layers)

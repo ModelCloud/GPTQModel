@@ -34,7 +34,7 @@ from pathlib import Path
 import torch
 from datashoal.hf_compat import load_dataset
 
-from gptqmodel import CalibrationConfig, DtypeConfig, GPTQModel, PlacementConfig
+from gptqmodel import CalibrationConfig, DtypeConfig, GPTQModel, OffloadConfig, PlacementConfig
 from gptqmodel.quantization.config import FORMAT, GPTQConfig, RTNConfig, SINQConfig
 from gptqmodel_torch.tokenization._framework import load_tokenizer
 
@@ -82,7 +82,7 @@ def build_config(name, args):
         "device": args.device,
         # This benchmark measures perplexity, not the disk-offload scratch
         # path; keep quantization in memory so the run does not depend on it.
-        "offload_to_disk": False,
+        "offload": OffloadConfig(enabled=False),
     }
     if name == "rtn":
         # Asymmetric affine grid: the same grid family SINQ fits on top of.
@@ -108,8 +108,8 @@ def build_config(name, args):
             gate_scope=args.gate_scope,
             codebook=codebook,
             tiling_mode="2d" if name == "sinq_2d" else args.tiling_mode,
-            device=args.device,
-            offload_to_disk=False,
+            placement=PlacementConfig(device=args.device),
+            offload=OffloadConfig(enabled=False),
             awq=name == "asinq",
             awq_samples=args.awq_samples,
             awq_grid=args.awq_grid,

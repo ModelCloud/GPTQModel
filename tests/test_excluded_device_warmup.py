@@ -29,6 +29,7 @@ import torch
 import gptqmodel
 import gptqmodel.models.auto as auto
 import gptqmodel.utils.threadx as threadx
+from gptqmodel.utils.load_policy import PlacementConfig
 from gptqmodel.utils.threadx import DeviceThreadPool, WarmupTask
 
 
@@ -155,8 +156,7 @@ def test_prebuild_applies_compute_device_filter(monkeypatch):
         lambda base: [torch.device("cuda:0"), torch.device("cuda:1")],
     )
     config = SimpleNamespace(
-        device=torch.device("cuda"),
-        compute_device_filter=lambda devices: [d for d in devices if d.index != 0],
+        placement=PlacementConfig(device=torch.device("cuda"), compute_device_filter=lambda devices: [d for d in devices if d.index != 0]),
     )
 
     auto._prebuild_device_thread_pool(None, quantize_config=config)
@@ -167,7 +167,7 @@ def test_prebuild_applies_compute_device_filter(monkeypatch):
 
 def test_prebuild_without_restriction_keeps_family_warmup(monkeypatch):
     captured, _pool = _patch_pool_rebuild(monkeypatch, auto)
-    config = SimpleNamespace(device=torch.device("cuda"), compute_device_filter=None)
+    config = SimpleNamespace(placement=PlacementConfig(device=torch.device("cuda"), compute_device_filter=None))
 
     auto._prebuild_device_thread_pool(None, quantize_config=config)
 
@@ -183,7 +183,7 @@ def test_prebuild_keeps_full_pool_when_filter_rejects_everything(monkeypatch):
         "select_forward_devices",
         lambda base: [torch.device("cuda:0"), torch.device("cuda:1")],
     )
-    config = SimpleNamespace(device=torch.device("cuda"), compute_device_filter=lambda devices: [])
+    config = SimpleNamespace(placement=PlacementConfig(device=torch.device("cuda"), compute_device_filter=lambda devices: []))
 
     auto._prebuild_device_thread_pool(None, quantize_config=config)
 
@@ -201,8 +201,7 @@ def test_prewarm_target_follows_the_filtered_pool(monkeypatch):
         lambda base: [torch.device("cuda:0"), torch.device("cuda:1")],
     )
     config = SimpleNamespace(
-        device=torch.device("cuda"),
-        compute_device_filter=lambda devices: [d for d in devices if d.index != 0],
+        placement=PlacementConfig(device=torch.device("cuda"), compute_device_filter=lambda devices: [d for d in devices if d.index != 0]),
     )
 
     assert auto._resolve_prewarm_device(None, None, config) == torch.device("cuda:1")
@@ -511,8 +510,8 @@ mode = sys.argv[2]
 
 from gptqmodel import Tokenizer as NativeTokenizer
 
-from gptqmodel import BACKEND, GPTQModel, CalibrationConfig
-from gptqmodel.quantization import GPTQConfig
+from gptqmodel import BACKEND, GPTQModel, CalibrationConfig, DtypeConfig, PlacementConfig
+from gptqmodel.quantization import OffloadConfig, GPTQConfig
 
 tokenizer = NativeTokenizer.load(src=model_dir)
 calibration = [
@@ -532,18 +531,18 @@ if mode == "filter":
         bits=4,
         group_size=32,
         desc_act=False,
-        offload_to_disk=False,
-        compute_device_filter=lambda devices: [d for d in devices if d.index != 0],
+        offload=OffloadConfig(enabled=False),
+        placement=PlacementConfig(compute_device_filter=lambda devices: [d for d in devices if d.index != 0]),
     )
-    model = GPTQModel.load(model_dir, quant=config, dtype=torch.float16, backend=BACKEND.TORCH)
+    model = GPTQModel.load(model_dir, quant=config, dtypes=DtypeConfig(compute=torch.float16), backend=BACKEND.TORCH)
 else:
-    config = GPTQConfig(bits=4, group_size=32, desc_act=False, offload_to_disk=False)
+    config = GPTQConfig(bits=4, group_size=32, desc_act=False, offload=OffloadConfig(enabled=False))
     model = GPTQModel.load(
         model_dir,
-        config,
-        dtype=torch.float16,
+        quant=config,
+        dtypes=DtypeConfig(compute=torch.float16),
         backend=BACKEND.TORCH,
-        device=("cuda:1",),
+        placement=PlacementConfig(device=("cuda:1",)),
     )
 
 after_load = bool(query(0)) if query is not None else None

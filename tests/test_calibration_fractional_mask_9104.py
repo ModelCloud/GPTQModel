@@ -5,7 +5,8 @@ import pytest
 import torch
 from test_checkpoint_quantization import _tiny_native
 
-from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, QuantizeConfig
+from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, OffloadConfig, QuantizeConfig
+from gptqmodel.utils.load_policy import PlacementConfig
 
 
 @pytest.mark.parametrize("columnar", [False, True], ids=["list", "columnar"])
@@ -19,7 +20,7 @@ def test_fractional_positive_calibration_mask_keeps_the_same_hessian_rows(tmp_pa
     rows = torch.randint(3, 128, (8, 16), generator=rng)
 
     def quantize(positive_value):
-        config = QuantizeConfig(bits=4, group_size=32, device=device, offload_to_disk=False)
+        config = QuantizeConfig(bits=4, group_size=32, placement=PlacementConfig(device=device), offload=OffloadConfig(enabled=False))
         model = GPTQModel.load(str(native), quant=config, backend=BACKEND.TORCH)
         masks = torch.ones_like(rows, dtype=torch.float32)
         masks[:, 0] = 0

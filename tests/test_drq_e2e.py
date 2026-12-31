@@ -16,6 +16,8 @@ from pathlib import Path
 import pytest
 import torch
 
+from gptqmodel import OffloadConfig
+
 
 _CALIBRATION_TEXTS = [
     "tiny drq calibration sample one with enough tokens to survive minimum length filtering",
@@ -188,8 +190,8 @@ def test_drq_gptq_model_quantize_save_reload_inference(
         group_size=32,
         desc_act=False,
         act_group_aware=act_group_aware,
-        device="cpu",
-        offload_to_disk=False,
+        placement=PlacementConfig(device="cpu"),
+        offload=OffloadConfig(enabled=False),
     )
     drq_qcfg = GPTQConfig(
         bits=4,
@@ -197,8 +199,8 @@ def test_drq_gptq_model_quantize_save_reload_inference(
         desc_act=False,
         act_group_aware=act_group_aware,
         drq=drq_config,
-        device="cpu",
-        offload_to_disk=False,
+        placement=PlacementConfig(device="cpu"),
+        offload=OffloadConfig(enabled=False),
     )
     base_model = _quantize(
         model_dir, base_dir, base_config, calibration, BACKEND.TORCH
@@ -259,16 +261,16 @@ def test_drq_awq_model_quantize_save_reload_inference(tmp_path: Path):
         bits=4,
         group_size=32,
         format=FORMAT.GEMM,
-        device="cpu",
-        offload_to_disk=False,
+        placement=PlacementConfig(device="cpu"),
+        offload=OffloadConfig(enabled=False),
     )
     drq_qcfg = AWQConfig(
         bits=4,
         group_size=32,
         format=FORMAT.GEMM,
         drq=drq_config,
-        device="cpu",
-        offload_to_disk=False,
+        placement=PlacementConfig(device="cpu"),
+        offload=OffloadConfig(enabled=False),
     )
     base_model = _quantize(
         model_dir, base_dir, base_config, calibration, BACKEND.AWQ_TORCH

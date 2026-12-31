@@ -139,7 +139,7 @@ def quantized_lfm2_moe(tmp_path_factory):
         group_size=16,
         desc_act=False,
         lm_head=False,
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
         format=FORMAT.GPTQ,
     )
     model = GPTQModel.load(

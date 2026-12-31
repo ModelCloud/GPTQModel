@@ -10,7 +10,7 @@ import pytest
 import torch
 from safetensors.torch import load_file
 
-from gptqmodel import ShardConfig
+from gptqmodel import SaveConfig, ShardConfig
 from tests.test_standalone_llama import _worker
 
 
@@ -33,7 +33,7 @@ def packed_moss(request, tmp_path_factory):
             block.self_attn.causal_mask = block.self_attn.causal_mask.to(torch.uint8)
             block.input_layernorm.weight.copy_(torch.linspace(0.7, 1.3, config.n_embd))
             block.input_layernorm.bias.copy_(torch.linspace(-0.16, 0.16, config.n_embd))
-    model.save(source, shard=ShardConfig(layout="flat", max_shard_size="40KB"))
+    model.save(source, config=SaveConfig(shard=ShardConfig(layout="flat", max_shard_size="40KB")))
     _write_tokenizer(source)
     checkpoint = root / "packed"
     _worker(request.param, source, "cpu", checkpoint)

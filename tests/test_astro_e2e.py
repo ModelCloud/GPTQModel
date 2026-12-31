@@ -15,6 +15,9 @@ from pathlib import Path
 import pytest
 import torch
 
+from gptqmodel import OffloadConfig
+from gptqmodel.utils.load_policy import PlacementConfig
+
 
 _TEXT = [
     "tiny astro calibration sample one with enough tokens to survive filtering",
@@ -82,8 +85,8 @@ def _quantize(model_dir: Path, output_dir: Path, astro, calibration):
         desc_act=False,
         act_group_aware=False,
         astro=astro,
-        device="cpu",
-        offload_to_disk=False,
+        placement=PlacementConfig(device="cpu"),
+        offload=OffloadConfig(enabled=False),
     )
     model = GPTQModel.load(
         str(model_dir),

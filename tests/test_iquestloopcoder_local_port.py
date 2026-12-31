@@ -13,7 +13,7 @@ import pytest
 import torch
 from safetensors.torch import load_file, save_file
 
-from gptqmodel import BACKEND, DtypeConfig, GPTQModel, PlacementConfig
+from gptqmodel import BACKEND, DtypeConfig, GPTQModel, OffloadConfig, PlacementConfig
 from gptqmodel.models.definitions.iquestloopcoder import IQuestLoopCoderQModel
 from gptqmodel.models.looped_capture import LoopedLayerCaptureMixin
 from gptqmodel.models.ports.iquestloopcoder import (
@@ -121,10 +121,9 @@ def test_lazy_loader_materialization_matches_resident(tmp_path):
     loaded = GPTQModel.load(
         str(source),
         quant=QuantizeConfig(
-            device="cpu",
+            placement=PlacementConfig(device="cpu"),
             group_size=-1,
-            offload_to_disk=True,
-            offload_to_disk_path=str(tmp_path / "offload"),
+            offload=OffloadConfig(enabled=True, path=str(tmp_path / 'offload')),
         ),
         dtypes=DtypeConfig(compute=torch.float32),
     )
@@ -175,7 +174,7 @@ def test_looped_capture_records_every_physical_layer_pass():
     wrapper._checkpoint_source_lock = threading.RLock()
     wrapper.model = model
     wrapper.checkpoint_source = None
-    wrapper.quantize_config = SimpleNamespace(device=torch.device("cpu"))
+    wrapper.quantize_config = SimpleNamespace(placement=PlacementConfig(device=torch.device("cpu")))
 
     layers, layer_names = get_layers_with_prefixes(
         model, IQuestLoopCoderQModel.extract_layers_node()

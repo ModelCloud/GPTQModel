@@ -132,7 +132,7 @@ def test_in_session_forward_keeps_the_saved_exl3_schema():
     """The in-session fallback must not change what ``save()`` writes."""
 
     qcfg = EXL3Config(bits=4)
-    assert qcfg.offload_to_disk is True
+    assert qcfg.offload.enabled is True
     module = _in_session_module()
     before = packed_module_config(module, qcfg, module_name="model.layers.0.mlp.up_proj")
 

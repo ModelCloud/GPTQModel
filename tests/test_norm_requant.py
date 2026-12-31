@@ -13,7 +13,7 @@ from safetensors.torch import load_file, save_file
 from torch import nn
 from transformers import Qwen3Config, Qwen3ForCausalLM
 
-from gptqmodel import CalibrationConfig, NormConfig, NormType, QuantizeEmbed, SinkTokenPolicy
+from gptqmodel import CalibrationConfig, NormConfig, NormType, OffloadConfig, QuantizeEmbed, SinkTokenPolicy
 from gptqmodel.models.base import BaseQModel
 from gptqmodel.models.definitions.llama import LlamaQModel
 from gptqmodel.models.definitions.qwen3 import Qwen3QModel
@@ -223,7 +223,7 @@ def test_unsafe_runtime_rejected_before_tuning_mutates_state(state):
 
 def test_combined_v1_call_fails_before_embedding_or_teacher_work():
     model = _bare(Qwen3QModel, _tiny_qwen3())
-    model.quantize_config = QuantizeConfig(bits=4, group_size=16, format=FORMAT.GPTQ, offload_to_disk=False)
+    model.quantize_config = QuantizeConfig(bits=4, group_size=16, format=FORMAT.GPTQ, offload=OffloadConfig(enabled=False))
     model._requantize_embeddings = lambda **kwargs: pytest.fail("must reject before embedding packing")
     model._requantize_norm = lambda **kwargs: pytest.fail("must reject before teacher loading")
     with pytest.raises(ValueError, match="Requantize embeddings separately"):
@@ -300,7 +300,7 @@ def test_packed_rmsnorm_tuning_save_reload_preserves_quantized_tensors(tmp_path,
             group_size=16,
             sym=False,
             format=FORMAT.GPTQ_V2,
-            offload_to_disk=False,
+            offload=OffloadConfig(enabled=False),
         ),
     )
     student.norm.weight.data.mul_(1.2)
@@ -367,7 +367,7 @@ def test_invalid_norm_request_fails_before_embedding_packing(
     student = _tiny_qwen3()
     model = _bare(Qwen3QModel, student)
     model.quantize_config = QuantizeConfig(
-        bits=4, group_size=16, format=FORMAT.GPTQ_V2, offload_to_disk=False
+        bits=4, group_size=16, format=FORMAT.GPTQ_V2, offload=OffloadConfig(enabled=False)
     )
     model._requantize_embeddings = lambda **kwargs: pytest.fail(
         "must reject before embedding packing"

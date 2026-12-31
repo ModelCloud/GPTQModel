@@ -9,6 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from gptqmodel import OffloadConfig
 from gptqmodel._quant_methods import EXPORTED_QUANT_METHOD_NAMES
 from gptqmodel.looper.gptq_checkpoint import validate_checkpoint_support
 from gptqmodel.looper.omniquant_processor import OmniQuantProcessor
@@ -77,7 +78,7 @@ def test_omniquant_config_defaults():
     assert config.let_lr == pytest.approx(1e-2)
     assert config.alpha == pytest.approx(0.5)
     assert config.weight_decay == pytest.approx(0.0)
-    assert config.offload_to_disk is False
+    assert config.offload.enabled is False
 
 
 def test_omniquant_factory_and_serialization_roundtrip():
@@ -183,8 +184,8 @@ def test_omniquant_zero_epochs_requires_disabled_learning():
 
 
 def test_omniquant_disables_offload_to_disk():
-    config = OmniQuantConfig(offload_to_disk=True)
-    assert config.offload_to_disk is False
+    config = OmniQuantConfig(offload=OffloadConfig(enabled=True))
+    assert config.offload.enabled is False
 
 
 def test_omniquant_run_plan_and_processor_registration():

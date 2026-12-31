@@ -7,6 +7,7 @@ from __future__ import annotations
 import pytest
 import torch
 
+from gptqmodel import OffloadConfig
 from gptqmodel.quantization.config import SlimLLMConfig
 from gptqmodel.quantization.slim_llm import (
     SlimLLM,
@@ -322,7 +323,7 @@ def test_unobserved_weights_cannot_change_live_group_grid():
 
 def test_sba_capture_uses_batch_order_not_worker_completion():
     module = torch.nn.Linear(2, 1)
-    config = SlimLLMConfig(sba_tokens=8, offload_to_disk=False)
+    config = SlimLLMConfig(sba_tokens=8, offload=OffloadConfig(enabled=False))
 
     def capture(order):
         task = SlimLLM(module, qcfg=config)

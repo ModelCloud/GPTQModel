@@ -19,7 +19,7 @@ from safetensors.torch import load_file
 from tokenizers import Tokenizer, models, pre_tokenizers, trainers
 from transformers import LlamaConfig, LlamaForCausalLM, PreTrainedTokenizerFast
 
-from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, PlacementConfig, QuantizeConfig
+from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, PlacementConfig, QuantizeConfig, SaveConfig
 from gptqmodel.adapter.adapter import Lora
 from gptqmodel.models.writer import ModelWriter
 
@@ -113,7 +113,7 @@ def test_eora_writer_exports_the_same_adapter_twice(tmp_path):
 def test_eora_quantized_model_saves_twice_with_complete_adapters(tiny_llama_dir, tmp_path):
     model = GPTQModel.load(
         tiny_llama_dir,
-        quant=QuantizeConfig(bits=4, group_size=32, desc_act=False, device="cpu"),
+        quant=QuantizeConfig(bits=4, group_size=32, desc_act=False, placement=PlacementConfig(device="cpu")),
         backend=BACKEND.GPTQ_TORCH,
     )
 
@@ -124,7 +124,7 @@ def test_eora_quantized_model_saves_twice_with_complete_adapters(tiny_llama_dir,
 
     first_base = tmp_path / "export-1"
     first_adapter = tmp_path / "adapter-1"
-    model.save(str(first_base), eora_dst=str(first_adapter))
+    model.save(str(first_base), config=SaveConfig(eora_dst=str(first_adapter)))
 
     assert (first_base / "model.safetensors").is_file()
     assert (first_adapter / "adapter_config.json").is_file()
@@ -133,7 +133,7 @@ def test_eora_quantized_model_saves_twice_with_complete_adapters(tiny_llama_dir,
 
     second_base = tmp_path / "export-2"
     second_adapter = tmp_path / "adapter-2"
-    model.save(str(second_base), eora_dst=str(second_adapter))
+    model.save(str(second_base), config=SaveConfig(eora_dst=str(second_adapter)))
 
     assert (second_base / "model.safetensors").is_file()
     assert (second_adapter / "adapter_config.json").is_file()
@@ -152,6 +152,13 @@ def test_eora_quantized_model_saves_twice_with_complete_adapters(tiny_llama_dir,
     first_logits = _load_and_forward(first_base, first_adapter)
     second_logits = _load_and_forward(second_base, second_adapter)
     torch.testing.assert_close(second_logits, first_logits, rtol=0, atol=0)
+    inference = GPTQModel.load(first_base, adapter=Lora(rank=4, path=str(first_adapter)),
+                               backend=BACKEND.GPTQ_TORCH, placement=PlacementConfig(device="cpu"))
+    with pytest.raises(ValueError, match="generated EoRA"):
+        inference.save(tmp_path / "bad", config=SaveConfig(eora_dst=tmp_path / "bad-adapter"))
+    assert not (tmp_path / "bad").exists()
+    inference.save(tmp_path / "base-only")
+    assert (tmp_path / "base-only" / "model.safetensors").is_file()
 
 
 def test_eora_writer_accepts_pathlike_directories(tmp_path):
@@ -187,7 +194,7 @@ def test_eora_quantized_model_saves_to_pathlike_directories(tiny_llama_dir, tmp_
     # serializable`) and could not join a Path `eora_path`.
     model = GPTQModel.load(
         tiny_llama_dir,
-        quant=QuantizeConfig(bits=4, group_size=32, desc_act=False, device="cpu"),
+        quant=QuantizeConfig(bits=4, group_size=32, desc_act=False, placement=PlacementConfig(device="cpu")),
         backend=BACKEND.GPTQ_TORCH,
     )
     model.quantize_config.adapter = Lora(rank=4, path=tmp_path / 'adapter-0')
@@ -206,7 +213,7 @@ def test_eora_quantized_model_saves_to_pathlike_directories(tiny_llama_dir, tmp_
     # Adapter written to an explicit `eora_path`.
     second_base = tmp_path / "export-2"
     second_adapter = tmp_path / "adapter-2"
-    model.save(second_base, eora_dst=second_adapter)
+    model.save(second_base, config=SaveConfig(eora_dst=second_adapter))
     assert _adapter_base(second_adapter) == str(second_base)
     second_weights = _adapter_weights(second_adapter)
     assert first_weights.keys() == second_weights.keys()

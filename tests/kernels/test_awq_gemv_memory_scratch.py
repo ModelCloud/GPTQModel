@@ -22,6 +22,7 @@ from gptqmodel.nn_modules.qlinear.gemv_fast_awq import (
 from gptqmodel.utils.arch import tuning_family
 from gptqmodel.utils.gemv import calculate_zeros_width
 from gptqmodel.utils.model_dequant import _dequantize_awq_gemv_fast
+from tests.kernels.blas_workspace import cuda_peak_bytes
 
 
 MIB = 1024 * 1024
@@ -61,19 +62,6 @@ def _cpu_peak_bytes(fn) -> tuple[int, torch.Tensor]:
         if live > peak:
             peak = live
     return peak, out
-
-
-def _cuda_peak_bytes(fn) -> tuple[int, torch.Tensor]:
-    with torch.inference_mode():
-        fn()
-    torch.cuda.synchronize()
-    torch.cuda.empty_cache()
-    torch.cuda.reset_peak_memory_stats()
-    baseline = torch.cuda.memory_allocated()
-    with torch.inference_mode():
-        out = fn()
-    torch.cuda.synchronize()
-    return torch.cuda.max_memory_allocated() - baseline, out
 
 
 def _gemv_buffers(out_features: int, in_features: int, seed: int):
@@ -248,8 +236,14 @@ def test_portable_gemv_forward_peak_is_bounded_and_bitwise_exact():
 
 
 @pytest.mark.cpu
-def test_portable_gemv_forward_preserves_fp64_bias_rounding():
-    in_features = out_features = 128
+@pytest.mark.parametrize(
+    "in_features,out_features,bias_shape",
+    [(128, 128, (128,)), (2048, 1088, (1088,)), (2048, 1088, (1, 1088)), (2048, 1088, ())],
+)
+@pytest.mark.parametrize("bias_dtype", [torch.float32, torch.float64])
+def test_portable_gemv_forward_adds_bias_to_each_output_tile(
+    in_features, out_features, bias_shape, bias_dtype
+):
     qweight, qzeros, scales = _gemv_buffers(out_features, in_features, seed=23)
     module = AwqGEMVTorchLinear(
         bits=4,
@@ -262,7 +256,7 @@ def test_portable_gemv_forward_preserves_fp64_bias_rounding():
         pack_dtype=torch.int32,
         register_buffers=True,
     )
-    bias = torch.linspace(-1, 1, out_features, dtype=torch.float64)
+    bias = torch.linspace(-1, 1, out_features if bias_shape else 1, dtype=bias_dtype).reshape(bias_shape)
     with torch.no_grad():
         module.qweight.copy_(qweight)
         module.qzeros.copy_(qzeros)
@@ -379,17 +373,11 @@ def test_gemv_fast_portable_forward_peak_is_bounded():
     module = module.cuda()
     x = torch.randn(1, in_features, dtype=torch.float16, device="cuda")
 
-    with torch.inference_mode():
-        module(x)
-    torch.cuda.synchronize()
-    torch.cuda.empty_cache()
-    torch.cuda.reset_peak_memory_stats()
-    baseline = torch.cuda.memory_allocated()
+    peak, _ = cuda_peak_bytes(lambda: module(x))
+
+    # The workspace limit can change GEMM rounding. Compare under the caller's settings.
     with torch.inference_mode():
         actual = module(x)
-    torch.cuda.synchronize()
-    peak = torch.cuda.max_memory_allocated() - baseline
-
     expected = _gemv_fast_oracle(
         x, codes.cuda(), scales[:32].cuda(), qzeros[:32].cuda()
     ) + module.bias
@@ -427,17 +415,10 @@ def test_gemv_fast_portable_forward_peak_is_bounded_for_batched_rows():
     module = module.cuda()
     x = torch.randn(rows, in_features, dtype=torch.float16, device="cuda")
 
-    with torch.inference_mode():
-        module(x)
-    torch.cuda.synchronize()
-    torch.cuda.empty_cache()
-    torch.cuda.reset_peak_memory_stats()
-    baseline = torch.cuda.memory_allocated()
+    peak, _ = cuda_peak_bytes(lambda: module(x))
+
     with torch.inference_mode():
         actual = module(x)
-    torch.cuda.synchronize()
-    peak = torch.cuda.max_memory_allocated() - baseline
-
     expected = _gemv_fast_oracle(
         x, codes.cuda(), scales[:32].cuda(), qzeros[:32].cuda()
     ) + module.bias
@@ -774,7 +755,9 @@ def test_gemv_fast_legacy_forward_peak_is_bounded():
     module = module.cuda()
     x = torch.randn(rows, in_features, dtype=torch.float16, device="cuda")
 
-    peak, actual = _cuda_peak_bytes(lambda: module(x))
+    peak, _ = cuda_peak_bytes(lambda: module(x))
+    with torch.inference_mode():
+        actual = module(x)
     expected = _gemv_fast_oracle(
         x, codes.cuda(), scales[:32].cuda(), qzeros[:32].cuda()
     ) + module.bias
@@ -825,3 +808,108 @@ def test_gemv_fast_cpu_legacy_forward_peak_is_bounded():
         / expected.double().norm()
     ).item()
     assert relative <= 2e-3, f"GEMV_FAST CPU legacy relative error {relative}"
+
+
+def _capture_saved_tensors(fn):
+    saved = []
+
+    def pack(tensor):
+        saved.append((tuple(tensor.shape), tensor.untyped_storage().nbytes()))
+        return tensor.detach()
+
+    with torch.enable_grad(), torch.autograd.graph.saved_tensors_hooks(pack, lambda tensor: tensor):
+        output = fn()
+    return output, saved
+
+
+@pytest.mark.cpu
+@pytest.mark.parametrize(
+    "in_features,out_features",
+    [(128, 128), (2048, 4096)],
+)
+def test_portable_gemv_grad_mode_does_not_retain_decoded_tiles(
+    in_features, out_features
+):
+    qweight, qzeros, scales = _gemv_buffers(
+        out_features, in_features, seed=101
+    )
+    module = AwqGEMVTorchLinear(
+        bits=4,
+        group_size=GROUP_SIZE,
+        sym=False,
+        desc_act=False,
+        in_features=in_features,
+        out_features=out_features,
+        bias=False,
+        pack_dtype=torch.int32,
+        register_buffers=True,
+    ).eval()
+    with torch.no_grad():
+        module.qweight.copy_(qweight)
+        module.qzeros.copy_(qzeros)
+        module.scales.copy_(scales)
+
+    x = torch.ones(1, in_features, dtype=torch.float16, requires_grad=True)
+    actual, saved = _capture_saved_tensors(lambda: module(x))
+    with torch.no_grad():
+        control = module(x)
+
+    assert torch.equal(actual, control)
+    assert torch.isfinite(actual).all()
+    assert not saved, f"grad-enabled GEMV saved tensors for backward: {saved}"
+    assert not actual.requires_grad
+
+
+@pytest.mark.parametrize(
+    "device",
+    [
+        pytest.param("cpu", marks=pytest.mark.cpu),
+        pytest.param(
+            "cuda",
+            marks=[
+                pytest.mark.cuda,
+                pytest.mark.skipif(
+                    not torch.cuda.is_available(), reason="CUDA device required"
+                ),
+            ],
+        ),
+    ],
+)
+@pytest.mark.parametrize(
+    "rows,in_features,out_features",
+    [(1, 128, 128), (1, 2048, 4096), (129, 256, 128)],
+)
+@pytest.mark.parametrize("linear_cls", [AwqGEMVFastTorchLinear, LLMAwqTorchLinear])
+def test_portable_gemv_fast_grad_mode_does_not_retain_decoded_weights(
+    device, rows, in_features, out_features, linear_cls
+):
+    _, qweight, qzeros, scales = _gemv_fast_buffers(
+        out_features, in_features, seed=103
+    )
+    module = linear_cls(
+        bits=4,
+        group_size=GROUP_SIZE,
+        sym=False,
+        desc_act=False,
+        in_features=in_features,
+        out_features=out_features,
+        bias=False,
+        pack_dtype=torch.int16,
+        register_buffers=True,
+    ).to(device).eval()
+    with torch.no_grad():
+        module.qweight.copy_(qweight.to(device))
+        module.scales.copy_(scales.to(device))
+        getattr(module, module.zeros_name).copy_(qzeros.to(device))
+
+    x = torch.randn(
+        rows, in_features, dtype=torch.float16, device=device
+    ).requires_grad_()
+    actual, saved = _capture_saved_tensors(lambda: module(x))
+    with torch.no_grad():
+        control = module(x)
+
+    assert torch.equal(actual, control)
+    assert torch.isfinite(actual).all()
+    assert not saved, f"grad-enabled {linear_cls.__name__} saved tensors for backward: {saved}"
+    assert not actual.requires_grad

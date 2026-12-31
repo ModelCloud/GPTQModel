@@ -15,6 +15,7 @@ from .checkpoint import CheckpointIndexView, rename_checkpoint_prefixes
 from .checkpoint_inspection import checkpoint_config
 from .dimensions import StandaloneConfigBoundary
 from .encoder_decoder import _CrossAttnCache, _EncoderDecoderCache
+from .kv_policy import BatchingConfig
 from .llama import _positive_int, packed_group_size, packed_linear
 from .musicgen_dispatch import MusicgenBatcher, MusicgenDispatch
 from .musicgen_inputs import MusicgenInputPreparation, musicgen_positions
@@ -216,7 +217,7 @@ class StandaloneMusicgen(MusicgenInputPreparation, nn.Module, metaclass=Standalo
 
     @torch.inference_mode()
     def generate(self, input_ids=None, *, max_new_tokens, **options):
-        dispatcher = self.continuous_dispatch(max_batch_size=1)
+        dispatcher = self.continuous_dispatch(batching=BatchingConfig(max_batch_size=1))
         future = dispatcher.submit(0, input_ids, max_new_tokens=max_new_tokens, **options)
         while not future.done():
             dispatcher.step()

@@ -7,6 +7,7 @@ import torch
 from awq_neutrality import assert_awq_folds_neutral
 from test_internvl_chat_local_port import ARCHITECTURES, tiny_config
 
+from gptqmodel import OffloadConfig
 from gptqmodel.models.definitions.internvl_chat import InternVLChatQModel
 from gptqmodel.models.loader import _convert_model_with_defuser
 from gptqmodel.models.ports.internvl_chat.modeling_internvl_chat import InternVLChatModel
@@ -60,7 +61,7 @@ def test_real_checkpoint_owners_and_quantization_consumers(architecture):
 @pytest.mark.parametrize("architecture", ARCHITECTURES)
 def test_prequant_hooks_preserve_embedding_and_rotary_owners(architecture, monkeypatch):
     model = InternVLChatModel(tiny_config(architecture)).eval()
-    qmodel = InternVLChatQModel(model, quantized=False, quantize_config=QuantizeConfig(bits=4, group_size=16, offload_to_disk=False))
+    qmodel = InternVLChatQModel(model, quantized=False, quantize_config=QuantizeConfig(bits=4, group_size=16, offload=OffloadConfig(enabled=False)))
     visited = []
     def prequant(module):
         visited.append(module)

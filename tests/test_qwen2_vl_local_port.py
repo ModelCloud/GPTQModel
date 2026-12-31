@@ -22,6 +22,7 @@ from gptqmodel import (
     EagerAttn,
     GPTQModel,
     HubConfig,
+    OffloadConfig,
     PlacementConfig,
     RemoteCodeConfig,
 )
@@ -562,11 +563,10 @@ def test_public_awq_pack_and_two_reloads(tmp_path, text, legacy, offload):
     source = tmp_path / "source"
     reference = save_fixture(source, text, legacy=legacy).half()
     qcfg = AWQConfig(
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
         group_size=16,
         fallback=None,
-        offload_to_disk=offload,
-        offload_to_disk_path=str(tmp_path / "offload"),
+        offload=OffloadConfig(enabled=offload, path=str(tmp_path / 'offload')),
     )
     wrapper = GPTQModel.load(
         str(source), quant=qcfg, backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16), attn=EagerAttn()

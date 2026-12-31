@@ -20,6 +20,7 @@ import torch.nn as nn
 
 from gptqmodel import CalibrationConfig
 from gptqmodel.looper.awq_processor import AWQProcessor
+from gptqmodel.utils.load_policy import PlacementConfig
 
 
 class _FakeRotary(nn.Module):
@@ -209,7 +210,7 @@ def test_variable_length_awq_runs_on_remote_family(family, tmp_path):
     )
     model = GPTQModel.load(
         str(path),
-        quant=AWQConfig(bits=4, group_size=32, device="cpu", fallback=None),
+        quant=AWQConfig(bits=4, group_size=32, placement=PlacementConfig(device="cpu"), fallback=None),
         remote=RemoteCodeConfig(model=True, tokenizer=True),
         # The Torch AWQ linear only supports fp16/bf16.
         dtypes=DtypeConfig(compute=torch.float16),

@@ -16,6 +16,7 @@ from awq_neutrality import (
 )
 from torch.nn import functional as F
 
+from gptqmodel import OffloadConfig
 from gptqmodel.models.base import BaseQModel
 from gptqmodel.models.definitions.pangu_alpha import PanguAlphaQModel
 from gptqmodel.models.loader import _convert_model_with_defuser
@@ -412,10 +413,9 @@ def test_public_plain_awq_pack_infer_and_two_reloads(tmp_path, offload, dtype, l
         bits=4,
         group_size=16,
         format=FORMAT.GEMM,
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
         fallback=None,
-        offload_to_disk=offload,
-        offload_to_disk_path=str(tmp_path / "offload"),
+        offload=OffloadConfig(enabled=offload, path=str(tmp_path / 'offload')),
     )
     wrapper = GPTQModel.load(str(source), quant=config, backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=dtype))
     assert (wrapper.checkpoint_source is not None) is offload

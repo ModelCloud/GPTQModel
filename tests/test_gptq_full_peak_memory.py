@@ -3,6 +3,7 @@
 import pytest
 import torch
 
+from gptqmodel import OffloadConfig
 from gptqmodel.quantization import gptq as gptq_mod
 from gptqmodel.quantization.config import QQQConfig, QuantizeConfig
 from gptqmodel.quantization.gptq import GPTQ
@@ -120,7 +121,7 @@ def test_block_error_propagation_respects_product_budget(device_type, method, mo
     config_type = QuantizeConfig if method == "gptq" else QQQConfig
     config = config_type(
         bits=4, group_size=-1, sym=sym, desc_act=False, act_group_aware=False,
-        damp_percent=damp, fallback=None, offload_to_disk=False,
+        damp_percent=damp, fallback=None, offload=OffloadConfig(enabled=False),
         mse=0,  # the FP64 oracle fits the full-range grid
     )
     layer = torch.nn.Linear(columns, rows, device=device_type, bias=False)

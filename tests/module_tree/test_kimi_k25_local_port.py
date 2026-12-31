@@ -25,6 +25,7 @@ from gptqmodel.models.definitions.kimi_k25 import KimiK25QModel
 from gptqmodel.models.loader import _convert_model_with_defuser
 from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
 from gptqmodel.quantization.config import AWQConfig
+from gptqmodel.utils.load_policy import PlacementConfig
 from gptqmodel_torch.checkpoint_keys import canonicalize_checkpoint_key
 from tests.test_kimi_k25_local_port import released_state, save_processor, split_expert_state, tiny_config
 
@@ -212,7 +213,7 @@ def test_featureless_awq_real_projection_pack_infer_and_safetensors_retry(tmp_pa
     # featureless clip-search path must not depend on the tracker.
     wrapper.__dict__["awq_groups_from_tree_order"] = False
     processor = AWQProcessor(
-        tokenizer=None, qcfg=AWQConfig(device="cpu", group_size=16, fallback=fallback),
+        tokenizer=None, qcfg=AWQConfig(placement=PlacementConfig(device="cpu"), group_size=16, fallback=fallback),
         calibration=CalibrationConfig(), gptq_model=wrapper, model=model, calculate_w_wq_diff=False,
     )
     processor.draw_progress = lambda *args, **kwargs: None

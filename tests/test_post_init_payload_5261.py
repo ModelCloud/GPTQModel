@@ -34,6 +34,7 @@ import torch
 from torch import nn
 
 from gptqmodel.kernel_capabilities import KERNEL_FEATURE
+from gptqmodel.utils.load_policy import PlacementConfig
 from tests.offload_test_utils import cpu_offload
 
 
@@ -130,12 +131,12 @@ def _quantize_format(base: Path, destination: Path, name: str) -> None:
 
     formats = {
         "gptq": (
-            GPTQConfig(bits=4, group_size=128, desc_act=False, device="cuda:0"),
+            GPTQConfig(bits=4, group_size=128, desc_act=False, placement=PlacementConfig(device="cuda:0")),
             BACKEND.TORCH,
         ),
-        "nf12": (NF12Config(device="cuda:0"), BACKEND.TORCH),
+        "nf12": (NF12Config(placement=PlacementConfig(device="cuda:0")), BACKEND.TORCH),
         "qqq": (
-            QQQConfig(bits=4, group_size=128, desc_act=False, device="cuda:0"),
+            QQQConfig(bits=4, group_size=128, desc_act=False, placement=PlacementConfig(device="cuda:0")),
             BACKEND.QQQ_TORCH,
         ),
         "vptq": (
@@ -144,7 +145,7 @@ def _quantize_format(base: Path, destination: Path, name: str) -> None:
                 num_res_centroids=[-1, -1],
                 vector_lens=[-1, 8],
                 kmeans_iters=8,
-                device="cuda:0",
+                placement=PlacementConfig(device="cuda:0"),
             ),
             BACKEND.VPTQ_TORCH,
         ),

@@ -8,11 +8,12 @@ import pytest
 import torch
 import torch.nn.functional as F
 
-from gptqmodel import CalibrationConfig
+from gptqmodel import CalibrationConfig, OffloadConfig
 from gptqmodel.models.auto import check_and_get_model_definition
 from gptqmodel.models.definitions.klear import KlearQModel
 from gptqmodel.models.ports.klear.configuration_klear import KlearConfig
 from gptqmodel.models.ports.klear.modeling_klear import KlearMoeForCausalLM
+from gptqmodel.utils.load_policy import PlacementConfig
 from gptqmodel.utils.loading import load_model_config, resolve_trust_remote_code
 from gptqmodel.utils.security import BYPASS_ENV
 
@@ -276,7 +277,7 @@ def test_public_load_ignores_checkpoint_python(tmp_path, monkeypatch, model_type
         monkeypatch.delenv(BYPASS_ENV, raising=False)
     loaded = GPTQModel.load(
         str(tmp_path), remote=RemoteCodeConfig(model=trust, tokenizer=trust), dtypes=DtypeConfig(compute=torch.float16), backend=BACKEND.TORCH,
-        quant=AWQConfig(bits=4, group_size=8, device="cpu", offload_to_disk=False),
+        quant=AWQConfig(bits=4, group_size=8, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=False)),
         attn=EagerAttn(),
     )
     assert type(loaded) is KlearQModel
@@ -343,7 +344,7 @@ def test_public_awq_scaled_quantize_pack_save_reload(tmp_path, layout):
     source.save(path)
     tokenizer = _build_local_tokenizer(path)
     calibration = _build_calibration_dataset(tokenizer)
-    qcfg = AWQConfig(bits=4, group_size=16, device="cpu", offload_to_disk=False, fallback=None)
+    qcfg = AWQConfig(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=False), fallback=None)
     model = GPTQModel.load(str(path), quant=qcfg, backend=BACKEND.TORCH,
                           dtypes=DtypeConfig(compute=torch.float16), attn=EagerAttn(), remote=RemoteCodeConfig(model=False, tokenizer=False))
     # AWQ folds its scales into the two decoder norms and compensates the

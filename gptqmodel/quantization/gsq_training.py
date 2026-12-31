@@ -10,6 +10,7 @@ from tempfile import TemporaryDirectory
 
 import torch
 
+from gptqmodel.quantization.config import OffloadConfig
 from gptqmodel_torch.attention_keys import resolve_post_attn_layernorm
 from gptqmodel_torch.linalg._gpu_dispatch import linalg_dispatch
 
@@ -1348,7 +1349,7 @@ def initialize_llama_gptq(layer, batches, *, bits, group_size, damp_percent=.01,
                 group_size=group_size,
                 sym=True,
                 desc_act=False,
-                offload_to_disk=False,
+                offload=OffloadConfig(enabled=False),
             )
             quantizer = RTN(module, config)
             weight, scales, zeros, groups, _, loss, damp, samples = quantizer.quantize()
@@ -1369,7 +1370,7 @@ def initialize_llama_gptq(layer, batches, *, bits, group_size, damp_percent=.01,
                 raise ValueError('The public staged path currently requires a GPTQ initializer')
             config = GPTQConfig(bits=nbits, group_size=group_size, sym=True, desc_act=False,
                                 damp_percent=damp_percent, gsq=None, act_group_aware=False,
-                                offload_to_disk=False)
+                                offload=OffloadConfig(enabled=False))
             task = GPTQ(module, config)
             task.quantizer.configure(perchannel=True)
             tasks[name] = task

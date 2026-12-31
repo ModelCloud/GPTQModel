@@ -8,12 +8,13 @@ from types import SimpleNamespace
 import pytest
 import torch
 
-from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, OffloadConfig
 from gptqmodel.looper.gptq_processor import GPTQProcessor
 from gptqmodel.looper.module_looper import ModuleLooper
 from gptqmodel.quantization import gptq as gptq_module
 from gptqmodel.quantization.config import GPTQConfig
 from gptqmodel.quantization.gptq import GPTQ
+from gptqmodel.utils.load_policy import PlacementConfig
 
 
 CPU = torch.device("cpu")
@@ -22,7 +23,7 @@ COLUMNS = 64
 
 
 def _captured_task(previous=False):
-    task = GPTQ(torch.nn.Linear(COLUMNS, 32, bias=False), GPTQConfig(device="cpu", group_size=32))
+    task = GPTQ(torch.nn.Linear(COLUMNS, 32, bias=False), GPTQConfig(placement=PlacementConfig(device="cpu"), group_size=32))
     generator = torch.Generator().manual_seed(4)
     batches = [torch.randn(12, COLUMNS, generator=generator) for _ in range(8)]
     for index, batch in enumerate(batches):
@@ -101,7 +102,7 @@ def test_failed_allocation_preserves_capture(monkeypatch, error):
 def test_cuda_reduction_out_of_memory_finishes_on_cpu(matrices, partials):
     """Let the real allocator refuse the result, or the copy of a partial into it."""
     columns = 2048
-    task = GPTQ(torch.nn.Linear(columns, 8, bias=False), GPTQConfig(device="cpu", group_size=32))
+    task = GPTQ(torch.nn.Linear(columns, 8, bias=False), GPTQConfig(placement=PlacementConfig(device="cpu"), group_size=32))
     batches = [torch.randn(64, columns, generator=torch.Generator().manual_seed(seed)) for seed in range(partials)]
     if partials == 2:
         # The CUDA partial is reduced first and must survive the move to CPU.
@@ -242,7 +243,7 @@ def test_shared_projections_quantize_with_cpu_hessians(tmp_path, monkeypatch, de
 
     model = GPTQModel.load(
         str(_tiny_model(tmp_path / "tiny")),
-        quant=GPTQConfig(bits=4, group_size=32, device=str(device), offload_to_disk=False),
+        quant=GPTQConfig(bits=4, group_size=32, placement=PlacementConfig(device=str(device)), offload=OffloadConfig(enabled=False)),
         backend=BACKEND.TORCH,
         dtypes=DtypeConfig(compute=torch.float16),
     )

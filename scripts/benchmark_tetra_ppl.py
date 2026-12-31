@@ -42,7 +42,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import torch
 from datashoal.hf_compat import load_dataset
 
-from gptqmodel import CalibrationConfig, DtypeConfig, GPTQModel, HubConfig, PlacementConfig
+from gptqmodel import CalibrationConfig, DtypeConfig, GPTQModel, HubConfig, OffloadConfig, PlacementConfig
 from gptqmodel.quantization.config import (
     FORMAT,
     GPTQConfig,
@@ -103,9 +103,8 @@ def _build_config(name: str, args: argparse.Namespace):
             search_effort=args.tetra_effort,
             percdamp=args.tetra_percdamp,
             format=FORMAT.TETRA,
-            device=args.device,
-            calibration_data_device=args.device,
-            offload_to_disk=False,
+            placement=PlacementConfig(device=args.device),
+            offload=OffloadConfig(enabled=False),
         )
     baseline, bits = _baseline_name(name)
     common = {
@@ -115,7 +114,6 @@ def _build_config(name: str, args: argparse.Namespace):
         "desc_act": False,
         "format": FORMAT.GPTQ,
         "device": args.device,
-        "calibration_data_device": args.device,
     }
     if baseline == "rtn":
         return RTNConfig(**common)
@@ -142,7 +140,7 @@ def _quantize(name: str, args: argparse.Namespace, calibration: list[str], outpu
     torch.cuda.reset_peak_memory_stats(args.device)
     model = GPTQModel.load(args.model, quant=quant_config, dtypes=DtypeConfig.from_compute(torch.float16))
     model.quantize(
-        CalibrationConfig(dataset=calibration, batch_size=args.batch_size),
+        CalibrationConfig(device=args.device, dataset=calibration, batch_size=args.batch_size),
         backend=_backend(name, args),
     )
     elapsed = time.perf_counter() - started

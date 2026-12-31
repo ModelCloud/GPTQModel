@@ -116,9 +116,9 @@ class Ernie4_5_VLMoeQModel(BaseQModel):
         if module is None:
             return
         if "_checkpoint_source_lock" not in self.__dict__ and "shell_module_materialize" not in self.__dict__:
-            setattr(parent, attr_name, move_to(module, device=self.quantize_config.device))
+            setattr(parent, attr_name, move_to(module, device=self.quantize_config.placement.device))
             return
-        setattr(parent, attr_name, self.shell_module_materialize(module, self.quantize_config.device))
+        setattr(parent, attr_name, self.shell_module_materialize(module, self.quantize_config.placement.device))
 
     def _release_module(self, parent, attr_name: str, *, disk: bool = False):
         module = getattr(parent, attr_name, None)
@@ -145,7 +145,7 @@ class Ernie4_5_VLMoeQModel(BaseQModel):
             offload_to_disk(
                 model=parent,
                 module=module,
-                disk_path=self.quantize_config.offload_to_disk_path,
+                disk_path=self.quantize_config.offload.path,
             )
             return
         # setattr() requires the attribute *name*; passing the module object
@@ -168,7 +168,7 @@ class Ernie4_5_VLMoeQModel(BaseQModel):
     def pre_quantize_generate_hook_end(self):
         core_model = self._core_multimodal_model()
         language_model = core_model.language_model
-        disk = self.quantize_config.offload_to_disk
+        disk = self.quantize_config.offload.enabled
 
         # The same four releases serve both configurations. Routing them through
         # one helper keeps the `meta` handling identical: a partially

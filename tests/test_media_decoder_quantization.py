@@ -5,7 +5,7 @@ import torch
 from test_llama_local_port import save_tokenizer
 from transformers import AutoConfig, AutoModelForCausalLM
 
-from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, EagerAttn, GPTQModel, PlacementConfig
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, EagerAttn, GPTQModel, OffloadConfig, PlacementConfig
 from gptqmodel.nn_modules.qlinear import BaseQuantLinear
 from gptqmodel.quantization import AWQConfig
 
@@ -38,8 +38,8 @@ def test_media_decoder_quantization(model_type, tmp_path):
     if model_type == "got_ocr2":
         batch["input_ids"][:, 1:5] = 63
         batch["pixel_values"] = torch.randn(1, 3, 32, 32, dtype=torch.float16)
-    wrapper = GPTQModel.load(str(original), quant=AWQConfig(device="cpu", bits=4, group_size=16,
-                             offload_to_disk=False), dtypes=DtypeConfig(compute=torch.float16), backend=BACKEND.TORCH, attn=EagerAttn())
+    wrapper = GPTQModel.load(str(original), quant=AWQConfig(placement=PlacementConfig(device="cpu"), bits=4, group_size=16,
+                             offload=OffloadConfig(enabled=False)), dtypes=DtypeConfig(compute=torch.float16), backend=BACKEND.TORCH, attn=EagerAttn())
     with torch.inference_mode():
         torch.testing.assert_close(wrapper.model(**batch).logits, reference(**batch).logits, rtol=1e-3, atol=1e-3)
     wrapper.quantize(CalibrationConfig(dataset=[batch]*4, min_length=1, batch_size=1), backend=BACKEND.TORCH)

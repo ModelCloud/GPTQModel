@@ -12,6 +12,7 @@ from safetensors.torch import save_file
 from torch import nn
 
 import gptqmodel.models.loader as loader_module
+from gptqmodel import OffloadConfig
 from gptqmodel.looper.stage_inputs_capture import StageInputsCapture
 from gptqmodel.models.base import BaseQModel
 from gptqmodel.models.definitions.mimo_v2 import MimoV2QModel
@@ -61,7 +62,7 @@ def test_mimo_loader_uses_dense_decoding_on_native_capable_device(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     config = SimpleNamespace(**source_config())
-    quantize_config = QuantizeConfig(bits=4, offload_to_disk=False)
+    quantize_config = QuantizeConfig(bits=4, offload=OffloadConfig(enabled=False))
     monkeypatch.setattr(
         loader_module,
         "device_supports_dtype",
@@ -75,7 +76,7 @@ def test_mimo_loader_uses_dense_decoding_on_native_capable_device(
         config, quantize_config, device=torch.device("cuda:0"), model_dtype=dtype
     )
     assert result == "mimo_mixed"
-    assert quantize_config.offload_to_disk is True
+    assert quantize_config.offload.enabled is True
     plan = quantize_config._native_floatx_forward_plan
     assert plan["mode"] == "decode"
     assert plan["native_validated"] is False

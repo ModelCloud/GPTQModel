@@ -11,7 +11,7 @@ from safetensors import safe_open
 from safetensors.torch import save_file
 from torch import nn
 
-from gptqmodel import GPTQConfig
+from gptqmodel import GPTQConfig, OffloadConfig, SaveConfig
 from gptqmodel.models import writer
 from gptqmodel.models.base import BaseQModel
 from gptqmodel.models.writer import _save_module_replacement_safetensors
@@ -196,12 +196,12 @@ def test_embedding_replacement_removes_old_keys_from_another_indexed_shard(tmp_p
     nn.Module.__init__(wrapper)
     wrapper.model = model
     wrapper.quantized = True
-    wrapper.quantize_config = GPTQConfig(group_size=32, offload_to_disk=False)
+    wrapper.quantize_config = GPTQConfig(group_size=32, offload=OffloadConfig(enabled=False))
     wrapper.checkpoint_source = CheckpointSession(str(source))
     wrapper._model_free_weight_only_replacements_only = True
     wrapper._module_replacement_prefixes = {"embed_tokens"}
     wrapper.tokenizer = None
-    wrapper.save(dst=saved, meta={"author": "ModelCloud"})
+    wrapper.save(dst=saved, config=SaveConfig(meta={"author": "ModelCloud"}))
 
     index = json.loads((saved / index_name).read_text())
     assert index["weight_map"] == {"embed_tokens.qweight": first, "final_norm.weight": second}
@@ -309,7 +309,7 @@ def test_model_save_routes_embedding_only_lifecycle_with_metadata(tmp_path):
         AssertionError("embedding-only lifecycle must not use the full save path")
     )
 
-    model.save(dst=tmp_path / "saved", meta={"run": "embedding"}, quantizer="test-quantizer:1.0")
+    model.save(dst=tmp_path / "saved", config=SaveConfig(meta={"run": "embedding"}, quantizer="test-quantizer:1.0"))
 
     assert captured == {
         "dst": tmp_path / "saved",

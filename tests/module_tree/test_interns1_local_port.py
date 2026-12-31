@@ -12,6 +12,7 @@ from awq_neutrality import assert_awq_folds_neutral
 from PIL import Image
 from torch import nn
 
+from gptqmodel import OffloadConfig
 from gptqmodel.looper.awq_processor import AWQProcessor
 from gptqmodel.looper.loop_processor import CalibrationConfig
 from gptqmodel.looper.module_looper import ModuleLooper
@@ -21,6 +22,7 @@ from gptqmodel.models.definitions.interns1 import InternS1QModel
 from gptqmodel.models.ports.interns1.configuration_interns1 import InternS1Config
 from gptqmodel.models.ports.interns1.modeling_interns1 import InternS1ForConditionalGeneration
 from gptqmodel.quantization.config import AWQConfig
+from gptqmodel.utils.load_policy import PlacementConfig
 from gptqmodel_torch.attention_keys import canonicalize_attn_key
 from gptqmodel_torch.checkpoint_keys import (
     canonicalize_checkpoint_leaf,
@@ -361,7 +363,7 @@ def wrapper_for(layout, tokenizer_assets):
     elif layout == "moe_dense_only":
         config.text_config.mlp_only_layers = [0, 1]
     model = InternS1ForConditionalGeneration(config).eval()
-    return InternS1QModel(model=model, quantized=False, quantize_config=AWQConfig(group_size=16, device="cpu"),
+    return InternS1QModel(model=model, quantized=False, quantize_config=AWQConfig(group_size=16, placement=PlacementConfig(device="cpu")),
                          model_local_path=str(tokenizer_assets))
 
 
@@ -568,7 +570,7 @@ def test_public_awq_scaled_quantization_pack_media_and_safetensors_reload(tokeni
     config.image_token_id = tokenizer.context_image_token_id
     model = InternS1ForConditionalGeneration.build(config).eval()
     model.save(tokenizer_assets)
-    qcfg = AWQConfig(device="cpu", group_size=16, fallback=None, offload_to_disk=False)
+    qcfg = AWQConfig(placement=PlacementConfig(device="cpu"), group_size=16, fallback=None, offload=OffloadConfig(enabled=False))
     wrapper = GPTQModel.load(str(tokenizer_assets), quant=qcfg, backend=BACKEND.TORCH,
                             dtypes=DtypeConfig(compute=torch.float16))
     samples = ["A scientific test about atoms and molecules.", "Proteins contain many different amino acids."]
@@ -626,7 +628,7 @@ def test_public_awq_routed_gate_up_searches_moe_root_with_unrouted_experts(token
     torch.manual_seed(1)
     model = InternS1ForConditionalGeneration.build(config).eval()
     model.save(tokenizer_assets)
-    wrapper = GPTQModel.load(str(tokenizer_assets), quant=AWQConfig(device="cpu", group_size=16, offload_to_disk=False),
+    wrapper = GPTQModel.load(str(tokenizer_assets), quant=AWQConfig(placement=PlacementConfig(device="cpu"), group_size=16, offload=OffloadConfig(enabled=False)),
                              backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16))
     planner = wrapper.awq_get_modules_for_scaling
     planned = {}

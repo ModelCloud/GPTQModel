@@ -249,7 +249,7 @@ def test_real_qwen25_awq_gemv_greedy_decode_stays_finite(tmp_path):
     quantize_config = QuantizeConfig(
         bits=4,
         group_size=GROUP_SIZE,
-        quant_method=METHOD.AWQ,
+        method=METHOD.AWQ,
         format=FORMAT.GEMV,
     )
     model = GPTQModel.load(

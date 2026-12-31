@@ -86,7 +86,7 @@ def save_quantized_awq_artifact(
     quantize_config = QuantizeConfig(
         bits=4,
         group_size=group_size,
-        quant_method=METHOD.AWQ,
+        method=METHOD.AWQ,
         format=checkpoint_format,
     )
 

@@ -18,6 +18,7 @@ from transformers import AutoConfig, AutoModelForImageTextToText
 
 from gptqmodel.models import auto
 from gptqmodel.models.definitions.deepseek_vl import DeepSeekVLQModel
+from gptqmodel.utils.load_policy import PlacementConfig
 from gptqmodel.weight_loader.source import CheckpointSource
 
 
@@ -101,7 +102,7 @@ def test_deepseek_vl_pre_quantize_hook_materializes_base_modules():
     qmodel = object.__new__(DeepSeekVLQModel)
     nn.Module.__init__(qmodel)
     qmodel.model = model
-    qmodel.quantize_config = SimpleNamespace(device=torch.device("cpu"))
+    qmodel.quantize_config = SimpleNamespace(placement=PlacementConfig(device=torch.device("cpu")))
     materialized = []
 
     def shell_module_materialize(module, device, module_path=None):

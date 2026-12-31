@@ -430,7 +430,7 @@ def exllama_set_max_input_length(model, max_input_length: int):
 
 import torch
 
-from gptqmodel_torch.kv_policy import KVCacheConfig, RadixConfig
+from gptqmodel_torch.kv_policy import BatchingConfig, KVCacheConfig, RadixConfig
 from gptqmodel_torch.paged_kv import CacheStats
 
 from . import extension
@@ -486,7 +486,7 @@ from .models.composer import ModelArtifact, QuantizationRun, Quantize
 from .models.ports.native.auto import NativeConfig as ModelConfig
 from .models.ports.native.auto import NativeProcessor as Processor
 from .models.ports.native.auto import NativeTokenizer as Tokenizer
-from .models.ports.runtime import ConfigBase, ModelBase, TokenizerBase
+from .models.ports.runtime import CompileConfig, ConfigBase, ModelBase, TokenizerBase
 from .packaging import GGUFPackageConfig, PackageConfig, package
 from .quantization import (
     KEEP,
@@ -540,6 +540,7 @@ from .quantization import (
     NormConfig,
     NormType,
     NVFP4Config,
+    OffloadConfig,
     OmniQuantConfig,
     OSAQConfig,
     OstQuantConfig,
@@ -576,12 +577,12 @@ from .quantization import (
     VQRoundConfig,
     WeightOnlyConfig,
 )
-from .reshard import ShardConfig, ShardLayout, reshard
+from .reshard import SaveConfig, ShardConfig, ShardLayout, reshard
 from .utils import BACKEND, PROFILE
 from .utils.engram import EngramConfig
 from .utils.kernel import KernelConfig  # noqa: F401
 from .utils.leapquant import LeapQuantConfig
-from .utils.load_policy import BatchingConfig, PlacementConfig, ServeConfig
+from .utils.load_policy import PlacementConfig, ServeConfig
 from .utils.p2p import P2PConfig
 from .utils.sealkv import KVBitsConfig, SealKVConfig
 from .utils.turboquant import TurboQuantConfig

@@ -9,7 +9,7 @@ from collections import defaultdict
 import pytest
 import torch
 
-from gptqmodel_torch import KVCacheConfig, RadixConfig
+from gptqmodel_torch import BatchingConfig, KVCacheConfig, RadixConfig
 from tests.test_standalone_beam import unpack_weights
 from tests.test_standalone_llama import _worker
 
@@ -169,7 +169,7 @@ def test_image_groups_and_paged_generation(ocr_checkpoint, device):
             if step < 2:
                 after = model(token, cache=after.cache, use_cache=True)
 
-    engine = model.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=16, attn="gather", radix=RadixConfig()), max_batch_size=3)
+    engine = model.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=16, attn="gather", radix=RadixConfig()), batching=BatchingConfig(max_batch_size=3))
     text = list(range(1, 20))
     engine.submit("text", text, max_new_tokens=1)
     while not engine.step():

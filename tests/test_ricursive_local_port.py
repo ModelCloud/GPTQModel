@@ -10,6 +10,7 @@ import pytest
 import torch
 from torch.nn import functional as F
 
+from gptqmodel import OffloadConfig
 from gptqmodel.models.definitions.ricursive import RicursiveQModel
 from gptqmodel.models.ports.ricursive.configuration_ricursive import RicursiveConfig
 from gptqmodel.models.ports.ricursive.modeling_ricursive import RicursiveForCausalLM
@@ -375,7 +376,7 @@ def test_public_awq_every_linear_dense_owner_and_two_reloads(tmp_path, offload, 
     model = _model(num_key_value_heads=kv_heads, use_gated_attention=gated, use_valres=valres)
     model.save(tmp_path)
     _tokenizer(tmp_path)
-    qcfg = AWQConfig(device="cpu", group_size=16, fallback=None, offload_to_disk=offload)
+    qcfg = AWQConfig(placement=PlacementConfig(device="cpu"), group_size=16, fallback=None, offload=OffloadConfig(enabled=offload))
     wrapper = GPTQModel.load(str(tmp_path), quant=qcfg, backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16))
     assert (wrapper.checkpoint_source is not None) == offload
     calibration = [{"input_ids": torch.tensor([[4, 5, 6, 7, 8, 9, 10, 11]]),

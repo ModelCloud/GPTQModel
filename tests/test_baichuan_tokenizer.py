@@ -12,7 +12,7 @@ import torch
 from huggingface_hub import hf_hub_download
 from transformers import AddedToken, AutoConfig, AutoTokenizer
 
-from gptqmodel import CalibrationConfig, DtypeConfig, GPTQModel, PlacementConfig, RemoteCodeConfig
+from gptqmodel import CalibrationConfig, DtypeConfig, GPTQModel, OffloadConfig, PlacementConfig, RemoteCodeConfig
 from gptqmodel.models.definitions.baichuan import BaiChuanQModel
 from gptqmodel.models.ports.baichuan.configuration_baichuan import BaichuanConfig
 from gptqmodel.models.ports.baichuan.modeling_baichuan import BaichuanForCausalLM
@@ -321,7 +321,7 @@ def test_real_tokenizer_public_awq_pack_save_reload(real_assets, tmp_path, monke
     marker = _hostile(source)
     _forbid_discovery(monkeypatch)
     model = GPTQModel.load(
-        str(source), quant=AWQConfig(device='cpu', group_size=16, fallback=None, offload_to_disk=False),
+        str(source), quant=AWQConfig(placement=PlacementConfig(device='cpu'), group_size=16, fallback=None, offload=OffloadConfig(enabled=False)),
         backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16), remote=RemoteCodeConfig(model=False, tokenizer=False),
     )
     expected = {f'model.layers.0.{name}' for name in (

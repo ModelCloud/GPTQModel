@@ -14,6 +14,7 @@ from pathlib import Path
 import pytest
 import torch
 
+from gptqmodel import OffloadConfig
 from gptqmodel.models.definitions.llama import LlamaQModel
 from gptqmodel.models.ports.native.llama.configuration_llama import LlamaConfig
 from gptqmodel.models.ports.native.llama.modeling_llama import LlamaForCausalLM
@@ -299,7 +300,7 @@ def test_projection_materialization_packed_bytes_and_save_reload(tmp_path):
         unk_token='0', pad_token='0')
     tokenizer.save(tmp_path / 'dense')
     config = GPTQConfig(bits=2, group_size=32, format=FORMAT.GPTQ_V2, act_group_aware=False,
-                        device='cpu', offload_to_disk=False)
+                        placement=PlacementConfig(device='cpu'), offload=OffloadConfig(enabled=False))
     wrapper = LlamaQModel(model=model, quantized=False, quantize_config=config,
                           tokenizer=tokenizer, model_local_path=str(tmp_path / 'dense'))
     for width in (2, 3):

@@ -16,6 +16,7 @@ from gptqmodel.models.loader import _convert_model_with_defuser
 from gptqmodel.models.ports.xing4_0.configuration_xing4_0 import Xing4_0Config
 from gptqmodel.models.ports.xing4_0.modeling_xing4_0 import Xing4_0ForCausalLM
 from gptqmodel.quantization.config import AWQConfig
+from gptqmodel.utils.load_policy import PlacementConfig
 from gptqmodel_torch.checkpoint_keys import canonicalize_checkpoint_key
 from tests.port_assets import read_port_asset, read_port_json
 from tests.test_xing4_0_local_port import ASSETS, tiny_config, tiny_model
@@ -83,7 +84,7 @@ def test_registry_plan_is_unchanged_and_final_head_hook_collapses_streams():
     expected = inventory["cases"]["Xing4_0QModel/gptq"]
     assert Xing4_0QModel.build_layer_modules(Xing4_0QModel.module_tree, include_capture_only=True) == expected["blocks"]
     model = tiny_model()
-    wrapper = Xing4_0QModel(model=model, quantized=False, quantize_config=AWQConfig(device="cpu"))
+    wrapper = Xing4_0QModel(model=model, quantized=False, quantize_config=AWQConfig(placement=PlacementConfig(device="cpu")))
     stream = torch.randn(2, 5, 3, 16)
     rows = [[stream.clone()]]
     result = wrapper.lm_head_pre_quantize_generate_hook(rows)

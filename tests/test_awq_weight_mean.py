@@ -373,7 +373,7 @@ def _make_scale_search_processor(*, sym: bool, chunked: bool) -> _TestAWQProcess
 
 
 def test_awq_record_input_feature_preserves_sample_axis_for_2d_inputs():
-    processor = _TestAWQProcessor(QuantizeConfig(quant_method=METHOD.AWQ, format=FORMAT.GEMM, group_size=128))
+    processor = _TestAWQProcessor(QuantizeConfig(method=METHOD.AWQ, format=FORMAT.GEMM, group_size=128))
     state = _AWQLayerState(modules={"self_attn.q_proj": object()})
 
     processor.tasks["self_attn.q_proj"] = {"inputs": []}
@@ -444,7 +444,7 @@ def test_qwen3_moe_awq_scaling_node_preserves_root_feature_name():
 
 
 def test_awq_capture_applies_padding_mask_to_root_and_flattened_expert_inputs():
-    processor = _TestAWQProcessor(QuantizeConfig(quant_method=METHOD.AWQ, format=FORMAT.GEMM, group_size=128))
+    processor = _TestAWQProcessor(QuantizeConfig(method=METHOD.AWQ, format=FORMAT.GEMM, group_size=128))
     processor.gptq_model.awq_input_feature_aggregation = lambda name: (
         {"mode": "token_rows", "max_tokens": 16, "capture_root": True}
         if name == "mlp"
@@ -478,7 +478,7 @@ def test_awq_capture_applies_padding_mask_to_root_and_flattened_expert_inputs():
 
 
 def test_awq_layer_input_features_aligns_variable_length_fallback_with_cached_kwargs():
-    processor = _TestAWQProcessor(QuantizeConfig(quant_method=METHOD.AWQ, format=FORMAT.GEMM, group_size=128))
+    processor = _TestAWQProcessor(QuantizeConfig(method=METHOD.AWQ, format=FORMAT.GEMM, group_size=128))
     state = _AWQLayerState(modules={"self_attn.q_proj": object()})
 
     processor.inputs_cache = types.SimpleNamespace(
@@ -512,7 +512,7 @@ def test_awq_layer_input_features_aligns_variable_length_fallback_with_cached_kw
 
 
 def test_awq_layer_input_features_packs_variable_pointwise_token_rows():
-    processor = _TestAWQProcessor(QuantizeConfig(quant_method=METHOD.AWQ, format=FORMAT.GEMM, group_size=128))
+    processor = _TestAWQProcessor(QuantizeConfig(method=METHOD.AWQ, format=FORMAT.GEMM, group_size=128))
     state = _AWQLayerState(modules={"mlp.experts.0.gate_proj": object()})
     processor.gptq_model.awq_input_feature_aggregation = lambda name: (
         {"mode": "token_rows", "max_tokens": 8}
@@ -547,7 +547,7 @@ def test_awq_layer_input_features_packs_variable_pointwise_token_rows():
 
 
 def test_awq_layer_input_features_derives_token_budget_from_observed_batches():
-    processor = _TestAWQProcessor(QuantizeConfig(quant_method=METHOD.AWQ, format=FORMAT.GEMM, group_size=128))
+    processor = _TestAWQProcessor(QuantizeConfig(method=METHOD.AWQ, format=FORMAT.GEMM, group_size=128))
     module_name = "mlp.experts.0.gate_proj"
     state = _AWQLayerState(modules={module_name: object()})
     processor.gptq_model.awq_input_feature_aggregation = lambda name: (
@@ -692,7 +692,7 @@ def test_awq_token_rows_replay_mask_stays_inside_each_document():
     """
 
     processor = _TestAWQProcessor(
-        QuantizeConfig(quant_method=METHOD.AWQ, format=FORMAT.GEMM, group_size=128)
+        QuantizeConfig(method=METHOD.AWQ, format=FORMAT.GEMM, group_size=128)
     )
     module_name = "self_attn.q_proj"
     state = _AWQLayerState(modules={module_name: object()})
@@ -754,7 +754,7 @@ def test_awq_token_rows_replay_preserves_a_masked_fill_bool_mask():
     """
 
     processor = _TestAWQProcessor(
-        QuantizeConfig(quant_method=METHOD.AWQ, format=FORMAT.GEMM, group_size=128)
+        QuantizeConfig(method=METHOD.AWQ, format=FORMAT.GEMM, group_size=128)
     )
     module_name = "self_attn.query"
     state = _AWQLayerState(modules={module_name: object()})
@@ -800,7 +800,7 @@ def test_awq_token_rows_replay_recovers_real_padded_hf_masks():
     """
 
     processor = _TestAWQProcessor(
-        QuantizeConfig(quant_method=METHOD.AWQ, format=FORMAT.GEMM, group_size=128)
+        QuantizeConfig(method=METHOD.AWQ, format=FORMAT.GEMM, group_size=128)
     )
     module_name = "self_attn.q_proj"
     state = _AWQLayerState(modules={module_name: object()})
@@ -892,7 +892,7 @@ def test_awq_token_rows_replay_unpadded_additive_mask_is_block_diagonal():
     """
 
     processor = _TestAWQProcessor(
-        QuantizeConfig(quant_method=METHOD.AWQ, format=FORMAT.GEMM, group_size=128)
+        QuantizeConfig(method=METHOD.AWQ, format=FORMAT.GEMM, group_size=128)
     )
     module_name = "self_attn.q_proj"
     state = _AWQLayerState(modules={module_name: object()})
@@ -1037,7 +1037,7 @@ def test_awq_token_rows_replay_preserves_a_0_1_keep_grid():
     """The rebuilt replay must stay a multiplicative 0/1 keep grid (#4187)."""
 
     processor = _TestAWQProcessor(
-        QuantizeConfig(quant_method=METHOD.AWQ, format=FORMAT.GEMM, group_size=128)
+        QuantizeConfig(method=METHOD.AWQ, format=FORMAT.GEMM, group_size=128)
     )
     module_name = "self_attn.q_proj"
     state = _AWQLayerState(modules={module_name: object()})
@@ -1078,7 +1078,7 @@ def test_awq_token_rows_replay_keeps_a_2d_mask_two_dimensional():
     """A 2-D captured mask (FlashAttention) must not be replaced by a 4-D mask."""
 
     processor = _TestAWQProcessor(
-        QuantizeConfig(quant_method=METHOD.AWQ, format=FORMAT.GEMM, group_size=128)
+        QuantizeConfig(method=METHOD.AWQ, format=FORMAT.GEMM, group_size=128)
     )
     module_name = "self_attn.q_proj"
     state = _AWQLayerState(modules={module_name: object()})
@@ -1107,7 +1107,7 @@ def _planar_replay_for_two_documents(accepts_grid: bool):
     """Replay two unpadded documents captured as planar ``[1, seq]`` masks."""
 
     processor = _TestAWQProcessor(
-        QuantizeConfig(quant_method=METHOD.AWQ, format=FORMAT.GEMM, group_size=128)
+        QuantizeConfig(method=METHOD.AWQ, format=FORMAT.GEMM, group_size=128)
     )
     processor.gptq_model.awq_replay_accepts_attention_grid = accepts_grid
     module_name = "self_attn"
@@ -1171,7 +1171,7 @@ def test_awq_planar_replay_stays_two_dimensional_for_flash_attention():
 
 
 def test_awq_quant_log_nsamples_changes_only_for_token_row_aggregation():
-    processor = _TestAWQProcessor(QuantizeConfig(quant_method=METHOD.AWQ, format=FORMAT.GEMM, group_size=128))
+    processor = _TestAWQProcessor(QuantizeConfig(method=METHOD.AWQ, format=FORMAT.GEMM, group_size=128))
     processor._nsamples_total = 459
 
     assert processor._feature_nsamples_for_log(
@@ -1186,7 +1186,7 @@ def test_awq_quant_log_nsamples_changes_only_for_token_row_aggregation():
 
 
 def test_awq_fallback_uses_raw_token_row_coverage_but_retained_latest_batch_rows():
-    processor = _TestAWQProcessor(QuantizeConfig(quant_method=METHOD.AWQ, format=FORMAT.GEMM, group_size=128))
+    processor = _TestAWQProcessor(QuantizeConfig(method=METHOD.AWQ, format=FORMAT.GEMM, group_size=128))
     module_name = "mlp.gate_proj"
     input_feat = {module_name: torch.ones(1, 36, 4)}
     processor._nsamples_total = 459
@@ -1208,7 +1208,7 @@ def test_awq_fallback_uses_raw_token_row_coverage_but_retained_latest_batch_rows
 def test_awq_fallback_group_checks_each_layer_independently():
     """A starved sibling must not borrow coverage from the rest of the group."""
 
-    processor = _TestAWQProcessor(QuantizeConfig(quant_method=METHOD.AWQ, format=FORMAT.GEMM, group_size=128))
+    processor = _TestAWQProcessor(QuantizeConfig(method=METHOD.AWQ, format=FORMAT.GEMM, group_size=128))
     names = ["self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj"]
     input_feat = {name: torch.ones(1, 10, 4) for name in names}
     processor._nsamples_total = 1000
@@ -1229,7 +1229,7 @@ def test_awq_fallback_group_checks_each_layer_independently():
 def test_awq_dense_variable_length_packs_every_batch_by_default():
     """Default policy must keep samples from all captures, not only the last."""
 
-    processor = _TestAWQProcessor(QuantizeConfig(quant_method=METHOD.AWQ, format=FORMAT.GEMM, group_size=128))
+    processor = _TestAWQProcessor(QuantizeConfig(method=METHOD.AWQ, format=FORMAT.GEMM, group_size=128))
     processor.gptq_model.awq_input_feature_aggregation = Qwen3QModel.awq_input_feature_aggregation
     module_name = "self_attn.q_proj"
     state = _AWQLayerState(modules={module_name: object()})
@@ -1258,7 +1258,7 @@ def test_awq_previous_subset_scale_is_cached_per_subset_identity():
 
     processor = _TestAWQProcessor(
         QuantizeConfig(
-            quant_method=METHOD.AWQ,
+            method=METHOD.AWQ,
             format=FORMAT.GEMM,
             group_size=4,
         )
@@ -1312,7 +1312,7 @@ def test_awq_previous_subset_scale_matches_per_module_means(device, dtype):
         pytest.skip("CUDA is not available")
 
     processor = _TestAWQProcessor(
-        QuantizeConfig(quant_method=METHOD.AWQ, format=FORMAT.GEMM, group_size=4)
+        QuantizeConfig(method=METHOD.AWQ, format=FORMAT.GEMM, group_size=4)
     )
     torch.manual_seed(0)
     subset = {}
@@ -1346,7 +1346,7 @@ def test_awq_previous_subset_scale_supports_mixed_devices():
         pytest.skip("CUDA is not available")
 
     processor = _TestAWQProcessor(
-        QuantizeConfig(quant_method=METHOD.AWQ, format=FORMAT.GEMM, group_size=4)
+        QuantizeConfig(method=METHOD.AWQ, format=FORMAT.GEMM, group_size=4)
     )
     subset = {}
     for index, device in enumerate(("cpu", "cuda")):
@@ -1370,7 +1370,7 @@ def test_awq_previous_subset_scale_supports_mixed_devices():
 def test_awq_early_layer_completion_releases_all_feature_state(completion_path):
     processor = _TestAWQProcessor(
         QuantizeConfig(
-            quant_method=METHOD.AWQ,
+            method=METHOD.AWQ,
             format=FORMAT.GEMM,
             group_size=4,
         )
@@ -1444,7 +1444,7 @@ def test_awq_early_layer_completion_releases_all_feature_state(completion_path):
 
 
 def test_awq_moe_root_capture_deduplicates_subsets_and_is_collapsed():
-    processor = _TestAWQProcessor(QuantizeConfig(quant_method=METHOD.AWQ, format=FORMAT.GEMM, group_size=128))
+    processor = _TestAWQProcessor(QuantizeConfig(method=METHOD.AWQ, format=FORMAT.GEMM, group_size=128))
     processor.gptq_model.awq_input_feature_aggregation = lambda name: (
         {"mode": "token_rows", "max_tokens": 16, "capture_root": True}
         if name == "mlp"
@@ -1498,7 +1498,7 @@ def test_awq_can_concat_batch_tensors_requires_matching_trailing_shapes():
 
 
 def test_awq_module_forward_slices_batch_aligned_kwargs_with_chunk_offset():
-    processor = _TestAWQProcessor(QuantizeConfig(quant_method=METHOD.AWQ, format=FORMAT.GEMM, group_size=128))
+    processor = _TestAWQProcessor(QuantizeConfig(method=METHOD.AWQ, format=FORMAT.GEMM, group_size=128))
     processor._quant_batch_size = 1
 
     class _Recorder(nn.Module):
@@ -1548,7 +1548,7 @@ def test_awq_module_forward_slices_batch_aligned_kwargs_with_chunk_offset():
 
 
 def test_awq_module_forward_splits_accumulated_batches_even_when_quant_batch_size_is_one():
-    processor = _TestAWQProcessor(QuantizeConfig(quant_method=METHOD.AWQ, format=FORMAT.GEMM, group_size=128))
+    processor = _TestAWQProcessor(QuantizeConfig(method=METHOD.AWQ, format=FORMAT.GEMM, group_size=128))
     processor._quant_batch_size = 1
 
     class _Recorder(nn.Module):
@@ -1598,7 +1598,7 @@ def test_generate_node_for_awq_scaling_keeps_kwargs_for_later_nodes():
 
 
 def test_awq_align_module_kwargs_packs_mask_for_packed_feature_tensor():
-    processor = _TestAWQProcessor(QuantizeConfig(quant_method=METHOD.AWQ, format=FORMAT.GEMM, group_size=128))
+    processor = _TestAWQProcessor(QuantizeConfig(method=METHOD.AWQ, format=FORMAT.GEMM, group_size=128))
     inp = torch.randn(1, 5, 16)
     attention_mask = torch.tensor(
         [
@@ -1728,7 +1728,7 @@ def test_awq_pack_kept_token_rows_matches_reference(device, batch, expand_source
 def test_awq_align_module_kwargs_crops_single_batch_max_cache_mask():
     """Replay must crop a max-cache causal mask instead of padding activations."""
 
-    processor = _TestAWQProcessor(QuantizeConfig(quant_method=METHOD.AWQ, format=FORMAT.GEMM, group_size=128))
+    processor = _TestAWQProcessor(QuantizeConfig(method=METHOD.AWQ, format=FORMAT.GEMM, group_size=128))
     seq_len = 232
     cache_len = 2048
     inp = torch.randn(1, seq_len, 16)
@@ -1756,7 +1756,7 @@ def test_awq_search_best_scale_coalesces_cpu_activation_replay():
 
     processor = AWQProcessor(
         tokenizer=None,
-        qcfg=QuantizeConfig(quant_method=METHOD.AWQ, format=FORMAT.GEMM, group_size=16),
+        qcfg=QuantizeConfig(method=METHOD.AWQ, format=FORMAT.GEMM, group_size=16),
         calibration=CalibrationConfig(),
         gptq_model=types.SimpleNamespace(rotary_embedding=None),
         model=None,
@@ -1891,7 +1891,7 @@ def test_awq_search_best_scale_can_disable_chunked_activation_streaming():
 
 
 def test_awq_clip_search_nan_grid_keeps_unclipped_bound():
-    processor = _TestAWQProcessor(QuantizeConfig(quant_method=METHOD.AWQ, format=FORMAT.GEMM, group_size=8))
+    processor = _TestAWQProcessor(QuantizeConfig(method=METHOD.AWQ, format=FORMAT.GEMM, group_size=8))
     w = torch.ones(64, 16, dtype=torch.float16)
     input_feat = torch.ones(4, 16, dtype=torch.float16)
 
@@ -1913,7 +1913,7 @@ def test_awq_pseudo_quantize_nan_guard_uses_one_host_read(device):
         pytest.skip("CUDA is not available for this test run.")
 
     processor = _TestAWQProcessor(
-        QuantizeConfig(quant_method=METHOD.AWQ, format=FORMAT.GEMM, group_size=8)
+        QuantizeConfig(method=METHOD.AWQ, format=FORMAT.GEMM, group_size=8)
     )
     torch.manual_seed(0)
     w = torch.randn(16, 8, device=device)
@@ -2300,7 +2300,7 @@ def test_awq_weight_mean_matches_legacy_impl(param_name, device, group_size):
     batch_size = 4
     inp = torch.randn(batch_size, QWEN3_HIDDEN_SIZE, device=device_str, dtype=dtype)
 
-    processor = _TestAWQProcessor(QuantizeConfig(quant_method=METHOD.AWQ, format=FORMAT.GEMM, group_size=group_size))
+    processor = _TestAWQProcessor(QuantizeConfig(method=METHOD.AWQ, format=FORMAT.GEMM, group_size=group_size))
 
     captured = {}
 

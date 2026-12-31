@@ -9,7 +9,7 @@ from datashoal import SafeTensors
 from tokenizers import Tokenizer
 from tokenizers.models import WordLevel
 
-from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, EagerAttn, GPTQModel
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, EagerAttn, GPTQModel, OffloadConfig
 from gptqmodel.models.definitions.molmo3 import Molmo3QModel
 from gptqmodel.models.ports.molmo3.configuration_molmo3 import Molmo3Config
 from gptqmodel.models.ports.molmo3.grounding import GroundingState
@@ -20,6 +20,7 @@ from gptqmodel.models.ports.molmo3.video_processing_molmo3 import Molmo3VideoPro
 from gptqmodel.models.ports.runtime import TokenizersBackend
 from gptqmodel.nn_modules.qlinear import BaseQuantLinear
 from gptqmodel.quantization import AWQConfig
+from gptqmodel.utils.load_policy import PlacementConfig
 from gptqmodel.weight_loader.source import CheckpointSource
 
 
@@ -168,7 +169,7 @@ def test_molmo3_awq_plain_quantization_packs_the_language_decoder(tmp_path):
         image_processor=Molmo2ImageProcessor(), video_processor=Molmo3VideoProcessor(), tokenizer=tokenizer,
     ).save(tmp_path)
 
-    quantize_config = AWQConfig(bits=4, group_size=-1, device="cpu", offload_to_disk=False, fallback=None)
+    quantize_config = AWQConfig(bits=4, group_size=-1, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=False), fallback=None)
     model = GPTQModel.load(
         str(tmp_path), quant=quantize_config, dtypes=DtypeConfig(compute=torch.float16), backend=BACKEND.AWQ_TORCH, attn=EagerAttn(),
     )

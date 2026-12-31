@@ -329,7 +329,7 @@ def test_tiny_model_gptq_p_lifecycle(bits: int, tmp_path: Path):
         group_size=32,
         desc_act=False,
         format=FORMAT.GPTQ_P,
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
     )
 
     model = GPTQModel.load(str(model_dir), quant=quantize_config, backend=BACKEND.TORCH)

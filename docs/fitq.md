@@ -90,7 +90,7 @@ flowchart TD
   step evaluates 16 (AVX-512) or 8 (AVX2) branches
   per vector, with a scalar path elsewhere; `torch.ops.gptqmodel_fitq_cpu.isa()`
   reports the best available path. Set
-  `FITQConfig(kernel=KernelConfig(fitq_cpu_isa=...))` to cap encoding at scalar
+  `FITQConfig(runtime=RuntimeConfig(fitq_cpu_isa=...))` to cap encoding at scalar
   (0), AVX2 (1), or AVX-512 (2). The default (`None`) uses the best available
   path. Direct `encode_tiles` calls accept the cap as `isa=`. Once `keep`
   candidates exist, a branch that cannot beat the current `keep`-th

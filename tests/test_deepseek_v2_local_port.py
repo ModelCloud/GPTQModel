@@ -21,7 +21,7 @@ from transformers.models.deepseek_v2.modeling_deepseek_v2 import (
     DeepseekV2RotaryEmbedding as NativeRotaryEmbedding,
 )
 
-from gptqmodel import DtypeConfig, GPTQModel, PlacementConfig, RemoteCodeConfig
+from gptqmodel import DtypeConfig, GPTQModel, OffloadConfig, PlacementConfig, RemoteCodeConfig
 from gptqmodel.looper.awq_processor import AWQProcessor
 from gptqmodel.looper.loop_processor import CalibrationConfig
 from gptqmodel.looper.named_module import NamedModule
@@ -836,7 +836,7 @@ def test_public_quantization_shell_materializes_exact_checkpoint_weights(tmp_pat
     path = tmp_path / "lazy"
     save_checkpoint(path, original, malicious=True)
     wrapped = GPTQModel.load(
-        str(path), quant=QuantizeConfig(device="cpu", group_size=-1, offload_to_disk=True),
+        str(path), quant=QuantizeConfig(placement=PlacementConfig(device="cpu"), group_size=-1, offload=OffloadConfig(enabled=True)),
         dtypes=DtypeConfig(compute=torch.float32),
     )
     assert wrapped.checkpoint_source is not None
@@ -900,7 +900,7 @@ def test_actual_awq_plain_quantization_reaches_all_decoder_linears(layer_index):
     hf_model = model()
     _convert_model_with_defuser(DeepSeekV2QModel, hf_model, cleanup_original=True)
     wrapper = DeepSeekV2QModel(hf_model, quantized=False, quantize_config=QuantizeConfig())
-    processor = AWQProcessor(tokenizer=None, qcfg=AWQConfig(device="cpu", group_size=-1),
+    processor = AWQProcessor(tokenizer=None, qcfg=AWQConfig(placement=PlacementConfig(device="cpu"), group_size=-1),
                              calibration=CalibrationConfig(), gptq_model=wrapper, model=hf_model)
     processor.draw_progress = lambda *a, **kw: None
     processor.log_new_row = lambda *a, **kw: None

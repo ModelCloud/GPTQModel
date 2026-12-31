@@ -20,7 +20,7 @@ from tokenizers import Tokenizer, models, pre_tokenizers, trainers
 from transformers import LlamaConfig, LlamaForCausalLM, PreTrainedTokenizerFast
 
 import gptqmodel
-from gptqmodel import CalibrationConfig, GPTQModel, PlacementConfig, QuantizeConfig
+from gptqmodel import CalibrationConfig, GPTQModel, OffloadConfig, PlacementConfig, QuantizeConfig
 from gptqmodel.models import auto
 from gptqmodel.models.base import BaseQModel
 from gptqmodel.quantization.config import (
@@ -396,7 +396,7 @@ def test_auto_sizing_and_preparation_share_one_reiterable_snapshot(monkeypatch):
             config=SimpleNamespace(hidden_size=64, num_hidden_layers=2),
             parameters=lambda: iter([torch.empty(1, dtype=torch.bfloat16)]),
         ),
-        quantize_config=SimpleNamespace(device=torch.device("cuda:0")),
+        quantize_config=SimpleNamespace(placement=PlacementConfig(device=torch.device("cuda:0"))),
     )
     monkeypatch.setattr(torch.cuda, "mem_get_info", lambda index: (2**30, 2**30))
 
@@ -417,7 +417,7 @@ def test_failed_calibration_restores_default_model_cache(tiny_llama_dir, device)
     from gptqmodel import BACKEND
 
     model = GPTQModel.load(
-        tiny_llama_dir, quant=QuantizeConfig(bits=4, group_size=32, offload_to_disk=False),
+        tiny_llama_dir, quant=QuantizeConfig(bits=4, group_size=32, offload=OffloadConfig(enabled=False)),
         placement=PlacementConfig(device=device), backend=BACKEND.TORCH,
     )
     model.model.config.use_cache = True

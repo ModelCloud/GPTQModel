@@ -19,14 +19,14 @@ from torch import nn
 import gptqmodel.models.base as base_mod
 from gptqmodel.models._const import DEVICE
 from gptqmodel.models.base import BaseQModel
+from gptqmodel.utils.load_policy import PlacementConfig
 from gptqmodel.utils.torch import as_torch_device
 
 
 def _bare_model(device, compute_device_filter=None):
     model = BaseQModel.__new__(BaseQModel)
     model.quantize_config = SimpleNamespace(
-        device=device,
-        compute_device_filter=compute_device_filter,
+        placement=PlacementConfig(device=device, compute_device_filter=compute_device_filter),
     )
     return model
 

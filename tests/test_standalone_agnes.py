@@ -7,7 +7,7 @@ import pytest
 import torch
 from datashoal import SafeTensors
 
-from gptqmodel_torch import KVCacheConfig, RadixConfig, load_checkpoint
+from gptqmodel_torch import BatchingConfig, KVCacheConfig, RadixConfig, load_checkpoint
 from gptqmodel_torch.checkpoint import checkpoint_tensors, quantize_checkpoint
 from tests.test_standalone_beam import unpack_weights
 
@@ -118,7 +118,7 @@ def test_agnes_packed_delta_media_and_paged_dispatch(tmp_path, device, fmt, dtyp
             native = model(chunk, cache=native.cache, use_cache=True)
             expected = oracle(chunk, cache=expected.cache, use_cache=True)
             torch.testing.assert_close(native.logits, expected.logits, **tolerance)
-    scheduler = model.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=2, attn="gather", radix=RadixConfig()), max_batch_size=3)
+    scheduler = model.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=2, attn="gather", radix=RadixConfig()), batching=BatchingConfig(max_batch_size=3))
     for key, (ids, values) in requests.items():
         scheduler.submit(key, ids[0].tolist(), processor_inputs=values or None, max_new_tokens=3)
     generated = {key: [] for key in requests}

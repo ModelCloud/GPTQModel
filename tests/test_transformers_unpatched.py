@@ -193,7 +193,7 @@ _SCRIPT = textwrap.dedent(
 
     import gptqmodel  # noqa: F401
     from gptqmodel import GPTQModel, HubConfig
-    from gptqmodel.quantization import QuantizeConfig
+    from gptqmodel.quantization import OffloadConfig, QuantizeConfig
 
     after_import = snapshot()
 
@@ -228,7 +228,7 @@ _SCRIPT = textwrap.dedent(
     model_dir = sys.argv[1]
     loaded = GPTQModel.load(
         model_dir, device="cpu", dtype=torch.float32,
-        quant=QuantizeConfig(bits=4, group_size=16, offload_to_disk=False),
+        quant=QuantizeConfig(bits=4, group_size=16, offload=OffloadConfig(enabled=False)),
     )
     loaded_models.append(loaded.model)
     with torch.inference_mode():

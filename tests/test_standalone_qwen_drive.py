@@ -7,8 +7,8 @@ import pytest
 import torch
 from eager_ssm_kernels import eager_torch_ssm_kernels
 
-from gptqmodel import ShardConfig
-from gptqmodel_torch import KVCacheConfig, RadixConfig
+from gptqmodel import SaveConfig, ShardConfig
+from gptqmodel_torch import BatchingConfig, KVCacheConfig, RadixConfig
 from tests.port_assets import read_port_asset
 from tests.test_qwen_drive_local_port import FIXTURES, media_inputs, tiny_config
 from tests.test_standalone_beam import unpack_weights
@@ -50,7 +50,7 @@ def test_qwen_drive_native_checkpoint_and_dispatch(tmp_path, mode, device):
     config._attn_implementation = "eager"
     oracle = QwenDriveForConditionalGeneration(config).eval()
     source = tmp_path / "raw"
-    oracle.save(dst=source, shard=ShardConfig(layout="flat", max_shard_size="64KB"))
+    oracle.save(dst=source, config=SaveConfig(shard=ShardConfig(layout="flat", max_shard_size="64KB")))
     rows = [media_inputs("image"), media_inputs("video"), {"input_ids": torch.tensor([[1, 5, 12, 13]])}]
     fmt = "gptq_v2" if mode == "calibrated" else mode
     packed = quantize_checkpoint(source, tmp_path / "packed", group_size=16, checkpoint_format=fmt,
@@ -65,7 +65,7 @@ def test_qwen_drive_native_checkpoint_and_dispatch(tmp_path, mode, device):
     model = load_checkpoint(packed, device=device)
     assert model.config["model_type"] == "qwen_drive"
     assert model.lm_head.weight is model.get_input_embeddings().weight
-    dispatcher = model.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=2, attn="gather", radix=RadixConfig()), max_batch_size=3)
+    dispatcher = model.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=2, attn="gather", radix=RadixConfig()), batching=BatchingConfig(max_batch_size=3))
     expected = [[], [], []]
     with eager_torch_ssm_kernels():
         for label, row in enumerate(rows):

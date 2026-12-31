@@ -13,6 +13,7 @@ from eager_ssm_kernels import eager_torch_ssm_kernels
 from PIL import Image
 from tokenizers import Tokenizer
 
+from gptqmodel import OffloadConfig
 from gptqmodel.models.definitions.zdtaichu5 import ZDTaichu5QModel
 from gptqmodel.models.local import LocalModelLoader
 from gptqmodel.models.ports.native.qwen3_5.modeling_qwen3_5 import Qwen3_5ForCausalLM
@@ -413,8 +414,7 @@ def test_public_image_awq_scale_search_pack_infer_and_two_exact_cycles(
     source.save(tmp_path)
     release_assets(tmp_path)
     model = GPTQModel.load(str(tmp_path), quant=AWQConfig(
-        device="cpu", bits=4, group_size=16, fallback=None, offload_to_disk=offload,
-        offload_to_disk_path=str(tmp_path / "offloaded"),
+        placement=PlacementConfig(device="cpu"), bits=4, group_size=16, fallback=None, offload=OffloadConfig(enabled=offload, path=str(tmp_path / 'offloaded')),
     ), backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16))
     image = Image.frombytes("RGB", (16, 16), bytes(range(256)) * 3)
     conversations = [[{"role": "user", "content": [

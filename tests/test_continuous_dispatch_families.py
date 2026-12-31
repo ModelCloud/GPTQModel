@@ -13,6 +13,7 @@ from eager_ssm_kernels import eager_torch_ssm_kernels
 
 from gptqmodel import KVCacheConfig, RadixConfig
 from gptqmodel.models.base import BaseQModel
+from gptqmodel_torch import BatchingConfig
 
 
 _FIXTURES = Path(__file__).parent / "fixtures" / "ports" / "native_parity"
@@ -96,7 +97,7 @@ def test_registered_standalone_decoder_dispatch(family):
     torch.manual_seed(247)
     model = model_type(config).eval()
     owner = SimpleNamespace(model=model, forward=model)
-    dispatch = BaseQModel.continuous_dispatch(owner, kv=KVCacheConfig(backend="paged", tokens_per_page=2, radix=RadixConfig()), max_batch_size=2)
+    dispatch = BaseQModel.continuous_dispatch(owner, kv=KVCacheConfig(backend="paged", tokens_per_page=2, radix=RadixConfig()), batching=BatchingConfig(max_batch_size=2))
     prompts = [[3, 7, 4], [3, 7, 5]]
     generated = [[], []]
     with torch.no_grad():

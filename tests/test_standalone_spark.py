@@ -7,7 +7,7 @@ import json
 import pytest
 import torch
 
-from gptqmodel_torch import KVCacheConfig, RadixConfig
+from gptqmodel_torch import BatchingConfig, KVCacheConfig, RadixConfig
 from tests.test_standalone_beam import unpack_weights
 
 
@@ -101,7 +101,7 @@ def test_mixed_windows_prefill_append_and_continuous_dispatch(spark_checkpoint, 
             ids = torch.cat((ids, token), dim=1)
             after = model(token, cache=after.cache, use_cache=True)
         expected[key] = tokens
-    scheduler = model.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=2, attn="gather", radix=RadixConfig()), max_batch_size=2)
+    scheduler = model.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=2, attn="gather", radix=RadixConfig()), batching=BatchingConfig(max_batch_size=2))
     scheduler.submit("warm", first, max_new_tokens=1)
     while not scheduler.step():
         pass

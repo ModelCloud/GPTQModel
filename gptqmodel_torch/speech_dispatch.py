@@ -13,6 +13,8 @@ from threading import Condition, Lock, Thread, current_thread
 
 import torch
 
+from .kv_policy import dispatch_batch_size
+
 
 SPEECH_MODEL_TYPES = frozenset({"parakeet_rnnt", "parakeet_tdt"})
 
@@ -95,7 +97,7 @@ class SpeechDispatch:
     and frame pointer per utterance. Each transducer step emits one greedy symbol.
     """
 
-    def __init__(self, model, *, max_batch_size=8, forward_context=nullcontext, result_factory=TranscriptionOutput):
+    def __init__(self, model, *, batching=None, forward_context=nullcontext, result_factory=TranscriptionOutput):
         self.result_factory = result_factory
         self.forward_context = forward_context
         self.model = model
@@ -104,9 +106,7 @@ class SpeechDispatch:
             raise ValueError("SpeechDispatch requires an evaluation-mode Parakeet RNNT or TDT head")
         self.device = next(model.encoder.parameters()).device
         self.stream = torch.cuda.current_stream(self.device) if self.device.type == "cuda" else None
-        self.max_batch_size = index(max_batch_size)
-        if self.max_batch_size < 1:
-            raise ValueError("max_batch_size must be positive")
+        self.max_batch_size = dispatch_batch_size(batching)
         self._pending = OrderedDict()
         self._condition = Condition()
         self._step_lock = Lock()

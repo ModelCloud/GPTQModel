@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 import torch
 
-from gptqmodel_torch import KVCacheConfig, RadixConfig
+from gptqmodel_torch import BatchingConfig, KVCacheConfig, RadixConfig
 
 
 _ACTION_IDS = [1, 512, 29901, 1724, 2188, 3744, 29901]
@@ -76,7 +76,7 @@ def _worker(source, packed, fmt, device):
     full = model(torch.cat((ids, following), dim=1), pixel_values=pixels).logits[:, -1:]
     torch.testing.assert_close(cached, full, atol=4e-6, rtol=4e-5)
     data = {"prefill": raw.logits.cpu(), "cached": cached.cpu(), "features": model.get_image_features(pixels).cpu()}
-    engine = model.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=2, attn="gather", radix=RadixConfig()), max_batch_size=3)
+    engine = model.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=2, attn="gather", radix=RadixConfig()), batching=BatchingConfig(max_batch_size=3))
     targets = {}
     for name, media, padding in (("first", pixels, False), ("second", -pixels, False), ("pad", pixels, True)):
         original_ids = _action_ids(device, leading_pad=padding)

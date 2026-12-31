@@ -260,7 +260,7 @@ def test_valid_protocol_still_compiles_to_the_same_config():
     )
 
     assert isinstance(cfg, GPTQConfig)
-    assert cfg.quant_method.value == "gptq"
+    assert cfg.method.value == "gptq"
     assert cfg.format == FORMAT.GPTQ_V2
     assert cfg.bits == 4
     assert cfg.group_size == 32

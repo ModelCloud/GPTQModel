@@ -33,7 +33,7 @@ _PRELUDE = textwrap.dedent(
 
     from gptqmodel import GPTQModel
     from gptqmodel.models.definitions.llama import LlamaQModel
-    from gptqmodel.quantization import QuantizeConfig
+    from gptqmodel.quantization import OffloadConfig, QuantizeConfig
     from gptqmodel.utils.loading import load_model_config
 
     def create_tiny_llama_checkpoint(checkpoint):
@@ -131,7 +131,7 @@ _QUANTIZE_BODY = textwrap.dedent(
         device="cpu",
         backend="torch",
         dtype=torch.float32,
-        quant=QuantizeConfig(bits=4, group_size=16, offload_to_disk=False),
+        quant=QuantizeConfig(bits=4, group_size=16, offload=OffloadConfig(enabled=False)),
     )
     assert type(loaded.model).__module__.startswith("gptqmodel.models.ports.native.llama")
     ids = loaded.tokenizer("eta", add_special_tokens=False).input_ids
@@ -149,7 +149,7 @@ _QUANTIZE_BODY = textwrap.dedent(
 
 _RTN_SAVE_RELOAD_BODY = textwrap.dedent(
     """
-    from gptqmodel.quantization.config import RTNConfig
+    from gptqmodel.quantization.config import OffloadConfig, RTNConfig
 
     checkpoint = Path(sys.argv[1]) / "source"
     exported = Path(sys.argv[1]) / "quantized"
@@ -159,7 +159,7 @@ _RTN_SAVE_RELOAD_BODY = textwrap.dedent(
         device="cpu",
         backend="torch",
         dtype=torch.float32,
-        quant=RTNConfig(bits=4, group_size=16, offload_to_disk=False),
+        quant=RTNConfig(bits=4, group_size=16, offload=OffloadConfig(enabled=False)),
     )
     loaded.quantize()
     assert loaded.quantized

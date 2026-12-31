@@ -23,6 +23,7 @@ import pytest
 import torch
 from torch import nn
 
+from gptqmodel import OffloadConfig
 from gptqmodel.models.base import _LAYER_TYPE_REPLAY_KWARGS_KEY
 from gptqmodel.models.definitions.gemma3 import Gemma3QModel
 from gptqmodel.models.definitions.gemma3n import (
@@ -42,6 +43,7 @@ from gptqmodel.models.definitions.llama4 import Llama4QModel
 from gptqmodel.models.definitions.olmo3 import Olmo3QModel
 from gptqmodel.models.definitions.plamo3 import Plamo3QModel
 from gptqmodel.models.definitions.raon1_mini import Raon1MiniQModel
+from gptqmodel.utils.load_policy import PlacementConfig
 from tests.tiny_tokenizer import write_tiny_tokenizer
 
 
@@ -532,7 +534,7 @@ def test_qwen3_5_moe_quantize_batch_size_two_rebuilds_full_attention_mask(
         model = GPTQModel.load(
             str(tmp_path),
             quant=QuantizeConfig(
-                device=device, bits=4, group_size=32, fallback=None, offload_to_disk=offload_to_disk,
+                placement=PlacementConfig(device=device), bits=4, group_size=32, fallback=None, offload=OffloadConfig(enabled=offload_to_disk),
             ),
             backend=BACKEND.TORCH,
             dtypes=DtypeConfig(compute=torch.float32),
@@ -736,7 +738,7 @@ def test_awq_token_row_replay_uses_the_layer_attention_type():
 
     processor = AWQProcessor(
         tokenizer=None,
-        qcfg=QuantizeConfig(quant_method=METHOD.AWQ, format=FORMAT.GEMM, group_size=8),
+        qcfg=QuantizeConfig(method=METHOD.AWQ, format=FORMAT.GEMM, group_size=8),
         calibration=CalibrationConfig(),
         gptq_model=qmodel,
         model=model,

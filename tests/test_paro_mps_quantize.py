@@ -17,8 +17,9 @@ from tokenizers.trainers import WordLevelTrainer
 from transformers import LlamaConfig, LlamaForCausalLM, PreTrainedTokenizerFast
 
 import gptqmodel.quantization.paro.optimization as paro_optimization
-from gptqmodel import BACKEND, GPTQModel
+from gptqmodel import BACKEND, GPTQModel, OffloadConfig
 from gptqmodel.quantization.config import CalibrationConfig, ParoConfig
+from gptqmodel.utils.load_policy import PlacementConfig
 
 
 pytestmark = pytest.mark.skipif(
@@ -82,7 +83,7 @@ def test_paro_quantizes_on_mps(tmp_path):
         }
         for text in TEXTS
     ]
-    quant = ParoConfig(bits=4, group_size=64, device="mps", offload_to_disk=False)
+    quant = ParoConfig(bits=4, group_size=64, placement=PlacementConfig(device="mps"), offload=OffloadConfig(enabled=False))
     model = GPTQModel.load(str(tmp_path), quant=quant, backend=BACKEND.AUTO)
 
     model.quantize(CalibrationConfig(dataset=calibration, batch_size=1, min_length=1), backend=BACKEND.AUTO)

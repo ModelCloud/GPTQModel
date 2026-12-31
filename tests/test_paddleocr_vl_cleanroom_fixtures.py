@@ -13,7 +13,7 @@ import pytest
 import torch
 from safetensors.torch import load_file, save_file
 
-from gptqmodel import BACKEND, DtypeConfig, GPTQModel, PlacementConfig, RemoteCodeConfig
+from gptqmodel import BACKEND, DtypeConfig, GPTQModel, OffloadConfig, PlacementConfig, RemoteCodeConfig
 from gptqmodel.models.auto import MODEL_MAP
 from gptqmodel.models.definitions.paddleocr_vl import PaddleOCRVLQModel
 from gptqmodel.models.ports.paddleocr_vl.checkpoint import (
@@ -682,7 +682,7 @@ def test_tiny_awq_quantize_save_reload(tmp_path):
     ]
     model = GPTQModel.load(
         str(target),
-        quant=AWQConfig(device="cpu", group_size=16, offload_to_disk=False),
+        quant=AWQConfig(placement=PlacementConfig(device="cpu"), group_size=16, offload=OffloadConfig(enabled=False)),
         backend=BACKEND.TORCH,
         dtypes=DtypeConfig(compute=torch.float16),
         remote=RemoteCodeConfig(model=False, tokenizer=False),
@@ -738,7 +738,7 @@ def test_tiny_gptq_quantize_save_reload(tmp_path):
     ]
     model = GPTQModel.load(
         str(target),
-        quant=GPTQConfig(device="cpu", group_size=16, offload_to_disk=False),
+        quant=GPTQConfig(placement=PlacementConfig(device="cpu"), group_size=16, offload=OffloadConfig(enabled=False)),
         backend=BACKEND.TORCH,
         dtypes=DtypeConfig(compute=torch.float16),
         remote=RemoteCodeConfig(model=False, tokenizer=False),

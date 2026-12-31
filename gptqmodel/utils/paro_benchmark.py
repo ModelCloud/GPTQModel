@@ -15,7 +15,7 @@ import torch
 from gptqmodel import CalibrationConfig, DtypeConfig, GPTQModel, PlacementConfig, RemoteCodeConfig
 from gptqmodel.nn_modules.qlinear.paro import ParoLinear
 from gptqmodel.quantization import FORMAT, METHOD
-from gptqmodel.quantization.config import QuantizeConfig
+from gptqmodel.quantization.config import OffloadConfig, QuantizeConfig
 from gptqmodel.utils.backend import BACKEND
 from gptqmodel.utils.logger import render_table
 
@@ -211,8 +211,8 @@ def make_paro_config(
         desc_act=False,
         krot=krot,
         dynamic=dynamic,
-        offload_to_disk=offload_to_disk,
-        device="cuda:0" if torch.cuda.is_available() else "cpu",
+        offload=OffloadConfig(enabled=offload_to_disk),
+        placement=PlacementConfig(device="cuda:0" if torch.cuda.is_available() else "cpu"),
         opt_scope=opt_scope,
         opt_rotation_epochs=opt_rotation_epochs,
         opt_finetune_epochs=opt_finetune_epochs,

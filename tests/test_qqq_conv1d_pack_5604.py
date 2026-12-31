@@ -22,6 +22,7 @@ from tokenizers import Tokenizer, models, pre_tokenizers
 from torch import nn
 from transformers import GPT2Config, GPT2LMHeadModel, PreTrainedTokenizerFast
 
+from gptqmodel import OffloadConfig
 from gptqmodel.nn_modules.qlinear.qqq import QQQTorchLinear
 from gptqmodel.quantization.config import QQQConfig
 from gptqmodel.quantization.qqq import QQQ
@@ -165,7 +166,7 @@ def test_qqq_quantize_conv1d_fits_scale_extra_on_output_axis(
         group_size=group_size,
         desc_act=False,
         sym=True,
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
     )
     qqq = QQQ(conv, qcfg)
     qqq.quantizer.configure(4, perchannel=True, sym=True, groupsize=group_size)
@@ -242,8 +243,8 @@ def test_qqq_gpt2_conv1d_quantize_save_reload(tmp_path):
             bits=4,
             group_size=128,
             desc_act=False,
-            offload_to_disk=False,
-            device="cpu",
+            offload=OffloadConfig(enabled=False),
+            placement=PlacementConfig(device="cpu"),
         ),
         dtypes=DtypeConfig(compute=torch.float16),
         backend=BACKEND.QQQ_TORCH,

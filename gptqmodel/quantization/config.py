@@ -36,6 +36,7 @@ from ..exllamav3.trellis import EXL3_CODEBOOK_MARKERS, HALF_RATES, Q4NX_RATES, R
 from ..utils.backend_config import RuntimeConfig
 from ..utils.checkpoint_paths import resolve_checkpoint_subfolder
 from ..utils.kernel import KernelConfig, resolve_kernel_config
+from ..utils.load_policy import PlacementConfig
 from ..utils.logger import setup_logger
 from ..utils.p2p import P2PConfig
 from ..utils.vptq import vptq_index_bits
@@ -713,6 +714,22 @@ def _normalize_sink_policies(raw) -> Tuple["SinkTokenPolicy", ...]:
         seen.add(policy.token_id)
     return policies
 
+@dataclass(kw_only=True)
+class OffloadConfig:
+    """Quantization scratch storage. An omitted path selects a private temporary directory."""
+
+    enabled: bool = True
+    path: str | os.PathLike | None = field(default=None, compare=False)
+
+    def __post_init__(self):
+        if type(self.enabled) is not bool:
+            raise TypeError("OffloadConfig.enabled must be a bool")
+        if self.path is not None:
+            self.path = os.fspath(self.path)
+            if not isinstance(self.path, str) or not self.path:
+                raise ValueError("OffloadConfig.path must be a nonempty text path")
+
+
 @dataclass(frozen=True)
 class CalibrationConfig:
     """Calibration data and preparation policy for ``quantize()``/``requantize()``.
@@ -754,11 +771,22 @@ class CalibrationConfig:
     # files are deleted once nothing references them. ``None`` keeps the
     # inputs in memory.
     spill_path: Optional[Union[str, os.PathLike]] = None
+    # Captured rows can remain on one device or rotate across the compute pool.
+    device: str | torch.device | None = None
     # The model's dataset preparer, bound by ``quantize()`` through ``bind()``.
     # It is not a constructor argument: preparation belongs to the model.
     prepare_dataset: Optional[Any] = field(default=None, init=False, repr=False, compare=False)
 
     def __post_init__(self):
+        if self.device is not None:
+            if isinstance(self.device, str) and self.device.lower() == "balanced":
+                object.__setattr__(self, "device", "balanced")
+            elif isinstance(self.device, (str, torch.device)):
+                from ..utils.looper_helpers import _canonical_device
+
+                object.__setattr__(self, "device", _canonical_device(torch.device(self.device)))
+            else:
+                raise TypeError("CalibrationConfig.device requires a device or 'balanced'")
         for name in ("dataset", "adapter_dataset"):
             value = getattr(self, name)
             if isinstance(value, (str, bytes)):
@@ -4603,7 +4631,8 @@ QUANT_CONFIG_ARG_SYNONYMS = {
     "q_group_size": GROUP_SIZE_FIELD_CODE,
 
     # AWQ compat
-    "version" : FORMAT_FIELD_CODE,
+    "version": FORMAT_FIELD_CODE,
+    "fmt": FORMAT_FIELD_CODE,
 
     # map deprecated aliases to canonical fields
     FORMAT_FIELD_CHECKPOINT: FORMAT_FIELD_CODE,
@@ -6628,12 +6657,8 @@ def apply_module_overrides(config: "BaseQuantizeConfig", resolved_cfg: ResolvedM
             config.mse = _normalize_mse(value, base=getattr(config, "mse", None))
             continue
         if canonical == "kernel":
-            # A per-module `kernel` rule is a partial override of the run-level
-            # policy. Publish the merged policy as the clone's resolved kernel
-            # too, because `resolve_kernel_config()` prefers that attribute
-            # over `kernel` (#5689).
-            config.kernel = _merge_dynamic_kernel_policy(config, value)
-            config._resolved_kernel = config.kernel
+            # Only the resolved module snapshot may differ from the run policy.
+            config._resolved_kernel = _merge_dynamic_kernel_policy(config, value)
             continue
         normalizer = normalizers.get(canonical)
         if normalizer is not None:
@@ -6959,18 +6984,6 @@ def _normalize_p2p_config(
     return P2PConfig(**value)
 
 
-def _normalize_kernel_config(
-    value: Optional[Union[KernelConfig, Dict[str, Any]]],
-) -> Optional[KernelConfig]:
-    if value is None:
-        return None
-    if isinstance(value, KernelConfig):
-        return value
-    if not isinstance(value, dict):
-        raise ValueError("QuantizeConfig: `kernel` must be a KernelConfig, dict, or None.")
-    return KernelConfig(**value)
-
-
 def _normalize_moe_config(value: Optional[Union[MoEConfig, Dict[str, Any]]]) -> Optional[MoEConfig]:
     if value is None:
         return None
@@ -7013,11 +7026,7 @@ _TYPE_HINTS_CACHE: Dict[type, Dict[str, Any]] = {}
 #: key check must let them through (#4728).
 _DYNAMIC_LEGACY_KEYS = frozenset(
     {
-        "fmt",
         "nested",
-        "bnb_quant_type",
-        "bnb_block_size",
-        "bnb_compress_statistics",
         # `optimize/requant_embed_lm_head.py` used to publish this no-op knob in
         # every embed/lm_head override, so checkpoints it wrote carry it. No
         # quantization config has the field; accept it on load (and strip it on
@@ -7098,7 +7107,7 @@ def _validate_dynamic_layer_keys(owner, layer_name: str, layer_dict: Mapping) ->
     carries a field belonging to another backend still loads.
     """
 
-    allowed = _known_quantize_config_field_names() | _DYNAMIC_LEGACY_KEYS
+    allowed = _known_quantize_config_field_names() | _DYNAMIC_LEGACY_KEYS | {"kernel"}
     unknown = sorted(key for key in layer_dict if key not in allowed)
     if "exclude_attention_sinks" in unknown:
         # The sink rows are a property of the calibration batch, not of one
@@ -7788,10 +7797,6 @@ def _filter_quantize_config_payload_for_target_cls(target_cls, payload: Dict[str
 
 
 _QUANTIZE_CONFIG_CONSTRUCTOR_ONLY_KEYS = frozenset({"weight_only"})
-# Serialized payloads can carry derived keys that are not dataclass fields.
-# Accept them for the factory so `QuantizeConfig(**config.to_dict())` keeps
-# working; the field they derive from is authoritative when both are present.
-_QUANTIZE_CONFIG_LEGACY_SERIALIZED_KEYS = frozenset({"backend"})
 
 # Paro optimizer settings, written to `meta` in this order (`_META_FIELDS`).
 _PARO_OPT_FIELDS = (
@@ -7949,8 +7954,6 @@ _SERIALIZED_META_FIELD_NAMES = (
     "moe_vram_strategy_devices",
     "moe",
     "p2p",
-    "offload_to_disk",
-    "offload_to_disk_path",
     "pack_impl",
     "mse",
     "mock_quantization",
@@ -7989,18 +7992,23 @@ def _lift_serialized_meta_fields(payload: Dict[str, Any]) -> Dict[str, Any]:
     if not isinstance(meta_payload, dict) or not meta_payload:
         return payload
     lifted = dict(payload)
+    if "offload" not in lifted and ("offload_to_disk" in meta_payload or "offload_to_disk_path" in meta_payload):
+        lifted["offload"] = OffloadConfig(
+            enabled=meta_payload.get("offload_to_disk", True), path=meta_payload.get("offload_to_disk_path")
+        )
     for field_name in _SERIALIZED_META_FIELD_NAMES:
         if field_name not in lifted and field_name in meta_payload:
             lifted[field_name] = meta_payload.get(field_name)
+    if "p2p" in lifted:
+        peer = _normalize_p2p_config(lifted.pop("p2p"))
+        lifted.setdefault("placement", PlacementConfig(p2p=peer))
     return lifted
 
 
 def _validate_quantize_config_factory_kwargs(target_cls, payload: Dict[str, Any]) -> None:
     known_fields = _known_quantize_config_field_names()
     allowed_keys = (
-        known_fields
-        | _QUANTIZE_CONFIG_CONSTRUCTOR_ONLY_KEYS
-        | _QUANTIZE_CONFIG_LEGACY_SERIALIZED_KEYS
+        known_fields | _QUANTIZE_CONFIG_CONSTRUCTOR_ONLY_KEYS
     )
     unknown = sorted(key for key in payload if key not in allowed_keys)
     if unknown:
@@ -8056,86 +8064,27 @@ class QuantizeConfigMeta(type):
         return super().__subclasscheck__(subclass)
 
     def __call__(cls, *args, **kwargs):
-        kwargs = _normalize_quantize_config_constructor_kwargs(kwargs)
+        for key in kwargs:
+            if key in _CHECKPOINT_ONLY_KEYS:
+                raise TypeError(
+                    f"{cls.__name__}: unexpected keyword `{key}`. "
+                    "Read serialized checkpoints with from_quant_config()."
+                )
+        if "offload" in kwargs:
+            if not isinstance(kwargs["offload"], OffloadConfig):
+                raise TypeError("offload must be an OffloadConfig")
+            # Scratch allocation and algorithm-specific disabling belong to this instance.
+            kwargs["offload"] = replace(kwargs["offload"])
         if cls is QuantizeConfig:
-            # A serialized `to_dict()` payload keeps calibration/meta settings
-            # inside `meta`; lift them before class resolution so e.g. an RTN
-            # payload keeps its `weight_only` marker and is not read as AWQ.
-            kwargs = _lift_serialized_meta_fields(kwargs)
             target_cls = _resolve_quantize_config_class(kwargs)
-            # Only a serialized `to_dict()` payload can describe a checkpoint
-            # written before the #5583/#5302 rejections. A fresh construction
-            # must reach `validate_smoother_support`/`validate_applied_options`
-            # and fail instead of silently discarding the option (#6171).
-            serialized_payload = isinstance(kwargs.get(META_FIELD), Mapping) and bool(
-                kwargs.get(META_FIELD)
-            )
-            if serialized_payload:
-                kwargs = _drop_unapplied_smoothers(kwargs, target_cls)
-                kwargs = _drop_unapplied_options(kwargs, target_cls)
             target_kwargs = _prepare_target_quantize_config_kwargs(target_cls, kwargs)
             return type.__call__(target_cls, *args, **target_kwargs)
-        # A concrete class rebuilt from its own `to_dict()` payload must keep
-        # the same meta-held settings as the `QuantizeConfig` factory. Lift
-        # only the fields this class declares.
-        init_fields = {field.name for field in fields(cls) if field.init}
-        kwargs = {
-            key: value
-            for key, value in _lift_serialized_meta_fields(kwargs).items()
-            if key in kwargs or key in init_fields
-        }
         return super().__call__(*args, **kwargs)
 
 
-def _normalize_quantize_config_constructor_kwargs(kwargs: Dict[str, Any]) -> Dict[str, Any]:
-    if not kwargs:
-        return kwargs
-
-    normalized = dict(kwargs)
-    if FORMAT_FIELD_COMPAT_MARLIN in normalized:
-        # Third-party AutoGPTQ checkpoints write `is_marlin_format: false`.
-        # Only the legacy `true` value requested the removed runtime layout.
-        if _is_truthy_compat_flag(normalized.pop(FORMAT_FIELD_COMPAT_MARLIN)):
-            raise ValueError(
-                "QuantizeConfig: `is_marlin_format: true` is no longer supported. Use `format=\"marlin\"` only for legacy checkpoint inspection, "
-                "or `format=\"gptq\"` for new GPTQ quantization."
-            )
-    if METHOD_FIELD_CODE not in normalized and QUANT_METHOD_FIELD in normalized:
-        normalized[METHOD_FIELD_CODE] = normalized[QUANT_METHOD_FIELD]
-    normalized.pop(QUANT_METHOD_FIELD, None)
-
-    if FORMAT_FIELD_CODE not in normalized and FORMAT_FIELD_CHECKPOINT in normalized:
-        normalized[FORMAT_FIELD_CODE] = normalized[FORMAT_FIELD_CHECKPOINT]
-    normalized.pop(FORMAT_FIELD_CHECKPOINT, None)
-
-    # Serialized payloads also use the legacy `version`/`fmt` names for the
-    # checkpoint format and `wbits` for the bit width.
-    for legacy_key in ("version", "fmt"):
-        if legacy_key in normalized:
-            legacy_value = normalized.pop(legacy_key)
-            if FORMAT_FIELD_CODE not in normalized:
-                normalized[FORMAT_FIELD_CODE] = legacy_value
-    if "wbits" in normalized:
-        wbits = normalized.pop("wbits")
-        if BITS_FIELD_CODE not in normalized:
-            normalized[BITS_FIELD_CODE] = wbits
-
-    if "zero_point" in normalized:
-        zero_point = normalized.pop("zero_point")
-        if not isinstance(zero_point, bool):
-            raise TypeError("QuantizeConfig: `zero_point` must be a bool")
-        if SYMMETRIC_FIELD_CODE not in normalized:
-            normalized[SYMMETRIC_FIELD_CODE] = not zero_point
-
-    if MACAQ_ROTATION_FIELD in normalized:
-        # Factory round-trip of a MACaQ `to_dict()` payload (#4225).
-        normalized["rotation"] = normalized.pop(MACAQ_ROTATION_FIELD)
-    if KRONQ_ROTATION_FIELD in normalized:
-        # Factory round-trip of a KronQ `to_dict()` payload.
-        kronq_rotation = normalized.pop(KRONQ_ROTATION_FIELD)
-        if normalized.get("rotation") is None:
-            normalized["rotation"] = kronq_rotation
-    return normalized
+_CHECKPOINT_ONLY_KEYS = frozenset(QUANT_CONFIG_ARG_SYNONYMS) | frozenset(
+    QUANT_CONFIG_ARG_SYNONYMS_NEGATED
+) | {"fmt", FORMAT_FIELD_COMPAT_MARLIN, MACAQ_ROTATION_FIELD, KRONQ_ROTATION_FIELD, "backend"}
 
 
 def _is_truthy_compat_flag(value: Any) -> bool:
@@ -9434,9 +9383,9 @@ _UNAPPLIED_OPTION_RULES = (
     ),
     (
         METHOD.OMNIQUANT,
-        "offload_to_disk",
-        lambda value: value is True,
-        "OmniQuant requires resident decoder blocks; leave `offload_to_disk=False`.",
+        "offload",
+        lambda value: isinstance(value, OffloadConfig) and value.enabled,
+        "OmniQuant requires resident decoder blocks; leave `offload.enabled=False`.",
     ),
     (
         METHOD.OMNIQUANT,
@@ -10174,7 +10123,7 @@ class BaseQuantizeConfig(metaclass=QuantizeConfigMeta):
     meta: Optional[Dict] = field(default=None)
 
     # normalized to DEVICE after passing to load()
-    device: Optional[Union[str, torch.device]] = field(default=None)
+    placement: PlacementConfig = field(default_factory=PlacementConfig)
 
     telemetry: Union[TelemetryConfig, Dict[str, Any]] = field(default_factory=TelemetryConfig)
 
@@ -10195,27 +10144,10 @@ class BaseQuantizeConfig(metaclass=QuantizeConfigMeta):
     # `original` = legacy CPU pack, `gpu` forces CUDA/ROCm pack, `cpu` forces block CPU pack).
     pack_impl: str = field(default="auto")
 
-    # Enable torch.compile for the Torch kernels' dequantize/matmul paths. This is
-    # a runtime-only choice: it is not stored in the checkpoint because a kernel
-    # compiled by another host may be unusable on the loading host (for example a
-    # dead inductor compile-worker pool). Set it to False, or export
-    # `TORCHDYNAMO_DISABLE=1`, to stay on eager execution.
-    compile: bool = field(
-        default=True,
-        metadata={"help": "Allow torch.compile for Torch kernels during inference"},
-    )
-
     adapter: Optional[Union[Dict[str, Any], Lora]] = field(default=None)
 
     # controls cpu memory saving by offloading layers/modules to disk in the slow quantization process
-    offload_to_disk: bool = field(
-        default=True,
-        metadata={"help": "Offload completed module memory to disk during quantization loop"},
-    )
-    offload_to_disk_path: str = field(
-        default=None,
-        metadata={"help": "Offload disk path. Only applicable if Offload to disk is enabled"},
-    )
+    offload: OffloadConfig = field(default_factory=OffloadConfig)
     _offload_temp_dir: Optional[_SharedTemporaryDirectory] = field(default=None, init=False, repr=False, compare=False)
 
     # Keep the per-processor log file that a quantization run writes to `logs/`.
@@ -10231,46 +10163,12 @@ class BaseQuantizeConfig(metaclass=QuantizeConfigMeta):
     # if calibration is insufficient, fallback to a simple quantization strategy
     fallback: Optional[Fallback] = field(default_factory=Fallback)
 
-    # Callback function to filter devices for compute-intensive stages (quantization and forwarding)
-    compute_device_filter: Optional[callable] = field(
-        default=None,
-        metadata={"help": "Callback function to filter devices for compute-intensive stages. Function signature: fn(devices: List) -> List. "
-                  "Example to exclude device 0: compute_device_filter=lambda devices: [d for d in devices if d.index != 0]"}
-    )
-
     # Device for storing calibration data during input capture
-    calibration_data_device: Optional[Union[str, torch.device]] = field(
-        default=None,
-        metadata={"help": "Device for storing calibration data. 'balanced' = round-robin across GPUs, or specify device like 'cuda:1'."}
-    )
-
     auto_forward_data_parallel: bool = field(
         default=True,
         metadata={"help": "When multi-gpu is detected, we may data clone modules to each gpu for data parallelism "
         "to speed up quantization forwarding. This causes extra time spent (especially for MoE layers) and vram pressure, "
         "leading in some cases to slower forwarding or vram OOM"}
-    )
-
-    # Peer-to-peer policy for multi-GPU quantization and inference. Replaces the
-    # former GPTQMODEL_P2P* environment variables: `mode` ("auto"/"on"/"off"),
-    # `probe`, `probe_mib`, `min_gbps`, `min_ratio`, `use_torch_replicate`.
-    # `None` uses the P2PConfig defaults.
-    p2p: Optional[Union[P2PConfig, Dict[str, Any]]] = field(
-        default=None,
-        metadata={"help": "Peer-to-peer policy for multi-GPU quantization/inference. "
-                  "Pass P2PConfig(mode='auto'|'on'|'off', probe=..., min_gbps=..., min_ratio=..., "
-                  "use_torch_replicate=...) or an equivalent dict. None uses the defaults."},
-    )
-
-    # Kernel, numerical-path and thread-count selection. This is a runtime-only
-    # choice: it is not serialized into the checkpoint, because the kernels and
-    # the host that will load the checkpoint are not the ones that quantized it.
-    # ``None`` uses the KernelConfig defaults. Replaces the former
-    # GPTQMODEL_* / GPTQ_TORCH_* behaviour switches.
-    kernel: Optional[Union[KernelConfig, Dict[str, Any]]] = field(
-        default=None,
-        metadata={"help": "Kernel, numerical-path and thread-count selection. "
-                  "Pass KernelConfig(...) or an equivalent dict. None uses the defaults."},
     )
 
     runtime: Optional[RuntimeConfig] = field(
@@ -10324,22 +10222,6 @@ class BaseQuantizeConfig(metaclass=QuantizeConfigMeta):
                   "Example to forward to all experts: "
                   "moe=MoEConfig(routing=ExpertsRoutingOverride(num_experts_per_tok='all'))"}
     )
-
-    @property
-    def quant_method(self) -> METHOD:
-        return self.method
-
-    @quant_method.setter
-    def quant_method(self, value: Union[str, METHOD]) -> None:
-        self.method = value
-
-    @property
-    def checkpoint_format(self):
-        return self.format
-
-    @checkpoint_format.setter
-    def checkpoint_format(self, value) -> None:
-        self.format = value
 
     @property
     def model_rotation(self) -> Optional[str]:
@@ -10470,10 +10352,10 @@ class BaseQuantizeConfig(metaclass=QuantizeConfigMeta):
         return self._DEFAULT_DESC_ACT
 
     def _ensure_offload_temp_dir(self) -> None:
-        if self.offload_to_disk and not self.offload_to_disk_path:
+        if self.offload.enabled and not self.offload.path:
             self._offload_temp_dir = _create_temp_offload_dir()
-            self.offload_to_disk_path = self._offload_temp_dir.name
-            log.info(f"QuantizeConfig: offload_to_disk_path auto set to temporary dir `{self.offload_to_disk_path}`")
+            self.offload.path = self._offload_temp_dir.name
+            log.info(f"QuantizeConfig: offload.path auto set to temporary dir `{self.offload.path}`")
 
     def _normalize_serialization_fields(self) -> None:
         """Normalize fields that ``to_dict`` serializes with enum/dataclass assumptions.
@@ -10548,7 +10430,7 @@ class BaseQuantizeConfig(metaclass=QuantizeConfigMeta):
             )
 
         # TODO FIXME awq compat which didn't have checkpoint_format before merging to gptqmodel
-        if self.quant_method == METHOD.AWQ and self.format not in AWQ_EXPORT_FORMATS:
+        if self.method == METHOD.AWQ and self.format not in AWQ_EXPORT_FORMATS:
             log.info(f"QuantizeConfig: Auto fix `format` to `{FORMAT.GEMM}`")
             self.format = FORMAT.GEMM
             format_family = self._resolve_checkpoint_format()
@@ -10689,9 +10571,9 @@ class BaseQuantizeConfig(metaclass=QuantizeConfigMeta):
 
         # Rotation fuses orthogonal transforms into the weights and requires
         # materialized tensors; meta-device/shell loading cannot be used.
-        if self.model_rotation and self.offload_to_disk:
-            log.warn(f"{self.__class__.__name__}: `rotation` is incompatible with `offload_to_disk`; disabling disk offload.")
-            self.offload_to_disk = False
+        if self.model_rotation and self.offload.enabled:
+            log.warn(f"{self.__class__.__name__}: `rotation` is incompatible with `offload.enabled`; disabling disk offload.")
+            self.offload.enabled = False
 
         self._ensure_offload_temp_dir()
 
@@ -10707,23 +10589,11 @@ class BaseQuantizeConfig(metaclass=QuantizeConfigMeta):
         )
         self.gc_mode = _normalize_gc_mode(self.gc_mode)
         self.moe = _normalize_moe_config(self.moe)
-        self.p2p = _normalize_p2p_config(self.p2p)
-        self.kernel = _normalize_kernel_config(self.kernel)
+        if not isinstance(self.placement, PlacementConfig):
+            raise TypeError("QuantizeConfig.placement must be a PlacementConfig")
+        if self.placement.plan is not None:
+            raise ValueError("Quantization placement accepts a device pool, not a module plan")
         self._normalize_runtime_config()
-
-        # Normalize calibration_data_device to canonical form if it's a specific device (not "balanced")
-        if self.calibration_data_device is not None:
-            if isinstance(self.calibration_data_device, str):
-                if self.calibration_data_device.lower() == "balanced":
-                    self.calibration_data_device = "balanced"
-                else:
-                    # Import here to avoid circular import
-                    from ..utils.looper_helpers import _canonical_device
-                    self.calibration_data_device = _canonical_device(torch.device(self.calibration_data_device))
-            elif isinstance(self.calibration_data_device, torch.device):
-                # Also normalize when passed as torch.device object
-                from ..utils.looper_helpers import _canonical_device
-                self.calibration_data_device = _canonical_device(self.calibration_data_device)
 
     def extension_set(self, key: str, value: Any):
         if self.adapter is None:
@@ -10972,6 +10842,18 @@ class BaseQuantizeConfig(metaclass=QuantizeConfigMeta):
         external_exclusions: List[str] = []
         external_inclusions: Optional[List[str]] = None
 
+        # Only checkpoint input accepts the flat storage keys. A top-level
+        # value overrides its metadata counterpart without changing the input.
+        offload_keys = ("offload_to_disk", "offload_to_disk_path")
+        if any(name in quantize_cfg for name in offload_keys):
+            wire = dict(quantize_cfg)
+            meta = dict(wire.get(META_FIELD) or {})
+            for name in offload_keys:
+                if name in wire:
+                    meta[name] = wire.pop(name)
+            wire[META_FIELD] = meta
+            quantize_cfg = wire
+
         for key, val in quantize_cfg.items():
             key = key.lower()
 
@@ -11072,7 +10954,7 @@ class BaseQuantizeConfig(metaclass=QuantizeConfigMeta):
                     normalized[key] = val
                 else:
                     normalized[key] = _normalize_format(val)
-            elif key in field_names or key == "codebook_format":
+            elif key in field_names or key in {"codebook_format", "p2p"}:
                 normalized[key] = val
             elif key in _SERIALIZED_LOADER_MARKERS:
                 # `gptqmodel.load_with` is a checkpoint marker, not an option.
@@ -11109,6 +10991,19 @@ class BaseQuantizeConfig(metaclass=QuantizeConfigMeta):
 
         meta_payload = normalized.get(META_FIELD)
         normalized = _lift_serialized_meta_fields(normalized)
+        dynamic = normalized.get("dynamic")
+        if isinstance(dynamic, Mapping):
+            rules = {}
+            for pattern, rule in dynamic.items():
+                if isinstance(rule, Mapping):
+                    rule = dict(rule)
+                    for alias in ("fmt", "bnb_quant_type", "bnb_block_size", "bnb_compress_statistics"):
+                        if alias in rule:
+                            rule.setdefault(QUANT_CONFIG_ARG_SYNONYMS[alias], rule.pop(alias))
+                rules[pattern] = rule
+            normalized["dynamic"] = rules
+        if "p2p" in normalized:
+            normalized["placement"] = PlacementConfig(p2p=_normalize_p2p_config(normalized.pop("p2p")))
 
         # GPTQModel 5.4.x wrote `meta.gptaq` as a boolean and kept the
         # coefficient/device in sibling keys that have no config field of their
@@ -11282,9 +11177,9 @@ class BaseQuantizeConfig(metaclass=QuantizeConfigMeta):
                 "smooth": smooth,
             }
 
-        meta_payload["offload_to_disk"] = self.offload_to_disk
+        meta_payload["offload_to_disk"] = self.offload.enabled
         meta_payload["telemetry"] = asdict(self.telemetry)
-        meta_payload["p2p"] = self.p2p.to_dict() if self.p2p is not None else None
+        meta_payload["p2p"] = self.placement.p2p.to_dict() if self.placement.p2p is not None else None
         # ``offload_to_disk_path`` is a local scratch directory chosen for this
         # process (often an auto-created ``/tmp/gptqmodel_*``). Publishing it in
         # a checkpoint makes the artifact machine-specific and leaks the
@@ -11400,16 +11295,13 @@ class BaseQuantizeConfig(metaclass=QuantizeConfigMeta):
         return not self.uses_weight_only_lifecycle()
 
     def quant_linear_init_kwargs(self) -> Dict[str, Any]:
-        return {"compile": self.compile, "kernel": resolve_kernel_config(self)}
+        kernel = resolve_kernel_config(self, use_process_default=False)
+        return {"compile": kernel.torch_compile, "kernel": kernel}
 
     def _normalize_runtime_config(self) -> None:
         if self.runtime is not None:
             if not isinstance(self.runtime, RuntimeConfig):
                 raise TypeError("runtime must be a RuntimeConfig or None")
-            if self.kernel is not None:
-                from ..utils.backend_config import resolve_backend_config
-
-                resolve_backend_config(None, self.kernel, self.runtime)
 
 
 @dataclass
@@ -12490,16 +12382,16 @@ class TWLAConfig(GPTQConfig):
             raise ValueError("TWLAConfig: `ila_amp_seq_len` must be positive.")
         if self.ila_amp and self.act_bits != 16:
             raise ValueError("TWLAConfig: `ila_amp=True` selects activation bits itself; leave `act_bits=16`.")
-        if self.ila_amp and self.offload_to_disk:
+        if self.ila_amp and self.offload.enabled:
             # ILA-AMP scores the packed model after every layer is finalized.
             # Disk offload replaces those layers with placement placeholders,
             # so the NLL search would either fail or silently measure the
             # wrong weights. The search is the optional path; keep it exact.
             log.info(
                 "TWLAConfig: `ila_amp=True` is incompatible with disk offload; "
-                "disabling `offload_to_disk`."
+                "disabling `offload.enabled`."
             )
-            self.offload_to_disk = False
+            self.offload.enabled = False
 
 
 def _admmq_default_mse(bits: Union[int, str, GGUFBits]) -> MSEConfig:
@@ -13008,7 +12900,7 @@ class TesseraQConfig(GPTQConfig):
     group_size: int = field(default=128)
     desc_act: Optional[bool] = field(default=False)
     sym: bool = field(default=False)
-    offload_to_disk: bool = field(default=False)
+    offload: OffloadConfig = field(default_factory=lambda: OffloadConfig(enabled=False))
     fallback: Optional[Fallback] = field(default=None)
     damp_percent: Optional[float] = field(default=0.0)
     damp_auto_increment: Optional[float] = field(default=0.0)
@@ -13055,8 +12947,8 @@ class TesseraQConfig(GPTQConfig):
             raise ValueError(f"{owner}: preprocessors and smoothers are not supported.")
         if self.fallback is not None:
             raise ValueError(f"{owner}: `fallback` is not supported.")
-        if self.offload_to_disk:
-            raise ValueError(f"{owner}: `offload_to_disk=True` is not supported.")
+        if self.offload.enabled:
+            raise ValueError(f"{owner}: `offload.enabled=True` is not supported.")
         if self.lm_head:
             raise ValueError(f"{owner}: `lm_head` quantization is not supported.")
         if resolve_model_rotation(self) is not None:
@@ -13308,13 +13200,13 @@ class OstQuantConfig(GPTQConfig):
         # Disk offload keeps decoder layers on disk and stages them one at a
         # time. The transformation stage needs the whole model resident, so
         # follow the model-wide rotation precedent and disable it instead of
-        # rejecting the default (`offload_to_disk` defaults to True).
-        if self.offload_to_disk:
+        # rejecting the default (`offload.enabled` defaults to True).
+        if self.offload.enabled:
             log.warn(
-                "OstQuantConfig: `offload_to_disk` is incompatible with OSTQuant; "
+                "OstQuantConfig: `offload.enabled` is incompatible with OSTQuant; "
                 "disabling disk offload."
             )
-            self.offload_to_disk = False
+            self.offload.enabled = False
         super().__post_init__()
         self._validate_ost_options()
         if self.desc_act:
@@ -13367,7 +13259,7 @@ class OstQuantConfig(GPTQConfig):
                 f"{owner}: `smoother` is not supported; the OSTQuant stage owns the "
                 "weight transformation."
             )
-        if self.p2p is not None:
+        if self.placement.p2p is not None:
             raise ValueError(
                 f"{owner}: `p2p` is not supported; OSTQuant runs on a single device."
             )
@@ -15594,10 +15486,7 @@ class QescConfig(GPTQConfig):
     format: FORMAT = field(default=FORMAT.GPTQ)
     # Teacher capture replays the full-precision model before quantization, so
     # its weights must remain resident rather than being staged from disk.
-    offload_to_disk: bool = field(
-        default=False,
-        metadata={"help": "Offload completed module memory to disk during quantization loop"},
-    )
+    offload: OffloadConfig = field(default_factory=lambda: OffloadConfig(enabled=False))
     # Router calibration mutates the live router during the first quantized-
     # prefix replay; device-parallel replicas would calibrate copies instead.
     auto_forward_data_parallel: bool = field(
@@ -15624,12 +15513,12 @@ class QescConfig(GPTQConfig):
         # Validate bool fields before the QESC-specific overrides below, so a
         # truthy non-bool (for example "False") cannot silently disable them.
         self._validate_bool_fields()
-        if self.offload_to_disk:
+        if self.offload.enabled:
             log.warn(
-                "QescConfig: `offload_to_disk` is incompatible with teacher capture; "
+                "QescConfig: `offload.enabled` is incompatible with teacher capture; "
                 "disabling disk offload."
             )
-            self.offload_to_disk = False
+            self.offload.enabled = False
         if self.auto_forward_data_parallel:
             log.warn(
                 "QescConfig: `auto_forward_data_parallel` is incompatible with live router "
@@ -16691,12 +16580,12 @@ class ReCastConfig(GPTQConfig):
             raise ValueError(
                 "ReCastConfig: `lm_head` quantization is not supported; leave `lm_head=False`."
             )
-        if self.offload_to_disk:
+        if self.offload.enabled:
             log.warn(
                 "ReCastConfig: block-level prefix optimization requires resident "
-                "modules; disabling `offload_to_disk`."
+                "modules; disabling `offload.enabled`."
             )
-            self.offload_to_disk = False
+            self.offload.enabled = False
 
     def supported_bit_widths(self) -> Tuple[int, ...]:
         return RECAST_VALID_BITS
@@ -16772,7 +16661,7 @@ class AffineQuantConfig(GPTQConfig):
     mask_block_size: Optional[int] = field(default=None)
     layout_version: str = field(default=AFFINEQUANT_LAYOUT_VERSION)
 
-    offload_to_disk: bool = field(default=False)
+    offload: OffloadConfig = field(default_factory=lambda: OffloadConfig(enabled=False))
 
     _METHOD = METHOD.AFFINEQUANT
     _EXPORT_FORMATS = AFFINEQUANT_EXPORT_FORMATS
@@ -16812,17 +16701,17 @@ class AffineQuantConfig(GPTQConfig):
                     f"{self.__class__.__name__}: `{name}` must be a bool, "
                     f"got {type(value).__name__} ({value!r})."
                 )
-        if not isinstance(self.offload_to_disk, bool):
+        if not isinstance(self.offload.enabled, bool):
             raise TypeError(
-                f"{self.__class__.__name__}: `offload_to_disk` must be a bool, "
-                f"got {type(self.offload_to_disk).__name__} ({self.offload_to_disk!r})."
+                f"{self.__class__.__name__}: `offload.enabled` must be a bool, "
+                f"got {type(self.offload.enabled).__name__} ({self.offload.enabled!r})."
             )
-        if self.offload_to_disk:
+        if self.offload.enabled:
             log.warn(
                 "AffineQuantConfig: block-level optimization requires resident "
-                "modules; disabling `offload_to_disk`."
+                "modules; disabling `offload.enabled`."
             )
-            self.offload_to_disk = False
+            self.offload.enabled = False
         super().__post_init__()
         if isinstance(self.bits, bool) or not isinstance(self.bits, int):
             raise ValueError(
@@ -17154,7 +17043,7 @@ class FlatQuantConfig(GPTQConfig):
     warmup_steps: int = field(default=0)
     layout_version: str = field(default=FLATQUANT_LAYOUT_VERSION)
 
-    offload_to_disk: bool = field(default=False)
+    offload: OffloadConfig = field(default_factory=lambda: OffloadConfig(enabled=False))
 
     _METHOD = METHOD.FLATQUANT
     _EXPORT_FORMATS = FLATQUANT_EXPORT_FORMATS
@@ -17196,16 +17085,16 @@ class FlatQuantConfig(GPTQConfig):
                 raise TypeError(
                     f"{self.__class__.__name__}: `{name}` must be a bool, got {type(value).__name__} ({value!r})."
                 )
-        if not isinstance(self.offload_to_disk, bool):
+        if not isinstance(self.offload.enabled, bool):
             raise TypeError(
-                f"{self.__class__.__name__}: `offload_to_disk` must be a bool, "
-                f"got {type(self.offload_to_disk).__name__} ({self.offload_to_disk!r})."
+                f"{self.__class__.__name__}: `offload.enabled` must be a bool, "
+                f"got {type(self.offload.enabled).__name__} ({self.offload.enabled!r})."
             )
-        if self.offload_to_disk:
+        if self.offload.enabled:
             log.warn(
-                "FlatQuantConfig: block-level optimization requires resident modules; disabling `offload_to_disk`."
+                "FlatQuantConfig: block-level optimization requires resident modules; disabling `offload.enabled`."
             )
-            self.offload_to_disk = False
+            self.offload.enabled = False
         super().__post_init__()
         if isinstance(self.bits, bool) or not isinstance(self.bits, int):
             raise ValueError(
@@ -17855,7 +17744,7 @@ class OmniQuantConfig(GPTQConfig):
     desc_act: Optional[bool] = field(default=False)
     sym: bool = field(default=False)
     lm_head: bool = field(default=False)
-    offload_to_disk: bool = field(default=False)
+    offload: OffloadConfig = field(default_factory=lambda: OffloadConfig(enabled=False))
 
     lwc: bool = field(default=True)
     let: bool = field(default=False)
@@ -17906,7 +17795,7 @@ class OmniQuantConfig(GPTQConfig):
                 "OmniQuantConfig: `lm_head` quantization is not supported; leave "
                 "`lm_head=False`."
             )
-        if self.p2p is not None:
+        if self.placement.p2p is not None:
             raise ValueError(
                 "OmniQuantConfig: `p2p` is not supported; OmniQuant runs on one device."
             )
@@ -17943,12 +17832,12 @@ class OmniQuantConfig(GPTQConfig):
                         f"{layer_name!r} may only set `bits` "
                         f"(got {', '.join(unsupported)})."
                     )
-        if self.offload_to_disk:
+        if self.offload.enabled:
             log.warn(
                 "OmniQuantConfig: block-level optimization requires resident decoder "
-                "blocks; disabling `offload_to_disk`."
+                "blocks; disabling `offload.enabled`."
             )
-            self.offload_to_disk = False
+            self.offload.enabled = False
 
         super().__post_init__()
 
@@ -18013,9 +17902,9 @@ class OmniQuantConfig(GPTQConfig):
             raise ValueError("OmniQuantConfig: `gsq` is not supported.")
         if self.gsq_training is not None:
             raise ValueError("OmniQuantConfig: `gsq_training` is not supported.")
-        if self.offload_to_disk:
-            raise ValueError("OmniQuantConfig: `offload_to_disk` is not supported.")
-        if self.p2p is not None:
+        if self.offload.enabled:
+            raise ValueError("OmniQuantConfig: `offload.enabled` is not supported.")
+        if self.placement.p2p is not None:
             raise ValueError("OmniQuantConfig: `p2p` is not supported.")
         if self.adapter is not None:
             raise ValueError("OmniQuantConfig: EoRA adapter generation is not supported.")
@@ -18560,10 +18449,9 @@ class FP8Config(PreProcessorConfig):
 
         explicit_block_size = "weight_block_size" in layer_dict
         block_size = _normalize_fp8_weight_block_size(layer_dict.get("weight_block_size"))
-        raw_format = layer_dict.get(FORMAT_FIELD_CODE, layer_dict.get("fmt"))
+        raw_format = layer_dict.get(FORMAT_FIELD_CODE)
         if raw_format is not None:
             layer_dict[FORMAT_FIELD_CODE] = _normalize_fp8_fmt(raw_format)
-        layer_dict.pop("fmt", None)
         method_override_present = "weight_scale_method" in layer_dict
         if method_override_present or explicit_block_size:
             if explicit_block_size:
@@ -19029,7 +18917,7 @@ class BitsAndBytesConfig(PreProcessorConfig):
             valid_bit_widths=METHOD_SUPPORTED_BITS[METHOD.BITSANDBYTES],
             method=METHOD.BITSANDBYTES,
         )
-        raw_format = layer_dict.get(FORMAT_FIELD_CODE, layer_dict.get("bnb_quant_type"))
+        raw_format = layer_dict.get(FORMAT_FIELD_CODE)
         if raw_format is not None:
             layer_dict[FORMAT_FIELD_CODE] = _normalize_bitsandbytes_format(raw_format, bits=dynamic_bits)
         else:
@@ -19044,19 +18932,8 @@ class BitsAndBytesConfig(PreProcessorConfig):
                 effective_format = _normalize_bitsandbytes_format(None, bits=effective_bits)
             if effective_format != self.format:
                 layer_dict[FORMAT_FIELD_CODE] = effective_format
-        layer_dict.pop("bnb_quant_type", None)
-        if "block_size" in layer_dict or "bnb_block_size" in layer_dict:
-            layer_dict["block_size"] = _normalize_bitsandbytes_block_size(
-                layer_dict.get("block_size", layer_dict.get("bnb_block_size"))
-            )
-        layer_dict.pop("bnb_block_size", None)
-        if "compress_statistics" in layer_dict or "bnb_compress_statistics" in layer_dict:
-            # `_validate_dynamic_boolean_overrides` already rejected a string
-            # like `"False"`; keep the real bool instead of re-coercing it.
-            layer_dict["compress_statistics"] = layer_dict.get(
-                "compress_statistics", layer_dict.get("bnb_compress_statistics")
-            )
-        layer_dict.pop("bnb_compress_statistics", None)
+        if "block_size" in layer_dict:
+            layer_dict["block_size"] = _normalize_bitsandbytes_block_size(layer_dict["block_size"])
 
     def quant_linear_init_kwargs(self) -> Dict[str, Any]:
         return {
@@ -19066,29 +18943,6 @@ class BitsAndBytesConfig(PreProcessorConfig):
             "compress_statistics": self.compress_statistics,
         }
 
-    @property
-    def bnb_quant_type(self) -> str:
-        return self.format
-
-    @bnb_quant_type.setter
-    def bnb_quant_type(self, value: str) -> None:
-        self.format = _normalize_bitsandbytes_format(value, bits=int(self.bits))
-
-    @property
-    def bnb_block_size(self) -> int:
-        return self.block_size
-
-    @bnb_block_size.setter
-    def bnb_block_size(self, value: int) -> None:
-        self.block_size = _normalize_bitsandbytes_block_size(value)
-
-    @property
-    def bnb_compress_statistics(self) -> bool:
-        return self.compress_statistics
-
-    @bnb_compress_statistics.setter
-    def bnb_compress_statistics(self, value: bool) -> None:
-        self.compress_statistics = bool(value)
 
 @dataclass
 class EXL3Config(PreProcessorConfig):
@@ -19354,9 +19208,9 @@ class EXL3Config(PreProcessorConfig):
 
         # Rotation fuses orthogonal transforms into the weights and requires
         # materialized tensors; meta-device/shell loading cannot be used.
-        if self.model_rotation and self.offload_to_disk:
-            log.warn(f"{self.__class__.__name__}: `rotation` is incompatible with `offload_to_disk`; disabling disk offload.")
-            self.offload_to_disk = False
+        if self.model_rotation and self.offload.enabled:
+            log.warn(f"{self.__class__.__name__}: `rotation` is incompatible with `offload.enabled`; disabling disk offload.")
+            self.offload.enabled = False
 
         self._ensure_offload_temp_dir()
 
@@ -19372,8 +19226,10 @@ class EXL3Config(PreProcessorConfig):
         )
         self.gc_mode = _normalize_gc_mode(self.gc_mode)
         self.moe = _normalize_moe_config(self.moe)
-        self.p2p = _normalize_p2p_config(self.p2p)
-        self.kernel = _normalize_kernel_config(self.kernel)
+        if not isinstance(self.placement, PlacementConfig):
+            raise TypeError("QuantizeConfig.placement must be a PlacementConfig")
+        if self.placement.plan is not None:
+            raise ValueError("Quantization placement accepts a device pool, not a module plan")
         self._normalize_runtime_config()
 
     def _update_meta_payload(self, meta_payload: Dict[str, Any]) -> None:
@@ -19679,12 +19535,12 @@ class SINQConfig(RTNConfig):
         # weight-only looper runs. The disk-offload meta shell has no weights
         # to forward, so `_calibrate_sinq_awq` rejects it; disable the shell
         # here, where the rest of SINQ's incompatible options are normalized.
-        if self.awq and self.offload_to_disk:
+        if self.awq and self.offload.enabled:
             log.warn(
                 "SINQConfig: A-SINQ calibrates the materialized model, so "
-                "`offload_to_disk` is incompatible; disabling disk offload."
+                "`offload.enabled` is incompatible; disabling disk offload."
             )
-            self.offload_to_disk = False
+            self.offload.enabled = False
         if type(self.awq_samples) is not int or self.awq_samples <= 0:
             raise ValueError(
                 "SINQConfig: `awq_samples` must be a positive integer, "
@@ -19932,7 +19788,7 @@ def clone_weight_only_config_for_module(
         elif isinstance(qcfg_clone, FP8Config):
             dynamic_format = resolved_cfg.get(FORMAT_FIELD_CODE, None)
             if dynamic_format is None:
-                dynamic_format = resolved_cfg.get("fmt", qcfg_clone.format)
+                dynamic_format = qcfg_clone.format
             dynamic_block_size = resolved_cfg.get("weight_block_size", qcfg_clone.weight_block_size)
             block_size = _normalize_fp8_weight_block_size(dynamic_block_size)
             qcfg_clone.format = _normalize_fp8_fmt(dynamic_format)
@@ -19950,16 +19806,16 @@ def clone_weight_only_config_for_module(
                 format_value=FORMAT.BITSANDBYTES,
             )
             qcfg_clone.format = _normalize_bitsandbytes_format(
-                resolved_cfg.get(FORMAT_FIELD_CODE, resolved_cfg.get("bnb_quant_type", qcfg_clone.format)),
+                resolved_cfg.get(FORMAT_FIELD_CODE, qcfg_clone.format),
                 bits=int(qcfg_clone.bits),
             )
             qcfg_clone.block_size = _normalize_bitsandbytes_block_size(
-                resolved_cfg.get("block_size", resolved_cfg.get("bnb_block_size", qcfg_clone.block_size)),
+                resolved_cfg.get("block_size", qcfg_clone.block_size),
             )
             qcfg_clone.compress_statistics = bool(
                 resolved_cfg.get(
                     "compress_statistics",
-                    resolved_cfg.get("bnb_compress_statistics", qcfg_clone.compress_statistics),
+                    qcfg_clone.compress_statistics,
                 )
             )
         elif isinstance(qcfg_clone, FTQConfig):

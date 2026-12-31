@@ -167,7 +167,9 @@ def test_image_ocr_uses_tokenicer_alignment(checkpoint, monkeypatch):
 @pytest.mark.parametrize("quantize", [GPTQConfig, AWQConfig])
 def test_published_checkpoint_owners_after_quantization(checkpoint, tmp_path, quantize):
     source, dense = checkpoint
-    quant = quantize(bits=4, group_size=32, fallback=None, device="cpu", offload_to_disk=True)
+    from gptqmodel import OffloadConfig
+
+    quant = quantize(bits=4, group_size=32, fallback=None, device="cpu", offload=OffloadConfig(enabled=True))
     wrapper = GPTQModel.load(source, quant=quant, dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH)
     arguments = _page_arguments()
     arguments["images_kwargs"] = {"size": {"width": 8, "height": 8}}

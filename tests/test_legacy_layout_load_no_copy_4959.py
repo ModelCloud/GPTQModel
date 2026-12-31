@@ -83,7 +83,7 @@ def _quantize_and_save(tmp_path, monkeypatch):
             group_size=-1,
             desc_act=False,
             sym=True,
-            device="cpu",
+            placement=PlacementConfig(device="cpu"),
         ),
         backend=BACKEND.GPTQ_TORCH,
     )

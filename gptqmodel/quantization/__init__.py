@@ -27,6 +27,7 @@ from .config import (
                      BaseQuantizeConfig,
                      BitsAndBytesConfig,
                      CalibrationConfig,
+                     OffloadConfig,
                      CodebookConfig,
                      CPTCConfig,
                      CPTCodebookConfig,

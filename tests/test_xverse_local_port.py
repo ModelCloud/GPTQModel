@@ -10,7 +10,7 @@ import pytest
 import torch
 import torch.nn.functional as F
 
-from gptqmodel import BACKEND, DtypeConfig, EagerAttn, GPTQModel, PlacementConfig, RemoteCodeConfig
+from gptqmodel import BACKEND, DtypeConfig, EagerAttn, GPTQModel, OffloadConfig, PlacementConfig, RemoteCodeConfig
 from gptqmodel.models.definitions.xverse import XverseQModel
 from gptqmodel.models.ports.runtime import DynamicCache, GenerationConfig, StaticCache
 from gptqmodel.models.ports.xverse import XverseConfig, XverseForCausalLM, XverseTokenizer
@@ -545,7 +545,7 @@ def test_real_public_awq_scales_all_linears_dense_exclusions_and_two_exact_reloa
     expected, marker = source_checkpoint(
         source, family, num_experts=moe, moe_top_k=2, num_shared_experts=shared, num_key_value_heads=kv
     )
-    qcfg = AWQConfig(device="cpu", group_size=16, fallback=None, offload_to_disk=offload)
+    qcfg = AWQConfig(placement=PlacementConfig(device="cpu"), group_size=16, fallback=None, offload=OffloadConfig(enabled=offload))
     wrapper = GPTQModel.load(str(source), quant=qcfg, backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16))
     expected_packed = {
         name

@@ -36,6 +36,9 @@ from pathlib import Path
 import numpy as np
 import torch
 
+from gptqmodel import OffloadConfig
+from gptqmodel.utils.load_policy import PlacementConfig
+
 
 def parse_args(argv=None):
     parser = argparse.ArgumentParser(
@@ -102,8 +105,8 @@ def quant_config(method, plan, args):
     _check_settings(args, plan.settings)
     config_cls = {"awq": AWQConfig, "exl3": EXL3Config, "gguf": GGUFConfig}[method]
     base = next(iter(plan.dynamic.values()))["bits"]
-    return config_cls(bits=base, dynamic=plan.dynamic, **plan.settings, offload_to_disk=False,
-                      device=resolve_torch_device(args.device))
+    return config_cls(bits=base, dynamic=plan.dynamic, **plan.settings, offload=OffloadConfig(enabled=False),
+                      placement=PlacementConfig(device=resolve_torch_device(args.device)))
 
 
 def awq_dequantize(weight, bits, group_size, sym):
@@ -146,7 +149,7 @@ def measure(args):
     sym = True if args.sym is None else args.sym
     config_cls = {"awq": AWQConfig, "exl3": EXL3Config, "gguf": GGUFConfig}[args.method]
     settings = {"group_size": group_size, "sym": sym} if args.method == "awq" else {}
-    adapter = adapter_for(config_cls(bits=options[0], **settings, offload_to_disk=False), options=options)
+    adapter = adapter_for(config_cls(bits=options[0], **settings, offload=OffloadConfig(enabled=False)), options=options)
     device = resolve_torch_device(args.device)
     dtype = getattr(torch, args.dtype)
     wrapper = GPTQModel.load(args.model, quant=adapter.qcfg, placement=PlacementConfig(device=device), dtypes=DtypeConfig.from_compute(dtype))

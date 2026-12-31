@@ -21,6 +21,7 @@ import torch
 import gptqmodel.quantization.gptq as gptq_module
 import gptqmodel.quantization.qqq as qqq_module
 import gptqmodel.quantization.rtn as rtn_module
+from gptqmodel import OffloadConfig
 from gptqmodel.quantization.config import (
     Fallback,
     FallbackStrategy,
@@ -53,7 +54,7 @@ def _rtn_dequant(block: torch.Tensor, smooth, *, sym: bool = True) -> torch.Tens
         group_size=GROUP_SIZE,
         sym=sym,
         smooth=smooth,
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
     )
     dequant, *_ = RTN(source, config).quantize()
     return dequant
@@ -172,7 +173,7 @@ def test_gptq_fallback_uses_the_hessian_diagonal():
         group_size=GROUP_SIZE,
         sym=True,
         fallback=Fallback(strategy=FallbackStrategy.RTN, smooth=SmoothMSE()),
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
     )
     task = GPTQ(source, config)
     task.quantizer.configure(perchannel=True)
@@ -212,7 +213,7 @@ def test_gptq_fallback_follows_the_hessian_not_weight_magnitude():
         group_size=GROUP_SIZE,
         sym=True,
         fallback=Fallback(strategy=FallbackStrategy.RTN, smooth=SmoothMSE()),
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
     )
     task = GPTQ(source, config)
     task.quantizer.configure(perchannel=True)
@@ -260,7 +261,7 @@ def test_gptq_fallback_uses_batches_added_after_finalize_hessian(monkeypatch, de
             fallback=Fallback(
                 threshold=100, strategy=FallbackStrategy.RTN, smooth=SmoothMSE()
             ),
-            offload_to_disk=False,
+            offload=OffloadConfig(enabled=False),
         )
         task = GPTQ(source, config)
         task.quantizer.configure(perchannel=True)
@@ -361,7 +362,7 @@ def test_gptq_quantize_fallback_uses_the_captured_hessian_diagonal(monkeypatch):
         fallback=Fallback(
             threshold=10**9, strategy=FallbackStrategy.RTN, smooth=SmoothMSE()
         ),
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
     )
     task = GPTQ(source, config)
     task.quantizer.configure(perchannel=True)
@@ -388,7 +389,7 @@ def test_qqq_quantize_fallback_uses_the_captured_hessian_diagonal(monkeypatch):
         group_size=GROUP_SIZE,
         sym=True,
         fallback=Fallback(threshold=10**9, smooth=SmoothMSE()),
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
     )
     task = QQQ(source, config)
     task.quantizer.configure(
@@ -416,7 +417,7 @@ def _rtn_grid(block, smooth, *, group_size=GROUP_SIZE):
         group_size=group_size,
         sym=True,
         smooth=smooth,
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
     )
     dequant, *_ = RTN(source, config).quantize()
     return dequant
@@ -431,7 +432,7 @@ def _gptq_fallback_grid(block, smooth, *, group_size=GROUP_SIZE):
         group_size=group_size,
         sym=True,
         fallback=Fallback(strategy=FallbackStrategy.RTN, smooth=smooth),
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
     )
     task = GPTQ(source, config)
     task.quantizer.configure(perchannel=True)
@@ -448,7 +449,7 @@ def _qqq_fallback_grid(block, smooth, *, group_size=GROUP_SIZE):
         group_size=group_size,
         sym=True,
         fallback=Fallback(strategy=FallbackStrategy.RTN, smooth=smooth),
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
     )
     task = QQQ(source, config)
     task.quantizer.configure(
@@ -724,7 +725,7 @@ def test_gptq_fallback_hessian_diagonal_is_invariant_to_its_scale(device):
         group_size=GROUP_SIZE,
         sym=True,
         fallback=Fallback(strategy=FallbackStrategy.RTN, smooth=SmoothMSE()),
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
     )
 
     def run(diagonal_amplitude):
@@ -948,7 +949,7 @@ def test_smooth_mse_mixed_capture_uses_full_input_energy(monkeypatch, device):
     inputs[4:, 1] = 0
     inputs[:4, 2] = 0
     config = GPTQConfig(
-        bits=4, group_size=GROUP_SIZE, sym=True, offload_to_disk=False,
+        bits=4, group_size=GROUP_SIZE, sym=True, offload=OffloadConfig(enabled=False),
         fallback=Fallback(threshold=10**9, strategy=FallbackStrategy.RTN, smooth=SmoothMSE()),
     )
     task = GPTQ(torch.nn.Linear(GROUP_SIZE, 8, bias=False, device=device), config)

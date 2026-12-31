@@ -29,7 +29,7 @@ from dataclasses import dataclass, fields, is_dataclass
 from typing import TYPE_CHECKING, Any, Optional, Union
 
 from gptqmodel_torch.checkpoint_paths import validate_checkpoint_auth
-from gptqmodel_torch.kv_policy import KVCacheConfig
+from gptqmodel_torch.kv_policy import BatchingConfig, KVCacheConfig
 
 from ....utils.hub import cached_file, resolve_revision
 from .generation_primitives import (
@@ -1619,6 +1619,8 @@ class CompileConfig:
     See [`torch.compile`](https://pytorch.org/docs/stable/generated/torch.compile.html) for more details on the arguments.
 
     Args:
+        enabled (`bool`, *optional*, defaults to `True`):
+            Whether to allow compilation. Omit the policy from the wrapper to select automatically.
         fullgraph (`bool`, *optional*, defaults to `False`):
             If False (default), attempts to discover compilable regions that will be optimized. If True, then require
             that the entire function be capturable into a single graph. If this is not possible (that is, if there are
@@ -1659,9 +1661,17 @@ class CompileConfig:
     # Used to flag our `generate` call to compile on e.g. CPU. Often not optimal, but useful for testing purposes.
     _compile_all_devices = None
 
+    enabled: bool = True
+
+    def __post_init__(self):
+        if type(self.enabled) is not bool:
+            raise TypeError("CompileConfig.enabled must be bool")
+
     def to_dict(self) -> dict[str, Any]:
-        """Serializes this instance to a Python dictionary."""
-        return copy.deepcopy({key: value for key, value in self.__dict__.items() if key != "_compile_all_devices"})
+        """Return only arguments accepted by torch.compile."""
+        return copy.deepcopy({
+            key: value for key, value in self.__dict__.items() if key not in ("_compile_all_devices", "enabled")
+        })
 
 
 
@@ -1680,9 +1690,8 @@ class ContinuousBatchingConfig:
 
     kv: KVCacheConfig = KVCacheConfig(backend="paged")
     num_blocks: int | None = None
-    max_batch_tokens: int | None = None
+    batching: BatchingConfig = BatchingConfig(max_batch_size=None)
     max_memory_percent: float | None = None
-    max_requests_per_batch: int | None = None
     max_blocks_per_request: int | None = None
     allow_block_sharing: bool = True
     use_async_batching: bool | None = None
@@ -1706,6 +1715,8 @@ class ContinuousBatchingConfig:
     cpu_group_timeout: float | None = 300.0
 
     def __post_init__(self):
+        if not isinstance(self.batching, BatchingConfig):
+            raise TypeError("batching must be a BatchingConfig")
         if not isinstance(self.kv, KVCacheConfig):
             raise TypeError("kv must be a KVCacheConfig")
         if self.kv.backend != "paged" or self.kv.radix is not None or self.kv.quant is not None or self.kv.attn != "native":

@@ -11,7 +11,15 @@ import torch
 from PIL import Image
 from torch.nn import functional as F
 
-from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, PlacementConfig, RemoteCodeConfig
+from gptqmodel import (
+    BACKEND,
+    CalibrationConfig,
+    DtypeConfig,
+    GPTQModel,
+    OffloadConfig,
+    PlacementConfig,
+    RemoteCodeConfig,
+)
 from gptqmodel.models.definitions.ovis import OvisQModel
 from gptqmodel.models.ports.ovis.configuration_ovis import OvisConfig
 from gptqmodel.models.ports.ovis.modeling_ovis import Ovis
@@ -475,7 +483,7 @@ def test_public_image_calibrated_scaled_awq_pack_infer_and_two_exact_reload_cycl
     from gptqmodel.quantization.config import AWQConfig
     source = tiny_model(layout).half()
     write_checkpoint(tmp_path, source)
-    config = AWQConfig(device="cpu", group_size=16, fallback=None, offload_to_disk=offload)
+    config = AWQConfig(placement=PlacementConfig(device="cpu"), group_size=16, fallback=None, offload=OffloadConfig(enabled=offload))
     wrapper = GPTQModel.load(str(tmp_path), quant=config, backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16))
     ids, pixels = inputs_for(source)
     image = Image.fromarray(np.arange(11 * 13 * 3, dtype=np.uint8).reshape(11, 13, 3))
@@ -559,7 +567,7 @@ def test_quantized_load_accepts_multimodal_max_length_override(tmp_path):
     write_checkpoint(tmp_path, source)
     wrapper = GPTQModel.load(
         str(tmp_path),
-        quant=AWQConfig(device="cpu", group_size=16, fallback=None),
+        quant=AWQConfig(placement=PlacementConfig(device="cpu"), group_size=16, fallback=None),
         backend=BACKEND.TORCH,
         dtypes=DtypeConfig(compute=torch.float16),
     )

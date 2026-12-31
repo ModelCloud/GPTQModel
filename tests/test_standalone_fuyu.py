@@ -8,7 +8,7 @@ import sys
 import pytest
 import torch
 
-from gptqmodel import ShardConfig
+from gptqmodel import SaveConfig, ShardConfig
 
 
 def _source(root):
@@ -32,7 +32,7 @@ def _source(root):
     torch.manual_seed(841)
     model = FuyuForCausalLM(config).half().eval()
     source = root / "source"
-    model.save(source, shard=ShardConfig(layout="flat", max_shard_size="16KB"))
+    model.save(source, config=SaveConfig(shard=ShardConfig(layout="flat", max_shard_size="16KB")))
     # Adept's released language dimensions are present on the outer config.
     raw = json.loads((source / "config.json").read_text())
     raw["text_config"] = {"model_type": "persimmon"}

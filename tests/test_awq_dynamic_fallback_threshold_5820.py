@@ -26,8 +26,9 @@ from transformers import LlamaConfig, LlamaForCausalLM, PreTrainedTokenizerFast
 # The portable AWQ_TORCH path is the one under test; keep the fixture on CPU.
 os.environ.setdefault("CUDA_VISIBLE_DEVICES", "")
 
-from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, OffloadConfig
 from gptqmodel.quantization.config import AWQConfig, Fallback
+from gptqmodel.utils.load_policy import PlacementConfig
 
 
 CHECKPOINT_TARGET = "model.layers.0.mlp.down_proj"
@@ -84,8 +85,8 @@ def _quantize(path: str, fallback: Fallback, dynamic=None):
         bits=BITS,
         group_size=GROUP_SIZE,
         sym=True,
-        device="cpu",
-        offload_to_disk=False,
+        placement=PlacementConfig(device="cpu"),
+        offload=OffloadConfig(enabled=False),
         fallback=fallback,
         dynamic=dynamic,
     )

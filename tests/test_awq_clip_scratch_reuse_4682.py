@@ -61,7 +61,7 @@ def test_full_tiles_share_one_scratch_set(monkeypatch):
     weight = torch.randn(128, 96, generator=generator)
     input_feat = torch.randn(13, 96, generator=generator)
     processor = _ClipTestAWQProcessor(
-        QuantizeConfig(quant_method=METHOD.AWQ, format=FORMAT.GEMM, group_size=32)
+        QuantizeConfig(method=METHOD.AWQ, format=FORMAT.GEMM, group_size=32)
     )
 
     assert _clip_shapes(monkeypatch, processor, weight, input_feat) == [64]
@@ -74,7 +74,7 @@ def test_partial_tile_reuses_the_full_scratch_set(monkeypatch):
     weight = torch.randn(96, 96, generator=generator)
     input_feat = torch.randn(13, 96, generator=generator)
     processor = _ClipTestAWQProcessor(
-        QuantizeConfig(quant_method=METHOD.AWQ, format=FORMAT.GEMM, group_size=32)
+        QuantizeConfig(method=METHOD.AWQ, format=FORMAT.GEMM, group_size=32)
     )
 
     assert _clip_shapes(monkeypatch, processor, weight, input_feat) == [64]
@@ -87,7 +87,7 @@ def test_shared_scratch_matches_sequential_oracle(out_features):
     generator = torch.Generator().manual_seed(4682)
     weight = torch.randn(out_features, 96, generator=generator)
     input_feat = torch.randn(13, 96, generator=generator)
-    qcfg = QuantizeConfig(quant_method=METHOD.AWQ, format=FORMAT.GEMM, group_size=32)
+    qcfg = QuantizeConfig(method=METHOD.AWQ, format=FORMAT.GEMM, group_size=32)
     processor = _ClipTestAWQProcessor(qcfg)
 
     actual = processor._compute_best_clip(weight, input_feat)

@@ -12,6 +12,7 @@ from unittest import mock
 import pytest
 import torch
 
+from gptqmodel import OffloadConfig
 from gptqmodel.looper import gptq_processor as gptq_processor_module
 from gptqmodel.looper import loop_processor as loop_processor_module
 from gptqmodel.looper.gptq_processor import GPTQProcessor
@@ -122,7 +123,7 @@ def test_submodule_finalize_timing():
         sym=True,
         mock_quantization=True,
         pack_impl="original",
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
     )
 
     processor = GPTQProcessor(
@@ -321,7 +322,7 @@ def test_submodule_finalize_threadpool_serialization(cpu_workers):
         sym=True,
         mock_quantization=True,
         pack_impl="original",
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
     )
 
     processor = GPTQProcessor(

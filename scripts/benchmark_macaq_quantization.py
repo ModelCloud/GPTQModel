@@ -30,7 +30,7 @@ import torch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from gptqmodel import BACKEND, AttnConfig, CalibrationConfig, DtypeConfig, GPTQModel, PlacementConfig
+from gptqmodel import BACKEND, AttnConfig, CalibrationConfig, DtypeConfig, GPTQModel, OffloadConfig, PlacementConfig
 from gptqmodel.nn_modules.qlinear.macaq import MacaqLinear
 from gptqmodel.quantization import GPTQConfig, MacaqConfig
 from gptqmodel.utils.dataset_loader import load_dataset
@@ -68,7 +68,7 @@ def _config(method: str, args: argparse.Namespace):
                 n_flip_iters=args.flip_iters,
                 compile_flip=args.compile_flip,
                 pre_alpha=args.pre_alpha,
-                offload_to_disk=False,
+                offload=OffloadConfig(enabled=False),
             ),
             BACKEND.MACAQ_TRITON,
         )
@@ -78,7 +78,7 @@ def _config(method: str, args: argparse.Namespace):
             group_size=32,
             desc_act=False,
             sym=True,
-            offload_to_disk=False,
+            offload=OffloadConfig(enabled=False),
         ),
         BACKEND.GPTQ_TORCH,
     )

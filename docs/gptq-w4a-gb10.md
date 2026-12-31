@@ -360,14 +360,14 @@ flowchart TD
 ## Configuration
 
 ```python
-from gptqmodel import PlacementConfig
+from gptqmodel import OffloadConfig, PlacementConfig
 import torch
 from gptqmodel import DtypeConfig, GPTQConfig, Quantize
 
 qcfg = GPTQConfig(
     bits=4, group_size=128, sym=True, desc_act=False,
     activation="w4afp8",  # or "w4a_nvfp4"
-    offload_to_disk=False,
+    offload=OffloadConfig(enabled=False),
 )
 dtypes = DtypeConfig(compute=torch.bfloat16)
 job = Quantize(qcfg, model=model_path, data=calibration_data, placement=PlacementConfig(device="cuda"), dtypes=dtypes)
@@ -487,11 +487,12 @@ activation="w4a_nvfp4"  # {"mode": "w4a_nvfp4", "recipe": "least_squares"}
 The full form, showing every supported field:
 
 ```python
+from gptqmodel import OffloadConfig
 from gptqmodel.quantization.config import GPTQConfig
 
 qcfg = GPTQConfig(
     bits=4, group_size=128, sym=True, desc_act=False, lm_head=False,
-    pack_dtype="int32", rotation="hadamard", offload_to_disk=False,
+    pack_dtype="int32", rotation="hadamard", offload=OffloadConfig(enabled=False),
     activation={
         "mode": "w4a_nvfp4",
         "recipe": "least_squares_grid",

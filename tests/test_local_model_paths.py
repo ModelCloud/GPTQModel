@@ -9,7 +9,7 @@ from huggingface_hub.errors import IncompleteSnapshotError
 from safetensors.torch import save_file
 from transformers import AutoModelForCausalLM, GenerationConfig, LlamaConfig, LlamaForCausalLM
 
-from gptqmodel import DtypeConfig, HubConfig, PlacementConfig, RemoteCodeConfig, SDPAttn
+from gptqmodel import DtypeConfig, HubConfig, OffloadConfig, PlacementConfig, RemoteCodeConfig, SDPAttn
 from gptqmodel.models import GPTQModel, auto, loader
 from gptqmodel.quantization import AutoModuleDecoderConfig, EXL3Config, QuantizeConfig
 from gptqmodel.utils import BACKEND, PROFILE
@@ -738,7 +738,7 @@ def test_model_loader_requires_lazy_turtle_for_offload_to_disk(monkeypatch):
     with pytest.raises(RuntimeError, match="can't open model path"):
         DummyQModel._load_source(
             "/tmp/fake-model",
-            quantize_config=QuantizeConfig(offload_to_disk=True),
+            quantize_config=QuantizeConfig(offload=OffloadConfig(enabled=True)),
             trust_remote_code=False,
         )
 
@@ -843,7 +843,7 @@ def test_model_loader_uses_lazy_turtle_for_local_safetensors(monkeypatch, tmp_pa
 
     instance = DummyQModel._load_source(
         str(model_dir),
-        quantize_config=QuantizeConfig(offload_to_disk=True),
+        quantize_config=QuantizeConfig(offload=OffloadConfig(enabled=True)),
         trust_remote_code=False,
     )
 
@@ -1488,7 +1488,7 @@ def test_model_loader_falls_back_when_meta_shell_build_hits_meta_tensor_item(mon
 
     instance = DummyQModel._load_source(
         "/tmp/fake-model",
-        quantize_config=QuantizeConfig(offload_to_disk=True),
+        quantize_config=QuantizeConfig(offload=OffloadConfig(enabled=True)),
         trust_remote_code=False,
     )
 
@@ -1496,6 +1496,6 @@ def test_model_loader_falls_back_when_meta_shell_build_hits_meta_tensor_item(mon
     assert "device_map" not in load_calls[0]
     assert load_calls[0]["low_cpu_mem_usage"] is False
     assert instance.checkpoint_source is None
-    assert instance.quantize_config.offload_to_disk is True
+    assert instance.quantize_config.offload.enabled is True
     assert instance.model.config._experts_implementation == "linear_loop"
     assert instance.model.config is not base_config

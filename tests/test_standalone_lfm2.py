@@ -16,7 +16,7 @@ from tests.test_standalone_llama import convert_sharded
     ids=["awq", "gptq", "calibrated_gptq"],
 )
 def packed(request, tmp_path_factory):
-    from gptqmodel import ShardConfig
+    from gptqmodel import SaveConfig, ShardConfig
     from gptqmodel.models.ports.native.lfm2.configuration_lfm2 import Lfm2Config
     from gptqmodel.models.ports.native.lfm2.modeling_lfm2 import Lfm2ForCausalLM
 
@@ -42,7 +42,7 @@ def packed(request, tmp_path_factory):
                 bias.copy_(torch.linspace(-0.2, 0.15, bias.numel()))
             elif hasattr(layer, "self_attn"):
                 layer.self_attn.k_norm.weight.copy_(torch.linspace(0.5, 1.5, 16))
-    model.save(root / "dense", shard=ShardConfig(layout="flat", max_shard_size="32KB"))
+    model.save(root / "dense", config=SaveConfig(shard=ShardConfig(layout="flat", max_shard_size="32KB")))
     save_hybrid_tokenizer(dst=root / "dense")
     return convert_sharded(root / "dense", root / "packed", request.param)
 

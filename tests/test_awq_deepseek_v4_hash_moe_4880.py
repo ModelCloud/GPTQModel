@@ -28,6 +28,7 @@ from gptqmodel.looper.awq_processor import AWQProcessor, _AWQScaleGroupError
 from gptqmodel.models.base import BaseQModel
 from gptqmodel.models.definitions.deepseek_v4 import DeepSeekV4QModel
 from gptqmodel.quantization.config import FORMAT, AWQConfig, CalibrationConfig
+from gptqmodel.utils.load_policy import PlacementConfig
 from tests.tiny_remote_models import build_wordlevel_tokenizer
 
 
@@ -181,7 +182,7 @@ def test_awq_quantizes_a_hash_moe_layer_with_aligned_token_rows(tmp_path, monkey
 
     model = GPTQModel.load(
         str(model_dir),
-        quant=AWQConfig(bits=4, group_size=32, format=FORMAT.GEMM, device="cpu"),
+        quant=AWQConfig(bits=4, group_size=32, format=FORMAT.GEMM, placement=PlacementConfig(device="cpu")),
         dtypes=DtypeConfig(compute=torch.float16),
     )
     model.quantize(CalibrationConfig(dataset=_calibration(), batch_size=1, min_length=1))

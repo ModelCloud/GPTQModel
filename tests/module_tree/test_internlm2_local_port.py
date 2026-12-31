@@ -15,6 +15,7 @@ from gptqmodel.models.loader import _convert_model_with_defuser
 from gptqmodel.models.ports.internlm2 import InternLM2Config, InternLM2ForCausalLM
 from gptqmodel.quantization import QuantizeConfig
 from gptqmodel.quantization.config import AWQConfig
+from gptqmodel.utils.load_policy import PlacementConfig
 
 
 LINEARS = {"self_attn.fused_qkv", "self_attn.out", "mlp.gate", "mlp.up", "mlp.down"}
@@ -74,7 +75,7 @@ def test_awq_quantizes_every_native_linear_with_norm_folds(monkeypatch, heads, b
         layer = model.model.layers[0]
         before = {k: v.detach().clone() for k, v in layer.state_dict().items()}
         processor = AWQProcessor(
-            tokenizer=None, qcfg=AWQConfig(device="cpu", group_size=8, fallback=None),
+            tokenizer=None, qcfg=AWQConfig(placement=PlacementConfig(device="cpu"), group_size=8, fallback=None),
             calibration=CalibrationConfig(), gptq_model=wrapper, model=model, calculate_w_wq_diff=False,
         )
         processor.draw_progress = lambda *args, **kwargs: None

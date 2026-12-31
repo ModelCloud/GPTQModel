@@ -7,6 +7,7 @@ from module_tree.looper_doubles import ModelDouble, ProcessorDouble
 
 from gptqmodel.looper.forward_executor import ForwardExecutor
 from gptqmodel.looper.module_looper import ModuleLooper
+from gptqmodel.utils.load_policy import PlacementConfig
 
 
 class _DummyModel(ModelDouble):
@@ -15,13 +16,11 @@ class _DummyModel(ModelDouble):
             support_batch_quantize=False,
             write_shared_kv_cache=write_shared_kv_cache,
             quantize_config=types.SimpleNamespace(
-                device=torch.device("cpu"),
+                placement=PlacementConfig(device=torch.device("cpu"), compute_device_filter=compute_device_filter),
                 dense_vram_strategy="exclusive",
                 dense_vram_strategy_devices=None,
                 moe_vram_strategy="exclusive",
                 moe_vram_strategy_devices=None,
-                compute_device_filter=compute_device_filter,
-                calibration_data_device="balanced",
                 auto_forward_data_parallel=True,
                 moe_routing_bypass=lambda: False,
             ),
@@ -128,9 +127,8 @@ class _ForwardStubLooper:
     def __init__(self, compute_device_filter):
         self.gptq_model = ModelDouble(
             quantize_config=SimpleNamespace(
-                compute_device_filter=compute_device_filter,
+                placement=PlacementConfig(compute_device_filter=compute_device_filter),
                 auto_forward_data_parallel=True,
-                calibration_data_device=None,
             ),
             write_shared_kv_cache=False,
         )

@@ -9,6 +9,9 @@ import pytest
 import torch
 from safetensors.torch import load_file, save_file
 
+from gptqmodel import OffloadConfig
+from gptqmodel.utils.load_policy import PlacementConfig
+
 
 @pytest.fixture(
     scope="module",
@@ -21,7 +24,7 @@ from safetensors.torch import load_file, save_file
     ids=lambda case: "-".join(case),
 )
 def packed(tmp_path_factory, request):
-    from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, EagerAttn, GPTQModel, ShardConfig
+    from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, EagerAttn, GPTQModel, SaveConfig, ShardConfig
     from gptqmodel.models.ports.native.qwen2_5_vl.configuration_qwen2_5_vl import Qwen2_5_VLTextConfig
     from gptqmodel.models.ports.native.qwen2_5_vl.modeling_qwen2_5_vl import Qwen2_5_VLTextModel
     from gptqmodel.models.ports.native.qwen2_vl.configuration_qwen2_vl import Qwen2VLTextConfig
@@ -56,7 +59,7 @@ def packed(tmp_path_factory, request):
         # Hold the head dimension constant while exercising multiple activation-order groups.
         options.update(hidden_size=64, num_attention_heads=8, num_key_value_heads=4)
     model = cls(config(**options)).half().eval()
-    model.save(root / "source", shard=ShardConfig(layout="flat", max_shard_size="24KB"))
+    model.save(root / "source", config=SaveConfig(shard=ShardConfig(layout="flat", max_shard_size="24KB")))
     save_tokenizer(root / "source")
     if mode == "calibrated":
         from gptqmodel_torch.checkpoint import checkpoint_tensors
@@ -84,7 +87,7 @@ def packed(tmp_path_factory, request):
     elif mode == "gptq_v2":
         _worker("convert_gptq_v2", root / "source", "cpu", root / "packed")
     else:
-        quant = AWQConfig(device="cpu", bits=4, group_size=32, sym=False, offload_to_disk=False, fallback=None)
+        quant = AWQConfig(placement=PlacementConfig(device="cpu"), bits=4, group_size=32, sym=False, offload=OffloadConfig(enabled=False), fallback=None)
         native = GPTQModel.load(
             str(root / "source"),
             quant=quant,

@@ -9,8 +9,8 @@ import pytest
 import torch
 from torch import nn
 
-from gptqmodel import ShardConfig
-from gptqmodel_torch import KVCacheConfig, RadixConfig
+from gptqmodel import SaveConfig, ShardConfig
+from gptqmodel_torch import BatchingConfig, KVCacheConfig, RadixConfig
 from tests.test_llama_local_port import save_tokenizer
 from tests.test_standalone_llama import convert_sharded
 
@@ -43,7 +43,7 @@ def xmod_checkpoints(request, tmp_path_factory):
                     norm.bias.uniform_(-0.1, 0.1)
     root = tmp_path_factory.mktemp(f"xmod-{mode}")
     dense = root / "dense"
-    model.save(dense, shard=ShardConfig(layout="flat", max_shard_size="15KB"))
+    model.save(dense, config=SaveConfig(shard=ShardConfig(layout="flat", max_shard_size="15KB")))
     save_tokenizer(dense)
     fmt = "convert_gptq_v2" if mode == "pre-separate" else "convert"
     return dense, convert_sharded(dense, root / "packed", fmt)
@@ -109,7 +109,7 @@ def test_xmod_packed_adapter_state_and_paged_dispatch(xmod_checkpoints, device):
         expected[name] = generated
     assert len({tuple(tokens) for tokens in expected.values()}) >= 2
 
-    engine = model.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=2, attn="gather", radix=RadixConfig()), max_batch_size=3)
+    engine = model.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=2, attn="gather", radix=RadixConfig()), batching=BatchingConfig(max_batch_size=3))
     engine.submit("default", prompt.tolist(), max_new_tokens=3)
     events = engine.step()
     engine.submit("de", prompt.tolist(), max_new_tokens=3, processor_inputs=contexts["de"])

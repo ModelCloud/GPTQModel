@@ -5,6 +5,7 @@
 import torch
 
 from gptqmodel.kernel_capabilities import KERNEL_FEATURE, KERNEL_TRAIT, KernelConstraints
+from gptqmodel.quantization.config import OffloadConfig
 from gptqmodel_torch.conv1d import Conv1D
 
 from ...models._const import DEVICE, PLATFORM
@@ -106,7 +107,7 @@ class MDBFLinear(WeightOnlyQuantLinear):
         self._recipe = MDBFConfig(
             target_bits=target_bits, envelope_rank=envelope_rank, paths=paths, seed=seed,
             admm_steps=admm_steps, admm_inner_iters=admm_inner_iters, admm_reg=admm_reg,
-            offload_to_disk=False,
+            offload=OffloadConfig(enabled=False),
         )
         self._rank = mdbf_rank(out_features, in_features, target_bits, envelope_rank, paths)
         if register_buffers:

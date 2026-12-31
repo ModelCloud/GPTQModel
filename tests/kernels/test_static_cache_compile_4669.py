@@ -25,7 +25,7 @@ from tokenizers.trainers import WordLevelTrainer
 from transformers import PreTrainedTokenizerFast
 from transformers.models.llama.modeling_llama import LlamaConfig, LlamaForCausalLM
 
-from gptqmodel import BACKEND, GPTQModel, PlacementConfig
+from gptqmodel import BACKEND, CompileConfig, GPTQModel, KVCacheConfig, PlacementConfig
 from gptqmodel.quantization.config import CalibrationConfig, GPTQConfig
 from tests.accelerator_gates import requires_nvidia_cuda
 
@@ -92,7 +92,7 @@ def _quantized_model(root, tmp_path):
     _build_fixture(root)
     model = GPTQModel.load(
         str(root),
-        quant=GPTQConfig(bits=4, group_size=128, desc_act=False, device="cuda:0"),
+        quant=GPTQConfig(bits=4, group_size=128, desc_act=False, placement=PlacementConfig(device="cuda:0")),
         backend=BACKEND.AUTO,
     )
     model.quantize(
@@ -124,13 +124,13 @@ def test_static_cache_does_not_compile_a_graph_breaking_kernel(tmp_path):
     eager, _ = _generate(model, inputs)  # warm up lazy kernels
     eager, _ = _generate(model, inputs)
 
-    static, stats = _generate(model, inputs, cache_implementation="static")
+    static, stats = _generate(model, inputs, kv=KVCacheConfig(backend="static"))
     assert stats == {}, f"the static-cache path compiled {stats} despite breaking kernels"
     assert torch.equal(static, eager), "the eager static cache must reproduce the dynamic tokens"
 
     # An explicit opt-in still compiles: the policy only changes the default.
-    compiled, stats = _generate(model, inputs, cache_implementation="static", disable_compile=False)
-    assert stats.get("unique_graphs", 0) > 0, "disable_compile=False must still compile"
+    compiled, stats = _generate(model, inputs, kv=KVCacheConfig(backend="static"), compile=CompileConfig())
+    assert stats.get("unique_graphs", 0) > 0, "compile=CompileConfig() must still compile"
 
     # The declaration that drives the policy, pinned last so the behavioural
     # assertion above is the one that fails on the unfixed tree.

@@ -12,7 +12,7 @@ import time
 
 import torch
 
-from gptqmodel import GPTQConfig, IterativeGPTQConfig
+from gptqmodel import GPTQConfig, IterativeGPTQConfig, OffloadConfig
 from gptqmodel.nn_modules.qlinear.torch import TorchLinear
 from gptqmodel.quantization import FORMAT
 from gptqmodel.quantization.iterative_gptq import IterativeGPTQ, _export_grid
@@ -77,7 +77,7 @@ def measure_solver(bits, args):
     layer = torch.nn.Linear(n, n, bias=False, device=device)
     x = torch.randn(2 * n, n, device=device)
     config = GPTQConfig(
-        bits=bits, group_size=128, offload_to_disk=False,
+        bits=bits, group_size=128, offload=OffloadConfig(enabled=False),
         iterative=IterativeGPTQConfig(max_rounds=3, mode=args.mode),
     )
     elapsed, peaks = [], []

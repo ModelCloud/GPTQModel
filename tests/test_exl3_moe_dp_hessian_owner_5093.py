@@ -27,6 +27,9 @@ from pathlib import Path
 
 import pytest
 
+from gptqmodel import OffloadConfig
+from gptqmodel.utils.load_policy import PlacementConfig
+
 
 _NUM_LAYERS = 2
 _NUM_EXPERTS = 4
@@ -110,9 +113,9 @@ def _quantize(model_dir: Path, *, auto_forward_data_parallel: bool):
     # strips the ordinal. Passing "cuda:0" here would hide the defect.
     config = EXL3Config(
         bits=4,
-        device="cuda",
+        placement=PlacementConfig(device="cuda"),
         auto_forward_data_parallel=auto_forward_data_parallel,
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
         # Route every token to every expert: a projection below the full count
         # lost a batch instead of being skipped by the router.
         moe=MoEConfig(routing=ExpertsRoutingOverride()),
@@ -255,7 +258,7 @@ def test_bare_device_family_expands_to_visible_ordinals(monkeypatch):
     from gptqmodel.looper.exllamav3_processor import routed_expert_owner_devices
 
     monkeypatch.setattr(torch.cuda, "device_count", lambda: 2)
-    qcfg = SimpleNamespace(device="cuda", moe_vram_strategy_devices=None)
+    qcfg = SimpleNamespace(placement=PlacementConfig(device="cuda"), moe_vram_strategy_devices=None)
 
     assert routed_expert_owner_devices(qcfg) == [
         torch.device("cuda:0"),
@@ -273,7 +276,7 @@ def test_resolved_pool_is_preferred_over_the_bare_family(monkeypatch):
     from gptqmodel.looper.exllamav3_processor import routed_expert_owner_devices
 
     monkeypatch.setattr(torch.cuda, "device_count", lambda: 2)
-    qcfg = SimpleNamespace(device="cuda", moe_vram_strategy_devices=None)
+    qcfg = SimpleNamespace(placement=PlacementConfig(device="cuda"), moe_vram_strategy_devices=None)
 
     assert routed_expert_owner_devices(qcfg, [torch.device("cuda:1")]) == [
         torch.device("cuda:1")
@@ -288,7 +291,7 @@ def test_explicit_ordinal_is_kept_as_is(monkeypatch):
     from gptqmodel.looper.exllamav3_processor import routed_expert_owner_devices
 
     monkeypatch.setattr(torch.cuda, "device_count", lambda: 2)
-    qcfg = SimpleNamespace(device="cuda:1", moe_vram_strategy_devices=None)
+    qcfg = SimpleNamespace(placement=PlacementConfig(device="cuda:1"), moe_vram_strategy_devices=None)
 
     assert routed_expert_owner_devices(qcfg) == [torch.device("cuda:1")]
 

@@ -333,11 +333,11 @@ class StandaloneNemotronLabsDiffusion(StandaloneMinistral3):
                     break
         return torch.cat((prompt_ids, result[:, : step + 1]), -1), step + 1
 
-    def continuous_dispatch(self, *, page_size=16, max_batch_size=8, max_prefix_pages=256, generation_kwargs=None):
+    def continuous_dispatch(self, *, page_size=16, batching=None, max_prefix_pages=256, generation_kwargs=None):
         if self.training or self.device.type not in {"cpu", "cuda"}:
             raise ValueError("Nemotron-Labs Diffusion dispatch requires an evaluation-mode CPU or CUDA model")
         return DiffusionDispatch(
-            self, page_size=page_size, max_batch_size=max_batch_size, max_prefix_pages=max_prefix_pages,
+            self, page_size=page_size, batching=batching, max_prefix_pages=max_prefix_pages,
             generation_kwargs=generation_kwargs,
         )
 

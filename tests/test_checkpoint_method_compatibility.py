@@ -4,7 +4,7 @@ from types import SimpleNamespace
 import pytest
 import torch
 
-from gptqmodel import CheckpointConfig, QuantizeConfig
+from gptqmodel import CheckpointConfig, OffloadConfig, QuantizeConfig
 from gptqmodel.looper.gptq_checkpoint import validate_checkpoint_support
 from gptqmodel.models.base import BaseQModel
 from gptqmodel.quantization import FORMAT, METHOD
@@ -14,8 +14,7 @@ def test_checkpoint_support_accepts_dynamic_configuration(tmp_path):
     config = QuantizeConfig(
         bits=4,
         group_size=32,
-        offload_to_disk=True,
-        offload_to_disk_path=str(tmp_path / "offload"),
+        offload=OffloadConfig(enabled=True, path=str(tmp_path / 'offload')),
         dynamic={r"+:.*q_proj$": {"bits": 8}},
     )
     model = SimpleNamespace(
@@ -38,7 +37,7 @@ def test_unsupported_checkpoint_fails_before_model_or_disk_mutation(
         method=METHOD.GPTQ,
         format=FORMAT.GPTQ,
         lm_head=True,
-        offload_to_disk_path=str(tmp_path / "offload"),
+        offload=OffloadConfig(path=str(tmp_path / 'offload')),
     )
     linear = torch.nn.Linear(4, 4)
     linear.config = SimpleNamespace(model_type="llama")

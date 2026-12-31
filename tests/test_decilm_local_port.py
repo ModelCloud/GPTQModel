@@ -535,7 +535,7 @@ def test_awq_scaled_policy_quantizes_and_packs_every_linear(tmp_path, alias, fal
     expected = sum(isinstance(module, torch.nn.Linear) for layer in model.model.layers for module in layer.modules())
     model.save(tmp_path)
     save_tokenizer(tmp_path)
-    qcfg = AWQConfig(device="cpu", group_size=16, fallback=fallback)
+    qcfg = AWQConfig(placement=PlacementConfig(device="cpu"), group_size=16, fallback=fallback)
     loaded = GPTQModel.load(str(tmp_path), quant=qcfg, backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16))
     calibration = [{"input_ids": torch.tensor([[1, 3, 4, 3, 4, 3, 4, 3]]),
                     "attention_mask": torch.ones(1, 8, dtype=torch.long)} for _ in range(2)]

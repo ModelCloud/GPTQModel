@@ -2260,7 +2260,7 @@ class GenerationMixin(ContinuousMixin):
         Determines whether to trigger auto-compilation of the model's forward pass at generation time.
         """
         # Override: honor `disable_compile` flag
-        if generation_config.disable_compile:
+        if generation_config.disable_compile or not getattr(generation_config.compile_config, "enabled", True):
             return False
 
         cache = model_kwargs.get("cache")

@@ -3,7 +3,7 @@
 import pytest
 import torch
 
-from gptqmodel import ShardConfig
+from gptqmodel import SaveConfig, ShardConfig
 from tests.test_standalone_llama import compare_decoding, convert_sharded
 
 
@@ -40,7 +40,7 @@ def packed(tmp_path_factory, request):
                 parameter.uniform_(-0.03, 0.03)
             elif name.endswith("norm.weight"):
                 parameter.uniform_(0.7, 1.3)
-        model.save(dense, shard=ShardConfig(layout="flat", max_shard_size="24KB"))
+        model.save(dense, config=SaveConfig(shard=ShardConfig(layout="flat", max_shard_size="24KB")))
     save_tokenizer(dense)
     mode = {"default": "convert", "linear": "calibrate_gptq_v2", "dynamic": "convert_gptq_v2"}[kind]
     return convert_sharded(dense, root / "packed", mode)

@@ -43,6 +43,7 @@ run = job.Run()
 | `concat_separator` | `None` | `None` or `str` |
 | `attention_sink` | `(SinkTokenPolicy(),)` (`token_id=None`, `exclude=None`, `weight=None`) | a `SinkTokenPolicy` or a sequence of them (an empty sequence disables sink handling); each policy has `token_id` `None` (tokenizer BOS) or a non-negative `int`, `exclude` `None`/`bool` (model default on for Llama 3 GPTQ and QQQ, off otherwise), and `weight` `None` or finite `> 0`, not `bool`, GPTQ only, not with `exclude=True`; an explicit `token_id` needs `exclude` or `weight`; token ids must be unique ([attention-sink policies](calibration-attention-sinks.md)) |
 | `adapter_dataset` | `None` | as `dataset`; requires a `Lora` adapter |
+| `device` | `None` | Captured rows stay on the default device, use one named device, or rotate through the compute pool with `"balanced"`. |
 | `spill_path` | `None` | `None` or a path ([spilling layer inputs](#spilling-layer-inputs-to-disk)) |
 
 For token-ID calibration, `batch_size` counts individual decoder rows.
@@ -153,6 +154,12 @@ flowchart LR
 ```
 
 ## Spilling layer inputs to disk
+
+Set `CalibrationConfig.device` before quantization to select where captured rows live.
+Capture and replay use the same selection. The quantizer's
+`offload=OffloadConfig(enabled=True, path=dir)` controls completed module storage.
+Omit its path to allocate a private temporary directory. Set
+`offload=OffloadConfig(enabled=False)` to keep modules resident.
 
 `CalibrationConfig(spill_path=dir)` keeps the calibration activations that
 flow from layer to layer on disk instead of in host or accelerator memory. It

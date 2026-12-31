@@ -3,6 +3,8 @@
 
 import torch
 
+from gptqmodel import OffloadConfig
+from gptqmodel.utils.load_policy import PlacementConfig
 from tests.tiny_tokenizer import write_tiny_tokenizer
 
 
@@ -105,8 +107,8 @@ def test_hybrid_plan_honors_concrete_dynamic_exclusions(tmp_path, monkeypatch):
         model = GPTQModel.load(
             str(tmp_path),
             quant=QuantizeConfig(
-                device="cpu", bits=4, group_size=32, fallback=None,
-                offload_to_disk=False, dynamic={dynamic_pattern: {}},
+                placement=PlacementConfig(device="cpu"), bits=4, group_size=32, fallback=None,
+                offload=OffloadConfig(enabled=False), dynamic={dynamic_pattern: {}},
             ),
             backend=BACKEND.TORCH,
             dtypes=DtypeConfig(compute=torch.float32),

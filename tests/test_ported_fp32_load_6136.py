@@ -33,7 +33,7 @@ from tokenizers.models import WordLevel
 from tokenizers.pre_tokenizers import Whitespace
 from transformers import PreTrainedTokenizerFast
 
-from gptqmodel import DtypeConfig, GPTQModel, PlacementConfig
+from gptqmodel import DtypeConfig, GPTQModel, OffloadConfig, PlacementConfig
 from gptqmodel.models.definitions.qwen2_5_omni import Qwen2_5_OmniGPTQ
 from gptqmodel.models.ports.native.hunyuan_v1_moe.configuration_hunyuan_v1_moe import HunYuanMoEV1Config
 from gptqmodel.models.ports.native.hunyuan_v1_moe.modeling_hunyuan_v1_moe import HunYuanMoEV1ForCausalLM
@@ -294,8 +294,8 @@ def test_hunyuan_a13b_quantize_load_without_disk_offload(tmp_path):
         quant=QuantizeConfig(
             bits=4,
             group_size=128,
-            offload_to_disk=False,
-            device="cpu",
+            offload=OffloadConfig(enabled=False),
+            placement=PlacementConfig(device="cpu"),
         ),
     )
 
@@ -347,8 +347,8 @@ def test_qwen2_5_omni_quantize_load_without_disk_offload(tmp_path, monkeypatch):
         quant=QuantizeConfig(
             bits=4,
             group_size=32,
-            offload_to_disk=False,
-            device="cpu",
+            offload=OffloadConfig(enabled=False),
+            placement=PlacementConfig(device="cpu"),
         ),
     )
 

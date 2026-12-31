@@ -13,7 +13,7 @@ import torch
 from PIL import Image
 from torch.nn import functional as F
 
-from gptqmodel import CalibrationConfig, ShardConfig
+from gptqmodel import CalibrationConfig, OffloadConfig, SaveConfig, ShardConfig
 from gptqmodel.models.definitions.openvla import OpenVLAQModel
 from gptqmodel.models.ports.openvla.configuration_prismatic import (
     VISION_BACKBONE_TO_TIMM_ID,
@@ -262,7 +262,7 @@ def test_openvla_cache_generation_safetensors_and_assignment(tmp_path, fused, dt
             del target
         for cycle in range(2):
             path = tmp_path / str(cycle)
-            model.save(path, shard=ShardConfig(layout="flat", max_shard_size="1MB"))
+            model.save(path, config=SaveConfig(shard=ShardConfig(layout="flat", max_shard_size="1MB")))
             assert list(path.glob("*.safetensors")) and not list(path.glob("*.bin"))
             loaded = OpenVLAQModel.loader.load(path, dtype=dtype, attn_implementation=implementation)
             for key, value in model.state_dict().items():
@@ -568,8 +568,7 @@ def test_openvla_public_image_awq_pack_and_two_exact_reloads(tmp_path, monkeypat
                                 for name in ("input_layernorm", "post_attn_layernorm")}
     dense = {k: v.clone() for k, v in original.state_dict().items()
              if k.rsplit(".", 1)[0] not in expected_paths and k not in folded}
-    config = AWQConfig(device="cpu", group_size=16, fallback=None, offload_to_disk=offload,
-                       offload_to_disk_path=str(tmp_path / "offload"))
+    config = AWQConfig(placement=PlacementConfig(device="cpu"), group_size=16, fallback=None, offload=OffloadConfig(enabled=offload, path=str(tmp_path / 'offload')))
     wrapper = GPTQModel.load(str(source), quant=config, backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16),
                             remote=RemoteCodeConfig(model=False, tokenizer=False), attn=EagerAttn())
     image = Image.fromarray(np.arange(23 * 31 * 3, dtype=np.uint8).reshape(23, 31, 3))

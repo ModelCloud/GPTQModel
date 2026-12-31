@@ -15,6 +15,7 @@ import torch.nn.functional as F
 from tokenizers import Tokenizer
 from tokenizers.models import WordLevel
 
+from gptqmodel import OffloadConfig
 from gptqmodel.models.definitions.gigachat4 import GigaChat4QModel
 from gptqmodel.models.ports.gigachat4 import (
     GigaChat4Config,
@@ -1223,17 +1224,17 @@ def _quantized_roundtrip(tmp_path, source, method, expected_modules):
         quant_config = GPTQConfig(
             bits=4,
             group_size=16,
-            device="cpu",
-            offload_to_disk_path=str(tmp_path / f"offload-{method}"),
+            placement=PlacementConfig(device="cpu"),
+            offload=OffloadConfig(path=str(tmp_path / f'offload-{method}')),
         )
         packed_type = TorchLinear
     else:
         quant_config = AWQConfig(
             bits=4,
             group_size=16,
-            device="cpu",
+            placement=PlacementConfig(device="cpu"),
             fallback=None,
-            offload_to_disk_path=str(tmp_path / f"offload-{method}"),
+            offload=OffloadConfig(path=str(tmp_path / f'offload-{method}')),
         )
         packed_type = AwqTorchLinear
 
@@ -1441,7 +1442,7 @@ def _write_tiny_fp8_checkpoint(tmp_path, released_names):
         "activation_scheme": "dynamic",
         "fmt": "e4m3",
         "quant_method": "fp8",
-        "offload_to_disk": False,
+        "offload": OffloadConfig(enabled=False),
         "weight_block_size": list(block),
         "weight_scale_semantics": "multiplier",
         "ignored_layers": [
@@ -1591,7 +1592,7 @@ def test_fp8_block128_partial_edge_and_ignored_layer(tmp_path):
         "activation_scheme": "dynamic",
         "fmt": "e4m3",
         "quant_method": "fp8",
-        "offload_to_disk": False,
+        "offload": OffloadConfig(enabled=False),
         "weight_block_size": list(block),
         "weight_scale_semantics": "multiplier",
         "ignored_layers": sorted(ignored),

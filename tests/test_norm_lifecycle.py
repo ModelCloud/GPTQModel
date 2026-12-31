@@ -73,7 +73,7 @@ def test_fresh_quantization_and_embedding_requantization_tuning_lifecycle(tmp_pa
         eos_token="[EOS]", unk_token="[UNK]").save_pretrained(source)
     calibration = [{"input_ids": torch.randint(4, 64, (1, 16)),
         "attention_mask": torch.ones(1, 16, dtype=torch.long)} for _ in range(2)]
-    qcfg = QuantizeConfig(bits=4, group_size=16, desc_act=False, device="cpu",
+    qcfg = QuantizeConfig(bits=4, group_size=16, desc_act=False, placement=PlacementConfig(device="cpu"),
         format=format, pack_impl="original")  # Exercise the default disk-offload lifecycle.
     model = GPTQModel.load(str(source), quant=qcfg, backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16))
     model.quantize(CalibrationConfig(dataset=calibration, batch_size=1, min_length=1), backend=BACKEND.TORCH)
@@ -178,7 +178,7 @@ def test_layer_norm_tuning_through_requantize_on_quantized_gpt2(tmp_path, monkey
     teacher = _write_gpt2_source(source)
     calibration = [{"input_ids": torch.randint(4, 64, (1, 16)),
         "attention_mask": torch.ones(1, 16, dtype=torch.long)} for _ in range(2)]
-    qcfg = QuantizeConfig(bits=4, group_size=16, desc_act=False, device="cpu",
+    qcfg = QuantizeConfig(bits=4, group_size=16, desc_act=False, placement=PlacementConfig(device="cpu"),
         format=FORMAT.GPTQ_V2, pack_impl="original")
     model = GPTQModel.load(str(source), quant=qcfg, backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16))
     model.quantize(CalibrationConfig(dataset=calibration, batch_size=1, min_length=1), backend=BACKEND.TORCH)

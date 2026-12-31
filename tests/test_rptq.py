@@ -14,7 +14,7 @@ import torch
 import torch.nn.functional as F
 from torch.utils._python_dispatch import TorchDispatchMode
 
-from gptqmodel import CalibrationConfig, SinkTokenPolicy
+from gptqmodel import CalibrationConfig, OffloadConfig, SinkTokenPolicy
 from gptqmodel.looper.checkpoint_modules import packed_module_config, restore_packed_module
 from gptqmodel.looper.checkpoint_store import CheckpointError
 from gptqmodel.looper.checkpoint_tensor_schema import (
@@ -70,7 +70,7 @@ class _DispatchRecorder(TorchDispatchMode):
 
 
 def _config(**kwargs):
-    options = {"offload_to_disk": False}
+    options = {"offload": OffloadConfig(enabled=False)}
     options.update(kwargs)
     return RPTQConfig(**options)
 
@@ -158,7 +158,7 @@ def test_config_serialization_and_factory_dispatch():
         bits=4,
         activation_bits=16,
         clusters=4,
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
     )
     assert isinstance(direct, RPTQConfig)
     assert direct.clusters == 4

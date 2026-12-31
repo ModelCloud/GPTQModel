@@ -87,7 +87,7 @@ def test_clip_grid_low_precision_oracle(device, dtype, sym, group_size, budget):
     w = torch.randn(64, 128, generator=g).to(device=device, dtype=dtype)
     x = torch.randn(19, 128, generator=g).to(device=device, dtype=dtype)
     qcfg = QuantizeConfig(
-        quant_method=METHOD.AWQ, format=FORMAT.GEMM, group_size=group_size, sym=sym,
+        method=METHOD.AWQ, format=FORMAT.GEMM, group_size=group_size, sym=sym,
         mse={"clip_grid_budget": budget},
     )
     processor = _ClipTestAWQProcessor(qcfg)
@@ -122,7 +122,7 @@ def test_clip_grid_edge_cases(device, kind):
     elif kind == "mixed_dtype":
         x = x.float()
     qcfg = QuantizeConfig(
-        quant_method=METHOD.AWQ, format=FORMAT.GEMM, group_size=32,
+        method=METHOD.AWQ, format=FORMAT.GEMM, group_size=32,
         mse={"clip_grid_budget": 0},
     )
     processor = _ClipTestAWQProcessor(qcfg)
@@ -146,7 +146,7 @@ def test_clip_search_handles_a_partial_output_tile(out_features, group_size):
     w = torch.randn(out_features, 128, generator=g)
     x = torch.randn(17, 128, generator=g)
     qcfg = QuantizeConfig(
-        quant_method=METHOD.AWQ, format=FORMAT.GEMM, group_size=group_size,
+        method=METHOD.AWQ, format=FORMAT.GEMM, group_size=group_size,
         mse={"clip_grid_budget": 0},
     )
     processor = _ClipTestAWQProcessor(qcfg)
@@ -173,7 +173,7 @@ def test_clip_search_covers_every_row_for_awkward_widths(out_features):
     w = torch.randn(out_features, 64, generator=g)
     x = torch.randn(11, 64, generator=g)
     qcfg = QuantizeConfig(
-        quant_method=METHOD.AWQ, format=FORMAT.GEMM, group_size=32,
+        method=METHOD.AWQ, format=FORMAT.GEMM, group_size=32,
         mse={"clip_grid_budget": 0},
     )
     processor = _ClipTestAWQProcessor(qcfg)
@@ -189,7 +189,7 @@ def test_clip_search_covers_every_row_for_awkward_widths(out_features):
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
 def test_asymmetric_clip_uses_one_range_read_for_safe_candidate_chunks():
     device = "cuda"
-    config = QuantizeConfig(quant_method=METHOD.AWQ, format=FORMAT.GEMM, group_size=32,
+    config = QuantizeConfig(method=METHOD.AWQ, format=FORMAT.GEMM, group_size=32,
                             sym=False, mse={"clip_grid_budget": 0})
     processor = _ClipTestAWQProcessor(config)
     generator = torch.Generator(device=device).manual_seed(8)
@@ -214,7 +214,7 @@ def test_clip_grid_slices_reference_product():
             return output
 
     qcfg = QuantizeConfig(
-        quant_method=METHOD.AWQ, format=FORMAT.GEMM, group_size=32,
+        method=METHOD.AWQ, format=FORMAT.GEMM, group_size=32,
         mse={"clip_grid_budget": 0},
     )
     processor = _ClipTestAWQProcessor(qcfg)
@@ -288,7 +288,7 @@ def test_awq_clip_consistency(device_name: str, device_str: str):
         pytest.skip("CUDA is not available for clip consistency test")
 
     dtype = torch.float32 if device_name == "cpu" else torch.float16
-    processor = _ClipTestAWQProcessor(QuantizeConfig(quant_method=METHOD.AWQ, format=FORMAT.GEMM, group_size=128))
+    processor = _ClipTestAWQProcessor(QuantizeConfig(method=METHOD.AWQ, format=FORMAT.GEMM, group_size=128))
 
     out_features = 256
     in_features = 3584
@@ -314,7 +314,7 @@ def test_awq_clip_bound_fast_path_matches_derived(device_name: str, device_str: 
         pytest.skip("CUDA is not available for the clip bound fast path test")
 
     dtype = torch.float32 if device_name == "cpu" else torch.float16
-    processor = _ClipTestAWQProcessor(QuantizeConfig(quant_method=METHOD.AWQ, format=FORMAT.GEMM, group_size=128))
+    processor = _ClipTestAWQProcessor(QuantizeConfig(method=METHOD.AWQ, format=FORMAT.GEMM, group_size=128))
 
     torch.manual_seed(0)
     w = torch.randn(256, 512, dtype=dtype, device=device_str).reshape(-1, 128)
@@ -342,7 +342,7 @@ def test_clip_token_budget_selects_rows_across_the_capture(device):
     features = torch.zeros(9, 2, device=device)
     features[:, 1] = 1
     features[5] = torch.tensor([100.0, 0.0], device=device)
-    config = QuantizeConfig(quant_method=METHOD.AWQ, format=FORMAT.GEMM, group_size=-1, sym=True)
+    config = QuantizeConfig(method=METHOD.AWQ, format=FORMAT.GEMM, group_size=-1, sym=True)
     processor = _ClipTestAWQProcessor(config)
 
     # With four rows across nine tokens the selected positions are 0, 2, 5, 8.
@@ -364,7 +364,7 @@ def test_clip_token_budget_selects_rows_across_the_capture(device):
 def test_bfloat16_clip_grid_scores_finite_wide_residuals(device, magnitude, weight_scale):
     weight = torch.tensor([[1.0, 0.27]], dtype=torch.bfloat16, device=device) * weight_scale
     rows = torch.tensor([[0.0, magnitude]], dtype=torch.bfloat16, device=device)
-    config = QuantizeConfig(quant_method=METHOD.AWQ, format=FORMAT.GEMM, group_size=-1, sym=True)
+    config = QuantizeConfig(method=METHOD.AWQ, format=FORMAT.GEMM, group_size=-1, sym=True)
     processor = _ClipTestAWQProcessor(config)
     reference = rows.double() @ weight.double().T
 

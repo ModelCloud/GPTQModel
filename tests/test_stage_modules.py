@@ -9,7 +9,7 @@ import torch
 from module_tree.looper_doubles import ModelDouble, ProcessorDouble
 
 import gptqmodel.looper.stage_subset as stage_subset_module
-from gptqmodel import QuantizeEmbed, QuantizeEmbedConfig
+from gptqmodel import OffloadConfig, QuantizeEmbed, QuantizeEmbedConfig
 from gptqmodel.looper.awq_processor import AWQProcessor
 from gptqmodel.looper.extension import LoopContext, LoopExtensions, LoopPlan, LoopStep
 from gptqmodel.looper.forward_executor import ForwardExecutor
@@ -30,6 +30,7 @@ from gptqmodel.looper.stage_layer import (
 from gptqmodel.looper.stage_subset import CalibrationCoveragePolicy, SubsetPlan, SubsetStageResult
 from gptqmodel.models.base import BaseQModel
 from gptqmodel.quantization.config import QuantizeConfig
+from gptqmodel.utils.load_policy import PlacementConfig
 
 
 class _DummyQModel(ModelDouble):
@@ -40,7 +41,7 @@ class _DummyQModel(ModelDouble):
             model=model,
             support_batch_quantize=False,
             quantize_config=types.SimpleNamespace(
-                device=None,
+                placement=PlacementConfig(device=None),
                 dense_vram_strategy="exclusive",
                 dense_vram_strategy_devices=None,
                 moe_vram_strategy="exclusive",
@@ -302,8 +303,7 @@ class _TinyGptqModel:
         self.layer = _TinyLayer()
         self.model = _TinyModel(self.layer)
         self.quantize_config = types.SimpleNamespace(
-            device=torch.device("cpu"),
-            calibration_data_device=None,
+            placement=PlacementConfig(device=torch.device("cpu")),
         )
         self._hook_started = False
         self._hook_finished = False
@@ -400,8 +400,7 @@ def _make_forward_executor_looper(
         support_batch_quantize=False,
         gptq_model=types.SimpleNamespace(
             quantize_config=types.SimpleNamespace(
-                calibration_data_device=None,
-                compute_device_filter=None,
+                placement=PlacementConfig(compute_device_filter=None),
             ),
             prepare_layer_replay_kwargs=lambda layer, layer_input, additional_inputs, target_device: additional_inputs,
             prepare_layer_replay_keep_mask=lambda **kwargs: kwargs["keep_mask"],
@@ -536,7 +535,7 @@ def test_stage_layer_releases_cache_after_w4a_finalize():
                     bits=4,
                     group_size=128,
                     activation=activation,
-                    offload_to_disk=False,
+                    offload=OffloadConfig(enabled=False),
                 )
             )
         )
@@ -647,7 +646,7 @@ def test_stage_layer_empties_cache_after_sync_paro_finalize_only_with_offload():
             quantize_config=QuantizeConfig(
                 bits=4,
                 group_size=128,
-                offload_to_disk=True,
+                offload=OffloadConfig(enabled=True),
             )
         )
     )
@@ -658,7 +657,7 @@ def test_stage_layer_empties_cache_after_sync_paro_finalize_only_with_offload():
         finalize_tasks=[(paro_processor, None, None, None, None)],
     ) is True
 
-    looper.gptq_model.quantize_config.offload_to_disk = False
+    looper.gptq_model.quantize_config.offload.enabled = False
     assert _should_empty_cache_after_sync_finalize(
         looper,
         finalize_tasks=[(paro_processor, None, None, None, None)],
@@ -1563,7 +1562,7 @@ def test_run_layer_stage_invokes_subset_stage(monkeypatch):
             self.quantize_config = QuantizeConfig(
                 bits=4,
                 group_size=128,
-                offload_to_disk=False,
+                offload=OffloadConfig(enabled=False),
             )
             self.lm_head = None
 
@@ -1789,7 +1788,7 @@ def test_run_layer_stage_stops_after_last_quantized_layer(monkeypatch):
             self.quantize_config = QuantizeConfig(
                 bits=4,
                 group_size=128,
-                offload_to_disk=False,
+                offload=OffloadConfig(enabled=False),
                 dynamic={
                     r"-:^model\.layers\.1\.foo$": {},
                     r"-:^model\.layers\.2\.foo$": {},
@@ -1897,7 +1896,7 @@ def test_run_layer_stage_stops_after_last_quantized_layer(monkeypatch):
     looper.gptq_model.quantize_config = QuantizeConfig(
         bits=4,
         group_size=128,
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
     )
     pb.close_calls = 0
 
@@ -2077,7 +2076,7 @@ def test_run_layer_stage_publishes_exactly_the_planned_steps(monkeypatch):
             self.quantize_config = QuantizeConfig(
                 bits=4,
                 group_size=128,
-                offload_to_disk=False,
+                offload=OffloadConfig(enabled=False),
             )
             self.lm_head = None
 
@@ -2379,7 +2378,7 @@ def test_run_layer_stage_reuses_subset_plan_for_replay(monkeypatch):
             self.quantize_config = QuantizeConfig(
                 bits=4,
                 group_size=128,
-                offload_to_disk=False,
+                offload=OffloadConfig(enabled=False),
                 wait_for_submodule_finalizers=True,
             )
             self.lm_head = None
@@ -3089,7 +3088,7 @@ def test_run_layer_stage_replays_untouched_layer_outputs_when_all_modules_skippe
             self.quantize_config = QuantizeConfig(
                 bits=4,
                 group_size=128,
-                offload_to_disk=False,
+                offload=OffloadConfig(enabled=False),
                 wait_for_submodule_finalizers=True,
                 dynamic={
                     r"-:^model\.layers\.0\.": {},
@@ -3625,7 +3624,7 @@ def test_run_layer_stage_commits_extension_boundaries_after_finalizers(
             self.quantize_config = QuantizeConfig(
                 bits=4,
                 group_size=128,
-                offload_to_disk=False,
+                offload=OffloadConfig(enabled=False),
                 wait_for_submodule_finalizers=True,
             )
             self.lm_head = None

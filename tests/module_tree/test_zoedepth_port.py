@@ -130,9 +130,9 @@ def test_native_nested_processor_and_depth_load(tiny_release):
 def test_calibration_save_and_reload_preserve_dense_depth_owners(tiny_release, tmp_path, recipe):
     source, dense = tiny_release
     quant = (
-        GPTQConfig(bits=4, group_size=-1, desc_act=False, fallback=None, device="cpu")
+        GPTQConfig(bits=4, group_size=-1, desc_act=False, fallback=None, placement=PlacementConfig(device="cpu"))
         if recipe == "gptq"
-        else AWQConfig(bits=4, group_size=-1, sym=False, device="cpu")
+        else AWQConfig(bits=4, group_size=-1, sym=False, placement=PlacementConfig(device="cpu"))
     )
     opts = {
         "dtypes": DtypeConfig(compute=torch.bfloat16),

@@ -618,7 +618,7 @@ def collect_model_squeezellm_fishers(
     if not projections:
         raise SqueezeLLMGradientError("SqueezeLLM Fisher calibration found no projections to quantize.")
 
-    device = as_torch_device(config.device)
+    device = as_torch_device(config.placement.device)
     materialize_remaining_meta_modules(qmodel)
     original_device = getattr(model, "device", None)
     if original_device is None:
@@ -635,7 +635,7 @@ def collect_model_squeezellm_fishers(
             device=device,
             exclude_token_ids=exclude_token_ids,
             accumulator_budget_bytes=getattr(config, "fisher_accumulator_bytes", None),
-            storage_dir=getattr(config, "offload_to_disk_path", None),
+            storage_dir=getattr(getattr(config, "offload", None), "path", None),
         )
     finally:
         model.to(original_device)

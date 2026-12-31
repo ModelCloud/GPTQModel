@@ -55,6 +55,7 @@ from gptqmodel.looper.awq_processor import (
 )
 from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
 from gptqmodel.quantization.config import FORMAT, AWQConfig
+from gptqmodel.utils.load_policy import PlacementConfig
 from gptqmodel_torch.awq import _awq_round_quotient
 from gptqmodel_torch.scale_storage import scale_storage_floor
 
@@ -240,7 +241,7 @@ def _search_fixture(device, width, out_features, rows, dtype):
         layer[1].weight.normal_(0, 0.1)
     processor = AWQProcessor(
         tokenizer=None,
-        qcfg=AWQConfig(device=str(device), group_size=128, sym=True),
+        qcfg=AWQConfig(placement=PlacementConfig(device=str(device)), group_size=128, sym=True),
         calibration=CalibrationConfig(),
         gptq_model=types.SimpleNamespace(model=layer, rotary_embedding=None),
         model=layer,

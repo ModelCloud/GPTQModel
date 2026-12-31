@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import os
 import sys
 
@@ -65,7 +66,7 @@ class TestGlm5_1Fp8AutoDecoder(ModelTest):
         dataset = None
         try:
             quantize_config = self._build_quantize_config()
-            quantize_config.device = torch.device("cuda")
+            quantize_config.placement = dataclasses.replace(quantize_config.placement, device=torch.device('cuda'))
 
             model_definition = auto.check_and_get_model_definition(
                 self.NATIVE_MODEL_ID,

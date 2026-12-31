@@ -14,6 +14,7 @@ import torch.nn as nn
 from module_tree.looper_doubles import ModelDouble
 
 import gptqmodel.quantization.g2ptq as g2ptq_module
+from gptqmodel import OffloadConfig
 from gptqmodel.looper.g2ptq_processor import G2PTQProcessor
 from gptqmodel.looper.input_cache import InputCache
 from gptqmodel.models.quantization_run_plan import ProcessorStep, QuantizationRunPlan
@@ -30,6 +31,7 @@ from gptqmodel.quantization.config import (
 from gptqmodel.quantization.g2ptq import G2PTQ, g2ptq_compensate
 from gptqmodel.quantization.gptq import GPTQ
 from gptqmodel.utils.backend import BACKEND
+from gptqmodel.utils.load_policy import PlacementConfig
 
 
 @pytest.mark.parametrize("device", ["cpu", "cuda"])
@@ -95,7 +97,7 @@ class _LastBlockHeadModel(ModelDouble):
             model=nn.Module(),
             lm_head="head",
             quantize_config=SimpleNamespace(
-                device=torch.device("cpu"), activation_mode=None
+                placement=PlacementConfig(device=torch.device("cpu")), activation_mode=None
             ),
         )
         self.model.add_module("norm", norm)
@@ -164,7 +166,7 @@ def test_g2ptq_config_serializes_and_reloads():
         "kl_last_block": False,
         "seed": 1234,
     }
-    restored = QuantizeConfig(**json.loads(json.dumps(config.to_dict())))
+    restored = QuantizeConfig.from_quant_config(json.loads(json.dumps(config.to_dict())))
     assert restored.g2ptq is not None
     assert restored.g2ptq.alpha_mse == pytest.approx(0.25)
     assert restored.g2ptq.num_groups == 2
@@ -186,7 +188,7 @@ def test_g2ptq_config_accepts_booleans_and_dicts():
     # A serialized boolean must be lifted back to the object form.
     payload = json.loads(json.dumps(QuantizeConfig(bits=4, g2ptq=True).to_dict()))
     payload["meta"]["g2ptq"] = True
-    assert QuantizeConfig(**payload).g2ptq == G2PTQConfig()
+    assert QuantizeConfig.from_quant_config(payload).g2ptq == G2PTQConfig()
 
 
 @pytest.mark.parametrize(
@@ -790,7 +792,7 @@ def test_g2ptq_end_to_end_quantizes_and_runs(desc_act, act_group_aware):
         qcfg = QuantizeConfig(
             bits=4,
             group_size=16,
-            device="cuda:0",
+            placement=PlacementConfig(device="cuda:0"),
             desc_act=desc_act,
             act_group_aware=act_group_aware,
             g2ptq=G2PTQConfig(num_groups=2, alpha_mse=0.05),
@@ -839,7 +841,7 @@ def test_g2ptq_default_last_block_uses_the_kl_trust_alpha():
         qcfg = QuantizeConfig(
             bits=4,
             group_size=16,
-            device="cuda:0",
+            placement=PlacementConfig(device="cuda:0"),
             g2ptq=G2PTQConfig(num_groups=2, alpha_mse=0.05, alpha_kl=0.1),
         )
         qm = GPTQModel.load(directory, quant=qcfg, dtypes=DtypeConfig(compute=torch.bfloat16))
@@ -880,7 +882,7 @@ def test_g2ptq_quantizes_the_output_head_with_the_kl_objective():
         qcfg = QuantizeConfig(
             bits=4,
             group_size=16,
-            device="cuda:0",
+            placement=PlacementConfig(device="cuda:0"),
             lm_head=True,
             g2ptq=G2PTQConfig(num_groups=2, alpha_mse=0.05, alpha_kl=0.1),
         )
@@ -929,7 +931,7 @@ def test_g2ptq_requantizes_both_embedding_endpoints(tmp_path):
     qcfg = QuantizeConfig(
         bits=4,
         group_size=16,
-        device="cuda:0",
+        placement=PlacementConfig(device="cuda:0"),
         g2ptq=G2PTQConfig(num_groups=2, alpha_mse=0.05, alpha_kl=0.1),
     )
     qm = GPTQModel.load(str(source), quant=qcfg, dtypes=DtypeConfig(compute=torch.bfloat16))
@@ -985,7 +987,7 @@ def test_g2ptq_checkpoint_round_trips_through_save_and_reload(tmp_path):
     qcfg = QuantizeConfig(
         bits=4,
         group_size=16,
-        device="cuda:0",
+        placement=PlacementConfig(device="cuda:0"),
         lm_head=True,
         g2ptq=G2PTQConfig(num_groups=2, alpha_mse=0.05, alpha_kl=0.1),
     )
@@ -1084,7 +1086,7 @@ def test_grouped_g2ptq_packet_is_exact_under_model_autocast(device, alpha):
     fisher = (features.mT @ features / 64 + torch.eye(32)).to(device)
     gradient = (torch.randn(16, 32, generator=generator) * 0.4).to(device)
     config = GPTQConfig(
-        bits=4, group_size=8, desc_act=False, offload_to_disk=False,
+        bits=4, group_size=8, desc_act=False, offload=OffloadConfig(enabled=False),
         g2ptq=G2PTQConfig(alpha_mse=alpha, num_groups=2),
     )
 
@@ -1129,7 +1131,7 @@ def test_grouped_inverse_consumes_each_factor_before_computing_next(monkeypatch)
     groups, width = 4, 16
     layer = nn.Linear(width, 16, bias=False, device=device)
     config = GPTQConfig(
-        bits=4, group_size=8, offload_to_disk=False,
+        bits=4, group_size=8, offload=OffloadConfig(enabled=False),
         g2ptq=G2PTQConfig(alpha_mse=0.2, num_groups=groups),
     )
     task = G2PTQ(layer, qcfg=config)
@@ -1324,7 +1326,7 @@ def test_g2ptq_zero_alpha_ignores_large_finite_gradient(device):
     identity = torch.eye(16, device=device)
     fisher = (features.mT @ features / 32 + 0.1 * identity) * 2.0**-24
     config = GPTQConfig(
-        bits=4, group_size=8, desc_act=False, offload_to_disk=False,
+        bits=4, group_size=8, desc_act=False, offload=OffloadConfig(enabled=False),
         g2ptq=G2PTQConfig(alpha_mse=0.0, num_groups=1),
     )
 
@@ -1729,7 +1731,7 @@ def test_grouped_fisher_symmetrization_preserves_finite_large_entries(device):
     ], dtype=torch.float64, device=device)
     assert torch.linalg.eigvalsh(fisher).amin() > 0
     config = GPTQConfig(
-        bits=4, group_size=4, desc_act=False, offload_to_disk=False,
+        bits=4, group_size=4, desc_act=False, offload=OffloadConfig(enabled=False),
         g2ptq=G2PTQConfig(alpha_mse=0.0, num_groups=1),
     )
 
@@ -1767,7 +1769,7 @@ def test_g2ptq_replaces_zero_fisher_with_finite_live_mean(device):
     fisher[8:16, :8] = 0.0625
     fisher[-1, -1] = 0
     config = GPTQConfig(
-        bits=4, group_size=8, desc_act=False, offload_to_disk=False,
+        bits=4, group_size=8, desc_act=False, offload=OffloadConfig(enabled=False),
         g2ptq=G2PTQConfig(alpha_mse=0.0, num_groups=1),
     )
 
@@ -1812,7 +1814,7 @@ def test_g2ptq_mixed_capture_preserves_live_columns(device):
         module = nn.Linear(16, 8, bias=False, device=device)
         module.weight.data.copy_(weight)
         task = G2PTQ(module, qcfg=QuantizeConfig(
-            bits=4, group_size=8, g2ptq=G2PTQConfig(num_groups=2), offload_to_disk=False,
+            bits=4, group_size=8, g2ptq=G2PTQConfig(num_groups=2), offload=OffloadConfig(enabled=False),
         ))
         task.quantizer.configure(perchannel=True)
         if split:

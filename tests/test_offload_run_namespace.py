@@ -19,10 +19,12 @@ from module_tree.looper_doubles import ModelDouble, ProcessorDouble
 from safetensors import safe_open
 from torch import nn
 
+from gptqmodel import OffloadConfig
 from gptqmodel.looper.checkpoint_store import CheckpointConfig
 from gptqmodel.looper.gptq_checkpoint import checkpoint_session
 from gptqmodel.looper.module_looper import ModuleLooper
 from gptqmodel.quantization import QuantizeConfig
+from gptqmodel.utils.load_policy import PlacementConfig
 from gptqmodel.utils.model import OffloadTensorRef, get_state_dict_for_save
 from gptqmodel.utils.offload import (
     FILE_BACKED_NAME,
@@ -55,9 +57,8 @@ def _shared_config(tmp_path) -> QuantizeConfig:
     return QuantizeConfig(
         bits=4,
         group_size=32,
-        offload_to_disk=True,
-        offload_to_disk_path=str(tmp_path / "shared-offload"),
-        device="cpu",
+        offload=OffloadConfig(enabled=True, path=str(tmp_path / 'shared-offload')),
+        placement=PlacementConfig(device="cpu"),
     )
 
 
@@ -71,11 +72,11 @@ def _resolved_weight(model, config) -> torch.Tensor:
     linear = model.get_submodule("model.layers.0.linear")
     backing = getattr(linear, FILE_BACKED_ATTR, None)
     assert backing is not None, "the linear was not offloaded"
-    assert Path(backing).is_relative_to(Path(config.offload_to_disk_path))
+    assert Path(backing).is_relative_to(Path(config.offload.path))
     with safe_open(backing, framework="pt", device="cpu") as handle:
         on_disk = handle.get_tensor("weight")
     state = get_state_dict_for_save(
-        model, offload_root=config.offload_to_disk_path
+        model, offload_root=config.offload.path
     )
     source = state["model.layers.0.linear.weight"].source
     if isinstance(source, OffloadTensorRef):
@@ -99,9 +100,9 @@ def test_bind_private_offload_root_isolates_shared_config(tmp_path):
     # Each model keeps its own config copy; the caller's object is untouched.
     assert first.quantize_config is not second.quantize_config
     assert first.quantize_config is not shared
-    assert shared.offload_to_disk_path == str(tmp_path / "shared-offload")
-    assert first.quantize_config.offload_to_disk_path == first_root
-    assert second.quantize_config.offload_to_disk_path == second_root
+    assert shared.offload.path == str(tmp_path / "shared-offload")
+    assert first.quantize_config.offload.path == first_root
+    assert second.quantize_config.offload.path == second_root
 
 
 def test_checkpoint_session_keeps_shared_config_offload_root(tmp_path):
@@ -117,14 +118,14 @@ def test_checkpoint_session_keeps_shared_config_offload_root(tmp_path):
         offload_to_disk(
             model=first_model,
             module=["model.layers.0.linear"],
-            disk_path=first.quantize_config.offload_to_disk_path,
+            disk_path=first.quantize_config.offload.path,
             force=True,
         )
 
     # Both models share the caller's config object; the first attempt must not
     # move its offload root into the first model's explicit checkpoint dir.
-    assert shared.offload_to_disk_path == str(tmp_path / "shared-offload")
-    first_root = Path(first.quantize_config.offload_to_disk_path)
+    assert shared.offload.path == str(tmp_path / "shared-offload")
+    first_root = Path(first.quantize_config.offload.path)
     assert first_root.is_relative_to(tmp_path / "first")
     torch.testing.assert_close(
         _resolved_weight(first_model, first.quantize_config),
@@ -151,7 +152,7 @@ def test_module_looper_rebinds_processor_to_private_config(tmp_path):
 
     assert processor.qcfg is model.quantize_config
     assert processor.qcfg is not shared
-    assert processor.qcfg.offload_to_disk_path.startswith(str(tmp_path / "shared-offload"))
+    assert processor.qcfg.offload.path.startswith(str(tmp_path / "shared-offload"))
 
 
 def test_checkpoint_looper_binds_processor_inside_attempt(tmp_path):
@@ -164,11 +165,11 @@ def test_checkpoint_looper_binds_processor_inside_attempt(tmp_path):
     with checkpoint_session(CheckpointConfig(path=tmp_path / "first"), model):
         ModuleLooper(model, processors=[processor])
         assert processor.qcfg is model.quantize_config
-        assert Path(processor.qcfg.offload_to_disk_path).is_relative_to(
+        assert Path(processor.qcfg.offload.path).is_relative_to(
             tmp_path / "first"
         )
 
-    assert shared.offload_to_disk_path == str(tmp_path / "shared-offload")
+    assert shared.offload.path == str(tmp_path / "shared-offload")
 
 
 def test_offload_bundles_do_not_cross_run_namespaces(tmp_path):
@@ -184,12 +185,12 @@ def test_offload_bundles_do_not_cross_run_namespaces(tmp_path):
         offload_to_disk(
             model=model,
             module=["model.layers.0.linear"],
-            disk_path=holder.quantize_config.offload_to_disk_path,
+            disk_path=holder.quantize_config.offload.path,
             force=True,
         )
         assert os.path.isfile(
             os.path.join(
-                holder.quantize_config.offload_to_disk_path,
+                holder.quantize_config.offload.path,
                 "model.layers.0.linear",
                 FILE_BACKED_NAME,
             )
@@ -209,7 +210,7 @@ def test_offload_bundles_do_not_cross_run_namespaces(tmp_path):
 def test_release_private_offload_root_removes_explicit_run_dir_only(tmp_path):
     shared = _shared_config(tmp_path)
     model = _dummy_qmodel(shared)
-    base = Path(shared.offload_to_disk_path)
+    base = Path(shared.offload.path)
     run_root = Path(bind_private_offload_root(model))
     sibling = base / "run-sibling"
     sibling.mkdir()
@@ -224,8 +225,8 @@ def test_release_private_offload_root_removes_explicit_run_dir_only(tmp_path):
 
 
 def test_release_private_offload_root_removes_auto_temp_run_dir(tmp_path):
-    config = QuantizeConfig(bits=4, group_size=32, offload_to_disk=True, device="cpu")
-    base = Path(config.offload_to_disk_path)
+    config = QuantizeConfig(bits=4, group_size=32, offload=OffloadConfig(enabled=True), placement=PlacementConfig(device="cpu"))
+    base = Path(config.offload.path)
     model = _dummy_qmodel(config)
 
     run_root = Path(bind_private_offload_root(model))
@@ -263,7 +264,7 @@ def test_rebinding_private_offload_root_releases_the_previous_run_dir(tmp_path):
     assert second_root != first_root
     assert not first_root.exists()
     assert second_root.is_dir()
-    assert model.quantize_config.offload_to_disk_path == str(second_root)
+    assert model.quantize_config.offload.path == str(second_root)
 
 
 def test_module_looper_failure_releases_private_run_dir(tmp_path, monkeypatch):
@@ -286,7 +287,7 @@ def test_module_looper_failure_releases_private_run_dir(tmp_path, monkeypatch):
     # (``LoopProcessor.release_run_workspace``), so the stub needs the hook.
     processor = ProcessorDouble(qcfg=shared, release_run_workspace=lambda: released.append(True))
     looper = ModuleLooper(model, processors=[processor])
-    run_root = Path(model.quantize_config.offload_to_disk_path)
+    run_root = Path(model.quantize_config.offload.path)
     assert run_root.is_dir()
 
     def fail(**_kwargs):

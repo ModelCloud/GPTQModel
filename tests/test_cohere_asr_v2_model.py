@@ -6,7 +6,16 @@ import pytest
 import torch
 from torch import nn
 
-from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, DtypeConfig, GPTQConfig, GPTQModel, PlacementConfig
+from gptqmodel import (
+    BACKEND,
+    AWQConfig,
+    CalibrationConfig,
+    DtypeConfig,
+    GPTQConfig,
+    GPTQModel,
+    OffloadConfig,
+    PlacementConfig,
+)
 from gptqmodel.models.auto import MODEL_MAP
 from gptqmodel.models.definitions.cohere_asr_v2 import CohereAsrV2QModel
 from gptqmodel.models.ports.cohere_asr_v2.modeling import CohereAsrV2Config, CohereAsrV2ForConditionalGeneration
@@ -115,7 +124,7 @@ def test_speech_quantization_roundtrip(tmp_path, config, method):
         "feature_extractor": {"feature_size": 16, "sampling_rate": 16000, "n_fft": 512, "win_length": 400,
                               "hop_length": 160, "preemphasis": 0.97, "max_audio_clip_s": 35},
     }))
-    cfg = method(bits=4, group_size=16, device="cpu", offload_to_disk=False)
+    cfg = method(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=False))
     wrapped = GPTQModel.load(str(tmp_path), quant=cfg, backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.bfloat16))
     data = {"input_features": torch.randn(1, 169, 16, dtype=torch.bfloat16),
             "attention_mask": torch.ones(1, 169, dtype=torch.bool),

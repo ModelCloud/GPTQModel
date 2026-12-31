@@ -338,12 +338,12 @@ Device telemetry can expose checkpoint preparation, validation, capture,
 commit, restoration, and failure events:
 
 ```python
-from gptqmodel import GPTQConfig, TelemetryConfig
+from gptqmodel import OffloadConfig, GPTQConfig, TelemetryConfig
 
 quant_config = GPTQConfig(
     bits=4,
     group_size=128,
-    offload_to_disk=True,
+    offload=OffloadConfig(enabled=True),
     telemetry=TelemetryConfig(device=True),
 )
 ```

@@ -19,7 +19,7 @@ from safetensors.torch import save_file
 from tokenizers import Tokenizer, models, pre_tokenizers
 from transformers import LlamaConfig, LlamaForCausalLM, PreTrainedTokenizerFast
 
-from gptqmodel import CalibrationConfig
+from gptqmodel import CalibrationConfig, OffloadConfig
 from gptqmodel.utils.model import load_weights
 from gptqmodel.utils.torch import release_pinned_host_cache
 from gptqmodel.weight_loader import Placement
@@ -142,7 +142,7 @@ def test_quantize_releases_pinned_host_cache(tmp_path, monkeypatch):
 
     model = GPTQModel.load(
         str(source),
-        quant=QuantizeConfig(bits=4, group_size=32, offload_to_disk=False),
+        quant=QuantizeConfig(bits=4, group_size=32, offload=OffloadConfig(enabled=False)),
         placement=PlacementConfig(device="cpu"),
         dtypes=DtypeConfig(compute=torch.float32),
     )

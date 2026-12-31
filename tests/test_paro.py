@@ -28,6 +28,7 @@ from module_tree.looper_doubles import ModelDouble
 import gptqmodel.looper.paro_processor as paro_processor_module
 import gptqmodel.utils.paro as paro_utils_module
 import gptqmodel.utils.paro_benchmark as paro_benchmark_module
+from gptqmodel import OffloadConfig
 from gptqmodel.looper.awq_processor import AWQProcessor
 from gptqmodel.looper.input_cache import InputCache
 from gptqmodel.looper.module_looper import _restrict_quant_devices_for_method
@@ -79,14 +80,14 @@ def _default_resolved_module_config(_module_name):
 def test_paro_quantize_config_dispatches_constructor():
     """Guard that Paro config fields survive direct construction."""
     cfg = QuantizeConfig(
-        quant_method=METHOD.PARO,
+        method=METHOD.PARO,
         format=FORMAT.PARO,
         bits=4,
         group_size=128,
         krot=8,
     )
 
-    assert cfg.quant_method == METHOD.PARO
+    assert cfg.method == METHOD.PARO
     assert cfg.format == FORMAT.PARO
     assert cfg.krot == 8
     # #5306: 128 rows cost +0.44% Llama-3.2-1B PPL even with the stage LRs
@@ -169,7 +170,7 @@ def test_paro_quantize_config_from_external_payload_round_trips():
     )
 
     assert isinstance(cfg, ParoConfig)
-    assert cfg.quant_method == METHOD.PARO
+    assert cfg.method == METHOD.PARO
     assert cfg.format == FORMAT.PARO
     assert cfg.krot == 8
     assert cfg.opt_rotation_epochs == 10
@@ -356,7 +357,7 @@ def test_paro_benchmark_config_preserves_opt_scope():
     """Benchmark helpers should propagate the requested optimization scope."""
     cfg = make_paro_config(dynamic={}, opt_scope="compute_block")
 
-    assert cfg.quant_method == METHOD.PARO
+    assert cfg.method == METHOD.PARO
     assert cfg.opt_scope == "compute_block"
     assert cfg.opt_gradient_checkpointing is False
 
@@ -3420,7 +3421,7 @@ def test_paro_processor_compute_block_scope_flushes_cuda_cache_between_groups(mo
     """Guard compute_block scope against carrying allocator cache forward between grouped passes when offload is on."""
 
     processor = object.__new__(ParoProcessor)
-    processor.qcfg = SimpleNamespace(opt_scope="compute_block", offload_to_disk=True)
+    processor.qcfg = SimpleNamespace(opt_scope="compute_block", offload=OffloadConfig(enabled=True))
     processor.fallback = True
     processor.lock = threading.Lock()
     processor.tasks = {}
@@ -6435,7 +6436,7 @@ def test_paro_config_rejects_asymmetric_quantization():
             bits=4,
             group_size=128,
             sym=False,
-            offload_to_disk=False,
+            offload=OffloadConfig(enabled=False),
         )
 
 
@@ -6445,7 +6446,7 @@ def test_paro_config_rejects_dynamic_asymmetric_override():
             bits=4,
             group_size=128,
             dynamic={"model.layers.0.self_attn.q_proj": {"sym": False}},
-            offload_to_disk=False,
+            offload=OffloadConfig(enabled=False),
         )
 
 
