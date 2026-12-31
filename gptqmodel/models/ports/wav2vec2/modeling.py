@@ -228,6 +228,9 @@ class Wav2Vec2Model(TypedModelBase):
         else:
             super()._init_weights(module)
 
+    def get_input_embeddings(self):
+        return None
+
     def feature_lengths(self, lengths):
         for kernel, stride in zip(self.config.conv_kernel, self.config.conv_stride, strict=True):
             lengths = (lengths - kernel) // stride + 1
