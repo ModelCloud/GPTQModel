@@ -71,6 +71,11 @@ class Wav2Vec2EncoderQModel(Wav2Vec2CTCQModel):
     modality = []
     module_tree = Wav2Vec2CTCQModel.module_tree[1:]
 
+    @classmethod
+    def get_base_modules(cls, model):
+        frontend = [name for name, _ in model.named_children() if name != "encoder"]
+        return frontend + super().get_base_modules(model)
+
 
 def wav2vec2_definition(architectures):
     if "Wav2Vec2Model" in (architectures or ()):
