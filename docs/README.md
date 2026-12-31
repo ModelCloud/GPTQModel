@@ -373,6 +373,7 @@ pages below document specific features, compatibility boundaries, and implementa
 - [Qronos first-column scratch](kernel-scratch-lifecycle.md#qronos-first-column-scratch)
 - [QQQ native activation quantization scratch](kernel-scratch-lifecycle.md#qqq-native-activation-quantization-scratch)
 - [QQQ higher-rank activation quantization scratch](kernel-scratch-lifecycle.md#qqq-higher-rank-activation-quantization-scratch)
+- [QQQ portable prefill activation-code chunks](kernel-scratch-lifecycle.md#qqq-portable-prefill-activation-code-chunks)
 - [QQQ small-batch reduce scratch](kernel-scratch-lifecycle.md#qqq-small-batch-reduce-scratch)
 - [QQQ unused prefill reduce scratch](kernel-scratch-lifecycle.md#qqq-unused-prefill-reduce-scratch)
 - [AVX512-BF16 INT4 recovery scratch](kernel-scratch-lifecycle.md#avx512-bf16-int4-recovery-scratch)
