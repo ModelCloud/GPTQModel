@@ -286,3 +286,13 @@ def test_audio_norm_checkpoint_alias():
         name = prefix + "post_attn_layernorm." + suffix
         assert checkpoint_key(prefix + "post_attention_layernorm." + suffix) == name
         assert checkpoint_key(name) == name
+
+
+@pytest.mark.parametrize("keep", [0, 2])
+def test_fun_asr_loss_respects_aligned_targets_and_accumulation_count(keep):
+    model = FunAsrNanoForConditionalGeneration(FunAsrNanoConfig(**tiny_config())).eval()
+    ids = torch.tensor([[1, 4, 5, 2]])
+    targets = torch.tensor([[4, 5, 2, -100]])[:, -keep:]
+    output = model(ids, labels=ids, shift_labels=targets, logits_to_keep=keep, num_items_in_batch=6)
+    expected = torch.nn.functional.cross_entropy(output.logits.transpose(1, 2), targets, reduction="sum") / 6
+    torch.testing.assert_close(output.loss, expected)

@@ -232,7 +232,9 @@ class FunAsrNanoForConditionalGeneration(TypedModelBase, GenerationMixin):
             cache=cache, use_cache=use_cache, return_dict=True, **kwargs,
         )
         logits = self.lm_head(slice_logits_to_keep(text.last_hidden_state, logits_to_keep))
-        loss = None if labels is None else self.loss_function(logits=logits, labels=labels, vocab_size=logits.shape[-1])
+        loss = None if labels is None else self.loss_function(
+            logits=logits, labels=labels, vocab_size=logits.shape[-1], **kwargs,
+        )
         return MultimodalCausalLMOutputWithPast(
             loss=loss, logits=logits, cache=text.cache, hidden_states=text.hidden_states,
             attentions=text.attentions, audio_outputs=audio,
