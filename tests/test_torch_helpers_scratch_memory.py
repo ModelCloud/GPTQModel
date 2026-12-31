@@ -828,3 +828,68 @@ def test_gptq_linear_empty_rows_and_columns(device):
     empty_layer = GPTQLinear(64, 0, 32, False).to(device)
     output = empty_layer(torch.zeros((2, 64), dtype=torch.float32, device=device))
     assert output.shape == (2, 0) and output.dtype == torch.float32
+
+
+@pytest.mark.parametrize("device", DEVICES)
+@pytest.mark.parametrize("shape", [(0, 64), (2, 0, 64)], ids=["rows", "batched"])
+def test_gptq_linear_empty_rows_preserves_shape_and_autograd(device, shape):
+    layer = GPTQLinear(64, 16, 32, True, checkpoint_format="gptq_v2").to(device)
+    layer.qweight.fill_(0x11111111)
+    layer.qzeros.zero_()
+    layer.scales.fill_(0.5)
+    with torch.no_grad():
+        layer.bias.zero_()
+
+    x = torch.empty(shape, dtype=torch.float32, device=device, requires_grad=True)
+    output = layer(x)
+    assert output.shape == (*shape[:-1], 16)
+    assert output.dtype == x.dtype and output.device == x.device
+    assert output.requires_grad
+    output.sum().backward()
+    assert x.grad is not None and x.grad.shape == x.shape and torch.equal(x.grad, torch.zeros_like(x))
+    assert layer.bias.grad is not None and layer.bias.grad.shape == (16,)
+    assert torch.equal(layer.bias.grad, torch.zeros_like(layer.bias))
+
+    control = torch.ones((2, 64), dtype=torch.float32, device=device)
+    control_output = layer(control)
+    expected = torch.full((2, 16), 32.0, dtype=torch.float32, device=device)
+    torch.testing.assert_close(control_output, expected, atol=0, rtol=0)
+
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_gptq_linear_empty_rows_validates_input_width(device):
+    layer = GPTQLinear(64, 16, 32, True, checkpoint_format="gptq_v2").to(device)
+    x = torch.empty((0, 63), dtype=torch.float32, device=device)
+    with pytest.raises(ValueError, match="64"):
+        layer(x)
+    x = torch.empty((2, 0, 65), dtype=torch.float32, device=device, requires_grad=True)
+    with pytest.raises(ValueError, match="64"):
+        layer(x)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA device mismatch check")
+def test_gptq_linear_empty_rows_validates_device():
+    layer = GPTQLinear(64, 16, 32, True, checkpoint_format="gptq_v2").cuda()
+    x = torch.empty((0, 64), dtype=torch.float32, device="cpu")
+    with pytest.raises(RuntimeError, match="same device"):
+        layer(x)
+
+
+@pytest.mark.parametrize("device", DEVICES)
+@pytest.mark.parametrize("shape", [(0, 512), (2, 0, 512)], ids=["rows", "batched"])
+def test_gptq_linear_empty_rows_bounds_scratch(device, shape):
+    layer = GPTQLinear(512, 4096, 128, True, checkpoint_format="gptq_v2").to(device)
+    layer.qweight.zero_()
+    layer.qzeros.zero_()
+    layer.scales.fill_(1)
+    x = torch.empty(shape, dtype=torch.float32, device=device)
+    def run():
+        with torch.no_grad():
+            return layer(x)
+
+    peak = _measure_peak_mib(
+        torch.device(device),
+        run,
+        (layer.qweight, layer.qzeros, layer.scales, layer.g_idx, x),
+    )
+    assert peak < 0.1, f"{device} empty-row GPTQLinear peak {peak:.1f} MiB"
