@@ -502,6 +502,16 @@ def project(
             del partials
         return result
 
+    # A single full tile may exceed the scratch budget for very wide layers.
+    # Mask its tail while retaining the original projection block and K splits.
+    if chunk_tokens < bm:
+        routes = [
+            (expert, row, min(row + chunk_tokens, end))
+            for expert, start, end in routes
+            for row in range(start, end, chunk_tokens)
+        ]
+        plan = torch.tensor(routes, dtype=torch.int32, device=x.device)
+        tasks = len(routes)
     tasks_per_chunk = max(1, chunk_tokens // bm)
     if tasks_per_chunk >= tasks:
         partials = torch.empty(

@@ -164,6 +164,14 @@ def test_gb10_chunked_project_matches_torch_oracle(
     # to compare directly against FP64.
     monkeypatch.setattr(ftq_gb10, "_PARTIAL_SCRATCH_BYTES", 2048)
     monkeypatch.setattr(ftq_gb10, "_REDUCE_SCRATCH_BYTES", 2048)
+    reduce = ftq_gb10._reduce
+
+    def check_scratch(partials, *args):
+        row_bytes = partials.size(0) * partials.size(1) * partials.size(3) * partials.element_size()
+        assert partials.nbytes <= max(ftq_gb10._PARTIAL_SCRATCH_BYTES, row_bytes)
+        return reduce(partials, *args)
+
+    monkeypatch.setattr(ftq_gb10, "_reduce", check_scratch)
     actual = ftq_gb10.project(
         x,
         payload,
