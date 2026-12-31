@@ -16404,7 +16404,8 @@ and outer cases use 1024/4096 and 16384x512 shapes:
 | `train_ost_transforms` 1 step, vocab 8192, seq 128, 2 layers FP32 | 34.2 -> **30.4** |
 
 The CPU `mse=2.4` case is unchanged because the CPU default MSE budget is
-already 16 MiB; the CUDA default is 256 MiB.
+already 16 MiB; at the time of that measurement the CUDA default was 256 MiB
+(it is now 32 MiB; see [Quantizer shrink-grid workspace](#quantizer-shrink-grid-workspace)).
 
 Scratch contract:
 
@@ -18214,6 +18215,114 @@ Audited without code changes:
   host internally materializes the same contiguous device temporary (measured
   32.0 MiB peak for an 8192 x 2048 FP16 strided slice either way).
 
+## Quantizer shrink-grid workspace
+
+`Quantizer.find_params` and `Quantizer.fit_weight` score the GPTQ/QQQ MSE
+shrink grid in [quantizer.py](../gptqmodel/quantization/quantizer.py). Two
+transient candidate planes remained after the helper pass:
+
+1. `_mse_shrink_grid` sized its `(chunk, rows, cols)` candidate work plane to
+   the device default. The old GPU default was 256 MiB, so a per-group weight
+   slice such as `8192 x 128` FP32 allocated up to 256 MiB while the slice
+   itself was 4 MiB.
+2. `_mse_normalizer` materialized a masked copy of the complete
+   `[n_candidates, rows]` grid (`isfinite & > 0`, `full_like(inf)` and
+   `where`) before reducing to one normalizer per row.
+
+The shrink grid now resolves an unset `grid_budget` to 16 MiB on CPU (unchanged)
+and 32 MiB on GPU; explicit budgets, including `0`, are preserved. The AWQ clip
+grid keeps its previous 16 MiB CPU / 256 MiB GPU default. `_mse_normalizer`
+folds the candidate axis in bounded chunks and masks one cloned chunk in place,
+so the masked candidate grid never exists beside `scales`. Candidate order, the
+strict first-minimum tie break, the power-of-two normalizer and the selected
+scale/zero remain bitwise identical. No persistent cache, environment switch or
+inference change is involved.
+
+```mermaid
+flowchart TD
+    subgraph OLD["Old: legacy 256 MiB GPU candidate chunk"]
+        A1["Quantizer.fit_weight"] --> B1["_mse_shrink_grid"]
+        B1 --> C1["chunk sized to 256 MiB default<br/>chunk x rows x cols plane"]
+        C1 --> D1["score candidates in one oversized plane"]
+        D1 --> E1["_mse_normalizer"]
+        E1 --> F1["isfinite & > 0 mask<br/>full_like(inf) and where copy"]
+        F1 --> G1["amax over the full candidate grid"]
+    end
+```
+
+```mermaid
+flowchart TD
+    subgraph NEW["New: bounded candidate and normalizer chunks"]
+        A2["Quantizer.fit_weight"] --> B2["_mse_shrink_grid"]
+        B2 --> C2["budget: 16 MiB CPU / 32 MiB GPU<br/>or explicit grid_budget"]
+        C2 --> D2["candidate chunk plane within budget"]
+        D2 --> E2["score candidates in candidate order"]
+        E2 --> F2["_mse_normalizer"]
+        F2 --> G2["candidate-axis chunks<br/>clone one chunk and mask in place"]
+        G2 --> H2["fold max into one per-row largest"]
+        H2 --> I2["same power-of-two normalizer"]
+        C2 -. "zero or tiny budget" .-> X1["single-candidate chunks"]
+        E2 -. "NaN objective" .-> X2["+inf; never selected"]
+    end
+    classDef failure fill:#fee2e2,stroke:#b91c1c,color:#7f1d1d
+    class X1,X2 failure
+```
+
+Measured with
+[scripts/bench_quantizer_grid_scratch.py](../scripts/bench_quantizer_grid_scratch.py)
+on base commit `e44873e51` and this change. The benchmark compares the legacy
+device default (256 MiB GPU, 16 MiB CPU) with the checkout default in one
+process using the alternating A/B protocol in `scripts/bench_ab.py`. CUDA runs
+used an idle RTX 4090 (`CUDA_VISIBLE_DEVICES=3`, nvidia-smi index 3, 1 MiB used
+and 0% utilization before the run; other GPUs were shared) with driver
+615.71.10, torch 2.15.0+cu132 and Python 3.14.4. CPU runs used four Torch
+threads on the shared AMD Eng Sample 100-000001458-01 host (640 logical CPUs,
+load average 88). Peak is the `TorchDispatchMode` live-storage peak (resident
+input excluded) on CPU and `torch.cuda.max_memory_allocated()` minus the
+pre-call allocation on CUDA. Latency is the alternating A/B median after
+warmup.
+
+| Scenario | Device | Peak before | Peak after | Median before | Median after |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 8192x128 FP32, 4-bit g128 symmetric fit | CUDA | 269.26 MiB | **36.42 MiB** | 8.37 ms | **3.63 ms** |
+| 11008x128 FP32, 2-bit asymmetric g128 fit | CUDA | 278.47 MiB | **42.14 MiB** | 29.76 ms | **11.13 ms** (noise 45%) |
+| 8192x128 FP32, 8-bit g128 symmetric fit | CUDA | 269.26 MiB | **36.42 MiB** | 7.31 ms | **3.18 ms** |
+| 4096x4096 FP32, 4-bit g=-1 symmetric fit | CUDA | 257.84 MiB | **65.55 MiB** | 126.25 ms | **84.22 ms** |
+| Strided col-major 8192x128 FP32, 4-bit g128 fit | CUDA | 269.26 MiB | **36.42 MiB** | 7.34 ms | **3.29 ms** |
+| 4096x128 FP32, 4-bit g128 symmetric fit | CPU | 18.21 MiB | 18.21 MiB | 18.50 ms | 18.44 ms (within noise) |
+| `_mse_normalizer` over 160x11008 FP32 candidate grid | CPU | 15.12 MiB | **0.66 MiB** | n/a | n/a |
+
+The GPU default therefore cuts the candidate plane by about 87-88% for the
+common grouped shapes and 75% for the whole-row case, while also avoiding the
+oversized-chunk cache thrash; the GPU fit is 1.5-2.7x faster in the measured
+shapes. The CPU default is intentionally unchanged at 16 MiB, so the full-fit
+peak and latency stay within noise; its candidate-grid normalizer no longer
+allocates the full masked copy. The selected scale, zero and code bounds match
+the explicit 256 MiB and 32 MiB budgets bitwise on CPU and CUDA, including
+2-bit asymmetric and strided inputs.
+
+Inference is untouched: no inference file changes in this diff. A packed
+`TorchLinear` 4096x4096 BF16 forward timed by
+[scripts/bench_calibration_inference.py](../scripts/bench_calibration_inference.py)
+on the same base and candidate checkouts gave M=1 0.04242 -> 0.04248 ms, M=8
+0.05151 -> 0.05134 ms and M=2048 0.56301 -> 0.56513 ms; all are within the
+`scripts/bench_ab.py --self-check` noise floor of 3.0% on that GPU.
+
+Scratch contract:
+
+- `MSEConfig.resolve_grid_budget_bytes(None, device)` resolves the shrink-grid
+  workspace to 16 MiB on CPU and 32 MiB on GPU. Explicit `grid_budget` values,
+  including `0`, are returned unchanged. The AWQ clip grid keeps
+  `resolve_budget_bytes`'s 16 MiB CPU / 256 MiB GPU defaults.
+- `_mse_shrink_grid` sizes its candidate chunk from the resolved budget; a
+  single candidate can exceed the target for very wide rows. Candidate order,
+  the strict first-minimum tie rule and NaN-to-`+inf` handling are unchanged.
+- `_mse_normalizer` folds the candidate axis in chunks of at most 256 KiB of
+  candidate-row elements, masks a clone of one chunk in place and never mutates
+  `scales`; the result is bitwise identical to the full-grid expression.
+- The selected grid, stored weights, code bounds and replay values are
+  unchanged; no persistent cache or inference state is added.
+
 ## Contracts
 
 - RTN row streaming keeps at most one bounded FP32 tile on CPU/CUDA; no full
@@ -18237,6 +18346,11 @@ Audited without code changes:
 - A ResComp original-weight snapshot uses the module dtype for FP16/BF16
   modules and promotes exactly at the per-column use site; the FP32 module
   path still clones FP32.
+- The GPTQ/QQQ shrink grid resolves an unset `grid_budget` to 16 MiB on CPU
+  and 32 MiB on GPU while preserving explicit budgets and the 256 MiB AWQ clip
+  default; candidate chunks remain ordered and bitwise identical, and the
+  per-row normalizer folds the candidate axis without a full masked candidate
+  grid or mutating its input.
 - SliM-LLM solver scratch keeps one FP32 working plane reused for the quantized
   weight, one SBA candidate plane, row-bounded SQC tau candidates, streaming
   uint8 packing and chunked finiteness checks; inference prefill chunks FP32

@@ -2733,13 +2733,17 @@ class MSEConfig:
     memory: the AWQ path sizes several scratch buffers independently, and a
     single candidate or minimum product tile can exceed the target.
 
-    ``None`` selects a device-derived default (16 MiB on CPU, 256 MiB on GPU);
-    ``0`` forces single-candidate chunking (and one-token product tiles for
-    AWQ). When the active caching allocator pins ``max_split_size_mb``, the AWQ
-    clip budget is additionally capped just below that size so its scratch
-    segments stay splittable; that cap only changes chunk sizes, never the
-    selected bounds. These settings only affect calibration-time scratch, never
-    the stored quantized weights.
+    ``None`` selects a device-derived default: the shrink grid uses 16 MiB on
+    CPU and 32 MiB on GPU, while the AWQ clip grid uses 16 MiB on CPU and
+    256 MiB on GPU. The shrink grid's GPU default fits the per-group candidate
+    plane in cache and measured faster than the larger 256 MiB chunk on an
+    RTX 4090 while keeping the selected grid bitwise identical. ``0`` forces
+    single-candidate chunking (and one-token product tiles for AWQ). When the
+    active caching allocator pins ``max_split_size_mb``, the AWQ clip budget is
+    additionally capped just below that size so its scratch segments stay
+    splittable; that cap only changes chunk sizes, never the selected bounds.
+    These settings only affect calibration-time scratch, never the stored
+    quantized weights.
     """
 
     norm: Optional[float] = field(
@@ -2791,13 +2795,20 @@ class MSEConfig:
 
     @staticmethod
     def resolve_budget_bytes(budget: Optional[int], device: torch.device) -> int:
-        """Resolve a byte budget; ``None`` uses the device default."""
+        """Resolve the AWQ clip-grid byte budget; ``None`` uses the device default."""
         if budget is None:
             budget = (16 if device.type == "cpu" else 256) << 20
         return budget
 
+    @staticmethod
+    def resolve_grid_budget_bytes(budget: Optional[int], device: torch.device) -> int:
+        """Resolve the GPTQ/QQQ shrink-grid byte budget; ``None`` uses the device default."""
+        if budget is None:
+            budget = (16 if device.type == "cpu" else 32) << 20
+        return budget
+
     def grid_budget_bytes(self, device: torch.device) -> int:
-        return self.resolve_budget_bytes(self.grid_budget, device)
+        return self.resolve_grid_budget_bytes(self.grid_budget, device)
 
     def clip_grid_budget_bytes(self, device: torch.device) -> int:
         return self.resolve_budget_bytes(self.clip_grid_budget, device)
