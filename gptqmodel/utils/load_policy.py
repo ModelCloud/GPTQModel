@@ -4,7 +4,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
@@ -26,8 +26,11 @@ class PlacementConfig:
     device: str | int | torch.device | Sequence[str | int | torch.device] | None = None
     plan: Placement | str | torch.device | Mapping[str, str | torch.device | Target] | None = None
     p2p: P2PConfig | None = None
+    compute_device_filter: Callable[[list[torch.device]], Sequence[torch.device]] | None = None
 
     def __post_init__(self):
+        if self.compute_device_filter is not None and not callable(self.compute_device_filter):
+            raise TypeError("PlacementConfig.compute_device_filter must be callable")
         if self.p2p is not None and not isinstance(self.p2p, P2PConfig):
             raise TypeError("PlacementConfig.p2p must be a P2PConfig")
 

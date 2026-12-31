@@ -97,10 +97,10 @@ class MiniCPMV4_6QModel(BaseQModel):
 
     def pre_quantize_generate_hook_start(self):
         language_model = self.model.model.language_model
-        self.shell_module_materialize(language_model.token_embedding, self.quantize_config.device)
-        self.shell_module_materialize(language_model.rotary_emb, self.quantize_config.device)
-        self.shell_module_materialize(self.model.model.vision_tower, self.quantize_config.device)
-        self.shell_module_materialize(self.model.model.merger, self.quantize_config.device)
+        self.shell_module_materialize(language_model.token_embedding, self.quantize_config.placement.device)
+        self.shell_module_materialize(language_model.rotary_emb, self.quantize_config.placement.device)
+        self.shell_module_materialize(self.model.model.vision_tower, self.quantize_config.placement.device)
+        self.shell_module_materialize(self.model.model.merger, self.quantize_config.placement.device)
 
     def pre_quantize_generate_hook_end(self):
         language_model = self.model.model.language_model

@@ -1695,7 +1695,7 @@ def resolve_pack_device(
     An unspecified target (``None``) keeps AUTO's accelerator preference.
     """
 
-    cfg_device = getattr(quantize_config, "device", None)
+    cfg_device = getattr(getattr(quantize_config, "placement", None), "device", None)
     if device is not None:
         assigned = device.to_torch_device() if isinstance(device, DEVICE) else torch.device(device)
         if assigned.type != "cpu":

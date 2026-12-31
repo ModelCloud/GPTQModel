@@ -36,6 +36,7 @@ from ..exllamav3.trellis import EXL3_CODEBOOK_MARKERS, HALF_RATES, Q4NX_RATES, R
 from ..utils.backend_config import RuntimeConfig
 from ..utils.checkpoint_paths import resolve_checkpoint_subfolder
 from ..utils.kernel import KernelConfig, resolve_kernel_config
+from ..utils.load_policy import PlacementConfig
 from ..utils.logger import setup_logger
 from ..utils.p2p import P2PConfig
 from ..utils.vptq import vptq_index_bits
@@ -7973,6 +7974,9 @@ def _lift_serialized_meta_fields(payload: Dict[str, Any]) -> Dict[str, Any]:
     for field_name in _SERIALIZED_META_FIELD_NAMES:
         if field_name not in lifted and field_name in meta_payload:
             lifted[field_name] = meta_payload.get(field_name)
+    if "p2p" in lifted:
+        peer = _normalize_p2p_config(lifted.pop("p2p"))
+        lifted.setdefault("placement", PlacementConfig(p2p=peer))
     return lifted
 
 
@@ -10089,7 +10093,7 @@ class BaseQuantizeConfig(metaclass=QuantizeConfigMeta):
     meta: Optional[Dict] = field(default=None)
 
     # normalized to DEVICE after passing to load()
-    device: Optional[Union[str, torch.device]] = field(default=None)
+    placement: PlacementConfig = field(default_factory=PlacementConfig)
 
     telemetry: Union[TelemetryConfig, Dict[str, Any]] = field(default_factory=TelemetryConfig)
 
@@ -10146,13 +10150,6 @@ class BaseQuantizeConfig(metaclass=QuantizeConfigMeta):
     # if calibration is insufficient, fallback to a simple quantization strategy
     fallback: Optional[Fallback] = field(default_factory=Fallback)
 
-    # Callback function to filter devices for compute-intensive stages (quantization and forwarding)
-    compute_device_filter: Optional[callable] = field(
-        default=None,
-        metadata={"help": "Callback function to filter devices for compute-intensive stages. Function signature: fn(devices: List) -> List. "
-                  "Example to exclude device 0: compute_device_filter=lambda devices: [d for d in devices if d.index != 0]"}
-    )
-
     # Device for storing calibration data during input capture
     calibration_data_device: Optional[Union[str, torch.device]] = field(
         default=None,
@@ -10164,17 +10161,6 @@ class BaseQuantizeConfig(metaclass=QuantizeConfigMeta):
         metadata={"help": "When multi-gpu is detected, we may data clone modules to each gpu for data parallelism "
         "to speed up quantization forwarding. This causes extra time spent (especially for MoE layers) and vram pressure, "
         "leading in some cases to slower forwarding or vram OOM"}
-    )
-
-    # Peer-to-peer policy for multi-GPU quantization and inference. Replaces the
-    # former GPTQMODEL_P2P* environment variables: `mode` ("auto"/"on"/"off"),
-    # `probe`, `probe_mib`, `min_gbps`, `min_ratio`, `use_torch_replicate`.
-    # `None` uses the P2PConfig defaults.
-    p2p: Optional[Union[P2PConfig, Dict[str, Any]]] = field(
-        default=None,
-        metadata={"help": "Peer-to-peer policy for multi-GPU quantization/inference. "
-                  "Pass P2PConfig(mode='auto'|'on'|'off', probe=..., min_gbps=..., min_ratio=..., "
-                  "use_torch_replicate=...) or an equivalent dict. None uses the defaults."},
     )
 
     runtime: Optional[RuntimeConfig] = field(
@@ -10595,7 +10581,10 @@ class BaseQuantizeConfig(metaclass=QuantizeConfigMeta):
         )
         self.gc_mode = _normalize_gc_mode(self.gc_mode)
         self.moe = _normalize_moe_config(self.moe)
-        self.p2p = _normalize_p2p_config(self.p2p)
+        if not isinstance(self.placement, PlacementConfig):
+            raise TypeError("QuantizeConfig.placement must be a PlacementConfig")
+        if self.placement.plan is not None:
+            raise ValueError("Quantization placement accepts a device pool, not a module plan")
         self._normalize_runtime_config()
 
         # Normalize calibration_data_device to canonical form if it's a specific device (not "balanced")
@@ -10959,7 +10948,7 @@ class BaseQuantizeConfig(metaclass=QuantizeConfigMeta):
                     normalized[key] = val
                 else:
                     normalized[key] = _normalize_format(val)
-            elif key in field_names or key == "codebook_format":
+            elif key in field_names or key in {"codebook_format", "p2p"}:
                 normalized[key] = val
             elif key in _SERIALIZED_LOADER_MARKERS:
                 # `gptqmodel.load_with` is a checkpoint marker, not an option.
@@ -10996,6 +10985,8 @@ class BaseQuantizeConfig(metaclass=QuantizeConfigMeta):
 
         meta_payload = normalized.get(META_FIELD)
         normalized = _lift_serialized_meta_fields(normalized)
+        if "p2p" in normalized:
+            normalized["placement"] = PlacementConfig(p2p=_normalize_p2p_config(normalized.pop("p2p")))
 
         # GPTQModel 5.4.x wrote `meta.gptaq` as a boolean and kept the
         # coefficient/device in sibling keys that have no config field of their
@@ -11171,7 +11162,7 @@ class BaseQuantizeConfig(metaclass=QuantizeConfigMeta):
 
         meta_payload["offload_to_disk"] = self.offload_to_disk
         meta_payload["telemetry"] = asdict(self.telemetry)
-        meta_payload["p2p"] = self.p2p.to_dict() if self.p2p is not None else None
+        meta_payload["p2p"] = self.placement.p2p.to_dict() if self.placement.p2p is not None else None
         # ``offload_to_disk_path`` is a local scratch directory chosen for this
         # process (often an auto-created ``/tmp/gptqmodel_*``). Publishing it in
         # a checkpoint makes the artifact machine-specific and leaks the
@@ -13250,7 +13241,7 @@ class OstQuantConfig(GPTQConfig):
                 f"{owner}: `smoother` is not supported; the OSTQuant stage owns the "
                 "weight transformation."
             )
-        if self.p2p is not None:
+        if self.placement.p2p is not None:
             raise ValueError(
                 f"{owner}: `p2p` is not supported; OSTQuant runs on a single device."
             )
@@ -17789,7 +17780,7 @@ class OmniQuantConfig(GPTQConfig):
                 "OmniQuantConfig: `lm_head` quantization is not supported; leave "
                 "`lm_head=False`."
             )
-        if self.p2p is not None:
+        if self.placement.p2p is not None:
             raise ValueError(
                 "OmniQuantConfig: `p2p` is not supported; OmniQuant runs on one device."
             )
@@ -17898,7 +17889,7 @@ class OmniQuantConfig(GPTQConfig):
             raise ValueError("OmniQuantConfig: `gsq_training` is not supported.")
         if self.offload_to_disk:
             raise ValueError("OmniQuantConfig: `offload_to_disk` is not supported.")
-        if self.p2p is not None:
+        if self.placement.p2p is not None:
             raise ValueError("OmniQuantConfig: `p2p` is not supported.")
         if self.adapter is not None:
             raise ValueError("OmniQuantConfig: EoRA adapter generation is not supported.")
@@ -19255,7 +19246,10 @@ class EXL3Config(PreProcessorConfig):
         )
         self.gc_mode = _normalize_gc_mode(self.gc_mode)
         self.moe = _normalize_moe_config(self.moe)
-        self.p2p = _normalize_p2p_config(self.p2p)
+        if not isinstance(self.placement, PlacementConfig):
+            raise TypeError("QuantizeConfig.placement must be a PlacementConfig")
+        if self.placement.plan is not None:
+            raise ValueError("Quantization placement accepts a device pool, not a module plan")
         self._normalize_runtime_config()
 
     def _update_meta_payload(self, meta_payload: Dict[str, Any]) -> None:

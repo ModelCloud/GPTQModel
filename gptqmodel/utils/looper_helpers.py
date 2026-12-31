@@ -278,7 +278,7 @@ def _resolve_device_ctx_target(dev) -> Optional[torch.device]:
     """Resolve a device-like value without pinning an indexless family to device 0.
 
     ``device_ctx`` only needs to make the right device *current*. Collapsing an
-    index-less family selector (``quantize_config.device`` holds the family) to
+    index-less family selector (``quantize_config.placement.device`` holds the family) to
     ``cuda:0`` would switch the thread's current device and create a primary
     context on GPU 0 even when the run excluded it (issue #4653).
     """
@@ -309,7 +309,7 @@ def device_ctx(dev: Optional[torch.device | "DEVICE" | str]):
     if target is None:
         raise ValueError("device_ctx received an invalid device")
 
-    # An index-less family selector (``quantize_config.device`` holds only the
+    # An index-less family selector (``quantize_config.placement.device`` holds only the
     # family) used to be collapsed to ``<type>:0``. That silently created the
     # default device's primary context, which claimed a GPU the run excluded
     # (issue #4653). Keep the old "select device 0" behaviour when that device

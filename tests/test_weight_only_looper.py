@@ -205,10 +205,10 @@ class _FakeProcessor:
     def quantize_module(self, module, *, device=None):
         self.quantized.append(module.full_name)
         self.quant_devices.append(device)
-        return SimpleNamespace(device=device if device is not None else self.qcfg.device)
+        return SimpleNamespace(placement=PlacementConfig(device=device if device is not None else self.qcfg.placement.device))
 
     def submodule_finalize(self, module, _model, *, qcfg=None):
-        self.finalized.append((module.full_name, getattr(qcfg, "device", None)))
+        self.finalized.append((module.full_name, qcfg.placement.device))
 
     def release_run_workspace(self):
         pass
@@ -650,7 +650,7 @@ def test_weight_only_looper_applies_compute_device_filter(monkeypatch):
         captured["candidates"] = list(candidates)
         return [candidates[1]]
 
-    qcfg.compute_device_filter = compute_device_filter
+    qcfg.placement = PlacementConfig(device="cuda", compute_device_filter=compute_device_filter)
     monkeypatch.setattr(weight_only_looper_module, "select_forward_devices", lambda _device: devices)
 
     looper = WeightOnlyLooper(model=_FakeQModel(qcfg), processor=_FakeProcessor(qcfg))
@@ -761,7 +761,7 @@ def test_weight_only_quantize_subset_drains_workers_after_a_failure(monkeypatch)
         del device
         if module.name == "linear_a":
             raise RuntimeError("quantize failed")
-        return module, SimpleNamespace(device="cpu")
+        return module, SimpleNamespace(placement=PlacementConfig(device="cpu"))
 
     looper._quantize_named_module = fake_quantize
     monkeypatch.setattr(weight_only_looper_module.DEVICE_THREAD_POOL, "submit", fake_submit)
@@ -783,8 +783,8 @@ def test_weight_only_finalize_subset_drains_workers_after_a_failure(monkeypatch)
 
     named = [_named_linear("linear_a"), _named_linear("linear_b")]
     modules = [
-        (named[0], SimpleNamespace(device="cuda:0")),
-        (named[1], SimpleNamespace(device="cuda:1")),
+        (named[0], SimpleNamespace(placement=PlacementConfig(device="cuda:0"))),
+        (named[1], SimpleNamespace(placement=PlacementConfig(device="cuda:1"))),
     ]
     futures = []
 

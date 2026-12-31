@@ -796,7 +796,7 @@ def run_layer_stage(
         cur_layer_device = get_device(module)
         if getattr(cur_layer_device, "type", None) == "meta":
             # Lazy shell layers can stay meta until a later subset stage materializes them.
-            cur_layer_device = normalize_device_like(looper.gptq_model.quantize_config.device) or CPU
+            cur_layer_device = normalize_device_like(looper.gptq_model.quantize_config.placement.device) or CPU
         full = find_modules(
             module,
             name=embedding_module_name or (looper.gptq_model.lm_head if is_lm_head_module else ""),
@@ -921,7 +921,7 @@ def run_layer_stage(
                     cur_layer_device = get_device(module)
                     if getattr(cur_layer_device, "type", None) == "meta":
                         cur_layer_device = normalize_device_like(
-                            looper.gptq_model.quantize_config.device
+                            looper.gptq_model.quantize_config.placement.device
                         ) or CPU
             if durable_progress_logs:
                 log.info(
@@ -1094,7 +1094,7 @@ def run_layer_stage(
                     cur_layer_device = get_device(module)
                     if getattr(cur_layer_device, "type", None) == "meta":
                         cur_layer_device = normalize_device_like(
-                            looper.gptq_model.quantize_config.device
+                            looper.gptq_model.quantize_config.placement.device
                         ) or CPU
 
             # When dynamic exclusions remove every tracked module from a layer,

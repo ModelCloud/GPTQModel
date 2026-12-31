@@ -16,6 +16,7 @@ import threading
 import time
 import weakref
 from contextlib import nullcontext
+from dataclasses import replace
 from functools import partial, wraps
 from importlib import import_module
 from importlib.metadata import PackageNotFoundError, version
@@ -31,6 +32,7 @@ from gptqmodel.kernel_capabilities import KERNEL_TRAIT
 from .. import _model_global_state
 from ..utils.artifact_security import UnsafeModelArtifactError, validate_checkpoint_artifacts
 from ..utils.kernel import KernelConfig, configure_kernel
+from ..utils.load_policy import PlacementConfig
 from ..utils.loading import _compile_keep_in_fp32_matcher
 from ..utils.modelscope import ensure_modelscope_available
 from ..utils.p2p import P2PConfig, configure_p2p
@@ -949,6 +951,36 @@ def _explicit_requested_devices(
     if validate_families:
         selector_device_family(targets)  # validate every selected family/capability
     return concrete
+
+
+def _quantization_placement(request: PlacementConfig, device=None) -> PlacementConfig:
+    """Bind the selected ordinals once so prewarm and both loopers use the same pool."""
+    configured = request.device
+    if configured is not None and device is not None:
+        raise ValueError("Specify one device pool on placement or quant.placement")
+    selector = resolve_accel_device(configured if configured is not None else device)
+    if selector is None:
+        return request
+    targets = _explicit_requested_devices(
+        selector if isinstance(selector, (tuple, list)) else (selector,), validate_families=False,
+    )
+    if not targets:
+        return replace(request, device=normalize_device(selector if not isinstance(selector, (tuple, list)) else selector[0]))
+    requested = list(targets)
+    if request.compute_device_filter is not None:
+        allowed = {str(target) for target in request.compute_device_filter(list(requested))}
+        requested = [target for target in requested if str(target) in allowed]
+        if not requested:
+            raise ValueError("compute_device_filter excluded the entire requested device pool")
+    selected = {str(target) for target in requested}
+
+    def restrict(candidates):
+        filtered = [target for target in candidates if str(target) in selected]
+        if not filtered:
+            raise ValueError("No requested quantization devices are available")
+        return filtered
+
+    return replace(request, device=normalize_device(requested[0]), compute_device_filter=restrict)
 
 
 def _explicit_layerwise_devices(device) -> Optional[List[str]]:
@@ -3420,7 +3452,8 @@ def ModelLoader(cls):
         backend, kernel = resolve_quantize_backend(backend, quantize_config, kernel, runtime)
         if p2p is not None and quantize_config is not None:
             # The loopers read this field and install it before enabling peers.
-            quantize_config.p2p = P2PConfig(**p2p) if isinstance(p2p, dict) else p2p
+            peer = P2PConfig(**p2p) if isinstance(p2p, dict) else p2p
+            quantize_config.placement = replace(quantize_config.placement, p2p=peer)
 
         default_dtype_before = _default_dtype_outside_construction()
 
@@ -3492,7 +3525,7 @@ def ModelLoader(cls):
 
         if dtype is None or dtype == "auto" or not isinstance(dtype, torch.dtype):
             dtype_device = selector_device_family(resolved_device)
-            if isinstance(quantize_config, BaseQuantizeConfig) and quantize_config.device is not None:
+            if isinstance(quantize_config, BaseQuantizeConfig) and quantize_config.placement.device is not None:
                 # The dense source is materialized on CPU and each layer is
                 # moved to the quantization device for calibration, so an
                 # auto-selected dtype must follow that device rather than the
@@ -3501,7 +3534,7 @@ def ModelLoader(cls):
                 # non-quantized weights in the host's dtype (fp16 on MPS) and
                 # a CPU reload resolves a different one (bf16), breaking an
                 # exact dtype-preserving round trip.
-                dtype_device = selector_device_family(normalize_device(quantize_config.device))
+                dtype_device = selector_device_family(normalize_device(quantize_config.placement.device))
             dtype = auto_dtype(config=config, device=dtype_device)
 
         # Resolve fp16-only AWQ kernels (the GEMV layouts) before the shell
@@ -3521,7 +3554,7 @@ def ModelLoader(cls):
             set_config_dtype(config, dtype)
 
         if attn is not None:
-            target = getattr(quantize_config, "device", None)
+            target = getattr(getattr(quantize_config, "placement", None), "device", None)
             _validate_attn_target(attn, config, normalize_device(target) if target is not None else resolved_device, dtype)
 
         # Do this before tokenizer/model construction so an unsupported target
@@ -3529,8 +3562,8 @@ def ModelLoader(cls):
         if isinstance(quantize_config, BaseQuantizeConfig):
             requested_quant_device = (
                 auto_select_device(None, None)
-                if quantize_config.device is None
-                else normalize_device(quantize_config.device)
+                if quantize_config.placement.device is None
+                else normalize_device(quantize_config.placement.device)
             )
             configure_native_floatx_source_quantization(
                 config,
@@ -3681,10 +3714,6 @@ def ModelLoader(cls):
 
         quantize_config.calculate_bits_per_weight()
 
-        if quantize_config.device is not None:
-            if device is not None or placement is not None:
-                raise AttributeError("Passing device or placement is not allowed when QuantizeConfig.device is set. Non-quantized model is always loaded as cpu. Please set QuantizeConfig.device for accelerator used in quantization or do not set for auto-selection.")
-
         if quantize_config.desc_act not in cls.supports_desc_act:
             raise ValueError(f"{cls} only supports desc_act={cls.supports_desc_act}, "
                              f"but quantize_config.desc_act is {quantize_config.desc_act}.")
@@ -3699,27 +3728,8 @@ def ModelLoader(cls):
 
         check_versions(cls, cls.require_pkgs)
 
-        # normalize and auto select quantization device is not passed
-        if quantize_config.device is None:
-            # A quantization pool may span compute capabilities; the
-            # single-capability rule only guards inference kernel selection
-            # (#4875).
-            requested_devices = _explicit_requested_devices(
-                device, validate_families=False
-            )
-            # `quantize_config.device` only carries an accelerator family
-            # (ordinals are stripped by `normalize_device`), so an explicit
-            # device list is expressed through the compute filter.
-            quantize_config.device = auto_select_device(None, None)
-            if requested_devices is not None and quantize_config.compute_device_filter is None:
-                wanted = {str(target) for target in requested_devices}
-                quantize_config.compute_device_filter = (
-                    lambda devices, _wanted=wanted: [
-                        target for target in devices if str(target) in _wanted
-                    ]
-                )
-        else:
-            quantize_config.device = normalize_device(quantize_config.device)
+        if quantize_config.placement.device is None:
+            quantize_config.placement = replace(quantize_config.placement, device=auto_select_device(None, None))
 
         # enforce some values despite user specified. The non-quantized
         # source always loads on CPU (Transformers' default; GPT-QModel

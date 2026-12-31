@@ -98,7 +98,7 @@ class UnlimitedOCRQModel(BaseQModel):
 
     def pre_quantize_generate_hook_start(self):
         super().pre_quantize_generate_hook_start()
-        self._move_direct_parameters(self.quantize_config.device)
+        self._move_direct_parameters(self.quantize_config.placement.device)
         self._restore_vision_position_ids(self.model.model)
 
     @staticmethod

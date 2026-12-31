@@ -79,7 +79,7 @@ class HunYuanVLQModel(BaseQModel):
 
     def _materialize_module(self, parent, name: str, module_path: str):
         module = getattr(parent, name)
-        target_device = normalize_device_like(self.quantize_config.device) or CPU
+        target_device = normalize_device_like(self.quantize_config.placement.device) or CPU
         setattr(
             parent,
             name,

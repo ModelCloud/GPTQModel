@@ -91,7 +91,7 @@ from ..utils.torch import torch_empty_cache  # noqa: E402
 from ._const import normalize_device  # noqa: E402
 from ..utils.looper_helpers import normalize_device_like, select_forward_devices  # noqa: E402
 from .base import BaseQModel  # noqa: E402
-from .loader import _explicit_requested_devices, native_floatx_source_format  # noqa: E402
+from .loader import _explicit_requested_devices, _quantization_placement, native_floatx_source_format  # noqa: E402
 from .definitions.afmoe import AfMoeQModel  # noqa: E402
 from .definitions.agnes import AgnesQModel  # noqa: E402
 from .definitions.apertus import Apertus1p5QModel, Apertus1p5TextQModel, ApertusQModel  # noqa: E402
@@ -1558,7 +1558,7 @@ def _quantize_warmup_devices(quantize_config, device) -> Optional[List[torch.dev
     """Concrete accelerators this load may warm, or ``None`` for the old pool.
 
     The loopers narrow the quantization/forward pool with
-    ``quantize_config.compute_device_filter``, but the eager linalg warmup and
+    ``quantize_config.placement.compute_device_filter``, but the eager linalg warmup and
     the quantize/linear prewarms were resolved from the ``device=``/``placement=``
     load kwargs alone. A caller who excluded a GPU through the documented filter
     therefore still warmed that GPU, which created a full context there and
@@ -1576,12 +1576,12 @@ def _quantize_warmup_devices(quantize_config, device) -> Optional[List[torch.dev
 
     # The quantization pool may span compute capabilities (#4875).
     explicit_devices = _explicit_requested_devices(device, validate_families=False)
-    compute_device_filter = getattr(quantize_config, "compute_device_filter", None)
+    compute_device_filter = getattr(getattr(quantize_config, "placement", None), "compute_device_filter", None)
     if explicit_devices is None and compute_device_filter is None:
         return None
 
     base_device = None
-    configured = getattr(quantize_config, "device", None)
+    configured = getattr(getattr(quantize_config, "placement", None), "device", None)
     if configured is not None:
         base_device = normalize_device_like(configured)
     elif explicit_devices:
@@ -1902,10 +1902,18 @@ class GPTQModel:
         if isinstance(quantize_config, Dict):
             quantize_config = QuantizeConfig(**quantize_config)
         if quantize_config is not None:
-            if p2p is not None and quantize_config.p2p is not None and p2p != quantize_config.p2p:
+            configured = getattr(quantize_config, "placement", PlacementConfig())
+            if p2p is not None and configured.p2p is not None and p2p != configured.p2p:
                 raise ValueError("Conflicting P2P settings on placement and quant")
-            p2p = p2p or quantize_config.p2p
-            quantize_config.p2p = p2p
+            if request.compute_device_filter is not None and configured.compute_device_filter is not None:
+                raise ValueError("Specify compute_device_filter once")
+            p2p = p2p or configured.p2p
+            quantize_config.placement = _quantization_placement(PlacementConfig(
+                device=configured.device, p2p=p2p,
+                compute_device_filter=request.compute_device_filter or configured.compute_device_filter,
+            ), device)
+        elif request.compute_device_filter is not None:
+            raise ValueError("compute_device_filter requires quantization")
         # Source definitions resolve the original options against the quantization config.
         requested_backend = backend
         backend, kernel = resolve_quantize_backend(backend, quantize_config, runtime=runtime)

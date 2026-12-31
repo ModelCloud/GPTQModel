@@ -206,7 +206,7 @@ class ForwardExecutor:
         """Apply `compute_device_filter` to the forward device pool, preserving order."""
 
         quant_config = getattr(self.looper.gptq_model, "quantize_config", None)
-        compute_device_filter = getattr(quant_config, "compute_device_filter", None)
+        compute_device_filter = getattr(getattr(quant_config, "placement", None), "compute_device_filter", None)
         if compute_device_filter is None:
             return list(devices)
 

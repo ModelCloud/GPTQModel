@@ -158,7 +158,7 @@ class LFM3QModel(BaseQModel):
         if rotary is None:
             return None
         if get_device(rotary).type == "meta":
-            return self.shell_module_materialize(rotary, self.quantize_config.device)
+            return self.shell_module_materialize(rotary, self.quantize_config.placement.device)
         return rotary
 
     def _position_embeddings_for_replay(self, layer_type, hidden_states, position_ids, target_device):
@@ -271,9 +271,9 @@ class LFM3QModel(BaseQModel):
 
     def pre_quantize_generate_hook_start(self):
         language_model = self._language_model()
-        self.shell_module_materialize(language_model.token_embedding, self.quantize_config.device)
-        self.shell_module_materialize(language_model.rotary_emb, self.quantize_config.device)
-        self.shell_module_materialize(language_model.embedding_norm, self.quantize_config.device)
+        self.shell_module_materialize(language_model.token_embedding, self.quantize_config.placement.device)
+        self.shell_module_materialize(language_model.rotary_emb, self.quantize_config.placement.device)
+        self.shell_module_materialize(language_model.embedding_norm, self.quantize_config.placement.device)
         super().pre_quantize_generate_hook_start()
 
 

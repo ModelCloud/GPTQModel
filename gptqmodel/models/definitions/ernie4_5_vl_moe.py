@@ -116,9 +116,9 @@ class Ernie4_5_VLMoeQModel(BaseQModel):
         if module is None:
             return
         if "_checkpoint_source_lock" not in self.__dict__ and "shell_module_materialize" not in self.__dict__:
-            setattr(parent, attr_name, move_to(module, device=self.quantize_config.device))
+            setattr(parent, attr_name, move_to(module, device=self.quantize_config.placement.device))
             return
-        setattr(parent, attr_name, self.shell_module_materialize(module, self.quantize_config.device))
+        setattr(parent, attr_name, self.shell_module_materialize(module, self.quantize_config.placement.device))
 
     def _release_module(self, parent, attr_name: str, *, disk: bool = False):
         module = getattr(parent, attr_name, None)

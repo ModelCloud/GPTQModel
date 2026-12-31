@@ -140,18 +140,18 @@ class BaseQwen2_5_OmniGPTQ(OmniThinkerCheckpointLayoutMixin, BaseQModel):
 
         text_model = thinker_text_model(self.model)
         mm_model = thinker_multimodal_model(self.model)
-        self.shell_module_materialize(text_model.token_embedding, self.quantize_config.device)
-        self.shell_module_materialize(mm_model.visual, self.quantize_config.device)
-        self.shell_module_materialize(mm_model.audio_tower, self.quantize_config.device)
-        self.shell_module_materialize(mm_model.visual.rotary_pos_emb, self.quantize_config.device)
-        self.shell_module_materialize(text_model.rotary_emb, self.quantize_config.device)
+        self.shell_module_materialize(text_model.token_embedding, self.quantize_config.placement.device)
+        self.shell_module_materialize(mm_model.visual, self.quantize_config.placement.device)
+        self.shell_module_materialize(mm_model.audio_tower, self.quantize_config.placement.device)
+        self.shell_module_materialize(mm_model.visual.rotary_pos_emb, self.quantize_config.placement.device)
+        self.shell_module_materialize(text_model.rotary_emb, self.quantize_config.placement.device)
         if hasattr(self.model, "talker"):
-            self.shell_module_materialize(self.model.talker, self.quantize_config.device)
+            self.shell_module_materialize(self.model.talker, self.quantize_config.placement.device)
         if hasattr(self.model, "token2wav"):
-            self.shell_module_materialize(self.model.token2wav, self.quantize_config.device)
+            self.shell_module_materialize(self.model.token2wav, self.quantize_config.placement.device)
         for layer in text_model.layers:
             if hasattr(layer.self_attn, "rotary_emb"):
-                self.shell_module_materialize(layer.self_attn.rotary_emb, self.quantize_config.device)
+                self.shell_module_materialize(layer.self_attn.rotary_emb, self.quantize_config.placement.device)
 
     def pre_quantize_generate_hook_end(self):
         text_model = thinker_text_model(self.model)

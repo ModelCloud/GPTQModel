@@ -451,7 +451,7 @@ def _torch_cuda_device(value: object) -> Optional[torch.device]:
 def _quantize_vram_devices(quantize_config: object = None) -> List[torch.device]:
     """Concrete CUDA devices whose peak counters describe this quantization run.
 
-    `quantize_config.device` names an accelerator family only (ordinals are
+    `quantize_config.placement.device` names an accelerator family only (ordinals are
     stripped by `normalize_device`), so the concrete devices are resolved from
     the same pool the loopers use: every visible device of that family, narrowed
     by `compute_device_filter` when the caller set one. A CPU run resolves to an
@@ -460,7 +460,7 @@ def _quantize_vram_devices(quantize_config: object = None) -> List[torch.device]
 
     if quantize_config is None or not torch.cuda.is_available():
         return []
-    raw_device = getattr(quantize_config, "device", None)
+    raw_device = getattr(getattr(quantize_config, "placement", None), "device", None)
     if raw_device is None:
         # Auto selection on a CUDA host resolves to CUDA; keep reporting it.
         family_type = "cuda"
@@ -477,7 +477,7 @@ def _quantize_vram_devices(quantize_config: object = None) -> List[torch.device]
         return []
 
     candidates: List[object] = [torch.device("cuda", index) for index in range(device_count)]
-    compute_device_filter = getattr(quantize_config, "compute_device_filter", None)
+    compute_device_filter = getattr(getattr(quantize_config, "placement", None), "compute_device_filter", None)
     if compute_device_filter is not None:
         try:
             filtered = compute_device_filter(candidates)
@@ -1252,7 +1252,7 @@ def _kernel_supports_device(kernel, device) -> bool:
 def select_in_session_quant_linear(qcfg, device, backend=BACKEND.AUTO):
     """Select a quant-linear kernel that can execute on the final device.
 
-    ``quantize()`` selects its packing kernel from ``quantize_config.device``,
+    ``quantize()`` selects its packing kernel from ``quantize_config.placement.device``,
     which may be an accelerator while the finished layers live on CPU. Resolve
     the same method/format for the device the model actually occupies instead
     of reusing the calibration-time choice. ``backend`` narrows the selection
@@ -1278,7 +1278,7 @@ def select_in_session_quant_linear(qcfg, device, backend=BACKEND.AUTO):
 def _backend_can_pack(backend, qcfg, format_code, quant_method) -> bool:
     """Whether the packing selector accepts an inherited backend for this config."""
 
-    device = normalize_device(qcfg.device)
+    device = normalize_device(qcfg.placement.device)
     try:
         kernel = select_quant_linear(
             bits=qcfg.runtime_bits,
@@ -1322,7 +1322,7 @@ def resolve_pack_backend(retained_backend, backend, qcfg, format_code, quant_met
 
 
 def _quant_device_type(device) -> str:
-    """Torch runtime type of ``quantize_config.device`` (``DEVICE.ROCM`` -> ``"cuda"``)."""
+    """Torch runtime type of ``quantize_config.placement.device`` (``DEVICE.ROCM`` -> ``"cuda"``)."""
 
     if isinstance(device, (DEVICE, torch.device)):
         return device.type
@@ -1373,7 +1373,7 @@ def default_pack_backend(qcfg, format_code, export_quant_method) -> BACKEND:
     for other targets.
     """
 
-    device_type = _quant_device_type(qcfg.device)
+    device_type = _quant_device_type(qcfg.placement.device)
     if export_quant_method == METHOD.AWQ:
         if device_type == "npu" and format_code != FORMAT.GEMM:
             raise ValueError(
@@ -1397,7 +1397,7 @@ def default_pack_backend(qcfg, format_code, export_quant_method) -> BACKEND:
     if qcfg.method == METHOD.MACAQ:
         from ..utils.macaq_triton import triton_mxfp4_available
 
-        if device_type in ("cuda", "rocm") and triton_mxfp4_available(qcfg.device):
+        if device_type in ("cuda", "rocm") and triton_mxfp4_available(qcfg.placement.device):
             return BACKEND.MACAQ_TRITON
         return BACKEND.MACAQ_TORCH
     if qcfg.method == METHOD.NVFP4:
@@ -3542,10 +3542,10 @@ class BaseQModel(nn.Module):
         quantize_config = getattr(self, "quantize_config", None)
         free_bytes = None
         try:
-            device = normalize_device_like(getattr(quantize_config, "device", None))
+            device = normalize_device_like(getattr(getattr(quantize_config, "placement", None), "device", None))
             if device is not None and device.type == "cuda":
                 devices = select_forward_devices(device)
-                compute_filter = getattr(quantize_config, "compute_device_filter", None)
+                compute_filter = getattr(getattr(quantize_config, "placement", None), "compute_device_filter", None)
                 if compute_filter is not None:
                     devices = compute_filter(devices)
                 free_bytes = min(torch.cuda.mem_get_info(target.index)[0] for target in devices)
@@ -3921,10 +3921,10 @@ class BaseQModel(nn.Module):
             ):
                 raise ValueError("EXL3 q4nx quantization requires NVIDIA CUDA.")
 
-            if _quant_device_type(self.quantize_config.device) != "cuda":
+            if _quant_device_type(self.quantize_config.placement.device) != "cuda":
                 raise ValueError("EXL3 quantization requires a CUDA/HIP quantization device.")
         else:
-            pack_device = self.quantize_config.device
+            pack_device = self.quantize_config.placement.device
             pack_activation_dtype = None
             if export_quant_method == METHOD.QQQ:
                 pack_activation_dtype = getattr(self.model, "dtype", None)
@@ -4134,8 +4134,8 @@ class BaseQModel(nn.Module):
 
             # MPS does not support float64.
             rotation_device = (
-                as_torch_device(self.quantize_config.device)
-                if self.quantize_config.device is not None
+                as_torch_device(self.quantize_config.placement.device)
+                if self.quantize_config.placement.device is not None
                 else None
             )
             if rotation_device is not None and rotation_device.type == "mps":
@@ -4239,7 +4239,7 @@ class BaseQModel(nn.Module):
             from ..quantization.gptq import native_correction_precision
 
             precision_context = native_correction_precision(
-                as_torch_device(self.quantize_config.device or CPU)
+                as_torch_device(self.quantize_config.placement.device or CPU)
             )
         with blas_context, precision_context:
             if is_ostquant:
@@ -4766,13 +4766,13 @@ class BaseQModel(nn.Module):
         # quantization device unset. Requantization still needs a concrete
         # device for kernel selection and calibration replay.
         quantize_config = getattr(self, "quantize_config", None)
-        if quantize_config is not None and quantize_config.device is None:
+        if quantize_config is not None and quantize_config.placement.device is None:
             input_endpoint = self.get_input_embeddings()
             endpoint = input_endpoint if input_endpoint is not None else self.get_output_embeddings()
             endpoint_device = get_device(endpoint) if endpoint is not None else get_device(self.model)
             if endpoint_device.type == "meta":
                 endpoint_device = CPU
-            quantize_config.device = normalize_device(endpoint_device)
+            quantize_config.placement = dataclasses.replace(quantize_config.placement, device=normalize_device(endpoint_device))
 
         # A requantized endpoint is rebuilt on CPU during packing, and its
         # scales keep the checkpoint dtype (FP16 for GPTQ). Record what each
@@ -5121,7 +5121,7 @@ class BaseQModel(nn.Module):
                 token_id = resolve_sink_token_id(self.tokenizer, policy.token_id)
                 if token_id is not None and token_id not in exclude_token_ids:
                     exclude_token_ids.append(token_id)
-            device = as_torch_device(self.quantize_config.device or CPU)
+            device = as_torch_device(self.quantize_config.placement.device or CPU)
             resident_devices = {
                 tensor.device
                 for tensor in itertools.chain(self.model.parameters(), self.model.buffers())
@@ -5366,7 +5366,7 @@ class BaseQModel(nn.Module):
                 "the model is still on the meta device."
             )
 
-        configured = qcfg.device
+        configured = qcfg.placement.device
         if configured is not None and str(configured).strip().lower() not in (
             "",
             "auto",
@@ -6759,7 +6759,7 @@ class BaseQModel(nn.Module):
             parent, name = get_module_parent(self.model, path)
             module = self.shell_module_materialize(
                 getattr(parent, name),
-                self.quantize_config.device,
+                self.quantize_config.placement.device,
                 module_path=path,
             )
             setattr(parent, name, module)
@@ -7495,7 +7495,7 @@ class BaseQModel(nn.Module):
     def _pre_quantize_device(self) -> torch.device:
         """Concrete device on which `pre_quantize` stages one layer.
 
-        ``quantize_config.device`` carries only the accelerator family (the
+        ``quantize_config.placement.device`` carries only the accelerator family (the
         loader strips ordinals through ``normalize_device``), so resolving it
         directly yields the index-less family device, i.e. the *current*
         device (cuda:0). A caller who restricted the run through
@@ -7504,11 +7504,11 @@ class BaseQModel(nn.Module):
         (issue #4233). Follow the same filtered pool the loopers use.
         """
 
-        base_device = normalize_device_like(getattr(self.quantize_config, "device", None))
+        base_device = normalize_device_like(getattr(getattr(self.quantize_config, "placement", None), "device", None))
         if base_device is None:
             return CPU
         devices = select_forward_devices(base_device)
-        compute_device_filter = getattr(self.quantize_config, "compute_device_filter", None)
+        compute_device_filter = getattr(getattr(self.quantize_config, "placement", None), "compute_device_filter", None)
         if compute_device_filter is not None:
             filtered = compute_device_filter(devices)
             # The loopers keep the full pool when the filter rejects everything.
@@ -7542,7 +7542,7 @@ class BaseQModel(nn.Module):
             return self._materialize_pre_quantize_module(
                 module, device=self._pre_quantize_staging_device(), module_path=module_path,
             )
-        if current_device == CPU and self.quantize_config.device != CPU:
+        if current_device == CPU and self.quantize_config.placement.device != CPU:
             return move_to(module, device=self._pre_quantize_staging_device())
         return module
 

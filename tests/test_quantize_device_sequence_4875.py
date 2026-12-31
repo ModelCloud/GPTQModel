@@ -110,10 +110,25 @@ def test_mixed_generation_sequence_loads_for_quantization(tmp_path):
         placement=PlacementConfig(device=(0, 1)),
     )
 
-    assert model.quantize_config.compute_device_filter is not None
+    assert model.quantize_config.placement.compute_device_filter is not None
     wanted = {
-        str(target) for target in model.quantize_config.compute_device_filter(
+        str(target) for target in model.quantize_config.placement.compute_device_filter(
             [torch.device("cuda:0"), torch.device("cuda:1"), torch.device("cuda:2")]
         )
     }
     assert wanted == {"cuda:0", "cuda:1"}
+
+
+def test_pool_intersection_is_shared_by_warmup_and_quantization(monkeypatch):
+    from gptqmodel import PlacementConfig, QuantizeConfig
+
+    _mixed_capabilities(monkeypatch)
+    config = QuantizeConfig(placement=loader._quantization_placement(
+        PlacementConfig(compute_device_filter=lambda devices: [devices[-1], torch.device("cuda:2")]),
+        ("cuda:0", "cuda:1"),
+    ))
+    expected = [torch.device("cuda:1")]
+    assert auto._quantize_warmup_devices(config, ("cuda:0", "cuda:1")) == expected
+    assert config.placement.compute_device_filter([torch.device(f"cuda:{i}") for i in range(3)]) == expected
+    with pytest.raises(ValueError, match="excluded"):
+        loader._quantization_placement(PlacementConfig(compute_device_filter=lambda _: []), ("cuda:1",))

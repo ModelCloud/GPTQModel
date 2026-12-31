@@ -130,7 +130,7 @@ class WeightOnlyLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAss
         # peer access once, best effort; the helper caches its result, logs one
         # summary, and never blocks quantization when a link is unsupported.
         cross_device_pool = self._cross_device_pool()
-        configure_p2p(getattr(self.gptq_model.quantize_config, "p2p", None))
+        configure_p2p(getattr(getattr(self.gptq_model.quantize_config, "placement", None), "p2p", None))
         configure_kernel(resolve_kernel_config(self.gptq_model.quantize_config, use_process_default=False))
         if len(cross_device_pool) > 1:
             enable_for_devices(cross_device_pool)
@@ -151,13 +151,13 @@ class WeightOnlyLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAss
         """Resolve the device pool used by weight-only module quantization."""
 
         quant_config = self.gptq_model.quantize_config
-        quant_device_hint = getattr(quant_config, "device", None)
+        quant_device_hint = getattr(getattr(quant_config, "placement", None), "device", None)
         normalized_quant_device = normalize_device_like(quant_device_hint)
         quant_devices = select_forward_devices(normalized_quant_device) if normalized_quant_device else [CPU]
         if not quant_devices:
             quant_devices = [CPU]
 
-        compute_device_filter = getattr(quant_config, "compute_device_filter", None)
+        compute_device_filter = getattr(getattr(quant_config, "placement", None), "compute_device_filter", None)
         if compute_device_filter is not None:
             quant_devices_filtered = compute_device_filter(quant_devices)
             if len(quant_devices_filtered) >= 1:
@@ -553,7 +553,7 @@ class WeightOnlyLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAss
         emit_device_telemetry(
             "weight_only_submodule_finalize_start",
             module=module_label,
-            target_device=getattr(active_qcfg, "device", None),
+            target_device=getattr(getattr(active_qcfg, "placement", None), "device", None),
         )
         try:
             with log_time_block("weight_only_submodule_finalize", logger=log, module_name=module_label):
@@ -571,7 +571,7 @@ class WeightOnlyLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAss
             emit_device_telemetry(
                 "weight_only_submodule_finalize_complete",
                 module=module_label,
-                target_device=getattr(active_qcfg, "device", None),
+                target_device=getattr(getattr(active_qcfg, "placement", None), "device", None),
                 duration_ms=round(duration * 1000.0, 3),
             )
 
@@ -585,7 +585,7 @@ class WeightOnlyLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAss
     ) -> torch.device:
         """Resolve the worker device for one finalize task."""
 
-        target_device = normalize_device_like(getattr(active_qcfg, "device", None))
+        target_device = normalize_device_like(getattr(getattr(active_qcfg, "placement", None), "device", None))
         if target_device is not None and any(target_device == device for device in self._quant_devices):
             return target_device
         return CPU

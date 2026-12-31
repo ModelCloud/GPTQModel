@@ -166,7 +166,7 @@ def routed_expert_owner_devices(qcfg, pool=None) -> list[torch.device]:
     (``ModuleLooper._moe_quant_devices`` after ``compute_device_filter``).
     Prefer it over re-deriving the devices from the config: the pool is
     already concrete and filtered to what this run may use. Otherwise a bare
-    ``qcfg.device`` family is expanded to its visible ordinals (#5093).
+    ``qcfg.placement.device`` family is expanded to its visible ordinals (#5093).
     """
 
     devices = [
@@ -179,7 +179,7 @@ def routed_expert_owner_devices(qcfg, pool=None) -> list[torch.device]:
         return _expand_family_owner_devices(
             [torch.device(device) for device in pool]
         )
-    configured = getattr(qcfg, "device", None)
+    configured = getattr(getattr(qcfg, "placement", None), "device", None)
     if configured is None:
         return []
     return _expand_family_owner_devices([as_torch_device(configured)])

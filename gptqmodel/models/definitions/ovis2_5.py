@@ -61,17 +61,17 @@ class Ovis2_5QModel(BaseQModel):
         return input_ids
 
     def pre_quantize_generate_hook_start(self):
-        self.shell_module_materialize(self.model.llm.model.token_embedding, self.quantize_config.device)
-        self.shell_module_materialize(self.model.llm.model.rotary_emb, self.quantize_config.device)
-        self.shell_module_materialize(self.model.visual_tokenizer, self.quantize_config.device)
-        self.shell_module_materialize(self.model.vte, self.quantize_config.device)
+        self.shell_module_materialize(self.model.llm.model.token_embedding, self.quantize_config.placement.device)
+        self.shell_module_materialize(self.model.llm.model.rotary_emb, self.quantize_config.placement.device)
+        self.shell_module_materialize(self.model.visual_tokenizer, self.quantize_config.placement.device)
+        self.shell_module_materialize(self.model.vte, self.quantize_config.placement.device)
 
         # VisionRotaryEmbedding cannot be correctly reconstructed via the shared non-persistent buffer resolver.
         # Therefore, VisionRotaryEmbedding is manually reconstructed here.
         rotary_pos_emb_cls = type(self.model.visual_tokenizer.vit.vision_model.encoder.rotary_pos_emb)
         config = self.model.config.vit_config
         assert "VisionRotaryEmbedding" in rotary_pos_emb_cls.__name__
-        rotary_pos_emb = rotary_pos_emb_cls(config.hidden_size // config.attn_heads // 2).to(as_torch_device(self.quantize_config.device))
+        rotary_pos_emb = rotary_pos_emb_cls(config.hidden_size // config.attn_heads // 2).to(as_torch_device(self.quantize_config.placement.device))
         self.model.visual_tokenizer.vit.vision_model.encoder.rotary_pos_emb = rotary_pos_emb
 
     def pre_quantize_generate_hook_end(self):
