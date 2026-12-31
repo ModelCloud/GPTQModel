@@ -2396,6 +2396,93 @@ Viterbi chunk invariance.  Existing codebook/encoder suites
 and `tests/kernels/test_exl3_q4nx_encode_reference.py`) keep the native and
 oracle bit-exact checks.
 
+## EXL3 Python fallback scratch
+
+The EXL3 Python fallback has two transient planes outside the codebook helpers.
+`ExllamaV3Linear._prescale_from_row_amax` and `_rescale_native_output` compute
+the eager BF16-to-FP16 input mapping when the native GEMM's folded guard or the
+fused ops are unavailable, and `ExllamaV3TorchLinear._unpack_indices` expands
+the tail-biting trellis window for the portable Torch kernel.  Both used to
+materialize whole-tensor planes even though every row and output tile is
+independent.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Old: whole-tensor fallback planes"]
+        X0["BF16 x: M x K"] --> S0["x / scale: full FP32 or FP64 plane"]
+        S0 --> M0["isfinite(x) bool plane + mask"]
+        M0 --> N0["normalized FP16 plane"]
+        N0 --> G0["native EXL3 GEMM"]
+        G0 --> R0["result.float(): full FP32 plane"]
+        R0 --> R1["* output_scale: full FP64 plane"]
+        R1 --> R2["+ bias: second full FP64 plane"]
+        T0["torch trellis"] --> U0["padded.unfold windows"]
+        U0 --> W0["windows * weights: full warmup+1 int64 plane"]
+        W0 --> S0B["sum and mask: output plane"]
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW["New: bounded row chunks and window slices"]
+        X1["BF16 x: M x K"] --> C1["row chunks <= 2M elements pre-scale<br/><= 1M elements re-scale"]
+        C1 --> P1["preallocated FP16 or FP64 output"]
+        P1 --> W1["write one chunk at a time"]
+        T1["torch trellis"] --> U1["row slices <= 6M window elements"]
+        U1 --> V1["unfold, multiply and sum into the slice"]
+        V1 --> O1["preallocated int64 output"]
+        D1["decode or small tensor <= budget"] --> S1["single-expression fast path"]
+    end
+```
+
+The budgets are fixed class or module constants:
+`ExllamaV3Linear._PRESCALE_CHUNK_ELEMENTS = 1 << 21`,
+`_RESCALE_CHUNK_ELEMENTS = 1 << 20`, and
+`exllamav3_torch._EXL3_UNPACK_WINDOW_ELEMENTS = 6 << 20`.  There is no
+environment switch or public option.  Splitting only leading row or tile
+dimensions leaves every element's arithmetic identical, so each arm is
+bit-identical to the unchunked expression.  Tensors at or below the budget
+take the original single expression, which keeps decode latency unchanged.
+No decoded weight, cache or closure is retained.
+
+| Scratch | Before | After |
+| --- | --- | --- |
+| Eager pre-scale normalized plane | Full `x / scale` FP32/FP64 plane plus full `isfinite(x)` boolean plane | Row chunks of at most 2M elements written into the FP16 output |
+| Eager re-scale | Full `result.float()` and scaled FP64 planes, then a second FP64 bias plane | Row chunks of at most 1M elements written into the FP64 output, bias added in place |
+| Torch unpack window | Full `(tiles, 256, warmup+1)` int64 product plane | Window slices of at most 6M int64 elements, summed in place into the output |
+| Small/decode tensors | Full expression | Unchanged single expression below the budget |
+
+Measured on an RTX 4090 (SM89, `CUDA_VISIBLE_DEVICES=0`, torch 2.15.0+cu132)
+on a shared host (load average about 81-84; GPU idle).  The alternating
+`scripts/bench_ab.py` harness reported a 3% noise floor on the A/A control and
+13% on the shared-host prefill forward case.  Peak is
+`torch.cuda.max_memory_allocated` above the caller-held inputs; latency is the
+median of alternating rounds.  Reproduce with
+`scripts/bench_exl3_fallback_scratch.py`:
+
+```bash
+CUDA_VISIBLE_DEVICES=0 PYTHONPATH=. /root/venv/bin/python \
+    scripts/bench_exl3_fallback_scratch.py --device cuda:0 \
+    --width 4096 --prefill-rows 2048 --dim 4096 --bits 3
+```
+
+| Case | Peak before -> after (MiB) | Latency before -> after (ms) | Verdict |
+| --- | --- | --- | --- |
+| Pre-scale decode, M=1, K=4096 | 0.1 -> 0.1 | 0.0770 -> 0.0770 | within noise |
+| Pre-scale prefill, M=2048, K=4096 | 104.0 -> 48.0 | 0.4105 -> 0.3602 | 1.14x faster |
+| Re-scale decode, M=1, N=4096 | 0.1 -> 0.1 | 0.0184 -> 0.0185 | within noise |
+| Re-scale prefill, M=2048, N=4096 | 128.0 -> 80.0 | 0.2637 -> 0.2142 | 1.23x faster |
+| Torch unpack, 4096x4096 bits=3 | 1422.5 -> 652.0 | 5.339 -> 4.038 | 1.32x faster |
+| Torch forward decode, M=1, 4096 | 185.9 -> 129.7 | 4.128 -> 3.268 | 1.26x faster |
+| Torch forward prefill, M=512, 4096 | 210.8 -> 154.7 | 4.831 -> 3.865 | 1.25x faster |
+
+At `dim=2048` the Torch forward stays on the single-chunk path (within noise,
+peak unchanged) so typical decode/prefill sizes pay no chunk overhead; the
+larger 4096-wide projection reduces both peak and latency.  The eager
+pre-scale/re-scale parity and peak bounds are pinned by
+`tests/test_exl3_bf16_fused_prescale_5148.py`; the Torch window bounds and
+bit-exact parity are pinned by `tests/test_exllamav3_cpu.py`.
+
 ## CPTC and FITQ encoder scratch
 
 CPTC and FITQ encode independent blocks or rings and write only the final

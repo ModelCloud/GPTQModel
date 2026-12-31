@@ -23,6 +23,7 @@ and the eager sequence stays as the reference and fallback. This module pins:
 """
 
 import gc
+import math
 
 import pytest
 import torch
@@ -516,3 +517,184 @@ def test_eager_scaled_bound_is_chunked_and_bit_exact(monkeypatch, dtype):
 
     assert _bits_equal(actual, expected)
     assert len(widened) == 6 and max(widened) <= 4 * width
+
+
+def _peak_mib(fn, device: torch.device) -> tuple[float, object]:
+    """Peak live CUDA bytes allocated by ``fn`` above its caller-held inputs."""
+    torch.cuda.synchronize(device)
+    torch.cuda.empty_cache()
+    torch.cuda.reset_peak_memory_stats(device)
+    baseline = torch.cuda.memory_allocated(device)
+    result = fn()
+    torch.cuda.synchronize(device)
+    peak = (torch.cuda.max_memory_allocated(device) - baseline) / 2**20
+    return peak, result
+
+
+@requires_cuda
+def test_eager_prescale_peak_is_bounded():
+    """A prefill pre-scale must not materialize full FP64/FP32/boolean planes."""
+    device = torch.device("cuda:0")
+    bridge = _bridge(4096)
+    torch.manual_seed(1701)
+    bridge.suh = (torch.rand(4096, device=device) * 0.02 + 0.001).half()
+    x = (torch.randn(2048, 4096, device=device) * 0.3).to(torch.bfloat16)
+    x[17, 5] = 1e5
+    row_amax = bridge._row_amax(x)
+
+    peak, (normalized, scale) = _peak_mib(
+        lambda: bridge._prescale_from_row_amax(x, row_amax), device
+    )
+
+    assert normalized.dtype == torch.float16 and normalized.shape == x.shape
+    assert scale.dtype == torch.float64 and scale.shape == (2048, 1)
+    assert peak <= 64.0, (
+        f"eager pre-scale peaked at {peak:.1f} MiB; chunking must stay under 64 MiB"
+    )
+    # Independent FP64 oracle on ordinary, outlier and tail rows.
+    bound = exl3_bridge._FP16_SAFE_AMAX
+    for row in (0, 17, 1023, 2047):
+        amax = float(row_amax[row, 0])
+        expected_scale = 1.0 if amax <= bound else 2.0 ** math.frexp(amax / bound)[1]
+        assert float(scale[row, 0]) == expected_scale
+        expected = (x[row].double() / expected_scale).to(torch.float16)
+        assert torch.equal(
+            normalized[row].view(torch.int16), expected.view(torch.int16)
+        ), row
+
+
+@requires_cuda
+def test_eager_rescale_peak_is_bounded():
+    """A prefill re-scale must not keep full FP32 and FP64 output planes live."""
+    device = torch.device("cuda:0")
+    bridge = _bridge(4096)
+    torch.manual_seed(1702)
+    bridge.bias = (torch.randn(4096, device=device) * 0.1).to(torch.float16)
+    result = torch.randn(2048, 4096, device=device, dtype=torch.float32)
+    scale = torch.full((2048, 1), 2.0**17, device=device, dtype=torch.float64)
+    scale[0] = 1.0
+
+    peak, actual = _peak_mib(
+        lambda: bridge._rescale_native_output(result, scale), device
+    )
+
+    assert actual.dtype == torch.float64 and actual.shape == result.shape
+    assert peak <= 96.0, (
+        f"eager re-scale peaked at {peak:.1f} MiB; chunking must stay under 96 MiB"
+    )
+    for row in (0, 17, 1023, 2047):
+        expected = (
+            result[row].double() * scale[row, 0]
+            + bridge.bias[:4096].double()
+        )
+        assert torch.equal(actual[row].view(torch.int64), expected.view(torch.int64))
+
+
+@pytest.mark.parametrize(
+    "shape",
+    [(1, 4096), (8, 4096), (17, 4096), (2, 3, 4096), (2048, 4096)],
+)
+def test_eager_prescale_chunks_match_the_single_plane_oracle(monkeypatch, shape):
+    """Forcing tiny chunks preserves the pre-scale bits on boundary shapes."""
+    device = torch.device("cuda:0") if torch.cuda.is_available() else torch.device("cpu")
+    bridge = _bridge(4096)
+    torch.manual_seed(1703)
+    bridge.suh = (torch.rand(4096, device=device) * 0.02 + 0.001).half()
+    bridge.suh[::7] = 0
+    x = (torch.randn(*shape, device=device) * 0.3).to(torch.bfloat16)
+    x.reshape(-1, x.shape[-1])[0, 1] = 1e5
+    monkeypatch.setattr(
+        ExllamaV3Linear, "_PRESCALE_CHUNK_ELEMENTS", 4 * 4096, raising=False
+    )
+
+    actual, actual_scale = bridge._prescale_from_row_amax(x, bridge._row_amax(x))
+    row_amax = bridge._row_amax(x)
+    _, exponent = torch.frexp(row_amax / exl3_bridge._FP16_SAFE_AMAX)
+    expected_scale = torch.where(
+        row_amax > exl3_bridge._FP16_SAFE_AMAX,
+        torch.pow(2.0, exponent.to(row_amax.dtype)),
+        torch.ones_like(row_amax),
+    )
+    expected = x / expected_scale
+    expected.masked_fill_(
+        (bridge.suh[:x.shape[-1]] == 0) & torch.isfinite(x), 0
+    )
+    expected = expected.to(torch.float16)
+
+    assert _bits_equal(actual, expected)
+    assert torch.equal(
+        actual_scale.view(torch.int64), expected_scale.view(torch.int64)
+    )
+
+
+def test_eager_prescale_chunks_match_on_non_contiguous_slice(monkeypatch):
+    """Chunked pre-scale accepts a strided last-dimension activation slice."""
+    device = torch.device("cuda:0") if torch.cuda.is_available() else torch.device("cpu")
+    bridge = _bridge(4096)
+    torch.manual_seed(1705)
+    bridge.suh = (torch.rand(4096, device=device) * 0.02 + 0.001).half()
+    full = (torch.randn(2, 3, 8192, device=device) * 0.3).to(torch.bfloat16)
+    x = full[..., ::2]
+    assert not x.is_contiguous()
+    monkeypatch.setattr(
+        ExllamaV3Linear, "_PRESCALE_CHUNK_ELEMENTS", 4 * 4096, raising=False
+    )
+
+    actual, actual_scale = bridge._prescale_from_row_amax(x, bridge._row_amax(x))
+    row_amax = bridge._row_amax(x)
+    _, exponent = torch.frexp(row_amax / exl3_bridge._FP16_SAFE_AMAX)
+    expected_scale = torch.where(
+        row_amax > exl3_bridge._FP16_SAFE_AMAX,
+        torch.pow(2.0, exponent.to(row_amax.dtype)),
+        torch.ones_like(row_amax),
+    )
+    expected = x / expected_scale
+    expected.masked_fill_(
+        (bridge.suh[:x.shape[-1]] == 0) & torch.isfinite(x), 0
+    )
+    expected = expected.to(torch.float16)
+
+    assert _bits_equal(actual, expected)
+    assert torch.equal(
+        actual_scale.view(torch.int64), expected_scale.view(torch.int64)
+    )
+
+
+@pytest.mark.parametrize("result_dtype", [torch.float16, torch.float32])
+@pytest.mark.parametrize("bias_dtype", [None, torch.float16, torch.float32])
+@pytest.mark.parametrize("padded", [False, True])
+def test_eager_rescale_chunks_match_the_single_plane_oracle(
+    monkeypatch, result_dtype, bias_dtype, padded
+):
+    """Forced chunks and padded non-contiguous slices preserve rescale bits."""
+    device = torch.device("cuda:0") if torch.cuda.is_available() else torch.device("cpu")
+    out_features = 4096
+    stored = out_features + (128 if padded else 0)
+    rows = 17
+    bridge = _bridge(out_features)
+    torch.manual_seed(1704)
+    result = (torch.randn(rows, stored, device=device) * 0.5).to(result_dtype)
+    scale = torch.full(
+        (rows, 1), 2.0**17, device=device, dtype=torch.float32
+    )
+    scale[0] = 1.0
+    if bias_dtype is not None:
+        bridge.bias = (torch.randn(stored, device=device) * 0.1).to(bias_dtype)
+    else:
+        bridge.bias = None
+    monkeypatch.setattr(
+        ExllamaV3Linear, "_RESCALE_CHUNK_ELEMENTS", 2 * out_features, raising=False
+    )
+
+    sliced = result[..., :out_features]
+    actual = bridge._rescale_native_output(sliced, scale)
+    expected = sliced.float() * scale.reshape(rows, 1)
+    if bridge.bias is not None:
+        expected = expected + bridge.bias[:out_features].to(torch.float32)
+
+    assert actual.dtype == expected.dtype
+    assert actual.shape == expected.shape
+    assert torch.equal(
+        actual.reshape(-1).view(torch.int64 if actual.dtype == torch.float64 else torch.int32),
+        expected.reshape(-1).view(torch.int64 if expected.dtype == torch.float64 else torch.int32),
+    )
