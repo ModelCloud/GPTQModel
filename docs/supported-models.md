@@ -1274,6 +1274,13 @@ uses a fixed 224-pixel crop. Pass RGB images through the loaded processor and us
 16 final-stage attention and MLP projections. Batch normalization, both earlier stages, the
 convolutional stem and the two classifier heads stay dense. Inference averages both logits.
 
+For standalone features, set `"architectures": ["LevitModel"]` in a local
+copy of the release's `config.json` before calling `GPTQModel.load(local_path)`.
+This omits both classifier heads and keeps the same 16 quantization targets.
+The result exposes `last_hidden_state` with shape `[batch, 16, 384]` and
+`pooler_output` with shape `[batch, 384]`, the mean over tokens.
+Pass `output_hidden_states=True` for each stage input and the final tokens.
+
 ### CvT-13
 
 [Microsoft CvT-13](https://huggingface.co/microsoft/cvt-13/tree/84e365a5f6a5ca987486abb25f3d8e5265cdc44d)

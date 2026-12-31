@@ -419,7 +419,7 @@ from .definitions.seggpt import SegGptQModel  # noqa: E402
 from .definitions.vitmatte import VitMatteQModel  # noqa: E402
 from .definitions.vitpose import VitPoseQModel  # noqa: E402
 from .definitions.mobilevit import MobileViTQModel, mobilevit_definition  # noqa: E402
-from .definitions.levit import LevitQModel  # noqa: E402
+from .definitions.levit import LevitFeaturesQModel, LevitQModel  # noqa: E402
 from .definitions.cvt import CvtFeaturesQModel, CvtQModel  # noqa: E402
 from .definitions.maskformer import MaskFormerQModel  # noqa: E402
 from .definitions.mask2former import Mask2FormerQModel  # noqa: E402
@@ -1419,6 +1419,8 @@ def select_model_definition(model_type: str, config) -> type:
         return ConvNextFeaturesQModel
     if model_type == "convnextv2" and getattr(config, "architectures", None) == ["ConvNextV2Model"]:
         return ConvNextV2FeaturesQModel
+    if model_type == "levit" and getattr(config, "architectures", None) == ["LevitModel"]:
+        return LevitFeaturesQModel
     if model_type == "mobilevit":
         return mobilevit_definition(getattr(config, "architectures", None))
 

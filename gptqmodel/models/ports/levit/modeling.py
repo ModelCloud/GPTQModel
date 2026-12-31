@@ -7,7 +7,7 @@ from torch.nn import functional as F
 
 from ..deit.modeling import DeiTClassifierOutput
 from ..model_entry import TypedModelBase
-from ..runtime import can_return_tuple
+from ..runtime import BaseModelOutputWithPooling, can_return_tuple
 from .checkpoint import normalize_checkpoint_state
 from .configuration import LevitConfig
 
@@ -114,7 +114,7 @@ class LevitHead(nn.Module):
         return self.linear(self.batch_norm(x))
 
 
-class LevitForImageClassificationWithTeacher(TypedModelBase):
+class LevitBase(TypedModelBase):
     config_class = LevitConfig
     main_input_name = "pixel_values"
     input_modalities = ("image",)
@@ -140,15 +140,11 @@ class LevitForImageClassificationWithTeacher(TypedModelBase):
         for i in range(3):
             self.stages.append(LevitStage(config, i, side))
             side = (side + 1) // 2
-        self.classifier = LevitHead(config)
-        self.classifier_distill = LevitHead(config)
-        self.post_init()
 
     def get_input_embeddings(self):
         return self.embedder[0][0]
 
-    @can_return_tuple
-    def forward(self, pixel_values, output_hidden_states=False, labels=None, **kwargs):
+    def _features(self, pixel_values, output_hidden_states, labels):
         if labels is not None or pixel_values.shape[-2:] != (self.config.image_size,) * 2:
             raise ValueError("LeViT requires fixed-size inference images")
         x = pixel_values.to(self.get_input_embeddings().weight.dtype)
@@ -162,12 +158,42 @@ class LevitForImageClassificationWithTeacher(TypedModelBase):
             x = stage(x)
         if output_hidden_states:
             states.append(x)
-        pooled = x.mean(1)
+        return BaseModelOutputWithPooling(
+            last_hidden_state=x, pooler_output=x.mean(1), hidden_states=tuple(states) or None
+        )
+
+
+class LevitModel(LevitBase):
+    _keys_to_ignore_on_load_unexpected = [
+        r"^classifier(_distill)?\.linear\.(weight|bias)$",
+        r"^classifier(_distill)?\.batch_norm\.(weight|bias|running_mean|running_var|num_batches_tracked)$",
+    ]
+
+    def __init__(self, config):
+        super().__init__(config)
+        self.post_init()
+
+    @can_return_tuple
+    def forward(self, pixel_values, output_hidden_states=False, labels=None, **kwargs):
+        return self._features(pixel_values, output_hidden_states, labels)
+
+
+class LevitForImageClassificationWithTeacher(LevitBase):
+    def __init__(self, config):
+        super().__init__(config)
+        self.classifier = LevitHead(config)
+        self.classifier_distill = LevitHead(config)
+        self.post_init()
+
+    @can_return_tuple
+    def forward(self, pixel_values, output_hidden_states=False, labels=None, **kwargs):
+        features = self._features(pixel_values, output_hidden_states, labels)
+        pooled = features.pooler_output
         cls = self.classifier(pooled)
         teacher = self.classifier_distill(pooled)
         return DeiTClassifierOutput(
             logits=(cls + teacher) * 0.5,
             cls_logits=cls,
             distillation_logits=teacher,
-            hidden_states=tuple(states) or None,
+            hidden_states=features.hidden_states,
         )
