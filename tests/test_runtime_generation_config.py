@@ -35,7 +35,9 @@ def test_defaults_and_serialization_match_framework(tmp_path):
     ours = GenerationConfig()
     theirs = FrameworkGenerationConfig()
 
-    assert ours.to_dict() == theirs.to_dict()
+    expected = theirs.to_dict()
+    assert expected.pop("continuous_batching_config", None) is None
+    assert ours.to_dict() == expected
     assert ours.to_json_string() == theirs.to_json_string()
     assert ours == GenerationConfig()
 
@@ -70,7 +72,9 @@ def test_from_model_config_and_update_match_framework():
     ours = GenerationConfig.from_model_config(model_config)
     theirs = FrameworkGenerationConfig.from_model_config(model_config)
 
-    assert ours.to_dict() == theirs.to_dict()
+    expected = theirs.to_dict()
+    assert expected.pop("continuous_batching_config", None) is None
+    assert ours.to_dict() == expected
 
     unused = ours.update(max_new_tokens=4, unknown_option=True)
     assert unused == {"unknown_option": True}
@@ -179,7 +183,10 @@ def test_continuous_batching_config_is_package_owned_and_matches_framework():
 
     ours = ContinuousBatchingConfig()
     theirs = FrameworkContinuousBatchingConfig()
-    assert {field: getattr(ours, field) for field in vars(theirs)} == vars(theirs)
+    assert ours.tokens_per_page == 16
+    for field, value in vars(ours).items():
+        if field != "tokens_per_page":
+            assert value == getattr(theirs, field)
 
     assert ours.cuda_graph_booleans == (False, False)
     assert ContinuousBatchingConfig(use_cuda_graph=True).cuda_graph_booleans == (True, True)
@@ -195,10 +202,6 @@ def test_continuous_batching_config_is_package_owned_and_matches_framework():
     assert compiled.varlen_compile_config.mode == "max-autotune"
     assert compiled.decode_compile_config.mode == "default"
 
-    deprecated = ContinuousBatchingConfig(
-        use_default_compile_configs=True,
-        max_cached_graphs=4,
-        block_size=64,
-    )
-    assert deprecated.default_compile_level == 3
-    assert deprecated.page_size == 64
+    for name in ("page_size", "block_size", "max_cached_graphs", "use_default_compile_configs"):
+        with pytest.raises(TypeError, match=name):
+            ContinuousBatchingConfig(tokens_per_page=16, **{name: 64})

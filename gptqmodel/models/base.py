@@ -6187,7 +6187,9 @@ class BaseQModel(nn.Module):
     @_global_state_reader
     def generate(self, inputs=None, *, kv: KVCacheConfig | None = None, **kwargs):
         policy = resolve_kv(self, kv)
-        if kwargs.get("cache_implementation") == "paged":
+        if kwargs.get("cache_implementation") == "paged" or (
+            hasattr(inputs, "get") and inputs.get("cache_implementation") == "paged"
+        ):
             raise ValueError("Select native paging with kv=KVCacheConfig(backend='paged')")
         # Torch/XLA represents a slice as an in-place view update during graph
         # construction. Inference tensors cannot receive a version counter, so

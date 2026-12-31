@@ -50,7 +50,7 @@ def _config(
 
 def _cb_config(**overrides):
     values = {
-        "page_size": 4,
+        "tokens_per_page": 4,
         "num_blocks": 4,
         "max_batch_tokens": 8,
         "max_memory_percent": 0.9,
@@ -171,7 +171,7 @@ def test_update_write_only_path_returns_new_states():
 
 def test_sliding_attention_allocator_and_prefix_sharing_disabled():
     config = _config(layer_types=("sliding_attention",), sliding_window=3)
-    cache = _cache(config, _cb_config(page_size=2, num_blocks=2))
+    cache = _cache(config, _cb_config(tokens_per_page=2, num_blocks=2))
 
     allocator = cache.cache_allocators[SLIDING_ATTN]
     assert allocator.get_seqlen_k(past_length=5, query_length=1) == 3

@@ -339,3 +339,10 @@ def test_a_compile_capable_opt_out_must_record_its_reason():
     assert _Harness(_SilentOptOut())._kernels_support_compile() is False
     assert compile_policy_is_justified(_DocumentedOptOut) is True
     assert _Harness(_DocumentedOptOut())._kernels_support_compile() is False
+
+
+def test_mapping_cannot_bypass_paged_policy():
+    harness = _Harness(nn.Identity())
+    with pytest.raises(ValueError, match="KVCacheConfig"):
+        harness.generate({"input_ids": torch.ones(1, 2), "cache_implementation": "paged"})
+    assert not harness.model.calls
