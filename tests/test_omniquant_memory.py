@@ -619,6 +619,60 @@ def test_fold_let_scales_matches_out_of_place_reference(dtype):
         assert torch.equal(updated[name].detach(), expected), name
 
 
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires an accelerator")
+def test_fold_let_scales_large_linear_scratch_bounded():
+    hidden = 2048
+
+    class _Block(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.input_layernorm = nn.LayerNorm(hidden)
+            self.self_attn = nn.Module()
+            self.self_attn.q = nn.Linear(hidden, hidden, bias=False)
+            self.self_attn.k = nn.Linear(hidden, hidden, bias=False)
+            self.self_attn.v = nn.Linear(hidden, hidden, bias=False)
+            self.self_attn.out = nn.Linear(hidden, hidden, bias=False)
+            self.post_attn_layernorm = nn.LayerNorm(hidden)
+            self.mlp = nn.Module()
+            self.mlp.gate = nn.Linear(hidden, hidden, bias=False)
+            self.mlp.up = nn.Linear(hidden, hidden, bias=False)
+
+    def setup():
+        torch.manual_seed(0)
+        device = torch.device("cuda")
+        block = _Block().to(device=device, dtype=torch.float16)
+        scales = {
+            "input_layernorm": torch.ones(hidden, device=device),
+            "post_attn_layernorm": torch.ones(hidden, device=device),
+            "self_attn.v": torch.ones(hidden, device=device),
+        }
+
+        def run():
+            fold_let_scales(
+                block,
+                norm_groups={
+                    "input_layernorm": (
+                        "self_attn.q",
+                        "self_attn.k",
+                        "self_attn.v",
+                    ),
+                    "post_attn_layernorm": ("mlp.gate", "mlp.up"),
+                },
+                v_out=("self_attn.v", "self_attn.out"),
+                let_scales=scales,
+            )
+
+        return run
+
+    report = measure_peak_memory(setup=setup, device="cuda")
+    # Six 2048x2048 half linears total 48 MiB. Transforming one target at a
+    # time peaks near 52 MiB above the block; accumulating all replacements
+    # before committing would exceed 80 MiB.
+    report.assert_within(
+        64 * MIB, label="fold_let_scales", include_returned=False
+    )
+
+
 def test_clone_block_is_private_float32_copy():
     torch.manual_seed(41)
     block = _ToyBlock().half()
