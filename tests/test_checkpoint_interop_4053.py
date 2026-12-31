@@ -678,8 +678,9 @@ def test_legacy_floor_width_qzeros_loads_through_hf_bridge(tmp_path, device):
         _hf_bridge_load(current_dir, device)
 
 
-def test_canonical_bridge_rejects_export_id_only_in_shards(tmp_path):
-    """A shard export identifier must be reflected by the loaded config."""
+@pytest.mark.parametrize("shard_id", [True, False])
+def test_canonical_bridge_without_config_export_id(tmp_path, shard_id):
+    """Only exports without an identifier on either side qualify as legacy."""
 
     current_dir, _ = _build_legacy_qzeros_checkpoint(tmp_path)
     config_path = current_dir / "config.json"
@@ -687,8 +688,20 @@ def test_canonical_bridge_rejects_export_id_only_in_shards(tmp_path):
     config["quantization_config"]["meta"].pop("gptqmodel_export_id")
     config_path.write_text(json.dumps(config), encoding="utf-8")
 
-    with pytest.raises(RuntimeError, match="missing from the loaded config"):
-        _hf_bridge_load(current_dir, "cpu")
+    if shard_id:
+        with pytest.raises(RuntimeError, match="missing from the loaded config"):
+            _hf_bridge_load(current_dir, "cpu")
+        return
+
+    # Without either identifier the canonical keys still need restoration.
+    path = current_dir / "model.safetensors"
+    state = load_file(path)
+    path.unlink()
+    save_file(state, path, metadata={"format": "pt"})
+    restored = _hf_bridge_load(current_dir, "cpu")
+    expected = state["model.layers.0.self_attn.q.qweight"]
+    assert torch.equal(restored.model.layers[0].self_attn.q_proj.qweight, expected)
+    torch.testing.assert_close(_logits(restored), _logits(_load(str(current_dir)).model), rtol=0, atol=0)
 
 
 def test_legacy_floor_width_asymmetric_qzeros_rejected(tmp_path):

@@ -25,27 +25,30 @@ save-specific identifier in both the config and the safetensors headers.
 While Optimum's Transformers bridge still owns its released module names,
 the package-owned GPTQ format hook reads the matching canonical payloads
 into its existing buffers before the qzero conversion. When a publication
-identifier is present, the hook requires the config and every shard to agree;
-legacy GPT-QModel and external GPTQ checkpoints that predate the identifier
-remain loadable through their known canonical key layouts. Ordinary
-released-name checkpoints stay on their normal load path.
+identifier is present, the hook requires the config and every shard to agree.
+If neither side has an identifier, the hook can still restore canonical keys
+when the quantizer metadata names GPT-QModel as a producer. Without an
+identifier, the bridge cannot verify that the config and weights came from
+the same save.
 
 | Selected artifact | Previous behavior | Current behavior |
 | --- | --- | --- |
-| Canonical GPTQ export and released Transformers model | Alias tensors stay unused and logits can be invalid | Restore aliased payloads before kernel initialization |
-| Released names that already match | Load existing weights | Load existing weights |
-| Legacy canonical artifact without publication metadata | Load can return uninitialized packed slots | Restore known canonical payloads before kernel initialization |
-| Shard publication identifier absent from or different than config | Load can return uninitialized packed slots | Raise an actionable checkpoint error |
+| Matching identifiers | Restore canonical aliases | Unchanged |
+| No identifiers and canonical aliases | Reject the checkpoint | Restore canonical aliases |
+| No identifiers and only released names | Keep loaded weights | Unchanged |
+| Shard-only identifier | Reject only if aliases need restoration | Reject before alias lookup |
+| Config identifier missing from or different in any shard | Reject the checkpoint | Unchanged |
 
 ```mermaid
 flowchart TD
     H["Optimum calls hf_convert_gptq_v1_to_v2_format"] --> R["_restore_hf_bridge_canonical_weights"]
-    R --> I{"Config and shard publication identifiers consistent?"}
-    I -->|Mismatch or shard-only identifier| E["Raise and direct the caller to GPTQModel.load"]
-    I -->|Matching identifiers or legacy export| M["Resolve canonical tensor names to existing Transformers slots"]
-    I -->|Released checkpoint and no aliases| C["Continue with existing weights"]
-    M --> C["Copy exact payloads before qzero conversion"]
-    C --> P["Continue standard Transformers kernel post-initialization"]
+    R --> I{"For a GPT-QModel export, do identifiers match or are all absent?"}
+    I -->|No| E["Raise and direct the caller to GPTQModel.load"]
+    I -->|Yes| M{"Canonical aliases to restore?"}
+    M -->|No| P["Continue normal loading"]
+    M -->|Yes| C["Validate slots and copy payloads before qzero conversion"]
+    C --> P
+    style E fill:#fee,stroke:#900,color:#600
 ```
 
 ## 1. Producer-declared module filters
