@@ -703,12 +703,19 @@ def test_gemv_fast_dequant_bounded_tile_is_bitwise_exact(
 @pytest.mark.cuda
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA device required")
 @pytest.mark.parametrize("out_features", [4096, 11008])
-def test_gemv_fast_dequant_tiled_intermediates_are_bounded(out_features):
+@pytest.mark.parametrize("strided", [False, True], ids=["contiguous", "strided"])
+def test_gemv_fast_dequant_tiled_intermediates_are_bounded(out_features, strided):
     in_features = 4096
     codes, qweight, qzeros, scales = _gemv_fast_buffers(
         out_features, in_features, seed=67
     )
     qweight = qweight.cuda()
+    if strided:
+        storage = qweight.new_empty((qweight.shape[0], in_features * 2))
+        packed = storage[:, ::2]
+        packed.copy_(qweight)
+        qweight = packed
+        assert qweight.stride(-1) == 2
     qzeros = qzeros.cuda()
     scales = scales.cuda()
     weight_bytes = out_features * in_features * 4
@@ -732,10 +739,9 @@ def test_gemv_fast_dequant_tiled_intermediates_are_bounded(out_features):
         qweight, qzeros, scales, bits=4, group_size=GROUP_SIZE
     )
     assert torch.equal(actual, expected)
-    # Base decoded full INT32 packed, nibble, and code planes beside the
-    # weight: 144 MiB for 4096x4096 and 387 MiB for 11008x4096.  Bounded tiles
-    # add at most 36 MiB over the returned weight.
-    assert peak <= weight_bytes + 36 * MIB, (
+    # One tile needs 8 MiB of nibbles, a 4 MiB byte operation result, and
+    # at most 4 MiB of packed scratch. Allow 1 MiB of allocator headroom.
+    assert peak <= weight_bytes + 17 * MIB, (
         f"GEMV_FAST {out_features}x{in_features} decode peaked "
         f"{peak / MIB:.1f} MiB"
     )
