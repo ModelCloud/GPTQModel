@@ -389,6 +389,68 @@ def test_deepseek_v4_estimate_matches_port_cache(attention, dtype):
         assert _retained_cache_bytes(cache.layers[0]) < estimate.kv_bytes_for(8)
 
 
+@pytest.mark.parametrize("attention", ["compressed_sparse_attention", "heavily_compressed_attention"])
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+def test_deepseek_v4_estimate_matches_loaded_half_precision_cache(tmp_path, attention, dtype):
+    from gptqmodel import GPTQModel
+    from gptqmodel.dtypes import DtypeConfig
+    from tests.test_deepseek_v4_local_port import native_model, save_tokenizer
+
+    model_dir = tmp_path / "source"
+    native_model(
+        attention,
+        index_head_dim=4,
+        num_nextn_predict_layers=0,
+        compress_rates={"compressed_sparse_attention": 4, "heavily_compressed_attention": 4},
+    ).save(model_dir)
+    save_tokenizer(model_dir)
+
+    loaded = GPTQModel.load(
+        str(model_dir),
+        dtypes=DtypeConfig(compute=dtype, weights=dtype),
+        device="cpu",
+    ).model
+    expected_tail_dtype = torch.float32 if dtype == torch.float16 else dtype
+    compressor = loaded.model.layers[0].self_attn.compressor
+    assert compressor.kv_proj.weight.dtype == expected_tail_dtype
+    assert compressor.gate.weight.dtype == expected_tail_dtype
+    expected_streams = ("compressor", "indexer") if attention == "compressed_sparse_attention" else ("compressor",)
+    if compressor.indexer is not None:
+        assert compressor.indexer.kv_proj.weight.dtype == expected_tail_dtype
+        assert compressor.indexer.gate.weight.dtype == expected_tail_dtype
+
+    estimate = estimate_kv_cache(loaded.config, dtype=dtype)
+    assert estimate is not None
+    assert estimate.is_exact
+
+    input_ids = torch.arange(3, 11).unsqueeze(0)
+    with torch.inference_mode():
+        for tokens in (1, 4, 8):
+            cache = loaded(input_ids[:, :tokens], use_cache=True).cache
+            layer = cache.layers[0]
+            for stream in expected_streams:
+                assert layer.compression_tails[stream].dtype == expected_tail_dtype
+            measured = _retained_cache_bytes(layer)
+            assert estimate.kv_bytes_for(tokens) == measured, (tokens, measured)
+
+
+def test_compressed_attention_fp8_keeps_fp32_tail_bytes():
+    fp8_dtype = getattr(torch, "float8_e4m3fn", None)
+    if fp8_dtype is None:
+        pytest.skip("this torch build has no fp8 dtype")
+    config = SimpleNamespace(
+        hidden_size=256, num_hidden_layers=1, num_attention_heads=4,
+        num_key_value_heads=1, head_dim=64, index_head_dim=32,
+        sliding_window=8,
+        layer_types=["compressed_sparse_attention"],
+        compress_rates={"compressed_sparse_attention": 4},
+    )
+    fp8 = estimate_kv_cache(config, dtype=fp8_dtype)
+    fp32 = estimate_kv_cache(config, dtype=torch.float32)
+    assert fp8 is not None and fp32 is not None
+    assert fp8.layers[0].tail_bytes == fp32.layers[0].tail_bytes
+
+
 def test_v41_compressed_bank_limits_context_with_a_one_token_window():
     config = SimpleNamespace(
         model_type="deepseek_v41_text", num_hidden_layers=1, head_dim=8, index_head_dim=4,
