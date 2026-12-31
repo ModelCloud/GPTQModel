@@ -51,6 +51,10 @@ reduced shapes whose in-place Q formation fits the cooperative grid; tall
 reduced inputs keep the workspace when the eliminated buffer is below 1 MiB,
 the grid exceeds 256 blocks, batch exceeds 16, or the backend is HIP. See
 [compact QR reflector workspace](../../docs/kernel-scratch-lifecycle.md#compact-qr-reflector-workspace).
+The CUDA Jacobi SVD and pseudoinverse fill opt-in shared memory with the work
+buffer first and then whole right-vector columns, keeping only the remaining
+columns in the resident-wave global workspace; see
+[Jacobi SVD shared-column workspace](../../docs/kernel-scratch-lifecycle.md#jacobi-svd-shared-column-workspace).
 The blocked CUDA/HIP Cholesky inverse reuses the output buffer as its inverse
 workspace for orders from 2048, writing the Gram result into the free upper
 triangle and mirroring it in a second launch; the `n²` workspace remains only

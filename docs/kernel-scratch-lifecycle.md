@@ -19445,3 +19445,81 @@ within noise or faster.
 `tests/test_gpu_qr_scratch_memory.py` pins the peak allowance and tall reduced
 CUDA graph replay; `tests/test_gpu_qr.py` covers the FP64 Torch oracle,
 complete Q, layout, out and graph cases.
+
+## Jacobi SVD shared-column workspace
+
+The Jacobi SVD and pseudoinverse stage two FP64 work buffers per block: the
+column-major working matrix `B = A V` and the accumulated right factor `V`.
+Previously the kernel placed both buffers in dynamic shared memory only when
+the pair fit the default 48 KiB block budget; otherwise only `V` could use
+default shared memory and both buffers went to the global workspace. The
+CUDA path now uses the opt-in dynamic shared memory budget to hold the work
+buffer first, then as many whole `V` columns as fit. Only the remaining `V`
+columns and the leverage vector stay in the global workspace, which is still
+limited to one resident wave. HIP keeps the previous placement so its measured
+configuration is unchanged.
+
+```mermaid
+flowchart TD
+    A["run_jacobi: work and V sizes"] --> B{"Both fit default shared memory?"}
+    B -- yes --> C["work and V in shared memory"]
+    B -- no --> D{"V alone fits default shared memory?"}
+    D -- yes --> E["V in shared memory<br/>work in global workspace"]
+    D -- no --> F["work and V in global workspace"]
+    E --> G["resident wave cap for global work"]
+    F --> G
+    C --> H["launch one block per matrix"]
+    G --> I["min count, resident blocks global slots<br/>atomic work queue"]
+```
+
+```mermaid
+flowchart TD
+    A["run_jacobi on CUDA: work and V sizes"] --> B["Opt-in dynamic shared capacity"]
+    B --> C{"work fits capacity?"}
+    C -- yes --> D["work in shared memory"]
+    C -- no --> E["work in global workspace"]
+    D --> F["fill remaining capacity with whole V columns"]
+    E --> F
+    F --> G["remaining V columns in global workspace"]
+    G --> H{"all V columns and leverage fit shared?"}
+    H -- yes --> I["no global workspace<br/>launch one block per matrix"]
+    H -- no --> J["cap global slots at resident wave<br/>atomic work queue"]
+```
+
+The column placement does not change arithmetic order or accumulation, so
+every sampled output stayed bitwise identical to the previous kernel. The
+global allocation shrinks by the bytes moved on chip, and the shared columns
+remove global memory traffic from the Jacobi rotations.
+
+Measured on RTX 4090 (CUDA device 0) and RTX 5090 (CUDA device 4) with
+torch 2.15.0+cu132 on a shared host. Peak is the
+`torch.cuda.max_memory_allocated` delta around one call with outputs dropped
+between arms. Latency is the median from alternating same-process
+`scripts/bench_ab.py` rounds over the base and candidate JIT extension builds;
+each row reports its measured noise floor. Every sampled output matched the
+base kernel bit for bit.
+
+| Workload | GPU | Peak before (MiB) | Peak after (MiB) | Saved (MiB) | Median before (ms) | Median after (ms) | Speedup | Noise | Verdict |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| `(32, 128, 128)` FP32 `svd` | 4090 | 12.30 | 10.02 | 2.28 | 27.19 | 27.37 | 0.994x | 3.0% | within noise |
+| `(32, 128, 128)` FP32 `svd` | 5090 | 12.30 | 10.02 | 2.28 | 25.78 | 26.13 | 0.987x | 3.0% | within noise |
+| `(2048, 128, 128)` FP32 `svd` | 4090 | 291.01 | 279.01 | 12.00 | 542.62 | 478.10 | 1.135x | 3.0% | effect |
+| `(2048, 128, 128)` FP32 `svd` | 5090 | 345.01 | 285.08 | 59.93 | 594.79 | 330.77 | 1.798x | 4.8% | effect |
+| `(2048, 128, 64)` FP32 `svd` | 4090 | 105.01 | 98.51 | 6.50 | 91.68 | 91.16 | 1.006x | 3.0% | within noise |
+| `(2048, 128, 64)` FP32 `svd` | 5090 | 119.09 | 97.98 | 21.11 | 67.33 | 67.96 | 0.991x | 3.0% | within noise |
+| `(2048, 96, 96)` FP32 `svd` | 4090 | 163.60 | 151.59 | 12.01 | 201.26 | 182.89 | 1.100x | 3.0% | effect |
+| `(2048, 96, 96)` FP32 `svd` | 5090 | 194.81 | 153.83 | 40.98 | 146.80 | 137.63 | 1.067x | 3.0% | effect |
+| `(2048, 112, 112)` FP32 `svd` | 5090 | 264.88 | 214.78 | 50.10 | 386.18 | 228.57 | 1.690x | 15.6% | effect |
+| `(2048, 128, 112)` FP32 `svd` | 5090 | 283.27 | 231.13 | 52.14 | 409.07 | 229.00 | 1.786x | 3.0% | effect |
+| `(2048, 128, 32)` FP32 `svd` | 4090 | 40.26 | 40.26 | 0.00 | 18.20 | 18.20 | 1.000x | 3.0% | within noise |
+| `(2048, 64, 64)` FP32 `svd` | 4090 | 64.51 | 64.51 | 0.00 | 74.10 | 74.07 | 1.000x | 3.0% | within noise |
+| `(512, 128, 128)` FP64 `svd` | 4090 | 162.50 | 150.50 | 12.00 | 150.54 | 133.07 | 1.131x | 6.3% | effect |
+| `(512, 128, 128)` FP64 `svd` | 5090 | 216.50 | 156.58 | 59.92 | 151.89 | 109.84 | 1.383x | 3.0% | effect |
+| `(1024, 128, 64)` FP32 `pinv` | 4090 | 40.50 | 33.11 | 7.39 | 47.20 | 46.64 | 1.012x | 3.0% | within noise |
+| `(1024, 128, 64)` FP32 `pinv` | 5090 | 54.58 | 33.48 | 21.10 | 36.70 | 36.75 | 0.999x | 3.0% | within noise |
+
+The FP64 SVD, `pinv` and 112-wide rows were measured in separate rounds.
+Their cells were within the 3.0% noise floor or faster except the explicitly
+listed noise floors. The Radeon AI PRO R9700 and HIP builds were not run on
+this host; HIP keeps the previous placement. `tests/test_gpu_linalg_svd.py`
+pins the shared-column peak allowance and the Torch FP64 oracle parity.

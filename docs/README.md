@@ -375,6 +375,7 @@ pages below document specific features, compatibility boundaries, and implementa
 - [GPU linear algebra scratch](kernel-scratch-lifecycle.md#feature-axis-norm-fallbacks-and-cpu-exceptional-rows)
 - [General vector-norm fallbacks and FP64 output](kernel-scratch-lifecycle.md#general-vector-norm-fallbacks-and-fp64-output)
 - [Compact QR reflector workspace](kernel-scratch-lifecycle.md#compact-qr-reflector-workspace)
+- [Jacobi SVD shared-column workspace](kernel-scratch-lifecycle.md#jacobi-svd-shared-column-workspace)
 - [Host FP64 Cholesky scratch](kernel-scratch-lifecycle.md#host-fp64-cholesky-scratch)
 - [Gated delta and unit-lower solve scratch](kernel-scratch-lifecycle.md#gated-delta-and-unit-lower-solve-scratch)
 - [Vendored Mamba and causal-conv1d reference scratch](kernel-scratch-lifecycle.md#vendored-mamba-and-causal-conv1d-reference-scratch)
