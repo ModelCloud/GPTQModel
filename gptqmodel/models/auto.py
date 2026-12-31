@@ -488,7 +488,7 @@ from .definitions.speecht5 import SpeechT5QModel  # noqa: E402
 from .definitions.data2vec_audio import Data2VecAudioCTCQModel, data2vec_audio_definition  # noqa: E402
 from .definitions.unispeech_sat import UniSpeechSatCTCQModel, unispeech_sat_definition  # noqa: E402
 from .definitions.hubert import HubertCTCQModel, hubert_definition  # noqa: E402
-from .definitions.unispeech import UniSpeechCTCQModel  # noqa: E402
+from .definitions.unispeech import UniSpeechCTCQModel, unispeech_definition  # noqa: E402
 from .definitions.sew import SEWCTCQModel, sew_definition  # noqa: E402
 from .definitions.sew_d import SEWDCTCQModel  # noqa: E402
 from .definitions.wavlm import WavLMCTCQModel, wavlm_definition  # noqa: E402
@@ -1436,6 +1436,8 @@ def select_model_definition(model_type: str, config) -> type:
     if model_type == "mobilevit":
         return mobilevit_definition(getattr(config, "architectures", None))
 
+    if model_type == "unispeech":
+        return unispeech_definition(getattr(config, "architectures", None))
     if model_type == "unispeech-sat":
         return unispeech_sat_definition(getattr(config, "architectures", None))
     if model_type == "dpt":
