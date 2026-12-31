@@ -103,7 +103,7 @@ def test_tiny_llama_admmq_roundtrip(tmp_path, desc_act, dynamic, capfd):
         pairswap_batch=2,
         offload=OffloadConfig(enabled=False),
     )
-    model = GPTQModel.load(str(source), quant=qcfg, placement=PlacementConfig(device=DEVICE), dtypes=DtypeConfig(compute=DTYPE))
+    model = GPTQModel.load(str(source), quantization=qcfg, placement=PlacementConfig(device=DEVICE), dtypes=DtypeConfig(compute=DTYPE))
     calibration = [
         "A short calibration sentence about a fox. A short calibration sentence about a fox.",
         "Another sentence about the moon. Another sentence about the moon.",

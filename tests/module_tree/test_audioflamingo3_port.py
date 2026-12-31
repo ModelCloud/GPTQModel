@@ -153,7 +153,7 @@ def test_audio_processor_and_public_packed_replay(checkpoint, tmp_path, quantize
 
     common = {"backend": BACKEND.TORCH, "dtypes": DtypeConfig(compute=torch.bfloat16), "attn": EagerAttn()}
     config = quantizer(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), fallback=None, offload=OffloadConfig(enabled=True))
-    model = GPTQModel.load(source, quant=config, hub=HubConfig(subfolder=subfolder, offline=True), **common)
+    model = GPTQModel.load(source, quantization=config, hub=HubConfig(subfolder=subfolder, offline=True), **common)
     model.quantize(CalibrationConfig(dataset=[batch], batch_size=1, min_length=1), backend=BACKEND.TORCH)
     destination = tmp_path / "packed"
     model.save(destination)

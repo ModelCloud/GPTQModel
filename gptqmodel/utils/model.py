@@ -1329,7 +1329,7 @@ def hf_convert_gptq_v1_to_v2_format(
                 # native loader (#6375). Optimum passes the checkpoint's
                 # `meta`; third-party checkpoints leave `quantizer` unset.
                 cfg = QuantizeConfig(bits=bits, meta=dict(meta) if isinstance(meta, dict) else None)
-                model = convert_gptq_v1_to_v2_format(model, quant=cfg)
+                model = convert_gptq_v1_to_v2_format(model, quantization=cfg)
                 converted = True
                 if getattr(cfg, "_legacy_int3_qzero_producer", None) is not None and any(
                     isinstance(module, GPTQQuantLinear)
@@ -1451,7 +1451,7 @@ def convert_gptq_v1_to_v2_format_module(
 
 # Optionally convert weight from gptq_v1 to v2 format if Kernel is compatible with v2
 @torch.inference_mode()
-def convert_gptq_v1_to_v2_format(model, *, quant: QuantizeConfig):
+def convert_gptq_v1_to_v2_format(model, *, quantization: QuantizeConfig):
     """Restore logical zero points using each kernel's own packed layout."""
     if not any(isinstance(m, BaseQuantLinear) and (KERNEL_TRAIT.REQUIRES_FORMAT_V2 in m.TRAITS) for m in model.modules()):
         return model
@@ -1459,11 +1459,11 @@ def convert_gptq_v1_to_v2_format(model, *, quant: QuantizeConfig):
     log.info(
         f"Format: Converting `{FORMAT_FIELD_CODE}` from `{FORMAT.GPTQ}` to internal `{FORMAT.GPTQ_V2}`.")
 
-    legacy_int3_producer = quant.legacy_int3_qzeros_producer()
+    legacy_int3_producer = quantization.legacy_int3_qzeros_producer()
     # Remember the source producer for a later re-save: the writer rebuilds its
     # export shell from the raw checkpoint words, which still need the legacy
     # correction (#6375).
-    quant._legacy_int3_qzero_producer = legacy_int3_producer
+    quantization._legacy_int3_qzero_producer = legacy_int3_producer
 
     for name, submodule in model.named_modules():
         if isinstance(submodule, BaseQuantLinear) and (KERNEL_TRAIT.REQUIRES_FORMAT_V2 in submodule.TRAITS):
@@ -1590,7 +1590,7 @@ _RESAVE_CONVERTIBLE_GPTQ_FORMATS = (FORMAT.GPTQ, FORMAT.GPTQ_V2)
 _RESAVE_LAYOUT_FIELDS = ("bits", "group_size", "sym", "desc_act", "pack_dtype")
 
 
-def resolve_resave_format_conversion(quantize_config: QuantizeConfig) -> Optional[Tuple[FORMAT, FORMAT]]:
+def resolve_resave_format_conversion(quantization: QuantizeConfig) -> Optional[Tuple[FORMAT, FORMAT]]:
     """Return ``(on_disk_format, target_format)`` when a re-save converts qzeros.
 
     ``None`` means the checkpoint layout is unchanged.  A layout change that
@@ -1602,11 +1602,11 @@ def resolve_resave_format_conversion(quantize_config: QuantizeConfig) -> Optiona
     # only flips `sym` or `desc_act` keeps the same format, but the packed
     # weights no longer match the new config; the old early return let that
     # write a mislabelled checkpoint (or one its own loader rejects).
-    snapshot = getattr(quantize_config, "_checkpoint_layout_snapshot", None) or {}
+    snapshot = getattr(quantization, "_checkpoint_layout_snapshot", None) or {}
     changed = [
         field
         for field in _RESAVE_LAYOUT_FIELDS
-        if field in snapshot and getattr(quantize_config, field, None) != snapshot[field]
+        if field in snapshot and getattr(quantization, field, None) != snapshot[field]
     ]
     if changed:
         raise ValueError(
@@ -1616,10 +1616,10 @@ def resolve_resave_format_conversion(quantize_config: QuantizeConfig) -> Optiona
             "match the config. Re-quantize from the dense source instead."
         )
 
-    source_format = getattr(quantize_config, "_checkpoint_format_on_disk", None)
+    source_format = getattr(quantization, "_checkpoint_format_on_disk", None)
     if source_format is None:
         return None
-    target_format = resolve_quant_format(quantize_config.format, quantize_config.method)
+    target_format = resolve_quant_format(quantization.format, quantization.method)
     if source_format == target_format:
         return None
 
@@ -1677,7 +1677,7 @@ def convert_loaded_qzeros_for_format_change(
 
 
 def resolve_pack_device(
-    quantize_config: Optional[QuantizeConfig],
+    quantization: Optional[QuantizeConfig],
     device: Optional[Union[str, torch.device, DEVICE]] = None,
 ) -> Optional[torch.device]:
     """Resolve the accelerator a module should be packed on.
@@ -1695,7 +1695,7 @@ def resolve_pack_device(
     An unspecified target (``None``) keeps AUTO's accelerator preference.
     """
 
-    cfg_device = getattr(getattr(quantize_config, "placement", None), "device", None)
+    cfg_device = getattr(getattr(quantization, "placement", None), "device", None)
     if device is not None:
         assigned = device.to_torch_device() if isinstance(device, DEVICE) else torch.device(device)
         if assigned.type != "cpu":
@@ -1724,7 +1724,7 @@ def pack_module(
     zeros,
     g_idx,
     extra_scales=None,
-    quant: Optional[QuantizeConfig] = None,
+    quantization: Optional[QuantizeConfig] = None,
     device: Optional[Union[str, torch.device]] = None,
     codes: Optional[torch.Tensor] = None,
 ):
@@ -1740,9 +1740,9 @@ def pack_module(
 
     pack_impl = "original"
     target_device = None
-    if quant is not None:
-        pack_impl = getattr(quant, "pack_impl", "original") or "original"
-        target_device = resolve_pack_device(quant, device)
+    if quantization is not None:
+        pack_impl = getattr(quantization, "pack_impl", "original") or "original"
+        target_device = resolve_pack_device(quantization, device)
 
     packer_label = None
 
@@ -1750,13 +1750,13 @@ def pack_module(
 
     def _mark_gptq_qzero_format():
         target_format = (
-            resolve_quant_format(quant.format, quant.method)
-            if quant is not None
+            resolve_quant_format(quantization.format, quantization.method)
+            if quantization is not None
             else None
         )
         if (
-            quant is not None
-            and quant.export_quant_method() == METHOD.GPTQ
+            quantization is not None
+            and quantization.export_quant_method() == METHOD.GPTQ
             and target_format in (FORMAT.GPTQ, FORMAT.GPTQ_V2)
         ):
             with log_time_block(
@@ -2924,7 +2924,7 @@ def _materialize_hf_sym_qzeros(model) -> None:
         module._HF_DEFER_SYM_QZEROS = False
 
 
-def hf_gptqmodel_post_init(model, use_act_order: bool, quantize_config: QuantizeConfig = None,
+def hf_gptqmodel_post_init(model, use_act_order: bool, quantization: QuantizeConfig = None,
                         max_input_length: Optional[int] = None):
     # Kernel selection runs before placement is applied, so AUTO can still
     # hold a Marlin layer that GPT-QModel's placement offloads (a `cpu>` /
@@ -2936,7 +2936,7 @@ def hf_gptqmodel_post_init(model, use_act_order: bool, quantize_config: Quantize
     # reads the `desc_act` the final module was actually built with.
     _repair_bridge_missing_g_idx(model, use_act_order)
     _materialize_hf_sym_qzeros(model)
-    model = gptqmodel_post_init(model, quant=quantize_config, max_input_length=max_input_length)
+    model = gptqmodel_post_init(model, quantization=quantization, max_input_length=max_input_length)
     # Transformers' quantizers call this bridge after the packed weights are
     # loaded. Attach the guard here so only bridge-loaded instances are marked:
     # GPT-QModel's own loader keeps ``model.save_pretrained`` untouched for
@@ -3569,7 +3569,7 @@ def _normalize_sym_qzeros_to_midpoint(model) -> None:
 def gptqmodel_post_init(
     model,
     *,
-    quant: Optional[QuantizeConfig] = None,
+    quantization: Optional[QuantizeConfig] = None,
     max_input_length: Optional[int] = None,
     awq_batch_size: Optional[int] = None,
 ):
@@ -3617,8 +3617,8 @@ def gptqmodel_post_init(
     # interchangeable, and a 3-bit module is only planar when its constructor
     # received `format=gptq_p`. Fail loudly if any construction site dropped
     # the format instead of silently decoding the wrong layout.
-    if quant is not None:
-        expect_planar3 = resolve_quant_format(quant.format, quant.method) == FORMAT.GPTQ_P
+    if quantization is not None:
+        expect_planar3 = resolve_quant_format(quantization.format, quantization.method) == FORMAT.GPTQ_P
         for name, submodule in model.named_modules():
             if (
                 isinstance(submodule, GPTQQuantLinear)
@@ -3627,7 +3627,7 @@ def gptqmodel_post_init(
             ):
                 raise ValueError(
                     f"`{name}`: 3-bit quant module was constructed with planar={submodule.planar} "
-                    f"but the checkpoint format is `{quant.format}`; the continuous and "
+                    f"but the checkpoint format is `{quantization.format}`; the continuous and "
                     f"planar 3-bit layouts are not interchangeable. Pass `format=` when "
                     "constructing the module."
                 )
@@ -3643,20 +3643,20 @@ def gptqmodel_post_init(
         else:
             _post_init_offloaded(submodule)
 
-    if quant is not None and quant.activation_mode in {"w4afp8", "w4a_nvfp4"}:
+    if quantization is not None and quantization.activation_mode in {"w4afp8", "w4a_nvfp4"}:
         from ..nn_modules.qlinear.w4a_llama_stream import install_w4a_llama_stream
 
         install_w4a_llama_stream(
-            model, quant.activation_mode, quant.activation_recipe,
-            global_scales=quant.activation_global_scales,
-            attention_mode=quant.activation_attn_mode,
-            attention_recipe=quant.activation_attn_recipe,
-            mlp_fp8_layers=quant.activation_mlp_fp8_layers,
-            fused_norms=bool(resolve_model_rotation(quant)),
+            model, quantization.activation_mode, quantization.activation_recipe,
+            global_scales=quantization.activation_global_scales,
+            attention_mode=quantization.activation_attn_mode,
+            attention_recipe=quantization.activation_attn_recipe,
+            mlp_fp8_layers=quantization.activation_mlp_fp8_layers,
+            fused_norms=bool(resolve_model_rotation(quantization)),
         )
 
-    if quant is not None:
-        apply_dense_module_adapters(model, getattr(quant, "adapter", None))
+    if quantization is not None:
+        apply_dense_module_adapters(model, getattr(quantization, "adapter", None))
 
     torch_empty_cache()
 

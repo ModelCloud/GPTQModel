@@ -163,7 +163,7 @@ def test_awq_pack_step_resolves_the_kernel_from_the_module_geometry(tmp_path, mo
     monkeypatch.setattr(AWQProcessor, "_resolve_qlinear_kernel", spy)
 
     model = GPTQModel.load(
-        str(tmp_path / "native"), quant=qcfg, backend=BACKEND.TORCH
+        str(tmp_path / "native"), quantization=qcfg, backend=BACKEND.TORCH
     )
     model.quantize(
         CalibrationConfig(

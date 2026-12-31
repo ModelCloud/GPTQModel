@@ -67,7 +67,7 @@ def case(request):
         model = definition.loader.build(config)
     _convert_model_with_defuser(definition, model, cleanup_original=False)
 
-    wrapper = definition(model=model, quantized=False, quantize_config=None)
+    wrapper = definition(model=model, quantized=False, quantization=None)
 
     layers, layer_names = get_layers_with_prefixes(model, definition.extract_layers_node())
     assert len(layers) == config.num_hidden_layers

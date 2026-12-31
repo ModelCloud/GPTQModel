@@ -49,7 +49,7 @@ def _build_native_awq_checkpoint(directory: Path, group_size: int) -> Path:
     ]
     model = GPTQModel.load(
         str(source),
-        quant=AWQConfig(bits=4, group_size=group_size, offload=OffloadConfig(enabled=False)),
+        quantization=AWQConfig(bits=4, group_size=group_size, offload=OffloadConfig(enabled=False)),
         backend=BACKEND.TORCH,
         placement=PlacementConfig(device="cpu"),
         dtypes=DtypeConfig(compute=torch.float16),

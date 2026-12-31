@@ -89,7 +89,7 @@ def test_omniquant_cpu_quantize_save_reload(tmp_path, model_type):
         placement=PlacementConfig(device="cpu"),
         true_sequential=True,
     )
-    model = GPTQModel.load(str(model_dir), quant=config, backend=BACKEND.TORCH)
+    model = GPTQModel.load(str(model_dir), quantization=config, backend=BACKEND.TORCH)
     model.quantize(
         CalibrationConfig(dataset=calibration, batch_size=1, min_length=1),
         backend=BACKEND.TORCH,
@@ -170,7 +170,7 @@ def test_omniquant_multilayer_stream_and_replay(tmp_path):
         placement=PlacementConfig(device="cpu"),
         true_sequential=True,
     )
-    model = GPTQModel.load(str(model_dir), quant=config, backend=BACKEND.TORCH)
+    model = GPTQModel.load(str(model_dir), quantization=config, backend=BACKEND.TORCH)
     model.quantize(
         CalibrationConfig(dataset=calibration, batch_size=1, min_length=1),
         backend=BACKEND.TORCH,
@@ -214,7 +214,7 @@ def test_omniquant_accelerator_quantize_forward_and_reload(tmp_path, model_type)
         true_sequential=True,
     )
     model = GPTQModel.load(
-        str(model_dir), quant=config, backend=BACKEND.TORCH
+        str(model_dir), quantization=config, backend=BACKEND.TORCH
     )
     model.quantize(
         CalibrationConfig(dataset=calibration, batch_size=1, min_length=1),
@@ -278,7 +278,7 @@ def test_omniquant_checkpoint_preserves_layout_and_half_step_codes(
         placement=PlacementConfig(device="cpu"),
     )
     dtype = torch.float16 if projection_bits == 8 else torch.bfloat16
-    model = GPTQModel.load(str(model_dir), quant=config, dtypes=DtypeConfig(compute=dtype), backend=BACKEND.TORCH)
+    model = GPTQModel.load(str(model_dir), quantization=config, dtypes=DtypeConfig(compute=dtype), backend=BACKEND.TORCH)
     weight = model.model.get_submodule(projection).weight
     # The first group has step 1 and zero point 1. The two half-step
     # weights distinguish rounding before and after adding the zero point.

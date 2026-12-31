@@ -291,7 +291,7 @@ def run(args: argparse.Namespace) -> int:
         device,
         lambda: GPTQModel.load(
             args.model,
-            quant=config,
+            quantization=config,
             dtypes=DtypeConfig.from_compute(dtype),
         ),
     )

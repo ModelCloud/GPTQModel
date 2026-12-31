@@ -204,7 +204,7 @@ def test_solar_open_tiny_quantization_smoke(tmp_path):
 
     model = GPTQModel.load(
         str(native_dir),
-        quant=QuantizeConfig(
+        quantization=QuantizeConfig(
             bits=4,
             group_size=16,
             desc_act=False,

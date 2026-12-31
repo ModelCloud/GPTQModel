@@ -103,7 +103,7 @@ def _run_awq(tmp_path, monkeypatch, *, batch_size, exclude_sinks=False):
 
     model = GPTQModel.load(
         str(model_dir),
-        quant=AWQConfig(bits=4, group_size=32, format=FORMAT.GEMM, placement=PlacementConfig(device="cpu")),
+        quantization=AWQConfig(bits=4, group_size=32, format=FORMAT.GEMM, placement=PlacementConfig(device="cpu")),
         dtypes=DtypeConfig(compute=torch.float16),
     )
     model.quantize(

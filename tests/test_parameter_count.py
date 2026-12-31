@@ -59,7 +59,7 @@ class TestsParameterCount(ModelTest):
 
         quant_config = QuantizeConfig(bits=4, group_size=128)
 
-        model = GPTQModel.load(model_id, quant=quant_config)
+        model = GPTQModel.load(model_id, quantization=quant_config)
 
         # increase `batch_size` to match gpu/vram specs to speed up quantization
         model.quantize(CalibrationConfig(dataset=calibration_dataset, batch_size=8))

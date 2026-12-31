@@ -598,7 +598,7 @@ def test_v41_gptq_export_preserves_engram_and_mtp(v41_checkpoint, tmp_path):
 
     wrapped = GPTQModel.load(
         v41_checkpoint, placement=PlacementConfig(device="cpu"),
-        quant=QuantizeConfig(bits=4, group_size=32, desc_act=False, act_group_aware=False),
+        quantization=QuantizeConfig(bits=4, group_size=32, desc_act=False, act_group_aware=False),
     )
     calibration = CalibrationConfig(dataset=[[4, 7, 8, 9, 11, 12], [21, 20, 16, 15, 10, 13]], min_length=0)
     for projection in ("layers.0.engram.wkv", "mtp.0.self_attn.wq_a"):
@@ -654,7 +654,7 @@ def test_v41_q4nx_rejects_shared_expert_projection(v41_checkpoint):
     from gptqmodel.quantization.config import CalibrationConfig, EXL3Config
 
     config = EXL3Config(bits=3, codebook="q4nx", offload=OffloadConfig(enabled=False))
-    wrapped = GPTQModel.load(v41_checkpoint, placement=PlacementConfig(device="cpu"), quant=config)
+    wrapped = GPTQModel.load(v41_checkpoint, placement=PlacementConfig(device="cpu"), quantization=config)
     path = "layers.0.mlp.shared_experts.gate"
     source = wrapped.model.get_submodule(path)
     calibration = CalibrationConfig(dataset=[[4, 7, 8]], min_length=0)
@@ -683,7 +683,7 @@ def test_v41_q4nx_selected_projection_quantization(v41_checkpoint, tmp_path, mon
         bits=3.5, codebook="q4nx", placement=PlacementConfig(device="cuda:0"), offload=OffloadConfig(enabled=False),
         dynamic={path: {"bits": bits} for path, bits in paths.items()},
     )
-    wrapped = GPTQModel.load(v41_checkpoint, placement=PlacementConfig(device="cpu"), quant=config)
+    wrapped = GPTQModel.load(v41_checkpoint, placement=PlacementConfig(device="cpu"), quantization=config)
     tokens = torch.tensor([[4, 11, 9]])
     assert torch.isfinite(wrapped(tokens).logits).all()
     untouched = wrapped.model.layers[1].mlp.experts[1].gate

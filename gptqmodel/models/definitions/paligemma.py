@@ -40,7 +40,7 @@ class PaliGemmaQModel(BaseQModel):
     module_tree = LlavaQModel.module_tree
 
     @classmethod
-    def _model_module_tree(cls, model, quantize_config, detector=None):
+    def _model_module_tree(cls, model, quantization, detector=None):
         config = getattr(model, "config", None)
         if config is not None and config.text_config.model_type == "gemma2":
             block = {

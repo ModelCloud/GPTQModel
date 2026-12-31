@@ -147,7 +147,7 @@ def test_sharded_checkpoint_packs_and_keeps_translation_languages(checkpoint, tm
     source, dense = checkpoint
     quant = method(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=method is GPTQConfig))
     quant.fallback = None
-    model = GPTQModel.load(source, quant=quant, dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH)
+    model = GPTQModel.load(source, quantization=quant, dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH)
     assert isinstance(model.processor.tokenizer, SeamlessM4TTokenizer)
     if method is GPTQConfig:
         key, *_ = model.checkpoint_source.resolve_tensor_source("model.decoder.token_embedding", "weight")

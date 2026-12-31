@@ -472,7 +472,7 @@ def test_projection_gptq_selection_and_failure_preservation(tmp_path, monkeypatc
         offload=OffloadConfig(enabled=False),
     )
     wrapper = GPTQModel.load(
-        str(FIXTURES / "2"), quant=config, placement=PlacementConfig(device="cpu"), backend="torch"
+        str(FIXTURES / "2"), quantization=config, placement=PlacementConfig(device="cpu"), backend="torch"
     )
     for path in (
         "layers.0.self_attn.gate",
@@ -519,7 +519,7 @@ def test_awq_rejection():
     )
     with pytest.raises(ValueError):
         GPTQModel.load(
-            str(FIXTURES / "2"), quant=awq, placement=PlacementConfig(device="cpu"), backend="torch"
+            str(FIXTURES / "2"), quantization=awq, placement=PlacementConfig(device="cpu"), backend="torch"
         )
 
 
@@ -917,7 +917,7 @@ def test_projection_gptq_grouped_dynamic_and_exercise(tmp_path, monkeypatch):
 
     wrapper = GPTQModel.load(
         str(FIXTURES / "2"),
-        quant=config(),
+        quantization=config(),
         placement=PlacementConfig(device="cpu"),
         backend="torch",
     )
@@ -962,7 +962,7 @@ def test_projection_gptq_grouped_dynamic_and_exercise(tmp_path, monkeypatch):
 
     duplicate = GPTQModel.load(
         str(FIXTURES / "2"),
-        quant=config(),
+        quantization=config(),
         placement=PlacementConfig(device="cpu"),
         backend="torch",
     )
@@ -974,7 +974,7 @@ def test_projection_gptq_grouped_dynamic_and_exercise(tmp_path, monkeypatch):
 
     excluded = GPTQModel.load(
         str(FIXTURES / "2"),
-        quant=config(
+        quantization=config(
             dynamic={r"-:^layers\.0\.self_attn\.wq_a$": {}}
         ),
         placement=PlacementConfig(device="cpu"),
@@ -990,7 +990,7 @@ def test_projection_gptq_grouped_dynamic_and_exercise(tmp_path, monkeypatch):
 
     all_excluded = GPTQModel.load(
         str(FIXTURES / "2"),
-        quant=config(
+        quantization=config(
             dynamic={r"-:^layers\.0\.self_attn\.wq_a$": {}}
         ),
         placement=PlacementConfig(device="cpu"),
@@ -1005,7 +1005,7 @@ def test_projection_gptq_grouped_dynamic_and_exercise(tmp_path, monkeypatch):
 
     unexercised = GPTQModel.load(
         str(FIXTURES / "2"),
-        quant=config(),
+        quantization=config(),
         placement=PlacementConfig(device="cpu"),
         backend="torch",
     )

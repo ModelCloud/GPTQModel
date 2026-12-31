@@ -352,7 +352,7 @@ def test_flat_save_retires_previous_layer_payloads(tmp_path, shard_size):
 
     source = _tiny_source(tmp_path / "source")
     qcfg = QuantizeConfig(bits=4, group_size=32, desc_act=False, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=False))
-    model = GPTQModel.load(str(source), quant=qcfg, backend=BACKEND.GPTQ_TORCH)
+    model = GPTQModel.load(str(source), quantization=qcfg, backend=BACKEND.GPTQ_TORCH)
     model.quantize(CalibrationConfig(dataset=CALIBRATION, batch_size=1, min_length=1), backend=BACKEND.GPTQ_TORCH)
 
     destination = tmp_path / "checkpoint"

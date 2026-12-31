@@ -33,12 +33,12 @@ def case(request):
     model = native_tiny_model(moe_num_shared_experts=shared, use_bias=bias,
                               moe_layer_interval=interval, moe_layer_start_index=start)
     assert _convert_model_with_defuser(Ernie4_5_MoeQModel, model, cleanup_original=True)
-    return Ernie4_5_MoeQModel(model=model, quantized=False, quantize_config=None)
+    return Ernie4_5_MoeQModel(model=model, quantized=False, quantization=None)
 
 
 def test_every_checkpoint_owned_tensor_has_an_explicit_plan_owner(case):
     plan = case.module_plan()
-    blocks = case.simple_layer_modules(model_config=case.model.config, quantize_config=SimpleNamespace(dynamic=None))
+    blocks = case.simple_layer_modules(model_config=case.model.config, quantization=SimpleNamespace(dynamic=None))
     declared = {name.split(":", 1)[0] for block in blocks for name in block}
     assert not any("{expert_index}" in name for name in declared)
     resolved = set()

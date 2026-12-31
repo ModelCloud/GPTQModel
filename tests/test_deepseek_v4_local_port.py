@@ -80,7 +80,7 @@ def test_public_fp16_awq_with_fp32_compressor(tmp_path, offload):
     wrapper = GPTQModel.load(
         str(model_dir),
         dtypes=DtypeConfig(compute=torch.float16),
-        quant=AWQConfig(
+        quantization=AWQConfig(
             placement=PlacementConfig(device="cpu"), format=FORMAT.GEMM, group_size=-1, fallback=None,
             offload=OffloadConfig(enabled=offload, path=str(tmp_path / 'offload')),
         ),

@@ -71,8 +71,8 @@ def _processor(qcfg: Optional[QuantizeConfig] = None) -> GPTQProcessor:
 def _fake_model(plan: SharedInputPlan, qcfg: QuantizeConfig):
     calls: List[tuple] = []
 
-    def shared_input_plan(model_config=None, quantize_config=None, is_awq_quantize: bool = False):
-        calls.append((model_config, quantize_config))
+    def shared_input_plan(model_config=None, quantization=None, is_awq_quantize: bool = False):
+        calls.append((model_config, quantization))
         return plan
 
     model = SimpleNamespace(

@@ -204,7 +204,7 @@ def test_calibration_save_and_reload_preserve_dense_dpt_owners(tiny_release, tmp
     )
     opts = {"dtypes": DtypeConfig(compute=torch.bfloat16), "backend": BACKEND.TORCH,
             "hub": HubConfig(offline=True), "attn": SDPAttn()}
-    working = GPTQModel.load(source, quant=quant, **opts)
+    working = GPTQModel.load(source, quantization=quant, **opts)
     random = torch.Generator().manual_seed(19)
     examples = [working.processor(torch.randint(0, 256, (3, 80, 106), generator=random, dtype=torch.uint8))
                 for _ in range(4)]

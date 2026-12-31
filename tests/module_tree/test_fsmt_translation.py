@@ -234,7 +234,7 @@ def test_nested_checkpoint_tokenizer_and_packed_reload(tmp_path, legacy_checkpoi
 
     options = {'backend': BACKEND.TORCH, 'dtypes': DtypeConfig(compute=torch.bfloat16), 'attn': EagerAttn()}
     quant = method(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=method is GPTQConfig), fallback=None)
-    model = GPTQModel.load(tmp_path, quant=quant, hub=HubConfig(subfolder=subfolder, offline=True), **options)
+    model = GPTQModel.load(tmp_path, quantization=quant, hub=HubConfig(subfolder=subfolder, offline=True), **options)
     training = [
         model.tokenizer(text, text_target=target, return_tensors="pt")
         for text, target in (("a b a c", "b c a c"), ("b c a a", "c a b b"), ("a c c b", "a c b a"))

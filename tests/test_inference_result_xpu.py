@@ -35,7 +35,7 @@ class TestInferenceResultXPU(ModelTest):
     def testTorchXPU(self, backend, device, template):
         origin_model = GPTQModel.load(
             self.NATIVE_MODEL_ID,
-            quant=QuantizeConfig(placement=PlacementConfig(device=device)),
+            quantization=QuantizeConfig(placement=PlacementConfig(device=device)),
             backend=backend,
         )
         tokenizer = self.load_tokenizer(self.NATIVE_MODEL_ID)

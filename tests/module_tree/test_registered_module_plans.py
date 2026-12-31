@@ -136,7 +136,7 @@ def test_dbrx_nested_ffn_config_expert_count():
         dynamic = None
 
     blocks = definition.simple_layer_modules(
-        model_config=config, quantize_config=_QuantizeConfig(dynamic=None)
+        model_config=config, quantization=_QuantizeConfig(dynamic=None)
     )
     entries = [entry for block in blocks for entry in block]
 
@@ -285,7 +285,7 @@ def test_non_scalar_expert_count_fails_closed_instead_of_raising(model_type):
     )
 
     blocks = definition.simple_layer_modules(
-        model_config=config, quantize_config=SimpleNamespace(dynamic=None)
+        model_config=config, quantization=SimpleNamespace(dynamic=None)
     )
     entries = [entry for block in blocks for entry in block]
 
@@ -300,7 +300,7 @@ def test_non_scalar_expert_count_fails_closed_instead_of_raising(model_type):
     scalar_entries = [
         entry
         for block in definition.simple_layer_modules(
-            model_config=scalar, quantize_config=SimpleNamespace(dynamic=None)
+            model_config=scalar, quantization=SimpleNamespace(dynamic=None)
         )
         for entry in block
     ]

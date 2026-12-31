@@ -18,7 +18,7 @@ from gptqmodel.utils.load_policy import PlacementConfig
 def test_aborted_capture_cleans_scratch_spills_while_exception_is_held(tmp_path, device):
     native, rows = _tiny_native(tmp_path, "llama")
     model = GPTQModel.load(
-        str(native), quant=QuantizeConfig(bits=4, group_size=32, placement=PlacementConfig(device=device), offload=OffloadConfig(enabled=False)),
+        str(native), quantization=QuantizeConfig(bits=4, group_size=32, placement=PlacementConfig(device=device), offload=OffloadConfig(enabled=False)),
         backend=BACKEND.TORCH,
     )
     scratch = tmp_path / "calibration-scratch"

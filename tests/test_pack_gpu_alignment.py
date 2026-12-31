@@ -67,7 +67,7 @@ def test_pack_gpu_raises_on_misaligned_qzeros():
         scales=q_scales,
         zeros=q_zeros,
         g_idx=q_g_idx,
-        quant=quant_config,
+        quantization=quant_config,
     )
 
     assert quant_module.qweight.shape == torch.Size([16, 16])

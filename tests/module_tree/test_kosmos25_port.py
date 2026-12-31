@@ -294,7 +294,7 @@ def test_sharded_checkpoint_quantize_and_reload(checkpoint, tmp_path, method):
     assert (source / "model.safetensors.index.json").is_file()
     quant = method(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=method is GPTQConfig))
     quant.fallback = None
-    model = GPTQModel.load(source, dtypes=DtypeConfig(compute=torch.bfloat16), quant=quant, backend=BACKEND.TORCH)
+    model = GPTQModel.load(source, dtypes=DtypeConfig(compute=torch.bfloat16), quantization=quant, backend=BACKEND.TORCH)
     assert "text_model.segment_embedding" in model.calibration_device_module_paths()
     if method is GPTQConfig:
         assert model.checkpoint_source.resolve_tensor_source("text_model.segment_embedding", "weight")[0] == "text_model.model.segment_emb.weight"

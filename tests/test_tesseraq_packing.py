@@ -505,7 +505,7 @@ def test_pack_module_dispatches_explicit_codes_and_marks_qzero_format():
         scales=scales,
         zeros=zeros,
         g_idx=g_idx,
-        quant=config,
+        quantization=config,
         device="cpu",
         codes=codes,
     )
@@ -570,7 +570,7 @@ def test_pack_module_default_path_without_codes_is_unchanged():
         scales=scales,
         zeros=zeros,
         g_idx=g_idx,
-        quant=config,
+        quantization=config,
         device="cpu",
         codes=codes,
     )
@@ -586,7 +586,7 @@ def test_pack_module_default_path_without_codes_is_unchanged():
         scales=scales,
         zeros=zeros,
         g_idx=g_idx,
-        quant=config,
+        quantization=config,
         device="cpu",
     )
     assert default_label == "module.pack_block"

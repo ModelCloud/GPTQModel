@@ -144,7 +144,7 @@ def test_quantized_ctc_save_and_reload(tmp_path, method):
     checkpoint = tmp_path / "source"
     baseline = make_checkpoint(checkpoint)
     quant = method(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=method is GPTQConfig), fallback=None)
-    wrapper = GPTQModel.load(checkpoint, quant=quant, dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH)
+    wrapper = GPTQModel.load(checkpoint, quantization=quant, dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH)
     assert isinstance(wrapper, LasrCTCQModel)
     rows = [wrapper.processor(audio=waveform, sampling_rate=16000) for waveform in waveforms()]
     wrapper.quantize(CalibrationConfig(dataset=rows, batch_size=1, min_length=1), backend=BACKEND.TORCH)

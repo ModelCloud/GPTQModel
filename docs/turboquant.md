@@ -86,7 +86,7 @@ from gptqmodel import GPTQModel, KVBitsConfig, KVCacheConfig, TurboQuantConfig
 
 model = GPTQModel.load(
     src="meta-llama/Llama-3.1-8B-Instruct",
-    kv=KVCacheConfig(quant=TurboQuantConfig(bits=KVBitsConfig(4, 3))),
+    kv=KVCacheConfig(quantization=TurboQuantConfig(bits=KVBitsConfig(4, 3))),
 )
 out = model.generate("...", max_new_tokens=128)
 ```
@@ -96,7 +96,7 @@ the policy must be set before a cache is created; a cache keeps the policy it
 was built with.
 
 ```python
-model.configure_kv(KVCacheConfig(quant=TurboQuantConfig()))
+model.configure_kv(KVCacheConfig(quantization=TurboQuantConfig()))
 model.configure_kv(None)  # use the dense cache for new generations
 ```
 
@@ -244,7 +244,7 @@ The implementation fails closed instead of silently degrading:
 - Assistant decoding, prompt lookup, early-exit decoding, multi-token
   prediction and custom generation callbacks are rejected.
 - A caller-provided `cache` must be a `TurboQuantDynamicCache`.
-  Select TurboQuant through `kv=KVCacheConfig(quant=TurboQuantConfig())`.
+  Select TurboQuant through `kv=KVCacheConfig(quantization=TurboQuantConfig())`.
 - `crop`/rollback, offloading and starting from prepopulated dense cache
   data are rejected. Beam reorder, batch selection and explicit batch repeats
   work on packed data.
@@ -358,7 +358,7 @@ bits per coordinate. Existing checkpoints require no conversion.
 ```python
 from gptqmodel import GPTQModel, KVBitsConfig, KVCacheConfig, SealKVConfig
 
-model = GPTQModel.load(src=model_path, kv=KVCacheConfig(quant=SealKVConfig(bits=KVBitsConfig(4, 2))))
+model = GPTQModel.load(src=model_path, kv=KVCacheConfig(quantization=SealKVConfig(bits=KVBitsConfig(4, 2))))
 output = model.generate("Describe the scene.", max_new_tokens=32)
 ```
 
@@ -387,7 +387,7 @@ MLX/Metal codec: the Viterbi encode runs on MLX and replay is a single fused
 Metal kernel that unpacks the codes, applies the block mean and token scale,
 and performs the signed Walsh-Hadamard rotation. Encoding matches the Torch
 codec bit-for-bit; replay matches within `2.4e-7`. With `backend="mlx"`, the
-same `kv=KVCacheConfig(quant=SealKVConfig(...))` option installs `SealKVMlxCache` into `mlx_lm`
+same `kv=KVCacheConfig(quantization=SealKVConfig(...))` option installs `SealKVMlxCache` into `mlx_lm`
 generation; the cache keeps the sink, packed blocks and dense tail, and
 materializes keys and values for the stock attention path. See
 [MLX runtime](mlx-runtime.md#sealkv-codec-on-metal).
@@ -670,7 +670,7 @@ stateDiagram-v2
 
 ### TurboQuant on Apple Silicon
 
-With `backend="mlx"`, `kv=KVCacheConfig(quant=TurboQuantConfig(...))` installs
+With `backend="mlx"`, `kv=KVCacheConfig(quantization=TurboQuantConfig(...))` installs
 `TurboQuantMlxCache` into `mlx_lm` generation. The codebooks and rotation signs
 are solved once on the CPU and moved to MLX; quantization, bit packing and
 readout run on Metal. The cache follows the Torch layout exactly: per-token

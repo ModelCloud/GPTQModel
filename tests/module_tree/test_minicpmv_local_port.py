@@ -95,7 +95,7 @@ def test_live_owners_all_attention_layouts(version, device, kv, bias):
     with torch.device(device):
         model = MiniCPMV(config)
     _convert_model_with_defuser(MiniCPMVQModel, model, cleanup_original=False)
-    wrapper = PlanOnlyMiniCPMV(model=model, quantized=False, quantize_config=None)
+    wrapper = PlanOnlyMiniCPMV(model=model, quantized=False, quantization=None)
     plan = wrapper.module_plan()
     declared = {name for block in wrapper.simple_layer_modules(config, SimpleNamespace(dynamic=None)) for name in block}
     for layer in model.llm.model.layers:

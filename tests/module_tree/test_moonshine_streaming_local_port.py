@@ -158,7 +158,7 @@ def test_gptq_and_plain_awq_round_trip(tmp_path, checkpoint, method):
     config = method(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=method is GPTQConfig))
     if method is AWQConfig:
         config.fallback = None
-    wrapped = GPTQModel.load(tmp_path, quant=config, dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH)
+    wrapped = GPTQModel.load(tmp_path, quantization=config, dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH)
     wrapped.quantize(CalibrationConfig(dataset=[calibration], batch_size=1, min_length=1), backend=BACKEND.TORCH)
     path = tmp_path / "packed"
     wrapped.save(path)

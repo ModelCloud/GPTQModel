@@ -39,7 +39,7 @@ def test_text_auto_batch_measures_tokens_instead_of_character_order():
 def test_text_auto_batch_tokenizes_once_and_packs_identically(tmp_path, monkeypatch):
     native, _ = _tiny_native(tmp_path, "llama")
     qcfg = QuantizeConfig(bits=4, group_size=32, placement=PlacementConfig(device="cpu"))
-    model = GPTQModel.load(str(native), quant=qcfg, backend=BACKEND.TORCH)
+    model = GPTQModel.load(str(native), quantization=qcfg, backend=BACKEND.TORCH)
     texts = ["x" * (400 + i) for i in range(4)] + ["toy " * (16 + i) for i in range(4)]
     config = CalibrationConfig(dataset=texts, batch_size="auto", min_length=0)
     expected_width = max(len(model.tokenizer(text)["input_ids"]) for text in texts)
@@ -62,7 +62,7 @@ def test_text_auto_batch_tokenizes_once_and_packs_identically(tmp_path, monkeypa
     assert model.quantized
     assert calls == Counter(texts)
 
-    other = GPTQModel.load(str(native), quant=QuantizeConfig(bits=4, group_size=32, placement=PlacementConfig(device="cpu")),
+    other = GPTQModel.load(str(native), quantization=QuantizeConfig(bits=4, group_size=32, placement=PlacementConfig(device="cpu")),
                            backend=BACKEND.TORCH)
     other.quantize(replace(config, batch_size=1), backend=BACKEND.TORCH)
     model.save(tmp_path / "auto-text")
@@ -104,7 +104,7 @@ def test_checkpoint_keeps_independent_automatic_eora_batch_size(tmp_path, monkey
             qcfg = QuantizeConfig(
                 bits=4, group_size=32, desc_act=False, placement=PlacementConfig(device="cuda:0"), offload=OffloadConfig(enabled=True, path=str(tmp_path / f'offload-{label}')),
             )
-            model = GPTQModel.load(str(native), quant=qcfg, backend=BACKEND.TORCH)
+            model = GPTQModel.load(str(native), quantization=qcfg, backend=BACKEND.TORCH)
             adapter = Lora(rank=4, path=f"{checkpoint.path}-adapter")
             model.quantize_config.adapter = adapter
             model.quantize(calibration, backend=BACKEND.TORCH, checkpoint=checkpoint)

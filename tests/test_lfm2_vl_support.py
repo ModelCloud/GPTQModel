@@ -39,7 +39,7 @@ def test_lfm2_vl_local_config_selects_definition():
 def test_lfm2_vl_module_tree_covers_conv_attention_and_mlp_paths():
     layer_modules = LFM2VLQModel.simple_layer_modules(
         model_config=SimpleNamespace(),
-        quantize_config=SimpleNamespace(dynamic=None),
+        quantization=SimpleNamespace(dynamic=None),
     )
     flat_modules = {name for block in layer_modules for name in block}
 

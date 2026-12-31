@@ -132,7 +132,7 @@ def test_load_source_runs_eagerly_inside_torch_compile(monkeypatch, tmp_path):
     def load():
         return definition._load_source(
             str(source_dir),
-            quantize_config=config,
+            quantization=config,
             trust_remote_code=False,
         )
 

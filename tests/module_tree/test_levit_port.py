@@ -111,7 +111,7 @@ def test_levit_packed_reload(tmp_path, method, features):
     ConvNextImageProcessor.load(_RELEASE, size=72, crop_size=64).save(src)
     options = {"backend": BACKEND.TORCH, "attn": EagerAttn(), "dtypes": DtypeConfig(compute=torch.bfloat16)}
     quant = method(bits=4, group_size=32, placement=PlacementConfig(device="cpu"), fallback=None)
-    wrapper = GPTQModel.load(tmp_path, hub=HubConfig(subfolder="assets", offline=True), quant=quant, **options)
+    wrapper = GPTQModel.load(tmp_path, hub=HubConfig(subfolder="assets", offline=True), quantization=quant, **options)
     expected_class = LevitModel if features else LevitForImageClassificationWithTeacher
     assert isinstance(wrapper.model, expected_class)
     image = torch.arange(3 * 56 * 70).reshape(3, 56, 70).byte()

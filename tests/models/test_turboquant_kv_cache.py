@@ -73,7 +73,7 @@ def source(tmp_path_factory):
 @pytest.fixture(scope="module")
 def loaded_models(source):
     dense = GPTQModel.load(source, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float32))
-    quant = GPTQModel.load(source, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float32), kv=KVCacheConfig(quant=_DEFAULT_KV))
+    quant = GPTQModel.load(source, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float32), kv=KVCacheConfig(quantization=_DEFAULT_KV))
     return dense, quant
 
 
@@ -109,7 +109,7 @@ def bias_source(tmp_path_factory):
 @pytest.fixture(scope="module")
 def bias_models(bias_source):
     dense = GPTQModel.load(bias_source, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float32))
-    quant = GPTQModel.load(bias_source, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float32), kv=KVCacheConfig(quant=_DEFAULT_KV))
+    quant = GPTQModel.load(bias_source, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float32), kv=KVCacheConfig(quantization=_DEFAULT_KV))
     return dense, quant
 
 
@@ -117,10 +117,10 @@ def bias_models(bias_source):
 def _restore_policy(loaded_models):
     quant = loaded_models[1]
     quant._runtime_generate = None
-    quant.configure_kv(KVCacheConfig(quant=_DEFAULT_KV))
+    quant.configure_kv(KVCacheConfig(quantization=_DEFAULT_KV))
     yield
     quant._runtime_generate = None
-    quant.configure_kv(KVCacheConfig(quant=_DEFAULT_KV))
+    quant.configure_kv(KVCacheConfig(quantization=_DEFAULT_KV))
 
 
 def _ids(seed=3, batch=2, length=7):
@@ -130,8 +130,8 @@ def _ids(seed=3, batch=2, length=7):
 
 def test_load_enables_runtime_policy(loaded_models):
     _, quant = loaded_models
-    assert quant.kv_config.quant == _DEFAULT_KV
-    assert isinstance(quant.kv_config.quant, TurboQuantConfig)
+    assert quant.kv_config.quantization == _DEFAULT_KV
+    assert isinstance(quant.kv_config.quantization, TurboQuantConfig)
 
 
 @pytest.mark.parametrize(("device", "key_bits", "value_bits"), [
@@ -141,7 +141,7 @@ def test_load_enables_runtime_policy(loaded_models):
 def test_sealkv_generate_across_seal_boundary(source, loaded_models, device, key_bits, value_bits):
     from gptqmodel import KVBitsConfig, SealKVConfig
 
-    model = GPTQModel.load(source, placement=PlacementConfig(device=device), dtypes=DtypeConfig(compute=torch.float32), kv=KVCacheConfig(quant=SealKVConfig(bits=KVBitsConfig(key_bits, value_bits))))
+    model = GPTQModel.load(source, placement=PlacementConfig(device=device), dtypes=DtypeConfig(compute=torch.float32), kv=KVCacheConfig(quantization=SealKVConfig(bits=KVBitsConfig(key_bits, value_bits))))
     ids = _ids(batch=1, length=384)
     output = model.generate(ids.to(device), min_new_tokens=3, max_new_tokens=3, return_dict_in_generate=True)
     dense, _ = loaded_models
@@ -164,7 +164,7 @@ def test_load_rejects_combined_policy(source):
             source,
             placement=PlacementConfig(device="cpu"),
             dtypes=DtypeConfig(compute=torch.float32),
-            kv=KVCacheConfig(quant=_DEFAULT_KV, state=LeapQuantConfig(bits=8)),
+            kv=KVCacheConfig(quantization=_DEFAULT_KV, state=LeapQuantConfig(bits=8)),
         )
 
 
@@ -177,7 +177,7 @@ def test_cache_logits_match_dense(loaded_models):
             cache=DynamicCache(config=dense.model.config),
             use_cache=True,
         )
-        quant_cache = make_turboquant_cache(quant.model.config, quant.kv_config.quant)
+        quant_cache = make_turboquant_cache(quant.model.config, quant.kv_config.quantization)
         quant_output = quant.model(ids, cache=quant_cache, use_cache=True)
     assert isinstance(quant_output.cache, TurboQuantDynamicCache)
     assert quant_output.cache.get_seq_length() == ids.shape[1]
@@ -265,7 +265,7 @@ def test_generate_with_inherited_dynamic_cache_implementation(loaded_models, mon
     monkeypatch.setattr(quant.model.generation_config, "cache_implementation", "dynamic")
     ids = _ids(batch=1)
     for name in (None, "cache"):
-        cache = make_turboquant_cache(quant.model.config, quant.kv_config.quant)
+        cache = make_turboquant_cache(quant.model.config, quant.kv_config.quantization)
         extra = {name: cache} if name else {}
         output = quant.generate(
             ids, max_new_tokens=2, return_dict_in_generate=True, **extra
@@ -301,7 +301,7 @@ def test_generate_honors_inherited_use_cache(loaded_models, monkeypatch):
 def test_generate_rejects_inherited_unsupported_options(loaded_models, monkeypatch, name, value, match):
     _, quant = loaded_models
     monkeypatch.setattr(quant.model.generation_config, name, value)
-    cache = make_turboquant_cache(quant.model.config, quant.kv_config.quant)
+    cache = make_turboquant_cache(quant.model.config, quant.kv_config.quantization)
     with pytest.raises(ValueError, match=match):
         quant.generate(_ids(batch=1), max_new_tokens=2, cache=cache)
     assert cache.get_seq_length() == 0
@@ -350,21 +350,21 @@ def test_toggle_and_combined_policy_guards(loaded_models):
     assert quant.kv_config is None
     quant.generate(inputs=ids, max_new_tokens=2, do_sample=False)
 
-    quant.configure_kv(KVCacheConfig(quant=_DEFAULT_KV))
-    assert quant.kv_config.quant == _DEFAULT_KV
+    quant.configure_kv(KVCacheConfig(quantization=_DEFAULT_KV))
+    assert quant.kv_config.quantization == _DEFAULT_KV
 
     with pytest.raises(ValueError, match="cannot be combined"):
-        KVCacheConfig(quant=_DEFAULT_KV, state=LeapQuantConfig(bits=8))
+        KVCacheConfig(quantization=_DEFAULT_KV, state=LeapQuantConfig(bits=8))
     assert quant.kv_config.state is None
     with pytest.raises(ValueError, match="no LeapQuant-capable"):
         quant.configure_kv(KVCacheConfig(state=LeapQuantConfig()))
-    assert quant.kv_config.quant == _DEFAULT_KV
+    assert quant.kv_config.quantization == _DEFAULT_KV
 
 
 def test_runtime_generate_guard(loaded_models):
     _, quant = loaded_models
     ids = _ids(seed=13, batch=1, length=4)
-    quant.configure_kv(KVCacheConfig(quant=_DEFAULT_KV))
+    quant.configure_kv(KVCacheConfig(quantization=_DEFAULT_KV))
     quant._runtime_generate = lambda model, **kwargs: None
     with pytest.raises(ValueError, match="runtime generation"):
         quant.generate(inputs=ids, max_new_tokens=2)
@@ -379,7 +379,7 @@ def test_enable_rejects_sliding_window_layout(loaded_models):
         config.layer_types = ["sliding_attention"] * config.num_hidden_layers
         config.sliding_window = 8
         with pytest.raises(ValueError, match="sliding-window"):
-            quant.configure_kv(KVCacheConfig(quant=_DEFAULT_KV))
+            quant.configure_kv(KVCacheConfig(quantization=_DEFAULT_KV))
     finally:
         config.layer_types = original_layer_types
         if original_sliding_window is not None:
@@ -396,7 +396,7 @@ def test_enable_rejects_nonstandard_cache_model(loaded_models, monkeypatch):
     _, quant = loaded_models
     monkeypatch.setattr(quant.model, "_supports_default_dynamic_cache", lambda: False)
     with pytest.raises(ValueError, match="standard dynamic cache"):
-        quant.configure_kv(KVCacheConfig(quant=_DEFAULT_KV))
+        quant.configure_kv(KVCacheConfig(quantization=_DEFAULT_KV))
 
 
 def test_benchmark_times_completed_decode(loaded_models, monkeypatch):
@@ -418,7 +418,7 @@ def test_benchmark_times_completed_decode(loaded_models, monkeypatch):
     monkeypatch.setattr(benchmark, "torch_sync", synchronize, raising=False)
     monkeypatch.setattr(benchmark, "time", SimpleNamespace(perf_counter=clock))
     steps = 3
-    throughput = benchmark._decode_throughput(quant.model, _ids(batch=1), steps, quant.kv_config.quant)
+    throughput = benchmark._decode_throughput(quant.model, _ids(batch=1), steps, quant.kv_config.quantization)
     assert events == ["sync", "clock", "sync", "clock"]
     assert throughput == steps
 
@@ -438,7 +438,7 @@ def test_paged_generation_and_batching_share_policy(source):
     from gptqmodel import RadixConfig, SealKVConfig
 
     policy = KVCacheConfig(backend="paged", tokens_per_page=2, radix=RadixConfig(max_pages=5),
-                           quant=SealKVConfig(bits=KVBitsConfig(4, 3)))
+                           quantization=SealKVConfig(bits=KVBitsConfig(4, 3)))
     model = GPTQModel.load(source, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float32), kv=policy)
     ids = torch.tensor([[4, 5, 6], [4, 5, 7]])
     options = {"max_new_tokens": 3, "eos_token_id": None}

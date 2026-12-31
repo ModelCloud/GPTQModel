@@ -260,7 +260,7 @@ def test_exl3_tiny_llama_quantize_and_reload(tmp_path, bits, codebook):
         dynamic={projection: {"bits": bits, "codebook": codebook}} if mixed else None,
         offload=OffloadConfig(enabled=False),
     )
-    model = GPTQModel.load(str(source), quant=cfg, backend=EXL3CUDAConfig(tile_batch=4), placement=PlacementConfig(device="cuda:0"), dtypes=DtypeConfig(compute=torch.float16))
+    model = GPTQModel.load(str(source), quantization=cfg, backend=EXL3CUDAConfig(tile_batch=4), placement=PlacementConfig(device="cuda:0"), dtypes=DtypeConfig(compute=torch.float16))
     tokens = torch.randint(4, 128, (8, 32), generator=torch.Generator().manual_seed(119)).tolist()
     dataset = [{"input_ids": row, "attention_mask": [1] * len(row)} for row in tokens]
     model.quantize(CalibrationConfig(dataset=dataset, batch_size=2))

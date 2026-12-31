@@ -149,7 +149,7 @@ def test_cpu_packed_translation_round_trip(checkpoint, tmp_path, method):
     source, dense = checkpoint
     quant = method(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=method is GPTQConfig))
     quant.fallback = None
-    model = GPTQModel.load(source, quant=quant, dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH)
+    model = GPTQModel.load(source, quantization=quant, dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH)
     assert isinstance(model.processor.tokenizer, SeamlessM4TTokenizer)
     if method is GPTQConfig:
         key, *_ = model.checkpoint_source.resolve_tensor_source("model.decoder.token_embedding", "weight")

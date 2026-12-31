@@ -415,7 +415,7 @@ def test_greedy_generation_uses_cache_and_matches_manual_steps():
 def test_continuous_dispatch_matches_cached_generation():
     model = Phi3SmallForCausalLM(tiny_config(num_hidden_layers=2)).eval()
     randomize(model)
-    wrapper = Phi3SmallQModel(model, quantized=False, quantize_config=None)
+    wrapper = Phi3SmallQModel(model, quantized=False, quantization=None)
     prompts = [[3, 5, 7, 9, 11], [3, 5, 7, 13, 15]]
     expected = {}
     for request_id, prompt in enumerate(prompts):
@@ -545,7 +545,7 @@ def test_tiny_awq_quantize_save_reload(work_dir, attention_backend):
     )
     wrapper = GPTQModel.load(
         str(source),
-        quant=qcfg,
+        quantization=qcfg,
         backend=BACKEND.TORCH,
         dtypes=DtypeConfig(compute=torch.float16),
         attn=AttnConfig(attention_backend),

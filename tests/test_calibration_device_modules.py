@@ -235,7 +235,7 @@ def test_disk_release_keeps_a_tied_head_on_the_released_embedding(tmp_path, monk
     _tiny_tied_lfm2_vl_checkpoint(checkpoint)
     qmodel = GPTQModel.load(
         str(checkpoint),
-        quant=QuantizeConfig(bits=4, group_size=32, offload=OffloadConfig(path=str(tmp_path / 'offload'))),
+        quantization=QuantizeConfig(bits=4, group_size=32, offload=OffloadConfig(path=str(tmp_path / 'offload'))),
         placement=PlacementConfig(device="cpu"),
     )
     assert qmodel.quantize_config.offload.enabled and qmodel.checkpoint_source is not None

@@ -252,10 +252,10 @@ def test_encoder_quantization_and_reload(tmp_path, method, release, detector):
     }
     config = method(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), fallback=None, offload=OffloadConfig(enabled=method is GPTQConfig))
     if panoptic:
-        model = GPTQModel.load(tmp_path, quant=config, **{**options, "hub": HubConfig(offline=True, subfolder="dense")})
+        model = GPTQModel.load(tmp_path, quantization=config, **{**options, "hub": HubConfig(offline=True, subfolder="dense")})
         assert isinstance(model, DetrSegmentationQModel)
     else:
-        model = GPTQModel.load(root, quant=config, **options)
+        model = GPTQModel.load(root, quantization=config, **options)
     rows = [model.processor(torch.randint(256, (3, 96, 128), dtype=torch.uint8), do_resize=False) for _ in range(3)]
     model.quantize(CalibrationConfig(dataset=rows, batch_size=1, min_length=1), backend=BACKEND.TORCH)
     dst = tmp_path / "packed"

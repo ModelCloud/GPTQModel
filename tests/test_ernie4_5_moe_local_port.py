@@ -227,7 +227,7 @@ def test_awq_scales_and_quantizes_every_native_projection_and_preserves_routers(
     source = tmp_path / "source"
     reference, marker = checkpoint(source, num_hidden_layers=2, intermediate_size=32, moe_intermediate_size=16)
     qcfg = AWQConfig(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=False))
-    model = GPTQModel.load(str(source), quant=qcfg, backend=BACKEND.TORCH,
+    model = GPTQModel.load(str(source), quantization=qcfg, backend=BACKEND.TORCH,
                           dtypes=DtypeConfig(compute=dtype), attn=EagerAttn())
     reference_state = reference.state_dict()
     canonical = runtime_checkpoint_key_map(model.model, reference_state)

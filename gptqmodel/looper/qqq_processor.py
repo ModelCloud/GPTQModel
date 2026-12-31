@@ -374,7 +374,7 @@ class QQQProcessor(SharedInputCaptureProcessor):
                 zeros=q_zeros,
                 g_idx=q_g_idx,
                 extra_scales=q_scales_extra,
-                quant=self.qcfg,
+                quantization=self.qcfg,
                 device=module.state.get("quant_device"),
             )
 

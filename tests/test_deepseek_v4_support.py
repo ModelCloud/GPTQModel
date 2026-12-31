@@ -76,7 +76,7 @@ def test_deepseek_v4_model_type_selects_definition(tmp_path):
 def test_deepseek_v4_module_tree_matches_v4_attention_and_fused_experts():
     layer_modules = DeepSeekV4QModel.simple_layer_modules(
         model_config=SimpleNamespace(n_routed_experts=256),
-        quantize_config=SimpleNamespace(dynamic=None),
+        quantization=SimpleNamespace(dynamic=None),
     )
     flat_modules = {name for block in layer_modules for name in block}
 
@@ -1010,7 +1010,7 @@ def test_rtn_round_trip_keeps_the_deepseek_v4_final_norm(tmp_path):
 
     wrapped = GPTQModel.load(
         str(dense_dir),
-        quant=RTNConfig(bits=4, group_size=-1, format=FORMAT.GPTQ, placement=PlacementConfig(device="cpu")),
+        quantization=RTNConfig(bits=4, group_size=-1, format=FORMAT.GPTQ, placement=PlacementConfig(device="cpu")),
         dtypes=DtypeConfig(compute=torch.bfloat16),
         backend=BACKEND.GPTQ_TORCH,
     )
@@ -1119,7 +1119,7 @@ def test_default_quantize_keeps_integrated_mtp_tensors_native(tmp_path):
 
     wrapped = GPTQModel.load(
         str(dense_dir),
-        quant=RTNConfig(bits=4, group_size=-1, format=FORMAT.GPTQ, placement=PlacementConfig(device="cpu")),
+        quantization=RTNConfig(bits=4, group_size=-1, format=FORMAT.GPTQ, placement=PlacementConfig(device="cpu")),
         dtypes=DtypeConfig(compute=torch.bfloat16),
         backend=BACKEND.GPTQ_TORCH,
     )

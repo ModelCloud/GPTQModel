@@ -144,7 +144,7 @@ def quantized_lfm2_moe(tmp_path_factory):
     )
     model = GPTQModel.load(
         str(native),
-        quant=quantize_config,
+        quantization=quantize_config,
         backend=BACKEND.TORCH,
         dtypes=DtypeConfig(compute=torch.float16),
     )

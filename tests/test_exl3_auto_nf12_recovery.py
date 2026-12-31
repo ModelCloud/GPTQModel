@@ -106,7 +106,7 @@ def _quantize(native, output, cast: str | None):
         settings["auto_dtype_cast"] = cast
     model = GPTQModel.load(
         str(native),
-        quant=EXL3Config(**settings),
+        quantization=EXL3Config(**settings),
         backend=BACKEND.AUTO,
     )
     model.quantize(

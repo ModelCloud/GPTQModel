@@ -1287,7 +1287,7 @@ def test_lazy_checkpoint_source_maps_released_keys(tmp_path):
 
     loaded = GPTQModel.load(
         str(source),
-        quant=AWQConfig(
+        quantization=AWQConfig(
             placement=PlacementConfig(device="cpu"),
             group_size=4,
             fallback=None,
@@ -1337,7 +1337,7 @@ def test_gptq_tiny_calibration_pack_save_reload_and_generate(tmp_path, monkeypat
 
     wrapper = GPTQModel.load(
         str(source),
-        quant=GPTQConfig(
+        quantization=GPTQConfig(
             bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=False)
         ),
         backend=BACKEND.TORCH,

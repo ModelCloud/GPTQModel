@@ -79,7 +79,7 @@ def _load_gemma4_for_replay(tmp_path, unified, implementation, layer_types=None)
     write_tiny_tokenizer(source, vocab_size=64)
     qmodel = GPTQModel.load(
         str(source),
-        quant=QuantizeConfig(
+        quantization=QuantizeConfig(
             bits=4, group_size=16, desc_act=False, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=False),
         ),
         dtypes=DtypeConfig(compute=torch.float32),

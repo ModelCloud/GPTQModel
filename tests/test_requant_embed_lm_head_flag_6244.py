@@ -61,7 +61,7 @@ def quantized_checkpoint(tmp_path_factory) -> Path:
     output = tmp_path_factory.mktemp("tiny_llama_q4_6244") / "quantized"
     model = GPTQModel.load(
         str(source),
-        quant=QuantizeConfig(bits=4, group_size=32),
+        quantization=QuantizeConfig(bits=4, group_size=32),
         placement=PlacementConfig(device="cpu"),
         dtypes=DtypeConfig(compute=torch.float32),
     )

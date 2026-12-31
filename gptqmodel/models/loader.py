@@ -756,7 +756,7 @@ def native_floatx_source_format(
 
 def configure_native_floatx_source_quantization(
     config: ConfigBase,
-    quantize_config: BaseQuantizeConfig,
+    quantization: BaseQuantizeConfig,
     *,
     device: Union[DEVICE, torch.device, str],
     model_local_path: Optional[str] = None,
@@ -771,12 +771,12 @@ def configure_native_floatx_source_quantization(
     """
 
     source_format = native_floatx_source_format(config, model_local_path=model_local_path)
-    if source_format is not None and quantize_config.method == METHOD.QESC:
+    if source_format is not None and quantization.method == METHOD.QESC:
         raise NotImplementedError(
             "QESC does not support native floatx source checkpoints; materialize "
             "or decode the source weights before QESC teacher capture."
         )
-    if source_format is None or quantize_config.method not in (
+    if source_format is None or quantization.method not in (
         METHOD.GPTQ,
         METHOD.ADMMQ,
         METHOD.QUANTEASE,
@@ -789,7 +789,7 @@ def configure_native_floatx_source_quantization(
     ):
         return None
 
-    if source_format == "mimo_mixed" and quantize_config.method == METHOD.AWQ:
+    if source_format == "mimo_mixed" and quantization.method == METHOD.AWQ:
         raise ValueError("MiMo mixed-source AWQ quantization is not supported; use GPTQ.")
     if model_dtype not in (torch.float16, torch.bfloat16):
         raise ValueError(
@@ -799,7 +799,7 @@ def configure_native_floatx_source_quantization(
 
     # The decoded linears execute alongside dense leaves in the same activation stream.
     decode_dtype = model_dtype
-    preprocessors = list(getattr(quantize_config, "preprocessors", None) or [])
+    preprocessors = list(getattr(quantization, "preprocessors", None) or [])
     for preprocessor in preprocessors:
         if isinstance(preprocessor, AutoModuleDecoderConfig) and preprocessor.target_dtype != decode_dtype:
             raise ValueError(
@@ -818,7 +818,7 @@ def configure_native_floatx_source_quantization(
     # GPTQ's Hessian is part of the quantization mathematics, not a property
     # of the packed source weight.  Preserve the normal FP32 collection path
     # even when the source forward view is floatx.
-    hessian = getattr(quantize_config, "hessian", None)
+    hessian = getattr(quantization, "hessian", None)
     if hessian is not None and getattr(hessian, "staging_dtype", torch.float32) != torch.float32:
         log.warning(
             "Loader: native %s source requires FP32 Hessian collection; overriding hessian.staging_dtype=%s.",
@@ -853,7 +853,7 @@ def configure_native_floatx_source_quantization(
     # This is deliberately transient runtime state: it is not part of the
     # exported W4 config.  A per-module check still guards mixed/odd shards,
     # but the expensive capability probe happens before model construction.
-    quantize_config._native_floatx_forward_plan = {
+    quantization._native_floatx_forward_plan = {
         "source_format": source_format,
         "device": str(target_device),
         "bf16_validated": decode_dtype == torch.bfloat16,
@@ -869,7 +869,7 @@ def configure_native_floatx_source_quantization(
             source_format.upper(),
             target_device,
             decode_dtype_name,
-            quantize_config.method.value.upper(),
+            quantization.method.value.upper(),
         )
     else:
         log.warning(
@@ -882,24 +882,24 @@ def configure_native_floatx_source_quantization(
 
     if not any(isinstance(preprocessor, AutoModuleDecoderConfig) for preprocessor in preprocessors):
         preprocessors.append(AutoModuleDecoderConfig(target_dtype=decode_dtype))
-        quantize_config.preprocessors = preprocessors
+        quantization.preprocessors = preprocessors
 
     # Direct HF loading coerces packed floatx weights into the shell dtype and
     # loses their scale metadata. CheckpointSource preserves the original storage and
     # is what makes module-local decoding possible.
-    if not quantize_config.offload.enabled:
+    if not quantization.offload.enabled:
         log.info(
             "Loader: enabling checkpoint-backed module decoding for native %s source weights.",
             source_format.upper(),
         )
-        quantize_config.offload.enabled = True
-    quantize_config._ensure_offload_temp_dir()
+        quantization.offload.enabled = True
+    quantization._ensure_offload_temp_dir()
 
     log.info(
         "Loader: detected native %s source; automatically enabled %s auto_module_decoder for %s.",
         source_format.upper(),
         decode_dtype_name,
-        quantize_config.method.value.upper(),
+        quantization.method.value.upper(),
     )
     return source_format
 
@@ -2851,7 +2851,7 @@ def _load_tt_blockfloat_model(
     return model_cls(
         model=model,
         quantized=True,
-        quantize_config=qcfg,
+        quantization=qcfg,
         load_quantized_model=True,
         trust_remote_code=trust_remote_code,
         model_local_path=src,
@@ -3349,7 +3349,7 @@ def _apply_requested_module_tree(
     definition_cls,
     model,
     module_tree,
-    quantize_config,
+    quantization,
     *,
     allow_auto: bool,
 ) -> None:
@@ -3371,9 +3371,9 @@ def _apply_requested_module_tree(
                 f"module_tree={module_tree!r} is not supported; "
                 "pass a tree declaration (list/tuple) or 'auto'."
             )
-        if quantize_config is None:
+        if quantization is None:
             raise ValueError(
-                "module_tree='auto' requires a quantize_config so the quantization "
+                "module_tree='auto' requires a quantization recipe so the quantization "
                 "method is known; omit module_tree when loading only for evaluation."
             )
         if not allow_auto:
@@ -3382,7 +3382,7 @@ def _apply_requested_module_tree(
                 "GPTQModel.load(); quantized checkpoints need an explicit module tree."
             )
         detected = definition_cls._auto_detect_module_tree(
-            model, getattr(quantize_config, "method", None)
+            model, getattr(quantization, "method", None)
         )
         if detected is None:
             model_type = getattr(getattr(model, "config", None), "model_type", "<unknown>")
@@ -3422,7 +3422,7 @@ def ModelLoader(cls):
     def _load_source(
             cls,
             src: str,
-            quantize_config: BaseQuantizeConfig,
+            quantization: BaseQuantizeConfig,
             backend: Backend = BACKEND.AUTO,
             profile: Union[str, int, PROFILE] = PROFILE.AUTO,
             trust_remote_code: bool = False,
@@ -3449,11 +3449,11 @@ def ModelLoader(cls):
         # A caller-supplied tokenizer replaces the checkpoint's own. It is not a
         # model-construction kwarg, so consume it here before any HF call.
         tokenizer_override = model_init_kwargs.pop("tokenizer", None)
-        backend, kernel = resolve_quantize_backend(backend, quantize_config, kernel, runtime)
-        if p2p is not None and quantize_config is not None:
+        backend, kernel = resolve_quantize_backend(backend, quantization, kernel, runtime)
+        if p2p is not None and quantization is not None:
             # The loopers read this field and install it before enabling peers.
             peer = P2PConfig(**p2p) if isinstance(p2p, dict) else p2p
-            quantize_config.placement = replace(quantize_config.placement, p2p=peer)
+            quantization.placement = replace(quantization.placement, p2p=peer)
 
         default_dtype_before = _default_dtype_outside_construction()
 
@@ -3525,7 +3525,7 @@ def ModelLoader(cls):
 
         if dtype is None or dtype == "auto" or not isinstance(dtype, torch.dtype):
             dtype_device = selector_device_family(resolved_device)
-            if isinstance(quantize_config, BaseQuantizeConfig) and quantize_config.placement.device is not None:
+            if isinstance(quantization, BaseQuantizeConfig) and quantization.placement.device is not None:
                 # The dense source is materialized on CPU and each layer is
                 # moved to the quantization device for calibration, so an
                 # auto-selected dtype must follow that device rather than the
@@ -3534,17 +3534,17 @@ def ModelLoader(cls):
                 # non-quantized weights in the host's dtype (fp16 on MPS) and
                 # a CPU reload resolves a different one (bf16), breaking an
                 # exact dtype-preserving round trip.
-                dtype_device = selector_device_family(normalize_device(quantize_config.placement.device))
+                dtype_device = selector_device_family(normalize_device(quantization.placement.device))
             dtype = auto_dtype(config=config, device=dtype_device)
 
         # Resolve fp16-only AWQ kernels (the GEMV layouts) before the shell
         # model is materialized, so every module -- including the non-quantized
         # ones -- loads in one dtype and the failure cannot surface in layer-0
         # finalize after calibration.
-        if isinstance(quantize_config, BaseQuantizeConfig):
+        if isinstance(quantization, BaseQuantizeConfig):
             dtype = _coerce_quantized_awq_dtype(
                 backend=backend,
-                qcfg=quantize_config,
+                qcfg=quantization,
                 dtype=dtype,
                 explicit_dtype=requested_dtype is not None,
             )
@@ -3554,20 +3554,20 @@ def ModelLoader(cls):
             set_config_dtype(config, dtype)
 
         if attn is not None:
-            target = getattr(getattr(quantize_config, "placement", None), "device", None)
+            target = getattr(getattr(quantization, "placement", None), "device", None)
             _validate_attn_target(attn, config, normalize_device(target) if target is not None else resolved_device, dtype)
 
         # Do this before tokenizer/model construction so an unsupported target
         # fails immediately rather than after a lengthy checkpoint load.
-        if isinstance(quantize_config, BaseQuantizeConfig):
+        if isinstance(quantization, BaseQuantizeConfig):
             requested_quant_device = (
                 auto_select_device(None, None)
-                if quantize_config.placement.device is None
-                else normalize_device(quantize_config.placement.device)
+                if quantization.placement.device is None
+                else normalize_device(quantization.placement.device)
             )
             configure_native_floatx_source_quantization(
                 config,
-                quantize_config,
+                quantization,
                 device=requested_quant_device,
                 model_local_path=checkpoint_dir,
                 model_dtype=dtype,
@@ -3588,7 +3588,7 @@ def ModelLoader(cls):
             profile=profile,
         )
 
-        if quantize_config is None:
+        if quantization is None:
             if native_gguf_qspec is not None:
                 if _should_use_dense_native_gguf_path(
                     native_gguf_qspec=native_gguf_qspec,
@@ -3673,7 +3673,7 @@ def ModelLoader(cls):
             model._model_init_kwargs = hf_model_init_kwargs
             _maybe_print_module_tree(model=model)
             _apply_requested_module_tree(
-                cls, model, module_tree, quantize_config, allow_auto=False
+                cls, model, module_tree, quantization, allow_auto=False
             )
 
             checkpoint_source = None
@@ -3683,7 +3683,7 @@ def ModelLoader(cls):
                 checkpoint_source=checkpoint_source,
                 quantized=False,
                 fusion_enabled=fuse,
-                quantize_config=quantize_config,
+                quantization=quantization,
                 tokenizer=tokenizer,
                 trust_remote_code=trust_remote_code,
                 model_local_path=model_local_path,
@@ -3709,14 +3709,14 @@ def ModelLoader(cls):
 
         load_start = time.perf_counter()
 
-        if quantize_config is None or not isinstance(quantize_config, BaseQuantizeConfig):
-            raise AttributeError("`quantize_config` must be passed and be an instance of BaseQuantizeConfig.")
+        if quantization is None or not isinstance(quantization, BaseQuantizeConfig):
+            raise AttributeError("`quantization` must be passed and be an instance of BaseQuantizeConfig.")
 
-        quantize_config.calculate_bits_per_weight()
+        quantization.calculate_bits_per_weight()
 
-        if quantize_config.desc_act not in cls.supports_desc_act:
+        if quantization.desc_act not in cls.supports_desc_act:
             raise ValueError(f"{cls} only supports desc_act={cls.supports_desc_act}, "
-                             f"but quantize_config.desc_act is {quantize_config.desc_act}.")
+                             f"but quantization.desc_act is {quantization.desc_act}.")
 
         native_support = has_native_model_port_support(
             model_local_path, cls.loader, **get_config_selection_kwargs(model_init_kwargs_without_internal), **gguf_load_kwargs
@@ -3728,8 +3728,8 @@ def ModelLoader(cls):
 
         check_versions(cls, cls.require_pkgs)
 
-        if quantize_config.placement.device is None:
-            quantize_config.placement = replace(quantize_config.placement, device=auto_select_device(None, None))
+        if quantization.placement.device is None:
+            quantization.placement = replace(quantization.placement, device=auto_select_device(None, None))
 
         # enforce some values despite user specified. The non-quantized
         # source always loads on CPU (Transformers' default; GPT-QModel
@@ -3747,9 +3747,9 @@ def ModelLoader(cls):
 
         # XIELUActivation will use some weights when activation init, so can't use init_empty_weights
         if hasattr(config, "hidden_act") and config.hidden_act == "xielu":
-            quantize_config.offload.enabled = False
+            quantization.offload.enabled = False
 
-        if quantize_config.offload.enabled:
+        if quantization.offload.enabled:
             shell_config = copy.deepcopy(config)
             try:
                 model = build_shell_model(cls.loader, config=shell_config, **model_init_kwargs_without_internal)
@@ -3818,7 +3818,7 @@ def ModelLoader(cls):
             checkpoint_source = None
 
         _apply_requested_module_tree(
-            cls, model, module_tree, quantize_config, allow_auto=True
+            cls, model, module_tree, quantization, allow_auto=True
         )
 
         _set_model_seqlen(model)
@@ -3830,7 +3830,7 @@ def ModelLoader(cls):
             checkpoint_source=checkpoint_source,
             quantized=False,
             fusion_enabled=fuse,
-            quantize_config=quantize_config,
+            quantization=quantization,
             tokenizer=tokenizer,
             trust_remote_code=trust_remote_code,
             model_local_path=model_local_path,
@@ -3840,9 +3840,9 @@ def ModelLoader(cls):
         )
         _set_paged_attn_safe_cuda_graphs(instance.model)
 
-        if quantize_config.dynamic:
+        if quantization.dynamic:
             log_dynamic_override_cache_stats(
-                instance._dynamic_cache_stats_before, dynamic=quantize_config.dynamic,
+                instance._dynamic_cache_stats_before, dynamic=quantization.dynamic,
             )
 
         timer = getattr(instance, "quant_region_timer", None)
@@ -4284,7 +4284,7 @@ def ModelLoader(cls):
                 model,
                 quantized=True,
                 fusion_enabled=fuse,
-                quantize_config=qcfg,
+                quantization=qcfg,
                 tokenizer=tokenizer,
                 qlinear_kernel=None,
                 load_quantized_model=True,
@@ -4572,7 +4572,7 @@ def ModelLoader(cls):
                     isinstance(m, BaseQuantLinear) and (KERNEL_TRAIT.REQUIRES_FORMAT_V2 in getattr(m, "TRAITS", ()))
                     for m in model.modules()
                 ):
-                    model = convert_gptq_v1_to_v2_format(model, quant=qcfg)
+                    model = convert_gptq_v1_to_v2_format(model, quantization=qcfg)
                     qcfg.runtime_format = FORMAT.GPTQ_V2
 
         kernel_limits = _UNSHARDED_KERNELS.get(backend)
@@ -4723,7 +4723,7 @@ def ModelLoader(cls):
 
         if format_code != FORMAT.EXL3:
             # Any post-initialization that require device information, for example buffers initialization on device.
-            model = gptqmodel_post_init(model, quant=qcfg)
+            model = gptqmodel_post_init(model, quantization=qcfg)
 
         model.eval()
 
@@ -4764,7 +4764,7 @@ def ModelLoader(cls):
             model,
             quantized=True,
             fusion_enabled=fuse,
-            quantize_config=qcfg,
+            quantization=qcfg,
             tokenizer=tokenizer,
             qlinear_kernel=qlinear_kernel,
             load_quantized_model=True,

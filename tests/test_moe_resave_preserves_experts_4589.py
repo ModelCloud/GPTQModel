@@ -106,7 +106,7 @@ def quantized_olmoe(tmp_path_factory):
     )
     model = GPTQModel.load(
         str(native),
-        quant=quantize_config,
+        quantization=quantize_config,
         backend=BACKEND.TORCH,
     )
     model.quantize(

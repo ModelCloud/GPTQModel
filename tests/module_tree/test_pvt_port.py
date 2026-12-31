@@ -119,7 +119,7 @@ def test_pvt_native_and_packed_outputs(tmp_path, method, features):
         config_path.write_text(json.dumps(config))
     options = {"backend": BACKEND.TORCH, "dtypes": DtypeConfig(compute=torch.bfloat16), "attn": SDPAttn()}
     quant = method(bits=4, group_size=32, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=method is GPTQConfig), fallback=None)
-    wrapped = GPTQModel.load(tmp_path, quant=quant, hub=HubConfig(subfolder=folder, offline=True), **options)
+    wrapped = GPTQModel.load(tmp_path, quantization=quant, hub=HubConfig(subfolder=folder, offline=True), **options)
     if features:
         assert isinstance(wrapped.model, PvtModel)
         assert not hasattr(wrapped.model, "classifier")

@@ -171,7 +171,7 @@ def main() -> int:
     ]
     qcfg = CPTCConfig(bits=4, trellis_depth=8, yaqa=(args.method == "yaqa"),
                       offload=OffloadConfig(enabled=False), placement=PlacementConfig(device=args.device))
-    model = GPTQModel.load(args.model_dir, quant=qcfg, backend=BACKEND.TORCH)
+    model = GPTQModel.load(args.model_dir, quantization=qcfg, backend=BACKEND.TORCH)
 
     sampler = UtilSampler(interval=args.interval)
     sampler.start()

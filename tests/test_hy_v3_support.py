@@ -14,7 +14,7 @@ def test_hy_v3_model_type_selects_definition(tmp_path):
 def test_hy_v3_module_tree_expands_dense_and_sparse_moe_paths():
     layer_modules = HYV3QModel.simple_layer_modules(
         model_config=SimpleNamespace(num_experts=3),
-        quantize_config=SimpleNamespace(dynamic=None),
+        quantization=SimpleNamespace(dynamic=None),
     )
     flat_modules = {name for block in layer_modules for name in block}
     first_expert_block = next(i for i, block in enumerate(layer_modules) if "mlp.experts.0.gate" in block)

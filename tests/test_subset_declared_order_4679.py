@@ -150,7 +150,7 @@ def _run_subset(layer, subset_names):
     replace_module_with_hooked_legacy(layer)
     dummy_model = ModelDouble(
         support_batch_quantize=False,
-        quantize_config=quant_cfg,
+        quantization=quant_cfg,
         layer_callback=None,
         subset_callback=None,
         supported_dense_vram_strategies=[VramStrategy.EXCLUSIVE, VramStrategy.BALANCED],

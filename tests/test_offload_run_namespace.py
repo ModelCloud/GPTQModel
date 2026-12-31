@@ -48,7 +48,7 @@ class _TinyModel(nn.Module):
 def _dummy_qmodel(config):
     return ModelDouble(
         support_batch_quantize=False,
-        quantize_config=config,
+        quantization=config,
         layer_callback=None,
     )
 

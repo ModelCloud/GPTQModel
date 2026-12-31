@@ -214,7 +214,7 @@ def test_formula_gptq_and_awq_pack_save_reload(tmp_path, quant_config):
     source = tmp_path / "source"
     model = _fixture(source)
     config = quant_config(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), fallback=None, offload=OffloadConfig(enabled=True))
-    wrapper = GPTQModel.load(source, quant=config, dtypes=DtypeConfig(compute=torch.bfloat16), hub=HubConfig(offline=True))
+    wrapper = GPTQModel.load(source, quantization=config, dtypes=DtypeConfig(compute=torch.bfloat16), hub=HubConfig(offline=True))
     rows = []
     for expression in ("a + b = c", "n = 3", "x = 0"):
         row = wrapper.processor(_image())

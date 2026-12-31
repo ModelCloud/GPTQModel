@@ -184,7 +184,7 @@ def test_nemotron_packs_dense_and_reloads_greedy_transducer(source, quantizer):
     quant = quantizer(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=quantizer is GPTQConfig))
     if quantizer is AWQConfig:
         quant.fallback = None
-    wrapped = _load(source, quant=quant, dtype=torch.bfloat16)
+    wrapped = _load(source, quantization=quant, dtype=torch.bfloat16)
     processor = wrapped.processor
     inputs = processor([_waveform(7200), _waveform(5550)], sampling_rate=16000, return_tensors="pt")
     wrapped.quantize(CalibrationConfig(dataset=[inputs], batch_size=1), backend=BACKEND.TORCH)

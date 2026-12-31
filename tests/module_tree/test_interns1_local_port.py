@@ -363,7 +363,7 @@ def wrapper_for(layout, tokenizer_assets):
     elif layout == "moe_dense_only":
         config.text_config.mlp_only_layers = [0, 1]
     model = InternS1ForConditionalGeneration(config).eval()
-    return InternS1QModel(model=model, quantized=False, quantize_config=AWQConfig(group_size=16, placement=PlacementConfig(device="cpu")),
+    return InternS1QModel(model=model, quantized=False, quantization=AWQConfig(group_size=16, placement=PlacementConfig(device="cpu")),
                          model_local_path=str(tokenizer_assets))
 
 
@@ -571,7 +571,7 @@ def test_public_awq_scaled_quantization_pack_media_and_safetensors_reload(tokeni
     model = InternS1ForConditionalGeneration.build(config).eval()
     model.save(tokenizer_assets)
     qcfg = AWQConfig(placement=PlacementConfig(device="cpu"), group_size=16, fallback=None, offload=OffloadConfig(enabled=False))
-    wrapper = GPTQModel.load(str(tokenizer_assets), quant=qcfg, backend=BACKEND.TORCH,
+    wrapper = GPTQModel.load(str(tokenizer_assets), quantization=qcfg, backend=BACKEND.TORCH,
                             dtypes=DtypeConfig(compute=torch.float16))
     samples = ["A scientific test about atoms and molecules.", "Proteins contain many different amino acids."]
     wrapper.quantize(
@@ -628,7 +628,7 @@ def test_public_awq_routed_gate_up_searches_moe_root_with_unrouted_experts(token
     torch.manual_seed(1)
     model = InternS1ForConditionalGeneration.build(config).eval()
     model.save(tokenizer_assets)
-    wrapper = GPTQModel.load(str(tokenizer_assets), quant=AWQConfig(placement=PlacementConfig(device="cpu"), group_size=16, offload=OffloadConfig(enabled=False)),
+    wrapper = GPTQModel.load(str(tokenizer_assets), quantization=AWQConfig(placement=PlacementConfig(device="cpu"), group_size=16, offload=OffloadConfig(enabled=False)),
                              backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16))
     planner = wrapper.awq_get_modules_for_scaling
     planned = {}

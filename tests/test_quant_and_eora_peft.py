@@ -120,7 +120,7 @@ class TestQuantAndEoraPeft(ModelTest):
 
             model = GPTQModel.load(
                 src=self.NATIVE_MODEL_ID,
-                quant=quant_config,
+                quantization=quant_config,
             )
 
             model.quantize(

@@ -73,7 +73,7 @@ def jamba_case():
 
 
 def _quantizable_specs(definition, config) -> tuple[str, ...]:
-    blocks = definition.simple_layer_modules(model_config=config, quantize_config=QC)
+    blocks = definition.simple_layer_modules(model_config=config, quantization=QC)
     return tuple(sorted({name.split(":", 1)[0] for block in blocks for name in block}))
 
 
@@ -207,7 +207,7 @@ def test_jamba_looper_subsets_include_every_expert(jamba_case):
     looper = _looper(jamba_case.plan)
     blocks = jamba_case.definition.simple_layer_modules(
         model_config=jamba_case.config,
-        quantize_config=QC,
+        quantization=QC,
     )
     ffn_blocks = [
         block for block in blocks if any(name.startswith("mlp.") for name in block)

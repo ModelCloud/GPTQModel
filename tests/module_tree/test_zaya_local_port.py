@@ -72,7 +72,7 @@ def _model_and_layers():
 
 def test_zaya_router_owns_every_checkpoint_leaf():
     config, model, layers = _model_and_layers()
-    wrapper = ZayaQModel(model=model, quantized=False, quantize_config=None)
+    wrapper = ZayaQModel(model=model, quantized=False, quantization=None)
     plan = wrapper.module_plan()
     declared = [entry for block in wrapper.simple_layer_modules(config, QC) for entry in block]
 

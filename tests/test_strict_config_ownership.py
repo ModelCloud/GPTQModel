@@ -38,7 +38,7 @@ def test_failed_load_preserves_recipe(monkeypatch):
 
     monkeypatch.setattr(auto, "_kick_quantize_prewarms", stop)
     with pytest.raises(RuntimeError, match="injected prewarm failure"):
-        GPTQModel.load("unused", quant=recipe, runtime=RuntimeConfig(cpu_workers=2), backend=TorchConfig(streaming=True))
+        GPTQModel.load("unused", quantization=recipe, runtime=RuntimeConfig(cpu_workers=2), backend=TorchConfig(streaming=True))
     assert recipe.runtime is None
     assert getattr(recipe, "_resolved_kernel", None) is None
     assert getattr(recipe, "_backend_config", None) is None

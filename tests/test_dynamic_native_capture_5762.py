@@ -109,7 +109,7 @@ def test_dynamic_rule_quantizes_with_native_capture(tmp_path, method, alpha, bat
         offload=OffloadConfig(enabled=False),
         dynamic=rule,
     )
-    model = GPTQModel.load(str(source), quant=config, dtypes=DtypeConfig(compute=torch.float16), backend=BACKEND.TORCH)
+    model = GPTQModel.load(str(source), quantization=config, dtypes=DtypeConfig(compute=torch.float16), backend=BACKEND.TORCH)
 
     model.quantize(
         CalibrationConfig(dataset=CALIBRATION, batch_size=batch_size),
@@ -212,7 +212,7 @@ def test_dynamic_rule_quantizes_with_mixed_padding(tmp_path, method, alpha):
         offload=OffloadConfig(enabled=False),
         dynamic=rule,
     )
-    model = GPTQModel.load(str(source), quant=config, dtypes=DtypeConfig(compute=torch.float16), backend=BACKEND.TORCH)
+    model = GPTQModel.load(str(source), quantization=config, dtypes=DtypeConfig(compute=torch.float16), backend=BACKEND.TORCH)
 
     model.quantize(
         CalibrationConfig(dataset=_mixed_padding_dataset(), batch_size=2),

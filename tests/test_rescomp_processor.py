@@ -326,8 +326,8 @@ def _shared_plan():
 
 
 def _fake_shared_model(plan, qcfg):
-    def shared_input_plan(model_config=None, quantize_config=None, is_awq_quantize: bool = False):
-        del model_config, quantize_config, is_awq_quantize
+    def shared_input_plan(model_config=None, quantization=None, is_awq_quantize: bool = False):
+        del model_config, quantization, is_awq_quantize
         return plan
 
     return SimpleNamespace(
@@ -452,7 +452,7 @@ def test_rescomp_quantize_save_and_reload_tiny_model(tmp_path, legacy_mock):
         rescomp=ResCompConfig(alpha=0.5, beta=0.75, device="cpu"),
     )
     model = GPTQModel.load(
-        str(source), quant=config, dtypes=DtypeConfig(compute=torch.float16), backend=BACKEND.TORCH
+        str(source), quantization=config, dtypes=DtypeConfig(compute=torch.float16), backend=BACKEND.TORCH
     )
     model.quantize(
         CalibrationConfig(dataset=_CALIBRATION, batch_size=2),
@@ -506,7 +506,7 @@ def test_dynamic_rescomp_rule_quantizes_tiny_model(tmp_path):
         },
     )
     model = GPTQModel.load(
-        str(source), quant=config, dtypes=DtypeConfig(compute=torch.float16), backend=BACKEND.TORCH
+        str(source), quantization=config, dtypes=DtypeConfig(compute=torch.float16), backend=BACKEND.TORCH
     )
     model.quantize(
         CalibrationConfig(dataset=_CALIBRATION, batch_size=2),

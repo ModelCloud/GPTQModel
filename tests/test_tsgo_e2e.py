@@ -58,7 +58,7 @@ def _calibration(tokenizer):
 def _quantize(model_dir: Path, output_dir: Path, quant_config, calibration):
     model = GPTQModel.load(
         str(model_dir),
-        quant=quant_config,
+        quantization=quant_config,
         backend=BACKEND.TORCH,
         dtypes=DtypeConfig(compute=torch.bfloat16),
     )

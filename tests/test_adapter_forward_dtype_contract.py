@@ -315,7 +315,7 @@ def fp32_adapter_gptq_checkpoint(tmp_path_factory):
 
     model = GPTQModel.load(
         str(base),
-        quant=RTNConfig(
+        quantization=RTNConfig(
             bits=4, group_size=128, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=False)
         ),
         backend=BACKEND.TORCH,

@@ -268,7 +268,7 @@ def _saved_tensors(directory: Path) -> dict[str, torch.Tensor]:
 def test_step5_text_quantization_round_trip_preserves_exclusions_and_mtp(
     artifact_dir,
     method,
-    quantize_config,
+    quantization,
     backend,
     module_type,
     monkeypatch,
@@ -277,7 +277,7 @@ def test_step5_text_quantization_round_trip_preserves_exclusions_and_mtp(
     source_state = _write_source(source, multimodal=False)
     wrapper = GPTQModel.load(
         str(source),
-        quant=quantize_config,
+        quantization=quantization,
         dtypes=DtypeConfig(compute=torch.float16),
         backend=backend,
         attn=EagerAttn(),
@@ -416,7 +416,7 @@ def test_step5_multimodal_quantization_preserves_vision_projector_and_mtp(
     _write_source(source, multimodal=True)
     wrapper = GPTQModel.load(
         str(source),
-        quant=GPTQConfig(
+        quantization=GPTQConfig(
             bits=4,
             group_size=16,
             placement=PlacementConfig(device="cpu"),
@@ -534,7 +534,7 @@ _STANDALONE_BODY = textwrap.dedent(
     ids = torch.tensor([[3, 8, 7, 12, 33, 9, 14]])
     wrapper = GPTQModel.load(
         str(source),
-        quant=GPTQConfig(
+        quantization=GPTQConfig(
             bits=4,
             group_size=16,
             device="cpu",

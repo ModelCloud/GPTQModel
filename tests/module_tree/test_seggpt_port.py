@@ -84,7 +84,7 @@ def test_seggpt_nested_checkpoint_and_packed_reload(tmp_path, recipe):
     (source / "preprocessor_config.json").write_text(json.dumps(prep))
     options = {"backend": BACKEND.TORCH, "attn": EagerAttn(), "dtypes": DtypeConfig(compute=torch.bfloat16)}
     quant = recipe(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), fallback=None)
-    working = GPTQModel.load(tmp_path, quant=quant, hub=HubConfig(subfolder="variants/base", offline=True), **options)
+    working = GPTQModel.load(tmp_path, quantization=quant, hub=HubConfig(subfolder="variants/base", offline=True), **options)
     rng = torch.Generator().manual_seed(61)
     images = torch.randint(0, 256, (5, 3, 61, 59), generator=rng, dtype=torch.uint8)
     rows = [dict(working.processor(im, prompt_images=im, prompt_masks=im, return_tensors="pt")) for im in images[:4]]

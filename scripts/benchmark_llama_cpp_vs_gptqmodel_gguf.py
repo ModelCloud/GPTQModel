@@ -147,7 +147,7 @@ def _prepare_gptqmodel_quantized(source_model: Path, output_dir: Path, offload_d
 
     model = GPTQModel.load(
         src=str(source_model),
-        quant=qconfig,
+        quantization=qconfig,
         remote=RemoteCodeConfig(model=False, tokenizer=False),
     )
     model.quantize(

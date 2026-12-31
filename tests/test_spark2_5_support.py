@@ -30,7 +30,7 @@ def test_spark2_5_module_tree_matches_decoder_boundaries():
     config = SimpleNamespace(model_type="spark2_5")
     layer_modules = Spark2_5QModel.simple_layer_modules(
         model_config=config,
-        quantize_config=SimpleNamespace(dynamic=None),
+        quantization=SimpleNamespace(dynamic=None),
     )
 
     assert Spark2_5QModel.require_trust_remote_code is False
@@ -55,7 +55,7 @@ def test_spark2_5_module_tree_matches_decoder_boundaries():
 
     plan = Spark2_5QModel.shared_input_plan(
         model_config=config,
-        quantize_config=SimpleNamespace(dynamic=None),
+        quantization=SimpleNamespace(dynamic=None),
     )
     assert plan.group_for("mlp.gate").modules == (
         "mlp.gate",

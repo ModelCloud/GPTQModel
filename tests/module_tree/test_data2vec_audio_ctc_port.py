@@ -118,7 +118,7 @@ def test_ctc_round_trip(tmp_path, checkpoint, method):
     quant = method(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=method is GPTQConfig))
     if method is AWQConfig:
         quant.fallback = None
-    model = GPTQModel.load(tmp_path, quant=quant, dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH)
+    model = GPTQModel.load(tmp_path, quantization=quant, dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH)
     assert type(model) is Data2VecAudioCTCQModel
     assert model.processor.tokenizer.encode("A B") == [4, 6, 5]
     batch = model.processor(waveforms(), sampling_rate=16000)
@@ -178,7 +178,7 @@ def test_standalone_encoder_dense(tmp_path, encoder_checkpoint, bare):
 def test_standalone_encoder_round_trip(tmp_path, encoder_checkpoint, method):
     quant = method(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=method is GPTQConfig), fallback=None)
     options = {'dtypes': DtypeConfig(compute=torch.bfloat16), 'backend': BACKEND.TORCH}
-    model = GPTQModel.load(tmp_path, quant=quant, **options)
+    model = GPTQModel.load(tmp_path, quantization=quant, **options)
     assert type(model) is Data2VecAudioEncoderQModel
     assert not hasattr(model.model, "lm_head")
     rows = [model.processor(signal, sampling_rate=16000) for signal in waveforms()]

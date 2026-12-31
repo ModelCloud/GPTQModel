@@ -43,8 +43,8 @@ class Qwen2_5_VLTextQModel(Qwen2_5_VLQModel):
     conversation_calibration = False
 
     @classmethod
-    def _resolve_effective_module_tree(cls, model, quantize_config, detector=None):
-        tree = super()._resolve_effective_module_tree(model, quantize_config, detector=detector)
+    def _resolve_effective_module_tree(cls, model, quantization, detector=None):
+        tree = super()._resolve_effective_module_tree(model, quantization, detector=detector)
         # A requested tree written against the composite layout is rooted here.
         return tree[2:] if tree[:2] == ["model", "language_model"] else tree
 

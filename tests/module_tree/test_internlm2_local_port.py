@@ -30,7 +30,7 @@ def build(heads, bias, device="cpu"):
     with torch.device(device):
         model = InternLM2ForCausalLM(c).eval()
     _convert_model_with_defuser(InternLM2QModel, model, cleanup_original=False)
-    return model, InternLM2QModel(model=model, quantized=False, quantize_config=QuantizeConfig())
+    return model, InternLM2QModel(model=model, quantized=False, quantization=QuantizeConfig())
 
 
 @pytest.mark.parametrize("heads,bias,device", [(1, True, "meta"), (2, False, "cpu"), (4, True, "cpu")])

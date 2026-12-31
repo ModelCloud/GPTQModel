@@ -129,7 +129,7 @@ def test_mixllm_tiny_model_quantize_save_reload(tmp_path, offload_to_disk):
         bits=4, high_bits=8, group_size=128, high_percent=10,
         offload=OffloadConfig(enabled=offload_to_disk, path=str(tmp_path / 'offload')), placement=PlacementConfig(device="cpu"),
     )
-    model = GPTQModel.load(str(source_dir), quant=qcfg, dtypes=DtypeConfig(compute=torch.bfloat16))
+    model = GPTQModel.load(str(source_dir), quantization=qcfg, dtypes=DtypeConfig(compute=torch.bfloat16))
     if offload_to_disk:
         assert model.checkpoint_source is not None
     calibration = [

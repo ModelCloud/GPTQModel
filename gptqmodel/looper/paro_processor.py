@@ -2938,7 +2938,7 @@ class ParoProcessor(RotaryReplayMixin, LoopProcessor):
                 scales=q_scales,
                 zeros=q_zeros,
                 g_idx=None,
-                quant=self._module_qcfg(module),
+                quantization=self._module_qcfg(module),
             )
 
         if not isinstance(qmodule, ParoLinear):

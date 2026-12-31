@@ -138,7 +138,7 @@ def _quantize(name: str, args: argparse.Namespace, calibration: list[str], outpu
     quant_config = _build_config(name, args)
     started = time.perf_counter()
     torch.cuda.reset_peak_memory_stats(args.device)
-    model = GPTQModel.load(args.model, quant=quant_config, dtypes=DtypeConfig.from_compute(torch.float16))
+    model = GPTQModel.load(args.model, quantization=quant_config, dtypes=DtypeConfig.from_compute(torch.float16))
     model.quantize(
         CalibrationConfig(device=args.device, dataset=calibration, batch_size=args.batch_size),
         backend=_backend(name, args),

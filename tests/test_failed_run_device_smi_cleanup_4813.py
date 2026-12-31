@@ -88,7 +88,7 @@ def _build_qmodel(tmp_path: Path) -> LlamaQModel:
         model=model,
         quantized=False,
         tokenizer=tokenizer,
-        quantize_config=QuantizeConfig(
+        quantization=QuantizeConfig(
             bits=4,
             group_size=32,
             desc_act=False,

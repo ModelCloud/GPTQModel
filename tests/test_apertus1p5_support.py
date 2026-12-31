@@ -69,7 +69,7 @@ def test_apertus_v15_model_types_select_definitions(monkeypatch):
 def test_apertus_v15_module_tree_matches_multimodal_checkpoint_layout():
     layer_modules = Apertus1p5QModel.simple_layer_modules(
         model_config=SimpleNamespace(),
-        quantize_config=SimpleNamespace(dynamic=None),
+        quantization=SimpleNamespace(dynamic=None),
     )
     flat_modules = {name for block in layer_modules for name in block}
 
@@ -319,7 +319,7 @@ def test_apertus_v15_lazy_load_materializes_the_vision_encoder(tiny_apertus1p5_c
     )
     model = GPTQModel.load(
         str(tiny_apertus1p5_checkpoint),
-        quant=quantize_config,
+        quantization=quantize_config,
         backend=BACKEND.TORCH,
     )
     vision_tokenizer = model.model.model.vision_tokenizer

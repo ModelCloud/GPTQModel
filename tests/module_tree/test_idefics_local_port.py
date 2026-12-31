@@ -246,7 +246,7 @@ def test_images_route_and_cache_preserve_conditioning(checkpoint, tmp_path):
 @pytest.mark.parametrize("quantizer", [GPTQConfig, AWQConfig])
 def test_pack_and_reload_dense_gates(checkpoint, tmp_path, quantizer):
     config = quantizer(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=quantizer is GPTQConfig), fallback=None)
-    wrapper = GPTQModel.load(tmp_path, quant=config, dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH)
+    wrapper = GPTQModel.load(tmp_path, quantization=config, dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH)
     inputs = wrapper.processor(text=[Image.new("RGB", (23, 19), "blue"), "bird"])
     wrapper.quantize(CalibrationConfig(dataset=[dict(inputs)], batch_size=1, min_length=1), backend=BACKEND.TORCH)
     path = tmp_path / "packed"

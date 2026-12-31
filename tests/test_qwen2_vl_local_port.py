@@ -569,7 +569,7 @@ def test_public_awq_pack_and_two_reloads(tmp_path, text, legacy, offload):
         offload=OffloadConfig(enabled=offload, path=str(tmp_path / 'offload')),
     )
     wrapper = GPTQModel.load(
-        str(source), quant=qcfg, backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16), attn=EagerAttn()
+        str(source), quantization=qcfg, backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16), attn=EagerAttn()
     )
     calibration = [
         {"input_ids": torch.tensor([[1, 4, 7, 13, 9, 12, 6, 8]]), "attention_mask": torch.ones(1, 8, dtype=torch.long)}

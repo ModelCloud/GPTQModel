@@ -101,7 +101,7 @@ def _score(model_id, calibration, eval_tokens, high_percent):
         offload=OffloadConfig(enabled=False),
         placement=PlacementConfig(device="cuda"),
     )
-    model = GPTQModel.load(model_id, quant=qcfg, dtypes=DtypeConfig(compute=DTYPE))
+    model = GPTQModel.load(model_id, quantization=qcfg, dtypes=DtypeConfig(compute=DTYPE))
     model.quantize(
         CalibrationConfig(dataset=calibration, batch_size=1, min_length=2),
         backend=BACKEND.MIXLLM_TORCH,

@@ -93,7 +93,7 @@ def test_duquant_tiny_model_quantize_save_reload(tmp_path, monkeypatch, device, 
         offload=OffloadConfig(path=str(tmp_path / 'offload')),
         placement=PlacementConfig(device=device),
     )
-    model = GPTQModel.load(str(source_dir), quant=qcfg, dtypes=DtypeConfig(compute=dtype))
+    model = GPTQModel.load(str(source_dir), quantization=qcfg, dtypes=DtypeConfig(compute=dtype))
     model.quantize(
         CalibrationConfig(dataset=_calibration(), batch_size=1, min_length=1),
         backend=BACKEND.DUQUANT_TORCH,
@@ -216,7 +216,7 @@ def test_duquant_failed_quantization_releases_packed_replay(tmp_path, monkeypatc
         offload=OffloadConfig(path=str(tmp_path / 'offload')),
         placement=PlacementConfig(device="cpu"),
     )
-    model = GPTQModel.load(str(source_dir), quant=qcfg, dtypes=DtypeConfig(compute=torch.float32))
+    model = GPTQModel.load(str(source_dir), quantization=qcfg, dtypes=DtypeConfig(compute=torch.float32))
     process = DuQuantProcessor.process
     captured = []
 

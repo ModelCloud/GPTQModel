@@ -48,7 +48,7 @@ def writer(tmp_path: Path) -> LlamaQModel:
     return LlamaQModel(
         model=model,
         quantized=True,
-        quantize_config=QuantizeConfig(group_size=32, offload=OffloadConfig(enabled=False)),
+        quantization=QuantizeConfig(group_size=32, offload=OffloadConfig(enabled=False)),
         qlinear_kernel=TorchLinear,
         model_local_path=str(source),
     )

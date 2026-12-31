@@ -185,7 +185,7 @@ def test_d_fine_nested_assets_and_encoder_quantization(tmp_path, method, definit
     DFineProcessor(DFineImageProcessor(size={"height": 192, "width": 224})).save(source)
     quant = method(bits=4, group_size=32, placement=PlacementConfig(device="cpu"), fallback=None, offload=OffloadConfig(enabled=method is GPTQConfig))
     options = {"dtypes": DtypeConfig(compute=torch.bfloat16), "backend": BACKEND.TORCH, "attn": EagerAttn()}
-    working = GPTQModel.load(tmp_path, quant=quant, hub=HubConfig(subfolder="variants/nano", offline=True), **options)
+    working = GPTQModel.load(tmp_path, quantization=quant, hub=HubConfig(subfolder="variants/nano", offline=True), **options)
     assert working.tokenizer is None
     generator = torch.Generator().manual_seed(55)
     images = [Image.fromarray(torch.randint(0, 256, (192, 224, 3), dtype=torch.uint8, generator=generator).numpy())

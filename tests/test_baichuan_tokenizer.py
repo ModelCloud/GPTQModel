@@ -321,7 +321,7 @@ def test_real_tokenizer_public_awq_pack_save_reload(real_assets, tmp_path, monke
     marker = _hostile(source)
     _forbid_discovery(monkeypatch)
     model = GPTQModel.load(
-        str(source), quant=AWQConfig(placement=PlacementConfig(device='cpu'), group_size=16, fallback=None, offload=OffloadConfig(enabled=False)),
+        str(source), quantization=AWQConfig(placement=PlacementConfig(device='cpu'), group_size=16, fallback=None, offload=OffloadConfig(enabled=False)),
         backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16), remote=RemoteCodeConfig(model=False, tokenizer=False),
     )
     expected = {f'model.layers.0.{name}' for name in (

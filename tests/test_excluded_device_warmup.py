@@ -159,7 +159,7 @@ def test_prebuild_applies_compute_device_filter(monkeypatch):
         placement=PlacementConfig(device=torch.device("cuda"), compute_device_filter=lambda devices: [d for d in devices if d.index != 0]),
     )
 
-    auto._prebuild_device_thread_pool(None, quantize_config=config)
+    auto._prebuild_device_thread_pool(None, quantization=config)
 
     assert captured["warmup_devices"] == [torch.device("cuda:1")]
     assert pool.set_calls == [[torch.device("cuda:1")]]
@@ -169,7 +169,7 @@ def test_prebuild_without_restriction_keeps_family_warmup(monkeypatch):
     captured, _pool = _patch_pool_rebuild(monkeypatch, auto)
     config = SimpleNamespace(placement=PlacementConfig(device=torch.device("cuda"), compute_device_filter=None))
 
-    auto._prebuild_device_thread_pool(None, quantize_config=config)
+    auto._prebuild_device_thread_pool(None, quantization=config)
 
     assert captured["warmup_devices"] is None
 
@@ -185,7 +185,7 @@ def test_prebuild_keeps_full_pool_when_filter_rejects_everything(monkeypatch):
     )
     config = SimpleNamespace(placement=PlacementConfig(device=torch.device("cuda"), compute_device_filter=lambda devices: []))
 
-    auto._prebuild_device_thread_pool(None, quantize_config=config)
+    auto._prebuild_device_thread_pool(None, quantization=config)
 
     assert captured["warmup_devices"] is None
 
@@ -534,12 +534,12 @@ if mode == "filter":
         offload=OffloadConfig(enabled=False),
         placement=PlacementConfig(compute_device_filter=lambda devices: [d for d in devices if d.index != 0]),
     )
-    model = GPTQModel.load(model_dir, quant=config, dtypes=DtypeConfig(compute=torch.float16), backend=BACKEND.TORCH)
+    model = GPTQModel.load(model_dir, quantization=config, dtypes=DtypeConfig(compute=torch.float16), backend=BACKEND.TORCH)
 else:
     config = GPTQConfig(bits=4, group_size=32, desc_act=False, offload=OffloadConfig(enabled=False))
     model = GPTQModel.load(
         model_dir,
-        quant=config,
+        quantization=config,
         dtypes=DtypeConfig(compute=torch.float16),
         backend=BACKEND.TORCH,
         placement=PlacementConfig(device=("cuda:1",)),

@@ -156,7 +156,7 @@ def test_fastvlm_nested_assets_and_checkpoint_round_trip(tmp_path, quantizer):
     _fixture(source)
     config = quantizer(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=True), fallback=None)
     args = {'dtypes': DtypeConfig(compute=torch.bfloat16), 'backend': BACKEND.TORCH}
-    wrapper = GPTQModel.load(tmp_path, hub=HubConfig(subfolder=folder, offline=True), quant=config, **args)
+    wrapper = GPTQModel.load(tmp_path, hub=HubConfig(subfolder=folder, offline=True), quantization=config, **args)
     direct = FastVlmQModel.loader.load_processor(source, local_files_only=True)
     rows = [_prepare(wrapper.processor, color) for color in ("purple", "orange")]
     assert rows[0].pixel_values.shape == (1, 3, 128, 128)

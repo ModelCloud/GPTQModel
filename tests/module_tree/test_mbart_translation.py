@@ -167,7 +167,7 @@ def test_mbart_paired_translation_round_trip(tmp_path, method, tokenizer_class):
     quant = method(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=method is GPTQConfig))
     if method is AWQConfig:
         quant.fallback = None
-    wrapped = GPTQModel.load(tmp_path, quant=quant, dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH)
+    wrapped = GPTQModel.load(tmp_path, quantization=quant, dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH)
     provider = wrapped.tokenizer.tokenizer
     assert isinstance(provider, tokenizer_class)
     if method is GPTQConfig:

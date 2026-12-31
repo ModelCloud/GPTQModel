@@ -212,7 +212,7 @@ def test_pack_module_selects_gpu_for_gemv_fast_int16_words():
         scales=scales,
         zeros=zeros,
         g_idx=torch.arange(K, dtype=torch.int32) // 128,
-        quant=config,
+        quantization=config,
         device=torch.device("cuda"),
     )
     assert label == "module.pack_gpu"
@@ -237,7 +237,7 @@ def test_pack_module_selects_awq_gpu_packer():
         scales=scales,
         zeros=zeros,
         g_idx=torch.arange(K, dtype=torch.int32) // 32,
-        quant=config,
+        quantization=config,
         device=torch.device("cuda"),
     )
     assert label == "module.pack_gpu"

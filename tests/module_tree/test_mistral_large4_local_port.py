@@ -71,7 +71,7 @@ def test_every_decoder_weight_has_a_declared_owner(monkeypatch):
     assert vision_query.node_path == ".vision.layer.0.self_attn.q"
     assert layers[0].self_attn.q.node_path == ".text.layer.0.self_attn.q"
     monkeypatch.setattr(MistralLarge4QModel, "require_load_processor", False)
-    wrapper = MistralLarge4QModel(model=model, quantized=False, quantize_config=None)
+    wrapper = MistralLarge4QModel(model=model, quantized=False, quantization=None)
     plan = wrapper.module_plan()
     assert isinstance(plan, ModulePlan)
     quantized = {
@@ -133,7 +133,7 @@ def test_awq_is_rejected_and_fusion_is_unqualified():
     with pytest.raises(NotImplementedError):
         MistralLarge4QModel._load_source(
             src="unused",
-            quantize_config=config,
+            quantization=config,
         )
     fixture = json.loads(
         (Path(__file__).parent / "fixtures/fusable_models.json").read_text()

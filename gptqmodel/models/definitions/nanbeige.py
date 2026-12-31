@@ -39,8 +39,8 @@ class NanbeigeQModel(LoopedLayerCaptureMixin, BaseQModel):
     ]
 
     @classmethod
-    def _resolve_effective_module_tree(cls, model, quantize_config, detector=None):
-        tree = super()._resolve_effective_module_tree(model, quantize_config, detector=detector)
+    def _resolve_effective_module_tree(cls, model, quantization, detector=None):
+        tree = super()._resolve_effective_module_tree(model, quantization, detector=detector)
         config = getattr(model, "config", None)
         if config is None:
             return tree

@@ -610,7 +610,7 @@ def test_released_meta_inventory_and_mtp_out_of_model(tmp_path):
 def test_defuser_and_awq_plain_policy(tmp_path):
     model = tiny_model(tmp_path)
     assert _convert_model_with_defuser(Step3p7QModel, model, cleanup_original=False)
-    wrapper = Step3p7QModel(model=model, quantized=False, quantize_config=None)
+    wrapper = Step3p7QModel(model=model, quantized=False, quantization=None)
     for layer in model.model.language_model.layers:
         assert wrapper.awq_fold_declarations(layer) == []
         assert wrapper.awq_get_modules_for_scaling(layer, {}, {}) == []
@@ -661,7 +661,7 @@ def test_gptq_tiny_quantize_save_reload_generate(tmp_path):
     qcfg = GPTQConfig(bits=4, group_size=-1, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=False))
     wrapper = GPTQModel.load(
         str(source),
-        quant=qcfg,
+        quantization=qcfg,
         backend=BACKEND.TORCH,
         dtypes=DtypeConfig(compute=torch.bfloat16),
     )
@@ -712,7 +712,7 @@ def test_awq_plain_tiny_quantize_save_reload(tmp_path):
     qcfg = AWQConfig(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), fallback=None, offload=OffloadConfig(enabled=False))
     wrapper = GPTQModel.load(
         str(source),
-        quant=qcfg,
+        quantization=qcfg,
         backend=BACKEND.TORCH,
         dtypes=DtypeConfig(compute=torch.bfloat16),
     )
@@ -792,7 +792,7 @@ def test_awq_declares_no_folds_and_keeps_plain_quantization_path(tmp_path):
     wrapper = Step3p7QModel(
         model=model,
         quantized=False,
-        quantize_config=AWQConfig(placement=PlacementConfig(device="cpu"), group_size=16, offload=OffloadConfig(enabled=False)),
+        quantization=AWQConfig(placement=PlacementConfig(device="cpu"), group_size=16, offload=OffloadConfig(enabled=False)),
     )
     for layer in model.model.language_model.layers:
         assert wrapper.awq_fold_declarations(layer) == []
@@ -886,7 +886,7 @@ def test_canonical_save_reload_and_mtp_strict_boundaries(tmp_path):
     )
     assert mtp_key in info["unexpected_keys"]
     assert not info["missing_keys"]
-    wrapper = Step3p7QModel(model=loaded, quantized=False, quantize_config=None)
+    wrapper = Step3p7QModel(model=loaded, quantized=False, quantization=None)
     assert wrapper.out_of_model_tensors == {
         "prefixes": ["model.layers.45", "model.layers.46", "model.layers.47"]
     }

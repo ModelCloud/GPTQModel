@@ -4,7 +4,7 @@
 # Loading and saving checkpoints
 
 Use `src` to read a checkpoint and `dst` to write one. The same calls work
-for dense and packed models. Pass `quant=` to prepare a model for
+for dense and packed models. Pass `quantization=` to prepare a model for
 quantization. Packed checkpoints supply their own settings.
 Options after `src` and `dst` are keyword-only. For a gated repository, pass
 `auth=os.environ["HF_TOKEN"]` to supply a credential string. Omit `auth`
@@ -96,7 +96,7 @@ Previously, `GPTQModel.load` forwarded individual Hub and trust keywords.
 It now rejects them before reading the checkpoint, even for `None`.
 Import `HubConfig` and `RemoteCodeConfig` from `gptqmodel`, and `Placement`
 from `gptqmodel.weight_loader`. Keep `src`, `auth`, `dtypes`, `placement`, `backend`
-and `quant` on the load call.
+and `quantization` on the load call.
 
 | Former load keyword | Current spelling |
 | --- | --- |

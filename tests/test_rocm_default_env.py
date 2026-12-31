@@ -282,7 +282,7 @@ def test_quantization_is_reproducible_across_processes(tmp_path, method):
         if method != "gptq":
             kwargs["method"] = method
         model = GPTQModel.load(
-            os.environ["REPRO_MODEL_ID"], quant=QuantizeConfig(**kwargs)
+            os.environ["REPRO_MODEL_ID"], quantization=QuantizeConfig(**kwargs)
         )
         model.quantize(CalibrationConfig(dataset=samples, batch_size=1))
 

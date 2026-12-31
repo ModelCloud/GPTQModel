@@ -182,7 +182,7 @@ def test_awq_gemv_quantize_save_and_reload_on_cpu(tmp_path):
         placement=PlacementConfig(device="cpu"),
         offload=OffloadConfig(enabled=False),
     )
-    model = GPTQModel.load(str(source), quant=qcfg, dtypes=DtypeConfig(compute=torch.float16))
+    model = GPTQModel.load(str(source), quantization=qcfg, dtypes=DtypeConfig(compute=torch.float16))
 
     # The CPU quantize path used to raise before calibration because no packing
     # kernel advertised CPU support.
@@ -483,7 +483,7 @@ def test_awq_gemv_fast_quantize_save_and_reload_on_cpu(tmp_path, fmt, native_cls
     _write_tiny_llama(source, hidden_size=hidden)
     out = tmp_path / "out"
     qcfg = QuantizeConfig(bits=4, group_size=128, format=fmt, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=False))
-    model = GPTQModel.load(str(source), quant=qcfg, dtypes=DtypeConfig(compute=torch.float16))
+    model = GPTQModel.load(str(source), quantization=qcfg, dtypes=DtypeConfig(compute=torch.float16))
 
     model.quantize(CalibrationConfig(dataset=_calibration(), batch_size=1, min_length=1))
 

@@ -84,7 +84,7 @@ def test_paro_quantizes_on_mps(tmp_path):
         for text in TEXTS
     ]
     quant = ParoConfig(bits=4, group_size=64, placement=PlacementConfig(device="mps"), offload=OffloadConfig(enabled=False))
-    model = GPTQModel.load(str(tmp_path), quant=quant, backend=BACKEND.AUTO)
+    model = GPTQModel.load(str(tmp_path), quantization=quant, backend=BACKEND.AUTO)
 
     model.quantize(CalibrationConfig(dataset=calibration, batch_size=1, min_length=1), backend=BACKEND.AUTO)
 

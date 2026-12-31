@@ -354,7 +354,7 @@ def test_indexed_save_reads_only_auxiliary_tensor_owner(tmp_path, monkeypatch):
     )
 
     qcfg = QuantizeConfig(bits=4, group_size=32, desc_act=False, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=False))
-    model = GPTQModel.load(str(source), quant=qcfg, backend=BACKEND.GPTQ_TORCH)
+    model = GPTQModel.load(str(source), quantization=qcfg, backend=BACKEND.GPTQ_TORCH)
     model.quantize(CalibrationConfig(dataset=CALIBRATION, batch_size=1, min_length=1), backend=BACKEND.GPTQ_TORCH)
     model.out_of_model_tensors = {"prefixes": ["mtp"]}
     opened = []

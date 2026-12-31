@@ -172,7 +172,7 @@ def hybrid_case():
             sorted(
                 {
                     name.split(":", 1)[0]
-                    for block in definition.simple_layer_modules(model_config=config, quantize_config=QC)
+                    for block in definition.simple_layer_modules(model_config=config, quantization=QC)
                     for name in block
                 }
             )
@@ -236,7 +236,7 @@ def test_dense_leaves_are_declared_and_rejected_when_undeclared(hybrid_case):
 
     simple = {
         name.split(":", 1)[0]
-        for block in definition.simple_layer_modules(model_config=hybrid_case.config, quantize_config=QC)
+        for block in definition.simple_layer_modules(model_config=hybrid_case.config, quantization=QC)
         for name in block
     }
     full = {

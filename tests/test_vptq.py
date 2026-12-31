@@ -3567,7 +3567,7 @@ def test_tiny_qwen3_vptq_quantization_smoke(tmp_path: Path):
         kmeans_iters=8,
         placement=PlacementConfig(device="cpu"),
     )
-    model = GPTQModel.load(str(native_dir), quant=qcfg, backend=BACKEND.VPTQ_TORCH)
+    model = GPTQModel.load(str(native_dir), quantization=qcfg, backend=BACKEND.VPTQ_TORCH)
     model.quantize(CalibrationConfig(dataset=calibration, batch_size=1, min_length=1), backend=BACKEND.VPTQ_TORCH)
 
     expected_modules = [
@@ -3652,7 +3652,7 @@ def test_tiny_gpt2_vptq_conv1d_quantize_save_reload(tmp_path: Path):
         kmeans_iters=8,
         placement=PlacementConfig(device="cpu"),
     )
-    model = GPTQModel.load(str(native_dir), quant=qcfg, backend=BACKEND.VPTQ_TORCH)
+    model = GPTQModel.load(str(native_dir), quantization=qcfg, backend=BACKEND.VPTQ_TORCH)
     model.quantize(CalibrationConfig(dataset=calibration, batch_size=1, min_length=1), backend=BACKEND.VPTQ_TORCH)
 
     expected_modules = {
@@ -3719,7 +3719,7 @@ def test_tiny_qwen3_vptq_grouped_checkpoint_roundtrip(tmp_path: Path):
         kmeans_iters=8,
         placement=PlacementConfig(device="cpu"),
     )
-    model = GPTQModel.load(str(native_dir), quant=qcfg, backend=BACKEND.VPTQ_TORCH)
+    model = GPTQModel.load(str(native_dir), quantization=qcfg, backend=BACKEND.VPTQ_TORCH)
     model.quantize(CalibrationConfig(dataset=calibration, batch_size=1, min_length=1), backend=BACKEND.VPTQ_TORCH)
 
     grouped = {
@@ -3773,7 +3773,7 @@ def test_tiny_qwen3_vptq_cuda_smoke(tmp_path: Path):
     )
     model = GPTQModel.load(
         str(native_dir),
-        quant=qcfg,
+        quantization=qcfg,
         backend=BACKEND.VPTQ_TORCH,
         dtypes=DtypeConfig(compute=torch.bfloat16),
     )
@@ -3835,7 +3835,7 @@ def test_tiny_qwen3_vptq_cuda_auto_reload_uses_the_native_kernel(tmp_path: Path)
         vector_lens=[-1, 8],
         kmeans_iters=8,
     )
-    model = GPTQModel.load(str(native_dir), quant=qcfg, backend=BACKEND.VPTQ_TORCH)
+    model = GPTQModel.load(str(native_dir), quantization=qcfg, backend=BACKEND.VPTQ_TORCH)
     model.quantize(CalibrationConfig(dataset=calibration, batch_size=1, min_length=1), backend=BACKEND.VPTQ_TORCH)
     model.save(quantized_dir)
 

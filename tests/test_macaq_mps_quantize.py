@@ -89,7 +89,7 @@ def test_macaq_quantizes_on_mps(tmp_path):
         for text in TEXTS
     ]
     quant = MacaqConfig(bits=4, group_size=32, placement=PlacementConfig(device="mps"), offload=OffloadConfig(enabled=False))
-    model = GPTQModel.load(str(tmp_path), quant=quant, backend=BACKEND.TORCH)
+    model = GPTQModel.load(str(tmp_path), quantization=quant, backend=BACKEND.TORCH)
 
     model.quantize(CalibrationConfig(dataset=calibration, batch_size=1, min_length=1), backend=BACKEND.TORCH)
 

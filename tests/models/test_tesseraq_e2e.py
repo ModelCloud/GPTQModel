@@ -97,7 +97,7 @@ def test_tiny_llama_tesseraq_roundtrip(tmp_path, quant_out, bits, checkpoint_for
         quant_out=quant_out,
         offload=OffloadConfig(enabled=False),
     )
-    model = GPTQModel.load(str(source), quant=qcfg, placement=PlacementConfig(device=DEVICE), dtypes=DtypeConfig(compute=torch.float16))
+    model = GPTQModel.load(str(source), quantization=qcfg, placement=PlacementConfig(device=DEVICE), dtypes=DtypeConfig(compute=torch.float16))
     calibration = [
         "A short calibration sentence about a fox.",
         "Another sentence.",

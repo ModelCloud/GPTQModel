@@ -86,7 +86,7 @@ def test_shared_and_routed_decoder_plans():
                                 num_experts_per_tok=2, **extras)
             model = model_cls(config)
         assert _convert_model_with_defuser(definition, model, cleanup_original=True)
-        plan = definition(model=model, quantized=False, quantize_config=None).module_plan()
+        plan = definition(model=model, quantized=False, quantization=None).module_plan()
         for name, module in (item for layer in model.model.layers for item in layer.named_modules()):
             if list(module.parameters(recurse=False)):
                 assert plan.find(name) is not None, name
@@ -142,7 +142,7 @@ def test_jetmoe_routed_attention_and_mlp_banks_defuse():
         before = model(ids).logits
         _convert_model_with_defuser(JetMoeQModel, model, cleanup_original=True)
         torch.testing.assert_close(model(ids).logits, before, rtol=0, atol=0)
-    plan = JetMoeQModel(model=model, quantized=False, quantize_config=None).module_plan()
+    plan = JetMoeQModel(model=model, quantized=False, quantization=None).module_plan()
     for name, module in model.model.layers[0].named_modules():
         if list(module.parameters(recurse=False)):
             assert plan.find(name) is not None, name

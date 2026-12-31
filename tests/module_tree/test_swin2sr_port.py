@@ -121,7 +121,7 @@ def test_swin2sr_packed_reload(tmp_path, method):
     Swin2SRImageProcessor(size_divisor=4).save(src)
     options = {"backend": BACKEND.TORCH, "attn": EagerAttn(), "dtypes": DtypeConfig(compute=torch.bfloat16)}
     quant = method(bits=4, group_size=-1, placement=PlacementConfig(device="cpu"), fallback=None)
-    wrapper = GPTQModel.load(tmp_path, hub=HubConfig(subfolder="assets", offline=True), quant=quant, **options)
+    wrapper = GPTQModel.load(tmp_path, hub=HubConfig(subfolder="assets", offline=True), quantization=quant, **options)
     image = torch.arange(3 * 11 * 15).reshape(3, 11, 15).byte()
     rows = [dict(wrapper.processor(image.roll(i, 1))) for i in range(2)]
     assert rows[0]["pixel_values"].shape == (1, 3, 12, 16)

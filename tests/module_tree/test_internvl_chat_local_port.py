@@ -23,7 +23,7 @@ def test_real_checkpoint_owners_and_quantization_consumers(architecture):
     _convert_model_with_defuser(InternVLChatQModel, model, cleanup_original=False)
     tree = InternVLChatQModel._resolve_effective_module_tree(model, None)
     model.gptqmodel_effective_module_tree = tree
-    qmodel = InternVLChatQModel(model, quantized=False, quantize_config=QuantizeConfig(bits=4, group_size=8))
+    qmodel = InternVLChatQModel(model, quantized=False, quantization=QuantizeConfig(bits=4, group_size=8))
     plan = qmodel.module_plan()
     quantizable = {name for block in qmodel.simple_layer_modules(model.config, qmodel.quantize_config) for name in block}
     assert quantizable
@@ -61,7 +61,7 @@ def test_real_checkpoint_owners_and_quantization_consumers(architecture):
 @pytest.mark.parametrize("architecture", ARCHITECTURES)
 def test_prequant_hooks_preserve_embedding_and_rotary_owners(architecture, monkeypatch):
     model = InternVLChatModel(tiny_config(architecture)).eval()
-    qmodel = InternVLChatQModel(model, quantized=False, quantize_config=QuantizeConfig(bits=4, group_size=16, offload=OffloadConfig(enabled=False)))
+    qmodel = InternVLChatQModel(model, quantized=False, quantization=QuantizeConfig(bits=4, group_size=16, offload=OffloadConfig(enabled=False)))
     visited = []
     def prequant(module):
         visited.append(module)

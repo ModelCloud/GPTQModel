@@ -58,7 +58,7 @@ def test_registration_loader_and_definition_metadata():
 def test_live_defused_owners_and_module_plan_flags(tmp_path):
     model = tiny_model(tmp_path)
     assert _convert_model_with_defuser(Step3p7QModel, model, cleanup_original=False)
-    wrapper = Step3p7QModel(model=model, quantized=False, quantize_config=None)
+    wrapper = Step3p7QModel(model=model, quantized=False, quantization=None)
     plan = wrapper.module_plan()
     declared = {
         name
@@ -228,7 +228,7 @@ def test_awq_declares_no_folds_and_keeps_plain_quantization_path(tmp_path):
     wrapper = Step3p7QModel(
         model=model,
         quantized=False,
-        quantize_config=AWQConfig(placement=PlacementConfig(device="cpu"), group_size=16, offload=OffloadConfig(enabled=False)),
+        quantization=AWQConfig(placement=PlacementConfig(device="cpu"), group_size=16, offload=OffloadConfig(enabled=False)),
     )
     for layer in model.model.language_model.layers:
         assert wrapper.awq_fold_declarations(layer) == []

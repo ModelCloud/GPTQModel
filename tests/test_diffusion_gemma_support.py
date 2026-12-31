@@ -135,7 +135,7 @@ def test_diffusion_gemma_module_tree_covers_dense_and_packed_experts():
     config = _tiny_config()
     layer_modules = DiffusionGemmaQModel.simple_layer_modules(
         model_config=config,
-        quantize_config=SimpleNamespace(dynamic=None),
+        quantization=SimpleNamespace(dynamic=None),
     )
     flat_modules = {name for block in layer_modules for name in block}
 

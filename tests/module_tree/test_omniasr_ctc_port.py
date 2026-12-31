@@ -134,7 +134,7 @@ def test_omniasr_ctc_quantization_and_offline_reload(tmp_path, native_snapshot, 
              if ".layer_norm." in name or ".final_layernorm." in name}
     quant = method(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=method is GPTQConfig), fallback=None,
                    sym=method is GPTQConfig)
-    model = GPTQModel.load(root, hub=HubConfig(subfolder=folder, offline=True), quant=quant, **common)
+    model = GPTQModel.load(root, hub=HubConfig(subfolder=folder, offline=True), quantization=quant, **common)
     if method is GPTQConfig:
         assert model.checkpoint_source.resolve_tensor_source("model.audio_tower.layers.0.self_attn.q", "weight")[0] == (
             "model.audio_tower.layers.0.attention.q_proj.weight"

@@ -145,7 +145,7 @@ def test_selective_capture_preserves_packed_outputs(tmp_path, monkeypatch, optio
             bits=4, group_size=32, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=False),
             dynamic={r"+:model\.layers\.0\.self_attn\.q$": {option: {"alpha": 0.25, "device": "cpu"}}},
         )
-        model = GPTQModel.load(str(source), quant=config, dtypes=DtypeConfig(compute=torch.float16), backend=BACKEND.TORCH)
+        model = GPTQModel.load(str(source), quantization=config, dtypes=DtypeConfig(compute=torch.float16), backend=BACKEND.TORCH)
         model.quantize(CalibrationConfig(dataset=calibration, batch_size=2), backend=BACKEND.TORCH)
         return {name: tensor.clone() for name, tensor in model.model.state_dict().items()}
 

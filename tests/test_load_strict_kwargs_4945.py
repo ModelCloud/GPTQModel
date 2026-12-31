@@ -71,7 +71,7 @@ def quantized_checkpoint(tmp_path_factory, source_model_path):
 
     model = GPTQModel.load(
         source_model_path,
-        quant=GPTQConfig(
+        quantization=GPTQConfig(
             bits=4,
             group_size=128,
             placement=PlacementConfig(device="cpu"),
@@ -146,7 +146,7 @@ def test_quantized_load_rejects_an_explicit_quant_recipe(quantized_checkpoint):
     with pytest.raises(ValueError, match="quant.*quantized checkpoint") as excinfo:
         GPTQModel.load(
             quantized_checkpoint,
-            quant=AWQConfig(bits=8, group_size=32),
+            quantization=AWQConfig(bits=8, group_size=32),
             placement=PlacementConfig(device="cpu"),
         )
 
@@ -177,7 +177,7 @@ def test_unquantized_load_still_raises_for_a_dtype_typo(source_model_path):
     with pytest.raises(TypeError, match="dtpye"):
         GPTQModel.load(
             source_model_path,
-            quant=GPTQConfig(bits=4, group_size=128),
+            quantization=GPTQConfig(bits=4, group_size=128),
             placement=PlacementConfig(device="cpu"),
             dtpye=torch.float16,
         )

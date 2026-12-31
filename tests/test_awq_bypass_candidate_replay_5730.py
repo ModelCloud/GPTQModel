@@ -55,7 +55,7 @@ def test_bypass_candidate_grid_keeps_native_routing(tmp_path: Path, monkeypatch)
     )
     model = GPTQModel.load(
         str(model_dir),
-        quant=quantize_config,
+        quantization=quantize_config,
         backend=BACKEND.TORCH,
     )
 

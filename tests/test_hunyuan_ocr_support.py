@@ -21,7 +21,7 @@ def test_hunyuan_vl_model_type_selects_definition(tmp_path):
 def test_hunyuan_vl_module_tree_matches_dense_text_backbone():
     layer_modules = HunYuanVLQModel.simple_layer_modules(
         model_config=SimpleNamespace(),
-        quantize_config=SimpleNamespace(dynamic=None),
+        quantization=SimpleNamespace(dynamic=None),
     )
     flat_modules = {name for block in layer_modules for name in block}
 

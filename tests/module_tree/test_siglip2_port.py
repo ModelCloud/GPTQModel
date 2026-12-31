@@ -68,7 +68,7 @@ def test_siglip2_naflex_reload(tmp_path, recipe):
     options = {"hub": HubConfig(offline=True), "backend": BACKEND.TORCH, "attn": EagerAttn(),
                    "dtypes": DtypeConfig(compute=torch.bfloat16)}
     quant = recipe(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), fallback=None, offload=OffloadConfig(enabled=False))
-    working = GPTQModel.load(tmp_path, quant=quant, **options)
+    working = GPTQModel.load(tmp_path, quantization=quant, **options)
     rows = [{"pixel_values": torch.randn(1, 16, 48), "spatial_shapes": torch.tensor([[h, w]]),
                  "pixel_attention_mask": (torch.arange(16)[None] < h*w).long()} for h, w in [(3, 5), (4, 3)]]
     working.quantize(CalibrationConfig(dataset=rows, batch_size=1, min_length=1), backend=BACKEND.TORCH)

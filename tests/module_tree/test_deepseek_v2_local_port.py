@@ -45,7 +45,7 @@ def test_real_checkpoint_owners_and_module_plan(q_rank, device, implementation):
     with torch.device(device):
         model = model_cls(config).eval()
     assert _convert_model_with_defuser(DeepSeekV2QModel, model, cleanup_original=True)
-    wrapper = DeepSeekV2QModel(model, quantized=False, quantize_config=QuantizeConfig())
+    wrapper = DeepSeekV2QModel(model, quantized=False, quantization=QuantizeConfig())
     assert MODEL_MAP["deepseek_v2"] is DeepSeekV2QModel
     plan = wrapper.module_plan()
     quantized = {
@@ -94,7 +94,7 @@ def test_real_checkpoint_owners_and_module_plan(q_rank, device, implementation):
 def test_awq_folds_use_input_norms_with_complete_features():
     model = DeepseekV2ForCausalLM(tiny_config()).eval()
     _convert_model_with_defuser(DeepSeekV2QModel, model, cleanup_original=True)
-    wrapper = DeepSeekV2QModel(model, quantized=False, quantize_config=QuantizeConfig())
+    wrapper = DeepSeekV2QModel(model, quantized=False, quantization=QuantizeConfig())
     for layer in model.model.layers:
         features = {
             name: torch.randn(2, 5, module.in_features)

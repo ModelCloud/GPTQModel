@@ -295,7 +295,7 @@ def test_synthetic_qwen4_35b_a3b_quantizes_and_round_trips(tmp_path: Path):
     quantize_config = QuantizeConfig(bits=4, group_size=32, desc_act=False, placement=PlacementConfig(device="cpu"))
     model = GPTQModel.load(
         str(model_dir),
-        quant=quantize_config,
+        quantization=quantize_config,
         backend=BACKEND.TORCH,
     )
     model.quantize(

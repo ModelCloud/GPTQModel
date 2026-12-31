@@ -126,14 +126,14 @@ def _assert_excluded(model, snapshot: dict[str, torch.Tensor]) -> None:
     ],
 )
 def test_quantization_round_trip_preserves_exclusions(
-    method, quantize_config, backend, module_type
+    method, quantization, backend, module_type
 ):
     workspace = _workspace(method)
     try:
         source = _write_source(workspace / "source")
         wrapper = GPTQModel.load(
             str(source),
-            quant=quantize_config,
+            quantization=quantization,
             dtypes=DtypeConfig(compute=torch.float16),
             backend=backend,
             attn=EagerAttn(),
@@ -299,7 +299,7 @@ _STANDALONE_BODY = textwrap.dedent(
     ids = torch.tensor([[3, 4, 5, 6, 7]])
     wrapper = GPTQModel.load(
         str(source),
-        quant=GPTQConfig(
+        quantization=GPTQConfig(
             bits=4,
             group_size=16,
             device="cpu",

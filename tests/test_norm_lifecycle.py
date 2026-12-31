@@ -75,7 +75,7 @@ def test_fresh_quantization_and_embedding_requantization_tuning_lifecycle(tmp_pa
         "attention_mask": torch.ones(1, 16, dtype=torch.long)} for _ in range(2)]
     qcfg = QuantizeConfig(bits=4, group_size=16, desc_act=False, placement=PlacementConfig(device="cpu"),
         format=format, pack_impl="original")  # Exercise the default disk-offload lifecycle.
-    model = GPTQModel.load(str(source), quant=qcfg, backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16))
+    model = GPTQModel.load(str(source), quantization=qcfg, backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16))
     model.quantize(CalibrationConfig(dataset=calibration, batch_size=1, min_length=1), backend=BACKEND.TORCH)
     # ``quantize()`` restores and materializes the base modules (#4380/#4426);
     # the in-session model must not be left as a lazy, disk-offloaded shell.
@@ -180,7 +180,7 @@ def test_layer_norm_tuning_through_requantize_on_quantized_gpt2(tmp_path, monkey
         "attention_mask": torch.ones(1, 16, dtype=torch.long)} for _ in range(2)]
     qcfg = QuantizeConfig(bits=4, group_size=16, desc_act=False, placement=PlacementConfig(device="cpu"),
         format=FORMAT.GPTQ_V2, pack_impl="original")
-    model = GPTQModel.load(str(source), quant=qcfg, backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16))
+    model = GPTQModel.load(str(source), quantization=qcfg, backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16))
     model.quantize(CalibrationConfig(dataset=calibration, batch_size=1, min_length=1), backend=BACKEND.TORCH)
     model.save(str(packed))
     model = GPTQModel.load(str(packed), backend=BACKEND.TORCH, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float16))

@@ -105,7 +105,7 @@ def test_qwen_admmq_real_model_roundtrip(tmp_path):
     )
     model = GPTQModel.load(
         model_id,
-        quant=qcfg,
+        quantization=qcfg,
         placement=PlacementConfig(device="cuda"),
         dtypes=DtypeConfig(compute=torch.bfloat16),
         **load_kwargs,
@@ -202,7 +202,7 @@ def _perplexity(model, tokens: torch.Tensor, seq_len: int) -> float:
 def _quantized_perplexity(model_id, load_kwargs, qcfg, calibration, eval_tokens, seq_len):
     model = GPTQModel.load(
         model_id,
-        quant=qcfg,
+        quantization=qcfg,
         placement=PlacementConfig(device="cuda"),
         dtypes=DtypeConfig(compute=torch.bfloat16),
         **load_kwargs,

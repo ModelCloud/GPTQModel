@@ -596,7 +596,7 @@ def test_public_awq_scale_search_pack_infer_two_reloads_preserve_loras_and_media
     )
     model = GPTQModel.load(
         str(tmp_path / "source"),
-        quant=qcfg,
+        quantization=qcfg,
         backend=BACKEND.TORCH,
         dtypes=DtypeConfig(compute=torch.float16),
         remote=RemoteCodeConfig(model=False, tokenizer=False),

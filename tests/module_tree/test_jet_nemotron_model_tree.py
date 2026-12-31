@@ -131,7 +131,7 @@ def test_real_decoder_weight_owners_resolve_in_plan():
     quantized = {
         name.split(":", 1)[0]
         for block in definition.simple_layer_modules(
-            model_config=config, quantize_config=SimpleNamespace(dynamic=None)
+            model_config=config, quantization=SimpleNamespace(dynamic=None)
         )
         for name in block
     }
@@ -215,7 +215,7 @@ def test_public_plain_awq_packs_every_selected_linear_without_groups(tmp_path):
 
     wrapper = GPTQModel.load(
         str(source),
-        quant=AWQConfig(
+        quantization=AWQConfig(
             placement=PlacementConfig(device="cpu"), group_size=16, fallback=None, offload=OffloadConfig(enabled=False)
         ),
         backend=BACKEND.TORCH,

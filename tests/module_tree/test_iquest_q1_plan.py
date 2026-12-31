@@ -47,7 +47,7 @@ def test_registry_and_plan_blocks_match_fixture():
 
 def test_every_checkpoint_owned_weight_has_an_owner():
     model = _tiny_model()
-    wrapper = IQuestQ1QModel(model=model, quantized=False, quantize_config=None)
+    wrapper = IQuestQ1QModel(model=model, quantized=False, quantization=None)
     plan = wrapper.module_plan()
     config = model.config
 

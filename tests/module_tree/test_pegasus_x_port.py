@@ -181,7 +181,7 @@ def test_nested_released_namespace_decoder_round_trip(tmp_path, quant_type, devi
     torch.testing.assert_close(nested(**inputs, labels=labels).logits, direct(**inputs, labels=labels).logits, rtol=0, atol=0)
     config = quant_type(bits=4, group_size=16, placement=PlacementConfig(device=device), fallback=None, offload=OffloadConfig(enabled=True))
     wrapper = GPTQModel.load(
-        root, hub=HubConfig(subfolder=subfolder, offline=True), quant=config, dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH,
+        root, hub=HubConfig(subfolder=subfolder, offline=True), quantization=config, dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH,
     )
     assert wrapper.checkpoint_source.resolve_tensor_source("model.encoder.global_embedding", "weight")[0] == (
         "model.encoder.embed_global.weight"

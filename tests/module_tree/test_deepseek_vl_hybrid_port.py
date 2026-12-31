@@ -205,7 +205,7 @@ def test_nested_checkpoint_round_trip_preserves_distinct_head_and_sam_weights(tm
     _write_fixture(source, image_size=16)
     config = quantizer(bits=4, group_size=16, placement=PlacementConfig(device=device), offload=OffloadConfig(enabled=offload), fallback=None)
     args = {'dtypes': DtypeConfig(compute=torch.bfloat16), 'backend': BACKEND.TORCH, 'attn': SDPAttn()}
-    wrapper = GPTQModel.load(tmp_path, hub=HubConfig(offline=True, subfolder=folder), quant=config, **args)
+    wrapper = GPTQModel.load(tmp_path, hub=HubConfig(offline=True, subfolder=folder), quantization=config, **args)
     direct = DeepSeekVLHybridQModel.loader.load_processor(source, local_files_only=True)
     rows = [_prepare(wrapper.processor, color) for color in ("purple", "orange")]
     assert rows[0].pixel_values.shape == (1, 3, 16, 16)

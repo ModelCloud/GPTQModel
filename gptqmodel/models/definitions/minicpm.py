@@ -36,8 +36,8 @@ class MiniCPMGPTQ(BaseQModel):
     ]
 
     @classmethod
-    def _resolve_effective_module_tree(cls, model, quantize_config, detector=None):
-        tree = super()._resolve_effective_module_tree(model, quantize_config, detector=detector)
+    def _resolve_effective_module_tree(cls, model, quantization, detector=None):
+        tree = super()._resolve_effective_module_tree(model, quantization, detector=detector)
         blocks = tree[-1]
         if getattr(getattr(model, "config", None), "num_experts", 0) and "mlp:moe" not in blocks:
             blocks.pop("mlp", None)

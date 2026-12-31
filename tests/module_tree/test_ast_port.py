@@ -100,7 +100,7 @@ def test_audio_calibration_and_offline_reload(tmp_path, method, architecture):
         config.write_text(json.dumps({**json.loads(config.read_text()), "architectures": ["ASTModel"]}))
     quant = method(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), fallback=None, offload=OffloadConfig(enabled=method is GPTQConfig))
     options = {"backend": BACKEND.TORCH, "attn": EagerAttn(), "dtypes": DtypeConfig(compute=torch.bfloat16)}
-    model = GPTQModel.load(tmp_path, hub=HubConfig(offline=True, subfolder="nested"), quant=quant, **options)
+    model = GPTQModel.load(tmp_path, hub=HubConfig(offline=True, subfolder="nested"), quantization=quant, **options)
     rng = np.random.default_rng(88)
     rows = [dict(model.processor(rng.normal(size=n).astype(np.float32))) for n in (4800, 7200, 8400)]
     assert type(model.model) is architecture

@@ -394,7 +394,7 @@ def test_public_resave_keeps_selected_config_and_exact_checkpoint(tmp_path, subf
     torch.manual_seed(417)
     _tiny_source(selected)
     qcfg = QuantizeConfig(bits=4, group_size=32, desc_act=False, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=False))
-    model = GPTQModel.load(str(source), hub=HubConfig(subfolder=subfolder), quant=qcfg, backend=BACKEND.GPTQ_TORCH)
+    model = GPTQModel.load(str(source), hub=HubConfig(subfolder=subfolder), quantization=qcfg, backend=BACKEND.GPTQ_TORCH)
     assert model.model.config.hidden_size == 32
     assert Path(model.model_local_path) == selected
     model.quantize(CalibrationConfig(dataset=CALIBRATION, batch_size=1, min_length=1), backend=BACKEND.GPTQ_TORCH)
@@ -474,7 +474,7 @@ def test_public_source_retains_config_selection_without_model_init_state(tmp_pat
         hub=HubConfig(subfolder="nested", revision="pinned-source", offline=True),
         placement=PlacementConfig(device="cpu"),
         dtypes=DtypeConfig(compute=torch.bfloat16),
-        quant=QuantizeConfig(bits=4, group_size=32, offload=OffloadConfig(enabled=False)),
+        quantization=QuantizeConfig(bits=4, group_size=32, offload=OffloadConfig(enabled=False)),
     )
     del model.model._model_init_kwargs
     assert model._config_load_kwargs == {
@@ -506,7 +506,7 @@ def test_writer_reads_retained_gguf_metadata_from_pinned_source(tmp_path, monkey
     wrapped = type(model)(
         model.model,
         quantized=False,
-        quantize_config=None,
+        quantization=None,
         tokenizer=model.tokenizer,
         model_local_path=str(source),
         trust_remote_code=trust,
@@ -671,7 +671,7 @@ def _quantize_gemma3(source: Path, destination: Path) -> None:
 
     wrapped = GPTQModel.load(
         str(source),
-        quant=QuantizeConfig(
+        quantization=QuantizeConfig(
             bits=4,
             group_size=-1,
             desc_act=False,
@@ -981,7 +981,7 @@ def test_native_floatx_probe_receives_the_selected_directory(tmp_path, monkeypat
     class _Stop(Exception):
         pass
 
-    def fake_configure(config, quantize_config, *, device, model_local_path=None, model_dtype=None):
+    def fake_configure(config, quantization, *, device, model_local_path=None, model_dtype=None):
         seen["path"] = model_local_path
         raise _Stop
 
@@ -994,7 +994,7 @@ def test_native_floatx_probe_receives_the_selected_directory(tmp_path, monkeypat
             str(root),
             hub=HubConfig(subfolder="nested"),
             placement=PlacementConfig(device="cpu"),
-            quant=QuantizeConfig(
+            quantization=QuantizeConfig(
                 bits=4, group_size=32, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=False)
             ),
         )

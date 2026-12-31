@@ -192,7 +192,7 @@ def test_reformer_preserves_checkpoint_decoder_bias(tmp_path, bias_layout, lazy)
 def _load_lazy_checkpoint(tmp_path, source):
     save_tokenizer(source)
     config = GPTQConfig(placement=PlacementConfig(device="cpu"), bits=4, group_size=16, offload=OffloadConfig(enabled=True, path=str(tmp_path / 'offload')))
-    wrapper = GPTQModel.load(str(source), quant=config, dtypes=DtypeConfig(compute=torch.float16),
+    wrapper = GPTQModel.load(str(source), quantization=config, dtypes=DtypeConfig(compute=torch.float16),
                              backend=BACKEND.TORCH, attn=EagerAttn())
     assert wrapper.checkpoint_source is not None
     return wrapper

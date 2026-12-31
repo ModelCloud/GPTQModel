@@ -277,7 +277,7 @@ def test_public_load_ignores_checkpoint_python(tmp_path, monkeypatch, model_type
         monkeypatch.delenv(BYPASS_ENV, raising=False)
     loaded = GPTQModel.load(
         str(tmp_path), remote=RemoteCodeConfig(model=trust, tokenizer=trust), dtypes=DtypeConfig(compute=torch.float16), backend=BACKEND.TORCH,
-        quant=AWQConfig(bits=4, group_size=8, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=False)),
+        quantization=AWQConfig(bits=4, group_size=8, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=False)),
         attn=EagerAttn(),
     )
     assert type(loaded) is KlearQModel
@@ -345,7 +345,7 @@ def test_public_awq_scaled_quantize_pack_save_reload(tmp_path, layout):
     tokenizer = _build_local_tokenizer(path)
     calibration = _build_calibration_dataset(tokenizer)
     qcfg = AWQConfig(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=False), fallback=None)
-    model = GPTQModel.load(str(path), quant=qcfg, backend=BACKEND.TORCH,
+    model = GPTQModel.load(str(path), quantization=qcfg, backend=BACKEND.TORCH,
                           dtypes=DtypeConfig(compute=torch.float16), attn=EagerAttn(), remote=RemoteCodeConfig(model=False, tokenizer=False))
     # AWQ folds its scales into the two decoder norms and compensates the
     # router/mixer inputs; every other dense tensor must stay bit-identical.

@@ -237,7 +237,7 @@ def test_pixel_calibration_packs_only_svtr_and_saves_character_assets(tmp_path, 
     dense = _fixture(source, _CHARACTERS)
     quant = quant_config(bits=4, group_size=-1, placement=PlacementConfig(device="cpu"), fallback=None, offload=OffloadConfig(enabled=True))
     options = {'dtypes': DtypeConfig(compute=torch.bfloat16), 'backend': BACKEND.TORCH, 'hub': HubConfig(offline=True)}
-    working = GPTQModel.load(source, quant=quant, **options)
+    working = GPTQModel.load(source, quantization=quant, **options)
     geometry = {"height": 48, "width": 96}
     rows = []
     for text in ("Ship 14", "Street", "A B 19"):

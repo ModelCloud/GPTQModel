@@ -74,7 +74,7 @@ def test_hunyuan_v1_moe_module_tree_matches_defused_experts():
     mlp_tree = HunYuanMoEV1QModel.module_tree[-1]["mlp:moe:?"]
     layer_modules = HunYuanMoEV1QModel.simple_layer_modules(
         model_config=cfg,
-        quantize_config=SimpleNamespace(dynamic=None),
+        quantization=SimpleNamespace(dynamic=None),
     )
 
     assert "query_layernorm:!" in attn_modules

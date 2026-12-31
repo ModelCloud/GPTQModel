@@ -650,7 +650,7 @@ def test_gptqmodel_generate_accepts_tensor_and_tokenized_prompt(tmp_path):
 
 
 def test_gptqmodel_continuous_dispatch_rejects_sdar():
-    wrapper = SDARQModel(model=tiny_model(), quantized=False, quantize_config=None)
+    wrapper = SDARQModel(model=tiny_model(), quantized=False, quantization=None)
     with pytest.raises(ValueError, match="has no supported generative decoding head"):
         wrapper.continuous_dispatch()
 
@@ -660,7 +660,7 @@ def test_calibration_keeps_block_boundaries_for_left_padding():
     from gptqmodel.utils.attn_mask import normalize_seq_mask
 
     model = tiny_model()
-    wrapper = SDARQModel(model=model, quantized=False, quantize_config=None)
+    wrapper = SDARQModel(model=model, quantized=False, quantization=None)
     ids = torch.arange(3, 12).unsqueeze(0)
     mask = torch.ones_like(ids)
     example = {"input_ids": ids, "attention_mask": mask}
@@ -759,7 +759,7 @@ def test_awq_plain_quantization_without_folds(tmp_path):
         bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=False), fallback=None
     )
     wrapper = GPTQModel.load(
-        str(source), quant=settings, backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16)
+        str(source), quantization=settings, backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16)
     )
     before = {
         name: tensor.clone()
@@ -916,7 +916,7 @@ def test_gptq_load_hostile_auto_map_and_tiny_quantization(tmp_path):
     assert logits.shape == (1, 4, 32)
 
     settings = QuantizeConfig(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), desc_act=False, offload=OffloadConfig(enabled=False))
-    wrapper = GPTQModel.load(str(source), quant=settings, backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16))
+    wrapper = GPTQModel.load(str(source), quantization=settings, backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16))
     expected_linears = {
         name for name, module in wrapper.model.named_modules()
         if isinstance(module, nn.Linear) and name.startswith("model.layers.")

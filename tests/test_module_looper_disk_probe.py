@@ -12,7 +12,7 @@ def _dummy_model():
     return ModelDouble(
         support_batch_quantize=False,
         write_shared_kv_cache=False,
-        quantize_config=types.SimpleNamespace(
+        quantization=types.SimpleNamespace(
             placement=PlacementConfig(device=torch.device("cpu"), compute_device_filter=None),
             dense_vram_strategy="exclusive",
             dense_vram_strategy_devices=None,

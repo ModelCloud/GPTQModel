@@ -400,7 +400,7 @@ def qqq_checkpoint(tmp_path_factory):
     source = _tiny_llama(root / "source")
     model = GPTQModel.load(
         str(source),
-        quant=QQQConfig(
+        quantization=QQQConfig(
             bits=4, group_size=128, desc_act=False, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=False)
         ),
         backend=BACKEND.TORCH,

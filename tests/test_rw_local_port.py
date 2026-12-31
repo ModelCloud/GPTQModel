@@ -439,7 +439,7 @@ def test_public_awq_scale_search_packs_every_projection_and_two_exact_reloads(tm
     dense = {name: value.half().clone() for name, value in reference.state_dict().items()}
     qcfg = QuantizeConfig(bits=4, group_size=32, desc_act=False, placement=PlacementConfig(device="cpu"), method=METHOD.AWQ,
                           format=FORMAT.GEMM, fallback=None, offload=OffloadConfig(enabled=offload, path=str(tmp_path / 'offload')))
-    wrapped = GPTQModel.load(str(original_dir), quant=qcfg, backend=BACKEND.TORCH,
+    wrapped = GPTQModel.load(str(original_dir), quantization=qcfg, backend=BACKEND.TORCH,
                             attn=EagerAttn(), dtypes=DtypeConfig(compute=torch.float16))
     # Actual public calibration, AWQ scale search, and packing.
     calibration = [{"input_ids": [1, 4, 6, 9, 3, 8, 5, 7] * 4, "attention_mask": [1] * 32},

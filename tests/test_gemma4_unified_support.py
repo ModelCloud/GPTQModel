@@ -17,7 +17,7 @@ def test_gemma4_unified_model_type_selects_definition(tmp_path):
 def test_gemma4_unified_module_tree_excludes_per_layer_input_paths():
     layer_modules = Gemma4UnifiedForConditionalGenerationGPTQ.simple_layer_modules(
         model_config=SimpleNamespace(),
-        quantize_config=SimpleNamespace(dynamic=None),
+        quantization=SimpleNamespace(dynamic=None),
     )
     flat_modules = {name for block in layer_modules for name in block}
 

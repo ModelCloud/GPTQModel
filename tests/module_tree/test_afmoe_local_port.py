@@ -71,7 +71,7 @@ def test_real_checkpoint_owners_and_moe_consumers(device, dense_layers):
 
     expected = {canonicalize_checkpoint_key(name) for name in source_keys}
     assert set(model.state_dict()) == expected
-    wrapper = AfMoeQModel(model=model, quantized=False, quantize_config=None)
+    wrapper = AfMoeQModel(model=model, quantized=False, quantization=None)
     plan = wrapper.module_plan()
     simple = {name for block in wrapper.simple_layer_modules(config, SimpleNamespace(dynamic=None)) for name in block}
     looper = ModuleLooper.__new__(ModuleLooper)
@@ -185,7 +185,7 @@ def test_awq_scale_search_quantizes_every_linear_and_reloads(tmp_path, monkeypat
     ).save_pretrained(tmp_path / "source")
     qcfg = AWQConfig(placement=PlacementConfig(device="cpu"), group_size=16, fallback=None)
     wrapper = GPTQModel.load(
-        str(tmp_path / "source"), quant=qcfg, backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16)
+        str(tmp_path / "source"), quantization=qcfg, backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16)
     )
     applied = []
     original_apply_scale = awq_processor.apply_scale

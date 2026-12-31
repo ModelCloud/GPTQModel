@@ -106,7 +106,7 @@ def test_hybrid_plan_honors_concrete_dynamic_exclusions(tmp_path, monkeypatch):
     def quantize(dynamic_pattern):
         model = GPTQModel.load(
             str(tmp_path),
-            quant=QuantizeConfig(
+            quantization=QuantizeConfig(
                 placement=PlacementConfig(device="cpu"), bits=4, group_size=32, fallback=None,
                 offload=OffloadConfig(enabled=False), dynamic={dynamic_pattern: {}},
             ),

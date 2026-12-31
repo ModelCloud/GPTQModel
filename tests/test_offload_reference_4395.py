@@ -207,7 +207,7 @@ def test_quantize_references_source_embedding_in_offload_dir(tmp_path):
     offload_root = tmp_path / "offload"
     model = GPTQModel.load(
         str(source),
-        quant=QuantizeConfig(bits=4, group_size=32, offload=OffloadConfig(enabled=True, path=str(offload_root))),
+        quantization=QuantizeConfig(bits=4, group_size=32, offload=OffloadConfig(enabled=True, path=str(offload_root))),
         placement=PlacementConfig(device="cpu"),
         dtypes=DtypeConfig(compute=torch.float32),
     )

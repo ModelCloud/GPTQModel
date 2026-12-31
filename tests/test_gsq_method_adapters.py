@@ -117,7 +117,7 @@ def test_gsq_method_checkpoint_roundtrip(tmp_path, method):
         quant_config = RTNConfig(bits=4, group_size=32, placement=PlacementConfig(device=DEVICE.CPU),
                                  offload=OffloadConfig(enabled=False), gsq=gsq)
         backend = BACKEND.TORCH
-    wrapper = LlamaQModel(model=model, quantized=False, quantize_config=quant_config,
+    wrapper = LlamaQModel(model=model, quantized=False, quantization=quant_config,
                           tokenizer=tokenizer, model_local_path=str(source))
     wrapper.quantize(
         CalibrationConfig(
@@ -302,7 +302,7 @@ def test_qqq_gsq_torch_checkpoint_roundtrip(tmp_path):
     gsq = GSQConfig(enabled=True, steps=2, candidates=3)
     quant_config = QQQConfig(bits=4, group_size=128, desc_act=False, act_group_aware=False,
                              placement=PlacementConfig(device=DEVICE.CPU), offload=OffloadConfig(enabled=False), gsq=gsq)
-    wrapper = LlamaQModel(model=model, quantized=False, quantize_config=quant_config,
+    wrapper = LlamaQModel(model=model, quantized=False, quantization=quant_config,
                           tokenizer=tokenizer, model_local_path=str(source))
     wrapper.quantize(
         CalibrationConfig(

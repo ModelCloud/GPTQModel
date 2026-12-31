@@ -15,7 +15,7 @@ def _config():
 def test_bailing_hybrid_simple_layer_modules_cover_attention_and_mlp():
     layer_modules = BailingMoeQModel.simple_layer_modules(
         model_config=_config(),
-        quantize_config=SimpleNamespace(dynamic=None),
+        quantization=SimpleNamespace(dynamic=None),
     )
     flat_modules = {name for block in layer_modules for name in block}
 

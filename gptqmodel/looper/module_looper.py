@@ -2062,7 +2062,7 @@ class ModuleLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAssignm
         is_awq_quantize, requires_activation_capture = self._layer_module_flags()
         layer_modules = self.gptq_model.simple_layer_modules(
             model_config=self.gptq_model.model.config,
-            quantize_config=self.gptq_model.quantize_config,
+            quantization=self.gptq_model.quantize_config,
             is_awq_quantize=is_awq_quantize,
             include_capture_only=requires_activation_capture,
         )

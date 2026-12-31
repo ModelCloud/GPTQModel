@@ -460,7 +460,7 @@ def test_awq_scale_search_covers_every_decoder_projection_and_retry(
     if kind.removesuffix("_pruned") == "apertus1p5":
         model.config.save(tmp_path)
         save_processor(tmp_path)
-    wrapper = definition(model=model, quantized=False, quantize_config=AWQConfig(placement=PlacementConfig(device="cpu"), group_size=8),
+    wrapper = definition(model=model, quantized=False, quantization=AWQConfig(placement=PlacementConfig(device="cpu"), group_size=8),
                          model_local_path=str(tmp_path))
     features, handles = {}, []
     linears = {name: module for name, module in layer.named_modules() if isinstance(module, torch.nn.Linear)}

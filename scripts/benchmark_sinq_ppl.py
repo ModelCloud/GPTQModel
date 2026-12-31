@@ -132,7 +132,7 @@ def _parse_optional_float(value):
 def quantize(name, args, calibration, output_dir):
     started = time.perf_counter()
     torch.cuda.reset_peak_memory_stats(args.device)
-    model = GPTQModel.load(args.model, quant=build_config(name, args), dtypes=DtypeConfig.from_compute(torch.float16))
+    model = GPTQModel.load(args.model, quantization=build_config(name, args), dtypes=DtypeConfig.from_compute(torch.float16))
     if name in ("gptq", "asinq"):
         model.quantize(CalibrationConfig(dataset=calibration, batch_size=args.batch_size))
     else:

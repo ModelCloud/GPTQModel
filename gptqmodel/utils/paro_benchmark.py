@@ -609,7 +609,7 @@ def _run_paro_case(
     )
     model = GPTQModel.load(
         model_path,
-        quant=qcfg,
+        quantization=qcfg,
         remote=RemoteCodeConfig(model=False, tokenizer=False),
         dtypes=DtypeConfig.from_compute(normalized_dtype),
     )
@@ -700,7 +700,7 @@ def run_paro_first_layer_case(
     normalized_dtype = _normalize_model_dtype(model_dtype)
     probe_model = GPTQModel.load(
         model_path,
-        quant=QuantizeConfig(method=METHOD.PARO, format=FORMAT.PARO),
+        quantization=QuantizeConfig(method=METHOD.PARO, format=FORMAT.PARO),
         remote=RemoteCodeConfig(model=False, tokenizer=False),
         dtypes=DtypeConfig.from_compute(normalized_dtype),
         placement=PlacementConfig(plan=_single_gpu_placement()),
@@ -807,7 +807,7 @@ def run_paro_selected_modules_case(
     normalized_dtype = _normalize_model_dtype(model_dtype)
     probe_model = GPTQModel.load(
         model_path,
-        quant=QuantizeConfig(method=METHOD.PARO, format=FORMAT.PARO),
+        quantization=QuantizeConfig(method=METHOD.PARO, format=FORMAT.PARO),
         remote=RemoteCodeConfig(model=False, tokenizer=False),
         dtypes=DtypeConfig.from_compute(normalized_dtype),
         placement=PlacementConfig(plan=_single_gpu_placement()),

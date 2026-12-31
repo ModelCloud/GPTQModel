@@ -131,7 +131,7 @@ def test_glm5_and_glm5_1_share_same_upstream_modeling_signature():
 def test_glm_moe_dsa_module_tree_expands_dense_and_sparse_paths():
     layer_modules = GlmMoeDsaQModel.simple_layer_modules(
         model_config=_tiny_glm_moe_dsa_config(),
-        quantize_config=SimpleNamespace(dynamic=None),
+        quantization=SimpleNamespace(dynamic=None),
     )
     flat_modules = {name for block in layer_modules for name in block}
 

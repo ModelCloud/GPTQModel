@@ -38,7 +38,7 @@ def build(device):
                 lora_B=torch.randn(16, 768, dtype=torch.float16, device=device) / 128,
             )
             setattr(expert, name, module)
-    wrapper = KlearQModel(model, quantized=True, quantize_config=QuantizeConfig(bits=4, group_size=128, sym=True))
+    wrapper = KlearQModel(model, quantized=True, quantization=QuantizeConfig(bits=4, group_size=128, sym=True))
     return wrapper, mlp
 
 

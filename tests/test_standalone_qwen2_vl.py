@@ -1001,7 +1001,7 @@ def production_qwen3_vl(tmp_path_factory, request):
     quant = AWQConfig(bits=4, group_size=16, sym=False, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=False), fallback=None)
     model = GPTQModel.load(
         str(root / "source"),
-        quant=quant,
+        quantization=quant,
         backend=BACKEND.TORCH,
         dtypes=DtypeConfig(compute=torch.float16),
         attn=EagerAttn(),

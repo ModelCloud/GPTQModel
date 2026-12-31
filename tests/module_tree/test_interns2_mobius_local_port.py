@@ -81,7 +81,7 @@ def _tiny_model():
 
 def _wrapper(model, monkeypatch):
     monkeypatch.setattr(InternS2MobiusQModel, "require_load_processor", False)
-    return InternS2MobiusQModel(model=model, quantized=False, quantize_config=None)
+    return InternS2MobiusQModel(model=model, quantized=False, quantization=None)
 
 
 def test_registration_loader_policy_and_metadata():

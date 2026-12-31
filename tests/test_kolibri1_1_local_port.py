@@ -98,7 +98,7 @@ def test_public_quantization_replays_producer_and_pool(tmp_path, offload):
         fallback=None,
         offload=OffloadConfig(enabled=offload, path=str(tmp_path / 'offload')),
     )
-    loaded = GPTQModel.load(str(source), quant=quant, backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16))
+    loaded = GPTQModel.load(str(source), quantization=quant, backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16))
     ids = torch.tensor([[2, 3, 4, 5, 6, 7]])
     loaded.quantize(
         CalibrationConfig(

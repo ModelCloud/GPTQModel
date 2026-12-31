@@ -143,7 +143,7 @@ class _TinyModel(nn.Module):
 
 class _FakeQModel(ModelDouble):
     def __init__(self, qcfg):
-        super().__init__(model=_TinyModel(), quantize_config=qcfg)
+        super().__init__(model=_TinyModel(), quantization=qcfg)
         self.layer_modules_strict = True
         self.lm_head = "lm_head"
         self.tokenizer = None

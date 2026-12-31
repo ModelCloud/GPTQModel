@@ -330,7 +330,7 @@ def _dummy_gptq_model(*, wait_for_finalizers: bool):
             model.config = types.SimpleNamespace(model_type="llama")
             super().__init__(
                 model=model,
-                quantize_config=QuantizeConfig(
+                quantization=QuantizeConfig(
                     bits=4,
                     group_size=128,
                     offload=OffloadConfig(enabled=False),

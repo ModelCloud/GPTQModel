@@ -484,7 +484,7 @@ def test_public_image_calibrated_scaled_awq_pack_infer_and_two_exact_reload_cycl
     source = tiny_model(layout).half()
     write_checkpoint(tmp_path, source)
     config = AWQConfig(placement=PlacementConfig(device="cpu"), group_size=16, fallback=None, offload=OffloadConfig(enabled=offload))
-    wrapper = GPTQModel.load(str(tmp_path), quant=config, backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16))
+    wrapper = GPTQModel.load(str(tmp_path), quantization=config, backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16))
     ids, pixels = inputs_for(source)
     image = Image.fromarray(np.arange(11 * 13 * 3, dtype=np.uint8).reshape(11, 13, 3))
     calibration = [{"image": image, "conversations": [{"from": "human", "value": "<image> token4 token5 token6"},
@@ -567,7 +567,7 @@ def test_quantized_load_accepts_multimodal_max_length_override(tmp_path):
     write_checkpoint(tmp_path, source)
     wrapper = GPTQModel.load(
         str(tmp_path),
-        quant=AWQConfig(placement=PlacementConfig(device="cpu"), group_size=16, fallback=None),
+        quantization=AWQConfig(placement=PlacementConfig(device="cpu"), group_size=16, fallback=None),
         backend=BACKEND.TORCH,
         dtypes=DtypeConfig(compute=torch.float16),
     )

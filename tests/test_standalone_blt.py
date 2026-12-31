@@ -152,7 +152,7 @@ def test_blt_replay_keeps_entropy_patch_cohorts_independent():
     batched = integrated(ids, use_cache=False).logits[:, -1].argmax(-1).tolist()
     singleton = [integrated(row, use_cache=False).logits[:, -1].argmax(-1).item() for row in ids.split(1)]
     assert batched == [149, 158] and singleton == [16, 158]
-    for model in (standalone, BltQModel(model=integrated, quantized=False, quantize_config=None)):
+    for model in (standalone, BltQModel(model=integrated, quantized=False, quantization=None)):
         dispatch = model.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=2, attn="gather", radix=RadixConfig()), batching=BatchConfig(batch=2))
         dispatch.submit("first", _FIRST, max_new_tokens=1)
         dispatch.submit("second", _SECOND, max_new_tokens=1)

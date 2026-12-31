@@ -181,7 +181,7 @@ class TestDynamic(ModelTest):
         )
         model = GPTQModel.load(
             cls.NATIVE_MODEL_ID,
-            quant=quantize_config,
+            quantization=quantize_config,
         )
 
         cls.tokenizer = model.tokenizer
@@ -244,7 +244,7 @@ class TestDynamic(ModelTest):
         # round-trip defect, so the comparison must hold the kernel fixed.
         model = GPTQModel.load(
             self.NATIVE_MODEL_ID,
-            quant=QuantizeConfig(dynamic=dynamic),
+            quantization=QuantizeConfig(dynamic=dynamic),
             backend=BACKEND.TORCH,
         )
         model.quantize(CalibrationConfig(dataset=self.calibration, batch_size=2))

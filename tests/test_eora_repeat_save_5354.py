@@ -113,7 +113,7 @@ def test_eora_writer_exports_the_same_adapter_twice(tmp_path):
 def test_eora_quantized_model_saves_twice_with_complete_adapters(tiny_llama_dir, tmp_path):
     model = GPTQModel.load(
         tiny_llama_dir,
-        quant=QuantizeConfig(bits=4, group_size=32, desc_act=False, placement=PlacementConfig(device="cpu")),
+        quantization=QuantizeConfig(bits=4, group_size=32, desc_act=False, placement=PlacementConfig(device="cpu")),
         backend=BACKEND.GPTQ_TORCH,
     )
 
@@ -194,7 +194,7 @@ def test_eora_quantized_model_saves_to_pathlike_directories(tiny_llama_dir, tmp_
     # serializable`) and could not join a Path `eora_path`.
     model = GPTQModel.load(
         tiny_llama_dir,
-        quant=QuantizeConfig(bits=4, group_size=32, desc_act=False, placement=PlacementConfig(device="cpu")),
+        quantization=QuantizeConfig(bits=4, group_size=32, desc_act=False, placement=PlacementConfig(device="cpu")),
         backend=BACKEND.GPTQ_TORCH,
     )
     model.quantize_config.adapter = Lora(rank=4, path=tmp_path / 'adapter-0')

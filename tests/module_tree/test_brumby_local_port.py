@@ -66,7 +66,7 @@ def test_real_checkpoint_weight_owners_and_plan_consumers(layout, method, bias):
     config = _config(layout, attention_bias=bias)
     with torch.device("meta"):
         model = BrumbyForCausalLM(config)
-    wrapper = BrumbyQModel(model=model, quantized=False, quantize_config=None)
+    wrapper = BrumbyQModel(model=model, quantized=False, quantization=None)
     plan = wrapper.module_plan()
     assert MODEL_MAP["brumby"] is BrumbyQModel
     assert BrumbyQModel.extract_layers_node() == ["model.layers"]

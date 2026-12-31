@@ -193,7 +193,7 @@ def _quantize_expert_checkpoint(source, tokenizer, checkpoint, *, reference):
     torch.manual_seed(0)
     model = GPTQModel.load(
         str(source),
-        quant=QuantizeConfig(
+        quantization=QuantizeConfig(
             bits=4, group_size=32, desc_act=False, placement=PlacementConfig(device="cpu"), method=METHOD.AWQ, format=FORMAT.GEMM,
         ),
         backend=BACKEND.TORCH,

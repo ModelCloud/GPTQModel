@@ -31,7 +31,7 @@ TOLERANCE = 1e-5
 def _layer_modules():
     return BailingMoeQModel.simple_layer_modules(
         model_config=type("Cfg", (), {"num_experts": 2, "num_local_experts": 2, "num_shared_experts": 1})(),
-        quantize_config=type("QC", (), {"dynamic": None})(),
+        quantization=type("QC", (), {"dynamic": None})(),
     )
 
 

@@ -37,7 +37,7 @@ def test_native_state_dict_owners_and_quantization_plan(kv_heads, sandwich, gate
     wrapper = shell(model)
     plan = wrapper.module_plan()
     declared = {name for group in wrapper.simple_layer_modules(
-        model_config=config, quantize_config=SimpleNamespace(dynamic=None)) for name in group}
+        model_config=config, quantization=SimpleNamespace(dynamic=None)) for name in group}
     assert {name for name, definition in MODEL_MAP.items() if definition is LFM3QModel} == {"lfm3"}
     for layer_index, layer in enumerate(model.model.layers):
         expected = {"mlp.gate", "mlp.up", "mlp.down"}

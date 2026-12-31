@@ -93,7 +93,7 @@ class OptQModel(BaseQModel):
     )
 
     @classmethod
-    def _resolve_effective_module_tree(cls, model, quantize_config, detector=None):
+    def _resolve_effective_module_tree(cls, model, quantization, detector=None):
         """Select the tree that matches OPT's ``do_layer_norm_before`` layout.
 
         ``do_layer_norm_before=False`` checkpoints (OPT-350m) run the attention
@@ -104,7 +104,7 @@ class OptQModel(BaseQModel):
 
         if getattr(getattr(model, "config", None), "do_layer_norm_before", True) is False:
             return copy.deepcopy(_POST_NORM_TREE)
-        return super()._resolve_effective_module_tree(model, quantize_config, detector=detector)
+        return super()._resolve_effective_module_tree(model, quantization, detector=detector)
 
     def lm_head_pre_quantize_generate_hook(self, inputs: List[List[torch.tensor]]) -> List[List[torch.tensor]]:
         if self.config.do_layer_norm_before and not self.config._remove_final_layer_norm:

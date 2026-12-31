@@ -100,7 +100,7 @@ def _pack_module(*, pack_impl, config_device, device):
         scales=scales,
         zeros=zeros,
         g_idx=g_idx,
-        quant=_quantize_config(pack_impl, config_device),
+        quantization=_quantize_config(pack_impl, config_device),
         device=device,
     )
     return label, module

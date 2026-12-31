@@ -38,7 +38,7 @@ def test_real_state_dict_owners_tags_roles_and_aliases(kv_heads, method):
     with torch.device("meta"):
         model = DreamModel(model_config(kv_heads))
     _convert_model_with_defuser(DreamQModel, model, cleanup_original=False)
-    wrapper = DreamQModel(model=model, quantized=False, quantize_config=None)
+    wrapper = DreamQModel(model=model, quantized=False, quantization=None)
     plan = wrapper.module_plan()
     expected = {"model.token_embedding.weight", "model.norm.weight", "lm_head.weight"} | {
         f"model.layers.{index}.{key}" for index in range(2) for key in LAYER_KEYS}
@@ -107,7 +107,7 @@ def test_public_awq_scale_search_packs_every_linear_and_reloads(tmp_path, monkey
     vocab = {"<pad>": 0, "<unk>": 1} | {f"t{index}": index for index in range(2, 31)}
     PreTrainedTokenizerFast(tokenizer_object=Tokenizer(WordLevel(vocab, unk_token="<unk>")),
                             pad_token="<pad>", unk_token="<unk>").save_pretrained(tmp_path)
-    wrapper = GPTQModel.load(str(tmp_path), quant=AWQConfig(placement=PlacementConfig(device="cpu"), group_size=16, fallback=None),
+    wrapper = GPTQModel.load(str(tmp_path), quantization=AWQConfig(placement=PlacementConfig(device="cpu"), group_size=16, fallback=None),
                              backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16))
     applied = []
     original_apply_scale = awq_processor.apply_scale

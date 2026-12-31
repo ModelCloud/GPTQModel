@@ -305,7 +305,7 @@ def test_starved_expert_keeps_awq_for_its_group(tmp_path: Path, caplog):
         method=METHOD.AWQ,
         format=FORMAT.GEMM,
     )
-    model = GPTQModel.load(str(model_dir), quant=quantize_config, backend=BACKEND.TORCH)
+    model = GPTQModel.load(str(model_dir), quantization=quantize_config, backend=BACKEND.TORCH)
     starved = 3
     _starve_expert(model.model, starved)
 

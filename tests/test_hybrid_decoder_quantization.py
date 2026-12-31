@@ -54,7 +54,7 @@ def test_hybrid_decoder_public_float_quantization_and_packed_reload(tmp_path, fa
         path.write_text(json.dumps(metadata))
         oracle = AutoModelForCausalLM.from_pretrained(source, dtype=torch.float16, attn_implementation="eager").eval()
     quant = recipe(placement=PlacementConfig(device="cpu"), bits=4, group_size=16, offload=OffloadConfig(enabled=False))
-    wrapper = GPTQModel.load(str(source), quant=quant, dtypes=DtypeConfig(compute=torch.float16),
+    wrapper = GPTQModel.load(str(source), quantization=quant, dtypes=DtypeConfig(compute=torch.float16),
                              backend=BACKEND.TORCH, attn=EagerAttn())
     assert type(wrapper) is MODEL_MAP[source_type]
     ids = torch.tensor([[3, 7, 8, 11, 5, 13, 9, 2]])

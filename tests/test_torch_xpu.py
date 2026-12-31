@@ -24,7 +24,7 @@ class TestTorchXPU(ModelTest):
     def test(self):
         origin_model = GPTQModel.load(
             self.NATIVE_MODEL_ID,
-            quant=QuantizeConfig(),
+            quantization=QuantizeConfig(),
             backend=BACKEND.TORCH,
             placement=PlacementConfig(device=DEVICE.XPU),
         )

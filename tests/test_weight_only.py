@@ -313,7 +313,7 @@ def test_rtn_batched_fit_preserves_saved_checkpoint(tmp_path, monkeypatch):
             patch.setattr(rtn, "_RTN_GROUP_BATCH_MAX", groups)
             patch.setattr(rtn.RTN, "_quantize_plain_group_batches", observe_batches)
             config = RTNConfig(bits=4, group_size=32, offload=OffloadConfig(enabled=False), placement=PlacementConfig(device=device, compute_device_filter=lambda devices: [d for d in devices if d == device]))
-            model = GPTQModel.load(str(source), quant=config, dtypes=DtypeConfig(compute=torch.float16))
+            model = GPTQModel.load(str(source), quantization=config, dtypes=DtypeConfig(compute=torch.float16))
             model.quantize(backend=BACKEND.TORCH)
         assert batch_calls == ([device] * 7 if name == "batched" else [])
         target = tmp_path / name
@@ -348,7 +348,7 @@ def test_baseqmodel_quantize_uses_weight_only_rtn_pipeline():
     model = _TinyQModel(
         model=native,
         quantized=False,
-        quantize_config=qcfg,
+        quantization=qcfg,
         tokenizer=None,
     )
 
@@ -402,7 +402,7 @@ def test_baseqmodel_quantize_accepts_string_backend_and_describes_plan():
     model = _TinyQModel(
         model=native,
         quantized=False,
-        quantize_config=qcfg,
+        quantization=qcfg,
         tokenizer=None,
     )
 
@@ -437,7 +437,7 @@ def test_baseqmodel_quantize_allows_rtn_awq_export():
     model = _TinyQModel(
         model=native,
         quantized=False,
-        quantize_config=qcfg,
+        quantization=qcfg,
         tokenizer=None,
     )
 
@@ -493,7 +493,7 @@ def test_baseqmodel_quantize_allows_direct_gguf_export(
     model = _TinyQModel(
         model=native,
         quantized=False,
-        quantize_config=qcfg,
+        quantization=qcfg,
         tokenizer=None,
     )
 
@@ -575,7 +575,7 @@ def test_baseqmodel_quantize_gguf_dynamic_qtype_falls_back_to_torch():
     model = _TinyQModel(
         model=native,
         quantized=False,
-        quantize_config=qcfg,
+        quantization=qcfg,
         tokenizer=None,
     )
 
@@ -611,7 +611,7 @@ def test_baseqmodel_quantize_gguf_weight_only_skips_rtn(monkeypatch):
     model = _TinyQModel(
         model=native,
         quantized=False,
-        quantize_config=qcfg,
+        quantization=qcfg,
         tokenizer=None,
     )
 
@@ -645,7 +645,7 @@ def test_baseqmodel_quantize_gguf_weight_only_applies_auto_module_decoder(monkey
     model = _TinyQModel(
         model=native,
         quantized=False,
-        quantize_config=qcfg,
+        quantization=qcfg,
         tokenizer=None,
     )
 

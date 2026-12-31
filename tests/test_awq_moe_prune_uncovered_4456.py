@@ -294,7 +294,7 @@ def test_tiny_qwen3_moe_awq_fallback_none_keeps_uncovered_experts_dense(tmp_path
     config, calibration = _build_tiny_qwen3_moe(model_dir)
     qcfg = AWQConfig(bits=4, group_size=32, fallback=None)
 
-    model = GPTQModel.load(str(model_dir), quant=qcfg, dtypes=DtypeConfig(compute=torch.float16))
+    model = GPTQModel.load(str(model_dir), quantization=qcfg, dtypes=DtypeConfig(compute=torch.float16))
     model.quantize(CalibrationConfig(dataset=calibration, batch_size=4, min_length=1))
 
     excluded = {

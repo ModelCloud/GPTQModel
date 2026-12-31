@@ -369,7 +369,7 @@ def test_ernie4_5_moe_loads_with_declared_keep_in_fp32_strict_modules(tmp_path):
 
     quantize_path = GPTQModel.load(
         str(source),
-        quant=QuantizeConfig(offload=OffloadConfig(enabled=False)),
+        quantization=QuantizeConfig(offload=OffloadConfig(enabled=False)),
         placement=PlacementConfig(device="cpu"),
         dtypes=DtypeConfig(compute=torch.bfloat16),
     )

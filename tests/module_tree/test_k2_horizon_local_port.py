@@ -51,7 +51,7 @@ def test_full_meta_keyset_matches_pinned_upstream_checkpoint(layout):
 
 
 def _wrapper(model):
-    return K2HorizonQModel(model=model, quantized=False, quantize_config=None)
+    return K2HorizonQModel(model=model, quantized=False, quantization=None)
 
 
 @pytest.mark.parametrize("variant", ["dense", "mova", "moe", "qknorm"])

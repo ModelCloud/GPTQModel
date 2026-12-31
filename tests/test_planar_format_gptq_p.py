@@ -187,7 +187,7 @@ def test_post_init_rejects_3bit_layout_format_mismatch(expect_planar: bool):
     model = nn.Sequential(_new_module(3, module_format))
     cfg = QuantizeConfig(bits=3, format=cfg_format)
     with pytest.raises(ValueError, match="not interchangeable"):
-        gptqmodel_post_init(model, quant=cfg)
+        gptqmodel_post_init(model, quantization=cfg)
 
 
 @pytest.mark.parametrize("bits", [5, 6, 7])
@@ -332,7 +332,7 @@ def test_tiny_model_gptq_p_lifecycle(bits: int, tmp_path: Path):
         placement=PlacementConfig(device="cpu"),
     )
 
-    model = GPTQModel.load(str(model_dir), quant=quantize_config, backend=BACKEND.TORCH)
+    model = GPTQModel.load(str(model_dir), quantization=quantize_config, backend=BACKEND.TORCH)
     model.quantize(CalibrationConfig(dataset=calibration, batch_size=1, min_length=1), backend=BACKEND.TORCH)
     model.save(quantized_dir)
 

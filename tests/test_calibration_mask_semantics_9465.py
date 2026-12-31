@@ -154,7 +154,7 @@ def test_fractional_float_keep_mask_matches_integer_packed_model(tmp_path, layou
 
     def quantize(masks):
         cfg = QuantizeConfig(bits=4, group_size=32, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=False))
-        model = GPTQModel.load(str(native), quant=cfg, backend=BACKEND.TORCH)
+        model = GPTQModel.load(str(native), quantization=cfg, backend=BACKEND.TORCH)
         data = builder(ids_rows, masks)
         model.quantize(CalibrationConfig(dataset=data, batch_size=1, min_length=1), backend=BACKEND.TORCH)
         return {

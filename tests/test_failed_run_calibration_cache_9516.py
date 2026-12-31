@@ -91,7 +91,7 @@ def test_failed_quantize_releases_the_retained_calibration_cache(
     native, calibration = _tiny_llama(tmp_path)
     qmodel = GPTQModel.load(
         str(native),
-        quant=QuantizeConfig(
+        quantization=QuantizeConfig(
             bits=4,
             group_size=32,
             desc_act=False,

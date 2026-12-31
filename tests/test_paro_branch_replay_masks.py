@@ -62,7 +62,7 @@ def _quantize_with_mask_recorders(tmp_path, monkeypatch):
         opt_batch_size=1,
     )
     model = branch_fixture.ParallelCalibrationQModel._load_source(
-        str(tmp_path), quantize_config=qcfg, module_tree="auto"
+        str(tmp_path), quantization=qcfg, module_tree="auto"
     )
 
     text_masks = []

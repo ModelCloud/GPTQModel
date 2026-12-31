@@ -54,7 +54,7 @@ def test_cdquant_tiny_model_quantize_save_reload(tmp_path):
         offload=OffloadConfig(enabled=False),
         placement=PlacementConfig(device="cpu"),
     )
-    model = GPTQModel.load(str(source_dir), quant=qcfg, dtypes=DtypeConfig(compute=torch.bfloat16))
+    model = GPTQModel.load(str(source_dir), quantization=qcfg, dtypes=DtypeConfig(compute=torch.bfloat16))
     calibration = [
         {
             "input_ids": torch.tensor([[1, 3, 5, 7, 9, 11, 13, 15]]),

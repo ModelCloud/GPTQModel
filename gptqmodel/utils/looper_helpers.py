@@ -216,7 +216,7 @@ def move_replay_kwarg_to_device(key: str, value, device: torch.device):
 
 
 def find_last_quantized_layer_index(
-    quantize_config: "BaseQuantizeConfig",
+    quantization: "BaseQuantizeConfig",
     *,
     layer_modules: List[List[str]],
     layer_names: Optional[List[str]],
@@ -225,7 +225,7 @@ def find_last_quantized_layer_index(
 ) -> Optional[int]:
     """Return the final layer containing a live module eligible for quantization."""
 
-    if quantize_config.lm_head or not layer_names:
+    if quantization.lm_head or not layer_names:
         return None
 
     layer_module_names = {
@@ -237,7 +237,7 @@ def find_last_quantized_layer_index(
     if not layer_module_names:
         return None
 
-    if layers is not None and not getattr(quantize_config, "dynamic", None):
+    if layers is not None and not getattr(quantization, "dynamic", None):
         return layer_count - 1
 
     for candidate_layer_index in range(layer_count - 1, -1, -1):
@@ -247,7 +247,7 @@ def find_last_quantized_layer_index(
             module_names = {name for name, _ in layers[candidate_layer_index].named_modules()}
             candidates = layer_module_names & module_names
         if any(
-            quantize_config.dynamic_get(layer_name=f"{layer_name}.{module_name}") is not False
+            quantization.dynamic_get(layer_name=f"{layer_name}.{module_name}") is not False
             for module_name in candidates
         ):
             return candidate_layer_index

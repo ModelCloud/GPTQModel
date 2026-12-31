@@ -392,7 +392,7 @@ def test_composite_lm_head_dynamic_rule_matches_vllm_prefix(tmp_path, monkeypatc
     qcfg = QuantizeConfig(bits=4, group_size=32, desc_act=False, lm_head=True, placement=PlacementConfig(device="cpu"))
     wrapped = GPTQModel.load(
         str(source),
-        quant=qcfg,
+        quantization=qcfg,
         backend=BACKEND.TORCH,
         dtypes=DtypeConfig(compute=torch.float32),
         attn=EagerAttn(),
@@ -492,7 +492,7 @@ def test_public_awq_packs_all_linears_and_reloads_twice(tmp_path, offload, kv_he
         offload=OffloadConfig(enabled=offload, path=str(tmp_path / 'offload')),
     )
     wrapped = GPTQModel.load(
-        str(source), quant=qcfg, backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16), attn=EagerAttn()
+        str(source), quantization=qcfg, backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16), attn=EagerAttn()
     )
     calibration = [
         {"input_ids": torch.tensor([[1, 4, 5, 6, 7, 4, 6, 5]]), "attention_mask": torch.ones(1, 8, dtype=torch.long)},
@@ -580,7 +580,7 @@ def test_awq_export_publishes_definition_dense_vision_tower(tmp_path):
     save_processor(source)
     wrapped = GPTQModel.load(
         str(source),
-        quant=AWQConfig(placement=PlacementConfig(device="cpu"), group_size=16, fallback=None),
+        quantization=AWQConfig(placement=PlacementConfig(device="cpu"), group_size=16, fallback=None),
         backend=BACKEND.TORCH,
         dtypes=DtypeConfig(compute=torch.float16),
         attn=EagerAttn(),

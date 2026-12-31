@@ -153,7 +153,7 @@ def test_nested_processor_resolves_selected_image_and_tokenizer(source, tmp_path
 def test_released_key_aliases_quantize_save_reload(source, tmp_path, config_class):
     root, dense = source
     quant = config_class(bits=4, group_size=32, placement=PlacementConfig(device="cpu"), fallback=None, offload=OffloadConfig(enabled=True))
-    wrapper = GPTQModel.load(root, quant=quant, dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH, hub=HubConfig(offline=True))
+    wrapper = GPTQModel.load(root, quantization=quant, dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH, hub=HubConfig(offline=True))
     image = torch.arange(3 * 16 * 20).remainder(256).reshape(3, 16, 20).to(torch.uint8)
     row = dict(wrapper.processor(images=image, text="<CAPTION>"))
     if config_class is GPTQConfig:

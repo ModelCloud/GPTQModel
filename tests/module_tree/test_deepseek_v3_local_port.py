@@ -35,7 +35,7 @@ def test_every_checkpoint_owner_is_declared_and_experts_survive_conversion(tmp_p
 
     convert = _checkpoint_key_converter(DeepSeekV3QModel, model, to_runtime=True)
     assert set(model.state_dict()) == {convert(name) for name in expected_keys}
-    wrapper = DeepSeekV3QModel(model=model, quantized=False, quantize_config=None)
+    wrapper = DeepSeekV3QModel(model=model, quantized=False, quantization=None)
     plan = wrapper.module_plan()
     declared = DeepSeekV3QModel.simple_layer_modules(config, SimpleNamespace(dynamic=None))
     # Quantization paths are independent of the router and the two latent RMSNorms.
@@ -83,7 +83,7 @@ def test_featureless_awq_quantizes_and_packs_every_real_projection(
     config._attn_implementation = "eager"
     model = DeepSeekV3QModel.loader.build(config).eval().half()
     _convert_model_with_defuser(DeepSeekV3QModel, model, cleanup_original=True)
-    wrapper = DeepSeekV3QModel(model=model, quantized=False, quantize_config=None)
+    wrapper = DeepSeekV3QModel(model=model, quantized=False, quantization=None)
     # The upcoming release plans this type from its declarations; the
     # featureless clip-search path must not depend on the tracker.
     wrapper.__dict__["awq_groups_from_tree_order"] = False
@@ -200,7 +200,7 @@ def test_public_awq_scale_search_quantizes_mla_and_moe_and_folds_norms(tmp_path)
         pad_token="[PAD]", bos_token="[BOS]", eos_token="[EOS]", unk_token="[UNK]",
     ).save_pretrained(tmp_path)
     wrapper = GPTQModel.load(
-        str(tmp_path), quant=AWQConfig(placement=PlacementConfig(device="cpu"), group_size=16, fallback=None),
+        str(tmp_path), quantization=AWQConfig(placement=PlacementConfig(device="cpu"), group_size=16, fallback=None),
         backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16),
     )
     norms = {key: value.half() for key, value in reference.state_dict().items() if key.endswith("layernorm.weight")}

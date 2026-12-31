@@ -74,7 +74,7 @@ def test_live_decoder_plan_covers_all_checkpoint_owners(kv_heads, tied, device):
     with torch.device(device):
         model = ExaoneForCausalLM(tiny_config(num_key_value_heads=kv_heads, tie_word_embeddings=tied))
     _convert_model_with_defuser(ExaOneQModel, model, cleanup_original=False)
-    wrapper = ExaOneQModel(model=model, quantized=False, quantize_config=None)
+    wrapper = ExaOneQModel(model=model, quantized=False, quantization=None)
     plan = wrapper.module_plan()
     assert wrapper.extract_layers_node() == ["transformer.h"]
     assert wrapper.full_layer_modules() == BLOCKS
@@ -139,7 +139,7 @@ def test_awq_scale_search_quantizes_packs_every_linear_and_round_trips(tmp_path,
     model.save(tmp_path)
     write_tokenizer(tmp_path)
     qcfg = AWQConfig(placement=PlacementConfig(device="cpu"), group_size=16, fallback=None)
-    wrapper = GPTQModel.load(str(tmp_path), quant=qcfg, backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16))
+    wrapper = GPTQModel.load(str(tmp_path), quantization=qcfg, backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16))
     calibration = [{"input_ids": torch.tensor([[4, 5, 6, 7, 8, 9, 10, 11]]),
                     "attention_mask": torch.ones(1, 8, dtype=torch.long)} for _ in range(2)]
     wrapper.quantize(

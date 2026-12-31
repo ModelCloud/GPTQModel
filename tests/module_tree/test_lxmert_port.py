@@ -55,7 +55,7 @@ def test_lxmert_reload(tmp_path, recipe):
     options = {"dtypes": DtypeConfig(compute=torch.bfloat16), "attn": EagerAttn(), "backend": BACKEND.TORCH,
                "hub": HubConfig(offline=True)}
     quant = recipe(bits=4, group_size=32, placement=PlacementConfig(device="cpu"), fallback=None, offload=OffloadConfig(enabled=recipe is GPTQConfig))
-    loaded = GPTQModel.load(tmp_path, quant=quant, **options)
+    loaded = GPTQModel.load(tmp_path, quantization=quant, **options)
     rows = [{"input_ids": torch.tensor([[2, i, 4, 5, 0]]), "attention_mask": torch.tensor([[1, 1, 1, 1, 0]]),
              "visual_pos": torch.rand(1, 4, 4), "visual_feats": torch.randn(1, 4, 32),
              "visual_attention_mask": torch.tensor([[1, 1, 1, 0]])}

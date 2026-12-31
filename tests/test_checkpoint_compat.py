@@ -166,7 +166,7 @@ def tiny_mpt_gptq_checkpoint(tmp_path_factory):
         model_dir,
         placement=PlacementConfig(device="cpu"),
         dtypes=DtypeConfig(compute=torch.float32),
-        quant=QuantizeConfig(bits=4, group_size=16, offload=OffloadConfig(enabled=False)),
+        quantization=QuantizeConfig(bits=4, group_size=16, offload=OffloadConfig(enabled=False)),
     )
     model.quantize(CalibrationConfig(dataset=[MPT_CALIBRATION_TEXT] * 4, batch_size=1))
     saved = root / "saved"
@@ -431,7 +431,7 @@ def test_awq_8bit_vllm_order_would_swap_lanes_one_and_two():
 def test_untied_lm_head_quantizes_and_reloads(tmp_path):
     model_dir = _build_tiny_qwen2(str(tmp_path / "untied"), tied=False)
 
-    model = GPTQModel.load(model_dir, quant=QuantizeConfig(bits=4, group_size=32, lm_head=True))
+    model = GPTQModel.load(model_dir, quantization=QuantizeConfig(bits=4, group_size=32, lm_head=True))
     model.quantize(CalibrationConfig(dataset=CALIBRATION_TEXT, batch_size=2))
 
     assert isinstance(model.model.lm_head, BaseQuantLinear)
@@ -459,7 +459,7 @@ def _quantize_tiny_awq_lm_head(tmp_path, *, dynamic):
     model_dir = _build_tiny_qwen2(str(tmp_path / "source"), tied=False)
     model = GPTQModel.load(
         model_dir,
-        quant=AWQConfig(
+        quantization=AWQConfig(
             bits=4,
             group_size=32,
             lm_head=True,
@@ -529,7 +529,7 @@ def test_awq_explicit_lm_head_override_is_preserved(tmp_path):
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="lm_head quantization needs an accelerator")
 def test_tied_lm_head_is_rejected_with_the_explicit_error(tmp_path):
     model_dir = _build_tiny_qwen2(str(tmp_path / "tied"), tied=True)
-    model = GPTQModel.load(model_dir, quant=QuantizeConfig(bits=4, group_size=32, lm_head=True))
+    model = GPTQModel.load(model_dir, quantization=QuantizeConfig(bits=4, group_size=32, lm_head=True))
 
     with pytest.raises(NotImplementedError, match="tied weights"):
         model.quantize(CalibrationConfig(dataset=CALIBRATION_TEXT, batch_size=2))
@@ -540,7 +540,7 @@ def test_tied_lm_head_with_stored_head_is_still_rejected(tmp_path):
     model_dir = _build_tiny_qwen2(
         str(tmp_path / "tied_stored"), tied=True, store_lm_head=True
     )
-    model = GPTQModel.load(model_dir, quant=QuantizeConfig(bits=4, group_size=32, lm_head=True))
+    model = GPTQModel.load(model_dir, quantization=QuantizeConfig(bits=4, group_size=32, lm_head=True))
 
     with pytest.raises(NotImplementedError, match="tied weights"):
         model.quantize(CalibrationConfig(dataset=CALIBRATION_TEXT, batch_size=2))
@@ -665,7 +665,7 @@ def test_defused_dense_gate_up_checkpoint_warns_and_keeps_split_keys(tmp_path):
     source = _build_tiny_phi3(str(tmp_path / "phi3"))
     model = GPTQModel.load(
         source,
-        quant=QuantizeConfig(
+        quantization=QuantizeConfig(
             bits=4,
             group_size=32,
             placement=PlacementConfig(device="cpu"),

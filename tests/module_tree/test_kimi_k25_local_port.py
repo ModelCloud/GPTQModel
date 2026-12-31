@@ -145,7 +145,7 @@ def test_every_real_checkpoint_owner_and_moe_consumer(tmp_path, q_lora_rank, fir
     assert set(model.state_dict()) == expected_keys
     media = save_processor(tmp_path)
     wrapper = KimiK25QModel(
-        model=model, quantized=False, quantize_config=None, model_local_path=str(tmp_path), tokenizer=media.tokenizer,
+        model=model, quantized=False, quantization=None, model_local_path=str(tmp_path), tokenizer=media.tokenizer,
     )
     plan = wrapper.module_plan()
     simple = {
@@ -207,7 +207,7 @@ def test_featureless_awq_real_projection_pack_infer_and_safetensors_retry(tmp_pa
     _convert_model_with_defuser(KimiK25QModel, model, cleanup_original=True)
     media = save_processor(tmp_path)
     wrapper = KimiK25QModel(
-        model=model, quantized=False, quantize_config=None, model_local_path=str(tmp_path), tokenizer=media.tokenizer,
+        model=model, quantized=False, quantization=None, model_local_path=str(tmp_path), tokenizer=media.tokenizer,
     )
     # The upcoming release plans this type from its declarations; the
     # featureless clip-search path must not depend on the tracker.

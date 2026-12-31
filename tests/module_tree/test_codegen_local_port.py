@@ -34,7 +34,7 @@ def test_full_official_geometry_meta_ownership(name):
     with torch.device("meta"):
         model = CodeGenQModel.loader.build(config)
     _convert_model_with_defuser(CodeGenQModel, model, cleanup_original=False)
-    wrapper = CodeGenQModel(model=model, quantized=False, quantize_config=None)
+    wrapper = CodeGenQModel(model=model, quantized=False, quantization=None)
     assert MODEL_MAP["codegen"] is CodeGenQModel
     assert wrapper.extract_layers_node() == ["transformer.h"]
     declared = {path for subset in wrapper.simple_layer_modules(config, None) for path in subset}
@@ -65,7 +65,7 @@ def test_awq_plain_quantization_reaches_every_supported_linear(monkeypatch, part
                            n_positions=32, n_ctx=32, vocab_size=41, qkv_layout=f"qvk_{partitions}",
                            bos_token_id=1, eos_token_id=2, pad_token_id=0)
     model = CodeGenForCausalLM(config).eval()
-    wrapper = CodeGenQModel(model=model, quantized=False, quantize_config=None)
+    wrapper = CodeGenQModel(model=model, quantized=False, quantization=None)
     layer = model.transformer.h[0]
     features = {}
     handles = []

@@ -117,7 +117,7 @@ def _quantize(model_dir: Path, *, strategy: str):
         config.moe_vram_strategy = VramStrategy.BALANCED
         config.moe_vram_strategy_devices = ["cuda:0", "cuda:1"]
 
-    model = GPTQModel.load(str(model_dir), quant=config, backend=BACKEND.TORCH)
+    model = GPTQModel.load(str(model_dir), quantization=config, backend=BACKEND.TORCH)
     awq_processor.weight_mean = recording
     try:
         model.quantize(

@@ -391,7 +391,7 @@ def test_public_awq_scaled_native_pack_save_reload(tmp_path, variant):
                                   **{str(i): i for i in range(3, 43)}}, unk_token="[UNK]"))
     TokenizersBackend(tokenizer_object=backend, pad_token="[PAD]", unk_token="[UNK]",
                       eos_token="[EOS]").save(tmp_path)
-    wrapper = GPTQModel.load(str(tmp_path), quant=AWQConfig(placement=PlacementConfig(device="cpu"), group_size=16, fallback=None),
+    wrapper = GPTQModel.load(str(tmp_path), quantization=AWQConfig(placement=PlacementConfig(device="cpu"), group_size=16, fallback=None),
                              backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16))
     calibration = [{"input_ids": torch.tensor([[1, 5, 8, 13, 20, 9, 25, 6]]),
                     "attention_mask": torch.ones(1, 8, dtype=torch.long)} for _ in range(2)]

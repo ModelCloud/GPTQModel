@@ -151,7 +151,7 @@ def test_quantized_decoder_reloads_with_native_image_processing(checkpoint, tmp_
     quantizer = method(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=method is GPTQConfig))
     if method is AWQConfig:
         quantizer.fallback = None
-    loaded = GPTQModel.load(tmp_path, quant=quantizer, dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH)
+    loaded = GPTQModel.load(tmp_path, quantization=quantizer, dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH)
     options = {"images": image(), "text": "<image> a red block", "size": {"longest_edge": 16}, "return_tensors": "pt"}
     calibration = loaded.processor(**options)
     loaded.quantize(CalibrationConfig(dataset=[calibration], batch_size=1, min_length=1), backend=BACKEND.TORCH)

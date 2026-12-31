@@ -1127,7 +1127,7 @@ class WeightOnlyLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAss
 
         layer_modules = self.gptq_model.simple_layer_modules(
             model_config=self.gptq_model.model.config,
-            quantize_config=quant_config,
+            quantization=quant_config,
             is_awq_quantize=False,
             include_capture_only=False,
         )

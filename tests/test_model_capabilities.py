@@ -96,13 +96,13 @@ def test_loaded_capabilities_and_cpu_diagnostics():
 
 
 def test_tiny_llama_cpu_load_and_forward(tmp_path):
-    from transformers import LlamaConfig, LlamaForCausalLM
-
+    from gptqmodel.models.ports.native.llama.configuration_llama import LlamaConfig
+    from gptqmodel.models.ports.native.llama.modeling_llama import LlamaForCausalLM
     from tests.tiny_tokenizer import write_tiny_tokenizer
 
     config = LlamaConfig(vocab_size=128, hidden_size=32, intermediate_size=64, num_hidden_layers=1,
                          num_attention_heads=4, num_key_value_heads=2)
-    LlamaForCausalLM(config).save_pretrained(tmp_path)
+    LlamaForCausalLM(config).save(dst=tmp_path)
     write_tiny_tokenizer(tmp_path, vocab_size=config.vocab_size)
     outputs = []
     with torch.no_grad():

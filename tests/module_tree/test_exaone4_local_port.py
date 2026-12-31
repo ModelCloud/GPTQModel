@@ -58,7 +58,7 @@ def test_exact_native_state_dict_plan_ownership_and_roles(model_type, device, kv
     assert len(layers) == 2
     prefix = "model.language_model" if model_type == "exaone4_5" else "model"
     assert names == [f"{prefix}.layers.{index}" for index in range(2)]
-    blocks = definition.simple_layer_modules(model_config=model.config, quantize_config=SimpleNamespace(dynamic=None))
+    blocks = definition.simple_layer_modules(model_config=model.config, quantization=SimpleNamespace(dynamic=None))
     assert {name for block in blocks for name in block} == LINEARS
     plan = ModulePlan.from_tree(definition.module_tree)
     for layer in layers:

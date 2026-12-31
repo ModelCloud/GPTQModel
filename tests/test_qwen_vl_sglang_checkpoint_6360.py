@@ -145,7 +145,7 @@ def _quantize(definition, source, monkeypatch):
     quantize_config = QuantizeConfig(bits=4, group_size=16, desc_act=False, lm_head=False, placement=PlacementConfig(device="cpu"))
     model = GPTQModel.load(
         str(source),
-        quant=quantize_config,
+        quantization=quantize_config,
         backend=BACKEND.TORCH,
         dtypes=DtypeConfig(compute=torch.float16),
         attn=EagerAttn(),

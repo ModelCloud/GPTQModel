@@ -121,7 +121,7 @@ def test_public_quantization_and_packed_reload(tmp_path, method):
     ).save_pretrained(tmp_path)
     config_cls = AWQConfig if method == "awq" else GPTQConfig
     qcfg = config_cls(placement=PlacementConfig(device="cpu"), group_size=16, offload=OffloadConfig(enabled=False), fallback=None)
-    wrapped = GPTQModel.load(str(tmp_path), quant=qcfg, backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16))
+    wrapped = GPTQModel.load(str(tmp_path), quantization=qcfg, backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16))
     ids = torch.tensor([[1, 3, 7, 11]])
     with torch.inference_mode():
         # Match the loader's FP16 weights while retaining FP32 rotary frequencies.

@@ -58,7 +58,7 @@ def bounded_threads():
 
 
 def wrapper(model):
-    return NemotronHQModel(model=model, quantized=False, quantize_config=None)
+    return NemotronHQModel(model=model, quantized=False, quantization=None)
 
 
 def checkpoint(path, bias_scale=1, mtp=False, **overrides):
@@ -533,7 +533,7 @@ def test_public_awq_packs_every_decoder_linear_and_reload_is_exact(tmp_path, off
              if not any(name.startswith(root + ".") for root in expected_linears)
              and name not in fold_sources}
     qcfg = AWQConfig(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), fallback=None, offload=OffloadConfig(enabled=offload, path=str(tmp_path / 'offload')))
-    loaded = GPTQModel.load(str(tmp_path / "source"), quant=qcfg, backend=BACKEND.AWQ_TORCH,
+    loaded = GPTQModel.load(str(tmp_path / "source"), quantization=qcfg, backend=BACKEND.AWQ_TORCH,
                            dtypes=DtypeConfig(compute=torch.float16), attn=EagerAttn())
     groups = []
     original = loaded.awq_get_modules_for_scaling

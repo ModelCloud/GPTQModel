@@ -615,7 +615,7 @@ def test_qesc_tiny_moe_end_to_end_roundtrip(tmp_path: Path, device):
         qesc_steps=2,
         offload=OffloadConfig(enabled=False),
     )
-    model = GPTQModel.load(str(model_dir), quant=qcfg, backend=backend)
+    model = GPTQModel.load(str(model_dir), quantization=qcfg, backend=backend)
     router = model.model.model.layers[0].mlp.router
     before = router.weight.detach().clone()
     bad_cfg = PublicQuantizeConfig(
@@ -629,7 +629,7 @@ def test_qesc_tiny_moe_end_to_end_roundtrip(tmp_path: Path, device):
         true_sequential=False,
         offload=OffloadConfig(enabled=False),
     )
-    bad_model = GPTQModel.load(str(model_dir), quant=bad_cfg, backend=backend)
+    bad_model = GPTQModel.load(str(model_dir), quantization=bad_cfg, backend=backend)
     with pytest.raises(ValueError, match="true_sequential"):
         bad_model.quantize(
             CalibrationConfig(dataset=_qesc_calibration(), batch_size=1, min_length=1, attention_sink=()),

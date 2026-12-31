@@ -155,7 +155,7 @@ def test_calibration_packs_svtr_and_preserves_dense_server_and_ctc_weights(tmp_p
     dense = _fixture(source, _CHARACTERS)
     quant = quant_config(bits=4, group_size=-1, placement=PlacementConfig(device="cpu"), fallback=None, offload=OffloadConfig(enabled=True))
     options = {'dtypes': DtypeConfig(compute=torch.bfloat16), 'backend': BACKEND.TORCH, 'hub': HubConfig(offline=True), 'attn': SDPAttn()}
-    working = GPTQModel.load(source, quant=quant, **options)
+    working = GPTQModel.load(source, quantization=quant, **options)
     geometry = {"height": 48, "width": 96}
     rows = []
     # Each crop contributes 12 SVTR positions. Give the 48-channel MLP a

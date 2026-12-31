@@ -423,7 +423,7 @@ def exllama_set_max_input_length(model, max_input_length: int):
     return hf_gptqmodel_post_init(
         model,
         use_act_order=use_act_order,
-        quantize_config=quantize_config,
+        quantization=quantize_config,
         max_input_length=max_input_length,
     )
 
@@ -481,6 +481,7 @@ from .models import (
     ModuleSpec,
     get_best_device,
 )
+from .models.attn_support import ATTN_FEATURE, ATTN_TRAIT, AttnCapabilities  # noqa: E402, F401
 from .models.auto import ASCII_LOGO
 from .models.composer import ModelArtifact, QuantizationRun, Quantize
 from .models.ports.native.auto import NativeConfig as ModelConfig
@@ -577,6 +578,7 @@ from .quantization import (
     VQRoundConfig,
     WeightOnlyConfig,
 )
+from .quantization.capabilities import METHOD_FEATURE, METHOD_TRAIT, MethodCapabilities  # noqa: E402, F401
 from .reshard import SaveConfig, ShardConfig, ShardLayout, reshard
 from .utils import BACKEND, PROFILE
 from .utils.engram import EngramConfig

@@ -155,7 +155,7 @@ def _calibration():
 def test_step3p5_quantization_round_trip_preserves_exclusions_and_mtp(
     tmp_path,
     method,
-    quantize_config,
+    quantization,
     backend,
     module_type,
 ):
@@ -163,7 +163,7 @@ def test_step3p5_quantization_round_trip_preserves_exclusions_and_mtp(
     mtp_state = _write_source(source, mtp=True)
     wrapper = GPTQModel.load(
         str(source),
-        quant=quantize_config,
+        quantization=quantization,
         dtypes=DtypeConfig(compute=torch.float16),
         backend=backend,
         attn=EagerAttn(),
@@ -289,7 +289,7 @@ _STANDALONE_BODY = textwrap.dedent(
     ids = torch.tensor([[1, 8, 7, 12, 33, 9, 14]])
     wrapper = GPTQModel.load(
         str(source),
-        quant=GPTQConfig(
+        quantization=GPTQConfig(
             bits=4,
             group_size=16,
             device="cpu",

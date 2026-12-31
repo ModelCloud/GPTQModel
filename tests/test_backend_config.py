@@ -274,7 +274,7 @@ def test_quantize_falls_back_from_an_inherited_auto_trainable_backend(tmp_path):
         LlamaForCausalLM(config).save_pretrained(tmp_path)
     write_tiny_tokenizer(tmp_path, vocab_size=config.vocab_size)
     qcfg = qconfig.QQQConfig(bits=4, group_size=128, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=False))
-    model = GPTQModel.load(str(tmp_path), quant=qcfg, backend=BACKEND.AUTO_TRAINABLE, dtypes=DtypeConfig(compute=torch.float16))
+    model = GPTQModel.load(str(tmp_path), quantization=qcfg, backend=BACKEND.AUTO_TRAINABLE, dtypes=DtypeConfig(compute=torch.float16))
     calibration = CalibrationConfig(
         dataset=[{"input_ids": list(range(start, start + 24))} for start in (4, 23, 49)],
         min_length=1,
@@ -440,14 +440,14 @@ def test_public_entry_points_forward_typed_selection(monkeypatch, tmp_path, sour
     monkeypatch.setattr(auto, "_is_supported_quantization_config", lambda *args: not source)
     kwargs = {"backend": MarlinConfig(fp32=False), "attn": SDPAttn()}
     if source:
-        kwargs["quant"] = QuantizeConfig(runtime=RuntimeConfig(cpu_pack_workers=2))
+        kwargs["quantization"] = QuantizeConfig(runtime=RuntimeConfig(cpu_pack_workers=2))
     assert GPTQModel.load(str(tmp_path), **kwargs) is result
     assert captured["attn"] is kwargs["attn"]
     assert "attn_implementation" not in captured
     if source:
         # The model definition re-resolves the caller's own arguments against
         # the same config, so it receives them unchanged.
-        qcfg = captured["quantize_config"]
+        qcfg = captured["quantization"]
         assert captured["backend"] is kwargs["backend"]
         assert captured["kernel"] is None
         assert not hasattr(qcfg, "kernel")
@@ -520,8 +520,8 @@ def test_awq_native_options_are_passed_to_the_op_without_global_lookup(monkeypat
 def test_load_rejects_competing_quantization_controls():
     quant = QuantizeConfig(runtime=RuntimeConfig(cpu_pack_workers=2, cpu_workers=3))
     with pytest.raises(ValueError, match="Conflicting runtime"):
-        GPTQModel.load("unused", quant=quant, runtime=RuntimeConfig(cpu_pack_workers=4))
+        GPTQModel.load("unused", quantization=quant, runtime=RuntimeConfig(cpu_pack_workers=4))
     with pytest.raises(TypeError, match="kernel="):
-        GPTQModel.load("unused", quant=quant, kernel=KernelConfig(cpu_workers=4))
+        GPTQModel.load("unused", quantization=quant, kernel=KernelConfig(cpu_workers=4))
     assert quant.runtime.cpu_pack_workers == 2
     assert quant.runtime.cpu_workers == 3

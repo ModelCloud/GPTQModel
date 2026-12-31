@@ -176,7 +176,7 @@ def test_swin_packed_reload(tmp_path, method, model_cls):
     SwinImageProcessor.load(_RELEASE, size=64).save(src)
     options = {"backend": BACKEND.TORCH, "attn": EagerAttn(), "dtypes": DtypeConfig(compute=torch.bfloat16)}
     quant = method(bits=4, group_size=32, placement=PlacementConfig(device="cpu"), fallback=None)
-    wrapper = GPTQModel.load(tmp_path, hub=HubConfig(subfolder="assets", offline=True), quant=quant, **options)
+    wrapper = GPTQModel.load(tmp_path, hub=HubConfig(subfolder="assets", offline=True), quantization=quant, **options)
     image = torch.arange(3 * 56 * 70).reshape(3, 56, 70).byte()
     rows = [dict(wrapper.processor(image.roll(i, 1))) for i in range(3)]
     wrapper.quantize(CalibrationConfig(dataset=rows, min_length=1, batch_size=1), backend=BACKEND.TORCH)

@@ -45,7 +45,7 @@ def test_awq_qwen2_moe_packs_the_live_decoder_layout(tmp_path, dense_layers):
     assert (tmp_path / "tokenizer.json").is_file()
     assert (tmp_path / "tokenizer_config.json").is_file()
     model = GPTQModel.load(
-        str(tmp_path), quant=AWQConfig(bits=4, group_size=-1, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=False)),
+        str(tmp_path), quantization=AWQConfig(bits=4, group_size=-1, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=False)),
         dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.AWQ_TORCH,
     )
     assert tokenizer("tok37 tok4", add_special_tokens=False)["input_ids"] == [37, 4]

@@ -32,7 +32,7 @@ def test_instella_real_checkpoint_weight_owners(heads, bias, device):
     with torch.device(device):
         model = InstellaForCausalLM(config)
     assert [key for key, value in MODEL_MAP.items() if value is InstellaQModel] == ["instella"]
-    wrapper = InstellaQModel(model=model, quantized=False, quantize_config=None)
+    wrapper = InstellaQModel(model=model, quantized=False, quantization=None)
     plan = wrapper.module_plan()
     assert isinstance(plan, ModulePlan)
     quantizable = {path for block in wrapper.simple_layer_modules(config, None) for path in block}

@@ -127,7 +127,7 @@ def test_shared_input_dedup_real_model_quantize_save_reload_generate(
     )
     model = GPTQModel.load(
         str(case.model_path),
-        quant=quantize_config,
+        quantization=quantize_config,
         backend=BACKEND.TORCH,
         hub=HubConfig(offline=True),
     )
@@ -135,7 +135,7 @@ def test_shared_input_dedup_real_model_quantize_save_reload_generate(
 
     plan = model.shared_input_plan(
         model_config=model.model.config,
-        quantize_config=model.quantize_config,
+        quantization=model.quantize_config,
     )
     layer_count = model.model.config.num_hidden_layers
     expected_dedup_count = plan.dedup_count * layer_count

@@ -136,7 +136,7 @@ def test_small_packed_waveform_reloads_with_tokenicer(tmp_path, nested_checkpoin
     torch.testing.assert_close(native.state_dict(), dense.state_dict(), rtol=0, atol=0)
     options = {'dtypes': DtypeConfig(compute=torch.bfloat16), 'backend': BACKEND.TORCH, 'attn': EagerAttn()}
     quant = method(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), fallback=None, offload=OffloadConfig(enabled=method is GPTQConfig))
-    model = GPTQModel.load(tmp_path, quant=quant, hub=HubConfig(subfolder=subfolder, offline=True), **options)
+    model = GPTQModel.load(tmp_path, quantization=quant, hub=HubConfig(subfolder=subfolder, offline=True), **options)
     rows = [model.tokenizer(text, return_tensors="pt") for text in ("a b c d", "b a d c", "a c d b")]
     model.quantize(CalibrationConfig(dataset=rows, batch_size=1, min_length=1), backend=BACKEND.TORCH)
     saved = tmp_path / "packed"

@@ -43,7 +43,7 @@ def test_actual_decoder_ownership_quantization_scope_and_node_paths():
     config = DotsOCRConfig.load(FIXTURES)
     model = DotsOCRForCausalLM(config).eval()
     _convert_model_with_defuser(DotsOCRQModel, model, cleanup_original=False)
-    wrapper = DotsOCRQModel(model=model, quantized=False, quantize_config=None)
+    wrapper = DotsOCRQModel(model=model, quantized=False, quantization=None)
     plan = wrapper.module_plan()
 
     quantized = {

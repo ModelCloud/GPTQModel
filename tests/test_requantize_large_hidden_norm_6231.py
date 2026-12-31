@@ -72,7 +72,7 @@ def _quantized_checkpoint(tmp_path):
 
     model = GPTQModel.load(
         str(source),
-        quant=QuantizeConfig(bits=4, group_size=GROUP_SIZE, desc_act=False),
+        quantization=QuantizeConfig(bits=4, group_size=GROUP_SIZE, desc_act=False),
         placement=PlacementConfig(device="cpu"),
     )
     model.quantize(CalibrationConfig(dataset=_calibration_rows(), batch_size=1))

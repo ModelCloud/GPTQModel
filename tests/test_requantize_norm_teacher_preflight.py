@@ -42,7 +42,7 @@ def _packed_student(tmp_path):
     calibration = CalibrationConfig(
         dataset=[{"input_ids": [4, 7, 9, 12, 25, 6, 31, 11], "attention_mask": [1] * 8}], min_length=1,
     )
-    qmodel = GPTQModel.load(str(source), quant=QuantizeConfig(
+    qmodel = GPTQModel.load(str(source), quantization=QuantizeConfig(
         bits=4, group_size=16, desc_act=False, placement=PlacementConfig(device="cpu"), format=FORMAT.GPTQ_V2,
         offload=OffloadConfig(enabled=False), pack_impl="original",
     ), backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16))

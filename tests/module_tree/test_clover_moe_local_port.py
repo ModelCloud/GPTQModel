@@ -77,7 +77,7 @@ def test_real_checkpoint_owners_and_moe_consumers(mode):
         CloverMoeQModel, model, cleanup_original=False
     )
     wrapper = CloverMoeQModel(
-        model=model, quantized=False, quantize_config=None
+        model=model, quantized=False, quantization=None
     )
     plan = wrapper.module_plan()
     declared = {
@@ -135,7 +135,7 @@ def test_plain_awq_policy_quantizes_and_packs_every_supported_linear(
         CloverMoeQModel, model, cleanup_original=False
     )
     definition = CloverMoeQModel(
-        model=model, quantized=False, quantize_config=None
+        model=model, quantized=False, quantization=None
     )
     assert not definition.awq_groups_from_tree_order
     processor = _processor(model)

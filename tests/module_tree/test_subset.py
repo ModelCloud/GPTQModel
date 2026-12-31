@@ -156,7 +156,7 @@ def test_mlp_capture_flag_propagates_to_layer_modules():
 
     simple = Qwen3MoeQModel.simple_layer_modules(
         model_config=model_config,
-        quantize_config=quant_cfg,
+        quantization=quant_cfg,
         is_awq_quantize=True,
     )
     assert all(":?" not in name for block in simple for name in block)
@@ -218,7 +218,7 @@ def test_phi3_defused_mlp_modules_match_strict_subset_builder():
     looper = ModuleLooper.__new__(ModuleLooper)
     looper.gptq_model = ModelDouble(
         support_batch_quantize=True,
-        quantize_config=SimpleNamespace(placement=PlacementConfig(device="cpu", compute_device_filter=None),  method=None),
+        quantization=SimpleNamespace(placement=PlacementConfig(device="cpu", compute_device_filter=None),  method=None),
         layer_modules_strict=True,
         lm_head="lm_head",
         _maybe_auto_dtype_cast_forward_module=no_auto_dtype_cast_forward,
@@ -241,7 +241,7 @@ def test_phi3_defused_mlp_modules_match_strict_subset_builder():
 def test_qwen2_moe_awq_expansion_keeps_shared_expert_before_experts():
     blocks = Qwen2MoeQModel.simple_layer_modules(
         model_config=SimpleNamespace(num_experts=2),
-        quantize_config=SimpleNamespace(dynamic=None),
+        quantization=SimpleNamespace(dynamic=None),
         is_awq_quantize=True,
     )
 
@@ -354,7 +354,7 @@ def test_module_looper_subset_callback_invoked():
     quant_cfg = _make_quant_config()
     dummy_model = ModelDouble(
         support_batch_quantize=False,
-        quantize_config=quant_cfg,
+        quantization=quant_cfg,
         layer_callback=None,
         subset_callback=None,
         supported_dense_vram_strategies=[VramStrategy.EXCLUSIVE],
@@ -530,7 +530,7 @@ def test_stage_subset_early_stop_and_callbacks():
 
     dummy_model = ModelDouble(
         support_batch_quantize=False,
-        quantize_config=quant_cfg,
+        quantization=quant_cfg,
         layer_callback=None,
         subset_callback=None,
         supported_dense_vram_strategies=[VramStrategy.EXCLUSIVE, VramStrategy.BALANCED],
@@ -669,7 +669,7 @@ def test_qwen3_5_moe_subset_early_stop_follows_module_tree_execution_order():
 
         def __init__(self, qcfg: QuantizeConfig):
             super().__init__(
-                quantize_config=qcfg,
+                quantization=qcfg,
                 support_batch_quantize=False,
                 layer_callback=None,
                 subset_callback=None,
@@ -699,7 +699,7 @@ def test_qwen3_5_moe_subset_early_stop_follows_module_tree_execution_order():
         block
         for block in Qwen3_5_MoeQModel.simple_layer_modules(
             model_config=cfg,
-            quantize_config=SimpleNamespace(dynamic=None),
+            quantization=SimpleNamespace(dynamic=None),
             is_awq_quantize=True,
         )
         if "mlp.shared_expert.gate" in block
@@ -796,7 +796,7 @@ def test_qwen2_moe_routing_override_all_runs_shared_expert_before_last_expert():
         block
         for block in Qwen2MoeQModel.simple_layer_modules(
             model_config=cfg,
-            quantize_config=SimpleNamespace(dynamic=None),
+            quantization=SimpleNamespace(dynamic=None),
             is_awq_quantize=True,
         )
         if "mlp.shared_expert.down" in block

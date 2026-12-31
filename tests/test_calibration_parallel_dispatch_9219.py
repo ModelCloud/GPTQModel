@@ -49,7 +49,7 @@ def test_cuda_parallel_replay_does_not_make_fast_worker_wait_for_slow_peer(tmp_p
     for skew_replica in (False, True):
         timeline.clear()
         did_probe = False
-        model = GPTQModel.load(str(native), quant=config, backend=BACKEND.TORCH)
+        model = GPTQModel.load(str(native), quantization=config, backend=BACKEND.TORCH)
         model.quantize(CalibrationConfig(dataset=rows, batch_size=1, min_length=1), backend=BACKEND.TORCH)
         assert model.quantized
         assert did_probe and len(timeline[0]) == len(timeline[1]) == 3

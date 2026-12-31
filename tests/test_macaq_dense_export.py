@@ -54,7 +54,7 @@ def _source(tmp_path, *, bias=False):
 def _quantize(source, **config_kwargs):
     model = GPTQModel.load(
         str(source),
-        quant=MacaqConfig(bits=4, group_size=32, placement=PlacementConfig(device="cpu"), **config_kwargs),
+        quantization=MacaqConfig(bits=4, group_size=32, placement=PlacementConfig(device="cpu"), **config_kwargs),
         dtypes=DtypeConfig(compute=torch.float16),
         backend=BACKEND.TORCH,
     )

@@ -187,7 +187,7 @@ def test_quantization_packs_recognition_projections_and_reloads(tmp_path, case, 
     options = {'dtypes': DtypeConfig(compute=torch.bfloat16), 'backend': BACKEND.TORCH, 'hub': HubConfig(offline=True)}
     if case is _SMALL:
         options["attn"] = SDPAttn()
-    working = GPTQModel.load(source, quant=quant, **options)
+    working = GPTQModel.load(source, quantization=quant, **options)
     geometry = {"height": 48, "width": 96}
     rows = []
     for text in ("Ship 14", "Street", "A B 19"):

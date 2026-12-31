@@ -230,8 +230,8 @@ class NemotronOmniQModel(NemotronHQModel):
         return kept
 
     @classmethod
-    def _resolve_effective_module_tree(cls, model, quantize_config, detector=None):
-        tree = super()._resolve_effective_module_tree(model, quantize_config, detector=detector)
+    def _resolve_effective_module_tree(cls, model, quantization, detector=None):
+        tree = super()._resolve_effective_module_tree(model, quantization, detector=detector)
         # The SSM parameters belong to the `in_proj` (index 2) stage. Untagged they
         # joined the attention q/k/v stage, and that stage's last entry, absent on
         # an attention layer, hid `v` as the `out` source, so the planner

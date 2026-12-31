@@ -217,7 +217,7 @@ def test_qianfan_ocr_pack_reload_with_processor(tmp_path, checkpoint, algorithm)
     index_path.write_text(stale_index)
 
     quant = algorithm(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=algorithm is GPTQConfig), fallback=None)
-    wrapper = GPTQModel.load(tmp_path, quant=quant, dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH)
+    wrapper = GPTQModel.load(tmp_path, quantization=quant, dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH)
     if algorithm is GPTQConfig:
         assert wrapper.checkpoint_source.session.shard_of(key) == shard
     page = Image.new("RGB", (32, 32), "red")

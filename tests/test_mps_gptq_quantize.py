@@ -71,7 +71,7 @@ def test_gptq_quantizes_on_mps(tmp_path):
     qcfg = QuantizeConfig(
         bits=4, group_size=128, desc_act=False, placement=PlacementConfig(device="mps"), method=METHOD.GPTQ, offload=OffloadConfig(enabled=False)
     )
-    model = GPTQModel.load(str(tmp_path), quant=qcfg, backend=BACKEND.TORCH)
+    model = GPTQModel.load(str(tmp_path), quantization=qcfg, backend=BACKEND.TORCH)
 
     # Before the pool-key fix this raised ValueError("Device not in pool: mps:0")
     # from the first forward batch.

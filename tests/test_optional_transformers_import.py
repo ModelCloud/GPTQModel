@@ -770,7 +770,7 @@ def test_package_owned_model_loads_and_quantizes_without_transformers(tmp_path, 
             {str(checkpoint)!r},
             backend=BACKEND.TORCH,
             dtype=torch.bfloat16,
-            quant=GPTQConfig(bits=4, group_size=16, sym=True, offload=OffloadConfig(enabled=False), device="cpu"),
+            quantization=GPTQConfig(bits=4, group_size=16, sym=True, offload=OffloadConfig(enabled=False), device="cpu"),
         )
         assert type(model.model).__module__.startswith("gptqmodel.")
 

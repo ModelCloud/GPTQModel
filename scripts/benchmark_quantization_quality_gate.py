@@ -333,7 +333,7 @@ def _run_config(name: str, dense, tokenizer, calib_ids, eval_ids, args) -> Dict[
     started = time.perf_counter()
     model = GPTQModel.load(
         args.model,
-        quant=qcfg,
+        quantization=qcfg,
         dtypes=DtypeConfig.from_compute(torch.float16),
     )
     load_seconds = time.perf_counter() - started

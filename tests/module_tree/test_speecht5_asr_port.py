@@ -197,7 +197,7 @@ def test_quantized_asr_round_trip(tmp_path, checkpoint, method):
     quant = method(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=method is GPTQConfig))
     quant.fallback = None
     options = {'dtypes': DtypeConfig(compute=torch.bfloat16), 'backend': BACKEND.TORCH}
-    wrapper = GPTQModel.load(source.parent, hub=HubConfig(offline=True, subfolder=source.name), quant=quant, **options)
+    wrapper = GPTQModel.load(source.parent, hub=HubConfig(offline=True, subfolder=source.name), quantization=quant, **options)
     assert type(wrapper.processor.tokenizer).__name__ == "SpeechT5Tokenizer"
     audio = waveforms()[0]
     row = wrapper.processor(audio, text_target="transcribe this utterance", sampling_rate=16000)

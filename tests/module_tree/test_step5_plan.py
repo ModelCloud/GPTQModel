@@ -158,12 +158,12 @@ def test_registry_loader_and_declaration_contract():
 def test_text_plan_covers_every_linear_and_excludes_fixed_modules():
     config, model = _tiny_text_model()
     assert _convert_model_with_defuser(Step5TextQModel, model, cleanup_original=True)
-    definition = Step5TextQModel(model=model, quantized=False, quantize_config=None)
+    definition = Step5TextQModel(model=model, quantized=False, quantization=None)
     plan = definition.module_plan()
     declared = {
         name
         for block in definition.simple_layer_modules(
-            model_config=config, quantize_config=SimpleNamespace(dynamic=None)
+            model_config=config, quantization=SimpleNamespace(dynamic=None)
         )
         for name in block
         if not name.endswith(":!") and ":" not in name
@@ -214,7 +214,7 @@ def test_text_plan_covers_every_linear_and_excludes_fixed_modules():
 def test_multimodal_plan_excludes_vision_projector_and_preserves_base_modules():
     config, model = _tiny_vl_model()
     assert _convert_model_with_defuser(Step5VLQModel, model, cleanup_original=True)
-    definition = Step5VLQModel(model=model, quantized=False, quantize_config=None)
+    definition = Step5VLQModel(model=model, quantized=False, quantization=None)
     plan = definition.module_plan()
 
     # Vision and projector are outside the decoder tree and stay unquantized.
@@ -244,7 +244,7 @@ def test_multimodal_plan_excludes_vision_projector_and_preserves_base_modules():
 
 def test_out_of_model_tensors_cover_prediction_layers():
     config, model = _tiny_text_model()
-    definition = Step5TextQModel(model=model, quantized=False, quantize_config=None)
+    definition = Step5TextQModel(model=model, quantized=False, quantization=None)
     assert definition.out_of_model_tensors == {
         "prefixes": ["model.layers.2"],
     }

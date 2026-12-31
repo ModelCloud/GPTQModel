@@ -67,7 +67,7 @@ def test_awq_gemv_load_casts_auto_dtype_to_fp16(tmp_path, monkeypatch):
 
     model = GPTQModel.load(
         str(model_path),
-        quant=_gemv_config(),
+        quantization=_gemv_config(),
         placement=PlacementConfig(device="cpu"),
         remote=RemoteCodeConfig(model=False, tokenizer=False),
     )
@@ -88,7 +88,7 @@ def test_awq_gemv_explicit_bf16_is_rejected_before_calibration(tmp_path):
     with pytest.raises(ValueError, match="float16") as excinfo:
         GPTQModel.load(
             str(model_path),
-            quant=_gemv_config(),
+            quantization=_gemv_config(),
             placement=PlacementConfig(device="cpu"),
             dtypes=DtypeConfig(compute=torch.bfloat16),
             remote=RemoteCodeConfig(model=False, tokenizer=False),

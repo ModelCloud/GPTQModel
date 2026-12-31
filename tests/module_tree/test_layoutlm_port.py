@@ -130,7 +130,7 @@ def test_layoutlm_reload(tmp_path, recipe, model_class):
     options = {"dtypes": DtypeConfig(compute=torch.bfloat16), "attn": EagerAttn(), "backend": BACKEND.TORCH,
                "hub": HubConfig(offline=True)}
     quant = recipe(bits=4, group_size=32, placement=PlacementConfig(device="cpu"), fallback=None, offload=OffloadConfig(enabled=recipe is GPTQConfig))
-    loaded = GPTQModel.load(tmp_path, quant=quant, **options)
+    loaded = GPTQModel.load(tmp_path, quantization=quant, **options)
     rows = [_row(i) for i in range(5, 9)]
     loaded.quantize(CalibrationConfig(dataset=rows, batch_size=1, min_length=1), backend=BACKEND.TORCH)
     dst = tmp_path / "packed"

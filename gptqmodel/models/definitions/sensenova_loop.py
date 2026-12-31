@@ -89,13 +89,13 @@ class SenseNovaLoopQModel(LoopedLayerCaptureMixin, Qwen3_5QModel):
     ]
 
     @classmethod
-    def should_quantize_module(cls, model, module_name, module, quantize_config):
+    def should_quantize_module(cls, model, module_name, module, quantization):
         """Keep the FP32-only mHC routers dense on load and re-save."""
 
         if ".mhc_attn" in module_name or ".mhc_ffn" in module_name:
             return False
 
-        return super().should_quantize_module(model, module_name, module, quantize_config)
+        return super().should_quantize_module(model, module_name, module, quantization)
 
 
 __all__ = ["SenseNovaLoopQModel"]

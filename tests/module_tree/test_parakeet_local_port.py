@@ -147,7 +147,7 @@ def test_parakeet_packs_acoustic_encoder_without_transcripts(tmp_path, family, q
     quant = quantizer(bits=4, group_size=16, offload=OffloadConfig(enabled=quantizer is GPTQConfig), placement=PlacementConfig(device="cpu"))
     if quantizer is AWQConfig:
         quant.fallback = None
-    source = GPTQModel.load(tmp_path, quant=quant, dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH)
+    source = GPTQModel.load(tmp_path, quantization=quant, dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH)
     if quantizer is GPTQConfig:
         assert source.checkpoint_source is not None
     batch = source.processor(audio=[audio(), audio(4020, 850)], sampling_rate=16000, return_tensors="pt")

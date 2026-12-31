@@ -1719,7 +1719,7 @@ class ContinuousBatchingConfig:
             raise TypeError("batching must be a BatchConfig")
         if not isinstance(self.kv, KVCacheConfig):
             raise TypeError("kv must be a KVCacheConfig")
-        if self.kv.backend != "paged" or self.kv.radix is not None or self.kv.quant is not None or self.kv.attn != "native":
+        if self.kv.backend != "paged" or self.kv.radix is not None or self.kv.quantization is not None or self.kv.attn != "native":
             raise ValueError("The runtime batch scheduler requires unquantized native paged KV without radix")
         if isinstance(self.varlen_compile_config, dict):
             self.varlen_compile_config = CompileConfig(**self.varlen_compile_config)

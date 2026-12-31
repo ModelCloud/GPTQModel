@@ -123,7 +123,7 @@ def _run_load(monkeypatch, tmp_path, *, declare_flag):
     definition = _dummy_qmodel(declare_flag=declare_flag)
     definition._load_source(
         str(source_dir),
-        quantize_config=QuantizeConfig(bits=4, group_size=128),
+        quantization=QuantizeConfig(bits=4, group_size=128),
         trust_remote_code=False,
     )
     return tokenizer_calls
@@ -238,7 +238,7 @@ def test_load_source_forwards_optional_checkpoint_source_options(
 
     definition._load_source(
         str(source_dir),
-        quantize_config=QuantizeConfig(bits=4, group_size=128),
+        quantization=QuantizeConfig(bits=4, group_size=128),
         trust_remote_code=False,
     )
     assert captured["checkpoint_aliases"] == expected_aliases

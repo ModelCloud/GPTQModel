@@ -432,7 +432,7 @@ def test_public_awq_image_calibration_all_owners_and_two_reloads(tmp_path, legac
     source = tmp_path / "source"
     expected, marker = legacy_checkpoint(source)[:2] if legacy else checkpoint(source)
     cfg = AWQConfig(placement=PlacementConfig(device="cpu"), group_size=16, fallback=None, offload=OffloadConfig(enabled=offload, path=str(tmp_path / 'offload')))
-    model = GPTQModel.load(str(source), quant=cfg, dtypes=DtypeConfig(compute=torch.float16), backend=BACKEND.TORCH)
+    model = GPTQModel.load(str(source), quantization=cfg, dtypes=DtypeConfig(compute=torch.float16), backend=BACKEND.TORCH)
     baseline = GPTQModel.load(str(source), dtypes=DtypeConfig(compute=torch.float16), placement=PlacementConfig(device="cpu"))
     _convert_model_with_defuser(NemotronOmniQModel, baseline.model, cleanup_original=False)
     dense = {k: v.clone() for k, v in baseline.model.state_dict().items()

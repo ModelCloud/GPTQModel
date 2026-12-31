@@ -152,7 +152,7 @@ def measure(args):
     adapter = adapter_for(config_cls(bits=options[0], **settings, offload=OffloadConfig(enabled=False)), options=options)
     device = resolve_torch_device(args.device)
     dtype = getattr(torch, args.dtype)
-    wrapper = GPTQModel.load(args.model, quant=adapter.qcfg, placement=PlacementConfig(device=device), dtypes=DtypeConfig.from_compute(dtype))
+    wrapper = GPTQModel.load(args.model, quantization=adapter.qcfg, placement=PlacementConfig(device=device), dtypes=DtypeConfig.from_compute(dtype))
     model = wrapper.model.to(device).eval()
     names = list(discover_projections(wrapper))
     if args.limit:
@@ -355,7 +355,7 @@ def quantize(args):
         backend = BACKEND.AWQ_TORCH
         print(f"RUNTIME: {plan.runtime_note}", flush=True)
     wrapper = GPTQModel.load(
-        args.model, quant=config, dtypes=DtypeConfig.from_compute(dtype)
+        args.model, quantization=config, dtypes=DtypeConfig.from_compute(dtype)
     )
     names = discover_projections(wrapper)
     if set(names) != set(plan.names) or not plan.shapes:

@@ -110,7 +110,7 @@ def test_awq_quantize_on_mpt_applies_the_ffn_scale_group(tmp_path):
 
     model = GPTQModel.load(
         str(model_dir),
-        quant=AWQConfig(bits=4, group_size=32, format=FORMAT.GEMM, placement=PlacementConfig(device="cpu")),
+        quantization=AWQConfig(bits=4, group_size=32, format=FORMAT.GEMM, placement=PlacementConfig(device="cpu")),
         dtypes=DtypeConfig(compute=torch.float16),
     )
 

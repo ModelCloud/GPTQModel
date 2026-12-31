@@ -388,7 +388,7 @@ def test_public_awq_all_projections_two_exact_reloads(tmp_path, offload, full_pr
         fallback=None,
         offload=OffloadConfig(enabled=offload, path=str(tmp_path / 'offload')),
     )
-    wrapper = GPTQModel.load(str(path), quant=qcfg, backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16))
+    wrapper = GPTQModel.load(str(path), quantization=qcfg, backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16))
     samples = [
         {
             "input_ids": torch.tensor([[1, 7, 9, 5, 12, 17, 21, 32, 15, 24, 36, 42, 51, 61, 11, 8]]),

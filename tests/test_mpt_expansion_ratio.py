@@ -26,7 +26,7 @@ def test_native_mpt_expansion_ratio_loads_and_calibrates_checkpoint(tmp_path, ra
     mlp.down = nn.Linear(32 * ratio, 32, bias=False)
     reference.save(source)
     save_tokenizer(source)
-    wrapper = GPTQModel.load(str(source), quant=GPTQConfig(bits=4, group_size=32, placement=PlacementConfig(device="cpu")),
+    wrapper = GPTQModel.load(str(source), quantization=GPTQConfig(bits=4, group_size=32, placement=PlacementConfig(device="cpu")),
                              backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float32))
     candidate = wrapper.model.transformer.blocks[0].mlp
     assert candidate.up.weight.shape == (32 * ratio, 32)

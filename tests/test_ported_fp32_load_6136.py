@@ -291,7 +291,7 @@ def test_hunyuan_a13b_quantize_load_without_disk_offload(tmp_path):
 
     loaded = GPTQModel.load(
         str(tmp_path),
-        quant=QuantizeConfig(
+        quantization=QuantizeConfig(
             bits=4,
             group_size=128,
             offload=OffloadConfig(enabled=False),
@@ -344,7 +344,7 @@ def test_qwen2_5_omni_quantize_load_without_disk_offload(tmp_path, monkeypatch):
 
     loaded = GPTQModel.load(
         str(tmp_path),
-        quant=QuantizeConfig(
+        quantization=QuantizeConfig(
             bits=4,
             group_size=32,
             offload=OffloadConfig(enabled=False),

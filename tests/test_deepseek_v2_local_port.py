@@ -747,7 +747,7 @@ def test_dense_periodic_and_optional_shared_layout_parity(routed, shared, freq, 
         for handle in handles:
             handle.remove()
     _convert_model_with_defuser(DeepSeekV2QModel, actual, cleanup_original=True)
-    wrapper = DeepSeekV2QModel(actual, quantized=False, quantize_config=QuantizeConfig())
+    wrapper = DeepSeekV2QModel(actual, quantized=False, quantization=QuantizeConfig())
     simple = {
         name.split(":", 1)[0]
         for subset in wrapper.simple_layer_modules(actual.config, wrapper.quantize_config)
@@ -836,7 +836,7 @@ def test_public_quantization_shell_materializes_exact_checkpoint_weights(tmp_pat
     path = tmp_path / "lazy"
     save_checkpoint(path, original, malicious=True)
     wrapped = GPTQModel.load(
-        str(path), quant=QuantizeConfig(placement=PlacementConfig(device="cpu"), group_size=-1, offload=OffloadConfig(enabled=True)),
+        str(path), quantization=QuantizeConfig(placement=PlacementConfig(device="cpu"), group_size=-1, offload=OffloadConfig(enabled=True)),
         dtypes=DtypeConfig(compute=torch.float32),
     )
     assert wrapped.checkpoint_source is not None
@@ -899,7 +899,7 @@ def test_ambiguous_or_unsupported_configuration_rejected(overrides, match):
 def test_actual_awq_plain_quantization_reaches_all_decoder_linears(layer_index):
     hf_model = model()
     _convert_model_with_defuser(DeepSeekV2QModel, hf_model, cleanup_original=True)
-    wrapper = DeepSeekV2QModel(hf_model, quantized=False, quantize_config=QuantizeConfig())
+    wrapper = DeepSeekV2QModel(hf_model, quantized=False, quantization=QuantizeConfig())
     processor = AWQProcessor(tokenizer=None, qcfg=AWQConfig(placement=PlacementConfig(device="cpu"), group_size=-1),
                              calibration=CalibrationConfig(), gptq_model=wrapper, model=hf_model)
     processor.draw_progress = lambda *a, **kw: None

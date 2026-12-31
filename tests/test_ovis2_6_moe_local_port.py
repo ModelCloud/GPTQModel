@@ -352,7 +352,7 @@ def test_public_missing_post_ln_corrupt_payload_repair_retry(definition, config_
         fallback=None,
         offload=OffloadConfig(enabled=offload, path=str(tmp_path / 'offload')),
     )
-    loaded = GPTQModel.load(str(tmp_path), quant=qcfg, **options)
+    loaded = GPTQModel.load(str(tmp_path), quantization=qcfg, **options)
     if offload:
         loaded.pre_quantize_generate_hook_start()
         loaded.quantize(
@@ -386,7 +386,7 @@ def test_public_image_calibrated_scaled_awq_pack_infer_two_reloads(definition, c
         offload=OffloadConfig(enabled=offload, path=str(tmp_path / 'offload')),
     )
     loaded = GPTQModel.load(
-        str(source), quant=qcfg, backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16), attn=EagerAttn()
+        str(source), quantization=qcfg, backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16), attn=EagerAttn()
     )
     # Image assets drive actual processor patchification and multimodal capture.
     image = Image.fromarray(np.arange(48, dtype=np.uint8).reshape(4, 4, 3))

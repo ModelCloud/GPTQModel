@@ -89,7 +89,7 @@ def quantized_checkpoint(tmp_path_factory):
 
     model = GPTQModel.load(
         str(truncated),
-        quant=GPTQConfig(
+        quantization=GPTQConfig(
             bits=4,
             group_size=128,
             placement=PlacementConfig(device="cpu"),

@@ -184,7 +184,7 @@ def test_omni_lm_head_quantize_save_reload(tiny_omni_checkpoint, tmp_path, metho
         format=FORMAT.GPTQ, dynamic=dynamic,
     )
     model = GPTQModel.load(
-        str(tiny_omni_checkpoint), quant=qcfg, backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16),
+        str(tiny_omni_checkpoint), quantization=qcfg, backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16),
     )
     inputs = {"input_ids": torch.arange(4, 36).unsqueeze(0), "attention_mask": torch.ones(1, 32, dtype=torch.long)}
     model.quantize(CalibrationConfig(dataset=[inputs]), backend=BACKEND.TORCH)
@@ -223,7 +223,7 @@ def test_omni_lm_head_quantize_save_reload(tiny_omni_checkpoint, tmp_path, metho
 def test_omni_lm_head_rejects_shared_weights(tiny_omni_checkpoint, method):
     config_cls = QuantizeConfig if method == "gptq" else RTNConfig
     qcfg = config_cls(bits=4, group_size=32, lm_head=True, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=False))
-    model = GPTQModel.load(str(tiny_omni_checkpoint), quant=qcfg, backend=BACKEND.TORCH)
+    model = GPTQModel.load(str(tiny_omni_checkpoint), quantization=qcfg, backend=BACKEND.TORCH)
     embedding = thinker_text_model(model.model).token_embedding
     assert not embedding.weight.is_meta
     model.model.thinker.lm_head.weight = embedding.weight
@@ -257,7 +257,7 @@ def test_omni_saved_checkpoint_uses_source_hf_layout(tiny_omni_checkpoint, tmp_p
         bits=4, group_size=32, desc_act=False, lm_head=False, placement=PlacementConfig(device="cpu"), format=FORMAT.GPTQ,
     )
     model = GPTQModel.load(
-        str(tiny_omni_checkpoint), quant=qcfg, backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16),
+        str(tiny_omni_checkpoint), quantization=qcfg, backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16),
     )
     inputs = {"input_ids": torch.arange(4, 36).unsqueeze(0), "attention_mask": torch.ones(1, 32, dtype=torch.long)}
     model.quantize(CalibrationConfig(dataset=[inputs]), backend=BACKEND.TORCH)
@@ -362,7 +362,7 @@ def test_omni_save_copies_speaker_dictionary(tiny_omni_checkpoint, tmp_path, met
         bits=4, group_size=32, desc_act=False, lm_head=False, placement=PlacementConfig(device="cpu"), format=FORMAT.GPTQ,
     )
     model = GPTQModel.load(
-        str(tiny_omni_checkpoint), quant=qcfg, backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16),
+        str(tiny_omni_checkpoint), quantization=qcfg, backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16),
     )
     inputs = {"input_ids": torch.arange(4, 36).unsqueeze(0), "attention_mask": torch.ones(1, 32, dtype=torch.long)}
     model.quantize(CalibrationConfig(dataset=[inputs]), backend=BACKEND.TORCH)
@@ -398,7 +398,7 @@ def test_omni_load_fails_loudly_on_unmapped_checkpoint_keys(tiny_omni_checkpoint
 
     qcfg = RTNConfig(bits=4, group_size=32, desc_act=False, lm_head=False, placement=PlacementConfig(device="cpu"), format=FORMAT.GPTQ)
     model = GPTQModel.load(
-        str(tiny_omni_checkpoint), quant=qcfg, backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16),
+        str(tiny_omni_checkpoint), quantization=qcfg, backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16),
     )
     inputs = {"input_ids": torch.arange(4, 36).unsqueeze(0), "attention_mask": torch.ones(1, 32, dtype=torch.long)}
     model.quantize(CalibrationConfig(dataset=[inputs]), backend=BACKEND.TORCH)
@@ -425,7 +425,7 @@ def test_omni_load_accepts_runtime_layout_checkpoint_keys(tiny_omni_checkpoint, 
 
     qcfg = RTNConfig(bits=4, group_size=32, desc_act=False, lm_head=False, placement=PlacementConfig(device="cpu"), format=FORMAT.GPTQ)
     model = GPTQModel.load(
-        str(tiny_omni_checkpoint), quant=qcfg, backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16),
+        str(tiny_omni_checkpoint), quantization=qcfg, backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16),
     )
     inputs = {"input_ids": torch.arange(4, 36).unsqueeze(0), "attention_mask": torch.ones(1, 32, dtype=torch.long)}
     model.quantize(CalibrationConfig(dataset=[inputs]), backend=BACKEND.TORCH)

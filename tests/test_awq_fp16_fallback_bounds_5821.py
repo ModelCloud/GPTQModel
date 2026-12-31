@@ -154,7 +154,7 @@ def test_public_quantize_stdclip_fallback_on_large_finite_fp16(tmp_path):
             offload=OffloadConfig(enabled=False),
             fallback=Fallback(strategy=strategy, threshold=4096),
         )
-        model = GPTQModel.load(str(tmp_path), quant=qcfg, dtypes=DtypeConfig(compute=torch.float16), backend=BACKEND.AWQ_TORCH)
+        model = GPTQModel.load(str(tmp_path), quantization=qcfg, dtypes=DtypeConfig(compute=torch.float16), backend=BACKEND.AWQ_TORCH)
         model.quantize(calibration, backend=BACKEND.AWQ_TORCH)
         return model
 

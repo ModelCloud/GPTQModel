@@ -119,7 +119,7 @@ def test_plain_quantization_round_trip_and_generate(tmp_path, quantizer):
 
     model = GPTQModel.load(
         str(source),
-        quant=quantize_config,
+        quantization=quantize_config,
         dtypes=DtypeConfig(compute=torch.float16),
         backend=backend,
         attn=EagerAttn(),

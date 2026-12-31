@@ -91,7 +91,7 @@ def _calibration(rows: int = 8, length: int = 32):
 def _load(model_dir: str, *, offload: bool) -> GPTQModel:
     return GPTQModel.load(
         model_dir,
-        quant=EXL3Config(
+        quantization=EXL3Config(
             bits=4,
             placement=PlacementConfig(device="cuda:0"),
             offload=OffloadConfig(enabled=offload),

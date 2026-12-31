@@ -89,7 +89,7 @@ def audit(model_type):
     plan = ModulePlan.from_tree(definition.module_tree)
     entries = [
         entry
-        for block in definition.simple_layer_modules(model_config=config, quantize_config=QC)
+        for block in definition.simple_layer_modules(model_config=config, quantization=QC)
         for entry in block
     ]
     matchers = _matchers(entries)

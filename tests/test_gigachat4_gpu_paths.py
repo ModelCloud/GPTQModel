@@ -178,7 +178,7 @@ def test_gpu_quantization_pack_save_reload_forward_generate(
 
     wrapper = GPTQModel.load(
         str(source_dir),
-        quant=qcfg,
+        quantization=qcfg,
         backend=BACKEND.TORCH,
         dtypes=DtypeConfig(compute=torch.float16),
     )

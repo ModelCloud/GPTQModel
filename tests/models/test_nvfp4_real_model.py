@@ -134,7 +134,7 @@ def _packed_state(model):
 def _quantize_and_save(model_id, load_kwargs, qcfg, calibration, input_ids, saved):
     model = GPTQModel.load(
         model_id,
-        quant=qcfg,
+        quantization=qcfg,
         placement=PlacementConfig(device="cuda"),
         dtypes=DtypeConfig(compute=DTYPE),
         backend=BACKEND.NVFP4_TORCH,

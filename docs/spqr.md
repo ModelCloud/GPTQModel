@@ -218,7 +218,7 @@ def quantize_spqr(
         outlier_relative_threshold=0.2,
         simplified_outliers=False,
     )
-    model = GPTQModel.load(dense_path, quant=qcfg)
+    model = GPTQModel.load(dense_path, quantization=qcfg)
     model.quantize(
         CalibrationConfig(dataset=calibration_rows, batch_size=1),
         backend=BACKEND.SPQR_TORCH,
