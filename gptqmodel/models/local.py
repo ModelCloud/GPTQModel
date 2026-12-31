@@ -329,6 +329,10 @@ def local_model_loader_for_config(payload):
         from .definitions.dpt import dpt_definition
 
         return dpt_definition(payload.get("architectures")).loader
+    if payload.get("model_type") == "data2vec-audio":
+        from .definitions.data2vec_audio import data2vec_audio_definition
+
+        return data2vec_audio_definition(payload.get("architectures")).loader
     if payload.get("model_type") == "data2vec-vision":
         from .definitions.data2vec_vision import data2vec_vision_definition
 
