@@ -21,6 +21,7 @@ from gptqmodel import (
     HubConfig,
     OffloadConfig,
     PlacementConfig,
+    SaveConfig,
     ShardConfig,
 )
 from gptqmodel.models.definitions.kosmos25 import Kosmos25QModel
@@ -220,7 +221,7 @@ def checkpoint(tmp_path):
         "image_to_text_projection.query_embeddings": "image_to_text_projection.latent_query",
     }
     source = {names.get(name, name): value for name, value in model.state_dict().items() if name != "lm_head.weight"}
-    model.save(root, state_dict=source, shard=ShardConfig(layout="flat", max_shard_size=20000))
+    model.save(root, state_dict=source, config=SaveConfig(shard=ShardConfig(layout="flat", max_shard_size=20000)))
     return root, model
 
 

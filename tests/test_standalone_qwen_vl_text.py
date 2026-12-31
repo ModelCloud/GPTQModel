@@ -24,7 +24,7 @@ from gptqmodel.utils.load_policy import PlacementConfig
     ids=lambda case: "-".join(case),
 )
 def packed(tmp_path_factory, request):
-    from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, EagerAttn, GPTQModel, ShardConfig
+    from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, EagerAttn, GPTQModel, SaveConfig, ShardConfig
     from gptqmodel.models.ports.native.qwen2_5_vl.configuration_qwen2_5_vl import Qwen2_5_VLTextConfig
     from gptqmodel.models.ports.native.qwen2_5_vl.modeling_qwen2_5_vl import Qwen2_5_VLTextModel
     from gptqmodel.models.ports.native.qwen2_vl.configuration_qwen2_vl import Qwen2VLTextConfig
@@ -59,7 +59,7 @@ def packed(tmp_path_factory, request):
         # Hold the head dimension constant while exercising multiple activation-order groups.
         options.update(hidden_size=64, num_attention_heads=8, num_key_value_heads=4)
     model = cls(config(**options)).half().eval()
-    model.save(root / "source", shard=ShardConfig(layout="flat", max_shard_size="24KB"))
+    model.save(root / "source", config=SaveConfig(shard=ShardConfig(layout="flat", max_shard_size="24KB")))
     save_tokenizer(root / "source")
     if mode == "calibrated":
         from gptqmodel_torch.checkpoint import checkpoint_tensors

@@ -33,9 +33,9 @@ def _save_model(model, dst, *, max_shard_size, save_original_format=None, state_
         model.save_pretrained(dst, **kwargs)
         return
 
-    from gptqmodel.reshard import ShardConfig
+    from gptqmodel.reshard import SaveConfig, ShardConfig
 
-    kwargs = {"shard": ShardConfig(layout="flat", max_shard_size=max_shard_size)}
+    kwargs = {"config": SaveConfig(shard=ShardConfig(layout="flat", max_shard_size=max_shard_size))}
     if save_original_format is not None:
         kwargs["save_original_format"] = save_original_format
     if state_dict is not None:

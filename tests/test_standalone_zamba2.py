@@ -8,7 +8,7 @@ import json
 import pytest
 import torch
 
-from gptqmodel import ShardConfig
+from gptqmodel import SaveConfig, ShardConfig
 from gptqmodel_torch import KVCacheConfig, RadixConfig
 from tests.test_standalone_llama import _worker
 
@@ -38,7 +38,7 @@ def packed_zamba2(request, tmp_path_factory):
                 value.normal_(0.0, 0.13)
     root = tmp_path_factory.mktemp("zamba2")
     dense = root / "dense"
-    model.save(dense, shard=ShardConfig(layout="flat", max_shard_size="64KB"), save_original_format=False)
+    model.save(dense, config=SaveConfig(shard=ShardConfig(layout="flat", max_shard_size="64KB")), save_original_format=False)
     options = json.loads((dense / "config.json").read_text())
     options["auto_map"] = {"AutoModelForCausalLM": "never.Import"}
     (dense / "config.json").write_text(json.dumps(options))

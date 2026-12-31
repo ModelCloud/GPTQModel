@@ -18,7 +18,7 @@ from tests.test_standalone_llama import _worker, compare_decoding
     ids=["text-awq", "image-awq", "text-gptqv2", "image-gptqv2"],
 )
 def checkpoint(request, tmp_path_factory):
-    from gptqmodel import ShardConfig
+    from gptqmodel import SaveConfig, ShardConfig
     from gptqmodel.models.ports.native.mllama.configuration_mllama import (
         MllamaConfig,
         MllamaTextConfig,
@@ -68,7 +68,7 @@ def checkpoint(request, tmp_path_factory):
                 value.fill_(0.8)
             if name.startswith("model.multi_modal_projector"):
                 value.normal_(std=0.2)
-    model.half().eval().save(source, shard=ShardConfig(layout="flat", max_shard_size="24KB"))
+    model.half().eval().save(source, config=SaveConfig(shard=ShardConfig(layout="flat", max_shard_size="24KB")))
     write_tokenizer(source)
     if family == "image":
         serialized = json.loads((source / "model.safetensors.index.json").read_text())["weight_map"]

@@ -11,7 +11,7 @@ import pytest
 import torch
 from safetensors import safe_open
 
-from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, OffloadConfig, PlacementConfig
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, OffloadConfig, PlacementConfig, SaveConfig
 from gptqmodel.nn_modules.qlinear.gptvq import GPTVQLinear
 from gptqmodel.quantization.config import GPTVQConfig
 from gptqmodel.quantization.gptvq_codec import GPTVQ_GROUP_BYTES, GPTVQ_GROUP_SIZE
@@ -85,7 +85,7 @@ def test_gptvq_tiny_model_quantize_save_reload(tmp_path, device):
     output_dir = tmp_path / "quantized"
     model.save(
         str(output_dir),
-        meta={"layout_version": "caller-value", "description": "GPTVQ fixture"},
+        config=SaveConfig(meta={"layout_version": "caller-value", "description": "GPTVQ fixture"}),
     )
 
     payload = json.loads((output_dir / "config.json").read_text())

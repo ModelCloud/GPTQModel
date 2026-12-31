@@ -13,7 +13,16 @@ from safetensors.torch import save_file
 from tokenizers import Tokenizer
 from tokenizers.models import WordLevel
 
-from gptqmodel import DtypeConfig, GPTQModel, HubConfig, OffloadConfig, PlacementConfig, RemoteCodeConfig, ShardConfig
+from gptqmodel import (
+    DtypeConfig,
+    GPTQModel,
+    HubConfig,
+    OffloadConfig,
+    PlacementConfig,
+    RemoteCodeConfig,
+    SaveConfig,
+    ShardConfig,
+)
 from gptqmodel.models.definitions.deepseek_v41_flash import DeepSeekV41FlashQModel
 from gptqmodel.models.ports.deepseek_v41_flash.attention import V41AttnState
 from gptqmodel.models.ports.deepseek_v41_flash.modeling import DeepSeekV41FlashForCausalLM
@@ -620,7 +629,7 @@ def test_v41_gptq_export_preserves_engram_and_mtp(v41_checkpoint, tmp_path):
             assert not projection.training, path
 
     output = tmp_path / "gptq"
-    wrapped.save(output, shard=ShardConfig(layout="flat", max_shard_size=11000))
+    wrapped.save(output, config=SaveConfig(shard=ShardConfig(layout="flat", max_shard_size=11000)))
     source_map = json.loads((v41_checkpoint / "model.safetensors.index.json").read_text())["weight_map"]
     saved_map = json.loads((output / "model.safetensors.index.json").read_text())["weight_map"]
     for name in source_map:
@@ -730,7 +739,7 @@ def test_v41_q4nx_selected_projection_quantization(v41_checkpoint, tmp_path, mon
         torch.testing.assert_close(layer(x), expected, atol=2e-3, rtol=2e-3)
 
     output = tmp_path / "exl3"
-    wrapped.save(output, shard=ShardConfig(layout="flat", max_shard_size=30000))
+    wrapped.save(output, config=SaveConfig(shard=ShardConfig(layout="flat", max_shard_size=30000)))
     serialized = json.loads((output / "model.safetensors.index.json").read_text(encoding="utf-8"))["weight_map"]
     reloaded = GPTQModel.load(output, placement=PlacementConfig(device="cpu"))
     assert reloaded.quantized and reloaded.quantize_config.codebook == "q4nx"
@@ -878,7 +887,7 @@ def test_v41_q4nx_indexed_projection_load_save(v41_checkpoint, tmp_path):
     assert isinstance(mlp.experts[0].gate, ExllamaV3TorchLinear)
     assert mlp.experts[0].up.fp4
     output = tmp_path / "q4nx"
-    model.save(output, shard=ShardConfig(layout="flat", max_shard_size=11000))
+    model.save(output, config=SaveConfig(shard=ShardConfig(layout="flat", max_shard_size=11000)))
     restored = GPTQModel.load(output, placement=PlacementConfig(device="cpu"), backend="exl3_torch")
     for name, source in tensors.items():
         module, _, leaf = name.rpartition(".")

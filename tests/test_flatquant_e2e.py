@@ -11,7 +11,7 @@ import pytest
 import torch
 from safetensors import safe_open
 
-from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, OffloadConfig, PlacementConfig
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, OffloadConfig, PlacementConfig, SaveConfig
 from gptqmodel.looper.flatquant_processor import FlatQuantProcessor
 from gptqmodel.nn_modules.qlinear.flatquant import FlatQuantLinear
 from gptqmodel.quantization import flatquant_codec as codec
@@ -108,7 +108,7 @@ def test_flatquant_tiny_model_quantize_save_reload(tmp_path, a_bits):
     assert torch.isfinite(before).all()
 
     output_dir = tmp_path / "quantized"
-    model.save(str(output_dir), meta={"description": "FlatQuant fixture"})
+    model.save(str(output_dir), config=SaveConfig(meta={"description": "FlatQuant fixture"}))
 
     payload = json.loads((output_dir / "config.json").read_text())
     quantization = payload["quantization_config"]

@@ -31,7 +31,7 @@ from gptqmodel.models.ports.qianfan_ocr.modeling import QianfanOCRForConditional
 from gptqmodel.models.ports.qianfan_ocr.processing import QianfanOCRProcessor
 from gptqmodel.models.ports.runtime import TokenizersBackend
 from gptqmodel.nn_modules.qlinear import BaseQuantLinear
-from gptqmodel.reshard import ShardConfig
+from gptqmodel.reshard import SaveConfig, ShardConfig
 from gptqmodel_torch.defusing import get_checkpoint_conversion_mapping
 from tests.tiny_tokenizer import write_tiny_tokenizer
 
@@ -115,7 +115,7 @@ def checkpoint(tmp_path):
     )
     for source in released_keys:
         weights[source] = weights.pop(checkpoint_key(source))
-    model.save(tmp_path, state_dict=weights, shard=ShardConfig(layout="flat", max_shard_size="24KB"))
+    model.save(tmp_path, state_dict=weights, config=SaveConfig(shard=ShardConfig(layout="flat", max_shard_size="24KB")))
 
     config_path = tmp_path / "config.json"
     fields = json.loads(config_path.read_text())

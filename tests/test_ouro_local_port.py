@@ -18,6 +18,7 @@ from gptqmodel import (
     OffloadConfig,
     PlacementConfig,
     RemoteCodeConfig,
+    SaveConfig,
     ShardConfig,
 )
 from gptqmodel.models.definitions.ouro import OuroQModel
@@ -254,7 +255,7 @@ def test_padded_cache_continuation_generation_and_safetensors(tmp_path, dtype, b
         assert torch.equal(greedy, manual)
         for cycle in range(2):
             path = tmp_path / str(cycle)
-            model.save(path, shard=ShardConfig(layout="flat", max_shard_size="20KB"))
+            model.save(path, config=SaveConfig(shard=ShardConfig(layout="flat", max_shard_size="20KB")))
             assert list(path.glob("*.safetensors")) and not list(path.glob("*.bin"))
             loaded = OuroQModel.loader.load(path, dtype=dtype, attn_implementation=backend).eval()
             for key, value in model.state_dict().items():

@@ -7,7 +7,7 @@ import pytest
 import torch
 from datashoal import SafeTensors
 
-from gptqmodel import ShardConfig
+from gptqmodel import SaveConfig, ShardConfig
 from gptqmodel_torch import BatchingConfig
 from tests.test_musicgen_dispatch import _model
 from tests.test_standalone_beam import unpack_weights
@@ -31,7 +31,7 @@ def test_packed_musicgen_conditioning_and_dispatch(tmp_path, melody, fmt, channe
     reference = _model(melody, channels)
     source = tmp_path / "source"
     if melody:
-        reference.save(source, shard=ShardConfig(layout="flat", max_shard_size="32KB"))
+        reference.save(source, config=SaveConfig(shard=ShardConfig(layout="flat", max_shard_size="32KB")))
         convert = quantize_checkpoint
     else:
         source.mkdir()
@@ -135,7 +135,7 @@ def test_sequential_musicgen_calibration(tmp_path, melody):
     torch.manual_seed(41)
     reference = _model(melody)
     source = tmp_path / "source"
-    reference.save(source, shard=ShardConfig(layout="flat", max_shard_size="32KB"))
+    reference.save(source, config=SaveConfig(shard=ShardConfig(layout="flat", max_shard_size="32KB")))
     samples = [
         {"input_ids": torch.randint(32, (4, 6)), "encoder_hidden_states": torch.randn(1, 3, 32)},
         {"input_ids": torch.randint(32, (2, 4, 7)), "encoder_hidden_states": torch.randn(2, 5, 32)},

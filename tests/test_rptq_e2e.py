@@ -11,7 +11,7 @@ import pytest
 import torch
 from safetensors import safe_open
 
-from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, OffloadConfig, PlacementConfig
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, OffloadConfig, PlacementConfig, SaveConfig
 from gptqmodel.nn_modules.qlinear.rptq import RPTQLinear
 from gptqmodel.quantization.config import RPTQConfig
 from gptqmodel.quantization.rptq_codec import LAYOUT_ID, payload_bytes
@@ -98,7 +98,7 @@ def test_rptq_tiny_model_w4a4_dynamic_save_reload(tmp_path, device):
     output_dir = tmp_path / "quantized"
     model.save(
         str(output_dir),
-        meta={"layout_version": "caller-value", "description": "RPTQ fixture"},
+        config=SaveConfig(meta={"layout_version": "caller-value", "description": "RPTQ fixture"}),
     )
 
     payload = json.loads((output_dir / "config.json").read_text())

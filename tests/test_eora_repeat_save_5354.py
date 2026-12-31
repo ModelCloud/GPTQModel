@@ -19,7 +19,7 @@ from safetensors.torch import load_file
 from tokenizers import Tokenizer, models, pre_tokenizers, trainers
 from transformers import LlamaConfig, LlamaForCausalLM, PreTrainedTokenizerFast
 
-from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, PlacementConfig, QuantizeConfig
+from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, PlacementConfig, QuantizeConfig, SaveConfig
 from gptqmodel.adapter.adapter import Lora
 from gptqmodel.models.writer import ModelWriter
 
@@ -124,7 +124,7 @@ def test_eora_quantized_model_saves_twice_with_complete_adapters(tiny_llama_dir,
 
     first_base = tmp_path / "export-1"
     first_adapter = tmp_path / "adapter-1"
-    model.save(str(first_base), eora_dst=str(first_adapter))
+    model.save(str(first_base), config=SaveConfig(eora_dst=str(first_adapter)))
 
     assert (first_base / "model.safetensors").is_file()
     assert (first_adapter / "adapter_config.json").is_file()
@@ -133,7 +133,7 @@ def test_eora_quantized_model_saves_twice_with_complete_adapters(tiny_llama_dir,
 
     second_base = tmp_path / "export-2"
     second_adapter = tmp_path / "adapter-2"
-    model.save(str(second_base), eora_dst=str(second_adapter))
+    model.save(str(second_base), config=SaveConfig(eora_dst=str(second_adapter)))
 
     assert (second_base / "model.safetensors").is_file()
     assert (second_adapter / "adapter_config.json").is_file()
@@ -206,7 +206,7 @@ def test_eora_quantized_model_saves_to_pathlike_directories(tiny_llama_dir, tmp_
     # Adapter written to an explicit `eora_path`.
     second_base = tmp_path / "export-2"
     second_adapter = tmp_path / "adapter-2"
-    model.save(second_base, eora_dst=second_adapter)
+    model.save(second_base, config=SaveConfig(eora_dst=second_adapter))
     assert _adapter_base(second_adapter) == str(second_base)
     second_weights = _adapter_weights(second_adapter)
     assert first_weights.keys() == second_weights.keys()

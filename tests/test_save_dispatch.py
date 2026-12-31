@@ -11,7 +11,15 @@ from safetensors import safe_open
 from safetensors.torch import save_file
 from transformers import LlamaConfig, LlamaForCausalLM
 
-from gptqmodel import CalibrationConfig, DtypeConfig, GPTQModel, PlacementConfig, QuantizeEmbed, ShardConfig
+from gptqmodel import (
+    CalibrationConfig,
+    DtypeConfig,
+    GPTQModel,
+    PlacementConfig,
+    QuantizeEmbed,
+    SaveConfig,
+    ShardConfig,
+)
 from gptqmodel.models.base import BaseQModel
 from gptqmodel.models.writer import _embedding_module_names_for_save
 from gptqmodel.nn_modules.qlinear.torch import TorchQuantEmbeddings
@@ -112,12 +120,12 @@ def test_save_dense_delegates_to_native_writer(tmp_path):
         "a dense model must not be routed to save_quantized"
     )
 
-    result = model.save(dst=str(tmp_path / "dense"), shard=ShardConfig(layout="flat", max_shard_size="1MB"))
+    result = model.save(dst=str(tmp_path / "dense"), config=SaveConfig(shard=ShardConfig(layout="flat", max_shard_size="1MB")))
 
     assert result == "native-result"
     assert calls == {
         "save_dir": str(tmp_path / "dense"),
-        "kwargs": {"shard": ShardConfig(layout="flat", max_shard_size="1MB")},
+        "kwargs": {"config": SaveConfig(shard=ShardConfig(layout="flat", max_shard_size="1MB"))},
     }
 
 
@@ -132,7 +140,7 @@ def test_save_replacement_uses_module_replacement_writer(tmp_path):
     )
 
     model.save(
-        dst=str(tmp_path / "replacement"), quantizer="test-quantizer:1.0"
+        dst=str(tmp_path / "replacement"), config=SaveConfig(quantizer="test-quantizer:1.0")
     )
 
     assert captured["dst"] == str(tmp_path / "replacement")
@@ -149,7 +157,7 @@ def test_save_ordinary_quantized_redirects_to_save_quantized(tmp_path):
         "an ordinary quantized model must not use the module-replacement writer"
     )
 
-    model.save(dst=str(tmp_path / "quantized"), shard=ShardConfig(layout="flat", max_shard_size="2MB"))
+    model.save(dst=str(tmp_path / "quantized"), config=SaveConfig(shard=ShardConfig(layout="flat", max_shard_size="2MB")))
 
     assert captured["dst"] == str(tmp_path / "quantized")
     assert captured["shard"] == ShardConfig(layout="flat", max_shard_size="2MB")
@@ -173,7 +181,7 @@ def test_dense_save_matches_native_writer(
         expected = wrapper.model(input_ids=ids).logits
 
     output = tmp_path / "saved"
-    wrapper.save(dst=output, shard=ShardConfig(layout="flat", max_shard_size="8KB"), meta={"run": "dense"})
+    wrapper.save(dst=output, config=SaveConfig(shard=ShardConfig(layout="flat", max_shard_size="8KB"), meta={"run": "dense"}))
     shards = list(output.glob("*.safetensors"))
     assert len(shards) > 1
     for shard in shards:
@@ -300,11 +308,11 @@ def test_dense_shard_layout_round_trip(tiny_dense, tmp_path, layout):
     wrapper = GPTQModel.load(tiny_dense, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float32))
     output = tmp_path / "export"
     expected = LlamaForCausalLM.from_pretrained(tiny_dense).state_dict()
-    wrapper.save(output, shard=ShardConfig(layout=layout, max_shard_size="8KB"))
+    wrapper.save(output, config=SaveConfig(shard=ShardConfig(layout=layout, max_shard_size="8KB")))
     assert (output / "model.layers.0").is_dir()
     assert (output / "global.safetensors").exists() == (layout == "per_layer_with_single_global")
     restored = LlamaForCausalLM.from_pretrained(output)
     torch.testing.assert_close(restored.state_dict(), expected)
-    wrapper.save(output, shard=ShardConfig(layout="single"))
+    wrapper.save(output, config=SaveConfig(shard=ShardConfig(layout="single")))
     assert list(output.rglob("*.safetensors")) == [output / "model.safetensors"]
     assert not (output / "model.safetensors.index.json").exists()

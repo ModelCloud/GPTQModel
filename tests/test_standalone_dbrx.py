@@ -7,7 +7,7 @@ import json
 import pytest
 import torch
 
-from gptqmodel import ShardConfig
+from gptqmodel import SaveConfig, ShardConfig
 from tests.test_standalone_llama import _worker
 from tests.test_standalone_mixtral import check_packed_moe
 
@@ -37,7 +37,7 @@ def dbrx_sources(tmp_path_factory):
     original = DbrxForCausalLM(
         DbrxConfig(**settings, rope_parameters={"rope_type": "default", "rope_theta": 12000.0})
     ).eval()
-    original.save(root / "dbrx", shard=ShardConfig(layout="flat", max_shard_size="64KB"))
+    original.save(root / "dbrx", config=SaveConfig(shard=ShardConfig(layout="flat", max_shard_size="64KB")))
     save_tokenizer(root / "dbrx")
     return root
 

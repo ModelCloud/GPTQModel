@@ -12,7 +12,7 @@ import pytest
 import torch
 from safetensors import safe_open
 
-from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, OffloadConfig, PlacementConfig
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, OffloadConfig, PlacementConfig, SaveConfig
 from gptqmodel.nn_modules.qlinear.recast import ReCastLinear
 from gptqmodel.quantization.config import ReCastConfig
 
@@ -93,7 +93,7 @@ def test_recast_tiny_model_quantize_save_reload(
     output_dir = tmp_path / "quantized"
     model.save(
         str(output_dir),
-        meta={"layout_version": "caller-value", "description": "ReCast fixture"},
+        config=SaveConfig(meta={"layout_version": "caller-value", "description": "ReCast fixture"}),
     )
 
     payload = json.loads((output_dir / "config.json").read_text())

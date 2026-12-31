@@ -886,12 +886,14 @@ def test_definition_rejections():
             placement=PlacementConfig(device="cpu"),
             backend=BACKEND.MARLIN,
         )
+    from gptqmodel.adapter.adapter import Lora
+
     with pytest.raises(ValueError, match="adapters"):
         GPTQModel.load(
             str(FIXTURES / "1"),
             placement=PlacementConfig(device="cpu"),
             backend="torch",
-            adapter={"name": "lora", "rank": 2, "path": "adapter"},
+            adapter=Lora(rank=2, path="adapter"),
         )
     with pytest.raises(ValueError, match="default load profile"):
         Ernie5_5QModel._load_source(

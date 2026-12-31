@@ -11,7 +11,7 @@ import pytest
 import torch
 from safetensors import safe_open
 
-from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, OffloadConfig, PlacementConfig
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, OffloadConfig, PlacementConfig, SaveConfig
 from gptqmodel.nn_modules.qlinear.kronq import KronQLinear
 from gptqmodel.quantization.config import KronQConfig
 from gptqmodel.quantization.kronq_codec import stored_bpw
@@ -83,7 +83,7 @@ def test_kronq_tiny_model_quantize_save_reload(tmp_path, device):
         before = model.model(input_ids).logits.cpu()
 
     output_dir = tmp_path / "quantized"
-    model.save(str(output_dir), meta={"layout_version": "caller-value", "description": "KronQ fixture"})
+    model.save(str(output_dir), config=SaveConfig(meta={"layout_version": "caller-value", "description": "KronQ fixture"}))
 
     payload = json.loads((output_dir / "config.json").read_text())
     quantization = payload["quantization_config"]

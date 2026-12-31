@@ -7,7 +7,7 @@ import json
 import pytest
 import torch
 
-from gptqmodel import ShardConfig
+from gptqmodel import SaveConfig, ShardConfig
 from tests.port_assets import PORTS, read_port_json
 from tests.test_standalone_llama import compare_decoding, convert_sharded
 
@@ -43,7 +43,7 @@ def packed(tmp_path_factory, request):
                 layer.self_attn.rotary_emb.inv_freq.mul_(1.5 + index)
             if moe:
                 layer.mlp.router.float()
-    model.save(dense, shard=ShardConfig(layout="flat", max_shard_size="35KB"))
+    model.save(dense, config=SaveConfig(shard=ShardConfig(layout="flat", max_shard_size="35KB")))
     save_tokenizer(dense)
     path = dense / "config.json"
     metadata = json.loads(path.read_text())

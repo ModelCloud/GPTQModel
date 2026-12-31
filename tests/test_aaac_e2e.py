@@ -11,7 +11,7 @@ import pytest
 import torch
 from safetensors import safe_open
 
-from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, OffloadConfig, PlacementConfig
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, OffloadConfig, PlacementConfig, SaveConfig
 from gptqmodel.nn_modules.qlinear.aaac import AAACLinear
 from gptqmodel.quantization.config import AAACConfig
 
@@ -101,7 +101,7 @@ def test_aaac_tiny_model_quantize_save_reload(tmp_path, device, mixed_layouts, m
         before = model.model(input_ids).logits.cpu()
 
     output_dir = tmp_path / "quantized"
-    model.save(str(output_dir), meta={"description": "AAAC fixture"})
+    model.save(str(output_dir), config=SaveConfig(meta={"description": "AAAC fixture"}))
 
     payload = json.loads((output_dir / "config.json").read_text())
     quantization = payload["quantization_config"]

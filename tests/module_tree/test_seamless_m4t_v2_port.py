@@ -18,6 +18,7 @@ from gptqmodel import (
     GPTQModel,
     OffloadConfig,
     PlacementConfig,
+    SaveConfig,
     ShardConfig,
 )
 from gptqmodel.models.definitions.seamless_m4t_v2 import SeamlessM4Tv2QModel
@@ -133,7 +134,7 @@ def checkpoint(tmp_path):
     weights.pop("lm_head.weight")
     for branch in ("text_encoder", "t2u_model", "vocoder"):
         weights[f"{branch}.weight"] = torch.ones(32, 32)
-    model.save(path, state_dict=weights, shard=ShardConfig(layout="flat", max_shard_size="32KB"))
+    model.save(path, state_dict=weights, config=SaveConfig(shard=ShardConfig(layout="flat", max_shard_size="32KB")))
     assert (path / "model.safetensors.index.json").is_file()
     sidecar = path / "generation_config.json"
     payload = json.loads(sidecar.read_text())

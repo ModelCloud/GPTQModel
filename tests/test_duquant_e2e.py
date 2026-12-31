@@ -11,7 +11,7 @@ import pytest
 import torch
 from safetensors import safe_open
 
-from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, OffloadConfig, PlacementConfig
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, OffloadConfig, PlacementConfig, SaveConfig
 from gptqmodel.looper.duquant_processor import DuQuantProcessor
 from gptqmodel.nn_modules.qlinear.duquant import DuQuantLinear
 from gptqmodel.quantization.config import DuQuantConfig
@@ -106,7 +106,7 @@ def test_duquant_tiny_model_quantize_save_reload(tmp_path, monkeypatch, device, 
     assert torch.isfinite(before).all()
 
     output_dir = tmp_path / "quantized"
-    model.save(str(output_dir), meta={"description": "DuQuant fixture"})
+    model.save(str(output_dir), config=SaveConfig(meta={"description": "DuQuant fixture"}))
 
     payload = json.loads((output_dir / "config.json").read_text())
     quantization = payload["quantization_config"]

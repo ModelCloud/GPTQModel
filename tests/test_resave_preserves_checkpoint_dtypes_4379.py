@@ -20,7 +20,7 @@ from safetensors.torch import load_file, save_file
 from tokenizers import Tokenizer, models, pre_tokenizers, trainers
 from transformers import LlamaConfig, LlamaForCausalLM, PreTrainedTokenizerFast
 
-from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, OffloadConfig, PlacementConfig, ShardConfig
+from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, OffloadConfig, PlacementConfig, SaveConfig, ShardConfig
 from gptqmodel.models.writer import _quantization_config_for_model_config
 from gptqmodel.nn_modules.exllamav3_torch import ExllamaV3TorchLinear
 from gptqmodel.quantization import FORMAT
@@ -278,7 +278,7 @@ def test_rejected_save_options_preserve_existing_checkpoint(tmp_path):
 
     destination = tmp_path / "published"
     model.model.generation_config.eos_token_id = 2
-    model.save(str(destination), shard=ShardConfig(layout="single"), meta={"author": "ModelCloud"})
+    model.save(str(destination), config=SaveConfig(shard=ShardConfig(layout="single"), meta={"author": "ModelCloud"}))
     with safe_open(destination / "model.safetensors", framework="pt") as handle:
         assert handle.metadata()["author"] == "ModelCloud"
     names = ("generation_config.json", "config.json", "quantize_config.json", "model.safetensors")
@@ -294,7 +294,7 @@ def test_rejected_save_options_preserve_existing_checkpoint(tmp_path):
             model.save(str(destination), **invalid)
         assert {name: (destination / name).read_bytes() for name in names} == before
 
-    model.save(str(destination), shard=ShardConfig(layout="single"))
+    model.save(str(destination), config=SaveConfig(shard=ShardConfig(layout="single")))
     assert json.loads((destination / "generation_config.json").read_text())["eos_token_id"] == 17
 
 
@@ -312,7 +312,7 @@ def test_quantized_save_keeps_live_decoder_configuration_shared(tmp_path):
     with torch.inference_mode():
         assert live(ids).cache is not None
     target = tmp_path / "published"
-    model.save(str(target), shard=ShardConfig(layout="single"))
+    model.save(str(target), config=SaveConfig(shard=ShardConfig(layout="single")))
 
     live.config.use_cache = False
     with torch.inference_mode():

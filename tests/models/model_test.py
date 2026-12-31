@@ -129,6 +129,7 @@ from gptqmodel import (  # noqa: E402
     OffloadConfig,
     PlacementConfig,
     RemoteCodeConfig,
+    SaveConfig,
     ShardConfig,
     SinkTokenPolicy,
 )
@@ -1989,7 +1990,7 @@ class ModelTest(unittest.TestCase):
                     os.makedirs(path, exist_ok=True)
                     self.clear_directory(path)
 
-                    model.save(path, shard=self.SHARD)
+                    model.save(path, config=SaveConfig(shard=self.SHARD))
                     self._print_post_quant_artifacts(path)
 
                     if not reload_after_save:

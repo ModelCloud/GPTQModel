@@ -11,7 +11,7 @@ import pytest
 import torch
 from safetensors import safe_open
 
-from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, OffloadConfig, PlacementConfig
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, OffloadConfig, PlacementConfig, SaveConfig
 from gptqmodel.looper.affinequant_processor import AffineQuantProcessor
 from gptqmodel.nn_modules.qlinear.affinequant import AffineQuantLinear
 from gptqmodel.quantization.affinequant_codec import payload_bytes, stored_bpw
@@ -142,7 +142,7 @@ def test_affinequant_tiny_model_quantize_save_reload(tmp_path, sym, use_matrix, 
     assert torch.isfinite(before).all()
 
     output_dir = tmp_path / "quantized"
-    model.save(str(output_dir), meta={"description": "AffineQuant fixture"})
+    model.save(str(output_dir), config=SaveConfig(meta={"description": "AffineQuant fixture"}))
 
     payload = json.loads((output_dir / "config.json").read_text())
     quantization = payload["quantization_config"]
