@@ -360,6 +360,7 @@ MODEL = vendored.MODEL | _entries({
     "mobilevit": "mobilevit.modeling.MobileViTModel",
     "levit": "levit.modeling.LevitModel",
     "swiftformer": "swiftformer.modeling.SwiftFormerModel",
+    "glpn": "glpn.modeling.GLPNModel",
     "segformer": "segformer.modeling.SegformerModel",
     "timesformer": "timesformer.modeling.TimesformerModel",
     "vit_msn": "vit_msn.modeling.ViTMSNModel",

@@ -5,6 +5,8 @@ from ..segformer.checkpoint import checkpoint_key as spatial_key
 
 
 def checkpoint_key(name):
+    if name.startswith("encoder."):
+        return spatial_key(name)
     if name.startswith("glpn.encoder."):
         return spatial_key("segformer.encoder." + name.removeprefix("glpn.encoder."))
     if name.startswith("head.head."):

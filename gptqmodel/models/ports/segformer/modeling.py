@@ -165,9 +165,10 @@ class SegformerModel(SegformerBase):
         self.post_init()
 
     @can_return_tuple
-    def forward(self, pixel_values, labels=None, output_hidden_states=False, **kwargs):
+    def forward(self, pixel_values, labels=None, output_hidden_states=None, **kwargs):
+        trace = self.config.output_hidden_states if output_hidden_states is None else output_hidden_states
         features = self.encode(pixel_values, labels)
-        return BaseModelOutput(last_hidden_state=features[-1], hidden_states=features if output_hidden_states else None)
+        return BaseModelOutput(last_hidden_state=features[-1], hidden_states=features if trace else None)
 
 
 class SegformerForSemanticSegmentation(SegformerBase):
