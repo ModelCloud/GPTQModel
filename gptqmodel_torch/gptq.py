@@ -171,8 +171,25 @@ class GPTQLinear(nn.Module):
         return weight
 
     def forward(self, x):
+        if x.ndim == 0 or x.shape[-1] != self.in_features:
+            raise ValueError(
+                f"Expected input with last dimension {self.in_features}, got shape {tuple(x.shape)}."
+            )
+        if x.device != self.qweight.device:
+            raise RuntimeError(
+                f"Expected all tensors to be on the same device, but found {self.qweight.device} and {x.device}."
+            )
         if self.out_features == 0:
-            return torch.empty((*x.shape[:-1], 0), dtype=x.dtype, device=x.device)
+            bias = self.bias
+            if bias is not None and bias.device != x.device:
+                raise RuntimeError(f"Expected bias on the same device as input, but found {bias.device} and {x.device}.")
+            if torch.is_grad_enabled() and (x.requires_grad or (bias is not None and bias.requires_grad)):
+                # Connect gradients using empty operands, without casting or flattening the input.
+                empty_input = x[..., :0]
+                if bias is None:
+                    return empty_input.clone()
+                return empty_input + bias.to(x.dtype)
+            return x.new_empty((*x.shape[:-1], 0))
         # Tile outputs so peak expanded weight memory stays bounded on wide FFNs.
         tile = max(8, 8 * ((2**20 // self.in_features) // 8))
         groups = self.g_idx.long()
