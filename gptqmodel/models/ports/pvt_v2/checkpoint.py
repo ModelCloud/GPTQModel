@@ -3,6 +3,8 @@
 
 
 def checkpoint_key(name):
+    if name.startswith("encoder.layers."):
+        name = "pvt_v2." + name
     if not name.startswith("pvt_v2.encoder.layers."):
         return name
     stage, path = name.removeprefix("pvt_v2.encoder.layers.").split(".", 1)

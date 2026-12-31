@@ -1,6 +1,8 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""Quantize the final PVTv2 classification stage."""
+"""Quantize the final PVTv2 encoder stage."""
+
+from dataclasses import replace
 
 from ...utils.model import MODALITY
 from ..local import LocalModelLoader
@@ -21,3 +23,17 @@ class PvtV2QModel(SegformerQModel):
     require_load_tokenizer = False
     modality = [MODALITY.IMAGE_CLASSIFICATION]
     lm_head = "classifier"
+
+
+class PvtV2FeaturesQModel(PvtV2QModel):
+    loader = replace(PvtV2QModel.loader, model_class="gptqmodel.models.ports.pvt_v2.modeling.PvtV2Model")
+    modality = []
+    lm_head = "encoder.stages.3.norm"
+
+
+def pvt_v2_definition(architectures):
+    if architectures and list(architectures) == ["PvtV2Model"]:
+        return PvtV2FeaturesQModel
+    if architectures and list(architectures) != ["PvtV2ForImageClassification"]:
+        raise ValueError(f"Unsupported PVTv2 architecture: {architectures}")
+    return PvtV2QModel

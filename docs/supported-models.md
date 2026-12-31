@@ -227,7 +227,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [ViT Base](#vit-image-classification), [ViT Base features](#vit-base-features) | `vit` |
 | [ViT Hybrid](#vit-hybrid) | `vit-hybrid` |
 | [PVT Tiny classification and token features](#pvt-tiny) | `pvt` |
-| [PVTv2 B0](#pvtv2-b0) | `pvt_v2` |
+| [PVTv2 B0 classifier and features](#pvtv2-b0) | `pvt_v2` |
 | [SegFormer B0](#segformer-b0), [MiT-B0](#mit-b0), [MiT-B0 features](#mit-b0-features) | `segformer` |
 | [LightGlue SuperPoint](#lightglue-superpoint) | `lightglue` |
 | [MaskFormer Swin Tiny](#maskformer-swin-tiny) | `maskformer` |
@@ -2188,6 +2188,14 @@ Pass `output_hidden_states=True` for all four spatial feature maps.
 
 Load the classifier with `model = GPTQModel.load("OpenGVLab/pvt_v2_b0", device="cpu")`.
 Use `model(**model.processor(image)).logits.argmax(dim=-1)` for class IDs.
+
+For a standalone encoder, copy the release locally and set
+`"architectures": ["PvtV2Model"]` in its `config.json` before loading.
+The loader drops the classifier and keeps the encoder weights. For example,
+`encoder = GPTQModel.load(local_dir, device="cpu")` followed by
+`encoder(**encoder.processor(image)).last_hidden_state` returns a
+`[1, 256, 7, 7]` spatial feature map. The packed checkpoint preserves
+the encoder selection.
 
 For calibration, use batches from `model.processor(image)`. GPTQ and plain AWQ
 pack the 12 attention and MLP projections in the last two blocks. The first
