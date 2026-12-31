@@ -15,6 +15,7 @@ from gptqmodel import (
     Flash4Attn,
     GPTQConfig,
     GPTQModel,
+    IterativeGPTQConfig,
     KVCacheConfig,
     RTNConfig,
 )
@@ -135,3 +136,24 @@ def test_mps_ordinal_outside_visible_range(monkeypatch):
     report = GPTQModel.compatibility("llama", device="mps:1", backend="torch")
     assert report.selected_kernel is None
     assert report.issues[0].component == "device"
+
+
+@pytest.mark.parametrize("per_layer", [False, True])
+def test_iterative_storage_validation_precedes_kernel_selection(per_layer):
+    option = IterativeGPTQConfig()
+    dynamic = {".*q_proj": {"sym": False}}
+    if per_layer:
+        dynamic[".*k_proj"] = {"iterative": option}
+    recipe = GPTQConfig(bits=4, iterative=None if per_layer else option, dynamic=dynamic)
+    report = GPTQModel.compatibility("llama", quantization=recipe, backend="torch", device="cpu")
+    assert report.selected_kernel is None
+    assert report.issues[0].component == "quantization"
+    assert "dynamic sym overrides" in report.issues[0].reason
+
+
+def test_iterative_mirror_compatibility_preserves_initialization():
+    recipe = GPTQConfig(bits=4, iterative=IterativeGPTQConfig(mode="mirror"))
+    report = GPTQModel.compatibility("llama", quantization=recipe, backend="torch", device="cpu")
+    assert report.compatible, report.explain()
+    assert report.selected_kernel is TorchLinear
+    assert recipe.sym and not recipe.iterative_gptq_storage_config().sym
