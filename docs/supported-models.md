@@ -246,7 +246,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [CvT-13](#cvt-13) | `cvt` |
 | [LeViT-128S](#levit-128s) | `levit` |
 | [MobileViT XX-Small](#mobilevit-xx-small), [DeepLabV3 MobileViT Small](#deeplabv3-mobilevit-small) | `mobilevit` |
-| [Swin Tiny](#swin-tiny), [Swin Base SimMIM](#swin-base-simmim) | `swin` |
+| [Swin Tiny classification and features](#swin-tiny), [Swin Base SimMIM](#swin-base-simmim) | `swin` |
 | [Swin2SR Lightweight](#swin2sr-lightweight) | `swin2sr` |
 | [SwinV2 Tiny](#swinv2-tiny) | `swinv2` |
 | [OWL-ViT Base Patch32](#owl-vit-base-patch32) | `owlvit` |
@@ -1320,6 +1320,14 @@ For calibration, supply a list of processor output dictionaries. GPTQ and plain
 AWQ pack the 12 attention and MLP projections in the two final-stage blocks.
 The patch embedding, earlier stages, relative position tables, norms and
 classification head use dense weights. CPU validation used 4 bits and group size 64.
+
+For standalone features, set `"architectures": ["SwinModel"]` in the
+`config.json` of a local copy of Swin Tiny. Keep the processor and weights
+alongside it. Load the directory with `GPTQModel.load` and run
+`output = model(**model.processor(image))`. For a 224 × 224 image,
+`output.last_hidden_state` contains the 49 normalized 768-dimensional tokens
+in raster order. Their mean is `output.pooler_output`. The same calibration
+and packing policy applies. The standalone export omits the classifier.
 
 ### Swin Base SimMIM
 
