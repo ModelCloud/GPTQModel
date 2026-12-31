@@ -1958,7 +1958,15 @@ class ModuleLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAssignm
             if missing_defaults:
                 self.gptq_model.quantize_config.dynamic = {**missing_defaults, **dynamic}
 
-        include_external_conv1d = self.gptq_model.quantize_config.method in (METHOD.PARO, METHOD.VPTQ)
+        include_external_conv1d = self.gptq_model.quantize_config.method in (
+            METHOD.PARO,
+            METHOD.VPTQ,
+            METHOD.TETRA,
+            METHOD.MACAQ,
+            METHOD.NVFP4,
+            METHOD.CDQUANT,
+            METHOD.RPTQ,
+        )
         if self._resolve_lm_head_quantization():
             lm_head_module = get_module(self.gptq_model.model, key=self.gptq_model.lm_head)
             if get_module(self.gptq_model.model, key=self.gptq_model.lm_head) is None:

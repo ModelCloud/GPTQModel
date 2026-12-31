@@ -22,7 +22,7 @@ from typing import Callable, Dict, Optional, Tuple
 import torch
 from torch.nn import Module
 
-from gptqmodel_torch.conv1d import Conv1D
+from gptqmodel_torch.conv1d import is_conv1d
 
 from ..looper.loop_processor import (
     CalibrationTypes,
@@ -249,7 +249,7 @@ class MacaqProcessor(SharedInputCaptureProcessor):
 
         effective_weight = self._effective_weight(result)
         replay_weight = effective_weight.to(dtype=module.weight.dtype, device=module.weight.device)
-        if isinstance(module.module, Conv1D):
+        if is_conv1d(module.module):
             replay_weight = replay_weight.T.contiguous()
         if self.calculate_w_wq_diff:
             w_wq_diff = module.weight.data.to(torch.float32) - replay_weight.to(torch.float32)
