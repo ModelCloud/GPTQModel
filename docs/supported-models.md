@@ -163,7 +163,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [SeamlessM4T v1 speech-to-text](#seamlessm4t-v1-speech-to-text) | `seamless_m4t` |
 | [SeamlessM4T v2 speech-to-text](#seamlessm4t-v2-speech-to-text) | `seamless_m4t_v2` |
 | [SpeechT5 ASR](#speecht5-asr) | `speecht5` |
-| [Wav2Vec2 encoder](#wav2vec2-encoder), Wav2Vec2 and HuBERT CTC, [Wav2Vec2 keyword spotting](#wav2vec2-keyword-spotting), [HuBERT audio classification](#hubert-audio-classification) | `wav2vec2`, `hubert` |
+| [Wav2Vec2 encoder](#wav2vec2-encoder), Wav2Vec2 and HuBERT CTC, [Wav2Vec2 keyword spotting](#wav2vec2-keyword-spotting), [HuBERT frame features](#hubert-frame-features), [HuBERT audio classification](#hubert-audio-classification) | `wav2vec2`, `hubert` |
 | [LASR CTC](#lasr-ctc) | `lasr_ctc` |
 | Wav2Vec2-BERT CTC | `wav2vec2-bert` |
 | Wav2Vec2-Conformer CTC | `wav2vec2-conformer` |
@@ -322,7 +322,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [Granite Speech 5.0 TurboCTC](#granite-speech-50-turboctc) | `granite_speech5_ctc` |
 | [SEW CTC](#sew-ctc) | `sew` |
 | [SEW-D CTC](#sew-d-ctc) | `sew-d` |
-| [WavLM CTC](#wavlm-ctc), [WavLM XVector](#wavlm-xvector), [WavLM frame classification](#wavlm-frame-classification) | `wavlm` |
+| [WavLM encoder](#wavlm-encoder), [WavLM CTC](#wavlm-ctc), [WavLM XVector](#wavlm-xvector), [WavLM frame classification](#wavlm-frame-classification) | `wavlm` |
 | Whisper audio-to-text, standalone decoder and audio classification | `whisper` |
 | T5 and FLAN-T5 | `t5` |
 | mT5 | `mt5` |
@@ -4078,6 +4078,19 @@ frontend, acoustic encoder, and tied token embedding and output head stay
 in floating point. Calibrate with one waveform and `text_target` transcript
 per row, or provide `decoder_input_ids` with processor-prepared waveforms.
 
+### HuBERT frame features
+
+A checkpoint declaring `"architectures": ["HubertModel"]` returns frame
+features in `model(**inputs).last_hidden_state` with shape
+`[batch, frames, hidden_size]`. Use the waveform processor at 16 kHz.
+No tokenizer or transcript is needed.
+
+To extract features from the SUPERB release below, set that architecture in
+a local copy of `config.json` alongside the weights and processor settings.
+The loader accepts the released `hubert.` prefix and ignores the emotion
+head. GPTQ and plain AWQ pack six projections per block and save a standalone
+encoder with unprefixed keys. Keep the original config for emotion prediction.
+
 ### HuBERT audio classification
 
 [SUPERB HuBERT Base ER](https://huggingface.co/superb/hubert-base-superb-er/tree/bac0e14e92f7f9fd56671c5060e572e883cad667)
@@ -4482,6 +4495,21 @@ waveforms and uses Tokenicer for CTC decoding. GPTQ and plain AWQ pack six
 linears per encoder block. The waveform frontend, position convolutions,
 shared relative position table, per-layer attention gates, and CTC head stay
 dense.
+
+### WavLM encoder
+
+For standalone acoustic features, load a checkpoint whose `config.json`
+declares `"architectures": ["WavLMModel"]`. To use the encoder from
+[Base Plus SV](#wavlm-xvector), set that field in a separate local copy and
+call `model = GPTQModel.load(local_path, convert_bin=True)`. The original
+configuration continues to select the speaker head.
+
+Pass 16 kHz mono waveforms to `inputs = model.processor(waveforms, sampling_rate=16000)`
+and retain the padding mask. `model(**inputs)` returns normalized convolutional
+features in `extract_features` and contextual frames in `last_hidden_state`.
+Calibration uses the same processor batches. GPTQ and plain AWQ pack six
+attention and MLP projections per block. The frontend, shared relative
+position table and per-layer gates stay dense.
 
 ### WavLM XVector
 
