@@ -140,6 +140,40 @@ def test_owned_handoffs_match_public_solver_and_keep_late_guards(monkeypatch):
         )
 
 
+def test_scalar_extractions_do_not_scale_with_output_rows():
+    from torch.utils._python_dispatch import TorchDispatchMode
+
+    class Count(TorchDispatchMode):
+        def __init__(self):
+            self.count = 0
+
+        def __torch_dispatch__(self, func, types, args=(), kwargs=None):
+            if func == torch.ops.aten._local_scalar_dense.default:
+                self.count += 1
+            return func(*args, **(kwargs or {}))
+
+    columns = 128
+    hessian = torch.eye(columns, dtype=torch.float64) * 1.0
+    hessian[:8, :8] *= 1e-6
+    generator = torch.Generator().manual_seed(11890)
+    base = torch.randn((256, columns), generator=generator, dtype=torch.float64) * 1.0
+
+    def run(rows):
+        weight = base[:rows]
+        with Count() as counter:
+            result = osaq_preprocess(weight, hessian, device=weight.device)
+        return counter.count, result
+
+    small_count, small = run(16)
+    large_count, large = run(256)
+
+    assert small.k == large.k == columns
+    assert large_count <= small_count + 32
+    assert large_count < 96
+    torch.testing.assert_close(large.weight[:16], small.weight, atol=1e-10, rtol=1e-10)
+    assert large.max_residual <= 1e-8
+
+
 def test_public_solver_keeps_autograd_path():
     rows, columns = 4, 5
     generator = torch.Generator().manual_seed(1017)

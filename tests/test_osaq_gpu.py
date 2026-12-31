@@ -98,6 +98,46 @@ def test_osaq_gpu_repeats_are_bitwise_deterministic():
     assert first.k == second.k
 
 
+def test_osaq_gpu_scalar_extractions_do_not_scale_with_output_rows():
+    from torch.utils._python_dispatch import TorchDispatchMode
+
+    class Count(TorchDispatchMode):
+        def __init__(self):
+            self.count = 0
+
+        def __torch_dispatch__(self, func, types, args=(), kwargs=None):
+            if (
+                func == torch.ops.aten._local_scalar_dense.default
+                and args[0].is_cuda
+            ):
+                self.count += 1
+            return func(*args, **(kwargs or {}))
+
+    columns = 128
+    device = torch.device("cuda", torch.cuda.current_device())
+    hessian = torch.eye(columns, device=device, dtype=torch.float64)
+    hessian[:8, :8] *= 1e-6
+    generator = torch.Generator().manual_seed(11890)
+    base = torch.randn((256, columns), generator=generator, dtype=torch.float64).to(
+        device
+    )
+
+    def run(rows):
+        weight = base[:rows]
+        with Count() as counter:
+            result = osaq_preprocess(weight, hessian, device=device)
+        return counter.count, result
+
+    small_count, small = run(16)
+    large_count, large = run(256)
+
+    assert small.k == large.k == columns
+    assert large_count <= small_count + 32
+    assert large_count < 96
+    torch.testing.assert_close(large.weight[:16], small.weight, atol=1e-10, rtol=1e-10)
+    assert large.max_residual <= 1e-8
+
+
 def test_gptq_osaq_gpu_quantize_releases_hessian_and_preserves_codes_layout():
     torch.manual_seed(73)
     device = torch.device("cuda:0")
