@@ -1,6 +1,8 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""CvT classification with depthwise convolutional attention projections."""
+"""CvT spatial features and classification with depthwise convolutional attention projections."""
+
+from dataclasses import dataclass
 
 import torch
 from torch import nn
@@ -8,7 +10,7 @@ from torch import nn
 from ..d_fine.encoder import DFineFeedForward, DFineSelfAttn
 from ..model_entry import TypedModelBase
 from ..pp_ocrv5_mobile_rec.modeling import ConvNorm
-from ..runtime import GradientCheckpointingLayer, ImageClassifierOutput, can_return_tuple
+from ..runtime import GradientCheckpointingLayer, ImageClassifierOutput, ModelOutput, can_return_tuple
 from ..runtime import initialization as init
 from ..segformer.modeling import _pixels, _tokens
 from .checkpoint import normalize_checkpoint_state
@@ -87,7 +89,14 @@ class CvtStage(nn.Module):
         return _pixels(tokens, grid), None
 
 
-class CvtForImageClassification(TypedModelBase):
+@dataclass
+class CvtOutput(ModelOutput):
+    last_hidden_state: torch.Tensor | None = None
+    cls_token_value: torch.Tensor | None = None
+    hidden_states: tuple | None = None
+
+
+class CvtBase(TypedModelBase):
     config_class = CvtConfig
     main_input_name = "pixel_values"
     input_modalities = ("image",)
@@ -98,9 +107,6 @@ class CvtForImageClassification(TypedModelBase):
     def __init__(self, config):
         super().__init__(config)
         self.stages = nn.ModuleList(CvtStage(config, i) for i in range(3))
-        self.layernorm = nn.LayerNorm(config.embed_dim[-1])
-        self.classifier = nn.Linear(config.embed_dim[-1], config.num_labels)
-        self.post_init()
 
     def _init_weights(self, module):
         super()._init_weights(module)
@@ -110,15 +116,39 @@ class CvtForImageClassification(TypedModelBase):
     def get_input_embeddings(self):
         return self.stages[0].embedder.projection
 
-    @can_return_tuple
-    def forward(self, pixel_values, output_hidden_states=False, labels=None, **kwargs):
+    def encode(self, pixel_values, output_hidden_states, labels):
         if labels is not None:
-            raise ValueError("CvT supports classifier inference only")
+            raise ValueError("CvT supports inference and activation calibration")
         pixels = pixel_values.to(dtype=self.get_input_embeddings().weight.dtype)
         features = []
         for stage in self.stages:
             pixels, cls = stage(pixels)
             if output_hidden_states:
                 features.append(pixels)
-        logits = self.classifier(self.layernorm(cls))
-        return ImageClassifierOutput(logits=logits, hidden_states=tuple(features) or None)
+        return CvtOutput(last_hidden_state=pixels, cls_token_value=cls[:, None], hidden_states=tuple(features) or None)
+
+
+class CvtModel(CvtBase):
+    _keys_to_ignore_on_load_unexpected = [r"^(classifier|layernorm)\.(weight|bias)$"]
+
+    def __init__(self, config):
+        super().__init__(config)
+        self.post_init()
+
+    @can_return_tuple
+    def forward(self, pixel_values, output_hidden_states=False, labels=None, **kwargs):
+        return self.encode(pixel_values, output_hidden_states, labels)
+
+
+class CvtForImageClassification(CvtBase):
+    def __init__(self, config):
+        super().__init__(config)
+        self.layernorm = nn.LayerNorm(config.embed_dim[-1])
+        self.classifier = nn.Linear(config.embed_dim[-1], config.num_labels)
+        self.post_init()
+
+    @can_return_tuple
+    def forward(self, pixel_values, output_hidden_states=False, labels=None, **kwargs):
+        encoded = self.encode(pixel_values, output_hidden_states, labels)
+        logits = self.classifier(self.layernorm(encoded.cls_token_value[:, 0]))
+        return ImageClassifierOutput(logits=logits, hidden_states=encoded.hidden_states)

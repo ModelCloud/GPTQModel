@@ -420,7 +420,7 @@ from .definitions.vitmatte import VitMatteQModel  # noqa: E402
 from .definitions.vitpose import VitPoseQModel  # noqa: E402
 from .definitions.mobilevit import MobileViTQModel, mobilevit_definition  # noqa: E402
 from .definitions.levit import LevitQModel  # noqa: E402
-from .definitions.cvt import CvtQModel  # noqa: E402
+from .definitions.cvt import CvtFeaturesQModel, CvtQModel  # noqa: E402
 from .definitions.maskformer import MaskFormerQModel  # noqa: E402
 from .definitions.mask2former import Mask2FormerQModel  # noqa: E402
 from .definitions.swin import SwinQModel, swin_definition  # noqa: E402
@@ -1409,6 +1409,9 @@ def select_model_definition(model_type: str, config) -> type:
 
     if model_type == "detr":
         return detr_definition(getattr(config, "architectures", None))
+
+    if model_type == "cvt" and getattr(config, "architectures", None) == ["CvtModel"]:
+        return CvtFeaturesQModel
 
     if model_type == "focalnet" and getattr(config, "architectures", None) == ["FocalNetModel"]:
         return FocalNetFeaturesQModel
