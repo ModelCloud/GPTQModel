@@ -41,6 +41,7 @@ from ._adapter_output import finish_adapter
 from ._checkpoint_layout import macaq_tensor_rules
 from ._compile_support import COMPILE_LEVEL
 from ._numerics import cast_fp64_to_dtype, fp32_epilogue_context, linear_fp32_reduce
+from ._pack_validation import validate_pack_tensor
 from ._runtime_cache import tensor_cache_key
 
 
@@ -57,6 +58,13 @@ _E2M1_MAX = macaq_core.E2M1_MAX_MAGNITUDE
 # are computed eagerly so a compiled graph reads them as Python constants
 # (#5631), the same contract as the AWQ decode-range cache.
 _DECODE_RANGE_DTYPES = (torch.float16, torch.bfloat16)
+
+_MACAQ_SCALE_DTYPES = (
+    (torch.uint8, torch.float8_e8m0fnu)
+    if hasattr(torch, "float8_e8m0fnu")
+    else (torch.uint8,)
+)
+_STANDARD_FLOAT_DTYPES = (torch.float16, torch.bfloat16, torch.float32, torch.float64)
 
 # Match Triton's compile/load error types by name so this module does not
 # depend on Triton's exception layout or import path.
@@ -325,6 +333,50 @@ class MacaqLinear(WeightOnlyQuantLinear):
                     "bias", torch.zeros(self.out_features, dtype=self.compute_dtype, device=device)
                 )
 
+    def _validate_state_values(
+        self,
+        *,
+        w_packed: torch.Tensor,
+        w_scales: torch.Tensor,
+        pre_scale: Optional[torch.Tensor],
+        bh: Optional[torch.Tensor],
+        bias: Optional[torch.Tensor],
+    ) -> None:
+        if w_scales.dtype not in _MACAQ_SCALE_DTYPES:
+            raise ValueError(
+                f"MacaqLinear `{self.name}`: buffer `W_scales` must have dtype uint8 or "
+                f"float8_e8m0fnu, got {w_scales.dtype}."
+            )
+        w_scales_bytes = w_scales if w_scales.dtype == torch.uint8 else w_scales.view(torch.uint8)
+        # E8M0 0xFF is the format's NaN code, not a usable exponent: every
+        # weight in the block decodes to NaN. The buffer holds raw uint8 bytes.
+        if bool((w_scales_bytes == 255).any()):
+            raise ValueError(
+                f"MacaqLinear `{self.name}`: W_scales contains the reserved E8M0 NaN code 255."
+            )
+        if pre_scale is not None:
+            if pre_scale.device.type != "meta" and not bool(
+                (torch.isfinite(pre_scale) & (pre_scale > 0)).all()
+            ):
+                raise ValueError(
+                    f"MacaqLinear `{self.name}`: pre_scale must be finite and positive."
+                )
+        if bh is not None and bh.device.type != "meta":
+            if not bool(torch.isfinite(bh).all()):
+                raise ValueError(f"MacaqLinear `{self.name}`: BH must be finite.")
+            bh_fp32 = bh.to(torch.float32)
+            gram = bh_fp32 @ bh_fp32.T
+            eye = torch.eye(bh_fp32.shape[0], dtype=bh_fp32.dtype, device=bh_fp32.device)
+            tolerance = 1e-3 * math.sqrt(bh_fp32.shape[0])
+            if not bool(((gram - eye).abs().max() <= tolerance).item()):
+                raise ValueError(
+                    f"MacaqLinear `{self.name}`: BH must be orthogonal within "
+                    f"tolerance {tolerance:.3g}."
+                )
+        if bias is not None and bias.device.type != "meta" and not bool(torch.isfinite(bias).all()):
+            raise ValueError(f"MacaqLinear `{self.name}`: bias must be finite.")
+        self._validate_decoded_range_tensors(w_packed, w_scales_bytes)
+
     def _validate_loaded_state(self) -> None:
         groups = self.in_features // self.block_size
         if tuple(self.W_packed.shape) != (self.out_features, self.in_features // 2):
@@ -341,48 +393,29 @@ class MacaqLinear(WeightOnlyQuantLinear):
             raise ValueError(f"MacaqLinear `{self.name}`: unexpected pre_scale shape.")
         if self.BH is not None and tuple(self.BH.shape) != (self.had_block, self.had_block):
             raise ValueError(f"MacaqLinear `{self.name}`: unexpected BH shape.")
-        # E8M0 0xFF is the format's NaN code, not a usable exponent: every
-        # weight in the block decodes to NaN. The buffer holds raw uint8 bytes.
-        if bool((self.W_scales == 255).any()):
-            raise ValueError(
-                f"MacaqLinear `{self.name}`: W_scales contains the reserved E8M0 NaN code 255."
-            )
-        if self.pre_scale is not None:
-            if self.pre_scale.device.type != "meta" and not bool(
-                (torch.isfinite(self.pre_scale) & (self.pre_scale > 0)).all()
-            ):
-                raise ValueError(
-                    f"MacaqLinear `{self.name}`: pre_scale must be finite and positive."
-                )
-        if self.BH is not None and self.BH.device.type != "meta":
-            if not bool(torch.isfinite(self.BH).all()):
-                raise ValueError(f"MacaqLinear `{self.name}`: BH must be finite.")
-            bh = self.BH.to(torch.float32)
-            gram = bh @ bh.T
-            eye = torch.eye(bh.shape[0], dtype=bh.dtype, device=bh.device)
-            tolerance = 1e-3 * math.sqrt(bh.shape[0])
-            if not bool(((gram - eye).abs().max() <= tolerance).item()):
-                raise ValueError(
-                    f"MacaqLinear `{self.name}`: BH must be orthogonal within "
-                    f"tolerance {tolerance:.3g}."
-                )
-        if self.bias is not None and not bool(torch.isfinite(self.bias).all()):
-            raise ValueError(f"MacaqLinear `{self.name}`: bias must be finite.")
-        self._validate_decoded_range()
+        self._validate_state_values(
+            w_packed=self.W_packed,
+            w_scales=self.W_scales,
+            pre_scale=self.pre_scale,
+            bh=self.BH,
+            bias=self.bias,
+        )
 
-    def _validate_decoded_range(self) -> None:
+    def _validate_decoded_range_tensors(
+        self, w_packed: torch.Tensor, w_scales: torch.Tensor
+    ) -> None:
         """Reject packed codes whose FP32 decode overflows to inf or NaN."""
 
         if (
-            self.W_packed.device.type == "meta"
-            or self.W_scales.device.type == "meta"
-            or self.W_packed.numel() == 0
-            or self.W_scales.numel() == 0
+            w_packed.device.type == "meta"
+            or w_scales.device.type == "meta"
+            or w_packed.numel() == 0
+            or w_scales.numel() == 0
         ):
             return
         groups = self.in_features // self.block_size
         scales = macaq_core.decode_mxfp4_scales(
-            self.W_scales, self.out_features, groups
+            w_scales, self.out_features, groups
         )
         magnitudes = torch.tensor(
             macaq_core.E2M1_MAGNITUDE_VALUES,
@@ -392,10 +425,12 @@ class MacaqLinear(WeightOnlyQuantLinear):
         bytes_per_group = self.block_size // 2
         row_bytes = self.in_features // 2
         rows_per_chunk = max(1, (8 << 20) // max(1, row_bytes))
-        packed = self.W_packed[: self.out_features, :row_bytes]
+        packed = w_packed[: self.out_features, :row_bytes]
         for start in range(0, self.out_features, rows_per_chunk):
             stop = min(self.out_features, start + rows_per_chunk)
             chunk = packed[start:stop]
+            if chunk.device != scales.device:
+                chunk = chunk.to(device=scales.device)
             magnitude_code = torch.maximum(chunk & 0x07, (chunk >> 4) & 0x07)
             per_group = magnitude_code.reshape(
                 stop - start, groups, bytes_per_group
@@ -406,6 +441,11 @@ class MacaqLinear(WeightOnlyQuantLinear):
                     f"MacaqLinear `{self.name}`: packed weights decode to "
                     "non-finite values."
                 )
+
+    def _validate_decoded_range(self) -> None:
+        """Reject packed codes whose FP32 decode overflows to inf or NaN."""
+
+        self._validate_decoded_range_tensors(self.W_packed, self.W_scales)
 
     def post_init(self):
         self._validate_loaded_state()
@@ -459,39 +499,136 @@ class MacaqLinear(WeightOnlyQuantLinear):
                 f"MacaqLinear `{self.name}`: source bias does not match the target module "
                 f"(source has bias={bias is not None}, target has bias={self.bias is not None})."
             )
-        if "W_packed" not in self._buffers:
-            device = None if self._buffers else macaq_result.W_packed.device
-            self._allocate_buffers(bias=bias is not None, device=device)
         self.load_quant_result(macaq_result, bias=bias)
 
     @torch.no_grad()
     def load_quant_result(self, result, bias: Optional[torch.Tensor] = None) -> None:
         require_no_forward(self, "load a MACaQ quantization result")
+        context = f"MacaqLinear `{self.name}`"
         if bias is not None and self.bias is None:
             raise ValueError(
-                f"MacaqLinear `{self.name}`: received a bias for a module built without one."
+                f"{context}: received a bias for a module built without one."
             )
-        device = self.W_packed.device
+        if bias is None and self.bias is not None:
+            raise ValueError(
+                f"{context}: buffer `bias` is required for a module built with bias=True."
+            )
+        for field, expected in (
+            ("in_features", self.in_features),
+            ("out_features", self.out_features),
+            ("block_size", self.block_size),
+        ):
+            if hasattr(result, field):
+                actual = getattr(result, field)
+                if isinstance(actual, bool) or not isinstance(actual, int) or actual != expected:
+                    raise ValueError(
+                        f"{context}: `{field}` must be {expected}, got {actual!r}."
+                    )
+
+        groups = self.in_features // self.block_size
+        w_packed = validate_pack_tensor(
+            getattr(result, "W_packed", None),
+            context=context,
+            field="W_packed",
+            shape=(self.out_features, self.in_features // 2),
+            dtype=torch.uint8,
+        )
+        w_scales = validate_pack_tensor(
+            getattr(result, "W_scales", None),
+            context=context,
+            field="W_scales",
+            shape=(self.out_features, groups),
+            dtype=None,
+        )
+        if w_scales.dtype not in _MACAQ_SCALE_DTYPES:
+            raise ValueError(
+                f"{context}: buffer `W_scales` must have dtype uint8 or float8_e8m0fnu, "
+                f"got {w_scales.dtype}."
+            )
+        w_scales_bytes = w_scales if w_scales.dtype == torch.uint8 else w_scales.view(torch.uint8)
+
+        bh = validate_pack_tensor(
+            getattr(result, "BH", None),
+            context=context,
+            field="BH",
+            shape=(self.had_block, self.had_block),
+            dtype=None,
+        )
+        if bh.dtype not in _STANDARD_FLOAT_DTYPES:
+            raise ValueError(
+                f"{context}: buffer `BH` must be standard floating-point, got {bh.dtype}."
+            )
         if self.BH is None:
-            eye = torch.eye(result.BH.shape[0], dtype=result.BH.dtype, device=result.BH.device)
-            if not torch.equal(result.BH, eye):
+            eye = torch.eye(self.had_block, dtype=bh.dtype, device=bh.device)
+            if not torch.equal(bh, eye):
                 raise ValueError(
                     f"MacaqLinear `{self.name}`: `rotation=\"none\"` layer received a rotated result."
                 )
-        if self.pre_scale is None and result.pre_scale is not None:
-            raise ValueError(
-                f"MacaqLinear `{self.name}`: `pre_mode=\"none\"` layer received a D1 pre-scale."
+            bh_prepared: Optional[torch.Tensor] = None
+        else:
+            bh_prepared = bh.detach().to(dtype=self.BH.dtype)
+
+        result_pre_scale = getattr(result, "pre_scale", None)
+        if self.pre_scale is None:
+            if result_pre_scale is not None:
+                raise ValueError(
+                    f"MacaqLinear `{self.name}`: `pre_mode=\"none\"` layer received a D1 pre-scale."
+                )
+            pre_scale_prepared: Optional[torch.Tensor] = None
+        elif result_pre_scale is not None:
+            validate_pack_tensor(
+                result_pre_scale,
+                context=context,
+                field="pre_scale",
+                shape=(self.in_features,),
+                dtype=None,
             )
-        self.W_packed.data.copy_(result.W_packed.to(device=device, dtype=torch.uint8))
-        self.W_scales.data.copy_(result.W_scales.to(device=device).view(torch.uint8))
+            if result_pre_scale.dtype not in _STANDARD_FLOAT_DTYPES:
+                raise ValueError(
+                    f"{context}: buffer `pre_scale` must be standard floating-point, "
+                    f"got {result_pre_scale.dtype}."
+                )
+            pre_scale_prepared = result_pre_scale.detach().to(dtype=self.pre_scale.dtype)
+        else:
+            pre_scale_prepared = None
+
+        if bias is not None:
+            validate_pack_tensor(
+                bias,
+                context=context,
+                field="bias",
+                shape=(self.out_features,),
+                dtype=None,
+            )
+            if bias.dtype not in _STANDARD_FLOAT_DTYPES:
+                raise ValueError(
+                    f"{context}: buffer `bias` must be standard floating-point, got {bias.dtype}."
+                )
+
+        self._validate_state_values(
+            w_packed=w_packed,
+            w_scales=w_scales_bytes,
+            pre_scale=pre_scale_prepared,
+            bh=bh_prepared,
+            bias=bias,
+        )
+
+        if "W_packed" not in self._buffers:
+            alloc_device = (
+                None if any(b is not None for b in self._buffers.values()) else w_packed.device
+            )
+            self._allocate_buffers(bias=self.bias is not None, device=alloc_device)
+        device = self.W_packed.device
+        self.W_packed.data.copy_(w_packed.detach().to(device=device, dtype=torch.uint8))
+        self.W_scales.data.copy_(w_scales_bytes.detach().to(device=device))
         if self.pre_scale is not None:
-            if result.pre_scale is not None:
-                self.pre_scale.data.copy_(result.pre_scale.to(device=device, dtype=self.compute_dtype))
+            if pre_scale_prepared is not None:
+                self.pre_scale.data.copy_(pre_scale_prepared.to(device=device))
             else:
                 # Zero-sample fallback modules skip D1 inside a D1 layout.
                 self.pre_scale.data.fill_(1.0)
         if self.BH is not None:
-            self.BH.data.copy_(result.BH.to(device=device, dtype=self.compute_dtype))
+            self.BH.data.copy_(bh_prepared.to(device=device))
         if bias is not None:
             # Keep the source dtype: an FP32 bias such as -257 is -256 in
             # BF16, and the rounded value no longer cancels the product

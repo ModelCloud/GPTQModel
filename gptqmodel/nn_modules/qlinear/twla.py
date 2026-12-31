@@ -41,10 +41,12 @@ from ..qlinear._numerics import fp32_epilogue_context
 from . import WeightOnlyQuantLinear
 from ._checkpoint_layout import twla_tensor_rules
 from ._compile_support import COMPILE_LEVEL
+from ._pack_validation import validate_pack_tensor
 
 
 # Only these tuning families use the fused launch.
 TWLA_FUSED_FAMILIES = ("ada", "blackwell", "rdna4")
+_STANDARD_FLOAT_DTYPES = (torch.float16, torch.bfloat16, torch.float32, torch.float64)
 
 #: Column tile for the portable dequantization and forward weight builders.
 #: A 4096-wide group previously materialized several full FP32 weight copies
@@ -302,6 +304,74 @@ class TwlaTorchLinear(WeightOnlyQuantLinear):
                 "canonical contiguous groups."
             )
 
+    def _validate_state_values(
+        self,
+        *,
+        qweight: torch.Tensor,
+        scales: torch.Tensor,
+        shifts: torch.Tensor,
+        g_idx: torch.Tensor,
+        twla_l: torch.Tensor,
+        twla_r: torch.Tensor,
+        bias: Optional[torch.Tensor],
+        act_bits: int,
+        act_clip: float,
+    ) -> None:
+        self._validate_group_indices(g_idx)
+        # A 2-bit lane holds the unused code 3 only when both of its bits are
+        # set. Inspect the packed words instead of decoding the full [out, in]
+        # matrix, so corrupt external checkpoints fail here without adding a
+        # device synchronization to the forward path.
+        invalid_words = (qweight & (qweight >> 1) & 0x55555555) != 0
+        if bool(invalid_words.any()):
+            row, column = invalid_words.nonzero()[0].tolist()
+            raise ValueError(
+                f"{type(self).__name__} `{self.name}`: buffer `qweight` stores the unused "
+                f"ternary code 3 (first at word [{row}, {column}]); TWLA checkpoints must "
+                "use codes 0..2 only."
+            )
+        for name, tensor in (
+            ("scales", scales),
+            ("shifts", shifts),
+            ("twla_l", twla_l),
+            ("twla_r", twla_r),
+        ):
+            if tensor.device.type != "meta" and not bool(torch.isfinite(tensor).all()):
+                raise ValueError(
+                    f"{type(self).__name__} `{self.name}`: buffer `{name}` contains "
+                    "non-finite values."
+                )
+        if not math.isfinite(act_clip):
+            raise ValueError(
+                f"{type(self).__name__} `{self.name}`: `act_clip` contains non-finite values."
+            )
+        if bias is not None and bias.device.type != "meta":
+            if not bool(torch.isfinite(bias).all()):
+                raise ValueError(
+                    f"{type(self).__name__} `{self.name}`: buffer `bias` contains "
+                    "non-finite values."
+                )
+        for name, matrix in (("twla_l", twla_l), ("twla_r", twla_r)):
+            if matrix.device.type == "meta":
+                continue
+            matrix = matrix.to(torch.float32)
+            eye = torch.eye(matrix.shape[0], dtype=matrix.dtype, device=matrix.device)
+            gram = matrix @ matrix.T
+            tolerance = 1e-3 * math.sqrt(matrix.shape[0])
+            if not bool(((gram - eye).abs().max() <= tolerance).item()):
+                raise ValueError(
+                    f"{type(self).__name__} `{self.name}`: buffer `{name}` must be "
+                    f"orthogonal within tolerance {tolerance:.3g}."
+                )
+        if self.dim_l * self.dim_r != self.in_features:
+            raise ValueError(
+                f"{type(self).__name__} `{self.name}`: rotation factors do not span in_features."
+            )
+        if act_bits not in (16, 2, 4, 6, 8):
+            raise ValueError(f"{type(self).__name__}: unsupported act_bits={act_bits}.")
+        if not 0.0 < act_clip <= 1.0:
+            raise ValueError(f"{type(self).__name__}: act_clip must be in (0, 1].")
+
     def _validate_loaded_state(self) -> None:
         expected = {
             "qweight": (self.in_features // TRITS_PER_WORD, self.out_features),
@@ -324,50 +394,17 @@ class TwlaTorchLinear(WeightOnlyQuantLinear):
             tensor = getattr(self, name, None)
             if not isinstance(tensor, torch.Tensor) or tensor.numel() != 1:
                 raise ValueError(f"{type(self).__name__} `{self.name}`: `{name}` must be a scalar.")
-        self._validate_group_indices(self.g_idx)
-        # A 2-bit lane holds the unused code 3 only when both of its bits are
-        # set. Inspect the packed words instead of decoding the full [out, in]
-        # matrix, so corrupt external checkpoints fail here without adding a
-        # device synchronization to the forward path.
-        invalid_words = (self.qweight & (self.qweight >> 1) & 0x55555555) != 0
-        if bool(invalid_words.any()):
-            row, column = invalid_words.nonzero()[0].tolist()
-            raise ValueError(
-                f"{type(self).__name__} `{self.name}`: buffer `qweight` stores the unused "
-                f"ternary code 3 (first at word [{row}, {column}]); TWLA checkpoints must "
-                "use codes 0..2 only."
-            )
-        for name in ("scales", "shifts", "twla_l", "twla_r", "act_clip"):
-            tensor = getattr(self, name)
-            if not bool(torch.isfinite(tensor).all()):
-                raise ValueError(
-                    f"{type(self).__name__} `{self.name}`: buffer `{name}` contains "
-                    "non-finite values."
-                )
-        bias = getattr(self, "bias", None)
-        if bias is not None and bias.device.type != "meta":
-            if not bool(torch.isfinite(bias).all()):
-                raise ValueError(
-                    f"{type(self).__name__} `{self.name}`: buffer `bias` contains "
-                    "non-finite values."
-                )
-        for name in ("twla_l", "twla_r"):
-            matrix = getattr(self, name)
-            if matrix.device.type == "meta":
-                continue
-            matrix = matrix.to(torch.float32)
-            eye = torch.eye(matrix.shape[0], dtype=matrix.dtype, device=matrix.device)
-            gram = matrix @ matrix.T
-            tolerance = 1e-3 * math.sqrt(matrix.shape[0])
-            if not bool(((gram - eye).abs().max() <= tolerance).item()):
-                raise ValueError(
-                    f"{type(self).__name__} `{self.name}`: buffer `{name}` must be "
-                    f"orthogonal within tolerance {tolerance:.3g}."
-                )
-        if self.dim_l * self.dim_r != self.in_features:
-            raise ValueError(
-                f"{type(self).__name__} `{self.name}`: rotation factors do not span in_features."
-            )
+        self._validate_state_values(
+            qweight=self.qweight,
+            scales=self.scales,
+            shifts=self.shifts,
+            g_idx=self.g_idx,
+            twla_l=self.twla_l,
+            twla_r=self.twla_r,
+            bias=getattr(self, "bias", None),
+            act_bits=int(self.act_bits.item()),
+            act_clip=float(self.act_clip.item()),
+        )
 
     def post_init(self, **kwargs):
         super().post_init(**kwargs)
@@ -375,10 +412,6 @@ class TwlaTorchLinear(WeightOnlyQuantLinear):
         self._act_bits_int = int(self.act_bits.item())
         self._act_clip_float = float(self.act_clip.item())
         self._kotms_enabled = bool(int(self.twla_enabled.item()))
-        if self._act_bits_int not in (16, 2, 4, 6, 8):
-            raise ValueError(f"{type(self).__name__}: unsupported act_bits={self._act_bits_int}.")
-        if not 0.0 < self._act_clip_float <= 1.0:
-            raise ValueError(f"{type(self).__name__}: act_clip must be in (0, 1].")
 
     def _set_activation_bits(self, bits: int) -> None:
         """Update the per-module activation width after ILA-AMP."""
@@ -407,30 +440,31 @@ class TwlaTorchLinear(WeightOnlyQuantLinear):
         **kwargs,
     ):
         del kwargs
+        require_no_forward(self, "pack TWLA weights")
+        context = f"{type(self).__name__} `{self.name}`"
         if qweight is None:
             raise ValueError("TwlaTorchLinear.pack requires a packed `qweight`.")
         if scales is None or shifts is None or g_idx is None:
             raise ValueError("TwlaTorchLinear.pack requires scales, shifts and g_idx.")
-        require_no_forward(self, "pack TWLA weights")
-        self._validate_group_indices(g_idx)
 
         expects_bias = self._bias_expected
         if expects_bias is None:
             expects_bias = getattr(self, "bias", None) is not None
-        if expects_bias and getattr(linear, "bias", None) is None:
+        linear_bias = getattr(linear, "bias", None)
+        if expects_bias and linear_bias is None:
             raise ValueError(
                 "TwlaTorchLinear.pack: the kernel was built with a bias but the "
                 "source linear has none."
             )
 
         if dim_l is not None:
-            if int(dim_l) != self.dim_l:
+            if isinstance(dim_l, bool) or not isinstance(dim_l, int) or dim_l != self.dim_l:
                 raise ValueError(
                     f"TwlaTorchLinear.pack: dim_l={dim_l} does not match "
                     f"in_features={self.in_features}."
                 )
         if dim_r is not None:
-            if int(dim_r) != self.dim_r:
+            if isinstance(dim_r, bool) or not isinstance(dim_r, int) or dim_r != self.dim_r:
                 raise ValueError(
                     f"TwlaTorchLinear.pack: dim_r={dim_r} does not match "
                     f"in_features={self.in_features}."
@@ -440,29 +474,148 @@ class TwlaTorchLinear(WeightOnlyQuantLinear):
                 "TwlaTorchLinear.pack requires both `left` and `right` rotation "
                 "factors, or neither to use identity defaults."
             )
-        if left is None:
-            left = torch.eye(self.dim_l, dtype=torch.float32)
-            right = torch.eye(self.dim_r, dtype=torch.float32)
         if self.dim_l * self.dim_r != self.in_features:
             raise ValueError("TwlaTorchLinear.pack: rotation dimensions do not span in_features.")
+        if isinstance(act_bits, bool) or not isinstance(act_bits, int):
+            raise ValueError(
+                f"{context}: `act_bits` must be an integer, got {type(act_bits).__name__}."
+            )
+        if isinstance(act_clip, bool) or not isinstance(act_clip, (int, float)):
+            raise ValueError(
+                f"{context}: `act_clip` must be a real number, got {type(act_clip).__name__}."
+            )
+        def _target_float_dtype(name: str, default: torch.dtype) -> torch.dtype:
+            existing = self._buffers.get(name)
+            if isinstance(existing, torch.Tensor) and existing.dtype in _STANDARD_FLOAT_DTYPES:
+                return existing.dtype
+            return default
+
+        target_act_clip_dtype = _target_float_dtype("act_clip", torch.float32)
+        act_clip_float = float(
+            torch.tensor(float(act_clip), dtype=target_act_clip_dtype, device="cpu").item()
+        )
+
+        validate_pack_tensor(
+            qweight,
+            context=context,
+            field="qweight",
+            shape=(self.in_features // TRITS_PER_WORD, self.out_features),
+            dtype=torch.int32,
+        )
+        validate_pack_tensor(
+            scales,
+            context=context,
+            field="scales",
+            shape=(self.num_groups, self.out_features),
+            dtype=None,
+        )
+        if scales.dtype not in _STANDARD_FLOAT_DTYPES:
+            raise ValueError(
+                f"{context}: buffer `scales` must be standard floating-point, got {scales.dtype}."
+            )
+        validate_pack_tensor(
+            shifts,
+            context=context,
+            field="shifts",
+            shape=(self.num_groups, self.out_features),
+            dtype=None,
+        )
+        if shifts.dtype not in _STANDARD_FLOAT_DTYPES:
+            raise ValueError(
+                f"{context}: buffer `shifts` must be standard floating-point, got {shifts.dtype}."
+            )
+        validate_pack_tensor(
+            g_idx,
+            context=context,
+            field="g_idx",
+            shape=(self.in_features,),
+            dtype=torch.int32,
+        )
+        target_scales_dtype = _target_float_dtype("scales", torch.float16)
+        target_shifts_dtype = _target_float_dtype("shifts", torch.float16)
+        target_twla_l_dtype = _target_float_dtype("twla_l", self._rotation_dtype)
+        target_twla_r_dtype = _target_float_dtype("twla_r", self._rotation_dtype)
+        if left is None:
+            twla_l_prepared = torch.eye(
+                self.dim_l, dtype=target_twla_l_dtype, device=qweight.device
+            )
+            twla_r_prepared = torch.eye(
+                self.dim_r, dtype=target_twla_r_dtype, device=qweight.device
+            )
+        else:
+            validate_pack_tensor(
+                left,
+                context=context,
+                field="twla_l",
+                shape=(self.dim_l, self.dim_l),
+                dtype=None,
+            )
+            if left.dtype not in _STANDARD_FLOAT_DTYPES:
+                raise ValueError(
+                    f"{context}: buffer `twla_l` must be standard floating-point, got {left.dtype}."
+                )
+            validate_pack_tensor(
+                right,
+                context=context,
+                field="twla_r",
+                shape=(self.dim_r, self.dim_r),
+                dtype=None,
+            )
+            if right.dtype not in _STANDARD_FLOAT_DTYPES:
+                raise ValueError(
+                    f"{context}: buffer `twla_r` must be standard floating-point, got {right.dtype}."
+                )
+            twla_l_prepared = left.detach().to(dtype=target_twla_l_dtype)
+            twla_r_prepared = right.detach().to(dtype=target_twla_r_dtype)
+
+        bias_prepared: Optional[torch.Tensor] = None
+        if expects_bias:
+            validate_pack_tensor(
+                linear_bias,
+                context=context,
+                field="bias",
+                shape=(self.out_features,),
+                dtype=None,
+            )
+            if linear_bias.dtype not in _STANDARD_FLOAT_DTYPES:
+                raise ValueError(
+                    f"{context}: buffer `bias` must be standard floating-point, "
+                    f"got {linear_bias.dtype}."
+                )
+            target_bias_dtype = _target_float_dtype("bias", linear_bias.dtype)
+            bias_prepared = linear_bias.detach().to(dtype=target_bias_dtype)
+
+        scales_prepared = scales.detach().to(dtype=target_scales_dtype)
+        shifts_prepared = shifts.detach().to(dtype=target_shifts_dtype)
+        self._validate_state_values(
+            qweight=qweight,
+            scales=scales_prepared,
+            shifts=shifts_prepared,
+            g_idx=g_idx,
+            twla_l=twla_l_prepared,
+            twla_r=twla_r_prepared,
+            bias=bias_prepared,
+            act_bits=act_bits,
+            act_clip=act_clip_float,
+        )
 
         if expects_bias and getattr(self, "bias", None) is None:
             with torch.inference_mode(False):
-                self.register_buffer("bias", linear.bias.detach().clone())
+                self.register_buffer("bias", bias_prepared.clone())
         self._allocate_buffers(bias=expects_bias, device=qweight.device)
 
         device = self.qweight.device
-        self.qweight.data.copy_(qweight.to(device=device, dtype=torch.int32))
-        self.scales.data.copy_(scales.to(device=device, dtype=torch.float16))
-        self.shifts.data.copy_(shifts.to(device=device, dtype=torch.float16))
-        self.g_idx.data.copy_(g_idx.to(device=device, dtype=torch.int32))
-        self.twla_l.data.copy_(left.to(device=device, dtype=self.twla_l.dtype))
-        self.twla_r.data.copy_(right.to(device=device, dtype=self.twla_r.dtype))
+        self.qweight.data.copy_(qweight.detach().to(device=device, dtype=torch.int32))
+        self.scales.data.copy_(scales_prepared.to(device=device))
+        self.shifts.data.copy_(shifts_prepared.to(device=device))
+        self.g_idx.data.copy_(g_idx.detach().to(device=device, dtype=torch.int32))
+        self.twla_l.data.copy_(twla_l_prepared.to(device=device))
+        self.twla_r.data.copy_(twla_r_prepared.to(device=device))
         self.twla_enabled.fill_(1 if bool(kotms_enabled) else 0)
-        self.act_bits.fill_(int(act_bits))
-        self.act_clip.fill_(float(act_clip))
+        self.act_bits.fill_(act_bits)
+        self.act_clip.fill_(act_clip_float)
         if expects_bias:
-            self.bias.data.copy_(linear.bias.detach().to(device=device, dtype=self.bias.dtype))
+            self.bias.data.copy_(bias_prepared.to(device=device, dtype=self.bias.dtype))
         self.post_init()
 
     @torch.no_grad()
