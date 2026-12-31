@@ -37,6 +37,10 @@ added by subclasses. Keep `placement`, `runtime` and `offload` on the recipe.
 For GGUF, choose a quantization type such as `bits="q4_k_m"` and omit the
 fixed fields `group_size`, `sym` and `desc_act`.
 
+Native serving always uses [continuous batching](continuous-decoding.md#http-batch-and-queue-limits).
+`ServerConfig(batch=2, queue=4)` allows two active requests and four waiting.
+Changing `mode` controls how the server starts. Both modes use the same scheduler.
+
 `model.serve()` now runs the server in a background thread by default, with
 or without the Python GIL. Omit the old `async_mode=True` argument. Save the
 returned handle with `ready = model.serve(ServerConfig(port=8000))`. Use

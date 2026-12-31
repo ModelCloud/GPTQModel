@@ -87,8 +87,12 @@ whole-page matches only.
 
 ### HTTP batch and queue limits
 
-Native serving uses continuous batching by default. Each active chat request
-holds a slot from tokenization through response generation. A forward pass
+The native HTTP server always uses **continuous batching**. As each request
+finishes, the scheduler can admit the next waiting request while others keep
+generating. There is no separate switch. `ServerConfig(batch=1)` keeps the
+same scheduler and limits it to one active request.
+
+Each active chat request holds a slot from tokenization through response generation. A forward pass
 can contain fewer rows when requests are at different decoding steps.
 
 | ServerConfig setting | Default | Meaning |
