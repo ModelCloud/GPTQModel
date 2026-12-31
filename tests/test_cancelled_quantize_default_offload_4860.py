@@ -28,6 +28,7 @@ from gptqmodel import (
     CheckpointConfig,
     DtypeConfig,
     GPTQModel,
+    OffloadConfig,
     QuantizeConfig,
 )
 from gptqmodel.looper.module_looper import StopMainLoop
@@ -80,7 +81,7 @@ def _load_qmodel(source: Path):
         placement=PlacementConfig(device=DEVICE),
         # Default is True; pin it so the test cannot silently stop covering the
         # default disk-offload path.
-        offload_to_disk=True,
+        offload=OffloadConfig(enabled=True),
         auto_dtype_cast=AutoDtypeCast.OFF,
     )
     return GPTQModel.load(str(source), quant=quantize_config, dtypes=DtypeConfig(compute=torch.float16))
@@ -130,7 +131,7 @@ def _assert_plain_forward_still_works(model) -> None:
 def test_cancelled_default_offload_materializes_unreached_layers(tmp_path, error):
     source = _build_source(tmp_path)
     qmodel = _load_qmodel(source)
-    assert qmodel.quantize_config.offload_to_disk is True
+    assert qmodel.quantize_config.offload.enabled is True
 
     qmodel.subset_callback = _cancel_hook(error)
     with pytest.raises(error):

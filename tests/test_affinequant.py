@@ -56,7 +56,7 @@ def test_config_defaults_and_validation():
     assert config.aug_loss is False
     assert config.mask_block_size is None
     assert config.layout_version == LAYOUT_VERSION == "affinequant-v1"
-    assert config.offload_to_disk is False
+    assert config.offload.enabled is False
     assert config.lm_head is False
     for bits in (2, 3, 4, 8):
         assert AffineQuantConfig(bits=bits).bits == bits

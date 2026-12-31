@@ -15,6 +15,7 @@ import pytest
 import torch
 from torch import nn
 
+from gptqmodel import OffloadConfig
 from gptqmodel.looper.named_module import NamedModule
 from gptqmodel.looper.native_processor import NATIVE_INPUTS_STATE_KEY
 from gptqmodel.quantization.config import (
@@ -89,7 +90,7 @@ def _run_fixed_grid(
         static_groups=static_groups,
         damp_percent=damp_percent,
         damp_auto_increment=0.0,
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
         rescomp=ResCompConfig(alpha=alpha, beta=beta, device="cpu"),
     )
     task = ResComp(named, qcfg)
@@ -174,7 +175,7 @@ def test_rescomp_config_serialization_roundtrip():
     config = GPTQConfig(
         bits=4,
         group_size=32,
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
         rescomp=ResCompConfig(alpha=0.25, beta=0.5, device="cpu"),
     )
     payload = config.to_dict()
@@ -190,7 +191,7 @@ def test_rescomp_config_serialization_roundtrip():
 def test_rescomp_config_dynamic_override_roundtrip():
     config = GPTQConfig(
         bits=4,
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
         rescomp=ResCompConfig(alpha=0.25, beta=0.5, device="cpu"),
         dynamic={r".*\.q_proj$": {"rescomp": {"alpha": 1.0, "beta": 0.0, "device": "cpu"}}},
     )
@@ -204,17 +205,17 @@ def test_rescomp_config_dynamic_override_roundtrip():
 
 
 def test_rescomp_accepts_boolean_and_dict_forms():
-    enabled = GPTQConfig(bits=4, offload_to_disk=False, rescomp=True)
+    enabled = GPTQConfig(bits=4, offload=OffloadConfig(enabled=False), rescomp=True)
     assert isinstance(enabled.rescomp, ResCompConfig)
     assert enabled.rescomp.alpha == 1.0
     assert enabled.rescomp.beta == 1.0
 
-    disabled = GPTQConfig(bits=4, offload_to_disk=False, rescomp=False)
+    disabled = GPTQConfig(bits=4, offload=OffloadConfig(enabled=False), rescomp=False)
     assert disabled.rescomp is None
 
     parsed = GPTQConfig(
         bits=4,
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
         rescomp={"alpha": 0.25, "beta": 0.5, "device": "cpu"},
     )
     assert parsed.rescomp.alpha == pytest.approx(0.25)
@@ -226,7 +227,7 @@ def test_rescomp_checkpoint_factory_restores_solver():
     payload = GPTQConfig(
         bits=4,
         group_size=32,
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
         rescomp=ResCompConfig(alpha=0.5, beta=0.75, device="cpu"),
     ).to_dict()
     restored = QuantizeConfig.from_quant_config(payload)
@@ -240,7 +241,7 @@ def test_rescomp_dynamic_override_validates_numeric_fields():
     with pytest.raises(ValueError, match="rescomp"):
         GPTQConfig(
             bits=4,
-            offload_to_disk=False,
+            offload=OffloadConfig(enabled=False),
             dynamic={r".*\.q$": {"rescomp": {"alpha": float("nan")}}},
         )
 
@@ -259,7 +260,7 @@ def test_rescomp_dynamic_override_validates_numeric_fields():
 )
 def test_rescomp_rejects_competing_solvers(extra):
     with pytest.raises(ValueError, match="rescomp"):
-        GPTQConfig(bits=4, offload_to_disk=False, rescomp=ResCompConfig(), **extra)
+        GPTQConfig(bits=4, offload=OffloadConfig(enabled=False), rescomp=ResCompConfig(), **extra)
 
 
 @pytest.mark.parametrize("alpha,beta", [(1.0, 0.0), (0.0, 1.0)])
@@ -267,7 +268,7 @@ def test_active_rescomp_rejects_mock_quantization(alpha, beta):
     with pytest.raises(ValueError, match="mock"):
         GPTQConfig(
             bits=4,
-            offload_to_disk=False,
+            offload=OffloadConfig(enabled=False),
             mock_quantization=True,
             rescomp=ResCompConfig(alpha=alpha, beta=beta),
         )
@@ -276,7 +277,7 @@ def test_active_rescomp_rejects_mock_quantization(alpha, beta):
 def test_direct_rescomp_task_rejects_mock_quantization_with_zero_coefficients():
     config = GPTQConfig(
         bits=4,
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
         mock_quantization=True,
         rescomp=ResCompConfig(alpha=0.0, beta=0.0),
     )
@@ -295,8 +296,8 @@ def test_rescomp_rejected_by_other_method_configs():
 def test_rescomp_dynamic_rule_requires_calibrated_gptq(config_type):
     rule = r".*\.q$"
     with pytest.raises(ValueError, match="rescomp"):
-        config_type(offload_to_disk=False, dynamic={rule: {"rescomp": True}})
-    config_type(offload_to_disk=False, dynamic={rule: {"rescomp": False}})
+        config_type(offload=OffloadConfig(enabled=False), dynamic={rule: {"rescomp": True}})
+    config_type(offload=OffloadConfig(enabled=False), dynamic={rule: {"rescomp": False}})
 
 
 def test_gptaq_defaults_to_native_capture_without_explicit_config():
@@ -321,13 +322,13 @@ def test_gptaq_defaults_to_native_capture_without_explicit_config():
     ],
 )
 def test_native_correction_requested_for_rescomp(settings, expected):
-    assert native_correction_requested(GPTQConfig(bits=4, offload_to_disk=False, **settings)) is expected
+    assert native_correction_requested(GPTQConfig(bits=4, offload=OffloadConfig(enabled=False), **settings)) is expected
 
 
 def test_native_correction_config_for_module_rescomp():
     config = GPTQConfig(
         bits=4,
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
         rescomp=ResCompConfig(alpha=0.0, beta=0.5, device="meta"),
         dynamic={r".*\.q$": {"rescomp": {"alpha": 0.25, "beta": 0.25, "device": "cpu"}}},
     )
@@ -453,7 +454,7 @@ def _real_task(kind, weight, calibration, native, *, beta=0.0, blocksize=1):
         "act_group_aware": False,
         "damp_percent": 0.05,
         "damp_auto_increment": 0.0,
-        "offload_to_disk": False,
+        "offload": OffloadConfig(enabled=False),
     }
     if kind == "gptq":
         task = GPTQ(named, QuantizeConfig(**common))
@@ -502,7 +503,7 @@ def test_rescomp_zero_coefficients_is_bitwise_gptq():
             act_group_aware=False,
             damp_percent=0.05,
             damp_auto_increment=0.0,
-            offload_to_disk=False,
+            offload=OffloadConfig(enabled=False),
             rescomp=ResCompConfig(alpha=0.0, beta=0.0, device="cpu"),
         ),
     )
@@ -534,7 +535,7 @@ def test_rescomp_routed_expert_falls_back_to_gptq():
         act_group_aware=False,
         damp_percent=0.05,
         damp_auto_increment=0.0,
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
         rescomp=ResCompConfig(alpha=1.0, beta=1.5, device="cpu"),
     )
     task = ResComp(named, qcfg)
@@ -567,7 +568,7 @@ def test_rescomp_ordering_block_invariance(ordering):
         sym=True,
         damp_percent=0.05,
         damp_auto_increment=0.0,
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
         rescomp=ResCompConfig(alpha=1.0, beta=1.0, device="cpu"),
         **ordering,
     )
@@ -596,7 +597,7 @@ def test_rescomp_low_sample_fallback():
     qcfg = QuantizeConfig(
         bits=4,
         group_size=8,
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
         rescomp=ResCompConfig(alpha=1.0, beta=1.0, device="cpu"),
     )
     task = ResComp(named, qcfg)
@@ -632,7 +633,7 @@ def test_rescomp_two_device_reduction(blocksize):
         act_group_aware=False,
         damp_percent=0.05,
         damp_auto_increment=0.0,
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
         rescomp=ResCompConfig(alpha=1.0, beta=1.0, device="cpu"),
     )
     task = ResComp(named, qcfg)
@@ -668,7 +669,7 @@ def test_rescomp_hessian_oom_fallback_moves_w0(monkeypatch):
             act_group_aware=False,
             damp_percent=0.01,
             damp_auto_increment=0.0,
-            offload_to_disk=False,
+            offload=OffloadConfig(enabled=False),
             rescomp=ResCompConfig(alpha=0.0, beta=1.0, device="cpu"),
         )
         task = ResComp(named, qcfg)
@@ -710,7 +711,7 @@ def test_rescomp_empty_batch_is_ignored():
     qcfg = QuantizeConfig(
         bits=4,
         group_size=8,
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
         rescomp=ResCompConfig(device="cpu"),
     )
     task = ResComp(named, qcfg)
@@ -739,7 +740,7 @@ def test_rescomp_empty_active_batch_is_ignored():
     qcfg = QuantizeConfig(
         bits=4,
         group_size=8,
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
         rescomp=ResCompConfig(alpha=1.0, beta=1.0, device="cpu"),
     )
     task = ResComp(named, qcfg)

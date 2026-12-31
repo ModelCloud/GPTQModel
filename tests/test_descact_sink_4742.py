@@ -20,6 +20,7 @@ import pytest
 import torch
 from torch import nn
 
+from gptqmodel import OffloadConfig
 from gptqmodel.quantization.config import HessianConfig, QuantizeConfig
 from gptqmodel.quantization.gptq import GPTQ
 
@@ -248,7 +249,7 @@ def test_descact_cap_keeps_finite_sink_after_squared_norm_overflows(device, dtyp
         nn.Linear(COLS, OUT_FEATURES, bias=False, dtype=dtype, device=device),
         QuantizeConfig(
             bits=4, group_size=128, desc_act=True, act_group_aware=False,
-            hessian=HessianConfig(chunk_size=chunk_size), offload_to_disk=False,
+            hessian=HessianConfig(chunk_size=chunk_size), offload=OffloadConfig(enabled=False),
         ),
     )
     norms = torch.linalg.vector_norm(activations.cpu().double(), dim=1)

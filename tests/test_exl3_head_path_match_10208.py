@@ -6,6 +6,7 @@
 import pytest
 import torch
 
+from gptqmodel import OffloadConfig
 from gptqmodel.looper.exllamav3_processor import EXL3Processor, clone_exllamav3_config_for_module
 from gptqmodel.looper.named_module import NamedModule
 from gptqmodel.quantization.config import EXL3Config
@@ -34,7 +35,7 @@ def test_short_custom_head_does_not_capture_same_leaf_projection(lm_head_name):
         head_bits=6,
         lm_head=True,
         placement=PlacementConfig(device="cpu"),
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
     )
     processor = _processor(lm_head_name)
     head = _named_module(lm_head_name)
@@ -69,7 +70,7 @@ def test_nested_head_matches_only_its_full_path(lm_head_name):
         head_bits=6,
         lm_head=True,
         placement=PlacementConfig(device="cpu"),
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
     )
     processor = _processor(lm_head_name)
     head = _named_module(lm_head_name)

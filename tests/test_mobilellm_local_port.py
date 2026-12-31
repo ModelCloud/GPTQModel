@@ -9,7 +9,7 @@ import pytest
 import torch
 from torch.nn import functional as F
 
-from gptqmodel import CalibrationConfig
+from gptqmodel import CalibrationConfig, OffloadConfig
 from gptqmodel.models.definitions.mobilellm import MobileLLMQModel
 from gptqmodel.models.local import LocalModelLoader
 from gptqmodel.models.ports.runtime import DynamicCache, StaticCache
@@ -240,7 +240,7 @@ def test_public_malicious_checkpoint_never_selects_python(tiny_config, tmp_path,
         monkeypatch.setenv("GPTQ_BYPASS_SAFETY_CHECKS", bypass)
     config = load_model_config(tmp_path, trust_remote_code=trust)
     assert type(config) is MobileLLMConfig
-    wrapper = GPTQModel.load(str(tmp_path), quant=AWQConfig(placement=PlacementConfig(device="cpu"), group_size=16, offload_to_disk=False),
+    wrapper = GPTQModel.load(str(tmp_path), quant=AWQConfig(placement=PlacementConfig(device="cpu"), group_size=16, offload=OffloadConfig(enabled=False)),
                             dtypes=DtypeConfig(compute=torch.float32), remote=RemoteCodeConfig(model=trust, tokenizer=trust))
     assert type(wrapper.model) is MobileLLMForCausalLM
     ids = torch.tensor([[1, 4, 5]])
@@ -572,7 +572,7 @@ def test_public_awq_scale_search_pack_infer_two_safetensors_cycles(tiny_config, 
     native.save(source)
     _tokenizer(source)
     native_state = {key: value.clone() for key, value in native.state_dict().items()}
-    qcfg = AWQConfig(placement=PlacementConfig(device="cpu"), group_size=16, fallback=None, offload_to_disk=offload)
+    qcfg = AWQConfig(placement=PlacementConfig(device="cpu"), group_size=16, fallback=None, offload=OffloadConfig(enabled=offload))
     wrapper = GPTQModel.load(str(source), quant=qcfg, backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16))
     rows = [{"input_ids": torch.tensor([[1, 4, 9, 13, 7, 5, 19, 8]]),
              "attention_mask": torch.ones(1, 8, dtype=torch.long)},

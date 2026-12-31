@@ -87,7 +87,7 @@ def test_peak_vram_reads_every_quantization_device_not_the_current_one(monkeypat
 
     calls = _fake_multi_device_cuda(monkeypatch, {0: 2 * GIB, 1: 9 * GIB})
 
-    peak = base._peak_vram_gib(SimpleNamespace(device="cuda:1", compute_device_filter=None))
+    peak = base._peak_vram_gib(SimpleNamespace(placement=PlacementConfig(device="cuda:1", compute_device_filter=None)))
 
     assert peak == pytest.approx(9.0)
     assert [str(device) for device in calls] == ["cuda:0", "cuda:1"]
@@ -101,8 +101,7 @@ def test_peak_vram_honours_the_compute_device_filter(monkeypatch):
 
     calls = _fake_multi_device_cuda(monkeypatch, {0: 2 * GIB, 1: 9 * GIB})
     config = SimpleNamespace(
-        device="cuda",
-        compute_device_filter=lambda devices: [device for device in devices if device.index == 1],
+        placement=PlacementConfig(device="cuda", compute_device_filter=lambda devices: [device for device in devices if device.index == 1]),
     )
 
     assert base._peak_vram_gib(config) == pytest.approx(9.0)
@@ -122,7 +121,7 @@ def test_peak_reset_targets_only_the_run_devices(monkeypatch):
         lambda *args, **kwargs: reset_calls.append(args),
     )
 
-    devices = base._quantize_vram_devices(SimpleNamespace(device="cuda", compute_device_filter=None))
+    devices = base._quantize_vram_devices(SimpleNamespace(placement=PlacementConfig(device="cuda", compute_device_filter=None)))
     base._reset_peak_vram_stats(devices)
 
     assert [str(device) for device in devices] == ["cuda:0", "cuda:1"]
@@ -137,7 +136,7 @@ def test_auto_selected_device_still_reports_cuda_peaks(monkeypatch):
 
     calls = _fake_multi_device_cuda(monkeypatch, {0: 2 * GIB, 1: 9 * GIB})
 
-    peak = base._peak_vram_gib(SimpleNamespace(device=None, compute_device_filter=None))
+    peak = base._peak_vram_gib(SimpleNamespace(placement=PlacementConfig(device=None, compute_device_filter=None)))
 
     assert peak == pytest.approx(9.0)
     assert [str(device) for device in calls] == ["cuda:0", "cuda:1"]
@@ -161,7 +160,7 @@ def test_cpu_run_never_touches_cuda_peak_counters(monkeypatch):
         "max_memory_allocated",
         lambda *args, **kwargs: pytest.fail("CPU run read a CUDA peak counter"),
     )
-    config = SimpleNamespace(device="cpu", compute_device_filter=None)
+    config = SimpleNamespace(placement=PlacementConfig(device="cpu", compute_device_filter=None))
 
     devices = base._quantize_vram_devices(config)
     assert devices == []

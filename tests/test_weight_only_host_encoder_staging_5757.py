@@ -21,6 +21,7 @@ import pytest
 import torch
 from torch import nn
 
+from gptqmodel import OffloadConfig
 from gptqmodel.looper.weight_only_processor import WeightOnlyProcessor
 from gptqmodel.models.base import BaseQModel
 from gptqmodel.nn_modules.qlinear.gguf import GGUFTorchLinear
@@ -65,7 +66,7 @@ def _model(native: nn.Module, config) -> _OneProjection:
 
 
 def _gguf_config(device: str) -> GGUFConfig:
-    return GGUFConfig(bits="q4_0", smoother=None, offload_to_disk=False, placement=PlacementConfig(device=device))
+    return GGUFConfig(bits="q4_0", smoother=None, offload=OffloadConfig(enabled=False), placement=PlacementConfig(device=device))
 
 
 def _run(model: _OneProjection, *, pack_failure: bool = False):

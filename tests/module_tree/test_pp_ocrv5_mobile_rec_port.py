@@ -18,6 +18,7 @@ from gptqmodel import (
     GPTQConfig,
     GPTQModel,
     HubConfig,
+    OffloadConfig,
     PlacementConfig,
 )
 from gptqmodel.models.definitions.pp_ocrv5_mobile_rec import PPOCRV5MobileRecQModel
@@ -234,7 +235,7 @@ def test_nested_checkpoint_uses_its_own_character_assets(tmp_path):
 def test_pixel_calibration_packs_only_svtr_and_saves_character_assets(tmp_path, quant_config):
     source = tmp_path / "source"
     dense = _fixture(source, _CHARACTERS)
-    quant = quant_config(bits=4, group_size=-1, placement=PlacementConfig(device="cpu"), fallback=None, offload_to_disk=True)
+    quant = quant_config(bits=4, group_size=-1, placement=PlacementConfig(device="cpu"), fallback=None, offload=OffloadConfig(enabled=True))
     options = {'dtypes': DtypeConfig(compute=torch.bfloat16), 'backend': BACKEND.TORCH, 'hub': HubConfig(offline=True)}
     working = GPTQModel.load(source, quant=quant, **options)
     geometry = {"height": 48, "width": 96}

@@ -66,7 +66,7 @@ def test_rtn_default_offload_quantizes_saves_and_reloads(tmp_path, device, fmt, 
     source = tmp_path / "src"
     _save_tiny_biased_llama(source)
     qcfg = RTNConfig(bits=4, group_size=32, sym=fmt == FORMAT.GPTQ, format=fmt)
-    assert qcfg.offload_to_disk  # the default path is the one that crashed
+    assert qcfg.offload.enabled  # the default path is the one that crashed
 
     model = GPTQModel.load(str(source), quant=qcfg, placement=PlacementConfig(device=device), dtypes=DtypeConfig(compute=torch.float16))
     model.quantize(backend=backend)

@@ -10,7 +10,7 @@ import pytest
 import torch
 from torch import nn
 
-from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, OffloadConfig
 from gptqmodel.looper.gptq_processor import GPTQProcessor
 from gptqmodel.looper.native_processor import NATIVE_INPUTS_STATE_KEY, NativeProcessor
 from gptqmodel.quantization.config import FOEMConfig, G2PTQConfig, GPTAQConfig, GPTQConfig
@@ -85,7 +85,7 @@ def test_gptaq_device_outranks_foem_device():
     {"g2ptq": G2PTQConfig(), "dynamic": _rule("up", g2ptq=False, foem={"alpha": 0.25})},
 ])
 def test_capture_agrees_with_selected_task(settings):
-    config = GPTQConfig(bits=4, group_size=8, offload_to_disk=False, **settings)
+    config = GPTQConfig(bits=4, group_size=8, offload=OffloadConfig(enabled=False), **settings)
     entries = _capture(config)
     module = _named(nn.Linear(8, 8, bias=False), "up")
     module.state[NATIVE_INPUTS_STATE_KEY] = entries["up"]
@@ -142,7 +142,7 @@ def test_selective_capture_preserves_packed_outputs(tmp_path, monkeypatch, optio
 
     def quantize():
         config = GPTQConfig(
-            bits=4, group_size=32, placement=PlacementConfig(device="cpu"), offload_to_disk=False,
+            bits=4, group_size=32, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=False),
             dynamic={r"+:model\.layers\.0\.self_attn\.q$": {option: {"alpha": 0.25, "device": "cpu"}}},
         )
         model = GPTQModel.load(str(source), quant=config, dtypes=DtypeConfig(compute=torch.float16), backend=BACKEND.TORCH)

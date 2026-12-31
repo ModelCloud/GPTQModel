@@ -15,6 +15,7 @@ from PIL import Image
 from safetensors.torch import load_file, save_file
 from torch.nn import functional as F
 
+from gptqmodel import OffloadConfig
 from gptqmodel.models.auto import MODEL_MAP
 from gptqmodel.models.ports.interns2_mobius import (
     InternS1Tokenizer,
@@ -1290,8 +1291,7 @@ def test_lazy_checkpoint_source_maps_released_keys(tmp_path):
             placement=PlacementConfig(device="cpu"),
             group_size=4,
             fallback=None,
-            offload_to_disk=True,
-            offload_to_disk_path=str(tmp_path / "offload"),
+            offload=OffloadConfig(enabled=True, path=str(tmp_path / 'offload')),
         ),
         backend=BACKEND.TORCH,
         dtypes=DtypeConfig(compute=torch.float16),
@@ -1338,7 +1338,7 @@ def test_gptq_tiny_calibration_pack_save_reload_and_generate(tmp_path, monkeypat
     wrapper = GPTQModel.load(
         str(source),
         quant=GPTQConfig(
-            bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload_to_disk=False
+            bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=False)
         ),
         backend=BACKEND.TORCH,
         dtypes=DtypeConfig(compute=torch.float16),

@@ -12,6 +12,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
+from gptqmodel import OffloadConfig
 from gptqmodel.models.base import BaseQModel
 from gptqmodel.models.quantization_run_plan import ProcessorStep
 from gptqmodel.nn_modules.qlinear import PackableQuantLinear
@@ -95,7 +96,7 @@ def _reference_rtn_quantized_weight(weight: torch.Tensor, device: torch.device, 
         desc_act=False,
         sym=True,
         smooth=smooth,
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
         placement=PlacementConfig(device=str(device)),
     )
     rtn = RTN(linear, qcfg=qcfg)
@@ -167,7 +168,7 @@ def _build_rtn_microbench_case(
         desc_act=False,
         sym=True,
         smooth=SmoothMAD(k=2.25),
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
         placement=PlacementConfig(device=device.type),
     )
     rtn_weight, scales, zeros, g_idx, *_ = RTN(linear, qcfg=qcfg).quantize()
@@ -311,7 +312,7 @@ def test_rtn_batched_fit_preserves_saved_checkpoint(tmp_path, monkeypatch):
         with monkeypatch.context() as patch:
             patch.setattr(rtn, "_RTN_GROUP_BATCH_MAX", groups)
             patch.setattr(rtn.RTN, "_quantize_plain_group_batches", observe_batches)
-            config = RTNConfig(bits=4, group_size=32, offload_to_disk=False, placement=PlacementConfig(device=device, compute_device_filter=lambda devices: [d for d in devices if d == device]))
+            config = RTNConfig(bits=4, group_size=32, offload=OffloadConfig(enabled=False), placement=PlacementConfig(device=device, compute_device_filter=lambda devices: [d for d in devices if d == device]))
             model = GPTQModel.load(str(source), quant=config, dtypes=DtypeConfig(compute=torch.float16))
             model.quantize(backend=BACKEND.TORCH)
         assert batch_calls == ([device] * 7 if name == "batched" else [])
@@ -340,7 +341,7 @@ def test_baseqmodel_quantize_uses_weight_only_rtn_pipeline():
         desc_act=False,
         sym=True,
         smooth=smooth,
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
         placement=PlacementConfig(device=device_type),
     )
 
@@ -395,7 +396,7 @@ def test_baseqmodel_quantize_accepts_string_backend_and_describes_plan():
         group_size=32,
         desc_act=False,
         sym=True,
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
         placement=PlacementConfig(device=device.type),
     )
     model = _TinyQModel(
@@ -429,7 +430,7 @@ def test_baseqmodel_quantize_allows_rtn_awq_export():
         sym=True,
         format=FORMAT.GEMM,
         smooth=smooth,
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
         placement=PlacementConfig(device=device_type),
     )
 
@@ -485,7 +486,7 @@ def test_baseqmodel_quantize_allows_direct_gguf_export(
         bits=bit_width,
         format=public_format,
         smoother=None,
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
         placement=PlacementConfig(device=device_type),
     )
 
@@ -567,7 +568,7 @@ def test_baseqmodel_quantize_gguf_dynamic_qtype_falls_back_to_torch():
         bits="q4_k_m",
         dynamic={"model.layers.0.mlp.up_proj": {"bits": 4, "format": "q_0"}},
         smoother=None,
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
         placement=PlacementConfig(device="cuda"),
     )
 
@@ -603,7 +604,7 @@ def test_baseqmodel_quantize_gguf_weight_only_skips_rtn(monkeypatch):
         bits=4,
         format="q_k_m",
         smoother=SmoothMAD(k=2.25),
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
         placement=PlacementConfig(device=device_type),
     )
 
@@ -637,7 +638,7 @@ def test_baseqmodel_quantize_gguf_weight_only_applies_auto_module_decoder(monkey
         bits=4,
         format="q_k_m",
         preprocessors=[AutoModuleDecoderConfig(target_dtype=torch.bfloat16)],
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
         placement=PlacementConfig(device=device_type),
     )
 

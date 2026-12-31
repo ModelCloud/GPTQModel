@@ -11,7 +11,10 @@ os.environ["CUDA_DEVICE_ORDER"] = "PCI_BUS_ID"
 # -- end do not touch
 import unittest  # noqa: E402
 
-from gptqmodel import GPTQModel  # noqa: E402
+from gptqmodel import (
+    GPTQModel,  # noqa: E402
+    OffloadConfig,
+)
 from gptqmodel.quantization import QuantizeConfig  # noqa: E402
 from gptqmodel.utils import get_vram  # noqa: E402
 
@@ -24,7 +27,7 @@ class TestEstimateVram(unittest.TestCase):
         quantize_config = QuantizeConfig(
             bits=4,
             group_size=128,
-            offload_to_disk=False,
+            offload=OffloadConfig(enabled=False),
         )
         model = GPTQModel.load(
             self.NATIVE_MODEL_ID,

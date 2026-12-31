@@ -9,7 +9,15 @@ from pathlib import Path
 import pytest
 import torch
 
-from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, PlacementConfig, QuantizeConfig, ShardConfig
+from gptqmodel import (
+    BACKEND,
+    CalibrationConfig,
+    GPTQModel,
+    OffloadConfig,
+    PlacementConfig,
+    QuantizeConfig,
+    ShardConfig,
+)
 from gptqmodel.quantization.config import META_FIELD_EXPORT_ID
 from gptqmodel.utils import model as writer_utils
 from tests.test_resave_preserves_checkpoint_dtypes_4379 import CALIBRATION, _tiny_source
@@ -22,7 +30,7 @@ def _quantize(source, seed):
     model = GPTQModel.load(
         str(source),
         quant=QuantizeConfig(
-            bits=4, group_size=32, desc_act=False, placement=PlacementConfig(device="cpu"), offload_to_disk=False,
+            bits=4, group_size=32, desc_act=False, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=False),
         ),
         backend=BACKEND.TORCH,
     )

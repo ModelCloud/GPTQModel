@@ -11,7 +11,7 @@ from tokenizers import Tokenizer
 from tokenizers.models import WordLevel
 from tokenizers.pre_tokenizers import Whitespace
 
-from gptqmodel import CalibrationConfig
+from gptqmodel import CalibrationConfig, OffloadConfig
 from gptqmodel.models.definitions.minicpmv import MiniCPMVQModel
 from gptqmodel.models.ports.minicpmv.configuration_minicpm import MiniCPMVConfig
 from gptqmodel.models.ports.minicpmv.image_processing_minicpmv import MiniCPMVImageProcessor
@@ -435,8 +435,7 @@ def test_public_image_awq_scaled_quantize_pack_infer_and_reload(tmp_path, versio
     path = tmp_path / "source"
     source.save(path)
     processor_fixture(config, path)
-    qcfg = AWQConfig(bits=4, group_size=32, placement=PlacementConfig(device="cpu"), offload_to_disk=offload,
-                     offload_to_disk_path=str(tmp_path / "offload"), fallback=None)
+    qcfg = AWQConfig(bits=4, group_size=32, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=offload, path=str(tmp_path / 'offload')), fallback=None)
     model = GPTQModel.load(str(path), quant=qcfg, backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16),
                           remote=RemoteCodeConfig(model=False, tokenizer=False), attn=EagerAttn())
     inputs = media_fixture(model.processor)

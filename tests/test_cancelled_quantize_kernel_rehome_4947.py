@@ -25,7 +25,7 @@ import torch
 from tokenizers import Tokenizer, models
 from transformers import LlamaConfig, LlamaForCausalLM, PreTrainedTokenizerFast
 
-from gptqmodel import BACKEND, CalibrationConfig, CheckpointConfig, DtypeConfig, GPTQModel
+from gptqmodel import BACKEND, CalibrationConfig, CheckpointConfig, DtypeConfig, GPTQModel, OffloadConfig
 from gptqmodel.looper.module_looper import StopMainLoop
 from gptqmodel.models.base import _kernel_supports_device
 from gptqmodel.nn_modules.qlinear.qqq import QQQLinear, QQQTorchLinear
@@ -83,7 +83,7 @@ def _quantize_config(method: str):
             group_size=32,
             desc_act=False,
             placement=PlacementConfig(device="cuda:0"),
-            offload_to_disk=True,
+            offload=OffloadConfig(enabled=True),
             auto_dtype_cast=AutoDtypeCast.OFF,
         )
     return QQQConfig(
@@ -91,7 +91,7 @@ def _quantize_config(method: str):
         group_size=128,
         desc_act=False,
         placement=PlacementConfig(device="cuda:0"),
-        offload_to_disk=True,
+        offload=OffloadConfig(enabled=True),
         auto_dtype_cast=AutoDtypeCast.OFF,
     )
 
@@ -174,7 +174,7 @@ def test_failed_run_rehomes_finished_layers(
         tmp_path, hidden_size=hidden_size, intermediate_size=intermediate_size
     )
     qmodel = _load_qmodel(source, method)
-    assert qmodel.quantize_config.offload_to_disk is True
+    assert qmodel.quantize_config.offload.enabled is True
 
     qmodel.subset_callback = _cancel_hook(error)
     with pytest.raises(error):

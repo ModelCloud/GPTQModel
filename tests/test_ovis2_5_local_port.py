@@ -11,7 +11,7 @@ import torch
 from PIL import Image
 from torch.nn import functional as F
 
-from gptqmodel import CalibrationConfig
+from gptqmodel import CalibrationConfig, OffloadConfig
 from gptqmodel.models.definitions.ovis2_5 import Ovis2_5QModel
 from gptqmodel.models.ports.native.siglip.image_processing_pil_siglip import SiglipImageProcessorPil
 from gptqmodel.models.ports.ovis2_5.configuration_ovis2_5 import Ovis2_5_Config
@@ -491,8 +491,7 @@ def test_public_image_awq_capture_all_linears_and_two_exact_roundtrips(tmp_path,
         "mlp.gate", "mlp.up", "mlp.down")}
     dense = {k: v.clone() for k, v in model.state_dict().items() if k not in quantized_weights}
     wrapper = GPTQModel.load(str(tmp_path), quant=AWQConfig(
-        placement=PlacementConfig(device="cpu"), group_size=16, fallback=None, offload_to_disk=offload,
-        offload_to_disk_path=str(tmp_path / "offload")), backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16))
+        placement=PlacementConfig(device="cpu"), group_size=16, fallback=None, offload=OffloadConfig(enabled=offload, path=str(tmp_path / 'offload'))), backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16))
     image = Image.fromarray(np.arange(192, dtype=np.uint8).reshape(8, 8, 3))
     calibration = [[{"role": "user", "content": [{"type": "image", "image": image},
                                                   {"type": "text", "text": "4 5 6 7 8 9 10 11"}]}] for _ in range(2)]

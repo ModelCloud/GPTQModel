@@ -17,7 +17,7 @@ import shutil
 import pytest
 import torch
 
-from gptqmodel import CalibrationConfig, DtypeConfig, GPTQModel, PlacementConfig, QuantizeConfig
+from gptqmodel import CalibrationConfig, DtypeConfig, GPTQModel, OffloadConfig, PlacementConfig, QuantizeConfig
 from gptqmodel.nn_modules.qlinear import BaseQuantLinear
 from gptqmodel.quantization.awq.utils.packing_utils import pack_awq, unpack_awq
 from gptqmodel.quantization.config import (
@@ -166,7 +166,7 @@ def tiny_mpt_gptq_checkpoint(tmp_path_factory):
         model_dir,
         placement=PlacementConfig(device="cpu"),
         dtypes=DtypeConfig(compute=torch.float32),
-        quant=QuantizeConfig(bits=4, group_size=16, offload_to_disk=False),
+        quant=QuantizeConfig(bits=4, group_size=16, offload=OffloadConfig(enabled=False)),
     )
     model.quantize(CalibrationConfig(dataset=[MPT_CALIBRATION_TEXT] * 4, batch_size=1))
     saved = root / "saved"
@@ -465,7 +465,7 @@ def _quantize_tiny_awq_lm_head(tmp_path, *, dynamic):
             lm_head=True,
             dynamic=dynamic,
             placement=PlacementConfig(device="cpu"),
-            offload_to_disk=False,
+            offload=OffloadConfig(enabled=False),
         ),
     )
     model.quantize(CalibrationConfig(dataset=CALIBRATION_TEXT, batch_size=2))
@@ -669,7 +669,7 @@ def test_defused_dense_gate_up_checkpoint_warns_and_keeps_split_keys(tmp_path):
             bits=4,
             group_size=32,
             placement=PlacementConfig(device="cpu"),
-            offload_to_disk=False,
+            offload=OffloadConfig(enabled=False),
         ),
     )
     model.quantize(

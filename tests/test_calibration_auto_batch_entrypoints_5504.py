@@ -34,7 +34,7 @@ def _stub_model(**overrides):
 
     model = BaseQModel.__new__(BaseQModel)
     torch.nn.Module.__init__(model)
-    model.quantize_config = SimpleNamespace(device=overrides.get("device", "cpu"))
+    model.quantize_config = SimpleNamespace(placement=PlacementConfig(device=overrides.get("device", "cpu")))
     model.model = SimpleNamespace(
         config=SimpleNamespace(hidden_size=HIDDEN, num_hidden_layers=LAYERS)
     )

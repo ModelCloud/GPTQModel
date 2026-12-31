@@ -9,6 +9,7 @@ from types import SimpleNamespace
 import pytest
 import torch
 
+from gptqmodel import OffloadConfig
 from gptqmodel.looper import tesseraq_processor
 from gptqmodel.looper.gptq_checkpoint import validate_checkpoint_support
 from gptqmodel.looper.input_cache import CapturedAttnMasks, InputCache
@@ -101,7 +102,7 @@ def test_tesseraq_config_rejects_unsupported_bits(bits):
         ({"mock_quantization": True}, "mock_quantization"),
         ({"activation": {"mode": "w4afp8"}}, "activation"),
         ({"preprocessors": [object()]}, "preprocessors"),
-        ({"offload_to_disk": True}, "offload_to_disk"),
+        ({"offload": OffloadConfig(enabled=True)}, "offload_to_disk"),
         ({"lm_head": True}, "lm_head"),
         ({"damp_percent": 0.01}, "damp_percent"),
         ({"damp_auto_increment": 0.01}, "damp_auto_increment"),

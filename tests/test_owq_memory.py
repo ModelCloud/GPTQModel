@@ -18,6 +18,7 @@ import pytest
 import torch
 from torch.utils._python_dispatch import TorchDispatchMode
 
+from gptqmodel import OffloadConfig
 from gptqmodel.nn_modules.qlinear.owq import OWQLinear
 from gptqmodel.quantization.config import OWQConfig
 from gptqmodel.quantization.owq import OWQ, OWQQuantResult, fit_owq_row_grid
@@ -296,7 +297,7 @@ def test_quantize_scratch_bounded_and_output_parity(device):
         weak_columns=4,
         selection_steps=2,
         search_steps=4,
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
         placement=PlacementConfig(device=device),
     )
 

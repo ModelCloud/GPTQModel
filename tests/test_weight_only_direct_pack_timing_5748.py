@@ -17,6 +17,7 @@ import pytest
 import torch
 from torch import nn
 
+from gptqmodel import OffloadConfig
 from gptqmodel.looper import weight_only_processor
 from gptqmodel.looper.weight_only_processor import _mean_abs_error
 from gptqmodel.models.base import BaseQModel
@@ -46,7 +47,7 @@ def _make_model(size: int = _SIZE) -> _OneProjection:
         tie_word_embeddings=False,
         model_type="direct_pack_timing_fixture",
     )
-    config = GGUFConfig(bits="q4_0", smoother=None, offload_to_disk=False, placement=PlacementConfig(device="cpu"))
+    config = GGUFConfig(bits="q4_0", smoother=None, offload=OffloadConfig(enabled=False), placement=PlacementConfig(device="cpu"))
     return _OneProjection(
         model=native.eval(),
         quantized=False,

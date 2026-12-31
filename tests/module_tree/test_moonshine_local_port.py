@@ -7,7 +7,16 @@ import numpy as np
 import pytest
 import torch
 
-from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, DtypeConfig, GPTQConfig, GPTQModel, PlacementConfig
+from gptqmodel import (
+    BACKEND,
+    AWQConfig,
+    CalibrationConfig,
+    DtypeConfig,
+    GPTQConfig,
+    GPTQModel,
+    OffloadConfig,
+    PlacementConfig,
+)
 from gptqmodel.models.definitions.moonshine import MoonshineQModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.moonshine.configuration import MoonshineConfig
@@ -123,7 +132,7 @@ def test_moonshine_decoder_quantization_and_reload(tmp_path, checkpoint, method)
     initial, processor = checkpoint
     calibration = processor(wave(3230), text="transcribe this clip", sampling_rate=16000)
     assert int(calibration.labels.max()) < initial.config.vocab
-    config = method(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload_to_disk=method is GPTQConfig)
+    config = method(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=method is GPTQConfig))
     wrapper = GPTQModel.load(str(tmp_path), quant=config, dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH)
     wrapper.quantize(CalibrationConfig(dataset=[calibration], batch_size=1, min_length=1), backend=BACKEND.TORCH)
     dest = tmp_path / "packed"

@@ -24,6 +24,7 @@ from typing import get_type_hints
 
 import pytest
 
+from gptqmodel import OffloadConfig
 from gptqmodel.quantization import config as config_module
 
 
@@ -77,7 +78,7 @@ def test_every_numeric_option_rejects_non_finite_values(config_cls):
     for name in _numeric_fields(config_cls):
         for bad in NON_FINITE:
             with pytest.raises(REJECTED):
-                config_cls(**_config_kwargs(config_cls, offload_to_disk=False, **{name: bad}))
+                config_cls(**_config_kwargs(config_cls, offload=OffloadConfig(enabled=False), **{name: bad}))
             checked += 1
     assert checked, f"{config_cls.__name__} has no numeric field to validate"
 
@@ -104,7 +105,7 @@ def test_reported_options_reject_non_finite_values(config_cls, kwargs):
     """The concrete options from the issue report."""
 
     with pytest.raises((ValueError, TypeError)):
-        config_cls(offload_to_disk=False, **kwargs)
+        config_cls(offload=OffloadConfig(enabled=False), **kwargs)
 
 
 @pytest.mark.cpu
@@ -112,19 +113,19 @@ def test_macaq_rejects_a_non_mxfp4_bits_or_group_size():
     """MXFP4 constants are enforced, but a wrong value is an error, not a rewrite."""
 
     with pytest.raises(ValueError, match="bits"):
-        config_module.MacaqConfig(bits=8, offload_to_disk=False)
+        config_module.MacaqConfig(bits=8, offload=OffloadConfig(enabled=False))
     with pytest.raises(ValueError, match="group_size"):
-        config_module.MacaqConfig(group_size=128, offload_to_disk=False)
+        config_module.MacaqConfig(group_size=128, offload=OffloadConfig(enabled=False))
 
 
 @pytest.mark.cpu
 def test_aqlm_validates_damp_auto_increment():
-    default_cfg = config_module.AQLMConfig(offload_to_disk=False)
+    default_cfg = config_module.AQLMConfig(offload=OffloadConfig(enabled=False))
     assert default_cfg.damp_auto_increment == 0.0
-    assert config_module.AQLMConfig(offload_to_disk=False, damp_auto_increment=0.0).damp_auto_increment == 0.0
+    assert config_module.AQLMConfig(offload=OffloadConfig(enabled=False), damp_auto_increment=0.0).damp_auto_increment == 0.0
     for bad in (float("nan"), float("inf"), float("-inf"), -0.01, 0.01):
         with pytest.raises(ValueError, match="damp_auto_increment"):
-            config_module.AQLMConfig(offload_to_disk=False, damp_auto_increment=bad)
+            config_module.AQLMConfig(offload=OffloadConfig(enabled=False), damp_auto_increment=bad)
 
 
 @pytest.mark.cpu
@@ -132,7 +133,7 @@ def test_macaq_accepts_the_mxfp4_settings():
     """The supported values still construct, including the "unset" sentinel."""
 
     for group_size in (32, -1):
-        config = config_module.MacaqConfig(bits=4, group_size=group_size, offload_to_disk=False)
+        config = config_module.MacaqConfig(bits=4, group_size=group_size, offload=OffloadConfig(enabled=False))
         assert (config.bits, config.group_size) == (4, 32)
 
 
@@ -158,7 +159,7 @@ def test_every_numeric_option_rejects_non_finite_values_through_dynamic(config_c
             with pytest.raises(REJECTED):
                 config_cls(**_config_kwargs(
                     config_cls,
-                    offload_to_disk=False,
+                    offload=OffloadConfig(enabled=False),
                     dynamic={"+:.*": {name: bad}},
                 ))
             checked += 1
@@ -178,7 +179,7 @@ def test_exl3_rejects_non_finite_values_for_dropped_dynamic_keys(field, bad):
     """
 
     with pytest.raises(REJECTED):
-        config_module.EXL3Config(offload_to_disk=False, dynamic={"+:.*": {field: bad}})
+        config_module.EXL3Config(offload=OffloadConfig(enabled=False), dynamic={"+:.*": {field: bad}})
 
 
 @pytest.mark.cpu
@@ -201,7 +202,7 @@ def test_reported_dynamic_overrides_are_rejected(config_cls, override):
     """The concrete per-module values from the issue report."""
 
     with pytest.raises((ValueError, TypeError)):
-        config_cls(offload_to_disk=False, dynamic={"+:.*": override})
+        config_cls(offload=OffloadConfig(enabled=False), dynamic={"+:.*": override})
 
 
 @pytest.mark.cpu
@@ -212,7 +213,7 @@ def test_dynamic_numeric_overrides_keep_valid_values():
     config = config_module.GPTQConfig(
         bits=4,
         group_size=128,
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
         dynamic={"+:.*": dict(override)},
     )
 
@@ -242,7 +243,7 @@ def test_nested_method_options_reject_non_finite_values_through_dynamic(config_c
     for bad in NON_FINITE:
         with pytest.raises(REJECTED):
             config_cls(
-                offload_to_disk=False,
+                offload=OffloadConfig(enabled=False),
                 dynamic={"+:.*": {method: {field: bad}}},
             )
 
@@ -278,7 +279,7 @@ def test_dynamic_integer_and_range_overrides_are_rejected(config_cls, override):
     """Integer/range options the top-level ``__post_init__`` checks (#5574)."""
 
     with pytest.raises((ValueError, TypeError)):
-        config_cls(offload_to_disk=False, dynamic={"+:.*": override})
+        config_cls(offload=OffloadConfig(enabled=False), dynamic={"+:.*": override})
 
 
 @pytest.mark.cpu
@@ -286,7 +287,7 @@ def test_dynamic_integer_and_nested_overrides_keep_valid_values():
     """Valid integer and nested rules still construct and are not rewritten."""
 
     paro = config_module.ParoConfig(
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
         dynamic={
             "+:.*": {
                 "krot": 4,
@@ -302,7 +303,7 @@ def test_dynamic_integer_and_nested_overrides_keep_valid_values():
     assert paro.dynamic["+:.*"]["krot"] == 4
 
     gptq = config_module.GPTQConfig(
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
         dynamic={
             "+:.*": {
                 "mse": {"norm": 2.0},

@@ -11,6 +11,7 @@ import torch
 from eager_ssm_kernels import eager_torch_ssm_kernels
 from torch import nn
 
+from gptqmodel import OffloadConfig
 from gptqmodel.looper.awq_processor import AWQProcessor, _AWQScaleGroupError
 from gptqmodel.looper.loop_processor import CalibrationConfig
 from gptqmodel.models.definitions.minicpmv_4_6 import MiniCPMV4_6QModel
@@ -503,7 +504,7 @@ def test_public_tiny_awq_quantizes_packs_and_roundtrips_all_linears(tmp_path, he
                                        })
     MiniCPMV4_6Processor(image_processor=MiniCPMV4_6ImageProcessor(),
                         video_processor=MiniCPMV4_6VideoProcessor(), tokenizer=tokenizer).save(tmp_path)
-    qcfg = AWQConfig(placement=PlacementConfig(device="cpu"), group_size=16, fallback=None, offload_to_disk=False)
+    qcfg = AWQConfig(placement=PlacementConfig(device="cpu"), group_size=16, fallback=None, offload=OffloadConfig(enabled=False))
     loaded = GPTQModel.load(str(tmp_path), quant=qcfg, backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=dtype))
     plan = loaded.module_plan()
     for name in ("linear_attn.in_proj_b", "linear_attn.in_proj_a"):

@@ -12,7 +12,7 @@ import torch
 from tokenizers import Tokenizer, models, pre_tokenizers
 from transformers import LlamaConfig, LlamaForCausalLM, PreTrainedTokenizerFast
 
-from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, PlacementConfig
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, OffloadConfig, PlacementConfig
 from gptqmodel.quantization.config import METHOD, ADMMQConfig
 
 
@@ -101,7 +101,7 @@ def test_tiny_llama_admmq_roundtrip(tmp_path, desc_act, dynamic, capfd):
         pairswap_rounds=1,
         pairswap_pairs=8,
         pairswap_batch=2,
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
     )
     model = GPTQModel.load(str(source), quant=qcfg, placement=PlacementConfig(device=DEVICE), dtypes=DtypeConfig(compute=DTYPE))
     calibration = [

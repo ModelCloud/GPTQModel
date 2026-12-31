@@ -4,6 +4,7 @@ import pytest
 import torch
 import transformers
 
+from gptqmodel import OffloadConfig
 from gptqmodel.models.ports import musicgen
 
 
@@ -73,7 +74,7 @@ def test_conditioned_public_4bit_round_trip(melody, awq, tmp_path):
     reference.save_pretrained(src)
     quant = AWQConfig if awq else GPTQConfig
     wrapper = GPTQModel.load(str(src), quant=quant(placement=PlacementConfig(device="cpu"), bits=4, group_size=16,
-                                                             offload_to_disk_path=str(tmp_path / "offload")),
+                                                             offload=OffloadConfig(path=str(tmp_path / 'offload'))),
                              backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16), attn=EagerAttn())
     torch.manual_seed(24)
     samples = [{"input_ids": torch.randint(0, 32, (2, 8)), "encoder_hidden_states": torch.randn(1, 4, 32).half()}

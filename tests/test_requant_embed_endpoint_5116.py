@@ -15,7 +15,7 @@ from types import SimpleNamespace
 import pytest
 import torch
 
-from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, PlacementConfig, QuantizeEmbed
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, OffloadConfig, PlacementConfig, QuantizeEmbed
 from gptqmodel.models._const import DEVICE
 from gptqmodel.models.base import rehome_quantized_kernel
 from gptqmodel.nn_modules.qlinear import BaseQuantLinear
@@ -317,7 +317,7 @@ def test_rehome_refuses_a_marlin_runtime_layout_module():
     fake_model = SimpleNamespace(
         model=tree,
         quantize_config=AWQConfig(
-            bits=4, format="gemm", group_size=GROUP_SIZE, offload_to_disk=False
+            bits=4, format="gemm", group_size=GROUP_SIZE, offload=OffloadConfig(enabled=False)
         ),
         qlinear_kernel=_CudaOnlyAwqMarlin,
     )

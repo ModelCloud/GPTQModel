@@ -15,6 +15,7 @@ import pytest
 import torch
 from datashoal import SafeTensors
 
+from gptqmodel import OffloadConfig
 from gptqmodel.looper.awq_processor import AWQProcessor
 from gptqmodel.looper.named_module import NamedModule
 from gptqmodel.models.awq_folds import AWQFoldDeclaration, canonical_awq_folds
@@ -40,7 +41,7 @@ def conv1d_type(request):
 def _processor(model, *, device="cpu", **config):
     processor = AWQProcessor(
         tokenizer=None,
-        qcfg=AWQConfig(placement=PlacementConfig(device=device), offload_to_disk=False, **config),
+        qcfg=AWQConfig(placement=PlacementConfig(device=device), offload=OffloadConfig(enabled=False), **config),
         calibration=CalibrationConfig(),
         gptq_model=SimpleNamespace(
             model=model,

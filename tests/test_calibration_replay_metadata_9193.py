@@ -7,7 +7,7 @@ from threading import Lock, local
 import pytest
 import torch
 
-from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, QuantizeConfig
+from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, OffloadConfig, QuantizeConfig
 from gptqmodel.looper import forward_executor
 from gptqmodel.models.ports.native.gemma3.configuration_gemma3 import Gemma3TextConfig
 from gptqmodel.models.ports.native.gemma3.modeling_gemma3 import Gemma3ForCausalLM
@@ -50,8 +50,8 @@ def test_unused_native_layer_type_metadata_does_not_cross_devices(tmp_path, monk
     torch.manual_seed(0)
     Gemma3ForCausalLM(config).eval().save(tmp_path)
     write_tiny_tokenizer(tmp_path, vocab_size=128)
-    cfg = QuantizeConfig(bits=4, group_size=32, placement=PlacementConfig(device="cuda:0"), offload_to_disk=False,
-                         calibration_data_device="cpu", auto_forward_data_parallel=parallel)
+    cfg = QuantizeConfig(bits=4, group_size=32, placement=PlacementConfig(device="cuda:0"), offload=OffloadConfig(enabled=False),
+                         auto_forward_data_parallel=parallel)
     generator = torch.Generator().manual_seed(1234)
     rows = [
         {"input_ids": torch.randint(3, 128, (64,), generator=generator),
@@ -108,7 +108,7 @@ def test_unused_native_layer_type_metadata_does_not_cross_devices(tmp_path, monk
     packed = {}
     for eager in (True, False):
         model = GPTQModel.load(str(tmp_path), quant=cfg, backend=BACKEND.TORCH)
-        model.quantize(CalibrationConfig(dataset=rows, batch_size=2, min_length=1), backend=BACKEND.TORCH)
+        model.quantize(CalibrationConfig(device="cpu", dataset=rows, batch_size=2, min_length=1), backend=BACKEND.TORCH)
         assert model.quantized
         packed[eager] = {
             key: tensor.detach().cpu()

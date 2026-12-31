@@ -23,7 +23,7 @@ import pytest
 import torch
 from transformers import LlamaConfig, LlamaForCausalLM
 
-from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
+from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, OffloadConfig
 from gptqmodel.looper.awq_processor import AWQProcessor
 from gptqmodel.looper.native_processor import NativeProcessor
 from gptqmodel.quantization.config import AWQConfig, GPTAQConfig, QuantizeConfig
@@ -202,7 +202,7 @@ def test_gptaq_quantize_clears_the_native_caches_before_returning(tmp_path, monk
     model = GPTQModel.load(
         str(tmp_path / "source"),
         quant=QuantizeConfig(
-            bits=4, group_size=32, placement=PlacementConfig(device="cpu"), offload_to_disk=False,
+            bits=4, group_size=32, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=False),
             gptaq=GPTAQConfig(device="cpu"),
         ),
         backend=BACKEND.TORCH,
@@ -235,7 +235,7 @@ def test_awq_pack_module_drops_the_dense_fake_quantized_weight(tmp_path, monkeyp
 
     model = GPTQModel.load(
         str(tmp_path / "source"),
-        quant=AWQConfig(bits=4, group_size=32, placement=PlacementConfig(device="cpu"), offload_to_disk=False),
+        quant=AWQConfig(bits=4, group_size=32, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=False)),
         backend=BACKEND.TORCH,
     )
     model.quantize(CalibrationConfig(dataset=_calibration(), batch_size=1, min_length=1), backend=BACKEND.TORCH)

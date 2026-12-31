@@ -4,7 +4,7 @@
 import pytest
 import torch
 
-from gptqmodel import GPTQConfig, IterativeGPTQConfig
+from gptqmodel import GPTQConfig, IterativeGPTQConfig, OffloadConfig
 from gptqmodel.quantization import gptq_cuda, iterative_gptq
 from gptqmodel.quantization.iterative_gptq import IterativeGPTQ
 from gptqmodel.quantization.iterative_nfx import PackedRows, pack_rows
@@ -94,7 +94,7 @@ def test_native_matches_eager_refinement(ops, monkeypatch, bits, mode):
         return run
 
     def solve():
-        cfg = GPTQConfig(bits=bits, iterative=IterativeGPTQConfig(max_rounds=3, mode=mode), offload_to_disk=False)
+        cfg = GPTQConfig(bits=bits, iterative=IterativeGPTQConfig(max_rounds=3, mode=mode), offload=OffloadConfig(enabled=False))
         task = IterativeGPTQ(layer, cfg)
         task.quantizer.configure(perchannel=True)
         task.add_batch(x, layer(x))
@@ -195,7 +195,7 @@ def test_nfx_solver_uses_both_codecs_and_reuses_factor(monkeypatch):
     monkeypatch.setattr(iterative_gptq, "pack_rows", observe_pack)
     monkeypatch.setattr(iterative_gptq, "_cached_reencode", observe_reencode)
     layer = torch.nn.Linear(256, 128, bias=False, device="cuda")
-    cfg = GPTQConfig(bits=4, iterative=IterativeGPTQConfig(max_rounds=2), offload_to_disk=False)
+    cfg = GPTQConfig(bits=4, iterative=IterativeGPTQConfig(max_rounds=2), offload=OffloadConfig(enabled=False))
     task = IterativeGPTQ(layer, cfg)
     task.quantizer.configure(perchannel=True)
     x = torch.randn(512, 256, device="cuda")
@@ -294,7 +294,7 @@ def test_qwen3_real_weight_adaptive_batch_and_scoring(monkeypatch, bits):
     layer.weight = torch.nn.Parameter(weight.cuda(), requires_grad=False)
     generator = torch.Generator(device="cuda").manual_seed(21)
     x = torch.randn(8192, 4096, generator=generator, device="cuda", dtype=weight.dtype)
-    config = GPTQConfig(bits=bits, iterative=IterativeGPTQConfig(), offload_to_disk=False)
+    config = GPTQConfig(bits=bits, iterative=IterativeGPTQConfig(), offload=OffloadConfig(enabled=False))
     original = iterative_gptq._score_tolerance
     row_bytes = 64 * 4096 + 32 * 32**2
     for rows in (4096, 2048):

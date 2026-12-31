@@ -21,7 +21,7 @@ from tokenizers.models import WordLevel
 from tokenizers.pre_tokenizers import Whitespace
 from transformers import PreTrainedTokenizerFast
 
-from gptqmodel import BACKEND, DtypeConfig, GPTQModel, PlacementConfig, RemoteCodeConfig
+from gptqmodel import BACKEND, DtypeConfig, GPTQModel, OffloadConfig, PlacementConfig, RemoteCodeConfig
 from gptqmodel.models.definitions.step3p7 import Step3p7QModel
 from gptqmodel.models.loader import _convert_model_with_defuser
 from gptqmodel.models.ports.native.auto import NativeTokenizer
@@ -658,7 +658,7 @@ def _expected_quantized_owners():
 
 def test_gptq_tiny_quantize_save_reload_generate(tmp_path):
     source, samples = _quantization_fixture(tmp_path)
-    qcfg = GPTQConfig(bits=4, group_size=-1, placement=PlacementConfig(device="cpu"), offload_to_disk=False)
+    qcfg = GPTQConfig(bits=4, group_size=-1, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=False))
     wrapper = GPTQModel.load(
         str(source),
         quant=qcfg,
@@ -709,7 +709,7 @@ def test_gptq_tiny_quantize_save_reload_generate(tmp_path):
 
 def test_awq_plain_tiny_quantize_save_reload(tmp_path):
     source, samples = _quantization_fixture(tmp_path)
-    qcfg = AWQConfig(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), fallback=None, offload_to_disk=False)
+    qcfg = AWQConfig(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), fallback=None, offload=OffloadConfig(enabled=False))
     wrapper = GPTQModel.load(
         str(source),
         quant=qcfg,
@@ -792,7 +792,7 @@ def test_awq_declares_no_folds_and_keeps_plain_quantization_path(tmp_path):
     wrapper = Step3p7QModel(
         model=model,
         quantized=False,
-        quantize_config=AWQConfig(placement=PlacementConfig(device="cpu"), group_size=16, offload_to_disk=False),
+        quantize_config=AWQConfig(placement=PlacementConfig(device="cpu"), group_size=16, offload=OffloadConfig(enabled=False)),
     )
     for layer in model.model.language_model.layers:
         assert wrapper.awq_fold_declarations(layer) == []

@@ -10,7 +10,7 @@ from tokenizers import Tokenizer
 from tokenizers.models import WordLevel
 from transformers import PreTrainedTokenizerFast
 
-from gptqmodel import CalibrationConfig, DtypeConfig, GPTQModel, PlacementConfig, RemoteCodeConfig
+from gptqmodel import CalibrationConfig, DtypeConfig, GPTQModel, OffloadConfig, PlacementConfig, RemoteCodeConfig
 from gptqmodel.models.auto import check_and_get_model_definition
 from gptqmodel.models.definitions.grinmoe import GrinMoeQModel
 from gptqmodel.models.ports.grinmoe.configuration_grinmoe import GRINMoEConfig
@@ -373,7 +373,7 @@ def test_awq_scales_quantizes_and_packs_every_projection_with_router_compensatio
     from gptqmodel.utils.backend import BACKEND
 
     poisoned_checkpoint(tmp_path, hidden_size=32, intermediate_size=64, num_hidden_layers=1)
-    qcfg = AWQConfig(placement=PlacementConfig(device="cpu"), group_size=16, fallback=fallback, offload_to_disk=False)
+    qcfg = AWQConfig(placement=PlacementConfig(device="cpu"), group_size=16, fallback=fallback, offload=OffloadConfig(enabled=False))
     wrapper = GPTQModel.load(str(tmp_path), quant=qcfg, backend=BACKEND.TORCH,
                              dtypes=DtypeConfig(compute=torch.float16), remote=RemoteCodeConfig(model=False, tokenizer=False))
     norm = wrapper.model.model.layers[0].post_attn_layernorm

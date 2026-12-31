@@ -9,7 +9,16 @@ import pytest
 import torch
 from datashoal import SafeTensors
 
-from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQConfig, GPTQModel, HubConfig, PlacementConfig
+from gptqmodel import (
+    BACKEND,
+    CalibrationConfig,
+    DtypeConfig,
+    GPTQConfig,
+    GPTQModel,
+    HubConfig,
+    OffloadConfig,
+    PlacementConfig,
+)
 from gptqmodel.models import loader
 from gptqmodel.utils.artifact_security import UnsafeModelArtifactError, validate_tensor_files
 from gptqmodel.utils.checkpoint_paths import CheckpointPathError
@@ -104,7 +113,7 @@ def test_legacy_bin_with_quantization_and_packed_reload(checkpoint, monkeypatch)
     root, model = checkpoint
     torch.save(model.state_dict(), root / "pytorch_model.bin")
     monkeypatch.setattr(torch, "load", _forbid_unpickling)
-    cfg = GPTQConfig(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload_to_disk=True)
+    cfg = GPTQConfig(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=True))
     kwargs = {'dtypes': DtypeConfig(compute=torch.bfloat16), 'backend': BACKEND.TORCH}
     wrapped = GPTQModel.load(root, quant=cfg, convert_bin=True, **kwargs)
     ids = [1, 8, 9, 10, 11, 12]

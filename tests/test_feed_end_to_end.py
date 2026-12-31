@@ -15,7 +15,7 @@ from tokenizers.models import WordLevel
 from tokenizers.pre_tokenizers import Whitespace
 from tokenizers.trainers import WordLevelTrainer
 
-from gptqmodel import BACKEND, CheckpointConfig, GPTQModel, PlacementConfig, QuantizeConfig
+from gptqmodel import BACKEND, CheckpointConfig, GPTQModel, OffloadConfig, PlacementConfig, QuantizeConfig
 from gptqmodel.models.ports.native.gpt_oss.configuration_gpt_oss import GptOssConfig
 from gptqmodel.models.ports.native.gpt_oss.modeling_gpt_oss import GptOssForCausalLM
 from gptqmodel.models.ports.native.llama.configuration_llama import LlamaConfig
@@ -110,7 +110,7 @@ def _quantize(
         placement=PlacementConfig(device="cpu"),
         feed=feed,
         fallback=fallback,
-        offload_to_disk_path=str(model_dir.parent / "offload"),
+        offload=OffloadConfig(path=str(model_dir.parent / 'offload')),
     )
     model = GPTQModel.load(str(model_dir), quant=qcfg, backend=BACKEND.TORCH)
     model.quantize(
@@ -275,7 +275,7 @@ def test_feed_rejects_checkpoint_before_calibration(tmp_path):
     qcfg = QuantizeConfig(
         feed=FeedConfig(tau=None),
         placement=PlacementConfig(device="cpu"),
-        offload_to_disk_path=str(tmp_path / "offload"),
+        offload=OffloadConfig(path=str(tmp_path / 'offload')),
     )
     model = GPTQModel.load(str(model_dir), quant=qcfg, backend=BACKEND.TORCH)
     checkpoint = tmp_path / "checkpoint"
@@ -302,7 +302,7 @@ def test_feed_rejects_unsupported_model_before_preparing_calibration(tmp_path):
     model_dir = tmp_path / "native"
     LlamaForCausalLM(config).save(model_dir)
     _save_tokenizer(model_dir)
-    qcfg = QuantizeConfig(feed=FeedConfig(tau=None), placement=PlacementConfig(device="cpu"), offload_to_disk=False)
+    qcfg = QuantizeConfig(feed=FeedConfig(tau=None), placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=False))
     model = GPTQModel.load(str(model_dir), quant=qcfg, backend=BACKEND.TORCH)
 
     def calibration_rows():

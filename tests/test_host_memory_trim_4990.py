@@ -23,7 +23,7 @@ import torch
 from module_tree.looper_doubles import ModelDouble, ProcessorDouble
 
 import gptqmodel.looper.stage_layer as stage_layer_module
-from gptqmodel import QuantizeEmbed
+from gptqmodel import OffloadConfig, QuantizeEmbed
 from gptqmodel.looper.loop_processor import ForwardConfig
 from gptqmodel.looper.module_looper import FinalizeProgressInfo
 from gptqmodel.looper.named_module import NamedModule
@@ -333,7 +333,7 @@ def _dummy_gptq_model(*, wait_for_finalizers: bool):
                 quantize_config=QuantizeConfig(
                     bits=4,
                     group_size=128,
-                    offload_to_disk=False,
+                    offload=OffloadConfig(enabled=False),
                     wait_for_submodule_finalizers=wait_for_finalizers,
                 ),
                 lm_head=None,

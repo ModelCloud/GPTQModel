@@ -17,6 +17,7 @@ from gptqmodel import (
     GPTQConfig,
     GPTQModel,
     HubConfig,
+    OffloadConfig,
     PlacementConfig,
     SDPAttn,
 )
@@ -162,7 +163,7 @@ def test_native_ctc_loads_published_relative_weights(tmp_path, checkpoint):
 
 @pytest.mark.parametrize("method", [GPTQConfig, AWQConfig])
 def test_nested_quantization_replays_shared_position_inputs(tmp_path, checkpoint, method):
-    config = method(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload_to_disk=True, fallback=None)
+    config = method(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=True), fallback=None)
     options = {'dtypes': DtypeConfig(compute=torch.bfloat16), 'backend': BACKEND.TORCH}
     wrapper = GPTQModel.load(tmp_path, hub=HubConfig(subfolder="speech/released"), quant=config, **options)
     assert type(wrapper) is SEWDCTCQModel

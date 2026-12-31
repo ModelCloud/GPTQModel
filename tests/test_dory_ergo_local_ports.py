@@ -13,6 +13,7 @@ from transformers import ErgoConfig as ReferenceErgoConfig
 from transformers import ErgoForCausalLM as ReferenceErgo
 from transformers import PreTrainedTokenizerFast
 
+from gptqmodel import OffloadConfig
 from gptqmodel.models.definitions.dory import DoryQModel
 from gptqmodel.models.definitions.ergo import ErgoQModel
 from gptqmodel.models.ports.dory import DoryConfig
@@ -199,8 +200,7 @@ def test_plain_awq_public_pack_and_reload(tmp_path, family, offload):
         canonicalize_checkpoint_key(name): value for name, value in reference.state_dict().items()
     }
     settings = QuantizeConfig(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), desc_act=False, method=METHOD.AWQ,
-                              format=FORMAT.GEMM, fallback=None, offload_to_disk=offload,
-                              offload_to_disk_path=str(tmp_path / "offload"))
+                              format=FORMAT.GEMM, fallback=None, offload=OffloadConfig(enabled=offload, path=str(tmp_path / 'offload')))
     wrapper = GPTQModel.load(str(source), quant=settings, backend=BACKEND.TORCH,
                              attn=EagerAttn(), dtypes=DtypeConfig(compute=torch.float16))
     if offload:

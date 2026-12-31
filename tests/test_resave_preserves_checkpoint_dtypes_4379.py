@@ -20,7 +20,7 @@ from safetensors.torch import load_file, save_file
 from tokenizers import Tokenizer, models, pre_tokenizers, trainers
 from transformers import LlamaConfig, LlamaForCausalLM, PreTrainedTokenizerFast
 
-from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, PlacementConfig, ShardConfig
+from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, OffloadConfig, PlacementConfig, ShardConfig
 from gptqmodel.models.writer import _quantization_config_for_model_config
 from gptqmodel.nn_modules.exllamav3_torch import ExllamaV3TorchLinear
 from gptqmodel.quantization import FORMAT
@@ -272,7 +272,7 @@ def test_rejected_save_options_preserve_existing_checkpoint(tmp_path):
     import pytest
 
     source = _tiny_source(tmp_path / "source")
-    qcfg = QuantizeConfig(bits=4, group_size=32, desc_act=False, placement=PlacementConfig(device="cpu"), offload_to_disk=False)
+    qcfg = QuantizeConfig(bits=4, group_size=32, desc_act=False, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=False))
     model = GPTQModel.load(str(source), quant=qcfg, backend=BACKEND.GPTQ_TORCH)
     model.quantize(CalibrationConfig(dataset=CALIBRATION, batch_size=1, min_length=1), backend=BACKEND.GPTQ_TORCH)
 
@@ -300,7 +300,7 @@ def test_rejected_save_options_preserve_existing_checkpoint(tmp_path):
 
 def test_quantized_save_keeps_live_decoder_configuration_shared(tmp_path):
     source = _tiny_source(tmp_path / "source")
-    qcfg = QuantizeConfig(bits=4, group_size=32, desc_act=False, placement=PlacementConfig(device="cpu"), offload_to_disk=False)
+    qcfg = QuantizeConfig(bits=4, group_size=32, desc_act=False, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=False))
     model = GPTQModel.load(str(source), quant=qcfg, backend=BACKEND.GPTQ_TORCH)
     model.quantize(CalibrationConfig(dataset=CALIBRATION, batch_size=1, min_length=1), backend=BACKEND.GPTQ_TORCH)
     live = model.model

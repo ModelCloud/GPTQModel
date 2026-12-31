@@ -10,7 +10,7 @@ import pytest
 import torch
 
 import gptqmodel.backend as configs
-from gptqmodel import DtypeConfig, GPTQModel, MarlinConfig, SDPAttn
+from gptqmodel import DtypeConfig, GPTQModel, MarlinConfig, OffloadConfig, SDPAttn
 from gptqmodel.backend import BACKEND, BackendConfig, RuntimeConfig, TorchConfig
 from gptqmodel.models._const import DEVICE, PLATFORM
 from gptqmodel.models.base import resolve_pack_backend
@@ -246,7 +246,7 @@ def test_retained_awq_gemm_uses_the_mixed_width_pack_contract(monkeypatch, confi
         bits=4,
         format=FORMAT.GEMM,
         placement=PlacementConfig(device="cpu"),
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
         dynamic={"model.layers.0.mlp.down_proj": {"bits": 8}},
     )
     backend = BACKEND.AWQ_GEMM
@@ -273,7 +273,7 @@ def test_quantize_falls_back_from_an_inherited_auto_trainable_backend(tmp_path):
         torch.random.default_generator.manual_seed(0)
         LlamaForCausalLM(config).save_pretrained(tmp_path)
     write_tiny_tokenizer(tmp_path, vocab_size=config.vocab_size)
-    qcfg = qconfig.QQQConfig(bits=4, group_size=128, placement=PlacementConfig(device="cpu"), offload_to_disk=False)
+    qcfg = qconfig.QQQConfig(bits=4, group_size=128, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=False))
     model = GPTQModel.load(str(tmp_path), quant=qcfg, backend=BACKEND.AUTO_TRAINABLE, dtypes=DtypeConfig(compute=torch.float16))
     calibration = CalibrationConfig(
         dataset=[{"input_ids": list(range(start, start + 24))} for start in (4, 23, 49)],

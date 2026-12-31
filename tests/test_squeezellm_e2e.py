@@ -11,7 +11,7 @@ import pytest
 import torch
 from safetensors import safe_open
 
-from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, PlacementConfig
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, OffloadConfig, PlacementConfig
 from gptqmodel.nn_modules.qlinear.squeezellm import SqueezeLLMLinear
 from gptqmodel.quantization.config import SqueezeLLMConfig
 from gptqmodel.quantization.squeezellm_codec import stored_bpw
@@ -57,8 +57,7 @@ def test_squeezellm_tiny_model_quantize_save_reload(tmp_path, device):
         outlier_percent=5.0,
         max_iters=8,
         dynamic={r"+:.*mlp\.down.*": {"bits": 4}},
-        offload_to_disk=False,
-        offload_to_disk_path=str(tmp_path / "fisher-store"),
+        offload=OffloadConfig(enabled=False, path=str(tmp_path / 'fisher-store')),
         fisher_accumulator_bytes=16 * 1024,
         placement=PlacementConfig(device=device),
     )

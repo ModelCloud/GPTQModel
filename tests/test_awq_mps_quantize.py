@@ -17,7 +17,7 @@ from tokenizers.pre_tokenizers import Whitespace
 from tokenizers.trainers import WordLevelTrainer
 from transformers import LlamaConfig, LlamaForCausalLM, PreTrainedTokenizerFast
 
-from gptqmodel import BACKEND, GPTQModel, QuantizeConfig
+from gptqmodel import BACKEND, GPTQModel, OffloadConfig, QuantizeConfig
 from gptqmodel.quantization import FORMAT, METHOD
 from gptqmodel.quantization.config import CalibrationConfig
 from gptqmodel.utils.load_policy import PlacementConfig
@@ -71,7 +71,7 @@ def test_awq_quantizes_on_mps(tmp_path):
     ]
     qcfg = QuantizeConfig(
         bits=4, group_size=128, desc_act=False, placement=PlacementConfig(device="mps"),
-        method=METHOD.AWQ, format=FORMAT.GEMM, offload_to_disk=False,
+        method=METHOD.AWQ, format=FORMAT.GEMM, offload=OffloadConfig(enabled=False),
     )
     model = GPTQModel.load(str(tmp_path), quant=qcfg, backend=BACKEND.TORCH)
 

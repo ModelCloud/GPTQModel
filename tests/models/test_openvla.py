@@ -17,6 +17,7 @@ from torch import nn
 from gptqmodel.models import auto
 from gptqmodel.models.definitions.openvla import OpenVLAQModel
 from gptqmodel.models.local import LocalModelLoader
+from gptqmodel.utils.load_policy import PlacementConfig
 
 
 def test_openvla_model_type_selects_definition(monkeypatch):
@@ -96,7 +97,7 @@ def test_openvla_pre_quantize_hook_materializes_base_modules():
     qmodel = object.__new__(OpenVLAQModel)
     nn.Module.__init__(qmodel)
     qmodel.model = model
-    qmodel.quantize_config = SimpleNamespace(device=torch.device("cpu"))
+    qmodel.quantize_config = SimpleNamespace(placement=PlacementConfig(device=torch.device("cpu")))
     materialized = []
 
     def shell_module_materialize(module, device, module_path=None):

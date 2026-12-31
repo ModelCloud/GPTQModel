@@ -20,6 +20,7 @@ import pytest
 import torch
 from torch import nn
 
+from gptqmodel import OffloadConfig
 from gptqmodel.models._const import normalize_device
 from gptqmodel.nn_modules.qlinear.torch import TorchLinear
 from gptqmodel.quantization.config import QQQConfig, QuantizeConfig, RTNConfig
@@ -255,7 +256,7 @@ def test_rtn_all_positive_group_packed_decode(dtype, bits, device):
         group_size=group_size,
         sym=True,
         desc_act=False,
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
         placement=PlacementConfig(device=normalize_device(device)),
     )
     quantized, scale, zero, g_idx, *_ = RTN(layer, qcfg=qcfg).quantize()

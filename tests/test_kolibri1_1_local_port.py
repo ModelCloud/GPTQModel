@@ -5,6 +5,7 @@ import torch
 from transformers import Kolibri1_1Config as ReferenceConfig
 from transformers import Kolibri1_1ForCausalLM as ReferenceModel
 
+from gptqmodel import OffloadConfig
 from gptqmodel.models.definitions.kolibri1_1 import Kolibri1_1QModel
 from gptqmodel.models.ports.kolibri1_1 import Kolibri1_1Config
 
@@ -95,8 +96,7 @@ def test_public_quantization_replays_producer_and_pool(tmp_path, offload):
         placement=PlacementConfig(device="cpu"),
         group_size=16,
         fallback=None,
-        offload_to_disk=offload,
-        offload_to_disk_path=str(tmp_path / "offload"),
+        offload=OffloadConfig(enabled=offload, path=str(tmp_path / 'offload')),
     )
     loaded = GPTQModel.load(str(source), quant=quant, backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16))
     ids = torch.tensor([[2, 3, 4, 5, 6, 7]])

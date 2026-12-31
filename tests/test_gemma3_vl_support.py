@@ -12,6 +12,7 @@ from safetensors.torch import save_file
 from torch import nn
 from transformers import BatchEncoding
 
+from gptqmodel import OffloadConfig
 from gptqmodel.models import auto
 from gptqmodel.models import base as base_module
 from gptqmodel.models.definitions.gemma3 import Gemma3ForConditionalGenerationGPTQ, Gemma3QModel
@@ -20,6 +21,7 @@ from gptqmodel.models.writer import (
     _copy_declared_checkpoint_auxiliary_files,
 )
 from gptqmodel.utils.checkpoint_paths import CheckpointPathError
+from gptqmodel.utils.load_policy import PlacementConfig
 from gptqmodel.utils.model import (
     MODALITY,
     TensorSource,
@@ -80,9 +82,8 @@ def _fake_vl_model(offload_to_disk):
     model = _vl_qmodel()
     model.model = wrapper
     model.quantize_config = SimpleNamespace(
-        device="cuda:0",
-        offload_to_disk=offload_to_disk,
-        offload_to_disk_path="/tmp/gemma3-offload",
+        placement=PlacementConfig(device="cuda:0"),
+        offload=OffloadConfig(enabled=offload_to_disk, path='/tmp/gemma3-offload'),
     )
     return model
 

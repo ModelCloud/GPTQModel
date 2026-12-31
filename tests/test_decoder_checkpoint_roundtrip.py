@@ -7,7 +7,7 @@ from safetensors.torch import load_file
 from test_llama_local_port import save_tokenizer
 from transformers import AutoConfig, AutoModelForCausalLM
 
-from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, EagerAttn, GPTQModel, PlacementConfig
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, EagerAttn, GPTQModel, OffloadConfig, PlacementConfig
 from gptqmodel.models.auto import MODEL_MAP
 from gptqmodel.nn_modules.qlinear import BaseQuantLinear
 from gptqmodel.quantization import AWQConfig
@@ -50,7 +50,7 @@ def test_released_layout_quantizes_and_reloads(model_type, tmp_path):
     source = tmp_path / "original"
     model.save_pretrained(source)
     save_tokenizer(source)
-    config = AWQConfig(placement=PlacementConfig(device="cpu"), bits=4, group_size=16, offload_to_disk=False)
+    config = AWQConfig(placement=PlacementConfig(device="cpu"), bits=4, group_size=16, offload=OffloadConfig(enabled=False))
     wrapper = GPTQModel.load(str(source), quant=config, dtypes=DtypeConfig(compute=torch.float16),
                              backend=BACKEND.TORCH, attn=EagerAttn())
     assert type(wrapper) is MODEL_MAP[model_type]

@@ -23,7 +23,7 @@ from __future__ import annotations
 import pytest
 import torch
 
-from gptqmodel import DtypeConfig, GPTQModel
+from gptqmodel import DtypeConfig, GPTQModel, OffloadConfig
 from gptqmodel.looper.module_looper import StopMainLoop
 from gptqmodel.quantization import FORMAT, AWQConfig, CalibrationConfig, GPTQConfig, RTNConfig
 from gptqmodel.utils.load_policy import PlacementConfig
@@ -76,7 +76,7 @@ def _load(model_dir: str, method: str, offload: bool) -> GPTQModel:
             bits=4,
             group_size=GROUP_SIZE,
             placement=PlacementConfig(device="cpu"),
-            offload_to_disk=offload,
+            offload=OffloadConfig(enabled=offload),
         )
     elif method == "awq":
         quantize_config = AWQConfig(
@@ -84,14 +84,14 @@ def _load(model_dir: str, method: str, offload: bool) -> GPTQModel:
             group_size=GROUP_SIZE,
             format=FORMAT.GEMM,
             placement=PlacementConfig(device="cpu"),
-            offload_to_disk=offload,
+            offload=OffloadConfig(enabled=offload),
         )
     else:
         quantize_config = RTNConfig(
             bits=4,
             group_size=GROUP_SIZE,
             placement=PlacementConfig(device="cpu"),
-            offload_to_disk=offload,
+            offload=OffloadConfig(enabled=offload),
         )
     # fp16: the CPU AWQ torch kernel supports fp16/bf16 only, and an
     # unsupported dtype fails at pack time (asynchronously), which would

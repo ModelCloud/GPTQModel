@@ -8,7 +8,16 @@ from pathlib import Path
 import pytest
 import torch
 
-from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, DtypeConfig, GPTQConfig, GPTQModel, PlacementConfig
+from gptqmodel import (
+    BACKEND,
+    AWQConfig,
+    CalibrationConfig,
+    DtypeConfig,
+    GPTQConfig,
+    GPTQModel,
+    OffloadConfig,
+    PlacementConfig,
+)
 from gptqmodel.models.auto import select_model_definition
 from gptqmodel.models.definitions.marian import MarianTranslationQModel
 from gptqmodel.models.definitions.seq_decoders import MarianQModel
@@ -146,7 +155,7 @@ def checkpoint(tmp_path):
 
 @pytest.mark.parametrize("method", [GPTQConfig, AWQConfig])
 def test_marian_translation_round_trip(tmp_path, checkpoint, method):
-    quant = method(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload_to_disk=method is GPTQConfig)
+    quant = method(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=method is GPTQConfig))
     if method is AWQConfig:
         quant.fallback = None
     wrapped = GPTQModel.load(tmp_path, quant=quant, dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH)

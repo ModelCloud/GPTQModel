@@ -8,7 +8,16 @@ import pytest
 import torch
 from PIL import Image
 
-from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, DtypeConfig, GPTQConfig, GPTQModel, PlacementConfig
+from gptqmodel import (
+    BACKEND,
+    AWQConfig,
+    CalibrationConfig,
+    DtypeConfig,
+    GPTQConfig,
+    GPTQModel,
+    OffloadConfig,
+    PlacementConfig,
+)
 from gptqmodel.models.ports.llava_onevision.modeling import (
     LlavaOnevisionConfig,
     LlavaOnevisionForConditionalGeneration,
@@ -101,7 +110,7 @@ def test_multimodal_quantization_reload(tmp_path, checkpoint, method):
     initial, processor = checkpoint
     picture = Image.new("RGB", (107, 49), "orange")
     data = processor("<image><video> describe this image", images=picture, videos=video())
-    config = method(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload_to_disk=False)
+    config = method(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=False))
     model = GPTQModel.load(str(tmp_path), quant=config, dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH)
     model.quantize(CalibrationConfig(dataset=[data], batch_size=1, min_length=1), backend=BACKEND.TORCH)
     dest = tmp_path / "packed"

@@ -15,6 +15,7 @@ from gptqmodel import (
     GPTQConfig,
     GPTQModel,
     HubConfig,
+    OffloadConfig,
     PlacementConfig,
 )
 from gptqmodel.models.definitions.layoutlmv3 import LayoutLMv3QModel
@@ -65,7 +66,7 @@ def test_layoutlmv3_reload(tmp_path, recipe, task):
     native.save(tmp_path, state_dict=state)
     options = {"dtypes": DtypeConfig(compute=torch.bfloat16), "attn": EagerAttn(), "backend": BACKEND.TORCH,
                "hub": HubConfig(offline=True)}
-    quant = recipe(bits=4, group_size=32, placement=PlacementConfig(device="cpu"), fallback=None, offload_to_disk=recipe is GPTQConfig)
+    quant = recipe(bits=4, group_size=32, placement=PlacementConfig(device="cpu"), fallback=None, offload=OffloadConfig(enabled=recipe is GPTQConfig))
     loaded = GPTQModel.load(tmp_path, quant=quant, **options)
     rows = [{"input_ids": torch.tensor([[0, i, 2, 1]]), "attention_mask": torch.tensor([[1, 1, 1, 0]]),
              "pixel_values": torch.randn(1, 3, 32, 32),

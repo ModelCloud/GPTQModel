@@ -15,6 +15,7 @@ from pathlib import Path
 import pytest
 import torch
 
+from gptqmodel import OffloadConfig
 from gptqmodel.utils.load_policy import PlacementConfig
 
 
@@ -85,7 +86,7 @@ def _quantize(model_dir: Path, output_dir: Path, astro, calibration):
         act_group_aware=False,
         astro=astro,
         placement=PlacementConfig(device="cpu"),
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
     )
     model = GPTQModel.load(
         str(model_dir),

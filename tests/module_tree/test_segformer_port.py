@@ -17,6 +17,7 @@ from gptqmodel import (
     GPTQConfig,
     GPTQModel,
     HubConfig,
+    OffloadConfig,
     PlacementConfig,
     SDPAttn,
 )
@@ -137,7 +138,7 @@ def test_segformer_native_and_packed_heads(tmp_path, method, architecture):
         native = loader.load(tmp_path, subfolder=folder, local_files_only=True)
         torch.testing.assert_close(native.state_dict(), model.state_dict(), atol=0, rtol=0)
     options = {"backend": BACKEND.TORCH, "dtypes": DtypeConfig(compute=torch.bfloat16), "attn": SDPAttn()}
-    quant = method(bits=4, group_size=32, placement=PlacementConfig(device="cpu"), offload_to_disk=method is GPTQConfig, fallback=None)
+    quant = method(bits=4, group_size=32, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=method is GPTQConfig), fallback=None)
     wrapped = GPTQModel.load(tmp_path, quant=quant, hub=HubConfig(subfolder=folder, offline=True), **options)
     assert isinstance(wrapped.model, architecture)
     retained = {

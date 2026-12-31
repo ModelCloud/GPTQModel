@@ -10,6 +10,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
+from gptqmodel import OffloadConfig
 from gptqmodel.nn_modules.qlinear.sinq import SinqLinear
 from gptqmodel.nn_modules.qlinear.torch import _rocm_arch_name
 from gptqmodel.quantization import FORMAT, METHOD, SINQConfig
@@ -67,7 +68,7 @@ def _quantize_and_pack(
             group_size=group_size,
             codebook=codebook,
             tiling_mode=tiling_mode,
-            offload_to_disk=False,
+            offload=OffloadConfig(enabled=False),
         ),
         awq_scale=awq_scale,
     )
@@ -161,14 +162,14 @@ def test_sinq_device_quantizer_matches_cpu(dtype, tiling_mode):
     cpu_task = SINQ(
         cpu_source,
         SINQConfig(
-            bits=4, group_size=32, tiling_mode=tiling_mode, offload_to_disk=False
+            bits=4, group_size=32, tiling_mode=tiling_mode, offload=OffloadConfig(enabled=False)
         ),
     )
     cpu_replay, cpu_scales, cpu_zeros, *_ = cpu_task.quantize()
     device_task = SINQ(
         device_source,
         SINQConfig(
-            bits=4, group_size=32, tiling_mode=tiling_mode, offload_to_disk=False
+            bits=4, group_size=32, tiling_mode=tiling_mode, offload=OffloadConfig(enabled=False)
         ),
     )
     device_replay, device_scales, device_zeros, *_ = device_task.quantize()
@@ -214,7 +215,7 @@ def test_sinq_device_group_gate_matches_uniform_paths():
             group_size=8,
             kurtosis_threshold=5.0,
             gate_scope="group",
-            offload_to_disk=False,
+            offload=OffloadConfig(enabled=False),
         ),
     )
     group_replay, group_scales, group_zeros, *_ = group_task.quantize()
@@ -230,7 +231,7 @@ def test_sinq_device_group_gate_matches_uniform_paths():
             group_size=8,
             kurtosis_threshold=1e-6,
             gate_scope="module",
-            offload_to_disk=False,
+            offload=OffloadConfig(enabled=False),
         ),
     )
     rtn_replay, rtn_scales, rtn_zeros, *_ = rtn_task.quantize()
@@ -250,7 +251,7 @@ def test_sinq_device_group_gate_matches_uniform_paths():
             group_size=8,
             kurtosis_threshold=None,
             gate_scope="module",
-            offload_to_disk=False,
+            offload=OffloadConfig(enabled=False),
         ),
     )
     all_replay, all_scales, all_zeros, *_ = all_task.quantize()
@@ -363,7 +364,7 @@ def test_sinq_device_nf_codebook_forward_and_cpu_parity(dtype, codebook, bits):
             bits=bits,
             group_size=32,
             codebook=codebook,
-            offload_to_disk=False,
+            offload=OffloadConfig(enabled=False),
         ),
     )
     device_task = SINQ(
@@ -372,7 +373,7 @@ def test_sinq_device_nf_codebook_forward_and_cpu_parity(dtype, codebook, bits):
             bits=bits,
             group_size=32,
             codebook=codebook,
-            offload_to_disk=False,
+            offload=OffloadConfig(enabled=False),
         ),
     )
     cpu_replay, cpu_scales, cpu_zeros, *_ = cpu_task.quantize()
@@ -424,7 +425,7 @@ def test_sinq_device_nf_extreme_tiles_stay_finite(codebook, bits, layout):
             bits=bits,
             group_size=64,
             codebook=codebook,
-            offload_to_disk=False,
+            offload=OffloadConfig(enabled=False),
         ),
     )
     blocks = torch.empty((1, 1, 64), dtype=torch.float32, device=_device())

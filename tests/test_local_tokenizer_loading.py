@@ -22,7 +22,15 @@ from transformers import (
     PreTrainedConfig,
 )
 
-from gptqmodel import CalibrationConfig, DtypeConfig, EagerAttn, GPTQModel, PlacementConfig, RemoteCodeConfig
+from gptqmodel import (
+    CalibrationConfig,
+    DtypeConfig,
+    EagerAttn,
+    GPTQModel,
+    OffloadConfig,
+    PlacementConfig,
+    RemoteCodeConfig,
+)
 from gptqmodel.models import loader as model_loader
 from gptqmodel.models import local as model_local
 from gptqmodel.models.auto import MODEL_MAP, MODEL_MAP_CASEFOLD
@@ -401,7 +409,7 @@ def test_quantized_reload_retains_once_normalized_wrapper(tmp_path, monkeypatch,
         dtypes=DtypeConfig(compute=torch.float16),
         remote=RemoteCodeConfig(model=True, tokenizer=True),
         attn=EagerAttn(),
-        quant=AWQConfig(placement=PlacementConfig(device="cpu"), group_size=16, fallback=None, offload_to_disk=False),
+        quant=AWQConfig(placement=PlacementConfig(device="cpu"), group_size=16, fallback=None, offload=OffloadConfig(enabled=False)),
         backend=BACKEND.TORCH,
     )
     assert len(normalized) == 1 and loaded.tokenizer is normalized[0]

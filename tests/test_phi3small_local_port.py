@@ -17,7 +17,7 @@ import torch
 import torch.nn.functional as F
 from safetensors.torch import load_file, save_file
 
-from gptqmodel import KVCacheConfig, RadixConfig
+from gptqmodel import KVCacheConfig, OffloadConfig, RadixConfig
 from gptqmodel.models.definitions.phi3small import Phi3SmallQModel
 from gptqmodel.models.ports.phi3small import (
     Phi3SmallConfig,
@@ -541,7 +541,7 @@ def test_tiny_awq_quantize_save_reload(work_dir, attention_backend):
         placement=PlacementConfig(device="cpu"),
         group_size=16,
         fallback=None,
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
     )
     wrapper = GPTQModel.load(
         str(source),

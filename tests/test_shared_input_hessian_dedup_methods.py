@@ -19,6 +19,7 @@ import pytest
 import torch
 from torch import nn
 
+from gptqmodel import OffloadConfig
 from gptqmodel.looper.aqlm_processor import AQLMProcessor
 from gptqmodel.looper.exllamav3_processor import EXL3Processor
 from gptqmodel.looper.gptq_processor import GPTQProcessor
@@ -277,7 +278,7 @@ def test_exl3_processor_shares_one_hessian_per_group():
         group_size=-1,
         desc_act=False,
         sym=True,
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
         placement=PlacementConfig(device="cpu"),
     )
 
@@ -573,7 +574,7 @@ def test_exl3_gate_up_group_dedups():
         group_size=-1,
         desc_act=False,
         sym=True,
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
         placement=PlacementConfig(device="cpu"),
     )
     batches = _batches()
@@ -695,7 +696,7 @@ def test_shared_input_capture_methods_resolve_to_single_shared_base(processor_cl
             group_size=-1,
             desc_act=False,
             sym=True,
-            offload_to_disk=False,
+            offload=OffloadConfig(enabled=False),
             placement=PlacementConfig(device="cpu"),
         )
         modules = {}

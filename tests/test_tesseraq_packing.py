@@ -8,6 +8,7 @@ import pytest
 import torch
 import torch.nn as nn
 
+from gptqmodel import OffloadConfig
 from gptqmodel.nn_modules.qlinear.torch import TorchLinear
 from gptqmodel.quantization.config import FORMAT, GPTQConfig
 from gptqmodel.utils.load_policy import PlacementConfig
@@ -491,7 +492,7 @@ def test_pack_module_dispatches_explicit_codes_and_marks_qzero_format():
         placement=PlacementConfig(device="cpu"),
         pack_impl="block",
         format=FORMAT.GPTQ_V2,
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
     )
     linear = _linear(in_features, out_features, bias=True)
     module = _module(
@@ -557,7 +558,7 @@ def test_pack_module_default_path_without_codes_is_unchanged():
         placement=PlacementConfig(device="cpu"),
         pack_impl="block",
         format=FORMAT.GPTQ_V2,
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
     )
     explicit_module = _module(
         bits, in_features, out_features, 32, fmt=FORMAT.GPTQ_V2, bias=False

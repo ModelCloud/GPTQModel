@@ -20,7 +20,7 @@ from pathlib import Path
 import pytest
 import torch
 
-from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, HubConfig, PlacementConfig
+from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, HubConfig, OffloadConfig, PlacementConfig
 from gptqmodel.looper import stage_subset
 from gptqmodel.nn_modules.qlinear import BaseQuantLinear
 from gptqmodel.quantization.config import (
@@ -121,8 +121,7 @@ def test_shared_input_dedup_real_model_quantize_save_reload_generate(
         group_size=128,
         desc_act=False,
         placement=PlacementConfig(device="cuda:0"),
-        calibration_data_device="cuda:0",
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
         hessian=HessianConfig(dedup_shared_inputs=True),
         moe=MoEConfig(routing=ExpertsRoutingOverride()) if case.is_moe else None,
     )
@@ -145,6 +144,7 @@ def test_shared_input_dedup_real_model_quantize_save_reload_generate(
     calibration = _calibration(model.tokenizer)
     model.quantize(
         CalibrationConfig(
+            device="cuda:0",
             dataset=calibration,
             batch_size=1,
             sort=None,

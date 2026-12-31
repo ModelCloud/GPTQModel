@@ -23,6 +23,7 @@ import pytest
 import torch
 from torch import nn
 
+from gptqmodel import OffloadConfig
 from gptqmodel.models.base import _LAYER_TYPE_REPLAY_KWARGS_KEY
 from gptqmodel.models.definitions.gemma3 import Gemma3QModel
 from gptqmodel.models.definitions.gemma3n import (
@@ -533,7 +534,7 @@ def test_qwen3_5_moe_quantize_batch_size_two_rebuilds_full_attention_mask(
         model = GPTQModel.load(
             str(tmp_path),
             quant=QuantizeConfig(
-                placement=PlacementConfig(device=device), bits=4, group_size=32, fallback=None, offload_to_disk=offload_to_disk,
+                placement=PlacementConfig(device=device), bits=4, group_size=32, fallback=None, offload=OffloadConfig(enabled=offload_to_disk),
             ),
             backend=BACKEND.TORCH,
             dtypes=DtypeConfig(compute=torch.float32),

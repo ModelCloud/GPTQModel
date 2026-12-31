@@ -5,7 +5,7 @@ import pytest
 import torch
 from tokenizers import Tokenizer, models, pre_tokenizers
 
-from gptqmodel import CalibrationConfig, DtypeConfig, GPTQModel, PlacementConfig, QuantizeConfig
+from gptqmodel import CalibrationConfig, DtypeConfig, GPTQModel, OffloadConfig, PlacementConfig, QuantizeConfig
 from gptqmodel.models.ports.native.llama.modeling_llama import LlamaConfig, LlamaForCausalLM
 from gptqmodel.models.ports.runtime import TokenizersBackend
 from gptqmodel.quantization.config import FORMAT
@@ -31,7 +31,7 @@ def mixed_rotation_checkpoint(tmp_path_factory):
         eos_token="[EOS]", unk_token="[UNK]",
     ).save(source)
     cfg = QuantizeConfig(bits=4, group_size=16, desc_act=False, format=FORMAT.GPTQ_V2,
-                         rotation="hadamard", offload_to_disk=False, pack_impl="original", placement=PlacementConfig(device="cpu"))
+                         rotation="hadamard", offload=OffloadConfig(enabled=False), pack_impl="original", placement=PlacementConfig(device="cpu"))
     model = GPTQModel.load(str(source), quant=cfg, backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16))
     model.quantize(CalibrationConfig(dataset=[{"input_ids": [4, 5, 7, 11, 17, 21]}], min_length=1),
                    backend=BACKEND.TORCH)

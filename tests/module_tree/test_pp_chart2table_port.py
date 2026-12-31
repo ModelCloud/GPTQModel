@@ -18,6 +18,7 @@ from gptqmodel import (
     GPTQConfig,
     GPTQModel,
     HubConfig,
+    OffloadConfig,
     PlacementConfig,
 )
 from gptqmodel.models.definitions.pp_chart2table import PPChart2TableQModel
@@ -196,7 +197,7 @@ def test_nested_chart_assets_and_bfloat16_public_forward(tmp_path):
 def test_chart_quantize_save_reload_public_inference(tmp_path, method):
     source = tmp_path / "source"
     _fixture(source)
-    config = method(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), fallback=None, offload_to_disk=True)
+    config = method(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), fallback=None, offload=OffloadConfig(enabled=True))
     wrapper = GPTQModel.load(source, quant=config, dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH, hub=HubConfig(offline=True))
     assert wrapper.awq_fold_declarations(None) == []
     assert wrapper.checkpoint_source.resolve_tensor_source(_VISION_QKV, "weight")[0] == _RELEASED_VISION_QKV

@@ -13,7 +13,7 @@ from model_test import (
     resolve_attn_implementation,
 )
 
-from gptqmodel import BACKEND
+from gptqmodel import BACKEND, OffloadConfig
 from gptqmodel.nn_modules.qlinear.paro import ParoLinear
 from gptqmodel.quantization import FORMAT, METHOD, ParoConfig
 
@@ -215,7 +215,7 @@ class BaseLlama3_2ParoOptimizeTest(ModelTest):
             moe_vram_strategy_devices=self.MOE_VRAM_STRATEGY_DEVICES,
             dynamic=self.DYNAMIC,
             moe=self.MOE_CONFIG,
-            offload_to_disk=self.OFFLOAD_TO_DISK,
+            offload=OffloadConfig(enabled=self.OFFLOAD_TO_DISK),
         )
 
     def test_llama3_2_paro(self):

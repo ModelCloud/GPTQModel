@@ -30,8 +30,10 @@ import torch
 from module_tree.looper_doubles import ProcessorDouble
 from torch import nn
 
+from gptqmodel import OffloadConfig
 from gptqmodel.looper.forward_executor import ForwardExecutor
 from gptqmodel.looper.stage_inputs_capture import StageInputsCapture
+from gptqmodel.utils.load_policy import PlacementConfig
 
 
 SEQ = 6
@@ -103,10 +105,8 @@ class _CaptureQModel:
     def __init__(self, model: nn.Module) -> None:
         self.model = model
         self.quantize_config = SimpleNamespace(
-            device=torch.device("cpu"),
-            calibration_data_device=None,
-            offload_to_disk=False,
-            compute_device_filter=None,
+            placement=PlacementConfig(device=torch.device("cpu"), compute_device_filter=None),
+            offload=OffloadConfig(enabled=False),
         )
         self.checkpoint_source = None
         self.ATTN_MASKS_REQUIRED_FOR_INPUT = False
@@ -214,8 +214,7 @@ class _ReplayLooper:
     def __init__(self, num_batches: int) -> None:
         self.gptq_model = SimpleNamespace(
             quantize_config=SimpleNamespace(
-                compute_device_filter=None,
-                calibration_data_device=None,
+                placement=PlacementConfig(compute_device_filter=None),
             ),
             write_shared_kv_cache=False,
         )

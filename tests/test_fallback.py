@@ -10,7 +10,7 @@ import torch
 import torch.nn as nn
 from module_tree.test_subset import _StubAWQProcessor
 
-from gptqmodel import CalibrationConfig
+from gptqmodel import CalibrationConfig, OffloadConfig
 from gptqmodel.looper.named_module import NamedModule
 from gptqmodel.quantization.config import (
     FORMAT,
@@ -705,7 +705,7 @@ def _fallback_quantize(
         group_size=group_size,
         sym=sym,
         fallback=Fallback(strategy=strategy, smooth=smooth),
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
     )
     gptq = GPTQ(module=module, qcfg=qcfg)
     gptq.quantizer.configure(perchannel=True)
@@ -744,7 +744,7 @@ def test_fallback_sanitizes_zero_scale_before_low_precision_division(
         group_size=4,
         sym=False,
         fallback=Fallback(strategy=strategy),
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
     )
     gptq = GPTQ(module=module, qcfg=qcfg)
     gptq.quantizer.configure(perchannel=True)
@@ -1234,7 +1234,7 @@ def test_fallback_near_dead_scale_survives_smoothing_and_packing(device, strateg
     with torch.no_grad():
         module.weight.copy_(torch.linspace(-0.8, 0.9, 128, device=device).repeat(32, 1) * 2.0**-24)
     config = QuantizeConfig(bits=4, group_size=128, sym=sym,
-                            fallback=Fallback(strategy=strategy, smooth=smooth), offload_to_disk=False)
+                            fallback=Fallback(strategy=strategy, smooth=smooth), offload=OffloadConfig(enabled=False))
     task = GPTQ(module, config)
     task.quantizer.configure(perchannel=True)
     quantized, scale, zero, groups, *_ = task._fallback_quantize(strategy, blocksize=128)

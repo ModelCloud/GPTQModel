@@ -20,7 +20,7 @@ from tokenizers.pre_tokenizers import Whitespace
 from tokenizers.trainers import WordLevelTrainer
 from transformers import LlamaConfig, LlamaForCausalLM, PreTrainedTokenizerFast
 
-from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, PlacementConfig
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, OffloadConfig, PlacementConfig
 from gptqmodel.kernel_capabilities import KERNEL_TRAIT
 from gptqmodel.quantization import FORMAT
 from gptqmodel.quantization.config import RTNConfig
@@ -99,7 +99,7 @@ def quantized_model(tmp_path_factory):
             }
         )
 
-    qcfg = RTNConfig(bits=4, group_size=128, offload_to_disk=False, placement=PlacementConfig(device="cpu"))
+    qcfg = RTNConfig(bits=4, group_size=128, offload=OffloadConfig(enabled=False), placement=PlacementConfig(device="cpu"))
     # Pin FP16 so the live model matches the FP16 reload below bit-for-bit;
     # without it a CPU load picks bfloat16 for the unquantized layers.
     model = GPTQModel.load(

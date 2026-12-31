@@ -7,7 +7,7 @@ import pytest
 import torch
 from test_moequant_end_to_end import _build_tiny_fixture
 
-from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, QuantizeConfig
+from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, OffloadConfig, QuantizeConfig
 from gptqmodel.looper.stage_inputs_capture import StageInputsCapture
 from gptqmodel.models.base import BaseQModel
 from gptqmodel.quantization.config import EBSSConfig, MoEQuantConfig
@@ -21,7 +21,7 @@ def estimator_owner(compute_device_filter=None):
             config=SimpleNamespace(hidden_size=4096, num_hidden_layers=32, max_position_embeddings=4096),
             parameters=lambda: iter([torch.empty(1, dtype=torch.bfloat16)]),
         ),
-        quantize_config=SimpleNamespace(device=torch.device("cuda"), compute_device_filter=compute_device_filter),
+        quantize_config=SimpleNamespace(placement=PlacementConfig(device=torch.device("cuda"), compute_device_filter=compute_device_filter)),
     )
 
 
@@ -67,7 +67,7 @@ def test_ebss_uses_generated_geometry_for_automatic_batching(tmp_path, monkeypat
     native = tmp_path / "qwen3-moe"
     _build_tiny_fixture(native)
     qcfg = QuantizeConfig(
-        bits=4, group_size=32, desc_act=False, placement=PlacementConfig(device="cuda:0"), offload_to_disk=False,
+        bits=4, group_size=32, desc_act=False, placement=PlacementConfig(device="cuda:0"), offload=OffloadConfig(enabled=False),
         moequant=MoEQuantConfig(agq=False, ebss=EBSSConfig(num_sentences=8, seq_len=12, width=2, seed=11)),
     )
     model = GPTQModel.load(str(native), quant=qcfg, backend=BACKEND.TORCH)

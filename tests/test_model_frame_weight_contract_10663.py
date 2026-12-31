@@ -11,6 +11,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
+from gptqmodel import OffloadConfig
 from gptqmodel.looper.dequantize_processor import DequantizeProcessor
 from gptqmodel.looper.named_module import NamedModule
 from gptqmodel.looper.weight_only_processor import WeightOnlyProcessor, _mean_abs_error
@@ -440,7 +441,7 @@ def _make_one_proj_model(qcfg, in_features: int, out_features: int, *, dtype=tor
 @pytest.mark.parametrize("shape", [(128, 128), (128, 64)], ids=["square", "rect"])
 def test_weight_only_processor_measure_weight_error_gguf_orientation(shape):
     in_features, out_features = shape
-    qcfg = GGUFConfig(bits="q4_0", smoother=None, offload_to_disk=False, placement=PlacementConfig(device="cpu"))
+    qcfg = GGUFConfig(bits="q4_0", smoother=None, offload=OffloadConfig(enabled=False), placement=PlacementConfig(device="cpu"))
     model = _make_one_proj_model(qcfg, in_features, out_features, dtype=torch.bfloat16)
     reference_weight = model.model.model.layers[0].proj.weight.detach().clone()
 
@@ -457,7 +458,7 @@ def test_weight_only_processor_measure_weight_error_gguf_orientation(shape):
 
 
 def test_weight_only_processor_measure_weight_error_nf12():
-    qcfg = NF12Config(offload_to_disk=False, placement=PlacementConfig(device="cpu"))
+    qcfg = NF12Config(offload=OffloadConfig(enabled=False), placement=PlacementConfig(device="cpu"))
     model = _make_one_proj_model(qcfg, 128, 64, dtype=torch.bfloat16)
     reference_weight = model.model.model.layers[0].proj.weight.detach().clone()
 
@@ -488,7 +489,7 @@ def test_weight_only_processor_rejects_unsupported_before_pack_and_mutation(monk
     stub.in_features = 32
     stub.out_features = 16
 
-    qcfg = GGUFConfig(bits="q4_0", smoother=None, offload_to_disk=False, placement=PlacementConfig(device="cpu"))
+    qcfg = GGUFConfig(bits="q4_0", smoother=None, offload=OffloadConfig(enabled=False), placement=PlacementConfig(device="cpu"))
     model = _make_one_proj_model(qcfg, 32, 16, dtype=torch.bfloat16)
     linear = model.model.model.layers[0].proj
     named = NamedModule(linear, name="proj", full_name="model.layers.0.proj", layer_index=0)

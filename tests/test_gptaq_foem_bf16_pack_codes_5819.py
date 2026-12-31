@@ -20,6 +20,7 @@ import pytest
 import torch
 from torch import nn
 
+from gptqmodel import OffloadConfig
 from gptqmodel.looper.gptq_processor import GPTQProcessor
 from gptqmodel.looper.loop_processor import ForwardConfig
 from gptqmodel.looper.named_module import NamedModule
@@ -68,7 +69,7 @@ def _run(dtype, kind):
         desc_act=False,
         act_group_aware=False,
         damp_percent=0.01,
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
         pack_impl="block",
         **variant,
     )

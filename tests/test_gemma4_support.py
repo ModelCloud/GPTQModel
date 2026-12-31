@@ -10,7 +10,7 @@ from tokenizers import Tokenizer, models
 from torch import nn
 from transformers import AutoConfig, PreTrainedTokenizerFast
 
-from gptqmodel import BACKEND, DtypeConfig, GPTQModel, PlacementConfig, QuantizeConfig
+from gptqmodel import BACKEND, DtypeConfig, GPTQModel, OffloadConfig, PlacementConfig, QuantizeConfig
 from gptqmodel.models import auto
 from gptqmodel.models.definitions.gemma4 import Gemma4ForConditionalGenerationGPTQ, Gemma4TextQModel
 from gptqmodel.models.ports.native.diffusion_gemma.configuration_diffusion_gemma import DiffusionGemmaTextConfig
@@ -364,7 +364,7 @@ def test_gemma4_composite_default_offload_quantize_materializes_audio_tower(tmp_
             group_size=16,
             desc_act=False,
             placement=PlacementConfig(device="cpu"),
-            offload_to_disk=True,
+            offload=OffloadConfig(enabled=True),
             auto_dtype_cast=AutoDtypeCast.OFF,
         ),
         dtypes=DtypeConfig(compute=torch.float32),
@@ -553,7 +553,7 @@ def test_gemma4_quantized_save_keeps_processor_config(tmp_path, unified):
 
     model = GPTQModel.load(
         source,
-        quant=QuantizeConfig(bits=4, group_size=16, offload_to_disk=False),
+        quant=QuantizeConfig(bits=4, group_size=16, offload=OffloadConfig(enabled=False)),
         placement=PlacementConfig(device="cpu"),
         dtypes=DtypeConfig(compute=torch.float32),
     )

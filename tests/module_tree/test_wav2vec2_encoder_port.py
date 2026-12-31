@@ -4,7 +4,16 @@
 import pytest
 import torch
 
-from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, DtypeConfig, GPTQConfig, GPTQModel, PlacementConfig
+from gptqmodel import (
+    BACKEND,
+    AWQConfig,
+    CalibrationConfig,
+    DtypeConfig,
+    GPTQConfig,
+    GPTQModel,
+    OffloadConfig,
+    PlacementConfig,
+)
 from gptqmodel.models.definitions.wav2vec2 import Wav2Vec2EncoderQModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.wav2vec2.checkpoint import encoder_checkpoint_key
@@ -32,7 +41,7 @@ def check_encoder_round_trip(tmp_path, method, model_class, definition, prefix, 
         weights[f"{prefix}.{name}" if method is GPTQConfig else name] = weight
     model.save(tmp_path, state_dict=weights)
     Wav2Vec2FeatureExtractor(return_attention_mask=True).save(tmp_path)
-    quant = method(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload_to_disk=method is GPTQConfig, fallback=None)
+    quant = method(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=method is GPTQConfig), fallback=None)
     wrapped = GPTQModel.load(tmp_path, quant=quant, dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH)
     assert type(wrapped) is definition
     assert wrapped.tokenizer is None

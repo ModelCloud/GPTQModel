@@ -23,7 +23,7 @@ from typing import Callable, Dict
 import pytest
 import torch
 
-from gptqmodel import DtypeConfig, GPTQModel
+from gptqmodel import DtypeConfig, GPTQModel, OffloadConfig
 from gptqmodel.looper import inflight_layer as run_exit_module
 from gptqmodel.looper.weight_only_looper import WeightOnlyLooper
 from gptqmodel.quantization import config as C
@@ -107,7 +107,7 @@ def _run_failing_quantize(
 CONFIG_FACTORIES: Dict[str, Callable[[], object]] = {
     "rtn": lambda: C.RTNConfig(bits=4, group_size=32, placement=PlacementConfig(device="cuda")),
     "rtn-no-offload": lambda: C.RTNConfig(
-        bits=4, group_size=32, placement=PlacementConfig(device="cuda"), offload_to_disk=False
+        bits=4, group_size=32, placement=PlacementConfig(device="cuda"), offload=OffloadConfig(enabled=False)
     ),
     "gguf": lambda: C.GGUFConfig(bits=4, placement=PlacementConfig(device="cuda")),
     "gguf-q-k-m": lambda: C.GGUFConfig(bits=4, format="q_k_m", placement=PlacementConfig(device="cuda")),

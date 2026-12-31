@@ -9,6 +9,7 @@ import pytest
 import torch
 from torch import nn
 
+from gptqmodel import OffloadConfig
 from gptqmodel.looper.awq_processor import AWQProcessor, _AWQLayerState
 from gptqmodel.looper.named_module import NamedModule
 from gptqmodel.models.base import BaseQModel
@@ -431,7 +432,7 @@ def test_owned_hymba_public_awq_scale_search_quantizes_and_reloads(tmp_path, mon
     model.save(tmp_path)
     PreTrainedTokenizerFast(tokenizer_object=Tokenizer(WordLevel(
         {f"t{i}": i for i in range(37)}, unk_token="t0")), unk_token="t0", pad_token="t0").save_pretrained(tmp_path)
-    qcfg = AWQConfig(placement=PlacementConfig(device="cpu"), group_size=16, fallback=None, offload_to_disk=False)
+    qcfg = AWQConfig(placement=PlacementConfig(device="cpu"), group_size=16, fallback=None, offload=OffloadConfig(enabled=False))
     wrapper = GPTQModel.load(str(tmp_path), quant=qcfg, backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16))
     applied = []
     original_apply_scale = awq_processor.apply_scale

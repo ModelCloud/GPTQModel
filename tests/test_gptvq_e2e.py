@@ -11,7 +11,7 @@ import pytest
 import torch
 from safetensors import safe_open
 
-from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, PlacementConfig
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, OffloadConfig, PlacementConfig
 from gptqmodel.nn_modules.qlinear.gptvq import GPTVQLinear
 from gptqmodel.quantization.config import GPTVQConfig
 from gptqmodel.quantization.gptvq_codec import GPTVQ_GROUP_BYTES, GPTVQ_GROUP_SIZE
@@ -68,7 +68,7 @@ def test_gptvq_tiny_model_quantize_save_reload(tmp_path, device):
     qcfg = GPTVQConfig(
         kmeans_iters=2,
         block_size=64,
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
         placement=PlacementConfig(device=device),
     )
     model = GPTQModel.load(str(source_dir), quant=qcfg, dtypes=dtypes)

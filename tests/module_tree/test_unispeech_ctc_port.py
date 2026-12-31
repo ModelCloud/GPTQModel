@@ -8,7 +8,16 @@ import pytest
 import torch
 from tokenicer.compat.tokenization.legacy_wav2vec2 import Wav2Vec2PhonemeCTCTokenizer
 
-from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, DtypeConfig, GPTQConfig, GPTQModel, PlacementConfig
+from gptqmodel import (
+    BACKEND,
+    AWQConfig,
+    CalibrationConfig,
+    DtypeConfig,
+    GPTQConfig,
+    GPTQModel,
+    OffloadConfig,
+    PlacementConfig,
+)
 from gptqmodel.models.definitions.unispeech import UniSpeechCTCQModel, UniSpeechEncoderQModel, unispeech_definition
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.unispeech.configuration import UniSpeechConfig
@@ -135,7 +144,7 @@ def checkpoint(tmp_path):
 
 @pytest.mark.parametrize("method", [GPTQConfig, AWQConfig])
 def test_unispeech_quantization_round_trip(tmp_path, checkpoint, method):
-    quant = method(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload_to_disk=method is GPTQConfig)
+    quant = method(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=method is GPTQConfig))
     if method is AWQConfig:
         quant.fallback = None
     model = GPTQModel.load(tmp_path, quant=quant, dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH)

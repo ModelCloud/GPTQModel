@@ -23,6 +23,7 @@ import pytest
 import torch
 import torch.nn as nn
 
+from gptqmodel import OffloadConfig
 from gptqmodel.quantization.config import FORMAT, RTNConfig
 from gptqmodel.quantization.quantizer import Quantizer
 from gptqmodel.quantization.rtn import RTN
@@ -51,7 +52,7 @@ def _rtn_config(bits: int = 4, *, sym: bool = True) -> RTNConfig:
         desc_act=False,
         mse=None,
         gsq=None,
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
     )
 
 

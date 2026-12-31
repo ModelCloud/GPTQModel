@@ -11,7 +11,7 @@ import pytest
 import torch
 from safetensors import safe_open
 
-from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, PlacementConfig
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, OffloadConfig, PlacementConfig
 from gptqmodel.looper.affinequant_processor import AffineQuantProcessor
 from gptqmodel.nn_modules.qlinear.affinequant import AffineQuantLinear
 from gptqmodel.quantization.affinequant_codec import payload_bytes, stored_bpw
@@ -127,7 +127,7 @@ def test_affinequant_tiny_model_quantize_save_reload(tmp_path, sym, use_matrix, 
         use_shift=True,
         lwc=True,
         layout_version="affinequant-v1",
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
         placement=PlacementConfig(device=quant_device),
     )
     model = GPTQModel.load(str(source_dir), quant=qcfg, dtypes=DtypeConfig(compute=dtype))

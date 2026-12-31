@@ -21,6 +21,7 @@ from gptqmodel import (
     GPTQConfig,
     GPTQModel,
     HubConfig,
+    OffloadConfig,
     PlacementConfig,
 )
 from gptqmodel.models.definitions.fun_asr_nano import FunAsrNanoQModel
@@ -248,7 +249,7 @@ def test_native_speech_loader_restores_publisher_keys(nested_checkpoint):
 def test_nested_assets_and_packed_decoder_round_trip(tmp_path, nested_checkpoint, method):
     root, subfolder = nested_checkpoint
     quant = method(bits=4, group_size=16, sym=method is GPTQConfig, placement=PlacementConfig(device="cpu"),
-                   offload_to_disk=method is GPTQConfig, fallback=None)
+                   offload=OffloadConfig(enabled=method is GPTQConfig), fallback=None)
     args = {'backend': BACKEND.TORCH, 'dtypes': DtypeConfig(compute=torch.bfloat16), 'attn': EagerAttn()}
     source = GPTQModel.load(root, hub=HubConfig(subfolder=subfolder, offline=True), quant=quant, **args)
     if source.checkpoint_source is not None:

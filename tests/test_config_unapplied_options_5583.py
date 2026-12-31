@@ -24,6 +24,7 @@ persists `desc_act: true`.
 import pcre
 import pytest
 
+from gptqmodel import OffloadConfig
 from gptqmodel.quantization.config import (
     AAACConfig,
     ADMMQConfig,
@@ -525,7 +526,7 @@ def test_mse_is_a_real_weight_transform_where_it_is_accepted():
             bits=4,
             group_size=32,
             placement=PlacementConfig(device="cpu"),
-            offload_to_disk=False,
+            offload=OffloadConfig(enabled=False),
             mse=mse,
         )
         weight, scales, zeros, *_ = RTN(layer, qcfg=config).quantize()

@@ -20,7 +20,7 @@ import pytest
 import torch
 from transformers import Qwen2Config, Qwen2ForCausalLM
 
-from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, PlacementConfig
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, OffloadConfig, PlacementConfig
 from gptqmodel.models.base import PROCESSOR_METADATA_FILES, BaseQModel
 from gptqmodel.models.definitions.qwen2 import Qwen2QModel
 from gptqmodel.models.local import LocalModelLoader
@@ -186,7 +186,7 @@ def quantized_checkpoint(tmp_path_factory):
     ]
     model = GPTQModel.load(
         str(source),
-        quant=GPTQConfig(bits=4, group_size=_GROUP_SIZE, offload_to_disk=False),
+        quant=GPTQConfig(bits=4, group_size=_GROUP_SIZE, offload=OffloadConfig(enabled=False)),
         backend=BACKEND.TORCH,
         placement=PlacementConfig(device="cpu"),
         dtypes=DtypeConfig(compute=torch.float16),

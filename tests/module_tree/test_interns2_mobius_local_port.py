@@ -9,6 +9,7 @@ import pytest
 import torch
 from safetensors.torch import load_file
 
+from gptqmodel import OffloadConfig
 from gptqmodel.looper.awq_processor import AWQProcessor
 from gptqmodel.looper.loop_processor import CalibrationConfig
 from gptqmodel.looper.named_module import NamedModule
@@ -261,7 +262,7 @@ def test_awq_plain_packing_quantizes_every_selected_linear(monkeypatch):
     processor = AWQProcessor(
         tokenizer=None,
         qcfg=AWQConfig(
-            placement=PlacementConfig(device="cpu"), group_size=4, fallback=None, offload_to_disk=False
+            placement=PlacementConfig(device="cpu"), group_size=4, fallback=None, offload=OffloadConfig(enabled=False)
         ),
         calibration=CalibrationConfig(),
         gptq_model=wrapper,

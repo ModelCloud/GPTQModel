@@ -24,7 +24,15 @@ import pytest
 import torch
 from transformers import Qwen3Config, Qwen3ForCausalLM
 
-from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, PlacementConfig, QuantizeConfig
+from gptqmodel import (
+    BACKEND,
+    CalibrationConfig,
+    DtypeConfig,
+    GPTQModel,
+    OffloadConfig,
+    PlacementConfig,
+    QuantizeConfig,
+)
 from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
 from gptqmodel.quantization import FORMAT, METHOD
 from tests.test_awq_clip_consistency import _ClipTestAWQProcessor, _sequential_clip_grid
@@ -103,7 +111,7 @@ def test_awq_quantize_partial_output_tile_cpu(tmp_path: Path, hidden_size: int):
 
         quantize_config = QuantizeConfig(
             bits=4, group_size=32, desc_act=False, placement=PlacementConfig(device="cpu"),
-            method=METHOD.AWQ, format=FORMAT.GEMM, offload_to_disk=False,
+            method=METHOD.AWQ, format=FORMAT.GEMM, offload=OffloadConfig(enabled=False),
         )
         model = GPTQModel.load(str(model_dir), quant=quantize_config, backend=BACKEND.TORCH)
         model.quantize(

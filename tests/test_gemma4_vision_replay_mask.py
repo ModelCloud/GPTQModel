@@ -6,7 +6,7 @@
 import pytest
 import torch
 
-from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, QuantizeConfig
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, OffloadConfig, QuantizeConfig
 from gptqmodel.models.base import _LAYER_TYPE_REPLAY_KWARGS_KEY
 from gptqmodel.models.definitions.gemma3 import Gemma3QModel
 from gptqmodel.models.ports.native.gemma3.configuration_gemma3 import Gemma3TextConfig
@@ -80,7 +80,7 @@ def _load_gemma4_for_replay(tmp_path, unified, implementation, layer_types=None)
     qmodel = GPTQModel.load(
         str(source),
         quant=QuantizeConfig(
-            bits=4, group_size=16, desc_act=False, placement=PlacementConfig(device="cpu"), offload_to_disk=False,
+            bits=4, group_size=16, desc_act=False, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=False),
         ),
         dtypes=DtypeConfig(compute=torch.float32),
     )

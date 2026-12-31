@@ -21,7 +21,7 @@ from tokenizers import Tokenizer, models, pre_tokenizers
 from torch import nn
 from transformers import LlamaConfig, LlamaForCausalLM, PreTrainedTokenizerFast
 
-from gptqmodel import CalibrationConfig, DtypeConfig, GPTQModel, PlacementConfig, QuantizeConfig
+from gptqmodel import CalibrationConfig, DtypeConfig, GPTQModel, OffloadConfig, PlacementConfig, QuantizeConfig
 from gptqmodel.models._const import DEVICE
 from gptqmodel.models.base import rehome_quantized_kernel, select_in_session_quant_linear
 from gptqmodel.nn_modules.qlinear.gemv_awq import AwqGEMVLinear, AwqGEMVTorchLinear
@@ -87,7 +87,7 @@ def _calibration():
 
 
 def test_awq_gemv_cpu_insession_kernel_is_the_documented_fallback():
-    qcfg = AWQConfig(bits=4, format="gemv", group_size=128, offload_to_disk=False)
+    qcfg = AWQConfig(bits=4, format="gemv", group_size=128, offload=OffloadConfig(enabled=False))
 
     selected = select_in_session_quant_linear(qcfg, torch.device("cpu"))
 
@@ -99,7 +99,7 @@ def test_awq_gemv_cpu_insession_kernel_is_the_documented_fallback():
 
 
 def test_rehome_switches_native_gemv_module_to_cpu_reader():
-    qcfg = AWQConfig(bits=4, format="gemv", group_size=128, offload_to_disk=False)
+    qcfg = AWQConfig(bits=4, format="gemv", group_size=128, offload=OffloadConfig(enabled=False))
     module = AwqGEMVLinear(
         bits=4,
         group_size=128,
@@ -180,7 +180,7 @@ def test_awq_gemv_quantize_save_and_reload_on_cpu(tmp_path):
         group_size=128,
         format=FORMAT.GEMV,
         placement=PlacementConfig(device="cpu"),
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
     )
     model = GPTQModel.load(str(source), quant=qcfg, dtypes=DtypeConfig(compute=torch.float16))
 
@@ -320,7 +320,7 @@ def _packed_gemv_fast(native_cls, in_features=256, out_features=128, group_size=
 
 @pytest.mark.parametrize("fmt, native_cls, torch_cls", GEMV_FAST_FAMILY)
 def test_awq_gemv_fast_portable_reader_is_the_documented_fallback(fmt, native_cls, torch_cls):
-    qcfg = AWQConfig(bits=4, format=fmt, group_size=128, pack_dtype=torch.int16, offload_to_disk=False)
+    qcfg = AWQConfig(bits=4, format=fmt, group_size=128, pack_dtype=torch.int16, offload=OffloadConfig(enabled=False))
 
     selected = select_in_session_quant_linear(qcfg, torch.device("cpu"))
 
@@ -337,7 +337,7 @@ def test_awq_gemv_fast_portable_reader_serves_a_rocm_target(fmt, native_cls, tor
     # layout, so AUTO on ROCm used to raise "No valid quant linear" and the only
     # named portable backend refused the device. The Torch reader declares ROCm
     # and is reached through the per-family portable fallback.
-    qcfg = AWQConfig(bits=4, format=fmt, group_size=128, pack_dtype=torch.int16, offload_to_disk=False)
+    qcfg = AWQConfig(bits=4, format=fmt, group_size=128, pack_dtype=torch.int16, offload=OffloadConfig(enabled=False))
 
     selected = select_in_session_quant_linear(qcfg, DEVICE.ROCM)
 
@@ -391,7 +391,7 @@ def test_awq_gemv_fast_portable_reader_keeps_packed_storage_across_forwards(fmt,
 
 @pytest.mark.parametrize("fmt, native_cls, torch_cls", GEMV_FAST_FAMILY)
 def test_rehome_switches_native_gemv_fast_module_to_cpu_reader(fmt, native_cls, torch_cls):
-    qcfg = AWQConfig(bits=4, format=fmt, group_size=128, pack_dtype=torch.int16, offload_to_disk=False)
+    qcfg = AWQConfig(bits=4, format=fmt, group_size=128, pack_dtype=torch.int16, offload=OffloadConfig(enabled=False))
     module, linear, scales, zeros = _packed_gemv_fast(native_cls)
     packed = {name: buf.clone() for name, buf in module.named_buffers()}
 
@@ -482,7 +482,7 @@ def test_awq_gemv_fast_quantize_save_and_reload_on_cpu(tmp_path, fmt, native_cls
     source = tmp_path / "source"
     _write_tiny_llama(source, hidden_size=hidden)
     out = tmp_path / "out"
-    qcfg = QuantizeConfig(bits=4, group_size=128, format=fmt, placement=PlacementConfig(device="cpu"), offload_to_disk=False)
+    qcfg = QuantizeConfig(bits=4, group_size=128, format=fmt, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=False))
     model = GPTQModel.load(str(source), quant=qcfg, dtypes=DtypeConfig(compute=torch.float16))
 
     model.quantize(CalibrationConfig(dataset=_calibration(), batch_size=1, min_length=1))

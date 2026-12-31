@@ -11,7 +11,7 @@ import pytest
 import torch
 from safetensors import safe_open
 
-from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, PlacementConfig
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, OffloadConfig, PlacementConfig
 from gptqmodel.looper.duquant_processor import DuQuantProcessor
 from gptqmodel.nn_modules.qlinear.duquant import DuQuantLinear
 from gptqmodel.quantization.config import DuQuantConfig
@@ -90,7 +90,7 @@ def test_duquant_tiny_model_quantize_save_reload(tmp_path, monkeypatch, device, 
         max_rotation_steps=4,
         permutation_rounds=1,
         rotation_seed=0,
-        offload_to_disk_path=str(tmp_path / "offload"),
+        offload=OffloadConfig(path=str(tmp_path / 'offload')),
         placement=PlacementConfig(device=device),
     )
     model = GPTQModel.load(str(source_dir), quant=qcfg, dtypes=DtypeConfig(compute=dtype))
@@ -213,7 +213,7 @@ def test_duquant_failed_quantization_releases_packed_replay(tmp_path, monkeypatc
         max_rotation_steps=4,
         permutation_rounds=1,
         rotation_seed=0,
-        offload_to_disk_path=str(tmp_path / "offload"),
+        offload=OffloadConfig(path=str(tmp_path / 'offload')),
         placement=PlacementConfig(device="cpu"),
     )
     model = GPTQModel.load(str(source_dir), quant=qcfg, dtypes=DtypeConfig(compute=torch.float32))

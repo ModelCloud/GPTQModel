@@ -1,6 +1,7 @@
 import pytest
 import torch
 
+from gptqmodel import OffloadConfig
 from gptqmodel.models.definitions.deepseek_vl_v2 import DeepSeekVLV2QModel
 from gptqmodel.models.local import LocalModelLoader
 from gptqmodel.models.ports.deepseek_vl_v2.configuration_deepseek_vl_v2 import DeepseekVLV2Config
@@ -683,7 +684,7 @@ def test_awq_quantize_tiny_deepseek_vl2_replays_rotary_seq_len(tmp_path, monkeyp
         quant=AWQConfig(
             bits=4,
             group_size=16,
-            offload_to_disk=False,
+            offload=OffloadConfig(enabled=False),
             placement=PlacementConfig(device="cpu"),
         ),
         dtypes=DtypeConfig(compute=torch.float16),

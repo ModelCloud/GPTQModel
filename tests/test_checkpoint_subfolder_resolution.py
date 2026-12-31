@@ -18,6 +18,7 @@ from textwrap import dedent
 import pytest
 
 import gptqmodel.utils.model as model_utils
+from gptqmodel import OffloadConfig
 from gptqmodel.models import loader as loader_module
 from gptqmodel.quantization.config import QuantizeConfig
 from gptqmodel.utils.load_policy import PlacementConfig
@@ -392,7 +393,7 @@ def test_public_resave_keeps_selected_config_and_exact_checkpoint(tmp_path, subf
     selected = _selection_checkpoint_dir(source, subfolder)
     torch.manual_seed(417)
     _tiny_source(selected)
-    qcfg = QuantizeConfig(bits=4, group_size=32, desc_act=False, placement=PlacementConfig(device="cpu"), offload_to_disk=False)
+    qcfg = QuantizeConfig(bits=4, group_size=32, desc_act=False, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=False))
     model = GPTQModel.load(str(source), hub=HubConfig(subfolder=subfolder), quant=qcfg, backend=BACKEND.GPTQ_TORCH)
     assert model.model.config.hidden_size == 32
     assert Path(model.model_local_path) == selected
@@ -473,7 +474,7 @@ def test_public_source_retains_config_selection_without_model_init_state(tmp_pat
         hub=HubConfig(subfolder="nested", revision="pinned-source", offline=True),
         placement=PlacementConfig(device="cpu"),
         dtypes=DtypeConfig(compute=torch.bfloat16),
-        quant=QuantizeConfig(bits=4, group_size=32, offload_to_disk=False),
+        quant=QuantizeConfig(bits=4, group_size=32, offload=OffloadConfig(enabled=False)),
     )
     del model.model._model_init_kwargs
     assert model._config_load_kwargs == {
@@ -994,7 +995,7 @@ def test_native_floatx_probe_receives_the_selected_directory(tmp_path, monkeypat
             hub=HubConfig(subfolder="nested"),
             placement=PlacementConfig(device="cpu"),
             quant=QuantizeConfig(
-                bits=4, group_size=32, placement=PlacementConfig(device="cpu"), offload_to_disk=False
+                bits=4, group_size=32, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=False)
             ),
         )
 

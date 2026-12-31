@@ -3,6 +3,7 @@
 import pytest
 import torch
 
+from gptqmodel import OffloadConfig
 from gptqmodel.models.auto import MODEL_MAP
 from gptqmodel.models.ports.gemma4_assistant.modeling import (
     Gemma4AssistantConfig,
@@ -96,7 +97,7 @@ def test_assistant_quantization_roundtrip(tmp_path, kind):
     model = cls(config).eval()
     model.save(tmp_path)
     write_tiny_tokenizer(tmp_path, vocab_size=64)
-    quant_config = quant(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload_to_disk=False)
+    quant_config = quant(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=False))
     wrapper = GPTQModel.load(str(tmp_path), quant=quant_config, backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.bfloat16))
     dtype = torch.bfloat16
     shared = {k: tuple(torch.randn(1, 2, 20, 8, dtype=dtype) for _ in range(2))

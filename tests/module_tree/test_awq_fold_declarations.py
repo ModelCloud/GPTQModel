@@ -23,6 +23,7 @@ from tokenizers import Tokenizer, models, pre_tokenizers
 from torch import nn
 from transformers import LlamaConfig, LlamaForCausalLM, PreTrainedTokenizerFast
 
+from gptqmodel import OffloadConfig
 from gptqmodel.models.base import BaseQModel
 from gptqmodel.quantization.awq.fold_rules import DROP, planned_group
 from gptqmodel.utils.load_policy import PlacementConfig
@@ -453,7 +454,7 @@ def test_plain_only_variant_still_quantizes_and_packs(tiny_llama, tmp_path):
         group_size=16,
         format=FORMAT.GEMM,
         placement=PlacementConfig(device="cpu"),
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
         fallback=None,
     )
     wrapper = GPTQModel.load(

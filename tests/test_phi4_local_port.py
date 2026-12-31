@@ -7,7 +7,7 @@ import pytest
 import torch
 from torch.nn import functional as F
 
-from gptqmodel import CalibrationConfig
+from gptqmodel import CalibrationConfig, OffloadConfig
 from gptqmodel.models.definitions.phi4 import Phi4MMGPTQ
 from gptqmodel.models.local import LocalModelLoader
 from gptqmodel.models.ports.phi4.configuration_phi4 import Phi4MMConfig
@@ -591,8 +591,7 @@ def test_public_awq_scale_search_pack_infer_two_reloads_preserve_loras_and_media
         bits=4,
         group_size=16,
         placement=PlacementConfig(device="cpu"),
-        offload_to_disk=offload,
-        offload_to_disk_path=str(tmp_path / "offload"),
+        offload=OffloadConfig(enabled=offload, path=str(tmp_path / 'offload')),
         fallback=None,
     )
     model = GPTQModel.load(

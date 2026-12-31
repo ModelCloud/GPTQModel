@@ -9,7 +9,16 @@ import pytest
 import torch
 from torch import nn
 
-from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, DtypeConfig, GPTQConfig, GPTQModel, PlacementConfig
+from gptqmodel import (
+    BACKEND,
+    AWQConfig,
+    CalibrationConfig,
+    DtypeConfig,
+    GPTQConfig,
+    GPTQModel,
+    OffloadConfig,
+    PlacementConfig,
+)
 from gptqmodel.models.auto import select_model_definition
 from gptqmodel.models.definitions.mbart import MBartTranslationQModel
 from gptqmodel.models.definitions.seq_decoders import MBartQModel
@@ -155,7 +164,7 @@ def test_mbart_paired_translation_round_trip(tmp_path, method, tokenizer_class):
         weights[released] = weights.pop(owned)
     original.save(tmp_path, state_dict=weights)
 
-    quant = method(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload_to_disk=method is GPTQConfig)
+    quant = method(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=method is GPTQConfig))
     if method is AWQConfig:
         quant.fallback = None
     wrapped = GPTQModel.load(tmp_path, quant=quant, dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH)

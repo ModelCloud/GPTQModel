@@ -8,7 +8,7 @@ from tokenizers import Tokenizer, models
 from tokenizers.pre_tokenizers import Whitespace
 from tokenizers.trainers import WordLevelTrainer
 
-from gptqmodel import BACKEND, CPTCConfig, GPTQModel
+from gptqmodel import BACKEND, CPTCConfig, GPTQModel, OffloadConfig
 from gptqmodel.looper import weight_only_looper
 from gptqmodel.models.ports.native.qwen3_moe.configuration_qwen3_moe import Qwen3MoeConfig
 from gptqmodel.models.ports.native.qwen3_moe.modeling_qwen3_moe import Qwen3MoeForCausalLM
@@ -67,7 +67,7 @@ def _quantize_and_save(path, output, tokenizer, workers, monkeypatch):
         }
         for text in TEXTS
     ]
-    qcfg = CPTCConfig(bits=4, trellis_depth=8, yaqa=True, offload_to_disk=False, placement=PlacementConfig(device="cpu"))
+    qcfg = CPTCConfig(bits=4, trellis_depth=8, yaqa=True, offload=OffloadConfig(enabled=False), placement=PlacementConfig(device="cpu"))
     model = GPTQModel.load(str(path), quant=qcfg, backend=BACKEND.TORCH)
     model.quantize(CalibrationConfig(dataset=calibration, batch_size=1, min_length=1), backend=BACKEND.TORCH)
     in_session = {name: tensor.detach().cpu().clone() for name, tensor in model.model.state_dict().items()}

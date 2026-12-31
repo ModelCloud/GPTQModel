@@ -17,6 +17,7 @@ from gptqmodel import (
     GPTQConfig,
     GPTQModel,
     HubConfig,
+    OffloadConfig,
     PlacementConfig,
 )
 from gptqmodel.models.definitions.d_fine import DFineQModel
@@ -182,7 +183,7 @@ def test_d_fine_nested_assets_and_encoder_quantization(tmp_path, method, definit
         state[released] = state.pop(owner)
     native.save(source, state_dict=state)
     DFineProcessor(DFineImageProcessor(size={"height": 192, "width": 224})).save(source)
-    quant = method(bits=4, group_size=32, placement=PlacementConfig(device="cpu"), fallback=None, offload_to_disk=method is GPTQConfig)
+    quant = method(bits=4, group_size=32, placement=PlacementConfig(device="cpu"), fallback=None, offload=OffloadConfig(enabled=method is GPTQConfig))
     options = {"dtypes": DtypeConfig(compute=torch.bfloat16), "backend": BACKEND.TORCH, "attn": EagerAttn()}
     working = GPTQModel.load(tmp_path, quant=quant, hub=HubConfig(subfolder="variants/nano", offline=True), **options)
     assert working.tokenizer is None

@@ -269,7 +269,7 @@ def test_quantization_is_reproducible_across_processes(tmp_path, method):
         import hashlib, json, os, sys
         import torch
         import gptqmodel  # noqa: F401  installs the deterministic rocBLAS default
-        from gptqmodel import CalibrationConfig, GPTQModel, QuantizeConfig
+        from gptqmodel import OffloadConfig, CalibrationConfig, GPTQModel, QuantizeConfig
 
         out_path = sys.argv[1]
         method = sys.argv[2]
@@ -278,7 +278,7 @@ def test_quantization_is_reproducible_across_processes(tmp_path, method):
             "AWQ and Paro while keeping the checkpoint in its packed representation."
             for i in range(32)
         ]
-        kwargs = dict(bits=4, group_size=128, sym=True, offload_to_disk=False)
+        kwargs = dict(bits=4, group_size=128, sym=True, offload=OffloadConfig(enabled=False))
         if method != "gptq":
             kwargs["method"] = method
         model = GPTQModel.load(

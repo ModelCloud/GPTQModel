@@ -15,7 +15,7 @@ from pathlib import Path
 import pytest
 import torch
 
-from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, EagerAttn, GPTQModel, PlacementConfig
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, EagerAttn, GPTQModel, OffloadConfig, PlacementConfig
 from gptqmodel.nn_modules.qlinear import BaseQuantLinear
 from gptqmodel.nn_modules.qlinear.torch import TorchLinear
 from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
@@ -104,7 +104,7 @@ def _assert_excluded(model, snapshot: dict[str, torch.Tensor]) -> None:
                 bits=4,
                 group_size=16,
                 placement=PlacementConfig(device="cpu"),
-                offload_to_disk=False,
+                offload=OffloadConfig(enabled=False),
                 fallback=None,
             ),
             BACKEND.TORCH,
@@ -117,7 +117,7 @@ def _assert_excluded(model, snapshot: dict[str, torch.Tensor]) -> None:
                 group_size=16,
                 sym=False,
                 placement=PlacementConfig(device="cpu"),
-                offload_to_disk=False,
+                offload=OffloadConfig(enabled=False),
                 fallback=None,
             ),
             BACKEND.AWQ_TORCH,
@@ -281,7 +281,7 @@ _STANDALONE_BODY = textwrap.dedent(
 
     import torch
     from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
-    from gptqmodel.quantization.config import GPTQConfig
+    from gptqmodel.quantization.config import OffloadConfig, GPTQConfig
 
     source = Path(sys.argv[1])
     exported = Path(sys.argv[2])
@@ -303,7 +303,7 @@ _STANDALONE_BODY = textwrap.dedent(
             bits=4,
             group_size=16,
             device="cpu",
-            offload_to_disk=False,
+            offload=OffloadConfig(enabled=False),
             fallback=None,
         ),
         dtype=torch.float16,

@@ -15,7 +15,7 @@ import torch
 from tokenizers import Tokenizer, decoders, models, pre_tokenizers, trainers
 from transformers import LlamaConfig, LlamaForCausalLM, PreTrainedTokenizerFast
 
-from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
+from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, OffloadConfig
 from gptqmodel.looper import module_looper
 from gptqmodel.looper.input_cache import InputCache
 from gptqmodel.looper.loop_processor import LoopProcessor
@@ -96,7 +96,7 @@ def test_failed_quantize_releases_the_retained_calibration_cache(
             group_size=32,
             desc_act=False,
             placement=PlacementConfig(device="cpu"),
-            offload_to_disk=False,
+            offload=OffloadConfig(enabled=False),
             auto_dtype_cast=AutoDtypeCast.OFF,
         ),
         backend=BACKEND.TORCH,

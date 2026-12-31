@@ -16,6 +16,7 @@ from gptqmodel import (
     GPTQConfig,
     GPTQModel,
     ModelConfig,
+    OffloadConfig,
     PlacementConfig,
 )
 from gptqmodel.models.definitions.longt5 import LongT5QModel
@@ -157,7 +158,7 @@ def test_longt5_packed_round_trip(tmp_path, mode, method):
     with torch.no_grad():
         torch.testing.assert_close(wrapped.model(**row, use_cache=False).logits, original(**row, use_cache=False).logits)
 
-    quant = method(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload_to_disk=method is GPTQConfig)
+    quant = method(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=method is GPTQConfig))
     if method is AWQConfig:
         quant.fallback = None
     source = GPTQModel.load(tmp_path, quant=quant, dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH)

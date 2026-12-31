@@ -20,6 +20,7 @@ import torch
 from torch import nn
 from torch.utils._python_dispatch import TorchDispatchMode
 
+from gptqmodel import OffloadConfig
 from gptqmodel.looper.named_module import NamedModule
 from gptqmodel.looper.native_processor import NATIVE_INPUTS_STATE_KEY
 from gptqmodel.quantization import rtn as rtn_mod
@@ -186,7 +187,7 @@ def _rtn_config(bits=4, group_size=16, sym=True, *, smooth=None):
         group_size=group_size,
         sym=sym,
         smooth=smooth,
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
     )
 
 
@@ -354,7 +355,7 @@ def test_rtn_streamed_matches_legacy_path(monkeypatch, case):
         return layer
 
     config = RTNConfig(
-        bits=bits, group_size=group, sym=sym, smooth=smooth, offload_to_disk=False
+        bits=bits, group_size=group, sym=sym, smooth=smooth, offload=OffloadConfig(enabled=False)
     )
     streamed = _rtn_streamed_payload(build(), config)
     monkeypatch.setattr(RTN, "_can_stream_rows", lambda *args, **kwargs: False, raising=False)
@@ -433,7 +434,7 @@ def test_gptq_fallback_avoids_second_fp32_plane(monkeypatch, dtype, strategy):
         sym=True,
         fallback=None,
         mse=0,
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
     )
     task = GPTQ(layer, qcfg=qcfg)
     task.quantizer.configure(perchannel=True)
@@ -471,7 +472,7 @@ def test_gptq_fallback_matches_independent_oracle(dtype, sym):
         sym=sym,
         fallback=None,
         mse=0,
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
     )
     task = GPTQ(layer, qcfg=qcfg)
     task.quantizer.configure(perchannel=True)
@@ -506,7 +507,7 @@ def test_gptq_fallback_diagnostic_subtraction_is_bounded():
         sym=True,
         fallback=None,
         mse=0,
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
     )
     task = GPTQ(layer, qcfg=qcfg)
     task.quantizer.configure(perchannel=True)
@@ -534,7 +535,7 @@ def test_gptq_fallback_cuda_peak_is_bounded():
         sym=True,
         fallback=None,
         mse=0,
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
     )
     task = GPTQ(layer, qcfg=qcfg)
     task.quantizer.configure(perchannel=True)
@@ -572,7 +573,7 @@ def _embedding_task(vocab, dim, dtype, *, bits=4, group=8, sym=True, desc=False,
         static_groups=False,
         fallback=None,
         mse=0,
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
     )
     task = GPTQ(embedding, qcfg=qcfg)
     task.quantizer.configure(perchannel=True)
@@ -704,7 +705,7 @@ def test_rescomp_snapshot_uses_module_dtype(dtype):
         static_groups=False,
         damp_percent=0.01,
         damp_auto_increment=0.0,
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
         rescomp=ResCompConfig(alpha=1.0, beta=1.0, device="cpu"),
     )
     task = ResComp(named, qcfg)
@@ -748,7 +749,7 @@ def _run_rescomp_fixed_grid(weight, calibration, native, *, dtype, quant, force_
         static_groups=False,
         damp_percent=0.01,
         damp_auto_increment=0.0,
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
         rescomp=ResCompConfig(alpha=1.0, beta=1.0, device="cpu"),
     )
     task = ResComp(named, qcfg)

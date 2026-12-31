@@ -7,6 +7,7 @@ import json
 
 import pytest
 
+from gptqmodel import OffloadConfig
 from gptqmodel.quantization.config import (
     ADMMQConfig,
     AWQConfig,
@@ -328,7 +329,7 @@ def test_osaq_dynamic_only_preserves_effective_order_after_reload():
     from gptqmodel.looper.gptq_processor import clone_gptq_config_for_module
 
     config = GPTQConfig(
-        bits=4, group_size=128, dynamic={LAYER: {"osaq": True}}, offload_to_disk=False
+        bits=4, group_size=128, dynamic={LAYER: {"osaq": True}}, offload=OffloadConfig(enabled=False)
     )
     restored = QuantizeConfig.from_quant_config(config.to_dict())
     assert config.dynamic == {LAYER: {"osaq": True}}
@@ -344,7 +345,7 @@ def test_osaq_dynamic_only_preserves_effective_order_after_reload():
 
 @pytest.mark.parametrize("config_cls,base_kwargs", _config_pairs())
 def test_disabled_osaq_stays_disabled_when_resaving_loaded_config(config_cls, base_kwargs):
-    original = config_cls(**base_kwargs, osaq=True, offload_to_disk=False)
+    original = config_cls(**base_kwargs, osaq=True, offload=OffloadConfig(enabled=False))
     restored = QuantizeConfig.from_quant_config(original.to_dict())
     assert restored.osaq == OSAQConfig()
     restored.osaq = None

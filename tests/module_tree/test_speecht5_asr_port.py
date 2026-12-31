@@ -18,6 +18,7 @@ from gptqmodel import (
     GPTQModel,
     HubConfig,
     ModelConfig,
+    OffloadConfig,
     PlacementConfig,
     SDPAttn,
 )
@@ -193,7 +194,7 @@ def test_public_load_requires_eager_attention(checkpoint):
 @pytest.mark.parametrize("method", [GPTQConfig, AWQConfig])
 def test_quantized_asr_round_trip(tmp_path, checkpoint, method):
     source, dense = checkpoint
-    quant = method(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload_to_disk=method is GPTQConfig)
+    quant = method(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=method is GPTQConfig))
     quant.fallback = None
     options = {'dtypes': DtypeConfig(compute=torch.bfloat16), 'backend': BACKEND.TORCH}
     wrapper = GPTQModel.load(source.parent, hub=HubConfig(offline=True, subfolder=source.name), quant=quant, **options)

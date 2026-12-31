@@ -18,6 +18,7 @@ from gptqmodel import (
     GPTQConfig,
     GPTQModel,
     HubConfig,
+    OffloadConfig,
     PlacementConfig,
     SDPAttn,
 )
@@ -153,7 +154,7 @@ def test_janus_nested_calibration_and_packed_reload(tmp_path, quantizer):
     source = tmp_path / folder
     _fixture(tmp_path, geometry=64)
     _fixture(source, geometry=32)
-    quant = quantizer(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload_to_disk=True, fallback=None)
+    quant = quantizer(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=True), fallback=None)
     options = {'dtypes': DtypeConfig(compute=torch.bfloat16), 'backend': BACKEND.TORCH, 'attn': SDPAttn()}
     wrapper = GPTQModel.load(tmp_path, hub=HubConfig(offline=True, subfolder=folder), quant=quant, **options)
     rows = [_batch(wrapper.processor, color) for color in ("purple", "orange")]

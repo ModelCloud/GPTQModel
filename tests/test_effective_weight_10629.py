@@ -8,7 +8,7 @@ import pytest
 import torch
 import torch.nn as nn
 
-from gptqmodel import CodeBookSearchConfig, LLVQConfig
+from gptqmodel import CodeBookSearchConfig, LLVQConfig, OffloadConfig
 from gptqmodel.looper.llvq_processor import LLVQ
 from gptqmodel.nn_modules.qlinear.llvq_torch import LLVQLinear
 from gptqmodel.nn_modules.qlinear.macaq import MacaqLinear
@@ -98,7 +98,7 @@ def _tetra_quantized(in_features: int = 120, out_features: int = 8, seed: int = 
     hessian = hessian @ hessian.t() / in_features + torch.eye(in_features)
     task = Tetra(
         layer,
-        TetraConfig(search_effort="fast", percdamp=0.05, offload_to_disk=False),
+        TetraConfig(search_effort="fast", percdamp=0.05, offload=OffloadConfig(enabled=False)),
     )
     task.nsamples = 128
     result, _ = task.quantize_weight(weight, hessian, target_dtype=torch.float32)
@@ -119,7 +119,7 @@ def _llvq_quantized(in_features: int = 48, out_features: int = 8, seed: int = 5)
     config = LLVQConfig(
         codebook_search=CodeBookSearchConfig("fast"),
         percdamp=0.05,
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
     )
     task = LLVQ(layer, config)
     task.nsamples = 128

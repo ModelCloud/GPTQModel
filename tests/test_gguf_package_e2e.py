@@ -16,6 +16,7 @@ from pathlib import Path
 
 import pytest
 
+from gptqmodel import OffloadConfig
 from gptqmodel.packaging import GGUFPackageConfig, package
 
 
@@ -53,7 +54,7 @@ def engines(tmp_path_factory):
     checkpoint = root / "checkpoint"
     model = GPTQModel.load(
         str(MODEL_ID),
-        quant=GGUFConfig(bits="q4_k_m", offload_to_disk=False),
+        quant=GGUFConfig(bits="q4_k_m", offload=OffloadConfig(enabled=False)),
         placement=PlacementConfig(device="cuda:0"),
         dtypes=DtypeConfig(compute=torch.float16),
     )

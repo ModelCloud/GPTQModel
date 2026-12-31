@@ -11,7 +11,7 @@ from safetensors import safe_open
 from safetensors.torch import save_file
 from torch import nn
 
-from gptqmodel import GPTQConfig
+from gptqmodel import GPTQConfig, OffloadConfig
 from gptqmodel.models import writer
 from gptqmodel.models.base import BaseQModel
 from gptqmodel.models.writer import _save_module_replacement_safetensors
@@ -196,7 +196,7 @@ def test_embedding_replacement_removes_old_keys_from_another_indexed_shard(tmp_p
     nn.Module.__init__(wrapper)
     wrapper.model = model
     wrapper.quantized = True
-    wrapper.quantize_config = GPTQConfig(group_size=32, offload_to_disk=False)
+    wrapper.quantize_config = GPTQConfig(group_size=32, offload=OffloadConfig(enabled=False))
     wrapper.checkpoint_source = CheckpointSession(str(source))
     wrapper._model_free_weight_only_replacements_only = True
     wrapper._module_replacement_prefixes = {"embed_tokens"}

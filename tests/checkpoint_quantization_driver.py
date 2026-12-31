@@ -2,6 +2,7 @@
 """Guarded subprocess driver shared by tiny and local-model recovery checks."""
 
 
+from gptqmodel import OffloadConfig
 from gptqmodel.utils.load_policy import PlacementConfig
 
 
@@ -170,8 +171,7 @@ def main():
             device=bool(args.require_gpus) and args.mode == "run"
         ),
         placement=PlacementConfig(device=args.device),
-        offload_to_disk=True,
-        offload_to_disk_path=args.output + "-offload",
+        offload=OffloadConfig(enabled=True, path=args.output + '-offload'),
         moe=MoEConfig(routing=ExpertsRoutingOverride())
         if config.model_type == "qwen3_moe"
         else None,

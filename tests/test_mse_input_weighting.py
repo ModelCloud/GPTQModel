@@ -9,6 +9,7 @@ import pytest
 import torch
 from torch import nn
 
+from gptqmodel import OffloadConfig
 from gptqmodel.looper.named_module import NamedModule
 from gptqmodel.looper.native_processor import NATIVE_INPUTS_STATE_KEY
 from gptqmodel.quantization import FOEM, GPTAQ, GPTQ
@@ -44,7 +45,7 @@ def _config(kind="gptq", **overrides):
         "foem": {"foem": FOEMConfig(alpha=0.25, beta=0.25)},
     }.get(kind, {})
     values = {
-        "bits": 4, "group_size": 8, "act_group_aware": False, "offload_to_disk": False,
+        "bits": 4, "group_size": 8, "act_group_aware": False, "offload": OffloadConfig(enabled=False),
         **variant, **overrides,
     }
     return QuantizeConfig(**values)
@@ -204,7 +205,7 @@ def test_automatic_search_needs_calibration_statistics():
     with torch.no_grad():
         layer.weight.copy_(weight)
     rtn = [
-        RTN(module=layer, qcfg=RTNConfig(bits=4, group_size=8, offload_to_disk=False, **mse)).quantize()[0]
+        RTN(module=layer, qcfg=RTNConfig(bits=4, group_size=8, offload=OffloadConfig(enabled=False), **mse)).quantize()[0]
         for mse in ({}, {"mse": 0})
     ]
     assert torch.equal(*rtn)

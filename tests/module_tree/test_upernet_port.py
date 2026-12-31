@@ -18,6 +18,7 @@ from gptqmodel import (
     GPTQConfig,
     GPTQModel,
     HubConfig,
+    OffloadConfig,
     PlacementConfig,
 )
 from gptqmodel.models.definitions.upernet import UperNetQModel
@@ -109,7 +110,7 @@ def test_upernet_native_and_packed_masks(tmp_path, method):
     native = NativeForSemanticSegmentation.load(tmp_path, subfolder=folder, local_files_only=True)
     torch.testing.assert_close(native.state_dict(), model.state_dict(), atol=0, rtol=0)
     options = {"backend": BACKEND.TORCH, "dtypes": DtypeConfig(compute=torch.bfloat16), "attn": EagerAttn()}
-    quant = method(bits=4, group_size=32, placement=PlacementConfig(device="cpu"), offload_to_disk=method is GPTQConfig, fallback=None)
+    quant = method(bits=4, group_size=32, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=method is GPTQConfig), fallback=None)
     wrapped = GPTQModel.load(tmp_path, quant=quant, hub=HubConfig(subfolder=folder, offline=True), **options)
     rows = [wrapped.processor(Image.new("RGB", (84, 52), color)) for color in ("red", "gray", "cyan")]
     wrapped.quantize(CalibrationConfig(dataset=rows, batch_size=1, min_length=1), backend=BACKEND.TORCH)

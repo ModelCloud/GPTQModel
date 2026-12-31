@@ -15,6 +15,7 @@ import torch
 from safetensors.torch import save_file
 from torch import nn
 
+from gptqmodel import OffloadConfig
 from gptqmodel.models import base as base_module
 from gptqmodel.models import loader
 from gptqmodel.models.base import BaseQModel
@@ -125,7 +126,7 @@ def test_load_source_runs_eagerly_inside_torch_compile(monkeypatch, tmp_path):
     control = torch.compile(lambda: torch.compiler.is_compiling(), backend="eager")
     assert control() is True
 
-    config = QuantizeConfig(bits=4, group_size=128, offload_to_disk=False)
+    config = QuantizeConfig(bits=4, group_size=128, offload=OffloadConfig(enabled=False))
 
     @torch.compile(backend="eager")
     def load():

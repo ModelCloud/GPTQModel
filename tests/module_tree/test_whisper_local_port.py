@@ -17,6 +17,7 @@ from gptqmodel import (
     GPTQConfig,
     GPTQModel,
     ModelConfig,
+    OffloadConfig,
     PlacementConfig,
 )
 from gptqmodel.models.ports.native.whisper.configuration_whisper import WhisperConfig
@@ -108,7 +109,7 @@ def test_whisper_processor_and_generation_entry_points(checkpoint, tmp_path):
 
 @pytest.mark.parametrize("method", [GPTQConfig, AWQConfig])
 def test_whisper_quantizes_and_reloads_with_audio(checkpoint, tmp_path, method):
-    quant = method(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload_to_disk=method is GPTQConfig)
+    quant = method(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=method is GPTQConfig))
     if method is AWQConfig:
         quant.fallback = None
     wrapped = GPTQModel.load(tmp_path, quant=quant, dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH)
@@ -166,7 +167,7 @@ def test_whisper_classifier_without_tokenizer(tmp_path, recipe):
         "backend": BACKEND.TORCH, "hub": HubConfig(offline=True), "attn": EagerAttn(),
         "dtypes": DtypeConfig(compute=torch.bfloat16),
     }
-    quant = recipe(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), fallback=None, offload_to_disk=recipe is GPTQConfig)
+    quant = recipe(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), fallback=None, offload=OffloadConfig(enabled=recipe is GPTQConfig))
     wrapped = GPTQModel.load(tmp_path, quant=quant, **options)
     rows = [dict(wrapped.processor(audio(f), sampling_rate=16000, return_tensors="pt")) for f in (300, 500)]
     dense_options = {**options, "dtypes": DtypeConfig(compute=torch.float32)}

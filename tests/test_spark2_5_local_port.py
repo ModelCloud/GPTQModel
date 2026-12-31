@@ -11,6 +11,7 @@ import torch
 from torch.nn import functional as F
 from transformers import AutoTokenizer, GenerationConfig
 
+from gptqmodel import OffloadConfig
 from gptqmodel.models.definitions.spark2_5 import Spark2_5QModel
 from gptqmodel.models.local import LocalModelLoader
 from gptqmodel.models.ports.spark2_5.configuration_spark import Spark2_5Config
@@ -385,7 +386,7 @@ def test_real_public_awq_scaled_all_linears_and_two_exact_reloads(tmp_path, gate
     )
     model.save(tmp_path)
     write_tokenizer(tmp_path)
-    config = AWQConfig(placement=PlacementConfig(device="cpu"), group_size=16, fallback=None, offload_to_disk=offload)
+    config = AWQConfig(placement=PlacementConfig(device="cpu"), group_size=16, fallback=None, offload=OffloadConfig(enabled=offload))
     loaded = GPTQModel.load(str(tmp_path), quant=config, backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16))
     excluded = {
         key: value.half().clone()

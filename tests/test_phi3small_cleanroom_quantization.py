@@ -12,7 +12,7 @@ import pytest
 import torch
 from safetensors.torch import load_file
 
-from gptqmodel import BACKEND, DtypeConfig, GPTQModel, PlacementConfig
+from gptqmodel import BACKEND, DtypeConfig, GPTQModel, OffloadConfig, PlacementConfig
 from gptqmodel.models.ports.phi3small import (
     SUPPRESSED_TOKEN_IDS,
     Phi3SmallConfig,
@@ -86,7 +86,7 @@ def test_tiny_gptq_pack_save_reload_generate(work_dir):
             group_size=16,
             desc_act=False,
             compile=False,
-            offload_to_disk=False,
+            offload=OffloadConfig(enabled=False),
             placement=PlacementConfig(device="cpu"),
         )
         wrapper = GPTQModel.load(

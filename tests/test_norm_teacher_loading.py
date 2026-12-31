@@ -9,7 +9,7 @@ import torch
 from tokenizers import Tokenizer, models, pre_tokenizers
 from transformers import PreTrainedTokenizerFast, Qwen3Config, Qwen3ForCausalLM
 
-from gptqmodel import CalibrationConfig, DtypeConfig, GPTQModel, NormConfig, PlacementConfig
+from gptqmodel import CalibrationConfig, DtypeConfig, GPTQModel, NormConfig, OffloadConfig, PlacementConfig
 from gptqmodel.models.ports.internlm.configuration_internlm import InternLMConfig
 from gptqmodel.models.ports.internlm.modeling_internlm import InternLMForCausalLM
 from gptqmodel.models.ports.native.gpt2.configuration_gpt2 import GPT2Config
@@ -55,7 +55,7 @@ def packed_student(tmp_path_factory):
     PreTrainedTokenizerFast(tokenizer_object=tokenizer, pad_token="[PAD]", bos_token="[BOS]",
                            eos_token="[EOS]", unk_token="[UNK]").save_pretrained(source)
     model = GPTQModel.load(str(source), quant=QuantizeConfig(bits=4, group_size=16, desc_act=False,
-                          placement=PlacementConfig(device="cpu"), format=FORMAT.GPTQ_V2, offload_to_disk=False, pack_impl="original"),
+                          placement=PlacementConfig(device="cpu"), format=FORMAT.GPTQ_V2, offload=OffloadConfig(enabled=False), pack_impl="original"),
                           backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16))
     model.quantize(
         CalibrationConfig(dataset=CALIBRATION, min_length=1),

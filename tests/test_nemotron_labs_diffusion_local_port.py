@@ -10,7 +10,16 @@ import pytest
 import torch
 import torch.nn.functional as F
 
-from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, EagerAttn, GPTQModel, PlacementConfig, RemoteCodeConfig
+from gptqmodel import (
+    BACKEND,
+    CalibrationConfig,
+    DtypeConfig,
+    EagerAttn,
+    GPTQModel,
+    OffloadConfig,
+    PlacementConfig,
+    RemoteCodeConfig,
+)
 from gptqmodel.models.definitions.nemotron_labs_diffusion import NemotronLabsDiffusionQModel as Definition
 from gptqmodel.models.ports.nemotron_labs_diffusion import NemotronLabsDiffusionConfig as Config
 from gptqmodel.models.ports.nemotron_labs_diffusion import NemotronLabsDiffusionModel as Model
@@ -546,7 +555,7 @@ def test_public_awq_pack_infer_two_safetensors_cycles(tmp_path, paradigm, offloa
     folded_norms = {key for key in original_dense if key.endswith(("input_layernorm.weight",
                                                                      "post_attn_layernorm.weight"))}
     marker = hostile_checkpoint(path, model)
-    config = AWQConfig(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload_to_disk=offload, fallback=None)
+    config = AWQConfig(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=offload), fallback=None)
     loaded = GPTQModel.load(str(path), quant=config, backend=BACKEND.TORCH,
                            dtypes=DtypeConfig(compute=torch.float16), attn=EagerAttn())
     rows = [{"input_ids": torch.tensor([[1, 4, 7, 9, 10, 12, 15, 2]]), "attention_mask": torch.ones(1, 8, dtype=torch.long)},

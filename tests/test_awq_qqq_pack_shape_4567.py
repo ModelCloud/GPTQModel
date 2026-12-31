@@ -19,7 +19,7 @@ import pytest
 from torch import nn
 from transformers import Qwen3Config, Qwen3ForCausalLM
 
-from gptqmodel import BACKEND, GPTQModel
+from gptqmodel import BACKEND, GPTQModel, OffloadConfig
 from gptqmodel.looper.awq_processor import AWQProcessor
 from gptqmodel.looper.named_module import NamedModule
 from gptqmodel.looper.qqq_processor import QQQProcessor
@@ -143,7 +143,7 @@ def test_awq_pack_step_resolves_the_kernel_from_the_module_geometry(tmp_path, mo
         placement=PlacementConfig(device="cpu"),
         method=METHOD.AWQ,
         format=FORMAT.GEMM,
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
     )
 
     seen: list[tuple[str, int, int]] = []

@@ -11,6 +11,7 @@ import pytest
 import torch
 from torch import nn
 
+from gptqmodel import OffloadConfig
 from gptqmodel.kernel_capabilities import KERNEL_FEATURE
 from gptqmodel.utils.load_policy import PlacementConfig
 from gptqmodel.weight_loader import disk_offload
@@ -90,13 +91,13 @@ def checkpoints(tmp_path_factory):
     calibration = [dict(tokenizer(text, return_tensors="pt")) for text in texts]
 
     formats = {
-        "gptq4": GPTQConfig(bits=4, group_size=128, placement=PlacementConfig(device="cpu"), offload_to_disk=False),
+        "gptq4": GPTQConfig(bits=4, group_size=128, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=False)),
         "gptq_v2": GPTQConfig(
-            bits=4, group_size=128, placement=PlacementConfig(device="cpu"), offload_to_disk=False, format=FORMAT.GPTQ_V2
+            bits=4, group_size=128, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=False), format=FORMAT.GPTQ_V2
         ),
-        "rtn4": RTNConfig(bits=4, group_size=128, placement=PlacementConfig(device="cpu"), offload_to_disk=False),
+        "rtn4": RTNConfig(bits=4, group_size=128, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=False)),
         "awq_gemm": AWQConfig(
-            bits=4, group_size=128, placement=PlacementConfig(device="cpu"), offload_to_disk=False, format=FORMAT.GEMM
+            bits=4, group_size=128, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=False), format=FORMAT.GEMM
         ),
     }
 

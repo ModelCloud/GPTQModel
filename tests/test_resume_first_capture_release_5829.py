@@ -18,7 +18,7 @@ from unittest.mock import patch
 import torch
 import transformers
 
-from gptqmodel import CalibrationConfig, CheckpointConfig, DtypeConfig, GPTQModel
+from gptqmodel import CalibrationConfig, CheckpointConfig, DtypeConfig, GPTQModel, OffloadConfig
 from gptqmodel.looper import module_looper
 from gptqmodel.looper.checkpoint import CheckpointExtension, CheckpointStopped
 from gptqmodel.looper.stage_inputs_capture import StageInputsCapture
@@ -69,8 +69,7 @@ def _quantize(source, workdir, label, calibration, checkpoint=None):
             bits=4,
             group_size=32,
             placement=PlacementConfig(device="cpu"),
-            offload_to_disk=True,
-            offload_to_disk_path=str(workdir / label),
+            offload=OffloadConfig(enabled=True, path=str(workdir / label)),
         ),
         dtypes=DtypeConfig(compute=torch.float16),
     )

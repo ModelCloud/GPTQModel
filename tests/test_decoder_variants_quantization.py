@@ -9,7 +9,7 @@ from test_decoder_variants_local import CASES
 from test_llama_local_port import save_tokenizer
 from transformers import AutoConfig, AutoModelForCausalLM
 
-from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, EagerAttn, GPTQModel, PlacementConfig
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, EagerAttn, GPTQModel, OffloadConfig, PlacementConfig
 from gptqmodel.models.auto import MODEL_MAP
 from gptqmodel.nn_modules.qlinear import BaseQuantLinear
 from gptqmodel.quantization.config import AWQConfig, GPTQConfig
@@ -58,8 +58,7 @@ def test_public_quantization_packs_decoder_projections(model_type, prefix, speci
             bits=4,
             group_size=16,
             fallback=None,
-            offload_to_disk=True,
-            offload_to_disk_path=str(tmp_path / "offload"),
+            offload=OffloadConfig(enabled=True, path=str(tmp_path / 'offload')),
         ),
         backend=BACKEND.TORCH,
         dtypes=DtypeConfig(compute=torch.float16),

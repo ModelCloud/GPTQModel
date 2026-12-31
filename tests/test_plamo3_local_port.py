@@ -24,6 +24,7 @@ from gptqmodel import (
     EagerAttn,
     GPTQConfig,
     GPTQModel,
+    OffloadConfig,
     PlacementConfig,
 )
 from gptqmodel.models.auto import MODEL_MAP
@@ -1003,13 +1004,13 @@ def test_tiny_quantization_cpu_roundtrip(work_dir, monkeypatch, method):
     source = _quantization_source(work_dir)
     if method == "gptq":
         config = GPTQConfig(
-            bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload_to_disk=False, desc_act=False
+            bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=False), desc_act=False
         )
         backend = BACKEND.GPTQ_TORCH
         expected_type = TorchLinear
     else:
         config = AWQConfig(
-            bits=4, group_size=16, sym=True, placement=PlacementConfig(device="cpu"), offload_to_disk=False
+            bits=4, group_size=16, sym=True, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=False)
         )
         backend = BACKEND.AWQ_TORCH
         expected_type = AwqTorchLinear

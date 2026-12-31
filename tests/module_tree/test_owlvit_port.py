@@ -17,6 +17,7 @@ from gptqmodel import (
     GPTQConfig,
     GPTQModel,
     HubConfig,
+    OffloadConfig,
     PlacementConfig,
 )
 from gptqmodel.models.definitions.owlv2 import Owlv2QModel
@@ -148,7 +149,7 @@ def test_owlvit_packed_reload(tmp_path, method, model, aliases):
     processor(size={"height": 64, "width": 64}).save(source)
     write_clip_tokenizer(source)
     options = {"dtypes": DtypeConfig(compute=torch.bfloat16), "attn": EagerAttn(), "backend": BACKEND.TORCH}
-    quant = method(bits=4, group_size=32, placement=PlacementConfig(device="cpu"), fallback=None, offload_to_disk=method is GPTQConfig)
+    quant = method(bits=4, group_size=32, placement=PlacementConfig(device="cpu"), fallback=None, offload=OffloadConfig(enabled=method is GPTQConfig))
     loaded = GPTQModel.load(tmp_path, quant=quant, hub=HubConfig(subfolder="nested", offline=True), **options)
     generator = torch.Generator().manual_seed(19)
     images = torch.randint(0, 256, (4, 3, 73, 82), dtype=torch.uint8, generator=generator)

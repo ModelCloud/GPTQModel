@@ -28,6 +28,7 @@ from pathlib import Path
 
 import pytest
 
+from gptqmodel import OffloadConfig
 from gptqmodel.utils.load_policy import PlacementConfig
 
 
@@ -108,7 +109,7 @@ def _collect_nsamples(
         desc_act=False,
         placement=PlacementConfig(device=device),
         auto_forward_data_parallel=auto_forward_data_parallel,
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
         fallback=None,
         # Route every token to every expert: a projection that sees fewer than
         # the full calibration set lost a batch to the early stop, it was not

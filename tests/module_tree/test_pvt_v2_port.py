@@ -18,6 +18,7 @@ from gptqmodel import (
     GPTQConfig,
     GPTQModel,
     HubConfig,
+    OffloadConfig,
     PlacementConfig,
 )
 from gptqmodel.models.definitions.pvt_v2 import PvtV2QModel
@@ -110,7 +111,7 @@ def test_pvt_v2_native_and_packed_outputs(tmp_path, method, features):
         config["architectures"] = ["PvtV2Model"]
         config_path.write_text(json.dumps(config))
     options = {"backend": BACKEND.TORCH, "dtypes": DtypeConfig(compute=torch.bfloat16), "attn": EagerAttn()}
-    quant = method(bits=4, group_size=32, placement=PlacementConfig(device="cpu"), offload_to_disk=method is GPTQConfig, fallback=None)
+    quant = method(bits=4, group_size=32, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=method is GPTQConfig), fallback=None)
     wrapped = GPTQModel.load(tmp_path, quant=quant, hub=HubConfig(subfolder=folder, offline=True), **options)
     if features:
         assert isinstance(wrapped.model, PvtV2Model)

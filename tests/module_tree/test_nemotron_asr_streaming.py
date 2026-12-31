@@ -7,7 +7,17 @@ import numpy as np
 import pytest
 import torch
 
-from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, GPTQConfig, GPTQModel, HubConfig, ModelConfig, SDPAttn
+from gptqmodel import (
+    BACKEND,
+    AWQConfig,
+    CalibrationConfig,
+    GPTQConfig,
+    GPTQModel,
+    HubConfig,
+    ModelConfig,
+    OffloadConfig,
+    SDPAttn,
+)
 from gptqmodel.models.auto import MODEL_MAP
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.native.parakeet.tokenization_parakeet import ParakeetTokenizer
@@ -171,7 +181,7 @@ def test_processor_and_chunked_recognition_match_batch(source):
 
 @pytest.mark.parametrize("quantizer", [GPTQConfig, AWQConfig])
 def test_nemotron_packs_dense_and_reloads_greedy_transducer(source, quantizer):
-    quant = quantizer(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload_to_disk=quantizer is GPTQConfig)
+    quant = quantizer(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=quantizer is GPTQConfig))
     if quantizer is AWQConfig:
         quant.fallback = None
     wrapped = _load(source, quant=quant, dtype=torch.bfloat16)

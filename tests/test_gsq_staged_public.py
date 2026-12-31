@@ -12,6 +12,7 @@ from types import SimpleNamespace
 import pytest
 import torch
 
+from gptqmodel import OffloadConfig
 from gptqmodel.utils.load_policy import PlacementConfig
 
 
@@ -387,7 +388,7 @@ def test_staged_awq_gpu_survives_post_quantize_views(tmp_path, monkeypatch):
     training = {"enabled": True, "initializer": "awq", "epochs": 1, "qk_steps": 2,
                 "batch_size": 1, "microbatch_size": 1}
     quant_config = AWQConfig(bits=4, group_size=32, sym=False, placement=PlacementConfig(device=DEVICE.CUDA),
-                             offload_to_disk=False, gsq_training=training)
+                             offload=OffloadConfig(enabled=False), gsq_training=training)
     wrapper = LlamaQModel(model=model, quantized=False, quantize_config=quant_config,
                           tokenizer=tokenizer, model_local_path=str(tmp_path / "dense"))
     wrapper.quantize(
@@ -461,11 +462,11 @@ def test_staged_llama_checkpoint_roundtrip(tmp_path, monkeypatch, method, bits, 
                     "batch_size": 1, "microbatch_size": 1}
     if method == "gptq":
         quant_config = GPTQConfig(bits=bits, group_size=32, format=FORMAT.GPTQ_V2,
-                                  act_group_aware=False, placement=PlacementConfig(device=DEVICE.CPU), offload_to_disk=False,
+                                  act_group_aware=False, placement=PlacementConfig(device=DEVICE.CPU), offload=OffloadConfig(enabled=False),
                                   gsq_training=training)
     else:
         quant_config = AWQConfig(bits=4, group_size=32, sym=False, placement=PlacementConfig(device=DEVICE.CPU),
-                                 offload_to_disk=False, gsq_training=training)
+                                 offload=OffloadConfig(enabled=False), gsq_training=training)
     wrapper = LlamaQModel(model=model, quantized=False, quantize_config=quant_config,
                           tokenizer=tokenizer, model_local_path=str(tmp_path / "dense"))
     wrapper.quantize(

@@ -11,6 +11,7 @@ import torch
 from test_locateanything_cleanroom_fixtures import tiny_config
 from transformers.models.auto.configuration_auto import CONFIG_MAPPING
 
+from gptqmodel import OffloadConfig
 from gptqmodel.models.auto import MODEL_MAP
 from gptqmodel.models.definitions.locateanything import LocateAnythingQModel
 from gptqmodel.models.loader import _convert_model_with_defuser
@@ -117,7 +118,7 @@ def test_capture_stages_the_decoder_modules_executed_before_layer_zero(monkeypat
     wrapper = LocateAnythingQModel(
         model=model,
         quantized=False,
-        quantize_config=QuantizeConfig(placement=PlacementConfig(device=None), offload_to_disk=False),
+        quantize_config=QuantizeConfig(placement=PlacementConfig(device=None), offload=OffloadConfig(enabled=False)),
     )
     started, released = [], []
 

@@ -12,7 +12,15 @@ import torch
 from torch.nn import functional as F
 from transformers import Qwen2Config, Qwen2ForCausalLM, Qwen3Config, Qwen3ForCausalLM
 
-from gptqmodel import CalibrationConfig, DtypeConfig, EagerAttn, GPTQModel, PlacementConfig, RemoteCodeConfig
+from gptqmodel import (
+    CalibrationConfig,
+    DtypeConfig,
+    EagerAttn,
+    GPTQModel,
+    OffloadConfig,
+    PlacementConfig,
+    RemoteCodeConfig,
+)
 from gptqmodel.models.definitions.qwen import QwenQModel
 from gptqmodel.models.ports.qwen.configuration_qwen import QWenConfig
 from gptqmodel.models.ports.qwen.modeling_qwen import (
@@ -322,7 +330,7 @@ def test_public_hostile_load_tokenizer_generate_and_two_saves(tmp_path, monkeypa
 def test_public_awq_all_linears_dense_exclusions_two_reloads(tmp_path, no_bias, offload):
     path = tmp_path / "source"
     source, marker = checkpoint(path, no_bias=no_bias)
-    qcfg = AWQConfig(placement=PlacementConfig(device="cpu"), group_size=16, fallback=None, offload_to_disk=offload)
+    qcfg = AWQConfig(placement=PlacementConfig(device="cpu"), group_size=16, fallback=None, offload=OffloadConfig(enabled=offload))
     model = GPTQModel.load(
         str(path), quant=qcfg, backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16), attn=EagerAttn()
     )

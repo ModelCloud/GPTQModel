@@ -14,7 +14,7 @@ import torch
 import torch.nn.functional as F
 from safetensors.torch import load_file
 
-from gptqmodel import CalibrationConfig
+from gptqmodel import CalibrationConfig, OffloadConfig
 from gptqmodel.models.definitions.internvl_chat import InternVLChatQModel
 from gptqmodel.models.local import LocalModelLoader
 from gptqmodel.models.ports.internvl_chat.configuration_internvl_chat import InternVLChatConfig
@@ -427,7 +427,7 @@ def test_public_awq_packs_and_reloads_actual_decoder_weights(tmp_path, architect
                                     "head_dim": 16, "moe_intermediate_size": 64})
     vision_before = {name: value.clone() for name, value in original.vision_model.state_dict().items()}
     wrapper = GPTQModel.load(str(tmp_path), quant=AWQConfig(placement=PlacementConfig(device="cpu"), group_size=16, fallback=None,
-                            offload_to_disk=False), backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16))
+                            offload=OffloadConfig(enabled=False)), backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16))
     calibration = [{"input_ids": torch.tensor([[4, 5, 6, 7, 8, 9, 10, 11]]),
                     "attention_mask": torch.ones(1, 8, dtype=torch.long)} for _ in range(2)]
     wrapper.quantize(

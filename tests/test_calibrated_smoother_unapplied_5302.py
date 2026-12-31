@@ -25,6 +25,7 @@ import pcre
 import pytest
 import torch
 
+from gptqmodel import OffloadConfig
 from gptqmodel.quantization import config as C
 from gptqmodel.quantization.config import (
     AWQConfig,
@@ -178,7 +179,7 @@ def test_rtn_smoother_still_changes_the_quantized_weights():
             bits=4,
             group_size=128,
             placement=PlacementConfig(device="cuda"),
-            offload_to_disk=False,
+            offload=OffloadConfig(enabled=False),
             smoother=smoother,
         )
         weight, scales, zeros, *_ = RTN(layer, qcfg=config).quantize()
@@ -214,7 +215,7 @@ def test_gptq_fallback_smoother_still_changes_the_fallback_grid():
             bits=4,
             group_size=32,
             placement=PlacementConfig(device="cuda"),
-            offload_to_disk=False,
+            offload=OffloadConfig(enabled=False),
             fallback=Fallback(strategy=FallbackStrategy.RTN, threshold=True, smooth=smooth),
         )
         task = GPTQ(layer, qcfg=config)

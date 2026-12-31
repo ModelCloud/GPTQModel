@@ -11,7 +11,7 @@ import torch
 from safetensors.torch import load_file
 from test_checkpoint_quantization import _tiny_native, assert_identical_tensors
 
-from gptqmodel import BACKEND, CalibrationConfig, CheckpointConfig, GPTQModel, QuantizeConfig
+from gptqmodel import BACKEND, CalibrationConfig, CheckpointConfig, GPTQModel, OffloadConfig, QuantizeConfig
 from gptqmodel.adapter.adapter import Lora
 from gptqmodel.looper.checkpoint import CheckpointExtension, CheckpointStopped
 from gptqmodel.looper.stage_inputs_capture import StageInputsCapture
@@ -102,8 +102,7 @@ def test_checkpoint_keeps_independent_automatic_eora_batch_size(tmp_path, monkey
             patch.setattr(BaseQModel, "_auto_calibration_batch_size", estimate)
             patch.setattr(StageInputsCapture, "cache_inputs", capture)
             qcfg = QuantizeConfig(
-                bits=4, group_size=32, desc_act=False, placement=PlacementConfig(device="cuda:0"), offload_to_disk=True,
-                offload_to_disk_path=str(tmp_path / f"offload-{label}"),
+                bits=4, group_size=32, desc_act=False, placement=PlacementConfig(device="cuda:0"), offload=OffloadConfig(enabled=True, path=str(tmp_path / f'offload-{label}')),
             )
             model = GPTQModel.load(str(native), quant=qcfg, backend=BACKEND.TORCH)
             adapter = Lora(rank=4, path=f"{checkpoint.path}-adapter")

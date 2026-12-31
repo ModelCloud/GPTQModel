@@ -2,9 +2,12 @@
 # SPDX-License-Identifier: Apache-2.0
 
 
+import dataclasses
+
 import pytest
 import torch
 
+from gptqmodel import OffloadConfig
 from gptqmodel.nn_modules.qlinear.torch import TorchLinear
 from gptqmodel.quantization.config import QuantizeConfig
 from gptqmodel.utils.backend import BACKEND
@@ -54,7 +57,7 @@ def test_pack_gpu_raises_on_misaligned_qzeros():
         pack_impl="gpu",
         pack_dtype=torch.int32,
         placement=PlacementConfig(device=f"cuda:{target_index}"),
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
     )
 
     pack_module(
@@ -78,9 +81,9 @@ def test_resolve_pack_device_keeps_the_assigned_device_ordinal():
     from gptqmodel.models._const import DEVICE
     from gptqmodel.utils.model import resolve_pack_device
 
-    quant_config = QuantizeConfig(bits=4, placement=PlacementConfig(device="cuda:0"), offload_to_disk=False)
+    quant_config = QuantizeConfig(bits=4, placement=PlacementConfig(device="cuda:0"), offload=OffloadConfig(enabled=False))
     # The loader normalizes `device` to the index-less enum.
-    quant_config.device = DEVICE.CUDA
+    quant_config.placement = dataclasses.replace(quant_config.placement, device=DEVICE.CUDA)
 
     assert resolve_pack_device(quant_config) == torch.device("cuda:0")
     assert resolve_pack_device(quant_config, torch.device("cuda:1")) == torch.device("cuda:1")

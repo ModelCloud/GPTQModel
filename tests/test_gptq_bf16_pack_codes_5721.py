@@ -21,6 +21,7 @@ import pytest
 import torch
 import torch.nn as nn
 
+from gptqmodel import OffloadConfig
 from gptqmodel.looper.gptq_processor import GPTQProcessor
 from gptqmodel.looper.loop_processor import ForwardConfig
 from gptqmodel.looper.named_module import NamedModule
@@ -91,7 +92,7 @@ def _quantize(dtype: torch.dtype):
         sym=False,
         format=FORMAT.GPTQ,
         pack_impl="block",
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
     )
     processor = GPTQProcessor(
         tokenizer=None,

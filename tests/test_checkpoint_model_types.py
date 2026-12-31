@@ -6,6 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from gptqmodel import OffloadConfig
 from gptqmodel.looper.gptq_checkpoint import (
     CHECKPOINT_MODEL_TYPES,
     validate_checkpoint_support,
@@ -24,7 +25,7 @@ def _model(model_type: str):
         dynamic=False,
         rotation=None,
         adapter=None,
-        offload_to_disk=True,
+        offload=OffloadConfig(enabled=True),
     )
     return SimpleNamespace(
         quantize_config=quantize_config,
@@ -61,6 +62,6 @@ def test_sequential_requirement_still_gates():
 
 def test_offload_requirement_still_gates():
     model = _model("qwen2")
-    model.quantize_config.offload_to_disk = False
+    model.quantize_config.offload.enabled = False
     with pytest.raises(ValueError, match="offload_to_disk"):
         validate_checkpoint_support(model)

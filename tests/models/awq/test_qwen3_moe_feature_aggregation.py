@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 import torch
 
-from gptqmodel import CalibrationConfig, GPTQModel, QuantizeConfig, Tokenizer
+from gptqmodel import CalibrationConfig, GPTQModel, OffloadConfig, QuantizeConfig, Tokenizer
 from gptqmodel.models.writer import QUANT_LOG_NSAMPLES
 from gptqmodel.quantization import FORMAT, METHOD
 from gptqmodel.quantization.config import ExpertsRoutingOverride, MoEConfig
@@ -66,8 +66,7 @@ def test_qwen3_moe_awq_aggregates_variable_length_features_across_batches():
         format=FORMAT.GEMM,
         sym=False,
         placement=PlacementConfig(device="cuda:0"),
-        calibration_data_device="cuda:0",
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
         moe=MoEConfig(routing=ExpertsRoutingOverride()),
     )
     model = GPTQModel.load(str(MODEL_PATH), quant=quantize_config)
@@ -78,6 +77,7 @@ def test_qwen3_moe_awq_aggregates_variable_length_features_across_batches():
 
     model.quantize(
         CalibrationConfig(
+            device="cuda:0",
             dataset=calibration,
             batch_size=1,
             sort=None,

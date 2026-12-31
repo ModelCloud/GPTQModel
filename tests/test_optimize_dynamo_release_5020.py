@@ -31,7 +31,7 @@ from pathlib import Path
 import pytest
 import torch
 
-from gptqmodel import BACKEND, DtypeConfig, EagerAttn, GPTQModel, PlacementConfig
+from gptqmodel import BACKEND, DtypeConfig, EagerAttn, GPTQModel, OffloadConfig, PlacementConfig
 from gptqmodel.quantization import GPTQConfig
 from gptqmodel.quantization.config import CalibrationConfig
 from tests.test_optimize_no_reference_cycle_4937 import _Harness, _TinyLM
@@ -93,7 +93,7 @@ def quantized_checkpoint(tmp_path_factory):
             bits=4,
             group_size=128,
             placement=PlacementConfig(device="cpu"),
-            offload_to_disk=False,
+            offload=OffloadConfig(enabled=False),
         ),
         backend=BACKEND.TORCH,
         dtypes=DtypeConfig(compute=torch.float16),

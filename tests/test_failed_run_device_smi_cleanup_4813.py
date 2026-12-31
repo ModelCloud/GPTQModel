@@ -23,7 +23,7 @@ from module_tree.looper_doubles import ModelDouble
 from tokenizers import Tokenizer, models
 from transformers import LlamaConfig, LlamaForCausalLM, PreTrainedTokenizerFast
 
-from gptqmodel import BACKEND, CalibrationConfig
+from gptqmodel import BACKEND, CalibrationConfig, OffloadConfig
 from gptqmodel.looper import inflight_layer as run_exit_module
 from gptqmodel.looper.module_looper import ModuleLooper, StopMainLoop
 from gptqmodel.models.definitions.llama import LlamaQModel
@@ -93,7 +93,7 @@ def _build_qmodel(tmp_path: Path) -> LlamaQModel:
             group_size=32,
             desc_act=False,
             placement=PlacementConfig(device="cpu"),
-            offload_to_disk=False,
+            offload=OffloadConfig(enabled=False),
             auto_dtype_cast=AutoDtypeCast.OFF,
         ),
         model_local_path=str(source),

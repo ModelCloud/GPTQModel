@@ -17,6 +17,7 @@ from gptqmodel import (
     GPTQConfig,
     GPTQModel,
     HubConfig,
+    OffloadConfig,
     PlacementConfig,
     SDPAttn,
 )
@@ -126,7 +127,7 @@ def test_windowed_encoder_pack_and_reload(tmp_path, method):
         "backend": BACKEND.TORCH,
         "hub": HubConfig(offline=True),
     }
-    quant = method(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), fallback=None, offload_to_disk=method is GPTQConfig)
+    quant = method(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), fallback=None, offload=OffloadConfig(enabled=method is GPTQConfig))
     wrapped = GPTQModel.load(root, quant=quant, **options)
     rows = [wrapped.processor(torch.randint(256, (3, 64, 96), dtype=torch.uint8), do_resize=False) for _ in range(3)]
     wrapped.quantize(CalibrationConfig(dataset=rows, batch_size=1, min_length=1), backend=BACKEND.TORCH)

@@ -17,7 +17,7 @@ import torch
 from tokenizers import Tokenizer, models
 from transformers import LlamaConfig, LlamaForCausalLM, PreTrainedTokenizerFast
 
-from gptqmodel import BACKEND, CalibrationConfig
+from gptqmodel import BACKEND, CalibrationConfig, OffloadConfig
 from gptqmodel.looper.module_looper import StopMainLoop
 from gptqmodel.models.definitions.llama import LlamaQModel
 from gptqmodel.nn_modules.hooked_linear import HookedLinear
@@ -63,8 +63,7 @@ def _build_qmodel(tmp_path: Path) -> LlamaQModel:
             group_size=32,
             desc_act=False,
             placement=PlacementConfig(device="cpu"),
-            offload_to_disk=True,
-            offload_to_disk_path=str(tmp_path / "offload"),
+            offload=OffloadConfig(enabled=True, path=str(tmp_path / 'offload')),
             auto_dtype_cast=AutoDtypeCast.OFF,
         ),
         model_local_path=str(source),

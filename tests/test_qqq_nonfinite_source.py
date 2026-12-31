@@ -10,6 +10,7 @@ import torch
 from torch import nn
 
 import gptqmodel.quantization.qqq as qqq_module
+from gptqmodel import OffloadConfig
 from gptqmodel.quantization.config import (
     Fallback,
     FallbackStrategy,
@@ -45,7 +46,7 @@ def _task(
         sym=True,
         fallback=Fallback(strategy=strategy, threshold=False, smooth=smooth),
         placement=PlacementConfig(device="cpu"),
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
     )
     task = QQQ(layer, qcfg)
     task.quantizer.configure(

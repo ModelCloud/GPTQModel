@@ -14,6 +14,7 @@ from gptqmodel import (
     GPTQConfig,
     GPTQModel,
     ModelConfig,
+    OffloadConfig,
     PlacementConfig,
 )
 from gptqmodel.models.definitions.idefics3 import Idefics3QModel
@@ -147,7 +148,7 @@ def test_padded_images_and_cached_generation(checkpoint, tmp_path):
 
 @pytest.mark.parametrize("method", [GPTQConfig, AWQConfig])
 def test_quantized_decoder_reloads_with_native_image_processing(checkpoint, tmp_path, method):
-    quantizer = method(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload_to_disk=method is GPTQConfig)
+    quantizer = method(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=method is GPTQConfig))
     if method is AWQConfig:
         quantizer.fallback = None
     loaded = GPTQModel.load(tmp_path, quant=quantizer, dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH)

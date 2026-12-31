@@ -29,6 +29,7 @@ from gptqmodel import (
     GPTQModel,
     HubConfig,
     LLVQConfig,
+    OffloadConfig,
     PlacementConfig,
     SinkTokenPolicy,
 )
@@ -127,7 +128,7 @@ def test_tiny_qwen_tetra_checkpoint_requires_payload(tmp_path, method, buffer):
         payload["bos_token"] = payload["eos_token"]
         tokenizer_config.write_text(json.dumps(payload))
 
-    options = {"percdamp": 0.05, "device": "cpu", "offload_to_disk": False}
+    options = {"percdamp": 0.05, "device": "cpu", "offload": OffloadConfig(enabled=False)}
     if method == "llvq":
         qcfg = LLVQConfig(codebook_search=CodeBookSearchConfig(preset="fast"), **options)
     else:
@@ -196,7 +197,7 @@ def test_tiny_qwen_tetra_checkpoint_requires_payload(tmp_path, method, buffer):
 def test_qwen_tetra_real_model_roundtrip(tmp_path):
     model_id = _resolve_model()
     load_kwargs = {"hub": HubConfig(offline=True)} if model_id == HF_MODEL_ID else {}
-    qcfg = TetraConfig(search_effort="fast", percdamp=0.01, offload_to_disk=False)
+    qcfg = TetraConfig(search_effort="fast", percdamp=0.01, offload=OffloadConfig(enabled=False))
     model = GPTQModel.load(
         model_id,
         quant=qcfg,

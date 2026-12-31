@@ -7,6 +7,7 @@ import pytest
 import torch
 from torch import nn
 
+from gptqmodel import OffloadConfig
 from gptqmodel.nn_modules.qlinear.qqq import QQQTorchLinear
 from gptqmodel.quantization.config import (
     Fallback,
@@ -561,7 +562,7 @@ def test_qqq_fallback_bounds_codes_to_finite_fp16_range(device, strategy):
         group_size=128,
         sym=True,
         fallback=Fallback(strategy=strategy, threshold=False),
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
     )
     task = QQQ(layer, qcfg)
     task.quantizer.configure(4, perchannel=True, sym=True, groupsize=128)
@@ -593,7 +594,7 @@ def test_qqq_fallback_config_rejects_asymmetric_quantization(strategy):
             group_size=128,
             sym=False,
             fallback=Fallback(strategy=strategy, threshold=False),
-            offload_to_disk=False,
+            offload=OffloadConfig(enabled=False),
         )
 
 
@@ -660,7 +661,7 @@ def test_qqq_fallback_smooth_paths_bound_codes_to_finite_fp16_range(device):
             group_size=128,
             sym=True,
             fallback=Fallback(strategy=strategy, threshold=False, smooth=smooth),
-            offload_to_disk=False,
+            offload=OffloadConfig(enabled=False),
         )
         task = QQQ(layer, qcfg)
         task.quantizer.configure(4, perchannel=True, sym=True, groupsize=128)
@@ -700,7 +701,7 @@ def test_qqq_main_path_narrows_finite_endpoint_and_packs_checkpoint(
         sym=True,
         static_groups=static_groups,
         desc_act=False,
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
     )
     task = QQQ(layer, qcfg)
     task.quantizer.configure(
@@ -806,7 +807,7 @@ def test_qqq_fused_block_update_uses_the_same_finite_codes_as_eager(
             group_size=128,
             sym=True,
             desc_act=False,
-            offload_to_disk=False,
+            offload=OffloadConfig(enabled=False),
         )
         task = QQQ(layer, qcfg)
         task.quantizer.configure(4, perchannel=True, sym=True, groupsize=128)
@@ -884,7 +885,7 @@ def test_qqq_fused_static_groups_visit_each_group_once(monkeypatch, group_size):
             sym=True,
             static_groups=True,
             desc_act=False,
-            offload_to_disk=False,
+            offload=OffloadConfig(enabled=False),
         )
         task = QQQ(layer, qcfg)
         task.quantizer.configure(4, perchannel=True, sym=True, groupsize=group_size)
@@ -924,7 +925,7 @@ def test_channelwise_qqq_autocast_preserves_packed_solver_codes(device):
 
     def quantized_packet(autocast):
         task = QQQ(layer, qcfg=QQQConfig(
-            bits=4, group_size=-1, sym=True, placement=PlacementConfig(device=device), offload_to_disk=False,
+            bits=4, group_size=-1, sym=True, placement=PlacementConfig(device=device), offload=OffloadConfig(enabled=False),
         ))
         task.quantizer.configure(bits=4, perchannel=True, groupsize=-1, sym=True)
         task.add_batch(calibration, None)

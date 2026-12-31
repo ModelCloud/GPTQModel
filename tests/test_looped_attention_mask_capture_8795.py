@@ -4,7 +4,7 @@
 import pytest
 import torch
 
-from gptqmodel import QuantizeConfig
+from gptqmodel import OffloadConfig, QuantizeConfig
 from gptqmodel.models.definitions.inkling2_loop import Inkling2LoopQModel
 from gptqmodel.models.ports.inkling2_loop import Inkling2LoopConfig, Inkling2LoopForConditionalGeneration
 from gptqmodel.utils.load_policy import PlacementConfig
@@ -32,7 +32,7 @@ def test_looped_capture_reuses_host_mask_storage_within_a_source_batch():
         },
     )
     model = Inkling2LoopForConditionalGeneration(config).eval()
-    qconfig = QuantizeConfig(bits=4, group_size=32, placement=PlacementConfig(device=torch.device("cuda:0")), offload_to_disk=False)
+    qconfig = QuantizeConfig(bits=4, group_size=32, placement=PlacementConfig(device=torch.device("cuda:0")), offload=OffloadConfig(enabled=False))
     wrapper = PreparedInkling2Loop(model, False, qconfig)
     layers = list(model.model.language_model.layers)
     layer_names = [f"model.language_model.layers.{index}" for index in range(len(layers))]

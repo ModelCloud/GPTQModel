@@ -20,6 +20,7 @@ from pathlib import Path
 import pytest
 import torch
 
+from gptqmodel import OffloadConfig
 from gptqmodel.utils.load_policy import PlacementConfig
 
 
@@ -108,7 +109,7 @@ def test_supported_loads_import_no_transformers_model_family(tmp_path):
 
     torch.manual_seed(0)
     source = _tiny_source(tmp_path / "source")
-    qcfg = QuantizeConfig(bits=4, group_size=32, desc_act=False, placement=PlacementConfig(device="cpu"), offload_to_disk=False)
+    qcfg = QuantizeConfig(bits=4, group_size=32, desc_act=False, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=False))
     model = GPTQModel.load(str(source), quant=qcfg, backend=BACKEND.GPTQ_TORCH)
     model.quantize(CalibrationConfig(dataset=CALIBRATION, batch_size=1, min_length=1), backend=BACKEND.GPTQ_TORCH)
     model.save(str(tmp_path / "quant"))

@@ -32,7 +32,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import torch
 from datashoal.hf_compat import load_dataset
 
-from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, HubConfig, PlacementConfig
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, HubConfig, OffloadConfig, PlacementConfig
 from gptqmodel.nn_modules.qlinear.slim_llm import SlimLLMLinear
 from gptqmodel.quantization.config import (
     FORMAT,
@@ -98,8 +98,7 @@ def _build_config(name: str, args: argparse.Namespace):
         "sym": False,
         "desc_act": False,
         "device": args.device,
-        "calibration_data_device": args.device,
-        "offload_to_disk": False,
+        "offload": OffloadConfig(enabled=False),
     }
     if name == "rtn":
         return RTNConfig(**common)
@@ -158,6 +157,7 @@ def _quantize(
     )
     model.quantize(
         CalibrationConfig(
+            device=args.device,
             dataset=calibration,
             batch_size=args.batch_size,
             min_length=args.min_length,

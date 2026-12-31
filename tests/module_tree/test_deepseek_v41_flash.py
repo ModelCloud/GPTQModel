@@ -13,7 +13,7 @@ from safetensors.torch import save_file
 from tokenizers import Tokenizer
 from tokenizers.models import WordLevel
 
-from gptqmodel import DtypeConfig, GPTQModel, HubConfig, PlacementConfig, RemoteCodeConfig, ShardConfig
+from gptqmodel import DtypeConfig, GPTQModel, HubConfig, OffloadConfig, PlacementConfig, RemoteCodeConfig, ShardConfig
 from gptqmodel.models.definitions.deepseek_v41_flash import DeepSeekV41FlashQModel
 from gptqmodel.models.ports.deepseek_v41_flash.attention import V41AttnState
 from gptqmodel.models.ports.deepseek_v41_flash.modeling import DeepSeekV41FlashForCausalLM
@@ -644,7 +644,7 @@ def test_v41_gptq_export_preserves_engram_and_mtp(v41_checkpoint, tmp_path):
 def test_v41_q4nx_rejects_shared_expert_projection(v41_checkpoint):
     from gptqmodel.quantization.config import CalibrationConfig, EXL3Config
 
-    config = EXL3Config(bits=3, codebook="q4nx", offload_to_disk=False)
+    config = EXL3Config(bits=3, codebook="q4nx", offload=OffloadConfig(enabled=False))
     wrapped = GPTQModel.load(v41_checkpoint, placement=PlacementConfig(device="cpu"), quant=config)
     path = "layers.0.mlp.shared_experts.gate"
     source = wrapped.model.get_submodule(path)
@@ -671,7 +671,7 @@ def test_v41_q4nx_selected_projection_quantization(v41_checkpoint, tmp_path, mon
         for name, bits in (("gate", 2.5), ("down", 3), ("up", 3.5))
     }
     config = EXL3Config(
-        bits=3.5, codebook="q4nx", placement=PlacementConfig(device="cuda:0"), offload_to_disk=False,
+        bits=3.5, codebook="q4nx", placement=PlacementConfig(device="cuda:0"), offload=OffloadConfig(enabled=False),
         dynamic={path: {"bits": bits} for path, bits in paths.items()},
     )
     wrapped = GPTQModel.load(v41_checkpoint, placement=PlacementConfig(device="cpu"), quant=config)

@@ -23,6 +23,7 @@ import pytest
 import torch
 import torch.nn as nn
 
+from gptqmodel import OffloadConfig
 from gptqmodel.quantization.config import (
     Fallback,
     FallbackStrategy,
@@ -124,7 +125,7 @@ def test_rtn_smooth_rowcol_survives_the_square_overflow(axis, exponent):
         group_size=128,
         sym=True,
         smooth=SmoothRowCol(axis=axis),
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
     )
     quantized, scale, _zero, _g_idx, *_ = RTN(linear, qcfg).quantize()
 

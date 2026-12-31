@@ -25,6 +25,7 @@ from gptqmodel import (
     EagerAttn,
     GPTQModel,
     HubConfig,
+    OffloadConfig,
     PlacementConfig,
     RemoteCodeConfig,
 )
@@ -320,7 +321,7 @@ def test_raw_marin_public_fail_repair_retry_same_checkpoint(tmp_path, monkeypatc
 )
 def test_public_awq_scaling_pack_infer_two_exact_reloads(tmp_path, family, offload, kv_heads, bias):
     source = source_fixture(tmp_path / "source", family, num_key_value_heads=kv_heads, attention_bias=bias)
-    qcfg = AWQConfig(placement=PlacementConfig(device="cpu"), group_size=16, fallback=None, offload_to_disk=offload)
+    qcfg = AWQConfig(placement=PlacementConfig(device="cpu"), group_size=16, fallback=None, offload=OffloadConfig(enabled=offload))
     loaded = GPTQModel.load(
         str(tmp_path / "source"),
         quant=qcfg,

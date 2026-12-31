@@ -1,6 +1,7 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 
+import dataclasses
 import threading
 from types import SimpleNamespace
 
@@ -8,7 +9,7 @@ import pytest
 import torch
 from torch import nn
 
-from gptqmodel import QuantizeConfig
+from gptqmodel import OffloadConfig, QuantizeConfig
 from gptqmodel.looper.stage_inputs_capture import StageInputsCapture
 from gptqmodel.models.base import BaseQModel
 from gptqmodel.utils.load_policy import PlacementConfig
@@ -45,12 +46,11 @@ def capture_inputs(device, *, balanced=False):
     wrapper.checkpoint_source = None
     wrapper._checkpoint_source_lock = threading.RLock()
     wrapper.quantize_config = QuantizeConfig(
-        bits=4, group_size=32, placement=PlacementConfig(device=torch.device(device)), offload_to_disk=False,
-        calibration_data_device="balanced" if balanced else None,
+        bits=4, group_size=32, placement=PlacementConfig(device=torch.device(device)), offload=OffloadConfig(enabled=False),
     )
     if balanced:
-        wrapper.quantize_config.compute_device_filter = lambda devices: devices[:2]
-    stage = StageInputsCapture(SimpleNamespace(gptq_model=wrapper, _batch_row_count=lambda tensors: tensors[0].shape[0]))
+        wrapper.quantize_config.placement = dataclasses.replace(wrapper.quantize_config.placement, compute_device_filter=lambda devices: devices[:2])
+    stage = StageInputsCapture(SimpleNamespace(calibration=SimpleNamespace(device="balanced" if balanced else None), gptq_model=wrapper, _batch_row_count=lambda tensors: tensors[0].shape[0]))
     rows = [
         {"input_ids": torch.randint(0, 64, (1, 24)), "pixel_values": torch.randn(1, 8, 8)}
         for _ in range(4)

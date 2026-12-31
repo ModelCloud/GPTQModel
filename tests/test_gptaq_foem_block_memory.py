@@ -17,6 +17,7 @@ import pytest
 import torch
 import torch.nn as nn
 
+from gptqmodel import OffloadConfig
 from gptqmodel.looper.named_module import NamedModule
 from gptqmodel.looper.native_processor import NATIVE_INPUTS_STATE_KEY
 from gptqmodel.quantization.config import FOEMConfig, GPTAQConfig, QuantizeConfig
@@ -60,7 +61,7 @@ def _task(
         damp_percent=damp_percent,
         fallback=None,
         mse=0,
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
         **extra,
     )
     named = NamedModule(

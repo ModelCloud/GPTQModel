@@ -9,7 +9,7 @@ import pytest
 import torch
 from safetensors.torch import load_file, save_file
 
-from gptqmodel import CalibrationConfig, DtypeConfig, GPTQModel, PlacementConfig, ShardConfig
+from gptqmodel import CalibrationConfig, DtypeConfig, GPTQModel, OffloadConfig, PlacementConfig, ShardConfig
 from gptqmodel.models.ports.native.qwen3_5.configuration_qwen3_5 import Qwen3_5TextConfig
 from gptqmodel.models.ports.native.qwen3_5.modeling_qwen3_5 import Qwen3_5ForCausalLM
 from gptqmodel.quantization import EXL3Config
@@ -60,7 +60,7 @@ def exl3_source(tmp_path):
     build_wordlevel_tokenizer(128).save(source)
     expected = _add_auxiliary_weights(source)
 
-    qcfg = EXL3Config(bits=3, offload_to_disk=True, offload_to_disk_path=str(tmp_path / "offload"))
+    qcfg = EXL3Config(bits=3, offload=OffloadConfig(enabled=True, path=str(tmp_path / 'offload')))
     model = GPTQModel.load(str(source), quant=qcfg, placement=PlacementConfig(device="cuda:0"), dtypes=DtypeConfig(compute=torch.float16))
     tokens = torch.randint(4, 128, (8, 32), generator=torch.Generator().manual_seed(119)).tolist()
     dataset = [{"input_ids": row, "attention_mask": [1] * len(row)} for row in tokens]

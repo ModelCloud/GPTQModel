@@ -11,7 +11,7 @@ import pytest
 import torch
 from tokenizers import Tokenizer, models, pre_tokenizers
 
-from gptqmodel import CalibrationConfig, DtypeConfig, GPTQModel, QuantizeConfig
+from gptqmodel import CalibrationConfig, DtypeConfig, GPTQModel, OffloadConfig, QuantizeConfig
 from gptqmodel.models.ports.native.llama.modeling_llama import LlamaConfig, LlamaForCausalLM
 from gptqmodel.models.ports.runtime import TokenizersBackend
 from gptqmodel.quantization import FORMAT
@@ -91,7 +91,7 @@ def _quantize_once(model_dir, rotation):
             placement=PlacementConfig(device="cpu"),
             format=FORMAT.GPTQ_V2,
             rotation=rotation,
-            offload_to_disk=False,
+            offload=OffloadConfig(enabled=False),
             pack_impl="original",
         ),
         backend=BACKEND.TORCH,

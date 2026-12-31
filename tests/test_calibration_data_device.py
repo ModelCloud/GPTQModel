@@ -24,9 +24,10 @@ import torch
 import torch.nn as nn
 from module_tree.looper_doubles import ProcessorDouble
 
-from gptqmodel import CalibrationConfig
+from gptqmodel import CalibrationConfig, OffloadConfig
 from gptqmodel.models.base import BaseQModel
 from gptqmodel.quantization import QuantizeConfig
+from gptqmodel.utils.load_policy import PlacementConfig
 
 
 # Model path for integration tests - can be overridden via environment variable
@@ -41,71 +42,71 @@ _INTEGRATION_MODEL_ID = os.environ.get(
 # ============================================================================
 
 class TestCalibrationDataDeviceConfig(unittest.TestCase):
-    """Test calibration_data_device configuration parsing in QuantizeConfig.__post_init__."""
+    """Test calibration_data_device configuration parsing in CalibrationConfig.__post_init__."""
 
     def test_default_is_none(self):
         """Default calibration_data_device should be None."""
-        config = QuantizeConfig(bits=4, group_size=128)
-        self.assertIsNone(config.calibration_data_device)
+        config = CalibrationConfig()
+        self.assertIsNone(config.device)
 
     def test_explicit_none(self):
         """Explicitly setting None should work."""
-        config = QuantizeConfig(bits=4, group_size=128, calibration_data_device=None)
-        self.assertIsNone(config.calibration_data_device)
+        config = CalibrationConfig(device=None)
+        self.assertIsNone(config.device)
 
     def test_balanced_string_normalized(self):
         """String 'balanced' should be preserved as lowercase 'balanced'."""
-        config = QuantizeConfig(bits=4, group_size=128, calibration_data_device="balanced")
-        self.assertEqual(config.calibration_data_device, "balanced")
+        config = CalibrationConfig(device="balanced")
+        self.assertEqual(config.device, "balanced")
 
         # Test case normalization
-        config_upper = QuantizeConfig(bits=4, group_size=128, calibration_data_device="BALANCED")
-        self.assertEqual(config_upper.calibration_data_device, "balanced")
+        config_upper = CalibrationConfig(device="BALANCED")
+        self.assertEqual(config_upper.device, "balanced")
 
-        config_mixed = QuantizeConfig(bits=4, group_size=128, calibration_data_device="Balanced")
-        self.assertEqual(config_mixed.calibration_data_device, "balanced")
+        config_mixed = CalibrationConfig(device="Balanced")
+        self.assertEqual(config_mixed.device, "balanced")
 
     def test_cpu_device_string_converted_to_torch_device(self):
         """String 'cpu' should be converted to torch.device('cpu')."""
-        config = QuantizeConfig(bits=4, group_size=128, calibration_data_device="cpu")
-        self.assertIsInstance(config.calibration_data_device, torch.device)
-        self.assertEqual(config.calibration_data_device.type, "cpu")
+        config = CalibrationConfig(device="cpu")
+        self.assertIsInstance(config.device, torch.device)
+        self.assertEqual(config.device.type, "cpu")
 
     def test_cuda_device_string_converted_to_torch_device(self):
         """String 'cuda:0' should be converted to torch.device('cuda:0')."""
-        config = QuantizeConfig(bits=4, group_size=128, calibration_data_device="cuda:0")
-        self.assertIsInstance(config.calibration_data_device, torch.device)
-        self.assertEqual(config.calibration_data_device.type, "cuda")
-        self.assertEqual(config.calibration_data_device.index, 0)
+        config = CalibrationConfig(device="cuda:0")
+        self.assertIsInstance(config.device, torch.device)
+        self.assertEqual(config.device.type, "cuda")
+        self.assertEqual(config.device.index, 0)
 
     def test_cuda_indexed_device_string(self):
         """String 'cuda:1' should be converted to torch.device('cuda:1')."""
-        config = QuantizeConfig(bits=4, group_size=128, calibration_data_device="cuda:1")
-        self.assertIsInstance(config.calibration_data_device, torch.device)
-        self.assertEqual(config.calibration_data_device.type, "cuda")
-        self.assertEqual(config.calibration_data_device.index, 1)
+        config = CalibrationConfig(device="cuda:1")
+        self.assertIsInstance(config.device, torch.device)
+        self.assertEqual(config.device.type, "cuda")
+        self.assertEqual(config.device.index, 1)
 
     def test_torch_device_input_preserved(self):
         """torch.device input should be preserved/normalized."""
         device = torch.device("cuda:2")
-        config = QuantizeConfig(bits=4, group_size=128, calibration_data_device=device)
-        self.assertIsInstance(config.calibration_data_device, torch.device)
-        self.assertEqual(config.calibration_data_device.type, "cuda")
-        self.assertEqual(config.calibration_data_device.index, 2)
+        config = CalibrationConfig(device=device)
+        self.assertIsInstance(config.device, torch.device)
+        self.assertEqual(config.device.type, "cuda")
+        self.assertEqual(config.device.index, 2)
 
     def test_cuda_without_index_normalized_to_index_0(self):
         """torch.device('cuda') without index should be normalized to cuda:0 via _canonical_device."""
         # String input
-        config = QuantizeConfig(bits=4, group_size=128, calibration_data_device="cuda")
-        self.assertIsInstance(config.calibration_data_device, torch.device)
-        self.assertEqual(config.calibration_data_device.type, "cuda")
-        self.assertEqual(config.calibration_data_device.index, 0)
+        config = CalibrationConfig(device="cuda")
+        self.assertIsInstance(config.device, torch.device)
+        self.assertEqual(config.device.type, "cuda")
+        self.assertEqual(config.device.index, 0)
 
         # torch.device input without index
-        config2 = QuantizeConfig(bits=4, group_size=128, calibration_data_device=torch.device("cuda"))
-        self.assertIsInstance(config2.calibration_data_device, torch.device)
-        self.assertEqual(config2.calibration_data_device.type, "cuda")
-        self.assertEqual(config2.calibration_data_device.index, 0)
+        config2 = CalibrationConfig(device=torch.device("cuda"))
+        self.assertIsInstance(config2.device, torch.device)
+        self.assertEqual(config2.device.type, "cuda")
+        self.assertEqual(config2.device.index, 0)
 
 
 # ============================================================================
@@ -127,6 +128,7 @@ class _DummyLooperForCapture:
 
     def __init__(self, gptq_model):
         self.gptq_model = gptq_model
+        self.calibration = gptq_model.calibration
 
     def _batch_row_count(self, batch_inputs):
         if not batch_inputs:
@@ -202,10 +204,9 @@ class _StageCaptureModelDouble:
     get_input_embeddings_name = BaseQModel.get_input_embeddings_name
 
     def __init__(self, model, *, device, calibration_data_device, compute_device_filter=None):
+        self.calibration = CalibrationConfig(device=calibration_data_device)
         self.quantize_config = types.SimpleNamespace(
-            device=torch.device(device),
-            calibration_data_device=calibration_data_device,
-            compute_device_filter=compute_device_filter,
+            placement=PlacementConfig(device=torch.device(device), compute_device_filter=compute_device_filter),
         )
         self.model = model
         self.ATTN_MASKS_REQUIRED_FOR_INPUT = False
@@ -601,10 +602,10 @@ class _DummyGPTQModelForLooper:
         moe_vram_strategy="exclusive",
         moe_vram_strategy_devices=None,
     ):
+        self.calibration = CalibrationConfig(device=calibration_data_device)
         self.quantize_config = types.SimpleNamespace(
-            device=torch.device(quant_device),
-            calibration_data_device=calibration_data_device,
-            compute_device_filter=compute_device_filter,
+            placement=PlacementConfig(device=torch.device(quant_device), compute_device_filter=compute_device_filter),
+            
             auto_forward_data_parallel=auto_forward_data_parallel,
             dense_vram_strategy=dense_vram_strategy,
             dense_vram_strategy_devices=dense_vram_strategy_devices,
@@ -654,7 +655,7 @@ def test_compute_device_filter_applied_to_quant_devices(monkeypatch):
         compute_device_filter=compute_device_filter,
     )
 
-    looper = ModuleLooper(model=gptq_model, processors=[])
+    looper = ModuleLooper(model=gptq_model, processors=[], calibration=gptq_model.calibration)
 
     # Verify cuda:0 is filtered out from quant_devices
     assert torch.device("cuda:0") not in looper._quant_devices
@@ -691,7 +692,7 @@ def test_compute_device_filter_with_empty_result_uses_all_devices(monkeypatch):
         compute_device_filter=compute_device_filter_returns_empty,
     )
 
-    looper = ModuleLooper(model=gptq_model, processors=[])
+    looper = ModuleLooper(model=gptq_model, processors=[], calibration=gptq_model.calibration)
 
     # Should still have devices (fallback behavior in __init__)
     assert len(looper._quant_devices) > 0
@@ -732,7 +733,7 @@ def test_balanced_mode_assigns_batches_to_input_devices(monkeypatch):
         calibration_data_device="balanced",
     )
 
-    looper = ModuleLooper(model=gptq_model, processors=[])
+    looper = ModuleLooper(model=gptq_model, processors=[], calibration=gptq_model.calibration)
 
     # Track which device each batch was executed on
     batch_to_device = {}
@@ -845,7 +846,7 @@ def test_balanced_mode_fallback_when_input_device_not_in_forward_devices(monkeyp
         compute_device_filter=compute_device_filter,
     )
 
-    looper = ModuleLooper(model=gptq_model, processors=[])
+    looper = ModuleLooper(model=gptq_model, processors=[], calibration=gptq_model.calibration)
 
     batch_to_device = {}
 
@@ -950,7 +951,7 @@ def test_output_moved_to_input_device_in_single_mode(monkeypatch):
         auto_forward_data_parallel=False,  # Force single mode
     )
 
-    looper = ModuleLooper(model=gptq_model, processors=[])
+    looper = ModuleLooper(model=gptq_model, processors=[], calibration=gptq_model.calibration)
 
     class DummyProcessor(ProcessorDouble):
         num_batches = 1
@@ -1015,7 +1016,7 @@ def test_output_moved_to_input_device_in_parallel_mode(monkeypatch):
         calibration_data_device="balanced",
     )
 
-    looper = ModuleLooper(model=gptq_model, processors=[])
+    looper = ModuleLooper(model=gptq_model, processors=[], calibration=gptq_model.calibration)
 
     def fake_clone_module_for_devices(
         _module, target_devices, progress_callback=None, root_module=None
@@ -1119,7 +1120,7 @@ def test_auto_forward_data_parallel_false_uses_single_mode(monkeypatch):
         auto_forward_data_parallel=False,
     )
 
-    looper = ModuleLooper(model=gptq_model, processors=[])
+    looper = ModuleLooper(model=gptq_model, processors=[], calibration=gptq_model.calibration)
 
     single_called = [False]
 
@@ -1225,13 +1226,12 @@ class TestCalibrationDataDeviceIntegration:
                 torch.cuda.synchronize()
                 torch.cuda.empty_cache()
 
-    def _create_quantize_config(self, calibration_data_device, **kwargs):
+    def _create_quantize_config(self, **kwargs):
         """Create QuantizeConfig with memory-efficient defaults for integration tests."""
         defaults = {
             "bits": 4,
             "group_size": 128,
-            "calibration_data_device": calibration_data_device,
-            "offload_to_disk": False,
+            "offload": OffloadConfig(enabled=False),
             # Memory-efficient settings for multi-test runs
             "auto_forward_data_parallel": False,
             "wait_for_submodule_finalizers": True,
@@ -1244,10 +1244,10 @@ class TestCalibrationDataDeviceIntegration:
         """Integration test: quantization with calibration_data_device='cpu'."""
         from gptqmodel import GPTQModel
 
-        quantize_config = self._create_quantize_config(calibration_data_device="cpu")
+        quantize_config = self._create_quantize_config()
 
         model = GPTQModel.load(self.NATIVE_MODEL_ID, quant=quantize_config)
-        model.quantize(CalibrationConfig(dataset=self.calibration_data, batch_size=1))
+        model.quantize(CalibrationConfig(dataset=self.calibration_data, batch_size=1, device="cpu"))
 
         save_path = str(tmp_path / "quantized")
         model.save(save_path)
@@ -1269,10 +1269,10 @@ class TestCalibrationDataDeviceIntegration:
         """Integration test: quantization with calibration_data_device='balanced'."""
         from gptqmodel import GPTQModel
 
-        quantize_config = self._create_quantize_config(calibration_data_device="balanced")
+        quantize_config = self._create_quantize_config()
 
         model = GPTQModel.load(self.NATIVE_MODEL_ID, quant=quantize_config)
-        model.quantize(CalibrationConfig(dataset=self.calibration_data, batch_size=1))
+        model.quantize(CalibrationConfig(dataset=self.calibration_data, batch_size=1, device="balanced"))
 
         save_path = str(tmp_path / "quantized_balanced")
         model.save(save_path)
@@ -1331,12 +1331,11 @@ def test_run_input_capture_replaces_out_of_range_input_ids():
             return [d for d in devices if d != torch.device("cuda:1")]
 
         quantize_config = self._create_quantize_config(
-            calibration_data_device="cuda:1",
             compute_device_filter=compute_device_filter,
         )
 
         model = GPTQModel.load(self.NATIVE_MODEL_ID, quant=quantize_config)
-        model.quantize(CalibrationConfig(dataset=self.calibration_data, batch_size=1))
+        model.quantize(CalibrationConfig(dataset=self.calibration_data, batch_size=1, device="cuda:1"))
 
         save_path = str(tmp_path / "quantized_cuda1")
         model.save(save_path)

@@ -19,7 +19,7 @@ from tokenizers.models import WordLevel
 from tokenizers.pre_tokenizers import Whitespace
 from transformers import LlamaConfig, LlamaForCausalLM, PreTrainedTokenizerFast
 
-from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, OffloadConfig
 from gptqmodel.looper.gptq_processor import clone_gptq_config_for_module
 from gptqmodel.looper.native_processor import NativeProcessor
 from gptqmodel.models.quantization_run_plan import ProcessorStep, QuantizationRunPlan
@@ -50,7 +50,7 @@ def test_dynamic_correction_boolean_makes_a_valid_task(option, config_type, enab
     global_config = config_type(alpha=0.125) if global_enabled else None
     config = GPTQConfig(
         bits=4,
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
         dynamic={r".*\.q$": {option: enabled}},
         **{option: global_config},
     )
@@ -106,7 +106,7 @@ def test_dynamic_rule_quantizes_with_native_capture(tmp_path, method, alpha, bat
         bits=4,
         group_size=32,
         placement=PlacementConfig(device="cpu"),
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
         dynamic=rule,
     )
     model = GPTQModel.load(str(source), quant=config, dtypes=DtypeConfig(compute=torch.float16), backend=BACKEND.TORCH)
@@ -209,7 +209,7 @@ def test_dynamic_rule_quantizes_with_mixed_padding(tmp_path, method, alpha):
         bits=4,
         group_size=32,
         placement=PlacementConfig(device="cpu"),
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
         dynamic=rule,
     )
     model = GPTQModel.load(str(source), quant=config, dtypes=DtypeConfig(compute=torch.float16), backend=BACKEND.TORCH)

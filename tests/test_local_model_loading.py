@@ -11,7 +11,7 @@ import pytest
 import torch
 from transformers import AutoConfig, PreTrainedConfig
 
-from gptqmodel import DtypeConfig, EagerAttn, GPTQModel, HubConfig, PlacementConfig, RemoteCodeConfig
+from gptqmodel import DtypeConfig, EagerAttn, GPTQModel, HubConfig, OffloadConfig, PlacementConfig, RemoteCodeConfig
 from gptqmodel.models.auto import MODEL_MAP_CASEFOLD, check_and_get_model_definition
 from gptqmodel.models.local import LocalModelLoader
 from gptqmodel.utils.loading import (
@@ -195,7 +195,7 @@ def test_public_load_preserves_native_max_seq_len(tmp_path):
 
     loaded = GPTQModel.load(
         str(tmp_path), placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float32),
-        quant=QuantizeConfig(bits=4, group_size=16, offload_to_disk=False),
+        quant=QuantizeConfig(bits=4, group_size=16, offload=OffloadConfig(enabled=False)),
     )
     assert loaded.model.seqlen == 8192
     ids = torch.tensor([[1, 7, 9]])

@@ -10,7 +10,15 @@ from eager_ssm_kernels import eager_torch_ssm_kernels
 from safetensors.torch import load_file, save_file
 from tokenizers import Tokenizer, models, pre_tokenizers
 
-from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, PlacementConfig, RemoteCodeConfig
+from gptqmodel import (
+    BACKEND,
+    CalibrationConfig,
+    DtypeConfig,
+    GPTQModel,
+    OffloadConfig,
+    PlacementConfig,
+    RemoteCodeConfig,
+)
 from gptqmodel.models.definitions.nemotron_h_puzzle import NemotronHPuzzleQModel
 from gptqmodel.models.ports.nemotron_h_puzzle import NemotronHPuzzleConfig, NemotronHPuzzleForCausalLM
 from gptqmodel.models.ports.nemotron_h_puzzle.modeling_nemotron_h_puzzle import NemotronHPuzzleCache
@@ -445,7 +453,7 @@ def test_public_awq_scaled_pack_infer_and_two_reload_cycles(tmp_path, kv_heads, 
     checkpoint = load_file(tensor_file)
     checkpoint[mtp_key] = dense[mtp_key]
     save_file(checkpoint, tensor_file, metadata={"format": "pt"})
-    qcfg = AWQConfig(bits=4, group_size=16, fallback=None, placement=PlacementConfig(device="cpu"), offload_to_disk=offload)
+    qcfg = AWQConfig(bits=4, group_size=16, fallback=None, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=offload))
     wrapped = GPTQModel.load(str(native), quant=qcfg, dtypes=DtypeConfig(compute=torch.float16))
     calibration = [dict(tokenizer(text, return_tensors="pt")) for text in
                    ["the quick brown fox jumps over lazy dog", "the fox jumps over the dog"]]

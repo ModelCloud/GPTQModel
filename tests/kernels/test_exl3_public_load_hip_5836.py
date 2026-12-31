@@ -19,6 +19,7 @@ from __future__ import annotations
 import pytest
 import torch
 
+from gptqmodel import OffloadConfig
 from gptqmodel.utils.arch import rocm_arch
 
 
@@ -85,7 +86,7 @@ def quantized(tmp_path_factory):
     dataset = [{"input_ids": row, "attention_mask": [1] * len(row)} for row in tokens]
     model = GPTQModel.load(
         str(source),
-        quant=EXL3Config(bits=3.0, codebook="mul1", offload_to_disk=False),
+        quant=EXL3Config(bits=3.0, codebook="mul1", offload=OffloadConfig(enabled=False)),
         placement=PlacementConfig(device="cuda:0"),
         dtypes=DtypeConfig(compute=torch.float16),
         backend=BACKEND.EXL3_EXLLAMA_V3,

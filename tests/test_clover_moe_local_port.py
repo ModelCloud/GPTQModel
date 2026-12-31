@@ -14,6 +14,7 @@ import torch
 from safetensors import safe_open
 from safetensors.torch import save_file
 
+from gptqmodel import OffloadConfig
 from gptqmodel.models.definitions.clover_moe import CloverMoeQModel
 from gptqmodel.models.loader import _convert_model_with_defuser
 from gptqmodel.models.module_plan import ModulePlan
@@ -819,8 +820,7 @@ def test_integrated_gptq_calibration_pack_save_reload_and_generate(tmp_path):
         bits=4,
         group_size=-1,
         placement=PlacementConfig(device="cpu"),
-        offload_to_disk=True,
-        offload_to_disk_path=str(tmp_path / "offload"),
+        offload=OffloadConfig(enabled=True, path=str(tmp_path / 'offload')),
     )
     wrapper = GPTQModel.load(
         str(source),

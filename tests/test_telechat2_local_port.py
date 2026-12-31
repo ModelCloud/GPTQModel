@@ -10,6 +10,7 @@ import pytest
 import torch
 from torch.nn import functional as F
 
+from gptqmodel import OffloadConfig
 from gptqmodel.models.ports.telechat2.configuration_telechat2 import Telechat2Config
 from gptqmodel.models.ports.telechat2.modeling_telechat2 import Telechat2ForCausalLM
 from gptqmodel.models.ports.telechat2.tokenization_telechat2 import Telechat2Tokenizer
@@ -261,7 +262,7 @@ def test_public_awq_scale_search_all_linears_and_two_exact_reloads(tmp_path, kvh
                    apply_residual_connection_post_layernorm=postnorm)
     model.save(tmp_path)
     _assets(tmp_path)
-    qcfg = AWQConfig(placement=PlacementConfig(device="cpu"), group_size=16, fallback=None, offload_to_disk=offload)
+    qcfg = AWQConfig(placement=PlacementConfig(device="cpu"), group_size=16, fallback=None, offload=OffloadConfig(enabled=offload))
     wrapper = GPTQModel.load(str(tmp_path), quant=qcfg, backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16),
                             attn=EagerAttn())
     calibration = [{"input_ids": torch.tensor([[4, 25718, 32471, 5, 9, 10, 11, 12]]),

@@ -16,7 +16,16 @@ from safetensors.torch import save_file
 from tokenizers import Tokenizer, models, pre_tokenizers
 
 import gptqmodel.models.loader as loader_module
-from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, EagerAttn, GPTQModel, PlacementConfig, RemoteCodeConfig
+from gptqmodel import (
+    BACKEND,
+    CalibrationConfig,
+    DtypeConfig,
+    EagerAttn,
+    GPTQModel,
+    OffloadConfig,
+    PlacementConfig,
+    RemoteCodeConfig,
+)
 from gptqmodel.looper.input_cache import InputCache
 from gptqmodel.looper.stage_inputs_capture import StageInputsCapture
 from gptqmodel.models.ports.mimo_v2.configuration_mimo_v2 import MiMoV2Config
@@ -280,8 +289,7 @@ def test_mimo_cpu_gptq_roundtrip(
         desc_act=False,
         sym=True,
         placement=PlacementConfig(device="cpu"),
-        offload_to_disk=True,
-        offload_to_disk_path=str(tmp_path / "offload"),
+        offload=OffloadConfig(enabled=True, path=str(tmp_path / 'offload')),
         preprocessors=(
             [AutoModuleDecoderConfig(target_dtype=execution_dtype)]
             if explicit_decoder
@@ -502,7 +510,7 @@ def test_mimo_quantization_rejects_incompatible_dtypes_before_construction(
     config = QuantizeConfig(
         bits=4,
         placement=PlacementConfig(device="cpu"),
-        offload_to_disk_path=str(tmp_path / "offload"),
+        offload=OffloadConfig(path=str(tmp_path / 'offload')),
         preprocessors=(
             [AutoModuleDecoderConfig(target_dtype=decoder_dtype)]
             if decoder_dtype is not None
@@ -539,8 +547,7 @@ def test_mimo_rejects_awq_before_construction(
     config = AWQConfig(
         bits=4,
         placement=PlacementConfig(device="cpu"),
-        offload_to_disk=False,
-        offload_to_disk_path=str(tmp_path / "offload"),
+        offload=OffloadConfig(enabled=False, path=str(tmp_path / 'offload')),
         preprocessors=[AutoModuleDecoderConfig()] if explicit_decoder else [],
     )
     preprocessors = list(config.preprocessors)
@@ -558,5 +565,5 @@ def test_mimo_rejects_awq_before_construction(
             attn=EagerAttn(),
         )
     assert config.preprocessors == preprocessors
-    assert config.offload_to_disk is False
+    assert config.offload.enabled is False
     assert not hasattr(config, "_native_floatx_forward_plan")

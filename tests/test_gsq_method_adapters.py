@@ -8,6 +8,8 @@
 import pytest
 import torch
 
+from gptqmodel import OffloadConfig
+
 
 @pytest.mark.parametrize("method,block_size", [("row", None), ("block", [2, 2])])
 def test_fp8_load_only_payload_decodes_against_torch(method, block_size):
@@ -102,18 +104,18 @@ def test_gsq_method_checkpoint_roundtrip(tmp_path, method):
     gsq = GSQConfig(enabled=True, steps=2, candidates=3, seed=7)
     if method == "awq":
         quant_config = AWQConfig(bits=4, group_size=32, sym=False, placement=PlacementConfig(device=DEVICE.CPU),
-                                 offload_to_disk=False, gsq=gsq)
+                                 offload=OffloadConfig(enabled=False), gsq=gsq)
         backend = BACKEND.TORCH
     elif method == "paro":
         quant_config = ParoConfig(bits=4, group_size=32, krot=1, placement=PlacementConfig(device=DEVICE.CPU),
-                                  offload_to_disk=False, opt_rotation_epochs=1,
+                                  offload=OffloadConfig(enabled=False), opt_rotation_epochs=1,
                                   opt_finetune_epochs=1, opt_train_samples=8,
                                   opt_validation_samples=4, opt_batch_size=4,
                                   opt_stage_cudagraph=False, gsq=gsq)
         backend = BACKEND.PARO_CUDA
     else:
         quant_config = RTNConfig(bits=4, group_size=32, placement=PlacementConfig(device=DEVICE.CPU),
-                                 offload_to_disk=False, gsq=gsq)
+                                 offload=OffloadConfig(enabled=False), gsq=gsq)
         backend = BACKEND.TORCH
     wrapper = LlamaQModel(model=model, quantized=False, quantize_config=quant_config,
                           tokenizer=tokenizer, model_local_path=str(source))
@@ -299,7 +301,7 @@ def test_qqq_gsq_torch_checkpoint_roundtrip(tmp_path):
         unk_token="0", pad_token="0")
     gsq = GSQConfig(enabled=True, steps=2, candidates=3)
     quant_config = QQQConfig(bits=4, group_size=128, desc_act=False, act_group_aware=False,
-                             placement=PlacementConfig(device=DEVICE.CPU), offload_to_disk=False, gsq=gsq)
+                             placement=PlacementConfig(device=DEVICE.CPU), offload=OffloadConfig(enabled=False), gsq=gsq)
     wrapper = LlamaQModel(model=model, quantized=False, quantize_config=quant_config,
                           tokenizer=tokenizer, model_local_path=str(source))
     wrapper.quantize(

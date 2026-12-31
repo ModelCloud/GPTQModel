@@ -20,6 +20,7 @@ from transformers.models.qwen3_5_moe.configuration_qwen3_5_moe import Qwen3_5Moe
 from transformers.models.qwen3_5_moe.modeling_qwen3_5_moe import Qwen3_5MoeForCausalLM
 from transformers.models.qwen3_moe.modeling_qwen3_moe import Qwen3MoeSparseMoeBlock
 
+from gptqmodel import OffloadConfig
 from gptqmodel.models import BaseQModel
 from gptqmodel.models._const import EXPERT_INDEX_PLACEHOLDER
 from gptqmodel.utils.load_policy import PlacementConfig
@@ -96,7 +97,7 @@ def test_looper_caster_doubles_match_the_disabled_production_branch():
     torch.nn.Module.__init__(harness)
     harness.quantize_config = QuantizeConfig(
         auto_dtype_cast=AutoDtypeCast.OFF,
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
     )
     named = NamedModule(linear, name="proj", full_name="proj", layer_index=0)
 
@@ -217,7 +218,7 @@ def test_phi3_defused_mlp_modules_match_strict_subset_builder():
     looper = ModuleLooper.__new__(ModuleLooper)
     looper.gptq_model = ModelDouble(
         support_batch_quantize=True,
-        quantize_config=SimpleNamespace(device="cpu", compute_device_filter=None, method=None),
+        quantize_config=SimpleNamespace(placement=PlacementConfig(device="cpu", compute_device_filter=None),  method=None),
         layer_modules_strict=True,
         lm_head="lm_head",
         _maybe_auto_dtype_cast_forward_module=no_auto_dtype_cast_forward,

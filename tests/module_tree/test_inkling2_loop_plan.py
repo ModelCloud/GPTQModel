@@ -33,6 +33,7 @@ from awq_neutrality import (
 )
 from transformers.cache_utils import Cache, LinearAttentionLayer
 
+from gptqmodel import OffloadConfig
 from gptqmodel.looper.module_looper import ModuleLooper
 from gptqmodel.models._const import EXPERT_INDEX_PLACEHOLDER
 from gptqmodel.models.auto import MODEL_MAP
@@ -41,6 +42,7 @@ from gptqmodel.models.loader import _convert_model_with_defuser
 from gptqmodel.models.looped_capture import LoopedLayerCaptureMixin
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.quantization.awq.utils.module import get_op_name
+from gptqmodel.utils.load_policy import PlacementConfig
 from gptqmodel.utils.model import find_modules, get_layers_with_prefixes
 
 
@@ -818,11 +820,10 @@ def test_inkling2_loop_replay_serves_every_loop_invocation():
     finally:
         definition.require_load_processor = previous
     wrapper.quantize_config = SimpleNamespace(
-        device=torch.device("cpu"),
+        placement=PlacementConfig(device=torch.device("cpu"), compute_device_filter=None),
         activation_mode=None,
         activation_recipe=None,
-        offload_to_disk=False,
-        compute_device_filter=None,
+        offload=OffloadConfig(enabled=False),
     )
 
     cache = wrapper.build_quantization_input_cache(
@@ -952,11 +953,10 @@ def test_inkling2_loop_looped_capture_populates_lm_head_banks():
     finally:
         definition.require_load_processor = previous
     wrapper.quantize_config = SimpleNamespace(
-        device=torch.device("cpu"),
+        placement=PlacementConfig(device=torch.device("cpu"), compute_device_filter=None),
         activation_mode=None,
         activation_recipe=None,
-        offload_to_disk=False,
-        compute_device_filter=None,
+        offload=OffloadConfig(enabled=False),
     )
 
     wrapper.build_quantization_input_cache(
@@ -1070,11 +1070,10 @@ def test_inkling2_loop_looped_lm_head_banks_use_batch_identity():
     finally:
         definition.require_load_processor = previous
     wrapper.quantize_config = SimpleNamespace(
-        device=torch.device("cpu"),
+        placement=PlacementConfig(device=torch.device("cpu"), compute_device_filter=None),
         activation_mode=None,
         activation_recipe=None,
-        offload_to_disk=False,
-        compute_device_filter=None,
+        offload=OffloadConfig(enabled=False),
     )
 
     wrapper.build_quantization_input_cache(
@@ -1422,11 +1421,10 @@ def inkling2_lm_head_case():
     finally:
         definition.require_load_processor = previous
     wrapper.quantize_config = SimpleNamespace(
-        device=torch.device("cpu"),
+        placement=PlacementConfig(device=torch.device("cpu"), compute_device_filter=None),
         activation_mode=None,
         activation_recipe=None,
-        offload_to_disk=False,
-        compute_device_filter=None,
+        offload=OffloadConfig(enabled=False),
     )
     return SimpleNamespace(model=model, wrapper=wrapper, layers=layers)
 

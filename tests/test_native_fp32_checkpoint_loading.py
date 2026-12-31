@@ -9,7 +9,7 @@ import torch
 from safetensors.torch import load_file, save_file
 from torch import nn
 
-from gptqmodel import CalibrationConfig
+from gptqmodel import CalibrationConfig, OffloadConfig
 from gptqmodel.nn_modules.exllamav3_torch import ExllamaV3TorchLinear
 from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
 from gptqmodel.utils.model import load_weights
@@ -219,7 +219,7 @@ def test_public_awq_reload_preserves_nonzero_native_router_bias_after_failure(tm
     bias.copy_(torch.tensor([0.001234567, -0.1234567, 0.2345678]))
     reference.save_pretrained(source)
     model = GPTQModel.load(
-        str(source), quant=AWQConfig(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload_to_disk=False),
+        str(source), quant=AWQConfig(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=False)),
         backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=dtype), attn=EagerAttn(),
     )
     ids = torch.tensor([[1, 4, 5, 6, 7, 8, 9, 10]])

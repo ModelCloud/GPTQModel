@@ -7,6 +7,7 @@ import pytest
 import torch
 from safetensors.torch import save_file
 
+from gptqmodel import OffloadConfig
 from gptqmodel.models.definitions.llama import LlamaQModel
 from gptqmodel.models.ports.native.llama.modeling_llama import LlamaConfig
 from gptqmodel.models.ports.runtime import ModelBase
@@ -48,7 +49,7 @@ def writer(tmp_path: Path) -> LlamaQModel:
     return LlamaQModel(
         model=model,
         quantized=True,
-        quantize_config=QuantizeConfig(group_size=32, offload_to_disk=False),
+        quantize_config=QuantizeConfig(group_size=32, offload=OffloadConfig(enabled=False)),
         qlinear_kernel=TorchLinear,
         model_local_path=str(source),
     )

@@ -9,7 +9,16 @@ import pytest
 import torch
 from PIL import Image
 
-from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, DtypeConfig, GPTQConfig, GPTQModel, PlacementConfig
+from gptqmodel import (
+    BACKEND,
+    AWQConfig,
+    CalibrationConfig,
+    DtypeConfig,
+    GPTQConfig,
+    GPTQModel,
+    OffloadConfig,
+    PlacementConfig,
+)
 from gptqmodel.models.definitions.phi3_v import Phi3VQModel, checkpoint_key_for_load
 from gptqmodel.models.ports.phi3_v.modeling import Phi3VConfig, Phi3VForCausalLM
 from gptqmodel.models.ports.phi3_v.processing import Phi3VImageProcessor, Phi3VProcessor
@@ -90,7 +99,7 @@ def test_quantized_vision_round_trip(sample, tmp_path, method):
     model, processor, data = sample
     model.save(tmp_path)
     processor.save(tmp_path)
-    config = method(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload_to_disk=False)
+    config = method(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=False))
     wrapped = GPTQModel.load(str(tmp_path), quant=config, backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.bfloat16))
     ids = torch.arange(1, 32)[None]
     wrapped.quantize(CalibrationConfig(

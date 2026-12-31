@@ -13,7 +13,7 @@ import torch.nn as nn
 from test_checkpoint_quantization import _tiny_native
 
 import gptqmodel.utils.attn_mask as attn_mask_mod
-from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, QuantizeConfig
+from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, OffloadConfig, QuantizeConfig
 from gptqmodel.looper.input_cache import CapturedAttnMasks
 from gptqmodel.looper.named_module import NamedModule
 from gptqmodel.models.base import _calibration_tokens_per_row
@@ -130,7 +130,7 @@ def test_fractional_float_keep_mask_matches_integer_packed_gptq_layer(layout):
             layer.weight.copy_(weight)
         task = GPTQ(
             NamedModule(layer, "proj", "model.layers.0.proj", 0),
-            GPTQConfig(bits=4, group_size=8, desc_act=False, offload_to_disk=False),
+            GPTQConfig(bits=4, group_size=8, desc_act=False, offload=OffloadConfig(enabled=False)),
         )
         task.quantizer.configure(perchannel=True)
         for row_idx, row in enumerate(prepared):
@@ -153,7 +153,7 @@ def test_fractional_float_keep_mask_matches_integer_packed_model(tmp_path, layou
     builder = _row_form if layout == "rows" else _column_form
 
     def quantize(masks):
-        cfg = QuantizeConfig(bits=4, group_size=32, placement=PlacementConfig(device="cpu"), offload_to_disk=False)
+        cfg = QuantizeConfig(bits=4, group_size=32, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=False))
         model = GPTQModel.load(str(native), quant=cfg, backend=BACKEND.TORCH)
         data = builder(ids_rows, masks)
         model.quantize(CalibrationConfig(dataset=data, batch_size=1, min_length=1), backend=BACKEND.TORCH)

@@ -15,6 +15,7 @@ from unittest.mock import patch
 import torch
 from torch import nn
 
+from gptqmodel import OffloadConfig
 from gptqmodel.looper.awq_processor import AWQProcessor
 from gptqmodel.quantization.config import AWQConfig, MSEConfig
 from gptqmodel.utils.load_policy import PlacementConfig
@@ -35,7 +36,7 @@ def _run(*, top_budget, dynamic=None):
     config = AWQConfig(
         bits=4,
         group_size=128,
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
         placement=PlacementConfig(device="cpu"),
         mse=MSEConfig(clip_grid_budget=top_budget),
         dynamic=dynamic,

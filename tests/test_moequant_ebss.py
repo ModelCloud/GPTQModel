@@ -24,6 +24,7 @@ from gptqmodel.utils.ebss import (
     _RoutingObserver,
     generate_ebss_calibration,
 )
+from gptqmodel.utils.load_policy import PlacementConfig
 
 
 pytestmark = [pytest.mark.cpu]
@@ -368,7 +369,7 @@ def test_maybe_generate_ebss_passes_quantize_device_and_layer_prefixes(monkeypat
             agq=False,
             ebss=EBSSConfig(num_sentences=1, seq_len=2),
         ),
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
     )
     wrapper._pre_quantize_device = lambda: torch.device("cpu")
     wrapper.extract_layers_node = lambda: ["model.layers"]

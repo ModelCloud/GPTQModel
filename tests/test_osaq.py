@@ -10,6 +10,7 @@ import pytest
 import torch
 from torch import nn
 
+from gptqmodel import OffloadConfig
 from gptqmodel.quantization.config import GPTQConfig, OSAQConfig, QuantizeConfig
 from gptqmodel.quantization.gptq import GPTQ
 from gptqmodel.quantization.osaq import osaq_preprocess
@@ -442,7 +443,7 @@ def _run_gptq(weight, rows, osaq, *, pad_cols=0):
         act_group_aware=False,
         osaq=osaq,
         fallback=None,
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
         mse=0,
     )
     if pad_cols:

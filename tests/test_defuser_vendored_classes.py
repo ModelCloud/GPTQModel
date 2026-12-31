@@ -21,6 +21,7 @@ import torch
 from eager_ssm_kernels import eager_torch_ssm_kernels
 from native_parity_naming import canonical_name, load_oracle_state
 
+from gptqmodel import OffloadConfig
 from gptqmodel.models.loader import _convert_model_with_defuser
 from gptqmodel_torch import defusing as defuser
 
@@ -291,7 +292,7 @@ def test_gptqmodel_load_of_a_transformers_saved_moe_checkpoint(family, tmp_path)
 
     loaded = GPTQModel.load(
         str(tmp_path), placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float32),
-        quant=QuantizeConfig(bits=4, group_size=16, offload_to_disk=False),
+        quant=QuantizeConfig(bits=4, group_size=16, offload=OffloadConfig(enabled=False)),
     )
     model = loaded.model.eval()
     assert type(model).__module__.startswith("gptqmodel.models.ports.native.")

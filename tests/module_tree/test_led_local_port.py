@@ -19,6 +19,7 @@ from gptqmodel import (
     GPTQConfig,
     GPTQModel,
     HubConfig,
+    OffloadConfig,
     PlacementConfig,
 )
 from gptqmodel.models.definitions.led import LEDQModel
@@ -209,7 +210,7 @@ def test_released_namespace_quantization_round_trip(tmp_path, quant_type, device
     torch.testing.assert_close(
         reference.loss, F.cross_entropy(reference.logits.flatten(0, 1), labels.flatten()), atol=0, rtol=0,
     )
-    quant = quant_type(bits=4, group_size=16, placement=PlacementConfig(device=device), fallback=None, offload_to_disk=True)
+    quant = quant_type(bits=4, group_size=16, placement=PlacementConfig(device=device), fallback=None, offload=OffloadConfig(enabled=True))
     wrapper = GPTQModel.load(
         root, hub=HubConfig(subfolder=folder, offline=True), quant=quant, dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH,
     )

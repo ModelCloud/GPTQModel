@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 import torch
 
+from gptqmodel import OffloadConfig
 from gptqmodel.utils.load_policy import PlacementConfig
 from gptqmodel_torch import KVCacheConfig, RadixConfig
 
@@ -997,7 +998,7 @@ def production_qwen3_vl(tmp_path_factory, request):
 
     root = tmp_path_factory.mktemp("production_qwen3_vl")
     _source(root, request.param)
-    quant = AWQConfig(bits=4, group_size=16, sym=False, placement=PlacementConfig(device="cpu"), offload_to_disk=False, fallback=None)
+    quant = AWQConfig(bits=4, group_size=16, sym=False, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=False), fallback=None)
     model = GPTQModel.load(
         str(root / "source"),
         quant=quant,

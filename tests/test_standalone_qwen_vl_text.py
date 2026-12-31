@@ -9,6 +9,7 @@ import pytest
 import torch
 from safetensors.torch import load_file, save_file
 
+from gptqmodel import OffloadConfig
 from gptqmodel.utils.load_policy import PlacementConfig
 
 
@@ -86,7 +87,7 @@ def packed(tmp_path_factory, request):
     elif mode == "gptq_v2":
         _worker("convert_gptq_v2", root / "source", "cpu", root / "packed")
     else:
-        quant = AWQConfig(placement=PlacementConfig(device="cpu"), bits=4, group_size=32, sym=False, offload_to_disk=False, fallback=None)
+        quant = AWQConfig(placement=PlacementConfig(device="cpu"), bits=4, group_size=32, sym=False, offload=OffloadConfig(enabled=False), fallback=None)
         native = GPTQModel.load(
             str(root / "source"),
             quant=quant,

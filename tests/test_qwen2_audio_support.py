@@ -27,7 +27,16 @@ from transformers import (
     WhisperFeatureExtractor,
 )
 
-from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, EagerAttn, GPTQModel, PlacementConfig, QuantizeConfig
+from gptqmodel import (
+    BACKEND,
+    CalibrationConfig,
+    DtypeConfig,
+    EagerAttn,
+    GPTQModel,
+    OffloadConfig,
+    PlacementConfig,
+    QuantizeConfig,
+)
 from gptqmodel.models import auto
 from gptqmodel.models import base as base_module
 from gptqmodel.models.definitions.qwen2_audio import Qwen2AudioGPTQ
@@ -251,7 +260,7 @@ def _fake_qwen2_audio_qmodel():
 
 def test_qwen2_audio_pre_quantize_hook_materializes_audio_stack():
     qmodel, model = _fake_qwen2_audio_qmodel()
-    qmodel.quantize_config = SimpleNamespace(device=torch.device("cpu"))
+    qmodel.quantize_config = SimpleNamespace(placement=PlacementConfig(device=torch.device("cpu")))
     materialized = []
 
     def shell_module_materialize(module, device, module_path=None):
@@ -274,9 +283,8 @@ def test_qwen2_audio_pre_quantize_hook_materializes_audio_stack():
 def test_qwen2_audio_pre_quantize_hook_end_offloads_audio_stack(monkeypatch):
     qmodel, model = _fake_qwen2_audio_qmodel()
     qmodel.quantize_config = SimpleNamespace(
-        device=torch.device("cpu"),
-        offload_to_disk=True,
-        offload_to_disk_path="/tmp/qwen2-audio-offload",
+        placement=PlacementConfig(device=torch.device("cpu")),
+        offload=OffloadConfig(enabled=True, path='/tmp/qwen2-audio-offload'),
     )
     offloaded = []
 

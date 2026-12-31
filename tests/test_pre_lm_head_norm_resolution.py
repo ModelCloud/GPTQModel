@@ -36,6 +36,7 @@ from gptqmodel.models.definitions.qwen2_5_vl import Qwen2_5_VLQModel
 from gptqmodel.models.definitions.qwen2_vl import Qwen2VLQModel
 from gptqmodel.models.definitions.qwen3_vl import Qwen3_VL_MoeQModel, Qwen3_VLQModel
 from gptqmodel.models.definitions.voxtral import VoxtralGPTQ
+from gptqmodel.utils.load_policy import PlacementConfig
 from gptqmodel.weight_loader import init_empty_weights
 
 
@@ -47,7 +48,7 @@ def _bare(cls, model=None):
     instance.quantized = True
     instance.load_quantized_model = False
     instance.quantize_config = SimpleNamespace(
-        device=torch.device("cpu"),
+        placement=PlacementConfig(device=torch.device("cpu")),
         activation_mode=None,
         activation_recipe=None,
     )

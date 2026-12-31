@@ -9,6 +9,7 @@ import torch
 from safetensors.torch import save_file
 from torch import nn
 
+from gptqmodel import OffloadConfig
 from gptqmodel.exllamav3.modules.quant.exl3_lib.quantize import (
     reconstruction_error_metrics,
 )
@@ -134,8 +135,7 @@ def test_exllamav3_config_serialization_omits_machine_local_execution_state():
     }
     cfg = EXL3Config(
         bits=3.0,
-        offload_to_disk=True,
-        offload_to_disk_path="/private/quant/offload",
+        offload=OffloadConfig(enabled=True, path='/private/quant/offload'),
         pack_impl="gpu",
         wait_for_submodule_finalizers=True,
         auto_forward_data_parallel=False,

@@ -14,6 +14,7 @@ import torch.nn as nn
 from module_tree.looper_doubles import ModelDouble
 
 import gptqmodel.quantization.g2ptq as g2ptq_module
+from gptqmodel import OffloadConfig
 from gptqmodel.looper.g2ptq_processor import G2PTQProcessor
 from gptqmodel.looper.input_cache import InputCache
 from gptqmodel.models.quantization_run_plan import ProcessorStep, QuantizationRunPlan
@@ -96,7 +97,7 @@ class _LastBlockHeadModel(ModelDouble):
             model=nn.Module(),
             lm_head="head",
             quantize_config=SimpleNamespace(
-                device=torch.device("cpu"), activation_mode=None
+                placement=PlacementConfig(device=torch.device("cpu")), activation_mode=None
             ),
         )
         self.model.add_module("norm", norm)
@@ -1085,7 +1086,7 @@ def test_grouped_g2ptq_packet_is_exact_under_model_autocast(device, alpha):
     fisher = (features.mT @ features / 64 + torch.eye(32)).to(device)
     gradient = (torch.randn(16, 32, generator=generator) * 0.4).to(device)
     config = GPTQConfig(
-        bits=4, group_size=8, desc_act=False, offload_to_disk=False,
+        bits=4, group_size=8, desc_act=False, offload=OffloadConfig(enabled=False),
         g2ptq=G2PTQConfig(alpha_mse=alpha, num_groups=2),
     )
 
@@ -1130,7 +1131,7 @@ def test_grouped_inverse_consumes_each_factor_before_computing_next(monkeypatch)
     groups, width = 4, 16
     layer = nn.Linear(width, 16, bias=False, device=device)
     config = GPTQConfig(
-        bits=4, group_size=8, offload_to_disk=False,
+        bits=4, group_size=8, offload=OffloadConfig(enabled=False),
         g2ptq=G2PTQConfig(alpha_mse=0.2, num_groups=groups),
     )
     task = G2PTQ(layer, qcfg=config)
@@ -1325,7 +1326,7 @@ def test_g2ptq_zero_alpha_ignores_large_finite_gradient(device):
     identity = torch.eye(16, device=device)
     fisher = (features.mT @ features / 32 + 0.1 * identity) * 2.0**-24
     config = GPTQConfig(
-        bits=4, group_size=8, desc_act=False, offload_to_disk=False,
+        bits=4, group_size=8, desc_act=False, offload=OffloadConfig(enabled=False),
         g2ptq=G2PTQConfig(alpha_mse=0.0, num_groups=1),
     )
 
@@ -1730,7 +1731,7 @@ def test_grouped_fisher_symmetrization_preserves_finite_large_entries(device):
     ], dtype=torch.float64, device=device)
     assert torch.linalg.eigvalsh(fisher).amin() > 0
     config = GPTQConfig(
-        bits=4, group_size=4, desc_act=False, offload_to_disk=False,
+        bits=4, group_size=4, desc_act=False, offload=OffloadConfig(enabled=False),
         g2ptq=G2PTQConfig(alpha_mse=0.0, num_groups=1),
     )
 
@@ -1768,7 +1769,7 @@ def test_g2ptq_replaces_zero_fisher_with_finite_live_mean(device):
     fisher[8:16, :8] = 0.0625
     fisher[-1, -1] = 0
     config = GPTQConfig(
-        bits=4, group_size=8, desc_act=False, offload_to_disk=False,
+        bits=4, group_size=8, desc_act=False, offload=OffloadConfig(enabled=False),
         g2ptq=G2PTQConfig(alpha_mse=0.0, num_groups=1),
     )
 
@@ -1813,7 +1814,7 @@ def test_g2ptq_mixed_capture_preserves_live_columns(device):
         module = nn.Linear(16, 8, bias=False, device=device)
         module.weight.data.copy_(weight)
         task = G2PTQ(module, qcfg=QuantizeConfig(
-            bits=4, group_size=8, g2ptq=G2PTQConfig(num_groups=2), offload_to_disk=False,
+            bits=4, group_size=8, g2ptq=G2PTQConfig(num_groups=2), offload=OffloadConfig(enabled=False),
         ))
         task.quantizer.configure(perchannel=True)
         if split:

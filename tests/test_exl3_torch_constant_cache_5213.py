@@ -21,6 +21,7 @@ from __future__ import annotations
 import pytest
 import torch
 
+from gptqmodel import OffloadConfig
 from gptqmodel.nn_modules import exllamav3_torch as kernel
 from gptqmodel.nn_modules.exllamav3_torch import ExllamaV3TorchLinear
 from gptqmodel.utils.load_policy import PlacementConfig
@@ -195,7 +196,7 @@ def tiny_exl3_checkpoint(tmp_path_factory):
         quant=EXL3Config(
             bits=4,
             placement=PlacementConfig(device="cuda:0"),
-            offload_to_disk=False,
+            offload=OffloadConfig(enabled=False),
             auto_dtype_cast=AutoDtypeCast.OFF,
         ),
         dtypes=DtypeConfig(compute=torch.float16),

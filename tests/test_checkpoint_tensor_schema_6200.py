@@ -17,6 +17,7 @@ import pytest
 import torch
 from safetensors.torch import load_file, save_file
 
+from gptqmodel import OffloadConfig
 from gptqmodel.looper.checkpoint_modules import packed_module_config
 from gptqmodel.looper.checkpoint_store import CheckpointError
 from gptqmodel.looper.checkpoint_tensor_schema import (
@@ -387,7 +388,7 @@ def test_fitq_descriptor_rules_reject_an_illegal_stream_dtype():
     )
     _assert_illegal_layout_rejected(
         module,
-        FITQConfig(bits=3, offload_to_disk=False),
+        FITQConfig(bits=3, offload=OffloadConfig(enabled=False)),
         FITQLinear,
         "fitq_streams",
         (2, 24),
@@ -402,7 +403,7 @@ def test_tetra_descriptor_rules_reject_an_illegal_code_dtype():
     )
     _assert_illegal_layout_rejected(
         module,
-        TetraConfig(offload_to_disk=False),
+        TetraConfig(offload=OffloadConfig(enabled=False)),
         TetraLinear,
         "codes",
         (8, 2, 6),
@@ -425,7 +426,7 @@ def test_twla_descriptor_rules_reject_an_illegal_packed_dtype():
     )
     _assert_illegal_layout_rejected(
         module,
-        TWLAConfig(offload_to_disk=False),
+        TWLAConfig(offload=OffloadConfig(enabled=False)),
         TwlaTorchLinear,
         "qweight",
         (2, 8),
@@ -438,7 +439,7 @@ def test_cptc_descriptor_rules_reject_an_illegal_packed_dtype():
     module = CPTCLinear(4, 32, 16, True, register_buffers=True)
     _assert_illegal_layout_rejected(
         module,
-        CPTCConfig(bits=4, offload_to_disk=False),
+        CPTCConfig(bits=4, offload=OffloadConfig(enabled=False)),
         CPTCLinear,
         "cptc_packed",
         (16, 1, 64),
@@ -448,7 +449,7 @@ def test_cptc_descriptor_rules_reject_an_illegal_packed_dtype():
 
 
 def test_fitq_layout_materializes_from_the_descriptor(tmp_path):
-    config = FITQConfig(bits=3, offload_to_disk=False)
+    config = FITQConfig(bits=3, offload=OffloadConfig(enabled=False))
     packed = FITQLinear(
         bits=3, in_features=32, out_features=16, bias=True, register_buffers=True
     )
@@ -465,7 +466,7 @@ def test_fitq_layout_materializes_from_the_descriptor(tmp_path):
 
 
 def test_tetra_layout_materializes_from_the_descriptor(tmp_path):
-    config = TetraConfig(offload_to_disk=False)
+    config = TetraConfig(offload=OffloadConfig(enabled=False))
     packed = TetraLinear(
         bits=2, in_features=48, out_features=8, bias=True, register_buffers=True
     )
@@ -482,7 +483,7 @@ def test_tetra_layout_materializes_from_the_descriptor(tmp_path):
 
 
 def test_twla_layout_materializes_from_the_descriptor(tmp_path):
-    config = TWLAConfig(offload_to_disk=False)
+    config = TWLAConfig(offload=OffloadConfig(enabled=False))
     packed = TwlaTorchLinear(
         bits=2,
         in_features=32,
@@ -509,7 +510,7 @@ def test_twla_layout_materializes_from_the_descriptor(tmp_path):
 def test_cptc_non_default_layout_materializes_from_the_descriptor(tmp_path):
     # The global config keeps CPTC's defaults; the committed descriptor must
     # carry the non-default trellis/block/YAQA constructor options.
-    config = CPTCConfig(bits=4, offload_to_disk=False)
+    config = CPTCConfig(bits=4, offload=OffloadConfig(enabled=False))
     packed = CPTCLinear(
         4,
         32,

@@ -18,7 +18,7 @@ import pytest
 import torch
 import torch.nn as nn
 
-from gptqmodel import CalibrationConfig
+from gptqmodel import CalibrationConfig, OffloadConfig
 from gptqmodel.models.definitions.pangu_alpha import PanguAlphaQModel
 from gptqmodel.utils.load_policy import PlacementConfig
 from gptqmodel.utils.rocm import IS_ROCM
@@ -435,7 +435,7 @@ def test_last_layer_replay_materializes_lazy_shell(tiny_pangu_2l):
     model = GPTQModel.load(
         str(tiny_pangu_2l),
         quant=GPTQConfig(
-            bits=4, group_size=32, placement=PlacementConfig(device="cpu"), offload_to_disk=True
+            bits=4, group_size=32, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=True)
         ),
         dtypes=DtypeConfig(compute=torch.float32),
     )
@@ -528,7 +528,7 @@ def test_pangu_2_layer_quantize_completes(
             bits=4,
             group_size=32,
             placement=PlacementConfig(device=device),
-            offload_to_disk=offload_to_disk,
+            offload=OffloadConfig(enabled=offload_to_disk),
         ),
         dtypes=DtypeConfig(compute=dtype),
     )

@@ -25,7 +25,7 @@ import json
 import pytest
 import torch
 
-from gptqmodel import DtypeConfig, GPTQModel
+from gptqmodel import DtypeConfig, GPTQModel, OffloadConfig
 from gptqmodel.looper.input_cache import InputCache
 from gptqmodel.quantization.config import FORMAT, AWQConfig, CalibrationConfig
 from gptqmodel.utils.exl3_router_candidates import RECOVERY_GROUP_POLICY_ATTR, RECOVERY_GROUP_POLICY_CONTRACT
@@ -42,7 +42,7 @@ def _awq_config():
         group_size=16,
         format=FORMAT.GEMM,
         placement=PlacementConfig(device="cpu"),
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
     )
 
 

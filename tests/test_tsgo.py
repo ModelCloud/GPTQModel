@@ -15,6 +15,7 @@ import pytest
 import torch
 import torch.nn as nn
 
+from gptqmodel import OffloadConfig
 from gptqmodel.looper.gptq_processor import clone_gptq_config_for_module
 from gptqmodel.looper.named_module import NamedModule
 from gptqmodel.models.quantization_run_plan import ProcessorStep, QuantizationRunPlan
@@ -284,7 +285,7 @@ def test_tsgo_config_defaults_and_roundtrip():
 
 
 def test_tsgo_factory_and_dynamic_override():
-    factory = QuantizeConfig(method="tsgo", bits=3, group_size=16, offload_to_disk=False)
+    factory = QuantizeConfig(method="tsgo", bits=3, group_size=16, offload=OffloadConfig(enabled=False))
     assert isinstance(factory, TSGOConfig)
 
     cfg = _config(

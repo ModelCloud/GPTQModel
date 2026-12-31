@@ -17,7 +17,7 @@ import transformers
 from tokenizers import Tokenizer, models, pre_tokenizers
 from transformers import GPT2Config, GPT2LMHeadModel, PreTrainedTokenizerFast
 
-from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, OffloadConfig
 from gptqmodel.looper.named_module import NamedModule
 from gptqmodel.looper.paro_processor import ParoProcessor
 from gptqmodel.quantization.config import ParoConfig
@@ -166,7 +166,7 @@ def test_paro_quantizes_a_gpt2_conv1d_projection(tmp_path, external):
         sym=True,
         krot=2,
         placement=PlacementConfig(device="cpu"),
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
         opt_train_samples=16,
         opt_validation_samples=4,
         opt_rotation_epochs=0,

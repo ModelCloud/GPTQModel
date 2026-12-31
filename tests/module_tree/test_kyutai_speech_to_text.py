@@ -20,6 +20,7 @@ from gptqmodel import (
     GPTQConfig,
     GPTQModel,
     HubConfig,
+    OffloadConfig,
     PlacementConfig,
 )
 from gptqmodel.models.definitions.kyutai_speech_to_text import KyutaiSpeechToTextQModel
@@ -135,7 +136,7 @@ def test_packed_checkpoint_keeps_mimi_and_transcribes(checkpoint, tmp_path, meth
     src, subfolder, dense = checkpoint
     options = {'dtypes': DtypeConfig(compute=torch.bfloat16), 'attn': EagerAttn(), 'backend': BACKEND.TORCH}
     quant = method(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), fallback=None, sym=method is GPTQConfig,
-                   offload_to_disk=method is GPTQConfig)
+                   offload=OffloadConfig(enabled=method is GPTQConfig))
     model = GPTQModel.load(src, hub=HubConfig(subfolder=subfolder, offline=True), quant=quant, **options)
     rows = [model.processor(torch.sin(torch.arange(100 + 8 * idx) / period))
             for idx, period in enumerate((3.1, 6.3, 8.2))]

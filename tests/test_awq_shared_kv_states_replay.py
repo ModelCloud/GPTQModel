@@ -24,6 +24,7 @@ import torch
 from torch import nn
 from transformers.cache_utils import KVSharingDict
 
+from gptqmodel import OffloadConfig
 from gptqmodel.models.definitions.gemma3n import Gemma3nTextQModel
 from gptqmodel.models.definitions.gemma4 import (
     Gemma4ForConditionalGenerationGPTQ,
@@ -445,7 +446,7 @@ def test_gemma4_kv_shared_awq_quantize_keeps_consumer_projections_quantized(tmp_
             bits=4,
             group_size=16,
             placement=PlacementConfig(device="cpu"),
-            offload_to_disk=False,
+            offload=OffloadConfig(enabled=False),
         ),
         dtypes=DtypeConfig(compute=torch.float16),
     )

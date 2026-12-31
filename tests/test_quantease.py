@@ -13,6 +13,7 @@ import pytest
 import torch
 import torch.nn as nn
 
+from gptqmodel import OffloadConfig
 from gptqmodel.quantization import quantease
 from gptqmodel.quantization.config import (
     FORMAT,
@@ -184,7 +185,7 @@ def test_quantease_config_roundtrip_keeps_method_and_export_split():
         fixed_point_stop=True,
         desc_act=True,
         mse=MSEConfig(norm=2.0),
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
     )
     payload = cfg.to_dict()
     assert payload["method"] == "quantease"
@@ -778,7 +779,7 @@ def test_quantease_quantizer_output_and_rtn_bound(device, fixed_point_stop):
         rounds=4,
         relax_projection=False,
         fixed_point_stop=fixed_point_stop,
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
         mse=0.0,
     )
 
@@ -820,7 +821,7 @@ def test_quantease_quantizer_passes_fixed_point_stop(monkeypatch):
         rounds=3,
         relax_projection=False,
         fixed_point_stop=True,
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
         mse=0.0,
     )
     seen = []
@@ -846,7 +847,7 @@ def test_quantease_retries_only_allocation_failures(monkeypatch, oom):
     weight[:, 0] = 1000.0
     x[:, 0] = 0.0
     qcfg = QuantEaseConfig(
-        group_size=4, rounds=3, desc_act=True, damp_percent=0.1, offload_to_disk=False,
+        group_size=4, rounds=3, desc_act=True, damp_percent=0.1, offload=OffloadConfig(enabled=False),
     )
     _, expected = _run_quantease(weight, x, qcfg)
     device = "cuda" if oom else "cpu"
@@ -891,7 +892,7 @@ def test_quantease_grouped_columns_map_to_group_grids():
         sym=False,
         rounds=3,
         relax_projection=False,
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
         mse=0.0,
     )
     _, result = _run_quantease(weight, x, qcfg)
@@ -937,7 +938,7 @@ def test_quantease_desc_act_restores_g_idx_and_columns(device, tied):
         desc_act=True,
         rounds=2,
         relax_projection=False,
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
         mse=0.0,
     )
     _, result = _run_quantease(weight.to(device), x.to(device), qcfg)

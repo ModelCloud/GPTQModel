@@ -19,6 +19,7 @@ import torch
 from safetensors import safe_open
 from safetensors.torch import load_file, save_file
 
+from gptqmodel import OffloadConfig
 from gptqmodel.nn_modules.qlinear.qqq import QQQLinear, QQQTorchLinear
 from gptqmodel.utils.load_policy import PlacementConfig
 from gptqmodel.utils.rocm import IS_ROCM
@@ -62,7 +63,7 @@ def _quantize_per_channel(source, out, device):
             bits=4,
             group_size=-1,
             desc_act=False,
-            offload_to_disk=False,
+            offload=OffloadConfig(enabled=False),
             placement=PlacementConfig(device=device),
         ),
         dtypes=DtypeConfig(compute=torch.float16),
@@ -202,7 +203,7 @@ def test_hip_selects_the_portable_qqq_kernel(monkeypatch):
 
     stub = SimpleNamespace(
         requested_backend=BACKEND.AUTO,
-        qcfg=QQQConfig(placement=PlacementConfig(device="cuda:0"), offload_to_disk=False),
+        qcfg=QQQConfig(placement=PlacementConfig(device="cuda:0"), offload=OffloadConfig(enabled=False)),
     )
     # The selector short-circuits to the portable kernel on macOS.
     monkeypatch.setattr(qqq_processor.sys, "platform", "linux")

@@ -24,7 +24,7 @@ from types import SimpleNamespace
 import pytest
 import torch
 
-from gptqmodel import BACKEND, DtypeConfig, GPTQModel, PlacementConfig, _model_global_state
+from gptqmodel import BACKEND, DtypeConfig, GPTQModel, OffloadConfig, PlacementConfig, _model_global_state
 from gptqmodel.models import loader as loader_module
 from gptqmodel.models.base import BaseQModel
 from gptqmodel.models.ports.native.llama.configuration_llama import LlamaConfig
@@ -296,7 +296,7 @@ def _write_tiny_rtn_checkpoint(tmp_path: Path) -> Path:
     # all-special `WordLevel` vocabulary is unusable.
     write_tiny_tokenizer(source, vocab_size=config.vocab_size)
 
-    qcfg = RTNConfig(bits=4, group_size=32, offload_to_disk=False, placement=PlacementConfig(device="cpu"))
+    qcfg = RTNConfig(bits=4, group_size=32, offload=OffloadConfig(enabled=False), placement=PlacementConfig(device="cpu"))
     model = GPTQModel.load(
         str(source), quant=qcfg, backend=BACKEND.GPTQ_TORCH
     )

@@ -14,6 +14,7 @@ from gptqmodel.nn_modules.qlinear.cptc import CPTCLinear, encode_cptc_pack
 from gptqmodel.quantization import METHOD
 from gptqmodel.quantization.cptc_hessian import HessianSketch
 from gptqmodel.quantization.cptc_yaqa import quantize_calibrated_weight
+from gptqmodel.utils.load_policy import PlacementConfig
 from gptqmodel.utils.threadx import cpu_pack_workers, cpu_parallel_map, shutdown_cpu_process_pool
 
 
@@ -231,7 +232,7 @@ def test_parallel_prepack_layer_encodes_all_subsets_in_one_batch(monkeypatch):
     layer = CPTCLinear(4, k, n, False, block_size=128, yaqa=False)
 
     processor = object.__new__(WeightOnlyProcessor)
-    processor.qcfg = SimpleNamespace(method=METHOD.CPTC, device="cpu", dynamic_get=lambda **kwargs: None)
+    processor.qcfg = SimpleNamespace(method=METHOD.CPTC, placement=PlacementConfig(device="cpu"), dynamic_get=lambda **kwargs: None)
     processor.cptc_hessian_sketches = {}
     monkeypatch.setattr(
         WeightOnlyProcessor, "_build_finalize_module", lambda self, *args, **kwargs: (layer, CPTCLinear)
@@ -262,7 +263,7 @@ def test_parallel_prepack_layer_declines_without_resolving(monkeypatch):
         return None
 
     processor = object.__new__(WeightOnlyProcessor)
-    processor.qcfg = SimpleNamespace(method=METHOD.GPTQ, device="cpu", dynamic_get=lambda **kwargs: None)
+    processor.qcfg = SimpleNamespace(method=METHOD.GPTQ, placement=PlacementConfig(device="cpu"), dynamic_get=lambda **kwargs: None)
     processor.cptc_hessian_sketches = {}
 
     assert processor.parallel_prepack_layer(resolve, [["q", "k"]], None) == 0

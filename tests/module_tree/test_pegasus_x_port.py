@@ -18,6 +18,7 @@ from gptqmodel import (
     GPTQConfig,
     GPTQModel,
     HubConfig,
+    OffloadConfig,
     PlacementConfig,
 )
 from gptqmodel.models.definitions.pegasus_x import PegasusXQModel
@@ -178,7 +179,7 @@ def test_nested_released_namespace_decoder_round_trip(tmp_path, quant_type, devi
     nested = PegasusXQModel.loader.load(root, subfolder=subfolder, dtype=torch.float32, local_files_only=True, attn_implementation="eager")
     torch.testing.assert_close(direct(**inputs, labels=labels).logits, dense(**inputs, labels=labels).logits, rtol=0, atol=0)
     torch.testing.assert_close(nested(**inputs, labels=labels).logits, direct(**inputs, labels=labels).logits, rtol=0, atol=0)
-    config = quant_type(bits=4, group_size=16, placement=PlacementConfig(device=device), fallback=None, offload_to_disk=True)
+    config = quant_type(bits=4, group_size=16, placement=PlacementConfig(device=device), fallback=None, offload=OffloadConfig(enabled=True))
     wrapper = GPTQModel.load(
         root, hub=HubConfig(subfolder=subfolder, offline=True), quant=config, dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH,
     )

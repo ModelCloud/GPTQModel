@@ -19,6 +19,7 @@ import torch
 from module_tree.looper_doubles import ProcessorDouble
 
 from gptqmodel.looper.forward_executor import ForwardExecutor
+from gptqmodel.utils.load_policy import PlacementConfig
 from gptqmodel.utils.looper_helpers import clone_module_for_devices
 
 
@@ -53,8 +54,7 @@ def _looper(compute_device_filter):
         _collect_row_counts=lambda batches: [1] * len(batches),
         gptq_model=SimpleNamespace(
             quantize_config=SimpleNamespace(
-                compute_device_filter=compute_device_filter,
-                calibration_data_device=None,
+                placement=PlacementConfig(compute_device_filter=compute_device_filter),
             ),
             prepare_layer_replay_kwargs=lambda **kwargs: kwargs["additional_inputs"],
             prepare_layer_replay_keep_mask=lambda **kwargs: kwargs["keep_mask"],

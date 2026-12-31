@@ -104,7 +104,7 @@ def test_requantize_output_head_with_final_norm_above_disk_offload_threshold(tmp
     model = GPTQModel.load(str(checkpoint), placement=PlacementConfig(device="cpu"), backend=BACKEND.TORCH)
 
     # The regression only exists when the run disk-offloads the final norm.
-    assert model.quantize_config.offload_to_disk is True
+    assert model.quantize_config.offload.enabled is True
     norm = model.model.model.norm
     norm_bytes = norm.weight.numel() * norm.weight.element_size()
     assert norm_bytes > SMALL_MODULE_OFFLOAD_BYTES, (

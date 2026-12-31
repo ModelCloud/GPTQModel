@@ -15,6 +15,7 @@ import pytest
 import torch
 from torch import nn
 
+from gptqmodel import OffloadConfig
 from gptqmodel.models.definitions.sdar import SDARQModel
 from gptqmodel.models.ports.qwen.tokenization_qwen2 import Qwen2Tokenizer
 from gptqmodel.models.ports.runtime import DynamicCache, StaticCache
@@ -755,7 +756,7 @@ def test_awq_plain_quantization_without_folds(tmp_path):
     tiny_model().save(source)
     write_tiny_tokenizer(source)
     settings = AWQConfig(
-        bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload_to_disk=False, fallback=None
+        bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=False), fallback=None
     )
     wrapper = GPTQModel.load(
         str(source), quant=settings, backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16)
@@ -914,7 +915,7 @@ def test_gptq_load_hostile_auto_map_and_tiny_quantization(tmp_path):
         logits = loaded.model(ids, attention_mask=mask, position_ids=torch.arange(4).unsqueeze(0), use_cache=False).logits
     assert logits.shape == (1, 4, 32)
 
-    settings = QuantizeConfig(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), desc_act=False, offload_to_disk=False)
+    settings = QuantizeConfig(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), desc_act=False, offload=OffloadConfig(enabled=False))
     wrapper = GPTQModel.load(str(source), quant=settings, backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16))
     expected_linears = {
         name for name, module in wrapper.model.named_modules()

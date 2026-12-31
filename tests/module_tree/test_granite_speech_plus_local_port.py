@@ -6,7 +6,16 @@ import json
 import pytest
 import torch
 
-from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, DtypeConfig, GPTQConfig, GPTQModel, PlacementConfig
+from gptqmodel import (
+    BACKEND,
+    AWQConfig,
+    CalibrationConfig,
+    DtypeConfig,
+    GPTQConfig,
+    GPTQModel,
+    OffloadConfig,
+    PlacementConfig,
+)
 from gptqmodel.models.definitions.granite_speech_plus import GraniteSpeechPlusQModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.granite_speech_plus.configuration import GraniteSpeechPlusConfig
@@ -106,7 +115,7 @@ def test_plus_projector_reads_ordered_block_inputs(tmp_path, checkpoint):
 def test_plus_quantization_round_trip(tmp_path, checkpoint, method):
     initial, processor = checkpoint
     example = processor("<|audio|> transcribe this clip", audio=speech())
-    config = method(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload_to_disk=method is GPTQConfig)
+    config = method(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=method is GPTQConfig))
     wrapper = GPTQModel.load(str(tmp_path), quant=config, dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH)
     wrapper.quantize(CalibrationConfig(dataset=[example], batch_size=1, min_length=1), backend=BACKEND.TORCH)
     dest = tmp_path / "packed"

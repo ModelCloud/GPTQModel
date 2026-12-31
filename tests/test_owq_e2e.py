@@ -9,7 +9,7 @@ import pytest
 import torch
 from safetensors import safe_open
 
-from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, PlacementConfig
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, OffloadConfig, PlacementConfig
 from gptqmodel.nn_modules.qlinear.owq import OWQLinear
 from gptqmodel.quantization.config import OWQConfig
 
@@ -47,7 +47,7 @@ def test_owq_tiny_model_quantize_save_reload_resave(tmp_path):
         selection_steps=8,
         search_steps=12,
         dynamic={r"+:^model\.layers\.0\.self_attn\.q$": {"weak_columns": 1}},
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
         placement=PlacementConfig(device="cpu"),
     )
     model = GPTQModel.load(str(source_dir), quant=qcfg, dtypes=DtypeConfig(compute=torch.bfloat16))
@@ -163,7 +163,7 @@ def test_owq_target_budget_round_trip(tmp_path):
         target_bpw=4.0,
         selection_steps=4,
         search_steps=6,
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
         placement=PlacementConfig(device="cpu"),
     )
     model = GPTQModel.load(str(source_dir), quant=qcfg, dtypes=DtypeConfig(compute=torch.bfloat16))

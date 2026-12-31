@@ -8,7 +8,7 @@ import pytest
 import torch
 from torch.nn import functional as F
 
-from gptqmodel import CalibrationConfig
+from gptqmodel import CalibrationConfig, OffloadConfig
 
 
 def tiny_payload(**overrides):
@@ -120,7 +120,7 @@ def test_public_quantization_and_packed_reload(tmp_path, method):
         pad_token="0", bos_token="1",
     ).save_pretrained(tmp_path)
     config_cls = AWQConfig if method == "awq" else GPTQConfig
-    qcfg = config_cls(placement=PlacementConfig(device="cpu"), group_size=16, offload_to_disk=False, fallback=None)
+    qcfg = config_cls(placement=PlacementConfig(device="cpu"), group_size=16, offload=OffloadConfig(enabled=False), fallback=None)
     wrapped = GPTQModel.load(str(tmp_path), quant=qcfg, backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16))
     ids = torch.tensor([[1, 3, 7, 11]])
     with torch.inference_mode():

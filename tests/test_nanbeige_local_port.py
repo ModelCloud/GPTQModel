@@ -10,7 +10,15 @@ import torch.nn.functional as F
 from tokenizers import Tokenizer
 from tokenizers.models import WordLevel
 
-from gptqmodel import CalibrationConfig, DtypeConfig, GPTQModel, HubConfig, PlacementConfig, RemoteCodeConfig
+from gptqmodel import (
+    CalibrationConfig,
+    DtypeConfig,
+    GPTQModel,
+    HubConfig,
+    OffloadConfig,
+    PlacementConfig,
+    RemoteCodeConfig,
+)
 from gptqmodel.models.definitions.nanbeige import NanbeigeQModel
 from gptqmodel.models.local import LocalModelLoader
 from gptqmodel.models.ports.nanbeige.configuration_nanbeige import NanbeigeConfig
@@ -578,7 +586,7 @@ def test_public_awq_all_physical_owners_capture_pack_two_safetensors_cycles(tmp_
     source.save(path)
     tokenizer(path)
     original = {key: value.clone() for key, value in source.state_dict().items()}
-    qconfig = AWQConfig(placement=PlacementConfig(device="cpu"), group_size=16, fallback=None, offload_to_disk=offload)
+    qconfig = AWQConfig(placement=PlacementConfig(device="cpu"), group_size=16, fallback=None, offload=OffloadConfig(enabled=offload))
     wrapped = GPTQModel.load(str(path), quant=qconfig, backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16))
     assert type(wrapped) is NanbeigeQModel
     assert wrapped.quantize_config.fallback is None

@@ -14,7 +14,7 @@ import torch
 from tokenizers import Tokenizer, models, pre_tokenizers
 from transformers import LlamaConfig, LlamaForCausalLM, PreTrainedTokenizerFast
 
-from gptqmodel import BACKEND, DtypeConfig, GPTQModel
+from gptqmodel import BACKEND, DtypeConfig, GPTQModel, OffloadConfig
 from gptqmodel.quantization.awq.utils.packing_utils import reverse_awq_order, unpack_awq
 from gptqmodel.quantization.config import FORMAT, RTNConfig
 from gptqmodel.quantization.quantizer import Quantizer
@@ -64,7 +64,7 @@ def _quantize(directory):
         sym=False,
         format=FORMAT.GEMM,
         placement=PlacementConfig(device="cpu"),
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
     )
     model = GPTQModel.load(str(directory), quant=qcfg, dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.AWQ_TORCH)
     model.quantize(backend=BACKEND.AWQ_TORCH)

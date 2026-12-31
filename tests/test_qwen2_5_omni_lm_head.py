@@ -13,7 +13,15 @@ from tokenizers.models import WordLevel
 from torch import nn
 from transformers import PreTrainedTokenizerFast, Qwen2_5OmniConfig, Qwen2_5OmniForConditionalGeneration
 
-from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, PlacementConfig, QuantizeConfig
+from gptqmodel import (
+    BACKEND,
+    CalibrationConfig,
+    DtypeConfig,
+    GPTQModel,
+    OffloadConfig,
+    PlacementConfig,
+    QuantizeConfig,
+)
 from gptqmodel.models.definitions.qwen2_5_omni import Qwen2_5_OmniGPTQ
 from gptqmodel.nn_modules.qlinear.torch import TorchLinear
 from gptqmodel.quantization.config import FORMAT, RTNConfig
@@ -115,7 +123,7 @@ def test_omni_pre_lm_head_norm_candidates_cover_both_layouts():
     instance = object.__new__(Qwen2_5_OmniGPTQ)
     nn.Module.__init__(instance)
     instance.model = model
-    instance.quantize_config = SimpleNamespace(device=torch.device("cpu"))
+    instance.quantize_config = SimpleNamespace(placement=PlacementConfig(device=torch.device("cpu")))
 
     resolved = instance._resolved_pre_lm_head_norm_candidates()
 
@@ -214,7 +222,7 @@ def test_omni_lm_head_quantize_save_reload(tiny_omni_checkpoint, tmp_path, metho
 @pytest.mark.parametrize("method", ["gptq", "rtn"])
 def test_omni_lm_head_rejects_shared_weights(tiny_omni_checkpoint, method):
     config_cls = QuantizeConfig if method == "gptq" else RTNConfig
-    qcfg = config_cls(bits=4, group_size=32, lm_head=True, placement=PlacementConfig(device="cpu"), offload_to_disk=False)
+    qcfg = config_cls(bits=4, group_size=32, lm_head=True, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=False))
     model = GPTQModel.load(str(tiny_omni_checkpoint), quant=qcfg, backend=BACKEND.TORCH)
     embedding = thinker_text_model(model.model).token_embedding
     assert not embedding.weight.is_meta

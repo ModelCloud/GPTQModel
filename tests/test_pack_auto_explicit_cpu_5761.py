@@ -15,6 +15,7 @@ import pytest
 import torch
 import torch.nn as nn
 
+from gptqmodel import OffloadConfig
 from gptqmodel.models._const import DEVICE
 from gptqmodel.nn_modules.qlinear.torch import TorchLinear
 from gptqmodel.quantization.config import FORMAT, GPTQConfig
@@ -71,7 +72,7 @@ def _quantize_config(pack_impl, device):
         placement=PlacementConfig(device=device),
         pack_impl=pack_impl,
         format=FORMAT.GPTQ_V2,
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
     )
 
 

@@ -14,12 +14,13 @@ import os
 
 os.environ.setdefault("CUDA_VISIBLE_DEVICES", "")
 
+from gptqmodel import OffloadConfig
 from gptqmodel.quantization import MacaqConfig, QuantizeConfig
 from gptqmodel.quantization.config import resolve_model_rotation
 
 
 def test_default_macaq_keeps_the_model_wide_rotation_key_empty():
-    config = MacaqConfig(offload_to_disk=False)
+    config = MacaqConfig(offload=OffloadConfig(enabled=False))
     payload = config.to_dict()
 
     # The pre-9dad249 loader only checks `if qcfg.rotation:`; a missing or
@@ -30,7 +31,7 @@ def test_default_macaq_keeps_the_model_wide_rotation_key_empty():
 
 
 def test_default_macaq_payload_round_trips_to_hadamard():
-    payload = MacaqConfig(offload_to_disk=False).to_dict()
+    payload = MacaqConfig(offload=OffloadConfig(enabled=False)).to_dict()
 
     restored = QuantizeConfig.from_quant_config(payload)
     assert isinstance(restored, MacaqConfig)
@@ -44,7 +45,7 @@ def test_default_macaq_payload_round_trips_to_hadamard():
 
 
 def test_macaq_rotation_none_uses_the_per_layer_key():
-    config = MacaqConfig(rotation="none", activation_precision="w4a16", offload_to_disk=False)
+    config = MacaqConfig(rotation="none", activation_precision="w4a16", offload=OffloadConfig(enabled=False))
     payload = config.to_dict()
 
     assert not payload.get("rotation")

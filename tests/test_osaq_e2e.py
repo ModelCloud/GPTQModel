@@ -18,6 +18,8 @@ from pathlib import Path
 import pytest
 import torch
 
+from gptqmodel import OffloadConfig
+
 
 _CALIBRATION_TEXTS = [
     "tiny osaq calibration sample one with enough tokens to survive minimum length filtering",
@@ -192,7 +194,7 @@ def test_osaq_gptq_model_quantize_save_reload_inference(model_workdir: Path):
         group_size=32,
         desc_act=False,
         placement=PlacementConfig(device="cpu"),
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
     )
     osaq_qcfg = GPTQConfig(
         bits=4,
@@ -200,7 +202,7 @@ def test_osaq_gptq_model_quantize_save_reload_inference(model_workdir: Path):
         desc_act=False,
         osaq=osaq_config,
         placement=PlacementConfig(device="cpu"),
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
     )
     base_model = _quantize(model_dir, base_dir, base_config, calibration, BACKEND.TORCH)
     _assert_no_dense_weight_buffers(base_model)
@@ -257,7 +259,7 @@ def test_osaq_awq_model_quantize_save_reload_inference(model_workdir: Path):
         group_size=32,
         format=FORMAT.GEMM,
         placement=PlacementConfig(device="cpu"),
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
     )
     osaq_qcfg = AWQConfig(
         bits=4,
@@ -265,7 +267,7 @@ def test_osaq_awq_model_quantize_save_reload_inference(model_workdir: Path):
         format=FORMAT.GEMM,
         osaq=osaq_config,
         placement=PlacementConfig(device="cpu"),
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
     )
     base_model = _quantize(model_dir, base_dir, base_config, calibration, BACKEND.TORCH)
     _assert_no_dense_weight_buffers(base_model)

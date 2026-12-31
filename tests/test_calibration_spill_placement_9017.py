@@ -7,7 +7,7 @@ import pytest
 import torch
 from test_checkpoint_quantization import _tiny_native
 
-from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, QuantizeConfig
+from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, OffloadConfig, QuantizeConfig
 from gptqmodel.looper import forward_executor
 from gptqmodel.looper.input_cache import DiskBackedLayerOutputWriter
 from gptqmodel.utils.load_policy import PlacementConfig
@@ -37,11 +37,11 @@ def test_spilled_replay_preserves_cache_ordinal_without_peer_copies(tmp_path, mo
 
     def quantize(spill_path):
         config = QuantizeConfig(
-            bits=4, group_size=32, placement=PlacementConfig(device="cuda:0", compute_device_filter=lambda devices: [device for device in devices if device.index == 1]), offload_to_disk=False,
-            auto_forward_data_parallel=False, calibration_data_device="cuda:0",
+            bits=4, group_size=32, placement=PlacementConfig(device="cuda:0", compute_device_filter=lambda devices: [device for device in devices if device.index == 1]), offload=OffloadConfig(enabled=False),
+            auto_forward_data_parallel=False,
         )
         model = GPTQModel.load(str(native), quant=config, backend=BACKEND.TORCH)
-        calibration = CalibrationConfig(dataset=rows, batch_size=1, min_length=1, spill_path=spill_path)
+        calibration = CalibrationConfig(device="cuda:0", dataset=rows, batch_size=1, min_length=1, spill_path=spill_path)
         model.quantize(calibration, backend=BACKEND.TORCH)
         assert model.quantized
         return {

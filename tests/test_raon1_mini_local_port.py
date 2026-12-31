@@ -12,6 +12,7 @@ import pytest
 import torch
 from torch.nn import functional as F
 
+from gptqmodel import OffloadConfig
 from gptqmodel.models.definitions.raon1_mini import Raon1MiniQModel
 from gptqmodel.models.local import LocalModelLoader
 from tests.port_assets import read_port_asset
@@ -634,8 +635,7 @@ def test_public_awq_all_projections_pack_infer_and_two_exact_reloads(tmp_path, l
         sym=False,
         placement=PlacementConfig(device="cpu"),
         fallback=None,
-        offload_to_disk=offload,
-        offload_to_disk_path=str(tmp_path / "offload"),
+        offload=OffloadConfig(enabled=offload, path=str(tmp_path / 'offload')),
     )
     wrapped = GPTQModel.load(str(source), quant=cfg, dtypes=DtypeConfig(compute=torch.float16), attn=EagerAttn())
     ids = torch.tensor([[1, 4, 7, 12, 9, 6, 13, 17]])

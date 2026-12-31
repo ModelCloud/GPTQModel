@@ -6,6 +6,7 @@ from dataclasses import replace
 import pytest
 import torch
 
+from gptqmodel import OffloadConfig
 from gptqmodel.nn_modules.qlinear.quik import QUIKLinear
 from gptqmodel.quantization.config import QuikConfig
 from gptqmodel.quantization.quik import QUIK
@@ -21,7 +22,7 @@ def _quantized_result(dtype, out_features=5, in_features=36, bits=4, kept=4, act
         bits=bits,
         kept_columns=kept,
         activation_bits=activation_bits,
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
     )
     task = QUIK(linear, config)
     x = torch.randn(3, in_features, dtype=dtype)
@@ -322,7 +323,7 @@ def test_a4_inactive_low_columns_preserve_bias_only_output(shift, device):
             bits=4,
             kept_columns=0,
             activation_bits=4,
-            offload_to_disk=False,
+            offload=OffloadConfig(enabled=False),
         ),
     )
     task.add_batch(torch.eye(32).unsqueeze(0), None)
@@ -391,7 +392,7 @@ def test_a4_signed_weights_cancel_with_negative_minimum(
             bits=4,
             kept_columns=0,
             activation_bits=4,
-            offload_to_disk=False,
+            offload=OffloadConfig(enabled=False),
         ),
     )
     task.add_batch(torch.eye(in_features).unsqueeze(0), None)

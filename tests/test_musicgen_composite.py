@@ -5,7 +5,16 @@ import json
 import pytest
 import torch
 
-from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, DtypeConfig, GPTQConfig, GPTQModel, PlacementConfig
+from gptqmodel import (
+    BACKEND,
+    AWQConfig,
+    CalibrationConfig,
+    DtypeConfig,
+    GPTQConfig,
+    GPTQModel,
+    OffloadConfig,
+    PlacementConfig,
+)
 from gptqmodel.models.auto import MODEL_MAP
 from gptqmodel.models.ports.musicgen.composite import (
     MusicgenConfig,
@@ -70,7 +79,7 @@ def test_composite_quantized_reload(tmp_path, model, method):
     model.save(tmp_path)
     (tmp_path / "preprocessor_config.json").write_text(json.dumps({"sampling_rate": 32000}))
     wrapped = GPTQModel.load(str(tmp_path), quant=method(bits=4, group_size=16, placement=PlacementConfig(device="cpu"),
-                              offload_to_disk=False), backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.bfloat16))
+                              offload=OffloadConfig(enabled=False)), backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.bfloat16))
     calibration = batch_for(model)
     if "input_features" in calibration:
         calibration["input_features"] = calibration["input_features"].bfloat16()

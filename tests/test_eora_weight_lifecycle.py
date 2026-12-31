@@ -5,7 +5,7 @@ import torch
 from tokenizers import Tokenizer, models, pre_tokenizers
 from transformers import PreTrainedTokenizerFast, Qwen3Config, Qwen3ForCausalLM
 
-from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, OffloadConfig
 from gptqmodel.adapter.adapter import Lora
 from gptqmodel.looper.gptq_processor import snapshot_eora_reconstructed_weight
 from gptqmodel.quantization import AWQConfig
@@ -99,8 +99,7 @@ def _quantize_awq(model_dir, out_dir, *, with_eora):
         placement=PlacementConfig(device="cpu"),
         # The default disk offload is what makes the sequential EoRA pass
         # rematerialize the dense checkpoint into the live parameter storage.
-        offload_to_disk=True,
-        offload_to_disk_path=str(out_dir / "offload"),
+        offload=OffloadConfig(enabled=True, path=str(out_dir / 'offload')),
         adapter=adapter,
     )
     model = GPTQModel.load(

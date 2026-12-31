@@ -25,7 +25,7 @@ from transformers import (
     PreTrainedTokenizerFast,
 )
 
-from gptqmodel import DtypeConfig, GPTQModel, PlacementConfig
+from gptqmodel import DtypeConfig, GPTQModel, OffloadConfig, PlacementConfig
 from gptqmodel.quantization.config import RTNConfig
 from gptqmodel.utils.loading import pin_keep_in_fp32_shell_tensors
 
@@ -97,7 +97,7 @@ def test_offload_quantize_keeps_strict_fp32_router_bias(tmp_path):
 
     quantized = GPTQModel.load(
         str(source),
-        quant=RTNConfig(bits=4, group_size=32, placement=PlacementConfig(device=DEVICE), offload_to_disk=True),
+        quant=RTNConfig(bits=4, group_size=32, placement=PlacementConfig(device=DEVICE), offload=OffloadConfig(enabled=True)),
     )
     quantized.quantize()
 

@@ -182,7 +182,7 @@ def test_deepseek_v4_pre_quantize_materializes_non_packed_target_layer(
         model=SimpleNamespace(layers=nn.ModuleList([first]))
     )
     harness.quantize_config = SimpleNamespace(
-        method=method, format=format_value, device=torch.device("cpu")
+        method=method, format=format_value, placement=PlacementConfig(device=torch.device("cpu"))
     )
     materialized = nn.Linear(2, 2)
     calls = []

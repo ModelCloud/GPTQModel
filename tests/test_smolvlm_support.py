@@ -9,12 +9,14 @@ import torch
 from torch import nn
 from transformers import AutoConfig
 
+from gptqmodel import OffloadConfig
 from gptqmodel.models import auto
 from gptqmodel.models import base as base_module
 from gptqmodel.models.definitions.smolvlm import SmolVLMQModel
 from gptqmodel.models.ports.native.auto import CONFIG_MAPPING
 from gptqmodel.models.ports.native.smolvlm.configuration_smolvlm import SmolVLMConfig
 from gptqmodel.models.ports.native.smolvlm.modeling_smolvlm import SmolVLMForConditionalGeneration
+from gptqmodel.utils.load_policy import PlacementConfig
 
 
 def _tiny_smolvlm():
@@ -149,7 +151,7 @@ def _fake_smolvlm_qmodel():
 
 def test_smolvlm_pre_quantize_hook_materializes_base_modules():
     qmodel, model = _fake_smolvlm_qmodel()
-    qmodel.quantize_config = SimpleNamespace(device=torch.device("cpu"))
+    qmodel.quantize_config = SimpleNamespace(placement=PlacementConfig(device=torch.device("cpu")))
     materialized = []
 
     def shell_module_materialize(module, device, module_path=None):
@@ -172,9 +174,8 @@ def test_smolvlm_pre_quantize_hook_materializes_base_modules():
 def test_smolvlm_pre_quantize_hook_end_offloads_base_modules(monkeypatch):
     qmodel, model = _fake_smolvlm_qmodel()
     qmodel.quantize_config = SimpleNamespace(
-        device=torch.device("cpu"),
-        offload_to_disk=True,
-        offload_to_disk_path="/tmp/smolvlm-offload",
+        placement=PlacementConfig(device=torch.device("cpu")),
+        offload=OffloadConfig(enabled=True, path='/tmp/smolvlm-offload'),
     )
     offloaded = []
 

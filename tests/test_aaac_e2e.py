@@ -11,7 +11,7 @@ import pytest
 import torch
 from safetensors import safe_open
 
-from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, PlacementConfig
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, OffloadConfig, PlacementConfig
 from gptqmodel.nn_modules.qlinear.aaac import AAACLinear
 from gptqmodel.quantization.config import AAACConfig
 
@@ -63,7 +63,7 @@ def test_aaac_tiny_model_quantize_save_reload(tmp_path, device, mixed_layouts, m
         selection_group_size=16,
         outer_iters=1,
         inner_iters=2,
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
         placement=PlacementConfig(device=device),
         dynamic=dynamic,
     )

@@ -18,6 +18,7 @@ import torch
 import torch.nn as nn
 from torch.utils._python_dispatch import TorchDispatchMode
 
+from gptqmodel import OffloadConfig
 from gptqmodel.looper.gptq_processor import clone_gptq_config_for_module
 from gptqmodel.quantization import admmq as admmq_mod
 from gptqmodel.quantization.admmq import (
@@ -253,7 +254,7 @@ def test_admmq_three_bit_default_uses_the_mse_grid():
             sym=True,
             max_iter=40,
             pairswap_mode="off",
-            offload_to_disk=False,
+            offload=OffloadConfig(enabled=False),
             mse=mse,
             grid_search=grid_search,
         )
@@ -1117,7 +1118,7 @@ def _refresh_fixture():
         switch_iter=2,
         stagnation_window=2,
         stagnation_tol=1.0,
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
     )
 
     return weight, x, config
@@ -1309,7 +1310,7 @@ def test_admmq_grid_search_keeps_the_best_standard_start():
             max_iter=40,
             switch_iter=10,
             pairswap_mode="off",
-            offload_to_disk=False,
+            offload=OffloadConfig(enabled=False),
             mse=MSEConfig(norm=0.0),
             grid_search=grid_search,
         )
@@ -1450,7 +1451,7 @@ def test_admmq_grid_search_can_keep_the_amax_start():
         max_iter=40,
         switch_iter=10,
         pairswap_mode="off",
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
         mse=MSEConfig(norm=0.0),
         grid_search="always",
     )
@@ -1478,7 +1479,7 @@ def test_admmq_grid_search_fallback_retries_a_stuck_start():
             max_iter=40,
             switch_iter=10,
             pairswap_mode="off",
-            offload_to_disk=False,
+            offload=OffloadConfig(enabled=False),
             mse=MSEConfig(norm=0.0),
             grid_search=grid_search,
         )
@@ -1512,7 +1513,7 @@ def test_admmq_grid_search_fallback_leaves_a_healthy_start_alone():
         max_iter=40,
         switch_iter=10,
         pairswap_mode="off",
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
         mse=MSEConfig(norm=0.0),
         grid_search="fallback",
     )

@@ -41,7 +41,7 @@ import pytest
 import torch
 from safetensors.torch import load_file
 
-from gptqmodel import DtypeConfig, GPTQModel
+from gptqmodel import DtypeConfig, GPTQModel, OffloadConfig
 from gptqmodel.looper import execution_state, inflight_layer
 from gptqmodel.looper.module_looper import ModuleLooper, StopMainLoop
 from gptqmodel.looper.named_module import NamedModule
@@ -115,7 +115,7 @@ def _load(model_dir: str, looper: str, *, offload: bool) -> GPTQModel:
             bits=4,
             group_size=GROUP_SIZE,
             placement=PlacementConfig(device="cpu"),
-            offload_to_disk=offload,
+            offload=OffloadConfig(enabled=offload),
             auto_dtype_cast=AutoDtypeCast.OFF,
         )
     else:
@@ -123,7 +123,7 @@ def _load(model_dir: str, looper: str, *, offload: bool) -> GPTQModel:
             bits=4,
             group_size=GROUP_SIZE,
             placement=PlacementConfig(device="cpu"),
-            offload_to_disk=offload,
+            offload=OffloadConfig(enabled=offload),
             auto_dtype_cast=AutoDtypeCast.OFF,
         )
     return GPTQModel.load(

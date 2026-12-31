@@ -18,6 +18,7 @@ import pytest
 import torch
 import torch.nn as nn
 
+from gptqmodel import OffloadConfig
 from gptqmodel.quantization.config import (
     FORMAT,
     Fallback,
@@ -55,7 +56,7 @@ def _rtn(weight: torch.Tensor):
         layer.weight.copy_(weight)
     qcfg = RTNConfig(
         bits=4, group_size=GROUP_SIZE, sym=True, format=FORMAT.GPTQ,
-        desc_act=False, mse=None, gsq=None, offload_to_disk=False,
+        desc_act=False, mse=None, gsq=None, offload=OffloadConfig(enabled=False),
     )
     return layer, RTN(layer, qcfg).quantize()
 
@@ -240,7 +241,7 @@ def test_rtn_row_smoothing_survives_the_real_path():
         linear.weight.fill_(1e-8)
     qcfg = RTNConfig(
         bits=4, group_size=128, sym=True,
-        smooth=SmoothRowCol(axis="row"), offload_to_disk=False,
+        smooth=SmoothRowCol(axis="row"), offload=OffloadConfig(enabled=False),
     )
 
     quantized, scale, zero, _g_idx, *_ = RTN(linear, qcfg).quantize()
@@ -258,7 +259,7 @@ def test_gptq_rtn_fallback_survives_row_smoothing():
     config = QuantizeConfig(
         bits=4, group_size=128, sym=True,
         fallback=Fallback(strategy=FallbackStrategy.RTN, smooth=SmoothRowCol(axis="row")),
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
     )
     task = GPTQ(module, config)
     task.quantizer.configure(perchannel=True)
@@ -278,7 +279,7 @@ def test_a_calibrated_gptq_fit_recovers_the_bounded_endpoint():
         layer.weight.copy_(_symmetric_weight(61440.0, torch.float16))
     task = GPTQ(
         layer,
-        QuantizeConfig(bits=4, group_size=GROUP_SIZE, sym=True, desc_act=False, offload_to_disk=False),
+        QuantizeConfig(bits=4, group_size=GROUP_SIZE, sym=True, desc_act=False, offload=OffloadConfig(enabled=False)),
     )
     task.quantizer.configure(perchannel=True)
     task.add_batch(torch.eye(WIDTH, dtype=torch.float16).unsqueeze(0), None)

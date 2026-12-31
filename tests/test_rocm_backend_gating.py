@@ -8,13 +8,14 @@ These tests are pure CPU: HIP/CUDA runtimes are simulated with monkeypatched
 host without a GPU.  Nothing here claims that a kernel was executed on ROCm.
 """
 
+import dataclasses
 from types import SimpleNamespace
 
 import pytest
 import torch
 
 import gptqmodel.quantization.awq.modules.triton.scheduler as awq_scheduler
-from gptqmodel import CalibrationConfig
+from gptqmodel import CalibrationConfig, OffloadConfig
 from gptqmodel.models._const import DEVICE
 from gptqmodel.nn_modules.qlinear import exllamav2 as exllamav2_module
 from gptqmodel.nn_modules.qlinear import exllamav2_awq as exllamav2_awq_module
@@ -240,8 +241,8 @@ def test_qqq_processor_selects_torch_kernel_on_rocm(monkeypatch):
 
     monkeypatch.setattr(qqq_processor, "IS_ROCM", True)
     processor = object.__new__(qqq_processor.QQQProcessor)
-    processor.qcfg = QQQConfig(offload_to_disk=False)
-    processor.qcfg.device = DEVICE.ROCM
+    processor.qcfg = QQQConfig(offload=OffloadConfig(enabled=False))
+    processor.qcfg.placement = dataclasses.replace(processor.qcfg.placement, device=DEVICE.ROCM)
 
     processor.requested_backend = BACKEND.AUTO
     assert processor._quant_linear_kernel() == (qqq_module.QQQTorchLinear, BACKEND.QQQ_TORCH)
@@ -265,7 +266,7 @@ def test_qqq_preprocess_does_not_skip_when_dynamic_is_unset():
     from gptqmodel.quantization.config import QQQConfig
 
     processor = object.__new__(QQQProcessor)
-    processor.qcfg = QQQConfig(offload_to_disk=False)
+    processor.qcfg = QQQConfig(offload=OffloadConfig(enabled=False))
     assert processor.qcfg.dynamic is None
     assert processor.qcfg.dynamic_get(layer_name="model.layers.0.self_attn.q") is None
     # Mirror exactly the guard the processor runs.
@@ -298,7 +299,7 @@ def test_qqq_quantize_actually_packs_modules_on_rocm(tmp_path):
 
     qcfg = QuantizeConfig(
         bits=4, group_size=128, sym=True, desc_act=False,
-        format="qqq", backend=BACKEND.QQQ_TORCH, placement=PlacementConfig(device="cuda:0"), offload_to_disk=False,
+        format="qqq", backend=BACKEND.QQQ_TORCH, placement=PlacementConfig(device="cuda:0"), offload=OffloadConfig(enabled=False),
     )
     calib = [("the quick brown fox jumps over the lazy dog quantize weights")] * 8
     model = GPTQModel.load(fixture, quant=qcfg)

@@ -20,6 +20,7 @@ from gptqmodel import (
     GPTQConfig,
     GPTQModel,
     HubConfig,
+    OffloadConfig,
     PlacementConfig,
 )
 from gptqmodel.models.definitions.granite_speech5 import GraniteSpeech5CTCQModel
@@ -162,7 +163,7 @@ def nested(tmp_path):
 def test_nested_processor_checkpoint_and_packed_ctc(tmp_path, nested, method):
     path, folder = nested
     params = {'backend': BACKEND.TORCH, 'dtypes': DtypeConfig(compute=torch.bfloat16), 'attn': EagerAttn()}
-    quant = method(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload_to_disk=method is GPTQConfig, fallback=None)
+    quant = method(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=method is GPTQConfig), fallback=None)
     wrapper = GPTQModel.load(path, hub=HubConfig(subfolder=folder), quant=quant, **params)
     if wrapper.checkpoint_source is not None:
         assert wrapper.checkpoint_source.resolve_tensor_source(

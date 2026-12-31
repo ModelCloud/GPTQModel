@@ -14,7 +14,16 @@ from eager_ssm_kernels import eager_torch_ssm_kernels
 from tokenizers import Tokenizer, models, pre_tokenizers
 from transformers import NemotronHConfig, NemotronHForCausalLM, PreTrainedTokenizerFast
 
-from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, EagerAttn, GPTQModel, PlacementConfig, RemoteCodeConfig
+from gptqmodel import (
+    BACKEND,
+    CalibrationConfig,
+    DtypeConfig,
+    EagerAttn,
+    GPTQModel,
+    OffloadConfig,
+    PlacementConfig,
+    RemoteCodeConfig,
+)
 from gptqmodel.models.definitions.nemotron_omni import NemotronOmniQModel
 from gptqmodel.models.loader import _convert_model_with_defuser
 from gptqmodel.models.ports.native.nemotron_h.modeling_nemotron_h import (
@@ -422,8 +431,7 @@ def test_source_format_load_conversion_and_corrupt_tensor_repair_retry(tmp_path)
 def test_public_awq_image_calibration_all_owners_and_two_reloads(tmp_path, legacy, offload):
     source = tmp_path / "source"
     expected, marker = legacy_checkpoint(source)[:2] if legacy else checkpoint(source)
-    cfg = AWQConfig(placement=PlacementConfig(device="cpu"), group_size=16, fallback=None, offload_to_disk=offload,
-                    offload_to_disk_path=str(tmp_path / "offload"))
+    cfg = AWQConfig(placement=PlacementConfig(device="cpu"), group_size=16, fallback=None, offload=OffloadConfig(enabled=offload, path=str(tmp_path / 'offload')))
     model = GPTQModel.load(str(source), quant=cfg, dtypes=DtypeConfig(compute=torch.float16), backend=BACKEND.TORCH)
     baseline = GPTQModel.load(str(source), dtypes=DtypeConfig(compute=torch.float16), placement=PlacementConfig(device="cpu"))
     _convert_model_with_defuser(NemotronOmniQModel, baseline.model, cleanup_original=False)

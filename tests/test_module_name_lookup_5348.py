@@ -20,7 +20,7 @@ from transformers import LlamaConfig, LlamaForCausalLM, PreTrainedTokenizerFast
 import gptqmodel.models.base as base_mod
 import gptqmodel.utils.model as model_utils
 import gptqmodel.utils.offload as offload_mod
-from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, QuantizeConfig
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, OffloadConfig, QuantizeConfig
 from gptqmodel.looper.named_module import NamedModule
 from gptqmodel.quantization.config import AutoDtypeCast
 from gptqmodel.utils.load_policy import PlacementConfig
@@ -216,8 +216,7 @@ def test_quantize_does_not_scan_named_modules_per_linear(monkeypatch, tmp_path):
         group_size=32,
         desc_act=False,
         placement=PlacementConfig(device="cpu"),
-        offload_to_disk=True,
-        offload_to_disk_path=str(tmp_path / "offload"),
+        offload=OffloadConfig(enabled=True, path=str(tmp_path / 'offload')),
         auto_dtype_cast=AutoDtypeCast.OFF,
     )
     qmodel = GPTQModel.load(str(source), quant=qcfg, dtypes=DtypeConfig(compute=torch.float16))

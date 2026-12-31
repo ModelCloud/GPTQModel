@@ -10,6 +10,7 @@ import pytest
 import torch
 from torch.nn import functional as F
 
+from gptqmodel import OffloadConfig
 from gptqmodel.models.auto import MODEL_MAP_CASEFOLD
 from gptqmodel.models.definitions.rw import FalconQModel
 from gptqmodel.models.ports.native.falcon.configuration_falcon import FalconConfig
@@ -437,8 +438,7 @@ def test_public_awq_scale_search_packs_every_projection_and_two_exact_reloads(tm
     reference, _ = save_tiny_checkpoint(original_dir, layout, alias)
     dense = {name: value.half().clone() for name, value in reference.state_dict().items()}
     qcfg = QuantizeConfig(bits=4, group_size=32, desc_act=False, placement=PlacementConfig(device="cpu"), method=METHOD.AWQ,
-                          format=FORMAT.GEMM, fallback=None, offload_to_disk=offload,
-                          offload_to_disk_path=str(tmp_path / "offload"))
+                          format=FORMAT.GEMM, fallback=None, offload=OffloadConfig(enabled=offload, path=str(tmp_path / 'offload')))
     wrapped = GPTQModel.load(str(original_dir), quant=qcfg, backend=BACKEND.TORCH,
                             attn=EagerAttn(), dtypes=DtypeConfig(compute=torch.float16))
     # Actual public calibration, AWQ scale search, and packing.

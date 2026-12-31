@@ -14,7 +14,7 @@ from __future__ import annotations
 import pytest
 import torch
 
-from gptqmodel import GPTQModel
+from gptqmodel import GPTQModel, OffloadConfig
 from gptqmodel.looper import module_looper
 from gptqmodel.looper.module_looper import ModuleLooper
 from gptqmodel.models.ports.biogpt import BioGptConfig, BioGptForCausalLM
@@ -75,7 +75,7 @@ def _capture_plan(monkeypatch, model_path: str):
         head_bits=6,
         lm_head=True,
         placement=PlacementConfig(device="cpu"),
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
     )
     loaded = GPTQModel.load(model_path, quant=qcfg)
     captured = {}

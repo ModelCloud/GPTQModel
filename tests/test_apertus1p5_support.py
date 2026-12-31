@@ -11,7 +11,7 @@ from tokenizers import Tokenizer
 from tokenizers.models import WordLevel
 from torch import nn
 
-from gptqmodel import BACKEND, GPTQModel, QuantizeConfig
+from gptqmodel import BACKEND, GPTQModel, OffloadConfig, QuantizeConfig
 from gptqmodel.models import auto
 from gptqmodel.models.definitions.apertus import Apertus1p5QModel, Apertus1p5TextQModel
 from gptqmodel.models.local import LocalModelLoader
@@ -315,7 +315,7 @@ def test_apertus_v15_lazy_load_materializes_the_vision_encoder(tiny_apertus1p5_c
         desc_act=False,
         lm_head=False,
         placement=PlacementConfig(device="cpu"),
-        offload_to_disk=True,
+        offload=OffloadConfig(enabled=True),
     )
     model = GPTQModel.load(
         str(tiny_apertus1p5_checkpoint),

@@ -20,11 +20,13 @@ import pytest
 import torch
 from torch import nn
 
+from gptqmodel import OffloadConfig
 from gptqmodel.looper import stage_inputs_capture as capture_mod
 from gptqmodel.looper.stage_inputs_capture import StageInputsCapture
 from gptqmodel.models import definitions
 from gptqmodel.models.base import BaseQModel
 from gptqmodel.models.definitions.ernie4_5_vl_moe import Ernie4_5_VLMoeQModel
+from gptqmodel.utils.load_policy import PlacementConfig
 from gptqmodel.weight_loader.filebacked import FILE_BACKED_ATTR, is_file_backed
 
 
@@ -54,9 +56,8 @@ def _definition(model=None, *, offload_to_disk: bool):
     instance.quantized = True
     instance.load_quantized_model = False
     instance.quantize_config = SimpleNamespace(
-        device=torch.device("cpu"),
-        offload_to_disk=offload_to_disk,
-        offload_to_disk_path="",
+        placement=PlacementConfig(device=torch.device("cpu")),
+        offload=OffloadConfig(enabled=offload_to_disk, path=None),
     )
     return instance
 
@@ -77,7 +78,7 @@ def test_hook_start_materializes_named_modules():
 
 def test_hook_end_without_disk_offload_uses_string_attribute_names(monkeypatch, tmp_path):
     definition = _definition(offload_to_disk=False)
-    definition.quantize_config.offload_to_disk_path = str(tmp_path)
+    definition.quantize_config.offload.path = str(tmp_path)
 
     moved = []
 
@@ -107,7 +108,7 @@ def test_hook_end_without_disk_offload_uses_string_attribute_names(monkeypatch, 
 
 def test_hook_end_without_disk_offload_releases_real_modules(tmp_path):
     definition = _definition(offload_to_disk=False)
-    definition.quantize_config.offload_to_disk_path = str(tmp_path)
+    definition.quantize_config.offload.path = str(tmp_path)
     core_model = definition.model.model
     vision_tower = core_model.vision_tower
     resampler_model = core_model.resampler_model
@@ -125,7 +126,7 @@ def test_hook_end_without_disk_offload_releases_real_modules(tmp_path):
 
 def test_hook_end_with_disk_offload_keeps_modules_registered(tmp_path):
     definition = _definition(offload_to_disk=True)
-    definition.quantize_config.offload_to_disk_path = str(tmp_path)
+    definition.quantize_config.offload.path = str(tmp_path)
     core_model = definition.model.model
     vision_tower = core_model.vision_tower
     resampler_model = core_model.resampler_model
@@ -151,7 +152,7 @@ def test_hook_end_with_disk_offload_keeps_modules_registered(tmp_path):
 
 def test_hook_end_releases_other_modules_after_one_offload_fails(monkeypatch, tmp_path):
     definition = _definition(offload_to_disk=True)
-    definition.quantize_config.offload_to_disk_path = str(tmp_path)
+    definition.quantize_config.offload.path = str(tmp_path)
     core_model = definition.model.model
     failing_module = core_model.language_model.token_embedding
     real_offload = definitions.ernie4_5_vl_moe.offload_to_disk
@@ -177,7 +178,7 @@ def test_hook_end_releases_other_modules_after_one_offload_fails(monkeypatch, tm
 @pytest.mark.parametrize("offload_to_disk", [True, False])
 def test_hook_end_skips_absent_optional_modules(tmp_path, offload_to_disk):
     definition = _definition(offload_to_disk=offload_to_disk)
-    definition.quantize_config.offload_to_disk_path = str(tmp_path)
+    definition.quantize_config.offload.path = str(tmp_path)
     core_model = definition.model.model
     del core_model.resampler_model
 
@@ -239,7 +240,7 @@ def test_hook_round_trip_on_real_ernie4_5_vl_moe(tmp_path, offload_to_disk):
     owned_keys_before = set(model.state_dict().keys())
 
     definition = _definition(model=model, offload_to_disk=offload_to_disk)
-    definition.quantize_config.offload_to_disk_path = str(tmp_path)
+    definition.quantize_config.offload.path = str(tmp_path)
 
     definition.pre_quantize_generate_hook_start()
     definition.pre_quantize_generate_hook_end()
@@ -376,6 +377,9 @@ class _Logger:
 
 class _Looper:
     def __init__(self, gptq_model):
+        from gptqmodel import CalibrationConfig
+
+        self.calibration = CalibrationConfig(device="cpu")
         self.gptq_model = gptq_model
 
     def _batch_row_count(self, batch_inputs):
@@ -408,11 +412,8 @@ class _FakeGPTQModel:
         hook_end=None,
     ):
         self.quantize_config = SimpleNamespace(
-            device=torch.device("cpu"),
-            calibration_data_device=torch.device("cpu"),
-            compute_device_filter=None,
-            offload_to_disk=offload_to_disk,
-            offload_to_disk_path=offload_to_disk_path,
+            placement=PlacementConfig(device=torch.device("cpu"), compute_device_filter=None),
+            offload=OffloadConfig(enabled=offload_to_disk, path=offload_to_disk_path or None),
         )
         self.model = model
         self.ATTN_MASKS_REQUIRED_FOR_INPUT = False
@@ -468,11 +469,8 @@ class _ErnieFakeGPTQModel(Ernie4_5_VLMoeQModel):
         self.quantized = True
         self.load_quantized_model = False
         self.quantize_config = SimpleNamespace(
-            device=torch.device("cpu"),
-            calibration_data_device=torch.device("cpu"),
-            compute_device_filter=None,
-            offload_to_disk=offload_to_disk,
-            offload_to_disk_path=offload_to_disk_path,
+            placement=PlacementConfig(device=torch.device("cpu"), compute_device_filter=None),
+            offload=OffloadConfig(enabled=offload_to_disk, path=offload_to_disk_path or None),
         )
         self.ATTN_MASKS_REQUIRED_FOR_INPUT = False
         self.ATTN_MASKS_DTYPE = torch.long
@@ -733,7 +731,7 @@ def test_release_module_handles_partially_materialized_module(tmp_path, offload_
     """
 
     definition = _definition(offload_to_disk=offload_to_disk)
-    definition.quantize_config.offload_to_disk_path = str(tmp_path)
+    definition.quantize_config.offload.path = str(tmp_path)
     core_model = definition.model.model
     loaded_device = torch.device("cuda:0" if torch.cuda.is_available() else "cpu")
     applied = []

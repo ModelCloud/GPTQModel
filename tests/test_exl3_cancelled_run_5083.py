@@ -24,7 +24,7 @@ import pytest
 import torch
 from transformers import LlamaConfig, LlamaForCausalLM
 
-from gptqmodel import CalibrationConfig, DtypeConfig, GPTQModel
+from gptqmodel import CalibrationConfig, DtypeConfig, GPTQModel, OffloadConfig
 from gptqmodel.looper.module_looper import ModuleLooper, StopMainLoop
 from gptqmodel.quantization import AutoDtypeCast
 from gptqmodel.quantization.config import EXL3Config
@@ -94,7 +94,7 @@ def _load(model_dir: str, *, offload: bool) -> GPTQModel:
         quant=EXL3Config(
             bits=4,
             placement=PlacementConfig(device="cuda:0"),
-            offload_to_disk=offload,
+            offload=OffloadConfig(enabled=offload),
             auto_dtype_cast=AutoDtypeCast.OFF,
         ),
         dtypes=DtypeConfig(compute=torch.float16),

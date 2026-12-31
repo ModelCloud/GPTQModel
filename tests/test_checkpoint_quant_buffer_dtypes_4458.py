@@ -26,7 +26,7 @@ from safetensors.torch import load_file, save_file
 from tokenizers import Tokenizer, models, pre_tokenizers, trainers
 from transformers import LlamaConfig, LlamaForCausalLM, PreTrainedTokenizerFast
 
-from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, PlacementConfig
+from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, OffloadConfig, PlacementConfig
 from gptqmodel.utils.model import load_weights
 from gptqmodel.weight_loader import Placement
 
@@ -401,7 +401,7 @@ def qqq_checkpoint(tmp_path_factory):
     model = GPTQModel.load(
         str(source),
         quant=QQQConfig(
-            bits=4, group_size=128, desc_act=False, placement=PlacementConfig(device="cpu"), offload_to_disk=False
+            bits=4, group_size=128, desc_act=False, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=False)
         ),
         backend=BACKEND.TORCH,
     )

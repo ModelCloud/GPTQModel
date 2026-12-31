@@ -28,7 +28,7 @@ from gsq_paper_data import (
     split_documents,
 )
 
-from gptqmodel import DtypeConfig, GPTQModel, SDPAttn
+from gptqmodel import DtypeConfig, GPTQModel, OffloadConfig, SDPAttn
 from gptqmodel.looper.gsq_training_model import (
     finalize_llama_gsq_wrapper,
     quantize_llama_gsq_model,
@@ -76,7 +76,7 @@ def test_llama3_2_1b_gsq_paper_budget_w3(staged):
         (2., .05), (100., 500.), .1, "cosine")
     config = GPTQConfig(bits=3, group_size=128, sym=True, desc_act=False,
                         act_group_aware=False, format=FORMAT.GPTQ_V2,
-                        placement=PlacementConfig(device=DEVICE.CUDA), offload_to_disk=False,
+                        placement=PlacementConfig(device=DEVICE.CUDA), offload=OffloadConfig(enabled=False),
                         gsq_training=recipe)
     wrapper = GPTQModel.load(str(source), quant=config, dtypes=DtypeConfig(compute=torch.bfloat16),
                              attn=SDPAttn())

@@ -16,7 +16,7 @@ from types import SimpleNamespace
 import torch
 from safetensors.torch import save_file
 
-from gptqmodel import ModelBase
+from gptqmodel import ModelBase, OffloadConfig
 from gptqmodel.models.definitions.llama import LlamaQModel
 from gptqmodel.models.ports.native.llama.configuration_llama import LlamaConfig
 from gptqmodel.models.ports.runtime import GenerationConfig, GenerationMixin
@@ -62,7 +62,7 @@ def _writer(tmp_path: Path, model_cls=_TinyModel) -> LlamaQModel:
     writer = LlamaQModel(
         model=model,
         quantized=True,
-        quantize_config=QuantizeConfig(group_size=32, offload_to_disk=False),
+        quantize_config=QuantizeConfig(group_size=32, offload=OffloadConfig(enabled=False)),
         qlinear_kernel=TorchLinear,
         model_local_path=str(source),
     )

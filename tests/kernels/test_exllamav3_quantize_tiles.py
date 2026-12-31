@@ -14,6 +14,8 @@ from random import Random
 import pytest
 import torch
 
+from gptqmodel import OffloadConfig
+
 
 def _q4nx_pack_oracle(suffixes, kv):
     stream = "".join(f"{suffix:0{kv}b}" for suffix in suffixes)
@@ -256,7 +258,7 @@ def test_exl3_tiny_llama_quantize_and_reload(tmp_path, bits, codebook):
         bits=3 if mixed else bits,
         codebook="mcg" if mixed else codebook,
         dynamic={projection: {"bits": bits, "codebook": codebook}} if mixed else None,
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
     )
     model = GPTQModel.load(str(source), quant=cfg, backend=EXL3CUDAConfig(tile_batch=4), placement=PlacementConfig(device="cuda:0"), dtypes=DtypeConfig(compute=torch.float16))
     tokens = torch.randint(4, 128, (8, 32), generator=torch.Generator().manual_seed(119)).tolist()

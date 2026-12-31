@@ -17,7 +17,7 @@ import pytest
 import torch
 from safetensors.torch import load_file, save_file
 
-from gptqmodel import DtypeConfig, GPTQModel, PlacementConfig, RemoteCodeConfig
+from gptqmodel import DtypeConfig, GPTQModel, OffloadConfig, PlacementConfig, RemoteCodeConfig
 from gptqmodel.models.definitions.iquestloopcoder import IQuestLoopCoderQModel
 from gptqmodel.models.local import LocalModelLoader
 from gptqmodel.models.ports.iquestloopcoder import (
@@ -852,7 +852,7 @@ def test_tiny_quantize_save_reload_generate(tmp_path, method, device):
     save_file(canonical, source / "model.safetensors", metadata={"format": "pt"})
     _write_tokenizer(source)
 
-    options = {"bits": 4, "group_size": 16, "device": device, "offload_to_disk": False}
+    options = {"bits": 4, "group_size": 16, "device": device, "offload": OffloadConfig(enabled=False)}
     if method == "awq":
         qcfg = AWQConfig(**options, sym=False, fallback=None)
         packed_type = AwqTorchLinear

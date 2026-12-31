@@ -11,7 +11,7 @@ import pytest
 import torch
 from safetensors import safe_open
 
-from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, PlacementConfig
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, OffloadConfig, PlacementConfig
 from gptqmodel.nn_modules.qlinear.kronq import KronQLinear
 from gptqmodel.quantization.config import KronQConfig
 from gptqmodel.quantization.kronq_codec import stored_bpw
@@ -59,7 +59,7 @@ def test_kronq_tiny_model_quantize_save_reload(tmp_path, device):
         seed=7,
         fisher_samples=1,
         dynamic={r"+:^model\.layers\.0\.self_attn\.q$": {"bits": 2}},
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
         placement=PlacementConfig(device=device),
     )
     model = GPTQModel.load(str(source_dir), quant=qcfg, dtypes=DtypeConfig(compute=torch.bfloat16))
@@ -204,7 +204,7 @@ def test_kronq_alpha_zero_rotation_none_roundtrip(tmp_path):
         rotation="none",
         block_size=16,
         seed=3,
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
         placement=PlacementConfig(device="cpu"),
     )
     model = GPTQModel.load(str(source_dir), quant=qcfg, dtypes=DtypeConfig(compute=torch.bfloat16))
