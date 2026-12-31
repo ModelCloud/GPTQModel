@@ -773,7 +773,7 @@ GPT-QModel covers all 204 model types in the Transformers 5.27.1 causal-LM regis
 | [MobileViT XX-Small](docs/supported-models.md#mobilevit-xx-small), [DeepLabV3 MobileViT Small](docs/supported-models.md#deeplabv3-mobilevit-small) | `mobilevit` |
 | [Swin Tiny classification and features](docs/supported-models.md#swin-tiny), [Swin Base SimMIM](docs/supported-models.md#swin-base-simmim) | `swin` |
 | [Swin2SR Lightweight](docs/supported-models.md#swin2sr-lightweight) | `swin2sr` |
-| [SwinV2 Tiny](docs/supported-models.md#swinv2-tiny) | `swinv2` |
+| [SwinV2 Tiny classification and features](docs/supported-models.md#swinv2-tiny) | `swinv2` |
 | [OWL-ViT Base Patch32](docs/supported-models.md#owl-vit-base-patch32) | `owlvit` |
 | [OWLv2 Base Patch16 Ensemble](docs/supported-models.md#owlv2-base-patch16-ensemble) | `owlv2` |
 | [YOLOS Tiny](docs/supported-models.md#yolos-tiny) | `yolos` |

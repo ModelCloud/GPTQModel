@@ -10,13 +10,13 @@ import torch
 
 from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, DtypeConfig, EagerAttn, GPTQConfig, GPTQModel, HubConfig
 from gptqmodel.models.definitions.swin import SwinQModel
-from gptqmodel.models.definitions.swinv2 import Swinv2QModel
+from gptqmodel.models.definitions.swinv2 import Swinv2QModel, swinv2_definition
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.swin.configuration import SwinConfig
 from gptqmodel.models.ports.swin.modeling import SwinForImageClassification, SwinForMaskedImageModeling, SwinModel
 from gptqmodel.models.ports.swin.processing import SwinImageProcessor
 from gptqmodel.models.ports.swinv2.configuration import Swinv2Config
-from gptqmodel.models.ports.swinv2.modeling import Swinv2ForImageClassification
+from gptqmodel.models.ports.swinv2.modeling import Swinv2ForImageClassification, Swinv2Model
 from gptqmodel.nn_modules.qlinear import BaseQuantLinear
 
 
@@ -147,7 +147,15 @@ def test_swinv2_pretrained_window_sizes_match_reference(tmp_path, pretrained_win
     torch.testing.assert_close(native(pixels).logits, reference(pixels).logits, atol=1e-5, rtol=1e-5)
 
 
-@pytest.mark.parametrize("model_cls", [SwinForImageClassification, Swinv2ForImageClassification, SwinForMaskedImageModeling, SwinModel])
+def test_swinv2_architecture_selection():
+    assert swinv2_definition(None) is Swinv2QModel
+    with pytest.raises(ValueError, match="Unsupported SwinV2"):
+        swinv2_definition(["Swinv2ForMaskedImageModeling"])
+
+
+@pytest.mark.parametrize("model_cls", [
+    SwinForImageClassification, Swinv2ForImageClassification, SwinForMaskedImageModeling, SwinModel, Swinv2Model,
+])
 @pytest.mark.parametrize("method", [GPTQConfig, AWQConfig])
 def test_swin_packed_reload(tmp_path, method, model_cls):
     src = tmp_path / "assets"
@@ -171,7 +179,7 @@ def test_swin_packed_reload(tmp_path, method, model_cls):
     with torch.inference_mode():
         pixels = loaded.processor(image)
         torch.testing.assert_close(dict(pixels), rows[0], rtol=0, atol=0)
-        if model_cls is SwinModel:
+        if model_cls in (SwinModel, Swinv2Model):
             assert not hasattr(loaded.model, "classifier")
             actual = loaded(**pixels)
             expected = wrapper(**pixels)
@@ -184,18 +192,22 @@ def test_swin_packed_reload(tmp_path, method, model_cls):
             torch.testing.assert_close(loaded(**pixels).logits, wrapper(**pixels).logits, atol=0, rtol=0)
 
 
+@pytest.mark.parametrize("model_cls, prefix", [(SwinModel, "swin"), (Swinv2Model, "swinv2")])
 @pytest.mark.parametrize("with_head", [False, True])
 @torch.inference_mode()
-def test_swin_features(tmp_path, with_head):
+def test_swin_features(tmp_path, model_cls, prefix, with_head):
     oracle = pytest.importorskip("transformers", minversion="5.26.0")
-    config = oracle.SwinConfig(**_TINY, attn_implementation="eager")
-    source = (oracle.SwinForImageClassification if with_head else oracle.SwinModel)(config).eval()
+    config = getattr(oracle, model_cls.config_class.__name__)(**_TINY, attn_implementation="eager")
+    name = model_cls.__name__
+    if with_head:
+        name = name.removesuffix("Model") + "ForImageClassification"
+    source = getattr(oracle, name)(config).eval()
     source.save_pretrained(tmp_path)
-    model, report = SwinModel.load(tmp_path, local_files_only=True, output_loading_info=True)
+    model, report = model_cls.load(tmp_path, local_files_only=True, output_loading_info=True)
     assert all(key.endswith(".relative_position_index") for key in report["missing_keys"])
     assert not report["unexpected_keys"]
     pixels = torch.linspace(-1, 1, 2 * 3 * 64 * 64).reshape(2, 3, 64, 64)
-    expected = (source.swin if with_head else source)(pixels)
+    expected = (getattr(source, prefix) if with_head else source)(pixels)
     actual = model.eval()(pixels)
     assert actual.last_hidden_state.shape == (2, 4, 64)
     torch.testing.assert_close(actual.last_hidden_state, expected.last_hidden_state, atol=1e-5, rtol=1e-5)

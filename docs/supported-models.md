@@ -249,7 +249,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [MobileViT XX-Small](#mobilevit-xx-small), [DeepLabV3 MobileViT Small](#deeplabv3-mobilevit-small) | `mobilevit` |
 | [Swin Tiny classification and features](#swin-tiny), [Swin Base SimMIM](#swin-base-simmim) | `swin` |
 | [Swin2SR Lightweight](#swin2sr-lightweight) | `swin2sr` |
-| [SwinV2 Tiny](#swinv2-tiny) | `swinv2` |
+| [SwinV2 Tiny classification and features](#swinv2-tiny) | `swinv2` |
 | [OWL-ViT Base Patch32](#owl-vit-base-patch32) | `owlvit` |
 | [OWLv2 Base Patch16 Ensemble](#owlv2-base-patch16-ensemble) | `owlv2` |
 | [YOLOS Tiny](#yolos-tiny) | `yolos` |
@@ -1196,6 +1196,15 @@ pack the 12 attention and feed-forward projections in the final stage at
 4 bits with group size 64. The continuous position bias networks, learned
 attention scales, earlier stages, patch merging, norms and classifier stay dense.
 This port supports the native training window size and eager attention.
+
+To extract features, set `"architectures": ["Swinv2Model"]` in the
+`config.json` of a local copy of this release. Keep the weights and
+`preprocessor_config.json` in that directory. Load it with
+`model = GPTQModel.load(directory, convert_bin=True)` and run
+`output = model(**model.processor(image))`. Each 256 × 256 image yields
+64 normalized 768-dimensional tokens in `output.last_hidden_state`.
+Their mean is `output.pooler_output`. The same final-stage quantization
+policy applies. The standalone export omits the classifier.
 
 ### V-JEPA 2 video features
 
