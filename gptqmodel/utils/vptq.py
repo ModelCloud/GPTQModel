@@ -26,6 +26,13 @@ import torch
 # keep the transient arithmetic at the same byte ceiling as narrower inputs.
 _PACK_BLOCK_ELEMENTS = 1 << 20
 
+# Elements per row block for the windowed unpacker. The two-word window
+# allocates two int32 gathers and a residual extraction per element; bounding
+# the block keeps those transients independent of the layer width and row
+# count while the two int64 outputs are written in place. Inputs that already
+# fit in one block keep the one-shot int64 window, which is faster there.
+_UNPACK_BLOCK_ELEMENT_CAP = 1 << 21
+
 
 def vptq_index_bits(num_centroids: int) -> int:
     """Return the number of bits needed to address `num_centroids` entries."""
@@ -347,23 +354,88 @@ def unpack_vptq_indices(
         # instead of expanding every packed word into 32 individual bits. The
         # windowed form performs O(num_elements) work per packed row and is
         # substantially faster for the small index counts used by VPTQ layers.
+        words = packed.shape[-1]
+        rows = packed.numel() // words
         bit_offsets = (
             torch.arange(num_elements, device=packed.device, dtype=torch.int64) * total_bits
         )
         word_offsets = bit_offsets // 32
-        shifts = bit_offsets % 32
-        # Build the two-word window in place. The caller's packed tensor may be
-        # an int64 view, so copy before masking to keep the input immutable.
-        merged = packed[..., word_offsets].to(dtype=torch.int64, copy=True)
-        merged.bitwise_and_(0xFFFFFFFF)
-        upper = packed[..., (word_offsets + 1).clamp_max(packed.shape[-1] - 1)].to(
-            dtype=torch.int64, copy=True
+        next_offsets = (word_offsets + 1).clamp_max(words - 1)
+        if rows * num_elements <= _UNPACK_BLOCK_ELEMENT_CAP:
+            shifts = bit_offsets % 32
+            # Build the two-word window in place. The caller's packed tensor may
+            # be an int64 view, so copy before masking to keep it immutable.
+            merged = packed[..., word_offsets].to(dtype=torch.int64, copy=True)
+            merged.bitwise_and_(0xFFFFFFFF)
+            upper = packed[..., next_offsets].to(dtype=torch.int64, copy=True)
+            upper.bitwise_and_(0xFFFFFFFF)
+            upper.bitwise_left_shift_(32)
+            merged.bitwise_or_(upper)
+            del upper
+            merged.bitwise_right_shift_(shifts)
+            index_mask = (1 << index_bits) - 1
+            if res_bits > 0:
+                res_mask = (1 << res_bits) - 1
+                res_indices = (merged >> index_bits) & res_mask
+            else:
+                res_indices = None
+            merged.bitwise_and_(index_mask)
+            return merged, res_indices
+
+        shifts = (bit_offsets % 32).to(torch.int32)
+        # `hi << (32 - shift)` without an invalid 32-bit shift: shift by
+        # `31 - shift` then by one. For shift 0 the two shifts cancel to zero.
+        pre_shifts = 31 - shifts
+        # Arithmetic right shift sign-extends bits above the low-word window;
+        # keep only the bits that came from the source word before OR-ing the
+        # high word's contribution.
+        low_masks = (
+            torch.ones(num_elements, dtype=torch.int64, device=packed.device)
+            << (32 - shifts.to(torch.int64))
+        ).sub(1).to(torch.int32)
+        total_mask = (1 << total_bits) - 1
+        index_mask = (1 << index_bits) - 1
+        res_mask = (1 << res_bits) - 1 if res_bits > 0 else 0
+
+        out_shape = packed.shape[:-1] + (num_elements,)
+        indices = torch.empty(out_shape, dtype=torch.int64, device=packed.device)
+        res_indices = (
+            torch.empty(out_shape, dtype=torch.int64, device=packed.device)
+            if res_bits > 0
+            else None
         )
-        upper.bitwise_and_(0xFFFFFFFF)
-        upper.bitwise_left_shift_(32)
-        merged.bitwise_or_(upper)
-        del upper
-        merged.bitwise_right_shift_(shifts)
+        # The packed tensor is usually contiguous; a non-contiguous caller
+        # stages one copy of the source words, still smaller than the outputs.
+        flat_packed = packed.reshape(rows, words)
+        flat_indices = indices.view(rows, num_elements)
+        flat_res_indices = (
+            res_indices.view(rows, num_elements) if res_indices is not None else None
+        )
+        rows_per_chunk = max(1, _UNPACK_BLOCK_ELEMENT_CAP // max(1, num_elements))
+        for row_start in range(0, rows, rows_per_chunk):
+            row_stop = min(rows, row_start + rows_per_chunk)
+            # A packed int64 view is copied before masking so the caller's
+            # tensor stays immutable; the low 32 bits hold each word.
+            chunk = flat_packed[row_start:row_stop]
+            if chunk.dtype != torch.int32:
+                chunk = chunk.to(torch.int32)
+            low = chunk[:, word_offsets]
+            high = chunk[:, next_offsets]
+            low.bitwise_right_shift_(shifts)
+            low.bitwise_and_(low_masks)
+            high.bitwise_left_shift_(pre_shifts)
+            high.bitwise_left_shift_(1)
+            low.bitwise_or_(high)
+            del high
+            low.bitwise_and_(total_mask)
+            if res_bits > 0:
+                res_chunk = low >> index_bits
+                res_chunk.bitwise_and_(res_mask)
+                flat_res_indices[row_start:row_stop].copy_(res_chunk)
+                del res_chunk
+            low.bitwise_and_(index_mask)
+            flat_indices[row_start:row_stop].copy_(low)
+        return indices, res_indices
 
     index_mask = (1 << index_bits) - 1
     if res_bits > 0:

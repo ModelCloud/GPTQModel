@@ -36,6 +36,51 @@ _VPTQ_CUDA_TILED_MAX_TOKENS = 64
 # layers keep the single full-width GEMM because the extra launches and smaller
 # GEMM tiles cost more than the bounded scratch saves.
 _VPTQ_CUDA_TILED_MIN_BYTES = 80 * 1024 * 1024
+# Dense prefill keeps one full-weight GEMM, but its FP32 reduction product
+# still grows with the token batch. Bound that plane by splitting the rows of
+# the single-GEMM path after the weight is reconstructed once. The chunk width
+# follows the measured GEMM regime: narrow outputs use 2048-row chunks and wide
+# outputs use 1024-row chunks; both stay inside the 3% noise floor.
+_VPTQ_CUDA_PREFILL_PRODUCT_BYTES = 32 * 1024 * 1024
+_VPTQ_CUDA_PREFILL_CHUNK_ROWS = 2048
+_VPTQ_CUDA_PREFILL_CHUNK_ROWS_WIDE_OUT = 1024
+_VPTQ_CUDA_PREFILL_WIDE_OUT_THRESHOLD = 8192
+
+
+def _vptq_cuda_prefill_chunk_rows(module: VPTQLinear, x: torch.Tensor, rows: int):
+    """Return the prefill row chunk for the FP32 reduction product plane."""
+
+    if x.dtype not in (torch.float16, torch.bfloat16):
+        return None
+    out_features = module.out_features
+    if rows * out_features * 4 <= _VPTQ_CUDA_PREFILL_PRODUCT_BYTES:
+        return None
+    chunk_rows = (
+        _VPTQ_CUDA_PREFILL_CHUNK_ROWS_WIDE_OUT
+        if out_features > _VPTQ_CUDA_PREFILL_WIDE_OUT_THRESHOLD
+        else _VPTQ_CUDA_PREFILL_CHUNK_ROWS
+    )
+    return chunk_rows if rows > chunk_rows else None
+
+
+def _vptq_cuda_chunked_reduce(
+    module: VPTQLinear,
+    x: torch.Tensor,
+    weight: torch.Tensor,
+    bias: torch.Tensor | None,
+    rows: int,
+    chunk_rows: int,
+):
+    """Run the single-GEMM reduction over bounded row chunks of the activation."""
+
+    flat_x = x.reshape(rows, module.in_features)
+    out = torch.empty(
+        (rows, module.out_features), dtype=x.dtype, device=x.device
+    )
+    for start in range(0, rows, chunk_rows):
+        stop = min(rows, start + chunk_rows)
+        out[start:stop] = linear_fp32_reduce(flat_x[start:stop], weight, bias)
+    return out.reshape(x.shape[:-1] + (module.out_features,))
 
 
 def _vptq_cuda_fused_max_rows(module: VPTQLinear) -> int:
@@ -347,7 +392,13 @@ class VPTQCudaLinear(VPTQLinear):
                         out_dtype=out_dtype,
                         preserve_half_range=preserve_codebook_rounding,
                     )
-                    out = linear_fp32_reduce(x, weight, bias)
+                    chunk_rows = _vptq_cuda_prefill_chunk_rows(self, x, rows)
+                    if chunk_rows is None:
+                        out = linear_fp32_reduce(x, weight, bias)
+                    else:
+                        out = _vptq_cuda_chunked_reduce(
+                            self, x, weight, bias, rows, chunk_rows
+                        )
                 else:
                     tiles = []
                     for index_start, index_end, row_start, row_end in tile_bounds:
