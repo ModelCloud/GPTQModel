@@ -8510,6 +8510,12 @@ _UNAPPLIED_OPTION_RULES = (
         "leave `damp_auto_increment=0` (the default).",
     ),
     (
+        METHOD.AQLM,
+        "damp_auto_increment",
+        _damp_auto_increment_requested,
+        "AQLM does not run incremental damp recovery; leave `damp_auto_increment=0` (the default).",
+    ),
+    (
         METHOD.QUANTEASE,
         "damp_auto_increment",
         _damp_auto_increment_requested,
@@ -14509,10 +14515,6 @@ class AQLMConfig(GPTQConfig):
         if self.damp_percent is None:
             self.damp_percent = 0.0
         super().__post_init__()
-        if self.damp_auto_increment != 0.0:
-            raise ValueError(
-                "AQLMConfig: AQLM does not run damp recovery; leave `damp_auto_increment=0`."
-            )
 
 
 TETRA_VALID_BITS: Tuple[int, ...] = (2,)
