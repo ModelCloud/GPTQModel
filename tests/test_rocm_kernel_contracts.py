@@ -646,16 +646,14 @@ __device__ __half combine(__half2 value)
     assert _hip_shim_violations(sources) == []
 
 
-def test_hip_shim_contract_accepts_native_warp_votes_with_64bit_mask():
-    # HIP exposes __any_sync and __all_sync natively, but their masks must be
-    # 64-bit integers (unlike CUDA's 32-bit masks). The FITQ HIP branch defines
-    # its full wave32 mask as a 64-bit value, so the scanner must not report
-    # these vote intrinsics as CUDA-only.
+def test_hip_shim_contract_accepts_hip_native_warp_vote_symbols():
+    # Mirror FITQ's wave32 mask: the same low 32 bits in each branch, with
+    # a 64-bit unsigned type on HIP. The scanner checks the intrinsic names.
     sources = {
         "gptqmodel_ext/fitq/example.cu": """\
 #if defined(__HIP_PLATFORM_AMD__) || defined(USE_ROCM)
 #include <hip/hip_runtime.h>
-#define EXAMPLE_FULL_MASK 0xffffffffffffffffull
+#define EXAMPLE_FULL_MASK 0xffffffffull
 #else
 #include <cuda_runtime.h>
 #define EXAMPLE_FULL_MASK 0xffffffffu
