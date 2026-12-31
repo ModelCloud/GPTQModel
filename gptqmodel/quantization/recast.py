@@ -566,7 +566,13 @@ def recast_token_loss(
     # and its gradients even when the unscaled squares overflow.
     magnitude = targ_rows.detach().abs().amax(dim=-1, keepdim=True).clamp_min(floor_root)
     _, exponent = torch.frexp(magnitude)
-    scale = torch.ldexp(torch.ones_like(magnitude), exponent - 1)
+    # ``torch.ldexp`` launches on the *current* CUDA device (#5263) and stays
+    # bit-exact across full FP64 exponents where CUDA ``pow(2.0, e)`` can differ
+    # by 1 ULP. Imported locally to avoid a new top-level edge into qlinear.
+    from ..nn_modules.qlinear._numerics import tensor_device_context
+
+    with tensor_device_context(magnitude):
+        scale = torch.ldexp(torch.ones_like(magnitude), exponent - 1)
     normalized_target = targ_rows / scale
     diff = prod_rows / scale - normalized_target
     numerator = diff.square().sum(dim=-1)
