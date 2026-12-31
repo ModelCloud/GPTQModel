@@ -1288,6 +1288,14 @@ GPTQ and plain AWQ pack the 60 linear attention and MLP projections across
 the final ten blocks. The first two stages, depthwise convolutions, normalization
 layers and classifier stay dense. CPU validation used 4 bits and group size 64.
 
+For standalone features, set `architectures` to `["CvtModel"]` in a local
+copy of the checkpoint's `config.json` before loading that directory. At
+224 × 224, `output = model(**model.processor(images=image), output_hidden_states=True)`
+returns `output.last_hidden_state` of shape `[B, 384, 14, 14]`,
+`output.cls_token_value` of shape `[B, 1, 384]` and the three stage maps
+in `output.hidden_states`. The encoder omits the classifier and its final
+normalization. GPTQ and plain AWQ retain the same 60 projection targets.
+
 ### DeepLabV3 MobileViT Small
 
 [Apple DeepLabV3 MobileViT Small](https://huggingface.co/apple/deeplabv3-mobilevit-small/tree/1f330734924c70a8db845ae2e5be805c10041fd4)

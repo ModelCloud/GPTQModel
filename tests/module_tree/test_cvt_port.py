@@ -12,7 +12,7 @@ from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.convnext.processing import ConvNextImageProcessor
 from gptqmodel.models.ports.cvt.checkpoint import checkpoint_key
 from gptqmodel.models.ports.cvt.configuration import CvtConfig
-from gptqmodel.models.ports.cvt.modeling import CvtForImageClassification
+from gptqmodel.models.ports.cvt.modeling import CvtForImageClassification, CvtModel
 from gptqmodel.nn_modules.qlinear import BaseQuantLinear
 
 
@@ -52,21 +52,33 @@ def test_cvt_reference_crop_and_rectangular_grids():
     reference = oracle.CvtForImageClassification(oracle.CvtConfig(**opts)).eval()
     native = CvtForImageClassification(CvtConfig(**opts)).eval()
     native.load_state_dict({checkpoint_key(k): v for k, v in reference.state_dict().items()}, strict=True)
+    features = CvtModel(CvtConfig(**opts)).eval()
+    features.load_state_dict({checkpoint_key(k): v for k, v in reference.cvt.state_dict().items()}, strict=True)
     for width in (64, 80):
         pixels = torch.linspace(-1, 1, 3 * 64 * width).reshape(1, 3, 64, width)
         actual = native(pixels, output_hidden_states=True)
         expected = reference(pixels, output_hidden_states=True)
+        output = features(pixels, output_hidden_states=True)
+        encoder = reference.cvt(pixels, output_hidden_states=True)
+        torch.testing.assert_close(output.last_hidden_state, encoder.last_hidden_state, rtol=1e-5, atol=1e-6)
+        torch.testing.assert_close(output.cls_token_value, encoder.cls_token_value, rtol=1e-5, atol=1e-6)
+        torch.testing.assert_close(output.hidden_states, encoder.hidden_states, rtol=1e-5, atol=1e-6)
         torch.testing.assert_close(actual.hidden_states, expected.hidden_states, rtol=1e-5, atol=1e-6)
         torch.testing.assert_close(actual.logits, expected.logits, rtol=1e-5, atol=1e-6)
 
 
 @pytest.mark.parametrize("method", [GPTQConfig, AWQConfig])
-def test_cvt_packed_reload(tmp_path, method):
+@pytest.mark.parametrize("architecture", [CvtForImageClassification, CvtModel])
+def test_cvt_packed_reload(tmp_path, method, architecture):
     src = tmp_path / "assets"
     with torch.random.fork_rng():
         torch.manual_seed(33)
-        model = CvtForImageClassification(CvtConfig(**_TINY)).eval()
-    model.save(src)
+        model = architecture(CvtConfig(**_TINY)).eval()
+    state = model.state_dict()
+    if architecture is CvtModel:
+        assert not any(name.startswith(("layernorm.", "classifier.")) for name in state)
+        state["cvt.encoder.stages.2.cls_token"] = state.pop("stages.2.embedder.class_embedding")
+    model.save(src, state_dict=state)
     ConvNextImageProcessor.load(_RELEASE, size=72, crop_size=64).save(src)
     options = {"backend": BACKEND.TORCH, "attn": EagerAttn(), "dtypes": DtypeConfig(compute=torch.bfloat16)}
     quant = method(bits=4, group_size=32, device="cpu", fallback=None)
@@ -77,6 +89,7 @@ def test_cvt_packed_reload(tmp_path, method):
     saved = tmp_path / "packed"
     wrapper.save(saved)
     loaded = GPTQModel.load(saved, hub=HubConfig(offline=True), device="cpu", **options)
+    assert type(loaded.model) is architecture
     targets = {
         f"stages.2.layers.{i}.{name}" for i in range(3) for name in _TARGETS
     }
@@ -89,4 +102,11 @@ def test_cvt_packed_reload(tmp_path, method):
     with torch.inference_mode():
         pixels = loaded.processor(image)
         torch.testing.assert_close(dict(pixels), rows[0], rtol=0, atol=0)
-        torch.testing.assert_close(loaded(**pixels).logits, wrapper(**pixels).logits, atol=0, rtol=0)
+        actual = loaded(**pixels, output_hidden_states=True)
+        expected = wrapper(**pixels, output_hidden_states=True)
+        torch.testing.assert_close(actual.hidden_states, expected.hidden_states, atol=0, rtol=0)
+        if architecture is CvtModel:
+            torch.testing.assert_close(actual.last_hidden_state, expected.last_hidden_state, atol=0, rtol=0)
+            torch.testing.assert_close(actual.cls_token_value, expected.cls_token_value, atol=0, rtol=0)
+        else:
+            torch.testing.assert_close(actual.logits, expected.logits, atol=0, rtol=0)
