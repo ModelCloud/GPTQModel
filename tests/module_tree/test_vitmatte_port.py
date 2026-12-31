@@ -104,6 +104,22 @@ def test_vitmatte_nested_checkpoint_and_packed_reload(tmp_path, recipe):
         torch.testing.assert_close(packed(**inputs).alphas, working(**inputs).alphas, atol=0, rtol=0)
 
 
+@pytest.mark.parametrize("divisor_key", ["size_divisor", "size_divisibility"])
+def test_vitmatte_preprocessed_float_inputs(divisor_key):
+    from gptqmodel.models.ports.vitmatte.processing import VitMatteImageProcessor
+
+    processor = VitMatteImageProcessor(do_rescale=False, do_normalize=False, do_pad=False, **{divisor_key: 8})
+    image = torch.full((3, 9, 13), 0.5)
+    mask = image[:1]
+    expected = torch.full((1, 4, 9, 13), 0.5)
+    torch.testing.assert_close(processor(image, trimaps=mask).pixel_values, expected)
+    padded = processor(image, trimaps=mask, do_pad=True, do_normalize=True).pixel_values
+    assert padded.shape == (1, 4, 16, 16)
+    assert not padded[:, :3].count_nonzero()
+    torch.testing.assert_close(padded[:, 3, :9, :13], mask)
+    torch.testing.assert_close(processor(image, trimaps=mask).pixel_values, expected)
+
+
 def test_vitmatte_normalizes_rgb_only_and_pads_after_rescaling():
     from PIL import Image
 
