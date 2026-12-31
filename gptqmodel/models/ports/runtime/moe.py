@@ -475,7 +475,7 @@ def grouped_mm_experts_forward(
     expert_ids = top_k_index.reshape(-1)  # (S,)
 
     # Sort by expert for grouped processing
-    expert_ids_g, perm = torch.sort(expert_ids)
+    expert_ids_g, perm = torch.sort(expert_ids, stable=True)
     selected_hidden_states_g = hidden_states[perm // num_top_k]
 
     # Compute offsets for grouped_mm

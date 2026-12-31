@@ -185,29 +185,19 @@ class MistralLarge4Router(nn.Module):
         return logits, weights, order
 
 
-def _prepare_mistral_large4_expert_routes(
-    experts: nn.Module, top_k_index: torch.Tensor, top_k_weights: torch.Tensor
-):
-    if top_k_index.numel() == 0:
-        return top_k_index, top_k_weights
-    if bool((top_k_index < 0).any()) or bool((top_k_index > experts.num_experts).any()):
-        raise ValueError("Invalid expert route")
-    padding = top_k_index == experts.num_experts
-    if not bool(padding.any()):
-        return top_k_index, top_k_weights
-    return (
-        top_k_index.masked_fill(padding, 0),
-        top_k_weights.masked_fill(padding, 0),
-    )
-
-
 def _validated_mistral_large4_experts_forward(implementation: str):
     forward = ALL_EXPERTS_FUNCTIONS[implementation]
 
     def _forward(self, hidden_states, top_k_index, top_k_weights):
-        top_k_index, top_k_weights = _prepare_mistral_large4_expert_routes(
-            self, top_k_index, top_k_weights
-        )
+        if top_k_index.numel() == 0:
+            return torch.zeros_like(hidden_states)
+        minimum, maximum = torch.aminmax(top_k_index)
+        minimum, maximum = torch.stack((minimum, maximum)).tolist()
+        if minimum < 0 or maximum > self.num_experts:
+            raise ValueError("Invalid expert route")
+        if maximum == self.num_experts:
+            # The eager loop skips padding without evaluating any substitute expert.
+            return self._forward_eager(hidden_states, top_k_index, top_k_weights)
         return forward(self, hidden_states, top_k_index, top_k_weights)
 
     _forward.__name__ = f"{implementation}_validated_experts_forward"
@@ -245,6 +235,14 @@ class MistralLarge4Experts(nn.Module):
         return self.act_fn(gate) * up
 
     def forward(
+        self,
+        hidden_states: torch.Tensor,
+        top_k_index: torch.Tensor,
+        top_k_weights: torch.Tensor,
+    ) -> torch.Tensor:
+        return self._forward_eager(hidden_states, top_k_index, top_k_weights)
+
+    def _forward_eager(
         self,
         hidden_states: torch.Tensor,
         top_k_index: torch.Tensor,

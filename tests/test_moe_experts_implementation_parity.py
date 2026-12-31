@@ -13,7 +13,12 @@ import pytest
 import torch
 
 
-_TRANSFORMERS_MODELS = Path(pytest.importorskip("transformers").__file__).resolve().parent / "models"
+_TRANSFORMERS_SPEC = importlib.util.find_spec("transformers")
+_TRANSFORMERS_MODELS = (
+    Path(_TRANSFORMERS_SPEC.origin).resolve().parent / "models"
+    if _TRANSFORMERS_SPEC is not None and _TRANSFORMERS_SPEC.origin is not None
+    else None
+)
 _PORT_MODELS = Path(importlib.import_module("gptqmodel.models.ports").__file__).resolve().parent
 # Dense model families whose port classes inherit a cached capability from a
 # shared MoE parent, while Transformers' own module has no experts interface.
@@ -27,6 +32,8 @@ _VENDORED_MODULE_OVERRIDES = {
 
 
 def _capability_families() -> list[str]:
+    if _TRANSFORMERS_MODELS is None:
+        return []
     families = set(_DENSE_PARENT_FAMILIES)
     for path in _TRANSFORMERS_MODELS.glob("*/modeling_*.py"):
         if "@use_experts_implementation" in path.read_text():
@@ -186,7 +193,7 @@ def test_vendored_moe_default_and_requested_implementation_dispatch(family):
         model(input_ids=input_ids, use_cache=False)
 
 
-@pytest.mark.parametrize("implementation", ["batched_mm", "grouped_mm"])
+@pytest.mark.parametrize("implementation", ["batched_mm", "grouped_mm", "sonicmoe"])
 @torch.no_grad()
 def test_step3p7_experts_dispatch_preserves_swiglu_limit(implementation):
     from gptqmodel.models.ports.step3p7.modeling_step3p7 import Step3p7Experts

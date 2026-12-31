@@ -193,6 +193,20 @@ def _step3p7_grouped_mm_experts_forward(
     return final_hidden_states.to(hidden_states.dtype).reshape(original_shape)
 
 
+def _step3p7_fused_experts_forward(
+    forward,
+    experts: Step3p7Experts,
+    hidden_states: torch.Tensor,
+    top_k_index: torch.Tensor,
+    top_k_weights: torch.Tensor,
+) -> torch.Tensor:
+    if top_k_index.numel() == 0:
+        return torch.zeros_like(hidden_states)
+    rows = hidden_states.reshape(-1, experts.hidden_dim)
+    output = forward(_Step3p7FusedExpertsView(experts), rows, top_k_index, top_k_weights)
+    return output.reshape_as(hidden_states)
+
+
 def _step3p7_deepgemm_experts_forward(
     self: "Step3p7Experts",
     hidden_states: torch.Tensor,
@@ -201,8 +215,8 @@ def _step3p7_deepgemm_experts_forward(
 ) -> torch.Tensor:
     from ..runtime.moe_kernels import deepgemm_bf16_experts_forward
 
-    return deepgemm_bf16_experts_forward(
-        _Step3p7FusedExpertsView(self), hidden_states, top_k_index, top_k_weights
+    return _step3p7_fused_experts_forward(
+        deepgemm_bf16_experts_forward, self, hidden_states, top_k_index, top_k_weights
     )
 
 
@@ -211,11 +225,15 @@ def _step3p7_sonicmoe_experts_forward(
     hidden_states: torch.Tensor,
     top_k_index: torch.Tensor,
     top_k_weights: torch.Tensor,
-):
+) -> torch.Tensor:
+    if self.limit is not None:
+        # SonicMoE's fused activation cannot apply Step3p7's clipping limits.
+        return _step3p7_grouped_mm_experts_forward(self, hidden_states, top_k_index, top_k_weights)
+
     from ..runtime.moe_kernels import sonicmoe_experts_forward
 
-    return sonicmoe_experts_forward(
-        _Step3p7FusedExpertsView(self), hidden_states, top_k_index, top_k_weights
+    return _step3p7_fused_experts_forward(
+        sonicmoe_experts_forward, self, hidden_states, top_k_index, top_k_weights
     )
 
 
