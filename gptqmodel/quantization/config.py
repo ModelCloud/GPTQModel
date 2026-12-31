@@ -2674,20 +2674,25 @@ class HessianConfig:
 _MSE_BUDGET_UNITS = {"K": 10, "M": 20, "G": 30}
 
 
-def _normalize_budget_bytes(value: Union[int, str, None], field_name: str) -> Optional[int]:
+def _normalize_budget_bytes(
+    value: Union[int, str, None],
+    field_name: str,
+    *,
+    owner: str = "MSEConfig",
+) -> Optional[int]:
     """Normalize a workspace budget to bytes.
 
     ``int`` is a byte count; a string may carry a ``K``/``M``/``G`` postfix
-    (``"256M"``, ``"1G"``) with an optional trailing ``B``. ``None`` keeps the
-    device-derived default.
+    (``"256M"``, ``"1G"``) with an optional trailing ``B``. ``None`` leaves
+    the owning configuration's default resolution in place.
     """
     if value is None:
         return None
     if isinstance(value, bool):
-        raise ValueError(f"MSEConfig: `{field_name}` must be bytes (int) or a '256M'/'1G' string.")
+        raise ValueError(f"{owner}: `{field_name}` must be bytes (int) or a '256M'/'1G' string.")
     if isinstance(value, int):
         if value < 0:
-            raise ValueError(f"MSEConfig: `{field_name}` must be a non-negative amount of bytes.")
+            raise ValueError(f"{owner}: `{field_name}` must be a non-negative amount of bytes.")
         return value
     if isinstance(value, str):
         text = value.strip().upper()
@@ -2698,7 +2703,7 @@ def _normalize_budget_bytes(value: Union[int, str, None], field_name: str) -> Op
             text = text[:-1]
         if text.isdigit():
             return int(text) << unit
-    raise ValueError(f"MSEConfig: `{field_name}` must be bytes (int) or a '256M'/'1G' string.")
+    raise ValueError(f"{owner}: `{field_name}` must be bytes (int) or a '256M'/'1G' string.")
 
 
 #: Exponent of the automatic, input-weighted search. With the input energy as
@@ -14958,6 +14963,13 @@ class SqueezeLLMConfig(PreProcessorConfig):
     outlier_iqr_range: float = field(default=1.5)
     max_iters: int = field(default=50)
     layout_version: str = field(default=SQUEEZELLM_LAYOUT_VERSION)
+    fisher_accumulator_bytes: Optional[Union[int, str]] = field(
+        default=None,
+        metadata={
+            "help": "Resident FP32 Fisher accumulator budget in bytes "
+                    "(int or '256M'/'1G'); None uses at least 1 GiB and fits the largest projection"
+        },
+    )
 
     _METHOD = METHOD.SQUEEZELLM
     _EXPORT_FORMATS = SQUEEZELLM_EXPORT_FORMATS
@@ -15028,6 +15040,15 @@ class SqueezeLLMConfig(PreProcessorConfig):
             raise ValueError(
                 f"{owner}: `layout_version` must be {SQUEEZELLM_LAYOUT_VERSION!r}, "
                 f"got {self.layout_version!r}."
+            )
+        self.fisher_accumulator_bytes = _normalize_budget_bytes(
+            self.fisher_accumulator_bytes,
+            "fisher_accumulator_bytes",
+            owner=owner,
+        )
+        if self.fisher_accumulator_bytes is not None and self.fisher_accumulator_bytes <= 0:
+            raise ValueError(
+                f"{owner}: `fisher_accumulator_bytes` must be a positive byte count."
             )
         super().__post_init__()
 
