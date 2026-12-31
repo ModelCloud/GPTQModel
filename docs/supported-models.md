@@ -208,6 +208,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [TimeSformer Base](#timesformer-video-classification) | `timesformer` |
 | [ViT-MAE Base](#vit-mae-base) | `vit_mae` |
 | [CLIP ViT-B/32](#clip-vit-b32) | `clip` |
+| [CLIP ViT-H/14 image projection](#clip-vit-h14-image-projection) | `clip_vision_model` |
 | [X-CLIP Base](#x-clip-base) | `xclip` |
 | [SigLIP Base](#siglip-base) | `siglip` |
 | [FLAVA](#flava) | `flava` |
@@ -1679,6 +1680,19 @@ Load [Microsoft X-CLIP Base](https://huggingface.co/microsoft/xclip-base-patch32
 Pass eight decoded RGB frames per video to `model.processor(videos=frames, return_tensors="pt")` and prompts to `model.tokenizer(prompts, padding=True, return_tensors="pt")`.
 Call `model.model(**video_inputs, **text_inputs).logits_per_video` with pixels cast to the model dtype.
 Use video inputs alone for calibration. GPTQ and plain AWQ pack 72 spatial projections. Temporal messages, video pooling, prompt adaptation and the text encoder stay dense.
+
+### CLIP ViT-H/14 image projection
+
+Download the [IP-Adapter image encoder](https://huggingface.co/h94/IP-Adapter/tree/018e402774aeeddd60609b4ecdb7e298259dc729/models/image_encoder)
+configuration and safetensors into a local directory. Load it with
+`model = GPTQModel.load("models/image_encoder", device="cpu")`. For a PIL image,
+`model.model(**model.processor(image)).image_embeds` returns the unnormalized
+1,024-dimensional projection. The default CLIP processor crops to 224 pixels.
+This encoder runs independently of the diffusion pipeline.
+
+Calibrate with dictionaries containing `pixel_values`. GPTQ and plain AWQ
+quantize six projections per block across 32 vision layers. The patch
+embedding, norms and final visual projection stay dense. AWQ folds no scales.
 
 ### CLIP ViT-B/32
 

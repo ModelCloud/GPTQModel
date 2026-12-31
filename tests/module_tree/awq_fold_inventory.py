@@ -154,6 +154,7 @@ CONFIG_VARIANTS: dict[str, dict[str, dict]] = {
     "timesformer": {"default": _released("timesformer/config.json")},
     "vit_mae": {"default": _released("vit_mae/config.json")},
     "clip": {"default": _released("clip/config.json")},
+    "clip_vision_model": {"default": _released("clip_vision_model/config.json")},
     "xclip": {"default": _released("xclip/config.json")},
     "siglip": {"default": _released("siglip/config.json")},
     "flava": {"default": _released("flava/config.json")},

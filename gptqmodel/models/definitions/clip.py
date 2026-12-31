@@ -29,3 +29,16 @@ class CLIPQModel(ViTQModel):
 
     def run_input_capture(self, example, use_cache, data_device):
         return self.model.vision_model(example["pixel_values"])
+
+
+class CLIPVisionQModel(CLIPQModel):
+    loader = LocalModelLoader(
+        config_class="gptqmodel.models.ports.native.clip.configuration_clip.CLIPVisionConfig",
+        model_class="gptqmodel.models.ports.native.clip.modeling_clip.CLIPVisionModelWithProjection",
+        processor_class="gptqmodel.models.ports.clip_processor.ProjectedVisionProcessor",
+        checkpoint_key_for_load=checkpoint_key,
+    )
+    require_load_tokenizer = False
+
+    def get_input_embeddings(self):
+        return self.model.vision_model.embeddings.patch_embedding

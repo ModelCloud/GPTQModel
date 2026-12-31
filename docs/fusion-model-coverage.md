@@ -7,7 +7,7 @@ shape, or inheritance chain does not grant eligibility.
 
 <!-- BEGIN GENERATED: fusion-summary -->
 The checked-in [qualification inventory](../tests/module_tree/fixtures/fusable_models.json)
-accounts for all **509 registered model types**: **75 qualified** and **434 not
+accounts for all **510 registered model types**: **75 qualified** and **435 not
 qualified for the standard dense executor**. Qualified means the real tiny native
 model resolves the declared parents and the planner admits them. It does not
 mean every layer or quantization setting is compatible. The standard matrix
@@ -227,6 +227,7 @@ layout alone does not authorize it.
 | `chinese_clip` | `ChineseCLIPQModel` | ChineseCLIP has no qualified fusion profile for the bidirectional vision encoder. |
 | `clap` | `ClapQModel` | CLAP has no qualified fusion profile for the windowed audio encoder. |
 | `clip` | `CLIPQModel` | CLIP has no qualified fusion profile for the bidirectional vision encoder. |
+| `clip_vision_model` | `CLIPVisionQModel` | CLIP has no qualified fusion profile for the bidirectional vision encoder. |
 | `clipseg` | `CLIPSegQModel` | CLIPSeg has no qualified fusion profile for the bidirectional vision encoder. |
 | `clover_moe` | `CloverMoeQModel` | Package-owned hybrid recurrent/MoE block-diffusion implementation; fusion executor and recurrent replay remain unqualified. |
 | `codegen` | `CodeGenQModel` | No separate, non-expert QKV or gate/up role group in the declared module tree. |
