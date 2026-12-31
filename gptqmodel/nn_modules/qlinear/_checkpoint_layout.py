@@ -471,7 +471,6 @@ def affinequant_tensor_rules(module_config) -> dict[str, TensorRule]:
     from ...quantization.affinequant_codec import (
         AFFINEQUANT_LAYOUT_VERSION,
         group_count,
-        inverse_is_diagonal,
         packed_bytes,
         packed_zero_bytes,
         validate_layout_version,
@@ -485,13 +484,13 @@ def affinequant_tensor_rules(module_config) -> dict[str, TensorRule]:
     sym = bool(module_config.get("sym", False))
     groups = group_count(in_features, group_size)
     options = module_config.get("options") or {}
-    layout_version = validate_layout_version(
+    validate_layout_version(
         module_config.get("layout_version", options.get("layout_version", AFFINEQUANT_LAYOUT_VERSION))
     )
     use_matrix = module_config.get("use_matrix", options.get("use_matrix", True))
     if not isinstance(use_matrix, bool):
         raise TypeError(f"AffineQuant use_matrix must be a bool, got {use_matrix!r}.")
-    inverse_shape = (in_features,) if inverse_is_diagonal(layout_version, use_matrix) else (in_features, in_features)
+    inverse_shape = (in_features, in_features) if use_matrix else (in_features,)
     rules = {
         "aq_codes": TensorRule.fixed(
             (out_features, packed_bytes(in_features, bits)),

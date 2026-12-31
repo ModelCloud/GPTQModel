@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""AffineQuant linear layer for the ``affinequant-v2`` packed layout.
+"""AffineQuant linear layer for the ``affinequant-v1`` packed layout.
 
 Each projection stores the packed codes of the transformed weight
 ``W @ A.T`` together with FP16 scales/zero points, the FP16 inverse
@@ -23,7 +23,6 @@ from ...quantization.affinequant_codec import (
     SUPPORTED_BITS,
     decode_weight,
     group_count,
-    inverse_is_diagonal,
     packed_bytes,
     packed_zero_bytes,
     validate_layout_version,
@@ -317,7 +316,7 @@ class AffineQuantLinear(WeightOnlyQuantLinear):
 
     @property
     def inverse_is_diagonal(self) -> bool:
-        return inverse_is_diagonal(self.layout_version, self.use_matrix)
+        return not self.use_matrix
 
     def pack(self, linear: nn.Module = None, *, affinequant_result=None, **kwargs):
         """Copy an ``AffineQuantQuantResult`` payload into the persistent buffers."""

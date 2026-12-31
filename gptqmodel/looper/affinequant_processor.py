@@ -6,7 +6,7 @@ Each decoder block is optimized against its clean teacher output using a
 temporary float32 copy.  Every linear projection learns an invertible input
 affine transform (with a banded gradual mask), an optional input shift and
 optional learnable clipping factors.  The learned transform is then encoded
-with the ``affinequant-v2`` packed layout, and the live block is replayed
+with the ``affinequant-v1`` packed layout, and the live block is replayed
 through temporary packed projections so the next layer sees the quantized
 stream.
 """
@@ -36,9 +36,7 @@ from ..quantization.affinequant import (
 )
 from ..quantization.affinequant_codec import (
     AFFINEQUANT_LAYOUT_VERSION,
-    LEGACY_LAYOUT_ID,
     encode_weight,
-    validate_layout_version,
 )
 from ..quantization.config import QuantizeConfig
 from ..utils.backend import BACKEND
@@ -529,9 +527,6 @@ class AffineQuantProcessor(GPTQProcessor):
                 clipping_bounds=result.clipping_bounds,
             )
             inverse = result.inverse
-            layout_version = validate_layout_version(self.qcfg.layout_version)
-            if layout_version == LEGACY_LAYOUT_ID and not spec.use_matrix:
-                inverse = torch.diag(inverse)
             shift = result.shift.to(torch.float16)
             source = pristine.get_submodule(relative_name)
             source_weight = source.weight.detach().to(torch.float32)
@@ -565,7 +560,6 @@ class AffineQuantProcessor(GPTQProcessor):
                 bits=int(spec.bits),
                 group_size=int(spec.group_size),
                 sym=bool(spec.sym),
-                layout_version=layout_version,
                 use_matrix=bool(spec.use_matrix),
                 stats=stats,
             )

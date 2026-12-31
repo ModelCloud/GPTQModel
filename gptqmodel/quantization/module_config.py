@@ -422,8 +422,8 @@ def module_constructor_config(
         }
     elif quant_type == "affinequant":
         options = {
-            "layout_version": getattr(module, "layout_version", "affinequant-v2"),
-            "use_matrix": bool(getattr(module, "use_matrix", True)),
+            "layout_version": module.layout_version,
+            "use_matrix": module.use_matrix,
         }
     if quant_type == "qqq":
         kind = "qqq"

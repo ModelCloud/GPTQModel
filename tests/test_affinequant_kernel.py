@@ -70,8 +70,6 @@ def _diagonal_payload(
     out_features: int,
     with_bias: bool,
     seed: int = 11,
-    layout_version: str = "affinequant-v2",
-    square_inverse: bool = False,
 ):
     generator = torch.Generator(device="cpu").manual_seed(seed)
     weight = torch.randn((out_features, in_features), generator=generator, dtype=torch.float32)
@@ -79,8 +77,6 @@ def _diagonal_payload(
     diagonal = torch.linspace(0.25, 1.5, in_features, dtype=torch.float32)
     diagonal[0] = 1e-4
     inverse = torch.reciprocal(diagonal)
-    if square_inverse:
-        inverse = torch.diag(inverse)
     bias = torch.randn(out_features, generator=generator, dtype=torch.float32) if with_bias else None
     transformed = weight * diagonal.unsqueeze(0)
     grid = encode_weight(transformed, bits=bits, group_size=group_size, sym=sym)
@@ -99,7 +95,6 @@ def _diagonal_payload(
         bits=bits,
         group_size=group_size,
         sym=sym,
-        layout_version=layout_version,
         use_matrix=False,
     )
     return weight, diagonal, inverse, grid, folded, result
@@ -347,7 +342,7 @@ def test_affinequant_diagonal_forward_and_effective_weight(device):
         dtype=torch.float32,
         backend=BACKEND.AFFINEQUANT_TORCH,
         format=FORMAT.AFFINEQUANT,
-        layout_version="affinequant-v2",
+        layout_version="affinequant-v1",
         use_matrix=False,
     )
     assert module.aq_inverse.shape == (in_features,)
@@ -413,14 +408,14 @@ def test_affinequant_diagonal_pack_rejects_unrepresentable_inverse():
         dtype=torch.float32,
         backend=BACKEND.AFFINEQUANT_TORCH,
         format=FORMAT.AFFINEQUANT,
-        layout_version="affinequant-v2",
+        layout_version="affinequant-v1",
         use_matrix=False,
     )
     with pytest.raises(ValueError, match="float16"):
         module.pack(linear=None, affinequant_result=result)
 
 
-def test_affinequant_diagonal_legacy_square_and_inconsistent_metadata():
+def test_affinequant_diagonal_inconsistent_metadata():
     in_features, out_features, group_size = 8, 4, 4
     _, _, _, _, _, vector_result = _diagonal_payload(
         bits=4,
@@ -430,42 +425,6 @@ def test_affinequant_diagonal_legacy_square_and_inconsistent_metadata():
         out_features=out_features,
         with_bias=False,
     )
-    _, _, _, grid, folded, square_result = _diagonal_payload(
-        bits=4,
-        group_size=group_size,
-        sym=True,
-        in_features=in_features,
-        out_features=out_features,
-        with_bias=False,
-        layout_version="affinequant-v1",
-        square_inverse=True,
-    )
-
-    legacy = AffineQuantLinear(
-        bits=4,
-        in_features=in_features,
-        out_features=out_features,
-        bias=False,
-        group_size=group_size,
-        desc_act=False,
-        sym=True,
-        pack_dtype=torch.int32,
-        dtype=torch.float32,
-        backend=BACKEND.AFFINEQUANT_TORCH,
-        format=FORMAT.AFFINEQUANT,
-        layout_version="affinequant-v1",
-        use_matrix=False,
-    )
-    legacy.pack(linear=None, affinequant_result=square_result)
-    assert legacy.aq_inverse.shape == (in_features, in_features)
-    x = torch.randn((3, in_features), dtype=torch.float32)
-    with torch.inference_mode():
-        actual = legacy(x)
-    stored_shift = square_result.shift.to(torch.float16).float().double()
-    stored_inverse = square_result.inverse.to(torch.float16).float().double()
-    expected = ((x.double() - stored_shift) @ stored_inverse) @ grid.decoded.double().T + folded.double()
-    torch.testing.assert_close(actual, expected.float(), rtol=1e-4, atol=1e-4)
-
     diagonal = AffineQuantLinear(
         bits=4,
         in_features=in_features,
@@ -478,12 +437,12 @@ def test_affinequant_diagonal_legacy_square_and_inconsistent_metadata():
         dtype=torch.float32,
         backend=BACKEND.AFFINEQUANT_TORCH,
         format=FORMAT.AFFINEQUANT,
-        layout_version="affinequant-v2",
+        layout_version="affinequant-v1",
         use_matrix=False,
     )
-    square_v2 = replace(vector_result, inverse=torch.diag(vector_result.inverse))
+    square_result = replace(vector_result, inverse=torch.diag(vector_result.inverse))
     with pytest.raises(ValueError, match="inverse"):
-        diagonal.pack(linear=None, affinequant_result=square_v2)
+        diagonal.pack(linear=None, affinequant_result=square_result)
 
     matrix = AffineQuantLinear(
         bits=4,
@@ -497,29 +456,11 @@ def test_affinequant_diagonal_legacy_square_and_inconsistent_metadata():
         dtype=torch.float32,
         backend=BACKEND.AFFINEQUANT_TORCH,
         format=FORMAT.AFFINEQUANT,
-        layout_version="affinequant-v2",
+        layout_version="affinequant-v1",
         use_matrix=True,
     )
     with pytest.raises(ValueError, match="inverse|use_matrix"):
         matrix.pack(linear=None, affinequant_result=vector_result)
-
-    legacy_for_mismatch = AffineQuantLinear(
-        bits=4,
-        in_features=in_features,
-        out_features=out_features,
-        bias=False,
-        group_size=group_size,
-        desc_act=False,
-        sym=True,
-        pack_dtype=torch.int32,
-        dtype=torch.float32,
-        backend=BACKEND.AFFINEQUANT_TORCH,
-        format=FORMAT.AFFINEQUANT,
-        layout_version="affinequant-v1",
-        use_matrix=False,
-    )
-    with pytest.raises(ValueError, match="layout_version"):
-        legacy_for_mismatch.pack(linear=None, affinequant_result=vector_result)
 
     diagonal.aq_inverse = torch.eye(in_features, dtype=torch.float16)
     with pytest.raises(ValueError, match="inverse"):

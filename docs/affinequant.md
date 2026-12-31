@@ -44,7 +44,7 @@ folded bias is added once after the output reduction.
 5. After optimization, the final transform is inverted in FP64 and checked for
    finite values and infinity-norm residual `<= 1e-9`; singular or inaccurate
    transforms fail rather than silently damping. The transformed weight is
-   encoded into the `affinequant-v2` packed layout.
+   encoded into the `affinequant-v1` packed layout.
 6. The block is replayed with the packed projection so the next block receives
    the quantized prefix output. Packed projections replace the live layers when
    the layer finalizes.
@@ -62,7 +62,7 @@ flowchart TD
 
 ## Storage layout
 
-The native checkpoint format is `affinequant-v2`:
+The native checkpoint format is `affinequant-v1`:
 
 * `aq_codes`: row-major `uint8` bytes, `out_features * ceil(in_features * bits / 8)`.
   Codes are packed low-bit-first across each row; unused high bits in the last
@@ -105,13 +105,10 @@ vector. The published inference procedure folds eligible transforms into
 neighboring operations. This layout applies its stored inverse during each
 forward.
 
-### Diagonal inverse versioning
+### Inverse shape
 
-`affinequant-v2` distinguishes the diagonal vector layout from the square
-matrix layout. A legacy `affinequant-v1` checkpoint always stores a square
-inverse, including checkpoints produced from a diagonal transform, and remains
-loadable and resavable. A `v2` diagonal checkpoint rejects a square inverse and
-a `v2` matrix checkpoint rejects a vector inverse; `v1` rejects a vector.
+Within `affinequant-v1`, `use_matrix=False` requires a vector and
+`use_matrix=True` requires a square matrix.
 Saving requires `layout_version` and `use_matrix` to match the packed
 projections.
 
@@ -133,19 +130,18 @@ flowchart LR
     I1 --> V1["store FP16 vector in aq_inverse"]
     V1 --> F1["subtract shift in FP32 then multiply vector"]
     F1 --> W1["effective weight scales decoded columns"]
-    L1["legacy v1 square inverse"] --> R1["load square and re-save unchanged"]
 ```
 
 | Area | Previous lifetime | Current lifetime |
 | --- | --- | --- |
 | Diagonal training | Square mask refreshed each epoch; square FP32 transform and inverse at finalization | Train `a_diag` directly and invert the one-dimensional FP32 result |
-| Persistent inverse | FP16 square `[K, K]` for every layout | FP16 vector `[K]` for v2 diagonal; square for matrix and legacy v1 |
+| Persistent inverse | FP16 square `[K, K]` for every layout | FP16 vector `[K]` for diagonal transforms, square for matrix transforms |
 | Forward transform | Dense matrix multiply in bounded tiles | Shift subtraction in FP32, then vector multiply in bounded rows |
 | Effective weight | `B @ inverse.T` | `B * inverse` column scaling for diagonal |
 | Metadata validation | Shape did not distinguish diagonal and square layouts | Layout version and `use_matrix` select the expected shape and reject mismatches |
 
 The reference repository and GPT-QModel use different packing containers and
-metadata layouts; `affinequant-v1` and `affinequant-v2` are not byte-compatible with the reference
+metadata layouts; `affinequant-v1` is not byte-compatible with the reference
 checkpoint format. The codec and the reference repository are compared only at
 the mathematical level.
 
@@ -181,7 +177,7 @@ The regressions are in
 | Operation | Apply `(x - shift) @ inverse` for matrices or `(x - shift) * inverse` for diagonal vectors in FP32 with bounded rows and tiles, decode a bounded output-row tile of transformed codes on demand, reduce in FP32, add the folded FP32 bias once, and fill one preallocated output in the input dtype. |
 | Regimes | Decode and prefill share one portable Torch path. No specialized small-M or large-M kernel is provided. |
 | Dispatch domain | `METHOD.AFFINEQUANT` and `FORMAT.AFFINEQUANT` select `BACKEND.AFFINEQUANT_TORCH` through `AUTO` or explicit selection. Supported bits: 2, 3, 4, 8; group size positive or `-1`; symmetric and asymmetric grids; `desc_act=False`; arbitrary positive input/output widths. |
-| Layouts | `aq_codes`, `aq_scales`, optional `aq_zeros`, `aq_inverse`, `aq_shift`, and folded bias as described above. `affinequant-v2` uses `[K]` for diagonal inverse and `[K, K]` for matrix inverse; `affinequant-v1` requires `[K, K]`. Buffers and metadata are validated on pack and on the first forward after state-dict loading. |
+| Layouts | `aq_codes`, `aq_scales`, optional `aq_zeros`, `aq_inverse`, `aq_shift`, and folded bias as described above. `affinequant-v1` uses `[K]` for diagonal inverse and `[K, K]` for matrix inverse. Buffers and metadata are validated on pack and on the first forward after state-dict loading. |
 | Numerics | FP16, BF16, and FP32 activation dtypes with matching output dtype. The transform, decode reduction, and bias addition run in FP32. The first eager forward fixes the activation dtype; later dtype changes raise. |
 | Determinism | Same inputs, weights, and device produce the same result. No atomics, split-K, or device-dependent reduction ordering are used. |
 | Graph capture | Not supported (`SUPPORTS_GRAPH_CAPTURE = False`); eager only. |
@@ -195,8 +191,8 @@ The regressions are in
 `micro_batch=2`, `lwc=True`, `use_matrix=True`, `use_shift=True`, and
 `aug_loss=False`. Supported bit widths are 2, 3, 4, and 8. `desc_act=True`,
 `lm_head=True`, unsupported shared calibration options, and any
-`layout_version` other than `affinequant-v2` or legacy `affinequant-v1` are
-rejected. New quantization defaults to `affinequant-v2`. Per-layer `dynamic`
+`layout_version` other than `affinequant-v1` are
+rejected. Per-layer `dynamic`
 overrides may only change `bits`. Block optimization keeps modules resident, so
 `offload_to_disk=True` is disabled with a warning.
 
@@ -213,6 +209,6 @@ overrides may only change `bits`. Block optimization keeps modules resident, so
   transform once per input batch and decodes output tiles on demand.
 * The method is weight-only. It does not quantize activations, and it is not
   claimed to be a W4A4 implementation.
-* `affinequant-v1` and `affinequant-v2` checkpoints are native to GPT-QModel and
+* `affinequant-v1` checkpoints are native to GPT-QModel and
   are not readable by Transformers, vLLM, or SGLang. Load them with
   `GPTQModel.load`; dense export is not provided.

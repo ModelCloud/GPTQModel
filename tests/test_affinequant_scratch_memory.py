@@ -385,7 +385,7 @@ def test_affinequant_diagonal_payload_bytes():
         bits=4,
         group_size=group_size,
         sym=False,
-        layout_version="affinequant-v2",
+        layout_version="affinequant-v1",
         use_matrix=False,
     )
     module = AffineQuantLinear(
@@ -400,17 +400,17 @@ def test_affinequant_diagonal_payload_bytes():
         dtype=torch.float32,
         backend=BACKEND.AFFINEQUANT_TORCH,
         format=FORMAT.AFFINEQUANT,
-        layout_version="affinequant-v2",
+        layout_version="affinequant-v1",
         use_matrix=False,
     )
     module.pack(linear=None, affinequant_result=result)
     payload = sum(tensor.numel() * tensor.element_size() for tensor in module.state_dict().values())
     expected = payload_bytes(out_features, in_features, group_size, 4, False)
     expected += in_features * 2 + in_features * 2 + out_features * 4
-    legacy = expected + (in_features * in_features - in_features) * 2
+    square_bytes = expected + (in_features * in_features - in_features) * 2
     assert module.aq_inverse.shape == (in_features,)
     assert payload == expected
-    assert legacy - payload == 33_546_240
+    assert square_bytes - payload == 33_546_240
 
 
 def _diagonal_forward_payload(device: torch.device, *, in_features=4096, out_features=512):
@@ -435,7 +435,7 @@ def _diagonal_forward_payload(device: torch.device, *, in_features=4096, out_fea
         bits=4,
         group_size=128,
         sym=False,
-        layout_version="affinequant-v2",
+        layout_version="affinequant-v1",
         use_matrix=False,
     )
     return result
@@ -454,7 +454,7 @@ def _make_diagonal_forward_module(device: torch.device, result):
         dtype=torch.float32,
         backend=BACKEND.AFFINEQUANT_TORCH,
         format=FORMAT.AFFINEQUANT,
-        layout_version="affinequant-v2",
+        layout_version="affinequant-v1",
         use_matrix=False,
     )
     module.pack(linear=None, affinequant_result=result)
