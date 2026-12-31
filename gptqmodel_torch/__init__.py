@@ -4,13 +4,52 @@
 # Contact: qubitium@modelcloud.ai, x.com/qubitium
 """Torch primitives shared by GPT-QModel quantizers and inference backends."""
 
+import importlib
+from typing import TYPE_CHECKING
 
-from .kv_codec import KVBitsConfig as KVBitsConfig
-from .kv_policy import KVCacheConfig as KVCacheConfig
-from .kv_policy import RadixConfig as RadixConfig
-from .kv_policy import SealKVConfig as SealKVConfig
-from .kv_policy import TurboQuantConfig as TurboQuantConfig
-from .paged_kv import CacheStats as CacheStats
+
+if TYPE_CHECKING:
+    from .kv_codec import KVBitsConfig as KVBitsConfig
+    from .kv_policy import KVCacheConfig as KVCacheConfig
+    from .kv_policy import RadixConfig as RadixConfig
+    from .kv_policy import SealKVConfig as SealKVConfig
+    from .kv_policy import TurboQuantConfig as TurboQuantConfig
+    from .paged_kv import CacheStats as CacheStats
+
+_LAZY_EXPORTS = {
+    "KVBitsConfig": (".kv_codec", "KVBitsConfig"),
+    "CacheStats": (".paged_kv", "CacheStats"),
+    "KVCacheConfig": (".kv_policy", "KVCacheConfig"),
+    "RadixConfig": (".kv_policy", "RadixConfig"),
+    "SealKVConfig": (".kv_policy", "SealKVConfig"),
+    "TurboQuantConfig": (".kv_policy", "TurboQuantConfig"),
+}
+
+__all__ = [
+    "KVBitsConfig",
+    "CacheStats",
+    "KVCacheConfig",
+    "RadixConfig",
+    "SealKVConfig",
+    "TurboQuantConfig",
+    "load_llama_checkpoint",
+    "load_checkpoint",
+    "load_tokenizer",
+    "supported_model_types",
+]
+
+
+def __getattr__(name: str):
+    if name in _LAZY_EXPORTS:
+        module_name, attr_name = _LAZY_EXPORTS[name]
+        value = getattr(importlib.import_module(module_name, __name__), attr_name)
+        globals()[name] = value
+        return value
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def __dir__():
+    return sorted(set(globals()) | set(__all__))
 
 
 def load_llama_checkpoint(src, *, device="cpu", dtype=None):
