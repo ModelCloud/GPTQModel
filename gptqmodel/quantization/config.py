@@ -10856,6 +10856,18 @@ class BaseQuantizeConfig(metaclass=QuantizeConfigMeta):
         external_exclusions: List[str] = []
         external_inclusions: Optional[List[str]] = None
 
+        # Only checkpoint input accepts the flat storage keys. A top-level
+        # value overrides its metadata counterpart without changing the input.
+        offload_keys = ("offload_to_disk", "offload_to_disk_path")
+        if any(name in quantize_cfg for name in offload_keys):
+            wire = dict(quantize_cfg)
+            meta = dict(wire.get(META_FIELD) or {})
+            for name in offload_keys:
+                if name in wire:
+                    meta[name] = wire.pop(name)
+            wire[META_FIELD] = meta
+            quantize_cfg = wire
+
         for key, val in quantize_cfg.items():
             key = key.lower()
 
