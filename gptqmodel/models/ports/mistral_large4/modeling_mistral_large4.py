@@ -24,9 +24,11 @@ from ..rope_parameters import yarn_apply_mscale
 from ..rotary import SPLIT_HALF, RotaryEmbedding
 from ..runtime import (
     ALL_ATTN_FUNCTIONS,
+    ALL_EXPERTS_FUNCTIONS,
     BaseModelOutputWithPooling,
     Cache,
     CacheLayerMixin,
+    ExpertsInterface,
     GenerationMixin,
     GradientCheckpointingLayer,
     ModelOutput,
@@ -183,7 +185,46 @@ class MistralLarge4Router(nn.Module):
         return logits, weights, order
 
 
-@use_experts_implementation
+def _prepare_mistral_large4_expert_routes(
+    experts: nn.Module, top_k_index: torch.Tensor, top_k_weights: torch.Tensor
+):
+    if top_k_index.numel() == 0:
+        return top_k_index, top_k_weights
+    if bool((top_k_index < 0).any()) or bool((top_k_index > experts.num_experts).any()):
+        raise ValueError("Invalid expert route")
+    padding = top_k_index == experts.num_experts
+    if not bool(padding.any()):
+        return top_k_index, top_k_weights
+    return (
+        top_k_index.masked_fill(padding, 0),
+        top_k_weights.masked_fill(padding, 0),
+    )
+
+
+def _validated_mistral_large4_experts_forward(implementation: str):
+    forward = ALL_EXPERTS_FUNCTIONS[implementation]
+
+    def _forward(self, hidden_states, top_k_index, top_k_weights):
+        top_k_index, top_k_weights = _prepare_mistral_large4_expert_routes(
+            self, top_k_index, top_k_weights
+        )
+        return forward(self, hidden_states, top_k_index, top_k_weights)
+
+    _forward.__name__ = f"{implementation}_validated_experts_forward"
+    return _forward
+
+
+class _MistralLarge4ExpertsInterface(ExpertsInterface):
+    _global_mapping = {
+        name: _validated_mistral_large4_experts_forward(name)
+        for name in ("batched_mm", "grouped_mm", "deepgemm", "sonicmoe")
+    }
+
+
+_MISTRAL_LARGE4_EXPERTS_FUNCTIONS = _MistralLarge4ExpertsInterface()
+
+
+@use_experts_implementation(experts_interface=_MISTRAL_LARGE4_EXPERTS_FUNCTIONS)
 class MistralLarge4Experts(nn.Module):
     def __init__(self, config: MistralLarge4TextConfig):
         super().__init__()
@@ -1237,10 +1278,6 @@ class MistralLarge4ModelBase(NativeModelBase):
     _keep_in_fp32_modules = ("indexer.weights_proj",)
     _keep_in_fp32_modules_strict = ("rotary_emb", "mlp.router.weight")
     checkpoint_basenames = CHECKPOINT_BASENAMES
-
-    @classmethod
-    def _can_set_experts_implementation(cls):
-        return False
 
     def save(self, *args, save_original_format=False, **kwargs):
         return super().save(*args, save_original_format=save_original_format, **kwargs)

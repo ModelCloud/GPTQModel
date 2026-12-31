@@ -1008,9 +1008,11 @@ def test_activation_checkpointing_recomputes_with_the_original_shared_attention(
     assert observed.cache is None
 
 
+@pytest.mark.parametrize("implementation", ["eager", "batched_mm", "grouped_mm"])
 @torch.no_grad()
-def test_routed_experts_skip_padding_and_preserve_slot_weights():
+def test_routed_experts_skip_padding_and_preserve_slot_weights(implementation):
     model = _fixture_model()
+    model.set_experts_implementation(implementation)
     experts = model.model.language_model.layers[1].mlp.experts
     rows = torch.linspace(-1, 1, steps=96).reshape(3, 32)
     routes = torch.tensor([[3, 0], [2, 4], [0, 3]])
