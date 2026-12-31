@@ -29,7 +29,7 @@ class OpenVLAQModel(BaseQModel):
     root. Only the language decoder is quantized; the vision stack keeps its
     native dtype, matching the reference OpenVLA inference path.
     """
-    TRAITS = frozenset()
+    TRAITS = frozenset({caps.TRAIT.VISION})
     SUPPORTS = caps.SDPA
 
 

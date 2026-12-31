@@ -70,7 +70,7 @@ class Apertus1p5TextQModel(ApertusQModel):
 
 class Apertus1p5QModel(BaseQModel):
     """Apertus 1.5 multimodal wrapper with an Apertus language backbone."""
-    TRAITS = frozenset()
+    TRAITS = frozenset({caps.TRAIT.VISION})
     SUPPORTS = caps.SDPA_FLEX | caps.CONDITIONAL_FLASH
 
 

@@ -11,7 +11,7 @@ from ..ports.dots_ocr.checkpoint import checkpoint_key_for_load
 
 
 class DotsOCRQModel(BaseQModel):
-    TRAITS = frozenset({caps.TRAIT.CAUSAL})
+    TRAITS = frozenset({caps.TRAIT.CAUSAL, caps.TRAIT.VISION})
     SUPPORTS = caps.SDPA
 
     loader = LocalModelLoader(

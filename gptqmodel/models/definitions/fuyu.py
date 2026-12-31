@@ -7,7 +7,7 @@ from .persimmon import PersimmonQModel
 
 
 class FuyuQModel(PersimmonQModel):
-    TRAITS = frozenset({caps.TRAIT.CAUSAL})
+    TRAITS = frozenset({caps.TRAIT.CAUSAL, caps.TRAIT.VISION})
     SUPPORTS = caps.SDPA_FLEX | caps.CONDITIONAL_FLASH
 
     loader = LocalModelLoader(

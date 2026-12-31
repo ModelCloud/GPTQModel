@@ -12,7 +12,7 @@ from .llava_next import LlavaNextQModel
 
 class Molmo2QModel(LlavaNextQModel):
     """Pack Molmo2's language decoder while keeping the visual path dense."""
-    TRAITS = frozenset()
+    TRAITS = frozenset({caps.TRAIT.VISION, caps.TRAIT.VIDEO})
     SUPPORTS = caps.SDPA
 
 

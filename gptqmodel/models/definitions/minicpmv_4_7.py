@@ -11,7 +11,7 @@ from .minicpmv_4_6 import MiniCPMV4_6QModel
 
 
 class MiniCPMV4_7QModel(MiniCPMV4_6QModel):
-    TRAITS = frozenset()
+    TRAITS = frozenset({caps.TRAIT.VISION, caps.TRAIT.VIDEO})
     SUPPORTS = caps.SDPA
 
     loader = LocalModelLoader(

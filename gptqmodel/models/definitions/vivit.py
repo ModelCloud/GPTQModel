@@ -11,7 +11,7 @@ from .vit import ViTQModel
 
 
 class VivitQModel(ViTQModel):
-    TRAITS = frozenset()
+    TRAITS = frozenset({caps.TRAIT.VISION, caps.TRAIT.VIDEO})
     SUPPORTS = caps.SDPA
 
     loader = LocalModelLoader(

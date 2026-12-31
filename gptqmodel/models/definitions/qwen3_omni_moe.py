@@ -49,7 +49,7 @@ _THINKER_LAYER_MODULES = {
 
 
 class Qwen3OmniMoeGPTQ(DeepStackReplayMixin, OmniThinkerCheckpointLayoutMixin, BaseQModel):
-    TRAITS = frozenset({caps.TRAIT.MOE})
+    TRAITS = frozenset({caps.TRAIT.MOE, caps.TRAIT.VISION})
     SUPPORTS = caps.SDPA_FLEX | caps.CONDITIONAL_FLASH
 
     fusable = FusableConfig("qwen3_omni_moe").merge(LlamaFusableConfig(), profiles=("qkv",))

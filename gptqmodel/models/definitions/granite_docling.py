@@ -9,7 +9,7 @@ from .base_qwen3_vl import DeepStackReplayMixin
 
 
 class GraniteDoclingQModel(DeepStackReplayMixin, BaseQModel):
-    TRAITS = frozenset()
+    TRAITS = frozenset({caps.TRAIT.VISION})
     SUPPORTS = caps.SDPA
 
     loader = LocalModelLoader(

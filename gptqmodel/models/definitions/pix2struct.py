@@ -11,7 +11,7 @@ from .t5 import T5QModel
 
 
 class Pix2StructQModel(T5QModel):
-    TRAITS = frozenset()
+    TRAITS = frozenset({caps.TRAIT.VISION})
     SUPPORTS = caps.SDPA
 
     loader = LocalModelLoader(

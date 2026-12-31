@@ -13,7 +13,7 @@ from ..moe_lifecycle import GateUpDownMoELifecycleHooks
 
 class InternS2PreviewQModel(BaseQModel):
 
-    TRAITS = frozenset({caps.TRAIT.MOE})
+    TRAITS = frozenset({caps.TRAIT.MOE, caps.TRAIT.VISION})
     SUPPORTS = caps.SDPA_FLEX | caps.FLASH
 
     loader = LocalModelLoader(

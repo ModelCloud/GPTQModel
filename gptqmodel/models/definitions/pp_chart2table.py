@@ -9,7 +9,7 @@ from .native_media_decoders import GotOcr2QModel
 
 
 class PPChart2TableQModel(GotOcr2QModel):
-    TRAITS = frozenset()
+    TRAITS = frozenset({caps.TRAIT.VISION})
     SUPPORTS = caps.SDPA | caps.CONDITIONAL_FLASH
 
     modality = [MODALITY.IMAGE_TO_TEXT]

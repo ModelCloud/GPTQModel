@@ -10,7 +10,7 @@ from .llava_next import LlavaNextQModel, checkpoint_key
 
 
 class LlavaOnevisionQModel(LlavaNextQModel):
-    TRAITS = frozenset()
+    TRAITS = frozenset({caps.TRAIT.VISION, caps.TRAIT.VIDEO})
     SUPPORTS = caps.SDPA | caps.CONDITIONAL_FLASH
 
     loader = LocalModelLoader(

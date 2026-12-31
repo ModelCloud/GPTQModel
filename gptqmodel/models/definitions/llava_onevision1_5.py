@@ -8,7 +8,7 @@ from ..local import LocalModelLoader
 
 
 class LlavaOnevision15QModel(BaseQModel):
-    TRAITS = frozenset()
+    TRAITS = frozenset({caps.TRAIT.VISION})
     SUPPORTS = caps.SDPA
 
     lazy_checkpoint_aliases = (

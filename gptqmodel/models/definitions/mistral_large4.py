@@ -54,7 +54,7 @@ _MODULE_TREE = [
 
 class MistralLarge4QModel(BaseQModel):
     """Mistral Large 4 multimodal MLA/MoE model."""
-    TRAITS = frozenset({caps.TRAIT.MOE})
+    TRAITS = frozenset({caps.TRAIT.MOE, caps.TRAIT.VISION})
     SUPPORTS = caps.SDPA
 
 

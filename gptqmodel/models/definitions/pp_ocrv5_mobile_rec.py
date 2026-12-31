@@ -11,7 +11,7 @@ from ..ports.pp_ocrv5_mobile_rec.checkpoint import checkpoint_key
 
 
 class PPOCRV5MobileRecQModel(BaseQModel):
-    TRAITS = frozenset()
+    TRAITS = frozenset({caps.TRAIT.VISION})
     SUPPORTS = caps.SDPA
 
     loader = LocalModelLoader(

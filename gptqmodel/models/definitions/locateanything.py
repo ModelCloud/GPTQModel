@@ -20,7 +20,7 @@ from ._vlm_calibration import prepare_vlm_calibration_dataset
 
 class LocateAnythingQModel(BaseQModel):
     """Quantize LocateAnything's Qwen decoder while keeping its vision path dense."""
-    TRAITS = frozenset()
+    TRAITS = frozenset({caps.TRAIT.VISION})
     SUPPORTS = caps.SDPA
 
 

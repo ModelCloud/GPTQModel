@@ -32,7 +32,7 @@ def checkpoint_key_for_load(name):
 
 
 class NemotronParseQModel(BaseQModel):
-    TRAITS = frozenset()
+    TRAITS = frozenset({caps.TRAIT.VISION})
     SUPPORTS = caps.SDPA
 
     loader = LocalModelLoader(

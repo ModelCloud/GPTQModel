@@ -7,7 +7,7 @@ from .aria_text import AriaTextQModel
 
 
 class AriaQModel(AriaTextQModel):
-    TRAITS = frozenset({caps.TRAIT.MOE})
+    TRAITS = frozenset({caps.TRAIT.MOE, caps.TRAIT.VISION})
     SUPPORTS = caps.SDPA | caps.CONDITIONAL_FLASH
 
     loader = LocalModelLoader(

@@ -28,7 +28,7 @@ if TYPE_CHECKING:
 
 
 class DeepSeekVLV2QModel(BaseQModel):
-    TRAITS = frozenset({caps.TRAIT.MOE, caps.TRAIT.CAUSAL})
+    TRAITS = frozenset({caps.TRAIT.MOE, caps.TRAIT.CAUSAL, caps.TRAIT.VISION})
     SUPPORTS = caps.SDPA
 
     awq_groups_from_tree_order = True

@@ -20,7 +20,7 @@ from ._vlm_calibration import prepare_vlm_calibration_dataset
 
 
 class OvisQModel(BaseQModel):
-    TRAITS = frozenset()
+    TRAITS = frozenset({caps.TRAIT.VISION})
     SUPPORTS = caps.SDPA
 
     loader = LocalModelLoader(

@@ -25,7 +25,7 @@ def checkpoint_key_for_load(name):
 
 
 class Phi3VQModel(Phi3QModel):
-    TRAITS = frozenset({caps.TRAIT.CAUSAL})
+    TRAITS = frozenset({caps.TRAIT.CAUSAL, caps.TRAIT.VISION})
     SUPPORTS = caps.SDPA_FLEX | caps.CONDITIONAL_FLASH
 
     loader = LocalModelLoader(

@@ -51,7 +51,7 @@ class StepRoboticsLocalModelLoader(LocalModelLoader):
 
 class StepRoboticsQModel(BaseQModel):
     """Step3-VL-10B multimodal model with a dense Qwen3 text decoder."""
-    TRAITS = frozenset({caps.TRAIT.CAUSAL})
+    TRAITS = frozenset({caps.TRAIT.CAUSAL, caps.TRAIT.VISION})
     SUPPORTS = caps.EAGER
 
 

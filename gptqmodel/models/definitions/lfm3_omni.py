@@ -24,7 +24,7 @@ class LFM3OmniQModel(LFM3QModel):
     (`model.language_model.*`, `model.audio_encoder.*`, `model.vision_tower.*`,
     `model.depth_decoder.*`, ...), so no HF conversion map is needed.
     """
-    TRAITS = frozenset()
+    TRAITS = frozenset({caps.TRAIT.VISION})
     SUPPORTS = caps.SDPA_FLEX | caps.CONDITIONAL_FLASH
 
 

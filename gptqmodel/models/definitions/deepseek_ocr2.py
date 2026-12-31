@@ -15,7 +15,7 @@ from ._vlm_calibration import prepare_vlm_calibration_dataset
 
 
 class DeepSeekOCR2QModel(BaseQModel):
-    TRAITS = frozenset({caps.TRAIT.MOE})
+    TRAITS = frozenset({caps.TRAIT.MOE, caps.TRAIT.VISION})
     SUPPORTS = caps.SDPA
 
     fusable = FusableConfig("deepseek_ocr2").merge(LlamaFusableConfig(), profiles=("qkv",))

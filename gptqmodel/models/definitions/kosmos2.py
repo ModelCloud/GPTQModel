@@ -14,7 +14,7 @@ from ._vlm_calibration import finalize_conversation_batches, pop_conversation_ca
 
 
 class Kosmos2QModel(BaseQModel):
-    TRAITS = frozenset()
+    TRAITS = frozenset({caps.TRAIT.VISION})
     SUPPORTS = caps.SDPA
 
     loader = LocalModelLoader(

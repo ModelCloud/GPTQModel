@@ -16,7 +16,7 @@ from ._vlm_calibration import prepare_vlm_calibration_dataset
 
 class InternS1QModel(BaseQModel):
 
-    TRAITS = frozenset({caps.TRAIT.MOE})
+    TRAITS = frozenset({caps.TRAIT.MOE, caps.TRAIT.VISION})
     SUPPORTS = caps.SDPA_FLEX | caps.FLASH
 
     loader = LocalModelLoader(

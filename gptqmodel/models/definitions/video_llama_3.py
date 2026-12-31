@@ -11,7 +11,7 @@ from .llava_next import LlavaNextQModel
 
 class VideoLlama3QModel(LlavaNextQModel):
     """Quantize Qwen2 language projections with image and video calibration."""
-    TRAITS = frozenset()
+    TRAITS = frozenset({caps.TRAIT.VISION, caps.TRAIT.VIDEO})
     SUPPORTS = caps.SDPA
 
 

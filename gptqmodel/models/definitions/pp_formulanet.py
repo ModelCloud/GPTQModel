@@ -12,7 +12,7 @@ from .mbart import MBartTranslationQModel
 
 
 class PPFormulaNetQModel(BaseQModel):
-    TRAITS = frozenset()
+    TRAITS = frozenset({caps.TRAIT.VISION})
     SUPPORTS = caps.SDPA
 
     loader = LocalModelLoader(

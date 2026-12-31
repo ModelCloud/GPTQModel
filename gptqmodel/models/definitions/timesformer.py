@@ -13,7 +13,7 @@ from .vit import ViTQModel
 
 
 class TimesformerQModel(ViTQModel):
-    TRAITS = frozenset()
+    TRAITS = frozenset({caps.TRAIT.VISION, caps.TRAIT.VIDEO})
     SUPPORTS = caps.SDPA
 
     loader = LocalModelLoader(
@@ -38,6 +38,9 @@ class TimesformerQModel(ViTQModel):
 
 
 class TimesformerFeaturesQModel(TimesformerQModel):
+    TRAITS = frozenset({caps.TRAIT.VISION, caps.TRAIT.VIDEO})
+    SUPPORTS = caps.SDPA
+
     loader = replace(
         TimesformerQModel.loader,
         model_class="gptqmodel.models.ports.timesformer.modeling.TimesformerModel",

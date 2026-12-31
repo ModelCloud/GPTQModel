@@ -13,7 +13,7 @@ from .llama import LlamaQModel
 
 
 class SmolVLMQModel(BaseQModel):
-    TRAITS = frozenset()
+    TRAITS = frozenset({caps.TRAIT.VISION})
     SUPPORTS = caps.SDPA_FLEX | caps.CONDITIONAL_FLASH
 
     fusable = FusableConfig("smolvlm").merge(LlamaQModel.fusable)

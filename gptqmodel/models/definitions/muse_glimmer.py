@@ -17,7 +17,7 @@ from ..local import LocalModelLoader
 
 
 class MuseGlimmerQModel(BaseQModel):
-    TRAITS = frozenset()
+    TRAITS = frozenset({caps.TRAIT.VISION})
     SUPPORTS = caps.SDPA_FLEX | caps.FLASH
 
     fusable = FusableConfig("muse_glimmer").merge(LlamaFusableConfig())

@@ -116,7 +116,7 @@ _MODULE_TREE = [
 
 class Step3p7QModel(BaseQModel):
     """Quantize language projections and expert linears; keep vision dense."""
-    TRAITS = frozenset({caps.TRAIT.MOE})
+    TRAITS = frozenset({caps.TRAIT.MOE, caps.TRAIT.VISION})
     SUPPORTS = caps.EAGER
 
 

@@ -11,7 +11,7 @@ from ..ports.superglue.checkpoint import checkpoint_key
 
 
 class SuperGlueQModel(BaseQModel):
-    TRAITS = frozenset()
+    TRAITS = frozenset({caps.TRAIT.VISION})
     SUPPORTS = caps.EAGER
 
     loader = LocalModelLoader(

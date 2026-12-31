@@ -11,7 +11,7 @@ from .segformer import SegformerQModel
 
 
 class GLPNQModel(SegformerQModel):
-    TRAITS = frozenset()
+    TRAITS = frozenset({caps.TRAIT.VISION})
     SUPPORTS = caps.SDPA
 
     loader = LocalModelLoader(

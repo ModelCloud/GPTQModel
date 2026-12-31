@@ -13,7 +13,7 @@ from .vit import ViTQModel
 
 
 class VideoMAEQModel(ViTQModel):
-    TRAITS = frozenset()
+    TRAITS = frozenset({caps.TRAIT.VISION, caps.TRAIT.VIDEO})
     SUPPORTS = caps.SDPA
 
     loader = LocalModelLoader(
@@ -30,7 +30,7 @@ class VideoMAEQModel(ViTQModel):
 
 
 class VideoMAEPreTrainingQModel(VideoMAEQModel):
-    TRAITS = frozenset({caps.TRAIT.VISION})
+    TRAITS = frozenset({caps.TRAIT.VISION, caps.TRAIT.VIDEO})
     SUPPORTS = caps.SDPA
 
     loader = replace(

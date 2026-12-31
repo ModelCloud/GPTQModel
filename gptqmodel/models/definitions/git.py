@@ -8,7 +8,7 @@ from .bert_decoders import BERT_ROBERTA_CHECKPOINT_ALIASES
 
 
 class GitQModel(BaseQModel):
-    TRAITS = frozenset({caps.TRAIT.CAUSAL})
+    TRAITS = frozenset({caps.TRAIT.CAUSAL, caps.TRAIT.VISION})
     SUPPORTS = caps.SDPA
 
     loader = LocalModelLoader(

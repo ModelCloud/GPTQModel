@@ -19,7 +19,7 @@ def checkpoint_key(name):
 
 
 class LlavaNextVideoQModel(LlavaNextQModel):
-    TRAITS = frozenset({caps.TRAIT.VISION})
+    TRAITS = frozenset({caps.TRAIT.VISION, caps.TRAIT.VIDEO})
     SUPPORTS = caps.SDPA | caps.CONDITIONAL_FLASH
 
     loader = LocalModelLoader(

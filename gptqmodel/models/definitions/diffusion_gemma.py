@@ -194,7 +194,7 @@ def _refresh_tied_weight_metadata(
 
 class DiffusionGemmaQModel(BaseQModel):
     """Quantization definition for native Transformers DiffusionGemma checkpoints."""
-    TRAITS = frozenset()
+    TRAITS = frozenset({caps.TRAIT.VISION})
     SUPPORTS = caps.SDPA_FLEX | caps.FLASH
 
     fusable = FusableConfig("diffusion_gemma").merge(LlamaFusableConfig(), profiles=("gate_up",))

@@ -117,7 +117,7 @@ class Inkling2LoopQModel(LoopedLayerCaptureMixin, BaseQModel):
       W4A16/W8A16 kernels, and the dense bf16 weight is materialized only when
       the quantization processor packs that module.
     """
-    TRAITS = frozenset({caps.TRAIT.MOE})
+    TRAITS = frozenset({caps.TRAIT.MOE, caps.TRAIT.VISION})
     SUPPORTS = caps.EAGER
 
 

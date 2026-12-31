@@ -12,7 +12,7 @@ from .mbart import MBartTranslationQModel
 
 
 class DonutQModel(BaseQModel):
-    TRAITS = frozenset()
+    TRAITS = frozenset({caps.TRAIT.VISION})
     SUPPORTS = caps.SDPA
 
     loader = LocalModelLoader(

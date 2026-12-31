@@ -28,7 +28,7 @@ if TYPE_CHECKING:
 
 
 class MiniCPMVQModel(BaseQModel):
-    TRAITS = frozenset()
+    TRAITS = frozenset({caps.TRAIT.VISION})
     SUPPORTS = caps.SDPA
 
     loader = LocalModelLoader(

@@ -16,7 +16,7 @@ from .qwen3_5 import Qwen3_5QModel
 
 
 class MiniCPMV4_6QModel(BaseQModel):
-    TRAITS = frozenset()
+    TRAITS = frozenset({caps.TRAIT.VISION})
     SUPPORTS = caps.SDPA
 
     fusable = FusableConfig("minicpmv4_6").merge(Qwen3_5QModel.fusable)

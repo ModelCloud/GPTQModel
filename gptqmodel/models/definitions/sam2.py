@@ -10,7 +10,7 @@ from .vit import ViTQModel
 
 
 class Sam2QModel(ViTQModel):
-    TRAITS = frozenset()
+    TRAITS = frozenset({caps.TRAIT.VISION})
     SUPPORTS = caps.SDPA
 
     modality = [MODALITY.INSTANCE_SEGMENTATION]

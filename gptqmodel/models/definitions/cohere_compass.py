@@ -30,7 +30,7 @@ class CohereCompassQModel(BaseQModel):
     The vision tower stays in its native dtype. Quantization targets the text
     decoder, whose attention and MLP consume the same normalized layer input.
     """
-    TRAITS = frozenset()
+    TRAITS = frozenset({caps.TRAIT.VISION})
     SUPPORTS = caps.SDPA_FLEX | caps.FLASH
 
     fusable = FusableConfig("cohere_compass").merge(LlamaFusableConfig())

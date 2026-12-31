@@ -10,7 +10,7 @@ from .swin import SwinQModel
 
 
 class Mask2FormerQModel(SwinQModel):
-    TRAITS = frozenset()
+    TRAITS = frozenset({caps.TRAIT.VISION})
     SUPPORTS = caps.SDPA
 
     loader = LocalModelLoader(

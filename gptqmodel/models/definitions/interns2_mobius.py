@@ -52,7 +52,7 @@ _VISION_MODULES = {
 
 
 class InternS2MobiusQModel(BaseQwen3VLGPTQ):
-    TRAITS = frozenset()
+    TRAITS = frozenset({caps.TRAIT.VISION, caps.TRAIT.VIDEO})
     SUPPORTS = caps.SDPA_FLEX | caps.FLASH
 
     loader = LocalModelLoader(

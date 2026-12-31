@@ -23,7 +23,7 @@ from ..local import LocalModelLoader
 
 
 class DeepSeekV41FlashQModel(BaseQModel):
-    TRAITS = frozenset({caps.TRAIT.CAUSAL})
+    TRAITS = frozenset({caps.TRAIT.CAUSAL, caps.TRAIT.VISION})
     SUPPORTS = caps.EAGER
 
     owns_weight_dtypes = True

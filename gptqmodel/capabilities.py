@@ -13,6 +13,7 @@ class TRAIT(str, Enum):
     ROPE = "rope"
     SSM = "ssm"
     VISION = "vision"
+    VIDEO = "video"
     AUDIO = "audio"
     MLA = "mla"
 

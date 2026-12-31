@@ -9,7 +9,7 @@ from ._vlm_calibration import prepare_vlm_calibration_dataset
 
 
 class _MediaDecoder(BaseQModel):
-    TRAITS = frozenset()
+    TRAITS = frozenset({caps.TRAIT.VISION})
     SUPPORTS = frozenset()
 
     modality = [MODALITY.TEXT, MODALITY.IMAGE_TO_TEXT]

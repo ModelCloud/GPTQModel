@@ -10,7 +10,7 @@ from .vit import ViTQModel
 
 
 class VitPoseQModel(ViTQModel):
-    TRAITS = frozenset()
+    TRAITS = frozenset({caps.TRAIT.VISION})
     SUPPORTS = caps.SDPA
 
     # Per-dataset projections can see no calibration rows. Only pack the shared MLP and attention.

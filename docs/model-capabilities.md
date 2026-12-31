@@ -11,10 +11,10 @@ A dash means no declaration. These are architecture defaults, not hardware test 
 | agnes | - | Y | Y | ? | ? | ? | - | - | - | - |
 | altclip | - | Y | Y | ? | ? | ? | Y | - | - | - |
 | apertus | causal | Y | Y | Y | Y | Y | Y | - | - | - |
-| apertus1p5 | - | Y | Y | ? | ? | ? | Y | - | - | - |
+| apertus1p5 | vision | Y | Y | ? | ? | ? | Y | - | - | - |
 | apertus1p5_text | causal | Y | Y | ? | ? | ? | Y | - | - | - |
 | arcee | causal | Y | Y | ? | ? | ? | Y | - | - | - |
-| aria | moe | Y | Y | ? | ? | ? | - | - | - | - |
+| aria | moe, vision | Y | Y | ? | ? | ? | - | - | - | - |
 | aria_text | causal, moe | Y | Y | ? | ? | ? | Y | - | - | - |
 | audio-spectrogram-transformer | audio | Y | Y | - | - | - | - | - | - | - |
 | audioflamingo3 | audio | Y | Y | - | - | - | - | - | - | - |
@@ -35,7 +35,7 @@ A dash means no declaration. These are architecture defaults, not hardware test 
 | bitnet | causal | Y | Y | - | - | - | - | - | - | - |
 | blenderbot | causal | Y | Y | ? | ? | ? | Y | - | - | - |
 | blenderbot-small | causal | Y | Y | ? | ? | ? | Y | - | - | - |
-| blip | - | Y | - | - | - | - | - | - | - | - |
+| blip | vision | Y | - | - | - | - | - | - | - | - |
 | blip-2 | - | Y | Y | - | - | - | - | - | - | - |
 | bloom | causal | Y | - | - | - | - | - | - | - | - |
 | blt | causal | Y | Y | - | - | - | - | - | - | - |
@@ -55,7 +55,7 @@ A dash means no declaration. These are architecture defaults, not hardware test 
 | cohere2 | causal, dense, rope | Y | Y | ? | ? | ? | Y | - | - | - |
 | cohere2_moe | causal, moe | Y | Y | ? | ? | ? | Y | - | - | - |
 | cohere_asr_v2 | - | Y | - | - | - | - | - | - | - | - |
-| cohere_compass | - | Y | Y | Y | Y | Y | Y | - | - | - |
+| cohere_compass | vision | Y | Y | Y | Y | Y | Y | - | - | - |
 | cohere_compass_text | causal | Y | Y | Y | Y | Y | Y | - | - | - |
 | conditional_detr | vision | Y | Y | - | - | - | - | - | - | - |
 | convnext | vision | - | - | - | - | - | - | - | - | - |
@@ -72,34 +72,34 @@ A dash means no declaration. These are architecture defaults, not hardware test 
 | dbrx | causal | Y | Y | Y | Y | Y | Y | - | - | - |
 | deci | causal | Y | Y | - | - | - | - | - | - | - |
 | decision_transformer | - | Y | Y | - | - | - | - | - | - | - |
-| deepseek_ocr2 | moe | Y | Y | - | - | - | - | - | - | - |
+| deepseek_ocr2 | moe, vision | Y | Y | - | - | - | - | - | - | - |
 | deepseek_v2 | causal, mla, moe | Y | Y | ? | ? | ? | Y | - | - | - |
 | deepseek_v3 | causal, mla, moe | Y | Y | ? | ? | ? | Y | - | - | - |
 | deepseek_v32 | causal, mla, moe | Y | Y | ? | ? | ? | Y | - | - | - |
 | deepseek_v4 | causal, moe | Y | - | - | - | - | - | - | - | - |
-| deepseek_v41 | causal | Y | - | - | - | - | - | - | - | - |
+| deepseek_v41 | causal, vision | Y | - | - | - | - | - | - | - | - |
 | deepseek_vl | vision | Y | Y | ? | ? | ? | - | - | - | - |
 | deepseek_vl_hybrid | - | Y | Y | - | - | - | - | - | - | - |
-| deepseek_vl_v2 | causal, moe | Y | Y | - | - | - | - | - | - | - |
+| deepseek_vl_v2 | causal, moe, vision | Y | Y | - | - | - | - | - | - | - |
 | deformable_detr | vision | Y | Y | - | - | - | - | - | - | - |
 | deimv2 | vision | Y | Y | - | - | - | - | - | - | - |
 | deit | vision | Y | Y | - | - | - | - | - | - | - |
-| depth_anything | - | Y | Y | - | - | - | - | - | - | - |
+| depth_anything | vision | Y | Y | - | - | - | - | - | - | - |
 | detr | vision | Y | Y | - | - | - | - | - | - | - |
 | diffllama | causal | Y | Y | - | - | - | - | - | - | - |
-| diffusion_gemma | - | Y | Y | Y | Y | Y | Y | - | - | - |
+| diffusion_gemma | vision | Y | Y | Y | Y | Y | Y | - | - | - |
 | dinov2 | - | Y | Y | - | - | - | - | - | - | - |
 | dinov2_with_registers | - | Y | Y | - | - | - | - | - | - | - |
 | dinov3_convnext | - | Y | - | - | - | - | - | - | - | - |
 | dinov3_vit | - | Y | Y | - | - | - | - | - | - | - |
 | doge | causal | Y | Y | - | - | - | Y | - | - | - |
-| donut | - | Y | Y | - | - | - | - | - | - | - |
+| donut | vision | Y | Y | - | - | - | - | - | - | - |
 | dory | causal | Y | Y | - | - | - | - | - | - | - |
 | dots1 | causal, moe | Y | Y | Y | Y | Y | Y | - | - | - |
 | dots3_note | causal, moe | Y | Y | - | - | - | - | - | - | - |
 | dots3_note_text | causal, moe | Y | Y | - | - | - | - | - | - | - |
-| dots_ocr | causal | Y | Y | - | - | - | - | - | - | - |
-| dpt | - | Y | Y | - | - | - | - | - | - | - |
+| dots_ocr | causal, vision | Y | Y | - | - | - | - | - | - | - |
+| dpt | vision | Y | Y | - | - | - | - | - | - | - |
 | dream | - | Y | Y | - | - | - | - | - | - | - |
 | electra | causal | Y | Y | - | - | - | - | - | - | - |
 | emu3_text_model | causal | Y | Y | ? | ? | ? | Y | - | - | - |
@@ -122,11 +122,11 @@ A dash means no declaration. These are architecture defaults, not hardware test 
 | flava | - | Y | - | - | - | - | - | - | - | - |
 | flex_olmo | causal, moe | Y | Y | ? | ? | ? | Y | - | - | - |
 | flint | causal, moe | Y | - | Y | Y | Y | Y | - | - | - |
-| florence2 | - | Y | Y | - | - | - | - | - | - | - |
+| florence2 | vision | Y | Y | - | - | - | - | - | - | - |
 | focalnet | vision | - | - | - | - | - | - | - | - | - |
 | fsmt | - | Y | Y | - | - | - | Y | - | - | - |
 | fun_asr_nano | - | Y | Y | - | - | - | - | - | - | - |
-| fuyu | causal | Y | Y | ? | ? | ? | Y | - | - | - |
+| fuyu | causal, vision | Y | Y | ? | ? | ? | Y | - | - | - |
 | gemma | causal, dense, rope | Y | Y | Y | Y | Y | Y | - | - | - |
 | gemma2 | causal, dense, rope | Y | - | Y | Y | Y | Y | - | - | - |
 | gemma3 | vision | Y | Y | - | - | - | Y | - | - | - |
@@ -141,7 +141,7 @@ A dash means no declaration. These are architecture defaults, not hardware test 
 | gemma4_unified_text | causal | Y | Y | Y | Y | Y | Y | - | - | - |
 | gigachat3_5 | causal, moe | Y | Y | Y | Y | Y | Y | - | - | - |
 | gigachat4 | causal, moe | Y | Y | - | - | - | Y | - | - | - |
-| git | causal | Y | Y | - | - | - | - | - | - | - |
+| git | causal, vision | Y | Y | - | - | - | - | - | - | - |
 | glm | causal | Y | Y | Y | Y | Y | Y | - | - | - |
 | glm4 | causal | Y | Y | ? | ? | ? | Y | - | - | - |
 | glm4_moe | causal, moe | Y | Y | Y | Y | Y | Y | - | - | - |
@@ -153,7 +153,7 @@ A dash means no declaration. These are architecture defaults, not hardware test 
 | glm_moe_dsa | causal, moe | Y | Y | - | - | - | - | - | - | - |
 | glm_ocr | - | Y | Y | ? | ? | ? | Y | - | - | - |
 | glmasr | - | Y | Y | Y | Y | Y | - | - | - | - |
-| glpn | - | Y | Y | - | - | - | - | - | - | - |
+| glpn | vision | Y | Y | - | - | - | - | - | - | - |
 | got_ocr2 | - | Y | Y | ? | ? | ? | - | - | - | - |
 | gpt-sw3 | - | Y | Y | Y | Y | Y | - | - | - | - |
 | gpt2 | - | Y | Y | Y | Y | Y | - | - | - | - |
@@ -166,7 +166,7 @@ A dash means no declaration. These are architecture defaults, not hardware test 
 | gptj | causal | Y | Y | Y | Y | Y | Y | - | - | - |
 | granite | causal, dense, rope | Y | Y | Y | Y | Y | Y | - | - | - |
 | granite4_vision | - | Y | Y | - | - | - | - | - | - | - |
-| granite_docling | - | Y | Y | - | - | - | - | - | - | - |
+| granite_docling | vision | Y | Y | - | - | - | - | - | - | - |
 | granite_speech | audio | Y | Y | - | - | - | - | - | - | - |
 | granite_speech5_ctc | audio | Y | Y | - | - | - | - | - | - | - |
 | granite_speech_plus | audio | Y | Y | - | - | - | - | - | - | - |
@@ -190,28 +190,28 @@ A dash means no declaration. These are architecture defaults, not hardware test 
 | hy_v4_vl | moe, vision | Y | - | - | - | - | - | - | - | - |
 | hymba | causal, moe | Y | Y | - | - | - | - | - | - | - |
 | hyperclovax | causal | Y | Y | ? | ? | ? | Y | - | - | - |
-| hyperclovax_vision_v2 | - | Y | Y | - | - | - | - | - | - | - |
-| idefics | - | Y | Y | - | - | - | - | - | - | - |
+| hyperclovax_vision_v2 | video, vision | Y | Y | - | - | - | - | - | - | - |
+| idefics | vision | Y | Y | - | - | - | - | - | - | - |
 | idefics2 | - | Y | Y | Y | Y | Y | Y | - | - | - |
 | idefics3 | - | Y | Y | ? | ? | ? | Y | - | - | - |
 | ijepa | - | Y | Y | - | - | - | - | - | - | - |
 | inkling2 | moe | Y | - | - | - | - | - | - | - | - |
-| inkling2_loop | moe | Y | - | - | - | - | - | - | - | - |
+| inkling2_loop | moe, vision | Y | - | - | - | - | - | - | - | - |
 | inkling2_loop_text | causal, moe | Y | - | - | - | - | - | - | - | - |
 | inkling2_text | causal, moe | Y | - | - | - | - | - | - | - | - |
-| inkling_mm_model | moe | Y | Y | Y | Y | Y | Y | - | - | - |
+| inkling_mm_model | moe, vision | Y | Y | Y | Y | Y | Y | - | - | - |
 | inkling_text | causal, moe | Y | Y | Y | Y | Y | Y | - | - | - |
 | instella | causal | Y | Y | - | - | - | - | - | - | - |
 | instructblip | - | Y | Y | - | - | - | - | - | - | - |
 | instructblipvideo | - | Y | Y | - | - | - | - | - | - | - |
-| intern_s2_preview | moe | Y | Y | Y | Y | Y | Y | - | - | - |
+| intern_s2_preview | moe, vision | Y | Y | Y | Y | Y | Y | - | - | - |
 | internlm | causal | Y | Y | - | - | - | - | - | - | - |
 | internlm2 | causal | Y | Y | - | - | - | - | - | - | - |
 | internlm3 | causal | Y | Y | Y | Y | Y | Y | - | - | - |
-| interns1 | moe | Y | Y | Y | Y | Y | Y | - | - | - |
-| interns2_mobius | - | Y | Y | Y | Y | Y | Y | - | - | - |
+| interns1 | moe, vision | Y | Y | Y | Y | Y | Y | - | - | - |
+| interns2_mobius | video, vision | Y | Y | Y | Y | Y | Y | - | - | - |
 | internvl | vision | Y | Y | Y | Y | Y | Y | - | - | - |
-| internvl_chat | - | Y | - | - | - | - | - | - | - | - |
+| internvl_chat | vision | Y | - | - | - | - | - | - | - | - |
 | iquest_q1 | causal, moe | Y | - | - | - | - | - | - | - | - |
 | iquestcoder | causal | Y | Y | Y | Y | Y | Y | - | - | - |
 | iquestloopcoder | causal | Y | Y | - | - | - | - | - | - | - |
@@ -230,7 +230,7 @@ A dash means no declaration. These are architecture defaults, not hardware test 
 | klear | causal, moe | Y | Y | - | - | - | - | - | - | - |
 | kolibri1 | causal, moe | Y | Y | ? | ? | ? | Y | - | - | - |
 | kolibri1_1 | causal, moe | Y | Y | - | - | - | - | - | - | - |
-| kosmos-2 | - | Y | Y | - | - | - | - | - | - | - |
+| kosmos-2 | vision | Y | Y | - | - | - | - | - | - | - |
 | kosmos-2.5 | - | Y | Y | - | - | - | - | - | - | - |
 | kyutai_speech_to_text | audio | Y | Y | ? | ? | ? | Y | - | - | - |
 | laguna | causal, moe | Y | Y | ? | ? | ? | Y | - | - | - |
@@ -244,9 +244,9 @@ A dash means no declaration. These are architecture defaults, not hardware test 
 | lfm2_moe | causal, moe | Y | Y | ? | ? | ? | Y | - | - | - |
 | lfm2_vl | vision | Y | Y | ? | ? | ? | Y | - | - | - |
 | lfm3 | causal | Y | Y | ? | ? | ? | Y | - | - | - |
-| lfm3_omni | - | Y | Y | ? | ? | ? | Y | - | - | - |
+| lfm3_omni | vision | Y | Y | ? | ? | ? | Y | - | - | - |
 | lfm3_vl | vision | Y | Y | Y | Y | Y | Y | - | - | - |
-| lightglue | - | Y | Y | - | - | - | - | - | - | - |
+| lightglue | vision | Y | Y | - | - | - | - | - | - | - |
 | lighton_ocr | - | Y | Y | ? | ? | ? | Y | - | - | - |
 | llada2_moe | moe | Y | Y | - | - | - | - | - | - | - |
 | llama | causal, dense, rope | Y | Y | Y | Y | Y | Y | Y | Y | Y |
@@ -254,11 +254,11 @@ A dash means no declaration. These are architecture defaults, not hardware test 
 | llama4_text | causal, moe | Y | Y | Y | Y | Y | Y | - | - | - |
 | llava | vision | Y | Y | ? | ? | ? | - | - | - | - |
 | llava_next | vision | Y | Y | ? | ? | ? | - | - | - | - |
-| llava_next_video | vision | Y | Y | ? | ? | ? | - | - | - | - |
-| llava_onevision | - | Y | Y | ? | ? | ? | - | - | - | - |
-| llava_onevision1_5 | - | Y | Y | - | - | - | - | - | - | - |
-| llava_qwen2 | causal | Y | Y | ? | ? | ? | Y | - | - | - |
-| locateanything | - | Y | Y | - | - | - | - | - | - | - |
+| llava_next_video | video, vision | Y | Y | ? | ? | ? | - | - | - | - |
+| llava_onevision | video, vision | Y | Y | ? | ? | ? | - | - | - | - |
+| llava_onevision1_5 | vision | Y | Y | - | - | - | - | - | - | - |
+| llava_qwen2 | causal, vision | Y | Y | ? | ? | ? | Y | - | - | - |
+| locateanything | vision | Y | Y | - | - | - | - | - | - | - |
 | longcat_flash | causal, moe | Y | Y | Y | Y | Y | Y | - | - | - |
 | longllama | causal, dense, rope | Y | - | - | - | - | - | - | - | - |
 | longt5 | - | Y | Y | - | - | - | - | - | - | - |
@@ -270,8 +270,8 @@ A dash means no declaration. These are architecture defaults, not hardware test 
 | mamba2 | causal, ssm | - | - | - | - | - | - | - | - | - |
 | marian | causal | Y | Y | ? | ? | ? | Y | - | - | - |
 | marin | causal, dense, rope | Y | Y | Y | Y | Y | Y | - | - | - |
-| mask2former | - | Y | Y | - | - | - | - | - | - | - |
-| maskformer | - | Y | - | - | - | - | - | - | - | - |
+| mask2former | vision | Y | Y | - | - | - | - | - | - | - |
+| maskformer | vision | Y | - | - | - | - | - | - | - | - |
 | mbart | causal | Y | Y | ? | ? | ? | Y | - | - | - |
 | megatron-bert | causal | Y | Y | - | - | - | - | - | - | - |
 | mellum | causal, moe | Y | Y | ? | ? | ? | Y | - | - | - |
@@ -283,10 +283,10 @@ A dash means no declaration. These are architecture defaults, not hardware test 
 | minicpm5_moe | causal, moe | Y | Y | Y | Y | Y | Y | - | - | - |
 | minicpm_ocr | - | Y | Y | - | - | - | - | - | - | - |
 | minicpm_sala | causal | Y | Y | - | - | - | - | - | - | - |
-| minicpmo | - | Y | Y | ? | ? | ? | Y | - | - | - |
-| minicpmv | - | Y | Y | - | - | - | - | - | - | - |
-| minicpmv4_6 | - | Y | Y | - | - | - | - | - | - | - |
-| minicpmv4_7 | - | Y | Y | - | - | - | - | - | - | - |
+| minicpmo | vision | Y | Y | ? | ? | ? | Y | - | - | - |
+| minicpmv | vision | Y | Y | - | - | - | - | - | - | - |
+| minicpmv4_6 | vision | Y | Y | - | - | - | - | - | - | - |
+| minicpmv4_7 | video, vision | Y | Y | - | - | - | - | - | - | - |
 | minimax | causal, moe | Y | Y | Y | Y | Y | Y | - | - | - |
 | minimax_m2 | causal, moe | Y | Y | Y | Y | Y | Y | - | - | - |
 | minimax_m3_vl | moe, vision | Y | Y | Y | Y | Y | - | - | - | - |
@@ -295,14 +295,14 @@ A dash means no declaration. These are architecture defaults, not hardware test 
 | ministral3 | causal | Y | Y | ? | ? | ? | Y | - | - | - |
 | mistral | causal, dense, rope | Y | Y | Y | Y | Y | Y | - | - | - |
 | mistral3 | - | Y | Y | ? | ? | ? | Y | - | - | - |
-| mistral_large4 | moe | Y | Y | - | - | - | - | - | - | - |
+| mistral_large4 | moe, vision | Y | Y | - | - | - | - | - | - | - |
 | mixtral | causal, moe | Y | Y | ? | ? | ? | Y | - | - | - |
 | mllama | vision | Y | Y | - | - | - | Y | - | - | - |
 | mllama_text_model | causal | Y | Y | - | - | - | Y | - | - | - |
 | mobilellm | causal | Y | Y | - | - | - | - | - | - | - |
 | mobilevit | vision | Y | Y | - | - | - | - | - | - | - |
 | modernbert-decoder | causal | Y | Y | ? | ? | ? | Y | - | - | - |
-| molmo2 | - | Y | Y | - | - | - | - | - | - | - |
+| molmo2 | video, vision | Y | Y | - | - | - | - | - | - | - |
 | molmo3 | - | Y | Y | - | - | - | - | - | - | - |
 | moonshine | - | Y | Y | - | - | - | - | - | - | - |
 | moonshine_streaming | - | Y | Y | - | - | - | - | - | - | - |
@@ -311,7 +311,7 @@ A dash means no declaration. These are architecture defaults, not hardware test 
 | moss_transcribe_diarize | - | Y | Y | - | - | - | - | - | - | - |
 | mpt | causal | Y | - | - | - | - | - | - | - | - |
 | mt5 | - | Y | Y | - | - | - | - | - | - | - |
-| muse_glimmer | - | Y | Y | Y | Y | Y | Y | - | - | - |
+| muse_glimmer | vision | Y | Y | Y | Y | Y | Y | - | - | - |
 | musicflamingo | - | Y | Y | - | - | - | - | - | - | - |
 | musicgen | - | Y | Y | - | - | - | - | - | - | - |
 | musicgen_decoder | causal | Y | Y | - | - | - | - | - | - | - |
@@ -326,8 +326,8 @@ A dash means no declaration. These are architecture defaults, not hardware test 
 | nemotron_h | causal | Y | Y | ? | ? | ? | Y | - | - | - |
 | nemotron_h_puzzle | causal | Y | Y | - | - | - | - | - | - | - |
 | nemotron_labs_diffusion | - | Y | Y | - | - | - | - | - | - | - |
-| nemotron_parse | - | Y | Y | - | - | - | - | - | - | - |
-| nemotronh_nano_omni_reasoning_v3 | - | Y | Y | ? | ? | ? | - | - | - | - |
+| nemotron_parse | vision | Y | Y | - | - | - | - | - | - | - |
+| nemotronh_nano_omni_reasoning_v3 | vision | Y | Y | ? | ? | ? | - | - | - | - |
 | olmo | causal, dense, rope | Y | Y | Y | Y | Y | Y | - | - | - |
 | olmo2 | causal | Y | Y | Y | Y | Y | Y | - | - | - |
 | olmo3 | causal | Y | Y | Y | Y | Y | Y | - | - | - |
@@ -336,18 +336,18 @@ A dash means no declaration. These are architecture defaults, not hardware test 
 | omniasr | - | Y | Y | - | - | - | - | - | - | - |
 | omniasr_ctc | - | Y | Y | - | - | - | - | - | - | - |
 | openai-gpt | - | Y | - | - | - | - | - | - | - | - |
-| openvla | - | Y | Y | - | - | - | - | - | - | - |
+| openvla | vision | Y | Y | - | - | - | - | - | - | - |
 | opt | causal | Y | Y | - | - | - | - | - | - | - |
 | ouro | causal | Y | Y | - | - | - | - | - | - | - |
-| ovis | - | Y | Y | - | - | - | - | - | - | - |
-| ovis2 | - | Y | Y | Y | Y | Y | - | - | - | - |
-| ovis2_5 | - | Y | Y | - | - | - | - | - | - | - |
+| ovis | vision | Y | Y | - | - | - | - | - | - | - |
+| ovis2 | vision | Y | Y | Y | Y | Y | - | - | - | - |
+| ovis2_5 | vision | Y | Y | - | - | - | - | - | - | - |
 | ovis2_6_moe | causal, moe | Y | Y | - | - | - | - | - | - | - |
 | ovis2_6_next | causal, moe | Y | Y | - | - | - | - | - | - | - |
 | owlv2 | vision | Y | Y | - | - | - | - | - | - | - |
 | owlvit | vision | Y | Y | - | - | - | - | - | - | - |
 | paddleocr_vl | vision | Y | Y | - | - | - | - | - | - | - |
-| paligemma | - | Y | Y | - | - | - | - | - | - | - |
+| paligemma | vision | Y | Y | - | - | - | - | - | - | - |
 | parakeet_ctc | - | Y | Y | - | - | - | - | - | - | - |
 | parakeet_rnnt | - | Y | Y | - | - | - | - | - | - | - |
 | parakeet_tdt | - | Y | Y | - | - | - | - | - | - | - |
@@ -357,20 +357,20 @@ A dash means no declaration. These are architecture defaults, not hardware test 
 | persimmon | causal | Y | Y | Y | Y | Y | Y | - | - | - |
 | phi | causal | Y | Y | Y | Y | Y | Y | - | - | - |
 | phi3 | causal | Y | Y | Y | Y | Y | Y | - | - | - |
-| phi3_v | causal | Y | Y | ? | ? | ? | Y | - | - | - |
+| phi3_v | causal, vision | Y | Y | ? | ? | ? | Y | - | - | - |
 | phi3small | causal | Y | Y | - | - | - | - | - | - | - |
 | phi4_multimodal | causal | Y | Y | ? | ? | ? | Y | - | - | - |
 | phi4mm | causal | Y | Y | - | - | - | - | - | - | - |
 | phimoe | causal, moe | Y | Y | ? | ? | ? | Y | - | - | - |
-| pix2struct | - | Y | Y | - | - | - | - | - | - | - |
+| pix2struct | vision | Y | Y | - | - | - | - | - | - | - |
 | plamo3 | causal | Y | Y | Y | Y | Y | Y | - | - | - |
 | plbart | causal | Y | Y | ? | ? | ? | Y | - | - | - |
-| pp_chart2table | - | Y | Y | ? | ? | ? | - | - | - | - |
+| pp_chart2table | vision | Y | Y | ? | ? | ? | - | - | - | - |
 | pp_doclayout_v2 | vision | Y | Y | - | - | - | - | - | - | - |
 | pp_doclayout_v3 | vision | Y | Y | - | - | - | - | - | - | - |
 | pp_doclayout_v4 | vision | Y | Y | - | - | - | - | - | - | - |
-| pp_formulanet | - | Y | Y | - | - | - | - | - | - | - |
-| pp_ocrv5_mobile_rec | - | Y | Y | - | - | - | - | - | - | - |
+| pp_formulanet | vision | Y | Y | - | - | - | - | - | - | - |
+| pp_ocrv5_mobile_rec | vision | Y | Y | - | - | - | - | - | - | - |
 | pp_ocrv5_server_rec | - | Y | Y | - | - | - | - | - | - | - |
 | pp_ocrv6_small_rec | - | Y | Y | - | - | - | - | - | - | - |
 | pp_ocrv6_tiny_rec | - | Y | - | - | - | - | - | - | - | - |
@@ -395,7 +395,7 @@ A dash means no declaration. These are architecture defaults, not hardware test 
 | qwen3_asr | - | Y | Y | - | - | - | - | - | - | - |
 | qwen3_moe | causal, moe, rope | Y | Y | Y | Y | Y | Y | - | - | - |
 | qwen3_next | causal, moe | Y | Y | ? | ? | ? | Y | - | - | - |
-| qwen3_omni_moe | moe | Y | Y | ? | ? | ? | Y | - | - | - |
+| qwen3_omni_moe | moe, vision | Y | Y | ? | ? | ? | Y | - | - | - |
 | qwen3_vl | vision | Y | Y | ? | ? | ? | Y | - | - | - |
 | qwen3_vl_moe | moe, vision | Y | Y | ? | ? | ? | Y | - | - | - |
 | qwen4 | - | Y | Y | Y | Y | Y | Y | - | - | - |
@@ -424,8 +424,8 @@ A dash means no declaration. These are architecture defaults, not hardware test 
 | rt_detr | vision | Y | Y | - | - | - | - | - | - | - |
 | rt_detr_v2 | vision | Y | Y | - | - | - | - | - | - | - |
 | rwkv | causal | - | - | - | - | - | - | - | - | - |
-| sam | - | Y | Y | - | - | - | - | - | - | - |
-| sam2_video | - | Y | Y | - | - | - | - | - | - | - |
+| sam | vision | Y | Y | - | - | - | - | - | - | - |
+| sam2_video | vision | Y | Y | - | - | - | - | - | - | - |
 | sam_hq | - | Y | Y | - | - | - | - | - | - | - |
 | sarvam_mla | causal, mla, moe | Y | Y | Y | Y | Y | Y | - | - | - |
 | sarvam_moe | causal, moe | Y | Y | Y | Y | Y | Y | - | - | - |
@@ -441,7 +441,7 @@ A dash means no declaration. These are architecture defaults, not hardware test 
 | siglip | - | Y | Y | ? | ? | ? | Y | - | - | - |
 | siglip2 | - | Y | Y | ? | ? | ? | Y | - | - | - |
 | smollm3 | causal, dense, rope | Y | Y | Y | Y | Y | Y | - | - | - |
-| smolvlm | - | Y | Y | ? | ? | ? | Y | - | - | - |
+| smolvlm | vision | Y | Y | ? | ? | ? | Y | - | - | - |
 | solar_open | causal, moe | Y | Y | ? | ? | ? | Y | - | - | - |
 | solar_open2 | causal, moe | Y | Y | - | - | - | - | - | - | - |
 | spark2_5 | causal | Y | Y | - | - | - | - | - | - | - |
@@ -451,11 +451,11 @@ A dash means no declaration. These are architecture defaults, not hardware test 
 | stablelm_epoch | causal, dense, rope | Y | Y | Y | Y | Y | Y | - | - | - |
 | starcoder2 | causal | Y | Y | Y | Y | Y | Y | - | - | - |
 | step3p5 | causal, moe | Y | Y | - | - | - | Y | - | - | - |
-| step3p7 | moe | Y | - | - | - | - | - | - | - | - |
+| step3p7 | moe, vision | Y | - | - | - | - | - | - | - | - |
 | step5 | causal, moe | Y | - | - | - | - | - | - | - | - |
 | step5_vl | moe, vision | Y | - | - | - | - | - | - | - | - |
-| step_robotics | causal | Y | - | - | - | - | - | - | - | - |
-| superglue | - | Y | - | - | - | - | - | - | - | - |
+| step_robotics | causal, vision | Y | - | - | - | - | - | - | - | - |
+| superglue | vision | Y | - | - | - | - | - | - | - | - |
 | swiftformer | vision | Y | - | - | - | - | - | - | - | - |
 | swin | vision | Y | Y | - | - | - | - | - | - | - |
 | swin2sr | vision | Y | - | - | - | - | - | - | - | - |
@@ -464,32 +464,32 @@ A dash means no declaration. These are architecture defaults, not hardware test 
 | t5 | - | Y | Y | - | - | - | - | - | - | - |
 | table-transformer | vision | Y | Y | - | - | - | - | - | - | - |
 | telechat | causal | Y | Y | - | - | - | - | - | - | - |
-| timesformer | - | Y | Y | - | - | - | - | - | - | - |
+| timesformer | video, vision | Y | Y | - | - | - | - | - | - | - |
 | trocr | causal | Y | Y | ? | ? | ? | Y | - | - | - |
 | trocr_vision | - | Y | Y | - | - | - | - | - | - | - |
-| udop | - | Y | Y | - | - | - | - | - | - | - |
+| udop | vision | Y | Y | - | - | - | - | - | - | - |
 | umt5 | - | Y | Y | - | - | - | - | - | - | - |
 | unispeech | audio | Y | Y | - | - | - | - | - | - | - |
 | unispeech-sat | audio | Y | Y | - | - | - | - | - | - | - |
-| unlimited-ocr | moe | Y | Y | - | - | - | - | - | - | - |
-| unlimited_ocr | moe | Y | Y | - | - | - | - | - | - | - |
+| unlimited-ocr | moe, vision | Y | Y | - | - | - | - | - | - | - |
+| unlimited_ocr | moe, vision | Y | Y | - | - | - | - | - | - | - |
 | upernet | vision | Y | - | - | - | - | - | - | - | - |
 | vaultgemma | causal | Y | - | ? | ? | ? | Y | - | - | - |
 | vibevoice_asr | - | Y | Y | - | - | - | - | - | - | - |
-| video_llama_3 | - | Y | Y | - | - | - | - | - | - | - |
-| video_llava | - | Y | Y | ? | ? | ? | - | - | - | - |
-| videomae | - | Y | Y | - | - | - | - | - | - | - |
+| video_llama_3 | video, vision | Y | Y | - | - | - | - | - | - | - |
+| video_llava | video, vision | Y | Y | ? | ? | ? | - | - | - | - |
+| videomae | video, vision | Y | Y | - | - | - | - | - | - | - |
 | vilt | - | Y | - | - | - | - | - | - | - | - |
 | vipllava | - | Y | Y | ? | ? | ? | - | - | - | - |
 | visual_bert | - | Y | Y | - | - | - | - | - | - | - |
 | vit | vision | Y | Y | - | - | - | - | - | - | - |
 | vit-hybrid | vision | Y | Y | - | - | - | - | - | - | - |
-| vit_mae | - | Y | Y | - | - | - | - | - | - | - |
+| vit_mae | vision | Y | Y | - | - | - | - | - | - | - |
 | vit_msn | - | Y | Y | - | - | - | - | - | - | - |
 | vitmatte | vision | Y | - | - | - | - | - | - | - | - |
-| vitpose | - | Y | Y | - | - | - | - | - | - | - |
+| vitpose | vision | Y | Y | - | - | - | - | - | - | - |
 | vits | - | Y | - | - | - | - | - | - | - | - |
-| vivit | - | Y | Y | - | - | - | - | - | - | - |
+| vivit | video, vision | Y | Y | - | - | - | - | - | - | - |
 | vjepa2 | - | Y | Y | - | - | - | - | - | - | - |
 | voxtral | audio | Y | Y | ? | ? | ? | - | - | - | - |
 | voxtral_realtime | - | Y | Y | - | - | - | - | - | - | - |
@@ -514,5 +514,5 @@ A dash means no declaration. These are architecture defaults, not hardware test 
 | zamba | causal | Y | Y | Y | Y | Y | Y | - | - | - |
 | zamba2 | causal | Y | Y | Y | Y | Y | Y | - | - | - |
 | zaya | causal, moe | Y | Y | Y | Y | Y | Y | - | - | - |
-| zdtaichu5_0 | - | Y | Y | - | - | - | - | - | - | - |
-| zoedepth | - | Y | Y | - | - | - | - | - | - | - |
+| zdtaichu5_0 | video, vision | Y | Y | - | - | - | - | - | - | - |
+| zoedepth | vision | Y | Y | - | - | - | - | - | - | - |

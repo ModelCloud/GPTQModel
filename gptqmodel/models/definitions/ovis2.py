@@ -24,7 +24,7 @@ if TYPE_CHECKING:
 
 
 class Ovis2QModel(BaseQModel):
-    TRAITS = frozenset()
+    TRAITS = frozenset({caps.TRAIT.VISION})
     SUPPORTS = caps.SDPA | caps.FLASH
 
     fusable = FusableConfig("ovis2").merge(Qwen2QModel.fusable)

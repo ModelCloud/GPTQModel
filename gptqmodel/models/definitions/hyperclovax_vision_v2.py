@@ -12,7 +12,7 @@ from .llava_next import LlavaNextQModel
 
 class HyperCLOVAXVisionV2QModel(LlavaNextQModel):
     """Calibrate and quantize the HyperCLOVAX text projections."""
-    TRAITS = frozenset()
+    TRAITS = frozenset({caps.TRAIT.VISION, caps.TRAIT.VIDEO})
     SUPPORTS = caps.SDPA
 
 

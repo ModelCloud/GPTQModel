@@ -22,7 +22,7 @@ from ._vlm_calibration import prepare_vlm_calibration_dataset
 
 class UnlimitedOCRQModel(BaseQModel):
     """Native Transformers 5 Unlimited-OCR conditional generation and conversion."""
-    TRAITS = frozenset({caps.TRAIT.MOE})
+    TRAITS = frozenset({caps.TRAIT.MOE, caps.TRAIT.VISION})
     SUPPORTS = caps.SDPA
 
 

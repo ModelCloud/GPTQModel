@@ -20,7 +20,7 @@ def checkpoint_key(name):
 
 
 class PaliGemmaQModel(BaseQModel):
-    TRAITS = frozenset()
+    TRAITS = frozenset({caps.TRAIT.VISION})
     SUPPORTS = caps.SDPA
 
     loader = LocalModelLoader(

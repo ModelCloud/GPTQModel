@@ -10,7 +10,7 @@ from .vit import ViTQModel
 
 
 class ZoeDepthQModel(ViTQModel):
-    TRAITS = frozenset()
+    TRAITS = frozenset({caps.TRAIT.VISION})
     SUPPORTS = caps.SDPA
 
     loader = LocalModelLoader(

@@ -17,7 +17,7 @@ from ..local import LocalModelLoader
 
 
 class MiniCPMOQModel(BaseQModel):
-    TRAITS = frozenset()
+    TRAITS = frozenset({caps.TRAIT.VISION})
     SUPPORTS = caps.SDPA_FLEX | caps.CONDITIONAL_FLASH
 
     loader = LocalModelLoader(

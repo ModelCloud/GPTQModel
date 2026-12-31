@@ -11,7 +11,7 @@ from ..ports.depth_anything.checkpoint import checkpoint_key
 
 
 class DepthAnythingQModel(BaseQModel):
-    TRAITS = frozenset()
+    TRAITS = frozenset({caps.TRAIT.VISION})
     SUPPORTS = caps.SDPA
 
     loader = LocalModelLoader(
