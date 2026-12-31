@@ -121,7 +121,7 @@ def test_clipseg_packed_reload(tmp_path, recipe):
     dense.save(source, state_dict=state)
     (source / "preprocessor_config.json").write_text(json.dumps({"size": 48}), encoding="utf-8")
     options = {"backend": BACKEND.TORCH, "attn": EagerAttn(), "dtypes": DtypeConfig(compute=torch.bfloat16)}
-    quant = recipe(bits=4, group_size=16, device="cpu", fallback=None)
+    quant = recipe(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), fallback=None)
     working = GPTQModel.load(tmp_path, quant=quant, hub=HubConfig(subfolder="nested/clipseg", offline=True), **options)
     images = torch.randint(0, 256, (5, 3, 39, 51), generator=torch.Generator().manual_seed(45), dtype=torch.uint8)
     rows = [dict(working.processor(image, return_tensors="pt")) for image in images[:4]]

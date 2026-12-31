@@ -103,7 +103,7 @@ def _assert_excluded(model, snapshot: dict[str, torch.Tensor]) -> None:
             GPTQConfig(
                 bits=4,
                 group_size=16,
-                device="cpu",
+                placement=PlacementConfig(device="cpu"),
                 offload_to_disk=False,
                 fallback=None,
             ),
@@ -116,7 +116,7 @@ def _assert_excluded(model, snapshot: dict[str, torch.Tensor]) -> None:
                 bits=4,
                 group_size=16,
                 sym=False,
-                device="cpu",
+                placement=PlacementConfig(device="cpu"),
                 offload_to_disk=False,
                 fallback=None,
             ),

@@ -103,7 +103,7 @@ def _build_config(name: str, args: argparse.Namespace):
             search_effort=args.tetra_effort,
             percdamp=args.tetra_percdamp,
             format=FORMAT.TETRA,
-            device=args.device,
+            placement=PlacementConfig(device=args.device),
             calibration_data_device=args.device,
             offload_to_disk=False,
         )

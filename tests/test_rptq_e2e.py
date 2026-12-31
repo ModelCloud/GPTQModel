@@ -85,7 +85,7 @@ def test_rptq_tiny_model_w4a4_dynamic_save_reload(tmp_path, device):
             }
         },
         offload_to_disk=False,
-        device=device,
+        placement=PlacementConfig(device=device),
     )
     model = _quantize(source_dir, qcfg, device)
     input_ids = torch.tensor([[1, 3, 5, 7, 9, 11]], device=device)
@@ -237,7 +237,7 @@ def test_rptq_tiny_model_static_round_trip(tmp_path, device, activation_bits):
         solver="rtn",
         hessian_mode="full",
         offload_to_disk=False,
-        device=device,
+        placement=PlacementConfig(device=device),
     )
     model = _quantize(source_dir, qcfg, device)
     input_ids = torch.tensor([[1, 3, 5, 7, 9, 11]], device=device)

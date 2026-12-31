@@ -464,7 +464,7 @@ def _quantize_tiny_awq_lm_head(tmp_path, *, dynamic):
             group_size=32,
             lm_head=True,
             dynamic=dynamic,
-            device="cpu",
+            placement=PlacementConfig(device="cpu"),
             offload_to_disk=False,
         ),
     )
@@ -668,7 +668,7 @@ def test_defused_dense_gate_up_checkpoint_warns_and_keeps_split_keys(tmp_path):
         quant=QuantizeConfig(
             bits=4,
             group_size=32,
-            device="cpu",
+            placement=PlacementConfig(device="cpu"),
             offload_to_disk=False,
         ),
     )

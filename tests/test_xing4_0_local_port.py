@@ -290,7 +290,7 @@ def test_public_awq_scale_search_every_linear_independent_stream_capture_two_rel
              "model.layers.40.mlp.router.e_score_correction_bias": torch.tensor([0.00391319, -0.002332191])}
     payload = tmp_path / "source/model.safetensors"
     save_file(load_file(payload) | extra, payload, metadata={"format": "pt"})
-    qcfg = AWQConfig(device="cpu", group_size=16, fallback=None, offload_to_disk=offload)
+    qcfg = AWQConfig(placement=PlacementConfig(device="cpu"), group_size=16, fallback=None, offload_to_disk=offload)
     wrapper = GPTQModel.load(str(tmp_path / "source"), quant=qcfg, backend=BACKEND.TORCH,
                             dtypes=DtypeConfig(compute=torch.float16), attn=EagerAttn())
     targets = {name for name, module in source.named_modules() if isinstance(module, torch.nn.Linear)

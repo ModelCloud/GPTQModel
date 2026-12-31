@@ -92,7 +92,7 @@ def _quantized_model(root, tmp_path):
     _build_fixture(root)
     model = GPTQModel.load(
         str(root),
-        quant=GPTQConfig(bits=4, group_size=128, desc_act=False, device="cuda:0"),
+        quant=GPTQConfig(bits=4, group_size=128, desc_act=False, placement=PlacementConfig(device="cuda:0")),
         backend=BACKEND.AUTO,
     )
     model.quantize(

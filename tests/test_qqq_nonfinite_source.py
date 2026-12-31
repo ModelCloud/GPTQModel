@@ -17,6 +17,7 @@ from gptqmodel.quantization.config import (
     SmoothMSE,
 )
 from gptqmodel.quantization.qqq import QQQ
+from gptqmodel.utils.load_policy import PlacementConfig
 
 
 pytestmark = [pytest.mark.cpu]
@@ -43,7 +44,7 @@ def _task(
         group_size=group_size,
         sym=True,
         fallback=Fallback(strategy=strategy, threshold=False, smooth=smooth),
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
         offload_to_disk=False,
     )
     task = QQQ(layer, qcfg)

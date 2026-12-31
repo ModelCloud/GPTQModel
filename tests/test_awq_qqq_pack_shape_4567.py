@@ -28,6 +28,7 @@ from gptqmodel.nn_modules.qlinear.qqq import QQQTorchLinear
 from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
 from gptqmodel.quantization import FORMAT, METHOD
 from gptqmodel.quantization.config import CalibrationConfig, QQQConfig, QuantizeConfig
+from gptqmodel.utils.load_policy import PlacementConfig
 
 
 # The Mamba `x_proj` width from the issue: 8192 -> 288 (dt_rank + 2*d_state).
@@ -40,7 +41,7 @@ def _awq_processor(model_kernel, *, bits: int = 4, group_size: int = 128) -> AWQ
         bits=bits,
         group_size=group_size,
         desc_act=False,
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
         method=METHOD.AWQ,
         format=FORMAT.GEMM,
     )
@@ -139,7 +140,7 @@ def test_awq_pack_step_resolves_the_kernel_from_the_module_geometry(tmp_path, mo
         bits=4,
         group_size=32,
         desc_act=False,
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
         method=METHOD.AWQ,
         format=FORMAT.GEMM,
         offload_to_disk=False,
@@ -188,7 +189,7 @@ def test_awq_pack_step_resolves_the_kernel_from_the_module_geometry(tmp_path, mo
 
 
 def _qqq_processor() -> QQQProcessor:
-    qcfg = QQQConfig(bits=4, group_size=32, desc_act=False, device="cpu")
+    qcfg = QQQConfig(bits=4, group_size=32, desc_act=False, placement=PlacementConfig(device="cpu"))
     return QQQProcessor(
         tokenizer=None,
         qcfg=qcfg,

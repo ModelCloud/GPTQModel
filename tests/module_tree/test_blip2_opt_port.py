@@ -193,7 +193,7 @@ def test_quantization_selects_opt_and_preserves_image_queries(checkpoint, tmp_pa
     from PIL import Image
 
     source, queries, image_id = checkpoint
-    quant = quantizer(bits=4, group_size=16, device="cpu", offload_to_disk=quantizer is GPTQConfig)
+    quant = quantizer(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload_to_disk=quantizer is GPTQConfig)
     quant.fallback = None
     model = GPTQModel.load(source, quant=quant, dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH)
     assert type(model) is Blip2QModel

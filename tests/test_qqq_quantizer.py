@@ -19,6 +19,7 @@ from gptqmodel.quantization.config import (
 )
 from gptqmodel.quantization.fallback_smooth import affine_fallback_quantize
 from gptqmodel.quantization.qqq import QQQ, Quantizer, quantize
+from gptqmodel.utils.load_policy import PlacementConfig
 
 
 def _raw_bytes(tensor):
@@ -923,7 +924,7 @@ def test_channelwise_qqq_autocast_preserves_packed_solver_codes(device):
 
     def quantized_packet(autocast):
         task = QQQ(layer, qcfg=QQQConfig(
-            bits=4, group_size=-1, sym=True, device=device, offload_to_disk=False,
+            bits=4, group_size=-1, sym=True, placement=PlacementConfig(device=device), offload_to_disk=False,
         ))
         task.quantizer.configure(bits=4, perchannel=True, groupsize=-1, sym=True)
         task.add_batch(calibration, None)

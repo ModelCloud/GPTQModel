@@ -128,7 +128,7 @@ def test_layoutlm_reload(tmp_path, recipe, model_class):
     (tmp_path / "tokenizer_config.json").write_text(json.dumps({"tokenizer_class": provider}))
     options = {"dtypes": DtypeConfig(compute=torch.bfloat16), "attn": EagerAttn(), "backend": BACKEND.TORCH,
                "hub": HubConfig(offline=True)}
-    quant = recipe(bits=4, group_size=32, device="cpu", fallback=None, offload_to_disk=recipe is GPTQConfig)
+    quant = recipe(bits=4, group_size=32, placement=PlacementConfig(device="cpu"), fallback=None, offload_to_disk=recipe is GPTQConfig)
     loaded = GPTQModel.load(tmp_path, quant=quant, **options)
     rows = [_row(i) for i in range(5, 9)]
     loaded.quantize(CalibrationConfig(dataset=rows, batch_size=1, min_length=1), backend=BACKEND.TORCH)

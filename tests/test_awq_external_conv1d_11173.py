@@ -22,6 +22,7 @@ from gptqmodel.nn_modules.qlinear.gemm_awq import AwqGEMMLinear
 from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
 from gptqmodel.quantization.awq.fold_rules import FALLBACK, OK, check_replay, declared_fold, weight_reads
 from gptqmodel.quantization.config import FORMAT, AWQConfig, CalibrationConfig
+from gptqmodel.utils.load_policy import PlacementConfig
 from gptqmodel.weight_loader import safe_open
 from gptqmodel_torch.conv1d import Conv1D as PackageConv1D
 from tests.accelerator_gates import requires_nvidia_cuda
@@ -39,7 +40,7 @@ def conv1d_type(request):
 def _processor(model, *, device="cpu", **config):
     processor = AWQProcessor(
         tokenizer=None,
-        qcfg=AWQConfig(device=device, offload_to_disk=False, **config),
+        qcfg=AWQConfig(placement=PlacementConfig(device=device), offload_to_disk=False, **config),
         calibration=CalibrationConfig(),
         gptq_model=SimpleNamespace(
             model=model,

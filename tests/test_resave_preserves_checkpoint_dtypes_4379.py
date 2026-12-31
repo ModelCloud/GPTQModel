@@ -117,7 +117,7 @@ def test_gptq_resave_preserves_fp16_biases_under_bf16_config(tmp_path):
     model = GPTQModel.load(
         str(source),
         quant=QuantizeConfig(
-            bits=4, group_size=32, desc_act=False, device="cpu"
+            bits=4, group_size=32, desc_act=False, placement=PlacementConfig(device="cpu")
         ),
         backend=BACKEND.TORCH,
     )
@@ -190,7 +190,7 @@ def _write_synthetic_exl3_checkpoint(directory, *, source_projection):
         name=module_name,
         tensors=tensors,
     )
-    qcfg = EXL3Config(bits=4.0, device="cpu")
+    qcfg = EXL3Config(bits=4.0, placement=PlacementConfig(device="cpu"))
     qcfg.tensor_storage = {
         module_name: {
             "stored_tensors": {
@@ -272,7 +272,7 @@ def test_rejected_save_options_preserve_existing_checkpoint(tmp_path):
     import pytest
 
     source = _tiny_source(tmp_path / "source")
-    qcfg = QuantizeConfig(bits=4, group_size=32, desc_act=False, device="cpu", offload_to_disk=False)
+    qcfg = QuantizeConfig(bits=4, group_size=32, desc_act=False, placement=PlacementConfig(device="cpu"), offload_to_disk=False)
     model = GPTQModel.load(str(source), quant=qcfg, backend=BACKEND.GPTQ_TORCH)
     model.quantize(CalibrationConfig(dataset=CALIBRATION, batch_size=1, min_length=1), backend=BACKEND.GPTQ_TORCH)
 
@@ -300,7 +300,7 @@ def test_rejected_save_options_preserve_existing_checkpoint(tmp_path):
 
 def test_quantized_save_keeps_live_decoder_configuration_shared(tmp_path):
     source = _tiny_source(tmp_path / "source")
-    qcfg = QuantizeConfig(bits=4, group_size=32, desc_act=False, device="cpu", offload_to_disk=False)
+    qcfg = QuantizeConfig(bits=4, group_size=32, desc_act=False, placement=PlacementConfig(device="cpu"), offload_to_disk=False)
     model = GPTQModel.load(str(source), quant=qcfg, backend=BACKEND.GPTQ_TORCH)
     model.quantize(CalibrationConfig(dataset=CALIBRATION, batch_size=1, min_length=1), backend=BACKEND.GPTQ_TORCH)
     live = model.model

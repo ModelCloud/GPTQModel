@@ -682,7 +682,7 @@ def test_actual_public_awq_image_capture_pack_infer_and_two_reloads(tmp_path, ve
     source = tiny_model(version=version, dtype=torch.float16, tts=True)
     write_checkpoint(tmp_path, source)
     config = AWQConfig(
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
         group_size=16,
         fallback=None,
         offload_to_disk=offload,
@@ -807,7 +807,7 @@ def test_public_save_keeps_released_remote_code_metadata(tmp_path):
             bits=4,
             group_size=16,
             offload_to_disk=False,
-            device="cpu",
+            placement=PlacementConfig(device="cpu"),
         ),
         backend=BACKEND.TORCH,
     )

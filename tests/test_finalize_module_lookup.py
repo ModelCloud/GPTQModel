@@ -28,6 +28,7 @@ from gptqmodel.quantization.config import (
     RTNConfig,
 )
 from gptqmodel.utils.backend import BACKEND
+from gptqmodel.utils.load_policy import PlacementConfig
 
 
 class _UnrelatedSubtree(nn.Module):
@@ -100,7 +101,7 @@ def test_finalize_looks_up_only_the_module_being_packed(
     processor._results_lock = threading.Lock()
     processor.calculate_w_wq_diff = False
     processor.qcfg = config_cls(
-        bits=4, group_size=128, sym=True, device="cpu", offload_to_disk=False
+        bits=4, group_size=128, sym=True, placement=PlacementConfig(device="cpu"), offload_to_disk=False
     )
     processor.format = processor.qcfg.format
     model = SimpleNamespace(model=tree, qlinear_kernel=kernel, lm_head="lm_head")

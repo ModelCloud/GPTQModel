@@ -818,7 +818,7 @@ def test_integrated_gptq_calibration_pack_save_reload_and_generate(tmp_path):
     config = GPTQConfig(
         bits=4,
         group_size=-1,
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
         offload_to_disk=True,
         offload_to_disk_path=str(tmp_path / "offload"),
     )

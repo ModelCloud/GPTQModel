@@ -30,6 +30,7 @@ from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
 from gptqmodel.quantization.config import AWQConfig, GGUFConfig, QQQConfig, RTNConfig
 from gptqmodel.utils.backend import BACKEND
 from gptqmodel.utils.importer import clear_validation_cache
+from gptqmodel.utils.load_policy import PlacementConfig
 from gptqmodel.utils.offload import is_meta_module
 
 
@@ -81,7 +82,7 @@ class _StubWeightOnlyQModel:
         self.model = model
         self.source = source
         self.materialize = materialize
-        self.quantize_config = RTNConfig(bits=4, group_size=32, offload_to_disk=False, device="cpu")
+        self.quantize_config = RTNConfig(bits=4, group_size=32, offload_to_disk=False, placement=PlacementConfig(device="cpu"))
 
     def get_base_modules(self, model):
         del model

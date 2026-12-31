@@ -57,7 +57,7 @@ def test_pretrained_llvq_perplexity_and_generation(tmp_path, record_property):
         except LocalEntryNotFoundError:
             pytest.skip(f"cache {MODEL}@{REVISION} or set GPTQMODEL_LLVQ_TEST_MODEL")
 
-    config = LLVQConfig(device="cpu", offload_to_disk=False)
+    config = LLVQConfig(placement=PlacementConfig(device="cpu"), offload_to_disk=False)
     wrapper = GPTQModel.load(source, quant=config, dtypes=DtypeConfig(compute=torch.float32))
     sequences = [wrapper.tokenizer(text, return_tensors="pt").input_ids for text in HELD_OUT]
     dense_loss = _mean_token_loss(wrapper.model.eval(), sequences)

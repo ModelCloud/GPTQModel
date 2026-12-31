@@ -143,7 +143,7 @@ def test_parakeet_acoustic_and_generation_entry_points(tmp_path, family):
 ])
 def test_parakeet_packs_acoustic_encoder_without_transcripts(tmp_path, family, quantizer):
     expected = checkpoint(tmp_path, family)
-    quant = quantizer(bits=4, group_size=16, offload_to_disk=quantizer is GPTQConfig, device="cpu")
+    quant = quantizer(bits=4, group_size=16, offload_to_disk=quantizer is GPTQConfig, placement=PlacementConfig(device="cpu"))
     if quantizer is AWQConfig:
         quant.fallback = None
     source = GPTQModel.load(tmp_path, quant=quant, dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH)

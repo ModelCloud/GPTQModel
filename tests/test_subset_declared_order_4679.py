@@ -32,6 +32,7 @@ from gptqmodel.looper.stage_subset import build_subset_plan, run_subset_stage
 from gptqmodel.nn_modules.hooked_linear import replace_module_with_hooked_legacy
 from gptqmodel.quantization import FORMAT, METHOD, QuantizeConfig
 from gptqmodel.quantization.config import CalibrationConfig, VramStrategy
+from gptqmodel.utils.load_policy import PlacementConfig
 from gptqmodel.utils.model import find_modules
 
 
@@ -143,7 +144,7 @@ def _run_subset(layer, subset_names):
         group_size=128,
         method=METHOD.GPTQ,
         format=FORMAT.GPTQ,
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
         dense_vram_strategy=VramStrategy.EXCLUSIVE,
     )
     replace_module_with_hooked_legacy(layer)

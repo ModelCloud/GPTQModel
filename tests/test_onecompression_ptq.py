@@ -193,7 +193,7 @@ def test_propagation_quantize_save_reload(tmp_path, mode, family, fields, record
     def quantize(**params):
         moe = MoEConfig(routing=ExpertsRoutingBypass(batch_size=2)) if mode == "qep_lpcd_moe" else None
         config = GPTQConfig(
-            bits=4, group_size=32, device="cpu", offload_to_disk=integrated_pairs,
+            bits=4, group_size=32, placement=PlacementConfig(device="cpu"), offload_to_disk=integrated_pairs,
             desc_act=integrated_pairs, moe=moe, **params,
         )
         model = GPTQModel.load(str(source), quant=config, backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.bfloat16))
@@ -321,7 +321,7 @@ def test_alternating_lpcd_quantize_save_reload(tmp_path, family, modes, fields, 
         # The KLD bound below compares two single-seed solves, so keep the min/max
         # scales it was set for instead of the automatic weighted search.
         quant = GPTQConfig(
-            bits=4, group_size=32, device="cpu", offload_to_disk=False, lpcd=lpcd, mse=0.0,
+            bits=4, group_size=32, placement=PlacementConfig(device="cpu"), offload_to_disk=False, lpcd=lpcd, mse=0.0,
         )
         model = GPTQModel.load(str(source), quant=quant, backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.bfloat16))
         model.quantize(CalibrationConfig(dataset=dataset, batch_size=2, min_length=1), backend=BACKEND.TORCH)
@@ -472,14 +472,14 @@ def test_mdbf_quantize_save_reload(tmp_path, family, narrow, record_property):
     reference = _held_out_logits(teacher)
     build_wordlevel_tokenizer().save(source)
     config = MDBFConfig(
-        target_bits=1.75, admm_steps=1, device="cpu", offload_to_disk=True,
+        target_bits=1.75, admm_steps=1, placement=PlacementConfig(device="cpu"), offload_to_disk=True,
         offload_to_disk_path=str(tmp_path / "offload"),
     )
     model = GPTQModel.load(str(source), quant=config, dtypes=DtypeConfig(compute=torch.bfloat16))
     checkpoint = tmp_path / "progress"
     model.quantize(backend=BACKEND.TORCH, checkpoint=CheckpointConfig(checkpoint, interval="subset:1"))
     fresh_recipe = MDBFConfig(
-        target_bits=1.75, admm_steps=1, device="cpu", offload_to_disk=True,
+        target_bits=1.75, admm_steps=1, placement=PlacementConfig(device="cpu"), offload_to_disk=True,
         offload_to_disk_path=str(tmp_path / "offload"),
     )
     resumed = GPTQModel.load(str(source), quant=fresh_recipe, dtypes=DtypeConfig(compute=torch.bfloat16))
@@ -575,7 +575,7 @@ def _test_mdbf_gpu_reload(tmp_path, record_property, backend):
     config = MDBFConfig(
         target_bits=1.75,
         admm_steps=1,
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
         offload_to_disk=True,
         offload_to_disk_path=str(tmp_path / "offload"),
     )

@@ -13,6 +13,7 @@ from gptqmodel.models.loader import (
 from gptqmodel.models.local import LocalModelLoader
 from gptqmodel.models.ports.step3p7.configuration_step3p7 import Step3p7Config
 from gptqmodel.quantization.config import AWQConfig
+from gptqmodel.utils.load_policy import PlacementConfig
 from gptqmodel_torch.runtime.conversion_mapping import (
     get_checkpoint_conversion_mapping,
 )
@@ -226,7 +227,7 @@ def test_awq_declares_no_folds_and_keeps_plain_quantization_path(tmp_path):
     wrapper = Step3p7QModel(
         model=model,
         quantized=False,
-        quantize_config=AWQConfig(device="cpu", group_size=16, offload_to_disk=False),
+        quantize_config=AWQConfig(placement=PlacementConfig(device="cpu"), group_size=16, offload_to_disk=False),
     )
     for layer in model.model.language_model.layers:
         assert wrapper.awq_fold_declarations(layer) == []

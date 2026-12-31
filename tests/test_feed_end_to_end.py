@@ -107,7 +107,7 @@ def _quantize(
         bits=4,
         group_size=32,
         desc_act=False,
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
         feed=feed,
         fallback=fallback,
         offload_to_disk_path=str(model_dir.parent / "offload"),
@@ -274,7 +274,7 @@ def test_feed_rejects_checkpoint_before_calibration(tmp_path):
     tokenizer = _build_tiny_fixture(model_dir)
     qcfg = QuantizeConfig(
         feed=FeedConfig(tau=None),
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
         offload_to_disk_path=str(tmp_path / "offload"),
     )
     model = GPTQModel.load(str(model_dir), quant=qcfg, backend=BACKEND.TORCH)
@@ -302,7 +302,7 @@ def test_feed_rejects_unsupported_model_before_preparing_calibration(tmp_path):
     model_dir = tmp_path / "native"
     LlamaForCausalLM(config).save(model_dir)
     _save_tokenizer(model_dir)
-    qcfg = QuantizeConfig(feed=FeedConfig(tau=None), device="cpu", offload_to_disk=False)
+    qcfg = QuantizeConfig(feed=FeedConfig(tau=None), placement=PlacementConfig(device="cpu"), offload_to_disk=False)
     model = GPTQModel.load(str(model_dir), quant=qcfg, backend=BACKEND.TORCH)
 
     def calibration_rows():

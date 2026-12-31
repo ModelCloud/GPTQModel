@@ -11,6 +11,7 @@ from transformers import AutoConfig, AutoModelForCausalLM
 from gptqmodel import BACKEND, DtypeConfig, EagerAttn, GPTQModel
 from gptqmodel.models.auto import MODEL_MAP
 from gptqmodel.quantization.config import GPTQConfig
+from gptqmodel.utils.load_policy import PlacementConfig
 from gptqmodel_torch.checkpoint_keys import native_checkpoint_key_mapping
 
 
@@ -190,7 +191,7 @@ def test_reformer_preserves_checkpoint_decoder_bias(tmp_path, bias_layout, lazy)
 
 def _load_lazy_checkpoint(tmp_path, source):
     save_tokenizer(source)
-    config = GPTQConfig(device="cpu", bits=4, group_size=16, offload_to_disk=True,
+    config = GPTQConfig(placement=PlacementConfig(device="cpu"), bits=4, group_size=16, offload_to_disk=True,
                         offload_to_disk_path=str(tmp_path / "offload"))
     wrapper = GPTQModel.load(str(source), quant=config, dtypes=DtypeConfig(compute=torch.float16),
                              backend=BACKEND.TORCH, attn=EagerAttn())

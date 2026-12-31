@@ -70,7 +70,7 @@ def test_nvfp4_quantize_save_reload(tmp_path, device):
 
     qcfg = QuantizeConfig(
         method="nvfp4",
-        device=device,
+        placement=PlacementConfig(device=device),
         bits=4,
         group_size=16,
         desc_act=False,
@@ -287,8 +287,7 @@ def test_nvfp4_shared_input_reuses_factor_and_preserves_packed_bytes(
         # The expected counts are for one compute device. A shared cohort
         # can legitimately produce separate factors on different devices.
         qcfg = QuantizeConfig(
-            method="nvfp4", device=target, offload_to_disk=False, dynamic=dynamic,
-            compute_device_filter=lambda devices: [candidate for candidate in devices if candidate == target],
+            method="nvfp4", placement=PlacementConfig(device=target, compute_device_filter=lambda devices: [candidate for candidate in devices if candidate == target]), offload_to_disk=False, dynamic=dynamic,
         )
         model = GPTQModel.load(str(source), quant=qcfg, dtypes=DtypeConfig(compute=torch.bfloat16))
         model.quantize(CalibrationConfig(dataset=[

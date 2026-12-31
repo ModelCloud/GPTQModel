@@ -21,6 +21,7 @@ from gptqmodel.looper.input_cache import InputCache
 from gptqmodel.looper.loop_processor import LoopProcessor
 from gptqmodel.quantization import QuantizeConfig
 from gptqmodel.quantization.config import AutoDtypeCast
+from gptqmodel.utils.load_policy import PlacementConfig
 
 
 _CALIBRATION_TEXTS = [
@@ -94,7 +95,7 @@ def test_failed_quantize_releases_the_retained_calibration_cache(
             bits=4,
             group_size=32,
             desc_act=False,
-            device="cpu",
+            placement=PlacementConfig(device="cpu"),
             offload_to_disk=False,
             auto_dtype_cast=AutoDtypeCast.OFF,
         ),

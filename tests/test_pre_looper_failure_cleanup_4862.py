@@ -36,6 +36,7 @@ from gptqmodel.models.quantization_run_plan import (
 )
 from gptqmodel.quantization import QuantizeConfig
 from gptqmodel.quantization.config import AutoDtypeCast, AutoModuleDecoderConfig
+from gptqmodel.utils.load_policy import PlacementConfig
 
 
 SMI_THREAD_PREFIX = "device-smi"
@@ -98,7 +99,7 @@ def _build_qmodel(tmp_path: Path) -> LlamaQModel:
             bits=4,
             group_size=32,
             desc_act=False,
-            device="cpu",
+            placement=PlacementConfig(device="cpu"),
             offload_to_disk=False,
             auto_dtype_cast=AutoDtypeCast.OFF,
         ),

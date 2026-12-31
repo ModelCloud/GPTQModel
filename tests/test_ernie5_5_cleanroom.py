@@ -290,7 +290,7 @@ def test_accelerator_projection_gptq_round_trip(tmp_path):
     device = "cuda:0"
     inputs = load_file(str(FIXTURES / "quant_inputs.safetensors"))["calibration"]
     config = QuantizeConfig(
-        bits=4, group_size=32, desc_act=False, act_group_aware=False, device=device, offload_to_disk=False,
+        bits=4, group_size=32, desc_act=False, act_group_aware=False, placement=PlacementConfig(device=device), offload_to_disk=False,
     )
     wrapper = GPTQModel.load(FIXTURES / "2", quant=config, placement=PlacementConfig(device=device), backend="torch")
     selected = ["layers.0.self_attn.wo_a", "layers.1.self_attn.wkv_b"]

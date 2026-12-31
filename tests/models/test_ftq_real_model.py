@@ -50,7 +50,7 @@ def tiny_ftq_checkpoint(tmp_path_factory):
     )
     Qwen2ForCausalLM(config).save(source)
     write_tiny_tokenizer(source, vocab_size=config.vocab_size)
-    qcfg = FTQConfig(bits=3.125, device="cpu", offload_to_disk=False)
+    qcfg = FTQConfig(bits=3.125, placement=PlacementConfig(device="cpu"), offload_to_disk=False)
     wrapper = GPTQModel.load(str(source), quant=qcfg, dtypes=DtypeConfig(compute=torch.float32))
     wrapper.quantize()
     saved = root / "quantized"
@@ -134,7 +134,7 @@ def test_ftq_tiny_model_looper(tmp_path):
         dense.model.layers[0].self_attn.q.bias.copy_(expected_bias)
     dense.save(source)
     write_tiny_tokenizer(source, vocab_size=config.vocab_size)
-    qcfg = FTQConfig(bits=3.125, device="cpu", offload_to_disk=False, dynamic={"+:.*self_attn\\.q$": {"bits": 4.25}})
+    qcfg = FTQConfig(bits=3.125, placement=PlacementConfig(device="cpu"), offload_to_disk=False, dynamic={"+:.*self_attn\\.q$": {"bits": 4.25}})
     wrapper = GPTQModel.load(str(source), quant=qcfg, dtypes=DtypeConfig(compute=torch.float32))
     wrapper.quantize()
     modules = _projections(wrapper)
@@ -183,7 +183,7 @@ def test_ftq_legacy_model_checkpoint_uses_legacy_fine_step(tmp_path):
     Qwen2ForCausalLM(config).save(source)
     write_tiny_tokenizer(source, vocab_size=config.vocab_size)
 
-    qcfg = FTQConfig(bits=8, device="cpu", offload_to_disk=False, fine_delta_mode="legacy")
+    qcfg = FTQConfig(bits=8, placement=PlacementConfig(device="cpu"), offload_to_disk=False, fine_delta_mode="legacy")
     wrapper = GPTQModel.load(str(source), quant=qcfg, dtypes=DtypeConfig(compute=torch.float32))
     wrapper.quantize()
     ids = torch.tensor([[1, 5, 9, 8, 3, 7]])
@@ -223,7 +223,7 @@ def test_ftq_llama32_1b_gb10(tmp_path):
     except LocalEntryNotFoundError:
         pytest.skip("unsloth/Llama-3.2-1B checkpoint is not cached locally")
 
-    qcfg = FTQConfig(bits=4, device="cuda:0", offload_to_disk=False)
+    qcfg = FTQConfig(bits=4, placement=PlacementConfig(device="cuda:0"), offload_to_disk=False)
     wrapper = GPTQModel.load(source, quant=qcfg, dtypes=DtypeConfig(compute=torch.bfloat16))
     wrapper.quantize()
     modules = _projections(wrapper)

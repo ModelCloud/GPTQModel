@@ -55,7 +55,7 @@ def packed_student(tmp_path_factory):
     PreTrainedTokenizerFast(tokenizer_object=tokenizer, pad_token="[PAD]", bos_token="[BOS]",
                            eos_token="[EOS]", unk_token="[UNK]").save_pretrained(source)
     model = GPTQModel.load(str(source), quant=QuantizeConfig(bits=4, group_size=16, desc_act=False,
-                          device="cpu", format=FORMAT.GPTQ_V2, offload_to_disk=False, pack_impl="original"),
+                          placement=PlacementConfig(device="cpu"), format=FORMAT.GPTQ_V2, offload_to_disk=False, pack_impl="original"),
                           backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16))
     model.quantize(
         CalibrationConfig(dataset=CALIBRATION, min_length=1),

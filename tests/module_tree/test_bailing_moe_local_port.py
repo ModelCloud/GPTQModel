@@ -12,6 +12,7 @@ from gptqmodel.models.auto import MODEL_MAP
 from gptqmodel.models.definitions.bailing_moe import BailingMoeQModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.bailing_moe.modeling_bailing import BailingForCausalLM
+from gptqmodel.utils.load_policy import PlacementConfig
 from tests.test_bailing_moe_local_port import tiny_config
 
 
@@ -79,7 +80,7 @@ def test_awq_empty_policy_runs_real_plain_quantization_and_packing(layout, monke
     definition = BailingMoeQModel(model=model, quantized=False, quantize_config=None)
     processor = _processor(model)
     processor.gptq_model = definition
-    processor.qcfg = AWQConfig(group_size=-1, device="cpu")
+    processor.qcfg = AWQConfig(group_size=-1, placement=PlacementConfig(device="cpu"))
     processor.apply_clip = False
     processor._feature_task_names = set()
     processor._awq_feature_kwargs = {}

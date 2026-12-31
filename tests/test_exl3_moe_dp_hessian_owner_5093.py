@@ -27,6 +27,8 @@ from pathlib import Path
 
 import pytest
 
+from gptqmodel.utils.load_policy import PlacementConfig
+
 
 _NUM_LAYERS = 2
 _NUM_EXPERTS = 4
@@ -110,7 +112,7 @@ def _quantize(model_dir: Path, *, auto_forward_data_parallel: bool):
     # strips the ordinal. Passing "cuda:0" here would hide the defect.
     config = EXL3Config(
         bits=4,
-        device="cuda",
+        placement=PlacementConfig(device="cuda"),
         auto_forward_data_parallel=auto_forward_data_parallel,
         offload_to_disk=False,
         # Route every token to every expert: a projection below the full count

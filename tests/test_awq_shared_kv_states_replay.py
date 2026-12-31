@@ -42,6 +42,7 @@ from gptqmodel.models.ports.native.gemma4_unified.modeling_gemma4_unified import
 )
 from gptqmodel.quantization.awq.quantize.scale import apply_scale
 from gptqmodel.quantization.awq.utils.module import get_op_name
+from gptqmodel.utils.load_policy import PlacementConfig
 
 
 GEMMA3N_LAYER_TYPES = [
@@ -443,7 +444,7 @@ def test_gemma4_kv_shared_awq_quantize_keeps_consumer_projections_quantized(tmp_
         quant=AWQConfig(
             bits=4,
             group_size=16,
-            device="cpu",
+            placement=PlacementConfig(device="cpu"),
             offload_to_disk=False,
         ),
         dtypes=DtypeConfig(compute=torch.float16),

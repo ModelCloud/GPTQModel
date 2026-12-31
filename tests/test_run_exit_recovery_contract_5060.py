@@ -49,6 +49,7 @@ from gptqmodel.looper.weight_only_looper import WeightOnlyLooper
 from gptqmodel.models.base import BaseQModel
 from gptqmodel.quantization import CalibrationConfig, GPTQConfig, RTNConfig
 from gptqmodel.quantization.config import AutoDtypeCast
+from gptqmodel.utils.load_policy import PlacementConfig
 from gptqmodel.utils.offload import has_disk_offloaded_modules, is_meta_module
 from gptqmodel.weight_loader.filebacked import FILE_BACKED_ATTR
 from gptqmodel.weight_loader.source import CheckpointSource
@@ -113,7 +114,7 @@ def _load(model_dir: str, looper: str, *, offload: bool) -> GPTQModel:
         quantize_config = GPTQConfig(
             bits=4,
             group_size=GROUP_SIZE,
-            device="cpu",
+            placement=PlacementConfig(device="cpu"),
             offload_to_disk=offload,
             auto_dtype_cast=AutoDtypeCast.OFF,
         )
@@ -121,7 +122,7 @@ def _load(model_dir: str, looper: str, *, offload: bool) -> GPTQModel:
         quantize_config = RTNConfig(
             bits=4,
             group_size=GROUP_SIZE,
-            device="cpu",
+            placement=PlacementConfig(device="cpu"),
             offload_to_disk=offload,
             auto_dtype_cast=AutoDtypeCast.OFF,
         )

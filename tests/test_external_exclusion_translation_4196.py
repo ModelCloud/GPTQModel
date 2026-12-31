@@ -258,7 +258,7 @@ def test_awq_regex_dynamic_exclusion_resolves_to_dense_modules_on_save(tmp_path)
     qcfg = AWQConfig(
         bits=4,
         group_size=32,
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
         offload_to_disk=False,
         dynamic={pattern: {}, positive: {}},
     )

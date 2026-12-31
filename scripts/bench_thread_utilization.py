@@ -32,6 +32,8 @@ import threading
 import time
 import traceback
 
+from gptqmodel.utils.load_policy import PlacementConfig
+
 
 def _main_thread_frames(ident: int) -> list[str]:
     frame = sys._current_frames().get(ident)
@@ -167,7 +169,7 @@ def main() -> int:
         for t in texts
     ]
     qcfg = CPTCConfig(bits=4, trellis_depth=8, yaqa=(args.method == "yaqa"),
-                      offload_to_disk=False, device=args.device)
+                      offload_to_disk=False, placement=PlacementConfig(device=args.device))
     model = GPTQModel.load(args.model_dir, quant=qcfg, backend=BACKEND.TORCH)
 
     sampler = UtilSampler(interval=args.interval)

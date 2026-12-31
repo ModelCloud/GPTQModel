@@ -36,6 +36,8 @@ from pathlib import Path
 import numpy as np
 import torch
 
+from gptqmodel.utils.load_policy import PlacementConfig
+
 
 def parse_args(argv=None):
     parser = argparse.ArgumentParser(
@@ -103,7 +105,7 @@ def quant_config(method, plan, args):
     config_cls = {"awq": AWQConfig, "exl3": EXL3Config, "gguf": GGUFConfig}[method]
     base = next(iter(plan.dynamic.values()))["bits"]
     return config_cls(bits=base, dynamic=plan.dynamic, **plan.settings, offload_to_disk=False,
-                      device=resolve_torch_device(args.device))
+                      placement=PlacementConfig(device=resolve_torch_device(args.device)))
 
 
 def awq_dequantize(weight, bits, group_size, sym):

@@ -16,6 +16,7 @@ from gptqmodel.looper.native_processor import NATIVE_INPUTS_STATE_KEY, NativePro
 from gptqmodel.quantization.config import FOEMConfig, G2PTQConfig, GPTAQConfig, GPTQConfig
 from gptqmodel.quantization.foem import FOEM
 from gptqmodel.quantization.gptaq import GPTAQ
+from gptqmodel.utils.load_policy import PlacementConfig
 from gptqmodel.utils.torch import DEVICE_1
 from tests.test_dynamic_native_capture_5762 import _tiny_checkpoint
 from tests.test_native_sibling_input_sharing import _named
@@ -141,7 +142,7 @@ def test_selective_capture_preserves_packed_outputs(tmp_path, monkeypatch, optio
 
     def quantize():
         config = GPTQConfig(
-            bits=4, group_size=32, device="cpu", offload_to_disk=False,
+            bits=4, group_size=32, placement=PlacementConfig(device="cpu"), offload_to_disk=False,
             dynamic={r"+:model\.layers\.0\.self_attn\.q$": {option: {"alpha": 0.25, "device": "cpu"}}},
         )
         model = GPTQModel.load(str(source), quant=config, dtypes=DtypeConfig(compute=torch.float16), backend=BACKEND.TORCH)

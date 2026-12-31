@@ -19,6 +19,7 @@ from transformers import LlamaConfig, LlamaForCausalLM
 
 from gptqmodel import GPTQModel, QuantizeConfig
 from gptqmodel.quantization.config import CalibrationConfig
+from gptqmodel.utils.load_policy import PlacementConfig
 from gptqmodel.utils.tied_weights import (
     lm_head_is_tied,
     resolve_tied_weights_keys,
@@ -209,7 +210,7 @@ def test_checkpoint_enabled_quantize_uses_selected_source_basename(tmp_path, ind
     for _ in range(2):
         model = GPTQModel.load(
             str(source),
-            quant=QuantizeConfig(bits=4, group_size=32, offload_to_disk=True, device="cpu"),
+            quant=QuantizeConfig(bits=4, group_size=32, offload_to_disk=True, placement=PlacementConfig(device="cpu")),
             backend=BACKEND.GPTQ_TORCH,
         )
         assert set(model.checkpoint_source.weight_map.values()) == {shard_name}

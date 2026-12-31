@@ -26,6 +26,7 @@ from gptqmodel import DtypeConfig, EagerAttn, GPTQModel
 from gptqmodel.looper.awq_processor import AWQProcessor
 from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
 from gptqmodel.quantization.config import AWQConfig, CalibrationConfig
+from gptqmodel.utils.load_policy import PlacementConfig
 from tests.tiny_remote_models import build_wordlevel_tokenizer
 
 
@@ -207,7 +208,7 @@ def test_awq_quantizes_tiny_deepseek_v4_with_decoupled_rope_types(tmp_path):
         quant=AWQConfig(
             bits=4,
             group_size=16,
-            device="cpu",
+            placement=PlacementConfig(device="cpu"),
             offload_to_disk=False,
         ),
         dtypes=DtypeConfig(compute=torch.bfloat16),

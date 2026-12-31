@@ -2614,8 +2614,7 @@ def test_sinq_nf4_pipeline_preserves_codes_in_near_constant_rows(tiling_mode, wi
         tiling_mode=tiling_mode,
         kurtosis_threshold=0.1,
         offload_to_disk=False,
-        device=device,
-        compute_device_filter=lambda devices: [d for d in devices if str(d) == device],
+        placement=PlacementConfig(device=device, compute_device_filter=lambda devices: [d for d in devices if str(d) == device]),
     )
     model = _TinyQModel(model=native, quantized=False, quantize_config=config, tokenizer=None)
     model.quantize(backend=BACKEND.TORCH)
@@ -2641,7 +2640,7 @@ def test_baseqmodel_weight_only_sinq_pipeline():
         bits=4,
         group_size=32,
         offload_to_disk=False,
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
     )
     model = _TinyQModel(
         model=native,
@@ -2722,7 +2721,7 @@ def test_sinq_quantize_save_reload_round_trip(
         tiling_mode=tiling_mode,
         kurtosis_threshold=None,
         offload_to_disk=False,
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
     )
     model = GPTQModel.load(str(source_dir), quant=qcfg, dtypes=DtypeConfig(compute=torch.bfloat16))
     model.quantize(None)
@@ -4112,7 +4111,7 @@ def test_sinq_awq_wrapper_uses_definition_output_head_name(lm_head):
         awq_samples=1,
         awq_grid=2,
         offload_to_disk=False,
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
         lm_head=lm_head,
     )
     wrapper = _TinyHeadQModel(
@@ -4515,7 +4514,7 @@ def test_sinq_awq_conv1d_tiny_model_calibrates_and_quantizes(tmp_path, external)
         awq_samples=1,
         awq_grid=2,
         offload_to_disk=False,
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
     )
     model = GPTQModel.load(str(tmp_path), quant=qcfg, dtypes=DtypeConfig(compute=torch.float32))
     name = "transformer.h.0.self_attn.fused_qkv"
@@ -4634,7 +4633,7 @@ def test_sinq_awq_tiny_model_requires_and_uses_calibration(tmp_path):
         awq_samples=1,
         awq_grid=2,
         offload_to_disk=False,
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
     )
     model = GPTQModel.load(str(tmp_path), quant=qcfg, dtypes=DtypeConfig(compute=torch.float32))
     with pytest.raises(ValueError, match="requires CalibrationConfig.dataset"):

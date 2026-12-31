@@ -22,6 +22,7 @@ from transformers.models.qwen3_moe.modeling_qwen3_moe import Qwen3MoeSparseMoeBl
 
 from gptqmodel.models import BaseQModel
 from gptqmodel.models._const import EXPERT_INDEX_PLACEHOLDER
+from gptqmodel.utils.load_policy import PlacementConfig
 from gptqmodel_torch.defusing import convert_model
 from gptqmodel_torch.defusing.modeling.unfused_moe.qwen2_moe import LinearQwen2MoeSparseMoeBlock
 
@@ -62,7 +63,7 @@ def _make_quant_config(device: torch.device | str = "cpu") -> QuantizeConfig:
         group_size=128,
         method=METHOD.AWQ,
         format=FORMAT.GEMM,
-        device=device,
+        placement=PlacementConfig(device=device),
         dense_vram_strategy=VramStrategy.EXCLUSIVE,
     )
 

@@ -14,6 +14,7 @@ import torch.nn as nn
 
 from gptqmodel.nn_modules.qlinear.torch import TorchLinear
 from gptqmodel.quantization.config import FORMAT, GPTQConfig
+from gptqmodel.utils.load_policy import PlacementConfig
 from gptqmodel.utils.model import pack_module
 from gptqmodel.utils.packing import _normalize_pack_impl, hf_pack_layer
 
@@ -59,7 +60,7 @@ def _quantize_config(pack_dtype, pack_impl):
         group_size=GROUP_SIZE,
         desc_act=False,
         sym=True,
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
         pack_dtype=pack_dtype,
         pack_impl=pack_impl,
         format=FORMAT.GPTQ_V2,

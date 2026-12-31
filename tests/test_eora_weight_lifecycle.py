@@ -9,6 +9,7 @@ from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel
 from gptqmodel.adapter.adapter import Lora
 from gptqmodel.looper.gptq_processor import snapshot_eora_reconstructed_weight
 from gptqmodel.quantization import AWQConfig
+from gptqmodel.utils.load_policy import PlacementConfig
 
 
 _VOCAB_SIZE = 256
@@ -95,7 +96,7 @@ def _quantize_awq(model_dir, out_dir, *, with_eora):
         bits=4,
         group_size=128,
         sym=False,
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
         # The default disk offload is what makes the sequential EoRA pass
         # rematerialize the dense checkpoint into the live parameter storage.
         offload_to_disk=True,

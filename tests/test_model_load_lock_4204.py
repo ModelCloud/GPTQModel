@@ -296,7 +296,7 @@ def _write_tiny_rtn_checkpoint(tmp_path: Path) -> Path:
     # all-special `WordLevel` vocabulary is unusable.
     write_tiny_tokenizer(source, vocab_size=config.vocab_size)
 
-    qcfg = RTNConfig(bits=4, group_size=32, offload_to_disk=False, device="cpu")
+    qcfg = RTNConfig(bits=4, group_size=32, offload_to_disk=False, placement=PlacementConfig(device="cpu"))
     model = GPTQModel.load(
         str(source), quant=qcfg, backend=BACKEND.GPTQ_TORCH
     )

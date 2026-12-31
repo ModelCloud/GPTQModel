@@ -22,6 +22,7 @@ from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, ShardC
 from gptqmodel.nn_modules.qlinear.paro import ParoLinear
 from gptqmodel.quantization import ParoConfig
 from gptqmodel.utils import model_dequant
+from gptqmodel.utils.load_policy import PlacementConfig
 from gptqmodel.utils.model_dequant import (
     _ShardTensorLookup,
     convert_paro_file,
@@ -62,7 +63,7 @@ def _source(tmp_path, *, bias=False):
 
 def _quantize(source):
     config = ParoConfig(
-        bits=4, group_size=32, sym=True, desc_act=False, device="cpu"
+        bits=4, group_size=32, sym=True, desc_act=False, placement=PlacementConfig(device="cpu")
     )
     model = GPTQModel.load(
         str(source), quant=config, dtypes=DtypeConfig(compute=torch.float16), backend=BACKEND.PARO

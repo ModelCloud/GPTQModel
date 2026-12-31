@@ -22,6 +22,7 @@ import torch
 from gptqmodel.quantization import gptq as gptq_mod
 from gptqmodel.quantization.config import QQQConfig
 from gptqmodel.quantization.qqq import QQQ
+from gptqmodel.utils.load_policy import PlacementConfig
 
 
 pytestmark = pytest.mark.skipif(
@@ -81,7 +82,7 @@ def _qqq_task(device, *, static_groups: bool, desc_act: bool = True) -> QQQ:
         group_size=GROUP_SIZE,
         sym=True,
         damp_percent=0.125,
-        device=str(device),
+        placement=PlacementConfig(device=str(device)),
         static_groups=static_groups,
     )
     qcfg.desc_act = desc_act

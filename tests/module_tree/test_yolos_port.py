@@ -129,7 +129,7 @@ def test_yolos_nested_assets_and_encoder_quantization(tmp_path, method, architec
         config["architectures"] = ["YolosModel"]
         config_path.write_text(json.dumps(config))
     YolosProcessor(YolosImageProcessor(size={"height": 64, "width": 80})).save(source)
-    quant = method(bits=4, group_size=32, device="cpu", fallback=None, offload_to_disk=method is GPTQConfig)
+    quant = method(bits=4, group_size=32, placement=PlacementConfig(device="cpu"), fallback=None, offload_to_disk=method is GPTQConfig)
     options = {"dtypes": DtypeConfig(compute=torch.bfloat16), "backend": BACKEND.TORCH, "attn": EagerAttn()}
     working = GPTQModel.load(tmp_path, quant=quant, hub=HubConfig(subfolder="variants/tiny", offline=True), **options)
     assert isinstance(working.model, architecture)

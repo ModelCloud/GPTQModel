@@ -321,7 +321,7 @@ def test_public_awq_preserves_shared_tokenizer_across_two_save_reloads(tmp_path,
     )
     save_real_tokenizer(tmp_path)
     reference = TikTokenTokenizer.load(TOKENIZER_FIXTURES)
-    config = AWQConfig(device="cpu", group_size=16, fallback=None, offload_to_disk=False)
+    config = AWQConfig(placement=PlacementConfig(device="cpu"), group_size=16, fallback=None, offload_to_disk=False)
     wrapper = GPTQModel.load(str(tmp_path), quant=config, backend=BACKEND.TORCH,
                             dtypes=DtypeConfig(compute=torch.float16), attn=EagerAttn(), remote=RemoteCodeConfig(model=False, tokenizer=False))
     assert wrapper.processor.tokenizer is wrapper.tokenizer.tokenizer

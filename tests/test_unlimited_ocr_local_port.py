@@ -469,7 +469,7 @@ def test_public_image_awq_scale_search_pack_infer_two_reloads(tmp_path, monkeypa
     from gptqmodel_torch.defusing.modeling.update_module import update_module
 
     source = source_fixture(tmp_path / "source", legacy=True, layout=layout, released_vocab=True)
-    qcfg = AWQConfig(device="cpu", group_size=16, fallback=None, offload_to_disk=offload)
+    qcfg = AWQConfig(placement=PlacementConfig(device="cpu"), group_size=16, fallback=None, offload_to_disk=offload)
     loaded = GPTQModel.load(str(tmp_path / "source"), quant=qcfg, backend=BACKEND.TORCH,
                             dtypes=DtypeConfig(compute=torch.float16), attn=EagerAttn())
     update_module(source, cleanup_original=False)

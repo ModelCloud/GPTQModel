@@ -137,7 +137,7 @@ def build_config(name, args):
             clusters=args.clusters,
             solver=solver,
             hessian_mode=hessian_mode,
-            device=args.device,
+            placement=PlacementConfig(device=args.device),
             offload_to_disk=False,
         )
     baseline = _baseline(name)

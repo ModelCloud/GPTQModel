@@ -51,7 +51,7 @@ def test_audio_quantization(tmp_path, method):
     model.save(tmp_path)
     write_tiny_tokenizer(tmp_path, vocab_size=64)
     (tmp_path / "processor_config.json").write_text(json.dumps({"feature_extractor": {"feature_size": 16}}))
-    cfg = method(bits=4, group_size=16, device="cpu", offload_to_disk=False)
+    cfg = method(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload_to_disk=False)
     loaded = GPTQModel.load(str(tmp_path), quant=cfg, backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.bfloat16))
     data = prompt()
     loaded.quantize(CalibrationConfig(dataset=[data], batch_size=1, min_length=0), backend=BACKEND.TORCH)

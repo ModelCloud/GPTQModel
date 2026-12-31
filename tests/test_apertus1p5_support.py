@@ -24,6 +24,7 @@ from gptqmodel.models.ports.apertus.modeling_apertus1p5 import (
     Apertus1p5VisionTokenizerModel,
 )
 from gptqmodel.models.ports.runtime import TokenizersBackend
+from gptqmodel.utils.load_policy import PlacementConfig
 from gptqmodel.utils.offload import materialize_remaining_meta_modules
 from gptqmodel.weight_loader.hooks import AlignDevicesHook, add_hook_to_module
 from gptqmodel.weight_loader.translate import CheckpointTranslator
@@ -313,7 +314,7 @@ def test_apertus_v15_lazy_load_materializes_the_vision_encoder(tiny_apertus1p5_c
         group_size=32,
         desc_act=False,
         lm_head=False,
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
         offload_to_disk=True,
     )
     model = GPTQModel.load(

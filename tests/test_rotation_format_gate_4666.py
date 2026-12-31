@@ -41,6 +41,7 @@ from gptqmodel.quantization.config import (
     RTNConfig,
     VPTQConfig,
 )
+from gptqmodel.utils.load_policy import PlacementConfig
 
 
 CALIBRATION = [{"input_ids": [1, 3, 5, 7, 9, 11, 13, 15], "attention_mask": [1] * 8}]
@@ -144,7 +145,7 @@ def test_quantize_refuses_before_rotating_or_fusing(tmp_path, monkeypatch):
     rejected the backend, so the in-session model was unusable.
     """
 
-    config = AWQConfig(bits=4, group_size=32, desc_act=False, device="cpu")
+    config = AWQConfig(bits=4, group_size=32, desc_act=False, placement=PlacementConfig(device="cpu"))
     # Simulate a config that reached the loader without construction-time
     # validation (a deserialized / legacy payload).
     config.rotation = "hadamard"

@@ -73,7 +73,7 @@ def _write_checkpoint(
 
 def _quantize_config():
     # ``QuantizeConfig.device`` and an explicit ``device`` argument conflict.
-    return QuantizeConfig(bits=4, group_size=16, device="cpu")
+    return QuantizeConfig(bits=4, group_size=16, placement=PlacementConfig(device="cpu"))
 
 
 def _load(path, *, quantize_config=False, tokenizer=None):

@@ -41,6 +41,7 @@ from gptqmodel.quantization.config import (
     VPTQConfig,
 )
 from gptqmodel.quantization.rtn import RTN
+from gptqmodel.utils.load_policy import PlacementConfig
 
 
 CALIBRATED_UNSUPPORTED = [
@@ -176,7 +177,7 @@ def test_rtn_smoother_still_changes_the_quantized_weights():
         config = RTNConfig(
             bits=4,
             group_size=128,
-            device="cuda",
+            placement=PlacementConfig(device="cuda"),
             offload_to_disk=False,
             smoother=smoother,
         )
@@ -212,7 +213,7 @@ def test_gptq_fallback_smoother_still_changes_the_fallback_grid():
         config = GPTQConfig(
             bits=4,
             group_size=32,
-            device="cuda",
+            placement=PlacementConfig(device="cuda"),
             offload_to_disk=False,
             fallback=Fallback(strategy=FallbackStrategy.RTN, threshold=True, smooth=smooth),
         )

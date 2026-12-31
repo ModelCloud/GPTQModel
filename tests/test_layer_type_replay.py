@@ -42,6 +42,7 @@ from gptqmodel.models.definitions.llama4 import Llama4QModel
 from gptqmodel.models.definitions.olmo3 import Olmo3QModel
 from gptqmodel.models.definitions.plamo3 import Plamo3QModel
 from gptqmodel.models.definitions.raon1_mini import Raon1MiniQModel
+from gptqmodel.utils.load_policy import PlacementConfig
 from tests.tiny_tokenizer import write_tiny_tokenizer
 
 
@@ -532,7 +533,7 @@ def test_qwen3_5_moe_quantize_batch_size_two_rebuilds_full_attention_mask(
         model = GPTQModel.load(
             str(tmp_path),
             quant=QuantizeConfig(
-                device=device, bits=4, group_size=32, fallback=None, offload_to_disk=offload_to_disk,
+                placement=PlacementConfig(device=device), bits=4, group_size=32, fallback=None, offload_to_disk=offload_to_disk,
             ),
             backend=BACKEND.TORCH,
             dtypes=DtypeConfig(compute=torch.float32),

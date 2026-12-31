@@ -99,7 +99,7 @@ def _score(model_id, calibration, eval_tokens, high_percent):
         group_size=128,
         use_clip=True,
         offload_to_disk=False,
-        device="cuda",
+        placement=PlacementConfig(device="cuda"),
     )
     model = GPTQModel.load(model_id, quant=qcfg, dtypes=DtypeConfig(compute=DTYPE))
     model.quantize(

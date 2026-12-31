@@ -14,6 +14,7 @@ from gptqmodel.models.ports.native.qwen3_moe.configuration_qwen3_moe import Qwen
 from gptqmodel.models.ports.native.qwen3_moe.modeling_qwen3_moe import Qwen3MoeForCausalLM
 from gptqmodel.models.ports.runtime import TokenizersBackend
 from gptqmodel.quantization.config import CalibrationConfig
+from gptqmodel.utils.load_policy import PlacementConfig
 from gptqmodel.weight_loader import load_state_dict
 
 
@@ -66,7 +67,7 @@ def _quantize_and_save(path, output, tokenizer, workers, monkeypatch):
         }
         for text in TEXTS
     ]
-    qcfg = CPTCConfig(bits=4, trellis_depth=8, yaqa=True, offload_to_disk=False, device="cpu")
+    qcfg = CPTCConfig(bits=4, trellis_depth=8, yaqa=True, offload_to_disk=False, placement=PlacementConfig(device="cpu"))
     model = GPTQModel.load(str(path), quant=qcfg, backend=BACKEND.TORCH)
     model.quantize(CalibrationConfig(dataset=calibration, batch_size=1, min_length=1), backend=BACKEND.TORCH)
     in_session = {name: tensor.detach().cpu().clone() for name, tensor in model.model.state_dict().items()}

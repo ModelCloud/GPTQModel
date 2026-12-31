@@ -99,7 +99,7 @@ def build_config(name, args):
             bits=args.bits,
             activation_bits=quik_activation,
             keep_ratio=args.keep_ratio,
-            device=args.device,
+            placement=PlacementConfig(device=args.device),
             offload_to_disk=False,
         )
     baseline = _baseline(name)

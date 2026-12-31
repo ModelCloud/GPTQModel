@@ -143,7 +143,7 @@ def test_molmo2_nested_assets_and_quantized_reload(tiny_release, tmp_path, metho
     dense = GPTQModel.load(source.parent, hub=hub, placement=PlacementConfig(device="cpu"), **options)
     for key, weight in dense.model.state_dict().items():
         torch.testing.assert_close(weight, expected.state_dict()[key].to(weight), atol=0, rtol=0)
-    quant = method(bits=4, group_size=16, device="cpu", offload_to_disk=method is GPTQConfig, fallback=None)
+    quant = method(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload_to_disk=method is GPTQConfig, fallback=None)
     wrapper = GPTQModel.load(source.parent, hub=hub, quant=quant, **options)
     calibration = [dict(example) for example in _inputs(wrapper.processor)]
     wrapper.quantize(CalibrationConfig(dataset=calibration, batch_size=1, min_length=1), backend=BACKEND.TORCH)

@@ -27,6 +27,7 @@ from gptqmodel.quantization.owq_codec import (
     pack_zeros,
     unpack_codes,
 )
+from gptqmodel.utils.load_policy import PlacementConfig
 
 
 MIB = 1 << 20
@@ -296,7 +297,7 @@ def test_quantize_scratch_bounded_and_output_parity(device):
         selection_steps=2,
         search_steps=4,
         offload_to_disk=False,
-        device=device,
+        placement=PlacementConfig(device=device),
     )
 
     def run():

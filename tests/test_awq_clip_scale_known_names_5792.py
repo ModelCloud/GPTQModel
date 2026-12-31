@@ -23,6 +23,7 @@ from torch import nn
 from gptqmodel.looper.awq_processor import AWQProcessor, _normalize_mse
 from gptqmodel.looper.named_module import NamedModule
 from gptqmodel.quantization.config import AWQConfig, CalibrationConfig
+from gptqmodel.utils.load_policy import PlacementConfig
 
 
 pytestmark = [pytest.mark.cpu]
@@ -70,7 +71,7 @@ def _processor(model, *, dynamic=None):
         group_size=16,
         sym=True,
         offload_to_disk=False,
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
         dynamic=dynamic,
     )
     return processor
@@ -228,7 +229,7 @@ def _scale_processor(model):
     processor = AWQProcessor(
         tokenizer=None,
         qcfg=AWQConfig(
-            device="cpu",
+            placement=PlacementConfig(device="cpu"),
             bits=4,
             group_size=16,
             sym=True,

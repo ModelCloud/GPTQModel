@@ -32,7 +32,7 @@ def check_encoder_round_trip(tmp_path, method, model_class, definition, prefix, 
         weights[f"{prefix}.{name}" if method is GPTQConfig else name] = weight
     model.save(tmp_path, state_dict=weights)
     Wav2Vec2FeatureExtractor(return_attention_mask=True).save(tmp_path)
-    quant = method(bits=4, group_size=16, device="cpu", offload_to_disk=method is GPTQConfig, fallback=None)
+    quant = method(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload_to_disk=method is GPTQConfig, fallback=None)
     wrapped = GPTQModel.load(tmp_path, quant=quant, dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH)
     assert type(wrapped) is definition
     assert wrapped.tokenizer is None

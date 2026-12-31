@@ -33,6 +33,7 @@ from gptqmodel.quantization.sinq import (
     codebook_tensor,
 )
 from gptqmodel.quantization.sinq_awq import compute_sinq_awq_scale
+from gptqmodel.utils.load_policy import PlacementConfig
 
 
 MIB = 1024 * 1024
@@ -195,7 +196,7 @@ def test_qqq_fallback_matches_separate_buffer_reference(device, dtype):
         sym=True,
         desc_act=False,
         mock_quantization=True,
-        device=device,
+        placement=PlacementConfig(device=device),
         offload_to_disk=False,
     )
     task = QQQ(layer, qcfg)

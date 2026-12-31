@@ -12,6 +12,7 @@ from gptqmodel.kernel_capabilities import KERNEL_FEATURE
 from gptqmodel.models.base import BaseQModel
 from gptqmodel.quantization.config import FORMAT, METHOD
 from gptqmodel.utils.checkpoint_paths import CheckpointPathError
+from gptqmodel.utils.load_policy import PlacementConfig
 from gptqmodel.weight_loader import load_into_existing
 
 
@@ -350,7 +351,7 @@ def test_flat_save_retires_previous_layer_payloads(tmp_path, shard_size):
     from gptqmodel.reshard import ShardLayout, reshard
 
     source = _tiny_source(tmp_path / "source")
-    qcfg = QuantizeConfig(bits=4, group_size=32, desc_act=False, device="cpu", offload_to_disk=False)
+    qcfg = QuantizeConfig(bits=4, group_size=32, desc_act=False, placement=PlacementConfig(device="cpu"), offload_to_disk=False)
     model = GPTQModel.load(str(source), quant=qcfg, backend=BACKEND.GPTQ_TORCH)
     model.quantize(CalibrationConfig(dataset=CALIBRATION, batch_size=1, min_length=1), backend=BACKEND.GPTQ_TORCH)
 

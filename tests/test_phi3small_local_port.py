@@ -538,7 +538,7 @@ def test_tiny_awq_quantize_save_reload(work_dir, attention_backend):
     tokenizer.save(source)
 
     qcfg = AWQConfig(
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
         group_size=16,
         fallback=None,
         offload_to_disk=False,

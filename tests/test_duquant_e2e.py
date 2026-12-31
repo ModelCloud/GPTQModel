@@ -91,7 +91,7 @@ def test_duquant_tiny_model_quantize_save_reload(tmp_path, monkeypatch, device, 
         permutation_rounds=1,
         rotation_seed=0,
         offload_to_disk_path=str(tmp_path / "offload"),
-        device=device,
+        placement=PlacementConfig(device=device),
     )
     model = GPTQModel.load(str(source_dir), quant=qcfg, dtypes=DtypeConfig(compute=dtype))
     model.quantize(
@@ -214,7 +214,7 @@ def test_duquant_failed_quantization_releases_packed_replay(tmp_path, monkeypatc
         permutation_rounds=1,
         rotation_seed=0,
         offload_to_disk_path=str(tmp_path / "offload"),
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
     )
     model = GPTQModel.load(str(source_dir), quant=qcfg, dtypes=DtypeConfig(compute=torch.float32))
     process = DuQuantProcessor.process

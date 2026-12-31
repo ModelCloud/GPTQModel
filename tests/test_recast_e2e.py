@@ -78,7 +78,7 @@ def test_recast_tiny_model_quantize_save_reload(
         prefix_width=0,
         micro_batch=1,
         offload_to_disk=False,
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
     )
     model = GPTQModel.load(str(source_dir), quant=qcfg, dtypes=DtypeConfig(compute=torch.bfloat16))
     model.quantize(
@@ -189,7 +189,7 @@ def test_recast_gptq_with_prefix_rescale(tmp_path):
         micro_batch=1,
         learning_rate=1e-3,
         offload_to_disk=False,
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
     )
     model = GPTQModel.load(str(source_dir), quant=qcfg, dtypes=DtypeConfig(compute=torch.bfloat16))
     model.quantize(
@@ -260,7 +260,7 @@ def test_recast_block_shaping_uses_prefix_and_config_clips(tmp_path, monkeypatch
         clip_step=0.1,
         true_sequential=False,
         offload_to_disk=False,
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
     )
     model = GPTQModel.load(str(source_dir), quant=qcfg, dtypes=DtypeConfig(compute=torch.bfloat16))
     model.quantize(
@@ -308,7 +308,7 @@ def test_recast_block_shaping_accumulates_large_token_losses(tmp_path, monkeypat
         prefix_width=0,
         micro_batch=2,
         offload_to_disk=False,
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
     )
     model = GPTQModel.load(str(source_dir), quant=qcfg, dtypes=DtypeConfig(compute=torch.bfloat16))
     model.quantize(
@@ -334,7 +334,7 @@ def test_recast_prefix_rescaling_updates_packed_prefix_scales(tmp_path):
             micro_batch=1,
             learning_rate=1e-2,
             offload_to_disk=False,
-            device="cpu",
+            placement=PlacementConfig(device="cpu"),
         )
         model = GPTQModel.load(str(source_dir), quant=qcfg, dtypes=DtypeConfig(compute=torch.bfloat16))
         model.quantize(
@@ -369,7 +369,7 @@ def test_recast_dynamic_bits_quantize_and_reload(tmp_path, steps):
         steps=steps,
         prefix_width=0,
         offload_to_disk=False,
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
     )
     model = GPTQModel.load(str(source_dir), quant=qcfg, dtypes=DtypeConfig(compute=torch.bfloat16))
     model.quantize(CalibrationConfig(dataset=_calibration(), min_length=1))
@@ -425,7 +425,7 @@ def test_recast_refreshes_intermediate_prefix_input(tmp_path, monkeypatch):
         prefix_width=2,
         learning_rate=1e-2,
         offload_to_disk=False,
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
     )
     model = GPTQModel.load(str(source_dir), quant=qcfg, dtypes=DtypeConfig(compute=torch.float32))
     model.quantize(CalibrationConfig(dataset=_calibration(), min_length=1))
@@ -449,7 +449,7 @@ def test_recast_accelerator_quantize_and_forward(tmp_path):
         micro_batch=1,
         learning_rate=1e-3,
         offload_to_disk=False,
-        device="cuda",
+        placement=PlacementConfig(device="cuda"),
     )
     model = GPTQModel.load(str(source_dir), quant=qcfg, dtypes=DtypeConfig(compute=torch.bfloat16))
     model.quantize(

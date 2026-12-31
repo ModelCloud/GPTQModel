@@ -568,7 +568,7 @@ def test_openvla_public_image_awq_pack_and_two_exact_reloads(tmp_path, monkeypat
                                 for name in ("input_layernorm", "post_attn_layernorm")}
     dense = {k: v.clone() for k, v in original.state_dict().items()
              if k.rsplit(".", 1)[0] not in expected_paths and k not in folded}
-    config = AWQConfig(device="cpu", group_size=16, fallback=None, offload_to_disk=offload,
+    config = AWQConfig(placement=PlacementConfig(device="cpu"), group_size=16, fallback=None, offload_to_disk=offload,
                        offload_to_disk_path=str(tmp_path / "offload"))
     wrapper = GPTQModel.load(str(source), quant=config, backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16),
                             remote=RemoteCodeConfig(model=False, tokenizer=False), attn=EagerAttn())

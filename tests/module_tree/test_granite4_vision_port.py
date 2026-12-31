@@ -222,7 +222,7 @@ def test_tiny_nested_quantization_keeps_adapter_and_image_generation(
     root, folder = nested_checkpoint
     params = {'backend': BACKEND.TORCH, 'dtypes': DtypeConfig(compute=torch.bfloat16)}
     quant = quantization(
-        bits=4, group_size=16, device="cpu", offload_to_disk=quantization is GPTQConfig, fallback=None
+        bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload_to_disk=quantization is GPTQConfig, fallback=None
     )
     source = GPTQModel.load(root, hub=HubConfig(subfolder=folder), quant=quant, **params)
     processor = Granite4VisionProcessor.load(root, subfolder=folder)

@@ -12,6 +12,7 @@ from gptqmodel.looper.stage_inputs_capture import StageInputsCapture
 from gptqmodel.models.base import BaseQModel
 from gptqmodel.quantization.config import EBSSConfig, MoEQuantConfig
 from gptqmodel.utils.calibration import prepare_calibration_dataset
+from gptqmodel.utils.load_policy import PlacementConfig
 
 
 def estimator_owner(compute_device_filter=None):
@@ -66,7 +67,7 @@ def test_ebss_uses_generated_geometry_for_automatic_batching(tmp_path, monkeypat
     native = tmp_path / "qwen3-moe"
     _build_tiny_fixture(native)
     qcfg = QuantizeConfig(
-        bits=4, group_size=32, desc_act=False, device="cuda:0", offload_to_disk=False,
+        bits=4, group_size=32, desc_act=False, placement=PlacementConfig(device="cuda:0"), offload_to_disk=False,
         moequant=MoEQuantConfig(agq=False, ebss=EBSSConfig(num_sentences=8, seq_len=12, width=2, seed=11)),
     )
     model = GPTQModel.load(str(native), quant=qcfg, backend=BACKEND.TORCH)

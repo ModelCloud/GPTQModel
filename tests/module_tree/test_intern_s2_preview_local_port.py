@@ -25,6 +25,7 @@ from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.intern_s2_preview.configuration_interns2_preview import InternS2PreviewConfig
 from gptqmodel.models.ports.intern_s2_preview.modeling_interns2_preview import InternS2PreviewForConditionalGeneration
 from gptqmodel.quantization.config import AWQConfig
+from gptqmodel.utils.load_policy import PlacementConfig
 from tests.test_intern_s2_preview_local_port import tiny_config
 
 
@@ -145,7 +146,7 @@ def test_awq_without_captured_features_quantizes_all_declared_linears_plainly(la
     wrapper = wrapper_for(model)
     declared = {name for block in wrapper.simple_layer_modules(model.config, None) for name in block}
     processor = AWQProcessor(
-        tokenizer=None, qcfg=AWQConfig(device="cpu", group_size=4, fallback=None),
+        tokenizer=None, qcfg=AWQConfig(placement=PlacementConfig(device="cpu"), group_size=4, fallback=None),
         calibration=CalibrationConfig(), gptq_model=wrapper, model=model, calculate_w_wq_diff=False,
     )
     processor.draw_progress = lambda *args, **kwargs: None

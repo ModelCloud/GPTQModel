@@ -30,6 +30,8 @@ from pathlib import Path
 import pytest
 import torch
 
+from gptqmodel.utils.load_policy import PlacementConfig
+
 
 _NUM_LAYERS = 2
 _NUM_EXPERTS = 16
@@ -110,7 +112,7 @@ def _quantize(model_dir: Path, *, strategy: str):
             spans.append((len(weights), tuple(devices)))
         return original(weights, group_size)
 
-    config = AWQConfig(bits=4, group_size=32, device="cuda:0", desc_act=False)
+    config = AWQConfig(bits=4, group_size=32, placement=PlacementConfig(device="cuda:0"), desc_act=False)
     if strategy == VramStrategy.BALANCED.value:
         config.moe_vram_strategy = VramStrategy.BALANCED
         config.moe_vram_strategy_devices = ["cuda:0", "cuda:1"]

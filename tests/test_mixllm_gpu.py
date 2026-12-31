@@ -41,7 +41,7 @@ def mixllm_source(tmp_path):
 def test_mixllm_accelerator_quantize_reload_round_trip(tmp_path, mixllm_source):
     qcfg = MixLLMConfig(
         bits=4, high_bits=8, group_size=128, high_percent=10,
-        offload_to_disk=False, device="cuda",
+        offload_to_disk=False, placement=PlacementConfig(device="cuda"),
     )
     model = GPTQModel.load(str(mixllm_source), quant=qcfg, dtypes=DtypeConfig(compute=torch.bfloat16))
     calibration = [
@@ -76,7 +76,7 @@ def test_mixllm_accelerator_quantize_reload_round_trip(tmp_path, mixllm_source):
 def test_mixllm_preserves_split_placement_on_calibration_rejection(mixllm_source):
     model = GPTQModel.load(
         str(mixllm_source),
-        quant=MixLLMConfig(offload_to_disk=False, device="cuda:0"),
+        quant=MixLLMConfig(offload_to_disk=False, placement=PlacementConfig(device="cuda:0")),
         dtypes=DtypeConfig(compute=torch.bfloat16),
     )
     projection = model.model.get_output_embeddings()

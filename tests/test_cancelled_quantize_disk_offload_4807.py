@@ -27,6 +27,7 @@ from gptqmodel.looper.module_looper import StopMainLoop
 from gptqmodel.models.definitions.llama import LlamaQModel
 from gptqmodel.quantization import QuantizeConfig
 from gptqmodel.quantization.config import AutoDtypeCast
+from gptqmodel.utils.load_policy import PlacementConfig
 from gptqmodel.utils.offload import FILE_BACKED_NAME
 from gptqmodel.weight_loader.filebacked import FILE_BACKED_ATTR
 
@@ -68,7 +69,7 @@ def _build_qmodel(tmp_path: Path) -> LlamaQModel:
             bits=4,
             group_size=32,
             desc_act=False,
-            device=DEVICE,
+            placement=PlacementConfig(device=DEVICE),
             # Default is True; pin it so this test cannot silently stop
             # covering the disk-offload failure branch.
             offload_to_disk=True,

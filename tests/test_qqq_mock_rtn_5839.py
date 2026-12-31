@@ -18,6 +18,7 @@ from torch import nn
 
 from gptqmodel.quantization.config import Fallback, QQQConfig
 from gptqmodel.quantization.qqq import QQQ
+from gptqmodel.utils.load_policy import PlacementConfig
 
 
 IN_FEATURES = 64
@@ -34,7 +35,7 @@ def _build(seed: int, mock: bool, fallback=None) -> QQQ:
         sym=True,
         fallback=fallback,
         mock_quantization=mock,
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
         offload_to_disk=False,
     )
     task = QQQ(layer, qcfg=qcfg)

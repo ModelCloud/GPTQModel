@@ -81,7 +81,7 @@ def test_public_fp16_awq_with_fp32_compressor(tmp_path, offload):
         str(model_dir),
         dtypes=DtypeConfig(compute=torch.float16),
         quant=AWQConfig(
-            device="cpu", format=FORMAT.GEMM, group_size=-1, fallback=None,
+            placement=PlacementConfig(device="cpu"), format=FORMAT.GEMM, group_size=-1, fallback=None,
             offload_to_disk=offload, offload_to_disk_path=str(tmp_path / "offload"),
         ),
     )

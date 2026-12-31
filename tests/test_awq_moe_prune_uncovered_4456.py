@@ -24,6 +24,7 @@ from gptqmodel.looper.awq_processor import AWQProcessor
 from gptqmodel.looper.named_module import NamedModule
 from gptqmodel.looper.stage_subset import CalibrationCoveragePolicy, SubsetPlan
 from gptqmodel.quantization.config import AWQConfig, CalibrationConfig
+from gptqmodel.utils.load_policy import PlacementConfig
 
 
 class _ImmediateFuture:
@@ -126,7 +127,7 @@ def _plan(named_modules):
 
 
 def test_uncovered_expert_is_pruned_from_awq_layer_state(monkeypatch):
-    qcfg = AWQConfig(device="cpu", group_size=16, fallback=None)
+    qcfg = AWQConfig(placement=PlacementConfig(device="cpu"), group_size=16, fallback=None)
     layer = _layer(num_experts=3)
     processor = _processor(qcfg, layer)
     named = _named_modules(layer)
@@ -197,7 +198,7 @@ def test_uncovered_expert_is_pruned_from_awq_layer_state(monkeypatch):
 def test_pruned_module_does_not_block_layer_completion():
     """Pruning drops every AWQ record of the module, so the layer still completes."""
 
-    qcfg = AWQConfig(device="cpu", group_size=16, fallback=None)
+    qcfg = AWQConfig(placement=PlacementConfig(device="cpu"), group_size=16, fallback=None)
     layer = _layer(num_experts=2)
     processor = _processor(qcfg, layer)
     named = _named_modules(layer)

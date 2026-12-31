@@ -16,6 +16,7 @@ import torch
 
 from gptqmodel.quantization.config import QuantizeConfig
 from gptqmodel.quantization.qqq import QQQ
+from gptqmodel.utils.load_policy import PlacementConfig
 
 
 ROWS, COLUMNS = 32, 64
@@ -43,7 +44,7 @@ def _task(hessian, *, damp_percent, damp_auto_increment):
         sym=True,
         damp_percent=damp_percent,
         damp_auto_increment=damp_auto_increment,
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
         offload_to_disk=False,
     )
     task = QQQ(layer, qcfg=qcfg)

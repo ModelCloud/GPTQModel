@@ -168,7 +168,7 @@ def _quantize_and_save(tmp_path, model_type, monkeypatch):
         group_size=-1,
         desc_act=False,
         sym=True,
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
     )
     wrapped = GPTQModel.load(
         str(dense_dir),

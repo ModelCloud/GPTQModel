@@ -373,7 +373,7 @@ def test_awq_scales_quantizes_and_packs_every_projection_with_router_compensatio
     from gptqmodel.utils.backend import BACKEND
 
     poisoned_checkpoint(tmp_path, hidden_size=32, intermediate_size=64, num_hidden_layers=1)
-    qcfg = AWQConfig(device="cpu", group_size=16, fallback=fallback, offload_to_disk=False)
+    qcfg = AWQConfig(placement=PlacementConfig(device="cpu"), group_size=16, fallback=fallback, offload_to_disk=False)
     wrapper = GPTQModel.load(str(tmp_path), quant=qcfg, backend=BACKEND.TORCH,
                              dtypes=DtypeConfig(compute=torch.float16), remote=RemoteCodeConfig(model=False, tokenizer=False))
     norm = wrapper.model.model.layers[0].post_attn_layernorm

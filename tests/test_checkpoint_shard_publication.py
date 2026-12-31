@@ -22,7 +22,7 @@ def _quantize(source, seed):
     model = GPTQModel.load(
         str(source),
         quant=QuantizeConfig(
-            bits=4, group_size=32, desc_act=False, device="cpu", offload_to_disk=False,
+            bits=4, group_size=32, desc_act=False, placement=PlacementConfig(device="cpu"), offload_to_disk=False,
         ),
         backend=BACKEND.TORCH,
     )

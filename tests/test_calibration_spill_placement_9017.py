@@ -10,6 +10,7 @@ from test_checkpoint_quantization import _tiny_native
 from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, QuantizeConfig
 from gptqmodel.looper import forward_executor
 from gptqmodel.looper.input_cache import DiskBackedLayerOutputWriter
+from gptqmodel.utils.load_policy import PlacementConfig
 
 
 @pytest.mark.skipif(torch.cuda.device_count() < 2, reason="requires two NVIDIA GPUs")
@@ -36,8 +37,7 @@ def test_spilled_replay_preserves_cache_ordinal_without_peer_copies(tmp_path, mo
 
     def quantize(spill_path):
         config = QuantizeConfig(
-            bits=4, group_size=32, device="cuda:0", offload_to_disk=False,
-            compute_device_filter=lambda devices: [device for device in devices if device.index == 1],
+            bits=4, group_size=32, placement=PlacementConfig(device="cuda:0", compute_device_filter=lambda devices: [device for device in devices if device.index == 1]), offload_to_disk=False,
             auto_forward_data_parallel=False, calibration_data_device="cuda:0",
         )
         model = GPTQModel.load(str(native), quant=config, backend=BACKEND.TORCH)

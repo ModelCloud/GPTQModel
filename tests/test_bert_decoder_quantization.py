@@ -57,7 +57,7 @@ def test_causal_checkpoint_public_quantize_and_reload(tmp_path, family, recipe):
     reference = AutoModelForCausalLM.from_config(config).eval()
     reference.save_pretrained(src)
     save_tokenizer(src)
-    quant = recipe(device="cpu", bits=4, group_size=16, offload_to_disk=False)
+    quant = recipe(placement=PlacementConfig(device="cpu"), bits=4, group_size=16, offload_to_disk=False)
     wrapper = GPTQModel.load(
         str(src), quant=quant, backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16), attn=EagerAttn()
     )

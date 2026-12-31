@@ -6,6 +6,7 @@
 import pytest
 
 from gptqmodel.quantization.config import QuantizeConfig
+from gptqmodel.utils.load_policy import PlacementConfig
 from gptqmodel.utils.p2p import P2PConfig, configure_p2p, get_p2p_config
 
 
@@ -19,7 +20,7 @@ def _restore_p2p_policy():
 
 
 def test_quantize_config_round_trips_p2p_mode_from_meta():
-    cfg = QuantizeConfig(p2p={"mode": "off"}, offload_to_disk=False)
+    cfg = QuantizeConfig(placement=PlacementConfig(p2p={"mode": "off"}), offload_to_disk=False)
 
     payload = cfg.to_dict()
     assert payload["meta"]["p2p"]["mode"] == "off"
@@ -43,7 +44,7 @@ def test_quantize_config_round_trips_full_p2p_policy(as_dict):
         use_torch_replicate=True,
         use_rocm_nested_peer_copy=True,
     )
-    cfg = QuantizeConfig(p2p=policy.to_dict() if as_dict else policy, offload_to_disk=False)
+    cfg = QuantizeConfig(placement=PlacementConfig(p2p=policy.to_dict() if as_dict else policy), offload_to_disk=False)
 
     reloaded = QuantizeConfig.from_quant_config(cfg.to_dict())
 
@@ -61,7 +62,7 @@ def test_quantize_config_p2p_survives_save(tmp_path, as_dict):
         use_torch_replicate=True,
         use_rocm_nested_peer_copy=True,
     )
-    cfg = QuantizeConfig(p2p=policy.to_dict() if as_dict else policy, offload_to_disk=False)
+    cfg = QuantizeConfig(placement=PlacementConfig(p2p=policy.to_dict() if as_dict else policy), offload_to_disk=False)
 
     cfg.save(tmp_path)
     loaded = QuantizeConfig.load(tmp_path)
@@ -82,7 +83,7 @@ def test_quantize_config_p2p_survives_save(tmp_path, as_dict):
     ids=["dict", "config", "empty-dict", "none"],
 )
 def test_top_level_p2p_overrides_stale_meta_policy(override, expected):
-    cfg = QuantizeConfig(p2p={"mode": "off"}, offload_to_disk=False)
+    cfg = QuantizeConfig(placement=PlacementConfig(p2p={"mode": "off"}), offload_to_disk=False)
     payload = cfg.to_dict()
 
     restored = QuantizeConfig.from_quant_config({**payload, "p2p": override})

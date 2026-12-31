@@ -286,7 +286,7 @@ def test_tiny_model_quantize_save_load_generate(bits: int, tmp_path: Path):
         bits=bits,
         group_size=32,
         desc_act=False,
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
     )
 
     model = GPTQModel.load(str(model_dir), quant=quantize_config, backend=BACKEND.TORCH)

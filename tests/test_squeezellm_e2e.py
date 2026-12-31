@@ -60,7 +60,7 @@ def test_squeezellm_tiny_model_quantize_save_reload(tmp_path, device):
         offload_to_disk=False,
         offload_to_disk_path=str(tmp_path / "fisher-store"),
         fisher_accumulator_bytes=16 * 1024,
-        device=device,
+        placement=PlacementConfig(device=device),
     )
     model = GPTQModel.load(str(source_dir), quant=qcfg, dtypes=DtypeConfig(compute=torch.bfloat16))
     calibration = [

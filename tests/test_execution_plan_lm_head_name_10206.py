@@ -23,6 +23,7 @@ from gptqmodel.models.ports.native.llama.modeling_llama import (
     LlamaForCausalLM,
 )
 from gptqmodel.quantization.config import EXL3Config
+from gptqmodel.utils.load_policy import PlacementConfig
 from tests.tiny_remote_models import build_wordlevel_tokenizer
 
 
@@ -73,7 +74,7 @@ def _capture_plan(monkeypatch, model_path: str):
         bits=4,
         head_bits=6,
         lm_head=True,
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
         offload_to_disk=False,
     )
     loaded = GPTQModel.load(model_path, quant=qcfg)

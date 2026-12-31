@@ -8,6 +8,7 @@ from gptqmodel import QQQConfig, QuantizeConfig
 from gptqmodel.nn_modules.qlinear.qqq import QQQLinear, QQQTorchLinear
 from gptqmodel.quantization import FORMAT, METHOD
 from gptqmodel.quantization.qqq import QQQ
+from gptqmodel.utils.load_policy import PlacementConfig
 from tests.accelerator_gates import requires_nvidia_cuda
 
 
@@ -56,7 +57,7 @@ def test_qqq_processor_kernel_selection_follows_supports_dtypes(monkeypatch):
     monkeypatch.setattr(QQQLinear, "cached_validate_once", classmethod(lambda cls: (True, None)))
     monkeypatch.setattr(QQQLinear, "validate_device", classmethod(validate_target))
     processor = object.__new__(qqq_processor.QQQProcessor)
-    processor.qcfg = QQQConfig(bits=4, group_size=128, offload_to_disk=False, device=target)
+    processor.qcfg = QQQConfig(bits=4, group_size=128, offload_to_disk=False, placement=PlacementConfig(device=target))
     processor.requested_backend = BACKEND.AUTO
 
     assert processor._quant_linear_kernel(dtype=torch.bfloat16) == (

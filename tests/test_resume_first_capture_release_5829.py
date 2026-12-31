@@ -23,6 +23,7 @@ from gptqmodel.looper import module_looper
 from gptqmodel.looper.checkpoint import CheckpointExtension, CheckpointStopped
 from gptqmodel.looper.stage_inputs_capture import StageInputsCapture
 from gptqmodel.quantization.config import GPTQConfig
+from gptqmodel.utils.load_policy import PlacementConfig
 from tests.tiny_remote_models import build_wordlevel_tokenizer
 
 
@@ -67,7 +68,7 @@ def _quantize(source, workdir, label, calibration, checkpoint=None):
         quant=GPTQConfig(
             bits=4,
             group_size=32,
-            device="cpu",
+            placement=PlacementConfig(device="cpu"),
             offload_to_disk=True,
             offload_to_disk_path=str(workdir / label),
         ),

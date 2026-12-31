@@ -22,6 +22,7 @@ from gptqmodel.models.ports.native.qwen3_5.configuration_qwen3_5 import Qwen3_5T
 from gptqmodel.quantization.awq.quantize.scale import apply_scale
 from gptqmodel.quantization.awq.utils.module import get_op_name
 from gptqmodel.quantization.config import AWQConfig
+from gptqmodel.utils.load_policy import PlacementConfig
 
 
 @pytest.fixture(autouse=True)
@@ -116,7 +117,7 @@ def _input_group(case):
 def _processor(case, chunked=True, fallback=None):
     proc = AWQProcessor(
         tokenizer=None,
-        qcfg=AWQConfig(device="cpu", group_size=8, sym=True, fallback=fallback,
+        qcfg=AWQConfig(placement=PlacementConfig(device="cpu"), group_size=8, sym=True, fallback=fallback,
                        scale_search_chunked_activations=chunked),
         calibration=CalibrationConfig(), gptq_model=case.wrapper, model=case.model,
         calculate_w_wq_diff=False,
@@ -502,7 +503,7 @@ def test_public_tiny_awq_quantizes_packs_and_roundtrips_all_linears(tmp_path, he
                                        })
     MiniCPMV4_6Processor(image_processor=MiniCPMV4_6ImageProcessor(),
                         video_processor=MiniCPMV4_6VideoProcessor(), tokenizer=tokenizer).save(tmp_path)
-    qcfg = AWQConfig(device="cpu", group_size=16, fallback=None, offload_to_disk=False)
+    qcfg = AWQConfig(placement=PlacementConfig(device="cpu"), group_size=16, fallback=None, offload_to_disk=False)
     loaded = GPTQModel.load(str(tmp_path), quant=qcfg, backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=dtype))
     plan = loaded.module_plan()
     for name in ("linear_attn.in_proj_b", "linear_attn.in_proj_a"):

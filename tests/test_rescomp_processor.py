@@ -447,7 +447,7 @@ def test_rescomp_quantize_save_and_reload_tiny_model(tmp_path, legacy_mock):
         bits=4,
         group_size=32,
         sym=False,
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
         offload_to_disk=False,
         rescomp=ResCompConfig(alpha=0.5, beta=0.75, device="cpu"),
     )
@@ -497,7 +497,7 @@ def test_dynamic_rescomp_rule_quantizes_tiny_model(tmp_path):
     config = GPTQConfig(
         bits=4,
         group_size=32,
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
         offload_to_disk=False,
         dynamic={
             r"+:model\.layers\.0\.self_attn\.q$": {

@@ -53,6 +53,7 @@ from gptqmodel.quantization.jointq import JointQ
 from gptqmodel.quantization.macaq import Macaq
 from gptqmodel.quantization.qqq import QQQ
 from gptqmodel.quantization.vptq import VPTQ
+from gptqmodel.utils.load_policy import PlacementConfig
 
 
 _TREE = [
@@ -277,7 +278,7 @@ def test_exl3_processor_shares_one_hessian_per_group():
         desc_act=False,
         sym=True,
         offload_to_disk=False,
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
     )
 
     modules = {}
@@ -573,7 +574,7 @@ def test_exl3_gate_up_group_dedups():
         desc_act=False,
         sym=True,
         offload_to_disk=False,
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
     )
     batches = _batches()
     modules = {}
@@ -695,7 +696,7 @@ def test_shared_input_capture_methods_resolve_to_single_shared_base(processor_cl
             desc_act=False,
             sym=True,
             offload_to_disk=False,
-            device="cpu",
+            placement=PlacementConfig(device="cpu"),
         )
         modules = {}
         for index, name in enumerate(_QKV):

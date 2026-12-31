@@ -106,7 +106,7 @@ def checkpoint(tmp_path):
 
 @pytest.mark.parametrize("method", [GPTQConfig, AWQConfig])
 def test_ctc_round_trip(tmp_path, checkpoint, method):
-    quant = method(bits=4, group_size=16, device="cpu", offload_to_disk=method is GPTQConfig)
+    quant = method(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload_to_disk=method is GPTQConfig)
     if method is AWQConfig:
         quant.fallback = None
     model = GPTQModel.load(tmp_path, quant=quant, dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH)
@@ -167,7 +167,7 @@ def test_standalone_encoder_dense(tmp_path, encoder_checkpoint, bare):
 @pytest.mark.parametrize("method", [GPTQConfig, AWQConfig])
 @torch.no_grad()
 def test_standalone_encoder_round_trip(tmp_path, encoder_checkpoint, method):
-    quant = method(bits=4, group_size=16, device="cpu", offload_to_disk=method is GPTQConfig, fallback=None)
+    quant = method(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload_to_disk=method is GPTQConfig, fallback=None)
     options = {'dtypes': DtypeConfig(compute=torch.bfloat16), 'backend': BACKEND.TORCH}
     model = GPTQModel.load(tmp_path, quant=quant, **options)
     assert type(model) is Data2VecAudioEncoderQModel

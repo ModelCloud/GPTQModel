@@ -153,7 +153,7 @@ def test_public_ocr_calibration_packs_and_reloads_with_image_conditioning(tmp_pa
     batch = MiniCPMOcrQModel.prepare_inputs_for_conversations(processor, red_prompt)
     assert batch.target_sizes.tolist() == [[4, 4]]
     assert batch.input_ids.eq(62).sum().item() == 4
-    qconfig = method(bits=4, group_size=16, device="cpu", fallback=None, offload_to_disk=False)
+    qconfig = method(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), fallback=None, offload_to_disk=False)
     options = {'backend': BACKEND.TORCH, 'dtypes': DtypeConfig(compute=torch.bfloat16)}
 
     with eager_torch_ssm_kernels(), torch.inference_mode():

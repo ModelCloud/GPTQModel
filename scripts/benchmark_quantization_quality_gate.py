@@ -164,7 +164,7 @@ def _build_config(
     if name == "mdbf":
         return MDBFConfig(
             target_bits=mdbf_target_bits, admm_steps=mdbf_admm_steps, admm_reg=mdbf_admm_reg,
-            device=device, offload_to_disk=False,
+            placement=PlacementConfig(device=device), offload_to_disk=False,
         ), BACKEND.MDBF_TORCH
     if name == "awq4":
         # Match AutoAWQ's default `zero_point=True` (asymmetric).
@@ -183,7 +183,7 @@ def _build_config(
                 group_size=128,
                 sym=False,
                 desc_act=False,
-                device=device,
+                placement=PlacementConfig(device=device),
                 calibration_data_device=device,
                 offload_to_disk=False,
                 epochs=omniquant_epochs,
@@ -198,7 +198,7 @@ def _build_config(
     if name == "nf12":
         return (
             NF12Config(
-                device=device,
+                placement=PlacementConfig(device=device),
                 calibration_data_device=device,
                 offload_to_disk=False,
             ),
@@ -207,7 +207,7 @@ def _build_config(
     if name == "nvfp4":
         return (
             NVFP4Config(
-                device=device,
+                placement=PlacementConfig(device=device),
                 calibration_data_device=device,
                 offload_to_disk=False,
             ),
@@ -231,7 +231,7 @@ def _build_config(
                 rotation_seed=0,
                 shared_rotation=duquant_shared_rotation,
                 smoothing=not rtn,
-                device=device,
+                placement=PlacementConfig(device=device),
                 calibration_data_device=device,
                 offload_to_disk=False,
             ),
@@ -247,7 +247,7 @@ def _build_config(
                 sensitivity_percent=0.0 if dense else 0.05,
                 outlier_mode="iqr" if iqr else "percent",
                 outlier_percent=0.0 if dense else 0.4,
-                device=device,
+                placement=PlacementConfig(device=device),
                 calibration_data_device=device,
                 offload_to_disk=False,
             ),

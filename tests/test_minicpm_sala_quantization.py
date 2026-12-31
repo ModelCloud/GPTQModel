@@ -100,7 +100,7 @@ def test_plain_quantization_round_trip_and_generate(tmp_path, quantizer):
         quantize_config = GPTQConfig(
             bits=4,
             group_size=16,
-            device="cpu",
+            placement=PlacementConfig(device="cpu"),
             offload_to_disk=False,
             fallback=None,
         )
@@ -110,7 +110,7 @@ def test_plain_quantization_round_trip_and_generate(tmp_path, quantizer):
         quantize_config = AWQConfig(
             bits=4,
             group_size=16,
-            device="cpu",
+            placement=PlacementConfig(device="cpu"),
             offload_to_disk=False,
             fallback=None,
         )

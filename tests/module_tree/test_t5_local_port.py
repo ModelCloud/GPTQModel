@@ -250,7 +250,7 @@ def test_local_t5_cached_decoder_and_embedding_ownership(tmp_path, gated):
 ])
 def test_t5_quantizes_paired_batches_and_reloads(tmp_path, model_type, gated, method):
     original = checkpoint(tmp_path, gated, model_type)
-    quant = method(bits=4, group_size=16, device="cpu", offload_to_disk=method is GPTQConfig)
+    quant = method(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload_to_disk=method is GPTQConfig)
     if method is AWQConfig:
         quant.fallback = None
     wrapped = GPTQModel.load(tmp_path, quant=quant, dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH)

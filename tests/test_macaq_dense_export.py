@@ -20,6 +20,7 @@ from transformers import AutoConfig, AutoModelForCausalLM
 from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, ShardConfig
 from gptqmodel.nn_modules.qlinear.macaq import MacaqLinear
 from gptqmodel.quantization import MacaqConfig
+from gptqmodel.utils.load_policy import PlacementConfig
 from gptqmodel.utils.model_dequant import dequantize_model, detect_format
 
 
@@ -53,7 +54,7 @@ def _source(tmp_path, *, bias=False):
 def _quantize(source, **config_kwargs):
     model = GPTQModel.load(
         str(source),
-        quant=MacaqConfig(bits=4, group_size=32, device="cpu", **config_kwargs),
+        quant=MacaqConfig(bits=4, group_size=32, placement=PlacementConfig(device="cpu"), **config_kwargs),
         dtypes=DtypeConfig(compute=torch.float16),
         backend=BACKEND.TORCH,
     )

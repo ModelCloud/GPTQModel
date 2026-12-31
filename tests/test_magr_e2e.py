@@ -16,6 +16,8 @@ from pathlib import Path
 import pytest
 import torch
 
+from gptqmodel.utils.load_policy import PlacementConfig
+
 
 _CALIBRATION_TEXTS = [
     "tiny magr calibration sample one with enough tokens to survive minimum length filtering",
@@ -82,7 +84,7 @@ def _quantize(model_dir: Path, output_dir: Path, magr, calibration, *, group_siz
         desc_act=False,
         act_group_aware=False,
         magr=magr,
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
         offload_to_disk=False,
     )
     model = GPTQModel.load(

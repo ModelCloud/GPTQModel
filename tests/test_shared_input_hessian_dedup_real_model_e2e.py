@@ -120,7 +120,7 @@ def test_shared_input_dedup_real_model_quantize_save_reload_generate(
         bits=4,
         group_size=128,
         desc_act=False,
-        device="cuda:0",
+        placement=PlacementConfig(device="cuda:0"),
         calibration_data_device="cuda:0",
         offload_to_disk=False,
         hessian=HessianConfig(dedup_shared_inputs=True),

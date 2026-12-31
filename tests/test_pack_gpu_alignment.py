@@ -8,6 +8,7 @@ import torch
 from gptqmodel.nn_modules.qlinear.torch import TorchLinear
 from gptqmodel.quantization.config import QuantizeConfig
 from gptqmodel.utils.backend import BACKEND
+from gptqmodel.utils.load_policy import PlacementConfig
 from gptqmodel.utils.model import pack_module
 
 
@@ -52,7 +53,7 @@ def test_pack_gpu_raises_on_misaligned_qzeros():
         sym=True,
         pack_impl="gpu",
         pack_dtype=torch.int32,
-        device=f"cuda:{target_index}",
+        placement=PlacementConfig(device=f"cuda:{target_index}"),
         offload_to_disk=False,
     )
 
@@ -77,7 +78,7 @@ def test_resolve_pack_device_keeps_the_assigned_device_ordinal():
     from gptqmodel.models._const import DEVICE
     from gptqmodel.utils.model import resolve_pack_device
 
-    quant_config = QuantizeConfig(bits=4, device="cuda:0", offload_to_disk=False)
+    quant_config = QuantizeConfig(bits=4, placement=PlacementConfig(device="cuda:0"), offload_to_disk=False)
     # The loader normalizes `device` to the index-less enum.
     quant_config.device = DEVICE.CUDA
 

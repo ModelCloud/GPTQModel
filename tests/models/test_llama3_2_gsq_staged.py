@@ -40,6 +40,7 @@ from gptqmodel.nn_modules.qlinear.torch import TorchLinear
 from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
 from gptqmodel.quantization import FORMAT, AWQConfig, GPTQConfig
 from gptqmodel.utils.backend import BACKEND
+from gptqmodel.utils.load_policy import PlacementConfig
 from tests.eval import evaluate, get_eval_task_results
 
 
@@ -60,14 +61,14 @@ def test_llama3_2_1b_staged_gsq_gsm8k_platinum(method):
     if method == "gptq":
         config = GPTQConfig(bits=bits, group_size=128, sym=True, desc_act=False,
                             act_group_aware=False, format=FORMAT.GPTQ_V2,
-                            device=DEVICE.CUDA, offload_to_disk=False,
+                            placement=PlacementConfig(device=DEVICE.CUDA), offload_to_disk=False,
                             gsq_training=options)
         packed_type = TorchLinear
     else:
         if bits != 4:
             pytest.skip("Staged AWQ GSQ currently supports W4 only")
         config = AWQConfig(bits=4, group_size=128, sym=False, format=FORMAT.GEMM,
-                           device=DEVICE.CUDA, offload_to_disk=False,
+                           placement=PlacementConfig(device=DEVICE.CUDA), offload_to_disk=False,
                            gsq_training=options)
         packed_type = AwqTorchLinear
 

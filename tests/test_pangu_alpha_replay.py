@@ -20,6 +20,7 @@ import torch.nn as nn
 
 from gptqmodel import CalibrationConfig
 from gptqmodel.models.definitions.pangu_alpha import PanguAlphaQModel
+from gptqmodel.utils.load_policy import PlacementConfig
 from gptqmodel.utils.rocm import IS_ROCM
 
 
@@ -320,8 +321,8 @@ def test_pangu_last_layer_gptq_beats_rtn(tmp_path):
 
     errors = {}
     for label, config in (
-        ("RTN", RTNConfig(bits=4, group_size=32, device="cpu")),
-        ("GPTQ", GPTQConfig(bits=4, group_size=32, device="cpu")),
+        ("RTN", RTNConfig(bits=4, group_size=32, placement=PlacementConfig(device="cpu"))),
+        ("GPTQ", GPTQConfig(bits=4, group_size=32, placement=PlacementConfig(device="cpu"))),
     ):
         model = GPTQModel.load(str(path), quant=config, dtypes=DtypeConfig(compute=torch.float32))
         model.quantize(CalibrationConfig(dataset=calibration, batch_size=1))
@@ -387,7 +388,7 @@ def test_pangu_unpadded_calibration_reaches_every_gptq_module(tmp_path, monkeypa
 
     model = GPTQModel.load(
         str(path),
-        quant=GPTQConfig(bits=4, group_size=32, device="cpu"),
+        quant=GPTQConfig(bits=4, group_size=32, placement=PlacementConfig(device="cpu")),
         dtypes=DtypeConfig(compute=torch.float32),
     )
     model.quantize(CalibrationConfig(dataset=calibration, batch_size=1))
@@ -434,7 +435,7 @@ def test_last_layer_replay_materializes_lazy_shell(tiny_pangu_2l):
     model = GPTQModel.load(
         str(tiny_pangu_2l),
         quant=GPTQConfig(
-            bits=4, group_size=32, device="cpu", offload_to_disk=True
+            bits=4, group_size=32, placement=PlacementConfig(device="cpu"), offload_to_disk=True
         ),
         dtypes=DtypeConfig(compute=torch.float32),
     )
@@ -526,7 +527,7 @@ def test_pangu_2_layer_quantize_completes(
         quant=GPTQConfig(
             bits=4,
             group_size=32,
-            device=device,
+            placement=PlacementConfig(device=device),
             offload_to_disk=offload_to_disk,
         ),
         dtypes=DtypeConfig(compute=dtype),

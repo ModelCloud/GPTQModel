@@ -568,7 +568,7 @@ def test_compressed_source_quantize_materializes_dense_experts(tmp_path, dtype):
     _write_tokenizer(path)
     loaded = GPTQModel.load(str(path), placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=dtype), attn=EagerAttn())
     ids = torch.tensor([[1, 3, 7, 9]])
-    loaded.quantize_config = AWQConfig(bits=4, group_size=-1, sym=False, device="cpu", fallback=None)
+    loaded.quantize_config = AWQConfig(bits=4, group_size=-1, sym=False, placement=PlacementConfig(device="cpu"), fallback=None)
     calibration = torch.tensor([[1, 3, 7, 9, 11, 13, 17, 19, 21, 23, 25, 27]])
     # A compressed source is a valid quantization source: the looper expands
     # one layer's MXFP8 experts to dense weights before the W4 pass, so the
@@ -632,7 +632,7 @@ def test_public_awq_all_projections_pack_infer_and_two_exact_reloads(tmp_path, l
         bits=4,
         group_size=-1,
         sym=False,
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
         fallback=None,
         offload_to_disk=offload,
         offload_to_disk_path=str(tmp_path / "offload"),

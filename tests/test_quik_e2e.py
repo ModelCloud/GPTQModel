@@ -50,7 +50,7 @@ def test_quik_tiny_model_quantize_save_reload_resave(tmp_path):
         activation_bits=16,
         dynamic={r"+:^model\.layers\.0\.self_attn\.q$": {"kept_columns": 2}},
         offload_to_disk=False,
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
     )
     model = GPTQModel.load(str(source_dir), quant=qcfg, dtypes=DtypeConfig(compute=torch.bfloat16))
     calibration = [
@@ -155,7 +155,7 @@ def test_quik_a4_and_a16_round_trip(tmp_path, activation_bits, placement):
         **options,
         activation_bits=activation_bits,
         offload_to_disk=False,
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
     )
     model = GPTQModel.load(str(source_dir), quant=qcfg, dtypes=DtypeConfig(compute=torch.float32))
     calibration = [

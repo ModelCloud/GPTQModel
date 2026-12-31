@@ -1223,7 +1223,7 @@ def _quantized_roundtrip(tmp_path, source, method, expected_modules):
         quant_config = GPTQConfig(
             bits=4,
             group_size=16,
-            device="cpu",
+            placement=PlacementConfig(device="cpu"),
             offload_to_disk_path=str(tmp_path / f"offload-{method}"),
         )
         packed_type = TorchLinear
@@ -1231,7 +1231,7 @@ def _quantized_roundtrip(tmp_path, source, method, expected_modules):
         quant_config = AWQConfig(
             bits=4,
             group_size=16,
-            device="cpu",
+            placement=PlacementConfig(device="cpu"),
             fallback=None,
             offload_to_disk_path=str(tmp_path / f"offload-{method}"),
         )

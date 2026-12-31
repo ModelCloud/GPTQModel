@@ -119,7 +119,7 @@ def test_qqq_bf16_in_memory_model_uses_a_kernel_that_runs_the_model_dtype(tmp_pa
             bits=4,
             group_size=128,
             offload_to_disk=False,
-            device="cuda:0",
+            placement=PlacementConfig(device="cuda:0"),
         ),
         dtypes=DtypeConfig(compute=torch.bfloat16),
     )
@@ -151,7 +151,7 @@ def test_qqq_auto_quantize_can_pack_without_native_runtime(tmp_path, monkeypatch
 
     model = GPTQModel.load(
         str(_tiny_llama(tmp_path / "source")),
-        quant=QQQConfig(bits=4, group_size=128, offload_to_disk=False, device="cpu"),
+        quant=QQQConfig(bits=4, group_size=128, offload_to_disk=False, placement=PlacementConfig(device="cpu")),
         dtypes=DtypeConfig(compute=torch.bfloat16),
     )
     model.quantize_config.device = torch.device("cuda", 0)
@@ -183,7 +183,7 @@ def test_qqq_auto_quantize_can_pack_without_native_runtime(tmp_path, monkeypatch
 def test_qqq_fp32_auto_cpu_checkpoint_reload(tmp_path):
     model = GPTQModel.load(
         str(_tiny_llama(tmp_path / "source")),
-        quant=QQQConfig(bits=4, group_size=128, offload_to_disk=False, device="cpu"),
+        quant=QQQConfig(bits=4, group_size=128, offload_to_disk=False, placement=PlacementConfig(device="cpu")),
         dtypes=DtypeConfig(compute=torch.float32),
     )
     model.quantize(CalibrationConfig(dataset=_calibration(), batch_size=1))

@@ -116,7 +116,7 @@ def test_image_calibration_packs_decoder_and_reloads(tmp_path, processor_rows):
     proc = image_processor()
     proc.save(src)
     cfg = AWQConfig(
-        device="cpu", bits=4, group_size=16, offload_to_disk=True, offload_to_disk_path=str(tmp_path / "offload")
+        placement=PlacementConfig(device="cpu"), bits=4, group_size=16, offload_to_disk=True, offload_to_disk_path=str(tmp_path / "offload")
     )
     wrapper = GPTQModel.load(
         str(src), quant=cfg, backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16), attn=EagerAttn()

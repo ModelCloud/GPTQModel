@@ -32,6 +32,7 @@ from gptqmodel.quantization.config import (
     QuantizeConfig,
     native_correction_requested,
 )
+from gptqmodel.utils.load_policy import PlacementConfig
 
 
 VOCAB = {"<pad>": 0, "<s>": 1, "eos": 2, **{f"w{i}": i for i in range(3, 128)}}
@@ -104,7 +105,7 @@ def test_dynamic_rule_quantizes_with_native_capture(tmp_path, method, alpha, bat
     config = GPTQConfig(
         bits=4,
         group_size=32,
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
         offload_to_disk=False,
         dynamic=rule,
     )
@@ -207,7 +208,7 @@ def test_dynamic_rule_quantizes_with_mixed_padding(tmp_path, method, alpha):
     config = GPTQConfig(
         bits=4,
         group_size=32,
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
         offload_to_disk=False,
         dynamic=rule,
     )

@@ -198,7 +198,7 @@ def test_plain_awq_public_pack_and_reload(tmp_path, family, offload):
     reference_state = {
         canonicalize_checkpoint_key(name): value for name, value in reference.state_dict().items()
     }
-    settings = QuantizeConfig(bits=4, group_size=16, device="cpu", desc_act=False, method=METHOD.AWQ,
+    settings = QuantizeConfig(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), desc_act=False, method=METHOD.AWQ,
                               format=FORMAT.GEMM, fallback=None, offload_to_disk=offload,
                               offload_to_disk_path=str(tmp_path / "offload"))
     wrapper = GPTQModel.load(str(source), quant=settings, backend=BACKEND.TORCH,

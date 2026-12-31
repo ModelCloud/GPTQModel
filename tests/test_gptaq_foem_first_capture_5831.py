@@ -23,6 +23,7 @@ from gptqmodel import CalibrationConfig, GPTQModel
 from gptqmodel.looper import gptq_processor, module_looper, native_processor
 from gptqmodel.models.definitions.qwen2 import Qwen2QModel
 from gptqmodel.quantization.config import FOEMConfig, GPTAQConfig, GPTQConfig
+from gptqmodel.utils.load_policy import PlacementConfig
 from tests.tiny_remote_models import build_wordlevel_tokenizer
 
 
@@ -74,7 +75,7 @@ def _quantize(model_dir, rows, extra):
         quant=GPTQConfig(
             bits=4,
             group_size=32,
-            device="cpu",
+            placement=PlacementConfig(device="cpu"),
             offload_to_disk=False,
             **extra,
         ),

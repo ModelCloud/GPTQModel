@@ -92,7 +92,7 @@ def test_tsgo_model_quantize_save_reload_and_drift(tmp_path: Path):
         group_size=16,
         desc_act=False,
         offload_to_disk=False,
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
         use_drift=True,
         beta_steps=11,
         sweeps=1,
@@ -161,7 +161,7 @@ def test_tsgo_model_quantize_save_reload_and_drift(tmp_path: Path):
             group_size=16,
             desc_act=False,
             offload_to_disk=False,
-            device="cpu",
+            placement=PlacementConfig(device="cpu"),
             use_drift=False,
             beta_steps=11,
             sweeps=1,
@@ -182,7 +182,7 @@ def test_tsgo_model_quantize_save_reload_and_drift(tmp_path: Path):
         group_size=16,
         desc_act=False,
         offload_to_disk=False,
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
     )
     _quantize(source, gptq_dir, gptq_config, calibration)
     gptq_tensors = _packed(gptq_dir)
@@ -206,7 +206,7 @@ def test_tsgo_literal_mode_roundtrip(tmp_path: Path):
         group_size=16,
         desc_act=False,
         offload_to_disk=False,
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
         literal=True,
         lm_head=True,
         sym=False,

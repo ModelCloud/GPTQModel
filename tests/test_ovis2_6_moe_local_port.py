@@ -347,7 +347,7 @@ def test_public_missing_post_ln_corrupt_payload_repair_retry(definition, config_
     file.write_bytes(payload)
     options.pop("device")
     qcfg = AWQConfig(
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
         group_size=16,
         fallback=None,
         offload_to_disk=offload,
@@ -381,7 +381,7 @@ def test_public_image_calibrated_scaled_awq_pack_infer_two_reloads(definition, c
     source = tmp_path / "source"
     checkpoint(source, definition, config_class, generation_config=released_generation_policy())
     qcfg = AWQConfig(
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
         group_size=16,
         fallback=None,
         offload_to_disk=offload,

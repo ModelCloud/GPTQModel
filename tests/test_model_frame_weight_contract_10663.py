@@ -29,6 +29,7 @@ from gptqmodel.nn_modules.qlinear.torch import TorchLinear, TorchQuantEmbeddings
 from gptqmodel.nn_modules.qlinear.torch_aten_kernel import TorchAtenLinear
 from gptqmodel.nn_modules.qlinear.torch_fused import TorchFusedLinear
 from gptqmodel.quantization.config import FORMAT, GGUFConfig, NF12Config
+from gptqmodel.utils.load_policy import PlacementConfig
 from tests.kernels.test_gguf_torch_cpu import _oracle_dequantize
 from tests.test_sinq import _quantize_and_pack as _pack_sinq
 from tests.test_torch_weight_storage import build_case as _build_gptq_case
@@ -439,7 +440,7 @@ def _make_one_proj_model(qcfg, in_features: int, out_features: int, *, dtype=tor
 @pytest.mark.parametrize("shape", [(128, 128), (128, 64)], ids=["square", "rect"])
 def test_weight_only_processor_measure_weight_error_gguf_orientation(shape):
     in_features, out_features = shape
-    qcfg = GGUFConfig(bits="q4_0", smoother=None, offload_to_disk=False, device="cpu")
+    qcfg = GGUFConfig(bits="q4_0", smoother=None, offload_to_disk=False, placement=PlacementConfig(device="cpu"))
     model = _make_one_proj_model(qcfg, in_features, out_features, dtype=torch.bfloat16)
     reference_weight = model.model.model.layers[0].proj.weight.detach().clone()
 
@@ -456,7 +457,7 @@ def test_weight_only_processor_measure_weight_error_gguf_orientation(shape):
 
 
 def test_weight_only_processor_measure_weight_error_nf12():
-    qcfg = NF12Config(offload_to_disk=False, device="cpu")
+    qcfg = NF12Config(offload_to_disk=False, placement=PlacementConfig(device="cpu"))
     model = _make_one_proj_model(qcfg, 128, 64, dtype=torch.bfloat16)
     reference_weight = model.model.model.layers[0].proj.weight.detach().clone()
 
@@ -487,7 +488,7 @@ def test_weight_only_processor_rejects_unsupported_before_pack_and_mutation(monk
     stub.in_features = 32
     stub.out_features = 16
 
-    qcfg = GGUFConfig(bits="q4_0", smoother=None, offload_to_disk=False, device="cpu")
+    qcfg = GGUFConfig(bits="q4_0", smoother=None, offload_to_disk=False, placement=PlacementConfig(device="cpu"))
     model = _make_one_proj_model(qcfg, 32, 16, dtype=torch.bfloat16)
     linear = model.model.model.layers[0].proj
     named = NamedModule(linear, name="proj", full_name="model.layers.0.proj", layer_index=0)

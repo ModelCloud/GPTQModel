@@ -69,7 +69,7 @@ def test_spqr_tiny_model_quantize_save_reload(tmp_path, device):
         simplified_outliers=True,
         outlier_relative_threshold=0.2,
         offload_to_disk=False,
-        device=device,
+        placement=PlacementConfig(device=device),
     )
     model = GPTQModel.load(str(source_dir), quant=qcfg, dtypes=dtypes)
     model.quantize(

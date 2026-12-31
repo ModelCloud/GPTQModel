@@ -20,6 +20,7 @@ from transformers import AutoConfig, AutoModelForCausalLM
 from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, ShardConfig
 from gptqmodel.nn_modules.qlinear.nf12 import NF12Linear
 from gptqmodel.quantization import NF12Config
+from gptqmodel.utils.load_policy import PlacementConfig
 from gptqmodel.utils.model_dequant import dequantize_model, detect_format
 from gptqmodel_torch.attention_keys import default_checkpoint_attn_key
 from gptqmodel_torch.checkpoint_keys import default_checkpoint_leaf
@@ -56,7 +57,7 @@ def _source(tmp_path, *, bias=False):
 def _quantize(source):
     model = GPTQModel.load(
         str(source),
-        quant=NF12Config(bits=12, device="cpu"),
+        quant=NF12Config(bits=12, placement=PlacementConfig(device="cpu")),
         dtypes=DtypeConfig(compute=torch.float16),
         backend=BACKEND.NF12,
     )

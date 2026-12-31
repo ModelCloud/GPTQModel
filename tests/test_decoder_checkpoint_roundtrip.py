@@ -50,7 +50,7 @@ def test_released_layout_quantizes_and_reloads(model_type, tmp_path):
     source = tmp_path / "original"
     model.save_pretrained(source)
     save_tokenizer(source)
-    config = AWQConfig(device="cpu", bits=4, group_size=16, offload_to_disk=False)
+    config = AWQConfig(placement=PlacementConfig(device="cpu"), bits=4, group_size=16, offload_to_disk=False)
     wrapper = GPTQModel.load(str(source), quant=config, dtypes=DtypeConfig(compute=torch.float16),
                              backend=BACKEND.TORCH, attn=EagerAttn())
     assert type(wrapper) is MODEL_MAP[model_type]

@@ -22,6 +22,7 @@ import torch
 from gptqmodel.nn_modules.qlinear import qqq as qqq_mod
 from gptqmodel.quantization.gsq_qqq import qqq_calibration_moments
 from gptqmodel.quantization.qqq_activation import qqq_activation_quantize
+from gptqmodel.utils.load_policy import PlacementConfig
 
 
 CPU = pytest.mark.cpu
@@ -506,7 +507,7 @@ def test_qqq_gsq_accumulates_mixed_autocast_batches_in_fp32(device):
     batches = [x.to(device=device, dtype=torch.bfloat16) for x in rows]
     linear = torch.nn.Linear(32, 8, bias=False, dtype=torch.bfloat16, device=device)
     config = QQQConfig(
-        bits=4, group_size=-1, sym=True, device=device,
+        bits=4, group_size=-1, sym=True, placement=PlacementConfig(device=device),
         gsq=GSQConfig(enabled=True, steps=2), offload_to_disk=False,
     )
     expected = [_oracle_moments(*qqq_activation_quantize(x), x) for x in batches]

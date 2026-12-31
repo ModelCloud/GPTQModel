@@ -212,7 +212,7 @@ def test_packed_decoder_reload_preserves_dense_audio(nested_checkpoint, tmp_path
         "attn": EagerAttn(), "backend": BACKEND.TORCH,
     }
     quant = method(
-        bits=4, group_size=16, sym=method is GPTQConfig, fallback=None, device="cpu",
+        bits=4, group_size=16, sym=method is GPTQConfig, fallback=None, placement=PlacementConfig(device="cpu"),
         offload_to_disk=method is GPTQConfig,
     )
     dense = GPTQModel.load(root, hub=HubConfig(subfolder=folder, offline=True), placement=PlacementConfig(device="cpu"), **options)

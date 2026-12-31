@@ -435,7 +435,7 @@ def test_public_image_awq_scaled_quantize_pack_infer_and_reload(tmp_path, versio
     path = tmp_path / "source"
     source.save(path)
     processor_fixture(config, path)
-    qcfg = AWQConfig(bits=4, group_size=32, device="cpu", offload_to_disk=offload,
+    qcfg = AWQConfig(bits=4, group_size=32, placement=PlacementConfig(device="cpu"), offload_to_disk=offload,
                      offload_to_disk_path=str(tmp_path / "offload"), fallback=None)
     model = GPTQModel.load(str(path), quant=qcfg, backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16),
                           remote=RemoteCodeConfig(model=False, tokenizer=False), attn=EagerAttn())

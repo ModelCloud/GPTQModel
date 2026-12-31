@@ -92,7 +92,7 @@ def quantized_checkpoint(tmp_path_factory):
         quant=GPTQConfig(
             bits=4,
             group_size=128,
-            device="cpu",
+            placement=PlacementConfig(device="cpu"),
             offload_to_disk=False,
         ),
         backend=BACKEND.TORCH,

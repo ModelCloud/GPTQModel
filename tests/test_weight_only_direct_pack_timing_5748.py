@@ -22,6 +22,7 @@ from gptqmodel.looper.weight_only_processor import _mean_abs_error
 from gptqmodel.models.base import BaseQModel
 from gptqmodel.nn_modules.qlinear.gguf import GGUFTorchLinear
 from gptqmodel.quantization.config import GGUFConfig
+from gptqmodel.utils.load_policy import PlacementConfig
 
 
 pytestmark = [pytest.mark.cpu]
@@ -45,7 +46,7 @@ def _make_model(size: int = _SIZE) -> _OneProjection:
         tie_word_embeddings=False,
         model_type="direct_pack_timing_fixture",
     )
-    config = GGUFConfig(bits="q4_0", smoother=None, offload_to_disk=False, device="cpu")
+    config = GGUFConfig(bits="q4_0", smoother=None, offload_to_disk=False, placement=PlacementConfig(device="cpu"))
     return _OneProjection(
         model=native.eval(),
         quantized=False,

@@ -32,6 +32,7 @@ from gptqmodel import (
 )
 from gptqmodel.looper.module_looper import StopMainLoop
 from gptqmodel.quantization.config import AutoDtypeCast
+from gptqmodel.utils.load_policy import PlacementConfig
 from gptqmodel.utils.offload import FILE_BACKED_NAME, _owns_meta_tensor
 from gptqmodel.weight_loader.filebacked import FILE_BACKED_ATTR
 
@@ -76,7 +77,7 @@ def _load_qmodel(source: Path):
         bits=4,
         group_size=32,
         desc_act=False,
-        device=DEVICE,
+        placement=PlacementConfig(device=DEVICE),
         # Default is True; pin it so the test cannot silently stop covering the
         # default disk-offload path.
         offload_to_disk=True,

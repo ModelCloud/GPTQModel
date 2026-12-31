@@ -13,6 +13,7 @@ from gptqmodel import CalibrationConfig, GPTQModel, QuantizeConfig, Tokenizer
 from gptqmodel.models.writer import QUANT_LOG_NSAMPLES
 from gptqmodel.quantization import FORMAT, METHOD
 from gptqmodel.quantization.config import ExpertsRoutingOverride, MoEConfig
+from gptqmodel.utils.load_policy import PlacementConfig
 
 
 pytestmark = [pytest.mark.gpu, pytest.mark.slow]
@@ -64,7 +65,7 @@ def test_qwen3_moe_awq_aggregates_variable_length_features_across_batches():
         method=METHOD.AWQ,
         format=FORMAT.GEMM,
         sym=False,
-        device="cuda:0",
+        placement=PlacementConfig(device="cuda:0"),
         calibration_data_device="cuda:0",
         offload_to_disk=False,
         moe=MoEConfig(routing=ExpertsRoutingOverride()),

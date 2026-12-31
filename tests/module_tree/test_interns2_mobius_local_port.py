@@ -24,6 +24,7 @@ from gptqmodel.models.ports.interns2_mobius import (
 )
 from gptqmodel.models.ports.interns2_mobius.checkpoint_keys import checkpoint_key_for_load
 from gptqmodel.quantization.config import AWQConfig
+from gptqmodel.utils.load_policy import PlacementConfig
 from gptqmodel.utils.model import MODALITY
 
 
@@ -260,7 +261,7 @@ def test_awq_plain_packing_quantizes_every_selected_linear(monkeypatch):
     processor = AWQProcessor(
         tokenizer=None,
         qcfg=AWQConfig(
-            device="cpu", group_size=4, fallback=None, offload_to_disk=False
+            placement=PlacementConfig(device="cpu"), group_size=4, fallback=None, offload_to_disk=False
         ),
         calibration=CalibrationConfig(),
         gptq_model=wrapper,

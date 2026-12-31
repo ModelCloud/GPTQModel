@@ -13,6 +13,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from gptqmodel.utils.load_policy import PlacementConfig
 from gptqmodel.utils.logger import format_duration, format_quantize_summary
 
 
@@ -244,7 +245,7 @@ def test_summary_is_logged_after_finalization(monkeypatch):
         monkeypatch,
         clock=clock,
         events=events,
-        config=NF12Config(device="cpu"),
+        config=NF12Config(placement=PlacementConfig(device="cpu")),
         fuse=_advancing_fuse(clock, events),
         weight_only_result=result,
     )
@@ -264,7 +265,7 @@ def test_summary_is_not_logged_when_fusion_raises(monkeypatch):
         monkeypatch,
         clock=clock,
         events=events,
-        config=NF12Config(device="cpu"),
+        config=NF12Config(placement=PlacementConfig(device="cpu")),
         fuse=_advancing_fuse(clock, events, error=RuntimeError("fusion failed")),
         weight_only_result={"model.layers.0": [{}]},
     )
@@ -285,7 +286,7 @@ def test_summary_is_not_logged_when_rotation_setup_raises(monkeypatch):
         monkeypatch,
         clock=clock,
         events=events,
-        config=NF12Config(device="cpu"),
+        config=NF12Config(placement=PlacementConfig(device="cpu")),
         fuse=_advancing_fuse(clock, events),
         weight_only_result={"model.layers.0": [{}]},
         rotation_error=RuntimeError("rotation setup failed"),
@@ -303,7 +304,7 @@ def _staged_gsq_config():
     return GPTQConfig(
         bits=4,
         group_size=128,
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
         gsq_training=GSQTrainingConfig(enabled=True),
     )
 

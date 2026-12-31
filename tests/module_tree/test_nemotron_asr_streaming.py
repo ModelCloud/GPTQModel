@@ -16,6 +16,7 @@ from gptqmodel.models.ports.nemotron_asr_streaming.processing import (
     NemotronAsrStreamingFeatureExtractor,
     NemotronAsrStreamingProcessor,
 )
+from gptqmodel.utils.load_policy import PlacementConfig
 from tests.tiny_tokenizer import write_tiny_tokenizer
 
 
@@ -170,7 +171,7 @@ def test_processor_and_chunked_recognition_match_batch(source):
 
 @pytest.mark.parametrize("quantizer", [GPTQConfig, AWQConfig])
 def test_nemotron_packs_dense_and_reloads_greedy_transducer(source, quantizer):
-    quant = quantizer(bits=4, group_size=16, device="cpu", offload_to_disk=quantizer is GPTQConfig)
+    quant = quantizer(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload_to_disk=quantizer is GPTQConfig)
     if quantizer is AWQConfig:
         quant.fallback = None
     wrapped = _load(source, quant=quant, dtype=torch.bfloat16)

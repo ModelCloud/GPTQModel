@@ -11,6 +11,7 @@ from gptqmodel.looper.stage_inputs_capture import StageInputsCapture
 from gptqmodel.models.definitions.qwen3_vl import Qwen3_VLQModel
 from gptqmodel.models.ports.native.qwen3_vl.configuration_qwen3_vl import Qwen3VLConfig
 from gptqmodel.models.ports.native.qwen3_vl.modeling_qwen3_vl import Qwen3VLForConditionalGeneration
+from gptqmodel.utils.load_policy import PlacementConfig
 
 
 class PreparedQwen3VL(Qwen3_VLQModel):
@@ -36,7 +37,7 @@ def test_vlm_capture_leaves_prepared_image_batches_on_the_host(device):
         image_token_id=60, video_token_id=61, vision_start_token_id=62, vision_end_token_id=63,
     )
     model = Qwen3VLForConditionalGeneration(config).eval()
-    qconfig = QuantizeConfig(bits=4, group_size=32, device=torch.device(device), offload_to_disk=False)
+    qconfig = QuantizeConfig(bits=4, group_size=32, placement=PlacementConfig(device=torch.device(device)), offload_to_disk=False)
     wrapper = PreparedQwen3VL(model, False, qconfig)
     looper = SimpleNamespace(gptq_model=wrapper, _batch_row_count=lambda inputs: inputs[0].shape[0])
     batches = [
@@ -91,7 +92,7 @@ def test_looped_vlm_capture_preserves_prepared_images():
         image_token_id=60,
     )
     model = Inkling2LoopForConditionalGeneration(config).eval()
-    qconfig = QuantizeConfig(bits=4, group_size=32, device=torch.device("cuda:0"), offload_to_disk=False)
+    qconfig = QuantizeConfig(bits=4, group_size=32, placement=PlacementConfig(device=torch.device("cuda:0")), offload_to_disk=False)
     wrapper = PreparedInkling2Loop(model, False, qconfig)
     inputs = {
         "input_ids": torch.tensor([[5, 60, 7, 8]]),

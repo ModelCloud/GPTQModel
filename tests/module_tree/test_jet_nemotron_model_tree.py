@@ -215,7 +215,7 @@ def test_public_plain_awq_packs_every_selected_linear_without_groups(tmp_path):
     wrapper = GPTQModel.load(
         str(source),
         quant=AWQConfig(
-            device="cpu", group_size=16, fallback=None, offload_to_disk=False
+            placement=PlacementConfig(device="cpu"), group_size=16, fallback=None, offload_to_disk=False
         ),
         backend=BACKEND.TORCH,
         dtypes=DtypeConfig(compute=torch.bfloat16),

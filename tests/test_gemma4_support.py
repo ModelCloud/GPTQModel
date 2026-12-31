@@ -363,7 +363,7 @@ def test_gemma4_composite_default_offload_quantize_materializes_audio_tower(tmp_
             bits=4,
             group_size=16,
             desc_act=False,
-            device="cpu",
+            placement=PlacementConfig(device="cpu"),
             offload_to_disk=True,
             auto_dtype_cast=AutoDtypeCast.OFF,
         ),

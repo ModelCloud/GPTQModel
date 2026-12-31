@@ -13,6 +13,7 @@ from gptqmodel import CalibrationConfig, NormConfig, QuantizeConfig, QuantizeEmb
 from gptqmodel.models.base import BaseQModel
 from gptqmodel.quantization import FORMAT
 from gptqmodel.quantization import QuantizeEmbedConfig as QuantizationEmbedConfig
+from gptqmodel.utils.load_policy import PlacementConfig
 from gptqmodel.weight_loader.session import CheckpointSession
 
 
@@ -112,7 +113,7 @@ def test_requantize_rejects_a_mutated_embed_only_before_quantizing():
 
 def test_quantize_rejects_a_mutated_embed_config_before_any_layer_work():
     model = _bare_model(quantized=False)
-    model.quantize_config = QuantizeConfig(bits=4, group_size=128, device="cpu")
+    model.quantize_config = QuantizeConfig(bits=4, group_size=128, placement=PlacementConfig(device="cpu"))
     model.prepare_dataset = lambda **_kwargs: pytest.fail("must reject before dataset preparation")
     model._quantize_with_calibration = lambda **_kwargs: pytest.fail("must reject before replay")
 

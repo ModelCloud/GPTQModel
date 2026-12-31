@@ -396,7 +396,7 @@ def test_default_offload_quantize_leaves_a_normal_in_session_model(tmp_path, met
         bits=4,
         group_size=32,
         offload_to_disk_path=str(tmp_path / "offload"),
-        device="cuda:0",
+        placement=PlacementConfig(device="cuda:0"),
     )
     assert qcfg.offload_to_disk
 

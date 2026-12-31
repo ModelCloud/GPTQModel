@@ -162,7 +162,7 @@ def test_gpu_quantization_pack_save_reload_forward_generate(
         qcfg = GPTQConfig(
             bits=4,
             group_size=16,
-            device=_family(),
+            placement=PlacementConfig(device=_family()),
             offload_to_disk_path=str(tmp_path / "offload-gptq"),
         )
         expected_type = TorchLinear
@@ -170,7 +170,7 @@ def test_gpu_quantization_pack_save_reload_forward_generate(
         qcfg = AWQConfig(
             bits=4,
             group_size=16,
-            device=_family(),
+            placement=PlacementConfig(device=_family()),
             fallback=None,
             offload_to_disk_path=str(tmp_path / "offload-awq"),
         )

@@ -37,6 +37,7 @@ from gptqmodel.models._const import DEVICE
 from gptqmodel.nn_modules.qlinear.torch import TorchLinear
 from gptqmodel.quantization import FORMAT, GPTQConfig, GSQTrainingConfig
 from gptqmodel.utils.backend import BACKEND
+from gptqmodel.utils.load_policy import PlacementConfig
 from tests.eval import evaluate, get_eval_task_results
 
 
@@ -75,7 +76,7 @@ def test_llama3_2_1b_gsq_paper_budget_w3(staged):
         (2., .05), (100., 500.), .1, "cosine")
     config = GPTQConfig(bits=3, group_size=128, sym=True, desc_act=False,
                         act_group_aware=False, format=FORMAT.GPTQ_V2,
-                        device=DEVICE.CUDA, offload_to_disk=False,
+                        placement=PlacementConfig(device=DEVICE.CUDA), offload_to_disk=False,
                         gsq_training=recipe)
     wrapper = GPTQModel.load(str(source), quant=config, dtypes=DtypeConfig(compute=torch.bfloat16),
                              attn=SDPAttn())

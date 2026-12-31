@@ -412,7 +412,7 @@ def test_public_plain_awq_pack_infer_and_two_reloads(tmp_path, offload, dtype, l
         bits=4,
         group_size=16,
         format=FORMAT.GEMM,
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
         fallback=None,
         offload_to_disk=offload,
         offload_to_disk_path=str(tmp_path / "offload"),

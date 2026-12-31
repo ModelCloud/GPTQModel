@@ -32,6 +32,7 @@ from gptqmodel.quantization.config import (
 from gptqmodel.utils import importer
 from gptqmodel.utils.backend import BACKEND
 from gptqmodel.utils.importer import auto_select_device, get_kernel_for_backend, select_quant_linear
+from gptqmodel.utils.load_policy import PlacementConfig
 from gptqmodel.utils.torch import HAS_NPU, last_npu_device_by_pci_bus_order
 
 
@@ -423,7 +424,7 @@ def test_qqq_torch_backend_selects_torch_kernel():
 
 
 def test_npu_gptq_processor_has_torch_runtime_kernel():
-    qcfg = QuantizeConfig(bits=4, group_size=128, device=DEVICE.NPU, offload_to_disk=False)
+    qcfg = QuantizeConfig(bits=4, group_size=128, placement=PlacementConfig(device=DEVICE.NPU), offload_to_disk=False)
     processor = GPTQProcessor(**_processor_common_kwargs(qcfg))
 
     assert processor.name() == "gptq"
@@ -432,7 +433,7 @@ def test_npu_gptq_processor_has_torch_runtime_kernel():
 
 
 def test_npu_awq_processor_selects_torch_runtime_kernel():
-    qcfg = AWQConfig(bits=4, group_size=128, device=DEVICE.NPU, offload_to_disk=False)
+    qcfg = AWQConfig(bits=4, group_size=128, placement=PlacementConfig(device=DEVICE.NPU), offload_to_disk=False)
     model_stub = _NpuProcessorModelStub()
     processor = AWQProcessor(
         **_processor_common_kwargs(qcfg),
@@ -450,7 +451,7 @@ def test_npu_paro_processor_has_torch_runtime_kernel():
     qcfg = ParoConfig(
         bits=4,
         group_size=128,
-        device=DEVICE.NPU,
+        placement=PlacementConfig(device=DEVICE.NPU),
         opt_rotation_epochs=1,
         opt_finetune_epochs=1,
         offload_to_disk=False,
@@ -469,7 +470,7 @@ def test_npu_paro_processor_has_torch_runtime_kernel():
 
 
 def test_npu_qqq_processor_selects_torch_runtime_kernel():
-    qcfg = QQQConfig(bits=4, group_size=128, device=DEVICE.NPU, offload_to_disk=False)
+    qcfg = QQQConfig(bits=4, group_size=128, placement=PlacementConfig(device=DEVICE.NPU), offload_to_disk=False)
     processor = QQQProcessor(**_processor_common_kwargs(qcfg))
     qlinear_cls, backend = processor._quant_linear_kernel()
 
@@ -481,7 +482,7 @@ def test_npu_qqq_processor_selects_torch_runtime_kernel():
 
 @pytest.mark.parametrize("device", [DEVICE.CPU, torch.device("cpu"), "cpu:0"])
 def test_cpu_qqq_processor_selects_torch_runtime_kernel(device):
-    qcfg = QQQConfig(bits=4, group_size=128, device=device, offload_to_disk=False)
+    qcfg = QQQConfig(bits=4, group_size=128, placement=PlacementConfig(device=device), offload_to_disk=False)
     processor = QQQProcessor(**_processor_common_kwargs(qcfg))
     qlinear_cls, backend = processor._quant_linear_kernel()
 
@@ -490,7 +491,7 @@ def test_cpu_qqq_processor_selects_torch_runtime_kernel(device):
 
 
 def test_npu_gguf_weight_only_processor_has_torch_runtime_kernel():
-    qcfg = GGUFConfig(bits="q4_0", device=DEVICE.NPU, offload_to_disk=False)
+    qcfg = GGUFConfig(bits="q4_0", placement=PlacementConfig(device=DEVICE.NPU), offload_to_disk=False)
     processor = WeightOnlyProcessor(tokenizer=None, qcfg=qcfg)
 
     assert processor.name() == "weight_only_gguf"

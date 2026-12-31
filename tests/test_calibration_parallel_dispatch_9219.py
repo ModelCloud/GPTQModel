@@ -10,6 +10,7 @@ from test_checkpoint_quantization import _tiny_native
 
 from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, QuantizeConfig
 from gptqmodel.looper.forward_executor import ForwardExecutor
+from gptqmodel.utils.load_policy import PlacementConfig
 from gptqmodel.utils.looper_helpers import forward_batch_worker
 
 
@@ -19,7 +20,7 @@ from gptqmodel.utils.looper_helpers import forward_batch_worker
 )
 def test_cuda_parallel_replay_does_not_make_fast_worker_wait_for_slow_peer(tmp_path, monkeypatch):
     native, rows = _tiny_native(tmp_path, "llama")
-    config = QuantizeConfig(bits=4, group_size=32, device="cuda:0", offload_to_disk=False)
+    config = QuantizeConfig(bits=4, group_size=32, placement=PlacementConfig(device="cuda:0"), offload_to_disk=False)
     actual_run = ForwardExecutor.run_parallel
     timeline = defaultdict(list)
     did_probe = False

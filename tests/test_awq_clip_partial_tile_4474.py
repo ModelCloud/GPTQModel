@@ -102,7 +102,7 @@ def test_awq_quantize_partial_output_tile_cpu(tmp_path: Path, hidden_size: int):
         calibration = _build_calibration_dataset(tokenizer)
 
         quantize_config = QuantizeConfig(
-            bits=4, group_size=32, desc_act=False, device="cpu",
+            bits=4, group_size=32, desc_act=False, placement=PlacementConfig(device="cpu"),
             method=METHOD.AWQ, format=FORMAT.GEMM, offload_to_disk=False,
         )
         model = GPTQModel.load(str(model_dir), quant=quantize_config, backend=BACKEND.TORCH)

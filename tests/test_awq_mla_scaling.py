@@ -33,6 +33,7 @@ from gptqmodel.models.definitions.deepseek_v2 import DeepSeekV2QModel
 from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
 from gptqmodel.quantization import METHOD
 from gptqmodel.quantization.awq.utils.module import get_op_name
+from gptqmodel.utils.load_policy import PlacementConfig
 from gptqmodel_torch import defusing as defuser
 
 
@@ -175,7 +176,7 @@ def test_mla_awq_quantization_completes(tmp_path: Path):
         bits=4,
         group_size=16,
         method=METHOD.AWQ,
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
     )
     model = GPTQModel.load(str(model_dir), quant=quantize_config, backend=BACKEND.TORCH)
     model.quantize(CalibrationConfig(dataset=calibration, batch_size=1, min_length=1), backend=BACKEND.TORCH)

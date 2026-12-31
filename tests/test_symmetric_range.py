@@ -28,6 +28,7 @@ from gptqmodel.quantization.qqq import Quantizer as QQQQuantizer
 from gptqmodel.quantization.quantizer import Quantizer
 from gptqmodel.quantization.rtn import RTN
 from gptqmodel.utils.backend import BACKEND
+from gptqmodel.utils.load_policy import PlacementConfig
 
 
 DTYPES = (torch.float32, torch.float16, torch.bfloat16)
@@ -255,7 +256,7 @@ def test_rtn_all_positive_group_packed_decode(dtype, bits, device):
         sym=True,
         desc_act=False,
         offload_to_disk=False,
-        device=normalize_device(device),
+        placement=PlacementConfig(device=normalize_device(device)),
     )
     quantized, scale, zero, g_idx, *_ = RTN(layer, qcfg=qcfg).quantize()
 
@@ -336,7 +337,7 @@ def test_qqq_grouped_quantize_reconstructs_positive_groups(dtype, device):
     layer.weight.data.fill_(1.0)
     task = QQQ(
         layer,
-        QQQConfig(bits=4, group_size=128, desc_act=False, device=normalize_device(device)),
+        QQQConfig(bits=4, group_size=128, desc_act=False, placement=PlacementConfig(device=normalize_device(device))),
     )
     task.quantizer.configure(
         4, perchannel=True, sym=True, mse=False, norm=2.4, groupsize=128

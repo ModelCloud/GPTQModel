@@ -33,6 +33,7 @@ from gptqmodel.models.ports.interns2_mobius.tokenization_interns2_mobius import 
     _DOMAIN_MARKERS,
     _DOMAIN_OFFSETS,
 )
+from gptqmodel.utils.load_policy import PlacementConfig
 from gptqmodel_torch.tokenization.bpe import bytes_to_unicode
 
 
@@ -1286,7 +1287,7 @@ def test_lazy_checkpoint_source_maps_released_keys(tmp_path):
     loaded = GPTQModel.load(
         str(source),
         quant=AWQConfig(
-            device="cpu",
+            placement=PlacementConfig(device="cpu"),
             group_size=4,
             fallback=None,
             offload_to_disk=True,
@@ -1337,7 +1338,7 @@ def test_gptq_tiny_calibration_pack_save_reload_and_generate(tmp_path, monkeypat
     wrapper = GPTQModel.load(
         str(source),
         quant=GPTQConfig(
-            bits=4, group_size=16, device="cpu", offload_to_disk=False
+            bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload_to_disk=False
         ),
         backend=BACKEND.TORCH,
         dtypes=DtypeConfig(compute=torch.float16),

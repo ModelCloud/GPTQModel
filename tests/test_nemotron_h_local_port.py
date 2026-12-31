@@ -532,7 +532,7 @@ def test_public_awq_packs_every_decoder_linear_and_reload_is_exact(tmp_path, off
     dense = {name: value.clone() if name.endswith((".router.weight", ".e_score_correction_bias")) else value.half() for name, value in source.state_dict().items()
              if not any(name.startswith(root + ".") for root in expected_linears)
              and name not in fold_sources}
-    qcfg = AWQConfig(bits=4, group_size=16, device="cpu", fallback=None, offload_to_disk=offload,
+    qcfg = AWQConfig(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), fallback=None, offload_to_disk=offload,
                      offload_to_disk_path=str(tmp_path / "offload"))
     loaded = GPTQModel.load(str(tmp_path / "source"), quant=qcfg, backend=BACKEND.AWQ_TORCH,
                            dtypes=DtypeConfig(compute=torch.float16), attn=EagerAttn())

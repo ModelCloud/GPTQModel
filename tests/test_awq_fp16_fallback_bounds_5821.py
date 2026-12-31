@@ -22,6 +22,7 @@ from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel
 from gptqmodel.looper.awq_processor import AWQProcessor
 from gptqmodel.quantization.config import AWQConfig, Fallback, FallbackStrategy
 from gptqmodel.utils.importer import get_auto_backend_kernel_mapping
+from gptqmodel.utils.load_policy import PlacementConfig
 
 
 BITS = 4
@@ -149,7 +150,7 @@ def test_public_quantize_stdclip_fallback_on_large_finite_fp16(tmp_path):
             bits=BITS,
             group_size=GROUP_SIZE,
             sym=True,
-            device="cpu",
+            placement=PlacementConfig(device="cpu"),
             offload_to_disk=False,
             fallback=Fallback(strategy=strategy, threshold=4096),
         )

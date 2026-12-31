@@ -29,6 +29,7 @@ from gptqmodel.looper.module_looper import ModuleLooper, StopMainLoop
 from gptqmodel.models.definitions.llama import LlamaQModel
 from gptqmodel.quantization import QuantizeConfig
 from gptqmodel.quantization.config import AutoDtypeCast
+from gptqmodel.utils.load_policy import PlacementConfig
 
 
 CALIBRATION = [{"input_ids": [1, 3, 5, 7, 9, 11, 13, 15], "attention_mask": [1] * 8}]
@@ -91,7 +92,7 @@ def _build_qmodel(tmp_path: Path) -> LlamaQModel:
             bits=4,
             group_size=32,
             desc_act=False,
-            device="cpu",
+            placement=PlacementConfig(device="cpu"),
             offload_to_disk=False,
             auto_dtype_cast=AutoDtypeCast.OFF,
         ),

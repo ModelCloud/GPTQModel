@@ -72,7 +72,7 @@ def test_conditioned_public_4bit_round_trip(melody, awq, tmp_path):
     src = tmp_path / "source"
     reference.save_pretrained(src)
     quant = AWQConfig if awq else GPTQConfig
-    wrapper = GPTQModel.load(str(src), quant=quant(device="cpu", bits=4, group_size=16,
+    wrapper = GPTQModel.load(str(src), quant=quant(placement=PlacementConfig(device="cpu"), bits=4, group_size=16,
                                                              offload_to_disk_path=str(tmp_path / "offload")),
                              backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16), attn=EagerAttn())
     torch.manual_seed(24)

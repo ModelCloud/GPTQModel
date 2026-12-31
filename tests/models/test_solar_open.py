@@ -208,7 +208,7 @@ def test_solar_open_tiny_quantization_smoke(tmp_path):
             bits=4,
             group_size=16,
             desc_act=False,
-            device="cpu",
+            placement=PlacementConfig(device="cpu"),
             moe=MoEConfig(routing=ExpertsRoutingOverride()),
         ),
         backend=BACKEND.TORCH,

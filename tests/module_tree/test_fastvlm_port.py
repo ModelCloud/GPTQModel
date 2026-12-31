@@ -153,7 +153,7 @@ def test_fastvlm_nested_assets_and_checkpoint_round_trip(tmp_path, quantizer):
     source = tmp_path / folder
     _fixture(tmp_path, image_size=64)
     _fixture(source)
-    config = quantizer(bits=4, group_size=16, device="cpu", offload_to_disk=True, fallback=None)
+    config = quantizer(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload_to_disk=True, fallback=None)
     args = {'dtypes': DtypeConfig(compute=torch.bfloat16), 'backend': BACKEND.TORCH}
     wrapper = GPTQModel.load(tmp_path, hub=HubConfig(subfolder=folder, offline=True), quant=config, **args)
     direct = FastVlmQModel.loader.load_processor(source, local_files_only=True)

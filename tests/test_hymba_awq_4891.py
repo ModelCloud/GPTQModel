@@ -16,6 +16,7 @@ from gptqmodel.models.definitions.hymba import HymbaQModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.quantization.awq.utils.module import get_op_name
 from gptqmodel.quantization.config import AWQConfig, CalibrationConfig
+from gptqmodel.utils.load_policy import PlacementConfig
 from tests.module_tree.test_hymba_local_port import _config
 from tests.test_awq_scaling_groups import (
     _features,
@@ -430,7 +431,7 @@ def test_owned_hymba_public_awq_scale_search_quantizes_and_reloads(tmp_path, mon
     model.save(tmp_path)
     PreTrainedTokenizerFast(tokenizer_object=Tokenizer(WordLevel(
         {f"t{i}": i for i in range(37)}, unk_token="t0")), unk_token="t0", pad_token="t0").save_pretrained(tmp_path)
-    qcfg = AWQConfig(device="cpu", group_size=16, fallback=None, offload_to_disk=False)
+    qcfg = AWQConfig(placement=PlacementConfig(device="cpu"), group_size=16, fallback=None, offload_to_disk=False)
     wrapper = GPTQModel.load(str(tmp_path), quant=qcfg, backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16))
     applied = []
     original_apply_scale = awq_processor.apply_scale
@@ -572,7 +573,7 @@ def _reuse_hymba():
 def _hymba_processor(qmodel, hf_model, *, fallback=None):
     return AWQProcessor(
         tokenizer=None,
-        qcfg=AWQConfig(device="cpu", group_size=HIDDEN, sym=True, fallback=fallback),
+        qcfg=AWQConfig(placement=PlacementConfig(device="cpu"), group_size=HIDDEN, sym=True, fallback=fallback),
         calibration=CalibrationConfig(batch_size=1),
         gptq_model=qmodel,
         model=hf_model,

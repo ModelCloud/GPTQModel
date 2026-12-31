@@ -207,7 +207,7 @@ def test_dense_native_factory_can_load_released_names(tmp_path):
 def test_quantized_decoder_round_trip(tmp_path, method):
     source = tmp_path / "source"
     dense = build_checkpoint(source)
-    quant = method(bits=4, group_size=16, device="cpu", offload_to_disk=method is GPTQConfig, fallback=None)
+    quant = method(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload_to_disk=method is GPTQConfig, fallback=None)
     wrapped = GPTQModel.load(source, quant=quant, dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH)
     rows = []
     for waveform, target in zip(waveforms(), ("en", "fr"), strict=True):

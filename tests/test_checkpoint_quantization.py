@@ -391,7 +391,7 @@ def test_quantized_tensors_equal_after_resume(tmp_path, monkeypatch, family, g2p
             group_size=32,
             g2ptq=g2ptq,
             desc_act=False,
-            device="cpu",
+            placement=PlacementConfig(device="cpu"),
             offload_to_disk=True,
             offload_to_disk_path=str(tmp_path / f"offload-{output}"),
             moe=MoEConfig(routing=ExpertsRoutingOverride())
@@ -478,7 +478,7 @@ def test_dynamic_quantized_tensors_equal_after_resume(tmp_path, monkeypatch):
             bits=4,
             group_size=32,
             desc_act=False,
-            device="cpu",
+            placement=PlacementConfig(device="cpu"),
             offload_to_disk=True,
             offload_to_disk_path=str(tmp_path / f"offload-{output}"),
             dynamic={
@@ -553,7 +553,7 @@ def test_dynamic_weight_only_quantized_tensors_equal_after_resume(
         config = RTNConfig(
             bits=4,
             group_size=32,
-            device="cpu",
+            placement=PlacementConfig(device="cpu"),
             offload_to_disk=True,
             offload_to_disk_path=str(tmp_path / f"offload-{output}"),
             dynamic={
@@ -632,7 +632,7 @@ def test_runtime_calibration_exclusions_survive_resume(tmp_path, monkeypatch):
             bits=4,
             group_size=32,
             desc_act=False,
-            device="cpu",
+            placement=PlacementConfig(device="cpu"),
             fallback=None,
             offload_to_disk=True,
             offload_to_disk_path=str(tmp_path / f"offload-{output}"),
@@ -866,7 +866,7 @@ def test_resumed_quantize_leaves_a_usable_in_session_model(tmp_path, monkeypatch
             bits=4,
             group_size=32,
             desc_act=False,
-            device="cpu",
+            placement=PlacementConfig(device="cpu"),
             offload_to_disk=True,
             offload_to_disk_path=str(tmp_path / f"offload-{output}"),
             dynamic={r"-:^model\.layers\.1\.": {}},
@@ -949,7 +949,7 @@ def _quantize_tiny(
         bits=4,
         group_size=32,
         **({} if rtn else {"desc_act": False}),
-        device=device,
+        placement=PlacementConfig(device=device),
         lm_head=lm_head,
         offload_to_disk=True,
         offload_to_disk_path=str(tmp_path / f"offload-{output}"),
@@ -1271,7 +1271,7 @@ def test_checkpoint_preserves_calibration_shuffle_across_ambient_rng_states(tmp_
     def quantize(name, seed, checkpoint):
         random.seed(seed)
         model = GPTQModel.load(str(native), quant=QuantizeConfig(
-            bits=4, group_size=32, desc_act=False, device="cpu", offload_to_disk=True,
+            bits=4, group_size=32, desc_act=False, placement=PlacementConfig(device="cpu"), offload_to_disk=True,
             offload_to_disk_path=str(tmp_path / f"offload-{name}"),
         ), backend=BACKEND.TORCH)
         model.quantize(calibration, backend=BACKEND.TORCH, checkpoint=checkpoint)
@@ -1319,7 +1319,7 @@ def test_checkpoint_reuses_resolved_auto_batch_size_when_cuda_memory_changes(tmp
         with monkeypatch.context() as patch:
             patch.setattr(BaseQModel, "_auto_calibration_batch_size", estimate)
             qcfg = QuantizeConfig(
-                bits=4, group_size=32, desc_act=False, device="cuda:0", offload_to_disk=True,
+                bits=4, group_size=32, desc_act=False, placement=PlacementConfig(device="cuda:0"), offload_to_disk=True,
                 offload_to_disk_path=str(tmp_path / f"offload-{label}"),
             )
             model = GPTQModel.load(str(native), quant=qcfg, backend=BACKEND.TORCH)

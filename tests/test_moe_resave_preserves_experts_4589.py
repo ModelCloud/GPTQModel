@@ -101,7 +101,7 @@ def quantized_olmoe(tmp_path_factory):
         bits=4,
         group_size=32,
         desc_act=False,
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
         moe=MoEConfig(routing=ExpertsRoutingOverride()),
     )
     model = GPTQModel.load(

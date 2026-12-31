@@ -30,6 +30,7 @@ from gptqmodel.quantization.config import (
 from gptqmodel.quantization.g2ptq import G2PTQ, g2ptq_compensate
 from gptqmodel.quantization.gptq import GPTQ
 from gptqmodel.utils.backend import BACKEND
+from gptqmodel.utils.load_policy import PlacementConfig
 
 
 @pytest.mark.parametrize("device", ["cpu", "cuda"])
@@ -790,7 +791,7 @@ def test_g2ptq_end_to_end_quantizes_and_runs(desc_act, act_group_aware):
         qcfg = QuantizeConfig(
             bits=4,
             group_size=16,
-            device="cuda:0",
+            placement=PlacementConfig(device="cuda:0"),
             desc_act=desc_act,
             act_group_aware=act_group_aware,
             g2ptq=G2PTQConfig(num_groups=2, alpha_mse=0.05),
@@ -839,7 +840,7 @@ def test_g2ptq_default_last_block_uses_the_kl_trust_alpha():
         qcfg = QuantizeConfig(
             bits=4,
             group_size=16,
-            device="cuda:0",
+            placement=PlacementConfig(device="cuda:0"),
             g2ptq=G2PTQConfig(num_groups=2, alpha_mse=0.05, alpha_kl=0.1),
         )
         qm = GPTQModel.load(directory, quant=qcfg, dtypes=DtypeConfig(compute=torch.bfloat16))
@@ -880,7 +881,7 @@ def test_g2ptq_quantizes_the_output_head_with_the_kl_objective():
         qcfg = QuantizeConfig(
             bits=4,
             group_size=16,
-            device="cuda:0",
+            placement=PlacementConfig(device="cuda:0"),
             lm_head=True,
             g2ptq=G2PTQConfig(num_groups=2, alpha_mse=0.05, alpha_kl=0.1),
         )
@@ -929,7 +930,7 @@ def test_g2ptq_requantizes_both_embedding_endpoints(tmp_path):
     qcfg = QuantizeConfig(
         bits=4,
         group_size=16,
-        device="cuda:0",
+        placement=PlacementConfig(device="cuda:0"),
         g2ptq=G2PTQConfig(num_groups=2, alpha_mse=0.05, alpha_kl=0.1),
     )
     qm = GPTQModel.load(str(source), quant=qcfg, dtypes=DtypeConfig(compute=torch.bfloat16))
@@ -985,7 +986,7 @@ def test_g2ptq_checkpoint_round_trips_through_save_and_reload(tmp_path):
     qcfg = QuantizeConfig(
         bits=4,
         group_size=16,
-        device="cuda:0",
+        placement=PlacementConfig(device="cuda:0"),
         lm_head=True,
         g2ptq=G2PTQConfig(num_groups=2, alpha_mse=0.05, alpha_kl=0.1),
     )

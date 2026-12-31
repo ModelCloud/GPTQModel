@@ -188,7 +188,7 @@ def test_drq_gptq_model_quantize_save_reload_inference(
         group_size=32,
         desc_act=False,
         act_group_aware=act_group_aware,
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
         offload_to_disk=False,
     )
     drq_qcfg = GPTQConfig(
@@ -197,7 +197,7 @@ def test_drq_gptq_model_quantize_save_reload_inference(
         desc_act=False,
         act_group_aware=act_group_aware,
         drq=drq_config,
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
         offload_to_disk=False,
     )
     base_model = _quantize(
@@ -259,7 +259,7 @@ def test_drq_awq_model_quantize_save_reload_inference(tmp_path: Path):
         bits=4,
         group_size=32,
         format=FORMAT.GEMM,
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
         offload_to_disk=False,
     )
     drq_qcfg = AWQConfig(
@@ -267,7 +267,7 @@ def test_drq_awq_model_quantize_save_reload_inference(tmp_path: Path):
         group_size=32,
         format=FORMAT.GEMM,
         drq=drq_config,
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
         offload_to_disk=False,
     )
     base_model = _quantize(

@@ -158,7 +158,7 @@ def nested_checkpoint(tmp_path, request):
 def test_packed_detector_reloads_processor_scores_and_boxes(tmp_path, nested_checkpoint, method):
     subfolder, dense = nested_checkpoint
     options = {"attn": SDPAttn(), "dtypes": DtypeConfig(compute=torch.bfloat16), "backend": BACKEND.TORCH}
-    config = method(bits=4, group_size=16, device="cpu", fallback=None, offload_to_disk=method is GPTQConfig)
+    config = method(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), fallback=None, offload_to_disk=method is GPTQConfig)
     model = GPTQModel.load(tmp_path, quant=config, hub=HubConfig(subfolder=subfolder, offline=True), **options)
     images = [Image.new("RGB", (67, 39), color) for color in ("gray", "blue", "green")]
     for index, image in enumerate(images):

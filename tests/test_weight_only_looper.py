@@ -17,6 +17,7 @@ from gptqmodel.looper.weight_only_processor import WeightOnlyProcessor
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.quantization.config import QuantizeEmbed, QuantizeEmbedConfig, RTNConfig, VramStrategy
 from gptqmodel.utils.kernel import KernelConfig, configure_kernel, get_kernel_config
+from gptqmodel.utils.load_policy import PlacementConfig
 
 
 class _FakeProgress:
@@ -219,7 +220,7 @@ class _FakeProcessor:
 
 @pytest.mark.parametrize("cursor", [0, 1, 2])
 def test_weight_only_extension_resumes_at_quiescent_boundary(monkeypatch, cursor):
-    qcfg = RTNConfig(bits=4, group_size=4, offload_to_disk=False, device="cpu")
+    qcfg = RTNConfig(bits=4, group_size=4, offload_to_disk=False, placement=PlacementConfig(device="cpu"))
     model = _FakeQModel(qcfg)
     processor = _FakeProcessor(qcfg)
     seen = []
@@ -249,7 +250,7 @@ def test_weight_only_extension_resumes_at_quiescent_boundary(monkeypatch, cursor
 
 
 def test_weight_only_looper_unset_policy_resets_previous_run():
-    qcfg = RTNConfig(bits=4, group_size=4, offload_to_disk=False, device="cpu")
+    qcfg = RTNConfig(bits=4, group_size=4, offload_to_disk=False, placement=PlacementConfig(device="cpu"))
     previous = get_kernel_config()
     try:
         configure_kernel(KernelConfig(marlin_fp32=False, cpu_pack_workers=2))
@@ -260,7 +261,7 @@ def test_weight_only_looper_unset_policy_resets_previous_run():
 
 
 def test_weight_only_looper_reports_logbar_progress(monkeypatch):
-    qcfg = RTNConfig(bits=4, group_size=4, offload_to_disk=False, device="cpu")
+    qcfg = RTNConfig(bits=4, group_size=4, offload_to_disk=False, placement=PlacementConfig(device="cpu"))
     qcfg.lm_head = False
     fake_logger = _FakeLogger()
     processor = _FakeProcessor(qcfg)
@@ -308,7 +309,7 @@ def test_weight_only_looper_reports_logbar_progress(monkeypatch):
 
 
 def test_weight_only_looper_quantizes_input_and_lm_head_embeddings_only(monkeypatch):
-    qcfg = RTNConfig(bits=4, group_size=4, offload_to_disk=True, device="cpu")
+    qcfg = RTNConfig(bits=4, group_size=4, offload_to_disk=True, placement=PlacementConfig(device="cpu"))
     qcfg.lm_head = False
     fake_logger = _FakeLogger()
     processor = _FakeProcessor(qcfg)
@@ -354,7 +355,7 @@ def test_weight_only_looper_rejects_tied_embedding_parameters_before_quantizatio
     monkeypatch,
     embed_quant_config,
 ):
-    qcfg = RTNConfig(bits=4, group_size=4, offload_to_disk=False, device="cpu")
+    qcfg = RTNConfig(bits=4, group_size=4, offload_to_disk=False, placement=PlacementConfig(device="cpu"))
     qcfg.lm_head = False
     processor = _FakeProcessor(qcfg)
     model = _FakeQModel(qcfg)
@@ -374,7 +375,7 @@ def test_weight_only_looper_rejects_tied_embedding_parameters_before_quantizatio
 
 
 def test_weight_only_looper_deduplicates_same_embedding_parameter(monkeypatch):
-    qcfg = RTNConfig(bits=4, group_size=4, offload_to_disk=False, device="cpu")
+    qcfg = RTNConfig(bits=4, group_size=4, offload_to_disk=False, placement=PlacementConfig(device="cpu"))
     qcfg.lm_head = False
     processor = _FakeProcessor(qcfg)
     model = _FakeQModel(qcfg)
@@ -420,7 +421,7 @@ def test_weight_only_looper_does_not_requantize_lm_head_embedding_in_layer_loop(
     expected_quantized,
     expected_progress,
 ):
-    qcfg = RTNConfig(bits=4, group_size=4, offload_to_disk=False, device="cpu")
+    qcfg = RTNConfig(bits=4, group_size=4, offload_to_disk=False, placement=PlacementConfig(device="cpu"))
     qcfg.lm_head = True
     fake_logger = _FakeLogger()
     processor = _FakeProcessor(qcfg)
@@ -450,7 +451,7 @@ def test_weight_only_looper_does_not_requantize_lm_head_embedding_in_layer_loop(
 
 
 def test_weight_only_looper_quantizes_embeddings_and_regular_modules(monkeypatch):
-    qcfg = RTNConfig(bits=4, group_size=4, offload_to_disk=False, device="cpu")
+    qcfg = RTNConfig(bits=4, group_size=4, offload_to_disk=False, placement=PlacementConfig(device="cpu"))
     qcfg.lm_head = False
     fake_logger = _FakeLogger()
     processor = _FakeProcessor(qcfg)
@@ -480,7 +481,7 @@ def test_weight_only_processor_reports_dynamic_exclusions():
         bits=4,
         group_size=4,
         offload_to_disk=False,
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
         dynamic={r"-:^layers\.0\.linear_b$": {}},
     )
     processor = WeightOnlyProcessor(tokenizer=None, qcfg=qcfg)
@@ -507,7 +508,7 @@ def test_weight_only_looper_skips_dynamic_exclusions_before_device_scheduling(mo
         bits=4,
         group_size=4,
         offload_to_disk=False,
-        device="cuda:0",
+        placement=PlacementConfig(device="cuda:0"),
         dynamic={r"-:^layers\.0\.linear_b$": {}},
     )
     qcfg.lm_head = False
@@ -560,7 +561,7 @@ def test_weight_only_looper_fast_mode_stops_before_trailing_excluded_layers(monk
         bits=4,
         group_size=4,
         offload_to_disk=False,
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
         dynamic={
             r"-:^layers\.1\.": {},
             r"-:^layers\.2\.": {},
@@ -592,7 +593,7 @@ def test_weight_only_looper_fast_mode_stops_before_trailing_excluded_layers(monk
 
 
 def test_weight_only_looper_quantizes_subset_across_multiple_devices(monkeypatch):
-    qcfg = RTNConfig(bits=4, group_size=4, offload_to_disk=False, device="cuda:0")
+    qcfg = RTNConfig(bits=4, group_size=4, offload_to_disk=False, placement=PlacementConfig(device="cuda:0"))
     qcfg.lm_head = False
     fake_logger = _FakeLogger()
     processor = _FakeProcessor(qcfg)
@@ -640,7 +641,7 @@ def test_weight_only_looper_quantizes_subset_across_multiple_devices(monkeypatch
 
 
 def test_weight_only_looper_applies_compute_device_filter(monkeypatch):
-    qcfg = RTNConfig(bits=4, group_size=4, offload_to_disk=False, device="cuda:0")
+    qcfg = RTNConfig(bits=4, group_size=4, offload_to_disk=False, placement=PlacementConfig(device="cuda:0"))
     qcfg.lm_head = False
     devices = [torch.device("cuda:0"), torch.device("cuda:1")]
     captured = {}
@@ -659,7 +660,7 @@ def test_weight_only_looper_applies_compute_device_filter(monkeypatch):
 
 
 def test_weight_only_looper_respects_dense_and_moe_vram_strategy_devices(monkeypatch):
-    qcfg = RTNConfig(bits=4, group_size=4, offload_to_disk=False, device="cuda:0")
+    qcfg = RTNConfig(bits=4, group_size=4, offload_to_disk=False, placement=PlacementConfig(device="cuda:0"))
     qcfg.lm_head = False
     qcfg.true_sequential = False
     qcfg.dense_vram_strategy = VramStrategy.EXCLUSIVE

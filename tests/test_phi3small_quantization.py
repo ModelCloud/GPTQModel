@@ -219,7 +219,7 @@ def test_phi3small_gptq_capture_pack_save_reload_generate(tmp_path, device, monk
     monkeypatch.setattr(GPTQ, "add_batch", spy_add_batch)
 
     qcfg = GPTQConfig(
-        device=device,
+        placement=PlacementConfig(device=device),
         bits=4,
         group_size=16,
         desc_act=False,
@@ -290,7 +290,7 @@ def test_phi3small_awq_policy_replay_and_supported_paths(tmp_path, device):
         baseline = model(ids, attention_mask=mask, use_cache=False).logits
 
     qcfg = AWQConfig(
-        device=device,
+        placement=PlacementConfig(device=device),
         bits=4,
         group_size=16,
         fallback=None,

@@ -243,7 +243,7 @@ def test_qqq_gpt2_conv1d_quantize_save_reload(tmp_path):
             group_size=128,
             desc_act=False,
             offload_to_disk=False,
-            device="cpu",
+            placement=PlacementConfig(device="cpu"),
         ),
         dtypes=DtypeConfig(compute=torch.float16),
         backend=BACKEND.QQQ_TORCH,

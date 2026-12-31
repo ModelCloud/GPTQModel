@@ -154,7 +154,7 @@ def test_grounding_processor_slots_and_phrase_spans(checkpoint):
 @pytest.mark.parametrize("method", [GPTQConfig, AWQConfig])
 def test_packed_grounded_caption_round_trip(checkpoint, tmp_path, method):
     source, dense = checkpoint
-    config = method(bits=4, group_size=16, device="cpu", offload_to_disk=method is GPTQConfig)
+    config = method(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload_to_disk=method is GPTQConfig)
     config.fallback = None
     model = GPTQModel.load(source, dtypes=DtypeConfig(compute=torch.bfloat16), quant=config, backend=BACKEND.TORCH)
     if method is GPTQConfig:

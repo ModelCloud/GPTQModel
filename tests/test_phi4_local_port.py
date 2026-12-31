@@ -590,7 +590,7 @@ def test_public_awq_scale_search_pack_infer_two_reloads_preserve_loras_and_media
     qcfg = AWQConfig(
         bits=4,
         group_size=16,
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
         offload_to_disk=offload,
         offload_to_disk_path=str(tmp_path / "offload"),
         fallback=None,

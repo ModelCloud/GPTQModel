@@ -26,6 +26,7 @@ import torch
 from gptqmodel import DtypeConfig, GPTQModel
 from gptqmodel.looper.module_looper import StopMainLoop
 from gptqmodel.quantization import FORMAT, AWQConfig, CalibrationConfig, GPTQConfig, RTNConfig
+from gptqmodel.utils.load_policy import PlacementConfig
 from tests.tiny_remote_models import build_wordlevel_tokenizer
 
 
@@ -74,7 +75,7 @@ def _load(model_dir: str, method: str, offload: bool) -> GPTQModel:
         quantize_config = GPTQConfig(
             bits=4,
             group_size=GROUP_SIZE,
-            device="cpu",
+            placement=PlacementConfig(device="cpu"),
             offload_to_disk=offload,
         )
     elif method == "awq":
@@ -82,14 +83,14 @@ def _load(model_dir: str, method: str, offload: bool) -> GPTQModel:
             bits=4,
             group_size=GROUP_SIZE,
             format=FORMAT.GEMM,
-            device="cpu",
+            placement=PlacementConfig(device="cpu"),
             offload_to_disk=offload,
         )
     else:
         quantize_config = RTNConfig(
             bits=4,
             group_size=GROUP_SIZE,
-            device="cpu",
+            placement=PlacementConfig(device="cpu"),
             offload_to_disk=offload,
         )
     # fp16: the CPU AWQ torch kernel supports fp16/bf16 only, and an

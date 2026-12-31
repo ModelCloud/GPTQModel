@@ -58,7 +58,7 @@ def _quantized_tiny_model(tmp_path):
     model = GPTQModel.load(
         str(source),
         quant=QuantizeConfig(
-            bits=4, group_size=32, desc_act=False, device="cpu"
+            bits=4, group_size=32, desc_act=False, placement=PlacementConfig(device="cpu")
         ),
         backend=BACKEND.TORCH,
     )

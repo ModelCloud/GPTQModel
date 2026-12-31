@@ -389,7 +389,7 @@ def test_composite_lm_head_dynamic_rule_matches_vllm_prefix(tmp_path, monkeypatc
     Qwen2_5_VLQModel.loader.build(config, attn_implementation="eager").save(source)
     save_tokenizer(source)
 
-    qcfg = QuantizeConfig(bits=4, group_size=32, desc_act=False, lm_head=True, device="cpu")
+    qcfg = QuantizeConfig(bits=4, group_size=32, desc_act=False, lm_head=True, placement=PlacementConfig(device="cpu"))
     wrapped = GPTQModel.load(
         str(source),
         quant=qcfg,
@@ -486,7 +486,7 @@ def test_public_awq_packs_all_linears_and_reloads_twice(tmp_path, offload, kv_he
     make_text_model(kv_heads).save(source)
     save_tokenizer(source)
     qcfg = AWQConfig(
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
         group_size=16,
         fallback=None,
         offload_to_disk=offload,
@@ -581,7 +581,7 @@ def test_awq_export_publishes_definition_dense_vision_tower(tmp_path):
     save_processor(source)
     wrapped = GPTQModel.load(
         str(source),
-        quant=AWQConfig(device="cpu", group_size=16, fallback=None),
+        quant=AWQConfig(placement=PlacementConfig(device="cpu"), group_size=16, fallback=None),
         backend=BACKEND.TORCH,
         dtypes=DtypeConfig(compute=torch.float16),
         attn=EagerAttn(),

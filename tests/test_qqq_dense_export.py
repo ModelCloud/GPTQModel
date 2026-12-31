@@ -20,6 +20,7 @@ from transformers import AutoConfig, AutoModelForCausalLM
 from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, ShardConfig
 from gptqmodel.nn_modules.qlinear.qqq import QQQTorchLinear
 from gptqmodel.quantization import QQQConfig
+from gptqmodel.utils.load_policy import PlacementConfig
 from gptqmodel.utils.model_dequant import dequantize_model, detect_format
 from gptqmodel_torch.attention_keys import default_checkpoint_attn_key
 from gptqmodel_torch.checkpoint_keys import default_checkpoint_leaf
@@ -80,7 +81,7 @@ def _read_dense(path):
 
 def _quantize(source, group_size, dtype=torch.float16):
     config = QQQConfig(
-        bits=4, group_size=group_size, sym=True, desc_act=False, device="cpu"
+        bits=4, group_size=group_size, sym=True, desc_act=False, placement=PlacementConfig(device="cpu")
     )
     model = GPTQModel.load(
         str(source), quant=config, dtypes=DtypeConfig(compute=dtype), backend=BACKEND.TORCH
@@ -166,7 +167,7 @@ def test_qqq_dense_export_preserves_biases_and_dynamic_groups(tmp_path):
         group_size=128,
         sym=True,
         desc_act=False,
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
         # One layer uses the channelwise layout while the rest stay grouped.
         dynamic={"model.layers.0.self_attn.q_proj": {"group_size": -1}},
     )

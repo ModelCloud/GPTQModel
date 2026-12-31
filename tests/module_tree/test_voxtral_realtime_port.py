@@ -179,7 +179,7 @@ def test_chunked_generation_matches_causal_offline_and_reloads_processor(nested_
 def test_public_packed_round_trip(tmp_path, nested_checkpoint, method):
     root, subfolder = nested_checkpoint
     common = {'backend': BACKEND.TORCH, 'attn': EagerAttn(), 'dtypes': DtypeConfig(compute=torch.bfloat16)}
-    quant = method(bits=4, group_size=16, sym=method is GPTQConfig, device="cpu",
+    quant = method(bits=4, group_size=16, sym=method is GPTQConfig, placement=PlacementConfig(device="cpu"),
                    offload_to_disk=method is GPTQConfig, fallback=None)
     model = GPTQModel.load(root, hub=HubConfig(subfolder=subfolder, offline=True), quant=quant, **common)
     waveform = torch.sin(torch.arange(15000) / 160) / 8

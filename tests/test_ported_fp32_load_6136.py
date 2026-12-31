@@ -295,7 +295,7 @@ def test_hunyuan_a13b_quantize_load_without_disk_offload(tmp_path):
             bits=4,
             group_size=128,
             offload_to_disk=False,
-            device="cpu",
+            placement=PlacementConfig(device="cpu"),
         ),
     )
 
@@ -348,7 +348,7 @@ def test_qwen2_5_omni_quantize_load_without_disk_offload(tmp_path, monkeypatch):
             bits=4,
             group_size=32,
             offload_to_disk=False,
-            device="cpu",
+            placement=PlacementConfig(device="cpu"),
         ),
     )
 

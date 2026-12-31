@@ -436,7 +436,7 @@ def test_public_awq_scale_search_packs_every_projection_and_two_exact_reloads(tm
     original_dir = tmp_path / "original"
     reference, _ = save_tiny_checkpoint(original_dir, layout, alias)
     dense = {name: value.half().clone() for name, value in reference.state_dict().items()}
-    qcfg = QuantizeConfig(bits=4, group_size=32, desc_act=False, device="cpu", method=METHOD.AWQ,
+    qcfg = QuantizeConfig(bits=4, group_size=32, desc_act=False, placement=PlacementConfig(device="cpu"), method=METHOD.AWQ,
                           format=FORMAT.GEMM, fallback=None, offload_to_disk=offload,
                           offload_to_disk_path=str(tmp_path / "offload"))
     wrapped = GPTQModel.load(str(original_dir), quant=qcfg, backend=BACKEND.TORCH,

@@ -18,6 +18,7 @@ from gptqmodel.models.ports.native.deepseek_v4.modeling_deepseek_v4 import (
 from gptqmodel.nn_modules.hooked_linear import HookedLinear
 from gptqmodel.quantization.config import AutoModuleDecoderConfig
 from gptqmodel.utils.exl3_router_candidates import zero_route_recovery_context
+from gptqmodel.utils.load_policy import PlacementConfig
 
 
 def _tiny_v4_config() -> DeepseekV4Config:
@@ -1009,7 +1010,7 @@ def test_rtn_round_trip_keeps_the_deepseek_v4_final_norm(tmp_path):
 
     wrapped = GPTQModel.load(
         str(dense_dir),
-        quant=RTNConfig(bits=4, group_size=-1, format=FORMAT.GPTQ, device="cpu"),
+        quant=RTNConfig(bits=4, group_size=-1, format=FORMAT.GPTQ, placement=PlacementConfig(device="cpu")),
         dtypes=DtypeConfig(compute=torch.bfloat16),
         backend=BACKEND.GPTQ_TORCH,
     )
@@ -1118,7 +1119,7 @@ def test_default_quantize_keeps_integrated_mtp_tensors_native(tmp_path):
 
     wrapped = GPTQModel.load(
         str(dense_dir),
-        quant=RTNConfig(bits=4, group_size=-1, format=FORMAT.GPTQ, device="cpu"),
+        quant=RTNConfig(bits=4, group_size=-1, format=FORMAT.GPTQ, placement=PlacementConfig(device="cpu")),
         dtypes=DtypeConfig(compute=torch.bfloat16),
         backend=BACKEND.GPTQ_TORCH,
     )

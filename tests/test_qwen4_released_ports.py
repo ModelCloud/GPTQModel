@@ -493,7 +493,7 @@ def test_qwen4_awq_plain_quantization_packs_the_decoder(moe, expected_count, tmp
     model_cls(config).half().save(tmp_path)
     backend = Tokenizer(WordLevel({str(i): i for i in range(40)}, unk_token="0"))
     TokenizersBackend(tokenizer_object=backend, unk_token="0", pad_token="0").save(tmp_path)
-    quantize_config = AWQConfig(bits=4, group_size=-1, device="cpu", offload_to_disk=False, fallback=None)
+    quantize_config = AWQConfig(bits=4, group_size=-1, placement=PlacementConfig(device="cpu"), offload_to_disk=False, fallback=None)
     model = GPTQModel.load(
         str(tmp_path), quant=quantize_config, dtypes=DtypeConfig(compute=torch.float16), backend=BACKEND.AWQ_TORCH, attn=EagerAttn(),
     )

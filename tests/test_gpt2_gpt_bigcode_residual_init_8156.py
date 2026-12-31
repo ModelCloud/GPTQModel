@@ -17,6 +17,7 @@ from gptqmodel.models.ports.native.gpt_bigcode.modeling_gpt_bigcode import (
     GPTBigCodeForCausalLM as NativeGPTBigCodeForCausalLM,
 )
 from gptqmodel.models.ports.runtime import initialization as runtime_init
+from gptqmodel.utils.load_policy import PlacementConfig
 
 
 @pytest.mark.parametrize(
@@ -123,7 +124,7 @@ def test_stock_checkpoint_load_preserves_independent_projections_and_cache_parit
 
     loaded = GPTQModel.load(
         str(tmp_path),
-        quant=QuantizeConfig(bits=4, group_size=16, offload_to_disk=False, device="cpu"),
+        quant=QuantizeConfig(bits=4, group_size=16, offload_to_disk=False, placement=PlacementConfig(device="cpu")),
         dtypes=DtypeConfig(compute=torch.float32),
     )
     vendored = loaded.model.eval()
@@ -199,7 +200,7 @@ def test_missing_residual_projection_is_scaled_without_overwriting_loaded_peers(
 
     loaded = GPTQModel.load(
         str(tmp_path),
-        quant=QuantizeConfig(bits=4, group_size=16, offload_to_disk=False, device="cpu"),
+        quant=QuantizeConfig(bits=4, group_size=16, offload_to_disk=False, placement=PlacementConfig(device="cpu")),
         dtypes=DtypeConfig(compute=torch.float32),
     )
     vendored = loaded.model.eval()

@@ -69,7 +69,7 @@ def test_gptvq_tiny_model_quantize_save_reload(tmp_path, device):
         kmeans_iters=2,
         block_size=64,
         offload_to_disk=False,
-        device=device,
+        placement=PlacementConfig(device=device),
     )
     model = GPTQModel.load(str(source_dir), quant=qcfg, dtypes=dtypes)
     model.quantize(

@@ -36,7 +36,7 @@ def test_public_awq_native_fp32_pack_and_two_reloads(tmp_path, dtype, offload):
     tokenizer = _build_local_tokenizer(native)
     calibration = _build_calibration_dataset(tokenizer)
     config = AWQConfig(
-        bits=4, group_size=16, device="cpu", fallback=None, offload_to_disk=offload,
+        bits=4, group_size=16, placement=PlacementConfig(device="cpu"), fallback=None, offload_to_disk=offload,
         offload_to_disk_path=str(tmp_path / "offload"),
     )
     model = GPTQModel.load(str(native), quant=config, backend=BACKEND.TORCH,

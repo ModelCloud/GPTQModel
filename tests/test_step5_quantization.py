@@ -244,7 +244,7 @@ def _saved_tensors(directory: Path) -> dict[str, torch.Tensor]:
             GPTQConfig(
                 bits=4,
                 group_size=16,
-                device="cpu",
+                placement=PlacementConfig(device="cpu"),
                 offload_to_disk=False,
                 fallback=None,
             ),
@@ -256,7 +256,7 @@ def _saved_tensors(directory: Path) -> dict[str, torch.Tensor]:
             AWQConfig(
                 bits=4,
                 group_size=16,
-                device="cpu",
+                placement=PlacementConfig(device="cpu"),
                 offload_to_disk=False,
                 fallback=None,
             ),
@@ -419,7 +419,7 @@ def test_step5_multimodal_quantization_preserves_vision_projector_and_mtp(
         quant=GPTQConfig(
             bits=4,
             group_size=16,
-            device="cpu",
+            placement=PlacementConfig(device="cpu"),
             offload_to_disk=False,
             fallback=None,
         ),

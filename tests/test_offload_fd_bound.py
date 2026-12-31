@@ -150,7 +150,7 @@ def test_checkpoint_load_keeps_open_mappings_bounded(tmp_path):
         bits=4,
         group_size=32,
         desc_act=False,
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
         offload_to_disk=False,
         moe=MoEConfig(routing=ExpertsRoutingOverride()),
     )

@@ -401,7 +401,7 @@ def qqq_checkpoint(tmp_path_factory):
     model = GPTQModel.load(
         str(source),
         quant=QQQConfig(
-            bits=4, group_size=128, desc_act=False, device="cpu", offload_to_disk=False
+            bits=4, group_size=128, desc_act=False, placement=PlacementConfig(device="cpu"), offload_to_disk=False
         ),
         backend=BACKEND.TORCH,
     )

@@ -28,6 +28,7 @@ from gptqmodel.quantization.config import (
 from gptqmodel.quantization.fallback_smooth import smooth_block
 from gptqmodel.quantization.gptq import GPTQ
 from gptqmodel.utils.fallback import normalize_fallback, should_use_fallback
+from gptqmodel.utils.load_policy import PlacementConfig
 
 
 def test_dict_fallback_keeps_the_dataclass_threshold_default():
@@ -184,7 +185,7 @@ def test_dynamic_fallback_override_survives_a_real_quantize(tmp_path, monkeypatc
         bits=4,
         group_size=32,
         desc_act=False,
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
         dynamic={
             r"+:.*\.mlp\.down$": {
                 "fallback": {"strategy": "median", "threshold": 1e9},

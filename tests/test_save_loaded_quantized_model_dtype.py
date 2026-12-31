@@ -94,7 +94,7 @@ def test_loaded_quantized_resave_preserves_bf16_non_quantized_bits(tmp_path):
         bits=4,
         group_size=32,
         desc_act=False,
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
     )
     model = GPTQModel.load(
         str(source_dir),

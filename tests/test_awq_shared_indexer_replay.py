@@ -29,6 +29,7 @@ from gptqmodel import DtypeConfig, GPTQModel
 from gptqmodel.looper.input_cache import InputCache
 from gptqmodel.quantization.config import FORMAT, AWQConfig, CalibrationConfig
 from gptqmodel.utils.exl3_router_candidates import RECOVERY_GROUP_POLICY_ATTR, RECOVERY_GROUP_POLICY_CONTRACT
+from gptqmodel.utils.load_policy import PlacementConfig
 from tests.tiny_remote_models import build_wordlevel_tokenizer
 
 
@@ -40,7 +41,7 @@ def _awq_config():
         bits=4,
         group_size=16,
         format=FORMAT.GEMM,
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
         offload_to_disk=False,
     )
 

@@ -86,7 +86,7 @@ def test_real_checkpoint_awq_cpu_roundtrip(repo, revision, expected_linears, tmp
         del baseline
         gc.collect()
 
-        qcfg = AWQConfig(bits=4, group_size=32, device="cpu", offload_to_disk=False)
+        qcfg = AWQConfig(bits=4, group_size=32, placement=PlacementConfig(device="cpu"), offload_to_disk=False)
         model = GPTQModel.load(
             path, quant=qcfg, backend=BACKEND.TORCH,
             dtypes=DtypeConfig(compute=torch.float16), attn=EagerAttn(), remote=RemoteCodeConfig(model=False, tokenizer=False),

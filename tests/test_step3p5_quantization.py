@@ -131,7 +131,7 @@ def _calibration():
             GPTQConfig(
                 bits=4,
                 group_size=16,
-                device="cpu",
+                placement=PlacementConfig(device="cpu"),
                 offload_to_disk=False,
                 fallback=None,
             ),
@@ -143,7 +143,7 @@ def _calibration():
             AWQConfig(
                 bits=4,
                 group_size=16,
-                device="cpu",
+                placement=PlacementConfig(device="cpu"),
                 offload_to_disk=False,
                 fallback=None,
             ),

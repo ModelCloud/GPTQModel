@@ -14,6 +14,7 @@ from gptqmodel import CalibrationConfig
 from gptqmodel.models.definitions.llada2 import LLaDA2MoeQModel
 from gptqmodel.models.ports.llada2.configuration_llada2_moe import LLaDA2MoeConfig
 from gptqmodel.models.ports.llada2.modeling_llada2_moe import LLaDA2MoeModelLM
+from gptqmodel.utils.load_policy import PlacementConfig
 from gptqmodel.utils.loading import load_model_config
 
 
@@ -640,7 +641,7 @@ def test_public_awq_scaled_all_owners_pack_infer_and_two_reloads(tmp_path, versi
         llada_version=version,
         backend=BACKEND.TORCH,
         dtypes=DtypeConfig(compute=torch.float16),
-        quant=AWQConfig(device="cpu", group_size=16, fallback=None, offload_to_disk=offload),
+        quant=AWQConfig(placement=PlacementConfig(device="cpu"), group_size=16, fallback=None, offload_to_disk=offload),
     )
     assert wrapper.model.config.llada_version == version
     # Offloaded loads keep weights lazy, so snapshot the saved source norms.
@@ -820,7 +821,7 @@ def test_default_lazy_offload_preserves_strict_fp32_nonzero_bias(tmp_path, dtype
         str(tmp_path),
         dtypes=DtypeConfig(compute=dtype),
         backend=BACKEND.TORCH,
-        quant=AWQConfig(device="cpu", group_size=16, fallback=None),
+        quant=AWQConfig(placement=PlacementConfig(device="cpu"), group_size=16, fallback=None),
     )
     calibration = [
         {

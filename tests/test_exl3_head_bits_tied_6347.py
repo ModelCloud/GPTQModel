@@ -43,6 +43,7 @@ from gptqmodel.looper.exllamav3_processor import (
 from gptqmodel.looper.module_looper import ModuleLooper
 from gptqmodel.nn_modules.hooked_linear import HookedLinear
 from gptqmodel.quantization.config import EXL3Config
+from gptqmodel.utils.load_policy import PlacementConfig
 from tests.tiny_remote_models import build_wordlevel_tokenizer
 
 
@@ -134,7 +135,7 @@ def test_head_bits_on_tied_model_warns_and_keeps_the_head_tied(
     qcfg = EXL3Config(
         bits=BASE_BITS,
         head_bits=HEAD_BITS,
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
         offload_to_disk=False,
     )
     # #6224: the rate still implies a head request...
@@ -168,7 +169,7 @@ def test_explicit_lm_head_true_on_tied_model_raises_before_calibration(
         bits=BASE_BITS,
         head_bits=HEAD_BITS,
         lm_head=True,
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
         offload_to_disk=False,
     )
     model = GPTQModel.load(tied_model_dir, quant=qcfg)
@@ -187,7 +188,7 @@ def test_quantize_warns_before_the_cuda_gate_on_a_tied_model(
     qcfg = EXL3Config(
         bits=BASE_BITS,
         head_bits=HEAD_BITS,
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
         offload_to_disk=False,
     )
     model = GPTQModel.load(tied_model_dir, quant=qcfg)
@@ -211,7 +212,7 @@ def test_explicit_lm_head_false_is_not_overridden_by_head_bits(
         bits=BASE_BITS,
         head_bits=HEAD_BITS,
         lm_head=False,
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
         offload_to_disk=False,
     )
     # A tied checkpoint saved by the fixed run reloads with lm_head=False;
@@ -230,7 +231,7 @@ def test_head_bits_on_untied_model_packs_the_head(monkeypatch, untied_model_dir)
     qcfg = EXL3Config(
         bits=BASE_BITS,
         head_bits=HEAD_BITS,
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
         offload_to_disk=False,
     )
     assert qcfg.lm_head is True
@@ -273,7 +274,7 @@ def test_lm_head_false_without_head_bits_is_unaffected(
     qcfg = EXL3Config(
         bits=BASE_BITS,
         lm_head=False,
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
         offload_to_disk=False,
     )
     assert qcfg.lm_head is False

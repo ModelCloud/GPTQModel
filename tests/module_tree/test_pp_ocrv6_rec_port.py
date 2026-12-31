@@ -182,7 +182,7 @@ def test_dense_auto_load_uses_nested_checkpoint_and_character_assets(tmp_path, c
 def test_quantization_packs_recognition_projections_and_reloads(tmp_path, case, quant_config):
     source = tmp_path / "source"
     dense = _fixture(source, case, _CHARS)
-    quant = quant_config(bits=4, group_size=-1, device="cpu", fallback=None, offload_to_disk=True)
+    quant = quant_config(bits=4, group_size=-1, placement=PlacementConfig(device="cpu"), fallback=None, offload_to_disk=True)
     options = {'dtypes': DtypeConfig(compute=torch.bfloat16), 'backend': BACKEND.TORCH, 'hub': HubConfig(offline=True)}
     if case is _SMALL:
         options["attn"] = SDPAttn()

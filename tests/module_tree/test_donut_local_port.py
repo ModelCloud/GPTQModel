@@ -256,7 +256,7 @@ def checkpoint(tmp_path, request):
 
 @pytest.mark.parametrize("method", (GPTQConfig, AWQConfig))
 def test_document_packed_round_trip_and_native_processor(tmp_path, checkpoint, method):
-    quant = method(bits=4, group_size=16, device="cpu", offload_to_disk=method is GPTQConfig)
+    quant = method(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload_to_disk=method is GPTQConfig)
     quant.fallback = None
     assert type(NativeConfig.load(tmp_path)) is DonutConfig
     wrapped = GPTQModel.load(tmp_path, quant=quant, dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH, hub=HubConfig(offline=True))

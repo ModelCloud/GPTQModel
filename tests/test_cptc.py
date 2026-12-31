@@ -1052,8 +1052,7 @@ def test_gptqmodel_cptc_save_reload_and_resave(tmp_path, pack_on_gpu, yaqa, code
     instream = codebook == CPTC_CODEBOOK_INSTREAM
     legacy = codebook == CPTC_CODEBOOK_E2M5
     depth = 16 if instream and pack_on_gpu else 8
-    qcfg = CPTCConfig(bits=4, trellis_depth=depth, yaqa=yaqa, offload_to_disk=False, device=pack_device,
-                      compute_device_filter=lambda devices: [d for d in devices if d == pack_device],
+    qcfg = CPTCConfig(bits=4, trellis_depth=depth, yaqa=yaqa, offload_to_disk=False, placement=PlacementConfig(device=pack_device, compute_device_filter=lambda devices: [d for d in devices if d == pack_device]),
                       dynamic={r"+:.*\.self_attn\.q$": {"bits": 3}},
                       **({"codebook": CPTCodebookConfig(format=codebook)} if codebook else {}))
     model = GPTQModel.load(str(dense), quant=qcfg, dtypes=DtypeConfig(compute=torch.float32))
@@ -1147,8 +1146,7 @@ def test_gpu_only_cptc_quantization_leaves_cpu_workers_idle(tmp_path, cptc_gpu, 
     tokenizer = Tokenizer(models.WordLevel({"[UNK]": 0, "x": 1}, unk_token="[UNK]"))
     PreTrainedTokenizerFast(tokenizer_object=tokenizer, unk_token="[UNK]").save_pretrained(tmp_path)
     qcfg = CPTCConfig(
-        device=device, trellis_depth=8, offload_to_disk=False,
-        compute_device_filter=lambda devices: [candidate for candidate in devices if candidate == device],
+        placement=PlacementConfig(device=device, compute_device_filter=lambda devices: [candidate for candidate in devices if candidate == device]), trellis_depth=8, offload_to_disk=False,
     )
     model = GPTQModel.load(str(tmp_path), quant=qcfg, dtypes=DtypeConfig(compute=torch.float32))
 
@@ -1802,7 +1800,7 @@ def test_cptc_calibration_failure_cancels_inflight_pool_prewarm(tmp_path, monkey
     LlamaForCausalLM(config).save_pretrained(folder)
     tokenizer = Tokenizer(models.WordLevel({"[UNK]": 0, "x": 1}, unk_token="[UNK]"))
     PreTrainedTokenizerFast(tokenizer_object=tokenizer, unk_token="[UNK]").save_pretrained(folder)
-    qcfg = CPTCConfig(yaqa=True, trellis_depth=8, offload_to_disk=False, device="cpu")
+    qcfg = CPTCConfig(yaqa=True, trellis_depth=8, offload_to_disk=False, placement=PlacementConfig(device="cpu"))
     model = GPTQModel.load(str(folder), quant=qcfg, dtypes=DtypeConfig(compute=torch.float32))
     threadx.shutdown_cpu_process_pool()
     monkeypatch.setattr(threadx, "cpu_pack_workers", lambda total=None, *, workers=None: 2)
@@ -1856,7 +1854,7 @@ def test_cptc_legacy_dynamic_rules_survive_canonical_reload_and_resave(tmp_path,
         return {f"-:.*\\.{k}$": {}, f"+:.*\\.{q}$": {"bits": 3}, "+:.*": {"bits": 4}}
 
     options = {'placement': PlacementConfig(plan='cpu'), 'dtypes': DtypeConfig(compute=torch.float32), 'hub': HubConfig(offline=True)}
-    qcfg = CPTCConfig(bits=4, trellis_depth=8, offload_to_disk=False, device="cpu", dynamic=dynamic("q", "k"))
+    qcfg = CPTCConfig(bits=4, trellis_depth=8, offload_to_disk=False, placement=PlacementConfig(device="cpu"), dynamic=dynamic("q", "k"))
     source = GPTQModel.load(str(dense), quant=qcfg, dtypes=DtypeConfig(compute=torch.float32), hub=HubConfig(offline=True))
     source.quantize()
     source.save(str(quantized))

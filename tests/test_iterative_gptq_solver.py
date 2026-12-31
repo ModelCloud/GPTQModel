@@ -16,6 +16,7 @@ from gptqmodel.quantization.iterative_gptq import (
     _reencode,
     _refine_rows,
 )
+from gptqmodel.utils.load_policy import PlacementConfig
 
 
 @pytest.mark.parametrize("bits", [3, 4])
@@ -354,7 +355,7 @@ def test_iterative_projection_ports(tmp_path):
     for port, args in ((ernie, (path, module)), (deepseek, (model, path, layer))):
         states = []
         for option in (None, IterativeGPTQConfig(2)):
-            cfg = GPTQConfig(bits=4, iterative=option, device="cpu", offload_to_disk=False)
+            cfg = GPTQConfig(bits=4, iterative=option, placement=PlacementConfig(device="cpu"), offload_to_disk=False)
             resolved = clone_gptq_config_for_module(cfg, path)
             result, spec, reports = port._quantize_projection(*args, [x], resolved)
             assert spec["sym"] == (option is None)

@@ -89,7 +89,7 @@ def _run_tiny_lifecycle(tmp_path, device):
         tau_steps=4,
         sba_tokens=16,
         offload_to_disk=False,
-        device=device,
+        placement=PlacementConfig(device=device),
     )
     model = GPTQModel.load(str(source), quant=qcfg, dtypes=dtypes)
     model.quantize(

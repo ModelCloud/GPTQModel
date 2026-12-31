@@ -22,6 +22,7 @@ from gptqmodel.looper.named_module import NamedModule
 from gptqmodel.looper.paro_processor import ParoProcessor
 from gptqmodel.quantization.config import ParoConfig
 from gptqmodel.utils.importer import get_auto_backend_kernel_mapping
+from gptqmodel.utils.load_policy import PlacementConfig
 
 
 IN_FEATURES = 32
@@ -164,7 +165,7 @@ def test_paro_quantizes_a_gpt2_conv1d_projection(tmp_path, external):
         group_size=16,
         sym=True,
         krot=2,
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
         offload_to_disk=False,
         opt_train_samples=16,
         opt_validation_samples=4,

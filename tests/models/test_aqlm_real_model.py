@@ -93,7 +93,7 @@ def test_tiny_qwen_aqlm_quantize_save_reload_and_official_layout(tmp_path, num_c
         kmeans_iters=2,
         kmeans_sample_limit=256,
         offload_to_disk=False,
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
     )
     model = GPTQModel.load(
         str(source),
@@ -275,7 +275,7 @@ def test_tiny_qwen_aqlm_paired12_layout_quantize_save_reload(tmp_path):
         kmeans_iters=2,
         kmeans_sample_limit=256,
         offload_to_disk=False,
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
     )
     model = GPTQModel.load(
         str(source),

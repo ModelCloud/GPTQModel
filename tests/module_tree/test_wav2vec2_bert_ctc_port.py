@@ -177,7 +177,7 @@ def checkpoint(tmp_path):
 
 @pytest.mark.parametrize("method", [GPTQConfig, AWQConfig])
 def test_ctc_quantize_save_and_reload(tmp_path, checkpoint, method):
-    quant = method(bits=4, group_size=16, device="cpu", offload_to_disk=method is GPTQConfig)
+    quant = method(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload_to_disk=method is GPTQConfig)
     quant.fallback = None
     model = GPTQModel.load(tmp_path, quant=quant, dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH)
     assert type(model) is Wav2Vec2BertCTCQModel
@@ -247,7 +247,7 @@ def test_standalone_bert_encoder_round_trip(tmp_path, method):
         key = key.replace(".mlp_before.", ".ffn1.").replace(".depth_layernorm.", ".depthwise_layer_norm.")
         weights["wav2vec2_bert." + key if method is GPTQConfig else key] = tensor
     baseline.save(tmp_path, state_dict=weights)
-    quant = method(bits=4, group_size=16, device="cpu", offload_to_disk=method is GPTQConfig, fallback=None)
+    quant = method(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload_to_disk=method is GPTQConfig, fallback=None)
     options = {"dtypes": DtypeConfig(compute=torch.bfloat16), "backend": BACKEND.TORCH, "attn": SDPAttn()}
     wrapped = GPTQModel.load(tmp_path, quant=quant, **options)
     assert type(wrapped) is Wav2Vec2BertEncoderQModel

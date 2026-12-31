@@ -332,7 +332,7 @@ def test_public_hostile_maps_never_import_official_or_checkpoint_python(tmp_path
 def test_public_image_awq_all_linears_and_two_exact_reloads(tmp_path, monkeypatch, layout, offload):
     source = tmp_path / "source"
     original, marker = write_checkpoint(source, layout)
-    qcfg = AWQConfig(device="cpu", group_size=16, fallback=None, offload_to_disk=offload,
+    qcfg = AWQConfig(placement=PlacementConfig(device="cpu"), group_size=16, fallback=None, offload_to_disk=offload,
                      offload_to_disk_path=str(tmp_path / "offload") if offload else None)
     loaded = GPTQModel.load(str(source), quant=qcfg, backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16))
     inputs = media_inputs(dtype=torch.float16)
@@ -427,7 +427,7 @@ def test_public_subfolder_failed_config_repair_retry(tmp_path):
 @pytest.mark.parametrize("container", [list, tuple, iter, lambda rows: rows[0]])
 def test_native_media_calibration_preserves_geometry_and_caller_rows(container):
     wrapper = QwenDriveQModel(QwenDriveForConditionalGeneration(tiny_config()), quantized=False,
-                              quantize_config=AWQConfig(device="cpu", group_size=16))
+                              quantize_config=AWQConfig(placement=PlacementConfig(device="cpu"), group_size=16))
     row = media_inputs()
     prepared = wrapper.prepare_dataset(container([row]), calibration_data_min_length=1)
     assert len(prepared) == 1 and prepared[0] is not row

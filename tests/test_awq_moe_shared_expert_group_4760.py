@@ -51,6 +51,7 @@ from gptqmodel.models.definitions.deepseek_v2 import DeepSeekV2QModel
 from gptqmodel.models.definitions.qwen2_moe import Qwen2MoeQModel
 from gptqmodel.quantization import FORMAT, METHOD
 from gptqmodel.quantization.config import AWQConfig, CalibrationConfig
+from gptqmodel.utils.load_policy import PlacementConfig
 
 
 pytestmark = [pytest.mark.cpu]
@@ -184,7 +185,7 @@ def _layer_state(layer, num_experts: int, shared_prefix: str) -> _AWQLayerState:
 def _processor(layer, qmodel) -> AWQProcessor:
     processor = AWQProcessor(
         tokenizer=None,
-        qcfg=AWQConfig(device="cpu", group_size=2, sym=True, fallback={}),
+        qcfg=AWQConfig(placement=PlacementConfig(device="cpu"), group_size=2, sym=True, fallback={}),
         calibration=CalibrationConfig(),
         gptq_model=qmodel,
         model=layer,
@@ -391,7 +392,7 @@ def test_bailing_moe_shared_expert_keeps_awq_for_its_group(tmp_path: Path, caplo
         bits=4,
         group_size=32,
         desc_act=False,
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
         method=METHOD.AWQ,
         format=FORMAT.GEMM,
         offload_to_disk=offload_to_disk,

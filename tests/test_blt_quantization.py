@@ -31,7 +31,7 @@ def test_calibrate_patch_backbone_save_reload(tmp_path, recipe):
     wrapper = GPTQModel.load(
         str(src),
         quant=recipe(
-            bits=4, group_size=16, device="cpu", fallback=None, offload_to_disk_path=str(tmp_path / "offload"),
+            bits=4, group_size=16, placement=PlacementConfig(device="cpu"), fallback=None, offload_to_disk_path=str(tmp_path / "offload"),
         ),
         backend=BACKEND.TORCH,
         dtypes=DtypeConfig(compute=torch.float16),

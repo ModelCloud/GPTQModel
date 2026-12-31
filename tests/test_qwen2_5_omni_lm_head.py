@@ -172,7 +172,7 @@ def test_omni_lm_head_quantize_save_reload(tiny_omni_checkpoint, tmp_path, metho
         r"thinker\.lm_head$": {"bits": head_bits, "group_size": 32, "desc_act": False},
     }
     qcfg = config_cls(
-        bits=4, group_size=32, desc_act=False, lm_head=True, device=device,
+        bits=4, group_size=32, desc_act=False, lm_head=True, placement=PlacementConfig(device=device),
         format=FORMAT.GPTQ, dynamic=dynamic,
     )
     model = GPTQModel.load(
@@ -214,7 +214,7 @@ def test_omni_lm_head_quantize_save_reload(tiny_omni_checkpoint, tmp_path, metho
 @pytest.mark.parametrize("method", ["gptq", "rtn"])
 def test_omni_lm_head_rejects_shared_weights(tiny_omni_checkpoint, method):
     config_cls = QuantizeConfig if method == "gptq" else RTNConfig
-    qcfg = config_cls(bits=4, group_size=32, lm_head=True, device="cpu", offload_to_disk=False)
+    qcfg = config_cls(bits=4, group_size=32, lm_head=True, placement=PlacementConfig(device="cpu"), offload_to_disk=False)
     model = GPTQModel.load(str(tiny_omni_checkpoint), quant=qcfg, backend=BACKEND.TORCH)
     embedding = thinker_text_model(model.model).token_embedding
     assert not embedding.weight.is_meta
@@ -246,7 +246,7 @@ def test_omni_saved_checkpoint_uses_source_hf_layout(tiny_omni_checkpoint, tmp_p
 
     config_cls = QuantizeConfig if method == "gptq" else RTNConfig
     qcfg = config_cls(
-        bits=4, group_size=32, desc_act=False, lm_head=False, device="cpu", format=FORMAT.GPTQ,
+        bits=4, group_size=32, desc_act=False, lm_head=False, placement=PlacementConfig(device="cpu"), format=FORMAT.GPTQ,
     )
     model = GPTQModel.load(
         str(tiny_omni_checkpoint), quant=qcfg, backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16),
@@ -351,7 +351,7 @@ def test_omni_save_copies_speaker_dictionary(tiny_omni_checkpoint, tmp_path, met
 
     config_cls = QuantizeConfig if method == "gptq" else RTNConfig
     qcfg = config_cls(
-        bits=4, group_size=32, desc_act=False, lm_head=False, device="cpu", format=FORMAT.GPTQ,
+        bits=4, group_size=32, desc_act=False, lm_head=False, placement=PlacementConfig(device="cpu"), format=FORMAT.GPTQ,
     )
     model = GPTQModel.load(
         str(tiny_omni_checkpoint), quant=qcfg, backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16),
@@ -388,7 +388,7 @@ def test_omni_load_fails_loudly_on_unmapped_checkpoint_keys(tiny_omni_checkpoint
     values (issue #4758).
     """
 
-    qcfg = RTNConfig(bits=4, group_size=32, desc_act=False, lm_head=False, device="cpu", format=FORMAT.GPTQ)
+    qcfg = RTNConfig(bits=4, group_size=32, desc_act=False, lm_head=False, placement=PlacementConfig(device="cpu"), format=FORMAT.GPTQ)
     model = GPTQModel.load(
         str(tiny_omni_checkpoint), quant=qcfg, backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16),
     )
@@ -415,7 +415,7 @@ def test_omni_load_accepts_runtime_layout_checkpoint_keys(tiny_omni_checkpoint, 
     leaving it on ``torch.empty`` storage.
     """
 
-    qcfg = RTNConfig(bits=4, group_size=32, desc_act=False, lm_head=False, device="cpu", format=FORMAT.GPTQ)
+    qcfg = RTNConfig(bits=4, group_size=32, desc_act=False, lm_head=False, placement=PlacementConfig(device="cpu"), format=FORMAT.GPTQ)
     model = GPTQModel.load(
         str(tiny_omni_checkpoint), quant=qcfg, backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16),
     )

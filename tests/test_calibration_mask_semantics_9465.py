@@ -30,6 +30,7 @@ from gptqmodel.utils.calibration import (
     prepare_calibration_dataset,
     resolve_calibration_mask_kind,
 )
+from gptqmodel.utils.load_policy import PlacementConfig
 from gptqmodel.utils.looper_helpers import normalize_replay_keep_mask, replay_keep_mask
 
 
@@ -152,7 +153,7 @@ def test_fractional_float_keep_mask_matches_integer_packed_model(tmp_path, layou
     builder = _row_form if layout == "rows" else _column_form
 
     def quantize(masks):
-        cfg = QuantizeConfig(bits=4, group_size=32, device="cpu", offload_to_disk=False)
+        cfg = QuantizeConfig(bits=4, group_size=32, placement=PlacementConfig(device="cpu"), offload_to_disk=False)
         model = GPTQModel.load(str(native), quant=cfg, backend=BACKEND.TORCH)
         data = builder(ids_rows, masks)
         model.quantize(CalibrationConfig(dataset=data, batch_size=1, min_length=1), backend=BACKEND.TORCH)

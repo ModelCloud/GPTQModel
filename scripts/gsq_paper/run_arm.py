@@ -42,6 +42,7 @@ from gptqmodel.looper.gsq_training_model import (
 )
 from gptqmodel.quantization import FORMAT, GPTQConfig, GSQTrainingConfig
 from gptqmodel.utils.dataset_loader import load_calibration_documents as documents
+from gptqmodel.utils.load_policy import PlacementConfig
 from gptqmodel.utils.torch import (
     resolve_torch_device,
     torch_empty_cache,
@@ -138,7 +139,7 @@ def main():
     bits = load_assignment(args.assignment) if args.assignment else args.bits
     config = GPTQConfig(bits=args.bits, group_size=args.group_size, sym=True,
                         desc_act=False, act_group_aware=False, format=FORMAT.GPTQ_V2,
-                        device=device, offload_to_disk=False)
+                        placement=PlacementConfig(device=device), offload_to_disk=False)
     wrapper = GPTQModel.load(args.model, quant=config, dtypes=DtypeConfig.from_compute(torch.bfloat16),
                              attn=SDPAttn())
     wrapper.model.to(device)

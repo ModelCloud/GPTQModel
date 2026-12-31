@@ -23,6 +23,7 @@ from gptqmodel.looper.checkpoint_store import CheckpointConfig
 from gptqmodel.looper.gptq_checkpoint import checkpoint_session
 from gptqmodel.looper.module_looper import ModuleLooper
 from gptqmodel.quantization import QuantizeConfig
+from gptqmodel.utils.load_policy import PlacementConfig
 from gptqmodel.utils.model import OffloadTensorRef, get_state_dict_for_save
 from gptqmodel.utils.offload import (
     FILE_BACKED_NAME,
@@ -57,7 +58,7 @@ def _shared_config(tmp_path) -> QuantizeConfig:
         group_size=32,
         offload_to_disk=True,
         offload_to_disk_path=str(tmp_path / "shared-offload"),
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
     )
 
 
@@ -224,7 +225,7 @@ def test_release_private_offload_root_removes_explicit_run_dir_only(tmp_path):
 
 
 def test_release_private_offload_root_removes_auto_temp_run_dir(tmp_path):
-    config = QuantizeConfig(bits=4, group_size=32, offload_to_disk=True, device="cpu")
+    config = QuantizeConfig(bits=4, group_size=32, offload_to_disk=True, placement=PlacementConfig(device="cpu"))
     base = Path(config.offload_to_disk_path)
     model = _dummy_qmodel(config)
 

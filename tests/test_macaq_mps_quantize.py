@@ -20,6 +20,7 @@ from transformers import LlamaConfig, LlamaForCausalLM, PreTrainedTokenizerFast
 from gptqmodel import BACKEND, GPTQModel
 from gptqmodel.quantization.config import CalibrationConfig, MacaqConfig
 from gptqmodel.quantization.macaq import Macaq
+from gptqmodel.utils.load_policy import PlacementConfig
 
 
 pytestmark = pytest.mark.skipif(
@@ -87,7 +88,7 @@ def test_macaq_quantizes_on_mps(tmp_path):
         }
         for text in TEXTS
     ]
-    quant = MacaqConfig(bits=4, group_size=32, device="mps", offload_to_disk=False)
+    quant = MacaqConfig(bits=4, group_size=32, placement=PlacementConfig(device="mps"), offload_to_disk=False)
     model = GPTQModel.load(str(tmp_path), quant=quant, backend=BACKEND.TORCH)
 
     model.quantize(CalibrationConfig(dataset=calibration, batch_size=1, min_length=1), backend=BACKEND.TORCH)

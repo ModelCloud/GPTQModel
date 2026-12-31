@@ -887,7 +887,7 @@ def test_tiny_gptq_calibration_pack_save_reload_and_generation():
     quantize_config = GPTQConfig(
         bits=4,
         group_size=16,
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
         offload_to_disk=False,
         fallback=None,
     )

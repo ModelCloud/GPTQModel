@@ -32,6 +32,7 @@ from gptqmodel.nn_modules.qlinear.qqq import QQQLinear, QQQTorchLinear
 from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
 from gptqmodel.quantization import AWQConfig, QQQConfig
 from gptqmodel.quantization.config import AutoDtypeCast
+from gptqmodel.utils.load_policy import PlacementConfig
 
 
 pytestmark = pytest.mark.skipif(
@@ -81,7 +82,7 @@ def _quantize_config(method: str):
             bits=4,
             group_size=32,
             desc_act=False,
-            device="cuda:0",
+            placement=PlacementConfig(device="cuda:0"),
             offload_to_disk=True,
             auto_dtype_cast=AutoDtypeCast.OFF,
         )
@@ -89,7 +90,7 @@ def _quantize_config(method: str):
         bits=4,
         group_size=128,
         desc_act=False,
-        device="cuda:0",
+        placement=PlacementConfig(device="cuda:0"),
         offload_to_disk=True,
         auto_dtype_cast=AutoDtypeCast.OFF,
     )

@@ -16,6 +16,7 @@ from gptqmodel.adapter.adapter import Lora
 from gptqmodel.looper.checkpoint import CheckpointExtension, CheckpointStopped
 from gptqmodel.looper.stage_inputs_capture import StageInputsCapture
 from gptqmodel.models.base import BaseQModel, _calibration_tokens_per_row
+from gptqmodel.utils.load_policy import PlacementConfig
 
 
 def test_text_auto_batch_measures_tokens_instead_of_character_order():
@@ -37,7 +38,7 @@ def test_text_auto_batch_measures_tokens_instead_of_character_order():
 
 def test_text_auto_batch_tokenizes_once_and_packs_identically(tmp_path, monkeypatch):
     native, _ = _tiny_native(tmp_path, "llama")
-    qcfg = QuantizeConfig(bits=4, group_size=32, device="cpu")
+    qcfg = QuantizeConfig(bits=4, group_size=32, placement=PlacementConfig(device="cpu"))
     model = GPTQModel.load(str(native), quant=qcfg, backend=BACKEND.TORCH)
     texts = ["x" * (400 + i) for i in range(4)] + ["toy " * (16 + i) for i in range(4)]
     config = CalibrationConfig(dataset=texts, batch_size="auto", min_length=0)
@@ -61,7 +62,7 @@ def test_text_auto_batch_tokenizes_once_and_packs_identically(tmp_path, monkeypa
     assert model.quantized
     assert calls == Counter(texts)
 
-    other = GPTQModel.load(str(native), quant=QuantizeConfig(bits=4, group_size=32, device="cpu"),
+    other = GPTQModel.load(str(native), quant=QuantizeConfig(bits=4, group_size=32, placement=PlacementConfig(device="cpu")),
                            backend=BACKEND.TORCH)
     other.quantize(replace(config, batch_size=1), backend=BACKEND.TORCH)
     model.save(tmp_path / "auto-text")
@@ -101,7 +102,7 @@ def test_checkpoint_keeps_independent_automatic_eora_batch_size(tmp_path, monkey
             patch.setattr(BaseQModel, "_auto_calibration_batch_size", estimate)
             patch.setattr(StageInputsCapture, "cache_inputs", capture)
             qcfg = QuantizeConfig(
-                bits=4, group_size=32, desc_act=False, device="cuda:0", offload_to_disk=True,
+                bits=4, group_size=32, desc_act=False, placement=PlacementConfig(device="cuda:0"), offload_to_disk=True,
                 offload_to_disk_path=str(tmp_path / f"offload-{label}"),
             )
             model = GPTQModel.load(str(native), quant=qcfg, backend=BACKEND.TORCH)

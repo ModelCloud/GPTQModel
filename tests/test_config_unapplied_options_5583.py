@@ -51,6 +51,7 @@ from gptqmodel.quantization.config import (
     TSGOConfig,
     VQRoundConfig,
 )
+from gptqmodel.utils.load_policy import PlacementConfig
 
 
 #: `(label, factory, option, expected wording in the remedy)`. The factory
@@ -523,7 +524,7 @@ def test_mse_is_a_real_weight_transform_where_it_is_accepted():
         config = RTNConfig(
             bits=4,
             group_size=32,
-            device="cpu",
+            placement=PlacementConfig(device="cpu"),
             offload_to_disk=False,
             mse=mse,
         )

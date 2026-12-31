@@ -108,7 +108,7 @@ def build_config(name, args):
             gate_scope=args.gate_scope,
             codebook=codebook,
             tiling_mode="2d" if name == "sinq_2d" else args.tiling_mode,
-            device=args.device,
+            placement=PlacementConfig(device=args.device),
             offload_to_disk=False,
             awq=name == "asinq",
             awq_samples=args.awq_samples,

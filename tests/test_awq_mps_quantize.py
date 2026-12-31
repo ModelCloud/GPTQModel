@@ -20,6 +20,7 @@ from transformers import LlamaConfig, LlamaForCausalLM, PreTrainedTokenizerFast
 from gptqmodel import BACKEND, GPTQModel, QuantizeConfig
 from gptqmodel.quantization import FORMAT, METHOD
 from gptqmodel.quantization.config import CalibrationConfig
+from gptqmodel.utils.load_policy import PlacementConfig
 
 
 pytestmark = pytest.mark.skipif(
@@ -69,7 +70,7 @@ def test_awq_quantizes_on_mps(tmp_path):
         for text in TEXTS
     ]
     qcfg = QuantizeConfig(
-        bits=4, group_size=128, desc_act=False, device="mps",
+        bits=4, group_size=128, desc_act=False, placement=PlacementConfig(device="mps"),
         method=METHOD.AWQ, format=FORMAT.GEMM, offload_to_disk=False,
     )
     model = GPTQModel.load(str(tmp_path), quant=qcfg, backend=BACKEND.TORCH)

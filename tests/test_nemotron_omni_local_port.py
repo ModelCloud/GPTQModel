@@ -422,7 +422,7 @@ def test_source_format_load_conversion_and_corrupt_tensor_repair_retry(tmp_path)
 def test_public_awq_image_calibration_all_owners_and_two_reloads(tmp_path, legacy, offload):
     source = tmp_path / "source"
     expected, marker = legacy_checkpoint(source)[:2] if legacy else checkpoint(source)
-    cfg = AWQConfig(device="cpu", group_size=16, fallback=None, offload_to_disk=offload,
+    cfg = AWQConfig(placement=PlacementConfig(device="cpu"), group_size=16, fallback=None, offload_to_disk=offload,
                     offload_to_disk_path=str(tmp_path / "offload"))
     model = GPTQModel.load(str(source), quant=cfg, dtypes=DtypeConfig(compute=torch.float16), backend=BACKEND.TORCH)
     baseline = GPTQModel.load(str(source), dtypes=DtypeConfig(compute=torch.float16), placement=PlacementConfig(device="cpu"))

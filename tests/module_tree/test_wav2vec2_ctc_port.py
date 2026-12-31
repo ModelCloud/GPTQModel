@@ -200,7 +200,7 @@ def checkpoint(tmp_path, request):
 
 @pytest.mark.parametrize("method", [GPTQConfig, AWQConfig])
 def test_acoustic_ctc_round_trip(tmp_path, checkpoint, method):
-    quant = method(bits=4, group_size=16, device="cpu", offload_to_disk=method is GPTQConfig)
+    quant = method(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload_to_disk=method is GPTQConfig)
     if method is AWQConfig:
         quant.fallback = None
     wrapped = GPTQModel.load(tmp_path, quant=quant, dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH)
@@ -292,7 +292,7 @@ def test_audio_classification(tmp_path, method, weighted, model_class, definitio
     model.save(source)
     extractor.save(source)
     Wav2Vec2FeatureExtractor(do_normalize=True).save(tmp_path)
-    quant = method(bits=4, group_size=16, device="cpu", offload_to_disk=method is GPTQConfig, fallback=None)
+    quant = method(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload_to_disk=method is GPTQConfig, fallback=None)
     options = {"dtypes": DtypeConfig(compute=torch.bfloat16), "backend": BACKEND.TORCH}
     wrapped = GPTQModel.load(tmp_path, quant=quant, hub=HubConfig(subfolder="classifier", offline=True), **options)
     torch.testing.assert_close(dict(wrapped.processor(waveforms())), dict(batch))

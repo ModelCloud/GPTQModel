@@ -37,6 +37,7 @@ from gptqmodel.quantization.config import (
     GPTQConfig,
 )
 from gptqmodel.quantization.gptq import GPTQ
+from gptqmodel.utils.load_policy import PlacementConfig
 from gptqmodel.utils.model_dequant import _dequantize_awq_gemv_fast
 from gptqmodel_torch.awq import awq_affine_codes
 
@@ -292,7 +293,7 @@ def test_gptq_drq_changes_packed_codes_without_payload_growth(tmp_path):
 def _awq_processor(model, kernel, **kwargs):
     processor = AWQProcessor(
         tokenizer=None,
-        qcfg=AWQConfig(device="cpu", offload_to_disk=False, **kwargs),
+        qcfg=AWQConfig(placement=PlacementConfig(device="cpu"), offload_to_disk=False, **kwargs),
         calibration=CalibrationConfig(),
         gptq_model=SimpleNamespace(
             model=model,

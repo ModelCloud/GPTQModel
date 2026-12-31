@@ -126,7 +126,7 @@ def test_mixllm_tiny_model_quantize_save_reload(tmp_path, offload_to_disk):
     build_wordlevel_tokenizer().save(source_dir)
     qcfg = MixLLMConfig(
         bits=4, high_bits=8, group_size=128, high_percent=10,
-        offload_to_disk=offload_to_disk, device="cpu",
+        offload_to_disk=offload_to_disk, placement=PlacementConfig(device="cpu"),
         offload_to_disk_path=str(tmp_path / "offload"),
     )
     model = GPTQModel.load(str(source_dir), quant=qcfg, dtypes=DtypeConfig(compute=torch.bfloat16))

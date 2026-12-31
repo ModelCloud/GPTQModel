@@ -143,7 +143,7 @@ def checkpoint(tmp_path):
 @pytest.mark.parametrize("method", [GPTQConfig, AWQConfig])
 def test_sharded_checkpoint_packs_and_keeps_translation_languages(checkpoint, tmp_path, method):
     source, dense = checkpoint
-    quant = method(bits=4, group_size=16, device="cpu", offload_to_disk=method is GPTQConfig)
+    quant = method(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload_to_disk=method is GPTQConfig)
     quant.fallback = None
     model = GPTQModel.load(source, quant=quant, dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH)
     assert isinstance(model.processor.tokenizer, SeamlessM4TTokenizer)

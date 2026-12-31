@@ -13,6 +13,7 @@ from gptqmodel.looper.exllamav3_processor import EXL3Processor
 from gptqmodel.looper.named_module import NamedModule
 from gptqmodel.models.shared_input import build_shared_input_plan
 from gptqmodel.quantization import EXL3Config, QuantizeConfig
+from gptqmodel.utils.load_policy import PlacementConfig
 
 
 def test_quantize_config_offload_path_defaults_to_tempdir(monkeypatch):
@@ -65,7 +66,7 @@ def test_exl3_projection_capture_does_not_allocate_an_offload_tempdir(
         bits=2.0,
         offload_to_disk=True,
         offload_to_disk_path=str(tmp_path / "shared-offload"),
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
     )
     processor = EXL3Processor.__new__(EXL3Processor)
     processor.qcfg = qcfg
@@ -93,7 +94,7 @@ def test_exl3_gate_up_uses_the_placement_device_and_generic_dedup(tmp_path):
         bits=2.0,
         offload_to_disk=True,
         offload_to_disk_path=str(tmp_path / "shared-offload"),
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
         moe_vram_strategy_devices=["cpu"],
     )
     processor = EXL3Processor.__new__(EXL3Processor)

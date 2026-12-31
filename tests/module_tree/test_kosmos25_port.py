@@ -267,7 +267,7 @@ def test_local_loader_selects_nested_processor_assets(checkpoint, tmp_path):
 def test_sharded_checkpoint_quantize_and_reload(checkpoint, tmp_path, method):
     source, dense = checkpoint
     assert (source / "model.safetensors.index.json").is_file()
-    quant = method(bits=4, group_size=16, device="cpu", offload_to_disk=method is GPTQConfig)
+    quant = method(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload_to_disk=method is GPTQConfig)
     quant.fallback = None
     model = GPTQModel.load(source, dtypes=DtypeConfig(compute=torch.bfloat16), quant=quant, backend=BACKEND.TORCH)
     assert "text_model.segment_embedding" in model.calibration_device_module_paths()

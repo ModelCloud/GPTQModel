@@ -48,7 +48,7 @@ def _quantize(native: Path, calibration, offload_path):
         bits=4,
         group_size=32,
         desc_act=False,
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
         offload_to_disk=True,
         offload_to_disk_path=None if offload_path is None else str(offload_path),
     )
@@ -153,7 +153,7 @@ def test_save_rejects_file_backed_modules_inside_destination(tmp_path, tiny_nati
         bits=4,
         group_size=32,
         desc_act=False,
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
         offload_to_disk=False,
     )
     model = GPTQModel.load(str(native), quant=config, backend=BACKEND.TORCH)

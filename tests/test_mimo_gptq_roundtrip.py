@@ -279,7 +279,7 @@ def test_mimo_cpu_gptq_roundtrip(
         group_size=group_size,
         desc_act=False,
         sym=True,
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
         offload_to_disk=True,
         offload_to_disk_path=str(tmp_path / "offload"),
         preprocessors=(
@@ -501,7 +501,7 @@ def test_mimo_quantization_rejects_incompatible_dtypes_before_construction(
     make_source(source, 4)
     config = QuantizeConfig(
         bits=4,
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
         offload_to_disk_path=str(tmp_path / "offload"),
         preprocessors=(
             [AutoModuleDecoderConfig(target_dtype=decoder_dtype)]
@@ -538,7 +538,7 @@ def test_mimo_rejects_awq_before_construction(
     make_source(source, tp)
     config = AWQConfig(
         bits=4,
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
         offload_to_disk=False,
         offload_to_disk_path=str(tmp_path / "offload"),
         preprocessors=[AutoModuleDecoderConfig()] if explicit_decoder else [],

@@ -81,7 +81,7 @@ def test_packed_pair(tmp_path, method):
     options = {
         "backend": BACKEND.TORCH, "hub": HubConfig(offline=True), "dtypes": DtypeConfig(compute=torch.bfloat16)
     }
-    quant = method(bits=4, group_size=32, device="cpu", fallback=None)
+    quant = method(bits=4, group_size=32, placement=PlacementConfig(device="cpu"), fallback=None)
     wrapped = GPTQModel.load(source, quant=quant, **options)
     wrapped.quantize(
         CalibrationConfig(dataset=[{"pixel_values": pixels}], batch_size=1, min_length=1), backend=BACKEND.TORCH

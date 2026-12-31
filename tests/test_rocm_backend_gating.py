@@ -298,7 +298,7 @@ def test_qqq_quantize_actually_packs_modules_on_rocm(tmp_path):
 
     qcfg = QuantizeConfig(
         bits=4, group_size=128, sym=True, desc_act=False,
-        format="qqq", backend=BACKEND.QQQ_TORCH, device="cuda:0", offload_to_disk=False,
+        format="qqq", backend=BACKEND.QQQ_TORCH, placement=PlacementConfig(device="cuda:0"), offload_to_disk=False,
     )
     calib = [("the quick brown fox jumps over the lazy dog quantize weights")] * 8
     model = GPTQModel.load(fixture, quant=qcfg)

@@ -9,6 +9,7 @@ from test_checkpoint_quantization import _tiny_native, assert_identical_tensors
 from gptqmodel import BACKEND, CalibrationConfig, CheckpointConfig, EagerAttn, GPTQModel, QuantizeConfig
 from gptqmodel.looper import stage_inputs_capture
 from gptqmodel.looper.checkpoint import CheckpointExtension, CheckpointStopped
+from gptqmodel.utils.load_policy import PlacementConfig
 
 
 def test_resume_preserves_replay_mask_reuse_and_packed_tensors(tmp_path, monkeypatch):
@@ -29,7 +30,7 @@ def test_resume_preserves_replay_mask_reuse_and_packed_tensors(tmp_path, monkeyp
 
     def run(label, checkpoint):
         qcfg = QuantizeConfig(
-            bits=4, group_size=32, desc_act=False, device="cpu", offload_to_disk=True,
+            bits=4, group_size=32, desc_act=False, placement=PlacementConfig(device="cpu"), offload_to_disk=True,
             offload_to_disk_path=str(tmp_path / f"offload-{label}"),
         )
         model = GPTQModel.load(

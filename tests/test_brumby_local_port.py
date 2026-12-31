@@ -23,6 +23,7 @@ from gptqmodel.models.ports.brumby.modeling_brumby import (
 from gptqmodel.models.ports.runtime import DynamicCache, TokenizersBackend
 from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
 from gptqmodel.quantization.config import AWQConfig
+from gptqmodel.utils.load_policy import PlacementConfig
 from gptqmodel.utils.loading import load_model_config, resolve_trust_remote_code
 from gptqmodel.utils.security import BYPASS_ENV
 
@@ -462,7 +463,7 @@ def test_awq_quantizes_and_packs_every_supported_linear(tmp_path, hidden_size, f
     ).save(dst=tmp_path)
     model = GPTQModel.load(
         str(tmp_path),
-        quant=AWQConfig(device="cpu", group_size=16, fallback=fallback),
+        quant=AWQConfig(placement=PlacementConfig(device="cpu"), group_size=16, fallback=fallback),
         backend=BACKEND.TORCH,
         dtypes=DtypeConfig(compute=torch.float16),
         remote=RemoteCodeConfig(model=False, tokenizer=False),

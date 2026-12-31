@@ -134,7 +134,7 @@ def test_nested_processor_assets(tmp_path):
 def test_quantized_ctc_save_and_reload(tmp_path, method):
     checkpoint = tmp_path / "source"
     baseline = make_checkpoint(checkpoint)
-    quant = method(bits=4, group_size=16, device="cpu", offload_to_disk=method is GPTQConfig, fallback=None)
+    quant = method(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload_to_disk=method is GPTQConfig, fallback=None)
     wrapper = GPTQModel.load(checkpoint, quant=quant, dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH)
     assert isinstance(wrapper, LasrCTCQModel)
     rows = [wrapper.processor(audio=waveform, sampling_rate=16000) for waveform in waveforms()]

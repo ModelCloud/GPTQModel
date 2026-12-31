@@ -491,7 +491,7 @@ def test_public_awq_all_reused_linears_two_exact_reloads(tmp_path, kv_heads, off
     source_dir = tmp_path / "source"
     source, marker = write_checkpoint(source_dir, num_key_value_heads=kv_heads)
     qcfg = AWQConfig(
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
         group_size=16,
         fallback=None,
         offload_to_disk=offload,
@@ -582,7 +582,7 @@ def test_public_gptq_eora_calibrates_each_processor_on_its_own_capture(tmp_path)
     dataset, adapter_dataset = rows(1), rows(2)
 
     def quantize(adapter, **calibration):
-        qcfg = QuantizeConfig(bits=4, group_size=16, device="cpu", offload_to_disk=False, adapter=adapter)
+        qcfg = QuantizeConfig(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload_to_disk=False, adapter=adapter)
         loaded = GPTQModel.load(str(source_dir), quant=qcfg, backend=BACKEND.TORCH)
         loaded.quantize(CalibrationConfig(batch_size=1, min_length=1, **calibration), backend=BACKEND.TORCH)
         packed = {

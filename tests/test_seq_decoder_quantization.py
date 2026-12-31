@@ -30,7 +30,7 @@ def test_decoder_quantization_reload(family, recipe, tmp_path):
     path = tmp_path / "original"
     source.save_pretrained(path)
     save_tokenizer(path)
-    config = recipe(device="cpu", bits=4, group_size=16, offload_to_disk=True, offload_to_disk_path=str(tmp_path / "offload"))
+    config = recipe(placement=PlacementConfig(device="cpu"), bits=4, group_size=16, offload_to_disk=True, offload_to_disk_path=str(tmp_path / "offload"))
     model = GPTQModel.load(str(path), quant=config, backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16),
                            attn=EagerAttn())
     assert type(model) is MODEL_MAP[family]

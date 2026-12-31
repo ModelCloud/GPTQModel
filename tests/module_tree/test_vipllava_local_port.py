@@ -124,7 +124,7 @@ def test_projection_uses_ordered_layers_and_released_norm(tmp_path, checkpoint):
 
 @pytest.mark.parametrize("method", [GPTQConfig, AWQConfig])
 def test_packed_round_trip_with_image_processor(tmp_path, checkpoint, method):
-    quantizer = method(bits=4, group_size=16, device="cpu", offload_to_disk=method is GPTQConfig)
+    quantizer = method(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload_to_disk=method is GPTQConfig)
     if method is AWQConfig:
         quantizer.fallback = None
     model = GPTQModel.load(tmp_path, quant=quantizer, dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH)

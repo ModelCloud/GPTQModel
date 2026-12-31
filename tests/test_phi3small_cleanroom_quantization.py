@@ -87,7 +87,7 @@ def test_tiny_gptq_pack_save_reload_generate(work_dir):
             desc_act=False,
             compile=False,
             offload_to_disk=False,
-            device="cpu",
+            placement=PlacementConfig(device="cpu"),
         )
         wrapper = GPTQModel.load(
             str(source),

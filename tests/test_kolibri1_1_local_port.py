@@ -92,7 +92,7 @@ def test_public_quantization_replays_producer_and_pool(tmp_path, offload):
     tok = Tokenizer(models.WordLevel(vocab, unk_token="<pad>"))
     PreTrainedTokenizerFast(tokenizer_object=tok, pad_token="<pad>").save_pretrained(source)
     quant = AWQConfig(
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
         group_size=16,
         fallback=None,
         offload_to_disk=offload,

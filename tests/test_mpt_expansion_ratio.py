@@ -9,6 +9,7 @@ from gptqmodel import BACKEND, DtypeConfig, GPTQModel
 from gptqmodel.models.ports.native.mpt.configuration_mpt import MptConfig
 from gptqmodel.models.ports.native.mpt.modeling_mpt import MptForCausalLM
 from gptqmodel.quantization.config import CalibrationConfig, GPTQConfig
+from gptqmodel.utils.load_policy import PlacementConfig
 from tests.test_llama_local_port import save_tokenizer
 
 
@@ -25,7 +26,7 @@ def test_native_mpt_expansion_ratio_loads_and_calibrates_checkpoint(tmp_path, ra
     mlp.down = nn.Linear(32 * ratio, 32, bias=False)
     reference.save(source)
     save_tokenizer(source)
-    wrapper = GPTQModel.load(str(source), quant=GPTQConfig(bits=4, group_size=32, device="cpu"),
+    wrapper = GPTQModel.load(str(source), quant=GPTQConfig(bits=4, group_size=32, placement=PlacementConfig(device="cpu")),
                              backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float32))
     candidate = wrapper.model.transformer.blocks[0].mlp
     assert candidate.up.weight.shape == (32 * ratio, 32)

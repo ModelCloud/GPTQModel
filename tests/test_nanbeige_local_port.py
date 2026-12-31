@@ -578,7 +578,7 @@ def test_public_awq_all_physical_owners_capture_pack_two_safetensors_cycles(tmp_
     source.save(path)
     tokenizer(path)
     original = {key: value.clone() for key, value in source.state_dict().items()}
-    qconfig = AWQConfig(device="cpu", group_size=16, fallback=None, offload_to_disk=offload)
+    qconfig = AWQConfig(placement=PlacementConfig(device="cpu"), group_size=16, fallback=None, offload_to_disk=offload)
     wrapped = GPTQModel.load(str(path), quant=qconfig, backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16))
     assert type(wrapped) is NanbeigeQModel
     assert wrapped.quantize_config.fallback is None

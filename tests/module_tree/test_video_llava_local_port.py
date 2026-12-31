@@ -125,7 +125,7 @@ def test_mixed_slots_match_separate_towers_and_keep_per_frame_class_tokens(tmp_p
 
 @pytest.mark.parametrize("method", [GPTQConfig, AWQConfig])
 def test_packed_mixed_media_processor_round_trip(tmp_path, checkpoint, method):
-    quantizer = method(bits=4, group_size=16, device="cpu", offload_to_disk=method is GPTQConfig)
+    quantizer = method(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload_to_disk=method is GPTQConfig)
     if method is AWQConfig:
         quantizer.fallback = None
     wrapper = GPTQModel.load(tmp_path, quant=quantizer, dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH)

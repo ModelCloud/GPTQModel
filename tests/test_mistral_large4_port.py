@@ -696,7 +696,7 @@ def test_fp8_inventory_decode_and_publisher_loads(tmp_path):
     lazy_config = GPTQConfig(
         bits=4,
         group_size=32,
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
         offload_to_disk=True,
         offload_to_disk_path=str(tmp_path / "lazy-offload"),
         fallback=None,
@@ -747,7 +747,7 @@ def test_gptq_quantization_roundtrip_and_awq_rejection(tmp_path):
     quantize_config = GPTQConfig(
         bits=4,
         group_size=32,
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
         offload_to_disk=False,
         fallback=None,
     )
@@ -864,7 +864,7 @@ def test_gptq_quantization_roundtrip_and_awq_rejection(tmp_path):
             assert torch.equal(resaved_state[key], canonical_state[key]), key
 
     awq_config = AWQConfig(
-        bits=4, group_size=32, device="cpu", offload_to_disk=False, fallback=None
+        bits=4, group_size=32, placement=PlacementConfig(device="cpu"), offload_to_disk=False, fallback=None
     )
     with pytest.raises(NotImplementedError):
         GPTQModel.load(str(source), quant=awq_config)
@@ -876,7 +876,7 @@ def test_saved_awq_checkpoint_is_rejected_before_tensor_loading(tmp_path):
     config = json.loads((FIXTURE / "config.json").read_text())
     config["model_type"] = "mistral_large4"
     config["quantization_config"] = AWQConfig(
-        bits=4, group_size=32, device="cpu", offload_to_disk=False, fallback=None
+        bits=4, group_size=32, placement=PlacementConfig(device="cpu"), offload_to_disk=False, fallback=None
     ).to_dict()
     (source / "config.json").write_text(json.dumps(config))
     with pytest.raises(NotImplementedError, match="Mistral Large 4 AWQ"):
@@ -1050,7 +1050,7 @@ def test_conversation_calibration(tmp_path):
         quant=GPTQConfig(
             bits=4,
             group_size=32,
-            device="cpu",
+            placement=PlacementConfig(device="cpu"),
             offload_to_disk=False,
             fallback=None,
         ),

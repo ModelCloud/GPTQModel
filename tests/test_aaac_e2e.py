@@ -64,7 +64,7 @@ def test_aaac_tiny_model_quantize_save_reload(tmp_path, device, mixed_layouts, m
         outer_iters=1,
         inner_iters=2,
         offload_to_disk=False,
-        device=device,
+        placement=PlacementConfig(device=device),
         dynamic=dynamic,
     )
     model = GPTQModel.load(str(source_dir), quant=qcfg, dtypes=DtypeConfig(compute=torch.bfloat16))

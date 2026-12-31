@@ -12,6 +12,7 @@ from gptqmodel.looper import forward_executor
 from gptqmodel.models.ports.native.gemma3.configuration_gemma3 import Gemma3TextConfig
 from gptqmodel.models.ports.native.gemma3.modeling_gemma3 import Gemma3ForCausalLM
 from gptqmodel.utils import looper_helpers
+from gptqmodel.utils.load_policy import PlacementConfig
 from tests.tiny_tokenizer import write_tiny_tokenizer
 
 
@@ -49,7 +50,7 @@ def test_unused_native_layer_type_metadata_does_not_cross_devices(tmp_path, monk
     torch.manual_seed(0)
     Gemma3ForCausalLM(config).eval().save(tmp_path)
     write_tiny_tokenizer(tmp_path, vocab_size=128)
-    cfg = QuantizeConfig(bits=4, group_size=32, device="cuda:0", offload_to_disk=False,
+    cfg = QuantizeConfig(bits=4, group_size=32, placement=PlacementConfig(device="cuda:0"), offload_to_disk=False,
                          calibration_data_device="cpu", auto_forward_data_parallel=parallel)
     generator = torch.Generator().manual_seed(1234)
     rows = [

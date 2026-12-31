@@ -249,7 +249,7 @@ def test_encoder_quantization_and_reload(tmp_path, method, release, detector):
         "backend": BACKEND.TORCH,
         "hub": HubConfig(offline=True),
     }
-    config = method(bits=4, group_size=16, device="cpu", fallback=None, offload_to_disk=method is GPTQConfig)
+    config = method(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), fallback=None, offload_to_disk=method is GPTQConfig)
     if panoptic:
         model = GPTQModel.load(tmp_path, quant=config, **{**options, "hub": HubConfig(offline=True, subfolder="dense")})
         assert isinstance(model, DetrSegmentationQModel)

@@ -322,7 +322,7 @@ def test_public_hostile_load_tokenizer_generate_and_two_saves(tmp_path, monkeypa
 def test_public_awq_all_linears_dense_exclusions_two_reloads(tmp_path, no_bias, offload):
     path = tmp_path / "source"
     source, marker = checkpoint(path, no_bias=no_bias)
-    qcfg = AWQConfig(device="cpu", group_size=16, fallback=None, offload_to_disk=offload)
+    qcfg = AWQConfig(placement=PlacementConfig(device="cpu"), group_size=16, fallback=None, offload_to_disk=offload)
     model = GPTQModel.load(
         str(path), quant=qcfg, backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16), attn=EagerAttn()
     )

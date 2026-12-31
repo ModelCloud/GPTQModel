@@ -383,7 +383,7 @@ def test_public_awq_all_projections_two_exact_reloads(tmp_path, offload, full_pr
     qcfg = AWQConfig(
         bits=4,
         group_size=16,
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
         fallback=None,
         offload_to_disk=offload,
         offload_to_disk_path=str(tmp_path / "offload"),

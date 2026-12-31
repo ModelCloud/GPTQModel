@@ -59,7 +59,7 @@ def test_visual_bert_reload(tmp_path, recipe, head):
     native.save(tmp_path, state_dict=state)
     options = {"dtypes": DtypeConfig(compute=torch.bfloat16), "attn": EagerAttn(), "backend": BACKEND.TORCH,
                "hub": HubConfig(offline=True)}
-    quant = recipe(bits=4, group_size=32, device="cpu", fallback=None, offload_to_disk=recipe is GPTQConfig)
+    quant = recipe(bits=4, group_size=32, placement=PlacementConfig(device="cpu"), fallback=None, offload_to_disk=recipe is GPTQConfig)
     loaded = GPTQModel.load(tmp_path, quant=quant, **options)
     rows = [{"input_ids": torch.tensor([[2, i, 4, 5, 0]]), "attention_mask": torch.tensor([[1, 1, 1, 1, 0]]),
              "visual_embeds": torch.randn(1, 4, 32), "visual_attention_mask": torch.tensor([[1, 1, 1, 0]])}

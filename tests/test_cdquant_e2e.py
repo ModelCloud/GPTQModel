@@ -52,7 +52,7 @@ def test_cdquant_tiny_model_quantize_save_reload(tmp_path):
         seed=7,
         dynamic={r"+:^model\.layers\.0\.self_attn\.q$": {"bits": 2}},
         offload_to_disk=False,
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
     )
     model = GPTQModel.load(str(source_dir), quant=qcfg, dtypes=DtypeConfig(compute=torch.bfloat16))
     calibration = [

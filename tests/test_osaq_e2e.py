@@ -191,7 +191,7 @@ def test_osaq_gptq_model_quantize_save_reload_inference(model_workdir: Path):
         bits=4,
         group_size=32,
         desc_act=False,
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
         offload_to_disk=False,
     )
     osaq_qcfg = GPTQConfig(
@@ -199,7 +199,7 @@ def test_osaq_gptq_model_quantize_save_reload_inference(model_workdir: Path):
         group_size=32,
         desc_act=False,
         osaq=osaq_config,
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
         offload_to_disk=False,
     )
     base_model = _quantize(model_dir, base_dir, base_config, calibration, BACKEND.TORCH)
@@ -256,7 +256,7 @@ def test_osaq_awq_model_quantize_save_reload_inference(model_workdir: Path):
         bits=4,
         group_size=32,
         format=FORMAT.GEMM,
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
         offload_to_disk=False,
     )
     osaq_qcfg = AWQConfig(
@@ -264,7 +264,7 @@ def test_osaq_awq_model_quantize_save_reload_inference(model_workdir: Path):
         group_size=32,
         format=FORMAT.GEMM,
         osaq=osaq_config,
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
         offload_to_disk=False,
     )
     base_model = _quantize(model_dir, base_dir, base_config, calibration, BACKEND.TORCH)

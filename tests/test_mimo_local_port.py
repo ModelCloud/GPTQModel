@@ -332,7 +332,7 @@ def test_mtp_equations_rotary_api_and_separate_cache(kv):
 def test_public_awq_scales_packs_every_decoder_and_preserves_dense_mtp(tmp_path, kv, fallback):
     source = tmp_path / "source"
     expected, marker = checkpoint(source, num_key_value_heads=kv)
-    qcfg = AWQConfig(device="cpu", group_size=16, fallback=fallback, offload_to_disk=False)
+    qcfg = AWQConfig(placement=PlacementConfig(device="cpu"), group_size=16, fallback=fallback, offload_to_disk=False)
     model = GPTQModel.load(str(source), quant=qcfg, backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16))
     # MTP, embeddings, the final norm and lm_head stay outside the decoder loop.
     dense = {k: v.clone() for k, v in model.model.state_dict().items() if not k.startswith("model.layers.")}

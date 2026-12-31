@@ -69,7 +69,7 @@ def test_composite_quantized_reload(tmp_path, model, method):
     write_tiny_tokenizer(tmp_path, vocab_size=64)
     model.save(tmp_path)
     (tmp_path / "preprocessor_config.json").write_text(json.dumps({"sampling_rate": 32000}))
-    wrapped = GPTQModel.load(str(tmp_path), quant=method(bits=4, group_size=16, device="cpu",
+    wrapped = GPTQModel.load(str(tmp_path), quant=method(bits=4, group_size=16, placement=PlacementConfig(device="cpu"),
                               offload_to_disk=False), backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.bfloat16))
     calibration = batch_for(model)
     if "input_features" in calibration:

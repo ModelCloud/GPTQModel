@@ -476,7 +476,7 @@ def test_public_gptq_and_plain_awq_roundtrip(tmp_path):
             GPTQConfig(
                 bits=4,
                 group_size=16,
-                device="cpu",
+                placement=PlacementConfig(device="cpu"),
                 offload_to_disk_path=str(tmp_path / "offload-gptq"),
             ),
             None,
@@ -487,7 +487,7 @@ def test_public_gptq_and_plain_awq_roundtrip(tmp_path):
             AWQConfig(
                 bits=4,
                 group_size=16,
-                device="cpu",
+                placement=PlacementConfig(device="cpu"),
                 fallback=None,
                 offload_to_disk_path=str(tmp_path / "offload-awq"),
             ),
@@ -597,13 +597,13 @@ def test_direct_query_branch_quantization_roundtrip(tmp_path, method):
     assert len(expected) == 19
     if method == "gptq":
         qcfg = GPTQConfig(
-            bits=4, group_size=16, device="cpu",
+            bits=4, group_size=16, placement=PlacementConfig(device="cpu"),
             offload_to_disk_path=str(tmp_path / "offload"),
         )
         packed_type = TorchLinear
     else:
         qcfg = AWQConfig(
-            bits=4, group_size=16, device="cpu", fallback=None,
+            bits=4, group_size=16, placement=PlacementConfig(device="cpu"), fallback=None,
             offload_to_disk_path=str(tmp_path / "offload"),
         )
         packed_type = AwqTorchLinear

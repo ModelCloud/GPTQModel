@@ -13,6 +13,7 @@ from gptqmodel.models.ports.native.llama.modeling_llama import LlamaConfig, Llam
 from gptqmodel.models.ports.runtime import TokenizersBackend
 from gptqmodel.quantization.config import FORMAT
 from gptqmodel.utils.backend import BACKEND
+from gptqmodel.utils.load_policy import PlacementConfig
 from tests.accelerator_gates import requires_nvidia_cuda
 
 
@@ -36,7 +37,7 @@ def test_quantization_releases_its_auxiliary_rotation_matrix(tmp_path, monkeypat
         tokenizer_object=tokenize, pad_token="[PAD]", bos_token="[BOS]", eos_token="[EOS]", unk_token="[UNK]",
     ).save(tmp_path)
     qmodel = GPTQModel.load(str(tmp_path), quant=QuantizeConfig(
-        bits=4, group_size=16, desc_act=False, device=device, format=FORMAT.GPTQ_V2,
+        bits=4, group_size=16, desc_act=False, placement=PlacementConfig(device=device), format=FORMAT.GPTQ_V2,
         rotation="hadamard", offload_to_disk=False, pack_impl="original",
     ), backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16))
 

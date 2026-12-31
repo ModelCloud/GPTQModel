@@ -18,6 +18,7 @@ from gptqmodel.models.loader import _convert_model_with_defuser
 from gptqmodel.models.ports.codegen.configuration_codegen import CodeGenConfig
 from gptqmodel.models.ports.codegen.modeling_codegen import CodeGenForCausalLM
 from gptqmodel.quantization.config import AWQConfig
+from gptqmodel.utils.load_policy import PlacementConfig
 
 
 CONFIGS = json.loads((Path(__file__).parents[1] / "fixtures/ports/codegen/upstream_configs.json").read_text())
@@ -82,7 +83,7 @@ def test_awq_plain_quantization_reaches_every_supported_linear(monkeypatch, part
             handle.remove()
     assert set(features) == LINEARS
     assert wrapper.awq_get_modules_for_scaling(layer, features, {}) == []
-    qcfg = AWQConfig(device="cpu", group_size=16, fallback=None)
+    qcfg = AWQConfig(placement=PlacementConfig(device="cpu"), group_size=16, fallback=None)
     processor = AWQProcessor(tokenizer=None, qcfg=qcfg, calibration=CalibrationConfig(),
                              gptq_model=wrapper, model=model, calculate_w_wq_diff=False)
     processor.draw_progress = lambda *args, **kwargs: None

@@ -133,7 +133,7 @@ def test_switch_native_experts_pack_and_reload(tmp_path, method):
     state.pop("lm_head.weight")
     dense.save(source, state_dict=state)
     options = {'dtypes': DtypeConfig(compute=torch.bfloat16), 'backend': BACKEND.TORCH, 'attn': EagerAttn()}
-    quant = method(bits=4, group_size=16, device="cpu", fallback=None, offload_to_disk=method is GPTQConfig)
+    quant = method(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), fallback=None, offload_to_disk=method is GPTQConfig)
     wrapper = GPTQModel.load(tmp_path, quant=quant, hub=HubConfig(subfolder="assets/model", offline=True), **options)
     rng = torch.Generator().manual_seed(40)
     rows = []

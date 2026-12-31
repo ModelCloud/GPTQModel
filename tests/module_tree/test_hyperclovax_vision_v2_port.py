@@ -166,7 +166,7 @@ def test_native_processor_and_packed_reload(tmp_path, method):
         "dtypes": DtypeConfig(compute=torch.bfloat16),
         "backend": BACKEND.TORCH, "hub": HubConfig(offline=True), "attn": EagerAttn(),
     }
-    quant = method(bits=4, group_size=16, device="cpu", offload_to_disk=True, fallback=None)
+    quant = method(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload_to_disk=True, fallback=None)
     wrapped = GPTQModel.load(source, quant=quant, **load_options)
     sample = wrapped.processor(**args)
     torch.testing.assert_close(dict(sample), dict(wrapped.processor(text=explicit, **options)))

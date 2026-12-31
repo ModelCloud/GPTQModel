@@ -212,7 +212,7 @@ def make_paro_config(
         krot=krot,
         dynamic=dynamic,
         offload_to_disk=offload_to_disk,
-        device="cuda:0" if torch.cuda.is_available() else "cpu",
+        placement=PlacementConfig(device="cuda:0" if torch.cuda.is_available() else "cpu"),
         opt_scope=opt_scope,
         opt_rotation_epochs=opt_rotation_epochs,
         opt_finetune_epochs=opt_finetune_epochs,

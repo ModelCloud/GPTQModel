@@ -11,6 +11,7 @@ from torch import nn
 from gptqmodel import QuantizeConfig
 from gptqmodel.looper.stage_inputs_capture import StageInputsCapture
 from gptqmodel.models.base import BaseQModel
+from gptqmodel.utils.load_policy import PlacementConfig
 
 
 class TwoStackModel(nn.Module):
@@ -44,7 +45,7 @@ def capture_inputs(device, *, balanced=False):
     wrapper.checkpoint_source = None
     wrapper._checkpoint_source_lock = threading.RLock()
     wrapper.quantize_config = QuantizeConfig(
-        bits=4, group_size=32, device=torch.device(device), offload_to_disk=False,
+        bits=4, group_size=32, placement=PlacementConfig(device=torch.device(device)), offload_to_disk=False,
         calibration_data_device="balanced" if balanced else None,
     )
     if balanced:

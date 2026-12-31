@@ -60,7 +60,7 @@ def test_kronq_tiny_model_quantize_save_reload(tmp_path, device):
         fisher_samples=1,
         dynamic={r"+:^model\.layers\.0\.self_attn\.q$": {"bits": 2}},
         offload_to_disk=False,
-        device=device,
+        placement=PlacementConfig(device=device),
     )
     model = GPTQModel.load(str(source_dir), quant=qcfg, dtypes=DtypeConfig(compute=torch.bfloat16))
     calibration = [
@@ -205,7 +205,7 @@ def test_kronq_alpha_zero_rotation_none_roundtrip(tmp_path):
         block_size=16,
         seed=3,
         offload_to_disk=False,
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
     )
     model = GPTQModel.load(str(source_dir), quant=qcfg, dtypes=DtypeConfig(compute=torch.bfloat16))
     calibration = [
