@@ -119,7 +119,10 @@ def _write_custom_checkpoint(tmp_path):
         "Path(os.environ['CLI_DOCTOR_EXECUTED']).write_text('yes')\n"
         "from transformers import PretrainedConfig\n\n"
         "class CustomConfig(PretrainedConfig):\n"
-        "    model_type = 'custom'\n"
+        "    model_type = 'custom'\n\n"
+        "    @classmethod\n"
+        "    def load(cls, src, **kwargs):\n"
+        "        return cls.from_pretrained(src, **kwargs)\n"
     )
     return tmp_path
 
@@ -133,7 +136,8 @@ def test_a_custom_config_is_not_executed_by_default(monkeypatch, tmp_path):
     checks = doctor._model_checks(str(model))
 
     assert checks[0].status == doctor.FAIL
-    assert "trust_remote_code" in checks[0].detail.lower()
+    assert "--trust-remote-code" in checks[0].detail
+    assert "GPTQ_BYPASS_SAFETY_CHECKS=1" in checks[0].detail
     assert not marker.exists()
 
 
@@ -153,6 +157,9 @@ def test_remote_code_needs_both_the_flag_and_the_repository_bypass(monkeypatch, 
     allowed = doctor._model_checks(str(model), trust_remote_code=True)
 
     assert not any(check.status == doctor.FAIL for check in allowed)
+    by_name = {check.name: check for check in allowed}
+    assert by_name["architectures"].detail == "Custom"
+    assert by_name["model_type"].detail == "custom"
     assert marker.exists()
 
 
