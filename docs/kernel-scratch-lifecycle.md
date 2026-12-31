@@ -1741,6 +1741,83 @@ bounded peak; `tests/test_qqq_activation_scratch.py` pins the portable leading-
 axis chunk path; `tests/kernels/test_qqq_torch_gpu_gemm.py` pins the module
 parity and the absence of the 32 MiB input copy.
 
+## QQQ portable prefill activation-code chunks
+
+`QQQTorchLinear.forward` quantized the entire activation batch before the fused
+portable Triton W4A8 GEMM.  That INT8 code plane grows with `M x K` and stays
+live beside the mandatory `M x N` output: at `M = 8192` and `K = 4096` it added
+32 MiB, while the `4096 x 14336` gate/up shape peaked at 256.03 MiB.
+
+Large prefills now quantize and multiply bounded leading-axis row chunks into
+one preallocated output.  Chunk rows are aligned to `qqq_gemm_tile`'s
+`block_m`; the code budget is 4M INT8 elements (4 MiB) and each chunk retains
+at least 16M output elements (32 MiB in BF16) so launch overhead is amortized.
+The code plane for each chunk is released before the next chunk is allocated.
+Decode and smaller batches stay on the single-call path.  Flattened row order
+is preserved for contiguous N-D inputs and non-contiguous 2-D/3-D views, so
+every output bit matches the unchunked path.
+
+```mermaid
+flowchart TD
+    subgraph OLD_QQQ["Before: full-batch activation codes"]
+        A0["activation A: M x K"] --> B0["dynamic_quant<br/>INT8 codes: M x K"]
+        B0 --> C0["qqq_gemm fused Triton<br/>one launch for all rows"]
+        P0["packed weight and scales"] --> C0
+        C0 --> D0["output D: M x N"]
+    end
+```
+
+```mermaid
+flowchart TD
+    subgraph NEW_QQQ["After: bounded leading-axis row chunks"]
+        A1["activation A"] --> B1{"_gpu_activation_chunk_rows()"}
+        B1 -- "None: existing single-call path" --> Z1["dynamic_quant whole A<br/>qqq_gemm once"]
+        B1 -- "chunk rows" --> C1["leading-axis row slice"]
+        C1 --> D1["dynamic_quant<br/>INT8 codes: chunk x K"]
+        D1 --> E1["qqq_gemm into D row slice"]
+        P1["packed weight and scales<br/>built once"] --> E1
+        E1 --> F1{"more rows?"}
+        F1 -- "Yes" --> C1
+        F1 -- "No" --> G1["output D: M x N"]
+        Z1 --> G1
+        D1 -. "released before next chunk" .-> C1
+    end
+```
+
+Measured with `scripts/bench_qqq_portable_code_scratch.py` on an idle RTX 4090
+(SM89, `torch 2.15.0+cu132`, Triton 3.9.0), BF16 grouped `g128`, alternating
+order, 12 rounds of 12 calls.  The baseline arm reproduces the pre-change
+full-row forward in the same process.  CUDA peaks are
+`torch.cuda.max_memory_allocated` deltas above the caller's input; the
+`scripts/bench_ab.py --self-check` A/A control reported 1.00x with a 3.0% noise
+floor.
+
+| K x N | M | Peak before (MiB) | Peak after (MiB) | Saved (MiB) | Median before (µs) | Median after (µs) | Verdict |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| 4096 x 4096 | 1 | 0.01 | 0.01 | 0.00 | 99.4 | 101.3 | within noise |
+| 4096 x 4096 | 16 | 0.19 | 0.19 | 0.00 | 97.0 | 99.3 | within noise |
+| 4096 x 4096 | 512 | 6.00 | 6.00 | 0.00 | 253.2 | 255.4 | within noise |
+| 4096 x 4096 | 2048 | 24.01 | 24.01 | 0.00 | 813.0 | 820.7 | within noise |
+| 4096 x 4096 | 4096 | 48.02 | 48.02 | 0.00 | 1602.0 | 1621.1 | within noise |
+| 4096 x 4096 | 8192 | 96.03 | 80.02 | 16.02 | 3214.6 | 3209.0 | within noise |
+| 4096 x 14336 | 1 | 0.03 | 0.03 | 0.00 | 118.4 | 121.1 | within noise |
+| 4096 x 14336 | 16 | 0.50 | 0.50 | 0.00 | 113.9 | 117.3 | within noise |
+| 4096 x 14336 | 512 | 16.00 | 16.00 | 0.00 | 724.6 | 725.9 | within noise |
+| 4096 x 14336 | 2048 | 64.01 | 60.63 | 3.38 | 2772.0 | 2838.4 | within noise |
+| 4096 x 14336 | 4096 | 128.02 | 116.63 | 11.39 | 5499.6 | 5575.5 | within noise |
+| 4096 x 14336 | 8192 | 256.03 | 228.63 | 27.40 | 11025.1 | 11199.5 | within noise |
+
+The `4096 x 4096` per-channel variant measured the same 96.03 -> 80.02 MiB
+prefill peak at `M = 8192` (2089.6 -> 2094.4 µs, within noise); its decode
+`M = 16` run stayed within the 3.0% noise floor (79.3 -> 81.4 µs, 0.97x).
+`tests/kernels/test_qqq_portable_prefill_scratch.py` pins the peak bound
+(the pre-change tree fails at 96.03 MiB against the 84 MiB limit), bitwise
+parity with the full-row path, the independent integer/FP64 oracle,
+non-contiguous 3-D row order, and compiled eager parity.  `M <= 512` keeps
+the single-call path on both shapes, and `M = 2048` stays single-call on the
+4096-wide output, so decode and smaller batches do not pay chunk-launch
+overhead.
+
 ## QQQ Torch fallback weight plane
 
 `QQQTorchLinear._int8_weight_for_forward` builds the transient INT8 weight plane
