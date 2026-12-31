@@ -940,18 +940,8 @@ void marlin_mm(const void* A, const void* B, void* C, void* C_tmp, void* b_bias,
 
   int* locks = (int*)workspace;
 
+  const bool permute_a = has_act_order;
   if (has_act_order) {
-    // Permute A columns
-    int permute_blocks = min(sms, max(prob_m, 1));
-    int block_rows = div_ceil(prob_m, permute_blocks);
-    // avoid ">>>" being formatted to "> > >"
-    // clang-format off
-    cutlass_permute_cols_kernel<<<permute_blocks, default_threads, 0, stream>>>(
-        A_ptr, perm_ptr, a_tmp_ptr, prob_m, prob_k, lda, block_rows);
-    // clang-format on
-    A_ptr = a_tmp_ptr;
-    lda = prob_k;
-
     // If we have a full K, then we can run the non-act-order version of Marlin
     // (since the weight rows are reordered by increasing group ids, and by
     // having a full K, we have full original groups)
@@ -1010,6 +1000,14 @@ void marlin_mm(const void* A, const void* B, void* C, void* C_tmp, void* b_bias,
 
     int par_count = rest_m / (attempt_thread_m_blocks * 16);
     if (par_count > max_par) par_count = max_par;
+    if (permute_a) {
+      // The bounded permutation scratch holds one launch's rows.  The only
+      // exact-split overrides are 96 and 160 rows, below this cap.
+      const int cap_par =
+          static_cast<int>(marlin::MARLIN_MAX_PERMUTE_ROWS) /
+          (attempt_thread_m_blocks * 16);
+      if (cap_par > 0 && par_count > cap_par) par_count = cap_par;
+    }
     int prob_m_split =
         par_count > 0 ? (par_count * (attempt_thread_m_blocks * 16)) : rest_m;
     if (force_exact_split) prob_m_split = rest_m;
@@ -1141,12 +1139,26 @@ void marlin_mm(const void* A, const void* B, void* C, void* C_tmp, void* b_bias,
     bool part_use_atomic_add =
         use_atomic_add && div_ceil(prob_m_split, 64) * prob_n <= 2048;
 
+    const int4* A_launch = A_ptr;
+    int lda_launch = lda;
+    if (permute_a) {
+      // Permute only this launch's rows into the bounded scratch buffer.
+      int permute_blocks = min(sms, max(prob_m_split, 1));
+      int block_rows = div_ceil(prob_m_split, permute_blocks);
+      // avoid ">>>" being formatted to "> > >"
+      // clang-format off
+      cutlass_permute_cols_kernel<<<permute_blocks, default_threads, 0, stream>>>(
+          A_ptr, perm_ptr, a_tmp_ptr, prob_m_split, prob_k, lda, block_rows);
+      // clang-format on
+      A_launch = a_tmp_ptr;
+      lda_launch = prob_k;
+    }
     // avoid ">>>" being formatted to "> > >"
     // clang-format off
     kernel<<<blocks, num_threads, max_shared_mem_new, stream>>>(
-        A_ptr, B_ptr, C_ptr, C_tmp_ptr, bias_ptr, s_ptr, s2_ptr, zp_ptr,
+        A_launch, B_ptr, C_ptr, C_tmp_ptr, bias_ptr, s_ptr, s2_ptr, zp_ptr,
         g_idx_ptr, num_groups,
-        prob_m_split, prob_n, prob_k, lda, locks, has_bias, part_use_atomic_add,
+        prob_m_split, prob_n, prob_k, lda_launch, locks, has_bias, part_use_atomic_add,
         use_fp32_reduce, max_shared_mem_new, bias_logical_n, bias_is_fp32);
     // clang-format on
 

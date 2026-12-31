@@ -5483,6 +5483,117 @@ tests are bitwise identical and remain within `2e-3` of the FP64 oracle.
 | Runtime contract | `SUPPORTS_GRAPH_CAPTURE` unchanged; dispatch is shape/architecture static and has no host sync. No new environment switch or global state |
 | Selectability | `backend=BACKEND.MARLIN` with inexact FP32 scales; no opt-in switch. Compare against base commit `ad1f0f047` with `--baseline-root` |
 
+## Marlin activation-order permutation scratch
+
+Activation-order GPTQ Marlin (`has_act_order`, with `g_idx` and `perm`) must
+permute the activation columns before the GEMM. The old native path permuted
+the whole `M x K` activation into `a_tmp`, then ran the split-M GEMM loop on
+that full contiguous copy. `a_tmp` therefore scaled with the batch: 32 MiB at
+`M=4096, K=4096` FP16, 64 MiB at `M=8192, K=4096`, and 112 MiB at
+`M=4096, K=28672`. Batches at or below the 2048-row cap keep their size.
+
+The permutation now runs inside the existing GEMM launch loop. Each launch
+permutes only its own `prob_m_split` rows into `a_tmp`, with `prob_m_split`
+capped at `MARLIN_MAX_PERMUTE_ROWS = 2048` while `permute_a` is active. The
+launch reads `a_tmp` with `lda = K`; the source `A` pointer still advances by
+the caller's original row stride. Every chunk reuses the same bounded buffer
+on the same CUDA stream, so stream ordering keeps each permutation and its
+GEMM serialized without new synchronization. `marlin_scratch_sizes_checked`
+sizes `a_tmp` as `min(M, 2048) * K`. An explicit legacy full-size buffer stays
+valid because capacity validation is a lower bound. Non-permuting paths,
+`is_k_full` conversion, small-M launch geometry and arithmetic are unchanged.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Old: full-batch permutation"]
+        A1["A (M x K)"] --> P1["cutlass_permute_cols_kernel<br/>all M rows"]
+        P1 --> T1["a_tmp (M x K)"]
+        T1 --> G1["Marlin GEMM launches<br/>lda = K"]
+        G1 --> O1["output"]
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW["New: bounded per-launch permutation"]
+        A2["A (M x K, original stride)"] --> L2["split M into launches<br/>prob_m_split at most 2048"]
+        L2 --> P2["cutlass_permute_cols_kernel<br/>only this launch's rows"]
+        P2 --> T2["a_tmp (min(M, 2048) x K)"]
+        T2 --> G2["Marlin GEMM launch<br/>rows = prob_m_split"]
+        G2 --> O2["output rows"]
+        G2 -.->|"next chunk advances A by original lda"| L2
+    end
+```
+
+Measured on an idle RTX 4090 (128 SMs, SM 8.9, torch 2.15.0+cu132), 4-bit
+GPTQ with activation order, group size 32, FP32 reduction on, FP16. Peak
+delta is `torch.cuda.max_memory_allocated` minus baseline for one GEMM call
+including the output; scratch subtracts the output. Latency is the median
+GPU-event span of 10-call batches across 4 alternating baseline/candidate
+process rounds using
+[`scripts/bench_marlin_permute_scratch.py`](../scripts/bench_marlin_permute_scratch.py)
+against base `66505e16d`. The A/A control noise floor was 3.0%.
+
+| Layer (N x K) | M | Peak before | Peak after | Scratch before | Scratch after | Saved | Latency before | Latency after |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 4096 x 4096 | 1 | 1.02 MiB | 1.02 MiB | 1.01 MiB | 1.01 MiB | 0.00 MiB | 0.0130 ms | 0.0131 ms |
+| 4096 x 4096 | 8 | 1.12 MiB | 1.12 MiB | 1.06 MiB | 1.06 MiB | 0.00 MiB | 0.0129 ms | 0.0132 ms |
+| 4096 x 4096 | 16 | 1.25 MiB | 1.25 MiB | 1.12 MiB | 1.12 MiB | 0.00 MiB | 0.0132 ms | 0.0132 ms |
+| 4096 x 4096 | 2048 | 40.00 MiB | 40.00 MiB | 24.00 MiB | 24.00 MiB | 0.00 MiB | 0.9084 ms | 0.9081 ms |
+| 4096 x 4096 | 2049 | 40.02 MiB | 40.01 MiB | 24.01 MiB | 24.00 MiB | 0.01 MiB | 0.9157 ms | 0.9174 ms |
+| 4096 x 4096 | 4096 | 72.00 MiB | 56.00 MiB | 40.00 MiB | 24.00 MiB | 16.00 MiB | 1.8369 ms | 1.8304 ms |
+| 4096 x 4096 | 8192 | 136.00 MiB | 88.00 MiB | 72.00 MiB | 24.00 MiB | 48.00 MiB | 3.4149 ms | 3.4056 ms |
+| 11008 x 4096 | 2048 | 67.00 MiB | 67.00 MiB | 24.00 MiB | 24.00 MiB | 0.00 MiB | 2.2624 ms | 2.2533 ms |
+| 11008 x 4096 | 8192 | 244.00 MiB | 196.00 MiB | 72.00 MiB | 24.00 MiB | 48.00 MiB | 9.0722 ms | 9.0528 ms |
+| 4096 x 14336 | 2048 | 80.00 MiB | 80.00 MiB | 64.00 MiB | 64.00 MiB | 0.00 MiB | 2.9284 ms | 2.9320 ms |
+| 4096 x 14336 | 4096 | 152.00 MiB | 96.00 MiB | 120.00 MiB | 64.00 MiB | 56.00 MiB | 5.8800 ms | 5.8672 ms |
+
+Every FP16 row is within its 3.0% to 3.4% noise floor. BF16 repeats the same
+memory savings with latency ratios 0.998 to 1.012 inside 3.0% to 4.1% noise.
+On an RTX 5090 (SM 12.0, 170 SMs), the same FP16 matrix repeats the savings
+with ratios 0.991 to 1.007 inside 3.0% to 3.1% noise. Decode rows `M <= 16`
+and batches at or below the `M = 2048` cap keep their previous scratch and
+are unchanged.
+
+The regression is pinned by
+[`test_marlin_permute_scratch.py`](../tests/kernels/test_marlin_permute_scratch.py)
+and the updated shared C++ sizing check in
+[`test_marlin_scratch_capacity.py`](../tests/test_marlin_scratch_capacity.py).
+On unmodified base `66505e16d`, the peak assertion fails at
+`33,560,576 <= 25,170,016` bytes for FP16 `M=4097, K=2048, N=1024` on the RTX
+4090, and the capacity assertion reports `524,544 != 524,288` elements at
+`M=2049, K=256`; the compiled helper test also fails its capped-capacity
+assertion. After the change the new and updated nodes pass (`19 passed`),
+and the targeted Marlin family passes (`137 passed` with two visible GPUs).
+The tests cover FP16/BF16, 4/8-bit, odd M, `is_k_full=False`, bitwise parity
+against legacy full-size scratch, an independent FP64 dense oracle within
+`2e-3`, and multi-chunk CUDA graph replay.
+
+Reproduce with:
+
+```bash
+CUDA_VISIBLE_DEVICES=0 /root/venv/bin/python \
+    scripts/bench_marlin_permute_scratch.py \
+    --baseline-root ../marlin_base --dtype fp16
+CUDA_VISIBLE_DEVICES=0 /root/venv/bin/python \
+    scripts/bench_marlin_permute_scratch.py --self-check
+```
+
+### Kernel contract
+
+| Field | Value |
+| --- | --- |
+| Operation | Activation-order GPTQ Marlin column permutation of `A` before the FP32-accumulating GEMM; no math or epilogue change |
+| Regimes | Activation-order 4/8-bit GPTQ. Decode `M <= 16` and prefill up to `M=8192`; tested `N` 4096/11008, `K` 2048/4096/14336; FP16 and BF16 |
+| Dispatch domain | `has_act_order` with `g_idx` and `perm`; `permute_a` remains true when `is_k_full` clears the act-order flag; each launch capped at 2048 rows; non-act-order and AWQ-Marlin paths unchanged |
+| Layouts | Input `A` keeps its caller row stride; `a_tmp` is contiguous `min(M, 2048) * K` activation dtype; `perm` length `K`; outputs unchanged |
+| Numerics | Bitwise identical to the legacy full-`M` permutation and explicit full-size `a_tmp`; within `2e-3` of the independent FP64 dense oracle for FP16/BF16 |
+| Determinism | Fixed row chunking and original column permutation; repeated calls are bitwise identical |
+| Arch coverage | RTX 4090 (SM 8.9) FP16/BF16 and RTX 5090 (SM 12.0) FP16 run; other supported architectures were not executed here |
+| Resources | `a_tmp` bounded by 2048 rows (16 MiB at K=4096 for FP16/BF16); reduction `c_tmp` unchanged; no retained scratch |
+| Runtime contract | Same CUDA stream; graph capture/replay over multiple chunks passes; no host sync or environment switch |
+| Selectability | Default path; caller-owned full-size `a_tmp` remains accepted for legacy callers. Compare against base `66505e16d` with `--baseline-root` |
+
 ## GPU linear algebra scratch
 
 The native CUDA/HIP Cholesky inverse and one-sided Jacobi SVD allocate only
@@ -17407,6 +17518,10 @@ Audited without code changes:
   into bounded row chunks and releases each padding/permutation staging tensor
   before allocating the next; only the final packed weights, scales and zero
   points are retained.
+- Marlin activation-order forward permutes only each GEMM launch's rows (at
+  most 2048) into one bounded `a_tmp` reused on the same stream instead of
+  staging the full `M x K` plane; see [Marlin activation-order permutation
+  scratch](#marlin-activation-order-permutation-scratch).
 - Marlin and AWQ-Marlin scale-fallback forwards keep the Ada `M <= 64` 32 MiB
   tile, add a 48 MiB GPTQ tile for Ada `M` 65..128 and Blackwell `M` 1..128,
   and add a 64 MiB AWQ Blackwell tile for `M` 1..32, all gated on a full FP32
