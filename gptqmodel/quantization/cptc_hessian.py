@@ -52,7 +52,13 @@ def _chunked_vector_norm(tensor, dim, budget):
     return out
 
 
-def _retains_column_energy(rows, projected, gram_sqrt):
+def _retains_column_energy(rows, projected, gram, gram_rows):
+    # A zero norm bound is trustworthy only for genuinely zero rows. Tiny
+    # BF16 values can lose their entire squared norm in the FP32 token Gram.
+    diagonal = gram.diagonal()
+    reliable = ((diagonal >= torch.finfo(gram.dtype).tiny) | ~gram_rows.any(dim=1)).all()
+    gram_sqrt = diagonal.sqrt()
+
     # The diagonal of the reassociated sketch is the squared gradient
     # norm for each feature. Compare it to an unsigned Cauchy-Schwarz
     # bound so signal in other features cannot hide a lost direction.
@@ -77,7 +83,7 @@ def _retains_column_energy(rows, projected, gram_sqrt):
         torch.abs(chunk_rows, out=buf)
         buf.mul_(gram_sqrt[:, None])
         bound[start:stop] = buf.sum(dim=0).square()
-    return ((bound == 0) | (energy > eps * bound)).all()
+    return reliable & ((bound == 0) | (energy > eps * bound)).all()
 
 
 def _retains_direct_energy(weight_gradient, input_norms, output_norms):
@@ -133,10 +139,10 @@ def _add_gram_gradient(sketch, x, dy):
     x_gram = x @ x.T
     dy_gram = dy @ dy.T
     input_projection = dy_gram @ x
-    if not _retains_column_energy(x, input_projection, dy_gram.diagonal().sqrt()):
+    if not _retains_column_energy(x, input_projection, dy_gram, dy):
         return False
     output_projection = x_gram @ dy
-    if not _retains_column_energy(dy, output_projection, x_gram.diagonal().sqrt()):
+    if not _retains_column_energy(dy, output_projection, x_gram, x):
         return False
     sketch.input.addmm_(x.T, input_projection)
     sketch.output.addmm_(dy.T, output_projection)
