@@ -485,10 +485,10 @@ class _EndpointState:
 class OpenAiServer:
     def __init__(self, model, api_key: str = None, allowed_hosts: list = None,
                  batching: BatchingConfig | None = None, kv: KVCacheConfig | None = None,
-                 max_concurrent: int | None = None, queue_size: int = DEFAULT_QUEUE_SIZE):
-        config = ServeConfig(batching=batching, kv=kv, max_concurrent=max_concurrent, queue_size=queue_size)
+                 concurrency: int | None = None, queue_size: int = DEFAULT_QUEUE_SIZE):
+        config = ServeConfig(batching=batching, kv=kv, concurrency=concurrency, queue_size=queue_size)
         batching = config.batching
-        capacity = max_concurrent or (batching.max_batch_size if batching else 1)
+        capacity = concurrency or (batching.max_batch_size if batching else 1)
         self.uvicorn_server = None
         self.app = FastAPI()
         self.model = model

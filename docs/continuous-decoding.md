@@ -87,7 +87,7 @@ whole-page matches only.
 
 ### HTTP concurrency and queue limits
 
-`model.serve(ServeConfig(max_concurrent=4, queue_size=8))` enables continuous
+`model.serve(ServeConfig(concurrency=4, queue_size=8))` enables continuous
 batching. It admits up to four simultaneous chat requests and holds eight
 additional requests in arrival order before tokenization. A new request when
 all twelve slots are occupied receives HTTP 429 with `Retry-After: 1`. Wait at
@@ -96,12 +96,12 @@ on completion or error. Shutdown rejects queued requests with HTTP 503.
 
 | Setting | Default | Meaning |
 | --- | --- | --- |
-| `max_concurrent` | Batch size when batching is set, otherwise one serial request | Positive integer. Setting it alone creates a batch policy of that size. With an explicit batch policy it cannot exceed `max_batch_size`. |
+| `concurrency` | Batch size when batching is set, otherwise one serial request | Positive integer. Setting it alone creates a batch policy of that size. With an explicit batch policy it cannot exceed `max_batch_size`. |
 | `queue_size` | 64 | Additional waiting chat requests per server. Set zero to reject overflow immediately. |
 
 The HTTP limits do not apply to direct calls to `continuous_batcher()`.
 Native continuous batching requires a supported resident model and greedy
-decoding. For sampled generation, omit both `max_concurrent` and `batching`.
+decoding. For sampled generation, omit both `concurrency` and `batching`.
 
 ### Batch limits
 

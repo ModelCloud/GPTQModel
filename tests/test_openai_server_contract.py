@@ -950,7 +950,7 @@ def test_continuous_chat_routes_and_releases_worker(model, encoder_decoder):
 
 @pytest.mark.parametrize("field,value", [
     ("queue_size", -1), ("queue_size", True), ("queue_size", 1.5),
-    ("max_concurrent", 0), ("max_concurrent", False), ("max_concurrent", 1.5),
+    ("concurrency", 0), ("concurrency", False), ("concurrency", 1.5),
 ])
 def test_serve_admission_limits_are_integers(field, value):
     from gptqmodel import ServeConfig
@@ -974,7 +974,7 @@ def test_tiny_llama_cb_backpressure(monkeypatch):
     native.continuous_batcher = BaseQModel.continuous_batcher.__get__(native)
     native.continuous_dispatch = BaseQModel.continuous_dispatch.__get__(native)
     monkeypatch.setattr(OpenAiServer, "start", lambda self, **kw: None)
-    BaseQModel.serve(native, ServeConfig(max_concurrent=2, queue_size=2))
+    BaseQModel.serve(native, ServeConfig(concurrency=2, queue_size=2))
     server = native.server
     state = server._endpoint_state
     dispatcher = state.batcher.dispatcher
@@ -1052,8 +1052,8 @@ def test_admission_limit_defaults_to_dispatch_size(model):
     from gptqmodel import BatchingConfig, ServeConfig
 
     limits = BatchingConfig(max_batch_size=2)
-    with pytest.raises(ValueError, match="max_concurrent"):
-        ServeConfig(max_concurrent=3, batching=limits)
+    with pytest.raises(ValueError, match="concurrency"):
+        ServeConfig(concurrency=3, batching=limits)
     model.continuous_batcher = Mock()
     server = OpenAiServer(model, batching=limits, queue_size=0)
     admission = server._endpoint_state.admission

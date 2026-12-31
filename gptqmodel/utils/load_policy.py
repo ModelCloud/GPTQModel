@@ -49,7 +49,7 @@ def validate_serve_mode(mode: str) -> None:
 class ServeConfig:
     """HTTP limits count active requests and additional FIFO waiters separately.
 
-    max_concurrent enables continuous batching when supplied on its own.
+    concurrency enables continuous batching when supplied on its own.
     Existing batch policies supply the default concurrency limit.
     """
 
@@ -58,7 +58,7 @@ class ServeConfig:
     mode: Literal["sync", "async"] = "async"
     api_key: str | list[str] | None = field(default=None, repr=False)
     allowed_hosts: list[str] | None = None
-    max_concurrent: int | None = None
+    concurrency: int | None = None
     queue_size: int = DEFAULT_QUEUE_SIZE
     batching: BatchingConfig | None = None
     kv: KVCacheConfig | None = None
@@ -83,15 +83,15 @@ class ServeConfig:
                 raise ValueError(f"ServeConfig.{name} cannot contain blank strings")
         if type(self.queue_size) is not int or self.queue_size < 0:
             raise ValueError("ServeConfig.queue_size must be a nonnegative integer")
-        if self.max_concurrent is not None:
-            if type(self.max_concurrent) is not int or self.max_concurrent < 1:
-                raise ValueError("ServeConfig.max_concurrent must be a positive integer")
+        if self.concurrency is not None:
+            if type(self.concurrency) is not int or self.concurrency < 1:
+                raise ValueError("ServeConfig.concurrency must be a positive integer")
             if self.batching is None:
-                object.__setattr__(self, "batching", BatchingConfig(max_batch_size=self.max_concurrent))
+                object.__setattr__(self, "batching", BatchingConfig(max_batch_size=self.concurrency))
         if self.batching is not None:
             capacity = dispatch_batch_size(self.batching)
-            if self.max_concurrent is not None and self.max_concurrent > capacity:
-                raise ValueError("ServeConfig.max_concurrent exceeds batching.max_batch_size")
+            if self.concurrency is not None and self.concurrency > capacity:
+                raise ValueError("ServeConfig.concurrency exceeds batching.max_batch_size")
         if self.kv is not None:
             if not isinstance(self.kv, KVCacheConfig):
                 raise TypeError("ServeConfig.kv must be a KVCacheConfig")
