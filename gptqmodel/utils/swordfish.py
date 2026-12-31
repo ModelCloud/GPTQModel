@@ -153,6 +153,7 @@ _SWORDFISH_TORCH_OPS_EXTENSION = TorchOpsJitExtension(
     namespace=_SWORDFISH_OPS_NAMESPACE,
     required_ops=(
         "swordfish_prepack_B",
+        "swordfish_prepack_awq_B",
         "swordfish_mm",
         "swordfish_dequant_dense",
         "swordfish_moe_mm",
@@ -337,6 +338,17 @@ def swordfish_prepack_B(
     )
 
 
+def swordfish_prepack_awq_B(
+    b_q_weight: torch.Tensor,
+    size_k: int,
+    size_n: int,
+    num_bits: int = 4,
+) -> torch.Tensor:
+    return _extension_api().op("swordfish", "swordfish_prepack_awq_B")(
+        b_q_weight, size_k, size_n, num_bits
+    )
+
+
 def swordfish_mm(
     a: torch.Tensor,
     b_packed: torch.Tensor,
@@ -501,6 +513,7 @@ __all__ = [
     "swordfish_mm",
     "swordfish_moe_mm",
     "swordfish_prepack_B",
+    "swordfish_prepack_awq_B",
     "swordfish_prefill_mm",
     "swordfish_runtime_available",
     "swordfish_runtime_error",

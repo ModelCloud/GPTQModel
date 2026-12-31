@@ -18,6 +18,9 @@ STABLE_TORCH_LIBRARY_FRAGMENT(gptqmodel_swordfish, ops) {
   ops.def(
       "swordfish_prepack_B(Tensor b_q_weight, Tensor? perm, SymInt size_k, "
       "SymInt size_n, int num_bits) -> Tensor");
+  ops.def(
+      "swordfish_prepack_awq_B(Tensor b_q_weight, SymInt size_k, "
+      "SymInt size_n, int num_bits) -> Tensor");
 
   // w4a16/w8a16 decode GEMM over the Swordfish ABI v1 packed weight.
   // Activations are expected to already be in the group-sorted order that
