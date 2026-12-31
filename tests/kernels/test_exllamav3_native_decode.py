@@ -334,3 +334,16 @@ def test_bf16_checkpoint_product_exceeds_fp32(native, cancel):
     assert torch.isfinite(actual).all()
     torch.testing.assert_close(actual, expected.bfloat16(), rtol=2e-3, atol=2e-3)
     assert layer._torch_inner is None
+
+
+@torch.inference_mode()
+def test_prefill_tail_does_not_switch_to_int8_decode(native):
+    # With a 64-row scratch limit, 63 full tiles would leave a single row.
+    m, k, n, bits = 4033, 512, 65536, 3
+    weights = _packed_projection(k, n, bits)
+    x = _input(m, k, seed=13)
+    x[-1].copy_(x[0])
+    result = torch.empty((m, n), device=x.device, dtype=torch.float16)
+    path = native(*weights, bits, None, False, True, x, result, False, 2, True)
+    torch.testing.assert_close(result[0], result[-1], rtol=0, atol=0)
+    assert 1 <= path <= 7

@@ -215,7 +215,7 @@ def _reference_stage2(weight, hessian, scales, zeros, group_of_column, *, bits, 
 
 
 def _config(**kwargs):
-    kwargs.setdefault("offload_to_disk", False)
+    kwargs.setdefault("offload", OffloadConfig(enabled=False))
     return TSGOConfig(**kwargs)
 
 

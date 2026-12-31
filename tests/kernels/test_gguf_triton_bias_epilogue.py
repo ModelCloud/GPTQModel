@@ -192,3 +192,14 @@ def test_empty_input_does_not_launch_triton(shape):
 
     with pytest.raises(RuntimeError, match="only supports CUDA/ROCm inference"):
         module(torch.empty(shape, dtype=torch.float16))
+
+
+@requires_gpu
+@pytest.mark.cuda
+@pytest.mark.parametrize("shape", [(0, 256), (2, 0, 256)])
+def test_empty_input_preserves_trainable_bias_gradient(shape):
+    _, module = _packed_pair("q4_k", 256)
+    module.bias.requires_grad_()
+    result = module(torch.empty(shape, device="cuda", dtype=torch.float16))
+    result.sum().backward()
+    assert torch.equal(module.bias.grad, torch.zeros_like(module.bias))

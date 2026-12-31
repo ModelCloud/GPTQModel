@@ -278,3 +278,11 @@ def test_nested_assets_and_packed_decoder_round_trip(tmp_path, nested_checkpoint
     result = packed.generate(**inputs, max_new_tokens=2, do_sample=False, return_dict_in_generate=True, output_scores=True)
     assert all(torch.isfinite(scores).all() for scores in result.scores)
     assert torch.equal(result.sequences[:, :inputs.input_ids.size(1)], inputs.input_ids)
+
+
+def test_audio_norm_checkpoint_alias():
+    prefix = "model.audio_tower.layers.0."
+    for suffix in ("bias", "weight"):
+        name = prefix + "post_attn_layernorm." + suffix
+        assert checkpoint_key(prefix + "post_attention_layernorm." + suffix) == name
+        assert checkpoint_key(name) == name

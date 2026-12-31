@@ -746,3 +746,20 @@ def test_gptvq_task_quantize_fallback_free_and_conv1d():
     conv_result, _, conv_loss = conv_task.quantize()
     assert conv_result.quantized_weight.shape == (8, 256)
     assert math.isfinite(conv_loss)
+
+
+@pytest.mark.parametrize("dtype,count", [(torch.uint8, 256), (torch.int8, 128)])
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+def test_weighted_mean_update_compact_assignment_boundary(dtype, count, device):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("CUDA unavailable")
+    indices = torch.tensor([0, count - 1, 0], dtype=dtype, device=device)
+    vectors = torch.tensor([[1.0, 4.0], [3.0, 8.0], [5.0, 6.0]], device=device)
+    weights = torch.ones_like(vectors)
+    actual = gptvq_weighted_mean_update(vectors, indices, weights, n_centroids=count)
+    expected = vectors.new_zeros(count, 2)
+    expected[0] = (vectors[0] + vectors[2]) / 2
+    expected[-1] = vectors[1]
+    assert torch.equal(actual, expected)
+    with pytest.raises(ValueError, match="out of range"):
+        gptvq_weighted_mean_update(vectors, indices, weights, n_centroids=count - 1)

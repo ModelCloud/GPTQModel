@@ -132,7 +132,7 @@ def linalg_dispatch(name: str, *args, **kwargs):
     result = try_gpu(name, *args, **kwargs)
     if result is not None:
         return result
-    if name == "vector_norm":
+    if name == "vector_norm" and args:
         from ._gpu_vector_norm import vector_norm_fallback
 
         fallback = vector_norm_fallback(*args, **kwargs)

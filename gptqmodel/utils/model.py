@@ -2585,7 +2585,25 @@ def simple_dispatch_model(model, placement, *, offload_dir: Optional[str] = None
     if len(cpu_offload_group) > 1:
         get_module_by_name_suffix(model, cpu_offload_group[0][0])._hf_hook.prev_module_hook = prev_hook
 
-    for name, target in entries.items():
+    # A tensor placement moves the weight but cannot align forward inputs.
+    # Give a fully resident linear its own execution hook when its weight
+    # rule differs from the enclosing module. Keep the published tensor map.
+    execution_entries = entries.copy()
+    for path, target in entries.items():
+        if target.offloaded or not path.endswith(".weight"):
+            continue
+        owner = path.removesuffix(".weight")
+        module = module_names.get(owner)
+        if type(module) is not nn.Linear or owner in resident_cpu_modules:
+            continue
+        parent = entries.get(_entry_for_parameter(entries, owner))
+        if parent is not None and (parent.offloaded or parent == target):
+            continue
+        if module.bias is not None and entries.get(_entry_for_parameter(entries, f"{owner}.bias")) != target:
+            continue
+        execution_entries[owner] = target
+
+    for name, target in execution_entries.items():
         if name == "" or target.on_disk:
             continue
         module = module_names.get(name)
@@ -2600,7 +2618,7 @@ def simple_dispatch_model(model, placement, *, offload_dir: Optional[str] = None
         if device.type == "cpu" and name in resident_cpu_modules:
             continue
         has_other_device_child = any(
-            child_name.startswith(f"{name}.") and child_target != entries[name]
+            child_name.startswith(f"{name}.") and child_target != target
             for child_name, child_target in entries.items()
         )
         # A mixed-device child means the parent hook may move inputs, but not descendants.
