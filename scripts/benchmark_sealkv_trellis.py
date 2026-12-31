@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 import torch
 
-from gptqmodel.utils import sealkv_cuda
+from gptqmodel.utils import sealkv_cuda, sealkv_trellis
 from gptqmodel_torch.kv_codec import _codec_tables
 
 
@@ -22,10 +22,10 @@ def compare(rows, bits, book):
         order = ("native", "persistent")
         for name in (order if iteration % 2 == 0 else reversed(order)):
             bounds = (1, count) if name == "native" else (1, 0)
-            with patch.object(sealkv_cuda, "_native_encode_range", lambda *_: bounds):
+            with patch.object(sealkv_trellis, "_native_encode_range", lambda *_: bounds):
                 start.record()
                 for _ in range(4):
-                    result = sealkv_cuda.encode(rows, bits, book)
+                    result = sealkv_trellis.encode(rows, bits, book)
                 end.record()
                 end.synchronize()
             if iteration == 0:
@@ -46,7 +46,7 @@ def main():
     args = parser.parse_args()
     if min(args.rows) < 1:
         parser.error("row counts must be positive")
-    if not torch.cuda.is_available() or sealkv_cuda.driver is None:
+    if not torch.cuda.is_available() or sealkv_trellis.driver is None:
         parser.error("requires NVIDIA CUDA and CUDA bindings")
     book = _codec_tables(args.width, 0, "cptc")[1].cuda()
     if not sealkv_cuda.supported(book.new_empty(args.width)):

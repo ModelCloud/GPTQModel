@@ -1642,20 +1642,20 @@ def test_cuda_codec_matches_torch(bits, width, dtype, codebook):
 @pytest.mark.parametrize("width", [8, 16, 32, 64, 128, 256])
 @pytest.mark.parametrize("bits", [2, 3, 4])
 def test_standalone_trellis_without_triton(width, bits, monkeypatch):
-    from gptqmodel.utils import sealkv_cuda
+    from gptqmodel.utils import sealkv_trellis
     from gptqmodel_torch.kv_codec import _codec_tables, _encode
 
-    monkeypatch.setattr(sealkv_cuda, "tl", None)
+    monkeypatch.setattr(sealkv_trellis, "_persistent_available", lambda: False)
     rows = torch.randn(2, 5, width * 2, device="cuda")[..., ::2]
-    if not sealkv_cuda.standalone_encode_supported(rows):
+    if not sealkv_trellis.standalone_encode_supported(rows):
         pytest.skip("requires native CUDA and SM80+")
     rows[0].zero_()
     _, book = _codec_tables(width, 0, "cptc")
     book = book.cuda()
     expected = _encode(rows, bits, book)
-    actual = sealkv_cuda.encode(rows, bits, book)
+    actual = sealkv_trellis.encode(rows, bits, book)
     assert torch.equal(actual, expected)
-    assert sealkv_cuda.encode(rows[:0], bits, book).shape == (0, 5, width * bits // 8)
+    assert sealkv_trellis.encode(rows[:0], bits, book).shape == (0, 5, width * bits // 8)
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
@@ -2809,27 +2809,27 @@ def test_sealkv_encode_pointer_cache_does_not_pin_scratch(monkeypatch):
 @pytest.mark.parametrize("width,rows", [(32, 4096), (64, 2304), (128, 512)])
 @pytest.mark.parametrize("bits", [2, 3, 4])
 def test_standalone_trellis_native_crossover(width, rows, bits, monkeypatch):
-    from gptqmodel.utils import sealkv_cuda
+    from gptqmodel.utils import sealkv_cuda, sealkv_trellis
     from gptqmodel_torch.kv_codec import _codec_tables
 
     x = torch.randn(rows, width, device="cuda")
-    if sealkv_cuda.driver is None or not sealkv_cuda.supported(x):
+    if sealkv_trellis.driver is None or not sealkv_cuda.supported(x):
         pytest.skip("requires SM80+, CUDA bindings and Triton")
     _, book = _codec_tables(width, 0, "cptc")
     book = book.cuda()
-    assert sealkv_cuda._NATIVE_ENCODE_MAX_ROWS[width] == rows
-    actual = sealkv_cuda.encode(x, bits, book)
-    monkeypatch.setattr(sealkv_cuda, "driver", None)
-    assert torch.equal(actual, sealkv_cuda.encode(x, bits, book))
+    assert sealkv_trellis._NATIVE_ENCODE_MAX_ROWS[width] == rows
+    actual = sealkv_trellis.encode(x, bits, book)
+    monkeypatch.setattr(sealkv_trellis, "driver", None)
+    assert torch.equal(actual, sealkv_trellis.encode(x, bits, book))
 
 
 @pytest.mark.skipif(not requires_nvidia_cuda(), reason="requires NVIDIA CUDA")
-@pytest.mark.parametrize("width,bits,limit", [(128, 2, 768), (128, 3, 768), (128, 4, 1024), (256, 4, 65536)])
+@pytest.mark.parametrize("width,bits,limit", [(128, 2, 768), (128, 3, 768), (128, 4, 1024), (256, 4, 1 << 20)])
 def test_wide_standalone_trellis_dispatch(width, bits, limit, monkeypatch):
-    from gptqmodel.utils import sealkv_cuda
+    from gptqmodel.utils import sealkv_cuda, sealkv_trellis
     from gptqmodel_torch.kv_codec import _codec_tables
 
-    if torch.cuda.get_device_capability() != (12, 1) or sealkv_cuda.driver is None or sealkv_cuda.tl is None:
+    if torch.cuda.get_device_capability() != (12, 1) or sealkv_trellis.driver is None or sealkv_cuda.tl is None:
         pytest.skip("requires GB10, CUDA bindings and the comparison encoder")
     _, book = _codec_tables(width, 0, "cptc")
     book = book.cuda()
@@ -2837,27 +2837,49 @@ def test_wide_standalone_trellis_dispatch(width, bits, limit, monkeypatch):
     x[::17].zero_()
     with monkeypatch.context() as m:
         m.setattr(sealkv_cuda, "_encode_kernel", None)
-        native = sealkv_cuda.encode(x[:-1], bits, book)
-    monkeypatch.setattr(sealkv_cuda, "_trellis_kernel", None)
-    persistent = sealkv_cuda.encode(x, bits, book)
+        native = sealkv_trellis.encode(x[:-1], bits, book)
+    monkeypatch.setattr(sealkv_trellis, "_trellis_kernel", None)
+    persistent = sealkv_trellis.encode(x, bits, book)
     assert torch.equal(native, persistent[:-1])
 
 
 @pytest.mark.skipif(not requires_nvidia_cuda(), reason="requires NVIDIA CUDA")
 @pytest.mark.parametrize("bits,lower,upper", [(2, 256, 576), (3, 192, 768)])
 def test_standalone_trellis_mid_batch_boundaries(bits, lower, upper, monkeypatch):
-    from gptqmodel.utils import sealkv_cuda
+    from gptqmodel.utils import sealkv_cuda, sealkv_trellis
     from gptqmodel_torch.kv_codec import _codec_tables
 
-    if torch.cuda.get_device_capability() != (12, 1) or sealkv_cuda.driver is None or sealkv_cuda.tl is None:
+    if torch.cuda.get_device_capability() != (12, 1) or sealkv_trellis.driver is None or sealkv_cuda.tl is None:
         pytest.skip("requires GB10, CUDA bindings and the comparison encoder")
     book = _codec_tables(256, 0, "cptc")[1].cuda()
     x = torch.randn(upper + 1, 256, device="cuda")
     x[::17].zero_()
     with monkeypatch.context() as m:
-        m.setattr(sealkv_cuda, "_trellis_kernel", None)
-        reference = sealkv_cuda.encode(x, bits, book)
-        assert torch.equal(sealkv_cuda.encode(x[:lower - 1], bits, book), reference[:lower - 1])
+        m.setattr(sealkv_trellis, "_trellis_kernel", None)
+        reference = sealkv_trellis.encode(x, bits, book)
+        assert torch.equal(sealkv_trellis.encode(x[:lower - 1], bits, book), reference[:lower - 1])
     monkeypatch.setattr(sealkv_cuda, "_encode_kernel", None)
     for rows in (lower, 384, upper):
-        assert torch.equal(sealkv_cuda.encode(x[:rows], bits, book), reference[:rows])
+        assert torch.equal(sealkv_trellis.encode(x[:rows], bits, book), reference[:rows])
+
+
+@pytest.mark.skipif(not requires_nvidia_cuda(), reason="requires NVIDIA CUDA")
+def test_engram_native_pack_does_not_import_fused_cache(monkeypatch):
+    import sys
+
+    from gptqmodel import utils
+    from gptqmodel.utils import sealkv_trellis
+    from gptqmodel.utils.engram import PackedEngramEmbedding
+    from gptqmodel_torch.kv_codec import _encode, _unrotate
+
+    rows = torch.randn(17, 128, device="cuda")
+    if sealkv_trellis.driver is None or not sealkv_trellis.standalone_encode_supported(rows):
+        pytest.skip("requires native CUDA and SM80+")
+    table = PackedEngramEmbedding(17, 128, 4, device=rows.device, dtype=torch.float32)
+    rotated = _unrotate(rows, table.signs)
+    scale = rotated.square().mean(-1, keepdim=True).sqrt() * 0.5
+    expected = _encode(rotated / scale, 4, table.book)
+    monkeypatch.delattr(utils, "sealkv_cuda", raising=False)
+    monkeypatch.setitem(sys.modules, "gptqmodel.utils.sealkv_cuda", None)
+    table.pack(rows, 16, rows.device)
+    assert torch.equal(table.codes, expected)
