@@ -3,6 +3,7 @@
 """Canonical geometry shared by typed model ports and their checkpoint adapters."""
 
 import logging
+import sys
 from copy import deepcopy
 from functools import wraps
 from inspect import getattr_static, signature
@@ -12,6 +13,16 @@ from .runtime import ConfigBase
 
 
 log = logging.getLogger(__name__)
+
+
+def _is_external_pretrained_config(value) -> bool:
+    """Return True for instantiated ``transformers.PreTrainedConfig`` objects without triggering lazy imports."""
+    if value is None or isinstance(value, (ConfigBase, dict)):
+        return False
+    config_utils = sys.modules.get("transformers.configuration_utils")
+    pretrained = getattr(config_utils, "PreTrainedConfig", None) if config_utils is not None else None
+    return isinstance(pretrained, type) and isinstance(value, pretrained)
+
 
 _CONFIG_READER_KWARGS = frozenset({
     "_configuration_file",
@@ -181,7 +192,7 @@ class ModelingConfig(ConfigBase):
     def _normalize_subconfigs(cls, options):
         for field, spec in (cls.sub_configs_defaults or {}).items():
             part = options.get(field)
-            if isinstance(part, ConfigBase) and not isinstance(part, ModelingConfig):
+            if (isinstance(part, ConfigBase) and not isinstance(part, ModelingConfig)) or _is_external_pretrained_config(part):
                 part = options[field] = part.to_dict()
             if isinstance(part, dict):
                 model_type = part.get("model_type")
@@ -244,7 +255,7 @@ class ModelingConfig(ConfigBase):
             if not isinstance(kwargs[key], dict):
                 continue
             saved = config_dict.get(key)
-            if isinstance(saved, ConfigBase):
+            if isinstance(saved, ConfigBase) or _is_external_pretrained_config(saved):
                 saved = saved.to_dict()
             if saved is None or isinstance(saved, dict):
                 original_child = {key: saved or {}}

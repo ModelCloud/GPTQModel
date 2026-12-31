@@ -241,6 +241,76 @@ def test_base_and_action_factories_accept_instantiated_subconfigs(tmp_path):
     assert isinstance(NativeForImageTextToText.load(tmp_path / "policy"), PI05ForConditionalGeneration)
 
 
+def test_pi05_config_preserves_owned_subconfigs_and_converts_transformers_nested_configs():
+    import subprocess
+    import sys
+
+    from gptqmodel.models.ports.configuration import ModelingConfig
+    from gptqmodel.models.ports.native.gemma.configuration_gemma import GemmaConfig
+    from gptqmodel.models.ports.pi05.configuration_pi05 import PI05VisionLanguageConfig
+
+    reference = ReferenceConfig(**tiny_config())
+    vlm = PI05VisionLanguageConfig(
+        text_config=reference.vlm_config.text_config,
+        vision_config=reference.vlm_config.vision_config,
+        image_token_id=reference.vlm_config.image_token_index,
+        projection_dim=reference.vlm_config.projection_dim,
+        hidden_size=reference.vlm_config.hidden_size,
+        vocab_size=reference.vlm_config.vocab_size,
+    )
+    assert type(vlm.text_config).__module__.startswith("gptqmodel.")
+    assert type(vlm.vision_config).__module__.startswith("gptqmodel.")
+    assert vlm.image_token_id == reference.vlm_config.image_token_index
+
+    dit = GemmaConfig(**reference.dit_config.to_dict())
+    owned = PI05Config(
+        vlm_config=vlm,
+        dit_config=dit,
+        max_action_dim=4,
+        chunk_size=3,
+        attn_implementation="eager",
+    )
+    assert owned.vlm_config is vlm
+    assert owned.dit_config is dit
+    assert owned.vlm_config._attn_implementation == "eager"
+    assert owned.dit_config._attn_implementation == "eager"
+
+    class _ParentWithDefaults(ModelingConfig):
+        model_type = "dummy_parent"
+        sub_configs_defaults = {"child": GemmaConfig}
+
+        def __init__(self, child=None, **kwargs):
+            self.child = GemmaConfig(**child) if isinstance(child, dict) else child
+            super().__init__(**kwargs)
+            self.derived_vocab = self.child.vocab_size
+
+    direct = _ParentWithDefaults(child=reference.dit_config)
+    assert type(direct.child) is GemmaConfig
+    assert direct.derived_vocab == reference.dit_config.vocab_size
+
+    overridden = _ParentWithDefaults.from_dict(
+        {"child": reference.dit_config},
+        child={"vocab_size": 99},
+    )
+    assert type(overridden.child) is GemmaConfig
+    assert overridden.child.vocab_size == 99
+    assert overridden.derived_vocab == 99
+
+    subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            (
+                "import sys, transformers; "
+                "from gptqmodel.models.ports.configuration import _is_external_pretrained_config; "
+                "assert not _is_external_pretrained_config({'a': 1}); "
+                "assert 'transformers.configuration_utils' not in sys.modules"
+            ),
+        ],
+        check=True,
+    )
+
+
 def test_sparse_and_default_subconfigs_reproduce_published_dimensions():
     for kwargs in (
         {},

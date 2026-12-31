@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-from ..configuration import ModelingConfig
+from ..configuration import ModelingConfig, _is_external_pretrained_config
 from ..native.gemma.configuration_gemma import GemmaConfig
 from ..native.siglip.configuration_siglip import SiglipVisionConfig
 from ..runtime import ConfigBase
@@ -9,7 +9,7 @@ from ..runtime import ConfigBase
 def _local_config(value, config_class):
     if isinstance(value, config_class):
         return value
-    if isinstance(value, ConfigBase):
+    if isinstance(value, ConfigBase) or _is_external_pretrained_config(value):
         value = value.to_dict()
     return config_class(**value)
 
