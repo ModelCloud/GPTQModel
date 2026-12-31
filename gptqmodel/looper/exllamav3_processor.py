@@ -18,7 +18,6 @@ import torch
 from torch.nn import Module
 from torch.nn.modules.conv import _ConvNd
 
-from gptqmodel.utils.load_policy import PlacementConfig
 from gptqmodel.quantization.config import OffloadConfig
 from gptqmodel_torch.conv1d import Conv1D
 
