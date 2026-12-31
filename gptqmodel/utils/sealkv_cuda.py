@@ -185,9 +185,9 @@ def _native_encode_range(device, width, bits):
     """Inclusive row counts where CUDA wins against the persistent encoder."""
     if width >= 128 and torch.cuda.get_device_capability(device) == (12, 1):
         if width == 128:
-            return 1, 768
+            return 1, 1024 if bits == 4 else 768
         if bits == 4:
-            return 1, 16384
+            return 1, 65536
         # At 2 and 3 bits the persistent encoder wins on tiny and large batches.
         return (256, 576) if bits == 2 else (192, 768)
     return 1, _NATIVE_ENCODE_MAX_ROWS[width]

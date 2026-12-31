@@ -309,18 +309,27 @@ boundary and resolves ties by lowest state. The payload remains exactly
 
 | GB10 input | Previous CUDA rows | Current CUDA rows |
 | --- | ---: | ---: |
-| Width 128, 2/3/4 bits | 1–768 | 1–768 |
-| Width 256, 4 bits | 1–16,384 | 1–16,384 |
-| Width 256, 2 bits | None | 256–576 |
-| Width 256, 3 bits | None | 192–768 |
+| Width 128, 2/3 bits | 1–768 | 1–768 |
+| Width 128, 4 bits | 1–768 | 1–1,024 |
+| Width 256, 4 bits | 1–16,384 | 1–65,536 |
+| Width 256, 2 bits | 256–576 | 256–576 |
+| Width 256, 3 bits | 192–768 | 192–768 |
 
 The ranges count flattened rows and include both endpoints. At width 256,
 the persistent encoder wins for small batches of 2-bit and 3-bit rows
 and recovers its advantage as batches grow. These ranges apply when both
-launchers are available. Other widths and
-architectures retain their previous limits. With CUDA bindings alone, native
+launchers are available. Other widths and architectures retain their previous limits. With CUDA bindings alone, native
 encoding handles every supported width. The fused cache encoder and attention
 paths are separate.
+
+The [standalone benchmark](../scripts/benchmark_sealkv_trellis.py) checks
+packed bytes and reports median CUDA event timings for both encoders.
+Run from the repository root with CUDA bindings and Triton installed.
+
+```bash
+PYTHONPATH=. python scripts/benchmark_sealkv_trellis.py --width 128 --rows 769 1024 1025
+PYTHONPATH=. python scripts/benchmark_sealkv_trellis.py --width 256 --rows 16385 32768 65536 65537
+```
 
 ```mermaid
 flowchart LR

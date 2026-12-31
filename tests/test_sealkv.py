@@ -2824,7 +2824,7 @@ def test_standalone_trellis_native_crossover(width, rows, bits, monkeypatch):
 
 
 @pytest.mark.skipif(not requires_nvidia_cuda(), reason="requires NVIDIA CUDA")
-@pytest.mark.parametrize("width,bits,limit", [(128, 2, 768), (128, 3, 768), (128, 4, 768), (256, 4, 16384)])
+@pytest.mark.parametrize("width,bits,limit", [(128, 2, 768), (128, 3, 768), (128, 4, 1024), (256, 4, 65536)])
 def test_wide_standalone_trellis_dispatch(width, bits, limit, monkeypatch):
     from gptqmodel.utils import sealkv_cuda
     from gptqmodel_torch.kv_codec import _codec_tables
