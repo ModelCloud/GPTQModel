@@ -828,3 +828,78 @@ def test_gptq_linear_empty_rows_and_columns(device):
     empty_layer = GPTQLinear(64, 0, 32, False).to(device)
     output = empty_layer(torch.zeros((2, 64), dtype=torch.float32, device=device))
     assert output.shape == (2, 0) and output.dtype == torch.float32
+
+
+@pytest.mark.parametrize("device", DEVICES)
+@pytest.mark.parametrize("bad_shape", [(2, 63), (2, 65), ()])
+def test_gptq_linear_zero_outputs_rejects_mismatched_input_width(device, bad_shape):
+    layer = GPTQLinear(64, 0, 32, True).to(device)
+    x = torch.ones(bad_shape, dtype=torch.float32, device=device)
+    with pytest.raises(ValueError, match="64"):
+        layer(x)
+
+
+@pytest.mark.parametrize("device", DEVICES)
+@pytest.mark.parametrize("bias,bias_requires_grad", [(False, False), (True, False), (True, True)])
+@pytest.mark.parametrize("x_requires_grad", [False, True])
+def test_gptq_linear_zero_outputs_preserves_autograd(device, bias, bias_requires_grad, x_requires_grad):
+    layer = GPTQLinear(64, 0, 32, bias).to(device)
+    if bias:
+        layer.bias.requires_grad_(bias_requires_grad)
+    x = torch.ones((2, 64), dtype=torch.float32, device=device, requires_grad=x_requires_grad)
+    y = layer(x)
+    assert y.shape == (2, 0) and y.dtype == x.dtype and y.device == x.device
+    expects_grad = x_requires_grad or bias_requires_grad
+    assert y.requires_grad is expects_grad
+    if expects_grad:
+        y.sum().backward()
+    if x_requires_grad:
+        assert x.grad is not None and x.grad.shape == x.shape and torch.equal(x.grad, torch.zeros_like(x))
+    else:
+        assert x.grad is None
+    if bias_requires_grad:
+        assert (
+            layer.bias.grad is not None
+            and layer.bias.grad.shape == (0,)
+            and layer.bias.grad.dtype == layer.bias.dtype
+            and layer.bias.grad.device == layer.bias.device
+        )
+    elif bias:
+        assert layer.bias.grad is None
+
+    with torch.no_grad():
+        detached = layer(x)
+    assert not detached.requires_grad and detached.shape == (2, 0)
+    with torch.inference_mode():
+        inferred = layer(x)
+    assert not inferred.requires_grad and inferred.shape == (2, 0)
+
+
+@pytest.mark.parametrize("device", DEVICES)
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16, torch.float64])
+def test_gptq_linear_zero_outputs_edge_dtypes_and_zero_shapes(device, dtype):
+    layer = GPTQLinear(64, 0, 32, True).to(device)
+    x = torch.ones((0, 64), dtype=dtype, device=device, requires_grad=True)
+    y = layer(x)
+    assert y.shape == (0, 0) and y.dtype == dtype and y.requires_grad
+    y.sum().backward()
+    assert x.grad is not None and x.grad.shape == (0, 64) and x.grad.dtype == dtype
+    assert layer.bias.grad is not None and layer.bias.grad.shape == (0,) and layer.bias.grad.dtype == torch.float32
+
+    zero_in = GPTQLinear(0, 0, 32, True).to(device)
+    xz = torch.empty((2, 0), dtype=torch.float32, device=device, requires_grad=False)
+    yz = zero_in(xz)
+    assert yz.shape == (2, 0) and yz.requires_grad
+    yz.sum().backward()
+    assert zero_in.bias.grad is not None and zero_in.bias.grad.shape == (0,)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA device mismatch check")
+def test_gptq_linear_zero_outputs_rejects_device_mismatch():
+    for bias in (False, True):
+        layer = GPTQLinear(64, 0, 32, bias).cuda()
+        x_cpu = torch.ones((2, 64), dtype=torch.float32, requires_grad=True)
+        with pytest.raises(RuntimeError, match="same device"):
+            layer(x_cpu)
+        with torch.no_grad(), pytest.raises(RuntimeError, match="same device"):
+            layer(x_cpu)
