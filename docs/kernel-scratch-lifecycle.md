@@ -17582,8 +17582,8 @@ flowchart LR
         Q1["GPTQ codes"] --> P1B["pack row tile; shift and sum in place"]
         P1B --> O1Q["write packed slice"]
         G1["GPTQ layer"] --> T1["decode one output tile"]
-        T1 --> G1B["group up to eight tile outputs"]
-        G1B --> O1G["write output slice"]
+        T1 --> G1B["write tile straight into output slice"]
+        G1B --> O1G["release tile"]
         G1B --> F1B["endpoint grid finiteness check"]
         F1B -. nonfinite .-> E1["ValueError"]
     end
@@ -17601,7 +17601,7 @@ flowchart LR
 | `ternary_weights` | Full FP32 copy, abs, scaled, rounded, clamped and divided planes | One owned FP32 abs plane for the scalar scale, released before 2M-element row tiles |
 | `bitnet_input` | Full FP32 value and rounded planes beside the activation output | One owned FP32 plane mutated in place, then cast to the input dtype; straight-through gradient is preserved (wide inputs are further bounded by the follow-up section below) |
 | `_pack_last` | Full INT32 code plane plus full shift and sum planes | 8M-code row tiles copied before the in-place shift/sum, leaving caller codes untouched |
-| `GPTQLinear.forward` | Full decoded tile plus full output list and final concatenation | One output tile decoded and released at a time; outputs are staged in groups of eight into a preallocated result |
+| `GPTQLinear.forward` | Full decoded tile plus full output list and final concatenation | One output tile decoded and released at a time; each tile is written straight into the preallocated result (see [standalone GPTQ forward and packing scratch](#standalone-gptq-forward-and-packing-scratch)) |
 | `quantize_gptq_weight` | Full decoded `(code - zero) * scale` plane for the finiteness check | Input finiteness plus finite decoded min/max code endpoints per group; no full decoded plane (input finiteness is tiled in the follow-up section below) |
 | `fixed_row_projection` | Per-row-tile output list followed by a full concatenation | Preallocated result filled row tile by row tile |
 
@@ -17780,6 +17780,103 @@ Command:
 ```bash
 CUDA_VISIBLE_DEVICES=1 /root/venv/bin/python scripts/bench_ab.py --self-check --rounds 5 --iters 20
 CUDA_VISIBLE_DEVICES=1 PYTHONPATH=. /root/venv/bin/python scripts/bench_torch_helpers_scratch_round2.py --rounds 5 --iters 20 --warmup 5
+CUDA_VISIBLE_DEVICES=1 /root/venv/bin/python -m pytest tests/test_torch_helpers_scratch_memory.py -q
+```
+
+## Standalone GPTQ forward and packing scratch
+
+`gptqmodel_torch/gptq.py` serves standalone GPTQ checkpoints without the native
+quant-linear stack.  `GPTQLinear.forward` already decoded one output-column
+tile at a time, but it staged up to eight tile outputs in a list before one
+`torch.cat` into the preallocated result, and `_gptq_linear` materialized a
+second activation-dtype tile after the FP32 CUDA matmul.  `quantize_gptq_weight`
+also held its full code plane in the source weight dtype.
+
+Each decoded tile now writes its FP32 CUDA matmul result directly into the
+activation-dtype output slice, so the staged tile list and the second tile-sized
+cast are gone.  The row-tiled projection path keeps `fixed_row_projection` and
+copies its result into the same output slice without a pending group.
+`quantize_gptq_weight` requests `codes_dtype=torch.uint8` from
+`_quantize_affine_groups`, halving the code plane and its rounding scratch for
+BF16/FP16 weights and quartering it for FP32 weights before `_pack_last` casts
+each lane to INT32.  Zero output columns now return an empty activation-dtype
+tensor before the weight bound is evaluated, so an empty scale tensor no longer
+reaches `amax`.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Old: staged tile outputs and float code plane"]
+        A0["GPTQLinear.forward"] --> B0["compute weight bound"]
+        B0 --> D0["decode one output-column tile"]
+        D0 --> G0["_gptq_linear FP32 matmul"]
+        G0 --> C0["activation-dtype tile"]
+        C0 --> P0["pending list up to eight tiles"]
+        P0 --> K0["torch.cat into output slice"]
+        B0 -. "out_features == 0" .-> X0["amax on empty scales raises"]
+        W0["source weight"] --> Q0["_quantize_affine_groups"]
+        Q0 --> E0["full code plane in weight dtype"]
+        E0 --> K1["_pack_last and transpose"]
+    end
+    classDef failure fill:#fee2e2,stroke:#b91c1c,color:#7f1d1d
+    class X0 failure
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW["New: direct output slice writes and uint8 codes"]
+        A1["GPTQLinear.forward"] --> Z1{"out_features is zero?"}
+        Z1 -- yes --> E1["return empty activation-dtype output"]
+        Z1 -- no --> D1["decode one output-column tile"]
+        D1 --> G1["_gptq_linear FP32 matmul"]
+        G1 --> O1["copy straight into output slice"]
+        O1 --> D1
+        W1["source weight"] --> Q1["_quantize_affine_groups codes_dtype uint8"]
+        Q1 --> E2["uint8 code plane"]
+        E2 --> P2["_pack_last and transpose"]
+        Q1 -. "nonfinite endpoint" .-> X1["ValueError"]
+    end
+    classDef failure fill:#fee2e2,stroke:#b91c1c,color:#7f1d1d
+    class X1 failure
+```
+
+The decode still uses one bounded output-column tile whose INT32 code and FP32
+decode planes are at most 1M elements each.  That constant tile scratch is kept
+because splitting it further multiplies the dispatch-bound decode launches and
+measured slower at M = 1; no decoded weight or expanded scale plane is cached.
+The forward dtype contract, bias epilogue, autograd and checkpoint layout are
+unchanged, and every output is bitwise identical to the staged path.
+
+| Case | Peak before (MiB) | Peak after (MiB) | Latency before (ms) | Latency after (ms) | Verdict |
+| --- | ---: | ---: | ---: | ---: | --- |
+| `forward 4096x14336`, M=1 | 8.09 | 8.09 | 4.439 | 4.305 | 1.03x faster |
+| `forward 4096x14336`, M=16 | 8.56 | 8.50 | 4.613 | 4.504 | within noise |
+| `forward 4096x14336`, M=512 | 23.81 | 22.06 | 4.561 | 4.485 | within noise |
+| `forward 4096x14336`, M=2048 | 72.03 | 64.06 | 5.328 | 5.399 | within noise |
+| `forward 4096x14336`, M=8192 | 288.03 | 234.03 | 10.045 | 9.006 | 1.12x faster |
+| `forward row_tile=8 1024x9216`, M=512 | 25.01 | 17.04 | 14.208 | 14.726 | within noise |
+| `quantize 2048x4096` | 56.63 | 48.50 | 0.557 | 0.574 | within noise |
+| `quantize 8192x2048` | 77.25 | 61.00 | 0.853 | 0.859 | within noise |
+| `quantize 14336x4096` | 180.38 | 123.50 | 2.566 | 2.431 | 1.06x faster |
+
+Peak is the `TorchDispatchMode` live-storage probe excluding resident inputs
+and module buffers, including the returned output; the M=8192 output itself is
+224 MiB.  Measured with `scripts/bench_standalone_gptq_scratch.py` on a shared
+host (load average 23-35; other agents ran on the remaining GPUs) with an idle
+RTX 4090 (GPU 1) and an idle RTX 5090 (GPU 2), torch 2.15.0+cu132 and CUDA
+13.2.  Each case ran five alternating rounds of 20 calls after five warmups;
+the noise floor was 3.0% except M=2048 (5.3%) and the row-tile case (6.1%).
+`scripts/bench_ab.py --self-check` reported 1.01x / 3.0% on the 4090 and 1.00x
+/ 3.0% on the 5090.  The 5090 reproduced every peak, the 1.11x M=8192 and
+1.06x 14336x4096 packing gains, and kept the remaining cells within noise
+except 2048x4096 packing at 0.97x on the 3.0% boundary.  The row-tile case
+exercises eight-row projection chunks and is dominated by its small GEMM
+launches; its peak drop is 8 MiB.
+
+Commands:
+
+```bash
+CUDA_VISIBLE_DEVICES=1 /root/venv/bin/python scripts/bench_ab.py --self-check --rounds 5 --iters 20
+CUDA_VISIBLE_DEVICES=1 PYTHONPATH=. /root/venv/bin/python scripts/bench_standalone_gptq_scratch.py --rounds 5 --iters 20 --warmup 5
 CUDA_VISIBLE_DEVICES=1 /root/venv/bin/python -m pytest tests/test_torch_helpers_scratch_memory.py -q
 ```
 

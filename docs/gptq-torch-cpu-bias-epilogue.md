@@ -42,16 +42,20 @@ Only packed checkpoint buffers remain after forward.
 ## Portable GPTQ packing and forward scratch
 
 The standalone `gptqmodel_torch.gptq` path uses the same packed GPTQ grid but
-avoids full-tensor transient planes.  `_pack_last` copies bounded 8M-element
+avoids full-tensor transient planes.  `quantize_gptq_weight` keeps its code
+plane in `uint8` while rounding and packing, then `_pack_last` copies bounded 8M-element
 row tiles to INT32 before its in-place shift and sum, so caller codes are never
 mutated.  `quantize_gptq_weight` validates input finiteness in bounded 8M-element
 row tiles before allocating codes and checks
 the decoded min/max code endpoints instead of materializing the full
 `(code - zero) * scale` grid.  `GPTQLinear.forward` decodes one output-column
 tile at a time, releases its unpacked codes, zero points, scale staging and
-decoded weight before the next tile, and writes up to eight tile outputs at a
-time into one preallocated result.  `fixed_row_projection` likewise fills one
-preallocated row-tile result instead of concatenating a full output list.
+decoded weight before the next tile, and writes the FP32 CUDA matmul result
+straight into the preallocated activation-dtype output slice; no tile-sized
+cast or staged output list survives the call.  Zero output columns return an
+empty activation-dtype tensor before evaluating the weight bound.
+`fixed_row_projection` likewise fills one preallocated row-tile result instead
+of concatenating a full output list.
 
 The packed and forward paths preserve their checkpoint formats, accumulation
 dtypes, bias epilogue and autograd behavior; outputs and gradients are
@@ -59,4 +63,6 @@ bitwise-identical to the previous implementation.  Measurements and diagrams
 are in [portable Torch helper scratch](kernel-scratch-lifecycle.md#portable-torch-helper-scratch)
 and [portable helper wide-plane checks and activation
 tiles](kernel-scratch-lifecycle.md#portable-helper-wide-plane-checks-and-activation-tiles),
+and [standalone GPTQ forward and packing
+scratch](kernel-scratch-lifecycle.md#standalone-gptq-forward-and-packing-scratch),
 with tests in `tests/test_torch_helpers_scratch_memory.py`.
