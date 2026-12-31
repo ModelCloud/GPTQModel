@@ -8,6 +8,7 @@ from test_awq_conv1d_gpt2_4887 import _tiny_tokenizer
 from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
 from gptqmodel.models.ports.native.qwen2_moe.configuration_qwen2_moe import Qwen2MoeConfig
 from gptqmodel.models.ports.native.qwen2_moe.modeling_qwen2_moe import Qwen2MoeForCausalLM
+from gptqmodel.models.ports.runtime import TokenizersBackend
 from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
 from gptqmodel.quantization.config import AWQConfig
 
@@ -47,3 +48,13 @@ def test_awq_qwen2_moe_packs_the_live_decoder_layout(tmp_path, dense_layers):
     assert torch.isfinite(quantized).all()
     relative_error = (quantized - reference).norm() / reference.norm()
     assert relative_error < 0.3
+
+    tokenizer = _tiny_tokenizer()
+    added_id = len(tokenizer)
+    assert tokenizer.add_tokens(["exported"]) == 1
+    model.tokenizer = tokenizer
+    destination = tmp_path / "quantized"
+    model.save(destination)
+
+    restored_tokenizer = TokenizersBackend.load(destination)
+    assert restored_tokenizer("tok37 exported tok4", add_special_tokens=False)["input_ids"] == [37, added_id, 4]

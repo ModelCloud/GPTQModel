@@ -47,6 +47,8 @@ def test_processor_mixin_save_preserves_tokenizer_assets(tmp_path, tokenizer_fac
     assert (tmp_path / "processor_config.json").is_file()
     assert (tmp_path / "tokenizer_config.json").is_file()
     assert (tmp_path / "tokenizer.json").is_file()
+    restored = TokenizersBackend.load(tmp_path)
+    assert restored("4 30 unknown", add_special_tokens=False)["input_ids"] == [4, 30, 3]
 
 
 @pytest.mark.parametrize(
@@ -59,3 +61,5 @@ def test_processor_save_preserves_tokenizer_assets(tmp_path, tokenizer_factory):
 
     assert (tmp_path / "tokenizer_config.json").is_file()
     assert (tmp_path / "tokenizer.json").is_file()
+    restored = TokenizersBackend.load(tmp_path)
+    assert restored("4 30 unknown", add_special_tokens=False)["input_ids"] == [4, 30, 3]

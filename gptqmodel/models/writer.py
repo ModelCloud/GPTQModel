@@ -21,6 +21,7 @@ import pcre
 import torch
 
 from gptqmodel_torch.checkpoint_keys import canonicalize_checkpoint_leaf
+from gptqmodel_torch.tokenization import Tokenicer
 
 from .._quant_methods import (
     REFUSED_HF_QUANT_METHODS,
@@ -1120,7 +1121,7 @@ def _quant_runtime_format(quantize_config) -> tuple[Any, FORMAT]:
 def _save_tokenizer_and_processor(owner, save_dir: str) -> None:
     if owner.tokenizer:
         save_tokenizer(owner.tokenizer, save_dir)
-    # Save the processor *after* the tokenizer. `processor.save_pretrained()` re-saves its
+    # Save the processor *after* the tokenizer. `processor.save()` re-saves its
     # tokenizer and then writes the processor-level `chat_template.jinja`; saving in the
     # reverse order lets a text-only tokenizer template clobber the audio/vision-aware
     # processor template (e.g. Qwen2-Audio), breaking multimodal chat rendering on reload.
@@ -3520,9 +3521,12 @@ def ModelWriter(cls):
             source_tokenizer_class = source_tokenizer_config.get("tokenizer_class")
 
             if source_tokenizer_class:
+                tokenizer = self.tokenizer
+                if isinstance(tokenizer, Tokenicer):
+                    tokenizer = tokenizer.tokenizer
                 # fix https://github.com/huggingface/transformers/issues/35832
                 # if source tokenizer_class lacks "Fast" suffix but tokenizer is actually fast, add it
-                if (not source_tokenizer_class.endswith("Fast")) and isinstance(self.tokenizer.tokenizer, TokenizersBackend):
+                if (not source_tokenizer_class.endswith("Fast")) and isinstance(tokenizer, TokenizersBackend):
                     source_tokenizer_class = source_tokenizer_class + "Fast"
 
                 saved_tokenizer_config = get_tokenizer_config(save_dir)
