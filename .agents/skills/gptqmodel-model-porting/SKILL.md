@@ -232,7 +232,8 @@ forward-path hits that discover model geometry or select a module.
    - **Shared layers.** Match each family's [scale placement, dropout and gain rounding](../gptqmodel-regression-test-design/references/model-ports.md#shared-layer-arithmetic)
      through the layer that selects the implementation. Check the input
      precision supplied by its caller.
-   - **Attention policy.** For hybrid decoders, compare
+   - **Attention policy.** Test [backend defaults, rejection and switching](../gptqmodel-regression-test-design/references/model-ports.md#attention-backend-selection)
+     through each component that runs attention. For hybrid decoders, compare
      [visible keys per query](../gptqmodel-regression-test-design/references/configuration-and-replay.md#calibration-mask-meaning-and-shape)
      in native forward and calibration under each supported policy.
      For encoder-decoder ports, check [source visibility](../gptqmodel-regression-test-design/references/model-ports.md#encoder-and-cross-attention-visibility)

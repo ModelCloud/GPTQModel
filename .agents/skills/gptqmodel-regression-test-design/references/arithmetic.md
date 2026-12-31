@@ -52,6 +52,24 @@ calibration objectives and candidate ranking, use the
   use a ranking reversal to test assignment and a single cluster with
   unequal member scales to isolate the centroid update.
 
+#### Token loss before normalization
+
+Make the FP32 sum overflow while the token mean fits. For example, two
+losses of `2**127` have a finite mean and an unrepresentable FP32 sum.
+Confirm both conditions independently. Compare the public loss with an
+FP64 oracle that widens before squaring and weights each batch by its
+token count. Split the same tokens into unequal batches with different
+means to catch averaging batch means equally.
+
+For [ReCast](../../../../tests/test_recast_solver.py), compare gradients
+for predictions and targets too. Exercise the [batch accumulator](../../../../tests/test_recast_e2e.py)
+separately with a single batch loss that exceeds FP32 before averaging
+with a zero-loss batch. For [ResComp and Qronos](../../../../tests/test_token_loss_scaling.py),
+scale both calibration streams by the same power of two. Check identical
+reconstruction and quadratic loss scaling with a full block and a short
+final block. Include an ordinary finite control and check the documented
+error or retry path for genuinely non-finite loss.
+
 #### Router precision
 
 Fixed expert IDs bypass selection. For [Gemma 4 routing](../../../../tests/test_gemma4_router_precision.py),

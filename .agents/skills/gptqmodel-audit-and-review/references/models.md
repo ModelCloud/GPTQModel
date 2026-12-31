@@ -20,6 +20,9 @@ SPDX-License-Identifier: Apache-2.0 -->
   calibration targets, loop step name and saved keys. A default head can
   hide a consumer that substitutes the role name for the path.
 
+- For [attention backends](../../gptqmodel-regression-test-design/references/model-ports.md#attention-backend-selection),
+  can a root default or switch override a child's explicit choice? Check
+  which attention operation ran in each component after the switch.
 - For [shared layers](../../gptqmodel-regression-test-design/references/model-ports.md#shared-layer-arithmetic),
   would a swapped query scale order, disabled training dropout or early
   cast before normalization fail through the family's actual caller?
@@ -39,6 +42,9 @@ SPDX-License-Identifier: Apache-2.0 -->
   path to that slot. Expand each owner's children once and update every alias
   slot. Use nested shared containers to check traversal cost and inject a
   failure during assignment or config cleanup to check slot rollback.
+- For a [rejected pack](../../gptqmodel-regression-test-design/references/packed-validation.md#rejected-pack-and-retry),
+  locate the first destination write and the last input check. Would the
+  fixture detect copying a valid prefix before rejecting a later field?
 - For [packed checkpoint validation](../../gptqmodel-regression-test-design/references/packed-validation.md#packed-checkpoint-validation),
   trace incoming fields through each concrete loader and check peak decode
   storage. Check that equal-size layout changes refresh derived offsets
