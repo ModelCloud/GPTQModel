@@ -333,6 +333,7 @@ pages below document specific features, compatibility boundaries, and implementa
 - [EXL3 prefill row tiles and reconstruct release](kernel-scratch-lifecycle.md#exl3-prefill-row-tiles-and-reconstruct-release)
 - [EXL3 guarded prefill row tiles](kernel-scratch-lifecycle.md#exl3-guarded-prefill-row-tiles)
 - [EXL3 grouped routed-expert prefill chunks](kernel-scratch-lifecycle.md#exl3-grouped-routed-expert-prefill-chunks)
+- [EXL3 routed Q4NX staging chunks](kernel-scratch-lifecycle.md#exl3-routed-q4nx-staging-chunks)
 - [EXL3 held-out scoring scratch](kernel-scratch-lifecycle.md#exl3-held-out-scoring-scratch)
 - [EXL3 Python codebook scratch](kernel-scratch-lifecycle.md#exl3-python-codebook-scratch)
 - [OSTQuant training, fusion, WOMI and retraction scratch](kernel-scratch-lifecycle.md#ostquant-training-and-fusion-scratch)

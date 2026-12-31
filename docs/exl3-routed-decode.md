@@ -90,7 +90,12 @@ gate/up prescale bound. The clamp, normalized routing weights, and down
 input scales bound the activation before the down Hadamard transform.
 Calls with mixed or
 ineligible experts use the per-expert path. Long batches are split at
-`256 // topk` rows to fit the native slots. [Flash checkpoint layout](deepseek-v41-module-inventory.md)
+`256 // topk` rows to fit the native slots. Each chunk prescales only its
+own rows and writes into its slice of one preallocated FP32 output, so the
+Python staging keeps neither a full-batch FP16 prescale plane nor a second
+concatenated output plane. See
+[EXL3 routed Q4NX staging chunks](kernel-scratch-lifecycle.md#exl3-routed-q4nx-staging-chunks).
+[Flash checkpoint layout](deepseek-v41-module-inventory.md)
 
 DeepSeek V4.1 Flash also supports grouped routing for homogeneous `3inst`,
 `mcg`, and `mul1` experts at 2 or 3 bits. Pass

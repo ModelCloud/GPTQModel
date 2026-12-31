@@ -824,6 +824,85 @@ bound at `H=I=2048`, `T=2048`, `topk=8`, deterministic output, bitwise parity
 with a 128-token slice, and CUDA Graph capture/replay with changed input. On
 the pre-change tree the same test fails at 280.9 MiB.
 
+### EXL3 routed Q4NX staging chunks
+
+DeepSeek V4.1 Flash's `routed_q4nx` runs the Q4NX routed experts through
+`exl3_moe_coop`. The operator accepts at most `256 // topk` token rows per
+launch, so the Python path already split the batch into chunks. Before this
+change it still allocated two full-batch planes: one `bf16_prescale` result
+`[T, H]` FP16 for the whole batch, and one FP32 output `[rows, H]` per chunk
+whose list was concatenated with `torch.cat`, doubling the `[T, H]` FP32
+output while the list and the concatenated result were both live.
+
+The chunk loop now preallocates one `[T, H]` FP32 output and hands each
+launch its row slice. Each chunk prescales only its own rows with
+`try_prescale`, so the FP16 prescale plane is bounded by `chunk_rows x H`
+instead of the full batch, and the output is written in place with no
+collected list or `torch.cat`. Chunk boundaries and the per-row prescale
+arithmetic are unchanged, so every output is bitwise identical to the
+previous staging; the only change is where the planes live.
+
+```mermaid
+flowchart TD
+    subgraph OLD_Q["Before: full-batch prescale and collected chunk outputs"]
+        XQ0["x: T x H bf16"] --> PQ0["bf16_prescale whole batch<br/>native_input: T x H fp16, scales: T"]
+        PQ0 --> CQ0["split rows at 256 // topk"]
+        CQ0 --> OQ0["out per chunk: rows x H fp32"]
+        OQ0 --> LQ0["outputs list keeps every chunk live"]
+        LQ0 --> CATQ0["torch.cat: T x H fp32 second plane"]
+    end
+    PQ0 -. "prescale unavailable" .-> FQ0["return None<br/>V41MoE per-expert loop"]
+    classDef failure fill:#fee2e2,stroke:#b91c1c,color:#7f1d1d
+    class FQ0 failure
+```
+
+```mermaid
+flowchart TD
+    subgraph NEW_Q["After: preallocated output and per-chunk prescale"]
+        XQ1["x: T x H bf16"] --> CQ1["chunk rows at 256 // topk"]
+        XQ1 --> OUTQ1["out: T x H fp32 allocated once"]
+        CQ1 --> PQ1["bf16_prescale chunk<br/>rows: chunk x H fp16, scale: chunk"]
+        PQ1 --> OQ1["exl3_moe_coop writes out[start:stop]"]
+        OUTQ1 --> OQ1
+    end
+    PQ1 -. "prescale unavailable" .-> FQ1["return None<br/>V41MoE per-expert loop"]
+    classDef failure fill:#fee2e2,stroke:#b91c1c,color:#7f1d1d
+    class FQ1 failure
+```
+
+Measured with [`scripts/bench_exl3_routed_staging.py`](../scripts/bench_exl3_routed_staging.py)
+on synthetic Q4NX experts with `H=2048`, `I=1024`, `E=8`, `topk=8`,
+`torch 2.15.0+cu132`, median of six alternating rounds of ten calls,
+`torch.cuda.max_memory_allocated` delta including the returned FP32 output.
+The RTX 4090 (SM89) numbers are shown; an RTX 5090 (SM120) run measured the
+same peaks and latency within 3%.
+
+| Path | Tokens | Before peak | After peak | Before median | After median |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Routed Q4NX | 1 | 0.8 MiB | 0.8 MiB | 0.091 ms | 0.093 ms |
+| Routed Q4NX | 8 | 3.4 MiB | 3.4 MiB | 0.131 ms | 0.133 ms |
+| Routed Q4NX | 32 | 6.9 MiB | 6.9 MiB | 0.257 ms | 0.258 ms |
+| Routed Q4NX | 512 | 16.6 MiB | 12.7 MiB | 3.138 ms | 3.152 ms |
+| Routed Q4NX | 2048 | 46.8 MiB | 25.0 MiB | 12.635 ms | 12.677 ms |
+| Routed Q4NX | 4096 | 87.2 MiB | 41.3 MiB | 25.498 ms | 25.602 ms |
+| Routed Q4NX | 8192 | 167.8 MiB | 73.9 MiB | 51.039 ms | 51.220 ms |
+
+Small-token decode stays on the same single-chunk path and keeps its peak.
+The large-token prefill keeps the same chunked native launches and only
+removes the full-batch prescale plane and the `torch.cat` copy; both arms
+were bitwise identical on every shape and the latency difference stayed
+inside the 3.0% `scripts/bench_ab.py` A/A noise floor. The existing
+`try_prescale` failure still returns `None` to `V41MoE.forward`, which uses
+the per-expert loop exactly as before.
+
+[`tests/test_exl3_routed_q4nx_staging.py`](../tests/test_exl3_routed_q4nx_staging.py)
+adds `test_routed_q4nx_chunked_staging_bounds_scratch`, which asserts the
+60 MiB peak bound and deterministic output at the table's 4096-token shape;
+on the pre-change tree it fails at 87.2 MiB. The file also checks thirteen
+`topk`/token-boundary cases against an independent FP64 Torch oracle,
+bitwise equality with per-chunk calls and non-contiguous input, and CUDA
+Graph capture/replay with changed input.
+
 ## MDBF forward scratch
 
 `MDBFLinear.forward` and `MDBFTritonLinear.forward` keep only the packed sign
