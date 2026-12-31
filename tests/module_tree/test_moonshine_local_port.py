@@ -19,6 +19,7 @@ from gptqmodel import (
 )
 from gptqmodel.models.definitions.moonshine import MoonshineQModel
 from gptqmodel.models.module_plan import ModulePlan
+from gptqmodel.models.ports.moonshine.checkpoint import checkpoint_key
 from gptqmodel.models.ports.moonshine.configuration import MoonshineConfig
 from gptqmodel.models.ports.moonshine.modeling import MoonshineForConditionalGeneration
 from gptqmodel.models.ports.moonshine.processing import MoonshineFeatureExtractor, MoonshineProcessor
@@ -37,7 +38,10 @@ def test_moonshine_release_geometry_and_plan(width, depth, digest):
         model = MoonshineForConditionalGeneration(config)
     # Both released checkpoints omit the tied output head.
     shapes = {key: tuple(value.shape) for key, value in model.state_dict().items() if key != "lm_head.weight"}
-    assert hashlib.sha256(json.dumps(shapes, sort_keys=True).encode()).hexdigest() == digest
+    # Preserve the original geometry digest and verify released encoder aliases.
+    released = {key.replace(".post_attn_layernorm.", ".post_attention_layernorm."): value for key, value in shapes.items()}
+    assert {checkpoint_key(key): value for key, value in released.items()} == shapes
+    assert hashlib.sha256(json.dumps(released, sort_keys=True).encode()).hexdigest() == digest
 
     plan = ModulePlan.from_tree(MoonshineQModel.module_tree)
     layer = model.model.decoder.layers[0]
