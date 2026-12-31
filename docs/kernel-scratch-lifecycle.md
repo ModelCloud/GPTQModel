@@ -15554,6 +15554,119 @@ teacher mask 32.0 MiB vs 24 MiB on CPU and CUDA; frozen capture 9.7 MiB vs
 5 MiB), while the 24 oracle, tie, finiteness and capture-parity tests pass.
 With the change all 35 tests pass.
 
+## Alternating LPCD scratch
+
+Alternating LPCD refines a Q/K, V/O, or up/down weight pair with Adam steps on
+a grid offset and then projects candidate codes onto the GPTQ grid
+([lpcd.py](../gptqmodel/quantization/lpcd.py),
+[lpcd_pairs.py](../gptqmodel/looper/lpcd_pairs.py)). Before this change every
+optimizer step held a full relaxed weight plane, and every candidate fraction
+built full current and candidate code planes plus a full candidate weight
+even when the candidate was unchanged. The Q/K loss also kept full score,
+masked prediction and square planes in autograd, while V/O softmax cloned and
+masked whole score and probability tensors.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Before: full code, candidate and autograd planes"]
+        A0["alternating_projection"] --> B0["full offset, Adam state and relaxed weight"]
+        B0 --> C0["full current_codes"]
+        C0 --> D0["full candidate_codes per fraction"]
+        D0 --> E0["full candidate weight even if unchanged"]
+        F0["attn_scores: full scores and softmax"] --> G0["prediction - target masked loss"]
+        G0 --> H0["autograd saves full diff and score planes"]
+    end
+    classDef failure fill:#fee2e2,stroke:#b91c1c,color:#7f1d1d;
+    B0 -. "non-finite reference objective" .-> X0["raise ValueError"]
+    class X0 failure
+```
+
+The candidate stage now releases the optimizer and its moments before
+projection, caches `current_codes` only for single-chunk weights, and streams
+larger weights through `_LPCD_CODE_CHUNK_ELEMENTS` (4M elements) row chunks.
+`_candidate_weight` compares projected codes per chunk and returns the
+candidate only when a code differs; otherwise it returns `None`. `GPTQGrid`
+conversion uses owned in-place intermediates while preserving dtype promotion.
+Attention splits rotation from logits and uses `_MaskedSquaredError` for the
+non-softcap Q/K loss, so backward recomputes from the saved diff instead of
+holding full score and masked intermediates. `attn_probabilities(...,
+consume=True)` reuses owned scores and bounds softmax to
+`_LPCD_ATTN_CHUNK_ELEMENTS` (2M elements) query rows; the default
+`consume=False` path still leaves its input unchanged.
+
+```mermaid
+flowchart LR
+    subgraph NEW["After: bounded candidate and attention scratch"]
+        A1["alternating_projection"] --> B1["release weight before optimizer step"]
+        B1 --> C1["delete optimizer and moments"]
+        C1 --> D1{"source at most 4M elements?"}
+        D1 -- Yes --> E1["cache current_codes once"]
+        D1 -- No --> F1["stream row chunks"]
+        E1 --> G1["_candidate_weight per chunk"]
+        F1 --> G1
+        G1 --> H1["return candidate only when codes differ"]
+        I1["attn_heads + attn_logits"] --> J1["_MaskedSquaredError custom backward"]
+        K1["attn_probabilities consume=True"] --> L1{"single query chunk?"}
+        L1 -- Yes --> M1["in-place logits and softmax"]
+        L1 -- No --> N1["query-row softmax into owned scores"]
+        M1 --> O1["attn_context unchanged"]
+        N1 --> O1
+    end
+    classDef failure fill:#fee2e2,stroke:#b91c1c,color:#7f1d1d;
+    C1 -. "non-finite reference objective" .-> X1["raise ValueError"]
+    class X1 failure
+```
+
+| Scratch | Before | After |
+| --- | --- | --- |
+| Optimizer offset and moments | Full weight-sized offset, `exp_avg`, `exp_avg_sq` | Same exact Adam state; released before candidate projection |
+| Current and candidate code planes | Full planes for every candidate fraction | Single-chunk cache or 4M-element row-chunk streaming |
+| Candidate weight | Allocated for every fraction | One buffer per fraction, returned only when a code differs |
+| Q/K masked squared error | Full autograd score, diff and masked planes | `_MaskedSquaredError` saves the masked diff only |
+| V/O probabilities | Cloned full logits plus full probability plane | Consumed scores and 2M-element query-row softmax |
+| `attn_context` | Full probability-value product | Unchanged; row chunking changed bits and was rejected |
+
+Measured on an idle NVIDIA GeForce RTX 4090 (GPU 1, 48 GiB reported), torch
+2.15.0+cu132, on a shared host whose load average was about 105 during the
+run. Both arms loaded their `lpcd.py` and `lpcd_pairs.py` in one process and
+alternated through `scripts/bench_ab.py`; live peak is a `TorchDispatchMode`
+storage probe excluding resident fixtures, CUDA peak is the
+`max_memory_allocated` delta around one call, and latency is the round median.
+Decode cases used `--rounds 10 --iters 10 --warmup 2`; prefill cases used
+`--rounds 4 --iters 2 --warmup 1`. The `--self-check` A/A sentinel measured
+96.9 us versus 96.8 us (1.00x, 3.0% noise floor). All output weights and
+scalar objectives matched the baseline bitwise on CPU and CUDA for MLP, Q/K
+and V/O fixtures.
+
+```bash
+CUDA_VISIBLE_DEVICES=1 /root/venv/bin/python scripts/bench_lpcd_scratch.py \
+    --baseline-root /root/gptqmodel-agents/r17/lpcd-base --device cuda \
+    --cases mlp-decode,qk-decode,vo-decode --rounds 10 --iters 10 --warmup 2
+CUDA_VISIBLE_DEVICES=1 /root/venv/bin/python scripts/bench_lpcd_scratch.py \
+    --baseline-root /root/gptqmodel-agents/r17/lpcd-base --device cuda \
+    --cases mlp-prefill,qk-prefill,vo-prefill --rounds 4 --iters 2 --warmup 1
+```
+
+| Case | Live peak before (MiB) | Live peak after (MiB) | Saved (MiB) | CUDA peak before (MiB) | CUDA peak after (MiB) | Saved (MiB) | Latency before (us) | Latency after (us) | Speedup | Noise | Verdict |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --: | --- |
+| `mlp-decode` | 98.00 | 58.00 | 40.00 | 98.00 | 59.63 | 38.37 | 2710.2 | 2689.9 | 1.01x | 3.0% | within noise |
+| `qk-decode` | 12.52 | 6.52 | 6.00 | 19.14 | 15.64 | 3.50 | 4344.9 | 4358.5 | 1.00x | 3.0% | within noise |
+| `vo-decode` | 12.75 | 7.75 | 5.00 | 18.88 | 15.38 | 3.50 | 3984.0 | 4044.0 | 0.99x | 3.0% | within noise |
+| `mlp-prefill` | 400.00 | 224.00 | 176.00 | 400.00 | 240.00 | 160.00 | 12822.9 | 11482.6 | 1.12x | 6.0% | effect |
+| `qk-prefill` | 688.00 | 408.00 | 280.00 | 688.00 | 417.13 | 270.87 | 24884.6 | 20347.7 | 1.22x | 6.3% | effect |
+| `vo-prefill` | 516.00 | 157.00 | 359.00 | 516.00 | 161.12 | 354.88 | 8541.4 | 7595.8 | 1.12x | 3.0% | effect |
+
+The full Adam offset and moments intentionally remain weight-sized: exact
+coupled-loss Adam needs those moments, so only their lifetime and the
+projection-stage planes are bounded. `attn_context` also remains unchanged
+because a chunked matmul changed the last bits. The regression coverage in
+`tests/test_qep_qesc_memory.py` compares chunked solving, grid dtype and
+boundary handling, masked squared error and softcap gradients against
+independent dense and FP64 oracles; it also pins GQA/RoPE heads, consumed
+probabilities, zero-step controls, and CPU/CUDA peak bounds. On the base
+commit all six peak-bound nodes fail (MLP 24.5 MiB vs 18 MiB, Q/K 23.8 MiB vs
+18 MiB, V/O 16.3 MiB vs 12 MiB), while all 65 nodes pass with the change.
+
 ## TSGO quantization scratch
 
 TSGO (`gptqmodel/quantization/tsgo.py`) runs three calibration-time stages on

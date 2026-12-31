@@ -9,10 +9,12 @@ import weakref
 
 import pytest
 import torch
+from torch import nn
 from torch.utils._python_dispatch import TorchDispatchMode
 
+from gptqmodel.looper.lpcd_pairs import AttnRows, ScopeRows, _attn_losses, _mlp_losses
 from gptqmodel.looper.qesc_processor import QESCProcessor
-from gptqmodel.quantization import qesc
+from gptqmodel.quantization import lpcd, qesc
 from gptqmodel.quantization.config import CalibrationConfig, QescConfig
 from gptqmodel.quantization.qep import QEP, corrected_weight
 from gptqmodel.utils.looper_helpers import bind_processor_masks
@@ -765,3 +767,426 @@ def test_qesc_batch_teacher_scratch_bounded(variant, device, monkeypatch):
     )
     for result, reference in zip(actual, expected):
         torch.testing.assert_close(result.cpu(), reference.to(result.dtype), rtol=1e-6, atol=1e-6)
+
+
+def _lpcd_grid(weight, generator):
+    scales = (torch.rand(weight.shape, generator=generator) * 0.01 + 0.005).to(weight.device)
+    zeros = torch.zeros_like(weight, dtype=torch.int64)
+    return lpcd.GPTQGrid(scales, zeros, 7)
+
+
+def _lpcd_copy_grid(grid):
+    return lpcd.GPTQGrid(grid.scales.clone(), grid.zeros.clone(), grid.max_code)
+
+
+def _lpcd_reference_alternating(weights, grids, names, losses, config):
+    """Independent pre-change solver used as the parity oracle."""
+
+    def objective():
+        return torch.stack([loss(weights) for loss in losses]).mean()
+
+    with torch.no_grad():
+        initial = best = float(objective())
+    accepted = set()
+    for _ in range(config.alt_steps):
+        for name in names:
+            source, grid = weights[name], grids[name]
+            offset = torch.zeros_like(source, requires_grad=True)
+            optimizer = torch.optim.Adam([offset], lr=config.gd_base_lr * config.perccorr)
+            for _ in range(config.gd_steps):
+                optimizer.zero_grad(set_to_none=True)
+                for loss in losses:
+                    weights[name] = source + offset * grid.scales
+                    (loss(weights) / len(losses)).backward()
+                optimizer.step()
+            with torch.no_grad():
+                relaxed = offset * grid.scales
+                current = (torch.round(source / grid.scales) + grid.zeros).clamp_(0, grid.max_code)
+                for fraction in (1.0, 0.5, 0.25):
+                    candidate = (
+                        torch.round((source + fraction * relaxed) / grid.scales) + grid.zeros
+                    ).clamp_(0, grid.max_code)
+                    if torch.equal(candidate, current):
+                        continue
+                    weights[name] = (candidate - grid.zeros) * grid.scales
+                    loss = float(objective())
+                    if loss < best:
+                        source, best = weights[name], loss
+                        accepted.add(name)
+                        break
+                weights[name] = source
+    return accepted, initial, best
+
+
+def _lpcd_mlp_rows(tokens, hidden, generator, device, *, mask_stride=None):
+    inputs = torch.randn(tokens, hidden, generator=generator).to(device)
+    keep = torch.ones(tokens, dtype=torch.bool, device=device)
+    if mask_stride is not None:
+        keep[::mask_stride] = False
+    residual = torch.randn(tokens, hidden, generator=generator).to(device)
+    target = torch.randn(tokens, hidden, generator=generator).to(device)
+    return ScopeRows(inputs, keep, residual, target)
+
+
+@pytest.mark.parametrize(
+    "device",
+    [
+        "cpu",
+        pytest.param(
+            "cuda",
+            marks=pytest.mark.skipif(
+                not torch.cuda.is_available(), reason="requires an accelerator"
+            ),
+        ),
+    ],
+)
+def test_lpcd_alternating_chunked_matches_reference(device, monkeypatch):
+    monkeypatch.setattr(lpcd, "_LPCD_CODE_CHUNK_ELEMENTS", 32)
+    dev = torch.device(device)
+    generator = torch.Generator().manual_seed(37)
+    hidden, intermediate, tokens = 13, 23, 7
+    weights = {
+        "mlp.up": (torch.randn(intermediate, hidden, generator=generator) * 0.1).to(dev),
+        "mlp.down": (torch.randn(hidden, intermediate, generator=generator) * 0.1).to(dev),
+        "mlp.gate": (torch.randn(intermediate, hidden, generator=generator) * 0.1).to(dev),
+    }
+    biases = dict.fromkeys(weights)
+    grids = {name: _lpcd_grid(weights[name], generator) for name in ("mlp.up", "mlp.down")}
+    layer = types.SimpleNamespace(mlp=types.SimpleNamespace(act_fn=torch.nn.functional.silu))
+    pairs = [
+        (rows, rows)
+        for rows in (
+            _lpcd_mlp_rows(tokens, hidden, generator, dev, mask_stride=3),
+            _lpcd_mlp_rows(tokens, hidden, generator, dev),
+        )
+    ]
+    losses = _mlp_losses(layer, weights, biases, pairs, nn.Identity())
+    config = types.SimpleNamespace(alt_steps=2, gd_steps=4, gd_base_lr=0.5, perccorr=0.5)
+    expected_weights = {name: value.clone() for name, value in weights.items()}
+    expected_grids = {name: _lpcd_copy_grid(grid) for name, grid in grids.items()}
+    actual = lpcd.alternating_projection(
+        weights, grids, ("mlp.up", "mlp.down"), losses, config
+    )
+    expected = _lpcd_reference_alternating(
+        expected_weights, expected_grids, ("mlp.up", "mlp.down"), losses, config
+    )
+    assert actual == expected
+    for name in weights:
+        assert torch.equal(weights[name], expected_weights[name])
+
+
+def test_lpcd_alternating_zero_steps_is_control(monkeypatch):
+    monkeypatch.setattr(lpcd, "_LPCD_CODE_CHUNK_ELEMENTS", 1)
+    generator = torch.Generator().manual_seed(41)
+    weights = {
+        "mlp.up": torch.randn(7, 5, generator=generator),
+        "mlp.down": torch.randn(5, 7, generator=generator),
+        "mlp.gate": torch.randn(7, 5, generator=generator),
+    }
+    biases = dict.fromkeys(weights)
+    grids = {name: _lpcd_grid(weights[name], generator) for name in ("mlp.up", "mlp.down")}
+    layer = types.SimpleNamespace(mlp=types.SimpleNamespace(act_fn=torch.nn.functional.silu))
+    rows = _lpcd_mlp_rows(9, 5, generator, torch.device("cpu"))
+    losses = _mlp_losses(layer, weights, biases, [(rows, rows)], nn.Identity())
+    before = {name: value.clone() for name, value in weights.items()}
+    config = types.SimpleNamespace(alt_steps=2, gd_steps=0, gd_base_lr=0.5, perccorr=0.5)
+    accepted, initial, final = lpcd.alternating_projection(
+        weights, grids, ("mlp.up", "mlp.down"), losses, config
+    )
+    assert accepted == set()
+    assert initial == final
+    for name in weights:
+        assert torch.equal(weights[name], before[name])
+
+
+@pytest.mark.parametrize("zeros_dtype", [torch.int64, torch.float32, torch.float64])
+def test_lpcd_grid_codes_preserve_dtype_and_boundaries(zeros_dtype):
+    weight = torch.tensor([-0.5, 0.5, 3.5, 4.5, 7.0, 7.5], dtype=torch.float32).reshape(2, 3)
+    scales = torch.tensor([1.0, 1.0, 1.0, 1.0, 1.0, 1.0], dtype=torch.float32).reshape(2, 3)
+    zeros = torch.tensor([0, 0, 0, 7, 7, 7], dtype=zeros_dtype).reshape(2, 3)
+    grid = lpcd.GPTQGrid(scales, zeros, 7)
+    expected_codes = (torch.round(weight / scales) + zeros).clamp_(0, 7)
+    actual_codes = grid.codes(weight)
+    assert actual_codes.dtype == expected_codes.dtype
+    assert torch.equal(actual_codes, expected_codes)
+    expected_weight = (actual_codes - zeros) * scales
+    actual_weight = grid.from_codes(actual_codes)
+    assert actual_weight.dtype == expected_weight.dtype
+    assert torch.equal(actual_weight, expected_weight)
+
+
+@pytest.mark.parametrize(
+    "device",
+    [
+        "cpu",
+        pytest.param(
+            "cuda",
+            marks=pytest.mark.skipif(
+                not torch.cuda.is_available(), reason="requires an accelerator"
+            ),
+        ),
+    ],
+)
+@pytest.mark.parametrize("tokens", [17, 257])
+def test_lpcd_attention_masked_error_matches_dense_oracle(device, tokens):
+    dev = torch.device(device)
+    generator = torch.Generator().manual_seed(53)
+    heads, head_dim = 4, 16
+    query = (torch.randn(heads, tokens, head_dim, generator=generator) * 0.2).to(dev)
+    key = (torch.randn(heads, tokens, head_dim, generator=generator) * 0.2).to(dev)
+    target = (torch.randn(heads, tokens, tokens, generator=generator) * 0.2).to(dev)
+    allowed = torch.tril(torch.ones(tokens, tokens, dtype=torch.bool)).to(dev)
+    allowed[0, :] = False
+    allowed[:, -2:] = False
+    selected = allowed.expand(heads, tokens, tokens)
+    count = int(selected.sum())
+    scaling = 0.37
+
+    actual_query = query.clone().requires_grad_(True)
+    actual_key = key.clone().requires_grad_(True)
+    actual = lpcd.attn_masked_squared_error(
+        actual_query, actual_key, target, selected, scaling, count
+    )
+    actual.backward()
+
+    expected_query = query.clone().requires_grad_(True)
+    expected_key = key.clone().requires_grad_(True)
+    scores = expected_query @ expected_key.transpose(-2, -1)
+    expected = (
+        ((scores * scaling) - target).masked_fill(~selected, 0).square().sum() / count
+    )
+    expected.backward()
+
+    assert torch.equal(actual, expected)
+    assert torch.equal(actual_query.grad, expected_query.grad)
+    assert torch.equal(actual_key.grad, expected_key.grad)
+    oracle = (
+        (query.double() @ key.double().transpose(-2, -1) * scaling - target.double())
+        .masked_fill(~selected, 0)
+        .square()
+        .sum()
+        / count
+    )
+    assert abs(actual.item() - oracle.item()) <= 1e-5 * max(1.0, abs(oracle.item()))
+
+
+@pytest.mark.parametrize(
+    "device",
+    [
+        "cpu",
+        pytest.param(
+            "cuda",
+            marks=pytest.mark.skipif(
+                not torch.cuda.is_available(), reason="requires an accelerator"
+            ),
+        ),
+    ],
+)
+def test_lpcd_softcap_logits_and_gradients_match_dense(device):
+    dev = torch.device(device)
+    generator = torch.Generator().manual_seed(61)
+    query = (torch.randn(4, 19, 8, generator=generator) * .2).to(dev).requires_grad_(True)
+    key = (torch.randn(4, 19, 8, generator=generator) * .2).to(dev).requires_grad_(True)
+    scaling, softcap = 0.37, 3.0
+    actual = lpcd.attn_logits(query, key, scaling, softcap)
+    actual.backward(torch.ones_like(actual))
+    expected_query = query.detach().clone().requires_grad_(True)
+    expected_key = key.detach().clone().requires_grad_(True)
+    expected = (
+        (expected_query @ expected_key.transpose(-2, -1) * scaling) / softcap
+    ).tanh() * softcap
+    expected.backward(torch.ones_like(expected))
+    assert torch.equal(actual, expected)
+    assert torch.equal(query.grad, expected_query.grad)
+    assert torch.equal(key.grad, expected_key.grad)
+
+
+@pytest.mark.parametrize(
+    "device",
+    [
+        "cpu",
+        pytest.param(
+            "cuda",
+            marks=pytest.mark.skipif(
+                not torch.cuda.is_available(), reason="requires an accelerator"
+            ),
+        ),
+    ],
+)
+@pytest.mark.parametrize("tokens", [17, 257])
+def test_lpcd_probabilities_chunked_and_inplace_match_dense(device, tokens, monkeypatch):
+    dev = torch.device(device)
+    generator = torch.Generator().manual_seed(67)
+    heads = 4
+    monkeypatch.setattr(lpcd, "_LPCD_ATTN_CHUNK_ELEMENTS", 4 * heads * tokens)
+    scores = (torch.randn(heads, tokens, tokens, generator=generator) * 0.2).to(dev)
+    allowed = torch.tril(torch.ones(tokens, tokens, dtype=torch.bool)).to(dev)
+    allowed[0, :] = False
+    allowed[:, -2:] = False
+    bias = (torch.randn(tokens, tokens, generator=generator) * 0.01).to(dev)
+    logits = (scores + bias).masked_fill(~allowed, -torch.inf)
+    expected = (
+        torch.where(allowed.any(dim=-1, keepdim=True), logits, 0.0).softmax(-1)
+        .masked_fill(~allowed, 0.0)
+    )
+    original = scores.clone()
+    actual = lpcd.attn_probabilities(scores, allowed, bias)
+    assert torch.equal(scores, original)
+    assert torch.equal(actual, expected)
+    inplace = original.clone()
+    result = lpcd.attn_probabilities(inplace, allowed, bias, consume=True)
+    assert torch.equal(result, expected)
+    none_allowed = torch.zeros_like(allowed)
+    masked = lpcd.attn_probabilities(scores, none_allowed, bias)
+    assert torch.equal(masked, torch.zeros_like(masked))
+
+
+@pytest.mark.parametrize(
+    "device",
+    [
+        "cpu",
+        pytest.param(
+            "cuda",
+            marks=pytest.mark.skipif(
+                not torch.cuda.is_available(), reason="requires an accelerator"
+            ),
+        ),
+    ],
+)
+@pytest.mark.parametrize("interleaved", [False, True])
+def test_lpcd_attn_heads_match_manual_gqa_rope(device, interleaved):
+    dev = torch.device(device)
+    generator = torch.Generator().manual_seed(71)
+    tokens, query_heads, key_heads, head_dim, rope = 13, 4, 2, 8, 4
+    query = (torch.randn(tokens, query_heads * head_dim, generator=generator) * 0.2).to(dev)
+    key = (torch.randn(tokens, key_heads * head_dim, generator=generator) * 0.2).to(dev)
+    cosine = torch.randn(tokens, rope, generator=generator).to(dev)
+    sine = torch.randn(tokens, rope, generator=generator).to(dev)
+    q_norm = nn.LayerNorm(head_dim).to(dev)
+    k_norm = nn.LayerNorm(head_dim).to(dev)
+    with torch.no_grad():
+        for norm in (q_norm, k_norm):
+            norm.weight.copy_(torch.randn(head_dim, generator=generator))
+            norm.bias.copy_(torch.randn(head_dim, generator=generator))
+    actual_query, actual_key = lpcd.attn_heads(
+        query, key, cosine, sine, head_dim, q_norm, k_norm,
+        norm_layout="tokens_heads", interleaved=interleaved,
+    )
+
+    def rotate(value):
+        if interleaved:
+            return torch.stack((-value[..., 1::2], value[..., ::2]), dim=-1).flatten(-2)
+        left, right = value.chunk(2, dim=-1)
+        return torch.cat((-right, left), dim=-1)
+
+    def rotate_heads(projected, norm):
+        heads = norm(projected.reshape(tokens, -1, head_dim)).transpose(0, 1)
+        return torch.cat(
+            (heads[..., :rope] * cosine + rotate(heads[..., :rope]) * sine, heads[..., rope:]),
+            dim=-1,
+        )
+
+    expected_query = rotate_heads(query, q_norm)
+    expected_key = rotate_heads(key, k_norm).repeat_interleave(
+        query_heads // key_heads, dim=0
+    )
+    assert torch.equal(actual_query, expected_query)
+    assert torch.equal(actual_key, expected_key)
+
+
+def _lpcd_mlp_peak(device):
+    dev = torch.device(device)
+    generator = torch.Generator().manual_seed(73)
+    hidden, intermediate, tokens = 512, 1024, 64
+    weights = {
+        "mlp.up": (torch.randn(intermediate, hidden, generator=generator) * 0.1).to(dev),
+        "mlp.down": (torch.randn(hidden, intermediate, generator=generator) * 0.1).to(dev),
+        "mlp.gate": (torch.randn(intermediate, hidden, generator=generator) * 0.1).to(dev),
+    }
+    biases = dict.fromkeys(weights)
+    grids = {name: _lpcd_grid(weights[name], generator) for name in ("mlp.up", "mlp.down")}
+    layer = types.SimpleNamespace(mlp=types.SimpleNamespace(act_fn=torch.nn.functional.silu))
+    rows = _lpcd_mlp_rows(tokens, hidden, generator, dev)
+    ignore = (
+        *weights.values(), rows.inputs, rows.keep, rows.residual, rows.target,
+        grids["mlp.up"].scales, grids["mlp.up"].zeros,
+        grids["mlp.down"].scales, grids["mlp.down"].zeros,
+    )
+    config = types.SimpleNamespace(alt_steps=1, gd_steps=2, gd_base_lr=0.1, perccorr=0.5)
+    with _LiveBytesProbe(ignore=ignore, device=weights["mlp.up"].device) as probe:
+        losses = _mlp_losses(layer, weights, biases, [(rows, rows)], nn.Identity())
+        lpcd.alternating_projection(
+            weights, grids, ("mlp.up", "mlp.down"), losses, config,
+        )
+    return probe.peak
+
+
+def _lpcd_attn_peak(device, mode):
+    dev = torch.device(device)
+    generator = torch.Generator().manual_seed(79)
+    heads, head_dim, tokens = 4, 64, 512
+    hidden = heads * head_dim
+    weights = {
+        name: (torch.randn(hidden, hidden, generator=generator) * .1).to(dev)
+        for name in ("self_attn.q", "self_attn.k", "self_attn.v", "self_attn.out")
+    }
+    biases = dict.fromkeys(weights)
+    grids = {name: _lpcd_grid(weights[name], generator) for name in weights}
+    inputs = torch.randn(tokens, hidden, generator=generator).to(dev)
+    keep = torch.ones(tokens, dtype=torch.bool, device=dev)
+    residual = torch.randn(tokens, hidden, generator=generator).to(dev)
+    target = torch.randn(tokens, hidden, generator=generator).to(dev)
+    cosine = torch.randn(tokens, head_dim // 2, generator=generator).to(dev)
+    sine = torch.randn(tokens, head_dim // 2, generator=generator).to(dev)
+    allowed = torch.tril(torch.ones(tokens, tokens, dtype=torch.bool)).to(dev)
+    bias = (torch.randn(tokens, tokens, generator=generator) * .01).to(dev)
+    positions = torch.arange(tokens, device=dev)
+    attn = AttnRows(
+        cosine, sine, allowed, bias,
+        torch.randn(tokens, hidden, generator=generator).to(dev),
+        torch.randn(tokens, hidden, generator=generator).to(dev),
+        positions,
+    )
+    rows = ScopeRows(inputs, keep, residual, target, attn)
+    layer = types.SimpleNamespace(self_attn=types.SimpleNamespace(
+        q_norm=None, k_norm=None, head_dim=head_dim, scaling=head_dim ** -0.5,
+        config=types.SimpleNamespace(clip_qkv=None), attn_logit_softcapping=None,
+        scale_queries=None,
+    ))
+    layout = types.SimpleNamespace(
+        norm_layout="tokens_heads", interleaved=False, clip_qkv=False, gated_query=False,
+    )
+    ignore = (
+        *weights.values(), inputs, keep, residual, target, cosine, sine,
+        allowed, bias, attn.q, attn.k, positions,
+        *(tensor for name in weights for tensor in (grids[name].scales, grids[name].zeros)),
+    )
+    names = (
+        ("self_attn.q", "self_attn.k") if mode == "qk"
+        else ("self_attn.v", "self_attn.out")
+    )
+    config = types.SimpleNamespace(alt_steps=1, gd_steps=2, gd_base_lr=0.1, perccorr=0.5)
+    with _LiveBytesProbe(ignore=ignore, device=weights["self_attn.q"].device) as probe:
+        losses = _attn_losses(
+            mode, layer, weights, biases, [(rows, rows)], dev, layout, nn.Identity()
+        )
+        lpcd.alternating_projection(weights, grids, names, losses, config)
+    return probe.peak
+
+
+@pytest.mark.parametrize(
+    "device",
+    [
+        "cpu",
+        pytest.param(
+            "cuda",
+            marks=pytest.mark.skipif(
+                not torch.cuda.is_available(), reason="requires an accelerator"
+            ),
+        ),
+    ],
+)
+@pytest.mark.parametrize("mode,limit_mib", [("mlp", 18), ("qk", 18), ("vo", 12)])
+def test_lpcd_alternating_peak_bounded(device, mode, limit_mib):
+    peak = _lpcd_mlp_peak(device) if mode == "mlp" else _lpcd_attn_peak(device, mode)
+    assert peak < limit_mib * MIB
