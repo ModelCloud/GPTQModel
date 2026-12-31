@@ -12,6 +12,8 @@ Native HIP cases were validated on ROCm 10.1.0 / HIP 7.16.26385 with R9700
 
 from __future__ import annotations
 
+import weakref
+
 import pytest
 import torch
 
@@ -1157,3 +1159,314 @@ def test_nf12_load_state_dict_resizes_only_the_variable_escape_table(assign):
         target.post_init()
         assert target.nf12_escapes.shape == original.nf12_escapes.shape
         torch.testing.assert_close(target.dequantize_weight(), expected, rtol=0, atol=0)
+
+
+# ---------------------------------------------------------------------------
+# Bounded fallback decode scratch
+# ---------------------------------------------------------------------------
+class _PeakLiveBytes:
+    """Peak live bytes of Torch op results, excluding inputs and buffers."""
+
+    def __init__(self, ignore=()):
+        from torch.utils._python_dispatch import TorchDispatchMode
+
+        class _Mode(TorchDispatchMode):
+            def __init__(self):
+                super().__init__()
+                self._refs = {}
+                self.peak = 0
+                self._ignore = {
+                    tensor.untyped_storage().data_ptr()
+                    for tensor in ignore
+                    if isinstance(tensor, torch.Tensor) and tensor.numel() > 0
+                }
+
+            def _clean(self):
+                dead = [
+                    ptr for ptr, (ref, _) in self._refs.items() if ref() is None
+                ]
+                for ptr in dead:
+                    del self._refs[ptr]
+
+            def _live(self):
+                self._clean()
+                return sum(size for _, size in self._refs.values())
+
+            def _track(self, result):
+                if isinstance(result, torch.Tensor):
+                    items = [result]
+                elif isinstance(result, (tuple, list)):
+                    items = [
+                        item for item in result if isinstance(item, torch.Tensor)
+                    ]
+                else:
+                    items = []
+                self._clean()
+                for tensor in items:
+                    if tensor.numel() == 0:
+                        continue
+                    storage = tensor.untyped_storage()
+                    ptr = storage.data_ptr()
+                    if ptr in self._refs or ptr in self._ignore:
+                        continue
+                    self._refs[ptr] = (weakref.ref(storage), storage.nbytes())
+                self.peak = max(self.peak, self._live())
+
+            def __torch_dispatch__(self, func, types, args=(), kwargs=None):
+                result = func(*args, **(kwargs or {}))
+                self._track(result)
+                return result
+
+        self._mode = _Mode()
+        self.peak = 0
+
+    def __enter__(self):
+        self._mode.__enter__()
+        return self
+
+    def __exit__(self, *args):
+        self.peak = self._mode.peak
+        return self._mode.__exit__(*args)
+
+
+def _peak_bytes(module, x):
+    with torch.inference_mode():
+        for _ in range(2):
+            module(x)
+    with torch.inference_mode(), _PeakLiveBytes(
+        ignore=(x, *module.buffers())
+    ) as probe:
+        out = module(x)
+    return probe.peak, out
+
+
+def test_fallback_tiled_scratch_is_bounded_and_matches_oracle():
+    from gptqmodel.nn_modules.qlinear.nf12 import NF12Linear
+    from gptqmodel.quantization.nf12 import quantize_nf12_weight
+
+    torch.manual_seed(0)
+    n, k, m = 2048, 4096, 4
+    weight = (torch.randn(n, k) * 0.02).to(torch.bfloat16)
+    bias = (torch.randn(n) * 0.1).to(torch.bfloat16)
+    module = NF12Linear(bits=12, in_features=k, out_features=n, bias=True)
+    module.load_quant_result(quantize_nf12_weight(weight), bias=bias)
+    x = (torch.randn(m, k) * 0.05).to(torch.bfloat16)
+
+    peak, out = _peak_bytes(module, x)
+
+    # The full FP32 decode peaks at 76 MiB on this shape; two 16 MiB-budget
+    # tiles hold 38 MiB. The bound is below the old full-weight peak.
+    assert peak < 48 * 1024 * 1024, f"fallback held {peak / 1024**2:.2f} MiB"
+    expected = (x.double() @ weight.double().T + bias.double()).to(torch.bfloat16)
+    assert _drift(out, expected)["violations"] == 0
+    with torch.inference_mode():
+        repeated = module(x)
+    assert torch.equal(out, repeated)
+    assert "weight" not in module.state_dict()
+    assert set(module._buffers) == {
+        "nf12_packed",
+        "nf12_escapes",
+        "nf12_exp_base",
+        "bias",
+    }
+
+
+def test_fallback_tiled_real_fixture_matches_oracle(monkeypatch):
+    from pathlib import Path
+
+    from safetensors.torch import load_file
+
+    import gptqmodel.nn_modules.qlinear.nf12 as nf12_module
+    from gptqmodel.nn_modules.qlinear.nf12 import NF12Linear
+    from gptqmodel.quantization.nf12 import quantize_nf12_weight
+
+    fixture = (
+        Path(__file__).parent
+        / "fixtures"
+        / "cleanroom"
+        / "iquest_q1"
+        / "weights.safetensors"
+    )
+    weight = load_file(str(fixture))["lm_head.weight"]
+    assert weight.shape == (64, 256)
+    # Force multiple 16-row tiles on this real layer.
+    monkeypatch.setattr(nf12_module, "_NF12_FALLBACK_TILE_BYTES", 4096)
+    module = NF12Linear(bits=12, in_features=256, out_features=64, bias=False)
+    module.load_quant_result(quantize_nf12_weight(weight))
+    x = (torch.randn(3, 256) * 0.1).to(torch.bfloat16)
+
+    with torch.inference_mode():
+        out = module(x)
+    expected = (x.double() @ weight.double().T).to(torch.bfloat16)
+    assert _drift(out, expected)["violations"] == 0
+    assert module._fallback_tile_rows(torch.float32) == 16
+
+
+def test_fallback_tiled_escape_rows_match_full_decode(monkeypatch):
+    from gptqmodel.nn_modules.qlinear.nf12 import NF12Linear
+    from gptqmodel.quantization.nf12 import quantize_nf12_weight
+
+    torch.manual_seed(4)
+    weight = (torch.randn(64, 128) * torch.logspace(-4, 4, 128)).to(torch.bfloat16)
+    result = quantize_nf12_weight(weight)
+    assert result.escapes.shape[0] > 0
+    import gptqmodel.nn_modules.qlinear.nf12 as nf12_module
+
+    monkeypatch.setattr(nf12_module, "_NF12_FALLBACK_TILE_BYTES", 4096)
+    module = NF12Linear(bits=12, in_features=128, out_features=64, bias=False)
+    module.load_quant_result(result)
+    x = (torch.randn(2, 128) * 0.05).to(torch.bfloat16)
+
+    with torch.inference_mode():
+        out = module(x)
+    expected = (x.double() @ weight.double().T).to(torch.bfloat16)
+    assert _drift(out, expected)["violations"] == 0
+    assert module._fallback_tile_rows(torch.float32) == 16
+
+
+def test_fallback_tiled_cpu_retry_matches_full_weight_semantics(monkeypatch):
+    """A non-finite tile retries the whole output in FP64, like the old path."""
+
+    import gptqmodel.nn_modules.qlinear.nf12 as nf12_module
+    from gptqmodel.nn_modules.qlinear.nf12 import NF12Linear
+    from gptqmodel.quantization.nf12 import quantize_nf12_weight
+
+    monkeypatch.setattr(nf12_module, "_NF12_FALLBACK_TILE_BYTES", 4096)
+    torch.manual_seed(7)
+    weight = torch.zeros(32, 64, dtype=torch.bfloat16)
+    # Tile 0 overflows FP32; tile 1 stays in range.
+    weight[:16, 0] = torch.finfo(torch.bfloat16).max
+    weight[:16, 1] = -torch.finfo(torch.bfloat16).max
+    weight[16:, :] = (torch.randn(16, 64) * 0.05).to(torch.bfloat16) * (
+        torch.arange(16, dtype=torch.float32).view(-1, 1) / 16
+    ).to(torch.bfloat16)
+    module = NF12Linear(bits=12, in_features=64, out_features=32, bias=False)
+    module.load_quant_result(quantize_nf12_weight(weight))
+    x = torch.randn(3, 64, dtype=torch.float32)
+    x[0, :2] = 2.0
+    x[1, :2] = 0.0
+    x[2, :2] = -2.0
+
+    with torch.inference_mode():
+        out = module(x)
+    expected = (x.double() @ weight.double().T).to(torch.float32)
+    assert torch.equal(out, expected)
+    assert module._fallback_tile_rows(torch.float32) == 16
+
+
+def test_fallback_tiled_grad_mode_matches_full_path(monkeypatch):
+    import gptqmodel.nn_modules.qlinear.nf12 as nf12_module
+    from gptqmodel.nn_modules.qlinear.nf12 import NF12Linear
+    from gptqmodel.quantization.nf12 import quantize_nf12_weight
+
+    monkeypatch.setattr(nf12_module, "_NF12_FALLBACK_TILE_BYTES", 4096)
+    torch.manual_seed(11)
+    weight = (torch.randn(32, 64) * 0.05).to(torch.bfloat16)
+    bias = (torch.randn(32) * 0.1).to(torch.bfloat16)
+    module = NF12Linear(bits=12, in_features=64, out_features=32, bias=True)
+    module.load_quant_result(quantize_nf12_weight(weight), bias=bias)
+    x0 = (torch.randn(2, 64) * 0.1).to(torch.bfloat16)
+
+    reference_x = x0.clone().requires_grad_(True)
+    reference = (
+        reference_x.float() @ weight.float().T + bias.float()
+    ).to(torch.bfloat16)
+    reference.sum().backward()
+
+    x = x0.clone().requires_grad_(True)
+    out = module(x)
+    out.sum().backward()
+
+    assert out.dtype == torch.bfloat16
+    torch.testing.assert_close(out, reference, rtol=2e-3, atol=2e-3)
+    torch.testing.assert_close(x.grad, reference_x.grad, rtol=2e-3, atol=2e-3)
+
+
+def test_fallback_tile_rows_and_cpu_dispatch_boundaries():
+    from gptqmodel.nn_modules.qlinear.nf12 import NF12Linear
+
+    large = NF12Linear(
+        bits=12, in_features=4096, out_features=11008, register_buffers=False
+    )
+    assert large._fallback_tile_rows(torch.float32) == 1024
+    assert large._fallback_tile_rows(torch.float64) == 512
+    assert large._fallback_tile_rows(torch.bfloat16) == 2048
+    assert large._fallback_tile_rows(torch.bfloat16) % 16 == 0
+
+    x64 = torch.empty((64, 4096), dtype=torch.bfloat16)
+    x128 = torch.empty((128, 4096), dtype=torch.bfloat16)
+    # CPU tiles every batch size when the full weight exceeds the tile budget.
+    assert large._fallback_should_tile(
+        x64, torch.float32, large._fallback_tile_rows(torch.float32)
+    )
+    assert large._fallback_should_tile(
+        x128, torch.float32, large._fallback_tile_rows(torch.float32)
+    )
+    # A single-tile layer keeps the original full-weight path.
+    small = NF12Linear(
+        bits=12, in_features=4096, out_features=1024, register_buffers=False
+    )
+    assert not small._fallback_should_tile(
+        x64, torch.float32, small._fallback_tile_rows(torch.float32)
+    )
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA GPU required")
+def test_fallback_accelerator_dispatch_boundaries():
+    from gptqmodel.nn_modules.qlinear.nf12 import NF12Linear
+
+    large = NF12Linear(
+        bits=12, in_features=4096, out_features=11008, register_buffers=False
+    )
+    compute_dtype = torch.float32
+    tile_rows = large._fallback_tile_rows(compute_dtype)
+    x64 = torch.empty((64, 4096), device="cuda", dtype=torch.bfloat16)
+    x128 = torch.empty((128, 4096), device="cuda", dtype=torch.bfloat16)
+    assert large._fallback_should_tile(x64, compute_dtype, tile_rows)
+    assert not large._fallback_should_tile(x128, compute_dtype, tile_rows)
+    # Narrow compute dtype decodes 86 MiB here, below the 96 MiB threshold.
+    bf16_tile_rows = large._fallback_tile_rows(torch.bfloat16)
+    assert not large._fallback_should_tile(
+        x64, torch.bfloat16, bf16_tile_rows
+    )
+
+    medium = NF12Linear(
+        bits=12, in_features=4096, out_features=4096, register_buffers=False
+    )
+    assert not medium._fallback_should_tile(
+        x64, compute_dtype, medium._fallback_tile_rows(compute_dtype)
+    )
+    huge = NF12Linear(
+        bits=12, in_features=4096, out_features=16384, register_buffers=False
+    )
+    assert huge._fallback_should_tile(x64, compute_dtype, 1024)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA GPU required")
+@pytest.mark.parametrize(
+    "activation_dtype", [torch.float16, torch.float32], ids=["fp16", "fp32"]
+)
+def test_fallback_tiled_gpu_matches_fp64_oracle(monkeypatch, activation_dtype):
+    import gptqmodel.nn_modules.qlinear.nf12 as nf12_module
+    from gptqmodel.nn_modules.qlinear.nf12 import NF12Linear
+    from gptqmodel.quantization.nf12 import quantize_nf12_weight
+
+    monkeypatch.setattr(nf12_module, "_NF12_FALLBACK_TILE_BYTES", 4096)
+    monkeypatch.setattr(nf12_module, "_NF12_ACCEL_TILE_MIN_WEIGHT_BYTES", 1)
+    torch.manual_seed(13)
+    n, k = 64, 256
+    weight = (torch.randn(n, k) * 0.02).to(torch.bfloat16)
+    bias = (torch.randn(n) * 0.1).to(torch.bfloat16)
+    module = NF12Linear(bits=12, in_features=k, out_features=n, bias=True)
+    module.load_quant_result(quantize_nf12_weight(weight), bias=bias)
+    module = module.cuda()
+    x = (torch.randn(4, k) * 0.05).to(device="cuda", dtype=activation_dtype)
+
+    with torch.inference_mode():
+        out = module(x)
+    expected = (
+        x.double() @ weight.double().cuda().T + bias.double().cuda()
+    ).to(activation_dtype)
+    assert out.dtype == activation_dtype
+    assert _drift(out, expected)["violations"] == 0
+    assert module._fallback_tile_rows(torch.float32) == 16
