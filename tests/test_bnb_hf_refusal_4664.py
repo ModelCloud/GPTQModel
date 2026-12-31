@@ -41,6 +41,29 @@ def test_save_warning_labels_a_bitsandbytes_checkpoint():
     assert "GPTQModel.load" in warnings[0]
 
 
+def test_ftq_and_mdbf_are_refused_hf_methods():
+    from gptqmodel._quant_methods import (
+        REFUSED_HF_QUANT_METHOD_REMEDIES,
+        REFUSED_HF_QUANT_METHOD_SUPPORT_ROWS,
+        REFUSED_HF_QUANT_METHODS,
+    )
+    from gptqmodel.models.writer import hf_compat_warnings
+    from gptqmodel.quantization import FORMAT, FTQConfig, MDBFConfig
+
+    for key, label, support_row, config, fmt in (
+        ("ftq", "FTQ", "[FTQ](ftq.md)", FTQConfig(), FORMAT.FTQ),
+        ("mdbf", "MDBF", "[MDBF](onecompression-ptq.md#mdbf)", MDBFConfig(), FORMAT.MDBF),
+    ):
+        assert REFUSED_HF_QUANT_METHODS[key] == label
+        assert REFUSED_HF_QUANT_METHOD_REMEDIES[key] == "`GPTQModel.load`"
+        assert REFUSED_HF_QUANT_METHOD_SUPPORT_ROWS[key] == support_row
+        warnings = hf_compat_warnings(config, fmt)
+        assert len(warnings) == 1
+        assert key in warnings[0]
+        assert "random-initializes" in warnings[0]
+        assert "GPTQModel.load" in warnings[0]
+
+
 def test_every_saveable_method_is_hf_readable_or_warned():
     """The contract the table exists for, independent of its current entries."""
 
