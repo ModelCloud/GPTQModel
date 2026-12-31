@@ -322,7 +322,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [Granite Speech 5.0 TurboCTC](#granite-speech-50-turboctc) | `granite_speech5_ctc` |
 | [SEW CTC](#sew-ctc) | `sew` |
 | [SEW-D CTC](#sew-d-ctc) | `sew-d` |
-| [WavLM CTC](#wavlm-ctc), [WavLM XVector](#wavlm-xvector), [WavLM frame classification](#wavlm-frame-classification) | `wavlm` |
+| [WavLM encoder](#wavlm-encoder), [WavLM CTC](#wavlm-ctc), [WavLM XVector](#wavlm-xvector), [WavLM frame classification](#wavlm-frame-classification) | `wavlm` |
 | Whisper audio-to-text, standalone decoder and audio classification | `whisper` |
 | T5 and FLAN-T5 | `t5` |
 | mT5 | `mt5` |
@@ -4482,6 +4482,21 @@ waveforms and uses Tokenicer for CTC decoding. GPTQ and plain AWQ pack six
 linears per encoder block. The waveform frontend, position convolutions,
 shared relative position table, per-layer attention gates, and CTC head stay
 dense.
+
+### WavLM encoder
+
+For standalone acoustic features, load a checkpoint whose `config.json`
+declares `"architectures": ["WavLMModel"]`. To use the encoder from
+[Base Plus SV](#wavlm-xvector), set that field in a separate local copy and
+call `model = GPTQModel.load(local_path, convert_bin=True)`. The original
+configuration continues to select the speaker head.
+
+Pass 16 kHz mono waveforms to `inputs = model.processor(waveforms, sampling_rate=16000)`
+and retain the padding mask. `model(**inputs)` returns normalized convolutional
+features in `extract_features` and contextual frames in `last_hidden_state`.
+Calibration uses the same processor batches. GPTQ and plain AWQ pack six
+attention and MLP projections per block. The frontend, shared relative
+position table and per-layer gates stay dense.
 
 ### WavLM XVector
 
