@@ -5729,6 +5729,112 @@ grids, both rotations, and mixed-width Hadamard transforms; an independent
 dense Torch oracle also agrees within the `2e-3` inference tolerance.
 [Tests](../tests/kernels/test_kronq_forward_scratch.py)
 
+## KronQ quantization solver and gradient scratch
+
+`solve_kronq_weight` runs once per projection during calibration.  Its
+working coordinate frame is built by `biip_preprocess`, the affine grids are
+fit by `fit_kronq_grid`, the block feedback loop runs inside
+`_kronq_quantize_impl`, and the stored payload is verified row by row before
+the module packs it.  Each stage previously materialized whole-projection
+intermediates independently of its consumer:
+
+* `_all_finite` built a full comparison plane, and BiIP's column and row
+  norms materialized `w * w` at full size.
+* `biip_preprocess` copied `weight`, `hessian` and `drift` into working
+  dtypes, then `_rht_square` allocated a signed copy plus two Hadamard
+  results for every square matrix.
+* `fit_kronq_grid` allocated `codes`, `decoded` and `residual` planes for
+  every one of the 80 shrink candidates over all rows.
+* `_kronq_quantize_impl` cloned `h` for the Cholesky factor, cloned each
+  block's `w1` and every column's `w_orig`, and formed a full trailing
+  product and weight update before writing it back.
+* `solve_kronq_weight` decoded, recovered, reconstructed and rotated the
+  entire projection before checking mismatches and applying multipliers.
+* The gradient hook in `kronq_grad.py` held a float copy, a scaled product
+  and a squared plane simultaneously.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Before: full-size planes overlap"]
+        W0["weight, hessian, drift"] --> C0["full FP32 copies and clones"]
+        C0 --> N0["full isfinite planes<br/>w * w norm planes"]
+        N0 --> H0["_rht_square: signed copy plus two Hadamard results"]
+        H0 --> G0["fit_kronq_grid: codes, decoded, residual per candidate"]
+        G0 --> S0["solver: h clone, w1 clone, w_orig clone<br/>full update and trailing product"]
+        S0 --> V0["verify: full decode, recover, effective and cast planes"]
+        D0["gradient hook: float, scaled and squared FP32 planes overlap"]
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW["After: owned buffers and bounded chunk scratch"]
+        W1["weight, hessian, drift"] --> N1["_all_finite, _column_sq_sum, _row_sq_sum<br/>bounded row or column chunks"]
+        N1 --> H1["biip_preprocess: owned buffers mutate in place<br/>inline Hadamard frees each input plane"]
+        H1 --> G1["fit_kronq_grid: row chunks reuse two scratch planes"]
+        G1 --> S1["_kronq_quantize_impl: owned h, chunked permutation<br/>w1 and w_orig views, in-place delta"]
+        S1 --> T1["trailing update: product sub_ then row-chunk write-back<br/>full GEMM retained for bitwise parity"]
+        T1 --> V1["solve: row-chunk verify and effective<br/>column-chunk multipliers and replay cast"]
+        D1["gradient hook: one FP32 copy<br/>mul_, square_, sum in place"]
+    end
+```
+
+The BiIP ownership flags (`_owned_weight`, `_owned_hessian`, `_owned_drift`)
+are internal to `solve_kronq_weight`; public calls still receive the caller's
+tensors unchanged.  Borrowed inputs take one fresh working plane, while an
+owned copy is normalized and rotated in place.  The Cholesky factor reuses the
+owned Hessian and keeps the existing diagonal-mutation check when damping
+recovery runs.  In the block loop, `w1` is a column slice of the working
+weight and `w_orig` is a view of one column, so the update is applied through
+the slice itself.  The trailing `err1 @ factor` and drift products remain full
+GEMMs: chunking the M dimension changes cuBLAS accumulation order and breaks
+bitwise parity with the baseline.  Their result is written back to
+`w[:, i2:]` in bounded row chunks.
+
+Grid fitting processes rows in chunks and reuses one pair of scratch planes
+across all 80 candidates.  Verification decodes and recovers bounded row
+chunks, accumulates mismatch and reconstruction statistics, and writes packed
+codes directly.  Effective-weight construction right-multiplies each row
+chunk, then applies the row-dimension Hadamard and folded multipliers in
+bounded column chunks.  These paths are bitwise identical to the previous
+implementation across 404 small configurations (both bit widths, grouped and
+per-row grids, `desc_act`, both rotations, FP16/BF16/FP32/FP64, dead channels,
+and gradient collection) and on GPU checks including 2048-square `desc_act`
+with dead channels and mixed-width Hadamard sizes.
+
+Measured on an RTX 4090 (SM89, driver 615.71.10, torch 2.15.0+cu132) on a
+shared host with `CUDA_VISIBLE_DEVICES=0`.  Memory is the median
+`torch.cuda.max_memory_allocated` delta around one call in decimal MB, taken
+alternately from the baseline and candidate in one process.  Latency is the
+median of 8 alternating rounds from `scripts/bench_ab.py`; each row reports
+its measured noise floor.  The 4096 x 4096 shape was memory-only.  The
+gradient cases collect a Fisher-sampled gradient diagonal for a 1024-token
+batch on a 2048 x 2048 projection with vocabularies 32, 512 and 4096.
+
+| Workload | Peak before (MB) | Peak after (MB) | Saved (MB) | Median before (ms) | Median after (ms) | Noise | Verdict |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| solve 512 x 2048, group -1 | 125.9 | 71.4 | 54.5 | 299.9 | 290.1 | 3.0% | 1.03x faster |
+| solve 2048 x 2048, group -1 | 222.4 | 96.7 | 125.7 | 306.1 | 306.9 | 3.0% | within noise |
+| solve 2048 x 2048, group 128 | 188.9 | 96.7 | 92.1 | 440.3 | 424.6 | 8.4% | within noise |
+| solve 2048 x 2048, group -1, `desc_act` | 256.0 | 134.3 | 121.7 | 257.1 | 256.7 | 5.1% | within noise |
+| solve 4096 x 4096, group 128 | 755.2 | 361.1 | 394.1 | n/a | n/a | n/a | memory only |
+| gradient, vocab 32 | 42.0 | 33.6 | 8.4 | 0.797 | 0.797 | 3.1% | within noise |
+| gradient, vocab 512 | 43.0 | 34.6 | 8.4 | 0.809 | 0.800 | 3.0% | within noise |
+| gradient, vocab 4096 | 31.4 | 31.4 | 0.0 | 0.825 | 0.825 | 3.0% | within noise |
+
+CPU peak is the live tensor-storage bytes reported by a `TorchDispatchMode`
+probe, in decimal MB.  The 2048 x 2048 grid-fit probe and the 2048 x 1024
+solver probe measured 84.0 -> 33.6 MB and 94.5 -> 55.7 MB respectively; a
+1024-token gradient probe on a 2048-output projection measured 21.1 -> 12.7
+MB.  On CPU with 8 Torch threads, the same 2048 x 1024 solver took about
+0.37-0.38 s before and 0.35-0.41 s after, within run-to-run variance on the
+shared host.  Tests live in
+[`tests/test_kronq_quant_memory.py`](../tests/test_kronq_quant_memory.py);
+they assert the chunked peak bounds, compare every chunked result bitwise
+with a single-chunk reference, and keep a small parity control.  The
+forward-path scratch is documented in
+[KronQ forward scratch](#kronq-forward-scratch).
+
 ## SqueezeLLM tiled forward scratch
 
 `SqueezeLLMLinear.forward` keeps only the packed codebook, int32 words, CSR

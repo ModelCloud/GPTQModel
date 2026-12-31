@@ -99,8 +99,13 @@ def collect_kronq_gradients(
                     kept = rows.shape[0]
                     if kept <= 0:
                         return
-                    rows = rows.float() * math.sqrt(2.0 / kept)
-                    diagonal = rows.square().sum(dim=0)
+                    # One FP32 copy holds the scaled rows; the square and
+                    # reduction run in place so the hook does not overlap
+                    # three full-size FP32 planes for a wide projection.
+                    scaled = rows.to(dtype=torch.float32, copy=True)
+                    scaled.mul_(math.sqrt(2.0 / kept))
+                    scaled.square_()
+                    diagonal = scaled.sum(dim=0)
                     diagonals[name].add_(diagonal.to(device="cpu"))
                     counts[name] += 1
 
