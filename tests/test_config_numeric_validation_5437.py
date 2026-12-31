@@ -118,6 +118,16 @@ def test_macaq_rejects_a_non_mxfp4_bits_or_group_size():
 
 
 @pytest.mark.cpu
+def test_aqlm_validates_damp_auto_increment():
+    default_cfg = config_module.AQLMConfig(offload_to_disk=False)
+    assert default_cfg.damp_auto_increment == 0.0
+    assert config_module.AQLMConfig(offload_to_disk=False, damp_auto_increment=0.0).damp_auto_increment == 0.0
+    for bad in (float("nan"), float("inf"), float("-inf"), -0.01, 0.01):
+        with pytest.raises(ValueError, match="damp_auto_increment"):
+            config_module.AQLMConfig(offload_to_disk=False, damp_auto_increment=bad)
+
+
+@pytest.mark.cpu
 def test_macaq_accepts_the_mxfp4_settings():
     """The supported values still construct, including the "unset" sentinel."""
 

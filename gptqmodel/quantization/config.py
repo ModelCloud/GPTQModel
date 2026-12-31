@@ -7466,6 +7466,7 @@ def _default_damp_auto_increment(method: METHOD) -> float:
         return 0.0
     if method in (
         METHOD.ADMMQ,
+        METHOD.AQLM,
         METHOD.QUANTEASE,
         METHOD.SIGNROUND,
         METHOD.VQROUND,
@@ -14507,8 +14508,11 @@ class AQLMConfig(GPTQConfig):
         self.group_size = self.in_group_size
         if self.damp_percent is None:
             self.damp_percent = 0.0
-        self.damp_auto_increment = 0.0
         super().__post_init__()
+        if self.damp_auto_increment != 0.0:
+            raise ValueError(
+                "AQLMConfig: AQLM does not run damp recovery; leave `damp_auto_increment=0`."
+            )
 
 
 TETRA_VALID_BITS: Tuple[int, ...] = (2,)
