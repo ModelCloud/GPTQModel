@@ -162,7 +162,7 @@ pages below document specific features, compatibility boundaries, and implementa
 - [Excluded-layer replay and AUTO_NF12 source storage](auto-nf12-excluded-layers.md)
 - [AWQ dequantization layouts](awq-dequant-layouts.md)
 - [AWQ split-K kernel boundaries](awq-kernel-splitk.md)
-- [Native AWQ GEMV bias epilogue](awq-native-gemv-bias-epilogue.md)
+- [Native AWQ GEMV bias epilogue](awq-native-gemv-bias-epilogue.md) — fused GEMV/GEMMV2 bias and host full-weight row chunks
 - [AWQ packed layout](awq-packed-layout.md)
 - [AWQ pack-shape fallback](awq-pack-shape-fallback.md)
 - [AWQ runtime dtype precision](awq-runtime-dtype-precision.md)
@@ -369,7 +369,7 @@ pages below document specific features, compatibility boundaries, and implementa
 - [TWLA quantization scratch](kernel-scratch-lifecycle.md#twla-quantization-scratch)
 - [Portable AWQ GEMV and GEMV_FAST decode scratch](kernel-scratch-lifecycle.md#portable-awq-gemv-and-gemv_fast-decode-scratch)
 - [GEMV_FAST decode intermediate-plane tiling](kernel-scratch-lifecycle.md#gemv_fast-decode-intermediate-plane-tiling)
-- [Legacy AWQ GEMM dequantize-then-GEMM scratch](kernel-scratch-lifecycle.md#legacy-awq-gemm-dequantize-then-gemm-scratch)
+- [Legacy AWQ GEMM dequantize-then-GEMM scratch](kernel-scratch-lifecycle.md#legacy-awq-gemm-dequantize-then-gemm-scratch) — Ada output-column tiles, Ada/Blackwell full-weight row chunks and fused bias rounding
 - [Marlin and AWQ-Marlin forward fallback scratch](kernel-scratch-lifecycle.md#marlin-and-awq-marlin-forward-fallback-scratch) — Ada/Blackwell large-weight tile dispatch
 - [Marlin activation-order permutation scratch](kernel-scratch-lifecycle.md#marlin-activation-order-permutation-scratch) — bounded per-launch activation permutation
 - [Qronos first-column scratch](kernel-scratch-lifecycle.md#qronos-first-column-scratch)
