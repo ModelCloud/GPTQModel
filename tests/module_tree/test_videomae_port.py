@@ -201,3 +201,17 @@ def test_videomae_nested_checkpoint_and_packed_reload(tmp_path, recipe, architec
     with torch.inference_mode():
         field = "last_hidden_state" if architecture is VideoMAEModel else "logits"
         torch.testing.assert_close(packed(**inputs)[field], working(**inputs)[field], atol=0, rtol=0)
+
+
+@torch.inference_mode()
+def test_videomae_single_sample_tubelets_require_unnormalized_loss():
+    opts = dict(
+        _TINY, image_size=2, num_frames=2, patch_size=1, tubelet_size=1,
+        decoder_hidden_size=32, decoder_num_attention_heads=4,
+        decoder_intermediate_size=64, decoder_num_hidden_layers=1,
+    )
+    with pytest.raises(ValueError, match="two samples per channel"):
+        VideoMAEForPreTraining(VideoMAEConfig(**opts))
+    model = VideoMAEForPreTraining(VideoMAEConfig(**opts, norm_pix_loss=False)).eval()
+    output = model(torch.randn(1, 2, 3, 2, 2), torch.arange(8)[None] % 2 == 0)
+    assert torch.isfinite(output.loss)

@@ -142,6 +142,8 @@ class VideoMAEDecoder(ViTEncoder):
 class VideoMAEForPreTraining(VideoMAEBase):
     def __init__(self, config):
         super().__init__(config)
+        if config.norm_pix_loss and config.tubelet_size * config.patch_size**2 == 1:
+            raise ValueError("VideoMAE normalized pixel loss requires at least two samples per channel in each tubelet")
         self.videomae = VideoMAEBackbone(config)
         self.decoder = VideoMAEDecoder(config)
         self.post_init()
