@@ -6,7 +6,7 @@ import torch
 from torch import nn
 
 from ..model_entry import TypedModelBase
-from ..runtime import SequenceClassifierOutput, can_return_tuple, capture_outputs
+from ..runtime import BaseModelOutput, SequenceClassifierOutput, can_return_tuple, capture_outputs
 from ..vit.configuration import ViTConfig
 from ..vit.modeling import ViTAttn, ViTEncoder, ViTLayer
 from .checkpoint import normalize_checkpoint_state
@@ -36,13 +36,34 @@ def _positions(tokens):
 class VideoMAEBackbone(nn.Module):
     def __init__(self, config):
         super().__init__()
+        self.config = config
         self.embedder = VideoMAEEmbeddings(config)
+        self.final_layernorm = nn.Identity() if config.use_mean_pooling else nn.LayerNorm(
+            config.hidden_size, eps=config.layer_norm_eps
+        )
         self.encoder = ViTEncoder(config)
         for layer in self.encoder.layers:
             layer.self_attn.k.register_parameter("bias", None)
 
-    def forward(self, pixels):
-        return self.encoder(self.embedder(pixels)).last_hidden_state
+    def forward(self, pixels, mask=None, *, reconstruct=False):
+        config = self.config
+        if pixels.shape[1:] != (config.num_frames, config.channels, config.image_size, config.image_size):
+            raise ValueError("VideoMAE requires the configured frame count and dimensions")
+        tokens = self.embedder(pixels)
+        if reconstruct and mask is None:
+            raise ValueError("A tubelet mask is required for reconstruction")
+        if mask is not None:
+            batch, count, width = tokens.shape
+            if mask.dtype != torch.bool or mask.shape != (batch, count):
+                raise ValueError("Provide one boolean per tubelet")
+            mask = mask.to(tokens.device)
+            counts = mask.sum(dim=1)
+            if not batch or not (counts == counts[0]).all() or counts[0] == count:
+                raise ValueError("Leave the same positive number of visible tubelets per clip")
+            if reconstruct and not counts[0]:
+                raise ValueError("Mask at least one tubelet for reconstruction")
+            tokens = tokens[~mask].reshape(batch, -1, width)
+        return self.final_layernorm(self.encoder(tokens).last_hidden_state)
 
 
 class VideoMAEBase(TypedModelBase):
@@ -60,6 +81,20 @@ class VideoMAEBase(TypedModelBase):
         return None
 
 
+class VideoMAEModel(VideoMAEBase):
+    _keys_to_ignore_on_load_unexpected = [r"^(?:classifier|fc_norm)\.(?:weight|bias)$"]
+
+    def __init__(self, config):
+        super().__init__(config)
+        self.videomae = VideoMAEBackbone(config)
+        self.post_init()
+
+    @can_return_tuple
+    @capture_outputs(tie_last_hidden_states=False)
+    def forward(self, pixel_values, bool_masked_pos=None, **kwargs):
+        return BaseModelOutput(last_hidden_state=self.videomae(pixel_values, bool_masked_pos))
+
+
 class VideoMAEForVideoClassification(VideoMAEBase):
     def __init__(self, config):
         super().__init__(config)
@@ -73,9 +108,6 @@ class VideoMAEForVideoClassification(VideoMAEBase):
     def forward(self, pixel_values, labels=None, **kwargs):
         if labels is not None:
             raise NotImplementedError("VideoMAE supports classifier inference only")
-        config = self.config
-        if pixel_values.shape[1:] != (config.num_frames, config.channels, config.image_size, config.image_size):
-            raise ValueError("VideoMAE expects a batch of clips with the configured frame count and dimensions")
         pooled = self.videomae(pixel_values).mean(dim=1)
         return SequenceClassifierOutput(logits=self.classifier(self.fc_norm(pooled)))
 
@@ -111,8 +143,6 @@ class VideoMAEForPreTraining(VideoMAEBase):
     def __init__(self, config):
         super().__init__(config)
         self.videomae = VideoMAEBackbone(config)
-        if not config.use_mean_pooling:
-            self.videomae.final_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
         self.decoder = VideoMAEDecoder(config)
         self.post_init()
 
@@ -131,22 +161,8 @@ class VideoMAEForPreTraining(VideoMAEBase):
 
     @can_return_tuple
     def forward(self, pixel_values, bool_masked_pos, **kwargs):
-        config = self.config
-        if pixel_values.shape[1:] != (config.num_frames, config.channels, config.image_size, config.image_size):
-            raise ValueError("VideoMAE requires the configured frame count and dimensions")
-        tokens = self.videomae.embedder(pixel_values)
-        batch, count, width = tokens.shape
-        mask = bool_masked_pos
-        if mask.dtype != torch.bool or mask.shape != (batch, count):
-            raise ValueError("Provide one boolean per tubelet")
-        mask = mask.to(tokens.device)
-        counts = mask.sum(dim=1)
-        if not (counts == counts[0]).all() or not 0 < counts[0] < count:
-            raise ValueError("Mask the same positive number of tubelets per clip and leave visible tokens")
-        visible = tokens[~mask].reshape(batch, -1, width)
-        encoded = self.videomae.encoder(visible).last_hidden_state
-        if not config.use_mean_pooling:
-            encoded = self.videomae.final_layernorm(encoded)
+        encoded = self.videomae(pixel_values, bool_masked_pos, reconstruct=True)
+        mask = bool_masked_pos.to(encoded.device)
         logits = self.decoder(encoded, mask)
         target = self._targets(pixel_values.to(mask.device))[mask].reshape_as(logits)
         return SequenceClassifierOutput(logits=logits, loss=(logits - target).square().mean())

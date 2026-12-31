@@ -203,7 +203,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [ConvNeXt V2 Tiny features and classification](#convnext-v2-tiny) | `convnextv2` |
 | [Data2Vec Vision Base](#data2vec-vision-base) | `data2vec-vision` |
 | [DeiT Tiny Distilled](#deit-tiny-distilled) | `deit` |
-| [VideoMAE Base](#videomae-video-classification), [VideoMAE reconstruction](#videomae-reconstruction) | `videomae` |
+| [VideoMAE Base](#videomae-video-classification), [VideoMAE features](#videomae-features), [VideoMAE reconstruction](#videomae-reconstruction) | `videomae` |
 | [ViViT B/16x2](#vivit-video-classification) | `vivit` |
 | [TimeSformer Base](#timesformer-video-classification), [video features](#timesformer-video-features) | `timesformer` |
 | [ViT-MAE Base](#vit-mae-base) | `vit_mae` |
@@ -1656,6 +1656,24 @@ Each vector covers two frames of 16 by 16 RGB pixels. The released model
 uses channel-wise normalized reconstruction targets. GPTQ and plain AWQ
 pack the 72 encoder projections. The tubelet embedder, final layer norm,
 mask embedding and four-layer decoder stay dense.
+
+### VideoMAE features
+
+In a local copy of the [Kinetics classifier](#videomae-video-classification),
+set `"architectures": ["VideoMAEModel"]` in `config.json`. Keep
+`use_mean_pooling` enabled. The loader skips the pooling norm and
+classification head. The original architecture still returns class logits.
+
+Follow the classification example below with the local directory as
+the first argument to `GPTQModel.load`. Read `model(**inputs).last_hidden_state`.
+Each 16-frame clip yields 1,568 vectors of width 768. An optional boolean
+`bool_masked_pos` of shape `[batch, 1568]` removes marked tubelets before
+attention. Leave the same positive number of visible tubelets in each clip.
+
+With two synthetic panning clips for calibration and one held out,
+4-bit GPTQ and plain AWQ each reached 0.9972 cosine similarity to FP32
+features on the held-out clip. Both runs used group size 32 and the
+blocks 8–11 filter below. This checks feature fidelity on one example.
 
 ### VideoMAE video classification
 
