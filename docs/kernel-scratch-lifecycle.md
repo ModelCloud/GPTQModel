@@ -17099,6 +17099,99 @@ the 60 parity, non-contiguous, non-finite and unchanged-group controls pass.
 After the change all 111 tests in the file pass, including bitwise equality
 with independent row-slice formulas across FP16, BF16 and FP32.
 
+## NVFP4 helper candidate-plane scratch
+
+`_nvfp4_mse_quantize_block_chunk` in
+[activation_floatx.py](../gptqmodel/quantization/activation_floatx.py) already
+processes bounded block slices, but each slice still kept every candidate as a
+full FP32 plane.  Two seed candidates, the incumbent, the E2M1 value plane, the
+power-of-two-scaled blocks, the reconstructed values, and the separate
+residual and squared planes could all be live at once.  On a 128,000-block
+(2M-element) chunk this peaked at 76.78 MiB even though the inputs and returned
+planes are only 8 MiB.
+
+Every E2M1 level is exactly representable in E4M3.  The search now stores
+candidate E2M1 assignments and the incumbent in one-byte `float8_e4m3fn`
+planes, reuses the owned reconstructed plane through zero-fill, residual and
+square, and releases each candidate's full value plane before evaluating the
+next.  The final incumbent is widened once at return.  Chunk sizes, candidate
+order, E4M3 rounding, error coordinates, tie handling, and the selected scale
+and E2M1 values are unchanged.
+
+```mermaid
+flowchart TD
+    subgraph OLD["Old: simultaneous FP32 candidate planes"]
+        A["_nvfp4_mse_quantize_block_chunk"] --> B["best_values FP32 plane"]
+        A --> C["seeds retain two FP32 value planes"]
+        A --> D["evaluate keeps values, scaled_blocks, reconstructed, zeros and squared residual"]
+        B --> E["up to nine full FP32 planes live in one chunk"]
+        C --> E
+        D --> E
+    end
+```
+
+```mermaid
+flowchart TD
+    subgraph NEW["New: compact candidates and in-place owned temporaries"]
+        A["_nvfp4_mse_quantize_block_chunk"] --> B{"differentiable operands?"}
+        B -- "yes" --> C["out-of-place FP32 path<br/>autograd graph unchanged"]
+        B -- "no" --> D["store E2M1 candidates as one-byte E4M3"]
+        D --> E["masked_fill_, sub_ and square_ on owned reconstructed plane"]
+        E --> F["update compact incumbent in place and release candidate plane"]
+        F --> G["widen incumbent once at return"]
+        F -. "no finite candidate" .-> X["ValueError"]
+    end
+    classDef failure fill:#fee2e2,stroke:#b91c1c,color:#7f1d1d
+    class X failure
+```
+
+`_NVFP4_SEARCH_CHUNK_ELEMENTS = 4 << 20` and
+`_NVFP4_QDQ_CHUNK_ELEMENTS = 2 << 20` are unchanged.  The compact path is
+selected when grad mode is off or neither `blocks` nor a tensor `global_scale`
+requires grad; grad-requiring inputs under grad mode keep the original
+out-of-place implementation.  No candidate cache, environment switch, or
+inference-path change is added.
+
+Measured with
+[scripts/bench_quant_helpers_memory.py](../scripts/bench_quant_helpers_memory.py)
+on an idle NVIDIA GeForce RTX 4090 (GPU index 3,
+`CUDA_VISIBLE_DEVICES=3`, driver 615.71.10, torch
+2.16.0.dev20261102+cu130, Python 3.14.10) and on a shared AMD Eng Sample
+100-000001458-01 host with four Torch threads.  CUDA peaks used
+`torch.cuda.max_memory_allocated()` minus the pre-call allocation; CPU peaks
+used the `TorchDispatchMode` live-storage probe.  A/B latency used
+`scripts/bench_ab.py` with the base
+`origin/main:gptqmodel/quantization/activation_floatx.py` loaded in the same
+process; the GPU A/A noise floor was 3.0%, and the CPU comparisons measured
+4.2% and 3.0% spread.
+
+| Operation | CPU peak before -> after (MiB) | CUDA peak before -> after (MiB) | CPU A/B median before -> after | CUDA A/B median before -> after |
+| --- | ---: | ---: | ---: | ---: |
+| NVFP4 block QDQ, `least_squares` | 110.75 -> 68.75 | 118.75 -> 76.75 | 339.13 -> 316.78 ms (1.07x) | 6.605 -> 6.692 ms (within 3% noise) |
+| NVFP4 block-scale search, `least_squares` | 210.69 -> 126.69 | 210.69 -> 126.69 | 794.54 -> 751.63 ms (1.06x) | 6.378 -> 5.814 ms (1.10x) |
+| Single 128k-block search chunk, all recipes | 52.49-77.15 -> 31.01-36.13 | 52.49-77.15 -> 31.01-36.13 | n/a | n/a |
+
+The QDQ shape was `2048x2048` BF16 on CPU and `2048x4096` BF16 on CUDA; the
+search shape was 600,000 blocks, and the single-chunk row used 128,000 blocks.
+The tightened regression covers all four recipes: `nvidia`, `four_six`,
+`least_squares`, and `least_squares_grid`.
+
+No inference path is changed.  A packed `TorchLinear` `4096x4096` BF16 control
+via [scripts/bench_calibration_inference.py](../scripts/bench_calibration_inference.py)
+measured minimum-of-five M=1 `0.0564 -> 0.0569 ms`, M=8
+`0.0699 -> 0.0713 ms`, and M=2048 `0.5817 -> 0.5836 ms`, all within the 3% GPU
+noise floor.
+
+The regressions live in
+[tests/test_quant_helper_scratch_memory.py](../tests/test_quant_helper_scratch_memory.py).
+On the unmodified base `b46ee86e6`, 16 selected memory cases fail at the peak
+assertions: all eight tightened QDQ CPU/CUDA cases and all eight 128k-block
+chunk cases.  After the change those 16 pass, and the full file's 121 cases
+pass.  The independent FP64 candidate-search oracle lives in
+[tests/test_nvfp4_helper_fp64_oracle.py](../tests/test_nvfp4_helper_fp64_oracle.py);
+all 32 CPU/CUDA cases pass on both the base and the change, pinning the selected
+E4M3 code, E2M1 values, and dequantized output.
+
 ## OSTQuant training and fusion scratch
 
 OSTQuant in `gptqmodel/quantization/ost/` trains the orthogonal and scaling
