@@ -408,7 +408,7 @@ def project(
         for expert, count in enumerate(groups):
             end = start + count
             ranges.append((start, end))
-            routes.extend((expert, offset, end) for offset in range(start, end, bm))
+            routes.extend((expert, offset, min(offset + bm, end)) for offset in range(start, end, bm))
             start = end
         plan = torch.tensor(routes, dtype=torch.int32, device=x.device)
         tasks = len(routes)

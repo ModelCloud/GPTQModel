@@ -251,11 +251,10 @@ def test_gb10_project_empty_tokens_returns_empty_output():
 
 
 @CUDA_REQUIRED
-@pytest.mark.parametrize("grouped", [False, True], ids=["linear", "grouped"])
-def test_gb10_split_partial_peak_is_bounded(monkeypatch, grouped):
+@pytest.mark.parametrize("groups", [None, (2048, 0, 2048), (4095, 0, 1)], ids=["linear", "grouped", "skewed"])
+def test_gb10_split_partial_peak_is_bounded(monkeypatch, groups):
     monkeypatch.setattr(ftq_gb10, "driver", None)
     tokens, out_features, in_features, rate = 4096, 4096, 16, 16
-    groups = (2048, 0, 2048) if grouped else None
     payload, scales, lut, bias = _cases(
         tokens, out_features, in_features, rate, True, groups
     )
