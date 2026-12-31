@@ -318,6 +318,11 @@ def local_model_loader_for_config(payload):
 
         return sew_definition(payload.get("architectures")).loader
 
+    if payload.get("model_type") == "sew-d":
+        from .definitions.sew_d import sewd_definition
+
+        return sewd_definition(payload.get("architectures")).loader
+
     if payload.get("model_type") == "detr":
         from .definitions.detr import detr_definition
 

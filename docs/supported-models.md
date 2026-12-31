@@ -321,7 +321,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [Fun-ASR-Nano](#fun-asr-nano) | `fun_asr_nano` |
 | [Granite Speech 5.0 TurboCTC](#granite-speech-50-turboctc) | `granite_speech5_ctc` |
 | [SEW CTC and encoder features](#sew-ctc) | `sew` |
-| [SEW-D CTC](#sew-d-ctc) | `sew-d` |
+| [SEW-D CTC and encoder features](#sew-d-ctc) | `sew-d` |
 | [WavLM encoder](#wavlm-encoder), [WavLM CTC](#wavlm-ctc), [WavLM XVector](#wavlm-xvector), [WavLM frame classification](#wavlm-frame-classification) | `wavlm` |
 | Whisper audio-to-text, standalone decoder and audio classification | `whisper` |
 | T5 and FLAN-T5 | `t5` |
@@ -4533,6 +4533,13 @@ Supply processor batches as calibration rows. GPTQ and plain AWQ pack the
 six attention and MLP projections per acoustic Transformer layer. The
 waveform frontend, strided position convolution, relative embedding table,
 frame restoration projection, and CTC head stay dense.
+
+For standalone acoustic features, set `"architectures": ["SEWDModel"]` in
+the `config.json` of a local copy of the Tiny release. Pass its directory
+to `GPTQModel.load` and use the same waveform processor. Read
+`model(**inputs.to(model.model.device)).last_hidden_state` for the restored
+frames. Both bare and `sew_d.`-prefixed weights are supported. The standalone
+model uses eager relative attention and loads without a vocabulary or CTC head.
 
 ### WavLM CTC
 
