@@ -103,3 +103,21 @@ def test_native_linear_is_skipped_only_when_a_gradient_is_needed(monkeypatch):
     with torch.no_grad():
         module(x)
     assert calls == [False]
+
+
+@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=cuda_required)])
+@pytest.mark.parametrize("input_grad", [False, True])
+def test_empty_microbatch_preserves_bias_gradient(device, input_grad):
+    module = _module()
+    _pack(module)
+    module = module.to(device)
+    module.post_init()
+    module.bias.requires_grad_()
+    x = torch.empty((2, 0, _IN_FEATURES), device=device, dtype=torch.bfloat16, requires_grad=input_grad)
+
+    out = module(x)
+    assert out.shape == (2, 0, _OUT_FEATURES)
+    out.sum().backward()
+    torch.testing.assert_close(module.bias.grad, torch.zeros_like(module.bias))
+    if input_grad:
+        assert x.grad is not None and x.grad.shape == x.shape
