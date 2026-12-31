@@ -49,6 +49,20 @@ def _bit_equal(actual: torch.Tensor, expected: torch.Tensor) -> bool:
     )
 
 
+def _full_plane_oracle(x: torch.Tensor):
+    wide = x.float()
+    row_max = wide.abs().amax(dim=-1, keepdim=True)
+    scale = row_max / 127.0
+    scale = torch.where(row_max == 0, torch.ones_like(scale), scale)
+    scale = torch.where(
+        (row_max != 0) & (scale == 0),
+        torch.full_like(scale, 2.0**-149),
+        scale,
+    )
+    codes = (wide / scale).round().clamp(-128, 127).to(torch.int8)
+    return codes.contiguous(), scale
+
+
 def _peak_bytes(fn, x):
     with torch.inference_mode():
         fn(x)
@@ -126,3 +140,33 @@ def test_qqq_native_1d_and_3d_strided_views_match_oracle(dtype):
     assert codes3.shape == x3.shape and codes3.is_contiguous()
     assert torch.equal(codes3, expected3[0])
     assert _bit_equal(scales3, expected3[1])
+
+
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+@pytest.mark.parametrize("layout", ["permuted_3d", "transposed_3d", "permuted_4d"])
+def test_qqq_native_higher_rank_strided_views_avoid_input_copy(dtype, layout):
+    if layout == "permuted_3d":
+        base = torch.randn(1025, 2, 4096, dtype=dtype, device="cuda")
+        x = base.permute(1, 0, 2)
+    elif layout == "transposed_3d":
+        base = torch.randn(2, 1025, 4096, dtype=dtype, device="cuda")
+        x = base.transpose(0, 1)
+    else:
+        base = torch.randn(1025, 2, 2, 2048, dtype=dtype, device="cuda")
+        x = base.permute(1, 2, 0, 3)
+    assert not x.is_contiguous()
+    if x.ndim == 3:
+        x[0, 0, :16] = torch.arange(-8, 8, device="cuda", dtype=dtype) + 0.5
+    else:
+        x[0, 0, 0, :16] = torch.arange(-8, 8, device="cuda", dtype=dtype) + 0.5
+    expected_codes, expected_scales = _full_plane_oracle(x)
+
+    peak = _peak_bytes(qqq_cuda.dynamic_quant, x)
+    codes, scales = qqq_cuda.dynamic_quant(x)
+    torch.cuda.synchronize()
+
+    assert torch.equal(codes, expected_codes)
+    assert _bit_equal(scales, expected_scales)
+    # Before the change the full input copy plus codes peaked at 24 MiB here;
+    # reading the strides directly leaves only the 8 MiB INT8 codes.
+    assert peak < 14 * MIB, f"peak {peak / MIB:.1f} MiB"

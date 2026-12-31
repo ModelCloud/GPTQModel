@@ -971,13 +971,16 @@ class QQQLinear(GroupedQuantLinear):
             return self.empty_linear_output(A)
 
         out_shape = A.shape[:-1] + (self.out_features,)
-        A = A.reshape(-1, A.shape[-1])
         quant_A, s1 = self.dynamic_quant(A)
-        D = torch.empty(A.shape[0], self.out_features, dtype=A.dtype, device=A.device)
+        if quant_A.shape != (rows, A.shape[-1]):
+            quant_A = quant_A.reshape(rows, A.shape[-1])
+        if s1.shape != (rows, 1):
+            s1 = s1.reshape(rows, 1)
+        D = torch.empty(rows, self.out_features, dtype=A.dtype, device=A.device)
         mul(
             quant_A, # A
             self.B, # B
-            self._reduce_scratch(A.device, rows=A.shape[0]), # C
+            self._reduce_scratch(A.device, rows=rows), # C
             D, # D
             s1, # s1
             self.s_channel, # s2
@@ -990,7 +993,8 @@ class QQQLinear(GroupedQuantLinear):
         # TODO: check if we should reshape at end
         D = D.reshape(out_shape)
 
-        return finish_adapter(A, D, self.adapter, output_dtype=A_dtype)
+        A_flat = A.reshape(rows, A.shape[-1]) if self.adapter is not None else None
+        return finish_adapter(A_flat, D, self.adapter, output_dtype=A_dtype)
 
 
 class _GPUPackedWeight(NamedTuple):
@@ -1222,6 +1226,7 @@ class QQQTorchLinear(QQQLinear):
         activation: torch.Tensor,
         quant_a: torch.Tensor,
         s1: torch.Tensor,
+        rows: int | None = None,
     ) -> bool:
         """Whether the fused W4A8 GEMM serves this call.
 
@@ -1249,7 +1254,11 @@ class QQQTorchLinear(QQQLinear):
         if (
             quant_a.dtype is not torch.int8
             or not quant_a.is_contiguous()
-            or quant_a.shape != (activation.shape[0], self.in_features)
+            or quant_a.shape
+            != (
+                self.input_rows(activation) if rows is None else rows,
+                self.in_features,
+            )
         ):
             return False
         if (
@@ -1891,10 +1900,14 @@ class QQQTorchLinear(QQQLinear):
 
         A_dtype = A.dtype
         out_shape = A.shape[:-1] + (self.out_features,)
-        A_flat = A.reshape(-1, A.shape[-1])
-        quant_A, s1 = self.dynamic_quant(A_flat)
-        if self._can_use_gpu_qqq_gemm(A_flat, quant_A, s1):
+        quant_A, s1 = self.dynamic_quant(A)
+        if quant_A.shape != (rows, A.shape[-1]):
+            quant_A = quant_A.reshape(rows, A.shape[-1])
+        if s1.shape != (rows, 1):
+            s1 = s1.reshape(rows, 1)
+        if self._can_use_gpu_qqq_gemm(A, quant_A, s1, rows):
             D = self._gpu_qqq_forward(quant_A, s1, A_dtype).reshape(out_shape)
+            A_flat = A.reshape(rows, A.shape[-1]) if self.adapter is not None else None
             return finish_adapter(A_flat, D, self.adapter)
 
         packed_result = self._packed_cpu_matmul(quant_A)
@@ -1914,10 +1927,10 @@ class QQQTorchLinear(QQQLinear):
                 weight = self._int8_weight_for_forward()
                 accum = self._int8_matmul(quant_A, weight)
                 if accum is None:
-                    with fp32_epilogue_context(A_flat.device.type):
+                    with fp32_epilogue_context(A.device.type):
                         accum = torch.matmul(
                             quant_A.to(torch.float32),
-                            weight.to(device=A_flat.device, dtype=torch.float32),
+                            weight.to(device=A.device, dtype=torch.float32),
                         )
         # Apply both scales through the overflow-safe product: the historical
         # left-to-right order overflows an FP32 intermediate for a finite
@@ -1926,7 +1939,7 @@ class QQQTorchLinear(QQQLinear):
         accum = scaled_accumulation(
             accum,
             s1,
-            s_channel.to(device=A_flat.device, dtype=torch.float32),
+            s_channel.to(device=A.device, dtype=torch.float32),
         )
         if self.bias is not None:
             # The INT8 reduction and scales are still FP32 here. Add bias
@@ -1934,6 +1947,7 @@ class QQQTorchLinear(QQQLinear):
             accum = accum + self.bias.to(device=accum.device, dtype=accum.dtype)
         D = accum.to(dtype=A_dtype).reshape(out_shape)
 
+        A_flat = A.reshape(rows, A.shape[-1]) if self.adapter is not None else None
         return finish_adapter(A_flat, D, self.adapter)
 
 
