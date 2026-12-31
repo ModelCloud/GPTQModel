@@ -11,7 +11,11 @@ from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, DtypeConfig, EagerA
 from gptqmodel.models.definitions.layoutlm import LayoutLMQModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.layoutlm.configuration import LayoutLMConfig
-from gptqmodel.models.ports.layoutlm.modeling import LayoutLMForQuestionAnswering, LayoutLMForTokenClassification, LayoutLMModel
+from gptqmodel.models.ports.layoutlm.modeling import (
+    LayoutLMForQuestionAnswering,
+    LayoutLMForTokenClassification,
+    LayoutLMModel,
+)
 from gptqmodel.nn_modules.qlinear import BaseQuantLinear
 
 
