@@ -485,7 +485,7 @@ from .definitions.speech_to_text import Speech2TextQModel  # noqa: E402
 from .definitions.seamless_m4t import SeamlessM4TQModel  # noqa: E402
 from .definitions.seamless_m4t_v2 import SeamlessM4Tv2QModel  # noqa: E402
 from .definitions.speecht5 import SpeechT5QModel  # noqa: E402
-from .definitions.data2vec_audio import Data2VecAudioCTCQModel  # noqa: E402
+from .definitions.data2vec_audio import Data2VecAudioCTCQModel, data2vec_audio_definition  # noqa: E402
 from .definitions.unispeech_sat import UniSpeechSatCTCQModel, unispeech_sat_definition  # noqa: E402
 from .definitions.hubert import HubertCTCQModel, hubert_definition  # noqa: E402
 from .definitions.unispeech import UniSpeechCTCQModel  # noqa: E402
@@ -1445,6 +1445,8 @@ def select_model_definition(model_type: str, config) -> type:
         return ViTFeaturesQModel
     if model_type == "deit" and getattr(config, "architectures", None) == ["DeiTModel"]:
         return DeiTFeaturesQModel
+    if model_type == "data2vec-audio":
+        return data2vec_audio_definition(getattr(config, "architectures", None))
     if model_type == "data2vec-vision":
         return data2vec_vision_definition(getattr(config, "architectures", None))
     if model_type == "beit":

@@ -167,9 +167,9 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [LASR CTC](#lasr-ctc) | `lasr_ctc` |
 | Wav2Vec2-BERT CTC | `wav2vec2-bert` |
 | Wav2Vec2-Conformer CTC | `wav2vec2-conformer` |
-| Data2Vec Audio CTC | `data2vec-audio` |
+| [Data2Vec Audio encoder and CTC](#data2vec-audio-ctc) | `data2vec-audio` |
 | UniSpeech CTC | `unispeech` |
-| [UniSpeech-SAT CTC](#unispeech-sat-ctc), [UniSpeech-SAT XVector](#unispeech-sat-xvector), [diarization](#unispeech-sat-diarization) | `unispeech-sat` |
+| [UniSpeech-SAT CTC](#unispeech-sat-ctc), [encoder](#unispeech-sat-encoder), [UniSpeech-SAT XVector](#unispeech-sat-xvector), [diarization](#unispeech-sat-diarization) | `unispeech-sat` |
 | MPT | `mpt` |
 | Muse Glimmer | `muse_glimmer` |
 | MusicGen and MusicGen Melody | `musicgen`, `musicgen_melody`, `musicgen_decoder`, `musicgen_melody_decoder` |
@@ -4265,6 +4265,20 @@ The composite processor follows the released attention-mask setting. Pass
 GPTQ and plain AWQ pack six linears per encoder block. The waveform frontend,
 five positional convolutions, and CTC head stay dense.
 
+### Data2Vec Audio encoder
+
+For frame features, use a local copy of the
+[Base checkpoint](https://huggingface.co/facebook/data2vec-audio-base-960h/tree/32331f3123e703528918aa688a9a38232d58c872)
+and set `"architectures": ["Data2VecAudioModel"]` in its `config.json`.
+Keep `preprocessor_config.json` alongside the weights. Load the directory with
+`GPTQModel.load(path, convert_bin=True)` for the original PyTorch ZIP file.
+The encoder loads the acoustic weights and ignores the CTC head. It accepts
+16 kHz audio through `model.processor` without a tokenizer.
+Use `model(**inputs).last_hidden_state` for contextual frames and
+`model(**inputs).extract_features` for normalized convolutional features.
+GPTQ and plain AWQ pack six linears per layer. The frontend and stacked
+positional convolutions remain dense.
+
 ### UniSpeech CTC
 
 The Spanish and French UniSpeech releases take 16 kHz audio and produce
@@ -4345,16 +4359,28 @@ original waveform. The two speaker slots are local to the recording.
 GPTQ and plain AWQ pack 72 encoder projections. The frontend, learned layer
 mixture and frame classifier stay dense.
 
-<details>
-<summary>How UniSpeech-SAT selects a task head</summary>
+### UniSpeech-SAT encoder
 
-The previous loader treated frame classification as a CTC mismatch.
-Dense and packed loads now select the waveform processor and output
-head from the checkpoint architecture.
+To extract features from [Base Plus SV](https://huggingface.co/microsoft/unispeech-sat-base-plus-sv/tree/a492b4bf41b1bd2fa6e6d07c6eae573b3f711b66),
+copy the checkpoint locally and set `"architectures": ["UniSpeechSatModel"]`
+in the copy's `config.json`. Load it with
+`model = GPTQModel.load(local_path, convert_bin=True)`. The waveform processor
+accepts 16 kHz mono audio. Pass its batch to `model(**batch)` for
+`extract_features` and `last_hidden_state`. The speaker head is ignored.
+GPTQ and plain AWQ pack six projections per block and keep the frontend dense.
+The original configuration still loads the XVector head.
+
+<details>
+<summary>How UniSpeech-SAT selects an encoder or task head</summary>
+
+Dense and packed loads use the same architecture selector. Previously,
+a standalone encoder reached the CTC architecture check and failed.
 
 ```mermaid
 flowchart TD
     A["local_model_loader_for_config and select_model_definition"] --> B{"Single architecture in unispeech_sat_definition"}
+    B -->|UniSpeechSatModel| K["UniSpeechSatEncoderQModel"]
+    K --> L["Wav2Vec2AudioProcessor and UniSpeechSatModel"]
     B -->|UniSpeechSatForAudioFrameClassification| I["UniSpeechSatFrameClassificationQModel"]
     I --> J["Wav2Vec2AudioProcessor and UniSpeechSatForAudioFrameClassification"]
     B -->|UniSpeechSatForXVector| C["UniSpeechSatXVectorQModel"]

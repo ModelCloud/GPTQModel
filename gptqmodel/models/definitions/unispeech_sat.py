@@ -7,8 +7,8 @@ from dataclasses import replace
 from gptqmodel import capabilities as caps
 
 from ..local import DecoderCheckpointLoader, LocalModelLoader
-from ..ports.wav2vec2.checkpoint import checkpoint_key
-from .wav2vec2 import Wav2Vec2CTCQModel
+from ..ports.wav2vec2.checkpoint import checkpoint_key, encoder_checkpoint_key
+from .wav2vec2 import Wav2Vec2CTCQModel, Wav2Vec2EncoderQModel
 
 
 class UniSpeechSatCTCQModel(Wav2Vec2CTCQModel):
@@ -49,8 +49,28 @@ class UniSpeechSatFrameClassificationQModel(UniSpeechSatXVectorQModel):
     )
 
 
+def _encoder_key(name):
+    return encoder_checkpoint_key(name, prefix="unispeech_sat")
+
+
+class UniSpeechSatEncoderQModel(Wav2Vec2EncoderQModel):
+    TRAITS = frozenset({caps.TRAIT.AUDIO})
+    SUPPORTS = caps.SDPA
+
+    loader = replace(
+        Wav2Vec2EncoderQModel.loader,
+        config_class=UniSpeechSatCTCQModel.loader.config_class,
+        model_class="gptqmodel.models.ports.unispeech_sat.modeling.UniSpeechSatModel",
+        checkpoint_key_for_load=_encoder_key,
+    )
+    checkpoint_key_for_load = staticmethod(_encoder_key)
+    checkpoint_key_for_lazy_load = staticmethod(_encoder_key)
+
+
 def unispeech_sat_definition(architectures):
     names = tuple(architectures or ())
+    if names == ("UniSpeechSatModel",):
+        return UniSpeechSatEncoderQModel
     if names == ("UniSpeechSatForAudioFrameClassification",):
         return UniSpeechSatFrameClassificationQModel
     if names == ("UniSpeechSatForXVector",):
