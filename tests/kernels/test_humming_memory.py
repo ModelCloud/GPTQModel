@@ -14,7 +14,11 @@ from __future__ import annotations
 import pytest
 import torch
 
-from gptqmodel.nn_modules.qlinear.humming import HummingFP8Linear, HummingLinear
+from gptqmodel.nn_modules.qlinear.humming import (
+    AwqHummingLinear,
+    HummingFP8Linear,
+    HummingLinear,
+)
 from gptqmodel.utils.humming import (
     humming_import_exception,
     humming_supported_device_indices,
@@ -62,6 +66,19 @@ def _pack_gptq_zeros(zeros: torch.Tensor, bits: int) -> torch.Tensor:
     for index in range(pack_factor):
         field = zeros.T[:, index::pack_factor].to(torch.int64) & mask
         words |= field << (bits * index)
+    return words.to(torch.int32)
+
+
+def _pack_awq(codes: torch.Tensor, bits: int) -> torch.Tensor:
+    order = [0, 2, 4, 6, 1, 3, 5, 7]
+    rows, columns = codes.shape
+    grouped = (codes.to(torch.int64) & ((1 << bits) - 1)).reshape(
+        rows, columns // 8, 8
+    )
+    grouped = grouped[:, :, order]
+    words = torch.zeros((rows, columns // 8), dtype=torch.int64)
+    for index in range(8):
+        words |= grouped[:, :, index] << (bits * index)
     return words.to(torch.int32)
 
 
@@ -165,6 +182,37 @@ def _make_fp8_row() -> HummingFP8Linear:
     return module
 
 
+def _make_awq(
+    *, in_features: int = 4096, out_features: int = 4096
+) -> AwqHummingLinear:
+    bits, group_size = 4, 128
+    dtype = torch.float16
+    torch.manual_seed(202)
+    weight = torch.randn((out_features, in_features), dtype=dtype) * 0.5
+    codes, scales, zeros = _quantize(weight, bits=bits, group_size=group_size, sym=False)
+
+    module = AwqHummingLinear(
+        bits=bits,
+        group_size=group_size,
+        desc_act=False,
+        sym=False,
+        in_features=in_features,
+        out_features=out_features,
+        bias=True,
+        pack_dtype=torch.int32,
+        dtype=dtype,
+    )
+    module.qweight = torch.nn.Parameter(
+        _pack_awq(codes.T.contiguous(), bits), requires_grad=False
+    )
+    module.scales = torch.nn.Parameter(scales.T.contiguous(), requires_grad=False)
+    module.qzeros = torch.nn.Parameter(
+        _pack_awq(zeros.T.contiguous(), bits), requires_grad=False
+    )
+    module.bias = torch.randn(out_features, dtype=dtype)
+    return module.to(device=_device())
+
+
 def _make_mxfp4() -> torch.nn.Module:
     from gptqmodel.nn_modules.qlinear.humming import HummingMXFP4Linear
     from gptqmodel.quantization.macaq import (
@@ -222,6 +270,17 @@ def test_mxfp4_humming_post_init_peak_is_bounded():
     payload = _payload_bytes(module)
     peak = _measure_post_init_peak(module)
     assert peak <= int(1.75 * payload), f"post_init peak {peak} > 1.75 * payload"
+
+
+@requires_humming
+def test_awq_humming_post_init_peak_is_bounded():
+    module = _make_awq()
+    payload = _payload_bytes(module)
+    peak = _measure_post_init_peak(module)
+
+    # The tiled AWQ converter must not materialize the full unpacked and
+    # transposed weight planes alongside the checkpoint and final operands.
+    assert peak <= int(1.5 * payload), f"post_init peak {peak} > 1.5 * payload {payload}"
 
 
 @requires_humming

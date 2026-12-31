@@ -124,6 +124,12 @@ and `qzeros` are passed through the `awq` schema, and `qzeros` is forwarded
 whenever the checkpoint has one. Without it Humming switches to offset-binary
 codes, which only matches checkpoints whose codes are already signed.
 
+GPT-QModel converts AWQ weights in bounded 256-row K tiles through Humming's
+public `unpack_weight` and `pack_weight` ops, copying each packed tile into the
+final weight instead of materializing full unpacked and transposed planes.
+Older Humming releases without those ops fall back to the schema converter.
+The tiled conversion is bitwise identical to the schema output.
+
 Both classes register a `locks` buffer (2048 `int32`, `persistent=False`): the
 Stream-K scratch that Humming synchronizes on and that must not be shared
 between layers.
@@ -164,10 +170,10 @@ need bit-reproducible runs, for example when diffing kernels; it maps to vLLM's
   Reload from the checkpoint (or repack with a checkpoint-format backend) before
   saving; `gptqmodel.utils.packing` rejects Humming as a repack source for the
   same reason.
-* AWQ `post_init()` peak is still bounded by Humming's own converter, which
-  materializes an unpacked and transposed weight before packing. GPT-QModel
-  releases its checkpoint tensors once that converter returns, but cannot
-  shorten the external conversion.
+* AWQ `post_init()` no longer materializes full unpacked and transposed weight
+  planes: weights are unpacked, reordered, transposed and packed in 256-row K
+  tiles. The post-init peak on a 4096x4096 layer is 10.000 MiB instead of
+  32.000 MiB, with the same 8.328 MiB retained payload.
 
 ## Verification
 
