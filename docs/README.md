@@ -203,6 +203,7 @@ pages below document specific features, compatibility boundaries, and implementa
 - [Swordfish kernel contract and wide-bias scratch](swordfish-kernel.md)
 - [MLX runtime generation and conversion flow](mlx-runtime.md)
 - [NF12 fallback epilogue](nf12-bias-epilogue.md)
+- [NF12 fallback decode tiles](kernel-scratch-lifecycle.md#nf12-linear-fallback-decode-tiles) — 16 MiB output-row tiles for CPU and short-batch CUDA fallbacks
 - [NF12 CUDA dispatch and weight readiness](nf12-cuda-dispatch.md)
 - [NF12 embedding prefill dispatch](nf12-embedding-prefill-dispatch.md)
 - [NF12 embedding with four hyper-connection copies](nf12-embedding-repeat4.md)
@@ -372,6 +373,7 @@ pages below document specific features, compatibility boundaries, and implementa
 - [Portable AWQ GEMV and GEMV_FAST decode scratch](kernel-scratch-lifecycle.md#portable-awq-gemv-and-gemv_fast-decode-scratch)
 - [GEMV_FAST decode intermediate-plane tiling](kernel-scratch-lifecycle.md#gemv_fast-decode-intermediate-plane-tiling)
 - [Legacy AWQ GEMM dequantize-then-GEMM scratch](kernel-scratch-lifecycle.md#legacy-awq-gemm-dequantize-then-gemm-scratch) — Ada output-column tiles, Ada/Blackwell full-weight row chunks and fused bias rounding
+- [NF12 fallback decode tiles](kernel-scratch-lifecycle.md#nf12-linear-fallback-decode-tiles) — 16 MiB output-row tiles, CPU and short-batch CUDA dispatch
 - [Marlin and AWQ-Marlin forward fallback scratch](kernel-scratch-lifecycle.md#marlin-and-awq-marlin-forward-fallback-scratch) — Ada/Blackwell large-weight tile dispatch
 - [Marlin activation-order permutation scratch](kernel-scratch-lifecycle.md#marlin-activation-order-permutation-scratch) — bounded per-launch activation permutation
 - [Qronos first-column scratch](kernel-scratch-lifecycle.md#qronos-first-column-scratch)

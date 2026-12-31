@@ -139,3 +139,39 @@ flowchart LR
     D --> E["Add BF16 bias and round to BF16"]
     C -- No --> F["Keep native output"]
 ```
+
+## Bounded fallback decode tiles
+
+The Torch fallback now decodes output rows in 16-row-aligned tiles under a
+16 MiB budget instead of materializing the full `N x K` decoded weight. Each
+tile is multiplied, biased, rounded into the activation dtype, and released
+before the next tile. CPU always tiles when the weight exceeds the budget;
+CUDA tiles only short batches (`rows <= 64`) whose decoded working plane is at
+least 96 MiB, because column splitting regressed large-M prefill on RTX 4090
+and RTX 5090. Full details and measurements are in
+[kernel scratch lifecycle](kernel-scratch-lifecycle.md#nf12-linear-fallback-decode-tiles).
+
+```mermaid
+flowchart LR
+    A["NF12Linear fallback"] --> B{"CPU, or CUDA rows <= 64<br/>and weight >= 96 MiB?"}
+    B -- "yes" --> C["Decode 16-row-aligned tile<br/>under 16 MiB budget"]
+    C --> D["Tile GEMM, bias, cast into output slice"]
+    D --> E{"More output rows?"}
+    E -- "yes" --> C
+    E -- "no" --> F["Activation-dtype result"]
+    B -- "no" --> G["Single full-width decoded GEMM"]
+    G --> F
+```
+
+| Field | Value |
+| --- | --- |
+| Operation | Decode 16-row-aligned NF12 output slices and compute `x @ W.T + bias` per tile into one activation-dtype result; no dense weight survives the call |
+| Regimes | CPU fallback at every M (decode and prefill) when the full decoded plane exceeds the tile budget; CUDA/HIP fallback at short batches `M <= 64` when the decoded plane is at least 96 MiB |
+| Dispatch domain | `_fallback_should_tile`: CPU and `tile_rows < out_features`; CUDA and `rows <= 64` and `out_features * in_features * working_bytes >= 96 MiB`; 16 MiB budget, 16-row alignment. All other shapes, single-tile layers and non-1D biases keep the previous single full-width GEMM. Non-CUDA accelerators keep the previous path. No AUTO selection |
+| Layouts | Unchanged packed `[N, K*3/2]`, global escape table and `exp_base`; row slices are 16-row aligned and retain the whole escape table; no repack or padding change |
+| Numerics | Decode is bit-exact; the wide branch keeps the activation compute dtype (`FP32`, or `FP64` for float64 on an accelerator); CPU non-finite retry still recomputes the whole output in FP64. FP64 oracle sweep: worst relative error `2.1e-4` for FP16/BF16, `1.6e-7` for FP32, `2.8e-17` for FP64; base-vs-candidate parity bitwise on CPU and untiled shapes, at most `1.5e-5` relative on tiled GPU FP16 |
+| Determinism | Fixed ascending output-row order, no atomics or data-dependent selection; repeated runs are bitwise identical |
+| Arch coverage | CPU, NVIDIA RTX 4090 (SM 8.9) and RTX 5090 (SM 12.0) run. ROCm/RDNA4, XPU, MPS and NPU fallback tiling were not run; those devices keep the full-weight path |
+| Resources | One tile of at most 16 MiB working plane plus the preallocated activation-dtype output; one tile live at a time; no retained scratch, cache or dense weight |
+| Runtime contract | No environment switch or global state; no host sync in the loop; CPU `torch.compile` tiled forward matched eager bitwise; graph capture is unchanged (`SUPPORTS_GRAPH_CAPTURE = False`). Grad-mode forwards are differentiable; autograd saves each decoded tile for backward as it did the full weight before |
+| Selectability | No new backend or switch. `dequantize_weight` remains the explicit full export; compare against base `e19873f86` or pass a base checkout to `scripts/bench_nf12_linear_scratch.py --baseline-root` |

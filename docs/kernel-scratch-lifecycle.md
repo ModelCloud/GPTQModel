@@ -20686,6 +20686,127 @@ Scratch contract:
 - The selected grid, stored weights, code bounds and replay values are
   unchanged; no persistent cache or inference state is added.
 
+## NF12 linear fallback decode tiles
+
+`NF12Linear._forward_impl` runs the Torch fallback when the fused native
+kernel is unavailable or ineligible: CPU, non-BF16 activation, gradient mode,
+or a bias that cannot be converted losslessly. The fallback used to call
+`dequantize_weight` for the whole `N x K` matrix before one GEMM, so the
+decoded plane stayed live beside the activation and the output for the full
+call (`gptqmodel/nn_modules/qlinear/nf12.py` at base `e19873f86`). The new path
+decodes 16-row-aligned output tiles under a 16 MiB budget and fills one
+preallocated activation-dtype result.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Before: full decoded weight"]
+        X0["x"] --> W0["dequantize_weight<br/>full N x K plane"]
+        W0 --> G0["mm full width"]
+        G0 --> E0["bias add and cast"]
+        W0 -. "live through GEMM" .-> G0
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW["After: 16 MiB output-row tiles"]
+        X1["x"] --> D1{"fallback tile gate"}
+        D1 -- "CPU, or CUDA rows <= 64<br/>and weight >= 96 MiB" --> T1["decode 16-row-aligned tile"]
+        T1 --> G1["tile GEMM, bias, copy into output"]
+        G1 --> M1{"more tiles?"}
+        M1 -- "yes" --> T1
+        M1 -- "no" --> O1["activation-dtype result"]
+        D1 -- "other shapes" --> S1["single full-width GEMM"]
+        S1 --> O1
+    end
+```
+
+On CPU the gate tiles whenever `_fallback_tile_rows` is below `out_features`;
+one 16 MiB plane stays hot in cache and measured faster than the full decode.
+On CUDA the gate tiles only short batches (`rows <= 64`) whose decoded working
+plane is at least 96 MiB. Splitting the GEMM columns regressed large-M prefill
+on RTX 4090 and RTX 5090 (measured `0.94-0.95x` at `M=2048` for
+`11008x4096` and `4096x11008`), so those shapes keep the full-width GEMM and
+their original latency. Shapes whose weight fits one tile keep the original
+single-GEMM path as well.
+
+| Scratch | Before | After |
+| --- | --- | --- |
+| Decoded weight | Full `N x K` FP32/FP64 plane from `dequantize_weight`, live through the GEMM (`nf12.py:658`) | One 16 MiB-budget tile, aligned to NF12's 16-row bands, released before the next tile (`_decode_weight_rows` / `_fallback_tiled`) |
+| Output fill | Full compute-dtype product, separate bias add, then a full cast | Preallocated activation-dtype result filled tile by tile; bias added in place and each tile cast directly into its slice |
+| CPU non-finite retry | Whole output recomputed in FP64 when any entry overflows FP32 | Same whole-output retry, performed one tile at a time without holding a full decoded weight |
+| GPU large-M prefill | Full-weight GEMM | Unchanged; dispatch narrowed because column tiling measured slower than the single full-width GEMM |
+| Persistent state | Packed buffers only | Unchanged: no dense or dequantized weight is retained |
+
+The tile decode shares `_decode_weight_rows` with the explicit
+`dequantize_weight` export, so both paths decode identical row bands. The NF12
+layout groups output rows in 16-row super-atom bands; a row slice keeps the
+whole escape table because escape indices are global to the packed stream. The
+fallback therefore slices `nf12_packed` only and retains no new state.
+
+Measured with `scripts/bench_nf12_linear_scratch.py`, alternating both arms in
+one process through `scripts/bench_ab.py` against base `e19873f86`. The host was
+shared with other agent runs. RTX 4090 (GPU 1, 0% utilization, 4 MiB resident
+before the run) and RTX 5090 (GPU 2, 0% utilization, 4 MiB resident) were idle;
+the CPU runs shared the host with other agents. GPU peak is
+`torch.cuda.max_memory_allocated` delta; CPU peak is the `TorchDispatchMode`
+live tensor-storage peak. A/A self-checks reported 27.4 vs 27.5 us (3.0% noise)
+on RTX 4090, 27.7 vs 27.6 us (3.0% noise) on RTX 5090, and 24.3 vs 24.5 ms
+(4.4% noise) on CPU.
+
+```bash
+CUDA_VISIBLE_DEVICES=1 PYTHONPATH=. /root/venv/bin/python \
+  scripts/bench_nf12_linear_scratch.py --device cuda \
+  --baseline-root <base-e19873f86-checkout> --rounds 10 --iters 12 --warmup 8
+CUDA_VISIBLE_DEVICES=2 PYTHONPATH=. /root/venv/bin/python \
+  scripts/bench_nf12_linear_scratch.py --device cuda \
+  --baseline-root <base-e19873f86-checkout> --rounds 10 --iters 12 --warmup 8
+PYTHONPATH=. /root/venv/bin/python \
+  scripts/bench_nf12_linear_scratch.py --device cpu \
+  --baseline-root <base-e19873f86-checkout> --rounds 10 --iters 12 --warmup 8
+```
+
+| Device | Path | Shape `M x K -> N` | Activation | Peak before | Peak after | Latency before | Latency after | Speedup | Noise | Verdict |
+| --- | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| RTX 4090 | decode | `1 x 4096 -> 11008` | FP16 | 180.18 MiB | 24.21 MiB | 461.0 us | 351.0 us | 1.31x | 3.0% | effect |
+| RTX 4090 | decode batch | `16 x 4096 -> 11008` | FP16 | 181.05 MiB | 24.82 MiB | 501.1 us | 385.1 us | 1.30x | 3.0% | effect |
+| RTX 4090 | prefill | `2048 x 4096 -> 11008` | FP16 | 376.04 MiB | 376.04 MiB | 4627.1 us | 4625.5 us | 1.00x | 3.0% | within noise |
+| RTX 4090 | decode control | `1 x 4096 -> 4096` | FP32 | 72.14 MiB | 72.14 MiB | 135.7 us | 137.5 us | 0.99x | 3.0% | within noise |
+| RTX 4090 | prefill control | `2048 x 4096 -> 4096` | FP32 | 128.02 MiB | 128.02 MiB | 1796.0 us | 1797.1 us | 1.00x | 3.0% | within noise |
+| RTX 5090 | decode | `1 x 4096 -> 11008` | FP16 | 180.18 MiB | 24.21 MiB | 461.3 us | 353.0 us | 1.31x | 3.0% | effect |
+| RTX 5090 | decode batch | `16 x 4096 -> 11008` | FP16 | 181.05 MiB | 24.82 MiB | 503.0 us | 388.9 us | 1.29x | 3.0% | effect |
+| RTX 5090 | prefill | `2048 x 4096 -> 11008` | FP16 | 376.04 MiB | 376.04 MiB | 4630.6 us | 4648.4 us | 1.00x | 3.0% | within noise |
+| RTX 5090 | decode control | `1 x 4096 -> 4096` | FP32 | 72.14 MiB | 72.14 MiB | 135.4 us | 137.3 us | 0.99x | 3.0% | within noise |
+| RTX 5090 | prefill control | `2048 x 4096 -> 4096` | FP32 | 128.02 MiB | 128.02 MiB | 1776.2 us | 1788.3 us | 0.99x | 3.7% | within noise |
+| CPU | decode | `1 x 4096 -> 2048` | BF16 | 76.00 MiB | 38.03 MiB | 34.14 ms | 25.42 ms | 1.34x | 3.4% | effect |
+| CPU | prefill | `2048 x 4096 -> 2048` | BF16 | 96.01 MiB | 78.01 MiB | 52.77 ms | 38.42 ms | 1.37x | 3.0% | effect |
+| CPU | decode | `1 x 4096 -> 4096` | BF16 | 152.00 MiB | 38.04 MiB | 63.69 ms | 17.44 ms | 3.65x | 3.0% | effect |
+
+The decoder arithmetic is unchanged: row tiles decode bit-exactly to the same
+BF16 values, and the wide branch keeps the activation's compute dtype (`FP32`
+on CPU, `FP32` or `FP64` on accelerators). An FP64 oracle sweep over the source
+BF16 weights measured worst relative error `2.1e-4` for FP16/BF16 activations,
+`1.6e-7` for FP32, and `2.8e-17` for FP64, all inside the `2e-3` inference
+gate. Base-vs-candidate parity was bitwise on CPU and on untiled shapes, and at
+most `1.5e-5` relative on tiled GPU FP16 shapes where the column width changes
+cuBLAS's reduction grouping.
+
+The regression tests are
+`test_fallback_tiled_scratch_is_bounded_and_matches_oracle`,
+`test_fallback_tiled_real_fixture_matches_oracle`,
+`test_fallback_tiled_escape_rows_match_full_decode`,
+`test_fallback_tiled_cpu_retry_matches_full_weight_semantics`,
+`test_fallback_tiled_grad_mode_matches_full_path`,
+`test_fallback_tile_rows_and_cpu_dispatch_boundaries`,
+`test_fallback_accelerator_dispatch_boundaries`, and
+`test_fallback_tiled_gpu_matches_fp64_oracle` in
+[`tests/test_nf12_codec.py`](../tests/test_nf12_codec.py). The real fixture is
+`tests/fixtures/cleanroom/iquest_q1/weights.safetensors`; the escaped fixture
+forces a nonzero escape table and verifies every tile slice against the full
+decode. On unmodified base `e19873f86`, the bounded-scratch test fails at the
+peak assertion with `76.00 MiB` against the `48 MiB` bound; after the change it
+passes, and the benchmark harness measures `38.03 MiB` on the same shape.
+
 ## Contracts
 
 - RTN row streaming keeps at most one bounded FP32 tile on CPU/CUDA; no full
