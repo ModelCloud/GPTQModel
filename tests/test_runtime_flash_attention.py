@@ -11,6 +11,7 @@ from torch import nn
 
 from gptqmodel.models.ports.runtime import attention as runtime_attention
 from gptqmodel.models.ports.runtime import flash_attention
+from gptqmodel.models.ports.runtime.masking import flash_attn_mask
 
 
 @pytest.fixture(autouse=True)
@@ -171,6 +172,65 @@ def test_flash_attention_unpads_and_repads_padded_tokens(monkeypatch):
     assert kwargs["max_seqlen_q"] == 2
     assert out.shape == (1, 3, 2, 4)
     assert torch.equal(out[:, 2], torch.zeros_like(out[:, 2]))
+
+
+def test_flash_attention_unpadding_traces_without_graph_breaks():
+    batch, seq, heads, head_dim = 2, 4, 2, 3
+    q = torch.randn(batch, seq, heads, head_dim)
+    k = torch.randn(batch, seq, heads, head_dim)
+    v = torch.randn(batch, seq, heads, head_dim)
+    mask = torch.tensor(
+        [
+            [False, False, True, True],
+            [False, True, True, True],
+        ]
+    )
+
+    eager = flash_attention._unpad_query_key_value(
+        q, k, v, mask, query_length=seq, is_causal=True
+    )
+    compiled_fn = torch.compile(
+        lambda query, key, value, attention_mask: flash_attention._unpad_query_key_value(
+            query,
+            key,
+            value,
+            attention_mask,
+            query_length=seq,
+            is_causal=True,
+        ),
+        backend="eager",
+        fullgraph=True,
+    )
+    compiled = compiled_fn(q, k, v, mask)
+
+    eager_q, eager_k, eager_v, _, eager_cu_q, eager_cu_k, _, _ = eager
+    compiled_q, compiled_k, compiled_v, _, compiled_cu_q, compiled_cu_k, _, _ = compiled
+    valid_tokens = eager_q.shape[0]
+    assert compiled_q.shape[0] == batch * seq
+    assert torch.equal(compiled_q[:valid_tokens], eager_q)
+    assert torch.equal(compiled_k[:valid_tokens], eager_k)
+    assert torch.equal(compiled_v[:valid_tokens], eager_v)
+    assert torch.equal(compiled_cu_q, eager_cu_q)
+    assert torch.equal(compiled_cu_k, eager_cu_k)
+
+
+def test_flash_attention_mask_traces_with_static_cache_mask():
+    mask = torch.tensor(
+        [
+            [False, False, True, True],
+            [False, True, True, True],
+        ]
+    )
+    compiled_fn = torch.compile(
+        lambda attention_mask: flash_attn_mask(
+            2, 4, 4, attention_mask=attention_mask
+        ),
+        backend="eager",
+        fullgraph=True,
+    )
+    assert torch.equal(compiled_fn(mask), mask)
+    all_valid = torch.ones_like(mask)
+    assert torch.equal(compiled_fn(all_valid), all_valid)
 
 
 def test_flash_attention_packed_position_ids(monkeypatch):

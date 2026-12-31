@@ -24,7 +24,7 @@ from torch._dynamo._trace_wrapped_higher_order_op import TransformGetItemToIndex
 from . import logging
 from .attention import attn_backend_name
 from .cache import ALL_COMPRESSED_CACHES, Cache
-from .compiler import is_tracing
+from .compiler import is_torchdynamo_compiling, is_tracing
 from .configuration import ConfigBase
 from .generic import GeneralInterface, is_flash_attn_requested
 from .import_utils import is_torch_flex_attn_available, is_torch_xpu_available, is_torchdynamo_exporting
@@ -655,8 +655,11 @@ def flash_attn_mask(
         # We only return an actual mask if there is at least 1 padding token OR the mask length is different from the kv_length (it
         # can only be smaller, if and only if we use a StaticCache, in which case we need a mask to properly slice k/v), otherwise we
         # return `None` and use `is_causal` in FA2 (note that the attention_mask is of boolean dtype here)
-        if attention_mask.shape[1] == kv_length and attention_mask.all():
-            attention_mask = None
+        if attention_mask.shape[1] == kv_length:
+            if is_torchdynamo_compiling():
+                return attention_mask
+            if attention_mask.all():
+                attention_mask = None
 
     return attention_mask
 

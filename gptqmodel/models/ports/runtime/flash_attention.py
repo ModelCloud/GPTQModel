@@ -17,6 +17,7 @@ import torch
 import torch.nn.functional as F
 from torch import nn
 
+from .compiler import is_torchdynamo_compiling
 from .import_utils import is_flash_attn_2_available
 
 
@@ -173,28 +174,44 @@ def _unpad(
     hidden_states: torch.Tensor,
     attention_mask: torch.Tensor,
 ):
-    seqlens = attention_mask.sum(dim=-1, dtype=torch.int32)
-    indices = torch.nonzero(attention_mask.flatten(), as_tuple=False).flatten()
-    max_seqlen = seqlens.max().item()
-    cu_seqlens = F.pad(torch.cumsum(seqlens, dim=0, dtype=torch.int32), (1, 0))
+    indices, cu_seqlens, max_seqlen = _mask_indices(attention_mask)
     return _index_first_axis(hidden_states, indices), indices, cu_seqlens, max_seqlen
 
 
-def _pad(hidden_states: torch.Tensor, indices: torch.Tensor, batch: int, seqlen: int) -> torch.Tensor:
+def _pad(
+    hidden_states: torch.Tensor,
+    indices: torch.Tensor,
+    batch: int,
+    seqlen: int,
+    valid_mask: torch.Tensor | None = None,
+) -> torch.Tensor:
     output = torch.zeros(
         (batch * seqlen, *hidden_states.shape[1:]),
         device=hidden_states.device,
         dtype=hidden_states.dtype,
     )
     output[indices] = hidden_states
+    if valid_mask is not None:
+        # The compiled path keeps the full tensor shape and marks padded rows after scattering.
+        mask_shape = (batch, seqlen) + (1,) * (output.ndim - 2)
+        output = torch.where(
+            valid_mask.view(mask_shape),
+            output,
+            torch.zeros_like(output),
+        )
     return output.view(batch, seqlen, *hidden_states.shape[1:])
 
 
 def _mask_indices(attention_mask: torch.Tensor):
     seqlens = attention_mask.sum(dim=-1, dtype=torch.int32)
-    indices = torch.nonzero(attention_mask.flatten(), as_tuple=False).flatten()
-    max_seqlen = seqlens.max().item()
     cu_seqlens = F.pad(torch.cumsum(seqlens, dim=0, dtype=torch.int32), (1, 0))
+    if is_torchdynamo_compiling():
+        # Keep a fixed shape while tracing: valid tokens first, then the masked tail.
+        indices = torch.argsort(attention_mask.flatten(), descending=True, stable=True)
+        max_seqlen = attention_mask.shape[-1]
+    else:
+        indices = torch.nonzero(attention_mask.flatten(), as_tuple=False).flatten()
+        max_seqlen = seqlens.max().item()
     return indices, cu_seqlens, max_seqlen
 
 
@@ -325,7 +342,16 @@ def _flash_attn_forward(
         )
         out = varlen_fn(q, k, v, cu_seqlens_q=cu_q, cu_seqlens_k=cu_k, **kernel_kwargs)
         out = out[0] if isinstance(out, tuple) else out
-        return _pad(out, indices_q, batch_size, query_length)
+        query_mask = None
+        if is_torchdynamo_compiling():
+            kv_length = key_states.shape[1]
+            if kv_length > attention_mask.shape[-1]:
+                kv_length = attention_mask.shape[-1]
+            if query_length == kv_length:
+                query_mask = attention_mask.flatten()
+            elif query_length != 1 and is_causal:
+                query_mask = attention_mask[:, -query_length:].flatten()
+        return _pad(out, indices_q, batch_size, query_length, query_mask)
 
     if all(value is not None for value in (cu_seq_lens_q, cu_seq_lens_k, max_length_q, max_length_k)):
         q, k, v = (tensor.reshape(-1, *tensor.shape[-2:]) for tensor in (query_states, key_states, value_states))
