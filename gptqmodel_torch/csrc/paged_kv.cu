@@ -115,7 +115,16 @@ extern "C" __global__ void cutlass_paged_decode(
             if (PACKED) __syncwarp();
             float score = dot * factor, next = fmaxf(score, peak);
             float decay = __expf(peak - next), weight = __expf(score - next);
+#if BF16
+            // A finite weighted average can overflow an unnormalized FP32 sum.
+            // Carry each warp's mean separately from its softmax mass.
+            float old_mass = mass * decay;
+            mass = old_mass + weight;
+            decay = old_mass / mass;
+            weight /= mass;
+#else
             mass = mass * decay + weight;
+#endif
             if (PACKED) __syncwarp();
             peak = next;
             #pragma unroll
@@ -144,7 +153,18 @@ extern "C" __global__ void cutlass_paged_decode(
     for (int w = 0; w < Warps; ++w) {
         float scale = __expf(peaks[w] - maximum);
         total += masses[w] * scale;
+#if !BF16
         sum += parts[w][threadIdx.x] * scale;
+#endif
     }
-    out[blockIdx.x * WIDTH + threadIdx.x] = rounded(sum / total);
+#if BF16
+    #pragma unroll
+    for (int w = 0; w < Warps; ++w) {
+        float fraction = masses[w] * __expf(peaks[w] - maximum) / total;
+        sum += parts[w][threadIdx.x] * fraction;
+    }
+#else
+    sum /= total;
+#endif
+    out[blockIdx.x * WIDTH + threadIdx.x] = rounded(sum);
 }

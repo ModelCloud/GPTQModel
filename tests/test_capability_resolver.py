@@ -157,3 +157,29 @@ def test_iterative_mirror_compatibility_preserves_initialization():
     assert report.compatible, report.explain()
     assert report.selected_kernel is TorchLinear
     assert recipe.sym and not recipe.iterative_gptq_storage_config().sym
+
+
+@pytest.mark.parametrize("rate", [2.5, 3.5])
+def test_fitq_compatibility_preserves_code_rate(monkeypatch, rate):
+    from gptqmodel import FITQConfig
+    from gptqmodel.utils import importer
+
+    seen = []
+    validate = importer.validate_quant_linear
+
+    def record_validation(kernel, **kwargs):
+        seen.append(kwargs["bits"])
+        return validate(kernel, **kwargs)
+
+    monkeypatch.setattr(importer, "validate_quant_linear", record_validation)
+    direct = GPTQModel.compatibility("llama", method="fitq", bits=rate, device="cpu")
+    recipe = GPTQModel.compatibility("llama", quantization=FITQConfig(bits=rate), device="cpu")
+    assert direct.compatible and recipe.compatible
+    assert direct.kernel is recipe.kernel
+    assert set(seen) == {rate}
+
+
+def test_fitq_compatibility_rejects_unknown_code_rate():
+    report = GPTQModel.compatibility("llama", method="fitq", bits=2.75, device="cpu")
+    assert report.kernel is None
+    assert report.issues[0].component == "quantization"

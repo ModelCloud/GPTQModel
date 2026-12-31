@@ -1896,7 +1896,10 @@ class GPTQModel:
                 issues.append(CompatibilityIssue("kv", str(exc)))
 
         try:
-            for target in _selector_devices(device) or ():
+            # Pass the same concrete ordinals to kernel selection. A bare
+            # integer there means the entire active accelerator family.
+            targets = _selector_devices(device)
+            for target in targets or ():
                 if target.type == "cuda":
                     # Explicit families distinguish AMD from NVIDIA. Torch
                     # device strings use the CUDA namespace on both builds.
@@ -1924,7 +1927,7 @@ class GPTQModel:
             try:
                 backend, _ = resolve_quantize_backend(backend, recipe)
                 kernel = select_quant_linear(
-                    device=device, dtype=dtype, backend=backend, quant_method=method, format=fmt,
+                    device=targets, dtype=dtype, backend=backend, quant_method=method, format=fmt,
                     **{"bits": 4, "group_size": 128, "sym": True, "desc_act": False, **selection},
                 )
             except (TypeError, ValueError, RuntimeError, ImportError, KeyError, OSError) as exc:

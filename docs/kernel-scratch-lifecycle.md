@@ -5729,6 +5729,112 @@ grids, both rotations, and mixed-width Hadamard transforms; an independent
 dense Torch oracle also agrees within the `2e-3` inference tolerance.
 [Tests](../tests/kernels/test_kronq_forward_scratch.py)
 
+## KronQ quantization solver and gradient scratch
+
+`solve_kronq_weight` runs once per projection during calibration.  Its
+working coordinate frame is built by `biip_preprocess`, the affine grids are
+fit by `fit_kronq_grid`, the block feedback loop runs inside
+`_kronq_quantize_impl`, and the stored payload is verified row by row before
+the module packs it.  Each stage previously materialized whole-projection
+intermediates independently of its consumer:
+
+* `_all_finite` built a full comparison plane, and BiIP's column and row
+  norms materialized `w * w` at full size.
+* `biip_preprocess` copied `weight`, `hessian` and `drift` into working
+  dtypes, then `_rht_square` allocated a signed copy plus two Hadamard
+  results for every square matrix.
+* `fit_kronq_grid` allocated `codes`, `decoded` and `residual` planes for
+  every one of the 80 shrink candidates over all rows.
+* `_kronq_quantize_impl` cloned `h` for the Cholesky factor, cloned each
+  block's `w1` and every column's `w_orig`, and formed a full trailing
+  product and weight update before writing it back.
+* `solve_kronq_weight` decoded, recovered, reconstructed and rotated the
+  entire projection before checking mismatches and applying multipliers.
+* The gradient hook in `kronq_grad.py` held a float copy, a scaled product
+  and a squared plane simultaneously.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Before: full-size planes overlap"]
+        W0["weight, hessian, drift"] --> C0["full FP32 copies and clones"]
+        C0 --> N0["full isfinite planes<br/>w * w norm planes"]
+        N0 --> H0["_rht_square: signed copy plus two Hadamard results"]
+        H0 --> G0["fit_kronq_grid: codes, decoded, residual per candidate"]
+        G0 --> S0["solver: h clone, w1 clone, w_orig clone<br/>full update and trailing product"]
+        S0 --> V0["verify: full decode, recover, effective and cast planes"]
+        D0["gradient hook: float, scaled and squared FP32 planes overlap"]
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW["After: owned buffers and bounded chunk scratch"]
+        W1["weight, hessian, drift"] --> N1["_all_finite, _column_sq_sum, _row_sq_sum<br/>bounded row or column chunks"]
+        N1 --> H1["biip_preprocess: owned buffers mutate in place<br/>inline Hadamard frees each input plane"]
+        H1 --> G1["fit_kronq_grid: row chunks reuse two scratch planes"]
+        G1 --> S1["_kronq_quantize_impl: owned h, chunked permutation<br/>w1 and w_orig views, in-place delta"]
+        S1 --> T1["trailing update: product sub_ then row-chunk write-back<br/>full GEMM retained for bitwise parity"]
+        T1 --> V1["solve: row-chunk verify and effective<br/>column-chunk multipliers and replay cast"]
+        D1["gradient hook: one FP32 copy<br/>mul_, square_, sum in place"]
+    end
+```
+
+The BiIP ownership flags (`_owned_weight`, `_owned_hessian`, `_owned_drift`)
+are internal to `solve_kronq_weight`; public calls still receive the caller's
+tensors unchanged.  Borrowed inputs take one fresh working plane, while an
+owned copy is normalized and rotated in place.  The Cholesky factor reuses the
+owned Hessian and keeps the existing diagonal-mutation check when damping
+recovery runs.  In the block loop, `w1` is a column slice of the working
+weight and `w_orig` is a view of one column, so the update is applied through
+the slice itself.  The trailing `err1 @ factor` and drift products remain full
+GEMMs: chunking the M dimension changes cuBLAS accumulation order and breaks
+bitwise parity with the baseline.  Their result is written back to
+`w[:, i2:]` in bounded row chunks.
+
+Grid fitting processes rows in chunks and reuses one pair of scratch planes
+across all 80 candidates.  Verification decodes and recovers bounded row
+chunks, accumulates mismatch and reconstruction statistics, and writes packed
+codes directly.  Effective-weight construction right-multiplies each row
+chunk, then applies the row-dimension Hadamard and folded multipliers in
+bounded column chunks.  These paths are bitwise identical to the previous
+implementation across 404 small configurations (both bit widths, grouped and
+per-row grids, `desc_act`, both rotations, FP16/BF16/FP32/FP64, dead channels,
+and gradient collection) and on GPU checks including 2048-square `desc_act`
+with dead channels and mixed-width Hadamard sizes.
+
+Measured on an RTX 4090 (SM89, driver 615.71.10, torch 2.15.0+cu132) on a
+shared host with `CUDA_VISIBLE_DEVICES=0`.  Memory is the median
+`torch.cuda.max_memory_allocated` delta around one call in decimal MB, taken
+alternately from the baseline and candidate in one process.  Latency is the
+median of 8 alternating rounds from `scripts/bench_ab.py`; each row reports
+its measured noise floor.  The 4096 x 4096 shape was memory-only.  The
+gradient cases collect a Fisher-sampled gradient diagonal for a 1024-token
+batch on a 2048 x 2048 projection with vocabularies 32, 512 and 4096.
+
+| Workload | Peak before (MB) | Peak after (MB) | Saved (MB) | Median before (ms) | Median after (ms) | Noise | Verdict |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| solve 512 x 2048, group -1 | 125.9 | 71.4 | 54.5 | 299.9 | 290.1 | 3.0% | 1.03x faster |
+| solve 2048 x 2048, group -1 | 222.4 | 96.7 | 125.7 | 306.1 | 306.9 | 3.0% | within noise |
+| solve 2048 x 2048, group 128 | 188.9 | 96.7 | 92.1 | 440.3 | 424.6 | 8.4% | within noise |
+| solve 2048 x 2048, group -1, `desc_act` | 256.0 | 134.3 | 121.7 | 257.1 | 256.7 | 5.1% | within noise |
+| solve 4096 x 4096, group 128 | 755.2 | 361.1 | 394.1 | n/a | n/a | n/a | memory only |
+| gradient, vocab 32 | 42.0 | 33.6 | 8.4 | 0.797 | 0.797 | 3.1% | within noise |
+| gradient, vocab 512 | 43.0 | 34.6 | 8.4 | 0.809 | 0.800 | 3.0% | within noise |
+| gradient, vocab 4096 | 31.4 | 31.4 | 0.0 | 0.825 | 0.825 | 3.0% | within noise |
+
+CPU peak is the live tensor-storage bytes reported by a `TorchDispatchMode`
+probe, in decimal MB.  The 2048 x 2048 grid-fit probe and the 2048 x 1024
+solver probe measured 84.0 -> 33.6 MB and 94.5 -> 55.7 MB respectively; a
+1024-token gradient probe on a 2048-output projection measured 21.1 -> 12.7
+MB.  On CPU with 8 Torch threads, the same 2048 x 1024 solver took about
+0.37-0.38 s before and 0.35-0.41 s after, within run-to-run variance on the
+shared host.  Tests live in
+[`tests/test_kronq_quant_memory.py`](../tests/test_kronq_quant_memory.py);
+they assert the chunked peak bounds, compare every chunked result bitwise
+with a single-chunk reference, and keep a small parity control.  The
+forward-path scratch is documented in
+[KronQ forward scratch](#kronq-forward-scratch).
+
 ## SqueezeLLM tiled forward scratch
 
 `SqueezeLLMLinear.forward` keeps only the packed codebook, int32 words, CSR
@@ -17236,6 +17342,130 @@ Regression tests are in
 [tests/test_awq_pack_rounding_scratch.py](../tests/test_awq_pack_rounding_scratch.py)
 and the benchmark is
 [scripts/bench_awq_quantize_code_plane.py](../scripts/bench_awq_quantize_code_plane.py).
+
+## AWQ bounded pack and repack scratch
+
+The standalone AWQ packers and ExLlama repack helpers previously sized
+transient planes from the full 32-bit word layout even when the packed output
+was only a fraction of it. `unpack_reorder_pack` materialized a full INT32
+code plane before repacking, `pack_exllama` materialized a full shifted lane
+copy (or a full transposed field plane for non-INT4 widths), and
+`_pack_contiguous` built a full `blocks x bits` word tensor plus per-word field
+slices for widths whose lanes tile a 32-bit word exactly.
+
+The bounded path selects a direct lane or row layout when the width divides
+32: `_pack_contiguous` writes 2/4-bit output words from one output-sized lane
+buffer, `pack_exllama` packs 2/4/8-bit groups in bounded row tiles, and
+`unpack_reorder_pack` transposes packed words lane by lane for 2/4/8-bit
+without a code plane. Generic 3/5/6/7-bit repacking unpacks bounded row chunks
+inside a 16 MiB budget. INT4 qzeros are permuted directly and the other widths
+copy qzeros with trailing padding bits cleared, preserving the previous
+repacked bytes.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Before: full-plane AWQ pack and repack"]
+        P0["_pack_contiguous values"] --> W0["blocks x bits word plane"]
+        W0 --> F0["per-word full-width field slice"]
+        F0 --> O0["sum fields into packed words"]
+        E0["pack_exllama 2/4/8-bit codes"] --> T0["transpose or full lane copy"]
+        T0 --> L0["shift and sum every lane"]
+        U0["unpack_reorder_pack packed"] --> C0["full INT32 code plane"]
+        C0 --> R0["pack_exllama full-width lane copy"]
+        U0 --> Z0["unpack qzeros plane then repack"]
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW["After: bounded AWQ pack and repack"]
+        P1["_pack_contiguous values"] --> D1{"bits 2 or 4 and width aligned?"}
+        D1 -- yes --> W1["one output-sized word plane<br/>one lane copy at a time"]
+        D1 -- no --> F1["strided 32-code blocks<br/>one word field at a time"]
+        W1 --> O1["return packed words"]
+        F1 --> O1
+        E1["pack_exllama 2/4/8-bit codes"] --> G1{"bits == 4?"}
+        G1 -- yes --> L1["4 MiB row-tile lane shifts"]
+        G1 -- no --> G2["4 MiB group-row tile direct pack"]
+        L1 --> O2["return ExLlama words"]
+        G2 --> O2
+        U1["unpack_reorder_pack packed"] --> B1{"bits in 2,4,8?"}
+        B1 -- yes --> T1["lane-wise transpose<br/>no code plane"]
+        B1 -- no --> C1["16 MiB row-chunk unpack and pack"]
+        T1 --> O3["return repacked qweight and qzeros"]
+        C1 --> O3
+        P1 -. "bits outside 2..8" .-> X1["raise ValueError"]
+    end
+    classDef failure fill:#fee2e2,stroke:#b91c1c,color:#7f1d1d
+    class X1 failure
+```
+
+Measured on 2026-12-31 on a shared host with one idle RTX 4090
+(`CUDA_VISIBLE_DEVICES=3`), torch `2.15.0+cu132`, load average about 21-31
+during the helper runs. CUDA peak is the synchronized
+`torch.cuda.max_memory_allocated` delta; latency uses the alternating A/B
+protocol in `scripts/bench_ab.py` (six rounds, ten iterations, 1.5 s GPU
+warmup). The measured per-operation noise floor was 3.0-3.2%; the same-host
+4096x4096 matmul self-check reported 7.6%. Command:
+
+```bash
+CUDA_VISIBLE_DEVICES=3 PYTHONPATH=. /root/venv/bin/python \
+  scripts/bench_awq_packing_memory.py --device cuda:0 --size 4096 \
+  --rounds 6 --iters 10 --skip-infer
+```
+
+4096x4096 INT32 code and uint8 value fixtures (peak delta in MiB, median
+latency in us):
+
+| Operation | Peak before | Peak after | Latency before | Latency after | Speedup |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `_pack_contiguous` 2-bit uint8 | 36.00 | 8.00 | 407.6 | 360.6 | 1.13x |
+| `_pack_contiguous` 4-bit uint8 | 24.00 | 16.00 | 451.6 | 355.5 | 1.27x |
+| `pack_exllama` 2-bit INT32 | 36.00 | 8.00 | 509.2 | 471.2 | 1.08x |
+| `pack_exllama` 4-bit INT32 | 16.00 | 12.00 | 242.9 | 224.4 | 1.08x |
+| `pack_exllama` 8-bit INT32 | 32.00 | 20.00 | 746.2 | 587.1 | 1.27x |
+| `unpack_reorder_pack` 2-bit | 100.50 | 8.00 | 2458.8 | 303.6 | 8.10x |
+| `unpack_reorder_pack` 3-bit | 94.50 | 25.10 | 2602.1 | 1236.1 | 2.11x |
+| `unpack_reorder_pack` 4-bit | 80.50 | 16.00 | 396.8 | 334.2 | 1.19x |
+| `unpack_reorder_pack` 5-bit | 92.00 | 26.88 | 2933.5 | 2221.9 | 1.32x |
+| `unpack_reorder_pack` 6-bit | 96.00 | 27.81 | 3072.1 | 2500.9 | 1.23x |
+| `unpack_reorder_pack` 7-bit | 100.00 | 29.47 | 3212.8 | 2973.4 | 1.08x |
+| `unpack_reorder_pack` 8-bit | 104.00 | 32.00 | 3143.1 | 170.1 | 18.48x |
+
+The inference path is unchanged. On the same RTX 4090, `AwqTorchLinear`
+4096x4096 forward measured base -> candidate 0.344 -> 0.347 ms at `M=1`
+decode, 0.342 -> 0.342 ms at `M=8` decode, 0.410 -> 0.409 ms at `M=512`
+prefill and 0.719 -> 0.718 ms at `M=2048` prefill. Differences are inside the
+3.0% noise floor and the dequantize path was not modified.
+
+Contracts:
+
+- Every public AWQ helper keeps its existing signature and returns the same
+  bit pattern as the previous implementation on CPU and CUDA for widths 2
+  through 8, supported dtypes, boundary shapes, partial tails and real AWQ
+  checkpoint layer tensors.
+- `_pack_contiguous` uses the direct lane path only for 2/4-bit inputs whose
+  width is divisible by `32 / bits`; other widths and remainder widths keep
+  the strided 32-code block path, and a zero width returns an empty packed
+  tensor without allocating a word plane.
+- `pack_exllama` chunks INT4 weight and zero lanes into a 4 MiB row-tile
+  budget while preserving the modulo-2^32 add semantics; 2/8-bit widths pack
+  group rows directly with a bounded tail; other widths and the NPU powers
+  branch keep their previous behavior.
+- `unpack_reorder_pack` transposes 2/4/8-bit packed words lane by lane without
+  a code plane, chunks generic widths within a 16 MiB budget, masks trailing
+  padding bits on qzeros, and accepts `qzeros=None` for non-INT4 widths.
+- No dense code plane, unpacked weight or scratch buffer is cached between
+  calls; only the existing `_AWQ_SHIFTS_CACHE` extraction table is retained.
+
+The regression tests are in
+[tests/test_awq_pack_rounding_scratch.py](../tests/test_awq_pack_rounding_scratch.py)
+and the benchmark is
+[scripts/bench_awq_packing_memory.py](../scripts/bench_awq_packing_memory.py).
+On base `e19873f86`, the 13 memory-bound assertions fail at their peak checks
+and the 3 missing-qzeros cases fail on the old unpack path, while the
+scalar-oracle parity and partial-tail cases pass; with this change the full
+file passes (196 passed, 1 skipped).
 
 ## AWQ search replay and statistics scratch
 

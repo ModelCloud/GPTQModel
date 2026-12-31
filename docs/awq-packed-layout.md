@@ -176,3 +176,16 @@ passes that view directly to `pack_awq`, so packing casts only the fields or
 lanes it writes rather than a full INT32 or FP16 code plane. See
 [AWQ packing, affine rounding and repack scratch](kernel-scratch-lifecycle.md#awq-packing-affine-rounding-and-repack-scratch)
 and [AWQ quantization uint8 code plane](kernel-scratch-lifecycle.md#awq-quantization-uint8-code-plane).
+
+## Bounded pack and repack scratch
+
+`_pack_contiguous` uses a direct lane path when 2-bit or 4-bit input widths
+tile a 32-bit word exactly: one output-sized word plane is built one lane at a
+time, without the full `blocks x bits` word plane. `pack_exllama` chunks INT4
+weight and zero lanes into 4 MiB row tiles and packs 2/8-bit group rows
+directly with a bounded tail. `unpack_reorder_pack` transposes 2/4/8-bit
+packed words lane by lane without materializing a full INT32 code plane, and
+chunks generic 3/5/6/7-bit widths within a 16 MiB row budget. The packed bytes
+and public signatures stay identical, and the forward dequantize path is
+unchanged. See
+[AWQ bounded pack and repack scratch](kernel-scratch-lifecycle.md#awq-bounded-pack-and-repack-scratch).

@@ -637,6 +637,7 @@ class NF12Linear(WeightOnlyQuantLinear):
         )
         compiling = dynamo_is_compiling()
         needs_cpu_retry = False
+        all_finite = None
         autocast = (
             torch.autocast(device_type=x.device.type, enabled=False)
             if _autocast_enabled(x.device.type)
@@ -656,11 +657,10 @@ class NF12Linear(WeightOnlyQuantLinear):
                     part.add_(tile_bias)
                 if cpu_recovery:
                     if compiling:
-                        # ``torch.cond`` keeps the retry traceable while the
-                        # decoded weight still stays bounded to this tile.
-                        part = recover_nonfinite_cpu_linear(
-                            part, operand, weight, tile_bias
-                        )
+                        # Reduce before rounding to the activation dtype. The
+                        # whole projection must share one FP64 retry decision.
+                        finite = torch.isfinite(part).all()
+                        all_finite = finite if all_finite is None else all_finite & finite
                     elif not needs_cpu_retry and not bool(
                         torch.isfinite(part).all()
                     ):
@@ -673,33 +673,31 @@ class NF12Linear(WeightOnlyQuantLinear):
                     out_flat[:, start:stop].copy_(part)
                 del weight, part, tile_bias
 
-        if needs_cpu_retry:
-            # The single-weight path retries the whole output in FP64 when any
-            # element is non-finite. Keep that result by refilling every tile
-            # with FP64 operands; the decoded weight still stays bounded.
-            if track_grad:
-                parts = []
+        if track_grad and not needs_cpu_retry:
+            out = torch.cat(parts, dim=-1).reshape(out_shape)
+
+        def retry():
+            # Decode one tile at a time, including on the FP64 retry. Write
+            # into a fresh result so torch.cond never mutates a branch input.
+            if compiling or track_grad:
+                retried = torch.empty(out_shape_flat, device=target, dtype=out_dtype)
+            else:
+                retried = out_flat
+            operand64 = operand.double()
             for start in range(0, self.out_features, tile_rows):
                 stop = min(start + tile_rows, self.out_features)
                 weight = self._decode_weight_rows(
                     packed, escapes, base, start, stop, compute_dtype
                 )
-                part = torch.mm(operand.double(), weight.double().t())
-                if compute_bias is not None:
-                    part = part + compute_bias[start:stop].double()
-                part = part.to(compute_dtype)
-                if track_grad:
-                    rounded = part.to(out_dtype)
-                    parts.append(rounded)
-                    del rounded
-                else:
-                    out_flat[:, start:stop].copy_(part)
+                tile_bias = None if compute_bias is None else compute_bias[start:stop].double()
+                part = torch.nn.functional.linear(operand64, weight.double(), tile_bias)
+                retried[:, start:stop].copy_(part.to(compute_dtype))
                 del weight, part
+            return retried.reshape(out_shape)
 
-        if track_grad:
-            out = parts[0] if len(parts) == 1 else torch.cat(parts, dim=-1)
-            return out.reshape(out_shape)
-        return out
+        if all_finite is not None:
+            return torch.cond(all_finite, lambda: out.clone(), retry, ())
+        return retry() if needs_cpu_retry else out
 
     def dequantize(self, *, dtype: torch.dtype = torch.bfloat16) -> torch.Tensor:
         return self.dequantize_weight(dtype=dtype)

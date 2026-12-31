@@ -218,6 +218,9 @@ def test_real_media_processor_forward_generation_and_reload(tmp_path, kind):
         data = {"text": ["token_1 <|video_pad|>"],
                     "videos": [torch.arange(3*3*4*8, dtype=torch.uint8).reshape(3,3,4,8)],
                     "video_metadata": [{"fps": 2., "total_num_frames": 3, "frames_indices": [0,1,2]}]}
+    overridden = restored(**data, **{f"{kind}s_kwargs": {"merge_size": 1}}, return_tensors="pt")
+    token_id = getattr(restored, f"{kind}_token_id")
+    assert (overridden["input_ids"] == token_id).sum() == overridden[f"{kind}_grid_thw"].prod()
     batch = restored(**data, return_tensors="pt")
     expected = processor(**data, return_tensors="pt")
     assert batch.keys() == expected.keys()

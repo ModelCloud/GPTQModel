@@ -107,6 +107,25 @@ accumulator before casting to the input dtype.
 | Resources | Decoded weight tiles target at most 1,048,576 FP32 values, with a minimum of one output row. Forward owns one FP32 activation buffer, one preallocated FP32 output buffer, and one half-size temporary per Hadamard butterfly stage; single-group grids broadcast without expanding to `[rows, columns]`. The module retains only the packed payload and bias. See [kernel scratch lifecycle](kernel-scratch-lifecycle.md#kronq-forward-scratch). |
 | Runtime | Eager Torch operations use the current stream. Input gradients recompute decoded tiles during backward. Graph capture and training the quantized weights are unsupported. Device movement and offload follow the weight-only module path. |
 
+## Solver and calibration scratch
+
+`solve_kronq_weight` runs on the calibration device before packing.  BiIP
+mutates an owned working copy in place when the caller passes tensors the
+solver may consume; borrowed inputs receive one working plane.  Column and row
+norm reductions, finiteness checks, grid fitting, descending-activation
+permutation, trailing weight write-back, stored-grid verification and
+effective-weight construction are bounded to row or column chunks sized by a
+few MiB.  The block feedback loop reads its working weight through views, and
+the trailing drift and feedback products keep one full GEMM result so their
+accumulation order stays bitwise identical to the baseline.  The
+`collect_kronq_gradients` hook similarly makes one FP32 copy and scales,
+squares and reduces it in place.
+
+Peak scratch and before/after measurements are in
+[KronQ quantization solver and gradient scratch](kernel-scratch-lifecycle.md#kronq-quantization-solver-and-gradient-scratch).
+The forward-path buffers are in
+[KronQ forward scratch](kernel-scratch-lifecycle.md#kronq-forward-scratch).
+
 ## Configuration
 
 Use `KronQConfig` with `bits` in `{2, 4}` and a positive `group_size` or `-1`.

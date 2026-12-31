@@ -2491,17 +2491,9 @@ def select_quant_linear(
             _validate_selector_device_families(targets)
             device = targets[0] if len(targets) == 1 else targets
 
-    if quant_method == METHOD.FITQ:
-        # FITQ rates are code types, not an integer bit grid: t2p5/t3p5 are
-        # 2.5/3.5 bits per weight. Validate the code type and keep the exact
-        # rate for the kernel contract instead of rounding it away.
-        from ..quantization.config import fitq_code_name
-
-        fitq_code_name(bits)
-        concrete_bits = float(bits)
-    else:
-        concrete_bits = _normalize_quant_bits(bits, format_value=format)
-    bits = concrete_bits if quant_method == METHOD.FTQ else quant_bits_width(concrete_bits)
+    concrete_bits = _normalize_quant_bits(bits, format_value=format, method=quant_method)
+    # FITQ and FTQ rates identify distinct code types even at fractional widths.
+    bits = concrete_bits if quant_method in (METHOD.FITQ, METHOD.FTQ) else quant_bits_width(concrete_bits)
     gguf_qtype = None
     if quant_method == METHOD.GGUF:
         # A GGUF bit width is ambiguous: 4 bits can be Q4_0, Q4_K or IQ4_NL.

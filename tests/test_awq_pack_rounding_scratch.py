@@ -313,6 +313,60 @@ def test_pack_exllama_matches_reference(bits):
     assert torch.equal(actual_zeros, expected_zeros)
 
 
+@pytest.mark.parametrize("bits,rows", [(2, 10), (8, 10), (2, 33), (8, 33)])
+def test_pack_exllama_partial_tail_matches_reference(bits, rows):
+    torch.manual_seed(22)
+    columns = 24
+    codes = torch.randint(0, 1 << bits, (rows, columns), dtype=torch.int32)
+    zeros = torch.randint(0, 1 << bits, (4, columns), dtype=torch.int32)
+
+    actual_weight, actual_zeros = pack_exllama(codes, zeros, bits)
+    expected_weight, expected_zeros = _pack_exllama_oracle(codes, zeros, bits)
+
+    assert torch.equal(actual_weight, expected_weight)
+    assert torch.equal(actual_zeros, expected_zeros)
+
+
+@pytest.mark.parametrize("bits,rows", [(2, 33), (3, 33), (5, 33), (8, 33)])
+def test_unpack_reorder_pack_partial_tail_matches_reference(bits, rows):
+    torch.manual_seed(23)
+    columns = 24
+    words = math.ceil(columns * bits / 32)
+    qweight = torch.randint(-(2**31), 2**31 - 1, (rows, words), dtype=torch.int32)
+    qzeros = torch.randint(-(2**31), 2**31 - 1, (4, words), dtype=torch.int32)
+
+    expected_weight, expected_zeros = _pack_exllama_oracle(
+        _unpack_natural_oracle(qweight, bits, None),
+        _unpack_natural_oracle(qzeros, bits, None),
+        bits,
+    )
+    actual_weight, actual_zeros = unpack_reorder_pack(qweight, qzeros, bits)
+
+    assert torch.equal(actual_weight, expected_weight)
+    assert torch.equal(actual_zeros, expected_zeros)
+
+
+@pytest.mark.parametrize("bits", [2, 4, 8])
+def test_unpack_reorder_pack_accepts_missing_qzeros(bits):
+    torch.manual_seed(24)
+    rows, columns = 32, 24
+    words = math.ceil(columns * bits / 32)
+    if bits == 4:
+        words = columns // 8
+    qweight = torch.randint(-(2**31), 2**31 - 1, (rows, words), dtype=torch.int32)
+
+    actual_weight, actual_zeros = unpack_reorder_pack(qweight, None, bits)
+    dummy_zeros = torch.zeros((4, columns), dtype=torch.int32, device=qweight.device)
+    expected_weight, _ = _pack_exllama_oracle(
+        _unpack_natural_oracle(qweight, bits, None),
+        dummy_zeros,
+        bits,
+    )
+
+    assert actual_zeros is None
+    assert torch.equal(actual_weight, expected_weight)
+
+
 @pytest.mark.parametrize(
     "weight_dtype,scale_dtype",
     [
@@ -460,6 +514,68 @@ def test_pack_exllama_avoids_full_int64_code_plane():
     assert probe.peak_bytes <= codes.nbytes
 
 
+@pytest.mark.parametrize("bits", [2, 4])
+def test_pack_contiguous_direct_widths_bound_output_plane(bits):
+    torch.manual_seed(18)
+    rows = columns = 2048
+    values = torch.randint(0, 256, (rows, columns), dtype=torch.uint8).T
+    packed_bytes = rows * math.ceil(columns * bits / 32) * 4
+    with _AllocationProbe([values]) as probe:
+        packed = _pack_contiguous(values, bits)
+
+    assert packed.shape == (rows, math.ceil(columns * bits / 32))
+    assert probe.peak_bytes <= 2 * packed_bytes
+
+
+@pytest.mark.parametrize("bits", [2, 4, 8])
+def test_pack_exllama_bounds_output_and_lane_scratch(bits):
+    torch.manual_seed(19)
+    rows = columns = 4096
+    codes = torch.randint(0, 1 << bits, (rows, columns), dtype=torch.int32)
+    zeros = torch.randint(0, 1 << bits, (32, columns), dtype=torch.int32)
+    pack_num = 32 // bits
+    groups = rows // pack_num if bits == 4 else math.ceil(rows / pack_num)
+    zero_words = columns // pack_num if bits == 4 else math.ceil(columns * bits / 32)
+    packed_bytes = (groups * columns + 32 * zero_words) * 4
+    with _AllocationProbe([codes, zeros]) as probe:
+        qweight, qzeros = pack_exllama(codes, zeros, bits)
+
+    assert qweight.shape == (groups, columns)
+    assert qzeros.shape == (32, zero_words)
+    assert probe.peak_bytes <= {2: 2.5, 4: 1.6, 8: 1.4}[bits] * packed_bytes
+
+
+@pytest.mark.parametrize("bits", [2, 4, 8])
+def test_unpack_reorder_pack_direct_widths_bound_scratch(bits):
+    torch.manual_seed(20)
+    rows = columns = 2048
+    words = math.ceil(columns * bits / 32)
+    if bits == 4:
+        words = columns // 8
+    qweight = torch.randint(-(2**31), 2**31 - 1, (rows, words), dtype=torch.int32)
+    qzeros = torch.randint(-(2**31), 2**31 - 1, (32, words), dtype=torch.int32)
+    pack_num = 32 // bits
+    out_rows = rows // pack_num if bits == 4 else math.ceil(rows / pack_num)
+    packed_bytes = (out_rows * words * pack_num + 32 * words) * 4
+    with _AllocationProbe([qweight, qzeros]) as probe:
+        unpack_reorder_pack(qweight, qzeros, bits)
+
+    assert probe.peak_bytes <= 2.25 * packed_bytes
+
+
+@pytest.mark.parametrize("bits", [3, 5, 6, 7])
+def test_unpack_reorder_pack_generic_widths_bound_scratch(bits):
+    torch.manual_seed(21)
+    rows = columns = 2048
+    words = math.ceil(columns * bits / 32)
+    qweight = torch.randint(-(2**31), 2**31 - 1, (rows, words), dtype=torch.int32)
+    qzeros = torch.randint(-(2**31), 2**31 - 1, (32, words), dtype=torch.int32)
+    with _AllocationProbe([qweight, qzeros]) as probe:
+        unpack_reorder_pack(qweight, qzeros, bits)
+
+    assert probe.peak_bytes <= 22 * 1024 * 1024
+
+
 def test_bound_affine_codes_peak_below_full_plane():
     torch.manual_seed(12)
     rows = columns = 4096
@@ -515,4 +631,5 @@ def test_unpack_reorder_pack_cuda_peak_bounded():
     unpack_reorder_pack(qweight, qzeros, 4)
     torch.cuda.synchronize(device)
     peak = torch.cuda.max_memory_allocated(device) - baseline
-    assert peak <= 2 * rows * columns * 4
+    packed_bytes = ((rows // 8) * columns + 32 * (columns // 8)) * 4
+    assert peak <= 2.5 * packed_bytes

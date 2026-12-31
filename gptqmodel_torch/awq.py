@@ -32,11 +32,41 @@ def _pack_contiguous(values: torch.Tensor, bits: int) -> torch.Tensor:
     if bits not in range(2, 9):
         raise ValueError(f"AWQ packing requires 2 through 8 bits, got {bits}")
     count = values.shape[-1]
-    blocks = math.ceil(count / 32)
+    if bits in (2, 4) and count % (32 // bits) == 0:
+        # These widths tile the 32-bit words on code boundaries, so each
+        # output word combines a fixed number of consecutive codes. One
+        # output-sized lane buffer is enough; no full-width field plane is
+        # needed.
+        pack_num = 32 // bits
+        word_count = count // pack_num
+        leading = values.shape[:-1]
+        words = torch.empty((*leading, word_count), dtype=torch.int32, device=values.device)
+        if words.numel() == 0:
+            return words
+        s_last = values.stride(-1)
+        codes_view = torch.as_strided(
+            values,
+            (*leading, word_count, pack_num),
+            (*values.stride()[:-1], pack_num * s_last, s_last),
+            values.storage_offset(),
+        )
+        mask = (1 << bits) - 1
+        for lane in range(pack_num):
+            fields = codes_view[..., lane].to(dtype=torch.int32, copy=True)
+            fields.bitwise_and_(mask)
+            if lane:
+                fields.bitwise_left_shift_(lane * bits)
+                words.bitwise_or_(fields)
+            else:
+                words.copy_(fields)
+            del fields
+        return words
+
     leading = values.shape[:-1]
-    words = torch.empty((*leading, blocks, bits), dtype=torch.int32, device=values.device)
     if count == 0:
         return torch.empty((*leading, 0), dtype=torch.int32, device=values.device)
+    blocks = math.ceil(count / 32)
+    words = torch.empty((*leading, blocks, bits), dtype=torch.int32, device=values.device)
 
     # Each packed word reads one slice of every 32-code block. Stride that
     # view directly over ``values`` so no full-width INT32 copy of the codes
