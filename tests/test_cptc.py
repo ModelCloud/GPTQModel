@@ -1517,6 +1517,26 @@ def test_yaqa_short_partial_trace_preserves_cancellation_direction(device, expon
     assert torch.equal(pack(sketch), pack(reference))
 
 
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+@pytest.mark.parametrize("transpose", [False, True])
+def test_yaqa_short_partial_trace_preserves_underflowing_token_norm(device, transpose):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires CUDA")
+    inputs = torch.zeros(1, 2, 32, dtype=torch.bfloat16, device=device)
+    grads = torch.zeros_like(inputs)
+    # The first row has a zero FP32 squared norm but a representable contribution.
+    # The second row is genuinely zero.
+    inputs[0, 0, 0] = 2.0**-80
+    grads[0, 0, 0] = 2.0**40
+    if transpose:
+        inputs, grads = grads, inputs
+    gradient = grads[0].double().T @ inputs[0].double()
+    sketch = HessianSketch.empty(32, 32, device)
+    sketch.add(inputs, grads)
+    torch.testing.assert_close(sketch.input.double(), gradient.T @ gradient, rtol=0, atol=0)
+    torch.testing.assert_close(sketch.output.double(), gradient @ gradient.T, rtol=0, atol=0)
+
+
 @pytest.mark.parametrize("transpose", [False, True])
 def test_yaqa_short_partial_trace_detects_local_cancellation_with_nonzero_remainder(transpose):
     inputs = torch.zeros((1, 3, 32))
