@@ -2605,6 +2605,109 @@ every output-column tile and is not duplicated per tile.
 [Tests](../tests/kernels/test_fp8_lean_tile_scratch.py),
 [Benchmark](../scripts/bench_fp8_lean_scratch.py)
 
+## FP8 lean Torch fallback row and column staging
+
+The Torch lean fallback in
+[`_forward_lean_scaled_matmul`](../gptqmodel/nn_modules/qlinear/fp8.py)
+serves FP16 row/tensor layers on every device and BF16 row/tensor layers during
+compilation, without native CUDA kernels, or with a trainable bias.  Before
+this change it cast the whole `N x K` weight into the activation dtype, held a
+full `2M x N` (BF16) or `M x N` (FP16) FP32 product, and built full `M x N` FP64
+restore, scale and bias planes.  On a 14336 x 4096 layer at M = 2048 the BF16
+fallback peaked at 1040.01 MiB and the FP16 fallback at 392.00 MiB; even M = 1
+cast the full 112 MiB code panel.
+
+Decode-sized batches (`rows <= 16`) now cast and GEMM bounded output-column
+tiles using the existing 48 MiB total / 32 MiB code budgets.  The two-part
+BF16 decode GEMM doubles the row count and is counterproductive when the output
+width is the narrow side, so it tiles only when `out_features > in_features`;
+narrow-output wide-K decodes keep one full-width cuBLAS call and still run the
+in-place epilogue.  Larger batches keep the full output width per GEMM and
+chunk rows toward a 32 MiB per-chunk budget for the activation operand and
+FP32 product, rounded down to a power of two with a 512-row floor (1024 GEMM
+rows for the BF16 two-part operand) so cuBLAS keeps prefill throughput.  The
+weight codes are cast once per call, and
+the epilogue slices its FP64 restore, scale and bias planes under a 16 MiB row
+budget while scaling the FP32 product and adding bias in place.  Layers whose
+whole-plane staging estimate is already at most 64 MiB keep the original
+single-panel path so small projections pay no tiling overhead.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Before: whole-plane Torch fallback"]
+        X0["x_flat M x K"] --> P0["_prescale_lean_activations<br/>combined 2M x K BF16 or M x K"]
+        W0["weight FP8 N x K"] --> C0["codes = weight.to(dtype)<br/>N x K"]
+        P0 --> MM0["torch.mm full product<br/>2M x N or M x N FP32"]
+        C0 --> MM0
+        MM0 --> R0["full M x N FP64 restore, scale, bias<br/>plus FP32 scaled plane when no restore"]
+        R0 --> O0["output M x N"]
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW["After: bounded Torch fallback staging"]
+        X1["x_flat M x K"] --> D1{"whole-plane estimate<br/>over 64 MiB?"}
+        D1 -- "no" --> F1["_lean_full_output<br/>original single-panel path"]
+        D1 -- "yes" --> R1{"rows <= 16?"}
+        R1 -- "yes" --> C1["_lean_tile_columns<br/>output-column tiles"]
+        C1 --> CC1["per tile: cast codes C x K<br/>FP32 product M x C"]
+        CC1 --> E1["_lean_torch_epilogue<br/>in-place scale and bias<br/>write out[:, start:stop]"]
+        R1 -- "no" --> RC1["row chunks: 32 MiB budget<br/>power-of-two, min 512 rows"]
+        RC1 --> W1["cast codes N x K once"]
+        RC1 --> A1["per chunk: _prescale_lean_activations<br/>plus FP32 product"]
+        A1 --> E2["_lean_torch_epilogue<br/>FP64 planes bounded to 16 MiB<br/>write out[start:stop]"]
+        F1 --> OUT1["M x N output"]
+        E1 --> OUT1
+        E2 --> OUT1
+    end
+```
+
+Narrow-output BF16 decode rows skip the column-tile branch and take the row
+path with one full-width GEMM; their peak code plane stays whole but the
+in-place epilogue avoids the old FP64 temporaries.  The staged output is
+written directly into the preallocated `M x N` result; `copy_` preserves a
+trainable bias gradient.  Splitting output columns leaves each dot product's
+reduction independent, while row chunks change the GEMM M dimension and can
+select a different cuBLAS reduction order: measured outputs differ by at most
+one activation-dtype ULP on random fixtures, and FP64-oracle parity holds.
+
+Measured on an idle RTX 4090 (SM 89, `torch 2.15.0+cu132`, CUDA 13.2) with
+`CUDA_VISIBLE_DEVICES=3`; the host was shared, the other GPUs were idle when
+checked, and no exclusive GPU lock was taken.  Peak is the
+`torch.cuda.max_memory_allocated` delta over the resident module and input,
+including the required output tensor; latency is the interleaved
+`scripts/bench_ab.py` median over eight rounds of 20 calls.  Command:
+
+```bash
+CUDA_VISIBLE_DEVICES=3 PYTHONPATH=. /root/venv/bin/python \
+  scripts/bench_fp8_lean_fallback_scratch.py --rounds 8 --iters 20
+```
+
+| Layer N x K | M | Dtype | Peak before | Peak after | Median before | Median after | Verdict |
+| --- | ---: | --- | ---: | ---: | ---: | ---: | --- |
+| 14336 x 4096 | 1 | FP16 | 120.18 MiB | 40.17 MiB | 0.3160 ms | 0.2533 ms | 1.25x faster |
+| 14336 x 4096 | 1 | BF16 | 120.25 MiB | 40.20 MiB | 0.5313 ms | 0.5028 ms | 1.06x faster |
+| 14336 x 4096 | 2048 | FP16 | 392.00 MiB | 204.12 MiB | 1.9105 ms | 1.8229 ms | 1.05x faster |
+| 14336 x 4096 | 2048 | BF16 | 1040.01 MiB | 247.97 MiB | 6.9886 ms | 5.0899 ms | 1.37x faster |
+| 11008 x 4096 | 2048 | BF16 | 806.01 MiB | 195.96 MiB | 5.4604 ms | 4.0869 ms | 1.34x faster |
+| 4096 x 11008 | 1 | FP16 | 94.14 MiB | 29.64 MiB | 0.2405 ms | 0.1954 ms | 1.23x faster |
+| 4096 x 11008 | 2048 | BF16 | 428.01 MiB | 155.50 MiB | 4.2103 ms | 3.5636 ms | 1.18x faster |
+| 4096 x 14336 | 1 | FP16 | 120.14 MiB | 36.14 MiB | 0.3168 ms | 0.2572 ms | 1.23x faster |
+| 4096 x 14336 | 16 | BF16 | 121.50 MiB | 121.63 MiB | 0.5234 ms | 0.4340 ms | 1.21x faster |
+| 4096 x 14336 | 2048 | FP16 | 192.00 MiB | 144.12 MiB | 1.6147 ms | 1.5475 ms | 1.04x faster |
+| 4096 x 14336 | 2048 | BF16 | 480.01 MiB | 188.00 MiB | 5.0175 ms | 4.2402 ms | 1.18x faster |
+| 4096 x 4096 | 2048 | BF16 | 320.01 MiB | 88.00 MiB | 2.2987 ms | 1.5249 ms | 1.51x faster |
+
+No measured cell regressed beyond the 3-4% noise floor; small 4096 x 4096
+decode layers stay on the original single-panel path and are unchanged.
+The two narrow-output wide-K BF16 decode rows keep their 94-120 MiB code plane
+but still run 1.21-1.28x faster because the epilogue no longer allocates full
+FP64 planes.  All 40 measured cells are in the benchmark output.
+
+[Tests](../tests/kernels/test_fp8_lean_fallback_scratch.py),
+[Benchmark](../scripts/bench_fp8_lean_fallback_scratch.py)
+
 ## FP8 block-scale decode output-column tiling
 
 The block-scale single-pass decode in
