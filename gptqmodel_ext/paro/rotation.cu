@@ -507,7 +507,7 @@ __global__ void cutlass_rotate_pair_grad_kernel(const scalar_t *__restrict__ x,
                                         const int16_t *__restrict__ idx_ij,
                                         const scalar_t *__restrict__ theta,
                                         float *__restrict__ partials, int64_t s, int64_t h,
-                                        int granules, int slots) {
+                                        int granules, int slots, int write_x) {
   constexpr int ROW_STRIDE =
       std::is_same_v<scalar_t, float> ? (ROW_PAD == 0 ? CTA_M : CTA_M + 1) : CTA_M + ROW_PAD;
   constexpr int HALF_GROUP = GROUP_SIZE / 2;
@@ -592,8 +592,10 @@ __global__ void cutlass_rotate_pair_grad_kernel(const scalar_t *__restrict__ x,
       __syncthreads();
     }
 
-    RotateAccess<scalar_t>::template store_group<CTA_M, ROW_STRIDE, GROUP_SIZE>(
-        out_x, x_grp, row_limit, h, row_base, grp, t);
+    if (write_x) {
+      RotateAccess<scalar_t>::template store_group<CTA_M, ROW_STRIDE, GROUP_SIZE>(
+          out_x, x_grp, row_limit, h, row_base, grp, t);
+    }
     RotateAccess<scalar_t>::template store_group<CTA_M, ROW_STRIDE, GROUP_SIZE>(
         out_g, g_grp, row_limit, h, row_base, grp, t);
   }
@@ -674,14 +676,18 @@ __global__ void cutlass_rotate_grad_reduce_kernel(const float *__restrict__ part
 
 template <int KROT, int CTA_M, int GROUP_SIZE, int ROW_PAD>
 std::tuple<at::Tensor, at::Tensor, at::Tensor>
-rotate_pair_grad_launcher(at::Tensor x, at::Tensor g, at::Tensor idx_ij, at::Tensor theta) {
+rotate_pair_grad_launcher(at::Tensor x, at::Tensor g, at::Tensor idx_ij, at::Tensor theta,
+                          bool write_x) {
   const at::cuda::OptionalCUDAGuard device_guard(device_of(x));
   const int64_t h = static_cast<int64_t>(x.size(-1));
   TORCH_CHECK(h % GROUP_SIZE == 0, "h must be divisible by GROUP_SIZE");
   const int groups_per_row = h / GROUP_SIZE;
   constexpr int pn = GROUP_SIZE / 2;
   auto options = torch::TensorOptions().dtype(x.dtype()).device(x.device());
-  at::Tensor out_x = torch::empty(x.sizes(), options);
+  // The autograd backward only consumes the input-side gradient and the angle
+  // gradient; it discards the inverse-rotated activation. Let that caller skip
+  // the full-plane output instead of writing a tensor it immediately drops.
+  at::Tensor out_x = write_x ? torch::empty(x.sizes(), options) : torch::empty({0}, options);
   at::Tensor out_g = torch::empty(x.sizes(), options);
   if (x.numel() == 0) {
     return {out_x, out_g, at::zeros({KROT, h / 2}, x.options().dtype(at::kFloat))};
@@ -717,7 +723,7 @@ rotate_pair_grad_launcher(at::Tensor x, at::Tensor g, at::Tensor idx_ij, at::Ten
         <<<grid, block, 0, stream>>>(                                                                 \
             x.data_ptr<float>(), g.data_ptr<float>(), out_x.data_ptr<float>(),                        \
             out_g.data_ptr<float>(), idx_ij.data_ptr<int16_t>(), theta_cast.data_ptr<float>(),        \
-            partials.data_ptr<float>(), seq_len, h, granules, slots);                                 \
+            partials.data_ptr<float>(), seq_len, h, granules, slots, write_x ? 1 : 0);                \
     break;                                                                                            \
   case at::kHalf:                                                                                     \
     cutlass_rotate_pair_grad_kernel<__half, CTA_M, GROUP_SIZE, KROT, ROW_PAD, CHUNKED_VALUE>         \
@@ -728,7 +734,7 @@ rotate_pair_grad_launcher(at::Tensor x, at::Tensor g, at::Tensor idx_ij, at::Ten
             reinterpret_cast<__half *>(out_g.data_ptr<c10::Half>()),                                 \
             idx_ij.data_ptr<int16_t>(),                                                               \
             reinterpret_cast<const __half *>(theta_cast.data_ptr<c10::Half>()),                      \
-            partials.data_ptr<float>(), seq_len, h, granules, slots);                                 \
+            partials.data_ptr<float>(), seq_len, h, granules, slots, write_x ? 1 : 0);                \
     break;                                                                                            \
   default:                                                                                            \
     TORCH_CHECK(false, "rotate_pair_grad supports Float and Half, got ", dtype);                      \
@@ -756,9 +762,9 @@ rotate_pair_grad_launcher(at::Tensor x, at::Tensor g, at::Tensor idx_ij, at::Ten
 #define DISPATCH_GRADPAIR_ROW_PAD(KROT, CTA)                                                         \
   switch (row_pad) {                                                                                 \
   case 2:                                                                                            \
-    return rotate_pair_grad_launcher<KROT, CTA, 128, 2>(x, g, idx, theta);                          \
+    return rotate_pair_grad_launcher<KROT, CTA, 128, 2>(x, g, idx, theta, write_x);                 \
   case 0:                                                                                            \
-    return rotate_pair_grad_launcher<KROT, CTA, 128, 0>(x, g, idx, theta);                          \
+    return rotate_pair_grad_launcher<KROT, CTA, 128, 0>(x, g, idx, theta, write_x);                 \
   default:                                                                                           \
     TORCH_CHECK(false, "Unsupported ROW_PAD = ", row_pad, "; compiled variants: 0 and 2");          \
   }
@@ -777,7 +783,7 @@ rotate_pair_grad_launcher(at::Tensor x, at::Tensor g, at::Tensor idx_ij, at::Ten
 
 std::tuple<at::Tensor, at::Tensor, at::Tensor> dispatch_rotate_pair_grad_variant(
     at::Tensor x, at::Tensor g, at::Tensor idx, at::Tensor theta, int64_t group_size, int64_t krot,
-    int cta_m, int row_pad) {
+    int cta_m, int row_pad, bool write_x) {
   if (group_size == 128) {
     switch (krot) {
     case 1:
@@ -1292,7 +1298,7 @@ std::tuple<at::Tensor, at::Tensor> rotate_pair(at::Tensor x, at::Tensor x2, at::
 std::tuple<at::Tensor, at::Tensor, at::Tensor>
 rotate_pair_grad(at::Tensor x, at::Tensor g, at::Tensor idx, at::Tensor theta,
                  int64_t group_size = 128, int64_t requested_cta_m = -1,
-                 int64_t requested_row_pad = -1) {
+                 int64_t requested_row_pad = -1, bool write_x = true) {
   TORCH_CHECK(x.is_cuda() && g.is_cuda(), "Paro rotate_pair_grad requires CUDA tensors.");
   const at::cuda::OptionalCUDAGuard device_guard(device_of(x));
   TORCH_CHECK(x.sizes() == g.sizes(),
@@ -1304,7 +1310,8 @@ rotate_pair_grad(at::Tensor x, at::Tensor g, at::Tensor idx, at::Tensor theta,
   validate_rotation_inputs(g, idx, theta, no_scales, group_size);
   if (x.numel() == 0) {
     const int64_t krot = theta.size(0);
-    return {at::empty(x.sizes(), x.options()), at::empty(g.sizes(), g.options()),
+    at::Tensor out_x = write_x ? at::empty(x.sizes(), x.options()) : at::empty({0}, x.options());
+    return {out_x, at::empty(g.sizes(), g.options()),
             at::zeros({krot, x.size(-1) / 2}, x.options().dtype(at::kFloat))};
   }
   const int64_t krot = theta.size(0);
@@ -1312,7 +1319,7 @@ rotate_pair_grad(at::Tensor x, at::Tensor g, at::Tensor idx, at::Tensor theta,
       x, idx, theta, no_scales, group_size, krot, static_cast<int>(requested_cta_m),
       static_cast<int>(requested_row_pad), false);
   return dispatch_rotate_pair_grad_variant(x, g, idx, theta, group_size, krot, config.cta_m,
-                                           config.row_pad);
+                                           config.row_pad, write_x);
 }
 
 #undef DISPATCH_ROW_PAD
@@ -1441,7 +1448,7 @@ std::tuple<at::Tensor, at::Tensor> rotate_pair_meta(at::Tensor x, at::Tensor x2,
 
 std::tuple<at::Tensor, at::Tensor, at::Tensor> rotate_pair_grad_meta(
     at::Tensor x, at::Tensor g, at::Tensor idx, at::Tensor theta, int64_t group_size, int64_t cta_m,
-    int64_t row_pad) {
+    int64_t row_pad, bool write_x) {
   (void)idx;
   (void)group_size;
   (void)cta_m;
@@ -1449,7 +1456,8 @@ std::tuple<at::Tensor, at::Tensor, at::Tensor> rotate_pair_grad_meta(
   const int64_t krot = theta.size(0);
   const int64_t half_hidden = x.size(-1) / 2;
   at::Tensor grad = at::empty({krot, half_hidden}, x.options().dtype(at::kFloat));
-  return {at::empty(x.sizes(), x.options()), at::empty(g.sizes(), g.options()), grad};
+  at::Tensor out_x = write_x ? at::empty(x.sizes(), x.options()) : at::empty({0}, x.options());
+  return {out_x, at::empty(g.sizes(), g.options()), grad};
 }
 
 at::Tensor grad_theta_meta(at::Tensor rot, at::Tensor grad, at::Tensor idx_i, at::Tensor idx_j) {
@@ -1461,7 +1469,7 @@ at::Tensor grad_theta_meta(at::Tensor rot, at::Tensor grad, at::Tensor idx_i, at
 TORCH_LIBRARY(gptqmodel_paro, m) {
   m.def("rotate(Tensor x, Tensor idx_ij, Tensor theta, Tensor? scales=None, int group_size=128, int cta_m=-1, int row_pad=-1, int reverse=0) -> Tensor");
   m.def("rotate_pair(Tensor x, Tensor x2, Tensor idx_ij, Tensor theta, int group_size=128, int cta_m=-1, int row_pad=-1) -> (Tensor, Tensor)");
-  m.def("rotate_pair_grad(Tensor x, Tensor x2, Tensor idx_ij, Tensor theta, int group_size=128, int cta_m=-1, int row_pad=-1) -> (Tensor, Tensor, Tensor)");
+  m.def("rotate_pair_grad(Tensor x, Tensor x2, Tensor idx_ij, Tensor theta, int group_size=128, int cta_m=-1, int row_pad=-1, bool write_x=True) -> (Tensor, Tensor, Tensor)");
   m.def("launch_config(Tensor x, int krot=8, bool has_scale=True, int group_size=128, int cta_m=-1, int row_pad=-1) -> int[]");
   m.def("clear_autotune_cache() -> ()");
   m.def("autotune_cache_size() -> int");

@@ -42,6 +42,11 @@ _SUPPORTED_ROTATION_KERNEL_DTYPES = {
 # their FP32/FP64 work plane and the per-rotation copy to one tile at a time
 # while writing directly into the required activation-dtype output.
 _PARO_ROTATION_TILE_BYTES = 8 * 1024 * 1024
+# Row chunk budget for the elementwise products that feed the fused rotation's
+# scale and input gradients. The chunked fill keeps full FP32 cast planes out
+# of memory while the reduction itself still runs on the assembled plane, so
+# the gradient summation order is unchanged.
+_PARO_ROTATION_GRAD_CHUNK_BYTES = 8 * 1024 * 1024
 
 # Reverse lookup used to rebuild persisted launch-cache keys from their names.
 _ROTATION_AUTOTUNE_DTYPE_BY_NAME = {str(dtype): dtype for dtype in _SUPPORTED_ROTATION_KERNEL_DTYPES}
@@ -748,7 +753,12 @@ def _apply_fused_rotation_pair_grad(
     *,
     op=None,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-    """Run the whole backward rotation sweep plus its gradient in two launches."""
+    """Run the whole backward rotation sweep plus its gradient in two launches.
+
+    The inverse-rotated activation output is not consumed by the autograd
+    backward, so the native op skips that full-plane allocation and returns an
+    empty placeholder in its position.
+    """
     requested_cta_m, requested_row_pad = _rotation_requested_launch()
     cta_m, row_pad = _resolve_rotation_launch(
         x,
@@ -762,7 +772,87 @@ def _apply_fused_rotation_pair_grad(
         op = _fused_rotate_pair_grad_op()
     if op is None:
         raise RuntimeError("Paro rotate_pair_grad op is unavailable.")
-    return tuple(op(x, grad, pairs, theta, int(group_size), int(cta_m), int(row_pad)))
+    return tuple(op(x, grad, pairs, theta, int(group_size), int(cta_m), int(row_pad), False))
+
+
+def _rotation_grad_chunk_rows(hidden: int) -> int:
+    """Rows per FP32 elementwise chunk for the rotation gradient helpers."""
+    return max(1, _PARO_ROTATION_GRAD_CHUNK_BYTES // max(1, hidden * 4))
+
+
+def _rotation_scale_product(
+    x_view: torch.Tensor,
+    grad: torch.Tensor,
+    *,
+    chunk_rows: int,
+) -> torch.Tensor:
+    """Return the FP32 ``x * grad`` plane used for the channel-scale gradient.
+
+    The plane is the exact FP32 product the reference reduces, so its
+    ``sum(0)`` keeps the reference reduction order bitwise.  Only the elementwise
+    fill is chunked, which avoids materializing full FP32 cast copies of both
+    operands when either is narrower than FP32.
+    """
+    if x_view.dtype == torch.float32 and grad.dtype == torch.float32:
+        return x_view * grad
+    product = torch.empty(x_view.shape, dtype=torch.float32, device=x_view.device)
+    rows = x_view.shape[0]
+    for start in range(0, rows, chunk_rows):
+        stop = min(start + chunk_rows, rows)
+        torch.mul(
+            x_view[start:stop].to(torch.float32),
+            grad[start:stop].to(torch.float32),
+            out=product[start:stop],
+        )
+    return product
+
+
+def _rotation_scale_grad(
+    grad: torch.Tensor,
+    scale_flat: torch.Tensor,
+    *,
+    orig_shape: torch.Size,
+    orig_dtype: torch.dtype,
+    batch_rows: int,
+    hidden: int,
+    chunk_rows: int,
+) -> torch.Tensor:
+    """Return ``(grad * scale).to(orig_dtype)`` in ``orig_shape``.
+
+    When the operand dtypes already match the output dtype the fresh
+    input-side gradient is multiplied in place, so no second full plane is
+    allocated.  Mixed dtypes fill the required output plane in bounded rows and
+    keep the per-element promotion and cast identical.
+    """
+    if grad.dtype == scale_flat.dtype and grad.dtype == orig_dtype:
+        grad.mul_(scale_flat)
+        return grad.reshape(orig_shape)
+    out = torch.empty(orig_shape, dtype=orig_dtype, device=grad.device)
+    flat_out = out.reshape(batch_rows, hidden)
+    for start in range(0, batch_rows, chunk_rows):
+        stop = min(start + chunk_rows, batch_rows)
+        flat_out[start:stop].copy_((grad[start:stop] * scale_flat).to(orig_dtype))
+    return out
+
+
+def _rotation_cast_grad(
+    grad: torch.Tensor,
+    *,
+    orig_shape: torch.Size,
+    orig_dtype: torch.dtype,
+    batch_rows: int,
+    hidden: int,
+    chunk_rows: int,
+) -> torch.Tensor:
+    """Return the input-side gradient in ``orig_dtype`` and ``orig_shape``."""
+    if grad.dtype == orig_dtype:
+        return grad.reshape(orig_shape)
+    out = torch.empty(orig_shape, dtype=orig_dtype, device=grad.device)
+    flat_out = out.reshape(batch_rows, hidden)
+    for start in range(0, batch_rows, chunk_rows):
+        stop = min(start + chunk_rows, batch_rows)
+        flat_out[start:stop].copy_(grad[start:stop].to(orig_dtype))
+    return out
 
 
 def _rotation_autotune_cache_enabled() -> bool:
@@ -1150,21 +1240,40 @@ class _ParoRotateTensorFunc(torch.autograd.Function):
         ctx.needs_scale_grad = bool(scale_tensor is not None and scale_tensor.requires_grad)
 
         y = _apply_fused_rotation(x, pairs, theta, scale_tensor, int(group_size))
-        saved = (x, pairs, theta, y, scale_tensor) if ctx.has_scale else (x, pairs, theta, y)
+        # Save only the operands this backward actually consumes.  The
+        # inverse-rotated activation ``y`` is needed solely for the theta
+        # gradient, and ``x`` only for the channel-scale gradient, so a frozen
+        # parameter stage no longer pins those full planes through backward.
+        saved = [pairs, theta]
+        if ctx.needs_theta_grad:
+            saved.append(y)
+        if ctx.needs_scale_grad:
+            saved.append(x)
+        if ctx.has_scale:
+            saved.append(scale_tensor)
         ctx.save_for_backward(*saved)
         return y
 
     @staticmethod
     def backward(ctx, grad_out: torch.Tensor):
-        saved_tensors = ctx.saved_tensors
-        x, pairs, theta, y = saved_tensors[:4]
-        scale_tensor = saved_tensors[4] if ctx.has_scale else None
+        saved = ctx.saved_tensors
+        pairs, theta = saved[0], saved[1]
+        cursor = 2
+        y = None
+        if ctx.needs_theta_grad:
+            y = saved[cursor]
+            cursor += 1
+        x = None
+        if ctx.needs_scale_grad:
+            x = saved[cursor]
+            cursor += 1
+        scale_tensor = saved[cursor] if ctx.has_scale else None
         group_size = ctx.group_size
 
         _, hidden = pairs.shape
         num_groups = hidden // group_size
         half_group = group_size // 2
-        batch_rows = y.numel() // hidden
+        batch_rows = grad_out.numel() // hidden
         grad = grad_out.reshape(batch_rows, hidden)
         grad_theta = None
 
@@ -1177,7 +1286,7 @@ class _ParoRotateTensorFunc(torch.autograd.Function):
             # of the negated thetas, the sin/cos tables and the gather indices.
             fused_pair_grad = _fused_rotate_pair_grad_op() if _fused_rotate_pair_grad_ready(rotated, grad) else None
             if fused_pair_grad is not None:
-                rotated, grad, grad_theta = _apply_fused_rotation_pair_grad(
+                _, grad, grad_theta = _apply_fused_rotation_pair_grad(
                     rotated,
                     grad,
                     pairs,
@@ -1260,28 +1369,52 @@ class _ParoRotateTensorFunc(torch.autograd.Function):
                 reverse=True,
             )
 
-        if ctx.has_scale:
-            scale_flat = scale_tensor.reshape(-1)
-            grad_x = None
-            if ctx.needs_x_grad:
-                grad_x = (grad * scale_flat.unsqueeze(0)).reshape(ctx.orig_shape).to(ctx.orig_dtype)
-            grad_scale = None
-            if ctx.needs_scale_grad:
-                # The reference accumulates this product in FP32. Multiply two
-                # FP16 operands in FP16 first can overflow even when the FP32
-                # scale gradient is representable.
-                grad_scale = (
-                    (x.reshape(batch_rows, hidden).to(torch.float32) * grad.to(torch.float32))
-                    .sum(0)
-                    .to(
-                        dtype=scale_tensor.dtype,
-                        device=scale_tensor.device,
-                    )
+        chunk_rows = _rotation_grad_chunk_rows(hidden)
+        grad_x = None
+        grad_scale = None
+        if ctx.needs_scale_grad:
+            # The reference accumulates this product in FP32. Multiply two
+            # FP16 operands in FP16 first can overflow even when the FP32
+            # scale gradient is representable.  When the input-side gradient is
+            # not an output, its fresh buffer can hold the product in place,
+            # removing one full-size plane without changing the elementwise
+            # rounding or the reduction order.
+            x_view = x.reshape(batch_rows, hidden)
+            consumed_grad = False
+            if not ctx.needs_x_grad and x_view.dtype == torch.float32 and grad.dtype == torch.float32:
+                grad.mul_(x_view)
+                product = grad
+                consumed_grad = True
+            else:
+                product = _rotation_scale_product(x_view, grad, chunk_rows=chunk_rows)
+            grad_scale = (
+                product.sum(0)
+                .to(dtype=scale_tensor.dtype, device=scale_tensor.device)
+                .reshape_as(scale_tensor)
+            )
+            del product
+            if consumed_grad:
+                grad = None
+        if ctx.needs_x_grad:
+            if ctx.has_scale:
+                grad_x = _rotation_scale_grad(
+                    grad,
+                    scale_tensor.reshape(-1),
+                    orig_shape=ctx.orig_shape,
+                    orig_dtype=ctx.orig_dtype,
+                    batch_rows=batch_rows,
+                    hidden=hidden,
+                    chunk_rows=chunk_rows,
                 )
-                grad_scale = grad_scale.reshape_as(scale_tensor)
-        else:
-            grad_x = grad.reshape(ctx.orig_shape).to(ctx.orig_dtype) if ctx.needs_x_grad else None
-            grad_scale = None
+            else:
+                grad_x = _rotation_cast_grad(
+                    grad,
+                    orig_shape=ctx.orig_shape,
+                    orig_dtype=ctx.orig_dtype,
+                    batch_rows=batch_rows,
+                    hidden=hidden,
+                    chunk_rows=chunk_rows,
+                )
 
         return grad_x, None, grad_theta, grad_scale, None
 
