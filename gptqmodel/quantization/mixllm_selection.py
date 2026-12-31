@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 from bisect import bisect_right
+from functools import partial
 from typing import Callable, Dict, Iterable, Optional
 
 import torch
@@ -20,6 +21,12 @@ _SCORE_CHUNK_ELEMENTS = 1 << 20
 
 class MixLLMGradientError(ValueError):
     """Explicit MixLLM salience calibration error."""
+
+
+def _is_row_local_delta_fn(delta_fn: Callable[[torch.Tensor], torch.Tensor]) -> bool:
+    while isinstance(delta_fn, partial):
+        delta_fn = delta_fn.func
+    return bool(getattr(delta_fn, "row_local", False))
 
 
 def salience_from_gradients(
@@ -110,6 +117,10 @@ def collect_mixllm_scores(
     Each calibration sequence runs one next-token cross-entropy backward pass.
     For every observed projection the weight gradient ``g = dL/dW`` is dotted
     with the fixed low-bit quantization delta, and Eq. (4) is accumulated.
+
+    Row-local delta callbacks, such as ``low_bit_delta``, are evaluated on
+    bounded source-weight row slices during scoring instead of retaining a full
+    FP64 delta plane. Arbitrary callbacks still receive the full weight once.
     """
 
     if not projections:
@@ -133,14 +144,16 @@ def collect_mixllm_scores(
     try:
         model.eval()
         model.requires_grad_(False)
+        row_local_delta = _is_row_local_delta_fn(low_delta_fn)
         deltas = {}
-        for name, module in projections.items():
-            with torch.no_grad():
-                weight = module.weight.detach()
-                delta = low_delta_fn(weight)
-                if tuple(delta.shape) != tuple(weight.shape):
-                    raise MixLLMGradientError(f"MixLLM delta shape mismatch for `{name}`.")
-                deltas[name] = delta.to(device="cpu", dtype=torch.float64)
+        if not row_local_delta:
+            for name, module in projections.items():
+                with torch.no_grad():
+                    weight = module.weight.detach()
+                    delta = low_delta_fn(weight)
+                    if tuple(delta.shape) != tuple(weight.shape):
+                        raise MixLLMGradientError(f"MixLLM delta shape mismatch for `{name}`.")
+                    deltas[name] = delta.to(device="cpu", dtype=torch.float64)
 
         def make_hook(name: str):
             def hook(module, args, output):
@@ -217,6 +230,7 @@ def collect_mixllm_scores(
                     loss.backward()
                     for name in projections:
                         u_total = None
+                        source_weight = projections[name].weight.detach() if row_local_delta else None
                         for input_tensor, output_gradient in captures[name]:
                             if output_gradient is None:
                                 continue
@@ -226,11 +240,23 @@ def collect_mixllm_scores(
                             if u_total is None:
                                 u_total = torch.zeros(rows, dtype=torch.float64, device=device)
                             chunk_rows = max(1, _SCORE_CHUNK_ELEMENTS // max(1, int(x.shape[-1])))
-                            delta = deltas[name]
+                            if row_local_delta:
+                                if int(source_weight.shape[0]) != rows:
+                                    raise MixLLMGradientError(f"MixLLM gradient row count mismatch for `{name}`.")
+                            else:
+                                delta = deltas[name]
                             for start in range(0, rows, chunk_rows):
                                 stop = min(start + chunk_rows, rows)
                                 weight_grad = g[:, start:stop].to(torch.float64).transpose(0, 1) @ x
-                                delta_chunk = delta[start:stop].to(device=device)
+                                if row_local_delta:
+                                    with torch.no_grad():
+                                        delta_chunk = low_delta_fn(source_weight[start:stop])
+                                    expected_shape = (stop - start, int(source_weight.shape[1]))
+                                    if tuple(delta_chunk.shape) != expected_shape:
+                                        raise MixLLMGradientError(f"MixLLM delta shape mismatch for `{name}`.")
+                                    delta_chunk = delta_chunk.to(device=device, dtype=torch.float64)
+                                else:
+                                    delta_chunk = delta[start:stop].to(device=device)
                                 u_total[start:stop].add_((weight_grad * delta_chunk).sum(dim=1))
                                 del weight_grad, delta_chunk
                         if u_total is not None:

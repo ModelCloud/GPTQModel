@@ -5095,8 +5095,8 @@ class BaseQModel(nn.Module):
                     projections,
                     prepared_dataset,
                     device=device,
-                    low_delta_fn=lambda weight: low_bit_delta(
-                        weight,
+                    low_delta_fn=functools.partial(
+                        low_bit_delta,
                         bits=self.quantize_config.bits,
                         group_size=self.quantize_config.group_size,
                     ),

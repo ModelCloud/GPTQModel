@@ -245,7 +245,11 @@ def low_bit_delta(
     bits: int = LOW_BITS,
     group_size: int = 128,
 ) -> torch.Tensor:
-    """Return ``decode(quantize(weight)) - weight`` in FP64 for salience scoring."""
+    """Return ``decode(quantize(weight)) - weight`` in FP64 for salience scoring.
+
+    The W4 grid depends only on each row's groups, so callers may pass a row
+    slice and obtain the matching slice of the full delta plane.
+    """
 
     if bits != LOW_BITS:
         raise ValueError(f"MixLLM low_bit_delta requires {LOW_BITS}-bit rows, got {bits}.")
@@ -265,6 +269,10 @@ def low_bit_delta(
         out[start:stop].copy_(decoded.view(stop - start, columns))
         del grouped, min_val, max_val, scale, zero, codes, decoded
     return out
+
+
+# The W4 grid is row-local, so the salience collector may evaluate row slices.
+low_bit_delta.row_local = True
 
 
 class MixLLM:

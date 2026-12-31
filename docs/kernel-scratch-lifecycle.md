@@ -16467,8 +16467,11 @@ flowchart LR
         Q2 --> Q3["write packed codes, scales and zeros directly"]
         Q2 --> Q4["cast each replay chunk into the source-dtype plane"]
         C1["low_bit_delta: 3M-element FP64 row chunks"] --> C2["write returned FP64 delta"]
-        S1["collect_mixllm_scores: 1M-element output-row chunks"] --> S2["bounded weight gradient, delta copy and product"]
-        S2 --> S3["per-row salience"]
+        S1["collect_mixllm_scores: 1M-element output-row chunks"] -->|standard W4 callback| S2["recompute row-slice delta on device"]
+        S1 -->|arbitrary callback| S4["precompute full FP64 delta on host"]
+        S4 --> S2
+        S2 --> S5["bounded weight gradient and product"]
+        S5 --> S3["per-row salience"]
         F3["MixLLMLinear.forward"] --> F4{"rows <= 16?"}
         F4 -- yes --> F5["decode: one FP32 staging pass"]
         F4 -- no --> F6["prefill: 16M-element FP32 activation chunks"]
@@ -16485,7 +16488,7 @@ flowchart LR
 | --- | --- | --- | --- |
 | Quantization | Full FP64 source weight, per-row-set FP64 decoded planes, a full FP64 scatter plane and per-ratio full-layer FP64 codes/decoded planes | 3M-element FP64 row chunks; one reused FP64 trial plane per clipping ratio; packed and replay outputs filled chunk-wise | Packed payload, indices, bias and replay weight |
 | Low-bit delta | Full FP64 weight, code and decoded planes beside the returned FP64 delta | 3M-element FP64 row chunks write into the returned delta plane | Returned FP64 delta |
-| Salience scoring | Full `[O, K]` FP64 weight gradient, device delta copy and elementwise product per projection | 1M-element output-row chunks compute each gradient slice, delta slice and product slice | Per-row FP64 score accumulation |
+| Salience scoring | Full `[O, K]` FP64 weight gradient, full host delta plane, device delta copy and elementwise product per projection | 1M-element output-row chunks; standard row-local W4 callbacks recompute each delta slice on device, while arbitrary callbacks keep full-input precompute | Per-row FP64 score accumulation; arbitrary-callback deltas only during collection |
 | Forward decode | FP64 tile decode then FP32 cast; full FP32 output and final cast | FP32 decode for forward; FP32 staging and output retained only for at most 16 rows | Packed buffers, canonical bias, returned output |
 | Forward prefill | Whole-batch FP32 activation and FP32 output before one cast | 16M-element FP32 activation chunks, `2**20`-value weight tiles, gathered FP32 bias and direct activation-dtype output | Packed buffers, canonical bias, returned output |
 
@@ -16495,10 +16498,13 @@ Scratch contract:
   elements. The clipping loop reuses one trial plane and removes the unused
   best-ratio plane; packed codes, FP16 scales, uint8 zeros, row indices and the
   replay weight remain bitwise identical to the full-plane implementation.
-- `_SCORE_CHUNK_ELEMENTS` bounds the collector's weight-gradient, delta-copy
-  and product planes to 1M elements. Scores match the single-chunk path
-  bitwise on the tested shapes, and existing autograd-oracle coverage still
-  verifies the salience formula.
+- `_SCORE_CHUNK_ELEMENTS` bounds the collector's weight-gradient, delta and
+  product planes to 1M elements. For the standard row-local W4 callback, the
+  collector recomputes each delta slice from the unchanged source weight row
+  slice and never retains a full host delta plane. Arbitrary callbacks still
+  receive the whole weight once. Scores, ties and global row choices match the
+  full-plane path bitwise across partial chunks, multiple projections and
+  repeated calls.
 - Forward decodes FP32 targets directly because an integer code times an FP16
   scale is exactly representable in FP32; FP64 remains the fallback for other
   requested `dequantize_weight` dtypes. `decode_w4_codes` and `decode_w8_codes`
@@ -16550,11 +16556,38 @@ CUDA_VISIBLE_DEVICES=3 /root/venv/bin/python -m pytest \
   tests/test_mixllm_memory.py -q
 ```
 
-Limitations: ROCm, MPS and other GPU architectures were not run here.  Large
-prefill row chunks change the GEMM `M`, so split-chunk outputs can differ from
-the single-chunk result by a few output ULPs while staying inside the FP64
-oracle tolerance.  Quantized payloads, delta planes and salience scores remain
-bitwise identical.
+Limitations for the quantization and forward measurements above: ROCm, MPS and
+other GPU architectures were not run there.  Large prefill row chunks change
+the GEMM `M`, so split-chunk outputs can differ from the single-chunk result by
+a few output ULPs while staying inside the FP64 oracle tolerance.  Quantized
+payloads, delta planes and salience scores remain bitwise identical.
+
+### MixLLM salience calibration host memory
+
+The collector previously precomputed one full FP64 delta per projection on the
+host and copied row slices back to the device for every sequence. The standard
+W4 callback is row-local, so the collector now recomputes each bounded row
+slice from the unchanged source weight inside the existing scoring chunk loop.
+Arbitrary callbacks still receive the full weight once.
+
+Measured on the same four-projection, 4096 x 2048 workload with four
+eight-token sequences, after a warmup run and with `low_bit_delta` as the
+callback. Host peak RSS delta is the `VmHWM` change across the collector call;
+GPU peak is `torch.cuda.max_memory_allocated` above the pre-call allocation;
+wall time is the median of three synchronized runs.
+
+| Metric | Before | After |
+| --- | ---: | ---: |
+| Host peak RSS delta | 256.4 MiB | **25.0 MiB** |
+| CPU-to-device delta transfer | 1,073,741,824 B | **0 B** |
+| GPU peak allocation | 224.8 MiB | **48.8 MiB** |
+| Median wall time | 0.172 s | **0.044 s** |
+
+The table reports the CUDA run. A ROCm run on the same workload measured
+206.2 -> 10.2 MiB host peak, 1,073,741,824 -> 0 B transfer, 224.8 -> 80.8 MiB
+GPU peak, and 0.132 -> 0.076 s median wall time. The standard path trades
+per-sequence delta recomputation for bounded host and device scratch;
+arbitrary callbacks retain the previous full-input behavior.
 
 ## FlatQuant codec and forward scratch
 
