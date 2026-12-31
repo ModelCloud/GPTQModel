@@ -253,6 +253,9 @@ class BartDecoder(_BartStack):
     def __init__(self, config):
         super().__init__(config, BartDecoderLayer, config.decoder_layers, config.decoder_layerdrop)
 
+    def _decoder_position_offset(self, seen, attention_mask):
+        return seen
+
     @merge_with_config_defaults
     @capture_outputs
     def forward(self, input_ids=None, attention_mask=None, encoder_hidden_states=None, encoder_attention_mask=None,
@@ -261,7 +264,8 @@ class BartDecoder(_BartStack):
             cache = DynamicCache(config=self.config)
             if self.config.is_encoder_decoder or encoder_hidden_states is not None:
                 cache = EncoderDecoderCache(cache, DynamicCache(config=self.config))
-        state = self.input_states(input_ids, inputs_embeds, cache.get_seq_length() if cache is not None else 0)
+        seen = cache.get_seq_length() if cache is not None else 0
+        state = self.input_states(input_ids, inputs_embeds, self._decoder_position_offset(seen, attention_mask))
         mask = create_causal_mask(config=self.config, inputs_embeds=state, attention_mask=attention_mask, cache=cache)
         cross_mask = create_bidirectional_padding_mask(
             self.config, state, encoder_attention_mask, encoder_hidden_states=encoder_hidden_states,

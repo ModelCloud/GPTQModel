@@ -257,3 +257,16 @@ def test_nested_checkpoint_tokenizer_and_packed_reload(tmp_path, legacy_checkpoi
         before = model(**input_ids, decoder_input_ids=prefix).logits
         after = reloaded(**input_ids, decoder_input_ids=prefix).logits
     torch.testing.assert_close(before, after, rtol=0, atol=0)
+
+
+@torch.no_grad()
+def test_left_padded_cached_decode_matches_full():
+    torch.manual_seed(37)
+    model = FSMTForConditionalGeneration(FSMTConfig(**_TINY)).eval()
+    src = torch.tensor([[7, 8], [9, 10]])
+    ids = torch.tensor([[1, 2, 5, 7], [2, 4, 6, 8]])
+    mask = ids.ne(1).long()
+    full = model(input_ids=src, decoder_input_ids=ids, decoder_attention_mask=mask, use_cache=False)
+    pre = model(input_ids=src, decoder_input_ids=ids[:, :3], decoder_attention_mask=mask[:, :3], use_cache=True)
+    step = model(input_ids=src, decoder_input_ids=ids[:, 3:], decoder_attention_mask=mask, cache=pre.cache, use_cache=True)
+    torch.testing.assert_close(step.logits, full.logits[:, 3:], atol=1e-6, rtol=1e-5)
