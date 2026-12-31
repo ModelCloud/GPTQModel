@@ -10,14 +10,14 @@ import pytest
 import torch
 from PIL import Image
 from torch.nn import functional as F
-from transformers import Qwen3Config, Qwen3ForCausalLM, SiglipImageProcessorPil
 
 from gptqmodel import CalibrationConfig
 from gptqmodel.models.definitions.ovis2_5 import Ovis2_5QModel
+from gptqmodel.models.ports.native.siglip.image_processing_pil_siglip import SiglipImageProcessorPil
 from gptqmodel.models.ports.ovis2_5.configuration_ovis2_5 import Ovis2_5_Config
 from gptqmodel.models.ports.ovis2_5.modeling_ovis2_5 import Ovis2_5
 from gptqmodel.models.ports.ovis2_5.processing_ovis2_5 import Ovis2_5Processor
-from gptqmodel.models.ports.runtime import TokenizersBackend
+from gptqmodel.models.ports.runtime import GenerationConfig, TokenizersBackend
 
 
 def _config(text=None, vision=None, **kwargs):
@@ -56,7 +56,7 @@ def _assets(path):
                                "{% if item['type'] == 'image' %}<image>{% elif item['type'] == 'video' %}<video>"
                                "{% else %}{{ item['text'] }}{% endif %}{% endfor %}{% endif %}{% endfor %}")
     tokenizer.save(path)
-    SiglipImageProcessorPil(size={"height": 8, "width": 8}).save_pretrained(path)
+    SiglipImageProcessorPil(size={"height": 8, "width": 8}).save(path)
     return tokenizer
 
 
@@ -226,10 +226,12 @@ def test_vision_attention_training_dropout_matches_reference(dtype, backend):
 @pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.bfloat16])
 @pytest.mark.parametrize("attention", ["eager", "sdpa"])
 def test_forward_cache_generation_and_two_dense_safetensors_cycles(tmp_path, dtype, attention):
+    transformers = pytest.importorskip("transformers")
     model = _model(text={"attn_implementation": attention},
                    vision={"attn_implementation": attention, "hidden_size": 128}).to(dtype)
     inputs = _inputs(dtype=dtype, video=True)
-    reference = Qwen3ForCausalLM(Qwen3Config(**model.config.llm_config.to_dict())).to(dtype).eval()
+    reference_config = transformers.Qwen3Config(**model.config.llm_config.to_dict())
+    reference = transformers.Qwen3ForCausalLM(reference_config).to(dtype).eval()
     reference.load_state_dict(_released_llm_state(model))
     with torch.no_grad():
         embeds = model.get_wte()(inputs["input_ids"].clamp_min(0))
@@ -351,6 +353,8 @@ def test_patchification_pixels_and_video_frame_order(tmp_path):
     assert (saved / "tokenizer_config.json").is_file()
     reloaded = Ovis2_5Processor.load(saved)
     assert isinstance(reloaded.tokenizer, TokenizersBackend)
+    assert [reloaded.tokenizer.pad_token_id, reloaded.tokenizer.bos_token_id, reloaded.tokenizer.eos_token_id,
+            reloaded.tokenizer.unk_token_id] == [0, 1, 2, 3]
     assert reloaded.tokenizer("4 5", add_special_tokens=False)["input_ids"] == [4, 5]
     again = reloaded.preprocess_inputs(messages, min_pixels=64, max_pixels=64)
     assert all(torch.equal(a, b) for a, b in zip((ids, pixels, grid), again))
@@ -414,20 +418,31 @@ def test_budgeted_thinking_matches_source_two_native_generation_stages(tmp_path)
 
 @pytest.mark.parametrize("media", [False, True])
 def test_saved_generation_policy_reaches_native_decoder_and_two_reloads(tmp_path, media):
-    from transformers import GenerationConfig
-
     from gptqmodel import GPTQModel
 
+    transformers = pytest.importorskip("transformers")
     model = _model()
     # Non-defaults mirror the released policy's sampling and EOS-list structure.
-    policy = GenerationConfig(do_sample=True, top_k=20, top_p=.95, temperature=.6,
-                              repetition_penalty=1.05, eos_token_id=[2, 63], pad_token_id=0,
-                              bos_token_id=1, max_new_tokens=3, return_dict_in_generate=True,
-                              output_scores=True, multimodal_max_length=8192)
+    policy_options = {
+        "do_sample": True,
+        "top_k": 20,
+        "top_p": .95,
+        "temperature": .6,
+        "repetition_penalty": 1.05,
+        "eos_token_id": [2, 63],
+        "pad_token_id": 0,
+        "bos_token_id": 1,
+        "max_new_tokens": 3,
+        "return_dict_in_generate": True,
+        "output_scores": True,
+        "multimodal_max_length": 8192,
+    }
+    policy = GenerationConfig(**policy_options)
     model.generation_config = copy.deepcopy(policy)
     inputs = _inputs() if media else {"input_ids": torch.tensor([[1, 5, 6]])}
     for cycle in range(3):
-        reference = Qwen3ForCausalLM(Qwen3Config(**model.config.llm_config.to_dict())).eval()
+        reference_config = transformers.Qwen3Config(**model.config.llm_config.to_dict())
+        reference = transformers.Qwen3ForCausalLM(reference_config).eval()
         reference.load_state_dict(_released_llm_state(model))
         with torch.no_grad():
             ids = inputs["input_ids"]
@@ -437,7 +452,9 @@ def test_saved_generation_policy_reaches_native_decoder_and_two_reloads(tmp_path
                 embeddings[ids == -301] = model.vte.weight[-4]
                 embeddings[ids == -302] = model.vte.weight[-3]
             torch.manual_seed(3525)
-            expected = reference.generate(inputs_embeds=embeddings, generation_config=copy.deepcopy(policy))
+            expected = reference.generate(
+                inputs_embeds=embeddings, generation_config=transformers.GenerationConfig(**policy_options),
+            )
             torch.manual_seed(3525)
             actual = model.generate(**inputs)
             assert hasattr(actual, "sequences"), "Saved root generation policy did not reach the native decoder"
