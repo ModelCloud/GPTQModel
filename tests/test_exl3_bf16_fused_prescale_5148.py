@@ -698,3 +698,18 @@ def test_eager_rescale_chunks_match_the_single_plane_oracle(
         actual.reshape(-1).view(torch.int64 if actual.dtype == torch.float64 else torch.int32),
         expected.reshape(-1).view(torch.int64 if expected.dtype == torch.float64 else torch.int32),
     )
+
+
+@requires_cuda
+def test_chunked_rescale_accepts_flat_fused_scales(fused_ops):
+    """A strided bias can force eager rescale after native prescale."""
+    bridge = _bridge(4096)
+    bridge.bias = torch.ones(8192, device="cuda")[::2]
+    x = torch.ones((1, 257, 128), device="cuda", dtype=torch.bfloat16)
+    x[:, 1::2, 0] = 1e6
+    _, scale = fused_ops.try_prescale(x)
+    result = torch.ones((1, 257, 4096), device=x.device)
+    assert fused_ops.try_rescale(result, scale, bridge.bias, 4096) is None
+    actual = bridge._rescale_native_output(result, scale)
+    expected = result * scale.reshape(1, 257, 1) + bridge.bias
+    assert torch.equal(actual, expected)

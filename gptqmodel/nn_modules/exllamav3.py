@@ -725,8 +725,11 @@ class ExllamaV3Linear(ForwardDtypeLockMixin, nn.Module):
         The fused path writes the requested dtype; this keeps FP32/FP64 until then.
         """
         bias = getattr(self, "bias", None)
+        # Native prescale flattens all batch dimensions into [rows, 1].
+        # Restore them before slicing each scale alongside its result (#12100).
+        output_scale = output_scale.reshape(*result.shape[:-1], 1)
         if result.numel() <= self._RESCALE_CHUNK_ELEMENTS:
-            output = result.float() * output_scale.reshape(*result.shape[:-1], 1)
+            output = result.float() * output_scale
             if bias is None:
                 return output
             bias = bias[:self.out_features].to(torch.float32)
