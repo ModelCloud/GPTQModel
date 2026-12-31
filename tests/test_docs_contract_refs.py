@@ -242,7 +242,7 @@ NOT_EXECUTED_BLOCKS = {
         "continuation snippet: `checkpoint` is defined in the prose",
     ("docs/fusion-planner.md", "b16b030c3df5"):
         "placeholder `/path/to/quantized-llama` checkpoint",
-    ("docs/fusion-planner.md", "e74294912483"):
+    ("docs/fusion-planner.md", "40c7e422c6e2"):
         "placeholder `/path/to/Llama-3.2-1B-Instruct` checkpoint and CUDA",
     ("docs/ftq.md", "421f9ba3bb2c"):
         "downloads `unsloth/Llama-3.2-1B` and needs CUDA",
@@ -252,7 +252,7 @@ NOT_EXECUTED_BLOCKS = {
         "requires the optional llama-cpp-python package",
     ("docs/gguf-package.md", "c0a3fecb007d"):
         "requires an existing local package directory",
-    ("docs/gptq-w4a-gb10.md", "332189b9d78d"):
+    ("docs/gptq-w4a-gb10.md", "fe84a02ba70c"):
         "continuation snippet: `model_path`, `calibration_data`, and `output_path` are defined in the prose; CUDA",
     ("docs/hf_packing_api.md", "1f0f998865c6"):
         "continuation snippet: `linear`, `scales`, `zeros`, and `g_idx` are defined in the prose",
@@ -300,7 +300,7 @@ NOT_EXECUTED_BLOCKS = {
         "continuation snippet: `texts`, `tokenizer`, `reference_model` and the candidates are defined in the prose",
     ("docs/mlx-runtime.md", "136bf6ff6927"):
         "requires the optional `mlx` package; its inputs are defined in the prose",
-    ("docs/moequant.md", "acb8d4582620"):
+    ("docs/moequant.md", "417b82bff39d"):
         "downloads the 30B `Qwen/Qwen3-30B-A3B` checkpoint",
     ("docs/multi_gpu_quantization.md", "679df289faee"):
         "placeholder model id and undefined `calibration_dataset`; CUDA",
