@@ -19374,3 +19374,74 @@ Scratch contract:
 - Offloaded parameter and buffer restoration converts dtype and device in one
   copy after detaching; no intermediate full tensor remains live beside the
   result.
+
+## Compact QR reflector workspace
+
+The compact Householder QR path factors every matrix into a private
+column-major packed reflector buffer. Previously that buffer was a full
+`batch * rows * columns` workspace allocated beside the Q and R outputs. The
+R output already has that exact packed size whenever `q_columns == rows` (all
+square, wide and complete tall shapes), so factorization now writes the packed
+reflectors straight into the R storage, forms Q into its own output, clears the
+reflector lower triangle in place and returns R as a transposed column-major
+view. For square and tall reduced shapes whose Q buffer has exactly the packed
+size, factorization writes them into Q instead, and the Q formation kernel
+holds each Q column in registers, synchronizes the cooperative grid, then
+overwrites the packed buffer with Q. Tall reduced shapes whose workspace
+is at least 1 MiB and whose cooperative grid fits the device use that in-place
+path; smaller or too-wide grids keep the ordinary workspace. ROCm/HIP keeps the
+workspace for tall reduced shapes. No scratch survives the call.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Old: separate full-plane workspace"]
+        A1["input batch x rows x columns"] --> F1["factor_kernel"]
+        F1 --> W1["workspace<br/>batch x rows x columns"]
+        F1 --> R1["R output"]
+        W1 --> Q1["form_q_kernel"]
+        Q1 --> O1["Q output"]
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW["New: outputs hold the reflectors"]
+        A2["input batch x rows x columns"] --> F2["factor_kernel"]
+        F2 --> R2["R output storage<br/>packed column-major"]
+        F2 --> Q2["Q output buffer<br/>packed reflectors"]
+        Q2 --> IQ["form_q_inplace<br/>registers, grid barrier, overwrite"]
+        IQ --> O2["Q output"]
+        R2 --> Z["zero_lower_kernel"]
+        Z --> R3["R output view"]
+    end
+```
+
+The in-place Q formation is used only when the cooperative launch fits the
+device occupancy and the eliminated workspace is at least 1 MiB. Tall reduced
+batches above 16, grids above 256 blocks, and tall reduced inputs on HIP keep
+the previous workspace path, so no dispatch cell regresses beyond the measured
+noise floor.
+
+Measured on idle RTX 4090 (GPU 0, SM89) and RTX 5090 (GPU 4, SM120) with
+torch 2.15.0+cu132. Peak is the `torch.cuda.max_memory_allocated` delta around
+one call with outputs dropped between arms; latency is the round median from
+alternating same-process `scripts/bench_ab.py` runs. The noise floor was 3.0%
+unless noted; every cell in the 98-case (4090) and 95-case (5090) sweeps was
+within noise or faster.
+
+| Shape, dtype, mode | GPU | Peak before (MiB) | Peak after (MiB) | Saved (MiB) | Median before (us) | Median after (us) | Speedup |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `(8, 256, 256)` FP32 reduced | 4090 | 6.01 | 4.01 | 2.00 | 2181.4 | 2135.6 | 1.02x |
+| `(8, 256, 256)` FP64 reduced | 4090 | 12.02 | 8.02 | 4.00 | 6019.4 | 5924.6 | 1.02x |
+| `(8, 512, 64)` FP32 reduced | 4090 | 2.13 | 1.13 | 1.00 | 512.4 | 462.5 | 1.11x |
+| `(8, 512, 64)` FP64 reduced | 4090 | 4.25 | 2.25 | 2.00 | 1189.6 | 1173.3 | 1.01x |
+| `(16, 512, 64)` FP32 reduced | 4090 | 4.25 | 2.25 | 2.00 | 514.6 | 469.2 | 1.10x |
+| `(8, 64, 128)` FP32 complete | 4090 | 0.63 | 0.38 | 0.25 | 199.8 | 197.7 | 1.01x |
+| `(8, 512, 64)` FP32 reduced | 5090 | 2.13 | 1.13 | 1.00 | 535.8 | 467.4 | 1.15x |
+| `(8, 512, 64)` FP64 reduced | 5090 | 4.25 | 2.25 | 2.00 | 1214.6 | 1197.4 | 1.01x |
+| `(16, 512, 64)` FP32 reduced | 5090 | 4.25 | 2.25 | 2.00 | 541.6 | 470.6 | 1.15x |
+| `(16, 512, 64)` FP64 complete | 5090 | 40.01 | 36.01 | 4.00 | 1741.3 | 1741.5 | 1.00x |
+
+`tests/test_gpu_qr_scratch_memory.py` pins the peak allowance and tall reduced
+CUDA graph replay; `tests/test_gpu_qr.py` covers the FP64 Torch oracle,
+complete Q, layout, out and graph cases.
