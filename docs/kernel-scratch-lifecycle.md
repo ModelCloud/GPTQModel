@@ -4565,20 +4565,95 @@ Measured on an idle RTX 4090 (GPU 3, SM89, torch 2.15.0+cu132,
 | MXFP4 E2M1 block-32 | 19.500 MiB | 11.500 MiB | 8.508 -> 8.508 MiB |
 | Forward fp32 strided 512x4096 | 16.000 MiB | 12.000 MiB | n/a |
 
-The AWQ peak is unchanged because humming's own AWQ converter allocates a full
-unpacked and transposed weight before packing; GPTQModel releases the source
-tensors once that converter returns, but cannot shorten the external
-conversion itself. Forward peak memory for fp16 contiguous activations was
-unchanged (for example, 16.000 MiB for M=2048 output). Median batched forward
-latency stayed within run-to-run noise (at most 0.005 ms per call across M in
-{1, 16, 512, 2048} for every format; GPTQ sym M=2048 was 0.259 ms both before
-and after, and AWQ M=2048 moved 0.251 -> 0.254 ms).
+At the time of this change the AWQ peak was unchanged because humming's own
+AWQ converter allocates a full unpacked and transposed weight before packing;
+GPTQModel releases the source tensors once that converter returns, but cannot
+shorten the external conversion itself. The follow-up
+[Humming AWQ tiled conversion scratch](#humming-awq-tiled-conversion-scratch)
+replaces that full-plane conversion with bounded K-row tiles. Forward peak
+memory for fp16 contiguous activations was unchanged (for example, 16.000 MiB
+for M=2048 output). Median batched forward latency stayed within run-to-run
+noise (at most 0.005 ms per call across M in {1, 16, 512, 2048} for every
+format; GPTQ sym M=2048 was 0.259 ms both before and after, and AWQ M=2048
+moved 0.251 -> 0.254 ms).
 
 Converted operand hashes and batch-invariant forward outputs are byte-identical
 to the base commit for GPTQ sym/asym, AWQ, FP8 tensor/row/block, and MXFP4. The
 independent dequantized oracle cases in `tests/kernels/test_humming.py` still
 pass. [Memory regressions](../tests/kernels/test_humming_memory.py) and
 [benchmark](../scripts/bench_humming_memory.py).
+
+## Humming AWQ tiled conversion scratch
+
+`AwqHummingLinear.post_init()` must undo the classic interleaved AWQ layout,
+transpose the input rows, and repack the weights into humming's continuous
+little-endian words. Humming's `AWQWeightSchema.convert_humming` expands every
+packed word into a full `[K, N]` uint8 plane, reorders it into a second full
+plane, and then transposes it into a third full plane before packing. On a
+4096x4096 layer each plane is 16 MiB; the reorder and transpose copies overlap
+the previous plane, so conversion peaks at 32 MiB beside the 8 MiB checkpoint.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Before - full-plane AWQ conversion"]
+        Q0["qweight 8 MiB"] --> U0["unpack_weight<br/>uint8 16 MiB"]
+        U0 --> R0["interleave reorder<br/>uint8 16 MiB"]
+        R0 --> T0["transpose contiguous<br/>uint8 16 MiB"]
+        T0 --> P0["pack_weight<br/>int32 8 MiB"]
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW["After - K-row tile"]
+        Q1["qweight"] --> C1["tile 256 K rows"]
+        C1 --> U1["unpack and reorder"]
+        U1 --> T1["transpose tile"]
+        T1 --> P1["pack_weight tile"]
+        P1 --> W1["copy into final weight"]
+        W1 --> N1{"more K rows?"}
+        N1 -- "yes" --> C1
+        N1 -- "no" --> Z1["pad and repack"]
+    end
+```
+
+`_convert_awq_humming_tensors()` in `gptqmodel/utils/humming.py` calls
+humming's public `unpack_weight` and `pack_weight` ops on 256-row K tiles and
+copies each packed tile directly into the final weight. The zero point is
+already one small group-row plane, and the scale transpose remains one small
+contiguous copy. When the installed humming package does not expose those ops,
+`_prepare_humming_tensors()` keeps the original schema conversion path.
+
+Measured on an idle RTX 4090 (GPU 3, SM89, torch 2.15.0+cu132,
+`humming-kernels` 0.1.20) with `torch.cuda.max_memory_allocated` deltas around
+`post_init()` for 4096x4096 fp16 layers:
+
+| Workload | Peak before | Peak after | Retained before | Retained after |
+| --- | ---: | ---: | ---: | ---: |
+| AWQ 4-bit g128 | 32.000 MiB | 10.000 MiB | 8.328 MiB | 8.328 MiB |
+| GPTQ 4-bit g128 sym | 8.493 MiB | 8.493 MiB | 8.266 MiB | 8.266 MiB |
+| FP8 E4M3 row-scale | 16.017 MiB | 16.017 MiB | 16.016 MiB | 16.016 MiB |
+| MXFP4 E2M1 block-32 | 11.500 MiB | 11.500 MiB | 8.508 MiB | 8.508 MiB |
+
+The AWQ post-init peak drops 68.7% while retained bytes stay unchanged.
+Same-process alternating A/B on the same idle GPU (`rounds=10`, `iters=100`,
+`warmup=20`, A/A noise floor 3.0%) uses the schema converter as baseline and
+the tiled converter as candidate with bitwise-identical operands:
+
+| M | Regime | Baseline | Candidate | Verdict |
+| ---: | --- | ---: | ---: | --- |
+| 1 | decode | 29.20 us | 29.10 us | within noise |
+| 16 | decode | 30.70 us | 30.73 us | within noise |
+| 512 | prefill | 88.03 us | 88.06 us | within noise |
+| 2048 | prefill | 262.33 us | 262.20 us | within noise |
+
+The forward path is unchanged; the measurements confirm the conversion change
+does not alter inference latency. The one-time `post_init()` conversion
+measured 2.22 -> 2.96 ms median over five alternating pairs on the same GPU;
+the extra 0.74 ms is the cost of the tiled unpack/pack passes.
+[Conversion parity](../tests/kernels/test_humming.py),
+[memory regressions](../tests/kernels/test_humming_memory.py), and
+[benchmark](../scripts/bench_humming_memory.py) reproduce the evidence.
 
 ## MACaQ Torch fallback scratch
 
@@ -16778,9 +16853,10 @@ Audited without code changes:
   plane intermediates live, writes directly into the single packed result, and
   never materializes a full `int64` or transposed intermediate. The packed bytes
   stay bitwise identical to the legacy layout.
-- Humming conversion releases checkpoint source tensors before padding and
-  drops converted operands before repacking; only transformed operands,
-  bias, and the per-layer Stream-K locks buffer remain retained.
+- Humming conversion releases checkpoint source tensors before padding, drops
+  converted operands before repacking, and unpacks/reorders/transposes AWQ
+  weights in 256-row K tiles; only transformed operands, bias, and the
+  per-layer Stream-K locks buffer remain retained.
 - BitBLAS forward staging casts and bias additions are local to the call; the
   adapter path still receives `x` in the module dtype.
 - SINQ's tiled inference forward casts and multiplies the activation in bounded
