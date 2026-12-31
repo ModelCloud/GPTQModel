@@ -1,4 +1,4 @@
-Native TimeSformer classification copyright 2026 ModelCloud.ai, Apache-2.0.
+Native TimeSformer classification and feature extraction copyright 2026 ModelCloud.ai, Apache-2.0.
 References for geometry and public tensor names:
 - TimeSformer (arXiv:2102.05095)
 - facebook/timesformer-base-finetuned-k400 at 8aaf40ea7d3d282dcb0a5dea01a198320d15d6c0

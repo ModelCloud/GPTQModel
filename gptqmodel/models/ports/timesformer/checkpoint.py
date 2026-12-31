@@ -15,10 +15,15 @@ def checkpoint_key(name):
     return name
 
 
-def normalize_checkpoint_state(state):
+def feature_key(name):
+    path = name.removeprefix("timesformer.")
+    return checkpoint_key("timesformer." + path).removeprefix("timesformer.")
+
+
+def normalize_checkpoint_state(state, *, key_fn=checkpoint_key):
     normalized = {}
     for source, tensor in state.items():
-        owner = checkpoint_key(source)
+        owner = key_fn(source)
         if owner in normalized:
             raise ValueError(f"Multiple TimeSformer tensors resolve to {owner!r}")
         normalized[owner] = tensor

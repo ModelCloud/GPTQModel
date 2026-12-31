@@ -56,7 +56,7 @@
   | Image super-resolution | [Swin2SR Lightweight](docs/supported-models.md#swin2sr-lightweight) |
   | Masked image reconstruction | [Hiera Tiny MAE](docs/supported-models.md#hiera-tiny-mae), [ViT-MAE Base](docs/supported-models.md#vit-mae-base), [Swin Base SimMIM](docs/supported-models.md#swin-base-simmim) |
   | Image features | [SwiftFormer L3](docs/supported-models.md#swiftformer-l3), [ConvNeXt Tiny](docs/supported-models.md#convnext-tiny), [CvT-13](docs/supported-models.md#cvt-13), [Data2Vec Vision Base](docs/supported-models.md#data2vec-vision-base), [DINOv2 Small with and without registers](docs/supported-models.md#dinov2-small), [DINOv3 ViT Small](docs/supported-models.md#dinov3-vit-small), [DINOv3 ConvNeXt Tiny](docs/supported-models.md#dinov3-convnext-tiny), [FocalNet Tiny](docs/supported-models.md#focalnet-tiny), [Hiera Tiny](docs/supported-models.md#hiera-tiny), [I-JEPA ViT-H/14](docs/supported-models.md#i-jepa-vit-h14), [LeViT-128S](docs/supported-models.md#levit-128s), [MobileViT XX-Small](docs/supported-models.md#mobilevit-xx-small), [ViT-MSN Small](docs/supported-models.md#vit-msn-small) |
-  | Video features | [V-JEPA 2 ViT-L/16](docs/supported-models.md#v-jepa-2-video-features) |
+  | Video features | [V-JEPA 2 ViT-L/16](docs/supported-models.md#v-jepa-2-video-features), [TimeSformer Base](docs/supported-models.md#timesformer-video-features) |
   | Masked video reconstruction | [VideoMAE Base](docs/supported-models.md#videomae-reconstruction) |
   | Video classification | [VideoMAE Base](docs/supported-models.md#videomae-video-classification), [ViViT B/16x2](docs/supported-models.md#vivit-video-classification), [TimeSformer Base](docs/supported-models.md#timesformer-video-classification) |
   | Image classification | [DINOv2 Small with and without registers](docs/supported-models.md#dinov2-small), [MiT-B0](docs/supported-models.md#mit-b0), [SwiftFormer L3](docs/supported-models.md#swiftformer-l3), [LeViT-128S](docs/supported-models.md#levit-128s), [BEiT Base](docs/supported-models.md#beit-base), [DiT RVL-CDIP](docs/supported-models.md#dit-rvl-cdip), [ConvNeXt Tiny](docs/supported-models.md#convnext-tiny), [Hiera Tiny](docs/supported-models.md#hiera-tiny), [ConvNeXt V2 Tiny features and classification](docs/supported-models.md#convnext-v2-tiny), [CvT-13](docs/supported-models.md#cvt-13), [Data2Vec Vision Base](docs/supported-models.md#data2vec-vision-base), [DeiT Tiny Distilled](docs/supported-models.md#deit-tiny-distilled), [FocalNet Tiny](docs/supported-models.md#focalnet-tiny), [MobileViT XX-Small](docs/supported-models.md#mobilevit-xx-small), [PVT Tiny](docs/supported-models.md#pvt-tiny), [PVTv2 B0](docs/supported-models.md#pvtv2-b0), [Swin Tiny](docs/supported-models.md#swin-tiny), [SwinV2 Tiny](docs/supported-models.md#swinv2-tiny), [ViT Base](docs/supported-models.md#vit-image-classification), [ViT Hybrid](docs/supported-models.md#vit-hybrid) |
@@ -718,7 +718,7 @@ GPT-QModel covers all 204 model types in the Transformers 5.27.1 causal-LM regis
 | [DINOv3 ConvNeXt Tiny](docs/supported-models.md#dinov3-convnext-tiny) | `dinov3_convnext` |
 | [I-JEPA ViT-H/14](docs/supported-models.md#i-jepa-vit-h14) | `ijepa` |
 | [ViT-MSN Small](docs/supported-models.md#vit-msn-small) | `vit_msn` |
-| [V-JEPA 2 ViT-L/16](docs/supported-models.md#v-jepa-2-video-features) | `vjepa2` |
+| [V-JEPA 2 ViT-L/16](docs/supported-models.md#v-jepa-2-video-features), [TimeSformer Base](docs/supported-models.md#timesformer-video-features) | `vjepa2` |
 | [BEiT Base](docs/supported-models.md#beit-base), [masked BEiT](docs/supported-models.md#masked-beit), [DiT RVL-CDIP](docs/supported-models.md#dit-rvl-cdip) | `beit` |
 | [FocalNet Tiny classification and features](docs/supported-models.md#focalnet-tiny) | `focalnet` |
 | [ConvNeXt Tiny classification and features](docs/supported-models.md#convnext-tiny) | `convnext` |
@@ -729,7 +729,7 @@ GPT-QModel covers all 204 model types in the Transformers 5.27.1 causal-LM regis
 | [DeiT Tiny Distilled](docs/supported-models.md#deit-tiny-distilled) | `deit` |
 | [VideoMAE Base](docs/supported-models.md#videomae-video-classification), [VideoMAE reconstruction](docs/supported-models.md#videomae-reconstruction) | `videomae` |
 | [ViViT B/16x2](docs/supported-models.md#vivit-video-classification) | `vivit` |
-| [TimeSformer Base](docs/supported-models.md#timesformer-video-classification) | `timesformer` |
+| [TimeSformer Base](docs/supported-models.md#timesformer-video-classification), [video features](docs/supported-models.md#timesformer-video-features) | `timesformer` |
 | [ViT-MAE Base](docs/supported-models.md#vit-mae-base) | `vit_mae` |
 | [CLIP ViT-B/32](docs/supported-models.md#clip-vit-b32) | `clip` |
 | [CLIP ViT-H/14 image projection](docs/supported-models.md#clip-vit-h14-image-projection) | `clip_vision_model` |
