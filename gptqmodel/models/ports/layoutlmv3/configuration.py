@@ -21,8 +21,10 @@ class LayoutLMv3Config(RobertaConfig):
         kwargs.setdefault("max_rel_pos", 128)
         kwargs.setdefault("max_rel_2d_pos", 256)
         super().__init__(**kwargs)
-        if self.architectures and self.architectures not in (["LayoutLMv3Model"], ["LayoutLMv3ForTokenClassification"]):
-            raise ValueError("LayoutLMv3 supports the base encoder and token classification")
+        if self.architectures and self.architectures not in (
+            ["LayoutLMv3Model"], ["LayoutLMv3ForTokenClassification"], ["LayoutLMv3ForQuestionAnswering"],
+        ):
+            raise ValueError("LayoutLMv3 supports the base encoder, token classification and question answering")
         if self.input_size % self.patch_size:
             raise ValueError("Page resolution must be divisible by patch size")
         if not all(getattr(self, key, True) for key in (

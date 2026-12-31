@@ -10,7 +10,11 @@ from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, DtypeConfig, EagerA
 from gptqmodel.models.definitions.layoutlmv3 import LayoutLMv3QModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.layoutlmv3.configuration import LayoutLMv3Config
-from gptqmodel.models.ports.layoutlmv3.modeling import LayoutLMv3ForTokenClassification, LayoutLMv3Model
+from gptqmodel.models.ports.layoutlmv3.modeling import (
+    LayoutLMv3ForQuestionAnswering,
+    LayoutLMv3ForTokenClassification,
+    LayoutLMv3Model,
+)
 from gptqmodel.nn_modules.qlinear import BaseQuantLinear
 
 
@@ -32,15 +36,18 @@ def test_layoutlmv3_release():
 
 
 @pytest.mark.parametrize("recipe", [GPTQConfig, AWQConfig])
-@pytest.mark.parametrize("task", [LayoutLMv3Model, LayoutLMv3ForTokenClassification])
+@pytest.mark.parametrize("task", [LayoutLMv3Model, LayoutLMv3ForTokenClassification, LayoutLMv3ForQuestionAnswering])
 def test_layoutlmv3_reload(tmp_path, recipe, task):
     config = LayoutLMv3Config(vocab_size=64, hidden_size=64, intermediate_size=128, num_attention_heads=4,
                               num_hidden_layers=2, input_size=32, coordinate_size=12, shape_size=8,
                               max_2d_position_embeddings=1024, rel_pos_bins=32, max_rel_pos=128,
                               rel_2d_pos_bins=64, max_rel_2d_pos=256)
-    config.num_labels = 7
+    qa = task is LayoutLMv3ForQuestionAnswering
+    config.num_labels = 2 if qa else 7
     native = task(config).eval()
     field = "logits" if task is LayoutLMv3ForTokenClassification else "last_hidden_state"
+    if qa:
+        field = "start_logits"
     state = native.state_dict()
     state["layoutlmv3.encoder.layer.0.attention.self.query.weight"] = state.pop(
         "layoutlmv3.encoder.layer.0.attention.self.q.weight"
@@ -61,6 +68,12 @@ def test_layoutlmv3_reload(tmp_path, recipe, task):
         assert native(input_ids=row["input_ids"])[field].size(1) == 4
         if task is LayoutLMv3Model:
             assert native(pixel_values=row["pixel_values"]).last_hidden_state.size(1) == 5
+        elif qa:
+            encoded = LayoutLMv3Model.forward(native, **row).last_hidden_state
+            scores = native.qa_outputs.out_proj(native.qa_outputs.dense(encoded).tanh())
+            answer = native(**row)
+            torch.testing.assert_close(answer.start_logits, scores[..., 0])
+            torch.testing.assert_close(answer.end_logits, scores[..., 1])
         else:
             with pytest.raises(ValueError, match="input_ids"):
                 native(pixel_values=row["pixel_values"])
@@ -78,14 +91,19 @@ def test_layoutlmv3_reload(tmp_path, recipe, task):
         if task is LayoutLMv3ForTokenClassification:
             torch.testing.assert_close(packed.model.classifier.weight, native.classifier.weight.bfloat16(), rtol=0, atol=0)
         result = packed.model(**row)[field]
-        assert result.shape == ((1, 4, 7) if field == "logits" else (1, 9, 64))
+        if qa:
+            assert result.shape == (1, 9)
+            torch.testing.assert_close(packed.model.qa_outputs.state_dict(), native.qa_outputs.bfloat16().state_dict())
+            torch.testing.assert_close(packed.model(**row).end_logits, loaded.model(**row).end_logits, atol=0, rtol=0)
+        else:
+            assert result.shape == ((1, 4, 7) if field == "logits" else (1, 9, 64))
         assert result.isfinite().all()
         torch.testing.assert_close(result, loaded.model(**row)[field], rtol=0, atol=0)
 
 
 def test_layoutlmv3_rejects_task_head():
     with pytest.raises(ValueError, match="base encoder"):
-        LayoutLMv3Config(architectures=["LayoutLMv3ForQuestionAnswering"])
+        LayoutLMv3Config(architectures=["LayoutLMv3ForSequenceClassification"])
 
 
 def test_layoutlmv3_rejects_nonlinear_head():

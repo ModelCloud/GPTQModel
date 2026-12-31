@@ -216,7 +216,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [LayoutLM Base and document QA](#layoutlm-base) | `layoutlm` |
 | [LXMERT VQA](#lxmert-vqa) | `lxmert` |
 | [VisualBERT VQA](#visualbert-vqa), [VisualBERT NLVR2](#visualbert-nlvr2), [VisualBERT VCR](#visualbert-vcr) | `visual_bert` |
-| [LayoutLMv3 Base](#layoutlmv3-base), [FUNSD token classification](#layoutlmv3-funsd) | `layoutlmv3` |
+| [LayoutLMv3 Base](#layoutlmv3-base), [FUNSD token classification](#layoutlmv3-funsd), [document QA](#layoutlmv3-document-qa) | `layoutlmv3` |
 | [BridgeTower retrieval and masked tokens](#bridgetower-retrieval) | `bridgetower` |
 | [ViLT VQA](#vilt-vqa), [ViLT NLVR2](#vilt-nlvr2), [ViLT retrieval](#vilt-retrieval) | `vilt` |
 | [GroupViT scoring and segmentation](#groupvit-image-text-scoring) | `groupvit` |
@@ -1816,6 +1816,20 @@ use `group_size=16` and `dynamic={r"-:^layoutlmv3[.]encoder[.]layer[.][0-9][.]":
 to pack only the final two blocks. GPTQ then matched six of six labels on the second
 sequence and AWQ matched five. These counts measure agreement with FP32 on synthetic
 inputs. They do not estimate accuracy on the FUNSD dataset.
+
+### LayoutLMv3 document QA
+
+Load [the MP-DocVQA checkpoint](https://huggingface.co/rubentito/layoutlmv3-base-mpdocvqa/tree/214250468762cb2d1b5979ca1574fd297d8036c3)
+with `model = GPTQModel.load("rubentito/layoutlmv3-base-mpdocvqa", convert_bin=True)`.
+Use [LayoutLMv3 Base](#layoutlmv3-base) inputs for inference and calibration.
+Supply the question and OCR tokens together, with aligned boxes and page pixels.
+The QA architecture selects a two-layer span head over the joint encoder output.
+Read `start_logits` and `end_logits` from `model.model(**inputs)`. Restrict answers
+to OCR token positions because both score arrays include the question, special
+tokens and any visual positions. Handle page selection and OCR externally.
+
+GPTQ and plain AWQ pack the 72 encoder projections and retain both span head
+projections in their original compute precision.
 
 ### VisualBERT NLVR2
 
