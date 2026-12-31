@@ -65,8 +65,12 @@ def _bounded_solve(matrix, rhs, previous, limit):
     raise ArithmeticError("Iterative-GPTQ scale fit did not converge.")
 
 
-def _fit_scales(codes, previous, gram, weight_gram, midpoint, *, return_system=False):
+def _fit_scales(codes, previous, gram, weight_gram, midpoint, active=None, *, return_system=False):
     """Solve Bᵀ G B s = Bᵀ G w without forming a dense B for each row."""
+    # Keep the gathered FP64 rows local to the RHS contraction. Holding
+    # them through the projected GEMMs doubles the full-width scratch.
+    if active is not None:
+        weight_gram = weight_gram[active]
     rows, groups, size = codes.shape
     dot = None
     if (
@@ -87,6 +91,8 @@ def _fit_scales(codes, previous, gram, weight_gram, midpoint, *, return_system=F
     else:
         target = weight_gram.view_as(basis)
         rhs = dot(target, codes) if dot is not None else (basis * target).sum(-1)
+        del target
+    del weight_gram
     system = rhs.new_empty(rows, groups, groups)
     # The calibration Gram is symmetric. Project only the remaining
     # group pairs and mirror each result, reusing the GEMM scratch.
@@ -363,10 +369,10 @@ def _refine_rows(weight, hessian, gram, initial, steps, config, nsamples, factor
         selected = active
         if active.numel():
             previous = steps[active] if attempt else steps
-            target = weight_gram[active] if attempt else weight_gram
+            indices = active if attempt else None
             if compact:
                 fit, system, rhs, dead = _fit_scales(
-                    proposal, previous, gram, target, midpoint, return_system=True,
+                    proposal, previous, gram, weight_gram, midpoint, indices, return_system=True,
                 )
                 # Until a negative step appears, the signed and symmetric
                 # incumbents are identical. Switch both to direct losses
@@ -377,8 +383,7 @@ def _refine_rows(weight, hessian, gram, initial, steps, config, nsamples, factor
                     current = _row_loss(weight, gram, codes, steps)
                     best_codes, best_steps, best_loss = codes.clone(), steps.clone(), current.clone()
             else:
-                fit = _fit_scales(proposal, previous, gram, target, midpoint)
-            del target
+                fit = _fit_scales(proposal, previous, gram, weight_gram, midpoint, indices)
             if compact:
                 if not attempt:
                     current, norm = _relative_score(system, rhs, previous, midpoint)
