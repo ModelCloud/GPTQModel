@@ -187,6 +187,83 @@ def test_tensor_bytes_does_not_import_numpy(monkeypatch) -> None:
     assert tensor_bytes(tensor) == bytes(range(8))
 
 
+@pytest.mark.parametrize("bits", [4, 8])
+def test_marlin_zero_points_do_not_import_numpy(monkeypatch, bits: int) -> None:
+    from gptqmodel.utils import marlin as marlin_utils
+
+    real_import = builtins.__import__
+
+    def blocked(name, *args, **kwargs):
+        if name == "numpy" or name.startswith("numpy."):
+            raise ModuleNotFoundError("No module named 'numpy'")
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", blocked)
+
+    size_k, size_n = 16, 128
+    pack_factor = 32 // bits
+    mask = (1 << bits) - 1
+    torch.manual_seed(20261231 + bits)
+    logical = torch.randint(0, mask + 1, (size_k, size_n), dtype=torch.int32)
+    # Row 0 saturates every lane so bit 31 is set in every packed word.
+    logical[0, :] = mask
+
+    source_map = marlin_utils._marlin_zero_point_source_map(bits, awq=False)
+    expected_rows = []
+    for row in logical.tolist():
+        words = []
+        for col in range(0, size_n, pack_factor):
+            word = 0
+            for lane in range(pack_factor):
+                out_col = col + lane
+                src_col = (out_col // 64) * 64 + source_map[out_col % 64]
+                word |= (row[src_col] & mask) << (lane * bits)
+            if word >= (1 << 31):
+                word -= 1 << 32
+            words.append(word)
+        expected_rows.append(words)
+    expected = torch.tensor(expected_rows, dtype=torch.int32)
+
+    packed = marlin_utils.marlin_zero_points(logical, size_k, size_n, bits)
+    assert torch.equal(packed, expected)
+    assert bool((packed[0] == -1).all())
+
+    awq_source_map = marlin_utils._marlin_zero_point_source_map(bits, awq=True)
+    awq_packed = torch.empty((size_k, size_n // pack_factor), dtype=torch.int32)
+    for col in range(size_n // pack_factor):
+        word = torch.zeros(size_k, dtype=torch.int32)
+        for lane in range(pack_factor):
+            word = word | (logical[:, col * pack_factor + lane] << (lane * bits))
+        awq_packed[:, col] = word
+
+    awq_expected_rows = []
+    for row in logical.tolist():
+        words = []
+        for col in range(0, size_n, pack_factor):
+            word = 0
+            for lane in range(pack_factor):
+                out_col = col + lane
+                src_col = (out_col // 64) * 64 + awq_source_map[out_col % 64]
+                word |= (row[src_col] & mask) << (lane * bits)
+            if word >= (1 << 31):
+                word -= 1 << 32
+            words.append(word)
+        awq_expected_rows.append(words)
+    awq_expected = torch.tensor(awq_expected_rows, dtype=torch.int32)
+
+    converted = marlin_utils.awq_to_marlin_zero_points(awq_packed, size_k, size_n, bits)
+    assert torch.equal(converted, awq_expected)
+    assert bool((converted[0] == -1).all())
+
+    if torch.cuda.is_available():
+        packed_cuda = marlin_utils.marlin_zero_points(logical.cuda(), size_k, size_n, bits)
+        assert torch.equal(packed_cuda.cpu(), packed)
+        converted_cuda = marlin_utils.awq_to_marlin_zero_points(
+            awq_packed.cuda(), size_k, size_n, bits
+        )
+        assert torch.equal(converted_cuda.cpu(), converted)
+
+
 def _reference_dp(gained: torch.Tensor, steps: list[list[int]], budget: int) -> torch.Tensor:
     """Pure-Python DP used as an independent oracle (no NumPy, no Torch ops)."""
     n_layers, n_options = gained.shape

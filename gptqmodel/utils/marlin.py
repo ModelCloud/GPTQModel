@@ -18,7 +18,6 @@ from pathlib import Path
 from shutil import which
 from typing import Callable, Dict, List, Optional, Tuple, Union
 
-import numpy as np
 import torch
 
 from .._file_lock import FileLock
@@ -1531,33 +1530,6 @@ def _marlin_zero_point_source_index_torch(
     return (columns // 64) * 64 + source_map[columns % 64]
 
 
-def _marlin_zero_point_source_index(
-        size_n: int, num_bits: int, *, awq: bool
-) -> np.ndarray:
-    """Return the source column index for every output column."""
-    if size_n % 64 != 0:
-        raise ValueError(f"Marlin zero points need size_n divisible by 64, got {size_n}.")
-    source_map = _marlin_zero_point_source_map(num_bits, awq=awq)
-    columns = np.arange(size_n, dtype=np.intp)
-    return (
-        (columns // 64) * 64
-        + np.asarray(source_map, dtype=np.intp)[columns % 64]
-    )
-
-
-def _pack_marlin_zero_points_numpy(
-        logical: np.ndarray,
-        source_index: np.ndarray,
-        shifts: np.ndarray,
-        pack_factor: int,
-) -> np.ndarray:
-    """Permute logical zero-point codes and pack them into int32 words."""
-    rows = logical.shape[0]
-    words = logical.shape[1] // pack_factor
-    permuted = logical[:, source_index].reshape(rows, words, pack_factor)
-    return np.bitwise_or.reduce(permuted << shifts, axis=2)
-
-
 def marlin_zero_points(zp: torch.Tensor, size_k: int, size_n: int,
                        num_bits: int) -> torch.Tensor:
     """Permute and pack logical Marlin zero points without device staging.
@@ -1576,41 +1548,27 @@ def marlin_zero_points(zp: torch.Tensor, size_k: int, size_n: int,
         raise AssertionError(f"size_n={size_n} must be divisible by {pack_factor}")
 
     device = zp.device
-    if device.type == "cuda":
-        source_index = _marlin_zero_point_source_index_torch(
-            size_n, num_bits, awq=False, device=device
-        )
-        shifts = torch.arange(
-            pack_factor, dtype=torch.int32, device=device
-        ) * num_bits
-        words = size_n // pack_factor
-        packed = torch.empty((size_k, words), dtype=torch.int32, device=device)
-        rows_per_chunk = _marlin_zero_point_gpu_chunk_rows(size_k, size_n)
-        for start in range(0, size_k, rows_per_chunk):
-            stop = min(start + rows_per_chunk, size_k)
-            permuted = zp[start:stop].index_select(1, source_index)
-            permuted = permuted.reshape(stop - start, words, pack_factor)
-            packed[start:stop] = (permuted << shifts).sum(dim=2, dtype=torch.int32)
-        return packed
-
-    source_index = _marlin_zero_point_source_index(size_n, num_bits, awq=False)
-    shifts = np.arange(pack_factor, dtype=np.uint32) * np.uint32(num_bits)
+    work_device = device if device.type == "cuda" else torch.device("cpu")
+    source_index = _marlin_zero_point_source_index_torch(
+        size_n, num_bits, awq=False, device=work_device
+    )
+    shifts = torch.arange(
+        pack_factor, dtype=torch.int32, device=work_device
+    ) * num_bits
     words = size_n // pack_factor
-    packed = np.empty((size_k, words), dtype=np.uint32)
-    rows_per_chunk = _marlin_zero_point_chunk_rows(size_k, size_n)
+    packed = torch.empty((size_k, words), dtype=torch.int32, device=work_device)
+    rows_per_chunk = (
+        _marlin_zero_point_gpu_chunk_rows(size_k, size_n)
+        if work_device.type == "cuda"
+        else _marlin_zero_point_chunk_rows(size_k, size_n)
+    )
     for start in range(0, size_k, rows_per_chunk):
         stop = min(start + rows_per_chunk, size_k)
-        logical_tensor = (
-            zp[start:stop]
-            .detach()
-            .to(device="cpu", dtype=torch.int32)
-            .contiguous()
-        )
-        logical = logical_tensor.numpy().view(np.uint32)
-        packed[start:stop] = _pack_marlin_zero_points_numpy(
-            logical, source_index, shifts, pack_factor
-        )
-    return torch.from_numpy(packed.view(np.int32)).to(device)
+        chunk = zp[start:stop].detach().to(device=work_device, dtype=torch.int32)
+        permuted = chunk.index_select(1, source_index)
+        permuted = permuted.reshape(stop - start, words, pack_factor)
+        packed[start:stop] = (permuted << shifts).sum(dim=2, dtype=torch.int32)
+    return packed if work_device == device else packed.to(device)
 
 
 def awq_to_marlin_zero_points(q_zp_packed: torch.Tensor, size_k: int,
@@ -1626,45 +1584,29 @@ def awq_to_marlin_zero_points(q_zp_packed: torch.Tensor, size_k: int,
         )
 
     device = q_zp_packed.device
+    work_device = device if device.type == "cuda" else torch.device("cpu")
     words = size_n // pack_factor
-    if device.type == "cuda":
-        source_index = _marlin_zero_point_source_index_torch(
-            size_n, num_bits, awq=True, device=device
-        ).reshape(words, pack_factor)
-        source_word = source_index // pack_factor
-        source_bit = (source_index % pack_factor) * num_bits
-        shifts = torch.arange(
-            pack_factor, dtype=torch.int32, device=device
-        ) * num_bits
-        mask = (1 << num_bits) - 1
-        packed = torch.empty((size_k, words), dtype=torch.int32, device=device)
-        rows_per_chunk = _marlin_zero_point_gpu_chunk_rows(size_k, size_n)
-        for start in range(0, size_k, rows_per_chunk):
-            stop = min(start + rows_per_chunk, size_k)
-            chunk = q_zp_packed[start:stop].to(torch.int32)
-            values = (chunk[:, source_word] >> source_bit) & mask
-            packed[start:stop] = (values << shifts).sum(dim=2, dtype=torch.int32)
-        return packed
-
-    source_index = _marlin_zero_point_source_index(size_n, num_bits, awq=True)
-    packed_cpu = (
-        q_zp_packed.detach().to(device="cpu", dtype=torch.int32).contiguous()
+    source_index = _marlin_zero_point_source_index_torch(
+        size_n, num_bits, awq=True, device=work_device
+    ).reshape(words, pack_factor)
+    source_word = source_index // pack_factor
+    source_bit = (source_index % pack_factor) * num_bits
+    shifts = torch.arange(
+        pack_factor, dtype=torch.int32, device=work_device
+    ) * num_bits
+    mask = (1 << num_bits) - 1
+    packed = torch.empty((size_k, words), dtype=torch.int32, device=work_device)
+    rows_per_chunk = (
+        _marlin_zero_point_gpu_chunk_rows(size_k, size_n)
+        if work_device.type == "cuda"
+        else _marlin_zero_point_chunk_rows(size_k, size_n)
     )
-    words_cpu = packed_cpu.numpy().view(np.uint32)
-    source = np.asarray(source_index, dtype=np.intp).reshape(words, pack_factor)
-    source_word = (source // pack_factor).astype(np.intp)
-    source_bit = ((source % pack_factor) * num_bits).astype(np.uint32)
-    shifts = np.arange(pack_factor, dtype=np.uint32) * np.uint32(num_bits)
-    mask = np.uint32((1 << num_bits) - 1)
-    packed = np.empty((size_k, words), dtype=np.uint32)
-    rows_per_chunk = _marlin_zero_point_chunk_rows(size_k, size_n)
     for start in range(0, size_k, rows_per_chunk):
         stop = min(start + rows_per_chunk, size_k)
-        words_chunk = words_cpu[start:stop]
-        gathered = words_chunk[:, source_word]
-        values = (gathered >> source_bit) & mask
-        packed[start:stop] = np.bitwise_or.reduce(values << shifts, axis=2)
-    return torch.from_numpy(packed.view(np.int32)).to(device)
+        chunk = q_zp_packed[start:stop].detach().to(device=work_device, dtype=torch.int32)
+        values = (chunk[:, source_word] >> source_bit) & mask
+        packed[start:stop] = (values << shifts).sum(dim=2, dtype=torch.int32)
+    return packed if work_device == device else packed.to(device)
 
 
 def marlin_permute_bias(s: torch.Tensor) -> torch.Tensor:
