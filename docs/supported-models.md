@@ -2803,6 +2803,13 @@ the 12 encoder layers. Patch projection, detection tokens and prediction heads
 stay dense. This port covers the biased Tiny architecture with input positions
 only. [Released checkpoint](https://huggingface.co/hustvl/yolos-tiny/tree/95a90f3c189fbfca3bcfc6d7315b9e84d95dc2de)
 
+For image features, set `"architectures": ["YolosModel"]` in the local copy of
+the Tiny detector’s `config.json` and load that directory. The encoder omits
+the prediction heads and has no pooler. Its `last_hidden_state` contains the
+class token, one token per 16 × 16 patch of the padded image, then 100 detection
+tokens. For example, a 240 × 320 batch produces 401 tokens of width 192 per
+image. Both quantizers pack the same 72 projections as in the detector.
+
 In a two-photo smoke test with 13 separate calibration images, symmetric 4-bit
 GPTQ at group sizes 16 and 64 and asymmetric 4-bit AWQ at group size 64
 retained both cat and dog detections at a 0.45 threshold. AWQ produced an

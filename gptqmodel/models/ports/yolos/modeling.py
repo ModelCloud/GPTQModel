@@ -13,6 +13,8 @@ from ..runtime import can_return_tuple
 from ..runtime import initialization as init
 from ..vit.checkpoint import normalize_checkpoint_state
 from ..vit.modeling import ViTBackbone
+from ..vit_msn.modeling import ViTMSNModel
+from .checkpoint import feature_key
 from .configuration import YolosConfig
 
 
@@ -44,7 +46,29 @@ class YolosBackbone(ViTBackbone):
     embedder_class = YolosEmbeddings
 
 
-class YolosForObjectDetection(TypedModelBase):
+class YolosInitialization:
+    def _init_weights(self, module):
+        if isinstance(module, YolosEmbeddings):
+            for parameter in module.parameters(recurse=False):
+                init.normal_(parameter, std=self.config.initializer_range)
+        else:
+            super()._init_weights(module)
+
+
+class YolosModel(YolosInitialization, ViTMSNModel):
+    config_class = YolosConfig
+    embedding_class = YolosEmbeddings
+    _keys_to_ignore_on_load_unexpected = [r"^class_labels_classifier[.]", r"^bbox_predictor[.]"]
+
+    @staticmethod
+    def _normalize_checkpoint_state_dict(state):
+        return normalize_checkpoint_state(state, key_fn=feature_key)
+
+    def forward(self, pixel_values, use_cache=False, **kwargs):
+        return super().forward(pixel_values, interpolate_pos_encoding=True, **kwargs)
+
+
+class YolosForObjectDetection(YolosInitialization, TypedModelBase):
     config_class = YolosConfig
     base_model_prefix = "vit"
     input_modalities = ("image",)
@@ -59,13 +83,6 @@ class YolosForObjectDetection(TypedModelBase):
         self.class_labels_classifier = RegressionHead(width, width, config.num_labels + 1, 3)
         self.bbox_predictor = RegressionHead(width, width, 4, 3)
         self.post_init()
-
-    def _init_weights(self, module):
-        if isinstance(module, YolosEmbeddings):
-            for parameter in module.parameters(recurse=False):
-                init.normal_(parameter, std=self.config.initializer_range)
-        else:
-            super()._init_weights(module)
 
     def get_input_embeddings(self):
         return self.vit.embedder.patch_embedding

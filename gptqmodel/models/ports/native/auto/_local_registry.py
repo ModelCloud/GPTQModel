@@ -363,6 +363,7 @@ MODEL = vendored.MODEL | _entries({
     "glpn": "glpn.modeling.GLPNModel",
     "segformer": "segformer.modeling.SegformerModel",
     "timesformer": "timesformer.modeling.TimesformerModel",
+    "yolos": "yolos.modeling.YolosModel",
     "vit_msn": "vit_msn.modeling.ViTMSNModel",
     "videomae": "videomae.modeling.VideoMAEModel",
     "vjepa2": "vjepa2.modeling.VJEPA2Model",
