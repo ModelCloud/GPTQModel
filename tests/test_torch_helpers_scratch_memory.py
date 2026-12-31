@@ -903,3 +903,39 @@ def test_gptq_linear_zero_outputs_rejects_device_mismatch():
             layer(x_cpu)
         with torch.no_grad(), pytest.raises(RuntimeError, match="same device"):
             layer(x_cpu)
+
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_gptq_linear_zero_outputs_under_autocast_needs_no_activation_scratch(device):
+    layer = GPTQLinear(64, 0, 32, True).to(device)
+    x = torch.ones((2, 128, 64), device=device, dtype=torch.float32).transpose(0, 1).requires_grad_()
+    probe = _LiveBytesProbe(ignore=(x, layer.g_idx))
+    with torch.autocast(device), probe:
+        y = layer(x)
+
+    assert y.shape == (128, 2, 0) and y.dtype == x.dtype and y.device == x.device
+    assert y.untyped_storage().nbytes() == 0
+    assert probe.peak == 0, f"Zero-output forward allocated {probe.peak} scratch bytes"
+    y.sum().backward()
+    torch.testing.assert_close(x.grad, torch.zeros_like(x), atol=0, rtol=0)
+    torch.testing.assert_close(layer.bias.grad, torch.zeros_like(layer.bias), atol=0, rtol=0)
+
+
+@pytest.mark.parametrize("grad_enabled", [True, False])
+@pytest.mark.parametrize("bias_requires_grad", [True, False])
+def test_gptq_linear_zero_outputs_rejects_mismatched_bias_device(grad_enabled, bias_requires_grad):
+    layer = GPTQLinear(64, 0, 32, True)
+    layer.bias = torch.nn.Parameter(torch.empty(0, device="meta"), requires_grad=bias_requires_grad)
+    x = torch.ones(2, 64)
+    with torch.set_grad_enabled(grad_enabled), pytest.raises(RuntimeError, match="same device"):
+        layer(x)
+
+
+def test_gptq_linear_zero_outputs_supports_meta_autograd():
+    layer = GPTQLinear(64, 0, 32, True).to("meta")
+    x = torch.empty((2, 3, 64), device="meta", dtype=torch.float16, requires_grad=True)
+    y = layer(x)
+    assert y.shape == (2, 3, 0) and y.dtype == x.dtype and y.device == x.device
+    y.sum().backward()
+    assert x.grad is not None and x.grad.shape == x.shape and x.grad.is_meta
+    assert layer.bias.grad is not None and layer.bias.grad.shape == (0,) and layer.bias.grad.is_meta
