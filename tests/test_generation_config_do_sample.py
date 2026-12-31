@@ -260,3 +260,35 @@ def test_dense_checkpoint_save_rejects_invalid_generation_config(tmp_path, frame
 
     assert not (output / "generation_config.json").exists()
     assert not (output / "model.safetensors").exists()
+
+
+def test_dense_checkpoint_validates_json_only_generation_config(tmp_path):
+    class JsonOnlyConfig(GenerationConfig):
+        save = None
+
+    model = _tiny_causal_lm()
+    policy = JsonOnlyConfig(max_new_tokens=4)
+    model.generation_config = policy
+    output = tmp_path / "saved"
+
+    policy.max_new_tokens = 0
+    with pytest.raises(ValueError, match="max_new_tokens.*must be greater than 0"):
+        model.save(output)
+    assert not (output / "generation_config.json").exists()
+    assert not (output / "model.safetensors").exists()
+
+    policy.max_new_tokens = 7
+    model.save(output)
+    payload = json.loads((output / "generation_config.json").read_text(encoding="utf-8"))
+    assert payload["max_new_tokens"] == 7
+
+
+def test_json_fallback_without_validator_preserves_strict_error(tmp_path):
+    class UnvalidatedConfig(_StrictOnlyGenerationConfig):
+        def to_json_file(self, *args, **kwargs):
+            pytest.fail("Cannot distinguish warnings from hard errors without validation")
+
+    policy = UnvalidatedConfig()
+    with pytest.raises(ValueError) as caught:
+        _save_generation_config(policy, str(tmp_path))
+    assert caught.value is policy.error

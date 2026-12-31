@@ -1180,12 +1180,13 @@ def _save_generation_config(generation_config, save_dir: str) -> None:
         # instead of a bare `raise` (which has no active exception here and
         # would surface as `RuntimeError: No active exception to reraise`).
         raise strict_error
-    if strict_error is not None:
-        # Both serializers use the same error suffix for warnings and hard
-        # validation failures. Only the former can be serialized on this path.
-        validate = getattr(generation_config, "validate", None)
-        if callable(validate):
-            validate(strict=False)
+    # Direct JSON serialization bypasses validation, including when neither
+    # save method exists. Preserve hard errors while allowing warnings.
+    validate = getattr(generation_config, "validate", None)
+    if callable(validate):
+        validate(strict=False)
+    elif strict_error is not None:
+        raise strict_error
     to_json_file(
         os.path.join(save_dir, "generation_config.json"),
         use_diff=True,
