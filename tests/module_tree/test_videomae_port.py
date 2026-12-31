@@ -215,3 +215,14 @@ def test_videomae_single_sample_tubelets_require_unnormalized_loss():
     model = VideoMAEForPreTraining(VideoMAEConfig(**opts, norm_pix_loss=False)).eval()
     output = model(torch.randn(1, 2, 3, 2, 2), torch.arange(8)[None] % 2 == 0)
     assert torch.isfinite(output.loss)
+
+
+@pytest.mark.parametrize("architectures", [None, ["VideoMAEForVideoClassification"]])
+@torch.inference_mode()
+def test_videomae_classifier_without_mean_pooling(architectures):
+    config = VideoMAEConfig(**_TINY, use_mean_pooling=False, architectures=architectures)
+    model = VideoMAEForVideoClassification(config).eval()
+    assert model.fc_norm is None
+    pixels = torch.randn(2, 4, 3, 16, 16)
+    expected = model.classifier(model.videomae(pixels)[:, 0])
+    torch.testing.assert_close(model(pixels).logits, expected)
