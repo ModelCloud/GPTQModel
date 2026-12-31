@@ -18,6 +18,12 @@ from typing import Any, Dict, Optional, Tuple
 import torch
 
 
+AQLM_CODE_LAYOUT_SIGNED = "signed"
+AQLM_CODE_LAYOUT_PAIRED12 = "paired12-v1"
+AQLM_CODE_LAYOUTS: Tuple[str, ...] = (
+    AQLM_CODE_LAYOUT_SIGNED,
+    AQLM_CODE_LAYOUT_PAIRED12,
+)
 SUPPORTED_CODEBOOK_BITS: Tuple[int, ...] = (8, 12, 16)
 _DECODE_TILE_VALUES = 1 << 20
 
@@ -39,6 +45,37 @@ def _validate_bits(bits: int) -> int:
     return bits
 
 
+def validate_code_layout(
+    layout_version: str,
+    bits: Optional[int] = None,
+    num_codebooks: Optional[int] = None,
+) -> str:
+    """Validate a checkpoint code layout and its recipe constraints.
+
+    ``signed`` is the published Hugging Face container layout.  ``paired12-v1``
+    stores two 12-bit indices in three bytes (little-endian 24-bit group value:
+    codebook 0 in the low 12 bits, codebook 1 in the high 12 bits) and is
+    restricted to the ``2 x 12`` recipe.
+    """
+    if not isinstance(layout_version, str):
+        raise TypeError(f"AQLM code layout must be a string, got {type(layout_version).__name__}.")
+    if layout_version not in AQLM_CODE_LAYOUTS:
+        raise ValueError(
+            f"AQLM code layout must be one of {AQLM_CODE_LAYOUTS}, got {layout_version!r}."
+        )
+    if layout_version == AQLM_CODE_LAYOUT_PAIRED12:
+        if bits is not None and bits != 12:
+            raise ValueError(
+                f"AQLM paired12-v1 layout requires 12-bit codebooks, got bits={bits}."
+            )
+        if num_codebooks is not None and num_codebooks != 2:
+            raise ValueError(
+                "AQLM paired12-v1 layout requires exactly two codebooks, "
+                f"got num_codebooks={num_codebooks}."
+            )
+    return layout_version
+
+
 def codebook_size_for_bits(bits: int) -> int:
     """Return ``K = 2**bits`` after validating the supported widths."""
     return 1 << _validate_bits(int(bits))
@@ -58,24 +95,60 @@ def codebook_bits_for_size(codebook_size: int) -> int:
     return bits
 
 
-def code_container_dtype(bits: int) -> torch.dtype:
+def code_container_dtype(bits: int, *, layout_version: str = AQLM_CODE_LAYOUT_SIGNED) -> torch.dtype:
     """Return the signed container dtype used by the AQLM checkpoint layout."""
     bits = _validate_bits(int(bits))
+    validate_code_layout(layout_version, bits=bits)
+    if layout_version == AQLM_CODE_LAYOUT_PAIRED12:
+        return torch.uint8
     return torch.int8 if bits <= 8 else torch.int16
 
 
-def pack_codebook_indices(indices: torch.Tensor, bits: int) -> torch.Tensor:
+def pack_codebook_indices(
+    indices: torch.Tensor,
+    bits: int,
+    *,
+    layout_version: str = AQLM_CODE_LAYOUT_SIGNED,
+) -> torch.Tensor:
     """Pack unsigned ``bits``-bit indices into the signed AQLM container.
 
     Indices must already be in ``[0, 2**bits - 1]``.  Values in the upper half
     of the unsigned range are stored as their two's-complement negative value,
-    matching the published checkpoint convention.
+    matching the published checkpoint convention.  ``layout_version="paired12-v1"``
+    instead packs pairs of 12-bit indices into three little-endian bytes per
+    group.
     """
     bits = _validate_bits(int(bits))
+    validate_code_layout(layout_version, bits=bits)
     if not isinstance(indices, torch.Tensor):
         raise TypeError(f"indices must be a torch.Tensor, got {type(indices).__name__}")
     if indices.dtype == torch.bool or indices.is_floating_point() or indices.is_complex():
         raise TypeError(f"indices must be an integer tensor, got {indices.dtype}")
+    if layout_version == AQLM_CODE_LAYOUT_PAIRED12:
+        if indices.ndim == 0 or indices.shape[-1] != 2:
+            raise ValueError(
+                "AQLM paired12-v1 indices must have last dimension 2, "
+                f"got shape {tuple(indices.shape)}."
+            )
+        out_shape = indices.shape[:-1] + (3,)
+        if indices.numel() == 0:
+            return torch.empty(out_shape, dtype=torch.uint8, device=indices.device)
+        values = indices.to(dtype=torch.int64)
+        size = 1 << bits
+        low_value, high_value = int(values.min()), int(values.max())
+        if low_value < 0 or high_value >= size:
+            raise ValueError(
+                f"AQLM indices must be in [0, {size - 1}] for {bits}-bit codebooks; "
+                f"got [{low_value}, {high_value}]."
+            )
+        packed = torch.empty(out_shape, dtype=torch.uint8, device=indices.device)
+        combined = values[..., 1].mul(1 << bits).add_(values[..., 0])
+        packed[..., 0].copy_(combined)
+        combined >>= 8
+        packed[..., 1].copy_(combined)
+        combined >>= 8
+        packed[..., 2].copy_(combined)
+        return packed
     if indices.numel() == 0:
         return torch.empty(indices.shape, dtype=code_container_dtype(bits), device=indices.device)
 
@@ -94,14 +167,35 @@ def pack_codebook_indices(indices: torch.Tensor, bits: int) -> torch.Tensor:
     return values.to(dtype=code_container_dtype(bits))
 
 
-def unpack_codebook_indices(codes: torch.Tensor, bits: int) -> torch.Tensor:
+def unpack_codebook_indices(
+    codes: torch.Tensor,
+    bits: int,
+    *,
+    layout_version: str = AQLM_CODE_LAYOUT_SIGNED,
+) -> torch.Tensor:
     """Recover unsigned indices from a signed AQLM container."""
     bits = _validate_bits(int(bits))
-    expected = code_container_dtype(bits)
+    validate_code_layout(layout_version, bits=bits)
+    expected = code_container_dtype(bits, layout_version=layout_version)
     if not isinstance(codes, torch.Tensor):
         raise TypeError(f"codes must be a torch.Tensor, got {type(codes).__name__}")
     if codes.dtype != expected:
         raise TypeError(f"{bits}-bit AQLM codes must use {expected}, got {codes.dtype}.")
+    if layout_version == AQLM_CODE_LAYOUT_PAIRED12:
+        if codes.ndim == 0 or codes.shape[-1] != 3:
+            raise ValueError(
+                "AQLM paired12-v1 codes must have last dimension 3, "
+                f"got shape {tuple(codes.shape)}."
+            )
+        if codes.numel() == 0:
+            return torch.empty(codes.shape[:-1] + (2,), dtype=torch.int64, device=codes.device)
+        unpacked = torch.empty(codes.shape[:-1] + (2,), dtype=torch.int64, device=codes.device)
+        scratch = codes[..., 1].to(torch.int64)
+        scratch.bitwise_and_(0x0F).bitwise_left_shift_(8)
+        unpacked[..., 0].copy_(codes[..., 0]).bitwise_or_(scratch)
+        scratch.copy_(codes[..., 1]).bitwise_right_shift_(4)
+        unpacked[..., 1].copy_(codes[..., 2]).bitwise_left_shift_(4).bitwise_or_(scratch)
+        return unpacked
     if codes.numel() == 0:
         return torch.empty(codes.shape, dtype=torch.int64, device=codes.device)
     mask = (1 << bits) - 1
@@ -117,6 +211,7 @@ def validate_aqlm_shapes(
     *,
     in_features: Optional[int] = None,
     out_features: Optional[int] = None,
+    layout_version: str = AQLM_CODE_LAYOUT_SIGNED,
 ) -> Tuple[int, int, int, int, int, int]:
     """Validate the AQLM tensor layout and return its dimensions.
 
@@ -136,18 +231,37 @@ def validate_aqlm_shapes(
         raise TypeError("AQLM codebooks and scales must be floating-point tensors.")
 
     num_codebooks, codebook_size, middle, in_group_size = codebooks.shape
-    out_dim, num_groups, code_num_codebooks = codes.shape
+    out_dim, num_groups = codes.shape[0], codes.shape[1]
     if middle != 1:
         raise ValueError(f"AQLM codebooks must have a unit third axis, got shape {tuple(codebooks.shape)}.")
-    if num_codebooks != code_num_codebooks:
-        raise ValueError(f"codebooks has {num_codebooks} codebooks but codes has {code_num_codebooks}.")
     if num_codebooks < 1:
         raise ValueError("AQLM requires at least one codebook.")
     if in_group_size < 1 or num_groups < 1:
         raise ValueError(f"invalid AQLM grouping: in_group_size={in_group_size}, num_groups={num_groups}.")
     bits = codebook_bits_for_size(int(codebook_size))
-    if codes.dtype != code_container_dtype(bits):
-        raise TypeError(f"{bits}-bit AQLM codes must use {code_container_dtype(bits)}, got {codes.dtype}.")
+    layout_version = validate_code_layout(
+        layout_version, bits=bits, num_codebooks=num_codebooks
+    )
+    if layout_version == AQLM_CODE_LAYOUT_PAIRED12:
+        if tuple(codes.shape) != (out_dim, num_groups, 3):
+            raise ValueError(
+                "paired12-v1 AQLM codes must have shape "
+                f"({out_dim}, {num_groups}, 3), got {tuple(codes.shape)}."
+            )
+        if codes.dtype != torch.uint8:
+            raise TypeError(
+                f"paired12-v1 AQLM codes must use torch.uint8, got {codes.dtype}."
+            )
+    else:
+        if codes.shape[2] != num_codebooks:
+            raise ValueError(
+                f"codebooks has {num_codebooks} codebooks but codes has {codes.shape[2]}."
+            )
+        expected_dtype = code_container_dtype(bits)
+        if codes.dtype != expected_dtype:
+            raise TypeError(
+                f"{bits}-bit AQLM codes must use {expected_dtype}, got {codes.dtype}."
+            )
     if tuple(scales.shape) != (out_dim, 1, 1, 1):
         raise ValueError(f"AQLM scales must have shape ({out_dim}, 1, 1, 1), got {tuple(scales.shape)}.")
     if in_features is not None and num_groups * in_group_size != int(in_features):
@@ -164,9 +278,17 @@ def validate_aqlm_shapes(
     )
 
 
-def aqlm_stored_bits_per_weight(codebooks: torch.Tensor, codes: torch.Tensor, scales: torch.Tensor) -> float:
+def aqlm_stored_bits_per_weight(
+    codebooks: torch.Tensor,
+    codes: torch.Tensor,
+    scales: torch.Tensor,
+    *,
+    layout_version: str = AQLM_CODE_LAYOUT_SIGNED,
+) -> float:
     """Return stored payload bits per original weight, excluding file headers."""
-    _, _, in_group_size, num_groups, out_dim, _ = validate_aqlm_shapes(codebooks, codes, scales)
+    _, _, in_group_size, num_groups, out_dim, _ = validate_aqlm_shapes(
+        codebooks, codes, scales, layout_version=layout_version
+    )
     payload_bytes = sum(tensor.numel() * tensor.element_size() for tensor in (codebooks, codes, scales))
     source_weights = out_dim * num_groups * in_group_size
     return 8.0 * float(payload_bytes) / float(source_weights)
@@ -180,6 +302,7 @@ def decode_aqlm_weight(
     out_dtype: Optional[torch.dtype] = None,
     device: Optional[torch.device] = None,
     tile_rows: Optional[int] = None,
+    layout_version: str = AQLM_CODE_LAYOUT_SIGNED,
 ) -> torch.Tensor:
     """Decode an explicit dense ``[O, I]`` weight from AQLM payload tensors.
 
@@ -194,7 +317,9 @@ def decode_aqlm_weight(
         num_groups,
         out_dim,
         bits,
-    ) = validate_aqlm_shapes(codebooks, codes, scales)
+    ) = validate_aqlm_shapes(
+        codebooks, codes, scales, layout_version=layout_version
+    )
     target_device = codebooks.device if device is None else torch.device(device)
     target_dtype = codebooks.dtype if out_dtype is None else out_dtype
     if target_dtype not in (torch.float16, torch.bfloat16, torch.float32, torch.float64):
@@ -233,7 +358,9 @@ def decode_aqlm_weight(
         # path materialized an int64 index plane for the whole layer before
         # looping over row tiles.
         indices = unpack_codebook_indices(
-            codes[start:stop].to(device=target_device), bits
+            codes[start:stop].to(device=target_device),
+            bits,
+            layout_version=layout_version,
         )
         direct = target_dtype == work_dtype
         if direct:
@@ -265,6 +392,9 @@ def decode_aqlm_weight(
 
 __all__ = [
     "AQLMQuantResult",
+    "AQLM_CODE_LAYOUT_PAIRED12",
+    "AQLM_CODE_LAYOUT_SIGNED",
+    "AQLM_CODE_LAYOUTS",
     "SUPPORTED_CODEBOOK_BITS",
     "aqlm_stored_bits_per_weight",
     "codebook_bits_for_size",
@@ -273,5 +403,6 @@ __all__ = [
     "decode_aqlm_weight",
     "pack_codebook_indices",
     "unpack_codebook_indices",
+    "validate_code_layout",
     "validate_aqlm_shapes",
 ]

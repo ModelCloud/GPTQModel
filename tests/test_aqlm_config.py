@@ -210,3 +210,43 @@ def test_aqlm_save_warns_to_use_gptqmodel_loader():
     assert len(warnings) == 1
     assert "GPTQModel.load" in warnings[0]
     assert "AqlmHfQuantizer" in warnings[0]
+
+
+def test_aqlm_paired12_layout_roundtrips_through_config_serialization():
+    config = AQLMConfig(
+        num_codebooks=2,
+        nbits_per_codebook=12,
+        in_group_size=8,
+        layout_version="paired12-v1",
+    )
+    assert config.layout_version == "paired12-v1"
+    assert config.quant_linear_init_kwargs()["layout_version"] == "paired12-v1"
+    payload = config.to_dict()
+    assert payload["layout_version"] == "paired12-v1"
+    restored = QuantizeConfig.from_quant_config(payload)
+    assert isinstance(restored, AQLMConfig)
+    assert restored.layout_version == "paired12-v1"
+    assert restored.to_dict() == payload
+
+
+def test_aqlm_config_defaults_to_signed_layout_and_rejects_invalid_layouts():
+    config = AQLMConfig()
+    assert config.layout_version == "signed"
+    assert config.quant_linear_init_kwargs()["layout_version"] == "signed"
+
+    with pytest.raises(ValueError, match="paired12"):
+        AQLMConfig(
+            num_codebooks=1,
+            nbits_per_codebook=16,
+            in_group_size=8,
+            layout_version="paired12-v1",
+        )
+    with pytest.raises(ValueError, match="paired12"):
+        AQLMConfig(
+            num_codebooks=2,
+            nbits_per_codebook=8,
+            in_group_size=8,
+            layout_version="paired12-v1",
+        )
+    with pytest.raises(ValueError, match="layout"):
+        AQLMConfig(layout_version="unknown")
