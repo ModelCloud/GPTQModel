@@ -234,6 +234,38 @@ def test_qesc_teacher_value_conversion_preserves_finite_checks(device):
         )
 
 
+def test_qesc_batch_slices_preserve_fp64_teacher_ranking(monkeypatch):
+    qesc = _qesc()
+    monkeypatch.setattr(qesc, "_QESC_INPUT_CHUNK_ELEMENTS", 1024, raising=False)
+    monkeypatch.setattr(qesc, "_QESC_MASK_CHUNK_ELEMENTS", 1024, raising=False)
+    adjacent = math.nextafter(1.0, 2.0)
+    rows = 1025
+    logits = torch.ones(rows, 2, dtype=torch.float64)
+    logits[0, 1] = adjacent
+    logits[512, 1] = adjacent
+    logits[1024, 1] = adjacent
+    student = torch.linspace(0.5, 1.5, rows, dtype=torch.float64).unsqueeze(-1)
+    weight = torch.zeros(2, 1, dtype=torch.float64)
+
+    expected_w, expected_loss = qesc.qesc_calibrate_router(
+        logits, student, weight, top_k=1, steps=2
+    )
+    boundaries = [0, 300, 700, rows]
+    batches = [
+        {
+            "student_inputs": student[start:stop],
+            "teacher_logits": logits[start:stop],
+        }
+        for start, stop in zip(boundaries, boundaries[1:])
+    ]
+    actual_w, actual_loss = qesc.qesc_calibrate_from_batches(
+        batches, weight, top_k=1, steps=2
+    )
+    assert torch.equal(actual_w, expected_w)
+    assert torch.equal(actual_loss, expected_loss)
+    assert actual_w[0].item() > actual_w[1].item()
+
+
 def test_qesc_fp64_teacher_ranks_before_mps_transfer():
     class EmulateMPSWithoutFP64(TorchFunctionMode):
         def __torch_function__(self, func, types, args=(), kwargs=None):

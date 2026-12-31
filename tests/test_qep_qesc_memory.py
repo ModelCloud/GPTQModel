@@ -11,8 +11,11 @@ import pytest
 import torch
 from torch.utils._python_dispatch import TorchDispatchMode
 
+from gptqmodel.looper.qesc_processor import QESCProcessor
 from gptqmodel.quantization import qesc
+from gptqmodel.quantization.config import CalibrationConfig, QescConfig
 from gptqmodel.quantization.qep import QEP, corrected_weight
+from gptqmodel.utils.looper_helpers import bind_processor_masks
 from tests.memory_measurement import measure_peak_memory
 
 
@@ -627,3 +630,78 @@ def test_qesc_teacher_capture_peak_bounded_cpu():
             device=torch.device("cpu"),
         )
     assert probe.peak < 5 * MIB
+
+
+@pytest.mark.parametrize(
+    "variant,limit_mib", [("frozen_teacher", 150), ("shared_w", 200)]
+)
+def test_qesc_processor_prepass_peak_bounded_cpu(variant, limit_mib):
+    class _Router(torch.nn.Module):
+        def __init__(self, hidden, experts, top_k):
+            super().__init__()
+            self.weight = torch.nn.Parameter(torch.randn(experts, hidden))
+            self.top_k = top_k
+
+        def forward(self, x):
+            return torch.nn.functional.linear(x.reshape(-1, x.shape[-1]), self.weight)
+
+    class _Model(torch.nn.Module):
+        def __init__(self, hidden, experts, top_k):
+            super().__init__()
+            self.router = _Router(hidden, experts, top_k)
+
+        def forward(self, x):
+            return self.router(x)
+
+    rows = [1000, 1500, 1596]
+    hidden, experts, top_k = 4096, 8, 2
+    torch.manual_seed(29)
+    model = _Model(hidden, experts, top_k)
+    teacher_hidden = [torch.randn(row_count, hidden) for row_count in rows]
+    cache = qesc.collect_qesc_teacher_cache(
+        model,
+        [{"hidden": batch} for batch in teacher_hidden],
+        top_k=top_k,
+        device=torch.device("cpu"),
+        variant=variant,
+    )
+    del teacher_hidden
+    student_hidden = [torch.randn(row_count, hidden) for row_count in rows]
+    qcfg = QescConfig(qesc_top_k=top_k, qesc_steps=1)
+    qcfg.qesc_variant = variant
+    processor = QESCProcessor(
+        tokenizer=None,
+        qcfg=qcfg,
+        calibration=CalibrationConfig(),
+        teacher_cache=cache,
+    )
+    subset = {
+        "experts": types.SimpleNamespace(state={"is_routed_expert": True})
+    }
+
+    def run_forward_batches(**_kwargs):
+        for batch_index, batch in enumerate(student_hidden):
+            processor._set_current_batch_index(batch_index)
+            bind_processor_masks(processor, None, padding_mask=None)
+            try:
+                model(batch)
+            finally:
+                processor._set_current_batch_index(None)
+        return []
+
+    cache_tensors = tuple(
+        tensor
+        for per_batch in cache.values()
+        for entry in per_batch.values()
+        for tensor in entry.values()
+        if isinstance(tensor, torch.Tensor)
+    )
+    with _LiveBytesProbe(ignore=tuple(student_hidden) + cache_tensors) as probe:
+        processor.prepare_subset_forward_capture(
+            layer_module=model,
+            subset=subset,
+            run_forward_batches=run_forward_batches,
+            shared_kv_cache_dict={},
+            reuse_kv=False,
+        )
+    assert probe.peak < limit_mib * MIB

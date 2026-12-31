@@ -39,6 +39,23 @@ class _ToyMoe(nn.Module):
         return logits, vals, idx, self.proj(x)
 
 
+class _ToyDualMoe(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.router_a = _ToyRouter(4, 3, 2)
+        self.router_b = _ToyRouter(4, 3, 2)
+
+    def forward(self, x):
+        flat = x.reshape(-1, 4)
+        return self.router_a(flat), self.router_b(flat)
+
+
+def _qesc_qcfg(top_k, steps, variant="frozen_teacher"):
+    cfg = QescConfig(qesc_top_k=top_k, qesc_steps=steps)
+    cfg.qesc_variant = variant
+    return cfg
+
+
 def _fake_forward_batches(processor, model, hidden_batches, masks):
     def run_forward_batches(**_kwargs):
         assert processor._qesc_capture_suppressed is True
@@ -392,6 +409,217 @@ def test_qesc_prepass_calibrates_on_all_batches_and_excludes_padding():
         teacher_top_indices=expected_top_indices[:5],
     )
     assert not torch.allclose(expected, first_only)
+
+
+@pytest.mark.parametrize("variant", ["frozen_teacher", "shared_w"])
+def test_qesc_prepass_batch_slices_match_concatenated_solver(variant, monkeypatch):
+    # Small chunks make global chunks cross batch boundaries, so the batch
+    # path must stage rows in order rather than restarting chunks per batch.
+    monkeypatch.setattr(qesc, "_QESC_INPUT_CHUNK_ELEMENTS", 8, raising=False)
+    torch.manual_seed(11)
+    model = _ToyMoe()
+    masks = [
+        torch.tensor([[1, 1, 1], [1, 1, 0]], dtype=torch.long),
+        torch.tensor([[1, 1, 0]], dtype=torch.long),
+        torch.tensor([[1, 1, 1]], dtype=torch.long),
+    ]
+    hidden_shapes = [(2, 3, 4), (1, 3, 4), (1, 3, 4)]
+    teacher_batches = [
+        {
+            "input_ids": torch.ones(mask.shape, dtype=torch.long),
+            "attention_mask": mask,
+            "hidden": torch.randn(shape),
+        }
+        for mask, shape in zip(masks, hidden_shapes)
+    ]
+    cache = qesc.collect_qesc_teacher_cache(
+        model, teacher_batches, top_k=1, device=torch.device("cpu"), variant=variant
+    )
+    student_hidden = [torch.randn(shape) for shape in hidden_shapes]
+    processor = QESCProcessor(
+        tokenizer=None,
+        qcfg=_qesc_qcfg(1, 2, variant),
+        calibration=CalibrationConfig(),
+        teacher_cache=cache,
+    )
+    subset = {"experts": SimpleNamespace(state={"is_routed_expert": True})}
+    initial_weight = model.router.weight.detach().clone()
+    teacher_payload = cache[id(model.router)]
+    processor.prepare_subset_forward_capture(
+        layer_module=model,
+        subset=subset,
+        run_forward_batches=_fake_forward_batches(
+            processor, model, student_hidden, masks
+        ),
+        shared_kv_cache_dict={},
+        reuse_kv=False,
+    )
+
+    expected_student = torch.cat(
+        [
+            student_hidden[index].reshape(-1, 4)[mask.reshape(-1).bool()]
+            for index, mask in enumerate(masks)
+        ],
+        dim=0,
+    )
+    if variant == "frozen_teacher":
+        expected_top_values = torch.cat(
+            [teacher_payload[index]["top_values"] for index in range(len(masks))],
+            dim=0,
+        )
+        expected_top_indices = torch.cat(
+            [teacher_payload[index]["top_indices"] for index in range(len(masks))],
+            dim=0,
+        )
+        expected, _ = qesc.qesc_calibrate_router(
+            None,
+            expected_student,
+            initial_weight,
+            top_k=1,
+            steps=2,
+            variant=variant,
+            teacher_top_values=expected_top_values,
+            teacher_top_indices=expected_top_indices,
+        )
+    else:
+        expected_logits = torch.cat(
+            [teacher_payload[index]["logits"] for index in range(len(masks))],
+            dim=0,
+        )
+        expected_inputs = torch.cat(
+            [teacher_payload[index]["inputs"] for index in range(len(masks))],
+            dim=0,
+        )
+        expected, _ = qesc.qesc_calibrate_router(
+            expected_logits,
+            expected_student,
+            initial_weight,
+            top_k=1,
+            steps=2,
+            variant=variant,
+            teacher_inputs=expected_inputs,
+        )
+    torch.testing.assert_close(model.router.weight.detach(), expected, atol=0, rtol=0)
+
+
+def test_qesc_prepass_calibrates_multiple_routers_from_batch_slices(monkeypatch):
+    monkeypatch.setattr(qesc, "_QESC_INPUT_CHUNK_ELEMENTS", 8, raising=False)
+    torch.manual_seed(13)
+    model = _ToyDualMoe()
+    masks = [
+        torch.tensor([[1, 1, 0], [1, 1, 1]], dtype=torch.long),
+        torch.tensor([[1, 1, 0]], dtype=torch.long),
+    ]
+    hidden_shapes = [(2, 3, 4), (1, 3, 4)]
+    teacher_batches = [
+        {
+            "input_ids": torch.ones(mask.shape, dtype=torch.long),
+            "attention_mask": mask,
+            "hidden": torch.randn(shape),
+        }
+        for mask, shape in zip(masks, hidden_shapes)
+    ]
+    cache = qesc.collect_qesc_teacher_cache(
+        model, teacher_batches, top_k=2, device=torch.device("cpu")
+    )
+    student_hidden = [torch.randn(shape) for shape in hidden_shapes]
+    processor = QESCProcessor(
+        tokenizer=None,
+        qcfg=QescConfig(qesc_top_k=2, qesc_steps=2),
+        calibration=CalibrationConfig(),
+        teacher_cache=cache,
+    )
+    subset = {"experts": SimpleNamespace(state={"is_routed_expert": True})}
+    initial_weights = {
+        id(router): router.weight.detach().clone()
+        for router in (model.router_a, model.router_b)
+    }
+    payloads = {router_id: cache[router_id] for router_id in initial_weights}
+    processor.prepare_subset_forward_capture(
+        layer_module=model,
+        subset=subset,
+        run_forward_batches=_fake_forward_batches(
+            processor, model, student_hidden, masks
+        ),
+        shared_kv_cache_dict={},
+        reuse_kv=False,
+    )
+    expected_student = torch.cat(
+        [
+            student_hidden[index].reshape(-1, 4)[mask.reshape(-1).bool()]
+            for index, mask in enumerate(masks)
+        ],
+        dim=0,
+    )
+    for router in (model.router_a, model.router_b):
+        payload = payloads[id(router)]
+        expected_top_values = torch.cat(
+            [payload[index]["top_values"] for index in range(len(masks))], dim=0
+        )
+        expected_top_indices = torch.cat(
+            [payload[index]["top_indices"] for index in range(len(masks))], dim=0
+        )
+        expected, _ = qesc.qesc_calibrate_router(
+            None,
+            expected_student,
+            initial_weights[id(router)],
+            top_k=2,
+            steps=2,
+            teacher_top_values=expected_top_values,
+            teacher_top_indices=expected_top_indices,
+        )
+        torch.testing.assert_close(router.weight.detach(), expected, atol=0, rtol=0)
+
+
+def test_qesc_prepass_invalid_later_batch_leaves_all_routers_unchanged():
+    torch.manual_seed(17)
+    model = _ToyDualMoe()
+    masks = [
+        torch.tensor([[1, 1], [1, 1]], dtype=torch.long),
+        torch.tensor([[1, 0], [1, 0]], dtype=torch.long),
+    ]
+    hidden_shapes = [(2, 2, 4), (2, 2, 4)]
+    teacher_batches = [
+        {
+            "input_ids": torch.ones(mask.shape, dtype=torch.long),
+            "attention_mask": mask,
+            "hidden": torch.randn(shape),
+        }
+        for mask, shape in zip(masks, hidden_shapes)
+    ]
+    cache = qesc.collect_qesc_teacher_cache(
+        model, teacher_batches, top_k=2, device=torch.device("cpu")
+    )
+    # The second batch is valid for the first router but has duplicate
+    # expert indices for the second router.
+    cache[id(model.router_b)][1]["top_indices"] = torch.tensor(
+        [[0, 0], [0, 0]], dtype=torch.int64
+    )
+    student_hidden = [torch.randn(shape) for shape in hidden_shapes]
+    processor = QESCProcessor(
+        tokenizer=None,
+        qcfg=QescConfig(qesc_top_k=2, qesc_steps=2),
+        calibration=CalibrationConfig(),
+        teacher_cache=cache,
+    )
+    subset = {"experts": SimpleNamespace(state={"is_routed_expert": True})}
+    before = {
+        id(router): router.weight.detach().clone()
+        for router in (model.router_a, model.router_b)
+    }
+    with pytest.raises(ValueError, match="indices"):
+        processor.prepare_subset_forward_capture(
+            layer_module=model,
+            subset=subset,
+            run_forward_batches=_fake_forward_batches(
+                processor, model, student_hidden, masks
+            ),
+            shared_kv_cache_dict={},
+            reuse_kv=False,
+        )
+    for router in (model.router_a, model.router_b):
+        assert torch.equal(router.weight, before[id(router)])
+    assert not processor._qesc_calibrated_routers
 
 
 def test_qesc_shared_teacher_snapshots_reused_batch_storage():
