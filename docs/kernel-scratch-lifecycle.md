@@ -4027,6 +4027,152 @@ bitwise identical to the pre-change out-of-place formula across FP16/BF16
 activations, FP16/FP32 scales and FP16/BF16/FP32/FP64 biases.
 [AWQ tests](../tests/kernels/test_awq_triton_bias_inplace_memory.py).
 
+## GPTQ small-M split-K reduction scratch
+
+`gptq_gemm` in `gptqmodel/nn_modules/triton_utils/gptq_gemm.py` fuses the
+small-M GPTQ projection with split-K. Each split writes an FP32
+`(split_k, M, N)` partial buffer, and the previous host path reduced it with
+`output.sum(0).to(output_dtype)`. That allocated a second FP32 `(M, N)`
+reduction plane beside the partials and then a third, visible output plane
+in the activation dtype. The FP32 reduction plane existed only to feed the
+cast and was released when the call returned.
+
+The new `_gptq_gemm_split_reduce_kernel` (emitted as
+`cutlass_gptq_gemm_split_reduce_kernel` by the package JIT) accumulates the
+partials in FP32 and stores directly into the preallocated visible output
+where `_split_reduce_eligible` selects it. The remaining shapes keep the
+Torch reduction but release the partial buffer before the cast, so the
+partials and cast output never coexist. The FP32 output path keeps
+`output.sum(0)` because its result is the same size as the removed plane.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Before: extra FP32 reduction plane"]
+        K0["_gptq_gemm_small_m_kernel<br/>split-K launch"] --> P0["FP32 partials<br/>split_k x M x N"]
+        P0 --> S0["output.sum(0)<br/>FP32 M x N reduction plane"]
+        S0 --> C0["to(output_dtype)<br/>visible M x N output"]
+        S0 -.-> W0["partials, sum plane and cast output<br/>live at the same time"]
+    end
+    classDef hot fill:#fee2e2,stroke:#b91c1c,color:#7f1d1d
+    class S0,C0,W0 hot
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW["After: gated fused reduce or partial-freeing cast"]
+        K1["_gptq_gemm_small_m_kernel<br/>split-K launch"] --> P1["FP32 partials<br/>split_k x M x N"]
+        P1 --> D1{"_split_reduce_eligible<br/>non-FP32, S in 2, 4, 8<br/>N >= 8192 or M >= 32 with N >= 4096"}
+        D1 -->|"yes"| R1["_gptq_gemm_split_reduce_kernel<br/>FP32 accumulate and cast"]
+        D1 -->|"no"| S1["output.sum(0)<br/>FP32 M x N reduction plane"]
+        R1 --> O1["visible M x N output"]
+        S1 --> C1["del partials<br/>then to(output_dtype)"]
+        C1 --> O2["visible M x N output"]
+        O1 --> F1["partials released on return"]
+        O2 --> F1
+    end
+    classDef hot fill:#d9f7be,stroke:#237804,color:#14532d
+    classDef fallback fill:#fff7e6,stroke:#d48806,color:#874d00
+    class R1,O1 hot
+    class S1,C1,O2 fallback
+```
+
+The reduce kernel uses a `(M, ceil(N / 256))` grid, masks output columns past
+`N`, and has no atomics. It serves split counts 2, 4 and 8 with non-FP32
+outputs. Eight partials follow the FP32 accumulation order of
+`torch.sum(dim=0)` on this layout; 2 and 4 accumulate left to right. Both
+orders are deterministic. The output is bitwise identical to the previous
+`sum(0).to(output_dtype)` path on the tested shapes, and the FP64-oracle drift
+bound is unchanged. The fused dispatch is shape-gated because the extra
+Triton launch was slower than the two Torch launches for narrow outputs and
+small batches on RTX 5090; the gate keeps the fused kernel where it measured
+equal or faster on both RTX 4090 and RTX 5090. Other split counts and the FP32
+output dtype keep the Torch sum path. Unsupported widths, empty batches and
+the single-pass (`split_k == 1`) path are untouched; the kernel still obeys
+the forward dtype contract because it stores into the requested output dtype
+without changing weight or buffer dtypes.
+
+| Mechanism | Before | After |
+| --- | --- | --- |
+| Reduction | `output.sum(0)` allocated an FP32 `(M, N)` plane | Eligible shapes use one Triton launch; others keep Torch sum but release partials before the cast |
+| Output cast | Separate `.to(output_dtype)` allocation | Cast happens in the reduce kernel store when eligible; fallback frees partials first |
+| Peak transient storage, FP16/BF16 output | partials + FP32 reduction plane + visible output | eligible: partials + visible output; fallback: partials + FP32 sum (cast plane no longer co-resident) |
+| Peak transient storage, FP32 output | partials + FP32 result | unchanged; FP32 path keeps `output.sum(0)` |
+| Other split counts | Torch sum + cast | unchanged; fused reduce is limited to `S` in `{2, 4, 8}` |
+| Determinism | Torch reduction order | Fixed per-split order, no atomics |
+| Retained state | None | None |
+
+Measured with
+[`scripts/bench_gptq_triton_scratch.py`](../scripts/bench_gptq_triton_scratch.py)
+against a detached worktree of the base commit (only `gptq_gemm.py` reverted),
+on idle RTX 4090 (SM 89, `CUDA_VISIBLE_DEVICES=3`) and RTX 5090 (SM 120,
+`CUDA_VISIBLE_DEVICES=2`) GPUs on a shared host, torch 2.15.0+cu132, Triton
+3.9.0. Peak is the synchronized `torch.cuda.max_memory_allocated` delta around
+one call after warm-up; latency is the alternating `scripts/bench_ab.py` round
+median with 10 rounds, 30 iterations and a 0.5 s GPU warm-up. The A/A
+self-check noise floor was 3.0%; per-row noise floors were 3.0-4.8% on the
+RTX 4090. `M = 2, 16` cover the decode band; `M = 64` is the top of the fused
+small-M gate on Ada/Blackwell (larger batches use the streaming or dequantized
+paths, unchanged here). `N = 4096` rows with `M < 32` use the gated fallback,
+so their savings are the cast plane only; `N = 11008` rows and `M = 64` use
+the fused reduce.
+
+RTX 4090:
+
+| Shape (K x N) | M | dtype | split_k | Peak before (MiB) | Peak after (MiB) | Saved (MiB) | Latency before (us) | Latency after (us) | Speedup | Verdict |
+| --- | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| 4096 x 4096 | 2 | FP16 | 8 | 0.30 | 0.28 | 0.02 | 35.2 | 35.2 | 1.00x | within noise |
+| 4096 x 4096 | 16 | FP16 | 8 | 2.38 | 2.25 | 0.13 | 36.9 | 36.9 | 1.00x | within noise |
+| 4096 x 4096 | 64 | FP16 | 4 | 5.50 | 4.50 | 1.00 | 43.7 | 40.3 | 1.08x | effect |
+| 4096 x 11008 | 2 | FP16 | 8 | 0.80 | 0.71 | 0.09 | 50.2 | 47.0 | 1.07x | effect |
+| 4096 x 11008 | 16 | FP16 | 8 | 6.38 | 5.71 | 0.67 | 54.7 | 51.9 | 1.05x | effect |
+| 4096 x 11008 | 64 | FP16 | 4 | 14.78 | 12.09 | 2.69 | 68.5 | 63.7 | 1.08x | effect |
+| 14336 x 4096 | 2 | FP16 | 8 | 0.30 | 0.28 | 0.02 | 54.6 | 54.7 | 1.00x | within noise |
+| 14336 x 4096 | 16 | FP16 | 8 | 2.38 | 2.25 | 0.13 | 57.3 | 57.4 | 1.00x | within noise |
+| 14336 x 4096 | 64 | FP16 | 4 | 5.50 | 4.50 | 1.00 | 73.1 | 69.6 | 1.05x | effect |
+| 4096 x 4096 | 2 | BF16 | 8 | 0.30 | 0.28 | 0.02 | 35.8 | 35.8 | 1.00x | within noise |
+| 4096 x 4096 | 16 | BF16 | 8 | 2.38 | 2.25 | 0.13 | 37.6 | 37.4 | 1.00x | within noise |
+| 4096 x 4096 | 64 | BF16 | 4 | 5.50 | 4.50 | 1.00 | 42.9 | 39.0 | 1.10x | effect |
+| 4096 x 11008 | 2 | BF16 | 8 | 0.80 | 0.71 | 0.09 | 49.6 | 46.7 | 1.06x | effect |
+| 4096 x 11008 | 16 | BF16 | 8 | 6.38 | 5.71 | 0.67 | 54.8 | 51.8 | 1.06x | effect |
+| 4096 x 11008 | 64 | BF16 | 4 | 14.78 | 12.09 | 2.69 | 72.8 | 67.7 | 1.08x | effect |
+| 14336 x 4096 | 2 | BF16 | 8 | 0.30 | 0.28 | 0.02 | 55.3 | 55.9 | 0.99x | within noise |
+| 14336 x 4096 | 16 | BF16 | 8 | 2.38 | 2.25 | 0.13 | 56.8 | 56.6 | 1.00x | within noise |
+| 14336 x 4096 | 64 | BF16 | 4 | 5.50 | 4.50 | 1.00 | 72.2 | 69.8 | 1.03x | effect |
+
+RTX 5090 (same gate and shapes):
+
+| Shape (K x N) | M | dtype | Peak before -> after (MiB) | Latency before -> after (us) | Speedup | Verdict |
+| --- | ---: | --- | ---: | ---: | ---: | --- |
+| 4096 x 4096 | 2 | FP16 | 0.30 -> 0.28 | 33.7 -> 33.9 | 0.99x | within noise |
+| 4096 x 4096 | 16 | FP16 | 2.38 -> 2.25 | 35.1 -> 35.1 | 1.00x | within noise |
+| 4096 x 4096 | 64 | FP16 | 5.50 -> 4.50 | 52.7 -> 50.5 | 1.04x | effect |
+| 4096 x 11008 | 16 | FP16 | 6.38 -> 5.71 | 45.5 -> 44.0 | 1.03x | effect |
+| 4096 x 11008 | 64 | FP16 | 14.78 -> 12.09 | 67.5 -> 64.9 | 1.04x | effect |
+| 14336 x 4096 | 16 | FP16 | 2.38 -> 2.25 | 52.7 -> 52.6 | 1.00x | within noise |
+| 14336 x 4096 | 64 | FP16 | 5.50 -> 4.50 | 72.8 -> 71.2 | 1.02x | within noise |
+| 4096 x 4096 | 64 | BF16 | 5.50 -> 4.50 | 45.7 -> 43.7 | 1.05x | effect |
+| 4096 x 11008 | 2 | BF16 | 0.80 -> 0.71 | 44.3 -> 42.5 | 1.04x | effect |
+| 4096 x 11008 | 16 | BF16 | 6.38 -> 5.71 | 46.8 -> 45.1 | 1.04x | effect |
+| 4096 x 11008 | 64 | BF16 | 14.78 -> 12.09 | 68.1 -> 65.5 | 1.04x | effect |
+
+Every measured row was bitwise equal between the baseline and candidate arms on
+both GPUs. On the RTX 4090 every row is faster or within its row's noise floor;
+on the RTX 5090 the gated fallback keeps the narrow shapes at 0.99-1.00x and the
+fused cells are faster. The FP32 `out_dtype` control path is unchanged code and
+kept its peak (`0.28 -> 0.28` MiB at `M = 2`, `2.25 -> 2.25` MiB at `M = 16`,
+`5.00 -> 5.00` MiB at `M = 64` for 4096 x 4096). ROCm, 2/8-bit and act-order
+were not timed; the oracle and parity tests cover bits 2/4/8, act-order, BF16
+and tail columns on Ada.
+
+[Tests](../tests/kernels/test_gptq_gemm_split_reduce_scratch.py) pin the
+split-K peak ceiling (failing on the base tree at `M = 16, 64`, `N = 11008`
+because the FP32 reduction plane is still allocated), the fallback cast-plane
+release (failing on the base tree at `N = 4096, M = 16`), the
+`_split_reduce_eligible` boundary, determinism, tail-column masking, FP64-oracle
+parity across bits 2/4/8 and act-order, and the absence of a retained dense
+weight. The unchanged `gptq_gemv` path allocates only its visible output, and
+`gptq_indexing.g_idx_offsets` allocates no tensor.
+
 ## AWQ quantization scale folding and Triton GEMM scratch
 
 AWQ quantization writes its searched channel scale back into the live
