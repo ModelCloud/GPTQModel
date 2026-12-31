@@ -10,6 +10,7 @@ import pytest
 from gptqmodel import GPTQConfig, IterativeGPTQConfig, QuantizeConfig
 from gptqmodel.looper.gptq_checkpoint import validate_checkpoint_support
 from gptqmodel.looper.gptq_processor import clone_gptq_config_for_module
+from gptqmodel.quantization import FORMAT
 
 
 @pytest.mark.parametrize("value", [False, None, {"max_rounds": 0}, IterativeGPTQConfig(0)])
@@ -79,7 +80,7 @@ def test_symmetric_export_and_dynamic_mirror_override():
     assert clone_gptq_config_for_module(storage, "other").iterative == option
 
 
-@pytest.mark.parametrize("mode", [0, "signed", None, "Symmetric"])
+@pytest.mark.parametrize("mode", [0, "invalid", None, "Symmetric"])
 def test_unknown_mode(mode):
     with pytest.raises(ValueError, match="mode"):
         IterativeGPTQConfig(mode=mode)
@@ -99,3 +100,31 @@ def test_checkpoint_gate_follows_enabled_dynamic_rules():
 def test_unrelated_metadata_does_not_change_plain_gptq():
     cfg = GPTQConfig(sym=False, meta={"iterative_gptq_symmetric_init": True})
     assert not clone_gptq_config_for_module(cfg, "proj").sym
+
+
+@pytest.mark.parametrize("cap", [0, 1, None])
+def test_signed_configuration(cap):
+    cfg = GPTQConfig(bits=3, format=FORMAT.GPTQ_V2, iterative={"mode": "signed", "max_rounds": cap})
+    assert cfg.iterative_gptq_storage_config() is cfg and cfg.sym
+    payload = json.loads(json.dumps(cfg.to_dict()))
+    assert payload["meta"].get("gptq_signed_scales") is (True if cap != 0 else None)
+    assert QuantizeConfig.from_quant_config(payload).iterative == cfg.iterative
+    if cap == 0:
+        payload["meta"]["gptq_signed_scales"] = True
+    else:
+        del payload["meta"]["gptq_signed_scales"]
+    with pytest.raises(ValueError, match="gptq_signed_scales"):
+        QuantizeConfig.from_quant_config(payload)
+
+
+def test_signed_storage_contract():
+    option = {"mode": "signed"}
+    with pytest.raises(ValueError, match="signed"):
+        GPTQConfig(iterative=option, format=FORMAT.GPTQ)
+    with pytest.raises(ValueError, match="signed"):
+        GPTQConfig(iterative=option, format=FORMAT.GPTQ_V2, pack_dtype="int16")
+    dynamic = {"proj": {"iterative": option}}
+    cfg = GPTQConfig(format=FORMAT.GPTQ_V2, dynamic=dynamic)
+    assert cfg.to_dict()["meta"]["gptq_signed_scales"] is True
+    with pytest.raises(ValueError, match="mirror"):
+        GPTQConfig(format=FORMAT.GPTQ_V2, iterative=True, dynamic=dynamic).iterative_gptq_storage_config()

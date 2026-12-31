@@ -61,7 +61,9 @@ from ..quantization.config import (
     META_VALUE_URI,
     METHOD,
     MIN_VERSION_WITH_V2,
+    GPTQConfig,
     MSEConfig,
+    _uses_signed_grid,
     resolve_quant_format,
 )
 from ..reshard import ShardConfig, _detect_layer_prefixes
@@ -2908,6 +2910,19 @@ def ModelWriter(cls):
             FORMAT.GPTQ, FORMAT.GPTQ_V2, FORMAT.GPTQ_P,
         )
 
+        # The caller may have edited a dynamic rule after packing. A changed
+        # sign policy would silently select a different decoder on reload.
+        signed = isinstance(quantize_config, GPTQConfig) and quantize_config.uses_signed_scales()
+        if affine_gptq_checkpoint:
+            for name, module in self.model.named_modules():
+                if not isinstance(module, GPTQQuantLinear):
+                    continue
+                expected = signed and _uses_signed_grid(
+                    quantize_config.dynamic_get(name, "iterative", quantize_config.iterative)
+                )
+                if expected != getattr(module, "gptq_signed_scales", False):
+                    raise ValueError(f"{name}: cannot change the signed scale policy after packing.")
+
         # Fail before writing any config when a loaded checkpoint's format was
         # changed to a layout that cannot be converted exactly.
         if self.load_quantized_model:
@@ -3073,7 +3088,11 @@ def ModelWriter(cls):
         model_save_name = model_base_name + ".safetensors"
 
         metadata_dict["format"] = "pt"
-        if quant_method == METHOD.NVFP4:
+        if signed:
+            metadata_dict.update(
+                quant_method=METHOD.GPTQ.value, checkpoint_format=FORMAT.GPTQ_V2.value, gptq_signed_scales="true",
+            )
+        elif quant_method == METHOD.NVFP4:
             metadata_dict.update(
                 quant_method=METHOD.NVFP4.value,
                 nvfp4_bits=str(quantize_config.bits),

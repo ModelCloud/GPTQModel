@@ -3,8 +3,8 @@
 """Iterative-GPTQ for symmetric, contiguous groups of 128 inputs.
 
 Adapted from bryanzhang/Iterative-GPTQ (bab63ce, DOI 10.5281/zenodo.25743846).
-This integration uses the upstream GPTQ pass and its replay handoff. Signed
-steps are internal. A candidate must improve after FP16 rounding. Export
+This integration uses the upstream GPTQ pass and its replay handoff. A
+candidate must improve after FP16 rounding. Export
 can reflect both integers and zero points or preserve the fixed midpoint.
 """
 
@@ -160,14 +160,16 @@ def _compare_grids(weight, gram, codes, steps, proposal, fit, active, score, cur
     return improved
 
 
-def _export_grid(codes, steps, midpoint):
-    """Emit |s| and z' so the standard packer recovers M-q for s < 0.
+def _export_grid(codes, steps, midpoint, *, signed=False):
+    """Keep the signed grid or mirror negative groups for positive-scale packing.
 
     M = 2*midpoint-1. With q' = M-q and z' = M-z the reconstruction is
     exactly s*(q-z), including q=0. No clipping or re-scoring is necessary.
     """
-    zeros = midpoint - (steps < 0).float()
-    return (codes * steps.unsqueeze(-1)).flatten(1), steps.abs(), zeros
+    decoded = (codes * steps.unsqueeze(-1)).flatten(1)
+    if signed:
+        return decoded, steps, torch.full_like(steps, midpoint)
+    return decoded, steps.abs(), midpoint - (steps < 0).float()
 
 
 def _row_loss(weight, gram, codes, scales):
@@ -438,7 +440,7 @@ def _refine_rows(weight, hessian, gram, initial, steps, config, nsamples, factor
         raise RuntimeError("Iterative-GPTQ produced an out-of-grid code.")
     if not bool(torch.isfinite(current).all()):
         raise ValueError("Iterative-GPTQ encountered non-finite calibration error.")
-    return (*_export_grid(codes, steps, midpoint), current.sum())
+    return (*_export_grid(codes, steps, midpoint, signed=config.iterative.mode == "signed"), current.sum())
 
 
 class IterativeGPTQ(GPTQ):

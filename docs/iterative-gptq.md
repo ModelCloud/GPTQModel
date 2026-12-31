@@ -44,20 +44,23 @@ required for supported operations. The first build needs a working CUDA
 toolchain. CPU quantization does not load this extension.
 
 Use W3 or W4, complete contiguous groups of 128, dynamic group fitting,
-group-aware ordering, and a linear layer on a device with FP64 support
-(CPU or CUDA). Both modes use symmetric initialization. Asymmetric starting
+group-aware ordering and a linear layer. Positive-scale exports require
+CPU or CUDA with FP64 support. The signed export requires CPU.
+All modes use symmetric initialization. Asymmetric starting
 grids, global activation order, static groups, padding and simultaneous solver
-refinements such as JointQ or OSAQ are unsupported. Use GPTQ or GPTQ v2 storage.
+refinements such as JointQ or OSAQ are unsupported. Positive-scale exports
+support GPTQ and GPTQ v2 storage.
 Mid-quantization checkpoint recovery is unavailable for this refinement.
 
 ## Choosing an export mode
 
-Set `IterativeGPTQConfig(mode="symmetric")` to keep the midpoint fixed. The default is `mode="mirror"`.
+The default is `mode="mirror"`. Choose a fixed-midpoint mode only when the target backend supports its scale convention.
 
 | Mode | Saved `sym` | Behavior for a negative scale |
 | --- | --- | --- |
 | `"mirror"` (default) | `false` | Reflect both the code and zero point. Reconstructed weights are unchanged. Select a backend that reads per-group zero points. |
 | `"symmetric"` | `true` | Keep the midpoint. Negate the centered codes and re-evaluate any unrepresentable endpoint. Useful for kernels requiring symmetric weights. |
+| `"signed"` (experimental) | `true` | Keep both the original integer codes and the sign of each FP16 scale at the fixed midpoint. CPU Torch only. |
 
 For a stored code `q`, zero point `z`, negative scale `s`, and
 `M = 2**bits - 1`, the mirror identity is
@@ -73,8 +76,87 @@ saturation with a joint refit, keeping the old positive scale wherever the
 refit returns a negative one. It scores both complete rows after rounding
 the steps to FP16. The best symmetric result starts at the GPTQ solution
 and changes only on strict improvement. This preserves the signed search
-trajectory while providing a valid rollback point. The two modes can
-therefore produce different weights and perplexities.
+trajectory while providing a valid rollback point. Mirror and symmetric
+export can therefore produce different weights and perplexities.
+
+### Native signed scales on CPU
+
+```python
+from gptqmodel import BACKEND, GPTQConfig, IterativeGPTQConfig
+from gptqmodel.quantization import FORMAT
+
+config = GPTQConfig(
+    bits=3, group_size=128, sym=True, format=FORMAT.GPTQ_V2,
+    device="cpu", iterative=IterativeGPTQConfig(mode="signed"),
+)
+backend = BACKEND.TORCH
+```
+
+Use this backend for calibration. Pass `placement=PlacementConfig(device="cpu")`
+to `GPTQModel.load` when reloading a signed checkpoint.
+In signed mode, CPU AUTO also selects TorchLinear, including the export
+shell used when saving a reloaded model. Other devices, specialized
+kernels and the Hugging Face bridge with signed metadata are disabled.
+Third-party readers may ignore the marker. Use mirror for portability.
+
+The checkpoint uses GPTQ v2 with int32 packed words, a fixed midpoint
+`z = 2**(bits - 1)` and contiguous groups. It declares
+`meta.gptq_signed_scales=true` if any enabled rule requires signed storage.
+The writer also records `gptq_signed_scales="true"` in the safetensors header.
+Dynamic rules may choose ordinary symmetric GPTQ or symmetric export for
+other projections. Mirror requires a different checkpoint-wide zero-point
+policy and cannot be mixed with signed export. Zero rounds disables
+refinement, so that rule does not request signed storage.
+
+[The signed packer](../gptqmodel/nn_modules/qlinear/_signed_scales.py)
+recovers `q = round(Wpack / s) + z` in FP32 and verifies the exact
+reconstruction in the source dtype before packing. The explicit-code
+path requires finite FP16 steps with magnitude in
+`[2**-24, 65504 / z]`, including the case `q = 0`. Loading checks the
+original midpoint and contiguous group map. A mismatched zero point
+fails validation before the first forward.
+
+The CPU decoder uses the same eager W3 and W4 arithmetic as mirror,
+including the W4 FP32 product before narrowing to BF16. Use one activation
+dtype per instance. The CPU tests exercise FP16, BF16 and FP32 on one
+and multiple tokens. The CUDA solver comparisons below cover the two
+positive-scale exports only.
+
+### Signed export and reload
+
+| Decision on `0e02132a6` | Previous behavior | With `mode="signed"` |
+| --- | --- | --- |
+| `quantization/iterative_gptq.py:163` | Export positive magnitudes | Keep the signed step and fixed midpoint |
+| `nn_modules/qlinear/__init__.py:3164` | Explicit codes require positive steps | Check the signed grid before writing buffers |
+| `models/loader.py:4188` | Normal backend selection | Require eager CPU Torch for the whole checkpoint |
+| `utils/model.py:3418` | Repair symmetric W4 zero points | Validate the original signed layer's zero points |
+
+```mermaid
+flowchart TD
+    A{"GPTQConfig.uses_signed_scales()"} -->|No| B[Existing export policy]
+    A -->|Yes| C{"signed_scale_backend on CPU?"}
+    C -->|Unsupported| X[Raise ValueError]
+    C -->|Torch or AUTO| D["_export_grid keeps q, z and s"]
+    D --> E{"recover_signed_codes and validate_signed_grid"}
+    E -->|Invalid| X
+    E -->|Valid| F["pack_with_codes and save"]
+    F --> G{"GPTQModel.load checks metadata and backend"}
+    G -->|Mismatch| X
+    G -->|Verified| H{"TorchLinear.post_init checks original grid"}
+    H -->|Invalid| X
+    H -->|Valid| I["TorchLinear._forward_dequantized"]
+    classDef reject fill:#fde2e2,stroke:#982020,color:#461313
+    classDef success fill:#dcfce7,stroke:#166534,color:#062f18
+    class X reject
+    class I success
+```
+
+The signed path supports both decode and prefill with no token-count
+threshold. For a linear projection with shape `[out, in]`, the logical scale
+table has shape `[in / 128, out]`. There is no padding or extra sign tensor.
+The eager path reuses the CPU reduction and bias handling. It only expands
+weights for the current operation. Compilation, graph capture, accelerator
+offload and specialized kernels are outside this mode's support.
 
 ## Quantization flow
 
@@ -105,7 +187,7 @@ flowchart TD
     S --> T{Better complete row?}
     T -->|No| K[Retain previous symmetric row]
     T -->|Yes| H[Replace symmetric row]
-    U -->|mirror| C{Attempt cap reached?}
+    U -->|mirror or signed| C{Attempt cap reached?}
     K --> C
     H --> C
     C -->|No| G[Re-encode using cached ordering or _FixedGrid]
@@ -115,11 +197,14 @@ flowchart TD
     C -->|Yes| E
     E --> R[_export_grid and finalize_replay_pack]
     P --> W[GPTQ replay and packing]
-    R --> W
+    R -->|mirror or symmetric| W
+    R -->|signed| Q[Check integer recovery and fixed midpoint]
+    Q -->|Valid| A1[Pack explicit codes and signed FP16 scales]
+    Q -->|Invalid| X
     classDef reject fill:#fde2e2,stroke:#982020,color:#461313
     classDef success fill:#dcfce7,stroke:#166534,color:#062f18
     class X,K reject
-    class W success
+    class W,A1 success
 ```
 
 The saved tensors remain `qweight`, `qzeros`, `scales` and `g_idx`.
@@ -180,7 +265,7 @@ shifts the FP64 loss by a rounding unit.
 `tests/test_iterative_gptq_solver.py` checks projected errors against
 direct calibration inputs, endpoint handling, stopping and rollback.
 `tests/test_iterative_gptq_e2e.py` covers model quantization, saving,
-reloading, logits and another save. To isolate the two representations
+reloading, logits and another save. To compare symmetric and mirror exports
 on one Torch backend, run
 `PYTHONPATH=. python tests/benchmark/benchmark_iterative_gptq.py`.
 This synthetic benchmark uses exactly representable reflections and reports
@@ -207,7 +292,7 @@ The solver keeps its per-row stopping decisions and bounded fallback in
 Python and uses PyTorch for matrix multiplication and linear solves.
 
 `tests/test_iterative_gptq_cuda.py` checks the native operations and compares
-the complete solver against the eager path with both export modes.
+the complete solver against the eager path with both positive-scale modes.
 
 | Property | Iterative-GPTQ scale search |
 |---|---|

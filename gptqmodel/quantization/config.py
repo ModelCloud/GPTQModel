@@ -3592,15 +3592,15 @@ class IterativeGPTQConfig:
     Each output row stops at its first rejected proposal. The cap counts
     attempts, including the initial scale fit. Zero selects plain GPTQ.
     Export with explicit zero points ("mirror") or the fixed midpoint
-    ("symmetric"). Both start with symmetric GPTQ.
+    ("symmetric"), or keep signed steps at that midpoint ("signed").
     """
 
     max_rounds: Optional[int] = None
     mode: str = "mirror"
 
     def __post_init__(self):
-        if self.mode not in ("mirror", "symmetric"):
-            raise ValueError("IterativeGPTQConfig: mode must be 'mirror' or 'symmetric'.")
+        if self.mode not in ("mirror", "symmetric", "signed"):
+            raise ValueError("IterativeGPTQConfig: mode must be 'mirror', 'symmetric' or 'signed'.")
         if self.max_rounds is not None and (type(self.max_rounds) is not int or self.max_rounds < 0):
             raise ValueError("IterativeGPTQConfig: max_rounds must be a nonnegative integer or None.")
 
@@ -5977,6 +5977,12 @@ def _reconcile_checkpoint_dynamic_exclusions(
     if not isinstance(quantization_config, dict):
         return
 
+    if isinstance(config, GPTQConfig) and config.method == METHOD.GPTQ:
+        secondary_meta = quantization_config.get("meta")
+        secondary_signed = secondary_meta.get("gptq_signed_scales") if isinstance(secondary_meta, Mapping) else None
+        if config.meta_get("gptq_signed_scales") is not secondary_signed:
+            raise ValueError("Checkpoint files disagree on meta.gptq_signed_scales.")
+
     primary_exclusions = _checkpoint_dynamic_exclusions(getattr(config, "dynamic", None))
     # Compare like with like: the parsed sidecar carries rules derived from
     # `modules_to_not_convert`, so translate the raw `config.json` payload the
@@ -6784,6 +6790,11 @@ def _normalize_iterative_gptq(value: Any) -> Optional[IterativeGPTQConfig]:
     elif not isinstance(value, IterativeGPTQConfig):
         raise ValueError("iterative must be IterativeGPTQConfig, a dictionary, boolean or None.")
     return None if value.max_rounds == 0 else value
+
+
+def _uses_signed_grid(option) -> bool:
+    option = _normalize_iterative_gptq(option)
+    return option is not None and option.mode == "signed"
 
 
 def _normalize_jointq(
@@ -11199,6 +11210,10 @@ class BaseQuantizeConfig(metaclass=QuantizeConfigMeta):
                 "QuantizeConfig: config does not contain `sym` (symmetric quantization). This may result in silent errors. Defaulting to `sym=True`."
             )
         config = target_cls(**_filter_quantize_config_payload_for_target_cls(target_cls, normalized))
+        if isinstance(config, GPTQConfig) and config.method == METHOD.GPTQ:
+            marker = config.meta_get("gptq_signed_scales")
+            if marker is not (True if config.uses_signed_scales() else None):
+                raise ValueError("Checkpoint meta.gptq_signed_scales disagrees with the Iterative-GPTQ modes.")
         _apply_external_checkpoint_module_filters(
             config,
             external_exclusions,
@@ -11650,7 +11665,21 @@ class GPTQConfig(PreProcessorConfig):
                 modes.add(option.mode)
         if modes and any("sym" in rule for rule in rules):
             raise ValueError("iterative does not support dynamic sym overrides.")
+        if "signed" in modes:
+            if "mirror" in modes:
+                raise ValueError("Iterative-GPTQ signed and mirror cannot share a checkpoint.")
+            if not self.sym or self.format != FORMAT.GPTQ_V2 or self.pack_dtype != torch.int32:
+                raise ValueError("Iterative-GPTQ signed requires sym=True, GPTQ_V2 and int32 packing.")
         return modes
+
+    def uses_signed_scales(self) -> bool:
+        return self.method == METHOD.GPTQ and "signed" in self.iterative_gptq_export_modes()
+
+    def signed_scale_init_kwargs(self):
+        """Carry the default policy only for checkpoints with at least one signed rule."""
+        if not self.uses_signed_scales():
+            return {}
+        return {"gptq_signed_scales": _uses_signed_grid(self.iterative)}
 
     def iterative_gptq_storage_config(self):
         """Select explicit zero-point kernels before packing, keeping the caller's grid intact."""
@@ -11675,6 +11704,8 @@ class GPTQConfig(PreProcessorConfig):
             raise ValueError("iterative requires GPTQ with calibration.")
         if not self.sym and not self.meta_get("iterative_gptq_symmetric_init"):
             raise ValueError("iterative requires symmetric initialization (sym=True).")
+        if self.iterative.mode == "signed":
+            self.iterative_gptq_export_modes()
         if self.osaq is not None:
             raise ValueError("iterative requires group-aware order and cannot be combined with osaq.")
         if self.bits not in (3, 4) or self.group_size != 128:
@@ -12247,6 +12278,10 @@ class GPTQConfig(PreProcessorConfig):
             meta_payload["iterative"] = asdict(self.iterative)
         else:
             meta_payload.pop("iterative", None)
+        if self.uses_signed_scales():
+            meta_payload["gptq_signed_scales"] = True
+        else:
+            meta_payload.pop("gptq_signed_scales", None)
         if self.jointq is not None:
             meta_payload["jointq"] = self.jointq.meta_payload()
         if self.magr is not None:

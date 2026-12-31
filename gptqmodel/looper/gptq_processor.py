@@ -48,6 +48,7 @@ from ..quantization.admmq import (
 from ..quantization.config import (
     METHOD,
     CalibrationConfig,
+    GPTQConfig,
     HessianConfig,
     QuantizeConfig,
     ResolvedModuleConfig,
@@ -297,6 +298,9 @@ class GPTQProcessor(SharedInputCaptureProcessor):
         self.calculate_w_wq_diff = calculate_w_wq_diff
         self.avg_losses = []
         self.iterative_gptq_diagnostics: Dict[str, dict] = {}
+        # Resolve the checkpoint policy once. The module constructor applies
+        # each projection's existing dynamic overrides.
+        self._signed_kwargs = qcfg.signed_scale_init_kwargs() if isinstance(qcfg, GPTQConfig) else {}
         self.admmq_diagnostics: Dict[str, dict] = {}
         self.tsgo_diagnostics: Dict[str, dict] = {}
         # Preserve per-sample keep-mask semantics when batch quantization uses
@@ -1499,7 +1503,8 @@ class GPTQProcessor(SharedInputCaptureProcessor):
         # raised `AttributeError` (issue #5089).
         create_start = time.perf_counter() if timer is not None else None
         with parent_module_lock(parent_key):
-            qmodule = self.build_quant_module(module, model, model.qlinear_kernel)
+            options = {"init_kwargs": self._signed_kwargs} if getattr(self, "_signed_kwargs", None) else {}
+            qmodule = self.build_quant_module(module, model, model.qlinear_kernel, **options)
         if timer is not None and create_start is not None:
             timer.record(
                 "submodule_finalize_create",

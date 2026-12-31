@@ -77,6 +77,7 @@ from ..quantization.config import (
     MIN_VERSION_WITH_V2,
     AutoModuleDecoderConfig,
     BaseQuantizeConfig,
+    GPTQConfig,
     configure_dynamic_override_cache_for_model,
     dynamic_override_cache_stats,
     log_dynamic_override_cache_stats,
@@ -103,6 +104,7 @@ from ..utils.importer import (
     normalize_device_placement,
     select_quant_linear,
     selector_device_family,
+    signed_scale_backend,
 )
 from ..utils.inspect import safe_kwargs_call
 from ..utils.loading import (
@@ -4188,6 +4190,8 @@ def ModelLoader(cls):
         }
         backend = normalize_backend(backend, quant_method=export_quant_method)
         backend = backend_for_activation(qcfg.activation_mode, backend)
+        if isinstance(qcfg, GPTQConfig) and qcfg.uses_signed_scales():
+            backend = signed_scale_backend(backend, device)
         backend = _auto_select_mlx_backend(
             backend, device, config, qcfg, export_quant_method, format_code, adapter, dtype
         )
