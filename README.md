@@ -751,7 +751,7 @@ GPT-QModel covers all 204 model types in the Transformers 5.27.1 causal-LM regis
 | [ViT Hybrid](docs/supported-models.md#vit-hybrid) | `vit-hybrid` |
 | [PVT Tiny](docs/supported-models.md#pvt-tiny) | `pvt` |
 | [PVTv2 B0](docs/supported-models.md#pvtv2-b0) | `pvt_v2` |
-| [SegFormer B0](docs/supported-models.md#segformer-b0), [MiT-B0](docs/supported-models.md#mit-b0) | `segformer` |
+| [SegFormer B0](docs/supported-models.md#segformer-b0), [MiT-B0](docs/supported-models.md#mit-b0), [MiT-B0 features](docs/supported-models.md#mit-b0-features) | `segformer` |
 | [LightGlue SuperPoint](docs/supported-models.md#lightglue-superpoint) | `lightglue` |
 | [MaskFormer Swin Tiny](docs/supported-models.md#maskformer-swin-tiny) | `maskformer` |
 | [Mask2Former Swin Tiny](docs/supported-models.md#mask2former-swin-tiny) | `mask2former` |

@@ -5,6 +5,8 @@
 def checkpoint_key(name):
     if name.startswith(("decode_head.linear_c.", "decode_head.linear_projections.")):
         return "decode_head.projections." + name.split(".", 2)[2].replace(".proj.", ".")
+    if name.startswith(("stages.", "encoder.patch_embeddings.", "encoder.block.", "encoder.layer_norm.")):
+        name = "segformer." + name
     if name.startswith("segformer.stages."):
         index, group, rest = name.removeprefix("segformer.stages.").split(".", 2)
     elif name.startswith("segformer.encoder."):

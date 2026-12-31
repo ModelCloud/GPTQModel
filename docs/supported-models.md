@@ -227,7 +227,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [ViT Hybrid](#vit-hybrid) | `vit-hybrid` |
 | [PVT Tiny](#pvt-tiny) | `pvt` |
 | [PVTv2 B0](#pvtv2-b0) | `pvt_v2` |
-| [SegFormer B0](#segformer-b0), [MiT-B0](#mit-b0) | `segformer` |
+| [SegFormer B0](#segformer-b0), [MiT-B0](#mit-b0), [MiT-B0 features](#mit-b0-features) | `segformer` |
 | [LightGlue SuperPoint](#lightglue-superpoint) | `lightglue` |
 | [MaskFormer Swin Tiny](#maskformer-swin-tiny) | `maskformer` |
 | [Mask2Former Swin Tiny](#mask2former-swin-tiny) | `mask2former` |
@@ -2174,6 +2174,38 @@ The classifier averages the final spatial features before scoring 1,000 classes.
 Calibrate with image processor batches. GPTQ and plain AWQ pack the final
 stage's 12 attention and MLP projections. The classifier, first three stages,
 patch embeddings, depthwise convolutions and norms stay dense.
+
+### MiT-B0 features
+
+For a standalone encoder, make a local copy of the MiT-B0 checkpoint above
+and set `"architectures": ["SegformerModel"]` in its `config.json`.
+Keep the image processor config and weights. Load the copy with
+`model = GPTQModel.load(path, convert_bin=True, device="cpu")`. The loader
+uses the 192 encoder tensors and omits the two ImageNet classifier tensors.
+Quantize this copy to export the encoder alone, using the same final-stage
+GPTQ or plain AWQ policy as the classifier.
+
+Pass an RGB image through `model.processor(image)` and call
+`output = model(**inputs, output_hidden_states=True)` with the resulting
+`inputs`. The four maps in `output.hidden_states` have 32, 64, 160 and 256
+channels. At the default 512 × 512 resolution, `output.last_hidden_state`
+is the final map with shape `[batch, 256, 16, 16]`.
+
+| Architecture | Previous result | Current result |
+| --- | --- | --- |
+| `SegformerModel` | Rejected | Spatial encoder features |
+| `SegformerForImageClassification` | Class logits | Unchanged |
+| Missing or `SegformerForSemanticSegmentation` | Segmentation logits | Unchanged |
+| Other or mixed names | Rejected | Rejected |
+
+```mermaid
+flowchart LR
+    A["segformer_definition"] -->|SegformerModel| B["SegformerFeaturesQModel"]
+    B --> C["SegformerEncoder"] --> D["Spatial feature maps"]
+    A -->|Classifier| E["SegformerClassificationQModel"]
+    A -->|Segmentation or unspecified| F["SegformerQModel"]
+    A -->|Other or mixed| G["ValueError"]
+```
 
 ### SegFormer B0
 
