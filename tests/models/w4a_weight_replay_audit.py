@@ -15,7 +15,7 @@ import torch
 @contextmanager
 def weight_replay_model(checkpoint: Path, *, hardware_forward: bool = False):
     """Audit the actual training forward, with no optimizer or weight updates."""
-    from gptqmodel import BACKEND, GPTQModel
+    from gptqmodel import BACKEND, DtypeConfig, GPTQModel
     from gptqmodel.nn_modules.qlinear import w4a_llama_replay as replay
     from gptqmodel.nn_modules.qlinear.torch import TorchLinear
     from gptqmodel.nn_modules.qlinear.w4a_floatx import W4AFP8Linear
@@ -30,7 +30,7 @@ def weight_replay_model(checkpoint: Path, *, hardware_forward: bool = False):
     with TemporaryDirectory(prefix="w4a-weight-replay-") as directory:
         reference = prepare_reference(checkpoint, Path(directory) / "w4a16")
         wrapper = GPTQModel.load(str(reference), backend=BACKEND.GPTQ_TORCH,
-                                device="cuda:0", dtype=torch.bfloat16)
+                                device="cuda:0", dtypes=DtypeConfig(compute=torch.bfloat16))
     core = wrapper.model
     quantized = {name: module for name, module in core.named_modules() if isinstance(module, TorchLinear)}
     if len(quantized) != 112 or len(core.model.layers) != 16:
@@ -60,7 +60,7 @@ def weight_replay_model(checkpoint: Path, *, hardware_forward: bool = False):
             from .w4a_hardware_forward import HardwareForward
 
             runtime = GPTQModel.load(str(checkpoint), backend=BACKEND.GPTQ_W4A_NVFP4,
-                                    device="cuda:0", dtype=torch.bfloat16).model.eval()
+                                    device="cuda:0", dtypes=DtypeConfig(compute=torch.bfloat16)).model.eval()
             hardware = HardwareForward(core, runtime, weight_modules)
             if hardware.sync_weights() != 0:
                 raise AssertionError("Initial hardware codes differ from the saved checkpoint")
@@ -77,7 +77,7 @@ def trace_first_layer(checkpoint: Path, calibration: Path, output: Path, sequenc
     """Locate the first differing operand using the same held-out input IDs."""
     from safetensors.torch import save_file
 
-    from gptqmodel import BACKEND, GPTQModel
+    from gptqmodel import BACKEND, DtypeConfig, GPTQModel
     from gptqmodel.nn_modules.qlinear.w4a_activation import W4AActivation
     from gptqmodel.utils.loading import load_tokenizer
 
@@ -138,7 +138,7 @@ def trace_first_layer(checkpoint: Path, calibration: Path, output: Path, sequenc
         return tensors
 
     core = GPTQModel.load(str(checkpoint), backend=BACKEND.GPTQ_W4A_NVFP4,
-                         device="cuda:0", dtype=torch.bfloat16).model.eval()
+                         device="cuda:0", dtypes=DtypeConfig(compute=torch.bfloat16)).model.eval()
     runtime = capture(core)
     del core
     gc.collect()

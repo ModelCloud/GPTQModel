@@ -7,7 +7,7 @@
 import pytest
 import torch
 
-from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, QuantizeConfig, QuantizeEmbed
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, QuantizeConfig, QuantizeEmbed
 from gptqmodel.looper.gptq_processor import GPTQProcessor
 from gptqmodel.models import base
 from gptqmodel.quantization.config import NormConfig, RTNConfig
@@ -29,7 +29,7 @@ def source(tmp_path):
 
 def _load(source, dynamic=None, rotation=None, config=QuantizeConfig):
     return GPTQModel.load(
-        str(source[0]), backend=BACKEND.TORCH, dtype=torch.float16,
+        str(source[0]), backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16),
         quant=config(
             bits=8, group_size=32, device="cpu", offload_to_disk=False,
             dynamic=dynamic, rotation=rotation,
@@ -68,7 +68,7 @@ def test_unrotated_empty_run_can_quantize_endpoints(source, tmp_path, entry, mod
     assert any(name.endswith(".qweight") for name in model.model.state_dict())
     output = tmp_path / "output"
     model.save(str(output))
-    reloaded = GPTQModel.load(str(output), backend=BACKEND.TORCH, device="cpu", dtype=torch.float16)
+    reloaded = GPTQModel.load(str(output), backend=BACKEND.TORCH, device="cpu", dtypes=DtypeConfig(compute=torch.float16))
     tokens = torch.tensor([source[1][0]["input_ids"]])
     torch.testing.assert_close(reloaded.model(tokens).logits, model.model(tokens).logits, rtol=1e-5, atol=1e-6)
 
@@ -133,7 +133,7 @@ def test_partial_exclusion_preserves_packed_checkpoint(source, tmp_path):
     assert packed and all("self_attn" in name for name in packed)
     output = tmp_path / "output"
     model.save(str(output))
-    reloaded = GPTQModel.load(str(output), backend=BACKEND.TORCH, device="cpu", dtype=torch.float16)
+    reloaded = GPTQModel.load(str(output), backend=BACKEND.TORCH, device="cpu", dtypes=DtypeConfig(compute=torch.float16))
     for name, tensor in packed.items():
         torch.testing.assert_close(reloaded.model.state_dict()[name], tensor, rtol=0, atol=0)
     tokens = torch.tensor([source[1][0]["input_ids"]])

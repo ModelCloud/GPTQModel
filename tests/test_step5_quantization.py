@@ -19,7 +19,7 @@ from safetensors.torch import load_file, save_file
 from tokenizers import Tokenizer
 from tokenizers.models import WordLevel
 
-from gptqmodel import BACKEND, CalibrationConfig, EagerAttn, GPTQModel
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, EagerAttn, GPTQModel
 from gptqmodel.models.ports.step5 import (
     Step5Config,
     Step5ForCausalLM,
@@ -278,7 +278,7 @@ def test_step5_text_quantization_round_trip_preserves_exclusions_and_mtp(
     wrapper = GPTQModel.load(
         str(source),
         quant=quantize_config,
-        dtype=torch.float16,
+        dtypes=DtypeConfig(compute=torch.float16),
         backend=backend,
         attn=EagerAttn(),
     )
@@ -350,7 +350,7 @@ def test_step5_text_quantization_round_trip_preserves_exclusions_and_mtp(
         str(destination),
         backend=backend,
         device="cpu",
-        dtype=torch.float16,
+        dtypes=DtypeConfig(compute=torch.float16),
     )
     reloaded_packed = _packed_modules(reloaded.model)
     assert set(reloaded_packed) == expected
@@ -401,7 +401,7 @@ def test_step5_text_quantization_round_trip_preserves_exclusions_and_mtp(
         ]
         (legacy / "config.json").write_text(json.dumps(config))
         legacy_model = GPTQModel.load(
-            str(legacy), backend=backend, device="cpu", dtype=torch.float16
+            str(legacy), backend=backend, device="cpu", dtypes=DtypeConfig(compute=torch.float16)
         )
         assert set(_packed_modules(legacy_model.model)) == expected
         with torch.inference_mode():
@@ -423,7 +423,7 @@ def test_step5_multimodal_quantization_preserves_vision_projector_and_mtp(
             offload_to_disk=False,
             fallback=None,
         ),
-        dtype=torch.float16,
+        dtypes=DtypeConfig(compute=torch.float16),
         backend=BACKEND.TORCH,
         attn=EagerAttn(),
     )
@@ -483,7 +483,7 @@ def test_step5_multimodal_quantization_preserves_vision_projector_and_mtp(
         str(destination),
         backend=BACKEND.TORCH,
         device="cpu",
-        dtype=torch.float16,
+        dtypes=DtypeConfig(compute=torch.float16),
     )
     assert set(_packed_modules(reloaded.model)) == expected
     _assert_excluded(reloaded.model, excluded)

@@ -42,17 +42,18 @@ from pathlib import Path
 
 import pcre
 
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import torch
 from datashoal.hf_compat import load_dataset
 
-from gptqmodel import CalibrationConfig, GPTQModel, HubConfig
+from gptqmodel import CalibrationConfig, DtypeConfig, GPTQModel, HubConfig
 from gptqmodel.quantization.config import (
     FORMAT,
     GPTQConfig,
-    RTNConfig,
     RPTQConfig,
+    RTNConfig,
 )
 from gptqmodel.utils.backend import BACKEND
 from gptqmodel_torch.tokenization._framework import load_tokenizer
@@ -188,7 +189,7 @@ def quantize(name, args, calibration, output_dir):
     started = time.perf_counter()
     torch.cuda.reset_peak_memory_stats(args.device)
     model = GPTQModel.load(
-        args.model, quant=qcfg, dtype=torch.float16, hub=HubConfig(offline=args.local_files_only)
+        args.model, quant=qcfg, dtypes=DtypeConfig.from_compute(torch.float16), hub=HubConfig(offline=args.local_files_only)
     )
     model.quantize(
         CalibrationConfig(dataset=calibration, batch_size=args.batch_size),
@@ -208,7 +209,7 @@ def evaluate(name, checkpoint, args, eval_chunks):
     model = GPTQModel.load(
         str(checkpoint),
         backend=_backend(name),
-        dtype=torch.float16,
+        dtypes=DtypeConfig.from_compute(torch.float16),
         device=args.device,
     )
     score = perplexity(model.model, eval_chunks, args.device)
@@ -264,7 +265,7 @@ def main():
             model = GPTQModel.load(
                 args.model,
                 device=args.device,
-                dtype=torch.float16,
+                dtypes=DtypeConfig.from_compute(torch.float16),
                 hub=HubConfig(offline=args.local_files_only),
             )
             score = perplexity(model.model, eval_chunks, args.device)

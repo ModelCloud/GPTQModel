@@ -11,7 +11,7 @@ import pytest
 import torch
 from safetensors import safe_open
 
-from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel
 from gptqmodel.nn_modules.qlinear.aaac import AAACLinear
 from gptqmodel.quantization.config import AAACConfig
 
@@ -67,7 +67,7 @@ def test_aaac_tiny_model_quantize_save_reload(tmp_path, device, mixed_layouts, m
         device=device,
         dynamic=dynamic,
     )
-    model = GPTQModel.load(str(source_dir), quant=qcfg, dtype=torch.bfloat16)
+    model = GPTQModel.load(str(source_dir), quant=qcfg, dtypes=DtypeConfig(compute=torch.bfloat16))
     if mixed_layouts:
         from gptqmodel.quantization.aaac import AAAC
 
@@ -114,7 +114,7 @@ def test_aaac_tiny_model_quantize_save_reload(tmp_path, device, mixed_layouts, m
     assert quantization["scale_type"] == ("fp16" if mixed_layouts else "e4m3fn")
     assert quantization["layout_version"] == "aaac-v1"
 
-    reloaded = GPTQModel.load(str(output_dir), dtype=torch.bfloat16, device=device)
+    reloaded = GPTQModel.load(str(output_dir), dtypes=DtypeConfig(compute=torch.bfloat16), device=device)
     modules = {
         name: module
         for name, module in reloaded.model.named_modules()

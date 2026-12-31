@@ -9,7 +9,7 @@ import torch
 from tokenizers import Tokenizer, models, pre_tokenizers
 from transformers import PreTrainedTokenizerFast, Qwen3Config, Qwen3ForCausalLM
 
-from gptqmodel import CalibrationConfig, GPTQModel, NormConfig
+from gptqmodel import CalibrationConfig, DtypeConfig, GPTQModel, NormConfig
 from gptqmodel.models.ports.internlm.configuration_internlm import InternLMConfig
 from gptqmodel.models.ports.internlm.modeling_internlm import InternLMForCausalLM
 from gptqmodel.models.ports.native.gpt2.configuration_gpt2 import GPT2Config
@@ -56,7 +56,7 @@ def packed_student(tmp_path_factory):
                            eos_token="[EOS]", unk_token="[UNK]").save_pretrained(source)
     model = GPTQModel.load(str(source), quant=QuantizeConfig(bits=4, group_size=16, desc_act=False,
                           device="cpu", format=FORMAT.GPTQ_V2, offload_to_disk=False, pack_impl="original"),
-                          backend=BACKEND.TORCH, dtype=torch.float16)
+                          backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16))
     model.quantize(
         CalibrationConfig(dataset=CALIBRATION, min_length=1),
         backend=BACKEND.TORCH,
@@ -66,7 +66,7 @@ def packed_student(tmp_path_factory):
 
 
 def student(path, *, trust=False, dtype=torch.float16):
-    loaded = GPTQModel.load(str(path), backend=BACKEND.TORCH, device="cpu", dtype=dtype)
+    loaded = GPTQModel.load(str(path), backend=BACKEND.TORCH, device="cpu", dtypes=DtypeConfig(compute=dtype))
     # Exercise the existing consumer policy flag, not a new per-teacher switch.
     loaded.trust_remote_code = trust
     assert sum(isinstance(module, TorchLinear) for module in loaded.model.modules()) == 7

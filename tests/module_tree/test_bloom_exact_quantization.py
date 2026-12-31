@@ -4,7 +4,7 @@
 import pytest
 import torch
 
-from gptqmodel import BACKEND, GPTQModel
+from gptqmodel import BACKEND, DtypeConfig, GPTQModel
 from gptqmodel.models.ports.native.bloom.configuration_bloom import BloomConfig
 from gptqmodel.models.ports.native.bloom.modeling_bloom import BloomForCausalLM
 from gptqmodel.nn_modules.qlinear.torch import TorchLinear
@@ -25,7 +25,7 @@ def test_bloom_tensor_parallel_partial_sums_have_explicit_plan_and_roundtrip(tmp
     save_tokenizer(source)
     config_type, packed_type = (AWQConfig, AwqTorchLinear) if method == "awq" else (GPTQConfig, TorchLinear)
     quantize_config = config_type(bits=4, device="cpu", group_size=32, fallback=None)
-    model = GPTQModel.load(str(source), quant=quantize_config, dtype=torch.float16, backend=BACKEND.TORCH)
+    model = GPTQModel.load(str(source), quant=quantize_config, dtypes=DtypeConfig(compute=torch.float16), backend=BACKEND.TORCH)
     for name in ("self_attn.out", "mlp.down"):
         spec = model.module_plan().find(name)
         assert spec is not None
@@ -47,7 +47,7 @@ def test_bloom_tensor_parallel_partial_sums_have_explicit_plan_and_roundtrip(tmp
     assert torch.isfinite(expected).all()
     output = tmp_path / "packed"
     model.save(str(output))
-    reloaded = GPTQModel.load(str(output), backend=BACKEND.TORCH, device="cpu", dtype=torch.float16)
+    reloaded = GPTQModel.load(str(output), backend=BACKEND.TORCH, device="cpu", dtypes=DtypeConfig(compute=torch.float16))
     with torch.inference_mode():
         actual = reloaded.model(**row, use_cache=False).logits
     torch.testing.assert_close(actual, expected, atol=1e-3, rtol=1e-3)

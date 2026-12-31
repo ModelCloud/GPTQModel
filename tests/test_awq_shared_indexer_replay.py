@@ -25,7 +25,7 @@ import json
 import pytest
 import torch
 
-from gptqmodel import GPTQModel
+from gptqmodel import DtypeConfig, GPTQModel
 from gptqmodel.looper.input_cache import InputCache
 from gptqmodel.quantization.config import FORMAT, AWQConfig, CalibrationConfig
 from gptqmodel.utils.exl3_router_candidates import RECOVERY_GROUP_POLICY_ATTR, RECOVERY_GROUP_POLICY_CONTRACT
@@ -187,7 +187,7 @@ def _load(model_dir):
     return GPTQModel.load(
         str(model_dir),
         quant=_awq_config(),
-        dtype=torch.float32,
+        dtypes=DtypeConfig(compute=torch.float32),
     )
 
 

@@ -15,7 +15,7 @@ from pathlib import Path
 import pytest
 import torch
 
-from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel
 from gptqmodel.quantization.config import MixLLMConfig
 
 
@@ -86,7 +86,7 @@ def _perplexity(model, tokens: torch.Tensor, device: torch.device) -> float:
 
 
 def _dense_score(model_id, eval_tokens):
-    model = GPTQModel.load(model_id, device="cuda", dtype=DTYPE)
+    model = GPTQModel.load(model_id, device="cuda", dtypes=DtypeConfig(compute=DTYPE))
     model.model.to("cuda").eval()
     return _perplexity(model.model, eval_tokens, torch.device("cuda"))
 
@@ -101,7 +101,7 @@ def _score(model_id, calibration, eval_tokens, high_percent):
         offload_to_disk=False,
         device="cuda",
     )
-    model = GPTQModel.load(model_id, quant=qcfg, dtype=DTYPE)
+    model = GPTQModel.load(model_id, quant=qcfg, dtypes=DtypeConfig(compute=DTYPE))
     model.quantize(
         CalibrationConfig(dataset=calibration, batch_size=1, min_length=2),
         backend=BACKEND.MIXLLM_TORCH,

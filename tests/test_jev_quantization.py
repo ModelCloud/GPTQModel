@@ -8,7 +8,7 @@ from safetensors.torch import save_file
 from test_jev_local_port import config
 from test_llama_local_port import save_tokenizer
 
-from gptqmodel import BACKEND, CalibrationConfig, EagerAttn, GPTQModel
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, EagerAttn, GPTQModel
 from gptqmodel.models.definitions.jev import JevQModel
 from gptqmodel.models.ports.jev import JevConfig, JevForDecision
 from gptqmodel.nn_modules.qlinear import BaseQuantLinear
@@ -75,7 +75,7 @@ def test_public_quantize_judge_and_reload(tmp_path, backbone):
         bits=4, group_size=16, device="cpu", offload_to_disk=True, offload_to_disk_path=str(tmp_path / "offload")
     )
     loaded = GPTQModel.load(
-        str(source), quant=quant, backend=BACKEND.TORCH, dtype=torch.float16, attn=EagerAttn()
+        str(source), quant=quant, backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16), attn=EagerAttn()
     )
     assert isinstance(loaded, JevQModel)
     ids = torch.tensor([[3, 5, 7, 9, 5, 7, 5, 3]])
@@ -99,7 +99,7 @@ def test_public_quantize_judge_and_reload(tmp_path, backbone):
     out = tmp_path / "packed"
     loaded.save(str(out))
     restored = GPTQModel.load(
-        str(out), device="cpu", dtype=torch.float16, backend=BACKEND.TORCH, attn=EagerAttn()
+        str(out), device="cpu", dtypes=DtypeConfig(compute=torch.float16), backend=BACKEND.TORCH, attn=EagerAttn()
     )
     with torch.inference_mode():
         second = restored.model(**row).logits

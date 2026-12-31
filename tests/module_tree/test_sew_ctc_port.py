@@ -7,7 +7,7 @@ import json
 import pytest
 import torch
 
-from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, GPTQConfig, GPTQModel, HubConfig
+from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, DtypeConfig, GPTQConfig, GPTQModel, HubConfig
 from gptqmodel.models.definitions.sew import SEWCTCQModel, SEWEncoderQModel
 from gptqmodel.models.local import local_model_loader_for_config
 from gptqmodel.models.module_plan import ModulePlan
@@ -192,7 +192,7 @@ def test_standalone_encoder_features_and_packed_reload(tmp_path, released_names,
         (assets / name).unlink()
 
     assert local_model_loader_for_config(config) is SEWEncoderQModel.loader
-    dense = GPTQModel.load(assets, device="cpu", dtype=torch.float32, backend=BACKEND.TORCH)
+    dense = GPTQModel.load(assets, device="cpu", dtypes=DtypeConfig(compute=torch.float32), backend=BACKEND.TORCH)
     assert type(dense) is SEWEncoderQModel
     assert type(dense.model) is SEWModel
     assert dense.tokenizer is None

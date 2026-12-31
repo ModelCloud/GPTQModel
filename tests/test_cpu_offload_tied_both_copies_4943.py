@@ -26,7 +26,7 @@ import torch
 from safetensors.torch import load_file, save_file
 from transformers import Qwen2Config, Qwen2ForCausalLM
 
-from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel
 from gptqmodel.quantization.config import GPTQConfig
 from tests.tiny_tokenizer import write_tiny_tokenizer
 
@@ -74,7 +74,7 @@ def _build_quantized_tied_checkpoint(root):
         quant=GPTQConfig(bits=4, group_size=_GROUP_SIZE, offload_to_disk=False),
         backend=BACKEND.TORCH,
         device="cpu",
-        dtype=torch.float16,
+        dtypes=DtypeConfig(compute=torch.float16),
     )
     model.quantize(
         CalibrationConfig(dataset=calibration, batch_size=1, min_length=1),
@@ -138,7 +138,7 @@ def _load(checkpoint, device_map):
         str(checkpoint),
         backend=BACKEND.AUTO,
         placement=dict(device_map),
-        dtype=torch.float16,
+        dtypes=DtypeConfig(compute=torch.float16),
     )
 
 

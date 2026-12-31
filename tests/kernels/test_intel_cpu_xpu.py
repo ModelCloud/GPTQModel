@@ -11,7 +11,7 @@ from logbar import LogBar
 from parameterized import parameterized
 from torch import Tensor
 
-from gptqmodel import BACKEND, GPTQModel
+from gptqmodel import BACKEND, DtypeConfig, GPTQModel
 from gptqmodel.nn_modules.qlinear.torch import TorchLinear
 from gptqmodel.nn_modules.qlinear.torch_aten_kernel import TorchAtenLinear
 from gptqmodel.nn_modules.qlinear.torch_fused import TorchFusedLinear
@@ -78,7 +78,7 @@ class TestKernelOutput(unittest.TestCase):
         # `self.forward(...)` below binds unbound, raising
         # `TypeError: forward() missing 1 required positional argument: 'x'`.
         _ensure_model_path_available(self.model_path)
-        self.torch_model = GPTQModel.load(self.model_path, backend=BACKEND.TORCH, device=self.device, dtype=self.dtype)
+        self.torch_model = GPTQModel.load(self.model_path, backend=BACKEND.TORCH, device=self.device, dtypes=DtypeConfig(compute=self.dtype))
         self.x = []
         self.torch_kernel_outs = []
         for dim_0 in self.m:
@@ -110,7 +110,7 @@ class TestKernelOutput(unittest.TestCase):
         (BACKEND.GPTQ_TORCH_ATEN,  r_tolerance, a_tolerance),
     ])
     def test_kernel_output(self, backend: BACKEND, r_tolerance: float, a_tolerance: float):
-        model = GPTQModel.load(self.model_path, backend=backend, device=self.device, dtype=self.dtype)
+        model = GPTQModel.load(self.model_path, backend=backend, device=self.device, dtypes=DtypeConfig(compute=self.dtype))
         log.info(f"device: {self.device} ")
         log.info(f"backend: {backend} ")
         for i in range(len(self.x)):
@@ -166,7 +166,7 @@ class TestTorchFusedAndTorchAtenDevices(unittest.TestCase):
             cls.model_path,
             backend=cls.reference_backend,
             device=cls.reference_device,
-            dtype=cls.dtype,
+            dtypes=DtypeConfig(compute=cls.dtype),
         )
         cls.reference_outputs = [
             cls.forward(reference_model, sample, cls.reference_backend)
@@ -204,7 +204,7 @@ class TestTorchFusedAndTorchAtenDevices(unittest.TestCase):
             self.model_path,
             backend=backend,
             device=device,
-            dtype=self.dtype,
+            dtypes=DtypeConfig(compute=self.dtype),
         )
         failures = []
         for idx, sample in enumerate(self.inputs):

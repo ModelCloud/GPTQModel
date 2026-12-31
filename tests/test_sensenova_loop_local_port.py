@@ -26,7 +26,7 @@ from transformers.models.qwen3_5.modeling_qwen3_5 import (
     Qwen3_5ForConditionalGeneration as NativeQwen3_5ForConditionalGeneration,
 )
 
-from gptqmodel import CalibrationConfig, GPTQModel, RemoteCodeConfig
+from gptqmodel import CalibrationConfig, DtypeConfig, GPTQModel, RemoteCodeConfig
 from gptqmodel.models.definitions.sensenova_loop import SenseNovaLoopQModel
 from gptqmodel.models.local import LocalModelLoader
 from gptqmodel.models.ports.native.qwen2_vl.image_processing_qwen2_vl import Qwen2VLImageProcessor
@@ -549,7 +549,7 @@ def test_public_load_ignores_hostile_auto_map_without_trust_or_bypass(tmp_path, 
     monkeypatch.setattr(builtins, "__import__", deny_checkpoint)
     assert type(load_model_config(tmp_path, trust_remote_code=trust)) is SenseNovaLoopConfig
     assert resolve_trust_remote_code(tmp_path, trust_remote_code=trust) is False
-    loaded = GPTQModel.load(str(tmp_path), remote=RemoteCodeConfig(model=trust, tokenizer=trust), device="cpu", dtype=torch.float32)
+    loaded = GPTQModel.load(str(tmp_path), remote=RemoteCodeConfig(model=trust, tokenizer=trust), device="cpu", dtypes=DtypeConfig(compute=torch.float32))
     assert type(loaded.model) is SenseNovaLoopForConditionalGeneration
     assert loaded.trust_remote_code is False
     assert type(loaded.processor) is Qwen3VLProcessor
@@ -564,7 +564,7 @@ def test_public_awq_quantizes_shared_linears_keeps_routers_and_aux_tensors(tmp_p
     source = tmp_path / "source"
     original, marker = write_checkpoint(source)
     qcfg = AWQConfig(device="cpu", group_size=16, fallback=None)
-    loaded = GPTQModel.load(str(source), quant=qcfg, backend=BACKEND.TORCH, dtype=torch.float16)
+    loaded = GPTQModel.load(str(source), quant=qcfg, backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16))
     calibration = [{"input_ids": torch.tensor([[4, 5, 6, 7, 6, 5, 4, 7, 9, 11]]),
                     "attention_mask": torch.ones(1, 10, dtype=torch.long)}]
     loaded.quantize(CalibrationConfig(dataset=calibration, batch_size=1, min_length=1), backend=BACKEND.TORCH)
@@ -594,7 +594,7 @@ def test_public_awq_quantizes_shared_linears_keeps_routers_and_aux_tensors(tmp_p
     assert all(state[key].dtype == torch.float32 for key in state if ".mhc_" in key)
     torch.testing.assert_close(state["model.language_model.loop_gate.logits"], torch.tensor([0.5, -0.5]))
     assert "mtp.fc.weight" in state
-    reloaded = GPTQModel.load(str(destination), backend=BACKEND.TORCH, dtype=torch.float16, device="cpu")
+    reloaded = GPTQModel.load(str(destination), backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16), device="cpu")
     assert type(reloaded.model) is SenseNovaLoopForConditionalGeneration
     with torch.inference_mode():
         torch.testing.assert_close(reloaded(**calibration[0], use_cache=False).logits, logits, rtol=0, atol=0)

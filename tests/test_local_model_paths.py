@@ -9,7 +9,7 @@ from huggingface_hub.errors import IncompleteSnapshotError
 from safetensors.torch import save_file
 from transformers import AutoModelForCausalLM, GenerationConfig, LlamaConfig, LlamaForCausalLM
 
-from gptqmodel import HubConfig, RemoteCodeConfig, SDPAttn
+from gptqmodel import DtypeConfig, HubConfig, RemoteCodeConfig, SDPAttn
 from gptqmodel.models import GPTQModel, auto, loader
 from gptqmodel.quantization import AutoModuleDecoderConfig, EXL3Config, QuantizeConfig
 from gptqmodel.utils import BACKEND, PROFILE
@@ -245,7 +245,7 @@ def test_gptqmodel_source_load_forwards_dtype_kwarg(monkeypatch):
     result = GPTQModel.load(
         "/tmp/fake-model",
         quant=None,
-        dtype=torch.float16,
+        dtypes=DtypeConfig(compute=torch.float16),
     )
 
     assert result is sentinel
@@ -507,7 +507,7 @@ def test_quantized_load_preserves_explicit_load_options(monkeypatch):
         backend=BACKEND.TORCH,
         device="cpu",
         placement="cpu",
-        dtype=torch.float32,
+        dtypes=DtypeConfig(compute=torch.float32),
         fuse=True,
         hub=HubConfig(revision="abc123"), remote=RemoteCodeConfig(tokenizer=True),
     )
@@ -648,7 +648,7 @@ def test_quantized_load_forwards_dtype_and_adapter(monkeypatch):
     result = GPTQModel.load(
         "/tmp/fake-model",
         adapter=selected,
-        dtype=torch.bfloat16,
+        dtypes=DtypeConfig(compute=torch.bfloat16),
     )
 
     assert result is sentinel

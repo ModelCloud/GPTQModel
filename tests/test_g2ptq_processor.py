@@ -773,7 +773,7 @@ def test_g2ptq_end_to_end_quantizes_and_runs(desc_act, act_group_aware):
     import tempfile
 
     from gptqmodel import BACKEND as RUNTIME_BACKEND
-    from gptqmodel import CalibrationConfig, GPTQModel
+    from gptqmodel import CalibrationConfig, DtypeConfig, GPTQModel
 
     directory = tempfile.mkdtemp(prefix="g2ptq-test-")
     rows = _tiny_llama_fixture(directory)
@@ -795,7 +795,7 @@ def test_g2ptq_end_to_end_quantizes_and_runs(desc_act, act_group_aware):
             act_group_aware=act_group_aware,
             g2ptq=G2PTQConfig(num_groups=2, alpha_mse=0.05),
         )
-        qm = GPTQModel.load(directory, quant=qcfg, dtype=torch.bfloat16)
+        qm = GPTQModel.load(directory, quant=qcfg, dtypes=DtypeConfig(compute=torch.bfloat16))
         qm.quantize(
             CalibrationConfig(dataset=rows, batch_size=1, min_length=1),
             backend=RUNTIME_BACKEND.GPTQ_TORCH,
@@ -822,7 +822,7 @@ def test_g2ptq_default_last_block_uses_the_kl_trust_alpha():
     import tempfile
 
     from gptqmodel import BACKEND as RUNTIME_BACKEND
-    from gptqmodel import CalibrationConfig, GPTQModel
+    from gptqmodel import CalibrationConfig, DtypeConfig, GPTQModel
 
     directory = tempfile.mkdtemp(prefix="g2ptq-last-block-test-")
     rows = _tiny_llama_fixture(directory)
@@ -842,7 +842,7 @@ def test_g2ptq_default_last_block_uses_the_kl_trust_alpha():
             device="cuda:0",
             g2ptq=G2PTQConfig(num_groups=2, alpha_mse=0.05, alpha_kl=0.1),
         )
-        qm = GPTQModel.load(directory, quant=qcfg, dtype=torch.bfloat16)
+        qm = GPTQModel.load(directory, quant=qcfg, dtypes=DtypeConfig(compute=torch.bfloat16))
         qm.quantize(
             CalibrationConfig(dataset=rows, batch_size=1, min_length=1),
             backend=RUNTIME_BACKEND.GPTQ_TORCH,
@@ -863,7 +863,7 @@ def test_g2ptq_quantizes_the_output_head_with_the_kl_objective():
     import tempfile
 
     from gptqmodel import BACKEND as RUNTIME_BACKEND
-    from gptqmodel import CalibrationConfig, GPTQModel
+    from gptqmodel import CalibrationConfig, DtypeConfig, GPTQModel
 
     directory = tempfile.mkdtemp(prefix="g2ptq-head-test-")
     rows = _tiny_llama_fixture(directory)
@@ -884,7 +884,7 @@ def test_g2ptq_quantizes_the_output_head_with_the_kl_objective():
             lm_head=True,
             g2ptq=G2PTQConfig(num_groups=2, alpha_mse=0.05, alpha_kl=0.1),
         )
-        qm = GPTQModel.load(directory, quant=qcfg, dtype=torch.bfloat16)
+        qm = GPTQModel.load(directory, quant=qcfg, dtypes=DtypeConfig(compute=torch.bfloat16))
         qm.quantize(
             CalibrationConfig(dataset=rows, batch_size=1, min_length=1),
             backend=RUNTIME_BACKEND.GPTQ_TORCH,
@@ -919,7 +919,7 @@ def test_g2ptq_requantizes_both_embedding_endpoints(tmp_path):
         pytest.skip("G2PTQ end-to-end requires a CUDA device")
 
     from gptqmodel import BACKEND as RUNTIME_BACKEND
-    from gptqmodel import CalibrationConfig, GPTQModel
+    from gptqmodel import CalibrationConfig, DtypeConfig, GPTQModel
     from gptqmodel.nn_modules.qlinear import BaseQuantLinear
 
     source = tmp_path / "source"
@@ -932,7 +932,7 @@ def test_g2ptq_requantizes_both_embedding_endpoints(tmp_path):
         device="cuda:0",
         g2ptq=G2PTQConfig(num_groups=2, alpha_mse=0.05, alpha_kl=0.1),
     )
-    qm = GPTQModel.load(str(source), quant=qcfg, dtype=torch.bfloat16)
+    qm = GPTQModel.load(str(source), quant=qcfg, dtypes=DtypeConfig(compute=torch.bfloat16))
     calibration = CalibrationConfig(dataset=rows, batch_size=1, min_length=1)
     qm.quantize(calibration, backend=RUNTIME_BACKEND.GPTQ_TORCH)
 
@@ -976,7 +976,7 @@ def test_g2ptq_checkpoint_round_trips_through_save_and_reload(tmp_path):
         pytest.skip("G2PTQ end-to-end requires a CUDA device")
 
     from gptqmodel import BACKEND as RUNTIME_BACKEND
-    from gptqmodel import CalibrationConfig, GPTQModel
+    from gptqmodel import CalibrationConfig, DtypeConfig, GPTQModel
 
     source = tmp_path / "source"
     source.mkdir()
@@ -989,7 +989,7 @@ def test_g2ptq_checkpoint_round_trips_through_save_and_reload(tmp_path):
         lm_head=True,
         g2ptq=G2PTQConfig(num_groups=2, alpha_mse=0.05, alpha_kl=0.1),
     )
-    qm = GPTQModel.load(str(source), quant=qcfg, dtype=torch.bfloat16)
+    qm = GPTQModel.load(str(source), quant=qcfg, dtypes=DtypeConfig(compute=torch.bfloat16))
     qm.quantize(
         CalibrationConfig(dataset=rows, batch_size=1, min_length=1),
         backend=RUNTIME_BACKEND.GPTQ_TORCH,
@@ -1007,7 +1007,7 @@ def test_g2ptq_checkpoint_round_trips_through_save_and_reload(tmp_path):
 
     restored = GPTQModel.load(
         str(packed), backend=RUNTIME_BACKEND.GPTQ_TORCH, device="cuda:0",
-        dtype=torch.bfloat16,
+        dtypes=DtypeConfig(compute=torch.bfloat16),
     )
     restored.model.to("cuda:0")
     restored_g2ptq = restored.quantize_config.g2ptq
@@ -1023,7 +1023,7 @@ def test_g2ptq_checkpoint_round_trips_through_save_and_reload(tmp_path):
 
     # The default backend may pick a different kernel than the one used for the
     # reference pass, so allow kernel-level bf16 drift but no gross corruption.
-    default = GPTQModel.load(str(packed), device="cuda:0", dtype=torch.bfloat16)
+    default = GPTQModel.load(str(packed), device="cuda:0", dtypes=DtypeConfig(compute=torch.bfloat16))
     default.model.to("cuda:0")
     with torch.inference_mode():
         default_logits = default.model(input_ids=inputs, use_cache=False).logits.float()

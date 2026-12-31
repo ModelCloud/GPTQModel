@@ -555,7 +555,7 @@ def test_awq_real_consumer_scales_and_quantizes_every_linear_and_retries(layout,
 
 @pytest.mark.parametrize("moe", [False, "hybrid", "moe_dense_only"])
 def test_public_awq_scaled_quantization_pack_media_and_safetensors_reload(tokenizer_assets, moe):
-    from gptqmodel import BACKEND, GPTQModel
+    from gptqmodel import BACKEND, DtypeConfig, GPTQModel
     from gptqmodel.models.ports.interns1.tokenization_interns1 import InternS1Tokenizer
     from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
 
@@ -570,7 +570,7 @@ def test_public_awq_scaled_quantization_pack_media_and_safetensors_reload(tokeni
     model.save(tokenizer_assets)
     qcfg = AWQConfig(device="cpu", group_size=16, fallback=None, offload_to_disk=False)
     wrapper = GPTQModel.load(str(tokenizer_assets), quant=qcfg, backend=BACKEND.TORCH,
-                            dtype=torch.float16)
+                            dtypes=DtypeConfig(compute=torch.float16))
     samples = ["A scientific test about atoms and molecules.", "Proteins contain many different amino acids."]
     wrapper.quantize(
         CalibrationConfig(dataset=samples, batch_size=1, min_length=1),
@@ -588,7 +588,7 @@ def test_public_awq_scaled_quantization_pack_media_and_safetensors_reload(tokeni
     saved = tokenizer_assets / "quantized"
     wrapper.save(str(saved))
     assert list(saved.glob("*.safetensors")) and not list(saved.glob("*.bin"))
-    loaded = GPTQModel.load(str(saved), backend=BACKEND.TORCH, device="cpu", dtype=torch.float16)
+    loaded = GPTQModel.load(str(saved), backend=BACKEND.TORCH, device="cpu", dtypes=DtypeConfig(compute=torch.float16))
     assert sum(isinstance(module, AwqTorchLinear) for module in loaded.model.modules()) == expected_count
     assert loaded.processor.tokenizer is loaded.tokenizer.tokenizer
     restored_inputs = loaded.processor(text="<IMG_CONTEXT> science", images=Image.new("RGB", (8, 8), color=(55, 77, 99)),
@@ -604,7 +604,7 @@ def test_public_awq_scaled_quantization_pack_media_and_safetensors_reload(tokeni
         torch.testing.assert_close(wrapper.model(**inputs, use_cache=False).logits, expected, rtol=0, atol=0)
     again_path = tokenizer_assets / "quantized_again"
     loaded.save(str(again_path))
-    again = GPTQModel.load(str(again_path), backend=BACKEND.TORCH, device="cpu", dtype=torch.float16)
+    again = GPTQModel.load(str(again_path), backend=BACKEND.TORCH, device="cpu", dtypes=DtypeConfig(compute=torch.float16))
     for key, value in loaded.model.state_dict().items():
         torch.testing.assert_close(again.model.state_dict()[key], value, rtol=0, atol=0)
     with torch.inference_mode():
@@ -612,7 +612,7 @@ def test_public_awq_scaled_quantization_pack_media_and_safetensors_reload(tokeni
 
 
 def test_public_awq_routed_gate_up_searches_moe_root_with_unrouted_experts(tokenizer_assets, monkeypatch):
-    from gptqmodel import BACKEND, GPTQModel
+    from gptqmodel import BACKEND, DtypeConfig, GPTQModel
     from gptqmodel.models.ports.interns1.tokenization_interns1 import InternS1Tokenizer
     from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
 
@@ -627,7 +627,7 @@ def test_public_awq_routed_gate_up_searches_moe_root_with_unrouted_experts(token
     model = InternS1ForConditionalGeneration.build(config).eval()
     model.save(tokenizer_assets)
     wrapper = GPTQModel.load(str(tokenizer_assets), quant=AWQConfig(device="cpu", group_size=16, offload_to_disk=False),
-                             backend=BACKEND.TORCH, dtype=torch.float16)
+                             backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16))
     planner = wrapper.awq_get_modules_for_scaling
     planned = {}
 
@@ -662,6 +662,6 @@ def test_public_awq_routed_gate_up_searches_moe_root_with_unrouted_experts(token
     assert torch.isfinite(expected).all()
     saved = tokenizer_assets / "quantized"
     wrapper.save(str(saved))
-    loaded = GPTQModel.load(str(saved), backend=BACKEND.TORCH, device="cpu", dtype=torch.float16)
+    loaded = GPTQModel.load(str(saved), backend=BACKEND.TORCH, device="cpu", dtypes=DtypeConfig(compute=torch.float16))
     with torch.inference_mode():
         torch.testing.assert_close(loaded.model(input_ids=ids, use_cache=False).logits, expected, atol=2e-4, rtol=2e-3)

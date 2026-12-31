@@ -7,7 +7,7 @@ import json
 import pytest
 import torch
 
-from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, GPTQConfig, GPTQModel, HubConfig
+from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, DtypeConfig, GPTQConfig, GPTQModel, HubConfig
 from gptqmodel.models.definitions.trocr_vision import TrOCRVisionQModel
 from gptqmodel.models.local import local_model_loader_for_config
 from gptqmodel.models.module_plan import ModulePlan
@@ -163,7 +163,7 @@ def test_trocr_nested_processor_asset_selection(tmp_path, monkeypatch):
     assert sub(images=_image(), return_tensors="pt").pixel_values.shape[-2:] == (24, 24)
     assert calls[0] == (str(tmp_path), selected.name, "revision-example", True, "fixture-credential")
     assert sub.tokenizer.encode("text") == direct.tokenizer.encode("text") != root.tokenizer.encode("text")
-    wrapped = GPTQModel.load(str(tmp_path), hub=HubConfig(subfolder=selected.name, revision=options["revision"], offline=True), auth=options["auth"], device="cpu", dtype=torch.float32)
+    wrapped = GPTQModel.load(str(tmp_path), hub=HubConfig(subfolder=selected.name, revision=options["revision"], offline=True), auth=options["auth"], device="cpu", dtypes=DtypeConfig(compute=torch.float32))
     assert wrapped.processor.tokenizer.encode("text") == direct.tokenizer.encode("text")
     torch.testing.assert_close(wrapped.processor(images=_image(), return_tensors="pt").pixel_values,
                                direct(images=_image(), return_tensors="pt").pixel_values, atol=0, rtol=0)
@@ -174,7 +174,7 @@ def test_image_calibration_pack_save_reload(tmp_path, quant_config):
     source = tmp_path / "source"
     _save_fixture(source, 24)
     quant = quant_config(bits=4, group_size=16, device="cpu", fallback=None, offload_to_disk=True)
-    wrapper = GPTQModel.load(str(source), quant=quant, dtype=torch.bfloat16, hub=HubConfig(offline=True))
+    wrapper = GPTQModel.load(str(source), quant=quant, dtypes=DtypeConfig(compute=torch.bfloat16), hub=HubConfig(offline=True))
     rows = [wrapper.processor(images=_image(), return_tensors="pt",
                               text=value) for value in ("hello world", "some random words")]
     wrapper.quantize(CalibrationConfig(dataset=rows, batch_size=1, min_length=1), backend=BACKEND.TORCH)

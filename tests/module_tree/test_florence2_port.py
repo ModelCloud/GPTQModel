@@ -9,7 +9,7 @@ import pytest
 import torch
 from tokenizers import Tokenizer, models, pre_tokenizers
 
-from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, GPTQConfig, GPTQModel, HubConfig
+from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, DtypeConfig, GPTQConfig, GPTQModel, HubConfig
 from gptqmodel.models.definitions.florence2 import Florence2QModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.florence2 import Florence2Config, Florence2ForConditionalGeneration
@@ -143,7 +143,7 @@ def test_nested_processor_resolves_selected_image_and_tokenizer(source, tmp_path
 def test_released_key_aliases_quantize_save_reload(source, tmp_path, config_class):
     root, dense = source
     quant = config_class(bits=4, group_size=32, device="cpu", fallback=None, offload_to_disk=True)
-    wrapper = GPTQModel.load(root, quant=quant, dtype=torch.bfloat16, backend=BACKEND.TORCH, hub=HubConfig(offline=True))
+    wrapper = GPTQModel.load(root, quant=quant, dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH, hub=HubConfig(offline=True))
     image = torch.arange(3 * 16 * 20).remainder(256).reshape(3, 16, 20).to(torch.uint8)
     row = dict(wrapper.processor(images=image, text="<CAPTION>"))
     if config_class is GPTQConfig:
@@ -153,7 +153,7 @@ def test_released_key_aliases_quantize_save_reload(source, tmp_path, config_clas
     wrapper.quantize(CalibrationConfig(dataset=[row], batch_size=1, min_length=1), backend=BACKEND.TORCH)
     dst = tmp_path / "packed"
     wrapper.save(dst)
-    reloaded = GPTQModel.load(dst, device="cpu", dtype=torch.bfloat16, backend=BACKEND.TORCH, hub=HubConfig(offline=True))
+    reloaded = GPTQModel.load(dst, device="cpu", dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH, hub=HubConfig(offline=True))
     assert sum(hasattr(module, "qweight") for module in reloaded.model.modules()) == 10
     expected = dense.model.vision_tower.patch_projections[0].proj.weight.bfloat16()
     torch.testing.assert_close(reloaded.model.model.vision_tower.patch_projections[0].proj.weight, expected, rtol=0, atol=0)

@@ -285,7 +285,7 @@ def test_cached_prefill_with_single_left_padding_token(full_attention_layers):
     ],
 )
 def test_offloaded_leaf_matches_resident_prefill_and_decode(tmp_path, child_path):
-    from gptqmodel import BACKEND, GPTQModel
+    from gptqmodel import BACKEND, DtypeConfig, GPTQModel
     from gptqmodel.weight_loader import Placement
 
     source = tiny_model(attn_implementation="eager")
@@ -301,7 +301,7 @@ def test_offloaded_leaf_matches_resident_prefill_and_decode(tmp_path, child_path
     loaded = GPTQModel.load(
         str(path),
         backend=BACKEND.TORCH,
-        dtype=torch.float32,
+        dtypes=DtypeConfig(compute=torch.float32),
         placement=Placement({"": "cpu", leaf: "disk>cpu"}, offload_dir=tmp_path / "offload"),
     ).model
     ids = torch.tensor([[1, 5, 7], [11, 6, 4]])
@@ -331,7 +331,7 @@ def test_norm_gate_and_router_keep_fp32_arithmetic_under_autocast(module_name):
 
 
 def test_tied_embedding_checkpoint_reloads_with_one_weight(tmp_path):
-    from gptqmodel import BACKEND, GPTQModel
+    from gptqmodel import BACKEND, DtypeConfig, GPTQModel
     from gptqmodel.weight_loader import safe_open
 
     model = tiny_model(tie_word_embeddings=True)
@@ -344,7 +344,7 @@ def test_tied_embedding_checkpoint_reloads_with_one_weight(tmp_path):
     with safe_open(path / "model.safetensors", framework="pt") as tensors:
         assert "model.token_embedding.weight" in tensors.keys()
         assert "lm_head.weight" not in tensors.keys()
-    loaded = GPTQModel.load(str(path), backend=BACKEND.TORCH, device="cpu", dtype=torch.float32).model
+    loaded = GPTQModel.load(str(path), backend=BACKEND.TORCH, device="cpu", dtypes=DtypeConfig(compute=torch.float32)).model
     assert loaded.get_input_embeddings().weight is loaded.get_output_embeddings().weight
     ids = torch.tensor([[1, 5, 7]])
     with torch.inference_mode():
@@ -420,7 +420,7 @@ def test_released_meta_model_matches_pinned_inventory_and_ignores_mtp():
 
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
 def test_half_precision_load_keeps_router_fp32(tmp_path, dtype):
-    from gptqmodel import BACKEND, GPTQModel
+    from gptqmodel import BACKEND, DtypeConfig, GPTQModel
 
     source = tiny_model()
     router = source.model.layers[1].mlp.router
@@ -430,7 +430,7 @@ def test_half_precision_load_keeps_router_fp32(tmp_path, dtype):
     path = tmp_path / "source"
     source.save(path)
     write_tokenizer(path)
-    wrapper = GPTQModel.load(str(path), backend=BACKEND.TORCH, device="cpu", dtype=dtype)
+    wrapper = GPTQModel.load(str(path), backend=BACKEND.TORCH, device="cpu", dtypes=DtypeConfig(compute=dtype))
     for index in range(1, source.config.layers_hidden):
         layer = wrapper.model.model.layers[index]
         expected = source.model.layers[index].mlp.router
@@ -444,7 +444,7 @@ def test_half_precision_load_keeps_router_fp32(tmp_path, dtype):
 def test_public_gptq_and_plain_awq_roundtrip(tmp_path):
     from safetensors.torch import load_file
 
-    from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
+    from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel
     from gptqmodel.nn_modules.qlinear import BaseQuantLinear
     from gptqmodel.nn_modules.qlinear.torch import TorchLinear
     from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
@@ -496,7 +496,7 @@ def test_public_gptq_and_plain_awq_roundtrip(tmp_path):
             "awq",
         ),
     ]:
-        wrapper = GPTQModel.load(str(path), quant=qcfg, backend=BACKEND.TORCH, dtype=torch.float16)
+        wrapper = GPTQModel.load(str(path), quant=qcfg, backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16))
         if folds is not None:
             for layer in wrapper.model.model.layers:
                 assert wrapper.awq_fold_declarations(layer) == folds
@@ -541,7 +541,7 @@ def test_public_gptq_and_plain_awq_roundtrip(tmp_path):
             assert f"{dense_owner}.weight" in saved_keys
             assert f"{dense_owner}.qweight" not in saved_keys
         reloaded = GPTQModel.load(
-            str(target), backend=BACKEND.TORCH, dtype=torch.float16, device="cpu",
+            str(target), backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16), device="cpu",
         )
         reloaded_packed = {
             name: module
@@ -564,7 +564,7 @@ def test_public_gptq_and_plain_awq_roundtrip(tmp_path):
 def test_direct_query_branch_quantization_roundtrip(tmp_path, method):
     from safetensors.torch import load_file
 
-    from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
+    from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel
     from gptqmodel.nn_modules.qlinear import BaseQuantLinear
     from gptqmodel.nn_modules.qlinear.torch import TorchLinear
     from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
@@ -607,7 +607,7 @@ def test_direct_query_branch_quantization_roundtrip(tmp_path, method):
             offload_to_disk_path=str(tmp_path / "offload"),
         )
         packed_type = AwqTorchLinear
-    wrapper = GPTQModel.load(str(path), quant=qcfg, backend=BACKEND.TORCH, dtype=torch.float16)
+    wrapper = GPTQModel.load(str(path), quant=qcfg, backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16))
     if method == "awq":
         for layer in wrapper.model.model.layers:
             assert wrapper.awq_fold_declarations(layer) == []
@@ -636,7 +636,7 @@ def test_direct_query_branch_quantization_roundtrip(tmp_path, method):
     assert "model.layers.1.self_attn.q.qweight" in saved_keys
     assert "model.layers.1.self_attn.q_a_proj.weight" not in saved_keys
     reloaded = GPTQModel.load(
-        str(saved), backend=BACKEND.TORCH, dtype=torch.float16, device="cpu",
+        str(saved), backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16), device="cpu",
     )
     reloaded_packed = {
         name: module

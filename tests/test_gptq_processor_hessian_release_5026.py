@@ -30,7 +30,7 @@ import pytest
 import torch
 import transformers
 
-from gptqmodel import CalibrationConfig, GPTQModel
+from gptqmodel import CalibrationConfig, DtypeConfig, GPTQModel
 from gptqmodel.looper.gptq_processor import GPTQProcessor
 from gptqmodel.quantization.config import FOEMConfig, GPTAQConfig, GPTQConfig
 from gptqmodel.quantization.foem import FOEM
@@ -146,7 +146,7 @@ def test_no_caller_pins_the_task_hessian_across_quantize(tmp_path, monkeypatch, 
     probe = _install_probe(monkeypatch)
 
     model = GPTQModel.load(
-        str(model_dir), quant=_quantize_config(kind), dtype=torch.float16
+        str(model_dir), quant=_quantize_config(kind), dtypes=DtypeConfig(compute=torch.float16)
     )
     model.quantize(CalibrationConfig(dataset=_rows(), batch_size=1))
 
@@ -180,7 +180,7 @@ def test_failed_quantize_releases_the_hessian(tmp_path, monkeypatch, kind):
     monkeypatch.setattr(quantizer_cls, "quantize", failing_quantize)
 
     model = GPTQModel.load(
-        str(model_dir), quant=_quantize_config(kind), dtype=torch.float16
+        str(model_dir), quant=_quantize_config(kind), dtypes=DtypeConfig(compute=torch.float16)
     )
     with pytest.raises(RuntimeError, match="injected Hessian failure"):
         model.quantize(CalibrationConfig(dataset=_rows(), batch_size=1))

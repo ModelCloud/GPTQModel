@@ -289,14 +289,14 @@ def test_fp32_policy_targets_router_not_mlp_gates(build_model):
 def test_half_precision_load_keeps_router_fp32_and_narrows_mlp_gates(tmp_path, build_model):
     import torch
 
-    from gptqmodel import BACKEND, GPTQModel
+    from gptqmodel import BACKEND, DtypeConfig, GPTQModel
     from tests.test_llama_local_port import save_tokenizer
 
     source = tmp_path / "source"
     build_model().save(source)
     save_tokenizer(source)
 
-    wrapper = GPTQModel.load(str(source), backend=BACKEND.TORCH, device="cpu", dtype=torch.float16)
+    wrapper = GPTQModel.load(str(source), backend=BACKEND.TORCH, device="cpu", dtypes=DtypeConfig(compute=torch.float16))
     parameters = dict(wrapper.model.named_parameters())
     router_weights = [name for name in parameters if name.endswith(".mlp.router.weight")]
     mlp_gates = [

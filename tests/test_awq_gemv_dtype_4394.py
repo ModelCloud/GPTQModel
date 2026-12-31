@@ -18,7 +18,7 @@ from transformers import (
     PreTrainedTokenizerFast,
 )
 
-from gptqmodel import GPTQModel, RemoteCodeConfig
+from gptqmodel import DtypeConfig, GPTQModel, RemoteCodeConfig
 from gptqmodel.models import loader
 from gptqmodel.quantization.config import FORMAT, AWQConfig
 
@@ -90,7 +90,7 @@ def test_awq_gemv_explicit_bf16_is_rejected_before_calibration(tmp_path):
             str(model_path),
             quant=_gemv_config(),
             device="cpu",
-            dtype=torch.bfloat16,
+            dtypes=DtypeConfig(compute=torch.bfloat16),
             remote=RemoteCodeConfig(model=False, tokenizer=False),
         )
 

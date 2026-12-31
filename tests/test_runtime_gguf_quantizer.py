@@ -13,7 +13,7 @@ from __future__ import annotations
 import pytest
 import torch
 
-from gptqmodel import GPTQModel
+from gptqmodel import DtypeConfig, GPTQModel
 from gptqmodel.models.ports.native.bloom import configuration_bloom, modeling_bloom
 from gptqmodel.models.ports.native.falcon import configuration_falcon, modeling_falcon
 from gptqmodel.models.ports.native.gemma2 import configuration_gemma2, modeling_gemma2
@@ -752,7 +752,7 @@ def test_dense_gguf_load_matches_source_model(tmp_path):
     source_state = {key: value.detach().clone() for key, value in model.state_dict().items()}
     path = _write_tiny_llama_gguf(tmp_path / "tiny.gguf", model)
 
-    loaded = GPTQModel.load(str(path), device="cpu", dtype=torch.float32)
+    loaded = GPTQModel.load(str(path), device="cpu", dtypes=DtypeConfig(compute=torch.float32))
 
     loaded_state = loaded.model.state_dict()
     assert set(loaded_state) == set(source_state)
@@ -773,7 +773,7 @@ def test_dense_gguf_load_matches_source_model(tmp_path):
 
 def _assert_dense_gguf_matches_source(model, path, *, rtol=0.0, atol=0.0):
     source_state = {key: value.detach().clone() for key, value in model.state_dict().items()}
-    loaded = GPTQModel.load(str(path), device="cpu", dtype=torch.float32)
+    loaded = GPTQModel.load(str(path), device="cpu", dtypes=DtypeConfig(compute=torch.float32))
 
     loaded_state = loaded.model.state_dict()
     assert set(loaded_state) == set(source_state)
@@ -959,7 +959,7 @@ def test_dense_gguf_load_uses_package_config_reader(tmp_path, monkeypatch, build
     monkeypatch.setattr(framework_gguf, "load_gguf_checkpoint", reject_framework_reader)
     _, model = builder()
     path = writer(tmp_path / "tiny.gguf", model)
-    GPTQModel.load(str(path), device="cpu", dtype=torch.float32)
+    GPTQModel.load(str(path), device="cpu", dtypes=DtypeConfig(compute=torch.float32))
 
 
 def test_gguf_auto_dtype_resolves_to_float32(tmp_path):

@@ -32,7 +32,7 @@ import torch
 from datashoal.hf_compat import load_dataset
 from huggingface_hub import hf_hub_download
 
-from gptqmodel import CalibrationConfig, GPTQModel, HubConfig
+from gptqmodel import CalibrationConfig, DtypeConfig, GPTQModel, HubConfig
 from gptqmodel.quantization.config import (
     FORMAT,
     FlatQuantConfig,
@@ -164,7 +164,7 @@ def _quantize(
     model = GPTQModel.load(
         args.model,
         quant=quant_config,
-        dtype=torch.float16,
+        dtypes=DtypeConfig.from_compute(torch.float16),
         hub=HubConfig(offline=args.local_files_only),
     )
     model.quantize(
@@ -212,7 +212,7 @@ def _evaluate(
         str(checkpoint),
         backend=BACKEND.GPTQ_TORCH if name == "rtn" else BACKENDS[args.backend],
         device=args.device,
-        dtype=torch.float16,
+        dtypes=DtypeConfig.from_compute(torch.float16),
     )
     ppl = _perplexity(model.model, eval_tokens, args.device, args.eval_seq_len)
     del model
@@ -286,7 +286,7 @@ def main() -> None:
             dense = GPTQModel.load(
                 args.model,
                 device=args.device,
-                dtype=torch.float16,
+                dtypes=DtypeConfig.from_compute(torch.float16),
                 hub=HubConfig(offline=args.local_files_only),
             )
             ppl = _perplexity(dense.model, eval_tokens, args.device, args.eval_seq_len)

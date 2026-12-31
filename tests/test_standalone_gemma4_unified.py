@@ -182,14 +182,14 @@ def _worker(mode, root, device):
         quantize_checkpoint(root / "source", root / "packed", group_size=32)
         model = load_checkpoint(root / "packed", dtype=torch.float16, device=device)
     else:
-        from gptqmodel import BACKEND, EagerAttn, GPTQModel
+        from gptqmodel import BACKEND, DtypeConfig, EagerAttn, GPTQModel
 
         model = GPTQModel.load(
             str(root / "packed"),
             backend=BACKEND.TORCH,
             attn=EagerAttn(),
             device=device,
-            dtype=torch.float16,
+            dtypes=DtypeConfig(compute=torch.float16),
         ).model.eval()
     prompts = []
     results = {}

@@ -11,7 +11,7 @@ from safetensors import safe_open
 from safetensors.torch import save_file
 from transformers import LlamaConfig, LlamaForCausalLM
 
-from gptqmodel import CalibrationConfig, GPTQModel, QuantizeEmbed, ShardConfig
+from gptqmodel import CalibrationConfig, DtypeConfig, GPTQModel, QuantizeEmbed, ShardConfig
 from gptqmodel.models.base import BaseQModel
 from gptqmodel.models.writer import _embedding_module_names_for_save
 from gptqmodel.nn_modules.qlinear.torch import TorchQuantEmbeddings
@@ -297,7 +297,7 @@ def test_requantized_input_embedding_keeps_packed_layout_through_save(
 
 @pytest.mark.parametrize("layout", ["per_layer", "per_layer_with_single_global"])
 def test_dense_shard_layout_round_trip(tiny_dense, tmp_path, layout):
-    wrapper = GPTQModel.load(tiny_dense, device="cpu", dtype=torch.float32)
+    wrapper = GPTQModel.load(tiny_dense, device="cpu", dtypes=DtypeConfig(compute=torch.float32))
     output = tmp_path / "export"
     expected = LlamaForCausalLM.from_pretrained(tiny_dense).state_dict()
     wrapper.save(output, shard=ShardConfig(layout=layout, max_shard_size="8KB"))

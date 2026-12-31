@@ -106,7 +106,7 @@ def test_public_gptqmodel_consumer_uses_real_local_model(tmp_path, monkeypatch, 
     from tokenizers import Tokenizer
     from tokenizers.models import WordLevel
 
-    from gptqmodel import GPTQModel, RemoteCodeConfig
+    from gptqmodel import DtypeConfig, GPTQModel, RemoteCodeConfig
     from gptqmodel.models.ports.runtime import TokenizersBackend
 
     original = tiny_model()
@@ -118,7 +118,7 @@ def test_public_gptqmodel_consumer_uses_real_local_model(tmp_path, monkeypatch, 
     tokenizer = TokenizersBackend(tokenizer_object=Tokenizer(WordLevel(
         {f"t{i}": i for i in range(37)}, unk_token="t0")), unk_token="t0", pad_token="t0")
     tokenizer.save(tmp_path)
-    wrapper = GPTQModel.load(str(tmp_path), device="cpu", dtype=torch.float32, remote=RemoteCodeConfig(model=trust, tokenizer=trust))
+    wrapper = GPTQModel.load(str(tmp_path), device="cpu", dtypes=DtypeConfig(compute=torch.float32), remote=RemoteCodeConfig(model=trust, tokenizer=trust))
     assert isinstance(wrapper, HymbaQModel)
     assert type(wrapper.model) is HymbaForCausalLM
     assert wrapper.module_plan().find("mamba.conv1d").quantize is False

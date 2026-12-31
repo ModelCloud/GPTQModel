@@ -25,7 +25,7 @@ from tokenizers.trainers import WordLevelTrainer
 from transformers import PreTrainedTokenizerFast
 from transformers.models.qwen3_moe.modeling_qwen3_moe import Qwen3MoeConfig, Qwen3MoeForCausalLM
 
-from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, QuantizeConfig
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, QuantizeConfig
 
 
 pytestmark = [pytest.mark.cpu, pytest.mark.slow]
@@ -89,7 +89,7 @@ def _quantize(
         str(model_dir),
         quant=quantize_config,
         backend=BACKEND.TORCH,
-        dtype=torch.float32,
+        dtypes=DtypeConfig(compute=torch.float32),
     )
     if patch_model is not None:
         patch_model(model.model)

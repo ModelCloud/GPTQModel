@@ -15,7 +15,7 @@ from types import SimpleNamespace
 import pytest
 import torch
 
-from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, QuantizeEmbed
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, QuantizeEmbed
 from gptqmodel.models._const import DEVICE
 from gptqmodel.models.base import rehome_quantized_kernel
 from gptqmodel.nn_modules.qlinear import BaseQuantLinear
@@ -192,7 +192,7 @@ def test_requantize_input_embedding_keeps_bf16_and_runs_in_session():
     """A bf16 model keeps a bf16 residual stream and can forward in-session."""
 
     checkpoint = _quantized_checkpoint()
-    model = GPTQModel.load(checkpoint, device="cpu", dtype=torch.bfloat16)
+    model = GPTQModel.load(checkpoint, device="cpu", dtypes=DtypeConfig(compute=torch.bfloat16))
     ids = _requantize_input(model, device="cpu")
 
     embedding = model.get_input_embeddings()
@@ -208,7 +208,7 @@ def test_requantize_input_embedding_keeps_bf16_and_runs_in_session():
 
     saved = str(Path(tempfile.mkdtemp(prefix="requant_embed_5116_r_")) / "requantized")
     model.save(saved)
-    reloaded = GPTQModel.load(saved, device="cpu", dtype=torch.bfloat16)
+    reloaded = GPTQModel.load(saved, device="cpu", dtypes=DtypeConfig(compute=torch.bfloat16))
     with torch.inference_mode():
         reloaded_logits = reloaded.model(input_ids=ids).logits
     assert reloaded_logits.dtype == torch.bfloat16
@@ -482,7 +482,7 @@ def test_requantized_endpoints_can_be_resaved(mode):
     """
 
     checkpoint = _quantized_checkpoint()
-    model = GPTQModel.load(checkpoint, device="cpu", dtype=torch.bfloat16, backend=BACKEND.TORCH)
+    model = GPTQModel.load(checkpoint, device="cpu", dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH)
     dynamic = dict(model.quantize_config.dynamic or {})
     for name in (model.get_input_embeddings_name(), model.get_output_embeddings_name() or model.lm_head):
         dynamic[name] = {"bits": 4, "group_size": 32, "sym": True, "desc_act": False}
@@ -498,13 +498,13 @@ def test_requantized_endpoints_can_be_resaved(mode):
     with torch.inference_mode():
         expected = model.model(input_ids=ids).logits
 
-    reloaded = GPTQModel.load(first, device="cpu", dtype=torch.bfloat16, backend=BACKEND.TORCH)
+    reloaded = GPTQModel.load(first, device="cpu", dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH)
     # The re-save shell used to rebuild dense endpoints and then fail with
     # "does not provide tensors for model.embed_tokens.weight / lm_head.weight".
     second = str(Path(tempfile.mkdtemp(prefix="requant_embed_5116_s2_")) / "second")
     reloaded.save(second)
 
-    again = GPTQModel.load(second, device="cpu", dtype=torch.bfloat16, backend=BACKEND.TORCH)
+    again = GPTQModel.load(second, device="cpu", dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH)
     with torch.inference_mode():
         actual = again.model(input_ids=ids).logits
     assert actual.dtype == torch.bfloat16
@@ -516,7 +516,7 @@ def test_requantize_restores_the_endpoint_device(tmp_path):
     """The requantized endpoint runs on the device the loaded model occupies."""
 
     checkpoint = _quantized_checkpoint()
-    model = GPTQModel.load(checkpoint, placement="cuda:0", dtype=torch.bfloat16)
+    model = GPTQModel.load(checkpoint, placement="cuda:0", dtypes=DtypeConfig(compute=torch.bfloat16))
     rotary_devices = []
 
     def check_rotary_device(module, args):
@@ -543,7 +543,7 @@ def test_requantize_restores_the_endpoint_device(tmp_path):
 
     output = tmp_path / "requantized"
     model.save(output)
-    restored = GPTQModel.load(str(output), placement="cuda:0", dtype=torch.bfloat16)
+    restored = GPTQModel.load(str(output), placement="cuda:0", dtypes=DtypeConfig(compute=torch.bfloat16))
     torch.testing.assert_close(
         restored.get_input_embeddings().state_dict(), embedding.state_dict(), rtol=0, atol=0,
     )

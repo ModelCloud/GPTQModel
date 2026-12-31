@@ -685,13 +685,13 @@ def _worker(mode, root, device):
     elif family in _GLM_VISION:
         model = _glm_vision_packed_reference(root, device, family)
     else:
-        from gptqmodel import BACKEND, EagerAttn, GPTQModel
+        from gptqmodel import BACKEND, DtypeConfig, EagerAttn, GPTQModel
 
         model = GPTQModel.load(
             str(root / "packed"),
             backend=BACKEND.TORCH,
             device=device,
-            dtype=torch.float16,
+            dtypes=DtypeConfig(compute=torch.float16),
             attn=EagerAttn(),
         ).model.eval()
         if calibrate and device == "cpu":
@@ -991,7 +991,7 @@ def _compare_packed(tmp_path, device, *, calibrate=False):
 def production_qwen3_vl(tmp_path_factory, request):
     from safetensors import safe_open
 
-    from gptqmodel import BACKEND, CalibrationConfig, EagerAttn, GPTQModel
+    from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, EagerAttn, GPTQModel
     from gptqmodel.quantization import AWQConfig
 
     root = tmp_path_factory.mktemp("production_qwen3_vl")
@@ -1001,7 +1001,7 @@ def production_qwen3_vl(tmp_path_factory, request):
         str(root / "source"),
         quant=quant,
         backend=BACKEND.TORCH,
-        dtype=torch.float16,
+        dtypes=DtypeConfig(compute=torch.float16),
         attn=EagerAttn(),
     )
     rows = torch.randint(8, 63, (4, 32), generator=torch.Generator().manual_seed(929))

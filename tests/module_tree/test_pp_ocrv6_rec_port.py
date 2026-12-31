@@ -10,7 +10,7 @@ import torch
 from PIL import Image, ImageDraw
 from safetensors import safe_open
 
-from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, GPTQConfig, GPTQModel, HubConfig, SDPAttn
+from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, DtypeConfig, GPTQConfig, GPTQModel, HubConfig, SDPAttn
 from gptqmodel.models.definitions.pp_ocrv6_rec import PPOCRV6SmallRecQModel, PPOCRV6TinyRecQModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.native.auto import NativeForTextRecognition, NativeProcessor
@@ -152,7 +152,7 @@ def test_dense_auto_load_uses_nested_checkpoint_and_character_assets(tmp_path, c
     assert processor.image_processor.character_list == _CHARS
     assert NativeProcessor.load(tmp_path, local_files_only=True).image_processor.character_list[1] == "B"
     attn = {"attn": SDPAttn()} if case is _SMALL else {}
-    wrapper = GPTQModel.load(tmp_path, device="cpu", dtype=torch.float32,
+    wrapper = GPTQModel.load(tmp_path, device="cpu", dtypes=DtypeConfig(compute=torch.float32),
                             hub=HubConfig(offline=True, subfolder=subfolder), **attn)
     assert wrapper.tokenizer is None
     assert wrapper.processor.image_processor.character_list == _CHARS

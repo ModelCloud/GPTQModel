@@ -18,7 +18,7 @@ from transformers import (
     Qwen3ForCausalLM,
 )
 
-from gptqmodel import BACKEND, CalibrationConfig, EagerAttn, GPTQModel, HubConfig, RemoteCodeConfig
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, EagerAttn, GPTQModel, HubConfig, RemoteCodeConfig
 from gptqmodel.models.definitions.qwen3 import Qwen3QModel
 from gptqmodel.models.definitions.qwen3_5_text import Qwen3_5TextQModel
 from gptqmodel.models.local import LocalModelLoader
@@ -229,7 +229,7 @@ def test_public_native_selection_tokenizer_generation_and_reload(tmp_path, monke
         str(path),
         device="cpu",
         backend=BACKEND.TORCH,
-        dtype=torch.float32,
+        dtypes=DtypeConfig(compute=torch.float32),
         remote=RemoteCodeConfig(model=trust, tokenizer=trust),
         attn=EagerAttn(),
     )
@@ -254,7 +254,7 @@ def test_public_native_selection_tokenizer_generation_and_reload(tmp_path, monke
             str(target),
             device="cpu",
             backend=BACKEND.TORCH,
-            dtype=torch.float32,
+            dtypes=DtypeConfig(compute=torch.float32),
             remote=RemoteCodeConfig(model=trust, tokenizer=trust),
             attn=EagerAttn(),
         )
@@ -295,7 +295,7 @@ def test_raw_marin_public_fail_repair_retry_same_checkpoint(tmp_path, monkeypatc
         str(tmp_path),
         device="cpu",
         backend=BACKEND.TORCH,
-        dtype=torch.float32,
+        dtypes=DtypeConfig(compute=torch.float32),
         remote=RemoteCodeConfig(model=trust, tokenizer=trust),
         attn=EagerAttn(),
     )
@@ -316,7 +316,7 @@ def test_public_awq_scaling_pack_infer_two_exact_reloads(tmp_path, family, offlo
         str(tmp_path / "source"),
         quant=qcfg,
         backend=BACKEND.TORCH,
-        dtype=torch.float16,
+        dtypes=DtypeConfig(compute=torch.float16),
         attn=EagerAttn(),
     )
     released = source.state_dict()
@@ -358,7 +358,7 @@ def test_public_awq_scaling_pack_infer_two_exact_reloads(tmp_path, family, offlo
         target = tmp_path / f"quantized-{cycle}"
         loaded.save(str(target))
         loaded = GPTQModel.load(
-            str(target), device="cpu", backend=BACKEND.TORCH, dtype=torch.float16, attn=EagerAttn()
+            str(target), device="cpu", backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16), attn=EagerAttn()
         )
         assert type(loaded.model) is VendoredQwen3ForCausalLM
         assert set(loaded.model.state_dict()) == set(packed)
@@ -532,7 +532,7 @@ def test_subfolder_selection_and_corrupt_safetensors_repair_retry(tmp_path):
         hub=HubConfig(subfolder="nested"),
         device="cpu",
         backend=BACKEND.TORCH,
-        dtype=torch.float32,
+        dtypes=DtypeConfig(compute=torch.float32),
         attn=EagerAttn(),
     )
     assert type(loaded.model) is VendoredQwen3ForCausalLM

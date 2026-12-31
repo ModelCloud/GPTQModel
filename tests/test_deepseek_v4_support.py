@@ -977,7 +977,7 @@ def test_rtn_round_trip_keeps_the_deepseek_v4_final_norm(tmp_path):
     norm at its init value of 1.0, so this test also pins the tensor values.
     """
 
-    from gptqmodel import GPTQModel
+    from gptqmodel import DtypeConfig, GPTQModel
     from gptqmodel.models.loader import _checkpoint_key_converter
     from gptqmodel.quantization.config import FORMAT, CalibrationConfig, RTNConfig
     from gptqmodel.utils.backend import BACKEND
@@ -1010,7 +1010,7 @@ def test_rtn_round_trip_keeps_the_deepseek_v4_final_norm(tmp_path):
     wrapped = GPTQModel.load(
         str(dense_dir),
         quant=RTNConfig(bits=4, group_size=-1, format=FORMAT.GPTQ, device="cpu"),
-        dtype=torch.bfloat16,
+        dtypes=DtypeConfig(compute=torch.bfloat16),
         backend=BACKEND.GPTQ_TORCH,
     )
     wrapped.quantize(
@@ -1033,7 +1033,7 @@ def test_rtn_round_trip_keeps_the_deepseek_v4_final_norm(tmp_path):
     assert torch.equal(saved["model.norm.weight"].float(), expected_norm)
 
     reloaded = GPTQModel.load(
-        str(quantized_dir), dtype=torch.bfloat16, device="cpu", backend=BACKEND.GPTQ_TORCH
+        str(quantized_dir), dtypes=DtypeConfig(compute=torch.bfloat16), device="cpu", backend=BACKEND.GPTQ_TORCH
     )
     loaded_norm = reloaded.model.model.norm.weight.detach().float()
     assert torch.equal(loaded_norm, expected_norm)
@@ -1097,7 +1097,7 @@ def test_default_quantize_keeps_integrated_mtp_tensors_native(tmp_path):
 
     from safetensors.torch import load_file, save_file
 
-    from gptqmodel import GPTQModel
+    from gptqmodel import DtypeConfig, GPTQModel
     from gptqmodel.quantization.config import FORMAT, CalibrationConfig, RTNConfig
     from gptqmodel.utils.backend import BACKEND
     from tests.tiny_remote_models import build_wordlevel_tokenizer
@@ -1119,7 +1119,7 @@ def test_default_quantize_keeps_integrated_mtp_tensors_native(tmp_path):
     wrapped = GPTQModel.load(
         str(dense_dir),
         quant=RTNConfig(bits=4, group_size=-1, format=FORMAT.GPTQ, device="cpu"),
-        dtype=torch.bfloat16,
+        dtypes=DtypeConfig(compute=torch.bfloat16),
         backend=BACKEND.GPTQ_TORCH,
     )
     assert not hasattr(wrapped.model, "mtp")

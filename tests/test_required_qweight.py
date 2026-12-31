@@ -8,7 +8,7 @@ import torch
 from safetensors.torch import load_file, save_file
 from transformers import LlamaConfig, LlamaForCausalLM
 
-from gptqmodel import BACKEND, EagerAttn, GPTQModel, HubConfig, QuantizeConfig
+from gptqmodel import BACKEND, DtypeConfig, EagerAttn, GPTQModel, HubConfig, QuantizeConfig
 from gptqmodel.nn_modules.qlinear.torch import TorchLinear
 from gptqmodel.quantization import FORMAT
 from gptqmodel.utils.model import (
@@ -100,7 +100,7 @@ def _load_checkpoint(path):
         str(path),
         backend=BACKEND.GPTQ_TORCH,
         device="cpu",
-        dtype=torch.float16,
+        dtypes=DtypeConfig(compute=torch.float16),
         attn=EagerAttn(),
         hub=HubConfig(offline=True),
     ).model

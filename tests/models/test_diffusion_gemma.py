@@ -9,7 +9,7 @@ import pytest
 import torch
 from model_test import ModelTest
 
-from gptqmodel import BACKEND, GPTQModel
+from gptqmodel import BACKEND, DtypeConfig, GPTQModel
 from gptqmodel.models.definitions.diffusion_gemma import (
     _DIFFUSION_GEMMA_MASKS,
     DiffusionGemmaQModel,
@@ -188,7 +188,7 @@ def test_quantized_checkpoint_reloads_with_tied_decoder(tmp_path, monkeypatch):
     quantized = GPTQModel.load(
         str(source),
         quant=GPTQConfig(bits=4, group_size=32, device="cpu"),
-        dtype=torch.bfloat16,
+        dtypes=DtypeConfig(compute=torch.bfloat16),
     )
     quantized.quantize(CalibrationConfig(dataset=rows, batch_size=1))
     quantized.save(str(saved))

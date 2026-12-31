@@ -9,7 +9,7 @@ from datashoal import SafeTensors
 from tokenizers import Tokenizer
 from tokenizers.models import WordLevel
 
-from gptqmodel import BACKEND, CalibrationConfig, EagerAttn, GPTQModel
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, EagerAttn, GPTQModel
 from gptqmodel.models.definitions.molmo3 import Molmo3QModel
 from gptqmodel.models.ports.molmo3.configuration_molmo3 import Molmo3Config
 from gptqmodel.models.ports.molmo3.grounding import GroundingState
@@ -170,7 +170,7 @@ def test_molmo3_awq_plain_quantization_packs_the_language_decoder(tmp_path):
 
     quantize_config = AWQConfig(bits=4, group_size=-1, device="cpu", offload_to_disk=False, fallback=None)
     model = GPTQModel.load(
-        str(tmp_path), quant=quantize_config, dtype=torch.float16, backend=BACKEND.AWQ_TORCH, attn=EagerAttn(),
+        str(tmp_path), quant=quantize_config, dtypes=DtypeConfig(compute=torch.float16), backend=BACKEND.AWQ_TORCH, attn=EagerAttn(),
     )
     expected = {
         name for name, module in model.model.named_modules()

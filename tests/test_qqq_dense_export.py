@@ -17,7 +17,7 @@ from safetensors.torch import load_file
 from test_llama_local_port import save_tokenizer
 from transformers import AutoConfig, AutoModelForCausalLM
 
-from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, ShardConfig
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, ShardConfig
 from gptqmodel.nn_modules.qlinear.qqq import QQQTorchLinear
 from gptqmodel.quantization import QQQConfig
 from gptqmodel.utils.model_dequant import dequantize_model, detect_format
@@ -83,7 +83,7 @@ def _quantize(source, group_size, dtype=torch.float16):
         bits=4, group_size=group_size, sym=True, desc_act=False, device="cpu"
     )
     model = GPTQModel.load(
-        str(source), quant=config, dtype=dtype, backend=BACKEND.TORCH
+        str(source), quant=config, dtypes=DtypeConfig(compute=dtype), backend=BACKEND.TORCH
     )
     model.quantize(CalibrationConfig(dataset=CALIBRATION, batch_size=2, min_length=1))
     return model
@@ -171,7 +171,7 @@ def test_qqq_dense_export_preserves_biases_and_dynamic_groups(tmp_path):
         dynamic={"model.layers.0.self_attn.q_proj": {"group_size": -1}},
     )
     model = GPTQModel.load(
-        str(source), quant=config, dtype=torch.float16, backend=BACKEND.TORCH
+        str(source), quant=config, dtypes=DtypeConfig(compute=torch.float16), backend=BACKEND.TORCH
     )
     model.quantize(CalibrationConfig(dataset=CALIBRATION, batch_size=2, min_length=1))
     expected, biases = _kernel_state(model)

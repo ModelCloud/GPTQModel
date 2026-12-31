@@ -6,7 +6,7 @@ from test_llama_local_port import save_tokenizer
 from transformers import AutoConfig, AutoModelForCausalLM
 from transformers.pytorch_utils import Conv1D
 
-from gptqmodel import BACKEND, CalibrationConfig, EagerAttn, GPTQModel
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, EagerAttn, GPTQModel
 from gptqmodel.models.auto import MODEL_MAP
 from gptqmodel.nn_modules.qlinear import BaseQuantLinear
 from gptqmodel.quantization.config import AWQConfig, GPTQConfig
@@ -33,7 +33,7 @@ def test_public_dense_quantize_pack_reload(family, recipe, tmp_path):
     wrapper = GPTQModel.load(
         str(src), quant=recipe(device="cpu", bits=4, group_size=16,
                                             offload_to_disk=True, offload_to_disk_path=str(tmp_path / "offload")),
-        backend=BACKEND.TORCH, dtype=torch.float16, attn=EagerAttn(),
+        backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16), attn=EagerAttn(),
     )
     assert type(wrapper) is MODEL_MAP[family]
     # The saved checkpoint uses the released spellings; resolve them through
@@ -56,7 +56,7 @@ def test_public_dense_quantize_pack_reload(family, recipe, tmp_path):
     assert torch.isfinite(before).all()
     wrapper.save(str(tmp_path / "packed"))
     restored = GPTQModel.load(str(tmp_path / "packed"), backend=BACKEND.TORCH, device="cpu",
-                              dtype=torch.float16, attn=EagerAttn())
+                              dtypes=DtypeConfig(compute=torch.float16), attn=EagerAttn())
     with torch.inference_mode():
         after = restored.model(ids, use_cache=False).logits
     torch.testing.assert_close(after, before, atol=0, rtol=0)

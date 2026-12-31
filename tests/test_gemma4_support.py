@@ -10,7 +10,7 @@ from tokenizers import Tokenizer, models
 from torch import nn
 from transformers import AutoConfig, PreTrainedTokenizerFast
 
-from gptqmodel import BACKEND, GPTQModel, QuantizeConfig
+from gptqmodel import BACKEND, DtypeConfig, GPTQModel, QuantizeConfig
 from gptqmodel.models import auto
 from gptqmodel.models.definitions.gemma4 import Gemma4ForConditionalGenerationGPTQ, Gemma4TextQModel
 from gptqmodel.models.ports.native.diffusion_gemma.configuration_diffusion_gemma import DiffusionGemmaTextConfig
@@ -367,7 +367,7 @@ def test_gemma4_composite_default_offload_quantize_materializes_audio_tower(tmp_
             offload_to_disk=True,
             auto_dtype_cast=AutoDtypeCast.OFF,
         ),
-        dtype=torch.float32,
+        dtypes=DtypeConfig(compute=torch.float32),
     )
     qmodel.quantize(
         CalibrationConfig(
@@ -545,7 +545,7 @@ def _write_tiny_gemma4_multimodal_checkpoint(root, *, unified):
 def test_gemma4_quantized_save_keeps_processor_config(tmp_path, unified):
     """Issue #6185: a quantized Gemma 4 checkpoint keeps the source processor configuration."""
 
-    from gptqmodel import CalibrationConfig, GPTQModel, QuantizeConfig
+    from gptqmodel import CalibrationConfig, DtypeConfig, GPTQModel, QuantizeConfig
 
     source = _write_tiny_gemma4_multimodal_checkpoint(tmp_path / "source", unified=unified)
     source_processor_config = os.path.join(source, "processor_config.json")
@@ -555,7 +555,7 @@ def test_gemma4_quantized_save_keeps_processor_config(tmp_path, unified):
         source,
         quant=QuantizeConfig(bits=4, group_size=16, offload_to_disk=False),
         device="cpu",
-        dtype=torch.float32,
+        dtypes=DtypeConfig(compute=torch.float32),
     )
     texts = [" ".join(f"w{index}" for index in range(4, 16))] * 4
     model.quantize(CalibrationConfig(dataset=texts, batch_size=1))

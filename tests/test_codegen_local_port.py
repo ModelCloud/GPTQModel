@@ -17,7 +17,7 @@ from transformers import CodeGenForCausalLM as NativeCodeGenForCausalLM
 from transformers import PreTrainedTokenizerFast
 from transformers.models.codegen.modeling_codegen import create_sinusoidal_positions
 
-from gptqmodel import GPTQModel, RemoteCodeConfig
+from gptqmodel import DtypeConfig, GPTQModel, RemoteCodeConfig
 from gptqmodel.models.definitions.codegen import CodeGenQModel
 from gptqmodel.models.ports.codegen.configuration_codegen import CodeGenConfig
 from gptqmodel.models.ports.codegen.modeling_codegen import CodeGen2Model, CodeGenForCausalLM
@@ -307,7 +307,7 @@ def test_postconstruction_cast_save_public_reload_and_cast_back(tmp_path, partit
         torch.testing.assert_close(restored(ids, position_ids=positions, use_cache=False).logits,
                                    before, rtol=0, atol=0)
         torch.testing.assert_close(restored.generate(ids, position_ids=positions, max_new_tokens=3, do_sample=False), tokens)
-    public = GPTQModel.load(str(tmp_path), device="cpu", dtype=dtype, remote=RemoteCodeConfig(model=False, tokenizer=False))
+    public = GPTQModel.load(str(tmp_path), device="cpu", dtypes=DtypeConfig(compute=dtype), remote=RemoteCodeConfig(model=False, tokenizer=False))
     with torch.inference_mode():
         torch.testing.assert_close(public.model(ids, position_ids=positions, use_cache=False).logits,
                                    before, rtol=0, atol=0)
@@ -413,7 +413,7 @@ def test_public_load_ignores_checkpoint_python(tmp_path, monkeypatch, partitions
     config = load_model_config(tmp_path, trust_remote_code=trust)
     assert type(config) is CodeGenConfig
     assert resolve_trust_remote_code(tmp_path, trust_remote_code=trust) is False
-    loaded = GPTQModel.load(str(tmp_path), remote=RemoteCodeConfig(model=trust, tokenizer=trust), device="cpu", dtype=torch.float32)
+    loaded = GPTQModel.load(str(tmp_path), remote=RemoteCodeConfig(model=trust, tokenizer=trust), device="cpu", dtypes=DtypeConfig(compute=torch.float32))
     assert type(loaded) is CodeGenQModel
     assert type(loaded.model) is CodeGenForCausalLM
     ids = torch.tensor([[1, 4, 8, 3]])

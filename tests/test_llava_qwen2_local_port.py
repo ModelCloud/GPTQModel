@@ -410,7 +410,7 @@ def test_input_capture_preserves_image_sentinel_but_sanitizes_real_invalid_token
 @pytest.mark.parametrize("trust", [False, True])
 @pytest.mark.parametrize("bypass", [None, "0", "1"])
 def test_public_config_model_tokenizer_and_processor_ignore_hostile_auto_maps(tmp_path, monkeypatch, trust, bypass):
-    from gptqmodel import GPTQModel, RemoteCodeConfig
+    from gptqmodel import DtypeConfig, GPTQModel, RemoteCodeConfig
     from gptqmodel.models.auto import check_and_get_model_definition
     from gptqmodel.utils.loading import load_model_config
     model = _model("clip")
@@ -432,7 +432,7 @@ def test_public_config_model_tokenizer_and_processor_ignore_hostile_auto_maps(tm
         monkeypatch.setenv("GPTQ_BYPASS_SAFETY_CHECKS", bypass)
     assert check_and_get_model_definition(str(tmp_path), trust_remote_code=trust) is LlavaQwen2QModel
     assert type(load_model_config(tmp_path, trust_remote_code=trust)) is LlavaConfig
-    loaded = GPTQModel.load(str(tmp_path), device="cpu", dtype=torch.float32, remote=RemoteCodeConfig(model=trust, tokenizer=trust))
+    loaded = GPTQModel.load(str(tmp_path), device="cpu", dtypes=DtypeConfig(compute=torch.float32), remote=RemoteCodeConfig(model=trust, tokenizer=trust))
     assert type(loaded) is LlavaQwen2QModel
     assert type(loaded.model) is LlavaQwen2ForCausalLM
     assert type(loaded.processor) is LlavaQwen2Processor
@@ -475,7 +475,7 @@ def test_owned_processor_image_chat_ids_pixels_and_save_reload(tmp_path, aspect)
 @pytest.mark.parametrize("tower", ["mobileclip", "clip"])
 @pytest.mark.parametrize("merge", ["flat", "spatial_unpad"])
 def test_public_awq_image_calibration_pack_infer_and_safetensors_reload(tmp_path, tower, merge, monkeypatch):
-    from gptqmodel import BACKEND, GPTQModel
+    from gptqmodel import BACKEND, DtypeConfig, GPTQModel
     from gptqmodel.looper import awq_processor
     from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
     from gptqmodel.quantization.config import AWQConfig
@@ -486,7 +486,7 @@ def test_public_awq_image_calibration_pack_infer_and_safetensors_reload(tmp_path
     model.save(tmp_path)
     _write_tokenizer(tmp_path)
     wrapper = GPTQModel.load(str(tmp_path), quant=AWQConfig(device="cpu", group_size=16, fallback=None),
-                             backend=BACKEND.TORCH, dtype=torch.float16)
+                             backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16))
     size = model.get_vision_tower().image_processor.crop_size["height"]
     conversation = [{"role": "user", "content": [{"type": "image", "image": Image.new("RGB", (size, size), (50, 100, 150))},
                                                  {"type": "text", "text": "4 8 11"}]}]
@@ -531,7 +531,7 @@ def test_public_awq_image_calibration_pack_infer_and_safetensors_reload(tmp_path
     saved = tmp_path / "quantized"
     wrapper.save(str(saved))
     assert list(saved.glob("*.safetensors")) and not list(saved.glob("*.bin"))
-    reloaded = GPTQModel.load(str(saved), backend=BACKEND.TORCH, device="cpu", dtype=torch.float16)
+    reloaded = GPTQModel.load(str(saved), backend=BACKEND.TORCH, device="cpu", dtypes=DtypeConfig(compute=torch.float16))
     assert {name for name, module in reloaded.model.named_modules() if isinstance(module, AwqTorchLinear)} == expected_names
     with torch.inference_mode():
         torch.testing.assert_close(reloaded.model(**batch, use_cache=False).logits, expected, atol=2e-4, rtol=2e-3)

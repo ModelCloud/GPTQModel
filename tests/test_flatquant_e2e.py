@@ -11,7 +11,7 @@ import pytest
 import torch
 from safetensors import safe_open
 
-from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel
 from gptqmodel.looper.flatquant_processor import FlatQuantProcessor
 from gptqmodel.nn_modules.qlinear.flatquant import FlatQuantLinear
 from gptqmodel.quantization import flatquant_codec as codec
@@ -61,7 +61,7 @@ def _calibration():
 def test_flatquant_failed_quantization_releases_packed_replay(tmp_path, monkeypatch):
     source_dir = _tiny_model_dir(tmp_path)
     qcfg = FlatQuantConfig(group_size=8, epochs=0, transform_init="identity", device="cpu")
-    model = GPTQModel.load(str(source_dir), quant=qcfg, dtype=torch.float32)
+    model = GPTQModel.load(str(source_dir), quant=qcfg, dtypes=DtypeConfig(compute=torch.float32))
     process = FlatQuantProcessor.process
     captured = []
 
@@ -96,7 +96,7 @@ def test_flatquant_tiny_model_quantize_save_reload(tmp_path, a_bits):
         offload_to_disk=False,
         device="cpu",
     )
-    model = GPTQModel.load(str(source_dir), quant=qcfg, dtype=torch.float32)
+    model = GPTQModel.load(str(source_dir), quant=qcfg, dtypes=DtypeConfig(compute=torch.float32))
     model.quantize(
         CalibrationConfig(dataset=_calibration(), batch_size=1, min_length=1),
         backend=BACKEND.FLATQUANT_TORCH,
@@ -120,7 +120,7 @@ def test_flatquant_tiny_model_quantize_save_reload(tmp_path, a_bits):
     assert quantization["group_size"] == 8
     assert quantization["layout_version"] == "flatquant-v1"
 
-    reloaded = GPTQModel.load(str(output_dir), dtype=torch.float32, device="cpu")
+    reloaded = GPTQModel.load(str(output_dir), dtypes=DtypeConfig(compute=torch.float32), device="cpu")
     modules = {name: module for name, module in reloaded.model.named_modules() if isinstance(module, FlatQuantLinear)}
     assert modules
     assert {module.bits for module in modules.values()} == {4}
@@ -197,7 +197,7 @@ def test_flatquant_tiny_model_quantize_save_reload(tmp_path, a_bits):
     with torch.inference_mode():
         after = reloaded.model(input_ids).logits.clone()
     torch.testing.assert_close(before, after, rtol=0, atol=0)
-    resaved_model = GPTQModel.load(str(resave_dir), dtype=torch.float32, device="cpu")
+    resaved_model = GPTQModel.load(str(resave_dir), dtypes=DtypeConfig(compute=torch.float32), device="cpu")
     with torch.inference_mode():
         torch.testing.assert_close(resaved_model.model(input_ids).logits, before, rtol=0, atol=0)
 
@@ -209,14 +209,14 @@ def test_flatquant_quantizes_moe_with_unobserved_experts(tmp_path, fallback):
     source = tmp_path / "source"
     _build_tiny_qwen3_moe_fixture(source, num_experts=8, num_experts_per_tok=1)
     qcfg = FlatQuantConfig(epochs=0, transform_init="identity", device="cpu", fallback=fallback)
-    model = GPTQModel.load(str(source), quant=qcfg, dtype=torch.float32)
+    model = GPTQModel.load(str(source), quant=qcfg, dtypes=DtypeConfig(compute=torch.float32))
     # Four tokens with top-1 routing cannot cover all eight experts.
     calibration = _calibration()[:1]
     input_ids = calibration[0]["input_ids"]
     model.quantize(CalibrationConfig(dataset=calibration, batch_size=1, min_length=1))
     output = tmp_path / "quantized"
     model.save(str(output))
-    reloaded = GPTQModel.load(str(output), dtype=torch.float32, device="cpu")
+    reloaded = GPTQModel.load(str(output), dtypes=DtypeConfig(compute=torch.float32), device="cpu")
     experts = reloaded.model.model.layers[0].mlp.experts
     packed = [expert for expert in experts if isinstance(expert.gate, FlatQuantLinear)]
     if fallback is None:

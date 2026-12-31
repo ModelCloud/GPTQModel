@@ -67,7 +67,7 @@ def quantized_checkpoint(tmp_path_factory, source_model_path):
             offload_to_disk=False,
         ),
         backend=BACKEND.TORCH,
-        dtype=torch.float16,
+        dtypes=DtypeConfig(compute=torch.float16),
         attn=EagerAttn(),
     )
     assert model.model.config._attn_implementation == "eager"
@@ -209,7 +209,7 @@ def test_quantized_load_accepts_the_hub_staging_options(checkpoint_without_forma
     model = GPTQModel.load(
         checkpoint_without_format,
         device="cpu",
-        dtype=torch.float16,
+        dtypes=DtypeConfig(compute=torch.float16),
         backend=BACKEND.TORCH,
         **option,
     )

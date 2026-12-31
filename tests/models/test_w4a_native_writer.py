@@ -153,7 +153,7 @@ def test_native_writer_rejects_duplicate_shard_entries(tmp_path, mode):
 @pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
 @pytest.mark.parametrize("sharded", [False, True])
 def test_public_load_save_preserves_native_w4a_tensors(tmp_path, mode, dtype, sharded):
-    from gptqmodel import GPTQModel
+    from gptqmodel import DtypeConfig, GPTQModel
     from gptqmodel.quantization.config import QuantizeConfig
     from tests.models.test_w4a_tiny_llama_lifecycle import _tokenizer
 
@@ -171,7 +171,7 @@ def test_public_load_save_preserves_native_w4a_tensors(tmp_path, mode, dtype, sh
     _tokenizer().save_pretrained(source)
     QuantizeConfig(bits=4, group_size=128, desc_act=False, sym=True,
                    activation=mode).save(str(source))
-    wrapper = GPTQModel.load(str(source), device="cuda", dtype=dtype)
+    wrapper = GPTQModel.load(str(source), device="cuda", dtypes=DtypeConfig(compute=dtype))
     wrapper.save(str(saved))
     actual = load_file(str(saved / "model.safetensors"))
     assert set(actual) == set(state)

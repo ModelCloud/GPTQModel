@@ -7,7 +7,18 @@ import json
 import pytest
 import torch
 
-from gptqmodel import ATTN, BACKEND, AWQConfig, CalibrationConfig, EagerAttn, GPTQConfig, GPTQModel, HubConfig, SDPAttn
+from gptqmodel import (
+    ATTN,
+    BACKEND,
+    AWQConfig,
+    CalibrationConfig,
+    DtypeConfig,
+    EagerAttn,
+    GPTQConfig,
+    GPTQModel,
+    HubConfig,
+    SDPAttn,
+)
 from gptqmodel.models.definitions.sew_d import SEWDCTCQModel, SEWDEncoderQModel
 from gptqmodel.models.local import local_model_loader_for_config
 from gptqmodel.models.module_plan import ModulePlan
@@ -210,7 +221,7 @@ def test_standalone_encoder_resolves_disentangled_weights(tmp_path, prefix):
     assert local_model_loader_for_config(metadata) is SEWDEncoderQModel.loader
     with pytest.raises(ValueError, match="does not support sdpa"):
         GPTQModel.load(tmp_path, device="cpu", attn=SDPAttn())
-    loaded = GPTQModel.load(tmp_path, device="cpu", dtype=torch.float32, backend=BACKEND.TORCH, attn=EagerAttn())
+    loaded = GPTQModel.load(tmp_path, device="cpu", dtypes=DtypeConfig(compute=torch.float32), backend=BACKEND.TORCH, attn=EagerAttn())
     assert loaded.attn is ATTN.EAGER
     assert type(loaded) is SEWDEncoderQModel
     assert loaded.tokenizer is None

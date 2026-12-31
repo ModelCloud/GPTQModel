@@ -10,7 +10,7 @@ from native_parity_naming import align_state
 from safetensors.torch import save_file
 from tokenizers import Tokenizer, models, pre_tokenizers
 
-from gptqmodel import CalibrationConfig, EagerAttn, GPTQModel, HubConfig, RemoteCodeConfig
+from gptqmodel import CalibrationConfig, DtypeConfig, EagerAttn, GPTQModel, HubConfig, RemoteCodeConfig
 from gptqmodel.models.ports.runtime import TokenizersBackend
 from gptqmodel.utils.artifact_security import UnsafeModelArtifactError
 
@@ -195,7 +195,7 @@ def test_public_owned_media_processor_ignores_hostile_assets(tmp_path, monkeypat
         monkeypatch.delenv("GPTQ_BYPASS_SAFETY_CHECKS", raising=False)
     else:
         monkeypatch.setenv("GPTQ_BYPASS_SAFETY_CHECKS", bypass)
-    wrapper = GPTQModel.load(str(tmp_path), device="cpu", dtype=torch.float32, remote=RemoteCodeConfig(model=trust, tokenizer=trust),
+    wrapper = GPTQModel.load(str(tmp_path), device="cpu", dtypes=DtypeConfig(compute=torch.float32), remote=RemoteCodeConfig(model=trust, tokenizer=trust),
                             attn=EagerAttn())
     assert type(wrapper.processor).__module__ == "gptqmodel.models.ports.mimo_v2.processing_mimo_v2"
     assert not marker.exists()
@@ -485,7 +485,7 @@ def test_public_requested_dtype_subfolder_and_exact_assignment(tmp_path, dtype):
     model = make_model(dtype=dtype, **media_config())
     write_media_checkpoint(path, model)
     marker = hostile_maps(path)
-    loaded = GPTQModel.load(str(tmp_path), hub=HubConfig(subfolder="nested"), dtype=dtype, device="cpu", attn=EagerAttn())
+    loaded = GPTQModel.load(str(tmp_path), hub=HubConfig(subfolder="nested"), dtypes=DtypeConfig(compute=dtype), device="cpu", attn=EagerAttn())
     assert not marker.exists()
     assert set(model.state_dict()) == set(loaded.model.state_dict())
     for name, value in model.state_dict().items():
@@ -506,10 +506,10 @@ def test_corrupt_safetensors_public_failure_repair_retry(tmp_path):
     original = weights.read_bytes()
     weights.write_bytes(original[:12])
     with pytest.raises(Exception, match="header|Header|buffer"):
-        GPTQModel.load(str(tmp_path), device="cpu", dtype=torch.float32)
+        GPTQModel.load(str(tmp_path), device="cpu", dtypes=DtypeConfig(compute=torch.float32))
     assert not marker.exists()
     weights.write_bytes(original)
-    loaded = GPTQModel.load(str(tmp_path), device="cpu", dtype=torch.float32, attn=EagerAttn())
+    loaded = GPTQModel.load(str(tmp_path), device="cpu", dtypes=DtypeConfig(compute=torch.float32), attn=EagerAttn())
     with torch.inference_mode():
         ids = torch.tensor([[1, 5, 9]])
         torch.testing.assert_close(loaded.model(ids).logits, model(ids).logits, atol=0, rtol=0)
@@ -532,7 +532,7 @@ def test_public_awq_packs_every_decoder_linear_and_two_roundtrips(tmp_path, layo
     else:
         source.save(tmp_path)
         write_tokenizer(tmp_path)
-    wrapper = GPTQModel.load(str(tmp_path), dtype=torch.float16, backend=BACKEND.TORCH,
+    wrapper = GPTQModel.load(str(tmp_path), dtypes=DtypeConfig(compute=torch.float16), backend=BACKEND.TORCH,
                             quant=AWQConfig(device="cpu", group_size=16, fallback=None))
     # AWQ folds its scales into the decoder input/post-attention norms and
     # compensates the router weight; everything else outside the linears is dense.
@@ -571,7 +571,7 @@ def test_public_awq_packs_every_decoder_linear_and_two_roundtrips(tmp_path, layo
         saved = tmp_path / ("quantized" + str(index))
         wrapper.save(str(saved))
         assert list(saved.glob("*.safetensors")) and not list(saved.rglob("*.bin"))
-        reloaded = GPTQModel.load(str(saved), device="cpu", dtype=torch.float16, backend=BACKEND.TORCH)
+        reloaded = GPTQModel.load(str(saved), device="cpu", dtypes=DtypeConfig(compute=torch.float16), backend=BACKEND.TORCH)
         assert {name for name, module in reloaded.model.named_modules() if isinstance(module, AwqTorchLinear)} == packed
         for name, tensor in wrapper.model.state_dict().items():
             torch.testing.assert_close(reloaded.model.state_dict()[name], tensor, atol=0, rtol=0)
@@ -604,7 +604,7 @@ def test_public_load_owns_config_model_and_ignores_checkpoint_python(tmp_path, m
         monkeypatch.delenv("GPTQ_BYPASS_SAFETY_CHECKS", raising=False)
     else:
         monkeypatch.setenv("GPTQ_BYPASS_SAFETY_CHECKS", bypass)
-    loaded = GPTQModel.load(str(tmp_path), device="cpu", dtype=torch.float32, remote=RemoteCodeConfig(model=trust, tokenizer=trust),
+    loaded = GPTQModel.load(str(tmp_path), device="cpu", dtypes=DtypeConfig(compute=torch.float32), remote=RemoteCodeConfig(model=trust, tokenizer=trust),
                            attn=EagerAttn())
     assert type(loaded.model).__module__ == "gptqmodel.models.ports.mimo_v2.modeling_mimo_v2"
     assert type(loaded.model.config).__module__ == "gptqmodel.models.ports.mimo_v2.configuration_mimo_v2"

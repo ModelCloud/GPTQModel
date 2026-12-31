@@ -287,10 +287,10 @@ def test_safetensors_reload_owns_all_weights_and_ignores_remote(tmp_path, monkey
     ids = torch.tensor([[1, 7, 3, 6]])
     torch.testing.assert_close(model(ids).logits, loaded(ids).logits, rtol=0, atol=0)
     # Exercise the complete public dispatcher and real tokenizer consumer too.
-    from gptqmodel import GPTQModel, RemoteCodeConfig
+    from gptqmodel import DtypeConfig, GPTQModel, RemoteCodeConfig
 
     save_tokenizer(tmp_path)
-    public = GPTQModel.load(str(tmp_path), remote=RemoteCodeConfig(model=trust, tokenizer=trust), device="cpu", dtype=torch.float32)
+    public = GPTQModel.load(str(tmp_path), remote=RemoteCodeConfig(model=trust, tokenizer=trust), device="cpu", dtypes=DtypeConfig(compute=torch.float32))
     assert isinstance(public, DeciLMQModel) and public.trust_remote_code is False
     torch.testing.assert_close(model(ids).logits, public.model(ids).logits, rtol=0, atol=0)
     loaded.save(tmp_path / "again")
@@ -526,7 +526,7 @@ def test_invalid_architecture_fails_then_corrected_checkpoint_loads(tmp_path):
 @pytest.mark.parametrize("alias", ["deci", "nemotron-nas"])
 @pytest.mark.parametrize("fallback", [None, {}])
 def test_awq_scaled_policy_quantizes_and_packs_every_linear(tmp_path, alias, fallback):
-    from gptqmodel import GPTQModel
+    from gptqmodel import DtypeConfig, GPTQModel
     from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
     from gptqmodel.quantization.config import AWQConfig
     from gptqmodel.utils.backend import BACKEND
@@ -536,7 +536,7 @@ def test_awq_scaled_policy_quantizes_and_packs_every_linear(tmp_path, alias, fal
     model.save(tmp_path)
     save_tokenizer(tmp_path)
     qcfg = AWQConfig(device="cpu", group_size=16, fallback=fallback)
-    loaded = GPTQModel.load(str(tmp_path), quant=qcfg, backend=BACKEND.TORCH, dtype=torch.float16)
+    loaded = GPTQModel.load(str(tmp_path), quant=qcfg, backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16))
     calibration = [{"input_ids": torch.tensor([[1, 3, 4, 3, 4, 3, 4, 3]]),
                     "attention_mask": torch.ones(1, 8, dtype=torch.long)} for _ in range(2)]
     planner, emitted = loaded.awq_get_modules_for_scaling, []
@@ -560,7 +560,7 @@ def test_awq_scaled_policy_quantizes_and_packs_every_linear(tmp_path, alias, fal
     packed = tmp_path / "packed"
     loaded.save(str(packed))
     assert list(packed.glob("*.safetensors")) and not list(packed.glob("*.bin"))
-    restored = GPTQModel.load(str(packed), backend=BACKEND.TORCH, device="cpu", dtype=torch.float16)
+    restored = GPTQModel.load(str(packed), backend=BACKEND.TORCH, device="cpu", dtypes=DtypeConfig(compute=torch.float16))
     assert sum(isinstance(module, AwqTorchLinear) for module in restored.model.modules()) == expected
     with torch.inference_mode():
         torch.testing.assert_close(restored.model(**calibration[0], use_cache=False).logits, expected_logits,

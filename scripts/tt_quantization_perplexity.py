@@ -55,11 +55,11 @@ def main(argv: list) -> int:
 
     import torch
 
-    from gptqmodel import GPTQModel
+    from gptqmodel import DtypeConfig, GPTQModel
     from gptqmodel_torch.tokenization._framework import load_tokenizer
 
     tokenizer = load_tokenizer(args.model)
-    model = GPTQModel.load(args.model, device="cpu", dtype=torch.float32).model
+    model = GPTQModel.load(args.model, device="cpu", dtypes=DtypeConfig.from_compute(torch.float32)).model
     restored = 0
     if args.native:
         from gptqmodel.utils.tt_blockfloat_quant import (

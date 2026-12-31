@@ -20,7 +20,7 @@ from tokenizers import Tokenizer, models, pre_tokenizers, trainers
 from torch import nn
 from transformers import LlamaConfig, LlamaForCausalLM, PreTrainedTokenizerFast
 
-from gptqmodel import BACKEND, GPTQModel, QuantizeEmbed
+from gptqmodel import BACKEND, DtypeConfig, GPTQModel, QuantizeEmbed
 from gptqmodel.looper.stage_inputs_capture import StageInputsCapture
 from gptqmodel.nn_modules.qlinear import BaseQuantLinear
 from gptqmodel.quantization.config import (
@@ -94,7 +94,7 @@ def _load(path):
         path,
         quant=GPTQConfig(bits=4, group_size=32),
         device="cpu",
-        dtype=torch.float32,
+        dtypes=DtypeConfig(compute=torch.float32),
     )
 
 
@@ -209,7 +209,7 @@ def test_fresh_output_save_reloads_with_matching_metadata(
     reloaded = GPTQModel.load(
         str(checkpoint),
         device="cpu",
-        dtype=torch.float16,
+        dtypes=DtypeConfig(compute=torch.float16),
         backend=BACKEND.TORCH,
     )
 
@@ -256,7 +256,7 @@ def test_fresh_output_save_reloads_with_matching_metadata(
 
 
 def test_requantize_both_on_tied_quantized_checkpoint_still_works(tied_quantized_dir):
-    model = GPTQModel.load(tied_quantized_dir, device="cpu", dtype=torch.float32)
+    model = GPTQModel.load(tied_quantized_dir, device="cpu", dtypes=DtypeConfig(compute=torch.float32))
     assert model.quantized is True
     # The loaded checkpoint is the #3050/#5124 shape: decoder layers packed,
     # `lm_head` still tied to `embed_tokens`. The fresh-model guard must not

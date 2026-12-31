@@ -53,10 +53,10 @@ def probe(mode, path, device, output):
 
         model = load_checkpoint(path, device=device, dtype=torch.float16)
     else:
-        from gptqmodel import BACKEND, GPTQModel
+        from gptqmodel import BACKEND, DtypeConfig, GPTQModel
         from gptqmodel.nn_modules.qlinear import BaseQuantLinear
 
-        model = GPTQModel.load(str(path), device=device, backend=BACKEND.TORCH, dtype=torch.float16).model.eval()
+        model = GPTQModel.load(str(path), device=device, backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16)).model.eval()
         assert type(model).__name__ == "ProphetNetForCausalLM"
         assert sum(isinstance(m, BaseQuantLinear) for m in model.modules()) == 14
     torch.manual_seed(17)

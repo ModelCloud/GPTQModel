@@ -101,7 +101,7 @@ def test_public_quantization_and_packed_reload(tmp_path, method):
     from tokenizers.models import WordLevel
     from transformers import PreTrainedTokenizerFast
 
-    from gptqmodel import BACKEND, GPTQModel
+    from gptqmodel import BACKEND, DtypeConfig, GPTQModel
     from gptqmodel.nn_modules.qlinear import BaseQuantLinear
     from gptqmodel.quantization.config import AWQConfig, GPTQConfig
 
@@ -121,7 +121,7 @@ def test_public_quantization_and_packed_reload(tmp_path, method):
     ).save_pretrained(tmp_path)
     config_cls = AWQConfig if method == "awq" else GPTQConfig
     qcfg = config_cls(device="cpu", group_size=16, offload_to_disk=False, fallback=None)
-    wrapped = GPTQModel.load(str(tmp_path), quant=qcfg, backend=BACKEND.TORCH, dtype=torch.float16)
+    wrapped = GPTQModel.load(str(tmp_path), quant=qcfg, backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16))
     ids = torch.tensor([[1, 3, 7, 11]])
     with torch.inference_mode():
         # Match the loader's FP16 weights while retaining FP32 rotary frequencies.
@@ -157,7 +157,7 @@ def test_public_quantization_and_packed_reload(tmp_path, method):
     wrapped.save(dst=saved)
     assert list(saved.glob("*.safetensors"))
     assert not list(saved.glob("*.bin")) and not list(saved.glob("*.pt"))
-    loaded = GPTQModel.load(str(saved), backend=BACKEND.TORCH, device="cpu", dtype=torch.float16)
+    loaded = GPTQModel.load(str(saved), backend=BACKEND.TORCH, device="cpu", dtypes=DtypeConfig(compute=torch.float16))
     assert sum(isinstance(module, BaseQuantLinear) for module in loaded.model.modules()) == 22
     with torch.inference_mode():
         torch.testing.assert_close(loaded.model(**calibration[0], use_cache=False).logits, expected, atol=2e-4, rtol=2e-3)

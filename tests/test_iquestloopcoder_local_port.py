@@ -13,7 +13,7 @@ import pytest
 import torch
 from safetensors.torch import load_file, save_file
 
-from gptqmodel import BACKEND, GPTQModel
+from gptqmodel import BACKEND, DtypeConfig, GPTQModel
 from gptqmodel.models.definitions.iquestloopcoder import IQuestLoopCoderQModel
 from gptqmodel.models.looped_capture import LoopedLayerCaptureMixin
 from gptqmodel.models.ports.iquestloopcoder import (
@@ -108,7 +108,7 @@ def test_offloaded_leaf_matches_resident(tmp_path):
         str(source),
         backend=BACKEND.TORCH,
         device="cpu",
-        dtype=torch.float32,
+        dtypes=DtypeConfig(compute=torch.float32),
         placement=Placement({"": "cpu", leaf: "disk>cpu"}, offload_dir=tmp_path / "offload"),
     )
     assert loaded.model.get_submodule(leaf).weight.is_meta
@@ -127,7 +127,7 @@ def test_lazy_loader_materialization_matches_resident(tmp_path):
             offload_to_disk=True,
             offload_to_disk_path=str(tmp_path / "offload"),
         ),
-        dtype=torch.float32,
+        dtypes=DtypeConfig(compute=torch.float32),
     )
     assert loaded.checkpoint_source is not None
     layer = loaded.model.model.layers[0]

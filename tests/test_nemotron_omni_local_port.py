@@ -14,7 +14,7 @@ from eager_ssm_kernels import eager_torch_ssm_kernels
 from tokenizers import Tokenizer, models, pre_tokenizers
 from transformers import NemotronHConfig, NemotronHForCausalLM, PreTrainedTokenizerFast
 
-from gptqmodel import BACKEND, CalibrationConfig, EagerAttn, GPTQModel, RemoteCodeConfig
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, EagerAttn, GPTQModel, RemoteCodeConfig
 from gptqmodel.models.definitions.nemotron_omni import NemotronOmniQModel
 from gptqmodel.models.loader import _convert_model_with_defuser
 from gptqmodel.models.ports.native.nemotron_h.modeling_nemotron_h import (
@@ -212,7 +212,7 @@ def test_public_model_tokenizer_processor_ignores_hostile_maps(tmp_path, monkeyp
         monkeypatch.delenv("GPTQ_BYPASS_SAFETY_CHECKS", raising=False)
     else:
         monkeypatch.setenv("GPTQ_BYPASS_SAFETY_CHECKS", bypass)
-    actual = GPTQModel.load(str(tmp_path), device="cpu", dtype=torch.float32, remote=RemoteCodeConfig(model=trust, tokenizer=trust),
+    actual = GPTQModel.load(str(tmp_path), device="cpu", dtypes=DtypeConfig(compute=torch.float32), remote=RemoteCodeConfig(model=trust, tokenizer=trust),
                            attn=EagerAttn())
     assert type(actual) is NemotronOmniQModel
     assert type(actual.model) is NemotronH_Omni_Reasoning_V3
@@ -232,10 +232,10 @@ def test_public_malformed_media_asset_is_fail_closed_then_repairs_on_retry(tmp_p
     original = filename.read_bytes()
     filename.write_text("{broken JSON")
     with pytest.raises(Exception, match="JSON|line"):
-        GPTQModel.load(str(tmp_path), device="cpu", dtype=torch.float32, remote=RemoteCodeConfig(model=True, tokenizer=True))
+        GPTQModel.load(str(tmp_path), device="cpu", dtypes=DtypeConfig(compute=torch.float32), remote=RemoteCodeConfig(model=True, tokenizer=True))
     assert not marker.exists()
     filename.write_bytes(original)
-    repaired = GPTQModel.load(str(tmp_path), device="cpu", dtype=torch.float32, remote=RemoteCodeConfig(model=True, tokenizer=True))
+    repaired = GPTQModel.load(str(tmp_path), device="cpu", dtypes=DtypeConfig(compute=torch.float32), remote=RemoteCodeConfig(model=True, tokenizer=True))
     assert type(repaired.processor) is NemotronOmniProcessor
     with torch.inference_mode():
         assert torch.isfinite(repaired.model(**image_inputs()).logits).all()
@@ -387,7 +387,7 @@ def legacy_checkpoint(path):
 def test_released_namespace_load_report_ignores_unused_tensors(tmp_path, caplog):
     legacy_checkpoint(tmp_path)
     with caplog.at_level(logging.WARNING):
-        model = GPTQModel.load(str(tmp_path), dtype=torch.float32, device="cpu").model
+        model = GPTQModel.load(str(tmp_path), dtypes=DtypeConfig(compute=torch.float32), device="cpu").model
     report = "\n".join(
         record.getMessage() for record in caplog.records if "LOAD REPORT" in record.getMessage()
     )
@@ -400,7 +400,7 @@ def test_released_namespace_load_report_ignores_unused_tensors(tmp_path, caplog)
 
 def test_source_format_load_conversion_and_corrupt_tensor_repair_retry(tmp_path):
     expected, marker, state = legacy_checkpoint(tmp_path)
-    actual = GPTQModel.load(str(tmp_path), dtype=torch.float32, device="cpu")
+    actual = GPTQModel.load(str(tmp_path), dtypes=DtypeConfig(compute=torch.float32), device="cpu")
     with torch.inference_mode():
         torch.testing.assert_close(actual.model(**image_inputs()).logits, expected(**image_inputs()).logits,
                                    atol=1e-6, rtol=1e-6)
@@ -409,9 +409,9 @@ def test_source_format_load_conversion_and_corrupt_tensor_repair_retry(tmp_path)
     tensor_path.write_bytes(b"broken safetensors header")
     # #6475: the artifact screen rejects the corrupt shard before safetensors parses it.
     with pytest.raises(UnsafeModelArtifactError, match="invalid header"):
-        GPTQModel.load(str(tmp_path), dtype=torch.float32, device="cpu")
+        GPTQModel.load(str(tmp_path), dtypes=DtypeConfig(compute=torch.float32), device="cpu")
     tensor_path.write_bytes(saved)
-    repaired = GPTQModel.load(str(tmp_path), dtype=torch.float32, device="cpu")
+    repaired = GPTQModel.load(str(tmp_path), dtypes=DtypeConfig(compute=torch.float32), device="cpu")
     with torch.inference_mode():
         assert torch.isfinite(repaired.model(**image_inputs()).logits).all()
     assert not marker.exists()
@@ -424,8 +424,8 @@ def test_public_awq_image_calibration_all_owners_and_two_reloads(tmp_path, legac
     expected, marker = legacy_checkpoint(source)[:2] if legacy else checkpoint(source)
     cfg = AWQConfig(device="cpu", group_size=16, fallback=None, offload_to_disk=offload,
                     offload_to_disk_path=str(tmp_path / "offload"))
-    model = GPTQModel.load(str(source), quant=cfg, dtype=torch.float16, backend=BACKEND.TORCH)
-    baseline = GPTQModel.load(str(source), dtype=torch.float16, device="cpu")
+    model = GPTQModel.load(str(source), quant=cfg, dtypes=DtypeConfig(compute=torch.float16), backend=BACKEND.TORCH)
+    baseline = GPTQModel.load(str(source), dtypes=DtypeConfig(compute=torch.float16), device="cpu")
     _convert_model_with_defuser(NemotronOmniQModel, baseline.model, cleanup_original=False)
     dense = {k: v.clone() for k, v in baseline.model.state_dict().items()
              if not k.startswith("language_model.model.layers.") or ".router." in k or ".norm" in k or ".conv1d." in k
@@ -468,7 +468,7 @@ def test_public_awq_image_calibration_all_owners_and_two_reloads(tmp_path, legac
         target = tmp_path / f"quantized-{cycle}"
         model.save(str(target))
         assert list(target.glob("*.safetensors")) and not list(target.glob("*.bin"))
-        reloaded = GPTQModel.load(str(target), dtype=torch.float16, backend=BACKEND.TORCH, device="cpu")
+        reloaded = GPTQModel.load(str(target), dtypes=DtypeConfig(compute=torch.float16), backend=BACKEND.TORCH, device="cpu")
         assert type(reloaded.model) is NemotronH_Omni_Reasoning_V3
         assert type(reloaded.processor) is NemotronOmniProcessor
         assert set(reloaded.model.state_dict()) == set(model.model.state_dict())

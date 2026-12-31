@@ -350,7 +350,7 @@ def _clear_keep_in_fp32_declarations(model):
 def test_ernie4_5_moe_loads_with_declared_keep_in_fp32_strict_modules(tmp_path):
     """Issue #4170: Ernie4.5-MoE pins ``router.weight`` and ``moe_statics``."""
 
-    from gptqmodel import GPTQModel
+    from gptqmodel import DtypeConfig, GPTQModel
     from gptqmodel.quantization.config import QuantizeConfig
 
     source = tmp_path / "ernie"
@@ -370,7 +370,7 @@ def test_ernie4_5_moe_loads_with_declared_keep_in_fp32_strict_modules(tmp_path):
         str(source),
         quant=QuantizeConfig(offload_to_disk=False),
         device="cpu",
-        dtype=torch.bfloat16,
+        dtypes=DtypeConfig(compute=torch.bfloat16),
     )
     quantize_histogram = _floating_histogram(quantize_path.model)
     print("Ernie4.5-MoE quantize-path dtype histogram:", dict(quantize_histogram))
@@ -381,12 +381,12 @@ def test_ernie4_5_moe_loads_with_declared_keep_in_fp32_strict_modules(tmp_path):
 def test_gpt_oss_loads_in_fp16_with_declared_keep_in_fp32_norms(tmp_path):
     """Issue #4170: GPT-OSS norms stay fp32 when the load dtype is fp16."""
 
-    from gptqmodel import GPTQModel
+    from gptqmodel import DtypeConfig, GPTQModel
 
     source = tmp_path / "gpt_oss"
     _write_tiny_gpt_oss(source)
 
-    loaded = GPTQModel.load(str(source), device="cpu", dtype=torch.float16)
+    loaded = GPTQModel.load(str(source), device="cpu", dtypes=DtypeConfig(compute=torch.float16))
     histogram = _floating_histogram(loaded.model)
     print("GPT-OSS fp16 dtype histogram:", dict(histogram))
     assert histogram[torch.float16] > 0
@@ -402,11 +402,11 @@ def test_gpt_oss_loads_in_fp16_with_declared_keep_in_fp32_norms(tmp_path):
 def test_ernie4_5_moe_negative_controls_still_raise(tmp_path):
     """#4140 still catches fp32 leakage the model never declared (issue #4170)."""
 
-    from gptqmodel import GPTQModel
+    from gptqmodel import DtypeConfig, GPTQModel
 
     source = tmp_path / "ernie"
     _write_tiny_ernie4_5_moe(source)
-    loaded = GPTQModel.load(str(source), device="cpu", dtype=torch.bfloat16)
+    loaded = GPTQModel.load(str(source), device="cpu", dtypes=DtypeConfig(compute=torch.bfloat16))
     model = loaded.model
 
     # 1. Cast a non-exempt decoder projection to fp32: undeclared mixed dtypes.

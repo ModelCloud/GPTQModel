@@ -9,7 +9,7 @@ import pytest
 import torch
 from datashoal import SafeTensors
 
-from gptqmodel import BACKEND, CalibrationConfig, GPTQConfig, GPTQModel, HubConfig
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQConfig, GPTQModel, HubConfig
 from gptqmodel.models import loader
 from gptqmodel.utils.artifact_security import UnsafeModelArtifactError, validate_tensor_files
 from gptqmodel.utils.checkpoint_paths import CheckpointPathError
@@ -77,7 +77,7 @@ def test_load_bin_locally_or_in_cached_subfolder(checkpoint, monkeypatch, sharde
         GPTQModel.load(source, device="cpu", backend=BACKEND.TORCH, **selection)
     assert not complete.exists()
     loaded = GPTQModel.load(
-        source, device="cpu", dtype=torch.float32, backend=BACKEND.TORCH,
+        source, device="cpu", dtypes=DtypeConfig(compute=torch.float32), backend=BACKEND.TORCH,
         convert_bin=True, **selection,
     )
     tokens = torch.tensor([[1, 19, 7, 8]])
@@ -92,7 +92,7 @@ def test_load_bin_locally_or_in_cached_subfolder(checkpoint, monkeypatch, sharde
     monkeypatch.setattr(SafeTensors, "convert_pytorch_zip", _forbid_unpickling)
     for enabled in (False, True):
         reopened = GPTQModel.load(
-            source, device="cpu", dtype=torch.float32, backend=BACKEND.TORCH,
+            source, device="cpu", dtypes=DtypeConfig(compute=torch.float32), backend=BACKEND.TORCH,
             convert_bin=enabled, **selection,
         )
         with torch.no_grad():

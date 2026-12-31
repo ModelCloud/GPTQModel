@@ -15,7 +15,7 @@ from tokenizers.pre_tokenizers import Whitespace
 from torch import nn
 from transformers import LlamaConfig, LlamaForCausalLM, PreTrainedTokenizerFast
 
-from gptqmodel import BACKEND, GPTQModel
+from gptqmodel import BACKEND, DtypeConfig, GPTQModel
 from gptqmodel.looper.gptq_checkpoint import validate_checkpoint_support
 from gptqmodel.looper.gptq_processor import GPTQProcessor, clone_gptq_config_for_module
 from gptqmodel.looper.named_module import NamedModule
@@ -452,7 +452,7 @@ def test_rescomp_quantize_save_and_reload_tiny_model(tmp_path, legacy_mock):
         rescomp=ResCompConfig(alpha=0.5, beta=0.75, device="cpu"),
     )
     model = GPTQModel.load(
-        str(source), quant=config, dtype=torch.float16, backend=BACKEND.TORCH
+        str(source), quant=config, dtypes=DtypeConfig(compute=torch.float16), backend=BACKEND.TORCH
     )
     model.quantize(
         CalibrationConfig(dataset=_CALIBRATION, batch_size=2),
@@ -474,7 +474,7 @@ def test_rescomp_quantize_save_and_reload_tiny_model(tmp_path, legacy_mock):
         payload["meta"]["mock_quantization"] = True
         config_path.write_text(json.dumps(payload))
     reloaded = GPTQModel.load(
-        str(destination), dtype=torch.float16, backend=BACKEND.TORCH, placement="cpu"
+        str(destination), dtypes=DtypeConfig(compute=torch.float16), backend=BACKEND.TORCH, placement="cpu"
     )
     assert isinstance(reloaded.quantize_config.rescomp, ResCompConfig)
     assert reloaded.quantize_config.rescomp.alpha == pytest.approx(0.5)
@@ -506,7 +506,7 @@ def test_dynamic_rescomp_rule_quantizes_tiny_model(tmp_path):
         },
     )
     model = GPTQModel.load(
-        str(source), quant=config, dtype=torch.float16, backend=BACKEND.TORCH
+        str(source), quant=config, dtypes=DtypeConfig(compute=torch.float16), backend=BACKEND.TORCH
     )
     model.quantize(
         CalibrationConfig(dataset=_CALIBRATION, batch_size=2),

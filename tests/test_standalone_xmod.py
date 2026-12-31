@@ -58,13 +58,13 @@ def _check_logits(candidate, reference, atol=1.5e-3):
 ))])
 @torch.inference_mode()
 def test_xmod_packed_adapter_state_and_paged_dispatch(xmod_checkpoints, device):
-    from gptqmodel import BACKEND, EagerAttn, GPTQModel
+    from gptqmodel import BACKEND, DtypeConfig, EagerAttn, GPTQModel
     from gptqmodel_torch import load_checkpoint
     from gptqmodel_torch.checkpoint import checkpoint_tensors
 
     dense, packed = xmod_checkpoints
     model = load_checkpoint(packed, device=device)
-    reference = GPTQModel.load(str(packed), backend=BACKEND.TORCH, device=device, dtype=torch.float16,
+    reference = GPTQModel.load(str(packed), backend=BACKEND.TORCH, device=device, dtypes=DtypeConfig(compute=torch.float16),
                                attn=EagerAttn()).model.eval()
     dense_tensors = dict(checkpoint_tensors(dense))
     packed_tensors = dict(checkpoint_tensors(packed))

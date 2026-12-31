@@ -7,7 +7,7 @@ import pytest
 import torch
 from test_requant_embed_endpoint_5116 import _quantized_checkpoint, _requantize_input
 
-from gptqmodel import GPTQModel
+from gptqmodel import DtypeConfig, GPTQModel
 from gptqmodel.looper import stage_inputs_capture
 from gptqmodel.weight_loader import AlignDevicesHook, add_hook_to_module
 
@@ -39,7 +39,7 @@ def test_requantization_keeps_normalized_source_ids_on_cpu(monkeypatch):
     monkeypatch.setattr(stage_inputs_capture.StageInputsCapture, "cache_inputs", track_capture)
 
     def requantize(*, force_source_copy):
-        model = GPTQModel.load(checkpoint, placement="cuda:0", dtype=torch.bfloat16)
+        model = GPTQModel.load(checkpoint, placement="cuda:0", dtypes=DtypeConfig(compute=torch.bfloat16))
         rotary = model.model.model.rotary_emb
         add_hook_to_module(rotary, AlignDevicesHook(cuda, io_same_device=True))
         if force_source_copy:

@@ -9,7 +9,7 @@ from test_decoder_variants_local import CASES
 from test_llama_local_port import save_tokenizer
 from transformers import AutoConfig, AutoModelForCausalLM
 
-from gptqmodel import BACKEND, CalibrationConfig, EagerAttn, GPTQModel
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, EagerAttn, GPTQModel
 from gptqmodel.models.auto import MODEL_MAP
 from gptqmodel.nn_modules.qlinear import BaseQuantLinear
 from gptqmodel.quantization.config import AWQConfig, GPTQConfig
@@ -62,7 +62,7 @@ def test_public_quantization_packs_decoder_projections(model_type, prefix, speci
             offload_to_disk_path=str(tmp_path / "offload"),
         ),
         backend=BACKEND.TORCH,
-        dtype=torch.float16,
+        dtypes=DtypeConfig(compute=torch.float16),
         attn=EagerAttn(),
     )
     assert type(wrapper) is MODEL_MAP[model_type]
@@ -82,7 +82,7 @@ def test_public_quantization_packs_decoder_projections(model_type, prefix, speci
         str(tmp_path / "packed"),
         backend=BACKEND.AWQ_TORCH if recipe is AWQConfig else BACKEND.TORCH,
         device="cpu",
-        dtype=torch.float16,
+        dtypes=DtypeConfig(compute=torch.float16),
         attn=EagerAttn(),
     )
     assert {n for n, m in restored.model.named_modules() if isinstance(m, BaseQuantLinear)} == targets

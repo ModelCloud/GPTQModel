@@ -10,7 +10,7 @@ import json
 import pytest
 import torch
 
-from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel
 from gptqmodel.nn_modules.qlinear import BaseQuantLinear
 from gptqmodel.quantization.config import FORMAT, METHOD, OmniQuantConfig
 from gptqmodel.utils.model import find_modules
@@ -278,7 +278,7 @@ def test_omniquant_checkpoint_preserves_layout_and_half_step_codes(
         device="cpu",
     )
     dtype = torch.float16 if projection_bits == 8 else torch.bfloat16
-    model = GPTQModel.load(str(model_dir), quant=config, dtype=dtype, backend=BACKEND.TORCH)
+    model = GPTQModel.load(str(model_dir), quant=config, dtypes=DtypeConfig(compute=dtype), backend=BACKEND.TORCH)
     weight = model.model.get_submodule(projection).weight
     # The first group has step 1 and zero point 1. The two half-step
     # weights distinguish rounding before and after adding the zero point.
@@ -302,7 +302,7 @@ def test_omniquant_checkpoint_preserves_layout_and_half_step_codes(
     saved = json.loads((save_dir / "config.json").read_text(encoding="utf-8"))
     assert saved["quantization_config"]["format"] == saved_format.value
 
-    reloaded = GPTQModel.load(str(save_dir), device="cpu", dtype=dtype, backend=BACKEND.TORCH)
+    reloaded = GPTQModel.load(str(save_dir), device="cpu", dtypes=DtypeConfig(compute=dtype), backend=BACKEND.TORCH)
     packed = reloaded.model.get_submodule(projection)
     assert packed.bits == projection_bits
     assert packed.scales[0, 0].item() == 1

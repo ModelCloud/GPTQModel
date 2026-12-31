@@ -21,7 +21,7 @@ from tokenizers import Tokenizer
 from tokenizers.models import WordLevel
 from tokenizers.pre_tokenizers import Whitespace
 
-from gptqmodel import BACKEND, CalibrationConfig, EagerAttn, GPTQModel
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, EagerAttn, GPTQModel
 from gptqmodel.models.definitions.step_robotics import StepRoboticsQModel
 from gptqmodel.models.ports.runtime import DynamicCache, TokenizersBackend
 from gptqmodel.models.ports.step_robotics import (
@@ -894,7 +894,7 @@ def test_tiny_gptq_calibration_pack_save_reload_and_generation():
     model = GPTQModel.load(
         str(source),
         quant=quantize_config,
-        dtype=torch.float16,
+        dtypes=DtypeConfig(compute=torch.float16),
         backend=BACKEND.TORCH,
         attn=EagerAttn(),
     )
@@ -968,7 +968,7 @@ def test_tiny_gptq_calibration_pack_save_reload_and_generation():
         str(destination),
         backend=BACKEND.TORCH,
         device="cpu",
-        dtype=torch.float16,
+        dtypes=DtypeConfig(compute=torch.float16),
     )
     assert isinstance(reloaded.processor, Step3VLProcessor)
     assert reloaded.processor.chat_template == "STEP_ROBOTICS_TEMPLATE"

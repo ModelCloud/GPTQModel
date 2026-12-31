@@ -12,7 +12,7 @@ from PIL import Image
 from safetensors.torch import save_file
 from tokenizers import Tokenizer, models, pre_tokenizers
 
-from gptqmodel import CalibrationConfig, EagerAttn, GPTQModel, RemoteCodeConfig
+from gptqmodel import CalibrationConfig, DtypeConfig, EagerAttn, GPTQModel, RemoteCodeConfig
 from gptqmodel.models.definitions.lfm3_vl import LFM3VLQModel
 from gptqmodel.models.ports.lfm3_vl.native import Lfm3VlConfig, Lfm3VlForConditionalGeneration, Lfm3VlProcessor
 from gptqmodel.models.ports.native.lfm3.configuration_lfm3 import Lfm3Config
@@ -127,7 +127,7 @@ def test_public_native_load_ignores_hostile_checkpoint_code(tmp_path, monkeypatc
     assert not LFM3VLQModel.require_trust_remote_code
     assert resolve_trust_remote_code(tmp_path, trust_remote_code=trust) is False
     assert type(load_model_config(tmp_path, trust_remote_code=trust)) is Lfm3VlConfig
-    loaded = GPTQModel.load(str(tmp_path), device="cpu", dtype=torch.float32, remote=RemoteCodeConfig(model=trust, tokenizer=trust),
+    loaded = GPTQModel.load(str(tmp_path), device="cpu", dtypes=DtypeConfig(compute=torch.float32), remote=RemoteCodeConfig(model=trust, tokenizer=trust),
                            attn=EagerAttn())
     assert type(loaded.model) is Lfm3VlForConditionalGeneration
     assert type(loaded.processor) is Lfm3VlProcessor
@@ -221,7 +221,7 @@ def test_default_offload_to_disk_quantizes_legacy_lfm3_vl_checkpoint(tmp_path):
     qcfg = GPTQConfig(device="cpu", bits=4, group_size=16)
     assert qcfg.offload_to_disk is True
     wrapper = GPTQModel.load(str(source), quant=qcfg, backend=BACKEND.TORCH,
-                             dtype=torch.float16, attn=EagerAttn())
+                             dtypes=DtypeConfig(compute=torch.float16), attn=EagerAttn())
     assert wrapper.checkpoint_source is not None
     samples = [[{"role": "user", "content": [
         {"type": "text", "text": "t5 t6 t7 t8"},
@@ -302,7 +302,7 @@ def test_public_awq_quantization_packs_all_decoder_linears(tmp_path, kv_heads, b
     tiny_processor().save(source)
     qcfg = AWQConfig(device="cpu", group_size=16, fallback=None, offload_to_disk=False)
     wrapper = GPTQModel.load(str(source), quant=qcfg, backend=BACKEND.TORCH,
-                            dtype=torch.float16, attn=EagerAttn())
+                            dtypes=DtypeConfig(compute=torch.float16), attn=EagerAttn())
     expected_names = {f"model.language_model.layers.{i}.{name}" for i in range(3)
                       for name in (["conv.in_proj", "conv.out_proj"] if i == 0 else
                                    [f"self_attn.{p}" for p in ("q", "k", "v", "out")])}
@@ -343,7 +343,7 @@ def test_public_awq_quantization_packs_all_decoder_linears(tmp_path, kv_heads, b
     wrapper.save(str(destination))
     assert list(destination.glob("*.safetensors")) and not list(destination.glob("*.bin"))
     restored = GPTQModel.load(str(destination), device="cpu", backend=BACKEND.AWQ_TORCH,
-                             dtype=torch.float16, attn=EagerAttn())
+                             dtypes=DtypeConfig(compute=torch.float16), attn=EagerAttn())
     assert {name for name, module in restored.model.named_modules() if isinstance(module, AwqTorchLinear)} == expected_names
     with torch.inference_mode():
         torch.testing.assert_close(restored.model(**inputs, use_cache=False).logits, expected, rtol=0, atol=0)

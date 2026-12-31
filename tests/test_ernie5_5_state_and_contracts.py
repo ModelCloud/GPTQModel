@@ -14,7 +14,7 @@ import pytest
 import torch
 from safetensors.torch import load_file, save_file
 
-from gptqmodel import GPTQModel
+from gptqmodel import DtypeConfig, GPTQModel
 from gptqmodel.models.definitions.ernie5_5 import Ernie5_5QModel
 from gptqmodel.models.ports.ernie5_5.configuration import Ernie5_5Config
 from gptqmodel.models.ports.ernie5_5.gptq import ErnieGPTQLinear
@@ -613,7 +613,7 @@ def test_checkpoint_ingress_rejections(tmp_path):
     # FP32 compute is rejected
     with pytest.raises(ValueError):
         GPTQModel.load(
-            str(FIXTURES / "1"), device="cpu", backend="torch", dtype=torch.float32
+            str(FIXTURES / "1"), device="cpu", backend="torch", dtypes=DtypeConfig(compute=torch.float32)
         )
 
 

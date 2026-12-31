@@ -5,7 +5,7 @@ import torch
 from tokenizers import Tokenizer, models, pre_tokenizers
 from transformers import PreTrainedTokenizerFast, Qwen3Config, Qwen3ForCausalLM
 
-from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel
 from gptqmodel.adapter.adapter import Lora
 from gptqmodel.looper.gptq_processor import snapshot_eora_reconstructed_weight
 from gptqmodel.quantization import AWQConfig
@@ -105,7 +105,7 @@ def _quantize_awq(model_dir, out_dir, *, with_eora):
     model = GPTQModel.load(
         str(model_dir),
         quant=config,
-        dtype=torch.bfloat16,
+        dtypes=DtypeConfig(compute=torch.bfloat16),
         backend=BACKEND.AWQ_TORCH,
     )
     model.quantize(

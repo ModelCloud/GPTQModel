@@ -52,7 +52,7 @@ def _tiny_llama(path):
 
 
 def _quantize_per_channel(source, out, device):
-    from gptqmodel import CalibrationConfig, GPTQModel
+    from gptqmodel import CalibrationConfig, DtypeConfig, GPTQModel
     from gptqmodel.quantization.config import QQQConfig
 
     model = GPTQModel.load(
@@ -64,7 +64,7 @@ def _quantize_per_channel(source, out, device):
             offload_to_disk=False,
             device=device,
         ),
-        dtype=torch.float16,
+        dtypes=DtypeConfig(compute=torch.float16),
     )
     model.quantize(
         CalibrationConfig(

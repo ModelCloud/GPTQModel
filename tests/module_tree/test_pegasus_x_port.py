@@ -10,7 +10,7 @@ import pytest
 import torch
 from safetensors.torch import save_file
 
-from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, GPTQConfig, GPTQModel, HubConfig
+from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, DtypeConfig, GPTQConfig, GPTQModel, HubConfig
 from gptqmodel.models.definitions.pegasus_x import PegasusXQModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.pegasus_x.checkpoint import checkpoint_key
@@ -171,7 +171,7 @@ def test_nested_released_namespace_decoder_round_trip(tmp_path, quant_type, devi
     torch.testing.assert_close(nested(**inputs, labels=labels).logits, direct(**inputs, labels=labels).logits, rtol=0, atol=0)
     config = quant_type(bits=4, group_size=16, device=device, fallback=None, offload_to_disk=True)
     wrapper = GPTQModel.load(
-        root, hub=HubConfig(subfolder=subfolder, offline=True), quant=config, dtype=torch.bfloat16, backend=BACKEND.TORCH,
+        root, hub=HubConfig(subfolder=subfolder, offline=True), quant=config, dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH,
     )
     assert wrapper.checkpoint_source.resolve_tensor_source("model.encoder.global_embedding", "weight")[0] == (
         "model.encoder.embed_global.weight"
@@ -189,7 +189,7 @@ def test_nested_released_namespace_decoder_round_trip(tmp_path, quant_type, devi
     with safe_open(target / "model.safetensors", framework="pt") as archive:
         owners = {key for key in archive.keys() if key.endswith(".qweight")}
     assert owners == {f"model.decoder.layers.{index}.{part}.qweight" for index in range(2) for part in PACKED}
-    restored = GPTQModel.load(target, dtype=torch.bfloat16, device="cpu", backend=BACKEND.TORCH, hub=HubConfig(offline=True))
+    restored = GPTQModel.load(target, dtypes=DtypeConfig(compute=torch.bfloat16), device="cpu", backend=BACKEND.TORCH, hub=HubConfig(offline=True))
     torch.testing.assert_close(restored.generate(**inputs, max_new_tokens=3), expected.cpu(), rtol=0, atol=0)
     for name in ("model.encoder.global_embedding.weight", "model.encoder.layers.0.self_attn.q.weight"):
         actual = restored.model.state_dict()[name]

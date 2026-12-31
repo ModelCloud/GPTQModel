@@ -23,7 +23,7 @@ from typing import Callable, Dict
 import pytest
 import torch
 
-from gptqmodel import GPTQModel
+from gptqmodel import DtypeConfig, GPTQModel
 from gptqmodel.looper import inflight_layer as run_exit_module
 from gptqmodel.looper.weight_only_looper import WeightOnlyLooper
 from gptqmodel.quantization import config as C
@@ -85,7 +85,7 @@ def _run_failing_quantize(
 
     import gptqmodel.looper.weight_only_processor as weight_only_processor
 
-    model = GPTQModel.load(model_dir, quant=config_factory(), dtype=torch.float16)
+    model = GPTQModel.load(model_dir, quant=config_factory(), dtypes=DtypeConfig(compute=torch.float16))
     original = weight_only_processor.WeightOnlyProcessor.quantize_module
 
     def _fail_in_layer_two(self, module, *args, **kwargs):

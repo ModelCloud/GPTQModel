@@ -178,7 +178,7 @@ def _tiny_tokenizer() -> PreTrainedTokenizerFast:
 
 
 def test_quantize_references_source_embedding_in_offload_dir(tmp_path):
-    from gptqmodel import BACKEND, GPTQModel
+    from gptqmodel import BACKEND, DtypeConfig, GPTQModel
     from gptqmodel.quantization.config import QuantizeConfig
 
     torch.manual_seed(4395)
@@ -209,7 +209,7 @@ def test_quantize_references_source_embedding_in_offload_dir(tmp_path):
         str(source),
         quant=QuantizeConfig(bits=4, group_size=32, offload_to_disk=True, offload_to_disk_path=str(offload_root)),
         device="cpu",
-        dtype=torch.float32,
+        dtypes=DtypeConfig(compute=torch.float32),
     )
     model.quantize(
         CalibrationConfig(

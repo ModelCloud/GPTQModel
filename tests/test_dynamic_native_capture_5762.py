@@ -19,7 +19,7 @@ from tokenizers.models import WordLevel
 from tokenizers.pre_tokenizers import Whitespace
 from transformers import LlamaConfig, LlamaForCausalLM, PreTrainedTokenizerFast
 
-from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel
 from gptqmodel.looper.gptq_processor import clone_gptq_config_for_module
 from gptqmodel.looper.native_processor import NativeProcessor
 from gptqmodel.models.quantization_run_plan import ProcessorStep, QuantizationRunPlan
@@ -108,7 +108,7 @@ def test_dynamic_rule_quantizes_with_native_capture(tmp_path, method, alpha, bat
         offload_to_disk=False,
         dynamic=rule,
     )
-    model = GPTQModel.load(str(source), quant=config, dtype=torch.float16, backend=BACKEND.TORCH)
+    model = GPTQModel.load(str(source), quant=config, dtypes=DtypeConfig(compute=torch.float16), backend=BACKEND.TORCH)
 
     model.quantize(
         CalibrationConfig(dataset=CALIBRATION, batch_size=batch_size),
@@ -211,7 +211,7 @@ def test_dynamic_rule_quantizes_with_mixed_padding(tmp_path, method, alpha):
         offload_to_disk=False,
         dynamic=rule,
     )
-    model = GPTQModel.load(str(source), quant=config, dtype=torch.float16, backend=BACKEND.TORCH)
+    model = GPTQModel.load(str(source), quant=config, dtypes=DtypeConfig(compute=torch.float16), backend=BACKEND.TORCH)
 
     model.quantize(
         CalibrationConfig(dataset=_mixed_padding_dataset(), batch_size=2),

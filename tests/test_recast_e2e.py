@@ -12,7 +12,7 @@ import pytest
 import torch
 from safetensors import safe_open
 
-from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel
 from gptqmodel.nn_modules.qlinear.recast import ReCastLinear
 from gptqmodel.quantization.config import ReCastConfig
 
@@ -80,7 +80,7 @@ def test_recast_tiny_model_quantize_save_reload(
         offload_to_disk=False,
         device="cpu",
     )
-    model = GPTQModel.load(str(source_dir), quant=qcfg, dtype=torch.bfloat16)
+    model = GPTQModel.load(str(source_dir), quant=qcfg, dtypes=DtypeConfig(compute=torch.bfloat16))
     model.quantize(
         CalibrationConfig(dataset=_calibration(), batch_size=1, min_length=1),
         backend=BACKEND.RECAST_TORCH,
@@ -114,7 +114,7 @@ def test_recast_tiny_model_quantize_save_reload(
     assert sidecar["recast_mode"] == mode
 
     reloaded = GPTQModel.load(
-        str(output_dir), dtype=torch.bfloat16, device="cpu"
+        str(output_dir), dtypes=DtypeConfig(compute=torch.bfloat16), device="cpu"
     )
     modules = {
         name: module
@@ -169,7 +169,7 @@ def test_recast_tiny_model_quantize_save_reload(
     with torch.inference_mode():
         after = reloaded.model(input_ids).logits.clone()
     torch.testing.assert_close(before, after, rtol=0, atol=0)
-    resaved_model = GPTQModel.load(str(resave_dir), dtype=torch.bfloat16, device="cpu")
+    resaved_model = GPTQModel.load(str(resave_dir), dtypes=DtypeConfig(compute=torch.bfloat16), device="cpu")
     with torch.inference_mode():
         torch.testing.assert_close(
             resaved_model.model(input_ids).logits, before, rtol=0, atol=0
@@ -191,7 +191,7 @@ def test_recast_gptq_with_prefix_rescale(tmp_path):
         offload_to_disk=False,
         device="cpu",
     )
-    model = GPTQModel.load(str(source_dir), quant=qcfg, dtype=torch.bfloat16)
+    model = GPTQModel.load(str(source_dir), quant=qcfg, dtypes=DtypeConfig(compute=torch.bfloat16))
     model.quantize(
         CalibrationConfig(dataset=_calibration(), batch_size=1, min_length=1),
         backend=BACKEND.RECAST_TORCH,
@@ -262,7 +262,7 @@ def test_recast_block_shaping_uses_prefix_and_config_clips(tmp_path, monkeypatch
         offload_to_disk=False,
         device="cpu",
     )
-    model = GPTQModel.load(str(source_dir), quant=qcfg, dtype=torch.bfloat16)
+    model = GPTQModel.load(str(source_dir), quant=qcfg, dtypes=DtypeConfig(compute=torch.bfloat16))
     model.quantize(
         CalibrationConfig(dataset=_calibration(), batch_size=1, min_length=1),
         backend=BACKEND.RECAST_TORCH,
@@ -310,7 +310,7 @@ def test_recast_block_shaping_accumulates_large_token_losses(tmp_path, monkeypat
         offload_to_disk=False,
         device="cpu",
     )
-    model = GPTQModel.load(str(source_dir), quant=qcfg, dtype=torch.bfloat16)
+    model = GPTQModel.load(str(source_dir), quant=qcfg, dtypes=DtypeConfig(compute=torch.bfloat16))
     model.quantize(
         CalibrationConfig(dataset=_calibration(), batch_size=1, min_length=1),
         backend=BACKEND.RECAST_TORCH,
@@ -336,7 +336,7 @@ def test_recast_prefix_rescaling_updates_packed_prefix_scales(tmp_path):
             offload_to_disk=False,
             device="cpu",
         )
-        model = GPTQModel.load(str(source_dir), quant=qcfg, dtype=torch.bfloat16)
+        model = GPTQModel.load(str(source_dir), quant=qcfg, dtypes=DtypeConfig(compute=torch.bfloat16))
         model.quantize(
             CalibrationConfig(dataset=_calibration(), batch_size=1, min_length=1),
             backend=BACKEND.RECAST_TORCH,
@@ -371,11 +371,11 @@ def test_recast_dynamic_bits_quantize_and_reload(tmp_path, steps):
         offload_to_disk=False,
         device="cpu",
     )
-    model = GPTQModel.load(str(source_dir), quant=qcfg, dtype=torch.bfloat16)
+    model = GPTQModel.load(str(source_dir), quant=qcfg, dtypes=DtypeConfig(compute=torch.bfloat16))
     model.quantize(CalibrationConfig(dataset=_calibration(), min_length=1))
     output_dir = tmp_path / "quantized"
     model.save(str(output_dir))
-    reloaded = GPTQModel.load(str(output_dir), dtype=torch.bfloat16, device="cpu")
+    reloaded = GPTQModel.load(str(output_dir), dtypes=DtypeConfig(compute=torch.bfloat16), device="cpu")
 
     input_ids = torch.tensor([[1, 3, 5, 7]])
     with torch.inference_mode():
@@ -427,7 +427,7 @@ def test_recast_refreshes_intermediate_prefix_input(tmp_path, monkeypatch):
         offload_to_disk=False,
         device="cpu",
     )
-    model = GPTQModel.load(str(source_dir), quant=qcfg, dtype=torch.float32)
+    model = GPTQModel.load(str(source_dir), quant=qcfg, dtypes=DtypeConfig(compute=torch.float32))
     model.quantize(CalibrationConfig(dataset=_calibration(), min_length=1))
 
     [(stale, refreshed, expected)] = observed
@@ -451,7 +451,7 @@ def test_recast_accelerator_quantize_and_forward(tmp_path):
         offload_to_disk=False,
         device="cuda",
     )
-    model = GPTQModel.load(str(source_dir), quant=qcfg, dtype=torch.bfloat16)
+    model = GPTQModel.load(str(source_dir), quant=qcfg, dtypes=DtypeConfig(compute=torch.bfloat16))
     model.quantize(
         CalibrationConfig(dataset=_calibration(), batch_size=1, min_length=1),
         backend=BACKEND.RECAST_TORCH,

@@ -14,7 +14,7 @@ from tokenizers import Tokenizer
 from tokenizers.models import WordLevel
 from transformers import AutoProcessor, PreTrainedTokenizerFast
 
-from gptqmodel import EagerAttn, GPTQModel, HubConfig, RemoteCodeConfig
+from gptqmodel import DtypeConfig, EagerAttn, GPTQModel, HubConfig, RemoteCodeConfig
 from gptqmodel.models.definitions.internlm import InternLMQModel
 from gptqmodel.models.local import LocalModelLoader
 from gptqmodel.models.ports.internlm.configuration_internlm import InternLMConfig
@@ -49,7 +49,7 @@ def test_glm_ocr_uses_vendored_glm46v_processor(tmp_path, monkeypatch):
     monkeypatch.setenv(BYPASS_ENV, "1")
 
     loaded = GPTQModel.load(
-        str(tmp_path), device="cpu", dtype=torch.float32, remote=RemoteCodeConfig(model=True, tokenizer=True),
+        str(tmp_path), device="cpu", dtypes=DtypeConfig(compute=torch.float32), remote=RemoteCodeConfig(model=True, tokenizer=True),
         attn=EagerAttn(),
     )
     assert type(loaded.processor) is Glm46VProcessor

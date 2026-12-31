@@ -385,7 +385,7 @@ def test_public_resave_keeps_selected_config_and_exact_checkpoint(tmp_path, subf
     import torch
     from test_resave_preserves_checkpoint_dtypes_4379 import CALIBRATION, _shard_tensors, _tiny_source
 
-    from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, HubConfig
+    from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, HubConfig
 
     source = tmp_path / "source"
     selected = _selection_checkpoint_dir(source, subfolder)
@@ -451,7 +451,7 @@ def test_public_resave_keeps_selected_config_and_exact_checkpoint(tmp_path, subf
         first_root, first = output_root, output
 
     reloaded = GPTQModel.load(
-        str(first_root), hub=HubConfig(subfolder=subfolder), backend=BACKEND.GPTQ_TORCH, device="cpu", dtype=torch.bfloat16
+        str(first_root), hub=HubConfig(subfolder=subfolder), backend=BACKEND.GPTQ_TORCH, device="cpu", dtypes=DtypeConfig(compute=torch.bfloat16)
     )
     with torch.inference_mode():
         torch.testing.assert_close(reloaded.model(ids).logits, expected_logits, rtol=0, atol=0)
@@ -462,7 +462,7 @@ def test_public_source_retains_config_selection_without_model_init_state(tmp_pat
     import torch
     from test_resave_preserves_checkpoint_dtypes_4379 import _tiny_source
 
-    from gptqmodel import GPTQModel, HubConfig
+    from gptqmodel import DtypeConfig, GPTQModel, HubConfig
 
     source = tmp_path / "source"
     selected = _selection_checkpoint_dir(source, "nested")
@@ -471,7 +471,7 @@ def test_public_source_retains_config_selection_without_model_init_state(tmp_pat
         str(source),
         hub=HubConfig(subfolder="nested", revision="pinned-source", offline=True),
         device="cpu",
-        dtype=torch.bfloat16,
+        dtypes=DtypeConfig(compute=torch.bfloat16),
         quant=QuantizeConfig(bits=4, group_size=32, offload_to_disk=False),
     )
     del model.model._model_init_kwargs

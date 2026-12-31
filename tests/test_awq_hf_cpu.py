@@ -15,7 +15,7 @@ from huggingface_hub.errors import LocalEntryNotFoundError, OfflineModeIsEnabled
 from torch.nn import functional as F
 from transformers import AutoModelForCausalLM, AutoTokenizer
 
-from gptqmodel import BACKEND, CalibrationConfig, EagerAttn, GPTQModel, RemoteCodeConfig
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, EagerAttn, GPTQModel, RemoteCodeConfig
 from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
 from gptqmodel.quantization.config import AWQConfig
 
@@ -89,7 +89,7 @@ def test_real_checkpoint_awq_cpu_roundtrip(repo, revision, expected_linears, tmp
         qcfg = AWQConfig(bits=4, group_size=32, device="cpu", offload_to_disk=False)
         model = GPTQModel.load(
             path, quant=qcfg, backend=BACKEND.TORCH,
-            dtype=torch.float16, attn=EagerAttn(), remote=RemoteCodeConfig(model=False, tokenizer=False),
+            dtypes=DtypeConfig(compute=torch.float16), attn=EagerAttn(), remote=RemoteCodeConfig(model=False, tokenizer=False),
         )
         calibration = [dict(tokenizer(text, return_tensors="pt")) for text in _CALIBRATION]
         model.quantize(CalibrationConfig(dataset=calibration, batch_size=1, min_length=1), backend=BACKEND.TORCH)
@@ -133,7 +133,7 @@ def test_real_checkpoint_awq_cpu_roundtrip(repo, revision, expected_linears, tmp
         gc.collect()
         restored = GPTQModel.load(
             str(destination), device="cpu", backend=BACKEND.AWQ_TORCH,
-            dtype=torch.float16, attn=EagerAttn(),
+            dtypes=DtypeConfig(compute=torch.float16), attn=EagerAttn(),
         )
         with torch.inference_mode():
             reloaded = restored.model(**batch, use_cache=False).logits.float()

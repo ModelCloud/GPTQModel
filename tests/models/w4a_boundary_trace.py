@@ -49,7 +49,7 @@ def _balanced_group_permutation(x: torch.Tensor) -> torch.Tensor:
 def profile(checkpoint: Path, prompt_result: Path, output: Path) -> dict:
     require_w4a_test_headroom(require_scope=True)
 
-    from gptqmodel import BACKEND, GPTQModel
+    from gptqmodel import BACKEND, DtypeConfig, GPTQModel
     from gptqmodel.nn_modules.qlinear import w4a_activation as activation_module
     from gptqmodel.nn_modules.qlinear import w4a_boundary as boundary_module
     from gptqmodel.nn_modules.qlinear import w4a_llama_stream as stream_module
@@ -57,7 +57,7 @@ def profile(checkpoint: Path, prompt_result: Path, output: Path) -> dict:
 
     model = GPTQModel.load(
         str(checkpoint), backend=BACKEND.GPTQ_W4A_NVFP4,
-        device="cuda:0", dtype=torch.bfloat16,
+        device="cuda:0", dtypes=DtypeConfig(compute=torch.bfloat16),
     )
     core = model.model
     core.eval()

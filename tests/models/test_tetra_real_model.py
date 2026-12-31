@@ -25,6 +25,7 @@ from gptqmodel import (
     BACKEND,
     CalibrationConfig,
     CodeBookSearchConfig,
+    DtypeConfig,
     GPTQModel,
     HubConfig,
     LLVQConfig,
@@ -131,7 +132,7 @@ def test_tiny_qwen_tetra_checkpoint_requires_payload(tmp_path, method, buffer):
     else:
         qcfg = TetraConfig(search_effort="fast", **options)
     load_kwargs = {"device": "cpu", "dtype": torch.bfloat16}
-    model = GPTQModel.load(str(source), quant=qcfg, dtype=load_kwargs["dtype"])
+    model = GPTQModel.load(str(source), quant=qcfg, dtypes=DtypeConfig(compute=load_kwargs["dtype"]))
     ids = torch.randint(3, config.vocab_size, (4, 32), generator=torch.Generator().manual_seed(7))
     exclude_sinks = method == "llvq"
     if exclude_sinks:
@@ -199,7 +200,7 @@ def test_qwen_tetra_real_model_roundtrip(tmp_path):
         model_id,
         quant=qcfg,
         device="cuda",
-        dtype=torch.bfloat16,
+        dtypes=DtypeConfig(compute=torch.bfloat16),
         **load_kwargs,
     )
     model.quantize(
@@ -222,7 +223,7 @@ def test_qwen_tetra_real_model_roundtrip(tmp_path):
     del model
     torch.cuda.empty_cache()
 
-    restored = GPTQModel.load(str(saved), backend=BACKEND.TETRA_TORCH, dtype=torch.bfloat16)
+    restored = GPTQModel.load(str(saved), backend=BACKEND.TETRA_TORCH, dtypes=DtypeConfig(compute=torch.bfloat16))
     assert restored.quantize_config.method is METHOD.TETRA
     after = _packed_state(restored)
     assert set(before) == set(after)

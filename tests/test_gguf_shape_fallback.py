@@ -18,7 +18,7 @@ import pcre
 import pytest
 import torch
 
-from gptqmodel import BACKEND, GPTQModel
+from gptqmodel import BACKEND, DtypeConfig, GPTQModel
 from gptqmodel.nn_modules.qlinear.gguf import GGUFTorchLinear
 from gptqmodel.quantization import FORMAT
 from gptqmodel.quantization import config as config_module
@@ -169,7 +169,7 @@ def _tiny_model(tmp_path: Path, config: GGUFConfig) -> GPTQModel:
         quant=config,
         backend=BACKEND.TORCH,
         device="cpu",
-        dtype=torch.float32,
+        dtypes=DtypeConfig(compute=torch.float32),
     )
 
 

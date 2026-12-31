@@ -183,14 +183,14 @@ def test_ctc_round_trip(tmp_path, checkpoint, method):
     quant = method(bits=4, group_size=16, device="cpu", offload_to_disk=method is GPTQConfig)
     if method is AWQConfig:
         quant.fallback = None
-    model = GPTQModel.load(tmp_path, quant=quant, dtype=torch.bfloat16, backend=BACKEND.TORCH)
+    model = GPTQModel.load(tmp_path, quant=quant, dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH)
     assert type(model) is WavLMCTCQModel
     assert model.processor.tokenizer.encode("A B") == [4, 6, 5]
     rows = [model.processor(signal, sampling_rate=16000) for signal in waveforms()]
     model.quantize(CalibrationConfig(dataset=rows, batch_size=1, min_length=1), backend=BACKEND.TORCH)
     output_path = tmp_path / "packed"
     model.save(output_path)
-    packed = GPTQModel.load(output_path, dtype=torch.bfloat16, device="cpu", backend=BACKEND.TORCH)
+    packed = GPTQModel.load(output_path, dtypes=DtypeConfig(compute=torch.bfloat16), device="cpu", backend=BACKEND.TORCH)
     encoder = packed.model.wavlm.encoder
     assert all(sum(hasattr(module, "qweight") for module in block.modules()) == 6 for block in encoder.layers)
     dense = checkpoint.wavlm.encoder.state_dict()

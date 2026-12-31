@@ -11,7 +11,7 @@ import torch
 from PIL import Image
 from tokenizers import Tokenizer, models, pre_tokenizers
 
-from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, GPTQConfig, GPTQModel, HubConfig, ShardConfig
+from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, DtypeConfig, GPTQConfig, GPTQModel, HubConfig, ShardConfig
 from gptqmodel.models.definitions.kosmos25 import Kosmos25QModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.kosmos25.checkpoint import checkpoint_key
@@ -259,7 +259,7 @@ def test_sharded_checkpoint_quantize_and_reload(checkpoint, tmp_path, method):
     assert (source / "model.safetensors.index.json").is_file()
     quant = method(bits=4, group_size=16, device="cpu", offload_to_disk=method is GPTQConfig)
     quant.fallback = None
-    model = GPTQModel.load(source, dtype=torch.bfloat16, quant=quant, backend=BACKEND.TORCH)
+    model = GPTQModel.load(source, dtypes=DtypeConfig(compute=torch.bfloat16), quant=quant, backend=BACKEND.TORCH)
     assert "text_model.segment_embedding" in model.calibration_device_module_paths()
     if method is GPTQConfig:
         assert model.checkpoint_source.resolve_tensor_source("text_model.segment_embedding", "weight")[0] == "text_model.model.segment_emb.weight"
@@ -279,7 +279,7 @@ def test_sharded_checkpoint_quantize_and_reload(checkpoint, tmp_path, method):
     torch.testing.assert_close(observed_segments[0], batch.image_embeds_position_mask.ne(0).long())
     output = tmp_path / "packed"
     model.save(output)
-    packed = GPTQModel.load(output, dtype=torch.bfloat16, device="cpu", backend=BACKEND.TORCH)
+    packed = GPTQModel.load(output, dtypes=DtypeConfig(compute=torch.bfloat16), device="cpu", backend=BACKEND.TORCH)
     assert packed.model.get_input_embeddings().weight is packed.model.get_output_embeddings().weight
     assert all(sum(hasattr(leaf, "qweight") for leaf in layer.modules()) == 6 for layer in packed.model.text_model.layers)
     segment = packed.model.text_model.segment_embedding.weight

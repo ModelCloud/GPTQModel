@@ -264,7 +264,7 @@ def test_native_media_processor_save_reload_and_failure_retry(tmp_path, modality
 )
 @torch.inference_mode()
 def test_public_load_ignores_hostile_model_config(tmp_path, monkeypatch, model_type, trust, bypass):
-    from gptqmodel import EagerAttn, GPTQModel, RemoteCodeConfig
+    from gptqmodel import DtypeConfig, EagerAttn, GPTQModel, RemoteCodeConfig
 
     model = tiny_model(model_type)
     ids = torch.tensor([[1, 5, 9]])
@@ -290,7 +290,7 @@ def test_public_load_ignores_hostile_model_config(tmp_path, monkeypatch, model_t
         monkeypatch.setenv(BYPASS_ENV, "1")
     else:
         monkeypatch.delenv(BYPASS_ENV, raising=False)
-    loaded = GPTQModel.load(str(tmp_path), remote=RemoteCodeConfig(model=trust, tokenizer=trust), device="cpu", dtype=torch.float32,
+    loaded = GPTQModel.load(str(tmp_path), remote=RemoteCodeConfig(model=trust, tokenizer=trust), device="cpu", dtypes=DtypeConfig(compute=torch.float32),
                            attn=EagerAttn())
     assert type(loaded) is MODEL_MAP[model_type]
     assert type(loaded.model) is type(model)

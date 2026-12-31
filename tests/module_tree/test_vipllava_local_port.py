@@ -7,7 +7,7 @@ import pytest
 import torch
 from torch.nn import functional as F
 
-from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, GPTQConfig, GPTQModel, ModelConfig
+from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, DtypeConfig, GPTQConfig, GPTQModel, ModelConfig
 from gptqmodel.models.definitions.vipllava import VipLlavaQModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.runtime import TokenizersBackend
@@ -93,7 +93,7 @@ def pixels():
 
 @torch.no_grad()
 def test_projection_uses_ordered_layers_and_released_norm(tmp_path, checkpoint):
-    wrapper = GPTQModel.load(tmp_path, device="cpu", dtype=torch.float32, backend=BACKEND.TORCH)
+    wrapper = GPTQModel.load(tmp_path, device="cpu", dtypes=DtypeConfig(compute=torch.float32), backend=BACKEND.TORCH)
     assert isinstance(wrapper, VipLlavaQModel)
     model = wrapper.model
     batch = wrapper.processor(images=pixels(), text="<image>what is in the red box", return_tensors="pt")
@@ -118,13 +118,13 @@ def test_packed_round_trip_with_image_processor(tmp_path, checkpoint, method):
     quantizer = method(bits=4, group_size=16, device="cpu", offload_to_disk=method is GPTQConfig)
     if method is AWQConfig:
         quantizer.fallback = None
-    model = GPTQModel.load(tmp_path, quant=quantizer, dtype=torch.bfloat16, backend=BACKEND.TORCH)
+    model = GPTQModel.load(tmp_path, quant=quantizer, dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH)
     image_prompt = {"images": pixels(), "text": "<image>what is in the red box", "return_tensors": "pt"}
     batch = model.processor(**image_prompt)
     model.quantize(CalibrationConfig(dataset=[batch], batch_size=1, min_length=1), backend=BACKEND.TORCH)
     path = tmp_path / "packed"
     model.save(path)
-    restored = GPTQModel.load(path, device="cpu", dtype=torch.bfloat16, backend=BACKEND.TORCH)
+    restored = GPTQModel.load(path, device="cpu", dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH)
     sample = restored.processor(**image_prompt)
     for key, value in batch.items():
         torch.testing.assert_close(sample[key], value)

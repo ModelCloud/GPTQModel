@@ -17,7 +17,7 @@ import shutil
 import pytest
 import torch
 
-from gptqmodel import CalibrationConfig, GPTQModel, QuantizeConfig
+from gptqmodel import CalibrationConfig, DtypeConfig, GPTQModel, QuantizeConfig
 from gptqmodel.nn_modules.qlinear import BaseQuantLinear
 from gptqmodel.quantization.awq.utils.packing_utils import pack_awq, unpack_awq
 from gptqmodel.quantization.config import (
@@ -165,7 +165,7 @@ def tiny_mpt_gptq_checkpoint(tmp_path_factory):
     model = GPTQModel.load(
         model_dir,
         device="cpu",
-        dtype=torch.float32,
+        dtypes=DtypeConfig(compute=torch.float32),
         quant=QuantizeConfig(bits=4, group_size=16, offload_to_disk=False),
     )
     model.quantize(CalibrationConfig(dataset=[MPT_CALIBRATION_TEXT] * 4, batch_size=1))

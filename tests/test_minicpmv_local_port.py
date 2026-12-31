@@ -154,7 +154,7 @@ def test_media_dtype_and_text_native_oracle(version, dtype):
 @pytest.mark.parametrize("bypass", [None, "0", "1"])
 @pytest.mark.parametrize("version", VERSIONS)
 def test_public_hostile_checkpoint_processor_and_retry(tmp_path, monkeypatch, trust, bypass, version):
-    from gptqmodel import EagerAttn, GPTQModel, RemoteCodeConfig
+    from gptqmodel import DtypeConfig, EagerAttn, GPTQModel, RemoteCodeConfig
 
     if bypass is None:
         monkeypatch.delenv("GPTQ_BYPASS_SAFETY_CHECKS", raising=False)
@@ -172,7 +172,7 @@ def test_public_hostile_checkpoint_processor_and_retry(tmp_path, monkeypatch, tr
             data["tokenizer_class"] = "MiniCPMVTokenizerFast"
         path.write_text(json.dumps(data))
     (tmp_path / "evil.py").write_text("raise AssertionError('checkpoint Python executed')")
-    model = GPTQModel.load(str(tmp_path), device="cpu", dtype=torch.float32,
+    model = GPTQModel.load(str(tmp_path), device="cpu", dtypes=DtypeConfig(compute=torch.float32),
                           remote=RemoteCodeConfig(model=trust, tokenizer=trust), attn=EagerAttn())
     assert type(model) is MiniCPMVQModel
     assert type(model.model) is MiniCPMV
@@ -426,7 +426,7 @@ def test_independent_original_minicpm_mup_decoder(version, kv):
 @pytest.mark.parametrize("version", VERSIONS)
 @pytest.mark.parametrize("offload", [False, True])
 def test_public_image_awq_scaled_quantize_pack_infer_and_reload(tmp_path, version, offload):
-    from gptqmodel import BACKEND, EagerAttn, GPTQModel, RemoteCodeConfig
+    from gptqmodel import BACKEND, DtypeConfig, EagerAttn, GPTQModel, RemoteCodeConfig
     from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
     from gptqmodel.quantization.config import AWQConfig
 
@@ -437,7 +437,7 @@ def test_public_image_awq_scaled_quantize_pack_infer_and_reload(tmp_path, versio
     processor_fixture(config, path)
     qcfg = AWQConfig(bits=4, group_size=32, device="cpu", offload_to_disk=offload,
                      offload_to_disk_path=str(tmp_path / "offload"), fallback=None)
-    model = GPTQModel.load(str(path), quant=qcfg, backend=BACKEND.TORCH, dtype=torch.float16,
+    model = GPTQModel.load(str(path), quant=qcfg, backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16),
                           remote=RemoteCodeConfig(model=False, tokenizer=False), attn=EagerAttn())
     inputs = media_fixture(model.processor)
     calibration = [[{"role": "user", "content": [
@@ -475,7 +475,7 @@ def test_public_image_awq_scaled_quantize_pack_infer_and_reload(tmp_path, versio
         model.save(destination)
         assert list(destination.glob("*.safetensors"))
         assert not list(destination.glob("*.bin"))
-        restored = GPTQModel.load(str(destination), backend=BACKEND.TORCH, device="cpu", dtype=torch.float16,
+        restored = GPTQModel.load(str(destination), backend=BACKEND.TORCH, device="cpu", dtypes=DtypeConfig(compute=torch.float16),
                                  remote=RemoteCodeConfig(model=False, tokenizer=False), attn=EagerAttn())
         for name, tensor in model.model.state_dict().items():
             torch.testing.assert_close(restored.model.state_dict()[name], tensor, rtol=0, atol=0, msg=name)

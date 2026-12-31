@@ -7,7 +7,7 @@ import pytest
 import torch
 from tokenizers import Tokenizer, models, pre_tokenizers
 
-from gptqmodel import CalibrationConfig, GPTQModel, QuantizeConfig
+from gptqmodel import CalibrationConfig, DtypeConfig, GPTQModel, QuantizeConfig
 from gptqmodel.models import base
 from gptqmodel.models.ports.native.llama.modeling_llama import LlamaConfig, LlamaForCausalLM
 from gptqmodel.models.ports.runtime import TokenizersBackend
@@ -38,7 +38,7 @@ def test_quantization_releases_its_auxiliary_rotation_matrix(tmp_path, monkeypat
     qmodel = GPTQModel.load(str(tmp_path), quant=QuantizeConfig(
         bits=4, group_size=16, desc_act=False, device=device, format=FORMAT.GPTQ_V2,
         rotation="hadamard", offload_to_disk=False, pack_impl="original",
-    ), backend=BACKEND.TORCH, dtype=torch.float16)
+    ), backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16))
 
     rotate = base.rotate_model
     quantize_with_calibration = qmodel._quantize_with_calibration

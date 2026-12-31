@@ -280,7 +280,7 @@ def test_gptqmodel_load_of_a_transformers_saved_moe_checkpoint(family, tmp_path)
     checkpoint into the vendored class: every weight lands, the experts are
     split per expert, and the logits agree with the native Transformers model."""
 
-    from gptqmodel import GPTQModel
+    from gptqmodel import DtypeConfig, GPTQModel
     from gptqmodel.quantization import QuantizeConfig
     from tests.test_internlm_local_port import _write_tokenizer
 
@@ -290,7 +290,7 @@ def test_gptqmodel_load_of_a_transformers_saved_moe_checkpoint(family, tmp_path)
     reloaded_native = type(native).from_pretrained(tmp_path).eval()
 
     loaded = GPTQModel.load(
-        str(tmp_path), device="cpu", dtype=torch.float32,
+        str(tmp_path), device="cpu", dtypes=DtypeConfig(compute=torch.float32),
         quant=QuantizeConfig(bits=4, group_size=16, offload_to_disk=False),
     )
     model = loaded.model.eval()

@@ -194,7 +194,7 @@ def test_acoustic_ctc_round_trip(tmp_path, checkpoint, method):
     quant = method(bits=4, group_size=16, device="cpu", offload_to_disk=method is GPTQConfig)
     if method is AWQConfig:
         quant.fallback = None
-    wrapped = GPTQModel.load(tmp_path, quant=quant, dtype=torch.bfloat16, backend=BACKEND.TORCH)
+    wrapped = GPTQModel.load(tmp_path, quant=quant, dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH)
     definition = {
         Wav2Vec2ForCTC: Wav2Vec2CTCQModel,
         HubertForCTC: HubertCTCQModel,
@@ -210,7 +210,7 @@ def test_acoustic_ctc_round_trip(tmp_path, checkpoint, method):
     wrapped.quantize(CalibrationConfig(dataset=inputs, batch_size=1, min_length=1), backend=BACKEND.TORCH)
     saved = tmp_path / "packed"
     wrapped.save(saved)
-    packed = GPTQModel.load(saved, dtype=torch.bfloat16, device="cpu", backend=BACKEND.TORCH)
+    packed = GPTQModel.load(saved, dtypes=DtypeConfig(compute=torch.bfloat16), device="cpu", backend=BACKEND.TORCH)
     model = packed.model
     actual = model.base_model.encoder.position_embedding.conv.parametrizations.weight
     original = checkpoint.base_model.encoder.position_embedding.conv.parametrizations.weight

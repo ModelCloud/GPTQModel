@@ -181,7 +181,7 @@ def train_scales(
             or eval_interval <= 0 or max_preserve_loss_increase < 0):
         raise ValueError("Invalid scale-QAD dimensions or optimization settings.")
 
-    from gptqmodel import BACKEND, GPTQModel
+    from gptqmodel import BACKEND, DtypeConfig, GPTQModel
     from gptqmodel.nn_modules.qlinear import w4a_llama_replay as replay
     from gptqmodel.nn_modules.qlinear.torch import TorchLinear
     from gptqmodel.nn_modules.qlinear.w4a_floatx import W4AFP8Linear
@@ -191,7 +191,7 @@ def train_scales(
     random.seed(seed)
     wrapper = GPTQModel.load(
         str(checkpoint), backend=BACKEND.GPTQ_TORCH,
-        device="cuda:0", dtype=torch.bfloat16,
+        device="cuda:0", dtypes=DtypeConfig(compute=torch.bfloat16),
     )
     core = wrapper.model
     core.config.use_cache = False

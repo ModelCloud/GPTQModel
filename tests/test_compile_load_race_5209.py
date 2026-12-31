@@ -33,7 +33,7 @@ from pathlib import Path
 import pytest
 import torch
 
-from gptqmodel import BACKEND, GPTQModel, _model_global_state
+from gptqmodel import BACKEND, DtypeConfig, GPTQModel, _model_global_state
 from gptqmodel.utils.torch import dynamo_traced_frames, torch_compile
 from tests.test_model_load_lock_4204 import (
     _SignallingLock,
@@ -76,7 +76,7 @@ def test_a_load_does_not_reset_another_models_compiled_frames(tmp_path, monkeypa
     GPTQModel.load(
         str(checkpoint),
         device="cpu",
-        dtype=torch.bfloat16,
+        dtypes=DtypeConfig(compute=torch.bfloat16),
         backend=BACKEND.GPTQ_TORCH,
     )
 
@@ -196,7 +196,7 @@ def test_optimized_forward_does_not_trace_through_a_loads_bf16_window(tmp_path, 
     model = GPTQModel.load(
         str(checkpoint),
         device="cpu",
-        dtype=torch.float16,
+        dtypes=DtypeConfig(compute=torch.float16),
         backend=BACKEND.GPTQ_TORCH,
     )
     model.optimize(backend=backend)
@@ -240,7 +240,7 @@ def test_optimized_forward_does_not_trace_through_a_loads_bf16_window(tmp_path, 
             GPTQModel.load(
                 str(checkpoint),
                 device="cpu",
-                dtype=torch.bfloat16,
+                dtypes=DtypeConfig(compute=torch.bfloat16),
                 backend=BACKEND.GPTQ_TORCH,
             )
         except BaseException as exc:  # noqa: BLE001 - reported below

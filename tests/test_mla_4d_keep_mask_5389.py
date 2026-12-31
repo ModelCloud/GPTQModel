@@ -25,7 +25,7 @@ from tokenizers import Tokenizer, models
 from torch import nn
 from transformers import Glm4MoeLiteConfig, Glm4MoeLiteForCausalLM, PreTrainedTokenizerFast
 
-from gptqmodel import EagerAttn, GPTQModel
+from gptqmodel import DtypeConfig, EagerAttn, GPTQModel
 from gptqmodel.looper import gptq_processor as gptq_processor_module
 from gptqmodel.looper.awq_processor import AWQProcessor
 from gptqmodel.looper.gptq_processor import GPTQProcessor
@@ -237,7 +237,7 @@ def _attn_rows(directory, batch_size, monkeypatch):
     model = GPTQModel.load(
         str(directory),
         quant=GPTQConfig(bits=4, group_size=32, device="cpu"),
-        dtype=torch.float32,
+        dtypes=DtypeConfig(compute=torch.float32),
         attn=EagerAttn(),
     )
     model.quantize(CalibrationConfig(dataset=calibration, batch_size=batch_size, min_length=1))

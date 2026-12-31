@@ -4,7 +4,7 @@
 import pytest
 import torch
 
-from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel
 from gptqmodel.models._const import DEVICE
 from gptqmodel.models.ports.gigachat4.modeling_gigachat4 import GigaChat4DynamicCache
 from gptqmodel.nn_modules.qlinear import BaseQuantLinear
@@ -180,7 +180,7 @@ def test_gpu_quantization_pack_save_reload_forward_generate(
         str(source_dir),
         quant=qcfg,
         backend=BACKEND.TORCH,
-        dtype=torch.float16,
+        dtypes=DtypeConfig(compute=torch.float16),
     )
     for layer in wrapper.model.model.layers:
         assert wrapper.awq_fold_declarations(layer) == []
@@ -213,7 +213,7 @@ def test_gpu_quantization_pack_save_reload_forward_generate(
         str(reload_target),
         backend=BACKEND.TORCH,
         device="cuda:0",
-        dtype=torch.float16,
+        dtypes=DtypeConfig(compute=torch.float16),
     )
     reloaded_packed = {
         name: module

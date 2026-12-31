@@ -43,7 +43,7 @@ from tokenizers.pre_tokenizers import Whitespace
 from tokenizers.trainers import WordLevelTrainer
 from transformers import BailingHybridConfig, BailingHybridForCausalLM, PreTrainedTokenizerFast
 
-from gptqmodel import BACKEND, GPTQModel, QuantizeConfig
+from gptqmodel import BACKEND, DtypeConfig, GPTQModel, QuantizeConfig
 from gptqmodel.looper.awq_processor import AWQProcessor, _AWQLayerState
 from gptqmodel.looper.named_module import NamedModule
 from gptqmodel.models.definitions.bailing_moe import BailingMoeQModel
@@ -397,7 +397,7 @@ def test_bailing_moe_shared_expert_keeps_awq_for_its_group(tmp_path: Path, caplo
         offload_to_disk=offload_to_disk,
     )
     model = GPTQModel.load(
-        str(model_dir), quant=quantize_config, dtype=torch.bfloat16, backend=BACKEND.AWQ_TORCH,
+        str(model_dir), quant=quantize_config, dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.AWQ_TORCH,
     )
     starved = 3
 

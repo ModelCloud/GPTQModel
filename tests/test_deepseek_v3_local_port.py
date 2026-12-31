@@ -21,7 +21,7 @@ from transformers import AutoConfig, AutoTokenizer
 from transformers.models.deepseek_v3.configuration_deepseek_v3 import DeepseekV3Config as NativeDeepseekV3Config
 from transformers.models.deepseek_v3.modeling_deepseek_v3 import DeepseekV3ForCausalLM as NativeDeepseekV3ForCausalLM
 
-from gptqmodel import EagerAttn, GPTQModel, HubConfig, RemoteCodeConfig
+from gptqmodel import DtypeConfig, EagerAttn, GPTQModel, HubConfig, RemoteCodeConfig
 from gptqmodel.models.auto import check_and_get_model_definition
 from gptqmodel.models.definitions.deepseek_v3 import DeepSeekV3QModel
 from gptqmodel.models.loader import _convert_model_with_defuser
@@ -643,7 +643,7 @@ def test_public_model_load_with_actual_kimi_tokenizer(tmp_path, monkeypatch, rea
     reference, marker = write_checkpoint(tmp_path, payload)
     tokenizer_checkpoint(tmp_path, real_tokenizer_assets)
     model = GPTQModel.load(
-        str(tmp_path), device="cpu", dtype=torch.float32, hub=HubConfig(offline=True), remote=RemoteCodeConfig(model=False, tokenizer=False),
+        str(tmp_path), device="cpu", dtypes=DtypeConfig(compute=torch.float32), hub=HubConfig(offline=True), remote=RemoteCodeConfig(model=False, tokenizer=False),
         attn=EagerAttn(),
     )
     tokenizer = model.tokenizer

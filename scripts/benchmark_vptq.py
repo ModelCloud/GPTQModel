@@ -25,7 +25,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import torch
 
-from gptqmodel import CalibrationConfig, GPTQModel
+from gptqmodel import CalibrationConfig, DtypeConfig, GPTQModel
 from gptqmodel.quantization.config import FORMAT, GPTQConfig, VPTQConfig
 from gptqmodel.utils.backend import BACKEND
 from gptqmodel.utils.dataset_loader import load_dataset
@@ -105,7 +105,7 @@ def _build_quant_config(name: str):
 
 def _load_model(model_path: str, name: str, output_path: Path, args, tokenizer, calibration):
     if name == "dense":
-        model = GPTQModel.load(model_path, device=args.device, dtype=torch.float16).model
+        model = GPTQModel.load(model_path, device=args.device, dtypes=DtypeConfig.from_compute(torch.float16)).model
         return model.eval(), tokenizer, None
 
     quant_config, backend = _build_quant_config(name)
@@ -113,7 +113,7 @@ def _load_model(model_path: str, name: str, output_path: Path, args, tokenizer, 
         model = GPTQModel.load(
             model_path,
             quant=quant_config,
-            dtype=torch.float16,
+            dtypes=DtypeConfig.from_compute(torch.float16),
             device=args.device,
         )
         model.quantize(
@@ -133,7 +133,7 @@ def _load_model(model_path: str, name: str, output_path: Path, args, tokenizer, 
     model = GPTQModel.load(
         str(output_path),
         backend=backend,
-        dtype=torch.float16,
+        dtypes=DtypeConfig.from_compute(torch.float16),
         device=args.device,
     )
     return model.eval(), tokenizer, backend

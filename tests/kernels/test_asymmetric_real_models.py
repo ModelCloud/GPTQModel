@@ -11,7 +11,7 @@ import pcre
 import pytest
 import torch
 
-from gptqmodel import BACKEND, GPTQModel
+from gptqmodel import BACKEND, DtypeConfig, GPTQModel
 from gptqmodel.nn_modules.qlinear.machete import MacheteLinear
 from gptqmodel.nn_modules.qlinear.machete_awq import AwqMacheteLinear
 from gptqmodel.nn_modules.qlinear.marlin_awq import AwqMarlinLinear
@@ -142,7 +142,7 @@ def _load_model(model_id: str, backend: BACKEND):
     model = GPTQModel.load(
         model_id,
         backend=backend,
-        dtype=_DTYPE,
+        dtypes=DtypeConfig(compute=_DTYPE),
         device=_DEVICE,
     )
     assert model.quantize_config.sym is False

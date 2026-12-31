@@ -25,7 +25,7 @@ import pytest
 import torch
 from transformers import Qwen2Config, Qwen2ForCausalLM
 
-from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel
 from gptqmodel.nn_modules.qlinear import BaseQuantLinear
 from gptqmodel.quantization.config import GPTQConfig, QuantizeConfig
 from tests.tiny_tokenizer import write_tiny_tokenizer
@@ -295,7 +295,7 @@ def quantized_checkpoint(tmp_path_factory):
         quant=GPTQConfig(bits=4, group_size=_GROUP_SIZE, dynamic={EXCLUSION: {}}, offload_to_disk=False),
         backend=BACKEND.TORCH,
         device="cpu",
-        dtype=torch.float16,
+        dtypes=DtypeConfig(compute=torch.float16),
     )
     model.quantize(
         CalibrationConfig(dataset=calibration, batch_size=1, min_length=1),
@@ -345,7 +345,7 @@ def test_local_checkpoint_loads_when_only_config_json_declares_exclusion(
     assert EXCLUSION not in _read_dynamic(checkpoint / "quantize_config.json")["dynamic"]
 
     model = GPTQModel.load(
-        str(checkpoint), backend=BACKEND.TORCH, device="cpu", dtype=torch.float16
+        str(checkpoint), backend=BACKEND.TORCH, device="cpu", dtypes=DtypeConfig(compute=torch.float16)
     )
 
     _assert_excluded_layer_stayed_dense(model)
@@ -372,7 +372,7 @@ def test_local_checkpoint_loads_when_only_sidecar_declares_exclusion(
     assert EXCLUSION in _read_dynamic(checkpoint / "quantize_config.json")["dynamic"]
 
     model = GPTQModel.load(
-        str(checkpoint), backend=BACKEND.TORCH, device="cpu", dtype=torch.float16
+        str(checkpoint), backend=BACKEND.TORCH, device="cpu", dtypes=DtypeConfig(compute=torch.float16)
     )
 
     _assert_excluded_layer_stayed_dense(model)
@@ -394,7 +394,7 @@ def test_local_checkpoint_loads_when_both_metadata_files_agree(
     assert EXCLUSION in _read_dynamic(checkpoint / "quantize_config.json")["dynamic"]
 
     model = GPTQModel.load(
-        str(checkpoint), backend=BACKEND.TORCH, device="cpu", dtype=torch.float16
+        str(checkpoint), backend=BACKEND.TORCH, device="cpu", dtypes=DtypeConfig(compute=torch.float16)
     )
 
     _assert_excluded_layer_stayed_dense(model)

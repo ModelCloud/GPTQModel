@@ -9,7 +9,7 @@ import pytest
 import torch
 from tokenicer.compat.tokenization.legacy_udop import UdopTokenizer
 
-from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, GPTQConfig, GPTQModel, HubConfig, ModelConfig
+from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, DtypeConfig, GPTQConfig, GPTQModel, HubConfig, ModelConfig
 from gptqmodel.models.definitions.udop import UdopQModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.udop.checkpoint import checkpoint_key
@@ -158,7 +158,7 @@ def test_image_ocr_uses_tokenicer_alignment(checkpoint, monkeypatch):
 def test_published_checkpoint_owners_after_quantization(checkpoint, tmp_path, quantize):
     source, dense = checkpoint
     quant = quantize(bits=4, group_size=32, fallback=None, device="cpu", offload_to_disk=True)
-    wrapper = GPTQModel.load(source, quant=quant, dtype=torch.bfloat16, backend=BACKEND.TORCH)
+    wrapper = GPTQModel.load(source, quant=quant, dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH)
     arguments = _page_arguments()
     arguments["images_kwargs"] = {"size": {"width": 8, "height": 8}}
     row = dict(wrapper.processor(**arguments))
@@ -168,7 +168,7 @@ def test_published_checkpoint_owners_after_quantization(checkpoint, tmp_path, qu
     wrapper.quantize(CalibrationConfig(dataset=[row], batch_size=1, min_length=1), backend=BACKEND.TORCH)
     dest = tmp_path / "packed"
     wrapper.save(dest)
-    packed = GPTQModel.load(dest, device="cpu", dtype=torch.bfloat16, backend=BACKEND.TORCH)
+    packed = GPTQModel.load(dest, device="cpu", dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH)
     assert sum(hasattr(module, "qweight") for module in packed.model.modules()) == 10
     for name in ("encoder.patch_embedding.weight", "encoder.patch_embedding.bias",
                  "encoder.layout_bias.horizontal.weight", "decoder.layout_bias.vertical.weight"):

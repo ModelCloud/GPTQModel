@@ -78,7 +78,7 @@ def _assert_tokenizer_contract(tokenizer, release):
 @pytest.mark.parametrize('trust', [None, False, True])
 @pytest.mark.parametrize('bypass', [False, True])
 def test_chatglm_released_tokenizer_public_load(tmp_path, monkeypatch, release, trust, bypass):
-    from gptqmodel import GPTQModel, RemoteCodeConfig
+    from gptqmodel import DtypeConfig, GPTQModel, RemoteCodeConfig
     from gptqmodel_torch.tokenization import Tokenicer
     contract = TOKENIZER_CONTRACTS[release]
     model = _model(rope_ratio=500 if release == 'glm4' else None,
@@ -91,7 +91,7 @@ def test_chatglm_released_tokenizer_public_load(tmp_path, monkeypatch, release, 
     (tmp_path / 'tokenization_chatglm.py').write_text(
         (tmp_path / 'checkpoint_code.py').read_text())
     _bypass(monkeypatch, bypass)
-    loaded = GPTQModel.load(str(tmp_path), remote=RemoteCodeConfig(model=trust is True, tokenizer=trust is True), device='cpu', dtype=torch.float32)
+    loaded = GPTQModel.load(str(tmp_path), remote=RemoteCodeConfig(model=trust is True, tokenizer=trust is True), device='cpu', dtypes=DtypeConfig(compute=torch.float32))
     assert isinstance(loaded.tokenizer, Tokenicer)
     assert not isinstance(loaded.tokenizer.tokenizer, Tokenicer)
     assert type(loaded.tokenizer.tokenizer).__module__ == f'tokenicer.compat.models.chatglm_tokenization_{release}'
@@ -107,7 +107,7 @@ def test_chatglm_released_tokenizer_public_load(tmp_path, monkeypatch, release, 
 
 @pytest.mark.parametrize('release', ['glm2', 'glm3', 'glm4'])
 def test_chatglm_released_tokenizer_roundtrip_retry(tmp_path, monkeypatch, release):
-    from gptqmodel import GPTQModel, RemoteCodeConfig
+    from gptqmodel import DtypeConfig, GPTQModel, RemoteCodeConfig
     from gptqmodel_torch.tokenization import Tokenicer
 
     contract = TOKENIZER_CONTRACTS[release]
@@ -125,7 +125,7 @@ def test_chatglm_released_tokenizer_roundtrip_retry(tmp_path, monkeypatch, relea
     asset = source / 'tokenizer.model'
     asset.write_bytes(b'not a SentencePiece or TikToken model')
     with pytest.raises((ValueError, RuntimeError, OSError, TypeError)):
-        GPTQModel.load(str(source), remote=RemoteCodeConfig(model=True, tokenizer=True), device='cpu', dtype=torch.float32)
+        GPTQModel.load(str(source), remote=RemoteCodeConfig(model=True, tokenizer=True), device='cpu', dtypes=DtypeConfig(compute=torch.float32))
     assert not marker.exists()
     shutil.copyfile(_released_assets(release)['tokenizer.model'], asset)
     original_load = Tokenicer.load.__func__
@@ -136,7 +136,7 @@ def test_chatglm_released_tokenizer_roundtrip_retry(tmp_path, monkeypatch, relea
         return original_load(cls, tokenizer, **kwargs)
 
     monkeypatch.setattr(Tokenicer, 'load', classmethod(counted_load))
-    loaded = GPTQModel.load(str(source), remote=RemoteCodeConfig(model=True, tokenizer=True), device='cpu', dtype=torch.float32)
+    loaded = GPTQModel.load(str(source), remote=RemoteCodeConfig(model=True, tokenizer=True), device='cpu', dtypes=DtypeConfig(compute=torch.float32))
     assert len(calls) == 1, 'Only the shared adapter may normalize an owned tokenizer'
     assert calls[0] is loaded.tokenizer.tokenizer
     tokens = loaded.tokenizer(contract['texts'][1]['text'], return_tensors='pt')
@@ -153,7 +153,7 @@ def test_chatglm_released_tokenizer_roundtrip_retry(tmp_path, monkeypatch, relea
         assert not list(saved.glob('*.bin'))
         reloaded_marker = _poison(saved)
         calls.clear()
-        loaded = GPTQModel.load(str(saved), remote=RemoteCodeConfig(model=True, tokenizer=True), device='cpu', dtype=torch.float32)
+        loaded = GPTQModel.load(str(saved), remote=RemoteCodeConfig(model=True, tokenizer=True), device='cpu', dtypes=DtypeConfig(compute=torch.float32))
         assert len(calls) == 1
         assert calls[0] is loaded.tokenizer.tokenizer
         _assert_tokenizer_contract(loaded.tokenizer, release)
@@ -177,7 +177,7 @@ def test_chatglm_released_literal_special_tokens(tmp_path):
 @pytest.mark.cpu
 @pytest.mark.parametrize('release', ['glm2', 'glm3', 'glm4'])
 def test_chatglm_released_tokenizer_awq_roundtrips(tmp_path, monkeypatch, release):
-    from gptqmodel import BACKEND, GPTQModel, RemoteCodeConfig
+    from gptqmodel import BACKEND, DtypeConfig, GPTQModel, RemoteCodeConfig
     from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
     from gptqmodel.quantization.config import AWQConfig
     from gptqmodel_torch.tokenization import Tokenicer
@@ -192,7 +192,7 @@ def test_chatglm_released_tokenizer_awq_roundtrips(tmp_path, monkeypatch, releas
     marker = _poison(tmp_path)
     _bypass(monkeypatch, True)
     wrapper = GPTQModel.load(str(tmp_path), quant=AWQConfig(device='cpu', group_size=16, fallback=None),
-                            remote=RemoteCodeConfig(model=True, tokenizer=True), backend=BACKEND.TORCH, dtype=torch.float16)
+                            remote=RemoteCodeConfig(model=True, tokenizer=True), backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16))
     # Calibrate actual released token IDs produced by the public tokenizer.
     calibration = [wrapper.tokenizer(sample['text'], return_tensors='pt') for sample in contract['texts']]
     wrapper.quantize(
@@ -225,7 +225,7 @@ def test_chatglm_released_tokenizer_awq_roundtrips(tmp_path, monkeypatch, releas
         assert list(saved.glob('*.safetensors')) and not list(saved.glob('*.bin'))
         assert hashlib.sha256((saved / 'tokenizer.model').read_bytes()).hexdigest() == contract['files']['tokenizer.model']
         calls.clear()
-        wrapper = GPTQModel.load(str(saved), backend=BACKEND.TORCH, device='cpu', dtype=torch.float16,
+        wrapper = GPTQModel.load(str(saved), backend=BACKEND.TORCH, device='cpu', dtypes=DtypeConfig(compute=torch.float16),
                                 remote=RemoteCodeConfig(model=True, tokenizer=True))
         assert len(calls) == 1
         assert calls[0] is wrapper.tokenizer.tokenizer
@@ -386,7 +386,7 @@ def _oracle(weights, config, ids, positions, padding):
 @pytest.mark.parametrize("tied", [False, True])
 @pytest.mark.parametrize("new_size,padding", [(37, None), (71, None), (37, 8)])
 def test_chatglm_public_resize_safetensors_reload_resave(tmp_path, rope_ratio, tied, new_size, padding):
-    from gptqmodel import GPTQModel, RemoteCodeConfig
+    from gptqmodel import DtypeConfig, GPTQModel, RemoteCodeConfig
     model = _model(rope_ratio=rope_ratio, tie_word_embeddings=tied)
     original = {name: tensor.clone() for name, tensor in model.state_dict().items()}
     model.resize_token_embeddings(new_size, pad_to_multiple_of=padding, mean_resizing=False)
@@ -397,7 +397,7 @@ def test_chatglm_public_resize_safetensors_reload_resave(tmp_path, rope_ratio, t
     model.save(tmp_path)
     _write_tokenizer(tmp_path)
     marker = _poison(tmp_path)
-    loaded = GPTQModel.load(str(tmp_path), device="cpu", dtype=torch.float32, remote=RemoteCodeConfig(model=False, tokenizer=False)).model
+    loaded = GPTQModel.load(str(tmp_path), device="cpu", dtypes=DtypeConfig(compute=torch.float32), remote=RemoteCodeConfig(model=False, tokenizer=False)).model
     for current in (model, loaded):
         assert current.config.vocab_size == current.config.padded_vocab_size == rows
         assert current.get_input_embeddings().weight.shape[0] == current.get_output_embeddings().weight.shape[0] == rows
@@ -424,14 +424,14 @@ def test_chatglm_public_resize_safetensors_reload_resave(tmp_path, rope_ratio, t
 
 @pytest.mark.parametrize("rope_ratio", [None, 500])
 def test_chatglm_legacy_logical_vocab_does_not_shrink_padded_checkpoint(tmp_path, rope_ratio):
-    from gptqmodel import GPTQModel
+    from gptqmodel import DtypeConfig, GPTQModel
     original = _model(rope_ratio=rope_ratio)
     original.save(tmp_path)
     payload = json.loads((tmp_path / "config.json").read_text())
     payload["vocab_size"] = 31
     (tmp_path / "config.json").write_text(json.dumps(payload))
     _write_tokenizer(tmp_path)
-    model = GPTQModel.load(str(tmp_path), device="cpu", dtype=torch.float32).model
+    model = GPTQModel.load(str(tmp_path), device="cpu", dtypes=DtypeConfig(compute=torch.float32)).model
     assert model.get_input_embeddings().weight.shape[0] == 64
     before = model.get_input_embeddings()
     assert model.resize_token_embeddings() is before
@@ -488,14 +488,14 @@ def test_chatglm_fp32_residual_compute_dtype_oracle_and_cache(
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
 @pytest.mark.parametrize("rmsnorm", [False, True])
 def test_chatglm_public_load_fp32_residual_dtype_roundtrip(tmp_path, rope_ratio, dtype, rmsnorm):
-    from gptqmodel import GPTQModel, RemoteCodeConfig
+    from gptqmodel import DtypeConfig, GPTQModel, RemoteCodeConfig
     original = _model(rope_ratio=rope_ratio, rmsnorm=rmsnorm, fp32_residual_connection=True,
                       post_layer_norm=False)
     original.save(tmp_path)
     _write_tokenizer(tmp_path)
     marker = _poison(tmp_path)
     reference = copy.deepcopy(original).to(dtype)
-    loaded = GPTQModel.load(str(tmp_path), dtype=dtype, device="cpu", remote=RemoteCodeConfig(model=False, tokenizer=False)).model
+    loaded = GPTQModel.load(str(tmp_path), dtypes=DtypeConfig(compute=dtype), device="cpu", remote=RemoteCodeConfig(model=False, tokenizer=False)).model
     ids = torch.tensor([[3, 7, 8, 9], [4, 6, 5, 8]])
     for name, value in reference.state_dict().items():
         torch.testing.assert_close(loaded.state_dict()[name], value, atol=0, rtol=0)
@@ -703,7 +703,7 @@ def _write_tokenizer(path):
 def test_chatglm_quantizes_fused_gate_up_from_checkpoint_source(tmp_path, projection):
     from safetensors.torch import load_file, save_file
 
-    from gptqmodel import BACKEND, GPTQModel, QuantizeConfig
+    from gptqmodel import BACKEND, DtypeConfig, GPTQModel, QuantizeConfig
     from gptqmodel.nn_modules.qlinear import BaseQuantLinear
     from gptqmodel_torch.checkpoint import checkpoint_tensors, model_dimensions
     from gptqmodel_torch.llama import decoder_class
@@ -723,7 +723,7 @@ def test_chatglm_quantizes_fused_gate_up_from_checkpoint_source(tmp_path, projec
     }
     save_file(weights, source / "model.safetensors")
     wire_owner = f"transformer.encoder.layers.0.mlp.{projection}"
-    eager = GPTQModel.load(str(source), device="cpu", dtype=torch.float32)
+    eager = GPTQModel.load(str(source), device="cpu", dtypes=DtypeConfig(compute=torch.float32))
     standalone_config = model_dimensions(original.config.to_dict())
     standalone_config["quantization_config"] = {"quant_method": "awq", "bits": 4, "group_size": 16}
     with torch.device("meta"):
@@ -738,7 +738,7 @@ def test_chatglm_quantizes_fused_gate_up_from_checkpoint_source(tmp_path, projec
         str(source),
         quant=QuantizeConfig(bits=4, group_size=16, device="cpu"),
         backend=BACKEND.TORCH,
-        dtype=torch.float16,
+        dtypes=DtypeConfig(compute=torch.float16),
     )
     assert model.checkpoint_source is not None
     assert model.model.get_submodule(owner).weight.device.type == "meta"
@@ -763,7 +763,7 @@ def test_chatglm_quantizes_fused_gate_up_from_checkpoint_source(tmp_path, projec
     saved_weights = load_file(output / "model.safetensors")
     assert "transformer.encoder.layers.0.mlp.dense_h_to_4h.qweight" in saved_weights
     assert f"{owner}.qweight" not in saved_weights
-    reloaded = GPTQModel.load(str(output), device="cpu", backend=BACKEND.TORCH, dtype=torch.float16)
+    reloaded = GPTQModel.load(str(output), device="cpu", backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16))
     with torch.inference_mode():
         logits = model.model(ids, attention_mask=mask).logits
         assert torch.isfinite(logits).all()
@@ -776,13 +776,13 @@ def test_chatglm_quantizes_fused_gate_up_from_checkpoint_source(tmp_path, projec
 @pytest.mark.parametrize("trust", [False, True])
 @pytest.mark.parametrize("bypass", [False, True])
 def test_chatglm_public_load_ignores_checkpoint_python(tmp_path, monkeypatch, rope_ratio, trust, bypass):
-    from gptqmodel import GPTQModel, RemoteCodeConfig
+    from gptqmodel import DtypeConfig, GPTQModel, RemoteCodeConfig
     model = _model(rope_ratio=rope_ratio)
     model.save(tmp_path)
     _write_tokenizer(tmp_path)
     marker = _poison(tmp_path)
     _bypass(monkeypatch, bypass)
-    loaded = GPTQModel.load(str(tmp_path), remote=RemoteCodeConfig(model=trust is True, tokenizer=trust is True), device="cpu", dtype=torch.float32)
+    loaded = GPTQModel.load(str(tmp_path), remote=RemoteCodeConfig(model=trust is True, tokenizer=trust is True), device="cpu", dtypes=DtypeConfig(compute=torch.float32))
     assert isinstance(loaded, ChatGLMQModel)
     assert type(loaded.model) is type(model)
     assert loaded.trust_remote_code is False
@@ -829,7 +829,7 @@ def test_chatglm_prefix_tuning_cache_continuation(rope_ratio, prefix_projection,
 @pytest.mark.parametrize("post_residual", [False, True])
 @pytest.mark.parametrize("mqa", [False, True])
 def test_chatglm_awq_quantizes_all_linears_and_reloads(tmp_path, rope_ratio, post_residual, mqa):
-    from gptqmodel import BACKEND, GPTQModel
+    from gptqmodel import BACKEND, DtypeConfig, GPTQModel
     from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
     from gptqmodel.quantization.config import AWQConfig
     model = _model(rope_ratio=rope_ratio, apply_residual_connection_post_layernorm=post_residual,
@@ -837,7 +837,7 @@ def test_chatglm_awq_quantizes_all_linears_and_reloads(tmp_path, rope_ratio, pos
     model.save(tmp_path)
     _write_tokenizer(tmp_path)
     wrapper = GPTQModel.load(str(tmp_path), quant=AWQConfig(device="cpu", group_size=16, fallback=None),
-                            backend=BACKEND.TORCH, dtype=torch.float16)
+                            backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16))
     calibration = [{"input_ids": torch.tensor([[4, 5, 6, 7, 8, 9, 10, 11]]),
                     "attention_mask": torch.ones(1, 8, dtype=torch.long)} for _ in range(2)]
     wrapper.quantize(
@@ -860,7 +860,7 @@ def test_chatglm_awq_quantizes_all_linears_and_reloads(tmp_path, rope_ratio, pos
     saved = tmp_path / "quantized"
     wrapper.save(str(saved))
     assert list(saved.glob("*.safetensors")) and not list(saved.glob("*.bin"))
-    reloaded = GPTQModel.load(str(saved), backend=BACKEND.TORCH, device="cpu", dtype=torch.float16)
+    reloaded = GPTQModel.load(str(saved), backend=BACKEND.TORCH, device="cpu", dtypes=DtypeConfig(compute=torch.float16))
     assert sum(isinstance(module, AwqTorchLinear) for module in reloaded.model.modules()) == 8
     with torch.inference_mode():
         torch.testing.assert_close(reloaded.model(**calibration[0], use_cache=False).logits, expected,

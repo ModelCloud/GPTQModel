@@ -3408,7 +3408,7 @@ def test_ttnn_load_places_the_model_on_the_requested_chip(device, ordinal):
     the requested chip and produce finite logits from CPU-staged tensors.
     """
 
-    from gptqmodel import GPTQModel, HubConfig
+    from gptqmodel import DtypeConfig, GPTQModel, HubConfig
     from gptqmodel.utils.ttnn_runtime import close_mesh, current_mesh, ttnn_device_count
 
     checkpoint = _cached_opt_gptq_checkpoint()
@@ -3426,7 +3426,7 @@ def test_ttnn_load_places_the_model_on_the_requested_chip(device, ordinal):
             checkpoint,
             backend=BACKEND.GPTQ_TTNN,
             device=device,
-            dtype=torch.bfloat16,
+            dtypes=DtypeConfig(compute=torch.bfloat16),
             hub=HubConfig(offline=True),
         )
         mesh = current_mesh()

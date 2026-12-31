@@ -138,11 +138,11 @@ def _assert_dispatch(model, device):
 @pytest.mark.parametrize("device", _DEVICE)
 @torch.inference_mode()
 def test_solar_open2_packed_paged_and_append(solar_checkpoint, device):
-    from gptqmodel import BACKEND, GPTQModel, SDPAttn
+    from gptqmodel import BACKEND, DtypeConfig, GPTQModel, SDPAttn
 
     actual = load_checkpoint(solar_checkpoint, device=device)
     reference = GPTQModel.load(
-        str(solar_checkpoint), backend=BACKEND.TORCH, device=device, dtype=torch.float16, attn=SDPAttn(),
+        str(solar_checkpoint), backend=BACKEND.TORCH, device=device, dtypes=DtypeConfig(compute=torch.float16), attn=SDPAttn(),
     ).model.eval()
     ids = torch.tensor([[0, 0, 3, 7, 5, 9], [1, 5, 9, 8, 6, 7]], device=device)
     valid = ids.ne(0)

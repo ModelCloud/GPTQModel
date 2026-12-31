@@ -9,7 +9,7 @@ import pytest
 import torch
 from tokenizers.pre_tokenizers import ByteLevel
 
-from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, GPTQConfig, GPTQModel, ModelConfig
+from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, DtypeConfig, GPTQConfig, GPTQModel, ModelConfig
 from gptqmodel.models.ports.native.whisper.configuration_whisper import WhisperConfig
 from gptqmodel.models.ports.native.whisper.feature_extraction_whisper import WhisperFeatureExtractor
 from gptqmodel.models.ports.native.whisper.modeling_whisper import WhisperForConditionalGeneration
@@ -74,7 +74,7 @@ def audio(frequency=380):
 
 @torch.no_grad()
 def test_whisper_processor_and_generation_entry_points(checkpoint, tmp_path):
-    wrapped = GPTQModel.load(tmp_path, device="cpu", dtype=torch.float32, backend=BACKEND.TORCH)
+    wrapped = GPTQModel.load(tmp_path, device="cpu", dtypes=DtypeConfig(compute=torch.float32), backend=BACKEND.TORCH)
     source = wrapped.processor(audio=audio(), sampling_rate=16000, return_tensors="pt", return_attention_mask=True)
     assert type(wrapped.processor) is WhisperProcessor
     assert source.input_features.shape == (1, 16, 100)
@@ -102,7 +102,7 @@ def test_whisper_quantizes_and_reloads_with_audio(checkpoint, tmp_path, method):
     quant = method(bits=4, group_size=16, device="cpu", offload_to_disk=method is GPTQConfig)
     if method is AWQConfig:
         quant.fallback = None
-    wrapped = GPTQModel.load(tmp_path, quant=quant, dtype=torch.bfloat16, backend=BACKEND.TORCH)
+    wrapped = GPTQModel.load(tmp_path, quant=quant, dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH)
     if method is GPTQConfig:
         assert wrapped.checkpoint_source is not None
     processor = wrapped.processor
@@ -119,7 +119,7 @@ def test_whisper_quantizes_and_reloads_with_audio(checkpoint, tmp_path, method):
     wrapped.quantize(CalibrationConfig(dataset=[labeled, explicit], batch_size=1, min_length=1), backend=BACKEND.TORCH)
     output = tmp_path / "packed"
     wrapped.save(output)
-    loaded = GPTQModel.load(output, device="cpu", dtype=torch.bfloat16, backend=BACKEND.TORCH)
+    loaded = GPTQModel.load(output, device="cpu", dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH)
     native = loaded.model.model
     assert sum(hasattr(module, "qweight") for module in native.decoder.modules()) == 12
     for name, tensor in native.encoder.state_dict().items():

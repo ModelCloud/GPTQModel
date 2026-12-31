@@ -11,7 +11,7 @@ import torch
 from safetensors.torch import save_file
 from torch.nn import functional as F
 
-from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, GPTQConfig, GPTQModel, HubConfig
+from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, DtypeConfig, GPTQConfig, GPTQModel, HubConfig
 from gptqmodel.models.definitions.led import LEDQModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.led.attention import LEDAttnMask
@@ -202,7 +202,7 @@ def test_released_namespace_quantization_round_trip(tmp_path, quant_type, device
     )
     quant = quant_type(bits=4, group_size=16, device=device, fallback=None, offload_to_disk=True)
     wrapper = GPTQModel.load(
-        root, hub=HubConfig(subfolder=folder, offline=True), quant=quant, dtype=torch.bfloat16, backend=BACKEND.TORCH,
+        root, hub=HubConfig(subfolder=folder, offline=True), quant=quant, dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH,
     )
     assert wrapper.checkpoint_source.resolve_tensor_source("model.encoder.layers.0.self_attn.k_global", "weight")[0] == (
         "led.encoder.layers.0.self_attn.longformer_self_attn.key_global.weight"

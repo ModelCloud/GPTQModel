@@ -120,7 +120,7 @@ def _calibration(base: Path):
 
 
 def _quantize_format(base: Path, destination: Path, name: str) -> None:
-    from gptqmodel import BACKEND, CalibrationConfig, EagerAttn, GPTQModel
+    from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, EagerAttn, GPTQModel
     from gptqmodel.quantization.config import (
         GPTQConfig,
         NF12Config,
@@ -154,7 +154,7 @@ def _quantize_format(base: Path, destination: Path, name: str) -> None:
         str(base),
         quant=qcfg,
         backend=backend,
-        dtype=torch.float16,
+        dtypes=DtypeConfig(compute=torch.float16),
         attn=EagerAttn(),
     )
     model.quantize(
@@ -336,13 +336,13 @@ def _assert_post_init_side_effect(name, modules):
 def test_plain_single_gpu_load_runs_post_init_and_forwards(checkpoints, name):
     """`GPTQModel.load(device="cuda:0")` must not read a kernel's `qweight`."""
 
-    from gptqmodel import GPTQModel
+    from gptqmodel import DtypeConfig, GPTQModel
 
     if name not in checkpoints:
         pytest.skip(f"{name} is not available in this runtime")
 
     model = GPTQModel.load(
-        str(checkpoints[name]), device="cuda:0", dtype=torch.float16
+        str(checkpoints[name]), device="cuda:0", dtypes=DtypeConfig(compute=torch.float16)
     )
     try:
         modules = _quantized_modules(model)

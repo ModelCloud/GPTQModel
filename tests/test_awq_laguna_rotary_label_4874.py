@@ -130,7 +130,7 @@ def test_selector_without_a_layer_index_keeps_the_previous_behaviour():
 def test_awq_quantize_on_laguna_with_varying_lengths_completes(tmp_path):
     import transformers
 
-    from gptqmodel import BACKEND, GPTQModel
+    from gptqmodel import BACKEND, DtypeConfig, GPTQModel
     from gptqmodel.quantization.config import AWQConfig, CalibrationConfig
     from tests.tiny_remote_models import build_wordlevel_tokenizer
 
@@ -172,7 +172,7 @@ def test_awq_quantize_on_laguna_with_varying_lengths_completes(tmp_path):
     model = GPTQModel.load(
         str(model_dir),
         quant=AWQConfig(bits=4, group_size=32, device="cpu"),
-        dtype=torch.float16,
+        dtypes=DtypeConfig(compute=torch.float16),
     )
 
     generator = torch.Generator().manual_seed(0)
@@ -199,7 +199,7 @@ def test_awq_quantize_on_laguna_with_varying_lengths_completes(tmp_path):
     assert torch.isfinite(expected).all()
     output_dir = tmp_path / "quantized"
     model.save(str(output_dir))
-    restored = GPTQModel.load(str(output_dir), backend=BACKEND.TORCH, device="cpu", dtype=torch.float16)
+    restored = GPTQModel.load(str(output_dir), backend=BACKEND.TORCH, device="cpu", dtypes=DtypeConfig(compute=torch.float16))
     torch.testing.assert_close(restored.model.model.norm.weight, gain, rtol=0, atol=0)
     with torch.inference_mode():
         actual = restored.model(ids, use_cache=False).logits

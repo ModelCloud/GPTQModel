@@ -30,7 +30,7 @@ import time
 import pytest
 import torch
 
-from gptqmodel import BACKEND, GPTQModel, _model_global_state
+from gptqmodel import BACKEND, DtypeConfig, GPTQModel, _model_global_state
 from gptqmodel.models.loader import _ModelGlobalStateLock
 from gptqmodel.nn_modules.qlinear.torch import (
     TorchLinear,
@@ -75,7 +75,7 @@ def tiny_model(tmp_path_factory):
     return GPTQModel.load(
         str(checkpoint),
         device="cpu",
-        dtype=torch.float16,
+        dtypes=DtypeConfig(compute=torch.float16),
         backend=BACKEND.GPTQ_TORCH,
     )
 

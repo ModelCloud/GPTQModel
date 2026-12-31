@@ -21,7 +21,7 @@ from tokenizers import Tokenizer, models, pre_tokenizers
 from torch import nn
 from transformers import LlamaConfig, LlamaForCausalLM, PreTrainedTokenizerFast
 
-from gptqmodel import CalibrationConfig, GPTQModel, QuantizeConfig
+from gptqmodel import CalibrationConfig, DtypeConfig, GPTQModel, QuantizeConfig
 from gptqmodel.models._const import DEVICE
 from gptqmodel.models.base import rehome_quantized_kernel, select_in_session_quant_linear
 from gptqmodel.nn_modules.qlinear.gemv_awq import AwqGEMVLinear, AwqGEMVTorchLinear
@@ -182,7 +182,7 @@ def test_awq_gemv_quantize_save_and_reload_on_cpu(tmp_path):
         device="cpu",
         offload_to_disk=False,
     )
-    model = GPTQModel.load(str(source), quant=qcfg, dtype=torch.float16)
+    model = GPTQModel.load(str(source), quant=qcfg, dtypes=DtypeConfig(compute=torch.float16))
 
     # The CPU quantize path used to raise before calibration because no packing
     # kernel advertised CPU support.
@@ -211,7 +211,7 @@ def test_awq_gemv_quantize_save_and_reload_on_cpu(tmp_path):
         HIDDEN_SIZE // 8,
     )
 
-    reloaded = GPTQModel.load(str(out), dtype=torch.float16, device="cpu")
+    reloaded = GPTQModel.load(str(out), dtypes=DtypeConfig(compute=torch.float16), device="cpu")
     assert reloaded.qlinear_kernel is AwqGEMVTorchLinear
     with torch.inference_mode():
         relogits = reloaded(ids).logits
@@ -483,7 +483,7 @@ def test_awq_gemv_fast_quantize_save_and_reload_on_cpu(tmp_path, fmt, native_cls
     _write_tiny_llama(source, hidden_size=hidden)
     out = tmp_path / "out"
     qcfg = QuantizeConfig(bits=4, group_size=128, format=fmt, device="cpu", offload_to_disk=False)
-    model = GPTQModel.load(str(source), quant=qcfg, dtype=torch.float16)
+    model = GPTQModel.load(str(source), quant=qcfg, dtypes=DtypeConfig(compute=torch.float16))
 
     model.quantize(CalibrationConfig(dataset=_calibration(), batch_size=1, min_length=1))
 
@@ -509,7 +509,7 @@ def test_awq_gemv_fast_quantize_save_and_reload_on_cpu(tmp_path, fmt, native_cls
     assert qweight.dtype == torch.int16
     assert qweight.shape == (hidden // 4, hidden)
 
-    reloaded = GPTQModel.load(str(out), dtype=torch.float16, device="cpu")
+    reloaded = GPTQModel.load(str(out), dtypes=DtypeConfig(compute=torch.float16), device="cpu")
     assert reloaded.qlinear_kernel is torch_cls
     with torch.inference_mode():
         relogits = reloaded(ids).logits

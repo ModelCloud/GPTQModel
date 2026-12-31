@@ -36,7 +36,7 @@ import torch
 from tokenizers import Tokenizer, models
 from transformers import GPTNeoConfig, GPTNeoForCausalLM, PreTrainedTokenizerFast
 
-from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel
 from gptqmodel.looper.awq_processor import (
     AWQProcessor,
     _AWQScaleGroupError,
@@ -103,7 +103,7 @@ def _awq_config(**kwargs) -> AWQConfig:
 
 def _load(model_dir):
     return GPTQModel.load(
-        str(model_dir), quant=_awq_config(), dtype=torch.bfloat16, backend=BACKEND.AWQ_TORCH
+        str(model_dir), quant=_awq_config(), dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.AWQ_TORCH
     )
 
 
@@ -253,7 +253,7 @@ def test_replay_geometry_error_becomes_a_scale_group_error(tmp_path, monkeypatch
     calibration = CalibrationConfig(dataset=_calibration(), batch_size=2, min_length=1)
 
     strict = GPTQModel.load(
-        str(model_dir), quant=_awq_config(fallback=None), dtype=torch.bfloat16, backend=BACKEND.AWQ_TORCH
+        str(model_dir), quant=_awq_config(fallback=None), dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.AWQ_TORCH
     )
     with pytest.raises(_AWQScaleGroupError, match="packed token rows"):
         strict.quantize(calibration, backend=BACKEND.AWQ_TORCH)

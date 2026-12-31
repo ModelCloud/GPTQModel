@@ -115,7 +115,7 @@ def _tiny_tokenizer() -> PreTrainedTokenizerFast:
 
 
 def test_quantize_releases_pinned_host_cache(tmp_path, monkeypatch):
-    from gptqmodel import BACKEND, GPTQModel
+    from gptqmodel import BACKEND, DtypeConfig, GPTQModel
     from gptqmodel.models import base as base_module
     from gptqmodel.quantization.config import QuantizeConfig
 
@@ -144,7 +144,7 @@ def test_quantize_releases_pinned_host_cache(tmp_path, monkeypatch):
         str(source),
         quant=QuantizeConfig(bits=4, group_size=32, offload_to_disk=False),
         device="cpu",
-        dtype=torch.float32,
+        dtypes=DtypeConfig(compute=torch.float32),
     )
     model.quantize(
         CalibrationConfig(

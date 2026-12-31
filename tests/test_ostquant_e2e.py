@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 import torch
 
-from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel
 from gptqmodel.models import base as model_base
 from gptqmodel.quantization import ost
 from gptqmodel.quantization.config import METHOD, OstQuantConfig
@@ -226,7 +226,7 @@ def test_ostquant_bf16_documented_path_quantizes_and_saves(tmp_path: Path):
         str(model_dir),
         quant=quantize_config,
         backend=BACKEND.TORCH,
-        dtype=torch.bfloat16,
+        dtypes=DtypeConfig(compute=torch.bfloat16),
     )
     model.quantize(
         CalibrationConfig(dataset=calibration, batch_size=3, min_length=1),

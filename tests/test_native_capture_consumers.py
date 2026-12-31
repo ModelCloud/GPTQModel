@@ -10,7 +10,7 @@ import pytest
 import torch
 from torch import nn
 
-from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel
 from gptqmodel.looper.gptq_processor import GPTQProcessor
 from gptqmodel.looper.native_processor import NATIVE_INPUTS_STATE_KEY, NativeProcessor
 from gptqmodel.quantization.config import FOEMConfig, G2PTQConfig, GPTAQConfig, GPTQConfig
@@ -144,7 +144,7 @@ def test_selective_capture_preserves_packed_outputs(tmp_path, monkeypatch, optio
             bits=4, group_size=32, device="cpu", offload_to_disk=False,
             dynamic={r"+:model\.layers\.0\.self_attn\.q$": {option: {"alpha": 0.25, "device": "cpu"}}},
         )
-        model = GPTQModel.load(str(source), quant=config, dtype=torch.float16, backend=BACKEND.TORCH)
+        model = GPTQModel.load(str(source), quant=config, dtypes=DtypeConfig(compute=torch.float16), backend=BACKEND.TORCH)
         model.quantize(CalibrationConfig(dataset=calibration, batch_size=2), backend=BACKEND.TORCH)
         return {name: tensor.clone() for name, tensor in model.model.state_dict().items()}
 

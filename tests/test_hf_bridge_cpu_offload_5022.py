@@ -48,7 +48,7 @@ def checkpoints(tmp_path_factory):
 
     from transformers import AutoTokenizer, Qwen2Config, Qwen2ForCausalLM
 
-    from gptqmodel import BACKEND, EagerAttn, GPTQModel
+    from gptqmodel import BACKEND, DtypeConfig, EagerAttn, GPTQModel
     from gptqmodel.quantization import FORMAT, AWQConfig, GPTQConfig, RTNConfig
     from gptqmodel.quantization.config import CalibrationConfig
     from tests.tiny_tokenizer import write_tiny_tokenizer
@@ -105,7 +105,7 @@ def checkpoints(tmp_path_factory):
             str(base),
             quant=quantize_config,
             backend=BACKEND.TORCH,
-            dtype=torch.float16,
+            dtypes=DtypeConfig(compute=torch.float16),
             attn=EagerAttn(),
         )
         model.quantize(
@@ -143,16 +143,16 @@ def _logits(model):
 @pytest.mark.parametrize("map_name", OFFLOAD_MAPS)
 def test_native_load_uses_an_offload_safe_kernel(checkpoints, map_name):
     """Explicit CPU offload uses a compatible kernel and preserves logits."""
-    from gptqmodel import EagerAttn, GPTQModel
+    from gptqmodel import DtypeConfig, EagerAttn, GPTQModel
 
     for name, checkpoint in checkpoints.items():
-        reference = GPTQModel.load(checkpoint, device="cuda:0", dtype=torch.float16, attn=EagerAttn())
+        reference = GPTQModel.load(checkpoint, device="cuda:0", dtypes=DtypeConfig(compute=torch.float16), attn=EagerAttn())
         expected = _logits(reference.model)
         del reference
         model = GPTQModel.load(
             checkpoint,
             placement=OFFLOAD_MAPS[map_name],
-            dtype=torch.float16,
+            dtypes=DtypeConfig(compute=torch.float16),
             attn=EagerAttn(),
         )
         try:
@@ -1084,12 +1084,12 @@ def test_v1_grouped_checkpoint_loads_with_a_cpu_offload_placement(v1_offload_che
     process, #6471; GPT-QModel placement is ``placement=``.)
     """
 
-    from gptqmodel import EagerAttn, GPTQModel
+    from gptqmodel import DtypeConfig, EagerAttn, GPTQModel
 
     offloaded = GPTQModel.load(
         str(v1_offload_checkpoint),
         placement={"": "accel:0", "model.layers": "cpu>accel:0"},
-        dtype=torch.float16,
+        dtypes=DtypeConfig(compute=torch.float16),
         attn=EagerAttn(),
     ).model
     # A rule on the layer ModuleList is published per layer (hooks live on the layers).
@@ -1105,7 +1105,7 @@ def test_v1_grouped_checkpoint_loads_with_a_cpu_offload_placement(v1_offload_che
         str(v1_offload_checkpoint),
         placement="accel:0",
         backend="torch",
-        dtype=torch.float16,
+        dtypes=DtypeConfig(compute=torch.float16),
         attn=EagerAttn(),
     ).model
 

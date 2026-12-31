@@ -31,7 +31,7 @@ from pathlib import Path
 import pytest
 import torch
 
-from gptqmodel import BACKEND, EagerAttn, GPTQModel
+from gptqmodel import BACKEND, DtypeConfig, EagerAttn, GPTQModel
 from gptqmodel.quantization import GPTQConfig
 from gptqmodel.quantization.config import CalibrationConfig
 from tests.test_optimize_no_reference_cycle_4937 import _Harness, _TinyLM
@@ -96,7 +96,7 @@ def quantized_checkpoint(tmp_path_factory):
             offload_to_disk=False,
         ),
         backend=BACKEND.TORCH,
-        dtype=torch.float16,
+        dtypes=DtypeConfig(compute=torch.float16),
         attn=EagerAttn(),
     )
     model.quantize(
@@ -148,7 +148,7 @@ def _run_two_generates(checkpoint):
         checkpoint,
         device="cuda:0",
         backend=BACKEND.GPTQ_TORCH,
-        dtype=torch.float16,
+        dtypes=DtypeConfig(compute=torch.float16),
         attn=EagerAttn(),
     )
     model.optimize()
@@ -174,7 +174,7 @@ def _run_optimized_generate(checkpoint, backend, baseline):
         checkpoint,
         device="cuda:0",
         backend=backend,
-        dtype=torch.float16,
+        dtypes=DtypeConfig(compute=torch.float16),
         attn=EagerAttn(),
     )
     model.optimize()

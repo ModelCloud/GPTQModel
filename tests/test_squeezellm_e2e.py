@@ -11,7 +11,7 @@ import pytest
 import torch
 from safetensors import safe_open
 
-from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel
 from gptqmodel.nn_modules.qlinear.squeezellm import SqueezeLLMLinear
 from gptqmodel.quantization.config import SqueezeLLMConfig
 from gptqmodel.quantization.squeezellm_codec import stored_bpw
@@ -62,7 +62,7 @@ def test_squeezellm_tiny_model_quantize_save_reload(tmp_path, device):
         fisher_accumulator_bytes=16 * 1024,
         device=device,
     )
-    model = GPTQModel.load(str(source_dir), quant=qcfg, dtype=torch.bfloat16)
+    model = GPTQModel.load(str(source_dir), quant=qcfg, dtypes=DtypeConfig(compute=torch.bfloat16))
     calibration = [
         {
             "input_ids": torch.tensor(
@@ -104,7 +104,7 @@ def test_squeezellm_tiny_model_quantize_save_reload(tmp_path, device):
     assert sidecar["format"] == "squeezellm"
     assert sidecar["layout_version"] == "squeezellm-v1"
 
-    reloaded = GPTQModel.load(str(output_dir), dtype=torch.bfloat16, device=device)
+    reloaded = GPTQModel.load(str(output_dir), dtypes=DtypeConfig(compute=torch.bfloat16), device=device)
     modules = {
         name: module
         for name, module in reloaded.model.named_modules()

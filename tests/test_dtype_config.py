@@ -80,7 +80,7 @@ def test_plan_protects_exact_storage_and_ties():
 def test_invalid_dtype_controls(tmp_path):
     from gptqmodel import DtypeConfig
 
-    with pytest.raises(TypeError, match="legacy dtype"):
+    with pytest.raises(TypeError, match="DtypeConfig"):
         GPTQModel.load(tmp_path, dtype=torch.bfloat16, dtypes=DtypeConfig())
     for kwargs in ({"weights": torch.int8}, {"compute": "fp16"}, {"dynamic": {"lm_head": None}}):
         with pytest.raises(TypeError):
@@ -118,9 +118,8 @@ def test_storage_is_not_rounded_through_compute(tmp_path):
     policy = DtypeConfig(compute=torch.bfloat16, dynamic={"lm_head": torch.float32})
     loaded = GPTQModel.load(source, device="cpu", dtypes=policy)
     torch.testing.assert_close(loaded.model.lm_head.weight, weight, atol=0, rtol=0)
-    with pytest.warns(DeprecationWarning, match="DtypeConfig"):
-        legacy = GPTQModel.load(source, device="cpu", dtype=torch.bfloat16)
-    assert legacy.model.lm_head.weight.dtype == torch.bfloat16
+    with pytest.raises(TypeError, match="DtypeConfig"):
+        GPTQModel.load(source, device="cpu", **{"dtype": torch.bfloat16})
 
 
 @pytest.mark.parametrize("stored", ["embed.weight", "head.weight"])
@@ -429,3 +428,10 @@ def test_renamed_checkpoint_preserves_weight_and_bias_storage(tmp_path):
     torch.testing.assert_close(projection.weight, state[f"{prefix}.weight"], rtol=0, atol=0)
     torch.testing.assert_close(projection.bias, state[f"{prefix}.bias"], rtol=0, atol=0)
     assert wrapped.model(torch.tensor([[1, 2, 3]])).logits.dtype == torch.float32
+
+
+def test_cli_compute_precision():
+    assert DtypeConfig.from_compute("auto").compute is None
+    assert DtypeConfig.from_compute("torch.float16").compute is torch.float16
+    with pytest.raises(ValueError):
+        DtypeConfig.from_compute("unknown")

@@ -9,7 +9,7 @@ import torch
 from test_llama_local_port import save_tokenizer
 from transformers import AutoConfig, AutoModelForCausalLM
 
-from gptqmodel import BACKEND, CalibrationConfig, EagerAttn, GPTQModel
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, EagerAttn, GPTQModel
 from gptqmodel.models.auto import MODEL_MAP
 from gptqmodel.nn_modules.qlinear import BaseQuantLinear
 from gptqmodel.quantization.config import AWQConfig, GPTQConfig
@@ -54,7 +54,7 @@ def test_hybrid_decoder_public_float_quantization_and_packed_reload(tmp_path, fa
         path.write_text(json.dumps(metadata))
         oracle = AutoModelForCausalLM.from_pretrained(source, dtype=torch.float16, attn_implementation="eager").eval()
     quant = recipe(device="cpu", bits=4, group_size=16, offload_to_disk=False)
-    wrapper = GPTQModel.load(str(source), quant=quant, dtype=torch.float16,
+    wrapper = GPTQModel.load(str(source), quant=quant, dtypes=DtypeConfig(compute=torch.float16),
                              backend=BACKEND.TORCH, attn=EagerAttn())
     assert type(wrapper) is MODEL_MAP[source_type]
     ids = torch.tensor([[3, 7, 8, 11, 5, 13, 9, 2]])
@@ -85,7 +85,7 @@ def test_hybrid_decoder_public_float_quantization_and_packed_reload(tmp_path, fa
     destination = tmp_path / "packed"
     wrapper.save(str(destination))
     backend = BACKEND.AWQ_TORCH if recipe is AWQConfig else BACKEND.TORCH
-    restored = GPTQModel.load(str(destination), backend=backend, device="cpu", dtype=torch.float16,
+    restored = GPTQModel.load(str(destination), backend=backend, device="cpu", dtypes=DtypeConfig(compute=torch.float16),
                               attn=EagerAttn())
     assert packed == {n for n, layer in restored.model.named_modules() if isinstance(layer, BaseQuantLinear)}
     with torch.inference_mode():

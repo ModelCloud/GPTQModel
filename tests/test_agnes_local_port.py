@@ -10,7 +10,7 @@ from tokenizers import Tokenizer
 from tokenizers.models import WordLevel
 from tokenizers.pre_tokenizers import Whitespace
 
-from gptqmodel import EagerAttn, GPTQModel, RemoteCodeConfig
+from gptqmodel import DtypeConfig, EagerAttn, GPTQModel, RemoteCodeConfig
 from gptqmodel.models.definitions.agnes import AgnesQModel
 from gptqmodel.models.ports.agnes.configuration_agnes import AgnesConfig, AgnesTextConfig, AgnesVisionConfig
 from gptqmodel.models.ports.agnes.image_processing_agnes import AgnesImageProcessor
@@ -262,7 +262,7 @@ def test_public_load_owns_model_and_processor_with_malicious_metadata(tmp_path, 
 
     monkeypatch.setattr(AutoProcessor, "from_pretrained", reject_auto_processor)
     loaded = GPTQModel.load(str(tmp_path), device="cpu", remote=RemoteCodeConfig(model=trust, tokenizer=trust),
-                           dtype=torch.float32, attn=EagerAttn())
+                           dtypes=DtypeConfig(compute=torch.float32), attn=EagerAttn())
     assert type(loaded.model) is AgnesForConditionalGeneration
     assert type(loaded.model.config) is AgnesConfig
     assert type(loaded.processor) is AgnesProcessor

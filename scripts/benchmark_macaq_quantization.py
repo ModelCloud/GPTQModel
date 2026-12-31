@@ -30,7 +30,7 @@ import torch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from gptqmodel import BACKEND, AttnConfig, CalibrationConfig, GPTQModel
+from gptqmodel import BACKEND, AttnConfig, CalibrationConfig, DtypeConfig, GPTQModel
 from gptqmodel.nn_modules.qlinear.macaq import MacaqLinear
 from gptqmodel.quantization import GPTQConfig, MacaqConfig
 from gptqmodel.utils.dataset_loader import load_dataset
@@ -92,7 +92,7 @@ def _run(method: str, calibration, args: argparse.Namespace, round_index: int) -
     model = GPTQModel.load(
         args.model,
         quant=config,
-        dtype=torch.bfloat16,
+        dtypes=DtypeConfig.from_compute(torch.bfloat16),
         device=args.device,
         attn=AttnConfig(args.attention),
     )

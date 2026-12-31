@@ -1221,7 +1221,7 @@ def _write_tokenizer_assets(path):
 
 @pytest.mark.parametrize("subfolder", ["", "nested/assets"], ids=["root", "subfolder"])
 def test_public_gptqmodel_load_owned_components(tmp_path, subfolder):
-    from gptqmodel import GPTQModel, HubConfig, RemoteCodeConfig
+    from gptqmodel import DtypeConfig, GPTQModel, HubConfig, RemoteCodeConfig
 
     root = tmp_path / "public_load"
     source = root / subfolder
@@ -1245,7 +1245,7 @@ def test_public_gptqmodel_load_owned_components(tmp_path, subfolder):
         (root / "chat_template.jinja").write_text("Root template", encoding="utf-8")
 
     loaded = GPTQModel.load(
-        str(root), device="cpu", dtype=torch.float32,
+        str(root), device="cpu", dtypes=DtypeConfig(compute=torch.float32),
         hub=HubConfig(subfolder=subfolder, offline=True),
         auth="local-test-token", remote=RemoteCodeConfig(model=False, tokenizer=False),
     )
@@ -1266,7 +1266,7 @@ def test_public_gptqmodel_load_owned_components(tmp_path, subfolder):
 
 
 def test_lazy_checkpoint_source_maps_released_keys(tmp_path):
-    from gptqmodel import BACKEND, EagerAttn, GPTQModel
+    from gptqmodel import BACKEND, DtypeConfig, EagerAttn, GPTQModel
     from gptqmodel.quantization.config import AWQConfig
     from gptqmodel.weight_loader.source import materialize_all_meta_from_source
 
@@ -1293,7 +1293,7 @@ def test_lazy_checkpoint_source_maps_released_keys(tmp_path):
             offload_to_disk_path=str(tmp_path / "offload"),
         ),
         backend=BACKEND.TORCH,
-        dtype=torch.float16,
+        dtypes=DtypeConfig(compute=torch.float16),
         attn=EagerAttn(),
     )
     assert loaded.checkpoint_source is not None
@@ -1316,7 +1316,7 @@ def test_lazy_checkpoint_source_maps_released_keys(tmp_path):
 
 
 def test_gptq_tiny_calibration_pack_save_reload_and_generate(tmp_path, monkeypatch):
-    from gptqmodel import BACKEND, EagerAttn, GPTQModel
+    from gptqmodel import BACKEND, DtypeConfig, EagerAttn, GPTQModel
     from gptqmodel.models.ports.interns2_mobius.modeling_interns2_mobius import InternS2MobiusDecoderLayer
     from gptqmodel.nn_modules.qlinear import BaseQuantLinear
     from gptqmodel.quantization.config import CalibrationConfig, GPTQConfig
@@ -1340,7 +1340,7 @@ def test_gptq_tiny_calibration_pack_save_reload_and_generate(tmp_path, monkeypat
             bits=4, group_size=16, device="cpu", offload_to_disk=False
         ),
         backend=BACKEND.TORCH,
-        dtype=torch.float16,
+        dtypes=DtypeConfig(compute=torch.float16),
         attn=EagerAttn(),
     )
     ids = torch.tensor([[4, 6, 8, 10, 12]])
@@ -1392,7 +1392,7 @@ def test_gptq_tiny_calibration_pack_save_reload_and_generate(tmp_path, monkeypat
         str(packed),
         device="cpu",
         backend=BACKEND.TORCH,
-        dtype=torch.float16,
+        dtypes=DtypeConfig(compute=torch.float16),
         attn=EagerAttn(),
     )
     with torch.inference_mode():

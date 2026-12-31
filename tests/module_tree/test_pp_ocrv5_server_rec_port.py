@@ -10,7 +10,7 @@ import torch
 from PIL import Image, ImageDraw
 from safetensors import safe_open
 
-from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, GPTQConfig, GPTQModel, HubConfig, SDPAttn
+from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, DtypeConfig, GPTQConfig, GPTQModel, HubConfig, SDPAttn
 from gptqmodel.models.definitions.pp_ocrv5_server_rec import PPOCRV5ServerRecQModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.native.auto import NativeForTextRecognition, NativeProcessor
@@ -126,7 +126,7 @@ def test_nested_key_owners_and_processor_dispatch(tmp_path):
     assert NativeProcessor.load(tmp_path, local_files_only=True).image_processor.character_list[1] == "A"
     direct = NativeForTextRecognition.load(tmp_path, dtype=torch.float32, **selected)
     wrapper = GPTQModel.load(
-        tmp_path, device="cpu", dtype=torch.float32, hub=HubConfig(subfolder=folder, offline=True), attn=SDPAttn(),
+        tmp_path, device="cpu", dtypes=DtypeConfig(compute=torch.float32), hub=HubConfig(subfolder=folder, offline=True), attn=SDPAttn(),
     )
     assert type(wrapper) is PPOCRV5ServerRecQModel
     assert type(direct) is PPOCRV5ServerRecForTextRecognition

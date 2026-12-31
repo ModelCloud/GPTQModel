@@ -182,10 +182,10 @@ def _verify_calibration(source, destination):
 def _worker(mode, source, device, output):
     torch.set_num_threads(1)
     if mode == "reference":
-        from gptqmodel import BACKEND, GPTQModel, SDPAttn
+        from gptqmodel import BACKEND, DtypeConfig, GPTQModel, SDPAttn
 
         model = GPTQModel.load(
-            source, backend=BACKEND.TORCH, device=device, dtype=torch.float16, attn=SDPAttn(),
+            source, backend=BACKEND.TORCH, device=device, dtypes=DtypeConfig(compute=torch.float16), attn=SDPAttn(),
         ).model.eval()
     else:
         _block_model_dependencies()

@@ -412,7 +412,7 @@ def test_staged_llama_checkpoint_roundtrip(tmp_path, monkeypatch, method, bits, 
     from tokenizers.models import WordLevel
     from transformers import PreTrainedTokenizerFast
 
-    from gptqmodel import EagerAttn, GPTQModel
+    from gptqmodel import DtypeConfig, EagerAttn, GPTQModel
     from gptqmodel.models._const import DEVICE
     from gptqmodel.models.definitions.llama import LlamaQModel
     from gptqmodel.models.ports.native.llama.configuration_llama import LlamaConfig
@@ -498,7 +498,7 @@ def test_staged_llama_checkpoint_roundtrip(tmp_path, monkeypatch, method, bits, 
         before = wrapper.model(ids, use_cache=False).logits
     wrapper.save(str(tmp_path / "quantized"))
     loaded = GPTQModel.load(str(tmp_path / "quantized"), backend=BACKEND.TORCH,
-                            device="cpu", dtype=torch.float16, attn=EagerAttn())
+                            device="cpu", dtypes=DtypeConfig(compute=torch.float16), attn=EagerAttn())
     assert loaded.quantize_config.gsq_training.to_dict() == wrapper.quantize_config.gsq_training.to_dict()
     with torch.no_grad():
         after = loaded.model(ids, use_cache=False).logits

@@ -178,13 +178,13 @@ def _build_tiny_qwen2_moe(model_dir: Path):
 
 
 def _quantize_and_load(model_dir: Path, output_dir: Path, calibration, qcfg, device, dtype, batch_size: int = 1):
-    from gptqmodel import BACKEND, GPTQModel
+    from gptqmodel import BACKEND, DtypeConfig, GPTQModel
 
     model = GPTQModel.load(
         str(model_dir),
         quant=qcfg,
         backend=BACKEND.TORCH,
-        dtype=dtype,
+        dtypes=DtypeConfig(compute=dtype),
     )
     model.quantize(
         CalibrationConfig(

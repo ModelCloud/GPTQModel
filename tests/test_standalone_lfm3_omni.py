@@ -72,10 +72,10 @@ def _worker(root, device, mode):
         sampler = model.sample_audio_frame
         reference_codes = None
     else:
-        from gptqmodel import BACKEND, GPTQModel, SDPAttn
+        from gptqmodel import BACKEND, DtypeConfig, GPTQModel, SDPAttn
 
         model = GPTQModel.load(
-            str(packed), device=device, dtype=torch.float16, backend=BACKEND.TORCH, attn=SDPAttn(),
+            str(packed), device=device, dtypes=DtypeConfig(compute=torch.float16), backend=BACKEND.TORCH, attn=SDPAttn(),
         ).model.eval()
         out = model(**prompt, use_cache=True)
         hidden = model.model(**prompt, use_cache=False).last_hidden_state

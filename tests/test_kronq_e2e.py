@@ -11,7 +11,7 @@ import pytest
 import torch
 from safetensors import safe_open
 
-from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel
 from gptqmodel.nn_modules.qlinear.kronq import KronQLinear
 from gptqmodel.quantization.config import KronQConfig
 from gptqmodel.quantization.kronq_codec import stored_bpw
@@ -62,7 +62,7 @@ def test_kronq_tiny_model_quantize_save_reload(tmp_path, device):
         offload_to_disk=False,
         device=device,
     )
-    model = GPTQModel.load(str(source_dir), quant=qcfg, dtype=torch.bfloat16)
+    model = GPTQModel.load(str(source_dir), quant=qcfg, dtypes=DtypeConfig(compute=torch.bfloat16))
     calibration = [
         {
             "input_ids": torch.tensor(
@@ -100,7 +100,7 @@ def test_kronq_tiny_model_quantize_save_reload(tmp_path, device):
     assert sidecar["format"] == "kronq"
     assert sidecar["kronq_rotation"] == "hadamard"
 
-    reloaded = GPTQModel.load(str(output_dir), dtype=torch.bfloat16, device=device)
+    reloaded = GPTQModel.load(str(output_dir), dtypes=DtypeConfig(compute=torch.bfloat16), device=device)
     modules = {
         name: module
         for name, module in reloaded.model.named_modules()
@@ -165,7 +165,7 @@ def test_kronq_tiny_model_quantize_save_reload(tmp_path, device):
     with torch.inference_mode():
         after = reloaded.model(input_ids).logits.cpu()
     torch.testing.assert_close(before, after, rtol=0, atol=0)
-    resaved_model = GPTQModel.load(str(resave_dir), dtype=torch.bfloat16, device=device)
+    resaved_model = GPTQModel.load(str(resave_dir), dtypes=DtypeConfig(compute=torch.bfloat16), device=device)
     with torch.inference_mode():
         torch.testing.assert_close(
             resaved_model.model(input_ids).logits.cpu(), before, rtol=0, atol=0,
@@ -207,7 +207,7 @@ def test_kronq_alpha_zero_rotation_none_roundtrip(tmp_path):
         offload_to_disk=False,
         device="cpu",
     )
-    model = GPTQModel.load(str(source_dir), quant=qcfg, dtype=torch.bfloat16)
+    model = GPTQModel.load(str(source_dir), quant=qcfg, dtypes=DtypeConfig(compute=torch.bfloat16))
     calibration = [
         {
             "input_ids": torch.tensor([[1, 3, 5, 7, 9, 11, 13, 15 + i]]),
@@ -225,7 +225,7 @@ def test_kronq_alpha_zero_rotation_none_roundtrip(tmp_path):
 
     output_dir = tmp_path / "quantized"
     model.save(str(output_dir))
-    reloaded = GPTQModel.load(str(output_dir), dtype=torch.bfloat16, device="cpu")
+    reloaded = GPTQModel.load(str(output_dir), dtypes=DtypeConfig(compute=torch.bfloat16), device="cpu")
     modules = [
         module
         for module in reloaded.model.modules()

@@ -179,7 +179,7 @@ def test_llama3_2_1b_instruct_exl3_w35_quantize_reload_and_quality(tmp_path):
     from datashoal import ArrowIPC
     from transformers import AutoModelForCausalLM, AutoTokenizer, GenerationConfig
 
-    from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, SDPAttn
+    from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, SDPAttn
     from gptqmodel.nn_modules.exllamav3 import ExllamaV3Linear
     from gptqmodel.nn_modules.exllamav3_torch import ExllamaV3TorchLinear
     from gptqmodel.quantization.config import EXL3Config
@@ -210,7 +210,7 @@ def test_llama3_2_1b_instruct_exl3_w35_quantize_reload_and_quality(tmp_path):
 
     torch.manual_seed(_CALIBRATION_SEED)
     config = EXL3Config(bits=_BITS, codebook="mul1", offload_to_disk=False)
-    quantized = GPTQModel.load(str(source), quant=config, device=str(device), dtype=torch.bfloat16)
+    quantized = GPTQModel.load(str(source), quant=config, device=str(device), dtypes=DtypeConfig(compute=torch.bfloat16))
     quantized.quantize(CalibrationConfig(dataset=_calibration_rows(data_dir, tokenizer), batch_size=8))
     quantized.save(str(checkpoint))
     del quantized

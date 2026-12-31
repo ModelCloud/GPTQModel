@@ -10,7 +10,7 @@ import torch
 from tokenizers import Tokenizer, models, pre_tokenizers
 from transformers import LlamaConfig, LlamaForCausalLM, PreTrainedTokenizerFast
 
-from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, ShardConfig
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, ShardConfig
 from gptqmodel.nn_modules.qlinear.w4a_activation import W4AActivation
 from gptqmodel.nn_modules.qlinear.w4a_floatx import W4AFP8Linear
 from gptqmodel.nn_modules.qlinear.w4a_nvfp4 import W4ANVFP4Linear
@@ -56,7 +56,7 @@ def test_tiny_llama_quantize_save_reload(tmp_path, activation, recipe, backend, 
         rotation=rotation, offload_to_disk=False,
         gptaq=GPTAQConfig(alpha=1.0, device="cpu") if gptaq else None,
     )
-    model = GPTQModel.load(str(source), quant=qcfg, device="cuda", dtype=torch.bfloat16)
+    model = GPTQModel.load(str(source), quant=qcfg, device="cuda", dtypes=DtypeConfig(compute=torch.bfloat16))
     calibration = [
         "A short calibration sentence about a fox. A short calibration sentence about a fox.",
         "Another sentence about the moon. Another sentence about the moon.",
@@ -70,7 +70,7 @@ def test_tiny_llama_quantize_save_reload(tmp_path, activation, recipe, backend, 
     if activation == "w4a_nvfp4":
         assert all(module.activation_global_scale.item() > 0 for _, module in selected)
     model.save(str(saved))
-    loaded = GPTQModel.load(str(saved), backend=BACKEND.AUTO, device="cuda", dtype=torch.bfloat16)
+    loaded = GPTQModel.load(str(saved), backend=BACKEND.AUTO, device="cuda", dtypes=DtypeConfig(compute=torch.bfloat16))
     assert loaded.quantize_config.rotation == rotation
     if recipe:
         assert loaded.quantize_config.activation_recipe == recipe
@@ -146,7 +146,7 @@ def test_tiny_llama_mixed_fp8_attention_nvfp4_mlp(tmp_path):
         activation={"mode": "w4a_nvfp4", "attention": {"mode": "w4afp8"}},
         rotation=None, offload_to_disk=False,
     )
-    model = GPTQModel.load(str(source), quant=qcfg, device="cuda", dtype=torch.bfloat16)
+    model = GPTQModel.load(str(source), quant=qcfg, device="cuda", dtypes=DtypeConfig(compute=torch.bfloat16))
     calibration = [
         "A short calibration sentence about a fox. A short calibration sentence about a fox.",
         "Another sentence about the moon. Another sentence about the moon.",
@@ -163,7 +163,7 @@ def test_tiny_llama_mixed_fp8_attention_nvfp4_mlp(tmp_path):
                == module.in_features * module.out_features
                for _, module in selected)
     model.save(str(saved))
-    loaded = GPTQModel.load(str(saved), backend=BACKEND.AUTO, device="cuda", dtype=torch.bfloat16)
+    loaded = GPTQModel.load(str(saved), backend=BACKEND.AUTO, device="cuda", dtypes=DtypeConfig(compute=torch.bfloat16))
     assert loaded.quantize_config.activation_attn_mode == "w4afp8"
     assert loaded.quantize_config.activation_attn_recipe is None
     seen = {}
@@ -218,7 +218,7 @@ def test_tiny_llama_per_layer_mlp_fp8_override(tmp_path):
         },
         rotation=None, offload_to_disk=False,
     )
-    model = GPTQModel.load(str(source), quant=qcfg, device="cuda", dtype=torch.bfloat16)
+    model = GPTQModel.load(str(source), quant=qcfg, device="cuda", dtypes=DtypeConfig(compute=torch.bfloat16))
     calibration = [
         "A short calibration sentence about a fox. A short calibration sentence about a fox.",
         "Another sentence about the moon. Another sentence about the moon.",
@@ -230,7 +230,7 @@ def test_tiny_llama_per_layer_mlp_fp8_override(tmp_path):
     assert all(module.qweight.dtype == torch.int32 for module in selected)
     model.save(str(saved))
 
-    loaded = GPTQModel.load(str(saved), backend=BACKEND.AUTO, device="cuda", dtype=torch.bfloat16)
+    loaded = GPTQModel.load(str(saved), backend=BACKEND.AUTO, device="cuda", dtypes=DtypeConfig(compute=torch.bfloat16))
     assert loaded.quantize_config.activation_mlp_fp8_layers == (0,)
     seen = {}
 
@@ -288,7 +288,7 @@ def test_calibrated_producers_survive_standard_model_save(tmp_path):
     source = tmp_path / "quantized"
     calibrated = tmp_path / "calibrated"
     wrapper = GPTQModel.load(str(source), backend=BACKEND.GPTQ_W4A_NVFP4,
-                            device="cuda", dtype=torch.bfloat16)
+                            device="cuda", dtypes=DtypeConfig(compute=torch.bfloat16))
     wrapper.model.eval()
     samples = [torch.arange(17), torch.arange(23)]
     report = wrapper.calibrate_activations(samples)
@@ -302,7 +302,7 @@ def test_calibrated_producers_survive_standard_model_save(tmp_path):
     for name in original_tensors:
         torch.testing.assert_close(saved_tensors[name], original_tensors[name], rtol=0, atol=0)
     restored = GPTQModel.load(str(calibrated), backend=BACKEND.GPTQ_W4A_NVFP4,
-                             device="cuda", dtype=torch.bfloat16)
+                             device="cuda", dtypes=DtypeConfig(compute=torch.bfloat16))
     assert restored.quantize_config.activation_global_scales == report["global_scales"]
     with torch.inference_mode():
         actual = restored.model(input_ids=samples[0][None].cuda(), use_cache=False).logits.cpu()
@@ -351,7 +351,7 @@ def test_fixed_producer_scales_installed_during_fresh_quantization(tmp_path):
                     "global_scales": fixed},
         rotation="hadamard", offload_to_disk=False,
     )
-    model = GPTQModel.load(str(source), quant=qcfg, device="cuda", dtype=torch.bfloat16)
+    model = GPTQModel.load(str(source), quant=qcfg, device="cuda", dtypes=DtypeConfig(compute=torch.bfloat16))
     calibration = [
         "A short calibration sentence about a fox. A short calibration sentence about a fox.",
         "Another sentence about the moon. Another sentence about the moon.",
@@ -364,7 +364,7 @@ def test_fixed_producer_scales_installed_during_fresh_quantization(tmp_path):
     assert all(module.calibrated and module.global_scale.item() == 0.01171875
                for module in quantizers)
     model.save(str(saved))
-    loaded = GPTQModel.load(str(saved), backend=BACKEND.AUTO, device="cuda", dtype=torch.bfloat16)
+    loaded = GPTQModel.load(str(saved), backend=BACKEND.AUTO, device="cuda", dtypes=DtypeConfig(compute=torch.bfloat16))
     assert loaded.model._w4a_stream_global_scales == fixed
     loaded_quantizers = [module for module in loaded.model.modules()
                          if isinstance(module, NVFP4BoundaryQuantizer)]

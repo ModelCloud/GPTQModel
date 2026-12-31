@@ -5,7 +5,7 @@ import json
 import pytest
 import torch
 
-from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, GPTQConfig, GPTQModel
+from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, DtypeConfig, GPTQConfig, GPTQModel
 from gptqmodel.models.ports.qwen3_asr.modeling import Qwen3ASRConfig, Qwen3ASRForConditionalGeneration
 from tests.tiny_tokenizer import write_tiny_tokenizer
 
@@ -52,12 +52,12 @@ def test_audio_quantization(tmp_path, method):
     write_tiny_tokenizer(tmp_path, vocab_size=64)
     (tmp_path / "processor_config.json").write_text(json.dumps({"feature_extractor": {"feature_size": 16}}))
     cfg = method(bits=4, group_size=16, device="cpu", offload_to_disk=False)
-    loaded = GPTQModel.load(str(tmp_path), quant=cfg, backend=BACKEND.TORCH, dtype=torch.bfloat16)
+    loaded = GPTQModel.load(str(tmp_path), quant=cfg, backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.bfloat16))
     data = prompt()
     loaded.quantize(CalibrationConfig(dataset=[data], batch_size=1, min_length=0), backend=BACKEND.TORCH)
     dest = tmp_path / "quantized"
     loaded.save(str(dest))
-    restored = GPTQModel.load(str(dest), backend=BACKEND.TORCH, device="cpu", dtype=torch.bfloat16).model
+    restored = GPTQModel.load(str(dest), backend=BACKEND.TORCH, device="cpu", dtypes=DtypeConfig(compute=torch.bfloat16)).model
     assert torch.isfinite(restored(**data).logits).all()
     assert restored.generate(**data, max_new_tokens=2).shape[-1] > data["input_ids"].shape[-1]
     for layer in restored.model.language_model.layers:

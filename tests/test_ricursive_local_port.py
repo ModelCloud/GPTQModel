@@ -308,7 +308,7 @@ def _hostile(path):
 @pytest.mark.parametrize("release", ["preview", "base"])
 @torch.inference_mode()
 def test_public_hostile_dispatch_generation_policy_retry_and_dense_reload(tmp_path, monkeypatch, trust, bypass, release):
-    from gptqmodel import GPTQModel, RemoteCodeConfig
+    from gptqmodel import DtypeConfig, GPTQModel, RemoteCodeConfig
     model = _model(vocab_size=100352, bos_token_id=100257,
                    eos_token_id=100265 if release == "preview" else 100257, pad_token_id=100277)
     ids = torch.tensor([[3, 5, 7, 9]])
@@ -328,7 +328,7 @@ def test_public_hostile_dispatch_generation_policy_retry_and_dense_reload(tmp_pa
     else:
         monkeypatch.setenv("GPTQ_BYPASS_SAFETY_CHECKS", bypass)
     loaded = GPTQModel.load(str(tmp_path), remote=RemoteCodeConfig(model=trust, tokenizer=trust, revision="untrusted-code-revision"),
-                           device="cpu", dtype=torch.float32)
+                           device="cpu", dtypes=DtypeConfig(compute=torch.float32))
     assert isinstance(loaded, RicursiveQModel)
     assert type(loaded.model) is RicursiveForCausalLM
     assert not loaded.trust_remote_code
@@ -357,7 +357,7 @@ def test_public_hostile_dispatch_generation_policy_retry_and_dense_reload(tmp_pa
         loaded.model.save(target)
         loaded.tokenizer.save(target)
         loaded = GPTQModel.load(str(target), remote=RemoteCodeConfig(model=trust, tokenizer=trust, revision="untrusted-code-revision"),
-                               device="cpu", dtype=torch.float32)
+                               device="cpu", dtypes=DtypeConfig(compute=torch.float32))
         torch.testing.assert_close(loaded.model(ids, use_cache=False).logits, expected, atol=2e-5, rtol=2e-5)
         assert loaded.model.generation_config.eos_token_id == eos_policy
         assert loaded.model.generation_config.do_sample and loaded.model.generation_config.top_k == 11
@@ -369,14 +369,14 @@ def test_public_hostile_dispatch_generation_policy_retry_and_dense_reload(tmp_pa
 @pytest.mark.parametrize("offload", [False, True])
 @pytest.mark.parametrize("kv_heads,gated,valres", [(4, True, True), (2, False, True), (1, True, False)])
 def test_public_awq_every_linear_dense_owner_and_two_reloads(tmp_path, offload, kv_heads, gated, valres):
-    from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
+    from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel
     from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
     from gptqmodel.quantization.config import AWQConfig
     model = _model(num_key_value_heads=kv_heads, use_gated_attention=gated, use_valres=valres)
     model.save(tmp_path)
     _tokenizer(tmp_path)
     qcfg = AWQConfig(device="cpu", group_size=16, fallback=None, offload_to_disk=offload)
-    wrapper = GPTQModel.load(str(tmp_path), quant=qcfg, backend=BACKEND.TORCH, dtype=torch.float16)
+    wrapper = GPTQModel.load(str(tmp_path), quant=qcfg, backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16))
     assert (wrapper.checkpoint_source is not None) == offload
     calibration = [{"input_ids": torch.tensor([[4, 5, 6, 7, 8, 9, 10, 11]]),
                     "attention_mask": torch.ones(1, 8, dtype=torch.long)} for _ in range(2)]
@@ -446,7 +446,7 @@ def test_public_awq_every_linear_dense_owner_and_two_reloads(tmp_path, offload, 
         target = tmp_path / f"awq{cycle}"
         wrapper.save(str(target))
         assert list(target.glob("*.safetensors")) and not list(target.glob("*.bin"))
-        wrapper = GPTQModel.load(str(target), backend=BACKEND.TORCH, device="cpu", dtype=torch.float16)
+        wrapper = GPTQModel.load(str(target), backend=BACKEND.TORCH, device="cpu", dtypes=DtypeConfig(compute=torch.float16))
         reloaded = wrapper.model.state_dict()
         assert set(reloaded) == set(state)
         for key in state:

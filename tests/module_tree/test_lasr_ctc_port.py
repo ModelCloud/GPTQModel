@@ -8,7 +8,7 @@ import pytest
 import torch
 from tokenicer.compat.tokenization.legacy_lasr import LasrTokenizer
 
-from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, GPTQConfig, GPTQModel
+from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, DtypeConfig, GPTQConfig, GPTQModel
 from gptqmodel.models.definitions.lasr import LasrCTCQModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.lasr.checkpoint import checkpoint_key
@@ -135,13 +135,13 @@ def test_quantized_ctc_save_and_reload(tmp_path, method):
     checkpoint = tmp_path / "source"
     baseline = make_checkpoint(checkpoint)
     quant = method(bits=4, group_size=16, device="cpu", offload_to_disk=method is GPTQConfig, fallback=None)
-    wrapper = GPTQModel.load(checkpoint, quant=quant, dtype=torch.bfloat16, backend=BACKEND.TORCH)
+    wrapper = GPTQModel.load(checkpoint, quant=quant, dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH)
     assert isinstance(wrapper, LasrCTCQModel)
     rows = [wrapper.processor(audio=waveform, sampling_rate=16000) for waveform in waveforms()]
     wrapper.quantize(CalibrationConfig(dataset=rows, batch_size=1, min_length=1), backend=BACKEND.TORCH)
     output = tmp_path / "packed"
     wrapper.save(output)
-    packed = GPTQModel.load(output, dtype=torch.bfloat16, device="cpu", backend=BACKEND.TORCH)
+    packed = GPTQModel.load(output, dtypes=DtypeConfig(compute=torch.bfloat16), device="cpu", backend=BACKEND.TORCH)
     for block, expected in zip(packed.model.encoder.layers, baseline.encoder.layers, strict=True):
         assert sum(hasattr(module, "qweight") for module in block.modules()) == 8
         actual_statistics = block.conv.batchnorm.running_var

@@ -28,7 +28,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import torch
 
 import gptqmodel.nn_modules.qlinear.nvfp4 as nvfp4_module
-from gptqmodel import GPTQModel
+from gptqmodel import DtypeConfig, GPTQModel
 
 
 def _device(value: str) -> torch.device:
@@ -39,7 +39,7 @@ def _device(value: str) -> torch.device:
 
 
 def _load(path: str, device: torch.device, dtype: torch.dtype):
-    model = GPTQModel.load(path, device=device, dtype=dtype)
+    model = GPTQModel.load(path, device=device, dtypes=DtypeConfig.from_compute(dtype))
     model.model.eval()
     return model
 

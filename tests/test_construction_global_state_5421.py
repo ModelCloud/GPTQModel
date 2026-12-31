@@ -202,7 +202,7 @@ def test_norm_teacher_load_takes_the_model_load_lock(monkeypatch):
 def test_concurrent_native_construction_does_not_break_quantized_loads(tmp_path):
     """The reported scenario: loads of a tied checkpoint next to a plain load."""
 
-    from gptqmodel import BACKEND, GPTQModel
+    from gptqmodel import BACKEND, DtypeConfig, GPTQModel
     from gptqmodel.quantization import RTNConfig
 
     torch.manual_seed(0)
@@ -218,7 +218,7 @@ def test_concurrent_native_construction_does_not_break_quantized_loads(tmp_path)
         quant=RTNConfig(bits=4, group_size=32),
         backend=BACKEND.TORCH,
         device="cpu",
-        dtype=torch.float16,
+        dtypes=DtypeConfig(compute=torch.float16),
     )
     model.quantize()
     model.save(str(quantized))
@@ -249,7 +249,7 @@ def test_concurrent_native_construction_does_not_break_quantized_loads(tmp_path)
                     str(quantized),
                     backend=BACKEND.TORCH,
                     device="cpu",
-                    dtype=torch.float16,
+                    dtypes=DtypeConfig(compute=torch.float16),
                 )
             except BaseException as exc:  # noqa: BLE001 - reported below
                 failures.append(exc)

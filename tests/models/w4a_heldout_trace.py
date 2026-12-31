@@ -43,7 +43,7 @@ def trace_heldout(checkpoint: Path, variant: str, calibration: Path, output: Pat
     if output.exists():
         raise FileExistsError(output)
     partitions, data = load_calibration_artifact(calibration)
-    from gptqmodel import BACKEND, GPTQModel
+    from gptqmodel import BACKEND, DtypeConfig, GPTQModel
     from gptqmodel.nn_modules.qlinear.w4a_activation import W4AActivation
     from gptqmodel.utils.loading import load_tokenizer
 
@@ -73,7 +73,7 @@ def trace_heldout(checkpoint: Path, variant: str, calibration: Path, output: Pat
 
             core = contexts.enter_context(weight_replay_model(checkpoint, hardware_forward=hardware_forward))
         else:
-            core = GPTQModel.load(str(checkpoint), backend=backend, device="cuda:0", dtype=torch.bfloat16).model.eval()
+            core = GPTQModel.load(str(checkpoint), backend=backend, device="cuda:0", dtypes=DtypeConfig(compute=torch.bfloat16)).model.eval()
         output.mkdir(parents=True, exist_ok=False)
         if token_global:
             from .w4a_token_global import install_token_global_diagnostic

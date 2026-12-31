@@ -12,7 +12,7 @@ from tokenizers import AddedToken, Tokenizer
 from tokenizers.models import WordLevel
 from tokenizers.pre_tokenizers import Whitespace
 
-from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, EagerAttn, GPTQConfig, GPTQModel, HubConfig
+from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, DtypeConfig, EagerAttn, GPTQConfig, GPTQModel, HubConfig
 from gptqmodel.models.definitions.voxtral_realtime import VoxtralRealtimeQModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.native.auto import NativeForSpeechSeq2Seq, NativeProcessor
@@ -124,7 +124,7 @@ def nested_checkpoint(tmp_path):
 def test_chunked_generation_matches_causal_offline_and_reloads_processor(nested_checkpoint):
     root, subfolder = nested_checkpoint
     model = GPTQModel.load(root, device="cpu", hub=HubConfig(subfolder=subfolder, offline=True),
-                           attn=EagerAttn(), dtype=torch.float32, backend=BACKEND.TORCH)
+                           attn=EagerAttn(), dtypes=DtypeConfig(compute=torch.float32), backend=BACKEND.TORCH)
     native, report = NativeForSpeechSeq2Seq.load(root, subfolder=subfolder, local_files_only=True,
                                                 dtype=torch.float32, output_loading_info=True)
     assert isinstance(native, VoxtralRealtimeForConditionalGeneration)

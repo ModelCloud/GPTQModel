@@ -7,7 +7,7 @@ import pytest
 import torch
 from tokenizers import Tokenizer, models, pre_tokenizers
 
-from gptqmodel import CalibrationConfig, GPTQModel, NormConfig, QuantizeConfig
+from gptqmodel import CalibrationConfig, DtypeConfig, GPTQModel, NormConfig, QuantizeConfig
 from gptqmodel.models.ports.native.llama.modeling_llama import LlamaConfig, LlamaForCausalLM
 from gptqmodel.models.ports.runtime import TokenizersBackend
 from gptqmodel.nn_modules.qlinear.torch import TorchQuantEmbeddings
@@ -37,10 +37,10 @@ def _packed_student(tmp_path):
     qmodel = GPTQModel.load(str(source), quant=QuantizeConfig(
         bits=4, group_size=16, desc_act=False, device="cpu", format=FORMAT.GPTQ_V2,
         offload_to_disk=False, pack_impl="original",
-    ), backend=BACKEND.TORCH, dtype=torch.float16)
+    ), backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16))
     qmodel.quantize(calibration, backend=BACKEND.TORCH)
     qmodel.save(str(packed))
-    student = GPTQModel.load(str(packed), backend=BACKEND.TORCH, device="cpu", dtype=torch.float16)
+    student = GPTQModel.load(str(packed), backend=BACKEND.TORCH, device="cpu", dtypes=DtypeConfig(compute=torch.float16))
     return student, config, calibration
 
 

@@ -27,7 +27,7 @@ from safetensors.torch import load_file, save_file
 from tokenizers import Tokenizer
 from tokenizers.models import WordLevel
 
-from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, QuantizeConfig
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, QuantizeConfig
 from gptqmodel.models.definitions.lfm2_moe import LFM2MoeQModel
 from gptqmodel.models.ports.native.lfm2_moe.configuration_lfm2_moe import Lfm2MoeConfig
 from gptqmodel.models.ports.native.lfm2_moe.modeling_lfm2_moe import Lfm2MoeForCausalLM
@@ -146,7 +146,7 @@ def quantized_lfm2_moe(tmp_path_factory):
         str(native),
         quant=quantize_config,
         backend=BACKEND.TORCH,
-        dtype=torch.float16,
+        dtypes=DtypeConfig(compute=torch.float16),
     )
     inputs = {
         "input_ids": torch.arange(4, 36).unsqueeze(0),
@@ -245,7 +245,7 @@ def test_save_load_round_trip(quantized_lfm2_moe):
     assert _expert_projections(saved) == {"w1", "w2", "w3"}
 
     reloaded = GPTQModel.load(
-        str(quantized_lfm2_moe), backend=BACKEND.TORCH, device="cpu", dtype=torch.float16
+        str(quantized_lfm2_moe), backend=BACKEND.TORCH, device="cpu", dtypes=DtypeConfig(compute=torch.float16)
     )
 
     for index in _expert_indices(saved):
@@ -271,7 +271,7 @@ def test_load_checkpoint_with_released_expert_names(quantized_lfm2_moe, tmp_path
     # Before the loader mapping this raises "Missing required quantized weights
     # ... experts.<n>.down_proj.qweight".
     reloaded = GPTQModel.load(
-        str(tmp_path / "released"), backend=BACKEND.TORCH, device="cpu", dtype=torch.float16
+        str(tmp_path / "released"), backend=BACKEND.TORCH, device="cpu", dtypes=DtypeConfig(compute=torch.float16)
     )
     assert torch.isfinite(_forward_logits(reloaded)).all()
 
@@ -285,7 +285,7 @@ def test_load_legacy_gate_up_down_checkpoint(quantized_lfm2_moe, tmp_path):
     assert _expert_projections(legacy) == {"gate_proj", "up_proj", "down_proj"}
 
     reloaded = GPTQModel.load(
-        str(tmp_path / "legacy"), backend=BACKEND.TORCH, device="cpu", dtype=torch.float16
+        str(tmp_path / "legacy"), backend=BACKEND.TORCH, device="cpu", dtypes=DtypeConfig(compute=torch.float16)
     )
     assert torch.isfinite(_forward_logits(reloaded)).all()
 
@@ -299,7 +299,7 @@ def test_resave_legacy_checkpoint_migrates_to_released_names(quantized_lfm2_moe,
     assert _expert_projections(legacy) == {"gate_proj", "up_proj", "down_proj"}
 
     model = GPTQModel.load(
-        str(tmp_path / "legacy"), backend=BACKEND.TORCH, device="cpu", dtype=torch.float16
+        str(tmp_path / "legacy"), backend=BACKEND.TORCH, device="cpu", dtypes=DtypeConfig(compute=torch.float16)
     )
     resaved_dir = tmp_path / "resaved"
     model.save(str(resaved_dir))
@@ -307,7 +307,7 @@ def test_resave_legacy_checkpoint_migrates_to_released_names(quantized_lfm2_moe,
     resaved = load_file(str(resaved_dir / "model.safetensors"))
     assert _expert_projections(resaved) == {"w1", "w2", "w3"}
     reloaded = GPTQModel.load(
-        str(resaved_dir), backend=BACKEND.TORCH, device="cpu", dtype=torch.float16
+        str(resaved_dir), backend=BACKEND.TORCH, device="cpu", dtypes=DtypeConfig(compute=torch.float16)
     )
     assert torch.isfinite(_forward_logits(reloaded)).all()
 

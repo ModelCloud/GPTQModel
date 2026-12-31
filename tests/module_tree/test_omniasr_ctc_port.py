@@ -8,7 +8,7 @@ import torch
 from safetensors.torch import save_file
 from tokenizers import Tokenizer, decoders, models
 
-from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, EagerAttn, GPTQConfig, GPTQModel, HubConfig
+from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, DtypeConfig, EagerAttn, GPTQConfig, GPTQModel, HubConfig
 from gptqmodel.models.definitions.omniasr import OmniASRCTCQModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.omniasr import OmniASRCTCConfig, OmniASRForCTC
@@ -89,7 +89,7 @@ def native_snapshot(tmp_path):
 
 def test_nested_omniasr_ctc_processor_labels_and_greedy_padding(native_snapshot):
     root, folder = native_snapshot
-    wrapper = GPTQModel.load(root, hub=HubConfig(subfolder=folder, offline=True), dtype=torch.float32, device="cpu")
+    wrapper = GPTQModel.load(root, hub=HubConfig(subfolder=folder, offline=True), dtypes=DtypeConfig(compute=torch.float32), device="cpu")
     processor = wrapper.processor
     assert processor.tokenizer.encode("ab") == [4, 5]
     assert wrapper.tokenizer.encode("ab") == [4, 5]

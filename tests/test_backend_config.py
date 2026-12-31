@@ -10,7 +10,7 @@ import pytest
 import torch
 
 import gptqmodel.backend as configs
-from gptqmodel import GPTQModel, MarlinConfig, SDPAttn
+from gptqmodel import DtypeConfig, GPTQModel, MarlinConfig, SDPAttn
 from gptqmodel.backend import BACKEND, BackendConfig, RuntimeConfig, TorchConfig
 from gptqmodel.models._const import DEVICE, PLATFORM
 from gptqmodel.models.base import resolve_pack_backend
@@ -276,7 +276,7 @@ def test_quantize_falls_back_from_an_inherited_auto_trainable_backend(tmp_path):
         LlamaForCausalLM(config).save_pretrained(tmp_path)
     write_tiny_tokenizer(tmp_path, vocab_size=config.vocab_size)
     qcfg = qconfig.QQQConfig(bits=4, group_size=128, device="cpu", offload_to_disk=False)
-    model = GPTQModel.load(str(tmp_path), quant=qcfg, backend=BACKEND.AUTO_TRAINABLE, dtype=torch.float16)
+    model = GPTQModel.load(str(tmp_path), quant=qcfg, backend=BACKEND.AUTO_TRAINABLE, dtypes=DtypeConfig(compute=torch.float16))
     calibration = CalibrationConfig(
         dataset=[{"input_ids": list(range(start, start + 24))} for start in (4, 23, 49)],
         min_length=1,

@@ -9,7 +9,7 @@ import torch
 from PIL import Image, ImageDraw
 from safetensors import safe_open
 
-from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, GPTQConfig, GPTQModel, HubConfig
+from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, DtypeConfig, GPTQConfig, GPTQModel, HubConfig
 from gptqmodel.models.definitions.pp_formulanet import PPFormulaNetQModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.native.auto import NativeProcessor
@@ -190,7 +190,7 @@ def test_nested_formula_processor_loads_its_assets(tmp_path, monkeypatch):
     assert root(_image()).pixel_values.shape[-2:] == (24, 20)
     assert nested(_image()).pixel_values.shape[-2:] == (24, 24)
     assert calls[0] == (str(tmp_path), folder, "fixture-variant", True, "fixture-token")
-    wrapped = GPTQModel.load(tmp_path, hub=HubConfig(subfolder=folder, revision=options["revision"], offline=True), auth=options["auth"], device="cpu", dtype=torch.float32)
+    wrapped = GPTQModel.load(tmp_path, hub=HubConfig(subfolder=folder, revision=options["revision"], offline=True), auth=options["auth"], device="cpu", dtypes=DtypeConfig(compute=torch.float32))
     assert wrapped.processor.tokenizer.encode("text") == direct.tokenizer.encode("text")
     torch.testing.assert_close(wrapped.processor(_image()).pixel_values, direct(_image()).pixel_values, atol=0, rtol=0)
     (selected / "processor_config.json").unlink()
@@ -204,7 +204,7 @@ def test_formula_gptq_and_awq_pack_save_reload(tmp_path, quant_config):
     source = tmp_path / "source"
     model = _fixture(source)
     config = quant_config(bits=4, group_size=16, device="cpu", fallback=None, offload_to_disk=True)
-    wrapper = GPTQModel.load(source, quant=config, dtype=torch.bfloat16, hub=HubConfig(offline=True))
+    wrapper = GPTQModel.load(source, quant=config, dtypes=DtypeConfig(compute=torch.bfloat16), hub=HubConfig(offline=True))
     rows = []
     for expression in ("a + b = c", "n = 3", "x = 0"):
         row = wrapper.processor(_image())

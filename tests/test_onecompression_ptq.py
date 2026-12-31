@@ -4,7 +4,16 @@
 import pytest
 import torch
 
-from gptqmodel import BACKEND, CalibrationConfig, GPTQConfig, GPTQModel, JointQConfig, LPCDConfig, QEPConfig
+from gptqmodel import (
+    BACKEND,
+    CalibrationConfig,
+    DtypeConfig,
+    GPTQConfig,
+    GPTQModel,
+    JointQConfig,
+    LPCDConfig,
+    QEPConfig,
+)
 from gptqmodel.measure import kl_divergence
 from gptqmodel.models.ports.native.auto import CONFIG_MAPPING, MODEL_FOR_CAUSAL_LM_MAPPING
 from gptqmodel.quantization import QuantizeConfig
@@ -186,7 +195,7 @@ def test_propagation_quantize_save_reload(tmp_path, mode, family, fields, record
             bits=4, group_size=32, device="cpu", offload_to_disk=integrated_pairs,
             desc_act=integrated_pairs, moe=moe, **params,
         )
-        model = GPTQModel.load(str(source), quant=config, backend=BACKEND.TORCH, dtype=torch.bfloat16)
+        model = GPTQModel.load(str(source), quant=config, backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.bfloat16))
         model.quantize(CalibrationConfig(dataset=dataset, batch_size=2, min_length=1), backend=BACKEND.TORCH)
         return model
 
@@ -211,7 +220,7 @@ def test_propagation_quantize_save_reload(tmp_path, mode, family, fields, record
 
     output = tmp_path / "quantized"
     model.save(output)
-    loaded = GPTQModel.load(str(output), device="cpu", backend=BACKEND.TORCH, dtype=torch.bfloat16)
+    loaded = GPTQModel.load(str(output), device="cpu", backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.bfloat16))
     assert loaded.quantize_config.qep == options["qep"]
     assert loaded.quantize_config.lpcd == options["lpcd"]
     candidate = _held_out_logits(model.model)
@@ -313,7 +322,7 @@ def test_alternating_lpcd_quantize_save_reload(tmp_path, family, modes, fields, 
         quant = GPTQConfig(
             bits=4, group_size=32, device="cpu", offload_to_disk=False, lpcd=lpcd, mse=0.0,
         )
-        model = GPTQModel.load(str(source), quant=quant, backend=BACKEND.TORCH, dtype=torch.bfloat16)
+        model = GPTQModel.load(str(source), quant=quant, backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.bfloat16))
         model.quantize(CalibrationConfig(dataset=dataset, batch_size=2, min_length=1), backend=BACKEND.TORCH)
         return model
 
@@ -344,7 +353,7 @@ def test_alternating_lpcd_quantize_save_reload(tmp_path, family, modes, fields, 
 
     output = tmp_path / "quantized"
     model.save(output)
-    loaded = GPTQModel.load(str(output), device="cpu", backend=BACKEND.TORCH, dtype=torch.bfloat16)
+    loaded = GPTQModel.load(str(output), device="cpu", backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.bfloat16))
     assert loaded.quantize_config.lpcd == recipe
     restored = _held_out_logits(loaded.model)
     torch.testing.assert_close(restored, _held_out_logits(model.model), rtol=0, atol=0)
@@ -465,14 +474,14 @@ def test_mdbf_quantize_save_reload(tmp_path, family, narrow, record_property):
         target_bits=1.75, admm_steps=1, device="cpu", offload_to_disk=True,
         offload_to_disk_path=str(tmp_path / "offload"),
     )
-    model = GPTQModel.load(str(source), quant=config, dtype=torch.bfloat16)
+    model = GPTQModel.load(str(source), quant=config, dtypes=DtypeConfig(compute=torch.bfloat16))
     checkpoint = tmp_path / "progress"
     model.quantize(backend=BACKEND.TORCH, checkpoint=CheckpointConfig(checkpoint, interval="subset:1"))
     fresh_recipe = MDBFConfig(
         target_bits=1.75, admm_steps=1, device="cpu", offload_to_disk=True,
         offload_to_disk_path=str(tmp_path / "offload"),
     )
-    resumed = GPTQModel.load(str(source), quant=fresh_recipe, dtype=torch.bfloat16)
+    resumed = GPTQModel.load(str(source), quant=fresh_recipe, dtypes=DtypeConfig(compute=torch.bfloat16))
     resumed.quantize(
         backend=BACKEND.TORCH, checkpoint=CheckpointConfig(checkpoint, interval="subset:1", resume="required")
     )
@@ -481,7 +490,7 @@ def test_mdbf_quantize_save_reload(tmp_path, family, narrow, record_property):
     output = tmp_path / "packed"
     model.save(output)
 
-    loaded = GPTQModel.load(str(output), device="cpu", dtype=torch.bfloat16)
+    loaded = GPTQModel.load(str(output), device="cpu", dtypes=DtypeConfig(compute=torch.bfloat16))
     assert loaded.quantize_config.target_bits == config.target_bits
     assert loaded.quantize_config.envelope_rank == config.envelope_rank
     modules = {name: mod for name, mod in loaded.model.named_modules() if isinstance(mod, MDBFLinear)}
@@ -569,7 +578,7 @@ def _test_mdbf_gpu_reload(tmp_path, record_property, backend):
         offload_to_disk=True,
         offload_to_disk_path=str(tmp_path / "offload"),
     )
-    model = GPTQModel.load(str(source), quant=config, dtype=torch.bfloat16)
+    model = GPTQModel.load(str(source), quant=config, dtypes=DtypeConfig(compute=torch.bfloat16))
     model.quantize(
         backend=BACKEND.TORCH,
         checkpoint=CheckpointConfig(tmp_path / "progress", interval="subset:1"),
@@ -578,12 +587,12 @@ def _test_mdbf_gpu_reload(tmp_path, record_property, backend):
     model.save(output)
 
     loaded = GPTQModel.load(
-        str(output), device="cuda", dtype=torch.bfloat16, backend=backend
+        str(output), device="cuda", dtypes=DtypeConfig(compute=torch.bfloat16), backend=backend
     )
     reference_kernel = GPTQModel.load(
         str(output),
         device="cuda",
-        dtype=torch.bfloat16,
+        dtypes=DtypeConfig(compute=torch.bfloat16),
         backend=BACKEND.MDBF_TORCH,
     )
     modules = [

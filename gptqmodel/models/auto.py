@@ -1829,7 +1829,6 @@ class GPTQModel:
             *,
             quant: Optional[QuantizeConfig | Dict] = None,
             dtypes: Optional[DtypeConfig] = None,
-            dtype: Optional[Union[str, torch.dtype]] = None,
             auth: Optional[str] = None,
             placement=None,
             device: Optional[Union[str, torch.device]] = None,
@@ -1851,23 +1850,15 @@ class GPTQModel:
             kv: Optional[KVCacheConfig] = None,
             **kwargs,
     ):
+        if "dtype" in kwargs:
+            raise TypeError("Use dtypes=DtypeConfig(compute=...) instead of dtype=")
+        dtype = None
         if dtypes is not None:
             if not isinstance(dtypes, DtypeConfig):
                 raise TypeError("dtypes must be a DtypeConfig or None")
-            if dtype is not None:
-                raise TypeError("Pass dtypes=DtypeConfig(...) or legacy dtype=, not both")
             dtype = dtypes.compute
             if quant is not None and (dtypes.weights is not None or dtypes.dynamic):
                 raise ValueError("Quantization owns weight storage. Use DtypeConfig(compute=...) with quant=.")
-        elif dtype is not None:
-            import warnings
-
-            warnings.warn(
-                "GPTQModel.load(dtype=...) is deprecated. Use dtypes=DtypeConfig(compute=...) "
-                "and set weights= explicitly to cast dense weights.",
-                DeprecationWarning,
-                stacklevel=2,
-            )
         trust_remote_code = apply_load_controls(kwargs, hub, remote)
         if "attn_implementation" in kwargs:
             raise TypeError(
@@ -2119,7 +2110,7 @@ class GPTQModel:
             tokenizer: Optional[TokenizerBase] = None,
             # pass-through vars for load()
             remote: Optional[RemoteCodeConfig] = None,
-            dtype: Optional[Union[str, torch.dtype]] = None,
+            dtypes: Optional[DtypeConfig] = None,
             device: Optional[Union[str, torch.device]] = None,
         ):
             """Generate and save a LoRA correction from reference and packed checkpoints."""
@@ -2141,7 +2132,7 @@ class GPTQModel:
                 "backend": BACKEND.GPTQ_TORCH,
                 "device": device,
                 "remote": remote,
-                "dtype": dtype,
+                "dtypes": dtypes,
             }
             log.info("Model: Loading packed checkpoint")
             packed_model = GPTQModel.load(src=packed, **options)

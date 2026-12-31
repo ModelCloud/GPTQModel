@@ -35,7 +35,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import torch
 from datashoal.hf_compat import load_dataset
 
-from gptqmodel import CalibrationConfig, GPTQModel, HubConfig
+from gptqmodel import CalibrationConfig, DtypeConfig, GPTQModel, HubConfig
 from gptqmodel.quantization.config import (
     FORMAT,
     GPTQConfig,
@@ -111,7 +111,7 @@ def _quantize(name: str, args: argparse.Namespace, calibration: list[str], outpu
     model = GPTQModel.load(
         args.model,
         quant=quant_config,
-        dtype=args.torch_dtype,
+        dtypes=DtypeConfig.from_compute(args.torch_dtype),
         device=str(args.device),
         backend=load_backend,
     )
@@ -154,7 +154,7 @@ def _evaluate(name: str, checkpoint: Path, args: argparse.Namespace, eval_tokens
         str(checkpoint),
         backend=load_backend,
         device=str(args.device),
-        dtype=args.torch_dtype,
+        dtypes=DtypeConfig.from_compute(args.torch_dtype),
     )
     # The loader may place the checkpoint on any visible device; score on the
     # device it actually landed on.
@@ -217,7 +217,7 @@ def main() -> None:
             dense = GPTQModel.load(
                 args.model,
                 device=args.device,
-                dtype=args.torch_dtype,
+                dtypes=DtypeConfig.from_compute(args.torch_dtype),
                 hub=HubConfig(offline=args.local_files_only),
             )
             ppl = _perplexity(dense.model, eval_tokens, args.device, args.eval_seq_len)

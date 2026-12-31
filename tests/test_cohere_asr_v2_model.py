@@ -6,7 +6,7 @@ import pytest
 import torch
 from torch import nn
 
-from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, GPTQConfig, GPTQModel
+from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, DtypeConfig, GPTQConfig, GPTQModel
 from gptqmodel.models.auto import MODEL_MAP
 from gptqmodel.models.definitions.cohere_asr_v2 import CohereAsrV2QModel
 from gptqmodel.models.ports.cohere_asr_v2.modeling import CohereAsrV2Config, CohereAsrV2ForConditionalGeneration
@@ -116,7 +116,7 @@ def test_speech_quantization_roundtrip(tmp_path, config, method):
                               "hop_length": 160, "preemphasis": 0.97, "max_audio_clip_s": 35},
     }))
     cfg = method(bits=4, group_size=16, device="cpu", offload_to_disk=False)
-    wrapped = GPTQModel.load(str(tmp_path), quant=cfg, backend=BACKEND.TORCH, dtype=torch.bfloat16)
+    wrapped = GPTQModel.load(str(tmp_path), quant=cfg, backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.bfloat16))
     data = {"input_features": torch.randn(1, 169, 16, dtype=torch.bfloat16),
             "attention_mask": torch.ones(1, 169, dtype=torch.bool),
             "decoder_input_ids": torch.randint(4, 55, (1, 24))}
@@ -124,7 +124,7 @@ def test_speech_quantization_roundtrip(tmp_path, config, method):
     wrapped.quantize(CalibrationConfig(dataset=[data], batch_size=1, min_length=1), backend=BACKEND.TORCH)
     output = tmp_path / "packed"
     wrapped.save(str(output))
-    loaded = GPTQModel.load(str(output), backend=BACKEND.TORCH, device="cpu", dtype=torch.bfloat16)
+    loaded = GPTQModel.load(str(output), backend=BACKEND.TORCH, device="cpu", dtypes=DtypeConfig(compute=torch.bfloat16))
     assert loaded.model.lm_head.weight is loaded.model.decoder.token_embedding.weight
     for layer in loaded.model.decoder.layers:
         assert sum(hasattr(module, "qweight") for module in layer.modules()) == 11

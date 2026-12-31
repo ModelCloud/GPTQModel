@@ -175,11 +175,11 @@ def test_ctc_round_trip(tmp_path, checkpoint, method):
     quant = method(bits=4, group_size=16, device="cpu", offload_to_disk=method is GPTQConfig)
     if method is AWQConfig:
         quant.fallback = None
-    model = GPTQModel.load(tmp_path, quant=quant, dtype=torch.bfloat16, backend=BACKEND.TORCH)
+    model = GPTQModel.load(tmp_path, quant=quant, dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH)
     assert type(model) is Wav2Vec2ConformerCTCQModel
     if checkpoint.config.position_mode == "rotary":
         frequencies = checkpoint.state_dict()[ROTARY_KEY]
-        dense = GPTQModel.load(tmp_path, dtype=torch.bfloat16, backend=BACKEND.TORCH, device="cpu")
+        dense = GPTQModel.load(tmp_path, dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH, device="cpu")
         torch.testing.assert_close(dense.model.state_dict()[ROTARY_KEY], frequencies, rtol=0, atol=0)
         del dense
     assert model.processor.tokenizer.encode("A B") == [4, 6, 5]
@@ -187,7 +187,7 @@ def test_ctc_round_trip(tmp_path, checkpoint, method):
     model.quantize(CalibrationConfig(dataset=rows, batch_size=1, min_length=1), backend=BACKEND.TORCH)
     output_path = tmp_path / "packed"
     model.save(output_path)
-    packed = GPTQModel.load(output_path, dtype=torch.bfloat16, device="cpu", backend=BACKEND.TORCH)
+    packed = GPTQModel.load(output_path, dtypes=DtypeConfig(compute=torch.bfloat16), device="cpu", backend=BACKEND.TORCH)
     encoder = packed.model.wav2vec2_conformer.encoder
     if checkpoint.config.position_mode == "rotary":
         saved = load_file(output_path / "model.safetensors")

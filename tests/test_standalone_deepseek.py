@@ -157,13 +157,13 @@ def test_packed_mla(packed, tmp_path, device):
 
 @torch.inference_mode()
 def test_latent_cache_payload(packed):
-    from gptqmodel import BACKEND, EagerAttn, GPTQModel
+    from gptqmodel import BACKEND, DtypeConfig, EagerAttn, GPTQModel
     from gptqmodel_torch import load_checkpoint
 
     path, _ = packed
     standalone = load_checkpoint(path, dtype=torch.float16)
     production = GPTQModel.load(
-        str(path), backend=BACKEND.TORCH, device="cpu", dtype=torch.float16, attn=EagerAttn()
+        str(path), backend=BACKEND.TORCH, device="cpu", dtypes=DtypeConfig(compute=torch.float16), attn=EagerAttn()
     ).model.eval()
     ids = torch.tensor([[1, 14, 7, 20], [2, 4, 19, 12]])
     cache = production_cache = None
