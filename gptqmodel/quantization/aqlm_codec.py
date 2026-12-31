@@ -5,7 +5,8 @@
 The layout mirrors the published Hugging Face AQLM container: ``codebooks`` has
 shape ``[M, K, 1, g]``, ``codes`` has shape ``[O, J, M]`` and stores the
 unsigned ``B``-bit indices in the smallest signed integer container, and
-``scales`` has shape ``[O, 1, 1, 1]``.  Decoding is intentionally explicit: an
+``scales`` has shape ``[O, 1, 1, 1]``. The optional paired layout stores two
+12-bit indices per group in ``uint8`` codes with shape ``[O, J, 3]``. An
 inference layer should decode only a bounded output-row tile and release it
 before the next tile.
 """
@@ -96,7 +97,7 @@ def codebook_bits_for_size(codebook_size: int) -> int:
 
 
 def code_container_dtype(bits: int, *, layout_version: str = AQLM_CODE_LAYOUT_SIGNED) -> torch.dtype:
-    """Return the signed container dtype used by the AQLM checkpoint layout."""
+    """Return the code tensor dtype for the selected AQLM checkpoint layout."""
     bits = _validate_bits(int(bits))
     validate_code_layout(layout_version, bits=bits)
     if layout_version == AQLM_CODE_LAYOUT_PAIRED12:
@@ -110,7 +111,7 @@ def pack_codebook_indices(
     *,
     layout_version: str = AQLM_CODE_LAYOUT_SIGNED,
 ) -> torch.Tensor:
-    """Pack unsigned ``bits``-bit indices into the signed AQLM container.
+    """Pack unsigned ``bits``-bit indices for the selected AQLM checkpoint layout.
 
     Indices must already be in ``[0, 2**bits - 1]``.  Values in the upper half
     of the unsigned range are stored as their two's-complement negative value,
@@ -173,7 +174,7 @@ def unpack_codebook_indices(
     *,
     layout_version: str = AQLM_CODE_LAYOUT_SIGNED,
 ) -> torch.Tensor:
-    """Recover unsigned indices from a signed AQLM container."""
+    """Recover unsigned indices from packed AQLM codes."""
     bits = _validate_bits(int(bits))
     validate_code_layout(layout_version, bits=bits)
     expected = code_container_dtype(bits, layout_version=layout_version)

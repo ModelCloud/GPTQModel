@@ -30,7 +30,7 @@ from ._numerics import autocast_active, codebook_rounding_dtype, linear_fp32_red
 class AQLMLinear(WeightOnlyQuantLinear):
     """AQLM linear layer with packed codebooks and no dense weight cache.
 
-    Persistent state is limited to the codebooks, signed-container indices,
+    Persistent state is limited to the codebooks, packed indices,
     output-row scales and optional bias.  Every forward decodes a bounded
     output-row tile, multiplies it, and releases the temporary weight before
     the next tile.
@@ -84,9 +84,10 @@ class AQLMLinear(WeightOnlyQuantLinear):
         pack_dtype: torch.dtype = torch.int32,
         dtype: Optional[torch.dtype] = None,
         bias_dtype: Optional[torch.dtype] = None,
-        layout_version: str = AQLM_CODE_LAYOUT_SIGNED,
         name: Optional[str] = None,
         register_buffers: bool = False,
+        *,
+        layout_version: str = AQLM_CODE_LAYOUT_SIGNED,
         **kwargs,
     ):
         self.num_codebooks = int(num_codebooks)
@@ -271,6 +272,19 @@ class AQLMLinear(WeightOnlyQuantLinear):
             "scales": (self.out_features, 1, 1, 1),
         }
 
+    def _load_from_state_dict(self, state_dict, prefix, *args, **kwargs):
+        require_no_forward(self, "load AQLM state")
+        key = f"{prefix}codes"
+        codes = state_dict.get(key)
+        if isinstance(codes, torch.Tensor) and (
+            codes.dtype != self.code_dtype or tuple(codes.shape) != self.code_shape
+        ):
+            raise RuntimeError(
+                f"AQLM state tensor {key!r} must have dtype {self.code_dtype} "
+                f"and shape {self.code_shape}, got {codes.dtype} and {tuple(codes.shape)}."
+            )
+        super()._load_from_state_dict(state_dict, prefix, *args, **kwargs)
+
     def _validate_code_range(self, codes: torch.Tensor) -> None:
         if self.layout_version == AQLM_CODE_LAYOUT_PAIRED12:
             return
@@ -338,16 +352,7 @@ class AQLMLinear(WeightOnlyQuantLinear):
         scales = result.scales
         if not all(isinstance(t, torch.Tensor) for t in (codebooks, codes, scales)):
             raise ValueError(f"{type(self).__name__}`{self.name}`: result tensors must be torch.Tensor values.")
-        expected = {
-            "codebooks": (
-                self.num_codebooks,
-                self.codebook_size,
-                1,
-                self.in_group_size,
-            ),
-            "codes": self.code_shape,
-            "scales": (self.out_features, 1, 1, 1),
-        }
+        expected = self._expected_buffers()
         for name, tensor in (
             ("codebooks", codebooks),
             ("codes", codes),
@@ -382,7 +387,6 @@ class AQLMLinear(WeightOnlyQuantLinear):
         codes = result.codes
         scales = result.scales
         if codes.dtype != self.code_dtype:
-            self._validate_code_range(codes)
             codes = codes.to(self.code_dtype)
 
         device = getattr(self, "device", None)

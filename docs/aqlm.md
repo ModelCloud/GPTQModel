@@ -125,6 +125,12 @@ bits 0..11, codebook 1 occupies bits 12..23, and the three bytes hold bits
 indices to unsigned values before pairing or splitting, and decode unpacks only
 the active output-row tile.
 
+GPT-QModel writes the layout and recipe to the safetensors metadata and the
+quantization config. Loading uses the config to construct `AQLMLinear` and
+checks the stored shape and dtype against that layout. A missing
+`layout_version` in a legacy config selects `signed`. Saving rejects config
+fields that disagree with the packed layers.
+
 Stored payload bits per weight are
 
 ```text
@@ -222,19 +228,26 @@ and
 ```mermaid
 flowchart TD
     A["AQLMConfig"] --> B["AQLMProcessor captures XᵀX"]
-    B --> C["AQLM.quantize_weight fits and packs codebooks, codes and scales"]
-    C --> D["AQLMProcessor packs and installs AQLMLinear"]
-    D --> E["GPT-QModel safetensors checkpoint"]
-    E --> F["GPTQModel.load validates required AQLM tensors"]
+    B --> C["AQLM.quantize_weight fits codebooks and scales"]
+    C --> P["pack_codebook_indices uses layout_version"]
+    P --> D["AQLMProcessor installs AQLMLinear"]
+    D --> V{"GPTQModel.save checks packed layout"}
+    V -- "matches config" --> E["Safetensors checkpoint and quantization config"]
+    V -- "mismatch" --> X["Reject save"]
+    E --> F["GPTQModel.load checks tensors against the configured layout"]
     G["Compatible Hugging Face AQLM checkpoint"] --> F
-    F --> H["AQLMLinear.forward decodes one output-row tile at a time"]
+    F -- "invalid tensor shape or dtype" --> Y["Reject load"]
+    F -- "valid" --> H["AQLMLinear.forward decodes one output-row tile at a time"]
     H --> I["Wide reduction, stored bias, optional LoRA delta, output cast"]
+    classDef failure fill:#ffe8e8,stroke:#b30000,color:#111;
+    class X,Y failure;
 ```
 
-Before AQLM support, `GPTQModel.load` rejected AQLM metadata during method
-selection. The quantization path uses the per-layer calibration and replay
-loop. The load path selects the Torch decoder from the AQLM format and checks
-each required tensor before model execution.
+| Stage | Signed layout before layout selection | Layout-aware flow |
+| --- | --- | --- |
+| Pack | `pack_codebook_indices` writes one signed container per index. | `layout_version` selects signed containers or three bytes per pair for the 2x12 recipe. |
+| Save and load | The recipe implies the signed shape and dtype. | The config describes the layout, and the writer records it in the safetensors header. The loader checks tensors against the config. |
+| Decode | `unpack_codebook_indices` masks the active signed tile. | The same helper can split three packed bytes into two unsigned indices per group in the active tile. |
 
 ## Compatibility and limits
 

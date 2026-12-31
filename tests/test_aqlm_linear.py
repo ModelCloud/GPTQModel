@@ -291,7 +291,10 @@ def _paired12_result(out_features=3, in_features=16, in_group_size=8, storage_dt
     return codebooks, indices, codes, scales
 
 
-def test_aqlm_linear_paired12_layout_forward_reload_and_bytes():
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+def test_aqlm_linear_paired12_layout_forward_reload_and_bytes(device):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires CUDA or ROCm")
     in_features, out_features, in_group_size = 16, 3, 8
     codebooks, indices, codes, scales = _paired12_result(
         out_features=out_features,
@@ -321,6 +324,8 @@ def test_aqlm_linear_paired12_layout_forward_reload_and_bytes():
         {"codebooks": codebooks, "codes": codes, "scales": scales, "stats": {}},
     )()
     layer.pack(linear=None, aqlm_result=result)
+    layer.to(device)
+    layer.DECODE_TILE_VALUES = 2 * in_features
     assert layer.codes.dtype is torch.uint8
     assert tuple(layer.codes.shape) == (out_features, in_features // in_group_size, 3)
 
@@ -333,10 +338,11 @@ def test_aqlm_linear_paired12_layout_forward_reload_and_bytes():
     )
     expected_weight = _manual_weight(codebooks, indices, scales, in_features)
     expected = x.to(torch.float64) @ expected_weight.t()
+    x = x.to(device)
     actual = layer(x)
-    torch.testing.assert_close(actual, expected.to(actual.dtype), atol=2e-6, rtol=2e-6)
+    torch.testing.assert_close(actual.cpu(), expected.to(actual.dtype), atol=2e-6, rtol=2e-6)
     torch.testing.assert_close(
-        layer.dequantize().to(torch.float64),
+        layer.dequantize(device=torch.device(device)).cpu().to(torch.float64),
         expected_weight,
         atol=2e-6,
         rtol=2e-6,
@@ -355,7 +361,8 @@ def test_aqlm_linear_paired12_layout_forward_reload_and_bytes():
         layout_version=PAIRED12_LAYOUT,
         dtype=torch.float32,
         register_buffers=True,
-    )
+    ).to(device)
+    reloaded.DECODE_TILE_VALUES = layer.DECODE_TILE_VALUES
     reloaded.load_state_dict(layer.state_dict(), strict=True)
     for name in ("codebooks", "codes", "scales"):
         assert torch.equal(
@@ -420,6 +427,31 @@ def test_aqlm_linear_rejects_mismatched_code_layouts():
     )
     with pytest.raises((TypeError, ValueError), match="int16|codes"):
         signed_layer.pack(linear=None, aqlm_result=paired_result)
+
+
+@pytest.mark.parametrize("assign", [False, True])
+def test_aqlm_linear_rejects_wrong_paired12_state_dict_dtype_before_copy(assign):
+    codebooks, _, codes, scales = _paired12_result()
+    layer = AQLMLinear(
+        bits=3, in_features=16, out_features=3, num_codebooks=2,
+        nbits_per_codebook=12, layout_version=PAIRED12_LAYOUT,
+        dtype=torch.float32, register_buffers=True,
+    )
+    before = {name: value.clone() for name, value in layer.state_dict().items()}
+    state = {"codebooks": codebooks, "codes": codes, "scales": scales}
+    malformed = {**state, "codes": codes.to(torch.int16) + 256}
+
+    with pytest.raises(RuntimeError, match=r"codes.*torch.uint8.*torch.int16"):
+        layer.load_state_dict(malformed, assign=assign)
+    for name, value in layer.state_dict().items():
+        torch.testing.assert_close(value, before[name], rtol=0, atol=0)
+
+    layer.load_state_dict(state, assign=assign)
+    for name, value in layer.state_dict().items():
+        torch.testing.assert_close(value, state[name], rtol=0, atol=0)
+    layer(torch.ones(1, layer.in_features))
+    with pytest.raises(RuntimeError, match="first forward"):
+        layer.load_state_dict(state, assign=assign)
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA or ROCm")
