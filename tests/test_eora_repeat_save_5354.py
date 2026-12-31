@@ -152,6 +152,13 @@ def test_eora_quantized_model_saves_twice_with_complete_adapters(tiny_llama_dir,
     first_logits = _load_and_forward(first_base, first_adapter)
     second_logits = _load_and_forward(second_base, second_adapter)
     torch.testing.assert_close(second_logits, first_logits, rtol=0, atol=0)
+    inference = GPTQModel.load(first_base, adapter=Lora(rank=4, path=str(first_adapter)),
+                               backend=BACKEND.GPTQ_TORCH, placement=PlacementConfig(device="cpu"))
+    with pytest.raises(ValueError, match="generated EoRA"):
+        inference.save(tmp_path / "bad", config=SaveConfig(eora_dst=tmp_path / "bad-adapter"))
+    assert not (tmp_path / "bad").exists()
+    inference.save(tmp_path / "base-only")
+    assert (tmp_path / "base-only" / "model.safetensors").is_file()
 
 
 def test_eora_writer_accepts_pathlike_directories(tmp_path):

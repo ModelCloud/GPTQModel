@@ -3302,7 +3302,7 @@ def ModelWriter(cls):
                 "Model: per-layer output writes one sub-directory per decoder layer. "
                 "SGLang currently has a loading bug with this layout and cannot load it "
                 "directly; bypass it by loading with GPT-QModel, or re-save with "
-                "shard=None for SGLang deployments."
+                "SaveConfig(shard=None) for SGLang deployments."
             )
 
         previous_map = _read_safetensors_weight_map(save_dir)
@@ -3517,8 +3517,8 @@ def ModelWriter(cls):
 
         state_dict.clear()
 
-        # save lora
-        if self.quantize_config.adapter:
+        # Only a training run owns exportable EoRA tensors. Inference adapters are inputs.
+        if self.quantize_config.adapter and getattr(self, "lora_results", None):
             _eora_save(self, save_dir=eora_dst if eora_dst else self.quantize_config.adapter.path, model_save_dir=save_dir)
 
         # Copy any requested safetensors files without modifying the index

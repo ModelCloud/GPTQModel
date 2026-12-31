@@ -568,7 +568,7 @@ def _log_per_layer_checkpoint_layout(index_path: str) -> None:
         "Loader: `%s` uses a per-layer directory layout (save or "
         "`reshard` with a per-layer `ShardLayout`). SGLang currently has a loading "
         "bug with this layout and cannot load it directly; bypass it by loading with "
-        "GPT-QModel, or re-save it with shard=None for SGLang deployments.",
+        "GPT-QModel, or re-save it with SaveConfig(shard=None) for SGLang deployments.",
         index_path,
     )
 

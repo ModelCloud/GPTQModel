@@ -316,3 +316,38 @@ def test_dense_shard_layout_round_trip(tiny_dense, tmp_path, layout):
     wrapper.save(output, config=SaveConfig(shard=ShardConfig(layout="single")))
     assert list(output.rglob("*.safetensors")) == [output / "model.safetensors"]
     assert not (output / "model.safetensors.index.json").exists()
+
+
+@pytest.mark.parametrize("options", [{"quantizer": "example"}, {"eora_dst": "unused"}, {"meta": {}}, {"shard": ShardConfig()}])
+def test_dense_save_rejects_flat_options(tmp_path, options):
+    wrapper = _stub(quantized=False)
+    wrapper.model = type("Dense", (), {"save": lambda *args, **kwargs: None})()
+    with pytest.raises(TypeError):
+        wrapper.save(tmp_path, **options)
+
+
+@pytest.mark.parametrize("options", [SaveConfig(quantizer="example:1"), SaveConfig(eora_dst="adapters")])
+def test_dense_save_rejects_quantized_options_before_writing(tmp_path, options):
+    wrapper = _stub(quantized=False)
+    dst = tmp_path / "dense"
+    with pytest.raises(ValueError, match="quantized checkpoint"):
+        wrapper.save(dst, config=options)
+    assert not dst.exists()
+
+
+def test_eora_destination_requires_generated_weights(tmp_path):
+    wrapper = _stub(quantized=True)
+    with pytest.raises(ValueError, match="generated EoRA"):
+        wrapper.save(tmp_path / "model", config=SaveConfig(eora_dst=tmp_path / "adapter"))
+    assert not list(tmp_path.iterdir())
+
+
+def test_load_requires_typed_adapter_before_checkpoint_access(tmp_path):
+    with pytest.raises(TypeError, match="RemoteAdapter"):
+        GPTQModel.load(tmp_path, adapter={"name": "lora", "rank": 4})
+
+
+@pytest.mark.parametrize("invalid", [{"shard": {}}, {"meta": []}, {"quantizer": False}, {"eora_dst": 1}])
+def test_save_config_field_types(invalid):
+    with pytest.raises(TypeError):
+        SaveConfig(**invalid)
