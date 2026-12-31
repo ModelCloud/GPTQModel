@@ -95,7 +95,9 @@ class SqueezeLLMProcessor(LoopProcessor):
             return
         bind_resolved_module_config(module, resolved_cfg)
         self.qcfg_dynamic = qcfg_clone
+        module.state["squeezellm_cfg"] = qcfg_clone
 
+    def _take_fisher(self, module: NamedModule) -> torch.Tensor:
         fisher = self.squeezellm_fishers.pop(module.full_name, None)
         if fisher is None:
             raise RuntimeError(
@@ -117,8 +119,7 @@ class SqueezeLLMProcessor(LoopProcessor):
                 f"SqueezeLLM: Fisher for `{module.full_name}` must be finite and non-negative."
             )
 
-        module.state["squeezellm_cfg"] = qcfg_clone
-        module.state["squeezellm_fisher"] = fisher.to(dtype=torch.float32, copy=False)
+        return fisher.to(dtype=torch.float32, copy=False)
 
     @staticmethod
     def _result_to_cpu(result):
@@ -152,8 +153,7 @@ class SqueezeLLMProcessor(LoopProcessor):
 
         self.draw_progress(f"Quantizing {module.name} in layer")
         qcfg = module.state.pop("squeezellm_cfg")
-        fisher = module.state.pop("squeezellm_fisher")
-        task = self.task_cls(module=module, qcfg=qcfg, fisher=fisher)
+        task = self.task_cls(module=module, qcfg=qcfg, fisher=self._take_fisher(module))
         try:
             result, duration, avg_loss = task.quantize()
             nsamples = task.nsamples

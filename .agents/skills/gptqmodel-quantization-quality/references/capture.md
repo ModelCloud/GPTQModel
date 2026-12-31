@@ -55,6 +55,11 @@ contributions before applying the salience transform. Exercise a shared
 projection whose two calls contribute opposing gradients. Its salience must
 be zero after the contributions cancel.
 
+When replaying the same batches for projection groups, snapshot token buffers
+before advancing an iterator that can reuse them. Start each group from the
+same mutable model state. For dynamic RoPE, test two increasing sequence
+lengths above the original context and compare with single-pass collection.
+
 ## Resuming Hessian capture
 
 A correct row count can accompany a sum containing only the last batch.

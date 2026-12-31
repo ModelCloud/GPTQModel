@@ -97,6 +97,7 @@ def test_squeezellm_tiny_model_quantize_save_reload(tmp_path, device):
     assert quantization["outlier_mode"] == "percent"
     assert quantization["outlier_percent"] == pytest.approx(5.0)
     assert quantization["layout_version"] == "squeezellm-v1"
+    assert "fisher_accumulator_bytes" not in quantization
 
     sidecar = json.loads((output_dir / "quantize_config.json").read_text())
     assert sidecar["method"] == "squeezellm"

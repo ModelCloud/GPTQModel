@@ -425,7 +425,7 @@ def test_fisher_accumulator_groups_bound_live_storage_and_match_single_collectio
             projections,
             [batch],
             device="cpu",
-            accumulator_budget_bytes=None,
+            accumulator_budget_bytes=total_accumulator_bytes,
         )
 
     assert probe.peak < unbounded_probe.peak, (
@@ -514,15 +514,26 @@ def test_bounded_fisher_replay_matches_repeats_routing_exclusions_and_padding(tm
     assert list(tmp_path.iterdir()) == []
 
 
-def test_bounded_fisher_failure_restores_state_and_removes_storage(tmp_path):
+def test_bounded_fisher_failure_restores_state_and_removes_storage(tmp_path, monkeypatch):
     model = _ManyProjectionLM(width=16, count=3)
     model.train()
     model.projections[0].eval()
     model.head.weight.requires_grad_(False)
     training_before = [(module, module.training) for module in model.modules()]
     requires_grad_before = [param.requires_grad for param in model.parameters()]
-    with torch.no_grad():
-        model.head.weight[0, 0] = float("nan")
+    forward = model.forward
+    calls = 0
+
+    def fail_after_first_group(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        output = forward(*args, **kwargs)
+        if calls == 2:
+            assert len(list(tmp_path.glob("*/*.safetensors"))) == 1
+            output.logits = torch.full_like(output.logits, float("nan"))
+        return output
+
+    monkeypatch.setattr(model, "forward", fail_after_first_group)
 
     projections = {
         f"p{index}": projection
@@ -586,3 +597,80 @@ def test_processor_failed_run_clears_fisher_store(tmp_path):
     processor.release_failed_run()
     assert len(store) == 0
     assert list(tmp_path.iterdir()) == []
+
+
+def test_processor_hydrates_fisher_when_its_solver_runs(tmp_path):
+    from gptqmodel import CalibrationConfig
+    from gptqmodel.looper.named_module import NamedModule
+    from gptqmodel.looper.squeezellm_processor import SqueezeLLMProcessor
+    from gptqmodel.quantization.config import SqueezeLLMConfig
+
+    store = SqueezeLLMFisherStore.create(tmp_path)
+    modules = [NamedModule(nn.Linear(8, 8), name, name, 0) for name in ("q_proj", "k_proj")]
+    for module in modules:
+        store.put(module.full_name, torch.ones((8, 8), dtype=torch.float32))
+    processor = SqueezeLLMProcessor(
+        tokenizer=None,
+        qcfg=SqueezeLLMConfig(offload_to_disk=False, max_iters=2),
+        calibration=CalibrationConfig(),
+        squeezellm_fishers=store,
+    )
+    try:
+        for module in modules:
+            processor.preprocess(module)
+        assert list(store) == ["q_proj", "k_proj"]
+        assert len(list(tmp_path.glob("*/*.safetensors"))) == 2
+
+        processor.process(modules[0])
+        assert "squeezellm_result" in modules[0].state
+        assert list(store) == ["k_proj"]
+        assert len(list(tmp_path.glob("*/*.safetensors"))) == 1
+    finally:
+        processor.release_failed_run()
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_fisher_store_replaces_values_and_can_reopen_after_clear(tmp_path):
+    store = SqueezeLLMFisherStore.create(tmp_path)
+    expected = torch.ones((2, 2))
+    try:
+        store.put("proj", expected)
+        with pytest.raises(SqueezeLLMGradientError, match="2-D tensor"):
+            store["proj"] = expected.flatten()
+        assert torch.equal(store["proj"], expected)
+
+        store["proj"] = expected + 1
+        assert torch.equal(store["proj"], expected + 1)
+        store.clear()
+        assert list(tmp_path.iterdir()) == []
+
+        store["proj"] = expected
+        assert torch.equal(store["proj"], expected)
+    finally:
+        store.clear()
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_fisher_store_releases_mapped_view_before_windows_unlink(tmp_path, monkeypatch):
+    from gptqmodel.quantization import squeezellm_grad
+
+    load_file = squeezellm_grad.safetensors_load_file
+    mapped_views = []
+
+    def record_loaded_view(*args, **kwargs):
+        payload = load_file(*args, **kwargs)
+        mapped_views.append(weakref.ref(payload["fisher"]))
+        return payload
+
+    monkeypatch.setattr(squeezellm_grad, "_WINDOWS", True, raising=False)
+    monkeypatch.setattr(squeezellm_grad, "safetensors_load_file", record_loaded_view)
+    store = SqueezeLLMFisherStore.create(tmp_path)
+    expected = torch.ones((512, 512))
+    try:
+        store.put("proj", expected)
+        consumed = store.pop("proj")
+        assert torch.equal(consumed, expected)
+        assert len(mapped_views) == 1 and mapped_views[0]() is None
+        assert not list(tmp_path.glob("*/*.safetensors"))
+    finally:
+        store.clear()

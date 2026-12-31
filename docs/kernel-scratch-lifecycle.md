@@ -4306,12 +4306,14 @@ gradient. Single-call projections now accumulate from the output hook and
 drop their captures immediately; multi-call projections and reentrant
 checkpoint graphs retain the exact sum-then-square order.
 
-The collector also caps resident FP32 Fisher accumulators. Projections are
-replayed in groups within `fisher_accumulator_bytes` (1 GiB by default);
-completed groups spill to private temporary safetensors files and are hydrated
-one at a time by the processor. The mapping removes its private directory on
-completion, failure, or cleanup, and never retains a second in-memory copy of
-every Fisher.
+The collector also caps resident FP32 Fisher accumulators. The default budget
+is 1 GiB or the size of the largest accumulator, whichever is larger. An
+explicit `fisher_accumulator_bytes` budget must cover that accumulator. A
+single group stays in memory. For multiple groups, the collector snapshots
+token IDs and attention masks, replays them from the same dynamic RoPE state
+and spills each completed group to private temporary safetensors files. Each
+active solver hydrates its projection's Fisher when it starts. The mapping
+removes its private directory on completion or failure.
 
 ```mermaid
 flowchart LR
@@ -4328,18 +4330,23 @@ flowchart LR
 flowchart TD
     subgraph NEW["New: budgeted projection groups with on-demand storage"]
         CFG["SqueezeLLMConfig.fisher_accumulator_bytes"] --> PLAN["_partition_fisher_groups"]
-        PLAN --> FIT{"largest projection fits budget?"}
-        FIT -- "no" --> ERR["SqueezeLLMGradientError"]
-        FIT -- "yes" --> GROUP["replay batches for one projection group"]
-        GROUP --> COLLECT["validate and divide by sequence count"]
-        COLLECT --> WRITE["SqueezeLLMFisherStore.put<br/>private safetensors"]
+        PLAN --> FIT{"explicit budget below largest accumulator?"}
+        FIT -- "yes" --> ERR["SqueezeLLMGradientError"]
+        FIT -- "no" --> SINGLE{"one group?"}
+        SINGLE -- "yes" --> RAM["_collect_group_fishers returns an in-memory mapping"]
+        SINGLE -- "no" --> SNAPSHOT["collect_squeezellm_fishers snapshots batches"]
+        SNAPSHOT --> GROUP["_collect_group_fishers replays one group"]
+        GROUP --> ROPE["preserve_dynamic_rope_state restores the starting cache"]
+        ROPE --> WRITE["SqueezeLLMFisherStore.put<br/>private safetensors"]
         WRITE --> MORE{"more groups?"}
         MORE -- "yes" --> GROUP
         MORE -- "no" --> STORE["SqueezeLLMFisherStore returned"]
-        STORE --> PROC["SqueezeLLMProcessor hydrates one projection"]
+        RAM --> PROC["SqueezeLLMProcessor.process takes the Fisher"]
+        STORE --> PROC
         PROC --> SOLVE["solver consumes Fisher"]
         SOLVE --> CLEAN["clear private directory"]
-        ERR -. "collection failure" .-> FAIL["remove partial storage"]
+        GROUP -. "collection failure" .-> FAIL["remove partial storage"]
+        WRITE -. "write failure" .-> FAIL
         PROC -. "processor failure" .-> FAIL
         CLEAN -.-> OK["storage released"]
     end
@@ -4375,7 +4382,7 @@ flowchart LR
 | Codes and residuals | Full `int64` code matrix, full residual/zero masks, then full pack and decode | Fit, outlier substitution, packing and decoding run per output-row chunk; residuals are computed only at outlier positions | Packed words, codebook, CSR columns/values and decoded weights are bitwise identical |
 | Objective stats | Full squared-error and weighted planes | Per-chunk FP32 sums and maximums | `mse`, `max_error` and `weighted_loss` may differ in the last FP32 ulps; observed drift is at most `2e-9` absolute |
 | Fisher captures | Every layer's detached input and output gradient retained until after backward | Single-call captures released in their output hook; multi-call and checkpoint graphs use the original sum-then-square path | Fisher outputs are bitwise identical; final non-finite validation remains on the returned Fisher |
-| Fisher accumulators | One full FP32 plane per selected projection retained for the whole run | Projection groups bounded by `fisher_accumulator_bytes`; completed groups spill to temporary safetensors and load one at a time | Grouped replay is bitwise identical; private storage is removed after consumption or failure |
+| Fisher accumulators | One full FP32 plane per selected projection retained for the whole run | Projection groups fit the resolved budget; when replay is needed, completed groups spill to temporary safetensors and load as each solver starts | Grouped replay matched single-group collection bitwise in validation. Private storage is removed after consumption or failure. |
 
 Measured on 2026-12-29 with `/root/venv/bin/python`, PyTorch `2.15.0+cu132`,
 RTX 4090 (`CUDA_VISIBLE_DEVICES=3`), and a shared host (load average 99-122;
@@ -17644,8 +17651,8 @@ Audited without code changes:
   input and output gradient when its hook fires. Multi-call projections and
   reentrant checkpoint graphs keep the sum-then-square path, and finiteness is
   validated on the final Fisher instead of every intermediate plane. Resident
-  FP32 accumulators are grouped under `fisher_accumulator_bytes`; completed
-  groups spill to private temporary safetensors and load one at a time.
+  FP32 accumulators are grouped under the resolved budget. With multiple
+  groups, Fishers spill to private temporary safetensors and load at solver entry.
 - SignRound linear calibration keeps only a per-column FP32 input-energy vector
   and a CPU reservoir in source precision; the solver's decode, error and
   autograd planes are chunk-bounded, no full FP32 weight copy is retained, and

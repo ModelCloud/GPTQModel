@@ -14949,7 +14949,7 @@ class SqueezeLLMConfig(PreProcessorConfig):
         default=None,
         metadata={
             "help": "Resident FP32 Fisher accumulator budget in bytes "
-                    "(int or '256M'/'1G'); None uses the bounded default"
+                    "(int or '256M'/'1G'); None uses at least 1 GiB and fits the largest projection"
         },
     )
 

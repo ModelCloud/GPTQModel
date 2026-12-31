@@ -9,10 +9,50 @@ still owns the normalized ``rope_parameters`` mapping.
 """
 
 import math
+from contextlib import contextmanager
 from functools import wraps
 from typing import Callable, TypedDict
 
 import torch
+
+
+@contextmanager
+def preserve_dynamic_rope_state(model):
+    """Restore the frequencies and cached lengths advanced within one replay."""
+
+    snapshots = []
+    for module in model.modules():
+        rope_type = getattr(module, "rope_type", None)
+        patterns = rope_type.items() if isinstance(rope_type, dict) else ((None, rope_type),)
+        for layer_type, kind in patterns:
+            if not isinstance(kind, str) or "dynamic" not in kind:
+                continue
+            prefix = "" if layer_type is None else f"{layer_type}_"
+            inv_freq = getattr(module, f"{prefix}inv_freq", None)
+            original_inv_freq = getattr(module, f"{prefix}original_inv_freq", None)
+            if inv_freq is None or original_inv_freq is None:
+                continue
+            scale = module.attention_scaling if layer_type is None else module.attention_scaling[layer_type]
+            snapshots.append((
+                module, layer_type, prefix, scale, inv_freq, original_inv_freq,
+                vars(module).get(f"{prefix}max_seq_len_cached"),
+            ))
+    try:
+        yield
+    finally:
+        for module, layer_type, prefix, scale, inv_freq, original_inv_freq, cached_len in snapshots:
+            setattr(module, f"{prefix}inv_freq", inv_freq)
+            setattr(module, f"{prefix}original_inv_freq", original_inv_freq)
+            length_field = f"{prefix}max_seq_len_cached"
+            if cached_len is None:
+                if length_field in vars(module):
+                    delattr(module, length_field)
+            else:
+                setattr(module, length_field, cached_len)
+            if layer_type is None:
+                module.attention_scaling = scale
+            else:
+                module.attention_scaling[layer_type] = scale
 
 
 class RopeParameters(TypedDict, total=False):
