@@ -286,7 +286,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | Qwen 2 / 2.5 / 3 VL / 3 VL MoE | `qwen2_vl`, `qwen2_vl_text`, `qwen2_5_vl`, `qwen2_5_vl_text`, `qwen3_vl`, `qwen3_vl_moe` |
 | Qwen 2.5 / 3 Omni | `qwen2_5_omni`, `qwen3_omni_moe` |
 | Qwen-Drive 1.0 | `qwen_drive` |
-| [Audio Spectrogram Transformer](#audio-spectrogram-transformer) | `audio-spectrogram-transformer` |
+| [Audio Spectrogram Transformer (classification and features)](#audio-spectrogram-transformer) | `audio-spectrogram-transformer` |
 | [Audio Flamingo 3](#audio-flamingo-3) | `audioflamingo3` |
 | [Music Flamingo](#music-flamingo) | `musicflamingo` |
 | Qwen2-Audio | `qwen2_audio` |
@@ -4843,6 +4843,12 @@ The [MIT AudioSet checkpoint](https://huggingface.co/MIT/ast-finetuned-audioset-
 classifies 16 kHz mono audio across 527 sound categories. Supply at least
 400 samples per waveform. The processor pads or truncates log mel features
 to 1,024 frames and normalizes them with the released AudioSet statistics.
+
+To extract features, set `architectures` to `["ASTModel"]` in a local copy
+of the checkpoint’s `config.json` and pass that directory to `GPTQModel.load`.
+The encoder omits the classification head and returns `last_hidden_state`
+with shape `(batch, 1214, 768)`. Its `pooler_output` averages the normalized
+classification and distillation tokens. Quantized exports preserve this selection.
 
 ```python
 from gptqmodel import GPTQModel

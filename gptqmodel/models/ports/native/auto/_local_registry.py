@@ -348,6 +348,7 @@ CONFIG = vendored.CONFIG | _entries({
     "mistral_large4_text": "mistral_large4.MistralLarge4TextConfig",
 })
 MODEL = vendored.MODEL | _entries({
+    "audio-spectrogram-transformer": "ast.modeling.ASTModel",
     "cvt": "cvt.modeling.CvtModel",
     "focalnet": "focalnet.modeling.FocalNetModel",
     "convnext": "convnext.modeling.ConvNextModel",
