@@ -37,6 +37,12 @@ class SwinQModel(BaseQModel):
         return []
 
 
+class SwinFeaturesQModel(SwinQModel):
+    loader = replace(SwinQModel.loader, model_class="gptqmodel.models.ports.swin.modeling.SwinModel")
+    modality = []
+    lm_head = "final_layernorm"
+
+
 class SwinMaskedQModel(SwinQModel):
     loader = replace(
         SwinQModel.loader,
@@ -47,6 +53,8 @@ class SwinMaskedQModel(SwinQModel):
 
 
 def swin_definition(architectures):
+    if architectures and list(architectures) == ["SwinModel"]:
+        return SwinFeaturesQModel
     if architectures and list(architectures) == ["SwinForMaskedImageModeling"]:
         return SwinMaskedQModel
     if architectures and list(architectures) != ["SwinForImageClassification"]:

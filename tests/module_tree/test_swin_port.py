@@ -13,7 +13,7 @@ from gptqmodel.models.definitions.swin import SwinQModel
 from gptqmodel.models.definitions.swinv2 import Swinv2QModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.swin.configuration import SwinConfig
-from gptqmodel.models.ports.swin.modeling import SwinForImageClassification, SwinForMaskedImageModeling
+from gptqmodel.models.ports.swin.modeling import SwinForImageClassification, SwinForMaskedImageModeling, SwinModel
 from gptqmodel.models.ports.swin.processing import SwinImageProcessor
 from gptqmodel.models.ports.swinv2.configuration import Swinv2Config
 from gptqmodel.models.ports.swinv2.modeling import Swinv2ForImageClassification
@@ -147,7 +147,7 @@ def test_swinv2_pretrained_window_sizes_match_reference(tmp_path, pretrained_win
     torch.testing.assert_close(native(pixels).logits, reference(pixels).logits, atol=1e-5, rtol=1e-5)
 
 
-@pytest.mark.parametrize("model_cls", [SwinForImageClassification, Swinv2ForImageClassification, SwinForMaskedImageModeling])
+@pytest.mark.parametrize("model_cls", [SwinForImageClassification, Swinv2ForImageClassification, SwinForMaskedImageModeling, SwinModel])
 @pytest.mark.parametrize("method", [GPTQConfig, AWQConfig])
 def test_swin_packed_reload(tmp_path, method, model_cls):
     src = tmp_path / "assets"
@@ -171,8 +171,32 @@ def test_swin_packed_reload(tmp_path, method, model_cls):
     with torch.inference_mode():
         pixels = loaded.processor(image)
         torch.testing.assert_close(dict(pixels), rows[0], rtol=0, atol=0)
-        if model_cls is SwinForMaskedImageModeling:
+        if model_cls is SwinModel:
+            assert not hasattr(loaded.model, "classifier")
+            actual = loaded(**pixels)
+            expected = wrapper(**pixels)
+            torch.testing.assert_close(actual.last_hidden_state, expected.last_hidden_state, atol=0, rtol=0)
+            torch.testing.assert_close(actual.pooler_output, expected.pooler_output, atol=0, rtol=0)
+        elif model_cls is SwinForMaskedImageModeling:
             pixels["bool_masked_pos"] = torch.arange(256).unsqueeze(0) % 3 == 0
             torch.testing.assert_close(loaded(**pixels).reconstruction, wrapper(**pixels).reconstruction, atol=0, rtol=0)
         else:
             torch.testing.assert_close(loaded(**pixels).logits, wrapper(**pixels).logits, atol=0, rtol=0)
+
+
+@pytest.mark.parametrize("with_head", [False, True])
+@torch.inference_mode()
+def test_swin_features(tmp_path, with_head):
+    oracle = pytest.importorskip("transformers", minversion="5.26.0")
+    config = oracle.SwinConfig(**_TINY, attn_implementation="eager")
+    source = (oracle.SwinForImageClassification if with_head else oracle.SwinModel)(config).eval()
+    source.save_pretrained(tmp_path)
+    model, report = SwinModel.load(tmp_path, local_files_only=True, output_loading_info=True)
+    assert all(key.endswith(".relative_position_index") for key in report["missing_keys"])
+    assert not report["unexpected_keys"]
+    pixels = torch.linspace(-1, 1, 2 * 3 * 64 * 64).reshape(2, 3, 64, 64)
+    expected = (source.swin if with_head else source)(pixels)
+    actual = model.eval()(pixels)
+    assert actual.last_hidden_state.shape == (2, 4, 64)
+    torch.testing.assert_close(actual.last_hidden_state, expected.last_hidden_state, atol=1e-5, rtol=1e-5)
+    torch.testing.assert_close(actual.pooler_output, expected.pooler_output, atol=1e-5, rtol=1e-5)

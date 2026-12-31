@@ -8,7 +8,7 @@ from torch import nn
 
 from ..donut.modeling import DonutVisionEncoder
 from ..model_entry import TypedModelBase
-from ..runtime import ModelOutput, SequenceClassifierOutput, can_return_tuple
+from ..runtime import BaseModelOutputWithPooling, ModelOutput, SequenceClassifierOutput, can_return_tuple
 from .checkpoint import normalize_checkpoint_state
 from .configuration import SwinConfig
 
@@ -36,6 +36,23 @@ class SwinBackboneModel(TypedModelBase):
 
     def get_input_embeddings(self):
         return self.encoder.patch_embedding.proj
+
+
+class SwinModel(SwinBackboneModel):
+    _keys_to_ignore_on_load_unexpected = [r"^classifier\.(weight|bias)$"]
+
+    def __init__(self, config):
+        super().__init__(config)
+        self.post_init()
+
+    @can_return_tuple
+    def forward(self, pixel_values, **kwargs):
+        features = self.encoder(pixel_values, return_dict=True, **kwargs)
+        hidden = self.final_layernorm(features.last_hidden_state)
+        return BaseModelOutputWithPooling(
+            last_hidden_state=hidden, pooler_output=hidden.mean(dim=1),
+            hidden_states=features.hidden_states, attentions=features.attentions,
+        )
 
 
 class SwinForImageClassification(SwinBackboneModel):

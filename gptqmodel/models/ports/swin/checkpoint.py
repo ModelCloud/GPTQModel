@@ -5,6 +5,8 @@ from ..donut.checkpoint import checkpoint_key as window_key
 
 
 def checkpoint_key(name):
+    if name.startswith(("layernorm.", "embeddings.", "encoder.layers.")):
+        name = "swin." + name
     if name.startswith("swin.layernorm."):
         return "final_layernorm." + name.removeprefix("swin.layernorm.")
     if name.startswith("swin."):
