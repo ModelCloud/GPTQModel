@@ -195,7 +195,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [I-JEPA ViT-H/14](#i-jepa-vit-h14) | `ijepa` |
 | [ViT-MSN Small](#vit-msn-small) | `vit_msn` |
 | [V-JEPA 2 ViT-L/16](#v-jepa-2-video-features) | `vjepa2` |
-| [BEiT Base](#beit-base), [masked BEiT](#masked-beit), [DiT RVL-CDIP](#dit-rvl-cdip) | `beit` |
+| [BEiT Base features and classification](#beit-base), [masked BEiT](#masked-beit), [DiT RVL-CDIP](#dit-rvl-cdip) | `beit` |
 | [FocalNet Tiny classification and features](#focalnet-tiny) | `focalnet` |
 | [ConvNeXt Tiny classification and features](#convnext-tiny) | `convnext` |
 | [Hiera Tiny features and classification](#hiera-tiny), [Hiera Tiny MAE](#hiera-tiny-mae) | `hiera` |
@@ -1416,6 +1416,22 @@ For GPTQ or plain AWQ, pass processed pixel batches as calibration rows.
 Both methods pack the four attention and two MLP projections in all 12
 blocks. Patch projection, relative position tables, residual scales,
 normalization and the classifier stay dense.
+
+To extract features, copy the release to a local directory and set
+`"architectures": ["BeitModel"]` in its `config.json`. Load the directory
+with `GPTQModel.load` and process images as above. For each image,
+`last_hidden_state` contains 197 tokens of width 768, starting with the
+class token. The 768 values in `pooler_output` come from applying layer
+normalization to the mean of the 196 patch tokens. The same calibration
+recipe packs all 72 projections and omits the classifier from the export.
+
+For higher feature agreement, add
+`dynamic={r"-:^beit\.encoder\.layers\.[0-9]\.": {}}` to the four-bit
+configuration. This packs only the last two blocks. On one held-out
+screenshot, cosine similarity to the flattened FP32 token sequence rose
+from 0.792 to 0.970 for GPTQ and from 0.778 to 0.976 for plain AWQ.
+This CPU check used group size 32, two calibration photos and their
+horizontal flips. Check the tradeoff on your images.
 
 ### Masked BEiT
 
