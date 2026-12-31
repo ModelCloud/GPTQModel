@@ -302,6 +302,7 @@ pages below document specific features, compatibility boundaries, and implementa
 - [Bounded checkpoint decode and tiled AVX512 unpack](kernel-scratch-lifecycle.md#bounded-checkpoint-decode-and-tiled-avx512-unpack)
 - [FP8 lean output-column tiling](kernel-scratch-lifecycle.md#fp8-lean-output-column-tiling)
 - [FP8 block-scale decode output-column tiling](kernel-scratch-lifecycle.md#fp8-block-scale-decode-output-column-tiling)
+- [FP8 W8A8 per-token epilogue and wide-fallback row tiling](kernel-scratch-lifecycle.md#fp8-w8a8-per-token-epilogue-and-wide-fallback-row-tiling)
 - [W4A NVFP4 portable fallback scratch](kernel-scratch-lifecycle.md#w4a-nvfp4-portable-fallback-scratch)
 - [CPTC and FITQ CPU and Python residual scratch](kernel-scratch-lifecycle.md#cptc-and-fitq-cpu-and-python-residual-scratch)
 - [CPTC native MMA split-K partial](kernel-scratch-lifecycle.md#cptc-native-mma-split-k-partial)

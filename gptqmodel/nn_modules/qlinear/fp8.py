@@ -112,6 +112,18 @@ _FP8_WIDE_SCRATCH_BYTES = 24 * 1024 * 1024
 #: the measured crossover; 64 MiB stays far under the old full weight plane.
 _FP8_W8A8_BLOCK_SCRATCH_BYTES = 64 * 1024 * 1024
 
+#: Per-call budget for one row slice of the W8A8 per-token scale epilogue.
+#: Activation rows are independent in the per-token scale, bias and output
+#: rounding, so the visible output stays whole while the FP64 scaled plane is
+#: bounded independently of the token count.
+_FP8_W8A8_EPILOGUE_SCRATCH_BYTES = 24 * 1024 * 1024
+
+#: Budget for the W8A8 block wide fallback's FP64 activation and product row
+#: slice.  The fallback splits rows only when the whole FP64 activation plane
+#: exceeds this, and keeps slices aligned to 1024 rows so the FP64 GEMM stays
+#: at full throughput on Ada and Blackwell.
+_FP8_W8A8_WIDE_ROW_BYTES = 128 * 1024 * 1024
+
 #: Upper bound on the decoded-weight panel and its FP32 product for the
 #: block-scale single-pass decode.  Output columns are independent, so a wide
 #: projection decodes bounded panels instead of materialising the full
@@ -203,6 +215,56 @@ def _block_decode_tile_columns(
     width = min(width, 4096)
     width -= width % block_rows
     return max(block_rows, min(out_features, width))
+
+
+def _scale_per_token_output(
+    output: torch.Tensor,
+    scale_a: torch.Tensor,
+    *,
+    out_device: torch.device,
+    out_dtype: torch.dtype,
+    weight_scale: Optional[torch.Tensor] = None,
+    weight_scale_inverse: bool = True,
+    bias: Optional[torch.Tensor] = None,
+) -> torch.Tensor:
+    """Apply the per-token and weight scales, bias and final rounding.
+
+    ``output`` is the unscaled FP32 ``[rows, out_features]`` product.  Each
+    output row only depends on its own ``scale_a`` row, so the FP64 scaled
+    plane is produced in bounded row slices and written into a fresh
+    activation-dtype output.  The arithmetic order (FP64 scale products, then
+    bias, then one rounding) is unchanged; only the working plane is bounded.
+    """
+
+    rows, out_features = output.shape
+    out = torch.empty((rows, out_features), dtype=out_dtype, device=out_device)
+    if rows == 0 or out_features == 0:
+        return out
+    chunk_rows = max(
+        1, _FP8_W8A8_EPILOGUE_SCRATCH_BYTES // max(1, out_features * 8)
+    )
+    for start in range(0, rows, chunk_rows):
+        stop = min(rows, start + chunk_rows)
+        part = output[start:stop].double()
+        part.mul_(scale_a[start:stop])
+        if weight_scale is not None:
+            if weight_scale_inverse:
+                part.div_(weight_scale)
+            else:
+                part.mul_(weight_scale)
+        if bias is not None:
+            bias_part = (
+                bias[start:stop]
+                if bias.ndim == 2 and bias.shape[0] == rows
+                else bias
+            )
+            part = part + bias_part
+        # ``copy_`` rounds directly into ``out_dtype``; a separate cast tensor
+        # would add a second output-sized transient beside the FP64 slice.
+        source = part if part.device == out.device else part.to(device=out.device)
+        out[start:stop].copy_(source)
+        del part
+    return out
 
 #: ``KernelConfig.fp8_scaled_mm``: ``None`` (default) measures the contract,
 #: ``True``/``False`` skip the measurement and force the answer. ``False``
@@ -2257,24 +2319,86 @@ class TorchFP8Linear(WeightOnlyQuantLinear):
                     else:
                         weight = self.dequantize_weight(device=device, dtype=torch.float32)
                         output = torch.mm(activations, weight)
+                        del weight
+                    del activations
                 else:
                     rows, out_features = x_q.shape[0], self.out_features
                     if rows == 0 or out_features == 0:
                         return torch.empty(
                             (rows, out_features), dtype=x_flat.dtype, device=x_flat.device
                         )
-                    x_wide = x_q.double()
                     bias_work = None if bias is None else bias.to(device=device)
                     # Output columns are independent. Decode and reduce one
                     # bounded FP64 weight chunk at a time so the wide fallback
-                    # never materialises a full N x K FP64 plane.
+                    # never materialises a full N x K FP64 plane. Activation
+                    # rows are independent too, so the FP64 activation and
+                    # product planes are bounded row slices of that weight
+                    # chunk, and the result is written directly into the
+                    # activation-dtype output instead of concatenating parts.
                     chunk_cols = max(
                         1,
                         _FP8_W8A8_BLOCK_SCRATCH_BYTES // max(1, self.in_features * 8),
                     )
                     if chunk_cols < out_features and chunk_cols >= 128:
                         chunk_cols -= chunk_cols % 128
-                    parts = []
+                    def bias_slice(start: int, stop: int) -> torch.Tensor | None:
+                        if bias_work is None:
+                            return None
+                        if (
+                            bias_work.ndim > 0
+                            and bias_work.shape[-1] == out_features
+                            and bias_work.numel() > 1
+                        ):
+                            return bias_work[..., start:stop]
+                        return bias_work
+
+                    if rows * self.in_features * 8 <= _FP8_W8A8_WIDE_ROW_BYTES:
+                        chunk_rows = rows
+                    else:
+                        row_bytes = max(
+                            1,
+                            (self.in_features + min(chunk_cols, out_features)) * 8,
+                        )
+                        budget_rows = (
+                            (_FP8_W8A8_WIDE_ROW_BYTES // row_bytes) // 1024
+                        ) * 1024
+                        chunk_rows = min(rows, max(1024, budget_rows))
+
+                    if chunk_rows >= rows:
+                        # The whole FP64 activation plane fits the budget, so
+                        # keep the original single plane and output parts.
+                        x_wide = x_q.double()
+                        parts = []
+                        for start in range(0, out_features, chunk_cols):
+                            stop = min(out_features, start + chunk_cols)
+                            weight = self._decode_weight_chunk(
+                                start,
+                                stop,
+                                target_device=device,
+                                target_dtype=torch.float64,
+                                compute_dtype=torch.float64,
+                            )
+                            part = torch.mm(x_wide, weight.t())
+                            del weight
+                            part.mul_(scale_a)
+                            bias_chunk = bias_slice(start, stop)
+                            if bias_chunk is not None:
+                                part = part + bias_chunk
+                            parts.append(
+                                part.to(device=x_flat.device, dtype=x_flat.dtype)
+                            )
+                            del part
+                        if len(parts) == 1:
+                            return parts[0]
+                        return torch.cat(parts, dim=1)
+
+                    # The FP64 activation plane exceeds the budget: process
+                    # bounded row slices of each column chunk and write directly
+                    # into the activation-dtype output, avoiding both a full
+                    # FP64 activation plane and the parts/cat output copy.
+                    out = torch.empty(
+                        (rows, out_features), dtype=x_flat.dtype, device=x_flat.device
+                    )
                     for start in range(0, out_features, chunk_cols):
                         stop = min(out_features, start + chunk_cols)
                         weight = self._decode_weight_chunk(
@@ -2284,23 +2408,31 @@ class TorchFP8Linear(WeightOnlyQuantLinear):
                             target_dtype=torch.float64,
                             compute_dtype=torch.float64,
                         )
-                        part = torch.mm(x_wide, weight.t())
-                        del weight
-                        part.mul_(scale_a)
-                        if bias_work is not None:
-                            bias_chunk = (
-                                bias_work[..., start:stop]
-                                if bias_work.ndim > 0
-                                and bias_work.shape[-1] == out_features
-                                and bias_work.numel() > 1
-                                else bias_work
+                        bias_chunk = bias_slice(start, stop)
+                        weight_t = weight.t()
+                        for row_start in range(0, rows, chunk_rows):
+                            row_stop = min(rows, row_start + chunk_rows)
+                            x_chunk = x_q[row_start:row_stop].double()
+                            part = torch.mm(x_chunk, weight_t)
+                            del x_chunk
+                            part.mul_(scale_a[row_start:row_stop])
+                            if bias_chunk is not None:
+                                bias_part = (
+                                    bias_chunk[row_start:row_stop]
+                                    if bias_chunk.ndim == 2
+                                    and bias_chunk.shape[0] == rows
+                                    else bias_chunk
+                                )
+                                part = part + bias_part
+                            source = (
+                                part
+                                if part.device == out.device
+                                else part.to(device=out.device)
                             )
-                            part = part + bias_chunk
-                        parts.append(part.to(device=x_flat.device, dtype=x_flat.dtype))
-                        del part
-                    if len(parts) == 1:
-                        return parts[0]
-                    return torch.cat(parts, dim=1)
+                            out[row_start:row_stop, start:stop].copy_(source)
+                            del part
+                        del weight_t, weight
+                    return out
             else:
                 # Signed FP8 codes fit exactly in FP16. With an FP32 result,
                 # this allows a low-precision GEMM without narrowing the sum.
@@ -2309,17 +2441,20 @@ class TorchFP8Linear(WeightOnlyQuantLinear):
                     output = torch.mm(x_q.half(), weight.half().t(), out_dtype=torch.float32)
                 else:
                     output = torch.mm(x_q.float(), weight.float().t())
-        output = output.double()
-        output.mul_(scale_a)
+        weight_scale = None
         if self.weight_scale_method != "block":
-            scale = self.weight_scale_inv.to(device=device, dtype=torch.float64).reshape(1, -1)
-            if self.weight_scale_semantics == "inverse":
-                output.div_(scale)
-            else:
-                output.mul_(scale)
-        if bias is not None:
-            output = output + bias.to(device=device)
-        return output.to(device=x_flat.device, dtype=x_flat.dtype)
+            weight_scale = (
+                self.weight_scale_inv.to(device=device, dtype=torch.float64).reshape(1, -1)
+            )
+        return _scale_per_token_output(
+            output,
+            scale_a,
+            out_device=x_flat.device,
+            out_dtype=x_flat.dtype,
+            weight_scale=weight_scale,
+            weight_scale_inverse=self.weight_scale_semantics == "inverse",
+            bias=None if bias is None else bias.to(device=device),
+        )
 
     def _forward_scaled_mm(self, x_flat: torch.Tensor) -> torch.Tensor:
         weight = self.weight if self.weight.device == x_flat.device else self.weight.to(device=x_flat.device)
