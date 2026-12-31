@@ -306,6 +306,7 @@ pages below document specific features, compatibility boundaries, and implementa
 - [FP8 W8A8 per-token epilogue and wide-fallback row tiling](kernel-scratch-lifecycle.md#fp8-w8a8-per-token-epilogue-and-wide-fallback-row-tiling)
 - [FP8 W8A8 block fast-branch row and column tiling](kernel-scratch-lifecycle.md#fp8-w8a8-block-fast-branch-row-and-column-tiling)
 - [W4A NVFP4 portable fallback scratch](kernel-scratch-lifecycle.md#w4a-nvfp4-portable-fallback-scratch)
+- [W4A replay linear weight staging](kernel-scratch-lifecycle.md#w4a-replay-linear-weight-staging)
 - [CPTC and FITQ CPU and Python residual scratch](kernel-scratch-lifecycle.md#cptc-and-fitq-cpu-and-python-residual-scratch)
 - [CPTC native MMA split-K partial](kernel-scratch-lifecycle.md#cptc-native-mma-split-k-partial)
 - [Paro and SINQ wide row-chunked reductions](kernel-scratch-lifecycle.md#paro-and-sinq-wide-row-chunked-reductions)
