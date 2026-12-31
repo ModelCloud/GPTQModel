@@ -7769,6 +7769,7 @@ _ADMMQ_SOLVER_FIELDS = (
 _QUANTEASE_SOLVER_FIELDS = (
     "rounds",
     "relax_projection",
+    "fixed_point_stop",
 )
 # SignRound training controls. They only change calibration math and are
 # restored from `meta` on reload.
@@ -12586,6 +12587,7 @@ class QuantEaseConfig(GPTQConfig):
     format: FORMAT = field(default=FORMAT.GPTQ)
     rounds: int = field(default=25)
     relax_projection: bool = field(default=True)
+    fixed_point_stop: bool = field(default=False)
 
     _METHOD = METHOD.QUANTEASE
     _META_FIELDS = _QUANTEASE_SOLVER_FIELDS

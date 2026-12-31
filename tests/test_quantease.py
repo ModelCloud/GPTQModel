@@ -166,6 +166,7 @@ def test_quantease_config_defaults():
     assert cfg.format is FORMAT.GPTQ
     assert cfg.rounds == 25
     assert cfg.relax_projection is True
+    assert cfg.fixed_point_stop is False
     assert cfg.damp_percent == pytest.approx(0.0)
     assert cfg.damp_auto_increment == pytest.approx(0.0)
     assert cfg.export_quant_method() is METHOD.GPTQ
@@ -180,6 +181,7 @@ def test_quantease_config_roundtrip_keeps_method_and_export_split():
         sym=False,
         rounds=17,
         relax_projection=False,
+        fixed_point_stop=True,
         desc_act=True,
         mse=MSEConfig(norm=2.0),
         offload_to_disk=False,
@@ -190,17 +192,27 @@ def test_quantease_config_roundtrip_keeps_method_and_export_split():
     assert payload["format"] == "gptq"
     assert payload["meta"]["rounds"] == 17
     assert payload["meta"]["relax_projection"] is False
+    assert payload["meta"]["fixed_point_stop"] is True
 
     rebuilt = QuantizeConfig(**payload)
     assert isinstance(rebuilt, QuantEaseConfig)
     assert rebuilt.method is METHOD.QUANTEASE
     assert rebuilt.rounds == 17
     assert rebuilt.relax_projection is False
+    assert rebuilt.fixed_point_stop is True
     assert rebuilt.desc_act is True
     assert rebuilt.export_quant_method() is METHOD.GPTQ
 
 
-@pytest.mark.parametrize("kwargs", [{"rounds": 0}, {"rounds": -1}, {"relax_projection": "no"}])
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"rounds": 0},
+        {"rounds": -1},
+        {"relax_projection": "no"},
+        {"fixed_point_stop": "yes"},
+    ],
+)
 def test_quantease_config_rejects_invalid_solver_options(kwargs):
     with pytest.raises((ValueError, TypeError)):
         QuantEaseConfig(**kwargs)
@@ -239,6 +251,7 @@ def test_quantease_dynamic_options_are_validated_and_cloned():
             "down_proj": {
                 "rounds": 7,
                 "relax_projection": False,
+                "fixed_point_stop": True,
                 "desc_act": True,
                 "mse": 1.5,
                 "damp_percent": 0.0,
@@ -249,6 +262,7 @@ def test_quantease_dynamic_options_are_validated_and_cloned():
     assert resolved.method is METHOD.QUANTEASE
     assert resolved.rounds == 7
     assert resolved.relax_projection is False
+    assert resolved.fixed_point_stop is True
     assert resolved.desc_act is True
     assert resolved.mse.norm == pytest.approx(1.5)
     assert resolved.damp_percent == pytest.approx(0.0)
@@ -257,6 +271,8 @@ def test_quantease_dynamic_options_are_validated_and_cloned():
         QuantEaseConfig(dynamic={"down_proj": {"rounds": 0}})
     with pytest.raises(TypeError, match=r"dynamic\['down_proj'\]\.relax_projection"):
         QuantEaseConfig(dynamic={"down_proj": {"relax_projection": "no"}})
+    with pytest.raises(TypeError, match=r"dynamic\['down_proj'\]\.fixed_point_stop"):
+        QuantEaseConfig(dynamic={"down_proj": {"fixed_point_stop": "yes"}})
 
 
 def test_quantease_packing_and_run_plan_reuse_gptq_contract():
@@ -379,6 +395,266 @@ def test_quantease_strict_rounds_are_feasible_and_non_increasing():
     assert previous <= float(quantease_objective(weight, rtn, hessian)) + 1e-12
 
 
+def _counted_solve(
+    monkeypatch,
+    weight,
+    hessian,
+    grids,
+    *,
+    rounds,
+    relax_projection,
+    fixed_point_stop=False,
+):
+    calls = []
+    project = quantease._project_column
+
+    def counted_project(*args, **kwargs):
+        calls.append(1)
+        return project(*args, **kwargs)
+
+    monkeypatch.setattr(quantease, "_project_column", counted_project)
+    result = quantease_solve(
+        weight,
+        hessian,
+        grids,
+        rounds=rounds,
+        relax_projection=relax_projection,
+        fixed_point_stop=fixed_point_stop,
+    )
+    return result, len(calls)
+
+
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+def test_quantease_strict_fixed_point_stop_is_opt_in(monkeypatch, device):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires an accelerator")
+    weight = torch.tensor([[1.2]], dtype=torch.float64, device=device)
+    hessian = torch.tensor([[1.0]], dtype=torch.float64, device=device)
+    grid = _fixed_grid(1, 1)
+
+    default_result, default_projections = _counted_solve(
+        monkeypatch,
+        weight,
+        hessian,
+        [grid],
+        rounds=5,
+        relax_projection=False,
+    )
+    stopped_result, stopped_projections = _counted_solve(
+        monkeypatch,
+        weight,
+        hessian,
+        [grid],
+        rounds=5,
+        relax_projection=False,
+        fixed_point_stop=True,
+    )
+
+    assert default_projections == 5
+    assert stopped_projections == 2
+    torch.testing.assert_close(default_result, stopped_result, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+def test_quantease_strict_fixed_point_requires_finite_residual(device):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires an accelerator")
+    weight = torch.tensor([[0.0, 1.0]], dtype=torch.float64, device=device)
+    hessian = torch.tensor([[1.0, math.inf], [math.inf, math.inf]], dtype=torch.float64, device=device)
+    grid = _fixed_grid(1, 2)
+
+    # Both coordinates already lie on the grid. The last column is dead, but
+    # its zero delta times the infinite Hessian entry contaminates the first
+    # column's residual after the first column has already been projected.
+    expected = weight.clone()
+    expected[0, 0] = math.nan
+    for fixed_point_stop in (False, True):
+        result = quantease_solve(
+            weight,
+            hessian,
+            [grid],
+            rounds=2,
+            relax_projection=False,
+            fixed_point_stop=fixed_point_stop,
+        )
+        torch.testing.assert_close(result, expected, rtol=0, atol=0, equal_nan=True)
+
+
+def test_quantease_strict_stops_after_full_unchanged_sweep(monkeypatch):
+    weight = torch.tensor([[1.2]], dtype=torch.float64)
+    hessian = torch.tensor([[1.0]], dtype=torch.float64)
+    grid = _fixed_grid(1, 1)
+
+    result, projections = _counted_solve(
+        monkeypatch,
+        weight,
+        hessian,
+        [grid],
+        rounds=5,
+        relax_projection=False,
+        fixed_point_stop=True,
+    )
+
+    assert projections == 2
+    torch.testing.assert_close(
+        result, torch.tensor([[1.0]], dtype=torch.float64), rtol=0, atol=0
+    )
+
+
+def test_quantease_strict_checks_the_complete_sweep(monkeypatch):
+    weight = torch.tensor([[1.0, 1.2]], dtype=torch.float64)
+    hessian = torch.eye(2, dtype=torch.float64)
+    grid = _fixed_grid(1, 2)
+
+    result, projections = _counted_solve(
+        monkeypatch,
+        weight,
+        hessian,
+        [grid],
+        rounds=5,
+        relax_projection=False,
+        fixed_point_stop=True,
+    )
+
+    assert projections == 4
+    torch.testing.assert_close(
+        result, torch.tensor([[1.0, 1.0]], dtype=torch.float64), rtol=0, atol=0
+    )
+
+
+@pytest.mark.parametrize(
+    ("weight", "hessian", "rounds", "expected_projections"),
+    [
+        (
+            torch.tensor([[1.2, 7.3, -0.5, 0.4]], dtype=torch.float64),
+            torch.diag(torch.tensor([1.0, 0.0, 1.0, 1.0], dtype=torch.float64)),
+            6,
+            8,
+        ),
+        (
+            torch.tensor([[0.25, 0.75], [1.25, 1.75]], dtype=torch.float64),
+            torch.tensor([[1.0, 0.5], [0.5, 1.0]], dtype=torch.float64),
+            5,
+            4,
+        ),
+    ],
+)
+def test_quantease_strict_fixed_point_covers_ties_dead_columns_and_tails(
+    monkeypatch, weight, hessian, rounds, expected_projections
+):
+    rows, columns = weight.shape
+    grid = _fixed_grid(
+        rows,
+        columns,
+        scale_value=0.5,
+        zero_value=0.0,
+        maxq=4,
+        lo=0,
+        hi=4,
+    )
+    expected = _oracle_solve(
+        weight, hessian, [grid], rounds=rounds, relax_projection=False
+    )
+
+    result, projections = _counted_solve(
+        monkeypatch,
+        weight,
+        hessian,
+        [grid],
+        rounds=rounds,
+        relax_projection=False,
+        fixed_point_stop=True,
+    )
+
+    assert projections == expected_projections
+    torch.testing.assert_close(result, expected, rtol=0, atol=1e-12)
+
+
+def test_quantease_strict_fixed_point_stops_each_row_chunk(monkeypatch):
+    monkeypatch.setattr(quantease, "_SOLVER_CHUNK_ELEMENTS", 4)
+    weight = torch.tensor(
+        [[1.0, 1.2], [1.0, 1.2], [0.2, 0.2], [0.0, 0.0], [0.4, 0.4]],
+        dtype=torch.float64,
+    )
+    hessian = torch.eye(2, dtype=torch.float64)
+    grid = _fixed_grid(5, 2)
+    expected = _oracle_solve(
+        weight, hessian, [grid], rounds=5, relax_projection=False
+    )
+
+    result, projections = _counted_solve(
+        monkeypatch,
+        weight,
+        hessian,
+        [grid],
+        rounds=5,
+        relax_projection=False,
+        fixed_point_stop=True,
+    )
+
+    # Three row chunks (2, 2, 1 rows), each stopping after two sweeps.
+    assert projections == 3 * 2 * 2
+    torch.testing.assert_close(result, expected, rtol=0, atol=1e-12)
+
+
+def test_quantease_relaxed_schedule_is_not_early_stopped(monkeypatch):
+    weight = torch.tensor([[0.2]], dtype=torch.float64)
+    hessian = torch.tensor([[1.0]], dtype=torch.float64)
+    grid = _fixed_grid(1, 1)
+    expected = _oracle_solve(
+        weight, hessian, [grid], rounds=7, relax_projection=True
+    )
+
+    result, projections = _counted_solve(
+        monkeypatch,
+        weight,
+        hessian,
+        [grid],
+        rounds=7,
+        relax_projection=True,
+        fixed_point_stop=True,
+    )
+
+    # Strict sweeps 3 and 6 are unchanged, but relaxed rules still follow.
+    assert projections == 5
+    torch.testing.assert_close(result, expected, rtol=0, atol=1e-12)
+
+
+def test_quantease_strict_slow_case_keeps_full_rounds(monkeypatch):
+    torch.manual_seed(43)
+    rows, columns = 8, 12
+    x = torch.randn(256, columns, dtype=torch.float64)
+    hessian = x.t() @ x + 0.5 * torch.eye(columns, dtype=torch.float64)
+
+    weight = torch.randn(rows, columns, dtype=torch.float64)
+    grid = _fixed_grid(
+        rows,
+        columns,
+        scale_value=0.25,
+        zero_value=8.0,
+        maxq=15,
+        lo=0,
+        hi=15,
+    )
+    rounds = 4
+    expected = _oracle_solve(
+        weight, hessian, [grid], rounds=rounds, relax_projection=False
+    )
+
+    result, projections = _counted_solve(
+        monkeypatch,
+        weight,
+        hessian,
+        [grid],
+        rounds=rounds,
+        relax_projection=False,
+        fixed_point_stop=True,
+    )
+
+    assert projections == rounds * columns
+    torch.testing.assert_close(result, expected, rtol=0, atol=1e-12)
+
+
 @pytest.mark.parametrize(
     ("round_index", "rounds", "relaxed", "expected"),
     [
@@ -487,7 +763,8 @@ def _run_quantease(weight, x, qcfg):
 
 
 @pytest.mark.parametrize("device", ["cpu", "cuda"])
-def test_quantease_quantizer_output_and_rtn_bound(device):
+@pytest.mark.parametrize("fixed_point_stop", [False, True])
+def test_quantease_quantizer_output_and_rtn_bound(device, fixed_point_stop):
     if device == "cuda" and not torch.cuda.is_available():
         pytest.skip("requires an accelerator")
 
@@ -500,6 +777,7 @@ def test_quantease_quantizer_output_and_rtn_bound(device):
         sym=False,
         rounds=4,
         relax_projection=False,
+        fixed_point_stop=fixed_point_stop,
         offload_to_disk=False,
         mse=0.0,
     )
@@ -529,6 +807,32 @@ def test_quantease_quantizer_output_and_rtn_bound(device):
     ) + 1e-5
     token_error = x.double() @ (weight.double() - quantized.double()).T
     assert avg_loss == pytest.approx(token_error.square().sum().item() / nsamples, rel=1e-6)
+
+
+def test_quantease_quantizer_passes_fixed_point_stop(monkeypatch):
+    torch.manual_seed(51)
+    weight = torch.randn(4, 8) * 0.5
+    x = torch.randn(16, 8)
+    qcfg = QuantEaseConfig(
+        bits=4,
+        group_size=-1,
+        sym=False,
+        rounds=3,
+        relax_projection=False,
+        fixed_point_stop=True,
+        offload_to_disk=False,
+        mse=0.0,
+    )
+    seen = []
+    solve = quantease.quantease_solve
+
+    def wrapped(*args, **kwargs):
+        seen.append(kwargs["fixed_point_stop"])
+        return solve(*args, **kwargs)
+
+    monkeypatch.setattr(quantease, "quantease_solve", wrapped)
+    _run_quantease(weight, x, qcfg)
+    assert seen == [True]
 
 
 @pytest.mark.parametrize("oom", [False, True])
