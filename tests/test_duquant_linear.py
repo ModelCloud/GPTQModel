@@ -5,11 +5,13 @@
 
 from __future__ import annotations
 
+import weakref
 from dataclasses import replace
 
 import numpy as np
 import pytest
 import torch
+from torch.utils._python_dispatch import TorchDispatchMode
 
 from gptqmodel.models._const import DEVICE
 from gptqmodel.nn_modules.qlinear._checkpoint_layout import duquant_tensor_rules
@@ -18,6 +20,63 @@ from gptqmodel.quantization.config import FORMAT, METHOD
 from gptqmodel.quantization.duquant import fit_duquant
 from gptqmodel.utils.backend import BACKEND
 from gptqmodel.utils.importer import iter_quant_linear_kernels, select_quant_linear
+
+
+class _LiveBytesProbe(TorchDispatchMode):
+    """Peak live storage bytes of tensors produced by Torch ops during one call."""
+
+    def __init__(self, ignore=()):
+        super().__init__()
+        self._refs = {}
+        self.peak = 0
+        self._ignore = {
+            tensor.untyped_storage().data_ptr()
+            for tensor in ignore
+            if isinstance(tensor, torch.Tensor) and tensor.numel() > 0
+        }
+
+    def _clean(self):
+        for ptr in [ptr for ptr, (ref, _) in self._refs.items() if ref() is None]:
+            del self._refs[ptr]
+
+    def _track(self, result):
+        if isinstance(result, torch.Tensor):
+            items = [result]
+        elif isinstance(result, (tuple, list)):
+            items = [item for item in result if isinstance(item, torch.Tensor)]
+        else:
+            items = []
+        self._clean()
+        for tensor in items:
+            if tensor.numel() == 0:
+                continue
+            storage = tensor.untyped_storage()
+            ptr = storage.data_ptr()
+            if ptr in self._refs or ptr in self._ignore:
+                continue
+            self._refs[ptr] = (weakref.ref(storage), storage.nbytes())
+        self.peak = max(self.peak, sum(size for _, size in self._refs.values()))
+
+    def __torch_dispatch__(self, func, types, args=(), kwargs=None):
+        result = func(*args, **(kwargs or {}))
+        self._track(result)
+        return result
+
+
+class _CatAndScalarProbe(TorchDispatchMode):
+    """Count concatenations and device-to-host scalar reads during one call."""
+
+    def __init__(self):
+        super().__init__()
+        self.cats = 0
+        self.scalar_reads = 0
+
+    def __torch_dispatch__(self, func, types, args=(), kwargs=None):
+        if func is torch.ops.aten.cat.default:
+            self.cats += 1
+        if func is torch.ops.aten._local_scalar_dense.default:
+            self.scalar_reads += 1
+        return func(*args, **(kwargs or {}))
 
 
 def _case(in_features=8, out_features=4, block_size=4, shared_rotation=False):
@@ -422,3 +481,166 @@ def test_disabled_permutation_requires_identity_on_pack_and_reload(groups):
     module.load_state_dict({**module.state_dict(), "dq_perm": swapped})
     with pytest.raises(ValueError, match="identity"):
         module.validate_decode_range()
+
+
+@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=pytest.mark.gpu)])
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.bfloat16])
+@pytest.mark.parametrize("shared_rotation", [False, True])
+def test_tiled_forward_matches_oracle_and_single_tile(dtype, device, shared_rotation):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("CUDA or ROCm required")
+    linear, result = _case(
+        in_features=8,
+        out_features=9,
+        block_size=4,
+        shared_rotation=shared_rotation,
+    )
+    module = _module(result, linear, dtype=dtype).to(device)
+    torch.manual_seed(41)
+    x = torch.randn(7, result.in_features, dtype=dtype, device=device)
+
+    module.DECODE_TILE_VALUES = 1 << 20
+    with torch.inference_mode():
+        single = module(x)
+
+    # Two output rows per tile produce five tiles and a one-row tail.
+    module.DECODE_TILE_VALUES = 2 * result.in_features
+    with torch.inference_mode():
+        tiled = module(x)
+
+    assert tiled.dtype == dtype
+    torch.testing.assert_close(tiled, single, rtol=1e-6, atol=1e-6)
+    expected = _oracle_forward(x, result, linear.bias)
+    tolerance = 2e-2 if dtype is not torch.float32 else 2e-3
+    np.testing.assert_allclose(
+        tiled.detach().to(torch.float32).cpu().numpy(),
+        expected,
+        rtol=tolerance,
+        atol=tolerance,
+    )
+
+
+@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=pytest.mark.gpu)])
+def test_tiled_forward_stages_output_without_concatenation(device):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("CUDA or ROCm required")
+    linear, result = _case(in_features=16, out_features=64)
+    module = _module(result, linear, dtype=torch.float16).to(device)
+    module.DECODE_TILE_VALUES = 2 * result.in_features
+    torch.manual_seed(43)
+    x = torch.randn(8, result.in_features, dtype=torch.float16, device=device)
+    with torch.inference_mode(), _CatAndScalarProbe() as probe:
+        out = module(x)
+    assert out.shape == (8, 64)
+    assert out.dtype == torch.float16
+    assert probe.cats == 0
+    assert probe.scalar_reads == 0
+
+
+@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=pytest.mark.gpu)])
+def test_tiled_forward_live_output_assembly_is_bounded(device):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("CUDA or ROCm required")
+    linear, result = _case(in_features=128, out_features=512, block_size=16)
+    module = _module(result, linear, dtype=torch.bfloat16).to(device)
+    module.DECODE_TILE_VALUES = 8 * module.in_features
+    x = torch.randn(64, module.in_features, dtype=torch.bfloat16, device=device)
+    with torch.no_grad():
+        probe = _LiveBytesProbe(ignore=(x,))
+        with probe:
+            out = module(x)
+    assert out.shape == (64, 512)
+    assert out.dtype == torch.bfloat16
+    # Retaining every FP32 tile and concatenating a full FP32 output held
+    # about 340 KiB live here. Staging directly into the output stays below
+    # 192 KiB.
+    assert probe.peak < 192 * 1024, f"DuQuant forward held {probe.peak / 1024:.1f} KiB of live tensors"
+
+
+@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=pytest.mark.gpu)])
+def test_single_tile_bias_addition_does_not_duplicate_fp32_tile(device):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("CUDA or ROCm required")
+    linear, result = _case(in_features=16, out_features=512, block_size=4)
+    module = _module(result, linear, dtype=torch.bfloat16).to(device)
+    assert module.out_features <= module.DECODE_TILE_VALUES // module.in_features
+    x = torch.randn(256, module.in_features, dtype=torch.bfloat16, device=device)
+    with torch.no_grad():
+        probe = _LiveBytesProbe(ignore=(x,))
+        with probe:
+            out = module(x)
+    assert out.shape == (256, 512)
+    # Adding the bias out-of-place duplicates the full FP32 tile alongside the
+    # output and activations; the in-place epilogue stays below 1 MiB.
+    assert probe.peak < 1024 * 1024, f"DuQuant forward held {probe.peak / 1024:.1f} KiB of live tensors"
+
+
+@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=pytest.mark.gpu)])
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+def test_tiled_forward_cancels_bias_before_output_rounding(dtype, device):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("CUDA or ROCm required")
+    linear, result = _case(in_features=8, out_features=9, block_size=4)
+    module = _module(result, linear, dtype=dtype).to(device)
+    module.DECODE_TILE_VALUES = 2 * result.in_features
+    torch.manual_seed(47)
+    x = torch.randn(2, result.in_features, dtype=dtype, device=device) * 8
+    without_bias = _oracle_forward(x, result, None)
+    assert np.max(np.abs(without_bias[0])) > 1
+    cancel = torch.tensor(-without_bias[0], dtype=torch.float32, device=device)
+    with torch.no_grad():
+        module.bias.copy_(cancel)
+    with torch.inference_mode():
+        out = module(x)
+    expected = _oracle_forward(x, result, module.bias)
+    tolerance = 2e-2
+    np.testing.assert_allclose(
+        out.detach().to(torch.float32).cpu().numpy(),
+        expected,
+        rtol=tolerance,
+        atol=tolerance,
+    )
+    assert np.max(np.abs(expected[0])) < tolerance
+
+
+@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=pytest.mark.gpu)])
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.bfloat16])
+def test_tiled_empty_input_returns_input_dtype_without_output_work(dtype, device):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("CUDA or ROCm required")
+    linear, result = _case(in_features=16, out_features=64)
+    module = _module(result, linear, dtype=dtype).to(device)
+    module.DECODE_TILE_VALUES = 2 * result.in_features
+    x = torch.empty(0, result.in_features, dtype=dtype, device=device)
+    with torch.inference_mode(), _CatAndScalarProbe() as probe:
+        out = module(x)
+    assert out.shape == (0, 64)
+    assert out.dtype == dtype
+    assert probe.cats == 0
+    assert probe.scalar_reads == 0
+
+
+@pytest.mark.gpu
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a CUDA/ROCm device")
+def test_tiled_forward_bounds_peak_allocation():
+    device = torch.device("cuda")
+    linear, result = _case(in_features=128, out_features=8192, block_size=16)
+    module = _module(result, linear, dtype=torch.bfloat16).to(device)
+    module.DECODE_TILE_VALUES = 8 * module.in_features
+    x = torch.randn(2048, module.in_features, device=device, dtype=torch.bfloat16)
+    with torch.inference_mode():
+        warm = module(x)
+        del warm
+        torch.cuda.synchronize()
+        torch.cuda.empty_cache()
+        torch.cuda.reset_peak_memory_stats()
+        baseline = torch.cuda.memory_allocated()
+        out = module(x)
+        torch.cuda.synchronize()
+        peak = torch.cuda.max_memory_allocated() - baseline
+    assert out.shape == (2048, 8192)
+    assert out.dtype == torch.bfloat16
+    # Retaining every FP32 tile and concatenating a full FP32 output peaked
+    # at about 129 MiB on CUDA and 145 MiB on ROCm for this shape.
+    limit_mib = 135 if torch.version.hip is not None else 80
+    assert peak < limit_mib << 20, f"DuQuant forward peak {peak / 2**20:.1f} MiB exceeds {limit_mib} MiB"
