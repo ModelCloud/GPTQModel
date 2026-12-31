@@ -353,6 +353,7 @@ MODEL = vendored.MODEL | _entries({
     "focalnet": "focalnet.modeling.FocalNetModel",
     "convnext": "convnext.modeling.ConvNextModel",
     "convnextv2": "convnext.modeling.ConvNextV2Model",
+    "beit": "beit.modeling.BeitModel",
     "data2vec-vision": "data2vec_vision.modeling.Data2VecVisionModel",
     "hiera": "hiera.modeling.HieraModel",
     "ijepa": "ijepa.modeling.IJepaModel",
