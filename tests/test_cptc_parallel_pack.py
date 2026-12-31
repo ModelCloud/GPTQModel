@@ -167,10 +167,10 @@ def test_parallel_prepack_declines_other_methods_and_short_batches(monkeypatch):
     processor = object.__new__(WeightOnlyProcessor)
     processor.cptc_hessian_sketches = {}
 
-    gptq = SimpleNamespace(method=METHOD.GPTQ, device="cpu")
+    gptq = SimpleNamespace(method=METHOD.GPTQ, placement=PlacementConfig(device="cpu"))
     assert processor.parallel_prepack([(None, gptq, None), (None, gptq, None)], None) == 0
 
-    cptc_cpu = SimpleNamespace(method=METHOD.CPTC, device="cpu")
+    cptc_cpu = SimpleNamespace(method=METHOD.CPTC, placement=PlacementConfig(device="cpu"))
     assert processor.parallel_prepack([(None, cptc_cpu, None)], None) == 0
 
     assert dispatched == []
@@ -206,7 +206,7 @@ def test_parallel_prepack_never_dispatches_a_gpu_encode(monkeypatch):
 
     tasks = [
         (SimpleNamespace(full_name=f"proj{index}", name=f"proj{index}", state={}),
-         SimpleNamespace(method=METHOD.CPTC, device="cuda:0"),
+         SimpleNamespace(method=METHOD.CPTC, placement=PlacementConfig(device="cuda:0")),
          None)
         for index in range(2)
     ]

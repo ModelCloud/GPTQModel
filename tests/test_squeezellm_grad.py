@@ -11,6 +11,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 from gptqmodel import OffloadConfig
+from gptqmodel import PlacementConfig
 from gptqmodel.quantization.squeezellm_grad import (
     SqueezeLLMGradientError,
     collect_model_squeezellm_fishers,
@@ -403,7 +404,7 @@ def test_model_collection_traverses_quantizable_projections():
     model = NestedToyLM()
     _init_weights(model, seed=6)
     config = SimpleNamespace(
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
         lm_head=True,
         dynamic_get=lambda **kwargs: None,
     )
@@ -425,7 +426,7 @@ def test_model_collection_uses_bounded_fisher_budget(tmp_path):
     model = NestedToyLM()
     _init_weights(model, seed=7)
     config = SimpleNamespace(
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
         lm_head=True,
         dynamic_get=lambda **kwargs: None,
         fisher_accumulator_bytes=128,
@@ -450,7 +451,7 @@ def test_default_fisher_budget_accommodates_a_larger_projection(tmp_path, monkey
     model = NestedToyLM()
     _init_weights(model, seed=7)
     config = SimpleNamespace(
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
         lm_head=True,
         dynamic_get=lambda **kwargs: None,
         fisher_accumulator_bytes=None,
