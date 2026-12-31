@@ -71,7 +71,9 @@ def estimate_spectral_norm(hessian: torch.Tensor, iterations: int = 30) -> float
     """Estimate the largest eigenvalue of a symmetric PSD matrix.
 
     The power iteration starts from a fixed, non-constant vector so repeated
-    calls are deterministic and independent of global random state.
+    calls are deterministic and independent of global random state. A second
+    start from the strongest diagonal channel guards against a seed confined
+    to a lower eigenspace; the larger finite Rayleigh quotient is returned.
     """
 
     if not torch.is_tensor(hessian) or hessian.ndim != 2:
@@ -102,24 +104,40 @@ def estimate_spectral_norm(hessian: torch.Tensor, iterations: int = 30) -> float
     product = matrix @ vector
     magnitude = product.abs().amax()
     zero_magnitude = magnitude == 0
-    # The seed can lie in the null space of a nonzero Gram matrix. Restart
-    # with H @ e_j for the strongest observed channel. Once in the range of
-    # the symmetric PSD matrix, later power iterations remain in its range.
+    # The seed can lie in the null space of a nonzero Gram matrix, or entirely
+    # in a lower eigenspace while its product remains nonzero. Start once from
+    # the seed (restarting on a zero product) and once from H @ e_j for the
+    # strongest observed channel, then keep the larger finite Rayleigh quotient.
     product = torch.where(zero_magnitude, restart, product)
     magnitude = torch.where(zero_magnitude, restart_magnitude, magnitude)
-    for _ in range(iterations):
-        # Scale before squaring so FP32 can normalize large or tiny products.
-        product = product / magnitude
-        vector = product / product.norm()
-        if _ + 1 < iterations:
-            product = matrix @ vector
-            magnitude = product.abs().amax()
-    eigenvalue = vector @ (matrix @ vector)
-    result = torch.where(
-        torch.isfinite(eigenvalue) & (eigenvalue >= 0),
-        eigenvalue,
-        torch.zeros_like(eigenvalue),
-    )
+
+    def _rayleigh(product_tensor: torch.Tensor, magnitude_tensor: torch.Tensor):
+        for step in range(iterations):
+            # Scale before squaring so FP32 can normalize large or tiny products.
+            safe_magnitude = torch.where(
+                magnitude_tensor == 0,
+                torch.ones_like(magnitude_tensor),
+                magnitude_tensor,
+            )
+            product_tensor = product_tensor / safe_magnitude
+            norm_tensor = product_tensor.norm()
+            safe_norm = torch.where(
+                norm_tensor == 0, torch.ones_like(norm_tensor), norm_tensor
+            )
+            vector_tensor = product_tensor / safe_norm
+            if step + 1 < iterations:
+                product_tensor = matrix @ vector_tensor
+                magnitude_tensor = product_tensor.abs().amax()
+        eigenvalue = vector_tensor @ (matrix @ vector_tensor)
+        return torch.where(
+            torch.isfinite(eigenvalue) & (eigenvalue >= 0),
+            eigenvalue,
+            torch.zeros_like(eigenvalue),
+        )
+
+    seed_estimate = _rayleigh(product, magnitude)
+    restart_estimate = _rayleigh(restart, restart_magnitude)
+    result = torch.maximum(seed_estimate, restart_estimate)
     return float(result.item())
 
 
