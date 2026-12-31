@@ -169,15 +169,27 @@ def test_shared_checkpoint_selection_materializes_without_model_frameworks(tmp_p
 
 
 def test_gptqmodel_torch_exports_resolve_lazily():
-    import gptqmodel_torch
-    from gptqmodel_torch.kv_codec import KVBitsConfig
-    from gptqmodel_torch.paged_kv import CacheStats, PagedKVConfig
+    script = dedent("""
+        import sys
 
-    assert gptqmodel_torch.KVBitsConfig is KVBitsConfig
-    assert gptqmodel_torch.CacheStats is CacheStats
-    assert gptqmodel_torch.PagedKVConfig is PagedKVConfig
-    with pytest.raises(AttributeError):
-        _ = gptqmodel_torch.does_not_exist
+        import gptqmodel_torch
+
+        names = {"KVBitsConfig", "CacheStats", "PagedKVConfig"}
+        assert names <= set(dir(gptqmodel_torch))
+        assert not hasattr(gptqmodel_torch, "does_not_exist")
+        assert "torch" not in sys.modules, "Discovering package exports loaded torch"
+        assert "gptqmodel_torch.kv_codec" not in sys.modules
+        assert "gptqmodel_torch.paged_kv" not in sys.modules
+
+        from gptqmodel_torch import CacheStats, KVBitsConfig, PagedKVConfig
+
+        codec = sys.modules["gptqmodel_torch.kv_codec"]
+        cache = sys.modules["gptqmodel_torch.paged_kv"]
+        assert KVBitsConfig is codec.KVBitsConfig
+        assert CacheStats is cache.CacheStats
+        assert PagedKVConfig is cache.PagedKVConfig
+    """)
+    subprocess.run([sys.executable, "-c", script], cwd=Path(__file__).resolve().parents[1], check=True)
 
 
 def test_loader_resolves_adapter_manifest_under_subfolder(tmp_path, monkeypatch):
