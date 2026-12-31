@@ -28,6 +28,7 @@ from gptqmodel.quantization.config import (
     AAACConfig,
     ADMMQConfig,
     AffineQuantConfig,
+    AQLMConfig,
     AWQConfig,
     BitsAndBytesConfig,
     CDQuantConfig,
@@ -547,6 +548,7 @@ def test_mse_is_a_real_weight_transform_where_it_is_accepted():
 OPTION_MATRIX = [
     (AWQConfig, "desc_act", True, False),
     (ADMMQConfig, "damp_auto_increment", 0.01, 0.0),
+    (AQLMConfig, "damp_auto_increment", 0.01, 0.0),
     (QuantEaseConfig, "damp_auto_increment", 0.01, 0.0),
     (VQRoundConfig, "damp_auto_increment", 0.01, 0.0),
     (TSGOConfig, "damp_auto_increment", 0.01, 0.0),
