@@ -11,7 +11,8 @@ from ..model_entry import TypedModelBase
 from ..runtime import ModelOutput, can_return_tuple, capture_outputs
 from ..runtime import initialization as init
 from ..vit.modeling import ViTAttn, ViTBackbone, ViTLayer
-from .checkpoint import normalize_checkpoint_state
+from ..vit_msn.modeling import ViTMSNModel
+from .checkpoint import feature_key, normalize_checkpoint_state
 from .configuration import DeiTConfig
 
 
@@ -48,6 +49,27 @@ class DeiTEmbeddings(nn.Module):
         return self.dropout(tokens + positions)
 
 
+def _init_embeddings(module, config):
+    if isinstance(module, DeiTEmbeddings):
+        for embedding in (module.class_embedding, module.distillation_embedding, module.position_embedding):
+            init.trunc_normal_(embedding, std=config.initializer_range)
+
+
+class DeiTModel(ViTMSNModel):
+    config_class = DeiTConfig
+    embedding_class = DeiTEmbeddings
+    base_model_prefix = "deit"
+    _keys_to_ignore_on_load_unexpected = [r"^(cls_classifier|distillation_classifier)\.(weight|bias)$"]
+
+    @staticmethod
+    def _normalize_checkpoint_state_dict(state_dict):
+        return normalize_checkpoint_state(state_dict, key_fn=feature_key)
+
+    def _init_weights(self, module):
+        super()._init_weights(module)
+        _init_embeddings(module, self.config)
+
+
 class DeiTBackbone(ViTBackbone):
     embedder_class = DeiTEmbeddings
 
@@ -72,9 +94,7 @@ class DeiTForImageClassificationWithTeacher(TypedModelBase):
 
     def _init_weights(self, module):
         super()._init_weights(module)
-        if isinstance(module, DeiTEmbeddings):
-            for embedding in (module.class_embedding, module.distillation_embedding, module.position_embedding):
-                init.trunc_normal_(embedding, std=self.config.initializer_range)
+        _init_embeddings(module, self.config)
 
     def get_input_embeddings(self):
         return None

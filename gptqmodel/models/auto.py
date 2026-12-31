@@ -426,7 +426,7 @@ from .definitions.mask2former import Mask2FormerQModel  # noqa: E402
 from .definitions.swin import SwinQModel, swin_definition  # noqa: E402
 from .definitions.beit import BeitQModel, beit_definition  # noqa: E402
 from .definitions.data2vec_vision import Data2VecVisionQModel, data2vec_vision_definition  # noqa: E402
-from .definitions.deit import DeiTQModel  # noqa: E402
+from .definitions.deit import DeiTFeaturesQModel, DeiTQModel  # noqa: E402
 from .definitions.videomae import VideoMAEQModel, videomae_definition  # noqa: E402
 from .definitions.vivit import VivitQModel  # noqa: E402
 from .definitions.timesformer import TimesformerFeaturesQModel, TimesformerQModel  # noqa: E402
@@ -1436,6 +1436,8 @@ def select_model_definition(model_type: str, config) -> type:
         return TimesformerFeaturesQModel
     if model_type == "vit" and getattr(config, "architectures", None) == ["ViTModel"]:
         return ViTFeaturesQModel
+    if model_type == "deit" and getattr(config, "architectures", None) == ["DeiTModel"]:
+        return DeiTFeaturesQModel
     if model_type == "data2vec-vision":
         return data2vec_vision_definition(getattr(config, "architectures", None))
     if model_type == "beit":

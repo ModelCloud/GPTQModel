@@ -202,7 +202,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [SwiftFormer L3 classification and features](#swiftformer-l3) | `swiftformer` |
 | [ConvNeXt V2 Tiny features and classification](#convnext-v2-tiny) | `convnextv2` |
 | [Data2Vec Vision Base](#data2vec-vision-base) | `data2vec-vision` |
-| [DeiT Tiny Distilled](#deit-tiny-distilled) | `deit` |
+| [DeiT Tiny Distilled features and classification](#deit-tiny-distilled) | `deit` |
 | [VideoMAE Base](#videomae-video-classification), [VideoMAE features](#videomae-features), [VideoMAE reconstruction](#videomae-reconstruction) | `videomae` |
 | [ViViT B/16x2](#vivit-video-classification) | `vivit` |
 | [TimeSformer Base](#timesformer-video-classification), [video features](#timesformer-video-features) | `timesformer` |
@@ -1638,7 +1638,21 @@ print(outputs.logits.argmax(-1).item())
 For GPTQ or plain AWQ, calibrate with one processor output per image. Use
 group size 64 for the 192-wide encoder. Both methods pack 72 attention and
 MLP projections. The embeddings, norms and both classifiers stay dense.
-Support covers the two-head `DeiTForImageClassificationWithTeacher` layout.
+
+For image features, make a local copy of the release and set `architectures`
+in its `config.json` to `["DeiTModel"]`. Load that directory with the same
+arguments. The encoder skips both classifiers and returns `last_hidden_state`
+with shape `[batch, 198, 192]`. The first two tokens represent the class and
+distillation features, followed by 196 patch tokens. The checkpoint has no
+trained pooler. Keep the original `DeiTForImageClassificationWithTeacher`
+configuration to obtain ImageNet predictions.
+
+For higher feature fidelity on Tiny Distilled, try
+`dynamic={r"-:^encoder\.layers\.[0-9]\.": {}}` in `GPTQConfig` or `AWQConfig`
+for `DeiTModel`. This packs 12 projections in the final two blocks and keeps
+the first ten blocks dense. On one held-out photo, cosine similarity to FP32
+features rose from 0.9075 to 0.9964 for GPTQ and from 0.7891 to 0.9952 for
+plain AWQ. Check this tradeoff on your own images.
 
 ### VideoMAE reconstruction
 
