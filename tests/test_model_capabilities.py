@@ -98,7 +98,6 @@ def test_loaded_capabilities_and_cpu_diagnostics():
 def test_tiny_llama_cpu_load_and_forward(tmp_path):
     from gptqmodel.models.ports.native.llama.configuration_llama import LlamaConfig
     from gptqmodel.models.ports.native.llama.modeling_llama import LlamaForCausalLM
-
     from tests.tiny_tokenizer import write_tiny_tokenizer
 
     config = LlamaConfig(vocab_size=128, hidden_size=32, intermediate_size=64, num_hidden_layers=1,
