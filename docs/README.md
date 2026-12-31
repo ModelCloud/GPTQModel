@@ -173,6 +173,7 @@ pages below document specific features, compatibility boundaries, and implementa
 - [Checkpoint metadata and runtime decision contracts](checkpoint-and-runtime-contracts.md)
 - [EXL3 solver settings](exl3-solver-settings.md)
 - [EXL3 runtime weight lifecycle](exl3-runtime-weights.md)
+- [FTQ GB10 split partials](kernel-scratch-lifecycle.md#ftq-gb10-split-partials)
 - [EXL3 wide activation dispatch](exl3-wide-activation-dispatch.md)
 - [EXL3 Hessian conditioning, output-channel scaling and proxy error](exl3-numerical-diagnostics.md)
 - [External runtime device mapping](external-runtime-device-mapping.md)
