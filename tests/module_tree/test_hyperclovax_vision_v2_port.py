@@ -188,3 +188,13 @@ def test_native_processor_and_packed_reload(tmp_path, method):
     with torch.inference_mode():
         torch.testing.assert_close(wrapped(**sample).logits, packed(**sample).logits, atol=0, rtol=0)
         assert packed.generate(**sample, max_new_tokens=2).size(-1) > sample.input_ids.size(-1)
+
+
+@pytest.mark.parametrize("keep", [0, 2])
+def test_hyperclovax_vision_v2_aligned_loss_and_accumulation_count(keep):
+    model = HyperCLOVAXVisionV2ForConditionalGeneration(HyperCLOVAXVisionV2Config(**tiny_options())).eval()
+    ids = torch.tensor([[1, 4, 5, 2]])
+    targets = torch.tensor([[4, 5, 2, -100]])[:, -keep:]
+    output = model(ids, labels=ids, shift_labels=targets, logits_to_keep=keep, num_items_in_batch=6)
+    expected = torch.nn.functional.cross_entropy(output.logits.transpose(1, 2), targets, reduction="sum") / 6
+    torch.testing.assert_close(output.loss, expected)
