@@ -756,3 +756,14 @@ def test_generate_appended_media_from_existing_cache(kind):
     assert torch.equal(actual.sequences, expected.sequences)
     for actual_logits, expected_logits in zip(actual.logits, expected.logits):
         torch.testing.assert_close(actual_logits, expected_logits, rtol=2e-5, atol=2e-6)
+
+
+@torch.inference_mode()
+@pytest.mark.parametrize("keep", [0, 2])
+def test_aligned_loss_with_accumulation_count(keep):
+    model = AgnesForConditionalGeneration(tiny_config()).eval()
+    ids = torch.tensor([[1, 4, 5, 2]])
+    targets = torch.tensor([[4, 5, 2, -100]])[:, -keep:]
+    output = model(ids, labels=ids, logits_to_keep=keep, shift_labels=targets, num_items_in_batch=6, use_cache=False)
+    expected = torch.nn.functional.cross_entropy(output.logits.float().transpose(1, 2), targets, reduction="sum") / 6
+    torch.testing.assert_close(output.loss, expected)
