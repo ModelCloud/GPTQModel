@@ -234,7 +234,7 @@ def test_public_tokenizer_processor_with_hostile_metadata(public_bundle, tmp_pat
 @pytest.mark.parametrize("alias", ALIASES)
 @pytest.mark.parametrize("trust,bypass", [(False, False), (True, True)])
 def test_public_gptqmodel_dispatch_and_processor_reuse(public_bundle, tmp_path, monkeypatch, alias, trust, bypass):
-    from gptqmodel import DtypeConfig, EagerAttn, GPTQModel, RemoteCodeConfig
+    from gptqmodel import DtypeConfig, EagerAttn, GPTQModel, PlacementConfig, RemoteCodeConfig
 
     config = tiny_config()
     original = Ernie4_5_VLMoeQModel.loader.build(config).eval()
@@ -244,7 +244,7 @@ def test_public_gptqmodel_dispatch_and_processor_reuse(public_bundle, tmp_path, 
             shutil.copyfile(source, tmp_path / source.name)
     marker = poison(tmp_path, alias)
     monkeypatch.setenv(BYPASS_ENV, "1") if bypass else monkeypatch.delenv(BYPASS_ENV, raising=False)
-    loaded = GPTQModel.load(str(tmp_path), remote=RemoteCodeConfig(model=trust, tokenizer=trust), device="cpu", dtypes=DtypeConfig(compute=torch.float32),
+    loaded = GPTQModel.load(str(tmp_path), remote=RemoteCodeConfig(model=trust, tokenizer=trust), placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float32),
                            attn=EagerAttn())
     assert type(loaded) is Ernie4_5_VLMoeQModel
     assert type(loaded.model) is Ernie4_5_VLMoeForConditionalGeneration

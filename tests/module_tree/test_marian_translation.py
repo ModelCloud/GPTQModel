@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 import torch
 
-from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, DtypeConfig, GPTQConfig, GPTQModel
+from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, DtypeConfig, GPTQConfig, GPTQModel, PlacementConfig
 from gptqmodel.models.auto import select_model_definition
 from gptqmodel.models.definitions.marian import MarianTranslationQModel
 from gptqmodel.models.definitions.seq_decoders import MarianQModel
@@ -159,7 +159,7 @@ def test_marian_translation_round_trip(tmp_path, checkpoint, method):
     wrapped.quantize(CalibrationConfig(dataset=rows, batch_size=1, min_length=1), backend=BACKEND.TORCH)
     saved = tmp_path / "packed"
     wrapped.save(saved)
-    packed = GPTQModel.load(saved, dtypes=DtypeConfig(compute=torch.bfloat16), device="cpu", backend=BACKEND.TORCH)
+    packed = GPTQModel.load(saved, dtypes=DtypeConfig(compute=torch.bfloat16), placement=PlacementConfig(device="cpu"), backend=BACKEND.TORCH)
     model = packed.model
     assert model.get_decoder().token_embedding.weight is model.get_input_embeddings().weight
     assert model.get_output_embeddings().weight is model.get_input_embeddings().weight

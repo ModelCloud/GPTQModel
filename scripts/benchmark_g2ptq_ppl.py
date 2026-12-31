@@ -23,7 +23,7 @@ import time
 import torch
 from datashoal.hf_compat import load_dataset
 
-from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, PlacementConfig
 from gptqmodel.quantization.config import G2PTQConfig, GPTQConfig
 from gptqmodel_torch.tokenization._framework import load_tokenizer
 
@@ -97,7 +97,7 @@ def main():
     alphas = [float(value) for value in args.alphas.split(",")]
 
     if "dense" in methods:
-        dense = GPTQModel.load(args.model, device=device, dtypes=DtypeConfig.from_compute(torch.float16))
+        dense = GPTQModel.load(args.model, placement=PlacementConfig(device=device), dtypes=DtypeConfig.from_compute(torch.float16))
         dense.model.to(device)
         start = time.time()
         dense_ppl = perplexity(dense, eval_chunks, device)

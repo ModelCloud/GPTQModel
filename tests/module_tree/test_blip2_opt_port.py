@@ -8,7 +8,7 @@ import json
 import pytest
 import torch
 
-from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, DtypeConfig, GPTQConfig, GPTQModel
+from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, DtypeConfig, GPTQConfig, GPTQModel, PlacementConfig
 from gptqmodel.models.definitions.blip2 import Blip2QModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.blip2.checkpoint import checkpoint_key
@@ -207,7 +207,7 @@ def test_quantization_selects_opt_and_preserves_image_queries(checkpoint, tmp_pa
     model.quantize(CalibrationConfig(dataset=rows, batch_size=1, min_length=1), backend=BACKEND.TORCH)
     output = tmp_path / "packed"
     model.save(output)
-    packed = GPTQModel.load(output, device="cpu", dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH)
+    packed = GPTQModel.load(output, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH)
     torch.testing.assert_close(packed.model.qformer.query_tokens, queries, rtol=0, atol=0)
     assert packed.model.get_input_embeddings().weight is packed.model.get_output_embeddings().weight
     assert sum(hasattr(module, "qweight") for module in packed.model.language_model.modules()) == 12

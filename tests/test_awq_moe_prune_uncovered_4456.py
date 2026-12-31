@@ -283,7 +283,7 @@ def _build_tiny_qwen3_moe(model_dir):
 def test_tiny_qwen3_moe_awq_fallback_none_keeps_uncovered_experts_dense(tmp_path):
     """The issue's repro: AWQ + ``fallback=None`` with experts that get no tokens."""
 
-    from gptqmodel import BACKEND, DtypeConfig, GPTQModel
+    from gptqmodel import BACKEND, DtypeConfig, GPTQModel, PlacementConfig
     from gptqmodel.nn_modules.qlinear import BaseQuantLinear
 
     if not torch.cuda.is_available():
@@ -322,7 +322,7 @@ def test_tiny_qwen3_moe_awq_fallback_none_keeps_uncovered_experts_dense(tmp_path
 
     output_dir = tmp_path / "awq"
     model.save(output_dir)
-    reloaded = GPTQModel.load(str(output_dir), backend=BACKEND.TORCH, device="cuda:0")
+    reloaded = GPTQModel.load(str(output_dir), backend=BACKEND.TORCH, placement=PlacementConfig(device="cuda:0"))
     input_ids = calibration[0]["input_ids"].to("cuda:0")
     with torch.no_grad():
         logits = reloaded.model(input_ids=input_ids).logits

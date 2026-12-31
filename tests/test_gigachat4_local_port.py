@@ -1164,7 +1164,7 @@ def test_checkpoint_key_translation_and_lazy_aliases():
 def test_dense_checkpoint_load_reads_indexer_weights(tmp_path, released_names):
     from safetensors.torch import load_file, save_file
 
-    from gptqmodel import BACKEND, DtypeConfig, GPTQModel
+    from gptqmodel import BACKEND, DtypeConfig, GPTQModel, PlacementConfig
 
     fixture = FIXTURES / "hybrid"
     config = json.loads((fixture / "config.json").read_text())
@@ -1183,7 +1183,7 @@ def test_dense_checkpoint_load_reads_indexer_weights(tmp_path, released_names):
         save_file(stored, checkpoint)
     write_tokenizer(tmp_path)
 
-    loaded = GPTQModel.load(str(tmp_path), device="cpu", dtypes=DtypeConfig(compute=torch.float32), backend=BACKEND.TORCH)
+    loaded = GPTQModel.load(str(tmp_path), placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float32), backend=BACKEND.TORCH)
     indexer = loaded.model.model.layers[1].self_attn.indexer
     torch.testing.assert_close(indexer.q.weight, query, rtol=0, atol=0)
     torch.testing.assert_close(indexer.k.weight, key, rtol=0, atol=0)
@@ -1192,7 +1192,7 @@ def test_dense_checkpoint_load_reads_indexer_weights(tmp_path, released_names):
 def _quantized_roundtrip(tmp_path, source, method, expected_modules):
     from safetensors.torch import load_file
 
-    from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel
+    from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, PlacementConfig
     from gptqmodel.nn_modules.qlinear import BaseQuantLinear
     from gptqmodel.nn_modules.qlinear.torch import TorchLinear
     from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
@@ -1315,7 +1315,7 @@ def _quantized_roundtrip(tmp_path, source, method, expected_modules):
         str(reload_target),
         backend=BACKEND.TORCH,
         dtypes=DtypeConfig(compute=torch.float16),
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
     )
     reloaded_packed = {
         name: module
@@ -1469,7 +1469,7 @@ def _write_tiny_fp8_checkpoint(tmp_path, released_names):
 def test_tiny_fp8_checkpoint_loads_and_matches_dequantized_oracle(
     tmp_path, released_names
 ):
-    from gptqmodel import BACKEND, DtypeConfig, GPTQModel
+    from gptqmodel import BACKEND, DtypeConfig, GPTQModel, PlacementConfig
     from gptqmodel.nn_modules.qlinear.fp8 import TorchFP8Linear
 
     checkpoint, config, quantized, reference_state = _write_tiny_fp8_checkpoint(
@@ -1478,7 +1478,7 @@ def test_tiny_fp8_checkpoint_loads_and_matches_dequantized_oracle(
     loaded = GPTQModel.load(
         str(checkpoint),
         backend=BACKEND.TORCH,
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
         dtypes=DtypeConfig(compute=torch.float32),
     )
     fp8_modules = {
@@ -1508,7 +1508,7 @@ def test_fp8_block128_partial_edge_and_ignored_layer(tmp_path):
         pytest.skip("float8_e4m3fn is unavailable")
     from safetensors.torch import load_file, save_file
 
-    from gptqmodel import BACKEND, DtypeConfig, GPTQModel
+    from gptqmodel import BACKEND, DtypeConfig, GPTQModel, PlacementConfig
     from gptqmodel.nn_modules.qlinear.fp8 import TorchFP8Linear
     from gptqmodel.utils.model_dequant import dequantize_model
 
@@ -1602,7 +1602,7 @@ def test_fp8_block128_partial_edge_and_ignored_layer(tmp_path):
     loaded = GPTQModel.load(
         str(checkpoint),
         backend=BACKEND.TORCH,
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
         dtypes=DtypeConfig(compute=torch.float32),
     )
     fp8_modules = {

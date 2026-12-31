@@ -12,7 +12,7 @@ from safetensors.torch import load_file, save_file
 from tokenizers import Tokenizer, models, pre_tokenizers
 from transformers import LlamaConfig, LlamaForCausalLM, PreTrainedTokenizerFast
 
-from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, PlacementConfig
 from gptqmodel.looper import gptq_processor
 from gptqmodel.models import writer
 from gptqmodel.nn_modules.qlinear import BaseQuantLinear
@@ -127,7 +127,7 @@ def test_quantize_save_reload_without_activation_policy(tmp_path, monkeypatch, l
     wrapper.save(str(saved))
     assert "activation" not in json.loads((saved / "quantize_config.json").read_text())
 
-    loaded = GPTQModel.load(str(saved), backend=backend, device=device, dtypes=DtypeConfig(compute=dtype))
+    loaded = GPTQModel.load(str(saved), backend=backend, placement=PlacementConfig(device=device), dtypes=DtypeConfig(compute=dtype))
     assert not any(t.is_meta for t in loaded.model.model.layers[0].parameters())
     ids = tokenizer("a fox runs", return_tensors="pt").input_ids.to(device)
     seen = []
@@ -151,7 +151,7 @@ def test_quantize_save_reload_without_activation_policy(tmp_path, monkeypatch, l
     if lane == "gptq_rotation":
         # Exercise the embedded config fallback used by single-config exports.
         (saved / "quantize_config.json").unlink()
-        loaded = GPTQModel.load(str(saved), backend=backend, device=device, dtypes=DtypeConfig(compute=dtype))
+        loaded = GPTQModel.load(str(saved), backend=backend, placement=PlacementConfig(device=device), dtypes=DtypeConfig(compute=dtype))
         assert loaded.quantize_config.model_rotation == "hadamard"
         assert loaded.model.model.layers[0].mlp.down.online_full_had
         with torch.inference_mode():

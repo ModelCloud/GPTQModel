@@ -685,12 +685,12 @@ def _worker(mode, root, device):
     elif family in _GLM_VISION:
         model = _glm_vision_packed_reference(root, device, family)
     else:
-        from gptqmodel import BACKEND, DtypeConfig, EagerAttn, GPTQModel
+        from gptqmodel import BACKEND, DtypeConfig, EagerAttn, GPTQModel, PlacementConfig
 
         model = GPTQModel.load(
             str(root / "packed"),
             backend=BACKEND.TORCH,
-            device=device,
+            placement=PlacementConfig(device=device),
             dtypes=DtypeConfig(compute=torch.float16),
             attn=EagerAttn(),
         ).model.eval()

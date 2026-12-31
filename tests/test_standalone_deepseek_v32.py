@@ -69,12 +69,12 @@ def test_indexed_attention(packed, tmp_path, device):
 
 @torch.inference_mode()
 def test_indexed_padded_cache(packed):
-    from gptqmodel import BACKEND, DtypeConfig, EagerAttn, GPTQModel
+    from gptqmodel import BACKEND, DtypeConfig, EagerAttn, GPTQModel, PlacementConfig
     from gptqmodel_torch import load_checkpoint
 
     actual = load_checkpoint(packed, dtype=torch.float16)
     oracle = GPTQModel.load(
-        str(packed), backend=BACKEND.TORCH, device="cpu", dtypes=DtypeConfig(compute=torch.float16), attn=EagerAttn()
+        str(packed), backend=BACKEND.TORCH, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float16), attn=EagerAttn()
     ).model.eval()
     ids = torch.tensor([[0, 0, 3, 6, 7, 9, 4], [2, 8, 1, 3, 4, 0, 0]])
     cache = native_cache = None

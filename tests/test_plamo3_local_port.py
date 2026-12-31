@@ -16,7 +16,16 @@ import torch
 from safetensors.torch import load_file, save_file
 from torch import nn
 
-from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, DtypeConfig, EagerAttn, GPTQConfig, GPTQModel
+from gptqmodel import (
+    BACKEND,
+    AWQConfig,
+    CalibrationConfig,
+    DtypeConfig,
+    EagerAttn,
+    GPTQConfig,
+    GPTQModel,
+    PlacementConfig,
+)
 from gptqmodel.models.auto import MODEL_MAP
 from gptqmodel.models.definitions.plamo3 import Plamo3QModel
 from gptqmodel.models.ports.plamo3 import (
@@ -929,7 +938,7 @@ def test_local_loader_released_checkpoint_save_reload_and_gptqmodel_load(work_di
 
     wrapper = GPTQModel.load(
         str(source),
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
         dtypes=DtypeConfig(compute=torch.float32),
         attn=EagerAttn(),
     )
@@ -1074,7 +1083,7 @@ def test_tiny_quantization_cpu_roundtrip(work_dir, monkeypatch, method):
     reloaded = GPTQModel.load(
         str(destination),
         backend=BACKEND.TORCH,
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
         dtypes=DtypeConfig(compute=torch.float16),
         attn=EagerAttn(),
     )
@@ -1238,7 +1247,7 @@ def test_cached_forward_with_split_layer_placement(work_dir):
     expected = load_file(FIXTURE / "1-expected.safetensors")["logits"]
     model = GPTQModel.load(
         str(source),
-        placement=Placement({"": "accel:0", "model.layers.[1:]": "accel:1"}),
+        placement=PlacementConfig(plan=Placement({"": "accel:0", "model.layers.[1:]": "accel:1"})),
         dtypes=DtypeConfig(compute=torch.float32),
         attn=EagerAttn(),
     ).model

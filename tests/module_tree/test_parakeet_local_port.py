@@ -8,7 +8,16 @@ import numpy as np
 import pytest
 import torch
 
-from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, DtypeConfig, GPTQConfig, GPTQModel, ModelConfig
+from gptqmodel import (
+    BACKEND,
+    AWQConfig,
+    CalibrationConfig,
+    DtypeConfig,
+    GPTQConfig,
+    GPTQModel,
+    ModelConfig,
+    PlacementConfig,
+)
 from gptqmodel.models.auto import MODEL_MAP
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.native.parakeet.feature_extraction_parakeet import ParakeetFeatureExtractor
@@ -110,7 +119,7 @@ def generate(model, family, batch):
 @torch.no_grad()
 def test_parakeet_acoustic_and_generation_entry_points(tmp_path, family):
     expected = checkpoint(tmp_path, family)
-    wrapped = GPTQModel.load(tmp_path, dtypes=DtypeConfig(compute=torch.float32), device="cpu", backend=BACKEND.TORCH)
+    wrapped = GPTQModel.load(tmp_path, dtypes=DtypeConfig(compute=torch.float32), placement=PlacementConfig(device="cpu"), backend=BACKEND.TORCH)
     assert type(wrapped.processor) is ParakeetProcessor
     assert wrapped.processor.decoder_type == family
     batch = wrapped.processor(audio=[audio(), audio(4020, 850)], sampling_rate=16000, return_tensors="pt")
@@ -144,7 +153,7 @@ def test_parakeet_packs_acoustic_encoder_without_transcripts(tmp_path, family, q
     source.quantize(CalibrationConfig(dataset=[batch], batch_size=1), backend=BACKEND.TORCH)
     dst = tmp_path / "packed"
     source.save(dst)
-    loaded = GPTQModel.load(dst, dtypes=DtypeConfig(compute=torch.bfloat16), device="cpu", backend=BACKEND.TORCH)
+    loaded = GPTQModel.load(dst, dtypes=DtypeConfig(compute=torch.bfloat16), placement=PlacementConfig(device="cpu"), backend=BACKEND.TORCH)
     for layer in loaded.model.encoder.layers:
         assert {name for name, module in layer.named_modules() if hasattr(module, "qweight")} == ENCODER_LINEARS
     for name, child in loaded.model.named_children():

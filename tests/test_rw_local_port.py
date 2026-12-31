@@ -363,14 +363,14 @@ def save_tiny_checkpoint(path, layout, model_type=None, hostile=False):
                                                ("mha", "falcon"), ("mqa", "falcon"), ("gqa", "falcon")])
 @pytest.mark.parametrize("trust,bypass", [(False, None), (True, "0"), (True, "1")])
 def test_public_hostile_load_model_and_tokenizer_policy(tmp_path, monkeypatch, layout, model_type, trust, bypass):
-    from gptqmodel import DtypeConfig, EagerAttn, GPTQModel, RemoteCodeConfig
+    from gptqmodel import DtypeConfig, EagerAttn, GPTQModel, PlacementConfig, RemoteCodeConfig
 
     if bypass is None:
         monkeypatch.delenv("GPTQ_BYPASS_SAFETY_CHECKS", raising=False)
     else:
         monkeypatch.setenv("GPTQ_BYPASS_SAFETY_CHECKS", bypass)
     reference, marker = save_tiny_checkpoint(tmp_path, layout, model_type, hostile=True)
-    wrapped = GPTQModel.load(str(tmp_path), device="cpu", remote=RemoteCodeConfig(model=trust, tokenizer=trust), attn=EagerAttn(), dtypes=DtypeConfig(compute=torch.float32))
+    wrapped = GPTQModel.load(str(tmp_path), placement=PlacementConfig(device="cpu"), remote=RemoteCodeConfig(model=trust, tokenizer=trust), attn=EagerAttn(), dtypes=DtypeConfig(compute=torch.float32))
     assert not marker.exists()
     assert isinstance(wrapped.model, FalconForCausalLM)
     if not reference.config.alibi:
@@ -421,7 +421,15 @@ def test_failure_repair_retry_subfolder_and_assign(tmp_path, layout, alias):
     ("mha", "refinedWebModel", False), ("mqa", "refinedWebModel", True), ("gqa", "refinedWeb", False),
     ("mha", "falcon", True), ("mqa", "falcon", False), ("gqa", "falcon", True)])
 def test_public_awq_scale_search_packs_every_projection_and_two_exact_reloads(tmp_path, layout, alias, offload):
-    from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, EagerAttn, GPTQModel, QuantizeConfig
+    from gptqmodel import (
+        BACKEND,
+        CalibrationConfig,
+        DtypeConfig,
+        EagerAttn,
+        GPTQModel,
+        PlacementConfig,
+        QuantizeConfig,
+    )
     from gptqmodel.nn_modules.qlinear import BaseQuantLinear
     from gptqmodel.quantization import FORMAT, METHOD
 
@@ -461,7 +469,7 @@ def test_public_awq_scale_search_packs_every_projection_and_two_exact_reloads(tm
         wrapped.save(str(dest))
         assert list(dest.glob("*.safetensors"))
         assert not list(dest.glob("*.bin"))
-        wrapped = GPTQModel.load(str(dest), device="cpu", backend=BACKEND.TORCH,
+        wrapped = GPTQModel.load(str(dest), placement=PlacementConfig(device="cpu"), backend=BACKEND.TORCH,
                                 attn=EagerAttn(), dtypes=DtypeConfig(compute=torch.float16))
         restored = wrapped.model.state_dict()
         assert restored.keys() == state.keys()

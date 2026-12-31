@@ -560,7 +560,7 @@ def test_low_precision_rotary_frequency_stays_fp32_after_move_and_reload(tiny_co
     (False, False, False, 2, False), (True, False, True, 1, True),
     (False, True, True, 4, True), (True, True, False, 2, False)])
 def test_public_awq_scale_search_pack_infer_two_safetensors_cycles(tiny_config, tmp_path, sharing, shared_embedding, offload, kv, bias):
-    from gptqmodel import DtypeConfig, GPTQModel
+    from gptqmodel import DtypeConfig, GPTQModel, PlacementConfig
     from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
     from gptqmodel.quantization.config import AWQConfig
     from gptqmodel.utils.backend import BACKEND
@@ -610,7 +610,7 @@ def test_public_awq_scale_search_pack_infer_two_safetensors_cycles(tiny_config, 
         destination = tmp_path / f"quantized-{cycle}"
         wrapper.save(str(destination))
         assert list(destination.glob("*.safetensors")) and not list(destination.glob("*.bin"))
-        wrapper = GPTQModel.load(str(destination), backend=BACKEND.TORCH, device="cpu", dtypes=DtypeConfig(compute=torch.float16))
+        wrapper = GPTQModel.load(str(destination), backend=BACKEND.TORCH, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float16))
         assert set(wrapper.model.state_dict()) == set(snapshot)
         for key, value in snapshot.items():
             torch.testing.assert_close(wrapper.model.state_dict()[key], value, rtol=0, atol=0)

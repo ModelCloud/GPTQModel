@@ -285,7 +285,7 @@ def test_projection_materialization_packed_bytes_and_save_reload(tmp_path):
     from tokenizers import Tokenizer
     from tokenizers.models import WordLevel
 
-    from gptqmodel import DtypeConfig, EagerAttn, GPTQModel
+    from gptqmodel import DtypeConfig, EagerAttn, GPTQModel, PlacementConfig
     from gptqmodel.looper.gsq_training_model import finalize_llama_gsq_wrapper, quantize_llama_gsq_model
     from gptqmodel.models.definitions.llama import LlamaQModel
     from gptqmodel.models.ports.runtime import TokenizersBackend
@@ -325,7 +325,7 @@ def test_projection_materialization_packed_bytes_and_save_reload(tmp_path):
     with torch.no_grad():
         expected_logits = model(ids, use_cache=False).logits
     wrapper.save(str(tmp_path / 'mixed'))
-    loaded = GPTQModel.load(str(tmp_path / 'mixed'), backend=BACKEND.TORCH, device='cpu',
+    loaded = GPTQModel.load(str(tmp_path / 'mixed'), backend=BACKEND.TORCH, placement=PlacementConfig(device='cpu'),
                             dtypes=DtypeConfig(compute=torch.float16), attn=EagerAttn())
     for name, width in projection_bits.items():
         assert loaded.model.get_submodule(name).bits == width

@@ -23,7 +23,7 @@ import pytest
 import torch
 from transformers import Qwen3Config, Qwen3ForCausalLM
 
-from gptqmodel import DtypeConfig, EagerAttn, GPTQModel
+from gptqmodel import DtypeConfig, EagerAttn, GPTQModel, PlacementConfig
 from gptqmodel.utils.backend import BACKEND
 from tests.tiny_tokenizer import write_tiny_tokenizer
 
@@ -64,7 +64,7 @@ def _write_checkpoint(path, *, generation_pad_token_id) -> None:
 def _load(path):
     return GPTQModel.load(
         str(path),
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
         dtypes=DtypeConfig(compute=torch.float32),
         backend=BACKEND.TORCH,
         attn=EagerAttn(),

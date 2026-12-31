@@ -179,7 +179,7 @@ def test_llama3_2_1b_instruct_exl3_w35_quantize_reload_and_quality(tmp_path):
     from datashoal import ArrowIPC
     from transformers import AutoModelForCausalLM, AutoTokenizer, GenerationConfig
 
-    from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, SDPAttn
+    from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, PlacementConfig, SDPAttn
     from gptqmodel.nn_modules.exllamav3 import ExllamaV3Linear
     from gptqmodel.nn_modules.exllamav3_torch import ExllamaV3TorchLinear
     from gptqmodel.quantization.config import EXL3Config
@@ -210,13 +210,13 @@ def test_llama3_2_1b_instruct_exl3_w35_quantize_reload_and_quality(tmp_path):
 
     torch.manual_seed(_CALIBRATION_SEED)
     config = EXL3Config(bits=_BITS, codebook="mul1", offload_to_disk=False)
-    quantized = GPTQModel.load(str(source), quant=config, device=str(device), dtypes=DtypeConfig(compute=torch.bfloat16))
+    quantized = GPTQModel.load(str(source), quant=config, placement=PlacementConfig(device=str(device)), dtypes=DtypeConfig(compute=torch.bfloat16))
     quantized.quantize(CalibrationConfig(dataset=_calibration_rows(data_dir, tokenizer), batch_size=8))
     quantized.save(str(checkpoint))
     del quantized
     _assert_saved_trellises(checkpoint)
 
-    reloaded = GPTQModel.load(str(checkpoint), device=str(device), backend=BACKEND.EXL3_EXLLAMA_V3, **options)
+    reloaded = GPTQModel.load(str(checkpoint), placement=PlacementConfig(device=str(device)), backend=BACKEND.EXL3_EXLLAMA_V3, **options)
     assert reloaded.quantize_config.runtime_bits == _BITS
     assert reloaded.quantize_config.codebook == "mul1"
     native = reloaded.model.eval()
@@ -239,7 +239,7 @@ def test_llama3_2_1b_instruct_exl3_w35_quantize_reload_and_quality(tmp_path):
     del reloaded, native
     print(f"EXL3 W3.5 WikiText-2 PPL {native_ppl:.4f}, GSM8K {native_score}/{_GSM_QUESTIONS}", flush=True)
 
-    reference = GPTQModel.load(str(checkpoint), device=str(device), backend=BACKEND.EXL3_TORCH, **options).model.eval()
+    reference = GPTQModel.load(str(checkpoint), placement=PlacementConfig(device=str(device)), backend=BACKEND.EXL3_TORCH, **options).model.eval()
     assert sum(isinstance(module, ExllamaV3TorchLinear) for module in reference.modules()) == _PROJECTIONS
     reference_ppl, reference_decode = _cached_wikitext_probe(reference, wiki_tokens, device)
     print(f"Packed-weight WikiText-2 probe PPL {native_probe_ppl:.4f} CUDA, {reference_ppl:.4f} Torch", flush=True)

@@ -9,7 +9,7 @@ import time
 
 import torch
 
-from gptqmodel import BACKEND, DtypeConfig, EagerAttn, GPTQModel, KVCacheConfig
+from gptqmodel import BACKEND, DtypeConfig, EagerAttn, GPTQModel, KVCacheConfig, PlacementConfig
 from gptqmodel.adapter.adapter import Lora
 
 
@@ -17,7 +17,7 @@ from gptqmodel.adapter.adapter import Lora
 def benchmark(checkpoint, repeats):
     if repeats < 1:
         raise ValueError("Expected at least one repeat")
-    model = GPTQModel.load(checkpoint, backend=BACKEND.TORCH, device="cuda:0",
+    model = GPTQModel.load(checkpoint, backend=BACKEND.TORCH, placement=PlacementConfig(device="cuda:0"),
                            dtypes=DtypeConfig(compute=torch.float16), attn=EagerAttn())
     model.model.eval()
     torch.manual_seed(42)

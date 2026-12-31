@@ -8,7 +8,7 @@ import pytest
 import torch
 from tokenicer.compat.tokenization.legacy_wav2vec2 import Wav2Vec2PhonemeCTCTokenizer
 
-from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, DtypeConfig, GPTQConfig, GPTQModel
+from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, DtypeConfig, GPTQConfig, GPTQModel, PlacementConfig
 from gptqmodel.models.definitions.unispeech import UniSpeechCTCQModel, UniSpeechEncoderQModel, unispeech_definition
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.unispeech.configuration import UniSpeechConfig
@@ -148,7 +148,7 @@ def test_unispeech_quantization_round_trip(tmp_path, checkpoint, method):
     model.quantize(CalibrationConfig(dataset=rows, batch_size=1, min_length=1), backend=BACKEND.TORCH)
     packed_path = tmp_path / "packed"
     model.save(packed_path)
-    packed = GPTQModel.load(packed_path, dtypes=DtypeConfig(compute=torch.bfloat16), device="cpu", backend=BACKEND.TORCH)
+    packed = GPTQModel.load(packed_path, dtypes=DtypeConfig(compute=torch.bfloat16), placement=PlacementConfig(device="cpu"), backend=BACKEND.TORCH)
     assert isinstance(packed.processor.tokenizer, Wav2Vec2PhonemeCTCTokenizer)
     assert packed.processor.tokenizer.do_phonemize
     assert packed.processor.tokenizer.phonemizer_lang == "fr-fr"

@@ -20,7 +20,7 @@ import pytest
 import torch
 from transformers import DecisionTransformerConfig, DecisionTransformerModel
 
-from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, PlacementConfig
 from gptqmodel.models.auto import MODEL_MAP, SUPPORTED_MODELS
 from gptqmodel.quantization.config import QuantizeConfig
 from gptqmodel.utils.calibration import prepare_calibration_dataset
@@ -184,7 +184,7 @@ def test_tiny_decision_transformer_quantizes_with_tensor_calibration(tmp_path):
     reloaded = GPTQModel.load(
         str(quantized_dir),
         backend=BACKEND.TORCH,
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
         dtypes=DtypeConfig(compute=torch.bfloat16),
     )
     assert reloaded.tokenizer is None

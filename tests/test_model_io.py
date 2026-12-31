@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import pytest
 import torch
 
-from gptqmodel import DtypeConfig, GPTQModel, ModelConfig, Processor, Tokenizer
+from gptqmodel import DtypeConfig, GPTQModel, ModelConfig, PlacementConfig, Processor, Tokenizer
 from gptqmodel.models import auto
 from gptqmodel.models.base import BaseQModel
 from gptqmodel.models.ports.runtime import GenerationConfig
@@ -38,7 +38,7 @@ def test_load_classifies_once_and_uses_the_selected_definition(tmp_path, monkeyp
     monkeypatch.setattr(auto, "native_floatx_source_format", lambda *args, **kwargs: None)
     monkeypatch.setattr(auto, "_is_supported_quantization_config", lambda cfg: packed)
     monkeypatch.setattr(auto, "select_model_definition", lambda name, cfg: definition)
-    assert GPTQModel.load(src=tmp_path, device="cpu", dtypes=DtypeConfig(compute=torch.float32), auth=auth) is result
+    assert GPTQModel.load(src=tmp_path, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float32), auth=auth) is result
     assert calls == [str(tmp_path)]
 
 

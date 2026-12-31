@@ -25,7 +25,7 @@ import pytest
 import torch
 from transformers import Qwen2Config, Qwen2ForCausalLM
 
-from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, PlacementConfig
 from gptqmodel.nn_modules.qlinear import BaseQuantLinear
 from gptqmodel.quantization.config import GPTQConfig, QuantizeConfig
 from tests.tiny_tokenizer import write_tiny_tokenizer
@@ -294,7 +294,7 @@ def quantized_checkpoint(tmp_path_factory):
         str(source),
         quant=GPTQConfig(bits=4, group_size=_GROUP_SIZE, dynamic={EXCLUSION: {}}, offload_to_disk=False),
         backend=BACKEND.TORCH,
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
         dtypes=DtypeConfig(compute=torch.float16),
     )
     model.quantize(
@@ -345,7 +345,7 @@ def test_local_checkpoint_loads_when_only_config_json_declares_exclusion(
     assert EXCLUSION not in _read_dynamic(checkpoint / "quantize_config.json")["dynamic"]
 
     model = GPTQModel.load(
-        str(checkpoint), backend=BACKEND.TORCH, device="cpu", dtypes=DtypeConfig(compute=torch.float16)
+        str(checkpoint), backend=BACKEND.TORCH, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float16)
     )
 
     _assert_excluded_layer_stayed_dense(model)
@@ -372,7 +372,7 @@ def test_local_checkpoint_loads_when_only_sidecar_declares_exclusion(
     assert EXCLUSION in _read_dynamic(checkpoint / "quantize_config.json")["dynamic"]
 
     model = GPTQModel.load(
-        str(checkpoint), backend=BACKEND.TORCH, device="cpu", dtypes=DtypeConfig(compute=torch.float16)
+        str(checkpoint), backend=BACKEND.TORCH, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float16)
     )
 
     _assert_excluded_layer_stayed_dense(model)
@@ -394,7 +394,7 @@ def test_local_checkpoint_loads_when_both_metadata_files_agree(
     assert EXCLUSION in _read_dynamic(checkpoint / "quantize_config.json")["dynamic"]
 
     model = GPTQModel.load(
-        str(checkpoint), backend=BACKEND.TORCH, device="cpu", dtypes=DtypeConfig(compute=torch.float16)
+        str(checkpoint), backend=BACKEND.TORCH, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float16)
     )
 
     _assert_excluded_layer_stayed_dense(model)
@@ -476,7 +476,7 @@ def test_quantize_applies_dynamic_rules_with_released_names(quantized_checkpoint
     }
     config = GPTQConfig(bits=4, group_size=_GROUP_SIZE, dynamic=dynamic, offload_to_disk=False)
     model = GPTQModel.load(
-        str(source), quant=config, device="cpu",
+        str(source), quant=config, placement=PlacementConfig(device="cpu"),
     )
     dataset = [{"input_ids": torch.arange(32)[None]}] * 4
     model.quantize(CalibrationConfig(dataset=dataset, batch_size=1, min_length=1), backend=BACKEND.TORCH)
@@ -492,4 +492,4 @@ def test_quantize_applies_dynamic_rules_with_released_names(quantized_checkpoint
 
     saved = tmp_path / "quantized"
     model.save(str(saved))
-    assert_module_policy(GPTQModel.load(str(saved), device="cpu", backend=BACKEND.TORCH))
+    assert_module_policy(GPTQModel.load(str(saved), placement=PlacementConfig(device="cpu"), backend=BACKEND.TORCH))

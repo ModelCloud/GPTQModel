@@ -10,7 +10,7 @@ import torch
 from PIL import Image
 from tokenizers import Tokenizer, models, pre_tokenizers, processors, trainers
 
-from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, DtypeConfig, GPTQConfig, GPTQModel
+from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, DtypeConfig, GPTQConfig, GPTQModel, PlacementConfig
 from gptqmodel.models.definitions.kosmos2 import Kosmos2QModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.kosmos2.checkpoint import checkpoint_key
@@ -164,7 +164,7 @@ def test_packed_grounded_caption_round_trip(checkpoint, tmp_path, method):
     model.quantize(CalibrationConfig(dataset=[batch], batch_size=1, min_length=1), backend=BACKEND.TORCH)
     output = tmp_path / "packed"
     model.save(output)
-    packed = GPTQModel.load(output, dtypes=DtypeConfig(compute=torch.bfloat16), device="cpu", backend=BACKEND.TORCH)
+    packed = GPTQModel.load(output, dtypes=DtypeConfig(compute=torch.bfloat16), placement=PlacementConfig(device="cpu"), backend=BACKEND.TORCH)
     assert packed.model.get_input_embeddings().weight is packed.model.get_output_embeddings().weight
     for layer in packed.model.text_model.layers:
         assert sum(hasattr(module, "qweight") for module in layer.modules()) == 6

@@ -481,7 +481,7 @@ def test_public_tiny_awq_quantizes_packs_and_roundtrips_all_linears(tmp_path, he
     from tokenizers import Tokenizer
     from tokenizers.models import WordLevel
 
-    from gptqmodel import BACKEND, DtypeConfig, GPTQModel
+    from gptqmodel import BACKEND, DtypeConfig, GPTQModel, PlacementConfig
     from gptqmodel.models.ports.native.minicpmv4_6.image_processing_minicpmv4_6 import MiniCPMV4_6ImageProcessor
     from gptqmodel.models.ports.native.minicpmv4_6.processing_minicpmv4_6 import MiniCPMV4_6Processor
     from gptqmodel.models.ports.native.minicpmv4_6.video_processing_minicpmv4_6 import MiniCPMV4_6VideoProcessor
@@ -531,7 +531,7 @@ def test_public_tiny_awq_quantizes_packs_and_roundtrips_all_linears(tmp_path, he
         path = tmp_path / f"quantized-{cycle}"
         loaded.save(path)
         assert list(path.glob("*.safetensors")) and not list(path.glob("*.bin"))
-        loaded = GPTQModel.load(str(path), backend=BACKEND.TORCH, device="cpu", dtypes=DtypeConfig(compute=dtype))
+        loaded = GPTQModel.load(str(path), backend=BACKEND.TORCH, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=dtype))
         _pristine(loaded.model, state)
         with torch.inference_mode():
             actual = loaded.model(ids, use_cache=False).logits

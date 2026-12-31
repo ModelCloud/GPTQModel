@@ -120,12 +120,12 @@ def test_falcon_default_source_schema(family):
 
 @torch.inference_mode()
 def test_falcon_padding_and_cached_key_geometry(packed_falcon):
-    from gptqmodel import BACKEND, DtypeConfig, EagerAttn, GPTQModel
+    from gptqmodel import BACKEND, DtypeConfig, EagerAttn, GPTQModel, PlacementConfig
     from gptqmodel_torch import load_checkpoint
 
     model = load_checkpoint(packed_falcon, device="cpu", dtype=torch.float16)
     ref = GPTQModel.load(
-        str(packed_falcon), backend=BACKEND.TORCH, device="cpu", dtypes=DtypeConfig(compute=torch.float16), attn=EagerAttn()
+        str(packed_falcon), backend=BACKEND.TORCH, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float16), attn=EagerAttn()
     ).model.eval()
     ids = torch.tensor([[0, 0, 1, 2, 3, 4, 5], [1, 2, 0, 3, 0, 4, 5]])
     mask = ids.ne(0)

@@ -11,7 +11,7 @@ import pytest
 import torch
 from safetensors import safe_open
 
-from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, PlacementConfig
 from gptqmodel.nn_modules.qlinear.rptq import RPTQLinear
 from gptqmodel.quantization.config import RPTQConfig
 from gptqmodel.quantization.rptq_codec import LAYOUT_ID, payload_bytes
@@ -121,7 +121,7 @@ def test_rptq_tiny_model_w4a4_dynamic_save_reload(tmp_path, device):
 
     load_device = "cuda:0" if device == "cuda" else device
     reloaded = GPTQModel.load(
-        str(output_dir), dtypes=DtypeConfig(compute=torch.bfloat16), device=load_device
+        str(output_dir), dtypes=DtypeConfig(compute=torch.bfloat16), placement=PlacementConfig(device=load_device)
     )
     reloaded.model.to(load_device)
     modules = {
@@ -211,7 +211,7 @@ def test_rptq_tiny_model_w4a4_dynamic_save_reload(tmp_path, device):
     assert torch.equal(generated_before, generated_after)
 
     resaved = GPTQModel.load(
-        str(resave_dir), dtypes=DtypeConfig(compute=torch.bfloat16), device=load_device
+        str(resave_dir), dtypes=DtypeConfig(compute=torch.bfloat16), placement=PlacementConfig(device=load_device)
     )
     resaved.model.to(load_device)
     with torch.inference_mode():
@@ -247,7 +247,7 @@ def test_rptq_tiny_model_static_round_trip(tmp_path, device, activation_bits):
     model.save(str(output_dir))
     load_device = "cuda:0" if device == "cuda" else device
     reloaded = GPTQModel.load(
-        str(output_dir), dtypes=DtypeConfig(compute=torch.bfloat16), device=load_device
+        str(output_dir), dtypes=DtypeConfig(compute=torch.bfloat16), placement=PlacementConfig(device=load_device)
     )
     reloaded.model.to(load_device)
     modules = [

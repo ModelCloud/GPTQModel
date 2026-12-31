@@ -19,7 +19,7 @@ from pathlib import Path
 import pytest
 import torch
 
-from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, HubConfig
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, HubConfig, PlacementConfig
 from gptqmodel.quantization.config import METHOD, ADMMQConfig, QuantizeConfig
 
 
@@ -106,7 +106,7 @@ def test_qwen_admmq_real_model_roundtrip(tmp_path):
     model = GPTQModel.load(
         model_id,
         quant=qcfg,
-        device="cuda",
+        placement=PlacementConfig(device="cuda"),
         dtypes=DtypeConfig(compute=torch.bfloat16),
         **load_kwargs,
     )
@@ -135,7 +135,7 @@ def test_qwen_admmq_real_model_roundtrip(tmp_path):
     loaded = GPTQModel.load(
         str(saved),
         backend=BACKEND.GPTQ_TORCH,
-        device="cuda",
+        placement=PlacementConfig(device="cuda"),
         dtypes=DtypeConfig(compute=torch.bfloat16),
     )
 
@@ -203,7 +203,7 @@ def _quantized_perplexity(model_id, load_kwargs, qcfg, calibration, eval_tokens,
     model = GPTQModel.load(
         model_id,
         quant=qcfg,
-        device="cuda",
+        placement=PlacementConfig(device="cuda"),
         dtypes=DtypeConfig(compute=torch.bfloat16),
         **load_kwargs,
     )

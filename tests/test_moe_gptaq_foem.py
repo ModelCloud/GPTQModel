@@ -178,7 +178,7 @@ def _build_tiny_qwen2_moe(model_dir: Path):
 
 
 def _quantize_and_load(model_dir: Path, output_dir: Path, calibration, qcfg, device, dtype, batch_size: int = 1):
-    from gptqmodel import BACKEND, DtypeConfig, GPTQModel
+    from gptqmodel import BACKEND, DtypeConfig, GPTQModel, PlacementConfig
 
     model = GPTQModel.load(
         str(model_dir),
@@ -195,7 +195,7 @@ def _quantize_and_load(model_dir: Path, output_dir: Path, calibration, qcfg, dev
         backend=BACKEND.TORCH,
     )
     model.save(output_dir)
-    return GPTQModel.load(str(output_dir), backend=BACKEND.TORCH, device=device)
+    return GPTQModel.load(str(output_dir), backend=BACKEND.TORCH, placement=PlacementConfig(device=device))
 
 
 def _perplexity(model, tokenizer, text: str) -> float:

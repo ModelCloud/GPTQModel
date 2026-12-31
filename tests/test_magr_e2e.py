@@ -107,7 +107,7 @@ def _packed_tensors(path: Path):
 
 @pytest.mark.slow
 def test_magr_model_quantize_save_reload_inference(tmp_path: Path):
-    from gptqmodel import BACKEND, DtypeConfig, GPTQModel
+    from gptqmodel import BACKEND, DtypeConfig, GPTQModel, PlacementConfig
     from gptqmodel.quantization import MagRConfig
 
     model_dir = tmp_path / "native"
@@ -154,7 +154,7 @@ def test_magr_model_quantize_save_reload_inference(tmp_path: Path):
         not torch.equal(tensor, magr_tensors[key]) for key, tensor in gptq_tensors.items()
     ), "MagR produced the same packed weights as plain GPTQ on the same fixture"
 
-    reloaded = GPTQModel.load(str(magr_dir), backend=BACKEND.TORCH, device="cpu", dtypes=DtypeConfig(compute=torch.bfloat16))
+    reloaded = GPTQModel.load(str(magr_dir), backend=BACKEND.TORCH, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.bfloat16))
     assert isinstance(reloaded.quantize_config.magr, MagRConfig)
     assert reloaded.quantize_config.magr == magr_config
 

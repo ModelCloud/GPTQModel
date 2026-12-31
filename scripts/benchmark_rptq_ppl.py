@@ -48,7 +48,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import torch
 from datashoal.hf_compat import load_dataset
 
-from gptqmodel import CalibrationConfig, DtypeConfig, GPTQModel, HubConfig
+from gptqmodel import CalibrationConfig, DtypeConfig, GPTQModel, HubConfig, PlacementConfig
 from gptqmodel.quantization.config import (
     FORMAT,
     GPTQConfig,
@@ -210,7 +210,7 @@ def evaluate(name, checkpoint, args, eval_chunks):
         str(checkpoint),
         backend=_backend(name),
         dtypes=DtypeConfig.from_compute(torch.float16),
-        device=args.device,
+        placement=PlacementConfig(device=args.device),
     )
     score = perplexity(model.model, eval_chunks, args.device)
     del model
@@ -264,7 +264,7 @@ def main():
         if name == "dense":
             model = GPTQModel.load(
                 args.model,
-                device=args.device,
+                placement=PlacementConfig(device=args.device),
                 dtypes=DtypeConfig.from_compute(torch.float16),
                 hub=HubConfig(offline=args.local_files_only),
             )

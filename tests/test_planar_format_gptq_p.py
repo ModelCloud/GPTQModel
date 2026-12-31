@@ -310,7 +310,7 @@ def _build_tiny_llama_fixture(model_dir: Path):
 @pytest.mark.slow
 @pytest.mark.parametrize("bits", [3, 5])
 def test_tiny_model_gptq_p_lifecycle(bits: int, tmp_path: Path):
-    from gptqmodel import BACKEND, GPTQModel
+    from gptqmodel import BACKEND, GPTQModel, PlacementConfig
 
     model_dir = tmp_path / "native"
     quantized_dir = tmp_path / "quantized"
@@ -340,7 +340,7 @@ def test_tiny_model_gptq_p_lifecycle(bits: int, tmp_path: Path):
         saved = json.load(fh)
     assert saved["quantization_config"]["checkpoint_format"] == "gptq_p"
 
-    quantized_model = GPTQModel.load(str(quantized_dir), backend=BACKEND.TORCH, device="cpu")
+    quantized_model = GPTQModel.load(str(quantized_dir), backend=BACKEND.TORCH, placement=PlacementConfig(device="cpu"))
     assert quantized_model.quantize_config.bits == bits
     assert quantized_model.quantize_config.format == FORMAT.GPTQ_P
 

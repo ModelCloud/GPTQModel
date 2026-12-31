@@ -9,7 +9,7 @@ from test_decoder_variants_local import CASES
 from test_llama_local_port import save_tokenizer
 from transformers import AutoConfig, AutoModelForCausalLM
 
-from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, EagerAttn, GPTQModel
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, EagerAttn, GPTQModel, PlacementConfig
 from gptqmodel.models.auto import MODEL_MAP
 from gptqmodel.nn_modules.qlinear import BaseQuantLinear
 from gptqmodel.quantization.config import AWQConfig, GPTQConfig
@@ -81,7 +81,7 @@ def test_public_quantization_packs_decoder_projections(model_type, prefix, speci
     restored = GPTQModel.load(
         str(tmp_path / "packed"),
         backend=BACKEND.AWQ_TORCH if recipe is AWQConfig else BACKEND.TORCH,
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
         dtypes=DtypeConfig(compute=torch.float16),
         attn=EagerAttn(),
     )

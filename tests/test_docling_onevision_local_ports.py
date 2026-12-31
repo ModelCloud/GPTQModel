@@ -224,7 +224,7 @@ def test_granite_docling_tile_pixels_batch_padding_and_token_counts():
 def test_public_plain_awq_pack_reload_multimodal_checkpoint(tmp_path, family):
     from tokenizers import Tokenizer, models, pre_tokenizers
 
-    from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, EagerAttn, GPTQModel
+    from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, EagerAttn, GPTQModel, PlacementConfig
     from gptqmodel.models.ports.granite_docling import GraniteDoclingProcessor
     from gptqmodel.models.ports.llava_onevision1_5.processing import LlavaOnevision15Processor
     from gptqmodel.models.ports.native.qwen2_vl.image_processing_qwen2_vl import Qwen2VLImageProcessor
@@ -332,7 +332,7 @@ def test_public_plain_awq_pack_reload_multimodal_checkpoint(tmp_path, family):
     if granite:
         assert any("mtp.layers.0.eh_proj.weight" in load_file(file) for file in out.glob("*.safetensors"))
     restored = GPTQModel.load(
-        str(out), backend=BACKEND.AWQ_TORCH, device="cpu", dtypes=DtypeConfig(compute=torch.float16), attn=EagerAttn()
+        str(out), backend=BACKEND.AWQ_TORCH, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float16), attn=EagerAttn()
     )
     with torch.inference_mode():
         inputs = proc(images=[[picture]], text=[image_token + " doc"], return_tensors="pt")

@@ -12,7 +12,7 @@ import unittest
 import torch
 from logbar import LogBar
 
-from gptqmodel import BACKEND, DtypeConfig, GPTQModel
+from gptqmodel import BACKEND, DtypeConfig, GPTQModel, PlacementConfig
 from gptqmodel.nn_modules.qlinear.torch import TorchLinear
 from gptqmodel.nn_modules.qlinear.torch_aten_kernel import TorchAtenLinear
 from gptqmodel.nn_modules.qlinear.torch_fused import TorchFusedLinear
@@ -90,7 +90,7 @@ class BenchmarkIntelCpuXPU(unittest.TestCase):
         return len(modules) > 0
 
     def _run_backend_benchmark(self, backend: BACKEND):
-        model = GPTQModel.load(self.model_path, backend=backend, device=self.device, dtypes=DtypeConfig(compute=torch.float16))
+        model = GPTQModel.load(self.model_path, backend=backend, placement=PlacementConfig(device=self.device), dtypes=DtypeConfig(compute=torch.float16))
         if not self._validate_backend_module(model, backend):
             raise RuntimeError(f"No `{self.target_qliner_map[backend].__name__}` module found after loading `{backend}`.")
 

@@ -153,7 +153,7 @@ def test_direct_chat_template_and_transcription_hint_share_language_resolution()
 
 
 def test_public_awq_audio_calibration_decoder_only_and_roundtrip(tmp_path, monkeypatch):
-    from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel
+    from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, PlacementConfig
     from gptqmodel.looper import awq_processor
     from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
     from gptqmodel.quantization.config import AWQConfig
@@ -193,7 +193,7 @@ def test_public_awq_audio_calibration_decoder_only_and_roundtrip(tmp_path, monke
         assert torch.isfinite(expected).all()
         dest = tmp_path / "packed"
         wrapper.save(str(dest))
-        restored = GPTQModel.load(str(dest), backend=BACKEND.AWQ_TORCH, device="cpu", dtypes=DtypeConfig(compute=torch.float16))
+        restored = GPTQModel.load(str(dest), backend=BACKEND.AWQ_TORCH, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float16))
         torch.testing.assert_close(restored.model(**batch, use_cache=False).logits, expected)
 
 

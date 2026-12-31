@@ -192,7 +192,7 @@ def train_norms(
     if objective not in {"teacher_hidden", "causal_lm"}:
         raise ValueError(f"Unsupported norm QAT objective: {objective}.")
 
-    from gptqmodel import BACKEND, DtypeConfig, GPTQModel
+    from gptqmodel import BACKEND, DtypeConfig, GPTQModel, PlacementConfig
     from gptqmodel.models.ports.native.llama.modeling_llama import LlamaRMSNorm
     from gptqmodel.nn_modules.qlinear import w4a_llama_replay as replay
     from gptqmodel.nn_modules.qlinear.torch import TorchLinear
@@ -202,7 +202,7 @@ def train_norms(
     random.seed(seed)
     wrapper = GPTQModel.load(
         str(checkpoint), backend=BACKEND.GPTQ_TORCH,
-        device="cuda:0", dtypes=DtypeConfig(compute=torch.bfloat16),
+        placement=PlacementConfig(device="cuda:0"), dtypes=DtypeConfig(compute=torch.bfloat16),
     )
     core = wrapper.model
     rotation = {

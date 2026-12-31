@@ -205,10 +205,10 @@ def _worker(checkpoint, device, mode, path):
 
     torch.set_num_threads(1)
     if mode == "reference":
-        from gptqmodel import BACKEND, DtypeConfig, GPTQModel, SDPAttn
+        from gptqmodel import BACKEND, DtypeConfig, GPTQModel, PlacementConfig, SDPAttn
 
         model = GPTQModel.load(
-            checkpoint, backend=BACKEND.TORCH, device=device, dtypes=DtypeConfig(compute=torch.float16), attn=SDPAttn(),
+            checkpoint, backend=BACKEND.TORCH, placement=PlacementConfig(device=device), dtypes=DtypeConfig(compute=torch.float16), attn=SDPAttn(),
         ).model.eval()
     else:
         from tests.test_standalone_llama import _block_model_dependencies

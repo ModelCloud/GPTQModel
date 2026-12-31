@@ -284,7 +284,7 @@ def write_tokenizer(path):
 @pytest.mark.parametrize("bypass", [False, True])
 @torch.no_grad()
 def test_public_dispatch_ignores_malicious_checkpoint_code(tmp_path, monkeypatch, trust, bypass):
-    from gptqmodel import DtypeConfig, GPTQModel, RemoteCodeConfig
+    from gptqmodel import DtypeConfig, GPTQModel, PlacementConfig, RemoteCodeConfig
     from gptqmodel.utils.loading import load_model_config
     model = tiny_model()
     model.save(tmp_path)
@@ -297,12 +297,12 @@ def test_public_dispatch_ignores_malicious_checkpoint_code(tmp_path, monkeypatch
     monkeypatch.setenv("GPTQ_BYPASS_SAFETY_CHECKS", "1" if bypass else "0")
     (tmp_path / "config.json").write_text(json.dumps({**payload, "head_dim": 7}))
     with pytest.raises(ValueError, match="head_dim"):
-        GPTQModel.load(str(tmp_path), remote=RemoteCodeConfig(model=trust, tokenizer=trust), device="cpu", dtypes=DtypeConfig(compute=torch.float32))
+        GPTQModel.load(str(tmp_path), remote=RemoteCodeConfig(model=trust, tokenizer=trust), placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float32))
     assert not marker.exists()
     (tmp_path / "config.json").write_text(json.dumps(payload))
     config = load_model_config(tmp_path, trust_remote_code=trust)
     assert type(config) is ExaoneConfig
-    loaded = GPTQModel.load(str(tmp_path), remote=RemoteCodeConfig(model=trust, tokenizer=trust), device="cpu", dtypes=DtypeConfig(compute=torch.float32))
+    loaded = GPTQModel.load(str(tmp_path), remote=RemoteCodeConfig(model=trust, tokenizer=trust), placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float32))
     assert isinstance(loaded, ExaOneQModel)
     assert type(loaded.model) is ExaoneForCausalLM
     assert loaded.trust_remote_code is False and not marker.exists()

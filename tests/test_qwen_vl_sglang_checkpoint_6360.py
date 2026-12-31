@@ -21,7 +21,7 @@ import torch
 from safetensors import safe_open
 from transformers import PreTrainedTokenizerFast
 
-from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, EagerAttn, GPTQModel, QuantizeConfig
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, EagerAttn, GPTQModel, PlacementConfig, QuantizeConfig
 from gptqmodel.models.definitions.qwen2_5_vl import Qwen2_5_VLQModel
 from gptqmodel.models.definitions.qwen2_vl import Qwen2VLQModel
 from gptqmodel.models.ports.native.qwen2_5_vl.configuration_qwen2_5_vl import Qwen2_5_VLConfig
@@ -277,7 +277,7 @@ def test_saved_checkpoint_uses_source_layout_and_excludes_dense_vision_tower(
     reloaded = GPTQModel.load(
         str(output),
         backend=BACKEND.TORCH,
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
         dtypes=DtypeConfig(compute=torch.float16),
         attn=EagerAttn(),
     )
@@ -323,7 +323,7 @@ def test_definition_without_checkpoint_hooks_saves_runtime_layout(tmp_path, monk
     reloaded = GPTQModel.load(
         str(control),
         backend=BACKEND.TORCH,
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
         dtypes=DtypeConfig(compute=torch.float16),
         attn=EagerAttn(),
     )

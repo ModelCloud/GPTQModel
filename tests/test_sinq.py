@@ -17,7 +17,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 from torch.utils._python_dispatch import TorchDispatchMode
 
-from gptqmodel import CalibrationConfig, DtypeConfig, GPTQModel
+from gptqmodel import CalibrationConfig, DtypeConfig, GPTQModel, PlacementConfig
 from gptqmodel._quant_methods import (
     REFUSED_HF_QUANT_METHODS,
     SINQ_EXPORT_QUANT_METHOD,
@@ -2749,7 +2749,7 @@ def test_sinq_quantize_save_reload_round_trip(
     sidecar = json.loads((output_dir / "quantize_config.json").read_text())
     assert sidecar["gptqmodel"] == quantization["gptqmodel"]
 
-    reloaded = GPTQModel.load(str(output_dir), dtypes=DtypeConfig(compute=torch.bfloat16), device="cpu")
+    reloaded = GPTQModel.load(str(output_dir), dtypes=DtypeConfig(compute=torch.bfloat16), placement=PlacementConfig(device="cpu"))
     reloaded_modules = {
         name: module
         for name, module in reloaded.model.named_modules()
@@ -2802,7 +2802,7 @@ def test_sinq_quantize_save_reload_round_trip(
     save_file(tensors, malformed_path, metadata=metadata)
     malformed_path.replace(checkpoint_path)
     with pytest.raises(ValueError, match="sinq_scale"):
-        GPTQModel.load(str(output_dir), dtypes=DtypeConfig(compute=torch.bfloat16), device="cpu")
+        GPTQModel.load(str(output_dir), dtypes=DtypeConfig(compute=torch.bfloat16), placement=PlacementConfig(device="cpu"))
 
 
 @pytest.mark.parametrize(

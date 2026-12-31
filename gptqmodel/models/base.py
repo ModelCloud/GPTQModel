@@ -135,6 +135,7 @@ from ..utils.host import module_to_cpu
 from ..utils.importer import _dynamic_bits_supported, select_quant_linear
 from ..utils.kv_cache import KVCacheEstimate, estimate_kv_cache
 from ..utils.kv_policy import KVCacheConfig, generate_paged, resolve_kv
+from ..utils.load_policy import ServeConfig
 from ..utils.loading import (
     CheckpointSelection,
     autofix_model_config,
@@ -6552,18 +6553,15 @@ class BaseQModel(nn.Module):
 
         return self
 
-    def serve(self,
-               host: str = "127.0.0.1",
-               port: int = 80,
-               async_mode: bool = False,
-               api_key: Optional[Union[str, List[str]]] = None,
-               allowed_hosts: Optional[List[str]] = None,
-               continuous_batching: bool = False):
+    def serve(self, config: ServeConfig = ServeConfig()):
         from ..utils.openai_server import OpenAiServer
-        self.server = OpenAiServer(model=self, api_key=api_key, allowed_hosts=allowed_hosts,
-                                   continuous_batching=continuous_batching)
+
+        if not isinstance(config, ServeConfig):
+            raise TypeError("serve requires a ServeConfig")
+        self.server = OpenAiServer(model=self, api_key=config.api_key, allowed_hosts=config.allowed_hosts,
+                                   batching=config.batching)
         try:
-            self.server.start(host=host, port=port, async_mode=async_mode)
+            self.server.start(host=config.host, port=config.port, async_mode=config.async_mode)
         except BaseException:
             self.serve_shutdown()
             raise

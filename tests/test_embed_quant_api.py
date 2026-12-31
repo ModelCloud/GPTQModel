@@ -151,10 +151,10 @@ def test_requantize_rejects_a_bad_mode_before_replaying_a_real_checkpoint():
     if checkpoint is None:
         pytest.skip("Qwen/Qwen2.5-0.5B-Instruct-GPTQ-Int4 is not in the local HF cache")
 
-    from gptqmodel import GPTQModel
+    from gptqmodel import GPTQModel, PlacementConfig
     from gptqmodel.utils.backend import BACKEND
 
-    model = GPTQModel.load(checkpoint, placement="cuda:0", backend=BACKEND.AUTO)
+    model = GPTQModel.load(checkpoint, placement=PlacementConfig(plan="cuda:0"), backend=BACKEND.AUTO)
     model.quantize = lambda **_kwargs: pytest.fail("must reject before the layer replay")
     embed_name = model.get_input_embeddings_name()
     before = type(dict(model.model.named_modules())[embed_name])

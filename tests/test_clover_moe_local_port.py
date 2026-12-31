@@ -797,7 +797,7 @@ def test_integrated_gptq_calibration_pack_save_reload_and_generate(tmp_path):
     from tokenizers import Tokenizer
     from tokenizers.models import WordLevel
 
-    from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, EagerAttn, GPTQModel
+    from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, EagerAttn, GPTQModel, PlacementConfig
     from gptqmodel.models.ports.runtime import TokenizersBackend
     from gptqmodel.quantization.config import GPTQConfig
 
@@ -859,7 +859,7 @@ def test_integrated_gptq_calibration_pack_save_reload_and_generate(tmp_path):
     restored = GPTQModel.load(
         str(destination),
         tokenizer=tokenizer,
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
         dtypes=DtypeConfig(compute=torch.float16),
         backend=BACKEND.TORCH,
         attn=EagerAttn(),

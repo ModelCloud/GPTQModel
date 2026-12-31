@@ -22,7 +22,7 @@ from transformers import (
     PreTrainedConfig,
 )
 
-from gptqmodel import CalibrationConfig, DtypeConfig, EagerAttn, GPTQModel, RemoteCodeConfig
+from gptqmodel import CalibrationConfig, DtypeConfig, EagerAttn, GPTQModel, PlacementConfig, RemoteCodeConfig
 from gptqmodel.models import loader as model_loader
 from gptqmodel.models import local as model_local
 from gptqmodel.models.auto import MODEL_MAP, MODEL_MAP_CASEFOLD
@@ -286,7 +286,7 @@ def test_local_model_without_owned_tokenizer_cannot_import_checkpoint_python(tmp
         monkeypatch.setenv(BYPASS_ENV, "1")
     else:
         monkeypatch.delenv(BYPASS_ENV, raising=False)
-    loaded = GPTQModel.load(str(tmp_path), device="cpu", dtypes=DtypeConfig(compute=torch.float32), remote=RemoteCodeConfig(model=trust, tokenizer=trust))
+    loaded = GPTQModel.load(str(tmp_path), placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float32), remote=RemoteCodeConfig(model=trust, tokenizer=trust))
     assert loaded.tokenizer("hello science", add_special_tokens=False).input_ids == [3, 4]
     assert loaded.tokenizer.decode([3, 4]) == "hello science"
     assert not marker.exists()
@@ -341,7 +341,7 @@ def test_public_model_load_uses_owned_tokenizer(tmp_path, monkeypatch, owned, tr
         return result
 
     monkeypatch.setattr(Tokenicer, "load", classmethod(record_normalization))
-    loaded = GPTQModel.load(str(tmp_path), device="cpu", dtypes=DtypeConfig(compute=torch.float32), remote=RemoteCodeConfig(model=trust, tokenizer=trust))
+    loaded = GPTQModel.load(str(tmp_path), placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float32), remote=RemoteCodeConfig(model=trust, tokenizer=trust))
     assert len(normalized) == 1
     assert loaded.tokenizer is normalized[0]
     assert loaded.model.tokenizer is normalized[0].tokenizer
@@ -421,7 +421,7 @@ def test_quantized_reload_retains_once_normalized_wrapper(tmp_path, monkeypatch,
         normalized.clear()
         loaded = GPTQModel.load(
             str(saved),
-            device="cpu",
+            placement=PlacementConfig(device="cpu"),
             dtypes=DtypeConfig(compute=torch.float16),
             backend=BACKEND.TORCH,
             attn=EagerAttn(),

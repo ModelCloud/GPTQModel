@@ -15,7 +15,7 @@ import torch
 from tokenizers import Tokenizer, models, pre_tokenizers
 from transformers import LlamaConfig, LlamaForCausalLM, PreTrainedTokenizerFast
 
-from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, PlacementConfig
 from gptqmodel.quantization.config import METHOD, VQRoundConfig
 
 
@@ -89,7 +89,7 @@ def test_tiny_llama_vqround_roundtrip(tmp_path, desc_act):
         desc_act=desc_act,
         offload_to_disk=False,
     )
-    model = GPTQModel.load(str(source), quant=qcfg, device=DEVICE, dtypes=DtypeConfig(compute=DTYPE))
+    model = GPTQModel.load(str(source), quant=qcfg, placement=PlacementConfig(device=DEVICE), dtypes=DtypeConfig(compute=DTYPE))
     calibration = [
         "A short calibration sentence about a fox. A short calibration sentence about a fox.",
         "Another sentence about the moon. Another sentence about the moon.",
@@ -132,7 +132,7 @@ def test_tiny_llama_vqround_roundtrip(tmp_path, desc_act):
     assert meta["rounding_zeta"] == pytest.approx(1.1)
 
     loaded = GPTQModel.load(
-        str(saved), backend=BACKEND.GPTQ_TORCH, device=DEVICE, dtypes=DtypeConfig(compute=DTYPE)
+        str(saved), backend=BACKEND.GPTQ_TORCH, placement=PlacementConfig(device=DEVICE), dtypes=DtypeConfig(compute=DTYPE)
     )
     assert isinstance(loaded.quantize_config, VQRoundConfig)
     assert loaded.quantize_config.method is METHOD.VQROUND

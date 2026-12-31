@@ -10,7 +10,7 @@ from tokenizers import Tokenizer, models
 from torch import nn
 from transformers import AutoConfig, PreTrainedTokenizerFast
 
-from gptqmodel import BACKEND, DtypeConfig, GPTQModel, QuantizeConfig
+from gptqmodel import BACKEND, DtypeConfig, GPTQModel, PlacementConfig, QuantizeConfig
 from gptqmodel.models import auto
 from gptqmodel.models.definitions.gemma4 import Gemma4ForConditionalGenerationGPTQ, Gemma4TextQModel
 from gptqmodel.models.ports.native.diffusion_gemma.configuration_diffusion_gemma import DiffusionGemmaTextConfig
@@ -402,7 +402,7 @@ def test_gemma4_composite_default_offload_quantize_materializes_audio_tower(tmp_
 
     # The repaired module is what the checkpoint validates on reload; Defuser
     # must not recreate the bogus expert container before that guard runs.
-    reloaded = GPTQModel.load(str(tmp_path / "quantized"), device="cpu")
+    reloaded = GPTQModel.load(str(tmp_path / "quantized"), placement=PlacementConfig(device="cpu"))
     reloaded_audio = reloaded.model.get_submodule("model.audio_tower")
     assert not any(parameter.is_meta for parameter in reloaded_audio.parameters())
     assert not any(buffer.is_meta for buffer in reloaded_audio.buffers())
@@ -545,7 +545,7 @@ def _write_tiny_gemma4_multimodal_checkpoint(root, *, unified):
 def test_gemma4_quantized_save_keeps_processor_config(tmp_path, unified):
     """Issue #6185: a quantized Gemma 4 checkpoint keeps the source processor configuration."""
 
-    from gptqmodel import CalibrationConfig, DtypeConfig, GPTQModel, QuantizeConfig
+    from gptqmodel import CalibrationConfig, DtypeConfig, GPTQModel, PlacementConfig, QuantizeConfig
 
     source = _write_tiny_gemma4_multimodal_checkpoint(tmp_path / "source", unified=unified)
     source_processor_config = os.path.join(source, "processor_config.json")
@@ -554,7 +554,7 @@ def test_gemma4_quantized_save_keeps_processor_config(tmp_path, unified):
     model = GPTQModel.load(
         source,
         quant=QuantizeConfig(bits=4, group_size=16, offload_to_disk=False),
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
         dtypes=DtypeConfig(compute=torch.float32),
     )
     texts = [" ".join(f"w{index}" for index in range(4, 16))] * 4

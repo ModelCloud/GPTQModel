@@ -11,7 +11,16 @@ import torch
 from safetensors.torch import save_file
 from torch.nn import functional as F
 
-from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, DtypeConfig, GPTQConfig, GPTQModel, HubConfig
+from gptqmodel import (
+    BACKEND,
+    AWQConfig,
+    CalibrationConfig,
+    DtypeConfig,
+    GPTQConfig,
+    GPTQModel,
+    HubConfig,
+    PlacementConfig,
+)
 from gptqmodel.models.definitions.led import LEDQModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.led.attention import LEDAttnMask
@@ -218,7 +227,7 @@ def test_released_namespace_quantization_round_trip(tmp_path, quant_type, device
     with safe_open(packed / "model.safetensors", framework="pt") as archive:
         quantized = {key for key in archive.keys() if key.endswith(".qweight")}
     assert quantized == {f"model.decoder.layers.{i}.{name}.qweight" for i in range(2) for name in PACKED}
-    restored = GPTQModel.load(packed, device="cpu", backend=BACKEND.TORCH, hub=HubConfig(offline=True))
+    restored = GPTQModel.load(packed, placement=PlacementConfig(device="cpu"), backend=BACKEND.TORCH, hub=HubConfig(offline=True))
     torch.testing.assert_close(restored.generate(**inputs, max_new_tokens=3), expected, atol=0, rtol=0)
     for name in ("model.encoder.layers.0.self_attn.k_global.weight", "model.encoder.position_embedding.weight"):
         actual = restored.model.state_dict()[name]

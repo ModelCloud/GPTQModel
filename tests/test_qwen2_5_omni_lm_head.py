@@ -13,7 +13,7 @@ from tokenizers.models import WordLevel
 from torch import nn
 from transformers import PreTrainedTokenizerFast, Qwen2_5OmniConfig, Qwen2_5OmniForConditionalGeneration
 
-from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, QuantizeConfig
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, PlacementConfig, QuantizeConfig
 from gptqmodel.models.definitions.qwen2_5_omni import Qwen2_5_OmniGPTQ
 from gptqmodel.nn_modules.qlinear.torch import TorchLinear
 from gptqmodel.quantization.config import FORMAT, RTNConfig
@@ -191,7 +191,7 @@ def test_omni_lm_head_quantize_save_reload(tiny_omni_checkpoint, tmp_path, metho
     # checkpoint-backed shell, so reload the saved checkpoint for Torch
     # inference instead of trying to materialize the shell in place.
     inputs = {name: tensor.to(device) for name, tensor in inputs.items()}
-    reloaded = GPTQModel.load(str(output), backend=BACKEND.TORCH, device=device, dtypes=DtypeConfig(compute=torch.float16))
+    reloaded = GPTQModel.load(str(output), backend=BACKEND.TORCH, placement=PlacementConfig(device=device), dtypes=DtypeConfig(compute=torch.float16))
     assert isinstance(reloaded.model.thinker.lm_head, TorchLinear)
     assert reloaded.model.thinker.lm_head.bits == head_bits
     assert isinstance(thinker_text_model(reloaded.model).layers[0].self_attn.q, TorchLinear)
@@ -204,7 +204,7 @@ def test_omni_lm_head_quantize_save_reload(tiny_omni_checkpoint, tmp_path, metho
     assert torch.isfinite(logits).all()
     runtime_state = {name: tensor.clone() for name, tensor in reloaded.model.state_dict().items()}
 
-    reloaded_again = GPTQModel.load(str(output), backend=BACKEND.TORCH, device=device, dtypes=DtypeConfig(compute=torch.float16))
+    reloaded_again = GPTQModel.load(str(output), backend=BACKEND.TORCH, placement=PlacementConfig(device=device), dtypes=DtypeConfig(compute=torch.float16))
     for name, tensor in reloaded_again.model.state_dict().items():
         torch.testing.assert_close(tensor, runtime_state[name], rtol=0, atol=0, msg=lambda msg: f"{name}: {msg}")
     with torch.inference_mode():
@@ -280,7 +280,7 @@ def test_omni_saved_checkpoint_uses_source_hf_layout(tiny_omni_checkpoint, tmp_p
     )
 
     dtype = saved["thinker.audio_tower.conv1.weight"].dtype
-    reloaded = GPTQModel.load(str(output), backend=BACKEND.TORCH, device="cpu", dtypes=DtypeConfig(compute=dtype))
+    reloaded = GPTQModel.load(str(output), backend=BACKEND.TORCH, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=dtype))
     multimodal = thinker_multimodal_model(reloaded.model)
     text_model = thinker_text_model(reloaded.model)
     for name, tensor in (
@@ -365,7 +365,7 @@ def test_omni_save_copies_speaker_dictionary(tiny_omni_checkpoint, tmp_path, met
     saved_dict = output / "spk_dict.pt"
     assert saved_dict.read_bytes() == source_dict.read_bytes()
 
-    reloaded = GPTQModel.load(str(output), backend=BACKEND.TORCH, device="cpu", dtypes=DtypeConfig(compute=torch.float16))
+    reloaded = GPTQModel.load(str(output), backend=BACKEND.TORCH, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float16))
     assert set(reloaded.model.speaker_map) == {"Chelsie"}
     # The tiny fixture disables audio output; `generate()` still reads one
     # talker attribute while building the audio kwargs it will not use for a
@@ -403,7 +403,7 @@ def test_omni_load_fails_loudly_on_unmapped_checkpoint_keys(tiny_omni_checkpoint
     save_file(state, str(checkpoint))
 
     with pytest.raises(RuntimeError, match=r"non-quantized parameter\(s\).*thinker\.model\.audio_tower\.conv1\.weight"):
-        GPTQModel.load(str(output), backend=BACKEND.TORCH, device="cpu", dtypes=DtypeConfig(compute=torch.float16))
+        GPTQModel.load(str(output), backend=BACKEND.TORCH, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float16))
 
 
 def test_omni_load_accepts_runtime_layout_checkpoint_keys(tiny_omni_checkpoint, tmp_path):
@@ -430,7 +430,7 @@ def test_omni_load_accepts_runtime_layout_checkpoint_keys(tiny_omni_checkpoint, 
     state["thinker.model.audio_tower.conv1.weight"] = expected
     save_file(state, str(checkpoint))
 
-    reloaded = GPTQModel.load(str(output), backend=BACKEND.TORCH, device="cpu", dtypes=DtypeConfig(compute=torch.float16))
+    reloaded = GPTQModel.load(str(output), backend=BACKEND.TORCH, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float16))
     loaded = thinker_multimodal_model(reloaded.model).audio_tower.conv1.weight
     torch.testing.assert_close(loaded, expected, rtol=0, atol=0)
 

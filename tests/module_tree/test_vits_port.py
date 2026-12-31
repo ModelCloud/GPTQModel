@@ -8,7 +8,16 @@ from pathlib import Path
 import pytest
 import torch
 
-from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, EagerAttn, GPTQConfig, GPTQModel, HubConfig
+from gptqmodel import (
+    BACKEND,
+    AWQConfig,
+    CalibrationConfig,
+    EagerAttn,
+    GPTQConfig,
+    GPTQModel,
+    HubConfig,
+    PlacementConfig,
+)
 from gptqmodel.models.definitions.vits import VitsQModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.native.auto import NativeForTextToWaveform, NativeTokenizer
@@ -134,7 +143,7 @@ def test_small_packed_waveform_reloads_with_tokenicer(tmp_path, nested_checkpoin
         assert len([key for key in checkpoint.keys() if key.endswith(".qweight")]) == 8
         wake = "posterior_encoder.wavenet.res_skip_layers.0.parametrizations.weight.original1"
         torch.testing.assert_close(checkpoint.get_tensor(wake), dense.state_dict()[wake].to(torch.bfloat16))
-    loaded = GPTQModel.load(saved, device="cpu", hub=HubConfig(offline=True), **options)
+    loaded = GPTQModel.load(saved, placement=PlacementConfig(device="cpu"), hub=HubConfig(offline=True), **options)
     assert type(loaded.tokenizer.tokenizer) is type(tokenizer)
     assert torch.equal(loaded.tokenizer("a b", return_tensors="pt")["input_ids"], tokens["input_ids"])
     with torch.inference_mode(), torch.random.fork_rng():

@@ -209,7 +209,7 @@ def test_public_awq_reload_preserves_nonzero_native_router_bias_after_failure(tm
     # checkpoint/tokenizer fixture, not a mocked model or loader.
     from test_ernie4_5_moe_local_port import checkpoint
 
-    from gptqmodel import BACKEND, DtypeConfig, EagerAttn, GPTQModel
+    from gptqmodel import BACKEND, DtypeConfig, EagerAttn, GPTQModel, PlacementConfig
     from gptqmodel.quantization.config import AWQConfig
 
     source = tmp_path / "source"
@@ -237,7 +237,7 @@ def test_public_awq_reload_preserves_nonzero_native_router_bias_after_failure(tm
     assert len(payloads) == 1
     payload = payloads[0]
     stored = load_file(payload)
-    verified = GPTQModel.load(str(destination), device="cpu", backend=BACKEND.AWQ_TORCH,
+    verified = GPTQModel.load(str(destination), placement=PlacementConfig(device="cpu"), backend=BACKEND.AWQ_TORCH,
                              dtypes=DtypeConfig(compute=dtype), attn=EagerAttn())
     torch.testing.assert_close(verified.model.state_dict()[bias_name], bias, rtol=0, atol=0)
     # ERNIE AWQ folds post_attn_layernorm scales into the routed experts
@@ -252,12 +252,12 @@ def test_public_awq_reload_preserves_nonzero_native_router_bias_after_failure(tm
     save_file(broken, payload, metadata={"format": "pt"})
     default_dtype = torch.get_default_dtype()
     with pytest.raises(RuntimeError, match="missing from checkpoint.*e_score_correction_bias"):
-        GPTQModel.load(str(destination), device="cpu", backend=BACKEND.AWQ_TORCH,
+        GPTQModel.load(str(destination), placement=PlacementConfig(device="cpu"), backend=BACKEND.AWQ_TORCH,
                       dtypes=DtypeConfig(compute=dtype), attn=EagerAttn())
     assert torch.get_default_dtype() == default_dtype
     assert not list(destination.glob("gptqmodel-key-remap-*"))
     save_file(stored, payload, metadata={"format": "pt"})
-    restored = GPTQModel.load(str(destination), device="cpu", backend=BACKEND.AWQ_TORCH,
+    restored = GPTQModel.load(str(destination), placement=PlacementConfig(device="cpu"), backend=BACKEND.AWQ_TORCH,
                              dtypes=DtypeConfig(compute=dtype), attn=EagerAttn())
     assert restored.model.state_dict().keys() == expected.keys()
     for name, value in expected.items():

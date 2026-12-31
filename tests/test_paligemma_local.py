@@ -6,7 +6,7 @@ import pytest
 import torch
 from PIL import Image
 
-from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, DtypeConfig, GPTQConfig, GPTQModel
+from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, DtypeConfig, GPTQConfig, GPTQModel, PlacementConfig
 from gptqmodel.models.ports.paligemma.modeling import PaliGemmaConfig, PaliGemmaForConditionalGeneration
 from gptqmodel.models.ports.paligemma.processing import PaliGemmaProcessor
 from tests.tiny_tokenizer import write_tiny_tokenizer
@@ -66,7 +66,7 @@ def test_quantization_reload(tmp_path, model, method):
     wrapped.quantize(CalibrationConfig(dataset=[data], batch_size=1, min_length=1), backend=BACKEND.TORCH)
     dest = tmp_path / "packed"
     wrapped.save(str(dest))
-    restored = GPTQModel.load(str(dest), backend=BACKEND.TORCH, device="cpu", dtypes=DtypeConfig(compute=torch.bfloat16))
+    restored = GPTQModel.load(str(dest), backend=BACKEND.TORCH, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.bfloat16))
     m = restored.model
     assert torch.isfinite(m(**data).logits).all()
     for block in m.model.language_model.layers:

@@ -9,7 +9,17 @@ import pytest
 import torch
 from PIL import Image
 
-from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, DtypeConfig, EagerAttn, GPTQConfig, GPTQModel, HubConfig
+from gptqmodel import (
+    BACKEND,
+    AWQConfig,
+    CalibrationConfig,
+    DtypeConfig,
+    EagerAttn,
+    GPTQConfig,
+    GPTQModel,
+    HubConfig,
+    PlacementConfig,
+)
 from gptqmodel.models.auto import select_model_definition
 from gptqmodel.models.definitions.beit import BeitFeaturesQModel, BeitQModel, BeitSegmentationQModel
 from gptqmodel.models.local import local_model_loader_for_config
@@ -126,7 +136,7 @@ def test_beit_native_and_packed_masks(tmp_path, method):
             torch.testing.assert_close(
                 checkpoint.get_tensor(name), model.state_dict()[name].bfloat16(), atol=0, rtol=0
             )
-    loaded = GPTQModel.load(packed, device="cpu", hub=HubConfig(offline=True), **options)
+    loaded = GPTQModel.load(packed, placement=PlacementConfig(device="cpu"), hub=HubConfig(offline=True), **options)
     batch = loaded.processor(Image.new("RGB", (74, 45), "orange")).to(dtype=torch.bfloat16)
     with torch.inference_mode():
         output = loaded(**batch)
@@ -205,7 +215,7 @@ def test_masked_beit_reload(tmp_path, method):
         }
         for name in ("beit.embedder.mask_token", "beit.position_bias.relative_position_bias", "lm_head.weight"):
             torch.testing.assert_close(checkpoint.get_tensor(name), model.state_dict()[name].bfloat16(), atol=0, rtol=0)
-    loaded = GPTQModel.load(dst, device="cpu", **options)
+    loaded = GPTQModel.load(dst, placement=PlacementConfig(device="cpu"), **options)
     with torch.inference_mode():
         torch.testing.assert_close(loaded(**rows[0]).logits, wrapped(**rows[0]).logits, atol=0, rtol=0)
 
@@ -262,7 +272,7 @@ def test_beit_features_from_classifier(tmp_path, method):
         assert {name for name in checkpoint.keys() if name.endswith(".qweight")} == {
             f"beit.encoder.layers.{index}.{leaf}.qweight" for index in range(2) for leaf in _TARGETS
         }
-    loaded = GPTQModel.load(dst, device="cpu", **options)
+    loaded = GPTQModel.load(dst, placement=PlacementConfig(device="cpu"), **options)
     with torch.inference_mode():
         expected = wrapped(**rows[0])
         actual = loaded(**rows[0])

@@ -6,7 +6,7 @@ import json
 import pytest
 import torch
 
-from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, DtypeConfig, GPTQConfig, GPTQModel
+from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, DtypeConfig, GPTQConfig, GPTQModel, PlacementConfig
 from gptqmodel.models.definitions.granite_speech_plus import GraniteSpeechPlusQModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.granite_speech_plus.configuration import GraniteSpeechPlusConfig
@@ -96,7 +96,7 @@ def test_plus_projector_reads_ordered_block_inputs(tmp_path, checkpoint):
                 encoder_config={"num_layers": 4, "hidden_dim": 32, **settings},
                 projector_config={"encoder_hidden_size": 32},
             )
-    loaded = GPTQModel.load(str(tmp_path), device="cpu", dtypes=DtypeConfig(compute=torch.float32), backend=BACKEND.TORCH)
+    loaded = GPTQModel.load(str(tmp_path), placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float32), backend=BACKEND.TORCH)
     torch.testing.assert_close(loaded.model(**data).logits, model(**data).logits)
     generated = loaded.generate(**data, max_new_tokens=2)
     torch.testing.assert_close(generated, loaded.generate(**data, max_new_tokens=2, use_cache=False))
@@ -111,7 +111,7 @@ def test_plus_quantization_round_trip(tmp_path, checkpoint, method):
     wrapper.quantize(CalibrationConfig(dataset=[example], batch_size=1, min_length=1), backend=BACKEND.TORCH)
     dest = tmp_path / "packed"
     wrapper.save(str(dest))
-    loaded = GPTQModel.load(str(dest), device="cpu", dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH)
+    loaded = GPTQModel.load(str(dest), placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH)
     prepared = loaded.processor("<|audio|> transcribe this clip", audio=speech())
     torch.testing.assert_close(prepared, example)
     for layer in loaded.model.model.language_model.layers:

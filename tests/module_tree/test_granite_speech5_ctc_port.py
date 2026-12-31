@@ -11,7 +11,16 @@ from tokenizers import Tokenizer
 from tokenizers.models import WordLevel
 from tokenizers.pre_tokenizers import Whitespace
 
-from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, EagerAttn, GPTQConfig, GPTQModel, HubConfig
+from gptqmodel import (
+    BACKEND,
+    AWQConfig,
+    CalibrationConfig,
+    EagerAttn,
+    GPTQConfig,
+    GPTQModel,
+    HubConfig,
+    PlacementConfig,
+)
 from gptqmodel.models.definitions.granite_speech5 import GraniteSpeech5CTCQModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.granite_speech5.checkpoint import normalize_checkpoint
@@ -179,7 +188,7 @@ def test_nested_processor_checkpoint_and_packed_ctc(tmp_path, nested, method):
     wrapper.quantize(CalibrationConfig(dataset=rows, batch_size=1, min_length=1), backend=BACKEND.TORCH)
     packed_path = tmp_path / "packed"
     wrapper.save(packed_path)
-    packed = GPTQModel.load(packed_path, device="cpu", **params)
+    packed = GPTQModel.load(packed_path, placement=PlacementConfig(device="cpu"), **params)
     modules = [module for module in packed.model.modules() if isinstance(module, BaseQuantLinear)]
     assert len(modules) == 32
     batchnorm = packed.model.encoder.layers[0].conv.batchnorm

@@ -5,7 +5,7 @@ import json
 import pytest
 import torch
 
-from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, DtypeConfig, GPTQConfig, GPTQModel
+from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, DtypeConfig, GPTQConfig, GPTQModel, PlacementConfig
 from gptqmodel.models.auto import MODEL_MAP
 from gptqmodel.models.ports.musicgen.composite import (
     MusicgenConfig,
@@ -77,7 +77,7 @@ def test_composite_quantized_reload(tmp_path, model, method):
     wrapped.quantize(CalibrationConfig(dataset=[calibration], batch_size=1), backend=BACKEND.TORCH)
     output = tmp_path / "packed"
     wrapped.save(str(output))
-    loaded = GPTQModel.load(str(output), backend=BACKEND.TORCH, device="cpu", dtypes=DtypeConfig(compute=torch.bfloat16))
+    loaded = GPTQModel.load(str(output), backend=BACKEND.TORCH, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.bfloat16))
     for block in loaded.model.decoder.model.decoder.layers:
         assert sum(hasattr(module, "qweight") for module in block.modules()) == (6 if model.melody else 10)
     assert loaded.model(**calibration).logits.isfinite().all()

@@ -10,7 +10,7 @@ import torch
 import torch.nn.functional as F
 from huggingface_hub import snapshot_download
 
-from gptqmodel import CalibrationConfig, DtypeConfig, GPTQModel, LLVQConfig
+from gptqmodel import CalibrationConfig, DtypeConfig, GPTQModel, LLVQConfig, PlacementConfig
 from gptqmodel.nn_modules.qlinear.llvq_torch import LLVQLinear
 
 
@@ -72,7 +72,7 @@ def test_pretrained_llvq_perplexity_and_generation(tmp_path, record_property):
     assert expected.shape[1] > prompt.shape[1]
     packed_loss = _mean_token_loss(wrapper.model.eval(), sequences)
     wrapper.save(str(tmp_path / "packed"))
-    restored = GPTQModel.load(str(tmp_path / "packed"), device="cpu", dtypes=DtypeConfig(compute=torch.float32))
+    restored = GPTQModel.load(str(tmp_path / "packed"), placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float32))
     assert sum(isinstance(m, LLVQLinear) for m in restored.model.modules()) == count
     with torch.inference_mode():
         torch.testing.assert_close(restored.model.generate(**kwargs), expected, rtol=0, atol=0)

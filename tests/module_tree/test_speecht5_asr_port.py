@@ -17,6 +17,7 @@ from gptqmodel import (
     GPTQModel,
     HubConfig,
     ModelConfig,
+    PlacementConfig,
     SDPAttn,
 )
 from gptqmodel.models.definitions.speecht5 import SpeechT5QModel
@@ -203,7 +204,7 @@ def test_quantized_asr_round_trip(tmp_path, checkpoint, method):
     wrapper.quantize(CalibrationConfig(dataset=[row], batch_size=1, min_length=1), backend=BACKEND.TORCH)
     saved = tmp_path / "packed"
     wrapper.save(saved)
-    loaded = GPTQModel.load(saved, device="cpu", hub=HubConfig(offline=True), **options)
+    loaded = GPTQModel.load(saved, placement=PlacementConfig(device="cpu"), hub=HubConfig(offline=True), **options)
     model = loaded.model
     assert model.get_input_embeddings().weight is model.get_output_embeddings().weight
     for layer in model.get_decoder().layers:

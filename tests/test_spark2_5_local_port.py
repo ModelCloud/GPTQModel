@@ -265,7 +265,7 @@ def hostile_checkpoint(path):
 
 @pytest.mark.parametrize("trust,bypass", [(False, None), (True, "1")])
 def test_public_hostile_load_real_tokenizer_generation_policy_and_two_reloads(tmp_path, monkeypatch, trust, bypass):
-    from gptqmodel import DtypeConfig, EagerAttn, GPTQModel, RemoteCodeConfig
+    from gptqmodel import DtypeConfig, EagerAttn, GPTQModel, PlacementConfig, RemoteCodeConfig
 
     if bypass is None:
         monkeypatch.delenv("GPTQ_BYPASS_SAFETY_CHECKS", raising=False)
@@ -284,7 +284,7 @@ def test_public_hostile_load_real_tokenizer_generation_policy_and_two_reloads(tm
         expected = model(ids, use_cache=False).logits
     for cycle in range(3):
         loaded = GPTQModel.load(
-            str(tmp_path), device="cpu", dtypes=DtypeConfig(compute=torch.float32), remote=RemoteCodeConfig(model=trust, tokenizer=trust), attn=EagerAttn()
+            str(tmp_path), placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float32), remote=RemoteCodeConfig(model=trust, tokenizer=trust), attn=EagerAttn()
         )
         assert isinstance(loaded, Spark2_5QModel)
         assert type(loaded.model) is Spark2_5ForCausalLM
@@ -372,7 +372,7 @@ def test_failed_forward_then_retry_inputs_embeds_and_independent_cache_ownership
 @pytest.mark.parametrize("gate,bias,kv_heads", [(True, False, 1), (True, True, 2), (False, False, 4)])
 @pytest.mark.parametrize("offload", [False, True])
 def test_real_public_awq_scaled_all_linears_and_two_exact_reloads(tmp_path, gate, bias, kv_heads, offload):
-    from gptqmodel import BACKEND, DtypeConfig, GPTQModel
+    from gptqmodel import BACKEND, DtypeConfig, GPTQModel, PlacementConfig
     from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
     from gptqmodel.quantization.config import AWQConfig, CalibrationConfig
 
@@ -435,7 +435,7 @@ def test_real_public_awq_scaled_all_linears_and_two_exact_reloads(tmp_path, gate
         destination = tmp_path / f"packed{cycle}"
         loaded.save(str(destination))
         assert list(destination.glob("*.safetensors")) and not list(destination.glob("*.bin"))
-        loaded = GPTQModel.load(str(destination), backend=BACKEND.TORCH, device="cpu", dtypes=DtypeConfig(compute=torch.float16))
+        loaded = GPTQModel.load(str(destination), backend=BACKEND.TORCH, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float16))
         assert {
             name for name, module in loaded.model.named_modules() if isinstance(module, AwqTorchLinear)
         } == expected

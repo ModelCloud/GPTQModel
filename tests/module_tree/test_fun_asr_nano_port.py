@@ -12,7 +12,16 @@ from tokenizers import AddedToken, Tokenizer
 from tokenizers.models import WordLevel
 from tokenizers.pre_tokenizers import Whitespace
 
-from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, EagerAttn, GPTQConfig, GPTQModel, HubConfig
+from gptqmodel import (
+    BACKEND,
+    AWQConfig,
+    CalibrationConfig,
+    EagerAttn,
+    GPTQConfig,
+    GPTQModel,
+    HubConfig,
+    PlacementConfig,
+)
 from gptqmodel.models.definitions.fun_asr_nano import FunAsrNanoQModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.fun_asr_nano.checkpoint import checkpoint_key
@@ -258,7 +267,7 @@ def test_nested_assets_and_packed_decoder_round_trip(tmp_path, nested_checkpoint
     report = inspect_checkpoint(path)
     assert report.model_type == "fun_asr_nano"
     assert report.packed_projections == 14
-    packed = GPTQModel.load(path, device="cpu", hub=HubConfig(offline=True), **args)
+    packed = GPTQModel.load(path, placement=PlacementConfig(device="cpu"), hub=HubConfig(offline=True), **args)
     assert packed.model.lm_head.weight is packed.model.get_input_embeddings().weight
     leaves = {name for name, module in packed.model.named_modules() if isinstance(module, BaseQuantLinear)}
     assert leaves == {f"model.language_model.layers.{layer}.{leaf}" for layer in range(2) for leaf in PROJECTIONS}

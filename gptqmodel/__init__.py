@@ -581,6 +581,7 @@ from .utils import BACKEND, PROFILE
 from .utils.engram import EngramConfig
 from .utils.kernel import KernelConfig  # noqa: F401
 from .utils.leapquant import LeapQuantConfig
+from .utils.load_policy import BatchingConfig, PlacementConfig, ServeConfig
 from .utils.p2p import P2PConfig
 from .utils.sealkv import KVBitsConfig, SealKVConfig
 from .utils.turboquant import TurboQuantConfig

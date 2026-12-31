@@ -9,7 +9,17 @@ import pytest
 import torch
 from tokenizers import Tokenizer, models
 
-from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, DtypeConfig, EagerAttn, GPTQConfig, GPTQModel, HubConfig
+from gptqmodel import (
+    BACKEND,
+    AWQConfig,
+    CalibrationConfig,
+    DtypeConfig,
+    EagerAttn,
+    GPTQConfig,
+    GPTQModel,
+    HubConfig,
+    PlacementConfig,
+)
 from gptqmodel.models.definitions.siglip import checkpoint_key
 from gptqmodel.models.ports.native.siglip2.configuration_siglip2 import Siglip2Config
 from gptqmodel.models.ports.native.siglip2.modeling_siglip2 import Siglip2Model
@@ -62,7 +72,7 @@ def test_siglip2_naflex_reload(tmp_path, recipe):
                  "pixel_attention_mask": (torch.arange(16)[None] < h*w).long()} for h, w in [(3, 5), (4, 3)]]
     working.quantize(CalibrationConfig(dataset=rows, batch_size=1, min_length=1), backend=BACKEND.TORCH)
     working.save(tmp_path / "packed")
-    packed = GPTQModel.load(tmp_path / "packed", device="cpu", **options)
+    packed = GPTQModel.load(tmp_path / "packed", placement=PlacementConfig(device="cpu"), **options)
     assert packed.processor(text=["a"], return_tensors="pt").input_ids[0, -1].item() == 0
     targets = {name for name, module in packed.model.named_modules() if isinstance(module, BaseQuantLinear)}
     assert targets == {"vision_model.encoder.layers.0." + leaf for leaf in

@@ -102,13 +102,13 @@ def _run(mode, root, device):
 
         model = load_checkpoint(root / "packed", device=device, dtype=torch.float16)
     else:
-        from gptqmodel import BACKEND, DtypeConfig, EagerAttn, GPTQModel
+        from gptqmodel import BACKEND, DtypeConfig, EagerAttn, GPTQModel, PlacementConfig
         from gptqmodel.nn_modules.qlinear import BaseQuantLinear
 
         model = GPTQModel.load(
             str(root / "packed"),
             backend=BACKEND.TORCH,
-            device=device,
+            placement=PlacementConfig(device=device),
             dtypes=DtypeConfig(compute=torch.float16),
             attn=EagerAttn(),
         ).model.eval()

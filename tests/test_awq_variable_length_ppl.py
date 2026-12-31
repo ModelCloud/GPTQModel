@@ -22,7 +22,7 @@ from pathlib import Path
 import pytest
 import torch
 
-from gptqmodel import CalibrationConfig, DtypeConfig, GPTQModel, Tokenizer
+from gptqmodel import CalibrationConfig, DtypeConfig, GPTQModel, PlacementConfig, Tokenizer
 from gptqmodel.nn_modules.qlinear import BaseQuantLinear
 from gptqmodel.quantization import FORMAT, METHOD
 from gptqmodel.quantization.config import QuantizeConfig, RTNConfig
@@ -117,7 +117,7 @@ def _quantize_and_measure(model_path, quantize_config, calibration, chunks, tmp_
     del model
     torch.cuda.empty_cache()
 
-    reloaded = GPTQModel.load(str(save_path), device="cuda:0", dtypes=DtypeConfig(compute=torch.float16))
+    reloaded = GPTQModel.load(str(save_path), placement=PlacementConfig(device="cuda:0"), dtypes=DtypeConfig(compute=torch.float16))
     ppl = _perplexity(reloaded.model, chunks, device)
     del reloaded
     torch.cuda.empty_cache()
@@ -207,7 +207,7 @@ def test_awq_quantize_with_batch_size_greater_than_one(tmp_path):
         del model
         torch.cuda.empty_cache()
 
-    reloaded = GPTQModel.load(str(save_path), device="cuda:0", dtypes=DtypeConfig(compute=torch.float16))
+    reloaded = GPTQModel.load(str(save_path), placement=PlacementConfig(device="cuda:0"), dtypes=DtypeConfig(compute=torch.float16))
     try:
         ppl = _perplexity(reloaded.model, chunks, device=torch.device("cuda:0"))
     finally:

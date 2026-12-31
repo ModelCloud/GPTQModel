@@ -419,7 +419,7 @@ def test_owned_hymba_public_awq_scale_search_quantizes_and_reloads(tmp_path, mon
     from tokenizers.models import WordLevel
     from transformers import PreTrainedTokenizerFast
 
-    from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel
+    from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, PlacementConfig
     from gptqmodel.looper import awq_processor
     from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
     from gptqmodel.quantization.config import AWQConfig
@@ -455,7 +455,7 @@ def test_owned_hymba_public_awq_scale_search_quantizes_and_reloads(tmp_path, mon
     assert torch.isfinite(expected).all()
     saved = tmp_path / "quantized"
     wrapper.save(str(saved))
-    reloaded = GPTQModel.load(str(saved), backend=BACKEND.TORCH, device="cpu", dtypes=DtypeConfig(compute=torch.float16))
+    reloaded = GPTQModel.load(str(saved), backend=BACKEND.TORCH, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float16))
     assert sum(isinstance(module, AwqTorchLinear) for module in reloaded.model.modules()) == quantized
     with torch.inference_mode():
         torch.testing.assert_close(reloaded.model(**calibration[0], use_cache=False).logits, expected,

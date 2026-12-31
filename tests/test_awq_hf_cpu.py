@@ -15,7 +15,7 @@ from huggingface_hub.errors import LocalEntryNotFoundError, OfflineModeIsEnabled
 from torch.nn import functional as F
 from transformers import AutoModelForCausalLM, AutoTokenizer
 
-from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, EagerAttn, GPTQModel, RemoteCodeConfig
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, EagerAttn, GPTQModel, PlacementConfig, RemoteCodeConfig
 from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
 from gptqmodel.quantization.config import AWQConfig
 
@@ -132,7 +132,7 @@ def test_real_checkpoint_awq_cpu_roundtrip(repo, revision, expected_linears, tmp
         del packed, model
         gc.collect()
         restored = GPTQModel.load(
-            str(destination), device="cpu", backend=BACKEND.AWQ_TORCH,
+            str(destination), placement=PlacementConfig(device="cpu"), backend=BACKEND.AWQ_TORCH,
             dtypes=DtypeConfig(compute=torch.float16), attn=EagerAttn(),
         )
         with torch.inference_mode():

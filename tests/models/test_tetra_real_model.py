@@ -29,6 +29,7 @@ from gptqmodel import (
     GPTQModel,
     HubConfig,
     LLVQConfig,
+    PlacementConfig,
     SinkTokenPolicy,
 )
 from gptqmodel.nn_modules.qlinear.tetra_torch import TetraLinear
@@ -199,7 +200,7 @@ def test_qwen_tetra_real_model_roundtrip(tmp_path):
     model = GPTQModel.load(
         model_id,
         quant=qcfg,
-        device="cuda",
+        placement=PlacementConfig(device="cuda"),
         dtypes=DtypeConfig(compute=torch.bfloat16),
         **load_kwargs,
     )

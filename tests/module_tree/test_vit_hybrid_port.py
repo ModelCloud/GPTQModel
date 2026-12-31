@@ -19,6 +19,7 @@ from gptqmodel import (
     GPTQConfig,
     GPTQModel,
     HubConfig,
+    PlacementConfig,
     SDPAttn,
 )
 from gptqmodel.models.definitions.vit_hybrid import ViTHybridFeaturesQModel, ViTHybridQModel
@@ -130,7 +131,7 @@ def test_vit_hybrid_nested_quantization(tmp_path, recipe, features):
     options = {"backend": BACKEND.TORCH, "attn": attn, "dtypes": DtypeConfig(compute=torch.bfloat16)}
     if features and recipe is GPTQConfig:
         with pytest.raises(ValueError, match="vit-hybrid does not support"):
-            GPTQModel.load(source, attn=Flash2Attn(), device="cpu", hub=HubConfig(offline=True))
+            GPTQModel.load(source, attn=Flash2Attn(), placement=PlacementConfig(device="cpu"), hub=HubConfig(offline=True))
     quant = recipe(bits=4, group_size=16, device="cpu", fallback=None)
     wrapped = GPTQModel.load(tmp_path, quant=quant, hub=HubConfig(subfolder="nested", offline=True), **options)
     definition = ViTHybridFeaturesQModel if features else ViTHybridQModel
@@ -149,7 +150,7 @@ def test_vit_hybrid_nested_quantization(tmp_path, recipe, features):
         for key, value in dense.state_dict().items():
             if key.removesuffix(".weight") not in paths:
                 torch.testing.assert_close(tensors.get_tensor(key), value, atol=0, rtol=0)
-    packed = GPTQModel.load(dest, device="cpu", hub=HubConfig(offline=True), **options)
+    packed = GPTQModel.load(dest, placement=PlacementConfig(device="cpu"), hub=HubConfig(offline=True), **options)
     assert type(packed) is definition
     inputs = packed.processor(images[-1], return_tensors="pt")
     assert inputs.pixel_values.shape == (1, 3, 32, 32)

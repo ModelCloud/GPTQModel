@@ -25,7 +25,7 @@ import torch
 from transformers import PreTrainedTokenizerFast
 from transformers.models.qwen2.modeling_qwen2 import Qwen2Config, Qwen2ForCausalLM
 
-from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
+from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, PlacementConfig
 from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
 from gptqmodel.quantization.config import AWQConfig, GSQConfig
 from gptqmodel.quantization.gsq_scalar import refine_affine_scalar
@@ -170,7 +170,7 @@ def test_tiny_awq_gsq_quantizes_and_reloads(tmp_path: Path):
     assert all(row.get("module") for row in model.quant_log)
 
     model.save(quantized_dir)
-    reloaded = GPTQModel.load(str(quantized_dir), backend=BACKEND.TORCH, device="cpu")
+    reloaded = GPTQModel.load(str(quantized_dir), backend=BACKEND.TORCH, placement=PlacementConfig(device="cpu"))
     quantized = {
         name: module
         for name, module in reloaded.named_modules()

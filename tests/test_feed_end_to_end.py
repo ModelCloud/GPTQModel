@@ -15,7 +15,7 @@ from tokenizers.models import WordLevel
 from tokenizers.pre_tokenizers import Whitespace
 from tokenizers.trainers import WordLevelTrainer
 
-from gptqmodel import BACKEND, CheckpointConfig, GPTQModel, QuantizeConfig
+from gptqmodel import BACKEND, CheckpointConfig, GPTQModel, PlacementConfig, QuantizeConfig
 from gptqmodel.models.ports.native.gpt_oss.configuration_gpt_oss import GptOssConfig
 from gptqmodel.models.ports.native.gpt_oss.modeling_gpt_oss import GptOssForCausalLM
 from gptqmodel.models.ports.native.llama.configuration_llama import LlamaConfig
@@ -168,7 +168,7 @@ def test_feed_tiny_qwen3_moe_end_to_end(tmp_path: Path):
 
     saved = tmp_path / "feed"
     fed.save(str(saved))
-    reloaded = GPTQModel.load(str(saved), backend=BACKEND.TORCH, device="cpu")
+    reloaded = GPTQModel.load(str(saved), backend=BACKEND.TORCH, placement=PlacementConfig(device="cpu"))
     assert reloaded.quantize_config.feed == FeedConfig(tau=None, chunk_rows=8, reject_target_miss=False)
     assert reloaded.quantize_config.is_quantized_by_feed()
 

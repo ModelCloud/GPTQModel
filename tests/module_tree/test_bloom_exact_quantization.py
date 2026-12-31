@@ -4,7 +4,7 @@
 import pytest
 import torch
 
-from gptqmodel import BACKEND, DtypeConfig, GPTQModel
+from gptqmodel import BACKEND, DtypeConfig, GPTQModel, PlacementConfig
 from gptqmodel.models.ports.native.bloom.configuration_bloom import BloomConfig
 from gptqmodel.models.ports.native.bloom.modeling_bloom import BloomForCausalLM
 from gptqmodel.nn_modules.qlinear.torch import TorchLinear
@@ -47,7 +47,7 @@ def test_bloom_tensor_parallel_partial_sums_have_explicit_plan_and_roundtrip(tmp
     assert torch.isfinite(expected).all()
     output = tmp_path / "packed"
     model.save(str(output))
-    reloaded = GPTQModel.load(str(output), backend=BACKEND.TORCH, device="cpu", dtypes=DtypeConfig(compute=torch.float16))
+    reloaded = GPTQModel.load(str(output), backend=BACKEND.TORCH, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float16))
     with torch.inference_mode():
         actual = reloaded.model(**row, use_cache=False).logits
     torch.testing.assert_close(actual, expected, atol=1e-3, rtol=1e-3)

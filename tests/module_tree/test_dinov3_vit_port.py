@@ -17,6 +17,7 @@ from gptqmodel import (
     GPTQConfig,
     GPTQModel,
     HubConfig,
+    PlacementConfig,
     SDPAttn,
 )
 from gptqmodel.models.definitions.dinov3_vit import DINOv3ViTQModel
@@ -123,7 +124,7 @@ def test_calibration_save_and_reload_preserve_dense_image_owners(tiny_release, t
         for key, weight in dense.state_dict().items():
             if key.removesuffix(".weight") not in paths:
                 torch.testing.assert_close(tensors.get_tensor(key), weight, rtol=0, atol=0)
-    packed = GPTQModel.load(dest, device="cpu", **opts)
+    packed = GPTQModel.load(dest, placement=PlacementConfig(device="cpu"), **opts)
     assert packed.processor.image_processor.size == {"height": 56, "width": 56}
     held_out = Image.new("RGB", (92, 61), (15, 216, 143))
     with torch.inference_mode():

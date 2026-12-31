@@ -976,7 +976,7 @@ def test_g2ptq_checkpoint_round_trips_through_save_and_reload(tmp_path):
         pytest.skip("G2PTQ end-to-end requires a CUDA device")
 
     from gptqmodel import BACKEND as RUNTIME_BACKEND
-    from gptqmodel import CalibrationConfig, DtypeConfig, GPTQModel
+    from gptqmodel import CalibrationConfig, DtypeConfig, GPTQModel, PlacementConfig
 
     source = tmp_path / "source"
     source.mkdir()
@@ -1006,7 +1006,7 @@ def test_g2ptq_checkpoint_round_trips_through_save_and_reload(tmp_path):
     assert not list(packed.glob("*.bin"))
 
     restored = GPTQModel.load(
-        str(packed), backend=RUNTIME_BACKEND.GPTQ_TORCH, device="cuda:0",
+        str(packed), backend=RUNTIME_BACKEND.GPTQ_TORCH, placement=PlacementConfig(device="cuda:0"),
         dtypes=DtypeConfig(compute=torch.bfloat16),
     )
     restored.model.to("cuda:0")
@@ -1023,7 +1023,7 @@ def test_g2ptq_checkpoint_round_trips_through_save_and_reload(tmp_path):
 
     # The default backend may pick a different kernel than the one used for the
     # reference pass, so allow kernel-level bf16 drift but no gross corruption.
-    default = GPTQModel.load(str(packed), device="cuda:0", dtypes=DtypeConfig(compute=torch.bfloat16))
+    default = GPTQModel.load(str(packed), placement=PlacementConfig(device="cuda:0"), dtypes=DtypeConfig(compute=torch.bfloat16))
     default.model.to("cuda:0")
     with torch.inference_mode():
         default_logits = default.model(input_ids=inputs, use_cache=False).logits.float()

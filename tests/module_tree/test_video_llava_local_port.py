@@ -7,7 +7,16 @@ import numpy as np
 import pytest
 import torch
 
-from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, DtypeConfig, GPTQConfig, GPTQModel, ModelConfig
+from gptqmodel import (
+    BACKEND,
+    AWQConfig,
+    CalibrationConfig,
+    DtypeConfig,
+    GPTQConfig,
+    GPTQModel,
+    ModelConfig,
+    PlacementConfig,
+)
 from gptqmodel.models.definitions.video_llava import VideoLlavaQModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.runtime import TokenizersBackend
@@ -86,7 +95,7 @@ def media_prompt():
 
 @torch.no_grad()
 def test_mixed_slots_match_separate_towers_and_keep_per_frame_class_tokens(tmp_path, checkpoint):
-    wrapped = GPTQModel.load(tmp_path, device="cpu", dtypes=DtypeConfig(compute=torch.float32), backend=BACKEND.TORCH)
+    wrapped = GPTQModel.load(tmp_path, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float32), backend=BACKEND.TORCH)
     assert isinstance(wrapped, VideoLlavaQModel)
     batch = wrapped.processor(**media_prompt())
     model = wrapped.model
@@ -124,7 +133,7 @@ def test_packed_mixed_media_processor_round_trip(tmp_path, checkpoint, method):
     wrapper.quantize(CalibrationConfig(dataset=[calibration], batch_size=1, min_length=1), backend=BACKEND.TORCH)
     dest = tmp_path / "packed"
     wrapper.save(dst=dest)
-    reloaded = GPTQModel.load(src=dest, device="cpu", dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH)
+    reloaded = GPTQModel.load(src=dest, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH)
     data = reloaded.processor(**media_prompt())
     for name, value in calibration.items():
         torch.testing.assert_close(data[name], value)

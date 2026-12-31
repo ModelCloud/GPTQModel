@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 import torch
 
-from gptqmodel import AWQConfig, CalibrationConfig, EagerAttn, GPTQConfig, GPTQModel, HubConfig
+from gptqmodel import AWQConfig, CalibrationConfig, EagerAttn, GPTQConfig, GPTQModel, HubConfig, PlacementConfig
 from gptqmodel.models.definitions.switch_transformers import SwitchTransformersQModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.switch_transformers.checkpoint import checkpoint_key
@@ -135,7 +135,7 @@ def test_switch_native_experts_pack_and_reload(tmp_path, method):
     wrapper.quantize(CalibrationConfig(dataset=rows, batch_size=1, min_length=1), backend=BACKEND.TORCH)
     destination = tmp_path / "packed"
     wrapper.save(destination)
-    restored = GPTQModel.load(destination, device="cpu", hub=HubConfig(offline=True), **options)
+    restored = GPTQModel.load(destination, placement=PlacementConfig(device="cpu"), hub=HubConfig(offline=True), **options)
     assert restored.model.lm_head.weight is restored.model.encoder.token_embedding.weight
     expected = {f"decoder.layers.{layer}.{leaf}" for layer in range(2) for leaf in ATTN}
     expected |= {"decoder.layers.0.mlp.up", "decoder.layers.0.mlp.down"}

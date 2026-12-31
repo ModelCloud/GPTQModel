@@ -24,7 +24,7 @@ from test_resave_preserves_checkpoint_dtypes_4379 import (
     _tiny_source,
 )
 
-from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
+from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, PlacementConfig
 from gptqmodel.models._const import DEVICE
 from gptqmodel.nn_modules.qlinear._fused_train_state import checkpoint_layout_tensor
 from gptqmodel.nn_modules.qlinear.torch_aten_kernel import TorchAtenLinear
@@ -84,7 +84,7 @@ def test_resave_preserves_dense_parameter_dtype_and_payload(tmp_path):
     before = _shard_tensors(quantized)
     assert before[KEY][0] is torch.float16
 
-    loaded = GPTQModel.load(str(quantized), backend=BACKEND.TORCH, device="cpu")
+    loaded = GPTQModel.load(str(quantized), backend=BACKEND.TORCH, placement=PlacementConfig(device="cpu"))
     # A normal load still casts dense Parameters to the requested model dtype.
     # The export shell must not copy that runtime slot: it rereads the
     # checkpoint tensor instead.
@@ -101,7 +101,7 @@ def test_resave_preserves_dense_parameter_dtype_and_payload(tmp_path):
     assert torch.equal(after[KEY][1], before[KEY][1]), KEY
 
     # The re-saved artifact must remain loadable.
-    GPTQModel.load(str(resaved), backend=BACKEND.TORCH, device="cpu")
+    GPTQModel.load(str(resaved), backend=BACKEND.TORCH, placement=PlacementConfig(device="cpu"))
 
 
 def _aten_available() -> bool:

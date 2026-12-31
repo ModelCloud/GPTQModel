@@ -6,7 +6,7 @@ import pytest
 import torch
 from PIL import Image
 
-from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, DtypeConfig, GPTQConfig, GPTQModel
+from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, DtypeConfig, GPTQConfig, GPTQModel, PlacementConfig
 from gptqmodel.models.ports.llava_next.modeling import LlavaNextConfig, LlavaNextForConditionalGeneration
 from gptqmodel.models.ports.llava_next.processing import LlavaNextProcessor
 from gptqmodel.models.ports.runtime import TokenizersBackend
@@ -85,7 +85,7 @@ def test_image_quantization_reload(tmp_path, checkpoint, method):
     wrapper.quantize(CalibrationConfig(dataset=[data], batch_size=1, min_length=1), backend=BACKEND.TORCH)
     dest = tmp_path / "packed"
     wrapper.save(str(dest))
-    loaded = GPTQModel.load(str(dest), device="cpu", dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH)
+    loaded = GPTQModel.load(str(dest), placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH)
     prepared = loaded.processor("<image> describe picture", images=Image.new("RGB", (39, 15), "orange"))
     torch.testing.assert_close(prepared, data)
     for layer in loaded.model.model.language_model.layers:

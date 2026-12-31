@@ -122,7 +122,7 @@ def test_full_size_meta_state_inventory(tmp_path, family):
 @pytest.mark.parametrize("family", MODEL_TYPES)
 @pytest.mark.parametrize("quantizer", ["awq", "gptq"])
 def test_pack_declared_linears_and_reload(tmp_path, family, quantizer):
-    from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel
+    from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, PlacementConfig
     from gptqmodel.nn_modules.qlinear import BaseQuantLinear
     from gptqmodel.quantization.config import AWQConfig, GPTQConfig
 
@@ -165,6 +165,6 @@ def test_pack_declared_linears_and_reload(tmp_path, family, quantizer):
         assert result.isfinite().all()
         wrapper.save(str(tmp_path / "packed"))
         reloaded = GPTQModel.load(
-            str(tmp_path / "packed"), backend=backend, device="cpu", dtypes=DtypeConfig(compute=torch.float16)
+            str(tmp_path / "packed"), backend=backend, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float16)
         )
         torch.testing.assert_close(reloaded.model(ids, use_cache=False).logits, result, rtol=0, atol=0)

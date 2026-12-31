@@ -12,7 +12,7 @@ from safetensors import safe_open
 from tokenizers import Tokenizer, models, pre_tokenizers
 
 import gptqmodel.nn_modules.qlinear.nvfp4 as nvfp4_module
-from gptqmodel import CalibrationConfig, DtypeConfig, GPTQModel
+from gptqmodel import CalibrationConfig, DtypeConfig, GPTQModel, PlacementConfig
 from gptqmodel.models.ports.native.llama.configuration_llama import LlamaConfig
 from gptqmodel.models.ports.native.llama.modeling_llama import LlamaForCausalLM
 from gptqmodel.models.ports.runtime import TokenizersBackend
@@ -121,7 +121,7 @@ def test_nvfp4_quantize_save_reload(tmp_path, device):
         assert metadata["nvfp4_bits"] == "4"
         assert metadata["nvfp4_block_size"] == "16"
 
-    loaded = GPTQModel.load(str(saved), device=device, dtypes=DtypeConfig(compute=torch.bfloat16))
+    loaded = GPTQModel.load(str(saved), placement=PlacementConfig(device=device), dtypes=DtypeConfig(compute=torch.bfloat16))
     restored = [
         (name, module)
         for name, module in loaded.model.named_modules()
@@ -333,7 +333,7 @@ def test_nvfp4_fused_forward_matches_the_portable_path(tmp_path, monkeypatch):
     qcfg = QuantizeConfig(
         method="nvfp4", bits=4, group_size=16, desc_act=False, offload_to_disk=False
     )
-    model = GPTQModel.load(str(source), quant=qcfg, device="cuda", dtypes=DtypeConfig(compute=torch.bfloat16))
+    model = GPTQModel.load(str(source), quant=qcfg, placement=PlacementConfig(device="cuda"), dtypes=DtypeConfig(compute=torch.bfloat16))
     calibration = [
         "A short calibration sentence about a fox. A short calibration sentence about a fox.",
         "Another sentence about the moon. Another sentence about the moon.",

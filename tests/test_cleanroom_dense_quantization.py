@@ -6,7 +6,7 @@ from test_llama_local_port import save_tokenizer
 from transformers import AutoConfig, AutoModelForCausalLM
 from transformers.pytorch_utils import Conv1D
 
-from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, EagerAttn, GPTQModel
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, EagerAttn, GPTQModel, PlacementConfig
 from gptqmodel.models.auto import MODEL_MAP
 from gptqmodel.nn_modules.qlinear import BaseQuantLinear
 from gptqmodel.quantization.config import AWQConfig, GPTQConfig
@@ -55,7 +55,7 @@ def test_public_dense_quantize_pack_reload(family, recipe, tmp_path):
         before = wrapper.model(ids, use_cache=False).logits
     assert torch.isfinite(before).all()
     wrapper.save(str(tmp_path / "packed"))
-    restored = GPTQModel.load(str(tmp_path / "packed"), backend=BACKEND.TORCH, device="cpu",
+    restored = GPTQModel.load(str(tmp_path / "packed"), backend=BACKEND.TORCH, placement=PlacementConfig(device="cpu"),
                               dtypes=DtypeConfig(compute=torch.float16), attn=EagerAttn())
     with torch.inference_mode():
         after = restored.model(ids, use_cache=False).logits

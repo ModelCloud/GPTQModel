@@ -11,7 +11,7 @@ from PIL import Image
 from safetensors.torch import save_file
 from tokenizers import Tokenizer, models, pre_tokenizers
 
-from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, DtypeConfig, GPTQConfig, GPTQModel
+from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, DtypeConfig, GPTQConfig, GPTQModel, PlacementConfig
 from gptqmodel.models.definitions.idefics import IdeficsQModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.idefics.configuration import IdeficsConfig
@@ -242,7 +242,7 @@ def test_pack_and_reload_dense_gates(checkpoint, tmp_path, quantizer):
     wrapper.quantize(CalibrationConfig(dataset=[dict(inputs)], batch_size=1, min_length=1), backend=BACKEND.TORCH)
     path = tmp_path / "packed"
     wrapper.save(path)
-    packed = GPTQModel.load(path, device="cpu", backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.bfloat16))
+    packed = GPTQModel.load(path, placement=PlacementConfig(device="cpu"), backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.bfloat16))
     assert packed.processor.tokenizer.convert_tokens_to_ids("<image>") == 33
     for layer in packed.model.model.layers:
         assert {name for name, module in layer.named_modules() if hasattr(module, "qweight")} == PACKED

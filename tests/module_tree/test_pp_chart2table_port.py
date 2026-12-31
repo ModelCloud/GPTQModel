@@ -10,7 +10,16 @@ import torch
 from PIL import Image, ImageDraw
 from tokenizers import Tokenizer
 
-from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, DtypeConfig, GPTQConfig, GPTQModel, HubConfig
+from gptqmodel import (
+    BACKEND,
+    AWQConfig,
+    CalibrationConfig,
+    DtypeConfig,
+    GPTQConfig,
+    GPTQModel,
+    HubConfig,
+    PlacementConfig,
+)
 from gptqmodel.models.definitions.pp_chart2table import PPChart2TableQModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.native.auto import NativeProcessor
@@ -153,7 +162,7 @@ def test_nested_chart_assets_and_bfloat16_public_forward(tmp_path):
     folder = "variants/chart"
     selected = tmp_path / folder
     _fixture(selected)
-    wrapper = GPTQModel.load(tmp_path, hub=HubConfig(subfolder=folder, offline=True), device="cpu", dtypes=DtypeConfig(compute=torch.bfloat16),
+    wrapper = GPTQModel.load(tmp_path, hub=HubConfig(subfolder=folder, offline=True), placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.bfloat16),
                              backend=BACKEND.TORCH, )
     processor = wrapper.processor
     assert isinstance(processor, PPChart2TableProcessor)
@@ -195,7 +204,7 @@ def test_chart_quantize_save_reload_public_inference(tmp_path, method):
     wrapper.quantize(CalibrationConfig(dataset=rows, min_length=1), backend=BACKEND.TORCH)
     output = tmp_path / "packed"
     wrapper.save(output)
-    model = GPTQModel.load(output, device="cpu", dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH, hub=HubConfig(offline=True))
+    model = GPTQModel.load(output, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH, hub=HubConfig(offline=True))
     parts = ("self_attn.q", "self_attn.k", "self_attn.v", "self_attn.out", "mlp.gate", "mlp.up", "mlp.down")
     names = {f"model.language_model.layers.{index}.{part}" for index in range(2) for part in parts}
     assert {name for name, module in model.model.named_modules() if isinstance(module, BaseQuantLinear)} == names

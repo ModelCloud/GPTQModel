@@ -63,13 +63,13 @@ def _generation_reference(model, prompt, count, *, language, prefix_langs=None):
 ))])
 @torch.inference_mode()
 def test_xlm_packed_languages_cache_and_mask_generation(xlm_checkpoint, device):
-    from gptqmodel import BACKEND, DtypeConfig, GPTQModel
+    from gptqmodel import BACKEND, DtypeConfig, GPTQModel, PlacementConfig
     from gptqmodel_torch import load_checkpoint
     from gptqmodel_torch.checkpoint import checkpoint_tensors
 
     source, packed = xlm_checkpoint
     model = load_checkpoint(packed, device=device)
-    ref = GPTQModel.load(str(packed), backend=BACKEND.TORCH, device=device, dtypes=DtypeConfig(compute=torch.float16)).model.eval()
+    ref = GPTQModel.load(str(packed), backend=BACKEND.TORCH, placement=PlacementConfig(device=device), dtypes=DtypeConfig(compute=torch.float16)).model.eval()
     src, dst = dict(checkpoint_tensors(source)), dict(checkpoint_tensors(packed))
     assert sum(name.endswith(".qweight") for name in dst) == 12
     for name in ("transformer.position_embeddings.weight", "transformer.lang_embeddings.weight"):

@@ -103,7 +103,7 @@ def _quantize(model_dir: Path, output_dir: Path, astro, calibration):
 def test_astro_model_quantize_save_reload_inference(tmp_path: Path):
     from safetensors.torch import load_file
 
-    from gptqmodel import BACKEND, DtypeConfig, GPTQModel
+    from gptqmodel import BACKEND, DtypeConfig, GPTQModel, PlacementConfig
     from gptqmodel.quantization import AstroConfig
 
     model_dir = tmp_path / "native"
@@ -152,7 +152,7 @@ def test_astro_model_quantize_save_reload_inference(tmp_path: Path):
     )
 
     reloaded = GPTQModel.load(
-        str(astro_dir), backend=BACKEND.TORCH, device="cpu", dtypes=DtypeConfig(compute=torch.bfloat16)
+        str(astro_dir), backend=BACKEND.TORCH, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.bfloat16)
     )
     assert isinstance(reloaded.quantize_config.astro, AstroConfig)
     assert reloaded.quantize_config.astro == astro_config

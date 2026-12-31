@@ -1221,7 +1221,7 @@ def _write_tokenizer_assets(path):
 
 @pytest.mark.parametrize("subfolder", ["", "nested/assets"], ids=["root", "subfolder"])
 def test_public_gptqmodel_load_owned_components(tmp_path, subfolder):
-    from gptqmodel import DtypeConfig, GPTQModel, HubConfig, RemoteCodeConfig
+    from gptqmodel import DtypeConfig, GPTQModel, HubConfig, PlacementConfig, RemoteCodeConfig
 
     root = tmp_path / "public_load"
     source = root / subfolder
@@ -1245,7 +1245,7 @@ def test_public_gptqmodel_load_owned_components(tmp_path, subfolder):
         (root / "chat_template.jinja").write_text("Root template", encoding="utf-8")
 
     loaded = GPTQModel.load(
-        str(root), device="cpu", dtypes=DtypeConfig(compute=torch.float32),
+        str(root), placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float32),
         hub=HubConfig(subfolder=subfolder, offline=True),
         auth="local-test-token", remote=RemoteCodeConfig(model=False, tokenizer=False),
     )
@@ -1316,7 +1316,7 @@ def test_lazy_checkpoint_source_maps_released_keys(tmp_path):
 
 
 def test_gptq_tiny_calibration_pack_save_reload_and_generate(tmp_path, monkeypatch):
-    from gptqmodel import BACKEND, DtypeConfig, EagerAttn, GPTQModel
+    from gptqmodel import BACKEND, DtypeConfig, EagerAttn, GPTQModel, PlacementConfig
     from gptqmodel.models.ports.interns2_mobius.modeling_interns2_mobius import InternS2MobiusDecoderLayer
     from gptqmodel.nn_modules.qlinear import BaseQuantLinear
     from gptqmodel.quantization.config import CalibrationConfig, GPTQConfig
@@ -1390,7 +1390,7 @@ def test_gptq_tiny_calibration_pack_save_reload_and_generate(tmp_path, monkeypat
     wrapper.save(str(packed))
     restored = GPTQModel.load(
         str(packed),
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
         backend=BACKEND.TORCH,
         dtypes=DtypeConfig(compute=torch.float16),
         attn=EagerAttn(),

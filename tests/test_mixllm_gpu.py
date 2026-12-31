@@ -6,7 +6,7 @@ from __future__ import annotations
 import pytest
 import torch
 
-from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, PlacementConfig
 from gptqmodel.nn_modules.qlinear.mixllm import MixLLMLinear
 from gptqmodel.quantization.config import MixLLMConfig
 
@@ -59,7 +59,7 @@ def test_mixllm_accelerator_quantize_reload_round_trip(tmp_path, mixllm_source):
         before = model.model(input_ids).logits.clone()
     saved = tmp_path / "quantized"
     model.save(str(saved))
-    reloaded = GPTQModel.load(str(saved), dtypes=DtypeConfig(compute=torch.bfloat16), device="cuda")
+    reloaded = GPTQModel.load(str(saved), dtypes=DtypeConfig(compute=torch.bfloat16), placement=PlacementConfig(device="cuda"))
     modules = [
         module for module in reloaded.model.modules()
         if isinstance(module, MixLLMLinear)

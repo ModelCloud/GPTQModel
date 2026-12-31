@@ -7,7 +7,7 @@ import pytest
 import torch
 from safetensors.torch import load_file, save_file
 
-from gptqmodel import BACKEND, DtypeConfig, GPTQModel
+from gptqmodel import BACKEND, DtypeConfig, GPTQModel, PlacementConfig
 from gptqmodel.models.ports.native.gemma4_unified.configuration_gemma4_unified import Gemma4UnifiedTextConfig
 from gptqmodel.models.ports.native.gemma4_unified.modeling_gemma4_unified import Gemma4UnifiedForCausalLM
 from gptqmodel.nn_modules.qlinear.tt_blockfloat import TTBlockfloatLinear
@@ -60,7 +60,7 @@ def test_save_keeps_persistent_native_decoder_buffers(tmp_path):
         torch.testing.assert_close(tensors[name], model.get_buffer(name), rtol=0, atol=0)
     assert not any(name.endswith("inv_freq") for name in tensors)
 
-    reloaded = GPTQModel.load(str(path), backend=BACKEND.TT_BLOCKFLOAT, device="cpu", dtypes=DtypeConfig(compute=torch.float32))
+    reloaded = GPTQModel.load(str(path), backend=BACKEND.TT_BLOCKFLOAT, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float32))
     ids = torch.tensor([[5, 6, 7]])
     with torch.inference_mode():
         expected = model(ids, use_cache=False).logits
@@ -87,7 +87,7 @@ def test_resave_off_grid_dense_weight_keeps_storage_dtype(tmp_path, dtype):
     state[released] = dense
     save_file(state, archive, metadata={"format": "pt"})
 
-    reloaded = GPTQModel.load(str(source), backend=BACKEND.TT_BLOCKFLOAT, device="cpu", dtypes=DtypeConfig(compute=dtype))
+    reloaded = GPTQModel.load(str(source), backend=BACKEND.TT_BLOCKFLOAT, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=dtype))
     torch.testing.assert_close(reloaded.model.get_parameter(runtime), dense, rtol=0, atol=0)
     output = tmp_path / "resaved"
     reloaded.save(str(output))

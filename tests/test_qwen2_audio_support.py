@@ -27,7 +27,7 @@ from transformers import (
     WhisperFeatureExtractor,
 )
 
-from gptqmodel import BACKEND, CalibrationConfig, EagerAttn, GPTQModel, QuantizeConfig
+from gptqmodel import BACKEND, CalibrationConfig, EagerAttn, GPTQModel, PlacementConfig, QuantizeConfig
 from gptqmodel.models import auto
 from gptqmodel.models import base as base_module
 from gptqmodel.models.definitions.qwen2_audio import Qwen2AudioGPTQ
@@ -393,7 +393,7 @@ def test_tiny_qwen2_audio_gptq_quantization_smoke(tmp_path):
     )
     model.save(quantized_dir)
 
-    quantized = GPTQModel.load(str(quantized_dir), backend=BACKEND.TORCH, device="cpu")
+    quantized = GPTQModel.load(str(quantized_dir), backend=BACKEND.TORCH, placement=PlacementConfig(device="cpu"))
     modules = dict(quantized.model.named_modules())
 
     # The definition loads the vendored 5.23 port. Transformers' own class goes

@@ -5,7 +5,7 @@ import torch
 from test_blt_local_port import Reference, ReferenceConfig, tiny
 from test_llama_local_port import save_tokenizer
 
-from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, EagerAttn, GPTQModel
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, EagerAttn, GPTQModel, PlacementConfig
 from gptqmodel.nn_modules.qlinear import BaseQuantLinear
 from gptqmodel.quantization.config import AWQConfig, GPTQConfig
 from gptqmodel.weight_loader import safe_open
@@ -66,7 +66,7 @@ def test_calibrate_patch_backbone_save_reload(tmp_path, recipe):
     restored = GPTQModel.load(
         str(packed),
         backend=BACKEND.AWQ_TORCH if recipe is AWQConfig else BACKEND.TORCH,
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
         dtypes=DtypeConfig(compute=torch.float16),
         attn=EagerAttn(),
     )

@@ -110,9 +110,9 @@ def _set_checkpoint_desc_act(checkpoint, desc_act):
 
 
 def _generate(checkpoint, device):
-    from gptqmodel import GPTQModel
+    from gptqmodel import GPTQModel, PlacementConfig
 
-    model = GPTQModel.load(str(checkpoint), device=device)
+    model = GPTQModel.load(str(checkpoint), placement=PlacementConfig(device=device))
     ids = torch.randint(0, 256, (1, 16), device=device)
     output = model.generate(input_ids=ids, max_new_tokens=8, do_sample=False)
     assert tuple(output.shape) == (1, 24)

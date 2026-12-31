@@ -12,7 +12,7 @@ import torch
 from tokenizers import Tokenizer
 from tokenizers.models import WordLevel
 
-from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, EagerAttn, GPTQModel
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, EagerAttn, GPTQModel, PlacementConfig
 from gptqmodel.models.definitions.minicpm_sala import MiniCPMSALAQModel
 from gptqmodel.models.ports.runtime import TokenizersBackend
 from gptqmodel.nn_modules.qlinear import BaseQuantLinear
@@ -196,7 +196,7 @@ def test_plain_quantization_round_trip_and_generate(tmp_path, quantizer):
     reloaded = GPTQModel.load(
         str(destination),
         backend=backend,
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
         dtypes=DtypeConfig(compute=torch.float16),
         attn=EagerAttn(),
     )

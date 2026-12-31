@@ -9,7 +9,7 @@ from test_language_variants_local_port import VARIANTS, tiny_config
 from test_llama_local_port import save_tokenizer
 from transformers import AutoModelForCausalLM
 
-from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, EagerAttn, GPTQModel
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, EagerAttn, GPTQModel, PlacementConfig
 from gptqmodel.models.auto import MODEL_MAP
 from gptqmodel.models.loader import _convert_model_with_defuser
 from gptqmodel.nn_modules.qlinear import BaseQuantLinear
@@ -110,7 +110,7 @@ def test_release_layout_public_quantize_pack_reload(family, recipe, tmp_path):
     out = tmp_path / "packed"
     wrapper.save(str(out))
     restored = GPTQModel.load(
-        str(out), backend=BACKEND.TORCH, device="cpu", dtypes=DtypeConfig(compute=torch.float16), attn=EagerAttn()
+        str(out), backend=BACKEND.TORCH, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float16), attn=EagerAttn()
     )
     with torch.no_grad():
         after = restored.model(ids, use_cache=False).logits

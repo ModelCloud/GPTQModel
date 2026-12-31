@@ -91,7 +91,7 @@ def main():
     payload = json.loads(Path(args.assignment).read_text())
     print(f"target={payload['target_bits']} widths={payload['width_counts']}", flush=True)
 
-    from gptqmodel import DtypeConfig, GPTQModel, SDPAttn
+    from gptqmodel import DtypeConfig, GPTQModel, PlacementConfig, SDPAttn
     from gptqmodel.looper.gsq_training_model import (
         finalize_llama_gsq_wrapper,
     )
@@ -134,7 +134,7 @@ def main():
     print(f'saved {out}', flush=True)
 
     # Pin placement explicitly while verifying that dynamic widths reload.
-    reloaded = GPTQModel.load(str(out), backend=None, device=device, dtypes=DtypeConfig.from_compute(torch.float16),
+    reloaded = GPTQModel.load(str(out), backend=None, placement=PlacementConfig(device=device), dtypes=DtypeConfig.from_compute(torch.float16),
                               attn=SDPAttn())
     reloaded.model.to(device).eval()
     mismatched = []

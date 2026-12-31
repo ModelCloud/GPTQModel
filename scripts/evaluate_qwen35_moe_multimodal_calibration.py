@@ -722,7 +722,7 @@ def _run_model_cell(
         _validate_runtime_images(images)
     import torch
 
-    from gptqmodel import CalibrationConfig, DtypeConfig, GPTQModel, HubConfig, RemoteCodeConfig
+    from gptqmodel import CalibrationConfig, DtypeConfig, GPTQModel, HubConfig, PlacementConfig, RemoteCodeConfig
     from gptqmodel.quantization.config import AWQConfig, GPTQConfig
 
     cell = str(config["cell"])
@@ -850,7 +850,7 @@ def _run_model_cell(
                 backend=reload_backend,
                 remote=RemoteCodeConfig(model=trust, tokenizer=trust),
                 dtypes=DtypeConfig.from_compute(config["inference"].get("dtype", "auto")),
-                placement="accel:auto" if kwargs["device_map"] == "auto" else kwargs["device_map"],
+                placement=PlacementConfig(plan="accel:auto" if kwargs["device_map"] == "auto" else kwargs["device_map"]),
             )
             save_reload_s = time.perf_counter() - save_reload_start
     layer_name, layer = _find_first_language_layer(model)

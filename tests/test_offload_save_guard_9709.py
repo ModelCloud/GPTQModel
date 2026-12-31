@@ -17,7 +17,7 @@ import torch
 from test_tiny_moe_quant_smoke import _build_calibration_dataset, _build_local_tokenizer
 from transformers import LlamaConfig, LlamaForCausalLM
 
-from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, QuantizeConfig
+from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, PlacementConfig, QuantizeConfig
 from gptqmodel.weight_loader import Placement
 
 
@@ -136,7 +136,7 @@ def test_save_after_disk_placement_load_succeeds(tmp_path, tiny_native):
     model = GPTQModel.load(
         str(first),
         backend=BACKEND.TORCH,
-        placement=Placement({"": "disk>cpu"}, offload_dir=str(tmp_path / "offload-b")),
+        placement=PlacementConfig(plan=Placement({"": "disk>cpu"}, offload_dir=str(tmp_path / "offload-b"))),
     )
     destination = tmp_path / "resaved"
     model.save(str(destination))

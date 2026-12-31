@@ -203,7 +203,7 @@ def test_missing_mixer_parameters_are_initialized_from_the_config(tmp_path):
 @pytest.mark.parametrize("trust", [False, True])
 @pytest.mark.parametrize("bypass", [None, "0", "1"])
 def test_public_native_loading_ignores_malicious_config_and_model_maps(tmp_path, monkeypatch, trust, bypass):
-    from gptqmodel import DtypeConfig, EagerAttn, GPTQModel, RemoteCodeConfig
+    from gptqmodel import DtypeConfig, EagerAttn, GPTQModel, PlacementConfig, RemoteCodeConfig
     from gptqmodel.utils.loading import load_model_config
 
     if bypass is None:
@@ -213,7 +213,7 @@ def test_public_native_loading_ignores_malicious_config_and_model_maps(tmp_path,
     expected, marker = checkpoint(tmp_path)
     selected = load_model_config(tmp_path, trust_remote_code=trust)
     assert type(selected) is NemotronHConfig
-    actual = GPTQModel.load(str(tmp_path), device="cpu", dtypes=DtypeConfig(compute=torch.float32),
+    actual = GPTQModel.load(str(tmp_path), placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float32),
                            remote=RemoteCodeConfig(model=trust, tokenizer=trust), attn=EagerAttn())
     assert type(actual) is NemotronHQModel
     assert type(actual.model) is NemotronHForCausalLM
@@ -488,11 +488,11 @@ def test_half_load_restores_the_declared_fp32_router_tensors(tmp_path):
     ``_keep_in_fp32_modules_strict``; every other checkpoint tensor narrows.
     """
 
-    from gptqmodel import DtypeConfig, EagerAttn, GPTQModel
+    from gptqmodel import DtypeConfig, EagerAttn, GPTQModel, PlacementConfig
 
     checkpoint(tmp_path)
     loaded = GPTQModel.load(
-        str(tmp_path), device="cpu", dtypes=DtypeConfig(compute=torch.float16), attn=EagerAttn()
+        str(tmp_path), placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float16), attn=EagerAttn()
     )
 
     assert type(loaded.model) is NemotronHForCausalLM
@@ -506,7 +506,7 @@ def test_half_load_restores_the_declared_fp32_router_tensors(tmp_path):
 @pytest.mark.parametrize("offload", [False, True])
 @pytest.mark.parametrize("layout", ["hybrid", "dense", "moe", "latent"])
 def test_public_awq_packs_every_decoder_linear_and_reload_is_exact(tmp_path, offload, layout):
-    from gptqmodel import BACKEND, DtypeConfig, EagerAttn, GPTQModel
+    from gptqmodel import BACKEND, DtypeConfig, EagerAttn, GPTQModel, PlacementConfig
     from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
     from gptqmodel.quantization import AWQConfig
 
@@ -585,7 +585,7 @@ def test_public_awq_packs_every_decoder_linear_and_reload_is_exact(tmp_path, off
                             torch.testing.assert_close(saved.get_tensor(key), extras[key], atol=0, rtol=0)
                             seen.add(key)
                 assert seen == set(extras)
-            loaded = GPTQModel.load(str(path), backend=BACKEND.AWQ_TORCH, device="cpu", dtypes=DtypeConfig(compute=torch.float16),
+            loaded = GPTQModel.load(str(path), backend=BACKEND.AWQ_TORCH, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float16),
                                     attn=EagerAttn())
             assert set(loaded.model.state_dict()) == set(state)
             for name, value in loaded.model.state_dict().items():

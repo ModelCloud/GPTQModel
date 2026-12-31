@@ -12,7 +12,7 @@ import torch
 from torch.nn import functional as F
 from transformers import Qwen2Config, Qwen2ForCausalLM, Qwen3Config, Qwen3ForCausalLM
 
-from gptqmodel import CalibrationConfig, DtypeConfig, EagerAttn, GPTQModel, RemoteCodeConfig
+from gptqmodel import CalibrationConfig, DtypeConfig, EagerAttn, GPTQModel, PlacementConfig, RemoteCodeConfig
 from gptqmodel.models.definitions.qwen import QwenQModel
 from gptqmodel.models.ports.qwen.configuration_qwen import QWenConfig
 from gptqmodel.models.ports.qwen.modeling_qwen import (
@@ -295,7 +295,7 @@ def test_public_hostile_load_tokenizer_generate_and_two_saves(tmp_path, monkeypa
     source, marker = checkpoint(path, release=release)
     for cycle in range(3):
         loaded = GPTQModel.load(
-            str(path), device="cpu", dtypes=DtypeConfig(compute=torch.float32), remote=RemoteCodeConfig(model=trust, tokenizer=trust), attn=EagerAttn()
+            str(path), placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float32), remote=RemoteCodeConfig(model=trust, tokenizer=trust), attn=EagerAttn()
         )
         assert type(loaded.model) is QWenLMHeadModel and type(loaded.model.config) is QWenConfig
         tokenizer = loaded.tokenizer
@@ -371,7 +371,7 @@ def test_public_awq_all_linears_dense_exclusions_two_reloads(tmp_path, no_bias, 
         model.save(str(dst))
         assert list(dst.glob("*.safetensors")) and not list(dst.glob("*.bin"))
         model = GPTQModel.load(
-            str(dst), device="cpu", backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16), attn=EagerAttn()
+            str(dst), placement=PlacementConfig(device="cpu"), backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16), attn=EagerAttn()
         )
         assert set(model.model.state_dict()) == set(packed)
         for key, tensor in packed.items():
@@ -485,11 +485,11 @@ def test_public_missing_corrupt_tokenizer_repair_retry(tmp_path, monkeypatch, tr
         else:
             vocab.write_bytes(invalid)
         with pytest.raises((RuntimeError, OSError), match="vocabulary|qwen.tiktoken|vocab_file"):
-            GPTQModel.load(str(tmp_path), device="cpu", dtypes=DtypeConfig(compute=torch.float32), remote=RemoteCodeConfig(model=trust, tokenizer=trust))
+            GPTQModel.load(str(tmp_path), placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float32), remote=RemoteCodeConfig(model=trust, tokenizer=trust))
         assert not marker.exists()
         vocab.write_bytes(data)
         loaded = GPTQModel.load(
-            str(tmp_path), device="cpu", dtypes=DtypeConfig(compute=torch.float32), remote=RemoteCodeConfig(model=trust, tokenizer=trust), attn=EagerAttn()
+            str(tmp_path), placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float32), remote=RemoteCodeConfig(model=trust, tokenizer=trust), attn=EagerAttn()
         )
         assert loaded.tokenizer.encode("hello 你好") == [14990, 220, 108386]
         with torch.inference_mode():

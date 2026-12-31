@@ -10,7 +10,7 @@ from tokenizers import Tokenizer
 from tokenizers.models import WordLevel
 from transformers import PreTrainedTokenizerFast
 
-from gptqmodel import CalibrationConfig, DtypeConfig, GPTQModel, RemoteCodeConfig
+from gptqmodel import CalibrationConfig, DtypeConfig, GPTQModel, PlacementConfig, RemoteCodeConfig
 from gptqmodel.models.auto import check_and_get_model_definition
 from gptqmodel.models.definitions.grinmoe import GrinMoeQModel
 from gptqmodel.models.ports.grinmoe.configuration_grinmoe import GRINMoEConfig
@@ -97,7 +97,7 @@ def test_public_dense_load_and_generation(tmp_path, monkeypatch, trust, bypass):
         monkeypatch.setenv(BYPASS_ENV, "1")
     else:
         monkeypatch.delenv(BYPASS_ENV, raising=False)
-    wrapper = GPTQModel.load(str(tmp_path), device="cpu", dtypes=DtypeConfig(compute=torch.float32), remote=RemoteCodeConfig(model=trust, tokenizer=trust))
+    wrapper = GPTQModel.load(str(tmp_path), placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float32), remote=RemoteCodeConfig(model=trust, tokenizer=trust))
     assert type(wrapper) is GrinMoeQModel
     assert type(wrapper.model) is GRINMoEForCausalLM
     assert wrapper.module_plan().find("mlp.experts.2.gate").quantize
@@ -416,7 +416,7 @@ def test_awq_scales_quantizes_and_packs_every_projection_with_router_compensatio
     saved_keys = load_file(next(saved.glob("*.safetensors")))
     assert any(".block_sparse_moe.experts.0.w1." in key for key in saved_keys)
     assert not any(".block_sparse_moe.experts.0.gate." in key for key in saved_keys)
-    reloaded = GPTQModel.load(str(saved), device="cpu", backend=BACKEND.TORCH,
+    reloaded = GPTQModel.load(str(saved), placement=PlacementConfig(device="cpu"), backend=BACKEND.TORCH,
                              dtypes=DtypeConfig(compute=torch.float16), remote=RemoteCodeConfig(model=False, tokenizer=False))
     assert isinstance(reloaded.model, GRINMoEForCausalLM)
     with torch.inference_mode():

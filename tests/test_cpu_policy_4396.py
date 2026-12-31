@@ -9,6 +9,7 @@ from types import SimpleNamespace
 import pytest
 
 import gptqmodel
+from gptqmodel import PlacementConfig
 from gptqmodel.models import auto
 from gptqmodel.utils.backend_config import RuntimeConfig
 from gptqmodel.utils.kernel import KernelConfig, configure_kernel, reset_kernel_config
@@ -64,7 +65,7 @@ def test_load_installs_runtime_cpu_workers_before_the_pool(isolated_pool, monkey
         model_dir,
         quant=_fake_quantize_config(),
         runtime=RuntimeConfig(cpu_workers=2),
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
     )
 
     assert len(gptqmodel.get_device_thread_pool()._worker_groups["cpu"]) == 2
@@ -82,13 +83,13 @@ def test_second_load_resizes_the_existing_singleton_pool(isolated_pool, monkeypa
         model_dir,
         quant=_fake_quantize_config(),
         runtime=RuntimeConfig(cpu_workers=2),
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
     )
     auto.GPTQModel.load(
         model_dir,
         quant=_fake_quantize_config(),
         runtime=RuntimeConfig(cpu_workers=5),
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
     )
 
     assert pool_sizes == [2, 5]
@@ -105,8 +106,7 @@ def test_load_forwards_kernel_and_p2p_to_the_definition(isolated_pool, monkeypat
         model_dir,
         quant=_fake_quantize_config(),
         kernel=policy,
-        p2p=p2p,
-        device="cpu",
+        placement=PlacementConfig(p2p=p2p, device="cpu"),
     )
 
     assert captured[0]["kernel"] is policy

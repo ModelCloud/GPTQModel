@@ -5,7 +5,7 @@ import torch
 from test_llama_local_port import save_tokenizer
 from transformers import AutoConfig, AutoModelForCausalLM
 
-from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, EagerAttn, GPTQModel
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, EagerAttn, GPTQModel, PlacementConfig
 from gptqmodel.nn_modules.qlinear import BaseQuantLinear
 from gptqmodel.quantization.config import AWQConfig, GPTQConfig
 
@@ -72,7 +72,7 @@ def test_causal_checkpoint_public_quantize_and_reload(tmp_path, family, recipe):
     target = tmp_path / "packed"
     wrapper.save(str(target))
     restored = GPTQModel.load(
-        str(target), backend=BACKEND.TORCH, device="cpu", dtypes=DtypeConfig(compute=torch.float16), attn=EagerAttn()
+        str(target), backend=BACKEND.TORCH, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float16), attn=EagerAttn()
     )
     assert {k for k, m in restored.model.named_modules() if isinstance(m, BaseQuantLinear)} == packed
     with torch.inference_mode():

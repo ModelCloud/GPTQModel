@@ -328,7 +328,7 @@ def test_legacy_gptqmodel_fp8_checkpoint_loads_and_forwards(
 ):
     """A legacy checkpoint loads natively and matches a dense Torch oracle."""
 
-    from gptqmodel import DtypeConfig, GPTQModel
+    from gptqmodel import DtypeConfig, GPTQModel, PlacementConfig
 
     checkpoint = tmp_path / "legacy_fp8"
     _build_legacy_fp8_checkpoint(
@@ -339,7 +339,7 @@ def test_legacy_gptqmodel_fp8_checkpoint_loads_and_forwards(
     )
     input_ids = torch.tensor([[1, 2, 3, 4, 5, 6, 7, 8]])
 
-    model = GPTQModel.load(str(checkpoint), device="cpu", dtypes=DtypeConfig(compute=torch.float32))
+    model = GPTQModel.load(str(checkpoint), placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float32))
 
     assert isinstance(model.quantize_config, FP8Config)
     assert model.quantize_config.method is METHOD.FP8

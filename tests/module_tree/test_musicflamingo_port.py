@@ -8,7 +8,17 @@ from pathlib import Path
 import pytest
 import torch
 
-from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, DtypeConfig, EagerAttn, GPTQConfig, GPTQModel, HubConfig
+from gptqmodel import (
+    BACKEND,
+    AWQConfig,
+    CalibrationConfig,
+    DtypeConfig,
+    EagerAttn,
+    GPTQConfig,
+    GPTQModel,
+    HubConfig,
+    PlacementConfig,
+)
 from gptqmodel.models.definitions.musicflamingo import MusicFlamingoQModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.audioflamingo3.checkpoint import checkpoint_key
@@ -163,7 +173,7 @@ def test_processor_boundaries_and_packed_reload(checkpoint, tmp_path, quantizer)
         }
         for key in ("model.audio_tower.conv1.weight", "model.multi_modal_projector.input_projection.weight", "lm_head.weight"):
             torch.testing.assert_close(file.get_tensor(key), dense.state_dict()[key].to(file.get_tensor(key)), atol=0, rtol=0)
-    loaded = GPTQModel.load(destination, device="cpu", hub=HubConfig(offline=True), **common)
+    loaded = GPTQModel.load(destination, placement=PlacementConfig(device="cpu"), hub=HubConfig(offline=True), **common)
     torch.testing.assert_close(
         loaded.model.model.audio_rotary_emb.inv_freq, dense.model.audio_rotary_emb.inv_freq, atol=0, rtol=0,
     )

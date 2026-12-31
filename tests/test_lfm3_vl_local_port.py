@@ -12,7 +12,7 @@ from PIL import Image
 from safetensors.torch import save_file
 from tokenizers import Tokenizer, models, pre_tokenizers
 
-from gptqmodel import CalibrationConfig, DtypeConfig, EagerAttn, GPTQModel, RemoteCodeConfig
+from gptqmodel import CalibrationConfig, DtypeConfig, EagerAttn, GPTQModel, PlacementConfig, RemoteCodeConfig
 from gptqmodel.models.definitions.lfm3_vl import LFM3VLQModel
 from gptqmodel.models.ports.lfm3_vl.native import Lfm3VlConfig, Lfm3VlForConditionalGeneration, Lfm3VlProcessor
 from gptqmodel.models.ports.native.lfm3.configuration_lfm3 import Lfm3Config
@@ -127,7 +127,7 @@ def test_public_native_load_ignores_hostile_checkpoint_code(tmp_path, monkeypatc
     assert not LFM3VLQModel.require_trust_remote_code
     assert resolve_trust_remote_code(tmp_path, trust_remote_code=trust) is False
     assert type(load_model_config(tmp_path, trust_remote_code=trust)) is Lfm3VlConfig
-    loaded = GPTQModel.load(str(tmp_path), device="cpu", dtypes=DtypeConfig(compute=torch.float32), remote=RemoteCodeConfig(model=trust, tokenizer=trust),
+    loaded = GPTQModel.load(str(tmp_path), placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float32), remote=RemoteCodeConfig(model=trust, tokenizer=trust),
                            attn=EagerAttn())
     assert type(loaded.model) is Lfm3VlForConditionalGeneration
     assert type(loaded.processor) is Lfm3VlProcessor
@@ -342,7 +342,7 @@ def test_public_awq_quantization_packs_all_decoder_linears(tmp_path, kv_heads, b
     destination = tmp_path / "quantized"
     wrapper.save(str(destination))
     assert list(destination.glob("*.safetensors")) and not list(destination.glob("*.bin"))
-    restored = GPTQModel.load(str(destination), device="cpu", backend=BACKEND.AWQ_TORCH,
+    restored = GPTQModel.load(str(destination), placement=PlacementConfig(device="cpu"), backend=BACKEND.AWQ_TORCH,
                              dtypes=DtypeConfig(compute=torch.float16), attn=EagerAttn())
     assert {name for name, module in restored.model.named_modules() if isinstance(module, AwqTorchLinear)} == expected_names
     with torch.inference_mode():

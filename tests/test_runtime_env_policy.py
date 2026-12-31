@@ -104,7 +104,7 @@ def tiny_llama(tmp_path):
 
 @pytest.mark.parametrize("backend", ["sdpa", "flash_attention"])
 def test_loaded_attention_keeps_its_policy(tiny_llama, monkeypatch, backend):
-    from gptqmodel import GPTQModel
+    from gptqmodel import GPTQModel, PlacementConfig
     from gptqmodel.backend import SDPAttn
 
     selected = []
@@ -129,7 +129,7 @@ def test_loaded_attention_keeps_its_policy(tiny_llama, monkeypatch, backend):
     policy = SDPAttn(sdpa_force_gqa=True, flash_deterministic=True)
 
     def load(attn=None):
-        return GPTQModel.load(tiny_llama, device="cpu", attn=attn or SDPAttn())
+        return GPTQModel.load(tiny_llama, placement=PlacementConfig(device="cpu"), attn=attn or SDPAttn())
 
     def forward(loaded, **kwargs):
         module = loaded.model.get_submodule("model.layers.0.self_attn")

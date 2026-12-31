@@ -60,13 +60,13 @@ def _generate(reference, prompt, count):
 ))])
 @torch.inference_mode()
 def test_xlnet_packed_two_streams_and_dispatch(xlnet_checkpoints, device):
-    from gptqmodel import BACKEND, DtypeConfig, GPTQModel
+    from gptqmodel import BACKEND, DtypeConfig, GPTQModel, PlacementConfig
     from gptqmodel_torch import load_checkpoint
     from gptqmodel_torch.checkpoint import checkpoint_tensors
 
     source, packed, variant = xlnet_checkpoints
     model = load_checkpoint(packed, device=device)
-    reference = GPTQModel.load(str(packed), backend=BACKEND.TORCH, device=device, dtypes=DtypeConfig(compute=torch.float16)).model.eval()
+    reference = GPTQModel.load(str(packed), backend=BACKEND.TORCH, placement=PlacementConfig(device=device), dtypes=DtypeConfig(compute=torch.float16)).model.eval()
     original, result = dict(checkpoint_tensors(source)), dict(checkpoint_tensors(packed))
     assert sum(name.endswith(".qweight") for name in result) == 4
     for name in original:

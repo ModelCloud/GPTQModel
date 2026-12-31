@@ -27,7 +27,7 @@ from pathlib import Path
 from parameterized import parameterized  # noqa: E402
 from torch import nn
 
-from gptqmodel import GPTQModel, QuantizeConfig  # noqa: E402
+from gptqmodel import GPTQModel, PlacementConfig, QuantizeConfig  # noqa: E402
 from gptqmodel.looper.module_looper import ModuleLooper, StopMainLoop
 from gptqmodel.models import loader
 from gptqmodel.models.auto import _is_supported_quantization_config
@@ -540,7 +540,7 @@ class TestModelSave(unittest.TestCase):
             del model
             torch_empty_cache()
 
-            new_model = GPTQModel.load(tmp_dir_name, device="cuda")
+            new_model = GPTQModel.load(tmp_dir_name, placement=PlacementConfig(device="cuda"))
             print("new_model", new_model)
 
             self.assertIsInstance(new_model.model.model.layers[0].mlp.experts[2].gate, MarlinLinear)

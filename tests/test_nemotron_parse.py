@@ -10,7 +10,7 @@ import pytest
 import torch
 from PIL import Image
 
-from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, DtypeConfig, GPTQConfig, GPTQModel
+from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, DtypeConfig, GPTQConfig, GPTQModel, PlacementConfig
 from gptqmodel.models.definitions.nemotron_parse import NemotronParseQModel, checkpoint_key_for_load
 from gptqmodel.models.ports.nemotron_parse.modeling import NemotronParseConfig, NemotronParseForConditionalGeneration
 from gptqmodel.models.ports.nemotron_parse.processing import NemotronParseImageProcessor, NemotronParseProcessor
@@ -117,7 +117,7 @@ def test_document_quantization(tmp_path, method, tied):
     wrapped.quantize(CalibrationConfig(dataset=[data], batch_size=1, min_length=1), backend=BACKEND.TORCH)
     output = tmp_path / "packed"
     wrapped.save(str(output))
-    loaded = GPTQModel.load(str(output), backend=BACKEND.TORCH, device="cpu", dtypes=DtypeConfig(compute=torch.bfloat16))
+    loaded = GPTQModel.load(str(output), backend=BACKEND.TORCH, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.bfloat16))
     assert isinstance(loaded.processor, NemotronParseProcessor)
     assert (loaded.model.lm_head.weight is loaded.model.decoder.token_embedding.weight) == tied
     for layer in loaded.model.decoder.layers:

@@ -7,7 +7,17 @@ import json
 import pytest
 import torch
 
-from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, DtypeConfig, EagerAttn, GPTQConfig, GPTQModel, ModelConfig
+from gptqmodel import (
+    BACKEND,
+    AWQConfig,
+    CalibrationConfig,
+    DtypeConfig,
+    EagerAttn,
+    GPTQConfig,
+    GPTQModel,
+    ModelConfig,
+    PlacementConfig,
+)
 from gptqmodel.models.definitions.longt5 import LongT5QModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.longt5.configuration import LongT5Config
@@ -140,7 +150,7 @@ def checkpoint(path, mode, *, shared_head=False):
 def test_longt5_packed_round_trip(tmp_path, mode, method):
     shared_head = mode == "local"
     original = checkpoint(tmp_path, mode, shared_head=shared_head)
-    wrapped = GPTQModel.load(tmp_path, device="cpu", dtypes=DtypeConfig(compute=torch.float32), backend=BACKEND.TORCH, attn=EagerAttn())
+    wrapped = GPTQModel.load(tmp_path, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float32), backend=BACKEND.TORCH, attn=EagerAttn())
     assert not wrapped.model.config.scale_decoder_outputs
     assert (wrapped.model.get_input_embeddings().weight is wrapped.model.get_output_embeddings().weight) == shared_head
     row = batches()
@@ -156,7 +166,7 @@ def test_longt5_packed_round_trip(tmp_path, mode, method):
     source.quantize(CalibrationConfig(dataset=[row], batch_size=1), backend=BACKEND.TORCH)
     output = tmp_path / "packed"
     source.save(output)
-    loaded = GPTQModel.load(output, device="cpu", dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH)
+    loaded = GPTQModel.load(output, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH)
     model = loaded.model
     assert model.config.model_type == "longt5" and not model.config.scale_decoder_outputs
     assert (model.get_input_embeddings().weight is model.get_output_embeddings().weight) == shared_head

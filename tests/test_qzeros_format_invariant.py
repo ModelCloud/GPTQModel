@@ -30,7 +30,7 @@ from tokenizers.pre_tokenizers import Whitespace
 from tokenizers.trainers import WordLevelTrainer
 from transformers import LlamaConfig, LlamaForCausalLM, PreTrainedTokenizerFast
 
-from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, HubConfig
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, HubConfig, PlacementConfig
 from gptqmodel.kernel_capabilities import KERNEL_TRAIT
 from gptqmodel.nn_modules.qlinear.torch import TorchLinear
 from gptqmodel.quantization import FORMAT, QuantizeConfig
@@ -187,7 +187,7 @@ def _load(path):
     return GPTQModel.load(
         path,
         backend=BACKEND.GPTQ_TORCH,
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
         dtypes=DtypeConfig(compute=torch.float16),
         hub=HubConfig(offline=True),
     )
@@ -436,7 +436,7 @@ def _quantized_nll(tmp_path, fmt):
         str(source),
         quant=qcfg,
         backend=BACKEND.GPTQ_TORCH,
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
         dtypes=DtypeConfig(compute=torch.float16),
     )
     model.quantize(

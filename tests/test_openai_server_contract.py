@@ -919,8 +919,12 @@ def test_continuous_chat_routes_and_releases_worker(model, encoder_decoder):
     result = Future()
     result.set_result([65, _GENERATED_EOS_ID])
     worker.submit.return_value = result
-    model.continuous_batcher = lambda: worker
-    server = OpenAiServer(model, continuous_batching=True)
+    from gptqmodel import BatchingConfig, KVCacheConfig
+
+    model.continuous_batcher = Mock(return_value=worker)
+    batching = BatchingConfig(max_batch_size=3, kv=KVCacheConfig(backend="paged"))
+    server = OpenAiServer(model, batching=batching)
+    model.continuous_batcher.assert_called_once_with(max_batch_size=3, kv=batching.kv)
     request = {"model": "stub-model", "messages": [{"role": "user", "content": "hello"}], "max_tokens": 4}
     try:
         client = TestClient(server.app)

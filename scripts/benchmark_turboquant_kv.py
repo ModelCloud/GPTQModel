@@ -35,7 +35,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import torch
 import torch.nn.functional as F
 
-from gptqmodel import DtypeConfig, GPTQModel, HubConfig, KVBitsConfig, KVCacheConfig, TurboQuantConfig
+from gptqmodel import DtypeConfig, GPTQModel, HubConfig, KVBitsConfig, KVCacheConfig, PlacementConfig, TurboQuantConfig
 from gptqmodel.models.ports.runtime import DynamicCache
 from gptqmodel.utils.dataset_loader import load_dataset
 from gptqmodel.utils.torch import torch_sync
@@ -239,7 +239,7 @@ def main() -> None:
 
     model = GPTQModel.load(
         args.model,
-        device=args.device,
+        placement=PlacementConfig(device=args.device),
         dtypes=DtypeConfig.from_compute(dtype),
         hub=HubConfig(offline=args.local_files_only),
     )

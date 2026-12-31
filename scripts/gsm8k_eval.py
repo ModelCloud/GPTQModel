@@ -179,13 +179,13 @@ def run_eval(
 
     import torch
 
-    from gptqmodel import DtypeConfig, GPTQModel
+    from gptqmodel import DtypeConfig, GPTQModel, PlacementConfig
     from gptqmodel_torch.tokenization._framework import load_tokenizer
 
     tok = load_tokenizer(model_id)
     if tok.pad_token is None:
         tok.pad_token = tok.eos_token
-    model = GPTQModel.load(model_id, device="cpu", dtypes=DtypeConfig.from_compute(torch.float32)).model
+    model = GPTQModel.load(model_id, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig.from_compute(torch.float32)).model
 
     restored = 0
     checkpoint_source = None

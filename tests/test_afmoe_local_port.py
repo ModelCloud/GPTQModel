@@ -12,7 +12,7 @@ from tokenizers.models import WordLevel
 from torch.nn import functional as F
 from transformers import AfmoeConfig, AfmoeForCausalLM, AutoConfig, AutoModelForCausalLM, PreTrainedTokenizerFast
 
-from gptqmodel import DtypeConfig, GPTQModel, RemoteCodeConfig
+from gptqmodel import DtypeConfig, GPTQModel, PlacementConfig, RemoteCodeConfig
 from gptqmodel.models.auto import MODEL_MAP
 from gptqmodel.models.definitions.afmoe import AfMoeQModel
 from gptqmodel.models.loader import _convert_model_with_defuser
@@ -112,7 +112,7 @@ def test_public_load_ignores_malicious_auto_map(checkpoint, monkeypatch, trust, 
         monkeypatch.delenv("GPTQ_BYPASS_SAFETY_CHECKS", raising=False)
     assert resolve_trust_remote_code(str(path), trust_remote_code=trust) is False
     assert type(load_model_config(str(path), trust_remote_code=trust)) is VendoredAfmoeConfig
-    loaded = GPTQModel.load(str(path), device="cpu", dtypes=DtypeConfig(compute=torch.float32), remote=RemoteCodeConfig(model=trust, tokenizer=trust))
+    loaded = GPTQModel.load(str(path), placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float32), remote=RemoteCodeConfig(model=trust, tokenizer=trust))
     assert type(loaded) is AfMoeQModel
     assert type(loaded.model) is VendoredAfmoeForCausalLM
     assert not loaded.trust_remote_code

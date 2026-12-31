@@ -177,7 +177,7 @@ def _osaq_config():
 
 @pytest.mark.slow
 def test_osaq_gptq_model_quantize_save_reload_inference(model_workdir: Path):
-    from gptqmodel import BACKEND, DtypeConfig, GPTQModel
+    from gptqmodel import BACKEND, DtypeConfig, GPTQModel, PlacementConfig
     from gptqmodel.quantization.config import GPTQConfig
 
     model_dir = model_workdir / "native"
@@ -226,7 +226,7 @@ def test_osaq_gptq_model_quantize_save_reload_inference(model_workdir: Path):
     reloaded = GPTQModel.load(
         str(osaq_dir),
         backend=BACKEND.TORCH,
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
         dtypes=DtypeConfig(compute=torch.bfloat16),
     )
     assert isinstance(reloaded.quantize_config.osaq, type(osaq_config))
@@ -242,7 +242,7 @@ def test_osaq_gptq_model_quantize_save_reload_inference(model_workdir: Path):
 
 @pytest.mark.slow
 def test_osaq_awq_model_quantize_save_reload_inference(model_workdir: Path):
-    from gptqmodel import BACKEND, DtypeConfig, GPTQModel
+    from gptqmodel import BACKEND, DtypeConfig, GPTQModel, PlacementConfig
     from gptqmodel.quantization.config import FORMAT, AWQConfig
 
     model_dir = model_workdir / "native"
@@ -291,7 +291,7 @@ def test_osaq_awq_model_quantize_save_reload_inference(model_workdir: Path):
     reloaded = GPTQModel.load(
         str(osaq_dir),
         backend=BACKEND.TORCH,
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
         dtypes=DtypeConfig(compute=torch.bfloat16),
     )
     assert isinstance(reloaded.quantize_config.osaq, type(osaq_config))

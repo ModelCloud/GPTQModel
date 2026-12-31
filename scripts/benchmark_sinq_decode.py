@@ -18,7 +18,7 @@ import time
 
 import torch
 
-from gptqmodel import DtypeConfig, GPTQModel
+from gptqmodel import DtypeConfig, GPTQModel, PlacementConfig
 from gptqmodel.quantization import RTNConfig, SINQConfig
 from gptqmodel_torch.tokenization._framework import load_tokenizer
 
@@ -42,7 +42,7 @@ def build(model_id: str, config, device: str, dtype: torch.dtype) -> GPTQModel:
         model_id,
         quant=config,
         backend="gptq_torch",
-        device=device,
+        placement=PlacementConfig(device=device),
         dtypes=DtypeConfig.from_compute(dtype),
     )
     model.quantize()

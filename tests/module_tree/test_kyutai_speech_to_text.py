@@ -11,7 +11,16 @@ from safetensors.torch import save_file
 from tokenizers import AddedToken, Tokenizer
 from tokenizers.models import WordLevel
 
-from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, EagerAttn, GPTQConfig, GPTQModel, HubConfig
+from gptqmodel import (
+    BACKEND,
+    AWQConfig,
+    CalibrationConfig,
+    EagerAttn,
+    GPTQConfig,
+    GPTQModel,
+    HubConfig,
+    PlacementConfig,
+)
 from gptqmodel.models.definitions.kyutai_speech_to_text import KyutaiSpeechToTextQModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.kyutai_speech_to_text.checkpoint import checkpoint_key
@@ -132,7 +141,7 @@ def test_packed_checkpoint_keeps_mimi_and_transcribes(checkpoint, tmp_path, meth
     model.quantize(CalibrationConfig(dataset=rows, batch_size=1, min_length=1), backend=BACKEND.TORCH)
     packed_dir = tmp_path / method.__name__
     model.save(packed_dir)
-    packed = GPTQModel.load(packed_dir, hub=HubConfig(offline=True), device="cpu", **options)
+    packed = GPTQModel.load(packed_dir, hub=HubConfig(offline=True), placement=PlacementConfig(device="cpu"), **options)
     assert (packed_dir / "preprocessor_config.json").is_file()
     reprocessed = packed.processor(torch.sin(torch.arange(100) / 3.1))
     torch.testing.assert_close(dict(reprocessed), dict(rows[0]), atol=0, rtol=0)

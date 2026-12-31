@@ -6,7 +6,7 @@
 import torch
 from model_test import ModelTest
 
-from gptqmodel import DtypeConfig, GPTQModel, RemoteCodeConfig
+from gptqmodel import DtypeConfig, GPTQModel, PlacementConfig, RemoteCodeConfig
 
 
 class TestInstella(ModelTest):
@@ -29,7 +29,7 @@ class TestInstella(ModelTest):
             self.NATIVE_MODEL_ID,
             quant=None,
             remote=RemoteCodeConfig(model=False, tokenizer=False),
-            device="cuda:0",
+            placement=PlacementConfig(device="cuda:0"),
             dtypes=DtypeConfig(compute=torch.bfloat16),
         )
         config = model.model.config

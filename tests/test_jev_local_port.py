@@ -106,7 +106,7 @@ def test_public_loads_decision_head_without_checkpoint_code(tmp_path):
     from tokenizers import Tokenizer, models, pre_tokenizers, trainers
     from transformers import PreTrainedTokenizerFast
 
-    from gptqmodel import DtypeConfig, GPTQModel, HubConfig, RemoteCodeConfig
+    from gptqmodel import DtypeConfig, GPTQModel, HubConfig, PlacementConfig, RemoteCodeConfig
 
     folder = tmp_path / "selected"
     folder.mkdir()
@@ -129,7 +129,7 @@ def test_public_loads_decision_head_without_checkpoint_code(tmp_path):
     raw["auto_map"] = {"AutoModel": "remote.Hostile"}
     (folder / "config.json").write_text(json.dumps(raw))
     (folder / "remote.py").write_text("raise RuntimeError('checkpoint code executed')")
-    loaded = GPTQModel.load(str(tmp_path), hub=HubConfig(subfolder="selected", offline=True), remote=RemoteCodeConfig(model=True, tokenizer=True), device="cpu",
+    loaded = GPTQModel.load(str(tmp_path), hub=HubConfig(subfolder="selected", offline=True), remote=RemoteCodeConfig(model=True, tokenizer=True), placement=PlacementConfig(device="cpu"),
                             dtypes=DtypeConfig(compute=torch.float32), )
     assert isinstance(loaded, JevQModel)
     assert isinstance(loaded.model, JevForDecision)

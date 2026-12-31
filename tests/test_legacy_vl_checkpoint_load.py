@@ -82,7 +82,7 @@ def test_loads_legacy_layout_quantized_qwen2_vl_checkpoint(monkeypatch):
     if not _checkpoint_uses_legacy_layout():
         pytest.skip("checkpoint does not use the legacy Transformers 4.x layout")
 
-    from gptqmodel import BACKEND, GPTQModel
+    from gptqmodel import BACKEND, GPTQModel, PlacementConfig
     from gptqmodel.models.definitions.qwen2_vl import Qwen2VLQModel
     from gptqmodel.nn_modules.qlinear import BaseQuantLinear
 
@@ -92,7 +92,7 @@ def test_loads_legacy_layout_quantized_qwen2_vl_checkpoint(monkeypatch):
 
     model = GPTQModel.load(
         str(LEGACY_QWEN2_VL_CHECKPOINT),
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
         backend=BACKEND.GPTQ_TORCH,
     )
 

@@ -8,7 +8,16 @@ from pathlib import Path
 import pytest
 import torch
 
-from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, EagerAttn, GPTQConfig, GPTQModel, HubConfig
+from gptqmodel import (
+    BACKEND,
+    AWQConfig,
+    CalibrationConfig,
+    EagerAttn,
+    GPTQConfig,
+    GPTQModel,
+    HubConfig,
+    PlacementConfig,
+)
 from gptqmodel.models.definitions.fsmt import FSMTQModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.fsmt.checkpoint import TIED_EMBEDDING_KEYS, checkpoint_key
@@ -231,7 +240,7 @@ def test_nested_checkpoint_tokenizer_and_packed_reload(tmp_path, legacy_checkpoi
     model.quantize(CalibrationConfig(dataset=training, batch_size=1, min_length=1), backend=BACKEND.TORCH)
     saved = tmp_path / "packed"
     model.save(saved)
-    reloaded = GPTQModel.load(saved, device="cpu", hub=HubConfig(offline=True), **options)
+    reloaded = GPTQModel.load(saved, placement=PlacementConfig(device="cpu"), hub=HubConfig(offline=True), **options)
     assert reloaded.tokenizer.encode("a b") == [4, 5, 2]
     assert len([module for module in reloaded.model.get_decoder().modules() if hasattr(module, "qweight")]) == 10
     assert reloaded.model.get_input_embeddings().weight is reloaded.model.get_output_embeddings().weight

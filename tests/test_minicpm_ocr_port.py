@@ -13,7 +13,7 @@ from tokenizers import Tokenizer
 from tokenizers.models import WordLevel
 from tokenizers.pre_tokenizers import Whitespace
 
-from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, GPTQConfig, GPTQModel, HubConfig
+from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, GPTQConfig, GPTQModel, HubConfig, PlacementConfig
 from gptqmodel.models.definitions.minicpm_ocr import MiniCPMOcrQModel
 from gptqmodel.models.ports.minicpm_ocr.configuration import MiniCPMOcrConfig, MiniCPMOcrVisionConfig
 from gptqmodel.models.ports.minicpm_ocr.modeling import MiniCPMOcrForConditionalGeneration
@@ -156,7 +156,7 @@ def test_public_ocr_calibration_packs_and_reloads_with_image_conditioning(tmp_pa
         before = model.model(**batch, use_cache=False).logits
         destination = tmp_path / "packed"
         model.save(destination)
-        reloaded = GPTQModel.load(destination, device="cpu", hub=HubConfig(offline=True), **options)
+        reloaded = GPTQModel.load(destination, placement=PlacementConfig(device="cpu"), hub=HubConfig(offline=True), **options)
         packed = {name for name, layer in reloaded.model.named_modules() if isinstance(layer, BaseQuantLinear)}
         mlp = ("mlp.gate", "mlp.up", "mlp.down")
         slots = [

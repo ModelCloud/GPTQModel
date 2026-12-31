@@ -9,7 +9,7 @@ import pytest
 import torch
 from PIL import Image
 
-from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, DtypeConfig, GPTQConfig, GPTQModel
+from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, DtypeConfig, GPTQConfig, GPTQModel, PlacementConfig
 from gptqmodel.models.definitions.phi3_v import Phi3VQModel, checkpoint_key_for_load
 from gptqmodel.models.ports.phi3_v.modeling import Phi3VConfig, Phi3VForCausalLM
 from gptqmodel.models.ports.phi3_v.processing import Phi3VImageProcessor, Phi3VProcessor
@@ -98,7 +98,7 @@ def test_quantized_vision_round_trip(sample, tmp_path, method):
     ), backend=BACKEND.TORCH)
     output = tmp_path / "packed"
     wrapped.save(str(output))
-    loaded = GPTQModel.load(str(output), backend=BACKEND.TORCH, device="cpu", dtypes=DtypeConfig(compute=torch.bfloat16))
+    loaded = GPTQModel.load(str(output), backend=BACKEND.TORCH, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.bfloat16))
     assert isinstance(loaded.processor, Phi3VProcessor)
     assert loaded.processor.image_processor.image_size == 8
     assert hasattr(loaded.model.model.layers[0].self_attn.fused_qkv, "qweight")

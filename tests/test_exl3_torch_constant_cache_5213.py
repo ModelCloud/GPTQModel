@@ -215,14 +215,14 @@ def test_second_loaded_model_forwards_in_grad_mode_after_inference_warmup(
 ):
     """The issue's repro at the public API: new model B after model A's generate."""
 
-    from gptqmodel import BACKEND, DtypeConfig, GPTQModel
+    from gptqmodel import BACKEND, DtypeConfig, GPTQModel, PlacementConfig
 
     ids = torch.tensor([[11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22]], device="cuda:0")
     model_a = GPTQModel.load(
         tiny_exl3_checkpoint,
         backend=BACKEND.EXL3_TORCH,
         dtypes=DtypeConfig(compute=torch.float16),
-        device="cuda:0",
+        placement=PlacementConfig(device="cuda:0"),
     )
     with torch.inference_mode():
         loss_a = model_a.model(ids, labels=ids).loss
@@ -233,7 +233,7 @@ def test_second_loaded_model_forwards_in_grad_mode_after_inference_warmup(
         tiny_exl3_checkpoint,
         backend=BACKEND.EXL3_TORCH,
         dtypes=DtypeConfig(compute=torch.float16),
-        device="cuda:0",
+        placement=PlacementConfig(device="cuda:0"),
     )
     loss_b = model_b.model(ids, labels=ids).loss
     assert torch.isfinite(loss_b)

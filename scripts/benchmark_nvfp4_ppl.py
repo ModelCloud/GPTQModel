@@ -35,7 +35,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import torch
 from datashoal.hf_compat import load_dataset
 
-from gptqmodel import CalibrationConfig, DtypeConfig, GPTQModel, HubConfig
+from gptqmodel import CalibrationConfig, DtypeConfig, GPTQModel, HubConfig, PlacementConfig
 from gptqmodel.quantization.config import (
     FORMAT,
     GPTQConfig,
@@ -112,7 +112,7 @@ def _quantize(name: str, args: argparse.Namespace, calibration: list[str], outpu
         args.model,
         quant=quant_config,
         dtypes=DtypeConfig.from_compute(args.torch_dtype),
-        device=str(args.device),
+        placement=PlacementConfig(device=str(args.device)),
         backend=load_backend,
     )
     model.quantize(
@@ -153,7 +153,7 @@ def _evaluate(name: str, checkpoint: Path, args: argparse.Namespace, eval_tokens
     model = GPTQModel.load(
         str(checkpoint),
         backend=load_backend,
-        device=str(args.device),
+        placement=PlacementConfig(device=str(args.device)),
         dtypes=DtypeConfig.from_compute(args.torch_dtype),
     )
     # The loader may place the checkpoint on any visible device; score on the
@@ -216,7 +216,7 @@ def main() -> None:
         if name == "dense":
             dense = GPTQModel.load(
                 args.model,
-                device=args.device,
+                placement=PlacementConfig(device=args.device),
                 dtypes=DtypeConfig.from_compute(args.torch_dtype),
                 hub=HubConfig(offline=args.local_files_only),
             )

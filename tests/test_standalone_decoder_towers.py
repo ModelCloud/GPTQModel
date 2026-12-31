@@ -70,7 +70,7 @@ def test_standalone_checkpoint_decoder_and_plan(tmp_path, family):
     ("inkling2", 51), ("inkling2_loop", 102), ("minimax_m3_vl", 26),
 ])
 def test_text_decoder_awq_roundtrip(tmp_path, family, packed_count):
-    from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, EagerAttn, GPTQModel
+    from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, EagerAttn, GPTQModel, PlacementConfig
     from gptqmodel.nn_modules.qlinear import BaseQuantLinear
     from gptqmodel.quantization import AWQConfig
     from tests.test_llama_local_port import save_tokenizer
@@ -120,7 +120,7 @@ def test_text_decoder_awq_roundtrip(tmp_path, family, packed_count):
         expected = wrapper.model(ids, use_cache=False).logits
     assert torch.isfinite(expected).all()
     wrapper.save(str(out))
-    restored = GPTQModel.load(str(out), device="cpu", backend=BACKEND.AWQ_TORCH,
+    restored = GPTQModel.load(str(out), placement=PlacementConfig(device="cpu"), backend=BACKEND.AWQ_TORCH,
                               dtypes=DtypeConfig(compute=torch.float16), attn=EagerAttn())
     assert packed_names(restored.model) == packed
     with torch.inference_mode():

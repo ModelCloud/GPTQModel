@@ -25,7 +25,7 @@ from pathlib import Path
 import pytest
 import torch
 
-from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, HubConfig
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, HubConfig, PlacementConfig
 from gptqmodel.nn_modules.qlinear.nvfp4 import NVFP4Linear
 from gptqmodel.quantization.config import METHOD, NVFP4Config
 
@@ -135,7 +135,7 @@ def _quantize_and_save(model_id, load_kwargs, qcfg, calibration, input_ids, save
     model = GPTQModel.load(
         model_id,
         quant=qcfg,
-        device="cuda",
+        placement=PlacementConfig(device="cuda"),
         dtypes=DtypeConfig(compute=DTYPE),
         backend=BACKEND.NVFP4_TORCH,
         **load_kwargs,
@@ -174,7 +174,7 @@ def _load_checkpoint(saved: Path, selector: str):
     loaded = GPTQModel.load(
         str(saved),
         backend=BACKEND.NVFP4_TORCH,
-        device="cuda",
+        placement=PlacementConfig(device="cuda"),
         dtypes=DtypeConfig(compute=DTYPE),
     )
     assert isinstance(loaded.quantize_config, NVFP4Config)

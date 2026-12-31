@@ -39,7 +39,15 @@ from typing import Any
 
 import torch
 
-from gptqmodel import DtypeConfig, GPTQModel, KVBitsConfig, KVCacheConfig, SealKVConfig, TurboQuantConfig
+from gptqmodel import (
+    DtypeConfig,
+    GPTQModel,
+    KVBitsConfig,
+    KVCacheConfig,
+    PlacementConfig,
+    SealKVConfig,
+    TurboQuantConfig,
+)
 from gptqmodel.models.ports.runtime import CacheStorageSnapshot, snapshot_cache_storage
 from gptqmodel.utils.turboquant import make_kv_quant_cache
 
@@ -285,7 +293,7 @@ def _measure_model(
     policy = _policy(policy_name)
     model = GPTQModel.load(
         str(model_path),
-        device=device,
+        placement=PlacementConfig(device=device),
         dtypes=DtypeConfig.from_compute(dtype),
         kv=KVCacheConfig(quant=policy),
     )

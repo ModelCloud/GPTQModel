@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 import torch
 
-from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, DtypeConfig, GPTQConfig, GPTQModel
+from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, DtypeConfig, GPTQConfig, GPTQModel, PlacementConfig
 from gptqmodel.models.definitions.instructblip import InstructBlipQModel, InstructBlipVideoQModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.blip2.processing import Blip2ImageProcessor
@@ -234,7 +234,7 @@ def test_pack_save_and_reload_with_two_tokenizers(checkpoint, tmp_path, quantize
     dst = tmp_path / "packed"
     wrapper.save(dst)
     assert (dst / "qformer_tokenizer/tokenizer.json").is_file()
-    packed = GPTQModel.load(dst, dtypes=DtypeConfig(compute=torch.bfloat16), device="cpu", backend=BACKEND.TORCH)
+    packed = GPTQModel.load(dst, dtypes=DtypeConfig(compute=torch.bfloat16), placement=PlacementConfig(device="cpu"), backend=BACKEND.TORCH)
     processed = packed.processor(**{media: visual}, text="birds", return_tensors="pt")
     assert processed.qformer_input_ids.tolist() == [[10, 1]]
     prefix = [18] * 3 if media == "images" else [19] * 6
@@ -256,7 +256,7 @@ def test_video_clip_alignment_and_alias(checkpoint):
     config = json.loads(config_path.read_text())
     config.update(model_type="instructblipvideo", architectures=["InstructBlipVideoForConditionalGeneration"])
     config_path.write_text(json.dumps(config))
-    wrapper = GPTQModel.load(checkpoint, device="cpu", backend=BACKEND.TORCH)
+    wrapper = GPTQModel.load(checkpoint, placement=PlacementConfig(device="cpu"), backend=BACKEND.TORCH)
     assert isinstance(wrapper, InstructBlipVideoQModel)
     p = wrapper.processor
     first = [Image.new("RGB", (28, 19), color) for color in ("blue", "red")]

@@ -19,7 +19,7 @@ from safetensors.torch import load_file, save_file
 from tokenizers import Tokenizer
 from tokenizers.models import WordLevel
 
-from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, EagerAttn, GPTQModel
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, EagerAttn, GPTQModel, PlacementConfig
 from gptqmodel.models.ports.step5 import (
     Step5Config,
     Step5ForCausalLM,
@@ -349,7 +349,7 @@ def test_step5_text_quantization_round_trip_preserves_exclusions_and_mtp(
     reloaded = GPTQModel.load(
         str(destination),
         backend=backend,
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
         dtypes=DtypeConfig(compute=torch.float16),
     )
     reloaded_packed = _packed_modules(reloaded.model)
@@ -401,7 +401,7 @@ def test_step5_text_quantization_round_trip_preserves_exclusions_and_mtp(
         ]
         (legacy / "config.json").write_text(json.dumps(config))
         legacy_model = GPTQModel.load(
-            str(legacy), backend=backend, device="cpu", dtypes=DtypeConfig(compute=torch.float16)
+            str(legacy), backend=backend, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float16)
         )
         assert set(_packed_modules(legacy_model.model)) == expected
         with torch.inference_mode():
@@ -482,7 +482,7 @@ def test_step5_multimodal_quantization_preserves_vision_projector_and_mtp(
     reloaded = GPTQModel.load(
         str(destination),
         backend=BACKEND.TORCH,
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
         dtypes=DtypeConfig(compute=torch.float16),
     )
     assert set(_packed_modules(reloaded.model)) == expected

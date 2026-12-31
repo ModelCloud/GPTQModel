@@ -10,7 +10,7 @@ from eager_ssm_kernels import eager_torch_ssm_kernels
 from safetensors.torch import load_file, save_file
 from tokenizers import Tokenizer, models, pre_tokenizers
 
-from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, RemoteCodeConfig
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, PlacementConfig, RemoteCodeConfig
 from gptqmodel.models.definitions.nemotron_h_puzzle import NemotronHPuzzleQModel
 from gptqmodel.models.ports.nemotron_h_puzzle import NemotronHPuzzleConfig, NemotronHPuzzleForCausalLM
 from gptqmodel.models.ports.nemotron_h_puzzle.modeling_nemotron_h_puzzle import NemotronHPuzzleCache
@@ -281,9 +281,9 @@ def test_public_load_ignores_hostile_maps_and_retries(tmp_path, monkeypatch, byp
     payload = tensor_path.read_bytes()
     tensor_path.write_bytes(b"broken safetensors")
     with pytest.raises(Exception, match="[Hh]eader|safetensors|Safetensor"):
-        GPTQModel.load(str(tmp_path), remote=RemoteCodeConfig(model=trust, tokenizer=trust), device="cpu", dtypes=DtypeConfig(compute=torch.float32))
+        GPTQModel.load(str(tmp_path), remote=RemoteCodeConfig(model=trust, tokenizer=trust), placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float32))
     tensor_path.write_bytes(payload)
-    loaded = GPTQModel.load(str(tmp_path), remote=RemoteCodeConfig(model=trust, tokenizer=trust), device="cpu", dtypes=DtypeConfig(compute=torch.float32))
+    loaded = GPTQModel.load(str(tmp_path), remote=RemoteCodeConfig(model=trust, tokenizer=trust), placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float32))
     assert type(loaded) is NemotronHPuzzleQModel
     assert type(loaded.model) is NemotronHPuzzleForCausalLM
     with torch.no_grad():
@@ -481,7 +481,7 @@ def test_public_awq_scaled_pack_infer_and_two_reload_cycles(tmp_path, kv_heads, 
         # Router columns are multiplied by exactly what its input norm was divided by.
         torch.testing.assert_close((disk_state[router] * disk_state[norm]).float(),
                                    (dense[router] * dense[norm]).float(), rtol=2e-3, atol=2e-3)
-        wrapped = GPTQModel.load(str(out), backend=BACKEND.TORCH, device="cpu", dtypes=DtypeConfig(compute=torch.float16))
+        wrapped = GPTQModel.load(str(out), backend=BACKEND.TORCH, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float16))
         loaded_state = wrapped.model.state_dict()
         assert set(disk_state) - set(loaded_state) == {mtp_key}
         assert all(key.endswith(".qzeros_format") for key in set(loaded_state) - set(disk_state))

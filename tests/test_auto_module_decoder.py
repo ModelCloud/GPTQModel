@@ -19,7 +19,7 @@ import gptqmodel.models.base as base_module
 import gptqmodel.models.loader as loader_module
 import gptqmodel.quantization.dtype as dtype_module
 import gptqmodel.quantization.nf12 as nf12_quantization
-from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
+from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, PlacementConfig
 from gptqmodel.looper.awq_processor import AWQProcessor
 from gptqmodel.looper.gptq_processor import GPTQProcessor
 from gptqmodel.looper.module_looper import ModuleLooper
@@ -1644,7 +1644,7 @@ def test_floatx_source_quantizes_with_default_auto_nf12(tmp_path, monkeypatch, l
     model = GPTQModel.load(
         str(model_dir),
         quant=QuantizeConfig(bits=4, group_size=32),
-        device=str(device),
+        placement=PlacementConfig(device=str(device)),
     )
     rows = [
         list(range(2 + index * 16, 18 + index * 16)) for index in range(4)

@@ -10,7 +10,7 @@ import pytest
 import torch
 import torch.nn.functional as F
 
-from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, EagerAttn, GPTQModel, RemoteCodeConfig
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, EagerAttn, GPTQModel, PlacementConfig, RemoteCodeConfig
 from gptqmodel.models.definitions.nemotron_labs_diffusion import NemotronLabsDiffusionQModel as Definition
 from gptqmodel.models.ports.nemotron_labs_diffusion import NemotronLabsDiffusionConfig as Config
 from gptqmodel.models.ports.nemotron_labs_diffusion import NemotronLabsDiffusionModel as Model
@@ -221,7 +221,7 @@ def test_public_package_owner_ignores_hostile_auto_map(tmp_path, monkeypatch, tr
         monkeypatch.setenv("GPTQ_BYPASS_SAFETY_CHECKS", bypass)
     selected = load_model_config(path, trust_remote_code=trust)
     assert type(selected) is Config
-    loaded = GPTQModel.load(str(path), backend=BACKEND.TORCH, device="cpu", dtypes=DtypeConfig(compute=dtype),
+    loaded = GPTQModel.load(str(path), backend=BACKEND.TORCH, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=dtype),
                            remote=RemoteCodeConfig(model=trust, tokenizer=trust), attn=EagerAttn())
     assert isinstance(loaded, Definition) and type(loaded.model) is Model
     reference = tiny_model().to(dtype)
@@ -579,7 +579,7 @@ def test_public_awq_pack_infer_two_safetensors_cycles(tmp_path, paradigm, offloa
         destination = tmp_path / f"packed-{cycle}"
         loaded.save(str(destination))
         assert list(destination.glob("*.safetensors")) and not list(destination.glob("*.bin"))
-        loaded = GPTQModel.load(str(destination), device="cpu", backend=BACKEND.AWQ_TORCH,
+        loaded = GPTQModel.load(str(destination), placement=PlacementConfig(device="cpu"), backend=BACKEND.AWQ_TORCH,
                                 dtypes=DtypeConfig(compute=torch.float16), attn=EagerAttn())
         actual = loaded.model.state_dict()
         assert set(actual) == set(state)

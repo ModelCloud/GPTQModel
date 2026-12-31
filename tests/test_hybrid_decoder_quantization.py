@@ -9,7 +9,7 @@ import torch
 from test_llama_local_port import save_tokenizer
 from transformers import AutoConfig, AutoModelForCausalLM
 
-from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, EagerAttn, GPTQModel
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, EagerAttn, GPTQModel, PlacementConfig
 from gptqmodel.models.auto import MODEL_MAP
 from gptqmodel.nn_modules.qlinear import BaseQuantLinear
 from gptqmodel.quantization.config import AWQConfig, GPTQConfig
@@ -85,7 +85,7 @@ def test_hybrid_decoder_public_float_quantization_and_packed_reload(tmp_path, fa
     destination = tmp_path / "packed"
     wrapper.save(str(destination))
     backend = BACKEND.AWQ_TORCH if recipe is AWQConfig else BACKEND.TORCH
-    restored = GPTQModel.load(str(destination), backend=backend, device="cpu", dtypes=DtypeConfig(compute=torch.float16),
+    restored = GPTQModel.load(str(destination), backend=backend, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float16),
                               attn=EagerAttn())
     assert packed == {n for n, layer in restored.model.named_modules() if isinstance(layer, BaseQuantLinear)}
     with torch.inference_mode():

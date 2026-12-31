@@ -291,7 +291,7 @@ def test_awq_ordinary_block_replay_leaves_custom_query_alone():
 def test_pangu_last_layer_gptq_beats_rtn(tmp_path):
     """Acceptance criterion: GPTQ must be closer than RTN on the top-query layer."""
 
-    from gptqmodel import DtypeConfig, GPTQModel
+    from gptqmodel import DtypeConfig, GPTQModel, PlacementConfig
     from gptqmodel.models.ports.pangu_alpha import GPTPanguForCausalLM
     from gptqmodel.models.ports.pangu_alpha.tokenization_pangu import GPTPanguTokenizer
     from gptqmodel.quantization.config import GPTQConfig, RTNConfig
@@ -329,7 +329,7 @@ def test_pangu_last_layer_gptq_beats_rtn(tmp_path):
         model.save(str(save_path))
         del model
 
-        reloaded = GPTQModel.load(str(save_path), device="cpu", dtypes=DtypeConfig(compute=torch.float32))
+        reloaded = GPTQModel.load(str(save_path), placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float32))
         with torch.no_grad():
             quantized = reloaded.model.transformer.h[-1].self_attn.q(custom_query)
         errors[label] = float((quantized - reference).norm() / reference.norm())
@@ -508,7 +508,7 @@ def test_pangu_2_layer_quantize_completes(
 ):
     """End-to-end #5135: the last layer must replay in every load configuration."""
 
-    from gptqmodel import DtypeConfig, GPTQModel
+    from gptqmodel import DtypeConfig, GPTQModel, PlacementConfig
     from gptqmodel.quantization.config import GPTQConfig
 
     dtype = torch.float32 if device == "cpu" else _gpu_dtype()
@@ -538,7 +538,7 @@ def test_pangu_2_layer_quantize_completes(
     del model
 
     reloaded = GPTQModel.load(
-        str(save_path), device=device, dtypes=DtypeConfig(compute=dtype)
+        str(save_path), placement=PlacementConfig(device=device), dtypes=DtypeConfig(compute=dtype)
     )
     reloaded.model.eval()
     with torch.no_grad():

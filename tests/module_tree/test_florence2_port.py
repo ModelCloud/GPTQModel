@@ -9,7 +9,16 @@ import pytest
 import torch
 from tokenizers import Tokenizer, models, pre_tokenizers
 
-from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, DtypeConfig, GPTQConfig, GPTQModel, HubConfig
+from gptqmodel import (
+    BACKEND,
+    AWQConfig,
+    CalibrationConfig,
+    DtypeConfig,
+    GPTQConfig,
+    GPTQModel,
+    HubConfig,
+    PlacementConfig,
+)
 from gptqmodel.models.definitions.florence2 import Florence2QModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.florence2 import Florence2Config, Florence2ForConditionalGeneration
@@ -128,7 +137,7 @@ def test_nested_processor_resolves_selected_image_and_tokenizer(source, tmp_path
     asset.write_text(json.dumps(content))
     options = {"revision": "fixture", "auth": "fixture-token", "local_files_only": True}
     direct = Florence2QModel.loader.load_processor(selected, **options)
-    model = GPTQModel.load(root, hub=HubConfig(subfolder=folder, revision=options["revision"], offline=True), auth=options["auth"], device="cpu")
+    model = GPTQModel.load(root, hub=HubConfig(subfolder=folder, revision=options["revision"], offline=True), auth=options["auth"], placement=PlacementConfig(device="cpu"))
     image = torch.arange(3 * 11 * 15).remainder(256).reshape(3, 11, 15).to(torch.uint8)
     actual = model.processor(images=image, text="parrot")
     root_batch = Florence2QModel.loader.load_processor(root, **options)(images=image, text="parrot")
@@ -153,7 +162,7 @@ def test_released_key_aliases_quantize_save_reload(source, tmp_path, config_clas
     wrapper.quantize(CalibrationConfig(dataset=[row], batch_size=1, min_length=1), backend=BACKEND.TORCH)
     dst = tmp_path / "packed"
     wrapper.save(dst)
-    reloaded = GPTQModel.load(dst, device="cpu", dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH, hub=HubConfig(offline=True))
+    reloaded = GPTQModel.load(dst, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH, hub=HubConfig(offline=True))
     assert sum(hasattr(module, "qweight") for module in reloaded.model.modules()) == 10
     expected = dense.model.vision_tower.patch_projections[0].proj.weight.bfloat16()
     torch.testing.assert_close(reloaded.model.model.vision_tower.patch_projections[0].proj.weight, expected, rtol=0, atol=0)

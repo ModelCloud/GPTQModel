@@ -34,7 +34,7 @@ from pathlib import Path
 import torch
 from datashoal.hf_compat import load_dataset
 
-from gptqmodel import CalibrationConfig, DtypeConfig, GPTQModel
+from gptqmodel import CalibrationConfig, DtypeConfig, GPTQModel, PlacementConfig
 from gptqmodel.quantization.config import FORMAT, GPTQConfig, RTNConfig, SINQConfig
 from gptqmodel_torch.tokenization._framework import load_tokenizer
 
@@ -164,7 +164,7 @@ def quantize(name, args, calibration, output_dir):
 
 
 def evaluate(checkpoint, args, eval_chunks):
-    model = GPTQModel.load(str(checkpoint), dtypes=DtypeConfig.from_compute(torch.float16), device=args.device)
+    model = GPTQModel.load(str(checkpoint), dtypes=DtypeConfig.from_compute(torch.float16), placement=PlacementConfig(device=args.device))
     score = perplexity(model.model, eval_chunks, args.device)
     del model
     gc.collect()
@@ -173,7 +173,7 @@ def evaluate(checkpoint, args, eval_chunks):
 
 
 def load_dense(model_id, device):
-    return GPTQModel.load(model_id, device=device, dtypes=DtypeConfig.from_compute(torch.float16)).model.eval()
+    return GPTQModel.load(model_id, placement=PlacementConfig(device=device), dtypes=DtypeConfig.from_compute(torch.float16)).model.eval()
 
 
 def main():

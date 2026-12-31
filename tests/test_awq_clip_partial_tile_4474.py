@@ -24,7 +24,7 @@ import pytest
 import torch
 from transformers import Qwen3Config, Qwen3ForCausalLM
 
-from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, QuantizeConfig
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, PlacementConfig, QuantizeConfig
 from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
 from gptqmodel.quantization import FORMAT, METHOD
 from tests.test_awq_clip_consistency import _ClipTestAWQProcessor, _sequential_clip_grid
@@ -146,7 +146,7 @@ def test_awq_quantize_partial_output_tile_cpu(tmp_path: Path, hidden_size: int):
         gc.collect()
 
         restored = GPTQModel.load(
-            str(destination), device="cpu", backend=BACKEND.AWQ_TORCH, dtypes=DtypeConfig(compute=torch.float16),
+            str(destination), placement=PlacementConfig(device="cpu"), backend=BACKEND.AWQ_TORCH, dtypes=DtypeConfig(compute=torch.float16),
         )
         with torch.inference_mode():
             restored_logits = restored.model(

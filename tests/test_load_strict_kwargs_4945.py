@@ -19,7 +19,17 @@ import pytest
 import torch
 from huggingface_hub import snapshot_download
 
-from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, EagerAttn, GPTQModel, HubConfig, SDPAttn, Tokenizer
+from gptqmodel import (
+    BACKEND,
+    CalibrationConfig,
+    DtypeConfig,
+    EagerAttn,
+    GPTQModel,
+    HubConfig,
+    PlacementConfig,
+    SDPAttn,
+    Tokenizer,
+)
 from gptqmodel.models import loader as loader_module
 from gptqmodel.quantization import FORMAT, AWQConfig, GPTQConfig
 
@@ -102,7 +112,7 @@ def checkpoint_without_format(quantized_checkpoint, tmp_path_factory):
 
 def test_quantized_load_rejects_dtype_typo_with_a_suggestion(quantized_checkpoint):
     with pytest.raises(TypeError, match="unexpected keyword argument") as excinfo:
-        GPTQModel.load(quantized_checkpoint, device="cpu", dtpye=torch.float16)
+        GPTQModel.load(quantized_checkpoint, placement=PlacementConfig(device="cpu"), dtpye=torch.float16)
 
     message = str(excinfo.value)
     assert "`dtpye`" in message
@@ -113,7 +123,7 @@ def test_quantized_load_rejects_attn_implementation_typo_with_a_suggestion(
     quantized_checkpoint,
 ):
     with pytest.raises(TypeError, match="unexpected keyword argument") as excinfo:
-        GPTQModel.load(quantized_checkpoint, device="cpu", atnn="eager")
+        GPTQModel.load(quantized_checkpoint, placement=PlacementConfig(device="cpu"), atnn="eager")
 
     message = str(excinfo.value)
     assert "`atnn`" in message
@@ -124,7 +134,7 @@ def test_quantized_load_rejects_an_option_that_does_not_apply(quantized_checkpoi
     """``bits=`` has no close match, but must still raise instead of no-op."""
 
     with pytest.raises(TypeError, match="unexpected keyword argument") as excinfo:
-        GPTQModel.load(quantized_checkpoint, device="cpu", bits=8)
+        GPTQModel.load(quantized_checkpoint, placement=PlacementConfig(device="cpu"), bits=8)
 
     assert "`bits`" in str(excinfo.value)
 
@@ -136,7 +146,7 @@ def test_quantized_load_rejects_an_explicit_quant_recipe(quantized_checkpoint):
         GPTQModel.load(
             quantized_checkpoint,
             quant=AWQConfig(bits=8, group_size=32),
-            device="cpu",
+            placement=PlacementConfig(device="cpu"),
         )
 
     message = str(excinfo.value)
@@ -148,7 +158,7 @@ def test_quantized_load_rejects_an_explicit_quant_recipe(quantized_checkpoint):
 def test_quantized_load_accepts_its_documented_keywords(checkpoint_without_format, attn):
     model = GPTQModel.load(
         checkpoint_without_format,
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
         dtypes=DtypeConfig(compute=torch.float16),
         attn=attn,
         backend=BACKEND.TORCH,
@@ -167,7 +177,7 @@ def test_unquantized_load_still_raises_for_a_dtype_typo(source_model_path):
         GPTQModel.load(
             source_model_path,
             quant=GPTQConfig(bits=4, group_size=128),
-            device="cpu",
+            placement=PlacementConfig(device="cpu"),
             dtpye=torch.float16,
         )
 
@@ -208,7 +218,7 @@ def test_quantized_load_accepts_the_hub_staging_options(checkpoint_without_forma
 
     model = GPTQModel.load(
         checkpoint_without_format,
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
         dtypes=DtypeConfig(compute=torch.float16),
         backend=BACKEND.TORCH,
         **option,
@@ -221,7 +231,7 @@ def test_quantized_load_still_rejects_a_hub_option_typo(checkpoint_without_forma
     """Accepting the Hub options must not accept a misspelling of one."""
 
     with pytest.raises(TypeError, match="unexpected keyword argument") as excinfo:
-        GPTQModel.load(checkpoint_without_format, device="cpu", authh="hf_123")
+        GPTQModel.load(checkpoint_without_format, placement=PlacementConfig(device="cpu"), authh="hf_123")
 
     message = str(excinfo.value)
     assert "`authh`" in message

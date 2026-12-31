@@ -18,7 +18,7 @@ import pytest
 import torch
 from transformers import LlamaConfig, LlamaForCausalLM
 
-from gptqmodel import CalibrationConfig, DtypeConfig, GPTQModel, QuantizeEmbed
+from gptqmodel import CalibrationConfig, DtypeConfig, GPTQModel, PlacementConfig, QuantizeEmbed
 from gptqmodel.nn_modules.qlinear import BaseQuantLinear
 from gptqmodel.quantization import QuantizeConfig
 from tests.tiny_remote_models import build_wordlevel_tokenizer
@@ -50,7 +50,7 @@ def _build_untied_llama(destination: Path) -> None:
 def _load(path: str | Path, *, dtype: torch.dtype = torch.float32) -> GPTQModel:
     # CPU float32 keeps the regression test runnable without a GPU; the bug is
     # in the serialized config, not in any kernel.
-    return GPTQModel.load(str(path), device="cpu", dtypes=DtypeConfig(compute=dtype))
+    return GPTQModel.load(str(path), placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=dtype))
 
 
 @pytest.fixture(scope="module")
@@ -62,7 +62,7 @@ def quantized_checkpoint(tmp_path_factory) -> Path:
     model = GPTQModel.load(
         str(source),
         quant=QuantizeConfig(bits=4, group_size=32),
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
         dtypes=DtypeConfig(compute=torch.float32),
     )
     model.quantize(CalibrationConfig(dataset=_CALIBRATION_TEXTS, batch_size=2))

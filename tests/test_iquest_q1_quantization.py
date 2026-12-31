@@ -15,7 +15,7 @@ from pathlib import Path
 import pytest
 import torch
 
-from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, EagerAttn, GPTQModel
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, EagerAttn, GPTQModel, PlacementConfig
 from gptqmodel.nn_modules.qlinear import BaseQuantLinear
 from gptqmodel.nn_modules.qlinear.torch import TorchLinear
 from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
@@ -183,7 +183,7 @@ def test_quantization_round_trip_preserves_exclusions(
         reloaded = GPTQModel.load(
             str(destination),
             backend=backend,
-            device="cpu",
+            placement=PlacementConfig(device="cpu"),
             dtypes=DtypeConfig(compute=torch.float16),
         )
         reloaded_packed = _packed_modules(reloaded)

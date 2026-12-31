@@ -45,7 +45,7 @@ def packed_moss(request, tmp_path_factory):
 ])
 @torch.inference_mode()
 def test_moss_packed_cached_prefill_and_dispatch(packed_moss, device, tmp_path):
-    from gptqmodel import BACKEND, DtypeConfig, EagerAttn, GPTQModel
+    from gptqmodel import BACKEND, DtypeConfig, EagerAttn, GPTQModel, PlacementConfig
     from gptqmodel_torch import load_checkpoint
     from gptqmodel_torch.checkpoint import checkpoint_tensors
     from tests.test_standalone_llama import _NEW_TOKENS, _PROMPTS
@@ -55,7 +55,7 @@ def test_moss_packed_cached_prefill_and_dispatch(packed_moss, device, tmp_path):
     assert len(masks) == 2 and all(mask.dtype == torch.uint8 for mask in masks)
     assert sum(name.endswith(".qweight") for name in packed) == 8
     reference = GPTQModel.load(
-        str(packed_moss), dtypes=DtypeConfig(compute=torch.float16), device=device, backend=BACKEND.TORCH, attn=EagerAttn(),
+        str(packed_moss), dtypes=DtypeConfig(compute=torch.float16), placement=PlacementConfig(device=device), backend=BACKEND.TORCH, attn=EagerAttn(),
     ).model.eval()
 
     output_path = tmp_path / "standalone"

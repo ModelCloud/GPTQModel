@@ -61,10 +61,10 @@ def _run(mode, path, device, output):
         model = load_checkpoint(path, device=device, dtype=torch.float16)
         dispatch = model.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=2, attn="gather", radix=RadixConfig()), max_batch_size=2)
     else:
-        from gptqmodel import BACKEND, DtypeConfig, EagerAttn, GPTQModel
+        from gptqmodel import BACKEND, DtypeConfig, EagerAttn, GPTQModel, PlacementConfig
 
         model = GPTQModel.load(
-            path, device=device, dtypes=DtypeConfig(compute=torch.float16), backend=BACKEND.TORCH, attn=EagerAttn()
+            path, placement=PlacementConfig(device=device), dtypes=DtypeConfig(compute=torch.float16), backend=BACKEND.TORCH, attn=EagerAttn()
         ).model.eval()
     results = {}
     prompts = [[1, 3, 5], [1, 3, 5, 7, 9, 11, 13, 15, 17]]

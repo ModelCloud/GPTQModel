@@ -110,7 +110,7 @@ def test_quantizer_and_linear_round_trip():
 def test_mixllm_tiny_model_quantize_save_reload(tmp_path, offload_to_disk):
     from transformers import Qwen2Config, Qwen2ForCausalLM
 
-    from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel
+    from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, PlacementConfig
     from tests.tiny_remote_models import build_wordlevel_tokenizer
 
     source_dir = tmp_path / "source"
@@ -151,7 +151,7 @@ def test_mixllm_tiny_model_quantize_save_reload(tmp_path, offload_to_disk):
     assert q["method"] == "mixllm" and q["format"] == "mixllm"
     assert q["high_percent"] == 10.0
     assert q["layout_version"] == "mixllm-v1"
-    reloaded = GPTQModel.load(str(out), dtypes=DtypeConfig(compute=torch.bfloat16), device="cpu")
+    reloaded = GPTQModel.load(str(out), dtypes=DtypeConfig(compute=torch.bfloat16), placement=PlacementConfig(device="cpu"))
     with torch.inference_mode():
         after = reloaded.model(input_ids).logits.clone()
     torch.testing.assert_close(before, after, rtol=0, atol=0)

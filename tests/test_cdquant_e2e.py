@@ -11,7 +11,7 @@ import pytest
 import torch
 from safetensors import safe_open
 
-from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, PlacementConfig
 from gptqmodel.nn_modules.qlinear.cdquant import CDQuantLinear
 from gptqmodel.quantization.config import CDQuantConfig
 
@@ -88,7 +88,7 @@ def test_cdquant_tiny_model_quantize_save_reload(tmp_path):
     assert sidecar["format"] == "cdquant"
 
     reloaded = GPTQModel.load(
-        str(output_dir), dtypes=DtypeConfig(compute=torch.bfloat16), device="cpu"
+        str(output_dir), dtypes=DtypeConfig(compute=torch.bfloat16), placement=PlacementConfig(device="cpu")
     )
     modules = {
         name: module
@@ -140,6 +140,6 @@ def test_cdquant_tiny_model_quantize_save_reload(tmp_path):
     with torch.inference_mode():
         after = reloaded.model(input_ids).logits.clone()
     torch.testing.assert_close(before, after, rtol=0, atol=0)
-    resaved = GPTQModel.load(str(resave_dir), dtypes=DtypeConfig(compute=torch.bfloat16), device="cpu")
+    resaved = GPTQModel.load(str(resave_dir), dtypes=DtypeConfig(compute=torch.bfloat16), placement=PlacementConfig(device="cpu"))
     with torch.inference_mode():
         torch.testing.assert_close(resaved.model(input_ids).logits, before, rtol=0, atol=0)

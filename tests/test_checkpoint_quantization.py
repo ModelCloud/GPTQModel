@@ -27,7 +27,7 @@ from transformers.models.qwen3_moe.modeling_qwen3_moe import (
     Qwen3MoeForCausalLM,
 )
 
-from gptqmodel import BACKEND, CalibrationConfig, CheckpointConfig, GPTQModel, QuantizeConfig
+from gptqmodel import BACKEND, CalibrationConfig, CheckpointConfig, GPTQModel, PlacementConfig, QuantizeConfig
 from gptqmodel.looper.checkpoint import CheckpointExtension, CheckpointStopped
 from gptqmodel.looper.gptq_checkpoint import (
     GPTQCheckpointAdapter,
@@ -575,7 +575,7 @@ def test_dynamic_weight_only_quantized_tensors_equal_after_resume(
         )
         model.save(tmp_path / output)
         loaded = GPTQModel.load(
-            str(tmp_path / output), device="cpu", backend=BACKEND.TORCH
+            str(tmp_path / output), placement=PlacementConfig(device="cpu"), backend=BACKEND.TORCH
         )
         q_proj = loaded.model.model.layers[0].self_attn.q
         assert q_proj.bits == 8
@@ -659,7 +659,7 @@ def test_runtime_calibration_exclusions_survive_resume(tmp_path, monkeypatch):
             for pattern in saved_config["dynamic"]
         )
         loaded = GPTQModel.load(
-            str(tmp_path / output), device="cpu", backend=BACKEND.TORCH
+            str(tmp_path / output), placement=PlacementConfig(device="cpu"), backend=BACKEND.TORCH
         )
         del loaded
         return load_file(tmp_path / output / "model.safetensors")

@@ -402,19 +402,19 @@ def test_an_offloaded_symmetric_checkpoint_is_repaired_like_a_resident_one(tmp_p
     GPT-QModel process, #6471.)
     """
 
-    from gptqmodel import GPTQModel
+    from gptqmodel import GPTQModel, PlacementConfig
     from gptqmodel.weight_loader import Placement
 
-    clean = GPTQModel.load(str(_build_checkpoint(tmp_path / "clean", bits=bits)), device="cpu").model
+    clean = GPTQModel.load(str(_build_checkpoint(tmp_path / "clean", bits=bits)), placement=PlacementConfig(device="cpu")).model
     checkpoint = _build_checkpoint(
         tmp_path / "corrupt", bits=bits, wrong_word=CORRUPT_WORDS[bits]
     )
-    resident = GPTQModel.load(str(checkpoint), device="cpu").model
+    resident = GPTQModel.load(str(checkpoint), placement=PlacementConfig(device="cpu")).model
 
     offload_dir = tmp_path / "offload"
     offloaded = GPTQModel.load(
         str(checkpoint),
-        placement=Placement({"": "cpu", "model.layers": "disk>cpu"}, offload_dir=str(offload_dir)),
+        placement=PlacementConfig(plan=Placement({"": "cpu", "model.layers": "disk>cpu"}, offload_dir=str(offload_dir))),
     ).model
     assert "disk" in {str(place) for place in offloaded.hf_device_map.values()}, (
         "the fixture must actually be offloaded, or this test proves nothing"

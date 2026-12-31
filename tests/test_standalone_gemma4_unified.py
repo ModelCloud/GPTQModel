@@ -182,13 +182,13 @@ def _worker(mode, root, device):
         quantize_checkpoint(root / "source", root / "packed", group_size=32)
         model = load_checkpoint(root / "packed", dtype=torch.float16, device=device)
     else:
-        from gptqmodel import BACKEND, DtypeConfig, EagerAttn, GPTQModel
+        from gptqmodel import BACKEND, DtypeConfig, EagerAttn, GPTQModel, PlacementConfig
 
         model = GPTQModel.load(
             str(root / "packed"),
             backend=BACKEND.TORCH,
             attn=EagerAttn(),
-            device=device,
+            placement=PlacementConfig(device=device),
             dtypes=DtypeConfig(compute=torch.float16),
         ).model.eval()
     prompts = []
@@ -270,17 +270,17 @@ def _compare_float32_oracle(root, regular):
 def test_unified_media_projection_follows_vision_placement(tmp_path):
     from safetensors.torch import load_file
 
-    from gptqmodel import BACKEND, EagerAttn, GPTQModel
+    from gptqmodel import BACKEND, EagerAttn, GPTQModel, PlacementConfig
     from gptqmodel_torch.checkpoint import quantize_checkpoint
 
     _source(tmp_path)
     packed = tmp_path / "packed"
     quantize_checkpoint(tmp_path / "source", packed, group_size=32)
     options = {"backend": BACKEND.TORCH, "attn": EagerAttn(), "dtype": torch.float16}
-    resident = GPTQModel.load(str(packed), device="cuda:0", **options).model.eval()
+    resident = GPTQModel.load(str(packed), placement=PlacementConfig(device="cuda:0"), **options).model.eval()
     placed = GPTQModel.load(
         str(packed),
-        placement={"": "cuda:0", "model.embed_vision": "cuda:1", "model.embed_audio": "cuda:1"},
+        placement=PlacementConfig(plan={"": "cuda:0", "model.embed_vision": "cuda:1", "model.embed_audio": "cuda:1"}),
         **options,
     ).model.eval()
     projection = placed.model.embed_vision.multimodal_embedder.embedding_projection

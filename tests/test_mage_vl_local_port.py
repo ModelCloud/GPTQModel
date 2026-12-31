@@ -149,7 +149,7 @@ def _vision_oracle(model, pixels, grid, positions):
 @pytest.mark.parametrize("trust", [False, True])
 @pytest.mark.parametrize("bypass", [None, "0", "1"])
 def test_public_load_ignores_all_hostile_checkpoint_maps(tmp_path, monkeypatch, trust, bypass):
-    from gptqmodel import DtypeConfig, GPTQModel, RemoteCodeConfig
+    from gptqmodel import DtypeConfig, GPTQModel, PlacementConfig, RemoteCodeConfig
     from gptqmodel.models.local import LocalModelLoader
 
     model = _model()
@@ -169,7 +169,7 @@ def test_public_load_ignores_all_hostile_checkpoint_maps(tmp_path, monkeypatch, 
     if bypass is not None:
         monkeypatch.setenv("GPTQ_BYPASS_SAFETY_CHECKS", bypass)
     assert isinstance(MageVLQModel.loader, LocalModelLoader)
-    loaded = GPTQModel.load(str(tmp_path), remote=RemoteCodeConfig(model=trust, tokenizer=trust), device="cpu", dtypes=DtypeConfig(compute=torch.float32))
+    loaded = GPTQModel.load(str(tmp_path), remote=RemoteCodeConfig(model=trust, tokenizer=trust), placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float32))
     assert type(loaded) is MageVLQModel
     assert type(loaded.model) is MageVLForConditionalGeneration
     assert type(loaded.model.config) is MageVLConfig
@@ -510,7 +510,7 @@ def test_streammind_missing_dependency_is_lazy_and_transactional(tmp_path, monke
 @pytest.mark.cpu
 @pytest.mark.parametrize("kv,bias", [(4, False), (2, True), (1, False)])
 def test_awq_scaled_decoder_linears_pack_and_two_safetensors_roundtrips(tmp_path, kv, bias):
-    from gptqmodel import BACKEND, DtypeConfig, GPTQModel
+    from gptqmodel import BACKEND, DtypeConfig, GPTQModel, PlacementConfig
     from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
     from gptqmodel.quantization.config import AWQConfig
 
@@ -561,7 +561,7 @@ def test_awq_scaled_decoder_linears_pack_and_two_safetensors_roundtrips(tmp_path
     for iteration in range(2):
         path = tmp_path / f"quantized-{iteration}"
         wrapper.save(str(path))
-        wrapper = GPTQModel.load(str(path), backend=BACKEND.TORCH, device="cpu", dtypes=DtypeConfig(compute=torch.float16))
+        wrapper = GPTQModel.load(str(path), backend=BACKEND.TORCH, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float16))
         assert list(path.glob("*.safetensors")) and not list(path.glob("*.bin"))
         assert sum(isinstance(m, AwqTorchLinear) for m in wrapper.model.modules()) == 14
         for k, v in packed.items():

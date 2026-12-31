@@ -323,7 +323,7 @@ def test_dense_safetensors_two_cycles_assignment_and_repair(tmp_path, dtype, ass
 
 @pytest.mark.parametrize("trust,bypass", [(False, None), (True, "1")])
 def test_public_dense_hostile_checkpoint_policy_two_reloads(tmp_path, monkeypatch, trust, bypass):
-    from gptqmodel import BACKEND, DtypeConfig, GPTQModel, RemoteCodeConfig
+    from gptqmodel import BACKEND, DtypeConfig, GPTQModel, PlacementConfig, RemoteCodeConfig
 
     if bypass is None:
         monkeypatch.delenv("GPTQ_BYPASS_SAFETY_CHECKS", raising=False)
@@ -345,7 +345,7 @@ def test_public_dense_hostile_checkpoint_policy_two_reloads(tmp_path, monkeypatc
     with torch.no_grad():
         expected = source(ids, use_cache=False).logits
     wrapper = GPTQModel.load(
-        str(path), backend=BACKEND.TORCH, device="cpu", dtypes=DtypeConfig(compute=torch.float32), remote=RemoteCodeConfig(model=trust, tokenizer=trust)
+        str(path), backend=BACKEND.TORCH, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float32), remote=RemoteCodeConfig(model=trust, tokenizer=trust)
     )
     for cycle in range(3):
         assert type(wrapper) is SolarOpen2QModel
@@ -360,13 +360,13 @@ def test_public_dense_hostile_checkpoint_policy_two_reloads(tmp_path, monkeypatc
             wrapper.model.save(target)
             wrapper.tokenizer.save(target)
             wrapper = GPTQModel.load(
-                str(target), backend=BACKEND.TORCH, device="cpu", dtypes=DtypeConfig(compute=torch.float32), remote=RemoteCodeConfig(model=trust, tokenizer=trust)
+                str(target), backend=BACKEND.TORCH, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float32), remote=RemoteCodeConfig(model=trust, tokenizer=trust)
             )
 
 
 @pytest.mark.parametrize("offload,full_proj,dense_first", [(False, False, False), (True, True, False), (False, False, True)])
 def test_public_awq_all_projections_two_exact_reloads(tmp_path, offload, full_proj, dense_first):
-    from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel
+    from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, PlacementConfig
     from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
     from gptqmodel.quantization.config import AWQConfig
 
@@ -430,7 +430,7 @@ def test_public_awq_all_projections_two_exact_reloads(tmp_path, offload, full_pr
         target = tmp_path / f"quantized-{cycle}"
         wrapper.save(str(target))
         assert list(target.glob("*.safetensors")) and not list(target.glob("*.bin"))
-        wrapper = GPTQModel.load(str(target), backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16), device="cpu")
+        wrapper = GPTQModel.load(str(target), backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16), placement=PlacementConfig(device="cpu"))
         after = wrapper.model.state_dict()
         assert set(after) == set(before)
         for key in before:
@@ -441,7 +441,7 @@ def test_public_awq_all_projections_two_exact_reloads(tmp_path, offload, full_pr
 
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
 def test_half_precision_load_keeps_router_fp32_and_narrows_mlp_gates(tmp_path, dtype):
-    from gptqmodel import BACKEND, DtypeConfig, GPTQModel
+    from gptqmodel import BACKEND, DtypeConfig, GPTQModel, PlacementConfig
 
     path = tmp_path / "source"
     source = tiny_model(first_k_dense_replace=0)
@@ -462,7 +462,7 @@ def test_half_precision_load_keeps_router_fp32_and_narrows_mlp_gates(tmp_path, d
     source.save(path)
     write_tokenizer(path)
 
-    wrapper = GPTQModel.load(str(path), backend=BACKEND.TORCH, device="cpu", dtypes=DtypeConfig(compute=dtype))
+    wrapper = GPTQModel.load(str(path), backend=BACKEND.TORCH, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=dtype))
     loaded = dict(wrapper.model.named_parameters())
     for name, expected in router_weights.items():
         assert loaded[name].dtype == torch.float32, name

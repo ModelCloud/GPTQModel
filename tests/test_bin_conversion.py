@@ -9,7 +9,7 @@ import pytest
 import torch
 from datashoal import SafeTensors
 
-from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQConfig, GPTQModel, HubConfig
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQConfig, GPTQModel, HubConfig, PlacementConfig
 from gptqmodel.models import loader
 from gptqmodel.utils.artifact_security import UnsafeModelArtifactError, validate_tensor_files
 from gptqmodel.utils.checkpoint_paths import CheckpointPathError
@@ -74,10 +74,10 @@ def test_load_bin_locally_or_in_cached_subfolder(checkpoint, monkeypatch, sharde
         complete = root / "model.safetensors"
     monkeypatch.setattr(torch, "load", _forbid_unpickling)
     with pytest.raises(UnsafeModelArtifactError, match="convert the checkpoint to safetensors first"):
-        GPTQModel.load(source, device="cpu", backend=BACKEND.TORCH, **selection)
+        GPTQModel.load(source, placement=PlacementConfig(device="cpu"), backend=BACKEND.TORCH, **selection)
     assert not complete.exists()
     loaded = GPTQModel.load(
-        source, device="cpu", dtypes=DtypeConfig(compute=torch.float32), backend=BACKEND.TORCH,
+        source, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float32), backend=BACKEND.TORCH,
         convert_bin=True, **selection,
     )
     tokens = torch.tensor([[1, 19, 7, 8]])
@@ -92,7 +92,7 @@ def test_load_bin_locally_or_in_cached_subfolder(checkpoint, monkeypatch, sharde
     monkeypatch.setattr(SafeTensors, "convert_pytorch_zip", _forbid_unpickling)
     for enabled in (False, True):
         reopened = GPTQModel.load(
-            source, device="cpu", dtypes=DtypeConfig(compute=torch.float32), backend=BACKEND.TORCH,
+            source, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float32), backend=BACKEND.TORCH,
             convert_bin=enabled, **selection,
         )
         with torch.no_grad():
@@ -112,11 +112,11 @@ def test_legacy_bin_with_quantization_and_packed_reload(checkpoint, monkeypatch)
     wrapped.quantize(CalibrationConfig(dataset=[batch], min_length=1), backend=BACKEND.TORCH)
     packed = root.parent / "packed"
     wrapped.save(packed)
-    normal = GPTQModel.load(packed, device="cpu", **kwargs)
+    normal = GPTQModel.load(packed, placement=PlacementConfig(device="cpu"), **kwargs)
     path = packed / "model.safetensors"
     torch.save(safetensors_load_file(path), packed / "pytorch_model.bin")
     path.unlink()
-    legacy = GPTQModel.load(packed, device="cpu", convert_bin=True, **kwargs)
+    legacy = GPTQModel.load(packed, placement=PlacementConfig(device="cpu"), convert_bin=True, **kwargs)
     assert legacy.quantized and path.exists()
     with torch.no_grad():
         inputs = torch.tensor([ids])

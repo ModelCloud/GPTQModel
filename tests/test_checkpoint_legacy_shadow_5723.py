@@ -16,7 +16,7 @@ from safetensors import safe_open
 from safetensors.torch import save_file
 from transformers import LlamaConfig, LlamaForCausalLM
 
-from gptqmodel import CalibrationConfig, GPTQModel
+from gptqmodel import CalibrationConfig, GPTQModel, PlacementConfig
 from gptqmodel.quantization import QuantizeConfig
 from tests.tiny_remote_models import build_wordlevel_tokenizer
 
@@ -50,7 +50,7 @@ def quantized(tmp_path_factory):
     LlamaForCausalLM(config).save_pretrained(dense)
     build_wordlevel_tokenizer().save(dense)
 
-    model = GPTQModel.load(str(dense), quant=QuantizeConfig(bits=4, group_size=32), device="cpu")
+    model = GPTQModel.load(str(dense), quant=QuantizeConfig(bits=4, group_size=32), placement=PlacementConfig(device="cpu"))
     model.quantize(CalibrationConfig(dataset=_calibration_texts(), batch_size=2))
     saved = root / "saved"
     model.save(str(saved))
@@ -89,7 +89,7 @@ def test_loader_prefers_the_fresh_canonical_checkpoint(quantized):
             poisoned[key].zero_()
     save_file(poisoned, str(saved / f"{LEGACY_BASE}.safetensors"))
 
-    reloaded = GPTQModel.load(str(saved), device="cpu")
+    reloaded = GPTQModel.load(str(saved), placement=PlacementConfig(device="cpu"))
     canonical = _tensors(saved)
     state = reloaded.model.state_dict()
     for key, tensor in canonical.items():

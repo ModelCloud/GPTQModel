@@ -7,7 +7,16 @@ import json
 import pytest
 import torch
 
-from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, DtypeConfig, GPTQConfig, GPTQModel, HubConfig
+from gptqmodel import (
+    BACKEND,
+    AWQConfig,
+    CalibrationConfig,
+    DtypeConfig,
+    GPTQConfig,
+    GPTQModel,
+    HubConfig,
+    PlacementConfig,
+)
 from gptqmodel.models.definitions.sew import SEWCTCQModel, SEWEncoderQModel
 from gptqmodel.models.local import local_model_loader_for_config
 from gptqmodel.models.module_plan import ModulePlan
@@ -163,7 +172,7 @@ def test_packed_ctc_preserves_feature_projection_and_upsampling(tmp_path, releas
     wrapped.quantize(CalibrationConfig(dataset=rows, batch_size=1, min_length=1), backend=BACKEND.TORCH)
     destination = tmp_path / "packed"
     wrapped.save(destination)
-    packed = GPTQModel.load(destination, device="cpu", **loader)
+    packed = GPTQModel.load(destination, placement=PlacementConfig(device="cpu"), **loader)
     expected = {f"sew.{name}" for name in encoder_linears()}
     assert {name for name, module in packed.model.named_modules() if isinstance(module, BaseQuantLinear)} == expected
     for name in (
@@ -192,7 +201,7 @@ def test_standalone_encoder_features_and_packed_reload(tmp_path, released_names,
         (assets / name).unlink()
 
     assert local_model_loader_for_config(config) is SEWEncoderQModel.loader
-    dense = GPTQModel.load(assets, device="cpu", dtypes=DtypeConfig(compute=torch.float32), backend=BACKEND.TORCH)
+    dense = GPTQModel.load(assets, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float32), backend=BACKEND.TORCH)
     assert type(dense) is SEWEncoderQModel
     assert type(dense.model) is SEWModel
     assert dense.tokenizer is None
@@ -213,7 +222,7 @@ def test_standalone_encoder_features_and_packed_reload(tmp_path, released_names,
     wrapped.quantize(CalibrationConfig(dataset=rows, batch_size=1, min_length=1), backend=BACKEND.TORCH)
     destination = tmp_path / "packed"
     wrapped.save(destination)
-    packed = GPTQModel.load(destination, device="cpu", **loader)
+    packed = GPTQModel.load(destination, placement=PlacementConfig(device="cpu"), **loader)
     assert type(packed) is SEWEncoderQModel
     expected = encoder_linears()
     assert {name for name, module in packed.model.named_modules() if isinstance(module, BaseQuantLinear)} == expected

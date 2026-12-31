@@ -10,7 +10,16 @@ import torch
 from PIL import Image, ImageDraw
 from safetensors import safe_open
 
-from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, DtypeConfig, GPTQConfig, GPTQModel, HubConfig
+from gptqmodel import (
+    BACKEND,
+    AWQConfig,
+    CalibrationConfig,
+    DtypeConfig,
+    GPTQConfig,
+    GPTQModel,
+    HubConfig,
+    PlacementConfig,
+)
 from gptqmodel.models.definitions.pp_ocrv5_mobile_rec import PPOCRV5MobileRecQModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.native.auto import NativeForTextRecognition, NativeProcessor
@@ -209,7 +218,7 @@ def test_nested_checkpoint_uses_its_own_character_assets(tmp_path):
     assert processor.image_processor.character_list == _CHARACTERS
     assert NativeProcessor.load(tmp_path, local_files_only=True).image_processor.character_list[1] == "A"
     dense = NativeForTextRecognition.load(tmp_path, dtype=torch.float32, **options).eval()
-    wrapper = GPTQModel.load(tmp_path, device="cpu", dtypes=DtypeConfig(compute=torch.float32), hub=HubConfig(subfolder=subfolder, offline=True))
+    wrapper = GPTQModel.load(tmp_path, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float32), hub=HubConfig(subfolder=subfolder, offline=True))
     assert wrapper.processor.image_processor.character_list == _CHARACTERS
     assert wrapper.tokenizer is None
     pixels = processor(Image.new("RGB", (30, 18), "white"), return_tensors="pt").pixel_values
@@ -248,7 +257,7 @@ def test_pixel_calibration_packs_only_svtr_and_saves_character_assets(tmp_path, 
         ):
             saved = checkpoint.get_tensor(key)
             torch.testing.assert_close(saved, dense.state_dict()[key].to(saved), atol=0, rtol=0)
-    packed = GPTQModel.load(destination, device="cpu", **options)
+    packed = GPTQModel.load(destination, placement=PlacementConfig(device="cpu"), **options)
     assert packed.processor.image_processor.character_list == _CHARACTERS
     assert packed.tokenizer is None
     with torch.inference_mode():

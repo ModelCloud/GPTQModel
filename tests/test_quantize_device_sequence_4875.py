@@ -74,7 +74,7 @@ def test_mixed_generation_sequence_loads_for_quantization(tmp_path):
 
     import transformers
 
-    from gptqmodel import DtypeConfig, GPTQModel
+    from gptqmodel import DtypeConfig, GPTQModel, PlacementConfig
     from gptqmodel.quantization.config import GPTQConfig
     from tests.tiny_remote_models import build_wordlevel_tokenizer
 
@@ -107,7 +107,7 @@ def test_mixed_generation_sequence_loads_for_quantization(tmp_path):
         str(model_dir),
         quant=GPTQConfig(bits=4, group_size=32),
         dtypes=DtypeConfig(compute=torch.float16),
-        device=(0, 1),
+        placement=PlacementConfig(device=(0, 1)),
     )
 
     assert model.quantize_config.compute_device_filter is not None

@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 import torch
 
-from gptqmodel import BACKEND, DtypeConfig, GPTQModel
+from gptqmodel import BACKEND, DtypeConfig, GPTQModel, PlacementConfig
 from gptqmodel.nn_modules.qlinear.marlin import MarlinLinear
 from gptqmodel.nn_modules.qlinear.torch import TorchLinear
 from tests.accelerator_gates import requires_nvidia_cuda
@@ -30,8 +30,8 @@ pytestmark = pytest.mark.skipif(
 
 
 def test_marlin_decodes_noncontiguous_g_idx():
-    marlin_model = GPTQModel.load(_MODEL, device="cuda:0", backend=BACKEND.MARLIN, dtypes=DtypeConfig(compute=torch.bfloat16))
-    torch_model = GPTQModel.load(_MODEL, device="cuda:0", backend=BACKEND.GPTQ_TORCH, dtypes=DtypeConfig(compute=torch.bfloat16))
+    marlin_model = GPTQModel.load(_MODEL, placement=PlacementConfig(device="cuda:0"), backend=BACKEND.MARLIN, dtypes=DtypeConfig(compute=torch.bfloat16))
+    torch_model = GPTQModel.load(_MODEL, placement=PlacementConfig(device="cuda:0"), backend=BACKEND.GPTQ_TORCH, dtypes=DtypeConfig(compute=torch.bfloat16))
 
     marlin_modules = {
         name: module for name, module in marlin_model.model.named_modules() if isinstance(module, MarlinLinear)

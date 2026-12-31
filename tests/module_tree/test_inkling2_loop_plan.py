@@ -152,7 +152,7 @@ def test_inkling2_loop_public_loader_uses_local_code_and_checkpoint_keys(tmp_pat
     from PIL import Image
     from safetensors.torch import save_file
 
-    from gptqmodel import DtypeConfig, GPTQModel, RemoteCodeConfig
+    from gptqmodel import DtypeConfig, GPTQModel, PlacementConfig, RemoteCodeConfig
     from gptqmodel.models.ports.runtime import get_checkpoint_conversion_mapping
 
     configuration, modeling = _inkling2_modules()
@@ -179,7 +179,7 @@ def test_inkling2_loop_public_loader_uses_local_code_and_checkpoint_keys(tmp_pat
 
     monkeypatch.setenv("GPTQ_BYPASS_SAFETY_CHECKS", "1")
     upstream_mapping = repr(get_checkpoint_conversion_mapping("inkling2_loop"))
-    wrapper = GPTQModel.load(str(tmp_path), device="cpu", dtypes=DtypeConfig(compute=torch.float32), remote=RemoteCodeConfig(model=True, tokenizer=True))
+    wrapper = GPTQModel.load(str(tmp_path), placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float32), remote=RemoteCodeConfig(model=True, tokenizer=True))
     assert isinstance(wrapper.model, modeling.Inkling2LoopForConditionalGeneration)
     assert repr(get_checkpoint_conversion_mapping("inkling2_loop")) == upstream_mapping
     for name in ("model.language_model.token_embedding.weight", "model.language_model.layers.1.attn_input.query"):

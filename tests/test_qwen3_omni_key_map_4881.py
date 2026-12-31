@@ -35,7 +35,7 @@ from transformers import (  # noqa: E402
     Qwen3OmniMoeForConditionalGeneration,
 )
 
-from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, QuantizeConfig  # noqa: E402
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, PlacementConfig, QuantizeConfig  # noqa: E402
 from gptqmodel.models.definitions.qwen2_5_omni import Qwen2_5_OmniGPTQ  # noqa: E402
 from gptqmodel.models.definitions.qwen3_omni_moe import Qwen3OmniMoeGPTQ  # noqa: E402
 from gptqmodel.quantization.config import FORMAT  # noqa: E402
@@ -236,7 +236,7 @@ def test_qwen3_omni_quantize_save_reload_round_trip(tiny_qwen3_omni_checkpoint, 
     )
 
     dtype = saved["thinker.model.token_embedding.weight"].dtype
-    reloaded = GPTQModel.load(str(output), backend=BACKEND.TORCH, device="cpu", dtypes=DtypeConfig(compute=dtype))
+    reloaded = GPTQModel.load(str(output), backend=BACKEND.TORCH, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=dtype))
     multimodal = thinker_multimodal_model(reloaded.model)
     text_model = thinker_text_model(reloaded.model)
     for name, tensor in (

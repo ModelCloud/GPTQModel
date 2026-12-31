@@ -6,7 +6,17 @@ from pathlib import Path
 import pytest
 import torch
 
-from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, DtypeConfig, EagerAttn, GPTQConfig, GPTQModel, HubConfig
+from gptqmodel import (
+    BACKEND,
+    AWQConfig,
+    CalibrationConfig,
+    DtypeConfig,
+    EagerAttn,
+    GPTQConfig,
+    GPTQModel,
+    HubConfig,
+    PlacementConfig,
+)
 from gptqmodel.models.definitions.dinov3_convnext import DINOv3ConvNextQModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.dinov3_convnext.checkpoint import checkpoint_key, normalize_checkpoint_state
@@ -88,7 +98,7 @@ def test_dinov3_convnext_packed_reload(tmp_path, method):
     wrapper.quantize(CalibrationConfig(dataset=rows, min_length=1, batch_size=1), backend=BACKEND.TORCH)
     saved = tmp_path / "packed"
     wrapper.save(saved)
-    loaded = GPTQModel.load(saved, hub=HubConfig(offline=True), device="cpu", **options)
+    loaded = GPTQModel.load(saved, hub=HubConfig(offline=True), placement=PlacementConfig(device="cpu"), **options)
     targets = {
         f"encoder.layers.{i}.{name}" for i in range(18) for name in _TARGETS
     }

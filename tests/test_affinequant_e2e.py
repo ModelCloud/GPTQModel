@@ -11,7 +11,7 @@ import pytest
 import torch
 from safetensors import safe_open
 
-from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, PlacementConfig
 from gptqmodel.looper.affinequant_processor import AffineQuantProcessor
 from gptqmodel.nn_modules.qlinear.affinequant import AffineQuantLinear
 from gptqmodel.quantization.affinequant_codec import payload_bytes, stored_bpw
@@ -155,7 +155,7 @@ def test_affinequant_tiny_model_quantize_save_reload(tmp_path, sym, use_matrix, 
     assert quantization["layout_version"] == "affinequant-v1"
     assert quantization["use_matrix"] is use_matrix
 
-    reloaded = GPTQModel.load(str(output_dir), dtypes=DtypeConfig(compute=dtype), device="cpu")
+    reloaded = GPTQModel.load(str(output_dir), dtypes=DtypeConfig(compute=dtype), placement=PlacementConfig(device="cpu"))
     modules = {
         name: module for name, module in reloaded.model.named_modules() if isinstance(module, AffineQuantLinear)
     }
@@ -244,7 +244,7 @@ def test_affinequant_tiny_model_quantize_save_reload(tmp_path, sym, use_matrix, 
     with torch.inference_mode():
         after = reloaded.model(input_ids).logits.clone()
     torch.testing.assert_close(before, after, rtol=0, atol=0)
-    resaved_model = GPTQModel.load(str(resave_dir), dtypes=DtypeConfig(compute=dtype), device="cpu")
+    resaved_model = GPTQModel.load(str(resave_dir), dtypes=DtypeConfig(compute=dtype), placement=PlacementConfig(device="cpu"))
     with torch.inference_mode():
         torch.testing.assert_close(resaved_model.model(input_ids).logits, before, rtol=0, atol=0)
 
@@ -283,7 +283,7 @@ def test_affinequant_inconsistent_metadata_is_rejected(tmp_path, field, value):
     output_dir = tmp_path / "quantized"
     model.save(str(output_dir))
 
-    reloaded = GPTQModel.load(str(output_dir), dtypes=DtypeConfig(compute=torch.float32), device="cpu")
+    reloaded = GPTQModel.load(str(output_dir), dtypes=DtypeConfig(compute=torch.float32), placement=PlacementConfig(device="cpu"))
     setattr(reloaded.quantize_config, field, value)
     with pytest.raises(ValueError, match=rf"Cannot change {field} while saving an AffineQuant checkpoint"):
         reloaded.save(str(rejected_dir))
@@ -298,4 +298,4 @@ def test_affinequant_inconsistent_metadata_is_rejected(tmp_path, field, value):
     quant_payload[field] = value
     quant_config_path.write_text(json.dumps(quant_payload))
     with pytest.raises((ValueError, RuntimeError)):
-        GPTQModel.load(str(output_dir), dtypes=DtypeConfig(compute=torch.float32), device="cpu")
+        GPTQModel.load(str(output_dir), dtypes=DtypeConfig(compute=torch.float32), placement=PlacementConfig(device="cpu"))

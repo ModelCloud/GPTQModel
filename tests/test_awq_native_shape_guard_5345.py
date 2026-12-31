@@ -11,7 +11,7 @@ import pytest
 import torch
 from safetensors.torch import load_file, save_file
 
-from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, PlacementConfig
 from gptqmodel.models.ports.native.qwen2.configuration_qwen2 import Qwen2Config
 from gptqmodel.models.ports.native.qwen2.modeling_qwen2 import Qwen2ForCausalLM
 from gptqmodel.quantization.config import AWQConfig
@@ -51,7 +51,7 @@ def _build_native_awq_checkpoint(directory: Path, group_size: int) -> Path:
         str(source),
         quant=AWQConfig(bits=4, group_size=group_size, offload_to_disk=False),
         backend=BACKEND.TORCH,
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
         dtypes=DtypeConfig(compute=torch.float16),
     )
     model.quantize(
@@ -78,7 +78,7 @@ def awq_native_checkpoint(tmp_path_factory, request):
 
 def test_uncorrupted_native_checkpoint_loads(awq_native_checkpoint):
     model = GPTQModel.load(
-        str(awq_native_checkpoint), device="cpu", dtypes=DtypeConfig(compute=torch.float16), backend=BACKEND.TORCH
+        str(awq_native_checkpoint), placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float16), backend=BACKEND.TORCH
     )
     module = model.model.model.layers[1].self_attn.q
 
@@ -99,5 +99,5 @@ def test_wrong_shape_native_packed_buffer_is_rejected(awq_native_checkpoint, tmp
 
     with pytest.raises(ValueError, match=rf"{buffer}.*shape"):
         GPTQModel.load(
-            str(corrupted), device="cpu", dtypes=DtypeConfig(compute=torch.float16), backend=BACKEND.TORCH
+            str(corrupted), placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float16), backend=BACKEND.TORCH
         )

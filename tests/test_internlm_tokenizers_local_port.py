@@ -14,7 +14,7 @@ import torch
 from huggingface_hub import hf_hub_download
 from transformers import AutoTokenizer
 
-from gptqmodel import DtypeConfig, GPTQModel, RemoteCodeConfig
+from gptqmodel import DtypeConfig, GPTQModel, PlacementConfig, RemoteCodeConfig
 from gptqmodel.models.definitions.internlm import InternLMQModel
 from gptqmodel.models.definitions.internlm2 import InternLM2QModel
 from gptqmodel.models.ports.internlm.configuration_internlm import InternLMConfig
@@ -189,7 +189,7 @@ def test_real_assets_full_public_dense_load_and_generate(tmp_path, monkeypatch, 
     monkeypatch.delenv(BYPASS_ENV, raising=False)
     if bypass:
         monkeypatch.setenv(BYPASS_ENV, "1")
-    wrapper = GPTQModel.load(str(tmp_path), remote=RemoteCodeConfig(model=trust is True, tokenizer=trust is True), device="cpu", dtypes=DtypeConfig(compute=torch.float32))
+    wrapper = GPTQModel.load(str(tmp_path), remote=RemoteCodeConfig(model=trust is True, tokenizer=trust is True), placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float32))
     assert type(wrapper) is CLASSES[family][3]
     assert type(wrapper.tokenizer.tokenizer) is CLASSES[family][2]
     batch = wrapper.tokenizer("Hello world!", return_tensors="pt")

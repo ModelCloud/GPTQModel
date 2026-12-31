@@ -679,7 +679,7 @@ def test_measure_allocate_quantize_and_reload(tmp_path, method):
     from tokenizers.pre_tokenizers import Whitespace
     from transformers import PreTrainedTokenizerFast
 
-    from gptqmodel import DtypeConfig, GPTQModel
+    from gptqmodel import DtypeConfig, GPTQModel, PlacementConfig
     from gptqmodel.utils.backend import BACKEND
 
     model_dir = tmp_path / 'dense'
@@ -704,7 +704,7 @@ def test_measure_allocate_quantize_and_reload(tmp_path, method):
     calibration.write_text(json.dumps([' '.join(str(i) for i in range(1, 33))] * 4))
     runner.main(['quantize', *common, '--plan', str(plan_path), '--calibration', str(calibration), '--out', str(output)])
     backend = BACKEND.AWQ_TORCH if method == 'awq' else BACKEND.GGUF_TORCH
-    loaded = GPTQModel.load(str(output), backend=backend, device='cpu', dtypes=DtypeConfig(compute=torch.float16))
+    loaded = GPTQModel.load(str(output), backend=backend, placement=PlacementConfig(device='cpu'), dtypes=DtypeConfig(compute=torch.float16))
     plan = RCOPlan.from_dict(json.loads(plan_path.read_text()))
     actual_bits = 0
     for name in plan.names:

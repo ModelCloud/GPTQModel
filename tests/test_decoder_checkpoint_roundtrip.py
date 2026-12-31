@@ -7,7 +7,7 @@ from safetensors.torch import load_file
 from test_llama_local_port import save_tokenizer
 from transformers import AutoConfig, AutoModelForCausalLM
 
-from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, EagerAttn, GPTQModel
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, EagerAttn, GPTQModel, PlacementConfig
 from gptqmodel.models.auto import MODEL_MAP
 from gptqmodel.nn_modules.qlinear import BaseQuantLinear
 from gptqmodel.quantization import AWQConfig
@@ -73,7 +73,7 @@ def test_released_layout_quantizes_and_reloads(model_type, tmp_path):
     assert packed
     destination = tmp_path / "packed"
     wrapper.save(str(destination))
-    restored = GPTQModel.load(str(destination), backend=BACKEND.AWQ_TORCH, device="cpu", dtypes=DtypeConfig(compute=torch.float16),
+    restored = GPTQModel.load(str(destination), backend=BACKEND.AWQ_TORCH, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float16),
                               attn=EagerAttn())
     assert {name for name, m in restored.model.named_modules() if isinstance(m, BaseQuantLinear)} == packed
     with torch.inference_mode():

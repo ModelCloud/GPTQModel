@@ -132,7 +132,7 @@ def awq_dequantize(weight, bits, group_size, sym):
 
 
 def measure(args):
-    from gptqmodel import DtypeConfig, GPTQModel
+    from gptqmodel import DtypeConfig, GPTQModel, PlacementConfig
     from gptqmodel.quantization.config import AWQConfig, EXL3Config, GGUFConfig
     from gptqmodel.quantization.rco_formats import (
         adapter_for,
@@ -149,7 +149,7 @@ def measure(args):
     adapter = adapter_for(config_cls(bits=options[0], **settings, offload_to_disk=False), options=options)
     device = resolve_torch_device(args.device)
     dtype = getattr(torch, args.dtype)
-    wrapper = GPTQModel.load(args.model, quant=adapter.qcfg, device=device, dtypes=DtypeConfig.from_compute(dtype))
+    wrapper = GPTQModel.load(args.model, quant=adapter.qcfg, placement=PlacementConfig(device=device), dtypes=DtypeConfig.from_compute(dtype))
     model = wrapper.model.to(device).eval()
     names = list(discover_projections(wrapper))
     if args.limit:

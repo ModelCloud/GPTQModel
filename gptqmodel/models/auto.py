@@ -86,7 +86,7 @@ from ..load_config import HubConfig, RemoteCodeConfig, apply_load_controls  # no
 from ..kernel_capabilities import KERNEL_FEATURE, KERNEL_TRAIT, Compatibility, CompatibilityIssue, KernelCapabilities
 from ..capabilities import ATTN, FEATURE, TRAIT, ModelCapabilities, capabilities_for
 from ..utils.backend_config import AttnConfig, Backend, RuntimeConfig, resolve_quantize_backend  # noqa: E402
-from ..utils.p2p import P2PConfig  # noqa: E402
+from ..utils.load_policy import PlacementConfig  # noqa: E402
 from ..utils.torch import torch_empty_cache  # noqa: E402
 from ._const import normalize_device  # noqa: E402
 from ..utils.looper_helpers import normalize_device_like, select_forward_devices  # noqa: E402
@@ -1830,15 +1830,13 @@ class GPTQModel:
             quant: Optional[QuantizeConfig | Dict] = None,
             dtypes: Optional[DtypeConfig] = None,
             auth: Optional[str] = None,
-            placement=None,
-            device: Optional[Union[str, torch.device]] = None,
+            placement: Optional[PlacementConfig] = None,
             backend: Backend = BACKEND.AUTO,
             profile: Union[str, int, PROFILE] = PROFILE.AUTO,
             hub: Optional[HubConfig] = None,
             remote: Optional[RemoteCodeConfig] = None,
             adapter: Optional[Adapter | Dict | RemoteAdapter] = None,
             fuse: bool = False,
-            p2p: Optional[Union[P2PConfig, Dict]] = None,
             kernel: Optional[Union[KernelConfig, Dict]] = None,
             module_tree: Optional[Union[str, List[Any], tuple]] = None,
             runtime: Optional[RuntimeConfig] = None,
@@ -1850,6 +1848,12 @@ class GPTQModel:
             kv: Optional[KVCacheConfig] = None,
             **kwargs,
     ):
+        if "device" in kwargs or "p2p" in kwargs:
+            raise TypeError("Use placement=PlacementConfig(device=..., p2p=...)")
+        if placement is not None and not isinstance(placement, PlacementConfig):
+            raise TypeError("placement must be a PlacementConfig")
+        request = placement or PlacementConfig()
+        device, placement, p2p = request.device, request.plan, request.p2p
         if "dtype" in kwargs:
             raise TypeError("Use dtypes=DtypeConfig(compute=...) instead of dtype=")
         dtype = None
@@ -1900,6 +1904,11 @@ class GPTQModel:
         kwargs["fuse"] = fuse
         if isinstance(quantize_config, Dict):
             quantize_config = QuantizeConfig(**quantize_config)
+        if quantize_config is not None:
+            if p2p is not None and quantize_config.p2p is not None and p2p != quantize_config.p2p:
+                raise ValueError("Conflicting P2P settings on placement and quant")
+            p2p = p2p or quantize_config.p2p
+            quantize_config.p2p = p2p
         # Source definitions resolve the original options against the quantization config.
         requested_backend, requested_kernel = backend, kernel
         backend, kernel = resolve_quantize_backend(backend, quantize_config, kernel, runtime)
@@ -1934,14 +1943,6 @@ class GPTQModel:
             trust_remote_code=trust_remote_code,
             **config_load_kwargs,
         )
-
-        # The P2P policy lives on the quantize config for quantization; allow the
-        # same object here so a post-quantized load can control it without env vars.
-        if p2p is not None:
-            if quantize_config is not None:
-                quantize_config.p2p = P2PConfig(**p2p) if isinstance(p2p, dict) else p2p
-        elif quantize_config is not None:
-            p2p = quantize_config.p2p
 
         backend = normalize_backend(backend)
         profile = normalize_profile(profile)
@@ -2111,7 +2112,7 @@ class GPTQModel:
             # pass-through vars for load()
             remote: Optional[RemoteCodeConfig] = None,
             dtypes: Optional[DtypeConfig] = None,
-            device: Optional[Union[str, torch.device]] = None,
+            placement: Optional[PlacementConfig] = None,
         ):
             """Generate and save a LoRA correction from reference and packed checkpoints."""
             validate_checkpoint_auth(auth)
@@ -2130,7 +2131,7 @@ class GPTQModel:
             options = {
                 "auth": auth,
                 "backend": BACKEND.GPTQ_TORCH,
-                "device": device,
+                "placement": placement,
                 "remote": remote,
                 "dtypes": dtypes,
             }

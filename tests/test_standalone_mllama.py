@@ -131,10 +131,10 @@ def media_worker(mode, packed, output, device):
 
         model = load_checkpoint(packed, device=device, dtype=torch.float16)
     else:
-        from gptqmodel import BACKEND, DtypeConfig, EagerAttn, GPTQModel
+        from gptqmodel import BACKEND, DtypeConfig, EagerAttn, GPTQModel, PlacementConfig
 
         model = GPTQModel.load(
-            str(packed), backend=BACKEND.TORCH, device=device, dtypes=DtypeConfig(compute=torch.float16), attn=EagerAttn()
+            str(packed), backend=BACKEND.TORCH, placement=PlacementConfig(device=device), dtypes=DtypeConfig(compute=torch.float16), attn=EagerAttn()
         ).model.eval()
     inputs = load_file(packed.parent / "prompt.safetensors", device=str(device))
     ids = inputs.pop("input_ids")

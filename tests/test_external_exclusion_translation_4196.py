@@ -19,7 +19,7 @@ import torch
 from tokenizers import Tokenizer, models, pre_tokenizers, trainers
 from transformers import LlamaConfig, LlamaForCausalLM, PreTrainedTokenizerFast
 
-from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, PlacementConfig
 from gptqmodel.nn_modules.qlinear import BaseQuantLinear
 from gptqmodel.quantization import AWQConfig
 from gptqmodel.quantization.config import (
@@ -293,7 +293,7 @@ def test_awq_regex_dynamic_exclusion_resolves_to_dense_modules_on_save(tmp_path)
 
     restored = GPTQModel.load(
         str(destination),
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
         backend=BACKEND.AWQ_TORCH,
         dtypes=DtypeConfig(compute=torch.bfloat16),
     )

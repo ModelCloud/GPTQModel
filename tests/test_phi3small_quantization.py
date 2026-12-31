@@ -11,7 +11,7 @@ import pytest
 import torch
 from safetensors.torch import load_file
 
-from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, EagerAttn, GPTQModel
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, EagerAttn, GPTQModel, PlacementConfig
 from gptqmodel.models.definitions.phi3small import Phi3SmallQModel
 from gptqmodel.models.loader import _convert_model_with_defuser
 from gptqmodel.models.ports.phi3small import (
@@ -266,7 +266,7 @@ def test_phi3small_gptq_capture_pack_save_reload_generate(tmp_path, device, monk
     reloaded = GPTQModel.load(
         str(packed),
         backend=BACKEND.TORCH,
-        device=device,
+        placement=PlacementConfig(device=device),
         dtypes=DtypeConfig(compute=torch.float16),
         attn=EagerAttn(),
     )
@@ -376,7 +376,7 @@ def test_phi3small_awq_policy_replay_and_supported_paths(tmp_path, device):
     reloaded = GPTQModel.load(
         str(packed),
         backend=BACKEND.AWQ_TORCH,
-        device=device,
+        placement=PlacementConfig(device=device),
         dtypes=DtypeConfig(compute=torch.float16),
         attn=EagerAttn(),
     )

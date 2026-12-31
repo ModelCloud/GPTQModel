@@ -19,6 +19,7 @@ from gptqmodel import (  # noqa: E402
     BACKEND,
     DtypeConfig,
     GPTQModel,
+    PlacementConfig,
     Tokenizer,  # noqa: E402
 )
 from gptqmodel.nn_modules.qlinear.marlin import MarlinLinear  # noqa: E402
@@ -60,7 +61,7 @@ class TestQ4Marlin(ModelTest):
         ]
     )
     def test_generation(self, model_id):
-        model_q = GPTQModel.load(model_id, device="cuda:0", backend=BACKEND.MARLIN)
+        model_q = GPTQModel.load(model_id, placement=PlacementConfig(device="cuda:0"), backend=BACKEND.MARLIN)
         has_marlin = False
         for _, module in model_q.named_modules():
             linear = MarlinLinear
@@ -77,7 +78,7 @@ class TestQ4Marlin(ModelTest):
         # TheBloke/Llama-2-7B-Chat-GPTQ has bias, but they are all zeros, use a checkpoint which really uses bias.
         model_id = "/monster/data/model/starcoderbase-1b-GPTQ"
         try:
-            model_q = GPTQModel.load(model_id, device="cuda:0", backend=BACKEND.MARLIN, dtypes=DtypeConfig(compute=torch.bfloat16))
+            model_q = GPTQModel.load(model_id, placement=PlacementConfig(device="cuda:0"), backend=BACKEND.MARLIN, dtypes=DtypeConfig(compute=torch.bfloat16))
         except ValueError as e:
             raise e
 

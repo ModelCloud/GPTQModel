@@ -8,7 +8,7 @@ import pytest
 import torch
 from eager_ssm_kernels import eager_torch_ssm_kernels
 
-from gptqmodel import DtypeConfig, GPTQModel, HubConfig, RemoteCodeConfig
+from gptqmodel import DtypeConfig, GPTQModel, HubConfig, PlacementConfig, RemoteCodeConfig
 from gptqmodel.models import auto
 from gptqmodel.models.definitions.qwen_drive import QwenDriveQModel
 from gptqmodel.models.local import LocalModelLoader
@@ -62,7 +62,7 @@ def test_qwen_drive_public_selection_precedes_optional_registration(tmp_path, mo
     selection = {"subfolder": subfolder} if subfolder else {}
     assert type(loading.load_model_config(source, trust_remote_code=trust, **selection)) is QwenDriveConfig
     assert auto.check_and_get_model_definition(source, trust_remote_code=trust, **selection) is QwenDriveQModel
-    loaded = GPTQModel.load(str(source), hub=HubConfig(subfolder=subfolder), remote=RemoteCodeConfig(model=trust, tokenizer=trust), device="cpu", dtypes=DtypeConfig(compute=torch.float32))
+    loaded = GPTQModel.load(str(source), hub=HubConfig(subfolder=subfolder), remote=RemoteCodeConfig(model=trust, tokenizer=trust), placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float32))
     assert type(loaded.model) is QwenDriveForConditionalGeneration
     assert loaded.trust_remote_code is False
     assert not hasattr(loaded.model, "planning_expert")

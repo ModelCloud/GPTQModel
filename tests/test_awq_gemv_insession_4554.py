@@ -21,7 +21,7 @@ from tokenizers import Tokenizer, models, pre_tokenizers
 from torch import nn
 from transformers import LlamaConfig, LlamaForCausalLM, PreTrainedTokenizerFast
 
-from gptqmodel import CalibrationConfig, DtypeConfig, GPTQModel, QuantizeConfig
+from gptqmodel import CalibrationConfig, DtypeConfig, GPTQModel, PlacementConfig, QuantizeConfig
 from gptqmodel.models._const import DEVICE
 from gptqmodel.models.base import rehome_quantized_kernel, select_in_session_quant_linear
 from gptqmodel.nn_modules.qlinear.gemv_awq import AwqGEMVLinear, AwqGEMVTorchLinear
@@ -211,7 +211,7 @@ def test_awq_gemv_quantize_save_and_reload_on_cpu(tmp_path):
         HIDDEN_SIZE // 8,
     )
 
-    reloaded = GPTQModel.load(str(out), dtypes=DtypeConfig(compute=torch.float16), device="cpu")
+    reloaded = GPTQModel.load(str(out), dtypes=DtypeConfig(compute=torch.float16), placement=PlacementConfig(device="cpu"))
     assert reloaded.qlinear_kernel is AwqGEMVTorchLinear
     with torch.inference_mode():
         relogits = reloaded(ids).logits
@@ -509,7 +509,7 @@ def test_awq_gemv_fast_quantize_save_and_reload_on_cpu(tmp_path, fmt, native_cls
     assert qweight.dtype == torch.int16
     assert qweight.shape == (hidden // 4, hidden)
 
-    reloaded = GPTQModel.load(str(out), dtypes=DtypeConfig(compute=torch.float16), device="cpu")
+    reloaded = GPTQModel.load(str(out), dtypes=DtypeConfig(compute=torch.float16), placement=PlacementConfig(device="cpu"))
     assert reloaded.qlinear_kernel is torch_cls
     with torch.inference_mode():
         relogits = reloaded(ids).logits

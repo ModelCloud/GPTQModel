@@ -14,6 +14,7 @@ from gptqmodel import (  # noqa: E402
     DtypeConfig,
     GPTQModel,
     HubConfig,
+    PlacementConfig,
     Tokenizer,  # noqa: E402
 )
 
@@ -40,7 +41,7 @@ class TestsQ4Torch(ModelTest):
         model_q = GPTQModel.load(
             self.model_id,
             hub=HubConfig(revision=revision),
-            device=device,
+            placement=PlacementConfig(device=device),
             backend=BACKEND.TORCH,
             dtypes=DtypeConfig(compute=dtype),
         )
@@ -64,7 +65,7 @@ class TestsQ4Torch(ModelTest):
 
         model_q = GPTQModel.load(
             self.model_id,
-            device=device,
+            placement=PlacementConfig(device=device),
             backend=BACKEND.TORCH,
             dtypes=DtypeConfig(compute=dtype),
         )

@@ -93,7 +93,7 @@ def test_quantized_cpu_offload_releases_vram_after_generate():
     pytest.importorskip("huggingface_hub")
     from huggingface_hub import snapshot_download
 
-    from gptqmodel import DtypeConfig, GPTQModel
+    from gptqmodel import DtypeConfig, GPTQModel, PlacementConfig
 
     try:
         path = snapshot_download(_CHECKPOINT, local_files_only=True)
@@ -106,7 +106,7 @@ def test_quantized_cpu_offload_releases_vram_after_generate():
         gc.collect()
         torch.cuda.empty_cache()
         baseline = _allocated()
-        model = GPTQModel.load(path, placement=placement, dtypes=DtypeConfig(compute=torch.float16))
+        model = GPTQModel.load(path, placement=PlacementConfig(plan=placement), dtypes=DtypeConfig(compute=torch.float16))
         ids = model.tokenizer("The capital of France is", return_tensors="pt").input_ids.to("cuda:0")
         tokens = model.generate(input_ids=ids, max_new_tokens=8, do_sample=False)[0].tolist()
         after = _allocated() - baseline

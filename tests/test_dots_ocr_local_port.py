@@ -23,7 +23,16 @@ from tokenizers import Tokenizer, decoders, models, pre_tokenizers, trainers
 from tokenizers.models import WordLevel
 from tokenizers.pre_tokenizers import Whitespace
 
-from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, EagerAttn, GPTQModel, QuantizeConfig, RemoteCodeConfig
+from gptqmodel import (
+    BACKEND,
+    CalibrationConfig,
+    DtypeConfig,
+    EagerAttn,
+    GPTQModel,
+    PlacementConfig,
+    QuantizeConfig,
+    RemoteCodeConfig,
+)
 from gptqmodel.models.definitions.dots_ocr import DotsOCRQModel
 from gptqmodel.models.ports.dots_ocr import (
     DotsImageProcessor,
@@ -655,7 +664,7 @@ def test_text_only_quantizes_decoder_projections_and_round_trips(method):
         loaded = GPTQModel.load(
             str(saved),
             backend=BACKEND.TORCH,
-            device="cpu",
+            placement=PlacementConfig(device="cpu"),
             dtypes=DtypeConfig(compute=torch.float16),
             attn=EagerAttn(),
             tokenizer=_synthetic_tokenizer(),
@@ -883,7 +892,7 @@ def test_public_load_exposes_dots_processor():
             "max_pixels": 6272,
             "temporal_patch_size": 1,
         }))
-        loaded = GPTQModel.load(str(path), device="cpu", dtypes=DtypeConfig(compute=torch.float32), tokenizer=_synthetic_tokenizer())
+        loaded = GPTQModel.load(str(path), placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float32), tokenizer=_synthetic_tokenizer())
 
     assert isinstance(loaded.processor, DotsVLProcessor)
     inputs = loaded.processor(text="A<|imgpad|>B", images=[_tensors("inputs")["rgb"]], return_tensors="pt")
@@ -922,7 +931,7 @@ def test_hostile_auto_map_is_ignored_for_loader_and_public_load(monkeypatch):
         loaded = GPTQModel.load(
             str(target),
             remote=RemoteCodeConfig(model=True, tokenizer=True),
-            device="cpu",
+            placement=PlacementConfig(device="cpu"),
             dtypes=DtypeConfig(compute=torch.float32),
             tokenizer=_synthetic_tokenizer(),
         )

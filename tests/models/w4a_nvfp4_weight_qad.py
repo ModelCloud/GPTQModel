@@ -662,7 +662,7 @@ def train_weights(
     print(json.dumps({"stage": "preflight_complete", "fit_rows": rows,
                       "selection_rows": validation_rows,
                       "data_manifest_sha256": data_provenance["manifest_sha256"]}), flush=True)
-    from gptqmodel import BACKEND, DtypeConfig, GPTQModel
+    from gptqmodel import BACKEND, DtypeConfig, GPTQModel, PlacementConfig
     from gptqmodel.nn_modules.qlinear import w4a_llama_replay as replay
     from gptqmodel.nn_modules.qlinear.torch import TorchLinear
     from gptqmodel.nn_modules.qlinear.w4a_floatx import W4AFP8Linear
@@ -672,7 +672,7 @@ def train_weights(
     random.seed(seed)
     wrapper = GPTQModel.load(
         str(checkpoint), backend=BACKEND.GPTQ_TORCH,
-        device="cuda:0", dtypes=DtypeConfig(compute=torch.bfloat16),
+        placement=PlacementConfig(device="cuda:0"), dtypes=DtypeConfig(compute=torch.bfloat16),
     )
     core = wrapper.model
     core.config.use_cache = False
@@ -783,7 +783,7 @@ def train_weights(
         from .w4a_hardware_forward import HardwareForward
 
         runtime = GPTQModel.load(str(source_checkpoint), backend=BACKEND.GPTQ_W4A_NVFP4,
-                                device="cuda:0", dtypes=DtypeConfig(compute=torch.bfloat16)).model.eval()
+                                placement=PlacementConfig(device="cuda:0"), dtypes=DtypeConfig(compute=torch.bfloat16)).model.eval()
         hardware = HardwareForward(core, runtime, weight_modules)
         if hardware.sync_weights() != 0:
             raise AssertionError("Hardware-forward initialization changed saved INT4 codes")
@@ -793,7 +793,7 @@ def train_weights(
         from .w4a_native_forward import NativeForward
 
         native_runtime = GPTQModel.load(str(checkpoint), backend=BACKEND.GPTQ_TORCH,
-                                       device="cuda:0", dtypes=DtypeConfig(compute=torch.bfloat16)).model.eval()
+                                       placement=PlacementConfig(device="cuda:0"), dtypes=DtypeConfig(compute=torch.bfloat16)).model.eval()
         native = NativeForward(core, native_runtime, weight_modules)
         if native.sync_weights() != 0:
             raise AssertionError("Native-forward initialization changed saved INT4 codes")

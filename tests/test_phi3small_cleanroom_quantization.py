@@ -12,7 +12,7 @@ import pytest
 import torch
 from safetensors.torch import load_file
 
-from gptqmodel import BACKEND, DtypeConfig, GPTQModel
+from gptqmodel import BACKEND, DtypeConfig, GPTQModel, PlacementConfig
 from gptqmodel.models.ports.phi3small import (
     SUPPRESSED_TOKEN_IDS,
     Phi3SmallConfig,
@@ -133,7 +133,7 @@ def test_tiny_gptq_pack_save_reload_generate(work_dir):
         reloaded = GPTQModel.load(
             str(saved),
             backend=BACKEND.TORCH,
-            device="cpu",
+            placement=PlacementConfig(device="cpu"),
             dtypes=DtypeConfig(compute=torch.float16),
         )
         assert reloaded.quantized is True

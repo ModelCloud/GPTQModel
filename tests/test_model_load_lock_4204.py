@@ -24,7 +24,7 @@ from types import SimpleNamespace
 import pytest
 import torch
 
-from gptqmodel import BACKEND, DtypeConfig, GPTQModel, _model_global_state
+from gptqmodel import BACKEND, DtypeConfig, GPTQModel, PlacementConfig, _model_global_state
 from gptqmodel.models import loader as loader_module
 from gptqmodel.models.base import BaseQModel
 from gptqmodel.models.ports.native.llama.configuration_llama import LlamaConfig
@@ -324,7 +324,7 @@ def test_first_compile_cannot_restore_dtype_over_a_concurrent_load(tmp_path, mon
     checkpoint = _write_tiny_rtn_checkpoint(tmp_path)
     warm = GPTQModel.load(
         str(checkpoint),
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
         dtypes=DtypeConfig(compute=torch.bfloat16),
         backend=BACKEND.GPTQ_TORCH,
     )
@@ -390,7 +390,7 @@ def test_first_compile_cannot_restore_dtype_over_a_concurrent_load(tmp_path, mon
         try:
             GPTQModel.load(
                 str(checkpoint),
-                device="cpu",
+                placement=PlacementConfig(device="cpu"),
                 dtypes=DtypeConfig(compute=torch.bfloat16),
                 backend=BACKEND.GPTQ_TORCH,
             )

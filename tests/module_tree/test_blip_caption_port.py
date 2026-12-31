@@ -8,7 +8,7 @@ import json
 import pytest
 import torch
 
-from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, DtypeConfig, GPTQConfig, GPTQModel
+from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, DtypeConfig, GPTQConfig, GPTQModel, PlacementConfig
 from gptqmodel.models.definitions.blip import BlipQModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.blip.checkpoint import checkpoint_key
@@ -162,7 +162,7 @@ def test_quantized_caption_round_trip_with_checkpoint_aliases(checkpoint, tmp_pa
     wrapper.quantize(CalibrationConfig(dataset=rows, batch_size=1, min_length=1), backend=BACKEND.TORCH)
     destination = tmp_path / "packed"
     wrapper.save(destination)
-    packed = GPTQModel.load(destination, device="cpu", dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH)
+    packed = GPTQModel.load(destination, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH)
     assert packed.model.get_input_embeddings().weight is packed.model.get_output_embeddings().weight
     torch.testing.assert_close(packed.model.get_output_embeddings().bias, bias.bfloat16(), rtol=0, atol=0)
     decoder = packed.model.text_decoder
@@ -285,7 +285,7 @@ def test_retrieval_and_vqa_packed_reload(checkpoint, tmp_path, quantizer, vqa):
     rows = [{"pixel_values": torch.randn(1, 3, 16, 16)} for _ in range(2)]
     wrapper.quantize(CalibrationConfig(dataset=rows, batch_size=1, min_length=1), backend=BACKEND.TORCH)
     wrapper.save(tmp_path / "packed")
-    loaded = GPTQModel.load(tmp_path / "packed", device="cpu", **options)
+    loaded = GPTQModel.load(tmp_path / "packed", placement=PlacementConfig(device="cpu"), **options)
     assert sum(hasattr(layer, "qweight") for layer in loaded.model.vision_model.modules()) == 8
     assert not any(hasattr(layer, "qweight") for layer in loaded.model.text_encoder.modules())
     with torch.no_grad():

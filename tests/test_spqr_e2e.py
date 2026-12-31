@@ -11,7 +11,7 @@ import pytest
 import torch
 from safetensors import safe_open
 
-from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, PlacementConfig
 from gptqmodel.nn_modules.qlinear.spqr import SpQRLinear
 from gptqmodel.quantization.config import SpQRConfig
 from gptqmodel.quantization.spqr_codec import spqr_payload_bytes
@@ -105,7 +105,7 @@ def test_spqr_tiny_model_quantize_save_reload(tmp_path, device):
     assert sidecar["format"] == "spqr"
     assert sidecar["layout_version"] == "spqr-v1"
 
-    reloaded = GPTQModel.load(str(output_dir), dtypes=dtypes, device=device)
+    reloaded = GPTQModel.load(str(output_dir), dtypes=dtypes, placement=PlacementConfig(device=device))
     modules = {
         name: module
         for name, module in reloaded.model.named_modules()
@@ -174,7 +174,7 @@ def test_spqr_tiny_model_quantize_save_reload(tmp_path, device):
     with torch.inference_mode():
         after = reloaded.model(input_ids).logits.clone()
     torch.testing.assert_close(before, after, rtol=0, atol=0)
-    resaved_model = GPTQModel.load(str(resave_dir), dtypes=dtypes, device=device)
+    resaved_model = GPTQModel.load(str(resave_dir), dtypes=dtypes, placement=PlacementConfig(device=device))
     with torch.inference_mode():
         torch.testing.assert_close(
             resaved_model.model(input_ids).logits, before, rtol=0, atol=0

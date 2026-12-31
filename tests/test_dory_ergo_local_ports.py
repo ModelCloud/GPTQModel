@@ -181,7 +181,15 @@ def test_mxfp4_experts_decode_signed_nibbles_and_scales(device):
 @pytest.mark.parametrize("offload", [False, True])
 @pytest.mark.parametrize("family", ["dory", "ergo"])
 def test_plain_awq_public_pack_and_reload(tmp_path, family, offload):
-    from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, EagerAttn, GPTQModel, QuantizeConfig
+    from gptqmodel import (
+        BACKEND,
+        CalibrationConfig,
+        DtypeConfig,
+        EagerAttn,
+        GPTQModel,
+        PlacementConfig,
+        QuantizeConfig,
+    )
     from gptqmodel.nn_modules.qlinear import BaseQuantLinear
     from gptqmodel.quantization import FORMAT, METHOD
 
@@ -219,7 +227,7 @@ def test_plain_awq_public_pack_and_reload(tmp_path, family, offload):
     with torch.inference_mode():
         expected_logits = wrapper.model(ids, use_cache=False).logits
     wrapper.save(str(tmp_path / "packed"))
-    restored = GPTQModel.load(str(tmp_path / "packed"), backend=BACKEND.AWQ_TORCH, device="cpu",
+    restored = GPTQModel.load(str(tmp_path / "packed"), backend=BACKEND.AWQ_TORCH, placement=PlacementConfig(device="cpu"),
                               dtypes=DtypeConfig(compute=torch.float16), attn=EagerAttn())
     with torch.inference_mode():
         torch.testing.assert_close(restored.model(ids, use_cache=False).logits, expected_logits, atol=0.002, rtol=0.01)

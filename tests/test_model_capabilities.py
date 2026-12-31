@@ -17,6 +17,7 @@ from gptqmodel import (
     Flash4Attn,
     FlexAttn,
     GPTQModel,
+    PlacementConfig,
     SDPAttn,
 )
 from gptqmodel.capabilities import TRANSFORMS, capabilities_for
@@ -106,7 +107,7 @@ def test_tiny_llama_cpu_load_and_forward(tmp_path):
     outputs = []
     with torch.no_grad():
         for request in (EagerAttn(), SDPAttn(), AutoAttn()):
-            wrapper = GPTQModel.load(str(tmp_path), device="cpu", attn=request)
+            wrapper = GPTQModel.load(str(tmp_path), placement=PlacementConfig(device="cpu"), attn=request)
             if request.backend is not ATTN.AUTO:
                 assert wrapper.attn is request.backend
             outputs.append(wrapper.model(input_ids=torch.tensor([[4, 9, 7]])).logits)

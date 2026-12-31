@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 import torch
 
-from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, QuantizeConfig, ShardConfig
+from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, PlacementConfig, QuantizeConfig, ShardConfig
 from gptqmodel.quantization.config import META_FIELD_EXPORT_ID
 from gptqmodel.utils import model as writer_utils
 from tests.test_resave_preserves_checkpoint_dtypes_4379 import CALIBRATION, _tiny_source
@@ -67,7 +67,7 @@ def test_interrupted_shard_write_preserves_previous_generation(tmp_path, monkeyp
 
     new.save(str(output), shard=ShardConfig(layout=split_by or "flat", max_shard_size=1024))
     assert _export_id(output) != old_id
-    reloaded = GPTQModel.load(str(output), backend=BACKEND.TORCH, device="cpu")
+    reloaded = GPTQModel.load(str(output), backend=BACKEND.TORCH, placement=PlacementConfig(device="cpu"))
     tokens = torch.tensor([[1, 4, 6, 2]])
     with torch.inference_mode():
         assert torch.equal(reloaded.model(tokens, use_cache=False).logits, new.model(tokens, use_cache=False).logits)

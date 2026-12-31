@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 import torch
 
-from gptqmodel import DtypeConfig, EagerAttn, GPTQModel
+from gptqmodel import DtypeConfig, EagerAttn, GPTQModel, PlacementConfig
 from gptqmodel.models._const import DEVICE
 from gptqmodel.nn_modules.qlinear import BaseQuantLinear
 from gptqmodel.utils.backend import BACKEND
@@ -35,7 +35,7 @@ def test_llama32_checkpoint_fusion_on_actual_device(family, method, dtype, recor
     if not Path(path).is_dir():
         pytest.skip(f"Local symmetric INT4/group-128 Llama 3.2 1B {method} checkpoint missing: {path}")
     device = _target(family)
-    model = GPTQModel.load(path, backend=BACKEND.AUTO, device=family, dtypes=DtypeConfig(compute=dtype), attn=EagerAttn())
+    model = GPTQModel.load(path, backend=BACKEND.AUTO, placement=PlacementConfig(device=family), dtypes=DtypeConfig(compute=dtype), attn=EagerAttn())
     kernel = {
         (DEVICE.CPU, "gptq"): ("TorchAtenLinear", "TorchCpuAvx512Linear"),
         (DEVICE.CPU, "awq"): ("TorchAtenAwqLinear", "TorchCpuAvx512AwqLinear"),

@@ -7,7 +7,16 @@ import json
 import pytest
 import torch
 
-from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, DtypeConfig, GPTQConfig, GPTQModel, HubConfig
+from gptqmodel import (
+    BACKEND,
+    AWQConfig,
+    CalibrationConfig,
+    DtypeConfig,
+    GPTQConfig,
+    GPTQModel,
+    HubConfig,
+    PlacementConfig,
+)
 from gptqmodel.models.definitions import unispeech_sat
 from gptqmodel.models.definitions.unispeech_sat import UniSpeechSatFrameClassificationQModel, UniSpeechSatXVectorQModel
 from gptqmodel.models.definitions.wavlm import (
@@ -190,7 +199,7 @@ def test_ctc_round_trip(tmp_path, checkpoint, method):
     model.quantize(CalibrationConfig(dataset=rows, batch_size=1, min_length=1), backend=BACKEND.TORCH)
     output_path = tmp_path / "packed"
     model.save(output_path)
-    packed = GPTQModel.load(output_path, dtypes=DtypeConfig(compute=torch.bfloat16), device="cpu", backend=BACKEND.TORCH)
+    packed = GPTQModel.load(output_path, dtypes=DtypeConfig(compute=torch.bfloat16), placement=PlacementConfig(device="cpu"), backend=BACKEND.TORCH)
     encoder = packed.model.wavlm.encoder
     assert all(sum(hasattr(module, "qweight") for module in block.modules()) == 6 for block in encoder.layers)
     dense = checkpoint.wavlm.encoder.state_dict()
@@ -395,7 +404,7 @@ def test_speaker_round_trip(tmp_path, method, speaker_model, definition):
     model.quantize(CalibrationConfig(dataset=rows, batch_size=1, min_length=1), backend=BACKEND.TORCH)
     path = tmp_path / "packed"
     model.save(path)
-    restored = GPTQModel.load(path, device="cpu", **options)
+    restored = GPTQModel.load(path, placement=PlacementConfig(device="cpu"), **options)
     assert type(restored) is definition
     assert sum(hasattr(module, "qweight") for module in restored.model.modules()) == 12
     for key, value in dense.state_dict().items():

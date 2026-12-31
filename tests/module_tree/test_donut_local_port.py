@@ -7,7 +7,16 @@ import json
 import pytest
 import torch
 
-from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, DtypeConfig, GPTQConfig, GPTQModel, HubConfig
+from gptqmodel import (
+    BACKEND,
+    AWQConfig,
+    CalibrationConfig,
+    DtypeConfig,
+    GPTQConfig,
+    GPTQModel,
+    HubConfig,
+    PlacementConfig,
+)
 from gptqmodel.models.definitions.donut import DonutQModel
 from gptqmodel.models.local import local_model_loader_for_config
 from gptqmodel.models.module_plan import ModulePlan
@@ -259,7 +268,7 @@ def test_document_packed_round_trip_and_native_processor(tmp_path, checkpoint, m
     wrapped.quantize(CalibrationConfig(dataset=[row], batch_size=1, min_length=1), backend=BACKEND.TORCH)
     output = tmp_path / "packed"
     wrapped.save(output)
-    loaded = GPTQModel.load(output, device="cpu", dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH, hub=HubConfig(offline=True))
+    loaded = GPTQModel.load(output, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH, hub=HubConfig(offline=True))
     assert sum(hasattr(module, "qweight") for module in loaded.model.decoder.modules()) == 20
     assert loaded.model.lm_head.weight is loaded.model.decoder.token_embedding.weight
     for name, value in loaded.model.encoder.state_dict().items():

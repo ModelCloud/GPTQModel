@@ -114,10 +114,10 @@ def run(mode, checkpoint, device, destination):
         with pytest.raises(NotImplementedError, match="trained LM head"):
             model.continuous_dispatch()
     else:
-        from gptqmodel import BACKEND, DtypeConfig, EagerAttn, GPTQModel
+        from gptqmodel import BACKEND, DtypeConfig, EagerAttn, GPTQModel, PlacementConfig
 
         model = GPTQModel.load(
-            str(checkpoint), backend=BACKEND.TORCH, device=device, dtypes=DtypeConfig(compute=torch.float16), attn=EagerAttn()
+            str(checkpoint), backend=BACKEND.TORCH, placement=PlacementConfig(device=device), dtypes=DtypeConfig(compute=torch.float16), attn=EagerAttn()
         ).model.eval()
     tokens = torch.tensor([[3, 9, 4, 7, 10, 11, 6]], device=device)
     pos = torch.arange(tokens.size(-1), device=device)[None]

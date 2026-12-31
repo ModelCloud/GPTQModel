@@ -8,7 +8,7 @@ import pytest
 import torch
 from PIL import Image
 
-from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, DtypeConfig, GPTQConfig, GPTQModel
+from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, DtypeConfig, GPTQConfig, GPTQModel, PlacementConfig
 from gptqmodel.models.definitions.llava_next_video import LlavaNextVideoQModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.llava_next_video.modeling import (
@@ -111,7 +111,7 @@ def test_multimodal_quantization_reload(tmp_path, checkpoint, method):
     wrapper.quantize(CalibrationConfig(dataset=[data], batch_size=1, min_length=1), backend=BACKEND.TORCH)
     dest = tmp_path / "packed"
     wrapper.save(str(dest))
-    loaded = GPTQModel.load(str(dest), device="cpu", dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH)
+    loaded = GPTQModel.load(str(dest), placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH)
     prepared = loaded.processor("<image><video> describe this image", images=picture, videos=video())
     torch.testing.assert_close(prepared, data)
     for layer in loaded.model.model.language_model.layers:

@@ -555,7 +555,7 @@ def test_awq_real_consumer_scales_and_quantizes_every_linear_and_retries(layout,
 
 @pytest.mark.parametrize("moe", [False, "hybrid", "moe_dense_only"])
 def test_public_awq_scaled_quantization_pack_media_and_safetensors_reload(tokenizer_assets, moe):
-    from gptqmodel import BACKEND, DtypeConfig, GPTQModel
+    from gptqmodel import BACKEND, DtypeConfig, GPTQModel, PlacementConfig
     from gptqmodel.models.ports.interns1.tokenization_interns1 import InternS1Tokenizer
     from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
 
@@ -588,7 +588,7 @@ def test_public_awq_scaled_quantization_pack_media_and_safetensors_reload(tokeni
     saved = tokenizer_assets / "quantized"
     wrapper.save(str(saved))
     assert list(saved.glob("*.safetensors")) and not list(saved.glob("*.bin"))
-    loaded = GPTQModel.load(str(saved), backend=BACKEND.TORCH, device="cpu", dtypes=DtypeConfig(compute=torch.float16))
+    loaded = GPTQModel.load(str(saved), backend=BACKEND.TORCH, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float16))
     assert sum(isinstance(module, AwqTorchLinear) for module in loaded.model.modules()) == expected_count
     assert loaded.processor.tokenizer is loaded.tokenizer.tokenizer
     restored_inputs = loaded.processor(text="<IMG_CONTEXT> science", images=Image.new("RGB", (8, 8), color=(55, 77, 99)),
@@ -604,7 +604,7 @@ def test_public_awq_scaled_quantization_pack_media_and_safetensors_reload(tokeni
         torch.testing.assert_close(wrapper.model(**inputs, use_cache=False).logits, expected, rtol=0, atol=0)
     again_path = tokenizer_assets / "quantized_again"
     loaded.save(str(again_path))
-    again = GPTQModel.load(str(again_path), backend=BACKEND.TORCH, device="cpu", dtypes=DtypeConfig(compute=torch.float16))
+    again = GPTQModel.load(str(again_path), backend=BACKEND.TORCH, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float16))
     for key, value in loaded.model.state_dict().items():
         torch.testing.assert_close(again.model.state_dict()[key], value, rtol=0, atol=0)
     with torch.inference_mode():
@@ -612,7 +612,7 @@ def test_public_awq_scaled_quantization_pack_media_and_safetensors_reload(tokeni
 
 
 def test_public_awq_routed_gate_up_searches_moe_root_with_unrouted_experts(tokenizer_assets, monkeypatch):
-    from gptqmodel import BACKEND, DtypeConfig, GPTQModel
+    from gptqmodel import BACKEND, DtypeConfig, GPTQModel, PlacementConfig
     from gptqmodel.models.ports.interns1.tokenization_interns1 import InternS1Tokenizer
     from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
 
@@ -662,6 +662,6 @@ def test_public_awq_routed_gate_up_searches_moe_root_with_unrouted_experts(token
     assert torch.isfinite(expected).all()
     saved = tokenizer_assets / "quantized"
     wrapper.save(str(saved))
-    loaded = GPTQModel.load(str(saved), backend=BACKEND.TORCH, device="cpu", dtypes=DtypeConfig(compute=torch.float16))
+    loaded = GPTQModel.load(str(saved), backend=BACKEND.TORCH, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float16))
     with torch.inference_mode():
         torch.testing.assert_close(loaded.model(input_ids=ids, use_cache=False).logits, expected, atol=2e-4, rtol=2e-3)

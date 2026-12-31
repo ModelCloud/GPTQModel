@@ -18,6 +18,7 @@ from gptqmodel import (  # noqa: E402
     BACKEND,
     CalibrationConfig,
     GPTQModel,
+    PlacementConfig,
     QuantizeConfig,
     Tokenizer,  # noqa: E402
 )
@@ -100,7 +101,7 @@ class TestGroupSize(unittest.TestCase):
             f'{quantize_config.group_size}, quant_backend: {quant_backend}, inference_backend: {inference_backend}. start eval')
         model = GPTQModel.load(
             tmp_dir,
-            placement="accel",
+            placement=PlacementConfig(plan="accel"),
             backend=inference_backend,
         )
         results = evaluate(

@@ -380,11 +380,11 @@ def test_out_axis_checkpoint_reloads_odd_input_width_at_exact_packed_values(tmp_
 
 
 def test_tt_blockfloat_save_honors_layer_layout_and_validates_options(tmp_path):
-    from gptqmodel import GPTQModel
+    from gptqmodel import GPTQModel, PlacementConfig
     from tests.test_tt_llama_decode import _checkpoint, _config
 
     path, _ = _checkpoint(tmp_path, _config())
-    model = GPTQModel.load(path, device="cpu")
+    model = GPTQModel.load(path, placement=PlacementConfig(device="cpu"))
     rejected = tmp_path / "bad"
     with pytest.raises(ValueError, match="Unsupported shard layout"):
         model.save(str(rejected), shard=ShardConfig(layout="unknown-layout"))
@@ -394,7 +394,7 @@ def test_tt_blockfloat_save_honors_layer_layout_and_validates_options(tmp_path):
     model.save(str(output), shard=ShardConfig(layout="per_layer", max_shard_size="24KB"))
     assert list((output / "model.layers.0").glob("*.safetensors"))
     assert list((output / "model.layers.1").glob("*.safetensors"))
-    reread = GPTQModel.load(str(output), device="cpu")
+    reread = GPTQModel.load(str(output), placement=PlacementConfig(device="cpu"))
     expected = model.model.state_dict()
     actual = reread.model.state_dict()
     assert actual.keys() == expected.keys()
@@ -403,12 +403,12 @@ def test_tt_blockfloat_save_honors_layer_layout_and_validates_options(tmp_path):
 
 
 def test_tt_blockfloat_save_retires_obsolete_flat_checkpoint(tmp_path):
-    from gptqmodel import GPTQModel
+    from gptqmodel import GPTQModel, PlacementConfig
     from gptqmodel.weight_loader import read_checkpoint
     from tests.test_tt_llama_decode import _checkpoint, _config
 
     path, _ = _checkpoint(tmp_path, _config())
-    model = GPTQModel.load(path, device="cpu")
+    model = GPTQModel.load(path, placement=PlacementConfig(device="cpu"))
     output = tmp_path / "published"
     model.save(str(output), shard=ShardConfig(layout="single"))
     assert (output / "model.safetensors").is_file()

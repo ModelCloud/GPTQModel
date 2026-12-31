@@ -99,7 +99,7 @@ def test_public_awq_scale_search_packs_every_linear_and_reloads(tmp_path, monkey
     from tokenizers.models import WordLevel
     from transformers import PreTrainedTokenizerFast
 
-    from gptqmodel import BACKEND, DtypeConfig, GPTQModel
+    from gptqmodel import BACKEND, DtypeConfig, GPTQModel, PlacementConfig
     from gptqmodel.looper import awq_processor
 
     torch.manual_seed(29)
@@ -132,7 +132,7 @@ def test_public_awq_scale_search_packs_every_linear_and_reloads(tmp_path, monkey
     assert torch.isfinite(expected).all()
     saved = tmp_path / "quantized"
     wrapper.save(str(saved))
-    reloaded = GPTQModel.load(str(saved), backend=BACKEND.TORCH, device="cpu", dtypes=DtypeConfig(compute=torch.float16))
+    reloaded = GPTQModel.load(str(saved), backend=BACKEND.TORCH, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float16))
     assert sum(isinstance(module, AwqTorchLinear) for module in reloaded.model.modules()) == 14
     with torch.inference_mode():
         torch.testing.assert_close(reloaded.model(ids).logits, expected, atol=2e-4, rtol=2e-3)

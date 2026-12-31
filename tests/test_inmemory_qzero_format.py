@@ -20,7 +20,7 @@ from tokenizers.pre_tokenizers import Whitespace
 from tokenizers.trainers import WordLevelTrainer
 from transformers import LlamaConfig, LlamaForCausalLM, PreTrainedTokenizerFast
 
-from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, PlacementConfig
 from gptqmodel.kernel_capabilities import KERNEL_TRAIT
 from gptqmodel.quantization import FORMAT
 from gptqmodel.quantization.config import RTNConfig
@@ -156,7 +156,7 @@ def test_in_memory_logits_match_the_reloaded_checkpoint(quantized_model):
     reloaded = GPTQModel.load(
         str(checkpoint),
         backend=BACKEND.TORCH,
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
         dtypes=DtypeConfig(compute=torch.float16),
     )
     reloaded_logits = _logits(reloaded, tokenizer)

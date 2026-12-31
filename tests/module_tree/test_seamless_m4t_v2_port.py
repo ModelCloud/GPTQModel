@@ -9,7 +9,16 @@ import pytest
 import torch
 from tokenicer.compat.tokenization.legacy_seamless import SeamlessM4TTokenizer
 
-from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, DtypeConfig, GPTQConfig, GPTQModel, ShardConfig
+from gptqmodel import (
+    BACKEND,
+    AWQConfig,
+    CalibrationConfig,
+    DtypeConfig,
+    GPTQConfig,
+    GPTQModel,
+    PlacementConfig,
+    ShardConfig,
+)
 from gptqmodel.models.definitions.seamless_m4t_v2 import SeamlessM4Tv2QModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.seamless_m4t.processing import SeamlessM4TFeatureExtractor
@@ -150,7 +159,7 @@ def test_sharded_checkpoint_packs_and_keeps_translation_languages(checkpoint, tm
     model.quantize(CalibrationConfig(dataset=[row], batch_size=1, min_length=1), backend=BACKEND.TORCH)
     output = tmp_path / "packed"
     model.save(output)
-    packed = GPTQModel.load(output, device="cpu", dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH)
+    packed = GPTQModel.load(output, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH)
     encoder = packed.model.get_encoder()
     assert not any(hasattr(layer, "qweight") for layer in encoder.modules())
     for layer in packed.model.get_decoder().layers:

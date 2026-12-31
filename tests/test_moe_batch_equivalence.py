@@ -25,7 +25,7 @@ from tokenizers.trainers import WordLevelTrainer
 from transformers import PreTrainedTokenizerFast
 from transformers.models.qwen3_moe.modeling_qwen3_moe import Qwen3MoeConfig, Qwen3MoeForCausalLM
 
-from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, QuantizeConfig
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, PlacementConfig, QuantizeConfig
 
 
 pytestmark = [pytest.mark.cpu, pytest.mark.slow]
@@ -105,7 +105,7 @@ def _quantize(
     # Compare dequantized weights: packed codes are discrete, so one flipped code
     # is a whole step. Both checkpoints go through the same dequantizer, so the
     # comparison is an A/B of the two calibration runs.
-    reloaded = GPTQModel.load(str(output), backend=BACKEND.TORCH, device="cpu")
+    reloaded = GPTQModel.load(str(output), backend=BACKEND.TORCH, placement=PlacementConfig(device="cpu"))
     weights = {}
     for name, module in reloaded.model.named_modules():
         if not hasattr(module, "dequantize_weight"):

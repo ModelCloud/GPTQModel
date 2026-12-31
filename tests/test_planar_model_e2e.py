@@ -71,7 +71,7 @@ def _build_tiny_llama_fixture(model_dir: Path):
 @pytest.mark.slow
 @pytest.mark.parametrize("bits", [2, 3, 4, 5, 6, 7, 8])
 def test_planar_model_quantize_save_reload_inference(bits: int, tmp_path: Path):
-    from gptqmodel import BACKEND, DtypeConfig, GPTQModel
+    from gptqmodel import BACKEND, DtypeConfig, GPTQModel, PlacementConfig
 
     model_dir = tmp_path / "native"
     quantized_dir = tmp_path / "quantized"
@@ -137,7 +137,7 @@ def test_planar_model_quantize_save_reload_inference(bits: int, tmp_path: Path):
     # Load in fp16 to match the in-memory quantized modules' fp16 scales;
     # the default bf16 runtime cast would add bf16 rounding noise on top.
     reloaded = GPTQModel.load(
-        str(quantized_dir), backend=BACKEND.TORCH, device="cpu", dtypes=DtypeConfig(compute=torch.float16)
+        str(quantized_dir), backend=BACKEND.TORCH, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float16)
     )
     assert reloaded.quantize_config.bits == bits
     assert reloaded.quantize_config.format == FORMAT.GPTQ_P
@@ -192,7 +192,7 @@ def test_planar_model_resave_preserves_qzeros_and_logits(bits: int, tmp_path: Pa
 
     from safetensors.torch import load_file
 
-    from gptqmodel import BACKEND, DtypeConfig, GPTQModel
+    from gptqmodel import BACKEND, DtypeConfig, GPTQModel, PlacementConfig
 
     model_dir = tmp_path / "native"
     model_dir.mkdir()
@@ -216,7 +216,7 @@ def test_planar_model_resave_preserves_qzeros_and_logits(bits: int, tmp_path: Pa
 
     first = tmp_path / "first"
     model.save(first)
-    loaded = GPTQModel.load(str(first), backend=BACKEND.TORCH, device="cpu", dtypes=DtypeConfig(compute=torch.float16))
+    loaded = GPTQModel.load(str(first), backend=BACKEND.TORCH, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float16))
 
     encoded = tokenizer("tiny planar calibration sample", return_tensors="pt")
     input_ids = encoded["input_ids"]
@@ -238,7 +238,7 @@ def test_planar_model_resave_preserves_qzeros_and_logits(bits: int, tmp_path: Pa
             f"second={second_tensors[key].flatten()[:8].tolist()}"
         )
 
-    reloaded = GPTQModel.load(str(second), backend=BACKEND.TORCH, device="cpu", dtypes=DtypeConfig(compute=torch.float16))
+    reloaded = GPTQModel.load(str(second), backend=BACKEND.TORCH, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float16))
     with torch.inference_mode():
         actual = reloaded.model(input_ids=input_ids, attention_mask=attention_mask).logits.float()
     torch.testing.assert_close(actual, expected, atol=1e-2, rtol=0)

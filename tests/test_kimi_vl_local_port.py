@@ -955,7 +955,7 @@ def test_model_and_processor_import_without_transformers(work_root):
 
 @pytest.mark.parametrize("offload_to_disk", [False, True], ids=["text", "lazy-image"])
 def test_tiny_gptq_quantize_pack_save_reload_and_generate(work_root, offload_to_disk):
-    from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, QuantizeConfig
+    from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, PlacementConfig, QuantizeConfig
     from gptqmodel.nn_modules.qlinear import BaseQuantLinear
 
     torch.set_num_threads(1)
@@ -1051,7 +1051,7 @@ def test_tiny_gptq_quantize_pack_save_reload_and_generate(work_root, offload_to_
     reloaded = GPTQModel.load(
         str(saved),
         backend=BACKEND.TORCH,
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
         dtypes=DtypeConfig(compute=torch.float16),
     )
     reloaded_packed = {

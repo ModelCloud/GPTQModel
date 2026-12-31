@@ -6,7 +6,17 @@ from pathlib import Path
 import pytest
 import torch
 
-from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, DtypeConfig, EagerAttn, GPTQConfig, GPTQModel, HubConfig
+from gptqmodel import (
+    BACKEND,
+    AWQConfig,
+    CalibrationConfig,
+    DtypeConfig,
+    EagerAttn,
+    GPTQConfig,
+    GPTQModel,
+    HubConfig,
+    PlacementConfig,
+)
 from gptqmodel.models.definitions.lxmert import LxmertQModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.lxmert.configuration import LxmertConfig
@@ -57,7 +67,7 @@ def test_lxmert_reload(tmp_path, recipe):
     loaded.quantize(CalibrationConfig(dataset=rows, batch_size=1, min_length=1), backend=BACKEND.TORCH)
     dst = tmp_path / "packed"
     loaded.save(dst)
-    packed = GPTQModel.load(dst, device="cpu", **options)
+    packed = GPTQModel.load(dst, placement=PlacementConfig(device="cpu"), **options)
     assert {name for name, module in packed.model.named_modules() if isinstance(module, BaseQuantLinear)} == {
         f"lxmert.encoder.layer.{i}.{path}" for i in range(2) for path in TARGETS
     }

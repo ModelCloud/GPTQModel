@@ -19,6 +19,7 @@ from gptqmodel import (
     GPTQConfig,
     GPTQModel,
     HubConfig,
+    PlacementConfig,
     SDPAttn,
 )
 from gptqmodel.models.auto import select_model_definition
@@ -183,7 +184,7 @@ def test_native_nested_processor_and_depth_load(tiny_release):
     bundle, subfolder = source.parents[1], "variants/small"
     proc = NativeProcessor.load(bundle, subfolder=subfolder, local_files_only=True)
     native = NativeForDepthEstimation.load(bundle, subfolder=subfolder, local_files_only=True, dtype=torch.bfloat16, attn_implementation="eager")
-    wrapper = GPTQModel.load(bundle, device="cpu", hub=HubConfig(subfolder=subfolder, offline=True), attn=EagerAttn())
+    wrapper = GPTQModel.load(bundle, placement=PlacementConfig(device="cpu"), hub=HubConfig(subfolder=subfolder, offline=True), attn=EagerAttn())
     pixels = proc(Image.new("RGB", (38, 29), (13, 119, 76)))
     assert wrapper.tokenizer is None
     assert wrapper.processor.image_processor.size == {"height": 64, "width": 96}
@@ -218,7 +219,7 @@ def test_calibration_save_and_reload_preserve_dense_dpt_owners(tiny_release, tmp
         for key, weight in dense.state_dict().items():
             if key.removesuffix(".weight") not in paths:
                 torch.testing.assert_close(tensors.get_tensor(key), weight, rtol=0, atol=0)
-    packed = GPTQModel.load(dest, device="cpu", **opts)
+    packed = GPTQModel.load(dest, placement=PlacementConfig(device="cpu"), **opts)
     assert packed.processor.image_processor.size == {"height": 64, "width": 96}
     held_out = Image.new("RGB", (92, 61), (15, 216, 143))
     with torch.inference_mode():

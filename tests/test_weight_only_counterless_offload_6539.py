@@ -21,7 +21,7 @@ from tokenizers.pre_tokenizers import Whitespace
 from tokenizers.trainers import WordLevelTrainer
 from transformers import LlamaConfig, LlamaForCausalLM, PreTrainedTokenizerFast
 
-from gptqmodel import BACKEND, DtypeConfig, GPTQModel
+from gptqmodel import BACKEND, DtypeConfig, GPTQModel, PlacementConfig
 from gptqmodel.quantization import FORMAT, RTNConfig
 
 
@@ -68,7 +68,7 @@ def test_rtn_default_offload_quantizes_saves_and_reloads(tmp_path, device, fmt, 
     qcfg = RTNConfig(bits=4, group_size=32, sym=fmt == FORMAT.GPTQ, format=fmt)
     assert qcfg.offload_to_disk  # the default path is the one that crashed
 
-    model = GPTQModel.load(str(source), quant=qcfg, device=device, dtypes=DtypeConfig(compute=torch.float16))
+    model = GPTQModel.load(str(source), quant=qcfg, placement=PlacementConfig(device=device), dtypes=DtypeConfig(compute=torch.float16))
     model.quantize(backend=backend)
 
     # The in-session model must be usable: every parameter keeps a counter.
@@ -85,7 +85,7 @@ def test_rtn_default_offload_quantizes_saves_and_reloads(tmp_path, device, fmt, 
     out = tmp_path / "quant"
     model.save(str(out))
     del model
-    reloaded = GPTQModel.load(str(out), device=device, dtypes=DtypeConfig(compute=torch.float16), backend=backend)
+    reloaded = GPTQModel.load(str(out), placement=PlacementConfig(device=device), dtypes=DtypeConfig(compute=torch.float16), backend=backend)
     with torch.inference_mode():
         after = reloaded.model(input_ids=ids.to(device)).logits.float().cpu()
     assert torch.equal(in_session, after)

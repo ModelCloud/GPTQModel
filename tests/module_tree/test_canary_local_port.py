@@ -8,7 +8,16 @@ import pytest
 import torch
 from tokenizers import Tokenizer, models
 
-from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, DtypeConfig, GPTQConfig, GPTQModel, HubConfig
+from gptqmodel import (
+    BACKEND,
+    AWQConfig,
+    CalibrationConfig,
+    DtypeConfig,
+    GPTQConfig,
+    GPTQModel,
+    HubConfig,
+    PlacementConfig,
+)
 from gptqmodel.models.definitions.canary import CanaryQModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.canary.checkpoint import checkpoint_key
@@ -171,7 +180,7 @@ def test_nested_embedded_feature_tokenizer_and_template(tmp_path):
     with pytest.raises(ValueError, match="does not support language"):
         selected.apply_transcription_request(audio, target_language="xx")
 
-    loaded = GPTQModel.load(root, hub=HubConfig(subfolder="nested"), device="cpu", dtypes=DtypeConfig(compute=torch.float32), backend=BACKEND.TORCH)
+    loaded = GPTQModel.load(root, hub=HubConfig(subfolder="nested"), placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float32), backend=BACKEND.TORCH)
     assert loaded.model.get_input_embeddings().weight is loaded.model.get_output_embeddings().weight
     torch.testing.assert_close(loaded.model.lm_head.bias, expected_model.lm_head.bias, atol=0, rtol=0)
     torch.testing.assert_close(loaded.model.get_decoder().position_embedding.position_table,
@@ -207,7 +216,7 @@ def test_quantized_decoder_round_trip(tmp_path, method):
     wrapped.quantize(CalibrationConfig(dataset=rows, batch_size=1, min_length=1), backend=BACKEND.TORCH)
     output = tmp_path / "packed"
     wrapped.save(output)
-    packed = GPTQModel.load(output, device="cpu", dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH)
+    packed = GPTQModel.load(output, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH)
     for layer in packed.model.get_decoder().layers:
         assert sum(hasattr(module, "qweight") for module in layer.modules()) == 10
     assert not any(hasattr(module, "qweight") for module in packed.model.get_encoder().modules())

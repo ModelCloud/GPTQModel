@@ -70,11 +70,11 @@ def test_bloom_packed_logits_and_interleaved_greedy(bloom_checkpoint, device, tm
 
 @torch.inference_mode()
 def test_bloom_alibi_uses_per_row_visible_key_positions(bloom_checkpoint):
-    from gptqmodel import BACKEND, DtypeConfig, EagerAttn, GPTQModel
+    from gptqmodel import BACKEND, DtypeConfig, EagerAttn, GPTQModel, PlacementConfig
     from gptqmodel_torch import load_checkpoint
 
     reference = GPTQModel.load(
-        str(bloom_checkpoint), backend=BACKEND.TORCH, device="cpu", dtypes=DtypeConfig(compute=torch.float16), attn=EagerAttn()
+        str(bloom_checkpoint), backend=BACKEND.TORCH, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float16), attn=EagerAttn()
     ).model.eval()
     model = load_checkpoint(bloom_checkpoint, device="cpu", dtype=torch.float16)
     tokens = torch.tensor([[0, 0, 5, 9, 1, 0, 14, 2], [0, 7, 3, 4, 0, 8, 5, 9]])

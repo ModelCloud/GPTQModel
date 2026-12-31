@@ -7,7 +7,16 @@ import numpy as np
 import pytest
 import torch
 
-from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, DtypeConfig, GPTQConfig, GPTQModel, ModelConfig
+from gptqmodel import (
+    BACKEND,
+    AWQConfig,
+    CalibrationConfig,
+    DtypeConfig,
+    GPTQConfig,
+    GPTQModel,
+    ModelConfig,
+    PlacementConfig,
+)
 from gptqmodel.models.definitions.speech_to_text import Speech2TextQModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.runtime import TokenizersBackend
@@ -110,7 +119,7 @@ def test_labeled_speech_uses_all_decoder_positions(checkpoint):
 
 @torch.no_grad()
 def test_padded_encoder_memory_and_decoder_cache(tmp_path, checkpoint):
-    wrapped = GPTQModel.load(tmp_path, device="cpu", dtypes=DtypeConfig(compute=torch.float32), backend=BACKEND.TORCH)
+    wrapped = GPTQModel.load(tmp_path, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float32), backend=BACKEND.TORCH)
     model = wrapped.model
     batch = wrapped.processor([waveform(1400), waveform(4633)], sampling_rate=16000)
     encoded = model.get_encoder()(**batch)
@@ -148,7 +157,7 @@ def test_packed_speech_recognition_round_trip(tmp_path, checkpoint, method):
     wrapper.quantize(CalibrationConfig(dataset=[original], batch_size=1, min_length=1), backend=BACKEND.TORCH)
     saved = tmp_path / "packed"
     wrapper.save(saved)
-    loaded = GPTQModel.load(saved, device="cpu", dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH)
+    loaded = GPTQModel.load(saved, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH)
     data = loaded.processor(signal, sampling_rate=16000)
     for name in ("input_features", "attention_mask"):
         torch.testing.assert_close(data[name], original[name])

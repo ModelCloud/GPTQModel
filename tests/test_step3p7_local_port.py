@@ -21,7 +21,7 @@ from tokenizers.models import WordLevel
 from tokenizers.pre_tokenizers import Whitespace
 from transformers import PreTrainedTokenizerFast
 
-from gptqmodel import BACKEND, DtypeConfig, GPTQModel, RemoteCodeConfig
+from gptqmodel import BACKEND, DtypeConfig, GPTQModel, PlacementConfig, RemoteCodeConfig
 from gptqmodel.models.definitions.step3p7 import Step3p7QModel
 from gptqmodel.models.loader import _convert_model_with_defuser
 from gptqmodel.models.ports.native.auto import NativeTokenizer
@@ -684,7 +684,7 @@ def test_gptq_tiny_quantize_save_reload_generate(tmp_path):
     assert torch.equal(cached, uncached)
     saved = tmp_path / "saved_gptq"
     wrapper.save(str(saved))
-    reloaded = GPTQModel.load(str(saved), backend=BACKEND.TORCH, device="cpu", dtypes=DtypeConfig(compute=torch.bfloat16))
+    reloaded = GPTQModel.load(str(saved), backend=BACKEND.TORCH, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.bfloat16))
     assert (saved / "processor_config.json").is_file()
     assert reloaded.processor.image_token_len == 4
     image_inputs = reloaded.processor(
@@ -726,7 +726,7 @@ def test_awq_plain_tiny_quantize_save_reload(tmp_path):
     assert {type(module) for module in actual.values()} == {AwqTorchLinear}
     saved = tmp_path / "saved_awq"
     wrapper.save(str(saved))
-    reloaded = GPTQModel.load(str(saved), backend=BACKEND.TORCH, device="cpu", dtypes=DtypeConfig(compute=torch.bfloat16))
+    reloaded = GPTQModel.load(str(saved), backend=BACKEND.TORCH, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.bfloat16))
     assert set(_quantized_modules(reloaded.model)) == expected
 
 
@@ -743,7 +743,7 @@ def test_tokenizer_backend_selection_and_hostile_auto_map_ignored(tmp_path):
         (source / f"{name}.py").write_text("raise AssertionError('checkpoint Python executed')\n")
     loaded = GPTQModel.load(
         str(source),
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
         dtypes=DtypeConfig(compute=torch.float32),
         remote=RemoteCodeConfig(model=True, tokenizer=True),
         backend=BACKEND.TORCH,
@@ -772,7 +772,7 @@ def test_public_load_processes_image_chat_without_processor_sidecar(tmp_path):
     )
     image = tmp_path / "image.png"
     Image.new("RGB", (64, 64), color="red").save(image)
-    wrapper = GPTQModel.load(str(source), device="cpu", dtypes=DtypeConfig(compute=torch.float32), backend=BACKEND.TORCH)
+    wrapper = GPTQModel.load(str(source), placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float32), backend=BACKEND.TORCH)
     batch = wrapper.processor.apply_chat_template(
         [{"role": "user", "content": [{"type": "image", "path": str(image)}, {"type": "text", "text": "w3"}]}],
         tokenize=True,

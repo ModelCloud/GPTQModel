@@ -143,15 +143,15 @@ def _logits(model):
 @pytest.mark.parametrize("map_name", OFFLOAD_MAPS)
 def test_native_load_uses_an_offload_safe_kernel(checkpoints, map_name):
     """Explicit CPU offload uses a compatible kernel and preserves logits."""
-    from gptqmodel import DtypeConfig, EagerAttn, GPTQModel
+    from gptqmodel import DtypeConfig, EagerAttn, GPTQModel, PlacementConfig
 
     for name, checkpoint in checkpoints.items():
-        reference = GPTQModel.load(checkpoint, device="cuda:0", dtypes=DtypeConfig(compute=torch.float16), attn=EagerAttn())
+        reference = GPTQModel.load(checkpoint, placement=PlacementConfig(device="cuda:0"), dtypes=DtypeConfig(compute=torch.float16), attn=EagerAttn())
         expected = _logits(reference.model)
         del reference
         model = GPTQModel.load(
             checkpoint,
-            placement=OFFLOAD_MAPS[map_name],
+            placement=PlacementConfig(plan=OFFLOAD_MAPS[map_name]),
             dtypes=DtypeConfig(compute=torch.float16),
             attn=EagerAttn(),
         )
@@ -1084,11 +1084,11 @@ def test_v1_grouped_checkpoint_loads_with_a_cpu_offload_placement(v1_offload_che
     process, #6471; GPT-QModel placement is ``placement=``.)
     """
 
-    from gptqmodel import DtypeConfig, EagerAttn, GPTQModel
+    from gptqmodel import DtypeConfig, EagerAttn, GPTQModel, PlacementConfig
 
     offloaded = GPTQModel.load(
         str(v1_offload_checkpoint),
-        placement={"": "accel:0", "model.layers": "cpu>accel:0"},
+        placement=PlacementConfig(plan={"": "accel:0", "model.layers": "cpu>accel:0"}),
         dtypes=DtypeConfig(compute=torch.float16),
         attn=EagerAttn(),
     ).model
@@ -1103,7 +1103,7 @@ def test_v1_grouped_checkpoint_loads_with_a_cpu_offload_placement(v1_offload_che
     # native kernel build; it is only the numeric oracle.
     resident = GPTQModel.load(
         str(v1_offload_checkpoint),
-        placement="accel:0",
+        placement=PlacementConfig(plan="accel:0"),
         backend="torch",
         dtypes=DtypeConfig(compute=torch.float16),
         attn=EagerAttn(),

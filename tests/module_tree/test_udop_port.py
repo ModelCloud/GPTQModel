@@ -9,7 +9,17 @@ import pytest
 import torch
 from tokenicer.compat.tokenization.legacy_udop import UdopTokenizer
 
-from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, DtypeConfig, GPTQConfig, GPTQModel, HubConfig, ModelConfig
+from gptqmodel import (
+    BACKEND,
+    AWQConfig,
+    CalibrationConfig,
+    DtypeConfig,
+    GPTQConfig,
+    GPTQModel,
+    HubConfig,
+    ModelConfig,
+    PlacementConfig,
+)
 from gptqmodel.models.definitions.udop import UdopQModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.udop.checkpoint import checkpoint_key
@@ -127,7 +137,7 @@ def test_nested_assets_and_tokenicer_document_alignment(checkpoint, tmp_path):
     _save_processor(selected, selected=True)
     options = {"revision": "fixture-revision", "auth": "fixture-token", "local_files_only": True}
     direct = UdopQModel.loader.load_processor(selected, **options)
-    nested = GPTQModel.load(root, hub=HubConfig(subfolder=subfolder, revision=options["revision"], offline=True), auth=options["auth"], device="cpu")
+    nested = GPTQModel.load(root, hub=HubConfig(subfolder=subfolder, revision=options["revision"], offline=True), auth=options["auth"], placement=PlacementConfig(device="cpu"))
     root_processor = UdopQModel.loader.load_processor(root, **options)
     batch = _page_arguments()
     actual = nested.processor(**batch)
@@ -168,7 +178,7 @@ def test_published_checkpoint_owners_after_quantization(checkpoint, tmp_path, qu
     wrapper.quantize(CalibrationConfig(dataset=[row], batch_size=1, min_length=1), backend=BACKEND.TORCH)
     dest = tmp_path / "packed"
     wrapper.save(dest)
-    packed = GPTQModel.load(dest, device="cpu", dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH)
+    packed = GPTQModel.load(dest, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH)
     assert sum(hasattr(module, "qweight") for module in packed.model.modules()) == 10
     for name in ("encoder.patch_embedding.weight", "encoder.patch_embedding.bias",
                  "encoder.layout_bias.horizontal.weight", "decoder.layout_bias.vertical.weight"):

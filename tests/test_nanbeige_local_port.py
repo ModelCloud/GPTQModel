@@ -10,7 +10,7 @@ import torch.nn.functional as F
 from tokenizers import Tokenizer
 from tokenizers.models import WordLevel
 
-from gptqmodel import CalibrationConfig, DtypeConfig, GPTQModel, HubConfig, RemoteCodeConfig
+from gptqmodel import CalibrationConfig, DtypeConfig, GPTQModel, HubConfig, PlacementConfig, RemoteCodeConfig
 from gptqmodel.models.definitions.nanbeige import NanbeigeQModel
 from gptqmodel.models.local import LocalModelLoader
 from gptqmodel.models.ports.nanbeige.configuration_nanbeige import NanbeigeConfig
@@ -436,7 +436,7 @@ def test_public_hostile_config_model_tokenizer_and_repaired_safetensors_retry(tm
     with pytest.raises((OSError, ValueError)):
         GPTQModel.load(
             str(tmp_path),
-            device="cpu",
+            placement=PlacementConfig(device="cpu"),
             backend=BACKEND.TORCH,
             dtypes=DtypeConfig(compute=torch.float32),
             hub=HubConfig(subfolder="not-present"), remote=RemoteCodeConfig(model=trust, tokenizer=trust, revision="nonexistent"),
@@ -648,7 +648,7 @@ def test_public_awq_all_physical_owners_capture_pack_two_safetensors_cycles(tmp_
         destination = tmp_path / f"awq-{cycle}"
         wrapped.save(str(destination))
         assert list(destination.glob("*.safetensors")) and not list(destination.glob("*.bin"))
-        wrapped = GPTQModel.load(str(destination), backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16), device="cpu")
+        wrapped = GPTQModel.load(str(destination), backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16), placement=PlacementConfig(device="cpu"))
         assert {
             name for name, module in wrapped.model.named_modules() if isinstance(module, AwqTorchLinear)
         } == expected
@@ -781,7 +781,7 @@ def test_public_local_port_loads_selected_subfolder_not_hostile_root(tmp_path, m
     wrapped = GPTQModel.load(
         str(tmp_path),
         hub=HubConfig(subfolder="owned"), remote=RemoteCodeConfig(model=trust, tokenizer=trust, revision="untrusted"),
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
         backend=BACKEND.TORCH,
         dtypes=DtypeConfig(compute=torch.float32),
     )

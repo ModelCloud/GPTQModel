@@ -14,7 +14,7 @@ from tokenizers import Tokenizer
 from tokenizers.models import WordLevel
 from tokenizers.pre_tokenizers import Whitespace
 
-from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, GPTQConfig, GPTQModel, HubConfig, SDPAttn
+from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, GPTQConfig, GPTQModel, HubConfig, PlacementConfig, SDPAttn
 from gptqmodel.models.ports.minicpmv4_7.configuration import MiniCPMV4_7Config, MiniCPMV4_7VisionConfig
 from gptqmodel.models.ports.minicpmv4_7.modeling import MiniCPMV4_7ForConditionalGeneration
 from gptqmodel.models.ports.minicpmv4_7.processing import MiniCPMV4_7Processor
@@ -159,7 +159,7 @@ def test_offline_quantization_keeps_canvas_processor_and_untied_weights(tmp_path
         before = packed.model(**rows[0], use_cache=False).logits
         destination = tmp_path / "packed"
         packed.save(destination)
-        reloaded = GPTQModel.load(destination, hub=HubConfig(offline=True), device="cpu", **options)
+        reloaded = GPTQModel.load(destination, hub=HubConfig(offline=True), placement=PlacementConfig(device="cpu"), **options)
         assert isinstance(reloaded.processor, MiniCPMV4_7Processor)
         assert reloaded.model.get_input_embeddings().weight is not reloaded.model.lm_head.weight
         paths = {name for name, layer in reloaded.model.named_modules() if isinstance(layer, BaseQuantLinear)}

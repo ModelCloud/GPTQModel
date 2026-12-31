@@ -31,7 +31,7 @@ import pytest
 import torch
 from transformers import LlamaConfig, LlamaForCausalLM
 
-from gptqmodel import BACKEND, DtypeConfig, EagerAttn, GPTQModel
+from gptqmodel import BACKEND, DtypeConfig, EagerAttn, GPTQModel, PlacementConfig
 from gptqmodel.quantization import RTNConfig
 from gptqmodel.quantization.config import CalibrationConfig
 from gptqmodel.utils.model import has_cpu_offload_hooks
@@ -97,7 +97,7 @@ def _tensors_without_version_counter(model) -> list[str]:
 def _offloaded_model(checkpoint):
     model = GPTQModel.load(
         checkpoint,
-        placement=dict(_OFFLOAD_MAP),
+        placement=PlacementConfig(plan=dict(_OFFLOAD_MAP)),
         backend=BACKEND.GPTQ_TORCH,
         dtypes=DtypeConfig(compute=torch.float16),
         attn=EagerAttn(),

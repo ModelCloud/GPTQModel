@@ -5,7 +5,7 @@ import torch
 from test_llama_local_port import save_tokenizer
 from transformers import AutoConfig, AutoModelForCausalLM
 
-from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, EagerAttn, GPTQModel
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, EagerAttn, GPTQModel, PlacementConfig
 from gptqmodel.nn_modules.qlinear import BaseQuantLinear
 from gptqmodel.quantization import AWQConfig
 
@@ -51,7 +51,7 @@ def test_media_decoder_quantization(model_type, tmp_path):
     assert all(name.startswith(prefix) for name in packed)
     out = tmp_path / "packed"
     wrapper.save(str(out))
-    reloaded = GPTQModel.load(str(out), backend=BACKEND.AWQ_TORCH, device="cpu", dtypes=DtypeConfig(compute=torch.float16),
+    reloaded = GPTQModel.load(str(out), backend=BACKEND.AWQ_TORCH, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float16),
                               attn=EagerAttn())
     with torch.inference_mode():
         logits = wrapper.model(**batch).logits

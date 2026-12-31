@@ -19,7 +19,7 @@ from safetensors.torch import load_file
 from tokenizers import Tokenizer, models, pre_tokenizers, trainers
 from transformers import LlamaConfig, LlamaForCausalLM, PreTrainedTokenizerFast
 
-from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, QuantizeConfig
+from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, PlacementConfig, QuantizeConfig
 from gptqmodel.adapter.adapter import Lora
 from gptqmodel.models.writer import ModelWriter
 
@@ -70,7 +70,7 @@ def _load_and_forward(save_dir, adapter_dir):
         src=str(save_dir),
         adapter=adapter,
         backend=BACKEND.GPTQ_TORCH,
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
     )
     input_ids = torch.tensor([[2, 5, 11, 17]], dtype=torch.long)
     with torch.inference_mode():

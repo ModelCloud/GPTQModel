@@ -18,7 +18,7 @@ from tokenizers.models import WordLevel
 from tokenizers.pre_tokenizers import Whitespace
 from transformers import LlamaConfig, LlamaForCausalLM, PreTrainedTokenizerFast
 
-from gptqmodel import CalibrationConfig, DtypeConfig, GPTQModel, QQQConfig
+from gptqmodel import CalibrationConfig, DtypeConfig, GPTQModel, PlacementConfig, QQQConfig
 from gptqmodel.nn_modules.qlinear.qqq import QQQLinear, QQQTorchLinear
 from gptqmodel.utils.backend import BACKEND
 from tests.accelerator_gates import requires_nvidia_cuda
@@ -140,7 +140,7 @@ def test_qqq_bf16_in_memory_model_uses_a_kernel_that_runs_the_model_dtype(tmp_pa
     del model
     torch.cuda.empty_cache()
 
-    reloaded = GPTQModel.load(str(save_dir), device="cuda:0", dtypes=DtypeConfig(compute=torch.bfloat16))
+    reloaded = GPTQModel.load(str(save_dir), placement=PlacementConfig(device="cuda:0"), dtypes=DtypeConfig(compute=torch.bfloat16))
     _assert_reload_uses_the_runtime_kernel(reloaded.model, input_ids.device)
     _assert_forward(reloaded, input_ids)
 
@@ -196,7 +196,7 @@ def test_qqq_fp32_auto_cpu_checkpoint_reload(tmp_path):
 
     save_dir = tmp_path / "quantized"
     model.save(str(save_dir))
-    reloaded = GPTQModel.load(str(save_dir), device="cpu", dtypes=DtypeConfig(compute=torch.float32))
+    reloaded = GPTQModel.load(str(save_dir), placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float32))
     assert reloaded.qlinear_kernel is QQQTorchLinear
 
     with torch.inference_mode():

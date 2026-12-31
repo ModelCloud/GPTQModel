@@ -11,7 +11,7 @@ from safetensors import safe_open
 from safetensors.torch import save_file
 from transformers import LlamaConfig, LlamaForCausalLM
 
-from gptqmodel import CalibrationConfig, DtypeConfig, GPTQModel, QuantizeEmbed, ShardConfig
+from gptqmodel import CalibrationConfig, DtypeConfig, GPTQModel, PlacementConfig, QuantizeEmbed, ShardConfig
 from gptqmodel.models.base import BaseQModel
 from gptqmodel.models.writer import _embedding_module_names_for_save
 from gptqmodel.nn_modules.qlinear.torch import TorchQuantEmbeddings
@@ -160,7 +160,7 @@ def test_dense_save_matches_native_writer(
 ):
     """The wrapper writes the same dense layout as the wrapped model."""
 
-    wrapper = GPTQModel.load(str(tiny_dense), device="cpu", placement="cpu")
+    wrapper = GPTQModel.load(str(tiny_dense), placement=PlacementConfig(device="cpu", plan="cpu"))
     assert wrapper.quantized is False
 
     native_dir = tmp_path / "native"
@@ -195,7 +195,7 @@ def test_requantized_input_embedding_keeps_packed_layout_through_save(
 
     quantized_dir = tmp_path / "quantized"
     quantizer = GPTQModel.load(
-        str(tiny_dense), quant=QuantizeConfig(bits=4, group_size=32), device="cpu"
+        str(tiny_dense), quant=QuantizeConfig(bits=4, group_size=32), placement=PlacementConfig(device="cpu")
     )
     quantizer.quantize(CalibrationConfig(dataset=_calibration_texts(), batch_size=2))
     quantizer.save(str(quantized_dir))
@@ -203,7 +203,7 @@ def test_requantized_input_embedding_keeps_packed_layout_through_save(
     assert initial_config["meta"]["embedding_modules"] == []
     del quantizer
 
-    model = GPTQModel.load(str(quantized_dir), device="cpu")
+    model = GPTQModel.load(str(quantized_dir), placement=PlacementConfig(device="cpu"))
     dynamic = dict(model.quantize_config.dynamic or {})
     dynamic[model.get_input_embeddings_name()] = {
         "bits": 4,
@@ -259,7 +259,7 @@ def test_requantized_input_embedding_keeps_packed_layout_through_save(
         assert key in saved_tensors
         torch.testing.assert_close(saved_tensors[key], tensor, rtol=0, atol=0)
 
-    reloaded = GPTQModel.load(str(output), device="cpu")
+    reloaded = GPTQModel.load(str(output), placement=PlacementConfig(device="cpu"))
     assert isinstance(reloaded.get_input_embeddings(), TorchQuantEmbeddings)
     with torch.inference_mode():
         torch.testing.assert_close(
@@ -278,7 +278,7 @@ def test_requantized_input_embedding_keeps_packed_layout_through_save(
         for key, value in saved_tensors.items()
     }
     save_file(published_tensors, str(output / "model.safetensors"), metadata={"format": "pt"})
-    reloaded = GPTQModel.load(str(output), device="cpu")
+    reloaded = GPTQModel.load(str(output), placement=PlacementConfig(device="cpu"))
     assert isinstance(reloaded.get_input_embeddings(), TorchQuantEmbeddings)
     reloaded.requantize(
         CalibrationConfig(dataset=_calibration_texts(), batch_size=2),
@@ -297,7 +297,7 @@ def test_requantized_input_embedding_keeps_packed_layout_through_save(
 
 @pytest.mark.parametrize("layout", ["per_layer", "per_layer_with_single_global"])
 def test_dense_shard_layout_round_trip(tiny_dense, tmp_path, layout):
-    wrapper = GPTQModel.load(tiny_dense, device="cpu", dtypes=DtypeConfig(compute=torch.float32))
+    wrapper = GPTQModel.load(tiny_dense, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float32))
     output = tmp_path / "export"
     expected = LlamaForCausalLM.from_pretrained(tiny_dense).state_dict()
     wrapper.save(output, shard=ShardConfig(layout=layout, max_shard_size="8KB"))

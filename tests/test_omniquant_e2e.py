@@ -10,7 +10,7 @@ import json
 import pytest
 import torch
 
-from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, PlacementConfig
 from gptqmodel.nn_modules.qlinear import BaseQuantLinear
 from gptqmodel.quantization.config import FORMAT, METHOD, OmniQuantConfig
 from gptqmodel.utils.model import find_modules
@@ -128,7 +128,7 @@ def test_omniquant_cpu_quantize_save_reload(tmp_path, model_type):
     assert quantization["meta"]["let"] is True
     assert quantization["meta"]["epochs"] == 1
 
-    reloaded = GPTQModel.load(str(save_dir), device="cpu", backend=BACKEND.TORCH)
+    reloaded = GPTQModel.load(str(save_dir), placement=PlacementConfig(device="cpu"), backend=BACKEND.TORCH)
     assert reloaded.quantize_config.method is METHOD.OMNIQUANT
     assert reloaded.quantize_config.format is FORMAT.GPTQ
     with torch.inference_mode():
@@ -239,7 +239,7 @@ def test_omniquant_accelerator_quantize_forward_and_reload(tmp_path, model_type)
     with torch.inference_mode():
         live_cpu_logits = model.model(**cpu_encoded).logits
     reloaded = GPTQModel.load(
-        str(save_dir), device="cpu", backend=BACKEND.TORCH
+        str(save_dir), placement=PlacementConfig(device="cpu"), backend=BACKEND.TORCH
     )
     with torch.inference_mode():
         reloaded_logits = reloaded.model(
@@ -302,7 +302,7 @@ def test_omniquant_checkpoint_preserves_layout_and_half_step_codes(
     saved = json.loads((save_dir / "config.json").read_text(encoding="utf-8"))
     assert saved["quantization_config"]["format"] == saved_format.value
 
-    reloaded = GPTQModel.load(str(save_dir), device="cpu", dtypes=DtypeConfig(compute=dtype), backend=BACKEND.TORCH)
+    reloaded = GPTQModel.load(str(save_dir), placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=dtype), backend=BACKEND.TORCH)
     packed = reloaded.model.get_submodule(projection)
     assert packed.bits == projection_bits
     assert packed.scales[0, 0].item() == 1

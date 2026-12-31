@@ -6,7 +6,16 @@ import json
 import pytest
 import torch
 
-from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, DtypeConfig, GPTQConfig, GPTQModel, ModelConfig
+from gptqmodel import (
+    BACKEND,
+    AWQConfig,
+    CalibrationConfig,
+    DtypeConfig,
+    GPTQConfig,
+    GPTQModel,
+    ModelConfig,
+    PlacementConfig,
+)
 from gptqmodel.models.definitions.idefics3 import Idefics3QModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.idefics3.configuration import Idefics3Config
@@ -112,7 +121,7 @@ def image():
 @torch.no_grad()
 def test_padded_images_and_cached_generation(checkpoint, tmp_path):
     expected, original_processor = checkpoint
-    wrapped = GPTQModel.load(tmp_path, device="cpu", dtypes=DtypeConfig(compute=torch.float32), backend=BACKEND.TORCH)
+    wrapped = GPTQModel.load(tmp_path, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float32), backend=BACKEND.TORCH)
     model = wrapped.model
     conversation = [{"role": "user", "content": [{"type": "image", "image": image()}, {"type": "text", "text": "a red block"}]}]
     opts = {"tokenize": True, "return_dict": True, "return_tensors": "pt"}
@@ -147,7 +156,7 @@ def test_quantized_decoder_reloads_with_native_image_processing(checkpoint, tmp_
     loaded.quantize(CalibrationConfig(dataset=[calibration], batch_size=1, min_length=1), backend=BACKEND.TORCH)
     output = tmp_path / "quantized"
     loaded.save(output)
-    reopened = GPTQModel.load(output, device="cpu", dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH)
+    reopened = GPTQModel.load(output, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH)
     actual = reopened.processor(**options)
     for name in calibration:
         torch.testing.assert_close(actual[name], calibration[name])

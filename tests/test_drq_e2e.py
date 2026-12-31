@@ -173,7 +173,7 @@ def _drq_config():
 def test_drq_gptq_model_quantize_save_reload_inference(
     tmp_path: Path, act_group_aware: bool
 ):
-    from gptqmodel import BACKEND, DtypeConfig, GPTQModel
+    from gptqmodel import BACKEND, DtypeConfig, GPTQModel, PlacementConfig
     from gptqmodel.quantization.config import DRQConfig, GPTQConfig
 
     model_dir = tmp_path / "native"
@@ -229,7 +229,7 @@ def test_drq_gptq_model_quantize_save_reload_inference(
     reloaded = GPTQModel.load(
         str(drq_dir),
         backend=BACKEND.TORCH,
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
         dtypes=DtypeConfig(compute=torch.bfloat16),
     )
     assert isinstance(reloaded.quantize_config.drq, DRQConfig)
@@ -245,7 +245,7 @@ def test_drq_gptq_model_quantize_save_reload_inference(
 
 @pytest.mark.slow
 def test_drq_awq_model_quantize_save_reload_inference(tmp_path: Path):
-    from gptqmodel import BACKEND, DtypeConfig, GPTQModel
+    from gptqmodel import BACKEND, DtypeConfig, GPTQModel, PlacementConfig
     from gptqmodel.quantization.config import FORMAT, AWQConfig, DRQConfig
 
     model_dir = tmp_path / "native"
@@ -299,7 +299,7 @@ def test_drq_awq_model_quantize_save_reload_inference(tmp_path: Path):
     reloaded = GPTQModel.load(
         str(drq_dir),
         backend=BACKEND.AWQ_TORCH,
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
         dtypes=DtypeConfig(compute=torch.bfloat16),
     )
     assert isinstance(reloaded.quantize_config.drq, DRQConfig)

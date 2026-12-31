@@ -977,7 +977,7 @@ def test_rtn_round_trip_keeps_the_deepseek_v4_final_norm(tmp_path):
     norm at its init value of 1.0, so this test also pins the tensor values.
     """
 
-    from gptqmodel import DtypeConfig, GPTQModel
+    from gptqmodel import DtypeConfig, GPTQModel, PlacementConfig
     from gptqmodel.models.loader import _checkpoint_key_converter
     from gptqmodel.quantization.config import FORMAT, CalibrationConfig, RTNConfig
     from gptqmodel.utils.backend import BACKEND
@@ -1033,7 +1033,7 @@ def test_rtn_round_trip_keeps_the_deepseek_v4_final_norm(tmp_path):
     assert torch.equal(saved["model.norm.weight"].float(), expected_norm)
 
     reloaded = GPTQModel.load(
-        str(quantized_dir), dtypes=DtypeConfig(compute=torch.bfloat16), device="cpu", backend=BACKEND.GPTQ_TORCH
+        str(quantized_dir), dtypes=DtypeConfig(compute=torch.bfloat16), placement=PlacementConfig(device="cpu"), backend=BACKEND.GPTQ_TORCH
     )
     loaded_norm = reloaded.model.model.norm.weight.detach().float()
     assert torch.equal(loaded_norm, expected_norm)
