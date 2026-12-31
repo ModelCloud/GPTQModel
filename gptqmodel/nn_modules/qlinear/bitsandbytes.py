@@ -384,7 +384,9 @@ def _wide_bias_tile_columns(family: str, rows: int) -> int:
     return _WIDE_BIAS_PREFILL_TILE_COLUMNS.get(family, 0)
 
 
-def _wide_bias_4bit_tile_width(quant_state, rows: int, family: str = "") -> int:
+def _wide_bias_4bit_tile_width(
+    quant_state, rows: int, family: str = "", *, weight_dtype: Optional[torch.dtype] = None
+) -> int:
     """Return a block-aligned output-row tile width for a wide 4-bit bias.
 
     Only output widths above the prefill tile column count are split.  The
@@ -417,7 +419,13 @@ def _wide_bias_4bit_tile_width(quant_state, rows: int, family: str = "") -> int:
     full_bytes = out_features * in_features * element_size
     if full_bytes < _WIDE_BIAS_MIN_FULL_BYTES:
         return out_features
-    fit = _WIDE_BIAS_TILE_MAX_BYTES // max(1, in_features * element_size)
+    tile_element_size = _DTYPE_BYTES.get(weight_dtype or quant_state.dtype, 2)
+    # The measured decode widths budget two bytes per reconstructed weight.
+    if weight_dtype == torch.float32:
+        target = target // 2
+    fit = _WIDE_BIAS_TILE_MAX_BYTES // max(1, in_features * tile_element_size)
+    if weight_dtype == torch.float32 and step > fit:
+        return out_features
     target = min(target, fit)
     tile_width = (target // step) * step
     if tile_width < step:
@@ -1224,6 +1232,8 @@ class BitsAndBytesLinear(WeightOnlyQuantLinear):
         x_compute: torch.Tensor,
         bias: Optional[torch.Tensor],
         family: str = "",
+        *,
+        weight_dtype: Optional[torch.dtype] = None,
     ) -> Optional[torch.Tensor]:
         """Bound a wide 4-bit bias reduction to output-row weight tiles."""
 
@@ -1249,25 +1259,27 @@ class BitsAndBytesLinear(WeightOnlyQuantLinear):
             torch.float32,
         ):
             return None
-        if x_compute.dtype not in (torch.float16, torch.bfloat16):
+        if weight_dtype is None and x_compute.dtype not in (torch.float16, torch.bfloat16):
             return None
         self._ensure_unpacked()
         quant_state = self._refresh_quant_state()
-        if quant_state.dtype not in (torch.float16, torch.bfloat16):
-            return None
-        if x_compute.dtype != quant_state.dtype:
+        if weight_dtype is None and x_compute.dtype != quant_state.dtype:
             return None
         rows = x_compute.numel() // self.in_features
-        tile_width = _wide_bias_4bit_tile_width(quant_state, rows, family)
+        tile_width = _wide_bias_4bit_tile_width(
+            quant_state, rows, family, weight_dtype=weight_dtype
+        )
         if tile_width >= self.out_features:
             return None
 
         from .bitsandbytes_cuda import dequantize_4bit_rows
 
-        weight_dtype = quant_state.dtype
+        weight_dtype = weight_dtype or quant_state.dtype
 
         def weight_tile(start: int, stop: int) -> torch.Tensor:
-            tile = dequantize_4bit_rows(self.weight, quant_state, start, stop)
+            tile = dequantize_4bit_rows(
+                self.weight, quant_state, start, stop, out_dtype=weight_dtype
+            )
             return tile.t()
 
         return linear_wide_bias_tiled(
@@ -1286,12 +1298,7 @@ class BitsAndBytesLinear(WeightOnlyQuantLinear):
         input_dtype: torch.dtype,
         compute_dtype: torch.dtype,
     ) -> Optional[torch.Tensor]:
-        """Small decode: vendor FP32-activation GEMM keeps the wide bias exact.
-
-        The vendor 4-bit GEMM accepts FP32 activations and an FP32 bias and
-        accumulates in FP32, so no dense weight is materialized.  The FP32
-        output plane stays tiny for the handful of decode rows this serves.
-        """
+        """Preserve FP32 4-bit weight decode and bias reduction for small batches."""
 
         if bias is None or bias.dtype != torch.float32:
             return None
@@ -1324,12 +1331,24 @@ class BitsAndBytesLinear(WeightOnlyQuantLinear):
         self._ensure_unpacked()
         quant_state = self._refresh_quant_state()
         blocksize = int(getattr(quant_state, "blocksize", 0) or 0)
-        if blocksize <= 0 or self.in_features % blocksize != 0:
-            # The vendor kernel only keeps its fast path when the inner
-            # dimension is block-aligned. Otherwise it warns and materializes
-            # the full dense weight before a slow FP32 GEMM; let eligible
-            # layers fall through to the bounded row-tile path instead.
+        if blocksize <= 0:
             return None
+        if self.in_features % blocksize != 0:
+            # Match the vendor fallback's FP32 weight decode so weight
+            # rounding cannot perturb the dot product before bias cancellation.
+            x_wide = x_compute.float()
+            family = tuning_family(self.weight.device)
+            if family in ("ada", "blackwell"):
+                tiled = self._wide_bias_4bit_tiled(
+                    x_wide, bias, family, weight_dtype=torch.float32
+                )
+                if tiled is not None:
+                    return tiled.to(input_dtype)
+
+            from .bitsandbytes_cuda import dequantize_4bit
+
+            weight = dequantize_4bit(self.weight, quant_state, out_dtype=torch.float32)
+            return linear_wide_bias(x_wide, weight, bias, out_dtype=input_dtype)
         bnb = import_bitsandbytes()
         out = bnb.matmul_4bit(
             x_compute.float(),

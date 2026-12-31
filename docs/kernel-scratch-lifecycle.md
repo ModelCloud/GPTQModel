@@ -6064,10 +6064,11 @@ The fallback now selects a bounded path by shape and row count:
   64 MiB, on NVIDIA CUDA with FP16 compute: the vendor 4-bit GEMM receives an
   FP32 activation and the stored FP32 bias, returns FP32, and casts once to
   the input dtype.  No dense weight is materialized.  The vendor fast kernel
-  requires `in_features` to be a multiple of the block size; misaligned widths
-  fall through to the bounded tile path when eligible instead of taking the
-  vendor's slow full-weight fallback.  Grad-enabled calls keep the
-  differentiable full path.
+  requires `in_features` to be a multiple of the block size. Misaligned widths
+  use FP32 row tiles when an aligned tile fits the weight budget and use an
+  explicit full FP32 decode otherwise. The tiled path halves the starting tile
+  width for the wider elements and keeps FP32 weight values through the
+  reduction and bias add. Grad-enabled calls keep the differentiable full path.
 - Larger output widths (`out_features > 4096`) with a full weight of at least
   48 MiB: `dequantize_4bit_rows` decodes aligned output-row tiles directly
   from the packed bytes and block scales, and `linear_wide_bias_tiled` folds
@@ -6099,9 +6100,15 @@ flowchart LR
 
 ```mermaid
 flowchart TD
-    X1["x"] --> R1{"rows <= 2<br/>or <= 4 for large layers?<br/>and K aligned?"}
-    R1 -->|"yes, FP16 NVIDIA CUDA"| F1["vendor matmul_4bit<br/>FP32 activation and FP32 bias"]
+    X1["x"] --> R1{"Small FP16 CUDA decode<br/>with FP32 bias?"}
+    R1 -->|"yes"| ALIGN{"K aligned to block size?"}
+    ALIGN -->|"yes"| F1["vendor matmul_4bit<br/>FP32 activation and FP32 bias"]
+    ALIGN -->|"no"| TILE{"Aligned FP32 tile fits?"}
+    TILE -->|"yes"| T32["dequantize_4bit_rows in FP32<br/>and linear_wide_bias_tiled"]
+    TILE -->|"no"| F32["dequantize_4bit in FP32<br/>and linear_wide_bias"]
     F1 --> O1["cast to input dtype"]
+    T32 --> O1
+    F32 --> O1
     R1 -->|"no"| R2{"out_features > 4096<br/>and weight >= 48 MiB<br/>and measured family?"}
     R2 -->|"yes"| T1["dequantize_4bit_rows<br/>aligned row tile <= 64 MiB"]
     T1 --> T2["linear_wide_bias_tiled"]
@@ -6114,7 +6121,7 @@ flowchart TD
 
 | Scratch or copy | Before | After |
 | --- | --- | --- |
-| Full dense weight | `out_features x in_features x dtype` on every call | Decode: none; tiled prefill: one aligned tile at most 64 MiB |
+| Weight scratch | `out_features x in_features x dtype` on every call | Aligned vendor decode: none. Misaligned small decode: one FP32 tile where eligible, full FP32 decode otherwise. |
 | FP32 product plane | Full `rows x out_features` plane | Row chunk bounded by the 24 MiB `linear_wide_bias_tiled` budget |
 | Output | Input dtype plane | Unchanged |
 | Persistent state | None | None; packed weights and quant-state buffers only |
