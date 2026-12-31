@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""MobileViT image classification and segmentation using a native ViT encoder for each patch grid."""
+"""MobileViT features, classification and segmentation using a native ViT encoder for each patch grid."""
 
 from copy import copy
 
@@ -9,7 +9,7 @@ from torch import nn
 from torch.nn import functional as F
 
 from ..model_entry import TypedModelBase
-from ..runtime import ImageClassifierOutput, can_return_tuple
+from ..runtime import BaseModelOutputWithPooling, ImageClassifierOutput, can_return_tuple
 from ..segformer.modeling import SegformerOutput
 from ..vit.modeling import ViTEncoder
 from .checkpoint import normalize_checkpoint_state
@@ -117,18 +117,38 @@ class MobileViTBase(TypedModelBase):
         return x, tuple(states) or None
 
 
-class MobileViTForImageClassification(MobileViTBase):
+class ExpandedMobileViT(MobileViTBase):
     def __init__(self, config):
         super().__init__(config)
         channels = config.neck_hidden_sizes
         self.conv_1x1_exp = _conv(channels[-2], channels[-1])
-        self.classifier = nn.Linear(channels[-1], config.num_labels)
+
+    def _expanded_features(self, pixel_values, output_hidden_states, labels):
+        x, states = self._features(pixel_values, output_hidden_states, labels)
+        grid = self.conv_1x1_exp(x)
+        return grid, grid.mean(dim=(-2, -1)), states
+
+
+class MobileViTModel(ExpandedMobileViT):
+    def __init__(self, config):
+        super().__init__(config)
         self.post_init()
 
     @can_return_tuple
     def forward(self, pixel_values, output_hidden_states=False, labels=None, **kwargs):
-        x, states = self._features(pixel_values, output_hidden_states, labels)
-        pooled = self.conv_1x1_exp(x).mean(dim=(-2, -1))
+        grid, pooled, states = self._expanded_features(pixel_values, output_hidden_states, labels)
+        return BaseModelOutputWithPooling(last_hidden_state=grid, pooler_output=pooled, hidden_states=states)
+
+
+class MobileViTForImageClassification(ExpandedMobileViT):
+    def __init__(self, config):
+        super().__init__(config)
+        self.classifier = nn.Linear(config.neck_hidden_sizes[-1], config.num_labels)
+        self.post_init()
+
+    @can_return_tuple
+    def forward(self, pixel_values, output_hidden_states=False, labels=None, **kwargs):
+        _, pooled, states = self._expanded_features(pixel_values, output_hidden_states, labels)
         return ImageClassifierOutput(logits=self.classifier(pooled), hidden_states=states)
 
 
