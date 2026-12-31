@@ -347,6 +347,26 @@ def test_bitnet_input_matches_old_formula_and_gradient(device, dtype, online):
         assert actual is x
 
 
+@pytest.mark.parametrize("device", DEVICES)
+def test_bitnet_input_large_chunk_boundaries_match_old_formula(device):
+    generator = torch.Generator(device=device).manual_seed(1722)
+    shape = (2, 5, 900, 1024)  # 9.2 Mi elements: crosses the 8 Mi tile boundary
+    x = torch.randn(shape, generator=generator, device=torch.device(device), dtype=torch.bfloat16)
+    rows = x.view(-1, x.shape[-1])
+    special = torch.tensor(
+        [-float("inf"), float("inf"), float("nan"), -0.0, 0.0, -127.0, 127.0, -1e-7, 1e-7],
+        dtype=x.dtype, device=x.device,
+    )
+    rows[0, : special.numel()] = special
+    rows[-1, : special.numel()] = special
+    x.requires_grad_(True)
+    actual = bitnet_input(x, True)
+    expected = _old_bitnet_input(x, True)
+    assert _bitwise_equal(actual, expected)
+    actual.sum().backward()
+    assert torch.equal(x.grad, torch.ones_like(x))
+
+
 @pytest.mark.parametrize(
     "dtype", [torch.bfloat16, torch.float32, torch.float64], ids=["bf16", "fp32", "fp64"]
 )
@@ -586,7 +606,17 @@ def test_bitnet_input_bounds_scratch(device):
         (1, 2048, 4096), generator=generator, device=torch.device(device), dtype=torch.bfloat16
     )
     peak = _measure_peak_mib(torch.device(device), lambda: bitnet_input(x, True), (x,))
-    assert peak < 80, f"{device} bitnet_input peak {peak:.1f} MiB"
+    assert peak < 56, f"{device} bitnet_input peak {peak:.1f} MiB"
+
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_bitnet_input_prefill_bounds_scratch(device):
+    generator = torch.Generator(device=device).manual_seed(1719)
+    x = torch.randn(
+        (1, 8192, 2048), generator=generator, device=torch.device(device), dtype=torch.bfloat16
+    )
+    peak = _measure_peak_mib(torch.device(device), lambda: bitnet_input(x, True), (x,))
+    assert peak < 80, f"{device} bitnet_input prefill peak {peak:.1f} MiB"
 
 
 @pytest.mark.parametrize("device", DEVICES)
@@ -601,6 +631,39 @@ def test_quantize_gptq_weight_bounds_scratch(device):
         (weight,),
     )
     assert peak < 70, f"{device} quantize_gptq_weight peak {peak:.1f} MiB"
+
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_quantize_gptq_weight_wide_bounds_scratch(device):
+    generator = torch.Generator(device=device).manual_seed(1722)
+    weight = torch.randn(
+        (8192, 2048), generator=generator, device=torch.device(device), dtype=torch.bfloat16
+    )
+    peak = _measure_peak_mib(
+        torch.device(device),
+        lambda: quantize_gptq_weight(weight, group_size=128, checkpoint_format="gptq_v2"),
+        (weight,),
+    )
+    assert peak < 90, f"{device} quantize_gptq_weight wide peak {peak:.1f} MiB"
+
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_quantize_gptq_weight_large_tiles_match_reference_and_reject_nonfinite(device):
+    generator = torch.Generator(device=device).manual_seed(1723)
+    weight = torch.randn(
+        (8192, 2048), generator=generator, device=torch.device(device), dtype=torch.bfloat16
+    )
+    packed = quantize_gptq_weight(weight, group_size=128, checkpoint_format="gptq_v2")
+    codes, scales, zeros = _quantize_affine_groups(weight.reshape(-1, 128), 4)
+    zeros = zeros.reshape(8192, -1).T.int()
+    assert torch.equal(packed["qweight"], _old_pack_last(codes.reshape_as(weight)).T.contiguous())
+    assert torch.equal(packed["qzeros"], _old_pack_last(zeros))
+    assert torch.equal(packed["scales"], scales.reshape(8192, -1).T.contiguous())
+    for row, value in ((6000, float("nan")), (8191, float("inf")), (0, -float("inf"))):
+        bad = weight.clone()
+        bad[row, 7] = value
+        with pytest.raises(ValueError, match="finite"):
+            quantize_gptq_weight(bad, group_size=128, checkpoint_format="gptq_v2")
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA peak-memory test")
