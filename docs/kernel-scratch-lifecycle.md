@@ -2787,6 +2787,129 @@ FP64 planes.  All 40 measured cells are in the benchmark output.
 [Tests](../tests/kernels/test_fp8_lean_fallback_scratch.py),
 [Benchmark](../scripts/bench_fp8_lean_fallback_scratch.py)
 
+## FP8 portable block-scale lean output-column tiling
+
+The portable block branch of
+[`_forward_lean_scaled_matmul`](../gptqmodel/nn_modules/qlinear/fp8.py) serves
+block-scale payloads the native single-pass decode or fused product declines:
+`torch.compile`/`export` traces, non-contiguous activations, CUDA-graph capture
+without a warmed block plan, and ROCm devices whose native FP8 cast is
+bit-exact.  It also runs when `_forward_lean_scaled_matmul` is called directly
+on an eligible payload.
+
+Before this change the branch cast the entire `[N, K]` FP8 weight to the
+activation dtype, scaled it in place and ran one FP32-reduced GEMM, holding the
+whole decoded weight and the whole `[M, N]` FP32 product beside the output.
+The eligibility check also ran after that cast, so a direct call allocated and
+discarded a full decoded weight before taking the native single-pass decode.
+On a 14336 x 4096 layer at M = 2048 the portable branch peaked at 280 MiB.
+
+Output columns are independent in the block scale, the FP32 GEMM reduction and
+a scalar, 1-D per-output or `1 x N` bias.  The branch now checks native
+eligibility before casting anything, and otherwise decodes one block-row-aligned
+output-column panel at a time under the existing
+`_FP8_BLOCK_DECODE_SCRATCH_BYTES` (80 MiB) combined panel-plus-product budget.
+Each panel keeps the same FP8-to-activation-dtype cast and mixed-dtype in-place
+scale, runs the same `matmul_fp32_reduce`, and writes straight into the
+preallocated activation-dtype output.  A differentiable call concatenates its
+panel results so autograd still covers every column.  A bias whose shape cannot
+be split along output columns keeps the single full-width GEMM.
+
+```mermaid
+flowchart LR
+    A["TorchFP8Linear.forward"] --> B["_forward_lean_scaled_matmul"]
+    B --> C["codes = weight.to(dtype)<br/>full N x K panel"]
+    C --> D{"_block_decode_eligible?"}
+    D -- "yes" --> E["_forward_block_decode<br/>discard full cast"]
+    D -- "no" --> F["blocks.div_ or mul_<br/>in-place full-weight scale"]
+    F --> G["matmul_fp32_reduce<br/>full M x N FP32 product"]
+    G --> H["activation-dtype output"]
+    classDef cost fill:#fdd,stroke:#c00,color:#000
+    class C,F,G cost
+```
+
+```mermaid
+flowchart LR
+    A["TorchFP8Linear.forward"] --> B["_forward_lean_scaled_matmul"]
+    B --> C{"_block_decode_eligible?"}
+    C -- "yes" --> D["_forward_block_decode<br/>native single-pass panels"]
+    C -- "no" --> E["_forward_portable_block_matmul"]
+    E --> F["_block_decode_tile_columns<br/>80 MiB panel plus product"]
+    F --> G["per panel: cast C x K codes<br/>FP32 block scale in place"]
+    G --> H["matmul_fp32_reduce<br/>FP32 product M x C"]
+    H --> I["write out[:, start:stop]"]
+    I --> J{"more columns?"}
+    J -- "yes" --> G
+    J -- "no" --> K["activation-dtype output"]
+    classDef cost fill:#fdd,stroke:#c00,color:#000
+    class G,H cost
+```
+
+| Mechanism | Before | After |
+| --- | --- | --- |
+| Native eligibility check | After a full `[N, K]` activation-dtype cast | Before any cast; an eligible payload returns the native single-pass path immediately |
+| Portable weight staging | One full `[N, K]` decoded weight plus its in-place scale | One block-row-aligned output-column panel at a time under the 80 MiB combined budget |
+| FP32 GEMM product | One full `[M, N]` product | One bounded `[M, C]` product per panel, released before the next panel |
+| Bias and autograd | One full-width GEMM | Tileable scalar/1-D/`1 x N` bias is sliced per panel; non-tileable bias keeps full width; differentiable calls concatenate panel outputs |
+| Small shapes | One full-width GEMM | Unchanged when the whole panel and product fit the budget |
+
+| Portable block lean contract | State |
+| --- | --- |
+| Operation | Cast one output-column panel of FP8 codes to the activation dtype, apply the FP32 block scale in place, compute the FP32-reduced GEMM plus bias, and repeat over output columns. |
+| Regimes | Block payloads declined by the native single-pass decode: decode `M=1..16` and large prefill, including compiled and non-contiguous calls. |
+| Dispatch domain | `_block_decode_eligible(fused=False)` is checked first and returns `_forward_block_decode`. Otherwise `_forward_portable_block_matmul` uses `_block_decode_tile_columns` under `_FP8_BLOCK_DECODE_SCRATCH_BYTES`. Non-tileable bias keeps the full width. |
+| Layouts | Weight `[out, in]` FP8 and block scale `[out/br, in/bc]`; panels are multiples of `block_rows` so each scale slice keeps the exact block shape. Output is contiguous `[M, out]` in the activation dtype. |
+| Numerics | Same mixed-dtype block scale op and FP32-reduced GEMM as the full-width portable path. Splitting output columns changes only the GEMM tile width; a measured 4090 M=1 cell differed by at most `0.00390625`, and all other measured cells were bitwise equal. The FP64-oracle gate is `2e-3` for FP16 and `8e-3` for BF16. |
+| Determinism | Panel width depends only on shape, dtype and block rows. No tensor values control the tile width; repeated forwards are bitwise identical. |
+| Arch coverage | NVIDIA SM89 (RTX 4090) and SM120 (RTX 5090) measured; ROCm keeps this Torch path and was not hardware-tested in this round. |
+| Resources | At most 80 MiB of decoded panel plus FP32 product (subject to one block-row minimum), plus the output tensor. No decoded panel or weight is retained after the call. |
+| Runtime contract | No host sync or data-dependent allocation; CUDA-graph capture and `torch.compile` fullgraph traces are supported. Output dtype equals the activation dtype. |
+| Selectability | n/a; internal fallback of the lean block branch. Setting `_FP8_BLOCK_DECODE_SCRATCH_BYTES = 1 << 60` restores the full-width baseline for same-commit A/B. |
+
+The Triton block GEMV in
+[`fp8_block_triton.py`](../gptqmodel/utils/fp8_block_triton.py) allocates only
+its output; its FP64 repair product stays in registers, and the former lean
+Triton module was replaced by native CUDA kernels (#11567, #11573).  No
+remaining Triton scratch hotspot was found in this scope.
+
+Measured on RTX 4090 (SM 89, `CUDA_VISIBLE_DEVICES=4`) and RTX 5090 (SM 120,
+`CUDA_VISIBLE_DEVICES=2`), `torch 2.15.0+cu132`, Triton 3.9.0, on a shared host.
+The selected GPUs were idle at the start of each run; no exclusive GPU lock was
+taken.  Peak is the `torch.cuda.max_memory_allocated` delta over the resident
+module and input, including the required output.  Latency is the interleaved
+`scripts/bench_ab.py` median (5 rounds, 8 iterations; 3.0% measured noise floor
+from `--self-check --rounds 6 --iters 20`).  Both arms force the portable block
+branch; the baseline arm raises `_FP8_BLOCK_DECODE_SCRATCH_BYTES` to `1 << 60`
+to restore the old whole-weight cast and GEMM.  Command:
+
+```bash
+CUDA_VISIBLE_DEVICES=4 PYTHONPATH=. /root/venv/bin/python \
+  scripts/bench_fp8_lean_block_scratch.py --rounds 5 --iters 8
+```
+
+| Device | Layer N x K | M | Peak before | Peak after | Median before | Median after | Verdict |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | --- |
+| RTX 4090 | 4096 x 4096 | 1 | 64.02 MiB | 64.02 MiB | 0.1216 ms | 0.1213 ms | unchanged |
+| RTX 4090 | 4096 x 4096 | 16 | 64.25 MiB | 64.25 MiB | 0.1270 ms | 0.1267 ms | unchanged |
+| RTX 4090 | 4096 x 4096 | 2048 | 96.00 MiB | 96.00 MiB | 0.4734 ms | 0.4737 ms | unchanged |
+| RTX 4090 | 14336 x 4096 | 1 | 144.05 MiB | 72.05 MiB | 0.4251 ms | 0.3838 ms | 1.108x faster |
+| RTX 4090 | 14336 x 4096 | 16 | 144.88 MiB | 72.75 MiB | 0.4533 ms | 0.4034 ms | 1.124x faster |
+| RTX 4090 | 14336 x 4096 | 2048 | 280.00 MiB | 168.00 MiB | 1.5261 ms | 1.5596 ms | within noise (2.2% slower) |
+| RTX 5090 | 4096 x 4096 | 1 | 40.14 MiB | 40.14 MiB | 0.1424 ms | 0.1424 ms | unchanged |
+| RTX 5090 | 4096 x 4096 | 16 | 40.38 MiB | 40.38 MiB | 0.1433 ms | 0.1429 ms | unchanged |
+| RTX 5090 | 4096 x 4096 | 2048 | 80.00 MiB | 80.00 MiB | 0.5449 ms | 0.5457 ms | unchanged |
+| RTX 5090 | 14336 x 4096 | 1 | 120.18 MiB | 48.17 MiB | 0.5933 ms | 0.5062 ms | 1.172x faster |
+| RTX 5090 | 14336 x 4096 | 16 | 121.00 MiB | 48.88 MiB | 0.6363 ms | 0.5037 ms | 1.263x faster |
+| RTX 5090 | 14336 x 4096 | 2048 | 280.00 MiB | 156.00 MiB | 1.9092 ms | 1.9160 ms | within noise (0.4% slower) |
+
+The 4096 x 4096 control fits the 80 MiB budget and keeps its original
+single-panel path.  Decode improves because the 14336-wide layer no longer
+writes and rereads a 112 MiB decoded weight; the 2048-row prefill stays within
+the measured 3% noise floor while cutting peak scratch by 112-124 MiB.
+
+[Tests](../tests/kernels/test_fp8_lean_block_scratch.py),
+[Benchmark](../scripts/bench_fp8_lean_block_scratch.py)
+
 ## FP8 block-scale decode output-column tiling
 
 The block-scale single-pass decode in
