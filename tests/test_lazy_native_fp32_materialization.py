@@ -6,7 +6,7 @@ import pytest
 import torch
 from safetensors.torch import load_file, save_file
 
-from gptqmodel import BACKEND, CalibrationConfig, EagerAttn, GPTQModel, RemoteCodeConfig
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, EagerAttn, GPTQModel, PlacementConfig, RemoteCodeConfig
 from gptqmodel.models.definitions.klear import KlearQModel
 from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
 from gptqmodel.quantization.config import AWQConfig
@@ -40,7 +40,7 @@ def test_public_awq_native_fp32_pack_and_two_reloads(tmp_path, dtype, offload):
         offload_to_disk_path=str(tmp_path / "offload"),
     )
     model = GPTQModel.load(str(native), quant=config, backend=BACKEND.TORCH,
-                          dtype=dtype, attn=EagerAttn(), remote=RemoteCodeConfig(model=False, tokenizer=False))
+                          dtypes=DtypeConfig(compute=dtype), attn=EagerAttn(), remote=RemoteCodeConfig(model=False, tokenizer=False))
     assert (model.checkpoint_source is not None) is offload
     model.quantize(
         CalibrationConfig(dataset=calibration, batch_size=1, min_length=1),
@@ -71,12 +71,12 @@ def test_public_awq_native_fp32_pack_and_two_reloads(tmp_path, dtype, offload):
                       metadata={"format": "pt"})
             before = torch.get_default_dtype()
             with pytest.raises(RuntimeError, match="missing from checkpoint.*expert_bias"):
-                GPTQModel.load(str(destination), backend=BACKEND.TORCH, device="cpu", dtype=dtype,
+                GPTQModel.load(str(destination), backend=BACKEND.TORCH, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=dtype),
                                attn=EagerAttn(), remote=RemoteCodeConfig(model=False, tokenizer=False))
             assert torch.get_default_dtype() == before
             assert not list(destination.glob("gptqmodel-key-remap-*"))
             save_file(stored, payload, metadata={"format": "pt"})
-        model = GPTQModel.load(str(destination), backend=BACKEND.TORCH, device="cpu", dtype=dtype,
+        model = GPTQModel.load(str(destination), backend=BACKEND.TORCH, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=dtype),
                               attn=EagerAttn(), remote=RemoteCodeConfig(model=False, tokenizer=False))
         assert set(model.model.state_dict()) == set(previous)
         for name, value in model.model.state_dict().items():

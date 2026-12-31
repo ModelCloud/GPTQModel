@@ -25,7 +25,7 @@ from tokenizers.trainers import WordLevelTrainer
 from transformers import JambaConfig, JambaForCausalLM, PreTrainedTokenizerFast
 from transformers.masking_utils import create_causal_mask
 
-from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, QuantizeConfig
+from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, PlacementConfig, QuantizeConfig
 from gptqmodel.models import auto
 from gptqmodel.models.definitions.jamba import JambaQModel
 from gptqmodel.models.module_plan import ModulePlan
@@ -334,7 +334,7 @@ def test_tiny_jamba_gptq_quantization_smoke(tmp_path: Path):
     )
     model.save(quantized_dir)
 
-    quantized = GPTQModel.load(str(quantized_dir), backend=BACKEND.TORCH, device="cpu")
+    quantized = GPTQModel.load(str(quantized_dir), backend=BACKEND.TORCH, placement=PlacementConfig(device="cpu"))
     modules = dict(quantized.model.named_modules())
 
     for name in (

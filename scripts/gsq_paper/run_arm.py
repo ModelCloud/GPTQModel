@@ -35,7 +35,7 @@ import torch
 # Direct script execution must use this checkout, including isolated worktrees.
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from gptqmodel import BACKEND, GPTQModel, SDPAttn
+from gptqmodel import BACKEND, DtypeConfig, GPTQModel, SDPAttn
 from gptqmodel.looper.gsq_training_model import (
     finalize_llama_gsq_wrapper,
     quantize_llama_gsq_model,
@@ -139,7 +139,7 @@ def main():
     config = GPTQConfig(bits=args.bits, group_size=args.group_size, sym=True,
                         desc_act=False, act_group_aware=False, format=FORMAT.GPTQ_V2,
                         device=device, offload_to_disk=False)
-    wrapper = GPTQModel.load(args.model, quant=config, dtype=torch.bfloat16,
+    wrapper = GPTQModel.load(args.model, quant=config, dtypes=DtypeConfig.from_compute(torch.bfloat16),
                              attn=SDPAttn())
     wrapper.model.to(device)
 

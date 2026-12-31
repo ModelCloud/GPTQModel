@@ -13,11 +13,12 @@ from __future__ import annotations
 
 from contextlib import nullcontext
 from copy import copy
-from dataclasses import dataclass
 from typing import Any, Dict, Optional
 
 import torch
 import torch.nn.functional as F
+
+from gptqmodel_torch.kv_policy import LeapQuantConfig
 
 from ..models.ports.runtime import DynamicCache, GenerationMixin, GenerationMode, LinearAttnLayer
 from .metal_linalg import cholesky as _metal_cholesky
@@ -33,8 +34,7 @@ _EPS = 1e-12
 # (adding it there is a floating-point no-op) and far below the 1e-6 relative
 # singular-value floor applied by ``_fit_compensator``.
 _EIGH_JITTER = 1e-24
-_SUPPORTED_BITS = (4, 6, 8)
-_SUPPORTED_BUFFER_DTYPES = (torch.float16, torch.bfloat16, torch.float32)
+
 _FORMAT_VERSION = 2
 _FINITE_CHUNK_ELEMENTS = 1 << 21
 _STATE_TENSORS = (
@@ -126,56 +126,6 @@ def _unpack_codes(packed: torch.Tensor, bits: int, value_dim: int) -> torch.Tens
         values.sub_(0x20)
         return values
     raise ValueError(f"unsupported LeapQuant code width: {bits}")
-
-
-@dataclass(frozen=True)
-class LeapQuantConfig:
-    """Configuration for runtime recurrent-state quantization."""
-
-    bits: int = 8
-    window: int = 16
-    rank: int = 4
-    smooth: bool = True
-    use_cuda: bool = True
-    buffer_dtype: torch.dtype = torch.bfloat16
-    lowrank_iters: int = 2
-    lowrank_oversample: int = 4
-    seed: int = 0
-
-    def __post_init__(self) -> None:
-        if isinstance(self.bits, bool) or not isinstance(self.bits, int) or self.bits not in _SUPPORTED_BITS:
-            raise ValueError(f"LeapQuantConfig.bits must be one of {_SUPPORTED_BITS}, got {self.bits!r}")
-        if isinstance(self.window, bool) or not isinstance(self.window, int) or self.window < 1:
-            raise ValueError(f"LeapQuantConfig.window must be a positive integer, got {self.window!r}")
-        if isinstance(self.rank, bool) or not isinstance(self.rank, int) or self.rank < 0:
-            raise ValueError(f"LeapQuantConfig.rank must be a non-negative integer, got {self.rank!r}")
-        if not isinstance(self.smooth, bool):
-            raise TypeError(f"LeapQuantConfig.smooth must be bool, got {type(self.smooth).__name__}")
-        if not isinstance(self.use_cuda, bool):
-            raise TypeError(f"LeapQuantConfig.use_cuda must be bool, got {type(self.use_cuda).__name__}")
-        if self.buffer_dtype not in _SUPPORTED_BUFFER_DTYPES:
-            raise ValueError(
-                "LeapQuantConfig.buffer_dtype must be float16, bfloat16, or float32, "
-                f"got {self.buffer_dtype!r}"
-            )
-        if (
-            isinstance(self.lowrank_iters, bool)
-            or not isinstance(self.lowrank_iters, int)
-            or self.lowrank_iters < 0
-        ):
-            raise ValueError("LeapQuantConfig.lowrank_iters must be a non-negative integer")
-        if (
-            isinstance(self.lowrank_oversample, bool)
-            or not isinstance(self.lowrank_oversample, int)
-            or self.lowrank_oversample < 0
-        ):
-            raise ValueError("LeapQuantConfig.lowrank_oversample must be a non-negative integer")
-        if isinstance(self.seed, bool) or not isinstance(self.seed, int):
-            raise TypeError("LeapQuantConfig.seed must be an integer")
-
-    @property
-    def qmax(self) -> float:
-        return float(2 ** (self.bits - 1) - 1)
 
 
 def _check_finite(name: str, tensor: torch.Tensor) -> None:

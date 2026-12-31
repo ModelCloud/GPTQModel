@@ -6,7 +6,7 @@
 import torch
 from model_test import ModelTest
 
-from gptqmodel import GPTQModel, RemoteCodeConfig
+from gptqmodel import DtypeConfig, GPTQModel, PlacementConfig, RemoteCodeConfig
 
 
 class TestInstella(ModelTest):
@@ -29,8 +29,8 @@ class TestInstella(ModelTest):
             self.NATIVE_MODEL_ID,
             quant=None,
             remote=RemoteCodeConfig(model=False, tokenizer=False),
-            device="cuda:0",
-            dtype=torch.bfloat16,
+            placement=PlacementConfig(device="cuda:0"),
+            dtypes=DtypeConfig(compute=torch.bfloat16),
         )
         config = model.model.config
         dim = config.hidden_size // config.num_attention_heads

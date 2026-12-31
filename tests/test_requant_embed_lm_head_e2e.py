@@ -78,7 +78,7 @@ def _assert_arc_scores(
 def test_requantize_both_save_reload_and_generate(tmp_path):
     """Check ARC before/after requantization, then reload and generate."""
 
-    from gptqmodel import CalibrationConfig, GPTQModel
+    from gptqmodel import CalibrationConfig, GPTQModel, PlacementConfig
     from gptqmodel.nn_modules.qlinear import BaseQuantLinear
     from gptqmodel.quantization.config import QuantizeEmbed
     from gptqmodel.utils.backend import BACKEND
@@ -89,7 +89,7 @@ def test_requantize_both_save_reload_and_generate(tmp_path):
 
     model = GPTQModel.load(
         str(_CHECKPOINT),
-        placement="cuda:0",
+        placement=PlacementConfig(plan="cuda:0"),
         backend=BACKEND.AUTO,
     )
     input_name = model.get_input_embeddings_name()
@@ -148,7 +148,7 @@ def test_requantize_both_save_reload_and_generate(tmp_path):
 
     reloaded = GPTQModel.load(
         str(output_dir),
-        placement="cuda:0",
+        placement=PlacementConfig(plan="cuda:0"),
         backend=BACKEND.AUTO,
     )
     assert isinstance(reloaded.get_input_embeddings(), BaseQuantLinear)

@@ -44,12 +44,12 @@ def publish_checkpoint(root, mode):
     if mode != "native_awq":
         _worker(mode, root / "source", "cpu", root / "packed")
     else:
-        from gptqmodel import BACKEND, CalibrationConfig, EagerAttn, GPTQModel
+        from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, EagerAttn, GPTQModel
         from gptqmodel.quantization import AWQConfig
 
         quant = AWQConfig(bits=4, group_size=32, sym=False, device="cpu", offload_to_disk=False, fallback=None)
         wrapper = GPTQModel.load(
-            str(root / "source"), quant=quant, backend=BACKEND.TORCH, dtype=torch.float16, attn=EagerAttn()
+            str(root / "source"), quant=quant, backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16), attn=EagerAttn()
         )
         ids = torch.randint(3, 96, (5, 48), generator=torch.Generator().manual_seed(55))
         batches = [{"input_ids": row.tolist(), "attention_mask": [1] * len(row)} for row in ids]

@@ -219,7 +219,7 @@ def _tokenizer(path):
 @pytest.mark.parametrize("trust,bypass", [(False, None), (True, "0"), (True, "1")])
 @pytest.mark.parametrize("sharing", [False, True])
 def test_public_malicious_checkpoint_never_selects_python(tiny_config, tmp_path, monkeypatch, trust, bypass, sharing):
-    from gptqmodel import GPTQModel, RemoteCodeConfig
+    from gptqmodel import DtypeConfig, GPTQModel, RemoteCodeConfig
     from gptqmodel.models.ports.mobilellm import MobileLLMConfig, MobileLLMForCausalLM
     from gptqmodel.quantization.config import AWQConfig
     from gptqmodel.utils.loading import load_model_config
@@ -240,7 +240,7 @@ def test_public_malicious_checkpoint_never_selects_python(tiny_config, tmp_path,
     config = load_model_config(tmp_path, trust_remote_code=trust)
     assert type(config) is MobileLLMConfig
     wrapper = GPTQModel.load(str(tmp_path), quant=AWQConfig(device="cpu", group_size=16, offload_to_disk=False),
-                            dtype=torch.float32, remote=RemoteCodeConfig(model=trust, tokenizer=trust))
+                            dtypes=DtypeConfig(compute=torch.float32), remote=RemoteCodeConfig(model=trust, tokenizer=trust))
     assert type(wrapper.model) is MobileLLMForCausalLM
     ids = torch.tensor([[1, 4, 5]])
     with torch.inference_mode():
@@ -490,7 +490,7 @@ def test_loss_embeds_output_selection_and_head_replacement(tiny_config, shared_e
 
 
 def test_public_pretraining_tp_quantization_rejects_dense_slice_path_before_packing(tiny_config, tmp_path):
-    from gptqmodel import GPTQModel
+    from gptqmodel import DtypeConfig, GPTQModel
     from gptqmodel.quantization.config import AWQConfig
     from gptqmodel.utils.backend import BACKEND
 
@@ -498,7 +498,7 @@ def test_public_pretraining_tp_quantization_rejects_dense_slice_path_before_pack
     model.save(tmp_path)
     _tokenizer(tmp_path)
     wrapper = GPTQModel.load(str(tmp_path), quant=AWQConfig(device="cpu", group_size=16, fallback=None),
-                             backend=BACKEND.TORCH, dtype=torch.float16)
+                             backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16))
     with pytest.raises(ValueError, match="dense weight slices"):
         wrapper.quantize(
             CalibrationConfig(dataset=[{"input_ids": torch.tensor([[1, 4, 9, 13, 7, 8, 4, 5]])}], min_length=1),
@@ -560,7 +560,7 @@ def test_low_precision_rotary_frequency_stays_fp32_after_move_and_reload(tiny_co
     (False, False, False, 2, False), (True, False, True, 1, True),
     (False, True, True, 4, True), (True, True, False, 2, False)])
 def test_public_awq_scale_search_pack_infer_two_safetensors_cycles(tiny_config, tmp_path, sharing, shared_embedding, offload, kv, bias):
-    from gptqmodel import GPTQModel
+    from gptqmodel import DtypeConfig, GPTQModel, PlacementConfig
     from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
     from gptqmodel.quantization.config import AWQConfig
     from gptqmodel.utils.backend import BACKEND
@@ -572,7 +572,7 @@ def test_public_awq_scale_search_pack_infer_two_safetensors_cycles(tiny_config, 
     _tokenizer(source)
     native_state = {key: value.clone() for key, value in native.state_dict().items()}
     qcfg = AWQConfig(device="cpu", group_size=16, fallback=None, offload_to_disk=offload)
-    wrapper = GPTQModel.load(str(source), quant=qcfg, backend=BACKEND.TORCH, dtype=torch.float16)
+    wrapper = GPTQModel.load(str(source), quant=qcfg, backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16))
     rows = [{"input_ids": torch.tensor([[1, 4, 9, 13, 7, 5, 19, 8]]),
              "attention_mask": torch.ones(1, 8, dtype=torch.long)},
             {"input_ids": torch.tensor([[1, 17, 7, 6, 11, 22, 8, 4]]),
@@ -610,7 +610,7 @@ def test_public_awq_scale_search_pack_infer_two_safetensors_cycles(tiny_config, 
         destination = tmp_path / f"quantized-{cycle}"
         wrapper.save(str(destination))
         assert list(destination.glob("*.safetensors")) and not list(destination.glob("*.bin"))
-        wrapper = GPTQModel.load(str(destination), backend=BACKEND.TORCH, device="cpu", dtype=torch.float16)
+        wrapper = GPTQModel.load(str(destination), backend=BACKEND.TORCH, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float16))
         assert set(wrapper.model.state_dict()) == set(snapshot)
         for key, value in snapshot.items():
             torch.testing.assert_close(wrapper.model.state_dict()[key], value, rtol=0, atol=0)

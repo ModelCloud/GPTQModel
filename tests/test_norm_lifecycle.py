@@ -12,7 +12,17 @@ from safetensors.torch import load_file, save_file
 from tokenizers import Tokenizer, models, pre_tokenizers
 from transformers import GPT2Config, GPT2LMHeadModel, PreTrainedTokenizerFast, Qwen3Config, Qwen3ForCausalLM
 
-from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, NormConfig, NormType, QuantizeConfig, QuantizeEmbed
+from gptqmodel import (
+    BACKEND,
+    CalibrationConfig,
+    DtypeConfig,
+    GPTQModel,
+    NormConfig,
+    NormType,
+    PlacementConfig,
+    QuantizeConfig,
+    QuantizeEmbed,
+)
 from gptqmodel.quantization import FORMAT
 
 
@@ -65,7 +75,7 @@ def test_fresh_quantization_and_embedding_requantization_tuning_lifecycle(tmp_pa
         "attention_mask": torch.ones(1, 16, dtype=torch.long)} for _ in range(2)]
     qcfg = QuantizeConfig(bits=4, group_size=16, desc_act=False, device="cpu",
         format=format, pack_impl="original")  # Exercise the default disk-offload lifecycle.
-    model = GPTQModel.load(str(source), quant=qcfg, backend=BACKEND.TORCH, dtype=torch.float16)
+    model = GPTQModel.load(str(source), quant=qcfg, backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16))
     model.quantize(CalibrationConfig(dataset=calibration, batch_size=1, min_length=1), backend=BACKEND.TORCH)
     # ``quantize()`` restores and materializes the base modules (#4380/#4426);
     # the in-session model must not be left as a lazy, disk-offloaded shell.
@@ -94,7 +104,7 @@ def test_fresh_quantization_and_embedding_requantization_tuning_lifecycle(tmp_pa
             "weight_map": weight_map,
         }))
         (packed / "model.safetensors").unlink()
-    model = GPTQModel.load(str(packed), backend=BACKEND.TORCH, device="cpu", dtype=torch.float16)
+    model = GPTQModel.load(str(packed), backend=BACKEND.TORCH, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float16))
 
     # Losing the selected source after loading must fail before teacher loading
     # or any gain updates.
@@ -131,13 +141,13 @@ def test_fresh_quantization_and_embedding_requantization_tuning_lifecycle(tmp_pa
         # (#4063), so the reload-only norm-tuning guard no longer applies.
         model.requantize(CalibrationConfig(dataset=calibration, min_length=1), norm=tune)
         model.save(str(embedded))
-        model = GPTQModel.load(str(embedded), backend=BACKEND.TORCH, device="cpu", dtype=torch.float16)
+        model = GPTQModel.load(str(embedded), backend=BACKEND.TORCH, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float16))
     else:
         # GPTQ-v2 remains a supported combined operation.
         result = model.requantize(**args, norm=tune)
         assert result["norm"]["skipped_steps"] == 0
         model.save(str(embedded))
-        model = GPTQModel.load(str(embedded), backend=BACKEND.TORCH, device="cpu", dtype=torch.float16)
+        model = GPTQModel.load(str(embedded), backend=BACKEND.TORCH, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float16))
 
     # The documented save/reload recovery must really train and remain serializable.
     result = model.requantize(CalibrationConfig(dataset=calibration, min_length=1), norm=tune)
@@ -154,7 +164,7 @@ def test_fresh_quantization_and_embedding_requantization_tuning_lifecycle(tmp_pa
         if not torch.equal(value, saved[name]):
             changed.add(name)
     assert changed and changed <= allowed  # All packed tensors remain byte-identical.
-    reloaded = GPTQModel.load(str(tuned), backend=BACKEND.TORCH, device="cpu", dtype=torch.float16)
+    reloaded = GPTQModel.load(str(tuned), backend=BACKEND.TORCH, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float16))
     with torch.inference_mode():
         restored = reloaded.model(**calibration[0], use_cache=False).logits
     assert torch.equal(logits, restored)
@@ -170,10 +180,10 @@ def test_layer_norm_tuning_through_requantize_on_quantized_gpt2(tmp_path, monkey
         "attention_mask": torch.ones(1, 16, dtype=torch.long)} for _ in range(2)]
     qcfg = QuantizeConfig(bits=4, group_size=16, desc_act=False, device="cpu",
         format=FORMAT.GPTQ_V2, pack_impl="original")
-    model = GPTQModel.load(str(source), quant=qcfg, backend=BACKEND.TORCH, dtype=torch.float16)
+    model = GPTQModel.load(str(source), quant=qcfg, backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16))
     model.quantize(CalibrationConfig(dataset=calibration, batch_size=1, min_length=1), backend=BACKEND.TORCH)
     model.save(str(packed))
-    model = GPTQModel.load(str(packed), backend=BACKEND.TORCH, device="cpu", dtype=torch.float16)
+    model = GPTQModel.load(str(packed), backend=BACKEND.TORCH, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float16))
 
     names = model.norm_module_names((NormType.LAYERNORM,))
     assert names == [
@@ -212,7 +222,7 @@ def test_layer_norm_tuning_through_requantize_on_quantized_gpt2(tmp_path, monkey
 
     with torch.inference_mode():
         logits = model.model(**calibration[0], use_cache=False).logits.clone()
-    reloaded = GPTQModel.load(str(tuned), backend=BACKEND.TORCH, device="cpu", dtype=torch.float16)
+    reloaded = GPTQModel.load(str(tuned), backend=BACKEND.TORCH, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float16))
     with torch.inference_mode():
         restored = reloaded.model(**calibration[0], use_cache=False).logits
     assert torch.equal(logits, restored)

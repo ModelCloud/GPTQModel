@@ -17,7 +17,7 @@ import torch
 from model_test import ModelTest
 from transformers.utils import is_flash_attn_2_available
 
-from gptqmodel import CalibrationConfig, Flash2Attn, GPTQModel, RemoteCodeConfig
+from gptqmodel import CalibrationConfig, DtypeConfig, Flash2Attn, GPTQModel, RemoteCodeConfig
 from gptqmodel.looper.module_looper import StopMainLoop
 from gptqmodel.models.writer import (
     PROCESS_LOG_LAYER,
@@ -187,7 +187,7 @@ class TestMultiVsSingleGPU(ModelTest):
             self.NATIVE_MODEL_ID,
             quant=quant_config,
             remote=RemoteCodeConfig(model=self.TRUST_REMOTE_CODE, tokenizer=self.TRUST_REMOTE_CODE),
-            dtype=self.TORCH_DTYPE,
+            dtypes=DtypeConfig(compute=self.TORCH_DTYPE),
             **load_kwargs,
         )
 

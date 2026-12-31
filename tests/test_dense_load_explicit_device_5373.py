@@ -15,7 +15,7 @@ import pytest
 import torch
 from transformers import LlamaConfig, LlamaForCausalLM
 
-from gptqmodel import GPTQModel
+from gptqmodel import GPTQModel, PlacementConfig
 from gptqmodel.models._const import DEVICE
 from gptqmodel.models.loader import _dense_placement
 from gptqmodel.weight_loader import Placement
@@ -78,7 +78,7 @@ def test_dense_placement_leaves_a_device_pool_to_the_layer_split():
 def test_dense_load_honors_device_cpu_on_a_cuda_host(tmp_path):
     checkpoint = _tiny_dense(tmp_path / "dense")
 
-    model = GPTQModel.load(str(checkpoint), device="cpu")
+    model = GPTQModel.load(str(checkpoint), placement=PlacementConfig(device="cpu"))
     devices = {str(parameter.device) for parameter in model.model.parameters()}
 
     assert devices == {"cpu"}, f"device='cpu' must not load onto the visible GPU: {devices}"
@@ -91,7 +91,7 @@ def test_dense_load_honors_device_cpu_on_a_cuda_host(tmp_path):
 def test_dense_load_honors_an_explicit_cuda_ordinal(tmp_path):
     checkpoint = _tiny_dense(tmp_path / "dense")
 
-    model = GPTQModel.load(str(checkpoint), device="cuda:0")
+    model = GPTQModel.load(str(checkpoint), placement=PlacementConfig(device="cuda:0"))
     devices = {str(parameter.device) for parameter in model.model.parameters()}
 
     assert devices == {"cuda:0"}, devices

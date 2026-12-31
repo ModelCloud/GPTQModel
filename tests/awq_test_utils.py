@@ -18,7 +18,7 @@ import torch  # noqa: E402
 from datashoal.hf_compat import load_dataset  # noqa: E402
 from models.model_test import ModelTest  # noqa: E402
 
-from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, QuantizeConfig  # noqa: E402
+from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, PlacementConfig, QuantizeConfig  # noqa: E402
 from gptqmodel.nn_modules.qlinear.gemm_awq import AwqGEMMLinear  # noqa: E402
 from gptqmodel.nn_modules.qlinear.gemv_awq import AwqGEMVLinear  # noqa: E402
 from gptqmodel.nn_modules.qlinear.gemv_fast_awq import AwqGEMVFastLinear  # noqa: E402
@@ -145,7 +145,7 @@ def run_quantized_awq_generation_test(checkpoint_format: FORMAT, backend: BACKEN
         model = GPTQModel.load(
             artifact_root,
             backend=backend,
-            device="cuda",
+            placement=PlacementConfig(device="cuda"),
         )
 
         assert_loaded_quantize_config_matches(model, quantize_config_dict)
@@ -173,7 +173,7 @@ def run_inference_only_generation_test(
     model = GPTQModel.load(
         model_id,
         backend=backend,
-        device="cuda",
+        placement=PlacementConfig(device="cuda"),
     )
 
     result = ModelTest.generate_stable_with_limit(

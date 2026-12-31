@@ -237,7 +237,7 @@ def _write_release_tokenizer(path):
 @pytest.mark.parametrize("trust", [False, True])
 @pytest.mark.parametrize("bypass", [False, True])
 def test_internlm_public_dispatch_uses_definition_owned_model(tmp_path, monkeypatch, trust, bypass):
-    from gptqmodel import GPTQModel, RemoteCodeConfig
+    from gptqmodel import DtypeConfig, GPTQModel, PlacementConfig, RemoteCodeConfig
     model = _model()
     model.save(tmp_path)
     _write_release_tokenizer(tmp_path)
@@ -252,7 +252,7 @@ def test_internlm_public_dispatch_uses_definition_owned_model(tmp_path, monkeypa
     (tmp_path / "checkpoint_code.py").write_text(
         f"from pathlib import Path\nPath({str(marker)!r}).touch()\nraise RuntimeError('checkpoint Python executed')\n"
     )
-    loaded = GPTQModel.load(str(tmp_path), remote=RemoteCodeConfig(model=trust, tokenizer=trust), device="cpu", dtype=torch.float32)
+    loaded = GPTQModel.load(str(tmp_path), remote=RemoteCodeConfig(model=trust, tokenizer=trust), placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float32))
     assert isinstance(loaded, InternLMQModel)
     assert type(loaded.model).__module__.startswith(
         "gptqmodel.models.ports.internlm.")
@@ -266,7 +266,7 @@ def test_internlm_public_dispatch_uses_definition_owned_model(tmp_path, monkeypa
 @pytest.mark.cpu
 @pytest.mark.parametrize("bias", [False, True])
 def test_internlm_awq_scale_search_quantizes_every_linear_and_reloads(tmp_path, bias, monkeypatch):
-    from gptqmodel import BACKEND, GPTQModel
+    from gptqmodel import BACKEND, DtypeConfig, GPTQModel, PlacementConfig
     from gptqmodel.looper import awq_processor
     from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
     from gptqmodel.quantization.config import AWQConfig
@@ -274,7 +274,7 @@ def test_internlm_awq_scale_search_quantizes_every_linear_and_reloads(tmp_path, 
     model.save(tmp_path)
     _write_release_tokenizer(tmp_path)
     qcfg = AWQConfig(device="cpu", group_size=16, fallback=None)
-    wrapper = GPTQModel.load(str(tmp_path), quant=qcfg, backend=BACKEND.TORCH, dtype=torch.float16)
+    wrapper = GPTQModel.load(str(tmp_path), quant=qcfg, backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16))
     applied = []
     original_apply_scale = awq_processor.apply_scale
 
@@ -303,7 +303,7 @@ def test_internlm_awq_scale_search_quantizes_every_linear_and_reloads(tmp_path, 
     saved = tmp_path / "quantized"
     wrapper.save(str(saved))
     assert list(saved.glob("*.safetensors"))
-    reloaded = GPTQModel.load(str(saved), backend=BACKEND.TORCH, device="cpu", dtype=torch.float16)
+    reloaded = GPTQModel.load(str(saved), backend=BACKEND.TORCH, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float16))
     assert sum(isinstance(module, AwqTorchLinear) for module in reloaded.model.modules()) == 14
     with torch.inference_mode():
         torch.testing.assert_close(reloaded.model(**calibration[0], use_cache=False).logits, expected,

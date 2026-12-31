@@ -296,13 +296,13 @@ def test_public_dispatch_resolves_a_nested_checkpoint_config(tmp_path):
     specific failure mode: any later error (missing weights or tokenizer files)
     is outside the dispatch contract being pinned here.
     """
-    from gptqmodel import GPTQModel, HubConfig
+    from gptqmodel import GPTQModel, HubConfig, PlacementConfig
 
     _write_nested_llama_checkpoint(tmp_path)
     assert not (tmp_path / "config.json").exists()
 
     try:
-        GPTQModel.load(str(tmp_path), hub=HubConfig(subfolder="nested"), device="cpu")
+        GPTQModel.load(str(tmp_path), hub=HubConfig(subfolder="nested"), placement=PlacementConfig(device="cpu"))
     except Exception as exc:  # noqa: BLE001 - the message is the assertion
         assert "Unrecognized model" not in str(exc), exc
 
@@ -333,7 +333,7 @@ def test_loader_forwards_subfolder_and_revision_to_the_tokenizer(tmp_path, monke
 
 def test_public_dispatch_rejects_an_escaping_subfolder(tmp_path):
     """An escaping subfolder is refused before any config read."""
-    from gptqmodel import GPTQModel, HubConfig
+    from gptqmodel import GPTQModel, HubConfig, PlacementConfig
 
     checkpoint = tmp_path / "checkpoint"
     checkpoint.mkdir()
@@ -346,7 +346,7 @@ def test_public_dispatch_rejects_an_escaping_subfolder(tmp_path):
 
     for subfolder in ("../outside", "/etc", "C:\\checkpoint", "nested\\..\\.."):
         with pytest.raises(ValueError, match="subfolder"):
-            GPTQModel.load(str(checkpoint), hub=HubConfig(subfolder=subfolder), device="cpu")
+            GPTQModel.load(str(checkpoint), hub=HubConfig(subfolder=subfolder), placement=PlacementConfig(device="cpu"))
 
 
 def test_normalize_checkpoint_subfolder_canonicalizes_without_touching_the_root():
@@ -385,7 +385,7 @@ def test_public_resave_keeps_selected_config_and_exact_checkpoint(tmp_path, subf
     import torch
     from test_resave_preserves_checkpoint_dtypes_4379 import CALIBRATION, _shard_tensors, _tiny_source
 
-    from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, HubConfig
+    from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, HubConfig, PlacementConfig
 
     source = tmp_path / "source"
     selected = _selection_checkpoint_dir(source, subfolder)
@@ -451,7 +451,7 @@ def test_public_resave_keeps_selected_config_and_exact_checkpoint(tmp_path, subf
         first_root, first = output_root, output
 
     reloaded = GPTQModel.load(
-        str(first_root), hub=HubConfig(subfolder=subfolder), backend=BACKEND.GPTQ_TORCH, device="cpu", dtype=torch.bfloat16
+        str(first_root), hub=HubConfig(subfolder=subfolder), backend=BACKEND.GPTQ_TORCH, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.bfloat16)
     )
     with torch.inference_mode():
         torch.testing.assert_close(reloaded.model(ids).logits, expected_logits, rtol=0, atol=0)
@@ -462,7 +462,7 @@ def test_public_source_retains_config_selection_without_model_init_state(tmp_pat
     import torch
     from test_resave_preserves_checkpoint_dtypes_4379 import _tiny_source
 
-    from gptqmodel import GPTQModel, HubConfig
+    from gptqmodel import DtypeConfig, GPTQModel, HubConfig, PlacementConfig
 
     source = tmp_path / "source"
     selected = _selection_checkpoint_dir(source, "nested")
@@ -470,8 +470,8 @@ def test_public_source_retains_config_selection_without_model_init_state(tmp_pat
     model = GPTQModel.load(
         str(source),
         hub=HubConfig(subfolder="nested", revision="pinned-source", offline=True),
-        device="cpu",
-        dtype=torch.bfloat16,
+        placement=PlacementConfig(device="cpu"),
+        dtypes=DtypeConfig(compute=torch.bfloat16),
         quant=QuantizeConfig(bits=4, group_size=32, offload_to_disk=False),
     )
     del model.model._model_init_kwargs
@@ -488,13 +488,13 @@ def test_writer_reads_retained_gguf_metadata_from_pinned_source(tmp_path, monkey
     from test_local_model_loading import _gguf_config
     from test_resave_preserves_checkpoint_dtypes_4379 import _tiny_source
 
-    from gptqmodel import GPTQModel
+    from gptqmodel import GPTQModel, PlacementConfig
     from gptqmodel.models import writer
     pytest.importorskip("gguf", reason="Transformers' GGUF loader needs the gguf package")
     source = _tiny_source(tmp_path / "snapshot")
     (source / "nested").mkdir()
     _gguf_config(source / "nested" / "selected.gguf")
-    model = GPTQModel.load(str(source), device="cpu")
+    model = GPTQModel.load(str(source), placement=PlacementConfig(device="cpu"))
     selection = {
         "subfolder": "nested",
         "revision": "pinned-source",
@@ -699,7 +699,7 @@ def _quantize_gemma3(source: Path, destination: Path) -> None:
 
 def test_public_load_reads_the_processor_from_the_requested_subfolder(tmp_path):
     """The dense loader must hand the wrapper the selected checkpoint directory."""
-    from gptqmodel import GPTQModel, HubConfig, Processor
+    from gptqmodel import GPTQModel, HubConfig, PlacementConfig, Processor
 
     nested = tmp_path / "nested"
     _write_gemma3_checkpoint(nested)
@@ -710,16 +710,16 @@ def test_public_load_reads_the_processor_from_the_requested_subfolder(tmp_path):
     # Check that the native processor loader resolves the nested processor.
     assert Processor.load(src=tmp_path, auth="fixture-credential", subfolder="nested").image_seq_length == 4
 
-    direct = GPTQModel.load(str(nested), device="cpu")
+    direct = GPTQModel.load(str(nested), placement=PlacementConfig(device="cpu"))
     assert direct.processor.image_seq_length == 4
 
-    selected = GPTQModel.load(str(tmp_path), hub=HubConfig(subfolder="nested"), device="cpu")
+    selected = GPTQModel.load(str(tmp_path), hub=HubConfig(subfolder="nested"), placement=PlacementConfig(device="cpu"))
     assert selected.processor.image_seq_length == 4
 
 
 def test_quantized_load_reads_the_processor_from_the_requested_subfolder(tmp_path):
     """`GPTQModel.load` must hand the wrapper the same directory it reads tensors from."""
-    from gptqmodel import GPTQModel, HubConfig
+    from gptqmodel import GPTQModel, HubConfig, PlacementConfig
 
     parent = tmp_path / "parent"
     nested = parent / "nested"
@@ -728,7 +728,7 @@ def test_quantized_load_reads_the_processor_from_the_requested_subfolder(tmp_pat
     _quantize_gemma3(source, nested)
     _write_gemma3_processor(parent, image_seq_length=8)
 
-    loaded = GPTQModel.load(str(parent), hub=HubConfig(subfolder="nested"), device="cpu")
+    loaded = GPTQModel.load(str(parent), hub=HubConfig(subfolder="nested"), placement=PlacementConfig(device="cpu"))
 
     assert loaded.processor.image_seq_length == 4
 
@@ -889,7 +889,7 @@ def test_remote_sidecar_probe_lists_the_pinned_revision(monkeypatch):
 
 def test_legacy_sidecar_dispatch_follows_the_selected_checkpoint(tmp_path, monkeypatch):
     """The root sidecar must not select a nested dense checkpoint, and vice versa."""
-    from gptqmodel import GPTQModel, HubConfig
+    from gptqmodel import GPTQModel, HubConfig, PlacementConfig
 
     root_sidecar = tmp_path / "root-sidecar"
     _write_dense_llama_checkpoint(root_sidecar)
@@ -924,13 +924,13 @@ def test_legacy_sidecar_dispatch_follows_the_selected_checkpoint(tmp_path, monke
     definition = SimpleNamespace(_load_source=_dense, _load_quantized=_quantized)
     monkeypatch.setattr("gptqmodel.models.auto.check_and_get_model_definition", lambda *a, **kw: definition)
 
-    GPTQModel.load(str(root_sidecar), hub=HubConfig(subfolder="dense"), device="cpu")
+    GPTQModel.load(str(root_sidecar), hub=HubConfig(subfolder="dense"), placement=PlacementConfig(device="cpu"))
     assert calls["quantized"] == []
     assert calls["dense"]
 
     calls["quantized"].clear()
     calls["dense"].clear()
-    GPTQModel.load(str(child_sidecar), hub=HubConfig(subfolder="gptq"), device="cpu")
+    GPTQModel.load(str(child_sidecar), hub=HubConfig(subfolder="gptq"), placement=PlacementConfig(device="cpu"))
     assert calls["dense"] == []
     assert calls["quantized"][0]["subfolder"] == "gptq"
 
@@ -969,7 +969,7 @@ def test_quantized_weight_reader_receives_the_selected_directory(tmp_path, monke
 
 def test_native_floatx_probe_receives_the_selected_directory(tmp_path, monkeypatch):
     """The sidecar probe must inspect the selected directory, not the parent."""
-    from gptqmodel import GPTQModel, HubConfig
+    from gptqmodel import GPTQModel, HubConfig, PlacementConfig
 
     root = tmp_path / "repository"
     root.mkdir()
@@ -991,7 +991,7 @@ def test_native_floatx_probe_receives_the_selected_directory(tmp_path, monkeypat
         GPTQModel.load(
             str(root),
             hub=HubConfig(subfolder="nested"),
-            device="cpu",
+            placement=PlacementConfig(device="cpu"),
             quant=QuantizeConfig(
                 bits=4, group_size=32, device="cpu", offload_to_disk=False
             ),
@@ -1006,16 +1006,16 @@ def test_direct_child_and_root_subfolder_load_the_same_dense_checkpoint(
 ):
     import torch
 
-    from gptqmodel import GPTQModel, HubConfig
+    from gptqmodel import GPTQModel, HubConfig, PlacementConfig
 
     root, child = distinguishable_gemma3_pair
-    root_only = GPTQModel.load(str(root), device="cpu")
+    root_only = GPTQModel.load(str(root), placement=PlacementConfig(device="cpu"))
     assert root_only.processor.image_seq_length == 8
     assert root_only.model.config.text_config.hidden_size == 16
     assert Path(root_only.model_local_path) == root
 
-    direct = GPTQModel.load(str(child), device="cpu")
-    selected = GPTQModel.load(str(root), hub=HubConfig(subfolder="nested"), device="cpu")
+    direct = GPTQModel.load(str(child), placement=PlacementConfig(device="cpu"))
+    selected = GPTQModel.load(str(root), hub=HubConfig(subfolder="nested"), placement=PlacementConfig(device="cpu"))
 
     assert type(direct) is type(selected)
     assert direct.loader is selected.loader
@@ -1037,7 +1037,7 @@ def test_direct_child_and_root_subfolder_load_the_same_dense_checkpoint(
 def test_direct_child_and_root_subfolder_load_the_same_quantized_checkpoint(tmp_path):
     import torch
 
-    from gptqmodel import BACKEND, GPTQModel, HubConfig
+    from gptqmodel import BACKEND, GPTQModel, HubConfig, PlacementConfig
 
     root = tmp_path / "repository"
     child = root / "nested"
@@ -1049,13 +1049,13 @@ def test_direct_child_and_root_subfolder_load_the_same_quantized_checkpoint(tmp_
     _quantize_gemma3(source, child)
 
     direct = GPTQModel.load(
-        str(child), backend=BACKEND.GPTQ_TORCH, device="cpu"
+        str(child), backend=BACKEND.GPTQ_TORCH, placement=PlacementConfig(device="cpu")
     )
     selected = GPTQModel.load(
         str(root),
         hub=HubConfig(subfolder="nested"),
         backend=BACKEND.GPTQ_TORCH,
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
     )
 
     assert type(direct) is type(selected)
@@ -1081,13 +1081,13 @@ def test_direct_child_and_root_subfolder_load_the_same_quantized_checkpoint(tmp_
     selected.save(str(out))
 
     reloaded_direct = GPTQModel.load(
-        str(out), backend=BACKEND.GPTQ_TORCH, device="cpu"
+        str(out), backend=BACKEND.GPTQ_TORCH, placement=PlacementConfig(device="cpu")
     )
     reloaded_selected = GPTQModel.load(
         str(out_root),
         hub=HubConfig(subfolder="nested"),
         backend=BACKEND.GPTQ_TORCH,
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
     )
     assert reloaded_direct.processor.image_seq_length == 4
     assert reloaded_selected.processor.image_seq_length == 4

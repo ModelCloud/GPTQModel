@@ -9,7 +9,7 @@ import pytest
 import torch
 from safetensors import safe_open
 
-from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, PlacementConfig
 from gptqmodel.nn_modules.qlinear.quik import QUIKLinear
 from gptqmodel.quantization.config import QuikConfig
 
@@ -52,7 +52,7 @@ def test_quik_tiny_model_quantize_save_reload_resave(tmp_path):
         offload_to_disk=False,
         device="cpu",
     )
-    model = GPTQModel.load(str(source_dir), quant=qcfg, dtype=torch.bfloat16)
+    model = GPTQModel.load(str(source_dir), quant=qcfg, dtypes=DtypeConfig(compute=torch.bfloat16))
     calibration = [
         {
             "input_ids": torch.tensor([[1, 3, 5, 7, 9, 11, 13, 15]]),
@@ -79,7 +79,7 @@ def test_quik_tiny_model_quantize_save_reload_resave(tmp_path):
     assert quantization["layout_version"] == "quik-v1"
     assert quantization["activation_bits"] == 16
 
-    reloaded = GPTQModel.load(str(output_dir), dtype=torch.bfloat16, device="cpu")
+    reloaded = GPTQModel.load(str(output_dir), dtypes=DtypeConfig(compute=torch.bfloat16), placement=PlacementConfig(device="cpu"))
     modules = {
         name: module
         for name, module in reloaded.model.named_modules()
@@ -130,7 +130,7 @@ def test_quik_tiny_model_quantize_save_reload_resave(tmp_path):
     with torch.inference_mode():
         after = reloaded.model(input_ids).logits.clone()
     torch.testing.assert_close(before, after, rtol=0, atol=0)
-    reloaded_again = GPTQModel.load(str(resaved), dtype=torch.bfloat16, device="cpu")
+    reloaded_again = GPTQModel.load(str(resaved), dtypes=DtypeConfig(compute=torch.bfloat16), placement=PlacementConfig(device="cpu"))
     with torch.inference_mode():
         torch.testing.assert_close(
             reloaded_again.model(input_ids).logits, before, rtol=0, atol=0
@@ -157,7 +157,7 @@ def test_quik_a4_and_a16_round_trip(tmp_path, activation_bits, placement):
         offload_to_disk=False,
         device="cpu",
     )
-    model = GPTQModel.load(str(source_dir), quant=qcfg, dtype=torch.float32)
+    model = GPTQModel.load(str(source_dir), quant=qcfg, dtypes=DtypeConfig(compute=torch.float32))
     calibration = [
         {
             "input_ids": torch.tensor([[1, 3, 5, 7, 9, 11, 13, 15]]),
@@ -174,7 +174,7 @@ def test_quik_a4_and_a16_round_trip(tmp_path, activation_bits, placement):
         before = model.model(input_ids).logits.clone()
     output_dir = tmp_path / f"quantized-{activation_bits}"
     model.save(str(output_dir))
-    reloaded = GPTQModel.load(str(output_dir), dtype=torch.float32, device="cpu")
+    reloaded = GPTQModel.load(str(output_dir), dtypes=DtypeConfig(compute=torch.float32), placement=PlacementConfig(device="cpu"))
     with torch.inference_mode():
         after = reloaded.model(input_ids).logits.clone()
     torch.testing.assert_close(before, after, rtol=0, atol=0)

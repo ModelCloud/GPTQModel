@@ -593,7 +593,7 @@ def _qesc_calibration():
 def test_qesc_tiny_moe_end_to_end_roundtrip(tmp_path: Path, device):
     if device == "cuda" and not torch.cuda.is_available():
         pytest.skip("CUDA or ROCm is required")
-    from gptqmodel import BACKEND, GPTQModel
+    from gptqmodel import BACKEND, GPTQModel, PlacementConfig
     from gptqmodel import QuantizeConfig as PublicQuantizeConfig
     from gptqmodel.quantization.config import (
         CalibrationConfig,
@@ -679,7 +679,7 @@ def test_qesc_tiny_moe_end_to_end_roundtrip(tmp_path: Path, device):
         assert router_key in keys
         assert not any("teacher" in key.lower() or "qesc" in key.lower() for key in keys)
         assert torch.equal(handle.get_tensor(router_key), after.cpu())
-    reloaded = GPTQModel.load(str(saved), backend=backend, device=device)
+    reloaded = GPTQModel.load(str(saved), backend=backend, placement=PlacementConfig(device=device))
     assert reloaded.quantize_config.method == METHOD.QESC
     assert reloaded.quantize_config.qesc_top_k == 3
     assert reloaded.quantize_config.qesc_steps == 2

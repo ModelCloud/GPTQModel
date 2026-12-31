@@ -17,7 +17,7 @@ from safetensors.torch import load_file, save_file
 from test_llama_local_port import save_tokenizer
 from transformers import AutoConfig, AutoModelForCausalLM
 
-from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, ShardConfig
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, PlacementConfig, ShardConfig
 from gptqmodel.nn_modules.qlinear.vptq_cuda import VPTQCudaLinear
 from gptqmodel.nn_modules.qlinear.vptq_torch import VPTQLinear
 from gptqmodel.quantization import VPTQConfig
@@ -94,7 +94,7 @@ def _quantize(source, *, external_projection=None, **overrides):
     kwargs.update(overrides)
     config = VPTQConfig(**kwargs)
     model = GPTQModel.load(
-        str(source), quant=config, dtype=torch.float16, backend=BACKEND.TORCH
+        str(source), quant=config, dtypes=DtypeConfig(compute=torch.float16), backend=BACKEND.TORCH
     )
     if external_projection is not None:
         model.model.set_submodule("transformer.h.0.self_attn.fused_qkv", external_projection)
@@ -534,7 +534,7 @@ def test_vptq_dense_export_preserves_gpt2_conv1d_layout(tmp_path, external):
 
     checkpoint = tmp_path / "checkpoint"
     model.save(dst=checkpoint)
-    reloaded = GPTQModel.load(str(checkpoint), backend=BACKEND.VPTQ_TORCH, device="cpu")
+    reloaded = GPTQModel.load(str(checkpoint), backend=BACKEND.VPTQ_TORCH, placement=PlacementConfig(device="cpu"))
     resaved = tmp_path / "resaved"
     reloaded.save(str(resaved))
 

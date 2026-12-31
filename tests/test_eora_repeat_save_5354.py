@@ -19,7 +19,7 @@ from safetensors.torch import load_file
 from tokenizers import Tokenizer, models, pre_tokenizers, trainers
 from transformers import LlamaConfig, LlamaForCausalLM, PreTrainedTokenizerFast
 
-from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, QuantizeConfig
+from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, PlacementConfig, QuantizeConfig
 from gptqmodel.adapter.adapter import Lora
 from gptqmodel.models.writer import ModelWriter
 
@@ -70,7 +70,7 @@ def _load_and_forward(save_dir, adapter_dir):
         src=str(save_dir),
         adapter=adapter,
         backend=BACKEND.GPTQ_TORCH,
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
     )
     input_ids = torch.tensor([[2, 5, 11, 17]], dtype=torch.long)
     with torch.inference_mode():
@@ -117,9 +117,9 @@ def test_eora_quantized_model_saves_twice_with_complete_adapters(tiny_llama_dir,
         backend=BACKEND.GPTQ_TORCH,
     )
 
+    model.quantize_config.adapter = Lora(rank=4, path=str(tmp_path / 'adapter-0'))
     model.quantize(
         CalibrationConfig(dataset=_calibration_texts(), batch_size=2),
-        adapter=Lora(rank=4, path=str(tmp_path / "adapter-0")),
     )
 
     first_base = tmp_path / "export-1"
@@ -190,9 +190,9 @@ def test_eora_quantized_model_saves_to_pathlike_directories(tiny_llama_dir, tmp_
         quant=QuantizeConfig(bits=4, group_size=32, desc_act=False, device="cpu"),
         backend=BACKEND.GPTQ_TORCH,
     )
+    model.quantize_config.adapter = Lora(rank=4, path=tmp_path / 'adapter-0')
     model.quantize(
         CalibrationConfig(dataset=_calibration_texts(), batch_size=2),
-        adapter=Lora(rank=4, path=tmp_path / "adapter-0"),
     )
 
     # Adapter written to the configured `Lora.path`.

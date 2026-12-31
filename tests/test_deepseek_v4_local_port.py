@@ -11,7 +11,7 @@ from tokenizers import Tokenizer
 from tokenizers.models import WordLevel
 from torch.nn import functional as F
 
-from gptqmodel import GPTQModel, RemoteCodeConfig
+from gptqmodel import DtypeConfig, GPTQModel, PlacementConfig, RemoteCodeConfig
 from gptqmodel.models.auto import MODEL_MAP
 from gptqmodel.models.definitions.deepseek_v4 import DeepSeekV4QModel
 from gptqmodel.models.loader import _convert_model_with_defuser
@@ -79,7 +79,7 @@ def test_public_fp16_awq_with_fp32_compressor(tmp_path, offload):
     save_tokenizer(model_dir)
     wrapper = GPTQModel.load(
         str(model_dir),
-        dtype=torch.float16,
+        dtypes=DtypeConfig(compute=torch.float16),
         quant=AWQConfig(
             device="cpu", format=FORMAT.GEMM, group_size=-1, fallback=None,
             offload_to_disk=offload, offload_to_disk_path=str(tmp_path / "offload"),
@@ -99,7 +99,7 @@ def test_public_fp16_awq_with_fp32_compressor(tmp_path, offload):
 
     packed_dir = tmp_path / "packed"
     wrapper.save(str(packed_dir))
-    reloaded = GPTQModel.load(str(packed_dir), dtype=torch.float16, device="cpu")
+    reloaded = GPTQModel.load(str(packed_dir), dtypes=DtypeConfig(compute=torch.float16), placement=PlacementConfig(device="cpu"))
     reloaded_layer = reloaded.model.model.layers[0]
     torch.testing.assert_close(reloaded.model.model.norm.weight, wrapper.model.model.norm.weight, rtol=0, atol=0)
     for name in ("self_attn.compressor.kv_proj", "self_attn.compressor.indexer.scorer.weights_proj"):
@@ -195,7 +195,7 @@ def test_public_load_ignores_checkpoint_python(checkpoint, monkeypatch, trust, b
         monkeypatch.delenv("GPTQ_BYPASS_SAFETY_CHECKS", raising=False)
     assert resolve_trust_remote_code(str(path), trust_remote_code=trust) is False
     assert type(load_model_config(str(path), trust_remote_code=trust)) is DeepseekV4Config
-    loaded = GPTQModel.load(str(path), device="cpu", dtype=torch.float32, remote=RemoteCodeConfig(model=trust, tokenizer=trust))
+    loaded = GPTQModel.load(str(path), placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float32), remote=RemoteCodeConfig(model=trust, tokenizer=trust))
     assert type(loaded) is DeepSeekV4QModel
     assert type(loaded.model) is DeepseekV4ForCausalLM
     assert not loaded.trust_remote_code
@@ -298,9 +298,9 @@ def test_failed_native_load_retries_without_remote_dispatch(checkpoint):
     bad[key] = bad[key][:1]
     save_file(bad, path / "model.safetensors", metadata={"format": "pt"})
     with pytest.raises((RuntimeError, ValueError)):
-        GPTQModel.load(str(path), device="cpu", dtype=torch.float32, remote=RemoteCodeConfig(model=True, tokenizer=True))
+        GPTQModel.load(str(path), placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float32), remote=RemoteCodeConfig(model=True, tokenizer=True))
     save_file(tensors, path / "model.safetensors", metadata={"format": "pt"})
-    loaded = GPTQModel.load(str(path), device="cpu", dtype=torch.float32, remote=RemoteCodeConfig(model=True, tokenizer=True))
+    loaded = GPTQModel.load(str(path), placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float32), remote=RemoteCodeConfig(model=True, tokenizer=True))
     ids = torch.tensor([[2, 5, 9]])
     with torch.inference_mode():
         torch.testing.assert_close(loaded.model(ids).logits, reference(ids).logits, rtol=1e-5, atol=1e-6)

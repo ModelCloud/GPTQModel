@@ -13,7 +13,7 @@ from safetensors.torch import save_file
 from tokenizers import Tokenizer
 from tokenizers.models import WordLevel
 
-from gptqmodel import DtypeConfig, GPTQModel, HubConfig, RemoteCodeConfig, ShardConfig
+from gptqmodel import DtypeConfig, GPTQModel, HubConfig, PlacementConfig, RemoteCodeConfig, ShardConfig
 from gptqmodel.models.definitions.deepseek_v41_flash import DeepSeekV41FlashQModel
 from gptqmodel.models.ports.deepseek_v41_flash.attention import V41AttnState
 from gptqmodel.models.ports.deepseek_v41_flash.modeling import DeepSeekV41FlashForCausalLM
@@ -174,17 +174,17 @@ def v41_checkpoint(tmp_path, request):
 
 @pytest.fixture
 def model(v41_checkpoint):
-    return GPTQModel.load(v41_checkpoint, device="cpu")
+    return GPTQModel.load(v41_checkpoint, placement=PlacementConfig(device="cpu"))
 
 
 def test_v41_dtype_policy_preserves_packed_storage(v41_checkpoint):
-    model = GPTQModel.load(v41_checkpoint, device="cpu", dtypes=DtypeConfig(compute=torch.bfloat16))
+    model = GPTQModel.load(v41_checkpoint, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.bfloat16))
     assert model.dtypes.compute == torch.bfloat16
     assert model.dtypes.for_module("layers.0.mlp.experts.0.gate") == torch.int8
     assert model.dtypes.for_module("layers.0.self_attn.wq_a") == torch.float8_e4m3fn
     assert model.dtypes.for_tensor("layers.0.self_attn.wq_a.scale") == torch.float8_e8m0fnu
     with pytest.raises(ValueError, match="own weight storage"):
-        GPTQModel.load(v41_checkpoint, device="cpu", dtypes=DtypeConfig(weights=torch.float16))
+        GPTQModel.load(v41_checkpoint, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(weights=torch.float16))
 
 
 def test_v41_public_load_uses_package_classes(v41_checkpoint, monkeypatch):
@@ -194,7 +194,7 @@ def test_v41_public_load_uses_package_classes(v41_checkpoint, monkeypatch):
     config_path.write_text(json.dumps(config), encoding="utf-8")
     monkeypatch.setenv("GPTQ_BYPASS_SAFETY_CHECKS", "1")
 
-    model = GPTQModel.load(v41_checkpoint, device="cpu", remote=RemoteCodeConfig(model=True, tokenizer=True, revision="unused"))
+    model = GPTQModel.load(v41_checkpoint, placement=PlacementConfig(device="cpu"), remote=RemoteCodeConfig(model=True, tokenizer=True, revision="unused"))
 
     assert isinstance(model, DeepSeekV41FlashQModel)
     assert type(model.model) is DeepSeekV41FlashForCausalLM
@@ -215,7 +215,7 @@ def test_v41_load_accepts_an_explicit_tokenizer(v41_checkpoint):
     explicit.pad_token = "t20"
     assert explicit.pad_token_id == 20
 
-    model = GPTQModel.load(v41_checkpoint, device="cpu", tokenizer=explicit)
+    model = GPTQModel.load(v41_checkpoint, placement=PlacementConfig(device="cpu"), tokenizer=explicit)
 
     assert isinstance(model, DeepSeekV41FlashQModel)
     # The checkpoint tokenizer pads with id 2; only the supplied tokenizer
@@ -240,7 +240,7 @@ def test_v41_load_reuses_the_public_checkpoint_selection(v41_checkpoint, tmp_pat
     (parent / "config.json").write_text(json.dumps(root_config), encoding="utf-8")
     shutil.copytree(v41_checkpoint, parent / "nested")
 
-    model = GPTQModel.load(str(parent), hub=HubConfig(subfolder="nested"), device="cpu")
+    model = GPTQModel.load(str(parent), hub=HubConfig(subfolder="nested"), placement=PlacementConfig(device="cpu"))
 
     assert isinstance(model, DeepSeekV41FlashQModel)
     assert model.model_local_path == str(parent / "nested")
@@ -440,7 +440,7 @@ def test_v41_load_reports_missing_source_projection(v41_checkpoint):
     del index["weight_map"]["layers.3.attn.indexer.wq_b.scale"]
     path.write_text(json.dumps(index), encoding="utf-8")
     with pytest.raises(ValueError, match=r"Missing DeepSeek V4.1 checkpoint tensor layers\.3\.self_attn\.indexer\.wq_b\.scale"):
-        GPTQModel.load(str(v41_checkpoint), device="cpu")
+        GPTQModel.load(str(v41_checkpoint), placement=PlacementConfig(device="cpu"))
 
 
 def test_v41_partial_forward_does_not_advance_cache(model):
@@ -514,9 +514,9 @@ def test_v41_cuda_load_runs_packed_projections(v41_checkpoint, monkeypatch):
     if not native_mx and not marlin_runtime_available(torch.bfloat16):
         pytest.skip(marlin_runtime_error(torch.bfloat16))
 
-    source = GPTQModel.load(v41_checkpoint, device="cpu").model
-    loaded = GPTQModel.load(v41_checkpoint, placement=Placement.budget({str(device): "1GiB"})).model
-    reference = GPTQModel.load(v41_checkpoint, device=device, backend="torch").model
+    source = GPTQModel.load(v41_checkpoint, placement=PlacementConfig(device="cpu")).model
+    loaded = GPTQModel.load(v41_checkpoint, placement=PlacementConfig(plan=Placement.budget({str(device): "1GiB"}))).model
+    reference = GPTQModel.load(v41_checkpoint, placement=PlacementConfig(device=device), backend="torch").model
     assert isinstance(reference.layers[1].self_attn.wq_a, layers.V41PackedLinear)
     assert torch.equal(
         reference.layers[1].self_attn.wq_a.weight.cpu().view(torch.uint8),
@@ -588,7 +588,7 @@ def test_v41_gptq_export_preserves_engram_and_mtp(v41_checkpoint, tmp_path):
     from gptqmodel.quantization.config import CalibrationConfig, QuantizeConfig
 
     wrapped = GPTQModel.load(
-        v41_checkpoint, device="cpu",
+        v41_checkpoint, placement=PlacementConfig(device="cpu"),
         quant=QuantizeConfig(bits=4, group_size=32, desc_act=False, act_group_aware=False),
     )
     calibration = CalibrationConfig(dataset=[[4, 7, 8, 9, 11, 12], [21, 20, 16, 15, 10, 13]], min_length=0)
@@ -634,7 +634,7 @@ def test_v41_gptq_export_preserves_engram_and_mtp(v41_checkpoint, tmp_path):
             assert torch.equal(a.reshape(-1).view(torch.uint8), b.reshape(-1).view(torch.uint8)), name
     assert "layers.0.self_attn.wq_a.weight" not in saved_map
     assert "layers.0.self_attn.wq_a.projections.0.qweight" in saved_map
-    reloaded = GPTQModel.load(output, device="cpu")
+    reloaded = GPTQModel.load(output, placement=PlacementConfig(device="cpu"))
     tokens = torch.tensor([[4, 11, 9]])
     assert reloaded.quantized and len(reloaded.model.mtp) == 2
     assert reloaded.model.config.text_config.engram_layer_ids == [0, 1]
@@ -645,7 +645,7 @@ def test_v41_q4nx_rejects_shared_expert_projection(v41_checkpoint):
     from gptqmodel.quantization.config import CalibrationConfig, EXL3Config
 
     config = EXL3Config(bits=3, codebook="q4nx", offload_to_disk=False)
-    wrapped = GPTQModel.load(v41_checkpoint, device="cpu", quant=config)
+    wrapped = GPTQModel.load(v41_checkpoint, placement=PlacementConfig(device="cpu"), quant=config)
     path = "layers.0.mlp.shared_experts.gate"
     source = wrapped.model.get_submodule(path)
     calibration = CalibrationConfig(dataset=[[4, 7, 8]], min_length=0)
@@ -674,7 +674,7 @@ def test_v41_q4nx_selected_projection_quantization(v41_checkpoint, tmp_path, mon
         bits=3.5, codebook="q4nx", device="cuda:0", offload_to_disk=False,
         dynamic={path: {"bits": bits} for path, bits in paths.items()},
     )
-    wrapped = GPTQModel.load(v41_checkpoint, device="cpu", quant=config)
+    wrapped = GPTQModel.load(v41_checkpoint, placement=PlacementConfig(device="cpu"), quant=config)
     tokens = torch.tensor([[4, 11, 9]])
     assert torch.isfinite(wrapped(tokens).logits).all()
     untouched = wrapped.model.layers[1].mlp.experts[1].gate
@@ -732,7 +732,7 @@ def test_v41_q4nx_selected_projection_quantization(v41_checkpoint, tmp_path, mon
     output = tmp_path / "exl3"
     wrapped.save(output, shard=ShardConfig(layout="flat", max_shard_size=30000))
     serialized = json.loads((output / "model.safetensors.index.json").read_text(encoding="utf-8"))["weight_map"]
-    reloaded = GPTQModel.load(output, device="cpu")
+    reloaded = GPTQModel.load(output, placement=PlacementConfig(device="cpu"))
     assert reloaded.quantized and reloaded.quantize_config.codebook == "q4nx"
     for path in paths:
         packed = wrapped.model.get_submodule(path).state_dict()
@@ -745,7 +745,7 @@ def test_v41_q4nx_selected_projection_quantization(v41_checkpoint, tmp_path, mon
 
 def test_v41_marlin_backend_requires_cuda(v41_checkpoint):
     with pytest.raises(ValueError, match="Marlin requires NVIDIA CUDA"):
-        GPTQModel.load(v41_checkpoint, device="cpu", backend="marlin")
+        GPTQModel.load(v41_checkpoint, placement=PlacementConfig(device="cpu"), backend="marlin")
 
 
 def test_v41_accepts_canonical_gptq_torch_backend_9492(monkeypatch):
@@ -872,14 +872,14 @@ def test_v41_q4nx_indexed_projection_load_save(v41_checkpoint, tmp_path):
     from gptqmodel.nn_modules.exllamav3_torch import ExllamaV3TorchLinear
 
     tensors = _replace_v41_experts(v41_checkpoint, bits=3.0)
-    model = GPTQModel.load(v41_checkpoint, device="cpu", backend="exl3_torch")
+    model = GPTQModel.load(v41_checkpoint, placement=PlacementConfig(device="cpu"), backend="exl3_torch")
     assert model.quantized and model.quantize_config.codebook == "q4nx"
     mlp = model.model.layers[0].mlp
     assert isinstance(mlp.experts[0].gate, ExllamaV3TorchLinear)
     assert mlp.experts[0].up.fp4
     output = tmp_path / "q4nx"
     model.save(output, shard=ShardConfig(layout="flat", max_shard_size=11000))
-    restored = GPTQModel.load(output, device="cpu", backend="exl3_torch")
+    restored = GPTQModel.load(output, placement=PlacementConfig(device="cpu"), backend="exl3_torch")
     for name, source in tensors.items():
         module, _, leaf = name.rpartition(".")
         module = module.replace(".ffn.", ".mlp.").replace(".w1", ".gate").replace(".w3", ".up").replace(".w2", ".down")
@@ -895,7 +895,7 @@ def test_v41_q4nx_index_requires_marker_in_payload(v41_checkpoint):
     missing = "layers.0.mlp.experts.0.gate.q4nx"
     save_file(tensors, v41_checkpoint / "experts-q4nx.safetensors")
     with pytest.raises(ValueError, match=missing):
-        GPTQModel.load(v41_checkpoint, device="cpu")
+        GPTQModel.load(v41_checkpoint, placement=PlacementConfig(device="cpu"))
 
 
 @pytest.mark.parametrize("v41_checkpoint", [128], indirect=True)
@@ -907,7 +907,7 @@ def test_v41_q4nx_native_routing_matches_expert_order(v41_checkpoint, bits):
     from gptqmodel.models.ports.deepseek_v41_flash.exl3 import routed_q4nx
 
     tensors = _replace_v41_experts(v41_checkpoint, bits=bits, all_experts=True)
-    model = GPTQModel.load(v41_checkpoint, device="cuda", backend="exl3_exllama_v3")
+    model = GPTQModel.load(v41_checkpoint, placement=PlacementConfig(device="cuda"), backend="exl3_exllama_v3")
     layer = model.model.layers[0].mlp
     generator = torch.Generator(device="cuda").manual_seed(1)
     packed_weights = [
@@ -987,8 +987,8 @@ def test_v41_q4nx_native_routing_matches_expert_order(v41_checkpoint, bits):
 def test_v41_cpu_budget_placement_loads_packed_checkpoint(v41_checkpoint):
     """A ``Placement.budget`` sizes the int8/uint8 packed V4.1 tensors and loads."""
 
-    reference = GPTQModel.load(v41_checkpoint, device="cpu").model
-    loaded = GPTQModel.load(v41_checkpoint, placement=Placement.budget({"cpu": "1GiB"})).model
+    reference = GPTQModel.load(v41_checkpoint, placement=PlacementConfig(device="cpu")).model
+    loaded = GPTQModel.load(v41_checkpoint, placement=PlacementConfig(plan=Placement.budget({"cpu": "1GiB"}))).model
 
     packed = loaded.layers[1].self_attn.wq_a
     assert packed.weight.dtype in (torch.int8, torch.uint8, torch.float8_e4m3fn)
@@ -1000,7 +1000,7 @@ def test_v41_cpu_budget_placement_loads_packed_checkpoint(v41_checkpoint):
 @pytest.mark.parametrize("v41_checkpoint", [128], indirect=True)
 def test_v41_budget_that_cannot_hold_a_unit_raises_the_fit_error(v41_checkpoint):
     with pytest.raises(ValueError, match="does not fit"):
-        GPTQModel.load(v41_checkpoint, placement=Placement.budget({"cpu": "1KiB"}))
+        GPTQModel.load(v41_checkpoint, placement=PlacementConfig(plan=Placement.budget({"cpu": "1KiB"})))
 
 
 @pytest.mark.parametrize("metadata", [{}, {"quantization_config": None, "gptqmodel_v41_projections": None}])
@@ -1110,8 +1110,10 @@ def test_v41_exl3_grouped_routing_matches_expert_order(v41_checkpoint, bits, cod
     from gptqmodel.models.ports.deepseek_v41_flash.exl3 import _GroupedTables
 
     tensors = _replace_v41_experts(v41_checkpoint, bits=bits, all_experts=True, codebook=codebook)
-    kernel = KernelConfig(exl3_exact_decode=True) if exact else None
-    model = GPTQModel.load(v41_checkpoint, device="cuda", backend="exl3_exllama_v3", kernel=kernel)
+    from gptqmodel import EXL3CUDAConfig
+
+    model = GPTQModel.load(v41_checkpoint, placement=PlacementConfig(device="cuda"),
+                           backend=EXL3CUDAConfig(exact_decode=exact))
     assert model.quantize_config.codebook == codebook
     layer = model.model.layers[0].mlp
     leaves = ("trellis", "suh", "svh", codebook)

@@ -10,7 +10,7 @@ import torch
 from safetensors.torch import save_file
 from torch.nn import functional as F
 
-from gptqmodel_torch import load_checkpoint
+from gptqmodel_torch import KVCacheConfig, RadixConfig, load_checkpoint
 from gptqmodel_torch.checkpoint import checkpoint_tensors, quantize_checkpoint
 from gptqmodel_torch.gpt_oss import StandaloneGptOss
 from tests.test_standalone_falcon_h1 import compare_request_state
@@ -161,7 +161,7 @@ def test_gpt_oss_native_and_packed_dispatch(checkpoints, device):
         torch.testing.assert_close(tail.logits, logits[:, 5:], atol=2e-5, rtol=2e-5)
         assert [tail.cache.layers[i][0].size(2) for i in range(2)] == [3, ids.size(1)]
 
-        dispatch = model.continuous_dispatch(page_size=2)
+        dispatch = model.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=2, attn="gather", radix=RadixConfig()))
         dispatch.submit("first", prompts["first"], max_new_tokens=3)
         for _ in range(4):
             assert not dispatch.step()

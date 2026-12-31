@@ -8,7 +8,7 @@ import pytest
 import torch
 from transformers import LlamaConfig, LlamaForCausalLM
 
-from gptqmodel import GPTQModel
+from gptqmodel import GPTQModel, PlacementConfig
 from gptqmodel.weight_loader import AlignDevicesHook
 from tests.tiny_tokenizer import write_tiny_tokenizer
 
@@ -46,7 +46,7 @@ def checkpoint(tmp_path_factory):
 def test_move_after_split_placement_retargets_every_hook(checkpoint):
     model = GPTQModel.load(
         str(checkpoint),
-        placement={"": "cuda:0", "model.layers.1": "cuda:1", "model.norm": "cuda:1"},
+        placement=PlacementConfig(plan={"": "cuda:0", "model.layers.1": "cuda:1", "model.norm": "cuda:1"}),
     )
     layers = dict(model.model.named_modules())
     assert {parameter.device for parameter in layers["model.layers.1"].parameters()} == {
@@ -73,7 +73,7 @@ def test_move_after_split_placement_retargets_every_hook(checkpoint):
 def test_move_rejects_offloaded_hooks_before_mutating(checkpoint):
     model = GPTQModel.load(
         str(checkpoint),
-        placement={"": "cuda:0", "model.layers.1": "cpu>cuda:0"},
+        placement=PlacementConfig(plan={"": "cuda:0", "model.layers.1": "cpu>cuda:0"}),
     )
     before = {name: parameter.device for name, parameter in model.model.named_parameters()}
 

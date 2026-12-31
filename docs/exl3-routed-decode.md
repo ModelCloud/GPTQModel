@@ -99,7 +99,7 @@ concatenated output plane. See
 
 DeepSeek V4.1 Flash also supports grouped routing for homogeneous `3inst`,
 `mcg`, and `mul1` experts at 2 or 3 bits. Pass
-`kernel=KernelConfig(exl3_exact_decode=True)` to `GPTQModel.load` or set
+`backend=EXL3CUDAConfig(exact_decode=True)` to `GPTQModel.load` or set
 `EXL3Config.kernel` before quantization to round each decoded codebook
 weight to FP16 before grouped GEMV. The option defaults to `False`.
 Grouped prefill GEMMs already use FP16 codebook weights.

@@ -228,7 +228,7 @@ def _tiny_gpt2(path):
 def test_qqq_gpt2_conv1d_quantize_save_reload(tmp_path):
     """A real GPT-2 QQQ round trip must replace and reload every Conv1D projection."""
 
-    from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
+    from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, PlacementConfig
 
     source, reference_model = _tiny_gpt2(tmp_path / "dense")
     generator = torch.Generator().manual_seed(5604)
@@ -245,7 +245,7 @@ def test_qqq_gpt2_conv1d_quantize_save_reload(tmp_path):
             offload_to_disk=False,
             device="cpu",
         ),
-        dtype=torch.float16,
+        dtypes=DtypeConfig(compute=torch.float16),
         backend=BACKEND.QQQ_TORCH,
     )
     calibration = [
@@ -278,7 +278,7 @@ def test_qqq_gpt2_conv1d_quantize_save_reload(tmp_path):
     gc.collect()
 
     restored = GPTQModel.load(
-        str(destination), device="cpu", dtype=torch.float16, backend=BACKEND.QQQ_TORCH
+        str(destination), placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float16), backend=BACKEND.QQQ_TORCH
     )
     with torch.inference_mode():
         reloaded = restored.model(input_ids=input_ids, use_cache=False).logits.float()

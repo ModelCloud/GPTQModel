@@ -12,7 +12,7 @@ from logbar import LogBar
 from parameterized import parameterized
 from safetensors.torch import load_file
 
-from gptqmodel import BACKEND, GPTQModel
+from gptqmodel import BACKEND, GPTQModel, PlacementConfig
 from gptqmodel.nn_modules.qlinear.exllamav2 import ExllamaV2Linear  # noqa: E402
 from gptqmodel.nn_modules.qlinear.marlin import MarlinLinear  # noqa: E402
 from gptqmodel.nn_modules.qlinear.torch import TorchLinear  # noqa: E402
@@ -62,7 +62,7 @@ class TestPackable(unittest.TestCase):
             self.skipTest(f"{backend.name} is CUDA-only")
         # TORCH runs on either device; CUDA-only backends were skipped above.
         load_device = "cuda" if backend != BACKEND.TORCH_FUSED and torch.cuda.is_available() else "cpu"
-        model = GPTQModel.load(self.model_id, backend=backend, device=load_device)
+        model = GPTQModel.load(self.model_id, backend=backend, placement=PlacementConfig(device=load_device))
         if backend != BACKEND.MARLIN:
             # Marlin's post_init replaces qweight/scales/qzeros/g_idx with its runtime
             # tile layout (symmetric qzeros become an empty placeholder), so there are

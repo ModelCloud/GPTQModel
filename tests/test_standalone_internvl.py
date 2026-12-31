@@ -9,6 +9,7 @@ from copy import deepcopy
 import pytest
 import torch
 
+from gptqmodel_torch import KVCacheConfig, RadixConfig
 from tests.test_standalone_llama import _worker
 
 
@@ -112,7 +113,7 @@ def test_internvl_packed_tiles_and_interleaved_decode(internvl, format_, device)
             native_output = oracle(ids.new_tensor([[token]]), cache=native_output.cache, use_cache=True)
         expected.append(generated)
 
-    dispatcher = model.continuous_dispatch(page_size=2)
+    dispatcher = model.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=2, attn="gather", radix=RadixConfig()))
     calls = []
     hook = model.model.vision_tower.register_forward_hook(lambda *_: calls.append(True))
     observed = [[], []]

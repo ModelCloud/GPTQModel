@@ -7,7 +7,17 @@ from pathlib import Path
 import pytest
 import torch
 
-from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, DtypeConfig, EagerAttn, GPTQConfig, GPTQModel, HubConfig
+from gptqmodel import (
+    BACKEND,
+    AWQConfig,
+    CalibrationConfig,
+    DtypeConfig,
+    EagerAttn,
+    GPTQConfig,
+    GPTQModel,
+    HubConfig,
+    PlacementConfig,
+)
 from gptqmodel.models.definitions.vjepa2 import VJEPA2QModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.vjepa2.checkpoint import checkpoint_key
@@ -102,7 +112,7 @@ def test_vjepa2_nested_checkpoint_and_packed_reload(tmp_path, recipe):
         for key, weight in dense.state_dict().items():
             if key.removesuffix(".weight") not in paths:
                 torch.testing.assert_close(tensors.get_tensor(key), weight, rtol=0, atol=0)
-    packed = GPTQModel.load(dest, device="cpu", hub=HubConfig(offline=True), **options)
+    packed = GPTQModel.load(dest, placement=PlacementConfig(device="cpu"), hub=HubConfig(offline=True), **options)
     assert (dest / "video_preprocessor_config.json").is_file()
     assert packed.tokenizer is None
     inputs = packed.processor(clips[-1], return_tensors="pt")

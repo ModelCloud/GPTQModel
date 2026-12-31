@@ -97,16 +97,14 @@ def test_typed_backend_after_runtime_config_load_and_quantize(fake_load):
 
 
 def test_reusing_a_config_with_a_different_runtime(fake_load):
-    """(b) the second ``runtime=`` replaces the first."""
-
     qcfg = QuantizeConfig(bits=4)
-    fake_load(qcfg, runtime=RuntimeConfig(cpu_pack_workers=2))
-    second = RuntimeConfig(cpu_pack_workers=3)
-    fake_load(qcfg, runtime=second)
-    assert qcfg.kernel is None
-    assert qcfg.runtime is second
-    assert _looper_policy(qcfg).cpu_pack_workers == 3
-    assert get_kernel_config().cpu_pack_workers == 3
+    first = RuntimeConfig(cpu_pack_workers=2)
+    fake_load(qcfg, runtime=first)
+    with pytest.raises(ValueError, match="Conflicting runtime"):
+        fake_load(qcfg, runtime=RuntimeConfig(cpu_pack_workers=3))
+    assert qcfg.runtime is first
+    assert _looper_policy(qcfg).cpu_pack_workers == 2
+    assert get_kernel_config().cpu_pack_workers == 2
 
 
 def test_enum_selection_after_a_typed_load_uses_defaults(fake_load):
@@ -137,7 +135,7 @@ def test_quantize_enum_after_a_typed_load_drops_the_typed_settings(fake_load):
 def test_config_runtime_conflicts_with_a_kernel_argument(fake_load):
     runtime = RuntimeConfig(cpu_pack_workers=2)
     qcfg = QuantizeConfig(bits=4, runtime=runtime)
-    with pytest.raises(ValueError, match="cpu_pack_workers"):
+    with pytest.raises(TypeError, match="kernel="):
         fake_load(qcfg, kernel=KernelConfig(cpu_pack_workers=3))
     assert qcfg.kernel is None and qcfg.runtime is runtime
 
@@ -150,13 +148,11 @@ def test_config_kernel_conflicts_with_a_runtime_argument(fake_load):
     assert qcfg.kernel is kernel and qcfg.runtime is None
 
 
-def test_reusing_a_config_with_a_different_legacy_kernel(fake_load):
+def test_legacy_mapping_is_rejected(fake_load):
     qcfg = QuantizeConfig(bits=4)
-    fake_load(qcfg, kernel=KernelConfig(cpu_pack_workers=2))
-    second = KernelConfig(cpu_pack_workers=3)
-    fake_load(qcfg, kernel={"cpu_pack_workers": 3})
-    assert qcfg.kernel == second
-    assert _looper_policy(qcfg).cpu_pack_workers == 3
+    with pytest.raises(TypeError, match="kernel="):
+        fake_load(qcfg, kernel={"cpu_pack_workers": 3})
+    assert qcfg.kernel is None
 
 
 def test_quant_linear_kwargs_carry_the_resolved_policy():

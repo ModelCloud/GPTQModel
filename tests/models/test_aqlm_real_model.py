@@ -11,7 +11,7 @@ import torch
 from safetensors import safe_open
 from safetensors.torch import load_file, save_file
 
-from gptqmodel import CalibrationConfig, DtypeConfig, GPTQModel
+from gptqmodel import CalibrationConfig, DtypeConfig, GPTQModel, PlacementConfig
 from gptqmodel.models.ports.native.qwen2.configuration_qwen2 import Qwen2Config
 from gptqmodel.models.ports.native.qwen2.modeling_qwen2 import Qwen2ForCausalLM
 from gptqmodel.nn_modules.qlinear.aqlm_torch import AQLMLinear
@@ -171,7 +171,7 @@ def test_tiny_qwen_aqlm_quantize_save_reload_and_official_layout(tmp_path, num_c
     restored = GPTQModel.load(
         str(saved),
         dtypes=DtypeConfig(compute=torch.float16),
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
     )
     assert isinstance(restored.quantize_config, AQLMConfig)
     assert restored.quantize_config.method is METHOD.AQLM
@@ -199,7 +199,7 @@ def test_tiny_qwen_aqlm_quantize_save_reload_and_official_layout(tmp_path, num_c
     official_model = GPTQModel.load(
         str(official),
         dtypes=DtypeConfig(compute=torch.float16),
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
     )
     assert isinstance(official_model.quantize_config, AQLMConfig)
     assert official_model.quantize_config.method is METHOD.AQLM
@@ -221,7 +221,7 @@ def test_tiny_qwen_aqlm_quantize_save_reload_and_official_layout(tmp_path, num_c
     official_weights[f"{projection}.codebooks"][0, :, 0, 0] = -1
     official_weights[f"{projection}.scales"].fill_(1)
     save_file(official_weights, str(checkpoint), metadata=metadata)
-    mixed = GPTQModel.load(str(official), dtypes=DtypeConfig(compute=torch.float16), device="cpu")
+    mixed = GPTQModel.load(str(official), dtypes=DtypeConfig(compute=torch.float16), placement=PlacementConfig(device="cpu"))
     reloaded_layer = mixed.model.get_submodule(projection)
     torch.testing.assert_close(reloaded_layer.bias, stored_bias, rtol=0, atol=0)
     with torch.inference_mode():
@@ -250,13 +250,13 @@ def test_tiny_qwen_aqlm_quantize_save_reload_and_official_layout(tmp_path, num_c
         GPTQModel.load(
             str(broken),
             dtypes=DtypeConfig(compute=torch.float16),
-            device="cpu",
+            placement=PlacementConfig(device="cpu"),
         )
 
     del official_weights[f"{projection}.bias"]
     save_file(official_weights, str(official / "model.safetensors"), metadata=metadata)
     with pytest.raises(ValueError, match="Missing required quantized weights.*bias"):
-        GPTQModel.load(str(official), dtypes=DtypeConfig(compute=torch.float16), device="cpu")
+        GPTQModel.load(str(official), dtypes=DtypeConfig(compute=torch.float16), placement=PlacementConfig(device="cpu"))
 
     with pytest.raises(NotImplementedError, match="aqlm"):
         dequantize_model(str(saved), str(tmp_path / "dense"))
@@ -366,7 +366,7 @@ def test_tiny_qwen_aqlm_paired12_layout_quantize_save_reload(tmp_path):
     restored = GPTQModel.load(
         str(saved),
         dtypes=DtypeConfig(compute=torch.float16),
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
     )
     assert isinstance(restored.quantize_config, AQLMConfig)
     assert restored.quantize_config.layout_version == "paired12-v1"
@@ -382,7 +382,7 @@ def test_tiny_qwen_aqlm_paired12_layout_quantize_save_reload(tmp_path):
     assert not resaved.exists()
     restored.quantize_config.layout_version = "paired12-v1"
     restored.save(str(resaved))
-    reloaded = GPTQModel.load(str(resaved), dtypes=DtypeConfig(compute=torch.float16), device="cpu")
+    reloaded = GPTQModel.load(str(resaved), dtypes=DtypeConfig(compute=torch.float16), placement=PlacementConfig(device="cpu"))
     _assert_packed_state_equal(_packed_state(reloaded), before)
     with torch.inference_mode():
         reloaded_logits = reloaded.model(input_ids=inputs, use_cache=False).logits
@@ -392,4 +392,4 @@ def test_tiny_qwen_aqlm_paired12_layout_quantize_save_reload(tmp_path):
     weights[codes_key] = weights[codes_key].to(torch.int16)
     save_file(weights, str(checkpoint), metadata=metadata)
     with pytest.raises(ValueError, match=r"\.codes.*torch.int16.*torch.uint8"):
-        GPTQModel.load(str(saved), dtypes=DtypeConfig(compute=torch.float16), device="cpu")
+        GPTQModel.load(str(saved), dtypes=DtypeConfig(compute=torch.float16), placement=PlacementConfig(device="cpu"))

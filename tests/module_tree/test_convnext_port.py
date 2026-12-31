@@ -8,7 +8,17 @@ from pathlib import Path
 import pytest
 import torch
 
-from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, DtypeConfig, EagerAttn, GPTQConfig, GPTQModel, HubConfig
+from gptqmodel import (
+    BACKEND,
+    AWQConfig,
+    CalibrationConfig,
+    DtypeConfig,
+    EagerAttn,
+    GPTQConfig,
+    GPTQModel,
+    HubConfig,
+    PlacementConfig,
+)
 from gptqmodel.models.definitions.convnext import ConvNextQModel, ConvNextV2QModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.convnext.checkpoint import checkpoint_key
@@ -141,7 +151,7 @@ def test_convnext_packed_reload(tmp_path, method, config_cls, model_cls):
     wrapper.quantize(CalibrationConfig(dataset=rows, min_length=1, batch_size=1), backend=BACKEND.TORCH)
     saved = tmp_path / "packed"
     wrapper.save(saved)
-    loaded = GPTQModel.load(saved, hub=HubConfig(offline=True), device="cpu", **options)
+    loaded = GPTQModel.load(saved, hub=HubConfig(offline=True), placement=PlacementConfig(device="cpu"), **options)
     targets = {
         f"encoder.layers.{i}.{name}" for i in range(18) for name in _TARGETS
     }
@@ -179,7 +189,7 @@ def test_convnext_feature_dispatch(tmp_path, caplog, config_cls, classifier_cls,
     config = tmp_path / "config.json"
     config.write_text(json.dumps({**json.loads(config.read_text()), "architectures": [feature_cls.__name__]}))
     features = GPTQModel.load(
-        tmp_path, device="cpu", hub=HubConfig(offline=True), backend=BACKEND.TORCH,
+        tmp_path, placement=PlacementConfig(device="cpu"), hub=HubConfig(offline=True), backend=BACKEND.TORCH,
         dtypes=DtypeConfig(compute=torch.float32),
     )
     assert type(features.model) is feature_cls

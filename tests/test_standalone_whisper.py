@@ -11,6 +11,8 @@ from pathlib import Path
 import pytest
 import torch
 
+from gptqmodel_torch import KVCacheConfig, RadixConfig
+
 
 def _make_checkpoint(tmp_path_factory, causal):
     import numpy as np
@@ -100,14 +102,14 @@ def _run(mode, root, device):
 
         model = load_checkpoint(root / "packed", device=device, dtype=torch.float16)
     else:
-        from gptqmodel import BACKEND, EagerAttn, GPTQModel
+        from gptqmodel import BACKEND, DtypeConfig, EagerAttn, GPTQModel, PlacementConfig
         from gptqmodel.nn_modules.qlinear import BaseQuantLinear
 
         model = GPTQModel.load(
             str(root / "packed"),
             backend=BACKEND.TORCH,
-            device=device,
-            dtype=torch.float16,
+            placement=PlacementConfig(device=device),
+            dtypes=DtypeConfig(compute=torch.float16),
             attn=EagerAttn(),
         ).model.eval()
         assert type(model).__name__ == architecture
@@ -169,7 +171,7 @@ def _run(mode, root, device):
             model.get_encoder().register_forward_hook(counter("encoder"))
         for index, layer in enumerate(model.decoder.layers):
             layer.cross_attn.k.register_forward_hook(counter(index))
-        engine = model.continuous_dispatch(page_size=2, max_batch_size=len(sources))
+        engine = model.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=2, attn="gather", radix=RadixConfig()), max_batch_size=len(sources))
         tokens = {i: [] for i in range(len(sources))}
         engine.submit(0, prompts[0], processor_inputs=sources[0], max_new_tokens=4)
         for _ in range(10):

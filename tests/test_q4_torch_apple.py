@@ -11,8 +11,10 @@ from parameterized import parameterized  # noqa: E402
 
 from gptqmodel import (  # noqa: E402
     BACKEND,
+    DtypeConfig,
     GPTQModel,
     HubConfig,
+    PlacementConfig,
     Tokenizer,  # noqa: E402
 )
 
@@ -39,9 +41,9 @@ class TestsQ4Torch(ModelTest):
         model_q = GPTQModel.load(
             self.model_id,
             hub=HubConfig(revision=revision),
-            device=device,
+            placement=PlacementConfig(device=device),
             backend=BACKEND.TORCH,
-            dtype=dtype,
+            dtypes=DtypeConfig(compute=dtype),
         )
 
         tokenizer = Tokenizer.load(src=self.model_id)
@@ -63,9 +65,9 @@ class TestsQ4Torch(ModelTest):
 
         model_q = GPTQModel.load(
             self.model_id,
-            device=device,
+            placement=PlacementConfig(device=device),
             backend=BACKEND.TORCH,
-            dtype=dtype,
+            dtypes=DtypeConfig(compute=dtype),
         )
         tokenizer = Tokenizer.load(src=self.model_id)
 

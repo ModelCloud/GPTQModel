@@ -8,7 +8,17 @@ from types import SimpleNamespace
 import pytest
 import torch
 
-from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, DtypeConfig, EagerAttn, GPTQConfig, GPTQModel, HubConfig
+from gptqmodel import (
+    BACKEND,
+    AWQConfig,
+    CalibrationConfig,
+    DtypeConfig,
+    EagerAttn,
+    GPTQConfig,
+    GPTQModel,
+    HubConfig,
+    PlacementConfig,
+)
 from gptqmodel.models.definitions.groupvit import GroupViTQModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.groupvit.checkpoint import checkpoint_key
@@ -168,7 +178,7 @@ def test_groupvit_roundtrip(tmp_path, recipe):
     model.quantize(CalibrationConfig(dataset=rows, batch_size=1, min_length=1), backend=BACKEND.TORCH)
     dst = tmp_path / "packed"
     model.save(dst)
-    packed = GPTQModel.load(dst, device="cpu", hub=HubConfig(offline=True), **options)
+    packed = GPTQModel.load(dst, placement=PlacementConfig(device="cpu"), hub=HubConfig(offline=True), **options)
     assert {name for name, m in packed.model.named_modules() if isinstance(m, BaseQuantLinear)} == {
         prefix + target for target in TARGETS
     }

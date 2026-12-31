@@ -8,7 +8,7 @@ from types import SimpleNamespace
 import pytest
 import torch
 
-from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel
 from gptqmodel.looper.gptq_processor import GPTQProcessor
 from gptqmodel.looper.module_looper import ModuleLooper
 from gptqmodel.quantization import gptq as gptq_module
@@ -244,7 +244,7 @@ def test_shared_projections_quantize_with_cpu_hessians(tmp_path, monkeypatch, de
         str(_tiny_model(tmp_path / "tiny")),
         quant=GPTQConfig(bits=4, group_size=32, device=str(device), offload_to_disk=False),
         backend=BACKEND.TORCH,
-        dtype=torch.float16,
+        dtypes=DtypeConfig(compute=torch.float16),
     )
     if device == CPU:
         # Exercise the real calibration, cohort selection and packing on CPU.

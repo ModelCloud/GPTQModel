@@ -2666,7 +2666,9 @@ def _accepted_quantized_load_kwargs(cls, consumed):
 
 
 def _raise_unexpected_quantized_load_kwargs(cls, leftover, accepted):
-    accepted = accepted.difference(HUB_FIELDS).union({"hub", "remote"})
+    accepted = accepted.difference(HUB_FIELDS, {"dtype", "kernel", "device", "p2p", "_dense_dtypes"}).union(
+        {"hub", "remote", "dtypes", "runtime", "placement"}
+    )
     details = []
     for key in sorted(leftover):
         matches = difflib.get_close_matches(key, sorted(accepted), n=1)

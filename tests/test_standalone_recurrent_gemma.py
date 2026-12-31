@@ -9,7 +9,7 @@ import pytest
 import torch
 
 from gptqmodel import ShardConfig
-from gptqmodel_torch import load_checkpoint
+from gptqmodel_torch import KVCacheConfig, RadixConfig, load_checkpoint
 from tests.test_standalone_llama import convert_sharded
 
 
@@ -70,10 +70,10 @@ def _check(x, y):
 @pytest.mark.parametrize("device", _DEVICES)
 @torch.inference_mode()
 def test_recurrent_gemma_matches_native_packed_prefill(packed, device):
-    from gptqmodel import BACKEND, GPTQModel, SDPAttn
+    from gptqmodel import BACKEND, DtypeConfig, GPTQModel, PlacementConfig, SDPAttn
 
     oracle = GPTQModel.load(
-        str(packed), backend=BACKEND.TORCH, device=device, dtype=torch.float16, attn=SDPAttn(),
+        str(packed), backend=BACKEND.TORCH, placement=PlacementConfig(device=device), dtypes=DtypeConfig(compute=torch.float16), attn=SDPAttn(),
     ).model.eval()
     model = load_checkpoint(packed, device=device)
     ids = torch.tensor([[2, 5, 7, 8, 11, 3, 4, 9], [2, 6, 12, 5, 13, 15, 8, 19]], device=device)
@@ -133,7 +133,7 @@ def test_radix_branch_restores_recurrent_and_sliding_cache(packed, device):
     from gptqmodel_torch.dispatch import _BatchCache
 
     model = load_checkpoint(packed, device=device)
-    dispatcher = model.continuous_dispatch(page_size=2, max_batch_size=2, max_prefix_pages=4)
+    dispatcher = model.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=2, attn="gather", radix=RadixConfig(max_pages=4)), max_batch_size=2)
     prefix = [2, 5, 9, 17]
     dispatcher.submit("seed", prefix + [7], max_new_tokens=1)
     for _ in range(5):

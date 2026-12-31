@@ -4,7 +4,7 @@
 import pytest
 import torch
 
-from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, DtypeConfig, GPTQConfig, GPTQModel
+from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, DtypeConfig, GPTQConfig, GPTQModel, PlacementConfig
 from gptqmodel.models.definitions.wav2vec2 import Wav2Vec2EncoderQModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.wav2vec2.checkpoint import encoder_checkpoint_key
@@ -40,7 +40,7 @@ def check_encoder_round_trip(tmp_path, method, model_class, definition, prefix, 
     wrapped.quantize(CalibrationConfig(dataset=rows, batch_size=1, min_length=1), backend=BACKEND.TORCH)
     saved = tmp_path / "packed"
     wrapped.save(saved)
-    packed = GPTQModel.load(saved, dtypes=DtypeConfig(compute=torch.bfloat16), device="cpu", backend=BACKEND.TORCH)
+    packed = GPTQModel.load(saved, dtypes=DtypeConfig(compute=torch.bfloat16), placement=PlacementConfig(device="cpu"), backend=BACKEND.TORCH)
     assert type(packed) is definition
     assert type(packed.model) is model_class
     for layer in packed.model.encoder.layers:

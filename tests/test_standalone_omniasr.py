@@ -9,6 +9,7 @@ from copy import deepcopy
 import pytest
 import torch
 
+from gptqmodel_torch import KVCacheConfig, RadixConfig
 from tests.test_standalone_llama import _worker
 
 
@@ -101,7 +102,7 @@ def test_omniasr_waveform_packed_dispatch(packed_omniasr, format_, device):
             whole = oracle(ids.new_tensor([[token]]), cache=whole.cache, use_cache=True)
         expected.append(tokens)
 
-    dispatcher = model.continuous_dispatch(page_size=2)
+    dispatcher = model.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=2, attn="gather", radix=RadixConfig()))
     observed = [[], []]
     encodes = []
     hook = model.model.audio_tower.register_forward_hook(lambda *_: encodes.append(True))

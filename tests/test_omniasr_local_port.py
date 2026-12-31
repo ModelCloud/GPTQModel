@@ -153,7 +153,7 @@ def test_direct_chat_template_and_transcription_hint_share_language_resolution()
 
 
 def test_public_awq_audio_calibration_decoder_only_and_roundtrip(tmp_path, monkeypatch):
-    from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
+    from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, PlacementConfig
     from gptqmodel.looper import awq_processor
     from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
     from gptqmodel.quantization.config import AWQConfig
@@ -164,7 +164,7 @@ def test_public_awq_audio_calibration_decoder_only_and_roundtrip(tmp_path, monke
     model.save(source)
     make_processor().save(source)
     config = AWQConfig(bits=4, group_size=16, device="cpu", fallback=None)
-    wrapper = GPTQModel.load(str(source), quant=config, backend=BACKEND.TORCH, dtype=torch.float16)
+    wrapper = GPTQModel.load(str(source), quant=config, backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16))
     waveform = np.sin(np.arange(71, dtype=np.float32) * 0.2)
     conversation = [{"role": "user", "content": [{"type": "audio", "audio": waveform}]}]
     batch = wrapper.processor.apply_chat_template(conversation, tokenize=True, return_dict=True,
@@ -193,7 +193,7 @@ def test_public_awq_audio_calibration_decoder_only_and_roundtrip(tmp_path, monke
         assert torch.isfinite(expected).all()
         dest = tmp_path / "packed"
         wrapper.save(str(dest))
-        restored = GPTQModel.load(str(dest), backend=BACKEND.AWQ_TORCH, device="cpu", dtype=torch.float16)
+        restored = GPTQModel.load(str(dest), backend=BACKEND.AWQ_TORCH, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float16))
         torch.testing.assert_close(restored.model(**batch, use_cache=False).logits, expected)
 
 

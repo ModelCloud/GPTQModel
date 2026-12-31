@@ -14,7 +14,7 @@ import torch
 from test_tiny_moe_quant_smoke import _build_local_tokenizer
 from torch import nn
 
-from gptqmodel import BACKEND, GPTQModel
+from gptqmodel import BACKEND, GPTQModel, PlacementConfig
 from gptqmodel.models.ports.native.gpt_oss.configuration_gpt_oss import GptOssConfig
 from gptqmodel.models.ports.native.gpt_oss.modeling_gpt_oss import GptOssForCausalLM
 from gptqmodel.quantization.config import ExpertsRoutingOverride, MoEConfig, RTNConfig
@@ -109,7 +109,7 @@ def test_gpt_oss_down_proj_bias_survives_quantize_save_reload(tmp_path):
 
     saved = tmp_path / "quantized"
     quantized.save(str(saved))
-    reloaded = GPTQModel.load(str(saved), backend=BACKEND.TORCH, device="cpu")
+    reloaded = GPTQModel.load(str(saved), backend=BACKEND.TORCH, placement=PlacementConfig(device="cpu"))
     _assert_down_bias_present(reloaded.model.model.layers[0].mlp)
 
 

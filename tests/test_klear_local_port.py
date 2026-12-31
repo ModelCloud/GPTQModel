@@ -264,7 +264,7 @@ def test_invalid_inputs_and_failed_load_do_not_poison_retry(tmp_path, monkeypatc
 @pytest.mark.parametrize("model_type", ["Klear", "klear", "KLEAR"])
 @pytest.mark.parametrize("trust,bypass", [(False, False), (True, True)])
 def test_public_load_ignores_checkpoint_python(tmp_path, monkeypatch, model_type, trust, bypass):
-    from gptqmodel import BACKEND, EagerAttn, GPTQModel, RemoteCodeConfig
+    from gptqmodel import BACKEND, DtypeConfig, EagerAttn, GPTQModel, RemoteCodeConfig
     from gptqmodel.quantization.config import AWQConfig
     from tests.test_tiny_moe_quant_smoke import _build_local_tokenizer
 
@@ -275,7 +275,7 @@ def test_public_load_ignores_checkpoint_python(tmp_path, monkeypatch, model_type
     else:
         monkeypatch.delenv(BYPASS_ENV, raising=False)
     loaded = GPTQModel.load(
-        str(tmp_path), remote=RemoteCodeConfig(model=trust, tokenizer=trust), dtype=torch.float16, backend=BACKEND.TORCH,
+        str(tmp_path), remote=RemoteCodeConfig(model=trust, tokenizer=trust), dtypes=DtypeConfig(compute=torch.float16), backend=BACKEND.TORCH,
         quant=AWQConfig(bits=4, group_size=8, device="cpu", offload_to_disk=False),
         attn=EagerAttn(),
     )
@@ -323,7 +323,7 @@ def test_left_padding_loss_tuple_and_logits_selection():
 def test_public_awq_scaled_quantize_pack_save_reload(tmp_path, layout):
     from safetensors.torch import load_file, save_file
 
-    from gptqmodel import BACKEND, EagerAttn, GPTQModel, RemoteCodeConfig
+    from gptqmodel import BACKEND, DtypeConfig, EagerAttn, GPTQModel, PlacementConfig, RemoteCodeConfig
     from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
     from gptqmodel.quantization.config import AWQConfig
     from tests.test_tiny_moe_quant_smoke import _build_calibration_dataset, _build_local_tokenizer
@@ -345,7 +345,7 @@ def test_public_awq_scaled_quantize_pack_save_reload(tmp_path, layout):
     calibration = _build_calibration_dataset(tokenizer)
     qcfg = AWQConfig(bits=4, group_size=16, device="cpu", offload_to_disk=False, fallback=None)
     model = GPTQModel.load(str(path), quant=qcfg, backend=BACKEND.TORCH,
-                          dtype=torch.float16, attn=EagerAttn(), remote=RemoteCodeConfig(model=False, tokenizer=False))
+                          dtypes=DtypeConfig(compute=torch.float16), attn=EagerAttn(), remote=RemoteCodeConfig(model=False, tokenizer=False))
     # AWQ folds its scales into the two decoder norms and compensates the
     # router/mixer inputs; every other dense tensor must stay bit-identical.
     folded = ("q.weight", "k.weight", "v.weight", "out.weight",
@@ -387,13 +387,13 @@ def test_public_awq_scaled_quantize_pack_save_reload(tmp_path, layout):
                       metadata={"format": "pt"})
             default_dtype = torch.get_default_dtype()
             with pytest.raises(RuntimeError, match="missing from checkpoint.*expert_bias"):
-                GPTQModel.load(str(destination), backend=BACKEND.TORCH, device="cpu",
-                               dtype=torch.float16, attn=EagerAttn(), remote=RemoteCodeConfig(model=False, tokenizer=False))
+                GPTQModel.load(str(destination), backend=BACKEND.TORCH, placement=PlacementConfig(device="cpu"),
+                               dtypes=DtypeConfig(compute=torch.float16), attn=EagerAttn(), remote=RemoteCodeConfig(model=False, tokenizer=False))
             assert torch.get_default_dtype() == default_dtype
             assert not list(destination.glob("gptqmodel-key-remap-*"))
             save_file(stored, payload, metadata={"format": "pt"})
-        restored = GPTQModel.load(str(destination), backend=BACKEND.TORCH, device="cpu",
-                                 dtype=torch.float16, attn=EagerAttn(), remote=RemoteCodeConfig(model=False, tokenizer=False))
+        restored = GPTQModel.load(str(destination), backend=BACKEND.TORCH, placement=PlacementConfig(device="cpu"),
+                                 dtypes=DtypeConfig(compute=torch.float16), attn=EagerAttn(), remote=RemoteCodeConfig(model=False, tokenizer=False))
         for name, value in model.model.state_dict().items():
             torch.testing.assert_close(restored.model.state_dict()[name], value, rtol=0, atol=0, msg=name)
             if name.endswith("expert_bias"):

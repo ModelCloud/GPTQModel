@@ -5,6 +5,7 @@
 import pytest
 import torch
 
+from gptqmodel_torch import KVCacheConfig, RadixConfig
 from tests.test_standalone_llama import _worker, compare_decoding
 
 
@@ -89,7 +90,7 @@ def test_qwen_hybrid_recurrent_history_is_bounded_after_radix_eviction(packed):
     prompts = {"seed": [1, 11, 9], "live": [1, 11, *range(12, 37)], "evictor": [2, 3, 4]}
 
     def decode(capacity):
-        dispatcher = model.continuous_dispatch(page_size=2, max_prefix_pages=capacity)
+        dispatcher = model.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=2, attn="gather", radix=RadixConfig(max_pages=capacity)))
         logits = {}
 
         def capture(*, cache, **kwargs):

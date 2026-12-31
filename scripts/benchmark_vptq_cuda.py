@@ -18,6 +18,7 @@ import time
 from pathlib import Path
 from typing import Callable
 
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import torch
@@ -233,12 +234,12 @@ def _benchmark_module(
 
 
 def _load_checkpoint_modules(model_path: str, dtype: torch.dtype, device: torch.device, layer: str | None):
-    from gptqmodel import GPTQModel
+    from gptqmodel import DtypeConfig, GPTQModel
 
     model = GPTQModel.load(
         model_path,
         backend=BACKEND.VPTQ_CUDA,
-        dtype=dtype,
+        dtypes=DtypeConfig.from_compute(dtype),
         device_map={"": str(device)},
     ).eval()
     modules = [

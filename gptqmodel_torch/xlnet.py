@@ -253,7 +253,7 @@ class StandaloneXLNet(_StandaloneDecoder):
             hidden, probe = mixed[:, :-1], mixed[:, -1:]
         return DecoderOutput(self.lm_loss(probe))
 
-    def continuous_dispatch(self, *, page_size=16, max_batch_size=8, max_prefix_pages=256):
+    def continuous_dispatch(self, *, max_batch_size=8, kv=None):
         if self.training or self.device.type not in {"cpu", "cuda"}:
             raise ValueError("Continuous dispatch requires an evaluation-mode CPU or CUDA model")
         if self.config["bi_data"]:
@@ -262,6 +262,5 @@ class StandaloneXLNet(_StandaloneDecoder):
         return ContinuousDispatch(
             self._segment_step if segmented else self._paged_step, device=self.device, dtype=self.dtype,
             model_masks=True, full_prefill=segmented, layer_count=len(self.transformer.layer),
-            vocab_size=self.config["vocab"], page_size=page_size, max_batch_size=max_batch_size,
-            max_prefix_pages=max_prefix_pages,
+            vocab_size=self.config["vocab"], kv=kv, max_batch_size=max_batch_size,
         )

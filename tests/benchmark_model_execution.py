@@ -9,7 +9,7 @@ import time
 
 import torch
 
-from gptqmodel import BACKEND, DtypeConfig, EagerAttn, GPTQModel
+from gptqmodel import BACKEND, DtypeConfig, EagerAttn, GPTQModel, PlacementConfig
 from gptqmodel.adapter.adapter import Lora
 
 
@@ -17,7 +17,7 @@ from gptqmodel.adapter.adapter import Lora
 def benchmark(checkpoint, prompt, tokens, repeats, rank):
     if tokens < 1 or repeats < 1 or rank < 0:
         raise ValueError("Expected positive tokens and repeats, and a nonnegative rank")
-    model = GPTQModel.load(checkpoint, backend=BACKEND.TORCH, device="cuda:0",
+    model = GPTQModel.load(checkpoint, backend=BACKEND.TORCH, placement=PlacementConfig(device="cuda:0"),
                            dtypes=DtypeConfig(compute=torch.float16), attn=EagerAttn())
     model.model.eval()
     ids = model.tokenizer(prompt, return_tensors="pt")["input_ids"].cuda()

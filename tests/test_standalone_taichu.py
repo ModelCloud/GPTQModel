@@ -8,6 +8,7 @@ import torch
 from eager_ssm_kernels import eager_torch_ssm_kernels
 
 from gptqmodel import ShardConfig
+from gptqmodel_torch import KVCacheConfig, RadixConfig
 from tests.port_assets import read_port_json
 from tests.test_standalone_beam import unpack_weights
 from tests.test_zdtaichu5_local_port import FIXTURES, tiny_config
@@ -89,7 +90,7 @@ def test_taichu_packed_layout_and_media_dispatch(tmp_path, mode, ps, device):
                 want = ref(token, cache=want.cache, use_cache=True)
                 torch.testing.assert_close(actual.logits, want.logits, atol=5e-5, rtol=3e-4)
             reference_tokens.append(tokens)
-    dispatch = run.continuous_dispatch(page_size=3, max_batch_size=2)
+    dispatch = run.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=3, attn="gather", radix=RadixConfig()), max_batch_size=2)
     for key, options in enumerate((media, alternate)):
         dispatch.submit(key, ids[0].tolist(), processor_inputs=options, max_new_tokens=3)
     got = {0: [], 1: []}

@@ -24,22 +24,19 @@ configurations. A caller cannot give `MarlinConfig` another backend identity.
 `RuntimeConfig` holds worker and host resource controls, and is accepted by
 loaders as `runtime=` or on `QuantizeConfig` as above.
 
-The remaining fields below describe the legacy `KernelConfig` adapter.
-Existing `kernel=` calls remain supported with enum/string backend selectors:
+The public loader accepts typed backend and runtime controls.
 
 ```python
-from gptqmodel import GPTQModel
-from gptqmodel.backend import BACKEND
-from gptqmodel.utils.kernel import KernelConfig
+from gptqmodel import GPTQModel, MarlinConfig, RuntimeConfig
 
 model = GPTQModel.load(
     src="org/model",
-    backend=BACKEND.MARLIN,
-    kernel=KernelConfig(marlin_fp32=False, torch_streaming=True),
+    backend=MarlinConfig(fp32=False),
+    runtime=RuntimeConfig(cpu_workers=2),
 )
 ```
 
-A plain mapping with the same keys is accepted anywhere a `KernelConfig` is.
+The quantization config also accepts low-level kernel settings.
 Typed backend, runtime and kernel controls compose. Different non-default
 values for one field raise `ValueError` before the policy is installed.
 `configure_kernel(KernelConfig(...))` installs
@@ -59,7 +56,7 @@ single explicit object that the caller owns.
 ```mermaid
 flowchart TD
     A["GPTQConfig(kernel=KernelConfig(...))"] --> B["BaseQuantizeConfig.__post_init__<br/>_normalize_kernel_config"]
-    C["GPTQModel.load(..., kernel=KernelConfig(...))"] --> D["GPTQModel.load"]
+    C["GPTQModel.load(..., runtime=RuntimeConfig(...))"] --> D["GPTQModel.load"]
     D --> E["configure_kernel(kernel)"]
     B --> F["ModuleLooper.__init__<br/>resolve_kernel_config(qcfg, use_process_default=False)"]
     B --> G["WeightOnlyLooper.__init__<br/>resolve_kernel_config(qcfg, use_process_default=False)"]
@@ -122,8 +119,8 @@ flowchart LR
 | `GPTQMODEL_AWQ_DISABLE_FUSED_SPLITK_REDUCE` | `gptqmodel_ext/awq/quantization/gemm_cuda_gen.cu:160` | `fused_splitk_reduce` argument on `gemm_forward` and `gemm_forward_fp32_reduce` |
 | `GPTQMODEL_BLOCKFLOAT_NO_CUBLAS` | `gptqmodel_ext/tt_blockfloat_cuda/tt_blockfloat_cuda.cu:723` | `allow_cublas` argument on `blockfloat_linear` |
 | `APHRODITE_SWORDFISH_DENSE_M`, `APHRODITE_SWORDFISH_DETERMINISTIC` | `gptqmodel_ext/swordfish/.../swordfish_mm.cu:84,106` | `dense_m_override`, `deterministic` arguments on `swordfish_mm` |
-| `TRANSFORMERS_SDPA_FORCE_GQA` | `models/ports/runtime/attention.py:61` | `KernelConfig.sdpa_force_gqa` |
-| `FLASH_ATTENTION_DETERMINISTIC` | `models/ports/runtime/flash_attention.py:139` | `KernelConfig.flash_attention_deterministic` |
+| `TRANSFORMERS_SDPA_FORCE_GQA` | `models/ports/runtime/attention.py:61` | `AttnConfig.sdpa_force_gqa` |
+| `FLASH_ATTENTION_DETERMINISTIC` | `models/ports/runtime/flash_attention.py:139` | `AttnConfig.flash_deterministic` |
 
 The runtime ports also no longer mutate process environment variables as a
 side effect of constructing a configuration or selecting auto-compile:
@@ -210,12 +207,12 @@ representation, not another machine's kernel tuning.
 `GPTQModel.load` stores the resolved attention settings on the loaded model's
 modules. Later loads and calls to `configure_kernel` leave those modules'
 settings intact. The attributes are runtime-only. Direct calls on modules
-constructed outside `GPTQModel.load` use the active process policy.
+constructed outside `GPTQModel.load` use the default flags unless explicitly overridden.
 
 ```mermaid
 flowchart TD
-    A["GPTQModel.load(kernel=...)"] --> B["resolve_quantize_backend"]
-    B --> C{"KernelConfig validation"}
+    A["GPTQModel.load(attn=...)"] --> B["AttnConfig"]
+    B --> C{"Boolean flags valid?"}
     C -- Invalid --> X["Raise TypeError or ValueError"]
     C -- Valid --> D["Store attention settings on model modules"]
     D --> E["sdpa_attn_forward"]
@@ -229,7 +226,7 @@ flowchart TD
 | Field | Default | Effect |
 | --- | --- | --- |
 | `sdpa_force_gqa` | `False` | Force native grouped-query attention in the package SDPA backend. `False` keeps the heuristic that may reshape the query or repeat K/V. |
-| `flash_attention_deterministic` | `False` | Pass the deterministic flag to FlashAttention kernels that accept it. An explicit per-call `deterministic` argument takes precedence. |
+| `flash_deterministic` | `False` | Pass the deterministic flag to FlashAttention kernels that accept it. An explicit per-call `deterministic` argument takes precedence. |
 
 ### FloatX CPU decode
 

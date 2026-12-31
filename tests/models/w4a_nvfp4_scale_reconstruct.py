@@ -187,7 +187,7 @@ def reconstruct_scales(
             or not 0 < max_scale_change < 1):
         raise ValueError("Invalid scale reconstruction dimensions or regularization.")
 
-    from gptqmodel import BACKEND, GPTQModel
+    from gptqmodel import BACKEND, DtypeConfig, GPTQModel, PlacementConfig
     from gptqmodel.nn_modules.qlinear import w4a_llama_replay as replay
     from gptqmodel.nn_modules.qlinear.torch import TorchLinear
     from gptqmodel.nn_modules.qlinear.w4a_floatx import W4AFP8Linear
@@ -195,7 +195,7 @@ def reconstruct_scales(
 
     wrapper = GPTQModel.load(
         str(checkpoint), backend=BACKEND.GPTQ_TORCH,
-        device="cuda:0", dtype=torch.bfloat16,
+        placement=PlacementConfig(device="cuda:0"), dtypes=DtypeConfig(compute=torch.bfloat16),
     )
     core = wrapper.model
     quantized = {

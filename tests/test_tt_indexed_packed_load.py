@@ -9,7 +9,7 @@ import pytest
 import torch
 from safetensors.torch import load_file, save_file
 
-from gptqmodel import BACKEND, GPTQModel, ShardConfig
+from gptqmodel import BACKEND, GPTQModel, PlacementConfig, ShardConfig
 from gptqmodel.utils import tt_blockfloat_quant
 from gptqmodel.utils.tt_blockfloat_quant import save_blockfloat_model
 from gptqmodel.weight_loader import safe_open
@@ -54,7 +54,7 @@ def test_load_uses_only_index_selected_payloads(tmp_path, monkeypatch):
         return value
 
     monkeypatch.setattr(reader_type, "get_tensor", observe_payload)
-    model = GPTQModel.load(str(path), backend=BACKEND.TT_BLOCKFLOAT, device="cpu")
+    model = GPTQModel.load(str(path), backend=BACKEND.TT_BLOCKFLOAT, placement=PlacementConfig(device="cpu"))
     _assert_reload_output(model, activation)
     assert f"{RELEASED_QUERY}.codes" in dict(payloads)
     assert extra_name not in dict(payloads)
@@ -80,7 +80,7 @@ def test_packed_state_uses_compatible_checkpoint_storage(tmp_path, monkeypatch, 
         return state, widths
 
     monkeypatch.setattr(tt_blockfloat_quant, "_translate_blockfloat_checkpoint", observe_state)
-    model = GPTQModel.load(str(path), backend=BACKEND.TT_BLOCKFLOAT, device="cpu")
+    model = GPTQModel.load(str(path), backend=BACKEND.TT_BLOCKFLOAT, placement=PlacementConfig(device="cpu"))
     _assert_reload_output(model, activation)
 
     query = model.model.get_submodule(NATIVE_QUERY)

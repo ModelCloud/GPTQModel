@@ -92,14 +92,11 @@ Backends without typed tuning options continue to use `BACKEND` selectors.
 | --- | --- | --- |
 | `dtypes=DtypeConfig(...)` | [Compute dtype and dense storage](loader-quantized-redirect.md#weight-storage-and-compute) | `compute`, `weights`, `dynamic` |
 | `runtime=RuntimeConfig(...)` | Workers, host resources and staging | `cpu_workers`, `floatx_cpu_threads`, `compiler_cache` |
-| `kernel=KernelConfig(...)` | Arithmetic and shared implementation options | `cpu_bf16x3_matmul`, `floatx_cpu_native_fp8`, `floatx_cpu_simd_level`, `rocm_quant_blas` |
+| `runtime=RuntimeConfig(...)` | Arithmetic and shared implementation options | `cpu_bf16x3_matmul`, `floatx_cpu_native_fp8`, `floatx_cpu_simd_level`, `rocm_quant_blas` |
 | `backend=ParoCUDAConfig(...)` or `ParoTritonConfig(...)` | Paro tuning | `rotate_autotune`, `rotate_cta_m`, `rotate_row_pad`, `autotune_cache` |
 | `backend=EXL3CUDAConfig(...)` | EXL3 execution | `tile_batch` |
 
-Move algorithm settings such as `gptq_fused_block_update`, `npu_cholesky_block_size`,
-`gguf_native_quantized_loader`, BitBLAS and GSQ options from `RuntimeConfig`
-to [KernelConfig](kernel-config.md#fields). Existing prefixed kernel fields
-remain usable. Worker changes rebuild the process pool. Each quantized linear
+Use `RuntimeConfig` for shared controls such as `gptq_fused_block_update` and `gguf_native_quantized_loader`. Worker changes rebuild the process pool. Each quantized linear
 keeps its own execution snapshot. Shared quantization utilities still use a
 process-wide fallback, so concurrent runs with different policies are not isolated.
 
@@ -120,18 +117,9 @@ flowchart LR
 
 ## Reusing a quantization config
 
-`QuantizeConfig.kernel` and `QuantizeConfig.runtime` hold only settings a
-caller supplied: on the config itself, or as the loader's `kernel=` / `runtime=`
-argument, which replaces the field of the same kind. The policy derived from
-them and a typed backend is kept in the private `_resolved_kernel`, so loading
-the same config again, or calling `quantize(backend=...)` on its model, never
-mistakes the previous result for a caller's legacy `kernel=`.
+A load accepts `backend=` and `runtime=`. Set quantization-specific kernel overrides on the quantization config. Different explicit runtime policies on the load and quantization config raise before model construction. A subsequent `quantize(backend=AUTO)` inherits the selected backend.
 
-A subsequent load replaces settings of the same kind. A subsequent
-`quantize(backend=AUTO)` inherits the dense load's backend selection.
-
-`GPTQModel.load` forwards the caller's own
-`backend`, `kernel` and `runtime` to the model definition, which resolves them
+The model definition resolves these settings
 again against the same config; the redirect to `_load_quantized` receives the
 resolved `(BACKEND, policy)` pair because it does not receive the config.
 `_load_quantized` stores its policy in the checkpoint config's
@@ -144,7 +132,7 @@ Locations in the second column refer to the code before this API change.
 | Mechanism | Before (`gptqmodel/` location) | Current behavior |
 | --- | --- | --- |
 | Execution choice | `models/auto.py:872,1005,1129`: normalize enum/string | `resolve_backend_config` additionally accepts a `BackendConfig` and extracts its fixed identity |
-| Execution tuning | `models/auto.py:839`: `kernel=` installs a mixed policy | A typed `backend=` selects and tunes; `runtime=` carries shared controls; legacy `kernel=` remains accepted |
+| Execution tuning | `models/auto.py:839`: `kernel=` installs a mixed policy | A typed `backend=` selects and tunes; `runtime=` carries shared controls. The public loader rejects `kernel=` |
 | Module policy | `nn_modules/qlinear/__init__.py:288`: stores only the selector; `utils/model.py:623`: forwards qcfg kwargs | `BaseQuantLinear` snapshots an explicit policy, also forwarded by `make_quant` |
 | Runtime fallback | `utils/kernel.py:404-414`: owner policy or current global | Direct policy objects are honored; modules keep snapshots; shared utilities retain the global fallback |
 
@@ -430,8 +418,6 @@ flowchart LR
     class D,E failure
 ```
 
-Existing `kernel=KernelConfig(...)` and `kernel={...}` remain supported with
-enum, string and typed backend selectors.
 Configurations and effective policies are runtime-only and are not written to
 checkpoint metadata. Checkpoints continue to describe their numerical format;
 callers choose execution settings on reload.

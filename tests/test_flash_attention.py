@@ -15,8 +15,9 @@ import pytest  # noqa: E402
 from models.model_test import ModelTest, is_flash_attn_2_available  # noqa: E402
 
 from gptqmodel import (
-    Flash2Attn,  # noqa: E402
+    Flash2Attn,
     GPTQModel,
+    PlacementConfig,  # noqa: E402
     Tokenizer,  # noqa: E402
 )
 
@@ -35,7 +36,7 @@ class Test(ModelTest):
 
     def test(self):
         tokenizer = Tokenizer.load(src=self.MODEL_ID)
-        model = GPTQModel.load(self.MODEL_ID, attn=Flash2Attn(), device="cuda")
+        model = GPTQModel.load(self.MODEL_ID, attn=Flash2Attn(), placement=PlacementConfig(device="cuda"))
 
         self.assertEqual(model.config._attn_implementation, "flash_attention_2")
 

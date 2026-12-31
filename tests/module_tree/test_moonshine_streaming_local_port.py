@@ -6,7 +6,7 @@ import json
 import pytest
 import torch
 
-from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, GPTQConfig, GPTQModel
+from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, DtypeConfig, GPTQConfig, GPTQModel, PlacementConfig
 from gptqmodel.models.definitions.moonshine_streaming import MoonshineStreamingQModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.moonshine_streaming.configuration import MoonshineStreamingConfig
@@ -89,7 +89,7 @@ def signal(length):
 @torch.no_grad()
 def test_frame_boundaries_attention_windows_and_cached_generation(tmp_path, checkpoint):
     source, _ = checkpoint
-    wrapper = GPTQModel.load(tmp_path, device="cpu", dtype=torch.float32, backend=BACKEND.TORCH)
+    wrapper = GPTQModel.load(tmp_path, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float32), backend=BACKEND.TORCH)
     model = wrapper.model
     encoder = model.get_encoder()
     assert model.lm_head.weight is not model.get_input_embeddings().weight
@@ -149,11 +149,11 @@ def test_gptq_and_plain_awq_round_trip(tmp_path, checkpoint, method):
     config = method(bits=4, group_size=16, device="cpu", offload_to_disk=method is GPTQConfig)
     if method is AWQConfig:
         config.fallback = None
-    wrapped = GPTQModel.load(tmp_path, quant=config, dtype=torch.bfloat16, backend=BACKEND.TORCH)
+    wrapped = GPTQModel.load(tmp_path, quant=config, dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH)
     wrapped.quantize(CalibrationConfig(dataset=[calibration], batch_size=1, min_length=1), backend=BACKEND.TORCH)
     path = tmp_path / "packed"
     wrapped.save(path)
-    loaded = GPTQModel.load(path, device="cpu", dtype=torch.bfloat16, backend=BACKEND.TORCH)
+    loaded = GPTQModel.load(path, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH)
     features = loaded.processor(audio, sampling_rate=16000)
     for key in ("input_values", "attention_mask"):
         torch.testing.assert_close(features[key], calibration[key])

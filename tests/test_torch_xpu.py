@@ -14,7 +14,7 @@ import tempfile  # noqa: E402
 
 from models.model_test import ModelTest  # noqa: E402
 
-from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, QuantizeConfig  # noqa: E402
+from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, PlacementConfig, QuantizeConfig  # noqa: E402
 from gptqmodel.models._const import DEVICE  # noqa: E402
 
 
@@ -26,7 +26,7 @@ class TestTorchXPU(ModelTest):
             self.NATIVE_MODEL_ID,
             quant=QuantizeConfig(),
             backend=BACKEND.TORCH,
-            device=DEVICE.XPU,
+            placement=PlacementConfig(device=DEVICE.XPU),
         )
         tokenizer = self.load_tokenizer(self.NATIVE_MODEL_ID)
         calibration_dataset = self.load_dataset(tokenizer, self.DATASET_SIZE)
@@ -37,7 +37,7 @@ class TestTorchXPU(ModelTest):
           model = GPTQModel.load(
               tmpdir,
               backend=BACKEND.TORCH,
-              device=DEVICE.XPU,
+              placement=PlacementConfig(device=DEVICE.XPU),
           )
           generate_str = self.generate_stable_with_limit(
               model,

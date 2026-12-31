@@ -9,6 +9,7 @@ import pytest
 import torch
 
 from gptqmodel import ShardConfig
+from gptqmodel_torch import KVCacheConfig, RadixConfig
 from tests.test_standalone_llama import _worker
 
 
@@ -93,7 +94,7 @@ def test_zamba2_shared_memory_and_paged_continuation(packed_zamba2, format_, dev
 
     prompts = {"first": prompt, "second": [*prompt[:-1], 17]}
     output = {key: [] for key in prompts}
-    dispatch = model.continuous_dispatch(page_size=2)
+    dispatch = model.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=2, attn="gather", radix=RadixConfig()))
     for step in range(12):
         if step in (0, 2):
             name = "first" if step == 0 else "second"

@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 import torch
 
-from gptqmodel import BACKEND, GPTQModel
+from gptqmodel import BACKEND, GPTQModel, PlacementConfig
 from gptqmodel.utils.sglang import (
     SGLANG_AVAILABLE,
     SGLANG_INSTALL_HINT,
@@ -140,7 +140,7 @@ def _assert_deterministic_generation(model_path: str) -> None:
         pytest.skip(f"missing local model path: {model_path}")
 
     before = _live_descendant_pids()
-    model = GPTQModel.load(model_path, device="cuda:0", backend=BACKEND.SGLANG)
+    model = GPTQModel.load(model_path, placement=PlacementConfig(device="cuda:0"), backend=BACKEND.SGLANG)
     runtime_pids = _runtime_pids(getattr(model, "model", None))
     try:
         assert model._runtime_generate is sglang_generate
@@ -211,7 +211,7 @@ class TestLoadSglang:
 
         hf_model = GPTQModel.load(
             self.model_id,
-            device="cuda:0",
+            placement=PlacementConfig(device="cuda:0"),
             backend=BACKEND.GPTQ_TORCH,
         )
         try:
@@ -238,7 +238,7 @@ class TestLoadSglang:
         before = _live_descendant_pids()
         sglang_model = GPTQModel.load(
             self.model_id,
-            device="cuda:0",
+            placement=PlacementConfig(device="cuda:0"),
             backend=BACKEND.SGLANG,
         )
         runtime_pids = _runtime_pids(getattr(sglang_model, "model", None))

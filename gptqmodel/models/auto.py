@@ -11,7 +11,6 @@ import os
 from .._alloc_conf import apply_default_alloc_conf
 from ..utils.logger import setup_logger
 from ..utils.engram import EngramConfig, quantize_engrams
-from ..utils.leapquant import LeapQuantConfig
 from ..utils.kv_policy import KVCacheConfig
 from ..utils.quant_metadata import describe_unsupported_metadata, find_unsupported_metadata
 
@@ -80,13 +79,13 @@ from ..utils.linalg_warmup import (  # noqa: E402
     kick_torch_quantize_prewarm,
 )
 from ..utils.model import auto_dtype, find_modules  # noqa: E402
-from ..utils.kernel import KernelConfig, configure_kernel, resolve_kernel_config  # noqa: E402
+from ..utils.kernel import configure_kernel, resolve_kernel_config  # noqa: E402
 from ..dtypes import DtypeConfig, DtypePlan  # noqa: E402
 from ..load_config import HubConfig, RemoteCodeConfig, apply_load_controls  # noqa: E402
 from ..kernel_capabilities import KERNEL_FEATURE, KERNEL_TRAIT, Compatibility, CompatibilityIssue, KernelCapabilities
 from ..capabilities import ATTN, FEATURE, TRAIT, ModelCapabilities, capabilities_for
 from ..utils.backend_config import AttnConfig, Backend, RuntimeConfig, resolve_quantize_backend  # noqa: E402
-from ..utils.p2p import P2PConfig  # noqa: E402
+from ..utils.load_policy import PlacementConfig  # noqa: E402
 from ..utils.torch import torch_empty_cache  # noqa: E402
 from ._const import normalize_device  # noqa: E402
 from ..utils.looper_helpers import normalize_device_like, select_forward_devices  # noqa: E402
@@ -1829,45 +1828,40 @@ class GPTQModel:
             *,
             quant: Optional[QuantizeConfig | Dict] = None,
             dtypes: Optional[DtypeConfig] = None,
-            dtype: Optional[Union[str, torch.dtype]] = None,
             auth: Optional[str] = None,
-            placement=None,
-            device: Optional[Union[str, torch.device]] = None,
+            placement: Optional[PlacementConfig] = None,
             backend: Backend = BACKEND.AUTO,
             profile: Union[str, int, PROFILE] = PROFILE.AUTO,
             hub: Optional[HubConfig] = None,
             remote: Optional[RemoteCodeConfig] = None,
             adapter: Optional[Adapter | Dict | RemoteAdapter] = None,
             fuse: bool = False,
-            p2p: Optional[Union[P2PConfig, Dict]] = None,
-            kernel: Optional[Union[KernelConfig, Dict]] = None,
             module_tree: Optional[Union[str, List[Any], tuple]] = None,
             runtime: Optional[RuntimeConfig] = None,
             attn: Optional[AttnConfig] = None,
-            state: Optional["LeapQuantConfig"] = None,
             tokenizer: Optional[TokenizerBase] = None,
             convert_bin: bool = False,
             engram: Optional[EngramConfig] = None,
             kv: Optional[KVCacheConfig] = None,
             **kwargs,
     ):
+        if "kernel" in kwargs:
+            raise TypeError("Use a typed backend and runtime=RuntimeConfig(...) instead of kernel=")
+        if "device" in kwargs or "p2p" in kwargs:
+            raise TypeError("Use placement=PlacementConfig(device=..., p2p=...)")
+        if placement is not None and not isinstance(placement, PlacementConfig):
+            raise TypeError("placement must be a PlacementConfig")
+        request = placement or PlacementConfig()
+        device, placement, p2p = request.device, request.plan, request.p2p
+        if "dtype" in kwargs:
+            raise TypeError("Use dtypes=DtypeConfig(compute=...) instead of dtype=")
+        dtype = None
         if dtypes is not None:
             if not isinstance(dtypes, DtypeConfig):
                 raise TypeError("dtypes must be a DtypeConfig or None")
-            if dtype is not None:
-                raise TypeError("Pass dtypes=DtypeConfig(...) or legacy dtype=, not both")
             dtype = dtypes.compute
             if quant is not None and (dtypes.weights is not None or dtypes.dynamic):
                 raise ValueError("Quantization owns weight storage. Use DtypeConfig(compute=...) with quant=.")
-        elif dtype is not None:
-            import warnings
-
-            warnings.warn(
-                "GPTQModel.load(dtype=...) is deprecated. Use dtypes=DtypeConfig(compute=...) "
-                "and set weights= explicitly to cast dense weights.",
-                DeprecationWarning,
-                stacklevel=2,
-            )
         trust_remote_code = apply_load_controls(kwargs, hub, remote)
         if "attn_implementation" in kwargs:
             raise TypeError(
@@ -1880,7 +1874,7 @@ class GPTQModel:
         validate_checkpoint_auth(auth)
         ensure_nofile_limit()
         for key in (
-            "_dense_dtypes", "token", "use_auth_token", "torch_dtype", "quantize_config", "state_quant", "kv_quant", "kv_cache", "kv_config",
+            "_dense_dtypes", "token", "use_auth_token", "torch_dtype", "quantize_config", "state", "state_quant", "kv_quant", "kv_cache", "kv_config",
             "auto_bin_to_safetensor", "allow_remote_adapter", "adapter_revision", "adapter_sha256",
         ):
             if key in kwargs:
@@ -1892,11 +1886,6 @@ class GPTQModel:
         quantize_config = quant
         if kv is not None and not isinstance(kv, KVCacheConfig):
             raise TypeError("kv must be a KVCacheConfig")
-        if state is not None and kv is not None and kv.quant is not None:
-            raise ValueError(
-                "GPTQModel.load: `state` (LeapQuant) and `kv` "
-                "cannot be combined yet."
-            )
         if type(fuse) is not bool:
             raise TypeError("Fusion enabled must be bool")
         if type(convert_bin) is not bool:
@@ -1909,9 +1898,14 @@ class GPTQModel:
         kwargs["fuse"] = fuse
         if isinstance(quantize_config, Dict):
             quantize_config = QuantizeConfig(**quantize_config)
+        if quantize_config is not None:
+            if p2p is not None and quantize_config.p2p is not None and p2p != quantize_config.p2p:
+                raise ValueError("Conflicting P2P settings on placement and quant")
+            p2p = p2p or quantize_config.p2p
+            quantize_config.p2p = p2p
         # Source definitions resolve the original options against the quantization config.
-        requested_backend, requested_kernel = backend, kernel
-        backend, kernel = resolve_quantize_backend(backend, quantize_config, kernel, runtime)
+        requested_backend = backend
+        backend, kernel = resolve_quantize_backend(backend, quantize_config, runtime=runtime)
         _install_kernel_policy(kernel)
         if quantize_config is not None:
             _kick_quantize_prewarms(device, placement, kwargs, quantize_config=quantize_config)
@@ -1943,14 +1937,6 @@ class GPTQModel:
             trust_remote_code=trust_remote_code,
             **config_load_kwargs,
         )
-
-        # The P2P policy lives on the quantize config for quantization; allow the
-        # same object here so a post-quantized load can control it without env vars.
-        if p2p is not None:
-            if quantize_config is not None:
-                quantize_config.p2p = P2PConfig(**p2p) if isinstance(p2p, dict) else p2p
-        elif quantize_config is not None:
-            p2p = quantize_config.p2p
 
         backend = normalize_backend(backend)
         profile = normalize_profile(profile)
@@ -2068,7 +2054,7 @@ class GPTQModel:
                 backend=requested_backend,
                 profile=profile,
                 trust_remote_code=trust_remote_code,
-                kernel=requested_kernel,
+                kernel=None,
                 runtime=runtime,
                 p2p=p2p,
                 module_tree=module_tree,
@@ -2079,8 +2065,8 @@ class GPTQModel:
         if isinstance(model, torch.nn.Module):
             # Attention forwards use this load's settings even after another
             # load replaces the shared kernel policy.
-            sdpa_force_gqa = kernel.sdpa_force_gqa if kernel is not None else False
-            flash_attention_deterministic = kernel.flash_attention_deterministic if kernel is not None else False
+            sdpa_force_gqa = attn.sdpa_force_gqa if attn is not None else False
+            flash_attention_deterministic = attn.flash_deterministic if attn is not None else False
             for module in model.modules():
                 if hasattr(module, "kv_groups"):
                     module._sdpa_force_gqa = sdpa_force_gqa
@@ -2095,8 +2081,6 @@ class GPTQModel:
                 m.dtypes = DtypePlan.from_model(model, compute)
         if engram is not None:
             quantize_engrams(m, engram)
-        if state is not None:
-            m.enable_state_quant(state)
         if kv is not None:
             m.configure_kv(kv)
 
@@ -2119,8 +2103,8 @@ class GPTQModel:
             tokenizer: Optional[TokenizerBase] = None,
             # pass-through vars for load()
             remote: Optional[RemoteCodeConfig] = None,
-            dtype: Optional[Union[str, torch.dtype]] = None,
-            device: Optional[Union[str, torch.device]] = None,
+            dtypes: Optional[DtypeConfig] = None,
+            placement: Optional[PlacementConfig] = None,
         ):
             """Generate and save a LoRA correction from reference and packed checkpoints."""
             validate_checkpoint_auth(auth)
@@ -2139,9 +2123,9 @@ class GPTQModel:
             options = {
                 "auth": auth,
                 "backend": BACKEND.GPTQ_TORCH,
-                "device": device,
+                "placement": placement,
                 "remote": remote,
-                "dtype": dtype,
+                "dtypes": dtypes,
             }
             log.info("Model: Loading packed checkpoint")
             packed_model = GPTQModel.load(src=packed, **options)

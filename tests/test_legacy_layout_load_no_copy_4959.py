@@ -24,7 +24,7 @@ from safetensors.torch import load_file, save_file
 from transformers import AutoModelForImageTextToText
 
 import gptqmodel.utils.model as gm
-from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, QuantizeConfig
+from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, PlacementConfig, QuantizeConfig
 from gptqmodel.models.auto import MODEL_MAP_CASEFOLD
 from gptqmodel.models.loader import _checkpoint_key_converter
 
@@ -118,7 +118,7 @@ def _rewrite_to_legacy_layout(checkpoint_dir, wrapped):
 
 
 def _load(path):
-    return GPTQModel.load(str(path), backend=BACKEND.GPTQ_TORCH, device="cpu")
+    return GPTQModel.load(str(path), backend=BACKEND.GPTQ_TORCH, placement=PlacementConfig(device="cpu"))
 
 
 def _runtime_state(checkpoint_dir, wrapped):

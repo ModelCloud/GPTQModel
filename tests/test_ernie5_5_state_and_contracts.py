@@ -14,7 +14,7 @@ import pytest
 import torch
 from safetensors.torch import load_file, save_file
 
-from gptqmodel import GPTQModel
+from gptqmodel import DtypeConfig, GPTQModel, PlacementConfig
 from gptqmodel.models.definitions.ernie5_5 import Ernie5_5QModel
 from gptqmodel.models.ports.ernie5_5.configuration import Ernie5_5Config
 from gptqmodel.models.ports.ernie5_5.gptq import ErnieGPTQLinear
@@ -40,7 +40,7 @@ def _single_thread():
 
 @pytest.fixture(scope="module")
 def loaded_model():
-    wrapper = GPTQModel.load(str(FIXTURES / "1"), device="cpu", backend="torch")
+    wrapper = GPTQModel.load(str(FIXTURES / "1"), placement=PlacementConfig(device="cpu"), backend="torch")
     wrapper.model.eval()
     return wrapper
 
@@ -472,7 +472,7 @@ def test_projection_gptq_selection_and_failure_preservation(tmp_path, monkeypatc
         offload_to_disk=False,
     )
     wrapper = GPTQModel.load(
-        str(FIXTURES / "2"), quant=config, device="cpu", backend="torch"
+        str(FIXTURES / "2"), quant=config, placement=PlacementConfig(device="cpu"), backend="torch"
     )
     for path in (
         "layers.0.self_attn.gate",
@@ -519,7 +519,7 @@ def test_awq_rejection():
     )
     with pytest.raises(ValueError):
         GPTQModel.load(
-            str(FIXTURES / "2"), quant=awq, device="cpu", backend="torch"
+            str(FIXTURES / "2"), quant=awq, placement=PlacementConfig(device="cpu"), backend="torch"
         )
 
 
@@ -528,7 +528,7 @@ def test_checkpoint_ingress_rejections(tmp_path):
     checkpoint = _copy_checkpoint(tmp_path / "missing")
     _write_index(checkpoint, lambda idx: idx["weight_map"].pop("model.norm.weight"))
     with pytest.raises(ValueError):
-        GPTQModel.load(str(checkpoint), device="cpu", backend="torch")
+        GPTQModel.load(str(checkpoint), placement=PlacementConfig(device="cpu"), backend="torch")
 
     # Unexpected tensor
     checkpoint = _copy_checkpoint(tmp_path / "unexpected")
@@ -537,7 +537,7 @@ def test_checkpoint_ingress_rejections(tmp_path):
         lambda idx: idx["weight_map"].__setitem__("bogus.tensor", "main.safetensors"),
     )
     with pytest.raises(ValueError):
-        GPTQModel.load(str(checkpoint), device="cpu", backend="torch")
+        GPTQModel.load(str(checkpoint), placement=PlacementConfig(device="cpu"), backend="torch")
 
     # Duplicate owner (release + canonical alias)
     checkpoint = _copy_checkpoint(tmp_path / "duplicate")
@@ -548,7 +548,7 @@ def test_checkpoint_ingress_rejections(tmp_path):
         ),
     )
     with pytest.raises(ValueError):
-        GPTQModel.load(str(checkpoint), device="cpu", backend="torch")
+        GPTQModel.load(str(checkpoint), placement=PlacementConfig(device="cpu"), backend="torch")
 
     # Partial alpha triple
     checkpoint = _copy_checkpoint(tmp_path / "partial")
@@ -559,7 +559,7 @@ def test_checkpoint_ingress_rejections(tmp_path):
         ),
     )
     with pytest.raises(ValueError):
-        GPTQModel.load(str(checkpoint), device="cpu", backend="torch")
+        GPTQModel.load(str(checkpoint), placement=PlacementConfig(device="cpu"), backend="torch")
 
     # Mixed merged and separate scales
     checkpoint = _copy_checkpoint(tmp_path / "mixed")
@@ -570,7 +570,7 @@ def test_checkpoint_ingress_rejections(tmp_path):
         ),
     )
     with pytest.raises(ValueError):
-        GPTQModel.load(str(checkpoint), device="cpu", backend="torch")
+        GPTQModel.load(str(checkpoint), placement=PlacementConfig(device="cpu"), backend="torch")
 
     # Unsafe shard name
     checkpoint = _copy_checkpoint(tmp_path / "unsafe")
@@ -579,7 +579,7 @@ def test_checkpoint_ingress_rejections(tmp_path):
         idx["weight_map"][key] = "../main.safetensors"
     _write_index(checkpoint, _unsafe)
     with pytest.raises(ValueError):
-        GPTQModel.load(str(checkpoint), device="cpu", backend="torch")
+        GPTQModel.load(str(checkpoint), placement=PlacementConfig(device="cpu"), backend="torch")
 
     # Invalid UE8M0 code
     checkpoint = _copy_checkpoint(tmp_path / "code")
@@ -589,7 +589,7 @@ def test_checkpoint_ingress_rejections(tmp_path):
     scale.view(torch.uint8)[0, 0] = 255
     save_file(tensors, str(shard))
     with pytest.raises(ValueError):
-        GPTQModel.load(str(checkpoint), device="cpu", backend="torch")
+        GPTQModel.load(str(checkpoint), placement=PlacementConfig(device="cpu"), backend="torch")
 
     # Wrong shape
     checkpoint = _copy_checkpoint(Path(tmp_path) / "shape")
@@ -599,7 +599,7 @@ def test_checkpoint_ingress_rejections(tmp_path):
     tensors[key] = tensors[key][:-1]
     save_file(tensors, str(shard))
     with pytest.raises(ValueError):
-        GPTQModel.load(str(checkpoint), device="cpu", backend="torch")
+        GPTQModel.load(str(checkpoint), placement=PlacementConfig(device="cpu"), backend="torch")
 
     # Unsupported source quantization format
     checkpoint = _copy_checkpoint(tmp_path / "format")
@@ -608,22 +608,22 @@ def test_checkpoint_ingress_rejections(tmp_path):
     config["quantization_config"]["quant_method"] = "awq"
     config_path.write_text(json.dumps(config), encoding="utf-8")
     with pytest.raises(ValueError):
-        GPTQModel.load(str(checkpoint), device="cpu", backend="torch")
+        GPTQModel.load(str(checkpoint), placement=PlacementConfig(device="cpu"), backend="torch")
 
     # FP32 compute is rejected
     with pytest.raises(ValueError):
         GPTQModel.load(
-            str(FIXTURES / "1"), device="cpu", backend="torch", dtype=torch.float32
+            str(FIXTURES / "1"), placement=PlacementConfig(device="cpu"), backend="torch", dtypes=DtypeConfig(compute=torch.float32)
         )
 
 
 def test_saved_checkpoint_resumes_cached_decoding(tmp_path):
-    source = GPTQModel.load(src=FIXTURES / "2", device="cpu", backend="torch")
+    source = GPTQModel.load(src=FIXTURES / "2", placement=PlacementConfig(device="cpu"), backend="torch")
     prompt = torch.tensor([[4, 7, 8, 9, 11, 12]])
     expected = source.model(input_ids=prompt, use_cache=False).logits[:, -1:]
     dst = tmp_path / "saved"
     source.save(dst=dst)
-    restored = GPTQModel.load(src=dst, device="cpu", backend="torch")
+    restored = GPTQModel.load(src=dst, placement=PlacementConfig(device="cpu"), backend="torch")
     prefix = restored.model(input_ids=prompt[:, :-1], use_cache=True)
     assert prefix.cache is not None
     resumed = restored.model(input_ids=prompt[:, -1:], cache=prefix.cache, use_cache=True)
@@ -716,7 +716,7 @@ def test_forward_masks_suffix_and_embeddings(loaded_model):
 
 def test_canonical_checkpoint_save_and_reload(tmp_path):
     source = GPTQModel.load(
-        str(FIXTURES / "1"), device="cpu", backend="torch"
+        str(FIXTURES / "1"), placement=PlacementConfig(device="cpu"), backend="torch"
     )
     prompt = torch.tensor([[4, 7, 8, 9, 11, 12]])
     with torch.no_grad():
@@ -754,7 +754,7 @@ def test_canonical_checkpoint_save_and_reload(tmp_path):
     )
     assert "auto_map" not in tokenizer_config
 
-    reloaded = GPTQModel.load(str(destination), device="cpu", backend="torch")
+    reloaded = GPTQModel.load(str(destination), placement=PlacementConfig(device="cpu"), backend="torch")
     assert torch.equal(reloaded.model.token_embedding.weight, source.model.token_embedding.weight)
     actual = reloaded.model(input_ids=prompt, use_cache=False).logits
     assert (actual - expected).abs().max().item() <= 1e-5
@@ -779,7 +779,7 @@ def test_legacy_checkpoint_root_names(tmp_path, loaded_model):
             index["weight_map"][alias] = index["weight_map"].pop(source)
 
     _write_index(checkpoint, rename)
-    model = GPTQModel.load(checkpoint, device="cpu", backend="torch").model
+    model = GPTQModel.load(checkpoint, placement=PlacementConfig(device="cpu"), backend="torch").model
     prompt = torch.tensor([[4, 7, 8, 9]])
     expected = loaded_model.model(input_ids=prompt, use_cache=False).logits
     torch.testing.assert_close(model(input_ids=prompt, use_cache=False).logits, expected, atol=0, rtol=0)
@@ -789,9 +789,8 @@ def test_budget_placement_and_insufficient_budget():
     expected = load_file(str(FIXTURES / "1_expected.safetensors"))["full"]
     wrapper = GPTQModel.load(
         str(FIXTURES / "1"),
-        device="cpu",
+        placement=PlacementConfig(device="cpu", plan=Placement.budget({"cpu": "1GiB"})),
         backend="torch",
-        placement=Placement.budget({"cpu": "1GiB"}),
     )
     assert set(wrapper.model.hf_device_map.values()) == {"cpu"}
     assert all(f"mtp.layers.{i}" in wrapper.model.hf_device_map for i in range(2))
@@ -804,15 +803,14 @@ def test_budget_placement_and_insufficient_budget():
         GPTQModel.load(
             FIXTURES / "1",
             backend="torch",
-            placement=Placement({"": "cpu", "mtp.layers.20": "cpu"}),
+            placement=PlacementConfig(plan=Placement({"": "cpu", "mtp.layers.20": "cpu"})),
         )
 
     with pytest.raises(ValueError):
         GPTQModel.load(
             str(FIXTURES / "1"),
-            device="cpu",
+            placement=PlacementConfig(device="cpu", plan=Placement.budget({"cpu": 1024})),
             backend="torch",
-            placement=Placement.budget({"cpu": 1024}),
         )
 
 
@@ -831,7 +829,7 @@ def test_auto_map_is_ignored_and_architectures_select_definition(tmp_path):
     tokenizer_config["auto_map"] = {"AutoTokenizer": ["excluded.Tokenizer", None]}
     tokenizer_path.write_text(json.dumps(tokenizer_config), encoding="utf-8")
 
-    wrapper = GPTQModel.load(str(checkpoint), device="cpu", backend="torch")
+    wrapper = GPTQModel.load(str(checkpoint), placement=PlacementConfig(device="cpu"), backend="torch")
     assert wrapper.model.config.model_type == "ernie5_5_moe"
     assert wrapper.tokenizer.encode("t4") == [4]
     expected = load_file(str(FIXTURES / "1_expected.safetensors"))["full"]
@@ -853,13 +851,13 @@ def test_auto_map_is_ignored_and_architectures_select_definition(tmp_path):
 
 def test_tokenizer_backend_and_explicit_tokenizer():
     source = GPTQModel.load(
-        str(FIXTURES / "1"), device="cpu", backend="torch"
+        str(FIXTURES / "1"), placement=PlacementConfig(device="cpu"), backend="torch"
     )
     assert type(source.tokenizer).__name__ == "TokenizersBackend"
     assert source.tokenizer.encode("t4") == [4]
     explicit = GPTQModel.load(
         str(FIXTURES / "2"),
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
         backend="torch",
         tokenizer=source.tokenizer,
     )
@@ -871,27 +869,27 @@ def test_definition_rejections():
     with pytest.raises(ValueError, match="fused"):
         GPTQModel.load(
             str(FIXTURES / "1"),
-            device="cpu",
+            placement=PlacementConfig(device="cpu"),
             backend="torch",
             fuse=True,
         )
     with pytest.raises(ValueError, match="module tree"):
         GPTQModel.load(
             str(FIXTURES / "1"),
-            device="cpu",
+            placement=PlacementConfig(device="cpu"),
             backend="torch",
             module_tree=[],
         )
     with pytest.raises(ValueError, match="module tree"):
         GPTQModel.load(
             str(FIXTURES / "1"),
-            device="cpu",
+            placement=PlacementConfig(device="cpu"),
             backend=BACKEND.MARLIN,
         )
     with pytest.raises(ValueError, match="adapters"):
         GPTQModel.load(
             str(FIXTURES / "1"),
-            device="cpu",
+            placement=PlacementConfig(device="cpu"),
             backend="torch",
             adapter={"name": "lora", "rank": 2, "path": "adapter"},
         )
@@ -918,7 +916,7 @@ def test_projection_gptq_grouped_dynamic_and_exercise(tmp_path, monkeypatch):
     wrapper = GPTQModel.load(
         str(FIXTURES / "2"),
         quant=config(),
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
         backend="torch",
     )
     wrapper.quantize(
@@ -946,7 +944,7 @@ def test_projection_gptq_grouped_dynamic_and_exercise(tmp_path, monkeypatch):
     destination = tmp_path / "grouped"
     wrapper.save(str(destination))
     reloaded = GPTQModel.load(
-        str(destination), device="cpu", backend="torch"
+        str(destination), placement=PlacementConfig(device="cpu"), backend="torch"
     ).model.eval()
     reloaded_logits = reloaded(input_ids=ids, use_cache=False).logits
     assert (reloaded_logits - logits).abs().max().item() <= 1e-5
@@ -963,7 +961,7 @@ def test_projection_gptq_grouped_dynamic_and_exercise(tmp_path, monkeypatch):
     duplicate = GPTQModel.load(
         str(FIXTURES / "2"),
         quant=config(),
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
         backend="torch",
     )
     with pytest.raises(ValueError, match="unique"):
@@ -977,7 +975,7 @@ def test_projection_gptq_grouped_dynamic_and_exercise(tmp_path, monkeypatch):
         quant=config(
             dynamic={r"-:^layers\.0\.self_attn\.wq_a$": {}}
         ),
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
         backend="torch",
     )
     excluded.quantize(
@@ -993,7 +991,7 @@ def test_projection_gptq_grouped_dynamic_and_exercise(tmp_path, monkeypatch):
         quant=config(
             dynamic={r"-:^layers\.0\.self_attn\.wq_a$": {}}
         ),
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
         backend="torch",
     )
     with pytest.raises(ValueError, match="No ERNIE projections matched"):
@@ -1006,7 +1004,7 @@ def test_projection_gptq_grouped_dynamic_and_exercise(tmp_path, monkeypatch):
     unexercised = GPTQModel.load(
         str(FIXTURES / "2"),
         quant=config(),
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
         backend="torch",
     )
     original = unexercised.model.get_submodule("layers.0.self_attn.wq_a")
@@ -1028,9 +1026,8 @@ def test_multi_device_forward_draft_and_generate():
     inputs = load_file(str(FIXTURES / "1_inputs.safetensors"))
     wrapper = GPTQModel.load(
         str(FIXTURES / "1"),
-        device="cuda:0",
+        placement=PlacementConfig(device="cuda:0", plan=Placement.budget({"cuda:0": "70KiB", "cuda:1": "1GiB"})),
         backend="torch",
-        placement=Placement.budget({"cuda:0": "70KiB", "cuda:1": "1GiB"}),
     )
     model = wrapper.model
     assert len(set(model.hf_device_map.values())) >= 2
@@ -1068,9 +1065,8 @@ def test_multi_device_forward_draft_and_generate():
 
     auto = GPTQModel.load(
         str(FIXTURES / "1"),
-        device="cuda:0",
+        placement=PlacementConfig(device="cuda:0", plan=Placement({"": "accel"})),
         backend="torch",
-        placement=Placement({"": "accel"}),
     )
     auto_output = auto.model(
         input_ids=inputs["prompt"],
@@ -1101,7 +1097,7 @@ def test_explicit_draft_layer_placement_matches_cpu():
     model = GPTQModel.load(
         str(FIXTURES / "1"),
         backend="torch",
-        placement=Placement({"": "cuda:0", "mtp.layers.1": "cuda:1"}),
+        placement=PlacementConfig(plan=Placement({"": "cuda:0", "mtp.layers.1": "cuda:1"})),
     ).model
     assert model.hf_device_map["mtp.layers.0"] == "cuda:0"
     assert model.hf_device_map["mtp.layers.1"] == "cuda:1"

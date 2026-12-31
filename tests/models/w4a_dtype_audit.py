@@ -204,7 +204,7 @@ def audit(checkpoint: Path, variant: str, *, require_full_coverage: bool = True,
     checkpoint_sha256 = _checkpoint_fingerprint(checkpoint)
     audit_source_sha256 = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
 
-    from gptqmodel import BACKEND, GPTQModel
+    from gptqmodel import BACKEND, DtypeConfig, GPTQModel, PlacementConfig
     from gptqmodel.nn_modules.qlinear.w4a_activation import W4AActivation
     from gptqmodel.nn_modules.qlinear.w4a_floatx import W4AFP8Linear
     from gptqmodel.nn_modules.qlinear.w4a_nvfp4 import W4ANVFP4Linear
@@ -214,7 +214,7 @@ def audit(checkpoint: Path, variant: str, *, require_full_coverage: bool = True,
         "w4afp8": BACKEND.GPTQ_W4AFP8,
         "w4a_nvfp4": BACKEND.GPTQ_W4A_NVFP4,
     }[variant]
-    model = GPTQModel.load(str(checkpoint), backend=backend, device="cuda:0", dtype=torch.bfloat16)
+    model = GPTQModel.load(str(checkpoint), backend=backend, placement=PlacementConfig(device="cuda:0"), dtypes=DtypeConfig(compute=torch.bfloat16))
     model.model.eval()
     tokenizer = load_tokenizer(checkpoint, local_files_only=True)
     if prompt_result is None:

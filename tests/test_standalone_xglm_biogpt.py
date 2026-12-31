@@ -93,12 +93,12 @@ def test_default_schema(family):
 
 @torch.inference_mode()
 def test_absolute_positions_and_inputs_embeds(packed):
-    from gptqmodel import BACKEND, EagerAttn, GPTQModel
+    from gptqmodel import BACKEND, DtypeConfig, EagerAttn, GPTQModel, PlacementConfig
     from gptqmodel_torch import load_checkpoint
 
     model = load_checkpoint(packed, device="cpu", dtype=torch.float16)
     reference = GPTQModel.load(
-        str(packed), backend=BACKEND.TORCH, device="cpu", dtype=torch.float16, attn=EagerAttn()
+        str(packed), backend=BACKEND.TORCH, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float16), attn=EagerAttn()
     ).model.eval()
     padding = torch.tensor([[0, 1, 1, 0, 1], [1, 1, 0, 1, 1]])
     ids = torch.tensor([[0, 3, 4, 0, 6], [1, 2, 0, 3, 4]])

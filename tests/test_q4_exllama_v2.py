@@ -22,6 +22,7 @@ from gptqmodel import (  # noqa: E402
     BACKEND,
     GPTQModel,
     HubConfig,
+    PlacementConfig,
     Tokenizer,  # noqa: E402
 )
 from gptqmodel.nn_modules.qlinear.exllamav2 import ExllamaV2Linear  # noqa: E402
@@ -156,7 +157,7 @@ class TestsQ4ExllamaV2(unittest.TestCase):
 
         model_id = "/monster/data/model/TinyLlama-1.1B-Chat-v1.0-GPTQ-4bit"
 
-        model_q = GPTQModel.load(model_id, device="cuda:0")
+        model_q = GPTQModel.load(model_id, placement=PlacementConfig(device="cuda:0"))
         tokenizer = Tokenizer.load(src=model_id)
 
         predicted_text = ModelTest.generate_stable_with_limit(
@@ -182,7 +183,7 @@ class TestsQ4ExllamaV2(unittest.TestCase):
         model_q = GPTQModel.load(
             model_id,
             hub=HubConfig(revision=revision),
-            device="cuda:0",
+            placement=PlacementConfig(device="cuda:0"),
             backend=BACKEND.EXLLAMA_V2,
         )
         tokenizer = Tokenizer.load(src=model_id)
@@ -212,7 +213,7 @@ class TestsQ4ExllamaV2(unittest.TestCase):
         model_q = GPTQModel.load(
             model_id,
             # revision=revision,
-            device="cuda:0",
+            placement=PlacementConfig(device="cuda:0"),
             backend=BACKEND.EXLLAMA_V2,
         )
 

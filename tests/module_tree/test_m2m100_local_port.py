@@ -7,7 +7,16 @@ import json
 import pytest
 import torch
 
-from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, GPTQConfig, GPTQModel, ModelConfig
+from gptqmodel import (
+    BACKEND,
+    AWQConfig,
+    CalibrationConfig,
+    DtypeConfig,
+    GPTQConfig,
+    GPTQModel,
+    ModelConfig,
+    PlacementConfig,
+)
 from gptqmodel.models.definitions.m2m100 import M2M100QModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.m2m100.checkpoint import checkpoint_key
@@ -114,7 +123,7 @@ def test_m2m100_translation_round_trip(tmp_path, checkpoint, method):
     quant = method(bits=4, group_size=16, device="cpu", offload_to_disk=method is GPTQConfig)
     if method is AWQConfig:
         quant.fallback = None
-    wrapped = GPTQModel.load(tmp_path, quant=quant, dtype=torch.bfloat16, backend=BACKEND.TORCH)
+    wrapped = GPTQModel.load(tmp_path, quant=quant, dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH)
     if method is GPTQConfig:
         assert wrapped.checkpoint_source is not None
         source, *_ = wrapped.checkpoint_source.resolve_tensor_source("model.encoder.token_embedding", "weight")
@@ -126,7 +135,7 @@ def test_m2m100_translation_round_trip(tmp_path, checkpoint, method):
     wrapped.quantize(CalibrationConfig(dataset=[example], batch_size=1, min_length=1), backend=BACKEND.TORCH)
     saved = tmp_path / "packed"
     wrapped.save(saved)
-    loaded = GPTQModel.load(saved, device="cpu", dtype=torch.bfloat16, backend=BACKEND.TORCH)
+    loaded = GPTQModel.load(saved, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH)
     model = loaded.model
     assert model.get_input_embeddings() is model.get_decoder().token_embedding
     assert model.get_input_embeddings().weight is model.get_output_embeddings().weight

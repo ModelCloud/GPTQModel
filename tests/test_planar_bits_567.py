@@ -268,7 +268,7 @@ def _build_tiny_llama_fixture(model_dir: Path):
 @pytest.mark.slow
 @pytest.mark.parametrize("bits", PLANAR_BITS)
 def test_tiny_model_quantize_save_load_generate(bits: int, tmp_path: Path):
-    from gptqmodel import BACKEND, GPTQModel, QuantizeConfig
+    from gptqmodel import BACKEND, GPTQModel, PlacementConfig, QuantizeConfig
 
     model_dir = tmp_path / "native"
     quantized_dir = tmp_path / "quantized"
@@ -293,7 +293,7 @@ def test_tiny_model_quantize_save_load_generate(bits: int, tmp_path: Path):
     model.quantize(CalibrationConfig(dataset=calibration, batch_size=1, min_length=1), backend=BACKEND.TORCH)
     model.save(quantized_dir)
 
-    quantized_model = GPTQModel.load(str(quantized_dir), backend=BACKEND.TORCH, device="cpu")
+    quantized_model = GPTQModel.load(str(quantized_dir), backend=BACKEND.TORCH, placement=PlacementConfig(device="cpu"))
     assert quantized_model.quantize_config.bits == bits
 
     quantized_layers = [

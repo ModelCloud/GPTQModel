@@ -24,7 +24,7 @@ import torch
 from tokenizers import Tokenizer, models
 from transformers import LlamaConfig, LlamaForCausalLM, PreTrainedTokenizerFast
 
-from gptqmodel import BACKEND, GPTQModel
+from gptqmodel import BACKEND, DtypeConfig, GPTQModel
 from gptqmodel.quantization.config import (
     AutoDtypeCast,
     CalibrationConfig,
@@ -80,7 +80,7 @@ def _load_qmodel(source: Path, *, weight_only: bool = False):
             offload_to_disk=True,
             auto_dtype_cast=AutoDtypeCast.OFF,
         ),
-        dtype=torch.float16,
+        dtypes=DtypeConfig(compute=torch.float16),
     )
 
 

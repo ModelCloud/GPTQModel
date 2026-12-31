@@ -10,6 +10,8 @@ from pathlib import Path
 import pytest
 import torch
 
+from gptqmodel_torch import KVCacheConfig, RadixConfig
+
 
 _ROOT = Path(__file__).resolve().parents[1]
 _PROMPTS = {"first": [1, 11, 9, 22, 7], "second": [1, 11, 9, 22, 18, 6, 17]}
@@ -256,12 +258,14 @@ def _run(mode, checkpoint, device, destination, state_atol=None):
             quantize_checkpoint(checkpoint, destination, group_size=32, checkpoint_format=conversions[mode], **calibration)
         return
     if mode == "reference":
-        from gptqmodel import BACKEND, AttnConfig, GPTQModel
+        from gptqmodel import BACKEND, AttnConfig, DtypeConfig, GPTQModel, PlacementConfig
         from gptqmodel.nn_modules.qlinear import BaseQuantLinear
 
         attn = "sdpa" if family in ("youtu", "telechat", "nanbeige", "doge", "lfm3") else "eager"
         wrapped = GPTQModel.load(
-            str(checkpoint), backend=BACKEND.TORCH, device=device, dtype=torch.float16, attn=AttnConfig(attn)
+            str(checkpoint), backend=BACKEND.TORCH, placement=PlacementConfig(device=device),
+            dtypes=DtypeConfig(compute=torch.float16),
+            attn=None if family in ("mamba", "mamba2", "falcon_mamba") else AttnConfig(attn),
         )
         model = wrapped.model.eval()
         from safetensors import safe_open
@@ -438,7 +442,7 @@ def _run(mode, checkpoint, device, destination, state_atol=None):
                 tokens[key].append(new.item())
                 ids = torch.cat((ids, new), dim=-1)
     else:
-        dispatch = model.continuous_dispatch(page_size=2, max_batch_size=2)
+        dispatch = model.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=2, attn="gather", radix=RadixConfig()), max_batch_size=2)
         dispatch.submit("first", prompts["first"], max_new_tokens=_NEW_TOKENS)
         events = []
         shared_pages = ()

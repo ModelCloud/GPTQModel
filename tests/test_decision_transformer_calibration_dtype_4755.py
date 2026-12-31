@@ -20,7 +20,7 @@ import pytest
 import torch
 from transformers import DecisionTransformerConfig, DecisionTransformerModel
 
-from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, QuantizeConfig
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, QuantizeConfig
 from gptqmodel.models.base import BaseQModel
 
 
@@ -110,7 +110,7 @@ def test_bf16_model_quantizes_with_fp32_calibration_rows(tmp_path):
 
     source = _tiny_checkpoint(tmp_path)
     model = GPTQModel.load(str(source), quant=QuantizeConfig(bits=4, group_size=32, desc_act=False,
-                                                                 device="cpu"), dtype=torch.bfloat16)
+                                                                 device="cpu"), dtypes=DtypeConfig(compute=torch.bfloat16))
     model.quantize(CalibrationConfig(dataset=_samples(dtype=torch.float32), batch_size=1, min_length=1),
                    backend=BACKEND.TORCH)
 

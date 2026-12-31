@@ -20,6 +20,7 @@ from parameterized import parameterized  # noqa: E402
 from gptqmodel import (  # noqa: E402
     BACKEND,
     GPTQModel,
+    PlacementConfig,
     Tokenizer,  # noqa: E402
     get_best_device,
 )
@@ -67,7 +68,7 @@ class TestSave(unittest.TestCase):
         tokenizer = Tokenizer.load(src=MODEL_ID)
 
         # origin model produce correct output
-        origin_model = GPTQModel.load(MODEL_ID, backend=backend, device=device)
+        origin_model = GPTQModel.load(MODEL_ID, backend=backend, placement=PlacementConfig(device=device))
         origin_model_predicted_text = self._generate_or_skip(
             origin_model,
             backend,
@@ -82,7 +83,7 @@ class TestSave(unittest.TestCase):
             origin_model.save(tmpdir)
 
             # saved model produce wrong output
-            new_model = GPTQModel.load(tmpdir, backend=backend, device=device)
+            new_model = GPTQModel.load(tmpdir, backend=backend, placement=PlacementConfig(device=device))
 
             new_model_predicted_text = self._generate_or_skip(
                 new_model,

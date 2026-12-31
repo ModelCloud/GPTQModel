@@ -13,7 +13,7 @@ import torch
 from safetensors.torch import save_file
 from tokenizers import Tokenizer, models, pre_tokenizers
 
-from gptqmodel import BACKEND, GPTQModel, HubConfig
+from gptqmodel import BACKEND, DtypeConfig, GPTQModel, HubConfig, PlacementConfig
 from gptqmodel.models.auto import MODEL_MAP
 from gptqmodel.models.definitions.mistral_large4 import MistralLarge4QModel
 from gptqmodel.models.loader import _convert_model_with_defuser
@@ -663,8 +663,8 @@ def test_fp8_inventory_decode_and_publisher_loads(tmp_path):
         str(tmp_path),
         hub=HubConfig(subfolder="publisher"),
         tokenizer=tokenizer,
-        dtype=torch.float32,
-        device="cpu",
+        dtypes=DtypeConfig(compute=torch.float32),
+        placement=PlacementConfig(device="cpu"),
     )
     assert Path(loaded.model_local_path) == publisher
     fp8_modules = [
@@ -705,7 +705,7 @@ def test_fp8_inventory_decode_and_publisher_loads(tmp_path):
         str(publisher),
         quant=lazy_config,
         tokenizer=tokenizer,
-        dtype=torch.bfloat16,
+        dtypes=DtypeConfig(compute=torch.bfloat16),
     )
     assert lazy.checkpoint_source is not None
     calibration = CalibrationConfig(
@@ -729,9 +729,9 @@ def test_fp8_inventory_decode_and_publisher_loads(tmp_path):
     reloaded = GPTQModel.load(
         str(destination),
         tokenizer=tokenizer,
-        dtype=torch.bfloat16,
+        dtypes=DtypeConfig(compute=torch.bfloat16),
         backend=BACKEND.GPTQ_TORCH,
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
     )
     assert reloaded.quantized
     with torch.no_grad():
@@ -755,7 +755,7 @@ def test_gptq_quantization_roundtrip_and_awq_rejection(tmp_path):
         str(source),
         quant=quantize_config,
         tokenizer=tokenizer,
-        dtype=torch.float32,
+        dtypes=DtypeConfig(compute=torch.float32),
     )
     calibration = CalibrationConfig(
         dataset=[
@@ -819,9 +819,9 @@ def test_gptq_quantization_roundtrip_and_awq_rejection(tmp_path):
     reloaded = GPTQModel.load(
         str(destination),
         tokenizer=tokenizer,
-        dtype=torch.float16,
+        dtypes=DtypeConfig(compute=torch.float16),
         backend=BACKEND.GPTQ_TORCH,
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
     )
     assert reloaded.quantized
     ids = torch.tensor([inputs["text"][0].tolist()])
@@ -847,8 +847,8 @@ def test_gptq_quantization_roundtrip_and_awq_rejection(tmp_path):
                 packed_state[released + key[len(current):]] = packed_state.pop(key)
     save_file(packed_state, str(legacy / "model.safetensors"))
     legacy_model = GPTQModel.load(
-        str(legacy), tokenizer=tokenizer, dtype=torch.float16,
-        backend=BACKEND.GPTQ_TORCH, device="cpu",
+        str(legacy), tokenizer=tokenizer, dtypes=DtypeConfig(compute=torch.float16),
+        backend=BACKEND.GPTQ_TORCH, placement=PlacementConfig(device="cpu"),
     )
     with torch.no_grad():
         torch.testing.assert_close(
@@ -880,7 +880,7 @@ def test_saved_awq_checkpoint_is_rejected_before_tensor_loading(tmp_path):
     ).to_dict()
     (source / "config.json").write_text(json.dumps(config))
     with pytest.raises(NotImplementedError, match="Mistral Large 4 AWQ"):
-        GPTQModel.load(str(source), tokenizer=_tokenizer(), device="cpu")
+        GPTQModel.load(str(source), tokenizer=_tokenizer(), placement=PlacementConfig(device="cpu"))
 
 
 @pytest.mark.skipif(not HAS_FIXTURE, reason="frozen cleanroom fixture is not present")
@@ -1055,7 +1055,7 @@ def test_conversation_calibration(tmp_path):
             fallback=None,
         ),
         tokenizer=tokenizer,
-        dtype=torch.float32,
+        dtypes=DtypeConfig(compute=torch.float32),
     )
     result = wrapper.quantize(
         CalibrationConfig(dataset=rows, batch_size=1, min_length=1)

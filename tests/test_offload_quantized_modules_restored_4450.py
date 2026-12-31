@@ -382,7 +382,7 @@ def _tiny_checkpoint(model_dir):
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="the stranded-norm path needs an accelerator quantize device")
 @pytest.mark.parametrize("method", ["rtn", "gptq"])
 def test_default_offload_quantize_leaves_a_normal_in_session_model(tmp_path, method):
-    from gptqmodel import GPTQModel
+    from gptqmodel import DtypeConfig, GPTQModel, PlacementConfig
     from gptqmodel.quantization.config import GPTQConfig, RTNConfig
 
     model_dir = tmp_path / "source"
@@ -414,7 +414,7 @@ def test_default_offload_quantize_leaves_a_normal_in_session_model(tmp_path, met
 
     checkpoint = tmp_path / "quantized"
     qmodel.save(str(checkpoint))
-    reloaded = GPTQModel.load(str(checkpoint), backend=BACKEND.TORCH, device="cpu", dtype=torch.float16)
+    reloaded = GPTQModel.load(str(checkpoint), backend=BACKEND.TORCH, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float16))
     with torch.inference_mode():
         assert torch.equal(reloaded.model(input_ids=ids).logits.float(), in_session)
 

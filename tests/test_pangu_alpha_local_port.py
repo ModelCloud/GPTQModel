@@ -348,7 +348,7 @@ def test_real_tokenizer_source_ids_decode_and_two_reload_cycles(tmp_path):
 
 @pytest.mark.parametrize("damage", ["missing", "corrupt"])
 def test_public_vocabulary_failure_and_repair(tmp_path, damage):
-    from gptqmodel import BACKEND, GPTQModel
+    from gptqmodel import BACKEND, DtypeConfig, GPTQModel, PlacementConfig
 
     source = tmp_path / "source"
     public_fixture(source)
@@ -359,15 +359,15 @@ def test_public_vocabulary_failure_and_repair(tmp_path, damage):
     else:
         vocab.write_bytes(b"invalid sentencepiece file")
     with pytest.raises(RuntimeError, match=r"vocab\.model"):
-        GPTQModel.load(str(source), backend=BACKEND.TORCH, device="cpu", dtype=torch.float32)
+        GPTQModel.load(str(source), backend=BACKEND.TORCH, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float32))
     vocab.write_bytes(data)
-    wrapper = GPTQModel.load(str(source), backend=BACKEND.TORCH, device="cpu", dtype=torch.float32)
+    wrapper = GPTQModel.load(str(source), backend=BACKEND.TORCH, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float32))
     assert wrapper.tokenizer.encode("你好，世界！", add_special_tokens=False) == [5772, 10, 267, 29]
 
 
 @pytest.mark.parametrize("trust,bypass", [(False, None), (True, "1")])
 def test_public_real_tokenizer_model_security_and_reload(tmp_path, monkeypatch, trust, bypass):
-    from gptqmodel import BACKEND, GPTQModel, RemoteCodeConfig
+    from gptqmodel import BACKEND, DtypeConfig, GPTQModel, PlacementConfig, RemoteCodeConfig
 
     if bypass is None:
         monkeypatch.delenv("GPTQ_BYPASS_SAFETY_CHECKS", raising=False)
@@ -379,7 +379,7 @@ def test_public_real_tokenizer_model_security_and_reload(tmp_path, monkeypatch, 
     with torch.no_grad():
         oracle = expected(ids).logits
     wrapper = GPTQModel.load(
-        str(source), backend=BACKEND.TORCH, device="cpu", dtype=torch.float32, remote=RemoteCodeConfig(model=trust, tokenizer=trust)
+        str(source), backend=BACKEND.TORCH, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float32), remote=RemoteCodeConfig(model=trust, tokenizer=trust)
     )
     assert type(wrapper.model) is GPTPanguForCausalLM
     assert wrapper.tokenizer.encode("你好，世界！", add_special_tokens=False) == ids[0].tolist()
@@ -391,7 +391,7 @@ def test_public_real_tokenizer_model_security_and_reload(tmp_path, monkeypatch, 
         wrapper.tokenizer.save(str(target))
         assert list(target.glob("*.safetensors")) and not list(target.glob("*.bin"))
         wrapper = GPTQModel.load(
-            str(target), backend=BACKEND.TORCH, device="cpu", dtype=torch.float32, remote=RemoteCodeConfig(model=trust, tokenizer=trust)
+            str(target), backend=BACKEND.TORCH, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float32), remote=RemoteCodeConfig(model=trust, tokenizer=trust)
         )
         assert wrapper.tokenizer.encode("你好，世界！", add_special_tokens=False) == ids[0].tolist()
         with torch.no_grad():
@@ -402,7 +402,7 @@ def test_public_real_tokenizer_model_security_and_reload(tmp_path, monkeypatch, 
 def test_public_plain_awq_pack_infer_and_two_reloads(tmp_path, offload, dtype, layers):
     from safetensors.torch import load_file
 
-    from gptqmodel import BACKEND, GPTQModel
+    from gptqmodel import BACKEND, DtypeConfig, GPTQModel, PlacementConfig
     from gptqmodel.nn_modules.qlinear import BaseQuantLinear
     from gptqmodel.quantization.config import FORMAT, AWQConfig, CalibrationConfig
 
@@ -417,7 +417,7 @@ def test_public_plain_awq_pack_infer_and_two_reloads(tmp_path, offload, dtype, l
         offload_to_disk=offload,
         offload_to_disk_path=str(tmp_path / "offload"),
     )
-    wrapper = GPTQModel.load(str(source), quant=config, backend=BACKEND.TORCH, dtype=dtype)
+    wrapper = GPTQModel.load(str(source), quant=config, backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=dtype))
     assert (wrapper.checkpoint_source is not None) is offload
     assert any(parameter.is_meta for parameter in wrapper.model.parameters()) is offload
     wrapper.quantize(
@@ -463,7 +463,7 @@ def test_public_plain_awq_pack_infer_and_two_reloads(tmp_path, offload, dtype, l
             for name, value in saved.items():
                 torch.testing.assert_close(value, previous_saved[name], rtol=0, atol=0)
         previous_saved = saved
-        wrapper = GPTQModel.load(str(target), backend=BACKEND.TORCH, device="cpu", dtype=dtype)
+        wrapper = GPTQModel.load(str(target), backend=BACKEND.TORCH, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=dtype))
         assert type(wrapper.model) is GPTPanguForCausalLM
         assert wrapper.tokenizer.encode("你好，世界！", add_special_tokens=False) == ids[0].tolist()
         assert wrapper.model.state_dict().keys() == snapshot.keys()

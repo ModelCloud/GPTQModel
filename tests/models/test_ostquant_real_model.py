@@ -21,7 +21,7 @@ from pathlib import Path
 import pytest
 import torch
 
-from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, HubConfig
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, HubConfig, PlacementConfig
 from gptqmodel.quantization.config import METHOD, OstQuantConfig, QuantizeConfig
 
 
@@ -100,8 +100,8 @@ def _quantized_perplexity(model_id, load_kwargs, qcfg, calibration, eval_tokens,
     model = GPTQModel.load(
         model_id,
         quant=qcfg,
-        device="cuda",
-        dtype=torch.bfloat16,
+        placement=PlacementConfig(device="cuda"),
+        dtypes=DtypeConfig(compute=torch.bfloat16),
         **load_kwargs,
     )
     model.quantize(

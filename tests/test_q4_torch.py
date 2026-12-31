@@ -15,7 +15,7 @@ import torch  # noqa: E402
 from models.model_test import ModelTest  # noqa: E402
 from parameterized import parameterized  # noqa: E402
 
-from gptqmodel import BACKEND, GPTQModel, HubConfig  # noqa: E402
+from gptqmodel import BACKEND, DtypeConfig, GPTQModel, HubConfig, PlacementConfig  # noqa: E402
 
 
 class TestsQ4Torch(ModelTest):
@@ -37,9 +37,9 @@ class TestsQ4Torch(ModelTest):
         qmodel = GPTQModel.load(
             self.model_id,
             hub=HubConfig(revision=revision),
-            device=device,
+            placement=PlacementConfig(device=device),
             backend=BACKEND.TORCH,
-            dtype=dtype,
+            dtypes=DtypeConfig(compute=dtype),
         )
 
         # gptqmodel
@@ -61,9 +61,9 @@ class TestsQ4Torch(ModelTest):
             pytest.skip("CUDA is unavailable")
         qmodel = GPTQModel.load(
             self.model_id,
-            device=device,
+            placement=PlacementConfig(device=device),
             backend=BACKEND.TORCH,
-            dtype=dtype,
+            dtypes=DtypeConfig(compute=dtype),
         )
 
         # gptqmodel

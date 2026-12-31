@@ -14,7 +14,7 @@ import torch
 import torch.nn.functional as F
 from PIL import Image
 
-from gptqmodel import GPTQModel, RemoteCodeConfig
+from gptqmodel import DtypeConfig, GPTQModel, PlacementConfig, RemoteCodeConfig
 from gptqmodel.models.auto import check_and_get_model_definition
 from gptqmodel.models.definitions.kimi_k3 import KimiK3QModel, KimiLinearQModel
 from gptqmodel.models.definitions.kimi_linear import KimiLinearNativeQModel
@@ -600,7 +600,7 @@ def test_public_native_linear_model_retains_native_implementation_and_real_sourc
     for name in ("tokenizer_config.json", "tiktoken.model", "chat_template.jinja"):
         copyfile(asset / name, tmp_path / name)
     wrapper = GPTQModel.load(
-        str(tmp_path), device="cpu", backend="torch", remote=RemoteCodeConfig(model=trust, tokenizer=trust), dtype=torch.float32
+        str(tmp_path), placement=PlacementConfig(device="cpu"), backend="torch", remote=RemoteCodeConfig(model=trust, tokenizer=trust), dtypes=DtypeConfig(compute=torch.float32)
     )
     assert type(wrapper) is KimiLinearNativeQModel and type(wrapper.model) is NativeModel
     assert type(wrapper.model.config) is NativeConfig
@@ -644,11 +644,11 @@ def test_public_k3_published_padding_and_padded_images_first_load_retry_and_relo
     state[keys[0]][-1] = 0.01
     save_file(state, tmp_path / "model.safetensors", metadata={"format": "pt"})
     with pytest.raises(ValueError, match="A_log padding"):
-        GPTQModel.load(str(tmp_path), device="cpu", backend="torch", remote=RemoteCodeConfig(model=trust, tokenizer=trust), dtype=torch.float32)
+        GPTQModel.load(str(tmp_path), placement=PlacementConfig(device="cpu"), backend="torch", remote=RemoteCodeConfig(model=trust, tokenizer=trust), dtypes=DtypeConfig(compute=torch.float32))
     state[keys[0]][-1] = 0
     save_file(state, tmp_path / "model.safetensors", metadata={"format": "pt"})
     wrapper = GPTQModel.load(
-        str(tmp_path), device="cpu", backend="torch", remote=RemoteCodeConfig(model=trust, tokenizer=trust), dtype=torch.float32
+        str(tmp_path), placement=PlacementConfig(device="cpu"), backend="torch", remote=RemoteCodeConfig(model=trust, tokenizer=trust), dtypes=DtypeConfig(compute=torch.float32)
     )
     assert type(wrapper) is KimiK3QModel
     for name, value in wrapper.model.state_dict().items():
@@ -674,7 +674,7 @@ def test_public_k3_published_padding_and_padded_images_first_load_retry_and_relo
     wrapper.model.save(saved)
     wrapper.tokenizer.save(saved)
     wrapper.processor.save(saved)
-    reloaded = GPTQModel.load(str(saved), device="cpu", backend="torch", remote=RemoteCodeConfig(model=trust, tokenizer=trust), dtype=torch.float32)
+    reloaded = GPTQModel.load(str(saved), placement=PlacementConfig(device="cpu"), backend="torch", remote=RemoteCodeConfig(model=trust, tokenizer=trust), dtypes=DtypeConfig(compute=torch.float32))
     for key in keys:
         assert reloaded.model.state_dict()[key].shape == (96,)
         torch.testing.assert_close(reloaded.model.state_dict()[key], original_state[key], rtol=0, atol=0)
@@ -1061,7 +1061,7 @@ def test_public_gptqmodel_load_uses_owned_model_tokenizer_processor(tmp_path, dt
     marker = hostile_checkpoint(tmp_path, config)
     write_tokenizer_assets(tmp_path)
     write_image_processor(tmp_path)
-    wrapper = GPTQModel.load(str(tmp_path), device="cpu", backend="torch", remote=RemoteCodeConfig(model=False, tokenizer=False), dtype=dtype)
+    wrapper = GPTQModel.load(str(tmp_path), placement=PlacementConfig(device="cpu"), backend="torch", remote=RemoteCodeConfig(model=False, tokenizer=False), dtypes=DtypeConfig(compute=dtype))
     assert type(wrapper) is KimiK3QModel
     assert type(wrapper.model) is KimiK3ForConditionalGeneration
     assert type(wrapper.tokenizer.tokenizer) is TikTokenTokenizer

@@ -8,7 +8,17 @@ import numpy as np
 import pytest
 import torch
 
-from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, DtypeConfig, EagerAttn, GPTQConfig, GPTQModel, HubConfig
+from gptqmodel import (
+    BACKEND,
+    AWQConfig,
+    CalibrationConfig,
+    DtypeConfig,
+    EagerAttn,
+    GPTQConfig,
+    GPTQModel,
+    HubConfig,
+    PlacementConfig,
+)
 from gptqmodel.models.definitions.ast import ASTQModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.ast.checkpoint import normalize_checkpoint_state
@@ -104,7 +114,7 @@ def test_audio_calibration_and_offline_reload(tmp_path, method, architecture):
             assert not any(k.startswith("classifier.") for k in file.keys())
         else:
             torch.testing.assert_close(file.get_tensor("classifier.dense.weight"), dense.classifier.dense.weight.bfloat16())
-    loaded = GPTQModel.load(dst, hub=HubConfig(offline=True), device="cpu", **options)
+    loaded = GPTQModel.load(dst, hub=HubConfig(offline=True), placement=PlacementConfig(device="cpu"), **options)
     audio = rng.normal(size=6400).astype(np.float32)
     with torch.inference_mode():
         assert type(loaded.model) is architecture

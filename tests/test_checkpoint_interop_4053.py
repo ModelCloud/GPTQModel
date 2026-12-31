@@ -33,7 +33,16 @@ from transformers import (
     MistralForCausalLM,
 )
 
-from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, HubConfig, KVCacheConfig, RadixConfig
+from gptqmodel import (
+    BACKEND,
+    CalibrationConfig,
+    DtypeConfig,
+    GPTQModel,
+    HubConfig,
+    KVCacheConfig,
+    PlacementConfig,
+    RadixConfig,
+)
 from gptqmodel.nn_modules.qlinear.exllamav2 import ExllamaV2Linear
 from gptqmodel.nn_modules.qlinear.gemv_fast_awq import pack_intweight
 from gptqmodel.nn_modules.qlinear.marlin import MarlinLinear
@@ -272,8 +281,8 @@ def _load(path, backend=BACKEND.GPTQ_TORCH, device="cpu"):
     return GPTQModel.load(
         path,
         backend=backend,
-        device=device,
-        dtype=torch.float16,
+        placement=PlacementConfig(device=device),
+        dtypes=DtypeConfig(compute=torch.float16),
         hub=HubConfig(offline=True),
     )
 
@@ -840,8 +849,8 @@ def test_native_writer_still_saves_runtime_layout_kernel(tmp_path, backend):
     model = GPTQModel.load(
         source,
         backend=backend,
-        device="cuda:0",
-        dtype=torch.float16,
+        placement=PlacementConfig(device="cuda:0"),
+        dtypes=DtypeConfig(compute=torch.float16),
         hub=HubConfig(offline=True),
     )
     reference = _logits(model.model)
@@ -851,8 +860,8 @@ def test_native_writer_still_saves_runtime_layout_kernel(tmp_path, backend):
     reloaded = GPTQModel.load(
         str(target),
         backend=backend,
-        device="cuda:0",
-        dtype=torch.float16,
+        placement=PlacementConfig(device="cuda:0"),
+        dtypes=DtypeConfig(compute=torch.float16),
         hub=HubConfig(offline=True),
     )
     assert _relative_error(reference, _logits(reloaded.model)) < 1e-5

@@ -34,7 +34,7 @@ import torch
 from safetensors.torch import save_file
 from torch import nn
 
-from gptqmodel import BACKEND, GPTQModel
+from gptqmodel import BACKEND, GPTQModel, PlacementConfig
 from gptqmodel.nn_modules.qlinear.fp8 import TorchFP8Linear
 from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
 from tests.fp8_test_utils import pack_fp8_module
@@ -293,7 +293,7 @@ def _build_fp8_model(root):
     }
     with open(os.path.join(root, "config.json"), "w") as handle:
         json.dump(payload, handle, indent=2)
-    return GPTQModel.load(str(root), backend=BACKEND.FP8_TORCH, device=DEVICE)
+    return GPTQModel.load(str(root), backend=BACKEND.FP8_TORCH, placement=PlacementConfig(device=DEVICE))
 
 
 def _generate(model, inputs, **kwargs):

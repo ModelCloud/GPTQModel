@@ -396,7 +396,7 @@ def test_deepseek_v4_estimate_matches_port_cache(attention, dtype):
     ids=["fp16", "bf16", "fp16-compute-bf16-weights"],
 )
 def test_deepseek_v4_estimate_matches_loaded_half_precision_cache(tmp_path, attention, compute_dtype, weight_dtype):
-    from gptqmodel import GPTQModel
+    from gptqmodel import GPTQModel, PlacementConfig
     from gptqmodel.dtypes import DtypeConfig
     from tests.test_deepseek_v4_local_port import native_model, save_tokenizer
 
@@ -412,7 +412,7 @@ def test_deepseek_v4_estimate_matches_loaded_half_precision_cache(tmp_path, atte
     wrapper = GPTQModel.load(
         str(model_dir),
         dtypes=DtypeConfig(compute=compute_dtype, weights=weight_dtype),
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
     )
     loaded = wrapper.model
     assert loaded.get_input_embeddings().weight.dtype == weight_dtype

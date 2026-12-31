@@ -8,7 +8,17 @@ from pathlib import Path
 import pytest
 import torch
 
-from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, DtypeConfig, EagerAttn, GPTQConfig, GPTQModel, HubConfig
+from gptqmodel import (
+    BACKEND,
+    AWQConfig,
+    CalibrationConfig,
+    DtypeConfig,
+    EagerAttn,
+    GPTQConfig,
+    GPTQModel,
+    HubConfig,
+    PlacementConfig,
+)
 from gptqmodel.models.definitions.owlv2 import Owlv2QModel
 from gptqmodel.models.definitions.owlvit import OwlViTQModel
 from gptqmodel.models.module_plan import ModulePlan
@@ -150,7 +160,7 @@ def test_owlvit_packed_reload(tmp_path, method, model, aliases):
     loaded.quantize(CalibrationConfig(dataset=rows, batch_size=1, min_length=1), backend=BACKEND.TORCH)
     dst = tmp_path / "packed"
     loaded.save(dst)
-    packed = GPTQModel.load(dst, device="cpu", hub=HubConfig(offline=True), **options)
+    packed = GPTQModel.load(dst, placement=PlacementConfig(device="cpu"), hub=HubConfig(offline=True), **options)
     assert {path for path, module in packed.model.named_modules() if isinstance(module, BaseQuantLinear)} == {
         f"owlvit.vision_model.encoder.layers.{i}.{path}" for i in range(2) for path in TARGETS
     }

@@ -27,6 +27,7 @@ pytest.importorskip("uvicorn")
 
 from fastapi.dependencies import models as fastapi_dependency_models
 
+from gptqmodel import ServeConfig
 from gptqmodel.models.base import BaseQModel
 from gptqmodel.utils.openai_server import OpenAiServer
 from tests.accelerator_gates import requires_nvidia_cuda
@@ -67,7 +68,7 @@ def _free_port() -> int:
 
 def _start(model):
     port = _free_port()
-    model.serve(host="127.0.0.1", port=port, async_mode=True)
+    model.serve(ServeConfig(host="127.0.0.1", port=port, async_mode=True))
     model.serve_wait_until_ready(timeout=15)
     return model.server, port
 
@@ -243,13 +244,13 @@ _GPU_MODEL_PATH = "/monster/data/model/Qwen2.5-0.5B-Instruct-gptq-4bit"
 )
 @pytest.mark.skipif(not os.path.isdir(_GPU_MODEL_PATH), reason="local GPU checkpoint is unavailable")
 def test_gpu_memory_does_not_grow_across_serve_cycles():
-    from gptqmodel import BACKEND, GPTQModel
+    from gptqmodel import BACKEND, GPTQModel, PlacementConfig
 
     allocations = []
     for _ in range(2):
-        model = GPTQModel.load(_GPU_MODEL_PATH, backend=BACKEND.MARLIN, device="cuda:0")
+        model = GPTQModel.load(_GPU_MODEL_PATH, backend=BACKEND.MARLIN, placement=PlacementConfig(device="cuda:0"))
         port = _free_port()
-        model.serve(host="127.0.0.1", port=port, async_mode=True)
+        model.serve(ServeConfig(host="127.0.0.1", port=port, async_mode=True))
         model.serve_wait_until_ready(timeout=60)
         model.serve_shutdown()
         assert model.server is None

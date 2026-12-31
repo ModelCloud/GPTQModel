@@ -13,6 +13,7 @@ import torch
 from safetensors.torch import save_file
 from torch.nn import functional as F
 
+from gptqmodel_torch import KVCacheConfig, RadixConfig
 from tests.test_standalone_llama import _block_model_dependencies
 
 
@@ -268,7 +269,7 @@ def _check_dispatch(model, device):
             token = model(ids).logits[:, -1:].argmax(dim=-1)
             ids = torch.cat((ids, token), dim=-1)
         standalone[name] = ids[0, -3:].tolist()
-    continuous = model.continuous_dispatch(page_size=2)
+    continuous = model.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=2, attn="gather", radix=RadixConfig()))
     continuous.submit("a", prompts["a"], max_new_tokens=3)
     continuous.step()
     continuous.submit("b", prompts["b"], max_new_tokens=3)

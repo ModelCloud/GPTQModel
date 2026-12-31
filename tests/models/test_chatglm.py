@@ -9,7 +9,7 @@ from pathlib import Path
 import torch
 from model_test import ModelTest
 
-from gptqmodel import GPTQModel, RemoteCodeConfig
+from gptqmodel import GPTQModel, PlacementConfig, RemoteCodeConfig
 from gptqmodel.models.definitions.chatglm import ChatGLMQModel
 from gptqmodel.models.ports.chatglm.configuration_chatglm import ChatGLMConfig
 from gptqmodel.weight_loader import init_empty_weights
@@ -47,7 +47,7 @@ class TestChatGlm(ModelTest):
             self.NATIVE_MODEL_ID,
             quant=None,
             remote=RemoteCodeConfig(model=False, tokenizer=False),
-            device="cuda:0",
+            placement=PlacementConfig(device="cuda:0"),
         )
         self._assert_generate(model)
 

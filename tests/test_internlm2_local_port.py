@@ -9,7 +9,7 @@ import torch
 import torch.nn.functional as F
 from safetensors import safe_open
 
-from gptqmodel import CalibrationConfig, GPTQModel, RemoteCodeConfig
+from gptqmodel import CalibrationConfig, DtypeConfig, GPTQModel, PlacementConfig, RemoteCodeConfig
 from gptqmodel.models.definitions.internlm2 import InternLM2QModel
 from gptqmodel.models.ports.internlm2 import InternLM2Config, InternLM2ForCausalLM
 from gptqmodel.models.ports.runtime import DynamicCache, StaticCache
@@ -274,7 +274,7 @@ def test_public_dense_load_never_dispatches_checkpoint_python(tmp_path, monkeypa
     original.save(tmp_path)
     write_tokenizer(tmp_path)
     marker = hostile_checkpoint(tmp_path, c)
-    loaded = GPTQModel.load(str(tmp_path), device="cpu", dtype=torch.float32, remote=RemoteCodeConfig(model=trust, tokenizer=trust))
+    loaded = GPTQModel.load(str(tmp_path), placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float32), remote=RemoteCodeConfig(model=trust, tokenizer=trust))
     assert isinstance(loaded, InternLM2QModel)
     assert type(loaded.model) is InternLM2ForCausalLM and type(loaded.model.config) is InternLM2Config
     assert loaded.lm_head == "output" and loaded.module_plan().find("self_attn.fused_qkv").quantize
@@ -307,7 +307,7 @@ def test_public_awq_scales_quantizes_packs_and_reloads(tmp_path, heads, bias):
     norms = {k: v.half() for k, v in original.state_dict().items() if k.startswith("model.layers.") and "norm" in k}
     write_tokenizer(tmp_path)
     config = AWQConfig(device="cpu", group_size=16, fallback=None)
-    wrapper = GPTQModel.load(str(tmp_path), quant=config, backend=BACKEND.TORCH, dtype=torch.float16)
+    wrapper = GPTQModel.load(str(tmp_path), quant=config, backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16))
     calibration = [{"input_ids": torch.tensor([[4, 5, 6, 7, 8, 9, 10, 11]]),
                     "attention_mask": torch.ones(1, 8, dtype=torch.long)} for _ in range(2)]
     wrapper.quantize(
@@ -332,7 +332,7 @@ def test_public_awq_scales_quantizes_packs_and_reloads(tmp_path, heads, bias):
     # The canonical runtime table is exported under the released name.
     assert "model.tok_embeddings.weight" in saved_keys
     assert "model.token_embedding.weight" not in saved_keys
-    reloaded = GPTQModel.load(str(saved), backend=BACKEND.TORCH, device="cpu", dtype=torch.float16)
+    reloaded = GPTQModel.load(str(saved), backend=BACKEND.TORCH, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float16))
     assert type(reloaded.model) is InternLM2ForCausalLM
     assert sum(isinstance(module, AwqTorchLinear) for module in reloaded.model.modules()) == 10
     with torch.inference_mode():

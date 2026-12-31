@@ -290,14 +290,14 @@ class ModelRunner:
             num_requests = num_q_tokens
             status = RequestStatus.DECODING
             num_q_tokens = 1
-            max_kv_read = self.cb_config.page_size
+            max_kv_read = self.cb_config.kv.tokens_per_page
             logger.debug(f"Warming up decode fast path for {num_requests = }.")
         else:
             num_requests = 1
             status = RequestStatus.PREFILLING
             logger.debug(f"Warming up varlen path for {num_q_tokens = }, {max_kv_read = }.")
         # To limit the compute cost of prefill warmup, we cap the past length to the page size
-        past_length = min(max_kv_read, self.cb_config.page_size)
+        past_length = min(max_kv_read, self.cb_config.kv.tokens_per_page)
         future_states = create_warmup_future_states(num_requests, status, num_q_tokens, past_length, self.cache)
         if not future_states:
             logger.warning(

@@ -664,14 +664,14 @@ def _tiny_qwen2_dir(path):
 
 
 def _convert_tiny_qwen2(path, dynamic, desc_act=False, stock_compatible=False):
-    from gptqmodel import GPTQModel
+    from gptqmodel import GPTQModel, PlacementConfig
     from gptqmodel.quantization.config import RTNConfig
     from gptqmodel.utils.backend import BACKEND
     from gptqmodel.utils.mlx import _convert_gptq_to_mlx_weights
 
     _tiny_qwen2_dir(path)
     qcfg = RTNConfig(bits=4, group_size=128, sym=False, desc_act=desc_act, dynamic=dynamic)
-    model = GPTQModel.load(str(path), quant=qcfg, device="cpu")
+    model = GPTQModel.load(str(path), quant=qcfg, placement=PlacementConfig(device="cpu"))
     model.quantize()
     quantized = path.parent / (path.name + "_quantized")
     model.save(str(quantized))
@@ -679,7 +679,7 @@ def _convert_tiny_qwen2(path, dynamic, desc_act=False, stock_compatible=False):
     # are materialized rather than the quantization pass's meta scaffolding.
     # Pin the portable Torch GPTQ backend so conversion sees the same layout as
     # the in-process checkpoint.
-    source = GPTQModel.load(str(quantized), device="cpu", backend=BACKEND.GPTQ_TORCH)
+    source = GPTQModel.load(str(quantized), placement=PlacementConfig(device="cpu"), backend=BACKEND.GPTQ_TORCH)
     return source, _convert_gptq_to_mlx_weights(
         str(quantized), source, qcfg.to_dict(), source.lm_head,
         stock_compatible=stock_compatible,

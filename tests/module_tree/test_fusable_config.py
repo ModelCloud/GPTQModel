@@ -253,7 +253,7 @@ def test_explicit_load_and_quantization_opt_in_reject_before_work():
     with pytest.raises(ValueError, match="not fusable"):
         _wrapper(definition=NonFusableLlamaQModel, automatic=True)
     model, _ = _wrapper(definition=NonFusableLlamaQModel, quantized=False)
-    with pytest.raises(ValueError, match="not fusable"):
+    with pytest.raises(TypeError, match="fuse"):
         model.quantize(CalibrationConfig(dataset=[]), fuse=True)
     assert not model._auto_fusion and not model.quantized
 

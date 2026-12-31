@@ -9,7 +9,7 @@ import pytest
 import torch
 from test_locateanything_cleanroom_fixtures import FIXTURES, expected, load, tiny_config
 
-from gptqmodel import BACKEND, GPTQModel, RemoteCodeConfig
+from gptqmodel import BACKEND, DtypeConfig, GPTQModel, PlacementConfig, RemoteCodeConfig
 from gptqmodel.models.definitions.locateanything import LocateAnythingQModel
 from gptqmodel.models.ports.locateanything.configuration_locateanything import LocateAnythingConfig
 from gptqmodel.models.ports.locateanything.modeling_locateanything import LocateAnythingForConditionalGeneration
@@ -142,7 +142,7 @@ def test_public_load_ignores_hostile_auto_map(tmp_path, monkeypatch, trust, bypa
         lambda *_args, **_kwargs: pytest.fail("checkpoint Python was imported"),
     )
     target, marker = _checkpoint_with_hostile_code(tmp_path)
-    loaded = GPTQModel.load(str(target), remote=RemoteCodeConfig(model=trust, tokenizer=trust), device="cpu", dtype=torch.float32)
+    loaded = GPTQModel.load(str(target), remote=RemoteCodeConfig(model=trust, tokenizer=trust), placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float32))
     assert type(loaded.model) is LocateAnythingForConditionalGeneration
     assert type(loaded.model.config) is LocateAnythingConfig
     assert loaded.trust_remote_code is False
@@ -170,7 +170,7 @@ def test_awq_quantize_save_reload(tmp_path, variant):
         str(target),
         quant=AWQConfig(device="cpu", group_size=16),
         backend=BACKEND.TORCH,
-        dtype=torch.float16,
+        dtypes=DtypeConfig(compute=torch.float16),
         remote=RemoteCodeConfig(model=False, tokenizer=False),
     )
     from PIL import Image
@@ -199,7 +199,7 @@ def test_awq_quantize_save_reload(tmp_path, variant):
 
     out = tmp_path / "quantized"
     model.save(str(out))
-    reloaded = GPTQModel.load(str(out), backend=BACKEND.TORCH, device="cpu")
+    reloaded = GPTQModel.load(str(out), backend=BACKEND.TORCH, placement=PlacementConfig(device="cpu"))
     reloaded_quantized = [n for n, m in reloaded.model.named_modules() if isinstance(m, AwqTorchLinear)]
     assert sorted(reloaded_quantized) == sorted(quantized)
     with torch.inference_mode():

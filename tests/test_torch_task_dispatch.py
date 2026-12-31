@@ -10,6 +10,8 @@ from types import SimpleNamespace
 import torch
 from torch import nn
 
+from gptqmodel_torch import KVCacheConfig, RadixConfig
+
 
 class _VisualModel(nn.Module):
     def __init__(self, family, version):
@@ -57,7 +59,7 @@ def _visual_case(family, version, tokens):
     adapter = ConditionalDispatchAdapter(model, "cpu")
     assert adapter.media_tokens == set(tokens)
     engine = ContinuousDispatch(
-        model, conditional=adapter, device="cpu", dtype=torch.float32, vocab_size=8, page_size=2
+        model, conditional=adapter, device="cpu", dtype=torch.float32, vocab_size=8, kv=KVCacheConfig(backend="paged", tokens_per_page=2, attn="gather", radix=RadixConfig())
     )
     feature = "images" if family == "llava_qwen2" else "pixel_values"
     engine.submit("image", [1, *tokens], processor_inputs={feature: torch.tensor(3)}, max_new_tokens=2)

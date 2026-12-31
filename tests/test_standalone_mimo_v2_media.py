@@ -10,7 +10,7 @@ import torch
 from datashoal import SafeTensors
 from torch.nn import functional as F
 
-from gptqmodel_torch import load_checkpoint
+from gptqmodel_torch import KVCacheConfig, RadixConfig, load_checkpoint
 from gptqmodel_torch.checkpoint import _checkpoint_index, _source_shapes, quantize_checkpoint
 from gptqmodel_torch.llama import decoder_class
 from gptqmodel_torch.mimo_v2_media import _VisionAttn
@@ -114,7 +114,7 @@ def test_mimo_media_checkpoint_and_private_dispatch(media_checkpoint, device):
 
     alone = {}
     for request, payload in (("a", raw), ("b", opposite)):
-        dispatcher = model.continuous_dispatch(page_size=2)
+        dispatcher = model.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=2, attn="gather", radix=RadixConfig()))
         dispatcher.submit(request, prompt, processor_inputs=payload, max_new_tokens=2)
         alone.update(_tokens(dispatcher, 1))
 
@@ -126,7 +126,7 @@ def test_mimo_media_checkpoint_and_private_dispatch(media_checkpoint, device):
             pages.append(tuple(kwargs["cache"].requests[0].pages))
 
     handle = model.register_forward_hook(prefill_trace, with_kwargs=True)
-    dispatcher = model.continuous_dispatch(page_size=2)
+    dispatcher = model.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=2, attn="gather", radix=RadixConfig()))
     payload = {name: value.clone() for name, value in raw.items()}
     dispatcher.submit("a", prompt, processor_inputs=payload, max_new_tokens=2)
     payload["pixel_values"].copy_(opposite["pixel_values"])

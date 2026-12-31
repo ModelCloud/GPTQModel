@@ -169,7 +169,7 @@ def test_awq_scale_folds_preserve_dense_and_moe_layer_output(kv_heads):
 
 @pytest.mark.parametrize("dense_layers", [0, 1, 2])
 def test_awq_scale_search_quantizes_every_linear_and_reloads(tmp_path, monkeypatch, dense_layers):
-    from gptqmodel import BACKEND, GPTQModel
+    from gptqmodel import BACKEND, DtypeConfig, GPTQModel, PlacementConfig
     from gptqmodel.looper import awq_processor
     from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
 
@@ -185,7 +185,7 @@ def test_awq_scale_search_quantizes_every_linear_and_reloads(tmp_path, monkeypat
     ).save_pretrained(tmp_path / "source")
     qcfg = AWQConfig(device="cpu", group_size=16, fallback=None)
     wrapper = GPTQModel.load(
-        str(tmp_path / "source"), quant=qcfg, backend=BACKEND.TORCH, dtype=torch.float16
+        str(tmp_path / "source"), quant=qcfg, backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16)
     )
     applied = []
     original_apply_scale = awq_processor.apply_scale
@@ -211,7 +211,7 @@ def test_awq_scale_search_quantizes_every_linear_and_reloads(tmp_path, monkeypat
         expected = wrapper.model(**calibration[0], use_cache=False).logits
     assert torch.isfinite(expected).all()
     wrapper.save(str(tmp_path / "quantized"))
-    reloaded = GPTQModel.load(str(tmp_path / "quantized"), backend=BACKEND.TORCH, device="cpu", dtype=torch.float16)
+    reloaded = GPTQModel.load(str(tmp_path / "quantized"), backend=BACKEND.TORCH, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float16))
     assert sum(isinstance(module, AwqTorchLinear) for module in reloaded.model.modules()) == linears
     with torch.inference_mode():
         torch.testing.assert_close(

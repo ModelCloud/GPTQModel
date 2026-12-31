@@ -164,14 +164,14 @@ def _configs():
 def test_every_quantizer_writes_quant_log_csv(method, tmp_path):
     """Fail-before/pass-after coverage for #4321 (the log used to be empty)."""
 
-    from gptqmodel import GPTQModel
+    from gptqmodel import GPTQModel, PlacementConfig
 
     device = "cuda:0" if torch.cuda.is_available() else "cpu"
     if method == "foem" and device == "cpu":
         pytest.skip("FOEM activation capture currently needs CUDA (unrelated CPU device bug)")
 
     source = _tiny_llama(tmp_path / "source")
-    model = GPTQModel.load(source, quant=_configs()[method](), device=device)
+    model = GPTQModel.load(source, quant=_configs()[method](), placement=PlacementConfig(device=device))
     model.quantize(CalibrationConfig(dataset=[{"input_ids": list(range(1, 33))}], min_length=1))
 
     assert len(model.quant_log) > 0, f"{method}: quant_log is empty"

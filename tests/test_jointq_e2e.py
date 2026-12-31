@@ -74,7 +74,7 @@ def _calibration(tokenizer):
 
 
 def _quantize(model_dir: Path, output_dir: Path, jointq, calibration, *, dynamic=None, group_size=32):
-    from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
+    from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel
     from gptqmodel.quantization.config import QuantizeConfig
 
     quantize_config = QuantizeConfig(
@@ -89,7 +89,7 @@ def _quantize(model_dir: Path, output_dir: Path, jointq, calibration, *, dynamic
         str(model_dir),
         quant=quantize_config,
         backend=BACKEND.TORCH,
-        dtype=torch.bfloat16,
+        dtypes=DtypeConfig(compute=torch.bfloat16),
     )
     model.quantize(
         CalibrationConfig(dataset=calibration, batch_size=1, min_length=1),
@@ -142,7 +142,7 @@ def test_jointq_paper_regularization_keeps_untyped_and_fused_modules_untuned():
 
 @pytest.mark.slow
 def test_jointq_model_quantize_save_reload_inference(tmp_path: Path):
-    from gptqmodel import BACKEND, GPTQModel
+    from gptqmodel import BACKEND, DtypeConfig, GPTQModel, PlacementConfig
     from gptqmodel.quantization import JointQConfig
 
     model_dir = tmp_path / "native"
@@ -195,7 +195,7 @@ def test_jointq_model_quantize_save_reload_inference(tmp_path: Path):
         if gptq_tensors[key].shape == jointq_tensors[key].shape
     ), "JointQ produced the same packed weights as plain GPTQ on the same fixture"
 
-    reloaded = GPTQModel.load(str(jointq_dir), backend=BACKEND.TORCH, device="cpu", dtype=torch.bfloat16)
+    reloaded = GPTQModel.load(str(jointq_dir), backend=BACKEND.TORCH, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.bfloat16))
     assert isinstance(reloaded.quantize_config.jointq, JointQConfig)
     assert reloaded.quantize_config.jointq == jointq_config
     assert reloaded.quantize_config.dynamic == dynamic

@@ -39,7 +39,7 @@ from transformers import (
     Qwen2ForCausalLM,
 )
 
-from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, QuantizeConfig
+from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, PlacementConfig, QuantizeConfig
 from gptqmodel.utils.loading import load_tokenizer
 
 
@@ -348,12 +348,12 @@ def test_quantized_checkpoint_without_tokenizer_files_needs_override(checkpoints
         (quantized / name).unlink(missing_ok=True)
 
     with pytest.raises(ValueError, match="Tokenizer files are missing"):
-        GPTQModel.load(str(quantized), backend=BACKEND.TORCH, device="cpu")
+        GPTQModel.load(str(quantized), backend=BACKEND.TORCH, placement=PlacementConfig(device="cpu"))
 
     reloaded = GPTQModel.load(
         str(quantized),
         backend=BACKEND.TORCH,
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
         tokenizer=checkpoints.tokenizer,
     )
     assert reloaded.model.config.pad_token_id == checkpoints.expected_pad_id

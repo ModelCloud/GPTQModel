@@ -7,7 +7,17 @@ from pathlib import Path
 import pytest
 import torch
 
-from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, DtypeConfig, EagerAttn, GPTQConfig, GPTQModel, HubConfig
+from gptqmodel import (
+    BACKEND,
+    AWQConfig,
+    CalibrationConfig,
+    DtypeConfig,
+    EagerAttn,
+    GPTQConfig,
+    GPTQModel,
+    HubConfig,
+    PlacementConfig,
+)
 from gptqmodel.models.definitions.seggpt import SegGptQModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.seggpt.checkpoint import checkpoint_key, normalize_checkpoint_state
@@ -87,7 +97,7 @@ def test_seggpt_nested_checkpoint_and_packed_reload(tmp_path, recipe):
         for key, weight in dense.state_dict().items():
             if key.removesuffix(".weight") not in paths:
                 torch.testing.assert_close(tensors.get_tensor(key), weight, rtol=0, atol=0)
-    packed = GPTQModel.load(dest, device="cpu", hub=HubConfig(offline=True), **options)
+    packed = GPTQModel.load(dest, placement=PlacementConfig(device="cpu"), hub=HubConfig(offline=True), **options)
     assert packed.tokenizer is None
 
     inputs = packed.processor(images[-1], prompt_images=images[0], prompt_masks=images[1])

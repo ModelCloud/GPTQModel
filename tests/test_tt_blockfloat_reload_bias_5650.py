@@ -15,7 +15,7 @@ from __future__ import annotations
 import torch
 from transformers import LlamaConfig, LlamaForCausalLM
 
-from gptqmodel import GPTQModel
+from gptqmodel import GPTQModel, PlacementConfig
 from gptqmodel.nn_modules.qlinear.tt_blockfloat import TTBlockfloatLinear
 from gptqmodel.utils.backend import BACKEND
 from gptqmodel.utils.tt_blockfloat_quant import (
@@ -121,7 +121,7 @@ def test_reload_does_not_allocate_dense_weights_for_packed_owners(tmp_path, monk
         return swap(shell, bits_per_layer=bits_per_layer, **kwargs)
 
     monkeypatch.setattr(tt_blockfloat, "swap_blockfloat_modules", observe_swap)
-    loaded = GPTQModel.load(str(tmp_path), backend=BACKEND.TT_BLOCKFLOAT, device="cpu")
+    loaded = GPTQModel.load(str(tmp_path), backend=BACKEND.TT_BLOCKFLOAT, placement=PlacementConfig(device="cpu"))
     assert not dense_bytes, f"allocated {sum(dense_bytes)} bytes for packed placeholders"
     restored = loaded.model
     _assert_bias_and_projection(restored, x, RUNTIME_PROJ)

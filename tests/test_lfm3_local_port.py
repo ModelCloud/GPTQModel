@@ -12,7 +12,7 @@ from tokenizers.models import WordLevel
 from torch import nn
 from transformers import AutoModelForCausalLM, Lfm3Config, Lfm3ForCausalLM, PreTrainedTokenizerFast
 
-from gptqmodel import CalibrationConfig, EagerAttn, GPTQModel, RemoteCodeConfig
+from gptqmodel import CalibrationConfig, DtypeConfig, EagerAttn, GPTQModel, PlacementConfig, RemoteCodeConfig
 from gptqmodel.models.definitions.lfm3 import LFM3QModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.native.lfm3.configuration_lfm3 import Lfm3Config as VendoredLfm3Config
@@ -112,8 +112,8 @@ def test_public_native_load_ignores_auto_map_and_converts_gate(tmp_path, monkeyp
     config = load_model_config(tmp_path, trust_remote_code=trust)
     assert type(config) is VendoredLfm3Config
     assert resolve_trust_remote_code(tmp_path, trust_remote_code=trust) is False
-    wrapper = GPTQModel.load(str(tmp_path), remote=RemoteCodeConfig(model=trust, tokenizer=trust), device="cpu",
-                            dtype=torch.float32, attn=EagerAttn())
+    wrapper = GPTQModel.load(str(tmp_path), remote=RemoteCodeConfig(model=trust, tokenizer=trust), placement=PlacementConfig(device="cpu"),
+                            dtypes=DtypeConfig(compute=torch.float32), attn=EagerAttn())
     assert type(wrapper) is LFM3QModel
     assert type(wrapper.model) is VendoredLfm3ForCausalLM
     conv_keys = []
@@ -248,7 +248,7 @@ def test_public_awq_quantizes_every_linear_and_roundtrips(tmp_path, kv_heads, bi
                                                              use_attention_gate=gate_and_sandwich,
                                                              use_sandwich_norm=gate_and_sandwich))
     wrapper = GPTQModel.load(str(tmp_path), quant=AWQConfig(device="cpu", group_size=16, fallback=None),
-                            backend=BACKEND.TORCH, dtype=torch.float16, attn=EagerAttn())
+                            backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16), attn=EagerAttn())
     excluded = {key: value.to(torch.float16).clone() for key, value in reference.state_dict().items()
                 if any(name in key for name in (".g_proj.", ".conv.conv.", "norm.weight"))}
     rows = [torch.tensor([[4, 5, 6, 7, 4, 5, 7, 6, 4]]), torch.tensor([[5, 7, 4, 6, 5, 4, 6, 7, 5]])]
@@ -277,7 +277,7 @@ def test_public_awq_quantizes_every_linear_and_roundtrips(tmp_path, kv_heads, bi
     saved = tmp_path / "quantized"
     wrapper.save(str(saved))
     assert list(saved.glob("*.safetensors")) and not list(saved.glob("*.bin"))
-    loaded = GPTQModel.load(str(saved), backend=BACKEND.TORCH, device="cpu", dtype=torch.float16,
+    loaded = GPTQModel.load(str(saved), backend=BACKEND.TORCH, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float16),
                            attn=EagerAttn())
     with torch.inference_mode():
         torch.testing.assert_close(loaded.model(**calibration[0], use_cache=False).logits,
@@ -308,7 +308,7 @@ def test_gptq_save_declares_definition_excluded_gate_for_plain_hf(tmp_path):
     qcfg = GPTQConfig(device="cpu", bits=4, group_size=16)
     wrapper = GPTQModel.load(
         str(tmp_path), quant=qcfg, backend=BACKEND.TORCH,
-        dtype=torch.float16, attn=EagerAttn(),
+        dtypes=DtypeConfig(compute=torch.float16), attn=EagerAttn(),
     )
     calibration = [
         {"input_ids": torch.tensor([[4, 5, 6, 7, 4, 5]]), "attention_mask": torch.ones(1, 6, dtype=torch.long)}
@@ -401,10 +401,10 @@ def test_public_native_load_failure_then_retry_does_not_execute_checkpoint_code(
     broken = {**state, key: state[key][:1].clone()}
     save_file(broken, checkpoint, metadata={"format": "pt"})
     with pytest.raises(RuntimeError, match="ignore_mismatched_sizes"):
-        GPTQModel.load(str(tmp_path), remote=RemoteCodeConfig(model=True, tokenizer=True), device="cpu", dtype=torch.float32)
+        GPTQModel.load(str(tmp_path), remote=RemoteCodeConfig(model=True, tokenizer=True), placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float32))
     assert not marker.exists()
     save_file(state, checkpoint, metadata={"format": "pt"})
-    retried = GPTQModel.load(str(tmp_path), remote=RemoteCodeConfig(model=True, tokenizer=True), device="cpu", dtype=torch.float32)
+    retried = GPTQModel.load(str(tmp_path), remote=RemoteCodeConfig(model=True, tokenizer=True), placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float32))
     from gptqmodel_torch.checkpoint_keys import native_checkpoint_key_mapping
 
     runtime_state = retried.model.state_dict()

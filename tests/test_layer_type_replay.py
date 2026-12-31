@@ -434,7 +434,7 @@ def test_qwen3_5_moe_quantize_batch_size_two_rebuilds_full_attention_mask(
 
     from transformers import BatchFeature
 
-    from gptqmodel import BACKEND, GPTQModel
+    from gptqmodel import BACKEND, DtypeConfig, GPTQModel
     from gptqmodel.models.local import LocalModelLoader
     from gptqmodel.models.ports.native.auto import NativeForImageTextToText
     from gptqmodel.models.ports.native.qwen3_5_moe.configuration_qwen3_5_moe import (
@@ -535,7 +535,7 @@ def test_qwen3_5_moe_quantize_batch_size_two_rebuilds_full_attention_mask(
                 device=device, bits=4, group_size=32, fallback=None, offload_to_disk=offload_to_disk,
             ),
             backend=BACKEND.TORCH,
-            dtype=torch.float32,
+            dtypes=DtypeConfig(compute=torch.float32),
         )
         assert (model.checkpoint_source is not None) == offload_to_disk
         prepared = model.prepare_dataset(conversations, batch_size=2)

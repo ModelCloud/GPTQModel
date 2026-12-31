@@ -17,7 +17,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 from torch.utils._python_dispatch import TorchDispatchMode
 
-from gptqmodel import CalibrationConfig, GPTQModel
+from gptqmodel import CalibrationConfig, DtypeConfig, GPTQModel, PlacementConfig
 from gptqmodel._quant_methods import (
     REFUSED_HF_QUANT_METHODS,
     SINQ_EXPORT_QUANT_METHOD,
@@ -2724,7 +2724,7 @@ def test_sinq_quantize_save_reload_round_trip(
         offload_to_disk=False,
         device="cpu",
     )
-    model = GPTQModel.load(str(source_dir), quant=qcfg, dtype=torch.bfloat16)
+    model = GPTQModel.load(str(source_dir), quant=qcfg, dtypes=DtypeConfig(compute=torch.bfloat16))
     model.quantize(None)
 
     input_ids = torch.tensor([[1, 3, 5, 7, 9, 11]])
@@ -2749,7 +2749,7 @@ def test_sinq_quantize_save_reload_round_trip(
     sidecar = json.loads((output_dir / "quantize_config.json").read_text())
     assert sidecar["gptqmodel"] == quantization["gptqmodel"]
 
-    reloaded = GPTQModel.load(str(output_dir), dtype=torch.bfloat16, device="cpu")
+    reloaded = GPTQModel.load(str(output_dir), dtypes=DtypeConfig(compute=torch.bfloat16), placement=PlacementConfig(device="cpu"))
     reloaded_modules = {
         name: module
         for name, module in reloaded.model.named_modules()
@@ -2802,7 +2802,7 @@ def test_sinq_quantize_save_reload_round_trip(
     save_file(tensors, malformed_path, metadata=metadata)
     malformed_path.replace(checkpoint_path)
     with pytest.raises(ValueError, match="sinq_scale"):
-        GPTQModel.load(str(output_dir), dtype=torch.bfloat16, device="cpu")
+        GPTQModel.load(str(output_dir), dtypes=DtypeConfig(compute=torch.bfloat16), placement=PlacementConfig(device="cpu"))
 
 
 @pytest.mark.parametrize(
@@ -4517,7 +4517,7 @@ def test_sinq_awq_conv1d_tiny_model_calibrates_and_quantizes(tmp_path, external)
         offload_to_disk=False,
         device="cpu",
     )
-    model = GPTQModel.load(str(tmp_path), quant=qcfg, dtype=torch.float32)
+    model = GPTQModel.load(str(tmp_path), quant=qcfg, dtypes=DtypeConfig(compute=torch.float32))
     name = "transformer.h.0.self_attn.fused_qkv"
     if external:
         model.model.set_submodule(name, source.transformer.h[0].attn.c_attn)
@@ -4636,7 +4636,7 @@ def test_sinq_awq_tiny_model_requires_and_uses_calibration(tmp_path):
         offload_to_disk=False,
         device="cpu",
     )
-    model = GPTQModel.load(str(tmp_path), quant=qcfg, dtype=torch.float32)
+    model = GPTQModel.load(str(tmp_path), quant=qcfg, dtypes=DtypeConfig(compute=torch.float32))
     with pytest.raises(ValueError, match="requires CalibrationConfig.dataset"):
         model.quantize()
 

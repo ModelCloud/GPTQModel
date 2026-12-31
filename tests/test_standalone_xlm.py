@@ -10,6 +10,7 @@ import pcre
 import pytest
 import torch
 
+from gptqmodel_torch import KVCacheConfig, RadixConfig
 from tests.test_llama_local_port import save_tokenizer
 from tests.test_standalone_llama import convert_sharded
 
@@ -62,13 +63,13 @@ def _generation_reference(model, prompt, count, *, language, prefix_langs=None):
 ))])
 @torch.inference_mode()
 def test_xlm_packed_languages_cache_and_mask_generation(xlm_checkpoint, device):
-    from gptqmodel import BACKEND, GPTQModel
+    from gptqmodel import BACKEND, DtypeConfig, GPTQModel, PlacementConfig
     from gptqmodel_torch import load_checkpoint
     from gptqmodel_torch.checkpoint import checkpoint_tensors
 
     source, packed = xlm_checkpoint
     model = load_checkpoint(packed, device=device)
-    ref = GPTQModel.load(str(packed), backend=BACKEND.TORCH, device=device, dtype=torch.float16).model.eval()
+    ref = GPTQModel.load(str(packed), backend=BACKEND.TORCH, placement=PlacementConfig(device=device), dtypes=DtypeConfig(compute=torch.float16)).model.eval()
     src, dst = dict(checkpoint_tensors(source)), dict(checkpoint_tensors(packed))
     assert sum(name.endswith(".qweight") for name in dst) == 12
     for name in ("transformer.position_embeddings.weight", "transformer.lang_embeddings.weight"):
@@ -111,7 +112,7 @@ def test_xlm_packed_languages_cache_and_mask_generation(xlm_checkpoint, device):
                 for name, (seq, lang, dep) in variants.items()}
     if not model.adaptive:
         assert expected["first"] != expected["foreign"]
-    engine = model.continuous_dispatch(page_size=2)
+    engine = model.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=2, attn="gather", radix=RadixConfig()))
     engine.submit("first", prompt, max_new_tokens=3)
     events = engine.step() + engine.step()
     engine.submit("late", variants["late"][0], max_new_tokens=3)

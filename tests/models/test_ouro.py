@@ -31,13 +31,13 @@ class TestOuro(ModelTest):
     def test_ouro_package_owned_native_generate(self):
         """The local port needs neither checkpoint Python nor a remote init hook."""
 
-        from gptqmodel import GPTQModel, RemoteCodeConfig
+        from gptqmodel import GPTQModel, PlacementConfig, RemoteCodeConfig
 
         model = GPTQModel.load(
             self.NATIVE_MODEL_ID,
             quant=None,
             remote=RemoteCodeConfig(model=False, tokenizer=False),
-            device="cuda:0",
+            placement=PlacementConfig(device="cuda:0"),
         )
         try:
             self.assertInference(model)

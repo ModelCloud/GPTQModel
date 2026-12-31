@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 import torch
 
-from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, PlacementConfig
 from gptqmodel.quantization.config import QuantizeConfig, TSGOConfig
 from tests.tiny_tokenizer import write_tiny_tokenizer
 
@@ -60,7 +60,7 @@ def _quantize(model_dir: Path, output_dir: Path, quant_config, calibration):
         str(model_dir),
         quant=quant_config,
         backend=BACKEND.TORCH,
-        dtype=torch.bfloat16,
+        dtypes=DtypeConfig(compute=torch.bfloat16),
     )
     model.quantize(
         CalibrationConfig(dataset=calibration, batch_size=1, min_length=1),
@@ -134,7 +134,7 @@ def test_tsgo_model_quantize_save_reload_and_drift(tmp_path: Path):
     assert meta["stage1"] is True and meta["stage2"] is True
 
     reloaded = GPTQModel.load(
-        str(tsgo_dir), backend=BACKEND.TORCH, device="cpu", dtype=torch.bfloat16
+        str(tsgo_dir), backend=BACKEND.TORCH, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.bfloat16)
     )
     assert isinstance(reloaded.quantize_config, TSGOConfig)
     assert reloaded.quantize_config.beta_steps == 11
@@ -222,7 +222,7 @@ def test_tsgo_literal_mode_roundtrip(tmp_path: Path):
     assert torch.isfinite(logits).all()
     del model
     reloaded = GPTQModel.load(
-        str(output), backend=BACKEND.TORCH, device="cpu", dtype=torch.bfloat16
+        str(output), backend=BACKEND.TORCH, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.bfloat16)
     )
     assert reloaded.quantize_config.literal is True
     assert "lm_head.qweight" in _packed(output)

@@ -266,7 +266,7 @@ def test_forward_cache_generation_and_two_dense_safetensors_cycles(tmp_path, dty
 @pytest.mark.parametrize("trust", [False, True])
 @pytest.mark.parametrize("bypass", [None, "0", "1"])
 def test_public_hostile_maps_processor_and_repaired_checkpoint_retry(tmp_path, monkeypatch, trust, bypass):
-    from gptqmodel import GPTQModel, RemoteCodeConfig
+    from gptqmodel import DtypeConfig, GPTQModel, PlacementConfig, RemoteCodeConfig
 
     model = _model()
     model.save(tmp_path)
@@ -291,9 +291,9 @@ def test_public_hostile_maps_processor_and_repaired_checkpoint_retry(tmp_path, m
     original = checkpoint.read_bytes()
     checkpoint.write_bytes(b"broken safetensors")
     with pytest.raises(Exception, match="[Hh]eader|[Ss]afetensor|deserializ"):
-        GPTQModel.load(str(tmp_path), remote=RemoteCodeConfig(model=trust, tokenizer=trust), device="cpu", dtype=torch.float32)
+        GPTQModel.load(str(tmp_path), remote=RemoteCodeConfig(model=trust, tokenizer=trust), placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float32))
     checkpoint.write_bytes(original)
-    loaded = GPTQModel.load(str(tmp_path), remote=RemoteCodeConfig(model=trust, tokenizer=trust), device="cpu", dtype=torch.float32)
+    loaded = GPTQModel.load(str(tmp_path), remote=RemoteCodeConfig(model=trust, tokenizer=trust), placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float32))
     assert type(loaded) is Ovis2_5QModel and type(loaded.model) is Ovis2_5
     assert type(loaded.processor) is Ovis2_5Processor
     assert loaded.model.text_tokenizer is loaded.tokenizer.tokenizer is loaded.processor.tokenizer
@@ -419,7 +419,7 @@ def test_budgeted_thinking_matches_source_two_native_generation_stages(tmp_path)
 
 @pytest.mark.parametrize("media", [False, True])
 def test_saved_generation_policy_reaches_native_decoder_and_two_reloads(tmp_path, media):
-    from gptqmodel import GPTQModel
+    from gptqmodel import DtypeConfig, GPTQModel, PlacementConfig
 
     transformers = pytest.importorskip("transformers")
     model = _model()
@@ -471,14 +471,14 @@ def test_saved_generation_policy_reaches_native_decoder_and_two_reloads(tmp_path
             directory = tmp_path / str(cycle)
             model.save(directory)
             _assets(directory)
-            model = (GPTQModel.load(str(directory), device="cpu", dtype=torch.float32).model
+            model = (GPTQModel.load(str(directory), placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float32)).model
                      if cycle == 0 else Ovis2_5.load(directory)).eval()
 
 
 @pytest.mark.parametrize("kv,bias", [(4, False), (2, True), (1, False)])
 @pytest.mark.parametrize("offload", [False, True])
 def test_public_image_awq_capture_all_linears_and_two_exact_roundtrips(tmp_path, kv, bias, offload, monkeypatch):
-    from gptqmodel import BACKEND, GPTQModel
+    from gptqmodel import BACKEND, DtypeConfig, GPTQModel, PlacementConfig
     from gptqmodel.looper import awq_processor
     from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
     from gptqmodel.quantization.config import AWQConfig
@@ -492,7 +492,7 @@ def test_public_image_awq_capture_all_linears_and_two_exact_roundtrips(tmp_path,
     dense = {k: v.clone() for k, v in model.state_dict().items() if k not in quantized_weights}
     wrapper = GPTQModel.load(str(tmp_path), quant=AWQConfig(
         device="cpu", group_size=16, fallback=None, offload_to_disk=offload,
-        offload_to_disk_path=str(tmp_path / "offload")), backend=BACKEND.TORCH, dtype=torch.float16)
+        offload_to_disk_path=str(tmp_path / "offload")), backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16))
     image = Image.fromarray(np.arange(192, dtype=np.uint8).reshape(8, 8, 3))
     calibration = [[{"role": "user", "content": [{"type": "image", "image": image},
                                                   {"type": "text", "text": "4 5 6 7 8 9 10 11"}]}] for _ in range(2)]
@@ -552,7 +552,7 @@ def test_public_image_awq_capture_all_linears_and_two_exact_roundtrips(tmp_path,
     for iteration in range(2):
         destination = tmp_path / f"quantized-{iteration}"
         wrapper.save(str(destination))
-        wrapper = GPTQModel.load(str(destination), backend=BACKEND.TORCH, device="cpu", dtype=torch.float16)
+        wrapper = GPTQModel.load(str(destination), backend=BACKEND.TORCH, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float16))
         assert list(destination.glob("*.safetensors")) and not list(destination.glob("*.bin"))
         assert sum(isinstance(m, AwqTorchLinear) for m in wrapper.model.modules()) == 14
         assert wrapper.model.text_tokenizer is wrapper.processor.tokenizer

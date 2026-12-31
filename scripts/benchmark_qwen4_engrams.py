@@ -11,7 +11,7 @@ import time
 import torch
 from torch.nn import functional as F
 
-from gptqmodel import EngramConfig, GPTQModel
+from gptqmodel import DtypeConfig, EngramConfig, GPTQModel, PlacementConfig
 
 
 TEXTS = (
@@ -28,7 +28,7 @@ TEXTS = (
 
 @torch.inference_mode()
 def benchmark(checkpoint, bits, device, decode_steps):
-    wrapper = GPTQModel.load(checkpoint, device=device, dtype=torch.bfloat16,
+    wrapper = GPTQModel.load(checkpoint, placement=PlacementConfig(device=device), dtypes=DtypeConfig.from_compute(torch.bfloat16),
                              engram=EngramConfig(bits=bits) if bits else None)
     model = wrapper.model.eval()
     tokenizer = wrapper.tokenizer

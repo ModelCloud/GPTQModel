@@ -7,7 +7,16 @@ import pytest
 import torch
 from PIL import Image
 
-from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, DtypeConfig, GPTQConfig, GPTQModel, HubConfig
+from gptqmodel import (
+    BACKEND,
+    AWQConfig,
+    CalibrationConfig,
+    DtypeConfig,
+    GPTQConfig,
+    GPTQModel,
+    HubConfig,
+    PlacementConfig,
+)
 from gptqmodel.models.definitions.lightglue import LightGlueQModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.lightglue.configuration import LightGlueConfig
@@ -83,7 +92,7 @@ def test_packed_pair(tmp_path, method):
     wrapped.save(target)
     with safe_open(target / "model.safetensors", framework="pt", device="cpu") as f:
         assert sum(name.endswith(".qweight") for name in f.keys()) == 24
-    loaded = GPTQModel.load(target, device="cpu", **options)
+    loaded = GPTQModel.load(target, placement=PlacementConfig(device="cpu"), **options)
     with torch.no_grad():
         actual = loaded.model(pixels)
         assert actual.matches.numel() > 0

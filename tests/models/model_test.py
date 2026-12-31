@@ -121,9 +121,11 @@ from gptqmodel import (  # noqa: E402
     BACKEND,
     DEBUG_ON,
     CalibrationConfig,
+    DtypeConfig,
     EagerAttn,
     Flash2Attn,
     GPTQModel,
+    PlacementConfig,
     RemoteCodeConfig,
     ShardConfig,
     SinkTokenPolicy,
@@ -1862,12 +1864,12 @@ class ModelTest(unittest.TestCase):
             # below the continuous-batching cache budget used during
             # evaluation, so keep small models on one device end to end.
             quantize_config.compute_device_filter = _first_cuda_device_filter
-        load_kwargs = dict(remote=RemoteCodeConfig(model=trust_remote_code, tokenizer=trust_remote_code), dtype=dtype, **args)
+        load_kwargs = dict(remote=RemoteCodeConfig(model=trust_remote_code, tokenizer=trust_remote_code), dtypes=DtypeConfig.from_compute(dtype), **args)
         if "placement" not in load_kwargs and "device" not in load_kwargs:
             if self.LOAD_BACKEND == torch_fused_backend:
-                load_kwargs["placement"] = "cpu"
+                load_kwargs["placement"] = PlacementConfig(plan="cpu")
             else:
-                load_kwargs["placement"] = "cuda:0" if pin_single_gpu else "accel"
+                load_kwargs["placement"] = PlacementConfig(plan="cuda:0" if pin_single_gpu else "accel")
         # A pre-quantized checkpoint carries its own quantization settings and
         # rejects a caller config by design. Probe the checkpoint metadata
         # before loading so ``quantize_config`` is never passed for it; the
@@ -2074,12 +2076,12 @@ class ModelTest(unittest.TestCase):
         explicit_device = "device" in load_kwargs
         inserted_placement = False
         if "placement" not in load_kwargs and not explicit_device:
-            load_kwargs["placement"] = default_placement
+            load_kwargs['placement'] = PlacementConfig(plan=default_placement)
             inserted_placement = True
 
         # Post-quant CI runs may expose multiple GPUs; pin loading to the first one to avoid spread-out auto maps.
         if (
-            (inserted_placement or load_kwargs.get("placement") == "accel")
+            (inserted_placement or load_kwargs.get("placement") == PlacementConfig(plan="accel"))
             and not explicit_device
             and active_backend != torch_fused_backend
             and torch.cuda.is_available()
@@ -2093,7 +2095,7 @@ class ModelTest(unittest.TestCase):
 
             if multi_device:
                 if self.EVAL_SINGLE_GPU:
-                    load_kwargs["placement"] = "cuda:0"
+                    load_kwargs['placement'] = PlacementConfig(plan='cuda:0')
 
         model = GPTQModel.load(
             src,

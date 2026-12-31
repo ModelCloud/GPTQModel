@@ -9,6 +9,7 @@ from copy import deepcopy
 import pytest
 import torch
 
+from gptqmodel_torch import KVCacheConfig, RadixConfig
 from tests.test_internvl_chat_local_port import tiny_config
 from tests.test_standalone_llama import _worker
 
@@ -148,7 +149,7 @@ def test_internvl_chat_packed_media(legacy_internvl, format_, device):
         {"pixel_values": media[0], "image_flags": flags, "img_context_token_id": 45},
         {"visual_features": flat_features, "img_context_token_id": 45},
     )
-    dispatcher = model.continuous_dispatch(page_size=2)
+    dispatcher = model.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=2, attn="gather", radix=RadixConfig()))
     calls = []
     hook = model.vision_model.register_forward_hook(lambda *_: calls.append(True))
     observed = [[], []]

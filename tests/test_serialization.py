@@ -17,7 +17,7 @@ import unittest  # noqa: E402
 
 import torch  # noqa: E402
 
-from gptqmodel import BACKEND, GPTQModel  # noqa: E402
+from gptqmodel import BACKEND, GPTQModel, PlacementConfig  # noqa: E402
 from gptqmodel.quantization import (  # noqa: E402
     FORMAT,
     FORMAT_FIELD_CHECKPOINT,
@@ -42,19 +42,19 @@ class TestSerialization(unittest.TestCase):
     def test_marlin_local_serialization(self):
         if not requires_nvidia_cuda():
             self.skipTest("Marlin has no ROCm kernel")
-        model = GPTQModel.load(self.MODEL_ID, device="cuda:0", backend=BACKEND.MARLIN)
+        model = GPTQModel.load(self.MODEL_ID, placement=PlacementConfig(device="cuda:0"), backend=BACKEND.MARLIN)
 
         with tempfile.TemporaryDirectory() as tmpdir:
             model.save(tmpdir)
 
             self.assertTrue(os.path.isfile(os.path.join(tmpdir, "model.safetensors")))
 
-            model = GPTQModel.load(tmpdir, device="cuda:0", backend=BACKEND.MARLIN)
+            model = GPTQModel.load(tmpdir, placement=PlacementConfig(device="cuda:0"), backend=BACKEND.MARLIN)
 
     def test_save_keeps_live_model_inference(self):
         if not requires_nvidia_cuda():
             self.skipTest("Marlin has no ROCm kernel")
-        model = GPTQModel.load(self.MODEL_ID, device="cuda:0", backend=BACKEND.MARLIN)
+        model = GPTQModel.load(self.MODEL_ID, placement=PlacementConfig(device="cuda:0"), backend=BACKEND.MARLIN)
         input_ids = torch.tensor([[1, 2, 3, 4, 5]], device="cuda:0")
 
         with torch.no_grad():
@@ -74,11 +74,11 @@ class TestSerialization(unittest.TestCase):
     def test_gptq_v1_to_v2_runtime_convert(self):
         if not requires_nvidia_cuda():
             self.skipTest("ExLlamaV2 GPTQ is CUDA-only")
-        model = GPTQModel.load(self.MODEL_ID, device="cuda:0", backend=BACKEND.EXLLAMA_V2)
+        model = GPTQModel.load(self.MODEL_ID, placement=PlacementConfig(device="cuda:0"), backend=BACKEND.EXLLAMA_V2)
         self.assertEqual(model.quantize_config.runtime_format, FORMAT.GPTQ_V2)
 
     def test_gptq_v1_serialization(self):
-        model = GPTQModel.load(self.MODEL_ID, device="cpu")
+        model = GPTQModel.load(self.MODEL_ID, placement=PlacementConfig(device="cpu"))
         model.quantize_config.format = FORMAT.GPTQ
 
         with tempfile.TemporaryDirectory() as tmpdir:

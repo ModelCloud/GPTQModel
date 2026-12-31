@@ -19,6 +19,7 @@ from models.model_test import ModelTest  # noqa: E402
 from gptqmodel import (  # noqa: E402
     BACKEND,
     GPTQModel,
+    PlacementConfig,
     Tokenizer,  # noqa: E402
 )
 from gptqmodel.nn_modules.qlinear import bitblas as bitblas_module  # noqa: E402
@@ -37,7 +38,7 @@ class TestQ4BitBLAS(unittest.TestCase):
     def setUpClass(cls):
         """Load one small BitBLAS-backed fixture for both coverage checks."""
         cls.model_id = "/monster/data/model/opt-125M-autoround-lm_head-false-symTrue"
-        cls.model_q = GPTQModel.load(cls.model_id, device="cuda:0", backend=BACKEND.BITBLAS)
+        cls.model_q = GPTQModel.load(cls.model_id, placement=PlacementConfig(device="cuda:0"), backend=BACKEND.BITBLAS)
         cls.tokenizer = Tokenizer.load(src=cls.model_id)
 
     def test_generation(self):

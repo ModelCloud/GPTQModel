@@ -7,7 +7,7 @@ from torch import nn
 from torch.nn import functional as F
 
 from .dimensions import StandaloneConfigBoundary
-from .dispatch import DEFAULT_PREFIX_STATE_BYTES, ContinuousBatcher, ContinuousDispatch
+from .dispatch import ContinuousBatcher, ContinuousDispatch
 from .llama import _positive_float, _positive_int, _RMSNorm, packed_group_size, packed_linear
 from .nn import rms_norm
 from .norm import pre_norm_residual, scan_precision
@@ -215,7 +215,7 @@ class StandaloneMamba(nn.Module, metaclass=StandaloneConfigBoundary):
         return DecoderOutput(self.lm_head(hidden).float(), cache)
 
     def continuous_dispatch(
-        self, *, page_size=16, max_batch_size=8, max_prefix_pages=256, max_prefix_state_bytes=DEFAULT_PREFIX_STATE_BYTES,
+        self, *, max_batch_size=8, kv=None,
     ):
         weight = self.backbone.embeddings.weight
         return ContinuousDispatch(
@@ -225,10 +225,8 @@ class StandaloneMamba(nn.Module, metaclass=StandaloneConfigBoundary):
             vocab_size=self.config["vocab"],
             layer_count=len(self.backbone.layers),
             model_masks=True,
-            page_size=page_size,
+            kv=kv,
             max_batch_size=max_batch_size,
-            max_prefix_pages=max_prefix_pages,
-            max_prefix_state_bytes=max_prefix_state_bytes,
         )
 
     def continuous_batcher(self, **kwargs):

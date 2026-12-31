@@ -156,7 +156,7 @@ def tiny_exl3_checkpoint(tmp_path_factory):
 
     from transformers import LlamaConfig, LlamaForCausalLM
 
-    from gptqmodel import CalibrationConfig, GPTQModel
+    from gptqmodel import CalibrationConfig, DtypeConfig, GPTQModel
     from gptqmodel.quantization import AutoDtypeCast
     from gptqmodel.quantization.config import EXL3Config
     from tests.tiny_remote_models import build_wordlevel_tokenizer
@@ -197,7 +197,7 @@ def tiny_exl3_checkpoint(tmp_path_factory):
             offload_to_disk=False,
             auto_dtype_cast=AutoDtypeCast.OFF,
         ),
-        dtype=torch.float16,
+        dtypes=DtypeConfig(compute=torch.float16),
     )
     model.quantize(CalibrationConfig(dataset=calibration, batch_size=2, min_length=1))
     checkpoint = native.parent / "exl3"
@@ -215,14 +215,14 @@ def test_second_loaded_model_forwards_in_grad_mode_after_inference_warmup(
 ):
     """The issue's repro at the public API: new model B after model A's generate."""
 
-    from gptqmodel import BACKEND, GPTQModel
+    from gptqmodel import BACKEND, DtypeConfig, GPTQModel, PlacementConfig
 
     ids = torch.tensor([[11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22]], device="cuda:0")
     model_a = GPTQModel.load(
         tiny_exl3_checkpoint,
         backend=BACKEND.EXL3_TORCH,
-        dtype=torch.float16,
-        device="cuda:0",
+        dtypes=DtypeConfig(compute=torch.float16),
+        placement=PlacementConfig(device="cuda:0"),
     )
     with torch.inference_mode():
         loss_a = model_a.model(ids, labels=ids).loss
@@ -232,8 +232,8 @@ def test_second_loaded_model_forwards_in_grad_mode_after_inference_warmup(
     model_b = GPTQModel.load(
         tiny_exl3_checkpoint,
         backend=BACKEND.EXL3_TORCH,
-        dtype=torch.float16,
-        device="cuda:0",
+        dtypes=DtypeConfig(compute=torch.float16),
+        placement=PlacementConfig(device="cuda:0"),
     )
     loss_b = model_b.model(ids, labels=ids).loss
     assert torch.isfinite(loss_b)

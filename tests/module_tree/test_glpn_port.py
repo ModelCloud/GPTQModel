@@ -9,7 +9,17 @@ import pytest
 import torch
 from PIL import Image
 
-from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, DtypeConfig, GPTQConfig, GPTQModel, HubConfig, SDPAttn
+from gptqmodel import (
+    BACKEND,
+    AWQConfig,
+    CalibrationConfig,
+    DtypeConfig,
+    GPTQConfig,
+    GPTQModel,
+    HubConfig,
+    PlacementConfig,
+    SDPAttn,
+)
 from gptqmodel.models.definitions.glpn import GLPNQModel, glpn_definition
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.glpn.checkpoint import checkpoint_key
@@ -120,7 +130,7 @@ def test_glpn_native_and_packed(tmp_path, method, features):
         retained = "encoder.stages.3.norm.weight" if features else "depth_head.0.weight"
         for name in ("encoder.stages.3.layers.0.mlp.depthwise.weight", retained):
             torch.testing.assert_close(checkpoint.get_tensor(name), model.state_dict()[name].bfloat16(), atol=0, rtol=0)
-    loaded = GPTQModel.load(packed, device="cpu", hub=HubConfig(offline=True), **options)
+    loaded = GPTQModel.load(packed, placement=PlacementConfig(device="cpu"), hub=HubConfig(offline=True), **options)
     batch = loaded.processor(Image.new("RGB", (74, 45), "orange")).to(dtype=torch.bfloat16)
     with torch.inference_mode():
         if features:

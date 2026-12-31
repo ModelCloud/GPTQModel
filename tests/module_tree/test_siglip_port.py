@@ -7,7 +7,17 @@ from pathlib import Path
 import pytest
 import torch
 
-from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, DtypeConfig, EagerAttn, GPTQConfig, GPTQModel, HubConfig
+from gptqmodel import (
+    BACKEND,
+    AWQConfig,
+    CalibrationConfig,
+    DtypeConfig,
+    EagerAttn,
+    GPTQConfig,
+    GPTQModel,
+    HubConfig,
+    PlacementConfig,
+)
 from gptqmodel.models.definitions.siglip import checkpoint_key
 from gptqmodel.models.ports.native.siglip.configuration_siglip import SiglipConfig
 from gptqmodel.models.ports.native.siglip.modeling_siglip import SiglipModel
@@ -67,7 +77,7 @@ def test_siglip_packed_reload(tmp_path, recipe):
         for key, weight in dense.state_dict().items():
             if key.rpartition(".")[0] not in paths:
                 torch.testing.assert_close(tensors.get_tensor(key), weight, rtol=0, atol=0)
-    packed = GPTQModel.load(target, device="cpu", **options)
+    packed = GPTQModel.load(target, placement=PlacementConfig(device="cpu"), **options)
     with torch.inference_mode():
         inputs = packed.processor(images=images[-1], text=["hello", "world"], padding="max_length", return_tensors="pt")
         assert inputs.input_ids.shape == (2, 8)

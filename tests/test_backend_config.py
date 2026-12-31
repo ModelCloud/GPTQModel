@@ -10,7 +10,7 @@ import pytest
 import torch
 
 import gptqmodel.backend as configs
-from gptqmodel import GPTQModel, MarlinConfig, SDPAttn
+from gptqmodel import DtypeConfig, GPTQModel, MarlinConfig, SDPAttn
 from gptqmodel.backend import BACKEND, BackendConfig, RuntimeConfig, TorchConfig
 from gptqmodel.models._const import DEVICE, PLATFORM
 from gptqmodel.models.base import resolve_pack_backend
@@ -104,7 +104,7 @@ def test_shared_runtime_and_backend_options_are_composed_without_global_mutation
 
 
 def test_conflicting_policies_fail_before_checkpoint_access():
-    with pytest.raises(ValueError, match="cpu_workers"):
+    with pytest.raises(TypeError, match="kernel="):
         GPTQModel.load("does-not-exist", runtime=RuntimeConfig(cpu_workers=2), kernel=KernelConfig(cpu_workers=3))
 
 
@@ -276,7 +276,7 @@ def test_quantize_falls_back_from_an_inherited_auto_trainable_backend(tmp_path):
         LlamaForCausalLM(config).save_pretrained(tmp_path)
     write_tiny_tokenizer(tmp_path, vocab_size=config.vocab_size)
     qcfg = qconfig.QQQConfig(bits=4, group_size=128, device="cpu", offload_to_disk=False)
-    model = GPTQModel.load(str(tmp_path), quant=qcfg, backend=BACKEND.AUTO_TRAINABLE, dtype=torch.float16)
+    model = GPTQModel.load(str(tmp_path), quant=qcfg, backend=BACKEND.AUTO_TRAINABLE, dtypes=DtypeConfig(compute=torch.float16))
     calibration = CalibrationConfig(
         dataset=[{"input_ids": list(range(start, start + 24))} for start in (4, 23, 49)],
         min_length=1,
@@ -517,3 +517,13 @@ def test_awq_native_options_are_passed_to_the_op_without_global_lookup(monkeypat
     configure_kernel(KernelConfig(fp32_accum=True, awq_fused_splitk_reduce=True))
     gemm_awq._awq_cuda_gemm_forward(None, None, None, None, 8, kernel=policy)
     assert captured[0][-2:] == (False, False)
+
+
+def test_load_rejects_competing_quantization_controls():
+    quant = QuantizeConfig(runtime=RuntimeConfig(cpu_pack_workers=2), kernel=KernelConfig(cpu_workers=3))
+    with pytest.raises(ValueError, match="Conflicting runtime"):
+        GPTQModel.load("unused", quant=quant, runtime=RuntimeConfig(cpu_pack_workers=4))
+    with pytest.raises(TypeError, match="kernel="):
+        GPTQModel.load("unused", quant=quant, kernel=KernelConfig(cpu_workers=4))
+    assert quant.runtime.cpu_pack_workers == 2
+    assert quant.kernel.cpu_workers == 3

@@ -13,7 +13,7 @@ import unittest  # noqa: E402
 
 from logbar import LogBar
 
-from gptqmodel import GPTQModel  # noqa: E402
+from gptqmodel import GPTQModel, PlacementConfig  # noqa: E402
 
 
 logger = LogBar.shared()
@@ -41,7 +41,7 @@ class BenchmarkTest(unittest.TestCase):
     def benchmark(self, backend, device, tokens_per_second: int, warmup_iter: int = 1):
         model = GPTQModel.load(
             self.MODEL_id,
-            device=device,
+            placement=PlacementConfig(device=device),
             backend=backend,
             use_cache=False,
         )

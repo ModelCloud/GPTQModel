@@ -13,7 +13,7 @@ from transformers.models.qwen3_moe.modeling_qwen3_moe import (
     Qwen3MoeForCausalLM,
 )
 
-from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, QuantizeConfig
+from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, PlacementConfig, QuantizeConfig
 from gptqmodel.quantization.config import ExpertsRoutingOverride, MoEConfig, RTNConfig
 from gptqmodel.utils import offload as offload_utils
 
@@ -170,7 +170,7 @@ def test_checkpoint_load_keeps_open_mappings_bounded(tmp_path):
         pytest.skip("hard RLIMIT_NOFILE is already below the test bound")
     resource.setrlimit(resource.RLIMIT_NOFILE, (256, original_hard))
     try:
-        loaded = GPTQModel.load(str(saved), device="cpu", backend=BACKEND.TORCH)
+        loaded = GPTQModel.load(str(saved), placement=PlacementConfig(device="cpu"), backend=BACKEND.TORCH)
     finally:
         resource.setrlimit(resource.RLIMIT_NOFILE, (original_soft, original_hard))
 

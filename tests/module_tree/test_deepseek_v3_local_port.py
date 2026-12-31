@@ -188,7 +188,7 @@ def test_public_awq_scale_search_quantizes_mla_and_moe_and_folds_norms(tmp_path)
     from tokenizers.models import WordLevel
     from transformers import PreTrainedTokenizerFast
 
-    from gptqmodel import BACKEND, GPTQModel
+    from gptqmodel import BACKEND, DtypeConfig, GPTQModel
 
     reference, marker = write_checkpoint(tmp_path, tiny_payload(
         "deepseek_v3", 16, hidden_size=32, intermediate_size=32, moe_intermediate_size=16,
@@ -200,7 +200,7 @@ def test_public_awq_scale_search_quantizes_mla_and_moe_and_folds_norms(tmp_path)
     ).save_pretrained(tmp_path)
     wrapper = GPTQModel.load(
         str(tmp_path), quant=AWQConfig(device="cpu", group_size=16, fallback=None),
-        backend=BACKEND.TORCH, dtype=torch.float16,
+        backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16),
     )
     norms = {key: value.half() for key, value in reference.state_dict().items() if key.endswith("layernorm.weight")}
     ids = torch.tensor([[1, 4, 5, 6, 7, 8, 9, 10, 11, 12]])

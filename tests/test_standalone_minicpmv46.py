@@ -8,6 +8,8 @@ import torch
 from datashoal import SafeTensors
 from test_standalone_qwen2_5_omni import _dequantize
 
+from gptqmodel_torch import KVCacheConfig, RadixConfig
+
 
 @pytest.fixture(scope="module")
 def minicpmv46_source(tmp_path_factory):
@@ -94,6 +96,6 @@ def test_packed_minicpmv46_prepared_image_and_video(minicpmv46_source, fmt, devi
         want = oracle(append, cache=expected.cache, use_cache=True).logits
         have = model(append, cache=actual.cache, use_cache=True).logits
         torch.testing.assert_close(have, want, atol=5e-5, rtol=3e-4)
-        queue = model.continuous_dispatch(page_size=2, max_batch_size=1)
+        queue = model.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=2, attn="gather", radix=RadixConfig()), max_batch_size=1)
         queue.submit("media", prompt, max_new_tokens=1, processor_inputs=media)
         assert queue.step() == [("media", int(actual.logits[0, -1].argmax()), True)]

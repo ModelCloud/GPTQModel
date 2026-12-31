@@ -39,7 +39,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import torch
 
-from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, PlacementConfig
 from gptqmodel.measure import (
     KLDConfig,
     MeasureConfig,
@@ -340,7 +340,7 @@ def _run_config(name: str, dense, tokenizer, calib_ids, eval_ids, args) -> Dict[
     model = GPTQModel.load(
         args.model,
         quant=qcfg,
-        dtype=torch.float16,
+        dtypes=DtypeConfig.from_compute(torch.float16),
     )
     load_seconds = time.perf_counter() - started
     started = time.perf_counter()
@@ -370,7 +370,7 @@ def _run_config(name: str, dense, tokenizer, calib_ids, eval_ids, args) -> Dict[
         del model
         gc.collect()
         torch.cuda.empty_cache()
-        model = GPTQModel.load(saved, device=args.device, dtype=torch.float16)
+        model = GPTQModel.load(saved, placement=PlacementConfig(device=args.device), dtypes=DtypeConfig.from_compute(torch.float16))
 
         started = time.perf_counter()
         metrics = _measure(model, dense.model, eval_ids, args)
@@ -481,7 +481,7 @@ def main() -> None:
         flush=True,
     )
 
-    dense = GPTQModel.load(args.model, device=args.device, dtype=torch.float16)
+    dense = GPTQModel.load(args.model, placement=PlacementConfig(device=args.device), dtypes=DtypeConfig.from_compute(torch.float16))
     baseline = _measure(dense, dense.model, eval_ids, args)
     baseline_generations = []
     for prompt in PROMPTS:

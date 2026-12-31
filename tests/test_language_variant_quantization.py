@@ -9,7 +9,7 @@ from test_language_variants_local_port import VARIANTS, tiny_config
 from test_llama_local_port import save_tokenizer
 from transformers import AutoModelForCausalLM
 
-from gptqmodel import BACKEND, CalibrationConfig, EagerAttn, GPTQModel
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, EagerAttn, GPTQModel, PlacementConfig
 from gptqmodel.models.auto import MODEL_MAP
 from gptqmodel.models.loader import _convert_model_with_defuser
 from gptqmodel.nn_modules.qlinear import BaseQuantLinear
@@ -79,7 +79,7 @@ def test_release_layout_public_quantize_pack_reload(family, recipe, tmp_path):
         device="cpu", bits=4, group_size=16, offload_to_disk=True, offload_to_disk_path=str(tmp_path / "offload")
     )
     wrapper = GPTQModel.load(
-        str(src), quant=qcfg, backend=BACKEND.TORCH, dtype=torch.float16, attn=EagerAttn()
+        str(src), quant=qcfg, backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16), attn=EagerAttn()
     )
     assert type(wrapper) is MODEL_MAP[family]
     # Resolve every split against the disk-backed checkpoint before packing.
@@ -110,7 +110,7 @@ def test_release_layout_public_quantize_pack_reload(family, recipe, tmp_path):
     out = tmp_path / "packed"
     wrapper.save(str(out))
     restored = GPTQModel.load(
-        str(out), backend=BACKEND.TORCH, device="cpu", dtype=torch.float16, attn=EagerAttn()
+        str(out), backend=BACKEND.TORCH, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float16), attn=EagerAttn()
     )
     with torch.no_grad():
         after = restored.model(ids, use_cache=False).logits
@@ -130,7 +130,7 @@ def test_release_layout_direct_cpu_load(family, tmp_path):
         str(tmp_path),
         quant=GPTQConfig(device="cpu", group_size=16, offload_to_disk=False),
         backend=BACKEND.TORCH,
-        dtype=torch.float32,
+        dtypes=DtypeConfig(compute=torch.float32),
         attn=EagerAttn(),
     )
     assert wrapper.checkpoint_source is None

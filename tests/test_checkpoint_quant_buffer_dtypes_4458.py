@@ -26,7 +26,7 @@ from safetensors.torch import load_file, save_file
 from tokenizers import Tokenizer, models, pre_tokenizers, trainers
 from transformers import LlamaConfig, LlamaForCausalLM, PreTrainedTokenizerFast
 
-from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
+from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, PlacementConfig
 from gptqmodel.utils.model import load_weights
 from gptqmodel.weight_loader import Placement
 
@@ -412,7 +412,7 @@ def qqq_checkpoint(tmp_path_factory):
 
 
 def test_qqq_reload_keeps_exact_scales_under_bf16(qqq_checkpoint):
-    loaded = GPTQModel.load(str(qqq_checkpoint), backend=BACKEND.TORCH, device="cpu")
+    loaded = GPTQModel.load(str(qqq_checkpoint), backend=BACKEND.TORCH, placement=PlacementConfig(device="cpu"))
     buffers = dict(loaded.model.named_buffers())
     checked = 0
     with safe_open(str(qqq_checkpoint / "model.safetensors"), framework="pt") as handle:
@@ -442,7 +442,7 @@ def test_resave_skips_checkpoint_tensors_without_a_module(tmp_path, qqq_checkpoi
     state[orphan] = torch.arange(16, dtype=torch.float32)
     save_file(state, str(shard), metadata={"format": "pt"})
 
-    loaded = GPTQModel.load(str(checkpoint), backend=BACKEND.TORCH, device="cpu")
+    loaded = GPTQModel.load(str(checkpoint), backend=BACKEND.TORCH, placement=PlacementConfig(device="cpu"))
     resaved = tmp_path / "resaved"
     loaded.save(str(resaved))
 

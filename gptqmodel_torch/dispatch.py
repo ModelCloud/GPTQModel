@@ -614,27 +614,23 @@ class ContinuousDispatch:
         full_prefill=False,
         exact_text_prefill=False,
         prompt_only_prefix=False,
-        page_size=16,
         max_batch_size=8,
-        max_prefix_pages=256,
-        max_prefix_state_bytes=DEFAULT_PREFIX_STATE_BYTES,
         max_prefix_position=None,
         sliding_window=None,
         layer_windows=None,
         kv: KVCacheConfig | None = None,
     ):
-        if kv is not None:
-            if not isinstance(kv, KVCacheConfig):
-                raise TypeError("kv must be a KVCacheConfig")
-            if kv.backend != "paged":
-                raise ValueError("Continuous dispatch requires backend='paged'")
-            if (page_size, max_prefix_pages, max_prefix_state_bytes) != (16, 256, DEFAULT_PREFIX_STATE_BYTES):
-                raise ValueError("Set page and prefix limits in kv only")
-            page_size = kv.tokens_per_page
-            max_prefix_pages = kv.radix.max_pages if kv.radix else 0
-            max_prefix_state_bytes = kv.radix.max_state_bytes if kv.radix else 0
-        if page_size < 1 or max_batch_size < 1 or max_prefix_pages < 0:
-            raise ValueError("invalid page size, batch size or prefix cache capacity")
+        if kv is None:
+            kv = KVCacheConfig(backend="paged", radix=RadixConfig(), attn="gather")
+        if not isinstance(kv, KVCacheConfig):
+            raise TypeError("kv must be a KVCacheConfig")
+        if kv.backend != "paged":
+            raise ValueError("Continuous dispatch requires a paged KV policy")
+        page_size = kv.tokens_per_page
+        max_prefix_pages = kv.radix.max_pages if kv.radix else 0
+        max_prefix_state_bytes = kv.radix.max_state_bytes if kv.radix else 0
+        if max_batch_size < 1:
+            raise ValueError("invalid batch size")
         if max_prefix_position is not None and (type(max_prefix_position) is not int or max_prefix_position < 0):
             raise ValueError("max_prefix_position must be a nonnegative integer")
         if sliding_window is not None and (type(sliding_window) is not int or sliding_window < 1):
@@ -678,10 +674,7 @@ class ContinuousDispatch:
         self.max_batch_size = max_batch_size
         self.max_prefix_pages = max_prefix_pages
         self.max_prefix_position = max_prefix_position
-        self.kv_config = kv or KVCacheConfig(
-            backend="paged", tokens_per_page=page_size, attn="gather",
-            radix=RadixConfig(max_pages=max_prefix_pages, max_state_bytes=max_prefix_state_bytes),
-        )
+        self.kv_config = kv
         self._codec = None
         if self.kv_config.quant is not None:
             if self.full_prefill or replay_prefix or requires_source or sliding_window or self.layer_windows:

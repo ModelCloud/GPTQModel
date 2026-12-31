@@ -187,15 +187,15 @@ def test_dispatcher_reads_out_features_positionally(marlin_auto, monkeypatch, br
 def tiny_aligned_gptq_checkpoint(tmp_path_factory):
     """A one-layer MPT (d_model 32) quantized with group_size 16 (aligned)."""
 
-    from gptqmodel import CalibrationConfig, GPTQModel, QuantizeConfig
+    from gptqmodel import CalibrationConfig, DtypeConfig, GPTQModel, PlacementConfig, QuantizeConfig
     from tests.test_checkpoint_compat import MPT_CALIBRATION_TEXT, _build_tiny_mpt
 
     root = tmp_path_factory.mktemp("aligned_gptq_6336")
     source = _build_tiny_mpt(str(root / "source"))
     model = GPTQModel.load(
         source,
-        device="cpu",
-        dtype=torch.float32,
+        placement=PlacementConfig(device="cpu"),
+        dtypes=DtypeConfig(compute=torch.float32),
         quant=QuantizeConfig(bits=4, group_size=16, offload_to_disk=False),
     )
     model.quantize(CalibrationConfig(dataset=[MPT_CALIBRATION_TEXT] * 4, batch_size=1))

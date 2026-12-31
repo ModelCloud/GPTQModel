@@ -6,7 +6,7 @@ import torch
 import transformers
 from test_llama_local_port import save_tokenizer
 
-from gptqmodel import BACKEND, CalibrationConfig, EagerAttn, GPTQModel
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, EagerAttn, GPTQModel, PlacementConfig
 from gptqmodel.models.ports.fuyu.processing import FuyuImageProcessor, FuyuProcessor
 from gptqmodel.models.ports.git.processing import GitProcessor
 from gptqmodel.models.ports.moss_transcribe_diarize.processing import (
@@ -74,7 +74,7 @@ def test_public_multimodal_decoder_calibration_and_awq_reload(tmp_path, family):
     del ref
     quant = AWQConfig(bits=4, group_size=16, device="cpu", fallback=None)
     model = GPTQModel.load(str(source), quant=quant, backend=BACKEND.TORCH,
-                           dtype=torch.float16, attn=EagerAttn())
+                           dtypes=DtypeConfig(compute=torch.float16), attn=EagerAttn())
     calls = []
     handle = model.model.get_submodule(frontend).register_forward_hook(lambda *_: calls.append(True))
     text_row = {"input_ids": torch.arange(16)[None]}
@@ -88,8 +88,8 @@ def test_public_multimodal_decoder_calibration_and_awq_reload(tmp_path, family):
         expected = model.model(**row).logits
     out = tmp_path / "packed"
     model.save(str(out))
-    saved = GPTQModel.load(str(out), device="cpu", backend=BACKEND.AWQ_TORCH,
-                           dtype=torch.float16, attn=EagerAttn())
+    saved = GPTQModel.load(str(out), placement=PlacementConfig(device="cpu"), backend=BACKEND.AWQ_TORCH,
+                           dtypes=DtypeConfig(compute=torch.float16), attn=EagerAttn())
     assert {k for k, v in saved.model.named_modules() if isinstance(v, AwqTorchLinear)} == packed
     with torch.inference_mode():
         actual = saved.model(**row).logits

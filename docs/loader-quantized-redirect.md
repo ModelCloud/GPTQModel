@@ -95,7 +95,7 @@ processor.save(dst=output)
 Previously, `GPTQModel.load` forwarded individual Hub and trust keywords.
 It now rejects them before reading the checkpoint, even for `None`.
 Import `HubConfig` and `RemoteCodeConfig` from `gptqmodel`, and `Placement`
-from `gptqmodel.weight_loader`. Keep `src`, `auth`, `dtypes`, `device`, `backend`
+from `gptqmodel.weight_loader`. Keep `src`, `auth`, `dtypes`, `placement`, `backend`
 and `quant` on the load call.
 
 | Former load keyword | Current spelling |
@@ -105,7 +105,7 @@ and `quant` on the load call.
 | Snapshot controls such as `max_workers` | `HubConfig(max_workers=4)` |
 | `trust_remote_code`, `tokenizer_trust_remote_code` | `remote=RemoteCodeConfig(model=False, tokenizer=False)` |
 | `code_revision` | `RemoteCodeConfig(revision="code-ref")` for model code |
-| `offload_dir` | `placement=Placement({"": "cpu", "model.layers.0": "disk>cpu"}, offload_dir="/tmp/offload")` |
+| `offload_dir` | `placement=PlacementConfig(plan=Placement({"": "cpu", "model.layers.0": "disk>cpu"}, offload_dir="/tmp/offload"))` |
 
 Omit `remote` to deny both permissions. Enabling one never enables the other.
 Checkpoint Python also requires the [existing safety bypass](trust-remote-code-isolation.md).
@@ -136,18 +136,17 @@ preserves existing automatic selection.
 
 ```python
 import torch
-from gptqmodel import DtypeConfig, GPTQModel, KernelConfig, RuntimeConfig
+from gptqmodel import PlacementConfig, DtypeConfig, GPTQModel, RuntimeConfig
 
 model = GPTQModel.load(
     "./checkpoint",
-    device="cpu",
+    placement=PlacementConfig(device="cpu"),
     dtypes=DtypeConfig(
         compute=torch.bfloat16,
         weights=torch.float16,
         dynamic={"model.layers.*.input_layernorm": torch.float32},
     ),
-    runtime=RuntimeConfig(cpu_workers=2),
-    kernel=KernelConfig(cpu_bf16x3_matmul=False),
+    runtime=RuntimeConfig(cpu_workers=2, cpu_bf16x3_matmul=False),
 )
 ```
 

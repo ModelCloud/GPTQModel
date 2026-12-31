@@ -10,7 +10,7 @@ import pytest
 import torch
 from safetensors.torch import load_file, save_file
 
-from gptqmodel_torch import load_checkpoint
+from gptqmodel_torch import KVCacheConfig, RadixConfig, load_checkpoint
 from gptqmodel_torch.checkpoint import _source_shapes, quantize_checkpoint
 from gptqmodel_torch.raon1_mini import StandaloneRaon1Mini
 
@@ -133,7 +133,7 @@ def test_dispatch_preserves_recurrent_and_attention_state_on_prefix_reuse(tmp_pa
     quantize_checkpoint(tmp_path / "mxfp8", tmp_path / "packed", group_size=32, checkpoint_format="gptq_v2")
     with torch.inference_mode():
         model = load_checkpoint(tmp_path / "packed", dtype=torch.float32)
-        dispatcher = model.continuous_dispatch(page_size=2)
+        dispatcher = model.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=2, attn="gather", radix=RadixConfig()))
         prompts = {"a": [1, 4, 5], "b": [1, 4, 7, 2, 7], "c": [1, 4, 5, 6]}
         expected = {req: _greedy(model, ids, 3) for req, ids in prompts.items()}
         got = {req: [] for req in prompts}

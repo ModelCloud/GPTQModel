@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING, Any, Optional
 
 import torch
 
-from gptqmodel import CalibrationConfig, GPTQModel, RemoteCodeConfig
+from gptqmodel import CalibrationConfig, DtypeConfig, GPTQModel, PlacementConfig, RemoteCodeConfig
 from gptqmodel.nn_modules.qlinear.paro import ParoLinear
 from gptqmodel.quantization import FORMAT, METHOD
 from gptqmodel.quantization.config import QuantizeConfig
@@ -611,7 +611,7 @@ def _run_paro_case(
         model_path,
         quant=qcfg,
         remote=RemoteCodeConfig(model=False, tokenizer=False),
-        dtype=normalized_dtype,
+        dtypes=DtypeConfig.from_compute(normalized_dtype),
     )
     _prepare_eval_tokenizer(model)
     # Layer-scope live optimization pins the portable PyTorch rotation path
@@ -702,8 +702,8 @@ def run_paro_first_layer_case(
         model_path,
         quant=QuantizeConfig(method=METHOD.PARO, format=FORMAT.PARO),
         remote=RemoteCodeConfig(model=False, tokenizer=False),
-        dtype=normalized_dtype,
-        placement=_single_gpu_placement(),
+        dtypes=DtypeConfig.from_compute(normalized_dtype),
+        placement=PlacementConfig(plan=_single_gpu_placement()),
     )
     dynamic = build_prefix_layer_dynamic(probe_model, num_quant_layers=num_quant_layers)
     _cleanup_model(probe_model)
@@ -809,8 +809,8 @@ def run_paro_selected_modules_case(
         model_path,
         quant=QuantizeConfig(method=METHOD.PARO, format=FORMAT.PARO),
         remote=RemoteCodeConfig(model=False, tokenizer=False),
-        dtype=normalized_dtype,
-        placement=_single_gpu_placement(),
+        dtypes=DtypeConfig.from_compute(normalized_dtype),
+        placement=PlacementConfig(plan=_single_gpu_placement()),
     )
     dynamic = build_selected_modules_dynamic(probe_model, layer_idx=layer_idx, module_names=module_names)
     _cleanup_model(probe_model)

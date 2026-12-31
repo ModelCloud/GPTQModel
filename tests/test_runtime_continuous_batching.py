@@ -157,6 +157,7 @@ from gptqmodel.models.ports.runtime.continuous_batching import (
     scheduler,
     utils,
 )
+from gptqmodel_torch.kv_policy import KVCacheConfig
 
 
 def _config(
@@ -186,6 +187,18 @@ def _config(
     )
 
 
+def _framework_fields(config):
+    values = vars(config).copy()
+    values["kv"] = KVCacheConfig(backend="paged", tokens_per_page=values.pop("page_size"))
+    for name in ("block_size", "max_cached_graphs", "use_default_compile_configs"):
+        assert values.pop(name, None) is None
+    return values
+
+
+def _package_batch_config(**values):
+    return generation_config.ContinuousBatchingConfig(kv=KVCacheConfig(backend="paged", tokens_per_page=values.pop("page_size")), **values)
+
+
 def _cb_kwargs(**overrides):
     values = {
         "page_size": 4,
@@ -207,7 +220,7 @@ def _cb_kwargs(**overrides):
 def _cache_pair(config=None, **cb_overrides):
     config = config or _config()
     values = _cb_kwargs(**cb_overrides)
-    package_cb = generation_config.ContinuousBatchingConfig(**values)
+    package_cb = _package_batch_config(**values)
     framework_cb = FrameworkContinuousBatchingConfig(**values)
     package_cache = paged_attention_cache.PagedAttnCache(
         config,
@@ -812,7 +825,7 @@ def test_resolve_continuous_batching_config_matches_framework(device_type):
         use_cuda_graph=None,
         default_compile_level=0,
     )
-    package_cb = generation_config.ContinuousBatchingConfig(**values)
+    package_cb = _package_batch_config(**values)
     framework_cb = FrameworkContinuousBatchingConfig(**values)
     package_hints = utils.WorkloadHints(max_prompt_length=10, max_generated_length=6, num_requests=4)
     framework_hints = FrameworkWorkloadHints(max_prompt_length=10, max_generated_length=6, num_requests=4)
@@ -830,7 +843,7 @@ def test_resolve_continuous_batching_config_matches_framework(device_type):
         has_logit_processors=True,
         device=torch.device(device_type),
     )
-    assert package_resolved.__dict__ == framework_resolved.__dict__
+    assert package_resolved.__dict__ == _framework_fields(framework_resolved)
 
     assert (
         initialization.update_cb_config_after_cache_creation(package_resolved, num_blocks=12, max_batch_tokens=2)
@@ -839,7 +852,7 @@ def test_resolve_continuous_batching_config_matches_framework(device_type):
     assert (
         framework_update_cb_config_after_cache_creation(framework_resolved, num_blocks=12, max_batch_tokens=2) is None
     )
-    assert package_resolved.__dict__ == framework_resolved.__dict__
+    assert package_resolved.__dict__ == _framework_fields(framework_resolved)
     assert package_resolved.max_requests_per_batch == 2
 
 
@@ -857,7 +870,7 @@ def test_resolve_decode_fast_path_on_cpu_matches_framework():
     )
     package_resolved = initialization.resolve_continuous_batching_config(
         config,
-        generation_config.ContinuousBatchingConfig(**values),
+        _package_batch_config(**values),
         None,
         has_logit_processors=False,
         device=torch.device("cpu"),
@@ -1295,7 +1308,7 @@ def test_continuous_batching_manager_matches_framework():
     package_manager = continuous_api.ContinuousBatchingManager(
         package_model,
         package_gen_config,
-        generation_config.ContinuousBatchingConfig(**_manager_cb_kwargs()),
+        _package_batch_config(**_manager_cb_kwargs()),
         utils.WorkloadHints(max_prompt_length=8, max_generated_length=4, num_requests=2),
     )
     framework_manager = FrameworkContinuousBatchingManager(
@@ -1307,7 +1320,7 @@ def test_continuous_batching_manager_matches_framework():
 
     assert package_model.attn_implementations == framework_model.attn_implementations == ["paged|eager"]
     assert package_config._attn_implementation == framework_config._attn_implementation == "paged|eager"
-    assert package_manager.continuous_batching_config.__dict__ == framework_manager.continuous_batching_config.__dict__
+    assert package_manager.continuous_batching_config.__dict__ == _framework_fields(framework_manager.continuous_batching_config)
     assert package_manager.logit_processor.do_processing is framework_manager.logit_processor.do_processing is False
     assert package_manager.is_tp_driver is framework_manager.is_tp_driver is True
     assert package_manager.num_return_sequences == framework_manager.num_return_sequences == 1
@@ -1516,7 +1529,7 @@ def test_continuous_mixin_lifecycle():
         num_return_sequences=1,
     )
     manager = model.init_continuous_batching(
-        continuous_batching_config=generation_config.ContinuousBatchingConfig(**_manager_cb_kwargs())
+        continuous_batching_config=_package_batch_config(**_manager_cb_kwargs())
     )
     assert isinstance(manager, continuous_api.ContinuousBatchingManager)
     assert manager.model is model

@@ -10,7 +10,7 @@ import pytest
 import torch
 from safetensors.torch import save_file
 
-from gptqmodel_torch import load_checkpoint
+from gptqmodel_torch import KVCacheConfig, RadixConfig, load_checkpoint
 from gptqmodel_torch.attention_keys import default_checkpoint_attn_key
 from gptqmodel_torch.brumby import StandaloneBrumby
 from gptqmodel_torch.checkpoint import _source_shapes, checkpoint_tensors, quantize_checkpoint
@@ -96,7 +96,7 @@ def test_packed_brumby_prefill_continuation_and_dispatch(tmp_path, monkeypatch, 
     a = torch.tensor([[9, 10, 3, 4, 11, 12]], device=device)
     b = torch.tensor([[9, 10, 5, 6]], device=device)
     expected = {"a": greedy(a), "b": greedy(b)}
-    engine = model.continuous_dispatch(page_size=2)
+    engine = model.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=2, attn="gather", radix=RadixConfig()))
     engine.submit("warm", a[0].tolist(), max_new_tokens=1)
     for _ in range(a.size(1)):
         engine.step()

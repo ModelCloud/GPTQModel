@@ -18,7 +18,7 @@ from safetensors.torch import load_file, save_file
 from test_llama_local_port import save_tokenizer
 from transformers import AutoConfig, AutoModelForCausalLM
 
-from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, ShardConfig
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, ShardConfig
 from gptqmodel.nn_modules.qlinear.paro import ParoLinear
 from gptqmodel.quantization import ParoConfig
 from gptqmodel.utils import model_dequant
@@ -65,7 +65,7 @@ def _quantize(source):
         bits=4, group_size=32, sym=True, desc_act=False, device="cpu"
     )
     model = GPTQModel.load(
-        str(source), quant=config, dtype=torch.float16, backend=BACKEND.PARO
+        str(source), quant=config, dtypes=DtypeConfig(compute=torch.float16), backend=BACKEND.PARO
     )
     model.quantize(CalibrationConfig(dataset=CALIBRATION, batch_size=2, min_length=1))
     return model

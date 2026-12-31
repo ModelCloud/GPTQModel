@@ -10,7 +10,7 @@ import torch.nn.functional as F
 from tokenizers import Tokenizer
 from tokenizers.models import WordLevel
 
-from gptqmodel import CalibrationConfig, GPTQModel, HubConfig, RemoteCodeConfig
+from gptqmodel import CalibrationConfig, DtypeConfig, GPTQModel, HubConfig, PlacementConfig, RemoteCodeConfig
 from gptqmodel.models.definitions.nanbeige import NanbeigeQModel
 from gptqmodel.models.local import LocalModelLoader
 from gptqmodel.models.ports.nanbeige.configuration_nanbeige import NanbeigeConfig
@@ -436,14 +436,14 @@ def test_public_hostile_config_model_tokenizer_and_repaired_safetensors_retry(tm
     with pytest.raises((OSError, ValueError)):
         GPTQModel.load(
             str(tmp_path),
-            device="cpu",
+            placement=PlacementConfig(device="cpu"),
             backend=BACKEND.TORCH,
-            dtype=torch.float32,
+            dtypes=DtypeConfig(compute=torch.float32),
             hub=HubConfig(subfolder="not-present"), remote=RemoteCodeConfig(model=trust, tokenizer=trust, revision="nonexistent"),
         )
     selected = load_model_config(str(tmp_path), trust_remote_code=trust, code_revision="nonexistent")
     assert type(selected) is NanbeigeConfig
-    kwargs = {"device": "cpu", "backend": BACKEND.TORCH, "dtype": torch.float32, "remote": RemoteCodeConfig(model=trust, tokenizer=trust, revision="nonexistent")}
+    kwargs = {'placement': PlacementConfig(device='cpu'), 'backend': BACKEND.TORCH, 'dtypes': DtypeConfig(compute=torch.float32), 'remote': RemoteCodeConfig(model=trust, tokenizer=trust, revision='nonexistent')}
     wrapped = GPTQModel.load(str(tmp_path), **kwargs)
     assert type(wrapped) is NanbeigeQModel
     assert type(wrapped.model) is NanbeigeForCausalLM
@@ -579,7 +579,7 @@ def test_public_awq_all_physical_owners_capture_pack_two_safetensors_cycles(tmp_
     tokenizer(path)
     original = {key: value.clone() for key, value in source.state_dict().items()}
     qconfig = AWQConfig(device="cpu", group_size=16, fallback=None, offload_to_disk=offload)
-    wrapped = GPTQModel.load(str(path), quant=qconfig, backend=BACKEND.TORCH, dtype=torch.float16)
+    wrapped = GPTQModel.load(str(path), quant=qconfig, backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16))
     assert type(wrapped) is NanbeigeQModel
     assert wrapped.quantize_config.fallback is None
     captured = {i: [] for i in range(source.config.num_hidden_layers)}
@@ -648,7 +648,7 @@ def test_public_awq_all_physical_owners_capture_pack_two_safetensors_cycles(tmp_
         destination = tmp_path / f"awq-{cycle}"
         wrapped.save(str(destination))
         assert list(destination.glob("*.safetensors")) and not list(destination.glob("*.bin"))
-        wrapped = GPTQModel.load(str(destination), backend=BACKEND.TORCH, dtype=torch.float16, device="cpu")
+        wrapped = GPTQModel.load(str(destination), backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16), placement=PlacementConfig(device="cpu"))
         assert {
             name for name, module in wrapped.model.named_modules() if isinstance(module, AwqTorchLinear)
         } == expected
@@ -781,9 +781,9 @@ def test_public_local_port_loads_selected_subfolder_not_hostile_root(tmp_path, m
     wrapped = GPTQModel.load(
         str(tmp_path),
         hub=HubConfig(subfolder="owned"), remote=RemoteCodeConfig(model=trust, tokenizer=trust, revision="untrusted"),
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
         backend=BACKEND.TORCH,
-        dtype=torch.float32,
+        dtypes=DtypeConfig(compute=torch.float32),
     )
     assert type(wrapped.model) is NanbeigeForCausalLM
     assert not marker.exists()

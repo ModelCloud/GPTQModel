@@ -10,7 +10,7 @@ import pytest
 import torch
 import torch.nn.functional as F
 
-from gptqmodel import BACKEND, EagerAttn, GPTQModel, RemoteCodeConfig
+from gptqmodel import BACKEND, DtypeConfig, EagerAttn, GPTQModel, PlacementConfig, RemoteCodeConfig
 from gptqmodel.models.definitions.xverse import XverseQModel
 from gptqmodel.models.ports.runtime import DynamicCache, GenerationConfig, StaticCache
 from gptqmodel.models.ports.xverse import XverseConfig, XverseForCausalLM, XverseTokenizer
@@ -463,7 +463,7 @@ def test_real_assets_public_hostile_load_config_tokenizer_and_generation(tmp_pat
     config = load_model_config(tmp_path, trust_remote_code=trust)
     assert type(config) is XverseConfig
     loaded = GPTQModel.load(
-        str(tmp_path), device="cpu", dtype=torch.float32, remote=RemoteCodeConfig(model=trust, tokenizer=trust), attn=EagerAttn()
+        str(tmp_path), placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float32), remote=RemoteCodeConfig(model=trust, tokenizer=trust), attn=EagerAttn()
     )
     assert type(loaded.model) is XverseForCausalLM
     assert isinstance(loaded.tokenizer.tokenizer, XverseTokenizer)
@@ -488,7 +488,7 @@ def test_real_assets_public_hostile_load_config_tokenizer_and_generation(tmp_pat
             previous = {k: v.clone() for k, v in loaded.model.state_dict().items()}
             loaded.model.save(destination)
             loaded.tokenizer.tokenizer.save(destination)
-            loaded = GPTQModel.load(str(destination), device="cpu", dtype=torch.float32, attn=EagerAttn())
+            loaded = GPTQModel.load(str(destination), placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float32), attn=EagerAttn())
             for key, value in previous.items():
                 torch.testing.assert_close(loaded.model.state_dict()[key], value, rtol=0, atol=0)
             for prompt, tokens in reference_tokenizer["ids"].items():
@@ -503,12 +503,12 @@ def test_corrupt_real_tokenizer_after_warm_load_fails_and_repaired_same_path_rec
     original, marker = source_checkpoint(tmp_path, family)
     tokenizer_path = tmp_path / "tokenizer.json"
     saved = tokenizer_path.read_bytes()
-    GPTQModel.load(str(tmp_path), device="cpu", dtype=torch.float32)
+    GPTQModel.load(str(tmp_path), placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float32))
     tokenizer_path.write_bytes(b"{invalid JSON")
     with pytest.raises(Exception, match="(?i)json|expect|key must"):
-        GPTQModel.load(str(tmp_path), device="cpu", dtype=torch.float32)
+        GPTQModel.load(str(tmp_path), placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float32))
     tokenizer_path.write_bytes(saved)
-    repaired = GPTQModel.load(str(tmp_path), device="cpu", dtype=torch.float32, attn=EagerAttn())
+    repaired = GPTQModel.load(str(tmp_path), placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float32), attn=EagerAttn())
     expected = ORACLES[family]["ids"]
     for prompt, ids in expected.items():
         assert repaired.tokenizer.tokenizer.encode(prompt, add_special_tokens=False) == ids
@@ -546,7 +546,7 @@ def test_real_public_awq_scales_all_linears_dense_exclusions_and_two_exact_reloa
         source, family, num_experts=moe, moe_top_k=2, num_shared_experts=shared, num_key_value_heads=kv
     )
     qcfg = AWQConfig(device="cpu", group_size=16, fallback=None, offload_to_disk=offload)
-    wrapper = GPTQModel.load(str(source), quant=qcfg, backend=BACKEND.TORCH, dtype=torch.float16)
+    wrapper = GPTQModel.load(str(source), quant=qcfg, backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16))
     expected_packed = {
         name
         for name, module in expected.named_modules()
@@ -615,7 +615,7 @@ def test_real_public_awq_scales_all_linears_dense_exclusions_and_two_exact_reloa
         before = {k: v.clone() for k, v in wrapper.model.state_dict().items()}
         wrapper.save(str(destination))
         assert list(destination.glob("*.safetensors")) and not list(destination.glob("*.bin"))
-        wrapper = GPTQModel.load(str(destination), device="cpu", backend=BACKEND.TORCH, dtype=torch.float16)
+        wrapper = GPTQModel.load(str(destination), placement=PlacementConfig(device="cpu"), backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16))
         assert type(wrapper.model) is XverseForCausalLM
         assert wrapper.model.config.num_experts == moe
         for key, value in before.items():

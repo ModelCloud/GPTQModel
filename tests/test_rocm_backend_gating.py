@@ -288,7 +288,7 @@ def test_qqq_quantize_actually_packs_modules_on_rocm(tmp_path):
     wrote a dense `.weight` and `load()` rebuilt uninitialized packed buffers.
     """
 
-    from gptqmodel import GPTQModel, QuantizeConfig
+    from gptqmodel import GPTQModel, PlacementConfig, QuantizeConfig
     from gptqmodel.nn_modules.qlinear.qqq import QQQTorchLinear
     from gptqmodel.utils.backend import BACKEND
 
@@ -316,7 +316,7 @@ def test_qqq_quantize_actually_packs_modules_on_rocm(tmp_path):
         y_ref = ref(x)
 
     model.save(str(tmp_path / "qqq"))
-    reloaded = GPTQModel.load(str(tmp_path / "qqq"), device="cuda:0").model
+    reloaded = GPTQModel.load(str(tmp_path / "qqq"), placement=PlacementConfig(device="cuda:0")).model
     reloaded_layer = reloaded.model.layers[0].self_attn.q
     assert isinstance(reloaded_layer, QQQTorchLinear)
     assert torch.equal(reloaded_layer.B.cpu(), ref.B.cpu())

@@ -9,6 +9,7 @@ from copy import deepcopy
 import pytest
 import torch
 
+from gptqmodel_torch import KVCacheConfig, RadixConfig
 from tests.test_standalone_llama import _worker
 from tests.test_standalone_voxtral import _published_key
 
@@ -90,7 +91,7 @@ def test_glmasr_audio_prefill_and_dispatch(packed_glmasr, format_, device):
             full = oracle(ids.new_tensor([[token]]), cache=full.cache, use_cache=True)
         expected.append(tokens)
 
-    dispatcher = model.continuous_dispatch(page_size=2)
+    dispatcher = model.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=2, attn="gather", radix=RadixConfig()))
     generated = [[], []]
     encodes = []
     hook = model.model.audio_tower.register_forward_hook(lambda *_: encodes.append(True))

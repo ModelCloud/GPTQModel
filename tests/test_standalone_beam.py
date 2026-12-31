@@ -9,6 +9,7 @@ from collections import defaultdict
 import pytest
 import torch
 
+from gptqmodel_torch import KVCacheConfig, RadixConfig
 from tests.test_standalone_llama import _worker
 
 
@@ -191,7 +192,7 @@ def test_beam_packed_mixed_windows_and_radix(beam_checkpoint, device):
     torch.testing.assert_close(actual.logits, expected.logits, atol=2e-3, rtol=2e-3)
 
     prompts = {"first": [3, 5, 7, 11, 13, 17], "second": [3, 5, 7, 11, 13, 19], "short": [2, 5, 7]}
-    engine = model.continuous_dispatch(page_size=2, max_batch_size=3)
+    engine = model.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=2, attn="gather", radix=RadixConfig()), max_batch_size=3)
     engine.submit("first", prompts["first"], max_new_tokens=3)
     events = [event for _ in range(4) for event in engine.step()]
     assert engine._prefix
