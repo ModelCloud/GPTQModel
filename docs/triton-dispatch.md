@@ -307,13 +307,17 @@ coordinates at a time. The forward trace still starts at the lowest-cost
 boundary and resolves ties by lowest state. The payload remains exactly
 `width * bits / 8` bytes per row.
 
-| GB10 input | Previous CUDA limit | Current CUDA limit |
+| GB10 input | Previous CUDA rows | Current CUDA rows |
 | --- | ---: | ---: |
-| Width 128, 2/3/4 bits | 512 rows | 768 rows |
-| Width 256, 4 bits | 0 rows | 16,384 rows |
-| Width 256, 2/3 bits | 0 rows | 0 rows |
+| Width 128, 2/3/4 bits | 1–768 | 1–768 |
+| Width 256, 4 bits | 1–16,384 | 1–16,384 |
+| Width 256, 2 bits | None | 256–576 |
+| Width 256, 3 bits | None | 192–768 |
 
-These limits apply when both launchers are available. Other widths and
+The ranges count flattened rows and include both endpoints. At width 256,
+the persistent encoder wins for small batches of 2-bit and 3-bit rows
+and recovers its advantage as batches grow. These ranges apply when both
+launchers are available. Other widths and
 architectures retain their previous limits. With CUDA bindings alone, native
 encoding handles every supported width. The fused cache encoder and attention
 paths are separate.
@@ -321,7 +325,7 @@ paths are separate.
 ```mermaid
 flowchart LR
     A[Standalone rows] --> B{CUDA bindings available?}
-    B -->|Yes| C{Within limit or only CUDA available?}
+    B -->|Yes| C{Within row range or only CUDA available?}
     C -->|Yes| D[Warp encoder with lane-private trace]
     C -->|No| E[Persistent encoder]
     B -->|No, Triton installed| E

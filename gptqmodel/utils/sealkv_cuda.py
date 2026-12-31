@@ -181,6 +181,19 @@ _NATIVE_ENCODE_MAX_ROWS = {8: 8192, 16: 8192, 32: 4096, 64: 2304, 128: 512, 256:
 
 
 @functools.cache
+def _native_encode_range(device, width, bits):
+    """Inclusive row counts where CUDA wins against the persistent encoder."""
+    if width >= 128 and torch.cuda.get_device_capability(device) == (12, 1):
+        if width == 128:
+            return 1, 768
+        if bits == 4:
+            return 1, 16384
+        # At 2 and 3 bits the persistent encoder wins on tiny and large batches.
+        return (256, 576) if bits == 2 else (192, 768)
+    return 1, _NATIVE_ENCODE_MAX_ROWS[width]
+
+
+@functools.cache
 def _trellis_kernel(device, width, bits):
     major, minor = torch.cuda.get_device_capability(device)
     return compile_cuda(_ENCODE_SOURCE, b"cutlass_sealkv_encode", [
@@ -202,14 +215,9 @@ def encode(rows, bits, book):
     payload = rows.new_empty((len(flat), width * bits // 8), dtype=torch.uint8)
     if not rows.numel():
         return payload.reshape(*rows.shape[:-1], width * bits // 8)
-    # GB10 benefits from lane-private traces on wider rows. Keep other
-    # architectures and rates on their existing measured crossovers.
-    limit = _NATIVE_ENCODE_MAX_ROWS[width]
-    if (len(flat) > limit and (width == 128 or (width == 256 and bits == 4))
-            and torch.cuda.get_device_capability(rows.device) == (12, 1)):
-        limit = 768 if width == 128 else 16384
-    if driver is not None and (tl is None or len(flat) <= limit):
-        device = rows.device.index
+    device = rows.device.index
+    lower, upper = _native_encode_range(device, width, bits)
+    if driver is not None and (tl is None or lower <= len(flat) <= upper):
         with _device_context(device):
             _, kernel = _trellis_kernel(device, width, bits)
             args = (flat.data_ptr(), book.data_ptr(), payload.data_ptr())
