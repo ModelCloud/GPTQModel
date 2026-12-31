@@ -350,3 +350,18 @@ def test_cuda_paged_decode_respects_negative_query_view():
     # Logits are -64 for the first page and +64 for the last token.
     actual = decode(query, [(page, page), (tail, tail)], 1, 1.0)
     assert torch.equal(actual, tail[:, :1])
+
+
+@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(
+    not torch.cuda.is_available(), reason="CUDA required",
+))])
+def test_finite_padding_mask_preserves_page_mass(device):
+    from gptqmodel_torch.paged_kv import paged_attn
+
+    query = torch.zeros(1, 1, 64, device=device)
+    key = torch.zeros(1, 17, 64, device=device)
+    value = torch.arange(17, device=device, dtype=query.dtype).view(1, 17, 1).expand_as(key)
+    mask = torch.full((1, 1, 17), torch.finfo(query.dtype).min, device=device)
+    spans = [(key[:, i:i + 16], value[:, i:i + 16], mask[..., i:i + 16]) for i in (0, 16)]
+    expected = (query @ key.transpose(-1, -2) + mask).softmax(-1) @ value
+    torch.testing.assert_close(paged_attn(query, spans, 1.0), expected)

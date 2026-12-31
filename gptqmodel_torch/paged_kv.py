@@ -114,13 +114,14 @@ def _page_attn(q, k, v, mask, scale):
     # Fold the query group into the sequence axis. Each row sees all keys
     # in this span, so no KV expansion or triangular mask is required.
     if q.device.type == "cpu" and mask is None:
-        return torch.ops.aten._scaled_dot_product_flash_attention_for_cpu(q, k, v, scale=scale)
+        out, lse = torch.ops.aten._scaled_dot_product_flash_attention_for_cpu(q, k, v, scale=scale)
+        return out, lse, 1.0
     if (q.device.type == "cuda" and torch.version.hip is None and mask is None
             and q.size(-1) % 8 == 0 and q.dtype in (torch.float16, torch.bfloat16)):
         params = torch.backends.cuda.SDPAParams(q, k, v, None, 0.0, False, False)
         if torch.backends.cuda.can_use_flash_attention(params):
             out, lse, *_ = torch.ops.aten._scaled_dot_product_flash_attention(q, k, v, scale=scale)
-            return out, lse[..., :q.size(-2)]
+            return out, lse[..., :q.size(-2)], 1.0
     scores = q.float() @ k.float().transpose(-2, -1)
     scores.mul_(q.size(-1) ** -0.5 if scale is None else scale)
     if mask is not None:
@@ -128,23 +129,31 @@ def _page_attn(q, k, v, mask, scale):
             scores.masked_fill_(~mask, -torch.inf)
         else:
             scores.add_(mask.float())
-    lse = scores.logsumexp(-1)
-    weights = torch.exp(scores - lse.nan_to_num(neginf=0).unsqueeze(-1))
-    return weights @ v.float(), lse
+    # Keep the normalizer separate: at finite padding sentinels even
+    # logsumexp rounds to the maximum, losing the page's token count.
+    peak = scores.amax(-1)
+    weights = torch.exp(scores - peak.nan_to_num(neginf=0).unsqueeze(-1))
+    mass = weights.sum(-1)
+    weights = weights / mass.clamp_min(1).unsqueeze(-1)
+    return weights @ v.float(), peak, mass
 
 
 def paged_attn(query, spans, scale):
-    """Merge per-page attention with online log-normalizers, never concatenating KV."""
-    result = total = None
+    """Merge normalized page means without concatenating KV."""
+    result = peak = mass = None
     for key, value, mask in spans:
         q = query.reshape(1, key.size(0), -1, query.size(-1))
-        out, lse = _page_attn(q, key.unsqueeze(0), value.unsqueeze(0), mask, scale)
+        out, page_peak, page_mass = _page_attn(q, key.unsqueeze(0), value.unsqueeze(0), mask, scale)
         out = out.float()
         if result is None:
-            result, total = out, lse
+            result, peak, mass = out, page_peak, page_mass
         else:
-            merged = torch.logaddexp(total, lse)
-            normalizer = merged.nan_to_num(neginf=0)
-            result = result * (total - normalizer).exp().unsqueeze(-1) + out * (lse - normalizer).exp().unsqueeze(-1)
-            total = merged
+            merged = torch.maximum(peak, page_peak)
+            origin = merged.nan_to_num(neginf=0)
+            left = mass * (peak - origin).exp()
+            right = page_mass * (page_peak - origin).exp()
+            mass = left + right
+            denom = mass.clamp_min(1)
+            result = result * (left / denom).unsqueeze(-1) + out * (right / denom).unsqueeze(-1)
+            peak = merged
     return result.reshape_as(query).to(query.dtype)
