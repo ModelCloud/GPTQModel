@@ -50,8 +50,13 @@ as ordinary GPTQ.
 | Field | Default | Meaning |
 | --- | --- | --- |
 | `damp_alpha` | `1e-5` | Spectral damping coefficient. The solver adds `damp_alpha * sigma_1(H)` to the Hessian diagonal. `None` uses the `GPTQConfig.damp_percent` convention instead. The reference implementation defaults to `1e-5`; the paper's weight-only experiments use `1e-6`. |
-| `power_iterations` | `30` | Deterministic power-iteration steps used to estimate `sigma_1(H)`. |
+| `power_iterations` | `30` | Number of deterministic power-iteration steps per starting direction used to estimate `sigma_1(H)`. |
 | `device` | `"auto"` | Device for staging the paired native calibration inputs. `"auto"` follows the native capture default; `"cpu"` trades speed for memory. |
+
+The estimator uses a fixed dense starting direction and the Hessian column with
+the largest diagonal entry. It keeps the larger finite, non-negative estimate
+and uses FP32 or FP64 even under autocast. Accuracy depends on the spectral gap
+and the overlap of the starting directions with the leading eigenspace.
 
 Qronos requires `method="gptq"` with calibration. It rejects combinations with
 `gptaq`, `qep`, `lpcd`, `foem`, `g2ptq`, `jointq`, `magr`, `rescomp`, `moequant`, GSQ, mock
@@ -164,7 +169,7 @@ flowchart TD
 | --- | --- | --- | --- |
 | Processor selection | `GPTQProcessor.preprocess` selected GPTQ or an existing solver; no Qronos branch | Selects `Qronos` when the resolved module config has `qronos` | `gptqmodel/looper/gptq_processor.py:425` |
 | Native capture | Native input consumers were GPTAQ/FOEM/QEP; Qronos had no consumer | Qronos requests paired native capture and stages it on its configured device | `gptqmodel/quantization/config.py:5265`, `gptqmodel/looper/native_processor.py:297` |
-| Hessian damping | GPTQ used a fixed `damp_percent` fraction of the mean diagonal | Qronos can replace it with `damp_alpha * sigma_1(H)` estimated by deterministic power iteration | `gptqmodel/quantization/qronos.py:409`, `gptqmodel/quantization/gptq.py:3483` |
+| Hessian damping | GPTQ used a fixed `damp_percent` fraction of the mean diagonal | Qronos can replace it with `damp_alpha * sigma_1(H)` estimated by deterministic power iteration | `gptqmodel/quantization/qronos.py:393`, `gptqmodel/quantization/gptq.py:3879` |
 | First column | GPTQ rounded the first working weight directly | Qronos computes the cross-Gram candidate and solves for the change to the source tail | `qronos._solve_first_column`, `GPTQ._quantize_impl` |
 | Fused and Metal block updates | Plain GPTQ could use the fused CUDA or Metal block kernel | Qronos uses the eager block loop so the first-column and tail update share one path | `gptqmodel/quantization/gptq.py:4338`, `gptqmodel/quantization/gptq.py:4356` |
 | Run plan and checkpoint | No Qronos run-plan or checkpoint guards | Weight-only/EXL3 and checkpoint resume reject Qronos explicitly | `gptqmodel/models/quantization_run_plan.py:164`, `gptqmodel/looper/gptq_checkpoint.py:350` |

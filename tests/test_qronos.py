@@ -325,6 +325,39 @@ _DEVICES = [
 ]
 
 
+@pytest.mark.parametrize("device", _DEVICES)
+@pytest.mark.parametrize("scale", [2.0**-30, 1.0, 2.0**20])
+def test_spectral_norm_preserves_fp32_under_autocast(device, scale):
+    hessian = torch.tensor([[4., 2.], [2., 3.]], device=device) * scale
+    expected = torch.linalg.eigvalsh(hessian.cpu().double())[-1].item()
+    with torch.autocast(device, dtype=torch.float16):
+        assert torch.is_autocast_enabled(device)
+        got = estimate_spectral_norm(hessian)
+        assert torch.is_autocast_enabled(device)
+    assert got / expected == pytest.approx(1.0, rel=1e-6)
+
+
+@pytest.mark.parametrize("device", _DEVICES)
+def test_spectral_norm_second_start_recovers_nonzero_lower_eigenspace(device):
+    # The fixed seed is an eigenvector of the lower eigenvalue. Its product is
+    # nonzero, so the first start stays in that invariant subspace. The second
+    # deterministic start from the strongest channel must find the leading
+    # eigenvalue.
+    s = torch.sin(
+        torch.arange(1, 3, dtype=torch.float64, device=device) * 12.9898 + 78.233
+    )
+    u = torch.stack((s[1], -s[0]))
+    u = u / u.norm()
+    hessian = torch.eye(2, dtype=torch.float64, device=device) + 0.5 * torch.outer(
+        u, u
+    )
+    expected = torch.linalg.eigvalsh(hessian.cpu()).max().item()
+    assert expected == pytest.approx(1.5, rel=1e-12)
+    for iterations, tolerance in ((10, 1e-4), (30, 1e-6), (60, 1e-6)):
+        got = estimate_spectral_norm(hessian, iterations=iterations)
+        assert got == pytest.approx(expected, rel=tolerance)
+
+
 class _ScalarReadRecorder(TorchDispatchMode):
     def __init__(self):
         self.reads = 0

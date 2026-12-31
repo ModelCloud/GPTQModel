@@ -30,7 +30,7 @@ from gptqmodel.quantization.gar import (
     compute_local_perms,
     extend_perm_with_tail,
 )
-from gptqmodel.quantization.qronos import Qronos, estimate_spectral_norm
+from gptqmodel.quantization.qronos import Qronos
 
 
 def _named_linear(name="proj", in_features=8, out_features=4):
@@ -491,13 +491,14 @@ def test_qronos_spectral_damping_uses_alpha_times_spectral_norm():
     matrix = torch.randn((6, 6), generator=generator, dtype=torch.float32)
 
     hessian = matrix @ matrix.T
-    expected_sigma = estimate_spectral_norm(hessian, iterations=30)
+    expected_sigma = torch.linalg.eigvalsh(hessian.double())[-1].item()
     expected_damp = float(
         2e-4 * expected_sigma / hessian.diagonal().mean().item()
     )
     factor, used_damp = task.hessian_inverse(hessian.clone())
     assert used_damp == pytest.approx(expected_damp, rel=1e-6)
     assert task._qronos_spectral_norm == pytest.approx(expected_sigma, rel=1e-6)
+    assert task._qronos_damping_lambda == pytest.approx(2e-4 * expected_sigma, rel=1e-6)
     damped = hessian + used_damp * hessian.diagonal().mean() * torch.eye(6)
     torch.testing.assert_close(factor.T @ factor, torch.linalg.inv(damped), atol=1e-4, rtol=1e-4)
     task.free()
