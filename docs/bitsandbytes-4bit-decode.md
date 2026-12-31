@@ -35,17 +35,21 @@ Exact cancellation then leaves `inf` or `NaN` even when the final sum is
 representable, and a finite bias cancellation can become `inf` before the bias
 is added.
 
-`post_init` computes a conservative weight bound from the codebook and
-per-block scale metadata, including nested compressed scales. It caches only
-a boolean and never expands or retains a dense weight. Forward reads that
-boolean, so a prepared module does not synchronize the host on each call.
+`post_init` computes and caches a scalar weight bound from the codebook and
+per-block scale metadata, including nested compressed scales. State-dict
+loading clears the bound and the reconstructed quantization state so the
+next probe uses the newly loaded scale offset. Prepared modules read the
+bound without host synchronization.
 
 For NVIDIA CUDA, FP16 compute, and a range-risky layer, fewer than eight rows
-use the vendor FP32-activation kernel. All larger row counts, and grad-enabled
-activations or bias, dequantize the weight for the current call and run
-`F.linear`, which accumulates in FP32. That matches the vendor fallback and
-avoids relying on the shape- and architecture-dependent choice of its FP16
-custom kernel. The temporary decoded weight is released when the call ends.
+use the vendor path with FP32 activations. Layers whose decoded weight bound
+exceeds FP16 range also use this path so the weight stays representable.
+Grad-enabled activations or bias use flattened rows for the vendor bias
+backward. That backward reconstructs weights from the packed representation
+when needed.
+Larger inference batches dequantize the weight for one GEMM with FP32
+output, add the stored bias at FP32, and round to the input dtype. Both
+paths protect the bias epilogue from ambient autocast.
 Safe-weight layers and CPU, ROCm and non-FP16 compute paths keep their existing
 dispatch.
 
@@ -54,10 +58,11 @@ flowchart TD
     A["BitsAndBytesLinear.forward 4-bit"] --> B{"NVIDIA CUDA, FP16 compute, risky weight bound?"}
     B -- "no" --> Z["Existing vendor FP16 dispatch"]
     B -- "yes" --> C{"grad on input or bias?"}
-    C -- "yes" --> F["Dequantize once for this call; F.linear with FP32 accumulation"]
-    C -- "no" --> D{"rows < 8?"}
-    D -- "yes" --> E["Vendor FP32-activation matmul_4bit"]
-    D -- "no" --> F
+    C -- "yes" --> H["Flatten rows for backward"]
+    H --> E["Vendor FP32 matmul_4bit"]
+    C -- "no" --> D{"Rows < 8 or FP16 weight range exceeded?"}
+    D -- "yes" --> E
+    D -- "no" --> F["Decode once; matmul_fp32_reduce"]
     E --> G["Cast to input dtype"]
     F --> G
     Z --> G
@@ -65,28 +70,29 @@ flowchart TD
 
 | Stage | Before | After |
 | --- | --- | --- |
-| Range metadata | No cached weight-bound check | `post_init` / first use computes a conservative bound from codebook and scale metadata (`gptqmodel/nn_modules/qlinear/bitsandbytes.py:1037`) |
-| Forward dispatch | All FP16 4-bit calls reach the vendor kernel (`:1727`) | Risky NVIDIA CUDA FP16 calls branch before the vendor call (`:1656`); safe layers and non-CUDA paths are unchanged |
-| Risky reduction | Vendor FP16 products can overflow before cancellation | Rows below eight use vendor FP32 activations; other rows decode once and use `F.linear` (`:1101`), then cast once to the input dtype |
+| Range metadata | Vendor dispatch uses shape and dtype | `BitsAndBytesLinear.post_init` or the first eligible forward probes codebook and scale metadata. State-dict loading invalidates the bound and decoded metadata. |
+| Forward dispatch | The default FP16 vendor route can select narrow products | `BitsAndBytesLinear.forward` sends range-risky NVIDIA FP16 inputs through the wide path |
+| Risky reduction | FP16 products can overflow before cancellation | `_range_safe_4bit_linear` uses the vendor FP32 path for short or differentiable calls and weights potentially outside FP16 range. Other batches decode a temporary weight and call `matmul_fp32_reduce`. |
 | Failure path | Non-finite cancellation propagates | Malformed or unavailable range metadata takes the conservative guarded path instead of disabling the check |
 
 | Field | Contract |
 | --- | --- |
 | Operation | NF4/FP4 dequantize-and-matmul, with optional same-dtype bias; range-risky FP16 calls use FP32 products and accumulation before one cast to the input dtype. |
-| Regimes | Any `M` for range-risky FP16 layers; rows below eight use the vendor FP32-activation kernel, other rows use the FP32-accumulating `F.linear` path. Safe-weight layers keep the vendor FP16 path. |
+| Regimes | For range-risky FP16 layers, `M < 8`, differentiable calls, or weight bounds above the FP16 limit use the vendor FP32-activation path. Other batches use an FP32-output GEMM with FP16 operands. Safe-weight layers keep the vendor FP16 path. |
 | Dispatch domain | `BitsAndBytesLinear`, 4-bit, NVIDIA CUDA (`torch.version.hip is None`), FP16 compute activation, and a cached weight bound exceeding one. Applies to NF4 and FP4 with compressed or uncompressed scales. Non-CUDA, non-FP16 and safe-weight paths are unchanged. |
 | Layouts | Packed `uint8` NF4/FP4 weights and the existing `weight_absmax`, nested scale, codebook and bias buffers; no new persistent tensor or layout. |
-| Numerics | FP32 products and accumulation, one bias addition, then one cast to the input dtype. The 4-bit decode reads the packed weight and block scales. |
+| Numerics | FP32 products and accumulation, one FP32 bias addition, then one cast to the input dtype. Inference prefill uses FP16-reconstructed weights. Autocast is disabled in the guarded epilogue. |
 | Determinism | No new split-K or atomics; repeated calls with the same input, weight and device select the same path, and graph replay matches eager execution. |
 | Arch coverage | Guard runs on NVIDIA CUDA; exercised on Ada (sm89). Other NVIDIA architectures use the same arithmetic path but were not separately run. |
-| Resources | Rows below eight avoid a dense weight. Other rows materialize one transient compute-dtype weight for the current call only; no dense weight is retained. |
+| Resources | Short, block-aligned rows use packed weights directly. Larger inference calls use a transient decoded weight and FP32 product. Differentiable calls use the vendor backward with packed weights. |
 | Runtime contract | No per-call host synchronization after the cached range probe; CUDA-graph replay matches eager execution. |
-| Selectability | The guard is selected from weight metadata with no environment switch. Safe-weight layers and non-FP16 compute keep the vendor FP16 path; an explicit Triton backend selection is resolved before the guard. |
+| Selectability | The guard uses weight metadata. An explicit Triton backend selection is resolved before the guard. |
 
 [`tests/test_bitsandbytes_4bit_fp16_cancellation_12005.py`](../tests/test_bitsandbytes_4bit_fp16_cancellation_12005.py)
 covers NF4/FP4, compressed and uncompressed scales, bias-free and finite-bias
-cancellation, multiple output widths, the small-row dispatch boundary, output
-dtype, buffer preservation, grad-enabled execution and CUDA-graph replay.
+cancellation, multiple output widths, the small-row dispatch boundary, a
+strided batch, autocast, state-dict reload, weights outside FP16 range, input
+and bias gradients, and CUDA-graph replay with changed input.
 
 On NVIDIA GB10, 11,008 × 4096 BF16 decoding with compressed scales and
 128-element blocks took 562.03 µs versus 694.90 µs for Triton. The isolated

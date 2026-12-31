@@ -13,6 +13,8 @@ handoff.
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import pytest
 import torch
 import torch.nn as nn
@@ -37,6 +39,8 @@ def _build_layer(
     out_features: int = 128,
     compressed: bool = False,
     weight_value: float = 2.0,
+    in_features: int = IN_FEATURES,
+    weight_dtype: torch.dtype = torch.float16,
 ) -> tuple[object, torch.Tensor, torch.Tensor | None]:
     pytest.importorskip("bitsandbytes")
     from gptqmodel.nn_modules.qlinear.bitsandbytes import (
@@ -48,10 +52,10 @@ def _build_layer(
         pytest.skip("bitsandbytes backend unavailable")
 
     source = nn.Linear(
-        IN_FEATURES,
+        in_features,
         out_features,
         bias=case != "bias_free",
-        dtype=torch.float16,
+        dtype=weight_dtype,
     )
     with torch.no_grad():
         source.weight.zero_()
@@ -69,13 +73,13 @@ def _build_layer(
         group_size=-1,
         sym=True,
         desc_act=False,
-        in_features=IN_FEATURES,
+        in_features=in_features,
         out_features=out_features,
         bias=source.bias is not None,
         format=fmt,
         block_size=BLOCK_SIZE,
         compress_statistics=compressed,
-        dtype=torch.float16,
+        dtype=weight_dtype,
         register_buffers=False,
     ).eval()
     layer.pack_original(source, None, None)
@@ -87,8 +91,8 @@ def _build_layer(
     return layer, weight, bias
 
 
-def _input(rows: int, case: str) -> torch.Tensor:
-    x = torch.zeros((rows, IN_FEATURES), dtype=torch.float16, device="cuda")
+def _input(rows: int, case: str, in_features: int = IN_FEATURES) -> torch.Tensor:
+    x = torch.zeros((rows, in_features), dtype=torch.float16, device="cuda")
     if case in ("bias_free", "zero_bias"):
         x[:, 0] = 32768.0
         x[:, 1] = -32768.0
@@ -154,7 +158,9 @@ def test_range_guard_dispatch_without_a_dense_cache(
     fmt: str, compressed: bool, monkeypatch
 ):
     pytest.importorskip("bitsandbytes")
-    import bitsandbytes as bnb
+    from gptqmodel.nn_modules.qlinear import bitsandbytes as kernel_module
+
+    bnb = kernel_module.import_bitsandbytes()
 
     calls: list[tuple[int, torch.dtype]] = []
     original_matmul = bnb.matmul_4bit
@@ -163,7 +169,8 @@ def test_range_guard_dispatch_without_a_dense_cache(
         calls.append((x.numel() // IN_FEATURES, x.dtype))
         return original_matmul(x, weight, *args, **kwargs)
 
-    monkeypatch.setattr(bnb, "matmul_4bit", recording_matmul)
+    vendor = SimpleNamespace(functional=bnb.functional, matmul_4bit=recording_matmul)
+    monkeypatch.setattr(kernel_module, "import_bitsandbytes", lambda: vendor)
 
     risky, _, _ = _build_layer(fmt, "bias_cancel", compressed=compressed)
     # A weight bound of 0.5 keeps every finite FP16 product within range.
@@ -204,9 +211,10 @@ def test_range_guard_dispatch_without_a_dense_cache(
 
 
 @pytest.mark.parametrize("fmt", ["nf4", "fp4"])
-def test_risky_graph_replay_matches_eager(fmt: str):
+@pytest.mark.parametrize("rows", [2, 32])
+def test_risky_graph_replay_matches_eager(fmt: str, rows: int):
     layer, _, _ = _build_layer(fmt, "zero_bias", out_features=1024)
-    x = _input(32, "zero_bias")
+    x = _input(rows, "zero_bias")
     with torch.inference_mode():
         layer(x)
     torch.cuda.synchronize()
@@ -215,27 +223,88 @@ def test_risky_graph_replay_matches_eager(fmt: str):
     with torch.inference_mode(), torch.cuda.graph(graph):
         captured = layer(x)
 
-    x.zero_()
-    x[:, 0] = 16384.0
-    x[:, 1] = -16384.0
+    x[:, 1] = -32752.0
     graph.replay()
     torch.cuda.synchronize()
     with torch.inference_mode():
         eager = layer(x)
 
-    assert torch.equal(captured, eager)
-    assert torch.isfinite(eager).all()
+    torch.testing.assert_close(captured, eager, rtol=0, atol=0)
+    torch.testing.assert_close(eager, torch.full_like(eager, 32.0), rtol=0, atol=0)
 
 
 def test_risky_grad_enabled_forward_remains_finite():
-    layer, weight, _ = _build_layer("nf4", "bias_cancel", out_features=1024)
-    x = _input(8, "bias_cancel").requires_grad_(True)
+    layer, weight, bias = _build_layer("nf4", "bias_cancel", out_features=1024)
+    x = _input(8, "bias_cancel").reshape(2, 4, IN_FEATURES)
     expected_weight = weight.cuda()
+    expected = F.linear(x.double(), expected_weight, bias.cuda()).half()
 
-    out = layer(x)
-    assert torch.isfinite(out).all()
+    with torch.no_grad():
+        torch.testing.assert_close(layer(x), expected, rtol=0, atol=0)
+    x.requires_grad_(True)
+    layer.bias.requires_grad_(True)
+    with torch.autocast("cuda", dtype=torch.bfloat16):
+        out = layer(x)
+    torch.testing.assert_close(out, expected, rtol=0, atol=0)
     out.float().sum().backward()
 
     expected_grad = torch.zeros_like(x)
-    expected_grad[:, 0] = expected_weight[:, 0].sum()
+    expected_grad[..., 0] = expected_weight[:, 0].sum()
     torch.testing.assert_close(x.grad, expected_grad, rtol=0, atol=0)
+    torch.testing.assert_close(layer.bias.grad, torch.full_like(layer.bias, 8), rtol=0, atol=0)
+
+
+@pytest.mark.parametrize(("rows", "in_features"), [(2, IN_FEATURES + 4), (8, IN_FEATURES)])
+def test_risky_4bit_bias_cancellation_under_autocast(rows, in_features):
+    layer, weight, bias = _build_layer("nf4", "bias_cancel", in_features=in_features)
+    x = _input(rows, "bias_cancel", in_features)
+    expected = F.linear(x.double(), weight.cuda(), bias.cuda()).half()
+
+    with torch.inference_mode(), torch.autocast("cuda", dtype=torch.bfloat16):
+        actual = layer(x)
+
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+
+
+def test_risky_4bit_cancellation_with_strided_batch():
+    layer, weight, bias = _build_layer("nf4", "bias_cancel")
+    x = _input(8, "bias_cancel").reshape(2, 4, IN_FEATURES).transpose(0, 1)
+    expected = F.linear(x.double(), weight.cuda(), bias.cuda()).half()
+
+    with torch.inference_mode():
+        actual = layer(x)
+
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+
+
+def test_compressed_range_probe_reloads_offset_before_first_forward():
+    layer, _, _ = _build_layer("nf4", "bias_cancel", compressed=True, weight_value=0.625)
+    loaded, weight, bias = _build_layer("nf4", "bias_cancel", compressed=True, weight_value=2.625)
+    layer.post_init()
+    assert layer.weight_quant_state.shape == loaded.weight_quant_state.shape
+    layer.load_state_dict(loaded.state_dict())
+
+    x = _input(2, "bias_cancel")
+    expected = F.linear(x.double(), weight.cuda(), bias.cuda()).half()
+    with torch.inference_mode():
+        actual = layer(x)
+
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+
+
+def test_fp32_checkpoint_weight_outside_fp16_range():
+    loaded, weight, _ = _build_layer(
+        "nf4", "bias_free", weight_value=131072.0, weight_dtype=torch.float32
+    )
+    layer, _, _ = _build_layer("nf4", "bias_free")
+    layer.load_state_dict(loaded.state_dict())
+    layer.post_init()
+
+    for rows in (2, 8):
+        x = torch.zeros((rows, IN_FEATURES), dtype=torch.float16, device="cuda")
+        x[:, :2] = x.new_tensor([0.125, -0.0625])
+        expected = F.linear(x.double(), weight.cuda()).half()
+        with torch.inference_mode():
+            actual = layer(x)
+
+        torch.testing.assert_close(actual, expected, rtol=0, atol=0)
