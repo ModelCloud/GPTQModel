@@ -375,6 +375,7 @@ pages below document specific features, compatibility boundaries, and implementa
 - [AQLM and GPTVQ inference scratch](kernel-scratch-lifecycle.md#aqlm-and-gptvq-inference-scratch)
 - [Portable Torch helper scratch](kernel-scratch-lifecycle.md#portable-torch-helper-scratch)
 - [Portable helper wide-plane checks and activation tiles](kernel-scratch-lifecycle.md#portable-helper-wide-plane-checks-and-activation-tiles)
+- [Portable helper ternary scale and E2M1 rounding scratch](kernel-scratch-lifecycle.md#portable-helper-ternary-scale-and-e2m1-rounding-scratch)
 - [Standalone GPTQ forward and packing scratch](kernel-scratch-lifecycle.md#standalone-gptq-forward-and-packing-scratch)
 - [Planar packing scratch](kernel-scratch-lifecycle.md#planar-packing-scratch)
 - [Tenstorrent block-float prefill and dense fallback scratch](kernel-scratch-lifecycle.md#tenstorrent-block-float-prefill-and-dense-fallback-scratch)
