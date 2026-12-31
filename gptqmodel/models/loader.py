@@ -3802,7 +3802,7 @@ def ModelLoader(cls):
 
                 if checkpoint_source is None:
                     raise RuntimeError(
-                        f"Loader: can't open model path `{checkpoint_dir}` for offload_to_disk."
+                        f"Loader: can't open model path `{checkpoint_dir}` for disk offload."
                     )
 
                 log.info(
@@ -3850,7 +3850,7 @@ def ModelLoader(cls):
             source_label = getattr(instance, "model_local_path", None) or str(src)
             timer.record("model_load", time.perf_counter() - load_start, source=source_label)
 
-        # ``offload_to_disk`` builds a meta shell that ``CheckpointSource`` fills in
+        # ``offload.enabled`` builds a meta shell that ``CheckpointSource`` fills in
         # later, so only the default-dtype invariant applies to it. A ``cpu>`` /
         # ``disk>`` placement keeps offloaded weights in its hook's weights map
         # with meta placeholders by design, like ``_load_quantized`` below.

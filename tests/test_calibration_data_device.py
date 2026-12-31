@@ -1282,6 +1282,33 @@ class TestCalibrationDataDeviceIntegration:
         assert loaded is not None
         self._cleanup_model(loaded)
 
+    @pytest.mark.skipif(
+        torch.cuda.device_count() < 2,
+        reason="Requires at least 2 CUDA devices"
+    )
+    def test_calibration_data_device_cuda1_with_compute_filter_integration(self, tmp_path):
+        """Integration test: quantization with calibration_data_device='cuda:1' and compute_device_filter."""
+        from gptqmodel import GPTQModel
+
+        # Filter that excludes cuda:1 from compute devices
+        def compute_device_filter(devices):
+            return [d for d in devices if d != torch.device("cuda:1")]
+
+        quantize_config = self._create_quantize_config(
+            placement=PlacementConfig(compute_device_filter=compute_device_filter),
+        )
+
+        model = GPTQModel.load(self.NATIVE_MODEL_ID, quant=quantize_config)
+        model.quantize(CalibrationConfig(dataset=self.calibration_data, batch_size=1, device="cuda:1"))
+
+        save_path = str(tmp_path / "quantized_cuda1")
+        model.save(save_path)
+        self._cleanup_model(model)
+
+        loaded = GPTQModel.load(save_path)
+        assert loaded is not None
+        self._cleanup_model(loaded)
+
 
 def test_run_input_capture_replaces_out_of_range_input_ids():
     class MinimalModel(nn.Module):
@@ -1317,30 +1344,3 @@ def test_run_input_capture_replaces_out_of_range_input_ids():
 
     assert instance.model.captured_input_ids is not None
     assert instance.model.captured_input_ids.tolist() == [[1, 2, 0, 0]]
-
-    @pytest.mark.skipif(
-        torch.cuda.device_count() < 2,
-        reason="Requires at least 2 CUDA devices"
-    )
-    def test_calibration_data_device_cuda1_with_compute_filter_integration(self, tmp_path):
-        """Integration test: quantization with calibration_data_device='cuda:1' and compute_device_filter."""
-        from gptqmodel import GPTQModel
-
-        # Filter that excludes cuda:1 from compute devices
-        def compute_device_filter(devices):
-            return [d for d in devices if d != torch.device("cuda:1")]
-
-        quantize_config = self._create_quantize_config(
-            placement=PlacementConfig(compute_device_filter=compute_device_filter),
-        )
-
-        model = GPTQModel.load(self.NATIVE_MODEL_ID, quant=quantize_config)
-        model.quantize(CalibrationConfig(dataset=self.calibration_data, batch_size=1, device="cuda:1"))
-
-        save_path = str(tmp_path / "quantized_cuda1")
-        model.save(save_path)
-        self._cleanup_model(model)
-
-        loaded = GPTQModel.load(save_path)
-        assert loaded is not None
-        self._cleanup_model(loaded)

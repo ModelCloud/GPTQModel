@@ -63,5 +63,5 @@ def test_sequential_requirement_still_gates():
 def test_offload_requirement_still_gates():
     model = _model("qwen2")
     model.quantize_config.offload.enabled = False
-    with pytest.raises(ValueError, match="offload_to_disk"):
+    with pytest.raises(ValueError, match="offload.enabled"):
         validate_checkpoint_support(model)

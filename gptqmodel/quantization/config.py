@@ -7026,11 +7026,7 @@ _TYPE_HINTS_CACHE: Dict[type, Dict[str, Any]] = {}
 #: key check must let them through (#4728).
 _DYNAMIC_LEGACY_KEYS = frozenset(
     {
-        "fmt",
         "nested",
-        "bnb_quant_type",
-        "bnb_block_size",
-        "bnb_compress_statistics",
         # `optimize/requant_embed_lm_head.py` used to publish this no-op knob in
         # every embed/lm_head override, so checkpoints it wrote carry it. No
         # quantization config has the field; accept it on load (and strip it on
@@ -9389,7 +9385,7 @@ _UNAPPLIED_OPTION_RULES = (
         METHOD.OMNIQUANT,
         "offload",
         lambda value: isinstance(value, OffloadConfig) and value.enabled,
-        "OmniQuant requires resident decoder blocks; leave `offload_to_disk=False`.",
+        "OmniQuant requires resident decoder blocks; leave `offload.enabled=False`.",
     ),
     (
         METHOD.OMNIQUANT,
@@ -10359,7 +10355,7 @@ class BaseQuantizeConfig(metaclass=QuantizeConfigMeta):
         if self.offload.enabled and not self.offload.path:
             self._offload_temp_dir = _create_temp_offload_dir()
             self.offload.path = self._offload_temp_dir.name
-            log.info(f"QuantizeConfig: offload_to_disk_path auto set to temporary dir `{self.offload.path}`")
+            log.info(f"QuantizeConfig: offload.path auto set to temporary dir `{self.offload.path}`")
 
     def _normalize_serialization_fields(self) -> None:
         """Normalize fields that ``to_dict`` serializes with enum/dataclass assumptions.
@@ -10576,7 +10572,7 @@ class BaseQuantizeConfig(metaclass=QuantizeConfigMeta):
         # Rotation fuses orthogonal transforms into the weights and requires
         # materialized tensors; meta-device/shell loading cannot be used.
         if self.model_rotation and self.offload.enabled:
-            log.warn(f"{self.__class__.__name__}: `rotation` is incompatible with `offload_to_disk`; disabling disk offload.")
+            log.warn(f"{self.__class__.__name__}: `rotation` is incompatible with `offload.enabled`; disabling disk offload.")
             self.offload.enabled = False
 
         self._ensure_offload_temp_dir()
@@ -10995,6 +10991,17 @@ class BaseQuantizeConfig(metaclass=QuantizeConfigMeta):
 
         meta_payload = normalized.get(META_FIELD)
         normalized = _lift_serialized_meta_fields(normalized)
+        dynamic = normalized.get("dynamic")
+        if isinstance(dynamic, Mapping):
+            rules = {}
+            for pattern, rule in dynamic.items():
+                if isinstance(rule, Mapping):
+                    rule = dict(rule)
+                    for alias in ("fmt", "bnb_quant_type", "bnb_block_size", "bnb_compress_statistics"):
+                        if alias in rule:
+                            rule.setdefault(QUANT_CONFIG_ARG_SYNONYMS[alias], rule.pop(alias))
+                rules[pattern] = rule
+            normalized["dynamic"] = rules
         if "p2p" in normalized:
             normalized["placement"] = PlacementConfig(p2p=_normalize_p2p_config(normalized.pop("p2p")))
 
@@ -12382,7 +12389,7 @@ class TWLAConfig(GPTQConfig):
             # wrong weights. The search is the optional path; keep it exact.
             log.info(
                 "TWLAConfig: `ila_amp=True` is incompatible with disk offload; "
-                "disabling `offload_to_disk`."
+                "disabling `offload.enabled`."
             )
             self.offload.enabled = False
 
@@ -12941,7 +12948,7 @@ class TesseraQConfig(GPTQConfig):
         if self.fallback is not None:
             raise ValueError(f"{owner}: `fallback` is not supported.")
         if self.offload.enabled:
-            raise ValueError(f"{owner}: `offload_to_disk=True` is not supported.")
+            raise ValueError(f"{owner}: `offload.enabled=True` is not supported.")
         if self.lm_head:
             raise ValueError(f"{owner}: `lm_head` quantization is not supported.")
         if resolve_model_rotation(self) is not None:
@@ -13193,10 +13200,10 @@ class OstQuantConfig(GPTQConfig):
         # Disk offload keeps decoder layers on disk and stages them one at a
         # time. The transformation stage needs the whole model resident, so
         # follow the model-wide rotation precedent and disable it instead of
-        # rejecting the default (`offload_to_disk` defaults to True).
+        # rejecting the default (`offload.enabled` defaults to True).
         if self.offload.enabled:
             log.warn(
-                "OstQuantConfig: `offload_to_disk` is incompatible with OSTQuant; "
+                "OstQuantConfig: `offload.enabled` is incompatible with OSTQuant; "
                 "disabling disk offload."
             )
             self.offload.enabled = False
@@ -15508,7 +15515,7 @@ class QescConfig(GPTQConfig):
         self._validate_bool_fields()
         if self.offload.enabled:
             log.warn(
-                "QescConfig: `offload_to_disk` is incompatible with teacher capture; "
+                "QescConfig: `offload.enabled` is incompatible with teacher capture; "
                 "disabling disk offload."
             )
             self.offload.enabled = False
@@ -16576,7 +16583,7 @@ class ReCastConfig(GPTQConfig):
         if self.offload.enabled:
             log.warn(
                 "ReCastConfig: block-level prefix optimization requires resident "
-                "modules; disabling `offload_to_disk`."
+                "modules; disabling `offload.enabled`."
             )
             self.offload.enabled = False
 
@@ -16696,13 +16703,13 @@ class AffineQuantConfig(GPTQConfig):
                 )
         if not isinstance(self.offload.enabled, bool):
             raise TypeError(
-                f"{self.__class__.__name__}: `offload_to_disk` must be a bool, "
+                f"{self.__class__.__name__}: `offload.enabled` must be a bool, "
                 f"got {type(self.offload.enabled).__name__} ({self.offload.enabled!r})."
             )
         if self.offload.enabled:
             log.warn(
                 "AffineQuantConfig: block-level optimization requires resident "
-                "modules; disabling `offload_to_disk`."
+                "modules; disabling `offload.enabled`."
             )
             self.offload.enabled = False
         super().__post_init__()
@@ -17080,12 +17087,12 @@ class FlatQuantConfig(GPTQConfig):
                 )
         if not isinstance(self.offload.enabled, bool):
             raise TypeError(
-                f"{self.__class__.__name__}: `offload_to_disk` must be a bool, "
+                f"{self.__class__.__name__}: `offload.enabled` must be a bool, "
                 f"got {type(self.offload.enabled).__name__} ({self.offload.enabled!r})."
             )
         if self.offload.enabled:
             log.warn(
-                "FlatQuantConfig: block-level optimization requires resident modules; disabling `offload_to_disk`."
+                "FlatQuantConfig: block-level optimization requires resident modules; disabling `offload.enabled`."
             )
             self.offload.enabled = False
         super().__post_init__()
@@ -17828,7 +17835,7 @@ class OmniQuantConfig(GPTQConfig):
         if self.offload.enabled:
             log.warn(
                 "OmniQuantConfig: block-level optimization requires resident decoder "
-                "blocks; disabling `offload_to_disk`."
+                "blocks; disabling `offload.enabled`."
             )
             self.offload.enabled = False
 
@@ -17896,7 +17903,7 @@ class OmniQuantConfig(GPTQConfig):
         if self.gsq_training is not None:
             raise ValueError("OmniQuantConfig: `gsq_training` is not supported.")
         if self.offload.enabled:
-            raise ValueError("OmniQuantConfig: `offload_to_disk` is not supported.")
+            raise ValueError("OmniQuantConfig: `offload.enabled` is not supported.")
         if self.placement.p2p is not None:
             raise ValueError("OmniQuantConfig: `p2p` is not supported.")
         if self.adapter is not None:
@@ -18442,10 +18449,9 @@ class FP8Config(PreProcessorConfig):
 
         explicit_block_size = "weight_block_size" in layer_dict
         block_size = _normalize_fp8_weight_block_size(layer_dict.get("weight_block_size"))
-        raw_format = layer_dict.get(FORMAT_FIELD_CODE, layer_dict.get("fmt"))
+        raw_format = layer_dict.get(FORMAT_FIELD_CODE)
         if raw_format is not None:
             layer_dict[FORMAT_FIELD_CODE] = _normalize_fp8_fmt(raw_format)
-        layer_dict.pop("fmt", None)
         method_override_present = "weight_scale_method" in layer_dict
         if method_override_present or explicit_block_size:
             if explicit_block_size:
@@ -18911,7 +18917,7 @@ class BitsAndBytesConfig(PreProcessorConfig):
             valid_bit_widths=METHOD_SUPPORTED_BITS[METHOD.BITSANDBYTES],
             method=METHOD.BITSANDBYTES,
         )
-        raw_format = layer_dict.get(FORMAT_FIELD_CODE, layer_dict.get("bnb_quant_type"))
+        raw_format = layer_dict.get(FORMAT_FIELD_CODE)
         if raw_format is not None:
             layer_dict[FORMAT_FIELD_CODE] = _normalize_bitsandbytes_format(raw_format, bits=dynamic_bits)
         else:
@@ -18926,19 +18932,8 @@ class BitsAndBytesConfig(PreProcessorConfig):
                 effective_format = _normalize_bitsandbytes_format(None, bits=effective_bits)
             if effective_format != self.format:
                 layer_dict[FORMAT_FIELD_CODE] = effective_format
-        layer_dict.pop("bnb_quant_type", None)
-        if "block_size" in layer_dict or "bnb_block_size" in layer_dict:
-            layer_dict["block_size"] = _normalize_bitsandbytes_block_size(
-                layer_dict.get("block_size", layer_dict.get("bnb_block_size"))
-            )
-        layer_dict.pop("bnb_block_size", None)
-        if "compress_statistics" in layer_dict or "bnb_compress_statistics" in layer_dict:
-            # `_validate_dynamic_boolean_overrides` already rejected a string
-            # like `"False"`; keep the real bool instead of re-coercing it.
-            layer_dict["compress_statistics"] = layer_dict.get(
-                "compress_statistics", layer_dict.get("bnb_compress_statistics")
-            )
-        layer_dict.pop("bnb_compress_statistics", None)
+        if "block_size" in layer_dict:
+            layer_dict["block_size"] = _normalize_bitsandbytes_block_size(layer_dict["block_size"])
 
     def quant_linear_init_kwargs(self) -> Dict[str, Any]:
         return {
@@ -18948,29 +18943,6 @@ class BitsAndBytesConfig(PreProcessorConfig):
             "compress_statistics": self.compress_statistics,
         }
 
-    @property
-    def bnb_quant_type(self) -> str:
-        return self.format
-
-    @bnb_quant_type.setter
-    def bnb_quant_type(self, value: str) -> None:
-        self.format = _normalize_bitsandbytes_format(value, bits=int(self.bits))
-
-    @property
-    def bnb_block_size(self) -> int:
-        return self.block_size
-
-    @bnb_block_size.setter
-    def bnb_block_size(self, value: int) -> None:
-        self.block_size = _normalize_bitsandbytes_block_size(value)
-
-    @property
-    def bnb_compress_statistics(self) -> bool:
-        return self.compress_statistics
-
-    @bnb_compress_statistics.setter
-    def bnb_compress_statistics(self, value: bool) -> None:
-        self.compress_statistics = bool(value)
 
 @dataclass
 class EXL3Config(PreProcessorConfig):
@@ -19237,7 +19209,7 @@ class EXL3Config(PreProcessorConfig):
         # Rotation fuses orthogonal transforms into the weights and requires
         # materialized tensors; meta-device/shell loading cannot be used.
         if self.model_rotation and self.offload.enabled:
-            log.warn(f"{self.__class__.__name__}: `rotation` is incompatible with `offload_to_disk`; disabling disk offload.")
+            log.warn(f"{self.__class__.__name__}: `rotation` is incompatible with `offload.enabled`; disabling disk offload.")
             self.offload.enabled = False
 
         self._ensure_offload_temp_dir()
@@ -19566,7 +19538,7 @@ class SINQConfig(RTNConfig):
         if self.awq and self.offload.enabled:
             log.warn(
                 "SINQConfig: A-SINQ calibrates the materialized model, so "
-                "`offload_to_disk` is incompatible; disabling disk offload."
+                "`offload.enabled` is incompatible; disabling disk offload."
             )
             self.offload.enabled = False
         if type(self.awq_samples) is not int or self.awq_samples <= 0:
@@ -19816,7 +19788,7 @@ def clone_weight_only_config_for_module(
         elif isinstance(qcfg_clone, FP8Config):
             dynamic_format = resolved_cfg.get(FORMAT_FIELD_CODE, None)
             if dynamic_format is None:
-                dynamic_format = resolved_cfg.get("fmt", qcfg_clone.format)
+                dynamic_format = qcfg_clone.format
             dynamic_block_size = resolved_cfg.get("weight_block_size", qcfg_clone.weight_block_size)
             block_size = _normalize_fp8_weight_block_size(dynamic_block_size)
             qcfg_clone.format = _normalize_fp8_fmt(dynamic_format)
@@ -19834,16 +19806,16 @@ def clone_weight_only_config_for_module(
                 format_value=FORMAT.BITSANDBYTES,
             )
             qcfg_clone.format = _normalize_bitsandbytes_format(
-                resolved_cfg.get(FORMAT_FIELD_CODE, resolved_cfg.get("bnb_quant_type", qcfg_clone.format)),
+                resolved_cfg.get(FORMAT_FIELD_CODE, qcfg_clone.format),
                 bits=int(qcfg_clone.bits),
             )
             qcfg_clone.block_size = _normalize_bitsandbytes_block_size(
-                resolved_cfg.get("block_size", resolved_cfg.get("bnb_block_size", qcfg_clone.block_size)),
+                resolved_cfg.get("block_size", qcfg_clone.block_size),
             )
             qcfg_clone.compress_statistics = bool(
                 resolved_cfg.get(
                     "compress_statistics",
-                    resolved_cfg.get("bnb_compress_statistics", qcfg_clone.compress_statistics),
+                    qcfg_clone.compress_statistics,
                 )
             )
         elif isinstance(qcfg_clone, FTQConfig):

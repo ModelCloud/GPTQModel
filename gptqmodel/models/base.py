@@ -4867,7 +4867,7 @@ class BaseQModel(nn.Module):
             raise ValueError(
                 "MoEQuant EBSS requires materialized model weights; this model is still a "
                 "lazy checkpoint shell. Load it with "
-                "`QuantizeConfig(offload_to_disk=False)` before calling quantize()."
+                "`QuantizeConfig(offload=OffloadConfig(enabled=False))` before calling quantize()."
             )
         if any(parameter.is_meta for parameter in self.model.parameters()):
             raise ValueError(

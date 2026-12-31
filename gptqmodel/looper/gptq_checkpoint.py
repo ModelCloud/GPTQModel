@@ -286,7 +286,7 @@ def checkpoint_session(config, model, *, calibration_batch_size=None, adapter_ca
             "checkpoint quantization must run on the main thread for signal handling"
         )
     if not model.quantize_config.offload.enabled:
-        raise ValueError("checkpoint requires quantize_config.offload_to_disk=True")
+        raise ValueError("checkpoint requires quantize_config.offload.enabled=True")
     checkpoint_root = config.resolve_path(model.quantize_config.offload.path)
     if config.path == "auto":
         # The automatic checkpoint location follows the existing disk-offload
@@ -433,7 +433,7 @@ def validate_checkpoint_support(model, *, embed_quant_config=None, adapter=None)
             f"got `{model_type}`"
         )
     if not config.offload.enabled:
-        raise ValueError("checkpoint currently requires offload_to_disk=True")
+        raise ValueError("checkpoint currently requires offload.enabled=True")
 
 
 def _source_identity(model):

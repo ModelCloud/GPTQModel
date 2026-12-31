@@ -1057,7 +1057,7 @@ class WeightOnlyLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAss
         self.gptq_model._model_free_weight_only_replacements_only = False
         if embed_only:
             quant_config.offload.enabled = False
-            log.info("`embed_only` does not support `offload_to_disk=True`; setting `offload_to_disk` to `False`.")
+            log.info("`embed_only` does not support `offload.enabled=True`; setting `offload.enabled` to `False`.")
 
         self._configure_embedding_dynamic_defaults(embedding_targets)
         embedding_target_names = {name for name, _module, _label in embedding_targets}
