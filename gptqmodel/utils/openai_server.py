@@ -3,6 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # Contact: qubitium@modelcloud.ai, x.com/qubitium
 
+import asyncio
 import hashlib
 import ipaddress
 import os
@@ -11,17 +12,21 @@ import threading
 import time
 import uuid
 import weakref
+from collections import deque
+from concurrent.futures import Future
+from contextlib import asynccontextmanager
 
 import torch
 
-from gptqmodel_torch.kv_policy import BatchingConfig, KVCacheConfig
+from gptqmodel_torch.kv_policy import DEFAULT_BATCH, BatchConfig, KVCacheConfig
 
 from .generation_result import GenerationResult
-from .load_policy import validate_serve_mode
+from .load_policy import DEFAULT_QUEUE_SIZE, ServerConfig, ServerReady, validate_serve_mode
 
 
 try:
     import uvicorn
+    from anyio import CapacityLimiter, to_thread
     from fastapi import FastAPI, Header, HTTPException, Request
     from fastapi.responses import JSONResponse
     from pydantic import BaseModel, Field
@@ -366,6 +371,67 @@ def _coerce_generation_results(outputs) -> list:
     )
 
 
+class _Admission:
+    """Limit work before tokenization, with FIFO handoff across request event loops."""
+
+    def __init__(self, capacity, queue):
+        # A generation worker waits for the batcher future. Keep those waits
+        # off Starlette's shared limiter so health and shutdown remain available.
+        self.workers = CapacityLimiter(capacity)
+        self._free = capacity
+        self._queue = queue
+        self._waiting = deque()
+        self._lock = threading.Lock()
+        self._closed = False
+
+    @property
+    def waiting(self):
+        with self._lock:
+            return len(self._waiting)
+
+    @asynccontextmanager
+    async def slot(self, connection):
+        ticket = None
+        with self._lock:
+            if self._closed:
+                raise HTTPException(status_code=503, detail="Server is shutting down.")
+            if self._free:
+                self._free -= 1
+            elif len(self._waiting) < self._queue:
+                ticket = Future()
+                self._waiting.append(ticket)
+            else:
+                raise HTTPException(status_code=429, detail="Generation queue is full.",
+                                    headers={"Retry-After": "1"})
+        try:
+            if ticket is not None:
+                ready = asyncio.wrap_future(ticket)
+                while not ready.done():
+                    await asyncio.wait((ready,), timeout=0.25)
+                    if await connection.is_disconnected():
+                        raise HTTPException(status_code=499, detail="Client disconnected.")
+                if not ready.result():
+                    raise HTTPException(status_code=503, detail="Server is shutting down.")
+            yield
+        finally:
+            with self._lock:
+                if self._closed:
+                    pass  # close() already drained the queue.
+                elif ticket is not None and not ticket.done():
+                    self._waiting.remove(ticket)
+                elif self._waiting:
+                    # Reserve the slot for the oldest waiter before a new arrival can take it.
+                    self._waiting.popleft().set_result(True)
+                else:
+                    self._free += 1
+
+    def close(self):
+        with self._lock:
+            self._closed = True
+            while self._waiting:
+                self._waiting.popleft().set_result(False)
+
+
 class _EndpointState:
     """Small mutable holder shared with the FastAPI endpoint closures.
 
@@ -383,18 +449,19 @@ class _EndpointState:
         "tokenizer",
         "src",
         "generation_lock",
+        "admission",
         "batcher",
         "api_keys",
         "api_tokens",
         "server_ref",
     )
 
-    def __init__(self, server, model):
+    def __init__(self, server, model, admission):
+        self.admission = admission
         self.model = model
         self.tokenizer = model.tokenizer
         self.src = server.src
-        # One generation at a time: the endpoint runs in the threadpool, and a
-        # single device cannot serve two concurrent generations.
+        # Protect model and seed state for non-batched generation.
         self.generation_lock = threading.Lock()
         self.batcher = None
         self.api_keys = server.api_keys
@@ -404,6 +471,7 @@ class _EndpointState:
         self.server_ref = weakref.ref(server)
 
     def release(self):
+        self.admission.close()
         self.model = None
         self.tokenizer = None
         batcher, self.batcher = self.batcher, None
@@ -414,11 +482,24 @@ class _EndpointState:
         return _bearer_token_matches(authorization, self.api_tokens)
 
 
+class _ServingUvicorn(uvicorn.Server):
+    """Signal readiness after Uvicorn binds its sockets, beyond ASGI lifespan startup."""
+
+    def __init__(self, config):
+        super().__init__(config)
+        self.listening = Future()
+
+    async def startup(self, sockets=None):
+        await super().startup(sockets=sockets)
+        if self.started and not self.should_exit:
+            self.listening.set_result(True)
+
+
 class OpenAiServer:
     def __init__(self, model, api_key: str = None, allowed_hosts: list = None,
-                 batching: BatchingConfig | None = None, kv: KVCacheConfig | None = None):
-        if kv is not None and batching is None:
-            raise ValueError("kv requires batching")
+                 batch: int = DEFAULT_BATCH, kv: KVCacheConfig | None = None, queue: int = DEFAULT_QUEUE_SIZE):
+        config = ServerConfig(batch=batch, kv=kv, queue=queue)
+
         self.uvicorn_server = None
         self.app = FastAPI()
         self.model = model
@@ -432,17 +513,15 @@ class OpenAiServer:
         # Endpoints close over this holder rather than over `self`: FastAPI's
         # process-wide callable caches never release an endpoint, so a closure
         # over `self` would pin the model forever.
-        self._endpoint_state = _EndpointState(self, model)
+        self._endpoint_state = _EndpointState(self, model, _Admission(config.batch, config.queue))
         self._generation_lock = self._endpoint_state.generation_lock
         self.app.add_middleware(BodySizeLimitMiddleware, max_bytes=MAX_REQUEST_BODY_BYTES)
         if self.api_keys:
             self.app.add_middleware(AuthenticationMiddleware, tokens=self.api_keys)
         self.setup_routes()
-        if batching is not None:
-            if not isinstance(batching, BatchingConfig):
-                raise TypeError("batching must be a BatchingConfig")
+        if callable(getattr(model, "continuous_batcher", None)) and getattr(model, "_runtime_generate", None) is None:
             self._endpoint_state.batcher = model.continuous_batcher(
-                batching=batching, kv=kv,
+                batching=BatchConfig(batch=config.batch), kv=config.kv,
             )
 
     def _token_matches(self, authorization: str) -> bool:
@@ -520,13 +599,12 @@ class OpenAiServer:
             return text[:earliest], True
 
         @self.app.post("/v1/chat/completions", response_model=OpenAiResponse)
-        def create_completion(request: OpenAiRequest):
-            # A plain `def` endpoint runs in the threadpool, so a long generation
-            # cannot stall the event loop and starve `/health` or `/shutdown`.
-            # `state.generation_lock` keeps the model itself single-entry: one GPU
-            # cannot run two generations concurrently, and letting the threadpool
-            # call into it in parallel would raise VRAM use until it OOMs.
-            # Authentication is enforced by AuthenticationMiddleware for /v1 paths.
+        async def create_completion(request: OpenAiRequest, connection: Request):
+            # Requests waiting for capacity should never occupy a worker or GPU memory.
+            async with state.admission.slot(connection):
+                return await to_thread.run_sync(generate_completion, request, limiter=state.admission.workers)
+
+        def generate_completion(request: OpenAiRequest):
             if request.stream:
                 raise HTTPException(status_code=400, detail="Streaming is not currently supported.")
 
@@ -727,7 +805,7 @@ class OpenAiServer:
             return {"message": "GPT-QModel OpenAI Compatible Server is running."}
 
         @self.app.get("/health")
-        def health():
+        async def health():
             # Unauthenticated liveness probe; deliberately outside GUARDED_PREFIX.
             return {"status": "ok"}
 
@@ -795,28 +873,35 @@ class OpenAiServer:
         )
         self._host_validation_installed = True
 
-    def start(self, host: str = DEFAULT_HOST, port: int = DEFAULT_PORT, mode: str = "async"):
+    def start(self, host: str = DEFAULT_HOST, port: int = DEFAULT_PORT, mode: str = "async") -> ServerReady:
         validate_serve_mode(mode)
         self._validate_bind(host, self.api_keys)
         self._install_host_validation(host)
         config = uvicorn.Config(self.app, host=host, port=port, log_level="info")
-        self.uvicorn_server = uvicorn.Server(config)
+        server = self.uvicorn_server = _ServingUvicorn(config)
+        ready = ServerReady(server.listening)
 
         def run_server():
             try:
-                self.uvicorn_server.run()
+                server.run()
+            except (Exception, SystemExit) as exc:
+                if server.listening.done():
+                    raise
+                # Uvicorn converts bind errors to SystemExit. Send a normal
+                # exception across the thread boundary without retaining its frames.
+                cause = exc.__context__ if isinstance(exc, SystemExit) else exc
+                server.listening.set_exception(RuntimeError(f"Server startup failed: {cause or exc}"))
             finally:
-                # Uvicorn can also stop without going through shutdown() (for
-                # example when should_exit is set directly); release either way.
+                if not server.listening.done():
+                    server.listening.set_exception(RuntimeError("Server stopped before it was ready."))
                 self._release()
 
         if mode == "async":
-            thread = threading.Thread(target=run_server, daemon=False)
-            thread.start()
-            print(f"GPT-QModel OpenAi Server has started asynchronously at http://{host}:{port}.")
+            threading.Thread(target=run_server, name="gptqmodel-serve", daemon=False).start()
         else:
             run_server()
-            print(f"GPT-QModel OpenAi Server has started synchronously at http://{host}:{port}.")
+            ready.result()
+        return ready
 
     def shutdown(self):
         if self.uvicorn_server is not None:
@@ -839,12 +924,3 @@ class OpenAiServer:
         self.model = None
         self.tokenizer = None
         self.app = None
-
-    def wait_until_ready(self, timeout: int = 30, check_interval: float = 0.1):
-        if self.uvicorn_server is None:
-            raise RuntimeError("GPT-QModel OpenAi server has not been started yet.")
-        start_time = time.time()
-        while not self.uvicorn_server.started:
-            if time.time() - start_time > timeout:
-                raise TimeoutError("GPT-QModel OpenAi server failed to start within the specified time.")
-            time.sleep(check_interval)

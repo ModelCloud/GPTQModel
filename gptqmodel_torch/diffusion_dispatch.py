@@ -349,7 +349,7 @@ class DiffusionDispatch:
     ):
         if not supports_diffusion_dispatch(model):
             raise ValueError("model does not expose a supported native diffusion sampler")
-        self.max_batch_size = dispatch_batch_size(batching)
+        self.batch = dispatch_batch_size(batching)
         self.page_size = index(page_size)
         if self.page_size < 1:
             raise ValueError("page_size must be positive")
@@ -435,7 +435,7 @@ class DiffusionDispatch:
                 self._cohorts.remove((rows, iterator))
 
     def _admit(self):
-        room = self.max_batch_size - sum(len(rows) for rows, _ in self._cohorts)
+        room = self.batch - sum(len(rows) for rows, _ in self._cohorts)
         while self._waiting and room:
             first = self._waiting.popleft()
             rows = [first]

@@ -29,7 +29,7 @@ from dataclasses import dataclass, fields, is_dataclass
 from typing import TYPE_CHECKING, Any, Optional, Union
 
 from gptqmodel_torch.checkpoint_paths import validate_checkpoint_auth
-from gptqmodel_torch.kv_policy import BatchingConfig, KVCacheConfig
+from gptqmodel_torch.kv_policy import BatchConfig, KVCacheConfig
 
 from ....utils.hub import cached_file, resolve_revision
 from .generation_primitives import (
@@ -1690,7 +1690,7 @@ class ContinuousBatchingConfig:
 
     kv: KVCacheConfig = KVCacheConfig(backend="paged")
     num_blocks: int | None = None
-    batching: BatchingConfig = BatchingConfig(max_batch_size=None)
+    batching: BatchConfig = BatchConfig()
     max_memory_percent: float | None = None
     max_blocks_per_request: int | None = None
     allow_block_sharing: bool = True
@@ -1715,8 +1715,8 @@ class ContinuousBatchingConfig:
     cpu_group_timeout: float | None = 300.0
 
     def __post_init__(self):
-        if not isinstance(self.batching, BatchingConfig):
-            raise TypeError("batching must be a BatchingConfig")
+        if not isinstance(self.batching, BatchConfig):
+            raise TypeError("batching must be a BatchConfig")
         if not isinstance(self.kv, KVCacheConfig):
             raise TypeError("kv must be a KVCacheConfig")
         if self.kv.backend != "paged" or self.kv.radix is not None or self.kv.quantization is not None or self.kv.attn != "native":

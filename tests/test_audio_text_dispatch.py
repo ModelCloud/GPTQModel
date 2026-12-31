@@ -7,7 +7,7 @@ import pytest
 import torch
 
 from gptqmodel.models.dispatch import resolve_dispatch_model
-from gptqmodel_torch import BatchingConfig, KVCacheConfig, RadixConfig
+from gptqmodel_torch import BatchConfig, KVCacheConfig, RadixConfig
 from gptqmodel_torch.conditional_dispatch import ConditionalDispatchAdapter
 from gptqmodel_torch.dispatch import ContinuousDispatch
 
@@ -24,7 +24,7 @@ def _dispatch(model):
         model_masks=adapter.model_masks,
         layer_count=model.config.get_text_config(decoder=True).num_hidden_layers,
         kv=KVCacheConfig(backend="paged", tokens_per_page=2, attn="gather", radix=RadixConfig(max_pages=8)),
-        batching=BatchingConfig(max_batch_size=2),
+        batching=BatchConfig(batch=2),
 
     )
 

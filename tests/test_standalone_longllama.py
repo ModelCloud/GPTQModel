@@ -9,7 +9,7 @@ from collections import defaultdict
 import pytest
 import torch
 
-from gptqmodel_torch import BatchingConfig, KVCacheConfig
+from gptqmodel_torch import BatchConfig, KVCacheConfig
 
 
 _DEVICES = [
@@ -119,7 +119,7 @@ def test_longllama_dispatch_cohorts_preserve_each_window_partition(checkpoint, d
             expected[ident].append(token.item())
             out = model(token, cache=out.cache, use_cache=True)
 
-    engine = model.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=2, attn="gather"), batching=BatchingConfig(max_batch_size=3))
+    engine = model.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=2, attn="gather"), batching=BatchConfig(batch=3))
     actual = defaultdict(list)
 
     def step():

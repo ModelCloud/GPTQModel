@@ -1625,7 +1625,7 @@ class PagedAttnMemoryHandler:
         overhead = self.trash_bytes
         if self.model_supports_logits_to_keep:
             a = self.activation_dtype.itemsize
-            max_logit_rows = self.cb_config.batching.max_batch_size or 1024
+            max_logit_rows = self.cb_config.batching.batch or 1024
             lm_head_row = self.config.hidden_size * a + self.config.vocab_size * torch.float32.itemsize
             overhead += max_logit_rows * lm_head_row
         return overhead

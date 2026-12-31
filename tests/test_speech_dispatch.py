@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import pytest
 import torch
 
-from gptqmodel_torch import BatchingConfig
+from gptqmodel_torch import BatchConfig
 from gptqmodel_torch.speech_dispatch import SpeechBatcher, SpeechDispatch
 
 
@@ -69,7 +69,7 @@ def test_transcription_matches_native_with_different_utterance_lengths(kind, bla
     joint_hook = model.joint.register_forward_hook(lambda _, args, out: observed.append(out.detach().clone()))
     from gptqmodel.models.base import BaseQModel
 
-    dispatch = BaseQModel.continuous_dispatch(SimpleNamespace(model=model), batching=BatchingConfig(max_batch_size=2))
+    dispatch = BaseQModel.continuous_dispatch(SimpleNamespace(model=model), batching=BatchConfig(batch=2))
     futures = [dispatch.submit(i, source, max_new_tokens=11) for i, source in enumerate(sources)]
     for _ in range(12):
         dispatch.step()

@@ -53,7 +53,7 @@ flowchart LR
     F --> G
     G --> H["tl.dot with FP32 accumulator"]
     H --> I{"split_k > 1"}
-    I -->|"yes"| J["FP32 partials S x M x N<br/>then sum over dim 0"]
+    I -->|"yes"| J["FP32 partials S x M x N<br/>then fused reduce and cast"]
     I -->|"no"| K["store in the output dtype"]
 ```
 
@@ -81,8 +81,13 @@ flowchart TD
 - `M == 1` stays on `gptq_gemv`; it loses to the GEMV on `11008 x 4096`.
 - Deterministic split-K picks the largest `S` in `{2, 4, 8}` with
   `K % (128 * S) == 0` and `K / S >= 512`, capped at 4 when `M > 32`. Partial
-  sums are FP32 `[S, M, N]` and are reduced with `.sum(0)`; there are no
-  atomics. CDNA4/RDNA4 keep their previously measured single-pass launch.
+  sums are FP32 `[S, M, N]`. For non-FP32 outputs with `S` in `{2, 4, 8}`,
+  `_gptq_gemm_split_reduce_kernel` accumulates them in FP32 straight into the
+  visible output dtype where `_split_reduce_eligible` selects it (`N >= 8192`,
+  or `M >= 32` with `N >= 4096`); other shapes keep the Torch sum and release
+  the partials before the cast. There are no atomics. The FP32 output dtype
+  keeps `output.sum(0)` because its result is already the same size as that
+  plane. CDNA4/RDNA4 keep their previously measured single-pass launch.
 
 ## Before and after
 
@@ -104,10 +109,11 @@ is available and passes the combined weight-tile buffer size to
 `_try_forward_fused` as a workspace limit.
 
 The fused paths decode inside the projection. The workspace check accounts
-for the GEMM's FP32 split-K partials and its reduction buffer, as well as
-the full-size temporaries used to add bias. The visible output is common to
-both paths. A fused projection that would exceed the limit leaves the
-streaming path selected. The workspace limit applies when the streaming
+for the GEMM's FP32 split-K partials and conservatively counts one FP32
+reduction plane even though the fused reduction no longer allocates it, as
+well as the full-size temporaries used to add bias. The visible output is
+common to both paths. A fused projection that would exceed the limit leaves
+the streaming path selected. The workspace limit applies when the streaming
 decoder is available for that forward.
 
 ```mermaid
@@ -139,7 +145,7 @@ flowchart TD
 | Numerics | Each path keeps its own reduction and bias epilogue. The visible output follows the activation dtype. |
 | Determinism | Eligible fused GEMM uses the existing per-architecture split-K policy. |
 | Arch coverage | The workspace check runs on supported fused architectures. Streaming remains available where no fused route is registered. |
-| Resources | When both paths qualify, the fused projection's estimated temporary output buffers must fit in the streaming weight-tile buffer budget. Both paths keep decoded weights local to the forward. |
+| Resources | When both paths qualify, the fused projection's estimated temporary output buffers must fit in the streaming weight-tile buffer budget. Eligible split-K shapes reduce the partials in one kernel into the visible output dtype with no FP32 reduction plane; other shapes release the partials before the Torch cast. Both paths keep decoded weights local to the forward. |
 | Runtime contract | Streaming is eager on CUDA/HIP. The workspace comparison uses shape and dtype metadata. |
 | Selectability | `TorchConfig(streaming=True, rocm_gemv=False, rocm_gemm=False)` selects streaming for eligible inputs. `TorchConfig(streaming=False)` uses eager dispatch. |
 
@@ -152,6 +158,11 @@ flowchart TD
 - **Split-K on is no worse** than the single-pass kernel against an FP64 Torch
   oracle, and stays inside `1e-3 + 1e-5 * max|ref|`. On K=14336 the measured
   drift is about 5x-10x lower than the single-pass kernel.
+- **Split-K reduction** accumulates the partials deterministically with no
+  atomics. For `S` in `{2, 4, 8}` it writes the same output bits as the
+  previous `output.sum(0).to(output_dtype)` path on the tested shapes, while
+  removing the FP32 reduction plane where `_split_reduce_eligible` selects
+  the fused kernel and releasing the partials before the cast elsewhere.
 - `M == 1` is never routed through the small-M GEMM.
 - **Group-index layout.** The fused GEMV and the GEMM gather interpret a
   one-dimensional `g_idx` in logical row order. The launch passes its element
@@ -166,7 +177,9 @@ flowchart TD
 
 ```bash
 CUDA_VISIBLE_DEVICES=GPU-... PYTHONPATH=$PWD \
-  /opt/venvs/cu130t/bin/python -m pytest -q tests/kernels/test_gptq_ada_gemm.py
+  /opt/venvs/cu130t/bin/python -m pytest -q \
+  tests/kernels/test_gptq_ada_gemm.py \
+  tests/kernels/test_gptq_gemm_split_reduce_scratch.py
 HIP_VISIBLE_DEVICES=1 PYTHONPATH=$PWD \
   /opt/venvs/rocm101t/bin/python -m pytest -q tests/kernels/test_gptq_rocm_gemm.py
 ```

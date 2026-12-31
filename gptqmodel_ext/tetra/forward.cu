@@ -35,6 +35,14 @@ constexpr int TAIL = K % 24;
 constexpr int THREADS = 128;
 constexpr int SPLIT = THREADS / TILE;
 
+// Up to sixteen compressed leading dimensions resolve each row's storage
+// offset inside the kernel instead of staging a contiguous activation copy.
+struct TetraRowLayout {
+    long long dims[16];
+    long long strides[16];
+    int ndims;
+};
+
 extern "C" __global__ void cutlass_tetra_forward(
     const Scalar* x, const unsigned char* codes, const float* scales,
     const float* gains, const float* tail, const float* signs, const float* small,
@@ -42,8 +50,7 @@ extern "C" __global__ void cutlass_tetra_forward(
     const float* values, const int* order, const float* bias, Scalar* out,
     long long rows, long long cols, long long bias_stride,
     long long x_stride_row, long long x_stride_col,
-    long long ld0, long long ld1, long long ld2, long long ld3,
-    long long ls0, long long ls1, long long ls2, long long ls3) {
+    TetraRowLayout layout) {
     __shared__ float rotated[BM * K];
     __shared__ float partial[BM * THREADS];
     int tid = threadIdx.x;
@@ -58,13 +65,10 @@ extern "C" __global__ void cutlass_tetra_forward(
         long long base = 0;
         if (r < rows) {
             long long rem = r;
-            base += (rem % ld0) * ls0;
-            rem /= ld0;
-            base += (rem % ld1) * ls1;
-            rem /= ld1;
-            base += (rem % ld2) * ls2;
-            rem /= ld2;
-            base += (rem % ld3) * ls3;
+            for (int d = 0; d < layout.ndims; ++d) {
+                base += (rem % layout.dims[d]) * layout.strides[d];
+                rem /= layout.dims[d];
+            }
         }
         for (int column = tid; column < K; column += THREADS) {
             int i = m * K + column;

@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 import torch
 
-from gptqmodel_torch import BatchingConfig, KVCacheConfig, RadixConfig
+from gptqmodel_torch import BatchConfig, KVCacheConfig, RadixConfig
 from tests.test_standalone_beam import unpack_weights
 
 
@@ -92,7 +92,7 @@ def test_muse_glimmer_packed_media_and_dispatch(tmp_path, mode, device):
     )
     oracle.to(device)
     model = load_checkpoint(packed, device=device, dtype=torch.float32)
-    dispatch = model.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=2, attn="gather", radix=RadixConfig()), batching=BatchingConfig(max_batch_size=4))
+    dispatch = model.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=2, attn="gather", radix=RadixConfig()), batching=BatchConfig(batch=4))
     rows = [{key: tensor.to(device) for key, tensor in row.items()} for row in rows]
     expected = []
     for label, row in enumerate(rows[:3]):

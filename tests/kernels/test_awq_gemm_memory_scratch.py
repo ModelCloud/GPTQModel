@@ -15,6 +15,7 @@ from __future__ import annotations
 import pytest
 import torch
 
+import gptqmodel.nn_modules.qlinear.gemm_awq as gemm_awq
 from gptqmodel.nn_modules.qlinear.gemm_awq import AwqGEMMLinear
 from gptqmodel.quantization.awq.utils.packing_utils import AWQ_ORDER, pack_awq_columns
 from gptqmodel.utils.arch import tuning_family
@@ -125,6 +126,17 @@ def _relative_error(actual, reference):
     actual64 = actual.detach().cpu().double()
     reference64 = reference.detach().cpu().double()
     return ((actual64 - reference64).norm() / reference64.norm()).item()
+
+
+def _sampled_oracle_error(out, x, codes, zeros, scales, bias, group_size, *, sample_rows=64):
+    """Relative error against the FP64 oracle on spread-out output rows."""
+
+    rows = out.shape[0]
+    if rows == 0:
+        return 0.0
+    indices = torch.linspace(0, rows - 1, steps=min(rows, sample_rows)).long().unique()
+    reference = _forward_oracle(x[indices], codes, zeros, scales, bias, group_size)
+    return _relative_error(out[indices], reference)
 
 
 def _activation_tolerance(dtype):
@@ -560,3 +572,107 @@ def test_non_tileable_broadcast_bias_keeps_full_weight_path(scale_dtype):
     assert _relative_error(out, reference) <= _activation_tolerance(
         torch.float16
     )
+
+
+def test_full_weight_chunk_rows_dispatch_boundaries():
+    # 4096 output columns give a 2048-row FP32 product budget at 32 MiB.
+    budget_rows = gemm_awq._AWQ_GEMM_NATIVE_PRODUCT_CHUNK_BYTES // (4096 * 4)
+    assert budget_rows == 2048
+    chunk_rows = gemm_awq._awq_full_weight_chunk_rows
+    # Short prefills (rows below K), non-Ada/Blackwell families, and shapes
+    # at or below two budgets keep the single-GEMM path.
+    assert chunk_rows(2048, 4096, 4096, "sm_120", True) == 0
+    assert chunk_rows(8192, 4096, 4096, "sm_80", True) == 0
+    assert chunk_rows(2 * budget_rows, 4096, 4096, "sm_120", True) == 0
+    # With a bias: Ada caps at two chunks, Blackwell at six.
+    assert chunk_rows(8192, 4096, 4096, "sm_89", True) == 4096
+    assert chunk_rows(8192, 4096, 4096, "sm_120", True) == 2048
+    assert chunk_rows(16384, 4096, 4096, "sm_120", True) == 2731
+    assert chunk_rows(8192, 4096, 11008, "sm_120", True) == 1366
+    assert chunk_rows(4096, 4096, 11008, "sm_120", True) == 683
+    # Without a bias, rows must exceed K; Blackwell caps at three chunks and
+    # Ada at two.
+    assert chunk_rows(4096, 4096, 11008, "sm_120", False) == 0
+    assert chunk_rows(4096, 4096, 11008, "sm_89", False) == 0
+    assert chunk_rows(8192, 4096, 4096, "sm_120", False) == 2731
+    assert chunk_rows(8192, 4096, 11008, "sm_120", False) == 2731
+    assert chunk_rows(16384, 4096, 4096, "sm_120", False) == 5462
+    assert chunk_rows(8192, 4096, 4096, "sm_89", False) == 4096
+
+
+@pytest.mark.parametrize(
+    ("rows", "out_features", "activation_dtype", "bias_dtype", "has_bias", "limit_mib"),
+    [
+        # Long-prefill full-weight fallback rows on Ada and Blackwell. Base
+        # peaks: 192, 192, 290, 516, 516, 416, 768, 416 and 290 MiB.
+        (8192, 4096, torch.float16, torch.float16, True, 175.0),
+        (8192, 4096, torch.float16, torch.float16, False, 175.0),
+        (4096, 11008, torch.float16, torch.float16, True, 250.0),
+        (8192, 11008, torch.float16, torch.float16, True, 360.0),
+        (8192, 11008, torch.float16, torch.float16, False, 420.0),
+        (4096, 16384, torch.float16, torch.float16, True, 350.0),
+        (8192, 16384, torch.float16, torch.float16, True, 520.0),
+        (8192, 4096, torch.float16, torch.float64, True, 300.0),
+        (4096, 11008, torch.bfloat16, torch.float16, True, 250.0),
+    ],
+)
+def test_full_weight_row_chunks_bound_fp32_product_scratch(
+    rows, out_features, activation_dtype, bias_dtype, has_bias, limit_mib
+):
+    _require_runtime()
+    in_features = 4096
+    module, codes, zeros, scales, bias = _packed_buffers(
+        in_features,
+        out_features,
+        GROUP_SIZE,
+        activation_dtype=activation_dtype,
+        scale_dtype=activation_dtype,
+        bias_dtype=bias_dtype,
+        has_bias=has_bias,
+        seed=141 + rows + out_features,
+    )
+    x = torch.randn((rows, in_features), device="cuda", dtype=activation_dtype)
+
+    peak_mib = _peak_mib(lambda: module(x))
+    assert peak_mib <= limit_mib, f"full-weight forward peaked at {peak_mib:.2f} MiB; budget is {limit_mib:.0f} MiB"
+
+    with torch.inference_mode():
+        out = module(x)
+    assert out.shape == (rows, out_features)
+    assert out.dtype == activation_dtype
+    assert torch.isfinite(out).all()
+    error = _sampled_oracle_error(out, x, codes, zeros, scales, module.bias, GROUP_SIZE)
+    assert error <= _activation_tolerance(activation_dtype)
+
+
+@pytest.mark.parametrize("has_bias", [True, False])
+def test_full_weight_row_chunks_cuda_graph_capturable(has_bias):
+    _require_runtime()
+    in_features, out_features, rows = 1024, 4096, 8192
+    module, _codes, _zeros, _scales, _bias = _packed_buffers(
+        in_features,
+        out_features,
+        GROUP_SIZE,
+        activation_dtype=torch.float16,
+        scale_dtype=torch.float16,
+        bias_dtype=torch.float16,
+        has_bias=has_bias,
+        seed=173 + int(has_bias),
+    )
+    x = torch.randn((rows, in_features), device="cuda", dtype=torch.float16)
+    with torch.inference_mode():
+        module(x)
+    torch.cuda.synchronize()
+
+    graph = torch.cuda.CUDAGraph()
+    static_x = x.clone()
+    with torch.cuda.graph(graph):
+        static_out = module(static_x)
+    new_x = torch.randn_like(x)
+    static_x.copy_(new_x)
+    graph.replay()
+    with torch.inference_mode():
+        eager = module(new_x)
+    torch.cuda.synchronize()
+    assert static_out.dtype == torch.float16
+    assert torch.equal(static_out, eager)

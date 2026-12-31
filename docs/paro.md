@@ -219,6 +219,7 @@ flowchart TD
 | Triton dense plan with FP32 scales | Full FP32 weight, then a full FP16/BF16 copy | Kernel writes the activation dtype directly; one activation-width weight, or bounded tiles above 64 MiB |
 | Triton dense plan with another dtype mismatch | Full source-dtype weight, then a full target-dtype copy | 32 MiB source-dtype decode tiles stream into one target-dtype buffer |
 | Wide row batches in the dense fallbacks | Full FP32 activation and product planes for every flattened row | Bounded row chunks written into one preallocated activation-dtype output; see [Paro and SINQ wide row-chunked reductions](kernel-scratch-lifecycle.md#paro-and-sinq-wide-row-chunked-reductions) |
+| Unfused rotation fallback (`apply_paro_rotation_vectorized`) | 8 MiB work tile plus a full-tile clone and expression planes per Givens stage: 44.2 MiB scratch for a 64 MiB output | Two reusable 4 MiB result/product planes, in-place scatter and explicit tile release: 24.2 MiB scratch for the same output; see [Paro rotation fallback tile plane reuse](kernel-scratch-lifecycle.md#paro-rotation-fallback-tile-plane-reuse) |
 
 Each in-place epilogue is bitwise identical to the previous out-of-place
 expression because it performs the same FP32 addition before the single
@@ -909,6 +910,52 @@ The old/new diagrams, measurements and regression evidence are in
 | `test_paro_rotation_backward_gradients_match_fp64_oracle` | Input, angle and channel-scale gradients match an independent FP64 reference |
 | `test_paro_rotate_pair_grad_skip_handles_empty_batch` | Zero-row calls return empty outputs without launching and keep the angle-gradient shape and zero fill |
 | `test_paro_rotate_pair_grad_meta_honours_write_x` | Fake-tensor tracing reports the empty activation placeholder and full gradient shapes |
+
+### Bounded fallback tile planes
+
+`apply_paro_rotation` reaches `apply_paro_rotation_vectorized` when the fused
+CUDA rotation cannot serve the call (for example `group_size != 128`, a
+different `krot`, or a CPU tensor). The fallback splits rows into 8 MiB work
+tiles, but each Givens stage used to clone the whole tile into `next_out` and
+materialize full-size multiply, add and `where` planes. It also retained the
+previous tile until the next loop assignment, so a 64 MiB FP16 output at
+`8192 x 4096` kept 44.2 MiB of live scratch.
+
+The inference path now reuses one half-width result plane and one product
+plane, scatters both column halves back into the owned work plane, releases
+the gathered operands after each stage, and deletes each finished tile after
+its output copy. A single-tile call converts one rotation row of `pairs` and
+`theta` at a time, avoiding full int64/FP32 table copies beside small decode
+work planes; multi-tile prefill converts the tables once and reuses them.
+Differentiable calls keep the previous out-of-place stage expressions, so
+autograd graphs and gradients stay bitwise identical to the reference.
+
+The old/new diagrams, A/B measurements and red/green evidence are in
+[Paro rotation fallback scratch](kernel-scratch-lifecycle.md#paro-rotation-fallback-scratch)
+and [Paro rotation fallback tile plane reuse](kernel-scratch-lifecycle.md#paro-rotation-fallback-tile-plane-reuse).
+
+| Test | Invariant |
+| --- | --- |
+| `test_paro_rotation_fallback_matches_reference_cpu` / `_cuda` | FP16, BF16 and FP32 fallback outputs are bitwise equal to the independent reference across group sizes and scale presence |
+| `test_paro_rotation_fallback_handles_padded_pairs` | Fully and partially padded rotation rows leave padded columns unchanged bitwise |
+| `test_paro_rotation_fallback_autograd_matches_reference` | Differentiable fallback output and gradients stay bitwise equal to the reference path |
+| `test_paro_rotation_fallback_tile_scratch_bounded_cpu` / `_cuda` | 2048 and 8192-row FP16 prefill keep tile scratch below 30 MiB (base fails at 44.2 MiB) |
+| `test_paro_rotation_fallback_decode_scratch_bounded_cuda` | Decode rows 1, 4, 8 and 16 stay below 0.20/0.35/0.55/0.95 MiB scratch (base fails all four) |
+| `test_paro_rotation_fallback_inference_does_not_mutate_inputs` | Inference fallback leaves activation and scale inputs unchanged |
+| `test_paro_compiled_cpu_fallback_matches_eager` / `test_paro_cuda_graph_fallback_replays_changed_input` | Compiled and captured fallback outputs stay bitwise equal after input changes |
+
+| Field | `apply_paro_rotation_vectorized` fallback |
+| --- | --- |
+| Operation | Per-group Givens rotation with optional channel scale; FP32 accumulation and one final cast for FP16/BF16 inputs |
+| Regimes | Any row count, including decode rows 1-16 and prefill rows 512-8192+; group sizes other than 128, `krot` outside 1/8, CPU tensors, or unavailable native extension |
+| Dispatch domain | Reached from `apply_paro_rotation` when `_rotation_kernel_ready` or `_rotation_extension_ready_for_call` is false; no AUTO or config change |
+| Layouts | Activation `[..., hidden]`, int16 `pairs` `[krot, hidden]`, floating `theta` `[krot, hidden/2]`, optional channel `scales` `[..., hidden]`; output preserves shape and input dtype |
+| Numerics | Same operation order as `apply_paro_rotation_reference`: FP32/FP64 work plane, per-stage rounding contract, one activation-dtype store; bitwise equal across dtypes and padding |
+| Determinism | Fixed group/rotation iteration order and per-slot scatter; no atomics or random ordering; bitwise identical across CPU/CUDA and compiled/graph replay |
+| Arch coverage | CPU and CUDA/ROCm through Torch ops; measured on NVIDIA RTX 4090 (SM 8.9); native CUDA extension path unchanged |
+| Resources | One 8 MiB work tile plus one reusable result plane and one product plane (half tile width each); per-stage operands released; no persistent scratch or cache |
+| Runtime contract | Shape and dtype metadata gates only; CPU padding skip retains its eager-only check; graph capture and `torch.compile` fallback keep eager parity; differentiable calls stay on the out-of-place path |
+| Selectability | Forced by an ineligible group size/`krot`, CPU input, or native extension unavailability; no environment switch or persistent dense cache |
 
 ### Module training path
 

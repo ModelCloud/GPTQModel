@@ -153,10 +153,10 @@ def test_defaults_bind_loopback(model):
     assert DEFAULT_HOST == "127.0.0.1"
     assert DEFAULT_PORT == 80
 
-    from gptqmodel import ServeConfig
+    from gptqmodel import ServerConfig
 
-    assert inspect.signature(BaseQModel.serve).parameters["config"].default == ServeConfig()
-    defaults = inspect.signature(ServeConfig).parameters
+    assert inspect.signature(BaseQModel.serve).parameters["config"].default == ServerConfig()
+    defaults = inspect.signature(ServerConfig).parameters
     assert defaults["host"].default == "127.0.0.1"
     assert defaults["port"].default == 80
     # Authentication is opt-in, and the key is part of the public API.
@@ -922,12 +922,12 @@ def test_continuous_chat_routes_and_releases_worker(model, encoder_decoder):
     result = Future()
     result.set_result([65, _GENERATED_EOS_ID])
     worker.submit.return_value = result
-    from gptqmodel import BatchingConfig, KVCacheConfig
+    from gptqmodel import BatchConfig, KVCacheConfig
 
     model.continuous_batcher = Mock(return_value=worker)
-    batching = BatchingConfig(max_batch_size=3)
+    batching = BatchConfig(batch=3)
     kv = KVCacheConfig(backend="paged")
-    server = OpenAiServer(model, batching=batching, kv=kv)
+    server = OpenAiServer(model, batch=3, kv=kv)
     model.continuous_batcher.assert_called_once_with(batching=batching, kv=kv)
     request = {"model": "stub-model", "messages": [{"role": "user", "content": "hello"}], "max_tokens": 4}
     try:
@@ -946,3 +946,239 @@ def test_continuous_chat_routes_and_releases_worker(model, encoder_decoder):
     finally:
         server.shutdown()
     worker.close.assert_called_once()
+
+
+@pytest.mark.parametrize("field,value", [
+    ("queue", -1), ("queue", True), ("queue", 1.5),
+    ("batch", 0), ("batch", False), ("batch", 1.5),
+])
+def test_serve_admission_limits_are_integers(field, value):
+    from gptqmodel import ServerConfig
+
+    with pytest.raises((TypeError, ValueError), match=field):
+        ServerConfig(**{field: value})
+
+
+def test_tiny_llama_cb_backpressure(monkeypatch):
+    """Hold real decode at capacity and observe overflow, FIFO refill and recovery."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    from gptqmodel import ServerConfig
+
+    tokenizer = _tiny_tokenizer()
+    # Make completion order depend on the requested budgets, never a random EOS.
+    tokenizer.eos_token = None
+    native = _NativeModel(tokenizer)
+    native.model = native._llama
+    native.forward = native.model
+    native.continuous_batcher = BaseQModel.continuous_batcher.__get__(native)
+    native.continuous_dispatch = BaseQModel.continuous_dispatch.__get__(native)
+    monkeypatch.setattr(OpenAiServer, "start", lambda self, **kw: None)
+    BaseQModel.serve(native, ServerConfig(queue=2))
+    server = native.server
+    state = server._endpoint_state
+    dispatcher = state.batcher.dispatcher
+    assert dispatcher.batch == 2
+    entered = threading.Event()
+    resume = threading.Event()
+    sizes = []
+    rows = []
+    submitted = []
+    submit = state.batcher.submit
+
+    def record(tokens, **kwargs):
+        future = submit(tokens, **kwargs)
+        submitted.append(tuple(tokens))
+        return future
+
+    def hold(module, args, kwargs):
+        sizes.append(len(dispatcher._active))
+        rows.append(kwargs["input_ids"].shape[0])
+        entered.set()
+        assert resume.wait(timeout=15)
+
+    def wait_for(predicate):
+        deadline = time.monotonic() + 10
+        while not predicate():
+            assert time.monotonic() < deadline
+            time.sleep(0.01)
+
+    def payload(text, budget):
+        return {"model": "stub-model", "messages": [{"role": "user", "content": text}], "max_tokens": budget}
+
+    def prompt(text):
+        encoded = tokenizer.apply_chat_template(payload(text, 1)["messages"], add_generation_prompt=True, return_tensors="pt")
+        return tuple(encoded["input_ids"][0].tolist())
+
+    expected = [prompt(text) for text in ("one", "two", "three", "four")]
+    monkeypatch.setattr(state.batcher, "submit", record)
+    hook = native.model.register_forward_pre_hook(hold, with_kwargs=True)
+    path = "/v1/chat/completions"
+    try:
+        with TestClient(server.app) as client, ThreadPoolExecutor(max_workers=5) as pool:
+            try:
+                jobs = [pool.submit(client.post, path, json=payload("one", 4))]
+                assert entered.wait(10)
+                jobs.append(pool.submit(client.post, path, json=payload("two", 6)))
+                wait_for(lambda: len(submitted) == 2)
+                for n, text in enumerate(("three", "four"), 1):
+                    jobs.append(pool.submit(client.post, path, json=payload(text, 3)))
+                    wait_for(lambda: state.admission.waiting == n)
+                assert submitted == expected[:2]
+                assert client.get("/health").status_code == 200
+                overflow = client.post(path, json=payload("five", 2))
+                assert overflow.status_code == 429
+                assert overflow.headers["retry-after"] == "1"
+            finally:
+                resume.set()
+            for job in jobs:
+                response = job.result(timeout=15)
+                assert response.status_code == 200, response.text
+                assert response.json()["usage"]["completion_tokens"] > 0
+            assert submitted == expected
+            assert max(sizes) == max(rows) == 2
+            assert state.admission.waiting == 0
+            assert client.post(path, json=payload("five", 2)).status_code == 200
+    finally:
+        hook.remove()
+        server.shutdown()
+
+
+def test_admission_limit_defaults_to_dispatch_size(model):
+    from unittest.mock import Mock
+
+    from fastapi import HTTPException
+
+    from gptqmodel import BatchConfig, ServerConfig
+
+    limits = BatchConfig(batch=2)
+    assert ServerConfig().batch == BatchConfig().batch == 2
+    assert ServerConfig().queue == 4
+    for obsolete in ({"concurrency": 3}, {"batching": limits}, {"queue_size": 4}):
+        with pytest.raises(TypeError):
+            ServerConfig(**obsolete)
+    model.continuous_batcher = Mock()
+    server = OpenAiServer(model, batch=limits.batch, queue=0)
+    admission = server._endpoint_state.admission
+
+    async def scenario():
+        async with admission.slot(None), admission.slot(None):
+            with pytest.raises(HTTPException) as exc:
+                async with admission.slot(None):
+                    pytest.fail("queue=0 admitted a third request")
+            assert exc.value.status_code == 429
+        async with admission.slot(None):
+            assert admission.waiting == 0
+
+    try:
+        asyncio.run(scenario())
+    finally:
+        server.shutdown()
+
+
+def test_backlog_cancellation_disconnect_and_shutdown():
+    from unittest.mock import AsyncMock
+
+    from fastapi import HTTPException
+
+    from gptqmodel.utils.openai_server import _Admission
+
+    async def scenario():
+        gate = _Admission(1, 1)
+        connection = SimpleNamespace(is_disconnected=AsyncMock(return_value=False))
+
+        async def queued():
+            async with gate.slot(connection):
+                pytest.fail("queued request unexpectedly started")
+
+        async with gate.slot(connection):
+            cancelled = asyncio.create_task(queued())
+            await asyncio.sleep(0)
+            assert gate.waiting == 1
+            cancelled.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await cancelled
+            assert gate.waiting == 0
+
+            connection.is_disconnected.return_value = True
+            with pytest.raises(HTTPException) as gone:
+                await asyncio.wait_for(queued(), timeout=3)
+            assert gone.value.status_code == 499
+            assert gate.waiting == 0
+
+            connection.is_disconnected.return_value = False
+            waiting = asyncio.create_task(queued())
+            await asyncio.sleep(0)
+            assert gate.waiting == 1
+            gate.close()
+            with pytest.raises(HTTPException) as stopped:
+                await asyncio.wait_for(waiting, timeout=3)
+            assert stopped.value.status_code == 503
+        with pytest.raises(HTTPException) as closed:
+            await queued()
+        assert closed.value.status_code == 503
+
+    asyncio.run(scenario())
+
+
+def test_active_http_cancellation_keeps_capacity_until_worker_finishes(model):
+    entered = threading.Event()
+    finish = threading.Event()
+    generate = model.generate
+
+    def held_generation(**kwargs):
+        entered.set()
+        assert finish.wait(10)
+        return generate(**kwargs)
+
+    model.generate = held_generation
+    server = OpenAiServer(model, batch=1, queue=0)
+    payload = {"model": "stub-model", "messages": [{"role": "user", "content": "hi"}]}
+    path = "/v1/chat/completions"
+
+    async def scenario():
+        transport = httpx.ASGITransport(app=server.app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            task = asyncio.create_task(client.post(path, json=payload))
+            try:
+                assert await asyncio.to_thread(entered.wait, 5)
+                task.cancel()
+                await asyncio.sleep(0)
+                response = await asyncio.wait_for(client.post(path, json=payload), timeout=3)
+                assert response.status_code == 429
+            finally:
+                finish.set()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+            assert (await client.post(path, json=payload)).status_code == 200
+
+    try:
+        asyncio.run(scenario())
+    finally:
+        server.shutdown()
+
+
+def test_await_ready_accepts_first_batched_chat_request(tokenizer):
+    from gptqmodel import ServerConfig
+
+    native = _NativeModel(tokenizer)
+    native.model = native.forward = native._llama
+    native.continuous_batcher = BaseQModel.continuous_batcher.__get__(native)
+    native.continuous_dispatch = BaseQModel.continuous_dispatch.__get__(native)
+    native.serve_shutdown = BaseQModel.serve_shutdown.__get__(native)
+
+    async def scenario():
+        ready = BaseQModel.serve(native, ServerConfig(port=0, queue=2))
+        try:
+            assert await asyncio.wait_for(ready, timeout=15) is True
+            port = native.server.uvicorn_server.servers[0].sockets[0].getsockname()[1]
+            async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{port}", trust_env=False, timeout=15) as client:
+                response = await client.post("/v1/chat/completions", json={
+                    "model": "stub-model", "messages": [{"role": "user", "content": "hi"}], "max_tokens": 2,
+                })
+            assert response.status_code == 200, response.text
+            assert response.json()["usage"]["completion_tokens"] > 0
+        finally:
+            native.serve_shutdown()
+
+    asyncio.run(scenario())

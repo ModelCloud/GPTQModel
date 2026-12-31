@@ -111,7 +111,7 @@ class ModelRunner:
             )
         # For decode fast path batches, we pad using powers of 2 and use no KV
         else:
-            num_q_tokens = pad_to_pow2(num_q_tokens, self.cb_config.batching.max_batch_size)
+            num_q_tokens = pad_to_pow2(num_q_tokens, self.cb_config.batching.batch)
             max_kv_read = 0
         return num_q_tokens, max_kv_read
 
@@ -269,9 +269,9 @@ class ModelRunner:
                 num_requests = 1
                 while True:
                     total_duration += self.run_one_warmup(model=model, num_q_tokens=num_requests, max_kv_read=None)
-                    if num_requests >= self.cb_config.batching.max_batch_size:
+                    if num_requests >= self.cb_config.batching.batch:
                         break
-                    num_requests = min(2 * num_requests, self.cb_config.batching.max_batch_size)
+                    num_requests = min(2 * num_requests, self.cb_config.batching.batch)
 
             # Switch to the other IO pair if this is async
             if isinstance(self.inputs_and_outputs, ContinuousBatchingAsyncIOs):

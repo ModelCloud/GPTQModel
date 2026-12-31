@@ -13,7 +13,7 @@ import torch
 from datashoal import SafeTensors
 from safetensors.torch import load_file
 
-from gptqmodel_torch import BatchingConfig, KVCacheConfig, RadixConfig
+from gptqmodel_torch import BatchConfig, KVCacheConfig, RadixConfig
 from tests.test_standalone_llama import _block_model_dependencies
 from tests.test_standalone_minimax_m3 import _load_text_reference, _unpack
 from tests.test_standalone_minimax_m3 import source as text_source  # noqa: F401
@@ -195,7 +195,7 @@ def _run(mode, source, destination, argument):
     assert not torch.allclose(changed, full, atol=3e-5, rtol=3e-4)
     assert not torch.allclose(model(ids).logits, full, atol=3e-5, rtol=3e-4)
 
-    engine = model.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=4, attn="gather", radix=RadixConfig()), batching=BatchingConfig(max_batch_size=2))
+    engine = model.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=4, attn="gather", radix=RadixConfig()), batching=BatchConfig(batch=2))
     outputs = [[], [], []]
     for req, request in enumerate(_requests(media)):
         engine.submit(req, ids[0].tolist(), max_new_tokens=3, processor_inputs=request or None)

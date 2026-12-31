@@ -59,6 +59,14 @@ _FALLBACK_GEMM_CHUNK_ELEMENTS = 1024 * 1024
 # integer up through 2**24, including partial sums within this K bound.
 _INT8_FP32_EXACT_REDUCTION = 2**24 // (128 * 128)
 
+#: Transient INT8 activation-code budget for one fused portable GEMM chunk.
+#: The codes are row-local, so a prefill can be processed in leading-axis
+#: chunks without changing the output bits.
+_GPU_ACTIVATION_CODE_CHUNK_ELEMENTS = 4 * 1024 * 1024
+#: Minimum output plane per fused GEMM chunk.  Splitting a layer into chunks
+#: smaller than this adds launch overhead without buying meaningful memory.
+_GPU_ACTIVATION_OUTPUT_CHUNK_ELEMENTS = 16 * 1024 * 1024
+
 
 @lru_cache(maxsize=1)
 def _qqq_gpu_quantizer():
@@ -1389,19 +1397,7 @@ class QQQTorchLinear(QQQLinear):
         and builds call-local packed operands otherwise.
         """
 
-        if activation.device.type != "cuda":
-            return False
-        if activation.dtype not in (torch.float16, torch.bfloat16):
-            return False
-        if _qqq_gpu_gemm() is None:
-            return False
-        if tuning_family(activation.device) not in (
-            "ada",
-            "blackwell",
-            "rdna4",
-        ):
-            return False
-        if getattr(self, "B", None) is None or self.B.device != activation.device:
+        if not self._gpu_qqq_eligible(activation):
             return False
         if (
             quant_a.dtype is not torch.int8
@@ -1420,6 +1416,25 @@ class QQQTorchLinear(QQQLinear):
             or not s1.is_contiguous()
         ):
             return False
+        return True
+
+    def _gpu_qqq_eligible(self, activation: torch.Tensor) -> bool:
+        """Whether the fused GEMM's static device and shape gates pass."""
+
+        if activation.device.type != "cuda":
+            return False
+        if activation.dtype not in (torch.float16, torch.bfloat16):
+            return False
+        if _qqq_gpu_gemm() is None:
+            return False
+        if tuning_family(activation.device) not in (
+            "ada",
+            "blackwell",
+            "rdna4",
+        ):
+            return False
+        if getattr(self, "B", None) is None or self.B.device != activation.device:
+            return False
         # INT32 accumulation is exact only while the reduction cannot wrap.
         if (
             self.in_features % 8
@@ -1430,6 +1445,159 @@ class QQQTorchLinear(QQQLinear):
         if group_size == self.in_features:
             return True
         return group_size == 128 and self.in_features % 128 == 0
+
+    def _gpu_activation_chunk_rows(
+        self, activation: torch.Tensor, rows: int
+    ) -> Optional[int]:
+        """Rows per fused-GEMM chunk, or ``None`` when the whole batch fits."""
+
+        if rows <= 1 or activation.ndim < 2:
+            return None
+        # The chunk carries at least enough output work to amortize its launch,
+        # while the activation codes stay within the bounded scratch budget.
+        min_output_rows = (
+            _GPU_ACTIVATION_OUTPUT_CHUNK_ELEMENTS + self.out_features - 1
+        ) // self.out_features
+        max_code_rows = max(
+            1, _GPU_ACTIVATION_CODE_CHUNK_ELEMENTS // self.in_features
+        )
+        chunk_rows = max(min_output_rows, max_code_rows)
+        from .qqq_gemm_tiles import qqq_gemm_tile
+
+        group_size = 0 if self.group_size == self.in_features else self.group_size
+        block_m = qqq_gemm_tile(
+            rows, group_size, tuning_family(activation.device)
+        )[0]
+        chunk_rows = ((chunk_rows + block_m - 1) // block_m) * block_m
+        if chunk_rows >= rows:
+            return None
+        if activation.is_contiguous() or activation.ndim == 2:
+            return chunk_rows
+        if activation.ndim != 3:
+            return None
+        # A non-contiguous 3-D activation is chunked along its trailing leading
+        # axis so each output slice stays contiguous in flattened row order.
+        axis = 1 if activation.shape[1] != 1 else 0
+        if activation.shape[axis] >= chunk_rows:
+            return chunk_rows
+        return None
+
+    def _gpu_qqq_bias(self, device: torch.device) -> Optional[torch.Tensor]:
+        """Return the contiguous bias operand for one fused GEMM call."""
+
+        bias = self.bias
+        if bias is None:
+            return None
+        if bias.device != device:
+            bias = bias.to(device)
+        if bias.dtype not in (torch.float16, torch.bfloat16, torch.float32):
+            bias = bias.to(torch.float32)
+        if not bias.is_contiguous():
+            bias = bias.contiguous()
+        return bias
+
+    def _gpu_qqq_gemm_chunk(
+        self,
+        activation: torch.Tensor,
+        out: torch.Tensor,
+        packed: torch.Tensor,
+        s_group: torch.Tensor,
+        s_channel: torch.Tensor,
+        bias: Optional[torch.Tensor],
+        group_size: int,
+    ) -> None:
+        """Quantize and multiply one bounded row chunk into ``out``."""
+
+        rows, in_features = out.shape[0], self.in_features
+        quant_a, s1 = self.dynamic_quant(activation)
+        if quant_a.shape != (rows, in_features):
+            quant_a = quant_a.reshape(rows, in_features)
+        if s1.shape != (rows, 1):
+            s1 = s1.reshape(rows, 1)
+        gemm = _qqq_gpu_gemm()
+        gemm(
+            quant_a,
+            packed,
+            s_group,
+            s_channel,
+            s1,
+            bias,
+            out,
+            group_size=group_size,
+        )
+
+    def _gpu_qqq_forward_chunked(
+        self,
+        activation: torch.Tensor,
+        chunk_rows: int,
+        out_dtype: torch.dtype,
+    ) -> torch.Tensor:
+        """Run the fused GEMM over bounded activation-code chunks."""
+
+        rows = self.input_rows(activation)
+        in_features = self.in_features
+        packed, s_group, s_channel = self._gpu_packed_weight()
+        out = torch.empty(
+            (rows, self.out_features),
+            dtype=out_dtype,
+            device=activation.device,
+        )
+        bias = self._gpu_qqq_bias(activation.device)
+        group_size = 0 if self.group_size == in_features else self.group_size
+
+        if activation.is_contiguous():
+            flat = activation.reshape(rows, in_features)
+            for start in range(0, rows, chunk_rows):
+                stop = min(rows, start + chunk_rows)
+                self._gpu_qqq_gemm_chunk(
+                    flat[start:stop],
+                    out[start:stop],
+                    packed,
+                    s_group,
+                    s_channel,
+                    bias,
+                    group_size,
+                )
+        elif activation.ndim == 2:
+            for start in range(0, rows, chunk_rows):
+                stop = min(rows, start + chunk_rows)
+                self._gpu_qqq_gemm_chunk(
+                    activation[start:stop],
+                    out[start:stop],
+                    packed,
+                    s_group,
+                    s_channel,
+                    bias,
+                    group_size,
+                )
+        elif activation.shape[1] == 1:
+            for start in range(0, rows, chunk_rows):
+                stop = min(rows, start + chunk_rows)
+                self._gpu_qqq_gemm_chunk(
+                    activation[start:stop],
+                    out[start:stop],
+                    packed,
+                    s_group,
+                    s_channel,
+                    bias,
+                    group_size,
+                )
+        else:
+            axis_rows = activation.shape[1]
+            for batch in range(activation.shape[0]):
+                for start in range(0, axis_rows, chunk_rows):
+                    stop = min(axis_rows, start + chunk_rows)
+                    row_start = batch * axis_rows + start
+                    self._gpu_qqq_gemm_chunk(
+                        activation[batch, start:stop],
+                        out[row_start:row_start + stop - start],
+                        packed,
+                        s_group,
+                        s_channel,
+                        bias,
+                        group_size,
+                    )
+        return out
 
     def _gpu_qqq_forward(
         self,
@@ -1443,14 +1611,7 @@ class QQQTorchLinear(QQQLinear):
             dtype=out_dtype,
             device=quant_a.device,
         )
-        bias = self.bias
-        if bias is not None:
-            if bias.device != quant_a.device:
-                bias = bias.to(quant_a.device)
-            if bias.dtype not in (torch.float16, torch.bfloat16, torch.float32):
-                bias = bias.to(torch.float32)
-            if not bias.is_contiguous():
-                bias = bias.contiguous()
+        bias = self._gpu_qqq_bias(quant_a.device)
         group_size = 0 if self.group_size == self.in_features else self.group_size
         gemm = _qqq_gpu_gemm()
         return gemm(
@@ -2052,6 +2213,21 @@ class QQQTorchLinear(QQQLinear):
 
         A_dtype = A.dtype
         out_shape = A.shape[:-1] + (self.out_features,)
+        if (
+            rows * self.in_features > _GPU_ACTIVATION_CODE_CHUNK_ELEMENTS
+            and self._gpu_qqq_eligible(A)
+        ):
+            chunk_rows = self._gpu_activation_chunk_rows(A, rows)
+            if chunk_rows is not None:
+                D = self._gpu_qqq_forward_chunked(
+                    A, chunk_rows, A_dtype
+                ).reshape(out_shape)
+                A_flat = (
+                    A.reshape(rows, A.shape[-1])
+                    if self.adapter is not None
+                    else None
+                )
+                return finish_adapter(A_flat, D, self.adapter)
         quant_A, s1 = self.dynamic_quant(A)
         if quant_A.shape != (rows, A.shape[-1]):
             quant_A = quant_A.reshape(rows, A.shape[-1])

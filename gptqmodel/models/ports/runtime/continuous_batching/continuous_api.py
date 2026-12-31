@@ -29,7 +29,7 @@ import torch.distributed as dist
 from logbar import tqdm
 from torch import nn
 
-from gptqmodel_torch.kv_policy import BatchingConfig
+from gptqmodel_torch.kv_policy import BatchConfig
 
 from ..configuration import ConfigBase
 from ..generation_config import ContinuousBatchingConfig, GenerationConfig
@@ -1212,7 +1212,7 @@ class ContinuousBatchingManager:
         scheduler = scheduler_cls(
             cache=paged_attention_cache,
             safety_margin=self.continuous_batching_config.safety_margin,
-            max_requests_per_batch=self.continuous_batching_config.batching.max_batch_size,
+            max_requests_per_batch=self.continuous_batching_config.batching.batch,
         )
 
         # Create the batch processor
@@ -1389,7 +1389,7 @@ class ContinuousMixin:
         persistent_manager: bool = False,
         warmup: bool = True,
         *,
-        batching: BatchingConfig | None = None,
+        batching: BatchConfig | None = None,
         **kwargs,
     ) -> dict[str, GenerationOutput]:
         """Generate sequences for a batch of prompts using continuous batching.
@@ -1398,7 +1398,7 @@ class ContinuousMixin:
             inputs: List of input token sequences (prompts)
             generation_config: Optional generation configuration
             continuous_batching_config: Optional runtime configuration with a nested batching policy.
-            batching: Optional BatchingConfig when continuous_batching_config is omitted.
+            batching: Optional BatchConfig when continuous_batching_config is omitted.
             record_timestamps: If set to true, the requests will have a timestamp for each token generated
             progress_bar: If set to true, a progress bar will be displayed
             persistent_manager: whether to persist the manager after the generation is finished. Default is False.
@@ -1406,9 +1406,9 @@ class ContinuousMixin:
         Returns:
             `dict[str, GenerationOutput]`: a dictionary of request ids to GenerationOutput objects
         """
-        for key in ("max_batch_size", "max_batch_tokens", "max_requests_per_batch"):
+        for key in ("batch", "max_batch_tokens", "max_requests_per_batch"):
             if key in kwargs:
-                raise TypeError(f"Unexpected {key}. Pass batching=BatchingConfig(...)")
+                raise TypeError(f"Unexpected {key}. Pass batching=BatchConfig(...)")
         if batching is not None:
             if continuous_batching_config is not None:
                 raise ValueError("Set batching once on the continuous_batching_config")

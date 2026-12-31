@@ -1127,6 +1127,69 @@ peak on CPU and CUDA, bitwise Torch parity against the pre-change algorithm,
 the bounded decode against `decode_factor`, Triton determinism, and the
 pre-change failures at the intended memory assertions.
 
+### MDBF Triton max-abs scan
+
+`mdbf_triton_split_or_accumulate` chooses its FP16 high/low split path from
+`max_abs = max(|projection|)`.  The previous scan built a full FP32
+`projection.abs()` tensor before reducing it.  At `M = 2048` and
+`rank = 3016` that plane is 23.56 MiB, the same size as the required FP16
+high/low pair, so each call allocated and wrote an extra projection-sized
+buffer before freeing it.
+
+The scan now uses the infinity norm
+`torch.linalg.vector_norm(projection, ord=float("inf"))`, which returns the
+same scalar without a projection-sized temporary.  NaN and `+/-inf` still
+fail the `<= 65504.0` split predicate and take the wide accumulation path
+exactly as before.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Before: full abs plane"]
+        P0["projection FP32 M x r"] --> A0["projection.abs()<br/>new FP32 M x r plane"]
+        A0 --> M0["amax scalar"]
+        M0 --> K0["split_or_accumulate kernel"]
+        K0 --> O0["pair 2 x M x r FP16"]
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW["After: scalar infinity norm"]
+        P1["projection FP32 M x r"] --> V1["vector_norm ord inf<br/>scalar"]
+        V1 --> K1["split_or_accumulate kernel"]
+        K1 --> O1["pair 2 x M x r FP16"]
+    end
+```
+
+Measured with
+[`scripts/bench_mdbf_kernel_scratch.py`](../scripts/bench_mdbf_kernel_scratch.py)
+on an idle RTX 4090 (GPU 3, SM89, `torch 2.15.0+cu132`), `N = 4096`,
+`r = 3016`, envelope rank 2, through `scripts/bench_ab.py` (ten rounds, ten
+iterations per arm, alternating arm order).  The noise floor was 3.0%.
+"Alloc" is the sum of Torch storage allocated by one helper call; "peak" is
+the peak live storage beside the resident projection, output, signs and
+envelopes.  The required FP16 pair sets the live peak in both arms.  Both
+arms produced bitwise-equal pairs.
+
+| M | Alloc before (MiB) | Alloc after (MiB) | Peak before (MiB) | Peak after (MiB) | Median before (us) | Median after (us) | Speedup | Verdict |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| 1 | 0.02 | 0.01 | 0.01 | 0.01 | 27.7 | 26.2 | 1.05x | effect |
+| 16 | 0.37 | 0.18 | 0.18 | 0.18 | 28.0 | 26.7 | 1.05x | effect |
+| 512 | 11.78 | 5.89 | 5.89 | 5.89 | 33.2 | 31.6 | 1.05x | effect |
+| 2048 | 47.13 | 23.56 | 23.56 | 23.56 | 45.8 | 40.9 | 1.12x | effect |
+
+The end-to-end `MDBFTritonLinear` forward peak is unchanged at 110.81 MiB
+(`M = 2048`, `N = K = 4096`, `r = 3016`, FP16): its peak is the FP16
+projection `torch.mm` workspace while the decoded right factor is live, and
+the split helper's live peak is lower than that.  The helper call itself is
+5-12% faster because it no longer reads and writes an extra projection-sized
+plane.
+
+`tests/kernels/test_mdbf_forward_scratch.py` pins the allocation bound in
+`test_split_max_abs_scan_allocates_no_projection_plane` and the split/wide
+boundary for zero, signed zero, the FP16 maximum, finite overflow, `+/-inf`
+and NaN in `test_split_max_abs_scan_boundaries`.
+
 ## GGUF CUDA plan scratch
 
 `GGUFCudaKernel` builds a ggml graph per batch size.  The graph's input,
@@ -1740,6 +1803,83 @@ permuted, transposed and 4-D views against a full-plane FP32 oracle and their
 bounded peak; `tests/test_qqq_activation_scratch.py` pins the portable leading-
 axis chunk path; `tests/kernels/test_qqq_torch_gpu_gemm.py` pins the module
 parity and the absence of the 32 MiB input copy.
+
+## QQQ portable prefill activation-code chunks
+
+`QQQTorchLinear.forward` quantized the entire activation batch before the fused
+portable Triton W4A8 GEMM.  That INT8 code plane grows with `M x K` and stays
+live beside the mandatory `M x N` output: at `M = 8192` and `K = 4096` it added
+32 MiB, while the `4096 x 14336` gate/up shape peaked at 256.03 MiB.
+
+Large prefills now quantize and multiply bounded leading-axis row chunks into
+one preallocated output.  Chunk rows are aligned to `qqq_gemm_tile`'s
+`block_m`; the code budget is 4M INT8 elements (4 MiB) and each chunk retains
+at least 16M output elements (32 MiB in BF16) so launch overhead is amortized.
+The code plane for each chunk is released before the next chunk is allocated.
+Decode and smaller batches stay on the single-call path.  Flattened row order
+is preserved for contiguous N-D inputs and non-contiguous 2-D/3-D views, so
+every output bit matches the unchunked path.
+
+```mermaid
+flowchart TD
+    subgraph OLD_QQQ["Before: full-batch activation codes"]
+        A0["activation A: M x K"] --> B0["dynamic_quant<br/>INT8 codes: M x K"]
+        B0 --> C0["qqq_gemm fused Triton<br/>one launch for all rows"]
+        P0["packed weight and scales"] --> C0
+        C0 --> D0["output D: M x N"]
+    end
+```
+
+```mermaid
+flowchart TD
+    subgraph NEW_QQQ["After: bounded leading-axis row chunks"]
+        A1["activation A"] --> B1{"_gpu_activation_chunk_rows()"}
+        B1 -- "None: existing single-call path" --> Z1["dynamic_quant whole A<br/>qqq_gemm once"]
+        B1 -- "chunk rows" --> C1["leading-axis row slice"]
+        C1 --> D1["dynamic_quant<br/>INT8 codes: chunk x K"]
+        D1 --> E1["qqq_gemm into D row slice"]
+        P1["packed weight and scales<br/>built once"] --> E1
+        E1 --> F1{"more rows?"}
+        F1 -- "Yes" --> C1
+        F1 -- "No" --> G1["output D: M x N"]
+        Z1 --> G1
+        D1 -. "released before next chunk" .-> C1
+    end
+```
+
+Measured with `scripts/bench_qqq_portable_code_scratch.py` on an idle RTX 4090
+(SM89, `torch 2.15.0+cu132`, Triton 3.9.0), BF16 grouped `g128`, alternating
+order, 12 rounds of 12 calls.  The baseline arm reproduces the pre-change
+full-row forward in the same process.  CUDA peaks are
+`torch.cuda.max_memory_allocated` deltas above the caller's input; the
+`scripts/bench_ab.py --self-check` A/A control reported 1.00x with a 3.0% noise
+floor.
+
+| K x N | M | Peak before (MiB) | Peak after (MiB) | Saved (MiB) | Median before (µs) | Median after (µs) | Verdict |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| 4096 x 4096 | 1 | 0.01 | 0.01 | 0.00 | 99.4 | 101.3 | within noise |
+| 4096 x 4096 | 16 | 0.19 | 0.19 | 0.00 | 97.0 | 99.3 | within noise |
+| 4096 x 4096 | 512 | 6.00 | 6.00 | 0.00 | 253.2 | 255.4 | within noise |
+| 4096 x 4096 | 2048 | 24.01 | 24.01 | 0.00 | 813.0 | 820.7 | within noise |
+| 4096 x 4096 | 4096 | 48.02 | 48.02 | 0.00 | 1602.0 | 1621.1 | within noise |
+| 4096 x 4096 | 8192 | 96.03 | 80.02 | 16.02 | 3214.6 | 3209.0 | within noise |
+| 4096 x 14336 | 1 | 0.03 | 0.03 | 0.00 | 118.4 | 121.1 | within noise |
+| 4096 x 14336 | 16 | 0.50 | 0.50 | 0.00 | 113.9 | 117.3 | within noise |
+| 4096 x 14336 | 512 | 16.00 | 16.00 | 0.00 | 724.6 | 725.9 | within noise |
+| 4096 x 14336 | 2048 | 64.01 | 60.63 | 3.38 | 2772.0 | 2838.4 | within noise |
+| 4096 x 14336 | 4096 | 128.02 | 116.63 | 11.39 | 5499.6 | 5575.5 | within noise |
+| 4096 x 14336 | 8192 | 256.03 | 228.63 | 27.40 | 11025.1 | 11199.5 | within noise |
+
+The `4096 x 4096` per-channel variant measured the same 96.03 -> 80.02 MiB
+prefill peak at `M = 8192` (2089.6 -> 2094.4 µs, within noise); its decode
+`M = 16` run stayed within the 3.0% noise floor (79.3 -> 81.4 µs, 0.97x).
+`tests/kernels/test_qqq_portable_prefill_scratch.py` pins the peak bound
+(the pre-change tree fails at 96.03 MiB against the 84 MiB limit), bitwise
+parity with the full-row path, the independent integer/FP64 oracle,
+non-contiguous 3-D row order, and compiled eager parity.  `M <= 512` keeps
+the single-call path on both shapes, and `M = 2048` stays single-call on the
+4096-wide output, so decode and smaller batches do not pay chunk-launch
+overhead.
 
 ## QQQ Torch fallback weight plane
 
@@ -3648,6 +3788,114 @@ The NVFP4 `post_init` packing path is pure Torch and was measured on SM 89 and
 SM 120; the NVFP4 forward GEMM remains gated to GB10 / SM 12.1 hardware.
 [Tests](../tests/kernels/test_w4a_packing_memory.py).
 
+## W4A native strided operand scratch
+
+The native W4A activation packers, prepacked FP8 GEMM and NVFP4 pack/decode
+kernels used to copy each strided operand into a full contiguous tensor before
+launching.  `activation.cu` already accepted row, column and outer strides, but
+`fp8_pack` and `fp8_linear` materialized `x.contiguous()` first; `grouped.cu`
+assumed dense `q`, weights, scales, row scales and bias; and
+`nvfp4_pack.cu`/`nvfp4.cu` addressed dense rows and scale columns.  The
+contiguous copies were input- or weight-sized and overlapped the output
+allocation.
+
+`_activation_layout.py` now derives the launch layout from tensor strides, and
+the native kernels accept explicit row, column, group and outer strides.  A
+row-strided or padded operand is read directly.  A column-strided FP8
+activation, or column-strided prepacked `q`/weight, keeps the contiguous
+staging the vectorized paths were tuned for because its column stride prevents
+vector loads; activation staging is released before the GEMM output is
+allocated, and prepacked staging is local to the GEMM.  NVFP4 pack and decode
+read row and column strides directly for both padded and column-strided views.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Before: contiguous copies before every launch"]
+        S0["strided activation, q, weight, scales, bias, codes"] --> C0["contiguous() copy"]
+        C0 --> K0["cutlass_w4a_quantize / cutlass_grouped_fp8_gemm / cutlass_nvfp4_pack / cutlass_nvfp4_decode"]
+        K0 --> O0["output or packed payload"]
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW["After: strides passed to the native kernels"]
+        S1["strided operand"] --> D1{"vector-friendly row layout?"}
+        D1 -- "row-strided or padded" --> K1["cutlass_w4a_quantize / cutlass_grouped_fp8_gemm reads strides"]
+        D1 -- "column-strided FP8" --> C1["local contiguous staging"]
+        C1 --> K1
+        S1 --> K2["cutlass_nvfp4_pack / cutlass_nvfp4_decode reads strides"]
+        K1 --> O1["contiguous output or packed payload"]
+        K2 --> O1
+        C1 -. "released before output allocation for fp8_linear" .-> O1
+    end
+```
+
+| Site | Previous transient | Current transient |
+| --- | --- | --- |
+| `fp8_pack` / `fp8_linear` padded or higher-rank row layout | Full `x.contiguous()` copy before quantization | `cutlass_w4a_quantize` reads row, column and outer strides; `q` and the GEMM output are the only full-size allocations |
+| `fp8_pack` / `fp8_linear` column-strided activation | Full contiguous copy, then the quantizer | The vectorized quantizer still stages a contiguous copy; in `fp8_linear` that staging is released before the GEMM output allocation |
+| `fp8_linear_prepacked` row-strided `q`, E4M3 weight and packed INT32 weight | Full contiguous copies of each operand | Vector-friendly row strides are read directly; only column-strided `q` or weight is normalized to contiguous |
+| `fp8_linear_prepacked` scales, row scale and bias | Full contiguous copies of each tensor | Element and row strides are passed directly; `COL_MASK` selects dense column indexing for each operand |
+| `nvfp4_pack_and_swizzle` | Full contiguous copy of `x` | `cutlass_nvfp4_pack` reads row and column strides; packed codes and swizzled scales remain dense |
+| `nvfp4_decode` | Full contiguous copies of `codes` and `scales` | `cutlass_nvfp4_decode` reads code row/column and scale group/column strides; output remains dense |
+
+Measured with
+[`scripts/bench_w4a_strided_scratch.py`](../scripts/bench_w4a_strided_scratch.py),
+which uses the alternating protocol in `scripts/bench_ab.py`.  On an idle RTX
+4090 (SM 89, GPU 3, torch 2.15.0+cu132, CUDA 13.2) with `width=4096`,
+`out=4096`, 12 rounds of 30 iterations and an A/A noise floor of 3.0%, peak is
+the `torch.cuda.max_memory_allocated` delta above preallocated operands and
+latency is the alternating median:
+
+```bash
+CUDA_DEVICE_ORDER=PCI_BUS_ID CUDA_VISIBLE_DEVICES=3 PYTHONPATH=. \
+  /root/venv/bin/python scripts/bench_w4a_strided_scratch.py \
+  --rounds 12 --iters 30
+```
+
+| Operation | M | Before peak | After peak | Before median | After median |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `fp8_pack` padded rows | 16 | 0.19 MiB | 0.06 MiB | 22.8 us | 21.2 us |
+| `fp8_pack` padded rows | 2048 | 24.01 MiB | 8.01 MiB | 27.8 us | 26.2 us |
+| `fp8_pack` column-strided | 16 | 0.19 MiB | 0.19 MiB | 22.9 us | 22.7 us |
+| `fp8_pack` column-strided | 2048 | 24.01 MiB | 24.01 MiB | 27.7 us | 28.8 us |
+| `fp8_linear` padded rows | 16 | 0.31 MiB | 0.19 MiB | 60.9 us | 59.3 us |
+| `fp8_linear` padded rows | 2048 | 40.01 MiB | 24.01 MiB | 639.5 us | 635.5 us |
+| `fp8_linear` column-strided | 16 | 0.31 MiB | 0.19 MiB | 61.2 us | 61.4 us |
+| `fp8_linear` column-strided | 2048 | 40.01 MiB | 24.01 MiB | 656.3 us | 636.5 us |
+| `fp8_linear_prepacked` row-strided `q` | 16 | 0.19 MiB | 0.12 MiB | 46.8 us | 41.9 us |
+| `fp8_linear_prepacked` row-strided `q` | 2048 | 24.00 MiB | 16.00 MiB | 607.8 us | 575.5 us |
+| `fp8_linear_prepacked` row-strided weight | 16 | 16.12 MiB | 0.12 MiB | 56.7 us | 43.7 us |
+| `fp8_linear_prepacked` row-strided weight | 2048 | 32.00 MiB | 16.00 MiB | 621.9 us | 622.2 us |
+| `fp8_linear_prepacked` row-strided packed weight | 16 | 8.12 MiB | 0.12 MiB | 64.4 us | 61.7 us |
+| `fp8_linear_prepacked` row-strided packed weight | 2048 | 24.00 MiB | 16.00 MiB | 524.8 us | 525.8 us |
+| `fp8_linear_prepacked` strided scales, row scale and bias | 16 | 0.64 MiB | 0.12 MiB | 54.3 us | 45.0 us |
+| `fp8_linear_prepacked` strided scales, row scale and bias | 2048 | 16.52 MiB | 16.00 MiB | 625.6 us | 630.1 us |
+| `nvfp4_pack` padded rows | 16 | 0.19 MiB | 0.06 MiB | 24.8 us | 20.1 us |
+| `nvfp4_pack` padded rows | 2048 | 20.50 MiB | 4.50 MiB | 158.8 us | 154.5 us |
+| `nvfp4_pack` column-strided | 16 | 0.19 MiB | 0.06 MiB | 24.8 us | 20.1 us |
+| `nvfp4_pack` column-strided | 2048 | 20.50 MiB | 4.50 MiB | 155.0 us | 151.0 us |
+| `nvfp4_decode` strided codes and scales | 16 | 0.19 MiB | 0.12 MiB | 24.1 us | 15.1 us |
+| `nvfp4_decode` strided codes and scales | 2048 | 20.50 MiB | 16.00 MiB | 30.5 us | 22.7 us |
+| `W4AFP8Linear` padded rows | 16 | 0.31 MiB | 0.19 MiB | 95.6 us | 95.9 us |
+| `W4AFP8Linear` padded rows | 2048 | 56.01 MiB | 40.01 MiB | 658.3 us | 661.1 us |
+
+The `fp8_pack` column-strided arm keeps the pre-existing contiguous staging
+path, so its peak is unchanged; its 2048-row latency difference is within the
+observed run-to-run spread.  The same peaks were reproduced on an idle RTX 5090
+(SM 120, GPU 2); its small-M latency run had a 42.5% A/A noise floor, so only
+the peaks and the large-M unchanged latency are reported there.
+
+The packed E4M3 codes, E2M1 codes, scales, row scales, bias and outputs are
+bitwise identical to the previous contiguous path, and the prepacked GEMM also
+matches an independent FP32 Torch group-wise oracle.  The forward dtype
+contract, `cutlass_` kernel prefixes, deterministic ordering and persistent
+cache policy are unchanged, and there are no environment switches.
+[Tests](../tests/kernels/test_w4a_strided_scratch.py)
+cover padded, column-strided, permuted three-dimensional, higher-rank and
+combined-strided operands on both decode- and prefill-sized batches.
+
 ## W4A NVFP4 portable fallback scratch
 
 The native W4A NVFP4 decode and group-accumulation kernels
@@ -3886,6 +4134,152 @@ Median latency was unchanged within measurement noise. The AWQ result is
 bitwise identical to the pre-change out-of-place formula across FP16/BF16
 activations, FP16/FP32 scales and FP16/BF16/FP32/FP64 biases.
 [AWQ tests](../tests/kernels/test_awq_triton_bias_inplace_memory.py).
+
+## GPTQ small-M split-K reduction scratch
+
+`gptq_gemm` in `gptqmodel/nn_modules/triton_utils/gptq_gemm.py` fuses the
+small-M GPTQ projection with split-K. Each split writes an FP32
+`(split_k, M, N)` partial buffer, and the previous host path reduced it with
+`output.sum(0).to(output_dtype)`. That allocated a second FP32 `(M, N)`
+reduction plane beside the partials and then a third, visible output plane
+in the activation dtype. The FP32 reduction plane existed only to feed the
+cast and was released when the call returned.
+
+The new `_gptq_gemm_split_reduce_kernel` (emitted as
+`cutlass_gptq_gemm_split_reduce_kernel` by the package JIT) accumulates the
+partials in FP32 and stores directly into the preallocated visible output
+where `_split_reduce_eligible` selects it. The remaining shapes keep the
+Torch reduction but release the partial buffer before the cast, so the
+partials and cast output never coexist. The FP32 output path keeps
+`output.sum(0)` because its result is the same size as the removed plane.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Before: extra FP32 reduction plane"]
+        K0["_gptq_gemm_small_m_kernel<br/>split-K launch"] --> P0["FP32 partials<br/>split_k x M x N"]
+        P0 --> S0["output.sum(0)<br/>FP32 M x N reduction plane"]
+        S0 --> C0["to(output_dtype)<br/>visible M x N output"]
+        S0 -.-> W0["partials, sum plane and cast output<br/>live at the same time"]
+    end
+    classDef hot fill:#fee2e2,stroke:#b91c1c,color:#7f1d1d
+    class S0,C0,W0 hot
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW["After: gated fused reduce or partial-freeing cast"]
+        K1["_gptq_gemm_small_m_kernel<br/>split-K launch"] --> P1["FP32 partials<br/>split_k x M x N"]
+        P1 --> D1{"_split_reduce_eligible<br/>non-FP32, S in 2, 4, 8<br/>N >= 8192 or M >= 32 with N >= 4096"}
+        D1 -->|"yes"| R1["_gptq_gemm_split_reduce_kernel<br/>FP32 accumulate and cast"]
+        D1 -->|"no"| S1["output.sum(0)<br/>FP32 M x N reduction plane"]
+        R1 --> O1["visible M x N output"]
+        S1 --> C1["del partials<br/>then to(output_dtype)"]
+        C1 --> O2["visible M x N output"]
+        O1 --> F1["partials released on return"]
+        O2 --> F1
+    end
+    classDef hot fill:#d9f7be,stroke:#237804,color:#14532d
+    classDef fallback fill:#fff7e6,stroke:#d48806,color:#874d00
+    class R1,O1 hot
+    class S1,C1,O2 fallback
+```
+
+The reduce kernel uses a `(M, ceil(N / 256))` grid, masks output columns past
+`N`, and has no atomics. It serves split counts 2, 4 and 8 with non-FP32
+outputs. Eight partials follow the FP32 accumulation order of
+`torch.sum(dim=0)` on this layout; 2 and 4 accumulate left to right. Both
+orders are deterministic. The output is bitwise identical to the previous
+`sum(0).to(output_dtype)` path on the tested shapes, and the FP64-oracle drift
+bound is unchanged. The fused dispatch is shape-gated because the extra
+Triton launch was slower than the two Torch launches for narrow outputs and
+small batches on RTX 5090; the gate keeps the fused kernel where it measured
+equal or faster on both RTX 4090 and RTX 5090. Other split counts and the FP32
+output dtype keep the Torch sum path. Unsupported widths, empty batches and
+the single-pass (`split_k == 1`) path are untouched; the kernel still obeys
+the forward dtype contract because it stores into the requested output dtype
+without changing weight or buffer dtypes.
+
+| Mechanism | Before | After |
+| --- | --- | --- |
+| Reduction | `output.sum(0)` allocated an FP32 `(M, N)` plane | Eligible shapes use one Triton launch; others keep Torch sum but release partials before the cast |
+| Output cast | Separate `.to(output_dtype)` allocation | Cast happens in the reduce kernel store when eligible; fallback frees partials first |
+| Peak transient storage, FP16/BF16 output | partials + FP32 reduction plane + visible output | eligible: partials + visible output; fallback: partials + FP32 sum (cast plane no longer co-resident) |
+| Peak transient storage, FP32 output | partials + FP32 result | unchanged; FP32 path keeps `output.sum(0)` |
+| Other split counts | Torch sum + cast | unchanged; fused reduce is limited to `S` in `{2, 4, 8}` |
+| Determinism | Torch reduction order | Fixed per-split order, no atomics |
+| Retained state | None | None |
+
+Measured with
+[`scripts/bench_gptq_triton_scratch.py`](../scripts/bench_gptq_triton_scratch.py)
+against a detached worktree of the base commit (only `gptq_gemm.py` reverted),
+on idle RTX 4090 (SM 89, `CUDA_VISIBLE_DEVICES=3`) and RTX 5090 (SM 120,
+`CUDA_VISIBLE_DEVICES=2`) GPUs on a shared host, torch 2.15.0+cu132, Triton
+3.9.0. Peak is the synchronized `torch.cuda.max_memory_allocated` delta around
+one call after warm-up; latency is the alternating `scripts/bench_ab.py` round
+median with 10 rounds, 30 iterations and a 0.5 s GPU warm-up. The A/A
+self-check noise floor was 3.0%; per-row noise floors were 3.0-4.8% on the
+RTX 4090. `M = 2, 16` cover the decode band; `M = 64` is the top of the fused
+small-M gate on Ada/Blackwell (larger batches use the streaming or dequantized
+paths, unchanged here). `N = 4096` rows with `M < 32` use the gated fallback,
+so their savings are the cast plane only; `N = 11008` rows and `M = 64` use
+the fused reduce.
+
+RTX 4090:
+
+| Shape (K x N) | M | dtype | split_k | Peak before (MiB) | Peak after (MiB) | Saved (MiB) | Latency before (us) | Latency after (us) | Speedup | Verdict |
+| --- | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| 4096 x 4096 | 2 | FP16 | 8 | 0.30 | 0.28 | 0.02 | 35.2 | 35.2 | 1.00x | within noise |
+| 4096 x 4096 | 16 | FP16 | 8 | 2.38 | 2.25 | 0.13 | 36.9 | 36.9 | 1.00x | within noise |
+| 4096 x 4096 | 64 | FP16 | 4 | 5.50 | 4.50 | 1.00 | 43.7 | 40.3 | 1.08x | effect |
+| 4096 x 11008 | 2 | FP16 | 8 | 0.80 | 0.71 | 0.09 | 50.2 | 47.0 | 1.07x | effect |
+| 4096 x 11008 | 16 | FP16 | 8 | 6.38 | 5.71 | 0.67 | 54.7 | 51.9 | 1.05x | effect |
+| 4096 x 11008 | 64 | FP16 | 4 | 14.78 | 12.09 | 2.69 | 68.5 | 63.7 | 1.08x | effect |
+| 14336 x 4096 | 2 | FP16 | 8 | 0.30 | 0.28 | 0.02 | 54.6 | 54.7 | 1.00x | within noise |
+| 14336 x 4096 | 16 | FP16 | 8 | 2.38 | 2.25 | 0.13 | 57.3 | 57.4 | 1.00x | within noise |
+| 14336 x 4096 | 64 | FP16 | 4 | 5.50 | 4.50 | 1.00 | 73.1 | 69.6 | 1.05x | effect |
+| 4096 x 4096 | 2 | BF16 | 8 | 0.30 | 0.28 | 0.02 | 35.8 | 35.8 | 1.00x | within noise |
+| 4096 x 4096 | 16 | BF16 | 8 | 2.38 | 2.25 | 0.13 | 37.6 | 37.4 | 1.00x | within noise |
+| 4096 x 4096 | 64 | BF16 | 4 | 5.50 | 4.50 | 1.00 | 42.9 | 39.0 | 1.10x | effect |
+| 4096 x 11008 | 2 | BF16 | 8 | 0.80 | 0.71 | 0.09 | 49.6 | 46.7 | 1.06x | effect |
+| 4096 x 11008 | 16 | BF16 | 8 | 6.38 | 5.71 | 0.67 | 54.8 | 51.8 | 1.06x | effect |
+| 4096 x 11008 | 64 | BF16 | 4 | 14.78 | 12.09 | 2.69 | 72.8 | 67.7 | 1.08x | effect |
+| 14336 x 4096 | 2 | BF16 | 8 | 0.30 | 0.28 | 0.02 | 55.3 | 55.9 | 0.99x | within noise |
+| 14336 x 4096 | 16 | BF16 | 8 | 2.38 | 2.25 | 0.13 | 56.8 | 56.6 | 1.00x | within noise |
+| 14336 x 4096 | 64 | BF16 | 4 | 5.50 | 4.50 | 1.00 | 72.2 | 69.8 | 1.03x | effect |
+
+RTX 5090 (same gate and shapes):
+
+| Shape (K x N) | M | dtype | Peak before -> after (MiB) | Latency before -> after (us) | Speedup | Verdict |
+| --- | ---: | --- | ---: | ---: | ---: | --- |
+| 4096 x 4096 | 2 | FP16 | 0.30 -> 0.28 | 33.7 -> 33.9 | 0.99x | within noise |
+| 4096 x 4096 | 16 | FP16 | 2.38 -> 2.25 | 35.1 -> 35.1 | 1.00x | within noise |
+| 4096 x 4096 | 64 | FP16 | 5.50 -> 4.50 | 52.7 -> 50.5 | 1.04x | effect |
+| 4096 x 11008 | 16 | FP16 | 6.38 -> 5.71 | 45.5 -> 44.0 | 1.03x | effect |
+| 4096 x 11008 | 64 | FP16 | 14.78 -> 12.09 | 67.5 -> 64.9 | 1.04x | effect |
+| 14336 x 4096 | 16 | FP16 | 2.38 -> 2.25 | 52.7 -> 52.6 | 1.00x | within noise |
+| 14336 x 4096 | 64 | FP16 | 5.50 -> 4.50 | 72.8 -> 71.2 | 1.02x | within noise |
+| 4096 x 4096 | 64 | BF16 | 5.50 -> 4.50 | 45.7 -> 43.7 | 1.05x | effect |
+| 4096 x 11008 | 2 | BF16 | 0.80 -> 0.71 | 44.3 -> 42.5 | 1.04x | effect |
+| 4096 x 11008 | 16 | BF16 | 6.38 -> 5.71 | 46.8 -> 45.1 | 1.04x | effect |
+| 4096 x 11008 | 64 | BF16 | 14.78 -> 12.09 | 68.1 -> 65.5 | 1.04x | effect |
+
+Every measured row was bitwise equal between the baseline and candidate arms on
+both GPUs. On the RTX 4090 every row is faster or within its row's noise floor;
+on the RTX 5090 the gated fallback keeps the narrow shapes at 0.99-1.00x and the
+fused cells are faster. The FP32 `out_dtype` control path is unchanged code and
+kept its peak (`0.28 -> 0.28` MiB at `M = 2`, `2.25 -> 2.25` MiB at `M = 16`,
+`5.00 -> 5.00` MiB at `M = 64` for 4096 x 4096). ROCm, 2/8-bit and act-order
+were not timed; the oracle and parity tests cover bits 2/4/8, act-order, BF16
+and tail columns on Ada.
+
+[Tests](../tests/kernels/test_gptq_gemm_split_reduce_scratch.py) pin the
+split-K peak ceiling (failing on the base tree at `M = 16, 64`, `N = 11008`
+because the FP32 reduction plane is still allocated), the fallback cast-plane
+release (failing on the base tree at `N = 4096, M = 16`), the
+`_split_reduce_eligible` boundary, determinism, tail-column masking, FP64-oracle
+parity across bits 2/4/8 and act-order, and the absence of a retained dense
+weight. The unchanged `gptq_gemv` path allocates only its visible output, and
+`gptq_indexing.g_idx_offsets` allocates no tensor.
 
 ## AWQ quantization scale folding and Triton GEMM scratch
 
@@ -4415,7 +4809,9 @@ runs an FP32-accumulating GEMM. On Ada (SM 8.9) the large-M path now
 reconstructs one bounded output-column panel at a time. The legacy full-weight
 path remains above 4096 rows, for more than 2048 rows without bias, and on
 CUDA families where column splitting measured slower (Blackwell measured
-0.78-0.83x). The `wide_scale` fallback (FP32 checkpoint scales with a bias
+0.78-0.83x). On Ada and Blackwell long prefills, that full-weight fallback
+now also bounds its FP32 product plane by balanced row chunks and fuses the
+bias add with the output rounding. The `wide_scale` fallback (FP32 checkpoint scales with a bias
 wider than the activation dtype) reconstructs an FP32 weight through
 `dequantize_gemm` and adds the bias in a wide epilogue. On Ada and Blackwell
 it tiles output columns when `out_features > 4096` or `2048 < rows <= 4096`;
@@ -4456,7 +4852,7 @@ flowchart LR
         B1 --> C1["copy_ into activation-dtype output"]
         C1 --> M1{"more column tiles?"}
         M1 -- "yes" --> T1
-        G1 -- "no" --> L1["legacy full weight and full-row product"]
+        G1 -- "no" --> L1["full-weight fallback<br/>row-chunked or single GEMM"]
     end
     classDef fallback fill:#fff4ce,stroke:#986800,color:#111
     class L1 fallback
@@ -4468,6 +4864,55 @@ promoted plane. The FP32 product is the only wide plane for FP16/BF16/FP32
 biases. Non-tileable broadcast biases and the legacy shapes above keep the
 full-weight path. On Blackwell and other CUDA families the legacy path is kept
 because splitting the columns measured slower than one full-width GEMM.
+
+### Full-weight fallback tensor lifecycle
+
+The full-weight fallback preallocates the activation-dtype output and multiplies
+the reconstructed weight over balanced row chunks. Each chunk's FP32 product is
+released before the next chunk. When a bias is present, `torch.add(..., out=)`
+adds the stored bias and rounds into the activation-dtype output in one kernel,
+so an FP64 bias no longer materializes a promoted FP64 product plane. Shapes
+outside the row-chunk domain keep one GEMM, release the reconstructed weight
+before the epilogue, and use the same fused add-and-round into the output.
+
+```mermaid
+flowchart LR
+    subgraph OLDFW["Before: full-row FP32 product and separate bias cast"]
+        X0["x_2d"] --> D0["awq_dequantize_weights"]
+        D0 --> W0["full reconstructed weight"]
+        W0 --> P0["_awq_fp32_output_mm<br/>full-row FP32 product"]
+        P0 --> B0{"bias present?"}
+        B0 -- "yes" --> E0["promote and add in place"]
+        B0 -- "no" --> C0["cast to x.dtype"]
+        E0 --> C0
+        W0 -. "live through product" .-> P0
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEWFW["After: bounded FP32 product row chunks"]
+        X1["x_2d"] --> G1{"Ada or Blackwell and<br/>row-chunk gate?"}
+        G1 -- "no" --> S1["single GEMM full-row product"]
+        S1 --> R1["release reconstructed weight"]
+        R1 --> E1["fused add and round into x.dtype"]
+        G1 -- "yes" --> O1["preallocate activation-dtype output"]
+        O1 --> L1["row chunk loop"]
+        L1 --> P1["_awq_fp32_output_mm chunk"]
+        P1 --> A1{"bias?"}
+        A1 -- "yes" --> T1["torch.add out=output slice"]
+        A1 -- "no" --> U1["copy_ into output slice"]
+        T1 --> D1["del product"]
+        U1 --> D1
+        D1 --> M1{"more chunks?"}
+        M1 -- "yes" --> L1
+        M1 -- "no" --> W1["del weight, return output"]
+    end
+```
+
+With a bias, Blackwell long prefills use up to six balanced chunks; without a
+bias they use up to three only when `rows > in_features`. Ada caps both at two
+chunks. Other shapes and CUDA families keep the single-GEMM path.
 
 ### Wide-scale tensor lifecycle
 
@@ -4558,6 +5003,8 @@ slowdown from two narrow-K GEMMs.
 | --- | --- | --- |
 | Large-M forward weight and product | Full reconstructed weight and full-row FP32 product live together; bias add previously allocated a second FP32 plane (`gemm_awq.py`: `AwqGemmFn.forward` at `d80f3ba6c`) | On Ada, output-column weight tiles under an 8 MiB budget and row chunks under a 32 MiB FP32 product budget; bias added in place; legacy full-weight path elsewhere (`_awq_tiled_forward`) |
 | Large-M forward cast | Weight and FP32 product both live while casting to the activation dtype | Each tile copies its rounded product into the preallocated activation-dtype output; weight panel is released before the next panel |
+| Full-weight fallback product | Full reconstructed weight and full-row FP32 product live together; an FP64 bias also promoted the whole product to a second FP64 plane before the cast (`gemm_awq.py`: `AwqGemmFn.forward` at `b46ee86e6`) | On Ada and Blackwell long prefills, balanced row chunks bound the FP32 product plane; Blackwell uses up to six chunks with a bias and up to three without, Ada caps at two (`_awq_full_weight_row_chunked`) |
+| Full-weight fallback epilogue | Bias added in place, then a full-plane cast allocated the activation-dtype output while the product was still live | The activation-dtype output is preallocated and each chunk uses `torch.add(..., out=)` to fuse the bias add and rounding; the non-chunked path releases the weight before the same fused add (`_awq_full_weight_row_chunked`) |
 | Wide-scale forward epilogue | `linear_wide_bias` kept the full FP32 weight, full-row FP32 activation copy, FP32 product, second FP32 bias plane and cast output live (`gemm_awq.py`: wide-scale branch at `d80f3ba6c`) | On Ada and Blackwell, `_awq_wide_linear_tiled` reconstructs 32 MiB FP32 weight panels and fills 32 MiB FP32 row chunks into the output with an in-place bias add; `_awq_wide_linear_chunked` keeps the 24 MiB row-chunked full-weight path elsewhere |
 | Backward weight reconstruction | Always reconstructed the full weight and kept it through the full `grad_output` product (`gemm_awq.py`: `_awq_chunked_backward` at `9b473d5e6`) | Tiles above a 64 MiB weight threshold when `in_features >= 2 * out_features` into two group-aligned tiles and writes each product directly into `grad_input` (`_awq_chunked_backward`) |
 | Persistent state | Packed buffers only | Unchanged: no dense weight or scratch is cached on the module |
@@ -4599,27 +5046,79 @@ The tiled forward results are not bitwise identical to the full-weight path
 because the GEMM column width changes the accumulation grouping: measured
 relative differences were at most `5.65e-5` for FP16/BF16 forward and
 `1.72e-5` for the wide-scale fallback, while staying within FP16 rounding of
-the independent FP64 oracle. Legacy rows are bitwise identical. Backward
+the independent FP64 oracle. Rows that keep the single GEMM are bitwise
+identical. Full-weight row chunks change the GEMM row count on Ada, where the
+sampled relative difference was at most `5.4e-5`; on Blackwell the sampled
+row-chunked cases matched bitwise. Backward
 results from the earlier change are bitwise identical when the weight is
 below the tile threshold or the shape guard keeps the single GEMM; when both
 thresholds hold, tile width changes the FP32 accumulation grouping and the
 measured relative difference is at most `5.3e-4` (bounded by the independent
 FP64 oracle).
 
+#### Full-weight row-chunk measurements
+
+Measured on base `b46ee86e6` with the same interleaved `scripts/bench_ab.py`
+protocol (12 rounds x 15 calls; noise floor 3.0%; A/A self-check 106.4 vs
+106.4 us on RTX 5090 and 95.6 vs 95.9 us on RTX 4090). The host was shared;
+the tested GPUs reported 0% utilization, the RTX 5090 had 1 MiB resident and
+the RTX 4090 had 528 MiB resident from other sessions.
+
+```bash
+CUDA_VISIBLE_DEVICES=<free-5090-or-4090> PYTHONPATH=. /root/venv/bin/python \
+  scripts/bench_awq_qlinear_scratch.py \
+  --baseline-root <base-b46ee86e6-checkout> \
+  --skip-gemv --skip-marlin --skip-cpu --rounds 12 --iters 15
+```
+
+RTX 5090 (SM 12.0):
+
+| Path | Shape (M x K -> N) | Peak before | Peak after | Latency before | Latency after | Verdict |
+| --- | --- | ---: | ---: | ---: | ---: | --- |
+| forward fp16, decode | 1 x 4096 -> 4096, bias | 0.14 MiB | 0.14 MiB | 33.0 us | 33.0 us | 1.00x, bitwise |
+| forward fp16, prefill | 512 x 4096 -> 4096, bias | 72.00 MiB | 72.00 MiB | 154.7 us | 154.6 us | 1.00x, bitwise |
+| forward fp16 | 2048 x 4096 -> 11008, bias | 204.00 MiB | 204.00 MiB | 1218.1 us | 1175.8 us | 1.04x faster, bitwise |
+| forward fp16 | 4096 x 4096 -> 11008, bias | 290.00 MiB | 232.68 MiB | 2286.0 us | 2181.8 us | 1.05x faster, bitwise |
+| forward fp16 | 4096 x 4096 -> 11008, no bias | 290.00 MiB | 290.00 MiB | 2038.8 us | 2045.1 us | 1.00x, within noise, bitwise |
+| forward fp16 | 8192 x 4096 -> 4096, bias | 192.00 MiB | 160.00 MiB | 1610.8 us | 1575.4 us | 1.02x, within noise, bitwise |
+| forward fp16 | 8192 x 4096 -> 4096, no bias | 192.00 MiB | 170.67 MiB | 1433.6 us | 1472.6 us | 0.97x, within noise, bitwise |
+| forward fp16 | 8192 x 4096 -> 11008, bias | 516.00 MiB | 347.36 MiB | 4392.4 us | 4205.3 us | 1.04x faster, bitwise |
+| forward fp16 | 8192 x 4096 -> 11008, no bias | 516.00 MiB | 404.68 MiB | 3960.3 us | 3930.8 us | 1.01x, within noise, bitwise |
+| forward fp16 | 4096 x 4096 -> 16384, bias | 416.00 MiB | 330.69 MiB | 3387.0 us | 3301.3 us | 1.03x, within noise, bitwise |
+| forward fp16 | 8192 x 4096 -> 16384, bias | 768.00 MiB | 501.38 MiB | 6487.1 us | 6084.2 us | 1.07x faster, bitwise |
+
+RTX 4090 (SM 8.9):
+
+| Path | Shape (M x K -> N) | Peak before | Peak after | Latency before | Latency after | Verdict |
+| --- | --- | ---: | ---: | ---: | ---: | --- |
+| forward fp16, decode | 1 x 4096 -> 4096, bias | 0.14 MiB | 0.14 MiB | 32.7 us | 32.9 us | 0.99x, within noise, bitwise |
+| forward fp16, prefill | 512 x 4096 -> 4096, bias | 72.00 MiB | 72.00 MiB | 223.2 us | 223.5 us | 1.00x, bitwise |
+| forward fp16 | 4096 x 4096 -> 11008, bias | 118.12 MiB | 118.12 MiB | 2417.1 us | 2420.0 us | 1.00x, bitwise |
+| forward fp16 | 8192 x 4096 -> 4096, bias | 192.00 MiB | 168.12 MiB | 1978.5 us | 1569.0 us | 1.26x faster, rel 5.39e-5 |
+| forward fp16 | 8192 x 4096 -> 4096, no bias | 192.00 MiB | 168.12 MiB | 1715.5 us | 1551.6 us | 1.11x faster, rel 5.37e-5 |
+| forward fp16 | 8192 x 4096 -> 11008, bias | 220.12 MiB | 220.12 MiB | 5869.5 us | 5869.8 us | 1.00x, bitwise |
+| forward fp16 | 8192 x 4096 -> 16384, bias | 304.12 MiB | 304.12 MiB | 8894.4 us | 8974.5 us | 0.99x, within noise, bitwise |
+
+Ada's wide layers (`out_features > 4096`) already use the output-column tiled
+path, so the row-chunk change only affects `rows > 4096` and `out_features <=
+4096` there. An additional targeted check at `16384 x 4096 -> 4096` lowered the
+peak from `384.00` to `296.12 MiB`; bias latency was `1.15x` faster and
+no-bias latency stayed within noise (`0.995x`).
+
 ### Kernel contract
 
 | Field | Value |
 | --- | --- |
-| Operation | 4-bit AWQ affine decode `(code - zero) * scale`, FP32-accumulating GEMM, one bias add before the single activation-dtype rounding; backward reconstructs the weight and multiplies `grad_output @ W.T` |
+| Operation | 4-bit AWQ affine decode `(code - zero) * scale`, FP32-accumulating GEMM over bounded row chunks when the full reconstructed weight is kept, fused bias add and single activation-dtype rounding, output-column tiling on Ada, and backward `grad_output @ W.T` |
 | Regimes | Large-M prefill (`rows > 1024`, or `rows >= 640` with `fp32_accum=True`) and the wide-scale fallback at any M; backward at any M |
-| Dispatch domain | Forward rows `0` return the empty output. On Ada (SM 8.9), native forward tiles output columns when `out_features > 4096` or `rows <= 4096` with `(rows <= 2048 or bias present)`; rows above 4096, rows above 2048 without bias, non-tileable bias, and non-Ada families keep the full-weight path. Wide-scale tiles when the family is Ada/Blackwell and (`out_features > 4096` or `2048 < rows <= 4096`); other shapes/families use `_awq_wide_linear_chunked`. Backward tiles only when `in_features * out_features * scales.element_size() > 64 MiB`, `in_features >= 2 * out_features`, and there is more than one scale group. FP16/BF16 activations, group sizes `-1/32/64/128`, `out_features` multiple of 64 |
+| Dispatch domain | Forward rows `0` return the empty output. On Ada (SM 8.9), native forward tiles output columns when `out_features > 4096` or `rows <= 4096` with `(rows <= 2048 or bias present)`; rows above 4096, rows above 2048 without bias, non-tileable bias, and non-Ada families keep the full-weight path. On Ada and Blackwell the full-weight fallback chunks rows when `rows >= in_features`, `rows > 2 * budget_rows`, and the family cap allows it: Ada caps at two chunks, Blackwell at six with a bias and at three without a bias (without a bias `rows` must exceed `in_features`). Wide-scale tiles when the family is Ada/Blackwell and (`out_features > 4096` or `2048 < rows <= 4096`); other shapes/families use `_awq_wide_linear_chunked`. Backward tiles only when `in_features * out_features * scales.element_size() > 64 MiB`, `in_features >= 2 * out_features`, and there is more than one scale group. FP16/BF16 activations, group sizes `-1/32/64/128`, `out_features` multiple of 64 |
 | Layouts | Unchanged `qweight [in, out/8]`, `qzeros [groups, out/8]`, `scales [groups, out]`; no repack, no padding change |
-| Numerics | Tiled forward differs by at most `5.65e-5` relative from the full-weight formula (GEMM column width changes the FP32 grouping) and stays within FP16 rounding of the independent FP64 packed-code oracle; wide-scale tiled differs by at most `1.72e-5`; legacy rows are bitwise equal; backward tiled path bounded by `2e-3` relative against the independent FP64 oracle (measured `<= 5.3e-4`). FP64 bias keeps FP64 accumulation |
+| Numerics | Tiled forward differs by at most `5.65e-5` relative from the full-weight formula (GEMM column width changes the FP32 grouping) and stays within FP16 rounding of the independent FP64 packed-code oracle; wide-scale tiled differs by at most `1.72e-5`; single-GEMM rows and sampled Blackwell row chunks are bitwise equal; Ada row chunks change the GEMM row count and measured at most `5.4e-5` relative, within the FP64-oracle tolerance; the fused bias add and activation-dtype rounding match the previous promote-add-cast bitwise; backward tiled path bounded by `2e-3` relative against the independent FP64 oracle (measured `<= 5.3e-4`). FP64 bias keeps FP64 accumulation without a promoted product plane |
 | Determinism | Fixed balanced chunk sizes; no atomics, no data-dependent ordering, repeated runs identical |
-| Arch coverage | NVIDIA RTX 4090 (SM 8.9) and RTX 5090 (SM 12.0) run. Native forward tiling runs on 4090 and falls back to legacy on 5090; wide-scale tiling runs on both. SM80/SM90 not run; native extension is CUDA-only, ROCm not supported |
-| Resources | Ada native forward: reconstructed weight panel bounded by an 8 MiB budget (rounded to 8 output columns) and FP32 product row chunks by a 32 MiB target in at most four chunks. Wide-scale tiling: 32 MiB FP32 weight panel and 32 MiB product row budget; legacy wide path keeps 24 MiB row chunks. Backward weight tile is half the full weight above 64 MiB when `in_features >= 2 * out_features`. No retained scratch |
-| Runtime contract | `KERNEL_FEATURE.GRAPH_CAPTURE` unchanged; chunk count is shape-static and loops have no host sync. No new environment switch or global state |
-| Selectability | Unchanged `backend=BACKEND.AWQ_GEMM`; no opt-in switch. Compare against base commit `a162dd4f8` or force `BACKEND.AWQ_TORCH` |
+| Arch coverage | NVIDIA RTX 4090 (SM 8.9) and RTX 5090 (SM 12.0) run. Native forward output-column tiling runs on 4090; full-weight row chunks run on both 4090 and 5090; wide-scale tiling runs on both. SM80/SM90 not run; native extension is CUDA-only, ROCm not supported |
+| Resources | Ada native forward: reconstructed weight panel bounded by an 8 MiB budget (rounded to 8 output columns) and FP32 product row chunks by a 32 MiB target in at most four chunks. Full-weight fallback: the reconstructed weight is kept, and the FP32 product is bounded by a 32 MiB target in at most six chunks with a bias or three without a bias (two on Ada); the activation-dtype output is preallocated and filled chunk by chunk. Wide-scale tiling: 32 MiB FP32 weight panel and 32 MiB product row budget; legacy wide path keeps 24 MiB row chunks. Backward weight tile is half the full weight above 64 MiB when `in_features >= 2 * out_features`. No retained scratch |
+| Runtime contract | `KERNEL_FEATURE.GRAPH_CAPTURE` unchanged; chunk count is shape-static and loops have no host sync. CUDA graph capture of the full-weight row-chunked path matches eager bitwise. No new environment switch or global state |
+| Selectability | Unchanged `backend=BACKEND.AWQ_GEMM`; no opt-in switch. Compare against base `a162dd4f8` for the earlier tiling change or `b46ee86e6` for the full-weight row chunks, or force `BACKEND.AWQ_TORCH` |
 
 The regression tests live in
 [`tests/kernels/test_awq_gemm_memory_scratch.py`](../tests/kernels/test_awq_gemm_memory_scratch.py).
@@ -4627,6 +5126,15 @@ Together with the GEMV and Marlin suites, on unmodified base `a162dd4f8`,
 18 of the 80 nodes fail at peak assertions (7 AWQ GEMM, 3 GEMV, 8 Marlin); the
 62 correctness, boundary and control nodes pass. After the change all 80 pass
 on RTX 4090; on RTX 5090 65 pass and the 15 Ada-only tiling peak nodes skip.
+
+For the full-weight row chunks, `tests/kernels/test_awq_gemm_memory_scratch.py`
+adds `test_full_weight_chunk_rows_dispatch_boundaries`,
+`test_full_weight_row_chunks_bound_fp32_product_scratch` (nine peak-bound rows)
+and `test_full_weight_row_chunks_cuda_graph_capturable`. On unmodified base
+`b46ee86e6`, all nine peak-bound rows fail on RTX 5090 (for example `768` vs
+`520 MiB` and `516` vs `420 MiB`), while three fail on RTX 4090 because Ada's
+wide layers already take the tiled path. After the change the full file reports
+59 passed on RTX 4090 and 54 passed with 5 Ada-only skips on RTX 5090.
 
 ## Native AWQ GEMV and GEMV_FAST bias epilogue
 
@@ -7886,13 +8394,14 @@ The launcher now classifies the activation layout in
 `gptqmodel/quantization/tetra_cuda_kernel.py`.  Contiguous rows keep the flat
 kernel.  A row-strided view passes its row and column strides directly.  A
 non-viewable leading layout (for example a transposed 3-D activation) passes
-up to four leading sizes and strides as scalar kernel arguments, and the
-kernel resolves each row's storage offset from them.  Small non-viewable
-batches (fewer than 32 rows) and layouts with more than four leading
-dimensions keep the short contiguous copy, where staging a few KiB is cheaper
-than the extra layout arithmetic.  The packed buffers, output dtype, launch
-geometry and arithmetic order are unchanged, and no row-offset tensor or
-workspace is allocated.
+its leading sizes and strides in a compact struct and the kernel resolves each
+row's storage offset from them.  The first version of this change kept small
+non-viewable batches (fewer than 32 rows) and layouts with more than four raw
+leading dimensions on the contiguous copy; the
+[follow-up below](#tetra-cuda-deep-rank-and-small-batch-staging-scratch)
+removes that residual.  The packed buffers, output dtype, launch geometry and
+arithmetic order are unchanged, and no row-offset tensor or workspace is
+allocated.
 
 ```mermaid
 flowchart LR
@@ -7912,8 +8421,8 @@ flowchart LR
         X2["activation rows"] --> L2{"_layout"}
         L2 -- "contiguous" --> K2["cutlass_tetra_forward MODE=0"]
         L2 -- "row-strided" --> K3["cutlass_tetra_forward MODE=1"]
-        L2 -- "non-viewable, 32 or more rows, up to 4 leading dims" --> K4["cutlass_tetra_forward MODE=2"]
-        L2 -- "small or deeper rank" --> S2["short contiguous copy"] --> K2
+        L2 -- "compressed non-viewable, up to 16 leading dims" --> K4["cutlass_tetra_forward MODE=2"]
+        L2 -- "more than 16 effective leading dims" --> S2["defensive contiguous copy"] --> K2
         K2 --> O2["output"]
         K3 --> O2
         K4 --> O2
@@ -7922,9 +8431,9 @@ flowchart LR
 
 | Scratch | Previous lifetime | Current lifetime |
 | --- | --- | --- |
-| Contiguous activation staging copy | Allocated for every non-contiguous input before each launch, sized `M x K` elements | Not allocated for row-strided or non-viewable layouts of 32 or more rows within four leading dimensions; read directly by the kernel |
-| Row offsets for non-viewable layouts | Not applicable (full staging copy) | Resolved in kernel registers from four scalar leading sizes and strides; no device tensor |
-| Small non-viewable or deep-rank copy | Full activation copy | Kept only below 32 rows or above four leading dimensions, where the copy is a few KiB |
+| Contiguous activation staging copy | Allocated for every non-contiguous input before each launch, sized `M x K` elements | Not allocated for row-strided or compressed non-viewable layouts within sixteen effective leading dimensions; read directly by the kernel |
+| Row offsets for non-viewable layouts | Not applicable (full staging copy) | Resolved in kernel registers from a compact leading-size/stride struct; no device tensor |
+| Deep-rank copy | Full activation copy above four leading dimensions | Kept only above sixteen effective leading dimensions, which requires at least `2^17` rows |
 
 Measured with `python -m scripts.bench_tetra_cuda_strided_scratch --device cuda:0
 --in-features 4096 --out-features 4096 --rows 1 4 16 512 2048 --rounds 4
@@ -7959,6 +8468,92 @@ one-row case, where skipping the copy is a small win.  The regression is
 `test_strided_layout_modes`.  On the unmodified base commit `3ae987caf`, both
 memory-bound cases fail at 8.0 MiB against the 4.5 MiB bound while the parity
 cases pass, and the layout test cannot import the new mode helper.
+
+## Tetra CUDA deep-rank and small-batch staging scratch
+
+The strided-row launcher above still called
+`x.reshape(-1, in_features).contiguous()` whenever a non-viewable leading
+layout had fewer than 32 rows or more than four raw leading dimensions.  That
+left a full `M x K` staging copy beside the output for a small transposed 3-D
+decode batch and for a deeper-rank permuted prefill tensor (for example a
+rank-six permutation).
+
+The launcher now compresses the leading layout before the dimension check:
+size-one dimensions are dropped and adjacent runs merge when the outer stride
+equals the inner stride times the inner size.  Up to sixteen effective
+dimensions are passed inner-first in a compact `TetraRowLayout` struct, and
+`cutlass_tetra_forward` resolves each row's storage offset in a runtime loop
+over that struct.  The 32-row staging threshold is removed, so small
+non-viewable batches are read in place.  Only a layout with more than sixteen
+effective leading dimensions keeps the defensive contiguous copy; that
+requires at least `2^17` rows.  The packed buffers, output dtype, launch
+geometry and arithmetic order are unchanged, and no row-offset tensor or
+workspace is allocated.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Old Tetra CUDA residual"]
+        X1["non-viewable activation"] --> R1{"rows below 32<br/>or raw rank above 4?"}
+        R1 -- yes --> S1["allocate M x K staging copy"]
+        S1 --> K1["cutlass_tetra_forward MODE=0"]
+        R1 -- no --> K2["cutlass_tetra_forward MODE=2 with four dims"]
+        K1 --> O1["output"]
+        K2 --> O1
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW["New Tetra CUDA residual path"]
+        X2["non-viewable activation"] --> C2["compress leading dims<br/>drop size 1, merge contiguous runs"]
+        C2 --> D2{"effective dims <= 16?"}
+        D2 -- yes --> K3["cutlass_tetra_forward MODE=2<br/>runtime layout loop"]
+        D2 -- no --> S2["defensive contiguous copy"] --> K4["cutlass_tetra_forward"]
+        K3 --> O2["output"]
+        K4 --> O2
+    end
+```
+
+| Scratch | Previous lifetime | Current lifetime |
+| --- | --- | --- |
+| Small non-viewable batch staging copy | Allocated below 32 rows | Not allocated; row offsets resolve in kernel registers |
+| Deep-rank staging copy | Allocated above four raw leading dimensions | Not allocated up to sixteen compressed effective leading dimensions; resolved from the compact layout struct |
+| Deep-rank beyond sixteen effective leading dimensions | Full activation copy | Defensive contiguous copy only (requires at least `2^17` rows) |
+
+Measured with
+`python -m scripts.bench_tetra_cuda_deep_layout_scratch --device cuda:0
+--in-features 4096 --out-features 4096 --rows 4 16 32 512 2048 --rounds 6
+--iters 8 --warmup 3 --warm-gpu-seconds 1.5` on an otherwise idle NVIDIA
+GeForce RTX 4090 (physical GPU 3, exposed as `cuda:0`, SM89, PyTorch
+2.15.0+cu132, CUDA 13.2) on a shared host whose load average was 44-64.  The
+`scripts/bench_ab.py` self-check measured 1.00x within its 3.0% noise floor.
+Peaks are CUDA allocator peaks above the resident inputs and packed buffers in
+MiB; latencies are alternating A/B medians in milliseconds.  Both arms run the
+module's dispatch checks; the legacy arm adds only the contiguous staging
+copy.  A second spot check on an RTX 5090 (SM120) at rows 4, 16 and 512
+reproduced the same memory peaks and latencies within the 3.0% noise floor.
+
+| Layout | Rows | Before peak | After peak | Before median | After median | Verdict |
+| --- | ---: | ---: | ---: | ---: | ---: | --- |
+| transposed 3-D | 4 | 0.062 MiB | 0.031 MiB | 0.273 ms | 0.268 ms | within noise |
+| transposed 3-D | 16 | 0.250 MiB | 0.125 MiB | 0.424 ms | 0.418 ms | within noise |
+| five-leading-dim | 16 | 0.250 MiB | 0.125 MiB | 0.428 ms | 0.425 ms | within noise |
+| five-leading-dim | 32 | 0.500 MiB | 0.250 MiB | 0.774 ms | 0.773 ms | within noise |
+| five-leading-dim | 512 | 8.000 MiB | 4.000 MiB | 11.274 ms | 11.261 ms | within noise |
+| five-leading-dim | 2048 | 32.000 MiB | 16.000 MiB | 44.917 ms | 44.886 ms | within noise |
+
+The peak columns include the output tensor, so the staging copy removed by
+this change is the before-minus-after delta: 0.031 MiB at 4 rows, 0.125 MiB at
+16 rows, 0.250 MiB at 32 rows, 4.0 MiB at 512 rows and 16.0 MiB at 2048 rows
+on the 4096 x 4096 layer.  The regression is
+[tests/kernels/test_tetra_cuda_linear.py](../tests/kernels/test_tetra_cuda_linear.py):
+`test_strided_layout_modes`,
+`test_noncontiguous_rows_match_contiguous_oracle` and
+`test_small_and_deep_layouts_do_not_stage_full_activation`.  On the unmodified
+base commit `b46ee86e6`, the layout assertions for the small non-viewable and
+rank-six/deep-rank cases fail and all three memory-bound cases fail with
+peaks of 0.125, 0.250 and 4.000 MiB against bounds of 0.094, 0.188 and
+3.000 MiB, while the parity cases pass.
 
 ## Tetra, LLVQ and SqueezeLLM codec scratch
 
@@ -10590,8 +11185,8 @@ required output.
 
 The unfused forward now calls `apply_paro_rotation_vectorized`, which splits
 the activation rows into `_PARO_ROTATION_TILE_BYTES` (8 MiB) work tiles.  Each
-tile keeps one FP32/FP64 work plane and one per-stage copy, writes the
-activation-dtype slice directly into the required output, and releases the
+tile keeps one FP32/FP64 work plane and two reusable half-width planes, writes
+the activation-dtype slice directly into the required output, and releases the
 work plane before the next tile.  Row tiles do not change per-row arithmetic,
 so the output bits match the reference.  `apply_paro_rotation_autograd` keeps
 the whole-tensor reference fallback because tiled accumulation would change
@@ -10652,6 +11247,96 @@ in
 On the unmodified base commit, its CPU and CUDA peak tests fail at 130.7 MiB
 and 261.2 MiB against 100 MiB and 160 MiB bounds; the 38 parity, padding,
 autograd, tile-tail, compile and CUDA-graph tests pass on both trees.
+
+### Paro rotation fallback tile plane reuse
+
+The row-tiled fallback still allocated an 8 MiB work plane, cloned the whole
+tile into `next_out` for every Givens stage, and materialized each multiply and
+add expression before scattering.  It also kept the previous tile alive until
+the next loop assignment.  At `8192 x 4096` FP16 the required output was
+64 MiB, while the transient tile scratch was 44.2 MiB.
+
+The inference path now reuses one half-width result plane and one product
+plane per stage, scatters both column halves back into the already-owned work
+plane, releases the gathered operands at the end of each stage, and deletes
+each finished tile after its output copy.  The scale multiply is promoted
+directly into the FP32/FP64 work plane instead of materializing a cast copy
+first.  A single-tile call converts one rotation row of `pairs`/`theta` at a
+time, while multi-tile prefill converts those tables once and reuses them.
+Differentiable calls keep the previous out-of-place expression path so every
+autograd graph and gradient stays unchanged.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Old: full-tile clone and expression planes"]
+        W0["out tile 8 MiB FP32"] --> G0["gather xi and xj<br/>4 MiB each"]
+        G0 --> M0["mul, add and where<br/>expression planes up to 8 MiB"]
+        W0 --> C0["clone next_out<br/>8 MiB"]
+        M0 --> S0["scatter into next_out"]
+        C0 --> S0
+        S0 --> K0["previous tile retained<br/>until the next loop iteration"]
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW["New: reusable result and product planes"]
+        W1["out tile 8 MiB FP32"] --> G1["gather xi and xj<br/>4 MiB each"]
+        G1 --> R1["reusable rotated and product<br/>4 MiB each"]
+        R1 --> M1["mul, add or sub and where in place"]
+        M1 --> S1["scatter into out<br/>release gathered and scratch planes"]
+        S1 --> D1["delete tile after output copy"]
+    end
+```
+
+| Area | Before | After |
+| --- | --- | --- |
+| Work-plane scale | Cast the tile to FP32/FP64, then multiply | One promoting `torch.mul` when scales are present; one cast when no scales |
+| Givens stage | Clone `next_out` plus full-size multiply, add and `where` temporaries | Two reusable half-width planes; `mul`, `add`/`sub` and `where` run with `out=` |
+| Scatter target | Cloned tile | Existing work plane, safe because both gathered operands are copies |
+| Loop lifetime | Previous `tile` remained referenced while the next tile ran | Explicit `del tile` after each output slice copy |
+| Small decode tables | Whole `pairs` int64 and `theta` FP32 copies before the tile | Single-tile calls convert one rotation row at a time; multi-tile calls still convert once |
+| Autograd | Cloned out-of-place stage expressions | Unchanged; differentiable operands keep the previous path |
+
+`scripts/bench_paro_rotation_fallback_ab.py` runs the pre-change legacy arm and
+the shipped arm in one process, alternating order through `scripts/bench_ab.py`.
+Peak is the allocator or live-storage delta around one call; scratch subtracts
+the required output.  Measured on an idle RTX 4090 (SM 8.9, GPU 0), torch
+`2.15.0+cu132`, FP16, hidden 4096, group size 64, `krot=4`, eight rounds of 15
+iterations after three warmups:
+
+```bash
+CUDA_VISIBLE_DEVICES=0 PYTHONPATH=. python \
+  scripts/bench_paro_rotation_fallback_ab.py --device cuda:0 \
+  --rows 1,4,8,16,512,2048,8192 --rounds 8 --iters 15
+```
+
+| Regime | Rows | Peak before | Peak after | Scratch before | Scratch after | Median before | Median after | Verdict |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| Decode | 1 | 0.309 MiB | 0.176 MiB | 0.301 MiB | 0.168 MiB | 0.624 ms | 0.584 ms | within noise |
+| Decode | 4 | 0.533 MiB | 0.322 MiB | 0.502 MiB | 0.291 MiB | 0.684 ms | 0.627 ms | within noise |
+| Decode | 8 | 0.846 MiB | 0.541 MiB | 0.783 MiB | 0.479 MiB | 0.599 ms | 0.580 ms | 1.03x |
+| Decode | 16 | 1.471 MiB | 0.979 MiB | 1.346 MiB | 0.854 MiB | 0.600 ms | 0.582 ms | 1.03x |
+| Prefill | 512 | 40.221 MiB | 28.104 MiB | 36.221 MiB | 24.104 MiB | 0.609 ms | 0.584 ms | within noise |
+| Prefill | 2048 | 60.221 MiB | 40.221 MiB | 44.221 MiB | 24.221 MiB | 2.378 ms | 2.197 ms | 1.08x |
+| Prefill | 8192 | 108.221 MiB | 88.221 MiB | 44.221 MiB | 24.221 MiB | 8.936 ms | 8.175 ms | 1.09x |
+
+Every output digest matched bitwise between arms, including decode rows 1-16.
+The measured `bench_ab.py --self-check` noise floor was 3.0%; per-shape spreads
+ranged from 3.0% to 13.1% on the tiny decode calls.  No row regressed, and the
+2048 and 8192-row prefill calls improved by 8-9% beyond their 3.0% noise floor.
+On the shared CPU host the same change reduced the live peak from 60.189 to
+40.189 MiB at 2048 rows and from 76.189 to 56.189 MiB at 4096 rows, with
+scratch at 24.189 MiB instead of 44.189 MiB; CPU medians were omitted because
+background load varied more than the change.
+
+The regression tests live in
+[`tests/kernels/test_paro_rotation_fallback_scratch.py`](../tests/kernels/test_paro_rotation_fallback_scratch.py).
+On the unmodified base commit, the new CPU/CUDA tile-scratch tests fail at
+44.2 MiB against the 30 MiB bound and the four decode bounds fail at
+0.301/0.502/0.783/1.346 MiB against 0.20/0.35/0.55/0.95 MiB; the candidate
+passes all 55 tests, including bitwise parity across FP16/BF16/FP32, padded
+pairs, autograd, row tails, `torch.compile`, and CUDA graph replay.
 
 ## Paro rotation backward scratch
 
@@ -17099,6 +17784,99 @@ the 60 parity, non-contiguous, non-finite and unchanged-group controls pass.
 After the change all 111 tests in the file pass, including bitwise equality
 with independent row-slice formulas across FP16, BF16 and FP32.
 
+## NVFP4 helper candidate-plane scratch
+
+`_nvfp4_mse_quantize_block_chunk` in
+[activation_floatx.py](../gptqmodel/quantization/activation_floatx.py) already
+processes bounded block slices, but each slice still kept every candidate as a
+full FP32 plane.  Two seed candidates, the incumbent, the E2M1 value plane, the
+power-of-two-scaled blocks, the reconstructed values, and the separate
+residual and squared planes could all be live at once.  On a 128,000-block
+(2M-element) chunk this peaked at 76.78 MiB even though the inputs and returned
+planes are only 8 MiB.
+
+Every E2M1 level is exactly representable in E4M3.  The search now stores
+candidate E2M1 assignments and the incumbent in one-byte `float8_e4m3fn`
+planes, reuses the owned reconstructed plane through zero-fill, residual and
+square, and releases each candidate's full value plane before evaluating the
+next.  The final incumbent is widened once at return.  Chunk sizes, candidate
+order, E4M3 rounding, error coordinates, tie handling, and the selected scale
+and E2M1 values are unchanged.
+
+```mermaid
+flowchart TD
+    subgraph OLD["Old: simultaneous FP32 candidate planes"]
+        A["_nvfp4_mse_quantize_block_chunk"] --> B["best_values FP32 plane"]
+        A --> C["seeds retain two FP32 value planes"]
+        A --> D["evaluate keeps values, scaled_blocks, reconstructed, zeros and squared residual"]
+        B --> E["up to nine full FP32 planes live in one chunk"]
+        C --> E
+        D --> E
+    end
+```
+
+```mermaid
+flowchart TD
+    subgraph NEW["New: compact candidates and in-place owned temporaries"]
+        A["_nvfp4_mse_quantize_block_chunk"] --> B{"differentiable operands?"}
+        B -- "yes" --> C["out-of-place FP32 path<br/>autograd graph unchanged"]
+        B -- "no" --> D["store E2M1 candidates as one-byte E4M3"]
+        D --> E["masked_fill_, sub_ and square_ on owned reconstructed plane"]
+        E --> F["update compact incumbent in place and release candidate plane"]
+        F --> G["widen incumbent once at return"]
+        F -. "no finite candidate" .-> X["ValueError"]
+    end
+    classDef failure fill:#fee2e2,stroke:#b91c1c,color:#7f1d1d
+    class X failure
+```
+
+`_NVFP4_SEARCH_CHUNK_ELEMENTS = 4 << 20` and
+`_NVFP4_QDQ_CHUNK_ELEMENTS = 2 << 20` are unchanged.  The compact path is
+selected when grad mode is off or neither `blocks` nor a tensor `global_scale`
+requires grad; grad-requiring inputs under grad mode keep the original
+out-of-place implementation.  No candidate cache, environment switch, or
+inference-path change is added.
+
+Measured with
+[scripts/bench_quant_helpers_memory.py](../scripts/bench_quant_helpers_memory.py)
+on an idle NVIDIA GeForce RTX 4090 (GPU index 3,
+`CUDA_VISIBLE_DEVICES=3`, driver 615.71.10, torch
+2.16.0.dev20261102+cu130, Python 3.14.10) and on a shared AMD Eng Sample
+100-000001458-01 host with four Torch threads.  CUDA peaks used
+`torch.cuda.max_memory_allocated()` minus the pre-call allocation; CPU peaks
+used the `TorchDispatchMode` live-storage probe.  A/B latency used
+`scripts/bench_ab.py` with the base
+`origin/main:gptqmodel/quantization/activation_floatx.py` loaded in the same
+process; the GPU A/A noise floor was 3.0%, and the CPU comparisons measured
+4.2% and 3.0% spread.
+
+| Operation | CPU peak before -> after (MiB) | CUDA peak before -> after (MiB) | CPU A/B median before -> after | CUDA A/B median before -> after |
+| --- | ---: | ---: | ---: | ---: |
+| NVFP4 block QDQ, `least_squares` | 110.75 -> 68.75 | 118.75 -> 76.75 | 339.13 -> 316.78 ms (1.07x) | 6.605 -> 6.692 ms (within 3% noise) |
+| NVFP4 block-scale search, `least_squares` | 210.69 -> 126.69 | 210.69 -> 126.69 | 794.54 -> 751.63 ms (1.06x) | 6.378 -> 5.814 ms (1.10x) |
+| Single 128k-block search chunk, all recipes | 52.49-77.15 -> 31.01-36.13 | 52.49-77.15 -> 31.01-36.13 | n/a | n/a |
+
+The QDQ shape was `2048x2048` BF16 on CPU and `2048x4096` BF16 on CUDA; the
+search shape was 600,000 blocks, and the single-chunk row used 128,000 blocks.
+The tightened regression covers all four recipes: `nvidia`, `four_six`,
+`least_squares`, and `least_squares_grid`.
+
+No inference path is changed.  A packed `TorchLinear` `4096x4096` BF16 control
+via [scripts/bench_calibration_inference.py](../scripts/bench_calibration_inference.py)
+measured minimum-of-five M=1 `0.0564 -> 0.0569 ms`, M=8
+`0.0699 -> 0.0713 ms`, and M=2048 `0.5817 -> 0.5836 ms`, all within the 3% GPU
+noise floor.
+
+The regressions live in
+[tests/test_quant_helper_scratch_memory.py](../tests/test_quant_helper_scratch_memory.py).
+On the unmodified base `b46ee86e6`, 16 selected memory cases fail at the peak
+assertions: all eight tightened QDQ CPU/CUDA cases and all eight 128k-block
+chunk cases.  After the change those 16 pass, and the full file's 121 cases
+pass.  The independent FP64 candidate-search oracle lives in
+[tests/test_nvfp4_helper_fp64_oracle.py](../tests/test_nvfp4_helper_fp64_oracle.py);
+all 32 CPU/CUDA cases pass on both the base and the change, pinning the selected
+E4M3 code, E2M1 values, and dequantized output.
+
 ## OSTQuant training and fusion scratch
 
 OSTQuant in `gptqmodel/quantization/ost/` trains the orthogonal and scaling
@@ -19865,6 +20643,11 @@ Scratch contract:
 - W4A nibble decode writes one uint8 plane directly, and NVFP4 weight packing
   fills preallocated E2M1 planes in bounded output-column tiles; no full-layer
   FP32/INT64 scratch or redundant contiguous copy survives the call.
+- Row-strided W4A activations, weights, scales, row scales and bias are read in
+  place by the native packers, prepacked FP8 GEMM and NVFP4 pack/decode
+  kernels; column-strided FP8 activation staging is released before the GEMM
+  output is allocated and column-strided prepacked operands keep only local
+  contiguous staging, so no copy survives the forward.
 - The W4A NVFP4 portable decode and group-accumulation fallbacks process
   bounded row chunks (128-row-aligned for decode) into caller-owned outputs;
   their old full-output FP32 value, product and total planes do not survive,

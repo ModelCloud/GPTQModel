@@ -28,7 +28,7 @@ import torch
 import torch.nn as nn
 
 from gptqmodel.kernel_capabilities import KERNEL_FEATURE
-from gptqmodel_torch.kv_policy import BatchingConfig
+from gptqmodel_torch.kv_policy import BatchConfig
 from gptqmodel_torch.tokenization import Tokenicer, render_chat
 
 from .. import DEVICE_THREAD_POOL
@@ -136,7 +136,7 @@ from ..utils.host import module_to_cpu
 from ..utils.importer import _dynamic_bits_supported, select_quant_linear
 from ..utils.kv_cache import KVCacheEstimate, estimate_kv_cache
 from ..utils.kv_policy import KVCacheConfig, generate_paged, resolve_kv, validate_generation_controls
-from ..utils.load_policy import ServeConfig
+from ..utils.load_policy import ServerConfig, ServerReady
 from ..utils.loading import (
     CheckpointSelection,
     autofix_model_config,
@@ -2379,7 +2379,7 @@ class BaseQModel(nn.Module):
         self.quantization_run_plan: Optional[QuantizationRunPlan] = None
         self.quant_region_timer = QuantizationRegionTimer(logger=log)
         self._runtime_generate = None
-        # Populated by `serve()`; `serve_shutdown()`/`serve_wait_until_ready()` read it.
+        # Populated by `serve()` and cleared by `serve_shutdown()`.
         self.server = None
 
         self.processor: ProcessorMixin = None
@@ -6066,7 +6066,7 @@ class BaseQModel(nn.Module):
             merged["cache_implementation"] = None
         return merged
 
-    def continuous_batcher(self, *, batching: BatchingConfig | None = None, kv: KVCacheConfig | None = None, **kwargs):
+    def continuous_batcher(self, *, batching: BatchConfig | None = None, kv: KVCacheConfig | None = None, **kwargs):
         """Start a continuous generation worker for this model."""
         from gptqmodel_torch.dispatch import ContinuousBatcher
         from gptqmodel_torch.musicgen_dispatch import MusicgenBatcher, MusicgenDispatch
@@ -6080,7 +6080,7 @@ class BaseQModel(nn.Module):
         return ContinuousBatcher(dispatcher)
 
     def continuous_dispatch(
-        self, *, batching: BatchingConfig | None = None, generation_kwargs=None, kv: KVCacheConfig | None = None,
+        self, *, batching: BatchConfig | None = None, generation_kwargs=None, kv: KVCacheConfig | None = None,
         group_adapters: bool = False,
     ):
         """Schedule native decoding with model-specific cache and generation semantics."""
@@ -6528,15 +6528,20 @@ class BaseQModel(nn.Module):
 
         return self
 
-    def serve(self, config: ServeConfig = ServeConfig()):
+    def serve(self, config: ServerConfig = ServerConfig()) -> ServerReady:
+        """Start serving. Await the returned handle before sending requests.
+
+        The default background mode returns immediately. Explicit sync mode
+        blocks until shutdown and returns the completed startup handle.
+        """
         from ..utils.openai_server import OpenAiServer
 
-        if not isinstance(config, ServeConfig):
-            raise TypeError("serve requires a ServeConfig")
+        if not isinstance(config, ServerConfig):
+            raise TypeError("serve requires a ServerConfig")
         self.server = OpenAiServer(model=self, api_key=config.api_key, allowed_hosts=config.allowed_hosts,
-                                   batching=config.batching, kv=config.kv)
+                                   batch=config.batch, kv=config.kv, queue=config.queue)
         try:
-            self.server.start(host=config.host, port=config.port, mode=config.mode)
+            return self.server.start(host=config.host, port=config.port, mode=config.mode)
         except BaseException:
             self.serve_shutdown()
             raise
@@ -6552,10 +6557,6 @@ class BaseQModel(nn.Module):
             # owns) so a serve/shutdown/reload loop can release the weights.
             # This is safe to call twice and safe when `serve()` was never used.
             self.server = None
-
-    def serve_wait_until_ready(self, timeout: int = 30, check_interval: float = 0.1):
-        if self.server is not None:
-            self.server.wait_until_ready(timeout=timeout, check_interval=check_interval)
 
     def before_model_load(self, model_local_path: str, load_quantized_model: bool):
         pass

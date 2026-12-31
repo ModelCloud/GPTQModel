@@ -10,7 +10,7 @@ import torch
 
 from gptqmodel.models.ports.native.llava.configuration_llava import LlavaConfig
 from gptqmodel.models.ports.native.llava.modeling_llava import LlavaForConditionalGeneration
-from gptqmodel_torch import BatchingConfig, KVCacheConfig, RadixConfig
+from gptqmodel_torch import BatchConfig, KVCacheConfig, RadixConfig
 from gptqmodel_torch.conditional_dispatch import ConditionalDispatchAdapter
 from gptqmodel_torch.dispatch import ContinuousDispatch
 
@@ -26,7 +26,7 @@ def _dispatcher(model):
         vocab_size=model.config.get_text_config(decoder=True).vocab_size,
         conditional=ConditionalDispatchAdapter(model, model.device),
         kv=KVCacheConfig(backend="paged", tokens_per_page=2, attn="gather", radix=RadixConfig(max_pages=16)),
-        batching=BatchingConfig(max_batch_size=2),
+        batching=BatchConfig(batch=2),
 
     )
 

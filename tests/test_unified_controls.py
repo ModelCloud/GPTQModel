@@ -4,7 +4,7 @@ import inspect
 
 import pytest
 
-from gptqmodel import BatchingConfig, GPTQModel, P2PConfig, PlacementConfig, QuantizeConfig, ServeConfig
+from gptqmodel import BatchConfig, GPTQModel, P2PConfig, PlacementConfig, QuantizeConfig, ServerConfig
 from gptqmodel.models.base import BaseQModel
 
 
@@ -24,12 +24,12 @@ def test_conflicting_peer_policy_preserves_quant_config():
 
 
 def test_serve_contract():
-    assert "secret" not in repr(ServeConfig(api_key="secret"))
+    assert "secret" not in repr(ServerConfig(api_key="secret"))
     with pytest.raises(TypeError):
-        ServeConfig(batching=True)
+        ServerConfig(batching=True)
     for invalid in (0, -1, True, 1.5):
         with pytest.raises(ValueError):
-            BatchingConfig(max_batch_size=invalid)
+            BatchConfig(batch=invalid)
 
 
 def test_quantize_has_one_adapter_and_fusion_policy():

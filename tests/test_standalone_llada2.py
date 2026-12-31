@@ -7,7 +7,7 @@ import pytest
 import torch
 from safetensors.torch import save_file
 
-from gptqmodel_torch import BatchingConfig, load_checkpoint
+from gptqmodel_torch import BatchConfig, load_checkpoint
 from gptqmodel_torch.checkpoint import checkpoint_tensors, quantize_checkpoint
 from gptqmodel_torch.dispatch import _BatchCache
 from gptqmodel_torch.llada import StandaloneLlada2
@@ -101,7 +101,7 @@ def test_packed_generation_parity_and_committed_prefix(tmp_path, version, kind):
         for label, prompt in prompts.items():
             value = reference.generate(torch.tensor([prompt]), gen_length=3, eos_id=None, **options)
             expected[label] = value[0, -3:].tolist()
-        engine = model.continuous_dispatch(page_size=2, batching=BatchingConfig(max_batch_size=3), generation_kwargs=options)
+        engine = model.continuous_dispatch(page_size=2, batching=BatchConfig(batch=3), generation_kwargs=options)
         engine.submit("first", prompts["first"], max_new_tokens=3)
         engine.submit("second", prompts["second"], max_new_tokens=3)
         assert engine.step() == []
@@ -131,7 +131,7 @@ def test_packed_generation_parity_and_committed_prefix(tmp_path, version, kind):
             edited |= not torch.equal(local.get_state(), state_before)
         assert edited
         engine = model.continuous_dispatch(
-            page_size=2, batching=BatchingConfig(max_batch_size=3), generation_kwargs={**options, "generator": generator},
+            page_size=2, batching=BatchConfig(batch=3), generation_kwargs={**options, "generator": generator},
         )
         for label, prompt in reversed(prompts.items()):
             engine.submit(label, prompt, max_new_tokens=3)
@@ -145,7 +145,7 @@ def _assert_radix_prefix(model, options):
     multi_block = model.config["llada_version"] == "2.2"
     width = 4 if multi_block else 2
     engine = model.continuous_dispatch(
-        page_size=width - 1, batching=BatchingConfig(max_batch_size=1), max_prefix_pages=8, generation_kwargs=options,
+        page_size=width - 1, batching=BatchConfig(batch=1), max_prefix_pages=8, generation_kwargs=options,
     )
     engine.submit("warm", original, max_new_tokens=width + 1)
     assert engine.step() == []

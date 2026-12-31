@@ -19,7 +19,7 @@ except ImportError:
 
 _SOURCE = Path(__file__).resolve().parents[3] / "gptqmodel_ext/fp8/nvfp4.cu"
 _TYPES = (torch.float32, torch.float16, torch.bfloat16)
-_DECODE = (ctypes.c_void_p,) * 4 + (ctypes.c_int, ctypes.c_longlong, ctypes.c_longlong)
+_DECODE = (ctypes.c_void_p,) * 4 + (ctypes.c_int,) + (ctypes.c_longlong,) * 5
 _ACC = (ctypes.c_void_p,) * 7 + (ctypes.c_longlong,) * 2
 #: Bounded FP32 working set for the portable NVFP4 decode and group
 #: accumulation fallbacks.  The native kernels keep no output-sized FP32
@@ -28,8 +28,22 @@ _DECODE_SCRATCH_BYTES = 16 * 1024 * 1024
 _ACCUMULATE_SCRATCH_BYTES = 16 * 1024 * 1024
 
 _NIBBLE_VALUES = (
-    0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0,
-    -0.0, -0.5, -1.0, -1.5, -2.0, -3.0, -4.0, -6.0,
+    0.0,
+    0.5,
+    1.0,
+    1.5,
+    2.0,
+    3.0,
+    4.0,
+    6.0,
+    -0.0,
+    -0.5,
+    -1.0,
+    -1.5,
+    -2.0,
+    -3.0,
+    -4.0,
+    -6.0,
 )
 _PINNED_NIBBLES = None
 
@@ -50,9 +64,7 @@ def _nibbles(device):
         if torch.cuda.is_current_stream_capturing():
             # No pinned source exists yet; keep the whole capture graph-safe.
             return _device_nibbles(device)
-        _PINNED_NIBBLES = torch.tensor(
-            _NIBBLE_VALUES, dtype=torch.float32, pin_memory=True
-        )
+        _PINNED_NIBBLES = torch.tensor(_NIBBLE_VALUES, dtype=torch.float32, pin_memory=True)
     return _PINNED_NIBBLES.to(device, non_blocking=True)
 
 
@@ -62,8 +74,14 @@ def _kernel(device, output, scale=None, bias=None, first=False, last=False):
     flags = [f"-arch=sm_{major}{minor}", "--fmad=false", f"-DOUTPUT={_TYPES.index(output)}"]
     if scale is None:
         return compile_cuda(_SOURCE, b"cutlass_nvfp4_decode", [*flags, "-DDECODE"])
-    flags.extend([f"-DSCALE={_TYPES.index(scale)}", f"-DBIAS={_TYPES.index(bias)}",
-                  f"-DFIRST={int(first)}", f"-DLAST={int(last)}"])
+    flags.extend(
+        [
+            f"-DSCALE={_TYPES.index(scale)}",
+            f"-DBIAS={_TYPES.index(bias)}",
+            f"-DFIRST={int(first)}",
+            f"-DLAST={int(last)}",
+        ]
+    )
     return compile_cuda(_SOURCE, b"cutlass_nvfp4_accumulate", flags)
 
 
@@ -84,9 +102,7 @@ def _decode_portable(codes, scales, global_scale, width, output_dtype, padded):
     # lookup plane (4 * width) and a local-scale plane (width / 4), plus an
     # optional FP32 decoded plane when the output dtype is narrower.  Budget
     # 10 bytes per element so the whole chunk stays inside the scratch cap.
-    rows_per_chunk = max(
-        128, (_DECODE_SCRATCH_BYTES // max(1, width * 10)) // 128 * 128
-    )
+    rows_per_chunk = max(128, (_DECODE_SCRATCH_BYTES // max(1, width * 10)) // 128 * 128)
     for start in range(0, rows, rows_per_chunk):
         stop = min(rows, start + rows_per_chunk)
         count = stop - start
@@ -95,26 +111,18 @@ def _decode_portable(codes, scales, global_scale, width, output_dtype, padded):
         first_block = start // 128
         last_block = (stop + 127) // 128
         local = swizzled[:, first_block:last_block].float()
-        local = local.permute(1, 4, 3, 0, 2, 5).reshape(
-            (last_block - first_block) * 128, width // 16
-        )[:count]
+        local = local.permute(1, 4, 3, 0, 2, 5).reshape((last_block - first_block) * 128, width // 16)[:count]
         chunk = raw[start:stop]
-        values = torch.empty(
-            (count, width // 2, 2), device=codes.device, dtype=torch.uint8
-        )
+        values = torch.empty((count, width // 2, 2), device=codes.device, dtype=torch.uint8)
         torch.bitwise_and(chunk, 15, out=values[..., 0])
         torch.bitwise_right_shift(chunk, 4, out=values[..., 1])
         indices = values.view(count, width // 16, 16).to(torch.int32)
         if output_dtype is torch.float32:
             # The output is already FP32; decode and scale directly in it.
             decoded = out[start:stop].view(count, width // 16, 16)
-            torch.index_select(
-                nibbles, 0, indices.reshape(-1), out=decoded.reshape(-1)
-            )
+            torch.index_select(nibbles, 0, indices.reshape(-1), out=decoded.reshape(-1))
         else:
-            decoded = torch.index_select(
-                nibbles, 0, indices.reshape(-1)
-            ).reshape(count, width // 16, 16)
+            decoded = torch.index_select(nibbles, 0, indices.reshape(-1)).reshape(count, width // 16, 16)
         decoded.mul_(local[..., None])
         decoded.mul_(global_scale)
         if output_dtype is not torch.float32:
@@ -138,24 +146,35 @@ def nvfp4_decode(codes, scales, global_scale, width, output_dtype):
     if global_scale.dtype != torch.float32 or global_scale.numel() != 1:
         raise ValueError("Expected one FP32 global scale.")
     if driver is None or output_dtype not in _TYPES or width // 128 > 65535:
-        return _decode_portable(
-            codes, scales, global_scale, width, output_dtype, padded
-        )
+        return _decode_portable(codes, scales, global_scale, width, output_dtype, padded)
     out = torch.empty((rows, width), device=codes.device, dtype=output_dtype)
     if rows and width:
-        codes = codes.contiguous()
-        scales = scales.contiguous()
+        code_row_stride, code_col_stride = codes.stride()
+        scale_group_stride, scale_col_stride = scales.stride()
         with torch.cuda.device(codes.device):
             _, kernel = _kernel(codes.device, output_dtype)
             stream = torch.cuda.current_stream(codes.device).cuda_stream
-            args = (codes.data_ptr(), scales.data_ptr(), global_scale.data_ptr(), out.data_ptr(), width, padded, rows)
-            _check(driver.cuLaunchKernel(kernel, (rows + 3) // 4, width // 128, 1, 128, 1, 1, 0, stream, (args, _DECODE), 0))
+            args = (
+                codes.data_ptr(),
+                scales.data_ptr(),
+                global_scale.data_ptr(),
+                out.data_ptr(),
+                width,
+                rows,
+                code_row_stride,
+                code_col_stride,
+                scale_group_stride,
+                scale_col_stride,
+            )
+            _check(
+                driver.cuLaunchKernel(
+                    kernel, (rows + 3) // 4, width // 128, 1, 128, 1, 1, 0, stream, (args, _DECODE), 0
+                )
+            )
     return out
 
 
-def _accumulate_portable(
-    both, group_scales, global_scale, bias, accumulator, output, first, last, token_scale
-):
+def _accumulate_portable(both, group_scales, global_scale, bias, accumulator, output, first, last, token_scale):
     """Combine groups through Torch with bounded FP32 row scratch."""
     rows, doubled = both.shape
     columns = doubled // 2
@@ -175,10 +194,14 @@ def _accumulate_portable(
             accumulator.copy_(total)
         return
     rows_per_chunk = max(1, _ACCUMULATE_SCRATCH_BYTES // max(1, columns * 4))
-    work = None if (first and not last) else torch.empty(
-        (min(rows, rows_per_chunk), columns),
-        device=both.device,
-        dtype=torch.float32,
+    work = (
+        None
+        if (first and not last)
+        else torch.empty(
+            (min(rows, rows_per_chunk), columns),
+            device=both.device,
+            dtype=torch.float32,
+        )
     )
     for start in range(0, rows, rows_per_chunk):
         stop = min(rows, start + rows_per_chunk)
@@ -211,42 +234,80 @@ def _accumulate_portable(
             acc.copy_(chunk)
 
 
-def nvfp4_accumulate_group(both, group_scales, global_scale, bias, accumulator, output, *, first, last, token_scale=None):
+def nvfp4_accumulate_group(
+    both, group_scales, global_scale, bias, accumulator, output, *, first, last, token_scale=None
+):
     """Combine low/high INT4 planes and apply token scale and bias only at the final group."""
     rows, doubled = both.shape
     columns = doubled // 2
     if not rows or not columns:
         return
     device = both.device
-    if (both.dtype != torch.float32 or accumulator.dtype != torch.float32 or global_scale.dtype != torch.float32
-            or (token_scale is not None and token_scale.dtype != torch.float32)):
+    if (
+        both.dtype != torch.float32
+        or accumulator.dtype != torch.float32
+        or global_scale.dtype != torch.float32
+        or (token_scale is not None and token_scale.dtype != torch.float32)
+    ):
         raise ValueError("NVFP4 products, accumulator, global and token scales must be FP32.")
-    if (not both.is_cuda or doubled % 2 or group_scales.numel() != columns or global_scale.numel() != 1
-            or accumulator.numel() != rows * columns or output.numel() != rows * columns
-            or (bias is not None and bias.numel() != columns) or (token_scale is not None and token_scale.numel() != rows)
-            or any(t.device != device or not t.is_contiguous() for t in
-                   (both, group_scales, global_scale, bias, accumulator, output, token_scale) if t is not None)):
+    if (
+        not both.is_cuda
+        or doubled % 2
+        or group_scales.numel() != columns
+        or global_scale.numel() != 1
+        or accumulator.numel() != rows * columns
+        or output.numel() != rows * columns
+        or (bias is not None and bias.numel() != columns)
+        or (token_scale is not None and token_scale.numel() != rows)
+        or any(
+            t.device != device or not t.is_contiguous()
+            for t in (both, group_scales, global_scale, bias, accumulator, output, token_scale)
+            if t is not None
+        )
+    ):
         raise ValueError("Expected matching contiguous NVFP4 planes and scales on one CUDA device.")
     if driver is None or columns > 65535 * 256:
         _accumulate_portable(
-            both, group_scales, global_scale, bias, accumulator, output,
-            first, last, token_scale,
+            both,
+            group_scales,
+            global_scale,
+            bias,
+            accumulator,
+            output,
+            first,
+            last,
+            token_scale,
         )
         return
     with torch.cuda.device(device):
-        _, kernel = _kernel(device, output.dtype, group_scales.dtype, bias.dtype if bias is not None else torch.float32,
-                            first, last)
+        _, kernel = _kernel(
+            device, output.dtype, group_scales.dtype, bias.dtype if bias is not None else torch.float32, first, last
+        )
         stream = torch.cuda.current_stream(device).cuda_stream
-        args = (both.data_ptr(), group_scales.data_ptr(), global_scale.data_ptr(),
-                token_scale.data_ptr() if token_scale is not None else 0, bias.data_ptr() if bias is not None else 0,
-                accumulator.data_ptr(), output.data_ptr(), columns, rows)
+        args = (
+            both.data_ptr(),
+            group_scales.data_ptr(),
+            global_scale.data_ptr(),
+            token_scale.data_ptr() if token_scale is not None else 0,
+            bias.data_ptr() if bias is not None else 0,
+            accumulator.data_ptr(),
+            output.data_ptr(),
+            columns,
+            rows,
+        )
         grid = ((columns + 255) // 256, min(rows, 65535), (rows + 65534) // 65535)
         _check(driver.cuLaunchKernel(kernel, *grid, 256, 1, 1, 0, stream, (args, _ACC), 0))
 
 
-_PACK = (ctypes.c_void_p,) * 4 + (ctypes.c_longlong,) * 3
-_RECIPES = {"nvidia": 0, "nvidia_headroom": 0, "four_six": 1, "least_squares": 2,
-            "least_squares_headroom": 2, "least_squares_grid": 3}
+_PACK = (ctypes.c_void_p,) * 4 + (ctypes.c_longlong,) * 5
+_RECIPES = {
+    "nvidia": 0,
+    "nvidia_headroom": 0,
+    "four_six": 1,
+    "least_squares": 2,
+    "least_squares_headroom": 2,
+    "least_squares_grid": 3,
+}
 
 
 @functools.cache
@@ -276,16 +337,28 @@ def nvfp4_pack_and_swizzle(x, global_scale, *, recipe="least_squares"):
         from .w4a_nvfp4 import _swizzle_scales, nvfp4_input
 
         packed, local = nvfp4_input(x, global_scale, recipe=recipe)
-        return packed, torch.stack([_swizzle_scales(local[:, i:i + 8]) for i in range(0, width // 16, 8)])
+        return packed, torch.stack([_swizzle_scales(local[:, i : i + 8]) for i in range(0, width // 16, 8)])
     packed = torch.empty((rows, width // 2), device=x.device, dtype=torch.uint8)
     fill = rows <= 16 and width >= (1024 if mode >= 2 else 4096)
-    scales = (torch.zeros if fill else torch.empty)((width // 128, padded * 8), device=x.device, dtype=torch.float8_e4m3fn)
+    scales = (torch.zeros if fill else torch.empty)(
+        (width // 128, padded * 8), device=x.device, dtype=torch.float8_e4m3fn
+    )
     if rows and width:
-        x = x.contiguous()
+        row_stride, col_stride = x.stride()
         with torch.cuda.device(x.device):
             _, kernel = _pack_kernel(x.device, x.dtype, mode)
             stream = torch.cuda.current_stream(x.device).cuda_stream
-            args = (x.data_ptr(), global_scale.data_ptr(), packed.data_ptr(), scales.data_ptr(), rows, width, padded)
+            args = (
+                x.data_ptr(),
+                global_scale.data_ptr(),
+                packed.data_ptr(),
+                scales.data_ptr(),
+                rows,
+                width,
+                padded,
+                row_stride,
+                col_stride,
+            )
             count = rows if fill else padded
             grid = (width // 128, min(count, 65535), (count + 65534) // 65535)
             _check(driver.cuLaunchKernel(kernel, *grid, 128, 1, 1, 0, stream, (args, _PACK), 0))

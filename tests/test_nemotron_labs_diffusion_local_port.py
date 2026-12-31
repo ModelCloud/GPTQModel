@@ -31,7 +31,7 @@ from gptqmodel.models.ports.nemotron_labs_diffusion.generation import (
 from gptqmodel.models.ports.nemotron_labs_diffusion.modeling_ministral import attn_keep_mask
 from gptqmodel.models.ports.runtime import DynamicCache, StaticCache
 from gptqmodel.utils.loading import load_model_config
-from gptqmodel_torch import BatchingConfig
+from gptqmodel_torch import BatchConfig
 
 
 @pytest.fixture(autouse=True)
@@ -629,7 +629,7 @@ def test_continuous_block_generation_uses_owned_prefix():
     ids = torch.tensor([[3, 4, 6]])
     options = {"block_length": 4, "eos_token_id": 0}
     oracle, _ = model.generate(ids, max_new_tokens=8, **options)
-    dispatch = DiffusionDispatch(model, generation_kwargs=options, batching=BatchingConfig(max_batch_size=2))
+    dispatch = DiffusionDispatch(model, generation_kwargs=options, batching=BatchConfig(batch=2))
     dispatch.submit("first", ids[0].tolist(), max_new_tokens=8, eos_token_ids=[0])
     assert dispatch.step() == []
     dispatch.submit("second", ids[0].tolist(), max_new_tokens=8, eos_token_ids=[0])

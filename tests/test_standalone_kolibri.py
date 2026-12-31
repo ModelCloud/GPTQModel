@@ -10,7 +10,7 @@ import pytest
 import torch
 from datashoal import SafeTensors
 
-from gptqmodel_torch import BatchingConfig, KVCacheConfig, RadixConfig
+from gptqmodel_torch import BatchConfig, KVCacheConfig, RadixConfig
 from tests.test_standalone_minimax_m3 import _unpack
 from tests.test_standalone_moe_calibration import _capture_inputs, _column_groups
 
@@ -197,7 +197,7 @@ def test_packed_kolibri_cache_and_requests(packed, device):
         assert cached.layers[1][0].size(-2) == ids.size(1)
     assert cached.layers[0][0].size(-2) == config["sliding_window"] - 1
 
-    dispatcher = model.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=2, attn="gather", radix=RadixConfig()), batching=BatchingConfig(max_batch_size=2))
+    dispatcher = model.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=2, attn="gather", radix=RadixConfig()), batching=BatchConfig(batch=2))
     expected_tokens = {name: _greedy(oracle, seq, device) for name, seq in _PROMPTS.items()}
     assert expected_tokens == {name: _greedy(model, seq, device) for name, seq in _PROMPTS.items()}
     observed = {name: [] for name in _PROMPTS}
