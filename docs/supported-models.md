@@ -226,7 +226,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [SigLIP2 Base NaFlex](#siglip2-base-naflex) | `siglip2` |
 | [ViT Base](#vit-image-classification), [ViT Base features](#vit-base-features) | `vit` |
 | [ViT Hybrid](#vit-hybrid) | `vit-hybrid` |
-| [PVT Tiny](#pvt-tiny) | `pvt` |
+| [PVT Tiny classification and token features](#pvt-tiny) | `pvt` |
 | [PVTv2 B0](#pvtv2-b0) | `pvt_v2` |
 | [SegFormer B0](#segformer-b0), [MiT-B0](#mit-b0), [MiT-B0 features](#mit-b0-features) | `segformer` |
 | [LightGlue SuperPoint](#lightglue-superpoint) | `lightglue` |
@@ -2168,10 +2168,17 @@ Use `model(**model.processor(image)).logits.argmax(dim=-1)` for class IDs.
 Set `output_hidden_states=True` to collect all eight block outputs and the
 final normalized sequence.
 
+For token features, set `"architectures": ["PvtModel"]` in the local
+checkpoint's `config.json` and load the directory with `GPTQModel.load`.
+This selects the same encoder and omits the classifier weights.
+`model(**model.processor(image)).last_hidden_state` has shape
+`[batch, 50, 512]`. Token zero is the class token. The other 49 tokens
+form the 7 × 7 patch grid in row-major order.
+
 For calibration, pass a list of `model.processor(image)` batches. GPTQ and
 plain AWQ pack the 12 attention and MLP projections in the last stage.
 The earlier stages, patch embeddings, class token, normalization and
-classifier stay dense.
+classifier (when present) stay dense.
 
 ### PVTv2 B0
 

@@ -452,7 +452,7 @@ from .definitions.vit_hybrid import ViTHybridQModel  # noqa: E402
 from .definitions.ijepa import IJepaQModel  # noqa: E402
 from .definitions.vit_msn import ViTFeaturesQModel, ViTMSNQModel  # noqa: E402
 from .definitions.vjepa2 import VJEPA2QModel  # noqa: E402
-from .definitions.pvt import PvtQModel  # noqa: E402
+from .definitions.pvt import PvtQModel, pvt_definition  # noqa: E402
 from .definitions.pvt_v2 import PvtV2QModel  # noqa: E402
 from .definitions.glpn import GLPNQModel  # noqa: E402
 from .definitions.segformer import SegformerQModel, segformer_definition  # noqa: E402
@@ -1396,6 +1396,8 @@ def select_model_definition(model_type: str, config) -> type:
     if model_type == "wav2vec2":
         return wav2vec2_definition(getattr(config, "architectures", None))
 
+    if model_type == "pvt":
+        return pvt_definition(getattr(config, "architectures", None))
     if model_type == "segformer":
         return segformer_definition(getattr(config, "architectures", None))
 

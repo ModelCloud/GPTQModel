@@ -8,7 +8,7 @@ from torch import nn
 
 from ..d_fine.encoder import DFineFeedForward, DFineSelfAttn
 from ..model_entry import TypedModelBase
-from ..runtime import GradientCheckpointingLayer, ImageClassifierOutput, can_return_tuple
+from ..runtime import BaseModelOutput, GradientCheckpointingLayer, ImageClassifierOutput, can_return_tuple
 from ..runtime import initialization as init
 from ..segformer.modeling import ReducedAttn
 from .checkpoint import normalize_checkpoint_state
@@ -90,7 +90,7 @@ class PvtEncoder(nn.Module):
         return self.final_layernorm(pixels)
 
 
-class PvtForImageClassification(TypedModelBase):
+class PvtBase(TypedModelBase):
     config_class = PvtConfig
     main_input_name = "pixel_values"
     input_modalities = ("image",)
@@ -101,8 +101,6 @@ class PvtForImageClassification(TypedModelBase):
     def __init__(self, config):
         super().__init__(config)
         self.encoder = PvtEncoder(config)
-        self.classifier = nn.Linear(config.hidden_sizes[-1], config.num_labels)
-        self.post_init()
 
     def _init_weights(self, module):
         super()._init_weights(module)
@@ -114,16 +112,37 @@ class PvtForImageClassification(TypedModelBase):
     def get_input_embeddings(self):
         return self.encoder.stages[0].embedder.patch_embedding
 
-    @can_return_tuple
-    def forward(self, pixel_values, labels=None, output_hidden_states=False, **kwargs):
+    def encode(self, pixel_values, labels, output_hidden_states):
         if labels is not None:
-            raise ValueError("PVT supports classification inference and activation calibration")
+            raise ValueError("PVT supports inference and activation calibration")
         size = self.config.image_size
         if pixel_values.ndim != 4 or not pixel_values.numel() or pixel_values.shape[1:] != (self.config.channels, size, size):
             raise ValueError("PVT requires a nonempty BCHW batch at the configured image size")
         features = [] if output_hidden_states else None
         encoded = self.encoder(pixel_values, features)
-        return ImageClassifierOutput(
-            logits=self.classifier(encoded[:, 0]),
-            hidden_states=(*features, encoded) if features is not None else None,
-        )
+        return encoded, (*features, encoded) if features is not None else None
+
+
+class PvtModel(PvtBase):
+    _keys_to_ignore_on_load_unexpected = [r"^classifier\.(weight|bias)$"]
+
+    def __init__(self, config):
+        super().__init__(config)
+        self.post_init()
+
+    @can_return_tuple
+    def forward(self, pixel_values, labels=None, output_hidden_states=False, **kwargs):
+        encoded, features = self.encode(pixel_values, labels, output_hidden_states)
+        return BaseModelOutput(last_hidden_state=encoded, hidden_states=features)
+
+
+class PvtForImageClassification(PvtBase):
+    def __init__(self, config):
+        super().__init__(config)
+        self.classifier = nn.Linear(config.hidden_sizes[-1], config.num_labels)
+        self.post_init()
+
+    @can_return_tuple
+    def forward(self, pixel_values, labels=None, output_hidden_states=False, **kwargs):
+        encoded, features = self.encode(pixel_values, labels, output_hidden_states)
+        return ImageClassifierOutput(logits=self.classifier(encoded[:, 0]), hidden_states=features)
