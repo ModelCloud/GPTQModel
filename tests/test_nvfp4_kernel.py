@@ -736,8 +736,8 @@ def test_post_init_rejects_a_wrong_packed_shape():
 
 def test_kernel_declares_the_nvfp4_contract():
     assert nvfp4_module.NVFP4Linear.QUANT_TYPE == "nvfp4"
-    assert nvfp4_module.NVFP4Linear.SUPPORTS_BITS == [4]
-    assert nvfp4_module.NVFP4Linear.SUPPORTS_IN_FEATURES_DIVISIBLE_BY == [NVFP4_BLOCK]
+    assert nvfp4_module.NVFP4Linear.CONSTRAINTS.bits == (4,)
+    assert nvfp4_module.NVFP4Linear.CONSTRAINTS.in_features_divisible_by == (NVFP4_BLOCK,)
     assert nvfp4_module.NVFP4Linear.CHECKPOINT_REQUIRED_BUFFERS == (
         "weight",
         "weight_scale",

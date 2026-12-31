@@ -155,7 +155,8 @@ def test_an_inherited_inference_only_backend_is_not_the_pack_backend(monkeypatch
     # The assertion is about the backend-config decision (Marlin is a load
     # target that cannot pack), not about the CUDA runtime. Let validation
     # succeed so selection reaches the pack check on a CPU host too.
-    monkeypatch.setattr(MarlinLinear, "SUPPORTS_PLATFORM", [PLATFORM.ALL])
+    from dataclasses import replace
+    monkeypatch.setattr(MarlinLinear, "CONSTRAINTS", replace(MarlinLinear.CONSTRAINTS, platforms=[PLATFORM.ALL]))
     monkeypatch.setattr(
         MarlinLinear, "cached_validate_once", classmethod(lambda cls: (True, None))
     )

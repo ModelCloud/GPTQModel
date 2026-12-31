@@ -87,7 +87,7 @@ def test_non_gemm_format_never_falls_back_to_the_gemm_layout(fmt, in_features, o
 
     # Whatever kernel is chosen must write this checkpoint's own layout.
     assert resolved is not AwqTorchLinear
-    assert fmt in resolved.SUPPORTS_FORMATS
+    assert fmt in resolved.CONSTRAINTS.formats
 
 
 @pytest.mark.parametrize("fmt", [FORMAT.GEMV_FAST, FORMAT.LLM_AWQ])

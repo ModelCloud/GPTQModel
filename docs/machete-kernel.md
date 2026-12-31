@@ -19,7 +19,7 @@ operands in the locked activation dtype.
 | Determinism | StreamK uses CUTLASS's deterministic reduction mode; repeated forwards of the same shape, schedule and inputs are bitwise identical. There are no atomics or split-K nondeterminism in this launcher. |
 | Architecture coverage | NVIDIA SM90 (Hopper) only, built with `compute_90a`/`sm_90a` plus a `compute_90a` PTX fallback. The extension does not run on Ada (SM89) or consumer Blackwell (SM120); those GPUs were not used to execute the kernel here. |
 | Resources | Native StreamK workspace is allocated per call by `machete_mm_launcher.cuh`: the CUTLASS query returns 0.25 MiB for `M=1, N=4096, K=4096`, 0.50 MiB for `M=1, N=8192, K=4096`, and 0 for the tested prefill shapes `M >= 4` with `N, K` in 4096..28672 (H100 SM count 132, heuristic schedule). Python staging: one activation copy when the input is strided or permuted; for a biased layer, one call-owned FP32 image plus the final activation-dtype output during the cast. |
-| Runtime contract | `SUPPORTS_COMPILE_LEVEL = EAGER`, `SUPPORTS_GRAPH_CAPTURE = False`; no fake/meta implementation. The launcher takes the current CUDA stream and guards the input device ordinal. |
+| Runtime contract | `CONSTRAINTS.compile_level = EAGER`, `no KERNEL_FEATURE.GRAPH_CAPTURE`; no fake/meta implementation. The launcher takes the current CUDA stream and guards the input device ordinal. |
 | Selectability | `BACKEND.MACHETE` selects the kernel; `BACKEND.GPTQ_TORCH` (GPTQ) and `BACKEND.AWQ_GEMM_TRITON` (AWQ) are the portable reference paths. `machete_mm(schedule=...)` forces a named generated schedule without an environment switch. |
 
 The asymmetric zero-point contract is documented separately in

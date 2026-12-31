@@ -2,17 +2,17 @@
 # SPDX-License-Identifier: Apache-2.0
 """Every registered kernel declares its compile/graph capability.
 
-The declarations live in the kernel modules (`SUPPORTS_COMPILE_LEVEL` and
-`SUPPORTS_GRAPH_CAPTURE`); this test is the registry that keeps them honest:
+The declarations live in the kernel modules (`CONSTRAINTS.compile_level` and
+`KERNEL_FEATURE.GRAPH_CAPTURE`); this test is the registry that keeps them honest:
 
 * every registered kernel declares both, explicitly (no silent inheritance);
-* a `CUDAGRAPH` or `SUPPORTS_GRAPH_CAPTURE=True` claim cannot coexist with a
+* a `CUDAGRAPH` or `KERNEL_FEATURE.GRAPH_CAPTURE` claim cannot coexist with a
   host-sync / host-transfer / device-address construct in that kernel's own
   `forward`;
-* a `SUPPORTS_COMPILE=True` policy claim implies at least `DYNAMO`;
+* a `KERNEL_FEATURE.COMPILE` policy claim implies at least `DYNAMO`;
 * a kernel that reaches `INDUCTOR` (the documented bar for a compiled decode
   win) either opts into the #4669 policy or records the measured loss in
-  `SUPPORTS_COMPILE_EAGER_REASON`, so the two declarations cannot drift apart
+  `CONSTRAINTS.compile_eager_reason`, so the two declarations cannot drift apart
   (#4984);
 * `docs/kernel-compile-matrix.md` lists exactly the registered kernels and
   matches their declarations.
@@ -30,6 +30,7 @@ from pathlib import Path
 import pytest
 import torch
 
+from gptqmodel.kernel_capabilities import KERNEL_FEATURE
 from gptqmodel.models._const import DEVICE
 from gptqmodel.nn_modules.qlinear._compile_support import (
     COMPILE_LEVEL,
@@ -57,13 +58,13 @@ def test_every_registered_kernel_declares_both_attributes():
     missing = [
         cls.__name__
         for cls in _kernels()
-        if "SUPPORTS_COMPILE_LEVEL" not in cls.__dict__
-        or "SUPPORTS_GRAPH_CAPTURE" not in cls.__dict__
+        if "CONSTRAINTS" not in cls.__dict__
+        or "SUPPORTS" not in cls.__dict__
     ]
 
     assert not missing, (
-        "these kernels do not declare SUPPORTS_COMPILE_LEVEL and "
-        "SUPPORTS_GRAPH_CAPTURE in their own class body: "
+        "these kernels do not declare CONSTRAINTS.compile_level and "
+        "KERNEL_FEATURE.GRAPH_CAPTURE in their own class body: "
         + ", ".join(missing)
         + ". Measure the forward with tests/kernels/compile_probe.py and declare "
         "the result (see docs/kernel-compile-matrix.md)."
@@ -72,13 +73,13 @@ def test_every_registered_kernel_declares_both_attributes():
 
 def test_declared_levels_are_compile_levels():
     for cls in _kernels():
-        value = cls.__dict__.get("SUPPORTS_COMPILE_LEVEL")
+        value = cls.CONSTRAINTS.compile_level
         assert isinstance(value, COMPILE_LEVEL), (
-            f"{cls.__name__}.SUPPORTS_COMPILE_LEVEL must be a COMPILE_LEVEL, "
+            f"{cls.__name__}.CONSTRAINTS.compile_level must be a COMPILE_LEVEL, "
             f"got {type(value).__name__}"
         )
-        assert type(cls.__dict__.get("SUPPORTS_GRAPH_CAPTURE")) is bool, (
-            f"{cls.__name__}.SUPPORTS_GRAPH_CAPTURE must be a bool"
+        assert type(cls.supports(KERNEL_FEATURE.GRAPH_CAPTURE)) is bool, (
+            f"{cls.__name__}.KERNEL_FEATURE.GRAPH_CAPTURE must be a bool"
         )
 
 
@@ -94,7 +95,7 @@ def test_cpu_capable_kernels_do_not_declare_a_cuda_graph_cpu_level():
 
     offenders = []
     for cls in _kernels():
-        devices = getattr(cls, "SUPPORTS_DEVICES", None)
+        devices = getattr(getattr(cls, "CONSTRAINTS", None), "devices", None)
         if not devices or DEVICE.CPU not in devices:
             continue
         level = compile_level(cls, device_type="cpu")
@@ -104,7 +105,7 @@ def test_cpu_capable_kernels_do_not_declare_a_cuda_graph_cpu_level():
     assert not offenders, (
         "these CPU-capable kernels declare a CUDA-graph CPU level, which cannot "
         "be measured on a CPU: " + ", ".join(offenders) + ". Record the CPU "
-        "ceiling in SUPPORTS_COMPILE_LEVEL_BY_DEVICE={'cpu': ...}."
+        "ceiling in CONSTRAINTS.compile_level_by_device={'cpu': ...}."
     )
 
 
@@ -124,14 +125,14 @@ def test_capture_claims_have_no_host_sync_in_forward(cls):
 
 @pytest.mark.parametrize("cls", _kernels(), ids=lambda cls: cls.__name__)
 def test_compiled_generation_claim_is_traceable(cls):
-    if not getattr(cls, "SUPPORTS_COMPILE", False):
+    if KERNEL_FEATURE.COMPILE not in getattr(cls, "SUPPORTS", ()):
         pytest.skip("kernel does not opt into compiled generation")
     if compile_level(cls) is COMPILE_LEVEL.NOT_APPLICABLE:
         # MLX/TTNN/XLA kernels are not torch modules; their own compiler owns
         # the graph, so the torch-compile policy flag does not apply.
         pytest.skip("kernel is not a torch module")
     assert compile_level(cls) >= COMPILE_LEVEL.DYNAMO, (
-        f"{cls.__name__} sets SUPPORTS_COMPILE=True (compiling is not a "
+        f"{cls.__name__} sets KERNEL_FEATURE.COMPILE (compiling is not a "
         "pessimization) but declares a level below DYNAMO, so the compiled "
         "generation path would pay for graph fragments."
     )
@@ -141,7 +142,7 @@ def test_compiled_generation_claim_is_traceable(cls):
 def test_compile_capable_kernels_pair_the_policy_with_a_reason(cls):
     """A traceable kernel cannot opt out of compiled generation for free (#4984).
 
-    ``SUPPORTS_COMPILE_LEVEL >= INDUCTOR`` is the documented bar for "a
+    ``CONSTRAINTS.compile_level >= INDUCTOR`` is the documented bar for "a
     compiled decode can pay off". Keeping the #4669 policy off from there is
     allowed (eager really can be faster), but the measured loss has to be
     recorded next to the declaration, otherwise the two answers drift apart and
@@ -156,13 +157,13 @@ def test_compile_capable_kernels_pair_the_policy_with_a_reason(cls):
     if supports_compiled_generation(cls):
         assert reason is None, (
             f"{cls.__name__} opts into compiled generation but still carries "
-            f"SUPPORTS_COMPILE_EAGER_REASON={reason!r}; drop the stale reason."
+            f"CONSTRAINTS.compile_eager_reason={reason!r}; drop the stale reason."
         )
     else:
         assert reason, (
             f"{cls.__name__} declares {level.name} (>= "
-            f"{COMPILE_POLICY_FLOOR.name}) but keeps SUPPORTS_COMPILE=False. "
-            "Record the measured loss in SUPPORTS_COMPILE_EAGER_REASON, or opt "
+            f"{COMPILE_POLICY_FLOOR.name}) but keeps no KERNEL_FEATURE.COMPILE. "
+            "Record the measured loss in CONSTRAINTS.compile_eager_reason, or opt "
             "the kernel in when a compiled static-cache decode is faster."
         )
     assert compile_policy_is_justified(cls)

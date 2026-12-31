@@ -146,11 +146,11 @@ def test_kernel_selection_and_declarations(sym):
         pack=True,
     )
     assert kernel is AffineQuantLinear
-    assert AffineQuantLinear.SUPPORTS_METHODS == [METHOD.AFFINEQUANT]
-    assert AffineQuantLinear.SUPPORTS_BITS == [2, 3, 4, 8]
-    assert AffineQuantLinear.SUPPORTS_SYM == [True, False]
-    assert AffineQuantLinear.SUPPORTS_DESC_ACT == [False]
-    assert AffineQuantLinear.SUPPORTS_BACKENDS == [BACKEND.AFFINEQUANT_TORCH]
+    assert AffineQuantLinear.CONSTRAINTS.methods == (METHOD.AFFINEQUANT,)
+    assert AffineQuantLinear.CONSTRAINTS.bits == (2, 3, 4, 8)
+    assert AffineQuantLinear.CONSTRAINTS.sym == (True, False)
+    assert AffineQuantLinear.CONSTRAINTS.desc_act == (False,)
+    assert AffineQuantLinear.CONSTRAINTS.backends == (BACKEND.AFFINEQUANT_TORCH,)
     assert BACKEND.AFFINEQUANT_TORCH.value == "affinequant_torch"
     assert any(cls is AffineQuantLinear for cls in iter_quant_linear_kernels())
     assert normalize_backend("torch", quant_method=METHOD.AFFINEQUANT) is BACKEND.AFFINEQUANT_TORCH

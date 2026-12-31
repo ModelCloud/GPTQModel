@@ -1173,7 +1173,7 @@ def test_auto_selection_supports_large_groups(group_size):
 
 
 def test_aten_cpu_group_size_contract_matches_the_op():
-    assert TorchAtenLinear.SUPPORTS_GROUP_SIZE == [32, 64, 128, 256]
+    assert TorchAtenLinear.CONSTRAINTS.group_sizes == (32, 64, 128, 256)
 
     if not _has_local_int4pack_cpu_ops():
         pytest.skip("aten CPU int4pack ops are unavailable")

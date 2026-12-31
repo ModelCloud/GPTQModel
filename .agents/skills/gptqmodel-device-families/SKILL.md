@@ -27,7 +27,7 @@ explicit families in GPT-QModel logic.
 
 ## Declarations and selection
 
-- Each concrete kernel owns its `SUPPORTS_DEVICES` hardware declaration.
+- Each concrete kernel owns its `CONSTRAINTS.devices` hardware declaration.
   `[DEVICE.CUDA]` declares NVIDIA only; `[DEVICE.CUDA, DEVICE.ROCM]` declares
   both. `[DEVICE.ALL]` is appropriate for genuinely portable implementations.
   Keep declarations static; do not rewrite `DEVICE.CUDA` to ROCm in a support
@@ -43,7 +43,7 @@ explicit families in GPT-QModel logic.
   device map is needed. Preserve ordinals for placement, capability checks and
   validation-cache keys. Do not replace `cuda:3` with a family and reconstruct
   it later as device 0. Never infer a family with `DEVICE(tensor.device.type)`.
-- Keep `SUPPORTS_BITS`, group sizes, dtypes, formats, shape constraints and
+- Keep `CONSTRAINTS.bits`, group sizes, dtypes, formats, shape constraints and
   platform declarations consistent with each supported implementation. A family
   match is necessary but insufficient: validate architecture restrictions on
   every selected device. For example, AllSpark HIP supports RDNA4 gfx1200/1201;

@@ -1,6 +1,8 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 
+from gptqmodel.kernel_capabilities import KERNEL_FEATURE, KERNEL_TRAIT, KernelConstraints
+
 from ...models._const import DEVICE
 from ...quantization.config import FORMAT, METHOD
 from ...quantization.llvq_codec import MAX_COLUMN_SCALE, _invalid_llvq_word_kind, llvq_decode_words, llvq_tables
@@ -16,26 +18,32 @@ class LLVQLinear(TetraLinear):
     CODE_BUFFER = "shell_codes"
     CHECKPOINT_REQUIRED_BUFFERS = ("shell_codes", *TetraLinear.CHECKPOINT_REQUIRED_BUFFERS[1:])
     QUANT_TYPE = "llvq"
-    SUPPORTS_BACKENDS = [BACKEND.LLVQ_TORCH]
-    SUPPORTS_METHODS = [METHOD.LLVQ]
-    SUPPORTS_FORMATS = {FORMAT.LLVQ: 100}
-    SUPPORTS_ADAPTERS = TetraLinear.SUPPORTS_ADAPTERS
-    SUPPORTS_AUTO_PADDING = TetraLinear.SUPPORTS_AUTO_PADDING
-    SUPPORTS_BITS = TetraLinear.SUPPORTS_BITS
-    SUPPORTS_DTYPES = TetraLinear.SUPPORTS_DTYPES
-    SUPPORTS_IN_FEATURES_DIVISIBLE_BY = TetraLinear.SUPPORTS_IN_FEATURES_DIVISIBLE_BY
-    SUPPORTS_OUT_FEATURES_DIVISIBLE_BY = TetraLinear.SUPPORTS_OUT_FEATURES_DIVISIBLE_BY
-    SUPPORTS_PACK_DTYPES = TetraLinear.SUPPORTS_PACK_DTYPES
-    SUPPORTS_PLATFORM = TetraLinear.SUPPORTS_PLATFORM
-    SUPPORTS_SHARDS = TetraLinear.SUPPORTS_SHARDS
-    SUPPORTS_TRAINING = TetraLinear.SUPPORTS_TRAINING
-    SUPPORTS_DEVICES = [DEVICE.CPU, DEVICE.CUDA, DEVICE.ROCM]
     # Torch 2.15 traces the CUDA forward. CPU tiling reads the Torch thread count.
-    SUPPORTS_COMPILE_LEVEL = COMPILE_LEVEL.DYNAMO
-    SUPPORTS_COMPILE_LEVEL_BY_DEVICE = {"cpu": COMPILE_LEVEL.EAGER}
     # The first CUDA forward copies the shell tables from CPU.
-    SUPPORTS_GRAPH_CAPTURE = False
-    SUPPORTS_COMPILE_EAGER_REASON = "LLVQ uses an eager shell decoder."
+    TRAITS = frozenset({KERNEL_TRAIT.WEIGHT_ONLY})
+    SUPPORTS = frozenset({
+        KERNEL_FEATURE.SHARDS,
+        KERNEL_FEATURE.SHARDED_LOAD,
+        KERNEL_FEATURE.AUTO_PADDING,
+        KERNEL_FEATURE.BACKEND_SELECTION,
+        KERNEL_FEATURE.RAW_PACKING,
+    })
+    CONSTRAINTS = KernelConstraints(
+        backends=(BACKEND.LLVQ_TORCH,),
+        methods=(METHOD.LLVQ,),
+        formats={FORMAT.LLVQ: 100},
+        adapters=TetraLinear.CONSTRAINTS.adapters,
+        bits=TetraLinear.CONSTRAINTS.bits,
+        dtypes=TetraLinear.CONSTRAINTS.dtypes,
+        in_features_divisible_by=TetraLinear.CONSTRAINTS.in_features_divisible_by,
+        out_features_divisible_by=TetraLinear.CONSTRAINTS.out_features_divisible_by,
+        pack_dtypes=TetraLinear.CONSTRAINTS.pack_dtypes,
+        platforms=TetraLinear.CONSTRAINTS.platforms,
+        devices=(DEVICE.CPU, DEVICE.CUDA, DEVICE.ROCM),
+        compile_level=COMPILE_LEVEL.DYNAMO,
+        compile_level_by_device={"cpu": COMPILE_LEVEL.EAGER},
+        compile_eager_reason="LLVQ uses an eager shell decoder.",
+    )
     codec_tables = staticmethod(llvq_tables)
     decode_words = staticmethod(llvq_decode_words)
 

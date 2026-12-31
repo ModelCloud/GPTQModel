@@ -24,6 +24,7 @@ import pytest
 import torch
 import torch.nn as nn
 
+from gptqmodel.kernel_capabilities import KERNEL_TRAIT
 from gptqmodel.models._const import DEVICE
 from gptqmodel.nn_modules.qlinear import BaseQuantLinear
 from gptqmodel.nn_modules.qlinear.torch import TorchLinear
@@ -161,7 +162,7 @@ def test_hf_apis_accept_the_same_legacy_aliases_as_quantize_config():
     selected = hf_select_quant_linear_v2(
         4, 128, False, True, format="paroquant", quant_method="paroquant", device_map="cpu"
     )
-    assert FORMAT.PARO in selected.SUPPORTS_FORMATS
+    assert FORMAT.PARO in selected.CONSTRAINTS.formats
 
     # ``marlin``/``bitblas`` name a GPTQ storage layout, not a quant method.
     assert hf_check_packing_feasibility(
@@ -298,13 +299,14 @@ def test_hf_bridge_forwards_in_features_to_kernel_validation(monkeypatch, bridge
     skipped for the partial-group layers and kept for the divisible ones.
     """
 
-    from gptqmodel.nn_modules.qlinear.marlin import MarlinLinear
-    from gptqmodel.utils import importer
-
     # A two-kernel AUTO registry keeps the ordering deterministic on any host:
     # Marlin outranks the portable Torch kernel, and its real ``validate`` (the
     # in_features/group_size contract) still runs.
-    monkeypatch.setattr(MarlinLinear, "SUPPORTS_DEVICES", [DEVICE.ALL], raising=False)
+    from dataclasses import replace
+
+    from gptqmodel.nn_modules.qlinear.marlin import MarlinLinear
+    from gptqmodel.utils import importer
+    monkeypatch.setattr(MarlinLinear, "CONSTRAINTS", replace(MarlinLinear.CONSTRAINTS, devices=[DEVICE.ALL]))
     monkeypatch.setattr(
         MarlinLinear, "cached_validate_once", classmethod(lambda cls: (True, None))
     )
@@ -392,7 +394,8 @@ def test_hf_bridge_packs_with_a_packable_kernel_for_an_inference_backend_6191(
 
     # These kernels are CUDA-only; make them selectable on this CPU test host.
     for kernel_cls in kernels.values():
-        monkeypatch.setattr(kernel_cls, "SUPPORTS_DEVICES", [DEVICE.ALL], raising=False)
+        from dataclasses import replace
+        monkeypatch.setattr(kernel_cls, "CONSTRAINTS", replace(kernel_cls.CONSTRAINTS, devices=[DEVICE.ALL]))
         monkeypatch.setattr(
             kernel_cls, "cached_validate_once", classmethod(lambda cls: (True, None))
         )
@@ -464,10 +467,11 @@ def test_hf_bridge_rejects_an_inference_backend_that_cannot_serve_the_contract_6
     of packing a checkpoint the saved config cannot load.
     """
 
+    from dataclasses import replace
+
     from gptqmodel.nn_modules.qlinear.marlin import MarlinLinear
     from gptqmodel.utils import importer
-
-    monkeypatch.setattr(MarlinLinear, "SUPPORTS_DEVICES", [DEVICE.ALL], raising=False)
+    monkeypatch.setattr(MarlinLinear, "CONSTRAINTS", replace(MarlinLinear.CONSTRAINTS, devices=[DEVICE.ALL]))
     monkeypatch.setattr(
         MarlinLinear, "cached_validate_once", classmethod(lambda cls: (True, None))
     )
@@ -1052,7 +1056,7 @@ def test_hf_repack_layer_aligns_v1_v2_qzero_flavor(monkeypatch):
 
     # Simulate a v1-native target (like Marlin): the copied v2 qzeros must be
     # converted back to the checkpoint v1 domain.
-    monkeypatch.setattr(TorchAtenLinear, "REQUIRES_FORMAT_V2", False)
+    monkeypatch.setattr(TorchAtenLinear, "TRAITS", TorchAtenLinear.TRAITS - {KERNEL_TRAIT.REQUIRES_FORMAT_V2})
     target = hf_repack_layer(source, BACKEND.GPTQ_TORCH_ATEN)
 
     from gptqmodel.utils.model_dequant import pack_cols, unpack_cols

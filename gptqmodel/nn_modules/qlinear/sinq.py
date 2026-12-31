@@ -22,6 +22,7 @@ import math
 import torch
 from torch.nn.modules.conv import _ConvNd
 
+from gptqmodel.kernel_capabilities import KERNEL_FEATURE, KERNEL_TRAIT, KernelConstraints
 from gptqmodel_torch.layout import is_transformers_conv1d
 
 from ...adapter.adapter import Lora
@@ -99,30 +100,10 @@ class SinqLinear(TorchLinear):
     MODEL_FRAME_WEIGHT_LAYOUT = "in_out"
     MODEL_FRAME_WEIGHT_DTYPE = torch.float32
 
-    SUPPORTS_BACKENDS = [BACKEND.GPTQ_TORCH]
-    SUPPORTS_METHODS = [METHOD.SINQ]
-    SUPPORTS_FORMATS = {FORMAT.SINQ: 20}
-    SUPPORTS_BITS = [2, 3, 4, 8]
-    SUPPORTS_GROUP_SIZE = list(SINQ_SUPPORTED_GROUP_SIZES)
-    SUPPORTS_DESC_ACT = [False]
-    SUPPORTS_SYM = [False]
-    SUPPORTS_SHARDS = True
-    SUPPORTS_TRAINING = False
-    SUPPORTS_AUTO_PADDING = False
-    SUPPORTS_PARTIAL_GROUPS = True
     # 2/4/8-bit layouts accept any width; 3-bit additionally requires
     # 32-aligned axes (`GPTQQuantLinear.packed_dimension_error`).
-    SUPPORTS_IN_FEATURES_DIVISIBLE_BY = [1]
-    SUPPORTS_OUT_FEATURES_DIVISIBLE_BY = [1]
 
-    SUPPORTS_DEVICES = [DEVICE.CPU, DEVICE.CUDA, DEVICE.ROCM]
-    SUPPORTS_CPU_OFFLOAD = True
-    SUPPORTS_PLATFORM = [PLATFORM.ALL]
-    SUPPORTS_PACK_DTYPES = [torch.int32]
-    SUPPORTS_ADAPTERS = []
-    SUPPORTS_DTYPES = [torch.float16, torch.bfloat16]
 
-    REQUIRES_FORMAT_V2 = True
     QUANT_TYPE = "sinq"
 
     # At most 2^20 FP32 values (~4 MiB) of decoded weight per forward tile.
@@ -136,12 +117,38 @@ class SinqLinear(TorchLinear):
     CHECKPOINT_REQUIRED_BUFFERS = ("qweight", "scales", "qzeros", "sinq_scale")
     CHECKPOINT_EXACT_DTYPE_BUFFERS = ("scales", "bias", "sinq_scale", "sinq_zero")
 
-    SUPPORTS_COMPILE_LEVEL = COMPILE_LEVEL.EAGER
-    SUPPORTS_GRAPH_CAPTURE = False
-    SUPPORTS_COMPILE_EAGER_REASON = (
-        "The first SINQ version keeps the portable Torch decode and does not "
-        "opt into static-cache auto-compile; no compiled-generation win has "
-        "been established for this path."
+    TRAITS = frozenset({
+        KERNEL_TRAIT.REQUIRES_FORMAT_V2,
+        KERNEL_TRAIT.GROUPED,
+        KERNEL_TRAIT.PACKED_GROUPED,
+    })
+    SUPPORTS = frozenset({
+        KERNEL_FEATURE.SHARDS,
+        KERNEL_FEATURE.SHARDED_LOAD,
+        KERNEL_FEATURE.CPU_OFFLOAD,
+        KERNEL_FEATURE.BACKEND_SELECTION,
+        KERNEL_FEATURE.RAW_PACKING,
+        KERNEL_FEATURE.PARTIAL_GROUPS,
+    })
+    CONSTRAINTS = KernelConstraints(
+        backends=(BACKEND.GPTQ_TORCH,),
+        methods=(METHOD.SINQ,),
+        formats={FORMAT.SINQ: 20},
+        bits=(2, 3, 4, 8),
+        group_sizes=tuple(SINQ_SUPPORTED_GROUP_SIZES),
+        desc_act=(False,),
+        sym=(False,),
+        in_features_divisible_by=(1,),
+        out_features_divisible_by=(1,),
+        devices=(DEVICE.CPU, DEVICE.CUDA, DEVICE.ROCM),
+        platforms=(PLATFORM.ALL,),
+        pack_dtypes=(torch.int32,),
+        adapters=(),
+        dtypes=(torch.float16, torch.bfloat16),
+        compile_level=COMPILE_LEVEL.EAGER,
+        compile_eager_reason="The first SINQ version keeps the portable Torch decode and does not "
+            "opt into static-cache auto-compile; no compiled-generation win has "
+            "been established for this path.",
     )
 
     @classmethod

@@ -391,7 +391,7 @@ class _UnvalidatedAvx512Awq(TorchCpuAvx512AwqLinear):
 # declarations in its own ``__dict__``; this test double is the real AVX512 AWQ
 # class with only the runtime gate relaxed.
 for _name, _value in list(TorchCpuAvx512AwqLinear.__dict__.items()):
-    if _name.startswith("SUPPORTS") and not callable(_value):
+    if _name in ("TRAITS", "SUPPORTS", "CONSTRAINTS"):
         setattr(_UnvalidatedAvx512Awq, _name, _value)
 
 

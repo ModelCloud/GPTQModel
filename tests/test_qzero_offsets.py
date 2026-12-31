@@ -8,6 +8,7 @@ import torch.nn as nn
 from safetensors.torch import save_file
 
 from gptqmodel import QuantizeConfig
+from gptqmodel.kernel_capabilities import KERNEL_TRAIT
 from gptqmodel.nn_modules.qlinear import BaseQuantLinear
 from gptqmodel.utils.model import (
     convert_gptq_v1_to_v2_format,
@@ -19,7 +20,8 @@ from gptqmodel.utils.model_dequant import _correct_gptq_v1_qzeros, convert_gptq_
 
 
 class _TestQuantLinear(BaseQuantLinear):
-    REQUIRES_FORMAT_V2 = True
+    TRAITS = frozenset([KERNEL_TRAIT.REQUIRES_FORMAT_V2])
+    SUPPORTS = frozenset([])
 
     def __init__(self, *, bits: int, pack_dtype: torch.dtype, columns: int) -> None:
         nn.Module.__init__(self)

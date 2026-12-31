@@ -14,6 +14,8 @@ from typing import Optional, Tuple
 
 import torch
 
+from gptqmodel.kernel_capabilities import KERNEL_FEATURE, KERNEL_TRAIT, KernelConstraints
+
 from ...models._const import DEVICE, PLATFORM
 from ...quantization import FORMAT, METHOD
 from ...quantization.tetra_cuda_kernel import driver, tetra_cuda_forward, tetra_cuda_supported
@@ -26,28 +28,34 @@ from .tetra_torch import TetraLinear
 class TetraCudaLinear(TetraLinear):
     """Tetra linear layer with a fused rotation + decode + GEMM CUDA kernel."""
 
-    SUPPORTS_BACKENDS = [BACKEND.TETRA_CUDA]
-    SUPPORTS_METHODS = [METHOD.TETRA]
     # Explicit-only: the portable kernel keeps AUTO order until the fused
     # kernel has a measured model-level decode win.  A positive rank would
     # silently replace ``TetraLinear`` for every CUDA load.
-    SUPPORTS_FORMATS = {FORMAT.TETRA: 0}
-    SUPPORTS_BITS = [2]
-    SUPPORTS_SHARDS = True
-    SUPPORTS_TRAINING = False
-    SUPPORTS_COMPILE_LEVEL = COMPILE_LEVEL.EAGER
-    SUPPORTS_GRAPH_CAPTURE = False
-    SUPPORTS_COMPILE_EAGER_REASON = ""
-    SUPPORTS_AUTO_PADDING = True
     # Any width is divisible by 1; the inherited `validate` bounds the odd
     # rotation factor (see TetraLinear).
-    SUPPORTS_IN_FEATURES_DIVISIBLE_BY = [1]
-    SUPPORTS_OUT_FEATURES_DIVISIBLE_BY = [1]
-    SUPPORTS_DEVICES = [DEVICE.CUDA]
-    SUPPORTS_PLATFORM = [PLATFORM.ALL]
-    SUPPORTS_PACK_DTYPES = [torch.int32]
-    SUPPORTS_ADAPTERS = []
-    SUPPORTS_DTYPES = [torch.float16, torch.bfloat16, torch.float32]
+    TRAITS = frozenset({KERNEL_TRAIT.WEIGHT_ONLY})
+    SUPPORTS = frozenset({
+        KERNEL_FEATURE.SHARDS,
+        KERNEL_FEATURE.SHARDED_LOAD,
+        KERNEL_FEATURE.AUTO_PADDING,
+        KERNEL_FEATURE.BACKEND_SELECTION,
+        KERNEL_FEATURE.RAW_PACKING,
+    })
+    CONSTRAINTS = KernelConstraints(
+        backends=(BACKEND.TETRA_CUDA,),
+        methods=(METHOD.TETRA,),
+        formats={FORMAT.TETRA: 0},
+        bits=(2,),
+        compile_level=COMPILE_LEVEL.EAGER,
+        compile_eager_reason="",
+        in_features_divisible_by=(1,),
+        out_features_divisible_by=(1,),
+        devices=(DEVICE.CUDA,),
+        platforms=(PLATFORM.ALL,),
+        pack_dtypes=(torch.int32,),
+        adapters=(),
+        dtypes=(torch.float16, torch.bfloat16, torch.float32),
+    )
     QUANT_TYPE = "tetra_cuda"
 
     @classmethod

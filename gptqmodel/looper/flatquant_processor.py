@@ -704,7 +704,7 @@ class FlatQuantProcessor(GPTQProcessor):
             raise RuntimeError(f"FlatQuantProcessor: module `{module.full_name}` has no packed result.")
         layers = {module.full_name: model.model.get_submodule(module.full_name)}
         kernel = getattr(model, "qlinear_kernel", None) or self.linear_cls
-        backend = getattr(kernel, "SUPPORTS_BACKENDS", [BACKEND.FLATQUANT_TORCH])[0]
+        backend = kernel.CONSTRAINTS.backends[0]
         qmodule = self.build_quant_module(
             module,
             model,

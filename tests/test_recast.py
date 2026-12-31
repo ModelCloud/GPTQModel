@@ -192,11 +192,11 @@ def test_kernel_selection_and_declarations():
             pack=True,
         )
         assert kernel is ReCastLinear
-    assert ReCastLinear.SUPPORTS_METHODS == [METHOD.RECAST]
-    assert ReCastLinear.SUPPORTS_BITS == [2, 3, 4]
-    assert ReCastLinear.SUPPORTS_SYM == [True, False]
-    assert ReCastLinear.SUPPORTS_DESC_ACT == [False]
-    assert ReCastLinear.SUPPORTS_BACKENDS == [BACKEND.RECAST_TORCH]
+    assert ReCastLinear.CONSTRAINTS.methods == (METHOD.RECAST,)
+    assert ReCastLinear.CONSTRAINTS.bits == (2, 3, 4)
+    assert ReCastLinear.CONSTRAINTS.sym == (True, False)
+    assert ReCastLinear.CONSTRAINTS.desc_act == (False,)
+    assert ReCastLinear.CONSTRAINTS.backends == (BACKEND.RECAST_TORCH,)
     assert BACKEND.RECAST_TORCH.value == "recast_torch"
     assert any(cls is ReCastLinear for cls in iter_quant_linear_kernels())
     ReCastLinear.verify_supports_params()

@@ -11,6 +11,8 @@ from typing import Optional
 
 import torch
 
+from gptqmodel.kernel_capabilities import KERNEL_FEATURE, KERNEL_TRAIT, KernelConstraints
+
 from ...adapter.adapter import Adapter
 from ...models._const import DEVICE, PLATFORM
 from ...nn_modules.qlinear import GPTQQuantLinear
@@ -65,33 +67,37 @@ class XLALinear(GPTQQuantLinear):
     """
 
     # XLA device tensors; no torch graph
-    SUPPORTS_COMPILE_LEVEL = COMPILE_LEVEL.NOT_APPLICABLE
-    SUPPORTS_GRAPH_CAPTURE = False
 
-    SUPPORTS_BACKENDS = [BACKEND.GPTQ_TT_XLA]
-    SUPPORTS_METHODS = [METHOD.GPTQ]
-    SUPPORTS_FORMATS = {FORMAT.GPTQ: 20, FORMAT.GPTQ_V2: 20}
-    SUPPORTS_BITS = [4]
-    SUPPORTS_GROUP_SIZE = [-1, 16, 32, 64, 128, 256, 512, 1024]
-    SUPPORTS_DESC_ACT = [True, False]
-    SUPPORTS_SYM = [True]
-    SUPPORTS_SHARDS = True
-    SUPPORTS_TRAINING = False
-    SUPPORTS_AUTO_PADDING = False
-    SUPPORTS_IN_FEATURES_DIVISIBLE_BY = [8]
-    SUPPORTS_OUT_FEATURES_DIVISIBLE_BY = [8]
 
-    SUPPORTS_DEVICES = [DEVICE.XLA]
-    SUPPORTS_PLATFORM = [PLATFORM.LINUX]
-    SUPPORTS_PACK_DTYPES = [torch.int32]
-    SUPPORTS_ADAPTERS = []
-    SUPPORTS_DTYPES = [torch.bfloat16]
 
     # A bias outside the BF16 grid is kept in FP32 for the wide epilogue, so it
     # must not follow the model dtype at load time.
     MODEL_DTYPE_BUFFERS = ()
 
-    REQUIRES_FORMAT_V2 = False
+    TRAITS = frozenset({KERNEL_TRAIT.GROUPED, KERNEL_TRAIT.PACKED_GROUPED})
+    SUPPORTS = frozenset({
+        KERNEL_FEATURE.SHARDS,
+        KERNEL_FEATURE.SHARDED_LOAD,
+        KERNEL_FEATURE.BACKEND_SELECTION,
+        KERNEL_FEATURE.RAW_PACKING,
+    })
+    CONSTRAINTS = KernelConstraints(
+        compile_level=COMPILE_LEVEL.NOT_APPLICABLE,
+        backends=(BACKEND.GPTQ_TT_XLA,),
+        methods=(METHOD.GPTQ,),
+        formats={FORMAT.GPTQ: 20, FORMAT.GPTQ_V2: 20},
+        bits=(4,),
+        group_sizes=(-1, 16, 32, 64, 128, 256, 512, 1024),
+        desc_act=(True, False),
+        sym=(True,),
+        in_features_divisible_by=(8,),
+        out_features_divisible_by=(8,),
+        devices=(DEVICE.XLA,),
+        platforms=(PLATFORM.LINUX,),
+        pack_dtypes=(torch.int32,),
+        adapters=(),
+        dtypes=(torch.bfloat16,),
+    )
     QUANT_TYPE = "ttxla"
 
     def __init__(

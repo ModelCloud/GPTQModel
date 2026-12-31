@@ -101,8 +101,8 @@ def _cpu_fallback_sources(config_name: str, qcfg) -> list[type[BaseQuantLinear]]
         cls
         for cls in _registry_kernel_classes()
         if cls.__name__ in allowed
-        and method in (cls.SUPPORTS_METHODS or ())
-        and fmt in (cls.SUPPORTS_FORMATS or {})
+        and method in (cls.CONSTRAINTS.methods or ())
+        and fmt in (cls.CONSTRAINTS.formats or {})
         and _supports_pack_api(cls)
     ]
 

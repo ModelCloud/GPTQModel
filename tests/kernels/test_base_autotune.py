@@ -3,6 +3,7 @@
 
 import torch
 
+from gptqmodel.kernel_capabilities import KERNEL_FEATURE, KernelConstraints
 from gptqmodel.models._const import DEVICE, PLATFORM
 from gptqmodel.nn_modules.qlinear import BaseQuantLinear
 from gptqmodel.quantization import METHOD
@@ -10,24 +11,10 @@ from gptqmodel.utils.backend import BACKEND
 
 
 class _AutotuneTestKernel(BaseQuantLinear):
-    SUPPORTS_BACKENDS = [BACKEND.TORCH]
-    SUPPORTS_METHODS = [METHOD.GPTQ]
-    SUPPORTS_FORMATS = {}
-    SUPPORTS_BITS = [4]
-    SUPPORTS_GROUP_SIZE = [4]
-    SUPPORTS_DESC_ACT = [False]
-    SUPPORTS_SYM = [True]
-    SUPPORTS_SHARDS = False
-    SUPPORTS_TRAINING = True
-    SUPPORTS_TRAINING_USE_TORCH_KERNEL = False
-    SUPPORTS_AUTO_PADDING = False
-    SUPPORTS_IN_FEATURES_DIVISIBLE_BY = [1]
-    SUPPORTS_OUT_FEATURES_DIVISIBLE_BY = [1]
-    SUPPORTS_PACK_DTYPES = [torch.int32]
-    SUPPORTS_ADAPTERS = []
-    SUPPORTS_DEVICES = [DEVICE.ALL]
-    SUPPORTS_PLATFORM = [PLATFORM.ALL]
-    SUPPORTS_DTYPES = [torch.float16, torch.float32, torch.bfloat16]
+    TRAITS = frozenset([])
+    SUPPORTS = frozenset([KERNEL_FEATURE.TRAINING])
+    from gptqmodel.nn_modules.qlinear._compile_support import COMPILE_LEVEL
+    CONSTRAINTS = KernelConstraints(backends=[BACKEND.TORCH], methods=[METHOD.GPTQ], formats={}, bits=[4], group_sizes=[4], desc_act=[False], sym=[True], in_features_divisible_by=[1], out_features_divisible_by=[1], pack_dtypes=[torch.int32], adapters=[], devices=[DEVICE.ALL], platforms=[PLATFORM.ALL], dtypes=[torch.float16, torch.float32, torch.bfloat16], compile_level=COMPILE_LEVEL.EAGER)
 
     def __init__(self, *, autotune: bool):
         self.AUTOTUNE = autotune

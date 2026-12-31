@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Asymmetric GPTQ must select the Marlin zero-point kernels (#5737).
 
-``MarlinLinear`` declared ``SUPPORTS_SYM = [True]`` and mapped only the
+``MarlinLinear`` declared ``CONSTRAINTS.sym = [True]`` and mapped only the
 implicit-zero scalar types, so AUTO never offered it for ``sym=False``
 checkpoints and fell through to other kernels on
 SM80-SM89/SM120. The shipped native op already instantiates the integer
@@ -19,6 +19,7 @@ from torch import nn
 
 import gptqmodel.models._const as model_const
 import gptqmodel.nn_modules.qlinear.marlin as marlin_module
+from gptqmodel.kernel_capabilities import KERNEL_TRAIT
 from gptqmodel.models._const import DEVICE
 from gptqmodel.nn_modules.qlinear.marlin import MarlinLinear
 from gptqmodel.nn_modules.qlinear.torch import TorchLinear
@@ -95,8 +96,8 @@ def _select(**kwargs):
 
 
 def test_contract_declares_the_native_zero_point_types():
-    assert MarlinLinear.SUPPORTS_SYM == [True, False]
-    assert MarlinLinear.REQUIRES_FORMAT_V2 is True
+    assert MarlinLinear.CONSTRAINTS.sym == (True, False)
+    assert (KERNEL_TRAIT.REQUIRES_FORMAT_V2 in MarlinLinear.TRAITS) is True
     assert MarlinLinear.TYPE_MAP == {
         (4, True): scalar_types.uint4b8,
         (8, True): scalar_types.uint8b128,

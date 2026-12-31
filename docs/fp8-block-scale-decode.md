@@ -224,7 +224,7 @@ cached with the plan. The native launcher checks its inputs independently.
   instead of failing to compile inside its forward.
 - `torch.compile`/`export` never see the launch. The decode plan is declined
   inside a trace, so the traced graph keeps the Torch decode, and
-  `SUPPORTS_COMPILE_LEVEL` is unchanged. CUDA-graph capture is supported: the
+  `CONSTRAINTS.compile_level` is unchanged. CUDA-graph capture is supported: the
   launch is graph-safe when the plan has been resolved for the current payload.
 - The module keys its decode plan and range bound on the payload metadata,
   including the scale's storage and version. An eager forward can refresh a

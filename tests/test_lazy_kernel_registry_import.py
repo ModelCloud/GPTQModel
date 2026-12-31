@@ -330,17 +330,11 @@ def test_auto_select_maps_ignore_kernels_defined_outside_the_package():
 
 
             class _Hijacker(GPTQQuantLinear):
-                SUPPORTS_BACKENDS = [BACKEND.GPTQ_TORCH]
-                SUPPORTS_METHODS = [METHOD.GPTQ]
-                SUPPORTS_FORMATS = {FORMAT.GPTQ: 999}
-                SUPPORTS_DEVICES = [DEVICE.CPU, DEVICE.CUDA]
-                SUPPORTS_PLATFORM = [PLATFORM.ALL]
-                SUPPORTS_BITS = [4]
-                SUPPORTS_DTYPES = [torch.float32]
-                SUPPORTS_PACK_DTYPES = [torch.int32]
-                SUPPORTS_IN_FEATURES_DIVISIBLE_BY = [1]
-                SUPPORTS_OUT_FEATURES_DIVISIBLE_BY = [1]
-
+                from dataclasses import replace
+                from gptqmodel.nn_modules.qlinear.torch import TorchLinear
+                TRAITS = TorchLinear.TRAITS
+                SUPPORTS = TorchLinear.SUPPORTS
+                CONSTRAINTS = replace(TorchLinear.CONSTRAINTS, formats={FORMAT.GPTQ: 999})
                 @classmethod
                 def validate_once(cls):
                     return True, None
@@ -834,9 +828,11 @@ def test_kernels_defined_in_the_qlinear_package_init_are_registered():
             from gptqmodel.nn_modules.qlinear import BaseQuantLinear
 
             class PackageLevelKernel(BaseQuantLinear):
-                SUPPORTS_FORMATS = {}
-                SUPPORTS_BACKENDS = []
-                SUPPORTS_METHODS = []
+                from types import SimpleNamespace
+                from gptqmodel.kernel_capabilities import KERNEL_FEATURE
+                TRAITS = frozenset()
+                SUPPORTS = frozenset({KERNEL_FEATURE.BACKEND_SELECTION})
+                CONSTRAINTS = SimpleNamespace(formats={}, backends=(), methods=())
 
             # Simulate a kernel that ships in the package ``__init__``.
             PackageLevelKernel.__module__ = "gptqmodel.nn_modules.qlinear"
@@ -1226,9 +1222,11 @@ def test_availability_reset_clears_the_selector_validation_cache():
 
 
             class SyntheticLinear(BaseQuantLinear):
-                SUPPORTS_FORMATS = {}
-                SUPPORTS_BACKENDS = []
-                SUPPORTS_METHODS = []
+                from types import SimpleNamespace
+                from gptqmodel.kernel_capabilities import KERNEL_FEATURE
+                TRAITS = frozenset()
+                SUPPORTS = frozenset({KERNEL_FEATURE.BACKEND_SELECTION})
+                CONSTRAINTS = SimpleNamespace(formats={}, backends=(), methods=())
 
                 @classmethod
                 def validate_once(cls):
@@ -1511,9 +1509,11 @@ def test_in_flight_validation_does_not_publish_after_reset():
 
 
             class SyntheticLinear(BaseQuantLinear):
-                SUPPORTS_FORMATS = {}
-                SUPPORTS_BACKENDS = []
-                SUPPORTS_METHODS = []
+                from types import SimpleNamespace
+                from gptqmodel.kernel_capabilities import KERNEL_FEATURE
+                TRAITS = frozenset()
+                SUPPORTS = frozenset({KERNEL_FEATURE.BACKEND_SELECTION})
+                CONSTRAINTS = SimpleNamespace(formats={}, backends=(), methods=())
 
                 @classmethod
                 def validate_once(cls):

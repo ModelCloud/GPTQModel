@@ -25,7 +25,7 @@ per-call scratch released before the operator returns.
 | Determinism | No persistent decoded-factor cache or cross-call factor buffers. The only memoized value is a scalar FP16 range verdict for unchanged checkpoint buffers. Repeated forwards are bitwise identical for fixed inputs. |
 | Architecture coverage | Exact gates only: CUDA capability `(8, 9)` or `(12, 0)`, and ROCm `gfx1201`. No other GPU architecture is claimed. |
 | Resources | Per-call decoded factors and intermediates are released as soon as their consuming stage finishes, before the next factor is allocated. On a `4096 x 4096`, 1.5 BPW projection with rank `3016`, an FP16 high/low factor pair is about 49 MiB. On SM120 an FP32 output is accumulated in place, and the epilogue reads and writes each element in the same thread. All transient scratch is released before the call returns. |
-| Runtime contract | `SUPPORTS_GRAPH_CAPTURE = False` and `SUPPORTS_COMPILE_LEVEL = EAGER`. Forward enters `torch.cuda.device(x.device)` for multi-GPU correctness. Autograd-enabled calls fall back to the differentiable Torch reference. |
+| Runtime contract | `no KERNEL_FEATURE.GRAPH_CAPTURE` and `CONSTRAINTS.compile_level = EAGER`. Forward enters `torch.cuda.device(x.device)` for multi-GPU correctness. Autograd-enabled calls fall back to the differentiable Torch reference. |
 | Selectability | `BACKEND.MDBF_NATIVE` forces the native path; `BACKEND.MDBF_TRITON` forces Triton; `BACKEND.MDBF_TORCH` forces the portable reference. `BACKEND.AUTO` prefers native (`120`), then Triton (`110`), then Torch (`100`) when each passes validation. |
 
 The native kernels decode signs and envelopes and, for small decode batches,

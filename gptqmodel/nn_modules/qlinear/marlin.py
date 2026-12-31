@@ -20,6 +20,8 @@ from typing import Optional, Tuple
 
 import torch
 
+from gptqmodel.kernel_capabilities import KERNEL_FEATURE, KERNEL_TRAIT, KernelConstraints
+
 from ...adapter.adapter import Adapter, Lora
 from ...models._const import DEVICE, PLATFORM
 from ...nn_modules.qlinear import GPTQQuantLinear
@@ -141,42 +143,50 @@ class MarlinLinear(GPTQQuantLinear):
     # GPTQ sub-kernel of the shared Marlin backend. ``BACKEND.MARLIN`` plus the
     # checkpoint method/format selects this class; no separate GPTQ-specific
     # backend name is required.
-    SUPPORTS_BACKENDS = [BACKEND.MARLIN]
-    SUPPORTS_METHODS = [METHOD.GPTQ]
-    SUPPORTS_FORMATS = {FORMAT.GPTQ: 90, FORMAT.GPTQ_V2: 90, FORMAT.MARLIN: 90}
-    SUPPORTS_BITS = [4, 8]
-    SUPPORTS_GROUP_SIZE = [-1, 32, 64, 128]
-    SUPPORTS_DESC_ACT = [True, False]
     # Asymmetric checkpoints reach the native ``kU4``/``kU8`` zero-point
     # kernels for every generated group size; activation order has no
     # zero-point instantiation and stays on the fallbacks (``_validate``).
-    SUPPORTS_SYM = [True, False]
-    SUPPORTS_SHARDS = True
-    SUPPORTS_TRAINING = False
     # Tile padding is handled below; group boundaries must still divide K.
-    SUPPORTS_AUTO_PADDING = False
-    SUPPORTS_IN_FEATURES_DIVISIBLE_BY = [1]
-    SUPPORTS_OUT_FEATURES_DIVISIBLE_BY = [1]
 
-    SUPPORTS_DEVICES = [DEVICE.CUDA]
-    SUPPORTS_PLATFORM = [PLATFORM.LINUX]
-    SUPPORTS_PACK_DTYPES = [torch.int32]
-    SUPPORTS_ADAPTERS = [Lora]
 
-    SUPPORTS_DTYPES = [torch.float16, torch.bfloat16]
 
     # The asymmetric path decodes logical zero points (``w = (q - z) * s``),
     # so a v1 checkpoint (stored zero minus one) is converted once at load
     # time instead of being shifted per layer. Symmetric layers keep their
     # implicit ``uint4b8``/``uint8b128`` zero point and never read the words.
-    REQUIRES_FORMAT_V2 = True
 
     # Measured on sm_80 (A100-class, torch 2.15.0.dev20260928+cu130): the eager forward and an explicit
     # ``torch.cuda.graph`` capture both run, and the replayed output matches
     # eager. ``apply_gptq_marlin_linear`` has no fake/meta implementation, so
     # ``torch.compile`` still stops at EAGER.
-    SUPPORTS_COMPILE_LEVEL = COMPILE_LEVEL.EAGER
-    SUPPORTS_GRAPH_CAPTURE = True
+    TRAITS = frozenset({
+        KERNEL_TRAIT.REQUIRES_FORMAT_V2,
+        KERNEL_TRAIT.GROUPED,
+        KERNEL_TRAIT.PACKED_GROUPED,
+    })
+    SUPPORTS = frozenset({
+        KERNEL_FEATURE.SHARDS,
+        KERNEL_FEATURE.SHARDED_LOAD,
+        KERNEL_FEATURE.GRAPH_CAPTURE,
+        KERNEL_FEATURE.BACKEND_SELECTION,
+    })
+    CONSTRAINTS = KernelConstraints(
+        backends=(BACKEND.MARLIN,),
+        methods=(METHOD.GPTQ,),
+        formats={FORMAT.GPTQ: 90, FORMAT.GPTQ_V2: 90, FORMAT.MARLIN: 90},
+        bits=(4, 8),
+        group_sizes=(-1, 32, 64, 128),
+        desc_act=(True, False),
+        sym=(True, False),
+        in_features_divisible_by=(1,),
+        out_features_divisible_by=(1,),
+        devices=(DEVICE.CUDA,),
+        platforms=(PLATFORM.LINUX,),
+        pack_dtypes=(torch.int32,),
+        adapters=(Lora,),
+        dtypes=(torch.float16, torch.bfloat16),
+        compile_level=COMPILE_LEVEL.EAGER,
+    )
 
     # The Marlin evaluator adds the bias to its FP32 accumulator before the
     # visible cast, so the buffer keeps its checkpoint width instead of

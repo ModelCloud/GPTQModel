@@ -193,7 +193,7 @@ class TetraProcessor(SharedInputCaptureProcessor):
         backend = (
             BACKEND.TETRA_CUDA
             if getattr(kernel, "QUANT_TYPE", None) == "tetra_cuda"
-            else self.linear_cls.SUPPORTS_BACKENDS[0]
+            else self.linear_cls.CONSTRAINTS.backends[0]
         )
         qmodule = self.build_quant_module(
             module,

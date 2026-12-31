@@ -15,7 +15,6 @@ from ..models import BaseQModel
 from ..nn_modules.qlinear.cdquant import CDQuantLinear
 from ..quantization.cdquant import CDQuant
 from ..quantization.config import FORMAT, METHOD
-from ..utils.backend import BACKEND
 from ..utils.logger import log_time_block, setup_logger
 from ..utils.model import move_to
 from ..utils.torch import CPU
@@ -143,7 +142,7 @@ class CDQuantProcessor(GPTQProcessor):
         module_label = getattr(module, "full_name", getattr(module, "name", ""))
 
         kernel = getattr(model, "qlinear_kernel", None) or self.linear_cls
-        backend = getattr(kernel, "SUPPORTS_BACKENDS", [BACKEND.CDQUANT_TORCH])[0]
+        backend = kernel.CONSTRAINTS.backends[0]
         qmodule = self.build_quant_module(
             module,
             model,

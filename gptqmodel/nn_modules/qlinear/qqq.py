@@ -10,6 +10,7 @@ from typing import List, NamedTuple, Optional, Tuple
 
 import torch
 
+from gptqmodel.kernel_capabilities import KERNEL_FEATURE, KERNEL_TRAIT, KernelConstraints
 from gptqmodel_torch.layout import is_transformers_conv1d
 
 from ...adapter.adapter import Adapter, Lora
@@ -288,37 +289,41 @@ class QQQLinear(GroupedQuantLinear):
     # The native Marlin W4A8 `qqq_gemm` custom op has no fake impl and the
     # per-call reduce scratch/locks allocation is host-side; the JIT extension
     # is also unbuildable here (no CUDA toolkit). Static: EAGER.
-    SUPPORTS_COMPILE_LEVEL = COMPILE_LEVEL.EAGER
-    SUPPORTS_GRAPH_CAPTURE = False
 
-    SUPPORTS_BACKENDS = [BACKEND.QQQ]
-    SUPPORTS_METHODS = [METHOD.QQQ]
-    SUPPORTS_FORMATS = {FORMAT.QQQ: 100}
-    SUPPORTS_BITS = [4]
-    SUPPORTS_GROUP_SIZE = [-1, 128]
-    SUPPORTS_DESC_ACT = [False]
-    SUPPORTS_SYM = [True]
-    SUPPORTS_SHARDS = True
-    SUPPORTS_TRAINING = False
-    SUPPORTS_AUTO_PADDING = False
-    SUPPORTS_IN_FEATURES_DIVISIBLE_BY = [64]
-    SUPPORTS_OUT_FEATURES_DIVISIBLE_BY = [64]
 
-    SUPPORTS_DEVICES = [DEVICE.CUDA]
-    SUPPORTS_PLATFORM = [PLATFORM.LINUX]
-    SUPPORTS_PACK_DTYPES = [torch.int32]
-    SUPPORTS_ADAPTERS = [Lora]
 
     # The native Marlin-derived W4A8 kernel computes in INT32 and writes the
     # activation dtype: it has FP16 and BF16 output epilogues. FP32 activations
     # are not supported.
-    SUPPORTS_DTYPES = [torch.float16, torch.bfloat16]
 
     #: Whether the native Marlin kernel's device restrictions apply: SM80 or
     #: newer on NVIDIA, and no ROCm. The portable FP32 kernel clears this.
     MARLIN_DEVICE_RESTRICTIONS = True
 
-    REQUIRES_FORMAT_V2 = False
+    TRAITS = frozenset({KERNEL_TRAIT.GROUPED})
+    SUPPORTS = frozenset({
+        KERNEL_FEATURE.SHARDS,
+        KERNEL_FEATURE.SHARDED_LOAD,
+        KERNEL_FEATURE.BACKEND_SELECTION,
+        KERNEL_FEATURE.RAW_PACKING,
+    })
+    CONSTRAINTS = KernelConstraints(
+        compile_level=COMPILE_LEVEL.EAGER,
+        backends=(BACKEND.QQQ,),
+        methods=(METHOD.QQQ,),
+        formats={FORMAT.QQQ: 100},
+        bits=(4,),
+        group_sizes=(-1, 128),
+        desc_act=(False,),
+        sym=(True,),
+        in_features_divisible_by=(64,),
+        out_features_divisible_by=(64,),
+        devices=(DEVICE.CUDA,),
+        platforms=(PLATFORM.LINUX,),
+        pack_dtypes=(torch.int32,),
+        adapters=(Lora,),
+        dtypes=(torch.float16, torch.bfloat16),
+    )
 
     # for transformers/optimum tests compat
     QUANT_TYPE = "qqq"
@@ -1008,7 +1013,6 @@ class QQQTorchLinear(QQQLinear):
     # Measured on GB10 (sm_121), torch 2.11.0+cu130: eager, dynamo, aot_eager,
     # inductor and reduce-overhead all pass. Explicit torch.cuda.graph capture
     # fails: forward copies the CPU `_scale_perm_single_i` table to the device.
-    SUPPORTS_COMPILE_LEVEL = COMPILE_LEVEL.CUDAGRAPH
     # CPU, torch 2.16.0.dev20261021+cpu: eager=True, graph_breaks=0, and
     # dynamo/aot_eager/inductor all pass. The packed CPU kernel
     # (`qqq_int4`) now has a FakeTensor impl, and the traced forward reads the
@@ -1016,8 +1020,6 @@ class QQQTorchLinear(QQQLinear):
     # calling `_qqq_cpu_kernel()` (importlib) and `_packed_weight_for_cpu()`
     # (RLock + checkpoint rewrite). A compile before any eager call takes the
     # traceable `torch._int_mm` path instead.
-    SUPPORTS_COMPILE_LEVEL_BY_DEVICE = {"cpu": COMPILE_LEVEL.INDUCTOR}
-    SUPPORTS_GRAPH_CAPTURE = False
     # ... and a static-cache `generate()` is a win on this torch kernel:
     # Qwen2.5-0.5B-Instruct QQQ, bf16, RTX 4090 (sm_89), torch 2.15.0+cu132,
     # 4 left-padded prompts x 32 greedy tokens: 2.08 s eager -> 0.48 s compiled
@@ -1025,27 +1027,34 @@ class QQQTorchLinear(QQQLinear):
     # 24-115-break number this declaration used to cite came from the AUTO
     # `QQQLinear` CUDA kernel, not from this torch kernel; #5075 made the packed
     # QQQ op traceable, so the copied reason was stale.
-    SUPPORTS_COMPILE = True
 
-    SUPPORTS_BACKENDS = [BACKEND.QQQ_TORCH]
-    SUPPORTS_METHODS = [METHOD.QQQ]
-    SUPPORTS_FORMATS = {FORMAT.QQQ: 90}
-    SUPPORTS_BITS = [4]
-    SUPPORTS_GROUP_SIZE = [-1, 128]
-    SUPPORTS_DESC_ACT = [False]
-    SUPPORTS_SYM = [True]
-    SUPPORTS_SHARDS = True
-    SUPPORTS_TRAINING = False
-    SUPPORTS_AUTO_PADDING = False
-    SUPPORTS_IN_FEATURES_DIVISIBLE_BY = [64]
-    SUPPORTS_OUT_FEATURES_DIVISIBLE_BY = [64]
-    SUPPORTS_DEVICES = [DEVICE.CPU, DEVICE.CUDA, DEVICE.ROCM, DEVICE.XPU, DEVICE.NPU, DEVICE.MPS]
-    SUPPORTS_PLATFORM = [PLATFORM.ALL]
-    SUPPORTS_PACK_DTYPES = [torch.int32]
-    SUPPORTS_ADAPTERS = [Lora]
-    SUPPORTS_DTYPES = list(QQQ_ACTIVATION_DTYPES)
 
-    REQUIRES_FORMAT_V2 = False
+    TRAITS = frozenset({KERNEL_TRAIT.GROUPED})
+    SUPPORTS = frozenset({
+        KERNEL_FEATURE.SHARDS,
+        KERNEL_FEATURE.SHARDED_LOAD,
+        KERNEL_FEATURE.COMPILE,
+        KERNEL_FEATURE.BACKEND_SELECTION,
+        KERNEL_FEATURE.RAW_PACKING,
+    })
+    CONSTRAINTS = KernelConstraints(
+        compile_level=COMPILE_LEVEL.CUDAGRAPH,
+        compile_level_by_device={"cpu": COMPILE_LEVEL.INDUCTOR},
+        backends=(BACKEND.QQQ_TORCH,),
+        methods=(METHOD.QQQ,),
+        formats={FORMAT.QQQ: 90},
+        bits=(4,),
+        group_sizes=(-1, 128),
+        desc_act=(False,),
+        sym=(True,),
+        in_features_divisible_by=(64,),
+        out_features_divisible_by=(64,),
+        devices=(DEVICE.CPU, DEVICE.CUDA, DEVICE.ROCM, DEVICE.XPU, DEVICE.NPU, DEVICE.MPS),
+        platforms=(PLATFORM.ALL,),
+        pack_dtypes=(torch.int32,),
+        adapters=(Lora,),
+        dtypes=tuple(QQQ_ACTIVATION_DTYPES),
+    )
     QUANT_TYPE = "qqq"
 
     #: Runtime state that ``__init__`` normally creates. ``rehome_quantized_kernel``

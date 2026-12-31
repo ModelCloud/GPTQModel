@@ -16,6 +16,8 @@ from importlib import import_module
 import numpy as np
 import torch
 
+from gptqmodel.kernel_capabilities import KERNEL_FEATURE, KERNEL_TRAIT, KernelConstraints
+
 from ...models._const import DEVICE, PLATFORM
 from ...quantization import FORMAT, METHOD, SINQ_SUPPORTED_GROUP_SIZES
 from ...quantization import fitq_codec as codec
@@ -167,32 +169,42 @@ class MlxQuantLinear(_MlxLinearContract, TorchLinear):
     """GPTQ v2 holder validated by GPT-QModel, then transferred to MLX."""
 
     # MLX arrays; mx.compile owns the graph
-    SUPPORTS_COMPILE_LEVEL = COMPILE_LEVEL.NOT_APPLICABLE
-    SUPPORTS_GRAPH_CAPTURE = False
 
-    SUPPORTS_BACKENDS = [BACKEND.MLX]
-    SUPPORTS_METHODS = [METHOD.GPTQ]
     # Loader AUTO selects MLX only for inference; direct backend selection uses this registry entry.
-    SUPPORTS_FORMATS = {
-        FORMAT.GPTQ: 0,
-        FORMAT.GPTQ_V2: 0,
-        FORMAT.GPTQ_P: 0,
-    }
-    SUPPORTS_BITS = [2, 3, 4, 5, 6, 7, 8]
-    SUPPORTS_GROUP_SIZE = [-1, 16, 32, 64, 128, 256, 512, 1024]
-    SUPPORTS_DESC_ACT = [False]
-    SUPPORTS_SYM = [True, False]
-    SUPPORTS_SHARDS = True
-    SUPPORTS_TRAINING = False
-    SUPPORTS_AUTO_PADDING = False
-    SUPPORTS_IN_FEATURES_DIVISIBLE_BY = [32]
-    SUPPORTS_OUT_FEATURES_DIVISIBLE_BY = [32]
-    SUPPORTS_DEVICES = [DEVICE.MPS]
-    SUPPORTS_PLATFORM = [PLATFORM.DARWIN]
-    SUPPORTS_PACK_DTYPES = [torch.int32]
-    SUPPORTS_ADAPTERS = []
-    SUPPORTS_DTYPES = [torch.float16]
-    REQUIRES_FORMAT_V2 = True
+    TRAITS = frozenset({
+        KERNEL_TRAIT.REQUIRES_FORMAT_V2,
+        KERNEL_TRAIT.GROUPED,
+        KERNEL_TRAIT.PACKED_GROUPED,
+    })
+    SUPPORTS = frozenset({
+        KERNEL_FEATURE.SHARDS,
+        KERNEL_FEATURE.SHARDED_LOAD,
+        KERNEL_FEATURE.CPU_OFFLOAD,
+        KERNEL_FEATURE.BACKEND_SELECTION,
+        KERNEL_FEATURE.RAW_PACKING,
+    })
+    CONSTRAINTS = KernelConstraints(
+        compile_level=COMPILE_LEVEL.NOT_APPLICABLE,
+        backends=(BACKEND.MLX,),
+        methods=(METHOD.GPTQ,),
+        formats={
+            FORMAT.GPTQ: 0,
+            FORMAT.GPTQ_V2: 0,
+            FORMAT.GPTQ_P: 0,
+        },
+        bits=(2, 3, 4, 5, 6, 7, 8),
+        group_sizes=(-1, 16, 32, 64, 128, 256, 512, 1024),
+        desc_act=(False,),
+        sym=(True, False),
+        in_features_divisible_by=(32,),
+        out_features_divisible_by=(32,),
+        devices=(DEVICE.MPS,),
+        platforms=(PLATFORM.DARWIN,),
+        pack_dtypes=(torch.int32,),
+        adapters=(),
+        dtypes=(torch.float16,),
+        compile_eager_reason=TorchLinear.CONSTRAINTS.compile_eager_reason,
+    )
 
     SOURCE_LINEAR = TorchLinear
     REPACK = staticmethod(repack_gptq)
@@ -216,27 +228,33 @@ class GPTQMarlinMlxQuantLinear(_MlxLinearContract, TorchLinear):
     """Legacy Marlin checkpoint holder transcoded to packed GPTQ MLX inference."""
 
     # MLX arrays; mx.compile owns the graph
-    SUPPORTS_COMPILE_LEVEL = COMPILE_LEVEL.NOT_APPLICABLE
-    SUPPORTS_GRAPH_CAPTURE = False
 
-    SUPPORTS_BACKENDS = [BACKEND.MLX]
-    SUPPORTS_METHODS = [METHOD.GPTQ]
-    SUPPORTS_FORMATS = {FORMAT.MARLIN: 0}
-    SUPPORTS_BITS = [4, 8]
-    SUPPORTS_GROUP_SIZE = [-1, 32, 64, 128]
-    SUPPORTS_DESC_ACT = [False]
-    SUPPORTS_SYM = [True]
-    SUPPORTS_SHARDS = True
-    SUPPORTS_TRAINING = False
-    SUPPORTS_AUTO_PADDING = False
-    SUPPORTS_IN_FEATURES_DIVISIBLE_BY = [32]
-    SUPPORTS_OUT_FEATURES_DIVISIBLE_BY = [32]
-    SUPPORTS_DEVICES = [DEVICE.MPS]
-    SUPPORTS_PLATFORM = [PLATFORM.DARWIN]
-    SUPPORTS_PACK_DTYPES = [torch.int32]
-    SUPPORTS_ADAPTERS = []
-    SUPPORTS_DTYPES = [torch.float16]
-    REQUIRES_FORMAT_V2 = False
+    TRAITS = frozenset({KERNEL_TRAIT.GROUPED, KERNEL_TRAIT.PACKED_GROUPED})
+    SUPPORTS = frozenset({
+        KERNEL_FEATURE.SHARDS,
+        KERNEL_FEATURE.SHARDED_LOAD,
+        KERNEL_FEATURE.CPU_OFFLOAD,
+        KERNEL_FEATURE.BACKEND_SELECTION,
+        KERNEL_FEATURE.RAW_PACKING,
+    })
+    CONSTRAINTS = KernelConstraints(
+        compile_level=COMPILE_LEVEL.NOT_APPLICABLE,
+        backends=(BACKEND.MLX,),
+        methods=(METHOD.GPTQ,),
+        formats={FORMAT.MARLIN: 0},
+        bits=(4, 8),
+        group_sizes=(-1, 32, 64, 128),
+        desc_act=(False,),
+        sym=(True,),
+        in_features_divisible_by=(32,),
+        out_features_divisible_by=(32,),
+        devices=(DEVICE.MPS,),
+        platforms=(PLATFORM.DARWIN,),
+        pack_dtypes=(torch.int32,),
+        adapters=(),
+        dtypes=(torch.float16,),
+        compile_eager_reason=TorchLinear.CONSTRAINTS.compile_eager_reason,
+    )
 
     SOURCE_LINEAR = TorchLinear
     REPACK = staticmethod(repack_gptq)
@@ -291,27 +309,30 @@ class GPTQBitBLASMlxQuantLinear(_MlxLinearContract, GPTQQuantLinear):
     """BitBLAS checkpoint holder transcoded to packed GPTQ MLX inference."""
 
     # MLX arrays; mx.compile owns the graph
-    SUPPORTS_COMPILE_LEVEL = COMPILE_LEVEL.NOT_APPLICABLE
-    SUPPORTS_GRAPH_CAPTURE = False
 
-    SUPPORTS_BACKENDS = [BACKEND.MLX]
-    SUPPORTS_METHODS = [METHOD.GPTQ]
-    SUPPORTS_FORMATS = {FORMAT.BITBLAS: 0}
-    SUPPORTS_BITS = [2, 4, 8]
-    SUPPORTS_GROUP_SIZE = [-1, 32, 64, 128]
-    SUPPORTS_DESC_ACT = [False]
-    SUPPORTS_SYM = [True, False]
-    SUPPORTS_SHARDS = True
-    SUPPORTS_TRAINING = False
-    SUPPORTS_AUTO_PADDING = False
-    SUPPORTS_IN_FEATURES_DIVISIBLE_BY = [32]
-    SUPPORTS_OUT_FEATURES_DIVISIBLE_BY = [32]
-    SUPPORTS_DEVICES = [DEVICE.MPS]
-    SUPPORTS_PLATFORM = [PLATFORM.DARWIN]
-    SUPPORTS_PACK_DTYPES = [torch.int32]
-    SUPPORTS_ADAPTERS = []
-    SUPPORTS_DTYPES = [torch.float16]
-    REQUIRES_FORMAT_V2 = False
+    TRAITS = frozenset({KERNEL_TRAIT.GROUPED, KERNEL_TRAIT.PACKED_GROUPED})
+    SUPPORTS = frozenset({
+        KERNEL_FEATURE.SHARDS,
+        KERNEL_FEATURE.SHARDED_LOAD,
+        KERNEL_FEATURE.BACKEND_SELECTION,
+    })
+    CONSTRAINTS = KernelConstraints(
+        compile_level=COMPILE_LEVEL.NOT_APPLICABLE,
+        backends=(BACKEND.MLX,),
+        methods=(METHOD.GPTQ,),
+        formats={FORMAT.BITBLAS: 0},
+        bits=(2, 4, 8),
+        group_sizes=(-1, 32, 64, 128),
+        desc_act=(False,),
+        sym=(True, False),
+        in_features_divisible_by=(32,),
+        out_features_divisible_by=(32,),
+        devices=(DEVICE.MPS,),
+        platforms=(PLATFORM.DARWIN,),
+        pack_dtypes=(torch.int32,),
+        adapters=(),
+        dtypes=(torch.float16,),
+    )
 
     def __init__(
         self,
@@ -418,27 +439,33 @@ class AwqMlxQuantLinear(_MlxLinearContract, AwqTorchLinear):
     """AWQ GEMM holder validated by GPT-QModel, then transferred to MLX."""
 
     # MLX arrays; mx.compile owns the graph
-    SUPPORTS_COMPILE_LEVEL = COMPILE_LEVEL.NOT_APPLICABLE
-    SUPPORTS_GRAPH_CAPTURE = False
 
-    SUPPORTS_BACKENDS = [BACKEND.MLX]
-    SUPPORTS_METHODS = [METHOD.AWQ]
-    SUPPORTS_FORMATS = {FORMAT.GEMM: 0}
-    SUPPORTS_BITS = [2, 3, 4, 5, 6, 7, 8]
-    SUPPORTS_GROUP_SIZE = [-1, 16, 32, 64, 128]
-    SUPPORTS_DESC_ACT = [False]
-    SUPPORTS_SYM = [True, False]
-    SUPPORTS_SHARDS = True
-    SUPPORTS_TRAINING = False
-    SUPPORTS_AUTO_PADDING = False
-    SUPPORTS_IN_FEATURES_DIVISIBLE_BY = [8]
-    SUPPORTS_OUT_FEATURES_DIVISIBLE_BY = [8]
-    SUPPORTS_DEVICES = [DEVICE.MPS]
-    SUPPORTS_PLATFORM = [PLATFORM.DARWIN]
-    SUPPORTS_PACK_DTYPES = [torch.int32]
-    SUPPORTS_ADAPTERS = []
-    SUPPORTS_DTYPES = [torch.float16]
-    REQUIRES_FORMAT_V2 = False
+    TRAITS = frozenset({KERNEL_TRAIT.GROUPED, KERNEL_TRAIT.PACKED_GROUPED})
+    SUPPORTS = frozenset({
+        KERNEL_FEATURE.SHARDS,
+        KERNEL_FEATURE.SHARDED_LOAD,
+        KERNEL_FEATURE.COMPILE,
+        KERNEL_FEATURE.CPU_OFFLOAD,
+        KERNEL_FEATURE.BACKEND_SELECTION,
+        KERNEL_FEATURE.RAW_PACKING,
+    })
+    CONSTRAINTS = KernelConstraints(
+        compile_level=COMPILE_LEVEL.NOT_APPLICABLE,
+        backends=(BACKEND.MLX,),
+        methods=(METHOD.AWQ,),
+        formats={FORMAT.GEMM: 0},
+        bits=(2, 3, 4, 5, 6, 7, 8),
+        group_sizes=(-1, 16, 32, 64, 128),
+        desc_act=(False,),
+        sym=(True, False),
+        in_features_divisible_by=(8,),
+        out_features_divisible_by=(8,),
+        devices=(DEVICE.MPS,),
+        platforms=(PLATFORM.DARWIN,),
+        pack_dtypes=(torch.int32,),
+        adapters=(),
+        dtypes=(torch.float16,),
+    )
 
     SOURCE_LINEAR = AwqTorchLinear
     REPACK = staticmethod(repack_awq)
@@ -463,53 +490,63 @@ class AWQMarlinMlxQuantLinear(AwqMlxQuantLinear):
     """AWQ Marlin checkpoint holder transcoded to packed MLX inference."""
 
     # MLX arrays; mx.compile owns the graph
-    SUPPORTS_COMPILE_LEVEL = COMPILE_LEVEL.NOT_APPLICABLE
-    SUPPORTS_GRAPH_CAPTURE = False
 
-    SUPPORTS_BACKENDS = [BACKEND.MLX]
-    SUPPORTS_METHODS = [METHOD.AWQ]
-    SUPPORTS_FORMATS = {FORMAT.MARLIN: 0}
-    SUPPORTS_BITS = [4, 8]
-    SUPPORTS_GROUP_SIZE = [-1, 32, 64, 128]
-    SUPPORTS_DESC_ACT = [True, False]
-    SUPPORTS_SYM = [True, False]
-    SUPPORTS_SHARDS = True
-    SUPPORTS_TRAINING = False
-    SUPPORTS_AUTO_PADDING = False
-    SUPPORTS_IN_FEATURES_DIVISIBLE_BY = [8]
-    SUPPORTS_OUT_FEATURES_DIVISIBLE_BY = [8]
-    SUPPORTS_DEVICES = [DEVICE.MPS]
-    SUPPORTS_PLATFORM = [PLATFORM.DARWIN]
-    SUPPORTS_PACK_DTYPES = [torch.int32]
-    SUPPORTS_ADAPTERS = []
-    SUPPORTS_DTYPES = [torch.float16]
+    TRAITS = frozenset({KERNEL_TRAIT.GROUPED, KERNEL_TRAIT.PACKED_GROUPED})
+    SUPPORTS = frozenset({
+        KERNEL_FEATURE.SHARDS,
+        KERNEL_FEATURE.SHARDED_LOAD,
+        KERNEL_FEATURE.COMPILE,
+        KERNEL_FEATURE.CPU_OFFLOAD,
+        KERNEL_FEATURE.BACKEND_SELECTION,
+        KERNEL_FEATURE.RAW_PACKING,
+    })
+    CONSTRAINTS = KernelConstraints(
+        compile_level=COMPILE_LEVEL.NOT_APPLICABLE,
+        backends=(BACKEND.MLX,),
+        methods=(METHOD.AWQ,),
+        formats={FORMAT.MARLIN: 0},
+        bits=(4, 8),
+        group_sizes=(-1, 32, 64, 128),
+        desc_act=(True, False),
+        sym=(True, False),
+        in_features_divisible_by=(8,),
+        out_features_divisible_by=(8,),
+        devices=(DEVICE.MPS,),
+        platforms=(PLATFORM.DARWIN,),
+        pack_dtypes=(torch.int32,),
+        adapters=(),
+        dtypes=(torch.float16,),
+    )
 
 
 class AWQBitBLASMlxQuantLinear(_MlxLinearContract, AWQuantLinear):
     """AWQ BitBLAS checkpoint holder transcoded to packed MLX inference."""
 
     # MLX arrays; mx.compile owns the graph
-    SUPPORTS_COMPILE_LEVEL = COMPILE_LEVEL.NOT_APPLICABLE
-    SUPPORTS_GRAPH_CAPTURE = False
 
-    SUPPORTS_BACKENDS = [BACKEND.MLX]
-    SUPPORTS_METHODS = [METHOD.AWQ]
-    SUPPORTS_FORMATS = {FORMAT.BITBLAS: 0}
-    SUPPORTS_BITS = [2, 3, 4, 5, 6, 7, 8]
-    SUPPORTS_GROUP_SIZE = [-1, 32, 64, 128]
-    SUPPORTS_DESC_ACT = [True, False]
-    SUPPORTS_SYM = [True, False]
-    SUPPORTS_SHARDS = True
-    SUPPORTS_TRAINING = False
-    SUPPORTS_AUTO_PADDING = False
-    SUPPORTS_IN_FEATURES_DIVISIBLE_BY = [16]
-    SUPPORTS_OUT_FEATURES_DIVISIBLE_BY = [16]
-    SUPPORTS_DEVICES = [DEVICE.MPS]
-    SUPPORTS_PLATFORM = [PLATFORM.DARWIN]
-    SUPPORTS_PACK_DTYPES = [torch.int32]
-    SUPPORTS_ADAPTERS = []
-    SUPPORTS_DTYPES = [torch.float16]
-    REQUIRES_FORMAT_V2 = False
+    TRAITS = frozenset({KERNEL_TRAIT.GROUPED, KERNEL_TRAIT.PACKED_GROUPED})
+    SUPPORTS = frozenset({
+        KERNEL_FEATURE.SHARDS,
+        KERNEL_FEATURE.SHARDED_LOAD,
+        KERNEL_FEATURE.BACKEND_SELECTION,
+    })
+    CONSTRAINTS = KernelConstraints(
+        compile_level=COMPILE_LEVEL.NOT_APPLICABLE,
+        backends=(BACKEND.MLX,),
+        methods=(METHOD.AWQ,),
+        formats={FORMAT.BITBLAS: 0},
+        bits=(2, 3, 4, 5, 6, 7, 8),
+        group_sizes=(-1, 32, 64, 128),
+        desc_act=(True, False),
+        sym=(True, False),
+        in_features_divisible_by=(16,),
+        out_features_divisible_by=(16,),
+        devices=(DEVICE.MPS,),
+        platforms=(PLATFORM.DARWIN,),
+        pack_dtypes=(torch.int32,),
+        adapters=(),
+        dtypes=(torch.float16,),
+    )
 
     def __init__(
         self,
@@ -616,27 +653,31 @@ class AwqGemvMlxQuantLinear(_MlxLinearContract, AwqGEMVLinear):
     """AWQ GEMV output-major checkpoint holder converted to MLX affine."""
 
     # MLX arrays; mx.compile owns the graph
-    SUPPORTS_COMPILE_LEVEL = COMPILE_LEVEL.NOT_APPLICABLE
-    SUPPORTS_GRAPH_CAPTURE = False
 
-    SUPPORTS_BACKENDS = [BACKEND.MLX]
-    SUPPORTS_METHODS = [METHOD.AWQ]
-    SUPPORTS_FORMATS = {FORMAT.GEMV: 0}
-    SUPPORTS_BITS = [4]
-    SUPPORTS_GROUP_SIZE = [-1, 64, 128]
-    SUPPORTS_DESC_ACT = [True, False]
-    SUPPORTS_SYM = [True, False]
-    SUPPORTS_SHARDS = True
-    SUPPORTS_TRAINING = False
-    SUPPORTS_AUTO_PADDING = False
-    SUPPORTS_IN_FEATURES_DIVISIBLE_BY = [32]
-    SUPPORTS_OUT_FEATURES_DIVISIBLE_BY = [64]
-    SUPPORTS_DEVICES = [DEVICE.MPS]
-    SUPPORTS_PLATFORM = [PLATFORM.DARWIN]
-    SUPPORTS_PACK_DTYPES = [torch.int32]
-    SUPPORTS_ADAPTERS = []
-    SUPPORTS_DTYPES = [torch.float16]
-    REQUIRES_FORMAT_V2 = False
+    TRAITS = frozenset({KERNEL_TRAIT.GROUPED, KERNEL_TRAIT.PACKED_GROUPED})
+    SUPPORTS = frozenset({
+        KERNEL_FEATURE.SHARDS,
+        KERNEL_FEATURE.SHARDED_LOAD,
+        KERNEL_FEATURE.BACKEND_SELECTION,
+        KERNEL_FEATURE.RAW_PACKING,
+    })
+    CONSTRAINTS = KernelConstraints(
+        compile_level=COMPILE_LEVEL.NOT_APPLICABLE,
+        backends=(BACKEND.MLX,),
+        methods=(METHOD.AWQ,),
+        formats={FORMAT.GEMV: 0},
+        bits=(4,),
+        group_sizes=(-1, 64, 128),
+        desc_act=(True, False),
+        sym=(True, False),
+        in_features_divisible_by=(32,),
+        out_features_divisible_by=(64,),
+        devices=(DEVICE.MPS,),
+        platforms=(PLATFORM.DARWIN,),
+        pack_dtypes=(torch.int32,),
+        adapters=(),
+        dtypes=(torch.float16,),
+    )
 
     SOURCE_LINEAR = AwqGEMVLinear
 
@@ -707,27 +748,31 @@ class AwqGemvFastMlxQuantLinear(_MlxGemvFastTransfer, AwqGEMVFastLinear):
     """AWQ GEMV_FAST holder with exact packed MLX transfer."""
 
     # MLX arrays; mx.compile owns the graph
-    SUPPORTS_COMPILE_LEVEL = COMPILE_LEVEL.NOT_APPLICABLE
-    SUPPORTS_GRAPH_CAPTURE = False
 
-    SUPPORTS_BACKENDS = [BACKEND.MLX]
-    SUPPORTS_METHODS = [METHOD.AWQ]
-    SUPPORTS_FORMATS = {FORMAT.GEMV_FAST: 0}
-    SUPPORTS_BITS = [4]
-    SUPPORTS_GROUP_SIZE = [-1, 16, 32, 64, 128]
-    SUPPORTS_DESC_ACT = [True, False]
-    SUPPORTS_SYM = [True, False]
-    SUPPORTS_SHARDS = True
-    SUPPORTS_TRAINING = False
-    SUPPORTS_AUTO_PADDING = False
-    SUPPORTS_IN_FEATURES_DIVISIBLE_BY = [64]
-    SUPPORTS_OUT_FEATURES_DIVISIBLE_BY = [8]
-    SUPPORTS_DEVICES = [DEVICE.MPS]
-    SUPPORTS_PLATFORM = [PLATFORM.DARWIN]
-    SUPPORTS_PACK_DTYPES = [torch.int16]
-    SUPPORTS_ADAPTERS = []
-    SUPPORTS_DTYPES = [torch.float16]
-    REQUIRES_FORMAT_V2 = False
+    TRAITS = frozenset({KERNEL_TRAIT.GROUPED, KERNEL_TRAIT.PACKED_GROUPED})
+    SUPPORTS = frozenset({
+        KERNEL_FEATURE.SHARDS,
+        KERNEL_FEATURE.SHARDED_LOAD,
+        KERNEL_FEATURE.BACKEND_SELECTION,
+        KERNEL_FEATURE.RAW_PACKING,
+    })
+    CONSTRAINTS = KernelConstraints(
+        compile_level=COMPILE_LEVEL.NOT_APPLICABLE,
+        backends=(BACKEND.MLX,),
+        methods=(METHOD.AWQ,),
+        formats={FORMAT.GEMV_FAST: 0},
+        bits=(4,),
+        group_sizes=(-1, 16, 32, 64, 128),
+        desc_act=(True, False),
+        sym=(True, False),
+        in_features_divisible_by=(64,),
+        out_features_divisible_by=(8,),
+        devices=(DEVICE.MPS,),
+        platforms=(PLATFORM.DARWIN,),
+        pack_dtypes=(torch.int16,),
+        adapters=(),
+        dtypes=(torch.float16,),
+    )
 
     SOURCE_LINEAR = AwqGEMVFastLinear
 
@@ -736,27 +781,31 @@ class LLMAwqMlxQuantLinear(_MlxGemvFastTransfer, LLMAwqLinear):
     """LLM_AWQ holder with exact packed MLX transfer."""
 
     # MLX arrays; mx.compile owns the graph
-    SUPPORTS_COMPILE_LEVEL = COMPILE_LEVEL.NOT_APPLICABLE
-    SUPPORTS_GRAPH_CAPTURE = False
 
-    SUPPORTS_BACKENDS = [BACKEND.MLX]
-    SUPPORTS_METHODS = [METHOD.AWQ]
-    SUPPORTS_FORMATS = {FORMAT.LLM_AWQ: 0}
-    SUPPORTS_BITS = [4]
-    SUPPORTS_GROUP_SIZE = [-1, 16, 32, 64, 128]
-    SUPPORTS_DESC_ACT = [True, False]
-    SUPPORTS_SYM = [True, False]
-    SUPPORTS_SHARDS = True
-    SUPPORTS_TRAINING = False
-    SUPPORTS_AUTO_PADDING = False
-    SUPPORTS_IN_FEATURES_DIVISIBLE_BY = [64]
-    SUPPORTS_OUT_FEATURES_DIVISIBLE_BY = [8]
-    SUPPORTS_DEVICES = [DEVICE.MPS]
-    SUPPORTS_PLATFORM = [PLATFORM.DARWIN]
-    SUPPORTS_PACK_DTYPES = [torch.int16]
-    SUPPORTS_ADAPTERS = []
-    SUPPORTS_DTYPES = [torch.float16]
-    REQUIRES_FORMAT_V2 = False
+    TRAITS = frozenset({KERNEL_TRAIT.GROUPED, KERNEL_TRAIT.PACKED_GROUPED})
+    SUPPORTS = frozenset({
+        KERNEL_FEATURE.SHARDS,
+        KERNEL_FEATURE.SHARDED_LOAD,
+        KERNEL_FEATURE.BACKEND_SELECTION,
+        KERNEL_FEATURE.RAW_PACKING,
+    })
+    CONSTRAINTS = KernelConstraints(
+        compile_level=COMPILE_LEVEL.NOT_APPLICABLE,
+        backends=(BACKEND.MLX,),
+        methods=(METHOD.AWQ,),
+        formats={FORMAT.LLM_AWQ: 0},
+        bits=(4,),
+        group_sizes=(-1, 16, 32, 64, 128),
+        desc_act=(True, False),
+        sym=(True, False),
+        in_features_divisible_by=(64,),
+        out_features_divisible_by=(8,),
+        devices=(DEVICE.MPS,),
+        platforms=(PLATFORM.DARWIN,),
+        pack_dtypes=(torch.int16,),
+        adapters=(),
+        dtypes=(torch.float16,),
+    )
 
     SOURCE_LINEAR = LLMAwqLinear
 
@@ -765,27 +814,33 @@ class ParoMlxQuantLinear(_MlxLinearContract, ParoLinear):
     """Paro holder with the source AWQ codes and learned rotation state."""
 
     # MLX arrays; mx.compile owns the graph
-    SUPPORTS_COMPILE_LEVEL = COMPILE_LEVEL.NOT_APPLICABLE
-    SUPPORTS_GRAPH_CAPTURE = False
 
-    SUPPORTS_BACKENDS = [BACKEND.MLX]
-    SUPPORTS_METHODS = [METHOD.PARO]
-    SUPPORTS_FORMATS = {FORMAT.PARO: 0}
-    SUPPORTS_BITS = [4]
-    SUPPORTS_GROUP_SIZE = [-1, 16, 32, 64, 128]
-    SUPPORTS_DESC_ACT = [True, False]
-    SUPPORTS_SYM = [True]
-    SUPPORTS_SHARDS = True
-    SUPPORTS_TRAINING = False
-    SUPPORTS_AUTO_PADDING = False
-    SUPPORTS_IN_FEATURES_DIVISIBLE_BY = [32]
-    SUPPORTS_OUT_FEATURES_DIVISIBLE_BY = [8]
-    SUPPORTS_DEVICES = [DEVICE.MPS]
-    SUPPORTS_PLATFORM = [PLATFORM.DARWIN]
-    SUPPORTS_PACK_DTYPES = [torch.int32]
-    SUPPORTS_ADAPTERS = []
-    SUPPORTS_DTYPES = [torch.float16]
-    REQUIRES_FORMAT_V2 = False
+    TRAITS = frozenset({KERNEL_TRAIT.GROUPED, KERNEL_TRAIT.PACKED_GROUPED})
+    SUPPORTS = frozenset({
+        KERNEL_FEATURE.SHARDS,
+        KERNEL_FEATURE.SHARDED_LOAD,
+        KERNEL_FEATURE.CPU_OFFLOAD,
+        KERNEL_FEATURE.BACKEND_SELECTION,
+        KERNEL_FEATURE.RAW_PACKING,
+    })
+    CONSTRAINTS = KernelConstraints(
+        compile_level=COMPILE_LEVEL.NOT_APPLICABLE,
+        backends=(BACKEND.MLX,),
+        methods=(METHOD.PARO,),
+        formats={FORMAT.PARO: 0},
+        bits=(4,),
+        group_sizes=(-1, 16, 32, 64, 128),
+        desc_act=(True, False),
+        sym=(True,),
+        in_features_divisible_by=(32,),
+        out_features_divisible_by=(8,),
+        devices=(DEVICE.MPS,),
+        platforms=(PLATFORM.DARWIN,),
+        pack_dtypes=(torch.int32,),
+        adapters=(),
+        dtypes=(torch.float16,),
+        compile_eager_reason=ParoLinear.CONSTRAINTS.compile_eager_reason,
+    )
 
     SOURCE_LINEAR = ParoLinear
     REPACK = staticmethod(repack_awq_4bit)
@@ -809,31 +864,34 @@ class QQQMlxQuantLinear(_MlxLinearContract, QQQTorchLinear):
     """QQQ holder for exact INT8 weights and dynamic input quantization on MLX."""
 
     # MLX arrays; mx.compile owns the graph
-    SUPPORTS_COMPILE_LEVEL = COMPILE_LEVEL.NOT_APPLICABLE
-    SUPPORTS_GRAPH_CAPTURE = False
     # The torch parent opts into the #4669 policy (#5102), but MLX runs
     # mx.compile, not torch.compile: this holder was never traced or timed, so
     # it must not inherit that opt-in.
-    SUPPORTS_COMPILE = False
 
-    SUPPORTS_BACKENDS = [BACKEND.MLX]
-    SUPPORTS_METHODS = [METHOD.QQQ]
-    SUPPORTS_FORMATS = {FORMAT.QQQ: 0}
-    SUPPORTS_BITS = [4]
-    SUPPORTS_GROUP_SIZE = [-1, 128]
-    SUPPORTS_DESC_ACT = [True, False]
-    SUPPORTS_SYM = [True]
-    SUPPORTS_SHARDS = True
-    SUPPORTS_TRAINING = False
-    SUPPORTS_AUTO_PADDING = False
-    SUPPORTS_IN_FEATURES_DIVISIBLE_BY = [64]
-    SUPPORTS_OUT_FEATURES_DIVISIBLE_BY = [64]
-    SUPPORTS_DEVICES = [DEVICE.MPS]
-    SUPPORTS_PLATFORM = [PLATFORM.DARWIN]
-    SUPPORTS_PACK_DTYPES = [torch.int32]
-    SUPPORTS_ADAPTERS = []
-    SUPPORTS_DTYPES = [torch.float16]
-    REQUIRES_FORMAT_V2 = False
+    TRAITS = frozenset({KERNEL_TRAIT.GROUPED})
+    SUPPORTS = frozenset({
+        KERNEL_FEATURE.SHARDS,
+        KERNEL_FEATURE.SHARDED_LOAD,
+        KERNEL_FEATURE.BACKEND_SELECTION,
+        KERNEL_FEATURE.RAW_PACKING,
+    })
+    CONSTRAINTS = KernelConstraints(
+        compile_level=COMPILE_LEVEL.NOT_APPLICABLE,
+        backends=(BACKEND.MLX,),
+        methods=(METHOD.QQQ,),
+        formats={FORMAT.QQQ: 0},
+        bits=(4,),
+        group_sizes=(-1, 128),
+        desc_act=(True, False),
+        sym=(True,),
+        in_features_divisible_by=(64,),
+        out_features_divisible_by=(64,),
+        devices=(DEVICE.MPS,),
+        platforms=(PLATFORM.DARWIN,),
+        pack_dtypes=(torch.int32,),
+        adapters=(),
+        dtypes=(torch.float16,),
+    )
 
     SOURCE_LINEAR = QQQTorchLinear
 
@@ -902,24 +960,29 @@ class GGUFMlxQuantLinear(_MlxLinearContract, GGUFTorchLinear):
     """GGUF affine checkpoint holder using exact source block codes on MLX."""
 
     # MLX arrays; mx.compile owns the graph
-    SUPPORTS_COMPILE_LEVEL = COMPILE_LEVEL.NOT_APPLICABLE
-    SUPPORTS_GRAPH_CAPTURE = False
 
-    SUPPORTS_BACKENDS = [BACKEND.MLX]
-    SUPPORTS_METHODS = [METHOD.GGUF]
-    SUPPORTS_FORMATS = {FORMAT.GGUF: 0}
-    SUPPORTS_BITS = [1, 2, 4, 5, 6, 8]
-    SUPPORTS_SHARDS = True
-    SUPPORTS_TRAINING = False
-    SUPPORTS_AUTO_PADDING = False
-    SUPPORTS_IN_FEATURES_DIVISIBLE_BY = [32]
-    SUPPORTS_OUT_FEATURES_DIVISIBLE_BY = [8]
-    SUPPORTS_DEVICES = [DEVICE.MPS]
-    SUPPORTS_PLATFORM = [PLATFORM.DARWIN]
-    SUPPORTS_PACK_DTYPES = [torch.int8, torch.int16, torch.int32]
-    SUPPORTS_ADAPTERS = []
-    SUPPORTS_DTYPES = [torch.float16]
-    REQUIRES_FORMAT_V2 = False
+    TRAITS = frozenset({KERNEL_TRAIT.WEIGHT_ONLY})
+    SUPPORTS = frozenset({
+        KERNEL_FEATURE.SHARDS,
+        KERNEL_FEATURE.SHARDED_LOAD,
+        KERNEL_FEATURE.BACKEND_SELECTION,
+        KERNEL_FEATURE.RAW_PACKING,
+    })
+    CONSTRAINTS = KernelConstraints(
+        compile_level=COMPILE_LEVEL.NOT_APPLICABLE,
+        backends=(BACKEND.MLX,),
+        methods=(METHOD.GGUF,),
+        formats={FORMAT.GGUF: 0},
+        bits=(1, 2, 4, 5, 6, 8),
+        in_features_divisible_by=(32,),
+        out_features_divisible_by=(8,),
+        devices=(DEVICE.MPS,),
+        platforms=(PLATFORM.DARWIN,),
+        pack_dtypes=(torch.int8, torch.int16, torch.int32),
+        adapters=(),
+        dtypes=(torch.float16,),
+        compile_eager_reason=GGUFTorchLinear.CONSTRAINTS.compile_eager_reason,
+    )
 
     SOURCE_LINEAR = GGUFTorchLinear
 
@@ -987,28 +1050,31 @@ class BitsAndBytesMlxQuantLinear(_MlxDenseContract, BitsAndBytesLinear):
     """BNB checkpoint holder transferred to packed MLX Metal matmul."""
 
     # MLX arrays; mx.compile owns the graph
-    SUPPORTS_COMPILE_LEVEL = COMPILE_LEVEL.NOT_APPLICABLE
-    SUPPORTS_GRAPH_CAPTURE = False
     # The Torch BnB declaration covers the CUDA 4/8-bit dequant+matmul forward.
     # This holder runs native Metal matmuls, which were never traced or timed,
     # so it does not inherit the Torch opt-in (#4984).
-    SUPPORTS_COMPILE = False
 
-    SUPPORTS_BACKENDS = [BACKEND.MLX]
-    SUPPORTS_METHODS = [METHOD.BITSANDBYTES]
-    SUPPORTS_FORMATS = {FORMAT.BITSANDBYTES: 0}
-    SUPPORTS_BITS = [4, 8]
-    SUPPORTS_SHARDS = True
-    SUPPORTS_TRAINING = False
-    SUPPORTS_AUTO_PADDING = False
-    SUPPORTS_IN_FEATURES_DIVISIBLE_BY = [1]
-    SUPPORTS_OUT_FEATURES_DIVISIBLE_BY = [1]
-    SUPPORTS_DEVICES = [DEVICE.MPS]
-    SUPPORTS_PLATFORM = [PLATFORM.DARWIN]
-    SUPPORTS_PACK_DTYPES = [torch.int8, torch.int16, torch.int32, torch.int64]
-    SUPPORTS_ADAPTERS = []
-    SUPPORTS_DTYPES = [torch.float16]
-    REQUIRES_FORMAT_V2 = False
+    TRAITS = frozenset({KERNEL_TRAIT.WEIGHT_ONLY})
+    SUPPORTS = frozenset({
+        KERNEL_FEATURE.SHARDS,
+        KERNEL_FEATURE.SHARDED_LOAD,
+        KERNEL_FEATURE.BACKEND_SELECTION,
+        KERNEL_FEATURE.RAW_PACKING,
+    })
+    CONSTRAINTS = KernelConstraints(
+        compile_level=COMPILE_LEVEL.NOT_APPLICABLE,
+        backends=(BACKEND.MLX,),
+        methods=(METHOD.BITSANDBYTES,),
+        formats={FORMAT.BITSANDBYTES: 0},
+        bits=(4, 8),
+        in_features_divisible_by=(1,),
+        out_features_divisible_by=(1,),
+        devices=(DEVICE.MPS,),
+        platforms=(PLATFORM.DARWIN,),
+        pack_dtypes=(torch.int8, torch.int16, torch.int32, torch.int64),
+        adapters=(),
+        dtypes=(torch.float16,),
+    )
 
     SOURCE_LINEAR = BitsAndBytesLinear
 
@@ -1065,28 +1131,31 @@ class MacaqMlxQuantLinear(_MlxDenseContract, MacaqLinear):
     """
 
     # MLX arrays; mx.compile owns the graph
-    SUPPORTS_COMPILE_LEVEL = COMPILE_LEVEL.NOT_APPLICABLE
-    SUPPORTS_GRAPH_CAPTURE = False
     # The Torch MACaQ declaration covers the MXFP4 dequant/Hadamard forward.
     # This holder runs native Metal matmuls, which were never traced or timed,
     # so it does not inherit the Torch opt-in (#4984).
-    SUPPORTS_COMPILE = False
 
-    SUPPORTS_BACKENDS = [BACKEND.MLX]
-    SUPPORTS_METHODS = [METHOD.MACAQ]
-    SUPPORTS_FORMATS = {FORMAT.MXFP4_MACAQ: 0, FORMAT.MXFP4: 0}
-    SUPPORTS_BITS = [4]
-    SUPPORTS_SHARDS = True
-    SUPPORTS_TRAINING = False
-    SUPPORTS_AUTO_PADDING = False
-    SUPPORTS_IN_FEATURES_DIVISIBLE_BY = [32]
-    SUPPORTS_OUT_FEATURES_DIVISIBLE_BY = [1]
-    SUPPORTS_DEVICES = [DEVICE.MPS]
-    SUPPORTS_PLATFORM = [PLATFORM.DARWIN]
-    SUPPORTS_PACK_DTYPES = [torch.int32, torch.uint8]
-    SUPPORTS_ADAPTERS = []
-    SUPPORTS_DTYPES = [torch.float16, torch.bfloat16]
-    REQUIRES_FORMAT_V2 = False
+    TRAITS = frozenset({KERNEL_TRAIT.WEIGHT_ONLY})
+    SUPPORTS = frozenset({
+        KERNEL_FEATURE.SHARDS,
+        KERNEL_FEATURE.SHARDED_LOAD,
+        KERNEL_FEATURE.BACKEND_SELECTION,
+        KERNEL_FEATURE.RAW_PACKING,
+    })
+    CONSTRAINTS = KernelConstraints(
+        compile_level=COMPILE_LEVEL.NOT_APPLICABLE,
+        backends=(BACKEND.MLX,),
+        methods=(METHOD.MACAQ,),
+        formats={FORMAT.MXFP4_MACAQ: 0, FORMAT.MXFP4: 0},
+        bits=(4,),
+        in_features_divisible_by=(32,),
+        out_features_divisible_by=(1,),
+        devices=(DEVICE.MPS,),
+        platforms=(PLATFORM.DARWIN,),
+        pack_dtypes=(torch.int32, torch.uint8),
+        adapters=(),
+        dtypes=(torch.float16, torch.bfloat16),
+    )
 
     SOURCE_LINEAR = MacaqLinear
 
@@ -1171,24 +1240,29 @@ class NF12MlxQuantLinear(_MlxDenseContract, NF12Linear):
     """
 
     # MLX arrays; mx.compile owns the graph
-    SUPPORTS_COMPILE_LEVEL = COMPILE_LEVEL.NOT_APPLICABLE
-    SUPPORTS_GRAPH_CAPTURE = False
 
-    SUPPORTS_BACKENDS = [BACKEND.MLX]
-    SUPPORTS_METHODS = [METHOD.NF12]
-    SUPPORTS_FORMATS = {FORMAT.NF12: 0}
-    SUPPORTS_BITS = [12]
-    SUPPORTS_SHARDS = True
-    SUPPORTS_TRAINING = False
-    SUPPORTS_AUTO_PADDING = False
-    SUPPORTS_IN_FEATURES_DIVISIBLE_BY = [64]
-    SUPPORTS_OUT_FEATURES_DIVISIBLE_BY = [16]
-    SUPPORTS_DEVICES = [DEVICE.MPS]
-    SUPPORTS_PLATFORM = [PLATFORM.DARWIN]
-    SUPPORTS_PACK_DTYPES = [torch.int8, torch.int16, torch.int32, torch.int64]
-    SUPPORTS_ADAPTERS = []
-    SUPPORTS_DTYPES = [torch.float16, torch.bfloat16]
-    REQUIRES_FORMAT_V2 = False
+    TRAITS = frozenset({KERNEL_TRAIT.WEIGHT_ONLY})
+    SUPPORTS = frozenset({
+        KERNEL_FEATURE.SHARDS,
+        KERNEL_FEATURE.SHARDED_LOAD,
+        KERNEL_FEATURE.BACKEND_SELECTION,
+        KERNEL_FEATURE.RAW_PACKING,
+    })
+    CONSTRAINTS = KernelConstraints(
+        compile_level=COMPILE_LEVEL.NOT_APPLICABLE,
+        backends=(BACKEND.MLX,),
+        methods=(METHOD.NF12,),
+        formats={FORMAT.NF12: 0},
+        bits=(12,),
+        in_features_divisible_by=(64,),
+        out_features_divisible_by=(16,),
+        devices=(DEVICE.MPS,),
+        platforms=(PLATFORM.DARWIN,),
+        pack_dtypes=(torch.int8, torch.int16, torch.int32, torch.int64),
+        adapters=(),
+        dtypes=(torch.float16, torch.bfloat16),
+        compile_eager_reason=NF12Linear.CONSTRAINTS.compile_eager_reason,
+    )
 
     SOURCE_LINEAR = NF12Linear
 
@@ -1234,24 +1308,29 @@ class FITQMlxQuantLinear(_MlxDenseContract, FITQLinear):
     """
 
     # MLX arrays; mx.compile owns the graph
-    SUPPORTS_COMPILE_LEVEL = COMPILE_LEVEL.NOT_APPLICABLE
-    SUPPORTS_GRAPH_CAPTURE = False
 
-    SUPPORTS_BACKENDS = [BACKEND.MLX]
-    SUPPORTS_METHODS = [METHOD.FITQ]
-    SUPPORTS_FORMATS = {FORMAT.FITQ: 0}
-    SUPPORTS_BITS = [2, 2.5, 3, 3.5, 4, 5, 6]
-    SUPPORTS_SHARDS = True
-    SUPPORTS_TRAINING = False
-    SUPPORTS_AUTO_PADDING = False
-    SUPPORTS_IN_FEATURES_DIVISIBLE_BY = [16]
-    SUPPORTS_OUT_FEATURES_DIVISIBLE_BY = [16]
-    SUPPORTS_DEVICES = [DEVICE.MPS]
-    SUPPORTS_PLATFORM = [PLATFORM.DARWIN]
-    SUPPORTS_PACK_DTYPES = [torch.int32]
-    SUPPORTS_ADAPTERS = []
-    SUPPORTS_DTYPES = [torch.float16, torch.bfloat16, torch.float32]
-    REQUIRES_FORMAT_V2 = False
+    TRAITS = frozenset({KERNEL_TRAIT.WEIGHT_ONLY})
+    SUPPORTS = frozenset({
+        KERNEL_FEATURE.SHARDS,
+        KERNEL_FEATURE.SHARDED_LOAD,
+        KERNEL_FEATURE.BACKEND_SELECTION,
+        KERNEL_FEATURE.RAW_PACKING,
+    })
+    CONSTRAINTS = KernelConstraints(
+        compile_level=COMPILE_LEVEL.NOT_APPLICABLE,
+        backends=(BACKEND.MLX,),
+        methods=(METHOD.FITQ,),
+        formats={FORMAT.FITQ: 0},
+        bits=(2, 2.5, 3, 3.5, 4, 5, 6),
+        in_features_divisible_by=(16,),
+        out_features_divisible_by=(16,),
+        devices=(DEVICE.MPS,),
+        platforms=(PLATFORM.DARWIN,),
+        pack_dtypes=(torch.int32,),
+        adapters=(),
+        dtypes=(torch.float16, torch.bfloat16, torch.float32),
+        compile_eager_reason=FITQLinear.CONSTRAINTS.compile_eager_reason,
+    )
 
     SOURCE_LINEAR = FITQLinear
 
@@ -1303,24 +1382,30 @@ class LLVQMlxQuantLinear(_MlxDenseContract, LLVQLinear):
     short token batches.
     """
 
-    SUPPORTS_COMPILE_LEVEL = COMPILE_LEVEL.NOT_APPLICABLE
-    SUPPORTS_GRAPH_CAPTURE = False
 
-    SUPPORTS_BACKENDS = [BACKEND.MLX]
-    SUPPORTS_METHODS = [METHOD.LLVQ]
-    SUPPORTS_FORMATS = {FORMAT.LLVQ: 0}
-    SUPPORTS_BITS = [2]
-    SUPPORTS_SHARDS = True
-    SUPPORTS_TRAINING = False
-    SUPPORTS_AUTO_PADDING = True
-    SUPPORTS_IN_FEATURES_DIVISIBLE_BY = [1]
-    SUPPORTS_OUT_FEATURES_DIVISIBLE_BY = [1]
-    SUPPORTS_DEVICES = [DEVICE.MPS]
-    SUPPORTS_PLATFORM = [PLATFORM.DARWIN]
-    SUPPORTS_PACK_DTYPES = [torch.int32]
-    SUPPORTS_ADAPTERS = []
-    SUPPORTS_DTYPES = [torch.float16, torch.bfloat16, torch.float32]
-    REQUIRES_FORMAT_V2 = False
+    TRAITS = frozenset({KERNEL_TRAIT.WEIGHT_ONLY})
+    SUPPORTS = frozenset({
+        KERNEL_FEATURE.SHARDS,
+        KERNEL_FEATURE.SHARDED_LOAD,
+        KERNEL_FEATURE.AUTO_PADDING,
+        KERNEL_FEATURE.BACKEND_SELECTION,
+        KERNEL_FEATURE.RAW_PACKING,
+    })
+    CONSTRAINTS = KernelConstraints(
+        compile_level=COMPILE_LEVEL.NOT_APPLICABLE,
+        backends=(BACKEND.MLX,),
+        methods=(METHOD.LLVQ,),
+        formats={FORMAT.LLVQ: 0},
+        bits=(2,),
+        in_features_divisible_by=(1,),
+        out_features_divisible_by=(1,),
+        devices=(DEVICE.MPS,),
+        platforms=(PLATFORM.DARWIN,),
+        pack_dtypes=(torch.int32,),
+        adapters=(),
+        dtypes=(torch.float16, torch.bfloat16, torch.float32),
+        compile_eager_reason=LLVQLinear.CONSTRAINTS.compile_eager_reason,
+    )
 
     SOURCE_LINEAR = LLVQLinear
 
@@ -1370,24 +1455,30 @@ class LLVQMlxQuantLinear(_MlxDenseContract, LLVQLinear):
 class TetraMlxQuantLinear(_MlxDenseContract, TetraLinear):
     """Tetra 24-coordinate codebook holder decoded by MLX Metal."""
 
-    SUPPORTS_COMPILE_LEVEL = COMPILE_LEVEL.NOT_APPLICABLE
-    SUPPORTS_GRAPH_CAPTURE = False
 
-    SUPPORTS_BACKENDS = [BACKEND.MLX]
-    SUPPORTS_METHODS = [METHOD.TETRA]
-    SUPPORTS_FORMATS = {FORMAT.TETRA: 0}
-    SUPPORTS_BITS = [2]
-    SUPPORTS_SHARDS = True
-    SUPPORTS_TRAINING = False
-    SUPPORTS_AUTO_PADDING = True
-    SUPPORTS_IN_FEATURES_DIVISIBLE_BY = [1]
-    SUPPORTS_OUT_FEATURES_DIVISIBLE_BY = [1]
-    SUPPORTS_DEVICES = [DEVICE.MPS]
-    SUPPORTS_PLATFORM = [PLATFORM.DARWIN]
-    SUPPORTS_PACK_DTYPES = [torch.int32]
-    SUPPORTS_ADAPTERS = []
-    SUPPORTS_DTYPES = [torch.float16, torch.bfloat16, torch.float32]
-    REQUIRES_FORMAT_V2 = False
+    TRAITS = frozenset({KERNEL_TRAIT.WEIGHT_ONLY})
+    SUPPORTS = frozenset({
+        KERNEL_FEATURE.SHARDS,
+        KERNEL_FEATURE.SHARDED_LOAD,
+        KERNEL_FEATURE.AUTO_PADDING,
+        KERNEL_FEATURE.BACKEND_SELECTION,
+        KERNEL_FEATURE.RAW_PACKING,
+    })
+    CONSTRAINTS = KernelConstraints(
+        compile_level=COMPILE_LEVEL.NOT_APPLICABLE,
+        backends=(BACKEND.MLX,),
+        methods=(METHOD.TETRA,),
+        formats={FORMAT.TETRA: 0},
+        bits=(2,),
+        in_features_divisible_by=(1,),
+        out_features_divisible_by=(1,),
+        devices=(DEVICE.MPS,),
+        platforms=(PLATFORM.DARWIN,),
+        pack_dtypes=(torch.int32,),
+        adapters=(),
+        dtypes=(torch.float16, torch.bfloat16, torch.float32),
+        compile_eager_reason=TetraLinear.CONSTRAINTS.compile_eager_reason,
+    )
 
     SOURCE_LINEAR = TetraLinear
 
@@ -1437,24 +1528,29 @@ class TetraMlxQuantLinear(_MlxDenseContract, TetraLinear):
 class CPTCMlxQuantLinear(_MlxDenseContract, CPTCLinear):
     """CPTC trellis holder decoded by the MLX Metal kernels."""
 
-    SUPPORTS_COMPILE_LEVEL = COMPILE_LEVEL.NOT_APPLICABLE
-    SUPPORTS_GRAPH_CAPTURE = False
 
-    SUPPORTS_BACKENDS = [BACKEND.MLX]
-    SUPPORTS_METHODS = [METHOD.CPTC]
-    SUPPORTS_FORMATS = {FORMAT.CPTC: 0}
-    SUPPORTS_BITS = [1, 2, 3, 4, 5, 6]
-    SUPPORTS_SHARDS = True
-    SUPPORTS_TRAINING = False
-    SUPPORTS_AUTO_PADDING = False
-    SUPPORTS_IN_FEATURES_DIVISIBLE_BY = [1]
-    SUPPORTS_OUT_FEATURES_DIVISIBLE_BY = [1]
-    SUPPORTS_DEVICES = [DEVICE.MPS]
-    SUPPORTS_PLATFORM = [PLATFORM.DARWIN]
-    SUPPORTS_PACK_DTYPES = [torch.int8, torch.int16, torch.int32, torch.int64]
-    SUPPORTS_ADAPTERS = []
-    SUPPORTS_DTYPES = [torch.float16, torch.bfloat16, torch.float32]
-    REQUIRES_FORMAT_V2 = False
+    TRAITS = frozenset({KERNEL_TRAIT.WEIGHT_ONLY})
+    SUPPORTS = frozenset({
+        KERNEL_FEATURE.SHARDS,
+        KERNEL_FEATURE.SHARDED_LOAD,
+        KERNEL_FEATURE.CPU_OFFLOAD,
+        KERNEL_FEATURE.BACKEND_SELECTION,
+        KERNEL_FEATURE.RAW_PACKING,
+    })
+    CONSTRAINTS = KernelConstraints(
+        compile_level=COMPILE_LEVEL.NOT_APPLICABLE,
+        backends=(BACKEND.MLX,),
+        methods=(METHOD.CPTC,),
+        formats={FORMAT.CPTC: 0},
+        bits=(1, 2, 3, 4, 5, 6),
+        in_features_divisible_by=(1,),
+        out_features_divisible_by=(1,),
+        devices=(DEVICE.MPS,),
+        platforms=(PLATFORM.DARWIN,),
+        pack_dtypes=(torch.int8, torch.int16, torch.int32, torch.int64),
+        adapters=(),
+        dtypes=(torch.float16, torch.bfloat16, torch.float32),
+    )
 
     SOURCE_LINEAR = CPTCLinear
 
@@ -1507,24 +1603,28 @@ class CPTCMlxQuantLinear(_MlxDenseContract, CPTCLinear):
 class NVFP4MlxQuantLinear(_MlxDenseContract, NVFP4Linear):
     """NVFP4 E2M1/E4M3 holder decoded by the MLX Metal kernels."""
 
-    SUPPORTS_COMPILE_LEVEL = COMPILE_LEVEL.NOT_APPLICABLE
-    SUPPORTS_GRAPH_CAPTURE = False
 
-    SUPPORTS_BACKENDS = [BACKEND.MLX]
-    SUPPORTS_METHODS = [METHOD.NVFP4]
-    SUPPORTS_FORMATS = {FORMAT.NVFP4: 0}
-    SUPPORTS_BITS = [4]
-    SUPPORTS_SHARDS = True
-    SUPPORTS_TRAINING = False
-    SUPPORTS_AUTO_PADDING = False
-    SUPPORTS_IN_FEATURES_DIVISIBLE_BY = [16]
-    SUPPORTS_OUT_FEATURES_DIVISIBLE_BY = [1]
-    SUPPORTS_DEVICES = [DEVICE.MPS]
-    SUPPORTS_PLATFORM = [PLATFORM.DARWIN]
-    SUPPORTS_PACK_DTYPES = [torch.uint8, torch.int32]
-    SUPPORTS_ADAPTERS = []
-    SUPPORTS_DTYPES = [torch.float16, torch.bfloat16, torch.float32]
-    REQUIRES_FORMAT_V2 = False
+    TRAITS = frozenset({KERNEL_TRAIT.WEIGHT_ONLY})
+    SUPPORTS = frozenset({
+        KERNEL_FEATURE.SHARDS,
+        KERNEL_FEATURE.SHARDED_LOAD,
+        KERNEL_FEATURE.BACKEND_SELECTION,
+        KERNEL_FEATURE.RAW_PACKING,
+    })
+    CONSTRAINTS = KernelConstraints(
+        compile_level=COMPILE_LEVEL.NOT_APPLICABLE,
+        backends=(BACKEND.MLX,),
+        methods=(METHOD.NVFP4,),
+        formats={FORMAT.NVFP4: 0},
+        bits=(4,),
+        in_features_divisible_by=(16,),
+        out_features_divisible_by=(1,),
+        devices=(DEVICE.MPS,),
+        platforms=(PLATFORM.DARWIN,),
+        pack_dtypes=(torch.uint8, torch.int32),
+        adapters=(),
+        dtypes=(torch.float16, torch.bfloat16, torch.float32),
+    )
 
     SOURCE_LINEAR = NVFP4Linear
 
@@ -1568,27 +1668,38 @@ class NVFP4MlxQuantLinear(_MlxDenseContract, NVFP4Linear):
 class SINQMlxQuantLinear(_MlxLinearContract, SinqLinear):
     """SINQ's GPTQ-shaped payload transferred to an MLX affine matmul."""
 
-    SUPPORTS_COMPILE_LEVEL = COMPILE_LEVEL.NOT_APPLICABLE
-    SUPPORTS_GRAPH_CAPTURE = False
 
-    SUPPORTS_BACKENDS = [BACKEND.MLX]
-    SUPPORTS_METHODS = [METHOD.SINQ]
-    SUPPORTS_FORMATS = {FORMAT.SINQ: 0}
-    SUPPORTS_BITS = [2, 3, 4, 8]
-    SUPPORTS_GROUP_SIZE = list(SINQ_SUPPORTED_GROUP_SIZES)
-    SUPPORTS_DESC_ACT = [False]
-    SUPPORTS_SYM = [False]
-    SUPPORTS_SHARDS = True
-    SUPPORTS_TRAINING = False
-    SUPPORTS_AUTO_PADDING = False
-    SUPPORTS_IN_FEATURES_DIVISIBLE_BY = [32]
-    SUPPORTS_OUT_FEATURES_DIVISIBLE_BY = [32]
-    SUPPORTS_DEVICES = [DEVICE.MPS]
-    SUPPORTS_PLATFORM = [PLATFORM.DARWIN]
-    SUPPORTS_PACK_DTYPES = [torch.int32]
-    SUPPORTS_ADAPTERS = []
-    SUPPORTS_DTYPES = [torch.float16]
-    REQUIRES_FORMAT_V2 = True
+    TRAITS = frozenset({
+        KERNEL_TRAIT.REQUIRES_FORMAT_V2,
+        KERNEL_TRAIT.GROUPED,
+        KERNEL_TRAIT.PACKED_GROUPED,
+    })
+    SUPPORTS = frozenset({
+        KERNEL_FEATURE.SHARDS,
+        KERNEL_FEATURE.SHARDED_LOAD,
+        KERNEL_FEATURE.CPU_OFFLOAD,
+        KERNEL_FEATURE.BACKEND_SELECTION,
+        KERNEL_FEATURE.RAW_PACKING,
+        KERNEL_FEATURE.PARTIAL_GROUPS,
+    })
+    CONSTRAINTS = KernelConstraints(
+        compile_level=COMPILE_LEVEL.NOT_APPLICABLE,
+        backends=(BACKEND.MLX,),
+        methods=(METHOD.SINQ,),
+        formats={FORMAT.SINQ: 0},
+        bits=(2, 3, 4, 8),
+        group_sizes=tuple(SINQ_SUPPORTED_GROUP_SIZES),
+        desc_act=(False,),
+        sym=(False,),
+        in_features_divisible_by=(32,),
+        out_features_divisible_by=(32,),
+        devices=(DEVICE.MPS,),
+        platforms=(PLATFORM.DARWIN,),
+        pack_dtypes=(torch.int32,),
+        adapters=(),
+        dtypes=(torch.float16,),
+        compile_eager_reason=SinqLinear.CONSTRAINTS.compile_eager_reason,
+    )
 
     SOURCE_LINEAR = SinqLinear
 
@@ -1640,27 +1751,33 @@ class SINQMlxQuantLinear(_MlxLinearContract, SinqLinear):
 class TWLAMlxQuantLinear(_MlxDenseContract, TwlaTorchLinear):
     """TWLA ternary holder decoded by the MLX Metal group kernels."""
 
-    SUPPORTS_COMPILE_LEVEL = COMPILE_LEVEL.NOT_APPLICABLE
-    SUPPORTS_GRAPH_CAPTURE = False
 
-    SUPPORTS_BACKENDS = [BACKEND.MLX]
-    SUPPORTS_METHODS = [METHOD.TWLA]
-    SUPPORTS_FORMATS = {FORMAT.TWLA: 0}
-    SUPPORTS_BITS = [2]
-    SUPPORTS_GROUP_SIZE = [-1, 16, 32, 64, 128, 256, 512, 1024]
-    SUPPORTS_DESC_ACT = [False]
-    SUPPORTS_SYM = [False]
-    SUPPORTS_SHARDS = True
-    SUPPORTS_TRAINING = False
-    SUPPORTS_AUTO_PADDING = False
-    SUPPORTS_IN_FEATURES_DIVISIBLE_BY = [16]
-    SUPPORTS_OUT_FEATURES_DIVISIBLE_BY = [1]
-    SUPPORTS_DEVICES = [DEVICE.MPS]
-    SUPPORTS_PLATFORM = [PLATFORM.DARWIN]
-    SUPPORTS_PACK_DTYPES = [torch.int32]
-    SUPPORTS_ADAPTERS = []
-    SUPPORTS_DTYPES = [torch.float16, torch.bfloat16, torch.float32]
-    REQUIRES_FORMAT_V2 = False
+    TRAITS = frozenset({KERNEL_TRAIT.WEIGHT_ONLY})
+    SUPPORTS = frozenset({
+        KERNEL_FEATURE.SHARDS,
+        KERNEL_FEATURE.SHARDED_LOAD,
+        KERNEL_FEATURE.CPU_OFFLOAD,
+        KERNEL_FEATURE.BACKEND_SELECTION,
+        KERNEL_FEATURE.RAW_PACKING,
+    })
+    CONSTRAINTS = KernelConstraints(
+        compile_level=COMPILE_LEVEL.NOT_APPLICABLE,
+        backends=(BACKEND.MLX,),
+        methods=(METHOD.TWLA,),
+        formats={FORMAT.TWLA: 0},
+        bits=(2,),
+        group_sizes=(-1, 16, 32, 64, 128, 256, 512, 1024),
+        desc_act=(False,),
+        sym=(False,),
+        in_features_divisible_by=(16,),
+        out_features_divisible_by=(1,),
+        devices=(DEVICE.MPS,),
+        platforms=(PLATFORM.DARWIN,),
+        pack_dtypes=(torch.int32,),
+        adapters=(),
+        dtypes=(torch.float16, torch.bfloat16, torch.float32),
+        compile_eager_reason=TwlaTorchLinear.CONSTRAINTS.compile_eager_reason,
+    )
 
     SOURCE_LINEAR = TwlaTorchLinear
 
@@ -1734,25 +1851,29 @@ class TWLAMlxQuantLinear(_MlxDenseContract, TwlaTorchLinear):
 class VPTQMlxQuantLinear(_MlxDenseContract, VPTQLinear):
     """VPTQ codebook holder decoded by the MLX Metal gather path."""
 
-    SUPPORTS_COMPILE_LEVEL = COMPILE_LEVEL.NOT_APPLICABLE
-    SUPPORTS_GRAPH_CAPTURE = False
-    SUPPORTS_COMPILE = False
 
-    SUPPORTS_BACKENDS = [BACKEND.MLX]
-    SUPPORTS_METHODS = [METHOD.VPTQ]
-    SUPPORTS_FORMATS = {FORMAT.VPTQ: 0}
-    SUPPORTS_BITS = [1, 2, 3, 4, 5, 6, 7, 8]
-    SUPPORTS_SHARDS = True
-    SUPPORTS_TRAINING = False
-    SUPPORTS_AUTO_PADDING = True
-    SUPPORTS_IN_FEATURES_DIVISIBLE_BY = [1]
-    SUPPORTS_OUT_FEATURES_DIVISIBLE_BY = [1]
-    SUPPORTS_DEVICES = [DEVICE.MPS]
-    SUPPORTS_PLATFORM = [PLATFORM.DARWIN]
-    SUPPORTS_PACK_DTYPES = [torch.int32]
-    SUPPORTS_ADAPTERS = []
-    SUPPORTS_DTYPES = [torch.float16, torch.bfloat16, torch.float32]
-    REQUIRES_FORMAT_V2 = False
+    TRAITS = frozenset({KERNEL_TRAIT.WEIGHT_ONLY})
+    SUPPORTS = frozenset({
+        KERNEL_FEATURE.SHARDS,
+        KERNEL_FEATURE.SHARDED_LOAD,
+        KERNEL_FEATURE.AUTO_PADDING,
+        KERNEL_FEATURE.BACKEND_SELECTION,
+        KERNEL_FEATURE.RAW_PACKING,
+    })
+    CONSTRAINTS = KernelConstraints(
+        compile_level=COMPILE_LEVEL.NOT_APPLICABLE,
+        backends=(BACKEND.MLX,),
+        methods=(METHOD.VPTQ,),
+        formats={FORMAT.VPTQ: 0},
+        bits=(1, 2, 3, 4, 5, 6, 7, 8),
+        in_features_divisible_by=(1,),
+        out_features_divisible_by=(1,),
+        devices=(DEVICE.MPS,),
+        platforms=(PLATFORM.DARWIN,),
+        pack_dtypes=(torch.int32,),
+        adapters=(),
+        dtypes=(torch.float16, torch.bfloat16, torch.float32),
+    )
 
     SOURCE_LINEAR = VPTQLinear
 
@@ -1760,7 +1881,7 @@ class VPTQMlxQuantLinear(_MlxDenseContract, VPTQLinear):
     def source_compatible(cls, module):
         if not isinstance(module, cls.SOURCE_LINEAR) or module.adapter is not None:
             return False
-        if module.bits not in cls.SUPPORTS_BITS:
+        if module.bits not in cls.CONSTRAINTS.bits:
             return False
         if module.in_features <= 0 or module.out_features <= 0:
             return False
@@ -1850,25 +1971,29 @@ class VPTQMlxQuantLinear(_MlxDenseContract, VPTQLinear):
 class TTBlockfloatMlxQuantLinear(_MlxDenseContract, TTBlockfloatLinear):
     """Tenstorrent block-float holder decoded by the MLX Metal kernels."""
 
-    SUPPORTS_COMPILE_LEVEL = COMPILE_LEVEL.NOT_APPLICABLE
-    SUPPORTS_GRAPH_CAPTURE = False
-    SUPPORTS_COMPILE = False
 
-    SUPPORTS_BACKENDS = [BACKEND.MLX]
-    SUPPORTS_METHODS = [METHOD.TT_BLOCKFLOAT]
-    SUPPORTS_FORMATS = {FORMAT.TT_BLOCKFLOAT: 0}
-    SUPPORTS_BITS = [2, 4, 8]
-    SUPPORTS_SHARDS = True
-    SUPPORTS_TRAINING = False
-    SUPPORTS_AUTO_PADDING = False
-    SUPPORTS_IN_FEATURES_DIVISIBLE_BY = [1]
-    SUPPORTS_OUT_FEATURES_DIVISIBLE_BY = [1]
-    SUPPORTS_DEVICES = [DEVICE.MPS]
-    SUPPORTS_PLATFORM = [PLATFORM.DARWIN]
-    SUPPORTS_PACK_DTYPES = [torch.uint8]
-    SUPPORTS_ADAPTERS = []
-    SUPPORTS_DTYPES = [torch.float16, torch.bfloat16, torch.float32]
-    REQUIRES_FORMAT_V2 = False
+    TRAITS = frozenset()
+    SUPPORTS = frozenset({
+        KERNEL_FEATURE.SHARDS,
+        KERNEL_FEATURE.SHARDED_LOAD,
+        KERNEL_FEATURE.BACKEND_SELECTION,
+        KERNEL_FEATURE.RAW_PACKING,
+    })
+    CONSTRAINTS = KernelConstraints(
+        compile_level=COMPILE_LEVEL.NOT_APPLICABLE,
+        backends=(BACKEND.MLX,),
+        methods=(METHOD.TT_BLOCKFLOAT,),
+        formats={FORMAT.TT_BLOCKFLOAT: 0},
+        bits=(2, 4, 8),
+        in_features_divisible_by=(1,),
+        out_features_divisible_by=(1,),
+        devices=(DEVICE.MPS,),
+        platforms=(PLATFORM.DARWIN,),
+        pack_dtypes=(torch.uint8,),
+        adapters=(),
+        dtypes=(torch.float16, torch.bfloat16, torch.float32),
+        compile_eager_reason=TTBlockfloatLinear.CONSTRAINTS.compile_eager_reason,
+    )
 
     SOURCE_LINEAR = TTBlockfloatLinear
 
@@ -1876,7 +2001,7 @@ class TTBlockfloatMlxQuantLinear(_MlxDenseContract, TTBlockfloatLinear):
     def source_compatible(cls, module):
         if not isinstance(module, cls.SOURCE_LINEAR) or module.adapter is not None:
             return False
-        if module.bits not in cls.SUPPORTS_BITS:
+        if module.bits not in cls.CONSTRAINTS.bits:
             return False
         if module.block != BLOCKFLOAT_BLOCK:
             return False

@@ -234,7 +234,7 @@ def test_awq_gemm_kernel_is_cuda_only():
     from gptqmodel.models._const import DEVICE
     from gptqmodel.nn_modules.qlinear.gemm_awq import AwqGEMMLinear
 
-    assert AwqGEMMLinear.SUPPORTS_DEVICES == [DEVICE.CUDA]
+    assert AwqGEMMLinear.CONSTRAINTS.devices == (DEVICE.CUDA,)
 
 
 def test_awq_gemm_validate_once_reports_rocm_gap(monkeypatch):

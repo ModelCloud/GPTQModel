@@ -16,6 +16,8 @@ import torch
 import torch.nn as nn
 from torch.utils.checkpoint import checkpoint
 
+from gptqmodel.kernel_capabilities import KERNEL_FEATURE, KERNEL_TRAIT, KernelConstraints
+
 from ...models._const import DEVICE, PLATFORM
 from ...quantization import FORMAT, METHOD
 from ...quantization.kronq import kronq_effective_weight
@@ -97,27 +99,31 @@ class KronQLinear(WeightOnlyQuantLinear):
         "kronq_output_mul",
     )
 
-    SUPPORTS_BACKENDS = [BACKEND.KRONQ_TORCH]
-    SUPPORTS_METHODS = [METHOD.KRONQ]
-    SUPPORTS_FORMATS = {FORMAT.KRONQ: 100}
-    SUPPORTS_BITS = list(KRONQ_BITS)
-    SUPPORTS_DESC_ACT = [False, True]
-    SUPPORTS_SYM = [False]
-    SUPPORTS_SHARDS = True
-    SUPPORTS_TRAINING = False
-    SUPPORTS_COMPILE_LEVEL = COMPILE_LEVEL.EAGER
-    SUPPORTS_GRAPH_CAPTURE = False
-    SUPPORTS_COMPILE_EAGER_REASON = "KronQ decodes codes per tile and applies Hadamard online in forward."
-    SUPPORTS_AUTO_PADDING = False
-    SUPPORTS_IN_FEATURES_DIVISIBLE_BY = [1]
-    SUPPORTS_OUT_FEATURES_DIVISIBLE_BY = [1]
-    SUPPORTS_DEVICES = [DEVICE.CPU, DEVICE.CUDA, DEVICE.ROCM]
-    SUPPORTS_PLATFORM = [PLATFORM.ALL]
-    SUPPORTS_PACK_DTYPES = [torch.int32]
-    SUPPORTS_ADAPTERS = []
-    SUPPORTS_DTYPES = [torch.float16, torch.bfloat16, torch.float32]
 
-    REQUIRES_FORMAT_V2 = False
+    TRAITS = frozenset({KERNEL_TRAIT.WEIGHT_ONLY})
+    SUPPORTS = frozenset({
+        KERNEL_FEATURE.SHARDS,
+        KERNEL_FEATURE.SHARDED_LOAD,
+        KERNEL_FEATURE.BACKEND_SELECTION,
+        KERNEL_FEATURE.RAW_PACKING,
+    })
+    CONSTRAINTS = KernelConstraints(
+        backends=(BACKEND.KRONQ_TORCH,),
+        methods=(METHOD.KRONQ,),
+        formats={FORMAT.KRONQ: 100},
+        bits=tuple(KRONQ_BITS),
+        desc_act=(False, True),
+        sym=(False,),
+        compile_level=COMPILE_LEVEL.EAGER,
+        compile_eager_reason="KronQ decodes codes per tile and applies Hadamard online in forward.",
+        in_features_divisible_by=(1,),
+        out_features_divisible_by=(1,),
+        devices=(DEVICE.CPU, DEVICE.CUDA, DEVICE.ROCM),
+        platforms=(PLATFORM.ALL,),
+        pack_dtypes=(torch.int32,),
+        adapters=(),
+        dtypes=(torch.float16, torch.bfloat16, torch.float32),
+    )
     QUANT_TYPE = "kronq"
 
     MODEL_FRAME_WEIGHT_SUPPORTED = True

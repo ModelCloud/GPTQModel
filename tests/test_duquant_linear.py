@@ -210,12 +210,12 @@ def test_kernel_selection_declarations_and_tensor_rules():
         out_features=128,
     )
     assert kernel is DuQuantLinear
-    assert DuQuantLinear.SUPPORTS_BACKENDS == [BACKEND.DUQUANT_TORCH]
-    assert DuQuantLinear.SUPPORTS_METHODS == [METHOD.DUQUANT]
-    assert DuQuantLinear.SUPPORTS_FORMATS == {FORMAT.DUQUANT: 100}
-    assert DuQuantLinear.SUPPORTS_BITS == [4]
-    assert DuQuantLinear.SUPPORTS_DESC_ACT == [False]
-    assert DuQuantLinear.SUPPORTS_SYM == [False]
+    assert DuQuantLinear.CONSTRAINTS.backends == (BACKEND.DUQUANT_TORCH,)
+    assert DuQuantLinear.CONSTRAINTS.methods == (METHOD.DUQUANT,)
+    assert DuQuantLinear.CONSTRAINTS.formats == {FORMAT.DUQUANT: 100}
+    assert DuQuantLinear.CONSTRAINTS.bits == (4,)
+    assert DuQuantLinear.CONSTRAINTS.desc_act == (False,)
+    assert DuQuantLinear.CONSTRAINTS.sym == (False,)
     assert BACKEND.DUQUANT_TORCH.value == "duquant_torch"
     assert any(cls is DuQuantLinear for cls in iter_quant_linear_kernels())
     DuQuantLinear.verify_supports_params()

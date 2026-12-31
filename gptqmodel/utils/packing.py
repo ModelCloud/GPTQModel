@@ -19,6 +19,8 @@ from typing import Any, Dict, List, Optional, Sequence, Type, Union
 import torch
 import torch.nn as nn
 
+from gptqmodel.kernel_capabilities import KERNEL_TRAIT
+
 from ..models._const import DEVICE, normalize_device
 from ..nn_modules.qlinear import AWQuantLinear, BaseQuantLinear, GPTQQuantLinear
 from ..quantization import FORMAT, METHOD
@@ -285,7 +287,7 @@ def _resolve_zeros(
 
 
 def _module_quant_method(module: BaseQuantLinear) -> METHOD:
-    methods = getattr(type(module), "SUPPORTS_METHODS", None) or []
+    methods = getattr(getattr(type(module), "CONSTRAINTS", None), "methods", None) or []
     if len(methods) == 1:
         method = methods[0]
         return method if isinstance(method, METHOD) else METHOD(str(method).lower())
@@ -304,7 +306,7 @@ def _is_repack_target(kernel_cls: Type[BaseQuantLinear], fmt: FORMAT, method: ME
         return True
     if method == METHOD.AWQ and hasattr(kernel_cls, "repack_from_awq"):
         return True
-    return fmt in (getattr(kernel_cls, "SUPPORTS_FORMATS", None) or {})
+    return fmt in (getattr(getattr(kernel_cls, "CONSTRAINTS", None), "formats", None) or {})
 
 
 def _module_checkpoint_format(module: BaseQuantLinear, method: METHOD) -> FORMAT:
@@ -319,7 +321,7 @@ def _module_checkpoint_format(module: BaseQuantLinear, method: METHOD) -> FORMAT
 
     # Fall back to the source kernel's own best-supported format so the
     # compatibility checks below compare like with like.
-    supported = getattr(type(module), "SUPPORTS_FORMATS", None) or {}
+    supported = getattr(getattr(type(module), "CONSTRAINTS", None), "formats", None) or {}
     if supported:
         best_format, _ = max(
             supported.items(), key=lambda item: (int(item[1]), str(item[0].value))
@@ -342,7 +344,7 @@ def _restore_gptq_runtime_qzeros(module: BaseQuantLinear) -> None:
     """
     if (
         not isinstance(module, GPTQQuantLinear)
-        or not getattr(module, "REQUIRES_FORMAT_V2", False)
+        or KERNEL_TRAIT.REQUIRES_FORMAT_V2 not in getattr(module, "TRAITS", ())
         or getattr(module, "qzeros", None) is None
     ):
         return
@@ -550,7 +552,7 @@ def hf_check_best_packing_format(
 
     Stable API for external integrators (auto-round, optimum, ...).  Formats
     are ranked by the priority declared by their fastest kernel
-    (``SUPPORTS_FORMATS``); ties are broken deterministically by format name.
+    (``CONSTRAINTS.formats``); ties are broken deterministically by format name.
     The winning format is validated with
     :func:`hf_check_packing_feasibility` on the requested device.
 
@@ -590,7 +592,7 @@ def hf_check_best_packing_format(
         if not kernels:
             continue
         best_priority = max(
-            int(getattr(kernel_cls, "SUPPORTS_FORMATS", {}).get(fmt, 0))
+            int(getattr(getattr(kernel_cls, "CONSTRAINTS", None), "formats", {}).get(fmt, 0))
             for kernel_cls in kernels.values()
         )
         ranked.append((-best_priority, fmt.value, fmt))
@@ -701,7 +703,7 @@ def hf_pack_layer(
     # AllSpark declares `QUANT_TYPE="allspark"` while still being a supported
     # AWQ kernel, so also honour the declared method instead of relying on the
     # older `awq_` name prefix alone.
-    declared_methods = getattr(type(module), "SUPPORTS_METHODS", None) or []
+    declared_methods = getattr(getattr(type(module), "CONSTRAINTS", None), "methods", None) or []
     is_awq = (
         quant_type is not None
         and (quant_type.startswith("awq_") or quant_type == "llm-awq")
@@ -853,7 +855,7 @@ def hf_pack_layer(
             wanted_qzero_format = (
                 1
                 if requested_format == FORMAT.GPTQ
-                and getattr(module, "REQUIRES_FORMAT_V2", False)
+                and (KERNEL_TRAIT.REQUIRES_FORMAT_V2 in getattr(module, "TRAITS", ()))
                 else 2
             )
             if module.qzero_format() != wanted_qzero_format:
@@ -1064,7 +1066,7 @@ def _align_qzero_format(source: BaseQuantLinear, target: BaseQuantLinear) -> boo
             f"`{type(source).__name__}` or `{type(target).__name__}`."
         )
     source_format = source_qzero_format()
-    target_format = 2 if getattr(type(target), "REQUIRES_FORMAT_V2", False) else 1
+    target_format = 2 if (KERNEL_TRAIT.REQUIRES_FORMAT_V2 in getattr(type(target), "TRAITS", ())) else 1
     if source_format == target_format:
         target_qzero_format(format=target_format)
         return False
@@ -1186,11 +1188,11 @@ def hf_repack_layer(
     if repack_hook is not None:
         repack_hook(module)
     else:
-        if checkpoint_format not in target_cls.SUPPORTS_FORMATS:
+        if checkpoint_format not in target_cls.CONSTRAINTS.formats:
             raise NotImplementedError(
                 f"hf_repack_layer: `{target_cls.__name__}` cannot repack a "
                 f"`{quant_method.value}` layer stored in format `{checkpoint_format.value}`; "
-                f"supported formats: {[fmt.value for fmt in target_cls.SUPPORTS_FORMATS]}."
+                f"supported formats: {[fmt.value for fmt in target_cls.CONSTRAINTS.formats]}."
             )
         _copy_packed_state(module, target)
         if quant_method == METHOD.GPTQ:

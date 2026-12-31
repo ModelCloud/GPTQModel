@@ -174,7 +174,7 @@ def test_ready_event_is_retired_once_the_build_completes():
 @requires_cuda
 @pytest.mark.cuda
 def test_capture_in_a_cuda_graph_after_a_warm_forward_matches_eager():
-    """``SUPPORTS_GRAPH_CAPTURE`` must stay true after a normal forward (#4867).
+    """``KERNEL_FEATURE.GRAPH_CAPTURE`` must stay true after a normal forward (#4867).
 
     ``torch.cuda.graph`` captures on its own side stream, so a cross-stream
     ``wait_event`` on the cache builder's event fails the capture with

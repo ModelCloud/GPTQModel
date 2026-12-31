@@ -143,13 +143,13 @@ def test_kernel_selection_and_declarations():
         out_features=8,
     )
     assert kernel is GPTVQLinear
-    assert GPTVQLinear.SUPPORTS_BACKENDS == [BACKEND.GPTVQ_TORCH]
-    assert GPTVQLinear.SUPPORTS_METHODS == [METHOD.GPTVQ]
-    assert GPTVQLinear.SUPPORTS_FORMATS == {FORMAT.GPTVQ: 100}
-    assert GPTVQLinear.SUPPORTS_BITS == [2]
-    assert GPTVQLinear.SUPPORTS_DESC_ACT == [False]
-    assert GPTVQLinear.SUPPORTS_SYM == [True]
-    assert GPTVQLinear.SUPPORTS_IN_FEATURES_DIVISIBLE_BY == [256]
+    assert GPTVQLinear.CONSTRAINTS.backends == (BACKEND.GPTVQ_TORCH,)
+    assert GPTVQLinear.CONSTRAINTS.methods == (METHOD.GPTVQ,)
+    assert GPTVQLinear.CONSTRAINTS.formats == {FORMAT.GPTVQ: 100}
+    assert GPTVQLinear.CONSTRAINTS.bits == (2,)
+    assert GPTVQLinear.CONSTRAINTS.desc_act == (False,)
+    assert GPTVQLinear.CONSTRAINTS.sym == (True,)
+    assert GPTVQLinear.CONSTRAINTS.in_features_divisible_by == (256,)
     assert GPTVQLinear.CHECKPOINT_REQUIRED_BUFFERS == (
         "gptvq_indices",
         "gptvq_codebook",

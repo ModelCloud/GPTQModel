@@ -375,9 +375,9 @@ def test_awq_backend_registered():
 
     # One shared AllSpark backend; the checkpoint method picks the AWQ module.
     assert BACKEND.ALLSPARK in get_kernel_backends(AllSparkAwqLinear)
-    assert set(AllSparkAwqLinear.SUPPORTS_DEVICES) == {DEVICE.CUDA, DEVICE.ROCM}
+    assert set(AllSparkAwqLinear.CONSTRAINTS.devices) == {DEVICE.CUDA, DEVICE.ROCM}
     # Per-channel (-1 / K) plus the standard grouped 8-bit layouts.
-    assert AllSparkAwqLinear.SUPPORTS_GROUP_SIZE == [-1, 32, 64, 128]
+    assert AllSparkAwqLinear.CONSTRAINTS.group_sizes == (-1, 32, 64, 128)
 
 
 @pytest.mark.parametrize("group_size", [-1, 256, 32, 64, 128])

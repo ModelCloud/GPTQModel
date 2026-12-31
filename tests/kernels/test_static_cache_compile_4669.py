@@ -7,7 +7,7 @@ Transformers auto-compiles the forward pass of a static-cache generation. Every
 default CUDA kernel here breaks the graph on each quantized linear, so capture
 never covers a layer and the decode step pays for the fragments: the static
 cache measured 2-4x slower than eager on Llama-1B. `GPTQModel.generate()` now
-turns that auto-compile off unless the kernels declare `SUPPORTS_COMPILE`.
+turns that auto-compile off unless the kernels declare `KERNEL_FEATURE.COMPILE`.
 
 The check is `torch._dynamo.utils.counters`, not wall-clock: CI timing is
 noisy, but a compiled frame is unambiguous. Greedy tokens must also match the

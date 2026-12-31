@@ -57,7 +57,7 @@ output plus host add so its peak is unchanged.
 | Determinism | Split-K tiles are semaphore-ordered; the bias add is per output element; repeated runs are bitwise identical |
 | Arch coverage | Run on NVIDIA RTX 4090 (SM 8.9) and RTX 5090 (SM 12.0). BF16 input gate requires compute capability 8.0+. CUDA-only; ROCm uses the portable reader |
 | Resources | Bias is read once per output element; no shared-memory change; no retained scratch. Visible output plane only; `M <= 32` keeps the unchanged FP32 split-K partial buffer |
-| Runtime contract | Every launch uses the current stream and a device guard; no host sync; `SUPPORTS_GRAPH_CAPTURE` holds and capture/replay is bitwise equal to eager |
+| Runtime contract | Every launch uses the current stream and a device guard; no host sync; `KERNEL_FEATURE.GRAPH_CAPTURE` holds and capture/replay is bitwise equal to eager |
 | Selectability | Explicit `backend=BACKEND.AWQ_GEMV_FAST`; the old host epilogue is reproducible by calling the op with `fp32_output=True, bias=None` |
 
 ### GEMV_FAST decode (`gemv_fast_forward_decode`)

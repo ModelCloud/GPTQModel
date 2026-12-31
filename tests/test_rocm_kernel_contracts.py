@@ -65,7 +65,7 @@ OTHER_KERNELS = set("""
 # Kernels registered for a non-Linux platform only. An MPS/Darwin kernel can
 # never execute on a ROCm host, so it is classified by its declared platform
 # instead of by device family. `_platform_restricted_kernels()` derives the
-# bucket from `SUPPORTS_PLATFORM`, so the next MPS-only kernel is covered
+# bucket from `CONSTRAINTS.platforms`, so the next MPS-only kernel is covered
 # without editing this inventory; the explicit entries below are the ones
 # reviewed for #4130 and are asserted to really be platform-restricted.
 PLATFORM_RESTRICTED_KERNELS = set("""
@@ -106,8 +106,8 @@ def _platform_restricted_kernels() -> set[str]:
     return {
         cls.__name__
         for cls in KERNELS
-        if model_const.PLATFORM.LINUX not in cls.SUPPORTS_PLATFORM
-        and model_const.PLATFORM.ALL not in cls.SUPPORTS_PLATFORM
+        if model_const.PLATFORM.LINUX not in cls.CONSTRAINTS.platforms
+        and model_const.PLATFORM.ALL not in cls.CONSTRAINTS.platforms
     }
 
 
@@ -167,10 +167,10 @@ def test_platform_restricted_kernels_declare_reachable_families():
     for cls in KERNELS:
         if cls.__name__ not in platform_restricted:
             continue
-        assert model_const.PLATFORM.LINUX not in cls.SUPPORTS_PLATFORM, cls.__name__
-        assert model_const.DEVICE.ROCM not in cls.SUPPORTS_DEVICES, cls.__name__
-        if model_const.PLATFORM.DARWIN in cls.SUPPORTS_PLATFORM:
-            assert model_const.DEVICE.CUDA not in cls.SUPPORTS_DEVICES, cls.__name__
+        assert model_const.PLATFORM.LINUX not in cls.CONSTRAINTS.platforms, cls.__name__
+        assert model_const.DEVICE.ROCM not in cls.CONSTRAINTS.devices, cls.__name__
+        if model_const.PLATFORM.DARWIN in cls.CONSTRAINTS.platforms:
+            assert model_const.DEVICE.CUDA not in cls.CONSTRAINTS.devices, cls.__name__
 
 
 @pytest.mark.parametrize("cls,devices", [
@@ -181,7 +181,7 @@ def test_platform_restricted_kernels_declare_reachable_families():
 def test_specialized_loader_kernel_declarations(cls, devices):
     # These nn.Module implementations use dedicated loader paths rather than
     # BaseQuantLinear's registry; their device contracts must be explicit too.
-    assert cls.SUPPORTS_DEVICES == devices
+    assert cls.CONSTRAINTS.devices == devices
 
 
 @pytest.mark.parametrize("is_rocm", [False, True])
@@ -202,11 +202,11 @@ def test_explicit_rocm_family_never_probes_nvidia_capability(monkeypatch, is_roc
 @pytest.mark.parametrize("device", [model_const.DEVICE.ROCM, model_const.DEVICE.CUDA, "rocm", "cuda", "cuda:1", torch.device("cuda:1")])
 def test_rocm_device_contract(cls, device, hip_runtime):
     expected = cls.__name__ in ROCM_KERNELS
-    advertised = model_const.DEVICE.ROCM in cls.SUPPORTS_DEVICES or model_const.DEVICE.ALL in cls.SUPPORTS_DEVICES
+    advertised = model_const.DEVICE.ROCM in cls.CONSTRAINTS.devices or model_const.DEVICE.ALL in cls.CONSTRAINTS.devices
     assert advertised is expected
     # Exercise shared validation, including class overrides, while avoiding
     # optional extension imports and unrelated bit/group/shape contracts.
-    ok, error = cls._validate_shared(device=device, pack_dtype=cls.SUPPORTS_PACK_DTYPES[0])
+    ok, error = cls._validate_shared(device=device, pack_dtype=cls.CONSTRAINTS.pack_dtypes[0])
     assert ok is expected, (cls.__name__, device, error)
     if not expected:
         assert isinstance(error, NotImplementedError)

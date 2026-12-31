@@ -40,7 +40,7 @@ def test_qqq_processor_kernel_selection_follows_supports_dtypes(monkeypatch):
 
     ``QQQLinear`` declares the 16-bit activation dtypes its epilogue can write
     (FP16 and BF16); the portable kernel remains the fallback for other dtypes.
-    The quantization path must use the same ``SUPPORTS_DTYPES`` rule as the
+    The quantization path must use the same ``CONSTRAINTS.dtypes`` rule as the
     reload path instead of always picking the CUDA kernel.
     """
     from gptqmodel.looper import qqq_processor
@@ -243,8 +243,8 @@ def test_qqq_dynamic_per_channel_group_override_normalizes_activation_order():
 
 
 def test_qqq_kernels_declare_no_activation_order_support():
-    assert QQQLinear.SUPPORTS_DESC_ACT == [False]
-    assert QQQTorchLinear.SUPPORTS_DESC_ACT == [False]
+    assert QQQLinear.CONSTRAINTS.desc_act == (False,)
+    assert QQQTorchLinear.CONSTRAINTS.desc_act == (False,)
 
 
 def test_qqq_linear_rejects_activation_order():

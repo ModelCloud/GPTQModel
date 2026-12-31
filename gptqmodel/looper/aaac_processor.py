@@ -25,7 +25,6 @@ from ..nn_modules.qlinear.aaac import AAACLinear
 from ..quantization.aaac import AAAC
 from ..quantization.aaac_codec import scale_type_for_group_size
 from ..quantization.config import FORMAT, METHOD
-from ..utils.backend import BACKEND
 from ..utils.logger import log_time_block, setup_logger
 from ..utils.model import move_to
 from ..utils.p2p import safe_move_to
@@ -225,7 +224,7 @@ class AAACProcessor(GPTQProcessor):
         module_label = getattr(module, "full_name", getattr(module, "name", ""))
 
         kernel = getattr(model, "qlinear_kernel", None) or self.linear_cls
-        backend = getattr(kernel, "SUPPORTS_BACKENDS", [BACKEND.AAAC_TORCH])[0]
+        backend = kernel.CONSTRAINTS.backends[0]
         qmodule = self.build_quant_module(
             module,
             model,

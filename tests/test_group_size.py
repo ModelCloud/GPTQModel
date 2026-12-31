@@ -57,7 +57,7 @@ class TestGroupSize(unittest.TestCase):
             "gptqmodel is an easy-to-use model quantization library with user-friendly apis, based on GPTQ algorithm."]
         calibration_dataset = [tokenizer(example) for example in dataset]
         for quant_backend in self.pack_backends:
-            group_sizes = self.QLINEAR_DICT[quant_backend].SUPPORTS_GROUP_SIZE
+            group_sizes = self.QLINEAR_DICT[quant_backend].CONSTRAINTS.group_sizes
             for group_size in group_sizes:
                 print("-----------------------quant-----------------------")
                 quantize_config = QuantizeConfig(bits=4, group_size=group_size, sym=True, desc_act=False)
@@ -84,7 +84,7 @@ class TestGroupSize(unittest.TestCase):
             del model
 
             for inference_backend in self.backends:
-                if quantize_config.group_size not in self.QLINEAR_DICT[inference_backend].SUPPORTS_GROUP_SIZE:
+                if quantize_config.group_size not in self.QLINEAR_DICT[inference_backend].CONSTRAINTS.group_sizes:
                     # Skip inference_backend that does not support the current group_size
                     continue
 

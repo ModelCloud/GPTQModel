@@ -12,7 +12,7 @@ capture never covers a layer. The decode step then pays for the fragments and
 guard checks: the static cache measured 2-4x slower than eager on Llama-1B.
 
 ``GPTQModel.generate()`` now turns that auto-compile off unless the selected
-kernels declare ``SUPPORTS_COMPILE``. These tests pin the policy: the opt-out
+kernels declare ``KERNEL_FEATURE.COMPILE``. These tests pin the policy: the opt-out
 reaches the model, every explicit caller choice wins, and a dense or
 compile-clean model keeps compiling.
 """
@@ -24,6 +24,7 @@ import torch
 import torch.nn as nn
 from transformers import CompileConfig, GenerationConfig
 
+from gptqmodel.kernel_capabilities import KERNEL_FEATURE
 from gptqmodel.models.base import BaseQModel
 from gptqmodel.nn_modules.qlinear import BaseQuantLinear
 from gptqmodel.nn_modules.qlinear.bitsandbytes import BitsAndBytesLinear
@@ -41,14 +42,15 @@ pytestmark = [pytest.mark.cpu]
 
 
 class _GraphBreakingLinear(BaseQuantLinear):
-    """Stands in for a custom-op kernel: ``SUPPORTS_COMPILE`` stays default False."""
+    """Stands in for a custom-op kernel: ``KERNEL_FEATURE.COMPILE`` stays default False."""
 
     def __init__(self):
         nn.Module.__init__(self)
 
 
 class _CompileCleanLinear(BaseQuantLinear):
-    SUPPORTS_COMPILE = True
+    TRAITS = frozenset([])
+    SUPPORTS = frozenset([KERNEL_FEATURE.COMPILE])
 
     def __init__(self):
         nn.Module.__init__(self)
@@ -265,38 +267,38 @@ def test_optimize_wrapper_is_unwrapped():
 def test_kernel_declarations():
     """Only a trace-clean, measured win opts in; subclasses do not inherit it."""
 
-    assert MarlinLinear.SUPPORTS_COMPILE is False
-    assert TorchLinear.SUPPORTS_COMPILE is False
-    # AWQ is trace-clean (`SUPPORTS_COMPILE_LEVEL = CUDAGRAPH`) and its compiled
+    assert (KERNEL_FEATURE.COMPILE in MarlinLinear.SUPPORTS) is False
+    assert (KERNEL_FEATURE.COMPILE in TorchLinear.SUPPORTS) is False
+    # AWQ is trace-clean (`CONSTRAINTS.compile_level = CUDAGRAPH`) and its compiled
     # static-cache decode beats eager, so it stays opted in (#4669, #4739).
-    assert AwqTorchLinear.SUPPORTS_COMPILE is True
-    assert ParoLinear.SUPPORTS_COMPILE is False
+    assert (KERNEL_FEATURE.COMPILE in AwqTorchLinear.SUPPORTS) is True
+    assert (KERNEL_FEATURE.COMPILE in ParoLinear.SUPPORTS) is False
     # FP8 traces clean under `fullgraph=True` and its compiled static-cache
     # decode is 3x faster than eager here, so it must not stay opted out (#4739).
-    assert TorchFP8Linear.SUPPORTS_COMPILE is True
+    assert (KERNEL_FEATURE.COMPILE in TorchFP8Linear.SUPPORTS) is True
     # BnB traces to one graph with zero breaks and its compiled static-cache
     # decode is 2.2-3.5x faster than eager on the reporter's hardware, and AUTO
     # picks it for every BitsAndBytes checkpoint on CUDA (#4984).
-    assert BitsAndBytesLinear.SUPPORTS_COMPILE is True
+    assert (KERNEL_FEATURE.COMPILE in BitsAndBytesLinear.SUPPORTS) is True
     # `MACAQ_TORCH` is the same story (9x faster compiled, one graph, zero
     # breaks); the Triton sibling breaks the graph on `device_count()` and must
     # not inherit the opt-in (#4984).
-    assert MacaqLinear.SUPPORTS_COMPILE is True
-    assert MacaqTritonLinear.SUPPORTS_COMPILE is False
+    assert (KERNEL_FEATURE.COMPILE in MacaqLinear.SUPPORTS) is True
+    assert (KERNEL_FEATURE.COMPILE in MacaqTritonLinear.SUPPORTS) is False
     # The portable QQQ/VPTQ forwards trace with zero breaks and their compiled
     # static-cache decode is several times faster than eager (#5102). The
     # non-compilable QQQ CUDA kernel and the fused VPTQ CUDA kernel stay out: their
     # own decode loops recompile and lose.
-    assert QQQTorchLinear.SUPPORTS_COMPILE is True
-    assert QQQLinear.SUPPORTS_COMPILE is False
-    assert VPTQLinear.SUPPORTS_COMPILE is True
+    assert (KERNEL_FEATURE.COMPILE in QQQTorchLinear.SUPPORTS) is True
+    assert (KERNEL_FEATURE.COMPILE in QQQLinear.SUPPORTS) is False
+    assert (KERNEL_FEATURE.COMPILE in VPTQLinear.SUPPORTS) is True
 
 
 def test_a_compile_capable_kernel_keeps_the_auto_compile():
     """A real traceable kernel must not be forced eager by the policy (#4984).
 
-    `MacaqLinear` declares `SUPPORTS_COMPILE_LEVEL = CUDAGRAPH`; before #4984 it
-    inherited `SUPPORTS_COMPILE = False`, so `generate(cache_implementation=
+    `MacaqLinear` declares `CONSTRAINTS.compile_level = CUDAGRAPH`; before #4984 it
+    inherited `no KERNEL_FEATURE.COMPILE`, so `generate(cache_implementation=
     "static")` silently added `disable_compile=True` and ran 9x slower.
     """
 
@@ -319,16 +321,19 @@ def test_a_compile_capable_opt_out_must_record_its_reason():
     class _SilentOptOut(BaseQuantLinear):
         """Declares a traceable level but keeps the policy off with no reason."""
 
-        SUPPORTS_COMPILE_LEVEL = COMPILE_LEVEL.CUDAGRAPH
-        SUPPORTS_GRAPH_CAPTURE = True
+        TRAITS = frozenset([])
+        SUPPORTS = frozenset([KERNEL_FEATURE.GRAPH_CAPTURE])
+        from types import SimpleNamespace
+        CONSTRAINTS = SimpleNamespace(compile_level=COMPILE_LEVEL.CUDAGRAPH)
 
         def __init__(self):
             nn.Module.__init__(self)
 
     class _DocumentedOptOut(_SilentOptOut):
-        SUPPORTS_COMPILE_EAGER_REASON = (
-            "measured 1.3-8x slower than eager under a static-cache generate"
-        )
+        TRAITS = frozenset([])
+        SUPPORTS = frozenset([])
+        from types import SimpleNamespace
+        CONSTRAINTS = SimpleNamespace(compile_eager_reason='measured 1.3-8x slower than eager under a static-cache generate')
 
     assert compile_policy_is_justified(_SilentOptOut) is False
     assert _Harness(_SilentOptOut())._kernels_support_compile() is False

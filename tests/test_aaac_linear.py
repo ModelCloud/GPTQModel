@@ -137,13 +137,13 @@ def test_aaac_linear_forward_matches_independent_decode(group_size, selection_gr
 
 def test_aaac_kernel_declarations_and_rules():
     AAACLinear.verify_supports_params()
-    assert AAACLinear.SUPPORTS_BACKENDS == [BACKEND.AAAC_TORCH]
-    assert AAACLinear.SUPPORTS_METHODS == [METHOD.AAAC]
-    assert AAACLinear.SUPPORTS_FORMATS == {FORMAT.AAAC: 100}
-    assert AAACLinear.SUPPORTS_BITS == [4]
-    assert AAACLinear.SUPPORTS_DESC_ACT == [False]
-    assert AAACLinear.SUPPORTS_SYM == [False]
-    assert AAACLinear.SUPPORTS_DEVICES == [DEVICE.CPU, DEVICE.CUDA, DEVICE.ROCM]
+    assert AAACLinear.CONSTRAINTS.backends == (BACKEND.AAAC_TORCH,)
+    assert AAACLinear.CONSTRAINTS.methods == (METHOD.AAAC,)
+    assert AAACLinear.CONSTRAINTS.formats == {FORMAT.AAAC: 100}
+    assert AAACLinear.CONSTRAINTS.bits == (4,)
+    assert AAACLinear.CONSTRAINTS.desc_act == (False,)
+    assert AAACLinear.CONSTRAINTS.sym == (False,)
+    assert AAACLinear.CONSTRAINTS.devices == (DEVICE.CPU, DEVICE.CUDA, DEVICE.ROCM)
     assert AAACLinear.QUANT_TYPE == "aaac"
     assert AAACLinear.PACK_ARGS == ()
     rules16 = AAACLinear.checkpoint_tensor_rules({

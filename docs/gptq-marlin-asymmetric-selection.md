@@ -6,7 +6,7 @@ SPDX-License-Identifier: Apache-2.0 -->
 Asymmetric GPTQ checkpoints (`sym=False`) store a per-group integer zero point
 and dequantize with `w = (q - z) * s`. The Marlin runtime already shipped the
 native integer zero-point kernels (`kU4`/`kU8`), but `MarlinLinear` declared
-`SUPPORTS_SYM = [True]`, so AUTO never offered Marlin for these checkpoints and
+`CONSTRAINTS.sym = [True]`, so AUTO never offered Marlin for these checkpoints and
 fell through to ExLlamaV2 (FP16) or TritonV2 (BF16). This page documents the
 contract that now admits `sym=False`, the load-time zero-point layout, the one
 combination that stays on the fallbacks (activation order), and the measured
@@ -71,7 +71,7 @@ implicit `2 ** (bits - 1)` zero point, and the kernel never reads the table.
 
 | Mechanism | Before | After |
 | --- | --- | --- |
-| Declared symmetry | `SUPPORTS_SYM = [True]` (`marlin.py:100`) | `[True, False]` (`marlin.py:100`) |
+| Declared symmetry | `CONSTRAINTS.sym = [True]` (`marlin.py:100`) | `[True, False]` (`marlin.py:100`) |
 | Scalar type map | `(4, True)`, `(8, True)` only (`marlin.py:139-144`) | adds `(4, False)` / `(8, False)` (`marlin.py:139-144`) |
 | Checkpoint format | `REQUIRES_FORMAT_V2 = False` (`marlin.py:119`) | `True`; v1 `zero - 1` words are converted once (`marlin.py:115-119`) |
 | Constructor guard | none | `NotImplementedError` for `sym=False` + `desc_act` (`marlin.py:172-181`) |
@@ -84,7 +84,7 @@ implicit `2 ** (bits - 1)` zero point, and the kernel never reads the table.
 
 Measured with `select_quant_linear(..., backend=BACKEND.AUTO, multi_select=True)`
 on the sm_89 device profile; the "before" order is reproduced by restoring
-`SUPPORTS_SYM = [True]`.
+`CONSTRAINTS.sym = [True]`.
 
 | Checkpoint (`bits=4`, `group_size=128`, `desc_act=False`) | dtype | Before | After |
 | --- | --- | --- | --- |
@@ -96,7 +96,7 @@ on the sm_89 device profile; the "before" order is reproduced by restoring
 
 | Situation | Before | After |
 | --- | --- | --- |
-| `sym=False` + `desc_act=True` (`group_size > 1`) | Marlin was never a candidate (`SUPPORTS_SYM = [True]`); no explanation tied to the kernel inventory | `_validate` returns `NotImplementedError` mentioning activation order; AUTO logs `per-module selections -> [ExllamaV2Linear=...]`, an explicit `BACKEND.MARLIN` raises |
+| `sym=False` + `desc_act=True` (`group_size > 1`) | Marlin was never a candidate (`CONSTRAINTS.sym = [True]`); no explanation tied to the kernel inventory | `_validate` returns `NotImplementedError` mentioning activation order; AUTO logs `per-module selections -> [ExllamaV2Linear=...]`, an explicit `BACKEND.MARLIN` raises |
 | Non-contiguous checkpoint `g_idx` with `desc_act=False` and `sym=False` | symmetric-only path would flip the layer to act-order and reach a kernel that does not exist | `post_init` raises before rewriting any tensor, so a permuted weight is never decoded with the wrong order |
 | `sym=False` + `group_size=-1` + `desc_act=True` | n/a | accepted: one channelwise group makes `desc_act` a no-op (`marlin.py:168-170`) |
 | Explicit `BACKEND.MARLIN` on a rejected layer | surfaced the symmetric-only validation error | surfaces the actionable activation-order message |

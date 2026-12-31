@@ -16,6 +16,8 @@ from typing import Any, Dict, List, Optional
 import torch
 import torch.nn as nn
 
+from gptqmodel.kernel_capabilities import KERNEL_FEATURE, KERNEL_TRAIT, KernelConstraints
+
 from ...adapter.adapter import Adapter, Lora
 from ...models._const import DEVICE, PLATFORM
 from ...quantization import FORMAT, METHOD
@@ -94,12 +96,9 @@ class VPTQLinear(WeightOnlyQuantLinear):
     # Measured on GB10 (sm_121), torch 2.11.0+cu130: eager, dynamo, aot_eager,
     # inductor and reduce-overhead pass, and an explicit torch.cuda.graph
     # capture succeeds with output matching eager.
-    SUPPORTS_COMPILE_LEVEL = COMPILE_LEVEL.CUDAGRAPH
     # CPU, torch 2.16.0.dev20261021+cpu: eager=True, graph_breaks=0, and
     # dynamo/aot_eager/inductor all pass. CUDA-graph capture is CUDA-only, so
     # the portable CPU forward's ceiling is INDUCTOR.
-    SUPPORTS_COMPILE_LEVEL_BY_DEVICE = {"cpu": COMPILE_LEVEL.INDUCTOR}
-    SUPPORTS_GRAPH_CAPTURE = True
     # Static-cache `generate()` adds one model graph with zero breaks and
     # decodes 3.5-5.0x faster than eager: Qwen2.5-0.5B-Instruct VPTQ, fp16,
     # RTX 4090 (sm_89), torch 2.15.0+cu132, 4 left-padded prompts x 32 greedy
@@ -107,26 +106,35 @@ class VPTQLinear(WeightOnlyQuantLinear):
     # exists on both paths, so the model graph is the delta. AUTO selects this
     # kernel on ROCm (the CUDA kernel cannot run there), so the previous
     # unmeasured opt-out cost every ROCm VPTQ checkpoint by default.
-    SUPPORTS_COMPILE = True
 
-    SUPPORTS_BACKENDS = [BACKEND.VPTQ_TORCH]
-    SUPPORTS_METHODS = [METHOD.VPTQ]
-    SUPPORTS_FORMATS = {FORMAT.VPTQ: 100}
-    SUPPORTS_BITS = [1, 2, 3, 4, 5, 6, 7, 8]
-    SUPPORTS_SHARDS = True
-    SUPPORTS_TRAINING = False
-    SUPPORTS_AUTO_PADDING = True
-    SUPPORTS_IN_FEATURES_DIVISIBLE_BY = [1]
-    SUPPORTS_OUT_FEATURES_DIVISIBLE_BY = [1]
 
-    SUPPORTS_DEVICES = [DEVICE.CPU, DEVICE.CUDA, DEVICE.ROCM, DEVICE.XPU, DEVICE.NPU, DEVICE.MPS]
-    SUPPORTS_PLATFORM = [PLATFORM.ALL]
-    SUPPORTS_PACK_DTYPES = [torch.int32]
-    SUPPORTS_ADAPTERS = [Lora]
 
-    SUPPORTS_DTYPES = [torch.float16, torch.bfloat16, torch.float32]
 
-    REQUIRES_FORMAT_V2 = False
+    TRAITS = frozenset({KERNEL_TRAIT.WEIGHT_ONLY})
+    SUPPORTS = frozenset({
+        KERNEL_FEATURE.SHARDS,
+        KERNEL_FEATURE.SHARDED_LOAD,
+        KERNEL_FEATURE.COMPILE,
+        KERNEL_FEATURE.GRAPH_CAPTURE,
+        KERNEL_FEATURE.AUTO_PADDING,
+        KERNEL_FEATURE.BACKEND_SELECTION,
+        KERNEL_FEATURE.RAW_PACKING,
+    })
+    CONSTRAINTS = KernelConstraints(
+        compile_level=COMPILE_LEVEL.CUDAGRAPH,
+        compile_level_by_device={"cpu": COMPILE_LEVEL.INDUCTOR},
+        backends=(BACKEND.VPTQ_TORCH,),
+        methods=(METHOD.VPTQ,),
+        formats={FORMAT.VPTQ: 100},
+        bits=(1, 2, 3, 4, 5, 6, 7, 8),
+        in_features_divisible_by=(1,),
+        out_features_divisible_by=(1,),
+        devices=(DEVICE.CPU, DEVICE.CUDA, DEVICE.ROCM, DEVICE.XPU, DEVICE.NPU, DEVICE.MPS),
+        platforms=(PLATFORM.ALL,),
+        pack_dtypes=(torch.int32,),
+        adapters=(Lora,),
+        dtypes=(torch.float16, torch.bfloat16, torch.float32),
+    )
 
     QUANT_TYPE = "vptq"
 
@@ -1226,8 +1234,8 @@ class VPTQLinear(WeightOnlyQuantLinear):
         )
         if not ok:
             return ok, err
-        if bits not in cls.SUPPORTS_BITS:
+        if bits not in cls.CONSTRAINTS.bits:
             return False, NotImplementedError(
-                f"{cls} only supports `{cls.SUPPORTS_BITS}` nominal bits: actual bits = `{bits}`"
+                f"{cls} only supports `{cls.CONSTRAINTS.bits}` nominal bits: actual bits = `{bits}`"
             )
         return True, None

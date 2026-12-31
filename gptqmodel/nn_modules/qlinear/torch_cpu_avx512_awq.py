@@ -7,6 +7,8 @@ from typing import Optional, Tuple
 
 import torch
 
+from gptqmodel.kernel_capabilities import KERNEL_FEATURE, KERNEL_TRAIT, KernelConstraints
+
 from ...extension import op as extension_op
 from ...extension import register_fake
 from ...models._const import DEVICE, PLATFORM
@@ -45,9 +47,6 @@ log = setup_logger()
 class TorchCpuAvx512AwqLinear(AwqDecodeRangeMixin, AWQuantLinear):
     """AWQ W4A16 adapter for the shared AVX512-BF16 int4 GEMM."""
 
-    SUPPORTS_BACKENDS = [BACKEND.AWQ_TORCH_CPU_AVX512]
-    SUPPORTS_METHODS = [METHOD.AWQ]
-    SUPPORTS_FORMATS = {FORMAT.GEMM: 120}
 
     # Only transformed checkpoint operands need a snapshot for reload or save.
     _FUSED_TRAIN_STATE_NAMES = ("qweight", "qzeros", "scales")
@@ -55,25 +54,10 @@ class TorchCpuAvx512AwqLinear(AwqDecodeRangeMixin, AWQuantLinear):
     # ``rebuild_avx512_awq_qweight`` (pure Torch), so the checkpoint ``qweight``
     # is rebuilt on save instead of kept resident (#5013).
     _FUSED_TRAIN_STATE_REBUILD = "avx512_awq"
-    SUPPORTS_BITS = [4]
-    SUPPORTS_GROUP_SIZE = [16, 32, 64, 128, 256, 512]
-    SUPPORTS_DESC_ACT = [True, False]
-    SUPPORTS_SYM = [True, False]
-    SUPPORTS_SHARDS = True
     # Training mode uses the dequantized matmul fallback in forward().
-    SUPPORTS_TRAINING = True
-    SUPPORTS_AUTO_PADDING = False
-    SUPPORTS_IN_FEATURES_DIVISIBLE_BY = [2]
-    SUPPORTS_OUT_FEATURES_DIVISIBLE_BY = [32]
-    SUPPORTS_DEVICES = [DEVICE.CPU]
-    SUPPORTS_PLATFORM = [PLATFORM.LINUX]
-    SUPPORTS_PACK_DTYPES = [torch.int32]
-    SUPPORTS_ADAPTERS = TorchAtenLinear.SUPPORTS_ADAPTERS
     # Shared with the BF16-only AVX512-BF16 GPTQ kernel. FP16 AWQ checkpoints
     # use the native ATen FP16 int4pack backend.
-    SUPPORTS_DTYPES = [torch.bfloat16]
 
-    REQUIRES_FORMAT_V2 = False
 
     QUANT_TYPE = "torch_cpu_avx512_awq"
     PACK_ARGS = ()  # its QUANT_TYPE never routed pack_module to pack()
@@ -82,13 +66,33 @@ class TorchCpuAvx512AwqLinear(AwqDecodeRangeMixin, AWQuantLinear):
     # eager=True, graph_breaks=0, dynamo/aot_eager/inductor all reach it. The
     # `_cpu_transform_lock` RLock around the one-time layout rewrite is skipped
     # while tracing. CPU-only, so no CUDA-graph capture applies.
-    SUPPORTS_COMPILE_LEVEL = COMPILE_LEVEL.INDUCTOR
-    SUPPORTS_COMPILE_EAGER_REASON = (
-        "static-cache generate() auto-compile stays off: no CPU win was measured "
-        "for this kernel in this change; the INDUCTOR level is opt-in via "
-        "optimize() (#4984 policy unchanged)."
+    TRAITS = frozenset({KERNEL_TRAIT.GROUPED, KERNEL_TRAIT.PACKED_GROUPED})
+    SUPPORTS = frozenset({
+        KERNEL_FEATURE.SHARDS,
+        KERNEL_FEATURE.SHARDED_LOAD,
+        KERNEL_FEATURE.TRAINING,
+        KERNEL_FEATURE.BACKEND_SELECTION,
+    })
+    CONSTRAINTS = KernelConstraints(
+        backends=(BACKEND.AWQ_TORCH_CPU_AVX512,),
+        methods=(METHOD.AWQ,),
+        formats={FORMAT.GEMM: 120},
+        bits=(4,),
+        group_sizes=(16, 32, 64, 128, 256, 512),
+        desc_act=(True, False),
+        sym=(True, False),
+        in_features_divisible_by=(2,),
+        out_features_divisible_by=(32,),
+        devices=(DEVICE.CPU,),
+        platforms=(PLATFORM.LINUX,),
+        pack_dtypes=(torch.int32,),
+        adapters=TorchAtenLinear.CONSTRAINTS.adapters,
+        dtypes=(torch.bfloat16,),
+        compile_level=COMPILE_LEVEL.INDUCTOR,
+        compile_eager_reason="static-cache generate() auto-compile stays off: no CPU win was measured "
+            "for this kernel in this change; the INDUCTOR level is opt-in via "
+            "optimize() (#4984 policy unchanged).",
     )
-    SUPPORTS_GRAPH_CAPTURE = False
 
     gemm_int4_qzero_group_scaled_cpu_kernel = None
     pack_awq_int4_kernel = None

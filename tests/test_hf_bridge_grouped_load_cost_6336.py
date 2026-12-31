@@ -44,7 +44,8 @@ def marlin_auto(monkeypatch):
     stubbed so the selection logic is testable without CUDA.
     """
 
-    monkeypatch.setattr(MarlinLinear, "SUPPORTS_DEVICES", [DEVICE.ALL], raising=False)
+    from dataclasses import replace
+    monkeypatch.setattr(MarlinLinear, "CONSTRAINTS", replace(MarlinLinear.CONSTRAINTS, devices=[DEVICE.ALL]))
     monkeypatch.setattr(
         MarlinLinear, "cached_validate_once", classmethod(lambda cls: (True, None))
     )
@@ -151,16 +152,15 @@ def test_dispatcher_respects_out_features_divisibility(monkeypatch, marlin_auto,
     """The AUTO kernel's declared width contract must route a layer away.
 
     ``PackedGroupedQuantLinear.validate`` enforces
-    ``SUPPORTS_OUT_FEATURES_DIVISIBLE_BY`` (the CPU AVX512 kernel requires a
+    ``CONSTRAINTS.out_features_divisible_by`` (the CPU AVX512 kernel requires a
     32-aligned ``out_features``) as well as the partial-group rule. A
     shape-blind bridge selection cannot check it, so the per-layer dispatcher
     must: otherwise a model with an intermediate width of 1744 crashes during
     layer replacement instead of using the portable Torch kernel.
     """
 
-    monkeypatch.setattr(
-        MarlinLinear, "SUPPORTS_OUT_FEATURES_DIVISIBLE_BY", [32], raising=False
-    )
+    from dataclasses import replace
+    monkeypatch.setattr(MarlinLinear, "CONSTRAINTS", replace(MarlinLinear.CONSTRAINTS, out_features_divisible_by=[32]))
     selected = _select(bridge)
 
     assert selected.kernel_for_width(128, 896) is MarlinLinear
@@ -175,9 +175,8 @@ def test_dispatcher_respects_out_features_divisibility(monkeypatch, marlin_auto,
 def test_dispatcher_reads_out_features_positionally(marlin_auto, monkeypatch, bridge):
     """Optimum constructs the class with every argument positional."""
 
-    monkeypatch.setattr(
-        MarlinLinear, "SUPPORTS_OUT_FEATURES_DIVISIBLE_BY", [32], raising=False
-    )
+    from dataclasses import replace
+    monkeypatch.setattr(MarlinLinear, "CONSTRAINTS", replace(MarlinLinear.CONSTRAINTS, out_features_divisible_by=[32]))
     selected = _select(bridge)
 
     assert type(selected(4, 128, False, True, 128, 896, False)) is MarlinLinear

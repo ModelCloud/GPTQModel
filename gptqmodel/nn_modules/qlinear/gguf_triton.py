@@ -9,6 +9,8 @@ from typing import Any, Callable, Optional, Tuple
 
 import torch
 
+from gptqmodel.kernel_capabilities import KERNEL_FEATURE, KERNEL_TRAIT, KernelConstraints
+
 from ...adapter.adapter import Adapter, Lora
 from ...models._const import DEVICE, PLATFORM
 from ...quantization import FORMAT, METHOD
@@ -1951,17 +1953,10 @@ class GGUFTritonKernel(GGUFTorchLinear):
     # Measured on GB10 (sm_121), torch 2.11.0+cu130: eager runs and an explicit
     # torch.cuda.graph capture succeeds, but dynamo breaks on
     # `tensor.is_inference()` plus the raw Triton launches: EAGER only.
-    SUPPORTS_COMPILE_LEVEL = COMPILE_LEVEL.EAGER
-    SUPPORTS_GRAPH_CAPTURE = True
 
-    SUPPORTS_BACKENDS = [BACKEND.GGUF_TRITON]
-    SUPPORTS_METHODS = [METHOD.GGUF]
-    SUPPORTS_FORMATS = {FORMAT.GGUF: 45}
-    SUPPORTS_BITS = [1, 4, 5, 6]
     # The fused Triton kernels only implement these ggml tensor layouts. The
     # bit width is not enough to identify one (Q4_0 and Q4_K are both 4-bit),
     # so AUTO selection must consult the resolved qtype.
-    SUPPORTS_GGUF_QTYPES = frozenset({"Q1_0", "Q1_0_g128", "Q4_K", "Q5_K", "Q6_K"})
 
     #: GGUF tensor types whose fused Triton forward is safe under an explicit
     #: ``torch.cuda.CUDAGraph`` capture (#5591). The fused kernels are pure
@@ -1974,24 +1969,38 @@ class GGUFTritonKernel(GGUFTorchLinear):
     #: replay and a changed-input replay are bitwise identical to eager for all
     #: five layouts, including the Q6_K wide-scale path.
     GRAPH_CAPTURE_QTYPES = frozenset({"Q1_0", "Q1_0_g128", "Q4_K", "Q5_K", "Q6_K"})
-    SUPPORTS_SHARDS = True
-    SUPPORTS_TRAINING = False
-    SUPPORTS_AUTO_PADDING = True
-    SUPPORTS_IN_FEATURES_DIVISIBLE_BY = [1]
-    SUPPORTS_OUT_FEATURES_DIVISIBLE_BY = [1]
     # ROCm is supported: the fused kernels use only tl.load/tl.dot and every
     # NVIDIA capability specialization below is already skipped there (see
     # ``_cuda_device_capability``, which returns None on ROCm), so ROCm runs the
     # generic launch configs.  Measured 5-13x faster than GGUF_TORCH on gfx1201
     # at both decode and prefill, so AUTO selects this kernel on ROCm; see
     # docs/rocm-rdna4.md for the numbers.
-    SUPPORTS_DEVICES = [DEVICE.CUDA, DEVICE.ROCM]
-    SUPPORTS_PLATFORM = [PLATFORM.LINUX, PLATFORM.WIN32]
-    SUPPORTS_PACK_DTYPES = [torch.int8, torch.int16, torch.int32]
-    SUPPORTS_ADAPTERS = [Lora]
-    SUPPORTS_DTYPES = [torch.float16, torch.bfloat16, torch.float32]
 
-    REQUIRES_FORMAT_V2 = False
+    TRAITS = frozenset({KERNEL_TRAIT.WEIGHT_ONLY})
+    SUPPORTS = frozenset({
+        KERNEL_FEATURE.SHARDS,
+        KERNEL_FEATURE.SHARDED_LOAD,
+        KERNEL_FEATURE.GRAPH_CAPTURE,
+        KERNEL_FEATURE.AUTO_PADDING,
+        KERNEL_FEATURE.BACKEND_SELECTION,
+        KERNEL_FEATURE.RAW_PACKING,
+    })
+    CONSTRAINTS = KernelConstraints(
+        compile_level=COMPILE_LEVEL.EAGER,
+        backends=(BACKEND.GGUF_TRITON,),
+        methods=(METHOD.GGUF,),
+        formats={FORMAT.GGUF: 45},
+        bits=(1, 4, 5, 6),
+        gguf_qtypes=("Q1_0", "Q1_0_g128", "Q4_K", "Q5_K", "Q6_K"),
+        in_features_divisible_by=(1,),
+        out_features_divisible_by=(1,),
+        devices=(DEVICE.CUDA, DEVICE.ROCM),
+        platforms=(PLATFORM.LINUX, PLATFORM.WIN32),
+        pack_dtypes=(torch.int8, torch.int16, torch.int32),
+        adapters=(Lora,),
+        dtypes=(torch.float16, torch.bfloat16, torch.float32),
+        compile_eager_reason=GGUFTorchLinear.CONSTRAINTS.compile_eager_reason,
+    )
     AUTOTUNE = False
 
     QUANT_TYPE = "gguf"
@@ -2024,7 +2033,7 @@ class GGUFTritonKernel(GGUFTorchLinear):
             register_buffers=register_buffers,
             **kwargs,
         )
-        if self.gguf_tensor_qtype not in self.SUPPORTS_GGUF_QTYPES:
+        if self.gguf_tensor_qtype not in self.CONSTRAINTS.gguf_qtypes:
             raise NotImplementedError(
                 f"{self.__class__.__name__} only supports fused GGUF Triton formats "
                 f"(Q1_0, Q4_K, Q5_K, Q6_K). Actual GGUF qtype: {self.gguf_tensor_qtype}. "
@@ -2034,7 +2043,7 @@ class GGUFTritonKernel(GGUFTorchLinear):
 
     @classmethod
     def supports_gguf_qtype(cls, bits) -> bool:
-        return gguf_tensor_qtype(bits) in cls.SUPPORTS_GGUF_QTYPES
+        return gguf_tensor_qtype(bits) in cls.CONSTRAINTS.gguf_qtypes
 
     @classmethod
     def validate_once(cls) -> Tuple[bool, Optional[Exception]]:

@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 
-"""``SUPPORTS_COMPILE`` must mean trace-clean *and* measured faster (#4739).
+"""``KERNEL_FEATURE.COMPILE`` must mean trace-clean *and* measured faster (#4739).
 
 #4727 (the #4669 fix) opted `AwqTorchLinear` in and left `TorchFP8Linear` out.
 The FP8 half was wrong on every architecture: `TorchFP8Linear.forward` branches

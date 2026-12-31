@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Native QQQ W4A8 BF16 output epilogue.
 
-``QQQLinear.SUPPORTS_DTYPES`` used to be FP16-only, so a BF16 model either fell
+``QQQLinear.CONSTRAINTS.dtypes`` used to be FP16-only, so a BF16 model either fell
 back to the portable ``QQQTorchLinear`` (AUTO) or raised in the first forward
 (explicit ``BACKEND.QQQ``). The native kernel now writes the activation dtype:
 the same INT32 reduction and FP32 scales feed either a FP16 or a BF16 output

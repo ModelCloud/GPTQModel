@@ -118,6 +118,8 @@ def _assert_plain_cpu_model(model):
 
 def _stub_looper(looper_cls, qmodel):
     looper = object.__new__(looper_cls)
+    from threading import Event
+    looper._loop_stop_event = Event()
     looper.gptq_model = qmodel
     looper._offloaded_base_modules = []
     looper._loop_impl = lambda **_kwargs: "finished"
@@ -220,7 +222,8 @@ class _SwitchedKernel(TorchLinear):
     # ``BaseQuantLinear`` subclass, so without the opt-out this stand-in becomes a
     # second selectable ``BACKEND.GPTQ_TORCH`` kernel and later selection calls
     # raise "Multiple kernels matched".
-    SUPPORTS_BACKEND_SELECTION = False
+    TRAITS = frozenset([])
+    SUPPORTS = frozenset([])
 
     def forward(self, x):
         return torch.full((*x.shape[:-1], self.out_features), 7.0, dtype=x.dtype)

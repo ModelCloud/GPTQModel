@@ -8,7 +8,10 @@ from gptqmodel.quantization import FORMAT, METHOD, QuantizeConfig
 
 def test_explicit_awq_backend_coerces_unsupported_bfloat16(monkeypatch):
     class FakeAwqKernel:
-        SUPPORTS_DTYPES = [torch.float16]
+        TRAITS = frozenset([])
+        SUPPORTS = frozenset([])
+        from types import SimpleNamespace
+        CONSTRAINTS = SimpleNamespace(dtypes=[torch.float16])
         __name__ = "FakeAwqKernel"
 
     monkeypatch.setattr(
@@ -58,7 +61,10 @@ def test_sglang_awq_backend_keeps_requested_bfloat16():
 
 def test_explicit_awq_backend_keeps_supported_bfloat16(monkeypatch):
     class FakeAwqKernel:
-        SUPPORTS_DTYPES = [torch.float16, torch.bfloat16]
+        TRAITS = frozenset([])
+        SUPPORTS = frozenset([])
+        from types import SimpleNamespace
+        CONSTRAINTS = SimpleNamespace(dtypes=[torch.float16, torch.bfloat16])
         __name__ = "FakeAwqKernel"
 
     monkeypatch.setattr(

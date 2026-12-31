@@ -47,7 +47,8 @@ def _reject(monkeypatch, reason):
     def reject(cls, device):
         raise NotImplementedError(reason)
 
-    monkeypatch.setattr(MacheteLinear, "SUPPORTS_PLATFORM", [PLATFORM.ALL])
+    from dataclasses import replace
+    monkeypatch.setattr(MacheteLinear, "CONSTRAINTS", replace(MacheteLinear.CONSTRAINTS, platforms=[PLATFORM.ALL]))
     # ``validate()`` consults ``cached_validate_once()`` first, and that calls
     # ``validate_once()`` - not ``validate_device``.  On a host without the
     # extension (or on ROCm) the once-gate returns its own error before the
@@ -88,7 +89,8 @@ def test_device_family_reason_is_not_repeated(monkeypatch):
     the outer message alone avoids:
     `does not support device: cpu (only supports ... actual device = cpu)`.
     """
-    monkeypatch.setattr(MacheteLinear, "SUPPORTS_PLATFORM", [PLATFORM.ALL])
+    from dataclasses import replace
+    monkeypatch.setattr(MacheteLinear, "CONSTRAINTS", replace(MacheteLinear.CONSTRAINTS, platforms=[PLATFORM.ALL]))
     monkeypatch.setattr(
         MacheteLinear,
         "validate_device",
@@ -113,8 +115,10 @@ def test_rocm_rejection_reason_survives(monkeypatch):
     ``DEVICE.ROCM`` and the CUDA-only family declaration rejects before
     ``MacheteLinear.validate_device`` can raise its own reason.
     """
-    monkeypatch.setattr(MacheteLinear, "SUPPORTS_PLATFORM", [PLATFORM.ALL])
-    monkeypatch.setattr(MacheteLinear, "SUPPORTS_DEVICES", [DEVICE.CUDA, DEVICE.ROCM])
+    from dataclasses import replace
+    monkeypatch.setattr(MacheteLinear, "CONSTRAINTS", replace(MacheteLinear.CONSTRAINTS, platforms=[PLATFORM.ALL]))
+    from dataclasses import replace
+    monkeypatch.setattr(MacheteLinear, "CONSTRAINTS", replace(MacheteLinear.CONSTRAINTS, devices=[DEVICE.CUDA, DEVICE.ROCM]))
     # ``MacheteLinear.validate()`` asks ``cached_validate_once()`` first, which
     # on a HIP host already rejects with MACHETE_ROCM_UNSUPPORTED.  This test
     # covers the device-check message, so skip the cached once-gate and let the

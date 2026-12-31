@@ -92,10 +92,10 @@ def test_awq_gemv_cpu_insession_kernel_is_the_documented_fallback():
     selected = select_in_session_quant_linear(qcfg, torch.device("cpu"))
 
     assert selected is AwqGEMVTorchLinear
-    assert DEVICE.CPU in selected.SUPPORTS_DEVICES
+    assert DEVICE.CPU in selected.CONSTRAINTS.devices
     # Explicit-only: accelerator AUTO order must not change (native CUDA GEMV
     # stays first there, and ROCm keeps its actionable refusal).
-    assert selected.SUPPORTS_FORMATS[FORMAT.GEMV] == 0
+    assert selected.CONSTRAINTS.formats[FORMAT.GEMV] == 0
 
 
 def test_rehome_switches_native_gemv_module_to_cpu_reader():
@@ -325,10 +325,10 @@ def test_awq_gemv_fast_portable_reader_is_the_documented_fallback(fmt, native_cl
     selected = select_in_session_quant_linear(qcfg, torch.device("cpu"))
 
     assert selected is torch_cls
-    assert DEVICE.CPU in selected.SUPPORTS_DEVICES
+    assert DEVICE.CPU in selected.CONSTRAINTS.devices
     # Explicit-only: AUTO order must not change.
-    assert selected.SUPPORTS_FORMATS == {fmt: 0}
-    assert DEVICE.CPU not in native_cls.SUPPORTS_DEVICES
+    assert selected.CONSTRAINTS.formats == {fmt: 0}
+    assert DEVICE.CPU not in native_cls.CONSTRAINTS.devices
 
 
 @pytest.mark.parametrize("fmt, native_cls, torch_cls", GEMV_FAST_FAMILY)
@@ -342,9 +342,9 @@ def test_awq_gemv_fast_portable_reader_serves_a_rocm_target(fmt, native_cls, tor
     selected = select_in_session_quant_linear(qcfg, DEVICE.ROCM)
 
     assert selected is torch_cls
-    assert DEVICE.ROCM in selected.SUPPORTS_DEVICES
-    assert selected.SUPPORTS_FORMATS == {fmt: 0}
-    assert DEVICE.ROCM not in native_cls.SUPPORTS_DEVICES
+    assert DEVICE.ROCM in selected.CONSTRAINTS.devices
+    assert selected.CONSTRAINTS.formats == {fmt: 0}
+    assert DEVICE.ROCM not in native_cls.CONSTRAINTS.devices
 
 
 @pytest.mark.parametrize("fmt, native_cls, torch_cls", GEMV_FAST_FAMILY)

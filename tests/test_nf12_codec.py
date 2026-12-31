@@ -602,7 +602,7 @@ def test_nf12_cpu_recomputes_nonfinite_reduction_before_final_rounding(activatio
 def test_linear_fallback_keeps_float64_activation_precision(device, monkeypatch):
     """A float64 activation must not have its product rounded down to float32.
 
-    `float64` is outside `SUPPORTS_DTYPES`, but a caller that already holds
+    `float64` is outside `CONSTRAINTS.dtypes`, but a caller that already holds
     float64 activations expects the fallback to stay in float64. The lossless
     predicate therefore admits float64 so the decoded weight is not narrowed to
     float32 before the product.

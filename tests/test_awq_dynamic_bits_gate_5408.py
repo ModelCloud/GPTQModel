@@ -12,6 +12,7 @@ candidate against every dynamic width and raised before calibration (#5408).
 
 import pytest
 
+from gptqmodel.kernel_capabilities import KERNEL_FEATURE
 from gptqmodel.quantization import FORMAT, METHOD
 from gptqmodel.utils import importer
 from gptqmodel.utils.backend import BACKEND
@@ -21,9 +22,10 @@ from gptqmodel.utils.importer import select_quant_linear
 class _GemmKernel:
     """Stand-in for ``AwqGEMMLinear``: 4-bit only, but packable."""
 
-    SUPPORTS_BITS = [4]
-    SUPPORTS_SHARDS = True
-    SUPPORTS_SHARDED_LOAD = True
+    TRAITS = frozenset([])
+    SUPPORTS = frozenset([KERNEL_FEATURE.SHARDS, KERNEL_FEATURE.SHARDED_LOAD, KERNEL_FEATURE.RAW_PACKING])
+    from types import SimpleNamespace
+    CONSTRAINTS = SimpleNamespace(bits=[4])
 
     calls = []
 
@@ -44,9 +46,10 @@ class _GemmKernel:
 class _PortableKernel:
     """Stand-in for ``AwqTorchLinear``: 2-8 bits."""
 
-    SUPPORTS_BITS = [2, 3, 4, 5, 6, 7, 8]
-    SUPPORTS_SHARDS = True
-    SUPPORTS_SHARDED_LOAD = True
+    TRAITS = frozenset([])
+    SUPPORTS = frozenset([KERNEL_FEATURE.SHARDS, KERNEL_FEATURE.SHARDED_LOAD, KERNEL_FEATURE.RAW_PACKING])
+    from types import SimpleNamespace
+    CONSTRAINTS = SimpleNamespace(bits=[2, 3, 4, 5, 6, 7, 8])
 
     calls = []
 

@@ -10,6 +10,7 @@ from typing import Optional, Union
 import torch
 from torch import nn
 
+from gptqmodel.kernel_capabilities import KERNEL_FEATURE, KERNEL_TRAIT, KernelConstraints
 from gptqmodel_torch.awq import AWQ_ORDER, AWQ_REVERSE_ORDER, awq_affine_codes
 
 from ...adapter.adapter import Adapter, Lora
@@ -170,25 +171,8 @@ def _pack_awq_weight_direct(qweight: torch.Tensor, bits: int) -> torch.Tensor:
 
 
 class AWQBitBlasKernel(BitblasBaseQuantLinear):
-    SUPPORTS_BACKENDS = [BACKEND.AWQ_BITBLAS]
-    SUPPORTS_METHODS = [METHOD.AWQ]
-    SUPPORTS_FORMATS = {FORMAT.GEMM: 0, FORMAT.BITBLAS: 30}
-    SUPPORTS_BITS = [4]
-    SUPPORTS_GROUP_SIZE = [-1, 32, 64, 128]
-    SUPPORTS_DESC_ACT = [False, True]
-    SUPPORTS_SYM = [False, True]
-    SUPPORTS_SHARDS = True
-    SUPPORTS_TRAINING = False
-    SUPPORTS_AUTO_PADDING = False
-    SUPPORTS_IN_FEATURES_DIVISIBLE_BY = [16]
-    SUPPORTS_OUT_FEATURES_DIVISIBLE_BY = [16]
 
-    SUPPORTS_DEVICES = [DEVICE.CUDA]
-    SUPPORTS_PLATFORM = [PLATFORM.LINUX, PLATFORM.WIN32]
-    SUPPORTS_PACK_DTYPES = [torch.int32]
-    SUPPORTS_ADAPTERS = [Lora]
 
-    SUPPORTS_DTYPES = [torch.float16, torch.bfloat16]
 
     QUANT_TYPE = "awq_bitblas"
     PACK_ARGS = ("scales", "zeros", "g_idx")
@@ -196,8 +180,30 @@ class AWQBitBlasKernel(BitblasBaseQuantLinear):
     # bitblas is not installed here. The inherited BitBLAS forward reads
     # `data_ptr()` on the host (so no CUDA-graph capture) and dispatches a
     # generated matmul without a fake/meta kernel, so dynamo breaks.
-    SUPPORTS_COMPILE_LEVEL = COMPILE_LEVEL.EAGER
-    SUPPORTS_GRAPH_CAPTURE = False
+    TRAITS = frozenset({KERNEL_TRAIT.GROUPED})
+    SUPPORTS = frozenset({
+        KERNEL_FEATURE.SHARDS,
+        KERNEL_FEATURE.SHARDED_LOAD,
+        KERNEL_FEATURE.BACKEND_SELECTION,
+        KERNEL_FEATURE.RAW_PACKING,
+    })
+    CONSTRAINTS = KernelConstraints(
+        backends=(BACKEND.AWQ_BITBLAS,),
+        methods=(METHOD.AWQ,),
+        formats={FORMAT.GEMM: 0, FORMAT.BITBLAS: 30},
+        bits=(4,),
+        group_sizes=(-1, 32, 64, 128),
+        desc_act=(False, True),
+        sym=(False, True),
+        in_features_divisible_by=(16,),
+        out_features_divisible_by=(16,),
+        devices=(DEVICE.CUDA,),
+        platforms=(PLATFORM.LINUX, PLATFORM.WIN32),
+        pack_dtypes=(torch.int32,),
+        adapters=(Lora,),
+        dtypes=(torch.float16, torch.bfloat16),
+        compile_level=COMPILE_LEVEL.EAGER,
+    )
 
     def __init__(
         self,

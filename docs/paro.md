@@ -400,7 +400,7 @@ packs one scale row per input channel, which the kernel turns into
 | Mechanism | Previous behavior | New behavior |
 | --- | --- | --- |
 | CUDA dispatch | Called the native GEMM for every CUDA tensor | Gated on the native validator's shape and device contract |
-| `group_size=16` (advertised by `SUPPORTS_GROUP_SIZE`) | `RuntimeError: Group size should be a multiple of 32` | Dense fallback |
+| `group_size=16` (advertised by `CONSTRAINTS.group_sizes`) | `RuntimeError: Group size should be a multiple of 32` | Dense fallback |
 | Narrow output width, e.g. 8 | `RuntimeError: OC is not multiple of cta_N = 64` | Dense fallback |
 | ROCm | `RuntimeError: The native AWQ JIT extension is CUDA-only and cannot be built by hipcc` | Portable path |
 | FP16/BF16 activation beside the reconstructed FP32 grid | `RuntimeError: input dtypes must be the same` | Operands promoted to FP32, one cast at the end |
@@ -725,7 +725,7 @@ selection-time check and the constructor read the same module constant
 ```mermaid
 flowchart TD
     A["ParoLinear.validate()<br/>inherited BaseQuantLinear._validate"] --> B["BaseQuantLinear._validate_shape_constraints()"]
-    B --> C{"out_features divisible by SUPPORTS_OUT_FEATURES_DIVISIBLE_BY, which is [8]?"}
+    B --> C{"out_features divisible by CONSTRAINTS.out_features_divisible_by, which is [8]?"}
     C -- "No, for example 9" --> R1["False + NotImplementedError<br/>must be divisible by [8]"]
     C -- "Yes" --> D["ParoLinear.__init__"]
     D --> E{"out_features % PARO_OUT_FEATURES_ALIGN == 0?"}
@@ -739,7 +739,7 @@ flowchart TD
     class R1,R2,R3 blocked
 ```
 
-`SUPPORTS_OUT_FEATURES_DIVISIBLE_BY` and the constructor guard both read the
+`CONSTRAINTS.out_features_divisible_by` and the constructor guard both read the
 single module constant `PARO_OUT_FEATURES_ALIGN`, so the declaration the
 backend selector consumes, the constructor, and `pack_awq` cannot drift apart.
 `ParoMlxQuantLinear` already declared `[8]` for the same layout; this change
@@ -749,13 +749,13 @@ makes the CUDA/CPU class agree with it.
 
 | Mechanism | Previous behavior | New behavior |
 | --- | --- | --- |
-| Declaration consumed by selection | `SUPPORTS_OUT_FEATURES_DIVISIBLE_BY = [1]` at `gptqmodel/nn_modules/qlinear/paro.py:104` (pre-fix) | `[PARO_OUT_FEATURES_ALIGN]` = `[8]` at `paro.py:117` |
+| Declaration consumed by selection | `CONSTRAINTS.out_features_divisible_by = [1]` at `gptqmodel/nn_modules/qlinear/paro.py:104` (pre-fix) | `[PARO_OUT_FEATURES_ALIGN]` = `[8]` at `paro.py:117` |
 | Selection-time validation | `BaseQuantLinear._validate_shape_constraints` at `gptqmodel/nn_modules/qlinear/__init__.py:731-733` computed `out_features % 1`, so 9 passed | The same code computes `out_features % 8`, so 9 fails with `NotImplementedError` |
 | Direct construction | `ParoLinear.__init__` (`paro.py:115-138` pre-fix) had no width check; 9 failed at `AwqTorchLinear.pack` (`torch_awq.py:141`) | `ParoLinear.__init__` raises `ValueError` at `paro.py:155-161`, before `super().__init__` |
-| Auto-padding | `SUPPORTS_AUTO_PADDING = False` at `paro.py:102` (pre-fix), so selection never padded | Unchanged `False` at `paro.py:110`; no unpad exists, so the width is constrained |
+| Auto-padding | `no KERNEL_FEATURE.AUTO_PADDING` at `paro.py:102` (pre-fix), so selection never padded | Unchanged `False` at `paro.py:110`; no unpad exists, so the width is constrained |
 | `pack_awq` on an unaligned width | `ValueError: INT4 AWQ packing requires ... divisible by 8` at `packing_utils.py:42-43` | Unchanged; now defense in depth, unreachable through the public path |
 
-This is fail-closed rather than padded: `SUPPORTS_AUTO_PADDING` is `False` and
+This is fail-closed rather than padded: `KERNEL_FEATURE.AUTO_PADDING` is `False` and
 no unpad step exists in any Paro forward, so padding the output width would
 require changing packing and all four inference paths together. Declaring the
 real alignment keeps every accepted width round-trippable.

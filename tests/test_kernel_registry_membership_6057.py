@@ -59,7 +59,7 @@ from gptqmodel.nn_modules.qlinear.torch import TorchLinear
 
 
 class Probe(TorchLinear):
-    SUPPORTS_FORMATS = TorchLinear.SUPPORTS_FORMATS
+    CONSTRAINTS = TorchLinear.CONSTRAINTS
 """
 
 
@@ -151,13 +151,13 @@ from tests.kernels.registration import external_torch_kernel
 
 
 declarations = dict(
-    SUPPORTS_BACKENDS=[BACKEND.GPTQ_TORCH_ATEN],
-    SUPPORTS_METHODS=[METHOD.GPTQ],
-    SUPPORTS_FORMATS={FORMAT.GPTQ_P: 5},
+    backends=[BACKEND.GPTQ_TORCH_ATEN],
+    methods=[METHOD.GPTQ],
+    formats={FORMAT.GPTQ_P: 5},
 )
 FirstExternal = external_torch_kernel("FirstExternal", **declarations)
 SecondExternal = external_torch_kernel("SecondExternal", **declarations)
-ShippedClone = external_torch_kernel("ShippedClone", SUPPORTS_FORMATS={FORMAT.GPTQ: 5})
+ShippedClone = external_torch_kernel("ShippedClone", formats={FORMAT.GPTQ: 5})
 """
 
 

@@ -107,7 +107,7 @@ class QQQProcessor(SharedInputCaptureProcessor):
         if not QQQLinear.supports_dtype(dtype):
             if requested_backend == BACKEND.QQQ:
                 raise NotImplementedError(
-                    f"QQQ (BACKEND.QQQ) only supports `{QQQLinear.SUPPORTS_DTYPES}` "
+                    f"QQQ (BACKEND.QQQ) only supports `{QQQLinear.CONSTRAINTS.dtypes}` "
                     f"activations; the model dtype is `{dtype}`. Use "
                     "BACKEND.QQQ_TORCH for FP32 activations."
                 )

@@ -9,6 +9,8 @@ from typing import Optional, Tuple
 
 import torch
 
+from gptqmodel.kernel_capabilities import KERNEL_FEATURE, KERNEL_TRAIT, KernelConstraints
+
 from ...models._const import DEVICE
 from ...quantization import FORMAT, METHOD
 from ...utils.arch import cuda_capability
@@ -72,38 +74,42 @@ class VPTQCudaLinear(VPTQLinear):
     # Measured on sm_80 (A100-class, torch 2.15.0.dev20260928+cu130): eager and an explicit
     # ``torch.cuda.graph`` capture both run with matching output. Dynamo stops
     # at EAGER on the lazy ``import_module`` in the op loader.
-    SUPPORTS_COMPILE_LEVEL = COMPILE_LEVEL.EAGER
-    SUPPORTS_GRAPH_CAPTURE = True
     # The portable sibling opts in (#5102), but the fused CUDA kernel does not:
     # Qwen2.5-0.5B-Instruct VPTQ, fp16, RTX 4090 (sm_89), torch 2.15.0+cu132,
     # 4 prompts x 32 greedy tokens: static-cache generate recompiles to 23
     # graphs with 33 breaks (28 on the lazy op-loader ``import_module``, 5 on
     # custom ops without fake tensors) and decodes 1.69 s vs 0.60 s eager.
     # AUTO selects this kernel on CUDA, so it keeps the #4669 policy off.
-    SUPPORTS_COMPILE = False
-    SUPPORTS_COMPILE_EAGER_REASON = (
-        "static-cache generate recompiles the lazy op loader per step "
-        "(23 graphs, 33 breaks) and decodes 1.7x slower than eager (#5102)"
-    )
 
-    SUPPORTS_BACKENDS = [BACKEND.VPTQ_CUDA]
-    SUPPORTS_METHODS = [METHOD.VPTQ]
     # Rank above the portable Torch kernel (100) so AUTO loads a VPTQ
     # checkpoint on the fused native kernel instead of the reference
     # implementation. ``validate_once`` rejects ROCm and a host where the
     # extension cannot run, so AUTO still falls back to ``VPTQLinear`` there.
-    SUPPORTS_FORMATS = {FORMAT.VPTQ: 110}
-    SUPPORTS_BITS = VPTQLinear.SUPPORTS_BITS
-    SUPPORTS_SHARDS = VPTQLinear.SUPPORTS_SHARDS
-    SUPPORTS_TRAINING = VPTQLinear.SUPPORTS_TRAINING
-    SUPPORTS_AUTO_PADDING = VPTQLinear.SUPPORTS_AUTO_PADDING
-    SUPPORTS_IN_FEATURES_DIVISIBLE_BY = VPTQLinear.SUPPORTS_IN_FEATURES_DIVISIBLE_BY
-    SUPPORTS_OUT_FEATURES_DIVISIBLE_BY = VPTQLinear.SUPPORTS_OUT_FEATURES_DIVISIBLE_BY
-    SUPPORTS_PACK_DTYPES = VPTQLinear.SUPPORTS_PACK_DTYPES
-    SUPPORTS_ADAPTERS = VPTQLinear.SUPPORTS_ADAPTERS
-    SUPPORTS_DEVICES = [DEVICE.CUDA]
-    SUPPORTS_PLATFORM = VPTQLinear.SUPPORTS_PLATFORM
-    SUPPORTS_DTYPES = VPTQLinear.SUPPORTS_DTYPES
+    TRAITS = frozenset({KERNEL_TRAIT.WEIGHT_ONLY})
+    SUPPORTS = frozenset({
+        KERNEL_FEATURE.SHARDS,
+        KERNEL_FEATURE.SHARDED_LOAD,
+        KERNEL_FEATURE.GRAPH_CAPTURE,
+        KERNEL_FEATURE.AUTO_PADDING,
+        KERNEL_FEATURE.BACKEND_SELECTION,
+        KERNEL_FEATURE.RAW_PACKING,
+    })
+    CONSTRAINTS = KernelConstraints(
+        compile_level=COMPILE_LEVEL.EAGER,
+        compile_eager_reason="static-cache generate recompiles the lazy op loader per step "
+            "(23 graphs, 33 breaks) and decodes 1.7x slower than eager (#5102)",
+        backends=(BACKEND.VPTQ_CUDA,),
+        methods=(METHOD.VPTQ,),
+        formats={FORMAT.VPTQ: 110},
+        bits=VPTQLinear.CONSTRAINTS.bits,
+        in_features_divisible_by=VPTQLinear.CONSTRAINTS.in_features_divisible_by,
+        out_features_divisible_by=VPTQLinear.CONSTRAINTS.out_features_divisible_by,
+        pack_dtypes=VPTQLinear.CONSTRAINTS.pack_dtypes,
+        adapters=VPTQLinear.CONSTRAINTS.adapters,
+        devices=(DEVICE.CUDA,),
+        platforms=VPTQLinear.CONSTRAINTS.platforms,
+        dtypes=VPTQLinear.CONSTRAINTS.dtypes,
+    )
     QUANT_TYPE = "vptq_cuda"
 
     @classmethod

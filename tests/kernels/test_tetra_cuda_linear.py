@@ -244,11 +244,11 @@ def test_fused_forward_retains_no_dense_weight():
 
 
 def test_declares_explicit_device_families():
-    assert TetraCudaLinear.SUPPORTS_DEVICES == [DEVICE.CUDA]
-    assert DEVICE.CPU not in TetraCudaLinear.SUPPORTS_DEVICES
-    assert TetraCudaLinear.SUPPORTS_METHODS == [METHOD.TETRA]
-    assert TetraCudaLinear.SUPPORTS_FORMATS == {FORMAT.TETRA: 0}
-    assert TetraCudaLinear.SUPPORTS_BITS == [2]
+    assert TetraCudaLinear.CONSTRAINTS.devices == (DEVICE.CUDA,)
+    assert DEVICE.CPU not in TetraCudaLinear.CONSTRAINTS.devices
+    assert TetraCudaLinear.CONSTRAINTS.methods == (METHOD.TETRA,)
+    assert TetraCudaLinear.CONSTRAINTS.formats == {FORMAT.TETRA: 0}
+    assert TetraCudaLinear.CONSTRAINTS.bits == (2,)
 
 
 def test_fused_shape_checks_row_and_chunk_mix_tiles():

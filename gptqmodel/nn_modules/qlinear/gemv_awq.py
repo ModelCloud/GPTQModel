@@ -8,6 +8,7 @@ from typing import Optional, Tuple
 import torch
 from torch import nn
 
+from gptqmodel.kernel_capabilities import KERNEL_FEATURE, KERNEL_TRAIT, KernelConstraints
 from gptqmodel_torch.awq import awq_affine_codes
 
 from ...adapter.adapter import Adapter, Lora
@@ -36,7 +37,7 @@ log = setup_logger()
 # asm, and the sources that hipify does translate still fail on wave32 (the
 # warp-sync mask must be 64-bit).  It therefore never builds with hipcc on
 # gfx1201 regardless of the include paths, so these kernels must not advertise
-# ROCm support.  The declaration is enforced by ``SUPPORTS_DEVICES`` below rather
+# ROCm support.  The declaration is enforced by ``CONSTRAINTS.devices`` below rather
 # than by ``validate_once``: packing is a pure Torch operation that must keep
 # working for checkpoint conversion/inspection even on a ROCm host, and only a
 # *placement* on ROCm is unsupported.  ``ModelLoader`` raises this message at
@@ -64,31 +65,14 @@ AWQ_GEMV_ROCM_UNSUPPORTED = (
 
 
 class AwqGEMVLinear(AWQuantLinear):
-    SUPPORTS_BACKENDS = [BACKEND.AWQ_GEMV]
-    SUPPORTS_METHODS = [METHOD.AWQ]
-    SUPPORTS_FORMATS = {FORMAT.GEMV: 40}
-    SUPPORTS_BITS = [4]
     # Both native AWQ GEMV implementations support only these normalized group
     # sizes. Keep -1 for kernel selection, then normalize it in validate() when
     # the layer's in_features value is available.
-    SUPPORTS_GROUP_SIZE = [-1, 64, 128]
-    SUPPORTS_DESC_ACT = [True, False]
-    SUPPORTS_SYM = [True, False]
-    SUPPORTS_SHARDS = True
-    SUPPORTS_TRAINING = False
-    SUPPORTS_AUTO_PADDING = False
-    SUPPORTS_IN_FEATURES_DIVISIBLE_BY = [1]
     # The M>8 path uses GEMMV2, whose tile is N=64. Keep the class-wide
     # contract at 64 so shape-dependent dispatch cannot select an unsupported
     # native launch.
-    SUPPORTS_OUT_FEATURES_DIVISIBLE_BY = [64]
 
-    SUPPORTS_DEVICES = [DEVICE.CUDA]
-    SUPPORTS_PLATFORM = [PLATFORM.ALL]
-    SUPPORTS_PACK_DTYPES = [torch.int32]
-    SUPPORTS_ADAPTERS = [Lora]
 
-    SUPPORTS_DTYPES = [torch.float16]
 
     # The bias is added after the kernel's FP16 result by a wide epilogue when
     # the stored width differs, so it keeps its checkpoint dtype.
@@ -101,8 +85,31 @@ class AwqGEMVLinear(AWQuantLinear):
     # ``torch.cuda.graph`` capture both run with matching output. The native
     # ``awq.gemv_forward`` op has no fake/meta kernel, so ``torch.compile``
     # stops at EAGER.
-    SUPPORTS_COMPILE_LEVEL = COMPILE_LEVEL.EAGER
-    SUPPORTS_GRAPH_CAPTURE = True
+    TRAITS = frozenset({KERNEL_TRAIT.GROUPED, KERNEL_TRAIT.PACKED_GROUPED})
+    SUPPORTS = frozenset({
+        KERNEL_FEATURE.SHARDS,
+        KERNEL_FEATURE.SHARDED_LOAD,
+        KERNEL_FEATURE.GRAPH_CAPTURE,
+        KERNEL_FEATURE.BACKEND_SELECTION,
+        KERNEL_FEATURE.RAW_PACKING,
+    })
+    CONSTRAINTS = KernelConstraints(
+        backends=(BACKEND.AWQ_GEMV,),
+        methods=(METHOD.AWQ,),
+        formats={FORMAT.GEMV: 40},
+        bits=(4,),
+        group_sizes=(-1, 64, 128),
+        desc_act=(True, False),
+        sym=(True, False),
+        in_features_divisible_by=(1,),
+        out_features_divisible_by=(64,),
+        devices=(DEVICE.CUDA,),
+        platforms=(PLATFORM.ALL,),
+        pack_dtypes=(torch.int32,),
+        adapters=(Lora,),
+        dtypes=(torch.float16,),
+        compile_level=COMPILE_LEVEL.EAGER,
+    )
 
     @classmethod
     def validate(
@@ -122,7 +129,7 @@ class AwqGEMVLinear(AWQuantLinear):
     ) -> Tuple[bool, Optional[Exception]]:
         """Validate the native group-size contract after resolving -1."""
         effective_group_size = in_features if group_size == -1 and in_features is not None else group_size
-        native_group_sizes = [size for size in cls.SUPPORTS_GROUP_SIZE if size != -1]
+        native_group_sizes = [size for size in cls.CONSTRAINTS.group_sizes if size != -1]
         if effective_group_size != -1 and effective_group_size not in native_group_sizes:
             return False, NotImplementedError(
                 f"{cls.__name__} native GEMV supports normalized group_size "
@@ -370,47 +377,51 @@ class AwqGEMVTritonLinear(AwqGEMVLinear):
     reads exactly the checkpoint layout the native CUDA kernel reads; only the
     compute path differs.  Weights stay packed between forwards.
 
-    Explicit selection only: ``SUPPORTS_FORMATS`` priority is 0, which keeps the
+    Explicit selection only: ``CONSTRAINTS.formats`` priority is 0, which keeps the
     FORMAT.GEMV AUTO order unchanged (CUDA keeps the native kernel there, and
     ROCm keeps refusing the native one with the actionable message above).
     """
 
-    SUPPORTS_BACKENDS = [BACKEND.AWQ_GEMV_TRITON]
-    SUPPORTS_METHODS = [METHOD.AWQ]
     # 0 => usable format, never auto-selected. See select_quant_linear().
-    SUPPORTS_FORMATS = {FORMAT.GEMV: 0}
-    SUPPORTS_BITS = [4]
     # Same packed layout as the native GEMV: only these normalized group sizes.
-    SUPPORTS_GROUP_SIZE = [-1, 64, 128]
-    SUPPORTS_DESC_ACT = [True, False]
-    SUPPORTS_SYM = [True, False]
-    SUPPORTS_DEVICES = [DEVICE.CUDA, DEVICE.ROCM]
-    SUPPORTS_PLATFORM = [PLATFORM.LINUX]
-    SUPPORTS_PACK_DTYPES = [torch.int32]
-    SUPPORTS_ADAPTERS = [Lora]
-    SUPPORTS_DTYPES = [torch.float16]
-    SUPPORTS_SHARDS = True
-    SUPPORTS_TRAINING = True
-    SUPPORTS_AUTO_PADDING = False
-    SUPPORTS_IN_FEATURES_DIVISIBLE_BY = [1]
     # The group axis is padded to a whole int32 word, so N must be a multiple
     # of 8 for the zero extraction to address complete words.
-    SUPPORTS_OUT_FEATURES_DIVISIBLE_BY = [8]
 
     QUANT_TYPE = "awq_gemv_triton"
 
     # Measured on NVIDIA GB10 (sm_121), torch 2.11.0+cu130: dynamo, aot_eager,
     # inductor and reduce-overhead all pass, and an explicit CUDA-graph capture
     # of the eager forward succeeds.
-    SUPPORTS_COMPILE_LEVEL = COMPILE_LEVEL.CUDAGRAPH
-    SUPPORTS_GRAPH_CAPTURE = True
     # Only reachable through an explicit `BACKEND.AWQ_GEMV_TRITON` selection
     # (FORMAT priority 0), and no static-cache `generate()` win has been
     # measured for it, so the #4669 policy stays off (#4984).
-    SUPPORTS_COMPILE = False
-    SUPPORTS_COMPILE_EAGER_REASON = (
-        "explicit-selection-only GEMV decode kernel; no static-cache generate "
-        "win measured (#4984)"
+    TRAITS = frozenset({KERNEL_TRAIT.GROUPED, KERNEL_TRAIT.PACKED_GROUPED})
+    SUPPORTS = frozenset({
+        KERNEL_FEATURE.SHARDS,
+        KERNEL_FEATURE.SHARDED_LOAD,
+        KERNEL_FEATURE.TRAINING,
+        KERNEL_FEATURE.GRAPH_CAPTURE,
+        KERNEL_FEATURE.BACKEND_SELECTION,
+        KERNEL_FEATURE.RAW_PACKING,
+    })
+    CONSTRAINTS = KernelConstraints(
+        backends=(BACKEND.AWQ_GEMV_TRITON,),
+        methods=(METHOD.AWQ,),
+        formats={FORMAT.GEMV: 0},
+        bits=(4,),
+        group_sizes=(-1, 64, 128),
+        desc_act=(True, False),
+        sym=(True, False),
+        devices=(DEVICE.CUDA, DEVICE.ROCM),
+        platforms=(PLATFORM.LINUX,),
+        pack_dtypes=(torch.int32,),
+        adapters=(Lora,),
+        dtypes=(torch.float16,),
+        in_features_divisible_by=(1,),
+        out_features_divisible_by=(8,),
+        compile_level=COMPILE_LEVEL.CUDAGRAPH,
+        compile_eager_reason="explicit-selection-only GEMV decode kernel; no static-cache generate "
+            "win measured (#4984)",
     )
 
     @classmethod
@@ -481,48 +492,51 @@ class AwqGEMVTorchLinear(AwqGEMVLinear):
     the checkpoint format unchanged and makes the in-session model runnable.
 
     It is a documented fallback, not an AUTO replacement: the priority-0
-    ``SUPPORTS_FORMATS`` entry keeps the accelerator AUTO order (native CUDA
+    ``CONSTRAINTS.formats`` entry keeps the accelerator AUTO order (native CUDA
     GEMV, explicit Triton GEMV) untouched, and ``select_quant_linear`` only
     reaches it for a CPU-only target through ``PORTABLE_CPU_FALLBACK`` (ROCm
     uses the Triton reader, which keeps the weights packed).
     """
 
-    SUPPORTS_BACKENDS = [BACKEND.AWQ_TORCH]
-    SUPPORTS_METHODS = [METHOD.AWQ]
     # 0 => supported for this layout, never auto-selected on an accelerator.
-    SUPPORTS_FORMATS = {FORMAT.GEMV: 0}
-    SUPPORTS_BITS = [4]
     # Same packed layout as the native GEMV, so a CPU-packed checkpoint keeps
     # the contract the CUDA extension reads.
-    SUPPORTS_GROUP_SIZE = [-1, 64, 128]
-    SUPPORTS_DESC_ACT = [True, False]
-    SUPPORTS_SYM = [True, False]
-    SUPPORTS_SHARDS = True
-    SUPPORTS_TRAINING = False
-    SUPPORTS_AUTO_PADDING = False
-    SUPPORTS_IN_FEATURES_DIVISIBLE_BY = [1]
-    SUPPORTS_OUT_FEATURES_DIVISIBLE_BY = [64]
-    SUPPORTS_DEVICES = [DEVICE.CPU]
-    SUPPORTS_PLATFORM = [PLATFORM.ALL]
-    SUPPORTS_PACK_DTYPES = [torch.int32]
-    SUPPORTS_ADAPTERS = [Lora]
-    SUPPORTS_DTYPES = [torch.float16]
     QUANT_TYPE = "awq_gemv_torch"
     # Consumed by select_quant_linear() when AUTO has no CPU kernel for GEMV.
     PORTABLE_CPU_FALLBACK = True
 
-    # CPU-only kernel (`SUPPORTS_DEVICES` above), so the CPU measurement is the
+    # CPU-only kernel (`CONSTRAINTS.devices` above), so the CPU measurement is the
     # declaration: on torch 2.16.0.dev20261021+cpu eager=True, graph_breaks=0,
     # and dynamo/aot_eager/inductor all pass. CUDA-graph capture is CUDA-only,
     # so it is not a CPU level.
-    SUPPORTS_COMPILE_LEVEL = COMPILE_LEVEL.INDUCTOR
-    SUPPORTS_GRAPH_CAPTURE = True
     # CPU-only portable fallback for the packed GEMV layout: compiling a CPU
     # static-cache decode has no measured win, so the #4669 policy stays off
     # (#4984).
-    SUPPORTS_COMPILE = False
-    SUPPORTS_COMPILE_EAGER_REASON = (
-        "CPU-only portable GEMV fallback; no measured static-cache win (#4984)"
+    TRAITS = frozenset({KERNEL_TRAIT.GROUPED, KERNEL_TRAIT.PACKED_GROUPED})
+    SUPPORTS = frozenset({
+        KERNEL_FEATURE.SHARDS,
+        KERNEL_FEATURE.SHARDED_LOAD,
+        KERNEL_FEATURE.GRAPH_CAPTURE,
+        KERNEL_FEATURE.BACKEND_SELECTION,
+        KERNEL_FEATURE.RAW_PACKING,
+    })
+    CONSTRAINTS = KernelConstraints(
+        backends=(BACKEND.AWQ_TORCH,),
+        methods=(METHOD.AWQ,),
+        formats={FORMAT.GEMV: 0},
+        bits=(4,),
+        group_sizes=(-1, 64, 128),
+        desc_act=(True, False),
+        sym=(True, False),
+        in_features_divisible_by=(1,),
+        out_features_divisible_by=(64,),
+        devices=(DEVICE.CPU,),
+        platforms=(PLATFORM.ALL,),
+        pack_dtypes=(torch.int32,),
+        adapters=(Lora,),
+        dtypes=(torch.float16,),
+        compile_level=COMPILE_LEVEL.INDUCTOR,
+        compile_eager_reason="CPU-only portable GEMV fallback; no measured static-cache win (#4984)",
     )
 
     def __init__(self, *args, **kwargs):

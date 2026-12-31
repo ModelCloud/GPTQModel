@@ -54,6 +54,7 @@ from .ports.runtime import ConfigBase, TokenizerBase  # noqa: E402
 from ..adapter.adapter import Adapter, Lora  # noqa: E402
 from ..adapter.remote import RemoteAdapter  # noqa: E402
 from ..quantization import (  # noqa: E402
+    FORMAT,
     METHOD,
     QUANT_CONFIG_FILENAME,
     AutoModuleDecoderConfig,
@@ -83,6 +84,7 @@ from ..utils.model import auto_dtype, find_modules  # noqa: E402
 from ..utils.kernel import KernelConfig, configure_kernel, resolve_kernel_config  # noqa: E402
 from ..dtypes import DtypeConfig, DtypePlan  # noqa: E402
 from ..load_config import HubConfig, RemoteCodeConfig, apply_load_controls  # noqa: E402
+from ..kernel_capabilities import KERNEL_FEATURE, KERNEL_TRAIT, Compatibility, CompatibilityIssue, KernelCapabilities
 from ..capabilities import ATTN, FEATURE, TRAIT, ModelCapabilities, capabilities_for
 from ..utils.backend_config import AttnConfig, Backend, RuntimeConfig, resolve_quantize_backend  # noqa: E402
 from ..utils.p2p import P2PConfig  # noqa: E402
@@ -1738,6 +1740,68 @@ class GPTQModel:
             if required_traits <= caps.traits and required_features <= caps.supports:
                 result.append(name)
         return result
+
+    @staticmethod
+    def kernel_capabilities(backend, *, method=METHOD.GPTQ, format=FORMAT.GPTQ) -> KernelCapabilities:
+        """Resolve one explicit backend using the selectable registry."""
+        from ..utils.importer import get_kernel_for_backend
+
+        return get_kernel_for_backend(backend, METHOD(method), FORMAT(format)).capabilities()
+
+    @staticmethod
+    def list_kernels(*, traits: Iterable[KERNEL_TRAIT] = (), supports: Iterable[KERNEL_FEATURE] = (),
+                     bits=None, device=None, dtype=None, method=None, format=None) -> list[type]:
+        """Filter declared domains. Use compatibility() for runtime availability."""
+        from ..models._const import DEVICE
+        from ..utils.importer import get_kernel_inventory, selector_device_family
+
+        required_traits, required_features = frozenset(traits), frozenset(supports)
+        family = selector_device_family(device)
+        result = []
+        for kernel in get_kernel_inventory():
+            caps = kernel.capabilities()
+            c = caps.constraints
+            if not (required_traits <= caps.traits and required_features <= caps.supports):
+                continue
+            if bits is not None and bits not in c.bits:
+                continue
+            if family is not None and DEVICE.ALL not in c.devices and family not in c.devices:
+                continue
+            if method is not None and METHOD(method) not in c.methods:
+                continue
+            if format is not None and FORMAT(format) not in c.formats:
+                continue
+            if kernel.supports_dtype(dtype):
+                result.append(kernel)
+        return result
+
+    @classmethod
+    def compatibility(cls, model_type: str, *, backend=BACKEND.AUTO, attn=None, device=None, dtype=None,
+                      bits=4, group_size=128, sym=True, desc_act=False, method=METHOD.GPTQ,
+                      format=FORMAT.GPTQ, config=None, local_only=False, **selection) -> Compatibility:
+        """Check architecture, attention runtime and kernel selection without loading weights."""
+        from ..utils.importer import select_quant_linear
+        from .attn_support import attn_issue
+
+        issues = []
+        requested = ATTN.AUTO if attn is None else ATTN(getattr(attn, "backend", attn))
+        try:
+            cls.capabilities(model_type, config=config).validate(model_type, requested)
+        except (KeyError, ValueError) as exc:
+            issues.append(CompatibilityIssue("model", str(exc)))
+        else:
+            reason = attn_issue(requested, config, device, dtype, local_only=local_only)
+            if reason:
+                issues.append(CompatibilityIssue("attn", reason))
+        kernel = None
+        try:
+            kernel = select_quant_linear(
+                bits=bits, group_size=group_size, sym=sym, desc_act=desc_act, device=device,
+                dtype=dtype, backend=backend, quant_method=method, format=format, **selection,
+            )
+        except (ValueError, RuntimeError, ImportError, KeyError, OSError) as exc:
+            issues.append(CompatibilityIssue("kernel", str(exc)))
+        return Compatibility(kernel, tuple(issues))
 
     @staticmethod
     def quantize_mlx(src: str, dst: str, method: str = "gptq", **kwargs):

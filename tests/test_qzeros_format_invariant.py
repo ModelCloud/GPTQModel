@@ -31,6 +31,7 @@ from tokenizers.trainers import WordLevelTrainer
 from transformers import LlamaConfig, LlamaForCausalLM, PreTrainedTokenizerFast
 
 from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, HubConfig
+from gptqmodel.kernel_capabilities import KERNEL_TRAIT
 from gptqmodel.nn_modules.qlinear.torch import TorchLinear
 from gptqmodel.quantization import FORMAT, QuantizeConfig
 from gptqmodel.utils.checkpoint_state import checkpoint_serialization
@@ -297,7 +298,7 @@ def test_load_then_save_preserves_qzeros_bytes(tmp_path, fmt, sharded):
 
     model = _load(str(source))
     module = model.model.get_submodule(QPROJ)
-    assert getattr(type(module), "REQUIRES_FORMAT_V2", False), (
+    assert (KERNEL_TRAIT.REQUIRES_FORMAT_V2 in getattr(type(module), "TRAITS", ())), (
         "the CPU Torch kernel must require the v2 runtime layout for this case to "
         "exercise the conversion"
     )

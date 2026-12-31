@@ -11,7 +11,7 @@ from gptqmodel.nn_modules.qlinear import fp8 as fp8_module
 
 
 def test_fp8_declares_rocm_support():
-    assert DEVICE.ROCM in fp8_module.TorchFP8Linear.SUPPORTS_DEVICES
+    assert DEVICE.ROCM in fp8_module.TorchFP8Linear.CONSTRAINTS.devices
 
 def test_fp8_scaled_mm_failure_is_logged_once_and_falls_back(monkeypatch):
     """On ROCm ``_scaled_mm`` may reject an encoding; the guarded call logs once."""

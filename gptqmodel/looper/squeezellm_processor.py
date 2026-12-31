@@ -27,7 +27,6 @@ from ..quantization.config import (
     clone_config_for_module,
 )
 from ..quantization.squeezellm import SqueezeLLM
-from ..utils.backend import BACKEND
 from ..utils.logger import log_time_block, setup_logger
 from ..utils.model import move_to
 from ..utils.torch import CPU
@@ -203,7 +202,7 @@ class SqueezeLLMProcessor(LoopProcessor):
         layers = {module.full_name: model.model.get_submodule(module.full_name)}
         module_label = getattr(module, "full_name", getattr(module, "name", ""))
         kernel = getattr(model, "qlinear_kernel", None) or self.linear_cls
-        backend = getattr(kernel, "SUPPORTS_BACKENDS", [BACKEND.SQUEEZELLM_TORCH])[0]
+        backend = kernel.CONSTRAINTS.backends[0]
         qmodule = self.build_quant_module(
             module,
             model,

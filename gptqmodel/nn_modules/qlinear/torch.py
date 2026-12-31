@@ -14,6 +14,8 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
+from gptqmodel.kernel_capabilities import KERNEL_FEATURE, KERNEL_TRAIT, KernelConstraints
+
 from ...adapter.adapter import Adapter, Lora
 from ...models._const import DEVICE, HAS_CUDA, PLATFORM
 from ...nn_modules.qlinear import (
@@ -645,34 +647,15 @@ class TorchLinear(PackableQuantLinear):
     MODEL_FRAME_WEIGHT_SUPPORTED = True
     MODEL_FRAME_WEIGHT_LAYOUT = "in_out"
 
-    SUPPORTS_BACKENDS = [BACKEND.GPTQ_TORCH]
-    SUPPORTS_METHODS = [METHOD.GPTQ]
-    SUPPORTS_FORMATS = {FORMAT.GPTQ: 20, FORMAT.GPTQ_V2: 20, FORMAT.GPTQ_P: 20}
-    SUPPORTS_BITS = [2, 3, 4, 5, 6, 7, 8]
-    SUPPORTS_GROUP_SIZE = [-1, 16, 32, 64, 128, 256, 512, 1024]
-    SUPPORTS_DESC_ACT = [True, False]
-    SUPPORTS_SYM = [True, False]
-    SUPPORTS_SHARDS = True
-    SUPPORTS_TRAINING = True
-    SUPPORTS_AUTO_PADDING = True
     # 2/4/8-bit continuous layouts accept any width; 3-bit and planar
     # (5/6/7-bit) layers additionally require 32-aligned axes
     # (`GPTQQuantLinear.packed_dimension_error`).
-    SUPPORTS_IN_FEATURES_DIVISIBLE_BY = [1]
-    SUPPORTS_OUT_FEATURES_DIVISIBLE_BY = [1]
 
-    SUPPORTS_DEVICES = [DEVICE.CPU, DEVICE.CUDA, DEVICE.ROCM, DEVICE.XPU, DEVICE.NPU, DEVICE.MPS]
     # `post_init` only builds derived non-persistent decode tables; the
     # persistent packed tensors stay exactly as loaded, so the offload hook may keep
     # them in an offload map while the layer is materialized for `post_init`.
-    SUPPORTS_CPU_OFFLOAD = True
-    SUPPORTS_PLATFORM = [PLATFORM.ALL]
-    SUPPORTS_PACK_DTYPES = [torch.int8, torch.int16, torch.int32]
-    SUPPORTS_ADAPTERS = [Lora]
 
-    SUPPORTS_DTYPES = [torch.float16, torch.bfloat16]
 
-    REQUIRES_FORMAT_V2 = True
 
     # CPU, torch 2.16.0.dev20261021+cpu: eager=True, graph_breaks=0,
     # dynamo/aot_eager/inductor all reach it, so the CPU forward is
@@ -687,14 +670,42 @@ class TorchLinear(PackableQuantLinear):
     # enqueues copies on it, which dynamo cannot trace, and it is the default
     # for 2/4/8-bit CUDA layers. Explicit CUDA-graph capture of the eager
     # forward succeeds and matches eager.
-    SUPPORTS_COMPILE_LEVEL = COMPILE_LEVEL.EAGER
-    SUPPORTS_COMPILE_LEVEL_BY_DEVICE = {"cpu": COMPILE_LEVEL.INDUCTOR}
-    SUPPORTS_COMPILE_EAGER_REASON = (
-        "static-cache generate() auto-compile stays off: no CPU win was measured "
-        "for the portable Torch decode in this change; the INDUCTOR level is "
-        "opt-in via optimize() (#4984 policy unchanged)."
+    TRAITS = frozenset({
+        KERNEL_TRAIT.REQUIRES_FORMAT_V2,
+        KERNEL_TRAIT.GROUPED,
+        KERNEL_TRAIT.PACKED_GROUPED,
+    })
+    SUPPORTS = frozenset({
+        KERNEL_FEATURE.SHARDS,
+        KERNEL_FEATURE.SHARDED_LOAD,
+        KERNEL_FEATURE.TRAINING,
+        KERNEL_FEATURE.GRAPH_CAPTURE,
+        KERNEL_FEATURE.AUTO_PADDING,
+        KERNEL_FEATURE.CPU_OFFLOAD,
+        KERNEL_FEATURE.BACKEND_SELECTION,
+        KERNEL_FEATURE.RAW_PACKING,
+    })
+    CONSTRAINTS = KernelConstraints(
+        backends=(BACKEND.GPTQ_TORCH,),
+        methods=(METHOD.GPTQ,),
+        formats={FORMAT.GPTQ: 20, FORMAT.GPTQ_V2: 20, FORMAT.GPTQ_P: 20},
+        bits=(2, 3, 4, 5, 6, 7, 8),
+        group_sizes=(-1, 16, 32, 64, 128, 256, 512, 1024),
+        desc_act=(True, False),
+        sym=(True, False),
+        in_features_divisible_by=(1,),
+        out_features_divisible_by=(1,),
+        devices=(DEVICE.CPU, DEVICE.CUDA, DEVICE.ROCM, DEVICE.XPU, DEVICE.NPU, DEVICE.MPS),
+        platforms=(PLATFORM.ALL,),
+        pack_dtypes=(torch.int8, torch.int16, torch.int32),
+        adapters=(Lora,),
+        dtypes=(torch.float16, torch.bfloat16),
+        compile_level=COMPILE_LEVEL.EAGER,
+        compile_level_by_device={"cpu": COMPILE_LEVEL.INDUCTOR},
+        compile_eager_reason="static-cache generate() auto-compile stays off: no CPU win was measured "
+            "for the portable Torch decode in this change; the INDUCTOR level is "
+            "opt-in via optimize() (#4984 policy unchanged).",
     )
-    SUPPORTS_GRAPH_CAPTURE = True
 
     # for transformers/optimum tests compat
     QUANT_TYPE = "torch"
@@ -1020,7 +1031,7 @@ class TorchLinear(PackableQuantLinear):
         # If the kernel inherits Torch kernel only for training and can do its own inference in v1 (IPEX, Marlin) then
         # we can support training for all these v1 kernels by enabling this flag. We need to switch qzero states
         # by overriding module train() and swapping qzero back between v1 and v2 (Torch kernel requires v2)
-        if self.SUPPORTS_TRAINING_USE_TORCH_KERNEL:
+        if (KERNEL_FEATURE.TRAINING_USE_TORCH_KERNEL in self.SUPPORTS):
             # training starts
             if mode:
                 # one time clone v1 qzeros and save both v1 and v2 qzeros in memory
@@ -1340,7 +1351,7 @@ class TorchLinear(PackableQuantLinear):
         small_m_max, max_in_features = _ROCM_GEMM_GATE_LIMITS(arch)
         if (
             arch == "gfx1201"
-            and METHOD.GPTQ in self.SUPPORTS_METHODS
+            and METHOD.GPTQ in self.CONSTRAINTS.methods
             and self.bits == 4
             and self.group_size == 128
             and not self.desc_act
@@ -2417,13 +2428,9 @@ def dequantize_model(model: nn.Module, dtype: Optional[torch.dtype] = None):
 class TorchQuantEmbeddings(TorchLinear):
     """Quantized embedding layer backed by the Torch GPTQ dequant path."""
 
-    SUPPORTS_BACKENDS = [BACKEND.GPTQ_TORCH]
-    SUPPORTS_METHODS = [METHOD.GPTQ]
-    SUPPORTS_FORMATS = {FORMAT.GPTQ: 20, FORMAT.GPTQ_V2: 20, FORMAT.GPTQ_P: 20}
     # Embeddings are selected by module role in create_quant_module(), and must
     # not be discovered as a general backend: their forward contract accepts
     # integer token IDs, not hidden states.
-    SUPPORTS_BACKEND_SELECTION = False
     MODEL_FRAME_WEIGHT_SUPPORTED = False
     MODEL_FRAME_WEIGHT_LAYOUT = None
     # CPU, torch 2.16.0.dev20261021+cpu: eager=True, graph_breaks=0, and
@@ -2434,32 +2441,42 @@ class TorchQuantEmbeddings(TorchLinear):
     # `tensor_cache_key`, whose `is_inference()` is a hard graph break.
     #
     # CUDA keeps ``EAGER``: not re-measured on this CPU-only host.
-    SUPPORTS_COMPILE_LEVEL = COMPILE_LEVEL.EAGER
-    SUPPORTS_COMPILE_LEVEL_BY_DEVICE = {"cpu": COMPILE_LEVEL.INDUCTOR}
-    SUPPORTS_COMPILE_EAGER_REASON = (
-        "static-cache generate() auto-compile stays off: no CPU win was measured "
-        "for this kernel in this change; the INDUCTOR level is opt-in via "
-        "optimize() (#4984 policy unchanged)."
+
+
+
+    TRAITS = frozenset({
+        KERNEL_TRAIT.REQUIRES_FORMAT_V2,
+        KERNEL_TRAIT.GROUPED,
+        KERNEL_TRAIT.PACKED_GROUPED,
+    })
+    SUPPORTS = frozenset({
+        KERNEL_FEATURE.SHARDS,
+        KERNEL_FEATURE.SHARDED_LOAD,
+        KERNEL_FEATURE.AUTO_PADDING,
+        KERNEL_FEATURE.CPU_OFFLOAD,
+        KERNEL_FEATURE.RAW_PACKING,
+    })
+    CONSTRAINTS = KernelConstraints(
+        backends=(BACKEND.GPTQ_TORCH,),
+        methods=(METHOD.GPTQ,),
+        formats={FORMAT.GPTQ: 20, FORMAT.GPTQ_V2: 20, FORMAT.GPTQ_P: 20},
+        compile_level=COMPILE_LEVEL.EAGER,
+        compile_level_by_device={"cpu": COMPILE_LEVEL.INDUCTOR},
+        compile_eager_reason="static-cache generate() auto-compile stays off: no CPU win was measured "
+            "for this kernel in this change; the INDUCTOR level is opt-in via "
+            "optimize() (#4984 policy unchanged).",
+        bits=(2, 3, 4, 5, 6, 7, 8),
+        group_sizes=(-1, 16, 32, 64, 128, 256, 512, 1024),
+        desc_act=(True, False),
+        sym=(True, False),
+        in_features_divisible_by=(1,),
+        out_features_divisible_by=(1,),
+        devices=(DEVICE.CPU, DEVICE.CUDA, DEVICE.ROCM, DEVICE.XPU, DEVICE.NPU, DEVICE.MPS),
+        platforms=(PLATFORM.ALL,),
+        pack_dtypes=(torch.int8, torch.int16, torch.int32),
+        adapters=(),
+        dtypes=(torch.float16, torch.bfloat16),
     )
-    SUPPORTS_GRAPH_CAPTURE = False
-    SUPPORTS_BITS = [2, 3, 4, 5, 6, 7, 8]
-    SUPPORTS_GROUP_SIZE = [-1, 16, 32, 64, 128, 256, 512, 1024]
-    SUPPORTS_DESC_ACT = [True, False]
-    SUPPORTS_SYM = [True, False]
-    SUPPORTS_SHARDS = True
-    SUPPORTS_TRAINING = False
-    SUPPORTS_AUTO_PADDING = True
-    SUPPORTS_IN_FEATURES_DIVISIBLE_BY = [1]
-    SUPPORTS_OUT_FEATURES_DIVISIBLE_BY = [1]
-
-    SUPPORTS_DEVICES = [DEVICE.CPU, DEVICE.CUDA, DEVICE.ROCM, DEVICE.XPU, DEVICE.NPU, DEVICE.MPS]
-    SUPPORTS_PLATFORM = [PLATFORM.ALL]
-    SUPPORTS_PACK_DTYPES = [torch.int8, torch.int16, torch.int32]
-    SUPPORTS_ADAPTERS = []
-
-    SUPPORTS_DTYPES = [torch.float16, torch.bfloat16]
-
-    REQUIRES_FORMAT_V2 = True
 
     # for transformers/optimum tests compat
     QUANT_TYPE = "torch"

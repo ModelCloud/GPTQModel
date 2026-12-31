@@ -2458,7 +2458,7 @@ def test_sinq_config_still_forces_a_finite_mse_off():
 
 
 def test_sinq_config_group_sizes_match_kernel_declaration():
-    assert tuple(SinqLinear.SUPPORTS_GROUP_SIZE) == SINQ_SUPPORTED_GROUP_SIZES
+    assert tuple(SinqLinear.CONSTRAINTS.group_sizes) == SINQ_SUPPORTED_GROUP_SIZES
     for group_size in SINQ_SUPPORTED_GROUP_SIZES:
         assert SINQConfig(group_size=group_size).group_size == group_size
     with pytest.raises(ValueError):

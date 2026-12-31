@@ -10,6 +10,8 @@ from typing import Any, Dict, Optional, Tuple
 import torch
 import torch.nn as nn
 
+from gptqmodel.kernel_capabilities import KERNEL_FEATURE, KERNEL_TRAIT, KernelConstraints
+
 from ...adapter.adapter import Adapter, Lora
 from ...models._const import DEVICE, PLATFORM
 from ...quantization import FORMAT, METHOD
@@ -40,25 +42,28 @@ class AQLMLinear(WeightOnlyQuantLinear):
     MODEL_DTYPE_BUFFERS = ()
     CHECKPOINT_EXACT_DTYPE_BUFFERS = ("codebooks", "scales", "bias")
 
-    SUPPORTS_BACKENDS = [BACKEND.AQLM_TORCH]
-    SUPPORTS_METHODS = [METHOD.AQLM]
-    SUPPORTS_FORMATS = {FORMAT.AQLM: 100}
-    SUPPORTS_BITS = [1, 2, 3]
-    SUPPORTS_SHARDS = True
-    SUPPORTS_TRAINING = False
-    SUPPORTS_AUTO_PADDING = False
-    SUPPORTS_IN_FEATURES_DIVISIBLE_BY = [1]
-    SUPPORTS_OUT_FEATURES_DIVISIBLE_BY = [1]
-    SUPPORTS_DEVICES = [DEVICE.CPU, DEVICE.CUDA, DEVICE.ROCM]
-    SUPPORTS_PLATFORM = [PLATFORM.ALL]
-    SUPPORTS_PACK_DTYPES = [torch.int32]
-    SUPPORTS_ADAPTERS = [Lora]
-    SUPPORTS_DTYPES = [torch.float16, torch.bfloat16, torch.float32]
-    SUPPORTS_COMPILE_LEVEL = COMPILE_LEVEL.EAGER
-    SUPPORTS_GRAPH_CAPTURE = False
-    SUPPORTS_COMPILE = False
 
-    REQUIRES_FORMAT_V2 = False
+    TRAITS = frozenset({KERNEL_TRAIT.WEIGHT_ONLY})
+    SUPPORTS = frozenset({
+        KERNEL_FEATURE.SHARDS,
+        KERNEL_FEATURE.SHARDED_LOAD,
+        KERNEL_FEATURE.BACKEND_SELECTION,
+        KERNEL_FEATURE.RAW_PACKING,
+    })
+    CONSTRAINTS = KernelConstraints(
+        backends=(BACKEND.AQLM_TORCH,),
+        methods=(METHOD.AQLM,),
+        formats={FORMAT.AQLM: 100},
+        bits=(1, 2, 3),
+        in_features_divisible_by=(1,),
+        out_features_divisible_by=(1,),
+        devices=(DEVICE.CPU, DEVICE.CUDA, DEVICE.ROCM),
+        platforms=(PLATFORM.ALL,),
+        pack_dtypes=(torch.int32,),
+        adapters=(Lora,),
+        dtypes=(torch.float16, torch.bfloat16, torch.float32),
+        compile_level=COMPILE_LEVEL.EAGER,
+    )
     QUANT_TYPE = "aqlm"
 
     # Bound the transient decoded weight to about 4 MiB of FP32 values.
@@ -135,7 +140,7 @@ class AQLMLinear(WeightOnlyQuantLinear):
             in_features=int(in_features),
             out_features=int(out_features),
             bias=bias,
-            backend=backend or self.SUPPORTS_BACKENDS[0],
+            backend=backend or self.CONSTRAINTS.backends[0],
             adapter=adapter,
             name=name,
             register_buffers=False,

@@ -222,12 +222,12 @@ def test_kernel_selection_and_declarations():
         pack=True,
     )
     assert kernel is RPTQLinear
-    assert RPTQLinear.SUPPORTS_METHODS == [METHOD.RPTQ]
-    assert RPTQLinear.SUPPORTS_FORMATS == {FORMAT.RPTQ: 100}
-    assert RPTQLinear.SUPPORTS_BITS == [2, 3, 4, 8]
-    assert RPTQLinear.SUPPORTS_BACKENDS == [BACKEND.RPTQ_TORCH]
+    assert RPTQLinear.CONSTRAINTS.methods == (METHOD.RPTQ,)
+    assert RPTQLinear.CONSTRAINTS.formats == {FORMAT.RPTQ: 100}
+    assert RPTQLinear.CONSTRAINTS.bits == (2, 3, 4, 8)
+    assert RPTQLinear.CONSTRAINTS.backends == (BACKEND.RPTQ_TORCH,)
     assert BACKEND.RPTQ_TORCH.value == "rptq_torch"
-    assert RPTQLinear.SUPPORTS_DEVICES == [DEVICE.CPU, DEVICE.CUDA, DEVICE.ROCM]
+    assert RPTQLinear.CONSTRAINTS.devices == (DEVICE.CPU, DEVICE.CUDA, DEVICE.ROCM)
     assert any(cls is RPTQLinear for cls in iter_quant_linear_kernels())
     RPTQLinear.verify_supports_params()
 

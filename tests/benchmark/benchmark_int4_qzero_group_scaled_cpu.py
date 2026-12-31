@@ -240,7 +240,7 @@ def _make_layers(
     g_idx = torch.arange(in_features, dtype=torch.int32) // group_size
     layers = []
     for cls in (TorchCpuAvx512Linear, TorchAtenLinear):
-        if group_size not in cls.SUPPORTS_GROUP_SIZE:
+        if group_size not in cls.CONSTRAINTS.group_sizes:
             layers.append(None)
             continue
         layer = cls(
@@ -276,7 +276,7 @@ def _make_awq_layers(
     qweight, qzeros = pack_awq(codes, zeros, 4)
     layers = []
     for cls in (TorchCpuAvx512AwqLinear, TorchAtenAwqLinear):
-        if group_size not in cls.SUPPORTS_GROUP_SIZE:
+        if group_size not in cls.CONSTRAINTS.group_sizes:
             layers.append(None)
             continue
         layer = cls(

@@ -7,6 +7,7 @@ import pytest
 import torch
 
 import gptqmodel.nn_modules.qlinear.bitblas as bitblas_module
+from gptqmodel.kernel_capabilities import KERNEL_FEATURE, KernelConstraints
 from gptqmodel.models._const import DEVICE, PLATFORM
 from gptqmodel.nn_modules.qlinear import (
     AWQuantLinear,
@@ -53,23 +54,10 @@ def test_awq_hybrid_kernels_do_not_inherit_gptq_only_base_state():
 
 
 class _RestrictedContractKernel(GroupedQuantLinear):
-    SUPPORTS_BACKENDS = []
-    SUPPORTS_METHODS = []
-    SUPPORTS_FORMATS = {}
-    SUPPORTS_BITS = [4]
-    SUPPORTS_GROUP_SIZE = [128]
-    SUPPORTS_DESC_ACT = [False]
-    SUPPORTS_SYM = [True]
-    SUPPORTS_SHARDS = True
-    SUPPORTS_AUTO_PADDING = False
-    SUPPORTS_IN_FEATURES_DIVISIBLE_BY = [1]
-    SUPPORTS_OUT_FEATURES_DIVISIBLE_BY = [1]
-    SUPPORTS_PACK_DTYPES = [torch.int32]
-    SUPPORTS_DTYPES = [torch.float16]
-    SUPPORTS_DEVICES = [DEVICE.CPU]
-    SUPPORTS_PLATFORM = [PLATFORM.ALL]
-    SUPPORTS_TRAINING = True
-    SUPPORTS_ADAPTERS = []
+    TRAITS = frozenset([])
+    SUPPORTS = frozenset([KERNEL_FEATURE.SHARDS, KERNEL_FEATURE.TRAINING])
+    from gptqmodel.nn_modules.qlinear._compile_support import COMPILE_LEVEL
+    CONSTRAINTS = KernelConstraints(backends=[], methods=[], formats={}, bits=[4], group_sizes=[128], desc_act=[False], sym=[True], in_features_divisible_by=[1], out_features_divisible_by=[1], pack_dtypes=[torch.int32], dtypes=[torch.float16], devices=[DEVICE.CPU], platforms=[PLATFORM.ALL], adapters=[], compile_level=COMPILE_LEVEL.EAGER)
 
 
 def test_desc_act_error_names_the_desc_act_contract_not_bits():
@@ -287,9 +275,9 @@ def test_weight_only_kernels_do_not_store_grouped_runtime_state():
 
 def test_weight_only_kernels_do_not_declare_grouped_support_metadata():
     for cls in (TorchFP8Linear, GGUFTorchLinear):
-        assert not hasattr(cls, "SUPPORTS_GROUP_SIZE")
-        assert not hasattr(cls, "SUPPORTS_DESC_ACT")
-        assert not hasattr(cls, "SUPPORTS_SYM")
+        assert not cls.CONSTRAINTS.group_sizes
+        assert not cls.CONSTRAINTS.desc_act
+        assert not cls.CONSTRAINTS.sym
 
 
 def test_gptq_quant_linear_buffer_shapes_for_non_word_aligned_out_features():

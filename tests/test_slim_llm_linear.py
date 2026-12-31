@@ -69,12 +69,12 @@ def test_kernel_selection_declarations_and_tensor_rules():
         out_features=5,
     )
     assert kernel is SlimLLMLinear
-    assert SlimLLMLinear.SUPPORTS_BACKENDS == [BACKEND.SLIM_LLM_TORCH]
-    assert SlimLLMLinear.SUPPORTS_METHODS == [METHOD.SLIM_LLM]
-    assert SlimLLMLinear.SUPPORTS_FORMATS == {FORMAT.SLIM_LLM: 100}
-    assert SlimLLMLinear.SUPPORTS_BITS == [2, 3, 4]
-    assert SlimLLMLinear.SUPPORTS_DESC_ACT == [False]
-    assert SlimLLMLinear.SUPPORTS_SYM == [False]
+    assert SlimLLMLinear.CONSTRAINTS.backends == (BACKEND.SLIM_LLM_TORCH,)
+    assert SlimLLMLinear.CONSTRAINTS.methods == (METHOD.SLIM_LLM,)
+    assert SlimLLMLinear.CONSTRAINTS.formats == {FORMAT.SLIM_LLM: 100}
+    assert SlimLLMLinear.CONSTRAINTS.bits == (2, 3, 4)
+    assert SlimLLMLinear.CONSTRAINTS.desc_act == (False,)
+    assert SlimLLMLinear.CONSTRAINTS.sym == (False,)
     assert BACKEND.SLIM_LLM_TORCH.value == "slim_llm_torch"
     assert any(cls is SlimLLMLinear for cls in iter_quant_linear_kernels())
     SlimLLMLinear.verify_supports_params()

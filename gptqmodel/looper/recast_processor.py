@@ -36,7 +36,6 @@ from ..quantization.recast import (
     recast_grid_penalty,
     recast_token_loss,
 )
-from ..utils.backend import BACKEND
 from ..utils.logger import log_time_block, setup_logger
 from ..utils.torch import CPU
 from .gptq_processor import GPTQProcessor
@@ -1025,7 +1024,7 @@ class ReCastProcessor(GPTQProcessor):
             )
         layers = {module.full_name: model.model.get_submodule(module.full_name)}
         kernel = getattr(model, "qlinear_kernel", None) or self.linear_cls
-        backend = getattr(kernel, "SUPPORTS_BACKENDS", [BACKEND.RECAST_TORCH])[0]
+        backend = kernel.CONSTRAINTS.backends[0]
         init_kwargs = dict(self.qcfg.quant_linear_init_kwargs())
         init_kwargs["recast_mode"] = result.mode
         init_kwargs["ternary"] = result.mode == "ternary"

@@ -12,6 +12,7 @@ import torch
 
 import gptqmodel.models._const as model_const
 from gptqmodel.adapter.adapter import Adapter
+from gptqmodel.kernel_capabilities import KERNEL_FEATURE, KERNEL_TRAIT
 from gptqmodel.models._const import DEVICE
 from gptqmodel.nn_modules.qlinear import BaseQuantLinear
 from gptqmodel.nn_modules.qlinear.exllamav2 import ExllamaV2Linear
@@ -77,14 +78,14 @@ def _iter_kernel_classes():
             continue
         seen.add(cls)
         stack.extend(cls.__subclasses__())
-        if "SUPPORTS_FORMATS" in cls.__dict__:
+        if "CONSTRAINTS" in cls.__dict__:
             yield cls
 
 
 def _infer_quant_methods(cls):
-    supported = getattr(cls, "SUPPORTS_METHODS", None)
+    supported = getattr(getattr(cls, "CONSTRAINTS", None), "methods", None)
     if supported is None:
-        raise ValueError(f"{cls.__name__} is missing SUPPORTS_METHODS.")
+        raise ValueError(f"{cls.__name__} is missing CONSTRAINTS.methods.")
     return [
         METHOD(method) if isinstance(method, METHOD) else METHOD(str(method).lower())
         for method in supported
@@ -92,7 +93,7 @@ def _infer_quant_methods(cls):
 
 
 def _pick_device(cls):
-    devices = getattr(cls, "SUPPORTS_DEVICES", [])
+    devices = getattr(getattr(cls, "CONSTRAINTS", None), "devices", [])
     if DEVICE.ALL in devices:
         return DEVICE.CPU
     if DEVICE.CPU in devices:
@@ -115,7 +116,10 @@ def _pick_device(cls):
 
 def test_pick_device_skips_cuda_below_kernel_minimum_capability(monkeypatch):
     class CudaKernel:
-        SUPPORTS_DEVICES = [DEVICE.CUDA]
+        TRAITS = frozenset([])
+        SUPPORTS = frozenset([])
+        from types import SimpleNamespace
+        CONSTRAINTS = SimpleNamespace(devices=[DEVICE.CUDA])
         MIN_COMPUTE_CAPABILITY = (12, 1)
 
     monkeypatch.setattr("tests.kernels.test_selection.HAS_CUDA", True)
@@ -128,7 +132,10 @@ def test_pick_device_skips_cuda_below_kernel_minimum_capability(monkeypatch):
 @pytest.mark.parametrize("supports_rocm", [False, True])
 def test_pick_device_on_rocm_does_not_probe_nvidia_capability(monkeypatch, supports_rocm):
     class Kernel:
-        SUPPORTS_DEVICES = [DEVICE.CUDA, DEVICE.ROCM] if supports_rocm else [DEVICE.CUDA]
+        TRAITS = frozenset([])
+        SUPPORTS = frozenset([])
+        from types import SimpleNamespace
+        CONSTRAINTS = SimpleNamespace(devices=[DEVICE.CUDA, DEVICE.ROCM] if supports_rocm else [DEVICE.CUDA])
         MIN_COMPUTE_CAPABILITY = (8, 0)
 
     monkeypatch.setattr("tests.kernels.test_selection.HAS_CUDA", True)
@@ -142,7 +149,7 @@ def test_pick_device_on_rocm_does_not_probe_nvidia_capability(monkeypatch, suppo
 
 
 def _pick_group_size(cls):
-    group_sizes = list(getattr(cls, "SUPPORTS_GROUP_SIZE", None) or [])
+    group_sizes = list(getattr(getattr(cls, "CONSTRAINTS", None), "group_sizes", None) or [])
     # 128 is the common denominator across CPU and accelerator kernels; the
     # first declared value can be a kernel-family-only size (TorchFused
     # declares 16 for XPU, which its CPU int4pack op rejects).
@@ -154,7 +161,7 @@ def _pick_group_size(cls):
     if group_sizes:
         return group_sizes[0]
     # Some kernels pin their group size in `validate()` instead of declaring
-    # SUPPORTS_GROUP_SIZE (GPTVQ, SpQR). Ask the selector signature.
+    # CONSTRAINTS.group_sizes (GPTVQ, SpQR). Ask the selector signature.
     parameter = inspect.signature(cls.validate).parameters.get("group_size")
     if parameter is not None and isinstance(parameter.default, int) and not isinstance(
         parameter.default, bool
@@ -164,12 +171,12 @@ def _pick_group_size(cls):
 
 
 def _pick_desc_act(cls):
-    values = list(getattr(cls, "SUPPORTS_DESC_ACT", []))
+    values = list(getattr(getattr(cls, "CONSTRAINTS", None), "desc_act", []))
     return values[0] if values else False
 
 
 def _pick_sym(cls):
-    values = list(getattr(cls, "SUPPORTS_SYM", []))
+    values = list(getattr(getattr(cls, "CONSTRAINTS", None), "sym", []))
     return values[0] if values else True
 
 
@@ -177,9 +184,9 @@ def _pick_bits(cls):
     # GGUF kernels gate on the resolved tensor layout, not the bit width:
     # width 4 is Q4_0 by default, which the fused Triton kernel rejects.
     # Ask for a layout every current GGUF kernel accepts instead.
-    if getattr(cls, "SUPPORTS_GGUF_QTYPES", None):
+    if getattr(getattr(cls, "CONSTRAINTS", None), "gguf_qtypes", None):
         return "q4_k"
-    supported_bits = list(getattr(cls, "SUPPORTS_BITS", []))
+    supported_bits = list(getattr(getattr(cls, "CONSTRAINTS", None), "bits", []))
     for candidate in supported_bits:
         if candidate in {2, 3, 4, 5, 6, 8}:
             return candidate
@@ -200,14 +207,20 @@ def test_auto_select_normalizes_torch_device_before_device_prefilter(monkeypatch
     monkeypatch.setattr(importer, "IS_ROCM", False)
 
     class CudaKernel:
-        SUPPORTS_DEVICES = [DEVICE.CUDA]
+        TRAITS = frozenset([])
+        SUPPORTS = frozenset([])
+        from types import SimpleNamespace
+        CONSTRAINTS = SimpleNamespace(devices=[DEVICE.CUDA])
 
         @classmethod
         def validate(cls, **_):
             return True, None
 
     class AnyDeviceKernel:
-        SUPPORTS_DEVICES = [DEVICE.ALL]
+        TRAITS = frozenset([])
+        SUPPORTS = frozenset([])
+        from types import SimpleNamespace
+        CONSTRAINTS = SimpleNamespace(devices=[DEVICE.ALL])
 
         @classmethod
         def validate(cls, **_):
@@ -311,14 +324,20 @@ def test_rocm_cuda_selector_never_picks_cuda_only_kernel(monkeypatch, selector):
     """A CUDA-only kernel must not pass the family gate for a ROCm selector."""
 
     class CudaOnlyKernel:
-        SUPPORTS_DEVICES = [DEVICE.CUDA]
+        TRAITS = frozenset([])
+        SUPPORTS = frozenset([])
+        from types import SimpleNamespace
+        CONSTRAINTS = SimpleNamespace(devices=[DEVICE.CUDA])
 
         @classmethod
         def validate(cls, **_):
             return True, None
 
     class PortableKernel:
-        SUPPORTS_DEVICES = [DEVICE.ALL]
+        TRAITS = frozenset([])
+        SUPPORTS = frozenset([])
+        from types import SimpleNamespace
+        CONSTRAINTS = SimpleNamespace(devices=[DEVICE.ALL])
 
         @classmethod
         def validate(cls, **_):
@@ -379,7 +398,7 @@ def test_rocm_device_never_selects_marlin():
 
 
 def test_role_only_kernel_is_excluded_from_backend_discovery():
-    assert TorchQuantEmbeddings.SUPPORTS_BACKEND_SELECTION is False
+    assert (KERNEL_FEATURE.BACKEND_SELECTION in TorchQuantEmbeddings.SUPPORTS) is False
     assert TorchQuantEmbeddings not in iter_quant_linear_kernels()
     auto_mapping, _ = build_kernel_support_maps()
     assert all(
@@ -391,10 +410,10 @@ def test_role_only_kernel_is_excluded_from_backend_discovery():
 
 CASES = []
 for kernel_cls in sorted(_iter_kernel_classes(), key=lambda cls: cls.__name__):
-    if not getattr(kernel_cls, "SUPPORTS_BACKEND_SELECTION", True):
+    if KERNEL_FEATURE.BACKEND_SELECTION not in getattr(kernel_cls, "SUPPORTS", ()):
         continue
     for method in _infer_quant_methods(kernel_cls):
-        for fmt in kernel_cls.SUPPORTS_FORMATS:
+        for fmt in kernel_cls.CONSTRAINTS.formats:
             CASES.append((kernel_cls, method, fmt))
 
 
@@ -408,7 +427,7 @@ def test_select_quant_linear_smoke(kernel_cls, method, fmt):
     if not ok:
         pytest.skip(f"{kernel_cls.__name__} unavailable: {err}")
 
-    pack_dtype = kernel_cls.SUPPORTS_PACK_DTYPES[0]
+    pack_dtype = kernel_cls.CONSTRAINTS.pack_dtypes[0]
     bits = _pick_bits(kernel_cls)
     if bits is None:
         pytest.skip(f"No selector-compatible bit-width available for {kernel_cls.__name__}.")
@@ -422,7 +441,7 @@ def test_select_quant_linear_smoke(kernel_cls, method, fmt):
         desc_act=desc_act,
         sym=sym,
         device=device,
-        backend=kernel_cls.SUPPORTS_BACKENDS[0],
+        backend=kernel_cls.CONSTRAINTS.backends[0],
         format=fmt,
         quant_method=method,
         pack_dtype=pack_dtype,
@@ -493,7 +512,7 @@ def test_select_quant_linear_defaults_pack_dtype_for_cpu():
         pack=False,
     )
 
-    assert torch.int32 in selected.SUPPORTS_PACK_DTYPES
+    assert torch.int32 in selected.CONSTRAINTS.pack_dtypes
     # The AVX512-BF16 kernel is optional; without it the portable Torch-Aten
     # kernel is the CPU AUTO result.
     if not TorchCpuAvx512Linear.cached_validate_once()[0]:
@@ -548,7 +567,7 @@ def test_select_quant_linear_explicit_pack_dtype_wins_over_default():
         pack_dtype=torch.int8,
     )
 
-    assert torch.int8 in selected.SUPPORTS_PACK_DTYPES
+    assert torch.int8 in selected.CONSTRAINTS.pack_dtypes
     # The int32-only Torch-Aten kernel cannot read int8 words.
     assert selected is not TorchAtenLinear
 
@@ -568,7 +587,7 @@ def test_hf_v2_llm_awq_ignores_stale_meta_pack_dtype():
         pack=False,
     )
 
-    assert selected.SUPPORTS_PACK_DTYPES == [torch.int16]
+    assert selected.CONSTRAINTS.pack_dtypes == (torch.int16,)
 
 
 @pytest.fixture
@@ -628,7 +647,7 @@ def test_hf_bridge_cpu_auto_resolves_default_dtype_6169(
     )
 
     # The bridge resolved the dtype it never received, and AUTO honoured the
-    # kernels' SUPPORTS_DTYPES instead of taking the BF16-only AVX512 kernel.
+    # kernels' CONSTRAINTS.dtypes instead of taking the BF16-only AVX512 kernel.
     # A shape-blind AUTO selection may add the pre-selected padding fallback
     # (#6336); every selection must still receive the resolved dtype.
     assert recorded and all(dtype is torch.float16 for dtype in recorded)
@@ -900,9 +919,10 @@ def test_cuda_auto_select_prioritizes_triton_then_cpp_then_torch_for_gguf(monkey
 
 
 class _TrainableAutoKernel:
-    SUPPORTS_DEVICES = [DEVICE.CPU]
-    SUPPORTS_BACKENDS = [BACKEND.GPTQ_TORCH]
-    SUPPORTS_TRAINING = True
+    TRAITS = frozenset([])
+    SUPPORTS = frozenset([KERNEL_FEATURE.TRAINING])
+    from types import SimpleNamespace
+    CONSTRAINTS = SimpleNamespace(devices=[DEVICE.CPU], backends=[BACKEND.GPTQ_TORCH])
 
     @classmethod
     def validate(cls, **_):
@@ -910,9 +930,10 @@ class _TrainableAutoKernel:
 
 
 class _InferenceOnlyAutoKernel:
-    SUPPORTS_DEVICES = [DEVICE.CPU]
-    SUPPORTS_BACKENDS = [BACKEND.MARLIN]
-    SUPPORTS_TRAINING = False
+    TRAITS = frozenset([])
+    SUPPORTS = frozenset([])
+    from types import SimpleNamespace
+    CONSTRAINTS = SimpleNamespace(devices=[DEVICE.CPU], backends=[BACKEND.MARLIN])
 
     @classmethod
     def validate(cls, **_):
@@ -1039,10 +1060,16 @@ def test_cuda_auto_keeps_priority_order_for_inference_only_kernels(monkeypatch):
     # Accelerator AUTO must keep selecting Marlin/ExLlama-class kernels; the
     # trainable preference is a CPU-only safeguard.
     class CudaInferenceOnlyKernel(_InferenceOnlyAutoKernel):
-        SUPPORTS_DEVICES = [DEVICE.CUDA]
+        TRAITS = frozenset([])
+        SUPPORTS = frozenset([])
+        from types import SimpleNamespace
+        CONSTRAINTS = SimpleNamespace(devices=[DEVICE.CUDA])
 
     class CudaTrainableKernel(_TrainableAutoKernel):
-        SUPPORTS_DEVICES = [DEVICE.CUDA]
+        TRAITS = frozenset([])
+        SUPPORTS = frozenset([])
+        from types import SimpleNamespace
+        CONSTRAINTS = SimpleNamespace(devices=[DEVICE.CUDA])
 
     _install_auto_candidates(
         monkeypatch,
@@ -1071,7 +1098,8 @@ def test_cuda_auto_keeps_priority_order_for_inference_only_kernels(monkeypatch):
 
 def test_inference_only_kernel_train_error_names_trainable_backend():
     class InferenceOnlyLayer(BaseQuantLinear):
-        SUPPORTS_TRAINING = False
+        TRAITS = frozenset([])
+        SUPPORTS = frozenset([])
 
         def __init__(self):
             torch.nn.Module.__init__(self)
@@ -1643,7 +1671,7 @@ def test_gguf_accepts_generic_torch_backend_as_gguf_torch_kernel():
     the misleading ``Unsupported backend: BACKEND.TORCH`` error.
     """
 
-    assert METHOD.GGUF not in TorchLinear.SUPPORTS_METHODS
+    assert METHOD.GGUF not in TorchLinear.CONSTRAINTS.methods
     assert normalize_backend(BACKEND.TORCH, quant_method=METHOD.GGUF) is BACKEND.GGUF_TORCH
 
     qlinear_cls = select_quant_linear(
@@ -1751,17 +1779,20 @@ def test_auto_portable_fallback_tries_later_reader_after_validation_failure(monk
     calls = []
 
     class InvalidAutoKernel:
-        SUPPORTS_DEVICES = [DEVICE.CPU]
+        TRAITS = frozenset([])
+        SUPPORTS = frozenset([])
+        from types import SimpleNamespace
+        CONSTRAINTS = SimpleNamespace(devices=[DEVICE.CPU])
 
         @classmethod
         def validate(cls, **_):
             return False, NotImplementedError("AUTO candidate unavailable")
 
     class FirstFallback:
-        PORTABLE_FALLBACK = True
-        SUPPORTS_DEVICES = [DEVICE.CPU]
-        SUPPORTS_METHODS = [METHOD.QQQ]
-        SUPPORTS_FORMATS = {FORMAT.QQQ: 0}
+        TRAITS = frozenset([KERNEL_TRAIT.PORTABLE_FALLBACK])
+        SUPPORTS = frozenset([])
+        from types import SimpleNamespace
+        CONSTRAINTS = SimpleNamespace(devices=[DEVICE.CPU], methods=[METHOD.QQQ], formats={FORMAT.QQQ: 0})
 
         @classmethod
         def validate(cls, **_):
@@ -1769,10 +1800,10 @@ def test_auto_portable_fallback_tries_later_reader_after_validation_failure(monk
             return False, ImportError("FirstFallback unavailable")
 
     class SecondFallback:
-        PORTABLE_FALLBACK = True
-        SUPPORTS_DEVICES = [DEVICE.CPU]
-        SUPPORTS_METHODS = [METHOD.QQQ]
-        SUPPORTS_FORMATS = {FORMAT.QQQ: 0}
+        TRAITS = frozenset([KERNEL_TRAIT.PORTABLE_FALLBACK])
+        SUPPORTS = frozenset([])
+        from types import SimpleNamespace
+        CONSTRAINTS = SimpleNamespace(devices=[DEVICE.CPU], methods=[METHOD.QQQ], formats={FORMAT.QQQ: 0})
 
         @classmethod
         def validate(cls, **_):
@@ -1810,27 +1841,30 @@ def test_auto_portable_fallback_reports_every_rejected_reader(monkeypatch):
     """When every portable reader fails, name each rejected candidate."""
 
     class InvalidAutoKernel:
-        SUPPORTS_DEVICES = [DEVICE.CPU]
+        TRAITS = frozenset([])
+        SUPPORTS = frozenset([])
+        from types import SimpleNamespace
+        CONSTRAINTS = SimpleNamespace(devices=[DEVICE.CPU])
 
         @classmethod
         def validate(cls, **_):
             return False, NotImplementedError("AUTO candidate unavailable")
 
     class FirstFallback:
-        PORTABLE_FALLBACK = True
-        SUPPORTS_DEVICES = [DEVICE.CPU]
-        SUPPORTS_METHODS = [METHOD.QQQ]
-        SUPPORTS_FORMATS = {FORMAT.QQQ: 0}
+        TRAITS = frozenset([KERNEL_TRAIT.PORTABLE_FALLBACK])
+        SUPPORTS = frozenset([])
+        from types import SimpleNamespace
+        CONSTRAINTS = SimpleNamespace(devices=[DEVICE.CPU], methods=[METHOD.QQQ], formats={FORMAT.QQQ: 0})
 
         @classmethod
         def validate(cls, **_):
             return False, ImportError("first rejected")
 
     class SecondFallback:
-        PORTABLE_FALLBACK = True
-        SUPPORTS_DEVICES = [DEVICE.CPU]
-        SUPPORTS_METHODS = [METHOD.QQQ]
-        SUPPORTS_FORMATS = {FORMAT.QQQ: 0}
+        TRAITS = frozenset([KERNEL_TRAIT.PORTABLE_FALLBACK])
+        SUPPORTS = frozenset([])
+        from types import SimpleNamespace
+        CONSTRAINTS = SimpleNamespace(devices=[DEVICE.CPU], methods=[METHOD.QQQ], formats={FORMAT.QQQ: 0})
 
         @classmethod
         def validate(cls, **_):
@@ -1874,17 +1908,20 @@ def test_auto_portable_fallback_uses_priority_before_registry_order(monkeypatch)
     calls = []
 
     class InvalidAutoKernel:
-        SUPPORTS_DEVICES = [DEVICE.CPU]
+        TRAITS = frozenset([])
+        SUPPORTS = frozenset([])
+        from types import SimpleNamespace
+        CONSTRAINTS = SimpleNamespace(devices=[DEVICE.CPU])
 
         @classmethod
         def validate(cls, **_):
             return False, NotImplementedError("AUTO candidate unavailable")
 
     class LowerPriorityFallback:
-        PORTABLE_FALLBACK = True
-        SUPPORTS_DEVICES = [DEVICE.CPU]
-        SUPPORTS_METHODS = [METHOD.QQQ]
-        SUPPORTS_FORMATS = {FORMAT.QQQ: 0}
+        TRAITS = frozenset([KERNEL_TRAIT.PORTABLE_FALLBACK])
+        SUPPORTS = frozenset([])
+        from types import SimpleNamespace
+        CONSTRAINTS = SimpleNamespace(devices=[DEVICE.CPU], methods=[METHOD.QQQ], formats={FORMAT.QQQ: 0})
 
         @classmethod
         def validate(cls, **_):
@@ -1892,10 +1929,10 @@ def test_auto_portable_fallback_uses_priority_before_registry_order(monkeypatch)
             return True, None
 
     class HigherPriorityFallback:
-        PORTABLE_FALLBACK = True
-        SUPPORTS_DEVICES = [DEVICE.CPU]
-        SUPPORTS_METHODS = [METHOD.QQQ]
-        SUPPORTS_FORMATS = {FORMAT.QQQ: 10}
+        TRAITS = frozenset([KERNEL_TRAIT.PORTABLE_FALLBACK])
+        SUPPORTS = frozenset([])
+        from types import SimpleNamespace
+        CONSTRAINTS = SimpleNamespace(devices=[DEVICE.CPU], methods=[METHOD.QQQ], formats={FORMAT.QQQ: 10})
 
         @classmethod
         def validate(cls, **_):
@@ -1929,12 +1966,12 @@ def test_auto_portable_fallback_uses_priority_before_registry_order(monkeypatch)
     assert calls == ["HigherPriorityFallback"]
 
 
-def test_sharded_select_tolerates_kernel_without_shard_attrs(monkeypatch):
+def test_sharded_select_accepts_declared_sharded_load(monkeypatch):
     class BareKernel:
-        # Defines neither SUPPORTS_SHARDED_LOAD nor SUPPORTS_SHARDS; the
-        # sharded-load guard must not evaluate a missing attribute eagerly
-        # and treats absent declarations as shard-capable.
-        SUPPORTS_DEVICES = [DEVICE.ALL]
+        TRAITS = frozenset()
+        SUPPORTS = frozenset({KERNEL_FEATURE.SHARDED_LOAD})
+        from types import SimpleNamespace
+        CONSTRAINTS = SimpleNamespace(devices=[DEVICE.ALL])
 
         @classmethod
         def validate(cls, **_):
@@ -1969,7 +2006,10 @@ def test_select_quant_linear_validates_each_exact_multi_gpu_target(monkeypatch):
     calls = []
 
     class IndexedKernel:
-        SUPPORTS_DEVICES = [DEVICE.CUDA]
+        TRAITS = frozenset([])
+        SUPPORTS = frozenset([])
+        from types import SimpleNamespace
+        CONSTRAINTS = SimpleNamespace(devices=[DEVICE.CUDA])
 
         @classmethod
         def validate(cls, **kwargs):
@@ -2156,7 +2196,7 @@ def test_qqq_rejects_native_kernel_on_rocm(monkeypatch):
 
     with pytest.raises(NotImplementedError):
         QQQLinear.validate_device(torch.device("cuda:1"))
-    assert DEVICE.ROCM not in QQQLinear.SUPPORTS_DEVICES
+    assert DEVICE.ROCM not in QQQLinear.CONSTRAINTS.devices
     assert not QQQLinear.validate_once()[0]
 
 
@@ -2176,7 +2216,10 @@ def test_public_integer_device_uses_active_accelerator(monkeypatch, has_cuda, ha
     assert normalize_device_device_map(0, None) is expected
 
     class ActiveAcceleratorKernel:
-        SUPPORTS_DEVICES = [expected]
+        TRAITS = frozenset([])
+        SUPPORTS = frozenset([])
+        from types import SimpleNamespace
+        CONSTRAINTS = SimpleNamespace(devices=[expected])
 
         @classmethod
         def validate(cls, **_kwargs):
@@ -2235,7 +2278,10 @@ def test_validation_cache_is_contract_and_device_sensitive():
     calls = []
 
     class ContractKernel:
-        SUPPORTS_DEVICES = [DEVICE.CPU]
+        TRAITS = frozenset([])
+        SUPPORTS = frozenset([])
+        from types import SimpleNamespace
+        CONSTRAINTS = SimpleNamespace(devices=[DEVICE.CPU])
 
         @classmethod
         def validate(cls, **kwargs):
@@ -2278,16 +2324,20 @@ def test_validation_cache_is_contract_and_device_sensitive():
 
 def test_allow_marlin_false_filters_auto_and_rejects_explicit(monkeypatch):
     class MarlinKernel:
-        SUPPORTS_DEVICES = [DEVICE.CPU]
-        SUPPORTS_BACKENDS = [BACKEND.MARLIN]
+        TRAITS = frozenset([])
+        SUPPORTS = frozenset([])
+        from types import SimpleNamespace
+        CONSTRAINTS = SimpleNamespace(devices=[DEVICE.CPU], backends=[BACKEND.MARLIN])
 
         @classmethod
         def validate(cls, **_kwargs):
             return True, None
 
     class FallbackKernel:
-        SUPPORTS_DEVICES = [DEVICE.CPU]
-        SUPPORTS_BACKENDS = [BACKEND.GPTQ_TORCH]
+        TRAITS = frozenset([])
+        SUPPORTS = frozenset([])
+        from types import SimpleNamespace
+        CONSTRAINTS = SimpleNamespace(devices=[DEVICE.CPU], backends=[BACKEND.GPTQ_TORCH])
 
         @classmethod
         def validate(cls, **_kwargs):
@@ -2446,9 +2496,10 @@ def test_cpu_auto_does_not_select_torch_fused_for_group_size_16():
 
 
 class _CudaOnlyPostInitKernel:
-    SUPPORTS_DEVICES = [DEVICE.CUDA]
-    SUPPORTS_BACKENDS = [BACKEND.MARLIN]
-    SUPPORTS_TRAINING = False
+    TRAITS = frozenset([])
+    SUPPORTS = frozenset([])
+    from types import SimpleNamespace
+    CONSTRAINTS = SimpleNamespace(devices=[DEVICE.CUDA], backends=[BACKEND.MARLIN])
 
     @classmethod
     def validate(cls, **_):
@@ -2456,14 +2507,17 @@ class _CudaOnlyPostInitKernel:
 
 
 class _CudaOffloadSafeKernel(_CudaOnlyPostInitKernel):
-    SUPPORTS_BACKENDS = [BACKEND.MARLIN]
-    SUPPORTS_CPU_OFFLOAD = True
+    TRAITS = frozenset([])
+    SUPPORTS = frozenset([KERNEL_FEATURE.CPU_OFFLOAD])
+    from types import SimpleNamespace
+    CONSTRAINTS = _CudaOnlyPostInitKernel.CONSTRAINTS
 
 
 class _PortableAutoKernel:
-    SUPPORTS_DEVICES = [DEVICE.CPU, DEVICE.CUDA]
-    SUPPORTS_BACKENDS = [BACKEND.GPTQ_TORCH]
-    SUPPORTS_TRAINING = True
+    TRAITS = frozenset([])
+    SUPPORTS = frozenset([KERNEL_FEATURE.TRAINING])
+    from types import SimpleNamespace
+    CONSTRAINTS = SimpleNamespace(devices=[DEVICE.CPU, DEVICE.CUDA], backends=[BACKEND.GPTQ_TORCH])
 
     @classmethod
     def validate(cls, **_):
@@ -2604,13 +2658,14 @@ def test_awq_exllamav2_auto_priority_demotes_dense_non_fp16_fallback():
 
 
 class _DenseFallbackKernel:
-    SUPPORTS_DEVICES = [DEVICE.CUDA]
-    SUPPORTS_BACKENDS = [BACKEND.GPTQ_EXLLAMA_V2]
-    SUPPORTS_FORMATS = {FORMAT.GPTQ: 80}
+    TRAITS = frozenset([])
+    SUPPORTS = frozenset([])
+    from types import SimpleNamespace
+    CONSTRAINTS = SimpleNamespace(devices=[DEVICE.CUDA], backends=[BACKEND.GPTQ_EXLLAMA_V2], formats={FORMAT.GPTQ: 80})
 
     @classmethod
     def auto_select_priority(cls, fmt, dtype=None):
-        return 1 if dtype == torch.bfloat16 else cls.SUPPORTS_FORMATS[fmt]
+        return 1 if dtype == torch.bfloat16 else cls.CONSTRAINTS.formats[fmt]
 
     @classmethod
     def validate(cls, **_):
@@ -2618,9 +2673,10 @@ class _DenseFallbackKernel:
 
 
 class _NativeBf16Kernel:
-    SUPPORTS_DEVICES = [DEVICE.CUDA]
-    SUPPORTS_BACKENDS = [BACKEND.MARLIN]
-    SUPPORTS_FORMATS = {FORMAT.GPTQ: 40}
+    TRAITS = frozenset([])
+    SUPPORTS = frozenset([])
+    from types import SimpleNamespace
+    CONSTRAINTS = SimpleNamespace(devices=[DEVICE.CUDA], backends=[BACKEND.MARLIN], formats={FORMAT.GPTQ: 40})
 
     @classmethod
     def validate(cls, **_):

@@ -8,6 +8,8 @@ from typing import Optional, Tuple
 
 import torch
 
+from gptqmodel.kernel_capabilities import KERNEL_FEATURE, KERNEL_TRAIT, KernelConstraints
+
 from ...adapter.adapter import Adapter, Lora
 from ...models._const import DEVICE, PLATFORM
 from ...nn_modules.qlinear import AWQuantLinear
@@ -91,39 +93,42 @@ class AwqMacheteLinear(AWQuantLinear):
     # AWQ sub-kernel of the shared Machete backend. ``BACKEND.MACHETE`` plus
     # the checkpoint method/format selects this class; no separate AWQ-specific
     # backend name is required.
-    SUPPORTS_BACKENDS = [BACKEND.MACHETE]
-    SUPPORTS_METHODS = [METHOD.AWQ]
-    SUPPORTS_FORMATS = {FORMAT.GEMM: 100, FORMAT.MARLIN: 100}
-    SUPPORTS_BITS = [4, 8]
     # The native Machete mainloop requires ``group_size % TileShapeK(64) == 0``
     # (``machete_mainloop.cuh`` ``can_implement``, enforced by a TORCH_CHECK in
     # the launcher). Declaring 32 made AUTO rank this kernel above AwqMarlin for
     # AWQ gs=32 models, which then failed at the first forward. Keep the list in
     # step with ``query_machete_supported_group_sizes()``, as MacheteLinear does.
-    SUPPORTS_GROUP_SIZE = [-1, 64, 128]
-    SUPPORTS_DESC_ACT = [False]  # AWQ kernels do not reorder activations
-    SUPPORTS_SYM = [True, False]
-    SUPPORTS_SHARDS = True
-    SUPPORTS_TRAINING = False
-    SUPPORTS_AUTO_PADDING = False
-    SUPPORTS_IN_FEATURES_DIVISIBLE_BY = [64]
-    SUPPORTS_OUT_FEATURES_DIVISIBLE_BY = [128]
 
-    SUPPORTS_DEVICES = [DEVICE.CUDA]
-    SUPPORTS_PLATFORM = [PLATFORM.LINUX]
-    SUPPORTS_PACK_DTYPES = [torch.int32]
-    SUPPORTS_ADAPTERS = [Lora]
 
-    SUPPORTS_DTYPES = [torch.float16, torch.bfloat16]
 
-    REQUIRES_FORMAT_V2 = False
 
     QUANT_TYPE = "awq_machete"
 
     # Machete's custom op has no fake/meta kernel, and the runtime is
     # Hopper-only (SM90) while this GB10 is sm_121; dynamo cannot trace it.
-    SUPPORTS_COMPILE_LEVEL = COMPILE_LEVEL.EAGER
-    SUPPORTS_GRAPH_CAPTURE = False
+    TRAITS = frozenset({KERNEL_TRAIT.GROUPED, KERNEL_TRAIT.PACKED_GROUPED})
+    SUPPORTS = frozenset({
+        KERNEL_FEATURE.SHARDS,
+        KERNEL_FEATURE.SHARDED_LOAD,
+        KERNEL_FEATURE.BACKEND_SELECTION,
+    })
+    CONSTRAINTS = KernelConstraints(
+        backends=(BACKEND.MACHETE,),
+        methods=(METHOD.AWQ,),
+        formats={FORMAT.GEMM: 100, FORMAT.MARLIN: 100},
+        bits=(4, 8),
+        group_sizes=(-1, 64, 128),
+        desc_act=(False,),
+        sym=(True, False),
+        in_features_divisible_by=(64,),
+        out_features_divisible_by=(128,),
+        devices=(DEVICE.CUDA,),
+        platforms=(PLATFORM.LINUX,),
+        pack_dtypes=(torch.int32,),
+        adapters=(Lora,),
+        dtypes=(torch.float16, torch.bfloat16),
+        compile_level=COMPILE_LEVEL.EAGER,
+    )
 
     TYPE_MAP = {
         4: scalar_types.uint4,

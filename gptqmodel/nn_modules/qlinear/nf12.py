@@ -24,6 +24,8 @@ from typing import Optional
 import torch
 import torch.nn as nn
 
+from gptqmodel.kernel_capabilities import KERNEL_FEATURE, KERNEL_TRAIT, KernelConstraints
+
 from ...adapter.adapter import Adapter, Lora
 from ...models._const import DEVICE, PLATFORM
 from ...quantization import FORMAT, METHOD
@@ -52,7 +54,7 @@ log = setup_logger()
 def _weight_dtype_is_lossless(activation_dtype: torch.dtype) -> bool:
     """Whether every BF16 NF12 weight survives a cast to the activation dtype.
 
-    ``float64`` is included even though :attr:`SUPPORTS_DTYPES` does not list it:
+    ``float64`` is included even though :attr:`CONSTRAINTS.dtypes` does not list it:
     a caller that already holds float64 activations must not have the decoded
     weight narrowed to float32 on an accelerator. CPU keeps its FP32 decode by
     design (see `forward` and `test_linear_fallback_keeps_float64_activation_precision`).
@@ -159,32 +161,34 @@ class NF12Linear(WeightOnlyQuantLinear):
     # CUDA keeps ``EAGER``: the native ``gptqmodel_nfx.nf12.linear`` entry point was
     # not re-measured on this CPU-only host, so it does not raise the base
     # declaration.
-    SUPPORTS_COMPILE_LEVEL = COMPILE_LEVEL.EAGER
-    SUPPORTS_COMPILE_LEVEL_BY_DEVICE = {"cpu": COMPILE_LEVEL.INDUCTOR}
-    SUPPORTS_COMPILE_EAGER_REASON = (
-        "static-cache generate() auto-compile stays off: no CPU win was measured "
-        "for this kernel in this change; the INDUCTOR level is opt-in via "
-        "optimize() (#4984 policy unchanged)."
+
+
+
+    TRAITS = frozenset({KERNEL_TRAIT.WEIGHT_ONLY})
+    SUPPORTS = frozenset({
+        KERNEL_FEATURE.SHARDS,
+        KERNEL_FEATURE.SHARDED_LOAD,
+        KERNEL_FEATURE.BACKEND_SELECTION,
+        KERNEL_FEATURE.RAW_PACKING,
+    })
+    CONSTRAINTS = KernelConstraints(
+        compile_level=COMPILE_LEVEL.EAGER,
+        compile_level_by_device={"cpu": COMPILE_LEVEL.INDUCTOR},
+        compile_eager_reason="static-cache generate() auto-compile stays off: no CPU win was measured "
+            "for this kernel in this change; the INDUCTOR level is opt-in via "
+            "optimize() (#4984 policy unchanged).",
+        backends=(BACKEND.NF12,),
+        methods=(METHOD.NF12,),
+        formats={FORMAT.NF12: 100},
+        bits=(12,),
+        in_features_divisible_by=(64,),
+        out_features_divisible_by=(16,),
+        devices=(DEVICE.CPU, DEVICE.CUDA, DEVICE.ROCM, DEVICE.XPU, DEVICE.NPU, DEVICE.MPS),
+        platforms=(PLATFORM.ALL,),
+        pack_dtypes=(torch.int8, torch.int16, torch.int32, torch.int64),
+        adapters=(Lora,),
+        dtypes=(torch.float16, torch.bfloat16, torch.float32),
     )
-    SUPPORTS_GRAPH_CAPTURE = False
-
-    SUPPORTS_BACKENDS = [BACKEND.NF12]
-    SUPPORTS_METHODS = [METHOD.NF12]
-    SUPPORTS_FORMATS = {FORMAT.NF12: 100}
-    SUPPORTS_BITS = [12]
-    SUPPORTS_SHARDS = True
-    SUPPORTS_TRAINING = False
-    SUPPORTS_AUTO_PADDING = False
-    SUPPORTS_IN_FEATURES_DIVISIBLE_BY = [64]
-    SUPPORTS_OUT_FEATURES_DIVISIBLE_BY = [16]
-
-    SUPPORTS_DEVICES = [DEVICE.CPU, DEVICE.CUDA, DEVICE.ROCM, DEVICE.XPU, DEVICE.NPU, DEVICE.MPS]
-    SUPPORTS_PLATFORM = [PLATFORM.ALL]
-    SUPPORTS_PACK_DTYPES = [torch.int8, torch.int16, torch.int32, torch.int64]
-    SUPPORTS_ADAPTERS = [Lora]
-    SUPPORTS_DTYPES = [torch.float16, torch.bfloat16, torch.float32]
-
-    REQUIRES_FORMAT_V2 = False
 
     QUANT_TYPE = "nf12"
 
@@ -244,9 +248,9 @@ class NF12Linear(WeightOnlyQuantLinear):
         )
         if not ok:
             return ok, err
-        if bits not in cls.SUPPORTS_BITS:
+        if bits not in cls.CONSTRAINTS.bits:
             return False, NotImplementedError(
-                f"{cls} only supports `{cls.SUPPORTS_BITS}` bits: actual bits = `{bits}`"
+                f"{cls} only supports `{cls.CONSTRAINTS.bits}` bits: actual bits = `{bits}`"
             )
         return cls._validate_shape_constraints(
             in_features=in_features,
@@ -633,7 +637,7 @@ class NF12Linear(WeightOnlyQuantLinear):
             # every BF16 weight exactly, and round only the final output.
             #
             # The wide scratch dtype follows the activation: float64 (outside
-            # SUPPORTS_DTYPES but accepted) must not be narrowed to float32,
+            # CONSTRAINTS.dtypes but accepted) must not be narrowed to float32,
             # while every other wide case uses FP32. CPU keeps its established
             # FP32 decode for every activation dtype (`test_linear_fallback_
             # keeps_float64_activation_precision` pins that contract), so only

@@ -9,6 +9,8 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
+from gptqmodel.kernel_capabilities import DeviceConstraints
+
 from ...models._const import DEVICE
 from ...quantization.dtype import dequantize_f4_e2m1
 from ...utils.torch import dynamo_is_compiling
@@ -74,7 +76,7 @@ class TorchFP4Linear(ForwardDtypeLockMixin, nn.Module):
 
     # CPU uses the portable decode; accelerator execution uses torchao NVFP4,
     # whose NVIDIA path has no validated HIP implementation.
-    SUPPORTS_DEVICES = [DEVICE.CPU, DEVICE.CUDA]
+    CONSTRAINTS = DeviceConstraints((DEVICE.CPU, DEVICE.CUDA))
 
     def __init__(
         self,

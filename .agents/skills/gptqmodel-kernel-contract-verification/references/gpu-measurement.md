@@ -29,7 +29,7 @@ Here the noise comes from clocks, warm-up and caches, not from other work.
 - State whether L2 is cold or warm. For a cold L2, flush between launches and
   exclude the flush from kernel time.
 - For decode shapes, which are often launch-bound, also time CUDA-graph replay
-  when the kernel declares `SUPPORTS_GRAPH_CAPTURE`, because that is how
+  when the kernel declares `KERNEL_FEATURE.GRAPH_CAPTURE`, because that is how
   decode loops run it. Pin the host thread so CPU contention does not leak in.
 - A difference smaller than the measured noise floor is not a result.
 

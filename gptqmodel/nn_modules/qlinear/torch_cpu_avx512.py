@@ -7,6 +7,8 @@ from typing import Optional, Tuple
 
 import torch
 
+from gptqmodel.kernel_capabilities import KERNEL_FEATURE, KERNEL_TRAIT, KernelConstraints
+
 from ...extension import op as extension_op
 from ...extension import register_fake
 from ...models._const import DEVICE, PLATFORM
@@ -194,33 +196,15 @@ class TorchCpuAvx512Linear(TorchAtenLinear):
 
     """CPU GPTQ W4A16 kernel using AVX512-BF16."""
 
-    SUPPORTS_BACKENDS = [BACKEND.GPTQ_TORCH_CPU_AVX512]
-    SUPPORTS_METHODS = [METHOD.GPTQ]
-    SUPPORTS_FORMATS = {FORMAT.GPTQ: 120, FORMAT.GPTQ_V2: 120}
-    SUPPORTS_BITS = [4]
-    SUPPORTS_GROUP_SIZE = [16, 32, 64, 128, 256, 512]
-    SUPPORTS_DESC_ACT = [True, False]
-    SUPPORTS_SYM = [True, False]
-    SUPPORTS_SHARDS = True
     # The fused kernel has no backward path, but training mode uses the same
     # dequantized matmul as TorchAtenLinear. BACKEND.AUTO selects this kernel
     # (e.g. HF/PEFT loading), so it must stay trainable.
-    SUPPORTS_TRAINING = True
     # The AVX512 kernel walks full groups and requires in_features % group_size == 0.
-    SUPPORTS_AUTO_PADDING = False
-    SUPPORTS_IN_FEATURES_DIVISIBLE_BY = [2]
-    SUPPORTS_OUT_FEATURES_DIVISIBLE_BY = [32]
-    SUPPORTS_DEVICES = [DEVICE.CPU]
-    SUPPORTS_PLATFORM = [PLATFORM.LINUX]
-    SUPPORTS_PACK_DTYPES = [torch.int32]
-    SUPPORTS_ADAPTERS = TorchAtenLinear.SUPPORTS_ADAPTERS
 
     # The ported HF kernel is BF16-only: its public entrypoint and SIMD core
     # both consume/produce BF16. FP16 checkpoints use the native ATen FP16
     # int4pack backend instead.
-    SUPPORTS_DTYPES = [torch.bfloat16]
 
-    REQUIRES_FORMAT_V2 = True
 
     # Measured on an x86-64 AVX512-BF16 host, torch 2.16.0.dev20261021+cpu:
     # eager=True, graph_breaks=0, dynamo/aot_eager/inductor all reach it for the
@@ -228,13 +212,38 @@ class TorchCpuAvx512Linear(TorchAtenLinear):
     # FakeTensor impl, and the RLock-guarded one-time transform inherited from
     # TorchAtenLinear is skipped while tracing. CPU-only, so no CUDA-graph
     # capture applies.
-    SUPPORTS_COMPILE_LEVEL = COMPILE_LEVEL.INDUCTOR
-    SUPPORTS_COMPILE_EAGER_REASON = (
-        "static-cache generate() auto-compile stays off: no CPU win was measured "
-        "for this kernel in this change; the INDUCTOR level is opt-in via "
-        "optimize() (#4984 policy unchanged)."
+    TRAITS = frozenset({
+        KERNEL_TRAIT.REQUIRES_FORMAT_V2,
+        KERNEL_TRAIT.GROUPED,
+        KERNEL_TRAIT.PACKED_GROUPED,
+    })
+    SUPPORTS = frozenset({
+        KERNEL_FEATURE.SHARDS,
+        KERNEL_FEATURE.SHARDED_LOAD,
+        KERNEL_FEATURE.TRAINING,
+        KERNEL_FEATURE.BACKEND_SELECTION,
+        KERNEL_FEATURE.RAW_PACKING,
+    })
+    CONSTRAINTS = KernelConstraints(
+        backends=(BACKEND.GPTQ_TORCH_CPU_AVX512,),
+        methods=(METHOD.GPTQ,),
+        formats={FORMAT.GPTQ: 120, FORMAT.GPTQ_V2: 120},
+        bits=(4,),
+        group_sizes=(16, 32, 64, 128, 256, 512),
+        desc_act=(True, False),
+        sym=(True, False),
+        in_features_divisible_by=(2,),
+        out_features_divisible_by=(32,),
+        devices=(DEVICE.CPU,),
+        platforms=(PLATFORM.LINUX,),
+        pack_dtypes=(torch.int32,),
+        adapters=TorchAtenLinear.CONSTRAINTS.adapters,
+        dtypes=(torch.bfloat16,),
+        compile_level=COMPILE_LEVEL.INDUCTOR,
+        compile_eager_reason="static-cache generate() auto-compile stays off: no CPU win was measured "
+            "for this kernel in this change; the INDUCTOR level is opt-in via "
+            "optimize() (#4984 policy unchanged).",
     )
-    SUPPORTS_GRAPH_CAPTURE = False
 
     QUANT_TYPE = "torch_cpu_avx512"
 

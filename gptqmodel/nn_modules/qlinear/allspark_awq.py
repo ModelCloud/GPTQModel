@@ -34,6 +34,8 @@ from __future__ import annotations
 
 import torch
 
+from gptqmodel.kernel_capabilities import KERNEL_FEATURE, KERNEL_TRAIT, KernelConstraints
+
 from ...models._const import DEVICE, PLATFORM
 from ...nn_modules.qlinear import AWQuantLinear
 from ...quantization import FORMAT, METHOD
@@ -68,28 +70,10 @@ class AllSparkAwqLinear(AWQuantLinear):
     # AWQ sub-kernel of the shared AllSpark backend. ``BACKEND.ALLSPARK`` plus
     # the checkpoint method/format selects this class; no AWQ-specific backend
     # name is required.
-    SUPPORTS_BACKENDS = [BACKEND.ALLSPARK]
-    SUPPORTS_METHODS = [METHOD.AWQ]
     # 0 keeps the format registered but opts out of AUTO selection, like the
     # GPTQ module: the numbers come first, promotion to AUTO later.
-    SUPPORTS_FORMATS = {FORMAT.GEMM: 0}
-    SUPPORTS_BITS = [8]
     # Per-channel (-1 / K) plus the standard grouped 8-bit layouts.
-    SUPPORTS_GROUP_SIZE = [-1, 32, 64, 128]
-    SUPPORTS_DESC_ACT = [True, False]
-    SUPPORTS_SYM = [True, False]
-    SUPPORTS_SHARDS = False
-    SUPPORTS_TRAINING = False
-    SUPPORTS_AUTO_PADDING = False
-    SUPPORTS_IN_FEATURES_DIVISIBLE_BY = [ALLSPARK_K_ALIGN]
-    SUPPORTS_OUT_FEATURES_DIVISIBLE_BY = [ALLSPARK_N_ALIGN]
-    SUPPORTS_DEVICES = [DEVICE.CUDA, DEVICE.ROCM]
-    SUPPORTS_PLATFORM = [PLATFORM.LINUX]
-    SUPPORTS_PACK_DTYPES = [torch.int32]
-    SUPPORTS_ADAPTERS = []
-    SUPPORTS_DTYPES = [torch.float16, torch.bfloat16]
 
-    REQUIRES_FORMAT_V2 = False
 
     QUANT_TYPE = "allspark"
     # PACK_ARGS: inherited from AWQuantLinear. The only packer here is the AWQ
@@ -100,8 +84,30 @@ class AllSparkAwqLinear(AWQuantLinear):
     # layout is derived in ``post_init``, so a capture does not cross the
     # ``packed_ready()`` data-pointer check; dynamo stops at EAGER on
     # ``tensor.is_inference()``.
-    SUPPORTS_COMPILE_LEVEL = COMPILE_LEVEL.EAGER
-    SUPPORTS_GRAPH_CAPTURE = True
+    TRAITS = frozenset({KERNEL_TRAIT.GROUPED, KERNEL_TRAIT.PACKED_GROUPED})
+    SUPPORTS = frozenset({
+        KERNEL_FEATURE.SHARDED_LOAD,
+        KERNEL_FEATURE.GRAPH_CAPTURE,
+        KERNEL_FEATURE.BACKEND_SELECTION,
+        KERNEL_FEATURE.RAW_PACKING,
+    })
+    CONSTRAINTS = KernelConstraints(
+        backends=(BACKEND.ALLSPARK,),
+        methods=(METHOD.AWQ,),
+        formats={FORMAT.GEMM: 0},
+        bits=(8,),
+        group_sizes=(-1, 32, 64, 128),
+        desc_act=(True, False),
+        sym=(True, False),
+        in_features_divisible_by=(ALLSPARK_K_ALIGN,),
+        out_features_divisible_by=(ALLSPARK_N_ALIGN,),
+        devices=(DEVICE.CUDA, DEVICE.ROCM),
+        platforms=(PLATFORM.LINUX,),
+        pack_dtypes=(torch.int32,),
+        adapters=(),
+        dtypes=(torch.float16, torch.bfloat16),
+        compile_level=COMPILE_LEVEL.EAGER,
+    )
 
     @classmethod
     def validate_device(cls, device):

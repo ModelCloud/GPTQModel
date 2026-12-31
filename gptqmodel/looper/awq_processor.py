@@ -1118,7 +1118,7 @@ def _kernel_shape_supported(
     """Return whether ``kernel`` declares it can pack this module shape.
 
     Uses the kernel's own static shape contract
-    (``SUPPORTS_{IN,OUT}_FEATURES_DIVISIBLE_BY`` through
+    (``CONSTRAINTS.in_features_divisible_by and CONSTRAINTS.out_features_divisible_by`` through
     ``_validate_shape_constraints``) plus, when the kernel has one, its static
     group-size/shape rule (``_validate_group_size_shape``), rather than the full
     ``validate``: the full check also probes runtime availability, and a shape
@@ -1339,7 +1339,7 @@ class AWQProcessor(RotaryReplayMixin, LoopProcessor):
         if target_format == FORMAT.GEMM:
             if (
                 self._module_bits(module_name, resolved_cfg=resolved_cfg) != 4
-                or group_size not in AwqGEMMLinear.SUPPORTS_GROUP_SIZE
+                or group_size not in AwqGEMMLinear.CONSTRAINTS.group_sizes
             ):
                 return AwqTorchLinear
         if target_format == self.format:
@@ -1659,7 +1659,7 @@ class AWQProcessor(RotaryReplayMixin, LoopProcessor):
         )
         supported = {
             int(size)
-            for size in getattr(kernel, "SUPPORTS_GROUP_SIZE", ()) or ()
+            for size in getattr(getattr(kernel, "CONSTRAINTS", None), "group_sizes", ()) or ()
             if isinstance(size, int) and size > 0
         }
         for size in sorted(supported, reverse=True):
@@ -7784,8 +7784,8 @@ class AWQProcessor(RotaryReplayMixin, LoopProcessor):
         raise ValueError(
             f"AWQ FORMAT.{target_format.name} cannot pack module `{module.full_name}` "
             f"({in_features} -> {out_features}): `{kernel.__name__}` requires in_features "
-            f"divisible by {list(getattr(kernel, 'SUPPORTS_IN_FEATURES_DIVISIBLE_BY', []))} and "
-            f"out_features divisible by {list(getattr(kernel, 'SUPPORTS_OUT_FEATURES_DIVISIBLE_BY', []))}. "
+            f"divisible by {list(kernel.CONSTRAINTS.in_features_divisible_by)} and "
+            f"out_features divisible by {list(kernel.CONSTRAINTS.out_features_divisible_by)}. "
             "Quantize with FORMAT.GEMM, or exclude the module with a `-:` dynamic rule."
         )
 

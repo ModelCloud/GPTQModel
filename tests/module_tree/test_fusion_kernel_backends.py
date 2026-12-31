@@ -67,7 +67,7 @@ def test_every_registered_gptq_awq_kernel_has_an_explicit_fusion_contract():
     for cls in importer._registry_kernel_classes():
         if not set(importer.infer_quant_methods(cls)) & {METHOD.GPTQ, METHOD.AWQ}:
             continue
-        if not set(cls.SUPPORTS_DEVICES) & {DEVICE.ALL, DEVICE.CPU, DEVICE.CUDA, DEVICE.ROCM}:
+        if not set(cls.CONSTRAINTS.devices) & {DEVICE.ALL, DEVICE.CPU, DEVICE.CUDA, DEVICE.ROCM}:
             continue  # Metal kernels require an Apple host, outside this matrix.
         assert cls in SPECS or cls.__name__ in EXCLUDED, cls.__name__
 
@@ -108,16 +108,16 @@ def test_stock_transformers_forward_wrappers_remain_rewritable():
 def _cases():
     for cls in sorted(SPECS, key=lambda cls: cls.__name__):
         for family in (DEVICE.CPU, DEVICE.CUDA, DEVICE.ROCM):
-            if DEVICE.ALL not in cls.SUPPORTS_DEVICES and family not in cls.SUPPORTS_DEVICES:
+            if DEVICE.ALL not in cls.CONSTRAINTS.devices and family not in cls.CONSTRAINTS.devices:
                 continue
             for dtype in (torch.float16, torch.bfloat16):
-                if dtype in cls.SUPPORTS_DTYPES:
+                if dtype in cls.CONSTRAINTS.dtypes:
                     yield pytest.param(cls, family, dtype, id=f"{family.value}-{cls.__name__}-{dtype}")
 
 
 def _contract(cls):
     spec = SPECS[cls]
-    bits = 8 if cls.SUPPORTS_BITS == [8] else 4
+    bits = 8 if cls.CONSTRAINTS.bits == (8,) else 4
     return bits, -1 if spec.layout == "allspark" else 128, torch.int16 if spec.layout == "awq_fast" else torch.int32
 
 

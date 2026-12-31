@@ -26,6 +26,8 @@ from __future__ import annotations
 import torch
 import torch.nn as nn
 
+from gptqmodel.kernel_capabilities import KERNEL_FEATURE, KERNEL_TRAIT, KernelConstraints
+
 from ...models._const import DEVICE, PLATFORM
 from ...nn_modules.qlinear import GPTQQuantLinear
 from ...quantization import FORMAT, METHOD
@@ -59,38 +61,41 @@ class AllSparkLinear(GPTQQuantLinear):
     # GPTQ sub-kernel of the shared AllSpark backend. ``BACKEND.ALLSPARK`` plus
     # the checkpoint method/format selects this class; no GPTQ-specific backend
     # name is required.
-    SUPPORTS_BACKENDS = [BACKEND.ALLSPARK]
-    SUPPORTS_METHODS = [METHOD.GPTQ]
     # 0 keeps the format registered but opts out of AUTO selection: AllSpark overlaps
     # Marlin on bits=8/group_size=-1 and should only run when asked for explicitly.
-    SUPPORTS_FORMATS = {FORMAT.GPTQ: 0, FORMAT.GPTQ_V2: 0}
-    SUPPORTS_BITS = [8]
     # Per-channel (-1 / K) plus the standard grouped 8-bit layouts.
-    SUPPORTS_GROUP_SIZE = [-1, 32, 64, 128]
-    SUPPORTS_DESC_ACT = [False]
-    SUPPORTS_SYM = [True]
-    SUPPORTS_SHARDS = False
-    SUPPORTS_TRAINING = False
     # GPTQ loading/repacking is supported; the inherited generic packer expects
     # buffers this load-only module does not allocate.
-    SUPPORTS_RAW_PACKING = False
-    SUPPORTS_AUTO_PADDING = False
     # The ROCm port has the same K contract (16) and pads N up to 128 inside its
     # repack, so the CUDA-side 16-column contract is sufficient for both paths.
-    SUPPORTS_IN_FEATURES_DIVISIBLE_BY = [ALLSPARK_K_ALIGN]
-    SUPPORTS_OUT_FEATURES_DIVISIBLE_BY = [ALLSPARK_N_ALIGN]
-    SUPPORTS_DEVICES = [DEVICE.CUDA, DEVICE.ROCM]
-    SUPPORTS_PLATFORM = [PLATFORM.LINUX, PLATFORM.WIN32]
-    SUPPORTS_PACK_DTYPES = [torch.int32]
-    SUPPORTS_ADAPTERS = []
-    SUPPORTS_DTYPES = [torch.float16, torch.bfloat16]
 
     # Measured on sm_80 (A100-class, torch 2.15.0.dev20260928+cu130): the repacked layout is built in
     # ``post_init``, so the eager forward and an explicit ``torch.cuda.graph``
     # capture both run with matching output. Dynamo stops at EAGER on
     # ``tensor.is_inference()`` in the repack guard.
-    SUPPORTS_COMPILE_LEVEL = COMPILE_LEVEL.EAGER
-    SUPPORTS_GRAPH_CAPTURE = True
+    TRAITS = frozenset({KERNEL_TRAIT.GROUPED, KERNEL_TRAIT.PACKED_GROUPED})
+    SUPPORTS = frozenset({
+        KERNEL_FEATURE.SHARDED_LOAD,
+        KERNEL_FEATURE.GRAPH_CAPTURE,
+        KERNEL_FEATURE.BACKEND_SELECTION,
+    })
+    CONSTRAINTS = KernelConstraints(
+        backends=(BACKEND.ALLSPARK,),
+        methods=(METHOD.GPTQ,),
+        formats={FORMAT.GPTQ: 0, FORMAT.GPTQ_V2: 0},
+        bits=(8,),
+        group_sizes=(-1, 32, 64, 128),
+        desc_act=(False,),
+        sym=(True,),
+        in_features_divisible_by=(ALLSPARK_K_ALIGN,),
+        out_features_divisible_by=(ALLSPARK_N_ALIGN,),
+        devices=(DEVICE.CUDA, DEVICE.ROCM),
+        platforms=(PLATFORM.LINUX, PLATFORM.WIN32),
+        pack_dtypes=(torch.int32,),
+        adapters=(),
+        dtypes=(torch.float16, torch.bfloat16),
+        compile_level=COMPILE_LEVEL.EAGER,
+    )
 
     @classmethod
     def validate_device(cls, device):

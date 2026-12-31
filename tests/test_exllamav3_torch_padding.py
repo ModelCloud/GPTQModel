@@ -520,7 +520,7 @@ def test_cuda_reference_forward_preserves_padding_and_dtype(dtype, outputs, bias
 
 
 def _native_exl3_available() -> bool:
-    """The native EXL3 linear declares ``SUPPORTS_DEVICES = [DEVICE.CUDA]``.
+    """The native EXL3 linear declares ``CONSTRAINTS.devices = [DEVICE.CUDA]``.
 
     ``torch.cuda.is_available()`` is also true on ROCm, where this backend
     raises ``NotImplementedError`` by design, so gate on the module's own
@@ -532,9 +532,9 @@ def _native_exl3_available() -> bool:
     from gptqmodel.nn_modules.exllamav3 import ExllamaV3Linear
 
     try:
-        return normalize_device(torch.device("cuda", 0)) in ExllamaV3Linear.SUPPORTS_DEVICES
+        return normalize_device(torch.device("cuda", 0)) in ExllamaV3Linear.CONSTRAINTS.devices
     except Exception:
-        return DEVICE.CUDA in ExllamaV3Linear.SUPPORTS_DEVICES
+        return DEVICE.CUDA in ExllamaV3Linear.CONSTRAINTS.devices
 
 
 NATIVE_EXL3 = pytest.mark.skipif(

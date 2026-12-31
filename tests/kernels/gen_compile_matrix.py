@@ -16,7 +16,7 @@ HEADER = """<!-- SPDX-FileCopyrightText: 2026 ModelCloud.ai -->
 Every quantized kernel declares two capabilities in its own class body, so
 callers never guess from a class name:
 
-- `SUPPORTS_COMPILE_LEVEL` - the highest `torch.compile` level its `forward`
+- `CONSTRAINTS.compile_level` - the highest `torch.compile` level its `forward`
   reaches, measured with `tests/kernels/compile_probe.py`:
 
   | Level | Probe |
@@ -28,13 +28,13 @@ callers never guess from a class name:
   | `INDUCTOR` | `backend="inductor"` lowers the forward |
   | `CUDAGRAPH` | `mode="reduce-overhead"` captures the compiled forward as a CUDA graph |
 
-- `SUPPORTS_GRAPH_CAPTURE` - whether the **eager** `forward` is safe inside an
+- `KERNEL_FEATURE.GRAPH_CAPTURE` - whether the **eager** `forward` is safe inside an
   explicit `torch.cuda.graph(...)` capture: no host synchronisation, no
   tensor-to-host transfer, no Python-side allocation or device decision, no
   data-dependent branch. Independent of dynamo: a custom op without a fake
   implementation can be capture-safe yet untraceable.
 
-- `SUPPORTS_COMPILE_LEVEL_BY_DEVICE` - optional per-device override, keyed by
+- `CONSTRAINTS.compile_level_by_device` - optional per-device override, keyed by
   `torch.device.type`. The "Level" column is the default-device declaration;
   the "CPU level" column is what a CPU-resident instance declares. A kernel
   that runs on both devices records the CPU ceiling here when it differs (for
@@ -60,15 +60,15 @@ The CPU levels in this table were re-measured on
 `torch 2.16.0.dev20261021+cpu`; the default-device levels keep their recorded
 GPU measurements.
 
-`SUPPORTS_COMPILE` remains the separate #4669 policy answer to "is compiling
+`KERNEL_FEATURE.COMPILE` remains the separate #4669 policy answer to "is compiling
 this forward not a pessimization for static-cache `generate()`". A traceable
 kernel can still keep it `False` when eager is faster, but then it has to
-record the measured loss in `SUPPORTS_COMPILE_EAGER_REASON` (the "Policy
+record the measured loss in `CONSTRAINTS.compile_eager_reason` (the "Policy
 reason" column): a level at or above `INDUCTOR` is the documented bar for a
 compiled win, so the two declarations cannot drift apart silently (#4984).
 
 Two MLX kernels (`AwqMlxQuantLinear`, `AWQMarlinMlxQuantLinear`) inherit
-`SUPPORTS_COMPILE = True` from `AwqTorchLinear`. That flag is not consulted on
+`KERNEL_FEATURE.COMPILE` from `AwqTorchLinear`. That flag is not consulted on
 the MLX runtime (the model is not a `torch.nn.Module`), so their
 `torch.compile` level is still `NOT_APPLICABLE`; the column shows the inherited
 policy flag for completeness.

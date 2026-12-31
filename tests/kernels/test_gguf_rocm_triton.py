@@ -30,8 +30,8 @@ requires_rocm = pytest.mark.skipif(
 
 
 def test_gguf_triton_declares_rocm_support():
-    assert DEVICE.ROCM in GGUFTritonKernel.SUPPORTS_DEVICES
-    assert DEVICE.CUDA in GGUFTritonKernel.SUPPORTS_DEVICES
+    assert DEVICE.ROCM in GGUFTritonKernel.CONSTRAINTS.devices
+    assert DEVICE.CUDA in GGUFTritonKernel.CONSTRAINTS.devices
 
 
 def test_gguf_triton_rocm_uses_generic_configs(monkeypatch):

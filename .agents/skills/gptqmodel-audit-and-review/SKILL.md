@@ -64,7 +64,7 @@ proposals and untested configurations. Never delay filing for optional snippets.
     from zero rows or zero output columns, including width rejection before
     decode, scratch growth with weight size and missing operand gradients
     masked by an input that requires grad
-  - `SUPPORTS_*` declarations that match the validator
+  - `TRAITS, SUPPORTS, CONSTRAINTS` declarations that match the validator
   - guards on the value that is actually persisted after transforms
 
   Check each invariant that a new comment claims. Report gaps in the same

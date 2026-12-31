@@ -4,7 +4,7 @@
 """Training gradients for the Paro kernels (issue #4958).
 
 ``ParoLinear`` (and therefore ``ParoTritonLinear``) declares
-``SUPPORTS_TRAINING = True`` and is what ``AUTO``/``AUTO_TRAINABLE`` load, but
+``KERNEL_FEATURE.TRAINING`` and is what ``AUTO``/``AUTO_TRAINABLE`` load, but
 its forward cut the autograd graph twice:
 
 * ``_rotate_inputs`` always called ``apply_paro_rotation``, which dispatches to

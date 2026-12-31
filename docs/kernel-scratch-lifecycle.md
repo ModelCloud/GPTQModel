@@ -3574,7 +3574,7 @@ remain unverified.
 | Determinism | Single-split path has no atomics; split-K uses `tl.atomic_add` and is restricted to `split_k_iters == 1` under deterministic algorithms |
 | Arch coverage | NVIDIA SM89 (RTX 4090) run for this change; ROCm not run here (existing portable GEMV tests cover ROCm) |
 | Resources | No persistent scratch; single output plane only for `split_k_iters == 1`; split-K keeps a zeroed accumulation plane |
-| Runtime contract | No host sync or data-dependent branch; `SUPPORTS_GRAPH_CAPTURE` behavior unchanged; wide-scale decision is constexpr on operand dtypes |
+| Runtime contract | No host sync or data-dependent branch; `KERNEL_FEATURE.GRAPH_CAPTURE` behavior unchanged; wide-scale decision is constexpr on operand dtypes |
 | Selectability | `backend=awq_gemm_triton` selects the Triton class; `scheduler.AwqTritonPlan(path="fused"|"dense")` and `split_k_iters` control the plan |
 
 Regression tests:
@@ -4112,7 +4112,7 @@ FP64 oracle).
 | Determinism | Fixed balanced chunk sizes; no atomics, no data-dependent ordering, repeated runs identical |
 | Arch coverage | NVIDIA RTX 4090 (SM 8.9) and RTX 5090 (SM 12.0) run. Native forward tiling runs on 4090 and falls back to legacy on 5090; wide-scale tiling runs on both. SM80/SM90 not run; native extension is CUDA-only, ROCm not supported |
 | Resources | Ada native forward: reconstructed weight panel bounded by an 8 MiB budget (rounded to 8 output columns) and FP32 product row chunks by a 32 MiB target in at most four chunks. Wide-scale tiling: 32 MiB FP32 weight panel and 32 MiB product row budget; legacy wide path keeps 24 MiB row chunks. Backward weight tile is half the full weight above 64 MiB when `in_features >= 2 * out_features`. No retained scratch |
-| Runtime contract | `SUPPORTS_GRAPH_CAPTURE` unchanged; chunk count is shape-static and loops have no host sync. No new environment switch or global state |
+| Runtime contract | `KERNEL_FEATURE.GRAPH_CAPTURE` unchanged; chunk count is shape-static and loops have no host sync. No new environment switch or global state |
 | Selectability | Unchanged `backend=BACKEND.AWQ_GEMM`; no opt-in switch. Compare against base commit `a162dd4f8` or force `BACKEND.AWQ_TORCH` |
 
 The regression tests live in
@@ -5913,7 +5913,7 @@ tests are bitwise identical and remain within `2e-3` of the FP64 oracle.
 | Determinism | Fixed output-column and row chunk sizes; no atomics or data-dependent ordering; repeated runs are bitwise identical in the tests |
 | Arch coverage | RTX 4090 (SM 8.9) and RTX 5090 (SM 12.0) run for tiled and legacy FP16/BF16 paths. Hopper and other families are policy-tested to keep the legacy path but not executed. Other architectures not run |
 | Resources | Tiled fallback: FP32 weight tile bounded by 32/48/64 MiB by cell, FP32 product row chunks targeting 24 MiB, unpack row chunks of 16 MiB; GPTQ CUDA and Triton tiles read parent strides directly with no contiguous slice copy. Legacy fallback keeps the full FP32 weight but unpacked code/scale planes stay row-chunked. No retained scratch |
-| Runtime contract | `SUPPORTS_GRAPH_CAPTURE` unchanged; dispatch is shape/architecture static and has no host sync. No new environment switch or global state |
+| Runtime contract | `KERNEL_FEATURE.GRAPH_CAPTURE` unchanged; dispatch is shape/architecture static and has no host sync. No new environment switch or global state |
 | Selectability | `backend=BACKEND.MARLIN` with inexact FP32 scales; no opt-in switch. Compare against base commit `ad1f0f047` with `--baseline-root` |
 
 ## Marlin activation-order permutation scratch
@@ -10518,7 +10518,7 @@ gradient suites.
 | Determinism | Elementwise decode and bias add have no reductions, atomics, or tie ordering; repeated runs are bitwise identical |
 | Arch coverage | CPU x86-64 with AVX512-BF16 for the AVX classes and ATen int4pack for the fused/ATen classes; XPU path unchanged and not re-run here |
 | Resources | Runtime decode scratch is bounded by one 8 MiB row tile, or a 2 MiB packed-code unpack window plus the per-group affine tile, beside the call-local output weight; no dense weight is retained after the call |
-| Runtime contract | `SUPPORTS_GRAPH_CAPTURE` and compile levels unchanged; compiled CPU grad tests pass; no new environment switch or global state |
+| Runtime contract | `KERNEL_FEATURE.GRAPH_CAPTURE` and compile levels unchanged; compiled CPU grad tests pass; no new environment switch or global state |
 | Selectability | Existing `backend=` selections and `dequantize_model` paths unchanged; forced dense fallback remains `backend="gptq_torch"` for unsupported shapes |
 
 ## AVX512-BF16 INT4 recovery scratch
@@ -11402,7 +11402,7 @@ the solver against an independent FP64 MSE/projection oracle.
 | Determinism | Clustering, code ordering and per-row/per-cluster arithmetic unchanged; no new sorts, top-k, atomics or device-dependent ordering |
 | Arch coverage | CPU and NVIDIA RTX 4090 (`sm_89`) run; ROCm and other CUDA architectures were not rerun here |
 | Resources | Codec row chunk target 1M values; linear decode chunk target 1M values (one chunk per forward tile); solver staging chunk target 524,288 values; preallocated output tensors only; no retained dense or expanded cache |
-| Runtime contract | Eager operations on the current stream; `SUPPORTS_GRAPH_CAPTURE = False`, `SUPPORTS_COMPILE_LEVEL = COMPILE_LEVEL.EAGER` and forward dtype lock unchanged |
+| Runtime contract | Eager operations on the current stream; `no KERNEL_FEATURE.GRAPH_CAPTURE`, `CONSTRAINTS.compile_level = COMPILE_LEVEL.EAGER` and forward dtype lock unchanged |
 | Selectability | No new environment switch, config field, backend or public API; existing `backend="rptq_torch"` still selects the portable path |
 
 ## TesseraQ quantization scratch

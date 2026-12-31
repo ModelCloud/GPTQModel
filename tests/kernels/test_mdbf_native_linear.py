@@ -7,6 +7,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
+from gptqmodel.kernel_capabilities import KERNEL_FEATURE
 from gptqmodel.models._const import DEVICE
 from gptqmodel.nn_modules.qlinear.mdbf import MDBFLinear
 from gptqmodel.nn_modules.qlinear.mdbf_native import MDBFNativeLinear
@@ -304,7 +305,7 @@ def test_forward_dispatches_through_native_backend(monkeypatch):
 
 
 def test_native_kernel_declarations():
-    assert MDBFNativeLinear.SUPPORTS_DEVICES == [DEVICE.CUDA, DEVICE.ROCM]
-    assert MDBFNativeLinear.SUPPORTS_GRAPH_CAPTURE is False
-    assert MDBFNativeLinear.SUPPORTS_METHODS == [METHOD.MDBF]
-    assert MDBFNativeLinear.SUPPORTS_FORMATS == {FORMAT.MDBF: 120}
+    assert MDBFNativeLinear.CONSTRAINTS.devices == (DEVICE.CUDA, DEVICE.ROCM)
+    assert (KERNEL_FEATURE.GRAPH_CAPTURE in MDBFNativeLinear.SUPPORTS) is False
+    assert MDBFNativeLinear.CONSTRAINTS.methods == (METHOD.MDBF,)
+    assert MDBFNativeLinear.CONSTRAINTS.formats == {FORMAT.MDBF: 120}

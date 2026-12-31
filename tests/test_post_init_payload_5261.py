@@ -33,6 +33,7 @@ import pytest
 import torch
 from torch import nn
 
+from gptqmodel.kernel_capabilities import KERNEL_FEATURE
 from tests.offload_test_utils import cpu_offload
 
 
@@ -461,7 +462,8 @@ def test_payload_contract_covers_kernels_without_qweight(kernel):
 class _PayloadOnlyLayer(nn.Module):
     """A layer whose payload is `weight`, with no `qweight` attribute."""
 
-    SUPPORTS_CPU_OFFLOAD = True
+    TRAITS = frozenset([])
+    SUPPORTS = frozenset([KERNEL_FEATURE.CPU_OFFLOAD])
 
     def __init__(self):
         super().__init__()
@@ -518,7 +520,8 @@ def test_post_init_offloaded_fails_closed_without_the_declaration():
     from gptqmodel.utils.model import _post_init_offloaded
 
     class _Undeclared(_PayloadOnlyLayer):
-        SUPPORTS_CPU_OFFLOAD = False
+        TRAITS = frozenset([])
+        SUPPORTS = frozenset([])
 
     layer = _Undeclared()
     cpu_offload(
@@ -527,7 +530,7 @@ def test_post_init_offloaded_fails_closed_without_the_declaration():
         offload_buffers=True,
     )
 
-    with pytest.raises(RuntimeError, match="SUPPORTS_CPU_OFFLOAD"):
+    with pytest.raises(RuntimeError, match="KERNEL_FEATURE.CPU_OFFLOAD"):
         _post_init_offloaded(layer)
     assert layer.calls == 0
 
@@ -569,7 +572,7 @@ def test_gptqmodel_post_init_materializes_a_meta_nf12_layer(monkeypatch):
     # NF12's `post_init` only reads the payload, so it is safe to run while
     # materialized. Declare that so the generic branch is exercised instead of
     # the fail-closed CUDA-only error.
-    monkeypatch.setattr(NF12Linear, "SUPPORTS_CPU_OFFLOAD", True)
+    monkeypatch.setattr(NF12Linear, "SUPPORTS", NF12Linear.SUPPORTS | {KERNEL_FEATURE.CPU_OFFLOAD})
 
     gptqmodel_post_init(nn.Sequential(layer))
 

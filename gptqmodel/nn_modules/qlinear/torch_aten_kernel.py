@@ -8,6 +8,8 @@ from typing import Optional, Tuple
 
 import torch
 
+from gptqmodel.kernel_capabilities import KERNEL_FEATURE, KERNEL_TRAIT, KernelConstraints
+
 from ...adapter.adapter import Adapter, Lora
 from ...models._const import DEVICE, PLATFORM
 from ...nn_modules.qlinear import (
@@ -108,38 +110,20 @@ def _cpu_int4pack_scale_dtype(scales, zero_codes, bits, target_dtype, *, wide_bi
 
 
 class TorchAtenLinear(PackableQuantLinear):
-    SUPPORTS_BACKENDS = [BACKEND.GPTQ_TORCH_ATEN]
-    SUPPORTS_METHODS = [METHOD.GPTQ]
-    SUPPORTS_FORMATS = {FORMAT.GPTQ: 110, FORMAT.GPTQ_V2: 110}
-    SUPPORTS_BITS = [4]
     # aten::_weight_int4pack_mm_for_cpu accepts 32, 64, 128, or 256. Keep the
     # selector aligned with the op contract so non-AVX512 hosts do not choose
     # this backend for a group size that fails on the first forward.
-    SUPPORTS_GROUP_SIZE = [32, 64, 128, 256]
-    SUPPORTS_DESC_ACT = [True, False]
-    SUPPORTS_SYM = [True, False]
-    SUPPORTS_SHARDS = True
-    SUPPORTS_TRAINING = True
     # The CPU int4pack op requires ``in_features % group_size == 0``
     # (``_validate_cpu_int4pack_group_size`` rejects a partial last group),
     # so this kernel cannot be the shape-safe AUTO choice for a shape-blind
     # layer. Declaring True made a plain-HF AUTO load build it for a partial
     # group and crash during layer replacement (#6336).
-    SUPPORTS_AUTO_PADDING = False
-    SUPPORTS_IN_FEATURES_DIVISIBLE_BY = [1]
     # ``aten::_convert_weight_to_int4pack_for_cpu`` requires N % 16 == 0.
     # Declaring [1] let AUTO select this kernel for a layer whose first
     # forward then failed inside the packer instead of falling through to
     # ``TorchLinear``.
-    SUPPORTS_OUT_FEATURES_DIVISIBLE_BY = [16]
-    SUPPORTS_DEVICES = [DEVICE.CPU]
-    SUPPORTS_PLATFORM = [PLATFORM.ALL]
-    SUPPORTS_PACK_DTYPES = [torch.int32]
-    SUPPORTS_ADAPTERS = [Lora]
 
-    SUPPORTS_DTYPES = [torch.float16, torch.bfloat16]
 
-    REQUIRES_FORMAT_V2 = True
 
     # CPU, torch 2.11.0+cu130: eager=True, graph_breaks=0, and
     # dynamo/aot_eager/inductor all reach it for every dtype/bias combination,
@@ -149,13 +133,38 @@ class TorchAtenLinear(PackableQuantLinear):
     # eager-only now. The BF16/biased casting product is a custom op with a
     # FakeTensor impl, so #4068 no longer forces those layers eager (#5110).
     # CPU-only, so no CUDA-graph capture applies.
-    SUPPORTS_COMPILE_LEVEL = COMPILE_LEVEL.INDUCTOR
-    SUPPORTS_COMPILE_EAGER_REASON = (
-        "static-cache generate() auto-compile stays off: no CPU win was measured "
-        "for this kernel in this change; the INDUCTOR level is opt-in via "
-        "optimize() (#4984 policy unchanged)."
+    TRAITS = frozenset({
+        KERNEL_TRAIT.REQUIRES_FORMAT_V2,
+        KERNEL_TRAIT.GROUPED,
+        KERNEL_TRAIT.PACKED_GROUPED,
+    })
+    SUPPORTS = frozenset({
+        KERNEL_FEATURE.SHARDS,
+        KERNEL_FEATURE.SHARDED_LOAD,
+        KERNEL_FEATURE.TRAINING,
+        KERNEL_FEATURE.BACKEND_SELECTION,
+        KERNEL_FEATURE.RAW_PACKING,
+    })
+    CONSTRAINTS = KernelConstraints(
+        backends=(BACKEND.GPTQ_TORCH_ATEN,),
+        methods=(METHOD.GPTQ,),
+        formats={FORMAT.GPTQ: 110, FORMAT.GPTQ_V2: 110},
+        bits=(4,),
+        group_sizes=(32, 64, 128, 256),
+        desc_act=(True, False),
+        sym=(True, False),
+        in_features_divisible_by=(1,),
+        out_features_divisible_by=(16,),
+        devices=(DEVICE.CPU,),
+        platforms=(PLATFORM.ALL,),
+        pack_dtypes=(torch.int32,),
+        adapters=(Lora,),
+        dtypes=(torch.float16, torch.bfloat16),
+        compile_level=COMPILE_LEVEL.INDUCTOR,
+        compile_eager_reason="static-cache generate() auto-compile stays off: no CPU win was measured "
+            "for this kernel in this change; the INDUCTOR level is opt-in via "
+            "optimize() (#4984 policy unchanged).",
     )
-    SUPPORTS_GRAPH_CAPTURE = False
 
     QUANT_TYPE = "torch_aten_kernel"
 
@@ -435,7 +444,7 @@ class TorchAtenLinear(PackableQuantLinear):
             # so a later `eval()` could never recover (#4907).
             self.linear_mode = None
 
-        if self.SUPPORTS_TRAINING_USE_TORCH_KERNEL:
+        if (KERNEL_FEATURE.TRAINING_USE_TORCH_KERNEL in self.SUPPORTS):
             if mode:
                 if self.qzero_format() == 1:
                     if not hasattr(self, "qzeros_data_v1"):

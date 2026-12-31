@@ -99,9 +99,9 @@ def test_kernel_processor_and_checkpoint_registration():
         pack=True,
     )
     assert kernel is QUIKLinear
-    assert QUIKLinear.SUPPORTS_METHODS == [METHOD.QUIK]
-    assert QUIKLinear.SUPPORTS_BITS == [4, 8]
-    assert QUIKLinear.SUPPORTS_BACKENDS == [BACKEND.QUIK_TORCH]
+    assert QUIKLinear.CONSTRAINTS.methods == (METHOD.QUIK,)
+    assert QUIKLinear.CONSTRAINTS.bits == (4, 8)
+    assert QUIKLinear.CONSTRAINTS.backends == (BACKEND.QUIK_TORCH,)
     assert processor_class(ProcessorStep.QUIK).__name__ == "QuikProcessor"
     plan = QuantizationRunPlan.build(
         QuikConfig(kept_columns=2),

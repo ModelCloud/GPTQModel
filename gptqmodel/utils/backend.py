@@ -322,7 +322,7 @@ _LEGACY_BACKEND_BY_METHOD = {
     },
     # GGUF owns four engines, so the generic aliases must name the matching
     # engine explicitly. They cannot reach the GPTQ-only ``TorchLinear``:
-    # ``get_kernel_for_backend`` filters candidates by ``SUPPORTS_METHODS``.
+    # ``get_kernel_for_backend`` filters candidates by ``CONSTRAINTS.methods``.
     "gguf": {
         BACKEND.TORCH: BACKEND.GGUF_TORCH,
         BACKEND.TRITON: BACKEND.GGUF_TRITON,

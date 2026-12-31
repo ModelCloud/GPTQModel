@@ -25,6 +25,8 @@ from typing import Any, Dict, Optional
 import torch
 import torch.nn as nn
 
+from gptqmodel.kernel_capabilities import KERNEL_FEATURE, KERNEL_TRAIT, KernelConstraints
+
 from ...models._const import DEVICE, PLATFORM
 from ...quantization import FORMAT, METHOD
 from ...quantization import fitq_codec as codec
@@ -169,25 +171,29 @@ class FITQLinear(WeightOnlyQuantLinear):
         "bias",
     )
 
-    SUPPORTS_BACKENDS = [BACKEND.FITQ_TORCH]
-    SUPPORTS_METHODS = [METHOD.FITQ]
-    SUPPORTS_FORMATS = {FORMAT.FITQ: 100}
-    SUPPORTS_BITS = [2, 2.5, 3, 3.5, 4, 5, 6]
-    SUPPORTS_SHARDS = True
-    SUPPORTS_TRAINING = False
-    SUPPORTS_COMPILE_LEVEL = COMPILE_LEVEL.EAGER
-    SUPPORTS_GRAPH_CAPTURE = False
-    SUPPORTS_COMPILE_EAGER_REASON = "FITQ decodes tiles outside the compiled graph."
-    SUPPORTS_AUTO_PADDING = False
-    SUPPORTS_IN_FEATURES_DIVISIBLE_BY = [16]
-    SUPPORTS_OUT_FEATURES_DIVISIBLE_BY = [16]
-    SUPPORTS_DEVICES = [DEVICE.CPU, DEVICE.CUDA, DEVICE.ROCM, DEVICE.XPU, DEVICE.MPS]
-    SUPPORTS_PLATFORM = [PLATFORM.ALL]
-    SUPPORTS_PACK_DTYPES = [torch.int32]
-    SUPPORTS_ADAPTERS = []
-    SUPPORTS_DTYPES = [torch.float16, torch.bfloat16, torch.float32]
 
-    REQUIRES_FORMAT_V2 = False
+    TRAITS = frozenset({KERNEL_TRAIT.WEIGHT_ONLY})
+    SUPPORTS = frozenset({
+        KERNEL_FEATURE.SHARDS,
+        KERNEL_FEATURE.SHARDED_LOAD,
+        KERNEL_FEATURE.BACKEND_SELECTION,
+        KERNEL_FEATURE.RAW_PACKING,
+    })
+    CONSTRAINTS = KernelConstraints(
+        backends=(BACKEND.FITQ_TORCH,),
+        methods=(METHOD.FITQ,),
+        formats={FORMAT.FITQ: 100},
+        bits=(2, 2.5, 3, 3.5, 4, 5, 6),
+        compile_level=COMPILE_LEVEL.EAGER,
+        compile_eager_reason="FITQ decodes tiles outside the compiled graph.",
+        in_features_divisible_by=(16,),
+        out_features_divisible_by=(16,),
+        devices=(DEVICE.CPU, DEVICE.CUDA, DEVICE.ROCM, DEVICE.XPU, DEVICE.MPS),
+        platforms=(PLATFORM.ALL,),
+        pack_dtypes=(torch.int32,),
+        adapters=(),
+        dtypes=(torch.float16, torch.bfloat16, torch.float32),
+    )
     QUANT_TYPE = "fitq"
     # At most 2^22 FP32 values (~16 MiB) of decoded weight per tile.
     DECODE_TILE_VALUES = 1 << 22
@@ -639,23 +645,28 @@ class FITQCpuLinear(FITQLinear):
     the portable Torch decode when the extension cannot be built.
     """
 
-    SUPPORTS_BACKENDS = [BACKEND.FITQ_CPU]
-    SUPPORTS_METHODS = [METHOD.FITQ]
-    SUPPORTS_FORMATS = {FORMAT.FITQ: 105}
-    SUPPORTS_BITS = [2, 2.5, 3, 3.5, 4, 5, 6]
-    SUPPORTS_SHARDS = True
-    SUPPORTS_TRAINING = False
-    SUPPORTS_COMPILE_LEVEL = COMPILE_LEVEL.EAGER
-    SUPPORTS_GRAPH_CAPTURE = False
-    SUPPORTS_COMPILE_EAGER_REASON = "FITQ CPU decode is an opaque torch.ops call."
-    SUPPORTS_AUTO_PADDING = False
-    SUPPORTS_IN_FEATURES_DIVISIBLE_BY = [16]
-    SUPPORTS_OUT_FEATURES_DIVISIBLE_BY = [16]
-    SUPPORTS_DEVICES = [DEVICE.CPU]
-    SUPPORTS_PLATFORM = [PLATFORM.ALL]
-    SUPPORTS_PACK_DTYPES = [torch.int32]
-    SUPPORTS_ADAPTERS = []
-    SUPPORTS_DTYPES = [torch.float16, torch.bfloat16, torch.float32]
+    TRAITS = frozenset({KERNEL_TRAIT.WEIGHT_ONLY})
+    SUPPORTS = frozenset({
+        KERNEL_FEATURE.SHARDS,
+        KERNEL_FEATURE.SHARDED_LOAD,
+        KERNEL_FEATURE.BACKEND_SELECTION,
+        KERNEL_FEATURE.RAW_PACKING,
+    })
+    CONSTRAINTS = KernelConstraints(
+        backends=(BACKEND.FITQ_CPU,),
+        methods=(METHOD.FITQ,),
+        formats={FORMAT.FITQ: 105},
+        bits=(2, 2.5, 3, 3.5, 4, 5, 6),
+        compile_level=COMPILE_LEVEL.EAGER,
+        compile_eager_reason="FITQ CPU decode is an opaque torch.ops call.",
+        in_features_divisible_by=(16,),
+        out_features_divisible_by=(16,),
+        devices=(DEVICE.CPU,),
+        platforms=(PLATFORM.ALL,),
+        pack_dtypes=(torch.int32,),
+        adapters=(),
+        dtypes=(torch.float16, torch.bfloat16, torch.float32),
+    )
     QUANT_TYPE = "fitq_cpu"
 
     def __init__(self, *args, backend: BACKEND = BACKEND.FITQ_CPU, **kwargs):
@@ -721,27 +732,32 @@ class FITQCudaLinear(FITQLinear):
     handles inverse output rotation, bias and the final cast.
     """
 
-    SUPPORTS_BACKENDS = [BACKEND.FITQ_CUDA]
-    SUPPORTS_METHODS = [METHOD.FITQ]
     # AUTO prefers the native kernels on CUDA/ROCm: on Granite-3.1-1B-A400M t3
     # (RTX 4090) decode is 21.7 vs 3.4 tok/s, 2048-token prefill 170 vs 1036 ms
     # and peak memory 1.0 vs 5.8 GiB against FITQLinear. ``forward`` falls back
     # to the Torch path when the extension cannot be built.
-    SUPPORTS_FORMATS = {FORMAT.FITQ: 110}
-    SUPPORTS_BITS = [2, 2.5, 3, 3.5, 4, 5, 6]
-    SUPPORTS_SHARDS = True
-    SUPPORTS_TRAINING = False
-    SUPPORTS_COMPILE_LEVEL = COMPILE_LEVEL.EAGER
-    SUPPORTS_GRAPH_CAPTURE = False
-    SUPPORTS_COMPILE_EAGER_REASON = "FITQ native kernels are opaque torch.ops calls."
-    SUPPORTS_AUTO_PADDING = False
-    SUPPORTS_IN_FEATURES_DIVISIBLE_BY = [16]
-    SUPPORTS_OUT_FEATURES_DIVISIBLE_BY = [16]
-    SUPPORTS_DEVICES = [DEVICE.CUDA, DEVICE.ROCM]
-    SUPPORTS_PLATFORM = [PLATFORM.LINUX]
-    SUPPORTS_PACK_DTYPES = [torch.int32]
-    SUPPORTS_ADAPTERS = []
-    SUPPORTS_DTYPES = [torch.float16, torch.bfloat16, torch.float32]
+    TRAITS = frozenset({KERNEL_TRAIT.WEIGHT_ONLY})
+    SUPPORTS = frozenset({
+        KERNEL_FEATURE.SHARDS,
+        KERNEL_FEATURE.SHARDED_LOAD,
+        KERNEL_FEATURE.BACKEND_SELECTION,
+        KERNEL_FEATURE.RAW_PACKING,
+    })
+    CONSTRAINTS = KernelConstraints(
+        backends=(BACKEND.FITQ_CUDA,),
+        methods=(METHOD.FITQ,),
+        formats={FORMAT.FITQ: 110},
+        bits=(2, 2.5, 3, 3.5, 4, 5, 6),
+        compile_level=COMPILE_LEVEL.EAGER,
+        compile_eager_reason="FITQ native kernels are opaque torch.ops calls.",
+        in_features_divisible_by=(16,),
+        out_features_divisible_by=(16,),
+        devices=(DEVICE.CUDA, DEVICE.ROCM),
+        platforms=(PLATFORM.LINUX,),
+        pack_dtypes=(torch.int32,),
+        adapters=(),
+        dtypes=(torch.float16, torch.bfloat16, torch.float32),
+    )
     QUANT_TYPE = "fitq_cuda"
 
     def __init__(self, *args, backend: BACKEND = BACKEND.FITQ_CUDA, **kwargs):

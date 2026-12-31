@@ -162,12 +162,14 @@ def test_post_quantize_selector_picks_cpu_capable_kernel(monkeypatch, qcfg, expe
     selected = select_in_session_quant_linear(qcfg, torch.device("cpu"))
 
     assert selected is expected
-    assert DEVICE.CPU in selected.SUPPORTS_DEVICES
+    assert DEVICE.CPU in selected.CONSTRAINTS.devices
 
 
 class _CudaOnlyAwq(AwqTorchLinear):
-    SUPPORTS_BACKENDS = [BACKEND.AWQ_GEMM]
-    SUPPORTS_DEVICES = [DEVICE.CUDA]
+    TRAITS = frozenset([])
+    SUPPORTS = frozenset([])
+    from types import SimpleNamespace
+    CONSTRAINTS = SimpleNamespace(backends=[BACKEND.AWQ_GEMM], devices=[DEVICE.CUDA])
 
 
 class _ModuleTree(nn.Module):

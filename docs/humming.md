@@ -27,7 +27,7 @@ keeps the checkpoint tensors registered under their usual GPTQ/AWQ names,
 
 ## Opt-in, never AUTO
 
-Every class declares `SUPPORTS_FORMATS` with priority `0`, so
+Every class declares `CONSTRAINTS.formats` with priority `0`, so
 `importer.build_kernel_support_maps()` registers them as explicit candidates
 while leaving `BACKEND.AUTO` on the existing default kernels. Humming
 JIT-compiles one kernel image per (shape, dtype) pair on first use, which is a
