@@ -1,11 +1,11 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""Normalize external and generic package configs at the native model constructor boundary."""
+"""Normalize generic package configs at the native model constructor boundary."""
 
 from functools import wraps
 
 from .configuration import ModelingConfig
-from .runtime import ModelBase
+from .runtime import ConfigBase, ModelBase
 
 
 def _config_implementation(config, attribute):
@@ -31,6 +31,8 @@ class TypedModelBase(ModelBase):
             return config
         family = cls.config_class
         if family is None or not issubclass(family, ModelingConfig):
+            return config
+        if not isinstance(config, ConfigBase):
             return config
         to_dict = getattr(config, "to_dict", None)
         if not callable(to_dict):
