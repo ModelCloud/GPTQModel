@@ -17671,6 +17671,123 @@ and replay are covered by
 single-pass nodes fail on the pre-change tree and pass after the change. The full kernel
 contract and numerics are in [VPTQ CUDA dense decode tiling](vptq.md#cuda-dense-decode-tiling).
 
+## VPTQ prefill product plane and windowed unpack scratch
+
+Two residual VPTQ transients remained after the decode tiling in
+[#11068](https://github.com/ModelCloud/GPTQModel/pull/11068) and
+[#11705](https://github.com/ModelCloud/GPTQModel/pull/11705). The dense CUDA
+prefill decoded the full weight once and then reduced all token rows into one
+FP32 product plane (`rows * out_features * 4` bytes). The portable packed-index
+decoder's windowed path, used when the index bit width does not divide 32 (the
+16+8-bit high-quality recipe), staged a full-size `int64` merged window and a
+full-size `int64` upper word beside both `int64` outputs.
+
+### Old flow
+
+```mermaid
+flowchart LR
+    subgraph OLD["Old: unbounded prefill product and int64 unpack window"]
+        X0["x: rows x K"] --> W0["_dequantize_cuda full weight"]
+        W0 --> P0["linear_fp32_reduce over all rows<br/>FP32 product: rows x N x 4 bytes"]
+        I0["packed int32 words"] --> M0["merged int64 window + upper int64"]
+        M0 --> O0["indices and residual int64 outputs"]
+    end
+```
+
+### New flow
+
+```mermaid
+flowchart LR
+    subgraph NEW["New: bounded prefill row chunks and int32 unpack window"]
+        X1["x: rows x K"] --> W1["_dequantize_cuda full weight once"]
+        W1 --> C1{"FP32 product plane over 32 MiB?"}
+        C1 -- yes --> T1["rows split at 2048 or 1024<br/>reduction into output slices"]
+        C1 -- no --> S1["single linear_fp32_reduce"]
+        T1 --> O2["activation-dtype output"]
+        S1 --> O2
+        I1["packed int32 words"] --> B1{"packed elements over 2 MiB?"}
+        B1 -- yes --> C2["int32 two-word window per row chunk"]
+        B1 -- no --> S2["one-shot int64 window"]
+        C2 --> O1["int64 indices and residual"]
+        S2 --> O1
+    end
+```
+
+The CUDA prefill keeps one full-weight decode and only splits the reduction
+rows: narrow outputs (`out_features <= 8192`) use 2048-row chunks and wide
+outputs use 1024-row chunks. Decode (`rows <= 64`), small product planes
+(`<= 32 MiB`), and FP32 activations (whose FP32 output is the returned tensor)
+keep their previous single reduction. The FP16-overflow wide prefill path is
+unchanged: its full FP32 activation copy remains because row-chunking that
+path measured slower on the shared host.
+
+The windowed unpack splits the leading row dimension into chunks of at most
+2 Mi elements and extracts each field from two int32 words, writing the two
+`int64` outputs in place. Inputs that already fit in one chunk keep the
+one-shot int64 window, so the 4096x4096 layout is unchanged.
+
+### Measurements
+
+Measured with `scripts/bench_vptq_cuda_prefill_scratch.py`, which runs both
+arms in one process through `scripts/bench_ab.py` on an idle selected GPU
+(shared host, other GPUs carrying concurrent jobs), torch 2.15.0+cu132.
+Peak is `torch.cuda.max_memory_allocated` above the module's packed weights;
+latency is the `bench_ab` median. `--self-check` measured a 3.0% A/A noise
+floor on both GPUs; a change inside that floor is reported as within noise.
+
+RTX 4090 (SM 8.9), FP16 activation, `in_features=14336, out_features=4096`,
+`vector_len=8`, `num_centroids=16`, `num_res_centroids=4`:
+
+| M | Peak before | Peak after | Latency before | Latency after | Verdict |
+| ---: | ---: | ---: | ---: | ---: | --- |
+| 1 (decode) | 0.01 MiB | 0.01 MiB | 0.305 ms | 0.305 ms | unchanged |
+| 64 (decode) | 27.67 MiB | 27.67 MiB | 0.545 ms | 0.531 ms | within noise |
+| 2048 | 160.00 MiB | 160.00 MiB | 1.828 ms | 1.807 ms | within noise |
+| 4096 | 208.00 MiB | 192.00 MiB | 3.336 ms | 3.294 ms | within noise, 1.01x |
+| 8192 | 304.00 MiB | 224.00 MiB | 6.349 ms | 6.215 ms | within noise, 1.02x |
+
+RTX 4090 (SM 8.9), FP16 activation, `in_features=4096, out_features=14336`
+(`num_indices=1792`, wide output):
+
+| M | Peak before | Peak after | Latency before | Latency after | Verdict |
+| ---: | ---: | ---: | ---: | ---: | --- |
+| 1 (decode) | 0.03 MiB | 0.03 MiB | 0.313 ms | 0.316 ms | unchanged |
+| 64 (decode) | 29.11 MiB | 29.11 MiB | 0.552 ms | 0.570 ms | within noise |
+| 2048 | 280.00 MiB | 252.00 MiB | 2.110 ms | 1.987 ms | 1.06x faster |
+| 4096 | 448.00 MiB | 308.00 MiB | 3.823 ms | 3.557 ms | 1.07x faster |
+| 8192 | 784.00 MiB | 420.00 MiB | 7.953 ms | 6.739 ms | 1.18x faster |
+
+RTX 5090 (SM 12.0), same shapes, FP16 and BF16 activations:
+
+| Layer (N x K) | M | Peak before | Peak after | Latency before | Latency after | Verdict |
+| --- | ---: | ---: | ---: | :-: | :-: | --- |
+| 4096 x 14336 | 8192 | 304.00 MiB | 224.00 MiB | 6.130 ms | 5.949 ms | 1.03x faster |
+| 14336 x 4096 | 2048 | 280.00 MiB | 252.00 MiB | 2.104 ms | 1.975 ms | 1.07x faster |
+| 14336 x 4096 | 4096 | 448.00 MiB | 308.00 MiB | 3.781 ms | 3.547 ms | 1.07x faster |
+| 14336 x 4096 | 8192 | 784.00 MiB | 420.00 MiB | 7.742 ms | 6.660 ms | 1.16x faster |
+
+BF16 activations measured the same peaks and 1.06-1.07x faster latency on
+14336 x 4096; 4096 x 4096 measured 224 -> 144 MiB at M=8192 (1.08x faster).
+
+Windowed unpack, 16+8-bit layout, `scripts/bench_vptq_portable_memory.py` on
+an idle RTX 5090:
+
+| Case | Peak before | Peak after | Latency before | Latency after |
+| --- | ---: | ---: | :-: | :-: |
+| `unpack_vptq_indices`, 14336x4096 (7.34M indices) | 168.33 MiB | 128.46 MiB | 1.042 ms | 0.475 ms |
+| `unpack_vptq_indices`, 4096x4096 (2.10M indices, fallback) | 48.09 MiB | 48.12 MiB | 0.162 ms | 0.168 ms |
+| `VPTQLinear.dequantize`, 14336x4096 | 394.00 MiB | 394.00 MiB | 3.479 ms | 2.949 ms |
+| `VPTQLinear.forward`, 1 token, 14336x4096 | 69.28 MiB | 69.28 MiB | 2.414 ms | 2.421 ms |
+
+The dequantize peak was 394.00 MiB in both arms (the 16+8-bit 14336x4096
+weight gather dominates). On CPU, the `LiveBytes` probe measured 96.1 -> 80.1
+MiB live peak for 1024 x 4096 indices. The regressions are
+`tests/kernels/test_vptq_cuda_prefill_scratch.py` (the prefill peak node fails
+at 386.0 MiB on the base tree and passes under the 300 MiB bound) and
+`tests/test_vptq_portable_scratch.py` (the windowed peak node fails at 96.1
+MiB on the base tree and passes under 88 MiB). The full contract is in
+[VPTQ dense prefill staging](vptq.md#cuda-dense-prefill-product-plane-chunking).
+
 ## Native NFX CPU prefill scratch
 
 `gptqmodel_ext/nfx/nfx_cpu.cpp` runs the AVX-512 VBMI prefill kernel over

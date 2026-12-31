@@ -181,6 +181,69 @@ def test_vptq_unpack_reuses_extraction_scratch():
     )
 
 
+def test_vptq_unpack_windowed_bounds_large_peak():
+    """A 16+8-bit windowed unpack must not stage two full int64 windows."""
+
+    rows, num_elements = 1024, 4096
+    generator = torch.Generator().manual_seed(703)
+    main = torch.randint(
+        0, 1 << 16, (rows, num_elements), generator=generator, dtype=torch.int64
+    )
+    residual = torch.randint(
+        0, 1 << 8, (rows, num_elements), generator=generator, dtype=torch.int64
+    )
+    packed = pack_vptq_indices(
+        main, 16, res_indices=residual, res_bits=8
+    )
+    probe = LiveBytes(ignore=(packed,))
+    with probe:
+        indices, res_indices = unpack_vptq_indices(
+            packed, 16, num_elements, res_bits=8
+        )
+    assert torch.equal(indices, main)
+    assert res_indices is not None and torch.equal(res_indices, residual)
+    # The old two-word window staged two full int64 planes alongside the
+    # int64 outputs (~96 MiB live). The bounded int32 window keeps the peak
+    # under 88 MiB while both outputs stay int64.
+    assert probe.peak < 88 * 1024 * 1024, (
+        f"windowed unpack live peak {probe.peak / 2**20:.1f} MiB exceeded "
+        "the bounded int32 window budget"
+    )
+
+
+def test_vptq_unpack_windowed_chunks_match_inputs():
+    """Windowed unpack must cross row chunks without changing field values."""
+
+    rows, num_elements = 600, 4096
+    generator = torch.Generator().manual_seed(704)
+    for index_bits, res_bits in ((16, 8), (7, 3)):
+        main = torch.randint(
+            0, 1 << index_bits, (rows, num_elements),
+            generator=generator, dtype=torch.int64,
+        )
+        residual = torch.randint(
+            0, 1 << res_bits, (rows, num_elements),
+            generator=generator, dtype=torch.int64,
+        )
+        packed = pack_vptq_indices(
+            main, index_bits, res_indices=residual, res_bits=res_bits
+        )
+        indices, res_indices = unpack_vptq_indices(
+            packed, index_bits, num_elements, res_bits=res_bits
+        )
+        assert torch.equal(indices, main)
+        assert res_indices is not None and torch.equal(res_indices, residual)
+
+        # An int64 view of the packed words must stay immutable and decode
+        # to the same values.
+        packed64 = packed.to(torch.int64)
+        indices64, res_indices64 = unpack_vptq_indices(
+            packed64, index_bits, num_elements, res_bits=res_bits
+        )
+        assert torch.equal(indices64, main)
+        assert torch.equal(res_indices64, residual)
+
+
 def test_vptq_dequantize_bounds_residual_and_index_scratch():
     """A residual FP16 layer must not add a full FP32 residual weight copy."""
 
