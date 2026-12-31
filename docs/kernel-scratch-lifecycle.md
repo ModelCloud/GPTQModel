@@ -17596,9 +17596,9 @@ flowchart LR
 | `decode_e2m1_rows` | Full nibble codes, full wide table gather and full scaled output | 4M-output-element row tiles; wide dtypes write the tile directly into the returned output |
 | `decode_weight` (`fp4=False`) | Full FP32 cast, full factor plane and full product | FP32 output is multiplied in place; narrower outputs fill 8M-element row tiles |
 | `decode_mxfp8_rows` | Full FP32 cast, full expanded E8M0 factor plane and product | FP32 output is multiplied in place; narrower outputs fill 4M-element row tiles |
-| `nearest_e2m1` | Full magnitude, uint8 code and seven mask planes | 4M-element row tiles; masks fill one FP32 tile in place and copy into the returned output |
+| `nearest_e2m1` | Full magnitude, uint8 code and seven mask planes | 4M-element row tiles; masks fill the preallocated output slice directly (further bounded by the next section) |
 | `E8M0Linear.forward` | Per-tile outputs collected in a list and concatenated into a second full output | Preallocated output written in up to four-tile staging groups; one decoded weight tile lives at a time |
-| `ternary_weights` | Full FP32 copy, abs, scaled, rounded, clamped and divided planes | One owned FP32 abs plane for the scalar scale, released before 2M-element row tiles |
+| `ternary_weights` | Full FP32 copy, abs, scaled, rounded, clamped and divided planes | Scale reduced from bounded 4M-element FP32 tiles into an FP64 scalar; output written in 2M-element row tiles (see the next section) |
 | `bitnet_input` | Full FP32 value and rounded planes beside the activation output | One owned FP32 plane mutated in place, then cast to the input dtype; straight-through gradient is preserved (wide inputs are further bounded by the follow-up section below) |
 | `_pack_last` | Full INT32 code plane plus full shift and sum planes | 8M-code row tiles copied before the in-place shift/sum, leaving caller codes untouched |
 | `GPTQLinear.forward` | Full decoded tile plus full output list and final concatenation | One output tile decoded and released at a time; each tile is written straight into the preallocated result (see [standalone GPTQ forward and packing scratch](#standalone-gptq-forward-and-packing-scratch)) |
@@ -17607,10 +17607,12 @@ flowchart LR
 
 The forward dtype contract is unchanged: decoders return the requested dtype,
 `nearest_e2m1` keeps its promoted FP32/FP64 result, and `bitnet_input` returns
-the activation dtype.  Math and reduction order are unchanged, so outputs and
-gradients stay bitwise identical to the previous implementation.  No dense
-weight, decoded grid or tile scratch is cached; no environment switch, global
-monkeypatch or regular-expression dependency is added.
+the activation dtype.  Except for the ternary scale reduction documented in
+[the next section](#portable-helper-ternary-scale-and-e2m1-rounding-scratch),
+math and reduction order are unchanged, so outputs and gradients stay bitwise
+identical to the previous implementation.  No dense weight, decoded grid or
+tile scratch is cached; no environment switch, global monkeypatch or
+regular-expression dependency is added.
 
 The peak-memory tests in
 `tests/test_torch_helpers_scratch_memory.py` fail on the base commit and pass
@@ -17781,6 +17783,107 @@ Command:
 CUDA_VISIBLE_DEVICES=1 /root/venv/bin/python scripts/bench_ab.py --self-check --rounds 5 --iters 20
 CUDA_VISIBLE_DEVICES=1 PYTHONPATH=. /root/venv/bin/python scripts/bench_torch_helpers_scratch_round2.py --rounds 5 --iters 20 --warmup 5
 CUDA_VISIBLE_DEVICES=1 /root/venv/bin/python -m pytest tests/test_torch_helpers_scratch_memory.py -q
+```
+
+## Portable helper ternary scale and E2M1 rounding scratch
+
+Two whole-tensor or redundant planes remained in the portable helper path:
+`ternary_weights` cast and reduced the entire projection weight in FP32 before
+writing its 2M-element output tiles, while `nearest_e2m1` materialized a
+clamped magnitude plane and a separate promoted result plane before copying
+each tile into the returned output.  On a 14336 x 4096 BF16 BitNet projection,
+the scale plane alone was 224 MiB, larger than the 112 MiB output.
+
+`ternary_weights` now reduces the absolute sum from 4M-element FP32 row tiles
+into one FP64 scalar, releasing each tile before the next, and writes the
+result in the existing 2M-element output tiles.  `nearest_e2m1` now clamps one
+owned magnitude tile in place and fills each preallocated output slice
+directly; each boundary mask is released before the next, and no separate
+result plane remains.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Old: full scale plane and a separate result plane"]
+        W0["weight matrix"] --> F0["full FP32 cast and abs plane"]
+        F0 --> M0["FP32 mean and reciprocal scale"]
+        M0 --> T0["2M-element output tiles"]
+        X0["E2M1 input tile"] --> G0["abs and clamp magnitude plane"]
+        G0 --> R0["zeroed result plane plus seven masks"]
+        R0 --> C0["copy into returned output"]
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW["New: bounded scale tiles and output-backed rounding"]
+        W1["weight matrix"] --> S1{"next 4M-element row tile?"}
+        S1 -- yes --> A1["FP32 abs tile and FP32 sum"]
+        A1 --> D1["FP64 scalar accumulator"]
+        D1 --> S1
+        S1 -- done --> M1["FP32 scale and 2M output tiles"]
+        X1["E2M1 input tile"] --> G1["in-place magnitude clamp"]
+        G1 --> O1["zero returned output slice"]
+        O1 --> R1["masked fills release each mask"]
+        R1 --> C1["copysign from input"]
+        C1 --> OUT["returned output"]
+    end
+```
+
+| Helper | Old transient planes | Current lifetime |
+| --- | --- | --- |
+| `ternary_weights` | Full FP32 cast and abs plane held for the scalar mean | 4M-element FP32 scale tiles released before the 2M-element output tiles; FP64 scalar accumulation |
+| `nearest_e2m1` | Magnitude plane, separate result plane and per-boundary mask planes | One in-place magnitude tile per 4M-element row tile; masks fill the preallocated output slice and are released before the next |
+
+The requested output dtype and forward dtype contract are unchanged.  BF16 and
+FP16 ternary outputs remain bitwise equal to the old full-plane formula on the
+tested shapes.  FP32 and FP64 ternary outputs can differ by one FP32 ULP
+because the scale now accumulates FP32 tile sums into FP64; the independent
+FP64 mean oracle bounds the observed drift at 1.19e-7, and the tests cover
+NaN, infinities, signed zero, tile boundaries, non-contiguous views and empty
+inputs.  `nearest_e2m1`, including NaN, infinity, signed zero and E2M1
+half-step ties, stays bitwise equal to both the old formula and the FP64
+oracle.  No scratch is cached, and no environment switch or global patch is
+used.  On MPS, the FP64 scalar accumulator lives on CPU because MPS has no
+FP64; that branch is unverified here because no MPS hardware is available.
+
+Measured with `scripts/bench_mx_bitnet_scratch.py` on an NVIDIA GeForce RTX
+4090 (48 GiB), physical GPU 1, torch 2.15.0+cu132, CUDA 13.2.  The host was
+shared and loaded (load average about 98; other agents used GPUs 0, 2 and 3,
+and GPU 1 had a 2.5 GiB resident process at 0% utilization).  The A/A control
+`scripts/bench_ab.py --self-check --rounds 5 --iters 20` reported 1.00x with a
+3.0% noise floor; every changed case below had a 3.0% noise floor.  Peak is
+the `TorchDispatchMode` live-storage peak excluding resident inputs; CUDA peak
+allocated matched it.  Latency is the median of five alternating rounds of 20
+calls after five warmups.
+
+| Case | Peak before (MiB) | Peak after (MiB) | Latency before (ms) | Latency after (ms) | Verdict |
+| --- | ---: | ---: | ---: | ---: | --- |
+| `ternary_weights` 4096 x 4096 BF16 | 64.0 | 40.0 | 0.4847 | 0.3952 | 1.23x faster |
+| `ternary_weights` 14336 x 4096 BF16 | 224.0 | 120.0 | 2.1772 | 1.4861 | 1.47x faster |
+| `nearest_e2m1`, M=1, K=4096 FP32 | 0.055 | 0.035 | 0.1278 | 0.1182 | 1.08x faster |
+| `nearest_e2m1`, M=16, K=4096 FP32 | 0.875 | 0.562 | 0.0824 | 0.0770 | 1.07x faster |
+| `nearest_e2m1`, M=512, K=4096 FP32 | 28.0 | 18.0 | 0.1033 | 0.0977 | 1.06x faster |
+| `nearest_e2m1`, M=2048, K=4096 FP32 | 72.0 | 52.0 | 0.3787 | 0.3375 | 1.12x faster |
+| `nearest_e2m1`, M=4096, K=4096 FP32 | 104.0 | 84.0 | 0.6966 | 0.6463 | 1.08x faster |
+
+The CPU live-storage peaks matched the GPU column for every case, and CPU
+latency was within noise or faster; the CPU run is not used for latency claims
+because the shared host's CPU load average was about 98 and the measured noise
+floor reached 159% on one case.  `bitnet_input` was unchanged and ran as a
+control: M=1, 16, 512, 2048 and 8192 stayed within noise with identical peaks.
+
+`tests/test_torch_helpers_scratch_memory.py` contains the regressions.  On base
+commit `04516e534`, the tightened assertions fail on both CPU and CUDA:
+`nearest_e2m1` reports 104.0 MiB (limit 96) and `ternary_weights` reports
+64.0 MiB (limit 48), while the 16 FP64-oracle parity cases pass as controls.
+The candidate reports 84.0 and 40.0 MiB and all 112 tests in the file pass.
+
+Commands:
+
+```bash
+CUDA_VISIBLE_DEVICES=1 PYTHONPATH=. /root/venv/bin/python scripts/bench_ab.py --self-check --rounds 5 --iters 20
+CUDA_VISIBLE_DEVICES=1 PYTHONPATH=. /root/venv/bin/python scripts/bench_mx_bitnet_scratch.py --rounds 5 --iters 20 --warmup 5
+CUDA_VISIBLE_DEVICES=1 PYTHONPATH=. /root/venv/bin/python -m pytest tests/test_torch_helpers_scratch_memory.py -q
 ```
 
 ## Standalone GPTQ forward and packing scratch

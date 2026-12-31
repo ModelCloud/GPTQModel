@@ -191,7 +191,8 @@ def nearest_e2m1(x: torch.Tensor) -> torch.Tensor:
     if out.numel() == 0:
         return out
     if x.ndim == 0:
-        magnitude = x.abs().clamp(max=6.0)
+        magnitude = x.abs()
+        magnitude.clamp_(max=6.0)
         result = torch.zeros_like(magnitude, dtype=out_dtype)
         for boundary, code_value, ties_up in (
             (0.25, 0.5, False), (0.75, 1.0, True), (1.25, 1.5, False),
@@ -199,21 +200,24 @@ def nearest_e2m1(x: torch.Tensor) -> torch.Tensor:
         ):
             mask = magnitude >= boundary if ties_up else magnitude > boundary
             result.masked_fill_(mask, code_value)
+            del mask
         return result.copysign_(x)
     row_elements = x.numel() // x.shape[0]
     chunk_rows = max(1, _MX_ROUND_TILE_ELEMENTS // max(1, row_elements))
     for start in range(0, x.shape[0], chunk_rows):
         stop = min(x.shape[0], start + chunk_rows)
         part = x[start:stop]
-        magnitude = part.abs().clamp(max=6.0)
-        result = torch.zeros_like(magnitude, dtype=out_dtype)
+        magnitude = part.abs()
+        magnitude.clamp_(max=6.0)
+        result = out[start:stop]
+        result.zero_()
         for boundary, code_value, ties_up in (
             (0.25, 0.5, False), (0.75, 1.0, True), (1.25, 1.5, False),
             (1.75, 2.0, True), (2.5, 3.0, False), (3.5, 4.0, True), (5.0, 6.0, False),
         ):
             mask = magnitude >= boundary if ties_up else magnitude > boundary
             result.masked_fill_(mask, code_value)
+            del mask
         result.copysign_(part)
-        out[start:stop].copy_(result)
-        del magnitude, result
+        del magnitude
     return out

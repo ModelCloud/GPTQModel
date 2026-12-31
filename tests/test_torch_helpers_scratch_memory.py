@@ -169,6 +169,12 @@ def _old_ternary_weights(weight):
     return ((weight.float() * scale).round().clamp(-1, 1) / scale).to(weight.dtype)
 
 
+def _fp64_ternary_weights(weight):
+    mean = weight.float().abs().double().mean()
+    scale = mean.to(torch.float32).clamp_min(1e-5).reciprocal()
+    return ((weight.float() * scale).round().clamp(-1, 1) / scale).to(weight.dtype)
+
+
 def _old_bitnet_input(x, online):
     if not online:
         return x
@@ -305,22 +311,51 @@ def test_nearest_e2m1_chunk_boundaries_match_fp64_oracle(device, dtype):
     assert _bitwise_equal(nearest_e2m1(empty), _old_nearest_e2m1(empty))
 
 
+@pytest.mark.parametrize("device", DEVICES)
 @pytest.mark.parametrize(
     "dtype", [torch.bfloat16, torch.float16, torch.float32, torch.float64],
     ids=["bf16", "fp16", "fp32", "fp64"],
 )
-def test_ternary_weights_chunk_boundaries_match_old_formula(dtype):
-    generator = torch.Generator().manual_seed(1704)
-    source = torch.randn((1100, 4096), generator=generator, dtype=dtype)
+def test_ternary_weights_chunk_boundaries_match_fp64_oracle(device, dtype):
+    generator = torch.Generator(device=device).manual_seed(1704)
+    source = torch.randn((1100, 4096), generator=generator, device=device, dtype=dtype)
     weight = source[:, ::2]  # non-contiguous view crossing the 2 Mi-element tile
+    before = weight.clone()
     actual = ternary_weights(weight)
-    expected = _old_ternary_weights(weight)
-    assert _bitwise_equal(actual, expected)
+    assert torch.equal(weight, before)
+    expected = _fp64_ternary_weights(weight)
+    previous = _old_ternary_weights(weight)
+    torch.testing.assert_close(actual, expected, atol=1e-6, rtol=1e-6)
+    torch.testing.assert_close(actual, previous, atol=1e-6, rtol=1e-6)
     scalar = torch.tensor(-0.3, dtype=dtype)
-    assert _bitwise_equal(ternary_weights(scalar), _old_ternary_weights(scalar))
+    torch.testing.assert_close(ternary_weights(scalar), _fp64_ternary_weights(scalar), atol=0, rtol=0)
     empty = torch.empty((0, 32), dtype=dtype)
     assert ternary_weights(empty).shape == empty.shape
     assert ternary_weights(empty).dtype == dtype
+
+
+@pytest.mark.parametrize("device", DEVICES)
+@pytest.mark.parametrize(
+    "dtype", [torch.bfloat16, torch.float16, torch.float32, torch.float64],
+    ids=["bf16", "fp16", "fp32", "fp64"],
+)
+def test_ternary_weights_special_values_match_fp64_oracle(device, dtype):
+    device = torch.device(device)
+    special = torch.tensor(
+        [-float("inf"), float("inf"), float("nan"), -0.0, 0.0, -1e-7, 1e-7, -1.0, 1.0],
+        dtype=dtype, device=device,
+    )
+    cases = (
+        torch.zeros((4, 16), dtype=dtype, device=device),
+        torch.tensor([-0.0, 0.0] * 8, dtype=dtype, device=device),
+        special,
+        special.repeat(4, 1),
+        torch.tensor([-1.0, -0.5000001, -0.5, 0.5, 0.5000001, 1.0], dtype=dtype, device=device),
+    )
+    for weight in cases:
+        actual = ternary_weights(weight)
+        expected = _fp64_ternary_weights(weight)
+        torch.testing.assert_close(actual, expected, atol=1e-6, rtol=1e-6, equal_nan=True)
 
 
 @pytest.mark.parametrize(
@@ -586,7 +621,7 @@ def test_nearest_e2m1_bounds_scratch(device):
         (4096, 4096), generator=generator, device=device, dtype=torch.float32
     ) * 4
     peak = _measure_peak_mib(torch.device(device), lambda: nearest_e2m1(values), (values,))
-    assert peak < 160, f"{device} nearest_e2m1 peak {peak:.1f} MiB"
+    assert peak < 96, f"{device} nearest_e2m1 peak {peak:.1f} MiB"
 
 
 @pytest.mark.parametrize("device", DEVICES)
@@ -596,7 +631,7 @@ def test_ternary_weights_bounds_scratch(device):
         (4096, 4096), generator=generator, device=torch.device(device), dtype=torch.bfloat16
     )
     peak = _measure_peak_mib(torch.device(device), lambda: ternary_weights(weight), (weight,))
-    assert peak < 96, f"{device} ternary_weights peak {peak:.1f} MiB"
+    assert peak < 48, f"{device} ternary_weights peak {peak:.1f} MiB"
 
 
 @pytest.mark.parametrize("device", DEVICES)

@@ -6,6 +6,9 @@ import torch
 
 
 _BITNET_TILE_ELEMENTS = 1 << 21
+# The scale pass runs before the output allocation, so 4M FP32 elements (16 MiB)
+# never exceeds the 2M-element output tile plus the returned projection.
+_BITNET_SCALE_TILE_ELEMENTS = 1 << 22
 # One FP32 activation tile plus the wider-input bound that avoids a second
 # abs plane; see bitnet_input.
 _BITNET_ACTIVATION_TILE_ELEMENTS = 1 << 23
@@ -18,13 +21,24 @@ def ternary_weights(weight):
         return ((weight.float() * scale).round().clamp(-1, 1) / scale).to(weight.dtype)
     if weight.numel() == 0:
         return torch.empty(weight.shape, dtype=weight.dtype, device=weight.device)
-    values = weight.to(torch.float32, copy=True)
-    values.abs_()
-    scale = values.mean().clamp_min(1e-5).reciprocal()
-    del values
-    out = torch.empty(weight.shape, dtype=weight.dtype, device=weight.device)
     row_elements = weight.numel() // weight.shape[0]
+    scale_rows = max(1, _BITNET_SCALE_TILE_ELEMENTS // max(1, row_elements))
     chunk_rows = max(1, _BITNET_TILE_ELEMENTS // max(1, row_elements))
+    mps = weight.device.type == "mps"
+    total = torch.zeros((), dtype=torch.float64, device="cpu" if mps else weight.device)
+    for start in range(0, weight.shape[0], scale_rows):
+        stop = min(weight.shape[0], start + scale_rows)
+        tile = weight[start:stop].to(torch.float32, copy=True)
+        tile.abs_()
+        if mps:
+            total += tile.sum().to(device="cpu", dtype=torch.float64)
+        else:
+            total += tile.sum().to(dtype=torch.float64)
+        del tile
+    scale = (total / weight.numel()).to(
+        device=weight.device, dtype=torch.float32
+    ).clamp_min(1e-5).reciprocal()
+    out = torch.empty(weight.shape, dtype=weight.dtype, device=weight.device)
     for start in range(0, weight.shape[0], chunk_rows):
         stop = min(weight.shape[0], start + chunk_rows)
         tile = weight[start:stop].to(torch.float32, copy=True)
