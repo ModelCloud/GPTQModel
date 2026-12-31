@@ -107,7 +107,7 @@ def test_raw_format_only_override_replaces_the_inherited_type():
     assert _gguf_module(config, dynamic={NAME: {"format": "q_k"}}).gguf_tensor_qtype == "Q4_K"
 
 
-@pytest.mark.parametrize("dynamic", [None, {}, {"other_module": {"bits": 2}}, {NAME: {"sym": True}}])
+@pytest.mark.parametrize("dynamic", [None, {}, {"other_module": {"bits": 2}}, {NAME: {"meta": {"tag": "same type"}}}])
 def test_no_type_override_preserves_the_base_type(dynamic):
     config = GGUFConfig(bits="q4_k", dynamic=dynamic)
     assert _gguf_module(config).gguf_tensor_qtype == "Q4_K"

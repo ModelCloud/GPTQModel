@@ -411,16 +411,9 @@ def test_awq_dynamic_drq_rule_is_accepted_and_resolved():
     assert clone.drq.rounds == 2
 
 
-@pytest.mark.parametrize(
-    "flag,fragment",
-    [
-        ("static_groups", "static_groups"),
-        ("act_group_aware", "act_group_aware"),
-        ("mock_quantization", "mock quantization"),
-    ],
-)
-def test_awq_drq_dynamic_rule_rejects_unsupported_flags(flag, fragment):
-    with pytest.raises(ValueError, match=fragment):
+@pytest.mark.parametrize("flag", ["static_groups", "act_group_aware", "mock_quantization"])
+def test_awq_drq_dynamic_rule_rejects_unsupported_flags(flag):
+    with pytest.raises(TypeError, match=flag):
         AWQConfig(
             bits=4,
             group_size=128,

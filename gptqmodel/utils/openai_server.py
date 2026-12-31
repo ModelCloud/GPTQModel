@@ -17,6 +17,7 @@ import torch
 from gptqmodel_torch.kv_policy import BatchingConfig, KVCacheConfig
 
 from .generation_result import GenerationResult
+from .load_policy import validate_serve_mode
 
 
 try:
@@ -794,7 +795,8 @@ class OpenAiServer:
         )
         self._host_validation_installed = True
 
-    def start(self, host: str = DEFAULT_HOST, port: int = DEFAULT_PORT, async_mode: bool = True):
+    def start(self, host: str = DEFAULT_HOST, port: int = DEFAULT_PORT, mode: str = "async"):
+        validate_serve_mode(mode)
         self._validate_bind(host, self.api_keys)
         self._install_host_validation(host)
         config = uvicorn.Config(self.app, host=host, port=port, log_level="info")
@@ -808,7 +810,7 @@ class OpenAiServer:
                 # example when should_exit is set directly); release either way.
                 self._release()
 
-        if async_mode:
+        if mode == "async":
             thread = threading.Thread(target=run_server, daemon=False)
             thread.start()
             print(f"GPT-QModel OpenAi Server has started asynchronously at http://{host}:{port}.")

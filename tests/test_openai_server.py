@@ -44,7 +44,7 @@ class TestOpeniServer(unittest.TestCase):
 
 
     def test_openai_server(self):
-        self.model.serve(ServeConfig(host=self.HOST, port=self.PORT, async_mode=True))
+        self.model.serve(ServeConfig(host=self.HOST, port=self.PORT, mode="async"))
         self.model.serve_wait_until_ready()
         client = openai.Client(base_url=f"http://{self.HOST}:{self.PORT}/v1", api_key="None")
         messages = [
