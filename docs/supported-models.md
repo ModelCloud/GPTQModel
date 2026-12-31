@@ -320,7 +320,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | Qwen3 ASR | `qwen3_asr` |
 | [Fun-ASR-Nano](#fun-asr-nano) | `fun_asr_nano` |
 | [Granite Speech 5.0 TurboCTC](#granite-speech-50-turboctc) | `granite_speech5_ctc` |
-| [SEW CTC](#sew-ctc) | `sew` |
+| [SEW CTC and encoder features](#sew-ctc) | `sew` |
 | [SEW-D CTC](#sew-d-ctc) | `sew-d` |
 | [WavLM encoder](#wavlm-encoder), [WavLM CTC](#wavlm-ctc), [WavLM XVector](#wavlm-xvector), [WavLM frame classification](#wavlm-frame-classification) | `wavlm` |
 | Whisper audio-to-text, standalone decoder and audio classification | `whisper` |
@@ -4477,6 +4477,14 @@ print(model.processor.batch_decode(model.generate(**inputs)))
 GPTQ and plain AWQ pack six linears per acoustic Transformer layer. The
 waveform frontend, strided position convolution, upsampling projection, and
 CTC head stay dense. Supply processor batches as calibration rows.
+
+For standalone features, load a checkpoint with `"architectures": ["SEWModel"]`
+in `config.json`. To use the Tiny release this way, change that field in a
+local copy and pass its directory to `GPTQModel.load`. Both bare weights and
+`sew.`-prefixed weights work. The audio processor needs no vocabulary. Read
+`model(**inputs).last_hidden_state` for the restored frame sequence. An
+incomplete final squeeze window yields zero-padded frames. The standalone
+export omits the CTC head and keeps the same six packed projections per layer.
 
 ### SEW-D CTC
 

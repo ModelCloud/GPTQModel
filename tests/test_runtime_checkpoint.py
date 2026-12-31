@@ -393,6 +393,16 @@ def test_rename_replaces_only_the_matched_suffix():
     assert rule.rename_source_key("weight.layer.weight") == ("weight.layer.bias", r"weight$")
 
 
+def test_exact_checkpoint_rename_reverses_without_leaking_anchors():
+    rule = checkpoint.WeightRenaming(r"^layer_norm\.weight$", "feature_projection.layernorm.weight")
+    reverse = rule.reverse_transform()
+    target, _ = rule.rename_source_key("layer_norm.weight")
+    assert target == "feature_projection.layernorm.weight"
+    assert reverse.rename_source_key(target)[0] == "layer_norm.weight"
+    for other in (f"nested.{target}", f"{target}.extra"):
+        assert reverse.rename_source_key(other) == (other, None)
+
+
 def test_rename_selects_outer_branch_with_nested_capture():
     rule = checkpoint.WeightRenaming([r"^old\.(\d+)", r"^other\.(\d+)"], r"layer.\1")
     assert rule.rename_source_key("other.12.weight") == ("layer.12.weight", r"^other\.(\d+)")

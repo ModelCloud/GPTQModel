@@ -488,7 +488,7 @@ from .definitions.data2vec_audio import Data2VecAudioCTCQModel, data2vec_audio_d
 from .definitions.unispeech_sat import UniSpeechSatCTCQModel, unispeech_sat_definition  # noqa: E402
 from .definitions.hubert import HubertCTCQModel, hubert_definition  # noqa: E402
 from .definitions.unispeech import UniSpeechCTCQModel  # noqa: E402
-from .definitions.sew import SEWCTCQModel  # noqa: E402
+from .definitions.sew import SEWCTCQModel, sew_definition  # noqa: E402
 from .definitions.sew_d import SEWDCTCQModel  # noqa: E402
 from .definitions.wavlm import WavLMCTCQModel, wavlm_definition  # noqa: E402
 from .definitions.wav2vec2 import Wav2Vec2CTCQModel, wav2vec2_definition  # noqa: E402
@@ -1397,6 +1397,9 @@ def select_model_definition(model_type: str, config) -> type:
         return hubert_definition(getattr(config, "architectures", None))
     if model_type == "wav2vec2":
         return wav2vec2_definition(getattr(config, "architectures", None))
+
+    if model_type == "sew":
+        return sew_definition(getattr(config, "architectures", None))
 
     if model_type == "pvt":
         return pvt_definition(getattr(config, "architectures", None))

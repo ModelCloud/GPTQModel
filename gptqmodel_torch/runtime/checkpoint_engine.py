@@ -117,7 +117,10 @@ def _is_dtensor(tensor) -> bool:
 
 
 def _process_target_pattern(pattern: str) -> tuple[str, str | None]:
-    pattern = pattern.removeprefix("^")
+    # When an exact rename is reversed, its anchors describe the match,
+    # never the tensor name written back to the checkpoint.
+    if pattern.startswith("^"):
+        pattern = pattern[1:].removesuffix("$")
     pattern = pcre.sub(r"\(\?.+?\)?\)", "", pattern)
     capturing_group_match = pcre.search(r"\(.+?\)", pattern)
     captured_group = None
@@ -131,6 +134,8 @@ def _process_target_pattern(pattern: str) -> tuple[str, str | None]:
 def _process_source_pattern(source_pattern: str, target_pattern: str) -> str:
     if target_pattern.startswith("^"):
         source_pattern = f"^{source_pattern}" if not source_pattern.startswith("^") else source_pattern
+        if target_pattern.endswith("$") and not source_pattern.endswith("$"):
+            source_pattern += "$"
     return source_pattern
 
 
