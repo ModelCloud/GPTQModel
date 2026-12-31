@@ -6534,7 +6534,8 @@ class BaseQModel(nn.Module):
         if not isinstance(config, ServeConfig):
             raise TypeError("serve requires a ServeConfig")
         self.server = OpenAiServer(model=self, api_key=config.api_key, allowed_hosts=config.allowed_hosts,
-                                   batching=config.batching, kv=config.kv)
+                                   batching=config.batching, kv=config.kv,
+                                   max_concurrent=config.max_concurrent, queue_size=config.queue_size)
         try:
             self.server.start(host=config.host, port=config.port, mode=config.mode)
         except BaseException:

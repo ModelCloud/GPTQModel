@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING, Literal
 
 import torch
 
-from gptqmodel_torch.kv_policy import BatchingConfig, KVCacheConfig
+from gptqmodel_torch.kv_policy import BatchingConfig, KVCacheConfig, dispatch_batch_size
 
 from .p2p import P2PConfig
 
@@ -35,6 +35,9 @@ class PlacementConfig:
             raise TypeError("PlacementConfig.p2p must be a P2PConfig")
 
 
+DEFAULT_QUEUE_SIZE = 64
+
+
 def validate_serve_mode(mode: str) -> None:
     if not isinstance(mode, str):
         raise TypeError("ServeConfig.mode must be a string")
@@ -44,11 +47,19 @@ def validate_serve_mode(mode: str) -> None:
 
 @dataclass(frozen=True, kw_only=True)
 class ServeConfig:
+    """HTTP limits count active requests and additional FIFO waiters separately.
+
+    max_concurrent enables continuous batching when supplied on its own.
+    Existing batch policies supply the default concurrency limit.
+    """
+
     host: str = "127.0.0.1"
     port: int = 80
     mode: Literal["sync", "async"] = "async"
     api_key: str | list[str] | None = field(default=None, repr=False)
     allowed_hosts: list[str] | None = None
+    max_concurrent: int | None = None
+    queue_size: int = DEFAULT_QUEUE_SIZE
     batching: BatchingConfig | None = None
     kv: KVCacheConfig | None = None
 
@@ -70,10 +81,19 @@ class ServeConfig:
                 raise TypeError(f"ServeConfig.{name} must contain strings")
             if any(not value.strip() for value in values):
                 raise ValueError(f"ServeConfig.{name} cannot contain blank strings")
+        if type(self.queue_size) is not int or self.queue_size < 0:
+            raise ValueError("ServeConfig.queue_size must be a nonnegative integer")
+        if self.max_concurrent is not None:
+            if type(self.max_concurrent) is not int or self.max_concurrent < 1:
+                raise ValueError("ServeConfig.max_concurrent must be a positive integer")
+            if self.batching is None:
+                object.__setattr__(self, "batching", BatchingConfig(max_batch_size=self.max_concurrent))
+        if self.batching is not None:
+            capacity = dispatch_batch_size(self.batching)
+            if self.max_concurrent is not None and self.max_concurrent > capacity:
+                raise ValueError("ServeConfig.max_concurrent exceeds batching.max_batch_size")
         if self.kv is not None:
             if not isinstance(self.kv, KVCacheConfig):
                 raise TypeError("ServeConfig.kv must be a KVCacheConfig")
             if self.batching is None:
                 raise ValueError("ServeConfig.kv requires batching")
-        if self.batching is not None and not isinstance(self.batching, BatchingConfig):
-            raise TypeError("ServeConfig.batching must be a BatchingConfig")
