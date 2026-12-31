@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 import torch
 
+from gptqmodel_torch import KVCacheConfig, RadixConfig
 from tests.test_standalone_llama import convert_sharded
 
 
@@ -112,7 +113,7 @@ def _collect_logits(model, ids):
 
 def _verify_dispatch(model, device):
     page_size = 2
-    dispatch = model.continuous_dispatch(page_size=page_size, max_prefix_pages=5)
+    dispatch = model.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=page_size, attn="gather", radix=RadixConfig(max_pages=5)))
     a = [3, 13, 23, 4, 22, 9, 8, 14, 18, 12, 6]
     b = [*a[:6], 15, 7, 16]
     c = [23, 4, 6, 11, 3, 19, 21, 16]

@@ -8,6 +8,7 @@ import pytest
 import torch
 
 from gptqmodel import ShardConfig
+from gptqmodel_torch import KVCacheConfig, RadixConfig
 from tests.test_standalone_falcon_h1 import compare_hybrid_checkpoint
 from tests.test_standalone_llama import _PROMPTS, convert_sharded
 
@@ -92,7 +93,7 @@ def test_lfm3_radix_prefix_restores_convolution_and_sliding_kv(packed):
     from gptqmodel_torch import load_checkpoint
 
     model = load_checkpoint(packed)
-    dispatch = model.continuous_dispatch(page_size=2)
+    dispatch = model.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=2, attn="gather", radix=RadixConfig()))
 
     def decode(engine, name, *, reuse=False):
         engine.submit(name, _PROMPTS[name], max_new_tokens=4)
@@ -109,5 +110,5 @@ def test_lfm3_radix_prefix_restores_convolution_and_sliding_kv(packed):
         raise AssertionError("LFM3 dispatch did not complete")
 
     decode(dispatch, "first")
-    expected = decode(model.continuous_dispatch(page_size=2, max_prefix_pages=0), "second")
+    expected = decode(model.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=2, attn="gather", radix=RadixConfig(max_pages=0))), "second")
     assert decode(dispatch, "second", reuse=True) == expected

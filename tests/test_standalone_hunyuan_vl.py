@@ -9,6 +9,7 @@ from collections import defaultdict
 import pytest
 import torch
 
+from gptqmodel_torch import KVCacheConfig, RadixConfig
 from tests.test_standalone_beam import unpack_weights
 from tests.test_standalone_llama import _worker
 
@@ -135,7 +136,7 @@ def test_hunyuan_ocr_patch_order_rotary_and_paged_generation(hunyuan_ocr_checkpo
             if step < 2:
                 ref = oracle(token, cache=ref.cache, use_cache=True)
                 run = model(token, cache=run.cache, use_cache=True)
-    engine = model.continuous_dispatch(page_size=2, max_batch_size=3)
+    engine = model.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=2, attn="gather", radix=RadixConfig()), max_batch_size=3)
     engine.submit("text", [2, 4, 3], max_new_tokens=1)
     while not engine.step():
         pass

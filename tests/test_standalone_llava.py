@@ -10,6 +10,8 @@ from pathlib import Path
 import pytest
 import torch
 
+from gptqmodel_torch import KVCacheConfig, RadixConfig
+
 
 def _check_in_worker(mode, root, device):
     subprocess.run(
@@ -141,7 +143,7 @@ def _worker(mode, root, device):
     token = torch.tensor([[4]], device=device)
     results["decode"] = model(input_ids=token, cache=prefix.cache, use_cache=True).logits.float()
     if mode == "standalone":
-        engine = model.continuous_dispatch(page_size=2, max_batch_size=2)
+        engine = model.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=2, attn="gather", radix=RadixConfig()), max_batch_size=2)
         event_ids = {0: [], 1: []}
         for key, media in enumerate((pixels, pixels.flip(-1))):
             engine.submit(

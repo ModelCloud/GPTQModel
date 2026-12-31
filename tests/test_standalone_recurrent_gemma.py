@@ -9,7 +9,7 @@ import pytest
 import torch
 
 from gptqmodel import ShardConfig
-from gptqmodel_torch import load_checkpoint
+from gptqmodel_torch import KVCacheConfig, RadixConfig, load_checkpoint
 from tests.test_standalone_llama import convert_sharded
 
 
@@ -133,7 +133,7 @@ def test_radix_branch_restores_recurrent_and_sliding_cache(packed, device):
     from gptqmodel_torch.dispatch import _BatchCache
 
     model = load_checkpoint(packed, device=device)
-    dispatcher = model.continuous_dispatch(page_size=2, max_batch_size=2, max_prefix_pages=4)
+    dispatcher = model.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=2, attn="gather", radix=RadixConfig(max_pages=4)), max_batch_size=2)
     prefix = [2, 5, 9, 17]
     dispatcher.submit("seed", prefix + [7], max_new_tokens=1)
     for _ in range(5):

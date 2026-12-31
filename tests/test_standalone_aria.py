@@ -9,6 +9,8 @@ from collections import defaultdict
 import pytest
 import torch
 
+from gptqmodel_torch import KVCacheConfig, RadixConfig
+
 
 def _source(path, layout):
     from safetensors.torch import save_file
@@ -119,7 +121,7 @@ def test_aria_image_logits_cache_dispatch_and_release_layouts(aria_checkpoints, 
     ids_two = torch.tensor([[1, 9, 9, 9, 9, 4, 9, 9, 9, 9, 5]], device=device)
 
     greedy = {}
-    engine = model.continuous_dispatch(page_size=2)
+    engine = model.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=2, attn="gather", radix=RadixConfig()))
     events = defaultdict(list)
     for ident, (prompt, pixels, mask) in enumerate(((ids, pictures[:1], masks[:1]), (ids_two, pictures[1:], masks[1:]))):
         media = {"pixel_values": pixels, "pixel_mask": mask}

@@ -6,7 +6,7 @@ import pytest
 import torch
 from transformers import OPTConfig, OPTForCausalLM
 
-from gptqmodel_torch import load_checkpoint
+from gptqmodel_torch import KVCacheConfig, RadixConfig, load_checkpoint
 from gptqmodel_torch.checkpoint import quantize_checkpoint
 from tests.test_standalone_llama import _worker
 
@@ -90,7 +90,7 @@ def test_opt_checkpoint_generation(tmp_path, fmt, before, projected, tied, devic
         packed(ids[:, -3:], position_ids=positions).logits,
         reference(ids[:, -3:], position_ids=positions).logits,
     )
-    dispatcher = packed.continuous_dispatch(page_size=2, max_batch_size=2)
+    dispatcher = packed.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=2, attn="gather", radix=RadixConfig()), max_batch_size=2)
     prompts = {"short": [4, 5, 6], "long": [4, 5, 7, 8, 9]}
     wanted = {}
     for key, prompt in prompts.items():

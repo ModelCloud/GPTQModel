@@ -10,6 +10,8 @@ from pathlib import Path
 import pytest
 import torch
 
+from gptqmodel_torch import KVCacheConfig, RadixConfig
+
 
 def _source(path):
     from safetensors.torch import save_file
@@ -156,7 +158,7 @@ def _worker(mode, root, device):
     results["masked_prompt"] = model(**masked).logits.float()
     assert (results["masked_prompt"][:, -1] - results["prompt0"][-1]).abs().max() > 1e-4
     if mode == "standalone":
-        engine = model.continuous_dispatch(page_size=3, max_batch_size=2)
+        engine = model.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=3, attn="gather", radix=RadixConfig()), max_batch_size=2)
         events = {0: [], 1: []}
         for i, p in enumerate(prompts[:2]):
             engine.submit(i, p["input_ids"][0].tolist(), processor_inputs=p, max_new_tokens=4)

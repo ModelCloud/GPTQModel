@@ -8,7 +8,7 @@ import pytest
 import torch
 from safetensors.torch import save_file
 
-from gptqmodel_torch import load_checkpoint
+from gptqmodel_torch import KVCacheConfig, RadixConfig, load_checkpoint
 from gptqmodel_torch.checkpoint import checkpoint_tensors, quantize_checkpoint
 from gptqmodel_torch.checkpoint_keys import canonicalize_checkpoint_key
 from tests.test_dory_ergo_local_ports import config, models_for
@@ -98,7 +98,7 @@ def test_ergo_prefill_cache_and_interleaved_tokens(ergo_checkpoints, device):
         assert [tail.cache.layers[i][0].size(2) for i in range(2)] == [2, 7]
         compare_request_state(model, device, atol=3e-5, rtol=3e-5)
 
-        dispatch = model.continuous_dispatch(page_size=2)
+        dispatch = model.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=2, attn="gather", radix=RadixConfig()))
         prompts = {"a": ids[0].tolist(), "b": ids[1, 2:].tolist()}
         actual = {name: [] for name in prompts}
         for name, prompt in prompts.items():

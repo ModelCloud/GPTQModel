@@ -307,7 +307,13 @@ class StandaloneLongLlama(_StandaloneDecoder):
     def _dispatch_settings(self, **kwargs):
         # Full prefill makes window partitioning depend on the complete prompt.
         # The generic radix index cannot restore a prefix from another partition.
-        return dict(super()._dispatch_settings(**kwargs), sliding_window=self.context_window, max_prefix_pages=0)
+        from .kv_policy import KVCacheConfig
+
+        settings = super()._dispatch_settings(**kwargs)
+        kv = settings["kv"] or KVCacheConfig(backend="paged", attn="gather")
+        if kv.radix is not None:
+            raise ValueError("LongLlama cannot reuse radix prefixes across window partitions")
+        return dict(settings, sliding_window=self.context_window, kv=kv)
 
     def forward(
         self, input_ids=None, position_ids=None, attention_mask=None, cache=None, use_cache=False,

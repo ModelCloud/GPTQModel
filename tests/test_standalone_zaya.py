@@ -12,6 +12,7 @@ import pytest
 import torch
 from safetensors.torch import load_file, save_file
 
+from gptqmodel_torch import KVCacheConfig, RadixConfig
 from tests.test_standalone_llama import _block_model_dependencies, convert_sharded
 
 
@@ -155,7 +156,7 @@ def test_zaya_bfloat16_temperature_is_independent_of_query_chunk():
 
 
 def _compare_dispatch(model, ids):
-    dispatcher = model.continuous_dispatch(page_size=2, max_prefix_pages=5)
+    dispatcher = model.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=2, attn="gather", radix=RadixConfig(max_pages=5)))
     a = ids[0, :8].tolist()
     prompts = {"first": a, "other": [*a[:4], 21, 19, 22]}
     recorded, observed = {}, defaultdict(list)

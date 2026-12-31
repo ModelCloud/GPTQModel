@@ -6,6 +6,7 @@ import pytest
 import torch
 from safetensors.torch import load_file
 
+from gptqmodel_torch import KVCacheConfig, RadixConfig
 from tests.test_standalone_llama import _worker, convert_sharded
 
 
@@ -106,7 +107,7 @@ def padding_probe(model, device, *, absolute_positions=False, recurrent_only=Fal
 def compare_request_state(model, device, *, atol=1e-3, rtol=3e-3, reference_chunk_size=None):
     from gptqmodel_torch.dispatch import _BatchCache
 
-    dispatch = model.continuous_dispatch(page_size=2)
+    dispatch = model.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=2, attn="gather", radix=RadixConfig()))
     dispatch.submit("first", [8, 17, 6, 9], max_new_tokens=4)
     inspected = set()
     for i in range(15):

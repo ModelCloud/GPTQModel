@@ -7,6 +7,7 @@ from copy import deepcopy
 import pytest
 import torch
 
+from gptqmodel_torch import KVCacheConfig, RadixConfig
 from tests.test_standalone_beam import unpack_weights
 from tests.test_standalone_deepseek_ocr2 import _fuse_expert_banks
 from tests.test_unlimited_ocr_local_port import (
@@ -91,7 +92,7 @@ def test_local_mosaic_and_paged_reference_window(packed_model, device):
                 dense = oracle(token, cache=dense.cache, use_cache=True)
         expected[key] = tokens
 
-    dispatched = model.continuous_dispatch(page_size=4, max_batch_size=3)
+    dispatched = model.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=4, attn="gather", radix=RadixConfig()), max_batch_size=3)
     dispatched.submit("warm", text_ids, max_new_tokens=9)
     for _ in range(len(text_ids) + 8):
         dispatched.step()

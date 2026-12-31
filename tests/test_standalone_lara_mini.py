@@ -12,6 +12,7 @@ import pytest
 import torch
 from safetensors.torch import load_file, save_file
 
+from gptqmodel_torch import KVCacheConfig, RadixConfig
 from tests.test_standalone_llama import _block_model_dependencies, convert_sharded
 
 
@@ -131,7 +132,7 @@ def _run(mode, checkpoint, device, output):
 
 
 def _verify_dispatch(model, ids):
-    dispatch = model.continuous_dispatch(page_size=2, max_prefix_pages=4)
+    dispatch = model.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=2, attn="gather", radix=RadixConfig(max_pages=4)))
     prompts = {"a": ids[0, :9].tolist(), "b": ids[0, [0, 1, 9, 3, 10, 5, 6, 7]].tolist()}
     expected = {}
     for key, tokens in prompts.items():

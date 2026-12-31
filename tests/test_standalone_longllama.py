@@ -9,6 +9,8 @@ from collections import defaultdict
 import pytest
 import torch
 
+from gptqmodel_torch import KVCacheConfig
+
 
 _DEVICES = [
     "cpu", pytest.param("cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")),
@@ -117,7 +119,7 @@ def test_longllama_dispatch_cohorts_preserve_each_window_partition(checkpoint, d
             expected[ident].append(token.item())
             out = model(token, cache=out.cache, use_cache=True)
 
-    engine = model.continuous_dispatch(page_size=2, max_batch_size=3, max_prefix_pages=8)
+    engine = model.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=2, attn="gather"), max_batch_size=3)
     actual = defaultdict(list)
 
     def step():

@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 import torch
 
+from gptqmodel_torch import KVCacheConfig, RadixConfig
 from tests.test_standalone_llama import _block_model_dependencies, _worker
 
 
@@ -140,7 +141,7 @@ def _conditioned(mode, path, device, output):
             layer.cross_attn.k.register_forward_hook(count)
         observed = []
         model.register_forward_hook(lambda module, inputs, result: observed.append(result.logits[:, -1].float().cpu()))
-        scheduler = model.continuous_dispatch(page_size=2)
+        scheduler = model.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=2, attn="gather", radix=RadixConfig()))
         scheduler.submit(0, prefix, processor_inputs=sources[0], max_new_tokens=4)
         for _ in range(16):
             for i, token, done in scheduler.step():

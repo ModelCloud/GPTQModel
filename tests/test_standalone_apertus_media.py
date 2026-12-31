@@ -10,7 +10,7 @@ import pytest
 import torch
 from safetensors.torch import save_file
 
-from gptqmodel_torch import load_checkpoint
+from gptqmodel_torch import KVCacheConfig, RadixConfig, load_checkpoint
 from gptqmodel_torch.apertus_media import StandaloneApertus1p5
 from gptqmodel_torch.calibration import calibration_plan
 from gptqmodel_torch.checkpoint import _source_shapes, checkpoint_tensors, quantize_checkpoint
@@ -142,7 +142,7 @@ def test_apertus15_packed_media_codes_calibration_and_dispatch(tmp_path, path, d
     with pytest.raises(ValueError, match="right-padded"):
         model(ids, **{**media, "feature_attention_mask": torch.tensor([[1, 0, 1, 1, 1, 1]])})
 
-    engine = model.continuous_dispatch(page_size=2, max_batch_size=3)
+    engine = model.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=2, attn="gather", radix=RadixConfig()), max_batch_size=3)
     engine.submit("warm", text[0].tolist(), max_new_tokens=1)
     for _ in range(text.numel()):
         engine.step()

@@ -9,6 +9,8 @@ import pytest
 import torch
 from safetensors.torch import load_file, save_file
 
+from gptqmodel_torch import KVCacheConfig, RadixConfig
+
 
 def _create_source(root):
     from gptqmodel import ShardConfig
@@ -99,7 +101,7 @@ def _worker(root, device, mode):
     audio = results["audio_features"]
     assert audio.shape[0] == 5 and audio.abs().max() > 0 and not torch.equal(audio[:2], audio[3:])
     if mode == "standalone":
-        engine = model.continuous_dispatch(page_size=3)
+        engine = model.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=3, attn="gather", radix=RadixConfig()))
         engine.submit("media", ids[0].tolist(), processor_inputs=prompt, max_new_tokens=2)
         engine.submit("text", [1, 4, 5], max_new_tokens=2)
         events = []

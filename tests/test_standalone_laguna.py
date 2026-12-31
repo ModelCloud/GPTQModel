@@ -10,6 +10,7 @@ import torch
 from torch.nn import functional as F
 
 from gptqmodel import ShardConfig
+from gptqmodel_torch import KVCacheConfig, RadixConfig
 from tests.test_standalone_falcon_h1 import compare_request_state, padding_probe
 from tests.test_standalone_llama import convert_sharded
 from tests.test_standalone_mixtral import check_packed_moe
@@ -217,7 +218,7 @@ def test_laguna_reverse_load_order_preserves_both_attention_gate_layouts(laguna_
         ids = torch.tensor([[1, 7, 5, 2, 4, 6, 3]], device=device)
         first = model(ids[:, :-2], use_cache=True)
         cached = model(ids[:, -2:], cache=first.cache, use_cache=True).logits
-        dispatch = model.continuous_dispatch(page_size=2)
+        dispatch = model.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=2, attn="gather", radix=RadixConfig()))
         dispatch.submit("probe", ids[0].tolist(), max_new_tokens=2)
         events = [event for _ in range(ids.size(1) + 2) for event in dispatch.step()]
         assert len(events) == 2 and events[-1][2]

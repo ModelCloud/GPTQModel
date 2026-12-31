@@ -6,6 +6,7 @@ from types import SimpleNamespace
 import pytest
 import torch
 
+from gptqmodel_torch import KVCacheConfig, RadixConfig
 from gptqmodel_torch.dispatch import ContinuousDispatch
 
 
@@ -33,7 +34,7 @@ def test_windowed_kv_lifetime_and_prefix_reuse(window, capacity, full_prefill):
         scores = (history[:, 0, :, 0][:, None, :] * (attention_mask[:, 0] == 0)).sum(-1)
         return SimpleNamespace(logits=torch.nn.functional.one_hot(scores.long() % 17, 17))
 
-    engine = ContinuousDispatch(forward, page_size=page_size, max_prefix_pages=capacity, sliding_window=window,
+    engine = ContinuousDispatch(forward, kv=KVCacheConfig(backend="paged", tokens_per_page=page_size, attn="gather", radix=RadixConfig(max_pages=capacity)),  sliding_window=window,
                                 full_prefill=full_prefill, dtype=torch.float32, device="cpu", layer_count=1)
     prompt = [i % 17 for i in range(31)]
     engine.submit("long", prompt, max_new_tokens=70)

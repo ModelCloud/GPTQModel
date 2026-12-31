@@ -9,6 +9,8 @@ from pathlib import Path
 import pytest
 import torch
 
+from gptqmodel_torch import KVCacheConfig, RadixConfig
+
 
 def _media_tokenizer():
     from tokenizers import Tokenizer, models, pre_tokenizers
@@ -200,7 +202,7 @@ def _worker(mode, root, device):
         ids = torch.tensor([[10]], device=device)
         results[f"decode{i}"] = model(input_ids=ids, cache=out.cache, use_cache=True).logits.float()
     if mode == "standalone":
-        engine = model.continuous_dispatch(page_size=3, max_batch_size=2)
+        engine = model.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=3, attn="gather", radix=RadixConfig()), max_batch_size=2)
         events = {i: [] for i in range(3)}
         for i, p in enumerate(prompts):
             engine.submit(i, p["input_ids"][0].tolist(), processor_inputs=p, max_new_tokens=3)
@@ -380,7 +382,7 @@ def test_text_dispatch_remaps_generated_media_token(tmp_path, regular):
     expected = next_logits(pad, model)
     assert not torch.allclose(next_logits(media, model._text_forward), expected)
 
-    dispatch = model.continuous_dispatch(page_size=2)
+    dispatch = model.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=2, attn="gather", radix=RadixConfig()))
     dispatch.submit("text", prompt[0].tolist(), max_new_tokens=2)
     observed = []
     choose = dispatch._text_choices

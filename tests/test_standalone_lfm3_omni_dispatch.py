@@ -6,6 +6,7 @@ from types import SimpleNamespace
 import pytest
 import torch
 
+from gptqmodel_torch import KVCacheConfig, RadixConfig
 from gptqmodel_torch.dispatch import ContinuousBatcher
 from gptqmodel_torch.lfm3_omni_dispatch import Lfm3OmniDispatch, OmniAudioFrame
 
@@ -70,7 +71,7 @@ def _finish(dispatcher, *, steps=20):
 
 def test_omni_interleaves_audio_with_radix_text_and_keeps_codes_private():
     model = _OmniProbe()
-    dispatch = Lfm3OmniDispatch(model, page_size=1, max_batch_size=2)
+    dispatch = Lfm3OmniDispatch(model, kv=KVCacheConfig(backend="paged", tokens_per_page=1, attn="gather", radix=RadixConfig()), max_batch_size=2)
     dispatch.submit("warm", [1, 2, 3], max_new_tokens=1)
     assert _finish(dispatch) == [("warm", 3, True)]
     assert dispatch._prefix
@@ -96,7 +97,7 @@ def test_omni_interleaves_audio_with_radix_text_and_keeps_codes_private():
 def test_omni_media_marker_and_text_end_start_the_audio_tail_in_worker(device):
     model = _OmniProbe()
     model.device = torch.device(device)
-    dispatch = Lfm3OmniDispatch(model, page_size=2)
+    dispatch = Lfm3OmniDispatch(model, kv=KVCacheConfig(backend="paged", tokens_per_page=2, attn="gather", radix=RadixConfig()))
     prepared = {"input_ids": torch.tensor([[0, 8, 2]], device=device),
                 "attention_mask": torch.tensor([[0, 1, 1]], device=device),
                 "input_features": torch.tensor([5.0], device=device)}
@@ -120,7 +121,7 @@ def test_omni_media_marker_and_text_end_start_the_audio_tail_in_worker(device):
 
 
 def test_omni_seed_does_not_depend_on_other_active_speech_rows():
-    dispatch = Lfm3OmniDispatch(_OmniProbe(), page_size=2)
+    dispatch = Lfm3OmniDispatch(_OmniProbe(), kv=KVCacheConfig(backend="paged", tokens_per_page=2, attn="gather", radix=RadixConfig()))
     dispatch.submit("solo", [1, 2], max_new_tokens=2, generation_mode="audio", audio_seed=81)
     expected = [event for _, event, _ in _finish(dispatch)]
     dispatch.submit("concurrent", [1, 3], max_new_tokens=2, generation_mode="audio", audio_seed=82)

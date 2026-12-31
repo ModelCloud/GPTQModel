@@ -10,6 +10,7 @@ import pytest
 import torch
 
 from gptqmodel import ShardConfig
+from gptqmodel_torch import KVCacheConfig, RadixConfig
 from tests.test_llama_local_port import save_tokenizer
 from tests.test_standalone_llama import convert_sharded
 
@@ -99,7 +100,7 @@ def test_xlnet_packed_two_streams_and_dispatch(xlnet_checkpoints, device):
 
     prompts = {"left": [3, 8, 11, 19, 23, 10, 4], "right": [3, 8, 11, 19, 12, 9]}
     expected_tokens = {name: _generate(reference, prompt, 4) for name, prompt in prompts.items()}
-    engine = model.continuous_dispatch(page_size=2, max_batch_size=2)
+    engine = model.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=2, attn="gather", radix=RadixConfig()), max_batch_size=2)
     engine.submit("left", prompts["left"], max_new_tokens=4)
     events = engine.step() + engine.step()
     engine.submit("right", prompts["right"], max_new_tokens=4)

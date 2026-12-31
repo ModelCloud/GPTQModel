@@ -9,6 +9,8 @@ from pathlib import Path
 import pytest
 import torch
 
+from gptqmodel_torch import KVCacheConfig, RadixConfig
+
 
 @torch.inference_mode()
 def _worker(mode, root, device):
@@ -63,7 +65,7 @@ def _worker(mode, root, device):
     results["merged_mask"] = batched.attention_mask
     results["merged_logits"] = batched.logits[batched.attention_mask.bool()].float()
     if mode == "standalone":
-        engine = model.continuous_dispatch(page_size=3, max_batch_size=2)
+        engine = model.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=3, attn="gather", radix=RadixConfig()), max_batch_size=2)
         events = {0: [], 1: []}
         for i, inputs in enumerate((legacy, requests[1])):
             engine.submit(i, inputs["input_ids"][0].tolist(), processor_inputs=inputs, max_new_tokens=3)
@@ -155,7 +157,7 @@ def test_audio_prefill_accepts_zero_and_one_audio_slots(tmp_path):
         torch.testing.assert_close(with_audio.logits, expected.logits, atol=0, rtol=0)
         direct_tokens[index] = [next_id.item(), expected.logits[:, -1].argmax(-1).item()]
         requests.append(row)
-    engine = model.continuous_dispatch(page_size=2, max_batch_size=2)
+    engine = model.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=2, attn="gather", radix=RadixConfig()), max_batch_size=2)
     served = {index: [] for index in range(len(requests))}
     for index, row in enumerate(requests):
         engine.submit(index, row["input_ids"][0].tolist(), processor_inputs=row, max_new_tokens=2)

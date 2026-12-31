@@ -10,6 +10,7 @@ import pcre
 import pytest
 import torch
 
+from gptqmodel_torch import KVCacheConfig, RadixConfig
 from tests.test_llama_local_port import save_tokenizer
 from tests.test_standalone_llama import convert_sharded
 
@@ -111,7 +112,7 @@ def test_xlm_packed_languages_cache_and_mask_generation(xlm_checkpoint, device):
                 for name, (seq, lang, dep) in variants.items()}
     if not model.adaptive:
         assert expected["first"] != expected["foreign"]
-    engine = model.continuous_dispatch(page_size=2)
+    engine = model.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=2, attn="gather", radix=RadixConfig()))
     engine.submit("first", prompt, max_new_tokens=3)
     events = engine.step() + engine.step()
     engine.submit("late", variants["late"][0], max_new_tokens=3)

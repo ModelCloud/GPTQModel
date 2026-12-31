@@ -11,6 +11,8 @@ from pathlib import Path
 import pytest
 import torch
 
+from gptqmodel_torch import KVCacheConfig, RadixConfig
+
 
 @pytest.fixture(scope="module")
 def source(tmp_path_factory):
@@ -108,7 +110,7 @@ def _trace(model, device):
 
 
 def _verify_dispatch(model, device, tokens):
-    engine = model.continuous_dispatch(page_size=2, max_batch_size=5)
+    engine = model.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=2, attn="gather", radix=RadixConfig()), max_batch_size=5)
     history = {key: [] for key in tokens}
     for name, ids, options in _prompts(device):
         engine.submit(name, ids[0].tolist(), processor_inputs=options or None, max_new_tokens=3)

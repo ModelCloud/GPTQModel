@@ -12,6 +12,8 @@ import pytest
 import torch
 from datashoal import SafeTensors
 
+from gptqmodel_torch import KVCacheConfig, RadixConfig
+
 
 _ROOT = Path(__file__).resolve().parents[1]
 _GROUP = 16
@@ -262,7 +264,7 @@ def _worker(source, packed, output, variant, fmt, device):
     quantize_checkpoint(source, packed, group_size=_GROUP, checkpoint_format=fmt, **options)
     model = load_checkpoint(packed, device=device, dtype=torch.float32)
     traces, direct = _trace(model, requests, device)
-    dispatcher = model.continuous_dispatch(page_size=2, max_batch_size=3)
+    dispatcher = model.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=2, attn="gather", radix=RadixConfig()), max_batch_size=3)
     for label, (ids, values) in requests.items():
         dispatcher.submit(label, ids[0].tolist(), max_new_tokens=2, processor_inputs=values or None)
     emitted = {label: [] for label in requests}
