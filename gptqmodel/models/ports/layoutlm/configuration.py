@@ -9,8 +9,8 @@ class LayoutLMConfig(RobertaConfig):
 
     def __init__(self, max_2d_position_embeddings=1024, **kwargs):
         architectures = kwargs.get("architectures")
-        if architectures and architectures not in (["LayoutLMModel"], ["LayoutLMForQuestionAnswering"]):
-            raise ValueError("LayoutLM supports base document embeddings and extractive question answering")
+        if architectures and architectures not in (["LayoutLMModel"], ["LayoutLMForQuestionAnswering"], ["LayoutLMForTokenClassification"]):
+            raise ValueError("LayoutLM supports base document embeddings, extractive question answering and token classification")
         kwargs.setdefault("vocab_size", 30522)
         kwargs.setdefault("pad_token_id", 0)
         super().__init__(**kwargs)

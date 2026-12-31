@@ -9,6 +9,7 @@ from ..native.roberta.modeling_roberta import RobertaModel, RobertaModelBase
 from ..runtime import (
     BaseModelOutputWithPoolingAndCrossAttentions,
     QuestionAnsweringModelOutput,
+    TokenClassifierOutput,
     capture_outputs,
     create_bidirectional_mask,
     merge_with_config_defaults,
@@ -72,5 +73,20 @@ class LayoutLMForQuestionAnswering(LayoutLMModel):
         start, end = self.qa_outputs(encoded.last_hidden_state).unbind(-1)
         return QuestionAnsweringModelOutput(
             start_logits=start.contiguous(), end_logits=end.contiguous(),
+            hidden_states=encoded.hidden_states, attentions=encoded.attentions,
+        )
+
+
+class LayoutLMForTokenClassification(LayoutLMModel):
+    def __init__(self, config):
+        super().__init__(config)
+        self.dropout = nn.Dropout(config.hidden_dropout_prob)
+        self.classifier = nn.Linear(config.hidden_size, config.num_labels)
+        self.post_init()
+
+    def forward(self, input_ids, bbox=None, attention_mask=None, token_type_ids=None, position_ids=None, **kwargs):
+        encoded = super().forward(input_ids, bbox, attention_mask, token_type_ids, position_ids, **kwargs)
+        return TokenClassifierOutput(
+            logits=self.classifier(self.dropout(encoded.last_hidden_state)),
             hidden_states=encoded.hidden_states, attentions=encoded.attentions,
         )

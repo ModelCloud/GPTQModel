@@ -213,7 +213,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [FLAVA](#flava) | `flava` |
 | [AltCLIP](#altclip) | `altclip` |
 | [Chinese CLIP](#chinese-clip) | `chinese_clip` |
-| [LayoutLM Base and document QA](#layoutlm-base) | `layoutlm` |
+| [LayoutLM Base, document QA and token classification](#layoutlm-base) | `layoutlm` |
 | [LXMERT VQA](#lxmert-vqa) | `lxmert` |
 | [VisualBERT VQA](#visualbert-vqa), [VisualBERT NLVR2](#visualbert-nlvr2), [VisualBERT VCR](#visualbert-vcr) | `visual_bert` |
 | [LayoutLMv3 Base](#layoutlmv3-base), [FUNSD token classification](#layoutlmv3-funsd), [document QA](#layoutlmv3-document-qa) | `layoutlmv3` |
@@ -1893,7 +1893,15 @@ aligned boxes for the entire sequence, including question and separator
 tokens. Omit token type IDs since this checkpoint has a single segment.
 The dense answer head returns `start_logits` and `end_logits` per token.
 Choose a span within the document tokens, with the end at or after the
-start. Both profiles require external OCR and box alignment.
+start. All LayoutLM profiles require external OCR and box alignment.
+
+For token classification, load
+[LayoutLM FUNSD](https://huggingface.co/mrm8488/layoutlm-finetuned-funsd/tree/a34c75dc3cf7c2576b64135162cafc745005dc0d)
+with `model = GPTQModel.load("mrm8488/layoutlm-finetuned-funsd", device="cpu")`.
+Use the same aligned inputs as the base encoder. The dense classifier returns
+`model.model(**inputs).logits` shaped `[batch, tokens, 13]`. Ignore padding and
+special tokens when reading predictions. The checkpoint names classes
+`LABEL_0` through `LABEL_12`. Supply the training label map to interpret them.
 
 ### LXMERT VQA
 
