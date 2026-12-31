@@ -8,7 +8,7 @@ from collections import defaultdict
 import pytest
 import torch
 
-from gptqmodel_torch import KVCacheConfig, RadixConfig
+from gptqmodel_torch import BatchingConfig, KVCacheConfig, RadixConfig
 from tests.test_standalone_beam import unpack_weights
 from tests.test_standalone_llama import _worker
 
@@ -109,7 +109,7 @@ def test_git_packed_prefix_cache_and_dispatch(git_checkpoint, device):
     assert not torch.allclose(model(ids, pixel_values=pixels).logits[:, -1], model(ids, pixel_values=pixels.flip(1)).logits[:, -1])
 
     prompt = ids[:, 1:]
-    engine = model.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=2, attn="gather", radix=RadixConfig()), max_batch_size=3)
+    engine = model.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=2, attn="gather", radix=RadixConfig()), batching=BatchingConfig(max_batch_size=3))
     engine.submit("text", prompt[0].tolist(), max_new_tokens=3)
     for _ in range(2):
         engine.step()

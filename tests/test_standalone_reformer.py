@@ -9,7 +9,7 @@ import pytest
 import torch
 from safetensors.torch import save_file
 
-from gptqmodel_torch import KVCacheConfig, RadixConfig, load_checkpoint
+from gptqmodel_torch import BatchingConfig, KVCacheConfig, RadixConfig, load_checkpoint
 from gptqmodel_torch.checkpoint import checkpoint_tensors, quantize_checkpoint
 from tests.test_standalone_beam import unpack_weights
 
@@ -133,7 +133,7 @@ def test_reformer_packed_chunking_cached_decoding_and_dispatch(tmp_path, kind, a
             want = reference(token, cache=want.cache)
             got = packed(token, cache=got.cache)
         expected[step] = generated
-    dispatcher = packed.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=2, attn="gather", radix=RadixConfig()), max_batch_size=3)
+    dispatcher = packed.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=2, attn="gather", radix=RadixConfig()), batching=BatchingConfig(max_batch_size=3))
     generated = {key: [] for key in expected}
     for i in range(6):
         if i < len(prompts):

@@ -55,6 +55,7 @@ def generate_paged(model, inputs, policy, options, *, batch=False):
     eos = () if eos is None else (eos,) if isinstance(eos, int) else tuple(eos)
     pad = options.pop("pad_token_id", getattr(config, "pad_token_id", None))
     mask = options.pop("attention_mask", None)
+    batching = options.pop("batching", None)
     if options:
         raise ValueError(f"Unsupported paged generation options: {sorted(options)}")
     if batch:
@@ -77,7 +78,7 @@ def generate_paged(model, inputs, policy, options, *, batch=False):
             prompts = [row[-n:] if n else [] for row, n in zip(prompts, mask.sum(-1).long().tolist())]
     if not prompts or any(not row for row in prompts):
         raise ValueError("Paged generation requires nonempty prompts")
-    dispatch = model.continuous_dispatch(kv=policy)
+    dispatch = model.continuous_dispatch(kv=policy, batching=batching)
     generated = [[] for _ in prompts]
     for i, prompt in enumerate(prompts):
         dispatch.submit(i, prompt, max_new_tokens=budget, eos_token_ids=eos)

@@ -28,6 +28,7 @@ import torch
 import torch.nn as nn
 
 from gptqmodel.kernel_capabilities import KERNEL_FEATURE
+from gptqmodel_torch.kv_policy import BatchingConfig
 from gptqmodel_torch.tokenization import Tokenicer, render_chat
 
 from .. import DEVICE_THREAD_POOL
@@ -6065,13 +6066,13 @@ class BaseQModel(nn.Module):
             merged["cache_implementation"] = None
         return merged
 
-    def continuous_batcher(self, *, kv: KVCacheConfig | None = None, **kwargs):
+    def continuous_batcher(self, *, batching: BatchingConfig | None = None, kv: KVCacheConfig | None = None, **kwargs):
         """Start a continuous generation worker for this model."""
         from gptqmodel_torch.dispatch import ContinuousBatcher
         from gptqmodel_torch.musicgen_dispatch import MusicgenBatcher, MusicgenDispatch
         from gptqmodel_torch.speech_dispatch import SpeechBatcher, SpeechDispatch
 
-        dispatcher = self.continuous_dispatch(kv=kv, **kwargs)
+        dispatcher = self.continuous_dispatch(batching=batching, kv=kv, **kwargs)
         if isinstance(dispatcher, MusicgenDispatch):
             return MusicgenBatcher(dispatcher)
         if isinstance(dispatcher, SpeechDispatch):
@@ -6079,7 +6080,7 @@ class BaseQModel(nn.Module):
         return ContinuousBatcher(dispatcher)
 
     def continuous_dispatch(
-        self, *, max_batch_size=8, generation_kwargs=None, kv: KVCacheConfig | None = None,
+        self, *, batching: BatchingConfig | None = None, generation_kwargs=None, kv: KVCacheConfig | None = None,
         group_adapters: bool = False,
     ):
         """Schedule native decoding with model-specific cache and generation semantics."""
@@ -6114,14 +6115,14 @@ class BaseQModel(nn.Module):
         if policy and (diffusion or model.config.model_type in MUSICGEN_MODEL_TYPES | SPEECH_MODEL_TYPES):
             raise ValueError("kv requires a paged text dispatcher")
         if model.config.model_type in MUSICGEN_MODEL_TYPES:
-            return MusicgenDispatch(model, max_batch_size=max_batch_size,
+            return MusicgenDispatch(model, batching=batching,
                                    generation_kwargs=generation_kwargs, forward_context=model_global_state_lock().reader)
         if generation_kwargs and not diffusion:
             raise ValueError("generation_kwargs is supported by the native diffusion sampler")
         if model.config.model_type in SPEECH_MODEL_TYPES:
-            return create_speech_dispatch(model, max_batch_size=max_batch_size, forward_context=model_global_state_lock().reader)
+            return create_speech_dispatch(model, batching=batching, forward_context=model_global_state_lock().reader)
         if diffusion:
-            return DiffusionDispatch(model, max_batch_size=max_batch_size,
+            return DiffusionDispatch(model, batching=batching,
                                      generation_kwargs=generation_kwargs, forward_context=model_global_state_lock().reader)
 
         adapter = resolve_dispatch_model(model, forward=self.forward)
@@ -6141,7 +6142,7 @@ class BaseQModel(nn.Module):
             independent_prefix_replay=bool(adapter and adapter.independent_prefix_replay),
             adapter_manager=getattr(self, "adapters", None), group_adapters=group_adapters,
             requires_source=encoder_decoder, full_prefill=getattr(adapter, "full_prefill", False),
-            max_batch_size=max_batch_size,
+            batching=batching,
             forward_context=model_global_state_lock().reader,
         )
 
@@ -6550,7 +6551,7 @@ class BaseQModel(nn.Module):
         if not isinstance(config, ServeConfig):
             raise TypeError("serve requires a ServeConfig")
         self.server = OpenAiServer(model=self, api_key=config.api_key, allowed_hosts=config.allowed_hosts,
-                                   batching=config.batching)
+                                   batching=config.batching, kv=config.kv)
         try:
             self.server.start(host=config.host, port=config.port, async_mode=config.async_mode)
         except BaseException:

@@ -9,7 +9,7 @@ import torch
 from datashoal import SafeTensors
 
 from gptqmodel import ShardConfig
-from gptqmodel_torch import KVCacheConfig, RadixConfig, load_checkpoint
+from gptqmodel_torch import BatchingConfig, KVCacheConfig, RadixConfig, load_checkpoint
 from gptqmodel_torch.checkpoint import checkpoint_tensors
 from gptqmodel_torch.qwen_delta import recurrent_delta
 from tests.test_standalone_llama import _worker, convert_sharded
@@ -90,7 +90,7 @@ def _assert_dispatch(model, device):
     from gptqmodel_torch.dispatch import _BatchCache
 
     prompts = {"seed": [1, 7, 9, 3, 4], "first": [1, 7, 9, 3, 6], "second": [1, 7, 9, 3, 8]}
-    dispatcher = model.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=2, attn="gather", radix=RadixConfig()), max_batch_size=2)
+    dispatcher = model.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=2, attn="gather", radix=RadixConfig()), batching=BatchingConfig(max_batch_size=2))
     dispatcher.submit("seed", prompts["seed"], max_new_tokens=1)
     for _ in prompts["seed"]:
         dispatcher.step()

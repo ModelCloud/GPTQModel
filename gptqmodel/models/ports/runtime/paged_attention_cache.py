@@ -1625,7 +1625,7 @@ class PagedAttnMemoryHandler:
         overhead = self.trash_bytes
         if self.model_supports_logits_to_keep:
             a = self.activation_dtype.itemsize
-            max_logit_rows = self.cb_config.max_requests_per_batch or 1024
+            max_logit_rows = self.cb_config.batching.max_batch_size or 1024
             lm_head_row = self.config.hidden_size * a + self.config.vocab_size * torch.float32.itemsize
             overhead += max_logit_rows * lm_head_row
         return overhead
@@ -1649,7 +1649,7 @@ class PagedAttnMemoryHandler:
         return max(1, ceil(target_bytes / self.bytes_per_sector))
 
     def infer_max_batch_tokens_and_num_sectors(self) -> tuple[int, int]:
-        max_batch_tokens = self.cb_config.max_batch_tokens
+        max_batch_tokens = self.cb_config.batching.max_batch_tokens
         if max_batch_tokens is None:
             max_batch_tokens = self._default_max_batch_tokens
 

@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING
 
 import torch
 
-from gptqmodel_torch.kv_policy import KVCacheConfig
+from gptqmodel_torch.kv_policy import BatchingConfig, KVCacheConfig
 
 from .p2p import P2PConfig
 
@@ -36,18 +36,6 @@ class PlacementConfig:
 
 
 @dataclass(frozen=True, kw_only=True)
-class BatchingConfig:
-    max_batch_size: int = 8
-    kv: KVCacheConfig | None = None
-
-    def __post_init__(self):
-        if type(self.max_batch_size) is not int or self.max_batch_size < 1:
-            raise ValueError("max_batch_size must be a positive integer")
-        if self.kv is not None and not isinstance(self.kv, KVCacheConfig):
-            raise TypeError("BatchingConfig.kv must be a KVCacheConfig")
-
-
-@dataclass(frozen=True, kw_only=True)
 class ServeConfig:
     host: str = "127.0.0.1"
     port: int = 80
@@ -55,7 +43,13 @@ class ServeConfig:
     api_key: str | list[str] | None = field(default=None, repr=False)
     allowed_hosts: list[str] | None = None
     batching: BatchingConfig | None = None
+    kv: KVCacheConfig | None = None
 
     def __post_init__(self):
+        if self.kv is not None:
+            if not isinstance(self.kv, KVCacheConfig):
+                raise TypeError("ServeConfig.kv must be a KVCacheConfig")
+            if self.batching is None:
+                raise ValueError("ServeConfig.kv requires batching")
         if self.batching is not None and not isinstance(self.batching, BatchingConfig):
             raise TypeError("ServeConfig.batching must be a BatchingConfig")

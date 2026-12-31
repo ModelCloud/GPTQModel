@@ -13,7 +13,7 @@ import torch
 
 from gptqmodel import OffloadConfig
 from gptqmodel.utils.load_policy import PlacementConfig
-from gptqmodel_torch import KVCacheConfig, RadixConfig
+from gptqmodel_torch import BatchingConfig, KVCacheConfig, RadixConfig
 
 
 _QWEN4_ALIASES = {"qwen4_dense": "qwen4", "qwen4dense": "qwen4", "qwen4moe": "qwen4_moe"}
@@ -766,7 +766,7 @@ def _worker(mode, root, device):
         model(**prompts[1], use_cache=True)
         continued = model(input_ids=torch.tensor([[7]], device=device), cache=first.cache, use_cache=True)
         torch.testing.assert_close(continued.logits.float(), results["decode0"], atol=0, rtol=0)
-        engine = model.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=3, attn="gather", radix=RadixConfig()), max_batch_size=2)
+        engine = model.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=3, attn="gather", radix=RadixConfig()), batching=BatchingConfig(max_batch_size=2))
         events = {i: [] for i in range(len(prompts))}
         for i, p in enumerate(prompts):
             engine.submit(i, p["input_ids"][0].tolist(), processor_inputs=p, max_new_tokens=4)

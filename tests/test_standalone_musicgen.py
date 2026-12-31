@@ -8,6 +8,7 @@ import torch
 from datashoal import SafeTensors
 
 from gptqmodel import ShardConfig
+from gptqmodel_torch import BatchingConfig
 from tests.test_musicgen_dispatch import _model
 from tests.test_standalone_beam import unpack_weights
 
@@ -84,7 +85,7 @@ def test_packed_musicgen_conditioning_and_dispatch(tmp_path, melody, fmt, channe
     expected = [reference.generate(
         row, **options, do_sample=False, guidance_scale=2, max_new_tokens=9,
     ) for row, options in zip(prompts, sources, strict=True)]
-    dispatcher = model.continuous_dispatch(max_batch_size=3, page_size=2, generation_kwargs={"guidance_scale": 2})
+    dispatcher = model.continuous_dispatch(batching=BatchingConfig(max_batch_size=3), page_size=2, generation_kwargs={"guidance_scale": 2})
     futures = [dispatcher.submit(i, prompts[i], max_new_tokens=9, processor_inputs=sources[i]) for i in (0, 1)]
     dispatcher.step()
     futures.append(dispatcher.submit(2, prompts[2], max_new_tokens=9, processor_inputs=sources[2]))

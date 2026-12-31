@@ -10,7 +10,7 @@ import torch
 from torch import nn
 
 from gptqmodel import ShardConfig
-from gptqmodel_torch import KVCacheConfig, RadixConfig
+from gptqmodel_torch import BatchingConfig, KVCacheConfig, RadixConfig
 from tests.test_llama_local_port import save_tokenizer
 from tests.test_standalone_llama import convert_sharded
 
@@ -109,7 +109,7 @@ def test_xmod_packed_adapter_state_and_paged_dispatch(xmod_checkpoints, device):
         expected[name] = generated
     assert len({tuple(tokens) for tokens in expected.values()}) >= 2
 
-    engine = model.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=2, attn="gather", radix=RadixConfig()), max_batch_size=3)
+    engine = model.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=2, attn="gather", radix=RadixConfig()), batching=BatchingConfig(max_batch_size=3))
     engine.submit("default", prompt.tolist(), max_new_tokens=3)
     events = engine.step()
     engine.submit("de", prompt.tolist(), max_new_tokens=3, processor_inputs=contexts["de"])

@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 import torch
 
-from gptqmodel_torch import KVCacheConfig, RadixConfig
+from gptqmodel_torch import BatchingConfig, KVCacheConfig, RadixConfig
 
 
 _PROMPTS = ((1, 7, 4, 6, 9), (1, 7, 4, 6, 8, 11, 19), (5, 18, 34, 1))
@@ -127,7 +127,7 @@ def _worker(mode, root, checkpoint_format, device):
 
     if mode == "standalone":
         assert all(key.shape == value.shape == (2, 2, 7, 8) for key, value in tail.cache.layers.values())
-        engine = model.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=3, attn="gather", radix=RadixConfig()), max_batch_size=2)
+        engine = model.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=3, attn="gather", radix=RadixConfig()), batching=BatchingConfig(max_batch_size=2))
         events = {i: [] for i in range(len(_PROMPTS))}
         for i, prompt in enumerate(_PROMPTS):
             engine.submit(i, prompt, max_new_tokens=_NEW_TOKENS)

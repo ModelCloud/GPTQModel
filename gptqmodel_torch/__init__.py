@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from .kv_codec import KVBitsConfig as KVBitsConfig
+    from .kv_policy import BatchingConfig as BatchingConfig
     from .kv_policy import KVCacheConfig as KVCacheConfig
     from .kv_policy import RadixConfig as RadixConfig
     from .kv_policy import SealKVConfig as SealKVConfig
@@ -19,6 +20,7 @@ if TYPE_CHECKING:
 _LAZY_EXPORTS = {
     "KVBitsConfig": (".kv_codec", "KVBitsConfig"),
     "CacheStats": (".paged_kv", "CacheStats"),
+    "BatchingConfig": (".kv_policy", "BatchingConfig"),
     "KVCacheConfig": (".kv_policy", "KVCacheConfig"),
     "RadixConfig": (".kv_policy", "RadixConfig"),
     "SealKVConfig": (".kv_policy", "SealKVConfig"),
@@ -28,6 +30,7 @@ _LAZY_EXPORTS = {
 __all__ = [
     "KVBitsConfig",
     "CacheStats",
+    "BatchingConfig",
     "KVCacheConfig",
     "RadixConfig",
     "SealKVConfig",

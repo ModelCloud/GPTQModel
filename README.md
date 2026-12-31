@@ -994,10 +994,13 @@ For Apple silicon, use the [native MLX workflow](https://github.com/ModelCloud/G
 
 For a supported text decoder on one CPU or GPU, submit requests to a
 background worker. Keep the model in evaluation mode without CPU offload hooks. On a multi-GPU host, load on one device such as
-`device="cuda:0"`. The futures return only the newly generated token IDs.
+`placement=PlacementConfig(device="cuda:0")`. The futures return only the newly generated token IDs.
 
 ```python
-with model.continuous_batcher(max_batch_size=8, page_size=16, max_prefix_pages=256) as batcher:
+from gptqmodel import BatchingConfig, KVCacheConfig, RadixConfig
+
+kv = KVCacheConfig(backend="paged", tokens_per_page=16, radix=RadixConfig(max_pages=256))
+with model.continuous_batcher(batching=BatchingConfig(max_batch_size=8), kv=kv) as batcher:
     first = batcher.submit([1, 42, 73], max_new_tokens=32, eos_token_ids=[2])
     second = batcher.submit([1, 42, 91], max_new_tokens=16, eos_token_ids=[2])
     first_tokens = first.result()

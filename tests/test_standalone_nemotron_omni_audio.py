@@ -5,7 +5,7 @@ import pytest
 import torch
 from eager_ssm_kernels import eager_torch_ssm_kernels
 
-from gptqmodel_torch import KVCacheConfig, RadixConfig, load_checkpoint
+from gptqmodel_torch import BatchingConfig, KVCacheConfig, RadixConfig, load_checkpoint
 from tests.test_nemotron_omni_local_port import legacy_state, tiny_model
 from tests.test_standalone_nemotron_omni import _pack_omni, _samples
 
@@ -51,7 +51,7 @@ def test_nemotron_omni_packed_prepared_audio_and_mixed_dispatch(tmp_path, monkey
         direct_logits[key] = [prefill, actual.logits[:, -1]]
     assert (prefills["text"] - prefills["other-audio"]).abs().max() > 1e-5
 
-    dispatch = model.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=4, attn="gather", radix=RadixConfig()), max_batch_size=4)
+    dispatch = model.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=4, attn="gather", radix=RadixConfig()), batching=BatchingConfig(max_batch_size=4))
     seen = {key: [] for key in cases}
     for key, row in cases.items():
         dispatch.submit(key, row["input_ids"][0].tolist(), max_new_tokens=2, processor_inputs=row)
