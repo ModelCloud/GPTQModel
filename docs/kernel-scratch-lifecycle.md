@@ -1127,6 +1127,69 @@ peak on CPU and CUDA, bitwise Torch parity against the pre-change algorithm,
 the bounded decode against `decode_factor`, Triton determinism, and the
 pre-change failures at the intended memory assertions.
 
+### MDBF Triton max-abs scan
+
+`mdbf_triton_split_or_accumulate` chooses its FP16 high/low split path from
+`max_abs = max(|projection|)`.  The previous scan built a full FP32
+`projection.abs()` tensor before reducing it.  At `M = 2048` and
+`rank = 3016` that plane is 23.56 MiB, the same size as the required FP16
+high/low pair, so each call allocated and wrote an extra projection-sized
+buffer before freeing it.
+
+The scan now uses the infinity norm
+`torch.linalg.vector_norm(projection, ord=float("inf"))`, which returns the
+same scalar without a projection-sized temporary.  NaN and `+/-inf` still
+fail the `<= 65504.0` split predicate and take the wide accumulation path
+exactly as before.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Before: full abs plane"]
+        P0["projection FP32 M x r"] --> A0["projection.abs()<br/>new FP32 M x r plane"]
+        A0 --> M0["amax scalar"]
+        M0 --> K0["split_or_accumulate kernel"]
+        K0 --> O0["pair 2 x M x r FP16"]
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW["After: scalar infinity norm"]
+        P1["projection FP32 M x r"] --> V1["vector_norm ord inf<br/>scalar"]
+        V1 --> K1["split_or_accumulate kernel"]
+        K1 --> O1["pair 2 x M x r FP16"]
+    end
+```
+
+Measured with
+[`scripts/bench_mdbf_kernel_scratch.py`](../scripts/bench_mdbf_kernel_scratch.py)
+on an idle RTX 4090 (GPU 3, SM89, `torch 2.15.0+cu132`), `N = 4096`,
+`r = 3016`, envelope rank 2, through `scripts/bench_ab.py` (ten rounds, ten
+iterations per arm, alternating arm order).  The noise floor was 3.0%.
+"Alloc" is the sum of Torch storage allocated by one helper call; "peak" is
+the peak live storage beside the resident projection, output, signs and
+envelopes.  The required FP16 pair sets the live peak in both arms.  Both
+arms produced bitwise-equal pairs.
+
+| M | Alloc before (MiB) | Alloc after (MiB) | Peak before (MiB) | Peak after (MiB) | Median before (us) | Median after (us) | Speedup | Verdict |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| 1 | 0.02 | 0.01 | 0.01 | 0.01 | 27.7 | 26.2 | 1.05x | effect |
+| 16 | 0.37 | 0.18 | 0.18 | 0.18 | 28.0 | 26.7 | 1.05x | effect |
+| 512 | 11.78 | 5.89 | 5.89 | 5.89 | 33.2 | 31.6 | 1.05x | effect |
+| 2048 | 47.13 | 23.56 | 23.56 | 23.56 | 45.8 | 40.9 | 1.12x | effect |
+
+The end-to-end `MDBFTritonLinear` forward peak is unchanged at 110.81 MiB
+(`M = 2048`, `N = K = 4096`, `r = 3016`, FP16): its peak is the FP16
+projection `torch.mm` workspace while the decoded right factor is live, and
+the split helper's live peak is lower than that.  The helper call itself is
+5-12% faster because it no longer reads and writes an extra projection-sized
+plane.
+
+`tests/kernels/test_mdbf_forward_scratch.py` pins the allocation bound in
+`test_split_max_abs_scan_allocates_no_projection_plane` and the split/wide
+boundary for zero, signed zero, the FP16 maximum, finite overflow, `+/-inf`
+and NaN in `test_split_max_abs_scan_boundaries`.
+
 ## GGUF CUDA plan scratch
 
 `GGUFCudaKernel` builds a ggml graph per batch size.  The graph's input,

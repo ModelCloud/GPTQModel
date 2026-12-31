@@ -13,7 +13,10 @@ from torch.utils._python_dispatch import TorchDispatchMode
 from gptqmodel.nn_modules.qlinear.mdbf import MDBFLinear
 from gptqmodel.nn_modules.qlinear.mdbf_triton import MDBFTritonLinear
 from gptqmodel.quantization.mdbf import decode_factor
-from gptqmodel.quantization.mdbf_triton_kernel import TRITON_AVAILABLE
+from gptqmodel.quantization.mdbf_triton_kernel import (
+    TRITON_AVAILABLE,
+    mdbf_triton_split_or_accumulate,
+)
 
 
 MIB = 1024 * 1024
@@ -26,6 +29,7 @@ class _LiveBytesProbe(TorchDispatchMode):
         super().__init__()
         self._refs = {}
         self.peak = 0
+        self.allocated = 0
         self._ignore = {
             tensor.untyped_storage().data_ptr()
             for tensor in ignore
@@ -56,6 +60,7 @@ class _LiveBytesProbe(TorchDispatchMode):
             ptr = storage.data_ptr()
             if ptr in self._refs or ptr in self._ignore:
                 continue
+            self.allocated += storage.nbytes()
             self._refs[ptr] = (weakref.ref(storage), storage.nbytes())
         self.peak = max(self.peak, self.live_bytes())
 
@@ -188,3 +193,81 @@ def test_triton_fp16_prefill_scratch_is_bounded_and_deterministic():
     with torch.inference_mode():
         repeated = module(inputs)
     assert torch.equal(actual, repeated)
+
+
+@pytest.mark.cuda
+@pytest.mark.skipif(
+    not TRITON_AVAILABLE or not torch.cuda.is_available(),
+    reason="MDBF Triton split requires Triton and a CUDA or ROCm GPU",
+)
+def test_split_max_abs_scan_allocates_no_projection_plane():
+    rows, columns, rank = 64, 97, 129
+    generator = torch.Generator().manual_seed(73)
+    projection = torch.randn(rows, rank, generator=generator, dtype=torch.float32).cuda()
+    output = torch.randn(rows, columns, generator=generator, dtype=torch.float32).cuda()
+    signs = torch.randint(0, 256, ((columns * rank + 7) // 8,), generator=generator, dtype=torch.uint8).cuda()
+    row_envelopes = (torch.randn(columns, 2, generator=generator) * 0.1).half().cuda()
+    rank_envelopes = (torch.randn(rank, 2, generator=generator) * 0.1).half().cuda()
+
+    expected_high = projection.to(torch.float16)
+    expected_low = (projection - expected_high.float()).to(torch.float16)
+    expected_pair = torch.stack((expected_high, expected_low))
+    expected_output = output.clone()
+
+    # Warm the Triton launch so the probe measures only the call's Torch
+    # allocations, not first-call compilation.
+    mdbf_triton_split_or_accumulate(projection, output.clone(), signs, row_envelopes, rank_envelopes)
+    torch.cuda.synchronize()
+
+    probe = _LiveBytesProbe()
+    with probe:
+        pair = mdbf_triton_split_or_accumulate(projection, output, signs, row_envelopes, rank_envelopes)
+    torch.cuda.synchronize()
+
+    # The old path materialized projection.abs(), a full projection-sized FP32
+    # plane (the same size as the required FP16 pair), so the call allocated
+    # twice as much as it returned.  The max-abs scan must stay scalar.
+    pair_bytes = pair.numel() * pair.element_size()
+    assert probe.allocated < 1.5 * pair_bytes, (
+        f"split allocated {probe.allocated / MIB:.2f} MiB for a {pair_bytes / MIB:.2f} MiB pair"
+    )
+    assert torch.equal(pair, expected_pair)
+    assert torch.equal(output, expected_output)
+
+
+@pytest.mark.cuda
+@pytest.mark.skipif(
+    not TRITON_AVAILABLE or not torch.cuda.is_available(),
+    reason="MDBF Triton split requires Triton and a CUDA or ROCm GPU",
+)
+@pytest.mark.parametrize(
+    "special,expect_split",
+    [
+        (0.0, True),
+        (-0.0, True),
+        (65504.0, True),
+        (65505.0, False),
+        (float("inf"), False),
+        (float("-inf"), False),
+        (float("nan"), False),
+    ],
+)
+def test_split_max_abs_scan_boundaries(special, expect_split):
+    rows, columns, rank = 4, 8, 8
+    projection = torch.ones((rows, rank), dtype=torch.float32, device="cuda")
+    projection[0, 0] = special
+    output = torch.zeros((rows, columns), dtype=torch.float32, device="cuda")
+    signs = torch.zeros((columns * rank + 7) // 8, dtype=torch.uint8, device="cuda")
+    row_envelopes = torch.ones((columns, 1), dtype=torch.float16, device="cuda")
+    rank_envelopes = torch.ones((rank, 1), dtype=torch.float16, device="cuda")
+
+    pair = mdbf_triton_split_or_accumulate(projection, output, signs, row_envelopes, rank_envelopes)
+    if expect_split:
+        high = projection.to(torch.float16)
+        low = (projection - high.float()).to(torch.float16)
+        assert torch.equal(pair, torch.stack((high, low)))
+        assert not output.count_nonzero()
+    else:
+        assert not pair.count_nonzero()
+        oracle = projection.double().sum(dim=1, keepdim=True).expand(rows, columns).float()
+        torch.testing.assert_close(output, oracle, rtol=0, atol=0, equal_nan=True)
