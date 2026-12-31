@@ -334,6 +334,7 @@ pages below document specific features, compatibility boundaries, and implementa
 - [Quantizer shrink-grid workspace](kernel-scratch-lifecycle.md#quantizer-shrink-grid-workspace)
 - [OmniQuant LET fold scratch](kernel-scratch-lifecycle.md#omniquant-let-fold-scratch)
 - [Quantization helper smooth and FP8 scratch](kernel-scratch-lifecycle.md#quantization-helper-smooth-and-fp8-scratch)
+- [NVFP4 helper candidate-plane scratch](kernel-scratch-lifecycle.md#nvfp4-helper-candidate-plane-scratch)
 - [SpQR solver and decode scratch](kernel-scratch-lifecycle.md#spqr-solver-and-decode-scratch)
 - [OSAQ spectral and row scratch](kernel-scratch-lifecycle.md#osaq-spectral-and-row-scratch)
 - [QUIK codec, forward and quantization scratch](kernel-scratch-lifecycle.md#quik-codec-forward-and-quantization-scratch)

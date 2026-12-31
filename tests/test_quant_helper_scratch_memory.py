@@ -30,6 +30,7 @@ from gptqmodel.quantization.activation_floatx import (
     FP4_E2M1_MAX,
     FP8_E4M3_MAX,
     NVFP4_E4M3_SEARCH_RADIUS,
+    _nvfp4_mse_quantize_block_chunk,
     _nvfp4_mse_quantize_blocks,
     fp8_token_qdq,
     nvfp4_block_qdq,
@@ -264,9 +265,10 @@ def test_nvfp4_block_qdq_chunking_is_bitwise_identical(recipe, device):
 @pytest.mark.parametrize(
     ("recipe", "limit_mib"),
     [
-        ("nvidia", 100.0),
-        ("least_squares", 135.0),
-        ("least_squares_grid", 135.0),
+        ("nvidia", 80.0),
+        ("four_six", 80.0),
+        ("least_squares", 80.0),
+        ("least_squares_grid", 80.0),
     ],
 )
 def test_nvfp4_block_qdq_bounds_cpu_scratch(recipe, limit_mib):
@@ -287,9 +289,10 @@ def test_nvfp4_block_qdq_bounds_cpu_scratch(recipe, limit_mib):
 @pytest.mark.parametrize(
     ("recipe", "limit_mib"),
     [
-        ("nvidia", 130.0),
-        ("least_squares", 150.0),
-        ("least_squares_grid", 150.0),
+        ("nvidia", 85.0),
+        ("four_six", 85.0),
+        ("least_squares", 85.0),
+        ("least_squares_grid", 85.0),
     ],
 )
 def test_nvfp4_block_qdq_bounds_cuda_scratch(recipe, limit_mib):
@@ -308,6 +311,46 @@ def test_nvfp4_block_qdq_bounds_cuda_scratch(recipe, limit_mib):
     assert peak < limit_mib * MIB, (
         f"CUDA NVFP4 QDQ ({recipe}) peaked at {peak / MIB:.2f} MiB, "
         f"expected below {limit_mib:.0f} MiB"
+    )
+
+
+@pytest.mark.parametrize("device", DEVICES)
+@pytest.mark.parametrize(
+    ("recipe", "limit_mib"),
+    [
+        ("nvidia", 44.0),
+        ("four_six", 50.0),
+        ("least_squares", 55.0),
+        ("least_squares_grid", 55.0),
+    ],
+)
+def test_nvfp4_block_chunk_bounds_candidate_planes(recipe, limit_mib, device):
+    """A single search chunk keeps compact E2M1 candidates, not FP32 planes."""
+    torch.manual_seed(1201)
+    blocks = torch.randn(
+        (128_000, 16), dtype=torch.float32, device=device
+    )
+    global_scale = nvfp4_global_scale(blocks.abs().amax()).to(device)
+
+    if device == "cpu":
+        with _LiveBytesProbe([blocks, global_scale]) as probe:
+            local, values = _nvfp4_mse_quantize_block_chunk(
+                blocks, global_scale, recipe
+            )
+        peak = probe.peak
+    else:
+        peak, (local, values) = _cuda_peak_and_result(
+            lambda: _nvfp4_mse_quantize_block_chunk(
+                blocks, global_scale, recipe
+            ),
+            torch.device(device),
+        )
+    assert local.shape == (128_000, 1)
+    assert values.shape == (128_000, 16)
+    assert values.dtype == torch.float32
+    assert peak < limit_mib * MIB, (
+        f"{device} NVFP4 chunk search ({recipe}) peaked at "
+        f"{peak / MIB:.2f} MiB, expected below {limit_mib:.0f} MiB"
     )
 
 

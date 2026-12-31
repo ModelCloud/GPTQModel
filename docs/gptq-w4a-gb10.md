@@ -275,12 +275,14 @@ selected block is also a model-dtype boundary. The current scope does not
 provide an FP8/FP4 KV cache or fully low-precision internal attention math.
 
 The portable NVFP4 rounder and block-scale search process bounded block slices
-instead of full FP32 candidate planes, while held-out producer measurement
-decodes and scores bounded row chunks; both preserve the per-block or per-row
+and retain candidate E2M1 assignments as one-byte E4M3 planes, reusing one
+owned FP32 residual plane in place, while held-out producer measurement
+decodes and scores bounded row chunks; all preserve the per-block or per-row
 math. Producer scale fitting's `BoundaryMaximum.observe` reduces `amax`/`amin`
 to device scalars instead of materializing a full-plane `abs` copy, so fitting
 does not add an activation-sized tensor. See
-[quantization helper scratch](kernel-scratch-lifecycle.md#quantization-helper-scratch)
+[quantization helper scratch](kernel-scratch-lifecycle.md#quantization-helper-scratch),
+[NVFP4 helper candidate-plane scratch](kernel-scratch-lifecycle.md#nvfp4-helper-candidate-plane-scratch),
 and
 [calibration capture and producer amax scratch](kernel-scratch-lifecycle.md#calibration-capture-and-producer-amax-scratch).
 
