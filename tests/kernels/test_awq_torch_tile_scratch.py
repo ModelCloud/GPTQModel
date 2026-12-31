@@ -10,6 +10,7 @@ import torch
 
 import gptqmodel.nn_modules.qlinear.torch_awq as torch_awq
 from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
+from tests.kernels.blas_workspace import isolated_blas_workspace
 
 
 _CUDA = torch.cuda.is_available()
@@ -155,12 +156,13 @@ def _peak_delta_mib(module: AwqTorchLinear, x: torch.Tensor):
     del output
     torch.cuda.synchronize()
     torch.cuda.empty_cache()
-    torch.cuda.reset_peak_memory_stats()
-    baseline = torch.cuda.memory_allocated()
-    with torch.inference_mode():
-        output = module(x)
-    torch.cuda.synchronize()
-    peak = torch.cuda.max_memory_allocated() - baseline
+    with isolated_blas_workspace():
+        torch.cuda.reset_peak_memory_stats()
+        baseline = torch.cuda.memory_allocated()
+        with torch.inference_mode():
+            output = module(x)
+        torch.cuda.synchronize()
+        peak = torch.cuda.max_memory_allocated() - baseline
     return peak / _MIB, output
 
 
@@ -279,11 +281,12 @@ def test_large_decode_peak_is_bounded():
     module = _random_module(in_features, out_features)
     x = torch.randn(1, in_features, dtype=torch.float16, device=_CUDA_DEVICE)
 
-    peak, first = _peak_delta_mib(module, x)
-    assert peak <= 96, f"decode forward peaked at {peak:.1f} MiB"
+    with isolated_blas_workspace():
+        peak, first = _peak_delta_mib(module, x)
+        assert peak <= 96, f"decode forward peaked at {peak:.1f} MiB"
 
-    with torch.inference_mode():
-        second = module(x)
+        with torch.inference_mode():
+            second = module(x)
     assert torch.equal(first, second)
     retained = list(vars(module).values()) + list(module.buffers()) + list(
         module.parameters()
