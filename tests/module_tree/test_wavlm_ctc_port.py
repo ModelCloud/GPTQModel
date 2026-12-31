@@ -9,7 +9,12 @@ import torch
 
 from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, DtypeConfig, GPTQConfig, GPTQModel, HubConfig
 from gptqmodel.models.definitions.unispeech_sat import UniSpeechSatFrameClassificationQModel, UniSpeechSatXVectorQModel
-from gptqmodel.models.definitions.wavlm import WavLMCTCQModel, WavLMFrameClassificationQModel, WavLMXVectorQModel
+from gptqmodel.models.definitions.wavlm import (
+    WavLMCTCQModel,
+    WavLMEncoderQModel,
+    WavLMFrameClassificationQModel,
+    WavLMXVectorQModel,
+)
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.unispeech_sat.configuration import UniSpeechSatConfig
 from gptqmodel.models.ports.unispeech_sat.modeling import (
@@ -18,7 +23,7 @@ from gptqmodel.models.ports.unispeech_sat.modeling import (
 )
 from gptqmodel.models.ports.wav2vec2.checkpoint import checkpoint_key as acoustic_checkpoint_key
 from gptqmodel.models.ports.wav2vec2.processing import Wav2Vec2FeatureExtractor
-from gptqmodel.models.ports.wavlm.checkpoint import checkpoint_key
+from gptqmodel.models.ports.wavlm.checkpoint import checkpoint_key, encoder_checkpoint_key
 from gptqmodel.models.ports.wavlm.configuration import WavLMConfig
 from gptqmodel.models.ports.wavlm.modeling import WavLMForAudioFrameClassification, WavLMForCTC, WavLMForXVector
 
@@ -113,6 +118,62 @@ def checkpoint(tmp_path):
             weights[external + "linear." + slot] = weights.pop(gate + "projection." + slot)
     model.save(tmp_path, state_dict=weights)
     return model
+
+
+def test_wavlm_encoder_accepts_bare_and_task_prefixed_attention_weights():
+    keys = {
+        "encoder.layers.0.attention.rel_attn_embed.weight": "encoder.position_embedding.relative_attn_bias.weight",
+        "encoder.layers.1.attention.gru_rel_pos_const": "encoder.layers.1.self_attn.relative_position_gate.scale",
+        "encoder.layers.1.attention.gru_rel_pos_linear.weight":
+            "encoder.layers.1.self_attn.relative_position_gate.projection.weight",
+    }
+    for source, target in keys.items():
+        assert encoder_checkpoint_key("wavlm." + source) == encoder_checkpoint_key(source) == target
+        assert encoder_checkpoint_key(target) == target
+
+
+@pytest.mark.parametrize("method", [GPTQConfig, AWQConfig])
+@torch.no_grad()
+def test_standalone_wavlm_round_trip(tmp_path, checkpoint, method):
+    config_path = tmp_path / "config.json"
+    config = json.loads(config_path.read_text())
+    config["architectures"] = ["WavLMModel"]
+    config_path.write_text(json.dumps(config))
+    options = {"device": "cpu", "backend": BACKEND.TORCH}
+    dense = GPTQModel.load(tmp_path, dtypes=DtypeConfig(compute=torch.float32), **options)
+    assert type(dense) is WavLMEncoderQModel
+    inputs = dense.processor(waveforms(), sampling_rate=16000)
+    expected = checkpoint.wavlm(**inputs)
+    actual = dense(**inputs)
+    torch.testing.assert_close(actual.last_hidden_state, expected.last_hidden_state)
+    torch.testing.assert_close(actual.extract_features, expected.extract_features)
+
+    plan = dense.module_plan()
+    projections = {"self_attn.q", "self_attn.k", "self_attn.v", "self_attn.out", "mlp.up", "mlp.down"}
+    for block in dense.model.encoder.layers:
+        owners = {name.rsplit(".", 1)[0] for name in block.state_dict()}
+        assert {name for name in owners if plan.find(name).quantize} == projections
+        assert dense.awq_fold_declarations(block) == []
+
+    quant = method(bits=4, group_size=16, device="cpu", offload_to_disk=method is GPTQConfig, fallback=None)
+    model = GPTQModel.load(tmp_path, quant=quant, dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH)
+    rows = [dict(model.processor(signal, sampling_rate=16000)) for signal in waveforms()]
+    model.quantize(CalibrationConfig(dataset=rows, batch_size=1, min_length=1), backend=BACKEND.TORCH)
+    model.save(tmp_path / "packed")
+    packed = GPTQModel.load(tmp_path / "packed", dtypes=DtypeConfig(compute=torch.bfloat16), **options)
+    assert type(packed) is WavLMEncoderQModel
+    for block in packed.model.encoder.layers:
+        assert {name for name, layer in block.named_modules() if hasattr(layer, "qweight")} == projections
+    original = checkpoint.wavlm.state_dict()
+    for name, value in packed.model.state_dict().items():
+        if "relative_position_gate." in name or "relative_attn_bias." in name:
+            torch.testing.assert_close(value, original[name].to(value), rtol=0, atol=0)
+    batch = packed.processor(waveforms(), sampling_rate=16000).to(dtype=torch.bfloat16)
+    restored = packed(**batch)
+    assert torch.isfinite(restored.last_hidden_state).all()
+    before = model(**batch)
+    torch.testing.assert_close(restored.last_hidden_state, before.last_hidden_state, rtol=0, atol=0)
+    torch.testing.assert_close(restored.extract_features, before.extract_features, rtol=0, atol=0)
 
 
 @pytest.mark.parametrize("method", [GPTQConfig, AWQConfig])
