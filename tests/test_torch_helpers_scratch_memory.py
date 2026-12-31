@@ -18,9 +18,8 @@ import torch
 from torch.nn import functional as F
 from torch.utils._python_dispatch import TorchDispatchMode
 
-from gptqmodel.models.ports.differential import bitnet_linear
 from gptqmodel_torch.awq_quantize import _quantize_affine_groups
-from gptqmodel_torch.bitnet_ops import _sum_abs_tile_fp64, bitnet_input, ternary_weights
+from gptqmodel_torch.bitnet_ops import bitnet_input, ternary_weights
 from gptqmodel_torch.gptq import GPTQLinear, _pack_last, _unpack_last, quantize_gptq_weight
 from gptqmodel_torch.mx import (
     E8M0Linear,
@@ -171,9 +170,9 @@ def _old_ternary_weights(weight):
 
 
 def _fp64_ternary_weights(weight):
-    mean = weight.float().abs().double().mean()
-    scale = mean.to(torch.float32).clamp_min(1e-5).reciprocal()
-    return ((weight.float() * scale).round().clamp(-1, 1) / scale).to(weight.dtype)
+    value = weight.float().double()
+    scale = value.abs().mean().float().clamp_min(1e-5).double()
+    return ((value / scale).round().clamp(-1, 1) * scale).to(weight.dtype)
 
 
 def _old_bitnet_input(x, online):
@@ -365,6 +364,8 @@ def test_ternary_weights_special_values_match_fp64_oracle(device, dtype):
     ids=["bf16", "fp32", "fp64"],
 )
 def test_ternary_weights_extreme_finite_exponents_match_fp64_oracle(device, dtype):
+    from gptqmodel.models.ports.differential import bitnet_linear
+
     device = torch.device(device)
     for power in (115, 116, 126, 127):
         weight = torch.full((64, 64), 2.0**power, dtype=dtype, device=device)
@@ -401,43 +402,46 @@ def test_ternary_weights_extreme_exponents_across_scale_tiles(device):
     assert torch.equal(actual, _fp64_ternary_weights(weight))
 
 
-def test_sum_abs_tile_fp64_mps_scaled_path(monkeypatch):
-    from gptqmodel_torch import bitnet_ops
+@pytest.mark.parametrize("device", DEVICES)
+@pytest.mark.parametrize("shape", [(), (64, 64)], ids=["scalar", "matrix"])
+def test_ternary_weights_preserve_maximum_finite_fp32(device, shape):
+    weight = torch.full(shape, torch.finfo(torch.float32).max, device=device, dtype=torch.float32)
+    assert torch.equal(ternary_weights(weight), weight)
 
-    extreme = torch.full((64, 64), 2.0**116, dtype=torch.float32)
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_bitnet_linear_preserves_small_quantized_weight_with_grad(device):
+    from gptqmodel.models.ports.differential import bitnet_linear
+
+    layer = torch.nn.Linear(1024, 1, bias=False, device=device, dtype=torch.bfloat16)
     with torch.no_grad():
-        result = _sum_abs_tile_fp64(extreme.clone(), mps=True)
-        assert result.dtype == torch.float64 and result.device.type == "cpu"
-        assert result.item() == 4096.0 * (2.0**116)
+        layer.weight.zero_()
+        layer.weight[0, 0] = 1024
+    x = torch.zeros_like(layer.weight)
+    x[0, 0] = 1
+    x.requires_grad_()
+    expected_weight = x.detach()  # The mean absolute latent weight is 1.
+    with torch.no_grad():
+        reference = bitnet_linear(layer, x, True)
+    actual = bitnet_linear(layer, x, True)
+    assert torch.equal(reference, torch.ones_like(reference))
+    assert torch.equal(actual, reference)
+    actual.sum().backward()
+    assert torch.equal(x.grad, expected_weight)
+    assert torch.equal(layer.weight.grad, x)
 
-        mixed = torch.tensor([2.0**116, 2.0**115], dtype=torch.float32)
-        assert _sum_abs_tile_fp64(mixed, mps=True).item() == 1.5 * (2.0**116)
 
-        zeros = torch.zeros((4, 4), dtype=torch.float32)
-        assert _sum_abs_tile_fp64(zeros, mps=True).item() == 0.0
-
-        with_inf = torch.tensor([1.0, float("inf")], dtype=torch.float32)
-        assert torch.isinf(_sum_abs_tile_fp64(with_inf, mps=True))
-
-        with_nan = torch.tensor([1.0, float("nan")], dtype=torch.float32)
-        assert torch.isnan(_sum_abs_tile_fp64(with_nan, mps=True))
-
-        subnormal = torch.tensor([2.0**-149, 2.0**-149], dtype=torch.float32)
-        assert _sum_abs_tile_fp64(subnormal, mps=True).item() == 2.0 * (2.0**-149)
-
-    seen = []
-    real_sum = bitnet_ops._sum_abs_tile_fp64
-
-    def spy_mps(tile, _mps):
-        seen.append((torch.is_grad_enabled(), tile.requires_grad))
-        return real_sum(tile, True)
-
-    monkeypatch.setattr(bitnet_ops, "_sum_abs_tile_fp64", spy_mps)
-    weight = torch.full((64, 64), 2.0**116, dtype=torch.float32, requires_grad=True)
-    out = ternary_weights(weight)
-    assert seen == [(False, False)]
-    assert not out.isnan().any()
-    assert torch.equal(out, _fp64_ternary_weights(weight.detach()))
+@pytest.mark.parametrize("device", [*DEVICES, pytest.param(
+    "mps", marks=pytest.mark.skipif(not torch.backends.mps.is_available(), reason="MPS unavailable"),
+)])
+def test_ternary_weights_exact_scale_at_rounding_boundary(device):
+    for exponent in (0, 124):
+        # The last value is exactly half the mean. Normalizing by the peak
+        # before an FP32 sum can move it above that tie and select code 1.
+        weight = torch.tensor([9.0, 11.0, 4.0], dtype=torch.float32) * 2.0**exponent
+        actual = ternary_weights(weight.to(device))
+        assert actual.dtype == weight.dtype and actual.device.type == device
+        assert torch.equal(actual.cpu(), _fp64_ternary_weights(weight))
 
 
 @pytest.mark.parametrize(
@@ -714,6 +718,15 @@ def test_ternary_weights_bounds_scratch(device):
     )
     peak = _measure_peak_mib(torch.device(device), lambda: ternary_weights(weight), (weight,))
     assert peak < 48, f"{device} ternary_weights peak {peak:.1f} MiB"
+    if weight.is_cuda:
+        torch.cuda.synchronize(weight.device)
+        baseline = torch.cuda.memory_allocated(weight.device)
+        torch.cuda.reset_peak_memory_stats(weight.device)
+        result = ternary_weights(weight)
+        torch.cuda.synchronize(weight.device)
+        peak = (torch.cuda.max_memory_allocated(weight.device) - baseline) / MIB
+        assert result.shape == weight.shape
+        assert peak < 48, f"{device} ternary_weights allocator peak {peak:.1f} MiB"
 
 
 @pytest.mark.parametrize("device", DEVICES)

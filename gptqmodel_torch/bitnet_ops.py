@@ -6,8 +6,7 @@ import torch
 
 
 _BITNET_TILE_ELEMENTS = 1 << 21
-# The scale pass runs before the output allocation, so 4M FP32 elements (16 MiB)
-# never exceeds the 2M-element output tile plus the returned projection.
+# The scale pass runs before the output allocation and reduces one FP64 tile.
 _BITNET_SCALE_TILE_ELEMENTS = 1 << 22
 # One FP32 activation tile plus the wider-input bound that avoids a second
 # abs plane; see bitnet_input.
@@ -15,46 +14,39 @@ _BITNET_ACTIVATION_TILE_ELEMENTS = 1 << 23
 _BITNET_WIDE_AMAX_ELEMENTS = 1 << 22
 
 
-def _sum_abs_tile_fp64(tile, mps):
-    # Private helper called under torch.no_grad() on a non-negative scratch tile;
-    # the MPS branch may rescale `tile` in place to avoid FP32 sum overflow.
-    if not mps:
-        return tile.sum(dtype=torch.float64)
-    peak = tile.amax()
-    if torch.isfinite(peak) and peak > 0:
-        tile.div_(peak)
-        return tile.sum().to(device="cpu", dtype=torch.float64) * peak.to(
-            device="cpu", dtype=torch.float64
-        )
-    return tile.sum().to(device="cpu", dtype=torch.float64)
-
-
 def ternary_weights(weight):
     if weight.ndim == 0:
-        scale = weight.float().abs().mean().clamp_min(1e-5).reciprocal()
-        return ((weight.float() * scale).round().clamp(-1, 1) / scale).to(weight.dtype)
+        value = weight.float()
+        scale = value.abs().clamp_min(1e-5)
+        return ((value / scale).round().clamp(-1, 1) * scale).to(weight.dtype)
     if weight.numel() == 0:
         return torch.empty(weight.shape, dtype=weight.dtype, device=weight.device)
     row_elements = weight.numel() // weight.shape[0]
     scale_rows = max(1, _BITNET_SCALE_TILE_ELEMENTS // max(1, row_elements))
     chunk_rows = max(1, _BITNET_TILE_ELEMENTS // max(1, row_elements))
-    mps = weight.device.type == "mps"
-    total = torch.zeros((), dtype=torch.float64, device="cpu" if mps else weight.device)
+    # MPS lacks float64. Move each source tile to the host before widening.
+    scale_device = torch.device("cpu") if weight.device.type == "mps" else weight.device
+    total = torch.zeros((), dtype=torch.float64, device=scale_device)
     with torch.no_grad():
         for start in range(0, weight.shape[0], scale_rows):
             stop = min(weight.shape[0], start + scale_rows)
-            tile = weight[start:stop].to(torch.float32, copy=True)
-            tile.abs_()
-            total += _sum_abs_tile_fp64(tile, mps)
+            tile = weight[start:stop].to(scale_device)
+            if tile.dtype == torch.float64:
+                # Match the FP32 values used in the projection pass.
+                tile = tile.float()
+            tile = tile.double()
+            total += tile.abs_().sum()
             del tile
+    # Keep the mean itself. Its FP32 reciprocal can round to a subnormal that
+    # decodes to infinity even when the original mean is finite.
     scale = (total / weight.numel()).to(
         device=weight.device, dtype=torch.float32
-    ).clamp_min(1e-5).reciprocal()
+    ).clamp_min(1e-5)
     out = torch.empty(weight.shape, dtype=weight.dtype, device=weight.device)
     for start in range(0, weight.shape[0], chunk_rows):
         stop = min(weight.shape[0], start + chunk_rows)
         tile = weight[start:stop].to(torch.float32, copy=True)
-        tile.mul_(scale).round_().clamp_(-1, 1).div_(scale)
+        tile.div_(scale).round_().clamp_(-1, 1).mul_(scale)
         out[start:stop].copy_(tile)
         del tile
     return out
