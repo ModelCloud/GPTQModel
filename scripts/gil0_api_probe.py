@@ -1158,6 +1158,31 @@ def build_probes() -> Dict[str, Callable[[], Any]]:
                 if not math.isclose(result.diagnostics["final_j"], 0.09375, rel_tol=1e-6):
                     raise AssertionError("DRQ returned the wrong objective for a rank-one residual")
 
+    drq_capture_indices = iter(range(THREADS * ITERS))
+    drq_capture_lock = threading.Lock()
+    drq_capture_ready = threading.Barrier(THREADS, timeout=30)
+
+    def drq_capture_rows() -> None:
+        from gptqmodel.quantization.drq import DRQCapture, _row_priority
+
+        with drq_capture_lock:
+            index = next(drq_capture_indices)
+        device = torch.device("cuda", index % 2)
+        torch.cuda.set_device(device)
+        capacity = 32
+        capture = DRQCapture(8, capacity=capacity)
+        keep = torch.argsort(_row_priority(torch.arange(128), capture.seed), stable=True)[:capacity]
+        assert bool((keep < 64).any()) and bool((keep >= 64).any())
+        old = torch.arange(64 * 8, dtype=torch.float64).reshape(64, 8) + index + 2**-40
+        new = torch.arange(64, dtype=torch.float16).unsqueeze(1).expand(-1, 8) + index
+        expected = torch.cat((old, new.float())).index_select(0, keep)
+        with torch.cuda.stream(torch.cuda.Stream(device=device)), torch.inference_mode():
+            capture.add(old.to(device))
+            incoming = new.to(device)
+            drq_capture_ready.wait()
+            capture.add(incoming)
+            torch.testing.assert_close(capture.finalize(), expected, rtol=0, atol=0)
+
     svd_thread = threading.local()
     svd_device_lock = threading.Lock()
     svd_worker_count = 0
@@ -2042,6 +2067,7 @@ def build_probes() -> Dict[str, Callable[[], Any]]:
         "QuantEase coordinate sweep": quantease_coordinate_sweep,
         "SignRound autograd": signround_autograd,
         "DRQ refinement": drq_refinement,
+        "DRQ capture row gather": drq_capture_rows,
         "Native GPU eigh": native_gpu_eigh,
         "Native CUDA/HIP LU": native_linalg_lu,
         "Native GPU SVD and pinv": native_gpu_svd_and_pinv,
@@ -2184,6 +2210,7 @@ def _requires_two_gpus(name: str) -> bool:
                 "QuantEase coordinate sweep",
                 "SignRound autograd",
                 "DRQ refinement",
+                "DRQ capture row gather",
                 "Native GPU eigh",
                 "Native CUDA/HIP LU",
                 "Native GPU SVD and pinv",
@@ -2238,6 +2265,7 @@ def run_child(name: str) -> int:
         "QuantEase coordinate sweep",
         "SignRound autograd",
         "DRQ refinement",
+        "DRQ capture row gather",
         "Native GPU eigh",
         "CUDA/HIP Cholesky inverse out",
         "VQRound vector codebook",

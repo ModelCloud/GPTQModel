@@ -24,7 +24,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | BioGPT | `biogpt` |
 | BitNet | `bitnet` |
 | BlenderBot / BlenderBot Small | `blenderbot`, `blenderbot-small` |
-| [BLIP image captioning](#blip-image-captioning) | `blip` |
+| [BLIP captioning, VQA and retrieval](#blip-image-captioning) | `blip` |
 | [Kosmos-2 grounded captioning](#kosmos-2-grounded-captioning) | `kosmos-2` |
 | [Florence-2](#florence-2) | `florence2` |
 | [UDOP](#udop) | `udop` |
@@ -208,12 +208,23 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [TimeSformer Base](#timesformer-video-classification) | `timesformer` |
 | [ViT-MAE Base](#vit-mae-base) | `vit_mae` |
 | [CLIP ViT-B/32](#clip-vit-b32) | `clip` |
+| [X-CLIP Base](#x-clip-base) | `xclip` |
 | [SigLIP Base](#siglip-base) | `siglip` |
+| [FLAVA](#flava) | `flava` |
+| [AltCLIP](#altclip) | `altclip` |
 | [Chinese CLIP](#chinese-clip) | `chinese_clip` |
-| [GroupViT image-text scoring](#groupvit-image-text-scoring) | `groupvit` |
+| [LayoutLM Base](#layoutlm-base) | `layoutlm` |
+| [LXMERT VQA](#lxmert-vqa) | `lxmert` |
+| [VisualBERT VQA](#visualbert-vqa), [VisualBERT NLVR2](#visualbert-nlvr2), [VisualBERT VCR](#visualbert-vcr) | `visual_bert` |
+| [LayoutLMv3 Base](#layoutlmv3-base) | `layoutlmv3` |
+| [BridgeTower retrieval](#bridgetower-retrieval) | `bridgetower` |
+| [ViLT VQA](#vilt-vqa), [ViLT NLVR2](#vilt-nlvr2), [ViLT retrieval](#vilt-retrieval) | `vilt` |
+| [GroupViT scoring and segmentation](#groupvit-image-text-scoring) | `groupvit` |
+| [CLAP fused and unfused](#clap) | `clap` |
 | [CLIPSeg RD64 refined](#clipseg-rd64-refined) | `clipseg` |
 | [SigLIP2 Base NaFlex](#siglip2-base-naflex) | `siglip2` |
 | [ViT Base](#vit-image-classification) | `vit` |
+| [ViT Hybrid](#vit-hybrid) | `vit-hybrid` |
 | [PVT Tiny](#pvt-tiny) | `pvt` |
 | [PVTv2 B0](#pvtv2-b0) | `pvt_v2` |
 | [SegFormer B0](#segformer-b0), [MiT-B0](#mit-b0) | `segformer` |
@@ -225,6 +236,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [GLPN KITTI](#glpn-kitti) | `glpn` |
 | [ViTPose Base Simple](#vitpose-base-simple), [ViTPose++ Small](#vitpose-small) | `vitpose` |
 | [SAM ViT-B](#sam-vit-b) | `sam` |
+| [SAM HQ ViT-B](#sam-hq-vit-b) | `sam_hq` |
 | [SAM 2.1 Hiera Tiny](#sam-21-hiera-tiny) | `sam2_video` |
 | [SegGPT ViT Large](#seggpt-vit-large) | `seggpt` |
 | [ViTMatte Small](#vitmatte-small) | `vitmatte` |
@@ -815,6 +827,31 @@ Omit `text` for image-only captioning. For quantization, pass processor-prepared
 image and caption batches to `CalibrationConfig(dataset=...)`. GPTQ and
 plain AWQ quantize the text decoder's attention and MLP projections. The
 image encoder and caption output head remain dense.
+
+#### BLIP image-text retrieval
+
+Load [BLIP ITM Base COCO](https://huggingface.co/Salesforce/blip-itm-base-coco/tree/bed8ad38cb2d04a5a4bdf2d071b3c3c0a4aa724c)
+with `model = GPTQModel.load("Salesforce/blip-itm-base-coco", device="cpu", convert_bin=True)`.
+DataShoal caches the converted weights. Prepare paired images and captions with
+`inputs = model.processor(images=images, text=captions, padding=True, return_tensors="pt")`.
+Use `model.model(**inputs).itm_score` for two logits per pair, with the match
+score in column 1. Pass `use_itm_head=False` to score every image against
+every caption using cosine similarity. The two batch sizes can then differ.
+
+For this checkpoint, calibrate with image batches. GPTQ and plain AWQ pack
+48 vision projections across 12 blocks. Text attention, both feature
+projections and the matching head remain dense.
+
+#### BLIP visual question answering
+
+Load [BLIP VQA Base](https://huggingface.co/Salesforce/blip-vqa-base/tree/787b3d35d57e49572baabd22884b3d5a05acf072)
+with `model = GPTQModel.load("Salesforce/blip-vqa-base", device="cpu")`.
+Pair each image with a question using
+`inputs = model.processor(images=images, text=questions, padding=True, return_tensors="pt")`.
+Generate answers with `ids = model.model.generate(**inputs, max_new_tokens=12)`
+and decode with `model.tokenizer.batch_decode(ids, skip_special_tokens=True)`.
+Calibrate with image batches. GPTQ and plain AWQ pack 48 vision projections
+across 12 blocks and keep the question encoder and answer decoder dense.
 
 ### DeepSeek-VL Hybrid
 
@@ -1579,6 +1616,13 @@ prediction errors over those positions. Use dictionaries containing
 72 attention and MLP projections in the 12 encoder blocks. The patch
 embedding, normalization layers and complete reconstruction decoder stay dense.
 
+### X-CLIP Base
+
+Load [Microsoft X-CLIP Base](https://huggingface.co/microsoft/xclip-base-patch32/tree/a2e27a78a2b5d802e894b8a1ef14f3a8ce490963) with `model = GPTQModel.load("microsoft/xclip-base-patch32", device="cpu")`.
+Pass eight decoded RGB frames per video to `model.processor(videos=frames, return_tensors="pt")` and prompts to `model.tokenizer(prompts, padding=True, return_tensors="pt")`.
+Call `model.model(**video_inputs, **text_inputs).logits_per_video` with pixels cast to the model dtype.
+Use video inputs alone for calibration. GPTQ and plain AWQ pack 72 spatial projections. Temporal messages, video pooling, prompt adaptation and the text encoder stay dense.
+
 ### CLIP ViT-B/32
 
 Use the [OpenAI CLIP ViT-B/32 safetensors conversion](https://huggingface.co/openai/clip-vit-base-patch32/tree/c237dc49a33fc61debc9276459120b7eac67e7ef)
@@ -1614,6 +1658,86 @@ patch and position embeddings, norms, and similarity parameters remain dense.
 This entry covers the paired SiglipModel checkpoint.
 
 
+### CLAP
+
+Use [LAION CLAP HTSAT unfused](https://huggingface.co/laion/clap-htsat-unfused/tree/8fa0f1c6d0433df6e97c127f64b2a1d6c0dcda8a)
+to compare audio clips with text. Load with
+`model = GPTQModel.load("laion/clap-htsat-unfused", convert_bin=True, device="cpu")`
+to convert the legacy PyTorch archive once with DataShoal. Pass mono
+48 kHz waveforms of up to ten seconds to
+`inputs = model.processor(audio=clips, sampling_rate=48000, text=prompts)`.
+Tokenicer prepares the text. The audio processor repeats whole clips and
+pads the remainder with silence. Read `model.model(**inputs).logits_per_audio`
+for one row per clip and one column per prompt. Split longer recordings
+before processing with this checkpoint.
+
+For longer clips, load [LAION CLAP HTSAT fused](https://huggingface.co/laion/clap-htsat-fused/tree/365dea6ef167def6676140ed93bbc43f84dabb28)
+with `GPTQModel.load("laion/clap-htsat-fused", device="cpu")`. Use the same
+processor call and pass both `input_features` and `is_longer` for calibration
+and inference. Fusion combines a full-recording overview with three sampled
+ten-second crops. Short clips repeat across four views. For a batch of short
+clips the processor selects one for fusion. Seed NumPy before preprocessing
+for repeatable sampling.
+
+Calibrate with audio-only rows from `dict(model.processor(audio=clip, sampling_rate=48000))`.
+GPTQ and plain AWQ pack 12 attention and feed-forward projections in the
+last audio stage. The earlier stages, text encoder, projection heads and
+normalization layers stay dense. AWQ folds no scales.
+
+### FLAVA
+
+Load [facebook/flava-full](https://huggingface.co/facebook/flava-full/tree/51e2b5fac49169959b01da7f3708d8e0d8d7304a)
+with `model = GPTQModel.load("facebook/flava-full", device="cpu", convert_bin=True)`.
+Pass an RGB image and candidate captions to
+`inputs = model.processor(images=image, text=captions, padding=True, return_tensors="pt")`.
+Move inputs to the model device and cast pixels to its compute dtype.
+`model.model(**inputs).logits_per_image` scores each caption using the normalized
+projections of the two encoders' first tokens and the learned temperature.
+
+To fuse a batch of images with one caption per image, use
+`result = model.model(**inputs, use_multimodal_encoder=True)`.
+Read `result.multimodal_embeddings` for the joint sequence or
+`result.multimodal_output.pooler_output` for one vector per pair.
+The sequence begins with the multimodal class token, followed by the image
+class token, patch tokens and text tokens. The attention mask excludes text
+padding. Scoring without fusion still allows different image and text counts.
+
+Image-only calibration selects the six attention and feed-forward projections
+in each of 12 image blocks for GPTQ or plain AWQ. The text and fusion encoders
+and all cross-tower projections stay dense. The pretraining heads, codebook
+and individual tower poolers remain outside this inference profile.
+
+| Checkpoint | Paired scores | Joint embeddings |
+| --- | --- | --- |
+| Original release or new full export | Default | Request fusion with aligned batches |
+| Earlier paired-only quantized export | Default | Raises `ValueError`. Re-export from the original weights to include fusion. |
+
+```mermaid
+flowchart TD
+    A["FlavaModel.forward"] --> B{"use_multimodal_encoder"}
+    B -->|false| S["Compute paired scores"]
+    B -->|true| C{"Fusion weights and aligned batches"}
+    C -->|no| D["Raise ValueError"]
+    C -->|yes| E["Project image and text states before final norms"]
+    E --> F["FlavaMultimodalEncoder"]
+    F --> G["Return scores, joint tokens and pooled vectors"]
+```
+
+### AltCLIP
+
+Load [BAAI/AltCLIP](https://huggingface.co/BAAI/AltCLIP/tree/17788d7d45af0e41d0f10682fe91d655ac96435c)
+with `model = GPTQModel.load("BAAI/AltCLIP", device="cpu", convert_bin=True)`.
+DataShoal converts the original PyTorch archive once. Tokenicer handles
+the multilingual prompts. Prepare the batch with
+`inputs = model.processor(images=image, text=["a dog", "一只猫"])` and
+read `model.model(**inputs).logits_per_image` for image-to-text scores.
+
+Use image-only calibration rows from `dict(model.processor(images=image))`.
+GPTQ and plain AWQ pack the four attention projections and two feed-forward
+projections in each of the 24 vision blocks. The text encoder, text
+transformation, alignment projections, embeddings and norms stay dense.
+AWQ does not fold scales.
+
 ### Chinese CLIP
 
 Download the [Chinese CLIP ViT-B/16 safetensors revision](https://huggingface.co/OFA-Sys/chinese-clip-vit-base-patch16/tree/f2a455dcf33a4efd2db7c1e02f7f431a70a4b0cd)
@@ -1629,6 +1753,175 @@ Calibrate with image-only rows from `dict(model.processor(images=image))`.
 GPTQ and plain AWQ pack Q, K, V, attention output and both feed-forward
 projections in each vision layer. The text tower, embedding layers, norms,
 feature projections and logit scale stay dense. AWQ folds no scales.
+### LayoutLMv3 Base
+
+Load [Microsoft LayoutLMv3 Base](https://huggingface.co/microsoft/layoutlmv3-base/tree/cfbbbff0762e6aab37086fdd4739ad14fe7d5db4)
+with `model = GPTQModel.load("microsoft/layoutlmv3-base")`. Supply tokenized `input_ids`, an
+`attention_mask`, integer `bbox` coordinates in left, top, right, bottom order on a 0–1000 scale
+and normalized RGB `pixel_values` shaped [batch, 3, 224, 224]. Read `model.model(**inputs).last_hidden_state`
+for text states followed by 197 image states. Prepare OCR, token alignment and pixels externally.
+GPTQ and plain AWQ pack six projections per encoder layer. Spatial embeddings, relative biases,
+patch projection and normalization stay dense. This profile excludes task heads.
+
+### VisualBERT NLVR2
+
+Load the [VisualBERT NLVR2 safetensors revision](https://huggingface.co/uclanlp/visualbert-nlvr2/tree/3f1de120616e16fba676e16e2ccb9dc4852bd9a3)
+with `model = GPTQModel.load("uclanlp/visualbert-nlvr2", hub=HubConfig(revision="3f1de120616e16fba676e16e2ccb9dc4852bd9a3"))`.
+Supply BERT statement IDs, an attention mask and precomputed 1024-wide
+region features for the image pair. Pass the valid-region mask and the
+region type IDs used by your feature pipeline.
+Use `model.model(input_ids=ids, attention_mask=mask, visual_embeds=regions, visual_attention_mask=valid, visual_token_type_ids=types).logits`
+for two scores from the pooled first token. Calibrate with the same inputs.
+GPTQ and plain AWQ quantize 72 joint encoder projections. Embeddings, region
+projection, pooler and classifier stay dense. AWQ applies no scale folds.
+
+
+### VisualBERT VCR
+
+Load the [VisualBERT VCR safetensors revision](https://huggingface.co/uclanlp/visualbert-vcr/tree/dfd971a5c7594b89f6fd5af88cf63c54da582c2e)
+with `model = GPTQModel.load("uclanlp/visualbert-vcr", hub=HubConfig(revision="dfd971a5c7594b89f6fd5af88cf63c54da582c2e"))`.
+Supply BERT token IDs shaped `[batch, choices, tokens]` for each question
+and candidate answer, and precomputed region features shaped
+`[batch, choices, regions, 512]`. Include per-choice masks for padded inputs.
+Use `model.model(input_ids=ids, attention_mask=mask, token_type_ids=types, visual_embeds=regions, visual_attention_mask=valid).logits`
+to get one score per choice. Region extraction is external.
+
+| Architecture | Previous behavior | Current behavior |
+| --- | --- | --- |
+| `VisualBertForMultipleChoice` | The VQA head rejected the scalar classifier weights. | Each choice passes through the shared joint encoder and pooler, then the scalar classifier restores the batch and choice axes. |
+
+```mermaid
+flowchart LR
+    A[select_model_definition] -->|VisualBertForMultipleChoice| B[VisualBertMultipleChoiceQModel]
+    B --> C{Matching batch and choice axes?}
+    C -->|No| D[ValueError]
+    C -->|Yes| E[Flatten choices into batch]
+    E --> F[Joint encoder and pooler] --> G[One score per choice]
+```
+
+Calibrate with the same per-choice tensors. GPTQ and plain AWQ pack 72
+encoder projections. Embeddings, region projection, pooler and classifier
+stay dense. AWQ applies no scale folds.
+
+### LayoutLM Base
+
+Load [Microsoft LayoutLM Base](https://huggingface.co/microsoft/layoutlm-base-uncased/tree/30e3cdd39c11f09757b0fcf7598533d05052acef)
+with `model = GPTQModel.load("microsoft/layoutlm-base-uncased", device="cpu")`.
+Pass `input_ids`, `attention_mask` and `bbox` to `model.model` for token features
+(`last_hidden_state`) and a document vector (`pooler_output`). Supply OCR boxes as
+integer left, top, right, bottom coordinates normalized to 0–1000, shaped
+`[batch, tokens, 4]`. Repeat each word's box for every subtoken and include
+positions for special and padding tokens. Omitted boxes default to zeros.
+
+Use the same tensor dictionaries for calibration. GPTQ and plain AWQ pack
+the 72 attention and feed-forward projections across 12 bidirectional blocks.
+Token and spatial embeddings, normalization and pooling remain dense.
+This profile covers base embeddings only. It does not perform OCR or run
+fine-tuned classification heads.
+
+### LXMERT VQA
+
+Load [LXMERT VQA](https://huggingface.co/unc-nlp/lxmert-vqa-uncased/tree/945e6172c6c93befbe8d64683f22d34cb567e8ab)
+with `GPTQModel.load("unc-nlp/lxmert-vqa-uncased", convert_bin=True, device="cpu")`.
+Supply question token IDs, detector features `visual_feats` shaped
+`[batch, regions, 2048]` and normalized boxes `visual_pos` shaped
+`[batch, regions, 4]` in xyxy order. Pass `attention_mask` and
+`visual_attention_mask` for padded inputs. Read the 3,129 answer scores
+from `model.model(**inputs).question_answering_score`. The detector and
+answer vocabulary are external.
+
+Use the same inputs for calibration. GPTQ and plain AWQ pack 54 projections
+in the nine language blocks. Region projections, region and cross-modal
+layers, pooling and the answer head stay dense.
+
+### VisualBERT VQA
+
+Load the [VisualBERT VQA safetensors revision](https://huggingface.co/uclanlp/visualbert-vqa/tree/6ffa1c08c38f4ef95a63570cb3480003b128640d)
+with `model = GPTQModel.load("uclanlp/visualbert-vqa", hub=HubConfig(revision="6ffa1c08c38f4ef95a63570cb3480003b128640d"))`.
+The original binary release predates PyTorch ZIP serialization.
+Supply right-padded BERT question IDs ending in a question mark and separator,
+an attention mask, precomputed 2048-wide detector region features and their mask.
+Use `model.model(input_ids=ids, attention_mask=mask, visual_embeds=regions, visual_attention_mask=valid).logits`
+for 3129 answer scores. The caller supplies the detector, question IDs and answer
+vocabulary. Aligned regions and the bypass encoder are unsupported.
+Calibrate with the same tensor dictionaries. GPTQ and plain AWQ quantize six
+projections per joint encoder layer. Embeddings, region projection, pooler and
+answer head stay dense. AWQ applies no scale folds.
+
+
+### ViLT VQA
+
+Load the [ViLT VQA release](https://huggingface.co/dandelin/vilt-b32-finetuned-vqa/tree/d0a1f6ab88522427a7ae76ceb6e1e1e7b68a1d08)
+with `model = GPTQModel.load("dandelin/vilt-b32-finetuned-vqa", device="cpu", convert_bin=True)`.
+DataShoal converts the legacy weights once. Pass an RGB image and a short
+question to `inputs = model.processor(image, text="How many people are there?", return_tensors="pt")`.
+Read the answer with `model.model.config.id2label[model.model(**inputs).logits.argmax(-1).item()]`.
+Keep questions within 40 tokens including special tokens. Use one image
+per example or batch images with equal resized dimensions.
+
+Calibrate with paired questions and images. GPTQ and plain AWQ pack the
+72 attention and feed-forward projections in the joint encoder. Embeddings,
+patch projection, pooling and the answer classifier stay dense.
+
+### ViLT NLVR2
+
+Load the [two-image ViLT classifier](https://huggingface.co/dandelin/vilt-b32-finetuned-nlvr2/tree/d72f414aeb17ccbc50114a64346b3ce4bb6954b1)
+with `model = GPTQModel.load("dandelin/vilt-b32-finetuned-nlvr2", device="cpu", convert_bin=True)`.
+Pass two ordered RGB images per statement using
+`inputs = model.processor([left, right], text="Only the left image shows a dog.")`.
+Read the prediction with `model.model.config.id2label[model.model(**inputs).logits.argmax(-1).item()]`.
+Keep each statement within 40 tokens including special tokens. Images must
+have equal resized dimensions without padding. For batches, list consecutive
+pairs in statement order. Pixel tensors have shape `[batch, 2, 3, height, width]`.
+
+Use the same paired inputs for calibration. GPTQ and plain AWQ pack the 72
+shared encoder projections once. The two image positions have distinct
+modality embeddings. Their pooled representations feed a dense classifier.
+
+### ViLT retrieval
+
+Load the [ViLT COCO checkpoint](https://huggingface.co/dandelin/vilt-b32-finetuned-coco/tree/2f3f7f3f62a3f4f429c26309256485bbd9b0e40a)
+with `model = GPTQModel.load("dandelin/vilt-b32-finetuned-coco", device="cpu", convert_bin=True)`.
+To rank two captions for one RGB image, use
+`inputs = model.processor([image, image], text=["a cat", "a bus"])`.
+Read one raw score per pair with `scores = model.model(**inputs).logits[:, 0]`.
+Higher scores indicate stronger matches. Supply one image per caption, with
+equal resized dimensions and at most 40 tokens including special tokens.
+
+Use paired rows for calibration. GPTQ and plain AWQ pack all 72 encoder
+projections without scale folding. The embeddings, pooler and scalar
+`rank_output` stay dense.
+
+| Checkpoint | Previous loader | Current loader |
+| --- | --- | --- |
+| ViLT retrieval | VQA with missing classifier weights | COCO ranking head |
+| ViLT NLVR2 and VQA | Task classifier | Unchanged |
+
+```mermaid
+flowchart TD
+    A[ViLT architectures] -->|ViltForImageAndTextRetrieval| B[ViltRetrievalQModel]
+    A -->|ViltForImagesAndTextClassification| C[ViltPairQModel]
+    A -->|Default| D[ViltQModel]
+    B --> E[One image per caption]
+    E -->|Mismatched batch| F[ValueError]
+    E -->|Aligned| G[Joint encoder and pooler]
+    G --> H[rank_output]
+```
+
+### BridgeTower retrieval
+
+Load the [BridgeTower base ITM-MLM release](https://huggingface.co/BridgeTower/bridgetower-base-itm-mlm/tree/6cfb318bb08588808368a9ab1fe26609bc148f1f)
+with `model = GPTQModel.load("BridgeTower/bridgetower-base-itm-mlm", device="cpu", convert_bin=True)`.
+The loader recognizes the paired text and vision architecture names in
+the original config. DataShoal converts the ZIP weights once. Use
+`inputs = model.processor(images=[image], text=["a bird"])` with one caption
+per image. Tokenicer prepares the text. Read the match scores from
+`model.model(**inputs).logits[:, 1]`. This port covers the retrieval head only.
+
+Calibrate with image rows from `dict(model.processor(images=image))`.
+GPTQ and plain AWQ pack 48 projections across the 12 vision blocks.
+The text encoder, bridges, fusion layers and matching head stay dense.
+AWQ applies no scale folds.
 
 ### GroupViT image-text scoring
 
@@ -1637,8 +1930,10 @@ with `model = GPTQModel.load("nvidia/groupvit-gcc-yfcc", device="cpu", convert_b
 DataShoal converts the PyTorch ZIP checkpoint once. For a PIL image, prepare
 `inputs = model.processor(images=image, text=["a cat", "a dog"])` and read
 `model.model(**inputs).logits_per_image` with one column per prompt. Tokenicer
-handles the text. This port covers retrieval and zero-shot image classification.
-Pixel segmentation is outside its scope.
+handles the text. For pixel segmentation use
+`scores = model.model(**inputs, output_segmentation=True).segmentation_logits`.
+The shape is `(images, prompts, 224, 224)` on the processed image grid.
+Use `scores.argmax(dim=1)` for the prompt index at each pixel.
 
 Calibrate with image-only rows from `dict(model.processor(images=image))`.
 GPTQ and plain AWQ pack 36 attention and MLP projections across the first six
@@ -1686,6 +1981,20 @@ print(model.model.config.id2label[label])
 For calibration, pass a list of processor outputs as tensor dictionaries,
 one per image. The released checkpoint uses 224 × 224 pixels. To run a
 different patch grid, pass `interpolate_pos_encoding=True` in the forward call.
+
+### ViT Hybrid
+
+[Google ViT Hybrid Base BiT 384](https://huggingface.co/google/vit-hybrid-base-bit-384/tree/e8cc9d5fe904240b3b0035837daeabff06202bf2)
+uses a three-stage BiT backbone to produce a 24 × 24 feature grid. Load it
+with `model = GPTQModel.load("google/vit-hybrid-base-bit-384", device="cpu")`.
+For a PIL image, `model(**model.processor(image)).logits` returns ImageNet
+class scores. The processor resizes the shorter side to 384 pixels and
+takes a square center crop.
+
+For calibration, provide a list of `dict(model.processor(image))` samples.
+GPTQ and plain AWQ pack the six linear projections in each of 12 ViT
+blocks. The convolutional backbone, patch projection, embeddings, norms
+and classifier remain dense. AWQ does not fold scales.
 
 ### PVT Tiny
 
@@ -1891,6 +2200,27 @@ flowchart TD
     K --> L
 ```
 
+### SAM HQ ViT-B
+
+[HQ Segment Anything](https://huggingface.co/syscv-community/sam-hq-vit-base/tree/f906a2e3f60fda2f12eb717cef18614f66c43124)
+uses the [SAM ViT-B](#sam-vit-b) image and prompt coordinates. Load
+`syscv-community/sam-hq-vit-base` and prepare calibration images with its
+image processor. GPTQ and plain AWQ quantize 48 encoder projections.
+The prompt encoder, neck and HQ decoder stay dense.
+
+For repeated prompts, cache both outputs of
+`image_embeddings, intermediate_embeddings = model.model.get_image_embeddings(pixel_values)`.
+Pass both by name to `model.model` with the new prompts. The decoder uses
+the first global block and the final image features to refine masks.
+It ranks three proposals by descending IoU. Set `multimask_output=False`
+for one proposal or `hq_token_only=True` for the shared refinement mask.
+The latter preserves the IoU scores of the original proposals.
+
+Check mask overlap on held-out prompts before packing every block. To keep
+the early feature grid dense, start with FP16 compute, group size 16 and
+`dynamic={r"-:^encoder[.]layers[.][0-9][.]": {}}`. This packs eight
+projections across the final two blocks.
+
 ### SAM ViT-B
 
 [Segment Anything](https://huggingface.co/facebook/sam-vit-base) accepts
@@ -1940,7 +2270,12 @@ The processor resizes all three inputs to 448 × 448. Pass the inputs to
 `model.model(**inputs)` in the model's dtype. The lower 448 rows of
 `pred_masks` contain the normalized query mask. The default embedding type
 is instance. Semantic prompts use `embedding_type="semantic"` on the model.
-Custom patch masks, feature ensembles and training are unsupported.
+To combine prompts for one query, pass `model.processor([query, query],
+    prompt_images=[first, second], prompt_masks=[mask1, mask2])` and call
+`model.model(**inputs, feature_ensemble=True)`. Repeat the query once per
+prompt. Each encoder layer averages the query attention across the batch
+while retaining separate prompt features. Custom patch masks and training
+are unsupported.
 
 Use one such tensor dictionary per calibration example. GPTQ and plain
 AWQ quantize the fused QKV, attention output and two MLP projections in
@@ -2069,7 +2404,13 @@ For multiple images, supply a common list of queries or equal-length lists per i
 Calibrate with image-only rows from `detector.processor(images=image)`. GPTQ and
 plain AWQ quantize 72 vision encoder projections. The text tower, embeddings,
 normalization, CLIP output projections and detection heads stay dense.
-Image-guided queries and AWQ scale folding are outside this profile.
+AWQ scale folding is outside this profile.
+
+For image-guided detection, supply one cropped exemplar per target image with
+`pair = detector.processor(images=image, query_images=exemplar)` and run
+`result = detector.model.image_guided_detection(**pair)`. Match
+`result.logits.sigmoid()` to `result.target_pred_boxes` in patch order.
+Boxes contain normalized center coordinates, width and height.
 
 ### OWLv2 Base Patch16 Ensemble
 
@@ -2084,7 +2425,14 @@ patches also receives a query-independent score in `outputs.objectness_logits`.
 Use image-only calibration rows. GPTQ and plain AWQ quantize the 72 linear
 projections in the vision encoder. The text encoder, embeddings, normalization,
 CLIP output projections, box head, class head and objectness head remain dense.
-This profile covers text-guided detection with square padding.
+For image-guided detection, pass one exemplar crop per target image, as in
+[OWL-ViT](#owl-vit-base-patch32). OWLv2 selects the query patch with the
+highest objectness score. Both models support
+`detector.processor.post_process_image_guided_detection(result, threshold=0.5, target_sizes=[(image.height, image.width)])`.
+The threshold applies to sigmoid probabilities. Non-maximum suppression
+removes overlapping boxes at an IoU threshold of 0.3 by default. Returned
+scores are scaled for display relative to the image peak. Use the original
+logits for comparisons across images.
 
 ### YOLOS Tiny
 

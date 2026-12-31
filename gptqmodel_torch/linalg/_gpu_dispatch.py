@@ -47,6 +47,38 @@ def _implementation(name: str):
     return getattr(module, f"_unchecked_{name}", op), predicate
 
 
+def _native_implementation(name: str, *args, **kwargs):
+    """Return ``(op, supported)`` after the common dispatch gates.
+
+    ``None`` means the caller must fall back to Torch. This does not compile
+    or execute the kernel, so callers can ask whether a native path is
+    eligible before deciding how to reuse an operand buffer.
+    """
+
+    if torch.compiler.is_compiling() or not args or not supported_device(args[0], kernel=_MODULES.get(name)):
+        return None
+    if torch.autograd.forward_ad._current_level >= 0 or torch._C._are_functorch_transforms_active():
+        return None
+    for arg in (*args, *kwargs.values()):
+        if isinstance(arg, torch.Tensor):
+            if type(arg) is not torch.Tensor or arg.requires_grad or arg.is_neg() or arg.is_conj():
+                return None
+    return _implementation(name)
+
+
+def native_supported(name: str, *args, **kwargs) -> bool:
+    """Whether :func:`linalg_dispatch` would select a native implementation."""
+
+    implementation = _native_implementation(name, *args, **kwargs)
+    if implementation is None:
+        return False
+    _, supported = implementation
+    try:
+        return bool(supported(*args, **kwargs))
+    except KernelBuildError:
+        return False
+
+
 def try_gpu(name: str, *args, **kwargs):
     """Run a validated forward kernel or return ``None`` for Torch fallback."""
 
@@ -73,15 +105,7 @@ def try_gpu(name: str, *args, **kwargs):
             pass
         return None
 
-    if torch.compiler.is_compiling() or not supported_device(args[0], kernel=_MODULES.get(name)):
-        return None
-    if torch.autograd.forward_ad._current_level >= 0 or torch._C._are_functorch_transforms_active():
-        return None
-    for arg in (*args, *kwargs.values()):
-        if isinstance(arg, torch.Tensor):
-            if type(arg) is not torch.Tensor or arg.requires_grad or arg.is_neg() or arg.is_conj():
-                return None
-    implementation = _implementation(name)
+    implementation = _native_implementation(name, *args, **kwargs)
     if implementation is None:
         return None
     op, supported = implementation

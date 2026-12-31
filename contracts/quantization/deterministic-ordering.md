@@ -26,10 +26,11 @@ two different checkpoints (#6817: GAR local permutation; FITQ beam survivors).
   so the rule needs no case-by-case judgment. NumPy uses `kind="stable"`.
 - **O3. Top-k is deterministic.** Use
   [`deterministic_topk`](../../gptqmodel/utils/deterministic_order.py), which
-  returns the first `k` entries of a stable sort on every device for float
-  inputs of 32 bits or fewer. Do not hand-roll unique keys or
-  epsilon offsets: index-scaled epsilons fail on zero ties and change order
-  between nearly equal values.
+  returns the first `k` entries of a stable sort on every device. Float64
+  inputs stably sort signed integer value keys at full precision. Both zeros
+  share a key, and all NaNs share a key above positive infinity. Do not
+  hand-roll unique keys or epsilon offsets: index-scaled epsilons fail on zero
+  ties and change order between nearly equal values.
 - **O4. Same inputs, same order.** The contract covers bit-identical inputs.
   It does not promise that CPU and CUDA *compute* the same Hessian; it promises
   that equal keys never decide by device.
@@ -64,7 +65,8 @@ needs the same review as a contract change.
   cannot go stale.
 - `tests/test_deterministic_order.py` checks `deterministic_topk` against a
   CPU stable sort on CPU and CUDA: random, few-level, signed-zero, `inf`-masked
-  and NaN inputs, both directions, any `dim`, fp16/bf16/fp32.
+  and NaN inputs, both directions, any `dim`, fp16/bf16/fp32/fp64. For fp64,
+  exercise distinct NaN signs and payloads on wide rows.
 
 ## Tests for new ordering code
 

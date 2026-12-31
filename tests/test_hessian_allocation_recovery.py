@@ -269,7 +269,8 @@ def test_shared_projections_quantize_with_cpu_hessians(tmp_path, monkeypatch, de
 
     def check_adoption(follower, leader):
         adopt(follower, leader)
-        assert follower.H.device == leader.H.device == CPU
+        expected_device = CUDA if device == CUDA else CPU
+        assert follower.H.device == leader.H.device == expected_device
         assert follower.nsamples == leader.nsamples > COLUMNS
         pairs.append((leader.name, follower.name))
 

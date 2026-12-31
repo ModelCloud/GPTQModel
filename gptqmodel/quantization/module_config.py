@@ -32,6 +32,7 @@ from .config import (
     quant_bits_width,
     resolve_quant_format,
 )
+from .quik_codec import resolve_quik_column_options
 
 
 _PACK_DTYPES = frozenset({torch.int8, torch.int16, torch.int32, torch.int64})
@@ -251,6 +252,14 @@ def resolve_module_constructor_config(
         elif format == FORMAT.OWQ:
             if overrides.get("weak_columns") is not None:
                 options["weak_columns"] = int(overrides["weak_columns"])
+        elif format == FORMAT.MIXLLM:
+            options["group_size"] = int(getattr(overrides.get("group_size"), "value", overrides.get("group_size", 128)))
+        elif format == FORMAT.QUIK:
+            options["kept_columns"], options["keep_ratio"] = resolve_quik_column_options(
+                options.get("kept_columns"), options.get("keep_ratio", 0.0), overrides
+            )
+            if "activation_bits" in overrides:
+                options["activation_bits"] = int(overrides["activation_bits"])
         elif format in (FORMAT.MXFP4_MACAQ, FORMAT.MXFP4):
             for key in (
                 "had_block", "activation_precision", "pre_mode", "pre_alpha",
@@ -361,6 +370,17 @@ def module_constructor_config(
             "weak_columns": int(getattr(module, "weak_columns", 0)),
             "layout_version": getattr(module, "layout_version", "owq-v1"),
         }
+    elif quant_type == "mixllm":
+        options = {
+            "group_size": int(getattr(module, "group_size", 128)),
+            "layout_version": getattr(module, "layout_version", "mixllm-v1"),
+        }
+    elif quant_type == "quik":
+        options = {
+            "kept_columns": int(getattr(module, "kept_columns", 0)),
+            "activation_bits": int(getattr(module, "activation_bits", 16)),
+            "layout_version": getattr(module, "layout_version", "quik-v1"),
+        }
     elif quant_type == "rptq":
         options = {
             "activation_bits": int(module.activation_bits),
@@ -386,6 +406,19 @@ def module_constructor_config(
             "selection_group_size": module.selection_group_size,
             "scale_type": module.scale_type,
             "layout_version": module.layout_version,
+        }
+    elif quant_type == "duquant":
+        rotation_groups = getattr(module, "rotation_groups", None)
+        if rotation_groups is None:
+            rotations = getattr(module, "dq_rotations", None)
+            rotation_groups = int(rotations.shape[0]) if rotations is not None else 0
+        options = {
+            "activation_bits": int(module.activation_bits),
+            "block_size": int(module.block_size),
+            "shared_rotation": bool(module.shared_rotation),
+            "clip_ratio_activation": float(module.clip_ratio_activation),
+            "layout_version": module.layout_version,
+            "rotation_groups": int(rotation_groups),
         }
     if quant_type == "qqq":
         kind = "qqq"

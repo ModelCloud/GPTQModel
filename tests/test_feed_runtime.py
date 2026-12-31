@@ -13,7 +13,9 @@ import pytest
 import torch
 from torch import nn
 from torch.nn import functional as F
+from torch.utils._python_dispatch import TorchDispatchMode
 
+import gptqmodel.looper.feed_runtime as feed_runtime_module
 from gptqmodel.looper.feed_runtime import FeedRuntime
 from gptqmodel.looper.gptq_processor import GPTQProcessor
 from gptqmodel.models.module_plan import ModulePlan, ModuleSpec
@@ -22,6 +24,21 @@ from gptqmodel.quantization.config import CalibrationConfig, FeedConfig, GPTQCon
 
 
 pytestmark = [pytest.mark.cpu]
+
+
+class _IntScalarReadCounter(TorchDispatchMode):
+    """Count host scalar reads from integer tensors."""
+
+    def __init__(self):
+        super().__init__()
+        self.reads = 0
+
+    def __torch_dispatch__(self, func, types, args=(), kwargs=None):
+        if func is torch.ops.aten._local_scalar_dense.default:
+            tensor = args[0]
+            if tensor.dtype in (torch.int32, torch.int64):
+                self.reads += 1
+        return func(*args, **(kwargs or {}))
 
 
 class _RMSNorm(nn.Module):
@@ -283,6 +300,66 @@ def test_feed_runtime_reject_target_miss_and_zero_tau():
     assert all(not task.batches for task in tasks.values())
 
 
+@pytest.mark.parametrize("reject_target_miss", [False, True])
+def test_feed_runtime_reads_hit_count_once_per_chunk(
+    monkeypatch,
+    reject_target_miss,
+):
+    layer, experts = _build_fixture(gain=(-1.0, 1.0, 1.0, 1.0))
+    runtime = FeedRuntime(
+        FeedConfig(
+            tau=2,
+            chunk_rows=4,
+            reject_target_miss=reject_target_miss,
+        )
+    )
+    tasks = _register(runtime, layer, experts, real_counts=[0, 1, 2, 3])
+    model = _Model()
+
+    yielded = []
+    original = feed_runtime_module.iter_feed_chunks
+
+    def recording_iter_feed_chunks(*args, **kwargs):
+        for chunk in original(*args, **kwargs):
+            yielded.append(chunk)
+            yield chunk
+
+    monkeypatch.setattr(
+        feed_runtime_module,
+        "iter_feed_chunks",
+        recording_iter_feed_chunks,
+    )
+    counter = _IntScalarReadCounter()
+    with counter:
+        runtime.complete_subset(
+            layer_module=layer,
+            subset=_subset(tasks, ("gate", "up")),
+            layer_index=0,
+            model=model,
+        )
+
+    # Each chunk reads the skipped-pair count and the hit count once. The
+    # runtime must consume the iterator's count rather than rescanning `hit`.
+    assert len(yielded) >= 2
+    assert counter.reads == 2 * len(yielded)
+
+    diagnostics = runtime.diagnostics["0:mlp.experts"]
+    expected_hits = sum(int(chunk.hit.sum().item()) for chunk in yielded)
+    assert expected_hits == 6
+    assert diagnostics["target_hits"] == expected_hits
+    assert diagnostics["candidate_pairs"] == 12
+    assert diagnostics["synthetic_rows"] == (2 if reject_target_miss else 7)
+
+    rows_by_expert = {
+        expert_index: sum(batch.shape[0] for batch in tasks[f"mlp.experts.{expert_index}.gate"].batches)
+        for expert_index in range(4)
+    }
+    if reject_target_miss:
+        assert rows_by_expert == {0: 0, 1: 2, 2: 0, 3: 0}
+    else:
+        assert rows_by_expert == {0: 3, 1: 4, 2: 0, 3: 0}
+
+
 def test_feed_runtime_rejects_unsupported_model_type():
     layer, experts = _build_fixture()
     runtime = FeedRuntime(FeedConfig(tau=None))
@@ -409,6 +486,7 @@ def test_feed_layer_cleanup_releases_tasks_and_preserves_diagnostics():
 def test_feed_uses_activation_dtype_for_packed_forward_modules():
     layer, experts = _build_fixture()
     layer.to(dtype=torch.bfloat16)
+
     def check_norm_input(_module, inputs):
         assert inputs[0].dtype == torch.bfloat16
 
@@ -439,9 +517,7 @@ def test_feed_uses_activation_dtype_for_packed_forward_modules():
         task.module.to("meta")
 
     for roles in (("gate", "up"), ("down",)):
-        runtime.complete_subset(
-            layer_module=layer, subset=_subset(tasks, roles), layer_index=0, model=_Model()
-        )
+        runtime.complete_subset(layer_module=layer, subset=_subset(tasks, roles), layer_index=0, model=_Model())
 
     for index in range(4):
         prefix = f"mlp.experts.{index}"

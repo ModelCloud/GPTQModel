@@ -169,7 +169,7 @@ tokens = model.generate("The capital of France is")[0]
 print(model.tokenizer.decode(tokens))
 ```
 
-`GPTQModel.load(quant_path, adapter=Lora(path=adapter_path, rank=...))` loads the same adapter through GPT-QModel's own adapter path instead. A `dynamic` rule that sets a per-module adapter rank at quantization time must also use run-time names, for example `{r".*\.mlp\.gate$": {"adapter": {"rank": 256}}}`; `.*\.gate_proj.*` matches no module and leaves every rank at the default. `tests/test_eora_peft_runtime_names.py` covers both.
+`GPTQModel.load(quant_path, adapter=Lora(path=adapter_path, rank=...))` loads the same adapter through GPT-QModel's adapter path. A per-module `dynamic` rank rule can use the runtime spelling `{r".*\.mlp\.gate$": {"adapter": {"rank": 256}}}` or match `.*\.mlp\.gate_proj$` when the selected dense safetensors checkpoint uses that spelling. The exported adapter uses the runtime spelling in both cases. [Dynamic rule resolution](checkpoint-interop.md#native-dynamic-rules-on-released-module-paths)
 
 ## Merging the adapter
 

@@ -24,11 +24,16 @@
 * **AQLM** by Vage Egiazarian, Andrei Panferov, Denis Kuznedelev, Elias Frantar, Artem Babenko, and Dan Alistarh introduced additive vector quantization for extreme LLM compression. GPT-QModel implements the method clean-room from the paper and the published Hugging Face container layout. [Paper](https://arxiv.org/abs/2401.06118v4) · [Reference implementation](https://github.com/Vahe1994/AQLM) · [AQLM guide](aqlm.md)
 * **KronQ** by Donghyun Lee, Yuhang Li, Ruokai Yin, and Priyadarshini Panda introduced bidirectional incoherence processing over Kronecker-factored activation and output-gradient Hessians. GPT-QModel implements the method clean-room from the published research; no code was copied from the reference repository. [Paper](https://arxiv.org/abs/2607.07964) · [Reference implementation](https://github.com/Intelligent-Computing-Lab-Panda/KronQ) · [GPT-QModel guide](kronq.md)
 * **OWQ** by Changhun Lee, Jungyu Jin, Taesu Kim, Hyungjun Kim, and Eunhyeok Park introduced outlier-aware mixed-precision weight quantization with high-precision weak columns and GPTQ-style compensation. GPT-QModel independently implements the post-training method and its own `owq-v1` storage layout; no reference code or checkpoint layout was copied. [Paper](https://arxiv.org/abs/2306.02272v4) · [Reference implementation](https://github.com/xvyaward/owq) · [OWQ guide](owq.md)
+* **MixLLM** by Zhen Zheng, Xiaonan Song, and Chuanjie Liu introduced global bit allocation across output channels based on their importance. GPT-QModel independently implements the selection method from §3.2 with weight-only W4/W8 quantization and its own `mixllm-v1` layout. [Paper](https://arxiv.org/abs/2412.14590v2) · [Reference implementation](https://github.com/microsoft/MixLLM) · [MixLLM guide](mixllm.md)
+* **QUIK** by Saleh Ashkboos, Ilia Markov, Elias Frantar, Tingxuan Zhong, Xincheng Wang, Jie Ren, Torsten Hoefler, and Dan Alistarh introduced mixed-precision weight quantization with full-precision activation-sensitive columns, GPTQ-style error feedback, and static row-sum correction for 4-bit activations. GPT-QModel independently implements the method from the paper and defines its own `quik-v1` storage layout; no reference code or checkpoint layout was copied. [Paper](https://arxiv.org/abs/2310.09259v2) · [Reference implementation](https://github.com/IST-DASLab/QUIK) · [QUIK guide](quik.md)
 * **SqueezeLLM** by Sehoon Kim, Coleman Hooper, Amir Gholami, Zhen Dong, Xiuyu Li, Sheng Shen, Michael W. Mahoney, and Kurt Keutzer introduced sensitivity-weighted non-uniform quantization with a dense-and-sparse weight representation. GPT-QModel independently implements the method from the paper. [Paper](https://arxiv.org/abs/2306.07629v4) · [Reference implementation](https://github.com/SqueezeAILab/SqueezeLLM) · [SqueezeLLM guide](squeezellm.md)
+* **SliM-LLM** by Wei Huang, Haotong Qin, Yangdong Liu, Yawei Li, Qinshuo Liu, Xianglong Liu, Luca Benini, Michele Magno, Shiming Zhang, and Xiaojuan Qi introduced salience-determined bit allocation (SBA) and salience-weighted quantizer calibration (SQC) for mixed-precision LLM quantization. GPT-QModel independently implements the method and defines its own `slim-llm-v1` checkpoint layout. [Paper](https://arxiv.org/abs/2405.14917v2) · [Reference implementation](https://github.com/Aaronhuang-778/SliM-LLM) · [SliM-LLM guide](slim-llm.md)
 * **SpQR** by Tim Dettmers, Ruslan Svirschevski, Vage Egiazarian, Denis Kuznedelev, Elias Frantar, Saleh Ashkboos, Alexander Borzunov, Torsten Hoefler, and Dan Alistarh introduced a sparse-quantized representation for near-lossless LLM weight compression. GPT-QModel independently implements the method and defines its own `spqr-v1` checkpoint layout. [Paper](https://arxiv.org/abs/2306.03078) · [Reference implementation](https://github.com/Vahe1994/SpQR) · [SpQR guide](spqr.md)
 * **ReCast** by Zi Yang, Naigang Wang, and Penghang Yin introduced error-compensating weight shaping with prefix rescaling for ultra-low-bit weight-only quantization. GPT-QModel independently implements the published algorithm and its own `recast-uniform-v1` storage layout; no reference code was copied. [Paper](https://arxiv.org/abs/2612.19368) · [GPT-QModel guide](recast.md)
 * **AAAC** by Beshr IslamBouli and David Jin introduced activation-aware adaptive codebook quantization with two shared codebooks selected per weight group. GPT-QModel independently implements the published algorithm and defines its own `aaac-v1` checkpoint layout. [Paper](https://arxiv.org/abs/2605.08692v2) · [GPT-QModel guide](aaac.md)
 * **AffineQuant** by Yuexiao Ma, Huixia Li, Xiawu Zheng, Feng Ling, Xuefeng Xiao, Rui Wang, Shilei Wen, Fei Chao, and Rongrong Ji introduced equivalent affine transformation quantization with a gradual mask for invertible transforms. GPT-QModel independently implements the published algorithm and its own `affinequant-v1` storage layout; no reference code was copied. [Paper](https://arxiv.org/abs/2403.12544v1) · [Reference implementation](https://github.com/bytedance/AffineQuant) · [GPT-QModel guide](affinequant.md)
+* **FlatQuant** by Yuxuan Sun, Ruikang Liu, Haoli Bai, Han Bao, Kang Zhao, Yuening Li, Jiaxin Hu, Xianzhi Yu, Lu Hou, Chun Yuan, Xin Jiang, Wulong Liu, and Jun Yao introduced learnable Kronecker-factored affine transformations and clipping for block-wise weight and activation quantization. GPT-QModel independently implements the published algorithm and its own `flatquant-v1` storage layout; no reference code was copied. [Paper](https://arxiv.org/abs/2410.09426v4) · [Reference implementation](https://github.com/ruikangliu/FlatQuant) · [GPT-QModel guide](flatquant.md)
+* **DuQuant** by Haokun Lin, Haobo Xu, Yichen Wu, Jingzhi Cui, Yingtao Zhang, Linzhan Mou, Linqi Song, Zhenan Sun, and Ying Wei introduced dual rotation and permutation transformations for 4-bit weight-activation quantization. GPT-QModel independently implements the published algorithm and defines its own `duquant-v1` storage layout; no reference code was copied. [Paper](https://arxiv.org/abs/2406.01721v3) · [Reference implementation](https://github.com/Hsu1023/DuQuant) · [GPT-QModel guide](duquant.md)
 * **GPTVQ** by Mart van Baalen, Andrey Kuzmin, Ivan Koryakovskiy, Markus Nagel, Peter Couperus, Cedric Bastoul, Eric Mahurin, Tijmen Blankevoort, and Paul Whatmough introduced an extension of GPTQ to vector quantization of LLM weights. GPT-QModel independently implements the two-dimensional variant and defines its own `gptvq-d2-v1` checkpoint layout. [Paper](https://arxiv.org/abs/2402.15319v2) · [Reference implementation](https://github.com/Qualcomm-AI-research/gptvq) · [GPT-QModel guide](gptvq.md)
 * **FTQ** (Flexible Trellis Quantization) by Feiteng Li defines the fractional-rate split trellis and FTQ v1 interchange format. GPT-QModel implements its own encoder and decoder from the published format. [Project](https://github.com/lifeiteng/FTQ) · [Author citation](https://github.com/lifeiteng/FTQ/blob/main/CITATION.cff) · [FTQ guide](ftq.md)
 * MACaQ: Huawei CSL, main-authors Lorenz K. Muller, Philippe Bich, Chiara Boretti, Hyun-Min Chang, Jiawei Zhuang, and Lukas Cavigelli. [Official implementation](https://github.com/huawei-csl/MACaQ), [Paper](https://arxiv.org/abs/2611.10649)
@@ -127,6 +132,24 @@
   url={https://arxiv.org/abs/2306.02272}
 }
 
+# MixLLM
+@inproceedings{zheng2026mixllm,
+  title={{MixLLM}: {LLM} Quantization with Global Mixed-precision between Output-features and Highly-efficient System Design},
+  author={Zheng, Zhen and Song, Xiaonan and Liu, Chuanjie},
+  booktitle={Proceedings of Machine Learning and Systems},
+  year={2026},
+  url={https://arxiv.org/abs/2412.14590v2}
+}
+
+# QUIK
+@article{ashkboos2023quik,
+  title={{QUIK}: Towards End-to-End 4-Bit Inference on Generative Large Language Models},
+  author={Ashkboos, Saleh and Markov, Ilia and Frantar, Elias and Zhong, Tingxuan and Wang, Xincheng and Ren, Jie and Hoefler, Torsten and Alistarh, Dan},
+  journal={arXiv preprint arXiv:2310.09259},
+  year={2023},
+  url={https://arxiv.org/abs/2310.09259v2}
+}
+
 # SqueezeLLM
 @inproceedings{kim2024squeezellm,
   title={{SqueezeLLM}: {Dense-and-Sparse} Quantization},
@@ -135,6 +158,16 @@
   pages={23901--23923},
   year={2024},
   url={https://proceedings.mlr.press/v235/kim24f.html}
+}
+
+# SliM-LLM
+@inproceedings{huang2025slimllm,
+  title={{SliM-LLM}: Salience-Driven Mixed-Precision Quantization for Large Language Models},
+  author={Huang, Wei and Qin, Haotong and Liu, Yangdong and Li, Yawei and Liu, Qinshuo and Liu, Xianglong and Benini, Luca and Magno, Michele and Zhang, Shiming and Qi, Xiaojuan},
+  booktitle={Proceedings of the 42nd International Conference on Machine Learning},
+  pages={25672--25692},
+  year={2025},
+  url={https://proceedings.mlr.press/v267/huang25aa.html}
 }
 
 # SpQR
@@ -177,6 +210,27 @@
   booktitle={The Twelfth International Conference on Learning Representations},
   year={2024},
   url={https://arxiv.org/abs/2403.12544v1}
+}
+
+# FlatQuant
+@inproceedings{sun2025flatquant,
+  title={{FlatQuant}: Flatness Matters for {LLM} Quantization},
+  author={Sun, Yuxuan and Liu, Ruikang and Bai, Haoli and Bao, Han and Zhao, Kang and Li, Yuening and Hu, Jiaxin and Yu, Xianzhi and Hou, Lu and Yuan, Chun and Jiang, Xin and Liu, Wulong and Yao, Jun},
+  booktitle={Proceedings of the 42nd International Conference on Machine Learning},
+  series={Proceedings of Machine Learning Research},
+  volume={267},
+  pages={57587--57613},
+  year={2025},
+  url={https://proceedings.mlr.press/v267/sun25l.html}
+}
+
+# DuQuant
+@inproceedings{lin2024duquant,
+  title={{DuQuant}: Distributing Outliers via Dual Transformation Makes Stronger Quantized {LLMs}},
+  author={Lin, Haokun and Xu, Haobo and Wu, Yichen and Cui, Jingzhi and Zhang, Yingtao and Mou, Linzhan and Song, Linqi and Sun, Zhenan and Wei, Ying},
+  booktitle={Advances in Neural Information Processing Systems},
+  year={2024},
+  url={https://arxiv.org/abs/2406.01721v3}
 }
 
 # GPTVQ

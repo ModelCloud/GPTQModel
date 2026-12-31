@@ -386,7 +386,7 @@ def test_macaq_processor_replay_uses_configured_rounding():
     reason="MACaQ Triton kernels require NVIDIA CUDA or ROCm gfx1201",
 )
 @pytest.mark.parametrize("rounding", ["rne", "reference"])
-def test_triton_activation_quantizers_honor_rounding(rounding):
+def test_triton_activation_quantizers_honor_rounding(monkeypatch, rounding):
     row = _midpoint_block(device="cuda")
     packed, scales = macaq_triton.quantize_mxfp4(row, rounding=rounding)
     decoded = macaq_triton.dequantize_mxfp4(packed, scales, BLOCK).to(torch.float32)
@@ -402,6 +402,19 @@ def test_triton_activation_quantizers_honor_rounding(rounding):
         row.to(torch.bfloat16), None, bh, rounding=rounding
     ).to(torch.float32)
     assert torch.equal(fused_decoded, expected_fused)
+
+    # A partial final program must write the last group and leave its
+    # neighbours finite when one element poisons the middle group.
+    monkeypatch.setattr(macaq_triton.macaq_cuda, "supported", lambda *_: False)
+    x = row.repeat(2, 17).bfloat16()
+    x[0, BLOCK] = torch.nan
+    x[1, BLOCK + 1] = torch.inf
+    direct = macaq_triton.quantize_mxfp4(x, rounding=rounding)
+    fused = macaq_triton.rot_scale_quantize_mxfp4(x, None, bh, rounding=rounding)
+    for codes, exponents in (direct, fused):
+        assert (exponents[:, 1] == 255).all()
+        assert (exponents[:, 2:] != 255).all()
+        assert torch.equal(codes[:, -BLOCK // 2:], packed.expand(2, -1))
 
 
 @pytest.mark.skipif(

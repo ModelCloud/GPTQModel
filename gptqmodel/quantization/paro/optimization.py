@@ -65,29 +65,21 @@ _LARGE_TRAIN_QUANT_COMPILE_DISABLED = False
 def _normalize_opt_impl(name: str, *, field: str) -> str:
     normalized = str(name).strip().lower()
     if normalized not in _PARO_STAGE_PAIR_IMPLS:
-        raise ValueError(
-            f"Paro optimization: `{field}` must be one of {_PARO_STAGE_PAIR_IMPLS}, got `{name}`."
-        )
+        raise ValueError(f"Paro optimization: `{field}` must be one of {_PARO_STAGE_PAIR_IMPLS}, got `{name}`.")
     return normalized
 
 
 def _normalize_quantizer_impl(name: str) -> str:
     normalized = str(name).strip().lower()
     if normalized not in _PARO_QUANTIZER_IMPLS:
-        raise ValueError(
-            "Paro optimization: `quantizer_impl` must be one of "
-            f"{_PARO_QUANTIZER_IMPLS}, got `{name}`."
-        )
+        raise ValueError(f"Paro optimization: `quantizer_impl` must be one of {_PARO_QUANTIZER_IMPLS}, got `{name}`.")
     return normalized
 
 
 def _normalize_opt_optimizer(name: str) -> str:
     normalized = str(name).strip().lower()
     if normalized not in _PARO_OPTIMIZERS:
-        raise ValueError(
-            "Paro optimization: `optimizer_name` must be one of "
-            f"{_PARO_OPTIMIZERS}, got `{name}`."
-        )
+        raise ValueError(f"Paro optimization: `optimizer_name` must be one of {_PARO_OPTIMIZERS}, got `{name}`.")
     return normalized
 
 
@@ -795,7 +787,7 @@ def _build_random_rotation_buffers_cpu(
     if num_pairs_each < half_group:
         for group_idx in range(num_groups):
             start = group_idx * half_group
-            mask_rows[:, start + num_pairs_each:start + half_group] = True
+            mask_rows[:, start + num_pairs_each : start + half_group] = True
 
     for group_idx in range(num_groups):
         round_order = torch.randperm(template.shape[0], generator=generator)[:krot]
@@ -803,7 +795,7 @@ def _build_random_rotation_buffers_cpu(
         perm = torch.randperm(normalized_group_size, generator=generator)
         group_pairs = perm[local_template].to(dtype=torch.int16).reshape(krot, normalized_group_size)
         start = group_idx * normalized_group_size
-        pair_rows[:, start:start + normalized_group_size] = group_pairs
+        pair_rows[:, start : start + normalized_group_size] = group_pairs
 
     return pair_rows.contiguous(), mask_rows.contiguous()
 
@@ -1012,11 +1004,7 @@ def _apply_rotation(
 
     if use_fused_rotation:
         scale_tensor = None if scales is None else scales.view(1, -1)
-        if not (
-            x.requires_grad
-            or theta.requires_grad
-            or (scale_tensor is not None and scale_tensor.requires_grad)
-        ):
+        if not (x.requires_grad or theta.requires_grad or (scale_tensor is not None and scale_tensor.requires_grad)):
             return apply_paro_rotation(
                 x,
                 pairs,
@@ -1256,6 +1244,15 @@ def pseudo_quantize_dequant(
             code_lo, code_hi = _finite_code_bounds_for_weight(
                 weight, scale, torch.zeros_like(scale), qmin, qmax, sym=True
             )
+            if not torch.is_grad_enabled() or not (weight.requires_grad or scale.requires_grad):
+                # Reuse the scaled plane as the quantized plane and dequantize
+                # in place; the final cast to ``dtype`` is still fresh when
+                # the stored dtype differs from the compute dtype.
+                quant = weight_view / scale
+                quant.round_()
+                quant.clamp_(code_lo, code_hi)
+                quant.mul_(scale)
+                return quant.reshape_as(weight).to(dtype)
             quant = torch.clamp(torch.round(weight_view / scale), code_lo, code_hi)
             dequant = quant * scale
     else:
@@ -1275,17 +1272,25 @@ def pseudo_quantize_dequant(
                 return fused
             scale = _clamp_scale_ste(scale, 1e-5, 1e5)
             round_zero_point = _clamp_ste(-_round_ste(zero_point_float), qmin, qmax)
-            code_lo, code_hi = _finite_code_bounds_for_weight(
-                weight, scale, round_zero_point, qmin, qmax, sym=False
-            )
+            code_lo, code_hi = _finite_code_bounds_for_weight(weight, scale, round_zero_point, qmin, qmax, sym=False)
             quant = _round_ste(weight_view / scale) + round_zero_point
             quant = _clamp_ste(quant, code_lo, code_hi)
         else:
             scale = _clamp_scale(scale, 1e-5, 1e5)
             round_zero_point = torch.clamp(-torch.round(zero_point_float), qmin, qmax)
-            code_lo, code_hi = _finite_code_bounds_for_weight(
-                weight, scale, round_zero_point, qmin, qmax, sym=False
-            )
+            code_lo, code_hi = _finite_code_bounds_for_weight(weight, scale, round_zero_point, qmin, qmax, sym=False)
+            if not torch.is_grad_enabled() or not (
+                weight.requires_grad or scale.requires_grad or round_zero_point.requires_grad
+            ):
+                # One scaled plane is rounded, shifted, clamped and folded back
+                # in place instead of materializing four full-size planes.
+                quant = weight_view / scale
+                quant.round_()
+                quant.add_(round_zero_point)
+                quant.clamp_(code_lo, code_hi)
+                quant.sub_(round_zero_point)
+                quant.mul_(scale)
+                return quant.reshape_as(weight).to(dtype)
             quant = torch.round(weight_view / scale) + round_zero_point
             quant = torch.clamp(quant, code_lo, code_hi)
         dequant = (quant - round_zero_point) * scale
@@ -1396,9 +1401,7 @@ class _ParoOptimLinear(nn.Module):
         if self.scale_clamp_min <= 0 or self.scale_clamp_max <= 0:
             raise ValueError("Paro optimization: scale clamp bounds must be positive.")
         if self.scale_clamp_min >= self.scale_clamp_max:
-            raise ValueError(
-                "Paro optimization: `scale_clamp_min` must be smaller than `scale_clamp_max`."
-            )
+            raise ValueError("Paro optimization: `scale_clamp_min` must be smaller than `scale_clamp_max`.")
         self.register_buffer("pairs", pairs)
         self.register_buffer("theta_mask", theta_mask)
         # ``reset_masked_angles`` runs once per optimizer step, and the fill is
@@ -1409,8 +1412,12 @@ class _ParoOptimLinear(nn.Module):
         self._theta_mask_active = bool(theta_mask.any().item())
         self.weight = nn.Parameter(weight.clone() if clone_weight else weight)
         self.bias = None if bias is None else nn.Parameter(bias.clone())
-        self.theta = nn.Parameter(torch.zeros((pairs.shape[0], weight.shape[1] // 2), device=weight.device, dtype=weight.dtype))
-        self.channel_scales_opt = nn.Parameter(torch.ones((weight.shape[1],), device=weight.device, dtype=weight.dtype))
+        self.theta = nn.Parameter(
+            torch.zeros((pairs.shape[0], weight.shape[1] // 2), device=weight.device, dtype=weight.dtype)
+        )
+        self.channel_scales_opt = nn.Parameter(
+            torch.ones((weight.shape[1],), device=weight.device, dtype=weight.dtype)
+        )
         self.quantizer: Optional[GroupLinearQuantizer] = None
         self.fused_rotation = fused_rotation
 
@@ -1567,6 +1574,10 @@ class _ParoOptimLinear(nn.Module):
                 ),
                 use_ste=False,
             )
+        # The transformed copy has served both the packed qparams and the
+        # quantized plane; release it before the inverse rotation allocates the
+        # returned pseudo weight so the two full-size planes do not overlap.
+        del transformed
 
         theta = self.theta.detach().masked_fill(self.theta_mask, 0)
         # Export the exact bounded inverse scales that runtime input rotation
@@ -1575,15 +1586,23 @@ class _ParoOptimLinear(nn.Module):
         pseudo_weight = _apply_inverse_rotation(
             quantized,
             self.pairs,
-            self.theta,
+            self.theta.detach(),
             group_size=self.group_size,
             fused_rotation=self.fused_rotation,
-        ) * runtime_channel_scales
+        )
+        if pseudo_weight.data_ptr() == quantized.data_ptr():
+            # An empty rotation schedule returns its input unchanged; the
+            # caller needs both the quantized and the scaled pseudo weight.
+            pseudo_weight = pseudo_weight * runtime_channel_scales
+        else:
+            pseudo_weight.mul_(runtime_channel_scales)
         return quantized, pack_scales, pack_zeros, theta, runtime_channel_scales, pseudo_weight
 
     def export_pack_state(self) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
         """Export runtime tensors that should match the pseudo-quantized layer exactly."""
-        quantized, pack_scales, pack_zeros, theta, runtime_channel_scales, _pseudo_weight = self._export_runtime_state()
+        quantized, pack_scales, pack_zeros, theta, runtime_channel_scales, _pseudo_weight = (
+            self._export_runtime_state()
+        )
         return quantized, pack_scales, pack_zeros, theta, runtime_channel_scales
 
 
@@ -1606,7 +1625,7 @@ class ParoOptimizationResult:
 def _chunk_rows(rows: torch.Tensor, batch_size: int) -> Iterable[torch.Tensor]:
     """Yield contiguous mini-batches from flattened calibration activations."""
     for start in range(0, rows.shape[0], batch_size):
-        yield rows[start:start + batch_size]
+        yield rows[start : start + batch_size]
 
 
 @contextmanager
@@ -1741,7 +1760,9 @@ def _normalize_optimizer_param_groups(
 ) -> list[dict[str, object]]:
     normalized_groups: list[dict[str, object]] = []
     for param_group in param_groups:
-        params = [param for param in param_group.get("params", []) if isinstance(param, nn.Parameter) and param.requires_grad]
+        params = [
+            param for param in param_group.get("params", []) if isinstance(param, nn.Parameter) and param.requires_grad
+        ]
         if not params:
             continue
         betas_obj = tuple(float(beta) for beta in param_group.get("betas", (0.9, 0.95)))
@@ -1992,7 +2013,9 @@ def _run_stage_gptqmodel_impl(
     base_lrs = [float(group["lr"]) for group in normalized_groups]
     scaler = torch.amp.GradScaler(enabled=use_amp)
     global_step = 0
-    best_state_snapshot_dtype = _resolve_best_state_snapshot_dtype(best_state_dtype=best_state_dtype, device=inputs_train.device)
+    best_state_snapshot_dtype = _resolve_best_state_snapshot_dtype(
+        best_state_dtype=best_state_dtype, device=inputs_train.device
+    )
 
     active_names = _active_param_names(model, normalized_groups)
     best_state = _snapshot_active_state(model, active_names, target_dtype=best_state_snapshot_dtype)
@@ -2006,7 +2029,9 @@ def _run_stage_gptqmodel_impl(
         epoch_loss: Optional[torch.Tensor] = None
         batch_count = 0
 
-        for input_batch, target_batch in zip(_chunk_rows(inputs_train, batch_size), _chunk_rows(targets_train, batch_size)):
+        for input_batch, target_batch in zip(
+            _chunk_rows(inputs_train, batch_size), _chunk_rows(targets_train, batch_size)
+        ):
             optimizer.zero_grad(set_to_none=True)
             autocast_ctx = torch.amp.autocast("cuda") if use_amp else nullcontext()
             with autocast_ctx:
@@ -2097,7 +2122,9 @@ def _run_stage_gptqmodel_cudagraph(
     total_steps = max(1, epochs * steps_per_epoch)
     base_lrs = [float(group["lr"]) for group in normalized_groups]
     global_step = 0
-    best_state_snapshot_dtype = _resolve_best_state_snapshot_dtype(best_state_dtype=best_state_dtype, device=inputs_train.device)
+    best_state_snapshot_dtype = _resolve_best_state_snapshot_dtype(
+        best_state_dtype=best_state_dtype, device=inputs_train.device
+    )
 
     active_names = _active_param_names(model, normalized_groups)
     best_state = _snapshot_active_state(model, active_names, target_dtype=best_state_snapshot_dtype)
@@ -2148,7 +2175,9 @@ def _run_stage_gptqmodel_cudagraph(
         epoch_loss: Optional[torch.Tensor] = None
         batch_count = 0
 
-        for input_batch, target_batch in zip(_chunk_rows(inputs_train, batch_size), _chunk_rows(targets_train, batch_size)):
+        for input_batch, target_batch in zip(
+            _chunk_rows(inputs_train, batch_size), _chunk_rows(targets_train, batch_size)
+        ):
             global_step += 1
             _cosine_decay_lr(optimizer, base_lrs, global_step, total_steps)
 
@@ -2291,7 +2320,9 @@ def _run_stage_reference(
     base_lrs = [float(group["lr"]) for group in normalized_groups]
     scaler = torch.amp.GradScaler(enabled=use_amp)
     global_step = 0
-    best_state_snapshot_dtype = _resolve_best_state_snapshot_dtype(best_state_dtype=best_state_dtype, device=inputs_train.device)
+    best_state_snapshot_dtype = _resolve_best_state_snapshot_dtype(
+        best_state_dtype=best_state_dtype, device=inputs_train.device
+    )
 
     active_names = _active_param_names(model, normalized_groups)
     best_state = _snapshot_active_state(model, active_names, target_dtype=best_state_snapshot_dtype)
@@ -2304,14 +2335,22 @@ def _run_stage_reference(
         batch_count = 0
         optimizer.zero_grad(set_to_none=True)
 
-        for input_batch, target_batch in zip(_chunk_rows(inputs_train, batch_size), _chunk_rows(targets_train, batch_size)):
+        for input_batch, target_batch in zip(
+            _chunk_rows(inputs_train, batch_size), _chunk_rows(targets_train, batch_size)
+        ):
             autocast_ctx = torch.amp.autocast("cuda") if use_amp else nullcontext()
             with autocast_ctx:
                 preds = _checkpointed_forward(model, input_batch, enabled=gradient_checkpointing)
                 loss = F.smooth_l1_loss(preds, target_batch)
             global_step += 1
             epoch_loss = _scaled_train_step(
-                optimizer, scaler, loss, epoch_loss, base_lrs=base_lrs, step=global_step, total_steps=total_steps,
+                optimizer,
+                scaler,
+                loss,
+                epoch_loss,
+                base_lrs=base_lrs,
+                step=global_step,
+                total_steps=total_steps,
                 angle_modules=(model,),
             )
             batch_count += 1
@@ -2447,7 +2486,6 @@ def _identity_result(
         val_loss=0.0,
         used_identity=True,
     )
-
 
 
 def identity_paro_result(

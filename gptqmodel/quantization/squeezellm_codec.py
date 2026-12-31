@@ -11,6 +11,8 @@ residuals are stored in CSR form with ``out_features + 1`` row offsets.
 
 from __future__ import annotations
 
+from typing import Optional
+
 import torch
 
 
@@ -320,6 +322,8 @@ def _decode_rows_validated(
     stop: int,
     in_features: int,
     bits: int,
+    *,
+    row_bounds: Optional[list[int]] = None,
 ) -> torch.Tensor:
     tile_rows = stop - start
     if tile_rows == 0:
@@ -327,13 +331,20 @@ def _decode_rows_validated(
 
     codes = unpack_codes(packed[:, start:stop], tile_rows, in_features, bits)
     decoded = torch.gather(codebook[start:stop], 1, codes)
-    lo = int(rows[start].item())
-    hi = int(rows[stop].item())
+    if vals.numel() == 0:
+        return decoded
+    if row_bounds is None:
+        lo = int(rows[start].item())
+        hi = int(rows[stop].item())
+    else:
+        lo = row_bounds[start]
+        hi = row_bounds[stop]
     if hi > lo:
         counts = rows[start + 1 : stop + 1].to(torch.int64) - rows[start:stop].to(torch.int64)
         local_rows = torch.repeat_interleave(
             torch.arange(tile_rows, dtype=torch.int64, device=packed.device),
             counts,
+            output_size=hi - lo,
         )
         cols_tile = cols[lo:hi].to(torch.int64)
         decoded = decoded.index_put((local_rows, cols_tile), vals[lo:hi], accumulate=True)
@@ -395,6 +406,7 @@ def decode_weight(
     )
     decoded = torch.empty((out_features, in_features), dtype=RESIDUAL_DTYPE, device=packed.device)
     rows_per_tile = max(1, min(out_features, _DECODE_TILE_VALUES // max(1, in_features)))
+    row_bounds = rows.tolist() if vals.numel() > 0 else None
     for start in range(0, out_features, rows_per_tile):
         stop = min(start + rows_per_tile, out_features)
         decoded[start:stop] = _decode_rows_validated(
@@ -407,6 +419,7 @@ def decode_weight(
             stop,
             in_features,
             bits,
+            row_bounds=row_bounds,
         )
     return decoded
 

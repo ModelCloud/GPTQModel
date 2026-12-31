@@ -118,6 +118,27 @@ flowchart TD
     Q --> S["Preserve canonical rules on re-save"]
 ```
 
+When quantizing a dense safetensors checkpoint, `quantize()` also checks
+released names from the selected weights. For example, `-:.*k_proj$` can
+exclude a projection registered as `self_attn.k`. Rule order applies across
+both spellings. If a released-name rule wins, quantization adds its exact
+runtime match to the model's effective configuration for packing and saving.
+
+| Input to `quantize()` | Previous behavior | Current behavior |
+| --- | --- | --- |
+| Rule matches a released name in the selected checkpoint | Use the runtime spelling alone | Use the earliest rule that matches either spelling |
+| No released alias matches | Use the runtime spelling | Use the runtime spelling |
+
+```mermaid
+flowchart TD
+    Q["BaseQModel.quantize"] --> D["_canonicalize_checkpoint_dynamic"]
+    D --> K["Read keys of the selected safetensors file or index"]
+    K --> A{"Does a released-name rule win for a live owner?"}
+    A -->|Yes| R["Add exact runtime rule to the model's config copy"]
+    A -->|No| P["Apply dynamic rules during quantization"]
+    R --> P
+```
+
 ### Qwen2-VL and Qwen2.5-VL source-layout exports
 
 The composite Qwen VL definitions export the released checkpoint namespace

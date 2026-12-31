@@ -3,6 +3,7 @@
 
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import torch
@@ -10,6 +11,7 @@ import torch
 from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, DtypeConfig, EagerAttn, GPTQConfig, GPTQModel, HubConfig
 from gptqmodel.models.definitions.groupvit import GroupViTQModel
 from gptqmodel.models.module_plan import ModulePlan
+from gptqmodel.models.ports.groupvit.checkpoint import checkpoint_key
 from gptqmodel.models.ports.groupvit.configuration import GroupViTConfig
 from gptqmodel.models.ports.groupvit.modeling import Cross, GroupViTModel
 from gptqmodel.nn_modules.qlinear import BaseQuantLinear
@@ -38,14 +40,100 @@ def test_group_assignment():
         ).vision_config,
         1,
     )
+    cross.eval()
     for layer in (cross.q, cross.k, cross.v, cross.out):
         torch.nn.init.eye_(layer.weight)
         torch.nn.init.zeros_(layer.bias)
     groups = torch.tensor([[[1.0, 0.0], [0.0, 1.0], [-1.0, -1.0]]])
     patches = torch.tensor([[[3.0, 0.0], [1.0, 0.0], [0.0, 2.0]]])
+    routes = []
     torch.testing.assert_close(
-        cross(groups, patches, hard=True), torch.tensor([[[4 / 3, 0.0], [0.0, 1.0], [0.0, 0.0]]])
+        cross(groups, patches, hard=True, routes=routes), torch.tensor([[[4 / 3, 0.0], [0.0, 1.0], [0.0, 0.0]]])
     )
+    torch.testing.assert_close(routes[0], ((groups @ patches.transpose(1, 2)) / 2**0.5).softmax(1))
+
+
+_PARITY_CONFIG = {
+    "projection_dim": 8,
+    "projection_intermediate_dim": 16,
+    "text_config": {
+        "hidden_size": 16,
+        "intermediate_size": 32,
+        "num_hidden_layers": 1,
+        "num_attention_heads": 4,
+        "max_position_embeddings": 8,
+        "vocab_size": 32,
+        "eos_token_id": 2,
+    },
+    "vision_config": {
+        "hidden_size": 16,
+        "intermediate_size": 64,
+        "num_hidden_layers": 3,
+        "num_attention_heads": 4,
+        "image_size": 8,
+        "patch_size": 4,
+        "depths": (1, 1, 1),
+        "num_group_tokens": (4, 2, 0),
+        "num_output_groups": (4, 2, 2),
+        "assign_mlp_ratio": (0.5, 4),
+    },
+}
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.bfloat16])
+def test_groupvit_reference_parity(dtype):
+    pytest.importorskip("transformers", minversion="5.26.0")
+    from transformers import GroupViTConfig as ReferenceConfig
+    from transformers import GroupViTModel as ReferenceModel
+
+    with torch.random.fork_rng(devices=[]):
+        torch.random.default_generator.manual_seed(77)
+        reference = ReferenceModel(ReferenceConfig(**_PARITY_CONFIG)).eval()
+        model = GroupViTModel(GroupViTConfig(**_PARITY_CONFIG)).eval()
+    mapped = {checkpoint_key(name): value for name, value in reference.state_dict().items()}
+    model.load_state_dict(mapped, strict=True)
+    reference, model = reference.to(dtype), model.to(dtype)
+    pixel_values = torch.randn(2, 3, 8, 8, generator=torch.Generator().manual_seed(4), dtype=dtype)
+    input_ids = torch.tensor([[0, 1, 2, 3, 4, 5, 6, 2], [0, 7, 8, 9, 10, 2, 2, 2]])
+    attention_mask = torch.tensor([[1] * 8, [1, 1, 1, 1, 1, 1, 0, 0]])
+    with torch.inference_mode():
+        expected = reference(
+            pixel_values=pixel_values, input_ids=input_ids, attention_mask=attention_mask, output_segmentation=True
+        )
+        actual = model(
+            pixel_values=pixel_values, input_ids=input_ids, attention_mask=attention_mask, output_segmentation=True
+        )
+    for name in ("logits_per_image", "image_embeds", "text_embeds", "segmentation_logits"):
+        torch.testing.assert_close(actual[name], expected[name], atol=0, rtol=0)
+
+
+def test_groupvit_defaults_to_eager_and_rejects_sdpa():
+    model = GroupViTModel(GroupViTConfig(**_PARITY_CONFIG))
+    assert model.config._attn_implementation == "eager"
+    assert model.text_model.config._attn_implementation == "eager"
+    with pytest.raises(ValueError, match="does not support"):
+        GroupViTModel(GroupViTConfig(**_PARITY_CONFIG, attn_implementation="sdpa"))
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.bfloat16])
+def test_group_assignment_training_matches_reference(dtype):
+    pytest.importorskip("transformers", minversion="5.26.0")
+    from transformers.models.groupvit.modeling_groupvit import GroupViTAssignAttention
+
+    settings = SimpleNamespace(hidden_size=16, assign_eps=1.0, attention_dropout=0.0)
+    local = Cross(settings, 1, pre_scale=False).to(dtype)
+    reference = GroupViTAssignAttention(settings).to(dtype)
+    with torch.no_grad():
+        for local_name, ref_name in (("q", "q_proj"), ("k", "k_proj"), ("v", "v_proj"), ("out", "proj")):
+            getattr(reference, ref_name).weight.copy_(getattr(local, local_name).weight)
+            getattr(reference, ref_name).bias.copy_(getattr(local, local_name).bias)
+    groups = torch.randn(2, 4, 16, generator=torch.Generator().manual_seed(9), dtype=dtype)
+    patches = torch.randn(2, 7, 16, generator=torch.Generator().manual_seed(10), dtype=dtype)
+    torch.manual_seed(123)
+    actual = local(groups, patches, hard=True)
+    torch.manual_seed(123)
+    expected, _ = reference(groups, patches)
+    torch.testing.assert_close(actual, expected, atol=0, rtol=0)
 
 
 @pytest.mark.parametrize("recipe", [GPTQConfig, AWQConfig])
@@ -91,3 +179,14 @@ def test_groupvit_roundtrip(tmp_path, recipe):
         assert y.logits_per_image.shape == (2, 3)
         assert y.logits_per_image.isfinite().all()
         torch.testing.assert_close(y.logits_per_image, model.model(**x).logits_per_image, atol=0, rtol=0)
+        assert y.segmentation_logits is None
+        masks = packed.model(**x, output_segmentation=True)
+        torch.testing.assert_close(masks.logits_per_image, y.logits_per_image, atol=0, rtol=0)
+        assert masks.segmentation_logits.shape == (2, 3, 64, 64)
+        assert masks.segmentation_logits.isfinite().all()
+        torch.testing.assert_close(
+            masks.segmentation_logits, model.model(**x, output_segmentation=True).segmentation_logits,
+            atol=0, rtol=0,
+        )
+        with pytest.raises(ValueError, match="text prompts"):
+            packed.model(x["pixel_values"], output_segmentation=True)

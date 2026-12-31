@@ -180,6 +180,10 @@
       "definition": "SamQModel",
       "reason": "Sam uses relative position biases and native fused QKV. Fusion remains unqualified."
     },
+    "sam_hq": {
+      "definition": "SamHQQModel",
+      "reason": "Sam uses relative position biases and native fused QKV. Fusion remains unqualified."
+    },
     "sam2_video": {
       "definition": "Sam2QModel",
       "reason": "Sam2 uses hierarchical windows and native fused QKV. Fusion remains unqualified."
@@ -252,13 +256,53 @@
       "definition": "CLIPQModel",
       "reason": "CLIP has no qualified fusion profile for the bidirectional vision encoder."
     },
+    "xclip": {
+      "definition": "XCLIPQModel",
+      "reason": "XCLIP has no qualified fusion profile for the bidirectional vision encoder."
+    },
     "siglip": {
       "definition": "SiglipQModel",
       "reason": "Siglip has no qualified fusion profile for the bidirectional vision encoder."
     },
+    "clap": {
+      "definition": "ClapQModel",
+      "reason": "CLAP has no qualified fusion profile for the windowed audio encoder."
+    },
+    "flava": {
+      "definition": "FlavaQModel",
+      "reason": "Flava has no qualified fusion profile for the bidirectional vision encoder."
+    },
+    "altclip": {
+      "definition": "AltCLIPQModel",
+      "reason": "AltCLIP has no qualified fusion profile for the bidirectional vision encoder."
+    },
     "chinese_clip": {
       "definition": "ChineseCLIPQModel",
       "reason": "ChineseCLIP has no qualified fusion profile for the bidirectional vision encoder."
+    },
+    "lxmert": {
+      "definition": "LxmertQModel",
+      "reason": "LXMERT has no qualified fusion profile for its language encoder."
+    },
+    "layoutlm": {
+      "definition": "LayoutLMQModel",
+      "reason": "LayoutLM has no qualified fusion profile for its document encoder."
+    },
+    "layoutlmv3": {
+      "definition": "LayoutLMv3QModel",
+      "reason": "LayoutLMv3 has no qualified fusion profile for its joint encoder."
+    },
+    "visual_bert": {
+      "definition": "VisualBertQModel",
+      "reason": "VisualBERT has no qualified fusion profile for its joint encoder."
+    },
+    "bridgetower": {
+      "definition": "BridgeTowerQModel",
+      "reason": "BridgeTower has no qualified fusion profile for the bidirectional vision encoder."
+    },
+    "vilt": {
+      "definition": "ViltQModel",
+      "reason": "Vilt has no qualified fusion profile for the bidirectional vision encoder."
     },
     "groupvit": {
       "definition": "GroupViTQModel",
@@ -275,6 +319,10 @@
     "vit": {
       "definition": "ViTQModel",
       "reason": "ViT uses bidirectional attention. Projection fusion remains unqualified."
+    },
+    "vit-hybrid": {
+      "definition": "ViTHybridQModel",
+      "reason": "ViT Hybrid uses bidirectional attention. Projection fusion remains unqualified."
     },
     "dpt": {
       "definition": "DPTQModel",

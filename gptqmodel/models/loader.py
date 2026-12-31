@@ -421,14 +421,23 @@ def _canonicalize_external_checkpoint_filters(owner, model, qcfg, checkpoint) ->
         qcfg.dynamic = {**additional_exclusions, **(qcfg.dynamic or {})}
 
 
-def _canonicalize_checkpoint_dynamic(owner, model, qcfg, checkpoint) -> None:
+def _canonicalize_checkpoint_dynamic(owner, model, qcfg, checkpoint, *, quantizing: bool = False):
     """Resolve dynamic module rules against checkpoint-owned runtime weights."""
 
-    if not qcfg.dynamic or qcfg.format not in (FORMAT.CPTC, FORMAT.GPTQ, FORMAT.GPTQ_V2, FORMAT.GPTQ_P):
-        return
+    formats = (FORMAT.CPTC, FORMAT.GPTQ, FORMAT.GPTQ_V2, FORMAT.GPTQ_P)
+    if not qcfg.dynamic or not (quantizing or qcfg.format in formats):
+        return qcfg
 
     from ..quantization.config import dynamic_matching_pattern
     from ..utils.model import _checkpoint_tensor_keys
+
+    if quantizing and os.path.isdir(checkpoint):
+        from ..weight_loader.loader import _checkpoint_directory_candidate
+
+        # Use the same single-file and index precedence as the weight loader.
+        checkpoint = _checkpoint_directory_candidate(checkpoint)
+        if checkpoint is None:
+            return qcfg
 
     runtime_modules = find_modules(model)
     source_modules = {
@@ -447,7 +456,7 @@ def _canonicalize_checkpoint_dynamic(owner, model, qcfg, checkpoint) -> None:
             continue
         source_rule = dynamic_matching_pattern(qcfg.dynamic, source)
         runtime_rule = dynamic_matching_pattern(qcfg.dynamic, runtime)
-        if qcfg.format != FORMAT.CPTC:
+        if quantizing or qcfg.format != FORMAT.CPTC:
             # Preserve GPTQ's first match across the released and runtime
             # names. CPTC retains its existing checkpoint-name precedence.
             if source_rule is None or ranks[source_rule] >= ranks.get(runtime_rule, len(ranks)):
@@ -459,7 +468,20 @@ def _canonicalize_checkpoint_dynamic(owner, model, qcfg, checkpoint) -> None:
             changes[runtime] = source_rule
 
     if not changes:
-        return
+        return qcfg
+
+    if quantizing:
+        resolved = {
+            f"{'-' if rule.startswith('-:') else '+'}:^{pcre.escape(runtime)}$": qcfg.dynamic[rule]
+            for runtime, rule in changes.items()
+        }
+        # The winning alias may have the same key as a later runtime rule.
+        # Keep all other rules, including rules for modules created later.
+        for pattern, rule in qcfg.dynamic.items():
+            resolved.setdefault(pattern, rule)
+        qcfg = copy.copy(qcfg)
+        qcfg.dynamic = resolved
+        return qcfg
 
     # Materialize the effective rule for each concrete owner so the same
     # decisions survive a re-save under canonical checkpoint names.
@@ -481,6 +503,7 @@ def _canonicalize_checkpoint_dynamic(owner, model, qcfg, checkpoint) -> None:
         else:
             converted[f"+:{pattern}"] = rule
     qcfg.dynamic = converted
+    return qcfg
 
 
 def _native_quantized_loader_enabled(policy: Optional[KernelConfig] = None) -> bool:
@@ -4555,12 +4578,15 @@ def ModelLoader(cls):
             from ..nn_modules.qlinear.allspark import AllSparkLinear
             from ..nn_modules.qlinear.allspark_awq import AllSparkAwqLinear
             from ..nn_modules.qlinear.cdquant import CDQuantLinear
+            from ..nn_modules.qlinear.duquant import DuQuantLinear
             from ..nn_modules.qlinear.fitq import FITQLinear
+            from ..nn_modules.qlinear.flatquant import FlatQuantLinear
             from ..nn_modules.qlinear.fp8 import TorchFP8Linear
             from ..nn_modules.qlinear.gptvq import GPTVQLinear
             from ..nn_modules.qlinear.kronq import KronQLinear
             from ..nn_modules.qlinear.recast import ReCastLinear
             from ..nn_modules.qlinear.rptq import RPTQLinear
+            from ..nn_modules.qlinear.slim_llm import SlimLLMLinear
             from ..nn_modules.qlinear.spqr import SpQRLinear
             from ..nn_modules.qlinear.squeezellm import SqueezeLLMLinear
             from ..nn_modules.qlinear.tetra_torch import TetraLinear
@@ -4580,7 +4606,7 @@ def ModelLoader(cls):
                 if getattr(module, "bias", None) is not None and (
                     getattr(module, "weight_scale_inv", None) is not None
                     or hasattr(module, "gguf_tensor_qtype")
-                    or isinstance(module, (VPTQLinear, TetraLinear, FITQLinear, CDQuantLinear, AAACLinear, RPTQLinear, KronQLinear, SqueezeLLMLinear, SpQRLinear, ReCastLinear, AffineQuantLinear, GPTVQLinear, AllSparkLinear, AllSparkAwqLinear))
+                    or isinstance(module, (VPTQLinear, TetraLinear, FITQLinear, CDQuantLinear, AAACLinear, RPTQLinear, KronQLinear, SqueezeLLMLinear, SpQRLinear, SlimLLMLinear, ReCastLinear, AffineQuantLinear, FlatQuantLinear, DuQuantLinear, GPTVQLinear, AllSparkLinear, AllSparkAwqLinear))
                 ):
                     keep_in_fp32_modules.append(f"{prefix}bias")
                     is_gguf_linear = False
@@ -4588,7 +4614,7 @@ def ModelLoader(cls):
                         from ..nn_modules.qlinear.gguf import GGUFTorchLinear
 
                         is_gguf_linear = isinstance(module, GGUFTorchLinear)
-                    if is_gguf_linear or isinstance(module, (TorchFP8Linear, VPTQLinear, TetraLinear, FITQLinear, CDQuantLinear, AAACLinear, RPTQLinear, KronQLinear, SqueezeLLMLinear, SpQRLinear, ReCastLinear, AffineQuantLinear, GPTVQLinear,
+                    if is_gguf_linear or isinstance(module, (TorchFP8Linear, VPTQLinear, TetraLinear, FITQLinear, CDQuantLinear, AAACLinear, RPTQLinear, KronQLinear, SqueezeLLMLinear, SpQRLinear, SlimLLMLinear, ReCastLinear, AffineQuantLinear, FlatQuantLinear, DuQuantLinear, GPTVQLinear,
                                                              AllSparkLinear, AllSparkAwqLinear)):
                         fp32_bf16_buffer_names.append(f"{prefix}bias")
             load_weights(

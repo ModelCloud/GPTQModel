@@ -86,7 +86,9 @@ def test_prepare_exl3_hessian_releases_deferred_capture_partials() -> None:
     assert torch.equal(hessian, rows.T @ rows)
 
     gc.collect()
-    assert partial_ref() is None
+    # A single-device partial may become the normalized Hessian itself, so it
+    # is released unless it is the live H returned to the solver.
+    assert partial_ref() is None or partial_ref() is capture.H
 
 
 def test_shared_hessian_survives_until_last_projection_releases_it() -> None:

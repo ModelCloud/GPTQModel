@@ -14,16 +14,12 @@ from .tt_blockfloat_out_cuda import linear_out_axis as linear_out_axis
 
 
 try:
-    import triton
     import triton.language as tl
 
     from .triton_jit import jit as triton_jit
 except ImportError:  # pragma: no cover - Triton is optional
-    triton = None
-    tl = None
-
-
-if triton is not None:
+    _gemm = None
+else:
 
     @triton_jit
     def _decode_tile(

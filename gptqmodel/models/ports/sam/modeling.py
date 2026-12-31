@@ -12,7 +12,7 @@ from gptqmodel_torch.attention import eager_attn
 from ..model_entry import TypedModelBase
 from ..runtime import ModelOutput, can_return_tuple
 from ..vitmatte.modeling import MatteLayer
-from .configuration import SamConfig
+from .configuration import SamConfig, SamHQConfig
 
 
 class ChannelNorm(nn.LayerNorm):
@@ -148,7 +148,7 @@ class MaskDecoder(nn.Module):
     def forward(self, features, pos, sparse, multi):
         return self.decode(features, pos, sparse, multi, skip=None)
 
-    def decode(self, features, pos, sparse, multi, skip):
+    def decode(self, features, pos, sparse, multi, skip, *, upscale_source=None, **options):
         b, c, h, w = features.shape
         n = 1 if sparse is None else sparse.shape[1]
         seed = self.tokens().expand(b, n, -1, -1)
@@ -161,6 +161,8 @@ class MaskDecoder(nn.Module):
             t, x = layer(t, x, seed, pos, i == 0)
         t = tr.layer_norm_final_attn(t + tr.final_attn_token_to_image(t + seed, x + pos, x))
         x = x.transpose(1, 2).reshape(-1, c, h, w)
+        if upscale_source is not None:
+            x = upscale_source.repeat_interleave(n, 0)
         x = self.upscale_conv1(x)
         if skip is not None:
             x = x + skip[1].repeat_interleave(n, 0)
@@ -169,7 +171,7 @@ class MaskDecoder(nn.Module):
         if skip is not None:
             x = x + skip[0].repeat_interleave(n, 0)
         x = F.gelu(x)
-        return self.predict(t, x, b, n, h, w, multi)
+        return self.predict(t, x, b, n, h, w, multi, **options)
 
     def tokens(self):
         return torch.cat([self.iou_token.weight, self.mask_tokens.weight])
@@ -224,8 +226,11 @@ class SamModel(TypedModelBase):
         self.shared_image_embedding = nn.Module()
         self.shared_image_embedding.register_buffer("positional_embedding", torch.randn(2, 128))
         self.prompt_encoder = Prompts()
-        self.mask_decoder = MaskDecoder(config._attn_implementation)
+        self.mask_decoder = self._make_decoder(config)
         self.post_init()
+
+    def _make_decoder(self, config):
+        return MaskDecoder(config._attn_implementation)
 
     def set_attn_implementation(self, attn_implementation, allow_all_kernels=False):
         super().set_attn_implementation(attn_implementation, allow_all_kernels=allow_all_kernels)
@@ -238,13 +243,19 @@ class SamModel(TypedModelBase):
         return self.embeddings.projection
 
     def get_image_embeddings(self, pixel_values):
+        return self._encode_image(pixel_values)[0]
+
+    def _encode_image(self, pixel_values, capture=()):
         if pixel_values.shape[1:] != (3, self.size, self.size):
             raise ValueError("Expected square RGB input at the configured resolution")
         x = self.embeddings.projection(pixel_values).movedim(1, -1) + self.embeddings.position_embeddings
-        for layer in self.encoder.layers:
+        intermediate = []
+        for i, layer in enumerate(self.encoder.layers):
             x = layer(x)
+            if i in capture:
+                intermediate.append(x)
         x = self.neck.layer_norm1(self.neck.conv1(x.movedim(-1, 1)))
-        return self.neck.layer_norm2(self.neck.conv2(x))
+        return self.neck.layer_norm2(self.neck.conv2(x)), intermediate
 
     def _embed_coords(self, coords):
         matrix = self.shared_image_embedding.positional_embedding
@@ -271,6 +282,9 @@ class SamModel(TypedModelBase):
             raise ValueError("Provide either pixel_values or image_embeddings")
         if image_embeddings is None:
             image_embeddings = self.get_image_embeddings(pixel_values)
+        return self._segment(image_embeddings, input_points, input_labels, input_boxes, input_masks, multimask_output)
+
+    def _segment(self, image_embeddings, input_points, input_labels, input_boxes, input_masks, multi, **options):
         matrix = self.shared_image_embedding.positional_embedding
         side = self.size // 16
         grid = torch.ones((side, side), device=matrix.device, dtype=matrix.dtype)
@@ -284,7 +298,7 @@ class SamModel(TypedModelBase):
             b, self.size, image_embeddings.dtype, input_points, input_labels, input_boxes, input_masks
         )
         sparse, dense = self.prompt_encoder(self._encode, input_points, input_labels, input_boxes, input_masks)
-        return self.mask_decoder(image_embeddings + dense, pos, sparse, multimask_output)
+        return self.mask_decoder(image_embeddings + dense, pos, sparse, multi, **options)
 
 
 def validate_prompts(b, size, dtype, input_points, input_labels, input_boxes, input_masks):
@@ -304,3 +318,72 @@ def validate_prompts(b, size, dtype, input_points, input_labels, input_boxes, in
             raise ValueError("Supply one stride-4 mask per image")
         input_masks = input_masks.to(dtype)
     return input_masks
+
+
+class HQMaskDecoder(MaskDecoder):
+    def __init__(self, config):
+        super().__init__(config._attn_implementation)
+        self.hq_token = nn.Embedding(1, 256)
+        self.hq_mask_mlp = MaskHead(32)
+        self.compress_vit_conv1 = nn.ConvTranspose2d(config.vision_config["hidden_size"], 256, 2, 2)
+        self.compress_vit_norm = ChannelNorm(256, eps=1e-6)
+        self.compress_vit_conv2 = nn.ConvTranspose2d(256, 32, 2, 2)
+        self.encoder_conv1 = nn.ConvTranspose2d(256, 64, 2, 2)
+        self.encoder_norm = ChannelNorm(64, eps=1e-6)
+        self.encoder_conv2 = nn.ConvTranspose2d(64, 32, 2, 2)
+        self.mask_conv1 = nn.Conv2d(32, 64, 3, padding=1)
+        self.mask_norm = ChannelNorm(64, eps=1e-6)
+        self.mask_conv2 = nn.Conv2d(64, 32, 3, padding=1)
+
+    def tokens(self):
+        return torch.cat([super().tokens(), self.hq_token.weight])
+
+    def forward(self, features, pos, sparse, multi, *, early, image, hq_token_only):
+        fine = self.compress_vit_conv1(early.movedim(-1, 1))
+        fine = self.compress_vit_conv2(F.gelu(self.compress_vit_norm(fine)))
+        coarse = self.encoder_conv2(F.gelu(self.encoder_norm(self.encoder_conv1(image))))
+        # The HQ checkpoint upsamples the transposed prompt-conditioned grid
+        # before the two-way attention updates.
+        return self.decode(
+            features, pos, sparse, multi, None, upscale_source=features.transpose(-2, -1),
+            detail=fine + coarse, hq_token_only=hq_token_only,
+        )
+
+    def predict(self, t, x, b, n, h, w, multi, *, detail, hq_token_only):
+        out = super().predict(t, x, b, n, h, w, multi)
+        refined = self.mask_conv2(F.gelu(self.mask_norm(self.mask_conv1(x)))) + detail.repeat_interleave(n, 0)
+        weights = self.hq_mask_mlp(t[:, 5:6])
+        residual = (weights @ refined.flatten(2)).reshape(b, n, 1, h * 4, w * 4)
+        scores, order = out.iou_scores.sort(dim=-1, descending=True)
+        masks = out.pred_masks.gather(2, order[..., None, None].expand_as(out.pred_masks))
+        return SamOutput(iou_scores=scores, pred_masks=residual if hq_token_only else masks + residual)
+
+
+class SamHQModel(SamModel):
+    config_class = SamHQConfig
+
+    def _make_decoder(self, config):
+        return HQMaskDecoder(config)
+
+    def get_image_embeddings(self, pixel_values):
+        return self._encode_image(pixel_values, self.config.vision_config["global_attn_indexes"])
+
+    @can_return_tuple
+    def forward(
+        self, pixel_values=None, input_points=None, input_labels=None, input_boxes=None, input_masks=None,
+        image_embeddings=None, multimask_output=True, hq_token_only=False, intermediate_embeddings=None, **kwargs,
+    ):
+        if pixel_values is not None:
+            if image_embeddings is not None or intermediate_embeddings is not None:
+                raise ValueError("Supply pixels or cached HQ features")
+            image_embeddings, intermediate_embeddings = self.get_image_embeddings(pixel_values)
+        if image_embeddings is None or not intermediate_embeddings:
+            raise ValueError("SAM HQ needs both image and intermediate embeddings")
+        side = self.size // 16
+        shape = (image_embeddings.shape[0], side, side, self.config.vision_config["hidden_size"])
+        if intermediate_embeddings[0].shape != shape:
+            raise ValueError(f"Expected a first global feature grid shaped {shape}")
+        return self._segment(
+            image_embeddings, input_points, input_labels, input_boxes, input_masks, multimask_output,
+            early=intermediate_embeddings[0], image=image_embeddings, hq_token_only=hq_token_only,
+        )

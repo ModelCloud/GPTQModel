@@ -25,3 +25,12 @@ class SamQModel(ViTQModel):
         "post_attn_layernorm:!": (),
         "mlp": ("up:2", "down:3"),
     }]
+
+
+class SamHQQModel(SamQModel):
+    loader = LocalModelLoader(
+        config_class="gptqmodel.models.ports.sam.configuration.SamHQConfig",
+        model_class="gptqmodel.models.ports.sam.modeling.SamHQModel",
+        processor_class="gptqmodel.models.ports.sam.processing.SamProcessor",
+        checkpoint_key_for_load=checkpoint_key,
+    )

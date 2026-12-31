@@ -64,3 +64,28 @@ def test_native_and_triton_match_packed_codes(monkeypatch, bits):
 
     result = dequant(torch.float32, layer.qweight, layer.scales, layer.qzeros, layer.g_idx, bits, 32, (1 << bits) - 1)
     torch.testing.assert_close(result, expected, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("bits", [4, 8])
+@pytest.mark.parametrize("sym", [True, False])
+def test_marlin_checkpoint_tiles_without_triton(monkeypatch, bits, sym):
+    from types import SimpleNamespace
+
+    from gptqmodel.nn_modules.qlinear import marlin
+
+    monkeypatch.setattr(marlin, "triton_dequant", None)
+    codes = torch.randint(1 << bits, (128, 320), device="cuda")
+    zeros = torch.randint(1 << bits, (4, 320), device="cuda")
+    groups = torch.arange(128, device="cuda", dtype=torch.int32) % 4
+    scales = torch.rand(4, 320, device="cuda")
+    layer = SimpleNamespace(
+        bits=bits, sym=sym, pack_dtype_bits=32, scales=scales,
+        qweight=pack_cols(codes.t().contiguous(), bits, pack_dtype=torch.int32).t().contiguous(),
+        qzeros=None if sym else pack_cols(zeros, bits, pack_dtype=torch.int32),
+    )
+    expected = (codes - ((1 << (bits - 1)) if sym else zeros[groups])) * scales[groups]
+    for columns in (None, (64, 192), (192, 320)):
+        actual = marlin.MarlinLinear._decode_checkpoint_weight(layer, groups, columns)
+        reference = expected if columns is None else expected[:, slice(*columns)]
+        assert actual.is_contiguous()
+        torch.testing.assert_close(actual, reference, rtol=0, atol=0)

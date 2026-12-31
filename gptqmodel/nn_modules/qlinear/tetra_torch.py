@@ -20,6 +20,11 @@ from ...quantization.tetra_codec import (
     tetra_tables,
 )
 from ...utils.backend import BACKEND
+from ...utils.hadamard_numerics import (
+    hadamard_autograd,
+    hadamard_functional,
+    row_scales,
+)
 from . import WeightOnlyQuantLinear
 from ._checkpoint_layout import tetra_tensor_rules
 from ._compile_support import COMPILE_LEVEL
@@ -38,22 +43,23 @@ def _wht(x: torch.Tensor, *, inplace: bool = False) -> torch.Tensor:
     n = x.shape[-1]
     if n == 1:
         return x / math.sqrt(n)
-    # Autograd and Dynamo's tracing rules both need the functional graph.
-    if (torch.is_grad_enabled() and x.requires_grad) or torch.compiler.is_compiling():
-        width = 1
-        while width < n:
-            x = x.reshape(*x.shape[:-1], n // (2 * width), 2, width)
-            left = x[..., 0, :]
-            right = x[..., 1, :]
-            x = torch.stack((left + right, left - right), dim=-2)
-            x = x.reshape(*x.shape[:-3], n)
-            width *= 2
-        return x / math.sqrt(n)
+    if torch.is_grad_enabled() and x.requires_grad:
+        return hadamard_autograd(x, n, True)
+    if torch.compiler.is_compiling():
+        return hadamard_functional(x, n, True)
     source = x if x.is_contiguous() else x.contiguous()
     shape = source.shape
-    current = source
+    flat = source.reshape(-1, n)
+    pre, post = row_scales(flat, n)
+    pre = pre.reshape(shape[:-1])
+    post = post.reshape(shape[:-1])
+    if inplace:
+        source.mul_(pre.unsqueeze(-1))
+        current = source
+    else:
+        current = source * pre.unsqueeze(-1)
     result = torch.empty_like(source)
-    spare = source if inplace else torch.empty_like(source)
+    spare = current
     width = 1
     while width < n:
         src = current.view(*shape[:-1], n // (2 * width), 2, width)
@@ -63,7 +69,9 @@ def _wht(x: torch.Tensor, *, inplace: bool = False) -> torch.Tensor:
         current = result
         result, spare = spare, result
         width *= 2
-    return current.div_(math.sqrt(n))
+    current.div_(math.sqrt(n))
+    current.mul_(post.unsqueeze(-1))
+    return current
 
 
 class TetraLinear(WeightOnlyQuantLinear):
@@ -718,15 +726,25 @@ class TetraLinear(WeightOnlyQuantLinear):
                 if tile_rows >= self.out_features:
                     out = torch.nn.functional.linear(x_main, self._decode_weights())
                 else:
-                    tiles = []
+                    out = torch.empty(
+                        (*x_rot.shape[:-1], self.out_features),
+                        dtype=torch.float32,
+                        device=x.device,
+                    )
+                    flat_x = x_rot.reshape(-1, self.in_features)[
+                        :, : self.nblocks * DIM
+                    ]
+                    flat_out = out.reshape(-1, self.out_features)
                     for start in range(0, self.out_features, tile_rows):
                         end = min(start + tile_rows, self.out_features)
                         weight = self._decode_rows(start, end)
-                        tiles.append(torch.nn.functional.linear(x_main, weight))
+                        flat_out[:, start:end].addmm_(
+                            flat_x, weight.t(), beta=0.0, alpha=1.0
+                        )
                         del weight
-                    out = torch.cat(tiles, dim=-1)
-                    del tiles
             else:
+                flat_x = None
+                flat_out = None
                 out = torch.zeros(
                     (*x_rot.shape[:-1], self.out_features),
                     dtype=torch.float32,
@@ -741,6 +759,8 @@ class TetraLinear(WeightOnlyQuantLinear):
             # Release the rotated activation and its view before the final
             # dtype cast allocates the public output.
             x_main = None
+            flat_x = None
+            flat_out = None
             x_rot = None
         if self.adapter is not None:
             out = self.adapter.apply(x=x, out=out)

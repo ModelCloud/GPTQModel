@@ -73,20 +73,44 @@ def _validate_positive_int(value, name: str) -> int:
 
 def _validate_threshold(value) -> float:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
-        raise ValueError(
-            f"SpQR outlier_relative_threshold must be a non-negative number or inf, got {value!r}."
-        )
+        raise ValueError(f"SpQR outlier_relative_threshold must be a non-negative number or inf, got {value!r}.")
     value = float(value)
     if math.isnan(value) or value < 0.0:
-        raise ValueError(
-            f"SpQR outlier_relative_threshold must be non-negative and not NaN, got {value!r}."
-        )
+        raise ValueError(f"SpQR outlier_relative_threshold must be non-negative and not NaN, got {value!r}.")
     return value
 
 
-def _fit_first_level(
-    values: torch.Tensor, valid: Optional[torch.Tensor] = None
-) -> tuple[torch.Tensor, torch.Tensor]:
+def _column_variance(work: torch.Tensor) -> torch.Tensor:
+    """Column variance with a bounded workspace.
+
+    ``torch.var(dim=0)`` over a full projection allocates several full-size
+    temporaries internally on CUDA.  Reducing independent column chunks keeps
+    the per-column reduction order and bounds the transient to a small slice.
+    """
+
+    columns = int(work.shape[1])
+    variance = torch.empty((columns,), dtype=torch.float32, device=work.device)
+    chunk_columns = 128
+    for start in range(0, columns, chunk_columns):
+        stop = min(start + chunk_columns, columns)
+        variance[start:stop] = work[:, start:stop].var(dim=0, correction=0)
+    return variance
+
+
+def _all_finite(tensor: torch.Tensor) -> bool:
+    """Finite check over bounded row chunks to avoid a full-size bool buffer."""
+
+    if tensor.ndim <= 1 or tensor.numel() == 0:
+        return bool(torch.isfinite(tensor).all())
+    rows_per_chunk = max(1, (1 << 20) // max(1, int(tensor.shape[-1])))
+    for start in range(0, int(tensor.shape[0]), rows_per_chunk):
+        stop = min(start + rows_per_chunk, int(tensor.shape[0]))
+        if not bool(torch.isfinite(tensor[start:stop]).all()):
+            return False
+    return True
+
+
+def _fit_first_level(values: torch.Tensor, valid: Optional[torch.Tensor] = None) -> tuple[torch.Tensor, torch.Tensor]:
     """Fit one asymmetric 3-bit affine grid per row.
 
     Rows whose span fits within the relative precision of the stored FP16
@@ -119,9 +143,7 @@ def _fit_first_level(
     return scale.to(torch.float32), zero.to(torch.float32)
 
 
-def _encode_affine(
-    values: torch.Tensor, scale: torch.Tensor, zero: torch.Tensor
-) -> tuple[torch.Tensor, torch.Tensor]:
+def _encode_affine(values: torch.Tensor, scale: torch.Tensor, zero: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
     codes = torch.round(values / scale + zero).clamp_(0, SPQR_MAX_CODE)
     decoded = scale * (codes - zero)
     return codes, decoded
@@ -133,9 +155,7 @@ def _first_level_errors(
     zero: torch.Tensor,
     inv_diag: torch.Tensor,
 ) -> torch.Tensor:
-    codes, decoded = _encode_affine(
-        values, scale.unsqueeze(1), zero.unsqueeze(1)
-    )
+    codes, decoded = _encode_affine(values, scale.unsqueeze(1), zero.unsqueeze(1))
     del codes
     error = (values - decoded) / inv_diag
     return error.square().sum(dim=1)
@@ -161,9 +181,7 @@ def _loo_outlier_mask(
             keep = all_columns != dropped
             subset = group_values[:, keep]
             sub_scale, sub_zero = _fit_first_level(subset)
-            sub_error = _first_level_errors(
-                subset, sub_scale, sub_zero, inv_diag[keep]
-            )
+            sub_error = _first_level_errors(subset, sub_scale, sub_zero, inv_diag[keep])
             leave_one_out[:, dropped] = sub_error
     improvement = baseline.unsqueeze(1) - leave_one_out
     return improvement > threshold
@@ -245,7 +263,7 @@ def fit_spqr_weight(
         raise ValueError("SpQR weight must be floating point.")
     if weight.numel() == 0:
         raise ValueError("SpQR weight must be non-empty.")
-    if not bool(torch.isfinite(weight).all()):
+    if not _all_finite(weight):
         raise ValueError("SpQR weight must contain only finite values.")
     bits = _validate_positive_int(bits, "bits")
     if bits != SPQR_BITS:
@@ -256,9 +274,7 @@ def fit_spqr_weight(
     if not isinstance(simplified_outliers, bool):
         raise TypeError("SpQR simplified_outliers must be a bool.")
     if layout_version != SPQR_LAYOUT_VERSION:
-        raise ValueError(
-            f"SpQR layout_version must be {SPQR_LAYOUT_VERSION!r}, got {layout_version!r}."
-        )
+        raise ValueError(f"SpQR layout_version must be {SPQR_LAYOUT_VERSION!r}, got {layout_version!r}.")
     if isinstance(damp_percent, bool) or not isinstance(damp_percent, (int, float)):
         raise ValueError("SpQR damp_percent must be numeric.")
     if damp_percent < 0.0 or not math.isfinite(float(damp_percent)):
@@ -284,7 +300,7 @@ def fit_spqr_weight(
                 f"SpQR hessian must have shape {(in_features, in_features)}, "
                 f"got {tuple(hessian.shape) if isinstance(hessian, torch.Tensor) else type(hessian)}."
             )
-        if not bool(torch.isfinite(hessian).all()):
+        if not _all_finite(hessian):
             raise ValueError("SpQR hessian must contain only finite values.")
         hessian_work = hessian.detach().to(device=device, dtype=torch.float32, copy=True)
         diag = hessian_work.diagonal()
@@ -299,7 +315,7 @@ def fit_spqr_weight(
                 damp_auto_increment=float(damp_auto_increment),
                 name="spqr",
             )
-            if factor is not None and bool(torch.isfinite(factor).all()):
+            if factor is not None and _all_finite(factor):
                 hessian_factor = factor
                 damp_used = float(used)
             else:
@@ -321,7 +337,7 @@ def fit_spqr_weight(
         tau = float("inf")
         use_outliers = False
     else:
-        variance = work.var(dim=0, correction=0)
+        variance = _column_variance(work)
         scale_factor = (variance / inverse_diag.square()).mean()
         if not bool(torch.isfinite(scale_factor)) or float(scale_factor) <= 0.0:
             # Identical or single-row weights have zero cross-row variance.
@@ -331,14 +347,16 @@ def fit_spqr_weight(
         tau = float(threshold * float(scale_factor.item())) if bool(torch.isfinite(scale_factor)) else 0.0
         use_outliers = True
 
-    q_codes = torch.zeros((out_features, in_features), dtype=torch.int64, device=device)
-    s_codes = torch.zeros((out_features, groups), dtype=torch.int64, device=device)
-    z_codes = torch.zeros((out_features, groups), dtype=torch.int64, device=device)
+    # Codes are bounded to 0..7; one byte per code keeps the solver's dense
+    # code buffers an order of magnitude smaller than int64 storage.
+    q_codes = torch.zeros((out_features, in_features), dtype=torch.uint8, device=device)
+    s_codes = torch.zeros((out_features, groups), dtype=torch.uint8, device=device)
+    z_codes = torch.zeros((out_features, groups), dtype=torch.uint8, device=device)
     ss = torch.ones((row_groups, groups), dtype=torch.float16, device=device)
     zs = torch.zeros_like(ss)
     sz = torch.ones_like(ss)
     zz = torch.zeros_like(ss)
-    decoded_weight = torch.empty((out_features, in_features), dtype=torch.float32, device=device)
+    decoded_cpu = torch.empty((out_features, in_features), dtype=source_dtype, device=device)
 
     outlier_rows: list[torch.Tensor] = []
     outlier_cols: list[torch.Tensor] = []
@@ -357,11 +375,11 @@ def fit_spqr_weight(
         valid = ~candidate if bool(candidate.any()) else None
         scale, zero = _fit_first_level(group_values, valid)
         informative = ((group_values != 0) & ~candidate).any(dim=1)
-        ss[:, group_index], zs[:, group_index], s_codes[:, group_index], s_hat = (
-            _fit_second_level(scale, row_group_size, informative=informative)
+        ss[:, group_index], zs[:, group_index], s_codes[:, group_index], s_hat = _fit_second_level(
+            scale, row_group_size, informative=informative
         )
-        sz[:, group_index], zz[:, group_index], z_codes[:, group_index], z_hat = (
-            _fit_second_level(zero, row_group_size, exact_zero=True)
+        sz[:, group_index], zz[:, group_index], z_codes[:, group_index], z_hat = _fit_second_level(
+            zero, row_group_size, exact_zero=True
         )
         if bool((s_hat <= 0).any()):
             raise ValueError("SpQR second-level grid underflowed a first-level scale.")
@@ -379,18 +397,14 @@ def fit_spqr_weight(
                     stored_outliers = values[is_outlier].to(torch.float16)
                     if not bool(torch.isfinite(stored_outliers).all()):
                         raise ValueError("SpQR sparse outlier values overflow FP16.")
-                    if bool(
-                        ((values[is_outlier] != 0) & (stored_outliers == 0)).any()
-                    ):
+                    if bool(((values[is_outlier] != 0) & (stored_outliers == 0)).any()):
                         raise ValueError("SpQR sparse outlier values underflow FP16.")
                     rounded_outliers = torch.zeros_like(values)
                     rounded_outliers[is_outlier] = stored_outliers.to(dtype=torch.float32)
                     code = torch.where(is_outlier, torch.zeros_like(code), code)
                     decoded = torch.where(is_outlier, rounded_outliers, decoded)
                     error = (values - decoded) / inverse_diag[column]
-                    outlier_rows.append(
-                        torch.nonzero(is_outlier, as_tuple=False).flatten().to(torch.int32)
-                    )
+                    outlier_rows.append(torch.nonzero(is_outlier, as_tuple=False).flatten().to(torch.int32))
                     outlier_cols.append(
                         torch.full(
                             (int(is_outlier.sum().item()),),
@@ -401,40 +415,44 @@ def fit_spqr_weight(
                     )
                     outlier_vals.append(stored_outliers)
             q_codes[:, column] = code
-            decoded_weight[:, column] = decoded
+            decoded_cpu[:, column] = decoded
             group_errors[:, offset] = error
             if hessian_factor is not None and offset + 1 < width:
                 next_stop = stop
                 if column + 1 < next_stop:
-                    work[:, column + 1 : next_stop] -= (
-                        error.unsqueeze(1) * hessian_factor[column, column + 1 : next_stop].unsqueeze(0)
-                    )
+                    work[:, column + 1 : next_stop] -= error.unsqueeze(1) * hessian_factor[
+                        column, column + 1 : next_stop
+                    ].unsqueeze(0)
         if hessian_factor is not None and stop < in_features:
             # In-place addmm uses the FP32 operands even under ambient autocast.
             work[:, stop:].addmm_(group_errors, hessian_factor[start:stop, stop:], alpha=-1)
         del group_errors, group_values, scale, zero, s_hat, z_hat
 
-    if not bool(torch.isfinite(decoded_weight).all()):
-        raise ValueError("SpQR quantization produced non-finite decoded weights.")
-
     # Convert sparse entries to FP16 and sort deterministically by (row, column).
     if outlier_rows:
         rows_flat = torch.cat(outlier_rows, dim=0)
+        outlier_rows.clear()
         cols_flat = torch.cat(outlier_cols, dim=0)
+        outlier_cols.clear()
         vals16 = torch.cat(outlier_vals, dim=0)
+        outlier_vals.clear()
+        del outlier_rows, outlier_cols, outlier_vals
         if not bool(torch.isfinite(vals16).all()):
             raise ValueError("SpQR sparse outlier values overflow FP16.")
-        order_key = rows_flat.to(torch.int64) * in_features + cols_flat.to(torch.int64)
-        order = torch.argsort(order_key, stable=True)
+        # Entries were appended in ascending column order and each column's
+        # nonzero rows are ascending, so a stable sort by row alone yields the
+        # same (row, column) order without a composite int64 key.
+        order = torch.argsort(rows_flat, stable=True)
         rows_flat = rows_flat[order].to(torch.int32)
         cols_flat = cols_flat[order].to(torch.int32)
         vals16 = vals16[order]
+        del order
         counts = torch.bincount(rows_flat.to(torch.int64), minlength=out_features)
         csr_rows = torch.zeros((out_features + 1,), dtype=torch.int32, device=device)
         csr_rows[1:] = torch.cumsum(counts, dim=0).to(torch.int32)
         csr_cols = cols_flat
         csr_vals = vals16
-        del rows_flat, cols_flat, order_key, order, counts
+        del rows_flat, cols_flat, counts
     else:
         csr_rows = torch.zeros((out_features + 1,), dtype=torch.int32, device=device)
         csr_cols = torch.empty((0,), dtype=torch.int32, device=device)
@@ -442,21 +460,22 @@ def fit_spqr_weight(
 
     qweight = pack_codes(q_codes, bits=bits)
     group_codes = pack_group_codes(s_codes, z_codes)
+    del q_codes, s_codes, z_codes
     nnz = int(csr_cols.numel())
-    decoded_cpu = decoded_weight.to(source_dtype)
-    if not bool(torch.isfinite(decoded_cpu).all()):
-        raise ValueError(
-            f"SpQR decoded weights overflow the source dtype {source_dtype}."
-        )
+    if not _all_finite(decoded_cpu):
+        if source_dtype == torch.float32:
+            raise ValueError("SpQR quantization produced non-finite decoded weights.")
+        raise ValueError(f"SpQR decoded weights overflow the source dtype {source_dtype}.")
     mse_sum = torch.zeros((), dtype=torch.float64, device=device)
-    chunk_rows = max(1, (1 << 20) // max(1, in_features))
+    chunk_rows = max(1, (1 << 18) // max(1, in_features))
     for row_start in range(0, out_features, chunk_rows):
         row_stop = min(row_start + chunk_rows, out_features)
-        delta = (
-            decoded_cpu[row_start:row_stop].to(torch.float64)
-            - weight.detach()[row_start:row_stop].to(torch.float64)
-        )
-        mse_sum += delta.square().sum()
+        source_rows = weight.detach()[row_start:row_stop].to(torch.float64)
+        decoded_rows = decoded_cpu[row_start:row_stop].to(torch.float64)
+        decoded_rows.sub_(source_rows)
+        decoded_rows.square_()
+        mse_sum += decoded_rows.sum()
+        del source_rows, decoded_rows
     mse = float(mse_sum.item()) / float(out_features * in_features)
     payload_bytes = spqr_payload_bytes(
         out_features,

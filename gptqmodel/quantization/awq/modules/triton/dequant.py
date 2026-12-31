@@ -26,6 +26,20 @@ from gptqmodel.utils.triton_jit import jit as triton_jit
 
 
 @triton_jit
+def _awq_shifts(rows: tl.constexpr, cols: tl.constexpr):
+    # Reverse the AWQ lane permutation [0, 4, 1, 5, 2, 6, 3, 7].
+    order = ((tl.arange(0, 2) * 4)[None, :] + tl.arange(0, 4)[:, None]).reshape(8)
+    return tl.reshape(tl.broadcast_to((order * 4)[None, :], (rows * (cols // 8), 8)), (rows, cols))
+
+
+@triton_jit
+def _awq_lanes(words):
+    words = tl.interleave(words, words)
+    words = tl.interleave(words, words)
+    return tl.interleave(words, words)
+
+
+@triton_jit
 def awq_dequantize_kernel(
     qweight_ptr,
     scales_ptr,
@@ -63,14 +77,8 @@ def awq_dequantize_kernel(
     result_masks = result_masks_y[:, None] & result_masks_x[None, :]
 
     iweights = tl.load(qweight_ptr + offsets, masks)
-    iweights = tl.interleave(iweights, iweights)
-    iweights = tl.interleave(iweights, iweights)
-    iweights = tl.interleave(iweights, iweights)
-
-    reverse_order_tensor = ((tl.arange(0, 2) * 4)[None, :] + tl.arange(0, 4)[:, None]).reshape(8)
-    shifts = reverse_order_tensor * 4
-    shifts = tl.broadcast_to(shifts[None, :], (BLOCK_SIZE_Y * BLOCK_SIZE_X, 8))
-    shifts = tl.reshape(shifts, (BLOCK_SIZE_Y, BLOCK_SIZE_X * 8))
+    iweights = _awq_lanes(iweights)
+    shifts = _awq_shifts(BLOCK_SIZE_Y, BLOCK_SIZE_X * 8)
     iweights = (iweights >> shifts) & 0xF
 
     zero_offsets_y = pid_y * BLOCK_SIZE_Y // group_size + tl.arange(0, 1)
@@ -80,9 +88,7 @@ def awq_dequantize_kernel(
     zero_masks = zero_masks_y[:, None] & masks_x[None, :]
 
     zeros = tl.load(zeros_ptr + zero_offsets, zero_masks)
-    zeros = tl.interleave(zeros, zeros)
-    zeros = tl.interleave(zeros, zeros)
-    zeros = tl.interleave(zeros, zeros)
+    zeros = _awq_lanes(zeros)
     zeros = tl.broadcast_to(zeros, (BLOCK_SIZE_Y, BLOCK_SIZE_X * 8))
     zeros = (zeros >> shifts) & 0xF
 

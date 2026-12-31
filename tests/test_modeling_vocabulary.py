@@ -123,6 +123,45 @@ setattr(self, "num_kv_heads", 1)
     ]
 
 
+def test_cache_kv_head_vocabulary():
+    runtime = Path(__file__).resolve().parents[1] / "gptqmodel/models/ports/runtime"
+    for filename in ("cache.py", "generation_mixin.py", "distributed_parallel.py", "paged_attention_cache.py"):
+        source = (runtime / filename).read_text(encoding="utf-8")
+        assert not re.search(r"\b(?:layer_)?num_heads?\b", source), filename
+
+    # Config attributes and wire keys keep their published spellings.
+    legacy = {"num_attention_heads", "num_key_value_heads", "num_kv_heads", "find_num_key_value_heads"}
+    for filename in ("paged_attention_cache.py", "configuration.py", "continuous_batching/utils.py",
+                     "continuous_batching/__init__.py"):
+        source = (runtime / filename).read_text(encoding="utf-8")
+        for node in ast.walk(ast.parse(source)):
+            if isinstance(node, ast.Name):
+                name = node.id
+            elif isinstance(node, (ast.arg, ast.keyword)):
+                name = node.arg
+            elif isinstance(node, (ast.FunctionDef, ast.alias)):
+                name = node.name
+            else:
+                continue
+            assert name not in legacy, (filename, node.lineno, name)
+
+
+def test_runtime_head_count_locals():
+    root = Path(__file__).resolve().parents[1]
+    runtime = root / "gptqmodel/models/ports/runtime"
+    legacy = {"n_rep", "n_head", "n_kv_head", "num_heads", "num_kv_heads", "num_key_heads", "num_value_heads",
+              "num_attention_heads", "num_key_value_heads"}
+    violations = []
+    # Attribute reads and constructor keywords can reference published config fields.
+    for path in (*runtime.rglob("*.py"), root / "tests/test_runtime_gguf_quantizer.py"):
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if isinstance(node, (ast.Name, ast.arg)):
+                name = node.id if isinstance(node, ast.Name) else node.arg
+                if name in legacy:
+                    violations.append((path.name, node.lineno, name))
+    assert not violations
+
+
 def test_kv_vocabulary():
     root = Path(__file__).resolve().parents[1]
     # Match entire identifiers, including quoted dict keys and dynamic attribute names.

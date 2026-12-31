@@ -176,6 +176,19 @@ _QUANTIZED_TENSOR_SUFFIXES = (
     "owq_zeros",
     "owq_weak_weight",
     "owq_weak_indices",
+    "mixllm_w4_codes",
+    "mixllm_w4_scales",
+    "mixllm_w4_zeros",
+    "mixllm_w8_codes",
+    "mixllm_w8_scales",
+    "mixllm_w4_indices",
+    "mixllm_w8_indices",
+    "quik_qweight",
+    "quik_scales",
+    "quik_kept_weight",
+    "quik_perm",
+    "quik_inv_perm",
+    "quik_rows_sum",
     "squeezellm_qweight",
     "squeezellm_codebook",
     "squeezellm_rows",
@@ -190,6 +203,10 @@ _QUANTIZED_TENSOR_SUFFIXES = (
     "spqr_rows",
     "spqr_cols",
     "spqr_vals",
+    "slim_codes",
+    "slim_bits",
+    "slim_scales",
+    "slim_zeros",
     "recast_codes",
     "recast_scales",
     "recast_zeros",
@@ -199,6 +216,18 @@ _QUANTIZED_TENSOR_SUFFIXES = (
     "aq_inverse",
     "aq_shift",
     "aq_bias",
+    "fq_codes",
+    "fq_scales",
+    "fq_left",
+    "fq_right",
+    "fq_diag",
+    "fq_act_clip",
+    "dq_codes",
+    "dq_delta",
+    "dq_zero",
+    "dq_smooth_scale",
+    "dq_perm",
+    "dq_rotations",
     "rptq_codes",
     "rptq_scales",
     "rptq_zeros",
@@ -3032,6 +3061,16 @@ def ModelWriter(cls):
                 cdquant_bits=str(quantize_config.bits),
                 cdquant_group_size=str(quantize_config.group_size),
             )
+        elif quant_method == METHOD.MIXLLM:
+            metadata_dict.update(
+                quant_method=METHOD.MIXLLM.value,
+                checkpoint_format=FORMAT.MIXLLM.value,
+                layout_version=quantize_config.layout_version,
+                mixllm_bits=str(quantize_config.bits),
+                mixllm_high_bits=str(quantize_config.high_bits),
+                mixllm_high_percent=str(quantize_config.high_percent),
+                mixllm_group_size=str(quantize_config.group_size),
+            )
         elif quant_method == METHOD.OWQ:
             metadata_dict.update(
                 quant_method=METHOD.OWQ.value,
@@ -3043,6 +3082,19 @@ def ModelWriter(cls):
                     if quantize_config.weak_columns is None
                     else str(quantize_config.weak_columns)
                 ),
+            )
+        elif quant_method == METHOD.QUIK:
+            metadata_dict.update(
+                quant_method=METHOD.QUIK.value,
+                checkpoint_format=FORMAT.QUIK.value,
+                layout_version=quantize_config.layout_version,
+                quik_bits=str(quantize_config.bits),
+                quik_kept_columns=(
+                    "auto"
+                    if quantize_config.kept_columns is None
+                    else str(quantize_config.kept_columns)
+                ),
+                quik_activation_bits=str(quantize_config.activation_bits),
             )
         elif quant_method == METHOD.RPTQ:
             metadata_dict.update(
@@ -3102,6 +3154,34 @@ def ModelWriter(cls):
                 affinequant_group_size=str(quantize_config.group_size),
                 affinequant_sym=str(bool(quantize_config.sym)).lower(),
             )
+        elif quant_method == METHOD.DUQUANT:
+            metadata_dict.update(
+                quant_method=METHOD.DUQUANT.value,
+                checkpoint_format=FORMAT.DUQUANT.value,
+                layout_version=quantize_config.layout_version,
+                duquant_bits=str(quantize_config.bits),
+                duquant_group_size=str(quantize_config.group_size),
+                duquant_activation_bits=str(quantize_config.activation_bits),
+                duquant_block_size=str(quantize_config.block_size),
+                duquant_max_rotation_steps=str(quantize_config.max_rotation_steps),
+                duquant_permutation_rounds=str(quantize_config.permutation_rounds),
+                duquant_alpha=str(quantize_config.alpha),
+                duquant_clip_ratio_activation=str(quantize_config.clip_ratio_activation),
+                duquant_clip_ratio_weight=str(quantize_config.clip_ratio_weight),
+                duquant_rotation_seed=str(quantize_config.rotation_seed),
+                duquant_shared_rotation=str(bool(quantize_config.shared_rotation)).lower(),
+                duquant_smoothing=str(bool(quantize_config.smoothing)).lower(),
+            )
+        elif quant_method == METHOD.FLATQUANT:
+            metadata_dict.update(
+                quant_method=METHOD.FLATQUANT.value,
+                checkpoint_format=FORMAT.FLATQUANT.value,
+                layout_version=quantize_config.layout_version,
+                flatquant_bits=str(quantize_config.bits),
+                flatquant_act_bits=str(quantize_config.a_bits),
+                flatquant_group_size=str(quantize_config.group_size),
+                flatquant_sym=str(bool(quantize_config.sym)).lower(),
+            )
         elif quant_method == METHOD.GPTVQ:
             metadata_dict.update(
                 quant_method=METHOD.GPTVQ.value,
@@ -3141,6 +3221,20 @@ def ModelWriter(cls):
                 spqr_simplified_outliers=str(
                     bool(quantize_config.simplified_outliers)
                 ).lower(),
+            )
+        elif quant_method == METHOD.SLIM_LLM:
+            metadata_dict.update(
+                quant_method=METHOD.SLIM_LLM.value,
+                checkpoint_format=FORMAT.SLIM_LLM.value,
+                layout_version=quantize_config.layout_version,
+                slim_llm_bits=str(quantize_config.bits),
+                slim_llm_group_size=str(quantize_config.group_size),
+                slim_llm_use_sba=str(bool(quantize_config.use_sba)).lower(),
+                slim_llm_use_sqc=str(bool(quantize_config.use_sqc)).lower(),
+                slim_llm_salience_weight=str(quantize_config.salience_weight),
+                slim_llm_tau_radius=str(quantize_config.tau_radius),
+                slim_llm_tau_steps=str(quantize_config.tau_steps),
+                slim_llm_sba_tokens=str(quantize_config.sba_tokens),
             )
         elif quant_method == METHOD.FTQ:
             metadata_dict.update(quant_method=METHOD.FTQ.value, ftq_version="1", ftq_bits=str(quantize_config.bits))

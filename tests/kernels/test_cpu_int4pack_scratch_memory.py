@@ -29,7 +29,9 @@ import torch
 from torch.profiler import ProfilerActivity, profile
 
 from gptqmodel.models._const import DEVICE
+from gptqmodel.nn_modules.qlinear import PackableQuantLinear
 from gptqmodel.nn_modules.qlinear._cpu_int4pack_layout import (
+    bounded_checkpoint_gptq_weight,
     int4pack_decode_dtype,
     int4pack_to_codes,
 )
@@ -722,3 +724,144 @@ def test_minimum_width_boundary_forward(cls, in_features, out_features, group_si
     assert out.shape == (4, out_features)
     assert out.dtype == torch.bfloat16
     assert torch.isfinite(out).all()
+
+
+@pytest.mark.parametrize("cls", [FUSED_GPTQ, ATEN_GPTQ, AVX_GPTQ], ids=_class_id)
+@pytest.mark.parametrize("desc_act", [False, True])
+def test_checkpoint_dense_decode_peak_and_bitwise(cls, desc_act):
+    """The untransformed grad/training decode keeps bounded row scratch."""
+
+    _require_available(cls)
+    in_features, out_features, group_size = 2048, 4096, GROUP_SIZE
+    module = _build_gptq(
+        cls,
+        in_features=in_features,
+        out_features=out_features,
+        group_size=group_size,
+        desc_act=desc_act,
+    )
+    # No forward has run yet, so ``qweight`` is still the checkpoint layout.
+    x = torch.randn(1, in_features, dtype=torch.bfloat16)
+
+    def decode():
+        return module._dense_weight_for_activation(x)
+
+    peak, actual = _profile_peak(decode)
+    # The removed full-plane decode peaked at 48.08 MiB on this shape: the
+    # unpacked code, gathered zero and scale planes and product all overlapped.
+    assert peak <= 32 * MIB, f"checkpoint decode peaked {peak / MIB:.1f} MiB"
+
+    dtype = int4pack_decode_dtype(module, x.dtype)
+    expected = PackableQuantLinear.dequantize_weight(
+        module, num_itr=1, dtype=dtype
+    )
+    assert torch.equal(actual, expected)
+
+
+@pytest.mark.parametrize("cls", [AVX_GPTQ, AVX_AWQ], ids=_class_id)
+def test_avx512_tiled_unpack_decode_peak_and_bitwise(cls):
+    """The transformed AVX512 decode unpacks one bounded tile at a time."""
+
+    _require_available(cls)
+    in_features, out_features, group_size = 2048, 4096, GROUP_SIZE
+    if cls is AVX_AWQ:
+        module = _build_awq(
+            cls,
+            in_features=in_features,
+            out_features=out_features,
+            group_size=group_size,
+        )
+    else:
+        module = _build_gptq(
+            cls,
+            in_features=in_features,
+            out_features=out_features,
+            group_size=group_size,
+        )
+    _warm_inference(module)
+    if cls is AVX_AWQ:
+        dtype = module._decode_dtype_for_activation(module._dequant_scales_dtype)
+    else:
+        dtype = int4pack_decode_dtype(module, torch.bfloat16)
+
+    def decode():
+        return module.dequantize_weight(dtype=dtype)
+
+    peak, actual = _profile_peak(decode)
+    # The removed full-plane unpack peaked at 44.02 (GPTQ FP32 output) and
+    # 27.02 (AWQ FP16 output) MiB because the unpacked codes and nibble
+    # temporaries stayed live beside the output weight.
+    budget = 40 * MIB if cls is AVX_GPTQ else 22 * MIB
+    assert peak <= budget, f"AVX512 decode peaked {peak / MIB:.1f} MiB"
+
+    if cls is AVX_AWQ:
+        expected = _old_avx512_awq_decode(module, dtype)
+    else:
+        expected = _old_avx512_gptq_decode(module, dtype)
+    assert torch.equal(actual, expected)
+
+
+def test_unpack_hf_int4_row_slice_matches_full():
+    """A tiled unpack returns exactly the requested rows of the full decode."""
+
+    out_features, in_features = 64, 32
+    generator = torch.Generator().manual_seed(97)
+    packed = torch.randint(
+        0,
+        256,
+        (out_features, in_features // 2),
+        dtype=torch.uint8,
+        generator=generator,
+    )
+    full = unpack_hf_int4(packed, out_features, in_features)
+    for start, stop in (
+        (0, in_features),
+        (0, 2),
+        (2, 4),
+        (0, 30),
+        (30, 32),
+        (16, 16),
+    ):
+        sliced = unpack_hf_int4(
+            packed,
+            out_features,
+            in_features,
+            row_start=start,
+            row_stop=stop,
+        )
+        assert torch.equal(sliced, full[:, start:stop])
+
+    for start, stop in ((-1, 2), (0, 1), (0, in_features + 1), (5, 4)):
+        with pytest.raises(ValueError):
+            unpack_hf_int4(
+                packed,
+                out_features,
+                in_features,
+                row_start=start,
+                row_stop=stop,
+            )
+
+
+@pytest.mark.parametrize("desc_act", [False, True])
+@pytest.mark.parametrize("num_itr", [1, 2])
+@pytest.mark.parametrize(
+    "dtype", [None, torch.float16, torch.bfloat16, torch.float32, torch.float64]
+)
+def test_bounded_checkpoint_gptq_weight_matches_base(desc_act, num_itr, dtype):
+    """The bounded decoder matches the base decoder bitwise for every layout."""
+
+    module = _build_gptq(
+        FUSED_GPTQ,
+        in_features=256,
+        out_features=128,
+        group_size=64,
+        desc_act=desc_act,
+    )
+    expected = PackableQuantLinear.dequantize_weight(
+        module, num_itr=num_itr, dtype=dtype
+    )
+    actual = bounded_checkpoint_gptq_weight(
+        module, num_itr=num_itr, dtype=dtype
+    )
+    assert actual is not None
+    assert torch.equal(actual, expected)

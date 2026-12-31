@@ -1,10 +1,11 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""Measure SealKV CUDA encode scratch, retention and sealing latency.
+"""Measure SealKV CUDA encode scratch, arena growth, batch transforms and latency.
 
 Run this script against a checkout before and after a memory change to compare
-peak and retained device memory, the shared encode scratch, and sealing time on
-the Qwen3-8B attention geometry.
+peak and retained device memory, the shared encode scratch, arena growth,
+batch repeat staging, and sealing/decode time on the Qwen3-8B attention
+geometry.
 """
 
 import argparse
@@ -237,6 +238,44 @@ def measure(args):
         "retained_MiB": round((after - before) / MIB, 2),
         "scratch_MiB": round(encode_scratch_bytes() / MIB, 2),
         "last_ptr_cache_MiB": round(cached_encode_tensor_bytes(layers[-1]) / MIB, 2),
+    }
+
+    # Arena growth when a decode append crosses a reserved capacity boundary.
+    layer = make_layer(1, heads, qheads, dim, args.kb, args.vb)
+    layer.lazy_initialization(probe, probe)
+    fill = torch.randn(1, heads, args.tokens, dim, device=device, dtype=torch.bfloat16)
+    fill2 = torch.randn_like(fill)
+    layer.update(fill, fill2)
+    del fill, fill2
+    layer._arena = layer._stage_arena(layer._chunks)
+    layer._arena_used = len(layer._chunks) - 2
+    extra = torch.randn(1, heads, 256, dim, device=device, dtype=torch.bfloat16)
+    grown_chunks = layer._stage(extra, extra)
+    torch.cuda.synchronize()
+    torch.cuda.empty_cache()
+    torch.cuda.reset_peak_memory_stats()
+    base = torch.cuda.memory_allocated()
+    layer._stage_arena(grown_chunks)
+    torch.cuda.synchronize()
+    result["arena_growth"] = {
+        "peak_MiB": round((torch.cuda.max_memory_allocated() - base) / MIB, 2),
+    }
+
+    # Beam batch repeat over a long packed prefill cache.
+    layer = make_layer(1, heads, qheads, dim, args.kb, args.vb)
+    layer.lazy_initialization(probe, probe)
+    fill = torch.randn(1, heads, args.tokens, dim, device=device, dtype=torch.bfloat16)
+    fill2 = torch.randn_like(fill)
+    layer.update(fill, fill2)
+    del fill, fill2
+    torch.cuda.synchronize()
+    torch.cuda.empty_cache()
+    torch.cuda.reset_peak_memory_stats()
+    base = torch.cuda.memory_allocated()
+    layer.batch_repeat_interleave(2)
+    torch.cuda.synchronize()
+    result["batch_repeat"] = {
+        "peak_MiB": round((torch.cuda.max_memory_allocated() - base) / MIB, 2),
     }
     return result
 

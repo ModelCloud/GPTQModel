@@ -111,3 +111,31 @@ def test_ergo_prefill_cache_and_interleaved_tokens(ergo_checkpoints, device):
     for kind, path in reversed(paths.items()):
         model = load_checkpoint(path, device=device, dtype=torch.float32)
         assert torch.equal(model(ids, attention_mask=mask, position_ids=positions).logits, baseline[kind])
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.bfloat16])
+def test_standalone_ergo_router_matches_reference(dtype):
+    transformers = pytest.importorskip("transformers", minversion="5.26.0")
+    from transformers.models.ergo.modeling_ergo import ErgoTopkRouter as ReferenceRouter
+
+    from gptqmodel_torch.ergo import _ErgoRouter
+
+    settings = {"hidden_size": 32, "experts": 3, "experts_per_token": 2, "moe_routed_scaling_factor": 8**0.5}
+    reference_config = transformers.ErgoConfig(
+        hidden_size=32, num_experts=3, num_experts_per_tok=2, moe_routed_scaling_factor=8**0.5
+    )
+    torch.manual_seed(0)
+    router = _ErgoRouter(settings)
+    reference = ReferenceRouter(reference_config)
+    with torch.no_grad():
+        router.linear.weight.normal_(0, 0.1)
+        router.e_score_correction_bias.normal_(0, 0.1)
+        reference.linear.weight.copy_(router.linear.weight)
+        reference.e_score_correction_bias.copy_(router.e_score_correction_bias)
+    tokens = torch.randn(4, settings["hidden_size"], generator=torch.Generator().manual_seed(2), dtype=dtype)
+    with torch.inference_mode():
+        actual, actual_indices = router(tokens)
+        _, expected, expected_indices = reference(tokens)
+    assert actual.dtype == torch.float32
+    torch.testing.assert_close(actual, expected, atol=0, rtol=0)
+    assert torch.equal(actual_indices, expected_indices)

@@ -610,6 +610,22 @@ def test_fp32_prefill_crossover_matches_dense_torch_without_retained_weight(shap
     assert set(vars(packed)) == {"packed", "escapes", "exp_base", "shape"}
 
 
+@pytest.mark.skipif(not requires_nvidia_cuda(), reason="Requires NVIDIA CUDA")
+def test_fp32_native_prefill_without_triton(monkeypatch):
+    from gptqmodel_nfx.nf12 import _fp32
+
+    device = torch.device("cuda:0")
+    monkeypatch.setattr(_fp32, "triton", None)
+    weight = torch.randn((16, 64), device=device, dtype=torch.bfloat16)
+    packed = SimpleNamespace(shape=weight.shape, device=device, decode_fp32=weight.float)
+    bias = torch.randn(16, device=device)
+    x = torch.randn((2, 128, 64), device=device)
+    assert torch.equal(nf12.linear_fp32(x, packed, bias), F.linear(x, weight.float(), bias))
+    assert nf12.linear_fp32(x[:0], packed).shape == (0, 128, 16)
+    with pytest.raises(RuntimeError, match="need Triton"):
+        nf12.linear_fp32(x[0, :1], packed)
+
+
 def test_fp32_prefill_crossover_avoids_transient_bf16_weight_copy():
     device = _cuda()
     n, k, m = 4096, 4096, 16

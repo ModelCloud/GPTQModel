@@ -34,20 +34,17 @@ import torch
 
 from . import nvfp4_cuda
 from .logger import setup_logger
-from .macaq_triton import _launch_device
 from .rocm import IS_ROCM
 
 
 log = setup_logger()
 
 try:  # pragma: no cover - import availability is environment dependent
-    import triton
     import triton.language as tl
 
     from .triton_jit import jit as triton_jit
     TRITON_AVAILABLE = True
 except Exception:  # pragma: no cover
-    triton = None
     tl = None
     TRITON_AVAILABLE = False
 
@@ -372,6 +369,11 @@ def _pick_tiles(rows: int, n: int, k: int) -> tuple[int, int, int, int, int]:
     return block_m, block_n, block_k, num_warps, num_stages
 
 
+def _launch_tiles(rows, n, k, block_m, block_n, block_k, num_warps, num_stages):
+    m, n, k, warps, stages = _pick_tiles(rows, n, k)
+    return block_m or m, block_n or n, block_k or k, num_warps or warps, num_stages or stages
+
+
 def _as_global_scale(value) -> float:
     if torch.is_tensor(value):
         if value.numel() != 1:
@@ -542,13 +544,6 @@ def nvfp4_w4a16_linear(
         scales = w_scales.view(torch.uint8).contiguous()
     n = weight.shape[0]
 
-    default_m, default_n, default_k, default_warps, default_stages = _pick_tiles(rows, n, k)
-    block_m = block_m or default_m
-    block_n = block_n or default_n
-    block_k = block_k or default_k
-    num_warps = num_warps or default_warps
-    num_stages = num_stages or default_stages
-
     if torch.is_tensor(global_scale):
         if global_scale.numel() != 1:
             raise ValueError("NVFP4: the global scale must be a scalar.")
@@ -582,11 +577,14 @@ def nvfp4_w4a16_linear(
             repair=False, gemm=gemm, clamp=clamp_zero_block_scales,
         )
     else:
+        block_m, block_n, block_k, num_warps, num_stages = _launch_tiles(
+            rows, n, k, block_m, block_n, block_k, num_warps, num_stages,
+        )
         if wide_bias:
             block_m = min(block_m, 16)
             block_n = min(block_n, 32)
         grid = ((rows + block_m - 1) // block_m, (n + block_n - 1) // block_n)
-        with _launch_device(x.device):
+        with torch.cuda.device(x.device):
             _nvfp4_w4a16_kernel[grid](
                 x2, weight, scales, out, bias_tensor, global_scale_tensor, rows, n, k,
                 x2.stride(0), weight.stride(0), scales.stride(0), out.stride(0), 1,
@@ -610,8 +608,8 @@ def nvfp4_repair_portable_range(
         nvfp4_cuda.wide(x2, w_packed, w_scales, global_scale, bias, output2, repair=True, clamp=True)
         return
     block_n = 64
-    with _launch_device(x.device):
-        _nvfp4_w4a16_kernel[(x2.shape[0], triton.cdiv(n, block_n))](
+    with torch.cuda.device(x.device):
+        _nvfp4_w4a16_kernel[(x2.shape[0], (n + block_n - 1) // block_n)](
             x2, w_packed, w_scales, output2, bias if bias is not None else output2, global_scale,
             x2.shape[0], n, k, x2.stride(0), w_packed.stride(0), w_scales.stride(0), output2.stride(0),
             bias.stride(0) if bias is not None else 0,
@@ -673,21 +671,18 @@ def mxfp8_w8a16_linear(
         nvfp4_cuda.linear(x2, raw, scales, None, bias, out, repair=False, clamp=False, gemm=True, mxfp8=True)
         return out.reshape(*lead, n)
 
-    default_m, default_n, default_k, default_warps, default_stages = _pick_tiles(rows, n, k)
-    block_m = block_m or default_m
-    block_n = block_n or default_n
-    block_k = block_k or default_k
-    num_warps = num_warps or default_warps
-    num_stages = num_stages or default_stages
+    block_m, block_n, block_k, num_warps, num_stages = _launch_tiles(
+        rows, n, k, block_m, block_n, block_k, num_warps, num_stages,
+    )
 
     out = torch.empty(rows, n, device=x.device, dtype=out_dtype)
     bias_tensor = bias.contiguous() if bias is not None else scales
-    grid = (triton.cdiv(rows, block_m), triton.cdiv(n, block_n))
+    grid = ((rows + block_m - 1) // block_m, (n + block_n - 1) // block_n)
     scale_groups = max(1, k // MXFP8_GROUP)
     next_power = 1 << max(0, (scale_groups - 1).bit_length())
     # Decode favors fewer scan iterations; prefill keeps the scan tile narrow.
     scan_k = min(next_power, 32 if rows <= 32 else 16)
-    with _launch_device(x.device):
+    with torch.cuda.device(x.device):
         _mxfp8_w8a16_kernel[grid](
             x2, raw, scales, out, bias_tensor, rows, n, k,
             x2.stride(0), raw.stride(0), scales.stride(0), out.stride(0),

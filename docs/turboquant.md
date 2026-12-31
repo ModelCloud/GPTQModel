@@ -581,6 +581,34 @@ alternating runs; reproduce with
 The mechanism diagrams and invariants live in
 [SealKV encode scratch](kernel-scratch-lifecycle.md#sealkv-encode-scratch).
 
+#### SealKV arena growth and batch transforms
+
+Long decode caches grow their arena at capacity boundaries, beam batch changes
+reorder or repeat packed records, and large unequal-width prefills rotate keys
+and values separately when they cannot use the paired encoder. Arena growth now
+resizes one field at a time instead of overlapping a complete replacement
+arena; reorder and repeat write directly into the final packed allocation
+instead of a merged staging tensor; and large `_seal_block` calls outside the
+paired-encoder limit stage one FP32 rotated operand at a time. Packed payloads,
+means, steps and scales remain bitwise identical.
+
+| Qwen3-8B layer, batch 1, 8 KV heads, dim 128, K4V2 | Before | After |
+| --- | ---: | ---: |
+| Initial 8,192-token prefill peak | 30.86 MiB | 26.61 MiB |
+| Chunked prefill `_stage` peak | 14.63 MiB | 10.38 MiB |
+| Arena growth peak | 7.40 MiB | 4.38 MiB |
+| Batch repeat peak | 22.35 MiB | 15.90 MiB |
+| 144-step decode loop peak, including growth | 9.53 MiB | 4.41 MiB |
+| Initial prefill stage median | 5.059 ms | 5.120 ms |
+| Chunked prefill stage median | 5.291 ms | 5.306 ms |
+| Decode step median | 0.0379 ms | 0.0368 ms |
+
+Measured on an idle RTX 4090 (SM89, GPU 3, torch 2.15.0+cu132, Triton 3.9.0)
+over two alternating rounds; reproduce with
+`python scripts/benchmark_sealkv_memory.py --tokens 8192 --kb 4 --vb 2 --layers 8 --repeats 9`.
+The lifecycle diagrams and contracts live in
+[SealKV arena growth and batch transforms](kernel-scratch-lifecycle.md#sealkv-arena-growth-and-batch-transforms).
+
 The default CPTC codebook uses the published 10-bit-window coefficients and
 Gaussian conditional-mean initialization. Select `codebook="1mad"` for the
 QTIP variant. See the [SealKV paper](https://arxiv.org/abs/2612.02036) and

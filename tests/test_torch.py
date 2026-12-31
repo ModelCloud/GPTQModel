@@ -416,7 +416,11 @@ def test_retired_lookahead_does_not_prefetch():
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="cuda required for g_idx offload test")
-def test_cached_dequant_offloads_g_idx_to_cpu_on_cuda():
+def test_cached_dequant_offloads_g_idx_to_cpu_on_cuda(monkeypatch):
+    # Exercise the portable cache. Native CUDA consumes the original INT32 index.
+    from gptqmodel.nn_modules.qlinear import _packed_cuda
+
+    monkeypatch.setattr(_packed_cuda, "driver", None)
     module = _make_module(torch.device("cuda"))
     module._triton_dequant_enabled = False
     module._stream_reset_cache()

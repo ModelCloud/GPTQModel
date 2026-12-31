@@ -71,7 +71,7 @@ def linear_out_axis(
     else:
         from . import tt_blockfloat_triton as backend
 
-        if backend.triton is None or tiles_n > 65535:
+        if backend._gemm is None or tiles_n > 65535:
             return None
         tiles_m = (m + 15) // 16
         # Without NVRTC the existing unsplit GEMM still consumes packed weights.

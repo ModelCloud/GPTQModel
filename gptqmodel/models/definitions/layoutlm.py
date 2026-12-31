@@ -1,0 +1,19 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+
+from ..local import LocalModelLoader
+from ..ports.chinese_clip.checkpoint import checkpoint_key
+from .visual_bert import VisualBertQModel
+
+
+class LayoutLMQModel(VisualBertQModel):
+    loader = LocalModelLoader(
+        config_class="gptqmodel.models.ports.layoutlm.configuration.LayoutLMConfig",
+        model_class="gptqmodel.models.ports.layoutlm.modeling.LayoutLMModel",
+        tokenizer_class="gptqmodel.models.ports.native.auto.NativeTokenizer",
+        checkpoint_key_for_load=checkpoint_key,
+    )
+    require_load_tokenizer = True
+    calibration_device_modules = ("layoutlm.embeddings",)
+    lm_head = "layoutlm.pooler"
+    module_tree = ["layoutlm", *VisualBertQModel.module_tree[1:]]

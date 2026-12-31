@@ -48,8 +48,11 @@ The per-Linear recipe is:
 The packed artifact is `W_packed` (`uint8`, two E2M1 nibbles per byte),
 `W_scales` (E8M0 bytes, one per 32 values), the pre-scale vector, and the shared
 block-Hadamard. The W4A4 Triton GEMM reads packed tiles directly. The Torch
-fallback and W4A16 path reconstruct a temporary dense weight for the current
-forward and release it afterward; no dense weight cache is retained.
+fallback reconstructs a temporary dense weight for the current forward and
+releases it afterward; no dense weight cache is retained. BF16 W4A16 prefill
+decodes bounded output-column weight tiles one at a time instead of one full
+dense weight; see
+[MACaQ W4A16 prefill and fallback scratch](kernel-scratch-lifecycle.md#macaq-w4a16-prefill-and-fallback-scratch).
 
 On NVIDIA GPUs, eager W4A16 decoding uses a native CUDA kernel that writes
 FP16, BF16 or FP32 directly into the temporary weight. Aligned threads decode
@@ -255,10 +258,13 @@ for the flow diagram and before/after measurements.
 
 The Triton W4A4 path likewise avoids whole-activation copies: the direct packer
 rounds FP16/FP32 activations to BF16 in registers, row-strided inputs with unit
-column stride are read in place, and the non-32-block rotation fallback reuses
-one owned FP32 plane for pre-scale and rotation. See
+column stride are read in place, pre-scale-only packing fuses the multiply into
+the packer, and the non-32-block rotation fallback walks bounded row chunks so
+one FP32 work plane stays local. See
 [MACaQ Triton activation scratch](kernel-scratch-lifecycle.md#macaq-triton-activation-scratch)
-for the flow diagram and measurements.
+and
+[MACaQ W4A16 prefill and fallback scratch](kernel-scratch-lifecycle.md#macaq-w4a16-prefill-and-fallback-scratch)
+for the flow diagrams and measurements.
 
 ### Activation row offsets are 64-bit
 
@@ -826,7 +832,7 @@ that path needs:
 - the Torch quantizer (D1, block-Hadamard, MXFP4 RTN, exponent screen, flip
   refinement) in `gptqmodel/quantization/macaq.py`
 - the Triton activation quantizer, fused rotate+quantize kernel, native
-  `tl.dot_scaled` W4A4 GEMM, and ROCm W4A16 decode in
+  `tl.dot_scaled` W4A4 GEMM, and W4A16 decode/tiled prefill in
   `gptqmodel/utils/macaq_triton.py`
 - the native W4A16 decoder in `gptqmodel_ext/macaq/dequant.cu`
 - the portable Torch and CUDA/ROCm module paths in
@@ -862,7 +868,11 @@ The packed scale check runs before selecting the reduction dtype. The
 decoder reconstructs MXFP4 directly in the selected dtype. A decoded
 weight outside the activation range goes to the shared wide reduction,
 which adds bias before rounding the output. The decoded weight lives
-only through the forward.
+only through the forward. On NVIDIA CUDA, BF16 prefill batches with at
+least 2048 rows and more than 2048 output columns decode 1024-column
+tiles into one preallocated output; decode batches, FP16/FP32 inputs,
+wide-weight reductions, and ROCm keep the single-call path. See
+[MACaQ W4A16 prefill and fallback scratch](kernel-scratch-lifecycle.md#macaq-w4a16-prefill-and-fallback-scratch).
 
 ```mermaid
 flowchart LR

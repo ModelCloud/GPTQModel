@@ -61,7 +61,7 @@ flowchart TD
 
 | Property | Contract |
 | --- | --- |
-| Prefill selection | Plain TorchLinear and folded rank-16 Lora, no gradients or compilation, no bias or input-channel scale. Requires Triton-eligible INT4 in INT32 words, FP16 scales, activations and contiguous B, one group index per input, and range-safe FP16 weights. |
+| Prefill selection | Plain TorchLinear and folded rank-16 Lora, no gradients or compilation, no bias or input-channel scale. Requires CUDA- or Triton-eligible INT4 in INT32 words, FP16 scales, activations and contiguous B, one group index per input, and range-safe FP16 weights. |
 | Streaming | Measured targets only. At least 2048 rows in multiples of 32. Tile widths from 512 to 2048 in multiples of 64. The final tile may be shorter, with at least 64 columns and no partial block. |
 | Eager | Both tuned targets split a 4096 by 4096 projection into two 2048-column tiles at 2048 rows. At 512 rows ROCm uses the same split and CUDA uses one full-width launch. The visible output is allocated after releasing the first decoded weight tile. Other eager sizes retain existing dispatch. |
 | Arithmetic | Each thread reduces 16 ranks over two or eight rows. Aligned tiles divisible by 256 columns use four-wide vector loads. Other tiles use scalar loads. The first projection and base GEMM produce FP32. The second projection uses IEEE FP32 dot products. Only the final store rounds to FP16. |
@@ -89,8 +89,8 @@ order.
 ### CUDA prefill epilogue
 
 The CUDA epilogue uses 64 threads per block and handles two rows when
-the tile exceeds 2048 columns, eight otherwise. Only weight decoding
-still requires Triton for this tiled path. ROCm, missing CUDA bindings
+the tile exceeds 2048 columns, eight otherwise. On Ada the native decoder reads packed INT4 columns directly. ROCm
+uses Triton for tiled weight decoding. ROCm, missing CUDA bindings
 and row counts beyond the CUDA grid limit use Torch with chunked FP32
 addition. The CUDA path reads the parent pitch for both B and output.
 

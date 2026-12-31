@@ -95,7 +95,7 @@ from ..quantization.config import (
 )
 from ..quantization.drq import refine_drq
 from ..quantization.fallback_smooth import affine_range_with_zero, symmetric_range_from_bounds
-from ..quantization.osaq import osaq_preprocess
+from ..quantization.osaq import _all_finite, osaq_preprocess
 from ..quantization.quantizer import narrowing_loses_codes
 from ..utils.attn_mask import (
     align_single_head_capture,
@@ -7024,7 +7024,7 @@ class AWQProcessor(RotaryReplayMixin, LoopProcessor):
             work = chunk.to(dtype=work_dtype)
             hessian.addmm_(work.transpose(0, 1), work)
         hessian.div_(float(total_rows))
-        if not bool(torch.isfinite(hessian).all()):
+        if not _all_finite(hessian):
             raise ValueError(
                 f"AWQ OSAQ Hessian for `{module_label}` contains non-finite values."
             )
@@ -7175,6 +7175,7 @@ class AWQProcessor(RotaryReplayMixin, LoopProcessor):
                 device=cfg.device,
                 hessian_scale=1.0,
                 return_aux=False,
+                _hessian_owned=True,
             )
             del hessian
         diagnostics = {

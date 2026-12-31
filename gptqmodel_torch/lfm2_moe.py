@@ -45,7 +45,7 @@ class _Lfm2Experts(nn.Module):
 
     def forward(self, hidden):
         tokens = hidden.flatten(0, 1)
-        weights = F.linear(tokens.float(), self.router.weight.float()).sigmoid()
+        weights = F.linear(tokens, self.router.weight).sigmoid()
         scores = weights if self.expert_bias is None else weights + self.expert_bias
         selected = scores.topk(self.top_k, dim=-1).indices
         weights = weights.gather(-1, selected)

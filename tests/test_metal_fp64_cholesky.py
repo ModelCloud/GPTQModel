@@ -10,7 +10,7 @@ import torch
 from gptqmodel.utils.kernel import KernelConfig, configure_kernel
 from gptqmodel_torch.linalg import fp64_cholesky, fp64_cholesky_supported
 from gptqmodel_torch.linalg.fp64_cholesky import DIRECT_MAX, MIN_DIM
-from tests.metal_linalg_helpers import SPEED_TOLERANCE, rel, requires_metal
+from tests.metal_linalg_helpers import SPEED_TOLERANCE, mx, rel, requires_metal
 
 
 def _damped(n, *, seed=0, rows=None):
@@ -93,6 +93,24 @@ def test_direct_block_stays_inside_the_exact_range():
     assert MIN_DIM >= DIRECT_MAX
 
 
+def test_fp64_cholesky_mlx_scratch_stays_bounded():
+    """The host CPU stream must not stage a recursive tree of MLX factors."""
+
+    if not hasattr(mx, "get_peak_memory"):
+        pytest.skip("MLX memory accounting is unavailable")
+    n = 3072
+    matrix = _damped(n, rows=256)
+    baseline = mx.get_active_memory()
+    mx.reset_peak_memory()
+    factor = fp64_cholesky(matrix)
+    peak = mx.get_peak_memory() - baseline
+    # One 72 MiB operand plus a bounded panel/trailing workspace; the old
+    # recursive concatenation path peaked at 162 MiB on this shape.
+    assert peak <= int(1.9 * n * n * 8), f"MLX peak {peak / 2**20:.1f} MiB exceeded the bound"
+    assert torch.count_nonzero(torch.triu(factor, diagonal=1)) == 0
+    assert rel(factor @ factor.mT, matrix) < 1e-13
+
+
 @requires_metal
 def test_fp64_cholesky_supported_rejects_other_operands():
     assert not fp64_cholesky_supported(_damped(MIN_DIM - 1))
@@ -135,13 +153,11 @@ def test_fp64_cholesky_is_not_slower_than_torch(n):
 
     # Product gate: never slower than torch.
     assert speedup >= 1.0, (
-        f"n={n}: MLX {metal * 1e3:.2f} ms vs torch {native * 1e3:.2f} ms "
-        f"({speedup:.2f}x); must not be slower"
+        f"n={n}: MLX {metal * 1e3:.2f} ms vs torch {native * 1e3:.2f} ms ({speedup:.2f}x); must not be slower"
     )
     # 25% target, with the shared tolerance for a loaded host.
     assert speedup >= 1.25 * SPEED_TOLERANCE, (
-        f"n={n}: {speedup:.2f}x, need >= 1.25x (target) "
-        f"within tolerance {SPEED_TOLERANCE}"
+        f"n={n}: {speedup:.2f}x, need >= 1.25x (target) within tolerance {SPEED_TOLERANCE}"
     )
 
 

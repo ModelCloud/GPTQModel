@@ -840,6 +840,41 @@ PYTHONPATH=. python scripts/bench_gpu_cholesky_inverse.py --merge-sweep --out
 PYTHONPATH=. python scripts/bench_gpu_cholesky_inverse.py --merge-sweep --row-major --upper
 ```
 
+### Column-major aliased factors
+
+Torch returns a lower Cholesky factor in column-major storage. When a caller
+passes that factor as both `factor` and `out`, the blocked inverse previously
+allocated a separate `n × n` workspace because its in-place merge path expects
+a row-major lower triangle. At orders 2048 and above, the native kernel now
+moves the lower triangle from the upper half of the row-major address space
+into the free lower half before merging. The read and write addresses are
+disjoint, the strides switch to row-major lower, and the existing in-place
+Gram and mirror path writes the symmetric inverse back into the caller's
+buffer. The returned tensor keeps its original column-major strides; symmetry
+makes its logical values identical to the separate-workspace result.
+
+```mermaid
+flowchart TD
+    A[cholesky_inverse factor out=factor] --> B{aliases lower column-major factor<br/>and order at least 2048?}
+    B -- no --> F[Existing separate-workspace or row-major alias path]
+    B -- yes --> C[cutlass_transpose_lower_inplace copies lower triangle<br/>upper memory half to lower half]
+    C --> D[Read factor as row-major lower and reuse output as workspace]
+    D --> E[In-place merge, Gram and cutlass_mirror_gram]
+    F --> E
+```
+
+| Order (FP32) | Separate-workspace peak | Aliased column-major peak | Parity |
+| ---: | ---: | ---: | --- |
+| 2048 | 16 MiB | 0.02 MiB | Bitwise equal to separate workspace |
+| 4096 | 64 MiB | 0.02 MiB | Bitwise equal to separate workspace |
+| 8192 | 256 MiB | 0.03 MiB | Bitwise equal to separate workspace |
+
+The pre-step runs only for an aliased lower column-major factor at orders 2048
+and above; allocated outputs, row-major factors and upper factors keep their
+existing paths. The kernel change and its GPTQ Hessian usage are documented in
+[kernel scratch lifecycle](kernel-scratch-lifecycle.md#cholesky-inverse-in-place-output-workspace)
+and [GPTQ Hessian solve and finalization scratch](kernel-scratch-lifecycle.md#gptq-hessian-solve-and-finalization-scratch).
+
 ## Cholesky inverse on RTX 5090 and factors through order 64
 
 Cholesky inverse selects a JIT extension from the input tensor's GPU. The

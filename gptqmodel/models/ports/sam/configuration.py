@@ -41,3 +41,15 @@ class SamConfig(ModelingConfig):
             or m.get("mlp_dim") != 2048
         ):
             raise ValueError("SAM requires stride-16 vision and a two-layer 256-channel mask decoder")
+
+
+class SamHQConfig(SamConfig):
+    model_type = "sam_hq"
+
+    def __post_init__(self, **kwargs):
+        super().__post_init__(**kwargs)
+        v = self.vision_config
+        if self.mask_decoder_config.get("vit_dim") != v["hidden_size"] or not any(
+            i in range(v["num_hidden_layers"]) for i in v["global_attn_indexes"]
+        ):
+            raise ValueError("SAM HQ needs a global block and a matching decoder vit_dim")

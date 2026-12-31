@@ -112,7 +112,7 @@ from transformers.generation.continuous_batching.utils import (
     find_head_dim as framework_find_head_dim,
 )
 from transformers.generation.continuous_batching.utils import (
-    find_num_key_value_heads as framework_find_num_key_value_heads,
+    find_num_key_value_heads as framework_find_kv_heads,
 )
 from transformers.generation.continuous_batching.utils import (
     is_psutil_available as framework_is_psutil_available,
@@ -787,7 +787,7 @@ def test_config_and_device_helpers_match_framework():
         SimpleNamespace(num_key_value_heads=2, num_attention_heads=4, head_dim=8, hidden_size=32),
         SimpleNamespace(num_attention_heads=4, head_dim=None, hidden_size=32),
     ):
-        assert utils.find_num_key_value_heads(config) == framework_find_num_key_value_heads(config)
+        assert utils.find_kv_heads(config) == framework_find_kv_heads(config)
         assert utils.find_head_dim(config) == framework_find_head_dim(config)
     for a, b in ((8, 2), (0, 3), (5, 5)):
         assert utils.exact_div(a, b) == framework_exact_div(a, b)

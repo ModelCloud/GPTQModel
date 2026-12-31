@@ -376,3 +376,57 @@ flowchart TD
     I -->|Yes| J[macaq_cuda.quantize]
     I -->|No| K[Existing fallback]
 ```
+
+## Marlin checkpoint scales and SealKV encoding
+
+| Entry | Before | After |
+| --- | --- | --- |
+| `MarlinLinear._forward_checkpoint_scales` | Triton or Torch unpacking | Native CUDA for eligible INT4 and INT8 full weights and column tiles, with the same FP32 result |
+| `sealkv_cuda.encode` | Native through 2,048 rows at width 32 and 128 rows at width 128 | Native through 4,096 and 512 rows respectively |
+| `TorchFP8Linear` | Imported the fused block GEMV at module load | Defers the optional import to GPU planning and launch |
+
+```mermaid
+flowchart TD
+    A[MarlinLinear._forward_checkpoint_scales] --> B{Ada and eligible small batch?}
+    B -->|Yes| C[Request a column tile]
+    B -->|No| D[Request all columns]
+    C --> E[_decode_checkpoint_weight]
+    D --> E
+    E --> F{Supported CUDA layout and dtype?}
+    F -->|Yes| G[cutlass_gptq_decode]
+    F -->|No| H{Eligible Triton fallback?}
+    H -->|Yes| I[triton_dequant]
+    H -->|No| J[_unpack_checkpoint_weight]
+    G --> K[FP32 weight for wide reduction]
+    I --> K
+    J --> K
+    G -. Launch failure .-> L[Raise CUDA error]
+    style L fill:#fcc,color:#111
+    M[sealkv_cuda.encode] --> N{Native available and within row limit or Triton absent?}
+    N -->|Yes| O[CUDA trellis encoder]
+    N -->|No| P[Existing fallback]
+```
+
+## Rank-16 LoRA prefill and standalone encoding
+
+| Operation | Previous selection | Current selection |
+| --- | --- | --- |
+| Ada LoRA prefill | Required Triton for INT4 weights | CUDA reads full weights or column tiles directly. Unsupported inputs retain the previous fallback. |
+| SealKV standalone width 64 | CUDA through 2,048 rows when both backends are available | CUDA through 2,304 rows |
+| FTQ automatic selection | Imported the GB10 backend before checking capability | Checks for SM121 before loading the optional backend |
+
+```mermaid
+flowchart TD
+    A[TorchLinear._lora_prefill_tile] --> B{Tuned shape and range-safe FP16?}
+    B -->|No| C[Ordinary streaming or dense path]
+    B -->|Yes| D{_packed_cuda.can_decode}
+    D -->|Yes| E[CUDA packed decode]
+    D -->|No| F{Triton enabled and eligible?}
+    F -->|No| C
+    F -->|Yes| G[triton_dequant]
+    G --> H[FP32 product]
+    E --> H
+    H --> I[lora16_into]
+    E -. Launch failure .-> J[Raise CUDA error]
+    style J fill:#fcc,color:#111
+```

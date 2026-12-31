@@ -16,6 +16,7 @@ from gptqmodel.quantization.sinq_awq import (
     _awq_weight_mean,
     _candidate_step_error_tensor,
 )
+from tests.memory_measurement import measure_peak_memory
 
 
 MIB = 1024 * 1024
@@ -289,29 +290,42 @@ def test_mdbf_decode_and_pack_bounds_peak(device):
         dtype=torch.uint8,
         device=device,
     )
-    decode_peak = _peak_mib(
-        device,
-        lambda: mdbf.decode_factor(signs, row_envelopes, rank_envelopes),
-        signs,
-        row_envelopes,
-        rank_envelopes,
-    )
-    assert decode_peak < 140.0, (
-        f"MDBF decode peak {decode_peak:.1f} MiB exceeds 140 MiB"
-    )
-
     negative = torch.rand(
         rows,
         rows,
         generator=torch.Generator(device=device).manual_seed(108),
         device=device,
     ) < 0.5
-    pack_peak = _peak_mib(
-        device,
-        lambda: mdbf._pack_signs(negative),
-        negative,
-    )
-    assert pack_peak < 24.0, f"MDBF pack peak {pack_peak:.1f} MiB exceeds 24 MiB"
+
+    if device.type == "cuda":
+        decode = measure_peak_memory(
+            lambda: mdbf.decode_factor(signs, row_envelopes, rank_envelopes),
+            baseline_matmul_shapes=[((4096, 2), (2, 4096), torch.float32)],
+            device=device,
+        )
+        decode.assert_within(32 * MIB, label="MDBF decode")
+        pack = measure_peak_memory(
+            lambda: mdbf._pack_signs(negative),
+            device=device,
+        )
+        pack.assert_within(22 * MIB, label="MDBF pack")
+    else:
+        decode_peak = _peak_mib(
+            device,
+            lambda: mdbf.decode_factor(signs, row_envelopes, rank_envelopes),
+            signs,
+            row_envelopes,
+            rank_envelopes,
+        )
+        assert decode_peak < 140.0, (
+            f"MDBF decode peak {decode_peak:.1f} MiB exceeds 140 MiB"
+        )
+        pack_peak = _peak_mib(
+            device,
+            lambda: mdbf._pack_signs(negative),
+            negative,
+        )
+        assert pack_peak < 24.0, f"MDBF pack peak {pack_peak:.1f} MiB exceeds 24 MiB"
 
 
 @pytest.mark.parametrize("shape", [(32, 8), (8, 32), (16, 16)])
@@ -402,13 +416,20 @@ def test_mdbf_encode_bounded_peak_and_deterministic(device):
     big_config = MDBFConfig(
         target_bits=1.5, envelope_rank=2, paths=1, admm_steps=1
     )
-    peak = _peak_mib(
-        device,
-        lambda: mdbf.encode_mdbf(big_weight, big_rank, big_config),
-        big_weight,
-    )
-    limit = 92.0 if device.type == "cpu" else 110.0
-    assert peak < limit, f"MDBF encode peak {peak:.1f} MiB exceeds {limit} MiB"
+    if device.type == "cuda":
+        encode = measure_peak_memory(
+            lambda: mdbf.encode_mdbf(big_weight, big_rank, big_config),
+            baseline_matmul_shapes=[((1024, 2048), (2048, 979), torch.float32)],
+            device=device,
+        )
+        encode.assert_within(96 * MIB, label="MDBF encode")
+    else:
+        peak = _peak_mib(
+            device,
+            lambda: mdbf.encode_mdbf(big_weight, big_rank, big_config),
+            big_weight,
+        )
+        assert peak < 92.0, f"MDBF encode peak {peak:.1f} MiB exceeds 92 MiB"
 
 
 def test_sinq_awq_candidate_proxy_tiling_and_bounds_peak(device, monkeypatch):

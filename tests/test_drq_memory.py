@@ -8,6 +8,7 @@ import numpy as np
 import pytest
 import torch
 
+from gptqmodel.quantization import drq
 from gptqmodel.quantization.drq import refine_drq
 
 
@@ -76,6 +77,36 @@ def _run_memory_probe(device: torch.device):
     return kwargs
 
 
+def _refinement_probe_kwargs(device: torch.device):
+    rows, cols, groups, bits = 2048, 2048, 32, 4
+    generator = torch.Generator(device="cpu").manual_seed(2027)
+    max_code = (1 << bits) - 1
+    weight = torch.randn(rows, cols, generator=generator, dtype=torch.float64).to(device)
+    codes = torch.randint(0, max_code + 1, (rows, cols), generator=generator, dtype=torch.int64).to(device)
+    scales = (torch.rand(rows, groups, generator=generator, dtype=torch.float64) * 0.5 + 0.25).to(device)
+    zeros = torch.randint(0, max_code + 1, (rows, groups), generator=generator, dtype=torch.int64).to(
+        device=device, dtype=torch.float64
+    )
+    calibration = torch.randn(128, cols, generator=generator, dtype=torch.float64).to(device)
+    return {
+        "weight": weight,
+        "codes": codes,
+        "scales": scales,
+        "zeros": zeros,
+        "g_idx": None,
+        "bits": bits,
+        "group_size": cols // groups,
+        "rows": calibration,
+        "alpha": 0.3,
+        "beta": 0.25,
+        "rounds": 1,
+        "shortlist": 8,
+        "fractions": (0.5, 1.0),
+        "tolerance": 0.03,
+        "work_dtype": torch.float64,
+    }
+
+
 def _profiled_peak_bytes(fn) -> tuple[int, object]:
     with torch.profiler.profile(
         activities=[torch.profiler.ProfilerActivity.CPU],
@@ -117,6 +148,29 @@ def test_drq_peak_scratch_bounded_cuda():
     assert peak <= _PEAK_LIMIT_BYTES, (
         f"DRQ CUDA peak {peak / 1048576:.1f} MiB exceeds {_PEAK_LIMIT_BYTES / 1048576:.1f} MiB"
     )
+
+
+def test_drq_refinement_peak_scratch_bounded_cpu():
+    kwargs = _refinement_probe_kwargs(torch.device("cpu"))
+    peak, result = _profiled_peak_bytes(lambda: refine_drq(**kwargs))
+    assert result.codes.shape == kwargs["codes"].shape
+    limit = 192 * 1024 * 1024
+    assert peak <= limit, f"DRQ refinement CPU peak {peak / 1048576:.1f} MiB exceeds {limit / 1048576:.1f} MiB"
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA is not available")
+def test_drq_refinement_peak_scratch_bounded_cuda():
+    device = torch.device("cuda")
+    kwargs = _refinement_probe_kwargs(device)
+    torch.cuda.empty_cache()
+    before = torch.cuda.memory_allocated()
+    torch.cuda.reset_peak_memory_stats()
+    result = refine_drq(**kwargs)
+    torch.cuda.synchronize()
+    peak = torch.cuda.max_memory_allocated() - before
+    assert result.codes.shape == kwargs["codes"].shape
+    limit = 224 * 1024 * 1024
+    assert peak <= limit, f"DRQ refinement CUDA peak {peak / 1048576:.1f} MiB exceeds {limit / 1048576:.1f} MiB"
 
 
 def test_drq_chunked_decode_matches_oracle_across_row_chunks():
@@ -214,3 +268,19 @@ def test_drq_offsets_and_code_bounds_match_oracle():
     assert float(result.diagnostics["final_search_loss"]) == pytest.approx(loss, rel=1e-10, abs=1e-10)
     assert float(result.diagnostics["final_j"]) == pytest.approx(objective, rel=1e-10, abs=1e-10)
     assert bool((result.codes >= 0).all()) and bool((result.codes <= 2).all())
+
+
+def test_safe_cholesky_inplace_retries_with_jitter():
+    base = torch.tensor([[1.0, 1.0], [1.0, 1.0]], dtype=torch.float64)
+    factor = torch.empty_like(base)
+
+    def fill(matrix, jitter):
+        matrix.copy_(base)
+        if jitter != 0.0:
+            matrix.diagonal().add_(jitter)
+
+    fill(factor, 0.0)
+    jitter = drq._safe_cholesky_inplace(factor, fill)
+    assert jitter > 0.0
+    expected = base + jitter * torch.eye(2, dtype=torch.float64)
+    torch.testing.assert_close(factor @ factor.T, expected, atol=1e-12, rtol=1e-12)

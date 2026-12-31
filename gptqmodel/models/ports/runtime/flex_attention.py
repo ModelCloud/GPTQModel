@@ -156,14 +156,14 @@ def make_flex_block_causal_mask(
     )
 
 
-def repeat_kv(hidden_states: torch.Tensor, n_rep: int) -> torch.Tensor:
-    batch, num_key_value_heads, slen, head_dim = hidden_states.shape
-    if n_rep == 1:
+def repeat_kv(hidden_states: torch.Tensor, kv_groups: int) -> torch.Tensor:
+    batch, kv_heads, slen, head_dim = hidden_states.shape
+    if kv_groups == 1:
         return hidden_states
     hidden_states = hidden_states[:, :, None, :, :].expand(
-        batch, num_key_value_heads, n_rep, slen, head_dim
+        batch, kv_heads, kv_groups, slen, head_dim
     )
-    return hidden_states.reshape(batch, num_key_value_heads * n_rep, slen, head_dim)
+    return hidden_states.reshape(batch, kv_heads * kv_groups, slen, head_dim)
 
 
 def flex_attn_forward(
@@ -242,8 +242,8 @@ def flex_attn_forward(
         lse = lse.to(value.dtype)
 
         if s_aux is not None:
-            batch_size, num_heads, seq_len_q, _ = attention_output.shape
-            sinks = s_aux.view(1, -1, 1, 1).expand(batch_size, num_heads, seq_len_q, 1)
+            batch_size, attn_heads, seq_len_q, _ = attention_output.shape
+            sinks = s_aux.view(1, -1, 1, 1).expand(batch_size, attn_heads, seq_len_q, 1)
             lse_expanded = lse.unsqueeze(-1)
             combined_lse = torch.logsumexp(
                 torch.cat([lse_expanded, sinks], dim=-1), dim=-1, keepdim=True
