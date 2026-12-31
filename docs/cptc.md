@@ -147,6 +147,18 @@ side shows cancellation, it contracts the token axis in FP64 before
 squaring and accumulates one 256-row gradient panel at a time. The
 previous short path always used the token Gram formulation.
 
+Every transient contraction plane is bounded: the long-token branch
+accumulates `G = gradients.T @ inputs` and its squared operand norms in
+48 MiB token chunks, the short-token branch evaluates each
+`_retains_column_energy` check in an 8 MiB reusable feature chunk, and the
+FP64 fallback contracts 16 MiB token chunks inside each 256-column panel.
+The remaining projections, grams and weight gradient are smaller than the
+persistent sketches they update. The short branch keeps the previous
+arithmetic bit for bit; the long branch changes only the FP32 token
+accumulation grouping. See
+[CPTC YAQA Hessian sketch scratch](kernel-scratch-lifecycle.md#cptc-yaqa-hessian-sketch-scratch)
+for the lifecycle, measurements and regression tests.
+
 A layer whose MLP is conditional (dense or routed experts, such as Qwen3-MoE)
 lists both layouts in its module tree. Only one exists on a given layer, so
 the sketch collector skips the branch the layer does not have and quantizes
@@ -170,13 +182,15 @@ flowchart TD
     B -->|False| C["Choose codebook and encode source rows"]
     B -->|True| D["collect_hessian_sketches"]
     D --> J{"HessianSketch.add uses a short token axis?"}
-    J -->|No| K["Form the weight gradient"]
-    J -->|Yes| L{"Both projected sides retain per-feature energy?"}
-    L -->|Yes| M["Accumulate the short Gram contractions"]
-    L -->|No| N["_add_weight_gradient_panels contracts tokens before squaring"]
-    K --> E["Rotate weights and both sketches"]
-    M --> E
-    N --> E
+    J -->|Yes| L["_add_gram_gradient token grams and projections"]
+    L --> M["_add_gram_gradient; _retains_column_energy bounded chunks"]
+    J -->|No| K["_add_direct_gradient token-chunk gradient and norms"]
+    K --> N["_add_direct_gradient; _retains_direct_energy bounded slices"]
+    M -->|Retained| E["Rotate weights and both sketches"]
+    N -->|Retained| E
+    M -->|Cancelled| O["_add_weight_gradient_panels bounded FP64 panels"]
+    N -->|Cancelled| O
+    O --> E
     E --> F["Choose codebook and encode tiles with two-sided LDL feedback"]
     C --> G["Save packed CPTC checkpoint"]
     F --> G
@@ -189,16 +203,25 @@ weight gradient into both partial-trace sketches without checking whether
 cancellation erased a feature.
 
 ```mermaid
-flowchart LR
-    A[Calibration input rows and output gradients] --> B[Contract in FP32]
-    B --> C[Compare feature gradient norms with unsigned operand bounds]
-    C -->|Retained| D[Accumulate both partial traces]
-    C -->|At risk| E[Recompute bounded weight-gradient panels in FP64]
-    E --> D
+flowchart TD
+    A["Calibration input rows and output gradients"] --> B{"short token axis?"}
+    B -->|Yes| C["_add_gram_gradient token grams and projections"]
+    C --> D{"_retains_column_energy retained?"}
+    B -->|No| E["_add_direct_gradient token-chunk gradient and norms"]
+    E --> F{"_retains_direct_energy retained?"}
+    D -->|Yes| G["Accumulate both partial traces"]
+    F -->|Yes| G
+    D -->|No| H["_add_weight_gradient_panels bounded FP64 panels"]
+    F -->|No| H
+    H --> G
 ```
 
-The short-sequence contraction retains its existing energy check. Both
-branches share the bounded wide fallback before updating the sketches.
+Both branches evaluate their energy checks before updating any sketch and
+share the bounded FP64 fallback. The short branch keeps the existing
+projection factorization; the long branch contracts tokens in bounded
+chunks. The short path remains bitwise identical, and the long path's
+FP32 grouping stays within the same FP64-oracle error as the previous
+full GEMM.
 
 ## E2M5 rounding grid
 

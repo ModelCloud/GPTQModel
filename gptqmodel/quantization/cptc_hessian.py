@@ -17,38 +17,155 @@ from ..utils.torch import as_torch_device, tf32_high_precision_guard
 log = setup_logger()
 
 
-def _add_weight_gradient_panels(sketch, left, right):
-    """Contract the tokens first and accumulate a bounded gradient panel."""
-    for columns in left.split(256, dim=1):
-        panel = (columns.T @ right).to(device=sketch.device, dtype=torch.float32)
-        sketch.addmm_(panel.T, panel)
+_PANEL_WIDTH = 256
+
+# Bound each transient contraction plane to a fixed byte budget. The persistent
+# sketch matrices are the only token- or feature-sized storage that scales.
+_DIRECT_SCRATCH_BYTES = 48 * 1024 * 1024
+_GRAM_SCRATCH_BYTES = 8 * 1024 * 1024
+_FALLBACK_SCRATCH_BYTES = 16 * 1024 * 1024
 
 
-def _retains_column_energy(rows, projected, gram):
+def _scratch_chunk_width(rows, columns, element_bytes, planes=1, budget=None):
+    """Return a feature chunk width that keeps ``planes`` under the budget."""
+    if rows <= 0 or columns <= 0:
+        return max(1, columns)
+    budget = _GRAM_SCRATCH_BYTES if budget is None else budget
+    return max(1, min(columns, budget // max(1, rows * element_bytes * planes)))
+
+
+def _chunked_vector_norm(tensor, dim, budget):
+    """Per-column or per-row norm over a bounded slice of the other axis."""
+    other = 1 - dim
+    width = _scratch_chunk_width(
+        tensor.shape[dim],
+        tensor.shape[other],
+        tensor.element_size(),
+        budget=budget,
+    )
+    out = torch.empty(tensor.shape[other], dtype=tensor.dtype, device=tensor.device)
+    for start in range(0, tensor.shape[other], width):
+        stop = min(start + width, tensor.shape[other])
+        index = [slice(None), slice(None)]
+        index[other] = slice(start, stop)
+        out[start:stop] = torch.linalg.vector_norm(tensor[tuple(index)], dim=dim)
+    return out
+
+
+def _retains_column_energy(rows, projected, gram_sqrt):
     # The diagonal of the reassociated sketch is the squared gradient
     # norm for each feature. Compare it to an unsigned Cauchy-Schwarz
     # bound so signal in other features cannot hide a lost direction.
-    energy = (rows * projected).sum(dim=0)
-    bound = (rows.abs() * gram.diagonal().sqrt()[:, None]).sum(dim=0).square()
-    return ((bound == 0) | (energy > (32 * torch.finfo(rows.dtype).eps) * bound)).all()
+    tokens, features = rows.shape
+    if features == 0:
+        return torch.ones((), dtype=torch.bool, device=rows.device)
+    eps = 32 * torch.finfo(rows.dtype).eps
+    width = _scratch_chunk_width(
+        tokens, features, rows.element_size(), planes=1, budget=_GRAM_SCRATCH_BYTES
+    )
+    energy = torch.empty(features, dtype=rows.dtype, device=rows.device)
+    bound = torch.empty_like(energy)
+    scratch = torch.empty((tokens, min(width, features)), dtype=rows.dtype, device=rows.device)
+    for start in range(0, features, width):
+        stop = min(start + width, features)
+        count = stop - start
+        chunk_rows = rows[:, start:stop]
+        chunk_proj = projected[:, start:stop]
+        buf = scratch[:, :count]
+        torch.mul(chunk_rows, chunk_proj, out=buf)
+        energy[start:stop] = buf.sum(dim=0)
+        torch.abs(chunk_rows, out=buf)
+        buf.mul_(gram_sqrt[:, None])
+        bound[start:stop] = buf.sum(dim=0).square()
+    return ((bound == 0) | (energy > eps * bound)).all()
 
 
-def _retains_direct_energy(weight_gradient, inputs, gradients):
+def _retains_direct_energy(weight_gradient, input_norms, output_norms):
     """Compare both gradient axes against the contraction's unsigned norm bounds."""
 
     # Cauchy-Schwarz bounds each gradient feature by its operand's column
     # norm times the opposite operand's Frobenius norm. Use the square root
     # of the reassociated path's threshold because these are norms, not energies.
     margin = (32 * torch.finfo(weight_gradient.dtype).eps) ** 0.5
-    input_norms = torch.linalg.vector_norm(inputs, dim=0)
-    output_norms = torch.linalg.vector_norm(gradients, dim=0)
     input_bound = input_norms * (torch.linalg.vector_norm(output_norms) * margin)
     output_bound = output_norms * (torch.linalg.vector_norm(input_norms) * margin)
-    input_gradient_norms = torch.linalg.vector_norm(weight_gradient, dim=0)
-    output_gradient_norms = torch.linalg.vector_norm(weight_gradient, dim=1)
+    input_gradient_norms = _chunked_vector_norm(weight_gradient, dim=0, budget=_DIRECT_SCRATCH_BYTES)
+    output_gradient_norms = _chunked_vector_norm(weight_gradient, dim=1, budget=_DIRECT_SCRATCH_BYTES)
     retained_input = input_gradient_norms.isfinite() & ((input_bound == 0) | (input_gradient_norms > input_bound))
     retained_output = output_gradient_norms.isfinite() & ((output_bound == 0) | (output_gradient_norms > output_bound))
     return retained_input.all() & retained_output.all()
+
+
+def _add_direct_gradient(sketch, x, dy):
+    """Contract long captures in bounded token chunks."""
+    tokens, k = x.shape
+    n = dy.shape[1]
+    rows = max(1, min(tokens, _DIRECT_SCRATCH_BYTES // max(1, (k + n) * 4)))
+    x_norm_sq = torch.zeros(k, dtype=torch.float32, device=x.device)
+    dy_norm_sq = torch.zeros(n, dtype=torch.float32, device=x.device)
+    grad_weight = None
+    for start in range(0, tokens, rows):
+        stop = min(start + rows, tokens)
+        # copy=True keeps the in-place square below off the caller's tensors.
+        x_chunk = x[start:stop].to(dtype=torch.float32, copy=True)
+        dy_chunk = dy[start:stop].to(dtype=torch.float32, copy=True)
+        if grad_weight is None:
+            grad_weight = dy_chunk.T @ x_chunk
+        else:
+            grad_weight.addmm_(dy_chunk.T, x_chunk)
+        x_chunk.square_()
+        x_norm_sq += x_chunk.sum(dim=0)
+        del x_chunk
+        dy_chunk.square_()
+        dy_norm_sq += dy_chunk.sum(dim=0)
+        del dy_chunk
+    input_norms = x_norm_sq.sqrt()
+    output_norms = dy_norm_sq.sqrt()
+    if not _retains_direct_energy(grad_weight, input_norms, output_norms):
+        return False
+    sketch.input.addmm_(grad_weight.T, grad_weight)
+    sketch.output.addmm_(grad_weight, grad_weight.T)
+    return True
+
+
+def _add_gram_gradient(sketch, x, dy):
+    """Contract short captures through token grams in bounded feature chunks."""
+    x_gram = x @ x.T
+    dy_gram = dy @ dy.T
+    input_projection = dy_gram @ x
+    if not _retains_column_energy(x, input_projection, dy_gram.diagonal().sqrt()):
+        return False
+    output_projection = x_gram @ dy
+    if not _retains_column_energy(dy, output_projection, x_gram.diagonal().sqrt()):
+        return False
+    sketch.input.addmm_(x.T, input_projection)
+    sketch.output.addmm_(dy.T, output_projection)
+    return True
+
+
+def _add_weight_gradient_panels(sketch, left, right):
+    """Contract tokens in bounded FP64 chunks and accumulate a gradient panel."""
+    tokens, left_width = left.shape
+    right_width = right.shape[1]
+    wide_device = left.device if left.device.type in ("cpu", "cuda") else torch.device("cpu")
+    rows = max(1, min(tokens, _FALLBACK_SCRATCH_BYTES // max(1, (left_width + right_width) * 8)))
+    for columns in left.split(_PANEL_WIDTH, dim=1):
+        panel = None
+        for start in range(0, tokens, rows):
+            stop = min(start + rows, tokens)
+            # Cast through FP32 to keep the previous downcast for FP64 inputs.
+            left_chunk = columns[start:stop].float().to(device=wide_device, dtype=torch.float64)
+            right_chunk = right[start:stop].float().to(device=wide_device, dtype=torch.float64)
+            if panel is None:
+                panel = left_chunk.T @ right_chunk
+            else:
+                panel.addmm_(left_chunk.T, right_chunk)
+            del left_chunk, right_chunk
+        if panel is None:
+            panel = torch.zeros((columns.shape[1], right_width), dtype=torch.float64, device=wide_device)
+        panel = panel.to(device=sketch.device, dtype=torch.float32)
+        sketch.addmm_(panel.T, panel)
+        del panel
 
 
 @dataclass
@@ -67,30 +184,19 @@ class HessianSketch:
         # Sketch B accumulates G.T @ G and G @ G.T.
         with torch.autocast(device_type=self.input.device.type, enabled=False):
             for x, dy in zip(inputs, gradients, strict=True):
-                x, dy = x.float(), dy.float()
+                if x.shape[0] == 0:
+                    continue
                 if x.shape[0] < min(x.shape[1], dy.shape[1]):
-                    x_gram, dy_gram = x @ x.T, dy @ dy.T
-                    input_projection, output_projection = dy_gram @ x, x_gram @ dy
-                    input_retained = _retains_column_energy(x, input_projection, dy_gram)
-                    output_retained = _retains_column_energy(dy, output_projection, x_gram)
-                    if input_retained & output_retained:
-                        self.input.addmm_(x.T, input_projection)
-                        self.output.addmm_(dy.T, output_projection)
-                        continue
+                    x_fp32, dy_fp32 = x.float(), dy.float()
+                    retained = _add_gram_gradient(self, x_fp32, dy_fp32)
+                    del x_fp32, dy_fp32
                 else:
-                    grad_weight = dy.T @ x
-                    if _retains_direct_energy(grad_weight, x, dy):
-                        self.input.addmm_(grad_weight.T, grad_weight)
-                        self.output.addmm_(grad_weight, grad_weight.T)
-                        del grad_weight
-                        continue
-                    del grad_weight
+                    retained = _add_direct_gradient(self, x, dy)
+                if retained:
+                    continue
 
                 # Keep FP64 contraction panels bounded. Accelerators without
                 # native FP64 use the CPU and move only the computed FP32 panel.
-                wide_device = x.device if x.device.type in ("cpu", "cuda") else torch.device("cpu")
-                x = x.to(device=wide_device, dtype=torch.float64)
-                dy = dy.to(device=wide_device, dtype=torch.float64)
                 _add_weight_gradient_panels(self.input, dy, x)
                 _add_weight_gradient_panels(self.output, x, dy)
 
