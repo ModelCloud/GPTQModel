@@ -32,6 +32,12 @@ tensors' values and dtypes, including BF16 tensors outside the FP16 range.
 The packed-weight decode and NVFP4 post-init packing scratch are bounded as
 described in [W4A nibble decode and NVFP4 weight packing](kernel-scratch-lifecycle.md#w4a-nibble-decode-and-nvfp4-weight-packing).
 
+During GPTQ calibration, W4A replay runs each dense projection in FP32 against
+the model-dtype weight.  The replay entry points stage that weight in bounded
+output-column FP32 tiles instead of casting the whole layer at once, so a
+4096 x 11008 projection keeps a 32 MiB tile rather than a 172 MiB FP32 weight
+plane.  See [W4A replay linear weight staging](kernel-scratch-lifecycle.md#w4a-replay-linear-weight-staging).
+
 The code-preserving NVFP4 RMSNorm computes reciprocal RMS in FP32 and
 applies it as a per-token multiplier to the carrier on the same device.
 This internal norm path does not materialize a host scalar. The public

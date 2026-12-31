@@ -3352,6 +3352,100 @@ the large prefill rows drop the extra planes that scaled with the full
 output.  [Tests](../tests/kernels/test_w4a_nvfp4_fallback_scratch.py),
 [Benchmark](../scripts/bench_w4a_nvfp4_fallback_scratch.py)
 
+## W4A replay linear weight staging
+
+W4A calibration replay runs each dense projection in FP32 against a
+model-dtype weight.  The original path cast the whole weight to FP32 before one
+GEMM, so a 4096 x 11008 projection transiently allocated a 172 MiB FP32 weight
+plane even for a one-token decode.  Both replay entry points
+([`w4a_llama_replay._replay_linear_forward`](../gptqmodel/nn_modules/qlinear/w4a_llama_replay.py)
+for plain linears and
+[`hooked_linear.HookedLinear.forward`](../gptqmodel/nn_modules/hooked_linear.py)
+for GPTQ capture wrappers) now call `replay_dense_linear`.
+
+Decode-sized batches (at most 16 rows) size the output-column tile from a
+32 MiB weight-tile budget; larger prefills use 2048-column tiles so cuBLAS
+keeps its large-M efficiency while the cast stays bounded.  If the tile covers
+all output columns, the path keeps the original single full GEMM.  A call with
+a differentiable operand also keeps that single GEMM so autograd sees the
+original graph; QAD's custom forward remains untouched.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Before: whole-weight FP32 cast"]
+        W0["weight N x K model dtype"] --> C0["weight.float()<br/>N x K FP32 plane"]
+        X0["x M x K FP32"] --> G0["F.linear"]
+        C0 --> G0
+        B0["bias.float()"] --> G0
+        G0 --> R0["M x N FP32 result"]
+        R0 --> D0["to model dtype<br/>M x N output"]
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW["After: bounded output-column tiles"]
+        X1["x M x K FP32"] --> V1{"shape matches weight?"}
+        V1 -- No --> E1["ValueError before allocation"]:::fail
+        V1 -- Yes --> D1{"differentiable operands?"}
+        D1 -- Yes --> F0["full FP32 GEMM<br/>original autograd graph"]
+        D1 -- No --> S1{"rows at most 16?"}
+        S1 -- Yes --> T1["tile_cols = 32 MiB / (4 K)"]
+        S1 -- No --> T2["tile_cols = 2048"]
+        T1 --> C1{"tile covers N?"}
+        T2 --> C1
+        C1 -- Yes --> F1["single full FP32 GEMM"]
+        C1 -- No --> L1["for each output-column tile"]
+        W1["weight slice C x K"] --> C2["copy into reused C x K FP32 tile"]
+        C2 --> G1["F.linear"]
+        B1["bias slice"] --> G1
+        X1 --> G1
+        L1 --> G1
+        G1 --> R1["M x C FP32 product tile"]
+        R1 --> O1["copy into model-dtype output slice"]
+        O1 --> N1{"more tiles?"}
+        N1 -- Yes --> L1
+        N1 -- No --> Y1["return M x N output"]
+    end
+    classDef fail fill:#fee2e2,stroke:#b91c1c,color:#7f1d1d
+```
+
+| Site | Previous transient | Current transient |
+| --- | --- | --- |
+| `_replay_linear_forward` plain linear | Full `N x K` FP32 weight plane plus full `M x N` FP32 result | One reused `C x K` FP32 weight tile plus one `M x C` FP32 product tile, written straight into the model-dtype output |
+| `HookedLinear.forward` replay branch | Same full weight cast and FP32 result | Same bounded helper; hook and output-dtype behavior unchanged |
+| Decode tile choice | Full weight for every batch | `rows <= 16`: `32 MiB / (4 K)` columns, so the FP32 weight tile stays within 32 MiB |
+| Prefill tile choice | Full weight for every batch | 2048 output columns, preserving large-M GEMM width; falls back to one GEMM when the tile covers `N` |
+| Differentiable or QAD custom forward | Single FP32 GEMM or custom wrapper | Unchanged; no tiled path is introduced under autograd |
+
+No tile, weight copy or output plane survives the call.  [Tests](../tests/kernels/test_w4a_replay_scratch.py)
+and the [measurement script](../scripts/bench_w4a_replay_scratch.py) reproduce
+the numbers.  The tests compare both the plain and hooked replay paths against
+an independent FP64 oracle across zero-row, partial-tile and multi-tile shapes
+for FP16 and BF16 weights, verify bitwise equality with the original single
+GEMM when the weight fits the tile, and keep the gradient path bitwise equal
+to the original FP32 projection.
+
+Measured on idle RTX 4090 (CUDA index 3) and RTX 5090 (CUDA index 2),
+torch 2.15.0+cu132, CUDA 13.2, with `scripts/bench_ab.py` (A/A self-check
+within the 3% noise floor, 8-10 alternating rounds, 100 iterations).  Peak is
+the `torch.cuda.max_memory_allocated` delta above preallocated operands.
+
+| Device | M | K | N | Peak before (MiB) | Peak after (MiB) | Before (ms) | After (ms) | Verdict |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| RTX 4090 | 1 | 4096 | 11008 | 173.08 | 33.04 | 0.4466 | 0.2058 | 2.17x faster |
+| RTX 4090 | 8 | 4096 | 4096 | 65.14 | 33.13 | 0.1500 | 0.0951 | 1.58x faster |
+| RTX 4090 | 2048 | 4096 | 11008 | 259.04 | 92.01 | 4.5650 | 4.5285 | within noise |
+| RTX 4090 | 2048 | 11008 | 4096 | 205.02 | 119.01 | 4.4969 | 4.4719 | within noise |
+| RTX 5090 | 1 | 4096 | 11008 | 173.08 | 33.04 | 0.4479 | 0.2053 | 2.18x faster |
+| RTX 5090 | 8 | 4096 | 4096 | 65.14 | 33.13 | 0.1511 | 0.0949 | 1.59x faster |
+| RTX 5090 | 2048 | 4096 | 11008 | 259.04 | 92.01 | 4.9134 | 4.9741 | within noise |
+| RTX 5090 | 2048 | 11008 | 4096 | 205.02 | 119.01 | 4.6611 | 4.6343 | within noise |
+
+The tiled FP32 output differs from the original full-weight GEMM by at most
+one BF16 output ULP on the large shapes (0.001 or 0 on the decode shapes),
+and remains inside the FP64-oracle tolerance above.
+
 ## AWQ transient buffers and historical GPTQ measurements
 
 The GPTQ TritonV2 results below predate its removal.
@@ -18041,6 +18135,11 @@ Audited without code changes:
   their old full-output FP32 value, product and total planes do not survive,
   the only retained constant is a 64-byte host E2M1 format codebook, and
   results stay bitwise identical to the native kernels.
+- W4A calibration replay stages its model-dtype projection weight in bounded
+  FP32 output-column tiles (32 MiB at decode, 2048 columns at prefill) instead
+  of casting the whole weight; no tile survives the call, the differentiable
+  path keeps the original single GEMM, and outputs stay within the FP64
+  oracle tolerance.
 - Tetra and LLVQ portable forwards let the FP32 sign multiply promote
   FP16/BF16 activations, release the tile outputs after concatenation, and
   release the rotated activation before the final dtype cast; no activation or
