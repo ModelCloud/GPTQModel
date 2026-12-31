@@ -363,6 +363,43 @@ The regression tests live in
 On the unmodified base `568add2b6`, the four peak tests fail and the 25
 correctness tests pass; the branch passes all 29.
 
+## GSQ Paro basis and affine export scratch
+
+`paro_gsq_basis` and `refine_paro_export` (`gptqmodel/quantization/gsq_paro.py`)
+transform a teacher weight and calibration inputs into export coordinates before
+GSQ scalar refinement.  They used to hold full-size transformed teacher/input
+planes, clone a full plane for every reference rotation, recompute the teacher
+transform for clean inputs, and materialize a separate clean plane for the cross
+moment.  The exported replay grid then materialized its packed grid and cloned
+it through another full inverse rotation.  The staged affine adapter
+(`gptqmodel/quantization/gsq_training_affine.py`) similarly built full offset
+and replacement candidate planes during export and module construction.
+
+Reference rotations now process bounded row chunks in place on a fresh chunk
+buffer, preserving the exact per-rotation rounding order.  The clean/noisy
+cross subtracts chunk-wise into one difference plane instead of a separate clean
+plane, the replay grid is built and inverse-rotated in bounded chunks, and
+affine export/recovery and candidate adjustment use bounded row chunks.  All
+affected operations are per-row, so outputs are bitwise identical.
+
+| Contract field | GSQ Paro basis, replay and affine export |
+| --- | --- |
+| Operation | Reference Paro rotation of teacher weights and calibration inputs, clean/noisy cross-moment assembly, packed-grid inverse rotation for the pseudo weight, and W2/W3/W4 affine export plus training-adapter candidate adjustment |
+| Regimes | Quantization-time calibration from 1 token through 2048+ tokens; layer shapes from 4096x4096 through 14336x4096 and 4096x14336; group sizes 32/64/128, krot 0/4/8 and FP16/BF16/FP32/FP64 work and export dtypes |
+| Dispatch domain | All `paro_gsq_basis` and `refine_paro_export` calls; `prepare_affine_export` GPTQ and W4 AWQ GEMM packings; `GSQAffineTrainingModule` W2/W3/W4 construction. Chunking selects row slices only and does not change the arithmetic path |
+| Layouts | `[out, in]` teacher/packed weights, `[tokens, in]` activations, `[krot, in]` permutation metadata, `[krot, in/2]` angles, `[out, groups]` scales and zeros; outputs keep the original shapes, dtypes and contiguity |
+| Numerics | Bitwise identical to the prior full-plane expressions: reference rotations run the same per-rotation cos/sin multiply and add in work dtype, the cross uses the same FP32 matmul operands and order, and affine code recovery uses the unchanged packer formula |
+| Determinism | Per-row elementwise work with no reductions or atomics; fixed row order and operation order; repeated runs are bitwise identical on CPU and CUDA |
+| Arch coverage | Measured on SM 8.9 (RTX 4090) with torch 2.15.0+cu132; CPU parity tests run without CUDA; ROCm and other architectures were not run |
+| Resources | Transient scratch is bounded by row chunks: basis chunk ~4M elements (16 MiB FP32 per plane) and affine export chunk ~2M elements; no persistent scratch, cache or dense weight copy is added |
+| Runtime contract | Quantization-time only; no host sync added beyond the existing finite/equality checks (accumulated on-device across chunks); no graph-capture, stream or inference kernel change |
+| Selectability | Internal scratch policy only; no config or environment switch and no change to call signatures or outputs |
+
+The diagrams, before/after measurements and regression evidence are in
+[GSQ Paro basis and affine export scratch](kernel-scratch-lifecycle.md#gsq-paro-basis-and-affine-export-scratch).
+The regression tests live in
+[tests/test_gsq_memory_lifecycle.py](../tests/test_gsq_memory_lifecycle.py).
+
 ## Native dispatch gate
 
 `ParoLinear` advertises `group_size=16` because its CPU, ATen and dense paths

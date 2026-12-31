@@ -10966,6 +10966,153 @@ Contracts:
   `qqq_candidate_values` is bitwise identical to the pre-change formula and an
   FP64 oracle.
 
+## GSQ Paro basis and affine export scratch
+
+`paro_gsq_basis` and `refine_paro_export` in
+`gptqmodel/quantization/gsq_paro.py`, plus the staged affine adapter and export
+in `gptqmodel/quantization/gsq_training_affine.py`, used to materialize
+full-size planes for every rotation and candidate adjustment.  The reference
+rotation cloned a full `[rows, columns]` plane per rotation step; a clean-input
+basis call repeated the unused teacher transform and then built a separate
+clean plane for the cross moment; the exported replay grid built one packed
+plane and cloned it through the inverse rotation; and the affine adapter built
+a full offset plane and a second full `[choices, rows, columns]` candidate
+bank.  On a 14336x4096 FP32 gate/up projection the basis transform peaked at
+1232.1 MiB and the exported replay at 1233.3 MiB in isolation.
+
+The reference rotations now run in bounded row chunks on a fresh chunk buffer
+and mutate that buffer in place per rotation, preserving the exact per-rotation
+rounding order.  The clean/noisy difference is filled chunk by chunk without a
+clean output plane, the replay grid is built and inverse-rotated in bounded
+chunks, and affine export and candidate adjustment operate on bounded row
+chunks.  All affected operations are per-row, so the results are bitwise
+identical to the previous full-plane expressions.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Before: full planes and cloned rotations"]
+        W0["teacher W out x in"] --> T0["W / scales plane"]
+        T0 --> R0["reference rotation<br/>clone per rotation"]
+        X0["inputs X tokens x in"] --> F0["X * scales plane"]
+        F0 --> R1["reference rotation<br/>clone per rotation"]
+        W0 --> C0["clean teacher transform<br/>recomputed full plane"]
+        C1["clean inputs"] --> C0
+        C0 --> D0["clean minus noisy full plane"]
+        D0 --> X1["cross moment in x in"]
+        E0["codes + fitted scales"] --> P0["packed grid out x in"]
+        P0 --> P1["inverse rotation<br/>clone per rotation"]
+        P1 --> P2["pseudo_weight out x in"]
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW["After: row-chunked in-place reference transforms"]
+        W1["teacher W"] --> CH1["chunk: divide and rotate in place"]
+        X1["inputs X"] --> CH2["chunk: scale and rotate in place"]
+        CH1 --> T1["transformed teacher"]
+        CH2 --> F1["transformed features"]
+        C1["clean inputs"] --> CH3["chunk: scale, rotate and subtract noisy features"]
+        CH3 --> D1["diff tokens x in"]
+        F1 --> X2["cross = diff.T @ features.float()"]
+        D1 --> X2
+        E1["codes + fitted scales"] --> CH4["chunk: packed grid, inverse rotate and scale"]
+        CH4 --> P3["pseudo_weight"]
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph OLD["Before: full affine export and candidate planes"]
+        C0["codes rows x cols"] --> W0["zeros and scales expansion<br/>plus weight plane"]
+        W0 --> R0["full affine_codes recovery"]
+        M0["affine module"] --> O0["full offset plane"]
+        O0 --> N0["new candidates bank choices x rows x cols"]
+        O0 --> I0["initial offset"]
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW["After: row-chunked affine export and candidate adjustment"]
+        C1["codes"] --> CH1["row chunk: packed grid"]
+        CH1 --> W1["weight rows x cols"]
+        CH1 --> R1["chunk affine_codes with GPU-side valid flag"]
+        M1["affine module"] --> CH2["row chunk offset"]
+        CH2 --> N1["in-place candidate sub or per-choice W2 fill"]
+        CH2 --> I1["initial in-place sub"]
+    end
+```
+
+Measured with synchronized repeated runs on GPU 0, NVIDIA GeForce RTX 4090
+(SM 8.9), torch 2.15.0+cu132, FP32 weights, group size 128, krot 8.  The
+machine is shared with other jobs; no other CUDA compute process was visible on
+GPU 0 when the runs started.  Baseline and candidate ran in the same process
+from the clean base commit `e19873f86` and the candidate tree, alternating arm
+order through `scripts/bench_ab.py`.  Peak is the delta of
+`torch.cuda.max_memory_allocated()` around one call excluding its preallocated
+inputs; latency is the interleaved median.  The protocol's A/A self-check
+reported a 3.0% noise floor; per-row noise was 3.0-4.0%.
+
+```bash
+CUDA_VISIBLE_DEVICES=0 PYTHONPATH=. /root/venv/bin/python \
+  scripts/bench_gsq_paro_scratch.py \
+  --baseline-root /root/gptqmodel-agents/r17/gsq_paro_base \
+  --device cuda:0 --rounds 6 --iters 10
+```
+
+| Path | Shape | Peak before | Peak after | Saved | Latency before | Latency after | Digest |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | --- |
+| `paro_gsq_basis` | 2048x4096, 16 tokens | 176.1 MiB | 88.3 MiB | 87.8 MiB | 3.809 ms | 2.438 ms | equal |
+| `paro_gsq_basis` | 2048x4096, 2048 tokens | 176.1 MiB | 120.2 MiB | 55.9 MiB | 6.742 ms | 4.090 ms | equal |
+| `refine_paro_export` | 14336x4096, 512 tokens | 1232.1 MiB | 1008.9 MiB | 223.2 MiB | 172.03 ms | 151.94 ms | equal |
+| `refine_paro_export` | 2048x4096, 2048 tokens, clean inputs | 993.5 MiB | 929.5 MiB | 64.0 MiB | 41.03 ms | 33.92 ms | equal |
+| `prepare_affine_export` | 2048x4096, 4-bit AWQ GEMM | 152.4 MiB | 104.4 MiB | 48.0 MiB | 1.873 ms | 1.745 ms | equal |
+| `GSQAffineTrainingModule` | 2048x4096, 4-bit | 328.5 MiB | 288.7 MiB | 39.8 MiB | 5.67 ms | 5.72 ms | equal |
+| `ParoTritonLinear` decode | 1x4096->4096 | 33.0 MiB | 33.0 MiB | 0.0 MiB | 0.0545 ms | 0.0536 ms | equal |
+| `ParoTritonLinear` prefill | 2048x4096->4096 | 65.0 MiB | 65.0 MiB | 0.0 MiB | 0.4735 ms | 0.4775 ms | equal |
+
+The isolated replay-grid path dropped from 1233.3 MiB to 331.0 MiB and the
+14336x4096 basis transform from 1232.1 MiB to 616.3 MiB at 16 tokens; the table
+above reports the public end-to-end calls.  Latency improved or stayed within
+noise in every changed path; inference decode and prefill peaks, latencies and
+digests are unchanged.
+
+The regression tests live in
+[tests/test_gsq_memory_lifecycle.py](../tests/test_gsq_memory_lifecycle.py).
+They pin CPU live-byte ceilings for basis and affine export, GPU peak ceilings
+for basis, refine export, affine export and affine module construction, bitwise
+parity against an independent out-of-place reference over FP16/BF16/FP32/FP64
+inputs, group sizes 32/64/128 and `-1`, krot 0/4/8, W2/W3/W4, GPTQ and
+AWQ GEMM packing, regular and irregular group maps, chunk boundaries and
+invalid-metadata controls.  On the unmodified base `e19873f86`, the seven
+peak/lifetime tests fail with the old peaks (176.1 MiB basis for both token
+regimes, 1232.4 MiB refine, 152.4 MiB affine export, 328.5 MiB affine module,
+plus the CPU probe ceilings) while the 495 parity and control cases pass; the
+candidate tree passes all 502 selected cases.
+
+Contracts:
+
+- Every reference rotation processes rows independently and mutates only a
+  fresh chunk buffer; no full-plane rotation clone survives the call.
+- The clean/noisy cross computes its difference chunk-wise and never allocates
+  a full clean transformed plane; the cross moment keeps the original matmul
+  operands and order.
+- The exported replay grid fills its final `[out, in]` output chunk-wise; no
+  packed-grid or inverse-rotation scratch survives the call.
+- Affine export and candidate adjustment bound every row-chunk plane; the
+  returned weight, codes, scales and zeros keep their original dtypes and
+  values.
+- No persistent dense weight, dequantized copy or per-call cache is added;
+  `gsq_distributed.py` already chunks broadcast and reduction payloads at
+  16M-element / 16 MiB byte chunks and is unchanged.
+
+Contracts:
+
+- GSQ Paro basis, cross-moment and replay-grid scratch are bounded to row chunks; no full-size rotation clone, clean-feature plane or packed-grid plane survives a call, and outputs stay bitwise identical.
+- GSQ affine export and candidate adjustment fill their required full output planes row-chunk-wise; no full offset plane or replacement candidate bank survives a call.
+- `gsq_distributed.py` already bounds broadcast and reduction payloads to 16M-element / 16 MiB chunks; it needs no change.
+
 ## Paro STE calibration scratch
 
 The Paro calibration loop evaluates the affine and symmetric
