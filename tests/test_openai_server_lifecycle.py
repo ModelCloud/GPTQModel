@@ -68,7 +68,7 @@ def _free_port() -> int:
 
 def _start(model):
     port = _free_port()
-    model.serve(ServeConfig(host="127.0.0.1", port=port, mode="async"))
+    model.serve(ServeConfig(host="127.0.0.1", port=port))
     model.serve_wait_until_ready(timeout=15)
     return model.server, port
 

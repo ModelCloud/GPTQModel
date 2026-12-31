@@ -46,7 +46,7 @@ def validate_serve_mode(mode: str) -> None:
 class ServeConfig:
     host: str = "127.0.0.1"
     port: int = 80
-    mode: Literal["sync", "async"] = "sync"
+    mode: Literal["sync", "async"] = "async"
     api_key: str | list[str] | None = field(default=None, repr=False)
     allowed_hosts: list[str] | None = None
     batching: BatchingConfig | None = None
