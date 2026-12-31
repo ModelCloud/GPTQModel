@@ -33,6 +33,8 @@ def decode(q, pages, length, scale, tables=None, layer=None):
     if (q.ndim != 3 or q.size(1) != 1 or q.stride(-1) != 1 or not q.is_cuda
             or q.dtype not in (torch.float16, torch.bfloat16) or len(pages) < 2):
         return None
+    # Raw CUDA pointers expose physical storage, not PyTorch view flags.
+    q = q.resolve_neg()
     k, v = pages[-1]
     width = q.size(-1)
     if not isinstance(k, torch.Tensor) or k.ndim != 3 or not 1 <= length <= 16:
@@ -45,7 +47,7 @@ def decode(q, pages, length, scale, tables=None, layer=None):
     if packed:
         signs, book = pages[0][0].signs, pages[0][0].book
         if (signs.shape != (width,) or book.shape != (1024,)
-                or any(t.device != q.device or t.dtype != torch.float32 or not t.is_contiguous()
+                or any(t.device != q.device or t.dtype != torch.float32 or t.is_neg() or not t.is_contiguous()
                        for t in (signs, book))):
             return None
         # Codes and mean each use one nibble per element. BF16 step
@@ -80,7 +82,7 @@ def decode(q, pages, length, scale, tables=None, layer=None):
                     return None
                 pointers.append(data.data_ptr())
             elif (not isinstance(x, torch.Tensor) or x.shape != (heads, 16, width)
-                  or x.dtype != q.dtype or x.device != q.device or not x.is_contiguous()):
+                  or x.dtype != q.dtype or x.device != q.device or x.is_neg() or not x.is_contiguous()):
                 return None
             elif i < len(pages) - 1:
                 pointers.append(x.data_ptr())
