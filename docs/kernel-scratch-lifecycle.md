@@ -3801,6 +3801,111 @@ The decoded weights and forward outputs match independent packed-layout
 oracles; see [tests](../tests/kernels/test_awq_gemv_memory_scratch.py) and the
 [measurement script](../scripts/bench_awq_gemv_memory.py).
 
+## GEMV_FAST decode intermediate-plane tiling
+
+The portable `AwqGEMVFastTorchLinear` / `LLMAwqTorchLinear` readers and the
+`dequantize_model` export path share `_dequantize_awq_gemv_fast`.  The
+previously bounded weight plane was still accompanied by three full-size
+decode intermediates: a full INT32 copy of the packed INT16 words, a full
+per-lane `torch.stack` of four shifted INT32 nibble planes, and the full
+`index_select` code plane.  For an `11008 x 4096` layer those intermediates
+added 215 MiB beside the 172 MiB FP32 weight, for a 387 MiB decode peak.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Before: full-plane decode intermediates"]
+        Q0["packed qweight<br/>INT16 words"] --> P0["full INT32 packed copy"]
+        P0 --> L0["4 lanes:<br/>stack 4 shifted INT32 nibble planes"]
+        L0 --> C0["full INT32 codes plane"]
+        C0 --> W0["FP32 weight rows"]
+    end
+```
+
+```mermaid
+flowchart LR
+    Q1["packed qweight<br/>INT16 words"] --> T1["output-row tile under<br/>8 MiB code budget"]
+    T1 --> B1["view INT16 words as bytes"]
+    B1 --> N1["preallocated uint8 nibble tile<br/>low nibble and high nibble"]
+    N1 --> L1["per-lane index_select into FP32 weight rows"]
+    L1 --> W1["FP32 weight"]
+    L1 --> MORE{"more row tiles?"}
+    MORE -- yes --> T1
+    MORE -- no --> SCALE["apply scale and offset in place"]
+```
+
+Each INT16 word packs four 4-bit codes, so viewing the word as two bytes and
+extracting the low and high nibbles of each byte exposes all four codes without
+a full INT32 copy or a stack of shifted INT32 planes.  The nibble tile is
+preallocated under `_AWQ_GEMV_FAST_DECODE_TILE_BYTES` (8 MiB of INT32 code
+equivalents), filled in place, and released per row tile.  The output is
+bitwise identical to the previous decoder for the default and explicit `src`
+permutations, including uneven group tails; `forward` no longer computes the
+default `src` permutation per call because the helper derives it once.
+
+| Mechanism | Before | After |
+| --- | --- | --- |
+| Packed word widening | Full `qweight.to(int32)` copy | INT16 tile viewed as bytes |
+| Nibble extraction | 4 shifted INT32 planes stacked per lane | 2 uint8 nibbles per byte in one bounded preallocated tile |
+| Code gather | Full `index_select` plane per lane | Bounded per-tile, per-lane gather into the FP32 weight |
+| Intermediate scratch | Full-size planes beside the weight; 80 MiB at 4096x4096, 215 MiB at 11008x4096 | About 18 MiB on CUDA (up to ~26 MiB on the CPU live-storage probe), independent of layer size |
+| Persistent state | Packed weights only | Unchanged; no cache or dense weight retained |
+
+Measured with [`scripts/bench_awq_gemv_decode_tile.py`](../scripts/bench_awq_gemv_decode_tile.py)
+against a same-process baseline reproducing the previous decoder and forward.
+Peak is the synchronized `torch.cuda.max_memory_allocated` delta (CPU peak is
+live tensor storage); latency uses [`scripts/bench_ab.py`](../scripts/bench_ab.py)
+interleaved arms.  `scripts/bench_ab.py --self-check` measured a 3.0% noise
+floor on both GPUs.  Every latency row was bitwise identical across arms.
+
+| GPU | Operation | Shape | Peak before | Peak after | Median before | Median after | Verdict |
+| --- | --- | --- | ---: | ---: | ---: | ---: | --- |
+| RTX 4090 (SM 8.9) | decode | 4096x4096 | 144.00 MiB | 82.00 MiB | 777.0 us | 394.8 us | 1.97x faster |
+| RTX 4090 (SM 8.9) | forward M=1 | 4096x4096 | 72.02 MiB | 44.02 MiB | 830.7 us | 400.0 us | 2.08x faster |
+| RTX 4090 (SM 8.9) | forward M=512 | 4096x4096 | 144.00 MiB | 88.12 MiB | 1240.6 us | 844.5 us | 1.47x faster |
+| RTX 4090 (SM 8.9) | decode | 11008x4096 | 387.00 MiB | 190.00 MiB | 2705.4 us | 1296.1 us | 2.09x faster |
+| RTX 4090 (SM 8.9) | forward M=1 | 11008x4096 | 72.04 MiB | 44.04 MiB | 2188.1 us | 1087.7 us | 2.01x faster |
+| RTX 4090 (SM 8.9) | forward M=512 | 11008x4096 | 387.00 MiB | 209.62 MiB | 3924.6 us | 2763.0 us | 1.42x faster |
+| RTX 5090 (SM 12.0) | decode | 4096x4096 | 144.00 MiB | 82.00 MiB | 466.3 us | 297.9 us | 1.57x faster |
+| RTX 5090 (SM 12.0) | forward M=1 | 4096x4096 | 144.00 MiB | 96.03 MiB | 498.4 us | 337.6 us | 1.48x faster |
+| RTX 5090 (SM 12.0) | forward M=512 | 4096x4096 | 144.00 MiB | 112.00 MiB | 779.0 us | 610.8 us | 1.28x faster |
+| RTX 5090 (SM 12.0) | decode | 11008x4096 | 387.00 MiB | 190.00 MiB | 1518.0 us | 1024.2 us | 1.48x faster |
+| RTX 5090 (SM 12.0) | forward M=1 | 11008x4096 | 387.00 MiB | 204.06 MiB | 1607.2 us | 1121.7 us | 1.43x faster |
+| RTX 5090 (SM 12.0) | forward M=512 | 11008x4096 | 387.00 MiB | 233.50 MiB | 2385.6 us | 1912.2 us | 1.25x faster |
+| CPU | decode | 4096x4096 | 144.00 MiB | 90.00 MiB | — | — | shared-host latency noisy |
+| CPU | decode | 11008x4096 | 387.00 MiB | 211.50 MiB | — | — | shared-host latency noisy |
+| CPU | forward M=1 | 4096x4096 / 11008x4096 | 80.54 / 94.91 MiB | 52.54 / 66.91 MiB | — | — | peak only |
+| CPU | forward M=512 | 4096x4096 / 11008x4096 | 148.00 / 391.00 MiB | 94.00 / 231.09 MiB | — | — | peak only |
+
+The CPU host was shared during measurement; the A/A control reported a 193%
+spread, so CPU latency is not claimed.  CPU peak uses a live-storage dispatch
+probe and excludes resident packed buffers.
+
+The regression tests are in
+[`tests/kernels/test_awq_gemv_memory_scratch.py`](../tests/kernels/test_awq_gemv_memory_scratch.py).
+On base `e44873e51`, the new peak assertions fail at 144 MiB (4096x4096
+decode/forward) and 387 MiB (11008x4096 decode) while the bounded build passes
+at 82/190 MiB; the bitwise-parity node passes on both trees and proves the
+decoded values and custom `src` path are unchanged.  The native AWQ GEMV and
+GEMV_FAST wrappers were audited for this scope: `gemv_forward_cuda_decode`
+allocates only its output, and `gemm_forward_cuda_prefill` only allocates an
+`M <= 32` FP32 partial plane, so the portable decoder intermediates were the
+remaining full-plane hotspot.
+
+### Kernel contract
+
+| Field | Value |
+| --- | --- |
+| Operation | Reconstruct FP32 `[out, in]` GEMV_FAST weight from packed INT16 words: `(code) * scale + offset` in FP32 order |
+| Regimes | Portable fallback/export for any `M`, `N` divisible by 4, `K` divisible by 64, bits 4, group size dividing or padding the input width |
+| Dispatch domain | `AwqGEMVFastTorchLinear` / `LLMAwqTorchLinear` portable forward and `dequantize_model`; no native dispatch change |
+| Layouts | Unchanged `qweight [out/4, in]` INT16, `zeros`/`scales [padded_groups, out]` FP16; row tile only changes staging |
+| Numerics | Bitwise identical to the previous decode for default and explicit `src`, equal and uneven group tails; output FP32 |
+| Determinism | Fixed row-tile budget; sequential per-lane gather and in-place affine; no atomics |
+| Arch coverage | CPU and CUDA (SM 8.9 RTX 4090, SM 12.0 RTX 5090) run; no ROCm/MPS qualification |
+| Resources | About 18 MiB CUDA (up to ~26 MiB CPU probe) nibble/code scratch beside the returned weight; no persistent scratch |
+| Runtime contract | Same graph-capture/compile declarations as the parent class; no host sync or env switch |
+| Selectability | Unchanged portable fallback selection; custom `src` still accepted by `_dequantize_awq_gemv_fast` |
+
 ## AWQ Triton GEMV and scaled activation scratch
 
 The remaining AWQ Triton scope (`gptqmodel/quantization/awq/modules/triton/gemv.py`,

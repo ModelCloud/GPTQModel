@@ -15,6 +15,11 @@ loader reads every module of a checkpoint in the checkpoint's format. Issue
 | `GEMV_FAST` | `AwqGEMVFastLinear` | `AwqGEMVFastTorchLinear` | 128 |
 | `LLM_AWQ` | `LLMAwqLinear` | `LLMAwqTorchLinear` | 128 |
 
+The portable GEMV_FAST and LLM_AWQ readers reconstruct the FP32 weight from
+bounded output-row tiles with a byte-view nibble extraction, so no full INT32
+packed, nibble-stack, or code plane is materialized beside the weight; see
+[GEMV_FAST decode intermediate-plane tiling](kernel-scratch-lifecycle.md#gemv_fast-decode-intermediate-plane-tiling).
+
 ## Old flow
 
 `_portable_kernel_for_shape` (`gptqmodel/looper/awq_processor.py:1427-1471` on
