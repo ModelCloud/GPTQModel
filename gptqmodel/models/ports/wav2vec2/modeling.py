@@ -90,9 +90,10 @@ class Wav2Vec2FeatureProjection(nn.Module):
         )
         self.dropout = nn.Dropout(config.feat_proj_dropout)
 
-    def forward(self, state):
+    def forward(self, state, *, return_features=False):
         features = self.layernorm(state)
-        return self.dropout(self.projection(features)), features
+        projected = self.dropout(self.projection(features))
+        return (projected, features) if return_features else projected
 
 
 class Wav2Vec2PositionEmbedding(nn.Module):
@@ -256,7 +257,7 @@ class Wav2Vec2Model(TypedModelBase):
     @can_return_tuple
     @merge_with_config_defaults
     def forward(self, input_values, attention_mask=None, mask_time_indices=None, **kwargs):
-        state, features = self.feature_projection(self.feature_encoder(input_values))
+        state, features = self.feature_projection(self.feature_encoder(input_values), return_features=True)
         if self.config.apply_spec_augment and mask_time_indices is not None and self.mask_embedding is not None:
             state = self.mask_embedding(state, mask_time_indices)
         mask = None if attention_mask is None else self.feature_mask(attention_mask, state.size(1))
