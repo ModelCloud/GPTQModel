@@ -124,19 +124,33 @@ path while the FP64 activation plane fits `_FP8_W8A8_WIDE_ROW_BYTES`
 FP64 weight column chunk once and writes every row slice straight into the
 preallocated output.  The weight chunk budget stays 64 MiB.
 
+The block fast branch also bounded its two remaining full planes: when the
+whole FP32 activation (`x_q.float()`) and FP32 product exceed
+`_FP8_W8A8_BLOCK_FULL_BYTES` (64 MiB), `_forward_quantized_block_decode`
+processes row chunks under `_FP8_W8A8_BLOCK_ACT_BYTES` (64 MiB) and
+block-aligned output-column panels under the 80 MiB
+`_FP8_BLOCK_DECODE_SCRATCH_BYTES` budget.  It picks the cheaper of row-outer
+and column-outer order from the shape alone, reuses each decoded weight panel
+or FP32 activation slice within that order, and passes each FP32 product tile
+straight to `_scale_per_token_output` with the final output view as `out`,
+avoiding a second output-sized copy.  The whole-plane
+path stays for small shapes that fit the 64 MiB combined budget.
+
 The old/new flow and measured before/after table are in
 [FP8 W8A8 per-token epilogue and wide-fallback row tiling](kernel-scratch-lifecycle.md#fp8-w8a8-per-token-epilogue-and-wide-fallback-row-tiling).
+The fast-branch tiling flow and measurements are in
+[FP8 W8A8 block fast-branch row and column tiling](kernel-scratch-lifecycle.md#fp8-w8a8-block-fast-branch-row-and-column-tiling).
 
 | W8A8 block-scale path | Contract |
 | --- | --- |
 | Operation | Quantize each activation row to FP8 codes plus one FP32 inverse scale; compute the unscaled block-scaled product (FP32 single-pass block decode when the decoded-weight bound is safe, otherwise the FP64 wide fallback); apply the per-token scale, optional bias and one rounding to the activation dtype. |
-| Regimes | Explicit `activation_quant_method="per_token"` block-scale payloads. Small-M decode (M = 1, 16, 128) keeps its original whole-batch planes and latency; large-M prefill (M >= 2048) slices the epilogue, and the FP64 fallback slices rows only when `M * K * 8 > 128 MiB`. |
+| Regimes | Explicit `activation_quant_method="per_token"` block-scale payloads. Small-M decode (M = 1, 16, 128) keeps its original whole-batch planes and latency; large-M prefill slices the epilogue, tiles the fast-branch activation/product planes once `M * (K + N) * 4 > 64 MiB`, and the FP64 fallback slices rows only when `M * K * 8 > 128 MiB`. |
 | Dispatch domain | The block fast branch runs when the decoded-weight bound and the block-product bound fit FP32; otherwise the FP64 fallback runs. Both are opt-in through `activation_quant_method="per_token"`; `torch._scaled_mm` handles other per-token payloads when enabled. |
 | Layouts | Weight `[out, in]` FP8 and block scale `[out/br, in/bc]`; activations `[M, in]` in the activation dtype; output contiguous `[M, out]` in the activation dtype. |
-| Numerics | Fast branch: native FP32 block decode, FP32 GEMM, FP64 per-token scale/bias, one cast. Wide fallback: FP64 decoded weight, FP64 product, FP64 scale and bias, one cast. Row slices preserve the per-element arithmetic order; measured activation-dtype outputs are bitwise identical to the unbounded paths on the dispatch shapes. |
+| Numerics | Fast branch: native FP32 block decode, FP32 GEMM, FP64 per-token scale/bias, one cast. Wide fallback: FP64 decoded weight, FP64 product, FP64 scale and bias, one cast. Row and column slices preserve the per-element arithmetic order; column-only tiling is bitwise identical to the whole-plane path, and row chunking differs by at most one activation-dtype rounding step while matching the FP64 oracle within the activation-dtype tolerance. |
 | Determinism | Tile and row widths depend only on shape, dtype and block rows. No data-dependent host branch; repeated runs are bitwise identical. |
 | Arch coverage | NVIDIA SM89 (RTX 4090) and SM120 (RTX 5090) measured; ROCm and CPU keep the portable Torch path. No new native kernel. |
-| Resources | Epilogue FP64 working plane bounded to 24 MiB; wide fallback FP64 activation-plus-product row slice bounded to 128 MiB (1024-row alignment, minimum 1024 rows); FP64 weight chunk 64 MiB; plus the activation-dtype output. No persistent scratch. |
+| Resources | Fast-branch FP32 activation row slice bounded to 64 MiB (256-row alignment); decoded FP32 weight panel plus FP32 product bounded to 80 MiB; epilogue FP64 working plane bounded to 24 MiB; wide fallback FP64 activation-plus-product row slice bounded to 128 MiB (1024-row alignment, minimum 1024 rows); FP64 weight chunk 64 MiB; plus the activation-dtype output. No persistent scratch. |
 | Runtime contract | No host sync or data-dependent allocation; CUDA-graph capturable. The output dtype equals the activation dtype. |
 | Selectability | n/a; internal row budgets only, no environment switches or backend config. The baseline is reproduced by restoring the row budgets. |
 
@@ -245,7 +259,15 @@ cached with the plan. The native launcher checks its inputs independently.
 | `...::test_fp8_w8a8_epilogue_row_chunks_are_bitwise_identical` | Row-sliced per-token epilogues are bitwise identical to the unbounded plane for block/row scales, inverse/multiplier semantics, FP16/BF16 and bias, and match an independent FP64 oracle |
 | `...::test_fp8_w8a8_block_wide_row_chunks_match_unbounded` | The 1024-row-sliced FP64 wide fallback matches the unbounded whole-batch output bitwise |
 | `...::test_fp8_w8a8_row_slices_are_cuda_graph_capturable` | Captured/replayed row-sliced outputs match eager before and after changing the static input |
+| `tests/kernels/test_fp8_w8a8_block_fast_scratch.py::test_w8a8_block_fast_branch_bounds_fp32_planes` | A 4096 x 4096 block fast branch at M=8192 keeps its peak under 300 MiB and matches the analytic output; fails on the base tree at 344.2 MiB |
+| `...::test_w8a8_block_tiled_fast_branch_avoids_full_fp32_planes` | The tiled branch never allocates a full `M x K` or `M x N` FP32 plane; fails on the base tree with a 524,800-element plane |
+| `...::test_w8a8_block_tiled_fast_branch_matches_oracle_and_whole_plane` | Multi-row-chunk tiling matches the whole-plane path within one activation rounding step and an independent FP64 oracle across FP16/BF16, inverse/multiplier semantics and bias |
+| `...::test_w8a8_block_tiled_fast_branch_handles_other_block_shapes` | Non-128 block rows/columns stay block-aligned while tiling both axes |
+| `...::test_w8a8_block_column_only_tiling_is_bitwise_identical` | With one activation row chunk, column tiling keeps every output bit |
+| `...::test_w8a8_block_tiled_fast_branch_is_deterministic_and_graph_safe` | Repeated tiled forwards are bitwise identical and CUDA-graph capture/replay matches eager after input changes |
+| `...::test_w8a8_block_tiled_fast_branch_releases_weight_panels` | Every decoded weight panel is released before the forward returns and none is retained on the module |
 | `scripts/bench_fp8_block_w8a8_scratch.py` | Interleaved same-process budget A/B for the fast epilogue and FP64 wide fallback, reporting peak memory and decode/prefill latency |
+| `scripts/bench_fp8_w8a8_block_fast_scratch.py` | Interleaved same-commit whole-plane vs tiled fast-branch A/B for decode and prefill shapes, reporting peak memory and latency |
 | `scripts/bench_fp8_block_scratch.py` | Interleaved same-commit full-panel vs tiled A/B for small-M decode and large-M prefill shapes, reporting peak memory and latency |
 
 Measured on sm_89 (torch 2.15.0+cu132, Triton 3.9) with an L2 flush before each
