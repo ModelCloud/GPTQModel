@@ -208,20 +208,24 @@ def test_base_and_action_factories_accept_instantiated_subconfigs(tmp_path):
     from transformers import PI05Model as ReferenceBase
 
     from gptqmodel.models.ports.native.auto import NativeForImageTextToText, NativeModel
+    from gptqmodel.models.ports.native.gemma.configuration_gemma import GemmaConfig
+    from gptqmodel.models.ports.native.siglip.configuration_siglip import SiglipVisionConfig
     from gptqmodel.models.ports.pi05 import PI05Model
+    from gptqmodel.models.ports.pi05.configuration_pi05 import PI05VisionLanguageConfig
 
-    reference_config = ReferenceConfig(**tiny_config())
-    local_config = PI05Config(**tiny_config())
-    config = PI05Config(
-        vlm_config=local_config.vlm_config, dit_config=local_config.dit_config, max_action_dim=4, chunk_size=3
-    )
-    assert config.vlm_config is local_config.vlm_config
-    assert config.dit_config is local_config.dit_config
-    assert type(config.vlm_config).__module__.startswith("gptqmodel.")
-    assert type(config.vlm_config.text_config).__module__.startswith("gptqmodel.")
-    assert type(config.vlm_config.vision_config).__module__.startswith("gptqmodel.")
-    assert type(config.dit_config).__module__.startswith("gptqmodel.")
-    assert config.dit_config.vocab_size == local_config.dit_config.vocab_size
+    setup = tiny_config()
+    setup["dit_config"]["vocab_size"] = 16
+    reference_config = ReferenceConfig(**setup)
+    vlm_config = PI05VisionLanguageConfig(**setup["vlm_config"])
+    dit_config = GemmaConfig(**setup["dit_config"])
+    assert dit_config.vocab_size != vlm_config.text_config.vocab_size
+
+    config = PI05Config(**{**setup, "vlm_config": vlm_config, "dit_config": dit_config})
+    assert config.vlm_config is vlm_config
+    assert config.dit_config is dit_config
+    assert isinstance(config.vlm_config.text_config, GemmaConfig)
+    assert isinstance(config.vlm_config.vision_config, SiglipVisionConfig)
+    assert config.dit_config.vocab_size == reference_config.dit_config.vocab_size
     base = NativeModel.build(config).eval()
     assert type(base) is PI05Model
     oracle = ReferenceBase(reference_config).eval()
