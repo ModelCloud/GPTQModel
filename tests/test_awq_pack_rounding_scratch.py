@@ -633,3 +633,18 @@ def test_unpack_reorder_pack_cuda_peak_bounded():
     peak = torch.cuda.max_memory_allocated(device) - baseline
     packed_bytes = ((rows // 8) * columns + 32 * (columns // 8)) * 4
     assert peak <= 2.5 * packed_bytes
+
+
+@pytest.mark.parametrize("bits", [2, 3, 5, 6, 7, 8])
+@pytest.mark.parametrize("dtype", [torch.int32, torch.int64])
+def test_repacked_zero_words_are_contiguous_int32(bits, dtype):
+    # A checkpoint view may be transposed or carry unsigned words in int64.
+    source = torch.tensor([[0xFFFFFFFF, 3], [4, 5], [7, 9]], dtype=torch.int64).to(dtype).T
+    weight = torch.zeros((32, 3), dtype=torch.int32)
+    expected = _pack_contiguous_oracle(_unpack_natural_oracle(source, bits, None), bits)
+    _, actual = unpack_reorder_pack(weight, source, bits)
+
+    assert actual.is_contiguous()
+    assert actual.dtype == torch.int32
+    assert torch.equal(actual, expected)
+    assert actual.data_ptr() != source.data_ptr()
