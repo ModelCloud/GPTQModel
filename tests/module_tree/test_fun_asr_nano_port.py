@@ -296,3 +296,21 @@ def test_fun_asr_loss_respects_aligned_targets_and_accumulation_count(keep):
     output = model(ids, labels=ids, shift_labels=targets, logits_to_keep=keep, num_items_in_batch=6)
     expected = torch.nn.functional.cross_entropy(output.logits.transpose(1, 2), targets, reduction="sum") / 6
     torch.testing.assert_close(output.loss, expected)
+
+
+@torch.inference_mode()
+def test_precomputed_audio_respects_per_prompt_frame_mask():
+    model = FunAsrNanoForConditionalGeneration(FunAsrNanoConfig(**tiny_config())).eval()
+    frames = torch.linspace(-1, 1, 2 * 5 * 24).reshape(2, 5, 24)
+    frame_mask = torch.arange(5) < torch.tensor([[5], [2]])
+    ids = torch.tensor([[1, 3, 3, 3, 3, 3, 6], [0, 0, 0, 1, 3, 3, 5]])
+    audio = model.get_audio_features(frames, frame_mask)
+    batch = {"input_ids": ids, "attention_mask": ids.ne(0), "input_features_mask": frame_mask, "use_cache": False}
+    expected = model(**batch, input_features=frames)
+    cached = model(**batch, mm_encoder_outputs={"audio": audio})
+    torch.testing.assert_close(cached.logits, expected.logits)
+    # Same total of seven frames, but three would leak from the first clip to the second.
+    swapped = ids.flip(0)
+    with pytest.raises(ValueError, match="Each audio placeholder count"):
+        model(input_ids=swapped, attention_mask=swapped.ne(0), input_features_mask=frame_mask,
+              mm_encoder_outputs={"audio": audio}, use_cache=False)
