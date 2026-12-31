@@ -44,3 +44,10 @@ class ConvNextV2QModel(ConvNextQModel):
         processor_class="gptqmodel.models.ports.convnext.processing.ConvNextProcessor",
         checkpoint_key_for_load=checkpoint_key,
     )
+
+
+class ConvNextV2FeaturesQModel(ConvNextFeaturesQModel):
+    loader = replace(
+        ConvNextV2QModel.loader,
+        model_class="gptqmodel.models.ports.convnext.modeling.ConvNextV2Model",
+    )

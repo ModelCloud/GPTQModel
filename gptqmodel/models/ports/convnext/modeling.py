@@ -116,6 +116,9 @@ class ConvNextBase(TypedModelBase):
         super()._init_weights(module)
         if isinstance(module, ConvNextBlock):
             init.constant_(module.layer_scale_parameter, self.config.layer_scale_init_value)
+        elif isinstance(module, GlobalResponseNorm):
+            init.zeros_(module.weight)
+            init.zeros_(module.bias)
 
     def get_input_embeddings(self):
         return self.embeddings.patch_embeddings
@@ -126,6 +129,8 @@ class ConvNextBase(TypedModelBase):
 
 
 class ConvNextModel(ConvNextBase):
+    _keys_to_ignore_on_load_unexpected = [r"^classifier\.(weight|bias)$"]
+
     def __init__(self, config):
         super().__init__(config)
         self.post_init()
@@ -138,6 +143,11 @@ class ConvNextModel(ConvNextBase):
             pooler_output=pooled,
             hidden_states=states,
         )
+
+
+class ConvNextV2Model(ConvNextModel):
+    config_class = ConvNextV2Config
+    block_class = ConvNextV2Block
 
 
 class ConvNextForImageClassification(ConvNextBase):
@@ -157,9 +167,3 @@ class ConvNextForImageClassification(ConvNextBase):
 class ConvNextV2ForImageClassification(ConvNextForImageClassification):
     config_class = ConvNextV2Config
     block_class = ConvNextV2Block
-
-    def _init_weights(self, module):
-        super()._init_weights(module)
-        if isinstance(module, GlobalResponseNorm):
-            init.zeros_(module.weight)
-            init.zeros_(module.bias)
