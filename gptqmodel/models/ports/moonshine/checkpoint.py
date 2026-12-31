@@ -13,8 +13,10 @@ def checkpoint_key(name):
     names = {
         "embed_tokens": "token_embedding", "q_proj": "q", "k_proj": "k", "v_proj": "v",
         "o_proj": "out", "fc1": "up", "fc2": "down",
+        "post_attention_layernorm": "post_attn_layernorm",
     }
     if name.startswith("model.decoder.layers."):
         names.update(fc1="fused_gate_up", encoder_attn="cross_attn", post_attn_layernorm="cross_attn_layer_norm",
+                     post_attention_layernorm="cross_attn_layer_norm",
                      final_layernorm="pre_mlp_layernorm")
     return ".".join(names.get(part, part) for part in name.split("."))
