@@ -3,6 +3,8 @@
 
 from dataclasses import replace
 
+from gptqmodel import capabilities as caps
+
 from ...utils.model import MODALITY
 from ..local import LocalModelLoader
 from ..ports.hiera.checkpoint import checkpoint_key
@@ -10,6 +12,9 @@ from .vit import ViTQModel
 
 
 class HieraQModel(ViTQModel):
+    TRAITS = frozenset({caps.TRAIT.VISION})
+    SUPPORTS = caps.EAGER
+
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.hiera.configuration.HieraConfig",
         model_class="gptqmodel.models.ports.hiera.modeling.HieraForImageClassification",
@@ -30,12 +35,18 @@ class HieraQModel(ViTQModel):
 
 
 class HieraFeaturesQModel(HieraQModel):
+    TRAITS = frozenset({caps.TRAIT.VISION})
+    SUPPORTS = caps.EAGER
+
     loader = replace(HieraQModel.loader, model_class="gptqmodel.models.ports.hiera.modeling.HieraModel")
     modality = []
     lm_head = "final_layernorm"
 
 
 class HieraMaskedQModel(HieraQModel):
+    TRAITS = frozenset({caps.TRAIT.VISION})
+    SUPPORTS = caps.EAGER
+
     loader = replace(HieraQModel.loader, model_class="gptqmodel.models.ports.hiera.modeling.HieraForPreTraining")
     modality = [MODALITY.MASKED_IMAGE_MODELING]
     lm_head = "decoder.decoder_pred"

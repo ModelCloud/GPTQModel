@@ -1,6 +1,8 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 
+from gptqmodel import capabilities as caps
+
 from ...utils.model import MODALITY
 from ..local import LocalModelLoader
 from ..ports.seggpt.checkpoint import checkpoint_key
@@ -8,6 +10,9 @@ from .vit import ViTQModel
 
 
 class SegGptQModel(ViTQModel):
+    TRAITS = frozenset({caps.TRAIT.VISION})
+    SUPPORTS = caps.EAGER
+
     modality = [MODALITY.SEMANTIC_SEGMENTATION]
     lm_head = "decoder"
     loader = LocalModelLoader(

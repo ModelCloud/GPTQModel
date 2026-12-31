@@ -2,12 +2,17 @@
 # SPDX-License-Identifier: Apache-2.0
 """Quantize the six Transformer linears per Data2Vec Audio block."""
 
+from gptqmodel import capabilities as caps
+
 from ..local import DecoderCheckpointLoader, LocalModelLoader
 from ..ports.wav2vec2.checkpoint import checkpoint_key, encoder_checkpoint_key
 from .wav2vec2 import Wav2Vec2CTCQModel, Wav2Vec2EncoderQModel
 
 
 class Data2VecAudioCTCQModel(Wav2Vec2CTCQModel):
+    TRAITS = frozenset({caps.TRAIT.AUDIO})
+    SUPPORTS = caps.SDPA
+
     loader = DecoderCheckpointLoader(
         config_class="gptqmodel.models.ports.data2vec_audio.configuration.Data2VecAudioConfig",
         model_class="gptqmodel.models.ports.data2vec_audio.modeling.Data2VecAudioForCTC",
@@ -22,6 +27,9 @@ def audio_encoder_key(name):
 
 
 class Data2VecAudioEncoderQModel(Wav2Vec2EncoderQModel):
+    TRAITS = frozenset({caps.TRAIT.AUDIO})
+    SUPPORTS = caps.SDPA
+
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.data2vec_audio.configuration.Data2VecAudioConfig",
         model_class="gptqmodel.models.ports.data2vec_audio.modeling.Data2VecAudioModel",

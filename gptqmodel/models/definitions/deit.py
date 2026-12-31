@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Quantize DeiT classifier and standalone encoder blocks."""
 
+from gptqmodel import capabilities as caps
+
 from ..local import DecoderCheckpointLoader, LocalModelLoader
 from ..ports.deit.checkpoint import checkpoint_key, feature_key
 from .vit import ViTQModel
@@ -9,6 +11,9 @@ from .vit_msn import ViTMSNQModel
 
 
 class DeiTQModel(ViTQModel):
+    TRAITS = frozenset({caps.TRAIT.VISION})
+    SUPPORTS = caps.SDPA
+
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.deit.configuration.DeiTConfig",
         model_class="gptqmodel.models.ports.deit.modeling.DeiTForImageClassificationWithTeacher",
@@ -23,6 +28,9 @@ class DeiTQModel(ViTQModel):
 
 
 class DeiTFeaturesQModel(ViTMSNQModel):
+    TRAITS = frozenset({caps.TRAIT.VISION})
+    SUPPORTS = caps.SDPA
+
     loader = DecoderCheckpointLoader(
         config_class=DeiTQModel.loader.config_class,
         model_class="gptqmodel.models.ports.deit.modeling.DeiTModel",

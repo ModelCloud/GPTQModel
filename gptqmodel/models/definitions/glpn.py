@@ -4,6 +4,8 @@
 
 from dataclasses import replace
 
+from gptqmodel import capabilities as caps
+
 from ...utils.model import MODALITY
 from ..local import LocalModelLoader
 from ..ports.glpn.checkpoint import checkpoint_key
@@ -11,6 +13,9 @@ from .segformer import SegformerQModel
 
 
 class GLPNQModel(SegformerQModel):
+    TRAITS = frozenset({caps.TRAIT.VISION})
+    SUPPORTS = caps.SDPA
+
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.glpn.configuration.GLPNConfig",
         model_class="gptqmodel.models.ports.glpn.modeling.GLPNForDepthEstimation",
@@ -26,6 +31,9 @@ class GLPNQModel(SegformerQModel):
 
 
 class GLPNFeaturesQModel(GLPNQModel):
+    TRAITS = frozenset({caps.TRAIT.VISION})
+    SUPPORTS = caps.SDPA
+
     loader = replace(GLPNQModel.loader, model_class="gptqmodel.models.ports.glpn.modeling.GLPNModel")
     modality = []
     lm_head = "encoder.stages.3.norm"

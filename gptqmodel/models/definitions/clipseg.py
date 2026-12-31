@@ -1,6 +1,8 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 
+from gptqmodel import capabilities as caps
+
 from ...utils.model import MODALITY
 from ..base import BaseQModel
 from ..local import LocalModelLoader
@@ -9,6 +11,9 @@ from .vit import ViTQModel
 
 
 class CLIPSegQModel(BaseQModel):
+    TRAITS = frozenset({caps.TRAIT.VISION})
+    SUPPORTS = caps.SDPA
+
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.clipseg.configuration.CLIPSegConfig",
         model_class="gptqmodel.models.ports.clipseg.modeling.CLIPSegForImageSegmentation",

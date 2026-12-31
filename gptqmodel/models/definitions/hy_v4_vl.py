@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 import torch
 
+from gptqmodel import capabilities as caps
+
 from ...utils.model import MODALITY, move_to
 from ..base import BaseQModel
 from ..local import LocalModelLoader
@@ -10,6 +12,9 @@ from .glm_shared_indexer import GlmSharedIndexerAwqReplayMixin
 
 class HYV4VLQModel(GlmSharedIndexerAwqReplayMixin, BaseQModel):
     """Quantize the language decoder, preserving the visual encoder and four-stream residual controls."""
+    TRAITS = frozenset({caps.TRAIT.MOE, caps.TRAIT.VISION})
+    SUPPORTS = caps.EAGER
+
 
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.hy_v4_vl.HYV4VLConfig",

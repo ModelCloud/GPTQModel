@@ -1,5 +1,7 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
+from gptqmodel import capabilities as caps
+
 from ..base import BaseQModel
 from ..local import LocalModelLoader
 from ..ports.ergo.checkpoint import release_weights
@@ -7,6 +9,9 @@ from ..ports.runtime import Transpose, WeightConverter, WeightRenaming
 
 
 class ErgoQModel(BaseQModel):
+    TRAITS = frozenset({caps.TRAIT.CAUSAL})
+    SUPPORTS = caps.SDPA
+
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.ergo.ErgoConfig",
         model_class="gptqmodel.models.ports.ergo.ErgoForCausalLM",

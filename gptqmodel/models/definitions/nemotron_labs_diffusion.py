@@ -5,11 +5,16 @@ import inspect
 
 import torch
 
+from gptqmodel import capabilities as caps
+
 from ..base import BaseQModel
 from ..local import LocalModelLoader
 
 
 class NemotronLabsDiffusionQModel(BaseQModel):
+    TRAITS = frozenset({caps.TRAIT.DIFFUSION})
+    SUPPORTS = caps.SDPA
+
     require_trust_remote_code = False
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.nemotron_labs_diffusion.NemotronLabsDiffusionConfig",

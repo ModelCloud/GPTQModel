@@ -3,6 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # Contact: qubitium@modelcloud.ai, x.com/qubitium
 
+from gptqmodel import capabilities as caps
 from gptqmodel.models.ports.runtime import ProcessorMixin
 
 from ...utils.image import load_image_from_url
@@ -14,6 +15,9 @@ from ._vlm_calibration import prepare_vlm_calibration_dataset
 
 
 class InternS1QModel(BaseQModel):
+
+    TRAITS = frozenset({caps.TRAIT.MOE, caps.TRAIT.VISION})
+    SUPPORTS = caps.SDPA_FLEX | caps.FLASH
 
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.interns1.configuration_interns1.InternS1Config",

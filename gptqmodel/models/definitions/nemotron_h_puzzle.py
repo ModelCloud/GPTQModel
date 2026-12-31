@@ -4,12 +4,17 @@
 
 import torch
 
+from gptqmodel import capabilities as caps
+
 from ..local import LocalModelLoader
 from .nemotron_h import NemotronHQModel
 
 
 class NemotronHPuzzleQModel(NemotronHQModel):
     """Package-owned heterogeneous Nemotron-Labs-3 Puzzle decoder."""
+    TRAITS = frozenset({caps.TRAIT.CAUSAL})
+    SUPPORTS = caps.SDPA
+
 
     # Kept on the tree tracker: with the routed experts unrouted, the tracker
     # plans the shared-expert group and sends it to fallback, while the

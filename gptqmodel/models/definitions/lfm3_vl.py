@@ -5,6 +5,7 @@
 
 from collections.abc import Mapping
 
+from gptqmodel import capabilities as caps
 from gptqmodel.models.ports.runtime import BatchFeature, ProcessorMixin
 
 from ...utils.model import MODALITY
@@ -25,6 +26,9 @@ class LFM3VLQModel(LFM3QModel):
     patch/norm names. Definition-owned aliases select those exact native
     classes, independently of checkpoint auto_map and caller trust flags.
     """
+    TRAITS = frozenset({caps.TRAIT.VISION})
+    SUPPORTS = caps.SDPA_FLEX | caps.FLASH
+
 
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.lfm3_vl.native.Lfm3VlConfig",

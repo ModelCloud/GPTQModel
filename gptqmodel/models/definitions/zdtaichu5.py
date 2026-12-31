@@ -11,6 +11,7 @@ from typing import Any, Dict
 
 import torch
 
+from gptqmodel import capabilities as caps
 from gptqmodel.models.ports.runtime import ProcessorMixin
 
 from ...utils.calibration import batched_conversations
@@ -28,6 +29,9 @@ class ZDTaichu5QModel(Qwen3_5TextQModel):
     Qwen3.5 hybrid decoder tree is reused verbatim so both linear-attention
     and full-attention blocks retain their auxiliary norms and projections.
     """
+    TRAITS = frozenset({caps.TRAIT.VISION, caps.TRAIT.VIDEO})
+    SUPPORTS = caps.SDPA
+
     fusable = None  # No qualified executor for this definition.
     base_modules_include_root_siblings = True
 

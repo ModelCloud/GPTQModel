@@ -1,12 +1,17 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 
+from gptqmodel import capabilities as caps
+
 from ..local import LocalModelLoader
 from ..ports.deepseek_vl_hybrid.checkpoint import checkpoint_key
 from .deepseek_vl import DeepSeekVLQModel
 
 
 class DeepSeekVLHybridQModel(DeepSeekVLQModel):
+    TRAITS = frozenset({caps.TRAIT.VISION})
+    SUPPORTS = caps.SDPA
+
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.deepseek_vl_hybrid.configuration.DeepseekVLHybridConfig",
         model_class="gptqmodel.models.ports.deepseek_vl_hybrid.modeling.DeepseekVLHybridForConditionalGeneration",

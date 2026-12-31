@@ -3,12 +3,17 @@
 # SPDX-License-Identifier: Apache-2.0
 # Contact: qubitium@modelcloud.ai, x.com/qubitium
 
+from gptqmodel import capabilities as caps
+
 from ..base import BaseQModel
 from ..local import LocalModelLoader
 from ..moe_lifecycle import GateUpDownMoELifecycleHooks
 
 
 class DeepSeekV3QModel(BaseQModel):
+    TRAITS = frozenset({caps.TRAIT.MOE, caps.TRAIT.MLA, caps.TRAIT.CAUSAL})
+    SUPPORTS = caps.SDPA_FLEX | caps.FLASH
+
     awq_groups_from_tree_order = True
 
     shared_input_verified_model_types = frozenset({"deepseek_v3"})

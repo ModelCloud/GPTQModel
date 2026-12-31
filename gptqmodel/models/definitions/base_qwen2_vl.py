@@ -10,6 +10,8 @@ from typing import TYPE_CHECKING, Any, Optional
 
 import torch
 
+from gptqmodel import capabilities as caps
+
 from ...utils.image import extract_vision_info, fetch_image
 from ...utils.model import MODALITY, move_to
 from ...weight_loader.translate import CheckpointTranslator
@@ -23,6 +25,9 @@ if TYPE_CHECKING:
 
 
 class BaseQwen2VLGPTQ(BaseQModel):
+    TRAITS = frozenset({caps.TRAIT.VISION})
+    SUPPORTS = frozenset()
+
     vision_checkpoint_mlp_leaves = {"gate": "gate_proj", "up": "up_proj", "down": "down_proj"}
     lazy_checkpoint_aliases = (
         (r"\.visual\.blocks\.(\d+)\.self_attn\.", r".visual.blocks.\1.attn."),

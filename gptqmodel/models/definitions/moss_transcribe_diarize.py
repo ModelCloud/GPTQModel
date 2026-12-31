@@ -1,9 +1,14 @@
 # SPDX-License-Identifier: Apache-2.0
+from gptqmodel import capabilities as caps
+
 from ..local import LocalModelLoader
 from .qwen3 import Qwen3QModel
 
 
 class MossTranscribeDiarizeQModel(Qwen3QModel):
+    TRAITS = frozenset({caps.TRAIT.AUDIO})
+    SUPPORTS = caps.SDPA
+
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.moss_transcribe_diarize.MossTranscribeDiarizeConfig",
         model_class="gptqmodel.models.ports.moss_transcribe_diarize.MossTranscribeDiarizeForConditionalGeneration",

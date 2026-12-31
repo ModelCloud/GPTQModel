@@ -4,6 +4,8 @@
 
 from collections.abc import Mapping
 
+from gptqmodel import capabilities as caps
+
 from ..base import BaseQModel
 from ..local import LocalModelLoader
 from ..ports.cohere_asr_v2.modeling import checkpoint_key
@@ -11,6 +13,9 @@ from ._vlm_calibration import finalize_conversation_batches, pop_conversation_ca
 
 
 class CohereAsrV2QModel(BaseQModel):
+    TRAITS = frozenset({caps.TRAIT.AUDIO})
+    SUPPORTS = caps.EAGER
+
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.cohere_asr_v2.modeling.CohereAsrV2Config",
         model_class="gptqmodel.models.ports.cohere_asr_v2.modeling.CohereAsrV2ForConditionalGeneration",

@@ -2,12 +2,17 @@
 # SPDX-License-Identifier: Apache-2.0
 """Quantize the text decoder of TrOCR's image-to-text model."""
 
+from gptqmodel import capabilities as caps
+
 from ..local import LocalModelLoader
 from ..ports.trocr_vision.checkpoint import checkpoint_key
 from .donut import DonutQModel
 
 
 class TrOCRVisionQModel(DonutQModel):
+    TRAITS = frozenset({caps.TRAIT.VISION})
+    SUPPORTS = caps.SDPA
+
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.trocr_vision.configuration.TrOCRImageTextConfig",
         model_class="gptqmodel.models.ports.trocr_vision.modeling.TrOCRForConditionalGeneration",

@@ -4,6 +4,8 @@
 
 from dataclasses import replace
 
+from gptqmodel import capabilities as caps
+
 from ...utils.model import MODALITY
 from ..local import LocalModelLoader
 from ..ports.timesformer.checkpoint import checkpoint_key, feature_key
@@ -11,6 +13,9 @@ from .vit import ViTQModel
 
 
 class TimesformerQModel(ViTQModel):
+    TRAITS = frozenset({caps.TRAIT.VISION, caps.TRAIT.VIDEO})
+    SUPPORTS = caps.SDPA
+
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.timesformer.configuration.TimesformerConfig",
         model_class="gptqmodel.models.ports.timesformer.modeling.TimesformerForVideoClassification",
@@ -33,6 +38,9 @@ class TimesformerQModel(ViTQModel):
 
 
 class TimesformerFeaturesQModel(TimesformerQModel):
+    TRAITS = frozenset({caps.TRAIT.VISION, caps.TRAIT.VIDEO})
+    SUPPORTS = caps.SDPA
+
     loader = replace(
         TimesformerQModel.loader,
         model_class="gptqmodel.models.ports.timesformer.modeling.TimesformerModel",

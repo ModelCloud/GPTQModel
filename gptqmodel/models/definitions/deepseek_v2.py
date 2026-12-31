@@ -3,6 +3,8 @@
 # SPDX-License-Identifier: Apache-2.0
 # Contact: qubitium@modelcloud.ai, x.com/qubitium
 
+from gptqmodel import capabilities as caps
+
 from ..base import BaseQModel
 from ..local import LocalModelLoader
 from ..moe_lifecycle import GateUpDownMoELifecycleHooks
@@ -10,6 +12,9 @@ from ..moe_lifecycle import GateUpDownMoELifecycleHooks
 
 # Both DeepSeek-v2 and DeepSeek-v2-lite are supported in this model def
 class DeepSeekV2QModel(BaseQModel):
+    TRAITS = frozenset({caps.TRAIT.MOE, caps.TRAIT.MLA, caps.TRAIT.CAUSAL})
+    SUPPORTS = caps.SDPA_FLEX | caps.FLASH
+
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.deepseek_v2.configuration_deepseek_v2.DeepseekV2Config",
         model_class="gptqmodel.models.ports.deepseek_v2.modeling_deepseek_v2.DeepseekV2ForCausalLM",

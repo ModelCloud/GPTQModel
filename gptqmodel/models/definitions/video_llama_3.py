@@ -1,6 +1,8 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 
+from gptqmodel import capabilities as caps
+
 from ...utils.model import MODALITY
 from ..local import LocalModelLoader
 from ..ports.video_llama_3.checkpoint import checkpoint_key
@@ -9,6 +11,9 @@ from .llava_next import LlavaNextQModel
 
 class VideoLlama3QModel(LlavaNextQModel):
     """Quantize Qwen2 language projections with image and video calibration."""
+    TRAITS = frozenset({caps.TRAIT.VISION, caps.TRAIT.VIDEO})
+    SUPPORTS = caps.SDPA
+
 
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.video_llama_3.configuration.VideoLlama3Config",

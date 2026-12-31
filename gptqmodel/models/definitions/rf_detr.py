@@ -2,12 +2,17 @@
 # SPDX-License-Identifier: Apache-2.0
 from dataclasses import replace
 
+from gptqmodel import capabilities as caps
+
 from ..local import LocalModelLoader
 from ..ports.rf_detr.checkpoint import checkpoint_key
 from .depth_anything import DepthAnythingQModel
 
 
 class RfDetrQModel(DepthAnythingQModel):
+    TRAITS = frozenset({caps.TRAIT.VISION})
+    SUPPORTS = caps.SDPA
+
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.rf_detr.configuration.RfDetrConfig",
         model_class="gptqmodel.models.ports.rf_detr.modeling.RfDetrForObjectDetection",
@@ -21,6 +26,9 @@ class RfDetrQModel(DepthAnythingQModel):
 
 
 class RfDetrSegmentationQModel(RfDetrQModel):
+    TRAITS = frozenset({caps.TRAIT.VISION})
+    SUPPORTS = caps.SDPA
+
     loader = replace(
         RfDetrQModel.loader,
         model_class="gptqmodel.models.ports.rf_detr.segmentation.RfDetrForInstanceSegmentation",

@@ -7,6 +7,8 @@ from copy import deepcopy
 
 import torch
 
+from gptqmodel import capabilities as caps
+
 from ...utils.device import get_device
 from ...utils.model import move_to
 from ..base import BaseQModel
@@ -111,6 +113,9 @@ class RicursiveQModel(BaseQModel):
     ``sliding_attention``. That switch is runtime behaviour, so it does not
     change which weights are quantized.
     """
+    TRAITS = frozenset({caps.TRAIT.CAUSAL})
+    SUPPORTS = caps.SDPA
+
 
     loader = LocalModelLoader(
         "gptqmodel.models.ports.ricursive.configuration_ricursive.RicursiveConfig",

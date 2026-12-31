@@ -1,6 +1,8 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 
+from gptqmodel import capabilities as caps
+
 from ..base import BaseQModel
 from ..local import LocalModelLoader
 from ..moe_lifecycle import GateUpDownMoELifecycleHooks
@@ -66,6 +68,9 @@ class Step3p5LocalModelLoader(LocalModelLoader):
 
 
 class Step3p5QModel(BaseQModel):
+    TRAITS = frozenset({caps.TRAIT.MOE, caps.TRAIT.CAUSAL})
+    SUPPORTS = caps.SDPA_FLEX
+
     loader = Step3p5LocalModelLoader(
         config_class="gptqmodel.models.ports.step3p5.configuration_step3p5.Step3p5Config",
         model_class="gptqmodel.models.ports.step3p5.modeling_step3p5.Step3p5ForCausalLM",

@@ -3,12 +3,17 @@
 
 from dataclasses import replace
 
+from gptqmodel import capabilities as caps
+
 from ..local import LocalModelLoader
 from ..ports.focalnet.checkpoint import checkpoint_key
 from .vit import ViTQModel
 
 
 class FocalNetQModel(ViTQModel):
+    TRAITS = frozenset({caps.TRAIT.VISION})
+    SUPPORTS = frozenset()
+
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.focalnet.configuration.FocalNetConfig",
         model_class="gptqmodel.models.ports.focalnet.modeling.FocalNetForImageClassification",
@@ -30,6 +35,9 @@ class FocalNetQModel(ViTQModel):
 
 
 class FocalNetFeaturesQModel(FocalNetQModel):
+    TRAITS = frozenset({caps.TRAIT.VISION})
+    SUPPORTS = frozenset()
+
     loader = replace(
         FocalNetQModel.loader,
         model_class="gptqmodel.models.ports.focalnet.modeling.FocalNetModel",

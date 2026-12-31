@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Quantization definition for the clean-room dots.ocr port."""
 
+from gptqmodel import capabilities as caps
+
 from ...utils.model import MODALITY, get_module
 from ..base import BaseQModel
 from ..local import LocalModelLoader
@@ -9,6 +11,9 @@ from ..ports.dots_ocr.checkpoint import checkpoint_key_for_load
 
 
 class DotsOCRQModel(BaseQModel):
+    TRAITS = frozenset({caps.TRAIT.CAUSAL, caps.TRAIT.VISION})
+    SUPPORTS = caps.SDPA
+
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.dots_ocr.DotsOCRConfig",
         model_class="gptqmodel.models.ports.dots_ocr.DotsOCRForCausalLM",

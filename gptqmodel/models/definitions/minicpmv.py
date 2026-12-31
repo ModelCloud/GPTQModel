@@ -8,6 +8,7 @@ from __future__ import annotations
 from copy import deepcopy
 from typing import TYPE_CHECKING
 
+from gptqmodel import capabilities as caps
 from gptqmodel.models.ports.runtime import ProcessorMixin
 
 from ...utils.calibration import batched_conversations
@@ -27,6 +28,9 @@ if TYPE_CHECKING:
 
 
 class MiniCPMVQModel(BaseQModel):
+    TRAITS = frozenset({caps.TRAIT.VISION})
+    SUPPORTS = caps.SDPA
+
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.minicpmv.configuration_minicpm.MiniCPMVConfig",
         model_class="gptqmodel.models.ports.minicpmv.modeling_minicpmv.MiniCPMV",

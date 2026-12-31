@@ -1,6 +1,8 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 
+from gptqmodel import capabilities as caps
+
 from ..fusable import FusableConfig
 from ..local import LocalModelLoader
 from .qwen3 import Qwen3QModel
@@ -12,6 +14,9 @@ class Qwen3_5TextQModel(Qwen3QModel):
     Text-only Qwen 3.5 shells use the standard causal LM loader and keep their
     decoder stack directly under `model.layers`.
     """
+    TRAITS = frozenset({caps.TRAIT.CAUSAL})
+    SUPPORTS = caps.SDPA_FLEX | caps.FLASH
+
 
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.native.auto.NativeConfig",

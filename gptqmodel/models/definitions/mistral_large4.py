@@ -4,6 +4,8 @@
 
 from __future__ import annotations
 
+from gptqmodel import capabilities as caps
+
 from ...quantization.config import METHOD
 from ...utils.model import MODALITY, nested_move_to
 from ..base import BaseQModel
@@ -52,6 +54,9 @@ _MODULE_TREE = [
 
 class MistralLarge4QModel(BaseQModel):
     """Mistral Large 4 multimodal MLA/MoE model."""
+    TRAITS = frozenset({caps.TRAIT.MOE, caps.TRAIT.VISION})
+    SUPPORTS = caps.SDPA
+
 
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.mistral_large4.MistralLarge4Config",

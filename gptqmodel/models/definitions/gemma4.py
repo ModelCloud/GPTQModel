@@ -8,6 +8,8 @@ from types import MethodType
 
 import torch
 
+from gptqmodel import capabilities as caps
+
 from ...utils.device import get_device
 from ...utils.model import get_module_by_name_prefix, move_to, nested_move_to
 from ..base import _LAYER_TYPE_MASK_UNSUPPORTED
@@ -305,6 +307,9 @@ def _restore_gemma4_audio_positional_encoding(model):
 
 class Gemma4TextQModel(LlamaQModel):
     """Quantization definition for text-only Gemma 4 checkpoints."""
+    TRAITS = frozenset({caps.TRAIT.CAUSAL})
+    SUPPORTS = caps.SDPA_FLEX | caps.FLASH
+
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.native.auto.NativeConfig",
         model_class="gptqmodel.models.ports.native.auto.NativeForCausalLM",
@@ -422,6 +427,9 @@ class Gemma4TextQModel(LlamaQModel):
 
 class Gemma4ForConditionalGenerationGPTQ(Gemma4TextQModel):
     """Quantization definition for composite Gemma 4 checkpoints."""
+    TRAITS = frozenset({caps.TRAIT.VISION})
+    SUPPORTS = caps.SDPA_FLEX | caps.FLASH
+
     fusable = FusableConfig("gemma4").merge(Gemma4TextQModel.fusable)
 
     pre_lm_head_norm_module = "model.language_model.norm"

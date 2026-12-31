@@ -3,6 +3,8 @@
 
 from dataclasses import replace
 
+from gptqmodel import capabilities as caps
+
 from ...utils.model import MODALITY
 from ..local import LocalModelLoader
 from ..ports.mobilevit.checkpoint import checkpoint_key
@@ -10,6 +12,9 @@ from .vit import ViTQModel
 
 
 class MobileViTQModel(ViTQModel):
+    TRAITS = frozenset({caps.TRAIT.VISION})
+    SUPPORTS = caps.SDPA
+
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.mobilevit.configuration.MobileViTConfig",
         model_class="gptqmodel.models.ports.mobilevit.modeling.MobileViTForImageClassification",
@@ -26,6 +31,9 @@ class MobileViTQModel(ViTQModel):
 
 
 class MobileViTFeaturesQModel(MobileViTQModel):
+    TRAITS = frozenset({caps.TRAIT.VISION})
+    SUPPORTS = caps.SDPA
+
     loader = replace(
         MobileViTQModel.loader,
         model_class="gptqmodel.models.ports.mobilevit.modeling.MobileViTModel",
@@ -35,6 +43,9 @@ class MobileViTFeaturesQModel(MobileViTQModel):
 
 
 class MobileViTSegmentationQModel(MobileViTQModel):
+    TRAITS = frozenset({caps.TRAIT.VISION})
+    SUPPORTS = caps.SDPA
+
     loader = replace(
         MobileViTQModel.loader,
         model_class="gptqmodel.models.ports.mobilevit.modeling.MobileViTForSemanticSegmentation",

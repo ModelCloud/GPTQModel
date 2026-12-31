@@ -5,6 +5,8 @@
 
 import torch
 
+from gptqmodel import capabilities as caps
+
 from ...utils.calibration import batched_conversations
 from ...utils.image import load_image_from_url
 from ...utils.model import MODALITY, move_to
@@ -17,6 +19,9 @@ from ._vlm_calibration import prepare_vlm_calibration_dataset
 
 
 class Ovis2_5QModel(BaseQModel):
+    TRAITS = frozenset({caps.TRAIT.VISION})
+    SUPPORTS = caps.SDPA
+
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.ovis2_5.configuration_ovis2_5.Ovis2_5_Config",
         model_class="gptqmodel.models.ports.ovis2_5.modeling_ovis2_5.Ovis2_5",

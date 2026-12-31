@@ -3,6 +3,8 @@
 # SPDX-License-Identifier: Apache-2.0
 # Contact: qubitium@modelcloud.ai, x.com/qubitium
 
+from gptqmodel import capabilities as caps
+
 from ...utils.looper_helpers import normalize_device_like
 from ...utils.model import MODALITY, move_to
 from ...utils.offload import offload_to_disk
@@ -33,6 +35,9 @@ class HunYuanVLPilProcessor:
 
 class HunYuanVLQModel(BaseQModel):
     """Quantization definition for native Transformers Hunyuan-VL checkpoints."""
+    TRAITS = frozenset({caps.TRAIT.VISION})
+    SUPPORTS = caps.SDPA_FLEX | caps.FLASH
+
     fusable = FusableConfig("hunyuan_vl").merge(LlamaFusableConfig())
 
 

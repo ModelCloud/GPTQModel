@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Quantize Granite Speech's base language projections."""
 
+from gptqmodel import capabilities as caps
+
 from ..base import BaseQModel
 from ..local import LocalModelLoader
 
@@ -13,6 +15,9 @@ def checkpoint_key(name):
 
 
 class GraniteSpeechQModel(BaseQModel):
+    TRAITS = frozenset({caps.TRAIT.AUDIO})
+    SUPPORTS = caps.SDPA
+
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.granite_speech.configuration.GraniteSpeechConfig",
         model_class="gptqmodel.models.ports.granite_speech.modeling.GraniteSpeechForConditionalGeneration",

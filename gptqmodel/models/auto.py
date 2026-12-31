@@ -45,7 +45,7 @@ if not os.environ.get("CUDA_DEVICE_ORDER", None):
 import os.path  # noqa: E402
 from os.path import isdir, join  # noqa: E402
 from typing import TYPE_CHECKING as _TYPE_CHECKING  # noqa: E402
-from typing import Any, Dict, List, Optional, Union  # noqa: E402
+from typing import Any, Dict, Iterable, List, Optional, Union  # noqa: E402
 
 import torch  # noqa: E402
 from gptqmodel_torch.checkpoint_paths import validate_checkpoint_auth  # noqa: E402
@@ -83,6 +83,7 @@ from ..utils.model import auto_dtype, find_modules  # noqa: E402
 from ..utils.kernel import KernelConfig, configure_kernel, resolve_kernel_config  # noqa: E402
 from ..dtypes import DtypeConfig, DtypePlan  # noqa: E402
 from ..load_config import HubConfig, RemoteCodeConfig, apply_load_controls  # noqa: E402
+from ..capabilities import ATTN, FEATURE, TRAIT, ModelCapabilities, capabilities_for
 from ..utils.backend_config import AttnConfig, Backend, RuntimeConfig, resolve_quantize_backend  # noqa: E402
 from ..utils.p2p import P2PConfig  # noqa: E402
 from ..utils.torch import torch_empty_cache  # noqa: E402
@@ -1700,6 +1701,30 @@ class GPTQModel:
         raise EnvironmentError("Use GPTQModel.load() to open a source or quantized checkpoint.")
 
     @staticmethod
+    def capabilities(model_type: str, *, config=None) -> ModelCapabilities:
+        """Inspect a registered architecture without fetching a checkpoint."""
+        key = model_type.lower()
+        definition = MODEL_MAP_CASEFOLD[key]
+        if config is not None:
+            definition = select_model_definition(key, config)
+        return capabilities_for(definition, key)
+
+    @classmethod
+    def supports(cls, model_type: str, feature: FEATURE) -> bool:
+        return feature in cls.capabilities(model_type).supports
+
+    @classmethod
+    def list_models(cls, *, traits: Iterable[TRAIT] = (), supports: Iterable[FEATURE] = ()) -> list[str]:
+        """Require every requested trait and feature, in registry order."""
+        required_traits, required_features = frozenset(traits), frozenset(supports)
+        result = []
+        for name in MODEL_MAP:
+            caps = cls.capabilities(name)
+            if required_traits <= caps.traits and required_features <= caps.supports:
+                result.append(name)
+        return result
+
+    @staticmethod
     def quantize_mlx(src: str, dst: str, method: str = "gptq", **kwargs):
         """Quantize a dense model directly in MLX and save an MLX-LM checkpoint.
 
@@ -1765,7 +1790,6 @@ class GPTQModel:
         if attn is not None:
             if not isinstance(attn, AttnConfig):
                 raise TypeError("attn must be an AttnConfig or None")
-            kwargs["attn_implementation"] = attn.implementation
         validate_checkpoint_auth(auth)
         ensure_nofile_limit()
         for key in (
@@ -1920,6 +1944,11 @@ class GPTQModel:
         definition = check_and_get_model_definition(
             src, trust_remote_code, _config=model_cfg, **config_load_kwargs,
         )
+        if attn is not None and attn.backend is not ATTN.AUTO:
+            if model_cfg is not None:
+                model_type = str(getattr(model_cfg, "gptqmodel_source_model_type", model_cfg.model_type)).lower()
+                capabilities_for(definition, model_type).validate(model_type, attn.backend)
+            kwargs["attn"] = attn
         if dtypes is not None and quantize_config is None:
             if (is_gptqmodel_quantized or native_floatx_source or get_gguf_load_kwargs(kwargs)
                     or getattr(definition, "owns_weight_dtypes", False)):

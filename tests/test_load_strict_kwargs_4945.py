@@ -144,17 +144,18 @@ def test_quantized_load_rejects_an_explicit_quant_recipe(quantized_checkpoint):
     assert "unquantized model" in message
 
 
-def test_quantized_load_accepts_its_documented_keywords(checkpoint_without_format):
+@pytest.mark.parametrize("attn", [SDPAttn(), EagerAttn()])
+def test_quantized_load_accepts_its_documented_keywords(checkpoint_without_format, attn):
     model = GPTQModel.load(
         checkpoint_without_format,
         device="cpu",
         dtypes=DtypeConfig(compute=torch.float16),
-        attn=SDPAttn(),
+        attn=attn,
         backend=BACKEND.TORCH,
         format=FORMAT.GPTQ,
     )
 
-    assert model.model.config._attn_implementation == "sdpa"
+    assert model.model.config._attn_implementation == attn.implementation
     assert model.dtypes.compute == torch.float16
     assert model.model.dtype == torch.float16
     assert model.quantize_config.bits == 4

@@ -3,6 +3,8 @@
 # SPDX-License-Identifier: Apache-2.0
 # Contact: qubitium@modelcloud.ai, x.com/qubitium
 
+from gptqmodel import capabilities as caps
+
 from ..base import BaseQModel
 from ..local import LocalModelLoader
 from ..looped_capture import LoopedLayerCaptureMixin
@@ -10,6 +12,9 @@ from ..looped_capture import LoopedLayerCaptureMixin
 
 class OuroQModel(LoopedLayerCaptureMixin, BaseQModel):
     """GPTQ definition for ByteDance's looped Ouro decoder."""
+    TRAITS = frozenset({caps.TRAIT.CAUSAL})
+    SUPPORTS = caps.SDPA
+
 
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.ouro.configuration_ouro.OuroConfig",

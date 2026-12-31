@@ -5,6 +5,8 @@
 
 import torch
 
+from gptqmodel import capabilities as caps
+
 from ...utils.exl3_router_candidates import bind_sigmoid_grouped_router_recovery
 from ...utils.model import move_to
 from ..base import BaseQModel
@@ -14,6 +16,9 @@ from .glm_shared_indexer import GlmSharedIndexerAwqReplayMixin
 
 
 class GlmMoeDsaQModel(GlmSharedIndexerAwqReplayMixin, BaseQModel):
+    TRAITS = frozenset({caps.TRAIT.MOE, caps.TRAIT.CAUSAL})
+    SUPPORTS = caps.SDPA
+
     shared_input_verified_model_types = frozenset({"glm_moe_dsa"})
 
     loader = LocalModelLoader(

@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Quantize BEiT encoder blocks."""
 
+from gptqmodel import capabilities as caps
+
 from ...utils.model import MODALITY
 from ..local import LocalModelLoader
 from ..ports.beit.checkpoint import checkpoint_key
@@ -9,6 +11,9 @@ from .vit import ViTQModel
 
 
 class BeitQModel(ViTQModel):
+    TRAITS = frozenset({caps.TRAIT.VISION})
+    SUPPORTS = caps.SDPA
+
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.beit.configuration.BeitConfig",
         model_class="gptqmodel.models.ports.beit.modeling.BeitForImageClassification",
@@ -22,6 +27,9 @@ class BeitQModel(ViTQModel):
 
 
 class BeitFeaturesQModel(BeitQModel):
+    TRAITS = frozenset({caps.TRAIT.VISION})
+    SUPPORTS = caps.SDPA
+
     # The direct key mapper covers both bare and classifier-prefixed checkpoints.
     CHECKPOINT_MAP = ()
     loader = LocalModelLoader(
@@ -35,6 +43,9 @@ class BeitFeaturesQModel(BeitQModel):
 
 
 class BeitSegmentationQModel(BeitQModel):
+    TRAITS = frozenset({caps.TRAIT.VISION})
+    SUPPORTS = caps.SDPA
+
     loader = LocalModelLoader(
         config_class=BeitQModel.loader.config_class,
         model_class="gptqmodel.models.ports.beit.segmentation.BeitForSemanticSegmentation",
@@ -46,6 +57,9 @@ class BeitSegmentationQModel(BeitQModel):
 
 
 class BeitMaskedQModel(BeitQModel):
+    TRAITS = frozenset({caps.TRAIT.VISION})
+    SUPPORTS = caps.SDPA
+
     loader = LocalModelLoader(
         config_class=BeitQModel.loader.config_class,
         model_class="gptqmodel.models.ports.beit.masked.BeitForMaskedImageModeling",

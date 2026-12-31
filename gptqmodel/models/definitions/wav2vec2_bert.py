@@ -2,12 +2,17 @@
 # SPDX-License-Identifier: Apache-2.0
 """Quantize the split Conformer projections in Wav2Vec2-BERT CTC."""
 
+from gptqmodel import capabilities as caps
+
 from ..local import DecoderCheckpointLoader
 from ..ports.wav2vec2_bert.checkpoint import checkpoint_key
 from .wav2vec2 import Wav2Vec2CTCQModel
 
 
 class Wav2Vec2BertCTCQModel(Wav2Vec2CTCQModel):
+    TRAITS = frozenset({caps.TRAIT.AUDIO})
+    SUPPORTS = caps.SDPA
+
     loader = DecoderCheckpointLoader(
         config_class="gptqmodel.models.ports.wav2vec2_bert.configuration.Wav2Vec2BertConfig",
         model_class="gptqmodel.models.ports.wav2vec2_bert.modeling.Wav2Vec2BertForCTC",

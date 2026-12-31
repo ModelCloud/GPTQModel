@@ -2,12 +2,17 @@
 # SPDX-License-Identifier: Apache-2.0
 """Quantize the visual encoder independently of the text queries."""
 
+from gptqmodel import capabilities as caps
+
 from ..local import LocalModelLoader
 from ..ports.clipseg.checkpoint import checkpoint_key
 from .vit import ViTQModel
 
 
 class CLIPQModel(ViTQModel):
+    TRAITS = frozenset({caps.TRAIT.VISION})
+    SUPPORTS = caps.SDPA_FLEX | caps.FLASH
+
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.native.clip.configuration_clip.CLIPConfig",
         model_class="gptqmodel.models.ports.native.clip.modeling_clip.CLIPModel",
@@ -32,6 +37,9 @@ class CLIPQModel(ViTQModel):
 
 
 class CLIPVisionQModel(CLIPQModel):
+    TRAITS = frozenset({caps.TRAIT.VISION})
+    SUPPORTS = caps.SDPA_FLEX | caps.FLASH
+
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.native.clip.configuration_clip.CLIPVisionConfig",
         model_class="gptqmodel.models.ports.native.clip.modeling_clip.CLIPVisionModelWithProjection",

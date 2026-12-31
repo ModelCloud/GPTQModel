@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Dots 3 Note routed-expert model definition for EXL3 quantization."""
 
+from gptqmodel import capabilities as caps
+
 from ...utils.exl3_router_candidates import bind_sigmoid_grouped_router_recovery
 from ..base import BaseQModel
 from ..local import LocalModelLoader
@@ -9,6 +11,9 @@ from ..moe_lifecycle import GateUpDownMoELifecycleHooks
 
 
 class Dots3NoteQModel(BaseQModel):
+    TRAITS = frozenset({caps.TRAIT.MOE, caps.TRAIT.CAUSAL})
+    SUPPORTS = caps.SDPA
+
     shared_input_verified_model_types = frozenset({"dots3_note"})
 
     loader = LocalModelLoader(

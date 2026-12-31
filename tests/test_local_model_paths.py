@@ -9,7 +9,7 @@ from huggingface_hub.errors import IncompleteSnapshotError
 from safetensors.torch import save_file
 from transformers import AutoModelForCausalLM, GenerationConfig, LlamaConfig, LlamaForCausalLM
 
-from gptqmodel import HubConfig, RemoteCodeConfig
+from gptqmodel import HubConfig, RemoteCodeConfig, SDPAttn
 from gptqmodel.models import GPTQModel, auto, loader
 from gptqmodel.quantization import AutoModuleDecoderConfig, EXL3Config, QuantizeConfig
 from gptqmodel.utils import BACKEND, PROFILE
@@ -1194,6 +1194,7 @@ def test_model_loader_source_native_bonsai_fast_auto_enables_fa2_on_cuda(monkeyp
     monkeypatch.setattr(loader, "auto_select_device", lambda *_args, **_kwargs: torch.device("cuda"))
     monkeypatch.setattr(loader, "auto_dtype", lambda *_args, **_kwargs: torch.bfloat16)
     monkeypatch.setattr(loader, "is_flash_attn_2_available", lambda: True)
+    monkeypatch.setattr(loader, "attn_issue", lambda *args, **kwargs: None)
     monkeypatch.setattr(
         loader,
         "load_model_config",
@@ -1295,6 +1296,7 @@ def test_model_loader_source_native_bonsai_fast_keeps_explicit_attn_impl(monkeyp
     monkeypatch.setattr(loader, "auto_select_device", lambda *_args, **_kwargs: torch.device("cuda"))
     monkeypatch.setattr(loader, "auto_dtype", lambda *_args, **_kwargs: torch.bfloat16)
     monkeypatch.setattr(loader, "is_flash_attn_2_available", lambda: True)
+    monkeypatch.setattr(loader, "attn_issue", lambda *args, **kwargs: None)
     monkeypatch.setattr(
         loader,
         "load_model_config",
@@ -1321,7 +1323,7 @@ def test_model_loader_source_native_bonsai_fast_keeps_explicit_attn_impl(monkeyp
         "/tmp/fake-model/bonsai.gguf",
         quantize_config=None,
         profile=PROFILE.FAST,
-        attn_implementation="sdpa",
+        attn=SDPAttn(),
     )
 
     assert model_calls[0]["kwargs"]["attn_implementation"] == "sdpa"

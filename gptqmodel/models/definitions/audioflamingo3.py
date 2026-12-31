@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Quantize Audio Flamingo 3's Qwen2 decoder with native audio calibration."""
 
+from gptqmodel import capabilities as caps
+
 from ..base import BaseQModel
 from ..local import LocalModelLoader
 from ..ports.audioflamingo3.checkpoint import checkpoint_key
@@ -9,6 +11,9 @@ from .qwen2_audio import Qwen2AudioGPTQ
 
 
 class AudioFlamingo3QModel(BaseQModel):
+    TRAITS = frozenset({caps.TRAIT.AUDIO})
+    SUPPORTS = caps.SDPA
+
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.audioflamingo3.configuration.AudioFlamingo3Config",
         model_class="gptqmodel.models.ports.audioflamingo3.modeling.AudioFlamingo3ForConditionalGeneration",

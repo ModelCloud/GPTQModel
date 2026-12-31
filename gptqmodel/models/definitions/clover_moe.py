@@ -1,6 +1,7 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 
+from gptqmodel import capabilities as caps
 from gptqmodel_torch.checkpoint_keys import canonicalize_checkpoint_key
 
 from ..base import BaseQModel
@@ -33,6 +34,9 @@ def checkpoint_key_for_load(name: str) -> str:
 
 
 class CloverMoeQModel(BaseQModel):
+    TRAITS = frozenset({caps.TRAIT.MOE})
+    SUPPORTS = caps.SDPA
+
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.clover_moe.configuration_clover_moe.CloverMoeConfig",
         model_class="gptqmodel.models.ports.clover_moe.modeling_clover_moe.CloverMoeModelLM",

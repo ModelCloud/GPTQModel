@@ -3,6 +3,8 @@
 # SPDX-License-Identifier: Apache-2.0
 # Contact: qubitium@modelcloud.ai, x.com/qubitium
 
+from gptqmodel import capabilities as caps
+
 from ..base import BaseQModel
 from ..local import LocalModelLoader
 from ..moe_lifecycle import GateUpDownMoELifecycleHooks
@@ -15,6 +17,9 @@ class MiniMaxM2GPTQ(BaseQModel):
       - Standard attention with q/k normalization parameters
       - Sparse MoE block (MiniMaxM2SparseMoeBlock) with up to 256 experts
     """
+    TRAITS = frozenset({caps.TRAIT.MOE, caps.TRAIT.CAUSAL})
+    SUPPORTS = caps.SDPA_FLEX | caps.FLASH
+
 
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.native.auto.NativeConfig",
@@ -69,6 +74,9 @@ class MiniMaxQModel(BaseQModel):
     ``mlp.experts`` with per-expert ``gate``/``up``/``down``
     leaves after Defuser expansion.
     """
+    TRAITS = frozenset({caps.TRAIT.MOE, caps.TRAIT.CAUSAL})
+    SUPPORTS = caps.SDPA_FLEX | caps.FLASH
+
 
     # Lightning attention's 3-D decay buffers look like fused expert weights to Defuser.
     defuser_module_filter = [r"(?:^|\.)mlp\.experts$"]

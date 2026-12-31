@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Quantize PP-OCRv6 SVTR blocks and the tiny temporal projection."""
 
+from gptqmodel import capabilities as caps
+
 from ..local import LocalModelLoader
 from ..ports.pp_ocrv6_rec.checkpoint import checkpoint_key
 from .pp_ocrv5_mobile_rec import PPOCRV5MobileRecQModel
@@ -11,6 +13,9 @@ _PORT = "gptqmodel.models.ports.pp_ocrv6_rec"
 
 
 class PPOCRV6SmallRecQModel(PPOCRV5MobileRecQModel):
+    TRAITS = frozenset({caps.TRAIT.VISION})
+    SUPPORTS = caps.SDPA
+
     loader = LocalModelLoader(
         config_class=f"{_PORT}.configuration.PPOCRV6SmallRecConfig",
         model_class=f"{_PORT}.modeling.PPOCRV6SmallRecForTextRecognition",
@@ -22,6 +27,9 @@ class PPOCRV6SmallRecQModel(PPOCRV5MobileRecQModel):
 
 
 class PPOCRV6TinyRecQModel(PPOCRV6SmallRecQModel):
+    TRAITS = frozenset({caps.TRAIT.VISION})
+    SUPPORTS = caps.EAGER
+
     loader = LocalModelLoader(
         config_class=f"{_PORT}.configuration.PPOCRV6TinyRecConfig",
         model_class=f"{_PORT}.modeling.PPOCRV6TinyRecForTextRecognition",

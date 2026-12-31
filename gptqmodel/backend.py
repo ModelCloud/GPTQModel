@@ -9,6 +9,7 @@ from .dtypes import DtypeConfig, DtypePlan
 from .utils.backend import BACKEND
 from .utils.backend_config import (
     AttnConfig,
+    AutoAttn,
     AwqGemmConfig,
     AwqTorchConfig,
     AwqTritonConfig,
@@ -17,6 +18,9 @@ from .utils.backend_config import (
     EagerAttn,
     EXL3CUDAConfig,
     Flash2Attn,
+    Flash3Attn,
+    Flash4Attn,
+    FlexAttn,
     GGUFCPPConfig,
     GGUFCUDAConfig,
     GGUFTorchConfig,
@@ -37,5 +41,5 @@ __all__ = [
     "AwqTritonConfig", "SwordfishConfig", "GGUFTorchConfig", "GGUFCPPConfig", "GGUFCUDAConfig",
     "ParoCUDAConfig", "ParoTritonConfig", "BitsAndBytesConfig", "TTBlockFloatConfig", "EXL3CUDAConfig", "RuntimeConfig",
     "DtypeConfig", "DtypePlan", "KernelConfig",
-    "AttnConfig", "EagerAttn", "Flash2Attn", "SDPAttn",
+    "AttnConfig", "AutoAttn", "EagerAttn", "Flash2Attn", "Flash3Attn", "Flash4Attn", "FlexAttn", "SDPAttn",
 ]

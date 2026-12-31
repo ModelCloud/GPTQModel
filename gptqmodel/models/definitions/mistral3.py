@@ -1,6 +1,8 @@
 # Contact: qubitium@modelcloud.ai, x.com/qubitium
 
 
+from gptqmodel import capabilities as caps
+
 from ..base import BaseQModel
 from ..fusable import FusableConfig
 from ..local import LocalModelLoader
@@ -8,6 +10,9 @@ from .llama import LlamaQModel
 
 
 class Mistral3GPTQ(BaseQModel):
+    TRAITS = frozenset({caps.TRAIT.VISION})
+    SUPPORTS = caps.SDPA_FLEX | caps.FLASH
+
     lazy_checkpoint_aliases = (
         (r"\.transformer\.layers\.(\d+)\.self_attn\.", r".transformer.layers.\1.attention."),
     )

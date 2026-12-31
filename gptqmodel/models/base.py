@@ -32,6 +32,7 @@ from gptqmodel_torch.tokenization import Tokenicer, render_chat
 
 from .. import DEVICE_THREAD_POOL
 from ..adapter.adapter import Adapter
+from ..capabilities import ATTN, FEATURE, TRAIT, ModelCapabilities, capabilities_for
 from ..nn_modules.exllamav3 import ExllamaV3Linear
 from ..nn_modules.exllamav3_torch import ExllamaV3TorchLinear
 from ..nn_modules.qlinear import BaseQuantLinear
@@ -1971,6 +1972,57 @@ class _UnsupportedModelLoader:
 
 
 class BaseQModel(nn.Module):
+    TRAITS: frozenset[TRAIT] = frozenset()
+    SUPPORTS: frozenset[FEATURE] = frozenset()
+
+    @property
+    def capabilities(self) -> ModelCapabilities:
+        config = self.model.config
+        name = str(getattr(config, "gptqmodel_source_model_type", config.model_type)).lower()
+        return capabilities_for(type(self), name)
+
+    @property
+    def traits(self) -> frozenset[TRAIT]:
+        return self.capabilities.traits
+
+    def supports(self, feature: FEATURE) -> bool:
+        return feature in self.capabilities.supports
+
+    @property
+    def attn(self) -> ATTN | None:
+        """Selected top-level backend, if the port exposes a single choice."""
+        value = getattr(self.model.config, "_attn_implementation", None)
+        if isinstance(value, str):
+            try:
+                return ATTN(value.removeprefix("paged|"))
+            except ValueError:
+                pass
+        return None
+
+    def explain_attn(self) -> dict[ATTN, str]:
+        """Check local dependencies and placement without downloading kernels."""
+        from .attn_support import attn_issue
+
+        caps = self.capabilities
+        devices = {param.device for param in self.model.parameters() if param.device.type != "meta"}
+        dtype = getattr(self.model, "dtype", None)
+        reasons = {}
+        for backend in ATTN:
+            if backend is ATTN.AUTO:
+                continue
+            if backend not in caps.attention:
+                reasons[backend] = "undeclared"
+            elif not devices:
+                reasons[backend] = "no materialized parameters"
+            else:
+                issue = attn_issue(backend, self.model.config, sorted(devices, key=str), dtype, local_only=True)
+                reasons[backend] = issue or "available"
+        return reasons
+
+    def available_attn(self) -> frozenset[ATTN]:
+        """Local candidates. The forward still checks tensor and kernel constraints."""
+        return frozenset(k for k, reason in self.explain_attn().items() if reason == "available")
+
     # Class-method APIs remain available to model definitions.  Calls through
     # an instance are wrapped in ``__getattribute__`` below so they resolve
     # against that instance's immutable effective tree.

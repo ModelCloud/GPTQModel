@@ -2,12 +2,17 @@
 # SPDX-License-Identifier: Apache-2.0
 """Quantize the Transformer projections in the LASR acoustic encoder."""
 
+from gptqmodel import capabilities as caps
+
 from ..base import BaseQModel
 from ..local import DecoderCheckpointLoader
 from ..ports.lasr.checkpoint import checkpoint_key
 
 
 class LasrCTCQModel(BaseQModel):
+    TRAITS = frozenset({caps.TRAIT.AUDIO})
+    SUPPORTS = caps.SDPA
+
     loader = DecoderCheckpointLoader(
         config_class="gptqmodel.models.ports.lasr.configuration.LasrCTCConfig",
         model_class="gptqmodel.models.ports.lasr.modeling.LasrForCTC",

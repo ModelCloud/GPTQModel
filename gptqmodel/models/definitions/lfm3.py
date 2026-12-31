@@ -7,6 +7,7 @@ from typing import Any
 
 import torch
 
+from gptqmodel import capabilities as caps
 from gptqmodel.models.ports.runtime import (
     create_causal_mask,
     create_recurrent_attn_mask,
@@ -71,6 +72,9 @@ class LFM3QModel(BaseQModel):
     Transformers 5 owns the native implementation, including conversion of
     checkpoint `self_attn.gate` weights to native `self_attn.g_proj`.
     """
+    TRAITS = frozenset({caps.TRAIT.CAUSAL})
+    SUPPORTS = caps.SDPA_FLEX | caps.FLASH
+
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.native.auto.NativeConfig",
         model_class="gptqmodel.models.ports.native.auto.NativeForCausalLM",

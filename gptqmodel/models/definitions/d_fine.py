@@ -2,12 +2,17 @@
 # SPDX-License-Identifier: Apache-2.0
 """Quantize D-FINE's intra-scale attention and feed-forward projections."""
 
+from gptqmodel import capabilities as caps
+
 from ..base import BaseQModel
 from ..local import LocalModelLoader
 from ..ports.d_fine.checkpoint import checkpoint_key
 
 
 class DFineQModel(BaseQModel):
+    TRAITS = frozenset({caps.TRAIT.VISION})
+    SUPPORTS = caps.SDPA
+
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.d_fine.configuration.DFineConfig",
         model_class="gptqmodel.models.ports.d_fine.modeling.DFineForObjectDetection",

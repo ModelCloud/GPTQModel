@@ -3,6 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # Contact: qubitium@modelcloud.ai, x.com/qubitium
 
+from gptqmodel import capabilities as caps
 from gptqmodel_torch.attention_keys import FUSED_PROJECTION_ALIASES, rename_attn_projection
 
 from ..base import BaseQModel
@@ -11,6 +12,9 @@ from ..local import LocalModelLoader
 
 class Spark2_5QModel(BaseQModel):
     """GPTQ definition for Spark-X2.5's hybrid-attention decoder."""
+    TRAITS = frozenset({caps.TRAIT.CAUSAL})
+    SUPPORTS = caps.SDPA
+
 
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.spark2_5.configuration_spark.Spark2_5Config",

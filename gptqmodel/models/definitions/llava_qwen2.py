@@ -5,6 +5,8 @@
 
 import torch
 
+from gptqmodel import capabilities as caps
+
 from ...utils.model import MODALITY
 from ..base import BaseQModel
 from ..local import LocalModelLoader
@@ -12,6 +14,9 @@ from ..ports.llava_qwen2.multimodal import IMAGE_TOKEN_INDEX
 
 
 class LlavaQwen2QModel(BaseQModel):
+    TRAITS = frozenset({caps.TRAIT.CAUSAL, caps.TRAIT.VISION})
+    SUPPORTS = caps.SDPA_FLEX | caps.FLASH
+
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.llava_qwen2.configuration_llava_qwen2.LlavaConfig",
         model_class="gptqmodel.models.ports.llava_qwen2.modeling_llava_qwen2.LlavaQwen2ForCausalLM",

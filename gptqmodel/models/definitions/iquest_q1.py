@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """GPT-QModel definition for IQuest-Q1."""
 
+from gptqmodel import capabilities as caps
 from gptqmodel_torch.runtime.conversion_mapping import (
     get_checkpoint_conversion_mapping,
 )
@@ -20,6 +21,9 @@ def iquest_q1_key_for_load(name: str) -> str:
 
 
 class IQuestQ1QModel(BaseQModel):
+    TRAITS = frozenset({caps.TRAIT.MOE, caps.TRAIT.CAUSAL})
+    SUPPORTS = caps.EAGER
+
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.iquest_q1.IQuestQ1Config",
         model_class="gptqmodel.models.ports.iquest_q1.IQuestQ1ForCausalLM",

@@ -1,10 +1,15 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
+from gptqmodel import capabilities as caps
+
 from ..local import LocalModelLoader
 from .olmoe import OlmoeQModel
 
 
 class FlexOlmoQModel(OlmoeQModel):
+    TRAITS = frozenset({caps.TRAIT.MOE, caps.TRAIT.CAUSAL})
+    SUPPORTS = caps.SDPA_FLEX | caps.FLASH
+
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.flex_olmo.FlexOlmoConfig",
         model_class="gptqmodel.models.ports.flex_olmo.FlexOlmoForCausalLM",

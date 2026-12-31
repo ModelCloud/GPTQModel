@@ -1,6 +1,8 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 
+from gptqmodel import capabilities as caps
+
 from ..base import BaseQModel
 from ..local import LocalModelLoader
 from ..moe_lifecycle import GateUpDownMoELifecycleHooks
@@ -8,6 +10,9 @@ from ..moe_lifecycle import GateUpDownMoELifecycleHooks
 
 class GigaChat35QModel(BaseQModel):
     """GPT-QModel definition for GigaChat 3.5 hybrid MLA/GDN MoE."""
+    TRAITS = frozenset({caps.TRAIT.MOE, caps.TRAIT.CAUSAL})
+    SUPPORTS = caps.SDPA_FLEX | caps.FLASH
+
 
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.gigachat35.GigaChat35Config",

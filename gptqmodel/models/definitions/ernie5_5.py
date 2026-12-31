@@ -6,6 +6,8 @@ from os import fspath
 
 import torch
 
+from gptqmodel import capabilities as caps
+
 from ...quantization.config import METHOD, QuantizeConfig
 from ...reshard import ShardConfig
 from ...utils.backend import BACKEND, PROFILE, normalize_backend
@@ -21,6 +23,9 @@ from ..local import LocalModelLoader
 
 
 class Ernie5_5QModel(BaseQModel):
+    TRAITS = frozenset({caps.TRAIT.MOE, caps.TRAIT.CAUSAL})
+    SUPPORTS = caps.EAGER
+
     owns_weight_dtypes = True
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.ernie5_5.configuration.Ernie5_5Config",

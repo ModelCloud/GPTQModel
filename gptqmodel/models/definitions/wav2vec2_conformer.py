@@ -2,12 +2,17 @@
 # SPDX-License-Identifier: Apache-2.0
 """Quantize split attention and Macaron MLP projections in Conformer CTC."""
 
+from gptqmodel import capabilities as caps
+
 from ..local import DecoderCheckpointLoader
 from ..ports.wav2vec2_conformer.checkpoint import checkpoint_key
 from .wav2vec2 import Wav2Vec2CTCQModel
 
 
 class Wav2Vec2ConformerCTCQModel(Wav2Vec2CTCQModel):
+    TRAITS = frozenset({caps.TRAIT.AUDIO})
+    SUPPORTS = caps.SDPA
+
     loader = DecoderCheckpointLoader(
         config_class="gptqmodel.models.ports.wav2vec2_conformer.configuration.Wav2Vec2ConformerConfig",
         model_class="gptqmodel.models.ports.wav2vec2_conformer.modeling.Wav2Vec2ConformerForCTC",

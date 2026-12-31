@@ -2,6 +2,8 @@
 # SPDX-FileCopyrightText: 2026 qubitium@modelcloud.ai
 # SPDX-License-Identifier: Apache-2.0
 
+from gptqmodel import capabilities as caps
+
 from ..base import BaseQModel
 from ..local import LocalModelLoader
 from ..looped_capture import LoopedLayerCaptureMixin
@@ -9,6 +11,9 @@ from ..looped_capture import LoopedLayerCaptureMixin
 
 class NanbeigeQModel(LoopedLayerCaptureMixin, BaseQModel):
     """Physical Nanbeige layers are shared across logical loop/cache slots."""
+    TRAITS = frozenset({caps.TRAIT.CAUSAL})
+    SUPPORTS = caps.SDPA
+
 
     awq_groups_from_tree_order = True
 
