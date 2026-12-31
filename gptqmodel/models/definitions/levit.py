@@ -1,6 +1,8 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 
+from dataclasses import replace
+
 from ..local import LocalModelLoader
 from ..ports.levit.checkpoint import checkpoint_key
 from .vit import ViTQModel
@@ -20,3 +22,12 @@ class LevitQModel(ViTQModel):
         "self_attn": ("fused_qkv:0", "qkv_norm:!", "out:1", "out_norm:!"),
         "mlp": ("up:2", "up_norm:!", "down:3", "down_norm:!"),
     }]
+
+
+class LevitFeaturesQModel(LevitQModel):
+    loader = replace(
+        LevitQModel.loader,
+        model_class="gptqmodel.models.ports.levit.modeling.LevitModel",
+    )
+    modality = []
+    lm_head = "stages.2.transition"

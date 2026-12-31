@@ -355,6 +355,7 @@ MODEL = vendored.MODEL | _entries({
     "data2vec-vision": "data2vec_vision.modeling.Data2VecVisionModel",
     "ijepa": "ijepa.modeling.IJepaModel",
     "mobilevit": "mobilevit.modeling.MobileViTModel",
+    "levit": "levit.modeling.LevitModel",
     "segformer": "segformer.modeling.SegformerModel",
     "vit_msn": "vit_msn.modeling.ViTMSNModel",
     "vjepa2": "vjepa2.modeling.VJEPA2Model",

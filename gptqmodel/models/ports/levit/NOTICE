@@ -1,5 +1,5 @@
-GPT-QModel independently implements LeViT-128S classification.
+GPT-QModel independently implements LeViT-128S classification and feature extraction.
 Behavior references
 - Graham et al., LeViT, https://arxiv.org/abs/2104.01136
 - https://huggingface.co/facebook/levit-128S/tree/46576b0c1bead4e89d89eb42e0a1ad4cb236fb20
-- Transformers 5.26 LevitForImageClassificationWithTeacher and LevitImageProcessor outputs
+- Transformers 5.26 LevitModel, LevitForImageClassificationWithTeacher and LevitImageProcessor outputs

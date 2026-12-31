@@ -3,6 +3,8 @@
 
 
 def checkpoint_key(name):
+    if name.startswith(("patch_embeddings.", "encoder.stages.")):
+        name = "levit." + name
     if name.startswith("stages."):
         return name.replace(".self_attn.attention_bias", ".self_attn.attn_bias")
     if name.startswith("levit.patch_embeddings."):
