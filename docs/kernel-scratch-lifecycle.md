@@ -15330,10 +15330,10 @@ flowchart LR
 | `nearest_e2m1` | Full magnitude, uint8 code and seven mask planes | 4M-element row tiles; masks fill one FP32 tile in place and copy into the returned output |
 | `E8M0Linear.forward` | Per-tile outputs collected in a list and concatenated into a second full output | Preallocated output written in up to four-tile staging groups; one decoded weight tile lives at a time |
 | `ternary_weights` | Full FP32 copy, abs, scaled, rounded, clamped and divided planes | One owned FP32 abs plane for the scalar scale, released before 2M-element row tiles |
-| `bitnet_input` | Full FP32 value and rounded planes beside the activation output | One owned FP32 plane mutated in place, then cast to the input dtype; straight-through gradient is preserved |
+| `bitnet_input` | Full FP32 value and rounded planes beside the activation output | One owned FP32 plane mutated in place, then cast to the input dtype; straight-through gradient is preserved (wide inputs are further bounded by the follow-up section below) |
 | `_pack_last` | Full INT32 code plane plus full shift and sum planes | 8M-code row tiles copied before the in-place shift/sum, leaving caller codes untouched |
 | `GPTQLinear.forward` | Full decoded tile plus full output list and final concatenation | One output tile decoded and released at a time; outputs are staged in groups of eight into a preallocated result |
-| `quantize_gptq_weight` | Full decoded `(code - zero) * scale` plane for the finiteness check | Input finiteness plus finite decoded min/max code endpoints per group; no full decoded plane |
+| `quantize_gptq_weight` | Full decoded `(code - zero) * scale` plane for the finiteness check | Input finiteness plus finite decoded min/max code endpoints per group; no full decoded plane (input finiteness is tiled in the follow-up section below) |
 | `fixed_row_projection` | Per-row-tile output list followed by a full concatenation | Preallocated result filled row tile by row tile |
 
 The forward dtype contract is unchanged: decoders return the requested dtype,
@@ -15381,6 +15381,138 @@ shared-host noise floor on latency (within a few percent) while cutting peak
 scratch; the wide 14336x4096 GPTQ packing case also drops latency.  The
 benchmark JSON includes both `peak_live_mib` and `cuda_peak_mib` for every
 case.
+
+A follow-up change further bounds wide BitNet activation planes and GPTQ input
+finiteness; see [portable helper wide-plane checks and activation
+tiles](#portable-helper-wide-plane-checks-and-activation-tiles).
+
+## Portable helper wide-plane checks and activation tiles
+
+The first portable-helper pass bounded the returned output tiles, but two
+whole-tensor transient planes remained in the wide path:
+
+* `quantize_gptq_weight` called `torch.isfinite(grouped).all()` after
+  allocating the full code plane.  The comparison decomposed into a full BF16
+  absolute-value plane and three full boolean planes before the full code plane
+  was even packed.
+* `bitnet_input` cast the entire activation to FP32 and then materialized a
+  second full FP32 absolute-value plane for `value.abs().amax(-1)`, even when
+  the activation was a multi-thousand-token prefill.
+
+Both paths now consume bounded row tiles and release each tile before the
+next.  `quantize_gptq_weight` validates input finiteness in 8M-element tiles
+before allocating codes, accumulating one scalar maximum with `amax`; the
+decoded min/max endpoint check still uses only per-group metadata.
+`bitnet_input` keeps one FP32 tile of at most 8M elements, derives the per-row
+maximum from `amax`/`amin` once the input exceeds 4M elements, writes each
+activation-dtype slice directly, and preserves the straight-through gradient.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Old: whole-tensor validation and activation planes"]
+        W0["GPTQ weight"] --> G0["reshape group rows"]
+        G0 --> Q0["quantize affine groups"]
+        Q0 --> C0["full code plane retained"]
+        G0 --> F0["torch.isfinite on full grouped weight"]
+        F0 --> A0["full BF16 abs plane"]
+        A0 --> B0["full boolean comparison planes"]
+        B0 --> E0{"all finite?"}
+        E0 -- yes --> P0["pack codes and return"]
+        E0 -- no --> X0["ValueError after codes allocated"]
+        X1["BitNet activation"] --> V1["full FP32 value plane"]
+        V1 --> S1["full FP32 abs plane"]
+        S1 --> R1["rounded FP32 plane"]
+        R1 --> O1["activation-dtype output"]
+    end
+    classDef failure fill:#fee2e2,stroke:#b91c1c,color:#7f1d1d
+    class X0 failure
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW["New: bounded input validation and activation row tiles"]
+        W1["GPTQ weight"] --> G1["reshape group rows"]
+        G1 --> L1{"next 8M-element row tile?"}
+        L1 -- yes --> A1["abs tile and scalar amax"]
+        A1 --> M1["accumulate scalar maximum"]
+        M1 --> L1
+        L1 -- done --> F1{"finite?"}
+        F1 -- no --> E1["ValueError before codes allocate"]
+        F1 -- yes --> Q1["quantize affine groups"]
+        Q1 --> P1["pack codes and return"]
+        X2["BitNet activation"] --> B2{"input elements at most 4M?"}
+        B2 -- yes --> V2["one FP32 value plane with abs row max"]
+        V2 --> O2["cast to activation dtype"]
+        B2 -- no --> B3{"rows fit one 8M tile?"}
+        B3 -- yes --> V3["one FP32 value plane with amax and amin row max"]
+        V3 --> O3["cast to activation dtype"]
+        B3 -- no --> L3["next 8M-element row tile"]
+        L3 --> V4["tile FP32 value with amax and amin row max"]
+        V4 --> W4["write activation-dtype output slice"]
+        W4 --> L3
+    end
+    classDef failure fill:#fee2e2,stroke:#b91c1c,color:#7f1d1d
+    class E1 failure
+```
+
+| Helper | Old transient planes | New lifetime |
+| --- | --- | --- |
+| `quantize_gptq_weight` | Full BF16 absolute-value plane plus three full boolean planes for input finiteness, while the full code plane stayed live | 8M-element row tiles reduced to one scalar maximum; checked before code allocation |
+| `bitnet_input` | Full FP32 value plane plus full FP32 absolute-value plane | One FP32 value plane per row tile; `amax`/`amin` row bound above 4M elements; activation-dtype output slice written directly |
+
+The forward dtype contract is unchanged: `bitnet_input` still returns the
+activation dtype, and `quantize_gptq_weight` still returns the same packed
+GPTQ v1/v2 payloads.  Math and reduction order per row are unchanged, so both
+outputs stay bitwise identical to the previous implementation.  No dense
+weight, decoded grid or tile scratch is cached; no environment switch, global
+monkeypatch or regular-expression dependency is added.
+
+`tests/test_torch_helpers_scratch_memory.py` adds chunk-boundary parity against
+the old full-plane formulas (including NaN, infinities, signed zero and a
+gradient check), large-tile packing parity, nonfinite rejection across tile
+boundaries, and peak-memory bounds for CPU and CUDA.  On base commit
+`0a373b5b7`, the tightened BitNet bounds and the new wide GPTQ bound fail at
+their memory assertions: `bitnet_input_bounds_scratch` reports 64.0 MiB
+(limit 56), `bitnet_input_prefill_bounds_scratch` reports 128.0 MiB (limit 80)
+and `quantize_gptq_weight_wide_bounds_scratch` reports 112.5 MiB (limit 90),
+on both CPU and CUDA.  The candidate commit reports 48.0, 64.1 and 77.3 MiB.
+The parity and nonfinite tests pass on both commits, as expected for control
+cases.
+
+Measured with `scripts/bench_torch_helpers_scratch_round2.py` on an NVIDIA
+GeForce RTX 4090 (48 GiB), GPU 1 (idle at measurement time), torch 2.15.0+cu132,
+CUDA 13.2, on a shared host with load average about 66 during the final run.
+The `bench_ab.py --self-check` A/A control reported 1.00x with a 3.0% noise
+floor; each case ran five alternating rounds of 20 calls after 5 warmups, and
+per-case noise floors ranged from 3.0% to 3.6%.  `Peak` is the
+`TorchDispatchMode` live-storage peak in MiB excluding resident inputs, and
+every arm was bitwise equal.  Latency is the round median in milliseconds.
+
+| Case | Peak before (MiB) | Peak after (MiB) | Latency before (ms) | Latency after (ms) | Verdict |
+| --- | ---: | ---: | ---: | ---: | --- |
+| `bitnet_input_m1` | 0.031 | 0.031 | 0.0451 | 0.0460 | within noise |
+| `bitnet_input_m16` | 0.500 | 0.500 | 0.0450 | 0.0456 | within noise |
+| `bitnet_input_m512` | 16.002 | 16.002 | 0.0584 | 0.0587 | within noise |
+| `bitnet_input_m2048` | 64.008 | 48.000 | 0.1565 | 0.1376 | 1.14x faster |
+| `bitnet_input_m8192` | 256.031 | 96.031 | 1.9865 | 0.5592 | 3.55x faster |
+| `gptq_quantize_2048x4096` | 56.625 | 56.625 | 0.5578 | 0.5639 | within noise |
+| `gptq_quantize_8192x2048` | 112.500 | 77.250 | 0.9625 | 0.8461 | 1.14x faster |
+| `gptq_quantize_14336x4096` | 393.750 | 180.375 | 3.1901 | 2.5591 | 1.25x faster |
+
+Small decode (`M = 1`, `16`) and medium prefill (`M = 512`) stay within the
+noise floor with identical peak; wide prefill drops peak by 16-160 MiB and
+gets faster because the FP32 plane now fits in cache.  GPTQ packing keeps the
+2048 x 4096 peak unchanged because the existing 8M-code pack tile still
+dominates that case, while the 8192 x 2048 and 14336 x 4096 shapes drop
+35 MiB and 213 MiB.
+
+Command:
+
+```bash
+CUDA_VISIBLE_DEVICES=1 /root/venv/bin/python scripts/bench_ab.py --self-check --rounds 5 --iters 20
+CUDA_VISIBLE_DEVICES=1 PYTHONPATH=. /root/venv/bin/python scripts/bench_torch_helpers_scratch_round2.py --rounds 5 --iters 20 --warmup 5
+CUDA_VISIBLE_DEVICES=1 /root/venv/bin/python -m pytest tests/test_torch_helpers_scratch_memory.py -q
+```
 
 ## Planar packing scratch
 

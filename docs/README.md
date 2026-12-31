@@ -348,6 +348,7 @@ pages below document specific features, compatibility boundaries, and implementa
 - [VQRound solver scratch](kernel-scratch-lifecycle.md#vqround-solver-scratch)
 - [AQLM and GPTVQ inference scratch](kernel-scratch-lifecycle.md#aqlm-and-gptvq-inference-scratch)
 - [Portable Torch helper scratch](kernel-scratch-lifecycle.md#portable-torch-helper-scratch)
+- [Portable helper wide-plane checks and activation tiles](kernel-scratch-lifecycle.md#portable-helper-wide-plane-checks-and-activation-tiles)
 - [Planar packing scratch](kernel-scratch-lifecycle.md#planar-packing-scratch)
 - [Tenstorrent block-float prefill and dense fallback scratch](kernel-scratch-lifecycle.md#tenstorrent-block-float-prefill-and-dense-fallback-scratch)
 - [GPU linear algebra scratch](kernel-scratch-lifecycle.md#feature-axis-norm-fallbacks-and-cpu-exceptional-rows)

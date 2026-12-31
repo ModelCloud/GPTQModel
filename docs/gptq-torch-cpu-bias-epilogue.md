@@ -44,7 +44,8 @@ Only packed checkpoint buffers remain after forward.
 The standalone `gptqmodel_torch.gptq` path uses the same packed GPTQ grid but
 avoids full-tensor transient planes.  `_pack_last` copies bounded 8M-element
 row tiles to INT32 before its in-place shift and sum, so caller codes are never
-mutated.  `quantize_gptq_weight` validates finiteness from the input weights and
+mutated.  `quantize_gptq_weight` validates input finiteness in bounded 8M-element
+row tiles before allocating codes and checks
 the decoded min/max code endpoints instead of materializing the full
 `(code - zero) * scale` grid.  `GPTQLinear.forward` decodes one output-column
 tile at a time, releases its unpacked codes, zero points, scale staging and
@@ -55,5 +56,7 @@ preallocated row-tile result instead of concatenating a full output list.
 The packed and forward paths preserve their checkpoint formats, accumulation
 dtypes, bias epilogue and autograd behavior; outputs and gradients are
 bitwise-identical to the previous implementation.  Measurements and diagrams
-are in [portable Torch helper scratch](kernel-scratch-lifecycle.md#portable-torch-helper-scratch),
+are in [portable Torch helper scratch](kernel-scratch-lifecycle.md#portable-torch-helper-scratch)
+and [portable helper wide-plane checks and activation
+tiles](kernel-scratch-lifecycle.md#portable-helper-wide-plane-checks-and-activation-tiles),
 with tests in `tests/test_torch_helpers_scratch_memory.py`.

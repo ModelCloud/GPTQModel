@@ -12,6 +12,7 @@ from .nn import fixed_row_projection, linear_with_checkpoint_bias
 
 
 _GPTQ_PACK_TILE_ELEMENTS = 1 << 23
+_GPTQ_CHECK_TILE_ELEMENTS = 1 << 23
 _GPTQ_OUTPUT_GROUP = 8
 
 
@@ -60,6 +61,21 @@ def _pack_last(codes):
             out[start:stop].copy_(chunk.sum(-1, dtype=torch.int32))
             del chunk
     return out.reshape(*leading, width // 8)
+
+
+def _all_finite_tiled(tensor):
+    if tensor.numel() == 0:
+        return True
+    cols = tensor.shape[-1] if tensor.ndim else 1
+    rows = tensor.numel() // cols
+    flat = tensor.reshape(rows, cols)
+    chunk_rows = max(1, _GPTQ_CHECK_TILE_ELEMENTS // max(1, cols))
+    peak = None
+    for start in range(0, rows, chunk_rows):
+        stop = min(rows, start + chunk_rows)
+        tile_peak = flat[start:stop].abs().amax()
+        peak = tile_peak if peak is None else torch.maximum(peak, tile_peak)
+    return bool(torch.isfinite(peak))
 
 
 def _gptq_linear(x, weight, bias):
@@ -199,9 +215,9 @@ def quantize_gptq_weight(weight, *, group_size=128, checkpoint_format="gptq_v2")
     if checkpoint_format not in ("gptq", "gptq_v2"):
         raise ValueError("Expected gptq or gptq_v2")
     grouped = weight.reshape(-1, group)
-    codes, scales, zeros = _quantize_affine_groups(grouped, 4)
-    if not torch.isfinite(grouped).all():
+    if not _all_finite_tiled(grouped):
         raise ValueError("Weights and their decoded grid values must be finite")
+    codes, scales, zeros = _quantize_affine_groups(grouped, 4)
     code_min, code_max = codes.aminmax(dim=1, keepdim=True)
     if not (
         ((code_min - zeros) * scales).isfinite().all()

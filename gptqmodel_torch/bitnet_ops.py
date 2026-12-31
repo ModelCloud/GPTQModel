@@ -6,6 +6,10 @@ import torch
 
 
 _BITNET_TILE_ELEMENTS = 1 << 21
+# One FP32 activation tile plus the wider-input bound that avoids a second
+# abs plane; see bitnet_input.
+_BITNET_ACTIVATION_TILE_ELEMENTS = 1 << 23
+_BITNET_WIDE_AMAX_ELEMENTS = 1 << 22
 
 
 def ternary_weights(weight):
@@ -30,16 +34,40 @@ def ternary_weights(weight):
     return out
 
 
+def _quantize_online_tile(tile, use_abs):
+    value = tile.to(torch.float32, copy=True)
+    if use_abs:
+        bound = value.abs().amax(-1, keepdim=True)
+    else:
+        bound = torch.maximum(value.amax(-1, keepdim=True), -value.amin(-1, keepdim=True))
+    scale = 127 / bound.clamp_min(1e-5)
+    value.mul_(scale).round_().clamp_(-128, 127).div_(scale)
+    return value
+
+
 def bitnet_input(x, online):
     if not online:
         return x
     if x.numel() == 0:
         return x + (x - x).detach() if torch.is_grad_enabled() and x.requires_grad else x.clone()
-    with torch.no_grad():
-        value = x.to(torch.float32, copy=True)
-        scale = 127 / value.abs().amax(-1, keepdim=True).clamp_min(1e-5)
-        value.mul_(scale).round_().clamp_(-128, 127).div_(scale)
-        out = value.to(x.dtype)
+    cols = x.shape[-1] if x.ndim else 1
+    rows = x.numel() // cols
+    chunk_rows = max(1, _BITNET_ACTIVATION_TILE_ELEMENTS // max(1, cols))
+    use_abs = x.numel() <= _BITNET_WIDE_AMAX_ELEMENTS
+
+    if rows <= chunk_rows:
+        with torch.no_grad():
+            out = _quantize_online_tile(x, use_abs).to(x.dtype)
+    else:
+        out = torch.empty(x.shape, dtype=x.dtype, device=x.device)
+        x_rows = x.reshape(rows, cols)
+        out_rows = out.view(rows, cols)
+        with torch.no_grad():
+            for start in range(0, rows, chunk_rows):
+                stop = min(rows, start + chunk_rows)
+                value = _quantize_online_tile(x_rows[start:stop], use_abs)
+                out_rows[start:stop].copy_(value)
+                del value
     if torch.is_grad_enabled() and x.requires_grad:
         out.sub_(x.detach())
         out.add_(x)
