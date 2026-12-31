@@ -5,7 +5,7 @@
 ``sym=True`` fixes the GPTQ zero point at ``2 ** (bits - 1)`` for every group,
 so a symmetric checkpoint's packed ``qzeros`` are redundant. Marlin's symmetric
 scalar types ignore them and apply that implicit midpoint; the portable kernels
-(``TorchLinear``, ``TritonV2Linear``, the CPU AVX512 kernels, ...) decode them.
+(``TorchLinear``, the CPU AVX512 kernels, ...) decode them.
 When the stored words hold some other constant the two families disagree and
 the portable kernels shift every weight by ``(midpoint - stored) * scale`` --
 silently, because the word is still a well-formed packed integer (#6157).

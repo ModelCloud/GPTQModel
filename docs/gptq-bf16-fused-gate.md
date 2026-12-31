@@ -50,9 +50,7 @@ flowchart TD
     K --> M
 ```
 
-`TritonV2Linear.forward` uses the same gates through
-`TorchLinear._try_forward_fused`, so eligible mixed pairs use fusion on that
-backend as well. With streaming enabled, TorchLinear also checks the
+With streaming enabled, TorchLinear also checks the
 [streaming workspace budget](triton-dispatch.md#streaming-dispatch-precedence).
 
 ## Gate detail and failure paths

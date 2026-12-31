@@ -173,7 +173,6 @@ class TestPackingSpeed(unittest.TestCase):
 
     @parameterized.expand(
         [
-            # [TritonV2Linear, BACKEND.TRITON, 9.67],
             [TorchLinear, BACKEND.TORCH, 21.05],  # A100 Z3 33.56 # 4090? 27.0297
         ]
     )
@@ -191,7 +190,6 @@ class TestPackingSpeed(unittest.TestCase):
 
     @parameterized.expand(
         [
-            # [TritonV2Linear, BACKEND.TRITON, 9.67],
             [TorchLinear, BACKEND.TORCH, 14.71],  # A100 Z3 33.56 # 4090? 27.0297
         ]
     )

@@ -52,7 +52,7 @@ def trace_heldout(checkpoint: Path, variant: str, calibration: Path, output: Pat
     tokenizer = load_tokenizer(checkpoint, local_files_only=True)
     samples = _calibration_ids(tokenizer, calibration, rows, sequence_length, partition="selection")
     positions = [probe_positions(len(ids), probes) for ids in samples]
-    backend = BACKEND.GPTQ_TRITON if variant == "w4a16" else BACKEND.GPTQ_W4A_NVFP4
+    backend = BACKEND.GPTQ_TORCH if variant == "w4a16" else BACKEND.GPTQ_W4A_NVFP4
     contexts = ExitStack()
     tensors, handles, records = {}, [], []
     current_positions = None

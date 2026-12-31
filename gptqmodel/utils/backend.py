@@ -14,8 +14,7 @@ class BACKEND(str, Enum):
     # GPTQ kernels
     GPTQ_TORCH_FUSED = "gptq_torch_fused"  # optimized for Intel XPU
     GPTQ_TORCH_INT8 = "gptq_torch_int8"  # optimized CPU int8 fused kernel
-    GPTQ_TORCH = "gptq_torch"  # GOOD: about 80% of triton
-    GPTQ_TRITON = "gptq_triton"  # VERY GOOD: all-around kernel
+    GPTQ_TORCH = "gptq_torch"
     BITSANDBYTES = "bitsandbytes"  # bitsandbytes 4-bit/8-bit kernel with optional CPU/CUDA support
     GPTQ_EXLLAMA_V2 = "gptq_exllama_v2"  # FASTER: optimized for batching > 1
     GPTQ_W4AFP8 = "gptq_w4afp8"  # INT4 GPTQ weights, token-scaled FP8 input on SM12x
@@ -203,7 +202,6 @@ _LEGACY_BACKEND_BY_METHOD = {
         BACKEND.TORCH_FUSED: BACKEND.GPTQ_TORCH_FUSED,
         BACKEND.TORCH_INT8: BACKEND.GPTQ_TORCH_INT8,
         BACKEND.TORCH: BACKEND.GPTQ_TORCH,
-        BACKEND.TRITON: BACKEND.GPTQ_TRITON,
         BACKEND.EXLLAMA_V2: BACKEND.GPTQ_EXLLAMA_V2,
         BACKEND.BITBLAS: BACKEND.GPTQ_BITBLAS,
     },
@@ -383,6 +381,8 @@ def normalize_backend(
         resolved = backend
     elif isinstance(backend, str):
         normalized = backend.strip()
+        if normalized.lower() in {"gptq_triton", "tritonv2"}:
+            raise ValueError("The GPTQ Triton backend was removed. Use BACKEND.GPTQ_TORCH.")
         if normalized.lower() == "tetra_triton":
             raise ValueError("tetra_triton was removed. Use tetra_cuda on NVIDIA or tetra_torch elsewhere.")
         if not normalized:
@@ -396,6 +396,8 @@ def normalize_backend(
         raise TypeError(f"backend must be a string or BACKEND, got `{type(backend)}`")
 
     method = _normalize_method(quant_method)
+    if method == "gptq" and resolved == BACKEND.TRITON:
+        raise ValueError("The GPTQ Triton backend was removed. Use BACKEND.GPTQ_TORCH.")
     if method == "tetra" and resolved == BACKEND.TRITON:
         raise ValueError("Tetra no longer supports Triton. Use tetra_cuda or tetra_torch.")
     if method is None:

@@ -79,7 +79,7 @@ def test_rejects_changed_artifacts(paired_paths, name):
 @pytest.fixture
 def adapted_results(tmp_path):
     paths = []
-    for name, backend in [("frozen", "gptq_triton"), ("native", "gptq_triton"),
+    for name, backend in [("frozen", "gptq_torch"), ("native", "gptq_torch"),
                            ("float", "gptq_w4a_nvfp4")]:
         model = tmp_path / name
         model.mkdir()
@@ -158,7 +158,7 @@ def test_adapted_acceptance_rejects_incompatible_or_inconsistent_results(adapted
         elif change == 'seed': run['engine']['seed'] = 7
         elif change == 'attention': run['engine']['execution']['effective_attn_implementation'] = 'eager'
         elif change == 'versions': run['versions']['torch'] = 'different'
-        elif change == 'backend': run['engine']['execution']['quantized_backend'] = 'gptq_triton'
+        elif change == 'backend': run['engine']['execution']['quantized_backend'] = 'gptq_torch'
     _change_result(adapted_results[2], mutate)
     with pytest.raises((ValueError, AssertionError)):
         compare_adapted(*adapted_results)

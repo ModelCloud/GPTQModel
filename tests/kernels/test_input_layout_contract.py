@@ -74,12 +74,6 @@ def _build_torch():
     return _gptq(TorchLinear)
 
 
-def _build_triton():
-    from gptqmodel.nn_modules.qlinear.tritonv2 import TritonV2Linear
-
-    return _gptq(TritonV2Linear)
-
-
 def _build_awq():
     from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
 
@@ -184,7 +178,6 @@ def _build_torch_aten():
 
 BUILDERS = {
     "torch": _build_torch,
-    "tritonv2": _build_triton,
     "awq_torch": _build_awq,
     "gguf_torch": _build_gguf_torch,
     "nf12": _build_nf12,

@@ -286,7 +286,7 @@ def evaluate_full_rows(checkpoint: Path, variant: str, task: str, output: Path,
             raise ValueError("W4A16 requires --reference pointing to a prepared checkpoint view.")
         model_path = prepare_reference(checkpoint, reference)
         # This portable baseline does not require Marlin's optional CUDA JIT extension.
-        backend = BACKEND.GPTQ_TRITON
+        backend = BACKEND.GPTQ_TORCH
     else:
         model_path = checkpoint
         backend = {

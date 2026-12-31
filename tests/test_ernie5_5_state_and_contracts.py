@@ -886,7 +886,7 @@ def test_definition_rejections():
         GPTQModel.load(
             str(FIXTURES / "1"),
             device="cpu",
-            backend=BACKEND.GPTQ_TRITON,
+            backend=BACKEND.MARLIN,
         )
     with pytest.raises(ValueError, match="adapters"):
         GPTQModel.load(

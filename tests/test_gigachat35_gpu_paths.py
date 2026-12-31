@@ -315,7 +315,7 @@ def test_gpu_quantization_uses_gpu_pack_and_reloads(tmp_path, monkeypatch, metho
     assert len(reloaded_packed) == len(expected)
     if method == "GPTQ":
         assert all(
-            type(module).__name__ in {"TorchLinear", "TritonV2Linear"}
+            type(module).__name__ == "TorchLinear"
             for module in reloaded_packed.values()
         )
     else:

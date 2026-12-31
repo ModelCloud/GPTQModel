@@ -20,7 +20,6 @@ import pytest
 import torch
 
 from gptqmodel.nn_modules.qlinear.torch import TorchLinear, fused_scale_pair_supported
-from gptqmodel.nn_modules.qlinear.tritonv2 import TritonV2Linear
 from gptqmodel.nn_modules.triton_utils.gptq_gemm import gptq_gemm
 from gptqmodel.nn_modules.triton_utils.gptq_gemv import gptq_gemv
 from gptqmodel.utils import arch
@@ -228,8 +227,8 @@ def test_bf16_activations_with_fp16_scales_match_non_fused_path(
 
 @requires_ada
 @pytest.mark.cuda
-def test_tritonv2_uses_the_fused_kernel_for_the_mixed_pair():
-    module = _make_module(2048, 1024, torch.bfloat16, cls=TritonV2Linear)
+def test_torchlinear_uses_the_fused_kernel_for_the_mixed_pair():
+    module = _make_module(2048, 1024, torch.bfloat16, cls=TorchLinear)
     module.scales = module.scales.half()
     x = torch.randn(1, 2048, device="cuda", dtype=torch.bfloat16)
     with torch.inference_mode():

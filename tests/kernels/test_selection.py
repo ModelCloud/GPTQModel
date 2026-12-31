@@ -33,7 +33,6 @@ from gptqmodel.nn_modules.qlinear.torch_cpu_avx512 import TorchCpuAvx512Linear
 from gptqmodel.nn_modules.qlinear.torch_cpu_avx512_awq import TorchCpuAvx512AwqLinear
 from gptqmodel.nn_modules.qlinear.torch_fused import TorchFusedLinear
 from gptqmodel.nn_modules.qlinear.torch_fused_awq import TorchFusedAwqLinear
-from gptqmodel.nn_modules.qlinear.tritonv2 import TritonV2Linear
 from gptqmodel.nn_modules.qlinear.tt_blockfloat import TTBlockfloatLinear
 from gptqmodel.quantization import FORMAT, METHOD
 from gptqmodel.utils import importer
@@ -297,14 +296,14 @@ def test_rocm_direct_kernel_validation_rejects_cuda_only_kernel(monkeypatch, sel
     monkeypatch.setattr(model_const, "IS_ROCM", True)
 
     with pytest.raises(NotImplementedError, match="only supports"):
-        TritonV2Linear.validate_device(selector)
+        ExllamaV2Linear.validate_device(selector)
 
 
 @pytest.mark.parametrize("selector", ["cuda", "cuda:3", DEVICE.CUDA, torch.device("cuda:3")])
 def test_cuda_direct_kernel_validation_accepts_cuda_selectors(monkeypatch, selector):
     monkeypatch.setattr(model_const, "IS_ROCM", False)
 
-    TritonV2Linear.validate_device(selector)
+    ExllamaV2Linear.validate_device(selector)
 
 
 @pytest.mark.parametrize("selector", ["cuda", "cuda:3", 0, torch.device("cuda:0")])
@@ -360,8 +359,8 @@ def test_rocm_cuda_selector_never_picks_cuda_only_kernel(monkeypatch, selector):
     assert selected is not CudaOnlyKernel
 
 
-def test_rocm_device_never_selects_triton_v2_linear():
-    """The ROCm family must not resolve to the CUDA-only Triton V2 kernel."""
+def test_rocm_device_never_selects_marlin():
+    """The ROCm family must not resolve to the CUDA-only Marlin kernel."""
 
     selected = select_quant_linear(
         bits=4,
@@ -376,7 +375,7 @@ def test_rocm_device_never_selects_triton_v2_linear():
         dtype=torch.float16,
     )
 
-    assert selected is not TritonV2Linear
+    assert selected is not MarlinLinear
 
 
 def test_role_only_kernel_is_excluded_from_backend_discovery():
@@ -1717,7 +1716,6 @@ def test_select_quant_linear_multi_select_expands_dynamic_contracts(monkeypatch,
     # config keep 3-bit-capable kernels; Torch covers all widths.
     assert MarlinLinear in candidates
     assert ExllamaV2Linear in candidates
-    assert TritonV2Linear in candidates
     assert TorchLinear in candidates
 
 
@@ -1742,7 +1740,7 @@ def test_select_quant_linear_single_select_keeps_model_wide_kernel(monkeypatch):
         dtype=torch.float16,
         dynamic=dynamic,
     )
-    # Marlin/Exllama/Triton do not support base bits=3, so the model-wide kernel
+    # Marlin/Exllama do not support base bits=3, so the model-wide kernel
     # must be TorchLinear, which supports both the base 3-bit and dynamic 4-bit layers.
     assert selected is TorchLinear
 
@@ -2458,7 +2456,7 @@ class _CudaOnlyPostInitKernel:
 
 
 class _CudaOffloadSafeKernel(_CudaOnlyPostInitKernel):
-    SUPPORTS_BACKENDS = [BACKEND.GPTQ_TRITON]
+    SUPPORTS_BACKENDS = [BACKEND.MARLIN]
     SUPPORTS_CPU_OFFLOAD = True
 
 
@@ -2510,7 +2508,7 @@ def test_auto_cpu_offload_accepts_a_declared_post_init_safe_cuda_kernel(monkeypa
         METHOD.GPTQ,
         FORMAT.GPTQ,
         [
-            (BACKEND.GPTQ_TRITON, _CudaOffloadSafeKernel),
+            (BACKEND.MARLIN, _CudaOffloadSafeKernel),
             (BACKEND.GPTQ_TORCH, _PortableAutoKernel),
         ],
     )
@@ -2568,7 +2566,6 @@ def test_exllamav2_auto_priority_demotes_dense_non_fp16_fallback():
     assert ExllamaV2Linear.auto_select_priority(fmt, torch.bfloat16) < 80
     assert ExllamaV2Linear.auto_select_priority(fmt, torch.float32) < 80
     # Native kernels keep their declared rank.
-    assert TritonV2Linear.auto_select_priority(fmt, torch.bfloat16) == 40
     assert TorchLinear.auto_select_priority(fmt, torch.bfloat16) == 20
     # The dense fallback stays reachable through an explicit backend.
     assert ExllamaV2Linear.supports_dtype(torch.bfloat16)
@@ -2622,7 +2619,7 @@ class _DenseFallbackKernel:
 
 class _NativeBf16Kernel:
     SUPPORTS_DEVICES = [DEVICE.CUDA]
-    SUPPORTS_BACKENDS = [BACKEND.GPTQ_TRITON]
+    SUPPORTS_BACKENDS = [BACKEND.MARLIN]
     SUPPORTS_FORMATS = {FORMAT.GPTQ: 40}
 
     @classmethod
@@ -2637,7 +2634,7 @@ def test_auto_reranks_candidates_for_the_requested_dtype(monkeypatch):
         monkeypatch,
         METHOD.GPTQ,
         FORMAT.GPTQ,
-        [(BACKEND.GPTQ_EXLLAMA_V2, _DenseFallbackKernel), (BACKEND.GPTQ_TRITON, _NativeBf16Kernel)],
+        [(BACKEND.GPTQ_EXLLAMA_V2, _DenseFallbackKernel), (BACKEND.MARLIN, _NativeBf16Kernel)],
     )
 
     def _order(dtype):
@@ -2683,22 +2680,11 @@ def test_auto_bf16_prefers_a_native_kernel_over_exllamav2_dense_fallback():
             multi_select=True,
         )
 
-    # Asymmetric GPTQ now selects Marlin first for both dtypes. #4213 remains
-    # pinned: BF16 must rank the native Triton kernel ahead of ExLlamaV2's
-    # dense fallback instead of selecting it outright.
+    # Marlin takes priority for both activation dtypes.
     for dtype in (torch.bfloat16, torch.float16):
         candidates = _candidates(dtype)
         assert candidates[0] is MarlinLinear
         assert ExllamaV2Linear in candidates
-
-    candidates = _candidates(torch.bfloat16)
-    if TritonV2Linear in candidates:
-        assert candidates.index(TritonV2Linear) < candidates.index(ExllamaV2Linear)
-
-    # FP16 keeps ExLlamaV2 ahead of Triton behind the higher-priority Marlin.
-    candidates = _candidates(torch.float16)
-    if TritonV2Linear in candidates:
-        assert candidates.index(ExllamaV2Linear) < candidates.index(TritonV2Linear)
 
 
 def test_cuda_auto_select_prioritizes_vptq_cuda_over_torch(monkeypatch, nvidia_runtime):

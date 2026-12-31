@@ -3,8 +3,8 @@
 
 """Trainable GPTQ kernels must not return a view from inside their Function (#4974).
 
-``TritonV2Linear`` calls ``QuantLinearFunction.apply`` and ``TorchLinear``'s
-wide-autograd path calls ``_CudaWideMatmul.apply``. Both Functions ended with
+The wide-autograd path in ``TorchLinear`` calls ``_CudaWideMatmul.apply``.
+This function ended with
 ``... .to(dtype).reshape(shape)``, and ``Tensor.reshape`` returns a view even
 when the shape is unchanged. Autograd forbids in-place ops on a view created
 inside a custom Function, so PEFT's AdaLoRA wrapper -- which does
@@ -29,7 +29,7 @@ GROUP_SIZE = 128
 
 requires_cuda = pytest.mark.skipif(
     not torch.cuda.is_available(),
-    reason="the wide-autograd and Triton kernels need a CUDA device",
+    reason="the wide-autograd kernel needs a CUDA device",
 )
 
 
@@ -58,14 +58,6 @@ def _packed(kernel_cls, *, device="cpu"):
         linear=dense, scales=scales, zeros=zeros, g_idx=g_idx, block_in=8192, workers=1
     )
     return module.to(device=device, dtype=torch.bfloat16)
-
-
-def _triton_kernel():
-    try:
-        from gptqmodel.nn_modules.qlinear.tritonv2 import TritonV2Linear
-    except Exception as exc:  # pragma: no cover - optional dependency
-        pytest.skip(f"TritonV2Linear unavailable: {exc}")
-    return TritonV2Linear
 
 
 def _dequantized_reference(module, x):
@@ -100,20 +92,6 @@ def test_training_output_allows_inplace_and_backward():
     """``out += 1`` is what PEFT's AdaLoRA wrapper does to the kernel output."""
 
     module = _packed(TorchLinear, device="cuda").train()
-    x = torch.randn(2, 16, IN_FEATURES, device="cuda", dtype=torch.bfloat16, requires_grad=True)
-
-    out = module(x)
-    out += 1.0
-    out.sum().backward()
-
-    assert x.grad is not None and torch.isfinite(x.grad).all()
-
-
-@requires_cuda
-def test_triton_training_output_allows_inplace_and_backward():
-    """The same contract for ``QuantLinearFunction`` (TritonV2Linear)."""
-
-    module = _packed(_triton_kernel(), device="cuda").eval()
     x = torch.randn(2, 16, IN_FEATURES, device="cuda", dtype=torch.bfloat16, requires_grad=True)
 
     out = module(x)

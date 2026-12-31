@@ -954,7 +954,6 @@ This table is the complete registered GPTQ conversion inventory.
 | `TorchFusedLinear` | GPTQ, GPTQ_V2 | CPU, XPU; reject XLA |
 | `TorchInt8Linear` | GPTQ, GPTQ_V2 | CPU; reject XLA |
 | `TorchLinear` | GPTQ, GPTQ_V2, GPTQ_P | CPU, CUDA, ROCm, XPU, NPU, MPS; reject XLA |
-| `TritonV2Linear` | GPTQ, GPTQ_V2 | CUDA; reject XLA |
 | `W4AFP8Linear` | GPTQ, GPTQ_V2 | CUDA; reject XLA |
 | `W4ANVFP4Linear` | GPTQ, GPTQ_V2 | CUDA; reject XLA |
 

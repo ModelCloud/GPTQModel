@@ -155,7 +155,7 @@ def run(checkpoint: Path, reference: Path, calibration: Path, output: Path, *, r
     probe = _calibration_ids(tokenizer, calibration, 1, 128, partition="selection")[0][None].cuda()
     student_wrapper = GPTQModel.load(str(checkpoint), backend=BACKEND.GPTQ_W4A_NVFP4,
                                      device="cuda:0", dtype=torch.bfloat16)
-    teacher_wrapper = GPTQModel.load(str(reference), backend=BACKEND.GPTQ_TRITON,
+    teacher_wrapper = GPTQModel.load(str(reference), backend=BACKEND.GPTQ_TORCH,
                                      device="cuda:0", dtype=torch.bfloat16)
     core, teacher = student_wrapper.model.eval(), teacher_wrapper.model.eval()
     suffixes = ("qweight", "qzeros", "scales", "g_idx")

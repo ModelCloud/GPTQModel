@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""The Triton dequant path must round once, after an FP32 reduction."""
+"""The GPTQ dequant path must round once, after an FP32 reduction."""
 
 import pytest
 import torch
@@ -9,19 +9,15 @@ from gptqmodel.nn_modules.qlinear._numerics import _wants_fp32_reduce, matmul_fp
 from tests.test_torch_weight_storage import build_case
 
 
-# `quant_matmul` lives behind a module that imports Triton at import time, so it
-# must not be imported here: a module-scope import would turn "Triton missing"
-# into a collection error instead of the skip below.
 def _quant_matmul():
     from gptqmodel.nn_modules.triton_utils.dequant import quant_matmul
 
     return quant_matmul
 
 
-def _require_triton_gpu():
+def _require_gpu():
     if not torch.cuda.is_available():
         pytest.skip("GPU required")
-    pytest.importorskip("triton")
 
 
 def _fp32_error_bound(x, weight, dtype):
@@ -41,7 +37,7 @@ def _fp32_error_bound(x, weight, dtype):
 @pytest.mark.parametrize("rows", [1, 8, 16, 32, 64, 128])
 def test_quant_matmul_matches_fp64_oracle(dtype, rows):
     """Triton output must satisfy the FP32-reduction bound against FP64."""
-    _require_triton_gpu()
+    _require_gpu()
 
     module, _ = build_case(bits=4, dtype=dtype, group_size=128, in_features=1024, out_features=512)
     module = module.to("cuda")
@@ -92,7 +88,7 @@ def test_quant_matmul_matches_fp64_oracle(dtype, rows):
 @pytest.mark.parametrize("rows", [1, 32, 128])
 def test_quant_matmul_backward_matches_fp64_oracle(dtype, rows):
     """The ``transpose=True`` backward branch keeps the same FP32-reduction bound."""
-    _require_triton_gpu()
+    _require_gpu()
 
     module, _ = build_case(bits=4, dtype=dtype, group_size=128, in_features=1024, out_features=512)
     module = module.to("cuda")
@@ -118,32 +114,33 @@ def test_quant_matmul_backward_matches_fp64_oracle(dtype, rows):
 
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
 def test_quant_matmul_width_reduction_matches_torch_backend(dtype):
-    """Triton and Torch dequant backends must agree bit-for-bit on CUDA."""
-    _require_triton_gpu()
+    """Direct quant_matmul and TorchLinear must agree bit-for-bit on CUDA."""
+    _require_gpu()
 
     from gptqmodel.nn_modules.qlinear.torch import TorchLinear
-    from gptqmodel.nn_modules.qlinear.tritonv2 import TritonV2Linear
     from gptqmodel.quantization import FORMAT
 
     source, _ = build_case(bits=4, dtype=dtype, group_size=128, in_features=1024, out_features=512)
-    modules = []
-    for cls in (TorchLinear, TritonV2Linear):
-        module = cls(bits=4, group_size=128, sym=False, desc_act=True,
-                     in_features=1024, out_features=512, bias=False, format=FORMAT.GPTQ_V2)
-        module.load_state_dict(source.state_dict())
-        module.post_init()
-        module.eval()
-        module.to("cuda", dtype)
-        modules.append(module)
+    module = TorchLinear(bits=4, group_size=128, sym=False, desc_act=True,
+                         in_features=1024, out_features=512, bias=False, format=FORMAT.GPTQ_V2)
+    module.load_state_dict(source.state_dict())
+    module.post_init()
+    module.eval()
+    module.to("cuda", dtype)
+    # Compare the two dense reductions without fused small-batch dispatch.
+    module._rocm_gemm_enabled = False
 
     # M=32 is the smallest batch where cuBLAS switches to a split reduction and
     # the old narrow path drifted from Torch.
     x = torch.randn((32, 1024), device="cuda", dtype=dtype) / 8
     with torch.inference_mode():
-        torch_out = modules[0](x)
-        triton_out = modules[1](x)
+        torch_out = module(x)
+        direct_out = _quant_matmul()(
+            x, module.qweight, module.scales, module.qzeros, module.g_idx,
+            module.bits, module.pack_dtype_bits, module.maxq,
+        )
 
-    torch.testing.assert_close(triton_out, torch_out, rtol=0, atol=0)
+    torch.testing.assert_close(direct_out, torch_out, rtol=0, atol=0)
 
 
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
@@ -166,7 +163,7 @@ def test_fp32_reduce_is_device_gated(dtype):
 @pytest.mark.parametrize("backward", [False, True], ids=["forward", "backward"])
 @pytest.mark.parametrize("value", [float("nan"), float("inf")], ids=["nan", "inf"])
 def test_quant_matmul_oracle_rejects_nonfinite(monkeypatch, backward, value):
-    _require_triton_gpu()
+    _require_gpu()
 
     def nonfinite_matmul(x, qweight, scales, qzeros, g_idx, *args, transpose=False):
         columns = g_idx.numel() if transpose else scales.shape[1]

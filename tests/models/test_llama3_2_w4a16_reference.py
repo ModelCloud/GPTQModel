@@ -10,7 +10,7 @@ from safetensors import safe_open
 from w4a_gb10_memory import require_w4a_test_headroom
 
 from gptqmodel import BACKEND
-from gptqmodel.nn_modules.qlinear.tritonv2 import TritonV2Linear
+from gptqmodel.nn_modules.qlinear.torch import TorchLinear
 
 
 class TestLlama3_2_W4A16Reference(ModelTest):
@@ -25,9 +25,9 @@ class TestLlama3_2_W4A16Reference(ModelTest):
     DATASET_CONCAT_SIZE_FAST = int(os.environ.get("GPTQMODEL_W4A_CALIBRATION_CONCAT_SIZE", "2048"))
     OFFLOAD_TO_DISK = False
     ACT_GROUP_AWARE = False
-    QUANT_BACKEND = BACKEND.GPTQ_TRITON
-    LOAD_BACKEND = BACKEND.GPTQ_TRITON
-    KERNEL_QUANT = {TritonV2Linear}
+    QUANT_BACKEND = BACKEND.GPTQ_TORCH
+    LOAD_BACKEND = BACKEND.GPTQ_TORCH
+    KERNEL_QUANT = {TorchLinear}
 
     def test_quantize_save(self):
         require_w4a_test_headroom(require_scope=True)

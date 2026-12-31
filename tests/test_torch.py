@@ -15,7 +15,6 @@ from gptqmodel.models._const import DEVICE
 from gptqmodel.nn_modules.qlinear import PackableQuantLinear
 from gptqmodel.nn_modules.qlinear.lookahead import configure_default_lookahead
 from gptqmodel.nn_modules.qlinear.torch import TorchLinear, TorchQuantEmbeddings
-from gptqmodel.nn_modules.qlinear.tritonv2 import TritonV2Linear
 from gptqmodel.quantization import FORMAT
 from gptqmodel.utils.backend import BACKEND
 from gptqmodel.utils.model import create_quant_module
@@ -159,7 +158,7 @@ def test_create_quant_module_uses_embedding_kernel_for_embedding_role():
 @pytest.mark.cuda
 @pytest.mark.parametrize("group_size", [256, 512, 1024])
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
-def test_torch_triton_large_group_sizes(group_size: int, dtype: torch.dtype) -> None:
+def test_torch_large_group_sizes(group_size: int, dtype: torch.dtype) -> None:
     if not torch.cuda.is_available():
         pytest.skip("CUDA device required")
 
@@ -189,38 +188,20 @@ def test_torch_triton_large_group_sizes(group_size: int, dtype: torch.dtype) -> 
     torch_module.pack_block(linear, scales.T, zeros.T, g_idx=g_idx)
     torch_module.post_init()
 
-    try:
-        triton_module = TritonV2Linear(
-            bits=bits,
-            group_size=group_size,
-            desc_act=False,
-            sym=True,
-            in_features=in_features,
-            out_features=out_features,
-            pack_dtype=torch.int32,
-            bias=False,
-        )
-    except ValueError as err:
-        pytest.skip(f"Triton backend unavailable: {err}")
-
-    triton_module.pack_block(linear, scales.T, zeros.T, g_idx=g_idx)
-    triton_module.post_init()
-
     device = torch.device("cuda:0")
     torch_module = torch_module.to(device=device, dtype=dtype).eval()
-    triton_module = triton_module.to(device=device, dtype=dtype).eval()
 
     batch = 8
     x = torch.randn((batch, in_features), device=device, dtype=dtype)
 
     with torch.inference_mode():
         torch_out = torch_module(x)
-        triton_out = triton_module(x)
+        expected = x @ torch_module.dequantize_weight().to(dtype)
 
     torch_out = torch_out.to(torch.float32)
-    triton_out = triton_out.to(torch.float32)
+    expected = expected.to(torch.float32)
 
-    assert torch.allclose(triton_out, torch_out, rtol=1e-2, atol=1e-2)
+    assert torch.allclose(expected, torch_out, rtol=1e-2, atol=1e-2)
     assert torch_out.abs().max() > 0
 
 ######### test_torch_weight_cache.py #########

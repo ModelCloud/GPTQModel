@@ -21,7 +21,6 @@ from gptqmodel.nn_modules.qlinear.marlin import MarlinLinear
 from gptqmodel.nn_modules.qlinear.marlin_awq import AwqMarlinLinear
 from gptqmodel.nn_modules.qlinear.torch import TorchLinear
 from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
-from gptqmodel.nn_modules.qlinear.tritonv2 import TritonV2Linear
 from gptqmodel.quantization import FORMAT, METHOD
 from gptqmodel.utils.backend import BACKEND
 from gptqmodel.utils.importer import _supports_pack_api, iter_quant_linear_kernels
@@ -143,7 +142,7 @@ def test_post_init_routes_are_declared_by_exllamav2_and_marlin():
         (
             MarlinLinear,
             (METHOD.GPTQ, FORMAT.GPTQ_V2, (None, FORMAT.GPTQ, FORMAT.GPTQ_V2), BACKEND.GPTQ_TORCH,
-             (TritonV2Linear, TorchLinear)),
+             (TorchLinear,)),
         ),
         (
             AwqMarlinLinear,

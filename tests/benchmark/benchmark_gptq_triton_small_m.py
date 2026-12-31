@@ -4,7 +4,7 @@
 
 Two tables:
 
-1. ``TritonV2Linear.forward`` before/after the fused-dispatch reroute.
+1. Dequantize+matmul baseline versus ``TorchLinear.forward``.
 2. The packed-load ``gptq_gemm`` versus "best today": the pre-rewrite kernel
    inside its old Ada gate (K <= 2048, N <= 2048, M <= 16), otherwise the
    dequantize+matmul fallback.
@@ -26,7 +26,6 @@ import triton.language as tl
 from triton.testing import do_bench
 
 from gptqmodel.nn_modules.qlinear.torch import TorchLinear
-from gptqmodel.nn_modules.qlinear.tritonv2 import TritonV2Linear
 from gptqmodel.nn_modules.triton_utils.dequant import QuantLinearFunction
 from gptqmodel.nn_modules.triton_utils.gptq_gemm import gptq_gemm
 
@@ -131,7 +130,7 @@ def _bench(fn):
     return do_bench(fn, warmup=10, rep=50, return_mode="median") * 1000.0
 
 
-def _old_tritonv2_forward(module, x):
+def _dense_forward(module, x):
     x = module._apply_rotation_to_input(x)
     out_shape = x.shape[:-1] + (module.out_features,)
     out = QuantLinearFunction.apply(
@@ -149,18 +148,18 @@ def main() -> None:
     parser.add_argument("--dtype", choices=["fp16", "bf16"], default="fp16")
     parser.add_argument("--bits", type=int, default=4)
     parser.add_argument("--group-size", type=int, default=128)
-    parser.add_argument("--skip-tritonv2", action="store_true")
+    parser.add_argument("--skip-forward", action="store_true")
     args = parser.parse_args()
     dtype = torch.float16 if args.dtype == "fp16" else torch.bfloat16
 
-    if not args.skip_tritonv2:
-        print("# TritonV2Linear.forward, cold-L2 median us")
-        print("K N M old_forward new_forward speedup")
+    if not args.skip_forward:
+        print("# TorchLinear.forward, cold-L2 median us")
+        print("K N M dense_forward torch_forward speedup")
         for k, n in SHAPES:
-            module = _make(TritonV2Linear, k, n, dtype, args.bits, args.group_size)
+            module = _make(TorchLinear, k, n, dtype, args.bits, args.group_size)
             for m in MS:
                 x = torch.randn(m, k, device="cuda", dtype=dtype)
-                old = _bench(lambda: _old_tritonv2_forward(module, x))
+                old = _bench(lambda: _dense_forward(module, x))
                 new = _bench(lambda: module(x))
                 print(f"{k} {n} {m} {old:.2f} {new:.2f} {old / new:.2f}x")
 

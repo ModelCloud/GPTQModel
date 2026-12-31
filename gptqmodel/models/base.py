@@ -1251,8 +1251,7 @@ def select_in_session_quant_linear(qcfg, device, backend=BACKEND.AUTO):
     which may be an accelerator while the finished layers live on CPU. Resolve
     the same method/format for the device the model actually occupies instead
     of reusing the calibration-time choice. ``backend`` narrows the selection
-    when the method needs a specific portable kernel (GPTQ's ``TorchLinear``
-    is the only class-swap-compatible counterpart of ``TritonV2Linear``).
+    when the method needs a specific portable kernel.
     """
 
     method = qcfg.export_quant_method()
@@ -1484,8 +1483,7 @@ def rehome_quantized_kernel(model, device=None) -> None:
 
     The quantize loop deliberately leaves packed layers on CPU. For AWQ, QQQ
     and GGUF the calibration-time kernel can be CUDA-only, so the first
-    in-session forward would fail. GPTQ's ``BACKEND.TRITON`` packer has the
-    same problem (#6170). Switch those modules to the portable Torch kernel
+    in-session forward would fail. Switch those modules to the portable Torch kernel
     for the final device, or raise the reload-the-checkpoint guidance when no
     layout-compatible kernel exists.
 
@@ -3989,12 +3987,11 @@ class BaseQModel(nn.Module):
                 backend = BACKEND.GPTQ_TORCH
             if backend not in (
                 BACKEND.GPTQ_TORCH,
-                BACKEND.GPTQ_TRITON,
                 BACKEND.GPTQ_W4AFP8,
                 BACKEND.GPTQ_W4A_NVFP4,
             ):
                 raise NotImplementedError(
-                    "`rotation` is only supported with `gptq_torch`, `gptq_triton`, "
+                    "`rotation` is only supported with `gptq_torch`, "
                     f"`gptq_w4afp8`, or `gptq_w4a_nvfp4` backend, got `{backend}`."
                 )
 

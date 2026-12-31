@@ -179,7 +179,6 @@ python -m tests.kernels.gen_compile_matrix
 | `TorchInt8Linear` | `torch_int8` | `INDUCTOR` | `INDUCTOR` | no | no | static-cache generate() auto-compile stays off: no CPU win was measured for this kernel in this change; the INDUCTOR level is opt-in via optimize() (#4984 policy unchanged). |
 | `TorchLinear` | `torch` | `EAGER` | `INDUCTOR` | yes | no | static-cache generate() auto-compile stays off: no CPU win was measured for the portable Torch decode in this change; the INDUCTOR level is opt-in via optimize() (#4984 policy unchanged). |
 | `TorchQuantEmbeddings` | `torch` | `EAGER` | `INDUCTOR` | no | no | static-cache generate() auto-compile stays off: no CPU win was measured for this kernel in this change; the INDUCTOR level is opt-in via optimize() (#4984 policy unchanged). |
-| `TritonV2Linear` | `tritonv2` | `EAGER` | `EAGER` | yes | no | static-cache generate() auto-compile stays off: no CPU win was measured for the portable Torch decode in this change; the INDUCTOR level is opt-in via optimize() (#4984 policy unchanged). |
 | `TwlaTorchLinear` | `twla` | `INDUCTOR` | `INDUCTOR` | no | no | portable TWLA decode has no measured static-cache win (#4984) |
 | `VPTQCudaLinear` | `vptq_cuda` | `EAGER` | `EAGER` | yes | no | static-cache generate recompiles the lazy op loader per step (23 graphs, 33 breaks) and decodes 1.7x slower than eager (#5102) |
 | `VPTQLinear` | `vptq_torch` | `CUDAGRAPH` | `INDUCTOR` | yes | yes | - |

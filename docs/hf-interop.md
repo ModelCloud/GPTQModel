@@ -303,7 +303,7 @@ flowchart TD
 | --- | --- |
 | All-GPU resolved map | Marlin kept |
 | CPU-mapped layer with a writable in-memory snapshot | Marlin kept; #5022 repacks the snapshot |
-| Disk-backed layer | v1 qzeros converted into the map; layer swapped to `TritonV2Linear` / `AwqGEMMTritonLinear` |
+| Disk-backed layer | v1 qzeros converted into the map; layer swapped to `TorchLinear` / `AwqGEMMTritonLinear` |
 | All-CPU resident map, no dispatch hook | Layer swapped to `TorchLinear` / `AwqTorchLinear` |
 | Explicit `BACKEND.MARLIN` on a GPU-resident map | Marlin kept |
 
@@ -373,7 +373,7 @@ flowchart TD
     B -->|"yes"| C["validate_quant_linear(in_features=...)"]
     C --> D{"in_features % group_size == 0?"}
     D -->|"yes"| E["MarlinLinear eligible"]
-    D -->|"no"| F["skip Marlin; TritonV2Linear / TorchLinear"]
+    D -->|"no"| F["skip Marlin; TorchLinear"]
     B -->|"no"| G{"selected kernel is grouped, non-auto-padding, group_size != -1?"}
     G -->|"yes"| H["ValueError naming in_features / out_features and the upstream caller"]
     G -->|"no"| I["return the shape-safe kernel (auto-padding, or group_size=-1)"]
@@ -384,10 +384,10 @@ flowchart TD
 | Situation | Before | After |
 | --- | --- | --- |
 | No `in_features`, AUTO selects `MarlinLinear` (`group_size != -1`) | Marlin returned; constructor raises for a partial group | `ValueError` names the missing `in_features`/`out_features`, `MarlinLinear`, the group size and the upstream caller |
-| No `in_features`, AUTO selects an auto-padding kernel (e.g. `TritonV2Linear`) | Kernel returned | Unchanged; the kernel pads a partial group |
+| No `in_features`, AUTO selects an auto-padding kernel (e.g. `TorchLinear`) | Kernel returned | Unchanged; the kernel pads a partial group |
 | No `in_features`, `group_size=-1` | Marlin returned | Unchanged; per-channel encoding has no partial-group contract |
 | Divisible `in_features` | Marlin (or the highest-ranked eligible kernel) | Unchanged |
-| Partial-group `in_features` | Marlin skipped; `TritonV2Linear` / `TorchLinear` returned | Unchanged |
+| Partial-group `in_features` | Marlin skipped; `TorchLinear` returned | Unchanged |
 
 The refusal is scoped to the bridge: internal `select_quant_linear` callers
 that pass per-module shapes (the `GPTQModel.load` path) keep their existing

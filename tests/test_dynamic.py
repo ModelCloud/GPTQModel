@@ -30,7 +30,6 @@ from gptqmodel.looper.native_processor import NATIVE_INPUTS_STATE_KEY  # noqa: E
 from gptqmodel.nn_modules.qlinear import BaseQuantLinear  # noqa: E402
 from gptqmodel.nn_modules.qlinear.marlin import MarlinLinear  # noqa: E402
 from gptqmodel.nn_modules.qlinear.torch import TorchLinear  # noqa: E402
-from gptqmodel.nn_modules.qlinear.tritonv2 import TritonV2Linear  # noqa: E402
 from gptqmodel.quantization import Fallback, QuantizeConfig  # noqa: E402
 from gptqmodel.quantization.config import CalibrationConfig  # noqa: E402
 from gptqmodel.utils import safetensor  # noqa: E402
@@ -210,12 +209,11 @@ class TestDynamic(ModelTest):
         [
             # exllama v1/v2 only supports 4bit so does not support dynamic bits control
             (BACKEND.TORCH, TorchLinear),
-            (BACKEND.TRITON, TritonV2Linear),
             (BACKEND.MARLIN, MarlinLinear),
         ]
     )
     def test_dynamic_bits(self, backend, backendQLinear):
-        if backend in (BACKEND.TRITON, BACKEND.MARLIN) and not requires_nvidia_cuda():
+        if backend == BACKEND.MARLIN and not requires_nvidia_cuda():
             self.skipTest(f"{backend.name} is CUDA-only")
         model = GPTQModel.load(
             self.tmp_quant_path.name,

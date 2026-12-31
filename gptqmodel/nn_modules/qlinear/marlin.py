@@ -65,7 +65,6 @@ from ._numerics import (
     wide_bias_is_tileable,
 )
 from .torch import TorchLinear, triton_dequant
-from .tritonv2 import TritonV2Linear
 
 
 log = setup_logger()
@@ -191,7 +190,7 @@ class MarlinLinear(GPTQQuantLinear):
     # Optimum converts a v1 checkpoint to the v2 zero-point layout before the
     # HF bridge runs, so the live buffers are v2.
     OFFLOAD_REPLACEMENT = (METHOD.GPTQ, FORMAT.GPTQ_V2, (None, FORMAT.GPTQ, FORMAT.GPTQ_V2),
-                           BACKEND.GPTQ_TORCH, (TritonV2Linear, TorchLinear))
+                           BACKEND.GPTQ_TORCH, (TorchLinear,))
 
     # (num_bits, is_sym) -> quant_type. The symmetric types carry an implicit
     # ``2 ** (bits - 1)`` zero point; the asymmetric types read the packed

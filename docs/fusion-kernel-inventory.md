@@ -1,5 +1,7 @@
 # Fusion kernel inventory
 
+This snapshot includes the retired GPTQ Triton backend. Use `BACKEND.GPTQ_TORCH` for current GPTQ loads.
+
 The native fusion adapters qualify 23 exact GPTQ/AWQ kernel classes on this host.
 This inventory accounts for all 56 registry classes and the three specialized
 EXL3/FP4 loaders. **Other quantization formats remain ineligible for projection

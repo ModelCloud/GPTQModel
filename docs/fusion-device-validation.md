@@ -1,5 +1,7 @@
 # Native fusion inference on CPU, CUDA and ROCm
 
+This snapshot includes the retired GPTQ Triton backend. Use `BACKEND.GPTQ_TORCH` for current GPTQ loads.
+
 Fusion preserves the optimized backend selected by AUTO. This report qualifies
 **23 exact native GPTQ/AWQ kernel classes** on Zen 5, RTX 4090 and Radeon AI PRO
 R9700. Fusion remains opt-in. [All 56 registry classes and the EXL3/FP4 loaders](fusion-kernel-inventory.md)

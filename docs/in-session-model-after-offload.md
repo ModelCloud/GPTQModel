@@ -188,27 +188,11 @@ rebound to the same replacement.
 | Unquantized parameters without a version counter | Rebound at loop exit; in-session forward and `.to()` work (#4572) |
 | `rehome_quantized_kernel` finds no CPU kernel for the format | Unchanged: `RuntimeError` with reload guidance |
 
-## GPTQ TRITON portable reader
+## GPTQ portable reader
 
-`BACKEND.TRITON` packs GPTQ with `TritonV2Linear`, whose declared devices are
-CUDA-only. The packed buffers use the GPTQ checkpoint layout that `TorchLinear`
-reads, so the in-session rehome switches the finished layers to `TorchLinear`
-(#6170). It resolves `BACKEND.GPTQ_TORCH` explicitly instead of AUTO's CPU
-kernel: `TorchCpuAvx512Linear` builds a different runtime layout in
-`__init__`, which a class swap cannot install.
+Use `BACKEND.GPTQ_TORCH` to read packed GPTQ weights on CPU.
+TorchLinear reads the original checkpoint layout directly.
 
-```mermaid
-flowchart TD
-    A["quantize(backend=BACKEND.TRITON) finishes<br/>packed GPTQ layers on cpu"] --> B["rehome_quantized_kernel"]
-    B --> C{"every module supports the final device?"}
-    C -- yes --> D["keep the packed kernel"]
-    C -- "no: TritonV2Linear on cpu/rocm" --> E["select_in_session_quant_linear(qcfg, device, GPTQ_TORCH)"]
-    E --> F["TorchLinear<br/>same packed layout"]
-    F --> G["_switch_quant_linear_class<br/>packed buffers unchanged"]
-    G --> H["in-session forward, save(), reload"]
-    E -. "no portable GPTQ kernel" .-> X["RuntimeError: reload guidance"]
-    style X fill:#f8d7da,stroke:#b02a37,stroke-width:2px
-```
 
 W4A activation policies (`w4afp8`, `w4a_nvfp4`) keep their own CUDA-only
 kernel and are not rehomed: a plain GPTQ class swap would drop the activation

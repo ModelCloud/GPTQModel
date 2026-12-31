@@ -1,8 +1,8 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""TritonV2 dense prefill must release the dequantized weight before casting.
+"""GPTQ dense prefill must release the dequantized weight before casting.
 
-The Triton dequantizer materializes the whole ``[K, N]`` weight for the
+The GPTQ dequantizer materializes the whole ``[K, N]`` weight for the
 dense fallback.  Keeping that buffer alive while the FP32 matmul result is
 rounded to the activation dtype adds a second full-output allocation to the
 peak.  The forward is numerically unchanged; this test pins both the peak
@@ -14,9 +14,10 @@ from __future__ import annotations
 import pytest
 import torch
 
-from gptqmodel.nn_modules.qlinear.tritonv2 import TritonV2Linear
+from gptqmodel.nn_modules.qlinear.torch import TorchLinear
 from gptqmodel.nn_modules.triton_utils.dequant import dequant
 from gptqmodel.quantization import FORMAT
+from tests.kernels.test_tritonv2_dense_scratch import _dense
 
 
 requires_cuda = pytest.mark.skipif(
@@ -30,8 +31,8 @@ def _module(
     *,
     group_size: int = 128,
     dtype: torch.dtype = torch.float16,
-) -> TritonV2Linear:
-    module = TritonV2Linear(
+) -> TorchLinear:
+    module = TorchLinear(
         bits=4,
         group_size=group_size,
         sym=True,
@@ -56,16 +57,12 @@ def _module(
         )
         module.scales.uniform_(0.001, 0.02)
     module.post_init()
-    # Force the dense dequantize + matmul path even on small-M fused hosts.
-    module._rocm_gemv_enabled = False
-    module._rocm_gemm_enabled = False
     return module
 
 
 @requires_cuda
 @pytest.mark.cuda
-def test_tritonv2_prefill_releases_dequant_weight_before_output_cast():
-    pytest.importorskip("triton")
+def test_gptq_prefill_releases_dequant_weight_before_output_cast():
 
     in_features = out_features = 4096
     rows = 8192
@@ -74,14 +71,14 @@ def test_tritonv2_prefill_releases_dequant_weight_before_output_cast():
 
     with torch.inference_mode():
         for _ in range(2):
-            module(inputs)
+            _dense(module, inputs)
     torch.cuda.synchronize()
     torch.cuda.empty_cache()
     torch.cuda.reset_peak_memory_stats()
     baseline = torch.cuda.memory_allocated()
 
     with torch.inference_mode():
-        output = module(inputs)
+        output = _dense(module, inputs)
     torch.cuda.synchronize()
     peak_delta = torch.cuda.max_memory_allocated() - baseline
 
@@ -102,8 +99,7 @@ def test_tritonv2_prefill_releases_dequant_weight_before_output_cast():
 
 @requires_cuda
 @pytest.mark.cuda
-def test_tritonv2_dense_output_matches_pre_change_formula_bitwise():
-    pytest.importorskip("triton")
+def test_gptq_dense_output_matches_pre_change_formula_bitwise():
 
     in_features = out_features = 512
     rows = 128
@@ -111,7 +107,7 @@ def test_tritonv2_dense_output_matches_pre_change_formula_bitwise():
     inputs = torch.randn(rows, in_features, device="cuda", dtype=torch.float16)
 
     with torch.inference_mode():
-        actual = module(inputs)
+        actual = _dense(module, inputs)
         weight = dequant(
             torch.float16,
             module.qweight,

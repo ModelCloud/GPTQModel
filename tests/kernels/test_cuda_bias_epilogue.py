@@ -17,7 +17,6 @@ from gptqmodel.nn_modules.qlinear.fp8 import TorchFP8Linear
 from gptqmodel.nn_modules.qlinear.gguf import GGUFTorchLinear
 from gptqmodel.nn_modules.qlinear.torch import TorchLinear
 from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
-from gptqmodel.nn_modules.qlinear.tritonv2 import TritonV2Linear
 from gptqmodel.quantization import FORMAT
 from tests.fp8_test_utils import pack_fp8_module
 
@@ -66,23 +65,6 @@ def _awq(dtype):
         bits=4, group_size=16, sym=True, desc_act=False,
         in_features=k, out_features=n, bias=True, dtype=dtype,
         register_buffers=True,
-    )
-    # Each packed nibble is 15; the zero point is 0, giving 15 * 2.75.
-    module.qweight.fill_(-1)
-    module.qzeros.zero_()
-    module.scales.fill_(2.75)
-    module.bias.fill_(-1000)
-    module.post_init()
-    return module.eval().to(device="cuda", dtype=dtype), 41.25, 50, -1000
-
-
-def _tritonv2(dtype):
-    pytest.importorskip("triton")
-    k = n = 32
-    module = TritonV2Linear(
-        bits=4, group_size=32, sym=True, desc_act=False,
-        in_features=k, out_features=n, bias=True,
-        format=FORMAT.GPTQ_V2, register_buffers=True,
     )
     # Each packed nibble is 15; the zero point is 0, giving 15 * 2.75.
     module.qweight.fill_(-1)
@@ -182,13 +164,12 @@ def test_matmul_fp32_reduce_adds_bias_after_wide_product_under_autocast(dtype, a
     torch.testing.assert_close(actual, oracle, rtol=0, atol=0)
 
 
-@pytest.mark.parametrize("module_cls", [TorchLinear, TritonV2Linear])
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
 @pytest.mark.parametrize("autocast_dtype", [torch.float16, torch.bfloat16])
-def test_cuda_linear_keeps_bias_epilogue_wide_under_autocast(module_cls, dtype, autocast_dtype):
+def test_cuda_linear_keeps_bias_epilogue_wide_under_autocast(dtype, autocast_dtype):
     """The module path must match the shared helper under autocast."""
     in_features = out_features = 32
-    module = module_cls(
+    module = TorchLinear(
         bits=4, group_size=32, sym=True, desc_act=False,
         in_features=in_features, out_features=out_features, bias=True,
         format=FORMAT.GPTQ_V2, register_buffers=True,
@@ -345,7 +326,7 @@ def test_rocm_fused_gptq_bias_rounds_once(dtype, rows):
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
 @pytest.mark.parametrize(
     "backend",
-    ["gptq", "gptq_streaming", "awq", "tritonv2", "fp8_dense", "fp8_scaled", "gguf_dense"],
+    ["gptq", "gptq_streaming", "awq", "fp8_dense", "fp8_scaled", "gguf_dense"],
 )
 def test_cuda_bias_cancellation_rounds_once(backend, dtype):
     if backend == "gptq":
@@ -354,8 +335,6 @@ def test_cuda_bias_cancellation_rounds_once(backend, dtype):
         module, weight, value, bias = _gptq(dtype, streaming=True)
     elif backend == "awq":
         module, weight, value, bias = _awq(dtype)
-    elif backend == "tritonv2":
-        module, weight, value, bias = _tritonv2(dtype)
     elif backend == "fp8_dense":
         module, weight, value, bias = _fp8(dtype, scaled=False)
     elif backend == "fp8_scaled":

@@ -43,7 +43,7 @@ ROCM_KERNELS = set("""
 """.split())
 CUDA_ONLY_KERNELS = set("""
     TetraCudaLinear
-    TritonV2Linear W4AFP8Linear W4ANVFP4Linear ExllamaV2Linear AwqExllamaV2Linear
+    W4AFP8Linear W4ANVFP4Linear ExllamaV2Linear AwqExllamaV2Linear
     MarlinLinear AwqMarlinLinear MacheteLinear AwqMacheteLinear
     SwordfishLinear AwqSwordfishLinear BitblasLinear AWQBitBlasKernel
     HummingLinear AwqHummingLinear HummingFP8Linear HummingMXFP4Linear

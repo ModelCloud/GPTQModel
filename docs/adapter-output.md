@@ -25,7 +25,7 @@ Previously every projection repeated the binding call. After migration,
 `nn_modules/qlinear`. Keep these decisions with the backend.
 
 - **Coordinates.** Paro Triton preserves the input from before its pair
-  rotations. TritonV2 passes its rotated activation in the original shape.
+  rotations.
   The output helper cannot infer either convention from a packed weight.
 - **Empty and meta execution.** BaseQuantLinear and FP8 first retain the
   differentiable zero contributions of trainable operands. NF12 validates

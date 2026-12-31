@@ -27,7 +27,6 @@ from gptqmodel.nn_modules.qlinear import BaseQuantLinear
 #: table in ``docs/trainable-kernels.md`` and the kernel in sync.
 TRAINABLE_KERNELS = {
     "TorchLinear",
-    "TritonV2Linear",
     "AwqTorchLinear",
     "AwqGEMMLinear",
     "AwqGEMMTritonLinear",

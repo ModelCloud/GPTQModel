@@ -134,8 +134,8 @@ def test_model_test_cpu_host_replaces_cuda_only_marlin_load_backend(monkeypatch)
     assert case._current_load_backend() == BACKEND.MARLIN
 
     # An explicit post-quant fallback (e.g. unsupported group size) still wins.
-    case._effective_load_backend = BACKEND.GPTQ_TRITON
-    assert case._current_load_backend() == BACKEND.GPTQ_TRITON
+    case._effective_load_backend = BACKEND.GPTQ_TORCH
+    assert case._current_load_backend() == BACKEND.GPTQ_TORCH
 
 
 def test_model_test_rocm_host_replaces_cuda_only_marlin_load_backend(monkeypatch, capsys):
