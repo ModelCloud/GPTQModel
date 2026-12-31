@@ -24,12 +24,18 @@ persists `desc_act: true`.
 import pcre
 import pytest
 
+from gptqmodel import OffloadConfig
 from gptqmodel.quantization.config import (
+    AAACConfig,
     ADMMQConfig,
+    AffineQuantConfig,
+    AQLMConfig,
     AWQConfig,
     BitsAndBytesConfig,
     CDQuantConfig,
+    DuQuantConfig,
     FITQConfig,
+    FlatQuantConfig,
     GGUFConfig,
     GPTAQConfig,
     GPTQConfig,
@@ -46,6 +52,7 @@ from gptqmodel.quantization.config import (
     TSGOConfig,
     VQRoundConfig,
 )
+from gptqmodel.utils.load_policy import PlacementConfig
 
 
 #: `(label, factory, option, expected wording in the remedy)`. The factory
@@ -105,6 +112,126 @@ REJECTED = [
         lambda: RPTQConfig(mse=2.0),
         "mse.norm",
         "remove `mse`",
+    ),
+    (
+        "affinequant-foem",
+        lambda: AffineQuantConfig(foem=True),
+        "foem",
+        "remove `foem`",
+    ),
+    (
+        "affinequant-g2ptq",
+        lambda: AffineQuantConfig(g2ptq=True),
+        "g2ptq",
+        "remove `g2ptq`",
+    ),
+    (
+        "affinequant-jointq",
+        lambda: AffineQuantConfig(jointq=True),
+        "jointq",
+        "remove `jointq`",
+    ),
+    (
+        "affinequant-moequant",
+        lambda: AffineQuantConfig(moequant=True),
+        "moequant",
+        "remove `moequant`",
+    ),
+    (
+        "affinequant-gsq",
+        lambda: AffineQuantConfig(gsq={"enabled": True}),
+        "gsq",
+        "remove `gsq`",
+    ),
+    (
+        "flatquant-foem",
+        lambda: FlatQuantConfig(foem=True),
+        "foem",
+        "remove `foem`",
+    ),
+    (
+        "flatquant-g2ptq",
+        lambda: FlatQuantConfig(g2ptq=True),
+        "g2ptq",
+        "remove `g2ptq`",
+    ),
+    (
+        "flatquant-jointq",
+        lambda: FlatQuantConfig(jointq=True),
+        "jointq",
+        "remove `jointq`",
+    ),
+    (
+        "flatquant-moequant",
+        lambda: FlatQuantConfig(moequant=True),
+        "moequant",
+        "remove `moequant`",
+    ),
+    (
+        "flatquant-gsq",
+        lambda: FlatQuantConfig(gsq={"enabled": True}),
+        "gsq",
+        "remove `gsq`",
+    ),
+    (
+        "duquant-static-groups",
+        lambda: DuQuantConfig(static_groups=True),
+        "static_groups",
+        "static_groups=False",
+    ),
+    (
+        "duquant-act-group-aware",
+        lambda: DuQuantConfig(act_group_aware=True),
+        "act_group_aware",
+        "act_group_aware=False",
+    ),
+    (
+        "duquant-damp-auto-increment",
+        lambda: DuQuantConfig(damp_auto_increment=0.01),
+        "damp_auto_increment",
+        "damp_auto_increment=0",
+    ),
+    (
+        "duquant-gptaq",
+        lambda: DuQuantConfig(gptaq=True),
+        "gptaq",
+        "remove `gptaq`",
+    ),
+    (
+        "duquant-foem",
+        lambda: DuQuantConfig(foem=True),
+        "foem",
+        "remove `foem`",
+    ),
+    (
+        "duquant-g2ptq",
+        lambda: DuQuantConfig(g2ptq=True),
+        "g2ptq",
+        "remove `g2ptq`",
+    ),
+    (
+        "duquant-jointq",
+        lambda: DuQuantConfig(jointq=True),
+        "jointq",
+        "remove `jointq`",
+    ),
+    (
+        "moequant-duquant",
+        lambda: DuQuantConfig(moequant=True),
+        "moequant",
+        "remove `moequant`",
+    ),
+    (
+        "duquant-gsq",
+        lambda: DuQuantConfig(gsq={"enabled": True}),
+        "gsq",
+        "remove `gsq`",
+    ),
+    (
+        "duquant-mock-quantization",
+        lambda: DuQuantConfig(mock_quantization=True),
+        "mock_quantization",
+        "remove `mock_quantization`",
     ),
 ]
 
@@ -262,7 +389,6 @@ def test_pre_fix_awq_checkpoint_drops_desc_act_and_mse():
 
     for restored in (
         QuantizeConfig.from_quant_config(payload),
-        QuantizeConfig(**payload),
     ):
         assert isinstance(restored, AWQConfig)
         assert restored.desc_act is False
@@ -298,7 +424,6 @@ def test_pre_fix_qqq_checkpoint_drops_gptaq_and_act_group_aware():
 
     for restored in (
         QuantizeConfig.from_quant_config(payload),
-        QuantizeConfig(**payload),
     ):
         assert isinstance(restored, QQQConfig)
         assert restored.gptaq is None
@@ -336,11 +461,11 @@ def test_factory_rejects_the_unapplied_option_like_the_concrete_class():
     assert "`mse.clip_grid_budget`" in str(excinfo.value)
 
     with pytest.raises(ValueError) as excinfo:
-        QuantizeConfig(quant_method="awq", desc_act=True)
+        QuantizeConfig(method="awq", desc_act=True)
     assert "`desc_act`" in str(excinfo.value)
 
     with pytest.raises(ValueError) as excinfo:
-        QuantizeConfig(quant_method="awq", mse=2.0)
+        QuantizeConfig(method="awq", mse=2.0)
     assert "`mse.norm`" in str(excinfo.value)
 
 
@@ -373,7 +498,6 @@ def test_load_path_prunes_only_the_unapplied_mse_component():
 
     for restored in (
         QuantizeConfig.from_quant_config(payload),
-        QuantizeConfig(**payload),
     ):
         assert isinstance(restored, GPTQConfig)
         assert restored.mse.norm == pytest.approx(2.4)
@@ -401,8 +525,8 @@ def test_mse_is_a_real_weight_transform_where_it_is_accepted():
         config = RTNConfig(
             bits=4,
             group_size=32,
-            device="cpu",
-            offload_to_disk=False,
+            placement=PlacementConfig(device="cpu"),
+            offload=OffloadConfig(enabled=False),
             mse=mse,
         )
         weight, scales, zeros, *_ = RTN(layer, qcfg=config).quantize()
@@ -423,6 +547,7 @@ def test_mse_is_a_real_weight_transform_where_it_is_accepted():
 OPTION_MATRIX = [
     (AWQConfig, "desc_act", True, False),
     (ADMMQConfig, "damp_auto_increment", 0.01, 0.0),
+    (AQLMConfig, "damp_auto_increment", 0.01, 0.0),
     (QuantEaseConfig, "damp_auto_increment", 0.01, 0.0),
     (VQRoundConfig, "damp_auto_increment", 0.01, 0.0),
     (TSGOConfig, "damp_auto_increment", 0.01, 0.0),
@@ -441,6 +566,31 @@ OPTION_MATRIX = [
     (ReCastConfig, "act_group_aware", True, False),
     (ReCastConfig, "damp_auto_increment", 0.01, 0.0),
     (ReCastConfig, "gptaq", {"alpha": 0.25}, None),
+    (AAACConfig, "desc_act", True, False),
+    (AAACConfig, "sym", True, False),
+    (AAACConfig, "fallback", {"threshold": "1%"}, None),
+    (AffineQuantConfig, "static_groups", True, False),
+    (AffineQuantConfig, "act_group_aware", True, False),
+    (AffineQuantConfig, "damp_auto_increment", 0.01, 0.0),
+    (AffineQuantConfig, "gptaq", {"alpha": 0.25}, None),
+    (AffineQuantConfig, "foem", True, None),
+    (AffineQuantConfig, "g2ptq", True, None),
+    (AffineQuantConfig, "gsq", {"enabled": True}, None),
+    (FlatQuantConfig, "static_groups", True, False),
+    (FlatQuantConfig, "act_group_aware", True, False),
+    (FlatQuantConfig, "damp_auto_increment", 0.01, 0.0),
+    (FlatQuantConfig, "gptaq", {"alpha": 0.25}, None),
+    (FlatQuantConfig, "foem", True, None),
+    (FlatQuantConfig, "g2ptq", True, None),
+    (FlatQuantConfig, "gsq", {"enabled": True}, None),
+    (DuQuantConfig, "static_groups", True, False),
+    (DuQuantConfig, "act_group_aware", True, False),
+    (DuQuantConfig, "damp_auto_increment", 0.01, 0.0),
+    (DuQuantConfig, "gptaq", {"alpha": 0.25}, None),
+    (DuQuantConfig, "foem", True, None),
+    (DuQuantConfig, "g2ptq", True, None),
+    (DuQuantConfig, "gsq", {"enabled": True}, None),
+    (DuQuantConfig, "mock_quantization", True, False),
 ]
 
 

@@ -32,6 +32,12 @@ tensors' values and dtypes, including BF16 tensors outside the FP16 range.
 The packed-weight decode and NVFP4 post-init packing scratch are bounded as
 described in [W4A nibble decode and NVFP4 weight packing](kernel-scratch-lifecycle.md#w4a-nibble-decode-and-nvfp4-weight-packing).
 
+During GPTQ calibration, W4A replay runs each dense projection in FP32 against
+the model-dtype weight.  The replay entry points stage that weight in bounded
+output-column FP32 tiles instead of casting the whole layer at once, so a
+4096 x 11008 projection keeps a 32 MiB tile rather than a 172 MiB FP32 weight
+plane.  See [W4A replay linear weight staging](kernel-scratch-lifecycle.md#w4a-replay-linear-weight-staging).
+
 The code-preserving NVFP4 RMSNorm computes reciprocal RMS in FP32 and
 applies it as a per-token multiplier to the carrier on the same device.
 This internal norm path does not materialize a host scalar. The public
@@ -200,7 +206,7 @@ bindings load the NVRTC-compiled kernel on the operand device.
 `torch.cuda.is_available()`
 is true on ROCm and `get_device_capability` reports a synthetic SM version, so
 neither can gate this backend. The kernels are declared NVIDIA-only through
-`SUPPORTS_DEVICES`, and validation resolves the requested target with
+`CONSTRAINTS.devices`, and validation resolves the requested target with
 `normalize_device()`, so `W4AFP8Linear` and `W4ANVFP4Linear` reject a ROCm
 target even when the caller leaves the device at `AUTO`. A saved activation
 policy pins the W4A kernel, so the checkpoint is refused rather than silently
@@ -271,7 +277,12 @@ provide an FP8/FP4 KV cache or fully low-precision internal attention math.
 The portable NVFP4 rounder and block-scale search process bounded block slices
 instead of full FP32 candidate planes, while held-out producer measurement
 decodes and scores bounded row chunks; both preserve the per-block or per-row
-math. See [quantization helper scratch](kernel-scratch-lifecycle.md#quantization-helper-scratch).
+math. Producer scale fitting's `BoundaryMaximum.observe` reduces `amax`/`amin`
+to device scalars instead of materializing a full-plane `abs` copy, so fitting
+does not add an activation-sized tensor. See
+[quantization helper scratch](kernel-scratch-lifecycle.md#quantization-helper-scratch)
+and
+[calibration capture and producer amax scratch](kernel-scratch-lifecycle.md#calibration-capture-and-producer-amax-scratch).
 
 The guarded dtype audit runs a short forward pass and a cached two-token
 generation on a saved checkpoint. It records selected W4A Linear, RMSNorm,
@@ -349,17 +360,18 @@ flowchart TD
 ## Configuration
 
 ```python
+from gptqmodel import OffloadConfig, PlacementConfig
 import torch
 from gptqmodel import DtypeConfig, GPTQConfig, Quantize
 
 qcfg = GPTQConfig(
     bits=4, group_size=128, sym=True, desc_act=False,
     activation="w4afp8",  # or "w4a_nvfp4"
-    offload_to_disk=False,
+    offload=OffloadConfig(enabled=False),
 )
 dtypes = DtypeConfig(compute=torch.bfloat16)
-job = Quantize(qcfg, model=model_path, data=calibration_data, device="cuda", dtypes=dtypes)
-loaded = job.Run().save(output_path).load(device="cuda", dtypes=dtypes)
+job = Quantize(qcfg, model=model_path, data=calibration_data, placement=PlacementConfig(device="cuda"), dtypes=dtypes)
+loaded = job.Run().save(output_path).load(placement=PlacementConfig(device="cuda"), dtypes=dtypes)
 ```
 
 The stream policy selects its own backend when `backend=AUTO` and is
@@ -475,11 +487,12 @@ activation="w4a_nvfp4"  # {"mode": "w4a_nvfp4", "recipe": "least_squares"}
 The full form, showing every supported field:
 
 ```python
+from gptqmodel import OffloadConfig
 from gptqmodel.quantization.config import GPTQConfig
 
 qcfg = GPTQConfig(
     bits=4, group_size=128, sym=True, desc_act=False, lm_head=False,
-    pack_dtype="int32", rotation="hadamard", offload_to_disk=False,
+    pack_dtype="int32", rotation="hadamard", offload=OffloadConfig(enabled=False),
     activation={
         "mode": "w4a_nvfp4",
         "recipe": "least_squares_grid",
@@ -1445,3 +1458,20 @@ speed goal is not yet met. A fused SM121 GEMM should consume that cache,
 perform all group products, apply the original GPTQ scales after each group,
 and write one result. Keep the independent oracle and saved INT4 checkpoint
 invariants as acceptance gates.
+
+### Portable NVFP4 decode and accumulation scratch
+
+The Torch fallbacks of `nvfp4_decode` and `nvfp4_accumulate_group` in
+[`w4a_nvfp4_cuda.py`](../gptqmodel/nn_modules/qlinear/w4a_nvfp4_cuda.py)
+run whenever the NVRTC driver is unavailable or a dimension exceeds the native
+kernel's launch grid. They previously allocated full output-sized FP32 value,
+product and total planes beside the caller-owned output. Both now process
+bounded 16 MiB row chunks: decode uses a signed E2M1 lookup and in-place
+local/global scaling, while accumulation keeps the original single pass while
+it fits and otherwise reuses the accumulator or one chunk-sized work plane.
+Per-element arithmetic, signed zero, output dtypes and CUDA-graph capture are
+unchanged; the native CUDA kernels are untouched. The diagrams, before/after
+measurements and contract are in
+[W4A NVFP4 portable fallback scratch](kernel-scratch-lifecycle.md#w4a-nvfp4-portable-fallback-scratch).
+[Tests](../tests/kernels/test_w4a_nvfp4_fallback_scratch.py),
+[Benchmark](../scripts/bench_w4a_nvfp4_fallback_scratch.py).

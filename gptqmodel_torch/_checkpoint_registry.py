@@ -6,6 +6,9 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.agnes.configuration_agnes.AgnesConfig": [
         "agnes"
     ],
+    "gptqmodel.models.ports.altclip.configuration.AltCLIPConfig": [
+        "altclip"
+    ],
     "gptqmodel.models.ports.apertus.configuration_apertus1p5.Apertus1p5Config": [
         "apertus1p5"
     ],
@@ -100,6 +103,9 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.blt.BltConfig": [
         "blt"
     ],
+    "gptqmodel.models.ports.bridgetower.configuration.BridgeTowerConfig": [
+        "bridgetower"
+    ],
     "gptqmodel.models.ports.brumby.configuration_brumby.BrumbyConfig": [
         "brumby"
     ],
@@ -108,6 +114,12 @@ CONFIG_FAMILIES = {
     ],
     "gptqmodel.models.ports.chatglm.configuration_chatglm.ChatGLMConfig": [
         "chatglm"
+    ],
+    "gptqmodel.models.ports.chinese_clip.configuration.ChineseCLIPConfig": [
+        "chinese_clip"
+    ],
+    "gptqmodel.models.ports.clap.configuration.ClapConfig": [
+        "clap"
     ],
     "gptqmodel.models.ports.clipseg.configuration.CLIPSegConfig": [
         "clipseg"
@@ -279,6 +291,9 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.fastvlm.configuration.FastVlmConfig": [
         "fast_vlm"
     ],
+    "gptqmodel.models.ports.flava.configuration.FlavaConfig": [
+        "flava"
+    ],
     "gptqmodel.models.ports.flex_olmo.FlexOlmoConfig": [
         "flex_olmo"
     ],
@@ -341,6 +356,9 @@ CONFIG_FAMILIES = {
     ],
     "gptqmodel.models.ports.grounding_dino.configuration.GroundingDinoConfig": [
         "grounding-dino"
+    ],
+    "gptqmodel.models.ports.groupvit.configuration.GroupViTConfig": [
+        "groupvit"
     ],
     "gptqmodel.models.ports.hiera.configuration.HieraConfig": [
         "hiera"
@@ -472,6 +490,12 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.lasr.configuration.LasrCTCConfig": [
         "lasr_ctc"
     ],
+    "gptqmodel.models.ports.layoutlm.configuration.LayoutLMConfig": [
+        "layoutlm"
+    ],
+    "gptqmodel.models.ports.layoutlmv3.configuration.LayoutLMv3Config": [
+        "layoutlmv3"
+    ],
     "gptqmodel.models.ports.led.configuration.LEDConfig": [
         "led"
     ],
@@ -532,6 +556,9 @@ CONFIG_FAMILIES = {
     ],
     "gptqmodel.models.ports.lw_detr.configuration.LwDetrConfig": [
         "lw_detr"
+    ],
+    "gptqmodel.models.ports.lxmert.configuration.LxmertConfig": [
+        "lxmert"
     ],
     "gptqmodel.models.ports.m2m100.configuration.M2M100Config": [
         "m2m_100"
@@ -769,6 +796,12 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.native.bart.configuration_bart.BartConfig": [
         "bart"
     ],
+    "gptqmodel.models.ports.native.clip.configuration_clip.CLIPConfig": [
+        "clip"
+    ],
+    "gptqmodel.models.ports.native.clip.configuration_clip.CLIPVisionConfig": [
+        "clip_vision_model"
+    ],
     "gptqmodel.models.ports.native.idefics2.configuration_idefics2.Idefics2Config": [
         "idefics2"
     ],
@@ -783,6 +816,12 @@ CONFIG_FAMILIES = {
     ],
     "gptqmodel.models.ports.native.parakeet.configuration_parakeet.ParakeetTDTConfig": [
         "parakeet_tdt"
+    ],
+    "gptqmodel.models.ports.native.siglip.configuration_siglip.SiglipConfig": [
+        "siglip"
+    ],
+    "gptqmodel.models.ports.native.siglip2.configuration_siglip2.Siglip2Config": [
+        "siglip2"
     ],
     "gptqmodel.models.ports.native.whisper.configuration_whisper.WhisperConfig": [
         "whisper"
@@ -962,6 +1001,9 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.sam.configuration.SamConfig": [
         "sam"
     ],
+    "gptqmodel.models.ports.sam.configuration.SamHQConfig": [
+        "sam_hq"
+    ],
     "gptqmodel.models.ports.sam2.configuration.Sam2Config": [
         "sam2_video"
     ],
@@ -976,6 +1018,9 @@ CONFIG_FAMILIES = {
     ],
     "gptqmodel.models.ports.segformer.configuration.SegformerConfig": [
         "segformer"
+    ],
+    "gptqmodel.models.ports.seggpt.configuration.SegGptConfig": [
+        "seggpt"
     ],
     "gptqmodel.models.ports.sensenova_loop.SenseNovaLoopConfig": [
         "sensenova_loop"
@@ -1104,11 +1149,20 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.videomae.configuration.VideoMAEConfig": [
         "videomae"
     ],
+    "gptqmodel.models.ports.vilt.configuration.ViltConfig": [
+        "vilt"
+    ],
     "gptqmodel.models.ports.vipllava.configuration.VipLlavaConfig": [
         "vipllava"
     ],
+    "gptqmodel.models.ports.visual_bert.configuration.VisualBertConfig": [
+        "visual_bert"
+    ],
     "gptqmodel.models.ports.vit.configuration.ViTConfig": [
         "vit"
+    ],
+    "gptqmodel.models.ports.vit_hybrid.configuration.ViTHybridConfig": [
+        "vit-hybrid"
     ],
     "gptqmodel.models.ports.vit_mae.configuration.ViTMAEConfig": [
         "vit_mae"
@@ -1145,6 +1199,9 @@ CONFIG_FAMILIES = {
     ],
     "gptqmodel.models.ports.wavlm.configuration.WavLMConfig": [
         "wavlm"
+    ],
+    "gptqmodel.models.ports.xclip.modeling.XCLIPConfig": [
+        "xclip"
     ],
     "gptqmodel.models.ports.xglm.XGLMConfig": [
         "xglm"

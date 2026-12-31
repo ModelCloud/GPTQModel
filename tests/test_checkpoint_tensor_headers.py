@@ -20,13 +20,19 @@ from gptqmodel.utils.model import (
 
 
 # The suffix table `_prepare_variable_quant_buffers` hard-coded before the
-# declarations, keyed by the `QUANT_TYPE` it required of the owning module,
-# plus the declared OWQ weak-column payload whose width is per-module.
+# declarations, extended with new layouts whose shapes vary by projection.
+# Each entry names the buffers declared by that `QUANT_TYPE`.
 _REMOVED_SUFFIX_TABLE = {
     "bitsandbytes": ("weight_quant_state",),
     "nf12": ("nf12_escapes", "nf12_exp_base"),
     "owq": ("owq_weak_weight", "owq_weak_indices"),
+    "mixllm": (
+        "mixllm_w4_codes", "mixllm_w4_scales", "mixllm_w4_zeros",
+        "mixllm_w8_codes", "mixllm_w8_scales", "mixllm_w4_indices", "mixllm_w8_indices",
+    ),
     "squeezellm": ("squeezellm_cols", "squeezellm_vals"),
+    "spqr": ("spqr_cols", "spqr_vals"),
+    "slim_llm": ("slim_codes",),
 }
 
 

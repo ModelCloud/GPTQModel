@@ -46,10 +46,10 @@ class PackedEngramEmbedding(nn.Module):
         book = self.book.to(compute_device).float()
         encode = _encode
         if signs.is_cuda:
-            from . import sealkv_cuda
+            from . import sealkv_trellis
 
-            if sealkv_cuda.standalone_encode_supported(signs):
-                encode = sealkv_cuda.encode
+            if sealkv_trellis.standalone_encode_supported(signs):
+                encode = sealkv_trellis.encode
         row_count = source.shape[0] if isinstance(source, torch.Tensor) else source.get_shape()[0]
         for start in range(0, row_count, chunk_rows):
             chunk = slice(start, min(start + chunk_rows, row_count))

@@ -8,14 +8,30 @@ import pytest
 import torch
 from tokenicer.compat.tokenization.legacy_wav2vec2 import Wav2Vec2PhonemeCTCTokenizer
 
-from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, GPTQConfig, GPTQModel
-from gptqmodel.models.definitions.unispeech import UniSpeechCTCQModel
+from gptqmodel import (
+    BACKEND,
+    AWQConfig,
+    CalibrationConfig,
+    DtypeConfig,
+    GPTQConfig,
+    GPTQModel,
+    OffloadConfig,
+    PlacementConfig,
+)
+from gptqmodel.models.definitions.unispeech import UniSpeechCTCQModel, UniSpeechEncoderQModel, unispeech_definition
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.unispeech.configuration import UniSpeechConfig
-from gptqmodel.models.ports.unispeech.modeling import UniSpeechForCTC
+from gptqmodel.models.ports.unispeech.modeling import UniSpeechForCTC, UniSpeechModel
 from gptqmodel.models.ports.wav2vec2.checkpoint import checkpoint_key
 from gptqmodel.models.ports.wav2vec2.processing import Wav2Vec2FeatureExtractor
 from gptqmodel.utils.loading import tokenizer_is_usable
+
+
+def _release_config(vocab):
+    return UniSpeechConfig(
+        hidden_size=1024, intermediate_size=4096, num_attention_heads=16, num_hidden_layers=24,
+        feat_extract_norm="layer", do_stable_layer_norm=True, vocab_size=vocab,
+    )
 
 
 @pytest.mark.parametrize(("vocab", "digest"), [
@@ -23,23 +39,37 @@ from gptqmodel.utils.loading import tokenizer_is_usable
     (46, "95074fc8e7f5e3fb44a5fdbee69f6aab6cba675828f9ee81c0f0207a3d76fdae"),
 ])
 def test_unispeech_released_inventory_and_encoder_plan(vocab, digest):
-    config = UniSpeechConfig(
-        hidden_size=1024, intermediate_size=4096, num_attention_heads=16, num_hidden_layers=24,
-        feat_extract_norm="layer", do_stable_layer_norm=True, vocab_size=vocab,
-    )
+    config = _release_config(vocab)
     with torch.device("meta"):
         model = UniSpeechForCTC(config)
     shapes = {name: list(value.shape) for name, value in model.state_dict().items()}
     assert len(shapes) == 417
     assert hashlib.sha256(json.dumps(shapes, sort_keys=True).encode()).hexdigest() == digest
 
-    plan = ModulePlan.from_tree(UniSpeechCTCQModel.module_tree)
-    layer = model.unispeech.encoder.layers[0]
+    _check_encoder_plan(model.unispeech, UniSpeechCTCQModel)
+
+
+def test_spanish_unispeech_encoder_inventory():
+    # The 415 unispeech.* tensors from microsoft/unispeech-1350-en-168-es-ft-1h.
+    config = _release_config(45)
+    with torch.device("meta"):
+        encoder = UniSpeechModel(config)
+    shapes = {name: list(value.shape) for name, value in encoder.state_dict().items()}
+    assert len(shapes) == 415
+    assert hashlib.sha256(json.dumps(shapes, sort_keys=True).encode()).hexdigest() == (
+        "d2699af4e2d81b6e6ee3e016208ee8e2e4d432b535892c0c2b197daa08718fe0"
+    )
+    _check_encoder_plan(encoder, UniSpeechEncoderQModel)
+
+
+def _check_encoder_plan(encoder, definition):
+    plan = ModulePlan.from_tree(definition.module_tree)
+    layer = encoder.encoder.layers[0]
     owners = {name.rsplit(".", 1)[0] for name in layer.state_dict()}
     specs = [plan.find(owner) for owner in owners]
     assert all(spec is not None and (spec.quantize or "!" in spec.flags) for spec in specs)
     assert sum(spec.quantize for spec in specs) == 6
-    assert UniSpeechCTCQModel.awq_fold_declarations(None, layer) == []
+    assert definition.awq_fold_declarations(None, layer) == []
 
 
 def _config(**kwargs):
@@ -114,10 +144,10 @@ def checkpoint(tmp_path):
 
 @pytest.mark.parametrize("method", [GPTQConfig, AWQConfig])
 def test_unispeech_quantization_round_trip(tmp_path, checkpoint, method):
-    quant = method(bits=4, group_size=16, device="cpu", offload_to_disk=method is GPTQConfig)
+    quant = method(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=method is GPTQConfig))
     if method is AWQConfig:
         quant.fallback = None
-    model = GPTQModel.load(tmp_path, quant=quant, dtype=torch.bfloat16, backend=BACKEND.TORCH)
+    model = GPTQModel.load(tmp_path, quant=quant, dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH)
     assert type(model) is UniSpeechCTCQModel
     tokenizer = model.processor.tokenizer
     assert isinstance(tokenizer, Wav2Vec2PhonemeCTCTokenizer)
@@ -127,7 +157,7 @@ def test_unispeech_quantization_round_trip(tmp_path, checkpoint, method):
     model.quantize(CalibrationConfig(dataset=rows, batch_size=1, min_length=1), backend=BACKEND.TORCH)
     packed_path = tmp_path / "packed"
     model.save(packed_path)
-    packed = GPTQModel.load(packed_path, dtype=torch.bfloat16, device="cpu", backend=BACKEND.TORCH)
+    packed = GPTQModel.load(packed_path, dtypes=DtypeConfig(compute=torch.bfloat16), placement=PlacementConfig(device="cpu"), backend=BACKEND.TORCH)
     assert isinstance(packed.processor.tokenizer, Wav2Vec2PhonemeCTCTokenizer)
     assert packed.processor.tokenizer.do_phonemize
     assert packed.processor.tokenizer.phonemizer_lang == "fr-fr"
@@ -143,3 +173,38 @@ def test_unispeech_quantization_round_trip(tmp_path, checkpoint, method):
     torch.testing.assert_close(encoder.position_embedding.state_dict(), {
         name: value.to(torch.bfloat16) for name, value in dense.items()
     })
+
+
+def test_only_explicit_unispeech_encoder_skips_ctc():
+    assert unispeech_definition(None) is UniSpeechCTCQModel
+    assert unispeech_definition(["UniSpeechForCTC", "UniSpeechModel"]) is UniSpeechCTCQModel
+    assert unispeech_definition(["UniSpeechModel"]) is UniSpeechEncoderQModel
+
+
+@pytest.mark.parametrize("method", [GPTQConfig, AWQConfig])
+def test_unispeech_encoder_round_trip(tmp_path, method):
+    from .test_wav2vec2_encoder_port import check_encoder_round_trip
+
+    config = UniSpeechConfig(**_config(architectures=["UniSpeechModel"]))
+    check_encoder_round_trip(tmp_path, method, UniSpeechModel, UniSpeechEncoderQModel, "unispeech", config)
+
+
+@torch.no_grad()
+def test_unispeech_encoder_attention_routes():
+    from gptqmodel.capabilities import ATTN, TRAIT, capabilities_for
+
+    caps = capabilities_for(UniSpeechEncoderQModel, "unispeech")
+    assert caps.traits == {TRAIT.AUDIO}
+    assert caps.attention == {ATTN.EAGER, ATTN.SDPA}
+    with pytest.raises(ValueError, match="does not support"):
+        caps.validate("unispeech", ATTN.FLASH2)
+
+    config = UniSpeechConfig(**_config(architectures=["UniSpeechModel"]))
+    encoder = UniSpeechEncoderQModel.loader.build(config).eval()
+    batch = Wav2Vec2FeatureExtractor(return_attention_mask=True)(_waves(), sampling_rate=16000)
+    expected = encoder(**batch)
+    encoder.set_attn_implementation("sdpa")
+    assert encoder.config._attn_implementation == "sdpa"
+    actual = encoder(**batch)
+    torch.testing.assert_close(actual.last_hidden_state, expected.last_hidden_state)
+    torch.testing.assert_close(actual.extract_features, expected.extract_features)

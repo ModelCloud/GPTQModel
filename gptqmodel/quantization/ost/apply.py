@@ -74,7 +74,7 @@ def ostquant_ready(owner) -> None:
             "contains meta parameters."
         )
     _model_device(model)
-    if getattr(config, "p2p", None) is not None:
+    if getattr(config.placement, "p2p", None) is not None:
         raise ValueError("OSTQuant does not support `p2p` multi-device placement.")
 
 

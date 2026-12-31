@@ -12,6 +12,7 @@ import pytest
 import torch
 import torch.nn as nn
 
+from gptqmodel import OffloadConfig
 from gptqmodel.quantization.config import SignRoundConfig
 from gptqmodel.quantization.quantizer import FitLimits
 from gptqmodel.quantization.signround import (
@@ -20,6 +21,7 @@ from gptqmodel.quantization.signround import (
     signround_qdq,
     signround_train,
 )
+from tests.memory_measurement import MIB, measure_peak_memory
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -196,7 +198,7 @@ def test_signround_linear_capture_does_not_allocate_full_hessian():
     layer = nn.Linear(columns, 16, bias=False)
     task = SignRound(
         layer,
-        SignRoundConfig(bits=4, group_size=64, iters=1, offload_to_disk=False),
+        SignRoundConfig(bits=4, group_size=64, iters=1, offload=OffloadConfig(enabled=False)),
     )
     inputs = torch.randn(8, columns)
     inputs[:, 3] = 0.0
@@ -219,7 +221,7 @@ def test_signround_diagonal_capture_matches_weighted_energy():
     layer._tp_pad_info = {"pad_cols": 2}
     task = SignRound(
         layer,
-        SignRoundConfig(bits=4, group_size=3, iters=1, offload_to_disk=False),
+        SignRoundConfig(bits=4, group_size=3, iters=1, offload=OffloadConfig(enabled=False)),
     )
     generator = torch.Generator().manual_seed(17)
     inputs = torch.randn(3, 5, 6, generator=generator)
@@ -239,7 +241,7 @@ def test_signround_reservoir_keeps_input_precision_and_rechunks():
     weight = torch.randn(4, 32)
     capacity = 300
     config = SignRoundConfig(
-        bits=4, group_size=16, iters=1, calibration_rows=capacity, offload_to_disk=False
+        bits=4, group_size=16, iters=1, calibration_rows=capacity, offload=OffloadConfig(enabled=False)
     )
     whole = SignRound(_make_layer(weight), config)
     whole.add_batch(rows, None)
@@ -309,7 +311,7 @@ def test_signround_solve_keeps_source_precision_and_cpu_reservoir(monkeypatch):
             iters=2,
             batch_size=4,
             calibration_rows=8,
-            offload_to_disk=False,
+            offload=OffloadConfig(enabled=False),
         ),
     )
     inputs = torch.randn(12, 16, dtype=torch.bfloat16)
@@ -451,19 +453,27 @@ print(hwm() - baseline)
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires an accelerator")
 def test_signround_train_peak_memory_bounded_cuda():
     torch.manual_seed(0)
-    weight = torch.randn(2048, 2048, dtype=torch.float16, device="cuda")
+    # Three row chunks keep the full-plane regression visible even with a large workspace.
+    weight = torch.randn(4096, 2048, dtype=torch.float16, device="cuda")
     activations = torch.randn(128, 2048, dtype=torch.float32, device="cuda")
-    torch.cuda.empty_cache()
-    torch.cuda.reset_peak_memory_stats()
-    baseline = torch.cuda.memory_allocated()
-    result = signround_train(
-        weight, activations, bits=4, group_size=128, iters=2, batch_size=8, seed=42
+
+    def run():
+        return signround_train(
+            weight, activations, bits=4, group_size=128, iters=2, batch_size=8, seed=42
+        )
+
+    def validate(result):
+        assert torch.isfinite(result.quantized_weight).all()
+
+    report = measure_peak_memory(
+        run,
+        validate=validate,
+        baseline_matmul_shapes=[((128, 2048), (2048, 1366), torch.float32)],
+        device="cuda",
     )
-    torch.cuda.synchronize()
-    peak = torch.cuda.max_memory_allocated() - baseline
-    assert torch.isfinite(result.quantized_weight).all()
-    # Full-plane base commit peaks at ~154 MiB; bounded chunks stay under 140 MiB.
-    assert peak < 140 * 1024 * 1024
+    # After workspace and outputs, chunked training used at most 101 MiB
+    # across backends, while full-plane training needed at least 131 MiB.
+    report.assert_within(116 * MIB, label="SignRound train")
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires an accelerator")

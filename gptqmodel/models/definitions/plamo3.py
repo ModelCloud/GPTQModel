@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """GPT-QModel definition for the PLaMo 3 decoder."""
 
+from gptqmodel import capabilities as caps
+
 from ..base import BaseQModel
 from ..local import LocalModelLoader
 from ..ports.plamo3.checkpoint import (
@@ -11,6 +13,9 @@ from ..ports.plamo3.checkpoint import (
 
 
 class Plamo3QModel(BaseQModel):
+    TRAITS = frozenset({caps.TRAIT.CAUSAL})
+    SUPPORTS = caps.SDPA_FLEX | caps.FLASH
+
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.plamo3.Plamo3Config",
         model_class="gptqmodel.models.ports.plamo3.Plamo3ForCausalLM",

@@ -15,12 +15,16 @@ from typing import Optional
 import torch
 import torch.nn as nn
 
+from gptqmodel.kernel_capabilities import KERNEL_FEATURE, KERNEL_TRAIT, KernelConstraints
+
 from ...models._const import DEVICE, PLATFORM
 from ...quantization import FORMAT, METHOD
 from ...quantization.owq_codec import (
     LAYOUT_ID,
     OWQ_BITS,
-    decode_owq_rows,
+    _build_unpack_plan,
+    _decode_rows_validated,
+    _unpack_zeros_unchecked,
     decode_owq_weight,
     pack_codes,
     pack_zeros,
@@ -57,27 +61,31 @@ class OWQLinear(WeightOnlyQuantLinear):
     )
     VARIABLE_SHAPE_BUFFERS = ("owq_weak_weight", "owq_weak_indices")
 
-    SUPPORTS_BACKENDS = [BACKEND.OWQ_TORCH]
-    SUPPORTS_METHODS = [METHOD.OWQ]
-    SUPPORTS_FORMATS = {FORMAT.OWQ: 100}
-    SUPPORTS_BITS = list(OWQ_BITS)
-    SUPPORTS_DESC_ACT = [False]
-    SUPPORTS_SYM = [False]
-    SUPPORTS_SHARDS = True
-    SUPPORTS_TRAINING = False
-    SUPPORTS_COMPILE_LEVEL = COMPILE_LEVEL.EAGER
-    SUPPORTS_GRAPH_CAPTURE = False
-    SUPPORTS_COMPILE_EAGER_REASON = "OWQ decodes packed codes per tile inside forward."
-    SUPPORTS_AUTO_PADDING = False
-    SUPPORTS_IN_FEATURES_DIVISIBLE_BY = [1]
-    SUPPORTS_OUT_FEATURES_DIVISIBLE_BY = [1]
-    SUPPORTS_DEVICES = [DEVICE.CPU, DEVICE.CUDA, DEVICE.ROCM]
-    SUPPORTS_PLATFORM = [PLATFORM.ALL]
-    SUPPORTS_PACK_DTYPES = [torch.int32]
-    SUPPORTS_ADAPTERS = []
-    SUPPORTS_DTYPES = [torch.float16, torch.bfloat16, torch.float32]
 
-    REQUIRES_FORMAT_V2 = False
+    TRAITS = frozenset({KERNEL_TRAIT.WEIGHT_ONLY})
+    SUPPORTS = frozenset({
+        KERNEL_FEATURE.SHARDS,
+        KERNEL_FEATURE.SHARDED_LOAD,
+        KERNEL_FEATURE.BACKEND_SELECTION,
+        KERNEL_FEATURE.RAW_PACKING,
+    })
+    CONSTRAINTS = KernelConstraints(
+        backends=(BACKEND.OWQ_TORCH,),
+        methods=(METHOD.OWQ,),
+        formats={FORMAT.OWQ: 100},
+        bits=tuple(OWQ_BITS),
+        desc_act=(False,),
+        sym=(False,),
+        compile_level=COMPILE_LEVEL.EAGER,
+        compile_eager_reason="OWQ decodes packed codes per tile inside forward.",
+        in_features_divisible_by=(1,),
+        out_features_divisible_by=(1,),
+        devices=(DEVICE.CPU, DEVICE.CUDA, DEVICE.ROCM),
+        platforms=(PLATFORM.ALL,),
+        pack_dtypes=(torch.int32,),
+        adapters=(),
+        dtypes=(torch.float16, torch.bfloat16, torch.float32),
+    )
     QUANT_TYPE = "owq"
 
     MODEL_FRAME_WEIGHT_SUPPORTED = True
@@ -315,7 +323,14 @@ class OWQLinear(WeightOnlyQuantLinear):
                 self.bias = None
 
     def clear_weight_cache(self) -> None:
-        """OWQ retains no decoded weight cache."""
+        """OWQ retains no decoded weight cache; drop the unpack plan."""
+
+        self._unpack_plan = None
+
+    def __getstate__(self):
+        state = super().__getstate__()
+        state.pop("_unpack_plan", None)
+        return state
 
     # ------------------------------------------------------------------ packing
     def pack(self, linear: nn.Module = None, *, owq_result=None, **kwargs):
@@ -424,6 +439,7 @@ class OWQLinear(WeightOnlyQuantLinear):
     # ------------------------------------------------------------------ validation
     def _load_from_state_dict(self, *args, **kwargs):
         self._packed_validated = False
+        self.clear_weight_cache()
         super()._load_from_state_dict(*args, **kwargs)
 
     def _validate_loaded_state(self) -> None:
@@ -464,21 +480,20 @@ class OWQLinear(WeightOnlyQuantLinear):
         )
         return decoded.to(dtype=target)
 
-    def _decoded_rows(self, start: int, stop: int) -> torch.Tensor:
-        return decode_owq_rows(
-            self.owq_qweight,
-            self.owq_scales,
-            self.owq_zeros,
-            start=start,
-            stop=stop,
-            in_features=self.in_features,
-            out_features=self.out_features,
-            bits=self.bits,
-            dtype=torch.float32,
-            validate=False,
-        )
+    def _get_unpack_plan(self):
+        device = self.owq_qweight.device
+        stream = torch.cuda.current_stream(device) if device.type == "cuda" else None
+        key = (self.bits, device, stream)
+        cached = getattr(self, "_unpack_plan", None)
+        if cached is None or cached[0] != key:
+            # The plan's tensors are produced asynchronously on this stream.
+            # Keep one snapshot and rebuild when called from another stream.
+            cached = (key, _build_unpack_plan(self.bits, device))
+            self._unpack_plan = cached
+        return cached[1]
 
     # ------------------------------------------------------------------ forward
+    @torch.no_grad()
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         empty = self.empty_linear_output(x)
         if empty is not None:
@@ -493,6 +508,8 @@ class OWQLinear(WeightOnlyQuantLinear):
             self._validate_loaded_state()
         dtype = x.dtype
         flat = x.reshape(rows, self.in_features).to(torch.float32)
+        zero_points = _unpack_zeros_unchecked(self.owq_zeros, self.out_features)
+        plan = self._get_unpack_plan()
         rows_per_tile = max(1, self.DECODE_TILE_VALUES // max(1, self.in_features))
         weak_indices = (
             self.owq_weak_indices.to(torch.long)
@@ -512,7 +529,17 @@ class OWQLinear(WeightOnlyQuantLinear):
             selected: Optional[torch.Tensor],
             selected_activations: Optional[torch.Tensor],
         ) -> torch.Tensor:
-            weight = self._decoded_rows(start, stop)
+            weight = _decode_rows_validated(
+                self.owq_qweight,
+                self.owq_scales,
+                zero_points,
+                start=start,
+                stop=stop,
+                in_features=self.in_features,
+                bits=self.bits,
+                dtype=torch.float32,
+                plan=plan,
+            )
             y = torch.nn.functional.linear(activations, weight)
             del weight
             if selected is not None:

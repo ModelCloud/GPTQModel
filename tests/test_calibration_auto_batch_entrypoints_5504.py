@@ -19,7 +19,7 @@ import torch
 from tokenizers import Tokenizer, decoders, models, pre_tokenizers, trainers
 from transformers import PreTrainedTokenizerFast, Qwen2Config, Qwen2ForCausalLM
 
-from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, NormConfig
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, NormConfig, PlacementConfig
 from gptqmodel.models.base import BaseQModel
 from gptqmodel.quantization.config import QuantizeConfig
 from gptqmodel.utils.calibration import AUTO_BATCH_SIZE
@@ -34,7 +34,7 @@ def _stub_model(**overrides):
 
     model = BaseQModel.__new__(BaseQModel)
     torch.nn.Module.__init__(model)
-    model.quantize_config = SimpleNamespace(device=overrides.get("device", "cpu"))
+    model.quantize_config = SimpleNamespace(placement=PlacementConfig(device=overrides.get("device", "cpu")))
     model.model = SimpleNamespace(
         config=SimpleNamespace(hidden_size=HIDDEN, num_hidden_layers=LAYERS)
     )
@@ -107,8 +107,8 @@ def _build_quantized(tmp_path: Path, calibration: CalibrationConfig | None = Non
         str(source),
         quant=QuantizeConfig(bits=4, group_size=128),
         backend=BACKEND.TORCH,
-        device="cpu",
-        dtype=torch.float16,
+        placement=PlacementConfig(device="cpu"),
+        dtypes=DtypeConfig(compute=torch.float16),
     )
     if calibration is None:
         calibration = CalibrationConfig(dataset=SAMPLES, batch_size=1, min_length=1)
@@ -126,7 +126,7 @@ def test_quantize_auto_batch_preserves_one_shot_calibration(tmp_path):
     checkpoint = _build_quantized(tmp_path, calibration)
 
     reloaded = GPTQModel.load(
-        str(checkpoint), backend=BACKEND.TORCH, device="cpu", dtype=torch.float16
+        str(checkpoint), backend=BACKEND.TORCH, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float16)
     )
     logits = reloaded.model(input_ids=torch.tensor([SAMPLES[0]["input_ids"]])).logits
     assert torch.isfinite(logits).all()
@@ -137,7 +137,7 @@ def test_requantize_norm_accepts_the_auto_sentinel(tmp_path):
 
     checkpoint = _build_quantized(tmp_path)
     model = GPTQModel.load(
-        str(checkpoint), backend=BACKEND.TORCH, device="cpu", dtype=torch.float16
+        str(checkpoint), backend=BACKEND.TORCH, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float16)
     )
     calibration = CalibrationConfig(dataset=SAMPLES, batch_size=AUTO_BATCH_SIZE, min_length=1)
 

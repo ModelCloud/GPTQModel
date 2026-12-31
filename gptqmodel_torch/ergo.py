@@ -74,7 +74,8 @@ class _ErgoRouter(nn.Module):
     def forward(self, tokens):
         scores = self.linear(tokens).sigmoid()
         chosen, indices = select_expert_scores(scores, self.e_score_correction_bias, self.top_k, normalize=False)
-        return self.scale * chosen / chosen.sum(dim=-1, keepdim=True), indices
+        weights = chosen / (chosen.sum(dim=-1, keepdim=True) + 1e-20) * self.scale
+        return weights.to(tokens.dtype).float(), indices
 
 
 class _ErgoMoE(nn.Module):

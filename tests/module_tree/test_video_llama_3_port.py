@@ -9,7 +9,17 @@ import numpy as np
 import pytest
 import torch
 
-from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, GPTQConfig, GPTQModel, HubConfig
+from gptqmodel import (
+    BACKEND,
+    AWQConfig,
+    CalibrationConfig,
+    DtypeConfig,
+    GPTQConfig,
+    GPTQModel,
+    HubConfig,
+    OffloadConfig,
+    PlacementConfig,
+)
 from gptqmodel.models.definitions.video_llama_3 import VideoLlama3QModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.runtime import TokenizersBackend
@@ -176,8 +186,8 @@ def test_processor_and_checkpoint_quantized_round_trip(tmp_path, quantizer):
         weights[released] = weights.pop(native)
     model.save(source, state_dict=weights, save_original_format=False)
 
-    method = quantizer(bits=4, group_size=16, device="cpu", offload_to_disk=True, fallback=None)
-    load_options = {"dtype": torch.bfloat16, "backend": BACKEND.TORCH, "hub": HubConfig(offline=True)}
+    method = quantizer(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=True), fallback=None)
+    load_options = {'dtypes': DtypeConfig(compute=torch.bfloat16), 'backend': BACKEND.TORCH, 'hub': HubConfig(offline=True)}
     wrapped = GPTQModel.load(source, quant=method, **load_options)
     data = wrapped.processor(**args)
     assert data.image_grid_thw.tolist() == [[1, 2, 4]]
@@ -188,7 +198,7 @@ def test_processor_and_checkpoint_quantized_round_trip(tmp_path, quantizer):
     wrapped.quantize(CalibrationConfig(dataset=[dict(data)], min_length=1), backend=BACKEND.TORCH)
     output = tmp_path / "packed"
     wrapped.save(output)
-    packed = GPTQModel.load(output, device="cpu", **load_options)
+    packed = GPTQModel.load(output, placement=PlacementConfig(device="cpu"), **load_options)
     torch.testing.assert_close(dict(packed.processor(**args)), dict(data))
     assert packed.model.get_input_embeddings().weight is packed.model.lm_head.weight
     assert {name for name, layer in packed.model.named_modules() if isinstance(layer, BaseQuantLinear)} == {

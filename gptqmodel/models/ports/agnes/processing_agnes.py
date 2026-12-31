@@ -31,7 +31,7 @@ logger = logging.get_logger(__name__)
 
 class AgnesProcessorKwargs(ProcessingKwargs, total=False):
     _defaults = {
-        "text_kwargs": {"padding": False, "return_token_type_ids": False, "return_mm_token_type_ids": True},
+        "text_kwargs": {"padding": False, "return_token_type_ids": False},
         "videos_kwargs": {"return_metadata": True},
     }
 
@@ -39,6 +39,7 @@ class AgnesProcessorKwargs(ProcessingKwargs, total=False):
 @auto_docstring
 class AgnesProcessor(ProcessorMixin):
     valid_processor_kwargs = AgnesProcessorKwargs
+    return_mm_token_type_ids = True
 
     @classmethod
     def load(cls, src, *, config=None, tokenizer=None, **kwargs):

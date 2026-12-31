@@ -123,7 +123,7 @@ class CacheLayerMixin(ABC):
 class DynamicLayer(CacheLayerMixin):
     """
     A cache layer that grows dynamically as more tokens are generated. This is the default for generative models.
-    It stores the key and value states as tensors of shape `[batch_size, num_heads, seq_len, head_dim]`.
+    It stores the key and value states as tensors of shape `[batch_size, kv_heads, seq_len, head_dim]`.
     """
 
     is_sliding = False
@@ -215,7 +215,7 @@ class DynamicLayer(CacheLayerMixin):
 class DynamicSlidingWindowLayer(DynamicLayer):
     """
     A cache layer that grows dynamically as more tokens are generated, up until the sliding window size.
-    It stores the key and value states as tensors of shape `[batch_size, num_heads, min(seq_len, sliding_window), head_dim]`.
+    It stores the key and value states as tensors of shape `[batch_size, kv_heads, min(seq_len, sliding_window), head_dim]`.
     """
 
     is_sliding = True
@@ -516,7 +516,7 @@ class DynamicSlidingWindowCompressedLayer(DynamicCompressedLayer, DynamicSliding
 
 class StaticLayer(CacheLayerMixin):
     """
-    A static cache layer that stores the key and value states as static tensors of shape `[batch_size, num_heads, max_cache_len, head_dim]`.
+    A static cache layer that stores the key and value states as static tensors of shape `[batch_size, kv_heads, max_cache_len, head_dim]`.
     It lazily allocates its full backing tensors, and then mutates them in-place. Built for `torch.compile` support.
 
     Args:
@@ -538,7 +538,7 @@ class StaticLayer(CacheLayerMixin):
     def lazy_initialization(self, key_states: torch.Tensor, value_states: torch.Tensor) -> None:
         """
         Lazy initialization of the keys and values tensors. This allows to get all properties (dtype, device,
-        num_heads in case of TP etc...) at runtime directly, which is extremely practical as it avoids moving
+        kv_heads in case of TP etc...) at runtime directly, which is extremely practical as it avoids moving
         devices, dtypes etc later on for each `update` (which could break the static dynamo addresses as well).
 
         If this is unwanted, one can call `early_initialization(...)` on the Cache directly, which will call this
@@ -546,17 +546,17 @@ class StaticLayer(CacheLayerMixin):
         prefill itself ends up in a compiled region (with chunked prefill for instance).
         """
         self.device = key_states.device
-        self.batch_size, self.num_heads = key_states.shape[:2]
-        self.v_head_dim = value_states.shape[-1]
-        self.k_head_dim = key_states.shape[-1]
+        self.batch_size, self.kv_heads = key_states.shape[:2]
+        self.value_head_dim = value_states.shape[-1]
+        self.key_head_dim = key_states.shape[-1]
 
         self.keys = torch.zeros(
-            (self.batch_size, self.num_heads, self.max_cache_len, self.k_head_dim),
+            (self.batch_size, self.kv_heads, self.max_cache_len, self.key_head_dim),
             dtype=key_states.dtype,
             device=self.device,
         )
         self.values = torch.zeros(
-            (self.batch_size, self.num_heads, self.max_cache_len, self.v_head_dim),
+            (self.batch_size, self.kv_heads, self.max_cache_len, self.value_head_dim),
             dtype=value_states.dtype,
             device=self.device,
         )
@@ -638,7 +638,7 @@ class StaticLayer(CacheLayerMixin):
 class StaticSlidingWindowLayer(StaticLayer):
     """
     A static cache layer that stores the key and value states as static tensors of shape
-    `[batch_size, num_heads, min(max_cache_len, sliding_window), head_dim]`. It lazily allocates its full backing
+    `[batch_size, kv_heads, min(max_cache_len, sliding_window), head_dim]`. It lazily allocates its full backing
     tensors, and then mutates them in-place. Built for `torch.compile` support.
 
     Args:
@@ -2210,7 +2210,7 @@ class Cache:
     def early_initialization(
         self,
         batch_size: int,
-        num_heads: int | list[int],
+        kv_heads: int | list[int],
         head_dim: int | list[int],
         dtype: torch.dtype,
         device: torch.device,
@@ -2219,28 +2219,28 @@ class Cache:
         Initialize all the layers in advance (it's otherwise lazily initialized on the first `update` call).
         This is useful for our `export` recipes, as `export` needs everything in advance.
         """
-        # To allow different num_heads and head_dim depending on layers, we accept lists
-        if isinstance(num_heads, int):
-            num_heads = [num_heads] * len(self)
+        # To allow different kv_heads and head_dim depending on layers, we accept lists
+        if isinstance(kv_heads, int):
+            kv_heads = [kv_heads] * len(self)
         if isinstance(head_dim, int):
             head_dim = [head_dim] * len(self)
 
-        if len(num_heads) != len(self.layers):
+        if len(kv_heads) != len(self.layers):
             raise ValueError(
-                f"`num_head` was provided as a list of length {len(num_heads)}, but the Cache currently has {len(self.layers)} layers"
+                f"`kv_heads` was provided as a list of length {len(kv_heads)}, but the Cache currently has {len(self.layers)} layers"
             )
         if len(head_dim) != len(self.layers):
             raise ValueError(
-                f"`head_dim` was provided as a list of length {len(num_heads)}, but the Cache currently has {len(self.layers)} layers"
+                f"`head_dim` was provided as a list of length {len(head_dim)}, but the Cache currently has {len(self.layers)} layers"
             )
 
-        for layer, layer_num_heads, layer_head_dim in zip(self.layers, num_heads, head_dim):
+        for layer, layer_kv_heads, layer_head_dim in zip(self.layers, kv_heads, head_dim):
             if not layer.supports_early_init or layer.is_initialized:
                 continue
             # Note that the initialization needs all dimensions (except -2), as well as device and dtype, so we use
             # this fake tensor approach. It has size 0 on the -2 dimension, so it does not allocate any data (it only
             # creates an empty tensor with correct shape, dtype and device), which is very efficient and practical
-            fake_kv_tensor = torch.zeros((batch_size, layer_num_heads, 0, layer_head_dim), dtype=dtype, device=device)
+            fake_kv_tensor = torch.zeros((batch_size, layer_kv_heads, 0, layer_head_dim), dtype=dtype, device=device)
             # Init the layer
             layer.lazy_initialization(fake_kv_tensor, fake_kv_tensor)
 
@@ -2517,9 +2517,9 @@ class DynamicCache(Cache):
     """
     A cache that grows dynamically as more tokens are generated. This is the default for generative models.
     It stores the key and value states as a list of `CacheLayer`, one for each layer. The expected shape for each tensor
-    in the `CacheLayer`s is `[batch_size, num_heads, seq_len, head_dim]`.
+    in the `CacheLayer`s is `[batch_size, kv_heads, seq_len, head_dim]`.
     If a config is passed, it will additionally check for sliding or hybrid cache structure, greatly reducing the
-    memory requirement of the cached tensors to `[batch_size, num_heads, min(seq_len, sliding_window), head_dim]`.
+    memory requirement of the cached tensors to `[batch_size, kv_heads, min(seq_len, sliding_window), head_dim]`.
 
     See `Cache` for details on common methods that are implemented by all cache classes.
 
@@ -2527,12 +2527,12 @@ class DynamicCache(Cache):
         ddp_cache_data (`Iterable[tuple[torch.Tensor, torch.Tensor]]`, *optional*):
             It was originally added for compatibility with `torch.distributed` (DDP). In a nutshell, it is
             `map(gather_map, zip(*caches))`, i.e. each item in the iterable contains the key and value states
-            for a layer gathered across replicas by torch.distributed (shape=[global batch size, num_heads, seq_len, head_dim]).
+            for a layer gathered across replicas by torch.distributed (shape=[global batch size, kv_heads, seq_len, head_dim]).
             Note: it needs to be the 1st arg as well to work correctly
         config (`ConfigBase`, *optional*):
             The config of the model for which this Cache will be used. If passed, it will be used to check for sliding
             or hybrid layer structure, greatly reducing the memory requirement of the cached tensors to
-            `[batch_size, num_heads, min(seq_len, sliding_window), head_dim]`.
+            `[batch_size, kv_heads, min(seq_len, sliding_window), head_dim]`.
         offloading (`bool`, *optional*, defaults to `False`):
             Whether to perform offloading of the layers to `cpu`, to save GPU memory.
         offload_only_non_sliding (`bool`, *optional*, defaults to `False`):

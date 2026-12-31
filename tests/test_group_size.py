@@ -18,6 +18,7 @@ from gptqmodel import (  # noqa: E402
     BACKEND,
     CalibrationConfig,
     GPTQModel,
+    PlacementConfig,
     QuantizeConfig,
     Tokenizer,  # noqa: E402
 )
@@ -25,7 +26,6 @@ from gptqmodel.nn_modules.qlinear.bitblas import BitBLASLinear  # noqa: E402
 from gptqmodel.nn_modules.qlinear.exllamav2 import ExllamaV2Linear  # noqa: E402
 from gptqmodel.nn_modules.qlinear.marlin import MarlinLinear  # noqa: E402
 from gptqmodel.nn_modules.qlinear.torch import TorchLinear  # noqa: E402
-from gptqmodel.nn_modules.qlinear.tritonv2 import TritonV2Linear  # noqa: E402
 from tests.eval import evaluate, format_eval_result_table, get_eval_task_metrics  # noqa: E402
 
 
@@ -37,7 +37,6 @@ TASK_NAME = "arc_challenge"
 class TestGroupSize(unittest.TestCase):
     QLINEAR_DICT = {
         BACKEND.EXLLAMA_V2: ExllamaV2Linear,
-        BACKEND.TRITON: TritonV2Linear,
         BACKEND.TORCH: TorchLinear,
         BACKEND.BITBLAS: BitBLASLinear,
         BACKEND.MARLIN: MarlinLinear,
@@ -46,7 +45,7 @@ class TestGroupSize(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        cls.pack_backends = [BACKEND.TRITON, BACKEND.TORCH, BACKEND.BITBLAS]
+        cls.pack_backends = [BACKEND.TORCH, BACKEND.BITBLAS]
         cls.backends = list(cls.pack_backends)
         cls.backends.extend([BACKEND.EXLLAMA_V2, BACKEND.MARLIN, ])
 
@@ -59,7 +58,7 @@ class TestGroupSize(unittest.TestCase):
             "gptqmodel is an easy-to-use model quantization library with user-friendly apis, based on GPTQ algorithm."]
         calibration_dataset = [tokenizer(example) for example in dataset]
         for quant_backend in self.pack_backends:
-            group_sizes = self.QLINEAR_DICT[quant_backend].SUPPORTS_GROUP_SIZE
+            group_sizes = self.QLINEAR_DICT[quant_backend].CONSTRAINTS.group_sizes
             for group_size in group_sizes:
                 print("-----------------------quant-----------------------")
                 quantize_config = QuantizeConfig(bits=4, group_size=group_size, sym=True, desc_act=False)
@@ -86,7 +85,7 @@ class TestGroupSize(unittest.TestCase):
             del model
 
             for inference_backend in self.backends:
-                if quantize_config.group_size not in self.QLINEAR_DICT[inference_backend].SUPPORTS_GROUP_SIZE:
+                if quantize_config.group_size not in self.QLINEAR_DICT[inference_backend].CONSTRAINTS.group_sizes:
                     # Skip inference_backend that does not support the current group_size
                     continue
 
@@ -102,7 +101,7 @@ class TestGroupSize(unittest.TestCase):
             f'{quantize_config.group_size}, quant_backend: {quant_backend}, inference_backend: {inference_backend}. start eval')
         model = GPTQModel.load(
             tmp_dir,
-            placement="accel",
+            placement=PlacementConfig(plan="accel"),
             backend=inference_backend,
         )
         results = evaluate(

@@ -18,112 +18,12 @@ import torch
 import triton
 import triton.language as tl
 
+from gptqmodel.quantization.awq.modules.triton.dequant import _awq_lanes, _awq_shifts
 from gptqmodel.utils.kernel import get_kernel_config
 from gptqmodel.utils.triton_device import get_same_device_cm
 from gptqmodel.utils.triton_jit import jit as triton_jit
 
-from ..dequant import awq_dequantize as awq_dequantize_triton  # noqa: F401
 from .scheduler import validate_fused_config
-
-
-@triton_jit
-def awq_dequantize_kernel(
-    qweight_ptr,  # quantized matrix
-    scales_ptr,  # scales, per group
-    zeros_ptr,  # zeros, per group
-    group_size,  # Should always be one of the supported group sizes
-    result_ptr,  # Output matrix
-    num_cols,  # input num cols in qweight
-    num_rows,  # input num rows in qweight
-    BLOCK_SIZE_X: tl.constexpr,
-    BLOCK_SIZE_Y: tl.constexpr,
-):
-    # Setup the pids.
-    pid_x = tl.program_id(axis=0)
-    pid_y = tl.program_id(axis=1)
-
-    # Compute offsets and masks for qweight_ptr.
-    offsets_y = pid_y * BLOCK_SIZE_Y + tl.arange(0, BLOCK_SIZE_Y)
-    offsets_x = pid_x * BLOCK_SIZE_X + tl.arange(0, BLOCK_SIZE_X)
-    offsets = num_cols * offsets_y[:, None] + offsets_x[None, :]
-
-    masks_y = offsets_y < num_rows
-    masks_x = offsets_x < num_cols
-
-    masks = masks_y[:, None] & masks_x[None, :]
-
-    # Compute offsets and masks for result output ptr.
-    result_offsets_y = pid_y * BLOCK_SIZE_Y + tl.arange(0, BLOCK_SIZE_Y)
-    result_offsets_x = pid_x * BLOCK_SIZE_X * 8 + tl.arange(0, BLOCK_SIZE_X * 8)
-    result_offsets = (
-        8 * num_cols * result_offsets_y[:, None] + result_offsets_x[None, :]
-    )
-
-    result_masks_y = result_offsets_y < num_rows
-    result_masks_x = result_offsets_x < num_cols * 8
-    result_masks = result_masks_y[:, None] & result_masks_x[None, :]
-
-    # Load the weights.
-    iweights = tl.load(qweight_ptr + offsets, masks)
-    iweights = tl.interleave(iweights, iweights)
-    iweights = tl.interleave(iweights, iweights)
-    iweights = tl.interleave(iweights, iweights)
-
-    # Create reverse AWQ order as tensor: [0, 4, 1, 5, 2, 6, 3, 7]
-    # that will map given indices to the correct order.
-    reverse_awq_order_tensor = (
-        (tl.arange(0, 2) * 4)[None, :] + tl.arange(0, 4)[:, None]
-    ).reshape(8)
-
-    # Use this to compute a set of shifts that can be used to unpack and
-    # reorder the values in iweights and zeros.
-    shifts = reverse_awq_order_tensor * 4
-    shifts = tl.broadcast_to(shifts[None, :], (BLOCK_SIZE_Y * BLOCK_SIZE_X, 8))
-    shifts = tl.reshape(shifts, (BLOCK_SIZE_Y, BLOCK_SIZE_X * 8))
-
-    # Unpack and reorder: shift out the correct 4-bit value and mask.
-    iweights = (iweights >> shifts) & 0xF
-
-    # Compute zero offsets and masks.
-    zero_offsets_y = pid_y * BLOCK_SIZE_Y // group_size + tl.arange(0, 1)
-    zero_offsets_x = pid_x * BLOCK_SIZE_X + tl.arange(0, BLOCK_SIZE_X)
-    zero_offsets = num_cols * zero_offsets_y[:, None] + zero_offsets_x[None, :]
-
-    zero_masks_y = zero_offsets_y < num_rows // group_size
-    zero_masks_x = zero_offsets_x < num_cols
-    zero_masks = zero_masks_y[:, None] & zero_masks_x[None, :]
-
-    # Load the zeros.
-    zeros = tl.load(zeros_ptr + zero_offsets, zero_masks)
-    zeros = tl.interleave(zeros, zeros)
-    zeros = tl.interleave(zeros, zeros)
-    zeros = tl.interleave(zeros, zeros)
-    zeros = tl.broadcast_to(zeros, (BLOCK_SIZE_Y, BLOCK_SIZE_X * 8))
-
-    # Unpack and reorder: shift out the correct 4-bit value and mask.
-    zeros = (zeros >> shifts) & 0xF
-
-    # Compute scale offsets and masks.
-    scale_offsets_y = pid_y * BLOCK_SIZE_Y // group_size + tl.arange(0, 1)
-    scale_offsets_x = pid_x * BLOCK_SIZE_X * 8 + tl.arange(0, BLOCK_SIZE_X * 8)
-    scale_offsets = num_cols * 8 * scale_offsets_y[:, None] + scale_offsets_x[None, :]
-    scale_masks_y = scale_offsets_y < num_rows // group_size
-    scale_masks_x = scale_offsets_x < num_cols * 8
-    scale_masks = scale_masks_y[:, None] & scale_masks_x[None, :]
-
-    # Load the scales.
-    scales = tl.load(scales_ptr + scale_offsets, scale_masks)
-    scales = tl.broadcast_to(scales, (BLOCK_SIZE_Y, BLOCK_SIZE_X * 8))
-
-    # Dequantize.
-    COMPUTE_DTYPE: tl.constexpr = (
-        tl.float64 if result_ptr.type.element_ty == tl.float64 else tl.float32
-    )
-    iweights = (iweights - zeros).to(COMPUTE_DTYPE) * scales.to(COMPUTE_DTYPE)
-    iweights = iweights.to(result_ptr.type.element_ty)
-
-    # Finally, store.
-    tl.store(result_ptr + result_offsets, iweights, result_masks)
 
 
 @triton_jit
@@ -214,16 +114,7 @@ def _awq_gemm_tile(
     else:
         accumulator = tl.zeros((BLOCK_SIZE_M, BLOCK_SIZE_N), dtype=c_ptr.type.element_ty)
 
-    # Create reverse AWQ order as tensor: [0, 4, 1, 5, 2, 6, 3, 7]
-    # that will map given indices to the correct order.
-    reverse_awq_order_tensor = (
-        (tl.arange(0, 2) * 4)[None, :] + tl.arange(0, 4)[:, None]
-    ).reshape(8)
-
-    # Create the necessary shifts to use to unpack.
-    shifts = reverse_awq_order_tensor * 4
-    shifts = tl.broadcast_to(shifts[None, :], (BLOCK_SIZE_K * (BLOCK_SIZE_N // 8), 8))
-    shifts = tl.reshape(shifts, (BLOCK_SIZE_K, BLOCK_SIZE_N))
+    shifts = _awq_shifts(BLOCK_SIZE_K, BLOCK_SIZE_N)
 
     # Offsets and masks.
     offsets_am = pid_m * BLOCK_SIZE_M + tl.arange(0, BLOCK_SIZE_M)
@@ -231,9 +122,6 @@ def _awq_gemm_tile(
 
     offsets_bn = pid_n * (BLOCK_SIZE_N // 8) + tl.arange(0, BLOCK_SIZE_N // 8)
     masks_bn = offsets_bn < N // 8
-
-    offsets_zn = pid_n * (BLOCK_SIZE_N // 8) + tl.arange(0, BLOCK_SIZE_N // 8)
-    masks_zn = offsets_zn < N // 8
 
     offsets_sn = pid_n * BLOCK_SIZE_N + tl.arange(0, BLOCK_SIZE_N)
     masks_sn = offsets_sn < N
@@ -255,22 +143,18 @@ def _awq_gemm_tile(
 
         masks_b = masks_k[:, None] & masks_bn[None, :]
         b = tl.load(b_ptrs, mask=masks_b, other=0)
-        b = tl.interleave(b, b)
-        b = tl.interleave(b, b)
-        b = tl.interleave(b, b)
+        b = _awq_lanes(b)
 
         # Dequantize b.
         offsets_szk = (
             BLOCK_SIZE_K * SPLIT_K * k + pid_z * BLOCK_SIZE_K
         ) // group_size + tl.arange(0, 1)
-        offsets_z = (N // 8) * offsets_szk[:, None] + offsets_zn[None, :]
+        offsets_z = (N // 8) * offsets_szk[:, None] + offsets_bn[None, :]
         masks_zk = offsets_szk < K // group_size
-        masks_z = masks_zk[:, None] & masks_zn[None, :]
+        masks_z = masks_zk[:, None] & masks_bn[None, :]
         zeros_ptrs = zeros_ptr + offsets_z
         zeros = tl.load(zeros_ptrs, mask=masks_z, other=0)
-        zeros = tl.interleave(zeros, zeros)
-        zeros = tl.interleave(zeros, zeros)
-        zeros = tl.interleave(zeros, zeros)
+        zeros = _awq_lanes(zeros)
         zeros = tl.broadcast_to(zeros, (BLOCK_SIZE_K, BLOCK_SIZE_N))
 
         offsets_s = N * offsets_szk[:, None] + offsets_sn[None, :]
@@ -364,34 +248,6 @@ def repair_awq_dense_output(x, qweight, scales, qzeros, group_size, dense, flag,
             SPLIT_K=1, USE_FP32_ACCUM=True, repair_ptr=flag, dense_ptr=dense, bias_ptr=bias,
         )
     return out
-
-
-# qweights - [K     , M // 8], int32
-# scales   - [K // G, M     ], float16
-# zeros    - [K // G, M // 8], int32
-def _dequantize_fallback(qweight, scales, zeros, result, group_size, block_size_x, block_size_y):
-    Y = qweight.shape[0]  # num rows
-    X = qweight.shape[1]  # num cols
-
-    def grid(META):
-        return (
-            triton.cdiv(X, META["BLOCK_SIZE_X"]),
-            triton.cdiv(Y, META["BLOCK_SIZE_Y"]),
-        )
-    with get_same_device_cm(qweight):
-        awq_dequantize_kernel[grid](
-            qweight,
-            scales,
-            zeros,
-            group_size,
-            result,
-            X,
-            Y,
-            BLOCK_SIZE_X=block_size_x,
-            BLOCK_SIZE_Y=block_size_y,
-        )
-
-    return result
 
 
 # input   - [M, K]

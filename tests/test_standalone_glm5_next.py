@@ -12,6 +12,8 @@ import pytest
 import torch
 from datashoal import SafeTensors
 
+from gptqmodel_torch import BatchingConfig, KVCacheConfig, RadixConfig
+
 
 _ROOT = Path(__file__).resolve().parents[1]
 _GROUP = 16
@@ -185,7 +187,7 @@ def _worker(source, packed, output, fmt, device):
     assert not torch.equal(logits["image.prefill"], logits["other.prefill"])
     requests = _requests()
     for page_size in (3, 4):
-        dispatch = model.continuous_dispatch(page_size=page_size, max_batch_size=3)
+        dispatch = model.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=page_size, attn="gather", radix=RadixConfig()), batching=BatchingConfig(max_batch_size=3))
         for label, (ids, media) in requests.items():
             dispatch.submit(label, ids[0].tolist(), max_new_tokens=2,
                             processor_inputs={"input_ids": ids, **media} if media else None)

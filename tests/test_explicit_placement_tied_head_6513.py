@@ -95,11 +95,11 @@ def test_bind_ignores_undeclared_pairs_of_an_untied_config():
 )
 @pytest.mark.parametrize("rotary_device", [None, "accel:1"])
 def test_quantized_load_with_split_tied_head_forwards(rotary_device):
-    from gptqmodel import GPTQModel
+    from gptqmodel import GPTQModel, PlacementConfig
 
     prompt = ["The capital of France is", "GPUs are"]
 
-    reference = GPTQModel.load(_TIED_CHECKPOINT, device="cuda:0")
+    reference = GPTQModel.load(_TIED_CHECKPOINT, placement=PlacementConfig(device="cuda:0"))
     tokenizer = reference.tokenizer
     encoded = tokenizer(prompt, return_tensors="pt", padding=True)
     with torch.inference_mode():
@@ -110,14 +110,14 @@ def test_quantized_load_with_split_tied_head_forwards(rotary_device):
 
     model = GPTQModel.load(
         _TIED_CHECKPOINT,
-        placement=Placement({
+        placement=PlacementConfig(plan=Placement({
             "": "accel:0",
             "model.layers.[8:]": "accel:1",
             "model.norm": "accel:1",
             "model.token_embedding.weight": "accel:0",
             **({"model.rotary_emb": rotary_device} if rotary_device else {}),
             "lm_head.weight": "accel:1",
-        }),
+        })),
     )
     inner = model.model
     # The trigger: the request really splits the work across two devices.

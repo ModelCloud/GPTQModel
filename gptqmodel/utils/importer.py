@@ -21,9 +21,9 @@ implicit discovery must opt in explicitly::
 
     @register_kernel
     class MyLinear(SomeKernelBase):
-        SUPPORTS_BACKENDS = [...]
-        SUPPORTS_METHODS = [...]
-        SUPPORTS_FORMATS = {...}
+        TRAITS = frozenset({...})
+        SUPPORTS = frozenset({...})
+        CONSTRAINTS = KernelConstraints(...)
 
 Registration rejects a backend/method/format triple already owned by a
 different kernel and leaves the prior inventory usable. Membership and the
@@ -46,6 +46,7 @@ import torch
 from packaging.version import InvalidVersion, Version
 
 from gptqmodel.adapter.adapter import Adapter
+from gptqmodel.kernel_capabilities import KERNEL_FEATURE, KERNEL_TRAIT
 
 from ..models._const import DEVICE, normalize_device
 from ..nn_modules.qlinear import (
@@ -480,7 +481,7 @@ def _supports_pack_api(cls: Type[BaseQuantLinear]) -> bool:
     # valid only as repack/load targets (for example TorchInt8).  Do not
     # advertise those classes when ``select_quant_linear(..., pack=True)`` is
     # used by the public HF packing API.
-    if getattr(cls, "SUPPORTS_RAW_PACKING", True) is False:
+    if KERNEL_FEATURE.RAW_PACKING not in getattr(cls, "SUPPORTS", ()):
         return False
     return (
         issubclass(cls, PackableQuantLinear)
@@ -569,8 +570,8 @@ def _iter_live_kernel_classes() -> List[Type[BaseQuantLinear]]:
             seen.add(subcls)
             _walk(subcls)
             if (
-                "SUPPORTS_FORMATS" in subcls.__dict__
-                and getattr(subcls, "SUPPORTS_BACKEND_SELECTION", True)
+                "CONSTRAINTS" in subcls.__dict__
+                and (KERNEL_FEATURE.BACKEND_SELECTION in getattr(subcls, "SUPPORTS", ()))
             ):
                 kernels.append(subcls)
 
@@ -599,14 +600,14 @@ def iter_quant_linear_kernels() -> List[Type[BaseQuantLinear]]:
 def infer_quant_methods(cls: Type[BaseQuantLinear]) -> List[METHOD]:
     return [
         METHOD(method) if isinstance(method, METHOD) else METHOD(str(method).lower())
-        for method in cls.SUPPORTS_METHODS
+        for method in cls.CONSTRAINTS.methods
     ]
 
 
 def get_kernel_backends(cls: Type[BaseQuantLinear], quant_method: Optional[METHOD] = None) -> List[BACKEND]:
     """Return declared backends, resolving legacy aliases for the requested method."""
     backends = []
-    for backend in cls.SUPPORTS_BACKENDS:
+    for backend in cls.CONSTRAINTS.backends:
         if not isinstance(backend, BACKEND):
             backend = BACKEND(str(backend).lower())
         backends.append(normalize_backend(backend, quant_method=quant_method))
@@ -616,7 +617,7 @@ def get_kernel_backends(cls: Type[BaseQuantLinear], quant_method: Optional[METHO
 def _declares_format(cls: Type[BaseQuantLinear], fmt: FORMAT) -> bool:
     """Whether ``cls`` declares support for ``fmt`` (enum or string key)."""
 
-    formats = getattr(cls, "SUPPORTS_FORMATS", None) or {}
+    formats = cls.CONSTRAINTS.formats or {}
     if fmt in formats:
         return True
     wanted = fmt.value
@@ -629,7 +630,7 @@ def _declares_format(cls: Type[BaseQuantLinear], fmt: FORMAT) -> bool:
 def _declares_method(cls: Type[BaseQuantLinear], method: METHOD) -> bool:
     """Whether ``cls`` declares support for ``method`` (enum or string entry)."""
 
-    methods = getattr(cls, "SUPPORTS_METHODS", None) or ()
+    methods = cls.CONSTRAINTS.methods or ()
     if method in methods:
         return True
     wanted = method.value
@@ -944,9 +945,9 @@ def _build_kernel_support_maps_cached():
     support_entries = {}
 
     for cls in classes:
-        supports_formats = cls.SUPPORTS_FORMATS
-        if not isinstance(supports_formats, dict):
-            raise ValueError(f"{cls.__name__}.SUPPORTS_FORMATS must be a dict of FORMAT -> priority.")
+        supports_formats = cls.CONSTRAINTS.formats
+        if not isinstance(supports_formats, Mapping):
+            raise ValueError(f"{cls.__name__}.CONSTRAINTS.formats must be a dict of FORMAT -> priority.")
 
         for method in infer_quant_methods(cls):
             for backend in get_kernel_backends(cls, method):
@@ -954,7 +955,7 @@ def _build_kernel_support_maps_cached():
                     if not isinstance(fmt, FORMAT):
                         fmt = FORMAT(str(fmt).lower())
                     if not isinstance(priority, int):
-                        raise ValueError(f"{cls.__name__}.SUPPORTS_FORMATS[{fmt}] priority must be an int.")
+                        raise ValueError(f"{cls.__name__}.CONSTRAINTS.formats[{fmt}] priority must be an int.")
 
                     support_entries.setdefault(method, {}).setdefault(fmt, []).append((priority, backend))
                     # Priority <= 0 keeps format support but opts out of auto-selection.
@@ -1107,15 +1108,15 @@ def _kernel_declaration_triples(
 ) -> List[Tuple[BACKEND, METHOD, FORMAT]]:
     """Return the normalized ``(backend, method, format)`` triples ``cls`` claims."""
 
-    formats = getattr(cls, "SUPPORTS_FORMATS", None)
-    if not isinstance(formats, dict) or not formats:
+    formats = cls.CONSTRAINTS.formats
+    if not isinstance(formats, Mapping) or not formats:
         raise ValueError(
-            f"{cls.__name__}.SUPPORTS_FORMATS must be a non-empty dict of FORMAT -> priority."
+            f"{cls.__name__}.CONSTRAINTS.formats must be a non-empty dict of FORMAT -> priority."
         )
-    if not getattr(cls, "SUPPORTS_BACKENDS", None):
-        raise ValueError(f"{cls.__name__}.SUPPORTS_BACKENDS must declare at least one backend.")
-    if not getattr(cls, "SUPPORTS_METHODS", None):
-        raise ValueError(f"{cls.__name__}.SUPPORTS_METHODS must declare at least one method.")
+    if not cls.CONSTRAINTS.backends:
+        raise ValueError(f"{cls.__name__}.CONSTRAINTS.backends must declare at least one backend.")
+    if not cls.CONSTRAINTS.methods:
+        raise ValueError(f"{cls.__name__}.CONSTRAINTS.methods must declare at least one method.")
 
     # Normalize and validate every format/priority pair before returning a
     # triple, using the same rules the map builder applies. Registration must
@@ -1129,11 +1130,11 @@ def _kernel_declaration_triples(
                 fmt = FORMAT(str(fmt).lower())
             except ValueError as exc:
                 raise ValueError(
-                    f"{cls.__name__}.SUPPORTS_FORMATS key `{fmt!r}` is not a FORMAT: {exc}"
+                    f"{cls.__name__}.CONSTRAINTS.formats key `{fmt!r}` is not a FORMAT: {exc}"
                 ) from exc
         if not isinstance(priority, int):
             raise ValueError(
-                f"{cls.__name__}.SUPPORTS_FORMATS[{fmt}] priority must be an int, "
+                f"{cls.__name__}.CONSTRAINTS.formats[{fmt}] priority must be an int, "
                 f"got `{priority!r}`."
             )
         normalized_formats[fmt] = priority
@@ -1171,12 +1172,12 @@ def register_kernel(cls: Type[BaseQuantLinear]) -> Type[BaseQuantLinear]:
     previously registered one) by reusing its triple. A conflict raises
     ``ValueError`` naming both owners and leaves the inventory unchanged.
 
-    ``SUPPORTS_FORMATS`` priorities keep their usual meaning: ``0`` is an
+    ``CONSTRAINTS.formats`` priorities keep their usual meaning: ``0`` is an
     explicit-only reader that is skipped by AUTO but remains reachable through
     ``get_kernel_for_backend()`` and, when it declares ``PORTABLE_FALLBACK``,
     through the portable fallback.
 
-    ``SUPPORTS_BACKEND_SELECTION = False`` is a hard opt-out, not a default:
+    ``no KERNEL_FEATURE.BACKEND_SELECTION`` is a hard opt-out, not a default:
     registration rejects such a class instead of overriding it. That flag marks
     a class the selector must never pick (a quantized-embeddings module, a
     compile-only probe), so letting an explicit registration inject it would
@@ -1190,22 +1191,24 @@ def register_kernel(cls: Type[BaseQuantLinear]) -> Type[BaseQuantLinear]:
             f"register_kernel() expects a BaseQuantLinear subclass, got `{cls!r}`."
         )
 
-    # ``SUPPORTS_BACKEND_SELECTION = False`` is a hard exclusion the discovery
+    # ``no KERNEL_FEATURE.BACKEND_SELECTION`` is a hard exclusion the discovery
     # walk honours, so registration must not be able to undo it: a class the
     # selector is forbidden to pick would otherwise re-enter the inventory
     # through ``_REGISTERED_KERNELS``.
-    if not getattr(cls, "SUPPORTS_BACKEND_SELECTION", True):
+    if KERNEL_FEATURE.BACKEND_SELECTION not in getattr(cls, "SUPPORTS", ()):
         raise ValueError(
-            f"Cannot register kernel `{cls.__name__}`: it declares "
-            "`SUPPORTS_BACKEND_SELECTION = False`, which removes it from backend "
-            "selection. Clear that flag (and check the class really is a "
+            f"Cannot register kernel `{cls.__name__}`: it omits "
+            "`KERNEL_FEATURE.BACKEND_SELECTION`, which removes it from backend "
+            "selection. Add that feature (and check the class really is a "
             "selectable linear kernel) before registering it."
         )
 
     # Validate the declarations before taking any lock so a malformed class
     # cannot publish a partially built inventory entry.
-    triples = _kernel_declaration_triples(cls)
     cls.verify_supports_params()
+    triples = _kernel_declaration_triples(cls)
+    if cls.supports(KERNEL_FEATURE.RAW_PACKING) and not _supports_pack_api(cls):
+        raise ValueError(f"{cls.__name__} declares RAW_PACKING without a packing implementation")
 
     # A kernel module must not mutate the registry while the map builder is
     # importing it: the build lock is not re-entrant. Registration from a
@@ -1744,7 +1747,7 @@ def device_map_offloads_layers(device_map) -> bool:
 def auto_cpu_offload(backend, device_map) -> bool:
     """Whether AUTO must skip a kernel whose ``post_init`` needs resident CUDA.
 
-    Only AUTO selection consults the ``SUPPORTS_CPU_OFFLOAD`` declaration: an
+    Only AUTO selection consults the ``KERNEL_FEATURE.CPU_OFFLOAD`` declaration: an
     explicit backend is the caller's choice, and
     ``_post_init_cpu_offloaded_marlin`` repacks a CPU-offloaded layer from an
     in-memory offload weights map (#5022).
@@ -1783,7 +1786,7 @@ def _hf_default_activation_dtype(
     and on AVX512-BF16 hosts its FP32 path measured slower than the current
     fallback (#6169). A caller that changed the process default dtype for its
     own reasons (``float64``) also keeps the previous selection instead of
-    failing every candidate's ``SUPPORTS_DTYPES`` check.
+    failing every candidate's ``CONSTRAINTS.dtypes`` check.
     """
 
     if pack or backend not in (None, BACKEND.AUTO, BACKEND.AUTO_TRAINABLE):
@@ -1839,7 +1842,7 @@ def _needs_shape_safe_gptq_kernel(
         return False
     if not issubclass(kernel_cls, PackedGroupedQuantLinear):
         return False
-    return getattr(kernel_cls, "SUPPORTS_AUTO_PADDING", False) is not True
+    return KERNEL_FEATURE.AUTO_PADDING not in getattr(kernel_cls, "SUPPORTS", ())
 
 
 class _ShapeAwareKernelMeta(type):
@@ -1930,12 +1933,12 @@ def _shape_aware_gptq_kernel(
                     f"group_size={cls._group_size})"
                 )
             for attr, dim, name in (
-                ("SUPPORTS_IN_FEATURES_DIVISIBLE_BY", in_features, "in_features"),
-                ("SUPPORTS_OUT_FEATURES_DIVISIBLE_BY", out_features, "out_features"),
+                ("in_features_divisible_by", in_features, "in_features"),
+                ("out_features_divisible_by", out_features, "out_features"),
             ):
                 if dim is None:
                     continue
-                divisors = getattr(cls._auto_kernel, attr, None) or ()
+                divisors = getattr(cls._auto_kernel.CONSTRAINTS, attr, None) or ()
                 if any(dim % divisor != 0 for divisor in divisors):
                     return f"`{name}={dim}` (must be divisible by {list(divisors)})"
             if cls._bits is not None and issubclass(cls._auto_kernel, GPTQQuantLinear):
@@ -2110,9 +2113,8 @@ def _hf_legacy_qzeros_quant_linear(
         # declared capability set so the generated subclass passes the same
         # kernel contract as its parent.
         namespace = {
-            name: getattr(cls, name)
-            for name in dir(cls)
-            if name.startswith("SUPPORTS") and not callable(getattr(cls, name))
+            "TRAITS": cls.TRAITS,
+            "CONSTRAINTS": cls.CONSTRAINTS,
         }
         namespace.update(
             {
@@ -2127,7 +2129,7 @@ def _hf_legacy_qzeros_quant_linear(
                 # Never advertise the generated subclass as a second kernel for
                 # the same backend/format; it is only a construction-time
                 # wrapper around the selected parent class.
-                "SUPPORTS_BACKEND_SELECTION": False,
+                "SUPPORTS": cls.SUPPORTS - {KERNEL_FEATURE.BACKEND_SELECTION},
             }
         )
         legacy_cls = type(cls.__name__, (cls,), namespace)
@@ -2345,15 +2347,15 @@ def hf_select_quant_linear_v2(
 def _auto_select_priority(cls: Type[BaseQuantLinear], fmt: FORMAT, dtype) -> int:
     """Effective AUTO rank for one candidate at the requested activation dtype.
 
-    ``SUPPORTS_FORMATS`` is a dtype-independent rank. A kernel may lower its
+    ``CONSTRAINTS.formats`` is a dtype-independent rank. A kernel may lower its
     own rank for a dtype whose path is a slow fallback. Test doubles that only
-    declare ``SUPPORTS_FORMATS`` keep working through the fallback.
+    declare ``CONSTRAINTS.formats`` keep working through the fallback.
     """
 
     resolver = getattr(cls, "auto_select_priority", None)
     if resolver is not None:
         return resolver(fmt, dtype)
-    formats = getattr(cls, "SUPPORTS_FORMATS", None) or {}
+    formats = getattr(getattr(cls, "CONSTRAINTS", None), "formats", None) or {}
     return formats.get(fmt, 0)
 
 
@@ -2384,14 +2386,14 @@ def _portable_fallback_candidates(
     for cls in _registry_kernel_classes():
         # ``PORTABLE_CPU_FALLBACK`` is the pre-#5109 spelling, kept because the
         # GEMV reader still only serves CPU targets.
-        if not (getattr(cls, "PORTABLE_FALLBACK", False)
+        if not ((KERNEL_TRAIT.PORTABLE_FALLBACK in getattr(cls, "TRAITS", ()))
                 or getattr(cls, "PORTABLE_CPU_FALLBACK", False)):
             continue
         if not _declares_method(cls, quant_method):
             continue
         if not _declares_format(cls, fmt):
             continue
-        devices = set(cls.SUPPORTS_DEVICES or ())
+        devices = set(cls.CONSTRAINTS.devices or ())
         if DEVICE.ALL not in devices and not families.issubset(devices):
             continue
         candidates.append(cls)
@@ -2422,7 +2424,7 @@ def _dynamic_bits_supported(kernel: Type[BaseQuantLinear], bits: int, dynamic) -
 
     if not dynamic:
         return True
-    supported = getattr(kernel, "SUPPORTS_BITS", None) or []
+    supported = getattr(getattr(kernel, "CONSTRAINTS", None), "bits", None) or []
     for pattern_dict in dynamic.values():
         width = (pattern_dict or {}).get("bits", bits)
         if len(supported) == 1:
@@ -2560,11 +2562,11 @@ def select_quant_linear(
     }
 
     def supports_sharded_load(cls) -> bool:
-        return getattr(cls, "SUPPORTS_SHARDED_LOAD", getattr(cls, "SUPPORTS_SHARDS", True))
+        return KERNEL_FEATURE.SHARDED_LOAD in cls.SUPPORTS
 
     def validate_candidate(cls, **kwargs):
         if gguf_qtype is not None and not cls.supports_gguf_qtype(concrete_bits):
-            supported = getattr(cls, "SUPPORTS_GGUF_QTYPES", ())
+            supported = getattr(getattr(cls, "CONSTRAINTS", None), "gguf_qtypes", ())
             return False, NotImplementedError(
                 f"{cls.__name__} cannot construct the GGUF `{gguf_qtype}` layout "
                 f"(supported: {sorted(supported)}). Select a kernel that supports "
@@ -2579,18 +2581,18 @@ def select_quant_linear(
             # device for `forward`. A kernel that needs CUDA during
             # `post_init` (Marlin, ExLlamaV2, ...) would load and then fail, so
             # reject it here. The declaration is separate from
-            # `SUPPORTS_DEVICES`: Triton V2 needs CUDA to execute but its
-            # `post_init` is CPU-safe.
-            device_support = getattr(cls, "SUPPORTS_DEVICES", [])
+            # `CONSTRAINTS.devices`: a CUDA-only forward can still have a
+            # CPU-safe `post_init`.
+            device_support = getattr(getattr(cls, "CONSTRAINTS", None), "devices", [])
             if (
                 DEVICE.ALL not in device_support
                 and DEVICE.CPU not in device_support
-                and not getattr(cls, "SUPPORTS_CPU_OFFLOAD", False)
+                and KERNEL_FEATURE.CPU_OFFLOAD not in getattr(cls, "SUPPORTS", ())
             ):
                 return False, NotImplementedError(
                     f"{cls} cannot run `post_init` on a CPU-offloaded layer; "
                     "select a portable `*Torch` backend or a kernel that "
-                    "declares `SUPPORTS_CPU_OFFLOAD`."
+                    "declares `KERNEL_FEATURE.CPU_OFFLOAD`."
                 )
         if selector_targets is None:
             return validate_quant_linear(cls, **kwargs, device=None)
@@ -2628,15 +2630,15 @@ def select_quant_linear(
             layer_contracts = list(_iter_dynamic_contracts(dynamic, bits, group_size, desc_act, sym, pack_dtype, format))
         for k, cls in allow_quant_linears:
             if not allow_marlin and marlin_backends.intersection(
-                get_kernel_backends(cls, quant_method) if getattr(cls, "SUPPORTS_BACKENDS", None) else ()
+                get_kernel_backends(cls, quant_method) if getattr(cls.CONSTRAINTS, "backends", ()) else ()
             ):
                 if os.environ.get("DEBUG"):
                     log.info(f"skip {k} because Marlin selection is disabled")
                 continue
             if (
-                DEVICE.ALL not in cls.SUPPORTS_DEVICES
+                DEVICE.ALL not in cls.CONSTRAINTS.devices
                 and selector_families
-                and not selector_families.intersection(set(cls.SUPPORTS_DEVICES))
+                and not selector_families.intersection(set(cls.CONSTRAINTS.devices))
             ):
                 if os.environ.get("DEBUG"):
                     log.info(f"skip {k} for unsupported device `{device}`")
@@ -2663,7 +2665,7 @@ def select_quant_linear(
                     log.info(f"skip {k} for {str(contract_err)}")
                 continue
 
-            if prefer_trainable_auto and not getattr(cls, "SUPPORTS_TRAINING", False):
+            if prefer_trainable_auto and KERNEL_FEATURE.TRAINING not in getattr(cls, "SUPPORTS", ()):
                 # Keep the first inference-only candidate as a last resort but
                 # keep scanning for a kernel that supports training.
                 if auto_inference_only_fallback is None:
@@ -2685,7 +2687,7 @@ def select_quant_linear(
             # kernels first so per-module loaders pick one that can be
             # fine-tuned.
             validated_qlinears.sort(
-                key=lambda cls: not bool(getattr(cls, "SUPPORTS_TRAINING", False))
+                key=lambda cls: KERNEL_FEATURE.TRAINING not in getattr(cls, "SUPPORTS", ())
             )
 
         if len(validated_qlinears) == 0:

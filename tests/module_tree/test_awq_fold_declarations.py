@@ -23,8 +23,10 @@ from tokenizers import Tokenizer, models, pre_tokenizers
 from torch import nn
 from transformers import LlamaConfig, LlamaForCausalLM, PreTrainedTokenizerFast
 
+from gptqmodel import OffloadConfig
 from gptqmodel.models.base import BaseQModel
 from gptqmodel.quantization.awq.fold_rules import DROP, planned_group
+from gptqmodel.utils.load_policy import PlacementConfig
 
 
 WIDTH = 8
@@ -443,7 +445,7 @@ def test_plain_only_variant_still_quantizes_and_packs(tiny_llama, tmp_path):
 
     from safetensors.torch import load_file
 
-    from gptqmodel import BACKEND, GPTQModel
+    from gptqmodel import BACKEND, DtypeConfig, GPTQModel
     from gptqmodel.nn_modules.qlinear import BaseQuantLinear
     from gptqmodel.quantization.config import FORMAT, AWQConfig, CalibrationConfig
 
@@ -451,12 +453,12 @@ def test_plain_only_variant_still_quantizes_and_packs(tiny_llama, tmp_path):
         bits=4,
         group_size=16,
         format=FORMAT.GEMM,
-        device="cpu",
-        offload_to_disk=False,
+        placement=PlacementConfig(device="cpu"),
+        offload=OffloadConfig(enabled=False),
         fallback=None,
     )
     wrapper = GPTQModel.load(
-        tiny_llama, quant=config, dtype=torch.float16, backend=BACKEND.TORCH
+        tiny_llama, quant=config, dtypes=DtypeConfig(compute=torch.float16), backend=BACKEND.TORCH
     )
     # The concrete layer variant declares that no fold is qualified.
     wrapper.awq_fold_declarations = lambda layer: []

@@ -13,7 +13,7 @@ import torch
 from tokenizers import Tokenizer, models, pre_tokenizers
 from transformers import LlamaConfig, LlamaForCausalLM, PreTrainedTokenizerFast
 
-from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, OffloadConfig, PlacementConfig
 from gptqmodel.quantization.config import METHOD, QuantEaseConfig
 from gptqmodel.weight_loader import safe_open
 
@@ -97,10 +97,11 @@ def test_tiny_llama_quantease_roundtrip(tmp_path, desc_act, dynamic):
         desc_act=desc_act,
         rounds=4,
         relax_projection=False,
+        fixed_point_stop=True,
         dynamic=dynamic,
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
     )
-    model = GPTQModel.load(str(source), quant=qcfg, device=DEVICE, dtype=DTYPE)
+    model = GPTQModel.load(str(source), quant=qcfg, placement=PlacementConfig(device=DEVICE), dtypes=DtypeConfig(compute=DTYPE))
     calibration = [
         "A short calibration sentence about a fox. A short calibration sentence about a fox.",
         "Another sentence about the moon. Another sentence about the moon.",
@@ -133,13 +134,14 @@ def test_tiny_llama_quantease_roundtrip(tmp_path, desc_act, dynamic):
     assert 8 * packed_bytes / source_weights == pytest.approx(4.825)
 
     loaded = GPTQModel.load(
-        str(saved), backend=BACKEND.GPTQ_TORCH, device=DEVICE, dtype=DTYPE
+        str(saved), backend=BACKEND.GPTQ_TORCH, placement=PlacementConfig(device=DEVICE), dtypes=DtypeConfig(compute=DTYPE)
     )
 
     assert isinstance(loaded.quantize_config, QuantEaseConfig)
     assert loaded.quantize_config.method is METHOD.QUANTEASE
     assert loaded.quantize_config.rounds == 4
     assert loaded.quantize_config.relax_projection is False
+    assert loaded.quantize_config.fixed_point_stop is True
     assert loaded.quantize_config.desc_act is desc_act
 
     restored = _packed_modules(loaded)

@@ -13,6 +13,7 @@ import inspect
 
 import pytest
 
+from gptqmodel import RuntimeConfig
 from gptqmodel.utils.kernel import (
     KernelConfig,
     configure_kernel,
@@ -130,20 +131,20 @@ def test_kernel_field_is_runtime_only():
 
     from gptqmodel.quantization.config import QuantizeConfig
 
-    config = QuantizeConfig(bits=4, group_size=128, kernel=KernelConfig(disable_bitblas=True))
+    config = QuantizeConfig(bits=4, group_size=128, runtime=RuntimeConfig(disable_bitblas=True))
     payload = config.to_dict()
     assert "kernel" not in payload
     assert "kernel" not in payload.get("meta", {})
 
 
-def test_loader_exposes_the_kernel_argument():
+def test_loader_uses_typed_policy_arguments():
     from gptqmodel.models.auto import GPTQModel
 
-    assert "kernel" in inspect.signature(GPTQModel.load).parameters
+    params = inspect.signature(GPTQModel.load).parameters
+    assert "kernel" not in params
+    assert {"backend", "runtime"} <= params.keys()
 
-    # ``ModelLoader(cls)`` decorates the model class in place, so the module
-    # global is a factory rather than a class. The loader entry point must
-    # accept the same policy object the public API does.
+    # The model definition still receives the resolved execution policy.
     from gptqmodel.models import loader as loader_module
 
     source = inspect.getsource(loader_module.ModelLoader)

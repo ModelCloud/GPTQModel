@@ -17,6 +17,8 @@ import pcre
 import torch
 from packaging import version
 
+from gptqmodel.kernel_capabilities import KERNEL_FEATURE, KERNEL_TRAIT, KernelConstraints
+
 from ...adapter.adapter import Adapter, Lora
 from ...models._const import DEVICE, PLATFORM
 from ...nn_modules.qlinear import BaseQuantLinear, GroupedQuantLinear
@@ -26,6 +28,7 @@ from ...utils.host import to_cpu
 from ...utils.kernel import get_kernel_config
 from ...utils.logger import setup_logger
 from ...utils.rocm import IS_ROCM
+from ._adapter_output import finish_adapter
 from ._compile_support import COMPILE_LEVEL
 
 
@@ -49,6 +52,12 @@ BITBLAS_MAX_SUPPORTED_SM = 90
 BITBLAS_FALLBACK_TARGET = f"cuda -arch=sm_{BITBLAS_MAX_SUPPORTED_SM}"
 BITBLAS_PACK_CHUNK_BYTES = 1 << 20
 BITBLAS_UNPACK_CHUNK_BYTES = 1 << 18
+# Per-call repack scratch budget for decoded AWQ rows.  An 8 MiB code plane
+# bounds the transient copy while leaving enough rows per launch to keep large
+# weights vectorized.
+BITBLAS_REPACK_CHUNK_BYTES = 8 << 20
+# FP32 code-plane tile used while rounding AWQ weights into INT8 codes.
+BITBLAS_AWQ_CODE_TILE_BYTES = 8 << 20
 
 BITBLAS_TARGET = None
 BITBLAS_DATABASE_PATH = None
@@ -56,6 +65,7 @@ BITBLAS_DATABASE_PATH = None
 # that force-selects a BitBLAS backend so the message names the real failure
 # instead of telling the user to install a version that is already installed.
 _BITBLAS_PROBE_REASON: Optional[str] = None
+
 
 # TODO FIXME. ugly hack to bypass nv lib loadig for bitlbas
 def _load_cuda_libraries() -> bool:
@@ -93,7 +103,9 @@ def _load_cuda_libraries() -> bool:
         )
         candidate_dirs.extend(path for path in base.glob("cu*/lib"))
 
-    site_packages = Path(sys.prefix) / "lib" / f"python{sys.version_info.major}.{sys.version_info.minor}" / "site-packages"
+    site_packages = (
+        Path(sys.prefix) / "lib" / f"python{sys.version_info.major}.{sys.version_info.minor}" / "site-packages"
+    )
     candidate_dirs.append(site_packages)
 
     seen_dirs = set()
@@ -158,9 +170,7 @@ def _is_bitblas_available() -> bool:
         log.debug("BitBLAS version %r could not be parsed: %s", raw_version, exc)
         return False
     if parsed_version < minimum_version:
-        _BITBLAS_PROBE_REASON = (
-            f"installed BitBLAS {raw_version} is older than the required {MINIMUM_BITBLAS_VERSION}"
-        )
+        _BITBLAS_PROBE_REASON = f"installed BitBLAS {raw_version} is older than the required {MINIMUM_BITBLAS_VERSION}"
         log.debug(
             "BitBLAS version %s below minimum required %s",
             raw_version,
@@ -441,17 +451,33 @@ def unpack_gptq_qzeros(qzeros: torch.Tensor, bits: int, is_gptq_v2: bool = False
 def unpack_gptq_qweight(qweight: torch.Tensor, bits: int) -> torch.Tensor:
     qweight = qweight.view(torch.int8)
     elems_per_int8 = 8 // bits
+    rows, packed_cols = qweight.shape
     unpacked_weight = torch.empty(
-        (qweight.shape[0], qweight.shape[1] * elems_per_int8),
+        (rows, packed_cols * elems_per_int8),
         dtype=torch.int8,
         device=qweight.device,
         requires_grad=False,
     )
+    if rows == 0 or packed_cols == 0:
+        return unpacked_weight
+    if elems_per_int8 == 1:
+        # Eight-bit codes are the stored bytes; no masking or widening is needed.
+        unpacked_weight.copy_(qweight)
+        return unpacked_weight
 
+    # Unpack whole packed columns in bounded row chunks instead of issuing one
+    # GPU op per output column.  The logical right shift matches the signed
+    # ``int8`` shift because the field mask clears the sign-extension bits.
     mask = (1 << bits) - 1
-    for col in range(unpacked_weight.shape[1]):
-        i = col % elems_per_int8
-        unpacked_weight[:, col] = (qweight[:, col // elems_per_int8] >> (bits * i)) & mask
+    raw = qweight.view(torch.uint8)
+    chunk_rows = max(1, min(rows, BITBLAS_UNPACK_CHUNK_BYTES // max(1, packed_cols)))
+    for start in range(0, rows, chunk_rows):
+        stop = min(rows, start + chunk_rows)
+        source = raw[start:stop]
+        for lane in range(elems_per_int8):
+            unpacked_weight[start:stop, lane::elems_per_int8].copy_(
+                ((source >> (bits * lane)) & mask).view(torch.int8)
+            )
     return unpacked_weight
 
 
@@ -463,18 +489,13 @@ def _pack_bitblas_codes(codes: torch.Tensor, bits: int) -> torch.Tensor:
     or widened scratch copy is materialized.
     """
     if bits not in BITBLAS_SUPPORTED_BITS:
-        raise ValueError(
-            f"BitBLAS does not support weight_bits = {bits}. "
-            f"Supported values: {BITBLAS_SUPPORTED_BITS}."
-        )
+        raise ValueError(f"BitBLAS does not support weight_bits = {bits}. Supported values: {BITBLAS_SUPPORTED_BITS}.")
     if codes.dim() != 2:
         raise ValueError(f"BitBLAS packing expects a 2D code tensor, got shape={tuple(codes.shape)}")
     elems_per_byte = 8 // bits
     rows, cols = codes.shape
     if cols % elems_per_byte != 0:
-        raise ValueError(
-            f"BitBLAS packing requires the column count to be divisible by {elems_per_byte}, got {cols}"
-        )
+        raise ValueError(f"BitBLAS packing requires the column count to be divisible by {elems_per_byte}, got {cols}")
     if elems_per_byte == 1:
         if codes.dtype == torch.int8:
             return codes.contiguous()
@@ -503,15 +524,19 @@ def _pack_bitblas_codes(codes: torch.Tensor, bits: int) -> torch.Tensor:
     return packed.view(torch.int8)
 
 
+def _remap_gptq_symmetric_codes_inplace(qweight_codes: torch.Tensor, bits: int) -> torch.Tensor:
+    sign_bit = 1 << (bits - 1)
+    qweight_codes.view(torch.uint8).bitwise_xor_(sign_bit)
+    return qweight_codes
+
+
 def remap_gptq_symmetric_codes_to_bitblas(qweight_codes: torch.Tensor, bits: int) -> torch.Tensor:
     # Some in-memory TorchLinear symmetric pack paths still encode qweight as GPTQ-style
     # two's-complement nibbles while leaving qzeros packed as all zeros. BitBLAS' signed intN path
     # expects the corresponding biased code range instead, so flip the sign bit for that narrow
     # producer case before loading the quant state.
-    sign_bit = 1 << (bits - 1)
     remapped = qweight_codes.clone(memory_format=torch.contiguous_format)
-    remapped.view(torch.uint8).bitwise_xor_(sign_bit)
-    return remapped
+    return _remap_gptq_symmetric_codes_inplace(remapped, bits)
 
 
 def _gptq_qweight_to_bitblas(qweight: torch.Tensor, bits: int, remap_symmetric: bool) -> torch.Tensor:
@@ -571,8 +596,7 @@ class BitblasQuantizationConfig:
             )
         if self.is_sym not in BITBLAS_SUPPORTED_SYM:
             raise ValueError(
-                f"BitBLAS does not support sym = {self.is_sym}. "
-                f"Supported values: {BITBLAS_SUPPORTED_SYM}."
+                f"BitBLAS does not support sym = {self.is_sym}. Supported values: {BITBLAS_SUPPORTED_SYM}."
             )
         if 32 % self.weight_bits != 0:
             raise ValueError("weight_bits must divide 32 for GPTQ packing")
@@ -646,8 +670,10 @@ class BitblasBaseQuantLinear(GroupedQuantLinear):
         register_buffers: bool = False,
         **kwargs,
     ) -> None:
-        if dtype not in self.SUPPORTS_DTYPES:
-            raise ValueError(f"{self.__class__.__name__} only supports dtypes {self.SUPPORTS_DTYPES}: actual dtype = {dtype}")
+        if dtype not in self.CONSTRAINTS.dtypes:
+            raise ValueError(
+                f"{self.__class__.__name__} only supports dtypes {self.CONSTRAINTS.dtypes}: actual dtype = {dtype}"
+            )
 
         super().__init__(
             bits=bits,
@@ -725,13 +751,13 @@ class BitblasBaseQuantLinear(GroupedQuantLinear):
         # the hard upstream packing constraint we confirmed is K/in_features divisible by 8 / bits
         # for quant-compressed weights. We keep the stricter gate here until the relaxed shapes are
         # regression-tested across the full load/repack/forward path.
-        if any(in_features % divisor != 0 for divisor in self.SUPPORTS_IN_FEATURES_DIVISIBLE_BY):
+        if any(in_features % divisor != 0 for divisor in self.CONSTRAINTS.in_features_divisible_by):
             raise ValueError(
-                f"`in_features` must be divisible by {self.SUPPORTS_IN_FEATURES_DIVISIBLE_BY} for BitBLAS"
+                f"`in_features` must be divisible by {self.CONSTRAINTS.in_features_divisible_by} for BitBLAS"
             )
-        if any(out_features % divisor != 0 for divisor in self.SUPPORTS_OUT_FEATURES_DIVISIBLE_BY):
+        if any(out_features % divisor != 0 for divisor in self.CONSTRAINTS.out_features_divisible_by):
             raise ValueError(
-                f"`out_features` must be divisible by {self.SUPPORTS_OUT_FEATURES_DIVISIBLE_BY} for BitBLAS"
+                f"`out_features` must be divisible by {self.CONSTRAINTS.out_features_divisible_by} for BitBLAS"
             )
         if self.group_size not in (-1, in_features) and in_features % self.group_size != 0:
             raise ValueError("`in_features` must be divisible by `group_size`.")
@@ -817,9 +843,7 @@ class BitblasBaseQuantLinear(GroupedQuantLinear):
             layout=layout,
             zeros_mode=self.quant_config.zeros_mode,
         )
-        self.bitblas_matmul = self._get_or_create_bitblas_operator(
-            matmul_config, enable_tuning
-        )
+        self.bitblas_matmul = self._get_or_create_bitblas_operator(matmul_config, enable_tuning)
         self._ensure_runnable_bitblas_operator(self.bitblas_matmul, matmul_config)
 
     def _ensure_runnable_bitblas_operator(self, bitblas_matmul, config) -> None:
@@ -836,12 +860,11 @@ class BitblasBaseQuantLinear(GroupedQuantLinear):
     def _get_or_create_bitblas_operator(self, config, enable_tuning):
         from bitblas import Matmul
         from bitblas.cache import global_operator_cache
+
         target = _normalize_bitblas_target(BITBLAS_TARGET)
 
         if global_operator_cache.size() == 0:
-            global_operator_cache.load_from_database(
-                BITBLAS_DATABASE_PATH, target
-            )
+            global_operator_cache.load_from_database(BITBLAS_DATABASE_PATH, target)
 
         bitblas_matmul = global_operator_cache.get(config)
         if bitblas_matmul is None:
@@ -849,12 +872,8 @@ class BitblasBaseQuantLinear(GroupedQuantLinear):
             if enable_tuning:
                 bitblas_matmul.hardware_aware_finetune(topk=20)
                 global_operator_cache.add(config, bitblas_matmul)
-                global_operator_cache.save_into_database(
-                    BITBLAS_DATABASE_PATH, target
-                )
-                log.info(
-                    "BitBLAS operator tuned and added to cache for %s", config
-                )
+                global_operator_cache.save_into_database(BITBLAS_DATABASE_PATH, target)
+                log.info("BitBLAS operator tuned and added to cache for %s", config)
         else:
             log.debug("BitBLAS operator cache hit for %s", config)
         return bitblas_matmul
@@ -919,9 +938,7 @@ class BitblasBaseQuantLinear(GroupedQuantLinear):
         qweight_out_in: Optional[torch.Tensor] = None,
     ) -> None:
         if (intweight_out_in is None) == (qweight_out_in is None):
-            raise ValueError(
-                "BitBLAS quant state requires exactly one of intweight_out_in or qweight_out_in"
-            )
+            raise ValueError("BitBLAS quant state requires exactly one of intweight_out_in or qweight_out_in")
         if scales_out_group is None:
             raise ValueError("BitBLAS quant state requires scales_out_group")
 
@@ -934,7 +951,14 @@ class BitblasBaseQuantLinear(GroupedQuantLinear):
             ).contiguous()
         else:
             self._buffers["qweight"] = self._transform_bitblas_weight(intweight_out_in, device)
-        self._buffers["scales"] = scales_out_group.to(device=device, dtype=self.compute_dtype).contiguous()
+        # Materialize the transposed scales directly in their final contiguous
+        # layout instead of allocating a transposed copy and then a second
+        # contiguous copy when the source dtype differs.
+        self._buffers["scales"] = scales_out_group.to(
+            device=device,
+            dtype=self.compute_dtype,
+            memory_format=torch.contiguous_format,
+        )
         self._buffers["qzeros"] = self._compress_bitblas_zeros(intzeros_group_out, device)
 
         if self.bias is not None and bias is not None:
@@ -974,13 +998,7 @@ class BitblasBaseQuantLinear(GroupedQuantLinear):
         out = out_2d.view(*orig_shape, self.out_features)
         del out_2d
 
-        if self.adapter:
-            out = self.adapter.apply(x=x, out=out)
-
-        if input_dtype in self.SUPPORTS_DTYPES and out.dtype != input_dtype:
-            out = out.to(dtype=input_dtype)
-
-        return out
+        return finish_adapter(x, out, self.adapter, output_dtype=input_dtype if input_dtype in self.CONSTRAINTS.dtypes else None)
 
     def _invoke_bitblas_matmul(self, args: List[torch.Tensor]) -> torch.Tensor:
         # BitBLAS launches its prebuilt CUDA library through ctypes, so the kernel executes in the
@@ -998,35 +1016,39 @@ class BitblasBaseQuantLinear(GroupedQuantLinear):
 # BitBLAS repacks incoming GPTQ/AWQ tensors into its own operator layout, so the
 # destination module only needs grouped quantization state, not GPTQ qzero-format state.
 class BitblasLinear(BitblasBaseQuantLinear):
-    SUPPORTS_BACKENDS = [BACKEND.GPTQ_BITBLAS]
-    SUPPORTS_FORMATS = {FORMAT.BITBLAS: 30, FORMAT.GPTQ: 30, FORMAT.GPTQ_V2: 30}
-    SUPPORTS_BITS = BITBLAS_SUPPORTED_BITS
-    SUPPORTS_GROUP_SIZE = BITBLAS_SUPPORTED_GROUP_SIZES
     # BitBLAS' public matmul API does not expose GPTQ activation-order metadata (`g_idx` /
     # permutation tensors). Keep desc_act disabled until upstream adds a supported act-order path.
-    SUPPORTS_DESC_ACT = [False]
-    SUPPORTS_SYM = BITBLAS_SUPPORTED_SYM
-    SUPPORTS_SHARDS = True
-    SUPPORTS_TRAINING = False
-    SUPPORTS_AUTO_PADDING = False
-    SUPPORTS_IN_FEATURES_DIVISIBLE_BY = [16]
-    SUPPORTS_OUT_FEATURES_DIVISIBLE_BY = [16]
 
-    SUPPORTS_DEVICES = [DEVICE.CUDA]
-    SUPPORTS_PLATFORM = [PLATFORM.LINUX, PLATFORM.WIN32]
-    SUPPORTS_PACK_DTYPES = [torch.int32]
-    SUPPORTS_ADAPTERS = [Lora]
 
-    SUPPORTS_DTYPES = [torch.float16, torch.bfloat16]
 
     # bitblas is not installed on this host. The forward hands raw pointers to
     # a ctypes CUDA library and enters a device context, so dynamo breaks:
     # conservative EAGER, no capture measured.
-    SUPPORTS_COMPILE_LEVEL = COMPILE_LEVEL.EAGER
-    SUPPORTS_GRAPH_CAPTURE = False
 
     QUANT_TYPE = "gptq_bitblas"
-    SUPPORTS_METHODS = [METHOD.GPTQ]
+    TRAITS = frozenset({KERNEL_TRAIT.GROUPED})
+    SUPPORTS = frozenset({
+        KERNEL_FEATURE.SHARDS,
+        KERNEL_FEATURE.SHARDED_LOAD,
+        KERNEL_FEATURE.BACKEND_SELECTION,
+    })
+    CONSTRAINTS = KernelConstraints(
+        backends=(BACKEND.GPTQ_BITBLAS,),
+        formats={FORMAT.BITBLAS: 30, FORMAT.GPTQ: 30, FORMAT.GPTQ_V2: 30},
+        bits=BITBLAS_SUPPORTED_BITS,
+        group_sizes=BITBLAS_SUPPORTED_GROUP_SIZES,
+        desc_act=(False,),
+        sym=BITBLAS_SUPPORTED_SYM,
+        in_features_divisible_by=(16,),
+        out_features_divisible_by=(16,),
+        devices=(DEVICE.CUDA,),
+        platforms=(PLATFORM.LINUX, PLATFORM.WIN32),
+        pack_dtypes=(torch.int32,),
+        adapters=(Lora,),
+        dtypes=(torch.float16, torch.bfloat16),
+        compile_level=COMPILE_LEVEL.EAGER,
+        methods=(METHOD.GPTQ,),
+    )
 
     def repack_from_gptq(self, gptq_module: BaseQuantLinear) -> None:
         bits = self.bits
@@ -1040,32 +1062,40 @@ class BitblasLinear(BitblasBaseQuantLinear):
             qweight = _gptq_qweight_to_bitblas(gptq_module.qweight.detach(), bits, remap_symmetric)
         else:
             packed_weight = gptq_module.qweight.detach().T.contiguous().view(self.quant_config.torch_storage_dtype)
-            intweight = unpack_gptq_qweight(packed_weight, bits).contiguous()
+            intweight = unpack_gptq_qweight(packed_weight, bits)
+            del packed_weight
             if remap_symmetric:
-                intweight = remap_gptq_symmetric_codes_to_bitblas(intweight, bits)
+                # ``intweight`` is a freshly allocated local plane, so flip its
+                # sign bits in place instead of cloning the whole weight.
+                _remap_gptq_symmetric_codes_inplace(intweight, bits)
 
         intzeros = None
         if self.quant_config.with_zeros and hasattr(gptq_module, "qzeros") and gptq_module.qzeros is not None:
-            intzeros = unpack_gptq_qzeros(gptq_module.qzeros.detach(), bits).contiguous()
+            intzeros = unpack_gptq_qzeros(gptq_module.qzeros.detach(), bits)
+            zero_mask = (1 << bits) - 1
             # A v2-requiring source in the v1 checkpoint domain stores zp-1
             # fields; shift them back to logical zero points first. Non-v2
             # sources already carry logical values regardless of the flag.
             if (
-                getattr(type(gptq_module), "REQUIRES_FORMAT_V2", False)
+                (KERNEL_TRAIT.REQUIRES_FORMAT_V2 in getattr(type(gptq_module), "TRAITS", ()))
                 and getattr(gptq_module, "qzero_format", lambda: 2)() == 1
             ):
-                intzeros = (intzeros + 1) & ((1 << bits) - 1)
+                intzeros.add_(1).bitwise_and_(zero_mask)
             # Remove the unpacker's +1 and keep each code in its unsigned
             # field. The v1 correction above wraps a maximum zero point to
             # zero; subtracting one then leaves -1, whose sign bits would
             # overwrite neighboring fields in BitBLAS's OR-based compressor.
-            intzeros = (intzeros - 1) & ((1 << bits) - 1)
+            intzeros.sub_(1).bitwise_and_(zero_mask)
 
-        bias = gptq_module.bias.detach() if self.bias is not None and getattr(gptq_module, "bias", None) is not None else None
+        bias = (
+            gptq_module.bias.detach()
+            if self.bias is not None and getattr(gptq_module, "bias", None) is not None
+            else None
+        )
         self._load_bitblas_quant_state(
             intweight_out_in=intweight,
             qweight_out_in=qweight,
-            scales_out_group=gptq_module.scales.detach().T.contiguous(),
+            scales_out_group=gptq_module.scales.detach().T,
             intzeros_group_out=intzeros,
             bias=bias,
         )

@@ -11,7 +11,7 @@ import pytest
 import torch
 from transformers import AutoConfig, PreTrainedConfig
 
-from gptqmodel import EagerAttn, GPTQModel, HubConfig, RemoteCodeConfig
+from gptqmodel import DtypeConfig, EagerAttn, GPTQModel, HubConfig, OffloadConfig, PlacementConfig, RemoteCodeConfig
 from gptqmodel.models.auto import MODEL_MAP_CASEFOLD, check_and_get_model_definition
 from gptqmodel.models.local import LocalModelLoader
 from gptqmodel.utils.loading import (
@@ -194,8 +194,8 @@ def test_public_load_preserves_native_max_seq_len(tmp_path):
     assert config.to_dict()["max_seq_len"] == 8192
 
     loaded = GPTQModel.load(
-        str(tmp_path), device="cpu", dtype=torch.float32,
-        quant=QuantizeConfig(bits=4, group_size=16, offload_to_disk=False),
+        str(tmp_path), placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float32),
+        quant=QuantizeConfig(bits=4, group_size=16, offload=OffloadConfig(enabled=False)),
     )
     assert loaded.model.seqlen == 8192
     ids = torch.tensor([[1, 7, 9]])
@@ -719,7 +719,7 @@ def test_public_missing_model_type_uses_only_declared_architecture_and_retries(l
     root, path, payload, marker, reference = legacy_owned_checkpoint
     if bypass is not None:
         monkeypatch.setenv(BYPASS_ENV, bypass)
-    options = {"device": "cpu", "dtype": torch.float32, "attn": EagerAttn(), "hub": HubConfig(subfolder="nested", offline=True), "remote": RemoteCodeConfig(model=trust, tokenizer=trust)}
+    options = {'placement': PlacementConfig(device='cpu'), 'dtypes': DtypeConfig(compute=torch.float32), 'attn': EagerAttn(), 'hub': HubConfig(subfolder='nested', offline=True), 'remote': RemoteCodeConfig(model=trust, tokenizer=trust)}
     selected = load_model_config(root, subfolder="nested", trust_remote_code=trust)
     assert type(selected) is type(reference.config)
     assert resolve_trust_remote_code(root, subfolder="nested", trust_remote_code=trust) is False

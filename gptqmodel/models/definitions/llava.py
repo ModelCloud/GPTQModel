@@ -3,6 +3,8 @@
 
 from types import SimpleNamespace
 
+from gptqmodel import capabilities as caps
+
 from ...utils.model import MODALITY
 from ..base import BaseQModel
 from ..fusable import FusableConfig
@@ -12,6 +14,9 @@ from .llama import LlamaQModel
 
 class LlavaQModel(BaseQModel):
     """Hugging Face Transformers LLaVA (e.g. LLaVA-1.5) model definition."""
+    TRAITS = frozenset({caps.TRAIT.VISION})
+    SUPPORTS = caps.SDPA | caps.FLASH
+
     fusable = FusableConfig("llava").merge(LlamaQModel.fusable)
 
 

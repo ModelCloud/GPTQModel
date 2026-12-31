@@ -1,0 +1,9 @@
+ViT Hybrid native port copyright 2026 ModelCloud.ai, licensed Apache-2.0.
+
+References for checkpoint geometry and independent numerical validation:
+
+- google/vit-hybrid-base-bit-384 at e8cc9d5fe904240b3b0035837daeabff06202bf2
+- Big Transfer, arXiv:1912.11370
+- An Image is Worth 16x16 Words, arXiv:2010.11929
+- Transformers 4.57.6 deprecated ViTHybridForImageClassification and
+  ViTHybridImageProcessor, used only as external reference executables.

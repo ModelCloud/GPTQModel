@@ -143,8 +143,13 @@ configuration. [ModelOpt exporter](https://github.com/NVIDIA/Model-Optimizer/blo
 
 ## Execution paths
 
-`NVFP4Linear.forward` chooses one of two paths per call. For FP16, BF16 or FP32 bias the fused path runs
-the Triton W4A16 GEMM from `gptqmodel/utils/nvfp4_triton.py`: each K tile of
+For eager FP16/BF16 inference on NVIDIA SM89+ with NVRTC and default
+launch settings, `NVFP4Linear.forward` prefers native CUDA through 16 rows,
+or 17–32 rows with at most 8 MiB of packed weights. With Triton absent,
+eligible CUDA calls also cover larger batches and weights. FP64 bias
+uses the separate wide reduction.
+
+The optional Triton W4A16 GEMM handles larger prefills and ROCm. Each K tile of
 the packed weight is decoded inside the kernel, multiplied by the activation
 tile with a BF16/FP16 `tl.dot`, accumulated in FP32, scaled by the
 device-resident global scale, and rounded once after the bias add. The packed
@@ -159,14 +164,16 @@ FP32 fast path.
 flowchart TD
     A["NVFP4Linear.forward(x)"] --> B{"_fused_forward_available(x)"}
     B -->|yes| C["nvfp4_w4a16_linear"]
-    C --> D["_pick_tiles(rows, n, k)<br/>cached launch tiles"]
+    C --> N{"Eligible native CUDA GEMM?"}
+    N -->|yes| CU["CUDA packed W4A16 GEMM"] --> I
+    N -->|no| D["_pick_tiles(rows, n, k)<br/>cached launch tiles"]
     D --> F64{"FP64 bias?"}
     F64 -->|yes| WB["CUDA wide reduction or Triton fallback<br/>FP64 reduction and bias"]
     F64 -->|no| E["_nvfp4_w4a16_kernel<br/>decode K tile, BF16/FP16 tl.dot, FP32 acc"]
     E --> F["Global scale and bias"]
     F --> J{"FP32 tile is finite"}
     J -->|yes| I
-    J -->|no| W["_nvfp4_wide_tile repeats reduction and bias in FP64"]
+    J -->|no| W["_scaled_wide_tile repeats reduction and bias in FP64"]
     W --> I
     WB --> I
     B -->|"no: CPU, FP32, unsupported kernel, device mismatch, trainable operand in grad mode"| G["_wide_forward(x, bias)"]
@@ -182,8 +189,7 @@ flowchart TD
 The two former Triton entry points for FP64 bias and range repair share
 `gptqmodel_ext/fp8/nvfp4_wide.cu` on NVIDIA SM80+ with CUDA Python bindings
 and NVRTC. This route works without Triton. ROCm and devices without native
-support use the existing optional Triton GEMM's FP64 helper. The usual
-FP16/BF16 product with narrower bias still uses the Triton GEMM.
+support use the existing optional Triton GEMM's FP64 helper. Narrower biases follow the size limits above.
 
 Each CUDA thread owns one output and consumes 16-column groups in order.
 With an FP64 bias the entire dot, global scaling and bias addition use
@@ -243,6 +249,7 @@ flowchart LR
 | Forward call | Selected path |
 | --- | --- |
 | FP16/BF16 activation, FP64 bias, NVIDIA SM80+ with CUDA Python bindings and NVRTC, no grad | Native CUDA wide reduction |
+| Eligible eager FP16/BF16 on SM89+ with default launch settings and narrower bias or no bias | Native CUDA through 16 rows, through 32 rows for packed weights up to 8 MiB, or any size without Triton |
 | Other FP16/BF16 calls with packed tensors and activation on one CUDA or ROCm device, Triton importable, no grad | `_fused_forward` → `nvfp4_w4a16_linear` with the corresponding precision |
 | FP32 activation | `_wide_forward`, exact FP32 product (FP64 when the stored bias is FP64) and one rounding |
 | CPU, `meta`, or a runtime without an eligible device kernel | `_wide_forward` |
@@ -281,7 +288,7 @@ flowchart TD
     B --> C["_mxfp8_w8a16_kernel scans the E8M0 scale bytes"]
     C --> D{"Tile has an exponent outside its activation dtype's exact range"}
     D -->|no| F["Use FP32 tensor-core accumulation and bias"]
-    D -->|yes| E["_mxfp8_wide_store recomputes packed products and bias in FP64"]
+    D -->|yes| E["_scaled_wide_tile recomputes packed products and bias in FP64"]
     E --> G["Round once to the output dtype"]
     F --> H{"BF16 or FP32 tile has a nonfinite result before output rounding"}
     H -->|yes| E

@@ -19,6 +19,7 @@ from gptqmodel.models.loader import _convert_model_with_defuser
 from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
 from gptqmodel.quantization.awq.utils.packing_utils import dequantize_gemm
 from gptqmodel.quantization.config import AWQConfig
+from gptqmodel.utils.load_policy import PlacementConfig
 from tests.test_deepseek_v4_local_port import ATTN_TYPES, MLP_TYPES, native_model, source_checkpoint, tiny_config
 
 
@@ -113,7 +114,7 @@ def test_exact_native_and_defused_checkpoint_owners(device, attention, mlp):
 def test_featureless_awq_quantizes_and_packs_all_supported_linears(monkeypatch, attention, mlp):
     model = native_model(attention, mlp)
     _convert_model_with_defuser(DeepSeekV4QModel, model, cleanup_original=True)
-    qcfg = AWQConfig(device="cpu", group_size=-1, fallback=None)
+    qcfg = AWQConfig(placement=PlacementConfig(device="cpu"), group_size=-1, fallback=None)
     wrapper = DeepSeekV4QModel(model=model, quantized=False, quantize_config=qcfg)
     processor = AWQProcessor(
         tokenizer=None, qcfg=qcfg, calibration=CalibrationConfig(),

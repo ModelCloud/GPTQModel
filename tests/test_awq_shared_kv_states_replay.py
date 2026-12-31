@@ -24,6 +24,7 @@ import torch
 from torch import nn
 from transformers.cache_utils import KVSharingDict
 
+from gptqmodel import OffloadConfig
 from gptqmodel.models.definitions.gemma3n import Gemma3nTextQModel
 from gptqmodel.models.definitions.gemma4 import (
     Gemma4ForConditionalGenerationGPTQ,
@@ -42,6 +43,7 @@ from gptqmodel.models.ports.native.gemma4_unified.modeling_gemma4_unified import
 )
 from gptqmodel.quantization.awq.quantize.scale import apply_scale
 from gptqmodel.quantization.awq.utils.module import get_op_name
+from gptqmodel.utils.load_policy import PlacementConfig
 
 
 GEMMA3N_LAYER_TYPES = [
@@ -431,7 +433,7 @@ def _write_tiny_tokenizer(path):
 def test_gemma4_kv_shared_awq_quantize_keeps_consumer_projections_quantized(tmp_path):
     """End to end: leaving the norm fold still quantizes every consumer projection."""
 
-    from gptqmodel import GPTQModel
+    from gptqmodel import DtypeConfig, GPTQModel
     from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
     from gptqmodel.quantization.config import AWQConfig, CalibrationConfig
 
@@ -443,10 +445,10 @@ def test_gemma4_kv_shared_awq_quantize_keeps_consumer_projections_quantized(tmp_
         quant=AWQConfig(
             bits=4,
             group_size=16,
-            device="cpu",
-            offload_to_disk=False,
+            placement=PlacementConfig(device="cpu"),
+            offload=OffloadConfig(enabled=False),
         ),
-        dtype=torch.float16,
+        dtypes=DtypeConfig(compute=torch.float16),
     )
     generator = torch.Generator().manual_seed(0)
     calibration = [

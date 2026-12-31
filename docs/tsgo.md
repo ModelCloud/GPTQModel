@@ -108,7 +108,7 @@ left-to-right pass.
 ## Configuration
 
 ```python
-from gptqmodel import TSGOConfig
+from gptqmodel import OffloadConfig, TSGOConfig
 
 config = TSGOConfig(
     bits=4,
@@ -121,7 +121,7 @@ config = TSGOConfig(
     stage2=True,        # disable to skip post-GPTQ scale refinement
     drift_device="cpu", # staging device for native inputs: auto, cpu, or a device
     sym=False,          # asymmetric affine grid by default
-    offload_to_disk=False,
+    offload=OffloadConfig(enabled=False),
 )
 ```
 

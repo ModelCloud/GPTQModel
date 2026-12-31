@@ -13,7 +13,7 @@ import torch
 from logbar import LogBar
 from parameterized import parameterized
 
-from gptqmodel import BACKEND, GPTQModel, RemoteAdapter
+from gptqmodel import BACKEND, DtypeConfig, GPTQModel, PlacementConfig, RemoteAdapter
 from gptqmodel.adapter.adapter import Adapter, AdapterCache, Lora
 from gptqmodel.adapter.remote import configure_explicit_remote_adapter
 from gptqmodel.models._const import DEVICE as DEVICE_FAMILY
@@ -24,7 +24,6 @@ from gptqmodel.nn_modules.qlinear.machete import MacheteLinear
 from gptqmodel.nn_modules.qlinear.marlin import MarlinLinear
 from gptqmodel.nn_modules.qlinear.swordfish import SwordfishLinear
 from gptqmodel.nn_modules.qlinear.torch import TorchLinear
-from gptqmodel.nn_modules.qlinear.tritonv2 import TritonV2Linear
 from gptqmodel.utils.logger import render_table
 from gptqmodel.utils.model import find_modules
 
@@ -69,15 +68,15 @@ def _kernel_skip_reason(kernel_cls, device: torch.device) -> str | None:
     """Return why ``kernel_cls`` cannot run on ``device``, or ``None``.
 
     HIP reuses torch's ``cuda`` namespace, so ``torch.cuda.is_available()`` is
-    true on ROCm as well. Ask the kernel instead: its ``SUPPORTS_DEVICES``
+    true on ROCm as well. Ask the kernel instead: its ``CONSTRAINTS.devices``
     family declaration, its device rules (compute capability, ROCm) and its
     runtime availability all come from the kernel that has to execute.
     """
 
     family = normalize_device(device)
-    if DEVICE_FAMILY.ALL not in kernel_cls.SUPPORTS_DEVICES:
-        if family not in kernel_cls.SUPPORTS_DEVICES:
-            supported = ", ".join(declared.value for declared in kernel_cls.SUPPORTS_DEVICES)
+    if DEVICE_FAMILY.ALL not in kernel_cls.CONSTRAINTS.devices:
+        if family not in kernel_cls.CONSTRAINTS.devices:
+            supported = ", ".join(declared.value for declared in kernel_cls.CONSTRAINTS.devices)
             return f"{kernel_cls.__name__} supports {supported} only, not {family.value}"
         try:
             kernel_cls.validate_device(device)
@@ -102,7 +101,10 @@ def test_input_shape_plan_expands_each_sample_once():
 
 
 class _AvailableKernel:
-    SUPPORTS_DEVICES = [DEVICE_FAMILY.ALL]
+    TRAITS = frozenset([])
+    SUPPORTS = frozenset([])
+    from types import SimpleNamespace
+    CONSTRAINTS = SimpleNamespace(devices=[DEVICE_FAMILY.ALL])
 
     @classmethod
     def cached_validate_once(cls):
@@ -110,7 +112,10 @@ class _AvailableKernel:
 
 
 class _UnavailableKernel:
-    SUPPORTS_DEVICES = [DEVICE_FAMILY.ALL]
+    TRAITS = frozenset([])
+    SUPPORTS = frozenset([])
+    from types import SimpleNamespace
+    CONSTRAINTS = SimpleNamespace(devices=[DEVICE_FAMILY.ALL])
 
     @classmethod
     def cached_validate_once(cls):
@@ -118,7 +123,10 @@ class _UnavailableKernel:
 
 
 class _RaisingKernel:
-    SUPPORTS_DEVICES = [DEVICE_FAMILY.ALL]
+    TRAITS = frozenset([])
+    SUPPORTS = frozenset([])
+    from types import SimpleNamespace
+    CONSTRAINTS = SimpleNamespace(devices=[DEVICE_FAMILY.ALL])
 
     @classmethod
     def cached_validate_once(cls):
@@ -126,7 +134,10 @@ class _RaisingKernel:
 
 
 class _CudaOnlyKernel:
-    SUPPORTS_DEVICES = [DEVICE_FAMILY.CUDA]
+    TRAITS = frozenset([])
+    SUPPORTS = frozenset([])
+    from types import SimpleNamespace
+    CONSTRAINTS = SimpleNamespace(devices=[DEVICE_FAMILY.CUDA])
 
     @classmethod
     def cached_validate_once(cls):  # pragma: no cover - must not be reached
@@ -134,7 +145,10 @@ class _CudaOnlyKernel:
 
 
 class _DeviceRejectingKernel:
-    SUPPORTS_DEVICES = [DEVICE_FAMILY.CPU]
+    TRAITS = frozenset([])
+    SUPPORTS = frozenset([])
+    from types import SimpleNamespace
+    CONSTRAINTS = SimpleNamespace(devices=[DEVICE_FAMILY.CPU])
 
     @classmethod
     def validate_device(cls, device):
@@ -187,7 +201,6 @@ class TestKernelOutput(unittest.TestCase):
         BACKEND.MACHETE: MacheteLinear,
         BACKEND.SWORDFISH: SwordfishLinear,
         BACKEND.EXLLAMA_V2: ExllamaV2Linear,
-        BACKEND.TRITON: TritonV2Linear,
         BACKEND.BITBLAS: BitblasLinear,
         BACKEND.MARLIN: MarlinLinear,
     }
@@ -312,8 +325,8 @@ class TestKernelOutput(unittest.TestCase):
             self.model_path,
             backend=backend,
             adapter=RemoteAdapter(adapter, revision=LORA_REVISION, sha256=LORA_SHA256) if adapter is not None else None,
-            dtype=dtype,
-            device=DEVICE,
+            dtypes=DtypeConfig(compute=dtype),
+            placement=PlacementConfig(device=DEVICE),
         )
 
         target_qlinear_cls = self.target_qliner_map[backend]
@@ -460,7 +473,6 @@ class TestKernelOutput(unittest.TestCase):
     # torch-vs-kernel validation on H200.
     float16_cases = [
         (BACKEND.TORCH, torch.float16, 0.0000),
-        (BACKEND.TRITON, torch.float16, 0.00001),
         (BACKEND.EXLLAMA_V2, torch.float16, 0.0068),
         (BACKEND.MACHETE, torch.float16, 0.0010),
         (BACKEND.SWORDFISH, torch.float16, 0.0030),
@@ -488,13 +500,8 @@ class TestKernelOutput(unittest.TestCase):
             actual_mean_ms=out.mean_ms,
         )
 
-    # TritonV2's bf16 dequant rounds in bf16, so the smallest non-zero error is
-    # one ulp: 2^-8 at unity and 2^-6 at |y| ~ 4. The old 1e-5 was below bf16
-    # resolution and failed with and without a LoRA (measured 0.0078 non-LoRA,
-    # 0.0156 with LoRA, both exactly one ulp).
     bfloat16_cases = [
         (BACKEND.TORCH, torch.bfloat16, 0.0000),
-        (BACKEND.TRITON, torch.bfloat16, 0.015625),
         (BACKEND.EXLLAMA_V2, torch.bfloat16, 0.0080),
         (BACKEND.MACHETE, torch.bfloat16, 0.0080),
         (BACKEND.SWORDFISH, torch.bfloat16, 0.0060),
@@ -524,7 +531,6 @@ class TestKernelOutput(unittest.TestCase):
 
     float16_lora_cases = [
         (BACKEND.TORCH, torch.float16, 0.0000),
-        (BACKEND.TRITON, torch.float16, 0.00001),
         (BACKEND.EXLLAMA_V2, torch.float16, 0.0065),
         (BACKEND.MACHETE, torch.float16, 0.0010),
         (BACKEND.SWORDFISH, torch.float16, 0.0060),
@@ -553,7 +559,6 @@ class TestKernelOutput(unittest.TestCase):
 
     bfloat16_lora_cases = [
         (BACKEND.TORCH, torch.bfloat16, 0.0000),
-        (BACKEND.TRITON, torch.bfloat16, 0.015625),
         (BACKEND.EXLLAMA_V2, torch.bfloat16, 0.0160),
         (BACKEND.MACHETE, torch.bfloat16, 0.0080),
         (BACKEND.SWORDFISH, torch.bfloat16, 0.0080),

@@ -26,6 +26,8 @@ from __future__ import annotations
 import torch
 import torch.nn as nn
 
+from gptqmodel.kernel_capabilities import KERNEL_FEATURE, KERNEL_TRAIT, KernelConstraints
+
 from ...models._const import DEVICE, PLATFORM
 from ...nn_modules.qlinear import GPTQQuantLinear
 from ...quantization import FORMAT, METHOD
@@ -33,7 +35,7 @@ from ...utils.allspark import (
     ALLSPARK_K_ALIGN,
     ALLSPARK_N_ALIGN,
     allspark_gemm,
-    allspark_repack,
+    allspark_repack_gptq_packed,
     allspark_supported,
     prewarm_allspark_extension,
 )
@@ -59,38 +61,41 @@ class AllSparkLinear(GPTQQuantLinear):
     # GPTQ sub-kernel of the shared AllSpark backend. ``BACKEND.ALLSPARK`` plus
     # the checkpoint method/format selects this class; no GPTQ-specific backend
     # name is required.
-    SUPPORTS_BACKENDS = [BACKEND.ALLSPARK]
-    SUPPORTS_METHODS = [METHOD.GPTQ]
     # 0 keeps the format registered but opts out of AUTO selection: AllSpark overlaps
     # Marlin on bits=8/group_size=-1 and should only run when asked for explicitly.
-    SUPPORTS_FORMATS = {FORMAT.GPTQ: 0, FORMAT.GPTQ_V2: 0}
-    SUPPORTS_BITS = [8]
     # Per-channel (-1 / K) plus the standard grouped 8-bit layouts.
-    SUPPORTS_GROUP_SIZE = [-1, 32, 64, 128]
-    SUPPORTS_DESC_ACT = [False]
-    SUPPORTS_SYM = [True]
-    SUPPORTS_SHARDS = False
-    SUPPORTS_TRAINING = False
     # GPTQ loading/repacking is supported; the inherited generic packer expects
     # buffers this load-only module does not allocate.
-    SUPPORTS_RAW_PACKING = False
-    SUPPORTS_AUTO_PADDING = False
     # The ROCm port has the same K contract (16) and pads N up to 128 inside its
     # repack, so the CUDA-side 16-column contract is sufficient for both paths.
-    SUPPORTS_IN_FEATURES_DIVISIBLE_BY = [ALLSPARK_K_ALIGN]
-    SUPPORTS_OUT_FEATURES_DIVISIBLE_BY = [ALLSPARK_N_ALIGN]
-    SUPPORTS_DEVICES = [DEVICE.CUDA, DEVICE.ROCM]
-    SUPPORTS_PLATFORM = [PLATFORM.LINUX, PLATFORM.WIN32]
-    SUPPORTS_PACK_DTYPES = [torch.int32]
-    SUPPORTS_ADAPTERS = []
-    SUPPORTS_DTYPES = [torch.float16, torch.bfloat16]
 
     # Measured on sm_80 (A100-class, torch 2.15.0.dev20260928+cu130): the repacked layout is built in
     # ``post_init``, so the eager forward and an explicit ``torch.cuda.graph``
     # capture both run with matching output. Dynamo stops at EAGER on
     # ``tensor.is_inference()`` in the repack guard.
-    SUPPORTS_COMPILE_LEVEL = COMPILE_LEVEL.EAGER
-    SUPPORTS_GRAPH_CAPTURE = True
+    TRAITS = frozenset({KERNEL_TRAIT.GROUPED, KERNEL_TRAIT.PACKED_GROUPED})
+    SUPPORTS = frozenset({
+        KERNEL_FEATURE.SHARDED_LOAD,
+        KERNEL_FEATURE.GRAPH_CAPTURE,
+        KERNEL_FEATURE.BACKEND_SELECTION,
+    })
+    CONSTRAINTS = KernelConstraints(
+        backends=(BACKEND.ALLSPARK,),
+        methods=(METHOD.GPTQ,),
+        formats={FORMAT.GPTQ: 0, FORMAT.GPTQ_V2: 0},
+        bits=(8,),
+        group_sizes=(-1, 32, 64, 128),
+        desc_act=(False,),
+        sym=(True,),
+        in_features_divisible_by=(ALLSPARK_K_ALIGN,),
+        out_features_divisible_by=(ALLSPARK_N_ALIGN,),
+        devices=(DEVICE.CUDA, DEVICE.ROCM),
+        platforms=(PLATFORM.LINUX, PLATFORM.WIN32),
+        pack_dtypes=(torch.int32,),
+        adapters=(),
+        dtypes=(torch.float16, torch.bfloat16),
+        compile_level=COMPILE_LEVEL.EAGER,
+    )
 
     @classmethod
     def validate_device(cls, device):
@@ -280,20 +285,16 @@ class AllSparkLinear(GPTQQuantLinear):
         self.validate_device(qweight.device)
         k4, n = qweight.shape
         k = k4 * self.pack_factor
-        # Each int32 holds four consecutive K-axis code bytes. Viewing the
-        # words as bytes and moving the byte axis ahead of N produces the
-        # contiguous (K, N) code matrix without the two int32-sized broadcast
-        # temporaries that previously cost 8 bytes per weight.
-        codes = (
-            qweight.contiguous()
-            .view(torch.uint8)
-            .view(k4, n, self.pack_factor)
-            .permute(0, 2, 1)
-            .reshape(k, n)
-        )
-
         scales = self.scales.data.reshape(self._num_groups, self.out_features).contiguous()
         if self._hip:
+            # The RDNA4 WMMA repack takes an unpacked (K, N) byte plane.
+            codes = (
+                qweight.contiguous()
+                .view(torch.uint8)
+                .view(k4, n, self.pack_factor)
+                .permute(0, 2, 1)
+                .reshape(k, n)
+            )
             with torch.cuda.device(qweight.device):
                 if not prewarm_allspark_hip_extension():
                     raise RuntimeError("AllSpark HIP extension failed to build")
@@ -304,8 +305,10 @@ class AllSparkLinear(GPTQQuantLinear):
         else:
             if not prewarm_allspark_extension():
                 raise RuntimeError("AllSpark extension failed to build")
-            packed, packed_scales, _ = allspark_repack(
-                codes.contiguous(), scales, self.out_features, self.in_features,
+            # Read the checkpoint's packed int32 words directly: no full (K, N)
+            # byte plane is materialized for the CUDA repack.
+            packed, packed_scales, _ = allspark_repack_gptq_packed(
+                qweight, scales, self.out_features, self.in_features,
                 group_size=self.requested_group_size,
             )
         self.register_buffer("qweight_packed", packed, persistent=False)

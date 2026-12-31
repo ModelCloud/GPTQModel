@@ -8,6 +8,8 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from gptqmodel_torch.feature_norm import masked_group_norm
+
 
 @dataclass
 class CohereAsrV2AlignmentLogits:
@@ -22,13 +24,7 @@ class MaskedGroupNorm(nn.Module):
         self.bias = nn.Parameter(torch.zeros(width))
 
     def forward(self, x, mask):
-        stats = x.float().masked_fill(~mask, 0)
-        count = mask.sum(-1, keepdim=True).clamp_min(1) * x.shape[1]
-        mean = stats.sum((1, 2), keepdim=True) / count
-        centered = (stats - mean).masked_fill(~mask, 0)
-        var = centered.square().sum((1, 2), keepdim=True) / count
-        y = (centered * torch.rsqrt(var + 1e-5)).to(x.dtype)
-        return (y * self.weight[None, :, None] + self.bias[None, :, None]).masked_fill(~mask, 0)
+        return masked_group_norm(x, mask, self.weight, self.bias)
 
 
 class BoundaryBlock(nn.Module):

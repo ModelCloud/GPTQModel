@@ -23,7 +23,7 @@ from pathlib import Path
 import pytest
 import torch
 
-from gptqmodel import CalibrationConfig, GPTQModel, QuantizeEmbed
+from gptqmodel import CalibrationConfig, GPTQModel, PlacementConfig, QuantizeEmbed
 from gptqmodel.quantization.config import QuantizeConfig
 from gptqmodel.weight_loader import (
     CpuOffload,
@@ -84,7 +84,7 @@ def quantized_checkpoint() -> str:
 
     source = _tiny_llama_dir()
     output = str(Path(tempfile.mkdtemp(prefix="requant_offload_6348_q_")) / "quantized")
-    model = GPTQModel.load(source, quant=QuantizeConfig(bits=4, group_size=32), device="cpu")
+    model = GPTQModel.load(source, quant=QuantizeConfig(bits=4, group_size=32), placement=PlacementConfig(device="cpu"))
     model.quantize(CalibrationConfig(dataset=_calibration_texts(), batch_size=2))
     model.save(output)
     return output
@@ -101,14 +101,14 @@ def tied_quantized_checkpoint() -> str:
 
     source = _tiny_llama_dir(tie_word_embeddings=True)
     output = str(Path(tempfile.mkdtemp(prefix="requant_offload_6348_tied_q_")) / "quantized")
-    model = GPTQModel.load(source, quant=QuantizeConfig(bits=4, group_size=32), device="cpu")
+    model = GPTQModel.load(source, quant=QuantizeConfig(bits=4, group_size=32), placement=PlacementConfig(device="cpu"))
     model.quantize(CalibrationConfig(dataset=_calibration_texts(), batch_size=2))
     model.save(output)
     return output
 
 
 def _load(checkpoint: str):
-    return GPTQModel.load(checkpoint, device="cpu")
+    return GPTQModel.load(checkpoint, placement=PlacementConfig(device="cpu"))
 
 
 def _head_name(model) -> str:
@@ -279,7 +279,7 @@ def test_tied_untie_moves_the_offload_hook(tied_quantized_checkpoint):
 
     from gptqmodel.utils.model import untie_word_embeddings
 
-    model = GPTQModel.load(tied_quantized_checkpoint, device="cuda:0")
+    model = GPTQModel.load(tied_quantized_checkpoint, placement=PlacementConfig(device="cuda:0"))
     assert model.model.config.tie_word_embeddings
     input_name = model.get_input_embeddings_name()
     assert input_name is not None

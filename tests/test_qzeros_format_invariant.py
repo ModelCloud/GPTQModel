@@ -30,7 +30,8 @@ from tokenizers.pre_tokenizers import Whitespace
 from tokenizers.trainers import WordLevelTrainer
 from transformers import LlamaConfig, LlamaForCausalLM, PreTrainedTokenizerFast
 
-from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, HubConfig
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, HubConfig, OffloadConfig, PlacementConfig
+from gptqmodel.kernel_capabilities import KERNEL_TRAIT
 from gptqmodel.nn_modules.qlinear.torch import TorchLinear
 from gptqmodel.quantization import FORMAT, QuantizeConfig
 from gptqmodel.utils.checkpoint_state import checkpoint_serialization
@@ -101,7 +102,7 @@ def _checkpoint_state(fmt):
     config, model = _tiny_llama()
     qcfg = QuantizeConfig(
         bits=BITS, group_size=GROUP, desc_act=False, sym=True, format=fmt,
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
     )
     for name, linear in list(model.named_modules()):
         if not isinstance(linear, torch.nn.Linear) or name == "lm_head":
@@ -186,8 +187,8 @@ def _load(path):
     return GPTQModel.load(
         path,
         backend=BACKEND.GPTQ_TORCH,
-        device="cpu",
-        dtype=torch.float16,
+        placement=PlacementConfig(device="cpu"),
+        dtypes=DtypeConfig(compute=torch.float16),
         hub=HubConfig(offline=True),
     )
 
@@ -279,7 +280,7 @@ def test_optimum_v2_to_v1_export_keeps_live_qzeros(tmp_path):
         sym=True,
         desc_act=False,
         format=FORMAT.GPTQ,
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
     ).save(str(target))
     _save_tokenizer(str(target))
     reloaded = _load(str(target))
@@ -297,7 +298,7 @@ def test_load_then_save_preserves_qzeros_bytes(tmp_path, fmt, sharded):
 
     model = _load(str(source))
     module = model.model.get_submodule(QPROJ)
-    assert getattr(type(module), "REQUIRES_FORMAT_V2", False), (
+    assert (KERNEL_TRAIT.REQUIRES_FORMAT_V2 in getattr(type(module), "TRAITS", ())), (
         "the CPU Torch kernel must require the v2 runtime layout for this case to "
         "exercise the conversion"
     )
@@ -429,14 +430,14 @@ def _quantized_nll(tmp_path, fmt):
         sym=False,
         desc_act=False,
         format=fmt,
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
     )
     model = GPTQModel.load(
         str(source),
         quant=qcfg,
         backend=BACKEND.GPTQ_TORCH,
-        device="cpu",
-        dtype=torch.float16,
+        placement=PlacementConfig(device="cpu"),
+        dtypes=DtypeConfig(compute=torch.float16),
     )
     model.quantize(
         CalibrationConfig(

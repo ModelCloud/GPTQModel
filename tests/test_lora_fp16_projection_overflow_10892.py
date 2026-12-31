@@ -211,12 +211,19 @@ def test_eager_lora_prefill_preserves_row_order_and_cancellation(rows, rank):
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="Requires accelerator GEMM")
 @pytest.mark.parametrize("tile", [512, 1024, 2048])
-def test_streamed_lora_prefill_finishes_partial_tile_once(tile):
+def test_streamed_lora_prefill_finishes_partial_tile_once(tile, monkeypatch):
     rows, inputs, outputs = 2048, 128, 2112
     module = _torchlinear(1.0, "cuda", inputs=inputs, outputs=outputs)
-    from gptqmodel.nn_modules.qlinear.torch import _fused_arch_key
+    from gptqmodel.nn_modules.qlinear import _packed_cuda
+    from gptqmodel.nn_modules.qlinear import torch as backend
 
-    if _fused_arch_key(torch.device("cuda")) not in ("gfx1201", "sm_89"):
+    native = not torch.version.hip and _packed_cuda.driver is not None and torch.cuda.get_device_capability()[0] >= 8
+    if native:
+        # Exercise the Ada policy on available CUDA hardware without Triton.
+        monkeypatch.setattr(backend, "_fused_arch_key", lambda device: "sm_89")
+        monkeypatch.setattr(backend, "triton_dequant", None)
+        module._triton_dequant_enabled = False
+    elif backend._fused_arch_key(torch.device("cuda")) not in ("gfx1201", "sm_89", "sm_120"):
         pytest.skip("Requires a tuned LoRA prefill target")
     module.scales[:, -64:].mul_(0.5)
     module.post_init()
@@ -230,7 +237,7 @@ def test_streamed_lora_prefill_finishes_partial_tile_once(tile):
         lora_B=(factors / 16).expand(16, -1).contiguous(),
     )
     x = torch.full((rows, inputs), 512.0, dtype=torch.float16, device="cuda")
-    if not module._triton_dequant_enabled or not module._can_use_triton_dequant():
+    if not native and not (module._triton_dequant_enabled and module._can_use_triton_dequant()):
         pytest.skip("Requires Triton dequantization")
     with torch.inference_mode(), torch.autocast("cuda", dtype=torch.float16):
         assert module._should_use_streaming(x)
@@ -312,11 +319,21 @@ def test_lora_prefill_preserves_wide_first_projection_weights():
 
 
 @pytest.mark.parametrize("transposed", [False, True])
-def test_lora16_native_decode_matches_wide_reference(transposed):
+def test_lora16_native_decode_matches_wide_reference(transposed, monkeypatch):
     from gptqmodel.nn_modules.qlinear import lora_cuda
+    from gptqmodel.utils.arch import rocm_arch
 
-    if not torch.cuda.is_available() or torch.version.hip is not None or lora_cuda.driver is None:
+    if not torch.cuda.is_available():
+        pytest.skip("Requires an accelerator")
+    if torch.version.hip is not None:
+        if rocm_arch(torch.device("cuda")) != "gfx1201" or lora_cuda._hip_tools() is None:
+            pytest.skip("Requires HIPRTC on gfx1201")
+    elif lora_cuda.driver is None:
         pytest.skip("Requires CUDA Python bindings on NVIDIA")
+    monkeypatch.setattr(
+        lora_cuda, "_decode_fallback",
+        lambda *args: pytest.fail("native decode unexpectedly used the Torch fallback"),
+    )
     generator = torch.Generator(device="cuda").manual_seed(22)
     with torch.inference_mode(), torch.cuda.stream(torch.cuda.Stream()):
         x = torch.randn((1, 4096), device="cuda", dtype=torch.float16, generator=generator)
@@ -339,6 +356,7 @@ def test_lora_pitched_prefill_tiles(width, offset, portable, monkeypatch):
 
     if portable:
         monkeypatch.setattr(lora_cuda, "driver", None)
+        monkeypatch.setattr(lora_cuda, "_hip_tools", lambda: None)
     with torch.inference_mode(), torch.cuda.stream(torch.cuda.Stream()):
         pitch = width + 64
         projection = torch.arange(64 * 16, device="cuda").reshape(64, 16).float() % 31
@@ -350,3 +368,64 @@ def test_lora_pitched_prefill_tiles(width, offset, portable, monkeypatch):
         expected[:, cols] = (base.double() + projection.double() @ b[:, cols].double()).half()
         lora_cuda.lora16_into(base, projection, b[:, cols], out[:, cols])
         torch.testing.assert_close(out, expected, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_rank16_prefill_replays_wide_reference_across_tile_boundaries(device):
+    """Untuned devices must finish every column through the generic path."""
+    from gptqmodel.nn_modules.qlinear.torch import _fused_arch_key
+
+    rows, inputs, outputs = 2048, 128, 1088
+    module = _torchlinear(1.0, device, inputs=inputs, outputs=outputs)
+    module.scales[:, -64:].mul_(0.5)
+    module.post_init()
+    # Each projection exceeds FP16 range. Distinct input rows, tile-specific
+    # corrections and a half-scale tail distinguish dropped or reused slices.
+    x = torch.full((rows, inputs), 512., device=device, dtype=torch.float16)
+    x[:, 0] += torch.arange(rows, device=device).remainder(23)
+    factors = (torch.arange(outputs, device=device) % 7 + 1).float() / -8
+    module.adapter = Lora(
+        rank=16,
+        lora_A=torch.ones((inputs, 16), device=device, dtype=x.dtype),
+        lora_B=(factors.half() / 16).expand(16, -1).contiguous(),
+    )
+    # All base weights and A entries equal one except for the final tile.
+    # A closed form avoids sharing any packing, decoder or GEMM code.
+    base = torch.ones(outputs, device=device, dtype=torch.float64)
+    base[-64:] = 0.5
+    expected = (x.double().sum(-1, keepdim=True) * (base + factors.double())).half()
+    with torch.inference_mode():
+        for tile in (512, 511):
+            module.enable_streaming(True, tile_cols=tile)
+            streaming = module._should_use_streaming(x)
+            assert streaming == x.is_cuda
+            if tile == 511 or not x.is_cuda or _fused_arch_key(x.device) not in (
+                "sm_89", "sm_120", "gfx1201",
+            ):
+                assert module._lora_prefill_tile(x, streaming) == 0
+            actual = module(x.view(2, rows // 2, inputs))
+            torch.testing.assert_close(actual, expected.view(2, rows // 2, outputs), rtol=0, atol=0)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="Requires an accelerator")
+def test_lora16_prefill_uses_native_backend(monkeypatch):
+    from gptqmodel.nn_modules.qlinear import lora_cuda
+    from gptqmodel.utils.arch import rocm_arch
+
+    if torch.version.hip is not None:
+        if rocm_arch(torch.device("cuda")) != "gfx1201" or lora_cuda._hip_tools() is None:
+            pytest.skip("Requires HIPRTC on gfx1201")
+    elif lora_cuda.driver is None:
+        pytest.skip("Requires CUDA Python bindings on NVIDIA")
+    monkeypatch.setattr(
+        lora_cuda, "_lora16_into_torch",
+        lambda *args: pytest.fail("native prefill unexpectedly used the Torch fallback"),
+    )
+    with torch.inference_mode(), torch.cuda.stream(torch.cuda.Stream()):
+        projection = torch.arange(64 * 16, device="cuda").reshape(64, 16).float() % 31
+        b = (torch.arange(16 * 128, device="cuda").reshape(16, 128) % 17).half() / 8
+        base = torch.full((64, 64), -127., device="cuda")
+        out = torch.empty((64, 128), device="cuda", dtype=torch.float16)
+        lora_cuda.lora16_into(base, projection, b[:, :64], out[:, :64])
+        expected = (base.double() + projection.double() @ b[:, :64].double()).half()
+        torch.testing.assert_close(out[:, :64], expected, rtol=0, atol=0)

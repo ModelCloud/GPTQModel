@@ -5,6 +5,7 @@ import contextlib
 
 import torch
 
+from ...utils.arch import rocm_arch
 from ...utils.rocm import IS_ROCM
 from ...utils.torch import dynamo_is_compiling
 
@@ -366,6 +367,24 @@ def _reshape_reduced_owned(
     if tracked and not torch.is_grad_enabled():
         return out.clone()
     return out
+
+
+def rocm_wide_prefill_input(x: torch.Tensor, weight: torch.Tensor) -> torch.Tensor:
+    """Use the measured activation layout for a half-input, FP32-output GEMM."""
+    # For these prefill shapes the row-major pair selects a slower ROCm
+    # wide-output GEMM. The adapter still receives the original activation.
+    if (
+        IS_ROCM
+        and x.is_cuda
+        and x.shape[0] in (512, 2048)
+        and weight.shape == (4096, 4096)
+        and x.is_contiguous()
+        and weight.is_contiguous()
+        and not torch.is_grad_enabled()
+        and rocm_arch(x.device) == "gfx1201"
+    ):
+        return x.t().contiguous().t()
+    return x
 
 
 def matmul_fp32_reduce(

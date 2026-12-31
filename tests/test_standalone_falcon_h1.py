@@ -6,6 +6,7 @@ import pytest
 import torch
 from safetensors.torch import load_file
 
+from gptqmodel_torch import KVCacheConfig, RadixConfig
 from tests.test_standalone_llama import _worker, convert_sharded
 
 
@@ -25,7 +26,7 @@ def save_hybrid_tokenizer(dst):
 
 @pytest.fixture(scope="module", params=["ungated_norm", "norm_first", "gate_first", "gate_first_gptq"])
 def packed(request, tmp_path_factory):
-    from gptqmodel import ShardConfig
+    from gptqmodel import SaveConfig, ShardConfig
     from gptqmodel.models.ports.native.falcon_h1.configuration_falcon_h1 import FalconH1Config
     from gptqmodel.models.ports.native.falcon_h1.modeling_falcon_h1 import FalconH1ForCausalLM
 
@@ -61,7 +62,7 @@ def packed(request, tmp_path_factory):
         time_step_limit=(0.05, 0.2),
     )
     torch.manual_seed(123)
-    FalconH1ForCausalLM(cfg).half().save(root / "dense", shard=ShardConfig(layout="flat", max_shard_size="32KB"))
+    FalconH1ForCausalLM(cfg).half().save(root / "dense", config=SaveConfig(shard=ShardConfig(layout="flat", max_shard_size="32KB")))
     save_hybrid_tokenizer(dst=root / "dense")
     mode = "convert_gptq_v2" if request.param.endswith("_gptq") else "convert"
     return convert_sharded(root / "dense", root / "packed", mode)
@@ -106,7 +107,7 @@ def padding_probe(model, device, *, absolute_positions=False, recurrent_only=Fal
 def compare_request_state(model, device, *, atol=1e-3, rtol=3e-3, reference_chunk_size=None):
     from gptqmodel_torch.dispatch import _BatchCache
 
-    dispatch = model.continuous_dispatch(page_size=2)
+    dispatch = model.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=2, attn="gather", radix=RadixConfig()))
     dispatch.submit("first", [8, 17, 6, 9], max_new_tokens=4)
     inspected = set()
     for i in range(15):

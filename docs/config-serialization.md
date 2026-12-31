@@ -6,9 +6,10 @@ Each constructor supplies its method and default checkpoint format.
 
 | Quantization family | Public configuration classes |
 | --- | --- |
-| GPTQ and related solvers | `GPTQConfig`, `ADMMQConfig`, `OstQuantConfig`, `QQQConfig`, `TWLAConfig` |
+| GPTQ and related solvers | `GPTQConfig`, `ADMMQConfig`, `OstQuantConfig`, `QQQConfig`, `TWLAConfig`, `SlimLLMConfig` |
 | AWQ and rotation-based methods | `AWQConfig`, `ParoConfig` |
 | Vector and trellis formats | `VPTQConfig`, `TetraConfig`, `LLVQConfig`, `FITQConfig`, `CPTCConfig`, `EXL3Config`, `CDQuantConfig`, `RPTQConfig`, `KronQConfig`, `SqueezeLLMConfig`, `OWQConfig`, `ReCastConfig`, `GPTVQConfig` |
+| Two-level affine and sparse formats | `SpQRConfig` |
 | Floating-point and block formats | `MacaqConfig`, `NVFP4Config`, `NF12Config`, `TTBlockfloatConfig`, `FP8Config` |
 | Other weight formats and encoders | `RTNConfig`, `SINQConfig`, `GGUFConfig`, `BitsAndBytesConfig` |
 
@@ -78,7 +79,7 @@ flowchart TD
 | base classes | `None`, coerced to `GPTQ` | `()` | `None` |
 | GPTQ, RTN | `GPTQ` | `()` | `None` (RTN: `_normalize_rtn_kwargs`) |
 | ADMMQ, AWQ, CPTC | own method | `()` | `None` |
-| Paro, QQQ, VPTQ, NF12, TT block-float, EXL3, CDQuant, RPTQ, KronQ, SqueezeLLM, OWQ, ReCast, GPTVQ | own method | `<X>_EXPORT_FORMATS` | `None` |
+| Paro, QQQ, VPTQ, NF12, TT block-float, EXL3, CDQuant, RPTQ, KronQ, SqueezeLLM, OWQ, ReCast, GPTVQ, SpQR, SliM-LLM | own method | `<X>_EXPORT_FORMATS` | `None` |
 | MACaQ | `MACAQ` | `MACAQ_EXPORT_FORMATS` | `None` |
 | FP8, BitsAndBytes, GGUF | own method | `()` | `_normalize_{fp8,bitsandbytes,gguf}_kwargs` |
 
@@ -133,7 +134,7 @@ flowchart TD
     class X fail
 ```
 
-VPTQ, MACaQ, FP8, BnB, EXL3, CDQuant, RPTQ, KronQ, SqueezeLLM, OWQ, ReCast and GPTVQ declare `_OUTPUT_FIELDS`; Paro, ADMM-Q,
+VPTQ, MACaQ, FP8, BnB, EXL3, CDQuant, RPTQ, KronQ, SqueezeLLM, OWQ, ReCast, GPTVQ, SpQR and SliM-LLM declare `_OUTPUT_FIELDS`; Paro, ADMM-Q,
 VQRound and TSGO declare `_META_FIELDS`; EXL3 and GGUF declare `_STRIP_META_KEYS`
 (`_EXECUTION_ONLY_META_KEYS`, plus `fallback` for GGUF).
 
@@ -142,6 +143,25 @@ includes `_PARO_OPT_FIELDS`, `_ADMMQ_SOLVER_FIELDS`, `_VQROUND_META_KEYS`, and
 `_TSGO_META_KEYS`. A name added to any of these tuples is therefore written to
 `meta` and lifted back by both
 `from_quant_config` and `QuantizeConfig(**config.to_dict())`.
+
+## SpQR serialization
+
+`SpQRConfig` is selected by `method="spqr"` or `format="spqr"`. Its
+`_OUTPUT_FIELDS` are `row_group_size`, `outlier_relative_threshold`,
+`simplified_outliers`, and `layout_version`; the shared payload
+also writes `bits`, `group_size`, `desc_act`, and `sym`. Construction rejects
+other bit widths, `group_size != 16`, `row_group_size != 16`,
+`desc_act=True`, `sym=True`, a non-`spqr-v1` `layout_version`, and shared
+options SpQR does not run. Dynamic overrides may only set `bits=3`. An infinite
+`outlier_relative_threshold` is stored as the JSON-safe string `"inf"` and
+restores as `inf`.
+
+Saved checkpoints record `spqr_bits`, `spqr_group_size`,
+`spqr_row_group_size`, `spqr_outlier_relative_threshold`,
+`spqr_simplified_outliers`, and `layout_version` in safetensors metadata, and
+`method`, `format`, and `layout_version` in the quantization config. Both
+`from_quant_config` and `QuantizeConfig(**config.to_dict())` round-trip the
+config.
 
 ## EXL3 normalisation
 

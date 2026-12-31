@@ -15,9 +15,11 @@ import torch
 import torch.nn.functional as F
 from torch import nn
 
+from gptqmodel_torch.feature_norm import delta_rms_norm
 from gptqmodel_torch.mla import deepseek_v3_topk
 from gptqmodel_torch.model_nodes import describe_text_model, inherit_module_node
-from gptqmodel_torch.nn import apply_rotary_prefix
+from gptqmodel_torch.nn import apply_rotary_prefix, rms_norm
+from gptqmodel_torch.norm import offset_rms
 
 from ..gigachat_delta import GigaChatGatedDeltaNet
 from ..model_entry import TypedModelBase
@@ -90,12 +92,7 @@ class GigaChat35RMSNorm(nn.Module):
         self.variance_epsilon = eps
 
     def forward(self, hidden_states: torch.Tensor) -> torch.Tensor:
-        dtype = hidden_states.dtype
-        values = hidden_states.to(torch.float32)
-        values = values * torch.rsqrt(
-            values.pow(2).mean(-1, keepdim=True) + self.variance_epsilon
-        )
-        return self.weight * values.to(dtype)
+        return self.weight * rms_norm(hidden_states, self.variance_epsilon)
 
 
 class GigaChat35ZeroCenteredRMSNorm(nn.Module):
@@ -105,13 +102,7 @@ class GigaChat35ZeroCenteredRMSNorm(nn.Module):
         self.eps = eps
 
     def forward(self, hidden_states: torch.Tensor) -> torch.Tensor:
-        values = hidden_states.to(torch.float32)
-        normalized = values * torch.rsqrt(
-            values.pow(2).mean(-1, keepdim=True) + self.eps
-        )
-        return (normalized * (1.0 + self.weight.to(torch.float32))).to(
-            hidden_states.dtype
-        )
+        return offset_rms(hidden_states, self.weight, self.eps)
 
 
 class _GatedNormProjection(nn.Linear):
@@ -156,16 +147,10 @@ class GigaChat35ZeroCenteredGatedNorm(GigaChat35ZeroCenteredRMSNorm):
         self.gate_down_projection = _GatedNormProjection(16, hidden_size, bias=False)
 
     def forward(self, hidden_states: torch.Tensor) -> torch.Tensor:
-        dtype = hidden_states.dtype
-        values = hidden_states.to(torch.float32)
-        normalized = values * torch.rsqrt(
-            values.pow(2).mean(-1, keepdim=True) + self.eps
-        )
-        scaled = normalized * (1.0 + self.weight.to(torch.float32))
-        up = self.gate_up_projection(scaled)
-        gate = self.gate_down_projection(F.silu(up))
+        scaled = offset_rms(hidden_states.float(), self.weight, self.eps)
+        gate = self.gate_down_projection(F.silu(self.gate_up_projection(scaled)))
         output = scaled * self.layernorm_gating_weight * torch.sigmoid(gate)
-        return output.to(dtype)
+        return output.to(hidden_states.dtype)
 
 
 def _build_norm(
@@ -217,22 +202,10 @@ class GigaChat35GatedDeltaRMSNorm(nn.Module):
     def forward(
         self, hidden_states: torch.Tensor, gate: torch.Tensor | None = None
     ) -> torch.Tensor:
-        dtype = hidden_states.dtype
-        values = hidden_states.to(torch.float32)
-        values = values * torch.rsqrt(
-            values.pow(2).mean(-1, keepdim=True) + self.variance_epsilon
+        return delta_rms_norm(
+            hidden_states, gate, self.weight, self.variance_epsilon,
+            zero_centered=self.zero_centered, activation=self.activation,
         )
-        weight = self.weight.to(torch.float32)
-        if self.zero_centered:
-            weight = 1.0 + weight
-        values = values * weight
-        if gate is not None:
-            gate_values = gate.to(torch.float32)
-            if self.activation == "silu":
-                values = values * F.silu(gate_values)
-            else:
-                values = values * torch.sigmoid(gate_values)
-        return values.to(dtype)
 
 
 class GigaChat35RotaryEmbedding(RotaryEmbedding):
@@ -343,7 +316,7 @@ class GigaChat35Attn(nn.Module):
         self.qk_nope_head_dim = config.qk_nope_head_dim
         self.qk_rope_head_dim = config.qk_rope_head_dim
         self.kv_lora_rank = config.kv_lora_rank
-        self.v_head_dim = config.v_head_dim
+        self.value_head_dim = config.v_head_dim
         self.attn_heads = config.num_attention_heads
         self.rope_interleave = config.rope_interleave
         self.gated_attention = config.gated_attention
@@ -386,11 +359,11 @@ class GigaChat35Attn(nn.Module):
         self.kv_a_layernorm = _build_norm(config, config.kv_lora_rank)
         self.kv_b_proj = nn.Linear(
             config.kv_lora_rank,
-            config.num_attention_heads * (self.qk_nope_head_dim + self.v_head_dim),
+            config.num_attention_heads * (self.qk_nope_head_dim + self.value_head_dim),
             bias=False,
         )
         self.out = nn.Linear(
-            config.num_attention_heads * self.v_head_dim,
+            config.num_attention_heads * self.value_head_dim,
             config.hidden_size,
             bias=config.attention_bias,
         )
@@ -400,7 +373,7 @@ class GigaChat35Attn(nn.Module):
         if self.gated_attention:
             self.gate = nn.Linear(
                 config.hidden_size,
-                config.num_attention_heads * self.v_head_dim,
+                config.num_attention_heads * self.value_head_dim,
                 bias=False,
             )
 
@@ -440,10 +413,10 @@ class GigaChat35Attn(nn.Module):
             batch_size,
             seq_len,
             self.attn_heads,
-            self.qk_nope_head_dim + self.v_head_dim,
+            self.qk_nope_head_dim + self.value_head_dim,
         ).transpose(1, 2)
         k_pass, value_states = expanded.split(
-            [self.qk_nope_head_dim, self.v_head_dim], dim=-1
+            [self.qk_nope_head_dim, self.value_head_dim], dim=-1
         )
         k_rot = k_rot.view(
             batch_size, seq_len, 1, self.qk_rope_head_dim

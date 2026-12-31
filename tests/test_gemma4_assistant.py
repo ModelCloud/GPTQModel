@@ -3,6 +3,7 @@
 import pytest
 import torch
 
+from gptqmodel import OffloadConfig
 from gptqmodel.models.auto import MODEL_MAP
 from gptqmodel.models.ports.gemma4_assistant.modeling import (
     Gemma4AssistantConfig,
@@ -78,7 +79,7 @@ def test_native_gemma_assisted_generation():
 
 @pytest.mark.parametrize("kind", ["gptq", "awq"])
 def test_assistant_quantization_roundtrip(tmp_path, kind):
-    from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, GPTQConfig, GPTQModel
+    from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, DtypeConfig, GPTQConfig, GPTQModel, PlacementConfig
     from tests.tiny_tokenizer import write_tiny_tokenizer
 
     if kind == "gptq":
@@ -96,8 +97,8 @@ def test_assistant_quantization_roundtrip(tmp_path, kind):
     model = cls(config).eval()
     model.save(tmp_path)
     write_tiny_tokenizer(tmp_path, vocab_size=64)
-    quant_config = quant(bits=4, group_size=16, device="cpu", offload_to_disk=False)
-    wrapper = GPTQModel.load(str(tmp_path), quant=quant_config, backend=BACKEND.TORCH, dtype=torch.bfloat16)
+    quant_config = quant(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=False))
+    wrapper = GPTQModel.load(str(tmp_path), quant=quant_config, backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.bfloat16))
     dtype = torch.bfloat16
     shared = {k: tuple(torch.randn(1, 2, 20, 8, dtype=dtype) for _ in range(2))
               for k in config.text_config.layer_types}
@@ -106,7 +107,7 @@ def test_assistant_quantization_roundtrip(tmp_path, kind):
     wrapper.quantize(CalibrationConfig(dataset=[row], batch_size=1, min_length=0), backend=BACKEND.TORCH)
     output = tmp_path / "packed"
     wrapper.save(str(output))
-    loaded = GPTQModel.load(str(output), backend=BACKEND.TORCH, device="cpu", dtype=dtype)
+    loaded = GPTQModel.load(str(output), backend=BACKEND.TORCH, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=dtype))
     assert all(sum(hasattr(mod, "qweight") for mod in layer.modules()) == 5 for layer in loaded.model.model.layers)
     assert loaded.model.generation_config.num_assistant_tokens == 6
     assert torch.isfinite(loaded.model(**row).logits).all()

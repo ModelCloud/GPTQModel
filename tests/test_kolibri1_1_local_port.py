@@ -5,6 +5,7 @@ import torch
 from transformers import Kolibri1_1Config as ReferenceConfig
 from transformers import Kolibri1_1ForCausalLM as ReferenceModel
 
+from gptqmodel import OffloadConfig
 from gptqmodel.models.definitions.kolibri1_1 import Kolibri1_1QModel
 from gptqmodel.models.ports.kolibri1_1 import Kolibri1_1Config
 
@@ -80,7 +81,7 @@ def test_public_quantization_replays_producer_and_pool(tmp_path, offload):
     from tokenizers import Tokenizer, models
     from transformers import PreTrainedTokenizerFast
 
-    from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
+    from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, PlacementConfig
     from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
     from gptqmodel.quantization.config import AWQConfig
 
@@ -92,13 +93,12 @@ def test_public_quantization_replays_producer_and_pool(tmp_path, offload):
     tok = Tokenizer(models.WordLevel(vocab, unk_token="<pad>"))
     PreTrainedTokenizerFast(tokenizer_object=tok, pad_token="<pad>").save_pretrained(source)
     quant = AWQConfig(
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
         group_size=16,
         fallback=None,
-        offload_to_disk=offload,
-        offload_to_disk_path=str(tmp_path / "offload"),
+        offload=OffloadConfig(enabled=offload, path=str(tmp_path / 'offload')),
     )
-    loaded = GPTQModel.load(str(source), quant=quant, backend=BACKEND.TORCH, dtype=torch.float16)
+    loaded = GPTQModel.load(str(source), quant=quant, backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16))
     ids = torch.tensor([[2, 3, 4, 5, 6, 7]])
     loaded.quantize(
         CalibrationConfig(
@@ -129,7 +129,7 @@ def test_public_quantization_replays_producer_and_pool(tmp_path, offload):
     assert packed_names == expected_names
     expected = loaded.model(ids).logits
     loaded.save(str(tmp_path / "packed"))
-    reloaded = GPTQModel.load(str(tmp_path / "packed"), backend=BACKEND.AWQ_TORCH, device="cpu", dtype=torch.float16)
+    reloaded = GPTQModel.load(str(tmp_path / "packed"), backend=BACKEND.AWQ_TORCH, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float16))
     torch.testing.assert_close(reloaded.model(ids).logits, expected, rtol=0, atol=0)
 
 

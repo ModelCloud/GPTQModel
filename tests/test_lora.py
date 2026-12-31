@@ -23,7 +23,7 @@ os.environ["CUDA_DEVICE_ORDER"] = "PCI_BUS_ID"
 from models.model_test import ModelTest  # noqa: E402
 from parameterized import parameterized  # noqa: E402
 
-from gptqmodel import BACKEND, GPTQModel, RemoteAdapter  # noqa: E402
+from gptqmodel import BACKEND, GPTQModel, PlacementConfig, RemoteAdapter  # noqa: E402
 from gptqmodel.adapter.adapter import Lora  # noqa: E402
 from tests.accelerator_gates import requires_nvidia_cuda  # noqa: E402
 
@@ -47,7 +47,6 @@ class Test(ModelTest):
         # BACKEND.EXLLAMA_V2V,
         #BACKEND.TORCH,
         # BACKEND.CUDA,
-        # BACKEND.TRITON,
         # BACKEND.EXLLAMA_V2,
         BACKEND.MARLIN,
         # # (BACKEND.TORCH_FUSED), <-- not tested yet
@@ -60,7 +59,7 @@ class Test(ModelTest):
             self.NATIVE_MODEL_ID,
             adapter=self.adapter,
             backend=backend,
-            placement="accel",
+            placement=PlacementConfig(plan="accel"),
         )
 
         # print(model)
@@ -88,7 +87,7 @@ class Test(ModelTest):
                 sha256="2d55a486c4044f260926bbb83d8a7720d33e5a16506474c32fb81943a9095bde",
             ),
             backend=backend,
-            placement="accel",
+            placement=PlacementConfig(plan="accel"),
         )
 
         result = self.generate_stable_with_limit(

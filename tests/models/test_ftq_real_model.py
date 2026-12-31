@@ -9,7 +9,7 @@ import pytest
 import torch
 from datashoal import SafeTensors
 
-from gptqmodel import FTQConfig, GPTQModel
+from gptqmodel import DtypeConfig, FTQConfig, GPTQModel, OffloadConfig, PlacementConfig
 from gptqmodel.nn_modules.qlinear.ftq import FTQModelLinear
 from gptqmodel.quantization.ftq import _canonical_fine_delta, _rate_layout
 from gptqmodel.weight_loader import safe_open
@@ -50,8 +50,8 @@ def tiny_ftq_checkpoint(tmp_path_factory):
     )
     Qwen2ForCausalLM(config).save(source)
     write_tiny_tokenizer(source, vocab_size=config.vocab_size)
-    qcfg = FTQConfig(bits=3.125, device="cpu", offload_to_disk=False)
-    wrapper = GPTQModel.load(str(source), quant=qcfg, dtype=torch.float32)
+    qcfg = FTQConfig(bits=3.125, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=False))
+    wrapper = GPTQModel.load(str(source), quant=qcfg, dtypes=DtypeConfig(compute=torch.float32))
     wrapper.quantize()
     saved = root / "quantized"
     wrapper.save(str(saved))
@@ -93,7 +93,7 @@ def test_ftq_load_rejects_invalid_row_scales(tmp_path, tiny_ftq_checkpoint, scal
     _rewrite_ftq_scale(tiny_ftq_checkpoint, target, scale, sharded=sharded)
 
     with pytest.raises(ValueError, match="FTQ scales must be finite and nonnegative"):
-        GPTQModel.load(str(target), device="cpu", dtype=torch.float32)
+        GPTQModel.load(str(target), placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float32))
 
 
 @pytest.mark.parametrize("sharded", [False, True])
@@ -102,7 +102,7 @@ def test_ftq_load_accepts_finite_nonnegative_row_scales(tmp_path, tiny_ftq_check
     target = tmp_path / "valid"
     _rewrite_ftq_scale(tiny_ftq_checkpoint, target, scale, sharded=sharded)
 
-    reloaded = GPTQModel.load(str(target), device="cpu", dtype=torch.float32)
+    reloaded = GPTQModel.load(str(target), placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float32))
     module = reloaded.model.model.layers[0].self_attn.q
     assert isinstance(module, FTQModelLinear)
     assert module.ftq_scales.dtype == torch.int32
@@ -134,8 +134,8 @@ def test_ftq_tiny_model_looper(tmp_path):
         dense.model.layers[0].self_attn.q.bias.copy_(expected_bias)
     dense.save(source)
     write_tiny_tokenizer(source, vocab_size=config.vocab_size)
-    qcfg = FTQConfig(bits=3.125, device="cpu", offload_to_disk=False, dynamic={"+:.*self_attn\\.q$": {"bits": 4.25}})
-    wrapper = GPTQModel.load(str(source), quant=qcfg, dtype=torch.float32)
+    qcfg = FTQConfig(bits=3.125, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=False), dynamic={"+:.*self_attn\\.q$": {"bits": 4.25}})
+    wrapper = GPTQModel.load(str(source), quant=qcfg, dtypes=DtypeConfig(compute=torch.float32))
     wrapper.quantize()
     modules = _projections(wrapper)
     assert len(modules) == 7
@@ -152,7 +152,7 @@ def test_ftq_tiny_model_looper(tmp_path):
 
     descriptor = json.loads((saved / "config.json").read_text())["quantization_config"]
     assert descriptor["quant_method"] == descriptor["checkpoint_format"] == "ftq"
-    reloaded = GPTQModel.load(str(saved), device="cpu", dtype=torch.float32)
+    reloaded = GPTQModel.load(str(saved), placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float32))
     assert isinstance(reloaded.quantize_config, FTQConfig)
     assert reloaded.quantize_config.fine_delta_mode == "canonical"
     assert set(_projections(reloaded)) == set(modules)
@@ -183,8 +183,8 @@ def test_ftq_legacy_model_checkpoint_uses_legacy_fine_step(tmp_path):
     Qwen2ForCausalLM(config).save(source)
     write_tiny_tokenizer(source, vocab_size=config.vocab_size)
 
-    qcfg = FTQConfig(bits=8, device="cpu", offload_to_disk=False, fine_delta_mode="legacy")
-    wrapper = GPTQModel.load(str(source), quant=qcfg, dtype=torch.float32)
+    qcfg = FTQConfig(bits=8, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=False), fine_delta_mode="legacy")
+    wrapper = GPTQModel.load(str(source), quant=qcfg, dtypes=DtypeConfig(compute=torch.float32))
     wrapper.quantize()
     ids = torch.tensor([[1, 5, 9, 8, 3, 7]])
     expected = _logits(wrapper, ids)
@@ -200,7 +200,7 @@ def test_ftq_legacy_model_checkpoint_uses_legacy_fine_step(tmp_path):
     model_config["quantization_config"].pop("fine_delta_mode")
     config_path.write_text(json.dumps(model_config))
 
-    reloaded = GPTQModel.load(str(saved), device="cpu", dtype=torch.float32)
+    reloaded = GPTQModel.load(str(saved), placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float32))
     assert reloaded.quantize_config.fine_delta_mode == "legacy"
     modules = _projections(reloaded)
     assert modules
@@ -223,8 +223,8 @@ def test_ftq_llama32_1b_gb10(tmp_path):
     except LocalEntryNotFoundError:
         pytest.skip("unsloth/Llama-3.2-1B checkpoint is not cached locally")
 
-    qcfg = FTQConfig(bits=4, device="cuda:0", offload_to_disk=False)
-    wrapper = GPTQModel.load(source, quant=qcfg, dtype=torch.bfloat16)
+    qcfg = FTQConfig(bits=4, placement=PlacementConfig(device="cuda:0"), offload=OffloadConfig(enabled=False))
+    wrapper = GPTQModel.load(source, quant=qcfg, dtypes=DtypeConfig(compute=torch.bfloat16))
     wrapper.quantize()
     modules = _projections(wrapper)
     assert len(modules) == 112
@@ -233,7 +233,7 @@ def test_ftq_llama32_1b_gb10(tmp_path):
 
     saved = tmp_path / "llama32-1b-ftq"
     wrapper.save(str(saved))
-    reloaded = GPTQModel.load(str(saved), device="cuda:0", dtype=torch.bfloat16)
+    reloaded = GPTQModel.load(str(saved), placement=PlacementConfig(device="cuda:0"), dtypes=DtypeConfig(compute=torch.bfloat16))
     assert isinstance(reloaded.quantize_config, FTQConfig)
     restored_modules = _projections(reloaded)
     assert set(restored_modules) == set(modules)

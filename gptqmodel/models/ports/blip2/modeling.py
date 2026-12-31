@@ -28,6 +28,7 @@ from .configuration import Blip2Config, Blip2QFormerConfig, Blip2VisionConfig
 
 class Blip2VisionModel(BlipVisionModel):
     config_class = Blip2VisionConfig
+    _supports_sdpa = True
 
 
 class Blip2QFormerLayer(BlipMultimodalLayer):

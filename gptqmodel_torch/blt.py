@@ -19,6 +19,7 @@ from .blt_ops import (
 )
 from .dimensions import StandaloneConfigBoundary
 from .dispatch import ContinuousDispatch
+from .kv_policy import BatchingConfig
 from .llama import _Attn, _Layer, _RMSNorm, _rotary
 from .model_config import _positive_int, _rope_config, packed_group_size
 from .nn import rotate_pairs
@@ -360,7 +361,7 @@ class StandaloneBlt(nn.Module, metaclass=StandaloneConfigBoundary):
     def generate_tokens(self, input_ids, *, max_new_tokens, eos_token_ids=()):
         if input_ids.ndim != 2 or input_ids.size(0) != 1:
             raise ValueError("BLT generate_tokens expects one byte row")
-        dispatcher = self.continuous_dispatch(max_batch_size=1)
+        dispatcher = self.continuous_dispatch(batching=BatchingConfig(max_batch_size=1))
         dispatcher.submit(0, input_ids[0].tolist(), max_new_tokens=max_new_tokens, eos_token_ids=eos_token_ids)
         tokens = []
         while True:

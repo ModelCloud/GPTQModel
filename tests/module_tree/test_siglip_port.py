@@ -1,0 +1,86 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+
+import json
+from pathlib import Path
+
+import pytest
+import torch
+
+from gptqmodel import (
+    BACKEND,
+    AWQConfig,
+    CalibrationConfig,
+    DtypeConfig,
+    EagerAttn,
+    GPTQConfig,
+    GPTQModel,
+    HubConfig,
+    PlacementConfig,
+)
+from gptqmodel.models.definitions.siglip import checkpoint_key
+from gptqmodel.models.ports.native.siglip.configuration_siglip import SiglipConfig
+from gptqmodel.models.ports.native.siglip.modeling_siglip import SiglipModel
+from gptqmodel.weight_loader import safe_open
+
+
+_FIXTURES = Path(__file__).parents[1] / "fixtures"
+
+
+def _config():
+    block = {"hidden_size": 32, "intermediate_size": 64, "num_attention_heads": 4, "num_hidden_layers": 2}
+    return {
+        "text_config": dict(**block, vocab_size=64, max_position_embeddings=8, bos_token_id=1, eos_token_id=2),
+        "vision_config": dict(**block, image_size=48, patch_size=8),
+    }
+
+
+@torch.inference_mode()
+def test_siglip_pair_scores():
+    oracle = pytest.importorskip("transformers", minversion="5.26.0")
+    reference = oracle.SiglipModel(oracle.SiglipConfig(**_config())).eval()
+    native = SiglipModel(SiglipConfig(**_config())).eval()
+    native.load_state_dict({checkpoint_key(k): v for k, v in reference.state_dict().items()}, strict=True)
+    inputs = {"pixel_values": torch.linspace(-1, 1, 3 * 48 * 48).reshape(1, 3, 48, 48),
+                  "input_ids": torch.tensor([[4, 6, 2], [7, 2, 0]]), "attention_mask": torch.tensor([[1, 1, 1], [1, 1, 0]])}
+    actual, expected = native(**inputs), reference(**inputs)
+    for name in ("image_embeds", "text_embeds", "logits_per_image", "logits_per_text"):
+        torch.testing.assert_close(actual[name], expected[name])
+
+
+@pytest.mark.parametrize("recipe", [GPTQConfig, AWQConfig])
+def test_siglip_packed_reload(tmp_path, recipe):
+    source = tmp_path / "siglip"
+    dense = SiglipModel(SiglipConfig(**_config())).eval().bfloat16()
+    state = dense.state_dict()
+    state["vision_model.head.attention.out_proj.weight"] = state.pop("vision_model.head.self_attn.out_proj.weight")
+    dense.save(source, state_dict=state)
+    (source / "spiece.model").write_bytes((_FIXTURES / "tokenizer_engines/interns1.model").read_bytes())
+    (source / "tokenizer_config.json").write_text(json.dumps({"tokenizer_class": "SiglipTokenizer", "model_max_length": 8}))
+    (source / "preprocessor_config.json").write_text(json.dumps({
+        "size": {"height": 48, "width": 48}, "image_processor_type": "SiglipImageProcessor",
+        "processor_class": "SiglipProcessor",
+    }))
+    options = {"backend": BACKEND.TORCH, "hub": HubConfig(offline=True), "attn": EagerAttn(),
+                   "dtypes": DtypeConfig(compute=torch.bfloat16)}
+    quant = recipe(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), fallback=None)
+    working = GPTQModel.load(source, quant=quant, **options)
+    images = torch.randint(0, 256, (4, 3, 39, 51), generator=torch.Generator().manual_seed(45), dtype=torch.uint8)
+    rows = [dict(working.processor(images=image, return_tensors="pt")) for image in images[:3]]
+    working.quantize(CalibrationConfig(dataset=rows, batch_size=1, min_length=1), backend=BACKEND.TORCH)
+    target = tmp_path / "packed"
+    working.save(target)
+    paths = {f"vision_model.encoder.layers.{i}.{name}" for i in range(2)
+             for name in ("self_attn.q", "self_attn.k", "self_attn.v", "self_attn.out", "mlp.up", "mlp.down")}
+    with safe_open(target / "model.safetensors", framework="pt") as tensors:
+        assert {name.removesuffix(".qweight") for name in tensors.keys() if name.endswith(".qweight")} == paths
+        for key, weight in dense.state_dict().items():
+            if key.rpartition(".")[0] not in paths:
+                torch.testing.assert_close(tensors.get_tensor(key), weight, rtol=0, atol=0)
+    packed = GPTQModel.load(target, placement=PlacementConfig(device="cpu"), **options)
+    with torch.inference_mode():
+        inputs = packed.processor(images=images[-1], text=["hello", "world"], padding="max_length", return_tensors="pt")
+        assert inputs.input_ids.shape == (2, 8)
+        logits = packed.model(**inputs).logits_per_image
+        assert logits.shape == (1, 2) and logits.isfinite().all()
+        torch.testing.assert_close(logits, working.model(**inputs).logits_per_image, atol=0, rtol=0)

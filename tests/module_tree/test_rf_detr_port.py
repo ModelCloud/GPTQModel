@@ -7,7 +7,18 @@ import pytest
 import torch
 from safetensors import safe_open
 
-from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, DtypeConfig, EagerAttn, GPTQConfig, GPTQModel, HubConfig
+from gptqmodel import (
+    BACKEND,
+    AWQConfig,
+    CalibrationConfig,
+    DtypeConfig,
+    EagerAttn,
+    GPTQConfig,
+    GPTQModel,
+    HubConfig,
+    OffloadConfig,
+    PlacementConfig,
+)
 from gptqmodel.models.ports.rf_detr.checkpoint import checkpoint_key
 from gptqmodel.models.ports.rf_detr.configuration import RfBackboneConfig, RfDetrConfig
 from gptqmodel.models.ports.rf_detr.modeling import QueryAttn, RfDetrForObjectDetection, refine
@@ -68,7 +79,7 @@ def test_windowed_encoder_reload(tmp_path, method, detector):
         "hub": HubConfig(offline=True),
         "dtypes": DtypeConfig(compute=torch.bfloat16),
     }
-    quant = method(bits=4, group_size=16, device="cpu", fallback=None, offload_to_disk=method is GPTQConfig)
+    quant = method(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), fallback=None, offload=OffloadConfig(enabled=method is GPTQConfig))
     wrapper = GPTQModel.load(src, quant=quant, **opts)
     rows = [wrapper.processor(torch.randint(256, (3, 64, 64), dtype=torch.uint8), do_resize=False) for _ in range(3)]
     wrapper.quantize(CalibrationConfig(dataset=rows, batch_size=1, min_length=1), backend=BACKEND.TORCH)
@@ -81,7 +92,7 @@ def test_windowed_encoder_reload(tmp_path, method, detector):
             for leaf in ("self_attn.q", "self_attn.k", "self_attn.v", "self_attn.out", "mlp.up", "mlp.down")
         }
         torch.testing.assert_close(f.get_tensor("refpoint_embed.weight"), dense.refpoint_embed.weight.bfloat16())
-    loaded = GPTQModel.load(dst, device="cpu", **opts)
+    loaded = GPTQModel.load(dst, placement=PlacementConfig(device="cpu"), **opts)
     with torch.inference_mode():
         x = torch.randn(2, 3, 64, 64, dtype=torch.bfloat16)
         before = wrapper(pixel_values=x)

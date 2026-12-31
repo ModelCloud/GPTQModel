@@ -7,8 +7,17 @@ import json
 import pytest
 import torch
 
-from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, GPTQConfig, GPTQModel
-from gptqmodel.models.definitions.data2vec_audio import Data2VecAudioCTCQModel
+from gptqmodel import (
+    BACKEND,
+    AWQConfig,
+    CalibrationConfig,
+    DtypeConfig,
+    GPTQConfig,
+    GPTQModel,
+    OffloadConfig,
+    PlacementConfig,
+)
+from gptqmodel.models.definitions.data2vec_audio import Data2VecAudioCTCQModel, Data2VecAudioEncoderQModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.data2vec_audio.configuration import Data2VecAudioConfig
 from gptqmodel.models.ports.data2vec_audio.modeling import Data2VecAudioForCTC
@@ -106,10 +115,10 @@ def checkpoint(tmp_path):
 
 @pytest.mark.parametrize("method", [GPTQConfig, AWQConfig])
 def test_ctc_round_trip(tmp_path, checkpoint, method):
-    quant = method(bits=4, group_size=16, device="cpu", offload_to_disk=method is GPTQConfig)
+    quant = method(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=method is GPTQConfig))
     if method is AWQConfig:
         quant.fallback = None
-    model = GPTQModel.load(tmp_path, quant=quant, dtype=torch.bfloat16, backend=BACKEND.TORCH)
+    model = GPTQModel.load(tmp_path, quant=quant, dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH)
     assert type(model) is Data2VecAudioCTCQModel
     assert model.processor.tokenizer.encode("A B") == [4, 6, 5]
     batch = model.processor(waveforms(), sampling_rate=16000)
@@ -122,7 +131,7 @@ def test_ctc_round_trip(tmp_path, checkpoint, method):
     model.quantize(CalibrationConfig(dataset=rows, batch_size=1, min_length=1), backend=BACKEND.TORCH)
     output_path = tmp_path / "packed"
     model.save(output_path)
-    packed = GPTQModel.load(output_path, dtype=torch.bfloat16, device="cpu", backend=BACKEND.TORCH)
+    packed = GPTQModel.load(output_path, dtypes=DtypeConfig(compute=torch.bfloat16), placement=PlacementConfig(device="cpu"), backend=BACKEND.TORCH)
     encoder = packed.model.data2vec_audio.encoder
     assert all(sum(hasattr(module, "qweight") for module in block.modules()) == 6 for block in encoder.layers)
     dense = checkpoint.data2vec_audio.encoder.position_embedding.state_dict()
@@ -133,3 +142,59 @@ def test_ctc_round_trip(tmp_path, checkpoint, method):
     assert output.sequences.shape == (2, 39)
     assert torch.isfinite(output.logits).all()
     assert len(packed.processor.batch_decode(output.sequences)) == 2
+
+
+@pytest.fixture
+def encoder_checkpoint(tmp_path, checkpoint):
+    # A local architecture override keeps the original task-prefixed encoder weights.
+    config_path = tmp_path / "config.json"
+    config = json.loads(config_path.read_text())
+    config["architectures"] = ["Data2VecAudioModel"]
+    config_path.write_text(json.dumps(config))
+    (tmp_path / "vocab.json").unlink()
+    (tmp_path / "tokenizer_config.json").unlink()
+    return checkpoint.data2vec_audio
+
+
+@pytest.mark.parametrize("bare", [False, True])
+@torch.no_grad()
+def test_standalone_encoder_dense(tmp_path, encoder_checkpoint, bare):
+    if bare:
+        weights = {name.replace("encoder.position_embedding.", "encoder.pos_conv_embed."): weight
+                   for name, weight in encoder_checkpoint.state_dict().items()}
+        encoder_checkpoint.save(tmp_path, state_dict=weights)
+    model = GPTQModel.load(tmp_path, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float32), backend=BACKEND.TORCH)
+    assert type(model) is Data2VecAudioEncoderQModel
+    torch.testing.assert_close(model.model.state_dict(), encoder_checkpoint.state_dict(), atol=0, rtol=0)
+    batch = model.processor(waveforms(), sampling_rate=16000)
+    actual = model(**batch)
+    expected = encoder_checkpoint(**batch)
+    torch.testing.assert_close(actual.last_hidden_state, expected.last_hidden_state)
+    torch.testing.assert_close(actual.extract_features, expected.extract_features)
+
+
+@pytest.mark.parametrize("method", [GPTQConfig, AWQConfig])
+@torch.no_grad()
+def test_standalone_encoder_round_trip(tmp_path, encoder_checkpoint, method):
+    quant = method(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=method is GPTQConfig), fallback=None)
+    options = {'dtypes': DtypeConfig(compute=torch.bfloat16), 'backend': BACKEND.TORCH}
+    model = GPTQModel.load(tmp_path, quant=quant, **options)
+    assert type(model) is Data2VecAudioEncoderQModel
+    assert not hasattr(model.model, "lm_head")
+    rows = [model.processor(signal, sampling_rate=16000) for signal in waveforms()]
+    model.quantize(CalibrationConfig(dataset=rows, batch_size=1, min_length=1), backend=BACKEND.TORCH)
+    batch = model.processor(waveforms(), sampling_rate=16000)
+    assert batch.attention_mask.sum(-1).tolist() == [161, 101]
+    expected = model(**batch)
+    output_path = tmp_path / "encoder"
+    model.save(output_path)
+    packed = GPTQModel.load(output_path, placement=PlacementConfig(device="cpu"), **options)
+    assert type(packed) is Data2VecAudioEncoderQModel
+    assert all(sum(hasattr(module, "qweight") for module in block.modules()) == 6 for block in packed.model.encoder.layers)
+    output = packed(**packed.processor(waveforms(), sampling_rate=16000))
+    assert output.last_hidden_state.shape == (2, 39, 32)
+    torch.testing.assert_close(output.last_hidden_state, expected.last_hidden_state, atol=0, rtol=0)
+    dense = encoder_checkpoint.to(torch.bfloat16)
+    features = dense.feature_projection.layernorm(dense.feature_encoder(batch.input_values.bfloat16()))
+    torch.testing.assert_close(output.extract_features, features)
+    torch.testing.assert_close(packed.model.encoder.position_embedding.state_dict(), dense.encoder.position_embedding.state_dict())

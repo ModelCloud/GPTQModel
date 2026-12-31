@@ -34,7 +34,7 @@ from pathlib import Path
 import torch
 from datashoal.hf_compat import load_dataset
 
-from gptqmodel import CalibrationConfig, GPTQModel
+from gptqmodel import CalibrationConfig, DtypeConfig, GPTQModel, OffloadConfig, PlacementConfig
 from gptqmodel.quantization.config import FORMAT, GPTQConfig, RTNConfig, SINQConfig
 from gptqmodel_torch.tokenization._framework import load_tokenizer
 
@@ -82,7 +82,7 @@ def build_config(name, args):
         "device": args.device,
         # This benchmark measures perplexity, not the disk-offload scratch
         # path; keep quantization in memory so the run does not depend on it.
-        "offload_to_disk": False,
+        "offload": OffloadConfig(enabled=False),
     }
     if name == "rtn":
         # Asymmetric affine grid: the same grid family SINQ fits on top of.
@@ -108,8 +108,8 @@ def build_config(name, args):
             gate_scope=args.gate_scope,
             codebook=codebook,
             tiling_mode="2d" if name == "sinq_2d" else args.tiling_mode,
-            device=args.device,
-            offload_to_disk=False,
+            placement=PlacementConfig(device=args.device),
+            offload=OffloadConfig(enabled=False),
             awq=name == "asinq",
             awq_samples=args.awq_samples,
             awq_grid=args.awq_grid,
@@ -132,7 +132,7 @@ def _parse_optional_float(value):
 def quantize(name, args, calibration, output_dir):
     started = time.perf_counter()
     torch.cuda.reset_peak_memory_stats(args.device)
-    model = GPTQModel.load(args.model, quant=build_config(name, args), dtype=torch.float16)
+    model = GPTQModel.load(args.model, quant=build_config(name, args), dtypes=DtypeConfig.from_compute(torch.float16))
     if name in ("gptq", "asinq"):
         model.quantize(CalibrationConfig(dataset=calibration, batch_size=args.batch_size))
     else:
@@ -164,7 +164,7 @@ def quantize(name, args, calibration, output_dir):
 
 
 def evaluate(checkpoint, args, eval_chunks):
-    model = GPTQModel.load(str(checkpoint), dtype=torch.float16, device=args.device)
+    model = GPTQModel.load(str(checkpoint), dtypes=DtypeConfig.from_compute(torch.float16), placement=PlacementConfig(device=args.device))
     score = perplexity(model.model, eval_chunks, args.device)
     del model
     gc.collect()
@@ -173,7 +173,7 @@ def evaluate(checkpoint, args, eval_chunks):
 
 
 def load_dense(model_id, device):
-    return GPTQModel.load(model_id, device=device, dtype=torch.float16).model.eval()
+    return GPTQModel.load(model_id, placement=PlacementConfig(device=device), dtypes=DtypeConfig.from_compute(torch.float16)).model.eval()
 
 
 def main():

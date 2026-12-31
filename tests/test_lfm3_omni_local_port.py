@@ -11,7 +11,7 @@ import torch
 from eager_ssm_kernels import eager_torch_ssm_kernels
 from torch.nn import functional as F
 
-from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, RemoteCodeConfig
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, PlacementConfig, RemoteCodeConfig
 from gptqmodel.models.definitions.lfm3_omni import LFM3OmniQModel
 from gptqmodel.models.ports.lfm3_omni.configuration_lfm3_omni import Lfm3OmniConfig
 from gptqmodel.models.ports.lfm3_omni.feature_extraction_lfm3_omni import Lfm3OmniFeatureExtractor
@@ -144,7 +144,7 @@ def test_public_load_owns_config_model_processor_despite_hostile_metadata(tmp_pa
     else:
         monkeypatch.setenv("GPTQ_BYPASS_SAFETY_CHECKS", bypass)
     marker = write_checkpoint(tmp_path, hostile=True)
-    wrapper = GPTQModel.load(str(tmp_path), device="cpu", dtype=torch.float32, remote=RemoteCodeConfig(model=trust, tokenizer=trust))
+    wrapper = GPTQModel.load(str(tmp_path), placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float32), remote=RemoteCodeConfig(model=trust, tokenizer=trust))
     assert type(wrapper) is LFM3OmniQModel
     assert type(wrapper.model) is Lfm3OmniForConditionalGeneration
     assert type(wrapper.model.config) is Lfm3OmniConfig
@@ -166,9 +166,9 @@ def test_public_rejects_foreign_nested_architecture_then_retries(tmp_path, compo
     target["model_type"] = "llama"
     (tmp_path / "config.json").write_text(json.dumps(values))
     with pytest.raises(ValueError, match="Expected .* component"):
-        GPTQModel.load(str(tmp_path), device="cpu", dtype=torch.float32)
+        GPTQModel.load(str(tmp_path), placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float32))
     (tmp_path / "config.json").write_text(original)
-    assert type(GPTQModel.load(str(tmp_path), device="cpu", dtype=torch.float32).model) is Lfm3OmniForConditionalGeneration
+    assert type(GPTQModel.load(str(tmp_path), placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float32)).model) is Lfm3OmniForConditionalGeneration
 
 
 def test_partial_load_initializes_missing_audio_projection_with_nested_config():
@@ -485,8 +485,8 @@ def test_public_awq_scales_and_quantizes_only_text_linears_and_reloads(tmp_path,
 
     source = tiny_model(kv_heads=kv_heads, bias=bias).half()
     write_checkpoint(tmp_path, source)
-    wrapper = GPTQModel.load(str(tmp_path), quant=AWQConfig(device="cpu", group_size=16, fallback=None),
-                            backend=BACKEND.TORCH, dtype=torch.float16)
+    wrapper = GPTQModel.load(str(tmp_path), quant=AWQConfig(placement=PlacementConfig(device="cpu"), group_size=16, fallback=None),
+                            backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16))
     # Fold sources (ffn_norm, conv-layer operator_norm) absorb AWQ scales; every
     # other norm, the attention head gate and the depthwise kernel stay exact.
     folded = ("ffn_norm", "operator_norm")
@@ -519,7 +519,7 @@ def test_public_awq_scales_and_quantizes_only_text_linears_and_reloads(tmp_path,
     saved = tmp_path / "quantized"
     wrapper.save(str(saved))
     assert list(saved.glob("*.safetensors")) and not list(saved.rglob("*.bin"))
-    reloaded = GPTQModel.load(str(saved), backend=BACKEND.TORCH, device="cpu", dtype=torch.float16)
+    reloaded = GPTQModel.load(str(saved), backend=BACKEND.TORCH, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float16))
     assert sum(isinstance(module, AwqTorchLinear) for module in reloaded.model.modules()) == 19
     with torch.inference_mode():
         torch.testing.assert_close(reloaded.model(**calibration[0], use_cache=False).logits, expected,

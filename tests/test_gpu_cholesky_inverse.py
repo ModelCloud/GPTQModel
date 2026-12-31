@@ -123,6 +123,32 @@ def test_inplace_gram_matches_fallback_bitwise(device, order):
     assert torch.equal(alias_result, expected)
 
 
+@pytest.mark.parametrize("order", [2048, 4096])
+def test_column_major_alias_uses_no_inverse_workspace(device, order):
+    """A Torch Cholesky factor is column-major; its inverse must stay in place."""
+
+    factor = _factor(device, order)
+    assert factor.stride() == (1, order) and not factor.is_contiguous()
+    expected = cholesky_inverse(factor.clone())
+
+    # Build the extension before measuring the peak.
+    warm = _factor(device, order)
+    cholesky_inverse(warm, out=warm)
+    torch.cuda.synchronize()
+
+    aliased = _factor(device, order)
+    assert cholesky_inverse_supported(aliased, out=aliased)
+    peak, result = _peak_allocated_delta(
+        lambda: cholesky_inverse(aliased, out=aliased)
+    )
+    assert result is aliased
+    assert torch.equal(result, expected)
+    assert peak <= 1024 * 1024, (
+        f"column-major alias retained {peak / 1024 / 1024:.2f} MiB "
+        "instead of reusing its factor buffer"
+    )
+
+
 @pytest.mark.parametrize("n", [16, 47, 63, 144, 176, 224, 256, 272, 288, 768, 1008, 1184, 1568, 4096], indirect=True)
 @pytest.mark.parametrize("upper", [False, True])
 def test_cholesky_inverse_matches_float64(device, n, upper):

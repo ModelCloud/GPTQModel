@@ -6,7 +6,7 @@ import json
 import pytest
 import torch
 
-from gptqmodel import ShardConfig
+from gptqmodel import SaveConfig, ShardConfig
 from tests.test_standalone_llama import _worker
 from tests.test_standalone_llama import test_standalone_logits_and_interleaved_greedy as _compare_checkpoint
 from tests.tiny_tokenizer import write_tiny_tokenizer
@@ -23,7 +23,7 @@ def legacy_checkpoint(tmp_path_factory):
                               num_attention_heads=4, num_key_value_heads=2, sliding_window=3,
                               layer_types=["sliding_attention", "full_attention"])
     torch.manual_seed(267)
-    MinistralForCausalLM(config).half().save(source, shard=ShardConfig(layout="flat", max_shard_size="32KB"))
+    MinistralForCausalLM(config).half().save(source, config=SaveConfig(shard=ShardConfig(layout="flat", max_shard_size="32KB")))
     path = source / "config.json"
     metadata = json.loads(path.read_text())
     metadata.update(model_type="mistral", architectures=["MistralForCausalLM"])

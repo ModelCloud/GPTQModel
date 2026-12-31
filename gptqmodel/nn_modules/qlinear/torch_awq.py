@@ -8,7 +8,9 @@ from typing import Optional
 
 import torch
 
+from gptqmodel.kernel_capabilities import KERNEL_FEATURE, KERNEL_TRAIT, KernelConstraints
 from gptqmodel_torch.awq import awq_affine_codes
+from gptqmodel_torch.projection_bias import ProjectionBias
 
 from ...adapter.adapter import Adapter, Lora
 from ...models._const import DEVICE, PLATFORM
@@ -21,10 +23,11 @@ from ...quantization.awq.utils.packing_utils import (
 from ...utils.backend import BACKEND
 from ...utils.logger import setup_logger
 from . import AWQuantLinear
+from ._adapter_output import adapter_base_dtype, finish_adapter
 from ._awq_decode import AwqDecodeRangeMixin
 from ._checkpoint_layout import awq_gemm_tensor_rules
 from ._compile_support import COMPILE_LEVEL
-from ._numerics import autocast_active, linear_wide_bias, matmul_fp32_reduce
+from ._numerics import autocast_active, linear_wide_bias, matmul_fp32_reduce, rocm_wide_prefill_input
 from ._runtime_cache import carry_decode_ranges, tensor_cache_key
 
 
@@ -100,49 +103,55 @@ def _awq_torch_tile_columns(
 
 
 class AwqTorchLinear(AwqDecodeRangeMixin, AWQuantLinear):
-    SUPPORTS_BACKENDS = [BACKEND.AWQ_TORCH]
-    SUPPORTS_METHODS = [METHOD.AWQ]
-    SUPPORTS_FORMATS = {FORMAT.GEMM: 10}
-    SUPPORTS_BITS = [2, 3, 4, 5, 6, 7, 8]
-    SUPPORTS_GROUP_SIZE = [-1, 16, 32, 64, 128]
-    SUPPORTS_DESC_ACT = [True, False]
-    SUPPORTS_SYM = [True, False]
-    SUPPORTS_SHARDS = True
-    SUPPORTS_TRAINING = True
     # Measured, not assumed: the reporter of #4669 saw a static-cache
     # `generate()` improve from 1.36 s to 0.76 s on Llama-3.2-1B (4090), and
     # this host's tiny Llama fixture measured parity (0.167 s dynamic vs
     # 0.155 s static steady state). The eager dequantize path is slow enough
     # that compiling it is not a pessimization, unlike the custom-op kernels.
-    SUPPORTS_COMPILE = True
     # Measured on NVIDIA GB10 (sm_121), torch 2.11.0+cu130: dynamo, aot_eager,
     # inductor and reduce-overhead all pass. Eager CUDA-graph capture used to
     # fail because dequantize_gemm built its shift table with a host-to-device
     # copy; #5094 keeps that table out of the global cache during capture, and
     # the eager forward now captures and replays on RTX 4090 (sm_89), torch
     # 2.15.0+cu132 (tests/test_awq_shift_capture_5094.py).
-    SUPPORTS_COMPILE_LEVEL = COMPILE_LEVEL.CUDAGRAPH
     # CPU, torch 2.16.0.dev20261021+cpu: eager=True, graph_breaks=0, and
     # dynamo/aot_eager/inductor all reach it. CUDA-graph capture is CUDA-only,
     # so the CPU forward's ceiling is INDUCTOR.
-    SUPPORTS_COMPILE_LEVEL_BY_DEVICE = {"cpu": COMPILE_LEVEL.INDUCTOR}
-    SUPPORTS_GRAPH_CAPTURE = True
-    SUPPORTS_AUTO_PADDING = False
-    SUPPORTS_IN_FEATURES_DIVISIBLE_BY = [1]
-    SUPPORTS_OUT_FEATURES_DIVISIBLE_BY = [8]
 
-    SUPPORTS_DEVICES = [DEVICE.CPU, DEVICE.CUDA, DEVICE.ROCM, DEVICE.XPU, DEVICE.NPU, DEVICE.MPS]
     # `post_init` only refreshes derived decode metadata; the persistent packed
     # tensors stay exactly as loaded, so the offload hook may keep them in an offload
     # map while the layer is materialized for `post_init`.
-    SUPPORTS_CPU_OFFLOAD = True
-    SUPPORTS_PLATFORM = [PLATFORM.ALL]
-    SUPPORTS_PACK_DTYPES = [torch.int32]
-    SUPPORTS_ADAPTERS = [Lora]
 
-    SUPPORTS_DTYPES = [torch.float16, torch.bfloat16]
 
-    REQUIRES_FORMAT_V2 = False
+    TRAITS = frozenset({KERNEL_TRAIT.GROUPED, KERNEL_TRAIT.PACKED_GROUPED})
+    SUPPORTS = frozenset({
+        KERNEL_FEATURE.SHARDS,
+        KERNEL_FEATURE.SHARDED_LOAD,
+        KERNEL_FEATURE.TRAINING,
+        KERNEL_FEATURE.COMPILE,
+        KERNEL_FEATURE.GRAPH_CAPTURE,
+        KERNEL_FEATURE.CPU_OFFLOAD,
+        KERNEL_FEATURE.BACKEND_SELECTION,
+        KERNEL_FEATURE.RAW_PACKING,
+    })
+    CONSTRAINTS = KernelConstraints(
+        backends=(BACKEND.AWQ_TORCH,),
+        methods=(METHOD.AWQ,),
+        formats={FORMAT.GEMM: 10},
+        bits=(2, 3, 4, 5, 6, 7, 8),
+        group_sizes=(-1, 16, 32, 64, 128),
+        desc_act=(True, False),
+        sym=(True, False),
+        compile_level=COMPILE_LEVEL.CUDAGRAPH,
+        compile_level_by_device={"cpu": COMPILE_LEVEL.INDUCTOR},
+        in_features_divisible_by=(1,),
+        out_features_divisible_by=(8,),
+        devices=(DEVICE.CPU, DEVICE.CUDA, DEVICE.ROCM, DEVICE.XPU, DEVICE.NPU, DEVICE.MPS),
+        platforms=(PLATFORM.ALL,),
+        pack_dtypes=(torch.int32,),
+        adapters=(Lora,),
+        dtypes=(torch.float16, torch.bfloat16),
+    )
 
     QUANT_TYPE = "awq_torch"
     # The bias is added after a wide reduction (`matmul_fp32_reduce`), so it
@@ -213,12 +222,21 @@ class AwqTorchLinear(AwqDecodeRangeMixin, AWQuantLinear):
         module._decode_exact_fits_by_dtype = {}
         module._decode_exact_fits_by_dtype_key = None
 
+    _direct_cpu_product = False
+
     def post_init(self):
         # `scales` and `bias` keep the precision they were loaded with. The
         # activation dtype is applied to temporary operands inside `forward`,
         # never written back to the stored buffers.
         self.clear_weight_cache()
         super().post_init()
+        # Only a resolved source projection can opt into direct CPU mm.
+        # Converted shells and subclasses retain the generic epilogue.
+        self._direct_cpu_product = (
+            type(self) is AwqTorchLinear
+            and getattr(self, "projection_bias", None) is ProjectionBias.FORBIDDEN
+            and self.adapter is None
+        )
 
     def train(self, mode: bool = True):
         # A training transition never touches the scales; keep their range
@@ -377,6 +395,7 @@ class AwqTorchLinear(AwqDecodeRangeMixin, AWQuantLinear):
         decode_dtype: torch.dtype,
         bias: Optional[torch.Tensor],
         tile_columns: int,
+        output_dtype: torch.dtype,
     ) -> torch.Tensor:
         """Run the dense product one output-column tile at a time."""
 
@@ -388,7 +407,7 @@ class AwqTorchLinear(AwqDecodeRangeMixin, AWQuantLinear):
         )
         output = torch.empty(
             (x_flat.shape[0], self.out_features),
-            dtype=compute_dtype,
+            dtype=output_dtype,
             device=x_flat.device,
         )
         for start in range(0, self.out_features, tile_columns):
@@ -406,9 +425,13 @@ class AwqTorchLinear(AwqDecodeRangeMixin, AWQuantLinear):
                 and weight.dtype == compute_dtype
                 and not wide_autocast_bias
             ):
-                tile = matmul_fp32_reduce(x_flat, weight, bias=tile_bias)
+                tile = matmul_fp32_reduce(
+                    x_flat, weight, bias=tile_bias, out_dtype=output_dtype
+                )
             else:
-                tile = linear_wide_bias(x_flat, weight.t(), tile_bias)
+                tile = linear_wide_bias(
+                    x_flat, weight.t(), tile_bias, out_dtype=output_dtype
+                )
             output[:, start:stop].copy_(tile)
             del weight, tile
         return output
@@ -548,6 +571,10 @@ class AwqTorchLinear(AwqDecodeRangeMixin, AWQuantLinear):
         # first produces `inf`/`0`, which no later FP32 reduction recovers.
         decode_dtype = self._decode_dtype_for_activation(compute_dtype)
         bias = self._bias_for_compute(device=device)
+        base_dtype = adapter_base_dtype(x_flat, bias, self.adapter)
+        if self.adapter is not None:
+            # An FP64 decode can leave a residual that FP32 would round away.
+            base_dtype = torch.promote_types(base_dtype, decode_dtype)
         tile_columns = self._tile_columns_for(
             x_flat, decode_dtype=decode_dtype, bias=bias
         )
@@ -557,6 +584,7 @@ class AwqTorchLinear(AwqDecodeRangeMixin, AWQuantLinear):
                 decode_dtype=decode_dtype,
                 bias=bias,
                 tile_columns=tile_columns,
+                output_dtype=base_dtype,
             )
         else:
             weight = self._dequantize_weight_for_inference(
@@ -572,19 +600,30 @@ class AwqTorchLinear(AwqDecodeRangeMixin, AWQuantLinear):
             wide_autocast_bias = (
                 bias is not None and half_compute and autocast_active(device.type)
             )
-            if half_compute and weight.dtype == compute_dtype and not wide_autocast_bias:
-                output = matmul_fp32_reduce(x_flat, weight, bias=bias)
+            if (
+                self._direct_cpu_product and bias is None and device.type == "cpu"
+                and half_compute and compute_dtype == weight.dtype
+                and base_dtype == compute_dtype
+                and not autocast_active("cpu")
+            ):
+                # CPU half and BF16 use the same product as matmul_fp32_reduce.
+                # Skip its device and bias dispatch for this resolved projection.
+                output = torch.matmul(x_flat, weight)
+            elif half_compute and weight.dtype == compute_dtype and not wide_autocast_bias:
+                matmul_input = x_flat
+                if base_dtype == torch.float32:
+                    matmul_input = rocm_wide_prefill_input(x_flat, weight)
+                output = matmul_fp32_reduce(
+                    matmul_input, weight, bias=bias, out_dtype=base_dtype
+                )
             else:
                 # Reduce in FP32 or FP64 with the stored bias before rounding to
                 # the activation dtype. The reconstructed weight stays call-local.
-                output = linear_wide_bias(x_flat, weight.t(), bias)
+                output = linear_wide_bias(
+                    x_flat, weight.t(), bias, out_dtype=base_dtype
+                )
 
-        if self.adapter:
-            output = self.adapter.apply(x=x_flat, out=output)
-
-        if output.dtype != input_dtype:
-            output = output.to(dtype=input_dtype)
-
+        output = finish_adapter(x_flat, output, self.adapter, output_dtype=input_dtype)
         output = output.reshape(original_shape)
 
         return output

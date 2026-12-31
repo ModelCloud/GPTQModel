@@ -113,3 +113,13 @@ def test_paged_attention_matches_regular_attention_with_padding(implementation):
         actual = paged(input_ids, attention_mask=attention_mask, use_cache=False).logits
 
     torch.testing.assert_close(actual[attention_mask.bool()], expected[attention_mask.bool()])
+
+
+def test_grouped_query_layout():
+    from gptqmodel.models.ports.runtime.attention import pack_gqa
+    from gptqmodel.models.ports.runtime.flex_attention import repeat_kv
+
+    keys = torch.arange(8).reshape(1, 2, 1, 4)
+    expanded = repeat_kv(keys, kv_groups=3)
+    torch.testing.assert_close(expanded, keys.repeat_interleave(3, dim=1))
+    torch.testing.assert_close(pack_gqa(expanded, kv_groups=3), keys.expand(1, 2, 3, 4))

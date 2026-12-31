@@ -9,6 +9,9 @@ SPDX-License-Identifier: Apache-2.0 -->
   For [one-sided groups](../../gptqmodel-regression-test-design/references/arithmetic.md#one-sided-affine-groups),
   can distinct inputs collapse after zero-point clamping? Check decoded
   values and the fallback decision for neighboring rows.
+- For [token loss](../../gptqmodel-regression-test-design/references/arithmetic.md#token-loss-before-normalization),
+  check the range of each partial sum and weighted batch contribution
+  before division. Can a finite mean or gradient be lost at either step?
 - For stochastic calibration solvers, compare saved candidates on identical
   rows and recompute the returned weight's reported loss on the declared score
   set. Replay the same row stream with different batch boundaries when capture

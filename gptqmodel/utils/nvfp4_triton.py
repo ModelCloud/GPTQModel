@@ -34,20 +34,17 @@ import torch
 
 from . import nvfp4_cuda
 from .logger import setup_logger
-from .macaq_triton import _launch_device
 from .rocm import IS_ROCM
 
 
 log = setup_logger()
 
 try:  # pragma: no cover - import availability is environment dependent
-    import triton
     import triton.language as tl
 
     from .triton_jit import jit as triton_jit
     TRITON_AVAILABLE = True
 except Exception:  # pragma: no cover
-    triton = None
     tl = None
     TRITON_AVAILABLE = False
 
@@ -134,24 +131,38 @@ if TRITON_AVAILABLE:
         return tl.where((raw & 128) != 0, -value, value)
 
     @triton_jit
-    def _nvfp4_wide_tile(
+    def _decode_e8m0(byte):
+        # Byte 0 is 2**-127, a binary32 subnormal that exp2.approx flushes.
+        normal = byte.to(tl.int32) << 23
+        bits = tl.where(byte == 0, 0x00400000, tl.where(byte == 255, 0x7FC00000, normal))
+        return bits.to(tl.float32, bitcast=True)
+
+
+    @triton_jit
+    def _scaled_wide_tile(
         a_ptr, b_ptr, bsc_ptr, bias_ptr, gs_ptr, K,
         offs_m, offs_n, m_mask, n_mask, stride_am, stride_bn, stride_bsn, stride_bias,
         HAS_BIAS: tl.constexpr, CLAMP_ZERO_BLOCK_SCALES: tl.constexpr,
-        BLOCK_M: tl.constexpr, BLOCK_N: tl.constexpr,
+        BLOCK_M: tl.constexpr, BLOCK_N: tl.constexpr, MXFP8: tl.constexpr = False,
     ):
         """Recover an exceptional tile's range through the global scale and bias."""
         acc = tl.zeros((BLOCK_M, BLOCK_N), tl.float64)
         for column in range(K):
             activation = tl.load(a_ptr + offs_m * stride_am + column, mask=m_mask, other=0.0)
-            packed = tl.load(b_ptr + offs_n * stride_bn + column // 2, mask=n_mask, other=0)
-            scales = tl.load(bsc_ptr + offs_n * stride_bsn + column // 16, mask=n_mask, other=0)
-            if CLAMP_ZERO_BLOCK_SCALES:
-                scales = tl.maximum(scales, 1)
-            code = (packed >> ((column % 2) * 4)) & 15
-            values = _decode_e2m1(code).to(tl.float64) * _decode_e4m3(scales).to(tl.float64)
+            if MXFP8:
+                raw = tl.load(b_ptr + offs_n * stride_bn + column, mask=n_mask, other=0)
+                scales = tl.load(bsc_ptr + offs_n * stride_bsn + column // 32, mask=n_mask, other=127)
+                values = _decode_e4m3(raw).to(tl.float64) * _decode_e8m0(scales).to(tl.float64)
+            else:
+                packed = tl.load(b_ptr + offs_n * stride_bn + column // 2, mask=n_mask, other=0)
+                scales = tl.load(bsc_ptr + offs_n * stride_bsn + column // 16, mask=n_mask, other=0)
+                if CLAMP_ZERO_BLOCK_SCALES:
+                    scales = tl.maximum(scales, 1)
+                code = (packed >> ((column % 2) * 4)) & 15
+                values = _decode_e2m1(code).to(tl.float64) * _decode_e4m3(scales).to(tl.float64)
             acc += activation[:, None].to(tl.float64) * values[None, :]
-        acc *= tl.load(gs_ptr).to(tl.float64)
+        if not MXFP8:
+            acc *= tl.load(gs_ptr).to(tl.float64)
         if HAS_BIAS:
             bias = tl.load(bias_ptr + offs_n * stride_bias, mask=n_mask, other=0).to(tl.float64)
             acc += bias[None, :]
@@ -182,7 +193,7 @@ if TRITON_AVAILABLE:
                 valid = valid & ~(tl.abs(current) <= 3.4028234663852886e38)
                 if tl.sum(tl.sum(valid.to(tl.int32), 1), 0) == 0:
                     return
-            result = _nvfp4_wide_tile(
+            result = _scaled_wide_tile(
                 a_ptr, b_ptr, bsc_ptr, bias_ptr, gs_ptr, K,
                 offs_m, offs_n, m_mask, n_mask, stride_am, stride_bn, stride_bsn, stride_bias,
                 HAS_BIAS, CLAMP_ZERO_BLOCK_SCALES, BLOCK_M, BLOCK_N,
@@ -224,66 +235,13 @@ if TRITON_AVAILABLE:
             acc = acc + bias[None, :]
         invalid = ~(tl.abs(acc) <= 3.4028234663852886e38) & m_mask[:, None] & n_mask[None, :]
         if tl.sum(tl.sum(invalid.to(tl.int32), 1), 0) > 0:
-            acc = _nvfp4_wide_tile(
+            acc = _scaled_wide_tile(
                 a_ptr, b_ptr, bsc_ptr, bias_ptr, gs_ptr, K,
                 offs_m, offs_n, m_mask, n_mask, stride_am, stride_bn, stride_bsn, 1,
                 HAS_BIAS, CLAMP_ZERO_BLOCK_SCALES, BLOCK_M, BLOCK_N,
             ).to(tl.float32)
         c_ptrs = c_ptr + offs_m[:, None] * stride_cm + offs_n[None, :]
         tl.store(c_ptrs, acc.to(c_ptr.dtype.element_ty), mask=m_mask[:, None] & n_mask[None, :])
-
-    @triton_jit
-    def _decode_e8m0(byte):
-        # Byte 0 is 2**-127, a binary32 subnormal that exp2.approx flushes.
-        normal = byte.to(tl.int32) << 23
-        bits = tl.where(byte == 0, 0x00400000, tl.where(byte == 255, 0x7FC00000, normal))
-        return bits.to(tl.float32, bitcast=True)
-
-
-    @triton_jit
-    def _mxfp8_wide_store(
-        a_ptr, b_ptr, bsc_ptr, c_ptr, bias_ptr, M, N, K,
-        stride_am, stride_bn, stride_bsn, stride_cm,
-        HAS_BIAS: tl.constexpr,
-        BLOCK_M: tl.constexpr, BLOCK_N: tl.constexpr, WIDE_N: tl.constexpr,
-    ):
-        offs_m = (tl.program_id(0) * BLOCK_M + tl.arange(0, BLOCK_M)).to(tl.int64)
-        m_mask = offs_m < M
-        for chunk in range(0, BLOCK_N // WIDE_N):
-            offs_n = (
-                tl.program_id(1) * BLOCK_N + chunk * WIDE_N + tl.arange(0, WIDE_N)
-            ).to(tl.int64)
-            n_mask = offs_n < N
-            acc = tl.zeros((BLOCK_M, WIDE_N), tl.float64)
-            for column in range(K):
-                activation = tl.load(
-                    a_ptr + offs_m * stride_am + column, mask=m_mask, other=0.0
-                )
-                raw = tl.load(
-                    b_ptr + offs_n * stride_bn + column, mask=n_mask, other=0
-                )
-                scales = tl.load(
-                    bsc_ptr + offs_n * stride_bsn + column // 32,
-                    mask=n_mask,
-                    other=127,
-                )
-                weight = (
-                    _decode_e4m3(raw).to(tl.float64)
-                    * _decode_e8m0(scales).to(tl.float64)
-                )
-                acc += activation[:, None].to(tl.float64) * weight[None, :]
-            if HAS_BIAS:
-                bias = tl.load(
-                    bias_ptr + offs_n, mask=n_mask, other=0
-                ).to(tl.float64)
-                acc += bias[None, :]
-            c_ptrs = c_ptr + offs_m[:, None] * stride_cm + offs_n[None, :]
-            tl.store(
-                c_ptrs,
-                acc.to(c_ptr.dtype.element_ty),
-                mask=m_mask[:, None] & n_mask[None, :],
-            )
-
 
     @triton_jit
     def _mxfp8_w8a16_kernel(
@@ -360,13 +318,17 @@ if TRITON_AVAILABLE:
                 tl.store(c_ptrs, acc.to(c_ptr.dtype.element_ty), mask=output_mask)
 
         if needs_wide:
-            _mxfp8_wide_store(
-                a_ptr, b_ptr, bsc_ptr, c_ptr, bias_ptr, M, N, K,
-                stride_am, stride_bn, stride_bsn, stride_cm,
-                HAS_BIAS, BLOCK_M, BLOCK_N, WIDE_N,
-            )
-
-
+            # Bound the FP64 accumulator footprint for wide prefill tiles.
+            for chunk in range(0, BLOCK_N // WIDE_N):
+                cols = (pid_n * BLOCK_N + chunk * WIDE_N + tl.arange(0, WIDE_N)).to(tl.int64)
+                valid = cols < N
+                wide = _scaled_wide_tile(
+                    a_ptr, b_ptr, bsc_ptr, bias_ptr, None, K,
+                    offs_m, cols, m_mask, valid, stride_am, stride_bn, stride_bsn, 1,
+                    HAS_BIAS, False, BLOCK_M, WIDE_N, MXFP8=True,
+                )
+                ptrs = c_ptr + offs_m[:, None] * stride_cm + cols[None, :]
+                tl.store(ptrs, wide.to(c_ptr.dtype.element_ty), mask=m_mask[:, None] & valid[None, :])
 
 
 @lru_cache(maxsize=64)
@@ -405,6 +367,11 @@ def _pick_tiles(rows: int, n: int, k: int) -> tuple[int, int, int, int, int]:
     while block_k > 32 and (block_k > k or k % block_k):
         block_k //= 2
     return block_m, block_n, block_k, num_warps, num_stages
+
+
+def _launch_tiles(rows, n, k, block_m, block_n, block_k, num_warps, num_stages):
+    m, n, k, warps, stages = _pick_tiles(rows, n, k)
+    return block_m or m, block_n or n, block_k or k, num_warps or warps, num_stages or stages
 
 
 def _as_global_scale(value) -> float:
@@ -530,13 +497,14 @@ def nvfp4_w4a16_linear(
         wide_bias and (out_dtype or x.dtype) in (torch.float16, torch.bfloat16, torch.float32)
         and not torch.compiler.is_compiling() and nvfp4_cuda.supported(x.device)
     )
-    # One warp handles a 16x16 output tile. Larger prefills benefit from
-    # Triton's multi-warp weight reuse when that backend is installed.
+    # On GB10 two 16-row CUDA tiles win through 8 MiB of packed weights.
+    # Larger prefills benefit from multi-warp weight reuse.
     gemm = (
         not wide_bias and (out_dtype or x.dtype) in (torch.float16, torch.bfloat16)
         and not torch.compiler.is_compiling()
         and (not TRITON_AVAILABLE or (
-            rows <= 16 and all(v is None for v in (block_m, block_n, block_k, num_warps, num_stages))
+            (rows <= 16 or (rows <= 32 and w_packed.numel() <= 8 * 1024 * 1024))
+            and all(v is None for v in (block_m, block_n, block_k, num_warps, num_stages))
         ))
         and nvfp4_cuda.gemm_supported(x.device)
     )
@@ -577,13 +545,6 @@ def nvfp4_w4a16_linear(
         scales = w_scales.view(torch.uint8).contiguous()
     n = weight.shape[0]
 
-    default_m, default_n, default_k, default_warps, default_stages = _pick_tiles(rows, n, k)
-    block_m = block_m or default_m
-    block_n = block_n or default_n
-    block_k = block_k or default_k
-    num_warps = num_warps or default_warps
-    num_stages = num_stages or default_stages
-
     if torch.is_tensor(global_scale):
         if global_scale.numel() != 1:
             raise ValueError("NVFP4: the global scale must be a scalar.")
@@ -617,11 +578,14 @@ def nvfp4_w4a16_linear(
             repair=False, gemm=gemm, clamp=clamp_zero_block_scales,
         )
     else:
+        block_m, block_n, block_k, num_warps, num_stages = _launch_tiles(
+            rows, n, k, block_m, block_n, block_k, num_warps, num_stages,
+        )
         if wide_bias:
             block_m = min(block_m, 16)
             block_n = min(block_n, 32)
         grid = ((rows + block_m - 1) // block_m, (n + block_n - 1) // block_n)
-        with _launch_device(x.device):
+        with torch.cuda.device(x.device):
             _nvfp4_w4a16_kernel[grid](
                 x2, weight, scales, out, bias_tensor, global_scale_tensor, rows, n, k,
                 x2.stride(0), weight.stride(0), scales.stride(0), out.stride(0), 1,
@@ -645,8 +609,8 @@ def nvfp4_repair_portable_range(
         nvfp4_cuda.wide(x2, w_packed, w_scales, global_scale, bias, output2, repair=True, clamp=True)
         return
     block_n = 64
-    with _launch_device(x.device):
-        _nvfp4_w4a16_kernel[(x2.shape[0], triton.cdiv(n, block_n))](
+    with torch.cuda.device(x.device):
+        _nvfp4_w4a16_kernel[(x2.shape[0], (n + block_n - 1) // block_n)](
             x2, w_packed, w_scales, output2, bias if bias is not None else output2, global_scale,
             x2.shape[0], n, k, x2.stride(0), w_packed.stride(0), w_scales.stride(0), output2.stride(0),
             bias.stride(0) if bias is not None else 0,
@@ -673,14 +637,13 @@ def mxfp8_w8a16_linear(
     if weight.ndim != 2:
         raise ValueError("MXFP8: weights must be a 2-D tensor.")
     rows = x.numel() // x.shape[-1]
-    # On GB10 native decode wins through 32 MiB of E4M3 weights. Larger
-    # weights and prefill benefit from Triton's multi-warp reuse.
+    # GB10 favors CUDA through 32 MiB for decode and 16 MiB for short prefills.
     gemm = (
         (out_dtype or x.dtype) in (torch.float16, torch.bfloat16)
         and (bias is None or bias.dtype in (torch.float16, torch.bfloat16, torch.float32))
         and not torch.compiler.is_compiling()
         and (not TRITON_AVAILABLE or (
-            rows <= 16 and weight.numel() <= 32 * 1024 * 1024
+            rows <= 64 and weight.numel() <= (32 if rows <= 16 else 16) * 1024 * 1024
             and all(v is None for v in (block_m, block_n, block_k, num_warps, num_stages))
         ))
         and nvfp4_cuda.gemm_supported(x.device)
@@ -708,21 +671,18 @@ def mxfp8_w8a16_linear(
         nvfp4_cuda.linear(x2, raw, scales, None, bias, out, repair=False, clamp=False, gemm=True, mxfp8=True)
         return out.reshape(*lead, n)
 
-    default_m, default_n, default_k, default_warps, default_stages = _pick_tiles(rows, n, k)
-    block_m = block_m or default_m
-    block_n = block_n or default_n
-    block_k = block_k or default_k
-    num_warps = num_warps or default_warps
-    num_stages = num_stages or default_stages
+    block_m, block_n, block_k, num_warps, num_stages = _launch_tiles(
+        rows, n, k, block_m, block_n, block_k, num_warps, num_stages,
+    )
 
     out = torch.empty(rows, n, device=x.device, dtype=out_dtype)
     bias_tensor = bias.contiguous() if bias is not None else scales
-    grid = (triton.cdiv(rows, block_m), triton.cdiv(n, block_n))
+    grid = ((rows + block_m - 1) // block_m, (n + block_n - 1) // block_n)
     scale_groups = max(1, k // MXFP8_GROUP)
     next_power = 1 << max(0, (scale_groups - 1).bit_length())
     # Decode favors fewer scan iterations; prefill keeps the scan tile narrow.
     scan_k = min(next_power, 32 if rows <= 32 else 16)
-    with _launch_device(x.device):
+    with torch.cuda.device(x.device):
         _mxfp8_w8a16_kernel[grid](
             x2, raw, scales, out, bias_tensor, rows, n, k,
             x2.stride(0), raw.stride(0), scales.stride(0), out.stride(0),

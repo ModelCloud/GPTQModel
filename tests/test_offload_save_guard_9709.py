@@ -17,7 +17,7 @@ import torch
 from test_tiny_moe_quant_smoke import _build_calibration_dataset, _build_local_tokenizer
 from transformers import LlamaConfig, LlamaForCausalLM
 
-from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, QuantizeConfig
+from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, OffloadConfig, PlacementConfig, QuantizeConfig
 from gptqmodel.weight_loader import Placement
 
 
@@ -48,9 +48,8 @@ def _quantize(native: Path, calibration, offload_path):
         bits=4,
         group_size=32,
         desc_act=False,
-        device="cpu",
-        offload_to_disk=True,
-        offload_to_disk_path=None if offload_path is None else str(offload_path),
+        placement=PlacementConfig(device="cpu"),
+        offload=OffloadConfig(enabled=True, path=None if offload_path is None else str(offload_path)),
     )
     model = GPTQModel.load(str(native), quant=config, backend=BACKEND.TORCH)
     model.quantize(
@@ -136,7 +135,7 @@ def test_save_after_disk_placement_load_succeeds(tmp_path, tiny_native):
     model = GPTQModel.load(
         str(first),
         backend=BACKEND.TORCH,
-        placement=Placement({"": "disk>cpu"}, offload_dir=str(tmp_path / "offload-b")),
+        placement=PlacementConfig(plan=Placement({"": "disk>cpu"}, offload_dir=str(tmp_path / "offload-b"))),
     )
     destination = tmp_path / "resaved"
     model.save(str(destination))
@@ -153,8 +152,8 @@ def test_save_rejects_file_backed_modules_inside_destination(tmp_path, tiny_nati
         bits=4,
         group_size=32,
         desc_act=False,
-        device="cpu",
-        offload_to_disk=False,
+        placement=PlacementConfig(device="cpu"),
+        offload=OffloadConfig(enabled=False),
     )
     model = GPTQModel.load(str(native), quant=config, backend=BACKEND.TORCH)
     model.quantize(

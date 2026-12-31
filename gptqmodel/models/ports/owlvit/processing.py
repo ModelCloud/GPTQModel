@@ -20,6 +20,33 @@ class OwlViTImageProcessor(ViTImageProcessor):
     def _scale_sizes(self, sizes):
         return sizes
 
+    def post_process_image_guided_detection(self, outputs, threshold=0.0, nms_threshold=0.3, target_sizes=None):
+        """Return surviving boxes in patch order with per-image display scores."""
+        from torchvision.ops import nms
+
+        boxes = center_to_corners_format(outputs.target_pred_boxes.float())
+        if target_sizes is not None:
+            sizes = torch.as_tensor(target_sizes, device=boxes.device)
+            if sizes.shape != (boxes.size(0), 2):
+                raise ValueError("Supply one (height, width) pair per image")
+            boxes = boxes * self._scale_sizes(sizes).flip(1).repeat(1, 2)[:, None]
+
+        detections = []
+        probabilities = outputs.logits.float().amax(-1).sigmoid()
+        for scores, coords in zip(probabilities, boxes, strict=True):
+            # Exemplar scores map the range from ten percent of the peak to the peak to [0, 1].
+            peak = scores.amax().clamp_min(1e-6)
+            display = ((scores / peak - 0.1) / 0.9).clamp(0, 1)
+            keep = (scores >= threshold) & (display > 0)
+            if nms_threshold < 1:
+                # Preserve torch sort order for tied patch scores.
+                order = scores.argsort(descending=True)
+                ranks = torch.arange(scores.numel(), 0, -1, device=scores.device, dtype=coords.dtype)
+                survivors = order[nms(coords[order], ranks, nms_threshold)]
+                keep &= torch.zeros_like(keep).scatter_(0, survivors, True)
+            detections.append({"scores": display[keep], "labels": None, "boxes": coords[keep]})
+        return detections
+
     def post_process_object_detection(self, outputs, threshold=0.1, target_sizes=None):
         logits, labels = outputs.logits.max(dim=-1)
         boxes = center_to_corners_format(outputs.pred_boxes.float())
@@ -56,8 +83,14 @@ class OwlViTProcessor(ProcessorMixin):
         self.image_processor.save(dst, **kwargs)
         return self.tokenizer.save(dst, **kwargs)
 
-    def __call__(self, images, text=None, *, return_tensors="pt", **kwargs):
+    def __call__(self, images, text=None, *, query_images=None, return_tensors="pt", **kwargs):
         pixels = self.image_processor(images, return_tensors=return_tensors, **kwargs)
+        if query_images is not None:
+            if text is not None:
+                raise ValueError("Choose image or text queries")
+            queries = self.image_processor(query_images, return_tensors=return_tensors, **kwargs)
+            pixels["query_pixel_values"] = queries.pixel_values
+            return pixels
         if text is None:
             return pixels
         prompts = [text] if isinstance(text, str) else list(text)
@@ -74,6 +107,9 @@ class OwlViTProcessor(ProcessorMixin):
         pixels.update(self.tokenizer(prompts, padding="max_length", truncation=True, return_tensors=return_tensors,
                                      return_token_type_ids=False))
         return pixels
+
+    def post_process_image_guided_detection(self, outputs, threshold=0.0, nms_threshold=0.3, target_sizes=None):
+        return self.image_processor.post_process_image_guided_detection(outputs, threshold, nms_threshold, target_sizes)
 
     def post_process_grounded_object_detection(self, outputs, threshold=0.1, target_sizes=None, text_labels=None):
         detections = self.image_processor.post_process_object_detection(outputs, threshold, target_sizes)

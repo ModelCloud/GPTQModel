@@ -7,7 +7,7 @@ import tempfile
 from model_test import ModelTest
 from parameterized import parameterized
 
-from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, QuantizeConfig
+from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, PlacementConfig, QuantizeConfig
 from gptqmodel.models._const import DEVICE
 
 
@@ -33,7 +33,7 @@ class TestBloom_With_Bias_TorchFused(ModelTest):
             model = GPTQModel.load(
                 tmpdir,
                 backend=BACKEND.TORCH_FUSED,
-                device=DEVICE.CPU,
+                placement=PlacementConfig(device=DEVICE.CPU),
             )
             generate_str = self.generate_stable_with_limit(
                 model,

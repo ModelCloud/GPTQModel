@@ -7,6 +7,25 @@ SPDX-License-Identifier: Apache-2.0 -->
 until you have compared both versions on the same inputs. For the published API,
 use the [7.15 README](https://github.com/ModelCloud/GPTQModel/blob/v7.15.0/README.md).
 
+## Configuration ownership
+
+Use these names directly. The public constructors reject retired spellings.
+Read external quantization metadata with `QuantizeConfig.from_quant_config(payload)`.
+
+| Control | Owner |
+| --- | --- |
+| Quantization method and storage | `method`, `format`, `bits`, `sym` |
+| Kernel selection and resource limits | Typed `backend=` and `runtime=RuntimeConfig(...)` |
+| Quantization worker pool | `quant.placement = PlacementConfig(device=..., compute_device_filter=..., p2p=...)` |
+| Inference placement | `GPTQModel.load(..., placement=PlacementConfig(...))` |
+| Scratch storage | `quant.offload = OffloadConfig(enabled=True, path=...)` |
+| Calibration capture | `CalibrationConfig(dataset=..., device=...)` |
+| Torch linear kernel compilation | `RuntimeConfig(torch_compile=False)` |
+| Generation compilation and cache | `model.generate(..., compile=CompileConfig(enabled=False), kv=KVCacheConfig(backend="static", max_cache_len=2048))` |
+| Request scheduling | `batching=BatchingConfig(...)` on the dispatcher or `ServeConfig` |
+| Checkpoint publication | `model.save(dst, config=SaveConfig(...))` |
+
+
 ## Start in a separate environment
 
 Use Python 3.11 or later and install a PyTorch build for your hardware
@@ -22,11 +41,21 @@ inputs and quantizable components, especially for speech and vision checkpoints.
 
 ## Triton dependency removal
 
+For GPTQ checkpoints, replace `BACKEND.GPTQ_TRITON` and `BACKEND.TRITON`
+with `BACKEND.GPTQ_TORCH` or use AUTO. Explicit requests for the removed
+backend fail. Existing GPTQ checkpoints load without conversion.
+Other formats retain their own backend choices.
+
 Remove the `[triton]` extra from `gptqmodel` and `gptqmodel-torch` installs.
 Neither package declares a Triton dependency. PyTorch may still install
 Triton for its own compiler. The standalone runtime ships no Triton kernels.
 For gated delta models, replace `triangular_solver="triton"` with
 `triangular_solver="auto"`. See the [solver dispatch table](gated-delta-triangular-solve.md).
+
+For direct decoder calls, import `paro_dequantize` from
+`gptqmodel.quantization.paro.modules.dequant` and `awq_dequantize` from
+`gptqmodel.quantization.awq.modules.dequant`. Both dispatch to native CUDA
+on eligible NVIDIA workloads and retain Triton fallbacks.
 
 The following operations can run without Triton. Native CUDA kernels use
 CUDA Python bindings and NVRTC on supported NVIDIA devices. A model may
@@ -34,14 +63,14 @@ still use a separate Triton operation in the same forward.
 
 | Operation | Migration | Remaining dependency |
 | --- | --- | --- |
-| GPTQ INT3 | [Continuous 3-bit decoding](triton-dispatch.md) uses CUDA on SM80+. | Wide FP32 output retains Triton when enabled. |
-| MXFP8 | CUDA decodes W8A16 weights for up to 16 rows and 32 MiB of weights. | Larger workloads prefer Triton when installed. |
+| GPTQ INT2/3/4/8 | [Packed weight decoding](triton-dispatch.md) uses CUDA on SM80+. | Wide INT3 FP32 output retains Triton when enabled. |
+| MXFP8 | On SM89+, CUDA handles W8A16 through 16 rows with up to 32 MiB of weights, or 17–64 rows with up to 16 MiB. | Larger workloads prefer Triton when installed. |
 | W4A FP8 | Token packing, INT4 unpacking and packed grouped FP8 GEMM use CUDA. | NVFP4 has a separate packer. |
-| NVFP4 | CUDA handles W4A activation packing, decoding, group accumulation, wide bias and range repair. | CUDA handles W4A16 decode on SM89+. Larger prefills still prefer Triton. |
+| NVFP4 | CUDA handles W4A activation packing, decoding, group accumulation, wide bias and range repair. | [W4A16 on SM89+](nvfp4.md#execution-paths) prefers CUDA through 16 rows, or 32 rows with at most 8 MiB of packed weights. Larger prefills prefer Triton when installed. |
 | Jet Nemotron | BF16 chunk-state products use PyTorch batched matrix multiplication with FP32 output on NVIDIA SM80+. | No Triton kernel is required for this operation. |
 | FP8 W8A16 | BF16 lean prescale, output repair, block weight decoding and BF16 block overflow repair use CUDA. | Fused block GEMV still uses Triton. |
-| QQQ | Token quantization uses CUDA. | The optional W4A8 Triton GEMM remains available. |
-| Rank-16 LoRA | [Vector decode](torch-streaming-decode-dtype.md#cuda-vector-decode) runs on CUDA for SM89 and SM121. | The prefill epilogue uses CUDA or Torch. Tiled weight decoding still uses Triton. |
+| QQQ | Token quantization and [checkpoint repacking](qqq-kernel-selection.md#compiled-portable-forward) use CUDA on eligible NVIDIA devices. | The optional W4A8 Triton GEMM remains available. |
+| Rank-16 LoRA | [Vector decode](torch-streaming-decode-dtype.md#cuda-and-hip-vector-decode) runs on CUDA for SM89, SM120 and SM121, and through HIPRTC on gfx1201. | The prefill epilogue uses CUDA, HIPRTC or Torch. Ada prefill uses CUDA for supported packed INT4 tiles. ROCm retains Triton for tiled weight decoding. |
 | bitsandbytes | [Scale expansion and standalone NF4/FP4 decoding](bitsandbytes-4bit-decode.md) use CUDA or Torch. | The tuned RDNA fused GEMM still uses Triton. |
 | TWLA | CUDA performs FP16 narrowing and marks rows requiring repair. | The fused ternary GEMM still uses Triton. |
 | LeapQuant | Replace `LeapQuantConfig(use_triton=...)` with `LeapQuantConfig(use_cuda=...)`. | The step and sketch kernels use native CUDA or Torch. |
@@ -70,7 +99,7 @@ Use automatic selection unless you need a specific backend.
 | Open an existing packed checkpoint | `GPTQModel.load(src="./packed")` reads the saved quantization settings. |
 | Prepare dense weights for GPTQ | `GPTQModel.load(src="./dense", quant=GPTQConfig(bits=4))` |
 | Supply calibration samples and batching | `model.quantize(CalibrationConfig(dataset=texts, batch_size=1))` |
-| Save the result | `model.save(dst="./packed")` uses flat output by default. Set `shard=ShardConfig(layout="single")` for one weight file. |
+| Save the result | `model.save(dst="./packed")` uses flat output by default. Set `config=SaveConfig(shard=ShardConfig(layout="single"))` for one weight file. |
 | Control placement and precision | Use `placement=` for device placement and `dtypes=` for storage and compute policy. |
 | Load a Hub adapter | Supply a `RemoteAdapter` with a pinned revision and SHA-256 digest. |
 

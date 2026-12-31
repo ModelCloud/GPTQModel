@@ -198,7 +198,7 @@ def _should_empty_cache_after_sync_finalize(
     """
     if looper.gptq_model.quantize_config.activation_mode in {"w4afp8", "w4a_nvfp4"}:
         return True
-    if not getattr(looper.gptq_model.quantize_config, "offload_to_disk", False):
+    if not getattr(getattr(looper.gptq_model.quantize_config, "offload", None), "enabled", False):
         return False
     return any(getattr(process, "heavy_finalize", False) for process, *_ in finalize_tasks)
 
@@ -590,6 +590,7 @@ def run_layer_stage(
     finalize_progress_cls,
     embed_quant_mode: Optional[QuantizeEmbed] = None,
     embed_only: Optional[bool] = None,
+    include_external_conv1d: bool = False,
     last_quantized_layer_index: object = _UNRESOLVED_LAYER_EXTENT,
     plan: Optional[LoopPlan] = None,
     cursor: int = 0,
@@ -795,10 +796,11 @@ def run_layer_stage(
         cur_layer_device = get_device(module)
         if getattr(cur_layer_device, "type", None) == "meta":
             # Lazy shell layers can stay meta until a later subset stage materializes them.
-            cur_layer_device = normalize_device_like(looper.gptq_model.quantize_config.device) or CPU
+            cur_layer_device = normalize_device_like(looper.gptq_model.quantize_config.placement.device) or CPU
         full = find_modules(
             module,
             name=embedding_module_name or (looper.gptq_model.lm_head if is_lm_head_module else ""),
+            include_external_conv1d=include_external_conv1d,
         )
 
         for p_index, processor in enumerate(looper.processors):
@@ -911,11 +913,15 @@ def run_layer_stage(
                     module = live_endpoint
                     looper._track_inflight_layer(module, inflight_home)
                     if is_lm_head_module:
-                        full = find_modules(module, name=looper.gptq_model.lm_head)
+                        full = find_modules(
+                            module,
+                            name=looper.gptq_model.lm_head,
+                            include_external_conv1d=include_external_conv1d,
+                        )
                     cur_layer_device = get_device(module)
                     if getattr(cur_layer_device, "type", None) == "meta":
                         cur_layer_device = normalize_device_like(
-                            looper.gptq_model.quantize_config.device
+                            looper.gptq_model.quantize_config.placement.device
                         ) or CPU
             if durable_progress_logs:
                 log.info(
@@ -1088,7 +1094,7 @@ def run_layer_stage(
                     cur_layer_device = get_device(module)
                     if getattr(cur_layer_device, "type", None) == "meta":
                         cur_layer_device = normalize_device_like(
-                            looper.gptq_model.quantize_config.device
+                            looper.gptq_model.quantize_config.placement.device
                         ) or CPU
 
             # When dynamic exclusions remove every tracked module from a layer,
@@ -1312,8 +1318,8 @@ def run_layer_stage(
                         # Disk offload (lifecycle TODO note preserved)
                         if getattr(process, "offloads_finalized_modules", False):
                             quant_config = looper.gptq_model.quantize_config
-                            if quant_config and getattr(quant_config, "offload_to_disk", False):
-                                offload_path = getattr(quant_config, "offload_to_disk_path", None)
+                            if quant_config and getattr(getattr(quant_config, "offload", None), "enabled", False):
+                                offload_path = getattr(getattr(quant_config, "offload", None), "path", None)
                                 if offload_path:
                                     module_full_name = getattr(module, "full_name", None)
                                     if module_full_name not in requant_endpoint_names:

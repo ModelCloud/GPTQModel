@@ -4,6 +4,8 @@
 
 from dataclasses import replace
 
+from gptqmodel import capabilities as caps
+
 from ...utils.model import MODALITY
 from ..base import BaseQModel
 from ..local import LocalModelLoader
@@ -11,6 +13,9 @@ from ..ports.segformer.checkpoint import checkpoint_key
 
 
 class SegformerQModel(BaseQModel):
+    TRAITS = frozenset({caps.TRAIT.VISION})
+    SUPPORTS = caps.SDPA
+
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.segformer.configuration.SegformerConfig",
         model_class="gptqmodel.models.ports.segformer.modeling.SegformerForSemanticSegmentation",
@@ -39,6 +44,9 @@ class SegformerQModel(BaseQModel):
 
 
 class SegformerClassificationQModel(SegformerQModel):
+    TRAITS = frozenset({caps.TRAIT.VISION})
+    SUPPORTS = caps.SDPA
+
     loader = replace(
         SegformerQModel.loader,
         model_class="gptqmodel.models.ports.segformer.modeling.SegformerForImageClassification",
@@ -47,7 +55,18 @@ class SegformerClassificationQModel(SegformerQModel):
     lm_head = "classifier"
 
 
+class SegformerFeaturesQModel(SegformerQModel):
+    TRAITS = frozenset({caps.TRAIT.VISION})
+    SUPPORTS = caps.SDPA
+
+    loader = replace(SegformerQModel.loader, model_class="gptqmodel.models.ports.segformer.modeling.SegformerModel")
+    modality = []
+    lm_head = "encoder.stages.3.norm"
+
+
 def segformer_definition(architectures):
+    if architectures and list(architectures) == ["SegformerModel"]:
+        return SegformerFeaturesQModel
     if architectures and list(architectures) == ["SegformerForImageClassification"]:
         return SegformerClassificationQModel
     if architectures and list(architectures) != ["SegformerForSemanticSegmentation"]:

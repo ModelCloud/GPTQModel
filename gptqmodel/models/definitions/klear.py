@@ -3,12 +3,21 @@
 # SPDX-License-Identifier: Apache-2.0
 # Contact: qubitium@modelcloud.ai, x.com/qubitium
 
+from gptqmodel import capabilities as caps
+
 from ..base import BaseQModel
+from ..fusable import FusableConfig
 from ..local import LocalModelLoader
 from ..moe_lifecycle import GateUpDownMoELifecycleHooks
 
 
 class KlearQModel(BaseQModel):
+    TRAITS = frozenset({caps.TRAIT.MOE, caps.TRAIT.CAUSAL})
+    SUPPORTS = caps.SDPA
+
+    # Restrict opt-in to routed experts. The shared expert and dense MLP
+    # paths have their own caller semantics.
+    fusable = FusableConfig(("Klear", "klear")).with_routed_lora()
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.klear.configuration_klear.KlearConfig",
         model_class="gptqmodel.models.ports.klear.modeling_klear.KlearMoeForCausalLM",

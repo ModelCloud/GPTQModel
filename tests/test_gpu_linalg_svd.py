@@ -68,6 +68,22 @@ def test_large_batch_jacobi_workspace_is_bounded(device):
     )
 
 
+def test_shared_column_workspace_bounds_large_square_batches(device):
+    if torch.version.hip is not None:
+        pytest.skip("CUDA opt-in shared placement only")
+    shape = (512, 128, 128)
+    matrix = torch.randn(shape, device=device, generator=torch.Generator(device=device).manual_seed(347))
+    assert _gpu_svd.svd_supported(matrix, full_matrices=False)
+
+    peak, result = _peak_allocated_delta(lambda: _gpu_svd.svd(matrix, full_matrices=False))
+    returned = sum(tensor.untyped_storage().nbytes() for tensor in result)
+    allowance = 30 * 1024 * 1024
+    assert peak <= returned + allowance, (
+        f"Jacobi SVD peak {peak / 1024 / 1024:.2f} MiB exceeded outputs "
+        f"{returned / 1024 / 1024:.2f} MiB plus {allowance / 1024 / 1024:.2f} MiB"
+    )
+
+
 def test_large_batch_pinv_matches_fp64_oracle(device):
     generator = torch.Generator(device=device).manual_seed(223)
     matrix = torch.randn((1024, 128, 64), device=device, generator=generator)

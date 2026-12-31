@@ -39,6 +39,7 @@ from transformers import (
 from gptqmodel import BACKEND, GPTQModel
 from gptqmodel.quantization import FORMAT, METHOD
 from gptqmodel.quantization.config import CalibrationConfig, QuantizeConfig
+from gptqmodel.utils.load_policy import PlacementConfig
 
 
 os.environ.setdefault("CUDA_VISIBLE_DEVICES", "")
@@ -118,7 +119,7 @@ def test_cohere2_moe_parallel_norm_group_keeps_awq(tmp_path: Path, caplog):
         bits=4,
         group_size=32,
         desc_act=False,
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
         method=METHOD.AWQ,
         format=FORMAT.GEMM,
     )

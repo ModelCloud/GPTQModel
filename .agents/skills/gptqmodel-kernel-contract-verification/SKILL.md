@@ -2,11 +2,23 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 name: gptqmodel-kernel-contract-verification
-description: Validate new or changed quantized-linear kernels, shared headers, layouts, launch geometry, SUPPORTS_* declarations, backend dispatch, AUTO and default paths for correctness and performance.
+description: Validate new or changed quantized-linear kernels, shared headers, layouts, launch geometry, TRAITS, SUPPORTS, CONSTRAINTS declarations, backend dispatch, AUTO and default paths for correctness and performance.
 ---
 
 # Kernel contract, validation and verification
 
+Each concrete QuantLinear owns explicit `TRAITS` and `SUPPORTS` frozensets of
+`KERNEL_TRAIT` and `KERNEL_FEATURE`, plus frozen `CONSTRAINTS = KernelConstraints(...)`.
+Treat the declarations as authoritative. Never add parallel support flags.
+Check structural traits against the implementation, preserve format priorities,
+and validate runtime restrictions with the selector. Follow
+`docs/kernel-contract.md`, regenerate with `python -m scripts.kernel_capabilities`
+and run `python -m pytest tests/test_kernel_capabilities.py` with affected dispatch tests.
+
+- For CUDA migrations, verify the native path without Triton installed and
+  compare it with the previous path on matched decode and prefill workloads.
+  Check explicit selectors, AUTO and remaining fallback devices separately.
+  Label historical measurements with the implementation actually timed.
 - Prefix every GPTQModel-owned CUDA, Triton and Gluon kernel entry with
   `cutlass_`, including kernels unrelated to CUTLASS. Use the package Triton JIT
   for automatic symbol naming. For native, generated, embedded and standalone
@@ -35,11 +47,11 @@ Apply [oracle, tolerance and storage rules](../gptqmodel-torch-oracle-numerics/S
 In GPT-QModel, a kernel's contract lives in three places, and they must agree:
 
 1. **Declarations on the kernel class** in `gptqmodel/nn_modules/qlinear/<kernel>.py`:
-   `SUPPORTS_BACKENDS`, `SUPPORTS_METHODS`, `SUPPORTS_FORMATS`, `SUPPORTS_BITS`,
-   `SUPPORTS_GROUP_SIZE`, `SUPPORTS_DESC_ACT`, `SUPPORTS_DTYPES`, `SUPPORTS_PACK_DTYPES`, `SUPPORTS_DEVICES`,
-   `SUPPORTS_PLATFORM`, `SUPPORTS_IN_FEATURES_DIVISIBLE_BY`,
-   `SUPPORTS_OUT_FEATURES_DIVISIBLE_BY`, `SUPPORTS_GRAPH_CAPTURE`,
-   `SUPPORTS_COMPILE_LEVEL`, `SUPPORTS_CPU_OFFLOAD`, plus `_validate` and
+   `CONSTRAINTS.backends`, `CONSTRAINTS.methods`, `CONSTRAINTS.formats`, `CONSTRAINTS.bits`,
+   `CONSTRAINTS.group_sizes`, `CONSTRAINTS.desc_act`, `CONSTRAINTS.dtypes`, `CONSTRAINTS.pack_dtypes`, `CONSTRAINTS.devices`,
+   `CONSTRAINTS.platforms`, `CONSTRAINTS.in_features_divisible_by`,
+   `CONSTRAINTS.out_features_divisible_by`, `KERNEL_FEATURE.GRAPH_CAPTURE`,
+   `CONSTRAINTS.compile_level`, `KERNEL_FEATURE.CPU_OFFLOAD`, plus `_validate` and
    `validate_once` ([`docs/kernel-validation-and-cache-lifecycle.md`](../../../docs/kernel-validation-and-cache-lifecycle.md)). `select_quant_linear` in `gptqmodel/utils/importer.py` routes on these.
 2. **Runtime dispatch inside the module**: M thresholds, architecture checks,
    split-K or tile choices, and fallbacks in `forward` and the native entry point
@@ -57,12 +69,12 @@ Fill every field. Write "n/a" instead of leaving a field out.
 | Operation | The math in one line, including fused prologue and epilogue: dequantization, scales and zeros, `g_idx` reordering, bias ([linear bias rules](../gptqmodel-torch-oracle-numerics/references/epilogues.md#linear-bias)), activation input quantization (for example FP8 or NVFP4 activations). |
 | Regimes | Which regimes it serves: small-M decode (batch tokens, for example 1 to 16) and/or large-M prefill (for example 512 to 8192 tokens). For each regime, give the M, N and K ranges, bits and group sizes, and for MoE paths the expert count and top-k. |
 | Dispatch domain | The exact predicate that routes to it: `BACKEND`, method, format, bits, group size, dtype, device family and architecture, divisibility and alignment, M thresholds, typed backend config options (for example `MarlinConfig(fp32=...)`). Also the fallback when the predicate fails, and whether AUTO can select it or only an explicit `backend=`. |
-| Layouts | Packed `qweight`, `qzeros`, `scales` and `g_idx` layouts and dtypes, any repack done in `post_init`, strides, padding (`SUPPORTS_AUTO_PADDING`), contiguity ([`docs/kernel-input-contiguity.md`](../../../docs/kernel-input-contiguity.md)) and output layout. |
+| Layouts | Packed `qweight`, `qzeros`, `scales` and `g_idx` layouts and dtypes, any repack done in `post_init`, strides, padding (`KERNEL_FEATURE.AUTO_PADDING`), contiguity ([`docs/kernel-input-contiguity.md`](../../../docs/kernel-input-contiguity.md)) and output layout. |
 | Numerics | Input, accumulator and output dtypes, where casts happen, reduction order (split-K, FP32 vs FP16 reduce), and the exactness class: **bit-exact** against a named reference, **bounded** (state the bound and why), or **tolerance** (metric and gate, within the [acceptance limits](../gptqmodel-torch-oracle-numerics/SKILL.md#acceptance-limits)). The output dtype follows the forward dtype contract. |
 | Determinism | Whether results are identical run to run and independent of batch composition; atomics and split-K ordering. |
 | Arch coverage | Families and architectures built (for example SM80, SM89, SM90, SM120, gfx1200), and which ones were actually run, not just compiled. |
 | Resources | Shared memory (and whether it needs the opt-in above 48 KB), registers and spills, workspace or scratch ([`docs/kernel-scratch-lifecycle.md`](../../../docs/kernel-scratch-lifecycle.md)), occupancy assumptions. |
-| Runtime contract | Whether `SUPPORTS_GRAPH_CAPTURE` holds (no host sync or data-dependent host branch), the compile level, stream assumptions, fixed workspace, multi-GPU and offload behaviour. |
+| Runtime contract | Whether `KERNEL_FEATURE.GRAPH_CAPTURE` holds (no host sync or data-dependent host branch), the compile level, stream assumptions, fixed workspace, multi-GPU and offload behaviour. |
 | Selectability | How to force the reference path for a bitwise A/B: an explicit `backend=` (for example `BACKEND.GPTQ_TORCH`) or a typed backend-config field. Do not use environment switches; behaviour is selected through config or API arguments (see `AGENTS.md`). |
 
 ## 2. Validate (correctness)
@@ -96,7 +108,7 @@ Fill every field. Write "n/a" instead of leaving a field out.
 4. **Gates.** Apply the declared exactness class (bits, a bound or a tolerance)
    per operator and per fused stage. Report the measured error, not just
    pass/fail.
-5. **Runtime contract.** When `SUPPORTS_GRAPH_CAPTURE` is declared, capture and
+5. **Runtime contract.** When `KERNEL_FEATURE.GRAPH_CAPTURE` is declared, capture and
    replay with changed inputs must equal eager. When determinism is promised,
    repeated runs must be bitwise identical. Follow the forward dtype contract's
    testing rules. For kernels preparing packed buffers on first use, include
@@ -140,7 +152,7 @@ below add the coverage requirements.
    narrow the dispatch domain so that shape keeps the old path, or keep the
    change opt-in through an explicit `backend=` or config field.
 5. **AUTO changes only where measured faster.** Change AUTO ranking
-   (`SUPPORTS_FORMATS` rank, backend order) or a runtime threshold only for the
+   (`CONSTRAINTS.formats` rank, backend order) or a runtime threshold only for the
    (device family and architecture, regime, variant) cells where the new path
    was measured faster and passed validation. Everywhere else it stays opt-in,
    and the PR says so.
@@ -194,13 +206,13 @@ Command: <exact command line>
 - Timings taken while another job used the same GPU, then reported as results.
 - A shared native header change validated in only one of the kernels that
   include it.
-- A `SUPPORTS_*` declaration widened (bits, group size, divisibility, device)
+- A `TRAITS, SUPPORTS, CONSTRAINTS` declaration widened (bits, group size, divisibility, device)
   without new oracle cases at the newly admitted boundary.
 
 ## Checklist
 
 - [ ] Contract table written in the kernel's `docs/` page and linked from the
-      source header and the PR; `SUPPORTS_*` and `_validate` match it
+      source header and the PR; `TRAITS, SUPPORTS, CONSTRAINTS` and `_validate` match it
 - [ ] Oracle independent of the code under test
 - [ ] Validation over the full dispatch domain, all declared variants, M
       thresholds, boundaries and real weights

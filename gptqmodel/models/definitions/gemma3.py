@@ -5,6 +5,8 @@
 
 from types import SimpleNamespace
 
+from gptqmodel import capabilities as caps
+
 from ...utils.model import MODALITY, move_to
 from ...weight_loader.translate import CheckpointTranslator
 from ..base import BaseQModel, outer_replay_key
@@ -17,6 +19,9 @@ _GEMMA3_REPLAY_MASK_MAPPING = outer_replay_key("attention_mask")
 
 
 class Gemma3QModel(LlamaQModel):
+    TRAITS = frozenset({caps.TRAIT.DENSE, caps.TRAIT.CAUSAL, caps.TRAIT.ROPE})
+    SUPPORTS = caps.SDPA_FLEX | caps.FLASH
+
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.native.auto.NativeConfig",
         model_class="gptqmodel.models.ports.native.auto.NativeForCausalLM",
@@ -52,6 +57,9 @@ class Gemma3QModel(LlamaQModel):
 
 
 class Gemma3ForConditionalGenerationGPTQ(BaseQModel):
+    TRAITS = frozenset({caps.TRAIT.VISION})
+    SUPPORTS = caps.SDPA_FLEX
+
     fusable = FusableConfig("gemma3").merge(Gemma3QModel.fusable)
 
     loader = LocalModelLoader(

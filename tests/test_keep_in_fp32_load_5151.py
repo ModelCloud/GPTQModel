@@ -18,7 +18,7 @@ from transformers import (
     PreTrainedTokenizerFast,
 )
 
-from gptqmodel import GPTQModel
+from gptqmodel import DtypeConfig, GPTQModel, OffloadConfig, PlacementConfig
 from gptqmodel.quantization.config import RTNConfig
 
 
@@ -79,13 +79,13 @@ def test_reload_keeps_strict_fp32_router_bias(tmp_path):
 
     quantized = GPTQModel.load(
         str(source),
-        quant=RTNConfig(bits=4, group_size=32, device=DEVICE, offload_to_disk=False),
+        quant=RTNConfig(bits=4, group_size=32, placement=PlacementConfig(device=DEVICE), offload=OffloadConfig(enabled=False)),
     )
     quantized.quantize()
     saved = tmp_path / "quantized"
     quantized.save(str(saved))
 
-    reloaded = GPTQModel.load(str(saved), dtype=torch.bfloat16, device=DEVICE)
+    reloaded = GPTQModel.load(str(saved), dtypes=DtypeConfig(compute=torch.bfloat16), placement=PlacementConfig(device=DEVICE))
     reloaded_buffers = dict(reloaded.model.named_buffers())
 
     assert reloaded_buffers[runtime_name].dtype == torch.float32

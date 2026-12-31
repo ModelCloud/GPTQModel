@@ -25,7 +25,7 @@ from tokenizers.trainers import WordLevelTrainer
 from transformers import PreTrainedTokenizerFast
 from transformers.models.qwen3_moe.modeling_qwen3_moe import Qwen3MoeConfig, Qwen3MoeForCausalLM
 
-from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, QuantizeConfig
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, PlacementConfig, QuantizeConfig
 
 
 pytestmark = [pytest.mark.cpu, pytest.mark.slow]
@@ -81,7 +81,7 @@ def _quantize(
     output: Path,
     patch_model=None,
 ) -> dict:
-    quantize_config = QuantizeConfig(bits=4, group_size=32, device="cpu")
+    quantize_config = QuantizeConfig(bits=4, group_size=32, placement=PlacementConfig(device="cpu"))
     # FP32 calibration keeps the forward independent of the batch shape: in
     # BF16 the GEMM blocking changes with `batch_size`, which alone moves expert
     # codes by ~10% and would mask the padding effect under test.
@@ -89,7 +89,7 @@ def _quantize(
         str(model_dir),
         quant=quantize_config,
         backend=BACKEND.TORCH,
-        dtype=torch.float32,
+        dtypes=DtypeConfig(compute=torch.float32),
     )
     if patch_model is not None:
         patch_model(model.model)
@@ -105,7 +105,7 @@ def _quantize(
     # Compare dequantized weights: packed codes are discrete, so one flipped code
     # is a whole step. Both checkpoints go through the same dequantizer, so the
     # comparison is an A/B of the two calibration runs.
-    reloaded = GPTQModel.load(str(output), backend=BACKEND.TORCH, device="cpu")
+    reloaded = GPTQModel.load(str(output), backend=BACKEND.TORCH, placement=PlacementConfig(device="cpu"))
     weights = {}
     for name, module in reloaded.model.named_modules():
         if not hasattr(module, "dequantize_weight"):

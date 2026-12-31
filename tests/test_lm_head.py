@@ -20,7 +20,7 @@ os.environ["CUDA_DEVICE_ORDER"] = "PCI_BUS_ID"
 import models.model_test as model_test_module  # noqa: E402
 from models.model_test import ModelTest  # noqa: E402
 
-from gptqmodel import CalibrationConfig, GPTQModel, QuantizeConfig  # noqa: E402
+from gptqmodel import CalibrationConfig, GPTQModel, PlacementConfig, QuantizeConfig  # noqa: E402
 from gptqmodel.nn_modules.qlinear import BaseQuantLinear  # noqa: E402
 
 
@@ -105,7 +105,7 @@ class TestLmHeadLoad(ModelTest):
     }
 
     def test_load(self):
-        model = GPTQModel.load(self.NATIVE_MODEL_ID, device=self.DEVICE)
+        model = GPTQModel.load(self.NATIVE_MODEL_ID, placement=PlacementConfig(device=self.DEVICE))
 
         # validate lm_head is loaded as quantized layer
         assert isinstance(model.model.lm_head, BaseQuantLinear)
@@ -159,7 +159,7 @@ class TestLmHeadQuant(ModelTest):
 
             model = GPTQModel.load(
                 tmp_dir,
-                placement="accel",
+                placement=PlacementConfig(plan="accel"),
             )
 
             task_results = self.evaluate_model(model=model,

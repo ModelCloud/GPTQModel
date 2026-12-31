@@ -6,7 +6,6 @@
 from typing import NamedTuple
 
 import torch
-import triton
 import triton.language as tl
 from torch.amp import custom_bwd, custom_fwd
 
@@ -217,7 +216,7 @@ def dequant(dtype, qweight, scales, qzeros, g_idx, bits, pack_bits, maxq, *, imp
             and pack_scale >= 1 and 32 % pack_scale == 0
             and 0 <= start < end <= out_features
             and start % pack_scale == end % pack_scale == out_features % pack_scale == 0
-            and qweight.shape == (triton.cdiv(in_features, pack_scale), out_features)
+            and qweight.shape == ((in_features + pack_scale - 1) // pack_scale, out_features)
             and (implicit_zero or qzeros.shape == (num_groups, out_features // pack_scale))
             and scales.shape == (num_groups, out_features)
             and g_idx.ndim == 1 and in_features > 0
@@ -236,7 +235,7 @@ def dequant(dtype, qweight, scales, qzeros, g_idx, bits, pack_bits, maxq, *, imp
 
     cfg = launch_config(qweight.device)
     numels = out.numel()
-    grid = (triton.cdiv(numels, cfg.x_block),)
+    grid = ((numels + cfg.x_block - 1) // cfg.x_block,)
 
     with torch.xpu.device(qweight.device) if HAS_XPU else torch.cuda.device(qweight.device):
         dequant_kernel[grid](
@@ -414,7 +413,7 @@ def _tiled_dense_eligible(
     if out_features % pack_scale or out_features % _DENSE_COLUMN_ALIGN:
         return False
     if (
-        qweight.shape != (triton.cdiv(in_features, pack_scale), out_features)
+        qweight.shape != ((in_features + pack_scale - 1) // pack_scale, out_features)
         or scales.shape != (scales.shape[0], out_features)
         or qzeros.shape != (scales.shape[0], out_features // pack_scale)
         or g_idx.ndim != 1
@@ -435,6 +434,25 @@ def _tiled_dense_eligible(
     return True
 
 
+def _decode_for_matmul(dtype, qweight, scales, qzeros, g_idx, bits, pack_bits, maxq, *, columns=None):
+    """Decode a full weight or panel without slicing or copying its packed operands."""
+    width = scales.shape[1] if columns is None else columns[1] - columns[0]
+    # Whole weights avoid the slicing overhead of the Triton tile launcher.
+    limit = (4 if columns is None else 8) * 1024**2
+    # GB10 measured a gain for whole INT3 weights through 2048 x 2048 in FP16.
+    whole_int3 = bits == 3 and columns is None and dtype == scales.dtype == torch.float16
+    if (g_idx.numel() * width <= limit
+            and pack_bits == 32 and (bits in (2, 4, 8) or whole_int3)
+            and maxq == (1 << bits) - 1
+            and qweight.is_cuda and not IS_ROCM and not torch.compiler.is_compiling()):
+        from ..qlinear._packed_cuda import decode
+
+        weight = decode(dtype, qweight, scales, qzeros, g_idx, bits, columns=columns)
+        if weight is not None:
+            return weight
+    return dequant(dtype, qweight, scales, qzeros, g_idx, bits, pack_bits, maxq, columns=columns)
+
+
 def _tiled_quant_matmul(
     input, qweight, scales, qzeros, g_idx, bits, pack_bits, maxq, bias,
     columns, row_chunk, out_features,
@@ -451,7 +469,7 @@ def _tiled_quant_matmul(
     )
     for start in range(0, out_features, columns):
         end = min(start + columns, out_features)
-        weight_tile = dequant(
+        weight_tile = _decode_for_matmul(
             input.dtype, qweight, scales, qzeros, g_idx, bits, pack_bits, maxq,
             columns=(start, end),
         )
@@ -503,7 +521,8 @@ def quant_matmul(input, qweight, scales, qzeros, g_idx, bits, pack_bits, maxq, t
                 input, qweight, scales, qzeros, g_idx, bits, pack_bits, maxq,
                 bias, columns, row_chunk, out_features,
             )
-    W = dequant(input.dtype, qweight, scales, qzeros, g_idx, bits, pack_bits, maxq)
+    decoder = dequant if transpose else _decode_for_matmul
+    W = decoder(input.dtype, qweight, scales, qzeros, g_idx, bits, pack_bits, maxq)
     weight = W.t() if transpose else W
     # Match every other low-precision inference kernel: keep the reduction in
     # FP32 and round once at the epilogue. A plain `input @ W` accumulates in

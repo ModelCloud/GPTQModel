@@ -8,6 +8,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
+from gptqmodel.kernel_capabilities import KERNEL_FEATURE
 from gptqmodel.models._const import DEVICE
 from gptqmodel.nn_modules.qlinear.mdbf import MDBFLinear
 from gptqmodel.nn_modules.qlinear.mdbf_native import MDBFNativeLinear
@@ -392,10 +393,10 @@ def test_backend_alias_and_auto_selection():
 
 
 def test_kernel_declares_explicit_device_families():
-    assert MDBFTritonLinear.SUPPORTS_DEVICES == [DEVICE.CUDA, DEVICE.ROCM]
-    assert MDBFTritonLinear.SUPPORTS_GRAPH_CAPTURE is False
-    assert MDBFTritonLinear.SUPPORTS_METHODS == [METHOD.MDBF]
-    assert MDBFTritonLinear.SUPPORTS_FORMATS == {FORMAT.MDBF: 110}
+    assert MDBFTritonLinear.CONSTRAINTS.devices == (DEVICE.CUDA, DEVICE.ROCM)
+    assert (KERNEL_FEATURE.GRAPH_CAPTURE in MDBFTritonLinear.SUPPORTS) is False
+    assert MDBFTritonLinear.CONSTRAINTS.methods == (METHOD.MDBF,)
+    assert MDBFTritonLinear.CONSTRAINTS.formats == {FORMAT.MDBF: 110}
 
 
 @requires_gpu

@@ -21,7 +21,6 @@ import torch.nn.functional as F
 from gptqmodel.adapter.adapter import Lora
 from gptqmodel.nn_modules.qlinear.torch import TorchLinear
 from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
-from gptqmodel.nn_modules.qlinear.tritonv2 import TritonV2Linear
 from gptqmodel.quantization import FORMAT
 
 
@@ -39,10 +38,6 @@ BACKEND_DEVICES = [
     ("awq", "cpu"),
     pytest.param(
         "awq", "cuda",
-        marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required"),
-    ),
-    pytest.param(
-        "triton", "cuda",
         marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required"),
     ),
 ]
@@ -96,27 +91,6 @@ def _make_layer(
         layer.post_init()
         layer.train(training)
         return layer, "_dequantize_weight_for_inference"
-
-    if kind == "triton":
-        pytest.importorskip("triton")
-        layer = TritonV2Linear(
-            bits=4,
-            group_size=32,
-            sym=False,
-            desc_act=False,
-            in_features=in_features,
-            out_features=out_features,
-            bias=True,
-            format=FORMAT.GPTQ_V2,
-            compile=False,
-        ).to(device=device, dtype=dtype)
-        layer.qweight.fill_(0x11111111)
-        layer.qzeros.zero_()
-        layer.scales.fill_(1)
-        layer.bias.fill_(0.5)
-        layer.post_init()
-        layer.train(training)
-        return layer, "dequantize_weight"
 
     raise AssertionError(f"unknown backend {kind}")
 
@@ -211,20 +185,6 @@ def test_valid_row_keeps_normal_decode(kind, device, dtype):
     assert out.device.type == torch.device(device).type
 
 
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
-def test_tritonv2_eval_valid_row_keeps_normal_dispatch():
-    pytest.importorskip("triton")
-    layer, _ = _make_layer("triton", torch.float16, "cuda", training=False)
-    x = torch.ones((1, IN_FEATURES), dtype=torch.float16, device="cuda")
-
-    out = layer(x)
-
-    assert out.shape == (1, OUT_FEATURES)
-    assert out.dtype == torch.float16
-    assert out.device.type == "cuda"
-    assert torch.isfinite(out).all()
-
-
 def _assert_matches_reference_grad(operand: torch.Tensor, reference: torch.Tensor) -> None:
     assert (operand.grad is not None) == (reference.grad is not None)
     if operand.grad is None:
@@ -252,7 +212,7 @@ GRADIENT_CASES = [
 @pytest.mark.parametrize("dtype", DTYPES)
 def test_zero_row_gradient_contract(kind, device, dtype, case):
     layer, _ = _make_layer(
-        kind, dtype, device, training=(kind != "triton") and case != "no_grad"
+        kind, dtype, device, training=case != "no_grad"
     )
     x_requires_grad = case in ("trainable_input", "trainable_input_adapter", "no_grad")
     scales_requires_grad = case in (
@@ -349,7 +309,7 @@ def test_zero_row_gradient_contract(kind, device, dtype, case):
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
-@pytest.mark.parametrize("kind", ["torch", "awq", "triton"])
+@pytest.mark.parametrize("kind", ["torch", "awq"])
 @pytest.mark.parametrize("dtype", DTYPES)
 def test_empty_batch_scratch_independent_of_weight_size(kind, dtype):
     device = torch.device("cuda", 0)

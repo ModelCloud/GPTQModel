@@ -13,6 +13,7 @@ from transformers import ErgoConfig as ReferenceErgoConfig
 from transformers import ErgoForCausalLM as ReferenceErgo
 from transformers import PreTrainedTokenizerFast
 
+from gptqmodel import OffloadConfig
 from gptqmodel.models.definitions.dory import DoryQModel
 from gptqmodel.models.definitions.ergo import ErgoQModel
 from gptqmodel.models.ports.dory import DoryConfig
@@ -181,7 +182,15 @@ def test_mxfp4_experts_decode_signed_nibbles_and_scales(device):
 @pytest.mark.parametrize("offload", [False, True])
 @pytest.mark.parametrize("family", ["dory", "ergo"])
 def test_plain_awq_public_pack_and_reload(tmp_path, family, offload):
-    from gptqmodel import BACKEND, CalibrationConfig, EagerAttn, GPTQModel, QuantizeConfig
+    from gptqmodel import (
+        BACKEND,
+        CalibrationConfig,
+        DtypeConfig,
+        EagerAttn,
+        GPTQModel,
+        PlacementConfig,
+        QuantizeConfig,
+    )
     from gptqmodel.nn_modules.qlinear import BaseQuantLinear
     from gptqmodel.quantization import FORMAT, METHOD
 
@@ -190,11 +199,10 @@ def test_plain_awq_public_pack_and_reload(tmp_path, family, offload):
     reference_state = {
         canonicalize_checkpoint_key(name): value for name, value in reference.state_dict().items()
     }
-    settings = QuantizeConfig(bits=4, group_size=16, device="cpu", desc_act=False, method=METHOD.AWQ,
-                              format=FORMAT.GEMM, fallback=None, offload_to_disk=offload,
-                              offload_to_disk_path=str(tmp_path / "offload"))
+    settings = QuantizeConfig(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), desc_act=False, method=METHOD.AWQ,
+                              format=FORMAT.GEMM, fallback=None, offload=OffloadConfig(enabled=offload, path=str(tmp_path / 'offload')))
     wrapper = GPTQModel.load(str(source), quant=settings, backend=BACKEND.TORCH,
-                             attn=EagerAttn(), dtype=torch.float16)
+                             attn=EagerAttn(), dtypes=DtypeConfig(compute=torch.float16))
     if offload:
         from gptqmodel.weight_loader.source import materialize_all_meta_from_source
 
@@ -219,8 +227,8 @@ def test_plain_awq_public_pack_and_reload(tmp_path, family, offload):
     with torch.inference_mode():
         expected_logits = wrapper.model(ids, use_cache=False).logits
     wrapper.save(str(tmp_path / "packed"))
-    restored = GPTQModel.load(str(tmp_path / "packed"), backend=BACKEND.AWQ_TORCH, device="cpu",
-                              dtype=torch.float16, attn=EagerAttn())
+    restored = GPTQModel.load(str(tmp_path / "packed"), backend=BACKEND.AWQ_TORCH, placement=PlacementConfig(device="cpu"),
+                              dtypes=DtypeConfig(compute=torch.float16), attn=EagerAttn())
     with torch.inference_mode():
         torch.testing.assert_close(restored.model(ids, use_cache=False).logits, expected_logits, atol=0.002, rtol=0.01)
 
@@ -283,3 +291,63 @@ def test_dory_publisher_layout_matches_meta_weight_inventory():
     assert names["backbone.layers.70.attn_alpha"] == names["backbone.layers.71.mlp_alpha"] == (2560,)
     assert names["lm_head.logit_scale"] == (131072,)
     assert len(names) == 36 * 14 + 3
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.bfloat16])
+def test_ergo_router_and_moe_match_reference(dtype):
+    from transformers.models.ergo.modeling_ergo import ErgoMoE as ReferenceMoE
+    from transformers.models.ergo.modeling_ergo import ErgoTopkRouter as ReferenceRouter
+
+    from gptqmodel.models.ports.ergo.modeling_ergo import ErgoMoE, ErgoTopkRouter
+
+    settings = config("ergo")
+    reference_config = ReferenceErgoConfig.from_dict(settings.to_dict())
+    torch.manual_seed(0)
+    router = ErgoTopkRouter(settings)
+    reference_router = ReferenceRouter(reference_config)
+    with torch.no_grad():
+        router.linear.weight.normal_(0, 0.1)
+        router.e_score_correction_bias.normal_(0, 0.1)
+        reference_router.linear.weight.copy_(router.linear.weight)
+        reference_router.e_score_correction_bias.copy_(router.e_score_correction_bias)
+    hidden = torch.randn(4, settings.hidden_size, generator=torch.Generator().manual_seed(2), dtype=dtype)
+    with torch.inference_mode():
+        logits, weights, selected = router(hidden)
+        reference_logits, reference_weights, reference_selected = reference_router(hidden)
+    torch.testing.assert_close(logits, reference_logits, atol=0, rtol=0)
+    torch.testing.assert_close(weights, reference_weights, atol=0, rtol=0)
+    assert torch.equal(selected, reference_selected)
+
+    torch.manual_seed(1)
+    moe = ErgoMoE(settings)
+    reference_moe = ReferenceMoE(reference_config)
+    with torch.no_grad():
+        for parameter in moe.parameters():
+            parameter.normal_(0, 0.1)
+        reference_moe.gate.linear.weight.copy_(moe.router.linear.weight)
+        reference_moe.gate.e_score_correction_bias.copy_(moe.router.e_score_correction_bias)
+        reference_moe.experts.up_proj.copy_(moe.experts.up)
+        reference_moe.experts.down_proj.copy_(moe.experts.down)
+        reference_moe.experts.post_expert_norm.weight.copy_(moe.experts.post_expert_norm.weight)
+        reference_moe.shared_experts.up_proj.weight.copy_(moe.shared_experts.up.weight)
+        reference_moe.shared_experts.down_proj.weight.copy_(moe.shared_experts.down.weight)
+        reference_moe.shared_experts.norm.weight.copy_(moe.shared_experts.norm.weight)
+    moe, reference_moe = moe.to(dtype), reference_moe.to(dtype)
+    hidden = torch.randn(2, 5, settings.hidden_size, generator=torch.Generator().manual_seed(3), dtype=dtype)
+    with torch.inference_mode():
+        expected = reference_moe(hidden)
+        actual = moe(hidden)
+    torch.testing.assert_close(actual, expected, atol=0, rtol=0)
+
+
+@pytest.mark.parametrize("backend", ["eager", "sdpa"])
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+def test_ergo_half_precision_logits_match_reference(backend, dtype):
+    torch.manual_seed(73)
+    original, candidate = models_for(config("ergo"), backend, dtype)
+    ids = torch.tensor([[3, 8, 4, 2, 6, 5], [0, 0, 5, 7, 6, 9]])
+    mask = ids.ne(0)
+    with torch.inference_mode():
+        expected = original(ids, attention_mask=mask, use_cache=False).logits
+        actual = candidate(ids, attention_mask=mask, use_cache=False).logits
+    torch.testing.assert_close(actual, expected, atol=0, rtol=0)

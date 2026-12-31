@@ -6,6 +6,7 @@
 
 #include <cuda_bf16.h>
 #include <cuda_fp16.h>
+#include <cstdint>
 #include <cstring>
 #include <type_traits>
 
@@ -140,12 +141,34 @@ template <int kNChunks, int kNElts, typename input_t>
 inline __device__ void load_input(input_t *x, float x_vals[kNChunks][kNElts], int dim) {
     using vec_t = typename BytesToType<sizeof(input_t) * kNElts>::Type;
     input_t x_vals_load[kNChunks][kNElts] = {0};
-    #pragma unroll
-    for (int c = 0; c < kNChunks; ++c) {
-        if ((c * blockDim.x + threadIdx.x) * kNElts < dim) {
-            vec_t loaded = reinterpret_cast<const vec_t*>(x)[c * blockDim.x + threadIdx.x];
-            // Copy through vec_t storage instead of aliasing the input_t array.
-            memcpy(x_vals_load[c], &loaded, sizeof(vec_t));
+    // Rows are vector-loadable when the row base is aligned to vec_t.  The
+    // launcher pads only to that alignment (or not at all when dim is already
+    // aligned), so full chunks keep their vector loads and only a partial tail
+    // chunk uses element-wise loads.
+    const bool vec_ok = (reinterpret_cast<uintptr_t>(x) % alignof(vec_t)) == 0;
+    if (vec_ok) {
+        #pragma unroll
+        for (int c = 0; c < kNChunks; ++c) {
+            const int offset = (c * blockDim.x + threadIdx.x) * kNElts;
+            if (offset + kNElts <= dim) {
+                vec_t loaded = reinterpret_cast<const vec_t*>(x)[c * blockDim.x + threadIdx.x];
+                // Copy through vec_t storage instead of aliasing the input_t array.
+                memcpy(x_vals_load[c], &loaded, sizeof(vec_t));
+            } else if (offset < dim) {
+                #pragma unroll
+                for (int i = 0; i < kNElts; ++i) {
+                    if (offset + i < dim) { x_vals_load[c][i] = x[offset + i]; }
+                }
+            }
+        }
+    } else {
+        #pragma unroll
+        for (int c = 0; c < kNChunks; ++c) {
+            const int offset = (c * blockDim.x + threadIdx.x) * kNElts;
+            #pragma unroll
+            for (int i = 0; i < kNElts; ++i) {
+                if (offset + i < dim) { x_vals_load[c][i] = x[offset + i]; }
+            }
         }
     }
     #pragma unroll
@@ -211,13 +234,31 @@ inline __device__ void store_output(
             for (int i = 0; i < kNElts; ++i) { out_vals_store[c][i] = out_vals[c][i] * scale; }
         }
     }
-    #pragma unroll
-    for (int c = 0; c < kNChunks; ++c) {
-        if ((c * blockDim.x + threadIdx.x) * kNElts < dim) {
-            vec_t stored;
-            // Copy through vec_t storage instead of aliasing the output_t array.
-            memcpy(&stored, out_vals_store[c], sizeof(vec_t));
-            reinterpret_cast<vec_t*>(out)[c * blockDim.x + threadIdx.x] = stored;
+    const bool vec_ok = (reinterpret_cast<uintptr_t>(out) % alignof(vec_t)) == 0;
+    if (vec_ok) {
+        #pragma unroll
+        for (int c = 0; c < kNChunks; ++c) {
+            const int offset = (c * blockDim.x + threadIdx.x) * kNElts;
+            if (offset + kNElts <= dim) {
+                vec_t stored;
+                // Copy through vec_t storage instead of aliasing the output_t array.
+                memcpy(&stored, out_vals_store[c], sizeof(vec_t));
+                reinterpret_cast<vec_t*>(out)[c * blockDim.x + threadIdx.x] = stored;
+            } else if (offset < dim) {
+                #pragma unroll
+                for (int i = 0; i < kNElts; ++i) {
+                    if (offset + i < dim) { out[offset + i] = out_vals_store[c][i]; }
+                }
+            }
+        }
+    } else {
+        #pragma unroll
+        for (int c = 0; c < kNChunks; ++c) {
+            const int offset = (c * blockDim.x + threadIdx.x) * kNElts;
+            #pragma unroll
+            for (int i = 0; i < kNElts; ++i) {
+                if (offset + i < dim) { out[offset + i] = out_vals_store[c][i]; }
+            }
         }
     }
 }

@@ -22,7 +22,7 @@ from tokenizers.pre_tokenizers import Whitespace
 from tokenizers.trainers import WordLevelTrainer
 from transformers import LlamaConfig, LlamaForCausalLM, PreTrainedTokenizerFast
 
-from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
+from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, PlacementConfig
 from gptqmodel.quantization import AutoDtypeCast
 from gptqmodel.quantization.config import EXL3Config
 from gptqmodel.utils import auto_dtype_cast
@@ -101,7 +101,7 @@ def _calibration(native):
 
 
 def _quantize(native, output, cast: str | None):
-    settings = {"bits": 4.0, "device": "cuda:0"}
+    settings = {"bits": 4.0, "placement": PlacementConfig(device="cuda:0")}
     if cast is not None:
         settings["auto_dtype_cast"] = cast
     model = GPTQModel.load(
@@ -124,7 +124,7 @@ def _quantize(native, output, cast: str | None):
 def _reload_logits(checkpoint, native):
     tokenizer = PreTrainedTokenizerFast.from_pretrained(native)
     ids = tokenizer("the quick brown fox", return_tensors="pt")["input_ids"].to("cuda:0")
-    reloaded = GPTQModel.load(str(checkpoint), backend=BACKEND.AUTO, device="cuda:0")
+    reloaded = GPTQModel.load(str(checkpoint), backend=BACKEND.AUTO, placement=PlacementConfig(device="cuda:0"))
     with torch.inference_mode():
         return reloaded.model(input_ids=ids).logits.float()
 

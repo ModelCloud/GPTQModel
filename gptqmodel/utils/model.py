@@ -31,8 +31,10 @@ import torch.nn as nn
 from packaging import version
 from torch.nn.modules.conv import _ConvNd
 
-from gptqmodel_torch.layout import is_transformers_conv1d
+from gptqmodel.kernel_capabilities import KERNEL_FEATURE, KERNEL_TRAIT
+from gptqmodel_torch.conv1d import is_conv1d
 from gptqmodel_torch.model_nodes import inherit_module_node
+from gptqmodel_torch.projection_bias import ProjectionBias
 
 from ..adapter.adapter import LORA_MERGED_WEIGHT_PATHS, Adapter
 from ..exllamav3.trellis import EXL3_CODEBOOK_MARKERS
@@ -509,16 +511,24 @@ def nested_move_to(v, device, dtype: torch.dtype = None):
         return v
 
 
-def find_modules(module: nn.Module, layers=None, name: str="") -> Dict[str, nn.Module]:
+def find_modules(
+    module: nn.Module, layers=None, name: str = "", *, include_external_conv1d: bool = False,
+) -> Dict[str, nn.Module]:
+    """Find matching leaves by dotted path, optionally accepting the Conv1D layout."""
     if not layers:
         layers = SUPPORTS_MODULE_TYPES
 
-    if isinstance(module, tuple(layers)):
-       return {name: module}
+    if isinstance(module, tuple(layers)) or (include_external_conv1d and is_conv1d(module)):
+        return {name: module}
 
     res = {}
-    for name1, child in module.named_children():
-        res.update(find_modules(child, layers=layers, name=name + "." + name1 if name != "" else name1))
+    for child_name, child in module.named_children():
+        child_path = f"{name}.{child_name}" if name else child_name
+        res.update(
+            find_modules(
+                child, layers=layers, name=child_path, include_external_conv1d=include_external_conv1d,
+            )
+        )
     return res
 
 
@@ -800,7 +810,7 @@ def make_quant(
     if not pack and backend in [BACKEND.GPTQ_BITBLAS, BACKEND.AWQ_BITBLAS]:
         if format in (FORMAT.GPTQ, FORMAT.GPTQ_V2):
             backend = BACKEND.GPTQ_TORCH
-        elif qcfg.quant_method == METHOD.AWQ and format == FORMAT.GEMM:
+        elif qcfg.method == METHOD.AWQ and format == FORMAT.GEMM:
             backend = BACKEND.AWQ_TORCH
 
     # returns multiple validated kernels
@@ -932,7 +942,7 @@ def create_quant_module(
     elif isinstance(submodule, _ConvNd):
         in_features = submodule.in_channels
         out_features = submodule.out_channels
-    elif is_transformers_conv1d(submodule):
+    elif is_conv1d(submodule):
         in_features = submodule.weight.shape[0]
         out_features = submodule.weight.shape[1]
     elif isinstance(submodule, BaseQuantLinear):
@@ -942,7 +952,8 @@ def create_quant_module(
     else:
         raise NotImplementedError(f"Unsupported module {submodule}")
 
-    bias = submodule.bias is not None if hasattr(submodule, "bias") else False
+    projection_bias = ProjectionBias.resolve(submodule)
+    bias = projection_bias is ProjectionBias.REQUIRED
 
     if resolved_module_config is not None and resolved_module_config.module_name != name:
         raise ValueError("resolved module config does not match quantized module name")
@@ -1026,11 +1037,12 @@ def create_quant_module(
         bias_dtype=bias_dtype,
         **tmp_init_kwargs,
     )
+    new_layer.projection_bias = projection_bias
     new_layer.device = ori_layer_device
     if format == FORMAT.VPTQ:
         # Conv1D stores [in, out] in a dense checkpoint. Keep that layout
         # available to the writer after replacing the source projection.
-        new_layer.dense_weight_transposed = isinstance(submodule, Conv1D) or getattr(
+        new_layer.dense_weight_transposed = is_conv1d(submodule) or getattr(
             submodule, "dense_weight_transposed", False
         )
     if isinstance(new_layer, TorchQuantEmbeddings):
@@ -1216,13 +1228,20 @@ def _restore_hf_bridge_canonical_weights(model: nn.Module, meta) -> None:
             )
         return
     session = CheckpointSession(src=checkpoint)
-    if export_id is not None and any(
-        (session.metadata(shard) or {}).get(META_FIELD_EXPORT_ID) != export_id
+    shard_export_ids = {
+        shard: (session.metadata(shard) or {}).get(META_FIELD_EXPORT_ID)
         for shard in set(session.weight_map.values())
-    ):
+    }
+    if export_id is not None:
+        if any(shard_id != export_id for shard_id in shard_export_ids.values()):
+            raise RuntimeError(
+                "The Transformers GPTQ bridge found a different GPT-QModel export than the loaded config. "
+                "Load this checkpoint with GPTQModel.load."
+            )
+    elif any(shard_id is not None for shard_id in shard_export_ids.values()):
         raise RuntimeError(
-            "The Transformers GPTQ bridge found a different GPT-QModel export than the loaded config. "
-            "Load this checkpoint with GPTQModel.load."
+            "The Transformers GPTQ bridge found a GPT-QModel export identifier in the checkpoint shards "
+            "that is missing from the loaded config. Load this checkpoint with GPTQModel.load."
         )
     live = model.state_dict(keep_vars=True)
     replacements = {}
@@ -1234,11 +1253,6 @@ def _restore_hf_bridge_canonical_weights(model: nn.Module, meta) -> None:
             replacements[canonical] = (name, tensor)
     if not replacements:
         return
-    if export_id is None:
-        raise RuntimeError(
-            "This canonical GPT-QModel checkpoint lacks the Transformers bridge export identifier. "
-            "Load with GPTQModel.load and re-save to enable plain Transformers loading."
-        )
 
     missing_packed = sorted(
         name for name in session.weight_map
@@ -1307,7 +1321,7 @@ def hf_convert_gptq_v1_to_v2_format(
         if source_format == FORMAT.GPTQ:
             # Skip v1 to v2 conversion when no loaded quant module requires v2.
             if any(
-                isinstance(m, BaseQuantLinear) and getattr(m, "REQUIRES_FORMAT_V2", False)
+                isinstance(m, BaseQuantLinear) and (KERNEL_TRAIT.REQUIRES_FORMAT_V2 in getattr(m, "TRAITS", ()))
                 for m in model.modules()
             ):
                 # Carry the checkpoint producer so a pre-7.0 GPT-QModel INT3
@@ -1439,7 +1453,7 @@ def convert_gptq_v1_to_v2_format_module(
 @torch.inference_mode()
 def convert_gptq_v1_to_v2_format(model, *, quant: QuantizeConfig):
     """Restore logical zero points using each kernel's own packed layout."""
-    if not any(isinstance(m, BaseQuantLinear) and m.REQUIRES_FORMAT_V2 for m in model.modules()):
+    if not any(isinstance(m, BaseQuantLinear) and (KERNEL_TRAIT.REQUIRES_FORMAT_V2 in m.TRAITS) for m in model.modules()):
         return model
 
     log.info(
@@ -1452,7 +1466,7 @@ def convert_gptq_v1_to_v2_format(model, *, quant: QuantizeConfig):
     quant._legacy_int3_qzero_producer = legacy_int3_producer
 
     for name, submodule in model.named_modules():
-        if isinstance(submodule, BaseQuantLinear) and submodule.REQUIRES_FORMAT_V2:
+        if isinstance(submodule, BaseQuantLinear) and (KERNEL_TRAIT.REQUIRES_FORMAT_V2 in submodule.TRAITS):
             convert_gptq_v1_to_v2_format_module(
                 submodule,
                 legacy_int3_producer=legacy_int3_producer,
@@ -1567,7 +1581,7 @@ def convert_gptq_v2_to_v1_format_module(module: BaseQuantLinear):
 def convert_gptq_v2_to_v1_format(model):
     """Convert logical zero points to v1 words in place on eligible kernels."""
     for module in model.modules():
-        if isinstance(module, BaseQuantLinear) and module.REQUIRES_FORMAT_V2:
+        if isinstance(module, BaseQuantLinear) and (KERNEL_TRAIT.REQUIRES_FORMAT_V2 in module.TRAITS):
             convert_gptq_v2_to_v1_format_module(module)
     return model
 
@@ -1681,7 +1695,7 @@ def resolve_pack_device(
     An unspecified target (``None``) keeps AUTO's accelerator preference.
     """
 
-    cfg_device = getattr(quantize_config, "device", None)
+    cfg_device = getattr(getattr(quantize_config, "placement", None), "device", None)
     if device is not None:
         assigned = device.to_torch_device() if isinstance(device, DEVICE) else torch.device(device)
         if assigned.type != "cpu":
@@ -1757,7 +1771,7 @@ def pack_module(
                 # step low (issue #4063). ``checkpoint_layout_qzeros`` and the
                 # writer emit the converted copy from this marker.
                 module.qzero_format(format=2)
-                if getattr(module_cls, "REQUIRES_FORMAT_V2", False):
+                if (KERNEL_TRAIT.REQUIRES_FORMAT_V2 in getattr(module_cls, "TRAITS", ())):
                     module._checkpoint_format_on_disk = target_format
 
     # A specialized packer that already declares ``codes`` in ``PACK_ARGS``
@@ -2439,14 +2453,14 @@ def _supports_disk_buffer_offload(module) -> bool:
     A kernel that rewrites its packed tensors in ``post_init`` (for example the
     CPU ATen/AVX512 kernels) cannot have them replaced by an older on-disk
     snapshot, so its buffers must stay resident. Kernels that declare
-    ``SUPPORTS_CPU_OFFLOAD`` materialize, run ``post_init`` and return to meta
+    ``KERNEL_FEATURE.CPU_OFFLOAD`` materialize, run ``post_init`` and return to meta
     without changing the stored words.
     """
 
     from ..nn_modules.qlinear import BaseQuantLinear
 
     packed = [sub for sub in module.modules() if isinstance(sub, BaseQuantLinear)]
-    return all(getattr(type(sub), "SUPPORTS_CPU_OFFLOAD", False) for sub in packed)
+    return all((KERNEL_FEATURE.CPU_OFFLOAD in getattr(type(sub), "SUPPORTS", ())) for sub in packed)
 
 
 def simple_dispatch_model(model, placement, *, offload_dir: Optional[str] = None):
@@ -2962,7 +2976,7 @@ def _post_init_offloaded(module) -> None:
     A CPU-mapped layer normally holds real CPU tensors, so the plain call works.
     A disk-mapped layer is a meta placeholder whose tensors are re-read from the
     offload map on every forward: materialize it for the call and let the hook
-    return it to meta. Only kernels that declare `SUPPORTS_CPU_OFFLOAD` qualify,
+    return it to meta. Only kernels that declare `KERNEL_FEATURE.CPU_OFFLOAD` qualify,
     because their `post_init` does not rewrite the persistent tensors and the
     offload map therefore stays authoritative (#5194).
 
@@ -2974,12 +2988,12 @@ def _post_init_offloaded(module) -> None:
     if not module.checkpoint_payload_is_meta():
         module.post_init()
         return
-    if not getattr(type(module), "SUPPORTS_CPU_OFFLOAD", False):
+    if KERNEL_FEATURE.CPU_OFFLOAD not in getattr(type(module), "SUPPORTS", ()):
         raise RuntimeError(
             f"`{type(module).__name__}` was dispatched to a disk-offloaded layer, "
             "but its `post_init` needs resident tensors and it does not declare "
-            "`SUPPORTS_CPU_OFFLOAD`. Load it on a resident device map, or "
-            "select a backend whose kernel declares `SUPPORTS_CPU_OFFLOAD`."
+            "`KERNEL_FEATURE.CPU_OFFLOAD`. Load it on a resident device map, or "
+            "select a backend whose kernel declares `KERNEL_FEATURE.CPU_OFFLOAD`."
         )
     hook = _layer_offload_hook(module)
     hook.pre_forward(module)
@@ -3047,7 +3061,7 @@ def _post_init_cpu_offloaded_marlin(module) -> None:
             "CPU-offloaded Marlin requires a writable in-memory weights map: "
             f"{disk_backed} are disk-backed entries that `post_init` cannot "
             "rewrite. Load it on a resident device map, or select a "
-            "backend whose kernel declares `SUPPORTS_CPU_OFFLOAD`."
+            "backend whose kernel declares `KERNEL_FEATURE.CPU_OFFLOAD`."
         )
     if missing:
         raise RuntimeError(
@@ -3166,7 +3180,7 @@ def _convert_offloaded_marlin_qzeros(module) -> None:
     Optimum calls ``hf_convert_gptq_v1_to_v2_format`` before this bridge, but
     an offloaded Marlin layer is a meta placeholder then: the in-place
     ``qzeros.data.copy_`` is a no-op, so its offload map still holds v1 words.
-    A replacement Triton/Torch kernel decodes v2 words, so convert the
+    A replacement Torch kernel decodes v2 words, so convert the
     materialized tensor and publish it back into the map. A disk-backed entry
     moves into the loader's writable in-memory state; the disk file itself is
     never rewritten.
@@ -3407,7 +3421,7 @@ def _normalize_sym_qzeros_to_midpoint(model) -> None:
     ``sym=True`` fixes the GPTQ zero point at ``2 ** (bits - 1)`` for every
     group, so a symmetric checkpoint's packed ``qzeros`` are redundant: Marlin's
     symmetric scalar types ignore them and apply that implicit midpoint, while
-    the portable kernels (``TorchLinear``, ``TritonV2Linear``, the CPU AVX512
+    the portable kernels (``TorchLinear``, the CPU AVX512
     kernels, ...) decode them. When a checkpoint's symmetric words hold some
     other constant the two families disagree, and the portable kernels shift
     every weight by ``(midpoint - stored) * scale`` -- silently, because the
@@ -3560,7 +3574,7 @@ def gptqmodel_post_init(
             continue
         # The load limits size only the AWQ kernel's scratch; the GPTQ kernel
         # keeps its `scratch_space_fixed()` defaults.
-        if METHOD.AWQ in type(submodule).SUPPORTS_METHODS:
+        if METHOD.AWQ in type(submodule).CONSTRAINTS.methods:
             scratch_fixed = submodule.scratch_space_fixed(
                 max_input_len=max_input_length or 2048,
                 max_batch_size=awq_batch_size if awq_batch_size is not None else 1,

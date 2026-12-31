@@ -999,3 +999,264 @@ def test_remove_retries_operand_cleanup_after_cache_invalidation(monkeypatch):
     assert first.qweight.untyped_storage().data_ptr() != second.qweight.untyped_storage().data_ptr()
     torch.testing.assert_close(first.qweight, first_weight, rtol=0, atol=0)
     torch.testing.assert_close(second.qweight, second_weight, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+@pytest.mark.parametrize("device", ["cpu", "cuda"] if torch.cuda.is_available() else ["cpu"])
+@torch.no_grad()
+def test_fused_static_lora_projection_slices(dtype, device):
+    from gptqmodel.adapter.adapter import Lora
+
+    model, _ = _wrapper(dtype=dtype, device=device)
+    layer = model.model.model.layers[0]
+    projections = (layer.self_attn.q, layer.self_attn.k, layer.self_attn.v, layer.mlp.gate, layer.mlp.up)
+    for rank, module in enumerate(projections, 1):
+        module.adapter = Lora(
+            rank=rank,
+            lora_A=torch.randn(module.in_features, rank, dtype=dtype) / 8,
+            lora_B=torch.randn(rank, module.out_features, dtype=dtype) / 8,
+        )
+        if rank % 2:
+            module.adapter.lora_scale = 0.375
+            module.adapter._lora_scale_folded = False
+    inputs = [torch.randn(2, rows, 64, dtype=dtype, device=device) for rows in (0, 1, 16)]
+    expected = [[module(x) for module in projections] for x in inputs]
+    plan = model.fuse()
+    groups = [g for g in plan.groups if g.parent in (layer.self_attn, layer.mlp)]
+    assert len(groups) == 2
+    for x, reference in zip(inputs, expected):
+        for group in groups:
+            outputs = group.execute(x)
+            assert outputs is not None
+            for module, result in zip(group.modules, outputs, strict=True):
+                torch.testing.assert_close(result, reference[projections.index(module)])
+    groups[1].modules[0].adapter.lora_A.requires_grad_(True)
+    assert groups[1].execute(inputs[-1]) is None
+    # Partial adaptation must retire the published descriptor immediately.
+    group = groups[0]
+    group.modules[0].adapter = None
+    assert group.execute(inputs[-1]) is None
+    assert group.packed is None
+
+
+@torch.no_grad()
+def test_fused_lora_cancels_wide_base_before_output_rounding():
+    from gptqmodel.adapter.adapter import Lora
+
+    model, _ = _wrapper()
+    mlp = model.model.model.layers[0].mlp
+    for module in (mlp.gate, mlp.up):
+        module.scales.zero_()
+        module.bias = torch.full((module.out_features,), 80001.0)
+        module.adapter = Lora(
+            rank=1,
+            lora_A=torch.full((module.in_features, 1), 1250.0, dtype=torch.float16),
+            lora_B=torch.full((1, module.out_features), -1.0, dtype=torch.float16),
+        )
+    group = next(group for group in model.fuse().groups if group.parent is mlp)
+    x = torch.ones(1, 64, dtype=torch.float16)
+    # The two terms exceed FP16 individually. Their exact sum is one.
+    for result in group.execute(x):
+        torch.testing.assert_close(result, torch.ones_like(result), rtol=0, atol=0)
+
+
+@torch.no_grad()
+def test_request_binding_retires_previously_published_group():
+    model, _ = _wrapper()
+    group = model.fuse().groups[0]
+    x = torch.ones(1, 64, dtype=torch.float16)
+    assert group.execute(x) is not None
+    group.modules[0]._adapter_binding = object()
+    assert group.execute(x) is None
+    assert group.packed is None
+
+
+@torch.no_grad()
+def test_registering_named_lora_retires_existing_projection_fusion():
+    from gptqmodel.adapter.adapter import Lora
+
+    model, _ = _wrapper()
+    attn = model.model.model.layers[0].self_attn
+    x = torch.ones(1, 64, dtype=torch.float16)
+    plan = model.fuse()
+    group = next(g for g in plan.groups if g.parent is attn)
+    base = attn.q(x)
+    assert group.execute(x) is not None
+    path = "model.layers.0.self_attn.q"
+    adapter = Lora(rank=1, lora_A=torch.ones(64, 1), lora_B=torch.ones(1, 64))
+    model.adapters.register("named", {path: adapter}, dtype=x.dtype)
+    assert group.execute(x) is None
+    assert group.packed is None
+    with model.adapters.use("named"):
+        assert group.execute(x) is None
+        assert model.execution_plan().explain(path).rank == 1
+        torch.testing.assert_close(attn.q(x), base + 64)
+    torch.testing.assert_close(attn.q(x), base)
+    model.fuse()
+    assert "request-scoped" in model.execution_plan().explain(path).fusion_reason
+
+
+def _routed_model(family):
+    options = {"num_hidden_layers": 1, "hidden_size": 64, "moe_intermediate_size": 128, "num_experts_per_tok": 2}
+    if family == "klear":
+        from tests.test_klear_local_port import KlearMoeForCausalLM, KlearQModel, tiny_config
+
+        return KlearQModel, KlearMoeForCausalLM(tiny_config(**options, num_experts=2, decoder_sparse_step=1))
+    if family == "xing4_0":
+        from tests.test_xing4_0_local_port import Xing4_0ForCausalLM, Xing4_0QModel, tiny_config
+
+        return Xing4_0QModel, Xing4_0ForCausalLM(tiny_config(**options, n_routed_experts=2, first_k_dense_replace=0))
+    options.update(num_experts=2, first_k_dense_replace=0, n_group=1, head_dim=16, num_attention_heads=4)
+    if family == "bailing_moe":
+        from tests.test_bailing_moe_local_port import BailingForCausalLM, BailingMoeQModel, tiny_config
+
+        return BailingMoeQModel, BailingForCausalLM(tiny_config(**options))
+    from tests.test_llada2_local_port import LLaDA2MoeModelLM, LLaDA2MoeQModel, tiny_config
+
+    return LLaDA2MoeQModel, LLaDA2MoeModelLM(tiny_config(**options))
+
+
+@pytest.mark.parametrize("family", ["klear", "xing4_0", "llada2_moe", "bailing_moe"])
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+@pytest.mark.parametrize("device", ["cpu", "cuda"] if torch.cuda.is_available() else ["cpu"])
+@torch.no_grad()
+def test_routed_static_lora_fuses_only_with_expert_override(dtype, device, family):
+    from gptqmodel.adapter.adapter import Lora
+
+    source, weights = _wrapper(dtype=dtype, device=device)
+    definition, model = _routed_model(family)
+    model.eval().to(device=device, dtype=dtype)
+    experts = model.model.layers[0].mlp.experts
+    for index, expert in enumerate(experts):
+        for rank, name in enumerate(("gate", "up"), 1):
+            module = getattr(source.model.model.layers[index].mlp, name)
+            module.adapter = Lora(
+                rank=rank,
+                lora_A=torch.randn(64, rank, dtype=dtype) / 8,
+                lora_B=torch.randn(rank, 128, dtype=dtype) / 8,
+            )
+            setattr(expert, name, module)
+    wrapper = definition(model, quantized=True, quantize_config=QuantizeConfig(bits=4, group_size=16))
+    ids = torch.tensor([[1, 2, 3, 4]], device=device)
+    oracle = model(ids).logits
+    assert not wrapper.fuse().groups
+    plan = wrapper.fuse(overrides={"expert_gate_up": True, "model.layers.0.mlp.experts.1": False})
+    assert len(plan.groups) == 1, plan.render()
+    group = plan.groups[0]
+    assert group.parent is experts[0]
+    assert group.decision.paths == ("mlp.experts.0.gate", "mlp.experts.0.up")
+    torch.testing.assert_close(model(ids).logits, oracle)
+    assert group.calls == 1
+    # Compare the individual expert outputs with the original integer-grid
+    # weights, without reading back the packed operands from either executor.
+    x = torch.randn(3, 64, dtype=dtype, device=device)
+    for name, output in zip(("gate", "up"), group.execute(x), strict=True):
+        weight, bias = weights[f"model.layers.0.mlp.{name}"]
+        adapter = getattr(experts[0], name).adapter
+        expected = x.float() @ weight.float() + bias.float()
+        expected += (x.float() @ adapter.lora_A.float()) @ adapter.lora_B.float()
+        torch.testing.assert_close(output, expected.to(dtype), rtol=0.01, atol=0.001)
+    for name in ("gate", "up"):
+        getattr(experts[0], name).adapter = None
+    assert group.execute(x) is None
+    assert group.packed is None
+    wrapper.fuse(False)
+    assert not wrapper.fuse(overrides={"model.layers.0.mlp.experts.0": True}).groups
+
+
+@pytest.mark.parametrize("device", ["cpu", "cuda"] if torch.cuda.is_available() else ["cpu"])
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+@torch.no_grad()
+def test_routed_scoped_lora_keeps_packed_base_across_selections(device, dtype):
+    from gptqmodel.adapter.adapter import Lora
+
+    source, _ = _wrapper(dtype=dtype, device=device)
+    definition, model = _routed_model("klear")
+    model.eval().to(device=device, dtype=dtype)
+    expert = model.model.layers[0].mlp.experts[0]
+    expert.gate = source.model.model.layers[0].mlp.gate
+    expert.up = source.model.model.layers[0].mlp.up
+    wrapper = definition(model, quantized=True, quantize_config=QuantizeConfig(bits=4, group_size=16))
+    manager = wrapper.adapters
+    for index, name in enumerate(("red", "blue", "partial")):
+        rank = index + 1
+        manager.register(name, {
+            f"model.layers.0.mlp.experts.0.{projection}": Lora(
+                rank=rank, lora_A=torch.randn(64, rank) / 8, lora_B=torch.randn(rank, 128) / 8,
+            )
+            for projection in (("gate",) if name == "partial" else ("gate", "up"))
+        }, dtype=dtype)
+
+    ids = torch.tensor([[1, 2, 3, 4]], device=device)
+    selections = ("red", "blue", {"blue": 0.5, "red": -0.25}, {"partial": 2, "blue": 1},
+                  None, "partial", {"partial": -1.5})
+    expected = []
+    for selection in selections:
+        with manager.use(selection):
+            expected.append(model(ids).logits)
+    assert not torch.equal(expected[0], expected[1])
+    plan = wrapper.fuse(overrides={"expert_gate_up": True})
+    assert len(plan.groups) == 1, plan.render()
+    group = plan.groups[0]
+    with manager.use("red"):
+        torch.testing.assert_close(model(ids).logits, expected[0])
+        packed = group.packed
+        assert packed is not None and group.calls == 1
+        for selection, logits, calls in zip(selections[1:], expected[1:], (2, 3, 4, 4, 4, 4), strict=True):
+            with manager.use(selection):
+                torch.testing.assert_close(model(ids).logits, logits)
+                assert group.packed is packed and group.calls == calls
+        manager.unload("red")
+        torch.testing.assert_close(model(ids).logits, expected[0])
+        # Native CUDA calls may refresh operand metadata and require a rebuild.
+        assert group.calls == 5
+
+
+@torch.no_grad()
+def test_routed_weighted_lora_wide_cancellation_and_live_mutation():
+    from contextvars import copy_context
+
+    from gptqmodel.adapter.adapter import Lora
+
+    source, _ = _wrapper()
+    definition, model = _routed_model("klear")
+    model.eval().half()
+    expert = model.model.layers[0].mlp.experts[0]
+    for name in ("gate", "up"):
+        module = getattr(source.model.model.layers[0].mlp, name)
+        module.scales.zero_()
+        module.bias = torch.full((module.out_features,), 80001.0)
+        setattr(expert, name, module)
+    wrapper = definition(model, quantized=True, quantize_config=QuantizeConfig(bits=4, group_size=16))
+    manager = wrapper.adapters
+    for name in ("a", "b"):
+        manager.register(name, {
+            f"model.layers.0.mlp.experts.0.{projection}": Lora(
+                rank=1, lora_A=torch.full((64, 1), 625.0), lora_B=torch.ones(1, 128),
+            )
+            for projection in ("gate", "up")
+        }, dtype=torch.float16)
+    snapshot = manager.snapshot({"a": 1, "b": -3})
+    x = torch.ones(1, 64, dtype=torch.float16)
+    with manager.use({"a": -1.5}):
+        other_request = copy_context()
+    with snapshot.use():
+        (group,) = wrapper.fuse(overrides={"expert_gate_up": True}).groups
+        # 80001 + 40000 - 120000 must narrow only after the final update.
+        for result in group.execute(x):
+            torch.testing.assert_close(result, torch.ones_like(result), rtol=0, atol=0)
+        with pytest.raises(RuntimeError, match="activation dtype"):
+            group.execute(x.bfloat16())
+        manager.unload("b")
+        for result in other_request.run(group.execute, x):
+            torch.testing.assert_close(result, torch.full_like(result, 20001), rtol=0, atol=0)
+        with manager.use(None):
+            assert group.execute(x) is None
+        operand = expert.up.adapter.terms[1][0].lora_B
+        operand.requires_grad_(True)
+        assert group.execute(x) is None
+        operand.requires_grad_(False)
+        operand.fill_(0.5)
+        gate, up = group.execute(x)
+        torch.testing.assert_close(gate, torch.ones_like(gate), rtol=0, atol=0)
+        torch.testing.assert_close(up, torch.full_like(up, 60001), rtol=0, atol=0)

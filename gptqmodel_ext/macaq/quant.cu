@@ -146,6 +146,11 @@ extern "C" __global__ void cutlass_macaq_quant(
         #pragma unroll
         for (int i = 0; i < 8; ++i) values[i] = load<TYPE>(x, pos + i);
 #endif
+#if SCALE >= 0
+        int col = (group % width) * 32 + lane * 8;
+        #pragma unroll
+        for (int i = 0; i < 8; ++i) values[i] *= load<SCALE>(scale, col + i);
+#endif
     }
     pack(values, packed, scales, group, group < groups);
 #endif

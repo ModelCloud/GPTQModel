@@ -8,7 +8,7 @@ import argparse
 import json
 import math
 import time
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 from typing import Any
 
 import torch
@@ -246,10 +246,9 @@ def main() -> int:
     if not torch.cuda.is_available():
         raise RuntimeError("CUDA is required for the Paro Triton benchmark.")
 
-    try:
-        import triton  # noqa: F401
-    except Exception as exc:  # pragma: no cover - environment dependent
-        raise RuntimeError(f"Triton is required for the Paro Triton benchmark: {exc}") from exc
+    valid, error = ParoTritonLinear.validate_once()
+    if not valid:
+        raise error
 
     device = torch.device(f"cuda:{args.device}")
     results = run(device=device, warmup=args.warmup, iters=args.iters, quick=args.quick)

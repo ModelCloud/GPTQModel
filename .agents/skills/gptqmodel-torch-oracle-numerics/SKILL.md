@@ -104,6 +104,10 @@ Read every applicable procedure before working on these paths.
 
 ## Quantization boundary cases
 
+For [pack validation](../gptqmodel-regression-test-design/references/packed-validation.md#rejected-pack-and-retry),
+change the first buffer and invalidate a later field in the same call.
+Verify rejection preserves the destination and a valid retry succeeds.
+
 For every changed packer or quantizer, test values exactly at and one
 representable input step on each side of relevant rounding thresholds. Also
 cover clamp/saturation endpoints, positive and negative values, zero (including

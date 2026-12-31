@@ -17,7 +17,7 @@ from __future__ import annotations
 import torch
 import transformers
 
-from gptqmodel import CalibrationConfig, GPTQModel
+from gptqmodel import CalibrationConfig, DtypeConfig, GPTQModel
 from gptqmodel.looper import gptq_processor, native_processor
 from gptqmodel.quantization.config import GPTAQConfig, GPTQConfig
 from tests.tiny_remote_models import build_wordlevel_tokenizer
@@ -102,7 +102,7 @@ def _quantize_with_recorders(model_dir, rows, monkeypatch):
     model = GPTQModel.load(
         str(model_dir),
         quant=GPTQConfig(bits=4, group_size=32, gptaq=GPTAQConfig()),
-        dtype=torch.float16,
+        dtypes=DtypeConfig(compute=torch.float16),
     )
     model.quantize(CalibrationConfig(dataset=rows, sort="shuffle", batch_size=1))
     return model, captured, tasks

@@ -176,7 +176,7 @@ def test_fitq_cuda_recovers_subnormal_terms_in_a_mixed_activation_row():
     (
         (torch.float16, 2.0**-32, 2.0**15),
         (torch.float16, 2.0**13, 2.0**-7),
-        (torch.bfloat16, 2.0**126, 2.0**-126),
+        (torch.bfloat16, None, 2.0**-126),
         (torch.bfloat16, 2.0**-126, 2.0**125),
     ),
     ids=("fp16-weight-underflow", "fp16-weight-overflow", "bf16-weight-overflow", "bf16-reduction-overflow"),
@@ -187,8 +187,17 @@ def test_fitq_cuda_prefill_preserves_decoded_weight_range(dtype, unit, activatio
     result = replace(
         _result("t4", n, k), unit=unit, s_row=torch.ones(n, dtype=torch.float16), rot_in=1, rot_out=1
     )
+    if unit is None:
+        # Zero streams decode to -centre everywhere. Choose a magnitude in
+        # the finite FP32 interval that rounds to infinity in BF16.
+        unit = float.fromhex("0x1.ff8p127") / codec.get_code("t4").centre
+        result = replace(result, unit=unit, streams=torch.zeros_like(result.streams))
     unscaled = codec.dequantize_rotated_rows(result.streams, result.code, 1.0, result.s_row, n, k, 0, n)
-    weight = unscaled[:, 0].double() * unit
+    dense = unscaled.double() * unit
+    assert dense.float().isfinite().all()
+    if dtype == torch.bfloat16 and activation < 1.0:
+        assert dense.to(dtype).isinf().all()
+    weight = dense[:, 0]
     expected = (weight * activation).to(dtype).cuda()
     assert expected.isfinite().all()
     assert torch.count_nonzero(expected)
@@ -207,3 +216,90 @@ def test_fitq_cuda_prefill_preserves_decoded_weight_range(dtype, unit, activatio
             torch.testing.assert_close(actual[::2], expected.expand((rows + 1) // 2, -1), rtol=0, atol=0)
             torch.testing.assert_close(actual[1::2], torch.zeros_like(actual[1::2]), rtol=0, atol=0)
     assert module._native_state is not None and "ops" in module._native_state
+
+
+@pytest.mark.parametrize("dtype", (torch.float32, torch.bfloat16))
+@pytest.mark.parametrize("rows", (8, 9, 65))
+def test_fitq_cuda_extreme_finite_activation_stays_finite(dtype, rows):
+    _ops()
+    n = k = 64
+    result = replace(
+        _result("t3", n, k),
+        # The rotated pre-output peak exceeds the unnormalized butterfly range
+        # even though the final inverse-rotated activation stays finite.
+        s_row=torch.full((n,), 0.05, dtype=torch.float16),
+    )
+    module = FITQCudaLinear(bits=3, in_features=k, out_features=n, bias=False)
+    module.pack(torch.nn.Linear(k, n, bias=False), fitq_result=result)
+    module.cuda().eval()
+
+    signs = module.signs("in").float()
+    x = (signs.unsqueeze(0).expand(rows, -1).clone() * 2.0**123).to(dtype=dtype).cuda()
+    weight = module.dequantize_weight().to(dtype=torch.float64)
+    expected = x.double() @ weight.t()
+    assert torch.isfinite(expected).all()
+
+    with torch.inference_mode():
+        actual = module(x)
+    assert actual.dtype == dtype
+    assert torch.isfinite(actual).all()
+    rel = ((actual.double() - expected).norm() / expected.norm()).item()
+    assert rel < (1e-4 if dtype == torch.float32 else 2e-2), rel
+    assert module._native_state is not None and "ops" in module._native_state
+
+
+@pytest.mark.parametrize("unit", (2.0**-145, 2.0**-12), ids=("subnormal-unit", "ordinary-unit"))
+@pytest.mark.parametrize("rows", (1, 9, 65))
+def test_fitq_cuda_output_rotation_preserves_small_checkpoint_unit(unit, rows):
+    _ops()
+    n, k = 64, 16
+    result = _result("t4", n, k)
+    result = replace(
+        result,
+        unit=unit,
+        streams=torch.zeros_like(result.streams),
+        s_row=torch.ones(n, dtype=torch.float16),
+        rot_in=1,
+        rot_out=n,
+    )
+    module = FITQCudaLinear(bits=4, in_features=k, out_features=n, bias=False)
+    module.pack(torch.nn.Linear(k, n, bias=False), fitq_result=result)
+    module.cuda().eval()
+
+    x = torch.zeros((rows, k), dtype=torch.bfloat16, device="cuda")
+    x[:, 0] = 2.0**20
+    # Zero rings decode to code zero in every lane. A constant rotated output
+    # becomes a single DC coefficient, with the stored sign applied afterward.
+    expected = torch.zeros((rows, n), dtype=x.dtype, device=x.device)
+    magnitude = -codec.get_code("t4").centre * unit * 2.0**20 * math.sqrt(n)
+    expected[:, 0] = magnitude * module.signs("out")[0].item()
+    assert expected[0, 0].abs() >= torch.finfo(x.dtype).tiny
+    torch.testing.assert_close(module(x), expected, rtol=0, atol=0)
+    assert module._native_state is not None and "ops" in module._native_state
+
+
+@pytest.mark.parametrize("chunk", (64, 512, 1024, 4096))
+def test_fitq_cuda_rotation_range_across_warps(chunk):
+    ops = _ops()
+    norm = math.sqrt(chunk)
+    signs = torch.zeros((chunk // 32,), dtype=torch.int32, device="cuda")
+    x = torch.full((1, chunk), 2.0**126 / norm, device="cuda")
+    xr, sums = ops.rotate_in(x, signs, chunk, True)
+    expected_xr = torch.zeros_like(x)
+    expected_xr[:, 0] = x[0, 0].double() * norm
+    torch.testing.assert_close(xr, expected_xr, rtol=1e-6, atol=0)
+    torch.testing.assert_close(sums, expected_xr[:, :1], rtol=1e-6, atol=0)
+    scales = torch.ones(chunk, dtype=torch.float16, device="cuda")
+    bias = torch.zeros(chunk, device="cuda")
+    nonraw = ops.finish(x.unsqueeze(0), sums, scales, signs, bias, chunk, True, False, 0.0, 1.0, torch.float32)
+    torch.testing.assert_close(nonraw, expected_xr, rtol=1e-6, atol=0)
+
+    partial = torch.zeros((1, 2, chunk), device="cuda")
+    partial[0, 0, 0] = 2.0**127
+    partial[0, 1, 0] = 2.0**-145
+    unit = 4.0
+    expected = (partial[0, :, :1].double().expand(2, chunk) * (unit / norm)).float()
+    assert expected.isfinite().all() and expected.count_nonzero() == 2 * chunk
+    actual = ops.finish(partial, torch.zeros((2, 1), device="cuda"), scales, signs, bias,
+                        chunk, True, True, 0.0, unit, torch.float32)
+    torch.testing.assert_close(actual, expected, rtol=1e-6, atol=0)

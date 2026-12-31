@@ -9,7 +9,8 @@ from collections import defaultdict
 import pytest
 import torch
 
-from gptqmodel import ShardConfig
+from gptqmodel import SaveConfig, ShardConfig
+from gptqmodel_torch import BatchingConfig, KVCacheConfig, RadixConfig
 from tests.test_llama_local_port import save_tokenizer
 from tests.test_standalone_llama import convert_sharded
 
@@ -32,7 +33,7 @@ def xlnet_checkpoints(request, tmp_path_factory):
                 getattr(layer.rel_attn, name).uniform_(-0.25, 0.25)
     root = tmp_path_factory.mktemp("xlnet-source")
     source = root / "source"
-    model.save(source, shard=ShardConfig(layout="flat", max_shard_size="16KB"))
+    model.save(source, config=SaveConfig(shard=ShardConfig(layout="flat", max_shard_size="16KB")))
     save_tokenizer(source)
     mode = "convert_gptq_v2" if variant == "bounded" else "convert"
     return source, convert_sharded(source, root / "packed", mode), variant
@@ -59,13 +60,13 @@ def _generate(reference, prompt, count):
 ))])
 @torch.inference_mode()
 def test_xlnet_packed_two_streams_and_dispatch(xlnet_checkpoints, device):
-    from gptqmodel import BACKEND, GPTQModel
+    from gptqmodel import BACKEND, DtypeConfig, GPTQModel, PlacementConfig
     from gptqmodel_torch import load_checkpoint
     from gptqmodel_torch.checkpoint import checkpoint_tensors
 
     source, packed, variant = xlnet_checkpoints
     model = load_checkpoint(packed, device=device)
-    reference = GPTQModel.load(str(packed), backend=BACKEND.TORCH, device=device, dtype=torch.float16).model.eval()
+    reference = GPTQModel.load(str(packed), backend=BACKEND.TORCH, placement=PlacementConfig(device=device), dtypes=DtypeConfig(compute=torch.float16)).model.eval()
     original, result = dict(checkpoint_tensors(source)), dict(checkpoint_tensors(packed))
     assert sum(name.endswith(".qweight") for name in result) == 4
     for name in original:
@@ -99,7 +100,7 @@ def test_xlnet_packed_two_streams_and_dispatch(xlnet_checkpoints, device):
 
     prompts = {"left": [3, 8, 11, 19, 23, 10, 4], "right": [3, 8, 11, 19, 12, 9]}
     expected_tokens = {name: _generate(reference, prompt, 4) for name, prompt in prompts.items()}
-    engine = model.continuous_dispatch(page_size=2, max_batch_size=2)
+    engine = model.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=2, attn="gather", radix=RadixConfig()), batching=BatchingConfig(max_batch_size=2))
     engine.submit("left", prompts["left"], max_new_tokens=4)
     events = engine.step() + engine.step()
     engine.submit("right", prompts["right"], max_new_tokens=4)

@@ -6,6 +6,7 @@ from types import SimpleNamespace
 import pytest
 import torch
 
+from gptqmodel_torch import KVCacheConfig, RadixConfig
 from gptqmodel_torch.dispatch import ContinuousDispatch
 
 
@@ -33,7 +34,7 @@ def test_mixed_window_pages_preserve_shared_prefixes(capacity, full_prefill):
         return SimpleNamespace(logits=torch.nn.functional.one_hot((input_ids + 1) % 11, 11))
 
     disp = ContinuousDispatch(forward, device="cpu", dtype=torch.float32, layer_count=3, layer_windows=windows,
-                              page_size=3, max_prefix_pages=capacity, full_prefill=full_prefill)
+                              kv=KVCacheConfig(backend="paged", tokens_per_page=3, attn="gather", radix=RadixConfig(max_pages=capacity)),  full_prefill=full_prefill)
 
     def step():
         events = disp.step()
@@ -76,7 +77,7 @@ def test_prefix_eviction_keeps_live_sliding_kv_until_its_window_expires():
         return SimpleNamespace(logits=torch.nn.functional.one_hot(input_ids, 10))
 
     disp = ContinuousDispatch(forward, device="cpu", dtype=torch.float32, layer_count=2, layer_windows=(None, 7),
-                              page_size=2, max_prefix_pages=1)
+                              kv=KVCacheConfig(backend="paged", tokens_per_page=2, attn="gather", radix=RadixConfig(max_pages=1)))
     disp.submit("a", [1, 2, 3], max_new_tokens=12)
     disp.step()
     disp.step()

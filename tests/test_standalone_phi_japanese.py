@@ -4,7 +4,7 @@
 import pytest
 import torch
 
-from gptqmodel import ShardConfig
+from gptqmodel import SaveConfig, ShardConfig
 from tests.test_standalone_llama import compare_decoding, convert_sharded
 
 
@@ -60,7 +60,7 @@ def packed(request, tmp_path_factory):
             elif "layernorm.weight" in name:
                 value.uniform_(0.6, 1.4)
         if variant in {"japanese_partial", "phi_gqa"}:
-            model.save(dense, shard=ShardConfig(layout="flat", max_shard_size="40KB"))
+            model.save(dense, config=SaveConfig(shard=ShardConfig(layout="flat", max_shard_size="40KB")))
         else:
             model.save_pretrained(dense, max_shard_size="40KB")
     PreTrainedTokenizerFast(

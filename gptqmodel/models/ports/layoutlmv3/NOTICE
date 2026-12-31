@@ -1,0 +1,3 @@
+Independent PyTorch implementation based on LayoutLMv3 (Huang et al., 2022) and microsoft/layoutlmv3-base tensor metadata.
+The FUNSD linear head follows the released nielsr/layoutlmv3-finetuned-funsd configuration and tensor metadata.
+The document QA head follows rubentito/layoutlmv3-base-mpdocvqa tensor metadata.

@@ -158,10 +158,10 @@ class StandaloneDream(_ScaledRotaryDecoder):
         for canvas, final in dream_refinement(self, ids, None, settings):
             yield canvas[:, ids.size(1):] if final else None
 
-    def continuous_dispatch(self, *, max_batch_size=8, generation_kwargs=None):
+    def continuous_dispatch(self, *, batching=None, generation_kwargs=None):
         if self.training or self.device.type not in {"cpu", "cuda"}:
             raise ValueError("Dream dispatch requires an evaluation-mode CPU or CUDA model")
-        return DiffusionDispatch(self, max_batch_size=max_batch_size, generation_kwargs=generation_kwargs)
+        return DiffusionDispatch(self, batching=batching, generation_kwargs=generation_kwargs)
 
     def continuous_batcher(self, **kwargs):
         return ContinuousBatcher(self.continuous_dispatch(**kwargs))

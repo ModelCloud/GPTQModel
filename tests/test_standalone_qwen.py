@@ -10,12 +10,13 @@ import pytest
 import torch
 from safetensors.torch import load_file, save_file
 
+from gptqmodel_torch import BatchingConfig, KVCacheConfig, RadixConfig
 from tests.test_standalone_llama import _worker
 
 
 @pytest.fixture(scope="module", params=["convert", "convert_gptq"])
 def checkpoint(request, tmp_path_factory):
-    from gptqmodel import ShardConfig
+    from gptqmodel import SaveConfig, ShardConfig
     from gptqmodel.models.ports.qwen.configuration_qwen import QWenConfig
     from gptqmodel.models.ports.qwen.modeling_qwen import QWenLMHeadModel
     from tests.port_assets import read_port_asset
@@ -41,7 +42,7 @@ def checkpoint(request, tmp_path_factory):
         for name, parameter in model.named_parameters():
             if name.endswith(".bias"):
                 parameter.uniform_(-0.08, 0.08)
-    model.save(root / "source", shard=ShardConfig(layout="flat", max_shard_size="48KB"))
+    model.save(root / "source", config=SaveConfig(shard=ShardConfig(layout="flat", max_shard_size="48KB")))
     ranks = Path(__file__).resolve().parents[1] / "gptqmodel/models/ports/qwen/fixtures/qwen.tiktoken"
     (root / "source" / "qwen.tiktoken").write_bytes(read_port_asset(ranks))
     (root / "source" / "tokenizer_config.json").write_text('{"pad_token":"<|endoftext|>"}')
@@ -58,12 +59,12 @@ def _run(mode, path, device, output):
         from gptqmodel_torch import load_checkpoint
 
         model = load_checkpoint(path, device=device, dtype=torch.float16)
-        dispatch = model.continuous_dispatch(page_size=2, max_batch_size=2)
+        dispatch = model.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=2, attn="gather", radix=RadixConfig()), batching=BatchingConfig(max_batch_size=2))
     else:
-        from gptqmodel import BACKEND, EagerAttn, GPTQModel
+        from gptqmodel import BACKEND, DtypeConfig, EagerAttn, GPTQModel, PlacementConfig
 
         model = GPTQModel.load(
-            path, device=device, dtype=torch.float16, backend=BACKEND.TORCH, attn=EagerAttn()
+            path, placement=PlacementConfig(device=device), dtypes=DtypeConfig(compute=torch.float16), backend=BACKEND.TORCH, attn=EagerAttn()
         ).model.eval()
     results = {}
     prompts = [[1, 3, 5], [1, 3, 5, 7, 9, 11, 13, 15, 17]]

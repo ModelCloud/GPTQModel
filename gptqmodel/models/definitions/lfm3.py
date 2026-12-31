@@ -7,6 +7,7 @@ from typing import Any
 
 import torch
 
+from gptqmodel import capabilities as caps
 from gptqmodel.models.ports.runtime import (
     create_causal_mask,
     create_recurrent_attn_mask,
@@ -71,6 +72,9 @@ class LFM3QModel(BaseQModel):
     Transformers 5 owns the native implementation, including conversion of
     checkpoint `self_attn.gate` weights to native `self_attn.g_proj`.
     """
+    TRAITS = frozenset({caps.TRAIT.CAUSAL})
+    SUPPORTS = caps.SDPA_FLEX | caps.FLASH
+
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.native.auto.NativeConfig",
         model_class="gptqmodel.models.ports.native.auto.NativeForCausalLM",
@@ -154,7 +158,7 @@ class LFM3QModel(BaseQModel):
         if rotary is None:
             return None
         if get_device(rotary).type == "meta":
-            return self.shell_module_materialize(rotary, self.quantize_config.device)
+            return self.shell_module_materialize(rotary, self.quantize_config.placement.device)
         return rotary
 
     def _position_embeddings_for_replay(self, layer_type, hidden_states, position_ids, target_device):
@@ -267,9 +271,9 @@ class LFM3QModel(BaseQModel):
 
     def pre_quantize_generate_hook_start(self):
         language_model = self._language_model()
-        self.shell_module_materialize(language_model.token_embedding, self.quantize_config.device)
-        self.shell_module_materialize(language_model.rotary_emb, self.quantize_config.device)
-        self.shell_module_materialize(language_model.embedding_norm, self.quantize_config.device)
+        self.shell_module_materialize(language_model.token_embedding, self.quantize_config.placement.device)
+        self.shell_module_materialize(language_model.rotary_emb, self.quantize_config.placement.device)
+        self.shell_module_materialize(language_model.embedding_norm, self.quantize_config.placement.device)
         super().pre_quantize_generate_hook_start()
 
 

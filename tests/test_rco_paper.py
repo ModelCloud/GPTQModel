@@ -13,9 +13,11 @@ from pathlib import Path
 
 import pytest
 import torch
-from transformers import LlamaConfig, LlamaForCausalLM
 
+from gptqmodel import OffloadConfig
 from gptqmodel.models.definitions.llama import LlamaQModel
+from gptqmodel.models.ports.native.llama.configuration_llama import LlamaConfig
+from gptqmodel.models.ports.native.llama.modeling_llama import LlamaForCausalLM
 from gptqmodel.quantization.rco import (
     InterpolatedLlamaLayers,
     LlamaTeacherKL,
@@ -142,7 +144,7 @@ def test_teacher_kl_value_and_gradient_match_full_vocabulary_oracle(tmp_path, dt
     objective = LlamaTeacherKL(model, [ids], tmp_path, chunk_tokens=chunk_tokens)
     # Mutate only the student AFTER caching the dense teacher. A shared model
     # recomputed as its own teacher would incorrectly report zero KL here.
-    parameter = model.model.layers[0].mlp.down_proj.weight
+    parameter = model.model.layers[0].mlp.down.weight
     with torch.no_grad():
         parameter.add_(torch.randn_like(parameter) * .2)
     parameter.requires_grad_(True)
@@ -176,7 +178,7 @@ def test_weighted_multisample_search_is_invariant_to_batch_partition(tmp_path):
         model = tiny_model()
         batches = list(ids.split(batch_size))
         objective = LlamaTeacherKL(model, batches, tmp_path / str(batch_size), chunk_tokens=2)
-        names = ['model.layers.0.mlp.down_proj', 'model.layers.0.mlp.up_proj']
+        names = ['model.layers.0.mlp.down', 'model.layers.0.mlp.up']
         sources = {name: model.get_submodule(name).weight.detach().clone() for name in names}
         interp = InterpolatedLlamaLayers(model, {name: [source*.2, source*.8] for name, source in sources.items()},
                                          torch.tensor([source.numel() for source in sources.values()]),
@@ -208,7 +210,7 @@ def test_teacher_kl_resident_cache_matches_disk(tmp_path, dtype, resident_cache)
         teacher_logits = model(ids, use_cache=False).logits.detach().clone()
     objective = LlamaTeacherKL(
         model, [ids], tmp_path / str(resident_cache), chunk_tokens=3, resident_cache=resident_cache)
-    parameter = model.model.layers[0].mlp.down_proj.weight
+    parameter = model.model.layers[0].mlp.down.weight
     with torch.no_grad():
         parameter.add_(torch.randn_like(parameter) * .2)
     parameter.requires_grad_(True)
@@ -227,12 +229,12 @@ def test_teacher_kl_resident_cache_matches_disk(tmp_path, dtype, resident_cache)
 
 def test_control_tensors_follow_the_model_device_by_default():
     model = tiny_model()
-    names = ['model.layers.0.mlp.down_proj']
+    names = ['model.layers.0.mlp.down']
     source = model.get_submodule(names[0]).weight.detach().clone()
     objective = InterpolatedLlamaLayers(
         model, {names[0]: [source*.2, source*.8]}, torch.tensor([source.numel()]),
         torch.tensor([2., 3.]))
-    assert objective.control_device == model.model.layers[0].mlp.down_proj.weight.device
+    assert objective.control_device == model.model.layers[0].mlp.down.weight.device
     assert objective.costs.device == objective.control_device
     assert objective.weights.device == objective.control_device
     assert objective.alpha.device == objective.control_device
@@ -259,8 +261,8 @@ def test_preset_defaults_and_explicit_overrides():
 
 
 def test_projection_groups_preserve_unequal_parameter_counts():
-    counts = {'model.layers.0.self_attn.q_proj': 16, 'model.layers.0.self_attn.k_proj': 8,
-              'model.layers.1.mlp.up_proj': 32}
+    counts = {'model.layers.0.self_attn.q': 16, 'model.layers.0.self_attn.k': 8,
+              'model.layers.1.mlp.up': 32}
     groups, weights = allocate.allocation_groups(counts, 'projection')
     assert len(groups) == 3
     assert dict(zip((group[0] for group in groups), weights.tolist())) == counts
@@ -275,7 +277,7 @@ def test_assignment_schema_accepts_legacy_and_rejects_incomplete_projection_map(
     expected = {name: 2 for block in blocks for name in block.names}
     assert materialize.assignment_projection_bits({'layer_bits': {'0': 2}}, blocks) == expected
     assert materialize.assignment_projection_bits({'projection_bits': expected}, blocks) == expected
-    for broken in ({}, {**expected, 'model.layers.9.mlp.up_proj': 2}):
+    for broken in ({}, {**expected, 'model.layers.9.mlp.up': 2}):
         with pytest.raises(ValueError, match='every projection'):
             materialize.assignment_projection_bits({'projection_bits': broken}, blocks)
 
@@ -283,22 +285,22 @@ def test_assignment_schema_accepts_legacy_and_rejects_incomplete_projection_map(
 def test_projection_materialization_packed_bytes_and_save_reload(tmp_path):
     from tokenizers import Tokenizer
     from tokenizers.models import WordLevel
-    from transformers import PreTrainedTokenizerFast
 
-    from gptqmodel import EagerAttn, GPTQModel
+    from gptqmodel import DtypeConfig, EagerAttn, GPTQModel, PlacementConfig
     from gptqmodel.looper.gsq_training_model import finalize_llama_gsq_wrapper, quantize_llama_gsq_model
     from gptqmodel.models.definitions.llama import LlamaQModel
+    from gptqmodel.models.ports.runtime import TokenizersBackend
     from gptqmodel.quantization import FORMAT, GPTQConfig
     from gptqmodel.utils.backend import BACKEND
 
     model = tiny_model(torch.float16, hidden=64)
-    model.save_pretrained(tmp_path / 'dense')
-    tokenizer = PreTrainedTokenizerFast(
+    model.save(tmp_path / 'dense')
+    tokenizer = TokenizersBackend(
         tokenizer_object=Tokenizer(WordLevel({str(i): i for i in range(32)}, unk_token='0')),
         unk_token='0', pad_token='0')
-    tokenizer.save_pretrained(tmp_path / 'dense')
+    tokenizer.save(tmp_path / 'dense')
     config = GPTQConfig(bits=2, group_size=32, format=FORMAT.GPTQ_V2, act_group_aware=False,
-                        device='cpu', offload_to_disk=False)
+                        placement=PlacementConfig(device='cpu'), offload=OffloadConfig(enabled=False))
     wrapper = LlamaQModel(model=model, quantized=False, quantize_config=config,
                           tokenizer=tokenizer, model_local_path=str(tmp_path / 'dense'))
     for width in (2, 3):
@@ -324,8 +326,8 @@ def test_projection_materialization_packed_bytes_and_save_reload(tmp_path):
     with torch.no_grad():
         expected_logits = model(ids, use_cache=False).logits
     wrapper.save(str(tmp_path / 'mixed'))
-    loaded = GPTQModel.load(str(tmp_path / 'mixed'), backend=BACKEND.TORCH, device='cpu',
-                            dtype=torch.float16, attn=EagerAttn())
+    loaded = GPTQModel.load(str(tmp_path / 'mixed'), backend=BACKEND.TORCH, placement=PlacementConfig(device='cpu'),
+                            dtypes=DtypeConfig(compute=torch.float16), attn=EagerAttn())
     for name, width in projection_bits.items():
         assert loaded.model.get_submodule(name).bits == width
         for key, tensor in model.get_submodule(name).state_dict().items():

@@ -1,0 +1,32 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+"""Quantize the visual encoder independently of the text queries."""
+
+from gptqmodel import capabilities as caps
+
+from ..local import LocalModelLoader
+from ..ports.groupvit.checkpoint import checkpoint_key
+from .vit import ViTQModel
+
+
+class GroupViTQModel(ViTQModel):
+    TRAITS = frozenset({caps.TRAIT.VISION})
+    SUPPORTS = caps.EAGER
+
+    loader = LocalModelLoader(
+        config_class="gptqmodel.models.ports.groupvit.configuration.GroupViTConfig",
+        model_class="gptqmodel.models.ports.groupvit.modeling.GroupViTModel",
+        processor_class="gptqmodel.models.ports.groupvit.processing.GroupViTProcessor",
+        tokenizer_class="gptqmodel.models.ports.native.auto.NativeTokenizer",
+        checkpoint_key_for_load=checkpoint_key,
+    )
+    checkpoint_key_for_load = staticmethod(checkpoint_key)
+    checkpoint_key_for_lazy_load = checkpoint_key_for_load
+    require_load_tokenizer = True
+    modality = []
+    calibration_device_modules = ("vision_model",)
+    lm_head = "visual_projection.3"
+    module_tree = ["vision_model", "stages", "0", *ViTQModel.module_tree[2:]]
+
+    def run_input_capture(self, example, use_cache, data_device):
+        return self.model.vision_model(example["pixel_values"])

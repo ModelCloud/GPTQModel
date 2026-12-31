@@ -19,6 +19,7 @@ from safetensors.torch import save_file
 from torch import nn
 from transformers import AutoConfig, AutoModelForCausalLM
 
+from gptqmodel import OffloadConfig
 from gptqmodel.nn_modules.qlinear.torch import TorchQuantEmbeddings
 from gptqmodel.quantization import FORMAT
 from gptqmodel.utils.model_dequant import (
@@ -710,7 +711,7 @@ def test_gptq_dense_export_preserves_gpt2_conv1d_layout(tmp_path):
     """GPT-2 GPTQ weights export as published Conv1D [in, out] matrices."""
     from test_llama_local_port import save_tokenizer
 
-    from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, QuantizeConfig
+    from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, PlacementConfig, QuantizeConfig
 
     source = tmp_path / "gpt2"
     config = AutoConfig.for_model(
@@ -728,14 +729,14 @@ def test_gptq_dense_export_preserves_gpt2_conv1d_layout(tmp_path):
     AutoModelForCausalLM.from_config(config).eval().half().save_pretrained(source)
     save_tokenizer(source)
     quantize_config = QuantizeConfig(
-        bits=4, group_size=32, desc_act=False, sym=True, offload_to_disk=False
+        bits=4, group_size=32, desc_act=False, sym=True, offload=OffloadConfig(enabled=False)
     )
     model = GPTQModel.load(
         str(source),
         quant=quantize_config,
-        dtype=torch.float16,
+        dtypes=DtypeConfig(compute=torch.float16),
         backend=BACKEND.TORCH,
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
     )
     calibration = [
         {"input_ids": [1, 3, 5, 7, 9, 11, 13, 15], "attention_mask": [1] * 8}
@@ -864,6 +865,8 @@ def test_dequantize_model_awq_checkpoint_reloads(tmp_path):
         ("gguf", "q4_k_m"),
         ("exl3", "exl3"),
         ("gptvq", "gptvq"),
+        ("spqr", "spqr"),
+        ("duquant", "duquant"),
     ],
 )
 def test_dequantize_model_refuses_a_method_without_a_dense_decoder(tmp_path, method, format_name):

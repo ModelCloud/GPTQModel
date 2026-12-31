@@ -24,6 +24,7 @@ from __future__ import annotations
 import pytest
 import torch
 
+from gptqmodel import OffloadConfig
 from gptqmodel.models._const import DEVICE
 from gptqmodel.nn_modules.qlinear.marlin import MarlinLinear, marlin_import_exception
 from gptqmodel.nn_modules.qlinear.torch import TorchLinear
@@ -44,7 +45,8 @@ def marlin_auto(monkeypatch):
     stubbed so the selection logic is testable without CUDA.
     """
 
-    monkeypatch.setattr(MarlinLinear, "SUPPORTS_DEVICES", [DEVICE.ALL], raising=False)
+    from dataclasses import replace
+    monkeypatch.setattr(MarlinLinear, "CONSTRAINTS", replace(MarlinLinear.CONSTRAINTS, devices=[DEVICE.ALL]))
     monkeypatch.setattr(
         MarlinLinear, "cached_validate_once", classmethod(lambda cls: (True, None))
     )
@@ -151,16 +153,15 @@ def test_dispatcher_respects_out_features_divisibility(monkeypatch, marlin_auto,
     """The AUTO kernel's declared width contract must route a layer away.
 
     ``PackedGroupedQuantLinear.validate`` enforces
-    ``SUPPORTS_OUT_FEATURES_DIVISIBLE_BY`` (the CPU AVX512 kernel requires a
+    ``CONSTRAINTS.out_features_divisible_by`` (the CPU AVX512 kernel requires a
     32-aligned ``out_features``) as well as the partial-group rule. A
     shape-blind bridge selection cannot check it, so the per-layer dispatcher
     must: otherwise a model with an intermediate width of 1744 crashes during
     layer replacement instead of using the portable Torch kernel.
     """
 
-    monkeypatch.setattr(
-        MarlinLinear, "SUPPORTS_OUT_FEATURES_DIVISIBLE_BY", [32], raising=False
-    )
+    from dataclasses import replace
+    monkeypatch.setattr(MarlinLinear, "CONSTRAINTS", replace(MarlinLinear.CONSTRAINTS, out_features_divisible_by=[32]))
     selected = _select(bridge)
 
     assert selected.kernel_for_width(128, 896) is MarlinLinear
@@ -175,9 +176,8 @@ def test_dispatcher_respects_out_features_divisibility(monkeypatch, marlin_auto,
 def test_dispatcher_reads_out_features_positionally(marlin_auto, monkeypatch, bridge):
     """Optimum constructs the class with every argument positional."""
 
-    monkeypatch.setattr(
-        MarlinLinear, "SUPPORTS_OUT_FEATURES_DIVISIBLE_BY", [32], raising=False
-    )
+    from dataclasses import replace
+    monkeypatch.setattr(MarlinLinear, "CONSTRAINTS", replace(MarlinLinear.CONSTRAINTS, out_features_divisible_by=[32]))
     selected = _select(bridge)
 
     assert type(selected(4, 128, False, True, 128, 896, False)) is MarlinLinear
@@ -188,16 +188,16 @@ def test_dispatcher_reads_out_features_positionally(marlin_auto, monkeypatch, br
 def tiny_aligned_gptq_checkpoint(tmp_path_factory):
     """A one-layer MPT (d_model 32) quantized with group_size 16 (aligned)."""
 
-    from gptqmodel import CalibrationConfig, GPTQModel, QuantizeConfig
+    from gptqmodel import CalibrationConfig, DtypeConfig, GPTQModel, PlacementConfig, QuantizeConfig
     from tests.test_checkpoint_compat import MPT_CALIBRATION_TEXT, _build_tiny_mpt
 
     root = tmp_path_factory.mktemp("aligned_gptq_6336")
     source = _build_tiny_mpt(str(root / "source"))
     model = GPTQModel.load(
         source,
-        device="cpu",
-        dtype=torch.float32,
-        quant=QuantizeConfig(bits=4, group_size=16, offload_to_disk=False),
+        placement=PlacementConfig(device="cpu"),
+        dtypes=DtypeConfig(compute=torch.float32),
+        quant=QuantizeConfig(bits=4, group_size=16, offload=OffloadConfig(enabled=False)),
     )
     model.quantize(CalibrationConfig(dataset=[MPT_CALIBRATION_TEXT] * 4, batch_size=1))
     saved = root / "saved"

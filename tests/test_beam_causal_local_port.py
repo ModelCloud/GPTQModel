@@ -6,9 +6,10 @@ import transformers as oracle
 from test_beam_token_classification_local_port import tiny_config
 from test_llama_local_port import save_tokenizer
 
-from gptqmodel import BACKEND, GPTQModel
+from gptqmodel import BACKEND, DtypeConfig, GPTQModel, OffloadConfig
 from gptqmodel.models.ports.beam import BeamConfig, BeamForCausalLM, beam_token_classifier_loader
 from gptqmodel.quantization.config import GPTQConfig
+from gptqmodel.utils.load_policy import PlacementConfig
 from gptqmodel_torch.checkpoint import runtime_checkpoint_key_map
 
 
@@ -20,9 +21,9 @@ def test_public_causal_loader_rejects_beam_classifier_checkpoint(tmp_path, offlo
     with pytest.raises(ValueError, match="BeamForTokenClassification"):
         GPTQModel.load(
             str(tmp_path),
-            quant=GPTQConfig(bits=4, group_size=16, device="cpu", offload_to_disk=offload),
+            quant=GPTQConfig(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=offload)),
             backend=BACKEND.TORCH,
-            dtype=torch.float32,
+            dtypes=DtypeConfig(compute=torch.float32),
         )
     with pytest.raises(ValueError, match="BeamForTokenClassification"):
         BeamForCausalLM.load(tmp_path)

@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import math
 import sys
 from functools import lru_cache
 from typing import Dict, Optional, Tuple
@@ -11,12 +12,15 @@ import torch
 import torch.nn as nn
 from packaging import version
 
+from gptqmodel.kernel_capabilities import KERNEL_FEATURE, KERNEL_TRAIT, KernelConstraints
+
 from ...models._const import DEVICE, PLATFORM
 from ...quantization import FORMAT, METHOD
 from ...quantization.config import (
     _normalize_bitsandbytes_block_size,
     _normalize_bitsandbytes_format,
 )
+from ...utils.arch import tuning_family
 from ...utils.backend import BACKEND
 from ...utils.cpu_features import cpu_bf16x3_matmul, has_avx512_bf16
 from ...utils.host import to_cpu
@@ -27,7 +31,14 @@ from ...utils.mlx_runtime import to_mx as _to_mx
 from ...utils.tensor import _weight_to_matrix
 from . import WeightOnlyQuantLinear
 from ._compile_support import COMPILE_LEVEL
-from ._numerics import fp32_epilogue_context, linear_wide_bias, needs_wide_bias_epilogue, tensor_device_context
+from ._numerics import (
+    fp32_epilogue_context,
+    linear_wide_bias,
+    linear_wide_bias_tiled,
+    needs_wide_bias_epilogue,
+    tensor_device_context,
+    wide_bias_is_tileable,
+)
 from .gguf import _apply_optional_smoother
 
 
@@ -89,6 +100,26 @@ _INT8_EPILOGUE_CHUNK_ELEMENTS = 1 << 21
 # Outputs no larger than this are computed in one chunk; splitting them only
 # adds kernel launches without a meaningful scratch reduction.
 _INT8_EPILOGUE_SINGLE_CHUNK_MAX_ELEMENTS = 1 << 22
+# Bounded output-row tile widths for the 4-bit wide-bias fallback.  Small
+# decode batches use a larger tile to keep launch overhead low; prefill
+# batches trade a smaller tile for a lower transient peak.  Layers whose
+# output width is at or below the prefill tile width keep the measured
+# full-weight path because splitting them does not beat the full GEMM.
+_WIDE_BIAS_DECODE_MAX_ROWS = 64
+_WIDE_BIAS_DECODE_TILE_COLUMNS = {"ada": 4096, "blackwell": 6144}
+_WIDE_BIAS_PREFILL_TILE_COLUMNS = {"ada": 2048}
+_WIDE_BIAS_MIN_OUTFEATURES = 4096
+_WIDE_BIAS_TILE_MAX_BYTES = 64 << 20
+_WIDE_BIAS_MIN_FULL_BYTES = 48 << 20
+_WIDE_BIAS_FP16_DECODE_MAX_ROWS = 4
+_WIDE_BIAS_FP16_DECODE_ALWAYS_ROWS = 2
+_WIDE_BIAS_FP16_DECODE_ROW34_MIN_BYTES = 64 << 20
+_DTYPE_BYTES = {
+    torch.float16: 2,
+    torch.bfloat16: 2,
+    torch.float32: 4,
+    torch.float64: 8,
+}
 
 
 def _is_bitsandbytes_available() -> bool:
@@ -343,6 +374,63 @@ def _int8_imma_misaligned(in_features: int, out_features: int) -> bool:
     if in_features % 4 != 0:
         return False
     return in_features % 16 != 0 or out_features % 4 != 0
+
+
+def _wide_bias_tile_columns(family: str, rows: int) -> int:
+    """Return the measured output-row tile width for this device family."""
+
+    if rows <= _WIDE_BIAS_DECODE_MAX_ROWS:
+        return _WIDE_BIAS_DECODE_TILE_COLUMNS.get(family, 0)
+    return _WIDE_BIAS_PREFILL_TILE_COLUMNS.get(family, 0)
+
+
+def _wide_bias_4bit_tile_width(
+    quant_state, rows: int, family: str = "", *, weight_dtype: Optional[torch.dtype] = None
+) -> int:
+    """Return a block-aligned output-row tile width for a wide 4-bit bias.
+
+    Only output widths above the prefill tile column count are split.  The
+    tile width is capped by a byte budget, and small decode batches keep a
+    larger tile to avoid launch overhead while prefill batches take a smaller
+    tile for a lower transient peak.
+    """
+
+    out_features, in_features = quant_state.shape
+    if out_features <= _WIDE_BIAS_MIN_OUTFEATURES:
+        return out_features
+    if not family:
+        family = tuning_family(quant_state.absmax.device)
+    target = _wide_bias_tile_columns(family, rows)
+    if target <= 0:
+        return out_features
+    blocksize = int(quant_state.blocksize)
+    if blocksize <= 0 or in_features <= 0:
+        return out_features
+    if getattr(quant_state.absmax, "dtype", None) == torch.uint8:
+        state2 = getattr(quant_state, "state2", None)
+        nested_blocksize = int(getattr(state2, "blocksize", 0)) if state2 is not None else 0
+        if nested_blocksize <= 0:
+            return out_features
+        alignment = blocksize * nested_blocksize
+    else:
+        alignment = blocksize
+    step = alignment // math.gcd(alignment, in_features)
+    element_size = _DTYPE_BYTES.get(quant_state.dtype, 2)
+    full_bytes = out_features * in_features * element_size
+    if full_bytes < _WIDE_BIAS_MIN_FULL_BYTES:
+        return out_features
+    tile_element_size = _DTYPE_BYTES.get(weight_dtype or quant_state.dtype, 2)
+    # The measured decode widths budget two bytes per reconstructed weight.
+    if weight_dtype == torch.float32:
+        target = target // 2
+    fit = _WIDE_BIAS_TILE_MAX_BYTES // max(1, in_features * tile_element_size)
+    if weight_dtype == torch.float32 and step > fit:
+        return out_features
+    target = min(target, fit)
+    tile_width = (target // step) * step
+    if tile_width < step:
+        tile_width = step
+    return min(out_features, tile_width)
 
 
 def _int8_vectorwise_quant_native_chunked(
@@ -685,40 +773,46 @@ class BitsAndBytesLinear(WeightOnlyQuantLinear):
     # replays the eager output. The accelerator path is straight-line; the CPU
     # packing branch is never taken on a device. (The old static `data_ptr()`
     # hit came from a comment, not an executed call.)
-    SUPPORTS_COMPILE_LEVEL = COMPILE_LEVEL.CUDAGRAPH
     # CPU, torch 2.16.0.dev20261021+cpu: the CPU forward is plain tensor
     # math and reaches ``INDUCTOR`` (dynamo/aot_eager/inductor pass); only
     # the CUDA path is capture-safe, so the base stays ``CUDAGRAPH``.
-    SUPPORTS_COMPILE_LEVEL_BY_DEVICE = {"cpu": COMPILE_LEVEL.INDUCTOR}
-    SUPPORTS_GRAPH_CAPTURE = True
     # ... and the #4669 policy flag follows the capability: a static-cache
     # `generate()` compiles this forward to one graph with zero breaks and the
     # compiled decode is 2.2-3.5x faster than eager on the same hardware
     # (#4984). AUTO selects this kernel for every BitsAndBytes checkpoint on
     # CUDA, so opting out here made the default 3.5x slower.
-    SUPPORTS_COMPILE = True
 
     @staticmethod
     def _weight_to_matrix(linear: nn.Module) -> torch.Tensor:
         """Expose the weight-only processor's reference-weight conversion hook."""
         return _weight_to_matrix(linear)
 
-    SUPPORTS_BACKENDS = [BACKEND.BITSANDBYTES]
-    SUPPORTS_METHODS = [METHOD.BITSANDBYTES]
-    SUPPORTS_FORMATS = {FORMAT.BITSANDBYTES: 40}
-    SUPPORTS_BITS = [4, 8]
-    SUPPORTS_SHARDS = True
-    SUPPORTS_TRAINING = False
-    SUPPORTS_AUTO_PADDING = False
-    SUPPORTS_IN_FEATURES_DIVISIBLE_BY = [1]
-    SUPPORTS_OUT_FEATURES_DIVISIBLE_BY = [1]
     # HIP uses torch's CUDA namespace for both the vendor 4/8-bit kernels and
     # our tuned 4-bit Triton path. Keep AMD explicit at the support-family gate.
-    SUPPORTS_DEVICES = [DEVICE.CPU, DEVICE.CUDA, DEVICE.ROCM]
-    SUPPORTS_PLATFORM = [PLATFORM.ALL]
-    SUPPORTS_PACK_DTYPES = [torch.int8, torch.int16, torch.int32, torch.int64]
-    SUPPORTS_ADAPTERS = []
-    SUPPORTS_DTYPES = [torch.float16, torch.bfloat16, torch.float32]
+    TRAITS = frozenset({KERNEL_TRAIT.WEIGHT_ONLY})
+    SUPPORTS = frozenset({
+        KERNEL_FEATURE.SHARDS,
+        KERNEL_FEATURE.SHARDED_LOAD,
+        KERNEL_FEATURE.COMPILE,
+        KERNEL_FEATURE.GRAPH_CAPTURE,
+        KERNEL_FEATURE.BACKEND_SELECTION,
+        KERNEL_FEATURE.RAW_PACKING,
+    })
+    CONSTRAINTS = KernelConstraints(
+        compile_level=COMPILE_LEVEL.CUDAGRAPH,
+        compile_level_by_device={"cpu": COMPILE_LEVEL.INDUCTOR},
+        backends=(BACKEND.BITSANDBYTES,),
+        methods=(METHOD.BITSANDBYTES,),
+        formats={FORMAT.BITSANDBYTES: 40},
+        bits=(4, 8),
+        in_features_divisible_by=(1,),
+        out_features_divisible_by=(1,),
+        devices=(DEVICE.CPU, DEVICE.CUDA, DEVICE.ROCM),
+        platforms=(PLATFORM.ALL,),
+        pack_dtypes=(torch.int8, torch.int16, torch.int32, torch.int64),
+        adapters=(),
+        dtypes=(torch.float16, torch.bfloat16, torch.float32),
+    )
 
     QUANT_TYPE = "bitsandbytes"
     MODEL_DTYPE_BUFFERS = ()
@@ -1133,6 +1227,137 @@ class BitsAndBytesLinear(WeightOnlyQuantLinear):
             return bnb.functional.dequantize_4bit(self.weight, quant_state=quant_state).contiguous()
         return _dequantize_int8_weight(self.weight, self.weight_scb).contiguous()
 
+    def _wide_bias_4bit_tiled(
+        self,
+        x_compute: torch.Tensor,
+        bias: Optional[torch.Tensor],
+        family: str = "",
+        *,
+        weight_dtype: Optional[torch.dtype] = None,
+    ) -> Optional[torch.Tensor]:
+        """Bound a wide 4-bit bias reduction to output-row weight tiles."""
+
+        if self.out_features <= _WIDE_BIAS_MIN_OUTFEATURES:
+            return None
+        element_size = _DTYPE_BYTES.get(self.compute_dtype or x_compute.dtype, 2)
+        if (
+            self.out_features * self.in_features * element_size
+            < _WIDE_BIAS_MIN_FULL_BYTES
+        ):
+            return None
+        if bias is None or not wide_bias_is_tileable(bias, self.out_features):
+            return None
+        if torch.is_grad_enabled() and (
+            x_compute.requires_grad
+            or bias.requires_grad
+            or self.weight.requires_grad
+        ):
+            return None
+        if bias.dtype not in (
+            torch.float16,
+            torch.bfloat16,
+            torch.float32,
+        ):
+            return None
+        if weight_dtype is None and x_compute.dtype not in (torch.float16, torch.bfloat16):
+            return None
+        self._ensure_unpacked()
+        quant_state = self._refresh_quant_state()
+        if weight_dtype is None and x_compute.dtype != quant_state.dtype:
+            return None
+        rows = x_compute.numel() // self.in_features
+        tile_width = _wide_bias_4bit_tile_width(
+            quant_state, rows, family, weight_dtype=weight_dtype
+        )
+        if tile_width >= self.out_features:
+            return None
+
+        from .bitsandbytes_cuda import dequantize_4bit_rows
+
+        weight_dtype = weight_dtype or quant_state.dtype
+
+        def weight_tile(start: int, stop: int) -> torch.Tensor:
+            tile = dequantize_4bit_rows(
+                self.weight, quant_state, start, stop, out_dtype=weight_dtype
+            )
+            return tile.t()
+
+        return linear_wide_bias_tiled(
+            x_compute,
+            weight_tile,
+            self.out_features,
+            bias,
+            tile_width=tile_width,
+            weight_dtype=weight_dtype,
+        )
+
+    def _wide_bias_4bit_fp32_activation(
+        self,
+        x_compute: torch.Tensor,
+        bias: Optional[torch.Tensor],
+        input_dtype: torch.dtype,
+        compute_dtype: torch.dtype,
+    ) -> Optional[torch.Tensor]:
+        """Preserve FP32 4-bit weight decode and bias reduction for small batches."""
+
+        if bias is None or bias.dtype != torch.float32:
+            return None
+        if bias.ndim != 1 or bias.shape[0] != self.out_features:
+            return None
+        if compute_dtype != torch.float16 or torch.version.hip is not None:
+            return None
+        if self.weight.device.type != "cuda":
+            return None
+        if (
+            bias.device != self.weight.device
+            or x_compute.device != self.weight.device
+        ):
+            return None
+        if torch.is_grad_enabled() and (
+            x_compute.requires_grad
+            or bias.requires_grad
+            or self.weight.requires_grad
+        ):
+            return None
+        rows = x_compute.numel() // self.in_features
+        if rows > _WIDE_BIAS_FP16_DECODE_MAX_ROWS:
+            return None
+        weight_bytes = self.out_features * self.in_features * 2
+        if (
+            rows > _WIDE_BIAS_FP16_DECODE_ALWAYS_ROWS
+            and weight_bytes < _WIDE_BIAS_FP16_DECODE_ROW34_MIN_BYTES
+        ):
+            return None
+        self._ensure_unpacked()
+        quant_state = self._refresh_quant_state()
+        blocksize = int(getattr(quant_state, "blocksize", 0) or 0)
+        if blocksize <= 0:
+            return None
+        if self.in_features % blocksize != 0:
+            # Match the vendor fallback's FP32 weight decode so weight
+            # rounding cannot perturb the dot product before bias cancellation.
+            x_wide = x_compute.float()
+            family = tuning_family(self.weight.device)
+            if family in ("ada", "blackwell"):
+                tiled = self._wide_bias_4bit_tiled(
+                    x_wide, bias, family, weight_dtype=torch.float32
+                )
+                if tiled is not None:
+                    return tiled.to(input_dtype)
+
+            from .bitsandbytes_cuda import dequantize_4bit
+
+            weight = dequantize_4bit(self.weight, quant_state, out_dtype=torch.float32)
+            return linear_wide_bias(x_wide, weight, bias, out_dtype=input_dtype)
+        bnb = import_bitsandbytes()
+        out = bnb.matmul_4bit(
+            x_compute.float(),
+            self.weight,
+            quant_state=quant_state,
+            bias=bias,
+        )
+        return out.to(input_dtype)
+
     def pack(self, linear: nn.Module, scales: torch.Tensor, zeros: torch.Tensor, g_idx: torch.Tensor = None):
         self.pack_original(linear=linear, scales=scales, zeros=zeros, g_idx=g_idx)
 
@@ -1270,6 +1495,36 @@ class BitsAndBytesLinear(WeightOnlyQuantLinear):
                 # for this call so the stored bias cancels the wide product.
                 if input_dtype != compute_dtype:
                     x_compute = x_compute.float()
+                if self.is_4bit:
+                    rows = x_compute.numel() // self.in_features
+                    element_size = _DTYPE_BYTES.get(
+                        self.compute_dtype or x_compute.dtype, 2
+                    )
+                    weight_bytes = self.out_features * self.in_features * element_size
+                    if (
+                        rows <= _WIDE_BIAS_FP16_DECODE_MAX_ROWS
+                        and (
+                            rows <= _WIDE_BIAS_FP16_DECODE_ALWAYS_ROWS
+                            or weight_bytes
+                            >= _WIDE_BIAS_FP16_DECODE_ROW34_MIN_BYTES
+                        )
+                    ):
+                        fp32_out = self._wide_bias_4bit_fp32_activation(
+                            x_compute, bias, input_dtype, compute_dtype
+                        )
+                        if fp32_out is not None:
+                            return fp32_out
+                    if (
+                        self.out_features > _WIDE_BIAS_MIN_OUTFEATURES
+                        and weight_bytes >= _WIDE_BIAS_MIN_FULL_BYTES
+                    ):
+                        family = tuning_family(self.weight.device)
+                        if family in ("ada", "blackwell"):
+                            tiled = self._wide_bias_4bit_tiled(
+                                x_compute, bias, family
+                            )
+                            if tiled is not None:
+                                return tiled.to(input_dtype)
                 return linear_wide_bias(x_compute, self.dequantize_weight(), bias).to(input_dtype)
             if bias is not None and bias.dtype != compute_dtype:
                 bias = bias.to(compute_dtype)

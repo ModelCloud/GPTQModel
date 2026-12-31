@@ -8,7 +8,7 @@ import torch
 from tokenizers import Tokenizer, models, pre_tokenizers
 from transformers import LlamaConfig, LlamaForCausalLM, PreTrainedTokenizerFast
 
-from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, OffloadConfig, PlacementConfig
 from gptqmodel.quantization.config import FORMAT, METHOD, SignRoundConfig
 from gptqmodel.weight_loader import safe_open
 
@@ -88,9 +88,9 @@ def test_tiny_llama_signround_roundtrip(tmp_path, bits, checkpoint_format, expec
         iters=4,
         batch_size=4,
         calibration_rows=64,
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
     )
-    model = GPTQModel.load(str(source), quant=qcfg, device=DEVICE, dtype=DTYPE)
+    model = GPTQModel.load(str(source), quant=qcfg, placement=PlacementConfig(device=DEVICE), dtypes=DtypeConfig(compute=DTYPE))
     calibration = [
         "A short calibration sentence about a fox. A short calibration sentence about a fox.",
         "Another sentence about the moon. Another sentence about the moon.",
@@ -118,7 +118,7 @@ def test_tiny_llama_signround_roundtrip(tmp_path, bits, checkpoint_format, expec
     assert 8 * packed_bytes / source_weights == pytest.approx(expected_bpw)
 
     loaded = GPTQModel.load(
-        str(saved), backend=BACKEND.GPTQ_TORCH, device=DEVICE, dtype=DTYPE
+        str(saved), backend=BACKEND.GPTQ_TORCH, placement=PlacementConfig(device=DEVICE), dtypes=DtypeConfig(compute=DTYPE)
     )
     assert isinstance(loaded.quantize_config, SignRoundConfig)
     assert loaded.quantize_config.method is METHOD.SIGNROUND

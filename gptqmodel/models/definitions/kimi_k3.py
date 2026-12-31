@@ -3,6 +3,8 @@
 
 from typing import Optional
 
+from gptqmodel import capabilities as caps
+
 from ..base import BaseQModel
 from ..local import LocalModelLoader
 from ._routed_experts import CANONICAL_TO_W1W3W2, W1W3W2_TO_CANONICAL, routed_expert_key
@@ -93,6 +95,9 @@ class KimiLinearQModel(BaseQModel):
     both the running prefix and the residual bank, including at resume points,
     so BaseQModel.quantize() fails closed instead of dropping that state.
     """
+    TRAITS = frozenset({caps.TRAIT.MOE, caps.TRAIT.CAUSAL})
+    SUPPORTS = caps.SDPA
+
 
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.kimi_k3.configuration_kimi_k3.KimiConfigFactory",
@@ -132,6 +137,9 @@ class KimiLinearQModel(BaseQModel):
 
 class KimiK3QModel(KimiLinearQModel):
     """Bundled multimodal checkpoint; only routed text experts are quantized."""
+    TRAITS = frozenset({caps.TRAIT.MOE, caps.TRAIT.VISION})
+    SUPPORTS = caps.EAGER
+
 
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.kimi_k3.configuration_kimi_k3.KimiConfigFactory",

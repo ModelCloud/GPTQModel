@@ -23,6 +23,7 @@ from ..adapter.adapter import Lora
 from ..models.ports.runtime import config_format_version
 from ..quantization.config import (
     METHOD,
+    _normalize_iterative_gptq,
     _rescomp_active_from_override,
     resolve_model_rotation,
 )
@@ -205,6 +206,9 @@ def _checkpoint_quantization_identity(config):
                 }
             if not value:
                 value = None
+        if field.name == "offload":
+            identity["offload_to_disk"] = value.enabled
+            continue
         if field.name == "meta" and isinstance(value, Mapping):
             value = dict(value)
             value.pop("offload_to_disk_path", None)
@@ -266,7 +270,7 @@ def checkpoint_calibration_batch_sizes(config, model) -> tuple[int | None, int |
     """Resolve published batch sizes before computing calibration identity."""
     if config.resume == "never":
         return None
-    root = config.resolve_path(model.quantize_config.offload_to_disk_path)
+    root = config.resolve_path(model.quantize_config.offload.path)
     if not (Path(root) / "CURRENT").exists():
         return None
     with CheckpointStore(replace(config, path=root)) as store:
@@ -281,9 +285,9 @@ def checkpoint_session(config, model, *, calibration_batch_size=None, adapter_ca
         raise ValueError(
             "checkpoint quantization must run on the main thread for signal handling"
         )
-    if not model.quantize_config.offload_to_disk:
-        raise ValueError("checkpoint requires quantize_config.offload_to_disk=True")
-    checkpoint_root = config.resolve_path(model.quantize_config.offload_to_disk_path)
+    if not model.quantize_config.offload.enabled:
+        raise ValueError("checkpoint requires quantize_config.offload.enabled=True")
+    checkpoint_root = config.resolve_path(model.quantize_config.offload.path)
     if config.path == "auto":
         # The automatic checkpoint location follows the existing disk-offload
         # root. An explicit path remains independent and can be durable across
@@ -391,11 +395,13 @@ def validate_checkpoint_support(model, *, embed_quant_config=None, adapter=None)
         or getattr(config, "qronos", None) is not None
         or getattr(config, "foem", None) is not None
         or _rescomp_active_from_override(getattr(config, "rescomp", None))
+        or getattr(config, "iterative", None) is not None
         or getattr(config, "jointq", None) is not None
         or any(
             isinstance(rule, Mapping)
             and (
-                rule.get("jointq") not in (None, False)
+                _normalize_iterative_gptq(rule.get("iterative")) is not None
+                or rule.get("jointq") not in (None, False)
                 or rule.get("qronos") not in (None, False)
             )
             for pattern, rule in (config.dynamic or {}).items()
@@ -414,7 +420,7 @@ def validate_checkpoint_support(model, *, embed_quant_config=None, adapter=None)
         or (config.adapter is not None and type(config.adapter) is not Lora)
     ):
         raise NotImplementedError(
-            "checkpoint requires sequential quantization without GPTAQ/FOEM/JointQ/ResComp/Qronos "
+            "checkpoint requires sequential quantization without GPTAQ/FOEM/JointQ/ResComp/Qronos/Iterative-GPTQ "
             "or embedding/lm_head quantization"
         )
     model_type = model.model.config.model_type
@@ -426,8 +432,8 @@ def validate_checkpoint_support(model, *, embed_quant_config=None, adapter=None)
             f"checkpoint state adapters currently support {supported}; "
             f"got `{model_type}`"
         )
-    if not config.offload_to_disk:
-        raise ValueError("checkpoint currently requires offload_to_disk=True")
+    if not config.offload.enabled:
+        raise ValueError("checkpoint currently requires offload.enabled=True")
 
 
 def _source_identity(model):
@@ -478,7 +484,7 @@ class QuantizationCheckpointAdapter:
         self.processors = context.processors
         self.processor = context.processors[0]
         self.shared_state = context.shared_state
-        self.offload = Path(self.model.quantize_config.offload_to_disk_path)
+        self.offload = Path(self.model.quantize_config.offload.path)
         self._artifacts = {}
         config = _checkpoint_quantization_identity(self.model.quantize_config)
         self._quantization_identity = config

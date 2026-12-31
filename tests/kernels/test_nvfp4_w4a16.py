@@ -489,7 +489,8 @@ def test_mxfp8_high_e8m0_exponent_keeps_zero_rows_finite(dtype, scale_byte):
 
 @pytest.mark.skipif(_SKIP is not None, reason=str(_SKIP))
 @pytest.mark.parametrize("block_n", [4, 64])
-def test_mxfp8_wide_fallback_matches_fp64_oracle_with_bias(block_n):
+@pytest.mark.parametrize("rows", [3, 65])
+def test_mxfp8_wide_fallback_matches_fp64_oracle_with_bias(block_n, rows):
     device = torch.device("cuda", torch.cuda.current_device())
     size_n, size_k = 10, 64
     raw = torch.full((size_n, size_k), 0x7E, dtype=torch.uint8, device=device)
@@ -497,7 +498,7 @@ def test_mxfp8_wide_fallback_matches_fp64_oracle_with_bias(block_n):
     scales = torch.full(
         (size_n, size_k // MXFP8_GROUP), 247, dtype=torch.uint8, device=device
     )
-    x = torch.full((3, size_k), 2.0**-133, dtype=torch.bfloat16, device=device)
+    x = torch.full((rows, size_k), 2.0**-133, dtype=torch.bfloat16, device=device)
     bias = torch.arange(size_n, dtype=torch.bfloat16, device=device) * 0.25
 
     factors = torch.pow(
@@ -659,3 +660,27 @@ def test_mxfp8_cuda_without_triton(monkeypatch, dtype):
     dense = weight.view(torch.float8_e4m3fn).double() * factors.repeat_interleave(32, dim=1)
     expected = x.double() @ dense.T + bias
     torch.testing.assert_close(actual, expected.to(dtype), atol=0, rtol=0, equal_nan=True)
+
+
+@pytest.mark.parametrize("rows", [1, 17, 32, 64])
+def test_native_wxa16_skips_triton_launch_planning(monkeypatch, rows):
+    from gptqmodel.utils import nvfp4_cuda, nvfp4_triton
+
+    if not torch.cuda.is_available() or not nvfp4_cuda.gemm_supported(torch.device("cuda")):
+        pytest.skip("native MMA requires SM89+")
+
+    def unexpected(*args):
+        pytest.fail("native CUDA should skip Triton launch planning")
+
+    monkeypatch.setattr(nvfp4_triton, "_pick_tiles", unexpected)
+    x = torch.ones((rows, 128), device="cuda", dtype=torch.float16)
+    expected = x.new_full((rows, 16), 128)
+    for fn, width, code, scale in (
+        (nvfp4_triton.nvfp4_w4a16_linear, 64, 34, 56),
+        (nvfp4_triton.mxfp8_w8a16_linear, 128, 56, 127),
+    ):
+        if rows > 32 and fn is nvfp4_triton.nvfp4_w4a16_linear:
+            continue
+        weights = x.new_full((16, width), code, dtype=torch.uint8)
+        scales = weights.new_full((16, 512 // width), scale)
+        torch.testing.assert_close(fn(x, weights, scales), expected)

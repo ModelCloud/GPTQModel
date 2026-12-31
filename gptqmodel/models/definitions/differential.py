@@ -2,11 +2,16 @@
 # SPDX-License-Identifier: Apache-2.0
 import torch
 
+from gptqmodel import capabilities as caps
+
 from ..base import BaseQModel
 from ..local import LocalModelLoader
 
 
 class DiffLlamaQModel(BaseQModel):
+    TRAITS = frozenset({caps.TRAIT.CAUSAL})
+    SUPPORTS = caps.SDPA
+
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.differential.DiffLlamaConfig",
         model_class="gptqmodel.models.ports.differential.DiffLlamaForCausalLM",
@@ -25,6 +30,9 @@ class DiffLlamaQModel(BaseQModel):
 
 
 class BitNetQModel(DiffLlamaQModel):
+    TRAITS = frozenset({caps.TRAIT.CAUSAL})
+    SUPPORTS = caps.SDPA
+
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.differential.BitNetConfig",
         model_class="gptqmodel.models.ports.differential.BitNetForCausalLM",

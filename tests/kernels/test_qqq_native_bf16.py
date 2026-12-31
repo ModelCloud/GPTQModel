@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Native QQQ W4A8 BF16 output epilogue.
 
-``QQQLinear.SUPPORTS_DTYPES`` used to be FP16-only, so a BF16 model either fell
+``QQQLinear.CONSTRAINTS.dtypes`` used to be FP16-only, so a BF16 model either fell
 back to the portable ``QQQTorchLinear`` (AUTO) or raised in the first forward
 (explicit ``BACKEND.QQQ``). The native kernel now writes the activation dtype:
 the same INT32 reduction and FP32 scales feed either a FP16 or a BF16 output
@@ -261,3 +261,81 @@ def test_native_op_rejects_an_unsupported_output_dtype():
                 module._split_k_locks(x.device),
                 bias=module._kernel_bias(x.device),
             )
+
+
+def _expected_scratch_rows(rows: int, max_par: int) -> int:
+    if rows <= 64:
+        return rows
+    return 64 * min(max_par, rows // 64)
+
+
+def _native_gemm_with_scratch_rows(module, x, scratch_rows):
+    quant_a, s1 = module.dynamic_quant(x)
+    out = torch.empty(
+        (x.shape[0], OUT_FEATURES), dtype=x.dtype, device=x.device
+    )
+    scratch = torch.empty(
+        (scratch_rows, OUT_FEATURES), dtype=torch.int32, device=x.device
+    )
+    qqq_gemm(
+        quant_a,
+        module.B,
+        scratch,
+        out,
+        s1,
+        module.s_channel,
+        module.s_group,
+        module._split_k_locks(x.device),
+        max_par=module.max_par,
+    )
+    return out
+
+
+@pytest.mark.parametrize("rows", (1, 17, 49, 65))
+@pytest.mark.parametrize("group_size", GROUP_SIZES)
+@pytest.mark.parametrize("dtype", DTYPES)
+def test_native_minimal_reduce_scratch_matches_portable_oracle(
+    dtype, group_size, rows
+):
+    """Minimal ``C`` rows must be accepted and match the portable oracle."""
+
+    _require_qqq()
+    native = _build(QQQLinear, dtype, group_size=group_size).cuda().eval()
+    portable = _build(QQQTorchLinear, dtype, group_size=group_size).eval()
+    x = torch.randn(rows, IN_FEATURES, dtype=dtype, device="cuda") * 0.5
+    scratch_rows = _expected_scratch_rows(rows, native.max_par)
+
+    with torch.inference_mode():
+        actual = _native_gemm_with_scratch_rows(native, x, scratch_rows)
+        expected = portable(x)
+
+    assert actual.dtype == x.dtype
+    assert expected.dtype == x.dtype
+    torch.testing.assert_close(
+        actual.float(), expected.float(), rtol=2e-2, atol=2e-2
+    )
+    rel = (
+        (actual.float() - expected.float()).norm()
+        / expected.float().norm().clamp_min(1e-6)
+    )
+    assert rel < 1e-2, f"native QQQ diverged from QQQ_TORCH (rel={rel.item():.3e})"
+
+
+@pytest.mark.parametrize("rows", (1, 17, 49, 65))
+@pytest.mark.parametrize("group_size", GROUP_SIZES)
+@pytest.mark.parametrize("dtype", DTYPES)
+def test_native_minimal_and_full_reduce_scratch_are_bitwise_equal(
+    dtype, group_size, rows
+):
+    """The exact-row ``C`` allocation must not change any output bits."""
+
+    _require_qqq()
+    module = _build(QQQLinear, dtype, group_size=group_size).cuda().eval()
+    x = torch.randn(rows, IN_FEATURES, dtype=dtype, device="cuda") * 0.5
+    minimal_rows = _expected_scratch_rows(rows, module.max_par)
+
+    with torch.inference_mode():
+        minimal = _native_gemm_with_scratch_rows(module, x, minimal_rows)
+        full = _native_gemm_with_scratch_rows(module, x, module.max_par * 64)
+
+    assert torch.equal(minimal, full)

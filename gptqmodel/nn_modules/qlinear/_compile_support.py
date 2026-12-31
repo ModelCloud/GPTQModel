@@ -5,7 +5,7 @@
 Every concrete quantized kernel declares two class attributes, so callers can
 ask a kernel what it is safe under instead of guessing from its class name:
 
-``SUPPORTS_COMPILE_LEVEL: COMPILE_LEVEL``
+``CONSTRAINTS.compile_level: COMPILE_LEVEL``
     The highest ``torch.compile`` level the kernel's ``forward`` reaches, in
     ascending order. Each level implies every lower one:
 
@@ -23,7 +23,7 @@ ask a kernel what it is safe under instead of guessing from its class name:
       i.e. the compiled forward has no host synchronisation, no CPU-side
       allocation decision and no data-dependent Python control flow.
 
-``SUPPORTS_COMPILE_LEVEL_BY_DEVICE: dict[str, COMPILE_LEVEL]``
+``CONSTRAINTS.compile_level_by_device: dict[str, COMPILE_LEVEL]``
     Optional per-device override, keyed by ``torch.device.type`` (``"cpu"``,
     ``"cuda"``, ``"xpu"``...). A kernel whose CPU and CUDA forwards have
     different compile ceilings keeps the base level for the device it was
@@ -39,7 +39,7 @@ ask a kernel what it is safe under instead of guessing from its class name:
     ``NOT_APPLICABLE`` kernel (never a torch module) ignores the override
     entirely.
 
-``SUPPORTS_GRAPH_CAPTURE: bool``
+``KERNEL_FEATURE.GRAPH_CAPTURE: bool``
     Whether the **eager** forward is safe under an explicit
     ``torch.cuda.CUDAGraph`` capture (``torch.cuda.graph(...)``): no
     synchronisation, no tensor-to-host transfer, no allocation or device
@@ -64,14 +64,14 @@ traces to ``CUDAGRAPH``) declares the default level and records the opt-in in
 its evidence comment, so a caller that enables a compiled path from the
 declaration alone never over-claims.
 
-``SUPPORTS_COMPILE`` (the pre-existing policy flag) stays separate and means
+``KERNEL_FEATURE.COMPILE`` (the pre-existing policy flag) stays separate and means
 "compiling this forward is not a pessimization" for the static-cache
 ``generate()`` path (#4669). A kernel may be traceable and still keep it
 ``False`` when the eager path is already faster.
 
-``SUPPORTS_COMPILE_EAGER_REASON: str``
-    The recorded measured loss behind a ``SUPPORTS_COMPILE = False`` on a
-    kernel that declares ``SUPPORTS_COMPILE_LEVEL >= INDUCTOR``. Those two
+``CONSTRAINTS.compile_eager_reason: str``
+    The recorded measured loss behind a ``no KERNEL_FEATURE.COMPILE`` on a
+    kernel that declares ``CONSTRAINTS.compile_level >= INDUCTOR``. Those two
     declarations answer different questions, but a level at or above
     ``INDUCTOR`` is the documented bar for "a compiled decode can pay off", so
     opting out of the policy from there has to say why (a measured loss, not a
@@ -82,7 +82,7 @@ The declarations are checked two ways:
 
 * ``tests/kernels/test_kernel_compile_protocol.py`` requires every registered
   kernel to declare both attributes explicitly, and statically rejects a
-  ``CUDAGRAPH`` / ``SUPPORTS_GRAPH_CAPTURE`` claim whose ``forward`` contains a
+  ``CUDAGRAPH`` / ``KERNEL_FEATURE.GRAPH_CAPTURE`` claim whose ``forward`` contains a
   known host-sync or host-transfer construct. It also requires the eager
   reason whenever a compile-capable kernel opts out of the policy.
 * ``tests/kernels/test_kernel_compile_levels_*.py`` re-measure a constructed
@@ -93,8 +93,11 @@ The declarations are checked two ways:
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from enum import IntEnum
 from typing import Any, Dict, Optional
+
+from gptqmodel.kernel_capabilities import KERNEL_FEATURE
 
 
 class COMPILE_LEVEL(IntEnum):
@@ -136,13 +139,13 @@ def _coerce_level(kernel: Any, value: Any) -> COMPILE_LEVEL:
             return COMPILE_LEVEL[value.upper()]
         except KeyError as error:
             raise ValueError(
-                f"{getattr(kernel, '__name__', kernel)}: unknown SUPPORTS_COMPILE_LEVEL "
+                f"{getattr(kernel, '__name__', kernel)}: unknown CONSTRAINTS.compile_level "
                 f"{value!r}; expected one of {[level.name for level in COMPILE_LEVEL]}."
             ) from error
     if isinstance(value, int):
         return COMPILE_LEVEL(value)
     raise TypeError(
-        f"{getattr(kernel, '__name__', kernel)}: SUPPORTS_COMPILE_LEVEL must be a "
+        f"{getattr(kernel, '__name__', kernel)}: CONSTRAINTS.compile_level must be a "
         f"COMPILE_LEVEL, got {type(value).__name__}."
     )
 
@@ -167,7 +170,7 @@ def compile_level(kernel: Any, device_type: Optional[str] = None) -> COMPILE_LEV
     An unknown or missing declaration is ``EAGER`` (the safe answer: nothing
     may assume a compiled path works).
 
-    ``device_type`` selects a ``SUPPORTS_COMPILE_LEVEL_BY_DEVICE`` override.
+    ``device_type`` selects a ``CONSTRAINTS.compile_level_by_device`` override.
     When it is omitted and ``kernel`` is an instance, the device of its packed
     buffers is used, so a caller never has to repeat what the module already
     knows. Only an override declared in the kernel's own class body applies;
@@ -177,15 +180,15 @@ def compile_level(kernel: Any, device_type: Optional[str] = None) -> COMPILE_LEV
     if device_type is None:
         device_type = kernel_device_type(kernel)
     base = _coerce_level(
-        kernel, getattr(kernel, "SUPPORTS_COMPILE_LEVEL", COMPILE_LEVEL.EAGER)
+        kernel, getattr(getattr(kernel, "CONSTRAINTS", None), "compile_level", COMPILE_LEVEL.EAGER)
     )
     if base is COMPILE_LEVEL.NOT_APPLICABLE:
         # MLX/TTNN/XLA never run as a torch module, so no device can raise the
         # answer above "not applicable".
         return base
     owner = kernel if isinstance(kernel, type) else type(kernel)
-    overrides = owner.__dict__.get("SUPPORTS_COMPILE_LEVEL_BY_DEVICE")
-    if device_type and isinstance(overrides, dict) and device_type in overrides:
+    overrides = getattr(vars(owner).get("CONSTRAINTS"), "compile_level_by_device", None)
+    if device_type and isinstance(overrides, Mapping) and device_type in overrides:
         return _coerce_level(kernel, overrides[device_type])
     return base
 
@@ -203,7 +206,7 @@ def graph_capture_safe(kernel: Any) -> bool:
     even though it inherits the hook from ``GGUFTorchLinear``.
     """
 
-    declared = bool(getattr(kernel, "SUPPORTS_GRAPH_CAPTURE", False))
+    declared = KERNEL_FEATURE.GRAPH_CAPTURE in getattr(kernel, "SUPPORTS", ())
     if not isinstance(kernel, type) and declared:
         refine = getattr(kernel, "supports_graph_capture", None)
         if callable(refine):
@@ -220,7 +223,7 @@ def reaches_level(kernel: Any, level: COMPILE_LEVEL) -> bool:
 def supports_compiled_generation(kernel: Any) -> bool:
     """The #4669 policy answer: is a compiled generation path not a pessimization?"""
 
-    return bool(getattr(kernel, "SUPPORTS_COMPILE", False))
+    return KERNEL_FEATURE.COMPILE in getattr(kernel, "SUPPORTS", ())
 
 
 def compile_policy_reason(kernel: Any) -> Optional[str]:
@@ -237,17 +240,17 @@ def compile_policy_reason(kernel: Any) -> Optional[str]:
 
     owner = kernel if isinstance(kernel, type) else type(kernel)
     level = _coerce_level(
-        kernel, getattr(owner, "SUPPORTS_COMPILE_LEVEL", COMPILE_LEVEL.EAGER)
+        kernel, getattr(getattr(owner, "CONSTRAINTS", None), "compile_level", COMPILE_LEVEL.EAGER)
     )
     if level is COMPILE_LEVEL.NOT_APPLICABLE:
         return None
-    reason = getattr(kernel, "SUPPORTS_COMPILE_EAGER_REASON", "")
+    reason = getattr(getattr(kernel, "CONSTRAINTS", None), "compile_eager_reason", '')
     if reason is None or reason == "":
         return None
     name = getattr(kernel, "__name__", type(kernel).__name__)
     if not isinstance(reason, str):
         raise TypeError(
-            f"{name}: SUPPORTS_COMPILE_EAGER_REASON must be a str, "
+            f"{name}: CONSTRAINTS.compile_eager_reason must be a str, "
             f"got {type(reason).__name__}."
         )
     reason = reason.strip()

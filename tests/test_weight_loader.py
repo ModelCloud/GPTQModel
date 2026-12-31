@@ -12,6 +12,7 @@ import torch
 from safetensors.torch import save_file
 from torch import nn
 
+from gptqmodel.kernel_capabilities import KERNEL_FEATURE
 from gptqmodel.weight_loader import (
     AlignDevicesHook,
     ModuleHook,
@@ -1314,7 +1315,7 @@ def test_disk_placement_keeps_buffers_of_kernels_that_rewrite_them(tmp_path, mon
     from gptqmodel.nn_modules.qlinear.torch import TorchLinear
     from gptqmodel.utils.model import simple_dispatch_model
 
-    monkeypatch.setattr(TorchLinear, "SUPPORTS_CPU_OFFLOAD", False)
+    monkeypatch.setattr(TorchLinear, "SUPPORTS", TorchLinear.SUPPORTS - {KERNEL_FEATURE.CPU_OFFLOAD})
 
     torch.manual_seed(0)
     source = nn.Linear(64, 64, bias=False)

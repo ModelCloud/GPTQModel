@@ -20,6 +20,8 @@ from typing import Optional, Tuple
 
 import torch
 
+from gptqmodel.kernel_capabilities import KERNEL_FEATURE, KERNEL_TRAIT, KernelConstraints
+
 from ...adapter.adapter import Adapter, Lora
 from ...models._const import DEVICE, PLATFORM
 from ...nn_modules.qlinear import GPTQQuantLinear
@@ -57,6 +59,7 @@ from ...utils.marlin import (
 )
 from ...utils.marlin_scalar_type import scalar_types
 from ...utils.rocm import IS_ROCM
+from ._adapter_output import finish_adapter
 from ._compile_support import COMPILE_LEVEL
 from ._numerics import (
     linear_wide_bias,
@@ -64,23 +67,52 @@ from ._numerics import (
     wide_bias_is_tileable,
 )
 from .torch import TorchLinear, triton_dequant
-from .tritonv2 import TritonV2Linear
 
 
 log = setup_logger()
 
 _MARLIN_MIN_CAPABILITY = (8, 0)
 _MARLIN_FALLBACK_WEIGHT_TILE_BYTES = 32 * 1024 * 1024
+_MARLIN_FALLBACK_LARGE_WEIGHT_TILE_BYTES = 48 * 1024 * 1024
+_MARLIN_FALLBACK_LARGE_WEIGHT_BYTES = 128 * 1024 * 1024
 _MARLIN_FALLBACK_CHUNK_BYTES = 16 * 1024 * 1024
 _MARLIN_FALLBACK_TILE_MAX_ROWS = 64
+_MARLIN_FALLBACK_LARGE_TILE_MAX_ROWS = 128
+
+
+def _marlin_fallback_tile_budget(
+    in_features: int,
+    out_features: int,
+    rows: int,
+    family: str,
+) -> Optional[int]:
+    """Return the FP32 weight-tile budget in bytes, or ``None`` for the full path.
+
+    Ada keeps its original ``rows <= 64`` 32 MiB tile for every weight size.
+    Ada ``rows`` 65..128 and Blackwell ``rows`` 1..128 use a 48 MiB tile only
+    when the full FP32 weight is at least 128 MiB; smaller weights and larger
+    batches keep the legacy full-weight path so decode and prefill do not
+    regress outside the measured cells.
+    """
+
+    if family == "ada" and rows <= _MARLIN_FALLBACK_TILE_MAX_ROWS:
+        return _MARLIN_FALLBACK_WEIGHT_TILE_BYTES
+    if family not in ("ada", "blackwell"):
+        return None
+    if rows > _MARLIN_FALLBACK_LARGE_TILE_MAX_ROWS:
+        return None
+    if in_features * out_features * 4 < _MARLIN_FALLBACK_LARGE_WEIGHT_BYTES:
+        return None
+    return _MARLIN_FALLBACK_LARGE_WEIGHT_TILE_BYTES
 
 
 def _marlin_fallback_tile_width(
-    in_features: int, out_features: int, pack_factor: int
+    in_features: int,
+    out_features: int,
+    pack_factor: int,
+    tile_bytes: int = _MARLIN_FALLBACK_WEIGHT_TILE_BYTES,
 ) -> int:
-    budget_columns = _MARLIN_FALLBACK_WEIGHT_TILE_BYTES // max(
-        1, in_features * 4
-    )
+    budget_columns = tile_bytes // max(1, in_features * 4)
     tile_width = max(
         pack_factor,
         (budget_columns // pack_factor) * pack_factor,
@@ -111,42 +143,50 @@ class MarlinLinear(GPTQQuantLinear):
     # GPTQ sub-kernel of the shared Marlin backend. ``BACKEND.MARLIN`` plus the
     # checkpoint method/format selects this class; no separate GPTQ-specific
     # backend name is required.
-    SUPPORTS_BACKENDS = [BACKEND.MARLIN]
-    SUPPORTS_METHODS = [METHOD.GPTQ]
-    SUPPORTS_FORMATS = {FORMAT.GPTQ: 90, FORMAT.GPTQ_V2: 90, FORMAT.MARLIN: 90}
-    SUPPORTS_BITS = [4, 8]
-    SUPPORTS_GROUP_SIZE = [-1, 32, 64, 128]
-    SUPPORTS_DESC_ACT = [True, False]
     # Asymmetric checkpoints reach the native ``kU4``/``kU8`` zero-point
     # kernels for every generated group size; activation order has no
     # zero-point instantiation and stays on the fallbacks (``_validate``).
-    SUPPORTS_SYM = [True, False]
-    SUPPORTS_SHARDS = True
-    SUPPORTS_TRAINING = False
     # Tile padding is handled below; group boundaries must still divide K.
-    SUPPORTS_AUTO_PADDING = False
-    SUPPORTS_IN_FEATURES_DIVISIBLE_BY = [1]
-    SUPPORTS_OUT_FEATURES_DIVISIBLE_BY = [1]
 
-    SUPPORTS_DEVICES = [DEVICE.CUDA]
-    SUPPORTS_PLATFORM = [PLATFORM.LINUX]
-    SUPPORTS_PACK_DTYPES = [torch.int32]
-    SUPPORTS_ADAPTERS = [Lora]
 
-    SUPPORTS_DTYPES = [torch.float16, torch.bfloat16]
 
     # The asymmetric path decodes logical zero points (``w = (q - z) * s``),
     # so a v1 checkpoint (stored zero minus one) is converted once at load
     # time instead of being shifted per layer. Symmetric layers keep their
     # implicit ``uint4b8``/``uint8b128`` zero point and never read the words.
-    REQUIRES_FORMAT_V2 = True
 
     # Measured on sm_80 (A100-class, torch 2.15.0.dev20260928+cu130): the eager forward and an explicit
     # ``torch.cuda.graph`` capture both run, and the replayed output matches
     # eager. ``apply_gptq_marlin_linear`` has no fake/meta implementation, so
     # ``torch.compile`` still stops at EAGER.
-    SUPPORTS_COMPILE_LEVEL = COMPILE_LEVEL.EAGER
-    SUPPORTS_GRAPH_CAPTURE = True
+    TRAITS = frozenset({
+        KERNEL_TRAIT.REQUIRES_FORMAT_V2,
+        KERNEL_TRAIT.GROUPED,
+        KERNEL_TRAIT.PACKED_GROUPED,
+    })
+    SUPPORTS = frozenset({
+        KERNEL_FEATURE.SHARDS,
+        KERNEL_FEATURE.SHARDED_LOAD,
+        KERNEL_FEATURE.GRAPH_CAPTURE,
+        KERNEL_FEATURE.BACKEND_SELECTION,
+    })
+    CONSTRAINTS = KernelConstraints(
+        backends=(BACKEND.MARLIN,),
+        methods=(METHOD.GPTQ,),
+        formats={FORMAT.GPTQ: 90, FORMAT.GPTQ_V2: 90, FORMAT.MARLIN: 90},
+        bits=(4, 8),
+        group_sizes=(-1, 32, 64, 128),
+        desc_act=(True, False),
+        sym=(True, False),
+        in_features_divisible_by=(1,),
+        out_features_divisible_by=(1,),
+        devices=(DEVICE.CUDA,),
+        platforms=(PLATFORM.LINUX,),
+        pack_dtypes=(torch.int32,),
+        adapters=(Lora,),
+        dtypes=(torch.float16, torch.bfloat16),
+        compile_level=COMPILE_LEVEL.EAGER,
+    )
 
     # The Marlin evaluator adds the bias to its FP32 accumulator before the
     # visible cast, so the buffer keeps its checkpoint width instead of
@@ -160,7 +200,7 @@ class MarlinLinear(GPTQQuantLinear):
     # Optimum converts a v1 checkpoint to the v2 zero-point layout before the
     # HF bridge runs, so the live buffers are v2.
     OFFLOAD_REPLACEMENT = (METHOD.GPTQ, FORMAT.GPTQ_V2, (None, FORMAT.GPTQ, FORMAT.GPTQ_V2),
-                           BACKEND.GPTQ_TORCH, (TritonV2Linear, TorchLinear))
+                           BACKEND.GPTQ_TORCH, (TorchLinear,))
 
     # (num_bits, is_sym) -> quant_type. The symmetric types carry an implicit
     # ``2 ** (bits - 1)`` zero point; the asymmetric types read the packed
@@ -656,12 +696,20 @@ class MarlinLinear(GPTQQuantLinear):
     def _forward_checkpoint_scales(self, x: torch.Tensor) -> torch.Tensor:
         groups = self.g_idx
         if groups is None or groups.numel() == 0:
-            groups = torch.arange(self.in_features, device=x.device) // self.group_size
-        # Keep the cheap architecture and row gate first: non-Ada families
-        # run the legacy path without paying for tile eligibility checks.
+            groups = torch.arange(self.in_features, device=x.device, dtype=torch.int32) // self.group_size
+        rows = self.input_rows(x)
+        tile_bytes = (
+            _marlin_fallback_tile_budget(
+                self.in_features,
+                self.out_features,
+                rows,
+                tuning_family(x.device),
+            )
+            if rows <= _MARLIN_FALLBACK_LARGE_TILE_MAX_ROWS
+            else None
+        )
         can_tile = (
-            self.input_rows(x) <= _MARLIN_FALLBACK_TILE_MAX_ROWS
-            and tuning_family(x.device) == "ada"
+            tile_bytes is not None
             and wide_bias_is_tileable(self.bias, self.out_features)
             and self.out_features % self.pack_factor == 0
             and not (
@@ -677,86 +725,50 @@ class MarlinLinear(GPTQQuantLinear):
         )
         if can_tile:
             tile_width = _marlin_fallback_tile_width(
-                self.in_features, self.out_features, self.pack_factor
+                self.in_features,
+                self.out_features,
+                self.pack_factor,
+                tile_bytes,
             )
-            # The Triton decoder can address a column tile through the parent
-            # strides, so tiled fallback needs no contiguous slice copy.
-            # Require the packed layout the decoder's column path validates.
-            triton_column_tile = (
-                triton_dequant is None
-                or (
-                    self.bits in (2, 4, 8)
-                    and self.pack_dtype_bits == 32
-                    and tile_width % self.pack_factor == 0
-                    and self.qweight.shape
-                    == (
-                        (self.in_features + self.pack_factor - 1)
-                        // self.pack_factor,
-                        self.out_features,
-                    )
-                    and self.scales.shape[1] == self.out_features
-                    and (self.sym or self.qzeros.ndim == 2)
-                    and (
-                        self.sym
-                        or self.qzeros.shape
-                        == (
-                            self.scales.shape[0],
-                            self.out_features // self.pack_factor,
-                        )
-                    )
-                    and groups.ndim == 1
-                    and groups.numel() == self.in_features
-                    and self.qweight.is_contiguous()
-                    and self.scales.is_contiguous()
-                    and self.qzeros.is_contiguous()
-                    and groups.is_contiguous()
-                    and self.qweight.device
-                    == self.scales.device
-                    == self.qzeros.device
-                    == groups.device
-                    and max(
-                        self.in_features * tile_width,
-                        self.qweight.numel(),
-                        self.scales.numel(),
-                    )
-                    < 2**31
-                )
-            )
-            if triton_column_tile:
-                def weight_tile(start, stop):
-                    if triton_dequant is not None:
-                        return triton_dequant(
-                            torch.float32,
-                            self.qweight,
-                            self.scales,
-                            self.qzeros,
-                            groups,
-                            self.bits,
-                            self.pack_dtype_bits,
-                            self.maxq,
-                            implicit_zero=self.sym,
-                            columns=(start, stop),
-                        )
-                    return self._unpack_checkpoint_weight(
-                        groups, columns=(start, stop)
-                    )
 
-                return linear_wide_bias_tiled(
-                    x,
-                    weight_tile,
-                    self.out_features,
-                    self.bias,
-                    tile_width=tile_width,
-                    weight_dtype=torch.float32,
-                )
-        if triton_dequant is not None and (self.sym or self.out_features % self.pack_factor == 0):
-            weight = triton_dequant(
-                torch.float32, self.qweight, self.scales, self.qzeros, groups,
-                self.bits, self.pack_dtype_bits, self.maxq, implicit_zero=self.sym,
+            def weight_tile(start, stop):
+                return self._decode_checkpoint_weight(groups, (start, stop))
+
+            return linear_wide_bias_tiled(
+                x,
+                weight_tile,
+                self.out_features,
+                self.bias,
+                tile_width=tile_width,
+                weight_dtype=torch.float32,
             )
-        else:
-            weight = self._unpack_checkpoint_weight(groups)
+        weight = self._decode_checkpoint_weight(groups)
         return linear_wide_bias(x, weight.t(), self.bias)
+
+    def _decode_checkpoint_weight(self, groups, columns=None):
+        """Read full-width packed operands directly into a dense FP32 tile."""
+        from ._packed_cuda import decode
+
+        if self.pack_dtype_bits == 32 and self.bits in (4, 8) and not torch.compiler.is_compiling():
+            weight = decode(
+                torch.float32, self.qweight, self.scales, None if self.sym else self.qzeros,
+                groups, self.bits, columns=columns,
+            )
+            if weight is not None:
+                return weight
+        if triton_dequant is not None and (self.sym or self.out_features % self.pack_factor == 0) and (
+            columns is None or (
+                self.pack_dtype_bits == 32
+                and self.bits in (2, 4, 8)
+                and all(t.is_contiguous() and t.device == groups.device for t in (self.qweight, self.scales, self.qzeros))
+                and max(self.in_features * (columns[1] - columns[0]), self.qweight.numel(), self.scales.numel()) < 2**31
+            )
+        ):
+            return triton_dequant(
+                torch.float32, self.qweight, self.scales, self.qzeros, groups,
+                self.bits, self.pack_dtype_bits, self.maxq, implicit_zero=self.sym, columns=columns,
+            )
+        return self._unpack_checkpoint_weight(groups, columns=columns)
 
     def _unpack_checkpoint_weight(
         self, groups: torch.Tensor, columns=None
@@ -821,7 +833,7 @@ class MarlinLinear(GPTQQuantLinear):
 
         if self.__dict__.get("_marlin_scale_fallback", False):
             out = self._forward_checkpoint_scales(x)
-            return self.adapter.apply(x=x, out=out) if self.adapter else out
+            return finish_adapter(x, out, self.adapter)
 
         scales = self.scales
         if scales.dtype != x.dtype:
@@ -866,10 +878,7 @@ class MarlinLinear(GPTQQuantLinear):
                 use_atomics=False,
             )
 
-        if self.adapter:
-            out = self.adapter.apply(x=x, out=out)
-
-        return out
+        return finish_adapter(x, out, self.adapter)
 
 
 # Precompute permutations for Marlin weight and scale shuffling

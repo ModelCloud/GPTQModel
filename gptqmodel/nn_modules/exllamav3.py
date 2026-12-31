@@ -14,6 +14,8 @@ from typing import TYPE_CHECKING, Any, Dict, Optional
 import torch
 import torch.nn as nn
 
+from gptqmodel.kernel_capabilities import KERNEL_FEATURE, DeviceConstraints
+
 from ..exllamav3.trellis import EXL3_CODEBOOK_MARKERS, trellis_rate
 from ..models._const import DEVICE, normalize_device
 from ..utils.kernel import KernelConfig, snapshot_kernel_config
@@ -67,11 +69,11 @@ class ExllamaV3Linear(ForwardDtypeLockMixin, nn.Module):
     # Every floating EXL3 buffer (the fp16 `suh`/`svh` sign vectors and the
     # bias) loads at its checkpoint dtype; the Hadamard kernels require fp16.
     MODEL_DTYPE_BUFFERS = ()
-    SUPPORTS_SHARDS = True
+    SUPPORTS = frozenset({KERNEL_FEATURE.SHARDS})
     # NVIDIA CUDA runs the tensor-core kernels; ROCm runs the native HIP GEMV
     # and WMMA GEMM on the RDNA4 family (gfx120x). The family declaration is
     # static; `validate_device`/`supports_device` own the per-architecture gate.
-    SUPPORTS_DEVICES = [DEVICE.CUDA, DEVICE.ROCM]
+    CONSTRAINTS = DeviceConstraints((DEVICE.CUDA, DEVICE.ROCM))
 
     @classmethod
     def _native_hip_available(cls, device) -> bool:

@@ -5,16 +5,19 @@
 import pytest
 import torch
 
+from gptqmodel.kernel_capabilities import KERNEL_FEATURE
 from gptqmodel.models.base import BaseQModel
 from gptqmodel.nn_modules.qlinear import BaseQuantLinear
 
 
 class _TrainableKernel(BaseQuantLinear):
-    SUPPORTS_TRAINING = True
+    TRAITS = frozenset([])
+    SUPPORTS = frozenset([KERNEL_FEATURE.TRAINING])
 
 
 class _InferenceOnlyKernel(BaseQuantLinear):
-    SUPPORTS_TRAINING = False
+    TRAITS = frozenset([])
+    SUPPORTS = frozenset([])
 
 
 class _TestModel(BaseQModel):

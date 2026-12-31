@@ -6,6 +6,7 @@
 import torch
 from torch import nn
 
+from gptqmodel.kernel_capabilities import KERNEL_FEATURE, KERNEL_TRAIT, KernelConstraints
 from gptqmodel_torch.awq import awq_affine_codes
 
 from ...adapter.adapter import Adapter, Lora
@@ -24,6 +25,7 @@ from ...utils.backend import BACKEND
 from ...utils.gemv import calculate_zeros_width
 from ...utils.model_dequant import _dequantize_awq_gemv_fast
 from ...utils.packing_math import scale_to_storage_dtype, scaled_zero_offset
+from ._adapter_output import adapter_base_dtype, finish_adapter, finish_awq_output
 from ._compile_support import COMPILE_LEVEL
 from ._numerics import fp32_bias_operand, fp32_epilogue_context
 
@@ -128,28 +130,11 @@ def pack_intweight(unpacked_qweight, interleave, kstride):
 
 
 class AwqGEMVFastLinear(AWQuantLinear):
-    SUPPORTS_BACKENDS = [BACKEND.AWQ_GEMV_FAST]
-    SUPPORTS_METHODS = [METHOD.AWQ]
-    SUPPORTS_FORMATS = {FORMAT.GEMV_FAST: 30}
-    SUPPORTS_BITS = [4]
-    SUPPORTS_GROUP_SIZE = [128]
-    SUPPORTS_DESC_ACT = [True, False]
-    SUPPORTS_SYM = [True, False]
-    SUPPORTS_SHARDS = True
-    SUPPORTS_TRAINING = False
-    SUPPORTS_AUTO_PADDING = False
-    SUPPORTS_IN_FEATURES_DIVISIBLE_BY = [128]
-    SUPPORTS_OUT_FEATURES_DIVISIBLE_BY = [128]
 
     # The decode path calls the same native CUDA AWQ extension as
     # ``AwqGEMVLinear`` (``gemv_fast_forward_decode``/``gemm_fast_forward_prefill``),
     # so it has the same ROCm restriction; see ``AWQ_GEMV_ROCM_UNSUPPORTED``.
-    SUPPORTS_DEVICES = [DEVICE.CUDA]
-    SUPPORTS_PLATFORM = [PLATFORM.ALL]
-    SUPPORTS_PACK_DTYPES = [torch.int16]
-    SUPPORTS_ADAPTERS = [Lora]
 
-    SUPPORTS_DTYPES = [torch.float16]
 
     # The bias is added after the kernel's FP16 result by a wide epilogue when
     # the stored width differs, so it keeps its checkpoint dtype.
@@ -162,8 +147,31 @@ class AwqGEMVFastLinear(AWQuantLinear):
     # ``torch.cuda.graph`` capture both run with matching output. The native
     # GEMV_FAST ops (gemv_fast_forward_decode / gemm_fast_forward_prefill) have
     # no fake/meta kernel, so ``torch.compile`` stops at EAGER.
-    SUPPORTS_COMPILE_LEVEL = COMPILE_LEVEL.EAGER
-    SUPPORTS_GRAPH_CAPTURE = True
+    TRAITS = frozenset({KERNEL_TRAIT.GROUPED, KERNEL_TRAIT.PACKED_GROUPED})
+    SUPPORTS = frozenset({
+        KERNEL_FEATURE.SHARDS,
+        KERNEL_FEATURE.SHARDED_LOAD,
+        KERNEL_FEATURE.GRAPH_CAPTURE,
+        KERNEL_FEATURE.BACKEND_SELECTION,
+        KERNEL_FEATURE.RAW_PACKING,
+    })
+    CONSTRAINTS = KernelConstraints(
+        backends=(BACKEND.AWQ_GEMV_FAST,),
+        methods=(METHOD.AWQ,),
+        formats={FORMAT.GEMV_FAST: 30},
+        bits=(4,),
+        group_sizes=(128,),
+        desc_act=(True, False),
+        sym=(True, False),
+        in_features_divisible_by=(128,),
+        out_features_divisible_by=(128,),
+        devices=(DEVICE.CUDA,),
+        platforms=(PLATFORM.ALL,),
+        pack_dtypes=(torch.int16,),
+        adapters=(Lora,),
+        dtypes=(torch.float16,),
+        compile_level=COMPILE_LEVEL.EAGER,
+    )
 
     zeros_name = "qzeros"
 
@@ -264,9 +272,22 @@ class AwqGEMVFastLinear(AWQuantLinear):
 
         zeros = self._runtime_zeros().contiguous()
         scales = self.scales.contiguous()
-        # A biased layer asks the kernel to keep the complete reduction in FP32
-        # so the bias joins it before the single cast to the activation dtype.
-        wide_bias = self.bias is not None
+        # A biased layer adds the stored bias to the complete FP32 reduction
+        # before the single output rounding. When the activation is FP16 (the
+        # kernel's output dtype) and the bias is FP16/FP32, the native epilogue
+        # can fuse that add into the kernel and write the activation dtype
+        # directly, avoiding an FP32 output plane plus a host bias add and cast.
+        # A wider bias or a wider activation dtype keeps the FP32 output path.
+        bias = self.bias
+        fused_bias = (
+            bias is not None
+            and input_dtype == torch.float16
+            and bias.dtype in (torch.float16, torch.float32)
+            and bias.dim() == 1
+            and bias.shape[0] == self.out_features
+            and bias.is_contiguous()
+        )
+        wide_bias = bias is not None and not fused_bias
         if inputs_dim == 3 and batch_size < 8 and n_tokens == 1:
             out = awq_fast_gemv_forward_decode(
                 inputs,
@@ -278,21 +299,21 @@ class AwqGEMVFastLinear(AWQuantLinear):
                 self.in_features,
                 self.group_size,
                 fp32_output=wide_bias,
+                bias=bias if fused_bias else None,
             )
         else:
             out = awq_fast_gemm_forward_prefill(
-                inputs, self.qweight, scales, zeros, fp32_output=wide_bias
+                inputs,
+                self.qweight,
+                scales,
+                zeros,
+                fp32_output=wide_bias,
+                bias=bias if fused_bias else None,
             )
 
-        if self.bias is not None:
-            # ``out`` is the wide kernel result; add the stored bias
-            # in place so only one allocation (the final cast) remains.
-            out.add_(self.bias)
-        out = out.to(dtype=input_dtype)
-
-        if self.adapter:
-            out = self.adapter.apply(x=x, out=out)
-
+        out = finish_awq_output(
+            x, out, self.adapter, input_dtype, pending_bias=None if fused_bias else bias,
+        )
         return out
 
     def _ensure_runtime_buffers(self, *, device: torch.device, dtype: torch.dtype):
@@ -382,27 +403,10 @@ class AwqGEMVFastLinear(AWQuantLinear):
 
 
 class LLMAwqLinear(AwqGEMVFastLinear):
-    SUPPORTS_BACKENDS = [BACKEND.AWQ_GEMV_FAST]
-    SUPPORTS_METHODS = [METHOD.AWQ]
-    SUPPORTS_FORMATS = {FORMAT.LLM_AWQ: 100}
-    SUPPORTS_BITS = [4]
-    SUPPORTS_GROUP_SIZE = [128]
-    SUPPORTS_DESC_ACT = [True, False]
-    SUPPORTS_SYM = [True, False]
-    SUPPORTS_SHARDS = True
-    SUPPORTS_TRAINING = False
-    SUPPORTS_AUTO_PADDING = False
-    SUPPORTS_IN_FEATURES_DIVISIBLE_BY = [128]
-    SUPPORTS_OUT_FEATURES_DIVISIBLE_BY = [128]
 
     # Inherits the native-CUDA-only restriction from ``AwqGEMVFastLinear``; see
     # ``gemv_awq.AWQ_GEMV_ROCM_UNSUPPORTED``.
-    SUPPORTS_DEVICES = [DEVICE.CUDA]
-    SUPPORTS_PLATFORM = [PLATFORM.ALL]
-    SUPPORTS_PACK_DTYPES = [torch.int16]
-    SUPPORTS_ADAPTERS = [Lora]
 
-    SUPPORTS_DTYPES = [torch.float16]
 
     # for transformers/optimum tests compat
     QUANT_TYPE = "llm-awq"
@@ -410,8 +414,31 @@ class LLMAwqLinear(AwqGEMVFastLinear):
     # Same native GEMV_FAST ops as AwqGEMVFastLinear. Measured on sm_80 (A100-class, torch 2.15.0.dev20260928+cu130):
     # eager and an explicit ``torch.cuda.graph`` capture both run with matching
     # output; the missing fake/meta kernel keeps ``torch.compile`` at EAGER.
-    SUPPORTS_COMPILE_LEVEL = COMPILE_LEVEL.EAGER
-    SUPPORTS_GRAPH_CAPTURE = True
+    TRAITS = frozenset({KERNEL_TRAIT.GROUPED, KERNEL_TRAIT.PACKED_GROUPED})
+    SUPPORTS = frozenset({
+        KERNEL_FEATURE.SHARDS,
+        KERNEL_FEATURE.SHARDED_LOAD,
+        KERNEL_FEATURE.GRAPH_CAPTURE,
+        KERNEL_FEATURE.BACKEND_SELECTION,
+        KERNEL_FEATURE.RAW_PACKING,
+    })
+    CONSTRAINTS = KernelConstraints(
+        backends=(BACKEND.AWQ_GEMV_FAST,),
+        methods=(METHOD.AWQ,),
+        formats={FORMAT.LLM_AWQ: 100},
+        bits=(4,),
+        group_sizes=(128,),
+        desc_act=(True, False),
+        sym=(True, False),
+        in_features_divisible_by=(128,),
+        out_features_divisible_by=(128,),
+        devices=(DEVICE.CUDA,),
+        platforms=(PLATFORM.ALL,),
+        pack_dtypes=(torch.int16,),
+        adapters=(Lora,),
+        dtypes=(torch.float16,),
+        compile_level=COMPILE_LEVEL.EAGER,
+    )
 
     zeros_name = "scaled_zeros"
 
@@ -429,7 +456,7 @@ class AwqGEMVFastTorchLinear(AwqGEMVFastLinear):
     in-session model runnable.
 
     It is a documented fallback, not an AUTO replacement: the priority-0
-    ``SUPPORTS_FORMATS`` entry keeps the accelerator AUTO order untouched, and
+    ``CONSTRAINTS.formats`` entry keeps the accelerator AUTO order untouched, and
     ``select_quant_linear`` only reaches it for a target whose device family
     has no AUTO kernel through ``PORTABLE_FALLBACK``.
 
@@ -438,46 +465,53 @@ class AwqGEMVFastTorchLinear(AwqGEMVFastLinear):
     persistent weight representation.
     """
 
-    SUPPORTS_BACKENDS = [BACKEND.AWQ_TORCH]
-    SUPPORTS_METHODS = [METHOD.AWQ]
     # 0 => supported for this layout, never auto-selected by AUTO.
-    SUPPORTS_FORMATS = {FORMAT.GEMV_FAST: 0}
-    SUPPORTS_BITS = [4]
     # Same packed layout contract as the native GEMV_FAST kernel, so a
     # CPU-packed checkpoint stays loadable by the CUDA extension.
-    SUPPORTS_GROUP_SIZE = [128]
-    SUPPORTS_DESC_ACT = [True, False]
-    SUPPORTS_SYM = [True, False]
-    SUPPORTS_SHARDS = True
-    SUPPORTS_TRAINING = False
-    SUPPORTS_AUTO_PADDING = False
-    SUPPORTS_IN_FEATURES_DIVISIBLE_BY = [128]
-    SUPPORTS_OUT_FEATURES_DIVISIBLE_BY = [128]
-    SUPPORTS_DEVICES = [DEVICE.CPU, DEVICE.CUDA, DEVICE.ROCM]
-    SUPPORTS_PLATFORM = [PLATFORM.ALL]
-    SUPPORTS_PACK_DTYPES = [torch.int16]
-    SUPPORTS_ADAPTERS = [Lora]
-    SUPPORTS_DTYPES = [torch.float16]
     QUANT_TYPE = "awq_gemv_fast_torch"
     # Consumed by select_quant_linear() when AUTO has no kernel for the layout
     # on the target device family.
-    PORTABLE_FALLBACK = True
 
     # Measured with tests/kernels/compile_probe.py on torch 2.16 CPU and HIP
     # builds: eager=True, graph_breaks=0, and dynamo/aot_eager/inductor all
     # pass with output matching eager. Eager CUDA-graph capture is not claimed;
     # the per-forward dequantize allocates its scatter indices on every call.
-    SUPPORTS_COMPILE_LEVEL = COMPILE_LEVEL.INDUCTOR
-    SUPPORTS_COMPILE = False
-    SUPPORTS_COMPILE_EAGER_REASON = (
-        "portable GEMV_FAST fallback; no measured static-cache win (#4984)"
+    TRAITS = frozenset({
+        KERNEL_TRAIT.PORTABLE_FALLBACK,
+        KERNEL_TRAIT.GROUPED,
+        KERNEL_TRAIT.PACKED_GROUPED,
+    })
+    SUPPORTS = frozenset({
+        KERNEL_FEATURE.SHARDS,
+        KERNEL_FEATURE.SHARDED_LOAD,
+        KERNEL_FEATURE.BACKEND_SELECTION,
+        KERNEL_FEATURE.RAW_PACKING,
+    })
+    CONSTRAINTS = KernelConstraints(
+        backends=(BACKEND.AWQ_TORCH,),
+        methods=(METHOD.AWQ,),
+        formats={FORMAT.GEMV_FAST: 0},
+        bits=(4,),
+        group_sizes=(128,),
+        desc_act=(True, False),
+        sym=(True, False),
+        in_features_divisible_by=(128,),
+        out_features_divisible_by=(128,),
+        devices=(DEVICE.CPU, DEVICE.CUDA, DEVICE.ROCM),
+        platforms=(PLATFORM.ALL,),
+        pack_dtypes=(torch.int16,),
+        adapters=(Lora,),
+        dtypes=(torch.float16,),
+        compile_level=COMPILE_LEVEL.INDUCTOR,
+        compile_eager_reason="portable GEMV_FAST fallback; no measured static-cache win (#4984)",
     )
-    SUPPORTS_GRAPH_CAPTURE = False
 
     def __init__(self, *args, **kwargs):
         kwargs.setdefault("backend", BACKEND.AWQ_TORCH)
         super().__init__(*args, **kwargs)
 
+    # Inference-only reader: never retain decoded weight tiles for autograd.
+    @torch.no_grad()
     def forward(self, x: torch.Tensor):
         out_shape = x.shape[:-1] + (self.out_features,)
         if self.input_rows(x) == 0:
@@ -485,6 +519,7 @@ class AwqGEMVFastTorchLinear(AwqGEMVFastLinear):
 
         inputs = x.reshape(-1, x.shape[-1])
         input_dtype = inputs.dtype
+        base_dtype = adapter_base_dtype(inputs, self.bias, self.adapter)
 
         # The portable reader used to run only on CPU, so the packed buffers
         # always matched the input. A partially placed or CPU-offloaded
@@ -538,11 +573,12 @@ class AwqGEMVFastTorchLinear(AwqGEMVFastLinear):
                         output = output + bias
                     else:
                         output.add_(bias)
-                output = output.to(dtype=input_dtype)
+                if output.dtype != base_dtype:
+                    output = output.to(dtype=base_dtype)
             else:
                 output = torch.empty(
                     (rows, self.out_features),
-                    dtype=input_dtype,
+                    dtype=base_dtype,
                     device=inputs.device,
                 )
                 tile_rows = _gemv_fast_output_tile_rows(
@@ -550,14 +586,6 @@ class AwqGEMVFastTorchLinear(AwqGEMVFastLinear):
                 )
                 input_tile_rows = _gemv_fast_input_tile_rows(
                     rows, self.in_features, tile_rows
-                )
-                positions = torch.arange(
-                    64, device=inputs.device, dtype=torch.long
-                )
-                src = (
-                    (positions % 8) * 4
-                    + (positions % 32) // 8
-                    + 32 * (positions // 32)
                 )
                 wide_inputs = (
                     inputs.to(torch.float32)
@@ -576,7 +604,6 @@ class AwqGEMVFastTorchLinear(AwqGEMVFastLinear):
                         scales[:, out_start:out_stop],
                         bits=self.bits,
                         group_size=self.group_size,
-                        src=src,
                     )
                     if weight.device != inputs.device:
                         weight = weight.to(device=inputs.device)
@@ -611,10 +638,9 @@ class AwqGEMVFastTorchLinear(AwqGEMVFastLinear):
                         del product
                     del weight, weight_t
 
-        if self.adapter:
-            output = self.adapter.apply(x=inputs, out=output)
-
-        return output.reshape(out_shape)
+        return finish_adapter(
+            inputs, output, self.adapter, output_dtype=input_dtype
+        ).reshape(out_shape)
 
     def _packed_for(self, device: torch.device):
         """Return ``(qweight, zeros, scales)`` on ``device`` for one forward.
@@ -638,34 +664,39 @@ class LLMAwqTorchLinear(AwqGEMVFastTorchLinear, LLMAwqLinear):
     treating it as an LLM_AWQ module; the Torch ``forward`` comes first in MRO.
     """
 
-    SUPPORTS_BACKENDS = [BACKEND.AWQ_TORCH]
-    SUPPORTS_METHODS = [METHOD.AWQ]
-    SUPPORTS_FORMATS = {FORMAT.LLM_AWQ: 0}
-    SUPPORTS_BITS = [4]
-    SUPPORTS_GROUP_SIZE = [128]
-    SUPPORTS_DESC_ACT = [True, False]
-    SUPPORTS_SYM = [True, False]
-    SUPPORTS_SHARDS = True
-    SUPPORTS_TRAINING = False
-    SUPPORTS_AUTO_PADDING = False
-    SUPPORTS_IN_FEATURES_DIVISIBLE_BY = [128]
-    SUPPORTS_OUT_FEATURES_DIVISIBLE_BY = [128]
-    SUPPORTS_DEVICES = [DEVICE.CPU, DEVICE.CUDA, DEVICE.ROCM]
-    SUPPORTS_PLATFORM = [PLATFORM.ALL]
-    SUPPORTS_PACK_DTYPES = [torch.int16]
-    SUPPORTS_ADAPTERS = [Lora]
-    SUPPORTS_DTYPES = [torch.float16]
     # Must keep the `awq_` prefix: pack dispatch keys AWQ packers on it.
     QUANT_TYPE = "awq_llm_awq_torch"
-    PORTABLE_FALLBACK = True
 
     # Same forward and measurement as AwqGEMVFastTorchLinear.
-    SUPPORTS_COMPILE_LEVEL = COMPILE_LEVEL.INDUCTOR
-    SUPPORTS_COMPILE = False
-    SUPPORTS_COMPILE_EAGER_REASON = (
-        "portable GEMV_FAST fallback; no measured static-cache win (#4984)"
+    TRAITS = frozenset({
+        KERNEL_TRAIT.PORTABLE_FALLBACK,
+        KERNEL_TRAIT.GROUPED,
+        KERNEL_TRAIT.PACKED_GROUPED,
+    })
+    SUPPORTS = frozenset({
+        KERNEL_FEATURE.SHARDS,
+        KERNEL_FEATURE.SHARDED_LOAD,
+        KERNEL_FEATURE.BACKEND_SELECTION,
+        KERNEL_FEATURE.RAW_PACKING,
+    })
+    CONSTRAINTS = KernelConstraints(
+        backends=(BACKEND.AWQ_TORCH,),
+        methods=(METHOD.AWQ,),
+        formats={FORMAT.LLM_AWQ: 0},
+        bits=(4,),
+        group_sizes=(128,),
+        desc_act=(True, False),
+        sym=(True, False),
+        in_features_divisible_by=(128,),
+        out_features_divisible_by=(128,),
+        devices=(DEVICE.CPU, DEVICE.CUDA, DEVICE.ROCM),
+        platforms=(PLATFORM.ALL,),
+        pack_dtypes=(torch.int16,),
+        adapters=(Lora,),
+        dtypes=(torch.float16,),
+        compile_level=COMPILE_LEVEL.INDUCTOR,
+        compile_eager_reason="portable GEMV_FAST fallback; no measured static-cache win (#4984)",
     )
-    SUPPORTS_GRAPH_CAPTURE = False
 
     zeros_name = "scaled_zeros"
 

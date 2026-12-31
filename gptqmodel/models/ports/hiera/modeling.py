@@ -141,10 +141,52 @@ class HieraBase(TypedModelBase):
         return self.embeddings.patch_embedding
 
 
-class HieraForImageClassification(HieraBase):
+@dataclass
+class HieraModelOutput(ModelOutput):
+    last_hidden_state: torch.Tensor | None = None
+    pooler_output: torch.Tensor | None = None
+    hidden_states: tuple | None = None
+    attentions: tuple | None = None
+    reshaped_hidden_states: tuple | None = None
+
+
+class HieraFeatureBase(HieraBase):
     def __init__(self, config):
         super().__init__(config)
         self.final_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
+
+    def _features(self, pixel_values, output_hidden_states, output_attentions):
+        if pixel_values.shape[1:] != (self.config.channels, *self.config.image_size):
+            raise ValueError("Hiera requires batched channel-first pixels at the configured image size")
+        states, hidden, attentions = self.encoder(
+            self.embeddings(pixel_values), output_hidden_states, output_attentions
+        )
+        return states, self.final_layernorm(states.mean(dim=1)), hidden, attentions
+
+
+class HieraModel(HieraFeatureBase):
+    _keys_to_ignore_on_load_unexpected = [r"^classifier\.(weight|bias)$"]
+
+    def __init__(self, config):
+        super().__init__(config)
+        self.post_init()
+
+    def _spatial(self, tokens):
+        # Stitch the interleaved mask units into a channel-last feature map.
+        height, width = (n // 8 for n in self.config.grid_size)
+        units = _units(tokens, height * width).unflatten(1, (height, width))
+        return units.transpose(2, 3).flatten(1, 2).flatten(2, 3)
+
+    @can_return_tuple
+    def forward(self, pixel_values, output_hidden_states=False, output_attentions=False, **kwargs):
+        states, pooled, hidden, attn = self._features(pixel_values, output_hidden_states, output_attentions)
+        spatial = tuple(self._spatial(x) for x in hidden) if hidden else None
+        return HieraModelOutput(states, pooled, hidden, attn, spatial)
+
+
+class HieraForImageClassification(HieraFeatureBase):
+    def __init__(self, config):
+        super().__init__(config)
         self.classifier = nn.Linear(config.hidden_size, config.num_labels)
         self.post_init()
 
@@ -152,12 +194,7 @@ class HieraForImageClassification(HieraBase):
     def forward(self, pixel_values, output_hidden_states=False, output_attentions=False, labels=None, **kwargs):
         if labels is not None:
             raise NotImplementedError("Hiera supports classifier inference only")
-        if pixel_values.shape[1:] != (self.config.channels, *self.config.image_size):
-            raise ValueError("Hiera requires batched channel-first pixels at the configured image size")
-        states, hidden, attentions = self.encoder(
-            self.embeddings(pixel_values), output_hidden_states, output_attentions
-        )
-        pooled = self.final_layernorm(states.mean(dim=1))
+        _, pooled, hidden, attentions = self._features(pixel_values, output_hidden_states, output_attentions)
         return ImageClassifierOutput(logits=self.classifier(pooled), hidden_states=hidden, attentions=attentions)
 
 

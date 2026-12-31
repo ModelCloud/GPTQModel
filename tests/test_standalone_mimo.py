@@ -7,7 +7,7 @@ import json
 import pytest
 import torch
 
-from gptqmodel import ShardConfig
+from gptqmodel import SaveConfig, ShardConfig
 from tests.test_standalone_llama import convert_sharded
 from tests.test_standalone_mixtral import check_packed_moe
 
@@ -25,7 +25,7 @@ def packed(request, tmp_path_factory):
         for layer in model.model.layers:
             for name in ("q", "k", "v"):
                 getattr(layer.self_attn, name).bias.uniform_(-0.1, 0.1)
-    model.half().save(source, shard=ShardConfig(layout="flat", max_shard_size="40KB"), save_original_format=False)
+    model.half().save(source, config=SaveConfig(shard=ShardConfig(layout="flat", max_shard_size="40KB")), save_original_format=False)
     save_tokenizer(source)
 
     # Retain the published Qwen2 attention metadata and rope_theta spelling.

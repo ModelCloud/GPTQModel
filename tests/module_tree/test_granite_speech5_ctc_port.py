@@ -11,7 +11,18 @@ from tokenizers import Tokenizer
 from tokenizers.models import WordLevel
 from tokenizers.pre_tokenizers import Whitespace
 
-from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, EagerAttn, GPTQConfig, GPTQModel, HubConfig
+from gptqmodel import (
+    BACKEND,
+    AWQConfig,
+    CalibrationConfig,
+    DtypeConfig,
+    EagerAttn,
+    GPTQConfig,
+    GPTQModel,
+    HubConfig,
+    OffloadConfig,
+    PlacementConfig,
+)
 from gptqmodel.models.definitions.granite_speech5 import GraniteSpeech5CTCQModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.granite_speech5.checkpoint import normalize_checkpoint
@@ -151,8 +162,8 @@ def nested(tmp_path):
 @pytest.mark.parametrize("method", [GPTQConfig, AWQConfig])
 def test_nested_processor_checkpoint_and_packed_ctc(tmp_path, nested, method):
     path, folder = nested
-    params = {"backend": BACKEND.TORCH, "dtype": torch.bfloat16, "attn": EagerAttn()}
-    quant = method(bits=4, group_size=16, device="cpu", offload_to_disk=method is GPTQConfig, fallback=None)
+    params = {'backend': BACKEND.TORCH, 'dtypes': DtypeConfig(compute=torch.bfloat16), 'attn': EagerAttn()}
+    quant = method(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=method is GPTQConfig), fallback=None)
     wrapper = GPTQModel.load(path, hub=HubConfig(subfolder=folder), quant=quant, **params)
     if wrapper.checkpoint_source is not None:
         assert wrapper.checkpoint_source.resolve_tensor_source(
@@ -179,7 +190,7 @@ def test_nested_processor_checkpoint_and_packed_ctc(tmp_path, nested, method):
     wrapper.quantize(CalibrationConfig(dataset=rows, batch_size=1, min_length=1), backend=BACKEND.TORCH)
     packed_path = tmp_path / "packed"
     wrapper.save(packed_path)
-    packed = GPTQModel.load(packed_path, device="cpu", **params)
+    packed = GPTQModel.load(packed_path, placement=PlacementConfig(device="cpu"), **params)
     modules = [module for module in packed.model.modules() if isinstance(module, BaseQuantLinear)]
     assert len(modules) == 32
     batchnorm = packed.model.encoder.layers[0].conv.batchnorm

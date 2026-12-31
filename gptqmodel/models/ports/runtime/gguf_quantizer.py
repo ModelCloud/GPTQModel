@@ -169,58 +169,58 @@ def _gguf_layer_index(name: str):
     return None
 
 
-def _reverse_permute_qk(weights: torch.Tensor, n_head: int, n_kv_head: int, *, is_q: bool) -> torch.Tensor:
-    head_count = n_head if is_q else n_kv_head
+def _reverse_permute_qk(weights: torch.Tensor, attn_heads: int, kv_heads: int, *, is_q: bool) -> torch.Tensor:
+    head_count = attn_heads if is_q else kv_heads
     dim = weights.shape[0] // head_count // 2
     reshaped = weights.reshape(head_count, dim, 2, *weights.shape[1:])
     return reshaped.transpose(1, 2).reshape(weights.shape)
 
 
-def _reverse_reshape_bloom_qkv(weights: torch.Tensor, n_head: int, n_embed: int) -> torch.Tensor:
+def _reverse_reshape_bloom_qkv(weights: torch.Tensor, attn_heads: int, hidden_size: int) -> torch.Tensor:
     if weights.ndim == 2:
         q, k, v = weights.chunk(3, dim=0)
-        head_dim = n_embed // n_head
-        q = q.reshape(n_head, head_dim, n_embed)
-        k = k.reshape(n_head, head_dim, n_embed)
-        v = v.reshape(n_head, head_dim, n_embed)
+        head_dim = hidden_size // attn_heads
+        q = q.reshape(attn_heads, head_dim, hidden_size)
+        k = k.reshape(attn_heads, head_dim, hidden_size)
+        v = v.reshape(attn_heads, head_dim, hidden_size)
         return torch.stack((q, k, v), dim=1).reshape(weights.shape)
     q, k, v = weights.chunk(3, dim=0)
-    head_dim = n_embed // n_head
-    q = q.reshape(n_head, head_dim)
-    k = k.reshape(n_head, head_dim)
-    v = v.reshape(n_head, head_dim)
+    head_dim = hidden_size // attn_heads
+    q = q.reshape(attn_heads, head_dim)
+    k = k.reshape(attn_heads, head_dim)
+    v = v.reshape(attn_heads, head_dim)
     return torch.stack((q, k, v), dim=1).reshape(weights.shape)
 
 
 def _qwen35_geometry(model):
     config = _model_config(model)
-    num_key_heads = int(config.linear_num_key_heads)
-    num_value_heads = int(config.linear_num_value_heads)
+    key_heads = int(config.linear_num_key_heads)
+    value_heads = int(config.linear_num_value_heads)
     return (
-        num_key_heads,
-        num_value_heads // num_key_heads,
+        key_heads,
+        value_heads // key_heads,
         int(config.linear_key_head_dim),
         int(config.linear_value_head_dim),
-        num_value_heads,
+        value_heads,
     )
 
 
-def _tiled_to_grouped_permutation(num_key_heads: int, heads_per_key: int, head_dim: int = 1) -> torch.Tensor:
-    total = num_key_heads * heads_per_key * head_dim
+def _tiled_to_grouped_permutation(key_heads: int, heads_per_key: int, head_dim: int = 1) -> torch.Tensor:
+    total = key_heads * heads_per_key * head_dim
     indices = torch.arange(total, device="cpu")
-    tiled_from_grouped = indices.reshape(num_key_heads, heads_per_key, head_dim).transpose(0, 1).reshape(-1)
+    tiled_from_grouped = indices.reshape(key_heads, heads_per_key, head_dim).transpose(0, 1).reshape(-1)
     return torch.argsort(tiled_from_grouped, stable=True)
 
 
 def _tiled_to_grouped_rows(
     tensor: torch.Tensor,
-    num_key_heads: int,
+    key_heads: int,
     heads_per_key: int,
     *,
     head_dim: int = 1,
     offset: int = 0,
 ) -> torch.Tensor:
-    permutation = _tiled_to_grouped_permutation(num_key_heads, heads_per_key, head_dim).to(tensor.device)
+    permutation = _tiled_to_grouped_permutation(key_heads, heads_per_key, head_dim).to(tensor.device)
     if offset:
         return torch.cat((tensor[:offset], tensor[offset:].index_select(0, permutation)), dim=0)
     return tensor.index_select(0, permutation)
@@ -228,54 +228,54 @@ def _tiled_to_grouped_rows(
 
 def _tiled_to_grouped_columns(
     tensor: torch.Tensor,
-    num_key_heads: int,
+    key_heads: int,
     heads_per_key: int,
     *,
     head_dim: int = 1,
 ) -> torch.Tensor:
-    permutation = _tiled_to_grouped_permutation(num_key_heads, heads_per_key, head_dim).to(tensor.device)
+    permutation = _tiled_to_grouped_permutation(key_heads, heads_per_key, head_dim).to(tensor.device)
     return tensor.index_select(1, permutation)
 
 
 def _process_qwen35_tensor(tensor: torch.Tensor, part: str, model) -> torch.Tensor:
-    num_key_heads, heads_per_key, key_head_dim, value_head_dim, num_value_heads = _qwen35_geometry(model)
-    qk_rows = 2 * key_head_dim * num_key_heads
-    value_dim = value_head_dim * num_value_heads
+    key_heads, heads_per_key, key_head_dim, value_head_dim, value_heads = _qwen35_geometry(model)
+    qk_rows = 2 * key_head_dim * key_heads
+    value_dim = value_head_dim * value_heads
     if part == "qwen35_a_log":
-        return _tiled_to_grouped_rows(torch.log(-tensor), num_key_heads, heads_per_key)
+        return _tiled_to_grouped_rows(torch.log(-tensor), key_heads, heads_per_key)
     if part == "qwen35_per_head":
-        return _tiled_to_grouped_rows(tensor, num_key_heads, heads_per_key)
+        return _tiled_to_grouped_rows(tensor, key_heads, heads_per_key)
     if part == "qwen35_per_value":
-        return _tiled_to_grouped_rows(tensor, num_key_heads, heads_per_key, head_dim=value_head_dim)
+        return _tiled_to_grouped_rows(tensor, key_heads, heads_per_key, head_dim=value_head_dim)
     if part == "qwen35_qkv":
         return _tiled_to_grouped_rows(
-            tensor, num_key_heads, heads_per_key, head_dim=value_head_dim, offset=qk_rows
+            tensor, key_heads, heads_per_key, head_dim=value_head_dim, offset=qk_rows
         )
     if part == "qwen35_conv":
         reordered = _tiled_to_grouped_rows(
-            tensor, num_key_heads, heads_per_key, head_dim=value_head_dim, offset=qk_rows
+            tensor, key_heads, heads_per_key, head_dim=value_head_dim, offset=qk_rows
         )
         return reordered.unsqueeze(1)
     if part == "qwen35_out":
         return _tiled_to_grouped_columns(
-            tensor, num_key_heads, heads_per_key, head_dim=value_head_dim
+            tensor, key_heads, heads_per_key, head_dim=value_head_dim
         )
     if part == "qwen35_qkv_from_fused":
         return _tiled_to_grouped_rows(
             tensor[: qk_rows + value_dim],
-            num_key_heads,
+            key_heads,
             heads_per_key,
             head_dim=value_head_dim,
             offset=qk_rows,
         )
     if part == "qwen35_z_from_fused":
         return _tiled_to_grouped_rows(
-            tensor[qk_rows + value_dim :], num_key_heads, heads_per_key, head_dim=value_head_dim
+            tensor[qk_rows + value_dim :], key_heads, heads_per_key, head_dim=value_head_dim
         )
     if part == "qwen35_beta_from_fused":
-        return _tiled_to_grouped_rows(tensor[:num_value_heads], num_key_heads, heads_per_key)
+        return _tiled_to_grouped_rows(tensor[:value_heads], key_heads, heads_per_key)
     if part == "qwen35_alpha_from_fused":
-        return _tiled_to_grouped_rows(tensor[num_value_heads:], num_key_heads, heads_per_key)
+        return _tiled_to_grouped_rows(tensor[value_heads:], key_heads, heads_per_key)
     return tensor
 
 
@@ -289,33 +289,33 @@ def _process_gguf_tensor(
 ) -> torch.Tensor:
     if architecture in _QK_PERMUTED_ARCHITECTURES and (".attn_q." in name or ".attn_k." in name):
         config = _model_config(model)
-        num_heads = getattr(config, "num_attention_heads", None)
-        num_kv_heads = getattr(config, "num_key_value_heads", None)
-        if num_heads is None:
-            num_heads = getattr(config, "attn_heads", None)
-        if num_kv_heads is None:
-            num_kv_heads = getattr(config, "kv_heads", None)
+        attn_heads = getattr(config, "num_attention_heads", None)
+        kv_heads = getattr(config, "num_key_value_heads", None)
+        if attn_heads is None:
+            attn_heads = getattr(config, "attn_heads", None)
+        if kv_heads is None:
+            kv_heads = getattr(config, "kv_heads", None)
         if architecture == "deci" and ".attn_k." in name:
             per_layer = getattr(config, "num_key_value_heads_per_layer", None)
             if isinstance(per_layer, (list, tuple)):
                 layer_index = _gguf_layer_index(name)
                 if layer_index is not None and layer_index < len(per_layer):
-                    num_kv_heads = per_layer[layer_index]
-        if num_kv_heads is None:
-            num_kv_heads = num_heads
-        if num_heads is not None and num_kv_heads is not None:
-            tensor = _reverse_permute_qk(tensor, int(num_heads), int(num_kv_heads), is_q=".attn_q." in name)
+                    kv_heads = per_layer[layer_index]
+        if kv_heads is None:
+            kv_heads = attn_heads
+        if attn_heads is not None and kv_heads is not None:
+            tensor = _reverse_permute_qk(tensor, int(attn_heads), int(kv_heads), is_q=".attn_q." in name)
     elif architecture in {"gemma2", "gemma3"} and "norm.weight" in name:
         tensor = tensor - 1
     elif architecture == "gpt2" and name.endswith(_GPT2_TRANSPOSED_WEIGHTS):
         tensor = tensor.transpose(-1, -2).contiguous()
     elif architecture == "bloom" and ".attn_qkv." in name:
         config = _model_config(model)
-        num_heads = getattr(config, "attn_heads", None)
-        if num_heads is None:
-            num_heads = getattr(config, "num_attention_heads", None)
-        if num_heads is not None:
-            tensor = _reverse_reshape_bloom_qkv(tensor, int(num_heads), int(config.hidden_size)).contiguous()
+        attn_heads = getattr(config, "attn_heads", None)
+        if attn_heads is None:
+            attn_heads = getattr(config, "num_attention_heads", None)
+        if attn_heads is not None:
+            tensor = _reverse_reshape_bloom_qkv(tensor, int(attn_heads), int(config.hidden_size)).contiguous()
 
     if part == "subtract_one":
         tensor = tensor - 1

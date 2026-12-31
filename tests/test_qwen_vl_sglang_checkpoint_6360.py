@@ -21,7 +21,7 @@ import torch
 from safetensors import safe_open
 from transformers import PreTrainedTokenizerFast
 
-from gptqmodel import BACKEND, CalibrationConfig, EagerAttn, GPTQModel, QuantizeConfig
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, EagerAttn, GPTQModel, PlacementConfig, QuantizeConfig
 from gptqmodel.models.definitions.qwen2_5_vl import Qwen2_5_VLQModel
 from gptqmodel.models.definitions.qwen2_vl import Qwen2VLQModel
 from gptqmodel.models.ports.native.qwen2_5_vl.configuration_qwen2_5_vl import Qwen2_5_VLConfig
@@ -142,12 +142,12 @@ def _quantize(definition, source, monkeypatch):
         "prepare_dataset",
         lambda self, calibration_dataset, **kwargs: calibration_dataset,
     )
-    quantize_config = QuantizeConfig(bits=4, group_size=16, desc_act=False, lm_head=False, device="cpu")
+    quantize_config = QuantizeConfig(bits=4, group_size=16, desc_act=False, lm_head=False, placement=PlacementConfig(device="cpu"))
     model = GPTQModel.load(
         str(source),
         quant=quantize_config,
         backend=BACKEND.TORCH,
-        dtype=torch.float16,
+        dtypes=DtypeConfig(compute=torch.float16),
         attn=EagerAttn(),
     )
     inputs = _text_inputs()
@@ -277,8 +277,8 @@ def test_saved_checkpoint_uses_source_layout_and_excludes_dense_vision_tower(
     reloaded = GPTQModel.load(
         str(output),
         backend=BACKEND.TORCH,
-        device="cpu",
-        dtype=torch.float16,
+        placement=PlacementConfig(device="cpu"),
+        dtypes=DtypeConfig(compute=torch.float16),
         attn=EagerAttn(),
     )
     torch.testing.assert_close(_logits(reloaded.model, inputs), expected, atol=0, rtol=0)
@@ -323,8 +323,8 @@ def test_definition_without_checkpoint_hooks_saves_runtime_layout(tmp_path, monk
     reloaded = GPTQModel.load(
         str(control),
         backend=BACKEND.TORCH,
-        device="cpu",
-        dtype=torch.float16,
+        placement=PlacementConfig(device="cpu"),
+        dtypes=DtypeConfig(compute=torch.float16),
         attn=EagerAttn(),
     )
     torch.testing.assert_close(_logits(reloaded.model, inputs), expected, atol=0, rtol=0)

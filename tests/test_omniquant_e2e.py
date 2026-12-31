@@ -10,7 +10,7 @@ import json
 import pytest
 import torch
 
-from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, PlacementConfig
 from gptqmodel.nn_modules.qlinear import BaseQuantLinear
 from gptqmodel.quantization.config import FORMAT, METHOD, OmniQuantConfig
 from gptqmodel.utils.model import find_modules
@@ -86,7 +86,7 @@ def test_omniquant_cpu_quantize_save_reload(tmp_path, model_type):
         let_lr=0.01,
         alpha=0.5,
         weight_decay=0.0,
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
         true_sequential=True,
     )
     model = GPTQModel.load(str(model_dir), quant=config, backend=BACKEND.TORCH)
@@ -128,7 +128,7 @@ def test_omniquant_cpu_quantize_save_reload(tmp_path, model_type):
     assert quantization["meta"]["let"] is True
     assert quantization["meta"]["epochs"] == 1
 
-    reloaded = GPTQModel.load(str(save_dir), device="cpu", backend=BACKEND.TORCH)
+    reloaded = GPTQModel.load(str(save_dir), placement=PlacementConfig(device="cpu"), backend=BACKEND.TORCH)
     assert reloaded.quantize_config.method is METHOD.OMNIQUANT
     assert reloaded.quantize_config.format is FORMAT.GPTQ
     with torch.inference_mode():
@@ -167,7 +167,7 @@ def test_omniquant_multilayer_stream_and_replay(tmp_path):
         bits=4,
         group_size=32,
         epochs=1,
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
         true_sequential=True,
     )
     model = GPTQModel.load(str(model_dir), quant=config, backend=BACKEND.TORCH)
@@ -210,7 +210,7 @@ def test_omniquant_accelerator_quantize_forward_and_reload(tmp_path, model_type)
         lwc=True,
         let=True,
         epochs=1,
-        device="cuda",
+        placement=PlacementConfig(device="cuda"),
         true_sequential=True,
     )
     model = GPTQModel.load(
@@ -239,7 +239,7 @@ def test_omniquant_accelerator_quantize_forward_and_reload(tmp_path, model_type)
     with torch.inference_mode():
         live_cpu_logits = model.model(**cpu_encoded).logits
     reloaded = GPTQModel.load(
-        str(save_dir), device="cpu", backend=BACKEND.TORCH
+        str(save_dir), placement=PlacementConfig(device="cpu"), backend=BACKEND.TORCH
     )
     with torch.inference_mode():
         reloaded_logits = reloaded.model(
@@ -275,10 +275,10 @@ def test_omniquant_checkpoint_preserves_layout_and_half_step_codes(
         dynamic={projection: {"bits": projection_bits}},
         lwc=False,
         epochs=0,
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
     )
     dtype = torch.float16 if projection_bits == 8 else torch.bfloat16
-    model = GPTQModel.load(str(model_dir), quant=config, dtype=dtype, backend=BACKEND.TORCH)
+    model = GPTQModel.load(str(model_dir), quant=config, dtypes=DtypeConfig(compute=dtype), backend=BACKEND.TORCH)
     weight = model.model.get_submodule(projection).weight
     # The first group has step 1 and zero point 1. The two half-step
     # weights distinguish rounding before and after adding the zero point.
@@ -302,7 +302,7 @@ def test_omniquant_checkpoint_preserves_layout_and_half_step_codes(
     saved = json.loads((save_dir / "config.json").read_text(encoding="utf-8"))
     assert saved["quantization_config"]["format"] == saved_format.value
 
-    reloaded = GPTQModel.load(str(save_dir), device="cpu", dtype=dtype, backend=BACKEND.TORCH)
+    reloaded = GPTQModel.load(str(save_dir), placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=dtype), backend=BACKEND.TORCH)
     packed = reloaded.model.get_submodule(projection)
     assert packed.bits == projection_bits
     assert packed.scales[0, 0].item() == 1

@@ -10,6 +10,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
+from gptqmodel import OffloadConfig, PlacementConfig
 from gptqmodel.quantization.squeezellm_grad import (
     SqueezeLLMGradientError,
     collect_model_squeezellm_fishers,
@@ -402,7 +403,7 @@ def test_model_collection_traverses_quantizable_projections():
     model = NestedToyLM()
     _init_weights(model, seed=6)
     config = SimpleNamespace(
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
         lm_head=True,
         dynamic_get=lambda **kwargs: None,
     )
@@ -418,6 +419,131 @@ def test_model_collection_traverses_quantizable_projections():
         assert tensor.device.type == "cpu"
         assert bool(torch.isfinite(tensor).all())
         assert bool((tensor >= 0).all())
+
+
+def test_model_collection_uses_bounded_fisher_budget(tmp_path):
+    model = NestedToyLM()
+    _init_weights(model, seed=7)
+    config = SimpleNamespace(
+        placement=PlacementConfig(device="cpu"),
+        lm_head=True,
+        dynamic_get=lambda **kwargs: None,
+        fisher_accumulator_bytes=128,
+        offload=OffloadConfig(path=str(tmp_path)),
+    )
+    fishers = collect_model_squeezellm_fishers(
+        FakeQModel(model, config),
+        [_batch([1, 2, 3, 4, 5])],
+    )
+    assert set(fishers) == {"layers.0.proj", "lm_head"}
+    assert fishers["layers.0.proj"].shape == (4, 5)
+    assert fishers["lm_head"].shape == (7, 4)
+    assert any(tmp_path.iterdir())
+    fishers.clear()
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_default_fisher_budget_accommodates_a_larger_projection(tmp_path, monkeypatch):
+    from gptqmodel.quantization import squeezellm_grad
+
+    monkeypatch.setattr(squeezellm_grad, "DEFAULT_FISHER_ACCUMULATOR_BYTES", 80)
+    model = NestedToyLM()
+    _init_weights(model, seed=7)
+    config = SimpleNamespace(
+        placement=PlacementConfig(device="cpu"),
+        lm_head=True,
+        dynamic_get=lambda **kwargs: None,
+        fisher_accumulator_bytes=None,
+        offload=OffloadConfig(path=str(tmp_path)),
+    )
+    qmodel = FakeQModel(model, config)
+    batches = [_batch([1, 2, 3, 4, 5])]
+    fishers = collect_model_squeezellm_fishers(qmodel, batches)
+    try:
+        assert len(list(tmp_path.glob("*/*.safetensors"))) == 2
+        config.fisher_accumulator_bytes = 192
+        expected = collect_model_squeezellm_fishers(qmodel, batches)
+        for name in expected:
+            assert torch.equal(fishers[name], expected[name]), name
+    finally:
+        fishers.clear()
+    assert list(tmp_path.iterdir()) == []
+
+    config.fisher_accumulator_bytes = 80
+    with pytest.raises(SqueezeLLMGradientError, match="largest projection"):
+        collect_model_squeezellm_fishers(qmodel, batches)
+
+
+def test_grouped_fisher_replays_batches_from_reused_input_buffers(tmp_path):
+    model = LinearToyLM()
+    _init_weights(model, seed=7)
+    projections = {"proj": model.proj, "head": model.head}
+    sequences = ([1, 2, 3], [3, 5, 6, 4])
+
+    def batches():
+        batch = _batch([0, 0, 0, 0], [0, 0, 0, 0])
+        for tokens in sequences:
+            batch["input_ids"][0, :len(tokens)] = torch.tensor(tokens)
+            batch["attention_mask"][0, :len(tokens)] = 1
+            yield batch
+
+    expected = torch.stack([_oracle_linear_gradient(model, tokens) for tokens in sequences]).mean(0)
+    control = collect_squeezellm_fishers(
+        model, projections, batches(), device="cpu", accumulator_budget_bytes=192,
+    )
+    torch.testing.assert_close(control["proj"], expected, atol=1e-8, rtol=1e-5)
+
+    fishers = collect_squeezellm_fishers(
+        model, projections, batches(), device="cpu", accumulator_budget_bytes=112, storage_dir=tmp_path,
+    )
+    try:
+        for name in control:
+            assert torch.equal(fishers[name], control[name]), name
+    finally:
+        fishers.clear()
+
+
+def test_grouped_fisher_restarts_dynamic_rope_at_the_same_state(tmp_path):
+    from gptqmodel.models.ports.native.llama.modeling_llama import LlamaConfig, LlamaForCausalLM
+
+    def build_model():
+        model = LlamaForCausalLM(LlamaConfig(
+            vocab_size=16,
+            hidden_size=16,
+            intermediate_size=32,
+            num_hidden_layers=1,
+            num_attention_heads=2,
+            num_key_value_heads=2,
+            max_position_embeddings=4,
+            rope_parameters={"rope_type": "dynamic", "rope_theta": 100.0, "factor": 8.0},
+        ))
+        _init_weights(model, seed=19)
+        attn = model.model.layers[0].self_attn
+        return model, {"q": attn.q, "k": attn.k}
+
+    batches = [_batch([1, 2, 3, 4, 5, 6]), _batch([1, 3, 4, 5, 6, 7, 9, 10, 11, 12])]
+    model, projections = build_model()
+    control = collect_squeezellm_fishers(
+        model, projections, batches, device="cpu", accumulator_budget_bytes=2048,
+    )
+    assert model.model.rotary_emb.max_seq_len_cached == 4
+    with torch.no_grad():
+        control_logits = model(**batches[0], use_cache=False).logits
+
+    model, projections = build_model()
+    original_inv_freq = model.model.rotary_emb.inv_freq
+    fishers = collect_squeezellm_fishers(
+        model, projections, batches, device="cpu", accumulator_budget_bytes=1024, storage_dir=tmp_path,
+    )
+    try:
+        for name in control:
+            assert torch.equal(fishers[name], control[name]), name
+        assert model.model.rotary_emb.inv_freq is original_inv_freq
+        assert model.model.rotary_emb.max_seq_len_cached == 4
+        with torch.no_grad():
+            assert torch.equal(model(**batches[0], use_cache=False).logits, control_logits)
+    finally:
+        fishers.clear()
 
 
 def test_model_collection_rejects_cpu_offload_hooks(monkeypatch):

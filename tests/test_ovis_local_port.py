@@ -11,7 +11,15 @@ import torch
 from PIL import Image
 from torch.nn import functional as F
 
-from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, RemoteCodeConfig
+from gptqmodel import (
+    BACKEND,
+    CalibrationConfig,
+    DtypeConfig,
+    GPTQModel,
+    OffloadConfig,
+    PlacementConfig,
+    RemoteCodeConfig,
+)
 from gptqmodel.models.definitions.ovis import OvisQModel
 from gptqmodel.models.ports.ovis.configuration_ovis import OvisConfig
 from gptqmodel.models.ports.ovis.modeling_ovis import Ovis
@@ -272,7 +280,7 @@ def test_public_model_config_tokenizer_processor_ignore_hostile_checkpoint_pytho
     else:
         monkeypatch.setenv("GPTQ_BYPASS_SAFETY_CHECKS", bypass)
     marker = write_checkpoint(tmp_path, tiny_model(layout), hostile=True)
-    wrapper = GPTQModel.load(str(tmp_path), device="cpu", dtype=torch.float32, remote=RemoteCodeConfig(model=trust, tokenizer=trust))
+    wrapper = GPTQModel.load(str(tmp_path), placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float32), remote=RemoteCodeConfig(model=trust, tokenizer=trust))
     assert type(wrapper) is OvisQModel
     assert type(wrapper.model) is Ovis
     assert type(wrapper.model.config) is OvisConfig
@@ -355,7 +363,7 @@ def test_released_generation_policy_public_load_and_two_safetensors_cycles(tmp_p
     (path / "generation_config.json").write_text(json.dumps(policy))
     expected = None
     for index in range(3):
-        wrapper = GPTQModel.load(str(path), device="cpu", dtype=torch.float32, remote=RemoteCodeConfig(model=True, tokenizer=True))
+        wrapper = GPTQModel.load(str(path), placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float32), remote=RemoteCodeConfig(model=True, tokenizer=True))
         generation = wrapper.model.generation_config
         for name, value in policy.items():
             assert getattr(generation, name) == value
@@ -441,9 +449,9 @@ def test_public_missing_asset_failure_then_repaired_same_path(tmp_path, asset):
     original = file.read_bytes()
     file.unlink()
     with pytest.raises((OSError, ValueError)):
-        GPTQModel.load(str(tmp_path), device="cpu", dtype=torch.float32)
+        GPTQModel.load(str(tmp_path), placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float32))
     file.write_bytes(original)
-    wrapper = GPTQModel.load(str(tmp_path), device="cpu", dtype=torch.float32)
+    wrapper = GPTQModel.load(str(tmp_path), placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float32))
     ids, pixels = inputs_for(wrapper.model)
     with torch.no_grad():
         assert torch.isfinite(wrapper.model(ids, pixel_values=pixels, use_cache=False).logits).all()
@@ -475,8 +483,8 @@ def test_public_image_calibrated_scaled_awq_pack_infer_and_two_exact_reload_cycl
     from gptqmodel.quantization.config import AWQConfig
     source = tiny_model(layout).half()
     write_checkpoint(tmp_path, source)
-    config = AWQConfig(device="cpu", group_size=16, fallback=None, offload_to_disk=offload)
-    wrapper = GPTQModel.load(str(tmp_path), quant=config, backend=BACKEND.TORCH, dtype=torch.float16)
+    config = AWQConfig(placement=PlacementConfig(device="cpu"), group_size=16, fallback=None, offload=OffloadConfig(enabled=offload))
+    wrapper = GPTQModel.load(str(tmp_path), quant=config, backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16))
     ids, pixels = inputs_for(source)
     image = Image.fromarray(np.arange(11 * 13 * 3, dtype=np.uint8).reshape(11, 13, 3))
     calibration = [{"image": image, "conversations": [{"from": "human", "value": "<image> token4 token5 token6"},
@@ -535,7 +543,7 @@ def test_public_image_calibrated_scaled_awq_pack_infer_and_two_exact_reload_cycl
         saved = tmp_path / f"quantized-{index}"
         wrapper.save(str(saved))
         assert list(saved.glob("*.safetensors")) and not list(saved.rglob("*.bin"))
-        wrapper = GPTQModel.load(str(saved), backend=BACKEND.TORCH, device="cpu", dtype=torch.float16)
+        wrapper = GPTQModel.load(str(saved), backend=BACKEND.TORCH, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float16))
         assert sum(isinstance(module, AwqTorchLinear) for module in wrapper.model.modules()) == 14
         with torch.no_grad():
             torch.testing.assert_close(wrapper.model(ids, pixel_values=pixels, use_cache=False).logits, expected, atol=0, rtol=0)
@@ -559,9 +567,9 @@ def test_quantized_load_accepts_multimodal_max_length_override(tmp_path):
     write_checkpoint(tmp_path, source)
     wrapper = GPTQModel.load(
         str(tmp_path),
-        quant=AWQConfig(device="cpu", group_size=16, fallback=None),
+        quant=AWQConfig(placement=PlacementConfig(device="cpu"), group_size=16, fallback=None),
         backend=BACKEND.TORCH,
-        dtype=torch.float16,
+        dtypes=DtypeConfig(compute=torch.float16),
     )
     image = Image.fromarray(np.arange(11 * 13 * 3, dtype=np.uint8).reshape(11, 13, 3))
     calibration = [
@@ -582,8 +590,8 @@ def test_quantized_load_accepts_multimodal_max_length_override(tmp_path):
     reloaded = GPTQModel.load(
         str(saved),
         backend=BACKEND.TORCH,
-        device="cpu",
-        dtype=torch.float16,
+        placement=PlacementConfig(device="cpu"),
+        dtypes=DtypeConfig(compute=torch.float16),
         multimodal_max_length=512,
     )
     assert reloaded.model.config.multimodal_max_length == 512
@@ -592,8 +600,8 @@ def test_quantized_load_accepts_multimodal_max_length_override(tmp_path):
         GPTQModel.load(
             str(saved),
             backend=BACKEND.TORCH,
-            device="cpu",
-            dtype=torch.float16,
+            placement=PlacementConfig(device="cpu"),
+            dtypes=DtypeConfig(compute=torch.float16),
             multimodal_max_lenght=512,
         )
 

@@ -11,6 +11,9 @@ import pytest
 import torch
 from torch import nn
 
+from gptqmodel import OffloadConfig
+from gptqmodel.kernel_capabilities import KERNEL_FEATURE
+from gptqmodel.utils.load_policy import PlacementConfig
 from gptqmodel.weight_loader import disk_offload
 from tests.accelerator_gates import requires_nvidia_cuda
 from tests.offload_test_utils import cpu_offload
@@ -37,7 +40,7 @@ OFFLOAD_MAPS = {
     },
 }
 
-OFFLOAD_SAFE_KERNELS = {"TritonV2Linear", "AwqGEMMTritonLinear"}
+OFFLOAD_SAFE_KERNELS = {"TorchLinear", "AwqGEMMTritonLinear"}
 
 
 @pytest.fixture(scope="module")
@@ -47,7 +50,7 @@ def checkpoints(tmp_path_factory):
 
     from transformers import AutoTokenizer, Qwen2Config, Qwen2ForCausalLM
 
-    from gptqmodel import BACKEND, EagerAttn, GPTQModel
+    from gptqmodel import BACKEND, DtypeConfig, EagerAttn, GPTQModel
     from gptqmodel.quantization import FORMAT, AWQConfig, GPTQConfig, RTNConfig
     from gptqmodel.quantization.config import CalibrationConfig
     from tests.tiny_tokenizer import write_tiny_tokenizer
@@ -88,13 +91,13 @@ def checkpoints(tmp_path_factory):
     calibration = [dict(tokenizer(text, return_tensors="pt")) for text in texts]
 
     formats = {
-        "gptq4": GPTQConfig(bits=4, group_size=128, device="cpu", offload_to_disk=False),
+        "gptq4": GPTQConfig(bits=4, group_size=128, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=False)),
         "gptq_v2": GPTQConfig(
-            bits=4, group_size=128, device="cpu", offload_to_disk=False, format=FORMAT.GPTQ_V2
+            bits=4, group_size=128, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=False), format=FORMAT.GPTQ_V2
         ),
-        "rtn4": RTNConfig(bits=4, group_size=128, device="cpu", offload_to_disk=False),
+        "rtn4": RTNConfig(bits=4, group_size=128, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=False)),
         "awq_gemm": AWQConfig(
-            bits=4, group_size=128, device="cpu", offload_to_disk=False, format=FORMAT.GEMM
+            bits=4, group_size=128, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=False), format=FORMAT.GEMM
         ),
     }
 
@@ -104,7 +107,7 @@ def checkpoints(tmp_path_factory):
             str(base),
             quant=quantize_config,
             backend=BACKEND.TORCH,
-            dtype=torch.float16,
+            dtypes=DtypeConfig(compute=torch.float16),
             attn=EagerAttn(),
         )
         model.quantize(
@@ -142,16 +145,16 @@ def _logits(model):
 @pytest.mark.parametrize("map_name", OFFLOAD_MAPS)
 def test_native_load_uses_an_offload_safe_kernel(checkpoints, map_name):
     """Explicit CPU offload uses a compatible kernel and preserves logits."""
-    from gptqmodel import EagerAttn, GPTQModel
+    from gptqmodel import DtypeConfig, EagerAttn, GPTQModel, PlacementConfig
 
     for name, checkpoint in checkpoints.items():
-        reference = GPTQModel.load(checkpoint, device="cuda:0", dtype=torch.float16, attn=EagerAttn())
+        reference = GPTQModel.load(checkpoint, placement=PlacementConfig(device="cuda:0"), dtypes=DtypeConfig(compute=torch.float16), attn=EagerAttn())
         expected = _logits(reference.model)
         del reference
         model = GPTQModel.load(
             checkpoint,
-            placement=OFFLOAD_MAPS[map_name],
-            dtype=torch.float16,
+            placement=PlacementConfig(plan=OFFLOAD_MAPS[map_name]),
+            dtypes=DtypeConfig(compute=torch.float16),
             attn=EagerAttn(),
         )
         try:
@@ -424,7 +427,8 @@ def test_offload_predicates_cover_cpu_and_disk():
 class _OffloadableLayer(nn.Module):
     """The contract `_post_init_offloaded` relies on, without a real kernel."""
 
-    SUPPORTS_CPU_OFFLOAD = True
+    TRAITS = frozenset([])
+    SUPPORTS = frozenset([KERNEL_FEATURE.CPU_OFFLOAD])
 
     def __init__(self):
         super().__init__()
@@ -448,7 +452,8 @@ class _OffloadableLayer(nn.Module):
 class _NonOffloadableLayer(_OffloadableLayer):
     """A CUDA-only kernel: its `post_init` needs resident tensors."""
 
-    SUPPORTS_CPU_OFFLOAD = False
+    TRAITS = frozenset([])
+    SUPPORTS = frozenset([])
 
 
 def test_post_init_offloaded_materializes_a_disk_layer_and_restores_meta():
@@ -484,7 +489,7 @@ def test_post_init_offloaded_rejects_a_kernel_without_the_declaration():
     cpu_offload(model, execution_device=torch.device("cpu"))
     assert layer.qweight.is_meta
 
-    with pytest.raises(RuntimeError, match="SUPPORTS_CPU_OFFLOAD"):
+    with pytest.raises(RuntimeError, match="KERNEL_FEATURE.CPU_OFFLOAD"):
         _post_init_offloaded(layer)
     assert layer.calls == 0
     assert layer.qweight.is_meta
@@ -666,7 +671,7 @@ def test_hf_reselect_preserves_legacy_qzeros_markers(monkeypatch):
     namespace = {
         name: getattr(MarlinLinear, name)
         for name in dir(MarlinLinear)
-        if name.startswith("SUPPORTS") and not callable(getattr(MarlinLinear, name))
+        if name in ("TRAITS", "SUPPORTS", "CONSTRAINTS")
     }
     namespace.update(
         {
@@ -717,7 +722,7 @@ def test_hf_post_init_all_cpu_materializes_deferred_qzeros(monkeypatch):
     namespace = {
         name: getattr(MarlinLinear, name)
         for name in dir(MarlinLinear)
-        if name.startswith("SUPPORTS") and not callable(getattr(MarlinLinear, name))
+        if name in ("TRAITS", "SUPPORTS", "CONSTRAINTS")
     }
     namespace.update(
         {
@@ -777,7 +782,7 @@ def test_hf_post_init_disk_offload_converts_v1_qzeros(monkeypatch, tmp_path):
     """The v1->v2 conversion must reach the offloaded copy, not just meta.
 
     Optimum converts qzeros before this bridge, but an offloaded layer is meta
-    then and the in-place copy is a no-op. A replacement Triton/Torch kernel
+    then and the in-place copy is a no-op. A replacement Torch kernel
     decodes v2 words, so the bridge must convert the materialized tensor and
     publish it back into the offload map. 0x77777777 is the v1 symmetric 4-bit
     zero point (stored as 7); v2 stores 0x88888888.
@@ -1014,7 +1019,7 @@ def _build_v1_offload_checkpoint(root):
     model = GPTQModel.load(
         str(base),
         quant=QuantizeConfig(
-            bits=bits, group_size=group, desc_act=False, sym=True, device="cpu"
+            bits=bits, group_size=group, desc_act=False, sym=True, placement=PlacementConfig(device="cpu")
         ),
         backend=BACKEND.GPTQ_TORCH,
     )
@@ -1081,12 +1086,12 @@ def test_v1_grouped_checkpoint_loads_with_a_cpu_offload_placement(v1_offload_che
     process, #6471; GPT-QModel placement is ``placement=``.)
     """
 
-    from gptqmodel import EagerAttn, GPTQModel
+    from gptqmodel import DtypeConfig, EagerAttn, GPTQModel, PlacementConfig
 
     offloaded = GPTQModel.load(
         str(v1_offload_checkpoint),
-        placement={"": "accel:0", "model.layers": "cpu>accel:0"},
-        dtype=torch.float16,
+        placement=PlacementConfig(plan={"": "accel:0", "model.layers": "cpu>accel:0"}),
+        dtypes=DtypeConfig(compute=torch.float16),
         attn=EagerAttn(),
     ).model
     # A rule on the layer ModuleList is published per layer (hooks live on the layers).
@@ -1100,9 +1105,9 @@ def test_v1_grouped_checkpoint_loads_with_a_cpu_offload_placement(v1_offload_che
     # native kernel build; it is only the numeric oracle.
     resident = GPTQModel.load(
         str(v1_offload_checkpoint),
-        placement="accel:0",
+        placement=PlacementConfig(plan="accel:0"),
         backend="torch",
-        dtype=torch.float16,
+        dtypes=DtypeConfig(compute=torch.float16),
         attn=EagerAttn(),
     ).model
 

@@ -20,7 +20,7 @@ import pytest
 import torch
 from transformers import Qwen2Config, Qwen2ForCausalLM
 
-from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, OffloadConfig, PlacementConfig
 from gptqmodel.models.base import PROCESSOR_METADATA_FILES, BaseQModel
 from gptqmodel.models.definitions.qwen2 import Qwen2QModel
 from gptqmodel.models.local import LocalModelLoader
@@ -186,10 +186,10 @@ def quantized_checkpoint(tmp_path_factory):
     ]
     model = GPTQModel.load(
         str(source),
-        quant=GPTQConfig(bits=4, group_size=_GROUP_SIZE, offload_to_disk=False),
+        quant=GPTQConfig(bits=4, group_size=_GROUP_SIZE, offload=OffloadConfig(enabled=False)),
         backend=BACKEND.TORCH,
-        device="cpu",
-        dtype=torch.float16,
+        placement=PlacementConfig(device="cpu"),
+        dtypes=DtypeConfig(compute=torch.float16),
     )
     model.quantize(
         CalibrationConfig(dataset=calibration, batch_size=1, min_length=1),
@@ -225,7 +225,7 @@ def test_checkpoint_without_processor_files_loads(quantized_checkpoint, monkeypa
     monkeypatch.setitem(auto.MODEL_MAP_CASEFOLD, "qwen2", definition)
 
     model = GPTQModel.load(
-        str(quantized_checkpoint), backend=BACKEND.TORCH, device="cpu", dtype=torch.float16
+        str(quantized_checkpoint), backend=BACKEND.TORCH, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float16)
     )
 
     assert model.processor is None
@@ -247,7 +247,7 @@ def test_checkpoint_with_broken_processor_files_still_fails(quantized_checkpoint
     monkeypatch.setitem(auto.MODEL_MAP_CASEFOLD, "qwen2", definition)
 
     with pytest.raises((OSError, ValueError)):
-        GPTQModel.load(str(broken), backend=BACKEND.TORCH, device="cpu", dtype=torch.float16)
+        GPTQModel.load(str(broken), backend=BACKEND.TORCH, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float16))
 
 
 
@@ -262,4 +262,4 @@ def test_declared_processor_cannot_resolve_to_tokenizer(quantized_checkpoint, tm
     monkeypatch.setitem(auto.MODEL_MAP_CASEFOLD, "qwen2", definition)
 
     with pytest.raises(OSError, match="resolved to a tokenizer"):
-        GPTQModel.load(str(broken), backend=BACKEND.TORCH, device="cpu", dtype=torch.float16)
+        GPTQModel.load(str(broken), backend=BACKEND.TORCH, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float16))

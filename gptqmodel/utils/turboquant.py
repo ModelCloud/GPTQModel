@@ -27,13 +27,13 @@ coefficient. This approximation has a direction-dependent bias.
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
 from functools import lru_cache
 from typing import Optional
 
 import torch
 
 from gptqmodel_torch.kv_codec import _hadamard, _pack_codes, _rotate, _unpack_codes, _unrotate
+from gptqmodel_torch.kv_policy import TurboQuantConfig as TurboQuantConfig
 
 from ..models.ports.runtime import (
     CacheLayerMixin,
@@ -46,8 +46,6 @@ from ..models.ports.runtime import (
 )
 
 
-_SUPPORTED_BITS = (2, 3, 4)
-_SUPPORTED_CODEBOOKS = ("beta", "gaussian")
 _SUPPORTED_DTYPES = (torch.float16, torch.bfloat16, torch.float32)
 _QJL_REPLAY = math.sqrt(math.pi / 2.0)
 _FLOAT_TINY = torch.finfo(torch.float32).tiny
@@ -57,66 +55,6 @@ _FLOAT32_MAX = torch.finfo(torch.float32).max
 def _check_head_dim(dim: int) -> None:
     if dim < 8 or dim & (dim - 1):
         raise ValueError(f"TurboQuant KV cache requires a power-of-two head_dim of at least 8, got {dim}")
-
-
-def _check_bits(name: str, value) -> int:
-    if isinstance(value, bool) or not isinstance(value, int):
-        raise TypeError(f"TurboQuantConfig.{name} must be an int, got {type(value).__name__}")
-    if value not in _SUPPORTED_BITS:
-        raise ValueError(f"TurboQuantConfig.{name} must be one of {_SUPPORTED_BITS}, got {value}")
-    return value
-
-
-@dataclass(frozen=True)
-class TurboQuantConfig:
-    """Runtime TurboQuant KV-cache policy.
-
-    ``key_bits`` is the total key budget.  With ``use_qjl`` the MSE stage gets
-    ``key_bits - 1`` bits and the residual sketch gets one bit.  ``value_bits``
-    is the value MSE budget.  The policy is runtime-only and is never written
-    into a checkpoint.
-
-    ``center_keys`` removes a frozen per-channel key mean before packing and
-    adds it back at readout.  The mean is estimated once from the first
-    prefill chunk and then frozen.  Centering is a shift that softmax attention
-    ignores in exact arithmetic, so it is safe for every model; it matters for
-    models whose key projection has an attention bias, where the bias is a
-    large per-channel constant that breaks the rotated codebook's distribution
-    assumption.  ``center_min_tokens`` is the shortest first chunk that may
-    supply the estimate; a shorter chunk disables centering for that cache.
-    """
-
-    key_bits: int = 4
-    value_bits: int = 4
-    use_qjl: bool = True
-    seed: int = 0
-    codebook: str = "beta"
-    center_keys: bool = True
-    center_min_tokens: int = 16
-
-    def __post_init__(self) -> None:
-        object.__setattr__(self, "key_bits", _check_bits("key_bits", self.key_bits))
-        object.__setattr__(self, "value_bits", _check_bits("value_bits", self.value_bits))
-        if not isinstance(self.use_qjl, bool):
-            raise TypeError("TurboQuantConfig.use_qjl must be bool")
-        if self.use_qjl and self.key_bits < 2:
-            raise ValueError("TurboQuantConfig: QJL keys need at least 2 total key bits")
-        if isinstance(self.seed, bool) or not isinstance(self.seed, int):
-            raise TypeError("TurboQuantConfig.seed must be an integer")
-        codebook = str(self.codebook).strip().lower()
-        if codebook not in _SUPPORTED_CODEBOOKS:
-            raise ValueError(
-                f"TurboQuantConfig.codebook must be one of {_SUPPORTED_CODEBOOKS}, got {self.codebook!r}"
-            )
-        object.__setattr__(self, "codebook", codebook)
-        if not isinstance(self.center_keys, bool):
-            raise TypeError("TurboQuantConfig.center_keys must be bool")
-        if isinstance(self.center_min_tokens, bool) or not isinstance(
-            self.center_min_tokens, int
-        ):
-            raise TypeError("TurboQuantConfig.center_min_tokens must be an int")
-        if self.center_min_tokens < 1:
-            raise ValueError("TurboQuantConfig.center_min_tokens must be at least 1")
 
 
 def _beta_pdf(x: torch.Tensor, dim: int) -> torch.Tensor:
@@ -390,8 +328,8 @@ class TurboQuantLayer(CacheLayerMixin):
         self._use_qjl = config.use_qjl
         self._center_keys = config.center_keys
         self._center_min_tokens = config.center_min_tokens
-        self._value_bits = config.value_bits
-        self._key_mse_bits = config.key_bits - 1 if config.use_qjl else config.key_bits
+        self._value_bits = config.bits.value
+        self._key_mse_bits = config.bits.key - 1 if config.use_qjl else config.bits.key
         self._key_centroids, self._key_bounds = self.state.codebook(
             self.head_dim, self._key_mse_bits, self.device
         )

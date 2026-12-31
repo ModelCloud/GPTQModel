@@ -5,7 +5,7 @@ from typing import Any, Dict, Optional
 
 import torch
 
-from gptqmodel_torch.conv1d import Conv1D
+from gptqmodel_torch.conv1d import is_conv1d
 
 from ..looper.checkpoint_modules import is_packed_module
 from ..looper.gptq_processor import GPTQProcessor, clone_gptq_config_for_module
@@ -15,7 +15,6 @@ from ..models import BaseQModel
 from ..nn_modules.qlinear.cdquant import CDQuantLinear
 from ..quantization.cdquant import CDQuant
 from ..quantization.config import FORMAT, METHOD
-from ..utils.backend import BACKEND
 from ..utils.logger import log_time_block, setup_logger
 from ..utils.model import move_to
 from ..utils.torch import CPU
@@ -76,7 +75,7 @@ class CDQuantProcessor(GPTQProcessor):
 
     @staticmethod
     def _replay_weight(module: NamedModule, weight: torch.Tensor) -> torch.Tensor:
-        if isinstance(module.module, Conv1D):
+        if is_conv1d(module.module):
             return weight.t()
         return weight
 
@@ -143,7 +142,7 @@ class CDQuantProcessor(GPTQProcessor):
         module_label = getattr(module, "full_name", getattr(module, "name", ""))
 
         kernel = getattr(model, "qlinear_kernel", None) or self.linear_cls
-        backend = getattr(kernel, "SUPPORTS_BACKENDS", [BACKEND.CDQUANT_TORCH])[0]
+        backend = kernel.CONSTRAINTS.backends[0]
         qmodule = self.build_quant_module(
             module,
             model,

@@ -139,7 +139,6 @@ def _parse_args() -> argparse.Namespace:
             "awq_gemm_triton",
             "awq_torch",
             "gptq_exllamav2",
-            "gptq_triton",
             "gptq_torch_eager",
         ),
         default="auto",
@@ -723,7 +722,7 @@ def _native_awq_gemm_shape_supported(case: BenchCase) -> bool:
 
 
 def _gptq_vector_backend_shape_supported(case: BenchCase) -> bool:
-    # ExLlama v2 and Triton require whole 32-value GPTQ packing blocks.
+    # ExLlama v2 requires whole 32-value GPTQ packing blocks.
     return case.in_features % 32 == 0 and case.out_features % 32 == 0
 
 
@@ -734,10 +733,7 @@ def _baseline_rejection_reason(
         return "native CUDA launch requires N%64=0, group_size%32=0, and N%group_size=0"
     if name == "awq_gemm_triton" and dtype_name != "fp16":
         return "AWQ GEMM Triton declares FP16 support only"
-    if name in (
-        "gptq_exllamav2",
-        "gptq_triton",
-    ) and not _gptq_vector_backend_shape_supported(case):
+    if name == "gptq_exllamav2" and not _gptq_vector_backend_shape_supported(case):
         return "backend requires K and N divisible by 32"
     return None
 
@@ -760,7 +756,7 @@ def _baseline_candidates(
 
     # Every Machete-legal shape is already Marlin tile-aligned, so it cannot
     # serve as the fallback for this tail-only matrix.
-    return ["gptq_exllamav2", "gptq_triton", "gptq_torch_eager"]
+    return ["gptq_exllamav2", "gptq_torch_eager"]
 
 
 def _module_kwargs(case: BenchCase, dtype: Any, quant_method: str) -> dict[str, Any]:
@@ -835,11 +831,6 @@ def _new_gptq_module(
 
         module_cls = ExllamaV2Linear
         backend = BACKEND.GPTQ_EXLLAMA_V2
-    elif baseline_name == "gptq_triton":
-        from gptqmodel.nn_modules.qlinear.tritonv2 import TritonV2Linear
-
-        module_cls = TritonV2Linear
-        backend = BACKEND.GPTQ_TRITON
     elif baseline_name == "gptq_torch_eager":
         from gptqmodel.nn_modules.qlinear.torch import TorchLinear
 

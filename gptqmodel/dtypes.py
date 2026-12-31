@@ -106,6 +106,14 @@ class DtypeConfig:
     weights: torch.dtype | None = None
     dynamic: Mapping[str, torch.dtype] | None = None
 
+    @classmethod
+    def from_compute(cls, value: str | torch.dtype | None):
+        """Parse a command-line precision, including automatic selection."""
+        from .utils.loading import normalize_dtype
+
+        dtype = normalize_dtype(value)
+        return cls(compute=None if dtype == "auto" else dtype)
+
     def __post_init__(self):
         if self.dynamic is not None and not isinstance(self.dynamic, Mapping):
             raise TypeError("DtypeConfig.dynamic must map module paths to torch dtypes")

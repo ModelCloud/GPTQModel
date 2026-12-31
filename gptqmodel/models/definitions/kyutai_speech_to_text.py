@@ -6,6 +6,8 @@ from collections.abc import Mapping
 
 import torch
 
+from gptqmodel import capabilities as caps
+
 from ..base import BaseQModel
 from ..local import LocalModelLoader
 from ..ports.kyutai_speech_to_text.checkpoint import checkpoint_key
@@ -13,6 +15,9 @@ from ._vlm_calibration import finalize_conversation_batches, pop_conversation_ca
 
 
 class KyutaiSpeechToTextQModel(BaseQModel):
+    TRAITS = frozenset({caps.TRAIT.AUDIO})
+    SUPPORTS = caps.SDPA_FLEX | caps.FLASH
+
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.kyutai_speech_to_text.configuration.KyutaiSpeechToTextConfig",
         model_class="gptqmodel.models.ports.kyutai_speech_to_text.modeling.KyutaiSpeechToTextForConditionalGeneration",

@@ -14,7 +14,7 @@ from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.attention import expand_grouped_kv as repeat_kv
 from gptqmodel_torch.lightning import lightning_blocks, lightning_head_rates
 from gptqmodel_torch.model_nodes import describe_text_model, inherit_module_node
-from gptqmodel_torch.nn import apply_rotary_pos_emb
+from gptqmodel_torch.nn import apply_rotary_pos_emb, rms_norm_with_float32_gain
 
 from ..model_entry import TypedModelBase
 from ..rotary import RotaryEmbedding
@@ -43,12 +43,7 @@ class MiniCPMSALARMSNorm(nn.Module):
         self.variance_epsilon = eps
 
     def forward(self, hidden_states):
-        input_dtype = hidden_states.dtype
-        values = hidden_states.float()
-        normalized = values * torch.rsqrt(
-            values.pow(2).mean(-1, keepdim=True) + self.variance_epsilon
-        )
-        return (normalized * self.weight.float()).to(input_dtype)
+        return rms_norm_with_float32_gain(hidden_states, self.weight.float(), self.variance_epsilon)
 
 
 class MiniCPMSALATokenEmbedding(nn.Embedding):

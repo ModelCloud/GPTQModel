@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """GPTQ definition for the IQuest two-pass looped Coder decoder."""
 
+from gptqmodel import capabilities as caps
 from gptqmodel_torch.checkpoint_keys import iquestloopcoder_checkpoint_key_for_load
 
 from ..base import BaseQModel
@@ -11,6 +12,9 @@ from ..looped_capture import LoopedLayerCaptureMixin
 
 class IQuestLoopCoderQModel(LoopedLayerCaptureMixin, BaseQModel):
     """GPTQ definition for the two-pass, weight-shared IQuest Coder model."""
+    TRAITS = frozenset({caps.TRAIT.CAUSAL})
+    SUPPORTS = caps.SDPA
+
 
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.iquestloopcoder.IQuestLoopCoderConfig",

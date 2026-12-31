@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 import torch
 
+from gptqmodel_torch import KVCacheConfig, RadixConfig
 from tests.test_standalone_llama import convert_sharded
 
 
@@ -19,7 +20,7 @@ from tests.test_standalone_llama import convert_sharded
 def checkpoint(request, tmp_path_factory):
     from tokenizers import Tokenizer, models
 
-    from gptqmodel import ShardConfig
+    from gptqmodel import SaveConfig, ShardConfig
     from gptqmodel.models.ports.runtime import TokenizersBackend
     from tests.test_hymba_local_port import tiny_model
 
@@ -45,7 +46,7 @@ def checkpoint(request, tmp_path_factory):
         calc_logits_for_entire_prompt=True,
     ).half()
     dense = root / "dense"
-    model.save(dense, shard=ShardConfig(layout="flat", max_shard_size="4KB"))
+    model.save(dense, config=SaveConfig(shard=ShardConfig(layout="flat", max_shard_size="4KB")))
     TokenizersBackend(
         tokenizer_object=Tokenizer(models.WordLevel({str(i): i for i in range(37)}, unk_token="0")),
         unk_token="0", pad_token="0", bos_token="1",
@@ -112,7 +113,7 @@ def _collect_logits(model, ids):
 
 def _verify_dispatch(model, device):
     page_size = 2
-    dispatch = model.continuous_dispatch(page_size=page_size, max_prefix_pages=5)
+    dispatch = model.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=page_size, attn="gather", radix=RadixConfig(max_pages=5)))
     a = [3, 13, 23, 4, 22, 9, 8, 14, 18, 12, 6]
     b = [*a[:6], 15, 7, 16]
     c = [23, 4, 6, 11, 3, 19, 21, 16]
@@ -204,10 +205,10 @@ def _worker(checkpoint, device, mode, path):
 
     torch.set_num_threads(1)
     if mode == "reference":
-        from gptqmodel import BACKEND, GPTQModel, SDPAttn
+        from gptqmodel import BACKEND, DtypeConfig, GPTQModel, PlacementConfig, SDPAttn
 
         model = GPTQModel.load(
-            checkpoint, backend=BACKEND.TORCH, device=device, dtype=torch.float16, attn=SDPAttn(),
+            checkpoint, backend=BACKEND.TORCH, placement=PlacementConfig(device=device), dtypes=DtypeConfig(compute=torch.float16), attn=SDPAttn(),
         ).model.eval()
     else:
         from tests.test_standalone_llama import _block_model_dependencies

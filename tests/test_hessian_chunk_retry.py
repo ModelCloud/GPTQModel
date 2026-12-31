@@ -10,6 +10,7 @@ import torch
 from gptqmodel.quantization import gptq as gptq_module
 from gptqmodel.quantization.config import GPTQConfig, HessianConfig
 from gptqmodel.quantization.gptq import GPTQ, release_workspace_cache
+from gptqmodel.utils.load_policy import PlacementConfig
 
 
 CPU = torch.device("cpu")
@@ -34,7 +35,7 @@ class _CudaTensor(torch.Tensor):
 def _task(chunk_size=4, capped=False):
     return GPTQ(
         torch.nn.Linear(COLUMNS, 32, bias=False),
-        GPTQConfig(device="cpu", group_size=32, desc_act=capped,
+        GPTQConfig(placement=PlacementConfig(device="cpu"), group_size=32, desc_act=capped,
                    hessian=HessianConfig(chunk_size=chunk_size, sink_row_cap_median_multiple=2.0)),
     )
 

@@ -3,8 +3,9 @@
 """Enforce MODELING_VOCABULARY.md without importing any model dependencies."""
 
 import ast
-import re
 from pathlib import Path
+
+import pcre
 
 
 def _legacy_head_member(node, *, modeling=False, attn=False):
@@ -29,6 +30,8 @@ def _legacy_head_member(node, *, modeling=False, attn=False):
         name = node.args[1].value
     else:
         return None
+    if name in {"k_head_dim", "v_head_dim"} and (attn or modeling):
+        return name
     if attn and name in {
         "heads", "n_heads", "num_heads", "num_attention_heads",
         "head_width", "dim_head", "dim", "depth", "key_dim", "value_dim",
@@ -78,6 +81,8 @@ class VisionAttn:
         self.head_dim = config.dim_head
         self.key_head_dim = config.linear_key_head_dim
         self.value_head_dim = config.value_dim
+        self.k_head_dim = config.k_head_dim
+        self.v_head_dim = config.v_head_dim
         self.dim = config.head_dim
         self.head_width = config.dim_head
         self.key_dim = config.linear_key_head_dim
@@ -86,7 +91,9 @@ class RotaryEmbedding:
     def __init__(self, dim):
         self.dim = dim
 """)
-    assert sorted(name for _, name in _attn_head_aliases(tree)) == ["dim", "head_width", "key_dim", "value_dim"]
+    assert sorted(name for _, name in _attn_head_aliases(tree)) == [
+        "dim", "head_width", "k_head_dim", "key_dim", "v_head_dim", "value_dim",
+    ]
 
 
 def test_head_dim_contract_preserves_external_config():
@@ -117,11 +124,50 @@ setattr(self, "num_kv_heads", 1)
     ]
 
 
+def test_cache_kv_head_vocabulary():
+    runtime = Path(__file__).resolve().parents[1] / "gptqmodel/models/ports/runtime"
+    for filename in ("cache.py", "generation_mixin.py", "distributed_parallel.py", "paged_attention_cache.py"):
+        source = (runtime / filename).read_text(encoding="utf-8")
+        assert not pcre.search(r"\b(?:layer_)?num_heads?\b", source), filename
+
+    # Config attributes and wire keys keep their published spellings.
+    legacy = {"num_attention_heads", "num_key_value_heads", "num_kv_heads", "find_num_key_value_heads"}
+    for filename in ("paged_attention_cache.py", "configuration.py", "continuous_batching/utils.py",
+                     "continuous_batching/__init__.py"):
+        source = (runtime / filename).read_text(encoding="utf-8")
+        for node in ast.walk(ast.parse(source)):
+            if isinstance(node, ast.Name):
+                name = node.id
+            elif isinstance(node, (ast.arg, ast.keyword)):
+                name = node.arg
+            elif isinstance(node, (ast.FunctionDef, ast.alias)):
+                name = node.name
+            else:
+                continue
+            assert name not in legacy, (filename, node.lineno, name)
+
+
+def test_runtime_head_count_locals():
+    root = Path(__file__).resolve().parents[1]
+    runtime = root / "gptqmodel/models/ports/runtime"
+    legacy = {"n_rep", "n_head", "n_kv_head", "num_heads", "num_kv_heads", "num_key_heads", "num_value_heads",
+              "num_attention_heads", "num_key_value_heads"}
+    violations = []
+    # Attribute reads and constructor keywords can reference published config fields.
+    for path in (*runtime.rglob("*.py"), root / "tests/test_runtime_gguf_quantizer.py"):
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if isinstance(node, (ast.Name, ast.arg)):
+                name = node.id if isinstance(node, ast.Name) else node.arg
+                if name in legacy:
+                    violations.append((path.name, node.lineno, name))
+    assert not violations
+
+
 def test_kv_vocabulary():
     root = Path(__file__).resolve().parents[1]
     # Match entire identifiers, including quoted dict keys and dynamic attribute names.
     # Published num_key_value_heads and its family-specific variants remain wire fields.
-    legacy = re.compile(
+    legacy = pcre.compile(
         r"\b(?:(?:configured_|global_|linear_|sliding_attn_|swa_)?key_value_heads(?:_per_layer)?"
         r"|num_key_value_groups|num_kv_groups|key_value_head_dim)\b"
     )
@@ -179,10 +225,10 @@ def test_attention_module_vocabulary():
     for directory in (definitions, models / "ports", root / "gptqmodel_torch"):
         for path in directory.rglob("*.py"):
             source = path.read_text(encoding="utf-8")
-            modeling = path.name.startswith("modeling")
+            modeling = path.name.startswith("modeling") or path == models / "ports/runtime/cache.py"
             check_attn = "Attn" in source
             if not check_attn and not any(
-                token in source for token in (*legacy_names, "head_size", "self.width", "num_key_value_heads")
+                token in source for token in (*legacy_names, "k_head_dim", "v_head_dim", "head_size", "self.width", "num_key_value_heads")
             ):
                 continue
             tree = ast.parse(source)

@@ -3,6 +3,8 @@
 # SPDX-License-Identifier: Apache-2.0
 # Contact: qubitium@modelcloud.ai, x.com/qubitium
 
+from gptqmodel import capabilities as caps
+
 from ..local import LocalModelLoader
 from ..looped_capture import LoopedLayerCaptureMixin
 from .qwen3_5 import Qwen3_5QModel
@@ -45,6 +47,9 @@ class SenseNovaLoopQModel(LoopedLayerCaptureMixin, Qwen3_5QModel):
     in the released index are ignored by the fixed-count model itself and are
     preserved verbatim here.
     """
+    TRAITS = frozenset({caps.TRAIT.TEXT, caps.TRAIT.VISION})
+    SUPPORTS = caps.SDPA_FLEX | caps.FLASH
+
 
     out_of_model_tensors = {"prefixes": ["mtp", "model.language_model.loop_gate"]}
 

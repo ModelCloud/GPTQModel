@@ -12,7 +12,7 @@ from safetensors import safe_open
 from tokenizers import Tokenizer, models, pre_tokenizers
 
 import gptqmodel.nn_modules.qlinear.nvfp4 as nvfp4_module
-from gptqmodel import CalibrationConfig, GPTQModel
+from gptqmodel import CalibrationConfig, DtypeConfig, GPTQModel, OffloadConfig, PlacementConfig
 from gptqmodel.models.ports.native.llama.configuration_llama import LlamaConfig
 from gptqmodel.models.ports.native.llama.modeling_llama import LlamaForCausalLM
 from gptqmodel.models.ports.runtime import TokenizersBackend
@@ -70,13 +70,13 @@ def test_nvfp4_quantize_save_reload(tmp_path, device):
 
     qcfg = QuantizeConfig(
         method="nvfp4",
-        device=device,
+        placement=PlacementConfig(device=device),
         bits=4,
         group_size=16,
         desc_act=False,
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
     )
-    model = GPTQModel.load(str(source), quant=qcfg, dtype=torch.bfloat16)
+    model = GPTQModel.load(str(source), quant=qcfg, dtypes=DtypeConfig(compute=torch.bfloat16))
     calibration = [
         "A short calibration sentence about a fox. A short calibration sentence about a fox.",
         "Another sentence about the moon. Another sentence about the moon.",
@@ -121,7 +121,7 @@ def test_nvfp4_quantize_save_reload(tmp_path, device):
         assert metadata["nvfp4_bits"] == "4"
         assert metadata["nvfp4_block_size"] == "16"
 
-    loaded = GPTQModel.load(str(saved), device=device, dtype=torch.bfloat16)
+    loaded = GPTQModel.load(str(saved), placement=PlacementConfig(device=device), dtypes=DtypeConfig(compute=torch.bfloat16))
     restored = [
         (name, module)
         for name, module in loaded.model.named_modules()
@@ -287,10 +287,9 @@ def test_nvfp4_shared_input_reuses_factor_and_preserves_packed_bytes(
         # The expected counts are for one compute device. A shared cohort
         # can legitimately produce separate factors on different devices.
         qcfg = QuantizeConfig(
-            method="nvfp4", device=target, offload_to_disk=False, dynamic=dynamic,
-            compute_device_filter=lambda devices: [candidate for candidate in devices if candidate == target],
+            method="nvfp4", placement=PlacementConfig(device=target, compute_device_filter=lambda devices: [candidate for candidate in devices if candidate == target]), offload=OffloadConfig(enabled=False), dynamic=dynamic,
         )
-        model = GPTQModel.load(str(source), quant=qcfg, dtype=torch.bfloat16)
+        model = GPTQModel.load(str(source), quant=qcfg, dtypes=DtypeConfig(compute=torch.bfloat16))
         model.quantize(CalibrationConfig(dataset=[
             "A short calibration sentence about a fox. A short calibration sentence about a fox.",
             "Another sentence about the moon. Another sentence about the moon.",
@@ -331,9 +330,9 @@ def test_nvfp4_fused_forward_matches_the_portable_path(tmp_path, monkeypatch):
     source = tmp_path / "source"
     _tiny_source(source)
     qcfg = QuantizeConfig(
-        method="nvfp4", bits=4, group_size=16, desc_act=False, offload_to_disk=False
+        method="nvfp4", bits=4, group_size=16, desc_act=False, offload=OffloadConfig(enabled=False)
     )
-    model = GPTQModel.load(str(source), quant=qcfg, device="cuda", dtype=torch.bfloat16)
+    model = GPTQModel.load(str(source), quant=qcfg, placement=PlacementConfig(device="cuda"), dtypes=DtypeConfig(compute=torch.bfloat16))
     calibration = [
         "A short calibration sentence about a fox. A short calibration sentence about a fox.",
         "Another sentence about the moon. Another sentence about the moon.",

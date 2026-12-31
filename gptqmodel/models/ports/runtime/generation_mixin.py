@@ -1962,7 +1962,7 @@ class GenerationMixin(ContinuousMixin):
         self: "ModelBase",
     ) -> tuple[int | list[int], int | list[int]] | None:
         """
-        Returns the per-rank `(num_heads, head_dim)` to eagerly initialize a `StaticCache`, with the head count sharded
+        Returns the per-rank `(kv_heads, head_dim)` to eagerly initialize a `StaticCache`, with the head count sharded
         for tensor parallelism. Either of them is a list with a value per layer if the layers differ in it. Returns
         `None` when the cache cannot be early initialized.
         """
@@ -1974,14 +1974,14 @@ class GenerationMixin(ContinuousMixin):
         if any(getattr(layer_config, "qk_head_dim", None) is not None for layer_config in layer_configs):
             # MLA models have distinct key (`qk_head_dim`) and value (`v_head_dim`) sizes.
             return None
-        num_heads, head_dim = get_head_shapes(text_config)
+        kv_heads, head_dim = get_head_shapes(text_config)
         tp_size = getattr(self, "_tp_size", None) or 1
         if tp_size > 1:
-            num_heads = get_kv_heads_per_rank(self.tp_plan, num_heads, tp_size)
-            if num_heads is None:
+            kv_heads = get_kv_heads_per_rank(self.tp_plan, kv_heads, tp_size)
+            if kv_heads is None:
                 # The model cannot be evenly sharded by head
                 return None
-        return num_heads, head_dim
+        return kv_heads, head_dim
 
     def _prepare_static_cache(
         self: "ModelBase",
@@ -2018,10 +2018,10 @@ class GenerationMixin(ContinuousMixin):
             # (#46421). Skipped (-> lazy init) when it can't be initialized on a single device.
             init_shape = self._get_static_cache_init_shape()
             if init_shape is not None:
-                num_heads, head_dim = init_shape
+                kv_heads, head_dim = init_shape
                 cache.early_initialization(
                     batch_size=batch_size,
-                    num_heads=num_heads,
+                    kv_heads=kv_heads,
                     head_dim=head_dim,
                     dtype=self.dtype,
                     device=self.device,
@@ -2260,7 +2260,7 @@ class GenerationMixin(ContinuousMixin):
         Determines whether to trigger auto-compilation of the model's forward pass at generation time.
         """
         # Override: honor `disable_compile` flag
-        if generation_config.disable_compile:
+        if generation_config.disable_compile or not getattr(generation_config.compile_config, "enabled", True):
             return False
 
         cache = model_kwargs.get("cache")

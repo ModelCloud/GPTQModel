@@ -46,6 +46,33 @@ def _activation_chunk_rows(width: int) -> int:
     return max(1, _ACTIVATION_CHUNK_ELEMENTS // max(1, width))
 
 
+def _activation_chunk_axis(shape: tuple[int, ...]) -> tuple[int, int] | None:
+    """Pick the leading axis and chunk length that minimize row chunks.
+
+    The last axis is the quantized row width and is never split.  Each candidate
+    chunk keeps the work plane within ``_ACTIVATION_CHUNK_ELEMENTS``; when no
+    single-axis chunk fits (a leading axis alone exceeds the budget), return
+    ``None`` so the caller can fall back to a contiguous input copy.
+    """
+
+    total = 1
+    for size in shape:
+        total *= size
+    best = None
+    for axis in range(len(shape) - 1):
+        size = shape[axis]
+        if not size:
+            continue
+        per = total // size
+        if per > _ACTIVATION_CHUNK_ELEMENTS:
+            continue
+        chunk = min(size, max(1, _ACTIVATION_CHUNK_ELEMENTS // per))
+        chunks = (size + chunk - 1) // chunk
+        if best is None or chunks < best[0]:
+            best = (chunks, axis, chunk)
+    return None if best is None else (best[1], best[2])
+
+
 def _row_amax(x: torch.Tensor) -> torch.Tensor:
     """Return ``max(|x|)`` per row without materializing an abs plane.
 
@@ -132,10 +159,37 @@ def qqq_activation_quantize(x: torch.Tensor):
     if rows == 0:
         return codes, scale
 
-    # A non-contiguous tensor with more than two dimensions cannot be sliced
-    # into row chunks without a contiguous copy; take one input-dtype copy so
-    # the FP32 work plane stays bounded to one row chunk.
     if x.ndim > 2 and not x.is_contiguous():
+        # Slice a leading axis directly from the strided storage into one
+        # bounded FP32 work plane.  ``copy_`` handles arbitrary source strides,
+        # so the input is never materialized as a full contiguous copy.
+        axis_chunk = _activation_chunk_axis(x.shape)
+        if axis_chunk is not None:
+            axis, chunk = axis_chunk
+            work_shape = list(x.shape)
+            work_shape[axis] = chunk
+            work = torch.empty(work_shape, dtype=torch.float32, device=x.device)
+            for start in range(0, x.shape[axis], chunk):
+                end = min(start + chunk, x.shape[axis])
+                source_index = [slice(None)] * x.ndim
+                source_index[axis] = slice(start, end)
+                source = x[tuple(source_index)]
+                if end - start == chunk:
+                    wide = work
+                else:
+                    work_index = [slice(None)] * x.ndim
+                    work_index[axis] = slice(0, end - start)
+                    wide = work[tuple(work_index)]
+                wide.copy_(source)
+                row_scale = qqq_activation_scale(_row_amax(wide))
+                wide.div_(row_scale).round_().clamp_(-128, 127)
+                codes[tuple(source_index)].copy_(wide)
+                scale_index = [slice(None)] * (x.ndim - 1) + [slice(None)]
+                scale_index[axis] = slice(start, end)
+                scale[tuple(scale_index)].copy_(row_scale)
+            return codes, scale
+        # Every leading axis is larger than the chunk budget (unusual); one
+        # input-dtype copy still bounds the FP32 work plane.
         x = x.contiguous()
     x_rows = x.reshape(rows, width)
     codes_rows = codes.reshape(rows, width)

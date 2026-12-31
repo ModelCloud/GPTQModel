@@ -6,7 +6,17 @@ from pathlib import Path
 import pytest
 import torch
 
-from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, DtypeConfig, EagerAttn, GPTQConfig, GPTQModel, HubConfig
+from gptqmodel import (
+    BACKEND,
+    AWQConfig,
+    CalibrationConfig,
+    DtypeConfig,
+    EagerAttn,
+    GPTQConfig,
+    GPTQModel,
+    HubConfig,
+    PlacementConfig,
+)
 from gptqmodel.models.definitions.dinov3_convnext import DINOv3ConvNextQModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.dinov3_convnext.checkpoint import checkpoint_key, normalize_checkpoint_state
@@ -81,14 +91,14 @@ def test_dinov3_convnext_packed_reload(tmp_path, method):
     model.save(src, state_dict=state)
     DINOv3ViTImageProcessor.load(_RELEASE, size={"height": 64, "width": 64}).save(src)
     options = {"backend": BACKEND.TORCH, "attn": EagerAttn(), "dtypes": DtypeConfig(compute=torch.bfloat16)}
-    quant = method(bits=4, group_size=32, device="cpu", fallback=None)
+    quant = method(bits=4, group_size=32, placement=PlacementConfig(device="cpu"), fallback=None)
     wrapper = GPTQModel.load(tmp_path, hub=HubConfig(subfolder="assets", offline=True), quant=quant, **options)
     image = torch.arange(3 * 56 * 70).reshape(3, 56, 70).byte()
     rows = [dict(wrapper.processor(image.roll(i, 1))) for i in range(3)]
     wrapper.quantize(CalibrationConfig(dataset=rows, min_length=1, batch_size=1), backend=BACKEND.TORCH)
     saved = tmp_path / "packed"
     wrapper.save(saved)
-    loaded = GPTQModel.load(saved, hub=HubConfig(offline=True), device="cpu", **options)
+    loaded = GPTQModel.load(saved, hub=HubConfig(offline=True), placement=PlacementConfig(device="cpu"), **options)
     targets = {
         f"encoder.layers.{i}.{name}" for i in range(18) for name in _TARGETS
     }

@@ -17,7 +17,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 from torch.utils._python_dispatch import TorchDispatchMode
 
-from gptqmodel import CalibrationConfig, GPTQModel
+from gptqmodel import CalibrationConfig, DtypeConfig, GPTQModel, OffloadConfig, PlacementConfig
 from gptqmodel._quant_methods import (
     REFUSED_HF_QUANT_METHODS,
     SINQ_EXPORT_QUANT_METHOD,
@@ -288,7 +288,7 @@ def test_sinq_one_iteration_scores_its_proposed_update(device):
     with torch.no_grad():
         linear.weight.copy_(weights)
     task = SINQ(linear, SINQConfig(
-        bits=4, group_size=64, kurtosis_threshold=None, sinkhorn_iters=1, offload_to_disk=False,
+        bits=4, group_size=64, kurtosis_threshold=None, sinkhorn_iters=1, offload=OffloadConfig(enabled=False),
     ))
     task.quantize()
 
@@ -491,7 +491,7 @@ def test_sinq_nf_small_weight_layer_quantizes_and_packs(
             group_size=32,
             codebook=codebook,
             kurtosis_threshold=None,
-            offload_to_disk=False,
+            offload=OffloadConfig(enabled=False),
         ),
     )
     replay, scales, zeros, g_idx, *_ = task.quantize()
@@ -706,8 +706,8 @@ def test_kurtosis_gate_is_invariant_to_weight_magnitude():
     with torch.no_grad():
         linear.weight.copy_(torch.linspace(-0.08, 0.08, 32).reshape(4, 8))
         linear.weight[0, 0] = 1.0
-    qcfg = SINQConfig(bits=4, group_size=8, offload_to_disk=False)
-    rtn_config = RTNConfig(bits=4, group_size=8, sym=False, offload_to_disk=False)
+    qcfg = SINQConfig(bits=4, group_size=8, offload=OffloadConfig(enabled=False))
+    rtn_config = RTNConfig(bits=4, group_size=8, sym=False, offload=OffloadConfig(enabled=False))
     centered = linear.weight.detach().double() - linear.weight.detach().double().mean()
     expected_kurtosis = (centered.pow(4).mean() / centered.square().mean().square()).item()
     assert expected_kurtosis > qcfg.kurtosis_threshold
@@ -860,7 +860,7 @@ def test_quantize_loss_folds_replay_in_bounded_panels(monkeypatch, device, tilin
     linear = nn.Linear(129, 513, bias=False, device=device, dtype=torch.bfloat16)
     with torch.no_grad():
         linear.weight.copy_(weight)
-    config = SINQConfig(bits=4, group_size=group, tiling_mode=tiling_mode, offload_to_disk=False)
+    config = SINQConfig(bits=4, group_size=group, tiling_mode=tiling_mode, offload=OffloadConfig(enabled=False))
     task = SINQ(linear, config)
     original = sinq.apply_sinq_scale
     calls = []
@@ -2447,18 +2447,18 @@ def test_sinq_config_rejects_non_finite_mse_before_forcing_it_off(bad):
     """SINQ forces ``mse`` off, but must still reject a non-finite value (#6362)."""
 
     with pytest.raises(ValueError, match="norm"):
-        SINQConfig(offload_to_disk=False, mse=bad)
+        SINQConfig(offload=OffloadConfig(enabled=False), mse=bad)
 
 
 def test_sinq_config_still_forces_a_finite_mse_off():
-    config = SINQConfig(offload_to_disk=False, mse=2.0)
+    config = SINQConfig(offload=OffloadConfig(enabled=False), mse=2.0)
 
     assert config.mse.norm == 0.0
     assert not config.mse
 
 
 def test_sinq_config_group_sizes_match_kernel_declaration():
-    assert tuple(SinqLinear.SUPPORTS_GROUP_SIZE) == SINQ_SUPPORTED_GROUP_SIZES
+    assert tuple(SinqLinear.CONSTRAINTS.group_sizes) == SINQ_SUPPORTED_GROUP_SIZES
     for group_size in SINQ_SUPPORTED_GROUP_SIZES:
         assert SINQConfig(group_size=group_size).group_size == group_size
     with pytest.raises(ValueError):
@@ -2613,9 +2613,8 @@ def test_sinq_nf4_pipeline_preserves_codes_in_near_constant_rows(tiling_mode, wi
         codebook="nf4",
         tiling_mode=tiling_mode,
         kurtosis_threshold=0.1,
-        offload_to_disk=False,
-        device=device,
-        compute_device_filter=lambda devices: [d for d in devices if str(d) == device],
+        offload=OffloadConfig(enabled=False),
+        placement=PlacementConfig(device=device, compute_device_filter=lambda devices: [d for d in devices if str(d) == device]),
     )
     model = _TinyQModel(model=native, quantized=False, quantize_config=config, tokenizer=None)
     model.quantize(backend=BACKEND.TORCH)
@@ -2640,8 +2639,8 @@ def test_baseqmodel_weight_only_sinq_pipeline():
     config = SINQConfig(
         bits=4,
         group_size=32,
-        offload_to_disk=False,
-        device="cpu",
+        offload=OffloadConfig(enabled=False),
+        placement=PlacementConfig(device="cpu"),
     )
     model = _TinyQModel(
         model=native,
@@ -2721,10 +2720,10 @@ def test_sinq_quantize_save_reload_round_trip(
         codebook=codebook,
         tiling_mode=tiling_mode,
         kurtosis_threshold=None,
-        offload_to_disk=False,
-        device="cpu",
+        offload=OffloadConfig(enabled=False),
+        placement=PlacementConfig(device="cpu"),
     )
-    model = GPTQModel.load(str(source_dir), quant=qcfg, dtype=torch.bfloat16)
+    model = GPTQModel.load(str(source_dir), quant=qcfg, dtypes=DtypeConfig(compute=torch.bfloat16))
     model.quantize(None)
 
     input_ids = torch.tensor([[1, 3, 5, 7, 9, 11]])
@@ -2749,7 +2748,7 @@ def test_sinq_quantize_save_reload_round_trip(
     sidecar = json.loads((output_dir / "quantize_config.json").read_text())
     assert sidecar["gptqmodel"] == quantization["gptqmodel"]
 
-    reloaded = GPTQModel.load(str(output_dir), dtype=torch.bfloat16, device="cpu")
+    reloaded = GPTQModel.load(str(output_dir), dtypes=DtypeConfig(compute=torch.bfloat16), placement=PlacementConfig(device="cpu"))
     reloaded_modules = {
         name: module
         for name, module in reloaded.model.named_modules()
@@ -2802,7 +2801,7 @@ def test_sinq_quantize_save_reload_round_trip(
     save_file(tensors, malformed_path, metadata=metadata)
     malformed_path.replace(checkpoint_path)
     with pytest.raises(ValueError, match="sinq_scale"):
-        GPTQModel.load(str(output_dir), dtype=torch.bfloat16, device="cpu")
+        GPTQModel.load(str(output_dir), dtypes=DtypeConfig(compute=torch.bfloat16), placement=PlacementConfig(device="cpu"))
 
 
 @pytest.mark.parametrize(
@@ -3047,7 +3046,7 @@ def test_sinq_awq_identity_scale_matches_plain_affine_fit(tiling_mode):
         group_size=32,
         tiling_mode=tiling_mode,
         kurtosis_threshold=1e-9,
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
     )
 
     plain = SINQ(linear, qcfg)
@@ -3069,7 +3068,7 @@ def test_sinq_pack_preserves_row_scale_before_column_scaling(out_features):
         linear.weight.zero_()
         linear.weight[:, :2] = torch.tensor([32752.0, 2184.0])
 
-    cfg = SINQConfig(bits=4, group_size=32, kurtosis_threshold=None, offload_to_disk=False)
+    cfg = SINQConfig(bits=4, group_size=32, kurtosis_threshold=None, offload=OffloadConfig(enabled=False))
     task = SINQ(linear, cfg, awq_scale=torch.full((32,), 2.0))
     replay, scales, zeros, g_idx, *_ = task.quantize()
     with torch.no_grad():
@@ -3091,7 +3090,7 @@ def test_sinq_pack_preserves_row_scale_before_column_scaling(out_features):
 
 def test_sinq_awq_scale_rejects_invalid_values():
     linear = _make_linear(64, 32, dtype=torch.float32)
-    qcfg = SINQConfig(bits=4, group_size=32, offload_to_disk=False)
+    qcfg = SINQConfig(bits=4, group_size=32, offload=OffloadConfig(enabled=False))
 
     with pytest.raises(ValueError, match="one value per input channel"):
         SINQ(linear, qcfg, awq_scale=torch.ones(63))
@@ -3109,7 +3108,7 @@ def test_sinq_awq_scale_rejects_unrepresentable_fold(tiling_mode, codebook):
         tiling_mode=tiling_mode,
         codebook=codebook,
         kurtosis_threshold=None,
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
     )
     task = SINQ(linear, qcfg, awq_scale=torch.full((64,), 1e-40))
     with pytest.raises(ValueError, match="representable range"):
@@ -3125,7 +3124,7 @@ def test_sinq_awq_scale_rejects_folded_weight_overflow(tiling_mode):
         bits=4,
         group_size=32,
         tiling_mode=tiling_mode,
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
     )
     task = SINQ(linear, qcfg, awq_scale=torch.full((64,), 1e30))
     with pytest.raises(ValueError, match="representable range"):
@@ -3141,7 +3140,7 @@ def test_sinq_awq_scale_accepts_representable_extremes(tiling_mode):
         bits=4,
         group_size=32,
         tiling_mode=tiling_mode,
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
     )
     task = SINQ(linear, qcfg, awq_scale=torch.full((64,), 1e20))
     output = task.quantize()
@@ -3160,13 +3159,13 @@ def test_sinq_awq_folds_scale_before_the_affine_fit():
         bits=4,
         group_size=32,
         kurtosis_threshold=None,
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
     )
     reference_qcfg = SINQConfig(
         bits=4,
         group_size=32,
         kurtosis_threshold=1e-9,
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
     )
     scale = torch.linspace(0.5, 2.0, 64)
 
@@ -3206,7 +3205,7 @@ def test_sinq_awq_scale_candidates_match_awq_grid():
 def test_sinq_awq_skips_the_sinkhorn_column_estimate():
     linear = _make_linear(64, 32, dtype=torch.float32)
     qcfg = SINQConfig(
-        bits=4, group_size=32, kurtosis_threshold=None, offload_to_disk=False
+        bits=4, group_size=32, kurtosis_threshold=None, offload=OffloadConfig(enabled=False)
     )
 
     plain = SINQ(linear, qcfg)
@@ -3232,7 +3231,7 @@ def test_sinq_awq_score_keeps_finite_calibration_mse(device, search):
         linear.weight.copy_(torch.randn(32, 64, generator=generator))
     activations = torch.randn(128, 64, generator=generator).to(device)
     activations *= torch.logspace(-1, 1, 64, device=device) * 2.0**85
-    config = SINQConfig(bits=4, group_size=32, kurtosis_threshold=0.001, offload_to_disk=False)
+    config = SINQConfig(bits=4, group_size=32, kurtosis_threshold=0.001, offload=OffloadConfig(enabled=False))
     weight = linear.weight.detach()
     x_mean = activations.abs().mean(0)
     candidates = list(awq_scale_candidates(x_mean, _awq_weight_mean(weight, 32), n_grid=8))
@@ -3268,7 +3267,7 @@ def test_sinq_awq_search_keeps_plain_sinq_when_no_candidate_wins(monkeypatch):
     linear = _make_linear(64, 32, dtype=torch.float32)
     activations = torch.randn(128, 64)
     qcfg = SINQConfig(
-        bits=4, group_size=32, kurtosis_threshold=None, offload_to_disk=False
+        bits=4, group_size=32, kurtosis_threshold=None, offload=OffloadConfig(enabled=False)
     )
     # One enormous column destroys the group it belongs to, so the only
     # candidate cannot beat the calibration-free path.
@@ -3300,7 +3299,7 @@ def test_sinq_awq_uniform_search_skips_fp16_unrepresentable_scale():
         codebook="uniform",
         awq=True,
         kurtosis_threshold=None,
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
     )
 
     scale, _loss = compute_sinq_awq_scale(
@@ -3352,7 +3351,7 @@ def test_sinq_awq_uniform_search_falls_back_when_candidate_scale_overflows(
         codebook="uniform",
         awq=True,
         kurtosis_threshold=None,
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
     )
     weight = linear.weight.detach().float()
     bad_scale = list(
@@ -3399,7 +3398,7 @@ def test_sinq_awq_search_reduces_reconstruction_error():
         bits=4,
         group_size=32,
         kurtosis_threshold=None,
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
     )
     plain = SINQ(linear, qcfg)
     plain_replay = plain.quantize()[0]
@@ -3433,7 +3432,7 @@ def test_asinq_nf4_candidates_are_scored_as_packed(device):
     source = linear.weight.detach()
     config = SINQConfig(
         bits=4, group_size=32, codebook="nf4", awq=True,
-        kurtosis_threshold=None, offload_to_disk=False,
+        kurtosis_threshold=None, offload=OffloadConfig(enabled=False),
     )
     reference = activations.cpu().double() @ source.cpu().T.double()
     candidates = [None, *awq_scale_candidates(
@@ -3480,7 +3479,7 @@ def test_sinq_awq_search_folds_2d_scale_per_output_row_tile(out_features):
         group_size=32,
         tiling_mode="2d",
         kurtosis_threshold=None,
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
     )
 
     def fold(replay, column_scale):
@@ -3606,7 +3605,7 @@ def test_sinq_awq_two_stage_matches_full_grid(monkeypatch):
     torch.manual_seed(0)
     linear = nn.Linear(256, 256, bias=False)
     activations = torch.randn(64, 256)
-    qcfg = SINQConfig(bits=4, group_size=128, offload_to_disk=False)
+    qcfg = SINQConfig(bits=4, group_size=128, offload=OffloadConfig(enabled=False))
 
     mode = {"name": "full"}
     counts = {"full": 0, "two-stage": 0}
@@ -3653,7 +3652,7 @@ def test_sinq_awq_search_scalar_reads_do_not_scale_with_grid(device, search):
     linear = nn.Linear(64, 32, bias=False, device=device, dtype=torch.float32)
     activations = torch.randn(32, 64, device=device)
     qcfg = SINQConfig(
-        bits=4, group_size=32, kurtosis_threshold=None, offload_to_disk=False
+        bits=4, group_size=32, kurtosis_threshold=None, offload=OffloadConfig(enabled=False)
     )
 
     def scalar_reads(grid):
@@ -3700,7 +3699,7 @@ def test_sinq_awq_search_rejects_unrepresentable_candidate(monkeypatch):
         linear.weight.fill_(1e20)
     activations = torch.ones(8, 64)
     qcfg = SINQConfig(
-        bits=4, group_size=32, kurtosis_threshold=None, offload_to_disk=False
+        bits=4, group_size=32, kurtosis_threshold=None, offload=OffloadConfig(enabled=False)
     )
     bad = torch.full((64,), 1e30)
     monkeypatch.setattr(
@@ -3724,7 +3723,7 @@ def test_sinq_awq_two_stage_keeps_structured_gain():
         bits=4,
         group_size=32,
         kurtosis_threshold=None,
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
     )
 
     plain = SINQ(linear, qcfg)
@@ -3761,7 +3760,7 @@ def test_sinq_awq_two_stage_falls_back_to_full_grid(tiling_mode, codebook, bits)
         tiling_mode=tiling_mode,
         codebook=codebook,
         kurtosis_threshold=None,
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
     )
 
     full_scale, full_error = compute_sinq_awq_scale(
@@ -3901,7 +3900,7 @@ def test_sinq_awq_capture_chunks_bound_resident_inputs(monkeypatch):
         awq_grid=2,
         awq_search="full",
         kurtosis_threshold=None,
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
     )
 
     # 8 captured rows times 8 input channels times FP32 bytes: 256 per target.
@@ -3978,7 +3977,7 @@ def test_sinq_awq_capture_executes_requested_native_lm_head():
     row = {"input_ids": torch.arange(32).unsqueeze(0)}
     with torch.inference_mode():
         native = model.get_decoder()(**row).last_hidden_state
-    qcfg = SINQConfig(bits=4, group_size=32, awq=True, lm_head=True, offload_to_disk=False)
+    qcfg = SINQConfig(bits=4, group_size=32, awq=True, lm_head=True, offload=OffloadConfig(enabled=False))
     expected, _ = compute_sinq_awq_scale(model.lm_head, native, qcfg, grid=4)
     assert expected is not None
     result = compute_sinq_awq_scales(
@@ -3988,8 +3987,8 @@ def test_sinq_awq_capture_executes_requested_native_lm_head():
     torch.testing.assert_close(result.scales["lm_head"], expected, rtol=0, atol=0)
 
     for disabled in (
-        SINQConfig(bits=4, group_size=32, awq=True, lm_head=False, offload_to_disk=False),
-        SINQConfig(bits=4, group_size=32, awq=True, lm_head=True, offload_to_disk=False,
+        SINQConfig(bits=4, group_size=32, awq=True, lm_head=False, offload=OffloadConfig(enabled=False)),
+        SINQConfig(bits=4, group_size=32, awq=True, lm_head=True, offload=OffloadConfig(enabled=False),
                    dynamic={"-:lm_head": {}}),
     ):
         captures = []
@@ -4014,7 +4013,7 @@ def test_sinq_awq_target_linears_excludes_resolved_output_head():
         def get_output_embeddings(self):
             return self.output_projection
 
-    qcfg = SINQConfig(bits=4, group_size=32, awq=True, offload_to_disk=False)
+    qcfg = SINQConfig(bits=4, group_size=32, awq=True, offload=OffloadConfig(enabled=False))
     model = Model()
 
     assert "output_projection" in _target_linears(model, lm_head=True, qcfg=qcfg)
@@ -4111,8 +4110,8 @@ def test_sinq_awq_wrapper_uses_definition_output_head_name(lm_head):
         awq=True,
         awq_samples=1,
         awq_grid=2,
-        offload_to_disk=False,
-        device="cpu",
+        offload=OffloadConfig(enabled=False),
+        placement=PlacementConfig(device="cpu"),
         lm_head=lm_head,
     )
     wrapper = _TinyHeadQModel(
@@ -4211,7 +4210,7 @@ def test_sinq_awq_layout_mismatch_is_skipped(device, widths):
             return self.valid(hidden), self.proj(hidden if width == 8 else hidden[..., :width])
 
     qcfg = SINQConfig(
-        bits=4, group_size=8, awq=True, offload_to_disk=False,
+        bits=4, group_size=8, awq=True, offload=OffloadConfig(enabled=False),
     )
     ids = torch.tensor([[1, 2, 3, 4]])
     result = compute_sinq_awq_scales(
@@ -4243,7 +4242,7 @@ def test_sinq_awq_numerical_failure_propagates():
 
     qcfg = SINQConfig(
         bits=4, group_size=8, awq=True, awq_samples=1, awq_grid=4,
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
     )
     with pytest.raises(ValueError, match="SINQ fit produced non-finite values"):
         compute_sinq_awq_scales(
@@ -4264,7 +4263,7 @@ def test_sinq_awq_nonfinite_score_propagates(device, bad_value):
 
     model = _TinyCaptureModel().to(device)
     ids = torch.tensor([[1, 2, 3, 4]])
-    qcfg = SINQConfig(bits=4, group_size=8, awq=True, awq_topk=2, offload_to_disk=False)
+    qcfg = SINQConfig(bits=4, group_size=8, awq=True, awq_topk=2, offload=OffloadConfig(enabled=False))
     options = {"device": torch.device(device), "max_samples": 1, "grid": 4}
     clean = compute_sinq_awq_scales(model, [{"input_ids": ids}], qcfg, **options)
     assert set(clean.scales) | set(clean.plain) == {"first", "second"}
@@ -4281,7 +4280,7 @@ def test_sinq_awq_search_rejects_when_no_candidate_can_be_stored():
     with torch.no_grad():
         linear.weight.fill_(1e10)
         linear.weight[:, ::2].neg_()
-    qcfg = SINQConfig(bits=4, group_size=8, kurtosis_threshold=None, offload_to_disk=False)
+    qcfg = SINQConfig(bits=4, group_size=8, kurtosis_threshold=None, offload=OffloadConfig(enabled=False))
 
     with pytest.raises(ValueError, match="no candidate with finite positive FP16 row scales"):
         compute_sinq_awq_scale(linear, torch.ones(4, 8), qcfg, grid=4)
@@ -4292,7 +4291,7 @@ def test_sinq_awq_width_mismatch_raises_layout_error():
 
     linear = nn.Linear(8, 8, bias=False)
     activations = torch.zeros(4, 7)
-    qcfg = SINQConfig(bits=4, group_size=8, offload_to_disk=False)
+    qcfg = SINQConfig(bits=4, group_size=8, offload=OffloadConfig(enabled=False))
 
     with pytest.raises(SinqAwqLayoutError, match="activation width 7"):
         compute_sinq_awq_scale(linear, activations, qcfg, grid=4)
@@ -4313,7 +4312,7 @@ def test_sinq_awq_targets_include_conv1d():
     targets = _target_linears(
         ConvModel(),
         lm_head=False,
-        qcfg=SINQConfig(bits=4, group_size=8, awq=True, offload_to_disk=False),
+        qcfg=SINQConfig(bits=4, group_size=8, awq=True, offload=OffloadConfig(enabled=False)),
     )
 
     assert set(targets) == {"proj", "head"}
@@ -4340,7 +4339,7 @@ def test_sinq_awq_conv1d_search_matches_transposed_linear():
         bits=4,
         group_size=32,
         kurtosis_threshold=None,
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
     )
 
     conv_scale, conv_loss = compute_sinq_awq_scale(conv, activations, qcfg, grid=8)
@@ -4360,6 +4359,90 @@ def test_sinq_awq_conv1d_search_matches_transposed_linear():
     reference = activations @ conv.weight
     mse = (activations @ effective.t() - reference).square().mean().item()
     assert mse == pytest.approx(conv_loss, rel=1e-5, abs=1e-8)
+
+
+def test_sinq_awq_owned_and_structural_conv1d_targets_and_scale():
+    from gptqmodel_torch.conv1d import Conv1D as OwnedConv1D
+
+    class Conv1D(nn.Module):
+        def __init__(self, nf, nx):
+            super().__init__()
+            self.nf = nf
+            self.nx = nx
+            self.weight = nn.Parameter(torch.empty(nx, nf))
+            self.bias = nn.Parameter(torch.zeros(nf))
+
+        def forward(self, x):
+            return x @ self.weight + self.bias
+
+    class ConvModel(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.owned = OwnedConv1D(16, 8)
+            self.external = Conv1D(12, 8)
+            self.head = nn.Linear(12, 4, bias=False)
+            self.bad_conv = nn.Conv1d(8, 12, kernel_size=1)
+
+            class WrongNfConv1D(nn.Module):
+                def __init__(self):
+                    super().__init__()
+                    self.nf = 4
+                    self.weight = nn.Parameter(torch.randn(8, 12))
+
+            self.bad_named = WrongNfConv1D()
+
+    targets = _target_linears(
+        ConvModel(),
+        lm_head=False,
+        qcfg=SINQConfig(bits=4, group_size=8, awq=True, offload=OffloadConfig(enabled=False)),
+    )
+    assert set(targets) == {"owned", "external", "head"}
+    assert isinstance(targets["owned"], OwnedConv1D)
+    assert isinstance(targets["external"], Conv1D)
+    assert isinstance(targets["head"], nn.Linear)
+
+    torch.manual_seed(0)
+    linear = nn.Linear(64, 32, bias=False, dtype=torch.float32)
+    with torch.no_grad():
+        linear.weight.copy_(torch.randn(32, 64) * 0.05)
+        linear.weight[:, :8] *= 8.0
+    activations = torch.randn(512, 64)
+    activations[:, :8] *= 25.0
+    qcfg = SINQConfig(
+        bits=4,
+        group_size=32,
+        kurtosis_threshold=None,
+        offload=OffloadConfig(enabled=False),
+    )
+    linear_scale, linear_loss = compute_sinq_awq_scale(
+        linear, activations, qcfg, grid=8
+    )
+
+    for conv in (OwnedConv1D(32, 64), Conv1D(32, 64)):
+        with torch.no_grad():
+            conv.weight.copy_(linear.weight.t())
+            conv.bias.zero_()
+        conv_scale, conv_loss = compute_sinq_awq_scale(
+            conv, activations, qcfg, grid=8
+        )
+        assert conv_scale is not None
+        torch.testing.assert_close(conv_scale, linear_scale, rtol=0, atol=0)
+        assert conv_loss == pytest.approx(linear_loss, rel=1e-6, abs=1e-8)
+
+        task = SINQ(conv, qcfg, awq_scale=conv_scale)
+        replay = task.quantize()[0]
+        effective = replay.t() * task.sinq_scale
+        reference = activations @ conv.weight
+        mse = (activations @ effective.t() - reference).square().mean().item()
+        assert mse == pytest.approx(conv_loss, rel=1e-5, abs=1e-8)
+
+    with pytest.raises(TypeError, match="nn.Linear or transformers.Conv1D"):
+        compute_sinq_awq_scale(
+            torch.nn.Conv1d(64, 32, kernel_size=1, bias=False),
+            activations,
+            qcfg,
+            grid=8,
+        )
 
 
 def test_sinq_awq_warns_when_no_target_layers():
@@ -4386,7 +4469,7 @@ def test_sinq_awq_warns_when_no_target_layers():
             awq=True,
             awq_samples=1,
             awq_grid=2,
-            offload_to_disk=False,
+            offload=OffloadConfig(enabled=False),
         ),
         device=torch.device("cpu"),
         max_samples=1,
@@ -4401,8 +4484,10 @@ def test_sinq_awq_warns_when_no_target_layers():
 
 
 @pytest.mark.slow
-def test_sinq_awq_conv1d_tiny_model_calibrates_and_quantizes(tmp_path):
+@pytest.mark.parametrize("external", [False, True], ids=["owned", "external"])
+def test_sinq_awq_conv1d_tiny_model_calibrates_and_quantizes(tmp_path, external):
     from transformers import GPT2Config, GPT2LMHeadModel
+    from transformers.pytorch_utils import Conv1D as ExternalConv1D
 
     from gptqmodel.models.ports.runtime import Conv1D
     from tests.tiny_tokenizer import write_tiny_tokenizer
@@ -4418,7 +4503,8 @@ def test_sinq_awq_conv1d_tiny_model_calibrates_and_quantizes(tmp_path):
         eos_token_id=2,
         pad_token_id=0,
     )
-    GPT2LMHeadModel(config).save_pretrained(tmp_path)
+    source = GPT2LMHeadModel(config)
+    source.save_pretrained(tmp_path)
     write_tiny_tokenizer(tmp_path, vocab_size=64)
 
     qcfg = SINQConfig(
@@ -4427,21 +4513,25 @@ def test_sinq_awq_conv1d_tiny_model_calibrates_and_quantizes(tmp_path):
         awq=True,
         awq_samples=1,
         awq_grid=2,
-        offload_to_disk=False,
-        device="cpu",
+        offload=OffloadConfig(enabled=False),
+        placement=PlacementConfig(device="cpu"),
     )
-    model = GPTQModel.load(str(tmp_path), quant=qcfg, dtype=torch.float32)
+    model = GPTQModel.load(str(tmp_path), quant=qcfg, dtypes=DtypeConfig(compute=torch.float32))
+    name = "transformer.h.0.self_attn.fused_qkv"
+    if external:
+        model.model.set_submodule(name, source.transformer.h[0].attn.c_attn)
     dense_targets = {
         name: module
         for name, module in model.model.named_modules()
-        if isinstance(module, (nn.Linear, Conv1D)) and name != "lm_head"
+        if isinstance(module, (nn.Linear, Conv1D, ExternalConv1D)) and name != "lm_head"
     }
     conv_names = {
         name
         for name, module in dense_targets.items()
-        if isinstance(module, Conv1D)
+        if isinstance(module, (Conv1D, ExternalConv1D))
     }
     assert len(conv_names) == 4
+    conv_shapes = {name: dense_targets[name].weight.shape for name in conv_names}
 
     text = "the quick brown fox jumps over the lazy dog " * 4
     model.quantize(CalibrationConfig(dataset=[text], batch_size=1, min_length=0))
@@ -4454,8 +4544,10 @@ def test_sinq_awq_conv1d_tiny_model_calibrates_and_quantizes(tmp_path):
     )
     assert conv_names <= set(stats.scales) | set(stats.plain)
     assert stats.scales
-    for name in stats.scales:
-        assert isinstance(model.model.get_submodule(name), SinqLinear)
+    for target, shape in conv_shapes.items():
+        packed = model.model.get_submodule(target)
+        assert isinstance(packed, SinqLinear), target
+        assert (packed.in_features, packed.out_features) == shape
 
 
 def test_sinq_awq_config_round_trip_and_validation():
@@ -4467,7 +4559,7 @@ def test_sinq_awq_config_round_trip_and_validation():
         awq_grid=12,
         awq_search="full",
         awq_topk=3,
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
     )
     payload = config.to_dict()
 
@@ -4508,9 +4600,9 @@ def test_sinq_awq_forces_a_materialized_model_load():
     "the model is still on the meta device".
     """
 
-    assert SINQConfig(bits=4, group_size=64, awq=True).offload_to_disk is False
+    assert SINQConfig(bits=4, group_size=64, awq=True).offload.enabled is False
     # Plain SINQ keeps the streaming default.
-    assert SINQConfig(bits=4, group_size=64).offload_to_disk is True
+    assert SINQConfig(bits=4, group_size=64).offload.enabled is True
 
 
 @pytest.mark.slow
@@ -4540,10 +4632,10 @@ def test_sinq_awq_tiny_model_requires_and_uses_calibration(tmp_path):
         awq=True,
         awq_samples=1,
         awq_grid=2,
-        offload_to_disk=False,
-        device="cpu",
+        offload=OffloadConfig(enabled=False),
+        placement=PlacementConfig(device="cpu"),
     )
-    model = GPTQModel.load(str(tmp_path), quant=qcfg, dtype=torch.float32)
+    model = GPTQModel.load(str(tmp_path), quant=qcfg, dtypes=DtypeConfig(compute=torch.float32))
     with pytest.raises(ValueError, match="requires CalibrationConfig.dataset"):
         model.quantize()
 
@@ -4580,7 +4672,7 @@ def test_sinq_awq_search_keeps_scale_selection_under_autocast(device):
     linear = linear.to(device)
     rows = torch.randn(64, 64, generator=gen).to(device)
     rows[:, :8].mul_(7)
-    config = SINQConfig(bits=4, group_size=32, kurtosis_threshold=None, offload_to_disk=False)
+    config = SINQConfig(bits=4, group_size=32, kurtosis_threshold=None, offload=OffloadConfig(enabled=False))
     ordinary, loss = compute_sinq_awq_scale(linear, rows, config, grid=8)
     with torch.autocast(device, dtype=torch.bfloat16):
         selected, cast_loss = compute_sinq_awq_scale(linear, rows, config, grid=8)
@@ -4610,8 +4702,8 @@ def test_sinq_awq_calibrates_the_dynamic_weight_grid():
     rows = embed(ids).detach().reshape(-1, 32).double()
     weight = proj.weight.detach().double()
     config = SINQConfig(bits=4, group_size=16, awq=True, awq_search="full",
-                        offload_to_disk=False, dynamic={"+:1": {"bits": 2, "group_size": 8}})
-    actual_grid = SINQConfig(bits=2, group_size=8, awq=True, awq_search="full", offload_to_disk=False)
+                        offload=OffloadConfig(enabled=False), dynamic={"+:1": {"bits": 2, "group_size": 8}})
+    actual_grid = SINQConfig(bits=2, group_size=8, awq=True, awq_search="full", offload=OffloadConfig(enabled=False))
     result = compute_sinq_awq_scales(model, [{"input": ids}], config,
                                      device=torch.device("cpu"), max_samples=1, grid=8)
     expected_scale, _ = compute_sinq_awq_scale(proj, rows.float(), actual_grid, grid=8, search="full")

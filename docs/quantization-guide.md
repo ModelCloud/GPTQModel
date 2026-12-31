@@ -36,6 +36,7 @@ unquantized modules add storage beyond the nominal weight bit width.
 | [OWQ](owq.md) | 3- or 4-bit asymmetric row-grid codes plus high-precision weak columns | FP16/BF16/FP32; portable Torch decode with FP32 accumulation and one output cast | Required; selects weak columns from the calibration Hessian |
 | [RPTQ](rptq.md) | 2, 3, 4, or 8-bit per-cluster asymmetric affine codes | FP16/BF16, or dynamic/static 3/4/8-bit per-cluster activation fake-quantization; portable Torch decode | Required for GPTQ clusters; RTN fallback without samples |
 | [SqueezeLLM](squeezellm.md) | 3- or 4-bit per-row codebooks with sparse FP32 residuals | FP16/BF16; portable Torch decode with FP32 accumulation | Required; includes a per-sample squared-gradient Fisher pass |
+| [SliM-LLM](slim-llm.md) | 2–4-bit base width; per-group `N-1`/`N`/`N+1` assignment with FP16 per-row scales and zeros | FP16/BF16; portable Torch decode with FP32 accumulation | Required; Hessian salience, SBA, SQC, and GPTQ-style feedback |
 | Paro | INT4 with learned rotations | FP16/BF16 | Required; includes optimization |
 | QQQ | Symmetric INT4, group size 128 or -1 | Dynamic INT8 activation quantization inside the linear operation; FP16/BF16 inputs and outputs | Required |
 | GGUF | Format-specific blocks, e.g. Q4_0 or Q4_K_M | Native kernels consume floating-point activations | Not required |
@@ -46,6 +47,8 @@ unquantized modules add storage beyond the nominal weight bit width.
 | VPTQ | Vector-codebook indices plus codebooks | Floating-point model activations; effective bits per weight depend on vector and codebook sizes | Required |
 | [AQLM](aqlm.md) | Shared additive codebooks with 1, 2, or 3 nominal bits per weight; stored payload depends on the recipe and layer size | Floating-point activations; portable Torch decode | Required |
 | GPTVQ | 2D vector indices plus per-group codebooks | Floating-point model activations; 2.140625 stored bits per weight for the default layout | Required |
+| AAAC | Two shared 4-bit codebooks selected per activation-weighted group with per-group positive scales | FP16 or E4M3FN group scales, BF16 codebooks; about 4.5 stored bits per weight for 16-wide groups | Required |
+| [SpQR](spqr.md) | 3-bit two-level affine codes plus FP16 sparse outliers | FP16/BF16; portable Torch decode with FP32 accumulation | Required |
 | MACaQ | OCP MXFP4 (E2M1) with one E8M0 scale per 32 values | Native MXFP4 W4A4 (`tl.dot_scaled`) on CUDA; bf16 W4A16 on the portable Torch path | Required |
 | Experimental GPTQ W4A | Packed GPTQ INT4 | Explicit FP8 or NVFP4 activation policy for selected Llama decoder operations | Required for fresh quantization |
 
@@ -89,6 +92,7 @@ checkpoint. To use another recipe, replace the `qcfg` and `backend` assignments
 with one of the blocks in the next section; keep the rest of the workflow.
 
 ```python
+from gptqmodel import PlacementConfig
 import gc
 
 import torch
@@ -114,7 +118,7 @@ if qcfg.requires_calibration_dataset():
     )
     texts = [row["text"] for row in dataset.take(256)]
 
-job = Quantize(qcfg, model=model_id, data=texts, device="cuda:0",
+job = Quantize(qcfg, model=model_id, data=texts, placement=PlacementConfig(device="cuda:0"),
                dtypes=DtypeConfig(compute=torch.float16))
 artifact = job.Run(backend=backend).save(quant_path)
 
@@ -122,7 +126,7 @@ artifact = job.Run(backend=backend).save(quant_path)
 gc.collect()
 torch.cuda.empty_cache()
 
-loaded = artifact.load(device="cuda:0", dtypes=DtypeConfig(compute=load_dtype), backend=backend)
+loaded = artifact.load(placement=PlacementConfig(device="cuda:0"), dtypes=DtypeConfig(compute=load_dtype), backend=backend)
 tokens = loaded.generate(
     "The capital of France is", max_new_tokens=16, do_sample=False,
 )[0]
@@ -132,18 +136,47 @@ print(loaded.tokenizer.decode(tokens, skip_special_tokens=True))
 Give each recipe a different `quant_path`. After validating the saved model,
 try `backend=BACKEND.AUTO` when reloading to select a faster installed kernel.
 
-`model.save(..., shard=ShardConfig(layout="per_layer"))` writes one sub-directory per decoder layer
+### Checkpoint publication
+
+Import `SaveConfig` and `ShardConfig` from `gptqmodel`. Pass a single
+`config=SaveConfig(...)` to `model.save(dst, ...)` or `run.save(dst, ...)`.
+The same policy applies to native models. Omit it for default sharding.
+
+| Option | Previous behavior | Current behavior |
+| --- | --- | --- |
+| `meta`, `shard` | Separate save keywords | Fields on `SaveConfig`. Replacement exports keep the source layout and reject explicit sharding. |
+| `quantizer` | Ignored on dense models | Requires a writer supporting quantizer metadata and a `name:version` string. |
+| `eora_dst` | Ignored on dense models | Exports generated EoRA weights to a directory. An inference adapter cannot supply these weights. |
+
+Set `QuantizeConfig.adapter` to a `Lora` before training. By default the
+writer exports generated weights to the training adapter's path. Set
+`SaveConfig(eora_dst=...)` to choose a different destination for each export.
+For inference, supply a typed adapter or `RemoteAdapter` to `GPTQModel.load`.
+
+```mermaid
+flowchart TD
+    A["BaseQModel.save"] --> B{"SaveConfig.resolve"}
+    B -- "Invalid options" --> X["Raise before writing"]
+    B -- "Dense" --> D["Native checkpoint_io.save"]
+    B -- "Quantized" --> Q{"Replacement only?"}
+    Q -- "Yes" --> R["_save_module_replacements"]
+    Q -- "No" --> E{"Adapter destination without generated weights?"}
+    E -- "Yes" --> X
+    E -- "No" --> W["_save_quantized"]
+```
+
+`model.save(..., config=SaveConfig(shard=ShardConfig(layout="per_layer")))` writes one sub-directory per decoder layer
 (`model.layers.0/layer.safetensors`, ...) plus `model.safetensors.index.json`
 and root files for non-layer leaf modules such as the embedding, final norm
 and `lm_head`, with `max_shard_size` applied inside each layer directory.
 GPT-QModel loads this layout. SGLang currently has a loading bug with it, so
-load such a checkpoint with GPT-QModel or re-save it with `shard=None` for
+load such a checkpoint with GPT-QModel or re-save it with `config=SaveConfig(shard=None)` for
 SGLang deployments. The same directory layout is produced by `reshard()` with
 a per-layer `ShardLayout`.
 
 ```mermaid
 flowchart TD
-    A["model.save(shard=...)"] --> B["ShardConfig.layout"]
+    A["model.save(config=SaveConfig(...))"] --> B["ShardConfig.layout"]
     B -- "flat or single" --> C["streaming_state_dict_to_shards"]
     B -- "per-layer layouts" --> W["log.warning: SGLang cannot load this layout"]
     B -- "other" --> X["ValueError: unsupported layout"]
@@ -329,6 +362,21 @@ inference kernels, so measure held-out quality and extra calibration time.
 A module can retain its original codes. Check [compatible formats and
 settings](drq.md#supported-scope) before adding other options. DRQ requires
 calibration and cannot be combined with GSQ or activation ordering.
+
+### Preprocess outliers with OSAQ
+
+OSAQ is an opt-in preprocessing stage for calibrated GPTQ or AWQ. It adds a
+low-curvature correction to a working copy of each linear weight before the
+selected solver chooses codes, then keeps the existing checkpoint format and
+kernels. Enable it with
+`GPTQConfig(bits=4, group_size=128, desc_act=False, act_group_aware=False, osaq=True)`
+or `AWQConfig(bits=4, group_size=128, osaq=True)`. The GPTQ path also accepts
+`OSAQConfig(solver="rtn")` for a Hessian-free grid fit after the correction.
+
+OSAQ requires calibration activations and cannot be combined with other solver
+refinements, GSQ, MoEQuant calibration, mock quantization, W4A activation
+streams, or activation ordering. See [OSAQ](osaq.md) for the objective,
+compatibility rules and stored-byte behavior.
 
 ### RTN W4A16 without calibration
 
@@ -570,6 +618,31 @@ native AQLM checkpoints are not claimed to load directly in plain Transformers.
 No dense export is provided: `model_dequant` treats AQLM as undecodable. See
 the [AQLM guide](aqlm.md) for the full layout, solver, and compatibility
 contract.
+
+### SpQR two-level affine
+
+```python
+from gptqmodel import BACKEND
+from gptqmodel.quantization import SpQRConfig
+
+qcfg = SpQRConfig(
+    bits=3,
+    group_size=16,
+    row_group_size=16,
+    outlier_relative_threshold=0.2,
+    simplified_outliers=False,
+)
+backend = BACKEND.SPQR_TORCH
+```
+
+SpQR stores 3-bit first-level affine codes in fixed 16×16 tiles, quantizes the
+tile scale and zero grids with a second 3-bit level plus FP16 parameters, and
+keeps sparse outliers as absolute FP16 weights. `outlier_relative_threshold`
+must be non-negative or `inf` (which disables sparse outliers). `desc_act` and
+`sym` must be false, and dynamic overrides may only set `bits=3`. Load
+`spqr-v1` checkpoints with
+`GPTQModel.load`; Transformers, vLLM and SGLang do not read the layout. See
+[SpQR](spqr.md).
 
 ### MACaQ MXFP4 W4A4
 

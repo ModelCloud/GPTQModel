@@ -24,25 +24,31 @@ GPT-QModel's normal writer publishes canonical tensor names and keeps a
 save-specific identifier in both the config and the safetensors headers.
 While Optimum's Transformers bridge still owns its released module names,
 the package-owned GPTQ format hook reads the matching canonical payloads
-into its existing buffers before the qzero conversion. It compares the
-selected publication identifier before restoring any tensor and keeps
-ordinary released-name checkpoints on their normal load path.
+into its existing buffers before the qzero conversion. When a publication
+identifier is present, the hook requires the config and every shard to agree.
+If neither side has an identifier, the hook can still restore canonical keys
+when the quantizer metadata names GPT-QModel as a producer. Without an
+identifier, the bridge cannot verify that the config and weights came from
+the same save.
 
 | Selected artifact | Previous behavior | Current behavior |
 | --- | --- | --- |
-| Canonical GPTQ export and released Transformers model | Alias tensors stay unused and logits can be invalid | Restore aliased payloads before kernel initialization |
-| Released names that already match | Load existing weights | Load existing weights |
-| Canonical artifact without matching export metadata | Load can return uninitialized packed slots | Raise an actionable checkpoint error |
+| Matching identifiers | Restore canonical aliases | Unchanged |
+| No identifiers and canonical aliases | Reject the checkpoint | Restore canonical aliases |
+| No identifiers and only released names | Keep loaded weights | Unchanged |
+| Shard-only identifier | Reject only if aliases need restoration | Reject before alias lookup |
+| Config identifier missing from or different in any shard | Reject the checkpoint | Unchanged |
 
 ```mermaid
 flowchart TD
     H["Optimum calls hf_convert_gptq_v1_to_v2_format"] --> R["_restore_hf_bridge_canonical_weights"]
-    R --> I{"Matching config and shard publication identifier?"}
-    I -->|Canonical artifact requires confirmation| E["Raise and direct the caller to GPTQModel.load"]
-    I -->|Matching publication| M["Resolve canonical tensor names to existing Transformers slots"]
-    I -->|Released checkpoint and no aliases| C["Continue with existing weights"]
-    M --> C["Copy exact payloads before qzero conversion"]
-    C --> P["Continue standard Transformers kernel post-initialization"]
+    R --> I{"For a GPT-QModel export, do identifiers match or are all absent?"}
+    I -->|No| E["Raise and direct the caller to GPTQModel.load"]
+    I -->|Yes| M{"Canonical aliases to restore?"}
+    M -->|No| P["Continue normal loading"]
+    M -->|Yes| C["Validate slots and copy payloads before qzero conversion"]
+    C --> P
+    style E fill:#fee,stroke:#900,color:#600
 ```
 
 ## 1. Producer-declared module filters
@@ -116,6 +122,27 @@ flowchart TD
     A --> R["Choose the applicable ordered rule"]
     R --> Q["Install modules using canonical dynamic rules"]
     Q --> S["Preserve canonical rules on re-save"]
+```
+
+When quantizing a dense safetensors checkpoint, `quantize()` also checks
+released names from the selected weights. For example, `-:.*k_proj$` can
+exclude a projection registered as `self_attn.k`. Rule order applies across
+both spellings. If a released-name rule wins, quantization adds its exact
+runtime match to the model's effective configuration for packing and saving.
+
+| Input to `quantize()` | Previous behavior | Current behavior |
+| --- | --- | --- |
+| Rule matches a released name in the selected checkpoint | Use the runtime spelling alone | Use the earliest rule that matches either spelling |
+| No released alias matches | Use the runtime spelling | Use the runtime spelling |
+
+```mermaid
+flowchart TD
+    Q["BaseQModel.quantize"] --> D["_canonicalize_checkpoint_dynamic"]
+    D --> K["Read keys of the selected safetensors file or index"]
+    K --> A{"Does a released-name rule win for a live owner?"}
+    A -->|Yes| R["Add exact runtime rule to the model's config copy"]
+    A -->|No| P["Apply dynamic rules during quantization"]
+    R --> P
 ```
 
 ### Qwen2-VL and Qwen2.5-VL source-layout exports

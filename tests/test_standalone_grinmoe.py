@@ -8,7 +8,7 @@ import json
 import pytest
 import torch
 
-from gptqmodel import ShardConfig
+from gptqmodel import SaveConfig, ShardConfig
 from tests.test_standalone_llama import convert_sharded
 from tests.test_standalone_mixtral import check_packed_moe
 
@@ -40,7 +40,7 @@ def grin_moe_checkpoint(request, tmp_path_factory):
         for name, parameter in oracle.named_parameters():
             if name.endswith(".bias"):
                 parameter.uniform_(-0.02, 0.02)
-    oracle.save(dst=source, shard=ShardConfig(layout="flat", max_shard_size="40KB"))
+    oracle.save(dst=source, config=SaveConfig(shard=ShardConfig(layout="flat", max_shard_size="40KB")))
     config_path = source / "config.json"
     metadata = json.loads(config_path.read_text())
     metadata["architectures"] = ["GRIN-MoE"]

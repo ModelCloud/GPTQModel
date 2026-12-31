@@ -6,12 +6,13 @@
 import pytest
 import torch
 
-from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, QuantizeConfig
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, OffloadConfig, QuantizeConfig
 from gptqmodel.models.base import _LAYER_TYPE_REPLAY_KWARGS_KEY
 from gptqmodel.models.definitions.gemma3 import Gemma3QModel
 from gptqmodel.models.ports.native.gemma3.configuration_gemma3 import Gemma3TextConfig
 from gptqmodel.models.ports.runtime import ALL_ATTN_FUNCTIONS, BatchFeature
 from gptqmodel.nn_modules.qlinear import BaseQuantLinear
+from gptqmodel.utils.load_policy import PlacementConfig
 from gptqmodel_torch.attention import softcapped_eager_attn
 from tests.tiny_tokenizer import write_tiny_tokenizer
 
@@ -79,9 +80,9 @@ def _load_gemma4_for_replay(tmp_path, unified, implementation, layer_types=None)
     qmodel = GPTQModel.load(
         str(source),
         quant=QuantizeConfig(
-            bits=4, group_size=16, desc_act=False, device="cpu", offload_to_disk=False,
+            bits=4, group_size=16, desc_act=False, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=False),
         ),
-        dtype=torch.float32,
+        dtypes=DtypeConfig(compute=torch.float32),
     )
     qmodel.model.set_attn_implementation(implementation)
     return qmodel

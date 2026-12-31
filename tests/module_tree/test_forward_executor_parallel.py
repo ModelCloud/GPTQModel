@@ -22,6 +22,7 @@ from module_tree.looper_doubles import ProcessorDouble
 from gptqmodel.looper.forward_executor import ForwardExecutor
 from gptqmodel.nn_modules.hooked_linear import StopForward
 from gptqmodel.quantization.config import CalibrationConfig
+from gptqmodel.utils.load_policy import PlacementConfig
 
 
 class _ImmediateFuture:
@@ -46,8 +47,7 @@ class _StubLooper:
     def __init__(self, num_batches: int) -> None:
         self.gptq_model = SimpleNamespace(
             quantize_config=SimpleNamespace(
-                compute_device_filter=None,
-                calibration_data_device=None,
+                placement=PlacementConfig(compute_device_filter=None),
             ),
             write_shared_kv_cache=False,
         )

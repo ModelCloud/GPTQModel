@@ -185,6 +185,7 @@ def quantease_solve(
     *,
     rounds: int,
     relax_projection: bool,
+    fixed_point_stop: bool = False,
     dead_columns: Optional[torch.Tensor] = None,
 ) -> torch.Tensor:
     """Run the cyclic coordinate-descent sweep and return the decoded weights.
@@ -193,7 +194,9 @@ def quantease_solve(
     ``X^T X``. All columns must be covered by exactly one grid. The sweep
     maintains ``(B - W) H`` with a rank-one update after each column change, so it
     performs one matrix-vector-sized outer product per column rather than
-    recomputing the full product.
+    recomputing the full product. When ``fixed_point_stop`` is true and
+    ``relax_projection`` is false, each row chunk can stop after a complete
+    sweep leaves every coordinate unchanged and the residual product finite.
     """
 
     if rounds < 1:
@@ -247,6 +250,9 @@ def quantease_solve(
     # per-row arithmetic exactly.
     result = torch.empty((rows, columns), dtype=work_dtype, device=device)
     chunk_rows = _row_chunk_size(rows, columns, _SOLVER_CHUNK_ELEMENTS)
+    stop_at_fixed_point = (
+        bool(fixed_point_stop) and not relax_projection and rounds > 1
+    )
     for row_start in range(0, rows, chunk_rows):
         row_end = min(rows, row_start + chunk_rows)
         # The output plane doubles as the chunk's working weight, so no
@@ -267,8 +273,19 @@ def quantease_solve(
             for column in range(grid.start, grid.end):
                 params[column] = (scale, zero, lo, hi)
 
+        changed_rows = (
+            torch.empty(row_end - row_start, dtype=torch.bool, device=device)
+            if stop_at_fixed_point
+            else None
+        )
+        delta_changed = (
+            torch.empty_like(changed_rows) if stop_at_fixed_point else None
+        )
         for round_index in range(rounds):
             skip = quantease_skips_projection(round_index, rounds, bool(relax_projection))
+            check_changes = stop_at_fixed_point and round_index + 1 < rounds
+            if check_changes:
+                changed_rows.fill_(False)
             for column in range(columns):
                 scale, zero, lo, hi = params[column]
                 if dead_by_column[column]:
@@ -284,7 +301,16 @@ def quantease_solve(
                 if cast_hessian:
                     sigma_column = sigma_column.to(device=device, dtype=work_dtype)
                 residual_product.addr_(delta, sigma_column)
-        del b, w, residual_product, params
+                if check_changes:
+                    torch.ne(delta, 0, out=delta_changed)
+                    changed_rows.logical_or_(delta_changed)
+            if check_changes and not bool(changed_rows.any().item()):
+                # A zero delta can still change the residual via 0 * Inf.
+                # Reduce the existing chunk without allocating a finite-value mask.
+                residual_bound = torch.linalg.vector_norm(residual_product, ord=math.inf)
+                if math.isfinite(residual_bound.item()):
+                    break
+        del b, w, residual_product, params, changed_rows, delta_changed
 
     return result
 
@@ -415,6 +441,7 @@ class QuantEase(GPTQ):
                     grids,
                     rounds=self.qcfg.rounds,
                     relax_projection=self.qcfg.relax_projection,
+                    fixed_point_stop=self.qcfg.fixed_point_stop,
                     dead_columns=dead_columns,
                 )
                 # GPTQ capture scales the Gram by 2 / nsamples already.

@@ -5,12 +5,17 @@
 
 from dataclasses import replace
 
+from gptqmodel import capabilities as caps
+
 from ..base import BaseQModel
 from ..local import LocalModelLoader
 from ..moe_lifecycle import GateUpDownMoELifecycleHooks
 
 
 class HymbaQModel(BaseQModel):
+    TRAITS = frozenset({caps.TRAIT.MOE, caps.TRAIT.CAUSAL})
+    SUPPORTS = caps.SDPA
+
     supports_desc_act = [False]
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.hymba.configuration_hymba.HymbaConfig",

@@ -1,17 +1,24 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""Quantize the image-conditioned BLIP caption decoder."""
+"""Quantize the BLIP caption decoder or retrieval vision encoder."""
 
 from collections.abc import Mapping
+from dataclasses import replace
+
+from gptqmodel import capabilities as caps
 
 from ...utils.model import MODALITY
 from ..base import BaseQModel
 from ..local import LocalModelLoader
 from ..ports.blip.checkpoint import checkpoint_key
 from ._vlm_calibration import finalize_conversation_batches, pop_conversation_calibration_options
+from .vit import ViTQModel
 
 
 class BlipQModel(BaseQModel):
+    TRAITS = frozenset({caps.TRAIT.VISION})
+    SUPPORTS = caps.EAGER
+
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.blip.configuration.BlipConfig",
         model_class="gptqmodel.models.ports.blip.modeling.BlipForConditionalGeneration",
@@ -52,3 +59,33 @@ class BlipQModel(BaseQModel):
             batches.append({key: value for key, value in row.items() if key != "labels"})
         sort, minimum = pop_conversation_calibration_options(kwargs, label="blip")
         return finalize_conversation_batches(batches, sort=sort, min_length=minimum, label="blip")
+
+
+class BlipRetrievalQModel(ViTQModel):
+    TRAITS = frozenset({caps.TRAIT.VISION})
+    SUPPORTS = caps.EAGER
+
+    loader = replace(BlipQModel.loader, model_class="gptqmodel.models.ports.blip.modeling.BlipForImageTextRetrieval")
+    checkpoint_key_for_load = staticmethod(checkpoint_key)
+    checkpoint_key_for_lazy_load = checkpoint_key_for_load
+    require_load_tokenizer = True
+    modality = []
+    calibration_device_modules = ("vision_model.embeddings",)
+    lm_head = "itm_head"
+    module_tree = ["vision_model", "encoder", "layers", "#", {
+        "input_layernorm:!": (),
+        "self_attn": ("fused_qkv:0", "out:1"),
+        "post_attn_layernorm:!": (),
+        "mlp": ("up:2", "down:3"),
+    }]
+
+    def run_input_capture(self, example, use_cache, data_device):
+        return self.model.vision_model(example["pixel_values"])
+
+
+class BlipVQAQModel(BlipRetrievalQModel):
+    TRAITS = frozenset({caps.TRAIT.VISION})
+    SUPPORTS = caps.EAGER
+
+    loader = replace(BlipQModel.loader, model_class="gptqmodel.models.ports.blip.modeling.BlipForQuestionAnswering")
+    lm_head = "text_decoder.lm_head"

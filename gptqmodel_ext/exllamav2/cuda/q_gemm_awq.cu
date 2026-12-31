@@ -181,17 +181,21 @@ void gemm_half_half_cuda
     int size_m,
     int size_n,
     int size_k,
-    bool clear
+    bool clear,
+    int weight_ld,
+    int out_ld
 )
 {
     const float alpha = 1.0f;
     const float beta = clear ? 0.0f : 1.0f;
+    const int weight_stride = weight_ld > 0 ? weight_ld : size_n;
+    const int out_stride = out_ld > 0 ? out_ld : size_n;
     cublasGemmEx(cublas_handle,
                  CUBLAS_OP_N, CUBLAS_OP_N,
                  size_n, size_m, size_k,
-                 &alpha, b, CUDA_R_16F, size_n,
+                 &alpha, b, CUDA_R_16F, weight_stride,
                          a, CUDA_R_16F, size_k,
-                 &beta,  c, CUDA_R_16F, size_n,
+                 &beta,  c, CUDA_R_16F, out_stride,
                  CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DFALT_TENSOR_OP);
 }
 
@@ -204,20 +208,24 @@ void gemm_half_half_float_cuda
     int size_m,
     int size_n,
     int size_k,
-    bool clear
+    bool clear,
+    int weight_ld,
+    int out_ld
 )
 {
     // FP16 tensor-core GEMM with FP32 accumulate and an FP32 accumulator
     // written directly to `c`. Keeping A/B in FP16 avoids the FP32 copies and
     // the FP32 SGEMM the dense fallback used for a wide (biased) prefill.
+    const int weight_stride = weight_ld > 0 ? weight_ld : size_n;
+    const int out_stride = out_ld > 0 ? out_ld : size_n;
     const float alpha = 1.0f;
     const float beta = clear ? 0.0f : 1.0f;
     cublasGemmEx(cublas_handle,
                  CUBLAS_OP_N, CUBLAS_OP_N,
                  size_n, size_m, size_k,
-                 &alpha, b, CUDA_R_16F, size_n,
+                 &alpha, b, CUDA_R_16F, weight_stride,
                          a, CUDA_R_16F, size_k,
-                 &beta,  c, CUDA_R_32F, size_n,
+                 &beta,  c, CUDA_R_32F, out_stride,
                  CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DFALT_TENSOR_OP);
 }
 

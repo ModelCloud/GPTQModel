@@ -44,7 +44,7 @@ observable tensor values, selected policy, restored state, or released owners.
 
 **Test what importing a fixture does to the next caller.** A module-level kernel
 double can enter discovery during pytest collection. Give stand-ins that declare
-kernel formats `SUPPORTS_BACKEND_SELECTION = False`. In a fresh interpreter,
+kernel formats `no KERNEL_FEATURE.BACKEND_SELECTION`. In a fresh interpreter,
 resolve a known backend/method/format triple, import the fixture, then resolve
 it again and assert the same concrete class. Check explicit lookup as well as
 the AUTO map when both consume discovery. For a CPU model oracle, set the
@@ -74,14 +74,16 @@ Read every applicable procedure before working on these paths.
 
 - [Checkpoint layout, dtype, ownership, tied heads and packed re-saves](references/checkpoint-layout.md)
 - [Released keys, config, nested assets, forward lookup, dense exports and native port fixtures](references/model-ports.md)
+- [Attention backend selection and switching](references/model-ports.md#attention-backend-selection)
 - [Attention scaling, training dropout and normalization precision](references/model-ports.md#shared-layer-arithmetic)
 - [Encoder and cross-attention visibility, generation and labeled logits](references/model-ports.md#encoder-and-cross-attention-visibility)
-- [Cold discovery, meta templates and packed checkpoint validation](references/packed-validation.md)
+- [Cold discovery, meta templates, pack rejection and packed checkpoint validation](references/packed-validation.md)
 - [State, retries, concurrency, configuration, replay, KV cache and calibration](references/state.md)
 - [Measurement windows, batching and logit capture](references/measurement.md)
 - [Empty batches, linear adapters and quantized embeddings](references/linear.md)
 - [Native bounds, launch audits, overflow and non-finite guards](references/native.md)
 - [One-sided affine groups and literal grid fallback](references/arithmetic.md#one-sided-affine-groups)
+- [Token loss before normalization](references/arithmetic.md#token-loss-before-normalization)
 - [Tensor geometry, router precision and group selection, effective weights, AWQ, GPTQ and rounding](references/arithmetic.md)
 
 ## Paged decoder changes

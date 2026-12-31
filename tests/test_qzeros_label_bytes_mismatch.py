@@ -39,6 +39,7 @@ from gptqmodel.nn_modules.qlinear import (
 from gptqmodel.nn_modules.qlinear.torch import TorchLinear
 from gptqmodel.quantization import FORMAT
 from gptqmodel.quantization.config import META_FIELD_EXPORT_ID
+from gptqmodel.utils.load_policy import PlacementConfig
 
 
 IN_FEATURES = 32
@@ -314,7 +315,7 @@ def _quantized_checkpoint(tmp_path):
     wrapped = GPTQModel.load(
         str(base),
         quant=QuantizeConfig(
-            bits=BITS, group_size=GROUP, desc_act=False, sym=True, device="cpu"
+            bits=BITS, group_size=GROUP, desc_act=False, sym=True, placement=PlacementConfig(device="cpu")
         ),
         backend=BACKEND.GPTQ_TORCH,
     )

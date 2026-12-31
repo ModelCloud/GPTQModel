@@ -10,7 +10,7 @@ import torch
 from tokenizers import Tokenizer, models, pre_tokenizers
 from transformers import LlamaConfig, LlamaForCausalLM, PreTrainedTokenizerFast
 
-from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, QuantizeEmbed
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, OffloadConfig, PlacementConfig, QuantizeEmbed
 from gptqmodel.adapter.adapter import Lora
 from gptqmodel.quantization.config import FORMAT, METHOD, TesseraQConfig
 
@@ -95,9 +95,9 @@ def test_tiny_llama_tesseraq_roundtrip(tmp_path, quant_out, bits, checkpoint_for
         iterations=2,
         batch_size=1,
         quant_out=quant_out,
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
     )
-    model = GPTQModel.load(str(source), quant=qcfg, device=DEVICE, dtype=torch.float16)
+    model = GPTQModel.load(str(source), quant=qcfg, placement=PlacementConfig(device=DEVICE), dtypes=DtypeConfig(compute=torch.float16))
     calibration = [
         "A short calibration sentence about a fox.",
         "Another sentence.",
@@ -108,7 +108,8 @@ def test_tiny_llama_tesseraq_roundtrip(tmp_path, quant_out, bits, checkpoint_for
             model.quantize(calibration_config, embed=QuantizeEmbed.OUTPUT)
     else:
         with pytest.raises(NotImplementedError, match="TesseraQ.*adapter"):
-            model.quantize(calibration_config, adapter=Lora(rank=1))
+            model.quantize_config.adapter = Lora(rank=1)
+            model.quantize(calibration_config)
     assert not model.quantized
     assert model.quantize_config.adapter is None
     model.quantize(calibration_config, backend=BACKEND.GPTQ_TORCH)
@@ -138,7 +139,7 @@ def test_tiny_llama_tesseraq_roundtrip(tmp_path, quant_out, bits, checkpoint_for
     assert meta["harden_direction"] == "high_score"
 
     loaded = GPTQModel.load(
-        str(saved), backend=BACKEND.GPTQ_TORCH, device=DEVICE, dtype=torch.float16
+        str(saved), backend=BACKEND.GPTQ_TORCH, placement=PlacementConfig(device=DEVICE), dtypes=DtypeConfig(compute=torch.float16)
     )
     assert isinstance(loaded.quantize_config, TesseraQConfig)
     assert loaded.quantize_config.method is METHOD.TESSERAQ

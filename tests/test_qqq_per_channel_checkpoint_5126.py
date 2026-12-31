@@ -19,7 +19,9 @@ import torch
 from safetensors import safe_open
 from safetensors.torch import load_file, save_file
 
+from gptqmodel import OffloadConfig
 from gptqmodel.nn_modules.qlinear.qqq import QQQLinear, QQQTorchLinear
+from gptqmodel.utils.load_policy import PlacementConfig
 from gptqmodel.utils.rocm import IS_ROCM
 
 
@@ -52,7 +54,7 @@ def _tiny_llama(path):
 
 
 def _quantize_per_channel(source, out, device):
-    from gptqmodel import CalibrationConfig, GPTQModel
+    from gptqmodel import CalibrationConfig, DtypeConfig, GPTQModel
     from gptqmodel.quantization.config import QQQConfig
 
     model = GPTQModel.load(
@@ -61,10 +63,10 @@ def _quantize_per_channel(source, out, device):
             bits=4,
             group_size=-1,
             desc_act=False,
-            offload_to_disk=False,
-            device=device,
+            offload=OffloadConfig(enabled=False),
+            placement=PlacementConfig(device=device),
         ),
-        dtype=torch.float16,
+        dtypes=DtypeConfig(compute=torch.float16),
     )
     model.quantize(
         CalibrationConfig(
@@ -110,9 +112,9 @@ def _set_checkpoint_desc_act(checkpoint, desc_act):
 
 
 def _generate(checkpoint, device):
-    from gptqmodel import GPTQModel
+    from gptqmodel import GPTQModel, PlacementConfig
 
-    model = GPTQModel.load(str(checkpoint), device=device)
+    model = GPTQModel.load(str(checkpoint), placement=PlacementConfig(device=device))
     ids = torch.randint(0, 256, (1, 16), device=device)
     output = model.generate(input_ids=ids, max_new_tokens=8, do_sample=False)
     assert tuple(output.shape) == (1, 24)
@@ -201,7 +203,7 @@ def test_hip_selects_the_portable_qqq_kernel(monkeypatch):
 
     stub = SimpleNamespace(
         requested_backend=BACKEND.AUTO,
-        qcfg=QQQConfig(device="cuda:0", offload_to_disk=False),
+        qcfg=QQQConfig(placement=PlacementConfig(device="cuda:0"), offload=OffloadConfig(enabled=False)),
     )
     # The selector short-circuits to the portable kernel on macOS.
     monkeypatch.setattr(qqq_processor.sys, "platform", "linux")

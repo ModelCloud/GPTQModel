@@ -7,6 +7,8 @@ from typing import Optional, Tuple
 
 import torch
 
+from gptqmodel.kernel_capabilities import KERNEL_FEATURE, KERNEL_TRAIT, KernelConstraints
+
 from ...extension import op as extension_op
 from ...extension import register_fake
 from ...models._const import DEVICE, PLATFORM
@@ -17,9 +19,9 @@ from ...utils.cpu_features import avx512_bf16_error, has_avx512_bf16
 from ...utils.logger import setup_logger
 from ...utils.torch import dynamo_is_compiling
 from . import AWQuantLinear, detach_cpu_operand
+from ._adapter_output import finish_adapter
 from ._awq_decode import AwqDecodeRangeMixin
 from ._compile_support import COMPILE_LEVEL
-from ._cpu_int4pack_layout import dense_decode_rows_per_tile
 from ._fused_train_state import (
     capture_fused_train_state,
     empty_fused_linear_output,
@@ -31,7 +33,12 @@ from ._fused_train_state import (
 )
 from ._numerics import cpu_matmul_preserve_dtype, matmul_fp32_reduce
 from .torch_aten_kernel import TorchAtenLinear
-from .torch_cpu_avx512 import _avx512_launch_bias, _fake_gemm_int4_qzero_group_scaled, unpack_hf_int4
+from .torch_cpu_avx512 import (
+    _avx512_launch_bias,
+    _avx512_unpack_rows_per_tile,
+    _fake_gemm_int4_qzero_group_scaled,
+    unpack_hf_int4,
+)
 
 
 log = setup_logger()
@@ -40,9 +47,6 @@ log = setup_logger()
 class TorchCpuAvx512AwqLinear(AwqDecodeRangeMixin, AWQuantLinear):
     """AWQ W4A16 adapter for the shared AVX512-BF16 int4 GEMM."""
 
-    SUPPORTS_BACKENDS = [BACKEND.AWQ_TORCH_CPU_AVX512]
-    SUPPORTS_METHODS = [METHOD.AWQ]
-    SUPPORTS_FORMATS = {FORMAT.GEMM: 120}
 
     # Only transformed checkpoint operands need a snapshot for reload or save.
     _FUSED_TRAIN_STATE_NAMES = ("qweight", "qzeros", "scales")
@@ -50,25 +54,10 @@ class TorchCpuAvx512AwqLinear(AwqDecodeRangeMixin, AWQuantLinear):
     # ``rebuild_avx512_awq_qweight`` (pure Torch), so the checkpoint ``qweight``
     # is rebuilt on save instead of kept resident (#5013).
     _FUSED_TRAIN_STATE_REBUILD = "avx512_awq"
-    SUPPORTS_BITS = [4]
-    SUPPORTS_GROUP_SIZE = [16, 32, 64, 128, 256, 512]
-    SUPPORTS_DESC_ACT = [True, False]
-    SUPPORTS_SYM = [True, False]
-    SUPPORTS_SHARDS = True
     # Training mode uses the dequantized matmul fallback in forward().
-    SUPPORTS_TRAINING = True
-    SUPPORTS_AUTO_PADDING = False
-    SUPPORTS_IN_FEATURES_DIVISIBLE_BY = [2]
-    SUPPORTS_OUT_FEATURES_DIVISIBLE_BY = [32]
-    SUPPORTS_DEVICES = [DEVICE.CPU]
-    SUPPORTS_PLATFORM = [PLATFORM.LINUX]
-    SUPPORTS_PACK_DTYPES = [torch.int32]
-    SUPPORTS_ADAPTERS = TorchAtenLinear.SUPPORTS_ADAPTERS
     # Shared with the BF16-only AVX512-BF16 GPTQ kernel. FP16 AWQ checkpoints
     # use the native ATen FP16 int4pack backend.
-    SUPPORTS_DTYPES = [torch.bfloat16]
 
-    REQUIRES_FORMAT_V2 = False
 
     QUANT_TYPE = "torch_cpu_avx512_awq"
     PACK_ARGS = ()  # its QUANT_TYPE never routed pack_module to pack()
@@ -77,13 +66,33 @@ class TorchCpuAvx512AwqLinear(AwqDecodeRangeMixin, AWQuantLinear):
     # eager=True, graph_breaks=0, dynamo/aot_eager/inductor all reach it. The
     # `_cpu_transform_lock` RLock around the one-time layout rewrite is skipped
     # while tracing. CPU-only, so no CUDA-graph capture applies.
-    SUPPORTS_COMPILE_LEVEL = COMPILE_LEVEL.INDUCTOR
-    SUPPORTS_COMPILE_EAGER_REASON = (
-        "static-cache generate() auto-compile stays off: no CPU win was measured "
-        "for this kernel in this change; the INDUCTOR level is opt-in via "
-        "optimize() (#4984 policy unchanged)."
+    TRAITS = frozenset({KERNEL_TRAIT.GROUPED, KERNEL_TRAIT.PACKED_GROUPED})
+    SUPPORTS = frozenset({
+        KERNEL_FEATURE.SHARDS,
+        KERNEL_FEATURE.SHARDED_LOAD,
+        KERNEL_FEATURE.TRAINING,
+        KERNEL_FEATURE.BACKEND_SELECTION,
+    })
+    CONSTRAINTS = KernelConstraints(
+        backends=(BACKEND.AWQ_TORCH_CPU_AVX512,),
+        methods=(METHOD.AWQ,),
+        formats={FORMAT.GEMM: 120},
+        bits=(4,),
+        group_sizes=(16, 32, 64, 128, 256, 512),
+        desc_act=(True, False),
+        sym=(True, False),
+        in_features_divisible_by=(2,),
+        out_features_divisible_by=(32,),
+        devices=(DEVICE.CPU,),
+        platforms=(PLATFORM.LINUX,),
+        pack_dtypes=(torch.int32,),
+        adapters=TorchAtenLinear.CONSTRAINTS.adapters,
+        dtypes=(torch.bfloat16,),
+        compile_level=COMPILE_LEVEL.INDUCTOR,
+        compile_eager_reason="static-cache generate() auto-compile stays off: no CPU win was measured "
+            "for this kernel in this change; the INDUCTOR level is opt-in via "
+            "optimize() (#4984 policy unchanged).",
     )
-    SUPPORTS_GRAPH_CAPTURE = False
 
     gemm_int4_qzero_group_scaled_cpu_kernel = None
     pack_awq_int4_kernel = None
@@ -303,15 +312,19 @@ class TorchCpuAvx512AwqLinear(AwqDecodeRangeMixin, AWQuantLinear):
                 f"{self.__class__.__name__}.dequantize_weight only supports num_itr=1"
             )
 
-        codes = unpack_hf_int4(
-            self.qweight,
-            out_features=self.out_features,
-            in_features=self.in_features,
-        )
         in_features = self.in_features
         out_features = self.out_features
         group_size = max(int(self.group_size), 1)
         out_dtype = self._dequant_scales_dtype if dtype is None else dtype
+        tiled_unpack = in_features % 2 == 0
+        codes = None
+        if not tiled_unpack:
+            codes = unpack_hf_int4(
+                self.qweight,
+                out_features=out_features,
+                in_features=in_features,
+            )
+        device = self.qweight.device
         num_groups = self.qzeros.shape[0]
         if (
             self.scales.shape[0] != num_groups
@@ -326,30 +339,57 @@ class TorchCpuAvx512AwqLinear(AwqDecodeRangeMixin, AWQuantLinear):
                 f"groups={num_groups}"
             )
         weight = torch.empty(
-            (in_features, out_features), dtype=out_dtype, device=codes.device
+            (in_features, out_features), dtype=out_dtype, device=device
         )
-        rows_per_tile = dense_decode_rows_per_tile(out_features, torch.float32)
         track_grad = torch.is_grad_enabled() and any(
             isinstance(tensor, torch.Tensor) and tensor.requires_grad
             for tensor in (self.scales, self.qzeros)
         )
         # Decode one bounded row tile at a time, broadcasting the group's zero
         # row and scale row instead of expanding both to full-weight planes.
-        for group in range(num_groups):
-            group_start = group * group_size
-            if group_start >= in_features:
-                break
-            group_stop = min(group_start + group_size, in_features)
-            zero_row = self.qzeros[group].float()
-            scale_row = self.scales[group].float()
-            for tile_start in range(group_start, group_stop, rows_per_tile):
-                tile_stop = min(tile_start + rows_per_tile, group_stop)
+        unpack_rows = (
+            _avx512_unpack_rows_per_tile(out_features) if tiled_unpack else 0
+        )
+        chunks = (
+            range(0, in_features, unpack_rows) if tiled_unpack else (0,)
+        )
+        for chunk_start in chunks:
+            chunk_stop = (
+                min(chunk_start + unpack_rows, in_features)
+                if tiled_unpack
+                else in_features
+            )
+            if tiled_unpack:
+                chunk_codes = unpack_hf_int4(
+                    self.qweight,
+                    out_features=out_features,
+                    in_features=in_features,
+                    row_start=chunk_start,
+                    row_stop=chunk_stop,
+                )
+            else:
+                chunk_codes = codes
+            for group in range(chunk_start // group_size, num_groups):
+                group_start = group * group_size
+                if group_start >= chunk_stop:
+                    break
+                group_stop = min(group_start + group_size, in_features)
+                tile_start = max(group_start, chunk_start)
+                tile_stop = min(group_stop, chunk_stop)
+                if tile_start >= tile_stop:
+                    continue
+                zero_row = self.qzeros[group].float()
+                scale_row = self.scales[group].float()
                 tile = torch.empty(
                     (tile_stop - tile_start, out_features),
                     dtype=torch.float32,
-                    device=codes.device,
+                    device=device,
                 )
-                tile.copy_(codes[:, tile_start:tile_stop].t())
+                tile.copy_(
+                    chunk_codes[
+                        :, tile_start - chunk_start : tile_stop - chunk_start
+                    ].t()
+                )
                 if track_grad:
                     tile = (tile - zero_row) * scale_row
                 else:
@@ -361,6 +401,8 @@ class TorchCpuAvx512AwqLinear(AwqDecodeRangeMixin, AWQuantLinear):
                     weight[tile_start:tile_stop] = tile
                 else:
                     weight[tile_start:tile_stop].copy_(tile)
+            if tiled_unpack:
+                del chunk_codes
         return weight
 
     def _checkpoint_scale_dtype(self):
@@ -499,10 +541,7 @@ class TorchCpuAvx512AwqLinear(AwqDecodeRangeMixin, AWQuantLinear):
                 out = matmul_fp32_reduce(x_flat, weight, self.bias).reshape(out_shape)
             else:
                 out = cpu_matmul_preserve_dtype(x_flat, weight).reshape(out_shape)
-        if self.adapter:
-            out = self.adapter.apply(x=x, out=out)
-
-        return out
+        return finish_adapter(x, out, self.adapter)
 
 
 __all__ = ["TorchCpuAvx512AwqLinear"]

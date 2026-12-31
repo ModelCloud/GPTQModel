@@ -235,7 +235,7 @@ def protocol_kernels():
     """Every quantized kernel that must declare the protocol.
 
     Registered kernels plus the role-selected modules that skip backend
-    discovery (`SUPPORTS_BACKEND_SELECTION = False`), which are still user-facing
+    discovery (`no KERNEL_FEATURE.BACKEND_SELECTION`), which are still user-facing
     quantized layers.
     """
 

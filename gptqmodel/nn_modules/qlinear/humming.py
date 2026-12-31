@@ -23,6 +23,8 @@ from typing import Optional, Tuple
 
 import torch
 
+from gptqmodel.kernel_capabilities import KERNEL_FEATURE, KERNEL_TRAIT, KernelConstraints
+
 from ...adapter.adapter import Adapter, Lora
 from ...models._const import DEVICE, PLATFORM
 from ...nn_modules.qlinear import AWQuantLinear, GPTQQuantLinear, WeightOnlyQuantLinear
@@ -46,6 +48,7 @@ from ...utils.humming import (
 )
 from ...utils.marlin import replace_parameter
 from ...utils.rocm import IS_ROCM
+from ._adapter_output import finish_adapter
 
 
 _HUMMING_ROCM_UNSUPPORTED = (
@@ -173,14 +176,17 @@ class _HummingKernelMixin:
 
         input_dtype = x.dtype
         # The native ABI reads one contiguous [M, K] activation.
-        input_2d = x.reshape(-1, x.shape[-1])
-        if input_2d.dtype != self.compute_dtype:
-            # One copy covers both the dtype cast and the contiguous layout.
-            input_2d = input_2d.to(
+        if x.dtype != self.compute_dtype:
+            # Make the ND input contiguous in the compute dtype before
+            # flattening it. A non-viewable leading layout would otherwise
+            # materialize a full copy in the input dtype and a second copy in
+            # the compute dtype.
+            input_2d = x.to(
                 dtype=self.compute_dtype, memory_format=torch.contiguous_format
             )
         else:
-            input_2d = input_2d.contiguous()
+            input_2d = x.contiguous()
+        input_2d = input_2d.reshape(-1, x.shape[-1])
 
         zero_point = None
         if self.has_zero_point and self.HUMMING_ZERO_POINT_ATTR is not None:
@@ -201,9 +207,7 @@ class _HummingKernelMixin:
         del output
         if result.dtype != input_dtype:
             result = result.to(input_dtype)
-        if self.adapter is not None:
-            result = self.adapter.apply(x=x, out=result)
-        return result
+        return finish_adapter(x, result, self.adapter)
 
     @classmethod
     def validate_once(cls) -> Tuple[bool, Optional[Exception]]:
@@ -246,31 +250,13 @@ class HummingLinear(_HummingKernelMixin, GPTQQuantLinear):
     separate GPTQ-specific backend name is required.
     """
 
-    SUPPORTS_BACKENDS = [BACKEND.HUMMING]
-    SUPPORTS_METHODS = [METHOD.GPTQ]
     # Priority 0 keeps explicit selection working while leaving AUTO on the
     # default kernels: humming JIT-compiles a kernel per layer shape on first
     # use, so it is opt-in rather than an automatic replacement.
-    SUPPORTS_FORMATS = {FORMAT.GPTQ: 0, FORMAT.GPTQ_V2: 0}
-    SUPPORTS_BITS = list(HUMMING_GPTQ_BITS)
-    SUPPORTS_GROUP_SIZE = list(HUMMING_GROUP_SIZES)
     # Humming's GPTQ schema asserts against act-order checkpoints.
-    SUPPORTS_DESC_ACT = [False]
-    SUPPORTS_SYM = [True, False]
-    SUPPORTS_SHARDS = True
-    SUPPORTS_SHARDED_LOAD = True
-    SUPPORTS_TRAINING = False
     # Tile padding is applied to the packed tensors in post_init(), not to the
     # checkpoint, so layers keep their logical shapes.
-    SUPPORTS_AUTO_PADDING = False
-    SUPPORTS_IN_FEATURES_DIVISIBLE_BY = [1]
-    SUPPORTS_OUT_FEATURES_DIVISIBLE_BY = [1]
 
-    SUPPORTS_DEVICES = [DEVICE.CUDA]
-    SUPPORTS_PLATFORM = [PLATFORM.LINUX]
-    SUPPORTS_PACK_DTYPES = [torch.int32]
-    SUPPORTS_ADAPTERS = [Lora]
-    SUPPORTS_DTYPES = [torch.float16, torch.bfloat16]
 
     # Humming ships one JIT-compiled native GEMM per (shape, config) with no
     # fake/meta implementation, so dynamo cannot trace the call and there is no
@@ -278,10 +264,30 @@ class HummingLinear(_HummingKernelMixin, GPTQQuantLinear):
     # ``locks`` buffer across the launch, so an eager CUDA-graph capture is not
     # claimed either. Re-measure with tests/kernels/compile_probe.py before
     # raising either declaration.
-    SUPPORTS_COMPILE_LEVEL = COMPILE_LEVEL.EAGER
-    SUPPORTS_GRAPH_CAPTURE = False
 
-    REQUIRES_FORMAT_V2 = False
+    TRAITS = frozenset({KERNEL_TRAIT.GROUPED, KERNEL_TRAIT.PACKED_GROUPED})
+    SUPPORTS = frozenset({
+        KERNEL_FEATURE.SHARDS,
+        KERNEL_FEATURE.SHARDED_LOAD,
+        KERNEL_FEATURE.BACKEND_SELECTION,
+    })
+    CONSTRAINTS = KernelConstraints(
+        backends=(BACKEND.HUMMING,),
+        methods=(METHOD.GPTQ,),
+        formats={FORMAT.GPTQ: 0, FORMAT.GPTQ_V2: 0},
+        bits=tuple(HUMMING_GPTQ_BITS),
+        group_sizes=tuple(HUMMING_GROUP_SIZES),
+        desc_act=(False,),
+        sym=(True, False),
+        in_features_divisible_by=(1,),
+        out_features_divisible_by=(1,),
+        devices=(DEVICE.CUDA,),
+        platforms=(PLATFORM.LINUX,),
+        pack_dtypes=(torch.int32,),
+        adapters=(Lora,),
+        dtypes=(torch.float16, torch.bfloat16),
+        compile_level=COMPILE_LEVEL.EAGER,
+    )
 
     # for transformers/optimum tests compat
     QUANT_TYPE = "humming"
@@ -455,28 +461,10 @@ class HummingLinear(_HummingKernelMixin, GPTQQuantLinear):
 class AwqHummingLinear(_HummingKernelMixin, AWQuantLinear):
     """AWQ sub-kernel of the shared Humming backend."""
 
-    SUPPORTS_BACKENDS = [BACKEND.HUMMING]
-    SUPPORTS_METHODS = [METHOD.AWQ]
-    SUPPORTS_FORMATS = {FORMAT.GEMM: 0}
     # Humming's AWQ converter only undoes the classic interleaved INT4 layout.
-    SUPPORTS_BITS = list(HUMMING_AWQ_BITS)
-    SUPPORTS_GROUP_SIZE = list(HUMMING_GROUP_SIZES)
     # AWQ has no activation reordering; the flag is accepted and ignored, like
     # the other AWQ sub-kernels.
-    SUPPORTS_DESC_ACT = [True, False]
-    SUPPORTS_SYM = [True, False]
-    SUPPORTS_SHARDS = True
-    SUPPORTS_SHARDED_LOAD = True
-    SUPPORTS_TRAINING = False
-    SUPPORTS_AUTO_PADDING = False
-    SUPPORTS_IN_FEATURES_DIVISIBLE_BY = [1]
-    SUPPORTS_OUT_FEATURES_DIVISIBLE_BY = [1]
 
-    SUPPORTS_DEVICES = [DEVICE.CUDA]
-    SUPPORTS_PLATFORM = [PLATFORM.LINUX]
-    SUPPORTS_PACK_DTYPES = [torch.int32]
-    SUPPORTS_ADAPTERS = [Lora]
-    SUPPORTS_DTYPES = [torch.float16, torch.bfloat16]
 
     # Humming ships one JIT-compiled native GEMM per (shape, config) with no
     # fake/meta implementation, so dynamo cannot trace the call and there is no
@@ -484,10 +472,30 @@ class AwqHummingLinear(_HummingKernelMixin, AWQuantLinear):
     # ``locks`` buffer across the launch, so an eager CUDA-graph capture is not
     # claimed either. Re-measure with tests/kernels/compile_probe.py before
     # raising either declaration.
-    SUPPORTS_COMPILE_LEVEL = COMPILE_LEVEL.EAGER
-    SUPPORTS_GRAPH_CAPTURE = False
 
-    REQUIRES_FORMAT_V2 = False
+    TRAITS = frozenset({KERNEL_TRAIT.GROUPED, KERNEL_TRAIT.PACKED_GROUPED})
+    SUPPORTS = frozenset({
+        KERNEL_FEATURE.SHARDS,
+        KERNEL_FEATURE.SHARDED_LOAD,
+        KERNEL_FEATURE.BACKEND_SELECTION,
+    })
+    CONSTRAINTS = KernelConstraints(
+        backends=(BACKEND.HUMMING,),
+        methods=(METHOD.AWQ,),
+        formats={FORMAT.GEMM: 0},
+        bits=tuple(HUMMING_AWQ_BITS),
+        group_sizes=tuple(HUMMING_GROUP_SIZES),
+        desc_act=(True, False),
+        sym=(True, False),
+        in_features_divisible_by=(1,),
+        out_features_divisible_by=(1,),
+        devices=(DEVICE.CUDA,),
+        platforms=(PLATFORM.LINUX,),
+        pack_dtypes=(torch.int32,),
+        adapters=(Lora,),
+        dtypes=(torch.float16, torch.bfloat16),
+        compile_level=COMPILE_LEVEL.EAGER,
+    )
 
     # for transformers/optimum tests compat
     QUANT_TYPE = "awq_humming"
@@ -635,23 +643,9 @@ class HummingFP8Linear(_HummingKernelMixin, WeightOnlyQuantLinear):
     runs one FP8 GEMM instead of decoding the weights and calling a BLAS GEMM.
     """
 
-    SUPPORTS_BACKENDS = [BACKEND.HUMMING]
-    SUPPORTS_METHODS = [METHOD.FP8]
     # Priority 0: explicit selection only. Humming JIT-compiles one kernel per
     # layer shape, so it never silently replaces the default FP8 kernel.
-    SUPPORTS_FORMATS = {FORMAT.FP8: 0}
-    SUPPORTS_BITS = [8]
-    SUPPORTS_SHARDS = True
-    SUPPORTS_TRAINING = False
-    SUPPORTS_AUTO_PADDING = False
-    SUPPORTS_IN_FEATURES_DIVISIBLE_BY = [1]
-    SUPPORTS_OUT_FEATURES_DIVISIBLE_BY = [1]
 
-    SUPPORTS_DEVICES = [DEVICE.CUDA]
-    SUPPORTS_PLATFORM = [PLATFORM.LINUX]
-    SUPPORTS_PACK_DTYPES = [torch.int32]
-    SUPPORTS_ADAPTERS = [Lora]
-    SUPPORTS_DTYPES = [torch.float16, torch.bfloat16]
 
     # Humming ships one JIT-compiled native GEMM per (shape, config) with no
     # fake/meta implementation, so dynamo cannot trace the call and there is no
@@ -659,8 +653,26 @@ class HummingFP8Linear(_HummingKernelMixin, WeightOnlyQuantLinear):
     # ``locks`` buffer across the launch, so an eager CUDA-graph capture is not
     # claimed either. Re-measure with tests/kernels/compile_probe.py before
     # raising either declaration.
-    SUPPORTS_COMPILE_LEVEL = COMPILE_LEVEL.EAGER
-    SUPPORTS_GRAPH_CAPTURE = False
+    TRAITS = frozenset({KERNEL_TRAIT.WEIGHT_ONLY})
+    SUPPORTS = frozenset({
+        KERNEL_FEATURE.SHARDS,
+        KERNEL_FEATURE.SHARDED_LOAD,
+        KERNEL_FEATURE.BACKEND_SELECTION,
+    })
+    CONSTRAINTS = KernelConstraints(
+        backends=(BACKEND.HUMMING,),
+        methods=(METHOD.FP8,),
+        formats={FORMAT.FP8: 0},
+        bits=(8,),
+        in_features_divisible_by=(1,),
+        out_features_divisible_by=(1,),
+        devices=(DEVICE.CUDA,),
+        platforms=(PLATFORM.LINUX,),
+        pack_dtypes=(torch.int32,),
+        adapters=(Lora,),
+        dtypes=(torch.float16, torch.bfloat16),
+        compile_level=COMPILE_LEVEL.EAGER,
+    )
 
     # Same contract as the torch FP8 kernel: both buffers must be present or the
     # layer decodes to zeros.
@@ -877,23 +889,8 @@ class HummingMXFP4Linear(_HummingKernelMixin, WeightOnlyQuantLinear):
     checkpoint needs its activation Hadamard applied first.
     """
 
-    SUPPORTS_BACKENDS = [BACKEND.HUMMING]
-    SUPPORTS_METHODS = [METHOD.MACAQ]
     # Plain OCP MXFP4 only: the MACaQ-rotated variant carries a different frame.
-    SUPPORTS_FORMATS = {FORMAT.MXFP4: 0}
-    SUPPORTS_BITS = [4]
-    SUPPORTS_GROUP_SIZE = [32]
-    SUPPORTS_SHARDS = True
-    SUPPORTS_TRAINING = False
-    SUPPORTS_AUTO_PADDING = False
-    SUPPORTS_IN_FEATURES_DIVISIBLE_BY = [32]
-    SUPPORTS_OUT_FEATURES_DIVISIBLE_BY = [1]
 
-    SUPPORTS_DEVICES = [DEVICE.CUDA]
-    SUPPORTS_PLATFORM = [PLATFORM.LINUX]
-    SUPPORTS_PACK_DTYPES = [torch.uint8]
-    SUPPORTS_ADAPTERS = [Lora]
-    SUPPORTS_DTYPES = [torch.float16, torch.bfloat16]
 
     # Humming ships one JIT-compiled native GEMM per (shape, config) with no
     # fake/meta implementation, so dynamo cannot trace the call and there is no
@@ -901,8 +898,27 @@ class HummingMXFP4Linear(_HummingKernelMixin, WeightOnlyQuantLinear):
     # ``locks`` buffer across the launch, so an eager CUDA-graph capture is not
     # claimed either. Re-measure with tests/kernels/compile_probe.py before
     # raising either declaration.
-    SUPPORTS_COMPILE_LEVEL = COMPILE_LEVEL.EAGER
-    SUPPORTS_GRAPH_CAPTURE = False
+    TRAITS = frozenset({KERNEL_TRAIT.WEIGHT_ONLY})
+    SUPPORTS = frozenset({
+        KERNEL_FEATURE.SHARDS,
+        KERNEL_FEATURE.SHARDED_LOAD,
+        KERNEL_FEATURE.BACKEND_SELECTION,
+    })
+    CONSTRAINTS = KernelConstraints(
+        backends=(BACKEND.HUMMING,),
+        methods=(METHOD.MACAQ,),
+        formats={FORMAT.MXFP4: 0},
+        bits=(4,),
+        group_sizes=(32,),
+        in_features_divisible_by=(32,),
+        out_features_divisible_by=(1,),
+        devices=(DEVICE.CUDA,),
+        platforms=(PLATFORM.LINUX,),
+        pack_dtypes=(torch.uint8,),
+        adapters=(Lora,),
+        dtypes=(torch.float16, torch.bfloat16),
+        compile_level=COMPILE_LEVEL.EAGER,
+    )
 
     CHECKPOINT_REQUIRED_BUFFERS = ("W_packed", "W_scales")
 

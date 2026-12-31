@@ -763,14 +763,14 @@ def test_package_owned_model_loads_and_quantizes_without_transformers(tmp_path, 
         sys.meta_path.insert(0, BlockTransformers())
 
         import torch
-        from gptqmodel import BACKEND, CalibrationConfig, GPTQConfig, GPTQModel
+        from gptqmodel import OffloadConfig, BACKEND, CalibrationConfig, GPTQConfig, GPTQModel
 
         assert not probes, probes
         model = GPTQModel.load(
             {str(checkpoint)!r},
             backend=BACKEND.TORCH,
             dtype=torch.bfloat16,
-            quant=GPTQConfig(bits=4, group_size=16, sym=True, offload_to_disk=False, device="cpu"),
+            quant=GPTQConfig(bits=4, group_size=16, sym=True, offload=OffloadConfig(enabled=False), device="cpu"),
         )
         assert type(model.model).__module__.startswith("gptqmodel.")
 

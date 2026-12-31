@@ -12,12 +12,11 @@ from logbar import LogBar
 from parameterized import parameterized
 from safetensors.torch import load_file
 
-from gptqmodel import BACKEND, GPTQModel
+from gptqmodel import BACKEND, GPTQModel, PlacementConfig
 from gptqmodel.nn_modules.qlinear.exllamav2 import ExllamaV2Linear  # noqa: E402
 from gptqmodel.nn_modules.qlinear.marlin import MarlinLinear  # noqa: E402
 from gptqmodel.nn_modules.qlinear.torch import TorchLinear  # noqa: E402
 from gptqmodel.nn_modules.qlinear.torch_fused import TorchFusedLinear
-from gptqmodel.nn_modules.qlinear.tritonv2 import TritonV2Linear  # noqa: E402
 from gptqmodel.utils.model import convert_gptq_v2_to_v1_format, find_modules
 from tests.accelerator_gates import requires_nvidia_cuda
 
@@ -27,7 +26,6 @@ log = LogBar.shared()
 class TestPackable(unittest.TestCase):
     QLINEAR_DICT = {
         BACKEND.EXLLAMA_V2: ExllamaV2Linear,
-        BACKEND.TRITON: TritonV2Linear,
         BACKEND.TORCH: TorchLinear,
         BACKEND.TORCH_FUSED: TorchFusedLinear,
         BACKEND.MARLIN: MarlinLinear,
@@ -51,7 +49,6 @@ class TestPackable(unittest.TestCase):
     @parameterized.expand(
         [
             (BACKEND.EXLLAMA_V2, {"qweight": False, "qzeros": True, "scales": True, "g_idx": True}),
-            (BACKEND.TRITON, {"qweight": True, "qzeros": True, "scales": True, "g_idx": True}),
             (BACKEND.TORCH, {"qweight": True, "qzeros": True, "scales": True, "g_idx": True}),
             # CPU int4pack rewrites qweight/qzeros into its runtime layout but
             # keeps `scales` in the checkpoint dtype/layout on purpose (#4178).
@@ -61,11 +58,11 @@ class TestPackable(unittest.TestCase):
         ]
     )
     def test_post_init(self, backend: BACKEND, equal: Dict[str, bool]):
-        if backend in (BACKEND.EXLLAMA_V2, BACKEND.TRITON, BACKEND.MARLIN) and not requires_nvidia_cuda():
+        if backend in (BACKEND.EXLLAMA_V2, BACKEND.MARLIN) and not requires_nvidia_cuda():
             self.skipTest(f"{backend.name} is CUDA-only")
         # TORCH runs on either device; CUDA-only backends were skipped above.
         load_device = "cuda" if backend != BACKEND.TORCH_FUSED and torch.cuda.is_available() else "cpu"
-        model = GPTQModel.load(self.model_id, backend=backend, device=load_device)
+        model = GPTQModel.load(self.model_id, backend=backend, placement=PlacementConfig(device=load_device))
         if backend != BACKEND.MARLIN:
             # Marlin's post_init replaces qweight/scales/qzeros/g_idx with its runtime
             # tile layout (symmetric qzeros become an empty placeholder), so there are

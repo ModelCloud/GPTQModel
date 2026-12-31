@@ -9,7 +9,8 @@ import pytest
 import torch
 from torch import nn
 
-from gptqmodel import ShardConfig
+from gptqmodel import SaveConfig, ShardConfig
+from gptqmodel_torch import BatchingConfig, KVCacheConfig, RadixConfig
 from tests.test_llama_local_port import save_tokenizer
 from tests.test_standalone_llama import convert_sharded
 
@@ -42,7 +43,7 @@ def xmod_checkpoints(request, tmp_path_factory):
                     norm.bias.uniform_(-0.1, 0.1)
     root = tmp_path_factory.mktemp(f"xmod-{mode}")
     dense = root / "dense"
-    model.save(dense, shard=ShardConfig(layout="flat", max_shard_size="15KB"))
+    model.save(dense, config=SaveConfig(shard=ShardConfig(layout="flat", max_shard_size="15KB")))
     save_tokenizer(dense)
     fmt = "convert_gptq_v2" if mode == "pre-separate" else "convert"
     return dense, convert_sharded(dense, root / "packed", fmt)
@@ -57,13 +58,13 @@ def _check_logits(candidate, reference, atol=1.5e-3):
 ))])
 @torch.inference_mode()
 def test_xmod_packed_adapter_state_and_paged_dispatch(xmod_checkpoints, device):
-    from gptqmodel import BACKEND, EagerAttn, GPTQModel
+    from gptqmodel import BACKEND, DtypeConfig, EagerAttn, GPTQModel, PlacementConfig
     from gptqmodel_torch import load_checkpoint
     from gptqmodel_torch.checkpoint import checkpoint_tensors
 
     dense, packed = xmod_checkpoints
     model = load_checkpoint(packed, device=device)
-    reference = GPTQModel.load(str(packed), backend=BACKEND.TORCH, device=device, dtype=torch.float16,
+    reference = GPTQModel.load(str(packed), backend=BACKEND.TORCH, placement=PlacementConfig(device=device), dtypes=DtypeConfig(compute=torch.float16),
                                attn=EagerAttn()).model.eval()
     dense_tensors = dict(checkpoint_tensors(dense))
     packed_tensors = dict(checkpoint_tensors(packed))
@@ -108,7 +109,7 @@ def test_xmod_packed_adapter_state_and_paged_dispatch(xmod_checkpoints, device):
         expected[name] = generated
     assert len({tuple(tokens) for tokens in expected.values()}) >= 2
 
-    engine = model.continuous_dispatch(page_size=2, max_batch_size=3)
+    engine = model.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=2, attn="gather", radix=RadixConfig()), batching=BatchingConfig(max_batch_size=3))
     engine.submit("default", prompt.tolist(), max_new_tokens=3)
     events = engine.step()
     engine.submit("de", prompt.tolist(), max_new_tokens=3, processor_inputs=contexts["de"])
@@ -144,10 +145,10 @@ def test_xmod_base_release_checkpoint_geometry():
     with torch.device("meta"):
         model = StandaloneBert(config)
     geometries, packable = _source_shapes(model)
-    assert model.lm_head.decoder.weight is model.roberta.embeddings.word_embeddings.weight
+    assert model.lm_head.decoder.weight is model.roberta.embeddings.token_embedding.weight
     geometries.pop("lm_head.decoder.weight")
     assert (len(geometries), len(packable)) == (4090, 72)
     canonical = json.dumps(geometries, sort_keys=True, separators=(",", ":")).encode()
-    assert hashlib.sha256(canonical).hexdigest() == "bed6c2529d296297768d258f43f97ab02de69563fb4696d3c4eea319f2a91b05"
+    assert hashlib.sha256(canonical).hexdigest() == "96480c3d985e57a8522062b1a55818839195828caed10db6f5b4eeb86b44ca15"
     with pytest.raises(ValueError, match="is_decoder=true"):
         StandaloneBert(dict(config, architectures=["XmodForMaskedLM"], is_decoder=False))

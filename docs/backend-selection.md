@@ -92,14 +92,11 @@ Backends without typed tuning options continue to use `BACKEND` selectors.
 | --- | --- | --- |
 | `dtypes=DtypeConfig(...)` | [Compute dtype and dense storage](loader-quantized-redirect.md#weight-storage-and-compute) | `compute`, `weights`, `dynamic` |
 | `runtime=RuntimeConfig(...)` | Workers, host resources and staging | `cpu_workers`, `floatx_cpu_threads`, `compiler_cache` |
-| `kernel=KernelConfig(...)` | Arithmetic and shared implementation options | `cpu_bf16x3_matmul`, `floatx_cpu_native_fp8`, `floatx_cpu_simd_level`, `rocm_quant_blas` |
+| `runtime=RuntimeConfig(...)` | Arithmetic and shared implementation options | `cpu_bf16x3_matmul`, `floatx_cpu_native_fp8`, `floatx_cpu_simd_level`, `rocm_quant_blas` |
 | `backend=ParoCUDAConfig(...)` or `ParoTritonConfig(...)` | Paro tuning | `rotate_autotune`, `rotate_cta_m`, `rotate_row_pad`, `autotune_cache` |
 | `backend=EXL3CUDAConfig(...)` | EXL3 execution | `tile_batch` |
 
-Move algorithm settings such as `gptq_fused_block_update`, `npu_cholesky_block_size`,
-`gguf_native_quantized_loader`, BitBLAS and GSQ options from `RuntimeConfig`
-to [KernelConfig](kernel-config.md#fields). Existing prefixed kernel fields
-remain usable. Worker changes rebuild the process pool. Each quantized linear
+Use `RuntimeConfig` for shared controls such as `gptq_fused_block_update` and `gguf_native_quantized_loader`. Worker changes rebuild the process pool. Each quantized linear
 keeps its own execution snapshot. Shared quantization utilities still use a
 process-wide fallback, so concurrent runs with different policies are not isolated.
 
@@ -120,18 +117,9 @@ flowchart LR
 
 ## Reusing a quantization config
 
-`QuantizeConfig.kernel` and `QuantizeConfig.runtime` hold only settings a
-caller supplied: on the config itself, or as the loader's `kernel=` / `runtime=`
-argument, which replaces the field of the same kind. The policy derived from
-them and a typed backend is kept in the private `_resolved_kernel`, so loading
-the same config again, or calling `quantize(backend=...)` on its model, never
-mistakes the previous result for a caller's legacy `kernel=`.
+A load accepts `backend=` and `runtime=`. Set quantization-specific kernel overrides on the quantization config. Different explicit runtime policies on the load and quantization config raise before model construction. A subsequent `quantize(backend=AUTO)` inherits the selected backend.
 
-A subsequent load replaces settings of the same kind. A subsequent
-`quantize(backend=AUTO)` inherits the dense load's backend selection.
-
-`GPTQModel.load` forwards the caller's own
-`backend`, `kernel` and `runtime` to the model definition, which resolves them
+The model definition resolves these settings
 again against the same config; the redirect to `_load_quantized` receives the
 resolved `(BACKEND, policy)` pair because it does not receive the config.
 `_load_quantized` stores its policy in the checkpoint config's
@@ -144,7 +132,7 @@ Locations in the second column refer to the code before this API change.
 | Mechanism | Before (`gptqmodel/` location) | Current behavior |
 | --- | --- | --- |
 | Execution choice | `models/auto.py:872,1005,1129`: normalize enum/string | `resolve_backend_config` additionally accepts a `BackendConfig` and extracts its fixed identity |
-| Execution tuning | `models/auto.py:839`: `kernel=` installs a mixed policy | A typed `backend=` selects and tunes; `runtime=` carries shared controls; legacy `kernel=` remains accepted |
+| Execution tuning | `models/auto.py:839`: `kernel=` installs a mixed policy | A typed `backend=` selects and tunes; `runtime=` carries shared controls. The public loader rejects `kernel=` |
 | Module policy | `nn_modules/qlinear/__init__.py:288`: stores only the selector; `utils/model.py:623`: forwards qcfg kwargs | `BaseQuantLinear` snapshots an explicit policy, also forwarded by `make_quant` |
 | Runtime fallback | `utils/kernel.py:404-414`: owner policy or current global | Direct policy objects are honored; modules keep snapshots; shared utilities retain the global fallback |
 
@@ -213,7 +201,7 @@ backends. That chain also parsed the device type twice; both places now call
 
 Only kernels shipped in `gptqmodel.nn_modules.qlinear` are selectable by
 default. Use `iter_quant_linear_kernels()` to inspect imported classes that
-declare their own `SUPPORTS_FORMATS` and allow backend selection.
+declare their own `CONSTRAINTS.formats` and allow backend selection.
 `get_kernel_inventory()` returns the shipped kernels and explicit registrations
 used by `get_kernel_for_backend()`, the AUTO maps and the portable fallback.
 Both accessors live in `gptqmodel.utils.importer`.
@@ -238,9 +226,9 @@ flowchart LR
 ```
 
 **Migration.** A downstream subclass that previously participated in implicit
-discovery declared its own `SUPPORTS_FORMATS`. Call `register_kernel()` to
+discovery declared its own `CONSTRAINTS.formats`. Call `register_kernel()` to
 make that class selectable. Each concrete kernel declares the required
-`SUPPORTS_*` attributes in its own class body. The example below reuses
+`TRAITS, SUPPORTS, CONSTRAINTS` attributes in its own class body. The example below reuses
 `TorchLinear`'s implementation and capabilities for a distinct backend and
 format combination, then checks explicit lookup and CPU AUTO selection.
 
@@ -255,10 +243,16 @@ from gptqmodel.utils.importer import get_kernel_for_backend, register_kernel, se
 
 @register_kernel
 class MyLinear(TorchLinear):
-    locals().update({k: v for k, v in vars(TorchLinear).items() if k.startswith("SUPPORTS_")})
-    SUPPORTS_BACKENDS = [BACKEND.GPTQ_TORCH_ATEN]
-    SUPPORTS_METHODS = [METHOD.GPTQ]
-    SUPPORTS_FORMATS = {FORMAT.GPTQ_P: 5}
+    from dataclasses import replace
+
+    TRAITS = TorchLinear.TRAITS
+    SUPPORTS = TorchLinear.SUPPORTS
+    CONSTRAINTS = replace(
+        TorchLinear.CONSTRAINTS,
+        backends=(BACKEND.GPTQ_TORCH_ATEN,),
+        methods=(METHOD.GPTQ,),
+        formats={FORMAT.GPTQ_P: 5},
+    )
 
 
 assert get_kernel_for_backend(BACKEND.GPTQ_TORCH_ATEN, METHOD.GPTQ, FORMAT.GPTQ_P) is MyLinear
@@ -270,10 +264,10 @@ assert MyLinear in candidates
 ```
 
 Registration calls `verify_supports_params()` before publishing the class.
-A missing required capability such as `SUPPORTS_DEVICES` raises at
-registration. The class also needs a non-empty `SUPPORTS_FORMATS` dictionary
-mapping formats to integer priorities and non-empty `SUPPORTS_BACKENDS` and
-`SUPPORTS_METHODS` declarations with recognized values.
+A missing required capability such as `CONSTRAINTS.devices` raises at
+registration. The class also needs a non-empty `CONSTRAINTS.formats` dictionary
+mapping formats to integer priorities and non-empty `CONSTRAINTS.backends` and
+`CONSTRAINTS.methods` declarations with recognized values.
 
 Registration, explicit lookup and the AUTO maps resolve backend aliases for
 each declared method. For GPTQ, `BACKEND.TORCH` and `BACKEND.GPTQ_TORCH`
@@ -284,10 +278,10 @@ under the registry lock.
 
 | Declaration | Before registration validation | After registration validation |
 | --- | --- | --- |
-| Missing required `SUPPORTS_DEVICES` | Registration succeeds and AUTO can raise during device filtering. | Registration rejects the class and existing AUTO candidates remain usable. |
+| Missing required `CONSTRAINTS.devices` | Registration succeeds and AUTO can raise during device filtering. | Registration rejects the class and existing AUTO candidates remain usable. |
 | Legacy alias for an occupied triple | AUTO can select the external class while explicit lookup selects the shipped owner. | Registration rejects the conflict and both routes retain the original owner. |
 
-A `SUPPORTS_FORMATS` priority of `0` leaves the reader reachable through
+A `CONSTRAINTS.formats` priority of `0` leaves the reader reachable through
 explicit lookup. A reader that declares `PORTABLE_FALLBACK` (or
 `PORTABLE_CPU_FALLBACK`) can also serve a supported device family through
 portable fallback. Positive priorities enter AUTO.
@@ -326,7 +320,7 @@ flowchart TD
 successful reader, a higher-priority reader declared later in registry order,
 and the aggregate failure when every portable reader rejects the contract.
 
-`SUPPORTS_BACKEND_SELECTION = False` is a hard exclusion, not a default that
+`no KERNEL_FEATURE.BACKEND_SELECTION` is a hard exclusion, not a default that
 registration may override: such a class is rejected by `register_kernel()`,
 because the flag marks something the selector must never pick (a
 quantized-embeddings module, a compile-only probe).
@@ -360,10 +354,9 @@ flowchart TD
     class X,Y failure
 ```
 
-`verify_supports_params` raises `ValueError` when a class does not declare a
-`SUPPORTS_*` value that its template leaves `None` (`BaseQuantLinear`, plus
-`GroupedQuantLinear` for grouped kernels). A failing class is checked again on
-every call.
+Every concrete kernel owns `TRAITS`, `SUPPORTS` and `CONSTRAINTS`.
+Grouped kernels also supply group sizes, symmetry and activation ordering.
+`verify_supports_params` checks these declarations before validation.
 
 A few kernels keep a `validate` override because a check must run before the
 probe or the probe runs differently:
@@ -373,7 +366,6 @@ probe or the probe runs differently:
 | `QQQLinear` (and subclasses) | raises `ValueError` for an unsupported in/out shape |
 | `AwqGEMVLinear`, `AwqGEMVTritonLinear`, `AwqGEMVTorchLinear` | resolves `group_size=-1` to `in_features` and rejects non-native groups |
 | `AwqGemvMlxQuantLinear` | calls `BaseQuantLinear.validate` directly, skipping the GEMV gate |
-| `TritonV2Linear` | XPU check, then `_validate`; the Triton probe is not consulted |
 | `W4AFP8Linear`, `W4ANVFP4Linear` | `_validate`, ROCm/CUDA/capability checks, then the probe last |
 
 ## Checkpoint-format admission
@@ -426,8 +418,6 @@ flowchart LR
     class D,E failure
 ```
 
-Existing `kernel=KernelConfig(...)` and `kernel={...}` remain supported with
-enum, string and typed backend selectors.
 Configurations and effective policies are runtime-only and are not written to
 checkpoint metadata. Checkpoints continue to describe their numerical format;
 callers choose execution settings on reload.

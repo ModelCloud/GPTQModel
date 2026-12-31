@@ -24,7 +24,10 @@ class ShapeOnlyAwqGemm:
     another test file loads it in the same process.
     """
 
-    SUPPORTS_GROUP_SIZE = AwqGEMMLinear.SUPPORTS_GROUP_SIZE
+    TRAITS = frozenset([])
+    SUPPORTS = frozenset([])
+    from types import SimpleNamespace
+    CONSTRAINTS = SimpleNamespace(group_sizes=AwqGEMMLinear.CONSTRAINTS.group_sizes)
 
     @staticmethod
     def validate(**kwargs):

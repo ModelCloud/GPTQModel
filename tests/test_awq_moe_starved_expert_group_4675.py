@@ -46,6 +46,7 @@ from gptqmodel.looper.awq_processor import AWQProcessor, _AWQLayerState
 from gptqmodel.looper.named_module import NamedModule
 from gptqmodel.quantization import FORMAT, METHOD
 from gptqmodel.quantization.config import AWQConfig, CalibrationConfig
+from gptqmodel.utils.load_policy import PlacementConfig
 
 
 pytestmark = [pytest.mark.cpu]
@@ -78,7 +79,7 @@ class _MoELayer(nn.Module):
 def _unit_processor(layer):
     processor = AWQProcessor(
         tokenizer=None,
-        qcfg=AWQConfig(device="cpu", group_size=2, sym=True, fallback={}),
+        qcfg=AWQConfig(placement=PlacementConfig(device="cpu"), group_size=2, sym=True, fallback={}),
         calibration=CalibrationConfig(),
         gptq_model=SimpleNamespace(rotary_embedding=None, model=layer),
         model=layer,
@@ -300,7 +301,7 @@ def test_starved_expert_keeps_awq_for_its_group(tmp_path: Path, caplog):
         bits=4,
         group_size=32,
         desc_act=False,
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
         method=METHOD.AWQ,
         format=FORMAT.GEMM,
     )

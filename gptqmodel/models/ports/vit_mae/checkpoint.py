@@ -31,3 +31,7 @@ def normalize_checkpoint_state(state):
             raise ValueError(f"Multiple ViT-MAE weights resolve to {owner!r}")
         result[owner] = tensor
     return result
+
+
+def encoder_checkpoint_key(name):
+    return vit_key("vit." + name.removeprefix("vit.")).removeprefix("vit.")

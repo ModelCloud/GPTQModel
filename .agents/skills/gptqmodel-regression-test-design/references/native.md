@@ -51,7 +51,7 @@ Check every launch it can reach:
   that all threads reach the same barriers and run racecheck on an input that
   actually triggers the retry.
 
-Check the module's `SUPPORTS_*` declarations against the validator in the same
+Check the module's `TRAITS, SUPPORTS, CONSTRAINTS` declarations against the validator in the same
 change. Every shape they advertise must pass the validator on every dispatched
 path. Every capability they claim, such as graph capture, must hold for every
 launch. Kernel selection reads these flags, so a mismatch picks a kernel that

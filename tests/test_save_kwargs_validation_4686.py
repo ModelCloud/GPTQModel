@@ -13,7 +13,7 @@ without paying for a real quantization run.
 
 import pytest
 
-from gptqmodel import ShardConfig
+from gptqmodel import SaveConfig, ShardConfig
 from gptqmodel.models.base import BaseQModel
 
 
@@ -60,21 +60,19 @@ def test_quantized_save_accepts_its_own_parameters(tmp_path):
     """
 
     stub = _quantized_stub()
+    stub.lora_results = {"example": object()}
     seen = {}
     stub._save_quantized = lambda **call: seen.update(call)
 
     BaseQModel.save(
         stub,
         str(tmp_path),
-        meta={"a": "b"},
-        shard=ShardConfig(layout="flat", max_shard_size="20MB"),
-        quantizer="m",
-        eora_dst="adapters",
+        config=SaveConfig(meta={"a": "b"}, shard=ShardConfig(layout="flat", max_shard_size="20MB"), quantizer="example:1", eora_dst="adapters"),
     )
 
     assert seen["meta"] == {"a": "b"}
     assert seen["shard"] == ShardConfig(layout="flat", max_shard_size="20MB")
-    assert seen["quantizer"] == "m"
+    assert seen["quantizer"] == "example:1"
     assert seen["eora_dst"] == "adapters"
 
 
@@ -82,9 +80,9 @@ def test_weight_only_replacement_save_rejects_eora_dst_and_shard(tmp_path):
     """The module-replacement writer cannot store adapters or split by size."""
 
     with pytest.raises(ValueError, match="not supported when saving a weight-only") as excinfo:
-        BaseQModel.save(_quantized_stub(weight_only=True), str(tmp_path), eora_dst="adapters")
+        BaseQModel.save(_quantized_stub(weight_only=True), str(tmp_path), config=SaveConfig(eora_dst="adapters"))
 
     assert "`eora_dst`" in str(excinfo.value)
 
     with pytest.raises(ValueError, match="not supported when saving a weight-only"):
-        BaseQModel.save(_quantized_stub(weight_only=True), str(tmp_path), shard=ShardConfig())
+        BaseQModel.save(_quantized_stub(weight_only=True), str(tmp_path), config=SaveConfig(shard=ShardConfig()))

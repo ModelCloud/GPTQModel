@@ -7,6 +7,8 @@ import numpy as np
 import pytest
 import torch
 
+from gptqmodel import KVBitsConfig
+
 
 mx = pytest.importorskip("mlx.core")
 
@@ -126,8 +128,7 @@ def test_mlx_turboquant_prod_matches_torch(bits):
 def test_mlx_turboquant_cache_matches_torch(
     key_bits, value_bits, use_qjl, center_keys,
 ):
-    config = TurboQuantConfig(
-        key_bits=key_bits, value_bits=value_bits, use_qjl=use_qjl,
+    config = TurboQuantConfig(bits=KVBitsConfig(key_bits, value_bits), use_qjl=use_qjl,
         seed=2, codebook="beta", center_keys=center_keys,
         center_min_tokens=4,
     )
@@ -158,8 +159,7 @@ def test_mlx_turboquant_cache_matches_torch(
 
 
 def test_mlx_turboquant_cache_short_first_chunk_disables_centering():
-    config = TurboQuantConfig(
-        key_bits=4, value_bits=4, use_qjl=True, center_keys=True,
+    config = TurboQuantConfig(bits=KVBitsConfig(4, 4), use_qjl=True, center_keys=True,
         center_min_tokens=16,
     )
     head_dim = 32
@@ -181,8 +181,7 @@ def test_mlx_turboquant_cache_short_first_chunk_disables_centering():
 
 
 def test_mlx_turboquant_cache_does_not_commit_failed_evaluation(monkeypatch):
-    config = TurboQuantConfig(
-        key_bits=4, value_bits=4, use_qjl=True, center_keys=True,
+    config = TurboQuantConfig(bits=KVBitsConfig(4, 4), use_qjl=True, center_keys=True,
         center_min_tokens=4,
     )
     head_dim = 32

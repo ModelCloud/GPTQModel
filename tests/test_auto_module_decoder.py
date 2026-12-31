@@ -19,7 +19,7 @@ import gptqmodel.models.base as base_module
 import gptqmodel.models.loader as loader_module
 import gptqmodel.quantization.dtype as dtype_module
 import gptqmodel.quantization.nf12 as nf12_quantization
-from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
+from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, OffloadConfig, PlacementConfig
 from gptqmodel.looper.awq_processor import AWQProcessor
 from gptqmodel.looper.gptq_processor import GPTQProcessor
 from gptqmodel.looper.module_looper import ModuleLooper
@@ -315,7 +315,7 @@ def test_native_floatx_source_configuration_injects_decoder_and_preserves_lazy_w
             "quant_algo": "NVFP4",
         }
     )
-    qcfg = QuantizeConfig(bits=4, offload_to_disk=False)
+    qcfg = QuantizeConfig(bits=4, offload=OffloadConfig(enabled=False))
 
     monkeypatch.setattr(loader_module, "device_supports_dtype", lambda *args, **kwargs: True)
 
@@ -327,8 +327,8 @@ def test_native_floatx_source_configuration_injects_decoder_and_preserves_lazy_w
     )
 
     assert source_format == "nvfp4"
-    assert qcfg.offload_to_disk is True
-    assert qcfg.offload_to_disk_path is not None
+    assert qcfg.offload.enabled is True
+    assert qcfg.offload.path is not None
     assert qcfg._native_floatx_forward_plan["source_format"] == "nvfp4"
     assert qcfg._native_floatx_forward_plan["bf16_validated"] == (model_dtype is torch.bfloat16)
     decoder = next(item for item in qcfg.preprocessors if isinstance(item, AutoModuleDecoderConfig))
@@ -345,7 +345,7 @@ def test_native_floatx_source_configuration_injects_decoder_and_preserves_lazy_w
 def test_native_floatx_source_configuration_rejects_mismatched_dtypes(monkeypatch, dtype, decoder_dtype, error):
     source_config = SimpleNamespace(quantization_config={"quant_algo": "FP8"})
     preprocessors = [AutoModuleDecoderConfig(target_dtype=decoder_dtype)] if decoder_dtype is not None else []
-    qcfg = QuantizeConfig(bits=4, offload_to_disk=False, preprocessors=preprocessors)
+    qcfg = QuantizeConfig(bits=4, offload=OffloadConfig(enabled=False), preprocessors=preprocessors)
     monkeypatch.setattr(loader_module, "device_supports_dtype", lambda *args, **kwargs: True)
 
     with pytest.raises(ValueError, match=error):
@@ -353,12 +353,12 @@ def test_native_floatx_source_configuration_rejects_mismatched_dtypes(monkeypatc
             source_config, qcfg, device=torch.device("cpu"), model_dtype=dtype,
         )
 
-    assert qcfg.offload_to_disk is False
+    assert qcfg.offload.enabled is False
 
 
 def test_native_floatx_source_configuration_fails_before_model_load_without_bf16(monkeypatch):
     source_config = SimpleNamespace(quantization_config={"quant_algo": "FP8"})
-    qcfg = QuantizeConfig(bits=4, offload_to_disk=False)
+    qcfg = QuantizeConfig(bits=4, offload=OffloadConfig(enabled=False))
 
     monkeypatch.setattr(loader_module, "device_supports_dtype", lambda *args, **kwargs: False)
 
@@ -369,7 +369,7 @@ def test_native_floatx_source_configuration_fails_before_model_load_without_bf16
             device=torch.device("cuda:0"),
         )
 
-    assert qcfg.offload_to_disk is False
+    assert qcfg.offload.enabled is False
     assert not any(isinstance(item, AutoModuleDecoderConfig) for item in qcfg.preprocessors)
 
 
@@ -432,7 +432,7 @@ def test_native_floatx_source_format_reads_quark_global_and_layer_specs():
 
 @pytest.mark.parametrize("label", ["mxfp8", "mxfp4", "nvfp8"])
 def test_mx_and_nvfp8_sources_use_dense_decoder_until_kernel_is_validated(label, monkeypatch):
-    qcfg = QuantizeConfig(bits=4, offload_to_disk=False)
+    qcfg = QuantizeConfig(bits=4, offload=OffloadConfig(enabled=False))
     monkeypatch.setattr(loader_module, "device_supports_dtype", lambda *args, **kwargs: True)
     source_format = loader_module.configure_native_floatx_source_quantization(
         SimpleNamespace(quantization_config={"format": label}), qcfg, device="cuda:0",
@@ -1448,7 +1448,7 @@ def test_auto_nf12_forward_pack_respects_processor_forward_policy(
     harness.model.add_module("model", nn.Module())
     harness.model.model.add_module("proj", linear)
     harness.quantize_config = QuantizeConfig(
-        bits=4, group_size=32, offload_to_disk=False
+        bits=4, group_size=32, offload=OffloadConfig(enabled=False)
     )
     harness.lm_head = None
     harness.auto_dtype_cast_events = []
@@ -1644,7 +1644,7 @@ def test_floatx_source_quantizes_with_default_auto_nf12(tmp_path, monkeypatch, l
     model = GPTQModel.load(
         str(model_dir),
         quant=QuantizeConfig(bits=4, group_size=32),
-        device=str(device),
+        placement=PlacementConfig(device=str(device)),
     )
     rows = [
         list(range(2 + index * 16, 18 + index * 16)) for index in range(4)

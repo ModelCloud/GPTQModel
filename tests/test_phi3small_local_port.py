@@ -17,6 +17,7 @@ import torch
 import torch.nn.functional as F
 from safetensors.torch import load_file, save_file
 
+from gptqmodel import KVCacheConfig, OffloadConfig, RadixConfig
 from gptqmodel.models.definitions.phi3small import Phi3SmallQModel
 from gptqmodel.models.ports.phi3small import (
     Phi3SmallConfig,
@@ -423,7 +424,7 @@ def test_continuous_dispatch_matches_cached_generation():
         )
         expected[request_id] = result[0, len(prompt):].tolist()
 
-    dispatch = wrapper.continuous_dispatch(page_size=2)
+    dispatch = wrapper.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=2, radix=RadixConfig()))
     actual = {request_id: [] for request_id in expected}
     for request_id, prompt in enumerate(prompts):
         dispatch.submit(request_id, prompt, max_new_tokens=2)
@@ -507,7 +508,7 @@ def test_loss_matches_shifted_cross_entropy():
 
 @pytest.mark.parametrize("attention_backend", ["eager", "sdpa"])
 def test_tiny_awq_quantize_save_reload(work_dir, attention_backend):
-    from gptqmodel import BACKEND, AttnConfig, CalibrationConfig, GPTQModel
+    from gptqmodel import BACKEND, AttnConfig, CalibrationConfig, DtypeConfig, GPTQModel, PlacementConfig
     from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
     from gptqmodel.quantization.config import AWQConfig
 
@@ -537,16 +538,16 @@ def test_tiny_awq_quantize_save_reload(work_dir, attention_backend):
     tokenizer.save(source)
 
     qcfg = AWQConfig(
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
         group_size=16,
         fallback=None,
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
     )
     wrapper = GPTQModel.load(
         str(source),
         quant=qcfg,
         backend=BACKEND.TORCH,
-        dtype=torch.float16,
+        dtypes=DtypeConfig(compute=torch.float16),
         attn=AttnConfig(attention_backend),
     )
     ids = torch.arange(2, 18).reshape(2, 8)
@@ -621,8 +622,8 @@ def test_tiny_awq_quantize_save_reload(work_dir, attention_backend):
     reloaded = GPTQModel.load(
         str(packed),
         backend=BACKEND.AWQ_TORCH,
-        device="cpu",
-        dtype=torch.float16,
+        placement=PlacementConfig(device="cpu"),
+        dtypes=DtypeConfig(compute=torch.float16),
         attn=AttnConfig(attention_backend),
     )
     with torch.inference_mode():

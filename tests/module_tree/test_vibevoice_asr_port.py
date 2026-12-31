@@ -11,7 +11,18 @@ from tokenizers import AddedToken, Tokenizer
 from tokenizers.models import WordLevel
 from tokenizers.pre_tokenizers import Whitespace
 
-from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, DtypeConfig, EagerAttn, GPTQConfig, GPTQModel, HubConfig
+from gptqmodel import (
+    BACKEND,
+    AWQConfig,
+    CalibrationConfig,
+    DtypeConfig,
+    EagerAttn,
+    GPTQConfig,
+    GPTQModel,
+    HubConfig,
+    OffloadConfig,
+    PlacementConfig,
+)
 from gptqmodel.models.definitions.vibevoice_asr import VibeVoiceAsrQModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.native.auto import NativeForSpeechSeq2Seq, NativeProcessor
@@ -202,10 +213,10 @@ def test_packed_decoder_reload_preserves_dense_audio(nested_checkpoint, tmp_path
         "attn": EagerAttn(), "backend": BACKEND.TORCH,
     }
     quant = method(
-        bits=4, group_size=16, sym=method is GPTQConfig, fallback=None, device="cpu",
-        offload_to_disk=method is GPTQConfig,
+        bits=4, group_size=16, sym=method is GPTQConfig, fallback=None, placement=PlacementConfig(device="cpu"),
+        offload=OffloadConfig(enabled=method is GPTQConfig),
     )
-    dense = GPTQModel.load(root, hub=HubConfig(subfolder=folder, offline=True), device="cpu", **options)
+    dense = GPTQModel.load(root, hub=HubConfig(subfolder=folder, offline=True), placement=PlacementConfig(device="cpu"), **options)
     model = GPTQModel.load(root, hub=HubConfig(subfolder=folder, offline=True), quant=quant, **options)
     clips = [torch.sin(torch.arange(87) / f) * 0.03 for f in (5, 7, 9, 11)]
     rows = [model.processor.apply_transcription_request(clip) for clip in clips]
@@ -213,7 +224,7 @@ def test_packed_decoder_reload_preserves_dense_audio(nested_checkpoint, tmp_path
     dest = tmp_path / method.__name__
     model.save(dest)
     assert inspect_checkpoint(dest).packed_projections == 14
-    restored = GPTQModel.load(dest, device="cpu", hub=HubConfig(offline=True), **options)
+    restored = GPTQModel.load(dest, placement=PlacementConfig(device="cpu"), hub=HubConfig(offline=True), **options)
     projected = {name for name, module in restored.model.named_modules() if isinstance(module, BaseQuantLinear)}
     assert projected == {f"model.language_model.layers.{index}.{leaf}" for index in range(2) for leaf in PROJECTIONS}
     assert restored.model.lm_head.weight is not restored.model.get_input_embeddings().weight

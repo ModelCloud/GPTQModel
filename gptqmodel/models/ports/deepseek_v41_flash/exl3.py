@@ -247,31 +247,33 @@ def routed_q4nx(layer, x, indices, weights):
             or not activation_bound * tables.down_scale <= FP16_SAFE_AMAX / 2):
         return None
     op = _runtime_op("exl3_moe_coop")
-    prepared = try_prescale(x.contiguous(), bound=tables.input_bound)
-    if prepared is None:
-        return None
-    native_input, scales = prepared
     # Keep the expert-ID accumulation order of V41MoE's reference loop.
     ordered, order = indices.sort(dim=1)
     weights = weights.gather(1, order)
     width, intermediate = tables.width, tables.intermediate
-    outputs = []
-    for rows, ids, rw, scale in zip(
-        native_input.split(256 // topk), ordered.split(256 // topk),
-        weights.split(256 // topk), scales.split(256 // topk), strict=True,
-    ):
+    # Preallocate one output and prescale each native chunk's rows, so the
+    # FP16 prescale plane and the FP32 result never overlap at full-batch size.
+    rows_total = x.size(0)
+    out = torch.empty((rows_total, width), dtype=torch.float32, device=x.device)
+    chunk_rows = 256 // topk
+    for start in range(0, rows_total, chunk_rows):
+        stop = min(start + chunk_rows, rows_total)
+        prepared = try_prescale(x[start:stop].contiguous(), bound=tables.input_bound)
+        if prepared is None:
+            return None
+        rows, scale = prepared
+        ids = ordered[start:stop]
+        rw = weights[start:stop]
         capacity = min(256, max(32, 2 * ids.numel()))
         had_g, had_u = rows.new_empty((2, capacity, width)).unbind(0)
         gu_g, gu_u = rows.new_empty((2, capacity, intermediate), dtype=torch.float32).unbind(0)
         act = rows.new_empty((capacity, intermediate))
         down = rows.new_empty((capacity, width), dtype=torch.float32)
-        out = rows.new_empty(rows.shape, dtype=torch.float32)
         count = capacity * (intermediate // 128 + 2) + rows.size(0) * (width // 128) + 3
         counters = rows.new_zeros((count,), dtype=torch.int32)
         op(
             rows, ids, rw, -1, -1, width, *tables.pointers, None, None, None, *tables.rates,
             False, False, 0, limit, True, had_g, had_u, gu_g, gu_u, act,
-            down, counters, out, q4nx=True, flash_input_scale=scale,
+            down, counters, out[start:stop], q4nx=True, flash_input_scale=scale,
         )
-        outputs.append(out)
-    return outputs[0] if len(outputs) == 1 else torch.cat(outputs)
+    return out

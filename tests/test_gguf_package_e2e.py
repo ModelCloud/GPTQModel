@@ -16,6 +16,7 @@ from pathlib import Path
 
 import pytest
 
+from gptqmodel import OffloadConfig
 from gptqmodel.packaging import GGUFPackageConfig, package
 
 
@@ -46,16 +47,16 @@ def engines(tmp_path_factory):
     llama_cpp = pytest.importorskip("llama_cpp")
     if not torch.cuda.is_available():
         pytest.skip("the end-to-end comparison needs a CUDA device")
-    from gptqmodel import GPTQModel, Tokenizer
+    from gptqmodel import DtypeConfig, GPTQModel, PlacementConfig, Tokenizer
     from gptqmodel.quantization import GGUFConfig
 
     root = tmp_path_factory.mktemp("gguf-package-e2e")
     checkpoint = root / "checkpoint"
     model = GPTQModel.load(
         str(MODEL_ID),
-        quant=GGUFConfig(bits="q4_k_m", offload_to_disk=False),
-        device="cuda:0",
-        dtype=torch.float16,
+        quant=GGUFConfig(bits="q4_k_m", offload=OffloadConfig(enabled=False)),
+        placement=PlacementConfig(device="cuda:0"),
+        dtypes=DtypeConfig(compute=torch.float16),
     )
     model.quantize()
     model.save(str(checkpoint))
@@ -160,13 +161,13 @@ def test_sampling_defaults_are_readable(engines):
 
 def test_greedy_generation_and_logits_match(engines):
     torch = engines["torch"]
-    from gptqmodel import GPTQModel
+    from gptqmodel import DtypeConfig, GPTQModel, PlacementConfig
 
     llama = engines["llama"]
     prompt_ids = engines["prompt_ids"]
     llama_logits, llama_tokens = _llama_greedy(llama, prompt_ids, NEW_TOKENS)
 
-    model = GPTQModel.load(str(engines["checkpoint"]), device="cuda:0", dtype=torch.float16)
+    model = GPTQModel.load(str(engines["checkpoint"]), placement=PlacementConfig(device="cuda:0"), dtypes=DtypeConfig(compute=torch.float16))
     try:
         hf_logits, hf_tokens = _gptqmodel_greedy(torch, model, prompt_ids, NEW_TOKENS)
     finally:

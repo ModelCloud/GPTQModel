@@ -7,6 +7,8 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from gptqmodel_torch.nn import rms_norm
+
 from ...rope_parameters import ROPE_INIT_FUNCTIONS
 from ...runtime import (
     ALL_ATTN_FUNCTIONS,
@@ -43,8 +45,7 @@ def eager_attn_forward(module, q, k, v, attention_mask, scaling, dropout=0.0, **
 
 class Lfm2RMSNorm(nn.RMSNorm):
     def forward(self, x):
-        y = x.float()
-        return self.weight * (y * (y.square().mean(-1, keepdim=True) + self.eps).rsqrt()).to(x.dtype)
+        return self.weight * rms_norm(x, self.eps)
 
 
 class Lfm2MLP(nn.Module):

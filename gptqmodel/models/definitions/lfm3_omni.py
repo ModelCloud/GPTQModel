@@ -3,6 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # Contact: qubitium@modelcloud.ai, x.com/qubitium
 
+from gptqmodel import capabilities as caps
 from gptqmodel.models.ports.runtime import ProcessorMixin
 from gptqmodel_torch.lfm2 import export_lfm_mlp_key, import_lfm_mlp_key
 
@@ -23,6 +24,9 @@ class LFM3OmniQModel(LFM3QModel):
     (`model.language_model.*`, `model.audio_encoder.*`, `model.vision_tower.*`,
     `model.depth_decoder.*`, ...), so no HF conversion map is needed.
     """
+    TRAITS = frozenset({caps.TRAIT.VISION})
+    SUPPORTS = caps.SDPA_FLEX | caps.FLASH
+
 
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.lfm3_omni.configuration_lfm3_omni.Lfm3OmniConfig",

@@ -12,6 +12,7 @@ import pytest
 import torch
 from transformers import DynamicCache, LlamaConfig
 
+from gptqmodel import KVBitsConfig
 from gptqmodel.models.ports.native.llama.modeling_llama import (
     LlamaConfig as PortLlamaConfig,
 )
@@ -54,7 +55,7 @@ def _inputs(dtype, seed=31):
 @pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16, torch.float16])
 def test_packed_cache_matches_cpu(key_bits, value_bits, dtype):
     config = _config()
-    policy = TurboQuantConfig(key_bits=key_bits, value_bits=value_bits)
+    policy = TurboQuantConfig(bits=KVBitsConfig(key_bits, value_bits))
     key, value = _inputs(dtype)
     device = torch.device("cuda:0")
 
@@ -134,7 +135,7 @@ def test_gpu_model_forward_parity():
             cache=DynamicCache(config=config),
             use_cache=True,
         )
-        cache = make_turboquant_cache(config, TurboQuantConfig(key_bits=4, value_bits=3))
+        cache = make_turboquant_cache(config, TurboQuantConfig(bits=KVBitsConfig(4, 3)))
         quantized = model(input_ids, cache=cache, use_cache=True)
 
     assert quantized.cache.get_seq_length() == input_ids.shape[1]
@@ -148,7 +149,7 @@ def test_gpu_model_forward_parity():
             max_new_tokens=4,
             do_sample=False,
             cache=make_turboquant_cache(
-                config, TurboQuantConfig(key_bits=4, value_bits=3)
+                config, TurboQuantConfig(bits=KVBitsConfig(4, 3))
             ),
         )
     assert tokens.shape == (1, 10)

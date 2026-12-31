@@ -8,7 +8,18 @@ import torch
 from safetensors.torch import save_file
 from tokenizers import Tokenizer, decoders, models
 
-from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, EagerAttn, GPTQConfig, GPTQModel, HubConfig
+from gptqmodel import (
+    BACKEND,
+    AWQConfig,
+    CalibrationConfig,
+    DtypeConfig,
+    EagerAttn,
+    GPTQConfig,
+    GPTQModel,
+    HubConfig,
+    OffloadConfig,
+    PlacementConfig,
+)
 from gptqmodel.models.definitions.omniasr import OmniASRCTCQModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.omniasr import OmniASRCTCConfig, OmniASRForCTC
@@ -89,7 +100,7 @@ def native_snapshot(tmp_path):
 
 def test_nested_omniasr_ctc_processor_labels_and_greedy_padding(native_snapshot):
     root, folder = native_snapshot
-    wrapper = GPTQModel.load(root, hub=HubConfig(subfolder=folder, offline=True), dtype=torch.float32, device="cpu")
+    wrapper = GPTQModel.load(root, hub=HubConfig(subfolder=folder, offline=True), dtypes=DtypeConfig(compute=torch.float32), placement=PlacementConfig(device="cpu"))
     processor = wrapper.processor
     assert processor.tokenizer.encode("ab") == [4, 5]
     assert wrapper.tokenizer.encode("ab") == [4, 5]
@@ -117,11 +128,11 @@ def test_nested_omniasr_ctc_processor_labels_and_greedy_padding(native_snapshot)
 @pytest.mark.parametrize("method", [GPTQConfig, AWQConfig])
 def test_omniasr_ctc_quantization_and_offline_reload(tmp_path, native_snapshot, method):
     root, folder = native_snapshot
-    common = {"backend": BACKEND.TORCH, "dtype": torch.bfloat16, "attn": EagerAttn()}
-    dense = GPTQModel.load(root, hub=HubConfig(subfolder=folder, offline=True), device="cpu", **common)
+    common = {'backend': BACKEND.TORCH, 'dtypes': DtypeConfig(compute=torch.bfloat16), 'attn': EagerAttn()}
+    dense = GPTQModel.load(root, hub=HubConfig(subfolder=folder, offline=True), placement=PlacementConfig(device="cpu"), **common)
     norms = {name: param.detach().clone() for name, param in dense.model.named_parameters()
              if ".layer_norm." in name or ".final_layernorm." in name}
-    quant = method(bits=4, group_size=16, device="cpu", offload_to_disk=method is GPTQConfig, fallback=None,
+    quant = method(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=method is GPTQConfig), fallback=None,
                    sym=method is GPTQConfig)
     model = GPTQModel.load(root, hub=HubConfig(subfolder=folder, offline=True), quant=quant, **common)
     if method is GPTQConfig:
@@ -136,7 +147,7 @@ def test_omniasr_ctc_quantization_and_offline_reload(tmp_path, native_snapshot, 
     model.quantize(CalibrationConfig(dataset=rows, batch_size=1, min_length=1), backend=BACKEND.TORCH)
     destination = tmp_path / "packed"
     model.save(destination)
-    packed = GPTQModel.load(destination, device="cpu", hub=HubConfig(offline=True), **common)
+    packed = GPTQModel.load(destination, placement=PlacementConfig(device="cpu"), hub=HubConfig(offline=True), **common)
     names = {name for name, module in packed.model.named_modules() if isinstance(module, BaseQuantLinear)}
     assert names == {f"model.audio_tower.layers.{index}.{leaf}" for index in range(2) for leaf in PROJECTIONS}
     assert inspect_checkpoint(src=destination).packed_projections == len(names)

@@ -21,6 +21,8 @@ from typing import Optional
 import torch
 import torch.nn as nn
 
+from gptqmodel.kernel_capabilities import KERNEL_FEATURE, KERNEL_TRAIT, KernelConstraints
+
 from ...adapter.adapter import Adapter, Lora
 from ...models._const import DEVICE, PLATFORM
 from ...quantization import FORMAT, METHOD
@@ -37,6 +39,7 @@ from ...utils.macaq_triton import (
 from ...utils.torch import dynamo_is_compiling
 from ..forward_dtype_lock import require_no_forward
 from . import WeightOnlyQuantLinear
+from ._adapter_output import finish_adapter
 from ._checkpoint_layout import macaq_tensor_rules
 from ._compile_support import COMPILE_LEVEL
 from ._numerics import cast_fp64_to_dtype, fp32_epilogue_context, linear_fp32_reduce
@@ -143,30 +146,34 @@ class MacaqLinear(WeightOnlyQuantLinear):
     # Measured on GB10 (sm_121), torch 2.11.0+cu130: every compile level passes,
     # but explicit capture fails because `dequantize_mxfp4` copies the CPU
     # `E2M1_MAGNITUDES` table to the device on each call.
-    SUPPORTS_COMPILE_LEVEL = COMPILE_LEVEL.CUDAGRAPH
-    SUPPORTS_GRAPH_CAPTURE = False
     # The policy flag is about dynamo, not the eager capture: a static-cache
     # `generate()` traces this forward to one graph with zero breaks and the
     # compiled decode is up to 9x faster than the eager torch path (0.73 s vs
     # 6.67 s, #4984), so the auto-compile must stay on for `MACAQ_TORCH`.
-    SUPPORTS_COMPILE = True
 
-    SUPPORTS_BACKENDS = [BACKEND.MACAQ_TORCH]
-    SUPPORTS_METHODS = [METHOD.MACAQ]
-    SUPPORTS_FORMATS = {FORMAT.MXFP4_MACAQ: 100, FORMAT.MXFP4: 100}
-    SUPPORTS_BITS = [4]
-    SUPPORTS_SHARDS = True
-    SUPPORTS_TRAINING = False
-    SUPPORTS_AUTO_PADDING = False
-    SUPPORTS_IN_FEATURES_DIVISIBLE_BY = [32]
-    SUPPORTS_OUT_FEATURES_DIVISIBLE_BY = [1]
-    SUPPORTS_DEVICES = [DEVICE.ALL]
-    SUPPORTS_PLATFORM = [PLATFORM.ALL]
-    SUPPORTS_PACK_DTYPES = [torch.int32, torch.uint8]
-    SUPPORTS_ADAPTERS = [Lora]
-    SUPPORTS_DTYPES = [torch.float16, torch.bfloat16, torch.float32]
 
-    REQUIRES_FORMAT_V2 = False
+    TRAITS = frozenset({KERNEL_TRAIT.WEIGHT_ONLY})
+    SUPPORTS = frozenset({
+        KERNEL_FEATURE.SHARDS,
+        KERNEL_FEATURE.SHARDED_LOAD,
+        KERNEL_FEATURE.COMPILE,
+        KERNEL_FEATURE.BACKEND_SELECTION,
+        KERNEL_FEATURE.RAW_PACKING,
+    })
+    CONSTRAINTS = KernelConstraints(
+        compile_level=COMPILE_LEVEL.CUDAGRAPH,
+        backends=(BACKEND.MACAQ_TORCH,),
+        methods=(METHOD.MACAQ,),
+        formats={FORMAT.MXFP4_MACAQ: 100, FORMAT.MXFP4: 100},
+        bits=(4,),
+        in_features_divisible_by=(32,),
+        out_features_divisible_by=(1,),
+        devices=(DEVICE.ALL,),
+        platforms=(PLATFORM.ALL,),
+        pack_dtypes=(torch.int32, torch.uint8),
+        adapters=(Lora,),
+        dtypes=(torch.float16, torch.bfloat16, torch.float32),
+    )
     QUANT_TYPE = "macaq"
     # The Hadamard block and the smoothing pre-scale are built in
     # `compute_dtype` and multiply the activations at the activation dtype.
@@ -453,6 +460,11 @@ class MacaqLinear(WeightOnlyQuantLinear):
                 "MacaqLinear.pack requires a `macaq_result` produced by the MACaQ quantizer."
             )
         bias = None if linear is None else getattr(linear, "bias", None)
+        if linear is not None and (bias is not None) != (self.bias is not None):
+            raise ValueError(
+                f"MacaqLinear `{self.name}`: source bias does not match the target module "
+                f"(source has bias={bias is not None}, target has bias={self.bias is not None})."
+            )
         if "W_packed" not in self._buffers:
             device = None if self._buffers else macaq_result.W_packed.device
             self._allocate_buffers(bias=bias is not None, device=device)
@@ -460,6 +472,11 @@ class MacaqLinear(WeightOnlyQuantLinear):
 
     @torch.no_grad()
     def load_quant_result(self, result, bias: Optional[torch.Tensor] = None) -> None:
+        require_no_forward(self, "load a MACaQ quantization result")
+        if bias is not None and self.bias is None:
+            raise ValueError(
+                f"MacaqLinear `{self.name}`: received a bias for a module built without one."
+            )
         device = self.W_packed.device
         if self.BH is None:
             eye = torch.eye(result.BH.shape[0], dtype=result.BH.dtype, device=result.BH.device)
@@ -481,7 +498,7 @@ class MacaqLinear(WeightOnlyQuantLinear):
                 self.pre_scale.data.fill_(1.0)
         if self.BH is not None:
             self.BH.data.copy_(result.BH.to(device=device, dtype=self.compute_dtype))
-        if bias is not None and self.bias is not None:
+        if bias is not None:
             # Keep the source dtype: an FP32 bias such as -257 is -256 in
             # BF16, and the rounded value no longer cancels the product
             # (#5632). `linear_fp32_reduce` adds a wider bias in FP32 and
@@ -684,10 +701,9 @@ class MacaqLinear(WeightOnlyQuantLinear):
         # `compute_dtype`: `.to(dtype)` moves the buffers but not the attribute.
         dtype = self._forward_dtype(x_flat)
         if self.activation_precision == "w4a4":
-            # Fuse D1 scaling with an identity only when there is a scale to
-            # apply. An untransformed input can go to the direct packer.
+            # Large CUDA prefills can apply D1 directly without an identity rotation.
             bh = self.BH
-            if bh is None and self.pre_scale is not None:
+            if bh is None and self.pre_scale is not None and not macaq_cuda.use_direct_packer(x_flat, self.pre_scale):
                 bh = self._kernel_identity_bh
                 if bh is None or bh.device != x_flat.device or bh.dtype != dtype:
                     bh = torch.eye(self.had_block, dtype=dtype, device=x_flat.device)
@@ -744,9 +760,7 @@ class MacaqLinear(WeightOnlyQuantLinear):
             output = self._forward_torch(x_flat)
 
         output = output.to(x.dtype)
-        if self.adapter:
-            output = self.adapter.apply(x=x_flat, out=output)
-        return output.reshape(original_shape)
+        return finish_adapter(x_flat, output, self.adapter).reshape(original_shape)
 
 
 class MacaqTritonLinear(MacaqLinear):
@@ -755,27 +769,32 @@ class MacaqTritonLinear(MacaqLinear):
     # Measured on GB10 (sm_121), torch 2.11.0+cu130: eager runs and an explicit
     # torch.cuda.graph capture succeeds, but dynamo breaks on
     # `torch.cuda.device_count()` (non-Tensor return): EAGER only.
-    SUPPORTS_COMPILE_LEVEL = COMPILE_LEVEL.EAGER
-    SUPPORTS_GRAPH_CAPTURE = True
     # The torch path's #4984 opt-in covers `MacaqLinear`'s straight-line
     # MXFP4 dequant; this Triton decode breaks the dynamo graph on
     # `torch.cuda.device_count()`, so it must not inherit the opt-in.
-    SUPPORTS_COMPILE = False
 
-    SUPPORTS_BACKENDS = [BACKEND.MACAQ_TRITON]
-    SUPPORTS_METHODS = [METHOD.MACAQ]
-    SUPPORTS_FORMATS = {FORMAT.MXFP4_MACAQ: 100, FORMAT.MXFP4: 100}
-    SUPPORTS_BITS = [4]
-    SUPPORTS_SHARDS = True
-    SUPPORTS_TRAINING = False
-    SUPPORTS_AUTO_PADDING = False
-    SUPPORTS_IN_FEATURES_DIVISIBLE_BY = [32]
-    SUPPORTS_OUT_FEATURES_DIVISIBLE_BY = [1]
-    SUPPORTS_PACK_DTYPES = [torch.int32, torch.uint8]
-    SUPPORTS_ADAPTERS = [Lora]
-    SUPPORTS_DEVICES = [DEVICE.CUDA, DEVICE.ROCM]
-    SUPPORTS_PLATFORM = [PLATFORM.ALL]
-    SUPPORTS_DTYPES = [torch.float16, torch.bfloat16, torch.float32]
+    TRAITS = frozenset({KERNEL_TRAIT.WEIGHT_ONLY})
+    SUPPORTS = frozenset({
+        KERNEL_FEATURE.SHARDS,
+        KERNEL_FEATURE.SHARDED_LOAD,
+        KERNEL_FEATURE.GRAPH_CAPTURE,
+        KERNEL_FEATURE.BACKEND_SELECTION,
+        KERNEL_FEATURE.RAW_PACKING,
+    })
+    CONSTRAINTS = KernelConstraints(
+        compile_level=COMPILE_LEVEL.EAGER,
+        backends=(BACKEND.MACAQ_TRITON,),
+        methods=(METHOD.MACAQ,),
+        formats={FORMAT.MXFP4_MACAQ: 100, FORMAT.MXFP4: 100},
+        bits=(4,),
+        in_features_divisible_by=(32,),
+        out_features_divisible_by=(1,),
+        pack_dtypes=(torch.int32, torch.uint8),
+        adapters=(Lora,),
+        devices=(DEVICE.CUDA, DEVICE.ROCM),
+        platforms=(PLATFORM.ALL,),
+        dtypes=(torch.float16, torch.bfloat16, torch.float32),
+    )
 
     @classmethod
     def validate_once(cls):

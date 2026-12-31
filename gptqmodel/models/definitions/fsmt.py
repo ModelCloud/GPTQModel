@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Native FSMT translations with packed decoder attention and MLP projections."""
 
+from gptqmodel import capabilities as caps
+
 from ..base import BaseQModel
 from ..local import DecoderCheckpointLoader
 from ..ports.fsmt.checkpoint import TIED_CHECKPOINT_ALIASES, checkpoint_key
@@ -9,6 +11,9 @@ from .marian import MarianTranslationQModel
 
 
 class FSMTQModel(BaseQModel):
+    TRAITS = frozenset({caps.TRAIT.ENCODER_DECODER})
+    SUPPORTS = caps.SDPA_FLEX
+
     loader = DecoderCheckpointLoader(
         config_class="gptqmodel.models.ports.fsmt.configuration.FSMTConfig",
         model_class="gptqmodel.models.ports.fsmt.modeling.FSMTForConditionalGeneration",

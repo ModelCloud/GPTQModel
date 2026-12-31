@@ -23,6 +23,7 @@ from gptqmodel.adapter.targeting import (
     module_matches_targets_with_aliases,
 )
 from gptqmodel.quantization import QuantizeConfig
+from gptqmodel.utils.load_policy import PlacementConfig
 from gptqmodel.utils.model import (
     apply_dense_module_adapters,
     create_quant_module,
@@ -398,7 +399,7 @@ def _quantize_tiny_llama(tmp_path):
 
     model = GPTQModel.load(
         str(native),
-        quant=QuantizeConfig(bits=4, group_size=32, desc_act=False, device="cpu"),
+        quant=QuantizeConfig(bits=4, group_size=32, desc_act=False, placement=PlacementConfig(device="cpu")),
         backend=BACKEND.TORCH,
     )
     model.quantize(
@@ -416,7 +417,7 @@ def _quantize_tiny_llama(tmp_path):
 def test_partial_lora_and_dense_lm_head_load_end_to_end(tmp_path):
     """Quantize a tiny Llama, then load it with the two adapters from #4210."""
 
-    from gptqmodel import BACKEND, GPTQModel
+    from gptqmodel import BACKEND, GPTQModel, PlacementConfig
 
     quantized, hidden, vocab = _quantize_tiny_llama(tmp_path)
 
@@ -437,7 +438,7 @@ def test_partial_lora_and_dense_lm_head_load_end_to_end(tmp_path):
         str(quantized),
         adapter=Lora(rank=2, path=str(partial)),
         backend=BACKEND.TORCH,
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
     )
     modules = dict(loaded.model.named_modules())
     # The native decoder registers the canonical short names; the PEFT export
@@ -458,7 +459,7 @@ def test_partial_lora_and_dense_lm_head_load_end_to_end(tmp_path):
         out_features=vocab,
     )
     AdapterCache.reset()
-    base_model = GPTQModel.load(str(quantized), backend=BACKEND.TORCH, device="cpu")
+    base_model = GPTQModel.load(str(quantized), backend=BACKEND.TORCH, placement=PlacementConfig(device="cpu"))
     input_ids = torch.randint(0, vocab, (1, 8))
     with torch.inference_mode():
         base_logits = base_model.model(input_ids).logits.clone()
@@ -468,7 +469,7 @@ def test_partial_lora_and_dense_lm_head_load_end_to_end(tmp_path):
         str(quantized),
         adapter=Lora(rank=2, path=str(dense_adapter)),
         backend=BACKEND.TORCH,
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
     )
     assert isinstance(dense_model.model.lm_head, nn.Linear)
     assert dense_model.model.lm_head._gptqmodel_dense_adapter is not None
@@ -487,7 +488,7 @@ def test_peft_projection_aliases_bind_to_canonical_native_slots(tmp_path):
     logits.
     """
 
-    from gptqmodel import BACKEND, GPTQModel
+    from gptqmodel import BACKEND, GPTQModel, PlacementConfig
 
     quantized, hidden, vocab = _quantize_tiny_llama(tmp_path)
     partial = tmp_path / "partial"
@@ -503,7 +504,7 @@ def test_peft_projection_aliases_bind_to_canonical_native_slots(tmp_path):
     )
 
     AdapterCache.reset()
-    base = GPTQModel.load(str(quantized), backend=BACKEND.TORCH, device="cpu")
+    base = GPTQModel.load(str(quantized), backend=BACKEND.TORCH, placement=PlacementConfig(device="cpu"))
     input_ids = torch.tensor([[1, 2, 3, 4, 5]])
     with torch.inference_mode():
         base_logits = base.model(input_ids).logits.clone()
@@ -513,7 +514,7 @@ def test_peft_projection_aliases_bind_to_canonical_native_slots(tmp_path):
         str(quantized),
         adapter=Lora(rank=2, path=str(partial)),
         backend=BACKEND.TORCH,
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
     )
     with torch.inference_mode():
         adapted_logits = loaded.model(input_ids).logits

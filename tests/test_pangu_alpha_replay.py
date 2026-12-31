@@ -18,8 +18,9 @@ import pytest
 import torch
 import torch.nn as nn
 
-from gptqmodel import CalibrationConfig
+from gptqmodel import CalibrationConfig, OffloadConfig
 from gptqmodel.models.definitions.pangu_alpha import PanguAlphaQModel
+from gptqmodel.utils.load_policy import PlacementConfig
 from gptqmodel.utils.rocm import IS_ROCM
 
 
@@ -291,7 +292,7 @@ def test_awq_ordinary_block_replay_leaves_custom_query_alone():
 def test_pangu_last_layer_gptq_beats_rtn(tmp_path):
     """Acceptance criterion: GPTQ must be closer than RTN on the top-query layer."""
 
-    from gptqmodel import GPTQModel
+    from gptqmodel import DtypeConfig, GPTQModel, PlacementConfig
     from gptqmodel.models.ports.pangu_alpha import GPTPanguForCausalLM
     from gptqmodel.models.ports.pangu_alpha.tokenization_pangu import GPTPanguTokenizer
     from gptqmodel.quantization.config import GPTQConfig, RTNConfig
@@ -320,16 +321,16 @@ def test_pangu_last_layer_gptq_beats_rtn(tmp_path):
 
     errors = {}
     for label, config in (
-        ("RTN", RTNConfig(bits=4, group_size=32, device="cpu")),
-        ("GPTQ", GPTQConfig(bits=4, group_size=32, device="cpu")),
+        ("RTN", RTNConfig(bits=4, group_size=32, placement=PlacementConfig(device="cpu"))),
+        ("GPTQ", GPTQConfig(bits=4, group_size=32, placement=PlacementConfig(device="cpu"))),
     ):
-        model = GPTQModel.load(str(path), quant=config, dtype=torch.float32)
+        model = GPTQModel.load(str(path), quant=config, dtypes=DtypeConfig(compute=torch.float32))
         model.quantize(CalibrationConfig(dataset=calibration, batch_size=1))
         save_path = tmp_path / label
         model.save(str(save_path))
         del model
 
-        reloaded = GPTQModel.load(str(save_path), device="cpu", dtype=torch.float32)
+        reloaded = GPTQModel.load(str(save_path), placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float32))
         with torch.no_grad():
             quantized = reloaded.model.transformer.h[-1].self_attn.q(custom_query)
         errors[label] = float((quantized - reference).norm() / reference.norm())
@@ -352,7 +353,7 @@ def test_pangu_unpadded_calibration_reaches_every_gptq_module(tmp_path, monkeypa
     just the downstream quality comparison.
     """
 
-    from gptqmodel import GPTQModel
+    from gptqmodel import DtypeConfig, GPTQModel
     from gptqmodel.quantization.config import GPTQConfig
     from gptqmodel.quantization.gptq import GPTQ
 
@@ -387,8 +388,8 @@ def test_pangu_unpadded_calibration_reaches_every_gptq_module(tmp_path, monkeypa
 
     model = GPTQModel.load(
         str(path),
-        quant=GPTQConfig(bits=4, group_size=32, device="cpu"),
-        dtype=torch.float32,
+        quant=GPTQConfig(bits=4, group_size=32, placement=PlacementConfig(device="cpu")),
+        dtypes=DtypeConfig(compute=torch.float32),
     )
     model.quantize(CalibrationConfig(dataset=calibration, batch_size=1))
 
@@ -427,16 +428,16 @@ def test_last_layer_replay_materializes_lazy_shell(tiny_pangu_2l):
     Accelerate offload hook to restore from.
     """
 
-    from gptqmodel import GPTQModel
+    from gptqmodel import DtypeConfig, GPTQModel
     from gptqmodel.quantization.config import GPTQConfig
     from gptqmodel.utils.offload import is_meta_module
 
     model = GPTQModel.load(
         str(tiny_pangu_2l),
         quant=GPTQConfig(
-            bits=4, group_size=32, device="cpu", offload_to_disk=True
+            bits=4, group_size=32, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=True)
         ),
-        dtype=torch.float32,
+        dtypes=DtypeConfig(compute=torch.float32),
     )
     transformer = model.model.transformer
     assert is_meta_module(transformer.final_layernorm)
@@ -508,7 +509,7 @@ def test_pangu_2_layer_quantize_completes(
 ):
     """End-to-end #5135: the last layer must replay in every load configuration."""
 
-    from gptqmodel import GPTQModel
+    from gptqmodel import DtypeConfig, GPTQModel, PlacementConfig
     from gptqmodel.quantization.config import GPTQConfig
 
     dtype = torch.float32 if device == "cpu" else _gpu_dtype()
@@ -526,10 +527,10 @@ def test_pangu_2_layer_quantize_completes(
         quant=GPTQConfig(
             bits=4,
             group_size=32,
-            device=device,
-            offload_to_disk=offload_to_disk,
+            placement=PlacementConfig(device=device),
+            offload=OffloadConfig(enabled=offload_to_disk),
         ),
-        dtype=dtype,
+        dtypes=DtypeConfig(compute=dtype),
     )
     model.quantize(CalibrationConfig(dataset=calibration, batch_size=1))
 
@@ -538,7 +539,7 @@ def test_pangu_2_layer_quantize_completes(
     del model
 
     reloaded = GPTQModel.load(
-        str(save_path), device=device, dtype=dtype
+        str(save_path), placement=PlacementConfig(device=device), dtypes=DtypeConfig(compute=dtype)
     )
     reloaded.model.eval()
     with torch.no_grad():

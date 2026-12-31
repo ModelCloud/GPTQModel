@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Quantize the two PP-OCRv5 mobile SVTR blocks."""
 
+from gptqmodel import capabilities as caps
+
 from ...utils.model import MODALITY
 from ..base import BaseQModel
 from ..local import LocalModelLoader
@@ -9,6 +11,9 @@ from ..ports.pp_ocrv5_mobile_rec.checkpoint import checkpoint_key
 
 
 class PPOCRV5MobileRecQModel(BaseQModel):
+    TRAITS = frozenset({caps.TRAIT.VISION})
+    SUPPORTS = caps.SDPA
+
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.pp_ocrv5_mobile_rec.configuration.PPOCRV5MobileRecConfig",
         model_class="gptqmodel.models.ports.pp_ocrv5_mobile_rec.modeling.PPOCRV5MobileRecForTextRecognition",

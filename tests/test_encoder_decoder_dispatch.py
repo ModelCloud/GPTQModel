@@ -6,6 +6,7 @@ from collections import Counter
 import pytest
 import torch
 
+from gptqmodel_torch import KVCacheConfig, RadixConfig
 from gptqmodel_torch.conditional_dispatch import ConditionalDispatchAdapter
 from gptqmodel_torch.dispatch import ContinuousDispatch
 from gptqmodel_torch.encoder_decoder import EncoderDecoderAdapter
@@ -79,7 +80,7 @@ def test_interleaved_encoder_decoder_requests_match_dense_logits(family):
         layer.cross_attn.k.register_forward_hook(count(index))
     model.register_forward_hook(lambda module, args, result: observed.append(result.logits[:, -1, :]))
     scheduler = ContinuousDispatch(
-        model, device="cpu", dtype=torch.float32, conditional=ConditionalDispatchAdapter(model), page_size=2
+        model, device="cpu", dtype=torch.float32, conditional=ConditionalDispatchAdapter(model), kv=KVCacheConfig(backend="paged", tokens_per_page=2, attn="gather", radix=RadixConfig())
     )
 
     scheduler.submit(0, prompt, processor_inputs=sources[0], max_new_tokens=3)
@@ -107,7 +108,7 @@ def test_precomputed_encoder_outputs_and_cancelled_context():
     encoder_outputs = model.get_encoder()(**source)
     token = model(**source, decoder_input_ids=torch.tensor([prompt]), use_cache=False).logits[0, -1].argmax().item()
     scheduler = ContinuousDispatch(
-        model, device="cpu", dtype=torch.float32, conditional=EncoderDecoderAdapter(model), page_size=1
+        model, device="cpu", dtype=torch.float32, conditional=EncoderDecoderAdapter(model), kv=KVCacheConfig(backend="paged", tokens_per_page=1, attn="gather", radix=RadixConfig())
     )
     model.get_encoder().register_forward_pre_hook(lambda *args: pytest.fail("unexpected encoder execution"))
     scheduler.submit("request", prompt, processor_inputs=source, max_new_tokens=1)
@@ -206,7 +207,7 @@ def test_standalone_decoder_reuses_request_private_encoder_projections(family):
     key_projection.register_forward_hook(lambda *args: projections.append(1))
     model.register_forward_hook(lambda m, args, result: observed.append(result.logits[:, -1]))
     scheduler = ContinuousDispatch(
-        model, device="cpu", dtype=torch.float32, conditional=ConditionalDispatchAdapter(model), page_size=2
+        model, device="cpu", dtype=torch.float32, conditional=ConditionalDispatchAdapter(model), kv=KVCacheConfig(backend="paged", tokens_per_page=2, attn="gather", radix=RadixConfig())
     )
     for ident, source in enumerate(sources):
         scheduler.submit(ident, prompt, processor_inputs=source, max_new_tokens=3)

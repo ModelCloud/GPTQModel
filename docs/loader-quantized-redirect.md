@@ -10,11 +10,11 @@ Options after `src` and `dst` are keyword-only. For a gated repository, pass
 `auth=os.environ["HF_TOKEN"]` to supply a credential string. Omit `auth`
 to use the Hub client’s default credential handling.
 Use [`dtypes=`](#weight-storage-and-compute) for mixed precision. Saves default to flat output. Import
-`ShardConfig` from `gptqmodel` to select a layout and size limit, for example
-`model.save(dst="./output", shard=ShardConfig(layout="flat", max_shard_size="4GB"))`.
+`SaveConfig` and `ShardConfig` from `gptqmodel` to select a layout and size limit, for example
+`model.save(dst="./output", config=SaveConfig(shard=ShardConfig(layout="flat", max_shard_size="4GB")))`.
 Use `layout="single"` for a single file or `layout="per_layer"` for layer directories.
 An explicit `ShardConfig()` groups non-layer tensors in one `global.safetensors`.
-Pass `meta={"author": "ModelCloud"}` to add custom safetensors header fields.
+Pass `config=SaveConfig(meta={"author": "ModelCloud"})` to add custom safetensors header fields.
 
 
 For a dense text model, save the tokenizer alongside the weights so the
@@ -95,7 +95,7 @@ processor.save(dst=output)
 Previously, `GPTQModel.load` forwarded individual Hub and trust keywords.
 It now rejects them before reading the checkpoint, even for `None`.
 Import `HubConfig` and `RemoteCodeConfig` from `gptqmodel`, and `Placement`
-from `gptqmodel.weight_loader`. Keep `src`, `auth`, `dtypes`, `device`, `backend`
+from `gptqmodel.weight_loader`. Keep `src`, `auth`, `dtypes`, `placement`, `backend`
 and `quant` on the load call.
 
 | Former load keyword | Current spelling |
@@ -105,7 +105,7 @@ and `quant` on the load call.
 | Snapshot controls such as `max_workers` | `HubConfig(max_workers=4)` |
 | `trust_remote_code`, `tokenizer_trust_remote_code` | `remote=RemoteCodeConfig(model=False, tokenizer=False)` |
 | `code_revision` | `RemoteCodeConfig(revision="code-ref")` for model code |
-| `offload_dir` | `placement=Placement({"": "cpu", "model.layers.0": "disk>cpu"}, offload_dir="/tmp/offload")` |
+| `offload_dir` | `placement=PlacementConfig(plan=Placement({"": "cpu", "model.layers.0": "disk>cpu"}, offload_dir="/tmp/offload"))` |
 
 Omit `remote` to deny both permissions. Enabling one never enables the other.
 Checkpoint Python also requires the [existing safety bypass](trust-remote-code-isolation.md).
@@ -136,18 +136,17 @@ preserves existing automatic selection.
 
 ```python
 import torch
-from gptqmodel import DtypeConfig, GPTQModel, KernelConfig, RuntimeConfig
+from gptqmodel import PlacementConfig, DtypeConfig, GPTQModel, RuntimeConfig
 
 model = GPTQModel.load(
     "./checkpoint",
-    device="cpu",
+    placement=PlacementConfig(device="cpu"),
     dtypes=DtypeConfig(
         compute=torch.bfloat16,
         weights=torch.float16,
         dynamic={"model.layers.*.input_layernorm": torch.float32},
     ),
-    runtime=RuntimeConfig(cpu_workers=2),
-    kernel=KernelConfig(cpu_bf16x3_matmul=False),
+    runtime=RuntimeConfig(cpu_workers=2, cpu_bf16x3_matmul=False),
 )
 ```
 
@@ -620,7 +619,7 @@ Previously, `GPTQModel.load(src, attn_implementation="sdpa")` passed a string
 directly to the loader. That keyword now raises `TypeError`, even when set to
 `None`. Select a backend with an `AttnConfig` subclass for dense or packed
 checkpoints. `SDPAttn()` selects scaled dot product attention (`sdpa`).
-Use `EagerAttn()` for eager attention or `Flash2Attn()` for FlashAttention 2.
+See [attention selection](attention-support.md) for eager, FlexAttention and FlashAttention 2, 3 and 4 presets.
 
 ```python
 from gptqmodel import GPTQModel, SDPAttn

@@ -7,8 +7,21 @@ import json
 import pytest
 import torch
 
-from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, GPTQConfig, GPTQModel
-from gptqmodel.models.definitions.wav2vec2_bert import Wav2Vec2BertCTCQModel
+from gptqmodel import (
+    ATTN,
+    BACKEND,
+    TRAIT,
+    AWQConfig,
+    CalibrationConfig,
+    DtypeConfig,
+    GPTQConfig,
+    GPTQModel,
+    OffloadConfig,
+    PlacementConfig,
+    SDPAttn,
+)
+from gptqmodel.capabilities import capabilities_for
+from gptqmodel.models.definitions.wav2vec2_bert import Wav2Vec2BertCTCQModel, Wav2Vec2BertEncoderQModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.seamless_m4t.processing import SeamlessM4TFeatureExtractor
 from gptqmodel.models.ports.wav2vec2_bert.checkpoint import checkpoint_key
@@ -16,6 +29,7 @@ from gptqmodel.models.ports.wav2vec2_bert.configuration import Wav2Vec2BertConfi
 from gptqmodel.models.ports.wav2vec2_bert.modeling import (
     Wav2Vec2BertAttn,
     Wav2Vec2BertForCTC,
+    Wav2Vec2BertModel,
     Wav2Vec2BertRelativePositions,
 )
 
@@ -164,9 +178,9 @@ def checkpoint(tmp_path):
 
 @pytest.mark.parametrize("method", [GPTQConfig, AWQConfig])
 def test_ctc_quantize_save_and_reload(tmp_path, checkpoint, method):
-    quant = method(bits=4, group_size=16, device="cpu", offload_to_disk=method is GPTQConfig)
+    quant = method(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=method is GPTQConfig))
     quant.fallback = None
-    model = GPTQModel.load(tmp_path, quant=quant, dtype=torch.bfloat16, backend=BACKEND.TORCH)
+    model = GPTQModel.load(tmp_path, quant=quant, dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH)
     assert type(model) is Wav2Vec2BertCTCQModel
     assert model.processor.tokenizer.pad_token_id == 7
     assert model.processor.tokenizer.encode("A B") == [4, 3, 5]
@@ -174,7 +188,7 @@ def test_ctc_quantize_save_and_reload(tmp_path, checkpoint, method):
     model.quantize(CalibrationConfig(dataset=rows, batch_size=1, min_length=1), backend=BACKEND.TORCH)
     output_path = tmp_path / "packed"
     model.save(output_path)
-    packed = GPTQModel.load(output_path, dtype=torch.bfloat16, device="cpu", backend=BACKEND.TORCH)
+    packed = GPTQModel.load(output_path, dtypes=DtypeConfig(compute=torch.bfloat16), placement=PlacementConfig(device="cpu"), backend=BACKEND.TORCH)
     native = packed.model.wav2vec2_bert
     baseline = checkpoint.wav2vec2_bert
     for block, dense in zip(native.encoder.layers, baseline.encoder.layers, strict=True):
@@ -191,3 +205,78 @@ def test_ctc_quantize_save_and_reload(tmp_path, checkpoint, method):
     assert output.sequences[1, -1] == 7
     assert torch.isfinite(output.logits).all()
     assert len(packed.processor.batch_decode(output.sequences)) == 2
+
+
+@pytest.mark.parametrize("adapter", [False, True])
+@torch.no_grad()
+def test_bert_encoder_masked_features_and_states(adapter):
+    transformers = pytest.importorskip("transformers")
+    options = settings(architectures=["Wav2Vec2BertModel"], add_adapter=adapter)
+    config = transformers.Wav2Vec2BertConfig(**options)
+    config._attn_implementation = "eager"
+    reference = transformers.Wav2Vec2BertModel(config).eval()
+    model = Wav2Vec2BertModel(Wav2Vec2BertConfig(**options)).eval()
+    key = Wav2Vec2BertEncoderQModel.checkpoint_key_for_load
+    model.load_state_dict({key(name): tensor for name, tensor in reference.state_dict().items()}, strict=True)
+    inputs = SeamlessM4TFeatureExtractor(num_mel_bins=8, feature_size=8)(waveforms(), sampling_rate=16000)
+    expected = reference(**inputs, output_hidden_states=True)
+    actual = model(**inputs, output_hidden_states=True)
+    torch.testing.assert_close(actual.last_hidden_state, expected.last_hidden_state)
+    torch.testing.assert_close(actual.extract_features, expected.extract_features)
+    torch.testing.assert_close(actual.hidden_states, expected.hidden_states)
+    torch.testing.assert_close(model(**inputs, return_dict=False), (actual.last_hidden_state, actual.extract_features))
+
+
+@pytest.mark.parametrize("method", [GPTQConfig, AWQConfig])
+def test_standalone_bert_encoder_round_trip(tmp_path, method):
+    SeamlessM4TFeatureExtractor(feature_size=8, num_mel_bins=8).save(tmp_path)
+    config = Wav2Vec2BertConfig(**settings(architectures=["Wav2Vec2BertModel"]))
+    with torch.random.fork_rng():
+        torch.manual_seed(67)
+        baseline = Wav2Vec2BertModel(config).eval()
+    plan = ModulePlan.from_tree(Wav2Vec2BertEncoderQModel.module_tree)
+    layer = baseline.encoder.layers[0]
+    assert Wav2Vec2BertEncoderQModel.awq_fold_declarations(None, layer) == []
+    owners = {name.rsplit(".", 1)[0] for name in layer.state_dict()}
+    specs = [plan.find(owner) for owner in owners]
+    assert all(spec is not None and (spec.quantize or "!" in spec.flags) for spec in specs)
+    assert sum(spec.quantize for spec in specs) == 8
+
+    weights = {}
+    for name, tensor in baseline.state_dict().items():
+        key = name.replace("subsampler.", "adapter.").replace(".relative_key_embedding.", ".distance_embedding.")
+        key = key.replace(".mlp_before.", ".ffn1.").replace(".depth_layernorm.", ".depthwise_layer_norm.")
+        weights["wav2vec2_bert." + key if method is GPTQConfig else key] = tensor
+    baseline.save(tmp_path, state_dict=weights)
+    quant = method(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=method is GPTQConfig), fallback=None)
+    options = {"dtypes": DtypeConfig(compute=torch.bfloat16), "backend": BACKEND.TORCH, "attn": SDPAttn()}
+    wrapped = GPTQModel.load(tmp_path, quant=quant, **options)
+    assert type(wrapped) is Wav2Vec2BertEncoderQModel
+    assert wrapped.tokenizer is None
+    rows = [dict(wrapped.processor(signal, sampling_rate=16000)) for signal in waveforms()]
+    wrapped.quantize(CalibrationConfig(dataset=rows, batch_size=1, min_length=1), backend=BACKEND.TORCH)
+    output = tmp_path / "packed"
+    wrapped.save(output)
+    packed = GPTQModel.load(output, placement=PlacementConfig(device="cpu"), **options)
+    assert type(packed.model) is Wav2Vec2BertModel
+    assert wrapped.attn is packed.attn is ATTN.SDPA
+    assert packed.model.encoder.layers[0].self_attn.config._attn_implementation == "sdpa"
+    assert packed.tokenizer is None
+    for block in packed.model.encoder.layers:
+        assert sum(hasattr(module, "qweight") for module in block.modules()) == 8
+    for name, weight in baseline.subsampler.state_dict().items():
+        actual = packed.model.subsampler.state_dict()[name]
+        torch.testing.assert_close(actual, weight.to(actual), atol=0, rtol=0)
+    batch = packed.processor(waveforms(), sampling_rate=16000)
+    with torch.no_grad():
+        result = packed(**batch)
+        assert torch.isfinite(result.last_hidden_state).all()
+        torch.testing.assert_close(result.to_tuple(), wrapped(**batch).to_tuple(), atol=0, rtol=0)
+
+
+def test_standalone_bert_attention_capabilities():
+    declared = capabilities_for(Wav2Vec2BertEncoderQModel, "wav2vec2-bert")
+    assert declared.traits == {TRAIT.AUDIO}
+    assert declared.attention == {ATTN.EAGER, ATTN.SDPA}
+    with pytest.raises(ValueError, match="does not support"):
+        declared.validate("wav2vec2-bert", ATTN.FLASH2)

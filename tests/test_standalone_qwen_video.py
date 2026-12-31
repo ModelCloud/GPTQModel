@@ -13,6 +13,7 @@ import torch
 from datashoal import SafeTensors
 from safetensors.torch import load_file
 
+from gptqmodel_torch import BatchingConfig, KVCacheConfig, RadixConfig
 from tests.test_standalone_llama import _block_model_dependencies
 
 
@@ -179,7 +180,7 @@ def _worker(root):
         for label, value in inputs.items():
             torch.testing.assert_close(value, reference[f"{key}.{label}"], rtol=0, atol=0)
         requests.append(inputs)
-    dispatcher = model.continuous_dispatch(page_size=2, max_batch_size=2)
+    dispatcher = model.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=2, attn="gather", radix=RadixConfig()), batching=BatchingConfig(max_batch_size=2))
     actual = {0: [], 1: []}
     for index, inputs in enumerate(requests):
         dispatcher.submit(index, inputs["input_ids"][0].tolist(), max_new_tokens=3, processor_inputs=inputs)

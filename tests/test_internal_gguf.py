@@ -10,6 +10,7 @@ import numpy as np
 import pytest
 import torch
 
+from gptqmodel import RuntimeConfig
 from gptqmodel.nn_modules.qlinear import gguf as gguf_qlinear
 from gptqmodel.utils import internal_gguf
 from gptqmodel.utils.kernel import KernelConfig
@@ -390,7 +391,7 @@ def test_gguf_accepts_only_tensor_data_and_final_alignment(tmp_path, tail):
 def test_public_gguf_refuses_overlay_before_transformers(tmp_path, monkeypatch, policy):
     from transformers import PreTrainedConfig
 
-    from gptqmodel import GPTQModel
+    from gptqmodel import GPTQModel, PlacementConfig
 
     path = _write_minimal_gguf_tensor(
         tmp_path, tensor_type=internal_gguf.GGMLQuantizationType.F32, shape=(1,), data=bytes(4),
@@ -400,7 +401,7 @@ def test_public_gguf_refuses_overlay_before_transformers(tmp_path, monkeypatch, 
         stream.write(b"marker")
     monkeypatch.setattr(PreTrainedConfig, "get_config_dict", lambda *a, **kw: pytest.fail("read unsafe GGUF"))
     with pytest.raises(ValueError, match="Unsafe GGUF"):
-        GPTQModel.load(str(path), device="cpu", kernel=KernelConfig(gguf_native_quantized_loader=policy))
+        GPTQModel.load(str(path), placement=PlacementConfig(device="cpu"), runtime=RuntimeConfig(gguf_native_quantized_loader=policy))
 
 
 @pytest.mark.parametrize("key", ["tokenizer.chat_template", "tokenizer.chat_template.tool_use"])

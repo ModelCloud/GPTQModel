@@ -16,7 +16,16 @@ from safetensors.torch import save_file
 from tokenizers import Tokenizer, models, pre_tokenizers
 
 import gptqmodel.models.loader as loader_module
-from gptqmodel import BACKEND, CalibrationConfig, EagerAttn, GPTQModel, RemoteCodeConfig
+from gptqmodel import (
+    BACKEND,
+    CalibrationConfig,
+    DtypeConfig,
+    EagerAttn,
+    GPTQModel,
+    OffloadConfig,
+    PlacementConfig,
+    RemoteCodeConfig,
+)
 from gptqmodel.looper.input_cache import InputCache
 from gptqmodel.looper.stage_inputs_capture import StageInputsCapture
 from gptqmodel.models.ports.mimo_v2.configuration_mimo_v2 import MiMoV2Config
@@ -279,9 +288,8 @@ def test_mimo_cpu_gptq_roundtrip(
         group_size=group_size,
         desc_act=False,
         sym=True,
-        device="cpu",
-        offload_to_disk=True,
-        offload_to_disk_path=str(tmp_path / "offload"),
+        placement=PlacementConfig(device="cpu"),
+        offload=OffloadConfig(enabled=True, path=str(tmp_path / 'offload')),
         preprocessors=(
             [AutoModuleDecoderConfig(target_dtype=execution_dtype)]
             if explicit_decoder
@@ -296,7 +304,7 @@ def test_mimo_cpu_gptq_roundtrip(
         quant=config,
         backend=BACKEND.TORCH,
         remote=RemoteCodeConfig(model=True, tokenizer=True),
-        dtype=dtype,
+        dtypes=DtypeConfig(compute=dtype),
         attn=EagerAttn(),
     )
     decoders = [
@@ -323,7 +331,7 @@ def test_mimo_cpu_gptq_roundtrip(
         quant=config,
         backend=BACKEND.TORCH,
         remote=RemoteCodeConfig(model=True, tokenizer=True),
-        dtype=dtype,
+        dtypes=DtypeConfig(compute=dtype),
         attn=EagerAttn(),
     )
     assert model.model.model.layers[0].self_attn.fused_qkv.weight.is_meta
@@ -418,9 +426,9 @@ def test_mimo_cpu_gptq_roundtrip(
     reloaded = GPTQModel.load(
         str(output),
         backend=BACKEND.GPTQ_TORCH,
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
         remote=RemoteCodeConfig(model=True, tokenizer=True),
-        dtype=execution_dtype,
+        dtypes=DtypeConfig(compute=execution_dtype),
         attn=EagerAttn(),
     )
     assert (
@@ -501,8 +509,8 @@ def test_mimo_quantization_rejects_incompatible_dtypes_before_construction(
     make_source(source, 4)
     config = QuantizeConfig(
         bits=4,
-        device="cpu",
-        offload_to_disk_path=str(tmp_path / "offload"),
+        placement=PlacementConfig(device="cpu"),
+        offload=OffloadConfig(path=str(tmp_path / 'offload')),
         preprocessors=(
             [AutoModuleDecoderConfig(target_dtype=decoder_dtype)]
             if decoder_dtype is not None
@@ -520,7 +528,7 @@ def test_mimo_quantization_rejects_incompatible_dtypes_before_construction(
             quant=config,
             backend=BACKEND.TORCH,
             remote=RemoteCodeConfig(model=True, tokenizer=True),
-            dtype=dtype,
+            dtypes=DtypeConfig(compute=dtype),
             attn=EagerAttn(),
         )
 
@@ -538,9 +546,8 @@ def test_mimo_rejects_awq_before_construction(
     make_source(source, tp)
     config = AWQConfig(
         bits=4,
-        device="cpu",
-        offload_to_disk=False,
-        offload_to_disk_path=str(tmp_path / "offload"),
+        placement=PlacementConfig(device="cpu"),
+        offload=OffloadConfig(enabled=False, path=str(tmp_path / 'offload')),
         preprocessors=[AutoModuleDecoderConfig()] if explicit_decoder else [],
     )
     preprocessors = list(config.preprocessors)
@@ -558,5 +565,5 @@ def test_mimo_rejects_awq_before_construction(
             attn=EagerAttn(),
         )
     assert config.preprocessors == preprocessors
-    assert config.offload_to_disk is False
+    assert config.offload.enabled is False
     assert not hasattr(config, "_native_floatx_forward_plan")

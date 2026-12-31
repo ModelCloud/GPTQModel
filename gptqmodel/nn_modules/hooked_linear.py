@@ -450,10 +450,13 @@ class HookedLinear(torch.nn.Linear):
         if prepared.replay_mode is not None:
             # Replay carries a compute-precision operand, so the GEMM runs in
             # FP32 and returns the model dtype instead of relying on a
-            # matching-dtype `super().forward`.
-            output = torch.nn.functional.linear(input.float(), self.weight.float(),
-                                                 self.bias.float() if self.bias is not None else None)
-            output = output.to(prepared.replay_output_dtype)
+            # matching-dtype `super().forward`.  The projection stages bounded
+            # FP32 weight tiles rather than casting the whole weight at once.
+            from .qlinear.w4a_llama_replay import replay_dense_linear
+
+            output = replay_dense_linear(
+                input, self.weight, self.bias, prepared.replay_output_dtype
+            )
         else:
             output = super().forward(input)
         if self.forward_hook:

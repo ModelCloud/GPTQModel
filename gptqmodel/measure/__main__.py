@@ -14,6 +14,8 @@ from typing import List, Optional, Sequence
 
 import torch
 
+from gptqmodel import PlacementConfig
+
 from .config import (
     GradedThresholdConfig,
     KLDConfig,
@@ -218,12 +220,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     try:
         from .. import GPTQModel
 
-        candidate = GPTQModel.load(args.model, device=args.device)
+        candidate = GPTQModel.load(args.model, placement=PlacementConfig(device=args.device))
         # The reference goes through the definition-owned loader: a port-backed
         # model type (TeleChat2, ...) is not in Transformers' AutoModel map, and
         # `--reference-device` still decides where it lives.
         reference_device = args.reference_device or args.device or "cpu"
-        reference = GPTQModel.load(args.reference, device=reference_device).model
+        reference = GPTQModel.load(args.reference, placement=PlacementConfig(device=reference_device)).model
         reference = reference.eval()
         report = candidate.measure(
             MeasureConfig(

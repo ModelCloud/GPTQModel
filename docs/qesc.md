@@ -52,6 +52,9 @@ disables ambient autocast for calibration and replay. The step size is
 resolve to the lower expert index. Padding rows are excluded from teacher
 and student calibration.
 
+When the router is on MPS, calibration ranks FP64 teacher logits on their
+source device and casts the selected values to FP32 before transfer.
+
 Equation 5 in the paper uses the same `W` notation on both sides. The
 production objective above freezes the teacher at `W0`. The internal
 `shared_w` control uses `(Xq - X) Wᵀ` and sets the step size from the norm of
@@ -64,8 +67,8 @@ that input difference.
    expert indices. Padding rows are excluded.
 2. The layer's attention subset is quantized first.
 3. Before the routed-expert subset captures inputs, QESC runs one serial
-   calibration replay with Hessian capture suppressed. Router inputs from all
-   calibration batches are aggregated and used to calibrate each router once.
+   calibration replay with Hessian capture suppressed. Each router's inputs
+   are paired with the corresponding teacher batches and validated.
 4. The normal routed-expert capture pass then runs under the updated router,
    and the experts use the ordinary GPTQ solve.
 
@@ -75,8 +78,13 @@ flowchart TD
     B -->|Valid router logits| C["GPTQProcessor quantizes attention"]
     B -->|Unsupported router or capture| X["Raise before quantizing layers"]
     C --> D["QESCProcessor.prepare_subset_forward_capture"]
-    D -->|Finite router update| E["Replay experts with calibrated routing"]
-    D -->|Batch mismatch or invalid update| Y["Raise before router write-back"]
+    D -->|Matched batches| H["qesc_calibrate_from_batches"]
+    D -->|Batch mismatch| Y["Raise before router write-back"]
+    H -->|Valid captures| I["_qesc_solve_batches"]
+    H -->|Invalid capture| Y
+    I -->|Invalid loss or weight| Y
+    I -->|All router updates ready| J["Write router weights and release teacher captures"]
+    J --> E["Replay experts with calibrated routing"]
     E --> F["GPTQ solve and pack"]
     F --> G["Save GPTQ tensors and dense router weights"]
 ```
@@ -92,11 +100,16 @@ contain the calibrated router weights and the QESC configuration.
 
 ## Calibration scratch
 
-Router calibration streams token rows through bounded chunks instead of
-widening the full calibration matrix, reuses one `[tokens, experts]` buffer for
-the sparse gradient mask, and checks finiteness in bounded chunks. Teacher
-Top-K masks and projection verification are also row-chunked; frozen-teacher
-capture no longer copies padded inputs. See
+| Stage | Previous prepass | Current prepass |
+| --- | --- | --- |
+| Solver inputs | Concatenate all student rows and teacher fields | Read ordered slices of the captured batches, staging rows that cross a batch boundary |
+| Teacher data on the solver device | Transfer the entire prepared Top-K mask | Transfer the current chunk from CPU captures and validate precomputed masks in chunks |
+| Optimizer step | Accumulate across all valid token rows | Accumulate across the same global row order and update the weight copy once per step |
+
+Router calibration reuses a chunk-sized logits buffer for the sparse gradient
+mask. The `shared_w` control prepares expert indices from the original teacher
+precision and uses a zero target. Teacher Top-K selection, projection
+verification, and finiteness checks use bounded chunks. See
 [QEP, LPCD and QESC quantization scratch](kernel-scratch-lifecycle.md#qep-lpcd-and-qesc-quantization-scratch).
 
 ## Router support

@@ -16,7 +16,15 @@ from tokenizers.models import WordLevel
 from transformers import GenerationConfig, PreTrainedTokenizerFast, Qwen3_5ForConditionalGeneration
 from transformers.models.qwen3_5.configuration_qwen3_5 import Qwen3_5Config as NativeQwen3_5Config
 
-from gptqmodel import CalibrationConfig, GPTQModel, HubConfig, RemoteCodeConfig
+from gptqmodel import (
+    CalibrationConfig,
+    DtypeConfig,
+    GPTQModel,
+    HubConfig,
+    OffloadConfig,
+    PlacementConfig,
+    RemoteCodeConfig,
+)
 from gptqmodel.looper.stage_inputs_capture import StageInputsCapture
 from gptqmodel.models.definitions.qwen_drive import QwenDriveQModel
 from gptqmodel.models.local import LocalModelLoader
@@ -314,7 +322,7 @@ def test_public_hostile_maps_never_import_official_or_checkpoint_python(tmp_path
     monkeypatch.setattr(builtins, "__import__", deny_official)
     assert type(load_model_config(source, trust_remote_code=trust)) is QwenDriveConfig
     assert resolve_trust_remote_code(source, trust_remote_code=trust) is False
-    loaded = GPTQModel.load(str(source), remote=RemoteCodeConfig(model=trust, tokenizer=trust), device="cpu", dtype=torch.float32)
+    loaded = GPTQModel.load(str(source), remote=RemoteCodeConfig(model=trust, tokenizer=trust), placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float32))
     assert type(loaded.model) is QwenDriveForConditionalGeneration
     assert loaded.trust_remote_code is False
     inputs = media_inputs()
@@ -332,9 +340,8 @@ def test_public_hostile_maps_never_import_official_or_checkpoint_python(tmp_path
 def test_public_image_awq_all_linears_and_two_exact_reloads(tmp_path, monkeypatch, layout, offload):
     source = tmp_path / "source"
     original, marker = write_checkpoint(source, layout)
-    qcfg = AWQConfig(device="cpu", group_size=16, fallback=None, offload_to_disk=offload,
-                     offload_to_disk_path=str(tmp_path / "offload") if offload else None)
-    loaded = GPTQModel.load(str(source), quant=qcfg, backend=BACKEND.TORCH, dtype=torch.float16)
+    qcfg = AWQConfig(placement=PlacementConfig(device="cpu"), group_size=16, fallback=None, offload=OffloadConfig(enabled=offload, path=str(tmp_path / 'offload') if offload else None))
+    loaded = GPTQModel.load(str(source), quant=qcfg, backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16))
     inputs = media_inputs(dtype=torch.float16)
     # Construct at the load dtype so native RoPE keeps its FP32 frequency buffers.
     reference = native_reference(original, load_dtype=torch.float16)
@@ -397,7 +404,7 @@ def test_public_image_awq_all_linears_and_two_exact_reloads(tmp_path, monkeypatc
         destination = tmp_path / f"packed-{cycle}"
         loaded.save(str(destination))
         assert list(destination.glob("*.safetensors")) and not list(destination.glob("*.bin"))
-        loaded = GPTQModel.load(str(destination), backend=BACKEND.TORCH, dtype=torch.float16, device="cpu")
+        loaded = GPTQModel.load(str(destination), backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16), placement=PlacementConfig(device="cpu"))
         assert type(loaded.model) is QwenDriveForConditionalGeneration
         assert set(loaded.model.state_dict()) == set(state)
         for name, value in state.items():
@@ -414,9 +421,9 @@ def test_public_subfolder_failed_config_repair_retry(tmp_path):
     contents = config_file.read_bytes()
     config_file.write_text("{bad-json")
     with pytest.raises(OSError, match="JSON"):
-        GPTQModel.load(str(tmp_path), hub=HubConfig(subfolder="nested"), device="cpu", dtype=torch.float32)
+        GPTQModel.load(str(tmp_path), hub=HubConfig(subfolder="nested"), placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float32))
     config_file.write_bytes(contents)
-    loaded = GPTQModel.load(str(tmp_path), hub=HubConfig(subfolder="nested"), remote=RemoteCodeConfig(model=True, tokenizer=True), device="cpu", dtype=torch.float32)
+    loaded = GPTQModel.load(str(tmp_path), hub=HubConfig(subfolder="nested"), remote=RemoteCodeConfig(model=True, tokenizer=True), placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float32))
     with torch.inference_mode():
         inputs = media_inputs()
         torch.testing.assert_close(loaded(**inputs, use_cache=False).logits, expected(**inputs, use_cache=False).logits,
@@ -427,7 +434,7 @@ def test_public_subfolder_failed_config_repair_retry(tmp_path):
 @pytest.mark.parametrize("container", [list, tuple, iter, lambda rows: rows[0]])
 def test_native_media_calibration_preserves_geometry_and_caller_rows(container):
     wrapper = QwenDriveQModel(QwenDriveForConditionalGeneration(tiny_config()), quantized=False,
-                              quantize_config=AWQConfig(device="cpu", group_size=16))
+                              quantize_config=AWQConfig(placement=PlacementConfig(device="cpu"), group_size=16))
     row = media_inputs()
     prepared = wrapper.prepare_dataset(container([row]), calibration_data_min_length=1)
     assert len(prepared) == 1 and prepared[0] is not row
@@ -493,7 +500,7 @@ def test_real_released_tokenizer_public_ids_chat_media_and_two_reloads(tmp_path,
     expected_chat = "<|im_start|>user\nWhat should the ego car do?<|im_end|>\n<|im_start|>assistant\n<think>\n"
     expected_chat_ids = [248045, 846, 198, 3710, 1220, 279, 35075, 1740, 635, 30, 248046, 198, 248045, 74455, 198, 248068, 198]
     for cycle in range(3):
-        loaded = GPTQModel.load(str(source), remote=RemoteCodeConfig(model=trust, tokenizer=trust), device="cpu", dtype=torch.float16)
+        loaded = GPTQModel.load(str(source), remote=RemoteCodeConfig(model=trust, tokenizer=trust), placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float16))
         assert loaded.trust_remote_code is False
         for text, expected_ids, decoded in REAL_TOKEN_CASES:
             assert loaded.tokenizer.encode(text) == expected_ids

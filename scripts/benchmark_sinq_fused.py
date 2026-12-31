@@ -14,7 +14,7 @@ Run it on a device whose architecture is in the fused kernel tables:
 
     PYTHONPATH=$PWD python scripts/benchmark_sinq_fused.py --device cuda:0
 
-``triton.testing.do_bench`` flushes the L2 cache before each timed iteration, so
+A 256 MiB write evicts L2 data before each timed iteration, so
 the reported values are cold-cache medians. Every row asserts that both modules
 actually selected a fused kernel; a row that falls back to the dense path is
 reported and excluded from the summary instead of being timed as "fused".
@@ -26,7 +26,6 @@ import argparse
 import statistics
 
 import torch
-from triton.testing import do_bench
 
 from gptqmodel.nn_modules.qlinear.sinq import SinqLinear
 from gptqmodel.nn_modules.qlinear.torch import TorchLinear
@@ -138,8 +137,30 @@ def _gptq_fused(module: TorchLinear, x: torch.Tensor) -> bool:
 
 
 def _bench(module, x: torch.Tensor, warmup: int, rep: int) -> float:
-    fn = lambda: module(x)  # noqa: E731 - the timed call takes no arguments
-    return float(do_bench(fn, warmup=warmup, rep=rep, return_mode="median")) * 1000.0
+    """Measure on the input stream with warmup and sampling budgets in ms."""
+    with torch.cuda.device(x.device), torch.inference_mode():
+        module(x)
+        flush = torch.empty(256 * 1024**2, device=x.device, dtype=torch.uint8)
+        start = torch.cuda.Event(enable_timing=True)
+        end = torch.cuda.Event(enable_timing=True)
+        start.record()
+        for _ in range(5):
+            flush.zero_()
+            module(x)
+        end.record()
+        end.synchronize()
+        iteration_ms = start.elapsed_time(end) / 5
+        for _ in range(max(1, int(warmup / iteration_ms))):
+            module(x)
+        samples = []
+        for _ in range(max(1, int(rep / iteration_ms))):
+            flush.zero_()
+            start.record()
+            module(x)
+            end.record()
+            end.synchronize()
+            samples.append(start.elapsed_time(end))
+        return statistics.median(samples) * 1000.0
 
 
 def parse_args() -> argparse.Namespace:

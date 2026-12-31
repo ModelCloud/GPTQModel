@@ -6,7 +6,7 @@ import pytest
 import torch
 from safetensors.torch import save_file
 
-from gptqmodel_torch import load_checkpoint
+from gptqmodel_torch import BatchingConfig, KVCacheConfig, RadixConfig, load_checkpoint
 from gptqmodel_torch.checkpoint import checkpoint_tensors, quantize_checkpoint
 from tests.test_standalone_beam import unpack_weights
 
@@ -135,7 +135,7 @@ def test_phi4_media_packed_parity(tmp_path, legacy, kind, device):
     )
     previews = {}
     expected = {}
-    engine = loaded.continuous_dispatch(page_size=2, max_batch_size=4)
+    engine = loaded.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=2, attn="gather", radix=RadixConfig()), batching=BatchingConfig(max_batch_size=4))
     for mode, (label, sequence, tensors) in enumerate(rows):
         ids = torch.tensor([sequence], device=device)
         options = {"input_mode": mode} if legacy else {}

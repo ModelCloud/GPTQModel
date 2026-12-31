@@ -15,7 +15,6 @@ from torch import nn
 
 from gptqmodel_torch.attention import expand_grouped_kv as repeat_kv
 
-from ....utils.kernel import get_kernel_config
 from .flash_attention import flash_attn_forward
 from .flex_attention import flex_attn_forward
 
@@ -48,18 +47,16 @@ def _warn_once(message):
     logger.warning(message)
 
 
-def pack_gqa(hidden_states, n_rep):
-    """(batch, heads, 1, dim) -> (batch, kv_heads, n_rep, dim) for single-query decoding."""
+def pack_gqa(hidden_states, kv_groups):
+    """(batch, attn_heads, 1, head_dim) -> (batch, kv_heads, kv_groups, head_dim) for single-query decoding."""
     if hidden_states is None or hidden_states.shape[1] == 1:
         return hidden_states
-    batch, heads, _, dim = hidden_states.shape
-    return hidden_states.reshape(batch, heads // n_rep, n_rep, dim)
+    batch, attn_heads, _, head_dim = hidden_states.shape
+    return hidden_states.reshape(batch, attn_heads // kv_groups, kv_groups, head_dim)
 
 
 def use_gqa_in_sdpa(attention_mask, key, value, *, force_gqa=None):
     """Whether the SDPA kernel accepts grouped-query heads natively."""
-    if force_gqa is None:
-        force_gqa = get_kernel_config().sdpa_force_gqa
     if force_gqa:
         return True
     if _XPU_AVAILABLE:

@@ -6,7 +6,7 @@ import json
 import pytest
 import torch
 
-from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, OffloadConfig, PlacementConfig
 from gptqmodel.models._const import DEVICE
 from gptqmodel.nn_modules.qlinear import AWQuantLinear, BaseQuantLinear, PackableQuantLinear
 from gptqmodel.quantization.config import AWQConfig, GPTQConfig
@@ -91,9 +91,8 @@ def test_gpu_multi_device_placement_and_disk_offload(tmp_path):
         placed = GPTQModel.load(
             str(source_dir),
             backend=BACKEND.TORCH,
-            dtype=torch.float16,
-            placement=placement,
-            p2p=P2PConfig(mode="on"),
+            dtypes=DtypeConfig(compute=torch.float16),
+            placement=PlacementConfig(plan=placement, p2p=P2PConfig(mode="on")),
         )
         layer_devices = [
             sorted({str(parameter.device) for parameter in layer.parameters()})
@@ -110,8 +109,8 @@ def test_gpu_multi_device_placement_and_disk_offload(tmp_path):
         disk = GPTQModel.load(
             str(source_dir),
             backend=BACKEND.TORCH,
-            dtype=torch.float16,
-            placement=Placement({"": "accel:0", "model.layers.[1:2]": "disk>accel:0"}, offload_dir=offload_dir),
+            dtypes=DtypeConfig(compute=torch.float16),
+            placement=PlacementConfig(plan=Placement({"": "accel:0", "model.layers.[1:2]": "disk>accel:0"}, offload_dir=offload_dir)),
         )
         assert any(offload_dir.iterdir())
         with torch.no_grad():
@@ -163,7 +162,7 @@ def test_gpu_fp8_checkpoint_loads_and_matches_dequantized_oracle(tmp_path):
         "activation_scheme": "dynamic",
         "fmt": "e4m3",
         "quant_method": "fp8",
-        "offload_to_disk": False,
+        "offload": OffloadConfig(enabled=False),
         "weight_block_size": list(block),
         "ignored_layers": [
             "lm_head", "embed_tokens", "shared_head.head", "mlp.gate.weight", "eh_proj",
@@ -176,7 +175,7 @@ def test_gpu_fp8_checkpoint_loads_and_matches_dequantized_oracle(tmp_path):
     write_tokenizer(checkpoint)
 
     loaded = GPTQModel.load(
-        str(checkpoint), backend=BACKEND.TORCH, device="cuda:0", dtype=torch.float16,
+        str(checkpoint), backend=BACKEND.TORCH, placement=PlacementConfig(device="cuda:0"), dtypes=DtypeConfig(compute=torch.float16),
     )
     fp8_modules = {
         name: module for name, module in loaded.model.named_modules()
@@ -250,7 +249,7 @@ def test_gpu_quantization_uses_gpu_pack_and_reloads(tmp_path, monkeypatch, metho
         "group_size": 16,
         "device": _family(),
         "pack_impl": "auto",
-        "offload_to_disk_path": str(tmp_path / "offload"),
+        "offload": OffloadConfig(path=str(tmp_path / 'offload')),
     }
     if method == "AWQ":
         config_kwargs["fallback"] = None
@@ -260,7 +259,7 @@ def test_gpu_quantization_uses_gpu_pack_and_reloads(tmp_path, monkeypatch, metho
         config = GPTQConfig(**config_kwargs)
         packed_type = TorchLinear
     wrapper = GPTQModel.load(
-        str(source_dir), quant=config, backend=BACKEND.TORCH, dtype=torch.float16
+        str(source_dir), quant=config, backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16)
     )
     if method == "AWQ":
         for layer in wrapper.model.model.layers:
@@ -304,7 +303,7 @@ def test_gpu_quantization_uses_gpu_pack_and_reloads(tmp_path, monkeypatch, metho
         assert f"{dense_owner}.weight" in saved_keys
         assert f"{dense_owner}.qweight" not in saved_keys
     reloaded = GPTQModel.load(
-        str(saved), backend=BACKEND.AUTO, device="cuda:0", dtype=torch.float16,
+        str(saved), backend=BACKEND.AUTO, placement=PlacementConfig(device="cuda:0"), dtypes=DtypeConfig(compute=torch.float16),
     )
     reloaded_packed = {
         name: module
@@ -315,7 +314,7 @@ def test_gpu_quantization_uses_gpu_pack_and_reloads(tmp_path, monkeypatch, metho
     assert len(reloaded_packed) == len(expected)
     if method == "GPTQ":
         assert all(
-            type(module).__name__ in {"TorchLinear", "TritonV2Linear"}
+            type(module).__name__ == "TorchLinear"
             for module in reloaded_packed.values()
         )
     else:

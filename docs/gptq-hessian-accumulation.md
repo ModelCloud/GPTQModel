@@ -93,6 +93,43 @@ without the capture observing the change. Tests:
 `::test_gptq_snapshot_hessian_embedding_survives_later_finalization`, and
 `::test_gptq_snapshot_hessian_is_writable_without_touching_the_capture`.
 
+## Single-device partial reuse
+
+When every live Hessian partial already resides on the requested target device
+and has FP32 dtype, `materialize_global_hessian` now turns the first partial
+in stable device order into the normalized Hessian instead of allocating a
+second zero matrix while that partial stays live.  It scales the partial by
+`2 / total_samples`, skips it in the reduction loop, and excludes it from the
+deferred-source list because the returned `self.H` owns that storage.  Adding
+the remaining partials in the same stable device order preserves the exact
+floating-point sequence that adding the first partial into zero used before.
+
+```mermaid
+flowchart TD
+    A["materialize_global_hessian"] --> B{"H exists on target device?"}
+    B -- Yes --> C["Scale existing H and accumulate new partials"]
+    B -- No --> D{"All live FP32 partials on target device?"}
+    D -- Yes --> E["result = first ordered partial<br/>result.mul_(2 / total_samples)<br/>accumulate other partials in order"]
+    D -- No --> F["Allocate zero accumulator on target<br/>move and add partials with existing fallback"]
+    E --> G["Store result as H"]
+    C --> G
+    F --> G
+```
+
+| Path | Before | After |
+| --- | --- | --- |
+| Single-device FP32 partial | Allocate zero `n × n` matrix, add partial with alpha `2 / total_samples` | Normalize the first ordered partial in place, skip it in the reduction loop |
+| Multi-device, non-FP32 or CPU fallback | Move partials into a new accumulator | Unchanged |
+| Deterministic ordering | Stable device order | Same stable device order; first partial's multiply equals adding it to zero |
+| Peak transient (2048 × 2048 FP32) | One extra 16 MiB matrix | Under 1 MiB (no matrix allocation) |
+
+The regression is
+`tests/test_gptq_hessian_memory.py::test_single_device_partial_becomes_hessian_without_copy`;
+it fails on the base commit at both the storage-identity and peak-memory
+assertions.  Cross-device reduction and CPU fallback remain covered by
+`tests/test_hessian_device_reduction_order.py` and
+`tests/test_hessian_allocation_recovery.py`.
+
 ## desc_act sink-row cap
 
 `desc_act=True` disables `act_group_aware`, so a few massive-activation

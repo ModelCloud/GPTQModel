@@ -13,7 +13,8 @@ import torch
 from safetensors import safe_open
 from safetensors.torch import save_file
 
-from gptqmodel import ShardConfig
+from gptqmodel import SaveConfig, ShardConfig
+from gptqmodel.kernel_capabilities import KERNEL_FEATURE
 from gptqmodel.models.auto import check_and_get_model_definition
 from gptqmodel.models.base import BaseQModel
 from gptqmodel.models.local import LocalModelLoader
@@ -26,8 +27,8 @@ from gptqmodel.utils.model import TensorSource
 
 
 class _DummyKernel:
-    REQUIRES_FORMAT_V2 = False
-    SUPPORTS_SHARDS = True
+    TRAITS = frozenset([])
+    SUPPORTS = frozenset([KERNEL_FEATURE.SHARDS])
 
 
 class _DummyQuantizeConfig:
@@ -49,26 +50,26 @@ class _DummyQuantizeConfig:
     lm_head = False
 
     def __init__(self):
-        self._meta = {}
+        self.meta = {}
 
     def __deepcopy__(self, memo):
         clone = type(self)()
         memo[id(self)] = clone
-        clone._meta = copy.deepcopy(self._meta, memo)
+        clone.meta = copy.deepcopy(self.meta, memo)
         return clone
 
     def meta_set_versionable(self, key, value):
-        self._meta[key] = value
+        self.meta[key] = value
 
     def meta_set(self, key, value):
-        self._meta[key] = value
+        self.meta[key] = value
 
     def to_dict(self):
-        return {"meta": dict(self._meta)}
+        return {"meta": dict(self.meta)}
 
     def save(self, save_dir):
         with open(os.path.join(save_dir, "quantize_config.json"), "w", encoding="utf-8") as handle:
-            json.dump({"meta": dict(self._meta)}, handle)
+            json.dump({"meta": dict(self.meta)}, handle)
 
     def has_dynamic_exclusions(self):
         return False
@@ -767,7 +768,7 @@ def test_save_quantized_preserves_checkpoint_when_declared_tensor_is_unavailable
 
     # The first save shards the model and cleans up obsolete shard names on
     # every later save through the native writer.
-    writer.save(dst=save_dir, shard=ShardConfig(layout="flat", max_shard_size=512))
+    writer.save(dst=save_dir, config=SaveConfig(shard=ShardConfig(layout="flat", max_shard_size=512)))
     original_shards = sorted(path.name for path in save_dir.glob("model-*.safetensors"))
     assert len(original_shards) > 1
 
@@ -781,16 +782,16 @@ def test_save_quantized_preserves_checkpoint_when_declared_tensor_is_unavailable
         save_file({"model.weight": torch.ones(4)}, str(source_dir / "aux.safetensors"))
 
     with pytest.raises(ValueError, match=r"mtp\.a"):
-        writer.save(dst=save_dir, shard=ShardConfig(layout="flat", max_shard_size=512))
+        writer.save(dst=save_dir, config=SaveConfig(shard=ShardConfig(layout="flat", max_shard_size=512)))
 
     assert {path.name: path.read_bytes() for path in save_dir.iterdir()} == original_files
     new_save_dir = tmp_path / "new-save"
     with pytest.raises(ValueError, match=r"mtp\.a"):
-        writer.save(dst=new_save_dir, shard=ShardConfig(layout="flat", max_shard_size=512))
+        writer.save(dst=new_save_dir, config=SaveConfig(shard=ShardConfig(layout="flat", max_shard_size=512)))
     assert not new_save_dir.exists()
 
     save_file({"mtp.a": torch.ones(4)}, str(source_dir / "aux.safetensors"))
-    writer.save(dst=save_dir, shard=ShardConfig(layout="flat", max_shard_size=512))
+    writer.save(dst=save_dir, config=SaveConfig(shard=ShardConfig(layout="flat", max_shard_size=512)))
     index = json.loads((save_dir / "model.safetensors.index.json").read_text(encoding="utf-8"))
     with safe_open(save_dir / index["weight_map"]["mtp.a"], framework="pt", device="cpu") as handle:
         torch.testing.assert_close(handle.get_tensor("mtp.a"), torch.ones(4))
@@ -815,11 +816,11 @@ def test_save_quantized_retains_auxiliary_tensors_when_overwriting_source(tmp_pa
         )
     )
     writer.checkpoint_source = None
-    writer.save(dst=save_dir, shard=ShardConfig(layout="flat", max_shard_size=512))
+    writer.save(dst=save_dir, config=SaveConfig(shard=ShardConfig(layout="flat", max_shard_size=512)))
     assert len(list(save_dir.glob("model-*.safetensors"))) > 1
 
     writer.model_local_path = str(save_dir)
-    writer.save(dst=save_dir, shard=ShardConfig(layout="flat", max_shard_size=512))
+    writer.save(dst=save_dir, config=SaveConfig(shard=ShardConfig(layout="flat", max_shard_size=512)))
 
     expected_tensors = {**writer.model.state_dict(), "mtp.a": auxiliary_tensor}
     index = json.loads((save_dir / "model.safetensors.index.json").read_text(encoding="utf-8"))

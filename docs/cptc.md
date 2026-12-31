@@ -15,12 +15,13 @@ Albert Tseng, Qingyao Sun, David Hou, and Christopher De Sa. [QTIP paper](https:
 ## Quantize and load
 
 ```python
+from gptqmodel import PlacementConfig
 from gptqmodel import CPTCConfig, Quantize
 
 qcfg = CPTCConfig(bits=4, trellis_depth=16, block_size=128, device="cuda:0")
 artifact = Quantize(qcfg, model="path/to/dense-model").Run().save("path/to/cptc-checkpoint")
 
-model = artifact.load(device="cuda:0")
+model = artifact.load(placement=PlacementConfig(device="cuda:0"))
 ```
 
 `bits` accepts 1–6. `trellis_depth` ranges from `bits` to 16, and `table_q`
@@ -592,10 +593,19 @@ output is larger than a decoded weight tile, each output tile is written into
 one FP32 buffer instead of retaining every tile and a concatenated copy;
 smaller outputs keep the tiled list so the preallocated buffer cannot overlap
 the weight-tile peak. The CPU Hadamard uses a ping-pong buffer rather than
-three full-size intermediates. On a 2048 x 2048 CPU YAQA layer the live peak
-falls from 90.1 MiB to 66.1 MiB, and on an RTX 4090 4096 x 4096 BF16 prefill
+three full-size intermediates and consumes the owned activation and output
+planes without an extra clone. On a 2048 x 2048 CPU YAQA layer the live peak
+falls from 90.1 MiB to 50.1 MiB, and on an RTX 4090 4096 x 4096 BF16 prefill
 the M=2048 peak falls from 160.0 MiB to 96.1 MiB with bit-identical output.
-See [kernel scratch lifecycle](kernel-scratch-lifecycle.md#cptc-and-fitq-inference-scratch).
+See [CPTC and FITQ CPU and Python residual scratch](kernel-scratch-lifecycle.md#cptc-and-fitq-cpu-and-python-residual-scratch)
+and [kernel scratch lifecycle](kernel-scratch-lifecycle.md#cptc-and-fitq-inference-scratch).
+
+The native MMA path (`rows <= 17`) writes one FP32 partial per K-block split
+and reduces them with `sum(0)`. Its split count is capped by an 8 MiB partial
+budget, so a wide 11008-output projection keeps at most 8.06 MiB of split
+scratch instead of 11.42 MiB; the 4096-wide case stays at 16 splits and
+unchanged peak. See
+[CPTC native MMA split-K partial](kernel-scratch-lifecycle.md#cptc-native-mma-split-k-partial).
 
 ### Apple Silicon MLX/Metal
 
@@ -675,6 +685,11 @@ The CPU encoder keeps the same discrete outputs as the Torch search. An
 | 512 × 512 | 2,048 | 48.6 s | 1.52 s | 32× |
 
 Reproduce with `python scripts/benchmark_cptc_cpu.py --threads 8`.
+
+The no-carry Torch fallback (`trellis_depth == bits`) batches its argmin error
+plane under the same 128 MiB scratch budget instead of materializing every
+block at once; see
+[CPTC and FITQ CPU and Python residual scratch](kernel-scratch-lifecycle.md#cptc-and-fitq-cpu-and-python-residual-scratch).
 
 Run `python -m pytest tests/test_cptc.py` on each GPU runtime and on CPU.
 GPU cases skip on other architectures and fail when a supported device

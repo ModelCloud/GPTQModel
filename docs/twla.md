@@ -216,7 +216,9 @@ operation order:
 
 | Mechanism | Before | After |
 | --- | --- | --- |
-| GPTQ column feedback | Python loop over every block column | Native sequential CPU/CUDA/ROCm kernel; CUDA/ROCm blocks up to 1024 columns use it, while wider CUDA/ROCm blocks and unmeasured devices keep the Python fallback |
+| GPTQ column feedback | Python loop over every block column | Native sequential CPU/CUDA/ROCm kernel; CUDA/ROCm blocks wider than 1024 columns are split into consecutive 1024-column chunks inside the launcher |
+| Final feedback block | Ran the full feedback pass although no trailing columns remain | Skipped because `w` is not returned and no later block reads those columns |
+| Torch feedback fallback | One full `[rows, tail]` FP32 product per column | Rank-one updates process rows in chunks under an 8 MiB product budget |
 | Calibration-free groups | One E2M call per group, even when groups are independent | Complete groups flattened into bounded chunks and evaluated with one E2M call per chunk |
 | Metadata rounding | One status read per block | One status read per batched chunk; partial groups and calibrated blocks stay per block |
 
@@ -232,16 +234,29 @@ per-block path.
 
 | Field | Contract |
 | --- | --- |
-| Operation | Sequential GPTQ column feedback for one TWLA block: subtract each valid column's quantized error times the matching upper-factor row from the remaining columns |
+| Operation | Sequential GPTQ column feedback for one TWLA block: consume columns `[start, end)` in order, subtract each valid column's quantized error times the matching upper-factor row from columns at and beyond `end`, and skip the final block where `end == cols`; columns inside `[start, end)` are intermediate scratch |
 | Regimes | Quantization-time only; every layer width and row count admitted by the dispatch domain below |
-| Dispatch domain | `twla_block_quantize` with a finite-width float32 `hinv` on CPU or CUDA/ROCm; CUDA/ROCm blocks are limited to 1024 columns; wider CUDA blocks and other device types use the Torch fallback |
+| Dispatch domain | `twla_block_quantize` with a finite-width float32 `hinv` on CPU or CUDA/ROCm; CPU and CUDA/ROCm accept any block width, and CUDA/ROCm splits blocks wider than 1024 columns inside the launcher. Other device types and `use_native_feedback=False` use the Torch fallback |
 | Layouts | `work` `[rows, cols]` and `recon` `[rows, count]` have unit column stride. Work rows must be disjoint and work storage must be separate from both inputs. `hinv` `[cols, cols]` may be row- or column-major; `work` and `recon` share one device |
-| Numerics | Bit-exact with the Torch fallback: each element keeps the eager multiply-then-subtract order with FMA contraction disabled; invalid or nonfinite diagonals skip their column exactly as the Torch loop does |
+| Numerics | Bit-exact with the Torch fallback: each element keeps the eager multiply-then-subtract order with FMA contraction disabled; invalid or nonfinite diagonals skip their column exactly as the Torch loop does; wide-block chunks and row-chunked fallback updates preserve that order |
 | Determinism | Rows are independent; the column order is fixed; no atomics or cross-row reductions |
 | Arch coverage | CPU, NVIDIA CUDA and AMD ROCm builds use the same scalar arithmetic; the JIT compiles for the host's selected CUDA/ROCm target and does not claim unvalidated architectures |
-| Resources | CPU scratch is one value/error pair per block column per worker; CUDA/ROCm uses static shared memory `4 * 1024 + 1024` bytes and one thread per row-block column (rounded to a 32-thread warp) |
+| Resources | CPU scratch is one value/error pair per block column per worker; each CUDA/ROCm launch uses static shared memory `4 * 1024 + 1024` bytes with no global scratch; the Torch fallback bounds its rank-one product to an 8 MiB row-chunk budget |
 | Runtime | Launches on the caller's current CUDA/HIP stream under a device guard and checks the launch status; no graph-capture declaration (quantization-only path) |
-| Selectability | Pass `use_native_feedback=False` to `twla_block_quantize` for the Torch fallback; a block wider than 1024 columns on CUDA/ROCm also uses the fallback |
+| Selectability | Pass `use_native_feedback=False` to `twla_block_quantize` for the Torch fallback; CUDA/ROCm blocks of any width stay native |
+
+Scratch lifetimes and measurements are in [TWLA column-feedback scratch](kernel-scratch-lifecycle.md#twla-column-feedback-scratch).
+
+### Quantization scratch bounds
+
+`twla_block_quantize` returns its reconstruction through the same mutable
+weight clone that the feedback pass updates, instead of allocating a second
+full-layer FP32 plane.  E2M Stage I reuses one row-product scratch beside the
+centered weights and ternary codes; `pack_trits` tiles its INT64 widening
+under an 8 MiB budget; and `quantize_activation` converts and pads a partial
+group into one owned FP32 buffer.  The operation order and outputs are
+unchanged.  See [TWLA quantization scratch](kernel-scratch-lifecycle.md#twla-quantization-scratch)
+for the before/after diagrams, peak measurements and regression nodes.
 
 ## Checkpoint layout
 

@@ -4,6 +4,7 @@ import pytest
 import torch
 
 from gptqmodel.models.ports import musicgen
+from gptqmodel_torch import BatchingConfig
 from gptqmodel_torch.musicgen_dispatch import MusicgenBatcher, MusicgenDispatch
 
 
@@ -30,7 +31,7 @@ def _model(melody, channels=1):
 def test_interleaved_codebooks_match_native_generate(melody, guidance, channels):
     torch.manual_seed(731)
     model = _model(melody, channels)
-    runner = MusicgenDispatch(model, max_batch_size=3, page_size=2, generation_kwargs={"guidance_scale": guidance})
+    runner = MusicgenDispatch(model, batching=BatchingConfig(max_batch_size=3), page_size=2, generation_kwargs={"guidance_scale": guidance})
     prompts = [torch.cat((torch.full((4, 1), 32), torch.randint(0, 32, (4, length))), 1) for length in (1, 1, 2)]
     branches = 2 if guidance > 1 else 1
     sources = [
@@ -83,7 +84,7 @@ def test_musicgen_worker_returns_audio_frames(device):
     wrapper = MusicgenQModel.__new__(MusicgenQModel)
     torch.nn.Module.__init__(wrapper)
     wrapper.model = model
-    with wrapper.continuous_batcher(page_size=2) as batcher:
+    with wrapper.continuous_batcher() as batcher:
         actual = batcher.submit(ids, max_new_tokens=8).result(timeout=10)
     torch.testing.assert_close(
         actual, model.generate(ids, max_new_tokens=8, do_sample=False, decoder_start_token_id=32)

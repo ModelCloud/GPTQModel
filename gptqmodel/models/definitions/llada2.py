@@ -1,10 +1,16 @@
 # SPDX-License-Identifier: Apache-2.0
+from gptqmodel import capabilities as caps
 from gptqmodel.models.base import BaseQModel
+from gptqmodel.models.fusable import FusableConfig
 from gptqmodel.models.local import LocalModelLoader
 from gptqmodel.models.moe_lifecycle import GateUpDownMoELifecycleHooks
 
 
 class LLaDA2MoeQModel(BaseQModel):
+    TRAITS = frozenset({caps.TRAIT.MOE})
+    SUPPORTS = caps.SDPA
+
+    fusable = FusableConfig("llada2_moe").with_routed_lora()
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.llada2.configuration_llada2_moe.LLaDA2MoeConfig",
         model_class="gptqmodel.models.ports.llada2.modeling_llada2_moe.LLaDA2MoeModelLM",

@@ -16,6 +16,7 @@ stored group-major with the output axis padded to a multiple of 128.
 from __future__ import annotations
 
 import os
+from functools import lru_cache
 from pathlib import Path
 
 import torch
@@ -35,6 +36,8 @@ ALLSPARK_HIP_K_ALIGN = 16
 # falls back to the dense BLAS path, where rocBLAS reaches higher throughput.
 ALLSPARK_HIP_MAX_M = 256
 ALLSPARK_HIP_FALLBACK_MIN_N = 8192
+ALLSPARK_HIP_FALLBACK_SCRATCH_BUDGET_BYTES = 48 * 1024 * 1024
+_ALLSPARK_HIP_TILE_ALIGN = 32
 
 
 def _root() -> Path:
@@ -144,7 +147,7 @@ def prewarm_allspark_hip_extension() -> bool:
         # Proves the device code ran: the kernel stamps a sentinel word. An
         # empty kernel body (the `#if __CUDA_ARCH__` failure mode) would leave
         # it untouched.
-        ref = torch.zeros(1, dtype=torch.float16, device='cuda')
+        ref = torch.zeros(1, dtype=torch.float16, device="cuda")
         if not torch.ops.gptqmodel_allspark_hip.allspark_hip_selftest(ref):
             raise RuntimeError(
                 "allspark_hip: kernel did not execute (sentinel missing) - "
@@ -180,9 +183,7 @@ def validate_allspark_hip_device(device: str | torch.device) -> None:
         else (torch.device(device),)
     )
     if not targets or any(not allspark_hip_supported(target) for target in targets):
-        raise NotImplementedError(
-            f"AllSpark on ROCm requires an RDNA4 device (gfx1200/gfx1201): target={device}"
-        )
+        raise NotImplementedError(f"AllSpark on ROCm requires an RDNA4 device (gfx1200/gfx1201): target={device}")
 
 
 def allspark_hip_available() -> bool:
@@ -198,9 +199,14 @@ def _n32(n: int) -> int:
     return (n + ALLSPARK_HIP_N_ALIGN - 1) // ALLSPARK_HIP_N_ALIGN * ALLSPARK_HIP_N_ALIGN
 
 
-def allspark_hip_repack(qweight_codes: torch.Tensor, scales: torch.Tensor, n: int, k: int,
-                        zeros: torch.Tensor | None = None,
-                        group_size: int = -1):
+def allspark_hip_repack(
+    qweight_codes: torch.Tensor,
+    scales: torch.Tensor,
+    n: int,
+    k: int,
+    zeros: torch.Tensor | None = None,
+    group_size: int = -1,
+):
     """Repack (K, N) uint8 codes into the RDNA4 WMMA fragment order.
 
     ``scales`` is ``(N,)`` for per-channel or ``(groups, N)`` for grouped
@@ -214,10 +220,7 @@ def allspark_hip_repack(qweight_codes: torch.Tensor, scales: torch.Tensor, n: in
     if group_size == -1:
         group_size = k
     if group_size <= 0 or k % group_size:
-        raise ValueError(
-            f"AllSpark HIP requires group_size to be -1 or a positive divisor of "
-            f"K={k}, got {group_size}"
-        )
+        raise ValueError(f"AllSpark HIP requires group_size to be -1 or a positive divisor of K={k}, got {group_size}")
     if group_size != k and group_size % 32:
         raise ValueError(
             f"AllSpark HIP grouped metadata advances in 16-K tiles; group_size "
@@ -254,9 +257,9 @@ def allspark_hip_repack(qweight_codes: torch.Tensor, scales: torch.Tensor, n: in
     return packed.view(n32, k), scales_packed, zeros_packed
 
 
-def allspark_hip_repack_awq(qweight: torch.Tensor, qzeros: torch.Tensor,
-                            scales: torch.Tensor, n: int, k: int,
-                            group_size: int):
+def allspark_hip_repack_awq(
+    qweight: torch.Tensor, qzeros: torch.Tensor, scales: torch.Tensor, n: int, k: int, group_size: int
+):
     """AWQ 8-bit (qweight, qzeros, scales) -> RDNA4 WMMA layout.
 
     AWQ packs along the output axis (``qweight`` is ``(K, ceil(N*8/32))`` and
@@ -273,8 +276,7 @@ def allspark_hip_repack_awq(qweight: torch.Tensor, qzeros: torch.Tensor,
         group_size = k
     if group_size <= 0 or k % group_size:
         raise ValueError(
-            f"AllSpark HIP AWQ requires group_size to be -1 or a positive "
-            f"divisor of K={k}, got {group_size}"
+            f"AllSpark HIP AWQ requires group_size to be -1 or a positive divisor of K={k}, got {group_size}"
         )
     if group_size != k and group_size % 32:
         raise ValueError(
@@ -288,13 +290,9 @@ def allspark_hip_repack_awq(qweight: torch.Tensor, qzeros: torch.Tensor,
     if qweight.dtype != torch.int32 or qzeros.dtype != torch.int32:
         raise ValueError("AWQ qweight and qzeros must be int32")
     if qweight.shape != (k, n // 4) or qzeros.shape != (groups, n // 4):
-        raise ValueError(
-            f"AWQ needs (K, N/4) qweight and a ({groups}, N/4) zero block"
-        )
+        raise ValueError(f"AWQ needs (K, N/4) qweight and a ({groups}, N/4) zero block")
     if scales.numel() != groups * n or not allspark_hip_dtype_supported(scales.dtype):
-        raise ValueError(
-            f"AWQ needs {groups} fp16/bf16 scale row(s) per output channel"
-        )
+        raise ValueError(f"AWQ needs {groups} fp16/bf16 scale row(s) per output channel")
     if qweight.device != qzeros.device or qweight.device != scales.device:
         raise ValueError("AWQ weights, scales and zeros must be on the same device")
     # Four little-endian 8-bit codes are stored per int32, so the byte view is
@@ -308,18 +306,14 @@ def allspark_hip_repack_awq(qweight: torch.Tensor, qzeros: torch.Tensor,
             f"group_size={group_size}, got {scales_2d.shape[0]} scale rows and "
             f"{zeros.shape[0]} zero rows"
         )
-    return allspark_hip_repack(codes, scales_2d, n, k,
-                               zeros=zeros, group_size=group_size)
+    return allspark_hip_repack(codes, scales_2d, n, k, zeros=zeros, group_size=group_size)
 
 
 def _validate_group_size(group_size: int, k: int) -> None:
     if group_size == -1 or group_size == k:
         return
     if group_size not in (32, 64, 128) or k % group_size:
-        raise ValueError(
-            f"AllSpark HIP supports group_size in {{-1, 32, 64, 128}} or K={k}, "
-            f"got {group_size}"
-        )
+        raise ValueError(f"AllSpark HIP supports group_size in {{-1, 32, 64, 128}} or K={k}, got {group_size}")
 
 
 def _validate_activation(a: torch.Tensor, group_size: int) -> int:
@@ -358,9 +352,131 @@ def _prepare_bias(a: torch.Tensor, bias: torch.Tensor | None, n: int) -> torch.T
     return bias
 
 
-def allspark_hip_gemm(a: torch.Tensor, b_qweight: torch.Tensor, b_scales: torch.Tensor,
-                      n: int, b_qzeros: torch.Tensor | None = None, group_size: int = -1,
-                      bias: torch.Tensor | None = None):
+@lru_cache(maxsize=256)
+def _min_tile_widths(n: int, allowed: tuple[int, ...]) -> tuple[int, ...]:
+    """Return a minimum-count tile-width sequence summing exactly to ``n``.
+
+    Widths in ``allowed`` are multiples of 32. ``n`` is a multiple of 16, so a
+    possible 16-column remainder is placed last, keeping every other start
+    offset aligned to 32 for the unpack kernel.
+    """
+    tail = 16 if n % 32 else 0
+    units = (n - tail) // 32
+    if units == 0:
+        return (n,)
+    widths = [width // 32 for width in allowed if width <= n]
+    infinity = units + 1
+    counts = [infinity] * (units + 1)
+    choices = [0] * (units + 1)
+    counts[0] = 0
+    for total in range(1, units + 1):
+        for width in widths:
+            if width <= total and counts[total - width] + 1 < counts[total]:
+                counts[total] = counts[total - width] + 1
+                choices[total] = width
+    if counts[units] == infinity:
+        raise ValueError(f"cannot tile N={n} with widths {allowed}")
+    plan = []
+    total = units
+    while total:
+        width = choices[total]
+        plan.append(width * 32)
+        total -= width
+    plan.reverse()
+    if tail:
+        plan.append(tail)
+    return tuple(plan)
+
+
+def _fallback_tile_widths(k: int, n: int, m: int, elem_size: int, max_scratch_bytes: int) -> tuple[int, ...]:
+    """Split N into bounded, rocBLAS-friendly output-column tiles.
+
+    The candidate widths avoid the narrow-N rocBLAS performance cliffs measured
+    on RDNA4: 5504 is used for small and large batches, while mid batches keep
+    the 3712 path that stays below the 4096-column cliff. Every tile stays
+    inside the caller's scratch budget, and every start offset except the final
+    tail is a multiple of 32.
+    """
+    if k <= 0 or n <= 0 or m <= 0 or elem_size <= 0 or max_scratch_bytes <= 0:
+        raise ValueError("fallback tiling requires positive dimensions and budget")
+    row_bytes = k * elem_size
+    budget_cols = max_scratch_bytes // row_bytes
+    budget_cols = budget_cols // _ALLSPARK_HIP_TILE_ALIGN * _ALLSPARK_HIP_TILE_ALIGN
+    budget_cols = max(budget_cols, _ALLSPARK_HIP_TILE_ALIGN)
+    if budget_cols >= n:
+        return (n,)
+    if m <= 1025 or m >= 4096:
+        candidates = (5504, 4096, 2048, 1024, 768, 512, 256, 128, 64, 32)
+    else:
+        candidates = (
+            3712,
+            3584,
+            3072,
+            2816,
+            2048,
+            1536,
+            1024,
+            768,
+            512,
+            256,
+            128,
+            64,
+            32,
+        )
+    allowed = tuple(width for width in candidates if width <= budget_cols)
+    return _min_tile_widths(n, allowed)
+
+
+def _validate_scratch_budget(max_scratch_bytes: int | None) -> int:
+    if max_scratch_bytes is None:
+        return ALLSPARK_HIP_FALLBACK_SCRATCH_BUDGET_BYTES
+    if not isinstance(max_scratch_bytes, int) or isinstance(max_scratch_bytes, bool):
+        raise TypeError("max_scratch_bytes must be an integer or None")
+    if max_scratch_bytes <= 0:
+        raise ValueError("max_scratch_bytes must be positive")
+    return max_scratch_bytes
+
+
+def _fallback_gemm(
+    a: torch.Tensor,
+    b_qweight: torch.Tensor,
+    b_scales: torch.Tensor,
+    n: int,
+    b_qzeros: torch.Tensor | None,
+    group_size: int,
+    bias: torch.Tensor | None,
+    max_scratch_bytes: int,
+) -> torch.Tensor:
+    """Dense prefill fallback with bounded dequantized-weight column tiles."""
+    k = a.shape[-1]
+    m = a.shape[0]
+    out = torch.empty((m, n), dtype=a.dtype, device=a.device)
+    if m == 0:
+        return out
+    op = torch.ops.gptqmodel_allspark_hip.allspark_hip_unpack
+    col0 = 0
+    for cols in _fallback_tile_widths(k, n, m, a.element_size(), max_scratch_bytes):
+        w_tile = op(b_qweight, b_scales, n, k, b_qzeros, group_size, col0, cols)
+        destination = out[:, col0 : col0 + cols]
+        if bias is None:
+            torch.mm(a, w_tile, out=destination)
+        else:
+            torch.addmm(bias[col0 : col0 + cols], a, w_tile, out=destination)
+        del w_tile
+        col0 += cols
+    return out
+
+
+def allspark_hip_gemm(
+    a: torch.Tensor,
+    b_qweight: torch.Tensor,
+    b_scales: torch.Tensor,
+    n: int,
+    b_qzeros: torch.Tensor | None = None,
+    group_size: int = -1,
+    bias: torch.Tensor | None = None,
+    max_scratch_bytes: int | None = None,
+):
     """W8A16 GEMM against weights already in the HIP packed layout.
 
     ``b_qzeros`` is the packed zero-point buffer (AWQ). Scale and zero are
@@ -370,14 +486,23 @@ def allspark_hip_gemm(a: torch.Tensor, b_qweight: torch.Tensor, b_scales: torch.
     never overflows the low-precision output first.
 
     The kernel reads either an activation-dtype or an FP32 bias buffer.
+
+    Large prefills with a wide output use a bounded dense fallback: the weight
+    is unpacked one output-column tile at a time, sized to stay within
+    ``max_scratch_bytes`` (default 48 MiB). A bias wider than the activation
+    dtype instead uses the native fused epilogue so the weight is never widened
+    to FP32. ``max_scratch_bytes=1 << 40`` restores a single full-RHS GEMM.
     """
-    k = _validate_activation(a, group_size)
+    max_scratch_bytes = _validate_scratch_budget(max_scratch_bytes)
+    _validate_activation(a, group_size)
+    if n <= 0 or n % 16:
+        raise ValueError("n must be positive and a multiple of 16")
     if b_scales.device != a.device or b_scales.dtype != a.dtype:
         raise ValueError("activation and scale devices/dtypes must match")
     bias = _prepare_bias(a, bias, n)
     props = torch.cuda.get_device_properties(a.device)
     m = a.shape[0]
-    if m <= ALLSPARK_HIP_MAX_M or n <= ALLSPARK_HIP_FALLBACK_MIN_N:
+    if m <= ALLSPARK_HIP_MAX_M or n <= ALLSPARK_HIP_FALLBACK_MIN_N or (bias is not None and bias.dtype != a.dtype):
         return torch.ops.gptqmodel_allspark_hip.allspark_w8a16_gemm(
             a,
             b_qweight,
@@ -392,29 +517,36 @@ def allspark_hip_gemm(a: torch.Tensor, b_qweight: torch.Tensor, b_scales: torch.
             True,
             bias,
         )
-    # Prefill fallback: unpack per call and hand off to torch.matmul. The dense
-    # tensor is a local temporary; nothing is cached on the module.
-    w = torch.ops.gptqmodel_allspark_hip.allspark_hip_unpack(
-        b_qweight, b_scales, n, k, b_qzeros, group_size
+    return _fallback_gemm(
+        a,
+        b_qweight,
+        b_scales,
+        n,
+        b_qzeros,
+        group_size,
+        bias,
+        max_scratch_bytes,
     )
-    if bias is None:
-        return torch.matmul(a, w)
-    if bias.dtype == a.dtype:
-        # HIP addmm keeps the reduction and the bias in one FP32 epilogue.
-        return torch.addmm(bias, a, w)
-    # A bias wider than the activation dtype must not be narrowed first.
-    out = torch.matmul(a.float(), w.float())
-    return (out + bias.float()).to(a.dtype)
 
 
-def allspark_hip_gemm_f32(a: torch.Tensor, b_qweight: torch.Tensor, b_scales: torch.Tensor,
-                          n: int, b_qzeros: torch.Tensor | None = None,
-                          group_size: int = -1):
+def allspark_hip_gemm_f32(
+    a: torch.Tensor,
+    b_qweight: torch.Tensor,
+    b_scales: torch.Tensor,
+    n: int,
+    b_qzeros: torch.Tensor | None = None,
+    group_size: int = -1,
+):
     """fp32-accumulator output (test/diagnostic path)."""
     _validate_activation(a, group_size)
     props = torch.cuda.get_device_properties(a.device)
     return torch.ops.gptqmodel_allspark_hip.allspark_hip_gemm_f32(
-        a, b_qweight, b_scales, n, props.multi_processor_count, b_qzeros,
+        a,
+        b_qweight,
+        b_scales,
+        n,
+        props.multi_processor_count,
+        b_qzeros,
         group_size,
     )
 
@@ -425,6 +557,7 @@ def allspark_hip_dtype_supported(dtype: torch.dtype) -> bool:
 
 __all__ = [
     "ALLSPARK_HIP_FALLBACK_MIN_N",
+    "ALLSPARK_HIP_FALLBACK_SCRATCH_BUDGET_BYTES",
     "ALLSPARK_HIP_K_ALIGN",
     "ALLSPARK_HIP_MAX_M",
     "ALLSPARK_HIP_N_ALIGN",

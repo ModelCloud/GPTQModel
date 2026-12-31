@@ -31,6 +31,7 @@ from unittest.mock import patch
 import pytest
 import torch
 
+from gptqmodel import OffloadConfig
 from gptqmodel.nn_modules.qlinear._numerics import linear_fp32_reduce
 from gptqmodel.nn_modules.qlinear.macaq import MacaqLinear, MacaqTritonLinear
 from gptqmodel.quantization import FORMAT, METHOD, MacaqConfig, QuantizeConfig
@@ -414,7 +415,7 @@ def test_macaq_quantizer_interface():
     layer = torch.nn.Linear(64, 32, bias=True).to(device)
     activations = torch.randn(128, 64, device=device)
 
-    quantizer = macaq.Macaq(layer, MacaqConfig(n_flip_iters=4, offload_to_disk=False))
+    quantizer = macaq.Macaq(layer, MacaqConfig(n_flip_iters=4, offload=OffloadConfig(enabled=False)))
     quantizer.add_batch(activations)
     result, duration, loss = quantizer.quantize()
 
@@ -436,7 +437,7 @@ def test_macaq_config_roundtrip():
         pre_alpha=0.75,
         exp_offsets=(1, 0),
         activation_precision="w4a16",
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
     )
     payload = config.to_dict()
     assert payload["method"] == METHOD.MACAQ
@@ -484,7 +485,7 @@ def test_macaq_processor_keeps_resolved_pack_backend_and_dynamic_config():
         had_block=32,
         activation_precision="w4a4",
         dynamic={"model.layer": {"had_block": 64, "activation_precision": "w4a16"}},
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
     )
     wrapped = NamedModule(
         torch.nn.Linear(128, 32), name="layer", full_name="model.layer", layer_index=0
@@ -529,7 +530,7 @@ def test_macaq_processor_replays_through_packed_runtime(activation_precision, pl
     transforms = {"rotation": "none", "pre_mode": "none"} if plain else {}
     config = MacaqConfig(
         activation_precision=activation_precision, n_flip_iters=4,
-        offload_to_disk=False, **transforms,
+        offload=OffloadConfig(enabled=False), **transforms,
     )
     assert config.format == (FORMAT.MXFP4 if plain else FORMAT.MXFP4_MACAQ)
     processor = MacaqProcessor(
@@ -572,7 +573,7 @@ def test_macaq_processor_conv1d_replay_preserves_weight_layout():
     original_shape = wrapped.weight.shape
     processor = MacaqProcessor(
         tokenizer=None,
-        qcfg=MacaqConfig(n_flip_iters=4, offload_to_disk=False),
+        qcfg=MacaqConfig(n_flip_iters=4, offload=OffloadConfig(enabled=False)),
         calibration=None,
         backend=BACKEND.MACAQ_TORCH,
     )
@@ -744,7 +745,7 @@ def _quantized_module_pair():
     device = _device()
     layer = torch.nn.Linear(128, 64, bias=True).to(device)
     activations = torch.randn(256, 128, device=device)
-    quantizer = macaq.Macaq(layer, MacaqConfig(n_flip_iters=8, offload_to_disk=False))
+    quantizer = macaq.Macaq(layer, MacaqConfig(n_flip_iters=8, offload=OffloadConfig(enabled=False)))
     quantizer.add_batch(activations)
     result, _, _ = quantizer.quantize()
 
@@ -1161,7 +1162,7 @@ def _cpu_macaq_module():
     quantizer = macaq.Macaq(
         layer,
         MacaqConfig(
-            n_flip_iters=0, do_flip=False, exp_screen=False, pre_mode="none", offload_to_disk=False
+            n_flip_iters=0, do_flip=False, exp_screen=False, pre_mode="none", offload=OffloadConfig(enabled=False)
         ),
     )
     quantizer.add_batch(torch.randn(32, 64))
@@ -1301,7 +1302,7 @@ def test_macaq_zero_sample_expert_uses_configured_fallback():
 
     torch.manual_seed(23)
     layer = torch.nn.Linear(64, 8, bias=False)
-    quantizer = macaq.Macaq(layer, MacaqConfig(n_flip_iters=16, offload_to_disk=False))
+    quantizer = macaq.Macaq(layer, MacaqConfig(n_flip_iters=16, offload=OffloadConfig(enabled=False)))
     quantizer.fallback = Fallback()
     quantizer.expected_nsamples = 4096
 
@@ -1334,7 +1335,7 @@ def test_macaq_low_sample_expert_uses_configured_fallback():
 
     torch.manual_seed(29)
     layer = torch.nn.Linear(64, 8, bias=False)
-    quantizer = macaq.Macaq(layer, MacaqConfig(n_flip_iters=16, offload_to_disk=False))
+    quantizer = macaq.Macaq(layer, MacaqConfig(n_flip_iters=16, offload=OffloadConfig(enabled=False)))
     quantizer.fallback = Fallback(threshold="0.5%")
     quantizer.expected_nsamples = 1_000_000
     quantizer.add_batch(torch.randn(1, 64))
@@ -1347,7 +1348,7 @@ def test_macaq_low_sample_expert_uses_configured_fallback():
 
 def test_macaq_zero_sample_expert_without_fallback_raises():
     layer = torch.nn.Linear(64, 8, bias=False)
-    quantizer = macaq.Macaq(layer, MacaqConfig(n_flip_iters=0, offload_to_disk=False))
+    quantizer = macaq.Macaq(layer, MacaqConfig(n_flip_iters=0, offload=OffloadConfig(enabled=False)))
     quantizer.fallback = None
     quantizer.expected_nsamples = 4096
 
@@ -1446,7 +1447,7 @@ def test_macaq_quantizer_honors_rotation_none():
     layer = torch.nn.Linear(128, 16, bias=False)
     config = MacaqConfig(
         rotation="none", pre_mode="none", activation_precision="w4a16",
-        n_flip_iters=16, offload_to_disk=False,
+        n_flip_iters=16, offload=OffloadConfig(enabled=False),
     )
     quantizer = macaq.Macaq(layer, config)
     quantizer.add_batch(torch.randn(256, 128))
@@ -1462,9 +1463,9 @@ def test_macaq_quantizer_honors_rotation_none():
 
 
 def test_macaq_config_rotation_roundtrip_and_legacy_default():
-    assert MacaqConfig(offload_to_disk=False).rotation == "hadamard"
+    assert MacaqConfig(offload=OffloadConfig(enabled=False)).rotation == "hadamard"
 
-    config = MacaqConfig(rotation="none", activation_precision="w4a16", offload_to_disk=False)
+    config = MacaqConfig(rotation="none", activation_precision="w4a16", offload=OffloadConfig(enabled=False))
     payload = config.to_dict()
     # MACaQ's per-layer transform has its own key; the shared model-wide
     # `rotation` key stays empty so earlier releases keep loading (#4225).
@@ -1481,12 +1482,12 @@ def test_macaq_config_rotation_roundtrip_and_legacy_default():
     legacy.pop("rotation")
     assert QuantizeConfig.from_quant_config(legacy).rotation == "hadamard"
 
-    assert MacaqConfig(rotation=" None ", offload_to_disk=False).rotation == "none"
+    assert MacaqConfig(rotation=" None ", offload=OffloadConfig(enabled=False)).rotation == "none"
     with pytest.raises(ValueError, match="rotation"):
-        MacaqConfig(rotation="random", offload_to_disk=False)
+        MacaqConfig(rotation="random", offload=OffloadConfig(enabled=False))
 
     # Accepted as a per-module `dynamic` override.
-    MacaqConfig(dynamic={"mlp": {"rotation": "none"}}, offload_to_disk=False)
+    MacaqConfig(dynamic={"mlp": {"rotation": "none"}}, offload=OffloadConfig(enabled=False))
 
 
 @pytest.mark.parametrize("rotation", ["hadamard", "none"])
@@ -1496,9 +1497,9 @@ def test_macaq_rotation_is_not_a_model_wide_rotation(rotation):
     config = MacaqConfig(rotation=rotation)
     assert config.model_rotation is None
     assert resolve_model_rotation(config) is None
-    assert config.offload_to_disk is True
+    assert config.offload.enabled is True
 
-    assert resolve_model_rotation(QuantizeConfig(rotation="hadamard", offload_to_disk=False)) == "hadamard"
+    assert resolve_model_rotation(QuantizeConfig(rotation="hadamard", offload=OffloadConfig(enabled=False))) == "hadamard"
     assert resolve_model_rotation(SimpleNamespace(rotation="random")) == "random"
     assert resolve_model_rotation(None) is None
 
@@ -1524,13 +1525,13 @@ def test_macaq_rotation_is_not_a_model_wide_rotation(rotation):
     ],
 )
 def test_macaq_format_follows_rotation_and_pre_mode(settings, expected):
-    assert MacaqConfig(offload_to_disk=False, **settings).format == expected
+    assert MacaqConfig(offload=OffloadConfig(enabled=False), **settings).format == expected
 
 
 def test_plain_mxfp4_config_round_trips_as_macaq():
     assert FORMAT.MXFP4.value == "mxfp4"
     config = MacaqConfig(rotation="none", pre_mode="none", activation_precision="w4a16",
-                         offload_to_disk=False)
+                         offload=OffloadConfig(enabled=False))
     payload = config.to_dict()
     assert payload["format"] == "mxfp4"
     assert payload["method"] == "macaq"
@@ -1849,7 +1850,7 @@ def test_macaq_autocast_keeps_packed_codes_and_original_frame_loss(device):
     def quantize(autocast):
         task = macaq.Macaq(module, MacaqConfig(
             pre_mode="balance", rotation="hadamard", ridge=0.01,
-            do_flip=False, exp_screen=True, offload_to_disk=False,
+            do_flip=False, exp_screen=True, offload=OffloadConfig(enabled=False),
         ))
         task.add_batch(calibration, None)
         with torch.autocast(device_type=device, dtype=torch.bfloat16, enabled=autocast):
@@ -1892,7 +1893,7 @@ def test_macaq_resumes_capture_after_materializing_hessian(adopt):
         ridge=0.01,
         do_flip=False,
         exp_screen=True,
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
     )
 
     leader = macaq.Macaq(layer, cfg)

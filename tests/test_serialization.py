@@ -17,7 +17,7 @@ import unittest  # noqa: E402
 
 import torch  # noqa: E402
 
-from gptqmodel import BACKEND, GPTQModel  # noqa: E402
+from gptqmodel import BACKEND, GPTQModel, OffloadConfig, PlacementConfig  # noqa: E402
 from gptqmodel.quantization import (  # noqa: E402
     FORMAT,
     FORMAT_FIELD_CHECKPOINT,
@@ -42,19 +42,19 @@ class TestSerialization(unittest.TestCase):
     def test_marlin_local_serialization(self):
         if not requires_nvidia_cuda():
             self.skipTest("Marlin has no ROCm kernel")
-        model = GPTQModel.load(self.MODEL_ID, device="cuda:0", backend=BACKEND.MARLIN)
+        model = GPTQModel.load(self.MODEL_ID, placement=PlacementConfig(device="cuda:0"), backend=BACKEND.MARLIN)
 
         with tempfile.TemporaryDirectory() as tmpdir:
             model.save(tmpdir)
 
             self.assertTrue(os.path.isfile(os.path.join(tmpdir, "model.safetensors")))
 
-            model = GPTQModel.load(tmpdir, device="cuda:0", backend=BACKEND.MARLIN)
+            model = GPTQModel.load(tmpdir, placement=PlacementConfig(device="cuda:0"), backend=BACKEND.MARLIN)
 
     def test_save_keeps_live_model_inference(self):
         if not requires_nvidia_cuda():
             self.skipTest("Marlin has no ROCm kernel")
-        model = GPTQModel.load(self.MODEL_ID, device="cuda:0", backend=BACKEND.MARLIN)
+        model = GPTQModel.load(self.MODEL_ID, placement=PlacementConfig(device="cuda:0"), backend=BACKEND.MARLIN)
         input_ids = torch.tensor([[1, 2, 3, 4, 5]], device="cuda:0")
 
         with torch.no_grad():
@@ -74,11 +74,11 @@ class TestSerialization(unittest.TestCase):
     def test_gptq_v1_to_v2_runtime_convert(self):
         if not requires_nvidia_cuda():
             self.skipTest("ExLlamaV2 GPTQ is CUDA-only")
-        model = GPTQModel.load(self.MODEL_ID, device="cuda:0", backend=BACKEND.EXLLAMA_V2)
+        model = GPTQModel.load(self.MODEL_ID, placement=PlacementConfig(device="cuda:0"), backend=BACKEND.EXLLAMA_V2)
         self.assertEqual(model.quantize_config.runtime_format, FORMAT.GPTQ_V2)
 
     def test_gptq_v1_serialization(self):
-        model = GPTQModel.load(self.MODEL_ID, device="cpu")
+        model = GPTQModel.load(self.MODEL_ID, placement=PlacementConfig(device="cpu"))
         model.quantize_config.format = FORMAT.GPTQ
 
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -103,13 +103,12 @@ class TestSerialization(unittest.TestCase):
         self.assertIsInstance(cfg, GGUFConfig)
         self.assertEqual(cfg.format, "q_0")
         self.assertEqual(cfg.method, METHOD.GGUF)
-        self.assertEqual(cfg.quant_method, METHOD.GGUF)
+        self.assertEqual(cfg.method, METHOD.GGUF)
 
     def test_quantize_config_meta_only_fields_serialization(self):
         cfg = QuantizeConfig(
             gptaq=GPTAQConfig(alpha=0.75, device="cpu"),
-            offload_to_disk=True,
-            offload_to_disk_path="./offload-test",
+            offload=OffloadConfig(enabled=True, path='./offload-test'),
             pack_impl="gpu",
             mse=0.125,
             mock_quantization=True,
@@ -148,7 +147,7 @@ class TestSerialization(unittest.TestCase):
 
         self.assertEqual(meta["gptaq"]["alpha"], cfg.gptaq.alpha)
         self.assertEqual(meta["gptaq"]["device"], cfg.gptaq.device)
-        self.assertEqual(meta["offload_to_disk"], cfg.offload_to_disk)
+        self.assertEqual(meta["offload_to_disk"], cfg.offload.enabled)
         # The scratch path is machine-local and deliberately not published
         # (#4327); a loader must choose its own directory.
         self.assertNotIn("offload_to_disk_path", meta)

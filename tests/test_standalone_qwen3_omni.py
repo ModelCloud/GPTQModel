@@ -6,6 +6,7 @@ import json
 import pytest
 import torch
 
+from gptqmodel_torch import BatchingConfig, KVCacheConfig, RadixConfig
 from tests.test_standalone_llama import released_state_dict
 from tests.test_standalone_qwen2_vl import _glm_fuse_reference_experts, _glm_unpacked_state
 
@@ -164,7 +165,7 @@ def test_qwen3_omni_prepared_media_pack_and_dispatch(tmp_path, format, device):
         assert second.logits[:, -1:].argmax(-1).equal(other.logits[:, -1:].argmax(-1))
         wanted[key] = [int(token.item()), int(second.logits[:, -1:].argmax(-1).item())]
     assert (prefill["image"] - prefill["alternate"]).abs().max() > 1e-4
-    dispatch = model.continuous_dispatch(page_size=2, max_batch_size=6)
+    dispatch = model.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=2, attn="gather", radix=RadixConfig()), batching=BatchingConfig(max_batch_size=6))
     got = {key: [] for key in wanted}
     for key, row in rows.items():
         dispatch.submit(key, row["input_ids"][0].tolist(), processor_inputs=row, max_new_tokens=2)

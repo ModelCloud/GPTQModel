@@ -50,9 +50,7 @@ flowchart TD
     K --> M
 ```
 
-`TritonV2Linear.forward` uses the same gates through
-`TorchLinear._try_forward_fused`, so eligible mixed pairs use fusion on that
-backend as well. With streaming enabled, TorchLinear also checks the
+With streaming enabled, TorchLinear also checks the
 [streaming workspace budget](triton-dispatch.md#streaming-dispatch-precedence).
 
 ## Gate detail and failure paths
@@ -136,4 +134,4 @@ CUDA_DEVICE_ORDER=PCI_BUS_ID CUDA_VISIBLE_DEVICES=4 PYTHONPATH=$PWD \
 
 Introduced in PR #5921 for [issue #5740](https://github.com/ModelCloud/GPTQModel/issues/5740).
 The fused launch tables and their contracts are documented in
-[GPTQ Triton decode and small-M dispatch](triton-dispatch.md).
+[GPTQ CUDA decode and small-M dispatch](triton-dispatch.md).

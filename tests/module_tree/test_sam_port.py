@@ -7,12 +7,22 @@ from pathlib import Path
 import pytest
 import torch
 
-from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, DtypeConfig, EagerAttn, GPTQConfig, GPTQModel, HubConfig
+from gptqmodel import (
+    BACKEND,
+    AWQConfig,
+    CalibrationConfig,
+    DtypeConfig,
+    EagerAttn,
+    GPTQConfig,
+    GPTQModel,
+    HubConfig,
+    PlacementConfig,
+)
 from gptqmodel.models.definitions.sam import SamQModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.sam.checkpoint import checkpoint_key
-from gptqmodel.models.ports.sam.configuration import SamConfig
-from gptqmodel.models.ports.sam.modeling import MaskAttn, SamModel
+from gptqmodel.models.ports.sam.configuration import SamConfig, SamHQConfig
+from gptqmodel.models.ports.sam.modeling import MaskAttn, SamHQModel, SamModel
 from gptqmodel.models.ports.vitmatte.modeling import SpatialAttn
 from gptqmodel.weight_loader import safe_open
 
@@ -81,9 +91,10 @@ def test_cached_prompts():
 
 
 @pytest.mark.parametrize("recipe", [GPTQConfig, AWQConfig])
-def test_sam_nested_checkpoint_and_packed_reload(tmp_path, recipe):
+@pytest.mark.parametrize("hq", [False, True])
+def test_sam_nested_checkpoint_and_packed_reload(tmp_path, recipe, hq):
     source = tmp_path / "variants/base"
-    dense = SamModel(SamConfig(**_TINY)).eval().bfloat16()
+    dense = (SamHQModel(SamHQConfig(**_hq_config())) if hq else SamModel(SamConfig(**_TINY))).eval().bfloat16()
     state = dense.state_dict()
     for name in ("vision_encoder.layers.0.attn.qkv.weight", "vision_encoder.pos_embed"):
         state[name] = state.pop(checkpoint_key(name))
@@ -92,7 +103,7 @@ def test_sam_nested_checkpoint_and_packed_reload(tmp_path, recipe):
         (_PORT / "preprocessor_config.json").read_text(), encoding="utf-8"
     )
     options = {"backend": BACKEND.TORCH, "attn": EagerAttn(), "dtypes": DtypeConfig(compute=torch.bfloat16)}
-    quant = recipe(bits=4, group_size=16, device="cpu", fallback=None)
+    quant = recipe(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), fallback=None)
     working = GPTQModel.load(tmp_path, quant=quant, hub=HubConfig(subfolder="variants/base", offline=True), **options)
     rng = torch.Generator().manual_seed(61)
     images = torch.randint(0, 256, (5, 3, 64, 64), generator=rng, dtype=torch.uint8)
@@ -106,7 +117,7 @@ def test_sam_nested_checkpoint_and_packed_reload(tmp_path, recipe):
         for key, weight in dense.state_dict().items():
             if key.removesuffix(".weight") not in paths:
                 torch.testing.assert_close(tensors.get_tensor(key), weight, rtol=0, atol=0)
-    packed = GPTQModel.load(dest, device="cpu", hub=HubConfig(offline=True), **options)
+    packed = GPTQModel.load(dest, placement=PlacementConfig(device="cpu"), hub=HubConfig(offline=True), **options)
     assert packed.tokenizer is None
     inputs = {"pixel_values": images[-1:].bfloat16() / 255, "input_points": torch.tensor([[[[21.0, 40.0]]]])}
     with torch.inference_mode():
@@ -249,3 +260,39 @@ def test_sam_attention_backend_default_and_switching():
     assert all(layer.self_attn.attn_implementation == "sdpa" for layer in model.encoder.layers)
     with pytest.raises(ValueError, match="does not support"):
         model.set_attn_implementation("flash_attention_2")
+
+
+def _hq_config():
+    data = json.loads((_PORT.parent / "sam_hq" / "config.json").read_text())
+    data["vision_config"].update(_TINY["vision_config"])
+    data["prompt_encoder_config"].update(_TINY["prompt_encoder_config"])
+    data["mask_decoder_config"]["vit_dim"] = 32
+    return data
+
+
+@torch.inference_mode()
+def test_sam_hq_refinement():
+    oracle = pytest.importorskip("transformers", minversion="5.26.0")
+    torch.manual_seed(371)
+    reference = oracle.SamHQModel(oracle.SamHQConfig(**_hq_config(), attn_implementation="eager")).eval()
+    model = SamHQModel(SamHQConfig(**_hq_config(), attn_implementation="eager")).eval()
+    model.load_state_dict({
+        checkpoint_key(key): value for key, value in reference.state_dict().items()
+        if key != "prompt_encoder.shared_embedding.positional_embedding"
+    })
+    pixels = torch.randn(1, 3, 64, 64)
+    points = torch.tensor([[[[30.0, 25.0]]]])
+    final, early = model.get_image_embeddings(pixels)
+    for options in ({}, {"multimask_output": False}, {"hq_token_only": True}):
+        expected = reference(pixel_values=pixels, input_points=points, **options)
+        cached = model(image_embeddings=final, intermediate_embeddings=early, input_points=points, **options)
+        torch.testing.assert_close(cached.iou_scores, expected.iou_scores, atol=2e-5, rtol=2e-5)
+        torch.testing.assert_close(cached.pred_masks, expected.pred_masks, atol=2e-5, rtol=2e-5)
+    with pytest.raises(ValueError, match="intermediate"):
+        model(image_embeddings=final)
+    with pytest.raises(ValueError, match="feature grid"):
+        model(image_embeddings=final, intermediate_embeddings=[early[0][:, :1]])
+    several = model(pixel_values=pixels, input_points=points.expand(1, 2, 1, 2))
+    assert several.pred_masks.shape == (1, 2, 3, 16, 16)
+    assert (several.iou_scores.diff(dim=-1) <= 0).all()
+    torch.testing.assert_close(several.pred_masks[:, 0], several.pred_masks[:, 1])

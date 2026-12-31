@@ -17,6 +17,8 @@ import torch
 import torch.nn as nn
 from torch.utils.checkpoint import checkpoint
 
+from gptqmodel.kernel_capabilities import KERNEL_FEATURE, KERNEL_TRAIT, KernelConstraints
+
 from ...models._const import DEVICE, PLATFORM
 from ...quantization import FORMAT, METHOD
 from ...quantization.squeezellm_codec import (
@@ -32,6 +34,7 @@ from . import WeightOnlyQuantLinear
 from ._checkpoint_layout import squeezellm_tensor_rules
 from ._compile_support import COMPILE_LEVEL
 from ._numerics import fp32_epilogue_context
+from ._runtime_cache import tensor_cache_key
 
 
 class SqueezeLLMLinear(WeightOnlyQuantLinear):
@@ -61,29 +64,31 @@ class SqueezeLLMLinear(WeightOnlyQuantLinear):
         "squeezellm_vals",
     )
 
-    SUPPORTS_BACKENDS = [BACKEND.SQUEEZELLM_TORCH]
-    SUPPORTS_METHODS = [METHOD.SQUEEZELLM]
-    SUPPORTS_FORMATS = {FORMAT.SQUEEZELLM: 100}
-    SUPPORTS_BITS = list(SQUEEZELLM_BITS)
-    SUPPORTS_DESC_ACT = [False]
-    SUPPORTS_SYM = [False]
-    SUPPORTS_SHARDS = True
-    SUPPORTS_TRAINING = False
-    SUPPORTS_COMPILE_LEVEL = COMPILE_LEVEL.EAGER
-    SUPPORTS_GRAPH_CAPTURE = False
-    SUPPORTS_COMPILE_EAGER_REASON = (
-        "SqueezeLLM decodes codebook rows and sparse residuals per output tile inside forward."
-    )
-    SUPPORTS_AUTO_PADDING = False
-    SUPPORTS_IN_FEATURES_DIVISIBLE_BY = [1]
-    SUPPORTS_OUT_FEATURES_DIVISIBLE_BY = [1]
-    SUPPORTS_DEVICES = [DEVICE.CPU, DEVICE.CUDA, DEVICE.ROCM]
-    SUPPORTS_PLATFORM = [PLATFORM.ALL]
-    SUPPORTS_PACK_DTYPES = [torch.int32]
-    SUPPORTS_ADAPTERS = []
-    SUPPORTS_DTYPES = [torch.float16, torch.bfloat16, torch.float32]
 
-    REQUIRES_FORMAT_V2 = False
+    TRAITS = frozenset({KERNEL_TRAIT.WEIGHT_ONLY})
+    SUPPORTS = frozenset({
+        KERNEL_FEATURE.SHARDS,
+        KERNEL_FEATURE.SHARDED_LOAD,
+        KERNEL_FEATURE.BACKEND_SELECTION,
+        KERNEL_FEATURE.RAW_PACKING,
+    })
+    CONSTRAINTS = KernelConstraints(
+        backends=(BACKEND.SQUEEZELLM_TORCH,),
+        methods=(METHOD.SQUEEZELLM,),
+        formats={FORMAT.SQUEEZELLM: 100},
+        bits=tuple(SQUEEZELLM_BITS),
+        desc_act=(False,),
+        sym=(False,),
+        compile_level=COMPILE_LEVEL.EAGER,
+        compile_eager_reason="SqueezeLLM decodes codebook rows and sparse residuals per output tile inside forward.",
+        in_features_divisible_by=(1,),
+        out_features_divisible_by=(1,),
+        devices=(DEVICE.CPU, DEVICE.CUDA, DEVICE.ROCM),
+        platforms=(PLATFORM.ALL,),
+        pack_dtypes=(torch.int32,),
+        adapters=(),
+        dtypes=(torch.float16, torch.bfloat16, torch.float32),
+    )
     QUANT_TYPE = "squeezellm"
 
     MODEL_FRAME_WEIGHT_SUPPORTED = True
@@ -295,7 +300,9 @@ class SqueezeLLMLinear(WeightOnlyQuantLinear):
                 self.bias = None
 
     def clear_weight_cache(self) -> None:
-        """SqueezeLLM keeps no decoded weight cache; nothing to clear."""
+        """SqueezeLLM keeps no decoded weight cache; drop row-bound metadata."""
+
+        self._row_bounds_cache = None
 
     # ------------------------------------------------------------------ packing
     def pack(self, linear: nn.Module = None, *, squeezellm_result=None, **kwargs):
@@ -378,6 +385,7 @@ class SqueezeLLMLinear(WeightOnlyQuantLinear):
         self, state_dict, prefix, local_metadata, strict, missing_keys, unexpected_keys, error_msgs
     ):
         self._packed_validated = False
+        self.clear_weight_cache()
         rules = squeezellm_tensor_rules(
             {
                 "in_features": self.in_features,
@@ -410,6 +418,8 @@ class SqueezeLLMLinear(WeightOnlyQuantLinear):
         )
 
     def _validate_loaded_state(self) -> None:
+        self._packed_validated = False
+        self.clear_weight_cache()
         if self.checkpoint_payload_is_meta():
             return
         validate_squeezellm_tensors(
@@ -444,7 +454,23 @@ class SqueezeLLMLinear(WeightOnlyQuantLinear):
         self._validate_loaded_state()
 
     # ------------------------------------------------------------------ decode
-    def _decoded_rows(self, start: int, stop: int) -> torch.Tensor:
+    def _row_bounds_list(self) -> list[int]:
+        rows = self.squeezellm_rows
+        key = tensor_cache_key(rows)
+        cached = getattr(self, "_row_bounds_cache", None)
+        if cached is None or cached[0] != key:
+            cached = (key, rows.tolist())
+            self._row_bounds_cache = cached
+        return cached[1]
+
+    def _decoded_rows(
+        self,
+        start: int,
+        stop: int,
+        row_bounds: Optional[list[int]] = None,
+    ) -> torch.Tensor:
+        if row_bounds is None and self.squeezellm_vals.numel() > 0:
+            row_bounds = self._row_bounds_list()
         return _decode_rows_validated(
             self.squeezellm_qweight,
             self.squeezellm_codebook,
@@ -455,6 +481,7 @@ class SqueezeLLMLinear(WeightOnlyQuantLinear):
             stop,
             self.in_features,
             self.bits,
+            row_bounds=row_bounds,
         )
 
     def dequantize_weight(self, dtype: Optional[torch.dtype] = None) -> torch.Tensor:
@@ -498,6 +525,7 @@ class SqueezeLLMLinear(WeightOnlyQuantLinear):
             self._validate_loaded_state()
         dtype = x.dtype
         rows_per_tile = max(1, self.DECODE_TILE_VALUES // max(1, self.in_features))
+        row_bounds = self._row_bounds_list() if self.squeezellm_vals.numel() > 0 else None
         with fp32_epilogue_context(x.device.type):
             flat = x.reshape(rows, self.in_features).to(torch.float32)
             bias = self.bias
@@ -518,7 +546,7 @@ class SqueezeLLMLinear(WeightOnlyQuantLinear):
                 )
                 for start in range(0, self.out_features, rows_per_tile):
                     stop = min(start + rows_per_tile, self.out_features)
-                    weight = self._decoded_rows(start, stop)
+                    weight = self._decoded_rows(start, stop, row_bounds)
                     tile = torch.nn.functional.linear(flat, weight)
                     out[:, start:stop].copy_(tile)
                     del weight, tile

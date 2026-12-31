@@ -15,6 +15,7 @@ import pytest
 import torch
 import torch.nn as nn
 
+from gptqmodel import OffloadConfig
 from gptqmodel.looper.named_module import NamedModule
 from gptqmodel.looper.native_processor import NATIVE_INPUTS_STATE_KEY
 from gptqmodel.quantization.config import (
@@ -74,7 +75,7 @@ def _build(method, options, cap, rows, weight, native=None):
         desc_act=True,
         act_group_aware=False,
         hessian=HessianConfig(sink_row_cap_median_multiple=cap),
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
         **options,
     )
     layer = nn.Linear(COLUMNS, 8, bias=False)
@@ -202,7 +203,7 @@ def test_sink_row_cap_is_not_applied_without_desc_act():
             group_size=COLUMNS,
             desc_act=False,
             hessian=HessianConfig(sink_row_cap_median_multiple=CAP),
-            offload_to_disk=False,
+            offload=OffloadConfig(enabled=False),
             **options,
         )
         layer = nn.Linear(COLUMNS, 8, bias=False)

@@ -14,6 +14,8 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
+from gptqmodel.kernel_capabilities import KERNEL_FEATURE, KERNEL_TRAIT, KernelConstraints
+
 from ...adapter.adapter import Adapter, Lora
 from ...models._const import DEVICE, HAS_CUDA, PLATFORM
 from ...nn_modules.qlinear import (
@@ -34,6 +36,7 @@ from ...utils.logger import setup_logger
 from ...utils.planar_packing import planar_decode_rows
 from ...utils.rocm import IS_ROCM
 from ...utils.torch import dynamo_is_compiling, model_execution_device_scope, model_global_state_lock, torch_compile
+from ._adapter_output import adapter_base_dtype, apply_adapter_output, lora_prefill_tile
 from ._checkpoint_layout import gptq_tensor_rules
 from ._compile_support import COMPILE_LEVEL
 from ._decode_dtype import (
@@ -54,6 +57,7 @@ from ._numerics import (
     linear_needs_wide_bias,
     linear_wide_bias,
     matmul_fp32_reduce,
+    rocm_wide_prefill_input,
 )
 from ._runtime_cache import carry_decode_ranges, tensor_cache_key
 
@@ -155,6 +159,12 @@ class _CompiledDequantizeWeight:
                 and module._can_use_triton_dequant()
             ):
                 return type(module).dequantize_weight(module, num_itr=num_itr, dtype=dtype)
+            # Without Triton the wrapper goes directly to the compiled Torch
+            # fallback. Give native packed decode the same priority as eager.
+            if module.qweight.is_cuda:
+                decoded = module._try_packed_cuda(num_itr, dtype)
+                if decoded is not None:
+                    return decoded
             qweight, zeros, g_idx_long, scales, decode_dtype = module._prepare_248_decode(dtype)
             return self._compiled(
                 qweight,
@@ -638,34 +648,15 @@ class TorchLinear(PackableQuantLinear):
     MODEL_FRAME_WEIGHT_SUPPORTED = True
     MODEL_FRAME_WEIGHT_LAYOUT = "in_out"
 
-    SUPPORTS_BACKENDS = [BACKEND.GPTQ_TORCH]
-    SUPPORTS_METHODS = [METHOD.GPTQ]
-    SUPPORTS_FORMATS = {FORMAT.GPTQ: 20, FORMAT.GPTQ_V2: 20, FORMAT.GPTQ_P: 20}
-    SUPPORTS_BITS = [2, 3, 4, 5, 6, 7, 8]
-    SUPPORTS_GROUP_SIZE = [-1, 16, 32, 64, 128, 256, 512, 1024]
-    SUPPORTS_DESC_ACT = [True, False]
-    SUPPORTS_SYM = [True, False]
-    SUPPORTS_SHARDS = True
-    SUPPORTS_TRAINING = True
-    SUPPORTS_AUTO_PADDING = True
     # 2/4/8-bit continuous layouts accept any width; 3-bit and planar
     # (5/6/7-bit) layers additionally require 32-aligned axes
     # (`GPTQQuantLinear.packed_dimension_error`).
-    SUPPORTS_IN_FEATURES_DIVISIBLE_BY = [1]
-    SUPPORTS_OUT_FEATURES_DIVISIBLE_BY = [1]
 
-    SUPPORTS_DEVICES = [DEVICE.CPU, DEVICE.CUDA, DEVICE.ROCM, DEVICE.XPU, DEVICE.NPU, DEVICE.MPS]
     # `post_init` only builds derived non-persistent decode tables; the
     # persistent packed tensors stay exactly as loaded, so the offload hook may keep
     # them in an offload map while the layer is materialized for `post_init`.
-    SUPPORTS_CPU_OFFLOAD = True
-    SUPPORTS_PLATFORM = [PLATFORM.ALL]
-    SUPPORTS_PACK_DTYPES = [torch.int8, torch.int16, torch.int32]
-    SUPPORTS_ADAPTERS = [Lora]
 
-    SUPPORTS_DTYPES = [torch.float16, torch.bfloat16]
 
-    REQUIRES_FORMAT_V2 = True
 
     # CPU, torch 2.16.0.dev20261021+cpu: eager=True, graph_breaks=0,
     # dynamo/aot_eager/inductor all reach it, so the CPU forward is
@@ -680,14 +671,42 @@ class TorchLinear(PackableQuantLinear):
     # enqueues copies on it, which dynamo cannot trace, and it is the default
     # for 2/4/8-bit CUDA layers. Explicit CUDA-graph capture of the eager
     # forward succeeds and matches eager.
-    SUPPORTS_COMPILE_LEVEL = COMPILE_LEVEL.EAGER
-    SUPPORTS_COMPILE_LEVEL_BY_DEVICE = {"cpu": COMPILE_LEVEL.INDUCTOR}
-    SUPPORTS_COMPILE_EAGER_REASON = (
-        "static-cache generate() auto-compile stays off: no CPU win was measured "
-        "for the portable Torch decode in this change; the INDUCTOR level is "
-        "opt-in via optimize() (#4984 policy unchanged)."
+    TRAITS = frozenset({
+        KERNEL_TRAIT.REQUIRES_FORMAT_V2,
+        KERNEL_TRAIT.GROUPED,
+        KERNEL_TRAIT.PACKED_GROUPED,
+    })
+    SUPPORTS = frozenset({
+        KERNEL_FEATURE.SHARDS,
+        KERNEL_FEATURE.SHARDED_LOAD,
+        KERNEL_FEATURE.TRAINING,
+        KERNEL_FEATURE.GRAPH_CAPTURE,
+        KERNEL_FEATURE.AUTO_PADDING,
+        KERNEL_FEATURE.CPU_OFFLOAD,
+        KERNEL_FEATURE.BACKEND_SELECTION,
+        KERNEL_FEATURE.RAW_PACKING,
+    })
+    CONSTRAINTS = KernelConstraints(
+        backends=(BACKEND.GPTQ_TORCH,),
+        methods=(METHOD.GPTQ,),
+        formats={FORMAT.GPTQ: 20, FORMAT.GPTQ_V2: 20, FORMAT.GPTQ_P: 20},
+        bits=(2, 3, 4, 5, 6, 7, 8),
+        group_sizes=(-1, 16, 32, 64, 128, 256, 512, 1024),
+        desc_act=(True, False),
+        sym=(True, False),
+        in_features_divisible_by=(1,),
+        out_features_divisible_by=(1,),
+        devices=(DEVICE.CPU, DEVICE.CUDA, DEVICE.ROCM, DEVICE.XPU, DEVICE.NPU, DEVICE.MPS),
+        platforms=(PLATFORM.ALL,),
+        pack_dtypes=(torch.int8, torch.int16, torch.int32),
+        adapters=(Lora,),
+        dtypes=(torch.float16, torch.bfloat16),
+        compile_level=COMPILE_LEVEL.EAGER,
+        compile_level_by_device={"cpu": COMPILE_LEVEL.INDUCTOR},
+        compile_eager_reason="static-cache generate() auto-compile stays off: no CPU win was measured "
+            "for the portable Torch decode in this change; the INDUCTOR level is "
+            "opt-in via optimize() (#4984 policy unchanged).",
     )
-    SUPPORTS_GRAPH_CAPTURE = True
 
     # for transformers/optimum tests compat
     QUANT_TYPE = "torch"
@@ -896,6 +915,21 @@ class TorchLinear(PackableQuantLinear):
             had_dim=self.had_dim,
         ).to(target_dtype)
 
+    def _try_packed_cuda(self, num_itr, dtype):
+        if (self.bits in (2, 3, 4, 8) and num_itr == 1 and not self.training and not self.planar
+                and not torch.compiler.is_compiling() and self.pack_dtype == torch.int32
+                and all(t is not None for t in (self.qweight, self.qzeros, self.scales, self.g_idx))
+                and self.qweight.is_cuda
+                and not (torch.is_grad_enabled() and self.scales.requires_grad)):
+            from ._packed_cuda import decode
+
+            output_dtype = self._resolve_decode_dtype(dtype)
+            # Wide INT3 FP32 stores were bandwidth-bound on GB10.
+            if (self.bits != 3 or output_dtype != torch.float32 or self.g_idx.numel() * self.scales.shape[-1] <= 4096**2
+                    or not self._triton_dequant_enabled):
+                return decode(output_dtype, self.qweight, self.scales, self.qzeros, self.g_idx, self.bits)
+        return None
+
     def dequantize_weight(self, num_itr: int = 1, dtype: torch.dtype | None = None):
         """Reconstruct the packed weight, preferably in ``dtype``.
 
@@ -903,20 +937,9 @@ class TorchLinear(PackableQuantLinear):
         the same argument).  It is honoured only when every decoded weight fits
         it; otherwise the range-safe decode keeps the reduction wide (#5606).
         """
-        if (self.bits == 3 and num_itr == 1 and not self.training and not self.planar
-                and not torch.compiler.is_compiling() and self.pack_dtype == torch.int32
-                and all(t is not None for t in (self.qweight, self.qzeros, self.scales, self.g_idx))
-                and self.qweight.is_cuda
-                and not (torch.is_grad_enabled() and self.scales.requires_grad)):
-            from ._int3_cuda import decode
-
-            output_dtype = self._resolve_decode_dtype(dtype)
-            # Wide FP32 stores were bandwidth-bound on GB10.
-            if (output_dtype != torch.float32 or self.g_idx.numel() * self.scales.shape[-1] <= 4096**2
-                    or not self._triton_dequant_enabled):
-                decoded = decode(output_dtype, self.qweight, self.scales, self.qzeros, self.g_idx)
-                if decoded is not None:
-                    return decoded
+        decoded = self._try_packed_cuda(num_itr, dtype)
+        if decoded is not None:
+            return decoded
 
         # Triton dequant currently handles the common single-iteration layout.
         # Multi-iteration requests (num_itr > 1) are routed to the torch path below.
@@ -1009,7 +1032,7 @@ class TorchLinear(PackableQuantLinear):
         # If the kernel inherits Torch kernel only for training and can do its own inference in v1 (IPEX, Marlin) then
         # we can support training for all these v1 kernels by enabling this flag. We need to switch qzero states
         # by overriding module train() and swapping qzero back between v1 and v2 (Torch kernel requires v2)
-        if self.SUPPORTS_TRAINING_USE_TORCH_KERNEL:
+        if KERNEL_FEATURE.TRAINING_USE_TORCH_KERNEL in self.SUPPORTS:
             # training starts
             if mode:
                 # one time clone v1 qzeros and save both v1 and v2 qzeros in memory
@@ -1140,17 +1163,7 @@ class TorchLinear(PackableQuantLinear):
         out = self._try_forward_fused(x, out_shape, input_scale, streaming_workspace=streaming_workspace)
         if out is not None:
             return out
-        if (
-            type(self) is TorchLinear
-            and type(self.adapter) is Lora
-            and x.is_cuda
-            and x.shape[0] >= 512
-            and not torch.is_grad_enabled()
-            and not dynamo_is_compiling()
-            and x.dtype == torch.float16
-            and self.bias is None
-            and input_scale is None
-        ):
+        if type(self) is TorchLinear and self.adapter is not None and input_scale is None:
             tile = self._lora_prefill_tile(x, streaming)
             if tile:
                 return self._forward_lora_tiles(x, tile).reshape(out_shape)
@@ -1245,22 +1258,11 @@ class TorchLinear(PackableQuantLinear):
                         x, weights, bias=bias, out_dtype=out_dtype
                     )
             else:
-                # For these eager prefill shapes the row-major FP16 pair
-                # selects a slow wide-output GEMM. Change only the activation
-                # strides for the base reduction, leaving LoRA and tiles alone.
-                column_major = (
-                    IS_ROCM
-                    and out_dtype == torch.float32
-                    and x.dtype == torch.float16
-                    and x.shape[0] in (512, 2048)
-                    and weights.shape == (4096, 4096)
-                    and x.is_contiguous()
-                    and weights.is_contiguous()
-                    and not torch.is_grad_enabled()
-                    and rocm_arch(x.device) == "gfx1201"
-                )
+                matmul_input = x
+                if out_dtype == torch.float32 and x.dtype == torch.float16:
+                    matmul_input = rocm_wide_prefill_input(x, weights)
                 out = matmul_fp32_reduce(
-                    x.t().contiguous().t() if column_major else x,
+                    matmul_input,
                     weights,
                     bias=bias,
                     out_dtype=out_dtype,
@@ -1311,35 +1313,14 @@ class TorchLinear(PackableQuantLinear):
         return result.to(x.dtype) if round_to_x else result
 
     def _apply_adapter(self, x: torch.Tensor, out: torch.Tensor) -> torch.Tensor:
-        """Apply the adapter and return the module's activation dtype."""
         if self.adapter is None:
             return out
-        if (
-            type(self) is TorchLinear
-            and type(self.adapter) is Lora
-            and x.shape == (1, 4096)
-            and x.is_cuda
-            and not torch.is_grad_enabled()
-            and not dynamo_is_compiling()
-            and _fused_arch_key(x.device) in ("sm_89", "sm_121")
-        ):
-            from .lora_cuda import lora16_decode
-
-            result = lora16_decode(x, out, self.adapter)
-            if result is not None:
-                return result
-        out = self.adapter.apply(x=x, out=out)
-        if out.dtype != x.dtype:
-            out = out.to(dtype=x.dtype)
-        return out
+        return apply_adapter_output(
+            x, out, self.adapter, arch_key=_fused_arch_key if type(self) is TorchLinear else None,
+        )
 
     def _adapter_base_dtype(self, x: torch.Tensor) -> torch.dtype:
-        """Keep the reduced base at least as wide as its bias until LoRA adds."""
-        if self.adapter is None or x.dtype not in (torch.float16, torch.bfloat16):
-            return x.dtype
-        if self.bias is None:
-            return torch.float32
-        return torch.promote_types(torch.float32, self.bias.dtype)
+        return adapter_base_dtype(x, self.bias, self.adapter)
 
     def _can_use_rocm_gemv(self, x: torch.Tensor) -> bool:
         if not self._rocm_gemv_enabled:
@@ -1360,7 +1341,7 @@ class TorchLinear(PackableQuantLinear):
         small_m_max, max_in_features = _ROCM_GEMM_GATE_LIMITS(arch)
         if (
             arch == "gfx1201"
-            and METHOD.GPTQ in self.SUPPORTS_METHODS
+            and METHOD.GPTQ in self.CONSTRAINTS.methods
             and self.bits == 4
             and self.group_size == 128
             and not self.desc_act
@@ -1584,50 +1565,11 @@ class TorchLinear(PackableQuantLinear):
         return max(64, min(self._stream_tile_cols, self.out_features))
 
     def _lora_prefill_tile(self, x, streaming):
-        """Select a range-safe tile for rank-16 inference. See docs/torch-streaming-decode-dtype.md."""
-        arch = _fused_arch_key(x.device)
-        if arch not in ("gfx1201", "sm_89"):
-            return 0
-        if streaming:
-            tile = self._stream_tile_width()
-            if x.shape[0] < 2048 or not 512 <= tile <= 2048:
-                return 0
-        elif x.shape[0] in (512, 2048) and x.shape[1] == self.out_features == 4096:
-            # At 512 rows on CUDA a second launch costs more than the
-            # smaller workspace saves. Release the weight before allocating out.
-            tile = 4096 if arch == "sm_89" and x.shape[0] == 512 else 2048
-        else:
-            return 0
-        adapter = self.adapter
-        if (
-            self.bits == 4
-            and self.pack_dtype == torch.int32
-            and self._triton_dequant_enabled
-            and self._can_use_triton_dequant()
-            and self.scales.dtype == x.dtype
-            and self.g_idx.shape == (self.in_features,)
-            and self.qweight.shape == (math.ceil(self.in_features / 8), self.out_features)
-            and self.qzeros.shape == (self.scales.shape[0], self.out_features // 8)
-            and max(self.in_features * tile, self.qweight.numel(), self.scales.numel()) < 2**31
-            and self.qweight.device == self.qzeros.device == self.scales.device == x.device
-            and self._decoded_weight_fits(x.dtype)
-            and adapter._lora_scale_folded
-            and adapter.lora_A is not None
-            and adapter.lora_A.dtype == x.dtype
-            and adapter.lora_A.shape == (self.in_features, 16)
-            and adapter.lora_B is not None
-            and adapter.lora_B.shape == (16, self.out_features)
-            and adapter.lora_B.dtype == x.dtype
-            and adapter.lora_B.is_contiguous()
-            and x.shape[0] % 32 == 0
-            and self.out_features % 64 == tile % 64 == 0
-            and x.shape[0] * self.out_features < 2**31
-        ):
-            return tile
-        return 0
+        return lora_prefill_tile(self, x, streaming, _fused_arch_key)
 
     def _forward_lora_tiles(self, x, tile):
         """Reduce and finish one output tile at a time on the caller's stream."""
+        from ._packed_cuda import decode
         from .lora_cuda import lora16_into
 
         adapter = self.adapter
@@ -1637,17 +1579,13 @@ class TorchLinear(PackableQuantLinear):
             out = None
             for start in range(0, self.out_features, tile):
                 end = min(start + tile, self.out_features)
-                weights = triton_dequant(
-                    x.dtype,
-                    self.qweight,
-                    self.scales,
-                    self.qzeros,
-                    self.g_idx,
-                    self.bits,
-                    self.pack_dtype_bits,
-                    self.maxq,
-                    columns=None if tile == self.out_features else (start, end),
-                )
+                columns = None if tile == self.out_features else (start, end)
+                weights = decode(x.dtype, self.qweight, self.scales, self.qzeros, self.g_idx, self.bits, columns=columns)
+                if weights is None:
+                    weights = triton_dequant(
+                        x.dtype, self.qweight, self.scales, self.qzeros, self.g_idx,
+                        self.bits, self.pack_dtype_bits, self.maxq, columns=columns,
+                    )
                 base = torch.mm(x, weights, out_dtype=torch.float32)
                 del weights
                 if out is None:
@@ -2480,13 +2418,9 @@ def dequantize_model(model: nn.Module, dtype: Optional[torch.dtype] = None):
 class TorchQuantEmbeddings(TorchLinear):
     """Quantized embedding layer backed by the Torch GPTQ dequant path."""
 
-    SUPPORTS_BACKENDS = [BACKEND.GPTQ_TORCH]
-    SUPPORTS_METHODS = [METHOD.GPTQ]
-    SUPPORTS_FORMATS = {FORMAT.GPTQ: 20, FORMAT.GPTQ_V2: 20, FORMAT.GPTQ_P: 20}
     # Embeddings are selected by module role in create_quant_module(), and must
     # not be discovered as a general backend: their forward contract accepts
     # integer token IDs, not hidden states.
-    SUPPORTS_BACKEND_SELECTION = False
     MODEL_FRAME_WEIGHT_SUPPORTED = False
     MODEL_FRAME_WEIGHT_LAYOUT = None
     # CPU, torch 2.16.0.dev20261021+cpu: eager=True, graph_breaks=0, and
@@ -2497,32 +2431,42 @@ class TorchQuantEmbeddings(TorchLinear):
     # `tensor_cache_key`, whose `is_inference()` is a hard graph break.
     #
     # CUDA keeps ``EAGER``: not re-measured on this CPU-only host.
-    SUPPORTS_COMPILE_LEVEL = COMPILE_LEVEL.EAGER
-    SUPPORTS_COMPILE_LEVEL_BY_DEVICE = {"cpu": COMPILE_LEVEL.INDUCTOR}
-    SUPPORTS_COMPILE_EAGER_REASON = (
-        "static-cache generate() auto-compile stays off: no CPU win was measured "
-        "for this kernel in this change; the INDUCTOR level is opt-in via "
-        "optimize() (#4984 policy unchanged)."
+
+
+
+    TRAITS = frozenset({
+        KERNEL_TRAIT.REQUIRES_FORMAT_V2,
+        KERNEL_TRAIT.GROUPED,
+        KERNEL_TRAIT.PACKED_GROUPED,
+    })
+    SUPPORTS = frozenset({
+        KERNEL_FEATURE.SHARDS,
+        KERNEL_FEATURE.SHARDED_LOAD,
+        KERNEL_FEATURE.AUTO_PADDING,
+        KERNEL_FEATURE.CPU_OFFLOAD,
+        KERNEL_FEATURE.RAW_PACKING,
+    })
+    CONSTRAINTS = KernelConstraints(
+        backends=(BACKEND.GPTQ_TORCH,),
+        methods=(METHOD.GPTQ,),
+        formats={FORMAT.GPTQ: 20, FORMAT.GPTQ_V2: 20, FORMAT.GPTQ_P: 20},
+        compile_level=COMPILE_LEVEL.EAGER,
+        compile_level_by_device={"cpu": COMPILE_LEVEL.INDUCTOR},
+        compile_eager_reason="static-cache generate() auto-compile stays off: no CPU win was measured "
+            "for this kernel in this change; the INDUCTOR level is opt-in via "
+            "optimize() (#4984 policy unchanged).",
+        bits=(2, 3, 4, 5, 6, 7, 8),
+        group_sizes=(-1, 16, 32, 64, 128, 256, 512, 1024),
+        desc_act=(True, False),
+        sym=(True, False),
+        in_features_divisible_by=(1,),
+        out_features_divisible_by=(1,),
+        devices=(DEVICE.CPU, DEVICE.CUDA, DEVICE.ROCM, DEVICE.XPU, DEVICE.NPU, DEVICE.MPS),
+        platforms=(PLATFORM.ALL,),
+        pack_dtypes=(torch.int8, torch.int16, torch.int32),
+        adapters=(),
+        dtypes=(torch.float16, torch.bfloat16),
     )
-    SUPPORTS_GRAPH_CAPTURE = False
-    SUPPORTS_BITS = [2, 3, 4, 5, 6, 7, 8]
-    SUPPORTS_GROUP_SIZE = [-1, 16, 32, 64, 128, 256, 512, 1024]
-    SUPPORTS_DESC_ACT = [True, False]
-    SUPPORTS_SYM = [True, False]
-    SUPPORTS_SHARDS = True
-    SUPPORTS_TRAINING = False
-    SUPPORTS_AUTO_PADDING = True
-    SUPPORTS_IN_FEATURES_DIVISIBLE_BY = [1]
-    SUPPORTS_OUT_FEATURES_DIVISIBLE_BY = [1]
-
-    SUPPORTS_DEVICES = [DEVICE.CPU, DEVICE.CUDA, DEVICE.ROCM, DEVICE.XPU, DEVICE.NPU, DEVICE.MPS]
-    SUPPORTS_PLATFORM = [PLATFORM.ALL]
-    SUPPORTS_PACK_DTYPES = [torch.int8, torch.int16, torch.int32]
-    SUPPORTS_ADAPTERS = []
-
-    SUPPORTS_DTYPES = [torch.float16, torch.bfloat16]
-
-    REQUIRES_FORMAT_V2 = True
 
     # for transformers/optimum tests compat
     QUANT_TYPE = "torch"

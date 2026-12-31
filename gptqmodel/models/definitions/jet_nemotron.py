@@ -2,12 +2,17 @@
 # SPDX-License-Identifier: Apache-2.0
 """GPT-QModel definition for the Jet-Nemotron hybrid decoder."""
 
+from gptqmodel import capabilities as caps
+
 from ..base import BaseQModel
 from ..local import LocalModelLoader
 from ..ports.jet_nemotron.checkpoint import release_names
 
 
 class JetNemotronQModel(BaseQModel):
+    TRAITS = frozenset({caps.TRAIT.CAUSAL})
+    SUPPORTS = caps.SDPA | caps.FLASH
+
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.jet_nemotron.JetNemotronConfig",
         model_class="gptqmodel.models.ports.jet_nemotron.JetNemotronForCausalLM",

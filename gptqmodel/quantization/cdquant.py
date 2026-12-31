@@ -23,7 +23,7 @@ import numpy as np
 import torch
 import torch.nn as nn
 
-from gptqmodel_torch.conv1d import Conv1D
+from gptqmodel_torch.conv1d import is_conv1d
 
 from ..looper.named_module import NamedModule
 from ..utils.fallback import should_use_fallback
@@ -55,6 +55,8 @@ _DECODE_CHUNK_ELEMENT_BUDGET = 2_000_000
 _PROJECTION_CHUNK_ELEMENT_BUDGET = 500_000
 # Row-chunk budget for the FP64 calibration-energy product in ``quantize_weight``.
 _ENERGY_CHUNK_ELEMENT_BUDGET = 1_000_000
+# Upper bound on candidate-grid elements materialized for one BCD block batch.
+_BCD_CANDIDATE_ELEMENT_BUDGET = 2_000_000
 
 
 @dataclass
@@ -776,7 +778,8 @@ def _strict_decrease_block_mask(
     codes: torch.Tensor,
     chosen_block: torch.Tensor,
     chosen_codes: torch.Tensor,
-    blocks: List[Tuple[int, ...]],
+    block_columns: torch.Tensor,
+    block_valid: torch.Tensor,
     *,
     damping: float,
     damping_space: str,
@@ -784,9 +787,9 @@ def _strict_decrease_block_mask(
     lam: float,
 ) -> torch.Tensor:
     negative = delta_score < 0
-    if work_dtype == torch.float64 or not bool(negative.any()):
+    if work_dtype == torch.float64:
         return negative
-    threshold = 1e-7 * max(1.0, float(delta_score.abs().max().item()))
+    threshold = 1e-7 * torch.clamp(delta_score.abs().amax(), min=1.0)
     near = negative & (delta_score.abs() <= threshold)
     if not bool(near.any()):
         return negative
@@ -797,10 +800,18 @@ def _strict_decrease_block_mask(
     b64 = b[rows].double()
     q_old = codes[rows].double()
     q_new = q_old.clone()
-    for row_pos in range(rows.numel()):
-        block = blocks[int(chosen_block[rows[row_pos]].item())]
-        for t, column in enumerate(block):
-            q_new[row_pos, column] = float(chosen_codes[rows[row_pos], t].item())
+    selected_cols = block_columns[chosen_block[rows]]
+    selected_valid = block_valid[chosen_block[rows]]
+    selected_codes = chosen_codes[rows]
+    row_index = torch.arange(rows.numel(), device=rows.device)
+    for position in range(block_columns.shape[1]):
+        column = selected_cols[:, position].clamp_min(0)
+        value = torch.where(
+            selected_valid[:, position],
+            selected_codes[:, position].double(),
+            q_new[row_index, column],
+        )
+        q_new[row_index, column] = value
     e_old = a64 * q_old + b64 - w64
     e_new = a64 * q_new + b64 - w64
     if damping_space == "weight":
@@ -853,7 +864,7 @@ def _bcd_steps(
                 f"CDQuant needs {max_steps} saved partitions, got {len(replay)}."
             )
     recorded: List[List[int]] = []
-    updates = 0
+    updates = torch.zeros((), dtype=torch.int64, device=weight.device)
     e, gradient = _recompute_gradient(
         weight, hessian_original, codes, a, b, lam=lam,
         damping_space=damping_space, dtype=work_dtype,
@@ -877,6 +888,12 @@ def _bcd_steps(
             for start in range(0, columns, block_size)
         ]
         blocks = sorted(blocks)
+        block_columns = torch.tensor(
+            [block + (-1,) * (block_size - len(block)) for block in blocks],
+            dtype=torch.int64,
+            device=weight.device,
+        )
+        block_valid = block_columns >= 0
         best_score = torch.full(
             (rows,), float("inf"), dtype=work_dtype, device=weight.device
         )
@@ -886,40 +903,104 @@ def _bcd_steps(
         best_codes = torch.zeros(
             (rows, block_size), dtype=torch.int64, device=weight.device
         )
+        length_groups: Dict[int, List[int]] = {}
         for block_index, block in enumerate(blocks):
-            length = len(block)
+            length_groups.setdefault(len(block), []).append(block_index)
+        for length, block_indices in length_groups.items():
             key = (limit, length)
             code_table = tuple_cache.get(key)
             if code_table is None or code_table.device != weight.device:
                 code_table = _code_tuple_table(limit, length, weight.device)
                 tuple_cache[key] = code_table
-            idx = torch.tensor(block, dtype=torch.int64, device=weight.device)
-            q_blk = codes[:, idx]
-            a_blk = a[:, idx]
-            g_blk = gradient[:, idx]
-            sub = effective_matrix[idx][:, idx]
             tuple_count = code_table.shape[0]
-            chunk = max(1, 2_000_000 // max(1, tuple_count * length))
-            for start_row in range(0, rows, chunk):
-                stop_row = min(rows, start_row + chunk)
-                q_chunk = q_blk[start_row:stop_row]
-                a_chunk = a_blk[start_row:stop_row]
-                g_chunk = g_blk[start_row:stop_row]
-                delta = code_table.unsqueeze(0) - q_chunk.unsqueeze(1)
-                scaled = delta * a_chunk.unsqueeze(1)
-                quadratic = torch.einsum("rti,ij,rtj->rt", scaled, sub, scaled)
-                if damping_space == "code":
-                    quadratic = quadratic + lam * delta.square().sum(dim=-1)
-                linear = (delta * g_chunk.unsqueeze(1)).sum(dim=-1)
-                score = quadratic + linear
-                row_min, row_index = _min_with_index(score, dim=-1)
-                better = row_min < best_score[start_row:stop_row]
-                if bool(better.any()):
-                    positions = better.nonzero(as_tuple=False).flatten()
-                    global_rows = start_row + positions
-                    best_score[global_rows] = row_min[positions]
-                    best_block[global_rows] = block_index
-                    best_codes[global_rows, :length] = code_table[row_index[positions]]
+            block_ids = torch.tensor(
+                block_indices, dtype=torch.int64, device=weight.device
+            )
+            group_columns = block_columns.index_select(0, block_ids)[:, :length]
+            block_batch = max(
+                1,
+                _BCD_CANDIDATE_ELEMENT_BUDGET
+                // max(1, rows * tuple_count * length),
+            )
+            for block_start in range(0, len(block_indices), block_batch):
+                block_stop = min(len(block_indices), block_start + block_batch)
+                batch_ids = block_ids[block_start:block_stop]
+                batch_columns = group_columns[block_start:block_stop]
+                batch_count = batch_ids.numel()
+                row_chunk = max(
+                    1,
+                    min(
+                        rows,
+                        _BCD_CANDIDATE_ELEMENT_BUDGET
+                        // max(1, batch_count * tuple_count * length),
+                    ),
+                )
+                sub = effective_matrix[
+                    batch_columns[:, :, None], batch_columns[:, None, :]
+                ]
+                for start_row in range(0, rows, row_chunk):
+                    stop_row = min(rows, start_row + row_chunk)
+                    q_chunk = codes[start_row:stop_row][:, batch_columns]
+                    a_chunk = a[start_row:stop_row][:, batch_columns]
+                    g_chunk = gradient[start_row:stop_row][:, batch_columns]
+                    delta = (
+                        code_table.to(work_dtype).unsqueeze(0).unsqueeze(0)
+                        - q_chunk.to(work_dtype).unsqueeze(2)
+                    )
+                    linear = (
+                        delta * g_chunk.unsqueeze(2)
+                    ).sum(dim=-1)
+                    code_penalty = None
+                    if damping_space == "code":
+                        code_penalty = lam * delta.square().sum(dim=-1)
+                    delta.mul_(a_chunk.unsqueeze(2))
+                    quadratic = torch.einsum(
+                        "rbti,bij,rbtj->rbt", delta, sub, delta
+                    )
+                    if code_penalty is not None:
+                        quadratic = quadratic + code_penalty
+                    score = quadratic + linear
+                    row_min, flat_index = _min_with_index(
+                        score.reshape(stop_row - start_row, batch_count * tuple_count),
+                        dim=-1,
+                    )
+                    block_offset = flat_index // tuple_count
+                    tuple_index = flat_index % tuple_count
+                    global_block = batch_ids[block_offset]
+                    selected = code_table[tuple_index]
+                    best_score_slice = best_score[start_row:stop_row]
+                    best_block_slice = best_block[start_row:stop_row]
+                    best_codes_slice = best_codes[start_row:stop_row, :length]
+                    better = (row_min < best_score_slice) | (
+                        (row_min == best_score_slice)
+                        & (global_block < best_block_slice)
+                    )
+                    best_score[start_row:stop_row] = torch.where(
+                        better, row_min, best_score_slice
+                    )
+                    best_block[start_row:stop_row] = torch.where(
+                        better, global_block, best_block_slice
+                    )
+                    best_codes[start_row:stop_row, :length] = torch.where(
+                        better.unsqueeze(1), selected, best_codes_slice
+                    )
+                    del (
+                        q_chunk,
+                        a_chunk,
+                        g_chunk,
+                        delta,
+                        code_penalty,
+                        quadratic,
+                        linear,
+                        score,
+                        row_min,
+                        flat_index,
+                        block_offset,
+                        tuple_index,
+                        global_block,
+                        selected,
+                    )
+                del sub
         accepted = _strict_decrease_block_mask(
             best_score,
             weight,
@@ -929,57 +1010,52 @@ def _bcd_steps(
             codes,
             best_block,
             best_codes,
-            blocks,
+            block_columns,
+            block_valid,
             damping=damping,
             damping_space=damping_space,
             work_dtype=work_dtype,
             lam=lam,
         )
-        if not bool(accepted.any()):
-            if (step + 1) % recompute_interval == 0:
-                e, gradient = _recompute_gradient(
-                    weight, hessian_original, codes, a, b, lam=lam,
-                    damping_space=damping_space, dtype=work_dtype,
-                )
-            continue
-        accepted_rows = accepted.nonzero(as_tuple=False).flatten()
-        accepted_block = best_block[accepted_rows]
-        accepted_codes = best_codes[accepted_rows]
-        for block_index, block in enumerate(blocks):
-            mask = accepted_block == block_index
-            if not bool(mask.any()):
-                continue
-            rows_index = accepted_rows[mask]
-            length = len(block)
-            idx = torch.tensor(block, dtype=torch.int64, device=weight.device)
-            selected = accepted_codes[mask, :length]
-            old_codes = codes[rows_index.unsqueeze(1), idx.unsqueeze(0)]
-            delta_q = selected - old_codes
-            a_sel = a[rows_index.unsqueeze(1), idx.unsqueeze(0)]
-            codes[rows_index.unsqueeze(1), idx.unsqueeze(0)] = selected
-            e[rows_index.unsqueeze(1), idx.unsqueeze(0)] = (
-                e[rows_index.unsqueeze(1), idx.unsqueeze(0)] + a_sel * delta_q
+        chosen_blocks = best_block.clamp_min(0)
+        selected_columns = block_columns[chosen_blocks]
+        selected_valid = block_valid[chosen_blocks]
+        # Pad short tail blocks with a column outside their own block so every
+        # scatter destination is either unique or carries the old value.
+        padding_column = torch.zeros(
+            (rows,), dtype=torch.int64, device=weight.device
+        )
+        for position in range(block_size):
+            column = selected_columns[:, position]
+            padding_column = torch.where(
+                selected_valid[:, position] & (column == padding_column),
+                padding_column + 1,
+                padding_column,
             )
-            contributions = torch.zeros(
-                (rows_index.numel(), columns), dtype=work_dtype, device=weight.device
+        safe_columns = torch.where(
+            selected_valid, selected_columns, padding_column.unsqueeze(1)
+        )
+        row_valid = selected_valid & accepted.unsqueeze(1)
+        old_codes = codes.gather(1, safe_columns)
+        selected = torch.where(row_valid, best_codes, old_codes)
+        delta_q = (selected - old_codes).to(work_dtype)
+        a_sel = a.gather(1, safe_columns)
+        codes.scatter_(1, safe_columns, selected)
+        e.scatter_(1, safe_columns, e.gather(1, safe_columns) + a_sel * delta_q)
+        contributions = torch.zeros_like(e)
+        for position in range(block_size):
+            weight_col = a_sel[:, position] * delta_q[:, position]
+            contributions += (
+                effective_matrix[safe_columns[:, position]]
+                * weight_col.unsqueeze(1)
             )
-            for position in range(length):
-                column = block[position]
-                weight_col = a_sel[:, position] * delta_q[:, position]
-                contributions += (
-                    effective_matrix[column].unsqueeze(0) * weight_col.unsqueeze(1)
-                )
-            gradient[rows_index] = (
-                gradient[rows_index]
-                + 2.0 * a[rows_index] * contributions
+        gradient.add_(2.0 * a * contributions)
+        if damping_space == "code":
+            code_term = torch.where(
+                row_valid, 2.0 * lam * delta_q, torch.zeros_like(delta_q)
             )
-            if damping_space == "code":
-                row_sel = rows_index.unsqueeze(1)
-                col_sel = idx.unsqueeze(0)
-                gradient[row_sel, col_sel] = (
-                    gradient[row_sel, col_sel] + 2.0 * lam * delta_q
-                )
-            updates += int(rows_index.numel())
+            gradient.scatter_add_(1, safe_columns, code_term)
+        updates.add_(accepted.sum(dtype=torch.int64))
         if (step + 1) % recompute_interval == 0:
             e, gradient = _recompute_gradient(
                 weight, hessian_original, codes, a, b, lam=lam,
@@ -989,7 +1065,7 @@ def _bcd_steps(
         weight, hessian_original, codes, a, b, lam=lam,
         damping_space=damping_space, dtype=work_dtype,
     )
-    return codes, updates, recorded
+    return codes, int(updates.item()), recorded
 
 
 def optimize_cdquant_codes(
@@ -1436,7 +1512,7 @@ class CDQuant:
             self.name = getattr(module, "name", module.__class__.__name__)
         self._validate_module(self.layer)
         weight = self.layer.weight
-        if isinstance(self.layer, Conv1D):
+        if is_conv1d(self.layer):
             self.rows, self.columns = weight.shape[1], weight.shape[0]
         else:
             self.rows, self.columns = weight.shape[0], weight.shape[1]
@@ -1455,7 +1531,7 @@ class CDQuant:
 
     @staticmethod
     def _validate_module(module: nn.Module) -> None:
-        if not isinstance(module, (nn.Linear, Conv1D)):
+        if not (isinstance(module, nn.Linear) or is_conv1d(module)):
             raise ValueError(
                 "CDQuant supports only `nn.Linear` and `transformers.Conv1D` layers, got "
                 f"`{module.__class__.__name__}`."
@@ -1575,7 +1651,7 @@ class CDQuant:
 
     def _layer_weight(self) -> torch.Tensor:
         weight = self.layer.weight.data
-        if isinstance(self.layer, Conv1D):
+        if is_conv1d(self.layer):
             weight = weight.t()
         return weight.float()
 

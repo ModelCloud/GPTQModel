@@ -8,7 +8,8 @@ import json
 import pytest
 import torch
 
-from gptqmodel import ShardConfig
+from gptqmodel import SaveConfig, ShardConfig
+from gptqmodel_torch import KVCacheConfig, RadixConfig
 from tests.test_standalone_falcon_h1 import compare_request_state
 from tests.test_standalone_llama import _PROMPTS, convert_sharded
 from tests.test_standalone_mixtral import check_packed_moe
@@ -59,7 +60,7 @@ def packed(request, tmp_path_factory):
     source = tmp_path_factory.mktemp("solar-open") / "dense"
     state = model.state_dict()
     model.save(source, state_dict=_split_banks(state) if use_legacy else state,
-                          shard=ShardConfig(layout="flat", max_shard_size="32KB"), save_original_format=False)
+                          config=SaveConfig(shard=ShardConfig(layout="flat", max_shard_size="32KB")), save_original_format=False)
     save_tokenizer(source)
     if use_legacy:
         path = source / "config.json"
@@ -83,7 +84,7 @@ def test_solar_open_packed_cache_and_dispatch(packed, tmp_path, device):
     model = load_checkpoint(packed, device=device, dtype=torch.float16)
     assert model.layer_windows == (None, None)
     compare_request_state(model, device, atol=2e-3, rtol=4e-3)
-    dispatch = model.continuous_dispatch(page_size=2)
+    dispatch = model.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=2, attn="gather", radix=RadixConfig()))
     dispatch.submit("first", _PROMPTS["first"], max_new_tokens=3)
     for _ in _PROMPTS["first"]:
         dispatch.step()

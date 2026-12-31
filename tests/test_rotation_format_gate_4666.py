@@ -19,7 +19,7 @@ import pytest
 import torch
 from tokenizers import Tokenizer, models
 
-from gptqmodel import BACKEND, CalibrationConfig
+from gptqmodel import BACKEND, CalibrationConfig, OffloadConfig
 from gptqmodel.models import base as base_module
 from gptqmodel.models.definitions.llama import LlamaQModel
 from gptqmodel.models.ports.native.llama.configuration_llama import LlamaConfig
@@ -41,6 +41,7 @@ from gptqmodel.quantization.config import (
     RTNConfig,
     VPTQConfig,
 )
+from gptqmodel.utils.load_policy import PlacementConfig
 
 
 CALIBRATION = [{"input_ids": [1, 3, 5, 7, 9, 11, 13, 15], "attention_mask": [1] * 8}]
@@ -97,7 +98,7 @@ def test_gptq_layouts_still_accept_rotation(factory):
 def test_macaq_keeps_its_per_layer_rotation():
     """MACaQ reuses ``rotation`` for its own per-layer transform."""
 
-    config = MacaqConfig(rotation="hadamard", offload_to_disk=False)
+    config = MacaqConfig(rotation="hadamard", offload=OffloadConfig(enabled=False))
     assert config.rotation == "hadamard"
     # `model_rotation` is None, so the model-wide gate does not apply.
     assert config.model_rotation is None
@@ -144,7 +145,7 @@ def test_quantize_refuses_before_rotating_or_fusing(tmp_path, monkeypatch):
     rejected the backend, so the in-session model was unusable.
     """
 
-    config = AWQConfig(bits=4, group_size=32, desc_act=False, device="cpu")
+    config = AWQConfig(bits=4, group_size=32, desc_act=False, placement=PlacementConfig(device="cpu"))
     # Simulate a config that reached the loader without construction-time
     # validation (a deserialized / legacy payload).
     config.rotation = "hadamard"

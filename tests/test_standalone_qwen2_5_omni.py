@@ -11,6 +11,8 @@ from pathlib import Path
 import pytest
 import torch
 
+from gptqmodel_torch import BatchingConfig, KVCacheConfig, RadixConfig
+
 
 _GROUP = 16
 _AUDIO, _AUDIO_START, _AUDIO_END = 88, 89, 90
@@ -176,7 +178,7 @@ def _run_packed(path, device, output):
     torch.testing.assert_close(model(append, cache=repeat.cache).logits, direct.logits, rtol=0, atol=0)
 
     def run(requests):
-        dispatcher = model.continuous_dispatch(page_size=2, max_batch_size=2)
+        dispatcher = model.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=2, attn="gather", radix=RadixConfig()), batching=BatchingConfig(max_batch_size=2))
         for key, options in requests.items():
             dispatcher.submit(key, prompt, max_new_tokens=3, processor_inputs=options)
         results = {key: [] for key in requests}

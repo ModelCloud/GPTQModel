@@ -3,6 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # Contact: qubitium@modelcloud.ai, x.com/qubitium
 
+from gptqmodel import capabilities as caps
 from gptqmodel_torch.checkpoint_keys import apply_checkpoint_key_replacements
 
 from ..base import BaseQModel
@@ -26,6 +27,9 @@ _GPT_BIGCODE_DENSE_EXPORT_REPLACEMENTS = (
 
 
 class GptBigCodeQModel(BaseQModel):
+    TRAITS = frozenset({caps.TRAIT.CAUSAL})
+    SUPPORTS = caps.SDPA | caps.FLASH
+
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.native.auto.NativeConfig",
         model_class="gptqmodel.models.ports.native.auto.NativeForCausalLM",

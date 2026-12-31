@@ -8,7 +8,17 @@ from pathlib import Path
 import pytest
 import torch
 
-from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, DtypeConfig, EagerAttn, GPTQConfig, GPTQModel, HubConfig
+from gptqmodel import (
+    BACKEND,
+    AWQConfig,
+    CalibrationConfig,
+    DtypeConfig,
+    EagerAttn,
+    GPTQConfig,
+    GPTQModel,
+    HubConfig,
+    PlacementConfig,
+)
 from gptqmodel.models.definitions.beit import BeitQModel
 from gptqmodel.models.definitions.data2vec_vision import Data2VecVisionFeaturesQModel, Data2VecVisionQModel
 from gptqmodel.models.definitions.deit import DeiTQModel
@@ -23,12 +33,14 @@ from gptqmodel.models.ports.data2vec_vision.checkpoint import checkpoint_key as 
 from gptqmodel.models.ports.data2vec_vision.configuration import Data2VecVisionConfig
 from gptqmodel.models.ports.data2vec_vision.modeling import Data2VecVisionForImageClassification, Data2VecVisionModel
 from gptqmodel.models.ports.deit.checkpoint import checkpoint_key as deit_key
+from gptqmodel.models.ports.deit.checkpoint import feature_key as deit_feature_key
 from gptqmodel.models.ports.deit.configuration import DeiTConfig
-from gptqmodel.models.ports.deit.modeling import DeiTForImageClassificationWithTeacher
+from gptqmodel.models.ports.deit.modeling import DeiTForImageClassificationWithTeacher, DeiTModel
 from gptqmodel.models.ports.ijepa.configuration import IJepaConfig
 from gptqmodel.models.ports.ijepa.modeling import IJepaModel
 from gptqmodel.models.ports.vit.checkpoint import checkpoint_key
 from gptqmodel.models.ports.vit.configuration import ViTConfig
+from gptqmodel.models.ports.vit.features import ViTModel
 from gptqmodel.models.ports.vit.modeling import ViTForImageClassification
 from gptqmodel.models.ports.vit_msn.checkpoint import checkpoint_key as msn_key
 from gptqmodel.models.ports.vit_msn.configuration import ViTMSNConfig
@@ -63,11 +75,13 @@ _VARIANTS = pytest.mark.parametrize(
         (Data2VecVisionConfig, Data2VecVisionForImageClassification, data2vec_vision_key, "data2vec_vision.", "logits"),
         (Data2VecVisionConfig, Data2VecVisionModel, data2vec_vision_key, "", "last_hidden_state"),
         (ViTConfig, ViTForImageClassification, checkpoint_key, "vit.", "logits"),
+        (ViTConfig, ViTModel, msn_key, "", "pooler_output"),
+        (DeiTConfig, DeiTModel, deit_feature_key, "", "last_hidden_state"),
         (DeiTConfig, DeiTForImageClassificationWithTeacher, deit_key, "deit.", "logits"),
         (IJepaConfig, IJepaModel, msn_key, "", "last_hidden_state"),
         (ViTMSNConfig, ViTMSNModel, msn_key, "", "last_hidden_state"),
     ],
-    ids=["beit", "data2vec_vision", "data2vec_features", "vit", "deit", "ijepa", "vit_msn"],
+    ids=["beit", "data2vec_vision", "data2vec_features", "vit", "vit_features", "deit_features", "deit", "ijepa", "vit_msn"],
 )
 
 
@@ -96,6 +110,34 @@ def test_beit_released_projection_plan(config_cls, model_cls, definition, fixtur
         config_cls(architectures=["Data2VecVisionForSemanticSegmentation"])
 
 
+_DIT = {
+    "architectures": ["BeitForImageClassification"],
+    "use_absolute_position_embeddings": True,
+    "use_relative_position_bias": False,
+}
+
+
+def test_dit_position_table():
+    model = BeitForImageClassification(BeitConfig(**_TINY, **_DIT))
+    assert model.beit.embedder.position_embedding.shape == (1, 17, 32)
+    assert not any("relative_position" in name for name in model.state_dict())
+    for field in ("use_relative_position_bias", "use_shared_relative_position_bias", "use_mask_token"):
+        with pytest.raises(ValueError):
+            BeitConfig(**_TINY, **{**_DIT, field: True})
+
+
+@torch.inference_mode()
+def test_dit_position_reference():
+    oracle = pytest.importorskip("transformers", minversion="5.26.0")
+    config = dict(**_TINY, **_DIT, attn_implementation="eager")
+    reference = oracle.BeitForImageClassification(oracle.BeitConfig(**config)).eval()
+    native = BeitForImageClassification(BeitConfig(**config)).eval()
+    reference.beit.embeddings.position_embeddings.normal_()
+    native.load_state_dict({beit_key(k): v for k, v in reference.state_dict().items()})
+    pixels = torch.linspace(-1, 1, 1536).reshape(2, 3, 16, 16)
+    torch.testing.assert_close(native(pixels).logits, reference(pixels).logits)
+
+
 def test_beit_relative_positions():
     model = BeitForImageClassification(BeitConfig(**_TINY))
     index = model.beit.encoder.layers[0].self_attn.relative_position_index
@@ -119,6 +161,21 @@ def test_deit_released_projection_plan():
         assert {name for name in owners if plan.find(name).quantize} == _PROJECTIONS
     with pytest.raises(ValueError, match="both prediction heads"):
         DeiTConfig(architectures=["DeiTForImageClassification"])
+
+
+def test_deit_feature_inventory():
+    config = DeiTConfig.load(Path(__file__).parents[1] / "fixtures" / "ports" / "deit")
+    config.architectures = ["DeiTModel"]
+    with torch.device("meta"):
+        model = DeiTModel(config)
+    released = {
+        "embeddings.cls_token": (1, 1, 192),
+        "embeddings.distillation_token": (1, 1, 192),
+        "embeddings.position_embeddings": (1, 198, 192),
+    }
+    _check_encoder_inventory(model, released, deit_feature_key, "19c1c47e9c5f9530889dc510ec9385b375df440a075e92f255330b5b993d3fa0")
+    with pytest.raises(ValueError, match="Multiple DeiT"):
+        model._normalize_checkpoint_state_dict({"deit.embeddings.distillation_token": 1, "embedder.distillation_embedding": 2})
 
 
 def test_vit_msn_released_projection_plan():
@@ -155,7 +212,8 @@ def test_vit_matches_reference(config_cls, model_cls, key_fn, prefix, field):
         opts["use_relative_position_bias"] = True
     if model_cls is Data2VecVisionModel:
         opts.update(_FEATURES)
-    reference = getattr(oracle, model_cls.__name__)(getattr(oracle, config_cls.__name__)(**opts)).eval()
+    kwargs = {"add_pooling_layer": False} if model_cls is DeiTModel else {}
+    reference = getattr(oracle, model_cls.__name__)(getattr(oracle, config_cls.__name__)(**opts), **kwargs).eval()
     native = model_cls(config_cls(**opts)).eval()
     assert (prefix + "embeddings.cls_token" in reference.state_dict()) == (model_cls is not IJepaModel)
     if model_cls is Data2VecVisionModel:
@@ -183,8 +241,21 @@ def test_vit_matches_reference(config_cls, model_cls, key_fn, prefix, field):
 @pytest.mark.parametrize("recipe", [GPTQConfig, AWQConfig])
 @_VARIANTS
 def test_vit_nested_checkpoint_and_packed_reload(tmp_path, recipe, config_cls, model_cls, key_fn, prefix, field):
+    _packed_reload(tmp_path, recipe, config_cls, model_cls, key_fn, prefix, field)
+
+
+@pytest.mark.parametrize("recipe", [GPTQConfig, AWQConfig])
+def test_dit_packed_reload(tmp_path, recipe):
+    _packed_reload(tmp_path, recipe, BeitConfig, BeitForImageClassification, beit_key, "beit.", "logits", dit=True)
+
+
+def _packed_reload(tmp_path, recipe, config_cls, model_cls, key_fn, prefix, field, *, dit=False):
     source = tmp_path / "variants/base"
     options = _FEATURES if model_cls is Data2VecVisionModel else {}
+    if model_cls in (ViTModel, DeiTModel):
+        options = {"architectures": [model_cls.__name__]}
+    elif dit:
+        options = _DIT
     dense = model_cls(config_cls(**_TINY, **options)).eval().bfloat16()
     if model_cls is Data2VecVisionModel:
         with torch.no_grad():
@@ -200,9 +271,11 @@ def test_vit_nested_checkpoint_and_packed_reload(tmp_path, recipe, config_cls, m
     state[prefix + "encoder.layer.0.attention.attention.query.weight"] = state.pop(
         prefix + "encoder.layers.0.self_attn.q.weight"
     )
-    if prefix == "deit.":
-        state["deit.embeddings.distillation_token"] = state.pop("deit.embedder.distillation_embedding")
-    if prefix in {"beit.", "data2vec_vision."}:
+    if config_cls is DeiTConfig:
+        state[prefix + "embeddings.distillation_token"] = state.pop(prefix + "embedder.distillation_embedding")
+    if dit:
+        state["beit.embeddings.position_embeddings"] = state.pop("beit.embedder.position_embedding")
+    elif prefix in {"beit.", "data2vec_vision."}:
         for old, new in (
             ("lambda_1", "attn_scale.weight"),
             ("lambda_2", "mlp_scale.weight"),
@@ -211,10 +284,15 @@ def test_vit_nested_checkpoint_and_packed_reload(tmp_path, recipe, config_cls, m
         ):
             state[f"{prefix}encoder.layer.0.{old}"] = state.pop(f"{prefix}encoder.layers.0.{new}")
     assert set(map(key_fn, state)) == set(dense.state_dict())
+    if model_cls is DeiTModel:
+        state = {"deit." + key: tensor for key, tensor in state.items()}
+        for head in ("cls_classifier", "distillation_classifier"):
+            state[f"{head}.weight"] = torch.zeros(dense.config.num_labels, dense.config.hidden_size)
+            state[f"{head}.bias"] = torch.zeros(dense.config.num_labels)
     dense.save(source, state_dict=state)
     (source / "preprocessor_config.json").write_text(json.dumps({"size": 16, "crop_size": 16}), encoding="utf-8")
     options = {"backend": BACKEND.TORCH, "attn": EagerAttn(), "dtypes": DtypeConfig(compute=torch.bfloat16)}
-    quant = recipe(bits=4, group_size=16, device="cpu", fallback=None)
+    quant = recipe(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), fallback=None)
     working = GPTQModel.load(tmp_path, quant=quant, hub=HubConfig(subfolder="variants/base", offline=True), **options)
     rng = torch.Generator().manual_seed(61)
     images = torch.randint(0, 256, (5, 3, 21, 19), generator=rng, dtype=torch.uint8)
@@ -228,7 +306,7 @@ def test_vit_nested_checkpoint_and_packed_reload(tmp_path, recipe, config_cls, m
         for key, weight in dense.state_dict().items():
             if key.removesuffix(".weight") not in paths:
                 torch.testing.assert_close(tensors.get_tensor(key), weight, rtol=0, atol=0)
-    packed = GPTQModel.load(dest, device="cpu", hub=HubConfig(offline=True), **options)
+    packed = GPTQModel.load(dest, placement=PlacementConfig(device="cpu"), hub=HubConfig(offline=True), **options)
     assert packed.tokenizer is None
     inputs = packed.processor(images[-1], return_tensors="pt")
     assert inputs.pixel_values.shape == (1, 3, 16, 16)

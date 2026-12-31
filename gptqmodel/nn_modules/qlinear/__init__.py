@@ -15,9 +15,11 @@ import torch as t  # conflict with torch.py
 import torch.nn as nn
 from torch.nn.modules.conv import _ConvNd
 
+from gptqmodel.kernel_capabilities import KERNEL_FEATURE, KERNEL_TRAIT, KernelCapabilities, KernelConstraints
 from gptqmodel_torch.layout import is_transformers_conv1d
 
 from ...adapter.adapter import LORA_MERGED_WEIGHT_PATHS, Adapter
+from ...adapter.manager import ScopedAdapter
 from ...models._const import DEVICE, PLATFORM, normalize_device
 from ...quantization import FORMAT, METHOD
 from ...quantization.quantizer import _scales_for_storage as _scales_for_storage
@@ -49,6 +51,7 @@ from ..forward_dtype_lock import (  # noqa: F401 - re-exported
     _check_forward_dtype,
     require_no_forward,
 )
+from ._adapter_output import finish_flat_adapter
 from ._compile_support import COMPILE_LEVEL
 from ._decode_dtype import decode_dtype_for_scales
 from ._fused_train_state import QZEROS_FORMAT_BUFFER, _materialize_snapshot_entry
@@ -594,60 +597,24 @@ class BaseQuantLinear(ForwardDtypeLockMixin, nn.Module):
     # already-packed words (issue #4565). One process-wide lock is enough: the
     # transform runs once per module and avoids per-instance lock pickling.
     _cpu_transform_lock = threading.RLock()
+    adapter = ScopedAdapter()
 
-    SUPPORTS_BACKENDS: List[BACKEND] = None
-    # False for role-specific modules that are instantiated explicitly and
-    # must never participate in general backend discovery.
-    SUPPORTS_BACKEND_SELECTION: bool = True
-    SUPPORTS_METHODS: List[METHOD] = None
-    SUPPORTS_FORMATS: Dict[FORMAT, int] = None
-    SUPPORTS_BITS: List[int] = None
-    SUPPORTS_SHARDS: bool = None
-    SUPPORTS_SHARDED_LOAD: bool = True
-    SUPPORTS_TRAINING: bool = None
+    TRAITS: frozenset[KERNEL_TRAIT]
+    SUPPORTS: frozenset[KERNEL_FEATURE]
+    CONSTRAINTS: KernelConstraints
 
-    # IPEX kernel will use Torch for training only and switches back to IPEX for eval/inference
-    SUPPORTS_TRAINING_USE_TORCH_KERNEL: bool = False
+    @classmethod
+    def capabilities(cls) -> KernelCapabilities:
+        cls.verify_supports_params()
+        return KernelCapabilities(cls.TRAITS, cls.SUPPORTS, cls.CONSTRAINTS)
 
-    # Whether a compiled generation path (transformers' static-cache
-    # auto-compile, a CUDA-graph decode loop) beats this kernel's eager
-    # forward. The bar is *trace-clean*: ``torch.compile(fullgraph=True)`` must
-    # trace the forward with zero graph breaks **and** a compiled decode must
-    # measure faster on the hardware the declaration claims. Either half alone
-    # is not enough: a graph-breaking kernel pays for dozens of graph fragments
-    # and guard checks per decode step (#4669), and a clean trace of a forward
-    # whose eager path is already fast is a wash. A single timing on one
-    # architecture does not qualify a kernel (#4739). The default is False: no
-    # measurement, no opt-in.
-    SUPPORTS_COMPILE: bool = False
+    @classmethod
+    def supports(cls, feature: KERNEL_FEATURE) -> bool:
+        return feature in cls.SUPPORTS
 
-    # Why a kernel that declares ``SUPPORTS_COMPILE_LEVEL >= INDUCTOR`` still
-    # keeps ``SUPPORTS_COMPILE = False``: the measured loss that makes the
-    # static-cache auto-compile a pessimization for this kernel (#4984). A
-    # compile-capable level and an opted-out policy are two declarations that
-    # drift apart silently otherwise, so an opt-out from a level at or above
-    # ``INDUCTOR`` must record its reason here.
-    # `tests/kernels/test_kernel_compile_protocol.py` enforces the pairing and
-    # `docs/kernel-compile-matrix.md` publishes it. The empty string means "no
-    # reason recorded" and is the right value for a kernel that opts in
-    # (`SUPPORTS_COMPILE = True`) or declares a level below `INDUCTOR`; it is
-    # not `None` because `verify_supports_params()` treats a `None` default as
-    # a declaration every concrete kernel has to repeat.
-    SUPPORTS_COMPILE_EAGER_REASON: str = ""
-
-    # Highest `torch.compile` level this kernel's `forward` reaches, measured
-    # with the probes in `_compile_support.LEVEL_PROBES`. Every concrete kernel
-    # must declare it explicitly (no silent inheritance), because the answer
-    # differs per kernel and a wrong `CUDAGRAPH` claim turns a decode loop into
-    # a capture failure. See docs/kernel-compile-matrix.md.
-    SUPPORTS_COMPILE_LEVEL: COMPILE_LEVEL = COMPILE_LEVEL.EAGER
-
-    # Whether the eager `forward` may run inside `torch.cuda.graph(...)`:
-    # no host sync, no tensor->host transfer, no Python allocation or device
-    # decision, no data-dependent branch. Independent of dynamo tracing: a
-    # custom op without a fake implementation can be capture-safe and still
-    # fail to trace. Every concrete kernel declares it explicitly.
-    SUPPORTS_GRAPH_CAPTURE: bool = False
+    @classmethod
+    def has_trait(cls, trait: KERNEL_TRAIT) -> bool:
+        return trait in cls.TRAITS
 
     # Checkpoint tensor suffixes this kernel cannot rebuild without them.
     # ``validate_checkpoint_qweights`` fails a load when one is missing, so a
@@ -666,21 +633,13 @@ class BaseQuantLinear(ForwardDtypeLockMixin, nn.Module):
     # the stored header shape before the checkpoint loader assigns them directly.
     VARIABLE_SHAPE_BUFFERS: Tuple[str, ...] = ()
 
-    SUPPORTS_AUTO_PADDING: bool = None
-    SUPPORTS_IN_FEATURES_DIVISIBLE_BY: List[int] = None
-    SUPPORTS_OUT_FEATURES_DIVISIBLE_BY: List[int] = None
 
-    SUPPORTS_PACK_DTYPES: List[t.dtype] = None
-    SUPPORTS_ADAPTERS: List[Adapter] = None
-    SUPPORTS_DEVICES: List[DEVICE] = None
-    SUPPORTS_PLATFORM: List[PLATFORM] = None
 
     # Whether `post_init()` can run while the layer is CPU-offloaded.
     # The offload hook moves a CPU-mapped layer to the execution device only for
     # `forward`, so a kernel that needs CUDA during `post_init` must stay
     # False. Kernels that declare DEVICE.CPU are implicitly safe; a CUDA-only
     # kernel with a CPU-safe `post_init` sets this explicitly.
-    SUPPORTS_CPU_OFFLOAD: bool = False
 
     # `post_init(scratch_space=...)` takes the model-wide ExLlamaV2
     # `ScratchSpace` that `gptqmodel_post_init` sizes from `scratch_space_fixed`.
@@ -697,9 +656,7 @@ class BaseQuantLinear(ForwardDtypeLockMixin, nn.Module):
     # Empty: pack through the `pack_impl` choice (pack_gpu/pack_block/pack_original).
     PACK_ARGS: Tuple[str, ...] = ()
 
-    SUPPORTS_DTYPES: List[t.dtype] = None
 
-    REQUIRES_FORMAT_V2: bool = False
     AUTOTUNE: bool = False
 
     # Floating buffers whose dtype follows the model dtype at load time:
@@ -998,12 +955,7 @@ class BaseQuantLinear(ForwardDtypeLockMixin, nn.Module):
                 ).sum()
                 out = out + zero
         if self.adapter is not None:
-            flat = x.reshape(input_rows(x), self.in_features)
-            out_shape = out.shape
-            out = self.adapter.apply(
-                x=flat,
-                out=out.reshape(flat.shape[0], self.out_features),
-            ).reshape(out_shape)
+            out = finish_flat_adapter(x, out, self.adapter, input_rows(x))
         return out
 
     def smooth_block_size(self) -> int:
@@ -1257,55 +1209,41 @@ class BaseQuantLinear(ForwardDtypeLockMixin, nn.Module):
     @classmethod
     @lru_cache(maxsize=None)
     def verify_supports_params(cls):
-        """Raise unless ``cls`` declares every ``SUPPORTS_*`` a template base leaves ``None``.
-
-        The templates are ``BaseQuantLinear`` and, for grouped kernels,
-        ``GroupedQuantLinear``; ``None`` there means "every concrete kernel
-        must declare this in its own class body". Declarations are class
-        constants, so a class that passes is verified once.
-        """
-        declared = {
-            name: value for name, value in vars(cls).items()
-            if name.startswith("SUPPORTS") and not callable(value)
-        }
-        for template, label in ((BaseQuantLinear, "SUPPORTS"), (GroupedQuantLinear, "grouped SUPPORTS")):
-            if not issubclass(cls, template):
-                continue
-            missing = sorted(
-                name for name, value in vars(template).items()
-                if name.startswith("SUPPORTS") and value is None and name not in declared
-            )
-            if missing:
-                raise ValueError(f"{cls.__name__} these {label} variables are not overridden: {', '.join(missing)}")
-            none_declared = sorted(name for name, value in declared.items() if value is None)
-            if none_declared:
-                raise ValueError(f"{cls.__name__}.{none_declared[0]} cannot be None.")
+        for name, enum in (("TRAITS", KERNEL_TRAIT), ("SUPPORTS", KERNEL_FEATURE)):
+            values = vars(cls).get(name)
+            if not isinstance(values, frozenset) or any(type(v) is not enum for v in values):
+                raise ValueError(f"{cls.__name__}.{name} must declare a frozenset of {enum.__name__}")
+        c = vars(cls).get("CONSTRAINTS")
+        if not isinstance(c, KernelConstraints):
+            raise ValueError(f"{cls.__name__} must declare CONSTRAINTS")
+        if issubclass(cls, GroupedQuantLinear) and not (c.group_sizes and c.sym and c.desc_act):
+            raise ValueError(f"{cls.__name__} must declare grouped constraints")
 
     @classmethod
     def supports_dtype(cls, dtype: Optional[t.dtype]) -> bool:
         """Whether this kernel serves ``dtype`` activations.
 
         ``None`` means the caller did not constrain the dtype. This is the
-        same ``SUPPORTS_DTYPES`` declaration the loader validates, shared so a
+        same ``CONSTRAINTS.dtypes`` declaration the loader validates, shared so a
         quantization path cannot build an in-memory module with a kernel the
         reload path would reject for the model dtype.
         """
         if dtype is None:
             return True
-        supported = cls.SUPPORTS_DTYPES
+        supported = cls.CONSTRAINTS.dtypes
         return supported is None or dtype in supported
 
     @classmethod
     def auto_select_priority(cls, fmt: FORMAT, dtype: Optional[t.dtype] = None) -> int:
         """AUTO-selection rank for one format and activation dtype.
 
-        ``SUPPORTS_FORMATS`` is a dtype-independent rank. A kernel whose
+        ``CONSTRAINTS.formats`` is a dtype-independent rank. A kernel whose
         non-native dtype path is a slow fallback can lower its rank for that
         dtype here without giving up explicit backend selection. ``dtype=None``
         means the caller did not constrain the activation dtype, so the
         declared rank is returned unchanged.
         """
-        return cls.SUPPORTS_FORMATS.get(fmt, 0)
+        return cls.CONSTRAINTS.formats.get(fmt, 0)
 
     @classmethod
     def supports_gguf_qtype(cls, bits) -> bool:
@@ -1332,27 +1270,27 @@ class BaseQuantLinear(ForwardDtypeLockMixin, nn.Module):
     ) -> Tuple[bool, Optional[Exception]]:
         cls.verify_supports_params()
 
-        if adapter is not None and adapter.__class__ not in cls.SUPPORTS_ADAPTERS:
+        if adapter is not None and adapter.__class__ not in cls.CONSTRAINTS.adapters:
             err = f"{cls} does not support adapter: {adapter}"
             return False, NotImplementedError(err)
 
-        if pack_dtype not in cls.SUPPORTS_PACK_DTYPES:
+        if pack_dtype not in cls.CONSTRAINTS.pack_dtypes:
             err = f"{cls} does not support `pack_dtype`: {pack_dtype}"
             return False, NotImplementedError(err)
 
         if not cls.supports_dtype(dtype):
-            err = f"{cls} only supports `{cls.SUPPORTS_DTYPES}` dtype: actual dtype = `{dtype}`"
+            err = f"{cls} only supports `{cls.CONSTRAINTS.dtypes}` dtype: actual dtype = `{dtype}`"
             return False, NotImplementedError(err)
 
         # Host-side conversions (for example the pure-numpy MLX repack) can
         # validate a packed layout without owning the runtime's platform gate.
         if (check_platform
-                and PLATFORM.ALL not in cls.SUPPORTS_PLATFORM
-                and sys.platform not in cls.SUPPORTS_PLATFORM):
+                and PLATFORM.ALL not in cls.CONSTRAINTS.platforms
+                and sys.platform not in cls.CONSTRAINTS.platforms):
             err = f"{cls} does not support platform: {sys.platform}"
             return False, NotImplementedError(err)
 
-        if DEVICE.ALL not in cls.SUPPORTS_DEVICES and device is not None:
+        if DEVICE.ALL not in cls.CONSTRAINTS.devices and device is not None:
             try:
                 cls.validate_device(device)
             except NotImplementedError as exc:
@@ -1369,7 +1307,7 @@ class BaseQuantLinear(ForwardDtypeLockMixin, nn.Module):
                 # dropped.
                 reason = str(exc).strip()
                 generic = (
-                    f"{cls} only supports `{cls.SUPPORTS_DEVICES}`: "
+                    f"{cls} only supports `{cls.CONSTRAINTS.devices}`: "
                     f"actual device = `{device}`"
                 )
                 if reason and reason != generic:
@@ -1379,7 +1317,7 @@ class BaseQuantLinear(ForwardDtypeLockMixin, nn.Module):
                     # state on ROCm (Machete, W4A-NVFP4, native AWQ GEMV, ...).
                     # Say so, and point at the portable backend family instead of
                     # leaving a bare "unsupported device" string.
-                    if DEVICE.CUDA in cls.SUPPORTS_DEVICES:
+                    if DEVICE.CUDA in cls.CONSTRAINTS.devices:
                         e = (
                             f"{e} ({cls.__name__} is CUDA-only and does not run on ROCm; "
                             "select a portable `*Torch` or `*Triton` backend for this "
@@ -1390,7 +1328,7 @@ class BaseQuantLinear(ForwardDtypeLockMixin, nn.Module):
                         # CUDA-only; name their actual families so the message
                         # does not send a ROCm user looking for a CUDA build.
                         families = ", ".join(
-                            sorted(family.value for family in cls.SUPPORTS_DEVICES)
+                            sorted(family.value for family in cls.CONSTRAINTS.devices)
                         )
                         e = (
                             f"{e} ({cls.__name__} only supports `{families}` and does not "
@@ -1399,7 +1337,7 @@ class BaseQuantLinear(ForwardDtypeLockMixin, nn.Module):
                         )
                 return False, NotImplementedError(e)
 
-        if trainable and not cls.SUPPORTS_TRAINING:
+        if trainable and KERNEL_FEATURE.TRAINING not in cls.SUPPORTS:
             err = f"{cls} does not support training."
             return False, NotImplementedError(err)
         return True, None
@@ -1417,19 +1355,19 @@ class BaseQuantLinear(ForwardDtypeLockMixin, nn.Module):
         dynamic_bits = {}
         for pattern, pattern_dict in dynamic.items():
             dynamic_bits[pattern] = pattern_dict.get("bits", bits)
-        if len(cls.SUPPORTS_BITS) == 1:
+        if len(cls.CONSTRAINTS.bits) == 1:
             unsupported_dynamic_bits = {
                 layer: dynamic_bits_value
                 for layer, dynamic_bits_value in dynamic_bits.items()
                 if dynamic_bits_value != bits
             }
             if unsupported_dynamic_bits:
-                err = f"{cls} not supported dynamic_bits, only support `{cls.SUPPORTS_BITS}` bits"
+                err = f"{cls} not supported dynamic_bits, only support `{cls.CONSTRAINTS.bits}` bits"
                 return False, NotImplementedError(err)
         else:
             for layer, dynamic_bits_value in dynamic_bits.items():
-                if dynamic_bits_value not in cls.SUPPORTS_BITS:
-                    err = f"{cls} only supports `{cls.SUPPORTS_BITS}` bits: actual dynamic_bits = `{dynamic_bits_value}` for layer `{layer}`"
+                if dynamic_bits_value not in cls.CONSTRAINTS.bits:
+                    err = f"{cls} only supports `{cls.CONSTRAINTS.bits}` bits: actual dynamic_bits = `{dynamic_bits_value}` for layer `{layer}`"
                     return False, NotImplementedError(err)
         return True, None
 
@@ -1441,14 +1379,14 @@ class BaseQuantLinear(ForwardDtypeLockMixin, nn.Module):
         out_features:int=None,
     ) -> Tuple[bool, Optional[Exception]]:
         if in_features is not None:
-            validate = all(in_features % in_fea == 0 for in_fea in cls.SUPPORTS_IN_FEATURES_DIVISIBLE_BY)
+            validate = all(in_features % in_fea == 0 for in_fea in cls.CONSTRAINTS.in_features_divisible_by)
             if not validate:
-                err = f"{cls}: `in_features`: {in_features} must be divisible by {cls.SUPPORTS_IN_FEATURES_DIVISIBLE_BY}."
+                err = f"{cls}: `in_features`: {in_features} must be divisible by {cls.CONSTRAINTS.in_features_divisible_by}."
                 return False, NotImplementedError(err)
         if out_features is not None:
-            validate = all(out_features % out_fea == 0 for out_fea in cls.SUPPORTS_OUT_FEATURES_DIVISIBLE_BY)
+            validate = all(out_features % out_fea == 0 for out_fea in cls.CONSTRAINTS.out_features_divisible_by)
             if not validate:
-                err = f"{cls}: `out_features`: {out_features} must be divisible by {cls.SUPPORTS_OUT_FEATURES_DIVISIBLE_BY}."
+                err = f"{cls}: `out_features`: {out_features} must be divisible by {cls.CONSTRAINTS.out_features_divisible_by}."
                 return False, NotImplementedError(err)
         return True, None
 
@@ -1467,8 +1405,8 @@ class BaseQuantLinear(ForwardDtypeLockMixin, nn.Module):
         if not ok:
             return ok, err
 
-        if bits not in cls.SUPPORTS_BITS:
-            err = f"{cls} only supports `{cls.SUPPORTS_BITS}` bits: actual bits = `{bits}`"
+        if bits not in cls.CONSTRAINTS.bits:
+            err = f"{cls} only supports `{cls.CONSTRAINTS.bits}` bits: actual bits = `{bits}`"
             return False, NotImplementedError(err)
 
         ok, err = cls._validate_dynamic_bits(bits=bits, dynamic=dynamic)
@@ -1482,8 +1420,8 @@ class BaseQuantLinear(ForwardDtypeLockMixin, nn.Module):
 
     @classmethod
     def validate_device(cls, device: DEVICE | t.device | str):
-        if _device_family(device) not in cls.SUPPORTS_DEVICES:
-            raise NotImplementedError(f"{cls} only supports `{cls.SUPPORTS_DEVICES}`: actual device = `{device}`")
+        if _device_family(device) not in cls.CONSTRAINTS.devices:
+            raise NotImplementedError(f"{cls} only supports `{cls.CONSTRAINTS.devices}`: actual device = `{device}`")
 
     # use optimize so we don't override native module.compile()
     # override me, to perform any torch.compile logic on the kernel pre forward
@@ -1512,7 +1450,7 @@ class BaseQuantLinear(ForwardDtypeLockMixin, nn.Module):
 
         # Custom behavior when switching to training mode
         if mode:
-            if not self.SUPPORTS_TRAINING:
+            if KERNEL_FEATURE.TRAINING not in self.SUPPORTS:
                 err = (
                     f"{self.__class__.__name__}: `{self.name}` is an inference-only kernel "
                     "and cannot switch to training mode. Reload the model with "
@@ -1567,14 +1505,10 @@ class BaseQuantLinear(ForwardDtypeLockMixin, nn.Module):
 
 
 class GroupedQuantLinear(BaseQuantLinear):
-    SUPPORTS_GROUP_SIZE: List[int] = None
-    SUPPORTS_DESC_ACT: List[bool] = None
-    SUPPORTS_SYM: List[bool] = None
     # A kernel that stores one group row per ``ceil(in_features / group_size)``
     # may accept a partial final group. GPTQ-style layouts already allocate
     # that row and ``g_idx`` addresses it; kernels that cannot decode the tail
     # leave this False.
-    SUPPORTS_PARTIAL_GROUPS: bool = False
 
     def __init__(self,
                  bits: int,
@@ -1644,23 +1578,23 @@ class GroupedQuantLinear(BaseQuantLinear):
         if not ok:
             return ok, err
 
-        if group_size not in cls.SUPPORTS_GROUP_SIZE and group_size != in_features:
-            err = f"{cls} only supports `{cls.SUPPORTS_GROUP_SIZE}` group_size: actual group_size = `{group_size}`"
+        if group_size not in cls.CONSTRAINTS.group_sizes and group_size != in_features:
+            err = f"{cls} only supports `{cls.CONSTRAINTS.group_sizes}` group_size: actual group_size = `{group_size}`"
             return False, NotImplementedError(err)
 
-        if sym not in cls.SUPPORTS_SYM:
-            err = f"{cls} only supports symmetric `{cls.SUPPORTS_SYM}` quantization: actual sym = `{sym}`"
+        if sym not in cls.CONSTRAINTS.sym:
+            err = f"{cls} only supports symmetric `{cls.CONSTRAINTS.sym}` quantization: actual sym = `{sym}`"
             return False, NotImplementedError(err)
 
-        if desc_act not in cls.SUPPORTS_DESC_ACT:
-            err = f"{cls} only supports desc_act `{cls.SUPPORTS_DESC_ACT}`: actual desc_act = `{desc_act}`"
+        if desc_act not in cls.CONSTRAINTS.desc_act:
+            err = f"{cls} only supports desc_act `{cls.CONSTRAINTS.desc_act}`: actual desc_act = `{desc_act}`"
             return False, NotImplementedError(err)
 
         if dynamic is not None:
             for field, supported, default in (
-                    ("group_size", cls.SUPPORTS_GROUP_SIZE, group_size),
-                    ("sym", cls.SUPPORTS_SYM, sym),
-                    ("desc_act", cls.SUPPORTS_DESC_ACT, desc_act),
+                    ("group_size", cls.CONSTRAINTS.group_sizes, group_size),
+                    ("sym", cls.CONSTRAINTS.sym, sym),
+                    ("desc_act", cls.CONSTRAINTS.desc_act, desc_act),
             ):
                 for layer, rule in dynamic.items():
                     value = rule.get(field, default)
@@ -1672,8 +1606,8 @@ class GroupedQuantLinear(BaseQuantLinear):
         if in_features is not None:
             validate = (
                 in_features % group_size == 0
-                or cls.SUPPORTS_AUTO_PADDING
-                or cls.SUPPORTS_PARTIAL_GROUPS
+                or (KERNEL_FEATURE.AUTO_PADDING in cls.SUPPORTS)
+                or (KERNEL_FEATURE.PARTIAL_GROUPS in cls.SUPPORTS)
             )
             if not validate:
                 err = f"{cls}: `in_features`: {in_features} must be divisible by `group_size: {group_size}`."
@@ -2210,7 +2144,7 @@ class GPTQQuantLinear(PackedGroupedQuantLinear):
 
         These layouts store whole 32-code blocks along both axes, so both
         dimensions must be 32-aligned regardless of the class-level
-        ``SUPPORTS_*_FEATURES_DIVISIBLE_BY`` declarations. ``_validate`` and
+        ``CONSTRAINTS.in_features_divisible_by and CONSTRAINTS.out_features_divisible_by`` declarations. ``_validate`` and
         shape-aware kernel selection share this rule.
         """
         if bits not in PLANAR_BITS and bits != 3:
@@ -2430,7 +2364,7 @@ class GPTQQuantLinear(PackedGroupedQuantLinear):
             runtime_format == 1
             and not getattr(self, "_qzeros_format_established", False)
             and (
-                getattr(self, "REQUIRES_FORMAT_V2", False)
+                (KERNEL_TRAIT.REQUIRES_FORMAT_V2 in getattr(self, "TRAITS", ()))
                 # The planar ``gptq_p`` words are logical for every kernel that
                 # supports the format, independent of REQUIRES_FORMAT_V2.
                 or getattr(self, "format", None) == FORMAT.GPTQ_P
@@ -2702,7 +2636,7 @@ class GPTQQuantLinear(PackedGroupedQuantLinear):
     ) -> None:
         """Convert the copied qzeros words to this kernel's runtime layout."""
 
-        logical_layout = getattr(self, "REQUIRES_FORMAT_V2", False) or (
+        logical_layout = (KERNEL_TRAIT.REQUIRES_FORMAT_V2 in getattr(self, "TRAITS", ())) or (
             getattr(self, "format", None) == FORMAT.GPTQ_P
         )
         self._qzeros_format_established = True

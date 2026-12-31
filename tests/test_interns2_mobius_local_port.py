@@ -15,6 +15,7 @@ from PIL import Image
 from safetensors.torch import load_file, save_file
 from torch.nn import functional as F
 
+from gptqmodel import OffloadConfig
 from gptqmodel.models.auto import MODEL_MAP
 from gptqmodel.models.ports.interns2_mobius import (
     InternS1Tokenizer,
@@ -33,6 +34,7 @@ from gptqmodel.models.ports.interns2_mobius.tokenization_interns2_mobius import 
     _DOMAIN_MARKERS,
     _DOMAIN_OFFSETS,
 )
+from gptqmodel.utils.load_policy import PlacementConfig
 from gptqmodel_torch.tokenization.bpe import bytes_to_unicode
 
 
@@ -843,6 +845,35 @@ def test_processor_image_video_fixtures_and_mm_types(tokenizer_assets, tmp_path)
         torch.testing.assert_close(again[key], batch[key], atol=0, rtol=0)
 
 
+def test_processor_load_translates_token_for_component_loaders(tokenizer_assets, monkeypatch):
+    calls = {}
+    for name, component in (
+        ("config", InternS2MobiusConfig),
+        ("tokenizer", InternS1Tokenizer),
+        ("image_processor", InternS2MobiusImageProcessor),
+        ("video_processor", InternS2MobiusVideoProcessor),
+    ):
+        original = component.load.__func__
+
+        def spy(cls, *args, _name=name, _original=original, **kwargs):
+            calls[_name] = dict(kwargs)
+            return _original(cls, *args, **kwargs)
+
+        monkeypatch.setattr(component, "load", classmethod(spy))
+
+    processor = InternS2MobiusProcessor.load(
+        tokenizer_assets, local_files_only=True, token="local-test-token"
+    )
+    assert type(processor.tokenizer) is InternS1Tokenizer
+    assert type(processor.image_processor) is InternS2MobiusImageProcessor
+    assert type(processor.video_processor) is InternS2MobiusVideoProcessor
+    for name in ("config", "image_processor", "video_processor"):
+        assert calls[name]["auth"] == "local-test-token"
+        assert "token" not in calls[name]
+    assert calls["tokenizer"]["token"] == "local-test-token"
+    assert "auth" not in calls["tokenizer"]
+
+
 def test_tokenizer_domain_spans_nfc_and_assets(tokenizer_assets, tmp_path):
     tokenizer = InternS1Tokenizer.load(tokenizer_assets, local_files_only=True)
     smiles_offset = _DOMAIN_OFFSETS["tokenizer_SMILES"]
@@ -1190,10 +1221,12 @@ def _write_tokenizer_assets(path):
     (path / "merges.txt").write_text("#version: 0.2\n", encoding="utf-8")
 
 
-def test_public_gptqmodel_load_owned_components(tmp_path):
-    from gptqmodel import GPTQModel, RemoteCodeConfig
+@pytest.mark.parametrize("subfolder", ["", "nested/assets"], ids=["root", "subfolder"])
+def test_public_gptqmodel_load_owned_components(tmp_path, subfolder):
+    from gptqmodel import DtypeConfig, GPTQModel, HubConfig, PlacementConfig, RemoteCodeConfig
 
-    source = tmp_path / "public_load"
+    root = tmp_path / "public_load"
+    source = root / subfolder
     payload = json.loads((FIXTURES / "tiny.json").read_text(encoding="utf-8"))
     _write_checkpoint(source, payload, fixture_tensors("weights.safetensors"))
     _write_tokenizer_assets(source)
@@ -1204,15 +1237,27 @@ def test_public_gptqmodel_load_owned_components(tmp_path):
     tokenizer.pad_token = tokenizer.convert_ids_to_tokens(0)
     tokenizer.save(source)
     processor = InternS2MobiusProcessor.load(source, local_files_only=True)
+    processor.image_processor.merge_size = 3
+    processor.video_processor.merge_size = 4
+    processor.chat_template = "Selected template"
     processor.save(source)
+    if subfolder:
+        InternS2MobiusImageProcessor().save(root)
+        InternS2MobiusVideoProcessor().save(root)
+        (root / "chat_template.jinja").write_text("Root template", encoding="utf-8")
 
     loaded = GPTQModel.load(
-        str(source), device="cpu", dtype=torch.float32, remote=RemoteCodeConfig(model=False, tokenizer=False)
+        str(root), placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float32),
+        hub=HubConfig(subfolder=subfolder, offline=True),
+        auth="local-test-token", remote=RemoteCodeConfig(model=False, tokenizer=False),
     )
     assert type(loaded.model) is InternS2MobiusForConditionalGeneration
     assert type(loaded.processor) is InternS2MobiusProcessor
     assert type(loaded.processor.tokenizer) is InternS1Tokenizer
     assert type(loaded.tokenizer.tokenizer) is InternS1Tokenizer
+    assert loaded.processor.image_processor.merge_size == 3
+    assert loaded.processor.video_processor.merge_size == 4
+    assert loaded.processor.chat_template == "Selected template"
     assert loaded.model.config.text_config.pad_token_id == 0
 
     inputs = fixture_tensors("inputs.safetensors")
@@ -1223,7 +1268,7 @@ def test_public_gptqmodel_load_owned_components(tmp_path):
 
 
 def test_lazy_checkpoint_source_maps_released_keys(tmp_path):
-    from gptqmodel import BACKEND, EagerAttn, GPTQModel
+    from gptqmodel import BACKEND, DtypeConfig, EagerAttn, GPTQModel
     from gptqmodel.quantization.config import AWQConfig
     from gptqmodel.weight_loader.source import materialize_all_meta_from_source
 
@@ -1243,14 +1288,13 @@ def test_lazy_checkpoint_source_maps_released_keys(tmp_path):
     loaded = GPTQModel.load(
         str(source),
         quant=AWQConfig(
-            device="cpu",
+            placement=PlacementConfig(device="cpu"),
             group_size=4,
             fallback=None,
-            offload_to_disk=True,
-            offload_to_disk_path=str(tmp_path / "offload"),
+            offload=OffloadConfig(enabled=True, path=str(tmp_path / 'offload')),
         ),
         backend=BACKEND.TORCH,
-        dtype=torch.float16,
+        dtypes=DtypeConfig(compute=torch.float16),
         attn=EagerAttn(),
     )
     assert loaded.checkpoint_source is not None
@@ -1273,7 +1317,7 @@ def test_lazy_checkpoint_source_maps_released_keys(tmp_path):
 
 
 def test_gptq_tiny_calibration_pack_save_reload_and_generate(tmp_path, monkeypatch):
-    from gptqmodel import BACKEND, EagerAttn, GPTQModel
+    from gptqmodel import BACKEND, DtypeConfig, EagerAttn, GPTQModel, PlacementConfig
     from gptqmodel.models.ports.interns2_mobius.modeling_interns2_mobius import InternS2MobiusDecoderLayer
     from gptqmodel.nn_modules.qlinear import BaseQuantLinear
     from gptqmodel.quantization.config import CalibrationConfig, GPTQConfig
@@ -1294,10 +1338,10 @@ def test_gptq_tiny_calibration_pack_save_reload_and_generate(tmp_path, monkeypat
     wrapper = GPTQModel.load(
         str(source),
         quant=GPTQConfig(
-            bits=4, group_size=16, device="cpu", offload_to_disk=False
+            bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=False)
         ),
         backend=BACKEND.TORCH,
-        dtype=torch.float16,
+        dtypes=DtypeConfig(compute=torch.float16),
         attn=EagerAttn(),
     )
     ids = torch.tensor([[4, 6, 8, 10, 12]])
@@ -1347,9 +1391,9 @@ def test_gptq_tiny_calibration_pack_save_reload_and_generate(tmp_path, monkeypat
     wrapper.save(str(packed))
     restored = GPTQModel.load(
         str(packed),
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
         backend=BACKEND.TORCH,
-        dtype=torch.float16,
+        dtypes=DtypeConfig(compute=torch.float16),
         attn=EagerAttn(),
     )
     with torch.inference_mode():

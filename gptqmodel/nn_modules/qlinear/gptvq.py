@@ -16,6 +16,8 @@ from typing import Optional
 import torch
 import torch.nn as nn
 
+from gptqmodel.kernel_capabilities import KERNEL_FEATURE, KERNEL_TRAIT, KernelConstraints
+
 from ...models._const import DEVICE, PLATFORM
 from ...quantization import FORMAT, METHOD
 from ...quantization.gptvq_codec import (
@@ -27,6 +29,7 @@ from ...quantization.gptvq_codec import (
     GPTVQ_INDEX_BITS,
     GPTVQ_LAYOUT_VERSION,
     GPTVQ_VECTOR_SIZE,
+    _decode_gptvq_groups,
     decode_gptvq_weight,
     gptvq_group_count,
     validate_gptvq_tensors,
@@ -53,27 +56,31 @@ class GPTVQLinear(WeightOnlyQuantLinear):
         "gptvq_codebook_scale",
     )
 
-    SUPPORTS_BACKENDS = [BACKEND.GPTVQ_TORCH]
-    SUPPORTS_METHODS = [METHOD.GPTVQ]
-    SUPPORTS_FORMATS = {FORMAT.GPTVQ: 100}
-    SUPPORTS_BITS = [2]
-    SUPPORTS_DESC_ACT = [False]
-    SUPPORTS_SYM = [True]
-    SUPPORTS_SHARDS = True
-    SUPPORTS_TRAINING = False
-    SUPPORTS_COMPILE_LEVEL = COMPILE_LEVEL.EAGER
-    SUPPORTS_GRAPH_CAPTURE = False
-    SUPPORTS_COMPILE_EAGER_REASON = "GPTVQ decodes codebook tiles inside forward."
-    SUPPORTS_AUTO_PADDING = False
-    SUPPORTS_IN_FEATURES_DIVISIBLE_BY = [GPTVQ_GROUP_COLUMNS]
-    SUPPORTS_OUT_FEATURES_DIVISIBLE_BY = [GPTVQ_GROUP_ROWS]
-    SUPPORTS_DEVICES = [DEVICE.CPU, DEVICE.CUDA, DEVICE.ROCM]
-    SUPPORTS_PLATFORM = [PLATFORM.ALL]
-    SUPPORTS_PACK_DTYPES = [torch.int32]
-    SUPPORTS_ADAPTERS = []
-    SUPPORTS_DTYPES = [torch.float16, torch.bfloat16, torch.float32]
 
-    REQUIRES_FORMAT_V2 = False
+    TRAITS = frozenset({KERNEL_TRAIT.WEIGHT_ONLY})
+    SUPPORTS = frozenset({
+        KERNEL_FEATURE.SHARDS,
+        KERNEL_FEATURE.SHARDED_LOAD,
+        KERNEL_FEATURE.BACKEND_SELECTION,
+        KERNEL_FEATURE.RAW_PACKING,
+    })
+    CONSTRAINTS = KernelConstraints(
+        backends=(BACKEND.GPTVQ_TORCH,),
+        methods=(METHOD.GPTVQ,),
+        formats={FORMAT.GPTVQ: 100},
+        bits=(2,),
+        desc_act=(False,),
+        sym=(True,),
+        compile_level=COMPILE_LEVEL.EAGER,
+        compile_eager_reason="GPTVQ decodes codebook tiles inside forward.",
+        in_features_divisible_by=(GPTVQ_GROUP_COLUMNS,),
+        out_features_divisible_by=(GPTVQ_GROUP_ROWS,),
+        devices=(DEVICE.CPU, DEVICE.CUDA, DEVICE.ROCM),
+        platforms=(PLATFORM.ALL,),
+        pack_dtypes=(torch.int32,),
+        adapters=(),
+        dtypes=(torch.float16, torch.bfloat16, torch.float32),
+    )
     QUANT_TYPE = "gptvq"
 
     MODEL_FRAME_WEIGHT_SUPPORTED = True
@@ -468,7 +475,11 @@ class GPTVQLinear(WeightOnlyQuantLinear):
         )
         return decoded.to(dtype)
 
-    def _decoded_rows(self, start: int, stop: int) -> torch.Tensor:
+    def _decoded_rows(
+        self,
+        start: int,
+        stop: int,
+    ) -> torch.Tensor:
         if start % self.group_rows != 0 or stop % self.group_rows != 0:
             raise ValueError(
                 "GPTVQLinear decode tiles must align to whole row groups: "
@@ -477,16 +488,18 @@ class GPTVQLinear(WeightOnlyQuantLinear):
         groups_per_row_block = self.in_features // self.group_columns
         group_start = (start // self.group_rows) * groups_per_row_block
         group_stop = (stop // self.group_rows) * groups_per_row_block
-        return decode_gptvq_weight(
+        decoded_table = (
+            self.gptvq_codebook[group_start:group_stop].to(torch.float32)
+            * self.gptvq_codebook_scale[group_start:group_stop][:, None, None]
+        )
+        return _decode_gptvq_groups(
             self.gptvq_indices[group_start:group_stop],
-            self.gptvq_codebook[group_start:group_stop],
-            self.gptvq_codebook_scale[group_start:group_stop],
+            decoded_table,
             out_features=stop - start,
             in_features=self.in_features,
             group_rows=self.group_rows,
             group_columns=self.group_columns,
             vector_size=self.vector_size,
-            index_bits=self.index_bits,
             dtype=torch.float32,
         )
 

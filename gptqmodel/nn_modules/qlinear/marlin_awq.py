@@ -9,6 +9,8 @@ from typing import Optional, Tuple
 
 import torch
 
+from gptqmodel.kernel_capabilities import KERNEL_FEATURE, KERNEL_TRAIT, KernelConstraints
+
 from ...adapter.adapter import Adapter, Lora
 from ...models._const import DEVICE, PLATFORM
 from ...nn_modules.qlinear import AWQuantLinear
@@ -41,6 +43,7 @@ from ...utils.marlin import (
 )
 from ...utils.marlin_scalar_type import scalar_types
 from ...utils.rocm import IS_ROCM
+from ._adapter_output import finish_adapter
 from ._compile_support import COMPILE_LEVEL
 from ._numerics import (
     linear_wide_bias,
@@ -55,7 +58,33 @@ log = setup_logger()
 
 _AWQ_MARLIN_MIN_CAPABILITY = (8, 0)
 _AWQ_MARLIN_FALLBACK_WEIGHT_TILE_BYTES = 32 * 1024 * 1024
+_AWQ_MARLIN_FALLBACK_LARGE_WEIGHT_TILE_BYTES = 64 * 1024 * 1024
+_AWQ_MARLIN_FALLBACK_LARGE_WEIGHT_BYTES = 128 * 1024 * 1024
 _AWQ_MARLIN_FALLBACK_TILE_MAX_ROWS = 64
+_AWQ_MARLIN_FALLBACK_LARGE_TILE_MAX_ROWS = 32
+
+
+def _awq_marlin_fallback_tile_budget(
+    in_features: int,
+    out_features: int,
+    rows: int,
+    family: str,
+) -> Optional[int]:
+    """Return the FP32 weight-tile budget in bytes, or ``None`` for the full path.
+
+    Ada keeps its original ``rows <= 64`` 32 MiB tile for every weight size.
+    Blackwell ``rows <= 32`` uses a 64 MiB tile only for a full FP32 weight of
+    at least 128 MiB; larger batches and other families keep the legacy
+    full-weight path where the measured tiled path regressed.
+    """
+
+    if family == "ada" and rows <= _AWQ_MARLIN_FALLBACK_TILE_MAX_ROWS:
+        return _AWQ_MARLIN_FALLBACK_WEIGHT_TILE_BYTES
+    if family != "blackwell" or rows > _AWQ_MARLIN_FALLBACK_LARGE_TILE_MAX_ROWS:
+        return None
+    if in_features * out_features * 4 < _AWQ_MARLIN_FALLBACK_LARGE_WEIGHT_BYTES:
+        return None
+    return _AWQ_MARLIN_FALLBACK_LARGE_WEIGHT_TILE_BYTES
 
 
 def _awq_marlin_fallback_tile_width(
@@ -63,15 +92,12 @@ def _awq_marlin_fallback_tile_width(
     out_features: int,
     pack_factor: int,
     element_bytes: int = 4,
+    tile_bytes: int = _AWQ_MARLIN_FALLBACK_WEIGHT_TILE_BYTES,
 ) -> int:
     if out_features % pack_factor:
         return out_features
-    budget_columns = _AWQ_MARLIN_FALLBACK_WEIGHT_TILE_BYTES // max(
-        1, in_features * element_bytes
-    )
-    tile_width = max(
-        pack_factor, (budget_columns // pack_factor) * pack_factor
-    )
+    budget_columns = tile_bytes // max(1, in_features * element_bytes)
+    tile_width = max(pack_factor, (budget_columns // pack_factor) * pack_factor)
     return min(out_features, tile_width)
 
 
@@ -79,27 +105,9 @@ class AwqMarlinLinear(AWQuantLinear):
     # AWQ sub-kernel of the shared Marlin backend. ``BACKEND.MARLIN`` plus the
     # checkpoint method/format selects this class; no separate AWQ-specific
     # backend name is required.
-    SUPPORTS_BACKENDS = [BACKEND.MARLIN]
-    SUPPORTS_METHODS = [METHOD.AWQ]
-    SUPPORTS_FORMATS = {FORMAT.GEMM: 90, FORMAT.MARLIN: 90}
-    SUPPORTS_BITS = [4, 8]
-    SUPPORTS_GROUP_SIZE = [-1, 32, 64, 128]
-    SUPPORTS_DESC_ACT = [True, False]
-    SUPPORTS_SYM = [True, False]
-    SUPPORTS_SHARDS = True
-    SUPPORTS_TRAINING = False
-    SUPPORTS_AUTO_PADDING = False
-    SUPPORTS_IN_FEATURES_DIVISIBLE_BY = [1]
-    SUPPORTS_OUT_FEATURES_DIVISIBLE_BY = [1]
 
-    SUPPORTS_DEVICES = [DEVICE.CUDA]
-    SUPPORTS_PLATFORM = [PLATFORM.LINUX]
-    SUPPORTS_PACK_DTYPES = [torch.int32]
-    SUPPORTS_ADAPTERS = [Lora]
 
-    SUPPORTS_DTYPES = [torch.float16, torch.bfloat16]
 
-    REQUIRES_FORMAT_V2 = False
 
     # The Marlin evaluator adds the bias to its FP32 accumulator before the
     # visible cast, so the buffer keeps its checkpoint width instead of
@@ -117,8 +125,30 @@ class AwqMarlinLinear(AWQuantLinear):
     # ``torch.cuda.graph`` capture both run with matching output. The Marlin
     # custom op reached through ``apply_awq_marlin_linear`` has no fake/meta
     # kernel, so ``torch.compile`` stops at EAGER.
-    SUPPORTS_COMPILE_LEVEL = COMPILE_LEVEL.EAGER
-    SUPPORTS_GRAPH_CAPTURE = True
+    TRAITS = frozenset({KERNEL_TRAIT.GROUPED, KERNEL_TRAIT.PACKED_GROUPED})
+    SUPPORTS = frozenset({
+        KERNEL_FEATURE.SHARDS,
+        KERNEL_FEATURE.SHARDED_LOAD,
+        KERNEL_FEATURE.GRAPH_CAPTURE,
+        KERNEL_FEATURE.BACKEND_SELECTION,
+    })
+    CONSTRAINTS = KernelConstraints(
+        backends=(BACKEND.MARLIN,),
+        methods=(METHOD.AWQ,),
+        formats={FORMAT.GEMM: 90, FORMAT.MARLIN: 90},
+        bits=(4, 8),
+        group_sizes=(-1, 32, 64, 128),
+        desc_act=(True, False),
+        sym=(True, False),
+        in_features_divisible_by=(1,),
+        out_features_divisible_by=(1,),
+        devices=(DEVICE.CUDA,),
+        platforms=(PLATFORM.LINUX,),
+        pack_dtypes=(torch.int32,),
+        adapters=(Lora,),
+        dtypes=(torch.float16, torch.bfloat16),
+        compile_level=COMPILE_LEVEL.EAGER,
+    )
 
     # num_bits -> type
     TYPE_MAP = {
@@ -459,9 +489,18 @@ class AwqMarlinLinear(AWQuantLinear):
             return self.empty_linear_output(x)
         if self.__dict__.get("_marlin_scale_fallback", False):
             pack_factor = 32 // self.bits
+            tile_bytes = (
+                _awq_marlin_fallback_tile_budget(
+                    self.in_features,
+                    self.out_features,
+                    rows,
+                    tuning_family(x.device),
+                )
+                if rows <= _AWQ_MARLIN_FALLBACK_TILE_MAX_ROWS
+                else None
+            )
             can_tile = (
-                rows <= _AWQ_MARLIN_FALLBACK_TILE_MAX_ROWS
-                and tuning_family(x.device) == "ada"
+                tile_bytes is not None
                 and wide_bias_is_tileable(self.bias, self.out_features)
                 and self.out_features % pack_factor == 0
                 and not (
@@ -505,7 +544,10 @@ class AwqMarlinLinear(AWQuantLinear):
                     self.out_features,
                     self.bias,
                     tile_width=_awq_marlin_fallback_tile_width(
-                        self.in_features, self.out_features, pack_factor
+                        self.in_features,
+                        self.out_features,
+                        pack_factor,
+                        tile_bytes=tile_bytes,
                     ),
                     weight_dtype=torch.float32,
                 )
@@ -526,7 +568,7 @@ class AwqMarlinLinear(AWQuantLinear):
                         self.group_size,
                     )
                 out = linear_wide_bias(x, weight.t(), self.bias)
-            return self.adapter.apply(x=x, out=out) if self.adapter else out
+            return finish_adapter(x, out, self.adapter)
 
         assert self.workspace.numel() > 0, (
             "module.post_init() must be called before module.forward(). "
@@ -574,10 +616,7 @@ class AwqMarlinLinear(AWQuantLinear):
                 use_fp32_reduce=self.fp32,
             )
 
-        if self.adapter:
-            out = self.adapter.apply(x=x, out=out)
-
-        return out
+        return finish_adapter(x, out, self.adapter)
 
 
 __all__ = ["AwqMarlinLinear"]

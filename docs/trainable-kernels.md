@@ -10,16 +10,15 @@ selection, and keeps its forward free of autograd, graph-capture and GIL
 bookkeeping that only training would need.
 
 This page is the single source of truth. `tests/test_training_support_contract_5551.py`
-fails when a kernel's `SUPPORTS_TRAINING` and this table disagree, so adding or
+fails when a kernel's `KERNEL_FEATURE.TRAINING` and this table disagree, so adding or
 dropping training support is an explicit edit here, not an accident of
 inheritance.
 
 ## The trainable set
 
-| Kernel | Method | Devices (`SUPPORTS_DEVICES`) | Why it is in the set |
+| Kernel | Method | Devices (`CONSTRAINTS.devices`) | Why it is in the set |
 | --- | --- | --- | --- |
 | `TorchLinear` (`gptq_torch`) | GPTQ | CPU, CUDA, ROCm, XPU, NPU, MPS | Portable GPTQ reference; the supported fine-tuning path |
-| `TritonV2Linear` (`gptq_triton_v2`) | GPTQ | CUDA | Triton GPTQ with the tiled transpose backward |
 | `AwqTorchLinear` (`awq_torch`, HF alias `torch_awq`) | AWQ | CPU, CUDA, ROCm, XPU, NPU, MPS | Portable AWQ GEMM reader; PEFT target names depend on it |
 | `AwqGEMMLinear` | AWQ | CUDA | AWQ GEMM with the packed decode backward |
 | `AwqGEMMTritonLinear` | AWQ | CUDA, ROCm | Triton AWQ GEMM |
@@ -42,7 +41,7 @@ inference-only.
 
 ## The rule
 
-1. `BaseQuantLinear.SUPPORTS_TRAINING` is `None`, not `False`. A kernel that
+1. `BaseQuantLinear.KERNEL_FEATURE.TRAINING` is `None`, not `False`. A kernel that
    never states the decision is a contract violation; `None` is not "quietly
    inference-only".
 2. A kernel that declares `True` must be in the table above and must be covered
@@ -68,6 +67,6 @@ inference-only.
 
 Edit the table above, `TRAINABLE_KERNELS` in
 `tests/test_training_support_contract_5551.py`, and the kernel's
-`SUPPORTS_TRAINING` in the same commit. Dropping a kernel from the set is a
+`KERNEL_FEATURE.TRAINING` in the same commit. Dropping a kernel from the set is a
 breaking change for its users: announce it and keep a migration note on the
 kernel's class docstring.

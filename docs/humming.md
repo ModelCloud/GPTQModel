@@ -27,7 +27,7 @@ keeps the checkpoint tensors registered under their usual GPTQ/AWQ names,
 
 ## Opt-in, never AUTO
 
-Every class declares `SUPPORTS_FORMATS` with priority `0`, so
+Every class declares `CONSTRAINTS.formats` with priority `0`, so
 `importer.build_kernel_support_maps()` registers them as explicit candidates
 while leaving `BACKEND.AUTO` on the existing default kernels. Humming
 JIT-compiles one kernel image per (shape, dtype) pair on first use, which is a
@@ -124,6 +124,12 @@ and `qzeros` are passed through the `awq` schema, and `qzeros` is forwarded
 whenever the checkpoint has one. Without it Humming switches to offset-binary
 codes, which only matches checkpoints whose codes are already signed.
 
+GPT-QModel converts AWQ weights in bounded 256-row K tiles through Humming's
+public `unpack_weight` and `pack_weight` ops, copying each packed tile into the
+final weight instead of materializing full unpacked and transposed planes.
+Older Humming releases without those ops fall back to the schema converter.
+The tiled conversion is bitwise identical to the schema output.
+
 Both classes register a `locks` buffer (2048 `int32`, `persistent=False`): the
 Stream-K scratch that Humming synchronizes on and that must not be shared
 between layers.
@@ -133,10 +139,14 @@ operands exist, before tile padding and repacking, so the source, converted,
 padded and repacked full-size weights do not overlap. Symmetric GPTQ uses
 Humming's in-place integer conversion, and the unused GPTQ `g_idx` parameter is
 emptied after conversion. The forward path also collapses the contiguous and
-compute-dtype copies into one for strided/wider activations and releases the
-temporary fp16 input/output before casting the public result back to the input
-dtype. Measurements and the lifetime diagrams are in
-[Humming conversion scratch](kernel-scratch-lifecycle.md#humming-conversion-and-wider-activation-staging).
+compute-dtype copies into one for strided/wider activations, makes a
+non-viewable ND activation contiguous in the compute dtype before flattening so
+it does not allocate a full input-dtype copy beside the staging copy, and
+releases the temporary fp16 input/output before casting the public result back
+to the input dtype. Measurements and the lifetime diagrams are in
+[Humming conversion scratch](kernel-scratch-lifecycle.md#humming-conversion-and-wider-activation-staging)
+and
+[Humming non-viewable activation staging](kernel-scratch-lifecycle.md#humming-non-viewable-activation-staging).
 
 The per-call compute policy mirrors the vLLM/SGLang compute-config JSON.
 `humming_compute_config()` returns the dense/fp32 default that layers use, so
@@ -164,10 +174,10 @@ need bit-reproducible runs, for example when diffing kernels; it maps to vLLM's
   Reload from the checkpoint (or repack with a checkpoint-format backend) before
   saving; `gptqmodel.utils.packing` rejects Humming as a repack source for the
   same reason.
-* AWQ `post_init()` peak is still bounded by Humming's own converter, which
-  materializes an unpacked and transposed weight before packing. GPT-QModel
-  releases its checkpoint tensors once that converter returns, but cannot
-  shorten the external conversion.
+* AWQ `post_init()` no longer materializes full unpacked and transposed weight
+  planes: weights are unpacked, reordered, transposed and packed in 256-row K
+  tiles. The post-init peak on a 4096x4096 layer is 10.000 MiB instead of
+  32.000 MiB, with the same 8.328 MiB retained payload.
 
 ## Verification
 
@@ -186,4 +196,5 @@ bit-exact repeated forwards.
 
 `scripts/bench_humming_memory.py --device 3` reproduces the post-init and
 forward peak-memory and latency measurements for GPTQ, AWQ, FP8 and MXFP4
-4096x4096 layers.
+4096x4096 layers. `scripts/bench_humming_staging.py` reproduces the same-process
+alternating A/B check for contiguous fp16 and non-viewable fp32 activations.

@@ -7,6 +7,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from .. import norm as norm_ops
 from ..mx import decode_weight, nearest_e2m1
 
 
@@ -72,9 +73,7 @@ class V41RMSNorm(nn.Module):
         self.weight = nn.Parameter(torch.empty(width, dtype=dtype))
 
     def forward(self, x):
-        xf = x.float()
-        normalized = xf * torch.rsqrt(xf.square().mean(dim=-1, keepdim=True) + self.eps)
-        return (normalized * self.weight).to(x.dtype)
+        return norm_ops.rms_norm_with_float32_gain(x, self.weight, self.eps)
 
 
 class V41HyperConnection(nn.Module):

@@ -11,12 +11,13 @@ import pytest
 import torch
 from tokenizers import Tokenizer, models, pre_tokenizers
 
-from gptqmodel import CalibrationConfig, GPTQModel, QuantizeConfig
+from gptqmodel import CalibrationConfig, DtypeConfig, GPTQModel, OffloadConfig, QuantizeConfig
 from gptqmodel.models.ports.native.llama.modeling_llama import LlamaConfig, LlamaForCausalLM
 from gptqmodel.models.ports.runtime import TokenizersBackend
 from gptqmodel.quantization import FORMAT
 from gptqmodel.quantization.rotation.rotation import get_orthogonal_matrix
 from gptqmodel.utils.backend import BACKEND
+from gptqmodel.utils.load_policy import PlacementConfig
 
 
 @pytest.mark.parametrize("mode", ["random", "hadamard"])
@@ -87,14 +88,14 @@ def _quantize_once(model_dir, rotation):
             bits=4,
             group_size=16,
             desc_act=False,
-            device="cpu",
+            placement=PlacementConfig(device="cpu"),
             format=FORMAT.GPTQ_V2,
             rotation=rotation,
-            offload_to_disk=False,
+            offload=OffloadConfig(enabled=False),
             pack_impl="original",
         ),
         backend=BACKEND.TORCH,
-        dtype=torch.float16,
+        dtypes=DtypeConfig(compute=torch.float16),
     )
     model.quantize(
         CalibrationConfig(

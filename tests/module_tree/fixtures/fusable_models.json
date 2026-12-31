@@ -42,7 +42,7 @@
             "self_attn.k",
             "self_attn.v"
           ],
-          "parent_type": "gptqmodel.models.ports.native.afmoe.modeling_afmoe.AfmoeAttention"
+          "parent_type": "gptqmodel.models.ports.native.afmoe.modeling_afmoe.AfmoeAttn"
         }
       ]
     },
@@ -94,7 +94,8 @@
     },
     "bailing_moe": {
       "definition": "BailingMoeQModel",
-      "reason": "Package-owned dense/MLA/recurrent/MoE layouts; no qualified fused executor."
+      "expert_profiles": {"expert_gate_up": ["gate", "up"]},
+      "reason": "Only the opt-in routed expert gate/up path with frozen Torch GPTQ LoRA is qualified."
     },
     "blip": {
       "definition": "BlipQModel",
@@ -180,9 +181,17 @@
       "definition": "SamQModel",
       "reason": "Sam uses relative position biases and native fused QKV. Fusion remains unqualified."
     },
+    "sam_hq": {
+      "definition": "SamHQQModel",
+      "reason": "Sam uses relative position biases and native fused QKV. Fusion remains unqualified."
+    },
     "sam2_video": {
       "definition": "Sam2QModel",
       "reason": "Sam2 uses hierarchical windows and native fused QKV. Fusion remains unqualified."
+    },
+    "seggpt": {
+      "definition": "SegGptQModel",
+      "reason": "SegGpt uses relative position biases and native fused QKV. Fusion remains unqualified."
     },
     "vitmatte": {
       "definition": "VitMatteQModel",
@@ -244,13 +253,81 @@
       "definition": "ViTMAEQModel",
       "reason": "ViTMAE uses bidirectional attention. Projection fusion remains unqualified."
     },
+    "clip": {
+      "definition": "CLIPQModel",
+      "reason": "CLIP has no qualified fusion profile for the bidirectional vision encoder."
+    },
+    "clip_vision_model": {
+      "definition": "CLIPVisionQModel",
+      "reason": "CLIP has no qualified fusion profile for the bidirectional vision encoder."
+    },
+    "xclip": {
+      "definition": "XCLIPQModel",
+      "reason": "XCLIP has no qualified fusion profile for the bidirectional vision encoder."
+    },
+    "siglip": {
+      "definition": "SiglipQModel",
+      "reason": "Siglip has no qualified fusion profile for the bidirectional vision encoder."
+    },
+    "clap": {
+      "definition": "ClapQModel",
+      "reason": "CLAP has no qualified fusion profile for the windowed audio encoder."
+    },
+    "flava": {
+      "definition": "FlavaQModel",
+      "reason": "Flava has no qualified fusion profile for the bidirectional vision encoder."
+    },
+    "altclip": {
+      "definition": "AltCLIPQModel",
+      "reason": "AltCLIP has no qualified fusion profile for the bidirectional vision encoder."
+    },
+    "chinese_clip": {
+      "definition": "ChineseCLIPQModel",
+      "reason": "ChineseCLIP has no qualified fusion profile for the bidirectional vision encoder."
+    },
+    "lxmert": {
+      "definition": "LxmertQModel",
+      "reason": "LXMERT has no qualified fusion profile for its language encoder."
+    },
+    "layoutlm": {
+      "definition": "LayoutLMQModel",
+      "reason": "LayoutLM has no qualified fusion profile for its document encoder."
+    },
+    "layoutlmv3": {
+      "definition": "LayoutLMv3QModel",
+      "reason": "LayoutLMv3 has no qualified fusion profile for its joint encoder."
+    },
+    "visual_bert": {
+      "definition": "VisualBertQModel",
+      "reason": "VisualBERT has no qualified fusion profile for its joint encoder."
+    },
+    "bridgetower": {
+      "definition": "BridgeTowerQModel",
+      "reason": "BridgeTower has no qualified fusion profile for the bidirectional vision encoder."
+    },
+    "vilt": {
+      "definition": "ViltQModel",
+      "reason": "Vilt has no qualified fusion profile for the bidirectional vision encoder."
+    },
+    "groupvit": {
+      "definition": "GroupViTQModel",
+      "reason": "GroupViT has no qualified fusion profile for the bidirectional vision encoder."
+    },
     "clipseg": {
       "definition": "CLIPSegQModel",
       "reason": "CLIPSeg has no qualified fusion profile for the bidirectional vision encoder."
     },
+    "siglip2": {
+      "definition": "Siglip2QModel",
+      "reason": "SigLIP2 has no qualified fusion profile for the bidirectional vision encoder."
+    },
     "vit": {
       "definition": "ViTQModel",
       "reason": "ViT uses bidirectional attention. Projection fusion remains unqualified."
+    },
+    "vit-hybrid": {
+      "definition": "ViTHybridQModel",
+      "reason": "ViT Hybrid uses bidirectional attention. Projection fusion remains unqualified."
     },
     "dpt": {
       "definition": "DPTQModel",
@@ -396,7 +473,7 @@
             "self_attn.k",
             "self_attn.v"
           ],
-          "parent_type": "gptqmodel.models.ports.native.cohere.modeling_cohere.CohereAttention"
+          "parent_type": "gptqmodel.models.ports.native.cohere.modeling_cohere.CohereAttn"
         },
         {
           "parent": "mlp",
@@ -652,7 +729,7 @@
             "self_attn.k",
             "self_attn.v"
           ],
-          "parent_type": "gptqmodel.models.ports.native.llama.modeling_llama.LlamaAttention"
+          "parent_type": "gptqmodel.models.ports.native.llama.modeling_llama.LlamaAttn"
         }
       ]
     },
@@ -736,7 +813,7 @@
             "self_attn.k",
             "self_attn.v"
           ],
-          "parent_type": "gptqmodel.models.ports.native.llama.modeling_llama.LlamaAttention"
+          "parent_type": "gptqmodel.models.ports.native.llama.modeling_llama.LlamaAttn"
         },
         {
           "parent": "mlp",
@@ -867,7 +944,7 @@
             "self_attn.k",
             "self_attn.v"
           ],
-          "parent_type": "gptqmodel.models.ports.native.dots1.modeling_dots1.Dots1Attention"
+          "parent_type": "gptqmodel.models.ports.native.dots1.modeling_dots1.Dots1Attn"
         }
       ]
     },
@@ -911,7 +988,7 @@
             "self_attn.k",
             "self_attn.v"
           ],
-          "parent_type": "gptqmodel.models.ports.native.ernie4_5.modeling_ernie4_5.Ernie4_5Attention"
+          "parent_type": "gptqmodel.models.ports.native.ernie4_5.modeling_ernie4_5.Ernie4_5Attn"
         },
         {
           "parent": "mlp",
@@ -959,7 +1036,7 @@
             "self_attn.k",
             "self_attn.v"
           ],
-          "parent_type": "gptqmodel.models.ports.native.ernie4_5_moe.modeling_ernie4_5_moe.Ernie4_5_MoeAttention"
+          "parent_type": "gptqmodel.models.ports.native.ernie4_5_moe.modeling_ernie4_5_moe.Ernie4_5_MoeAttn"
         }
       ]
     },
@@ -1035,7 +1112,7 @@
             "self_attn.k",
             "self_attn.v"
           ],
-          "parent_type": "gptqmodel.models.ports.native.ernie4_5_vl_moe.modeling_ernie4_5_vl_moe.Ernie4_5_VLMoeTextAttention"
+          "parent_type": "gptqmodel.models.ports.native.ernie4_5_vl_moe.modeling_ernie4_5_vl_moe.Ernie4_5_VLMoeTextAttn"
         }
       ]
     },
@@ -1235,7 +1312,7 @@
             "self_attn.k",
             "self_attn.v"
           ],
-          "parent_type": "gptqmodel.models.ports.native.flint.modeling_flint.FlintAttention"
+          "parent_type": "gptqmodel.models.ports.native.flint.modeling_flint.FlintAttn"
         }
       ]
     },
@@ -2322,7 +2399,7 @@
             "self_attn.k",
             "self_attn.v"
           ],
-          "parent_type": "gptqmodel.models.ports.native.hy_v3.modeling_hy_v3.HYV3Attention"
+          "parent_type": "gptqmodel.models.ports.native.hy_v3.modeling_hy_v3.HYV3Attn"
         }
       ]
     },
@@ -2401,7 +2478,7 @@
             "self_attn.k",
             "self_attn.v"
           ],
-          "parent_type": "gptqmodel.models.ports.native.inkling.modeling_inkling.InklingAttention"
+          "parent_type": "gptqmodel.models.ports.native.inkling.modeling_inkling.InklingAttn"
         }
       ]
     },
@@ -2486,7 +2563,7 @@
             "self_attn.k",
             "self_attn.v"
           ],
-          "parent_type": "gptqmodel.models.ports.native.qwen2.modeling_qwen2.Qwen2Attention"
+          "parent_type": "gptqmodel.models.ports.native.qwen2.modeling_qwen2.Qwen2Attn"
         },
         {
           "parent": "mlp",
@@ -2546,7 +2623,8 @@
     },
     "klear": {
       "definition": "KlearQModel",
-      "reason": "Package-owned Klear MoE with per-head Q/K norms and learned routed/shared expert mixing; fusion executor has not been qualified."
+      "expert_profiles": {"expert_gate_up": ["gate", "up"]},
+      "reason": "Only the opt-in routed expert gate/up path with frozen Torch GPTQ LoRA is qualified. Dense and shared experts stay independent."
     },
     "kyutai_speech_to_text": {
       "definition": "KyutaiSpeechToTextQModel",
@@ -2736,7 +2814,8 @@
     },
     "llada2_moe": {
       "definition": "LLaDA2MoeQModel",
-      "reason": "Package-owned LLaDA2 packed-QKV diffusion MoE with versioned block masking, routing and edit decoding; fusion executor has not been qualified."
+      "expert_profiles": {"expert_gate_up": ["gate", "up"]},
+      "reason": "Only the opt-in routed expert gate/up path with frozen Torch GPTQ LoRA is qualified."
     },
     "llama": {
       "definition": "LlamaQModel",
@@ -2776,7 +2855,7 @@
             "self_attn.k",
             "self_attn.v"
           ],
-          "parent_type": "gptqmodel.models.ports.native.llama.modeling_llama.LlamaAttention"
+          "parent_type": "gptqmodel.models.ports.native.llama.modeling_llama.LlamaAttn"
         },
         {
           "parent": "mlp",
@@ -2953,7 +3032,7 @@
             "self_attn.k",
             "self_attn.v"
           ],
-          "parent_type": "gptqmodel.models.ports.native.llama.modeling_llama.LlamaAttention"
+          "parent_type": "gptqmodel.models.ports.native.llama.modeling_llama.LlamaAttn"
         },
         {
           "parent": "mlp",
@@ -3169,7 +3248,7 @@
             "self_attn.k",
             "self_attn.v"
           ],
-          "parent_type": "gptqmodel.models.ports.native.qwen3_5.modeling_qwen3_5.Qwen3_5Attention"
+          "parent_type": "gptqmodel.models.ports.native.qwen3_5.modeling_qwen3_5.Qwen3_5Attn"
         },
         {
           "parent": "mlp",
@@ -3257,7 +3336,7 @@
             "self_attn.k",
             "self_attn.v"
           ],
-          "parent_type": "gptqmodel.models.ports.native.minimax_m3_vl.modeling_minimax_m3_vl.MiniMaxM3VLAttention"
+          "parent_type": "gptqmodel.models.ports.native.minimax_m3_vl.modeling_minimax_m3_vl.MiniMaxM3VLAttn"
         }
       ]
     },
@@ -3482,7 +3561,7 @@
             "self_attn.k",
             "self_attn.v"
           ],
-          "parent_type": "gptqmodel.models.ports.native.mllama.modeling_mllama.MllamaTextSelfAttention"
+          "parent_type": "gptqmodel.models.ports.native.mllama.modeling_mllama.MllamaTextSelfAttn"
         },
         {
           "parent": "mlp",
@@ -3532,7 +3611,7 @@
             "self_attn.k",
             "self_attn.v"
           ],
-          "parent_type": "gptqmodel.models.ports.native.mllama.modeling_mllama.MllamaTextSelfAttention"
+          "parent_type": "gptqmodel.models.ports.native.mllama.modeling_mllama.MllamaTextSelfAttn"
         },
         {
           "parent": "mlp",
@@ -3900,7 +3979,7 @@
             "self_attn.k",
             "self_attn.v"
           ],
-          "parent_type": "gptqmodel.models.ports.native.olmo2.modeling_olmo2.Olmo2Attention"
+          "parent_type": "gptqmodel.models.ports.native.olmo2.modeling_olmo2.Olmo2Attn"
         },
         {
           "parent": "mlp",
@@ -3954,7 +4033,7 @@
             "self_attn.k",
             "self_attn.v"
           ],
-          "parent_type": "gptqmodel.models.ports.native.olmo3.modeling_olmo3.Olmo3Attention"
+          "parent_type": "gptqmodel.models.ports.native.olmo3.modeling_olmo3.Olmo3Attn"
         },
         {
           "parent": "mlp",
@@ -4013,7 +4092,7 @@
             "self_attn.k",
             "self_attn.v"
           ],
-          "parent_type": "gptqmodel.models.ports.native.olmo_hybrid.modeling_olmo_hybrid.OlmoHybridAttention"
+          "parent_type": "gptqmodel.models.ports.native.olmo_hybrid.modeling_olmo_hybrid.OlmoHybridAttn"
         },
         {
           "parent": "mlp",
@@ -4149,7 +4228,7 @@
             "self_attn.k",
             "self_attn.v"
           ],
-          "parent_type": "gptqmodel.models.ports.native.qwen2.modeling_qwen2.Qwen2Attention"
+          "parent_type": "gptqmodel.models.ports.native.qwen2.modeling_qwen2.Qwen2Attn"
         },
         {
           "parent": "mlp",
@@ -4251,7 +4330,7 @@
             "self_attn.k",
             "self_attn.v"
           ],
-          "parent_type": "gptqmodel.models.ports.native.phimoe.modeling_phimoe.PhimoeAttention"
+          "parent_type": "gptqmodel.models.ports.native.phimoe.modeling_phimoe.PhimoeAttn"
         }
       ]
     },
@@ -4304,7 +4383,7 @@
             "self_attn.k",
             "self_attn.v"
           ],
-          "parent_type": "gptqmodel.models.ports.native.qwen2.modeling_qwen2.Qwen2Attention"
+          "parent_type": "gptqmodel.models.ports.native.qwen2.modeling_qwen2.Qwen2Attn"
         },
         {
           "parent": "mlp",
@@ -4552,7 +4631,7 @@
             "self_attn.k",
             "self_attn.v"
           ],
-          "parent_type": "gptqmodel.models.ports.native.qwen2.modeling_qwen2.Qwen2Attention"
+          "parent_type": "gptqmodel.models.ports.native.qwen2.modeling_qwen2.Qwen2Attn"
         },
         {
           "parent": "mlp",
@@ -4606,7 +4685,7 @@
             "self_attn.k",
             "self_attn.v"
           ],
-          "parent_type": "gptqmodel.models.ports.native.qwen2_moe.modeling_qwen2_moe.Qwen2MoeAttention"
+          "parent_type": "gptqmodel.models.ports.native.qwen2_moe.modeling_qwen2_moe.Qwen2MoeAttn"
         }
       ]
     },
@@ -4714,7 +4793,7 @@
             "self_attn.k",
             "self_attn.v"
           ],
-          "parent_type": "gptqmodel.models.ports.native.qwen3.modeling_qwen3.Qwen3Attention"
+          "parent_type": "gptqmodel.models.ports.native.qwen3.modeling_qwen3.Qwen3Attn"
         },
         {
           "parent": "mlp",
@@ -4785,7 +4864,7 @@
             "self_attn.k",
             "self_attn.v"
           ],
-          "parent_type": "gptqmodel.models.ports.native.qwen3_5.modeling_qwen3_5.Qwen3_5Attention"
+          "parent_type": "gptqmodel.models.ports.native.qwen3_5.modeling_qwen3_5.Qwen3_5Attn"
         },
         {
           "parent": "mlp",
@@ -4854,7 +4933,7 @@
             "self_attn.k",
             "self_attn.v"
           ],
-          "parent_type": "gptqmodel.models.ports.native.qwen3_5_moe.modeling_qwen3_5_moe.Qwen3_5MoeAttention"
+          "parent_type": "gptqmodel.models.ports.native.qwen3_5_moe.modeling_qwen3_5_moe.Qwen3_5MoeAttn"
         }
       ]
     },
@@ -4898,7 +4977,7 @@
             "self_attn.k",
             "self_attn.v"
           ],
-          "parent_type": "gptqmodel.models.ports.native.qwen3_5_moe.modeling_qwen3_5_moe.Qwen3_5MoeAttention"
+          "parent_type": "gptqmodel.models.ports.native.qwen3_5_moe.modeling_qwen3_5_moe.Qwen3_5MoeAttn"
         }
       ]
     },
@@ -4944,7 +5023,7 @@
             "self_attn.k",
             "self_attn.v"
           ],
-          "parent_type": "gptqmodel.models.ports.native.qwen3_5.modeling_qwen3_5.Qwen3_5Attention"
+          "parent_type": "gptqmodel.models.ports.native.qwen3_5.modeling_qwen3_5.Qwen3_5Attn"
         },
         {
           "parent": "mlp",
@@ -4993,7 +5072,7 @@
             "self_attn.k",
             "self_attn.v"
           ],
-          "parent_type": "gptqmodel.models.ports.native.qwen3_moe.modeling_qwen3_moe.Qwen3MoeAttention"
+          "parent_type": "gptqmodel.models.ports.native.qwen3_moe.modeling_qwen3_moe.Qwen3MoeAttn"
         }
       ]
     },
@@ -5038,7 +5117,7 @@
             "self_attn.k",
             "self_attn.v"
           ],
-          "parent_type": "gptqmodel.models.ports.native.qwen3_next.modeling_qwen3_next.Qwen3NextAttention"
+          "parent_type": "gptqmodel.models.ports.native.qwen3_next.modeling_qwen3_next.Qwen3NextAttn"
         }
       ]
     },
@@ -5164,7 +5243,7 @@
             "self_attn.k",
             "self_attn.v"
           ],
-          "parent_type": "gptqmodel.models.ports.native.qwen3_vl.modeling_qwen3_vl.Qwen3VLTextAttention"
+          "parent_type": "gptqmodel.models.ports.native.qwen3_vl.modeling_qwen3_vl.Qwen3VLTextAttn"
         }
       ]
     },
@@ -5222,7 +5301,7 @@
             "self_attn.k",
             "self_attn.v"
           ],
-          "parent_type": "gptqmodel.models.ports.native.qwen3_vl.modeling_qwen3_vl.Qwen3VLTextAttention"
+          "parent_type": "gptqmodel.models.ports.native.qwen3_vl.modeling_qwen3_vl.Qwen3VLTextAttn"
         },
         {
           "parent": "mlp",
@@ -5288,7 +5367,7 @@
             "self_attn.k",
             "self_attn.v"
           ],
-          "parent_type": "gptqmodel.models.ports.native.qwen3_vl.modeling_qwen3_vl.Qwen3VLTextAttention"
+          "parent_type": "gptqmodel.models.ports.native.qwen3_vl.modeling_qwen3_vl.Qwen3VLTextAttn"
         }
       ]
     },
@@ -5370,7 +5449,7 @@
             "self_attn.k",
             "self_attn.v"
           ],
-          "parent_type": "gptqmodel.models.ports.native.qwen4_exp.modeling_qwen4_exp.Qwen4ExpTextAttention"
+          "parent_type": "gptqmodel.models.ports.native.qwen4_exp.modeling_qwen4_exp.Qwen4ExpTextAttn"
         }
       ]
     },
@@ -5424,7 +5503,7 @@
             "self_attn.k",
             "self_attn.v"
           ],
-          "parent_type": "gptqmodel.models.ports.native.qwen4_exp.modeling_qwen4_exp.Qwen4ExpTextAttention"
+          "parent_type": "gptqmodel.models.ports.native.qwen4_exp.modeling_qwen4_exp.Qwen4ExpTextAttn"
         }
       ]
     },
@@ -5622,7 +5701,7 @@
             "self_attn.k",
             "self_attn.v"
           ],
-          "parent_type": "gptqmodel.models.ports.native.llama.modeling_llama.LlamaAttention"
+          "parent_type": "gptqmodel.models.ports.native.llama.modeling_llama.LlamaAttn"
         },
         {
           "parent": "mlp",
@@ -5671,7 +5750,7 @@
             "self_attn.k",
             "self_attn.v"
           ],
-          "parent_type": "gptqmodel.models.ports.native.solar_open.modeling_solar_open.SolarOpenAttention"
+          "parent_type": "gptqmodel.models.ports.native.solar_open.modeling_solar_open.SolarOpenAttn"
         }
       ]
     },
@@ -5788,7 +5867,8 @@
     },
     "xing4_0": {
       "definition": "Xing4_0QModel",
-      "reason": "Package-owned Xing4.0 MLA/hyperconnection dense and routed/shared MoE decoder; fusion executor has not been qualified."
+      "expert_profiles": {"expert_gate_up": ["gate", "up"]},
+      "reason": "Only the opt-in routed expert gate/up path with frozen Torch GPTQ LoRA is qualified."
     },
     "xverse": {
       "definition": "XverseQModel",

@@ -5,6 +5,8 @@
 
 import torch
 
+from gptqmodel.kernel_capabilities import KERNEL_FEATURE, KERNEL_TRAIT, KernelConstraints
+
 from ...adapter.adapter import Adapter, Lora
 from ...models._const import DEVICE, PLATFORM
 from ...nn_modules.qlinear import AWQuantLinear
@@ -23,6 +25,7 @@ from ...utils.exllamav2 import (
 )
 from ...utils.logger import setup_logger
 from ...utils.rocm import IS_ROCM
+from ._adapter_output import finish_awq_output
 from ._compile_support import COMPILE_LEVEL
 from ._numerics import fp32_bias_operand, fp32_epilogue_context
 from ._runtime_cache import tensor_cache_key
@@ -32,27 +35,10 @@ log = setup_logger()
 
 
 class AwqExllamaV2Linear(AWQuantLinear):
-    SUPPORTS_BACKENDS = [BACKEND.AWQ_EXLLAMA_V2]
-    SUPPORTS_METHODS = [METHOD.AWQ]
-    SUPPORTS_FORMATS = {FORMAT.GEMM: 80}
-    SUPPORTS_BITS = [4]
     # TODO: intel is reporting v2 has accuracy issues with group-size == 16 for this kernel
     # disable for now until we can validate this issue: ref https://github.com/ModelCloud/GPTQModel/issues/1515
-    SUPPORTS_GROUP_SIZE = [-1, 32, 64, 128]
-    SUPPORTS_DESC_ACT = [True, False]
-    SUPPORTS_SYM = [True, False]
-    SUPPORTS_SHARDS = True
-    SUPPORTS_TRAINING = False
-    SUPPORTS_AUTO_PADDING = False
-    SUPPORTS_IN_FEATURES_DIVISIBLE_BY = [32]
-    SUPPORTS_OUT_FEATURES_DIVISIBLE_BY = [32]
 
-    SUPPORTS_DEVICES = [DEVICE.CUDA] # ROCm has broken accuracies issues
-    SUPPORTS_PLATFORM = [PLATFORM.LINUX, PLATFORM.WIN32]
-    SUPPORTS_PACK_DTYPES = [torch.int32]
-    SUPPORTS_ADAPTERS = [Lora]
 
-    SUPPORTS_DTYPES = [torch.float16, torch.bfloat16, torch.float32]
 
     # ``ext_awq.cpp`` has a native quantized GEMM only for FP16 activations.
     # BF16/FP32 inputs take the extension's dense fallback, which rebuilds the
@@ -62,7 +48,6 @@ class AwqExllamaV2Linear(AWQuantLinear):
     # selection still reaches this kernel.
     AUTO_NON_FP16_PRIORITY = 1
 
-    REQUIRES_FORMAT_V2 = True
 
     # for transformers/optimum tests compat
     QUANT_TYPE = "awq_exllamav2"
@@ -80,8 +65,34 @@ class AwqExllamaV2Linear(AWQuantLinear):
     # ``torch.cuda.graph`` capture both run with matching output; the q-handle
     # cache is filled before capture, so ``forward`` only dispatches. Dynamo
     # stops at EAGER on ``tensor.is_inference()``.
-    SUPPORTS_COMPILE_LEVEL = COMPILE_LEVEL.EAGER
-    SUPPORTS_GRAPH_CAPTURE = True
+    TRAITS = frozenset({
+        KERNEL_TRAIT.REQUIRES_FORMAT_V2,
+        KERNEL_TRAIT.GROUPED,
+        KERNEL_TRAIT.PACKED_GROUPED,
+    })
+    SUPPORTS = frozenset({
+        KERNEL_FEATURE.SHARDS,
+        KERNEL_FEATURE.SHARDED_LOAD,
+        KERNEL_FEATURE.GRAPH_CAPTURE,
+        KERNEL_FEATURE.BACKEND_SELECTION,
+    })
+    CONSTRAINTS = KernelConstraints(
+        backends=(BACKEND.AWQ_EXLLAMA_V2,),
+        methods=(METHOD.AWQ,),
+        formats={FORMAT.GEMM: 80},
+        bits=(4,),
+        group_sizes=(-1, 32, 64, 128),
+        desc_act=(True, False),
+        sym=(True, False),
+        in_features_divisible_by=(32,),
+        out_features_divisible_by=(32,),
+        devices=(DEVICE.CUDA,),
+        platforms=(PLATFORM.LINUX, PLATFORM.WIN32),
+        pack_dtypes=(torch.int32,),
+        adapters=(Lora,),
+        dtypes=(torch.float16, torch.bfloat16, torch.float32),
+        compile_level=COMPILE_LEVEL.EAGER,
+    )
 
     def __init__(
             self,
@@ -321,12 +332,7 @@ class AwqExllamaV2Linear(AWQuantLinear):
                 out = out + bias
             else:
                 out.add_(bias)
-        if out.dtype != input_dtype:
-            out = out.to(dtype=input_dtype)
-
-        if self.adapter:
-            out = self.adapter.apply(x=adapter_x, out=out)
-
+        out = finish_awq_output(adapter_x, out, self.adapter, input_dtype)
         return out.view(out_shape)
 
     def temp_dq_size(self):

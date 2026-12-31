@@ -13,7 +13,18 @@ import torch
 from packaging.version import Version
 from PIL import Image, ImageDraw
 
-from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, DtypeConfig, GPTQConfig, GPTQModel, HubConfig, SDPAttn
+from gptqmodel import (
+    BACKEND,
+    AWQConfig,
+    CalibrationConfig,
+    DtypeConfig,
+    GPTQConfig,
+    GPTQModel,
+    HubConfig,
+    OffloadConfig,
+    PlacementConfig,
+    SDPAttn,
+)
 from gptqmodel.models.definitions.rt_detr_v2 import RTDetrQModel, RTDetrV2QModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.rt_detr_v2.checkpoint import checkpoint_key
@@ -148,7 +159,7 @@ def nested_checkpoint(tmp_path, request):
 def test_packed_detector_reloads_processor_scores_and_boxes(tmp_path, nested_checkpoint, method):
     subfolder, dense = nested_checkpoint
     options = {"attn": SDPAttn(), "dtypes": DtypeConfig(compute=torch.bfloat16), "backend": BACKEND.TORCH}
-    config = method(bits=4, group_size=16, device="cpu", fallback=None, offload_to_disk=method is GPTQConfig)
+    config = method(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), fallback=None, offload=OffloadConfig(enabled=method is GPTQConfig))
     model = GPTQModel.load(tmp_path, quant=config, hub=HubConfig(subfolder=subfolder, offline=True), **options)
     images = [Image.new("RGB", (67, 39), color) for color in ("gray", "blue", "green")]
     for index, image in enumerate(images):
@@ -162,7 +173,7 @@ def test_packed_detector_reloads_processor_scores_and_boxes(tmp_path, nested_che
         assert packed == {"model.encoder.layers.0." + projection + ".qweight" for projection in _PROJECTIONS}
         for name in ("model.backbone.stem.0.conv.weight", "model.decoder.layers.0.cross_attn.v.weight"):
             torch.testing.assert_close(checkpoint.get_tensor(name), dense.state_dict()[name].to(torch.bfloat16))
-    reloaded = GPTQModel.load(destination, device="cpu", hub=HubConfig(offline=True), **options)
+    reloaded = GPTQModel.load(destination, placement=PlacementConfig(device="cpu"), hub=HubConfig(offline=True), **options)
     assert type(reloaded.model) is type(dense)
     assert type(model.processor) is type(reloaded.processor)
     fresh = reloaded.processor(images[0])

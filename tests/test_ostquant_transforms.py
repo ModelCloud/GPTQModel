@@ -361,7 +361,7 @@ def test_fusion_rolls_back_when_a_write_raises(factory, monkeypatch):
     with torch.no_grad():
         expected = model(input_ids=tokens, attention_mask=mask).logits.clone()
 
-    original = ost_state.layer_effective_weights
+    original = ost_state._iter_layer_weight_tensors
     calls = {"count": 0}
 
     def failing(layer, *args, **kwargs):
@@ -370,7 +370,7 @@ def test_fusion_rolls_back_when_a_write_raises(factory, monkeypatch):
             raise RuntimeError("injected fusion failure")
         return original(layer, *args, **kwargs)
 
-    monkeypatch.setattr(ost_state, "layer_effective_weights", failing)
+    monkeypatch.setattr(ost_state, "_iter_layer_weight_tensors", failing)
     with pytest.raises(RuntimeError, match="injected fusion failure"):
         fuse_state(state, model)
     monkeypatch.undo()

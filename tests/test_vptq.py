@@ -38,8 +38,9 @@ from transformers import PreTrainedTokenizerFast
 from transformers.models.gpt2.modeling_gpt2 import GPT2Config, GPT2LMHeadModel
 from transformers.models.qwen3.modeling_qwen3 import Qwen3Config, Qwen3ForCausalLM
 
-from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, PlacementConfig
 from gptqmodel.adapter.adapter import Lora
+from gptqmodel.kernel_capabilities import KERNEL_FEATURE
 from gptqmodel.nn_modules.qlinear import vptq_torch as vptq_torch_module
 from gptqmodel.nn_modules.qlinear.vptq_cuda import (
     VPTQCudaLinear,
@@ -688,8 +689,8 @@ def test_vptq_backend_mapping_separates_torch_and_cuda_implementations():
 
     assert get_kernel_for_backend(BACKEND.VPTQ_TORCH, METHOD.VPTQ, FORMAT.VPTQ) is VPTQLinear
     assert get_kernel_for_backend(BACKEND.VPTQ_CUDA, METHOD.VPTQ, FORMAT.VPTQ) is VPTQCudaLinear
-    assert VPTQLinear.SUPPORTS_BACKENDS == [BACKEND.VPTQ_TORCH]
-    assert VPTQCudaLinear.SUPPORTS_BACKENDS == [BACKEND.VPTQ_CUDA]
+    assert VPTQLinear.CONSTRAINTS.backends == (BACKEND.VPTQ_TORCH,)
+    assert VPTQCudaLinear.CONSTRAINTS.backends == (BACKEND.VPTQ_CUDA,)
 
 
 def _vptq_auto_select(device, *, dtype=torch.float16, backend=BACKEND.AUTO):
@@ -819,8 +820,8 @@ def test_vptq_cuda_post_init_requires_a_gpu_resident_layer(monkeypatch):
     from gptqmodel.nn_modules.qlinear.vptq_cuda import VPTQCudaLinear as cuda_cls
     from gptqmodel.utils.importer import select_quant_linear
 
-    assert VPTQCudaLinear.SUPPORTS_DEVICES == [DEVICE.CUDA]
-    assert VPTQCudaLinear.SUPPORTS_CPU_OFFLOAD is False
+    assert VPTQCudaLinear.CONSTRAINTS.devices == (DEVICE.CUDA,)
+    assert (KERNEL_FEATURE.CPU_OFFLOAD in VPTQCudaLinear.SUPPORTS) is False
 
     monkeypatch.setattr(cuda_cls, "cached_validate_once", classmethod(lambda cls: (True, None)))
     monkeypatch.setattr(cuda_cls, "validate_device", classmethod(lambda cls, _device: None))
@@ -3112,6 +3113,75 @@ def test_vptq_transformers_conv1d_roundtrip():
     assert float(relative_error) < 0.5
 
 
+@pytest.mark.parametrize("layout_kind", ["owned", "external"])
+def test_vptq_owned_and_structural_conv1d_roundtrip(layout_kind):
+    """Owned and structurally compatible Conv1D modules share the round trip."""
+
+    import torch.nn as nn
+
+    from gptqmodel_torch.conv1d import Conv1D as OwnedConv1D
+
+    class Conv1D(nn.Module):
+        def __init__(self, nf, nx):
+            super().__init__()
+            self.nf = nf
+            self.nx = nx
+            self.weight = nn.Parameter(torch.empty(nx, nf))
+            self.bias = nn.Parameter(torch.zeros(nf))
+
+        def forward(self, x):
+            return torch.addmm(
+                self.bias,
+                x.reshape(-1, x.shape[-1]),
+                self.weight,
+            ).reshape(*x.shape[:-1], self.nf)
+
+    torch.manual_seed(31)
+    if layout_kind == "owned":
+        conv1d = OwnedConv1D(16, 32)
+    else:
+        conv1d = Conv1D(16, 32)
+    with torch.no_grad():
+        conv1d.weight.copy_(torch.randn(32, 16) * 0.05)
+        conv1d.bias.copy_(torch.randn(16) * 0.05)
+
+    qcfg = VPTQConfig(
+        vector_lens=[-1, 4],
+        num_centroids=[-1, 64],
+        num_res_centroids=[-1, -1],
+        kmeans_iters=8,
+    )
+    quantizer = VPTQ(module=conv1d, qcfg=qcfg)
+    activations = torch.randn(2, 7, 32)
+    quantizer.add_batch(activations)
+    result, _duration, _loss = quantizer.quantize()
+
+    module = build_module(qcfg, 32, 16, bias=True)
+    module.pack(linear=conv1d, vptq_result=result)
+
+    dequantized = module.dequantize()
+    assert dequantized.shape == (16, 32)
+    assert torch.equal(dequantized, result.quantized_weight)
+    actual = module(activations)
+    expected = conv1d(activations)
+    relative_error = (actual - expected).detach().norm() / expected.detach().norm()
+    assert float(relative_error) < 0.5
+
+
+def test_vptq_rejects_malformed_structural_conv1d():
+    import torch.nn as nn
+
+    class Conv1D(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.nf = 7
+            self.weight = nn.Parameter(torch.randn(16, 8))
+
+    qcfg = VPTQConfig(vector_lens=[-1, 4], num_centroids=[-1, 16], kmeans_iters=2)
+    with pytest.raises(ValueError, match="nn.Linear.*transformers.Conv1D"):
+        VPTQ(module=Conv1D(), qcfg=qcfg)
+
+
 def test_vptq_linear_applies_lora_adapter():
     """A loaded LoRA adapter must be added to the dequantized linear output."""
 
@@ -3495,7 +3565,7 @@ def test_tiny_qwen3_vptq_quantization_smoke(tmp_path: Path):
         num_res_centroids=[-1, 8],
         vector_lens=[-1, 8],
         kmeans_iters=8,
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
     )
     model = GPTQModel.load(str(native_dir), quant=qcfg, backend=BACKEND.VPTQ_TORCH)
     model.quantize(CalibrationConfig(dataset=calibration, batch_size=1, min_length=1), backend=BACKEND.VPTQ_TORCH)
@@ -3525,7 +3595,7 @@ def test_tiny_qwen3_vptq_quantization_smoke(tmp_path: Path):
     inputs = tokenizer(prompt, return_tensors="pt")
     model.save(quantized_dir)
 
-    reloaded = GPTQModel.load(str(quantized_dir), device="cpu", dtype=torch.bfloat16)
+    reloaded = GPTQModel.load(str(quantized_dir), placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.bfloat16))
     assert reloaded.quantize_config.method == METHOD.VPTQ
     assert reloaded.quantize_config.format == FORMAT.VPTQ
     assert reloaded.quantize_config.bits == qcfg.bits
@@ -3580,7 +3650,7 @@ def test_tiny_gpt2_vptq_conv1d_quantize_save_reload(tmp_path: Path):
         num_res_centroids=[-1, 8],
         vector_lens=[-1, 8],
         kmeans_iters=8,
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
     )
     model = GPTQModel.load(str(native_dir), quant=qcfg, backend=BACKEND.VPTQ_TORCH)
     model.quantize(CalibrationConfig(dataset=calibration, batch_size=1, min_length=1), backend=BACKEND.VPTQ_TORCH)
@@ -3609,7 +3679,7 @@ def test_tiny_gpt2_vptq_conv1d_quantize_save_reload(tmp_path: Path):
     model.save(quantized_dir)
 
     for load_dtype in (torch.float16, torch.bfloat16):
-        reloaded = GPTQModel.load(str(quantized_dir), device="cpu", dtype=load_dtype)
+        reloaded = GPTQModel.load(str(quantized_dir), placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=load_dtype))
         restored_bias = dict(reloaded.named_modules())[wide_bias_name].bias
         assert restored_bias.dtype is torch.float32
         assert restored_bias[0].item() == -65537.0
@@ -3647,7 +3717,7 @@ def test_tiny_qwen3_vptq_grouped_checkpoint_roundtrip(tmp_path: Path):
         vector_lens=[-1, 8],
         group_size=12,
         kmeans_iters=8,
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
     )
     model = GPTQModel.load(str(native_dir), quant=qcfg, backend=BACKEND.VPTQ_TORCH)
     model.quantize(CalibrationConfig(dataset=calibration, batch_size=1, min_length=1), backend=BACKEND.VPTQ_TORCH)
@@ -3662,7 +3732,7 @@ def test_tiny_qwen3_vptq_grouped_checkpoint_roundtrip(tmp_path: Path):
         assert module.dequantize().shape == (module.out_features, module.in_features)
 
     model.save(quantized_dir)
-    reloaded = GPTQModel.load(str(quantized_dir), device="cpu", dtype=torch.bfloat16)
+    reloaded = GPTQModel.load(str(quantized_dir), placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.bfloat16))
     assert reloaded.quantize_config.group_size == 12
 
     reloaded_modules = dict(reloaded.named_modules())
@@ -3699,13 +3769,13 @@ def test_tiny_qwen3_vptq_cuda_smoke(tmp_path: Path):
         num_res_centroids=[-1, 8],
         vector_lens=[-1, 8],
         kmeans_iters=8,
-        device="cuda:0",
+        placement=PlacementConfig(device="cuda:0"),
     )
     model = GPTQModel.load(
         str(native_dir),
         quant=qcfg,
         backend=BACKEND.VPTQ_TORCH,
-        dtype=torch.bfloat16,
+        dtypes=DtypeConfig(compute=torch.bfloat16),
     )
     model.quantize(CalibrationConfig(dataset=calibration, batch_size=1, min_length=1), backend=BACKEND.VPTQ_TORCH)
 
@@ -3771,7 +3841,7 @@ def test_tiny_qwen3_vptq_cuda_auto_reload_uses_the_native_kernel(tmp_path: Path)
 
     importer.clear_validation_cache()
     try:
-        auto_model = GPTQModel.load(str(quantized_dir), backend=BACKEND.AUTO, dtype=torch.float16, device="cuda:0")
+        auto_model = GPTQModel.load(str(quantized_dir), backend=BACKEND.AUTO, dtypes=DtypeConfig(compute=torch.float16), placement=PlacementConfig(device="cuda:0"))
         auto_modules = [
             (name, module) for name, module in auto_model.named_modules() if isinstance(module, VPTQLinear)
         ]
@@ -3786,7 +3856,7 @@ def test_tiny_qwen3_vptq_cuda_auto_reload_uses_the_native_kernel(tmp_path: Path)
         torch.cuda.empty_cache()
 
         reference = GPTQModel.load(
-            str(quantized_dir), backend=BACKEND.VPTQ_TORCH, dtype=torch.float16, device="cuda:0"
+            str(quantized_dir), backend=BACKEND.VPTQ_TORCH, dtypes=DtypeConfig(compute=torch.float16), placement=PlacementConfig(device="cuda:0")
         )
         with torch.no_grad():
             reference_tokens = reference.model.generate(**inputs, max_new_tokens=4, do_sample=False)

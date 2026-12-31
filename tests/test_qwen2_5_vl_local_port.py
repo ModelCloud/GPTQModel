@@ -13,7 +13,7 @@ from transformers import Qwen2_5_VLForConditionalGeneration as OracleComposite
 from transformers import Qwen2_5_VLTextConfig as OracleTextConfig
 from transformers.models.qwen2_5_vl.modeling_qwen2_5_vl import Qwen2_5_VLTextModel as OracleTextModel
 
-from gptqmodel import CalibrationConfig
+from gptqmodel import CalibrationConfig, OffloadConfig
 from gptqmodel.models.definitions.qwen2_5_vl import Qwen2_5_VLQModel, Qwen2_5_VLTextQModel
 from gptqmodel.models.ports.native.qwen2_5_vl.configuration_qwen2_5_vl import Qwen2_5_VLConfig, Qwen2_5_VLTextConfig
 from gptqmodel.models.ports.native.qwen2_5_vl.modeling_qwen2_5_vl import (
@@ -237,7 +237,7 @@ def test_text_safetensors_two_cycles_assignment_and_failure_repair(tmp_path, dty
     (None, None, False), ("1", True, False), ("0", False, True), ("1", None, True),
 ])
 def test_public_hostile_auto_map_ignores_remote_code(tmp_path, monkeypatch, bypass, trust, text_only):
-    from gptqmodel import EagerAttn, GPTQModel, RemoteCodeConfig
+    from gptqmodel import DtypeConfig, EagerAttn, GPTQModel, PlacementConfig, RemoteCodeConfig
     from gptqmodel.utils import BACKEND
 
     if bypass is None:
@@ -283,8 +283,8 @@ def test_public_hostile_auto_map_ignores_remote_code(tmp_path, monkeypatch, bypa
     loaded = GPTQModel.load(
         str(tmp_path),
         backend=BACKEND.TORCH,
-        device="cpu",
-        dtype=torch.float32,
+        placement=PlacementConfig(device="cpu"),
+        dtypes=DtypeConfig(compute=torch.float32),
         remote=RemoteCodeConfig(model=trust, tokenizer=trust),
         attn=EagerAttn(),
     )
@@ -371,7 +371,7 @@ def test_composite_lm_head_dynamic_rule_matches_vllm_prefix(tmp_path, monkeypatc
 
     import pcre
 
-    from gptqmodel import BACKEND, EagerAttn, GPTQModel, QuantizeConfig
+    from gptqmodel import BACKEND, DtypeConfig, EagerAttn, GPTQModel, PlacementConfig, QuantizeConfig
     from gptqmodel.nn_modules.qlinear import BaseQuantLinear
 
     # Pretokenized CPU calibration: this regression is about the saved
@@ -389,12 +389,12 @@ def test_composite_lm_head_dynamic_rule_matches_vllm_prefix(tmp_path, monkeypatc
     Qwen2_5_VLQModel.loader.build(config, attn_implementation="eager").save(source)
     save_tokenizer(source)
 
-    qcfg = QuantizeConfig(bits=4, group_size=32, desc_act=False, lm_head=True, device="cpu")
+    qcfg = QuantizeConfig(bits=4, group_size=32, desc_act=False, lm_head=True, placement=PlacementConfig(device="cpu"))
     wrapped = GPTQModel.load(
         str(source),
         quant=qcfg,
         backend=BACKEND.TORCH,
-        dtype=torch.float32,
+        dtypes=DtypeConfig(compute=torch.float32),
         attn=EagerAttn(),
     )
     inputs = {
@@ -432,8 +432,8 @@ def test_composite_lm_head_dynamic_rule_matches_vllm_prefix(tmp_path, monkeypatc
     reloaded = GPTQModel.load(
         str(output),
         backend=BACKEND.TORCH,
-        device="cpu",
-        dtype=torch.float16,
+        placement=PlacementConfig(device="cpu"),
+        dtypes=DtypeConfig(compute=torch.float16),
         attn=EagerAttn(),
     )
     assert isinstance(reloaded.model.lm_head, BaseQuantLinear)
@@ -441,7 +441,7 @@ def test_composite_lm_head_dynamic_rule_matches_vllm_prefix(tmp_path, monkeypatc
 
 
 def test_public_headless_dense_two_save_cycles_and_generation_rejection(tmp_path):
-    from gptqmodel import BACKEND, EagerAttn, GPTQModel
+    from gptqmodel import BACKEND, DtypeConfig, EagerAttn, GPTQModel, PlacementConfig
 
     model = make_text_model()
     source = tmp_path / "source"
@@ -452,7 +452,7 @@ def test_public_headless_dense_two_save_cycles_and_generation_rejection(tmp_path
         expected = model(ids).last_hidden_state
     state = {key: value.clone() for key, value in model.state_dict().items()}
     loaded = GPTQModel.load(
-        str(source), backend=BACKEND.TORCH, device="cpu", dtype=torch.float32, attn=EagerAttn()
+        str(source), backend=BACKEND.TORCH, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float32), attn=EagerAttn()
     )
     for index in range(2):
         destination = tmp_path / str(index)
@@ -464,8 +464,8 @@ def test_public_headless_dense_two_save_cycles_and_generation_rejection(tmp_path
         loaded = GPTQModel.load(
             str(destination),
             backend=BACKEND.TORCH,
-            device="cpu",
-            dtype=torch.float32,
+            placement=PlacementConfig(device="cpu"),
+            dtypes=DtypeConfig(compute=torch.float32),
             attn=EagerAttn(),
         )
         assert type(loaded.model) is Qwen2_5_VLTextModel
@@ -478,7 +478,7 @@ def test_public_headless_dense_two_save_cycles_and_generation_rejection(tmp_path
 
 @pytest.mark.parametrize("offload,kv_heads", [(False, 1), (True, 4)])
 def test_public_awq_packs_all_linears_and_reloads_twice(tmp_path, offload, kv_heads):
-    from gptqmodel import BACKEND, EagerAttn, GPTQModel
+    from gptqmodel import BACKEND, DtypeConfig, EagerAttn, GPTQModel, PlacementConfig
     from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
     from gptqmodel.quantization import AWQConfig
 
@@ -486,14 +486,13 @@ def test_public_awq_packs_all_linears_and_reloads_twice(tmp_path, offload, kv_he
     make_text_model(kv_heads).save(source)
     save_tokenizer(source)
     qcfg = AWQConfig(
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
         group_size=16,
         fallback=None,
-        offload_to_disk=offload,
-        offload_to_disk_path=str(tmp_path / "offload"),
+        offload=OffloadConfig(enabled=offload, path=str(tmp_path / 'offload')),
     )
     wrapped = GPTQModel.load(
-        str(source), quant=qcfg, backend=BACKEND.TORCH, dtype=torch.float16, attn=EagerAttn()
+        str(source), quant=qcfg, backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16), attn=EagerAttn()
     )
     calibration = [
         {"input_ids": torch.tensor([[1, 4, 5, 6, 7, 4, 6, 5]]), "attention_mask": torch.ones(1, 8, dtype=torch.long)},
@@ -546,8 +545,8 @@ def test_public_awq_packs_all_linears_and_reloads_twice(tmp_path, offload, kv_he
         wrapped = GPTQModel.load(
             str(destination),
             backend=BACKEND.TORCH,
-            device="cpu",
-            dtype=torch.float16,
+            placement=PlacementConfig(device="cpu"),
+            dtypes=DtypeConfig(compute=torch.float16),
             attn=EagerAttn(),
         )
         assert wrapped.model.state_dict().keys() == state.keys()
@@ -572,7 +571,7 @@ def test_awq_export_publishes_definition_dense_vision_tower(tmp_path):
     from safetensors import safe_open
     from transformers.quantizers.quantizers_utils import should_convert_module
 
-    from gptqmodel import BACKEND, EagerAttn, GPTQModel
+    from gptqmodel import BACKEND, DtypeConfig, EagerAttn, GPTQModel, PlacementConfig
     from gptqmodel.quantization import AWQConfig
 
     source = tmp_path / "source"
@@ -581,9 +580,9 @@ def test_awq_export_publishes_definition_dense_vision_tower(tmp_path):
     save_processor(source)
     wrapped = GPTQModel.load(
         str(source),
-        quant=AWQConfig(device="cpu", group_size=16, fallback=None),
+        quant=AWQConfig(placement=PlacementConfig(device="cpu"), group_size=16, fallback=None),
         backend=BACKEND.TORCH,
-        dtype=torch.float16,
+        dtypes=DtypeConfig(compute=torch.float16),
         attn=EagerAttn(),
     )
     calibration = [
@@ -633,7 +632,7 @@ def test_awq_export_publishes_definition_dense_vision_tower(tmp_path):
     # Reload and re-save through the writer's loaded-checkpoint branch: the
     # exclusion must survive a round trip and keep the tower dense.
     reloaded = GPTQModel.load(
-        str(destination), backend=BACKEND.TORCH, device="cpu", dtype=torch.float16, attn=EagerAttn()
+        str(destination), backend=BACKEND.TORCH, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float16), attn=EagerAttn()
     )
     assert type(reloaded.model.model.visual.blocks[0].mlp.gate) is torch.nn.Linear
     assert type(reloaded.model.model.language_model.layers[0].mlp.gate) is not torch.nn.Linear

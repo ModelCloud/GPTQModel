@@ -11,6 +11,7 @@ import torch
 from eager_ssm_kernels import eager_torch_ssm_kernels
 from torch import nn
 
+from gptqmodel import OffloadConfig
 from gptqmodel.looper.awq_processor import AWQProcessor, _AWQScaleGroupError
 from gptqmodel.looper.loop_processor import CalibrationConfig
 from gptqmodel.models.definitions.minicpmv_4_6 import MiniCPMV4_6QModel
@@ -22,6 +23,7 @@ from gptqmodel.models.ports.native.qwen3_5.configuration_qwen3_5 import Qwen3_5T
 from gptqmodel.quantization.awq.quantize.scale import apply_scale
 from gptqmodel.quantization.awq.utils.module import get_op_name
 from gptqmodel.quantization.config import AWQConfig
+from gptqmodel.utils.load_policy import PlacementConfig
 
 
 @pytest.fixture(autouse=True)
@@ -116,7 +118,7 @@ def _input_group(case):
 def _processor(case, chunked=True, fallback=None):
     proc = AWQProcessor(
         tokenizer=None,
-        qcfg=AWQConfig(device="cpu", group_size=8, sym=True, fallback=fallback,
+        qcfg=AWQConfig(placement=PlacementConfig(device="cpu"), group_size=8, sym=True, fallback=fallback,
                        scale_search_chunked_activations=chunked),
         calibration=CalibrationConfig(), gptq_model=case.wrapper, model=case.model,
         calculate_w_wq_diff=False,
@@ -481,7 +483,7 @@ def test_public_tiny_awq_quantizes_packs_and_roundtrips_all_linears(tmp_path, he
     from tokenizers import Tokenizer
     from tokenizers.models import WordLevel
 
-    from gptqmodel import BACKEND, GPTQModel
+    from gptqmodel import BACKEND, DtypeConfig, GPTQModel, PlacementConfig
     from gptqmodel.models.ports.native.minicpmv4_6.image_processing_minicpmv4_6 import MiniCPMV4_6ImageProcessor
     from gptqmodel.models.ports.native.minicpmv4_6.processing_minicpmv4_6 import MiniCPMV4_6Processor
     from gptqmodel.models.ports.native.minicpmv4_6.video_processing_minicpmv4_6 import MiniCPMV4_6VideoProcessor
@@ -502,8 +504,8 @@ def test_public_tiny_awq_quantizes_packs_and_roundtrips_all_linears(tmp_path, he
                                        })
     MiniCPMV4_6Processor(image_processor=MiniCPMV4_6ImageProcessor(),
                         video_processor=MiniCPMV4_6VideoProcessor(), tokenizer=tokenizer).save(tmp_path)
-    qcfg = AWQConfig(device="cpu", group_size=16, fallback=None, offload_to_disk=False)
-    loaded = GPTQModel.load(str(tmp_path), quant=qcfg, backend=BACKEND.TORCH, dtype=dtype)
+    qcfg = AWQConfig(placement=PlacementConfig(device="cpu"), group_size=16, fallback=None, offload=OffloadConfig(enabled=False))
+    loaded = GPTQModel.load(str(tmp_path), quant=qcfg, backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=dtype))
     plan = loaded.module_plan()
     for name in ("linear_attn.in_proj_b", "linear_attn.in_proj_a"):
         assert not plan.find(name).quantize
@@ -531,7 +533,7 @@ def test_public_tiny_awq_quantizes_packs_and_roundtrips_all_linears(tmp_path, he
         path = tmp_path / f"quantized-{cycle}"
         loaded.save(path)
         assert list(path.glob("*.safetensors")) and not list(path.glob("*.bin"))
-        loaded = GPTQModel.load(str(path), backend=BACKEND.TORCH, device="cpu", dtype=dtype)
+        loaded = GPTQModel.load(str(path), backend=BACKEND.TORCH, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=dtype))
         _pristine(loaded.model, state)
         with torch.inference_mode():
             actual = loaded.model(ids, use_cache=False).logits

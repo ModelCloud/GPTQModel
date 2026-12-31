@@ -22,6 +22,8 @@ from pathlib import Path
 
 import torch
 
+from gptqmodel import OffloadConfig
+
 
 def parse_args():
     parser = argparse.ArgumentParser(description=__doc__,
@@ -91,7 +93,7 @@ def main():
     payload = json.loads(Path(args.assignment).read_text())
     print(f"target={payload['target_bits']} widths={payload['width_counts']}", flush=True)
 
-    from gptqmodel import GPTQModel, SDPAttn
+    from gptqmodel import DtypeConfig, GPTQModel, PlacementConfig, SDPAttn
     from gptqmodel.looper.gsq_training_model import (
         finalize_llama_gsq_wrapper,
     )
@@ -103,9 +105,9 @@ def main():
     base = min(payload.get('projection_bits', payload.get('layer_bits', {})).values())
     group_size = payload.get('group_size', 128)
     config = GPTQConfig(bits=base, group_size=group_size, sym=True, desc_act=False,
-                        act_group_aware=False, format=FORMAT.GPTQ_V2, device=device,
-                        offload_to_disk=False)
-    wrapper = GPTQModel.load(args.model, quant=config, dtype=torch.bfloat16,
+                        act_group_aware=False, format=FORMAT.GPTQ_V2, placement=PlacementConfig(device=device),
+                        offload=OffloadConfig(enabled=False))
+    wrapper = GPTQModel.load(args.model, quant=config, dtypes=DtypeConfig.from_compute(torch.bfloat16),
                              attn=SDPAttn())
     model = wrapper.model.to(device)
 
@@ -134,7 +136,7 @@ def main():
     print(f'saved {out}', flush=True)
 
     # Pin placement explicitly while verifying that dynamic widths reload.
-    reloaded = GPTQModel.load(str(out), backend=None, device=device, dtype=torch.float16,
+    reloaded = GPTQModel.load(str(out), backend=None, placement=PlacementConfig(device=device), dtypes=DtypeConfig.from_compute(torch.float16),
                               attn=SDPAttn())
     reloaded.model.to(device).eval()
     mismatched = []

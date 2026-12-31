@@ -17,3 +17,8 @@ class Owlv2ForObjectDetection(OwlViTForObjectDetection):
     @staticmethod
     def _make_objectness_head(width):
         return OwlViTBoxHead(width, output_dim=1)
+
+    def _query_patch(self, boxes, embeddings, features):
+        # OWLv2 chooses one exemplar per image using the learned objectness head.
+        best = self.objectness_head(features.detach()).argmax(dim=1)
+        return embeddings.gather(1, best.unsqueeze(-1).expand(-1, 1, embeddings.size(-1)))

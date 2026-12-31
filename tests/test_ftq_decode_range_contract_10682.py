@@ -11,6 +11,7 @@ import torch
 from datashoal import SafeTensors
 from torch import nn
 
+from gptqmodel.kernel_capabilities import KERNEL_FEATURE
 from gptqmodel.nn_modules.qlinear import ftq as ftq_mod
 from gptqmodel.nn_modules.qlinear.ftq import FTQLinear, FTQModelLinear
 from gptqmodel.utils.model import _post_init_offloaded
@@ -247,7 +248,7 @@ def test_ftq_model_pack_meta_and_offloaded_post_init(monkeypatch):
             return output
 
     meta_target._hf_hook = _StubHook()
-    monkeypatch.setattr(FTQModelLinear, "SUPPORTS_CPU_OFFLOAD", True, raising=False)
+    monkeypatch.setattr(FTQModelLinear, "SUPPORTS", FTQModelLinear.SUPPORTS | {KERNEL_FEATURE.CPU_OFFLOAD})
     with pytest.raises(ValueError, match=match):
         _post_init_offloaded(meta_target)
     assert events == ["pre_forward", "post_forward"]

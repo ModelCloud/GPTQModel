@@ -31,6 +31,7 @@ from gptqmodel.looper.awq_processor import (
 )
 from gptqmodel.quantization import FORMAT, METHOD
 from gptqmodel.quantization.config import ExpertsRoutingBypass, MoEConfig
+from gptqmodel.utils.load_policy import PlacementConfig
 from tests.test_tiny_moe_quant_smoke import (
     _build_calibration_dataset,
     _build_tiny_qwen3_moe_fixture,
@@ -197,7 +198,7 @@ def test_awq_bypass_replay_scales_every_expert(tmp_path: Path, monkeypatch, capl
         bits=4,
         group_size=32,
         desc_act=False,
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
         method=METHOD.AWQ,
         format=FORMAT.GEMM,
         moe=MoEConfig(routing=ExpertsRoutingBypass()),

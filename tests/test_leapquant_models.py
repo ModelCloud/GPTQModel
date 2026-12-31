@@ -7,6 +7,7 @@ import torch
 from eager_ssm_kernels import eager_torch_ssm_kernels
 from torch import nn
 
+from gptqmodel import KVCacheConfig
 from gptqmodel.models.base import BaseQModel
 from gptqmodel.models.ports.kimi_k3.configuration_kimi_k3 import KimiLinearConfig
 from gptqmodel.models.ports.kimi_k3.modeling_kimi_linear import KimiLinearForCausalLM
@@ -268,7 +269,7 @@ def test_generate_uses_packed_recurrent_state(device, family, dtype):
     config = LeapQuantConfig(bits=8, window=4, rank=2)
     with eager_torch_ssm_kernels():
         dense = wrapper.generate(ids, **kwargs)
-        wrapper.enable_state_quant(config)
+        wrapper.configure_kv(KVCacheConfig(state=config))
         packed = wrapper.generate(ids, **kwargs)
 
     assert dense.cache.layers[0].recurrent_states[0] is not None
@@ -296,7 +297,7 @@ def test_padded_decode_fails_before_cache_updates(device, family):
     wrapper = BaseQModel.__new__(BaseQModel)
     nn.Module.__init__(wrapper)
     wrapper.model = model
-    wrapper.enable_state_quant(LeapQuantConfig(window=4, rank=2))
+    wrapper.configure_kv(KVCacheConfig(state=LeapQuantConfig(window=4, rank=2)))
     ids = torch.tensor([[1, 5, 7, 9]], device=device)
 
     with eager_torch_ssm_kernels(), torch.no_grad():
@@ -736,7 +737,7 @@ def test_quantized_glm_rejects_padded_mask_and_cu_seqlens():
         module(hidden, cache=cache, cu_seqlens=torch.tensor([0, 4]))
 
 
-def test_enable_state_quant_wrapper_validation():
+def test_configure_recurrent_state_wrapper_validation():
     class Stub:
         def __init__(self):
             self.model = nn.Module()
@@ -744,22 +745,27 @@ def test_enable_state_quant_wrapper_validation():
 
     stub = Stub()
     config = LeapQuantConfig()
-    BaseQModel.enable_state_quant(stub, config)
-    assert stub.state_quant is config
+    BaseQModel.configure_kv(stub, KVCacheConfig(state=config))
+    assert stub.kv_config.state is config
     assert stub.model._gptqmodel_state_quant is config
     with pytest.raises(TypeError):
-        BaseQModel.enable_state_quant(stub, "8bit")
+        KVCacheConfig(state="8bit")
+    with pytest.raises(ValueError, match="before generation"):
+        from gptqmodel.utils.kv_policy import resolve_kv
+        resolve_kv(stub, KVCacheConfig())
+    BaseQModel.configure_kv(stub, None)
+    assert stub.model._gptqmodel_state_quant is None
     empty = Stub()
     empty.model = nn.Module()
     with pytest.raises(ValueError, match="no LeapQuant-capable"):
-        BaseQModel.enable_state_quant(empty, config)
+        BaseQModel.configure_kv(empty, KVCacheConfig(state=config))
     stub._runtime_generate = object()
     with pytest.raises(ValueError, match="no LeapQuant-capable"):
-        BaseQModel.enable_state_quant(stub, config)
+        BaseQModel.configure_kv(stub, KVCacheConfig(state=config))
 
 
 @pytest.mark.parametrize("family", ["kimi", "qwen", "qwen3_5_moe", "qwen3_next", "glm"])
-def test_enable_state_quant_requires_a_recurrent_layer(family):
+def test_configure_recurrent_state_requires_a_recurrent_layer(family):
     if family == "kimi":
         config = _kimi_config()
         config.linear_attn_config = None
@@ -785,7 +791,7 @@ def test_enable_state_quant_requires_a_recurrent_layer(family):
     nn.Module.__init__(wrapper)
     wrapper.model = model
     with pytest.raises(ValueError, match="no LeapQuant-capable"):
-        wrapper.enable_state_quant(LeapQuantConfig())
+        wrapper.configure_kv(KVCacheConfig(state=LeapQuantConfig()))
 
 
 def test_kimi_rejects_padded_mask():

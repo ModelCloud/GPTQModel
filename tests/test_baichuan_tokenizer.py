@@ -12,7 +12,7 @@ import torch
 from huggingface_hub import hf_hub_download
 from transformers import AddedToken, AutoConfig, AutoTokenizer
 
-from gptqmodel import CalibrationConfig, GPTQModel, RemoteCodeConfig
+from gptqmodel import CalibrationConfig, DtypeConfig, GPTQModel, OffloadConfig, PlacementConfig, RemoteCodeConfig
 from gptqmodel.models.definitions.baichuan import BaiChuanQModel
 from gptqmodel.models.ports.baichuan.configuration_baichuan import BaichuanConfig
 from gptqmodel.models.ports.baichuan.modeling_baichuan import BaichuanForCausalLM
@@ -52,7 +52,7 @@ def test_public_load_real_tokenizer(real_assets, tmp_path):
     assets, case = real_assets
     shutil.copytree(assets, tmp_path, dirs_exist_ok=True)
     reference = _tiny_checkpoint(tmp_path, case)
-    loaded = GPTQModel.load(str(tmp_path), device='cpu', dtype=torch.float32, remote=RemoteCodeConfig(model=False, tokenizer=False))
+    loaded = GPTQModel.load(str(tmp_path), placement=PlacementConfig(device='cpu'), dtypes=DtypeConfig(compute=torch.float32), remote=RemoteCodeConfig(model=False, tokenizer=False))
     sample = case['samples'][0]
     ids = loaded.tokenizer(sample['text'], return_tensors='pt').input_ids
     assert ids.tolist() == [sample['ids']]
@@ -138,7 +138,7 @@ def test_public_real_hostile_trust_combinations(real_assets, tmp_path, monkeypat
     else:
         monkeypatch.delenv(BYPASS_ENV, raising=False)
     _forbid_discovery(monkeypatch)
-    loaded = GPTQModel.load(str(tmp_path), device='cpu', dtype=torch.float32,
+    loaded = GPTQModel.load(str(tmp_path), placement=PlacementConfig(device='cpu'), dtypes=DtypeConfig(compute=torch.float32),
                             remote=RemoteCodeConfig(model=trust is True, tokenizer=trust is True, revision='untrusted'))
     assert isinstance(loaded.tokenizer.tokenizer, BaichuanTokenizer)
     sample = case['samples'][0]
@@ -265,10 +265,10 @@ def test_broken_real_asset_public_repair_retry(real_assets, tmp_path, monkeypatc
     else:
         target.write_bytes(b'invalid asset {')
     with pytest.raises((ValueError, OSError, RuntimeError, TypeError)):
-        GPTQModel.load(str(tmp_path), device='cpu', dtype=torch.float32, remote=RemoteCodeConfig(model=True, tokenizer=True))
+        GPTQModel.load(str(tmp_path), placement=PlacementConfig(device='cpu'), dtypes=DtypeConfig(compute=torch.float32), remote=RemoteCodeConfig(model=True, tokenizer=True))
     assert not marker.exists()
     target.write_bytes(original)
-    loaded = GPTQModel.load(str(tmp_path), device='cpu', dtype=torch.float32, remote=RemoteCodeConfig(model=True, tokenizer=True))
+    loaded = GPTQModel.load(str(tmp_path), placement=PlacementConfig(device='cpu'), dtypes=DtypeConfig(compute=torch.float32), remote=RemoteCodeConfig(model=True, tokenizer=True))
     sample = case['samples'][0]
     assert loaded.tokenizer(sample['text']).input_ids == sample['ids']
     assert loaded.tokenizer.decode(sample['ids']) == sample['decoded']
@@ -283,7 +283,7 @@ def test_public_real_save_reload_resave(real_assets, tmp_path, monkeypatch):
     marker = _hostile(source)
     monkeypatch.setenv(BYPASS_ENV, '1')
     _forbid_discovery(monkeypatch)
-    model = GPTQModel.load(str(source), device='cpu', dtype=torch.float32, remote=RemoteCodeConfig(model=True, tokenizer=True))
+    model = GPTQModel.load(str(source), placement=PlacementConfig(device='cpu'), dtypes=DtypeConfig(compute=torch.float32), remote=RemoteCodeConfig(model=True, tokenizer=True))
     ids = torch.tensor([case['samples'][0]['ids']])
     with torch.inference_mode():
         expected = model.model(ids).logits
@@ -299,7 +299,7 @@ def test_public_real_save_reload_resave(real_assets, tmp_path, monkeypatch):
         assert not list(target.glob('*.bin'))
         assert not list(target.glob('*.py'))
         assert hashlib.sha256((target / 'tokenizer.model').read_bytes()).hexdigest() == case['assets']['tokenizer.model']
-        model = GPTQModel.load(str(target), device='cpu', dtype=torch.float32, remote=RemoteCodeConfig(model=True, tokenizer=True))
+        model = GPTQModel.load(str(target), placement=PlacementConfig(device='cpu'), dtypes=DtypeConfig(compute=torch.float32), remote=RemoteCodeConfig(model=True, tokenizer=True))
         for sample in case['samples']:
             assert model.tokenizer(sample['text']).input_ids == sample['ids']
             assert model.tokenizer.decode(sample['ids']) == sample['decoded']
@@ -321,8 +321,8 @@ def test_real_tokenizer_public_awq_pack_save_reload(real_assets, tmp_path, monke
     marker = _hostile(source)
     _forbid_discovery(monkeypatch)
     model = GPTQModel.load(
-        str(source), quant=AWQConfig(device='cpu', group_size=16, fallback=None, offload_to_disk=False),
-        backend=BACKEND.TORCH, dtype=torch.float16, remote=RemoteCodeConfig(model=False, tokenizer=False),
+        str(source), quant=AWQConfig(placement=PlacementConfig(device='cpu'), group_size=16, fallback=None, offload=OffloadConfig(enabled=False)),
+        backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16), remote=RemoteCodeConfig(model=False, tokenizer=False),
     )
     expected = {f'model.layers.0.{name}' for name in (
         'self_attn.fused_qkv', 'self_attn.out', 'mlp.gate', 'mlp.up', 'mlp.down',
@@ -359,7 +359,7 @@ def test_real_tokenizer_public_awq_pack_save_reload(real_assets, tmp_path, monke
         model.save(target)
         assert list(target.glob('*.safetensors')) and not list(target.glob('*.bin'))
         assert not list(target.glob('*.py'))
-        restored = GPTQModel.load(str(target), device='cpu', backend=BACKEND.TORCH, dtype=torch.float16)
+        restored = GPTQModel.load(str(target), placement=PlacementConfig(device='cpu'), backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16))
         assert hashlib.sha256((target / 'tokenizer.model').read_bytes()).hexdigest() == case['assets']['tokenizer.model']
         for sample in case['samples']:
             assert restored.tokenizer.encode(sample['text']) == sample['ids']

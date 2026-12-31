@@ -7,6 +7,7 @@ import pytest
 import torch
 from safetensors.torch import load_file, save_file
 
+from gptqmodel import OffloadConfig
 from gptqmodel.nn_modules.qlinear.torch import TorchLinear, TorchQuantEmbeddings
 from gptqmodel.quantization import FORMAT, QuantizeConfig
 from gptqmodel.utils.model import pack_module
@@ -49,7 +50,7 @@ def _pack_linear(
         format=FORMAT.GPTQ_V2,
         pack_impl=pack_impl,
         pack_dtype=pack_dtype,
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
     )
     pack_module(
         module=module,

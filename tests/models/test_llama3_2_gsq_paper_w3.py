@@ -28,7 +28,7 @@ from gsq_paper_data import (
     split_documents,
 )
 
-from gptqmodel import GPTQModel, SDPAttn
+from gptqmodel import DtypeConfig, GPTQModel, OffloadConfig, SDPAttn
 from gptqmodel.looper.gsq_training_model import (
     finalize_llama_gsq_wrapper,
     quantize_llama_gsq_model,
@@ -37,6 +37,7 @@ from gptqmodel.models._const import DEVICE
 from gptqmodel.nn_modules.qlinear.torch import TorchLinear
 from gptqmodel.quantization import FORMAT, GPTQConfig, GSQTrainingConfig
 from gptqmodel.utils.backend import BACKEND
+from gptqmodel.utils.load_policy import PlacementConfig
 from tests.eval import evaluate, get_eval_task_results
 
 
@@ -75,9 +76,9 @@ def test_llama3_2_1b_gsq_paper_budget_w3(staged):
         (2., .05), (100., 500.), .1, "cosine")
     config = GPTQConfig(bits=3, group_size=128, sym=True, desc_act=False,
                         act_group_aware=False, format=FORMAT.GPTQ_V2,
-                        device=DEVICE.CUDA, offload_to_disk=False,
+                        placement=PlacementConfig(device=DEVICE.CUDA), offload=OffloadConfig(enabled=False),
                         gsq_training=recipe)
-    wrapper = GPTQModel.load(str(source), quant=config, dtype=torch.bfloat16,
+    wrapper = GPTQModel.load(str(source), quant=config, dtypes=DtypeConfig(compute=torch.bfloat16),
                              attn=SDPAttn())
     wrapper.model.to("cuda:0")
     train, validation, gptq = nm_calibration_documents(wrapper.tokenizer)

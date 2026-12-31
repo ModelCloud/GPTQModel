@@ -3,12 +3,17 @@
 # SPDX-License-Identifier: Apache-2.0
 # Contact: qubitium@modelcloud.ai, x.com/qubitium
 
+from gptqmodel import capabilities as caps
+
 from ..base import BaseQModel
 from ..local import LocalModelLoader
 from ..moe_lifecycle import W1W3W2MoELifecycleHooks
 
 
 class MiniCPMGPTQ(BaseQModel):
+    TRAITS = frozenset({caps.TRAIT.CAUSAL})
+    SUPPORTS = caps.SDPA
+
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.minicpm.configuration_minicpm.MiniCPMConfig",
         model_class="gptqmodel.models.ports.minicpm.modeling_minicpm.MiniCPMForCausalLM",

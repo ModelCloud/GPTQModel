@@ -55,12 +55,13 @@ class SwinMaskBackbone(TypedModelBase):
     main_input_name = "pixel_values"
     input_modalities = ("image",)
     _supports_sdpa = True
+    encoder_class = SwinEncoder
     _normalize_checkpoint_state_dict = staticmethod(normalize_checkpoint_state)
 
     def __init__(self, config, width):
         super().__init__(config)
         c = config.backbone_config
-        self.encoder = SwinEncoder(c)
+        self.encoder = self.encoder_class(c)
         channels = [c.embed_dim << i for i in range(4)]
         self.hidden_states_norms = nn.ModuleList(nn.LayerNorm(w) for w in channels)
         self.queries_embedder = nn.Embedding(config.num_queries, width)
@@ -87,8 +88,17 @@ class SwinMaskBackbone(TypedModelBase):
         return features
 
 
+class MaskFormerSwinEncoder(SwinEncoder):
+    _supports_sdpa = False
+
+    def _stage_kwargs(self, config, index):
+        return {"divide_scaling": True, "model_dtype_softmax": True}
+
+
 class MaskFormerForInstanceSegmentation(SwinMaskBackbone):
     config_class = MaskFormerConfig
+    encoder_class = MaskFormerSwinEncoder
+    _supports_sdpa = False
 
     def __init__(self, config):
         super().__init__(config, config.decoder_config.hidden_size)

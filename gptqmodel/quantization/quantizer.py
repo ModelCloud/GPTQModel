@@ -261,7 +261,29 @@ def _tensor_version(tensor: torch.Tensor) -> int | None:
         return None
 
 
-def _mse_normalizer(scales: torch.Tensor) -> torch.Tensor:
+_MSE_NORMALIZER_MIN_SCRATCH_BYTES = 256 << 10
+_MSE_NORMALIZER_MAX_SCRATCH_BYTES = 8 << 20
+
+
+def _mse_normalizer_scratch_bytes(grid_budget: int) -> int:
+    """Bound normalizer scratch while keeping the search workspace usable.
+
+    The normalizer releases each chunk before the shrink-grid candidate
+    plane is allocated. A quarter of the search budget, clamped between
+    256 KiB and 8 MiB, amortizes reduction launches on wide grids.
+    """
+
+    return max(
+        _MSE_NORMALIZER_MIN_SCRATCH_BYTES,
+        min(_MSE_NORMALIZER_MAX_SCRATCH_BYTES, grid_budget // 4),
+    )
+
+
+def _mse_normalizer(
+    scales: torch.Tensor,
+    *,
+    max_scratch_bytes: int = _MSE_NORMALIZER_MIN_SCRATCH_BYTES,
+) -> torch.Tensor:
     """Return one power-of-two residual normalizer per row for the shrink grid.
 
     The grid scores ``sum_j |deq_j - x_j| ** norm``.  Raising a residual to a
@@ -292,14 +314,26 @@ def _mse_normalizer(scales: torch.Tensor) -> torch.Tensor:
     candidate always outranks it.
     """
 
-    positive = torch.isfinite(scales) & (scales > 0)
-    # ``amax`` over a masked copy keeps the reduction on the device; rows with
-    # no usable step fall back to a unit normalizer (all-zero groups, NaN/inf
-    # candidates).  Their objectives stay non-finite or exactly zero, which
-    # the caller's NaN handling already covers.
-    largest = torch.where(
-        positive, scales, torch.full_like(scales, float("inf"))
-    ).amax(dim=0)
+    rows = scales.shape[-1]
+    candidates = scales.shape[0]
+    if candidates == 0:
+        return scales.amax(dim=0)  # Preserve the empty reduction error.
+
+    # The mask and masked values coexist during where. Size both together,
+    # with at least one candidate for grids wider than the target.
+    bytes_per_candidate = rows * (scales.element_size() + 1)  # bool mask
+    chunk = max(1, min(candidates, max_scratch_bytes // max(1, bytes_per_candidate)))
+    largest = None
+    for start in range(0, candidates, chunk):
+        block = scales[start:start + chunk]
+        # NaN and nonpositive steps compare false. Positive infinity already
+        # has the sentinel value. Any sentinel gives the row a unit normalizer.
+        block_largest = torch.where(block > 0, block, float("inf")).amax(dim=0)
+        largest = (
+            block_largest
+            if largest is None
+            else torch.maximum(largest, block_largest)
+        )
     usable = torch.isfinite(largest) & (largest > 0)
     largest = torch.where(usable, largest, torch.ones_like(largest))
     # ``frexp`` splits a finite positive value into a mantissa in ``[0.5, 1)``
@@ -701,6 +735,7 @@ def _mse_shrink_grid(
     value_limit: float | torch.Tensor | None = None,
     grid_budget: int | None = None,
     column_weights: torch.Tensor | None = None,
+    iterative: bool = False,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Pick each channel's best ``(scale, zero)`` candidate by ``|deq(x)-x|^mse``.
 
@@ -745,7 +780,11 @@ def _mse_shrink_grid(
     # absolute magnitude to zero for a high ``mse`` or a rescaled row.  The
     # division is exact in every supported dtype, so a zero error stays zero
     # and equal candidates stay equal.
-    normalizer = _mse_normalizer(scales).unsqueeze(-1)
+    budget = MSEConfig.resolve_grid_budget_bytes(grid_budget, dev)
+    normalizer = _mse_normalizer(
+        scales,
+        max_scratch_bytes=_mse_normalizer_scratch_bytes(budget),
+    ).unsqueeze(-1)
     # The affine path needs only the ``q`` workspace; trits additionally
     # hold two f32 dequant masks while forming the output.
     elem_size = torch.empty((), dtype=work_dtype).element_size()
@@ -759,7 +798,6 @@ def _mse_shrink_grid(
     # per-candidate launch storm and feeds the wide memory bus; on CPU the same
     # footprint only evicts the L3-resident working set the sequential loop
     # enjoyed, so ``None`` resolves to a small CPU default.
-    budget = MSEConfig.resolve_budget_bytes(grid_budget, dev)
     chunk = max(
         1, min(n_candidates, budget // max(bytes_per_elem * rows * cols, 1))
     )
@@ -771,7 +809,25 @@ def _mse_shrink_grid(
     # order so the reduction walks memory identically: a 1-ULP different sum
     # would flip strict-``<`` ties and change candidate selection.
     col_major = 0 < x.stride(0) < x.stride(1)
-    if col_major:
+    scorer = None
+    if (
+        iterative and dev.type == "cuda" and torch.version.hip is None
+        and rows > 0 and cols == 128 and x.stride(1) == 1 and x.stride(0) >= cols
+        and mse == 2 and not groupwise and maxq_value in (7, 15)
+        and x.dtype == work_dtype == torch.float32
+        and (column_weights is None or (
+            column_weights.shape == (cols,) and column_weights.dtype == work_dtype
+        ))
+    ):
+        from .gptq_cuda import iterative_residuals_op
+
+        scorer = iterative_residuals_op()
+    if scorer is not None:
+        # Bound transient storage while keeping the eager sum and tie order.
+        chunk = min(chunk, max(1, (16 << 20) // (rows * cols * elem_size)))
+        if column_weights is not None:
+            column_weights = column_weights.contiguous()
+    elif col_major:
         q_phys = torch.empty((chunk, cols, rows), dtype=work_dtype, device=dev)
         q_buf = q_phys.transpose(1, 2)  # logical (n, rows, cols)
     else:
@@ -783,7 +839,7 @@ def _mse_shrink_grid(
         n = min(chunk, n_candidates - start)
         sc = scales[start:start + n]
         zc = zeros[start:start + n]
-        q = q_buf[:n]
+        q = q_buf[:n] if scorer is None else None
 
         if maxq_value < 0:
             # ``quantize`` bypasses the zero-scale guard for ``maxq < 0``;
@@ -798,27 +854,34 @@ def _mse_shrink_grid(
             else:
                 safe_scale, safe_zero = sc, zc
             s3, z3 = safe_scale.unsqueeze(-1), safe_zero.unsqueeze(-1)
-            torch.div(xr, s3, out=q)
-            q.round_()
             lo, hi = _finite_code_bounds(
                 safe_scale, safe_zero, maxq_value, groupwise, value_limit
             )
-            if groupwise:
-                lo = -maxq_value if lo is None else lo.unsqueeze(-1)
-                hi = maxq_value if hi is None else hi.unsqueeze(-1)
-                q.clamp_(lo, hi)
-                q.mul_(s3)
+            if scorer is not None:
+                q = scorer(
+                    x, safe_scale.contiguous(), safe_zero.contiguous(), normalizer.contiguous(),
+                    column_weights, lo, hi, maxq_value,
+                )
             else:
-                # Same op order as ``quantize``: +zero, clamp, -zero, *scale.
-                lo = 0 if lo is None else lo.unsqueeze(-1)
-                hi = maxq_value if hi is None else hi.unsqueeze(-1)
-                q.add_(z3).clamp_(lo, hi).sub_(z3).mul_(s3)
-        q.sub_(xr)
-        q.abs_()
-        q.div_(normalizer)
-        q.pow_(mse)
-        if column_weights is not None:
-            q.mul_(column_weights)
+                torch.div(xr, s3, out=q)
+                q.round_()
+                if groupwise:
+                    lo = -maxq_value if lo is None else lo.unsqueeze(-1)
+                    hi = maxq_value if hi is None else hi.unsqueeze(-1)
+                    q.clamp_(lo, hi)
+                    q.mul_(s3)
+                else:
+                    # Same op order as ``quantize``: +zero, clamp, -zero, *scale.
+                    lo = 0 if lo is None else lo.unsqueeze(-1)
+                    hi = maxq_value if hi is None else hi.unsqueeze(-1)
+                    q.add_(z3).clamp_(lo, hi).sub_(z3).mul_(s3)
+        if scorer is None:
+            q.sub_(xr)
+            q.abs_()
+            q.div_(normalizer)
+            q.pow_(mse)
+            if column_weights is not None:
+                q.mul_(column_weights)
         err = (
             q_phys[:n].sum(dim=1)
             if col_major
@@ -1396,6 +1459,7 @@ class Quantizer(nn.Module):
             value_limit=value_limit,
             grid_budget=mse_cfg.grid_budget if isinstance(mse_cfg, MSEConfig) else None,
             column_weights=column_weights,
+            iterative=getattr(self.qcfg, "iterative", None) is not None,
         )
 
     def quantize(self, x):

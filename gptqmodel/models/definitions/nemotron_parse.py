@@ -4,6 +4,8 @@
 
 from collections.abc import Mapping
 
+from gptqmodel import capabilities as caps
+
 from ...utils.model import MODALITY
 from ..base import BaseQModel
 from ..local import LocalModelLoader
@@ -30,6 +32,9 @@ def checkpoint_key_for_load(name):
 
 
 class NemotronParseQModel(BaseQModel):
+    TRAITS = frozenset({caps.TRAIT.VISION})
+    SUPPORTS = caps.SDPA
+
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.nemotron_parse.modeling.NemotronParseConfig",
         model_class="gptqmodel.models.ports.nemotron_parse.modeling.NemotronParseForConditionalGeneration",

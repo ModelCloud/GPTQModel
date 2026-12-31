@@ -14,6 +14,7 @@ import pytest
 import torch
 import torch.nn as nn
 
+from gptqmodel import OffloadConfig
 from gptqmodel.quantization import vqround as vqround_mod
 from gptqmodel.quantization.config import (
     FORMAT,
@@ -188,7 +189,7 @@ def test_vqround_config_roundtrip_keeps_method_and_export_split():
         rounding_gamma=-0.2,
         rounding_zeta=1.2,
         desc_act=True,
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
     )
     payload = cfg.to_dict()
     assert payload["method"] == "vqround"
@@ -202,7 +203,7 @@ def test_vqround_config_roundtrip_keeps_method_and_export_split():
     assert meta["rounding_gamma"] == pytest.approx(-0.2)
     assert meta["rounding_zeta"] == pytest.approx(1.2)
 
-    rebuilt = QuantizeConfig(**payload)
+    rebuilt = QuantizeConfig.from_quant_config(payload)
     assert isinstance(rebuilt, VQRoundConfig)
     assert rebuilt.method is METHOD.VQROUND
     assert rebuilt.vector_dim == 4
@@ -750,7 +751,7 @@ def test_vqround_solver_uses_configured_devices():
         vector_dim=4,
         codebook_size=16,
         kmeans_iters=4,
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
     )
     _, result = _run_vqround(weight, x, qcfg)
     quantized, scale, zero, g_idx, duration, avg_loss, damp, nsamples = result
@@ -774,7 +775,7 @@ def test_vqround_solver_cpu_and_cuda_agree():
         codebook_size=4,
         kmeans_iters=5,
         desc_act=True,
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
     )
     _, cpu_result = _run_vqround(weight, x, qcfg)
     _, gpu_result = _run_vqround(weight.cuda(), x.cuda(), qcfg)
@@ -801,7 +802,7 @@ def test_vqround_solver_output_satisfies_gptq_packing_contract():
         codebook_size=4,
         kmeans_iters=5,
         desc_act=True,
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
     )
     solver, result = _run_vqround(weight, x, qcfg)
     quantized, scale, zero, g_idx, duration, avg_loss, damp, nsamples = result
@@ -837,7 +838,7 @@ def test_vqround_grouped_columns_map_to_group_grids():
         vector_dim=2,
         codebook_size=4,
         kmeans_iters=4,
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
         mse=0.0,
     )
     _, result = _run_vqround(weight, x, qcfg)
@@ -886,7 +887,7 @@ def test_vqround_desc_act_restores_g_idx_and_columns(device, tied):
         vector_dim=2,
         codebook_size=4,
         kmeans_iters=4,
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
         mse=0.0,
     )
     _, result = _run_vqround(weight.to(device), x.to(device), qcfg)
@@ -909,7 +910,7 @@ def test_vqround_loss_matches_projection_on_observed_columns(desc_act):
     x = torch.tensor([[1.0, 0.0, 2.0, 1.0], [3.0, 0.0, 1.0, 0.0], [1.0, 0.0, 0.0, 2.0]])
     config = VQRoundConfig(
         bits=3, desc_act=desc_act, vector_dim=1, codebook_size=1, kmeans_iters=2,
-        rounding_gamma=-2.0, offload_to_disk=False,
+        rounding_gamma=-2.0, offload=OffloadConfig(enabled=False),
     )
     _, result = _run_vqround(weight, x, config)
     quantized, _, _, _, _, loss, _, samples = result
@@ -925,7 +926,7 @@ def test_vqround_nonfinite_residual_uses_rtn_fallback(monkeypatch):
     weight = torch.tensor([[-1.0, 0.7, 2.0, 0.3], [0.4, -0.5, 0.8, -1.2]])
     x = torch.eye(4)
     config = VQRoundConfig(
-        bits=3, vector_dim=2, codebook_size=2, kmeans_iters=2, offload_to_disk=False,
+        bits=3, vector_dim=2, codebook_size=2, kmeans_iters=2, offload=OffloadConfig(enabled=False),
     )
     _, healthy = _run_vqround(weight, x, config)
     assert math.isfinite(healthy[5])
@@ -959,7 +960,7 @@ def test_vqround_solver_matches_unpadded_tensor_parallel_columns():
         vector_dim=2,
         codebook_size=4,
         kmeans_iters=4,
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
         mse=0.0,
     )
     _, expected = _run_vqround(weight, x, qcfg)
@@ -989,7 +990,7 @@ def test_vqround_solver_ignores_ambient_autocast():
         vector_dim=2,
         codebook_size=4,
         kmeans_iters=4,
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
         mse=0.0,
     )
     _, expected = _run_vqround(weight, x, qcfg)
@@ -1022,7 +1023,7 @@ def test_vqround_oom_retry_preserves_dead_column_neutralization(monkeypatch, des
         codebook_size=4,
         kmeans_iters=4,
         damp_percent=0.1,
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
         mse=0.0,
     )
     _, expected = _run_vqround(weight, x, qcfg)
@@ -1063,7 +1064,7 @@ def test_vqround_solver_retries_only_allocation_failures(monkeypatch):
         codebook_size=4,
         kmeans_iters=2,
         damp_percent=0.1,
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
     )
     _, expected = _run_vqround(weight, x, qcfg)
     layer = _make_layer(weight.cuda())
@@ -1097,7 +1098,7 @@ def test_vqround_solver_rejects_non_vqround_config():
     from gptqmodel.quantization.config import GPTQConfig
 
     with pytest.raises(ValueError):
-        VQRound(layer, GPTQConfig(bits=4, group_size=-1, offload_to_disk=False))
+        VQRound(layer, GPTQConfig(bits=4, group_size=-1, offload=OffloadConfig(enabled=False)))
 
 
 def test_vqround_rtn_initialization_and_k_equal_to_vectors_hardening():
@@ -1116,7 +1117,7 @@ def test_vqround_rtn_initialization_and_k_equal_to_vectors_hardening():
         codebook_size=(rows * columns) // 4,
         kmeans_iters=3,
         initialization="rtn",
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
     )
     _, result = _run_vqround(weight, x, qcfg)
     quantized, scale, zero = result[0], result[1], result[2]

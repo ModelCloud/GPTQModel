@@ -16,6 +16,7 @@ import torch
 import torch.nn.functional as F
 from torch import nn
 
+from gptqmodel import OffloadConfig
 from gptqmodel.looper.named_module import NamedModule
 from gptqmodel.looper.native_processor import NATIVE_INPUTS_STATE_KEY
 from gptqmodel.quantization.config import FOEMConfig, GPTAQConfig, QuantizeConfig
@@ -83,7 +84,7 @@ def _task(kind, layer, native):
     else:
         kwargs = {"foem": FOEMConfig(alpha=0.25)}
     qcfg = QuantizeConfig(
-        bits=4, group_size=-1, act_group_aware=False, offload_to_disk=False, **kwargs
+        bits=4, group_size=-1, act_group_aware=False, offload=OffloadConfig(enabled=False), **kwargs
     )
     task = kind(wrapped, qcfg)
     task.quantizer.configure(perchannel=True)
@@ -151,7 +152,7 @@ def test_plain_gptq_uses_the_same_geometry(case):
     torch.manual_seed(0)
     task = GPTQ(
         NamedModule(layer, name="conv", full_name="model.layers.0.conv", layer_index=0),
-        QuantizeConfig(bits=4, group_size=-1, act_group_aware=False, offload_to_disk=False),
+        QuantizeConfig(bits=4, group_size=-1, act_group_aware=False, offload=OffloadConfig(enabled=False)),
     )
     task.quantizer.configure(perchannel=True)
     task.add_batch(x, None)

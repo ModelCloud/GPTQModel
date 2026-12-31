@@ -34,7 +34,7 @@ does not crash on.  Never assert P2P is effective from a single direction or
 from a global "some link works" verdict.
 
 Behavior is controlled by :class:`P2PConfig`, normally supplied as
-``BaseQuantizeConfig.p2p`` (or ``GPTQModel.load(..., p2p=...)`` for inference)
+``BaseQuantizeConfig.p2p`` (or ``GPTQModel.load(..., placement=PlacementConfig(p2p=...))`` for inference)
 and installed with :func:`configure_p2p`.  Results are cached per device tuple
 for the process.
 """
@@ -236,8 +236,8 @@ class P2PConfig:
     """Peer-to-peer policy for multi-GPU quantization and inference.
 
     Pass an instance as ``BaseQuantizeConfig(p2p=P2PConfig(...))``, or as
-    ``GPTQModel.load(..., p2p=P2PConfig(...))`` when loading an already
-    quantized model. A plain ``dict`` with the same keys is also accepted.
+    ``GPTQModel.load(..., placement=PlacementConfig(p2p=P2PConfig(...)))`` when loading an already
+    quantized model.
 
     ``mode``
         ``"auto"`` enables peer access when the runtime reports a peer link,

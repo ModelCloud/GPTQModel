@@ -7,7 +7,7 @@ import torch
 from tokenizers import Tokenizer, models, pre_tokenizers, trainers
 from transformers import LlamaConfig, LlamaForCausalLM, PreTrainedTokenizerFast
 
-from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
+from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, PlacementConfig
 from gptqmodel.quantization.config import QuantizeConfig
 from gptqmodel.utils.loading import get_config_dtype
 
@@ -94,7 +94,7 @@ def test_loaded_quantized_resave_preserves_bf16_non_quantized_bits(tmp_path):
         bits=4,
         group_size=32,
         desc_act=False,
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
     )
     model = GPTQModel.load(
         str(source_dir),
@@ -120,7 +120,7 @@ def test_loaded_quantized_resave_preserves_bf16_non_quantized_bits(tmp_path):
     loaded = GPTQModel.load(
         str(quantized_dir),
         backend=BACKEND.TORCH,
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
     )
     loaded.save(str(resaved_dir))
     del loaded
@@ -128,7 +128,7 @@ def test_loaded_quantized_resave_preserves_bf16_non_quantized_bits(tmp_path):
     resaved = GPTQModel.load(
         str(resaved_dir),
         backend=BACKEND.TORCH,
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
     )
     assert get_config_dtype(resaved.model.config) is torch.bfloat16
     assert resaved.model.model.norm.weight.dtype is torch.bfloat16

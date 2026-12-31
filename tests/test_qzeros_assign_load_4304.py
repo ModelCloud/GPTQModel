@@ -16,6 +16,7 @@ import pytest
 import torch
 
 from gptqmodel import BACKEND
+from gptqmodel.kernel_capabilities import KERNEL_FEATURE, KernelConstraints
 from gptqmodel.nn_modules.qlinear.torch import TorchLinear
 from gptqmodel.quantization import FORMAT
 from gptqmodel.utils.checkpoint_state import checkpoint_serialization
@@ -142,25 +143,10 @@ class _V1RuntimeTorchLinear(TorchLinear):
     # this class becomes a second selectable ``BACKEND.GPTQ_TORCH`` kernel and
     # every later ``from_quantized``/``quantize`` call in the process fails with
     # "Multiple kernels matched".
-    SUPPORTS_BACKEND_SELECTION = False
-    REQUIRES_FORMAT_V2 = False
-    SUPPORTS_BACKENDS = TorchLinear.SUPPORTS_BACKENDS
-    SUPPORTS_METHODS = TorchLinear.SUPPORTS_METHODS
-    SUPPORTS_FORMATS = TorchLinear.SUPPORTS_FORMATS
-    SUPPORTS_BITS = TorchLinear.SUPPORTS_BITS
-    SUPPORTS_GROUP_SIZE = TorchLinear.SUPPORTS_GROUP_SIZE
-    SUPPORTS_DESC_ACT = TorchLinear.SUPPORTS_DESC_ACT
-    SUPPORTS_SYM = TorchLinear.SUPPORTS_SYM
-    SUPPORTS_SHARDS = TorchLinear.SUPPORTS_SHARDS
-    SUPPORTS_TRAINING = TorchLinear.SUPPORTS_TRAINING
-    SUPPORTS_AUTO_PADDING = TorchLinear.SUPPORTS_AUTO_PADDING
-    SUPPORTS_IN_FEATURES_DIVISIBLE_BY = TorchLinear.SUPPORTS_IN_FEATURES_DIVISIBLE_BY
-    SUPPORTS_OUT_FEATURES_DIVISIBLE_BY = TorchLinear.SUPPORTS_OUT_FEATURES_DIVISIBLE_BY
-    SUPPORTS_DEVICES = TorchLinear.SUPPORTS_DEVICES
-    SUPPORTS_PLATFORM = TorchLinear.SUPPORTS_PLATFORM
-    SUPPORTS_PACK_DTYPES = TorchLinear.SUPPORTS_PACK_DTYPES
-    SUPPORTS_ADAPTERS = TorchLinear.SUPPORTS_ADAPTERS
-    SUPPORTS_DTYPES = TorchLinear.SUPPORTS_DTYPES
+    TRAITS = frozenset([])
+    SUPPORTS = frozenset([KERNEL_FEATURE.SHARDS, KERNEL_FEATURE.TRAINING, KERNEL_FEATURE.AUTO_PADDING])
+    from gptqmodel.nn_modules.qlinear._compile_support import COMPILE_LEVEL
+    CONSTRAINTS = KernelConstraints(backends=TorchLinear.CONSTRAINTS.backends, methods=TorchLinear.CONSTRAINTS.methods, formats=TorchLinear.CONSTRAINTS.formats, bits=TorchLinear.CONSTRAINTS.bits, group_sizes=TorchLinear.CONSTRAINTS.group_sizes, desc_act=TorchLinear.CONSTRAINTS.desc_act, sym=TorchLinear.CONSTRAINTS.sym, in_features_divisible_by=TorchLinear.CONSTRAINTS.in_features_divisible_by, out_features_divisible_by=TorchLinear.CONSTRAINTS.out_features_divisible_by, devices=TorchLinear.CONSTRAINTS.devices, platforms=TorchLinear.CONSTRAINTS.platforms, pack_dtypes=TorchLinear.CONSTRAINTS.pack_dtypes, adapters=TorchLinear.CONSTRAINTS.adapters, dtypes=TorchLinear.CONSTRAINTS.dtypes, compile_level=COMPILE_LEVEL.EAGER)
 
 
 def _packed_module(fmt):

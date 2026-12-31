@@ -8,7 +8,17 @@ from pathlib import Path
 import pytest
 import torch
 
-from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, DtypeConfig, EagerAttn, GPTQConfig, GPTQModel, HubConfig
+from gptqmodel import (
+    BACKEND,
+    AWQConfig,
+    CalibrationConfig,
+    DtypeConfig,
+    EagerAttn,
+    GPTQConfig,
+    GPTQModel,
+    HubConfig,
+    PlacementConfig,
+)
 from gptqmodel.models.definitions.clipseg import CLIPSegQModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.clipseg.checkpoint import checkpoint_key
@@ -111,7 +121,7 @@ def test_clipseg_packed_reload(tmp_path, recipe):
     dense.save(source, state_dict=state)
     (source / "preprocessor_config.json").write_text(json.dumps({"size": 48}), encoding="utf-8")
     options = {"backend": BACKEND.TORCH, "attn": EagerAttn(), "dtypes": DtypeConfig(compute=torch.bfloat16)}
-    quant = recipe(bits=4, group_size=16, device="cpu", fallback=None)
+    quant = recipe(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), fallback=None)
     working = GPTQModel.load(tmp_path, quant=quant, hub=HubConfig(subfolder="nested/clipseg", offline=True), **options)
     images = torch.randint(0, 256, (5, 3, 39, 51), generator=torch.Generator().manual_seed(45), dtype=torch.uint8)
     rows = [dict(working.processor(image, return_tensors="pt")) for image in images[:4]]
@@ -124,7 +134,7 @@ def test_clipseg_packed_reload(tmp_path, recipe):
         for key, weight in dense.state_dict().items():
             if key.rpartition(".")[0] not in paths:
                 torch.testing.assert_close(tensors.get_tensor(key), weight, rtol=0, atol=0)
-    packed = GPTQModel.load(target, device="cpu", hub=HubConfig(offline=True), **options)
+    packed = GPTQModel.load(target, placement=PlacementConfig(device="cpu"), hub=HubConfig(offline=True), **options)
     assert packed.tokenizer is None
     pixels = packed.processor(images[-1], return_tensors="pt").pixel_values
     assert pixels.shape == (1, 3, 48, 48)

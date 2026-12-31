@@ -15,7 +15,6 @@ from ..models import BaseQModel
 from ..nn_modules.qlinear.owq import OWQLinear
 from ..quantization.config import FORMAT, METHOD
 from ..quantization.owq import OWQ
-from ..utils.backend import BACKEND
 from ..utils.logger import log_time_block, setup_logger
 from ..utils.model import move_to
 from ..utils.torch import CPU
@@ -145,7 +144,7 @@ class OWQProcessor(GPTQProcessor):
         module_label = getattr(module, "full_name", getattr(module, "name", ""))
 
         kernel = getattr(model, "qlinear_kernel", None) or self.linear_cls
-        backend = getattr(kernel, "SUPPORTS_BACKENDS", [BACKEND.OWQ_TORCH])[0]
+        backend = kernel.CONSTRAINTS.backends[0]
         init_kwargs = dict(self.qcfg.quant_linear_init_kwargs())
         init_kwargs["weak_columns"] = int(result.weak_columns)
         init_kwargs["layout_version"] = result.layout_version

@@ -170,7 +170,7 @@ dequantizer. For 16-bit outputs above 16,777,216 elements, Triton remains
 preferred when installed because CUDA did not consistently improve latency
 on GB10.
 
-The compatibility alias `paro_dequantize_triton` accepts an optional `dtype` for its output.  When a
+`paro_dequantize` accepts an optional output `dtype`. When a
 checkpoint stores FP32 scales while the activation is FP16 or BF16, the dense
 plan now asks the kernel to write the activation dtype directly.  The kernel
 still evaluates the affine decode in registers and casts once at the store, so
@@ -178,7 +178,7 @@ this is bitwise identical to materializing the FP32 weight and casting it
 afterward, without keeping both full-width weights alive.  Other
 scale/activation mismatches keep the historical rounding order by decoding into
 one target-dtype weight buffer in 32 MiB column tiles, so the source-dtype and
-target-dtype full weights never coexist.  `paro_dequantize_triton` also accepts
+target-dtype full weights never coexist.  `paro_dequantize` also accepts
 an eight-column-aligned `col_start`/`col_stop` range and decodes only that
 output-column tile directly from the full packed operands.
 
@@ -247,7 +247,7 @@ existing paths. The measurements and old/new diagrams are in
 
 The Triton dense plan streams dtype-mismatch casts in 32 MiB tiles and
 releases the reconstructed weight before the output cast for `rows >= 512`.
-`paro_dequantize_triton` accepts `col_start` and `col_stop` multiples of eight
+`paro_dequantize` accepts `col_start` and `col_stop` multiples of eight
 with `0 <= col_start <= col_stop <= out_features`; a full-range call is
 bitwise identical to the pre-change kernel.
 
@@ -323,6 +323,45 @@ On the unmodified base `9af52cb0e` the five peak/snapshot tests fail and the
 24 parity tests pass; the branch passes all 29. `tests/test_paro.py` still
 passes its existing STE dispatch, launch-count and parity tests.
 
+## Calibration pseudo-quantize and export scratch
+
+The non-STE reference path used by identity export and
+`_ParoOptimLinear._export_runtime_state` previously materialized four
+full-size planes for one pseudo-quantize call and kept the transformed weight
+alive while export built both the inverse-rotated and scaled pseudo-weight
+planes.  On a 4096x14336 FP32 layer the affine call peaked at 675.5 MiB and
+export at 906.5 MiB.
+
+`pseudo_quantize_dequant(use_ste=False)` now mutates one fresh scaled plane in
+place when no operand requires gradients, preserving the out-of-place path for
+autograd.  Export releases the transformed weight after producing the packed
+qparams and quantized plane, detaches `theta` for the inverse rotation, and
+scales the fresh inverse result in place unless an empty rotation schedule
+returned the quantized tensor itself.  The measured peaks drop to 227.5 MiB
+and 458.5 MiB on the same layer, with bitwise-identical output digests.
+
+The diagrams, full before/after table, measurements and regression coverage
+are in
+[Paro calibration pseudo-quantize and export scratch](kernel-scratch-lifecycle.md#paro-calibration-pseudo-quantize-and-export-scratch).
+
+| Contract field | Paro calibration reference and export |
+| --- | --- |
+| Operation | In-place non-STE affine/symmetric pseudo-quantize/dequantize and transformed-domain export of packed qparams, quantized weights and the inverse-rotated pseudo weight |
+| Regimes | FP32/F16/BF16 calibration weights from 4096x4096 through 4096x14336, group sizes 32/64/128 and bits 2/4/8; inference decode/prefill paths untouched |
+| Dispatch domain | In-place non-STE path when `use_ste=False` and no input tensor requires gradients; differentiable calls keep the out-of-place composition; export always releases the transformed plane before the inverse rotation |
+| Layouts | Per-group `(groups, 1)` scale/zero-point and contiguous `(rows, group_size)` weight views; output keeps the weight shape and dtype |
+| Numerics | Bitwise identical to the out-of-place expression for affine and symmetric boundaries, FP16/BF16 casts and the exported runtime contract; no rounding or reduction order changed |
+| Determinism | Fixed elementwise operation order and one pass over the weight; repeated runs are bitwise identical; no atomics |
+| Arch coverage | Measured on SM 8.9 (RTX 4090) with torch 2.15.0+cu132, Triton 3.9.0; CPU parity tests run without CUDA; ROCm and other architectures were not run |
+| Resources | One fresh full-size plane for pseudo quantize; export holds at most the required quantized and pseudo-weight outputs plus one inverse-rotation plane; no persistent scratch or cache |
+| Runtime contract | No host sync or data-dependent branch; no graph-capture or stream behavior change; inference kernels unchanged |
+| Selectability | Selected by `use_ste=False` and `_ParoOptimLinear._export_runtime_state`; no environment switch or config flag added |
+
+The regression tests live in
+[tests/kernels/test_paro_calibration_scratch.py](../tests/kernels/test_paro_calibration_scratch.py).
+On the unmodified base `568add2b6`, the four peak tests fail and the 25
+correctness tests pass; the branch passes all 29.
+
 ## Native dispatch gate
 
 `ParoLinear` advertises `group_size=16` because its CPU, ATen and dense paths
@@ -361,7 +400,7 @@ packs one scale row per input channel, which the kernel turns into
 | Mechanism | Previous behavior | New behavior |
 | --- | --- | --- |
 | CUDA dispatch | Called the native GEMM for every CUDA tensor | Gated on the native validator's shape and device contract |
-| `group_size=16` (advertised by `SUPPORTS_GROUP_SIZE`) | `RuntimeError: Group size should be a multiple of 32` | Dense fallback |
+| `group_size=16` (advertised by `CONSTRAINTS.group_sizes`) | `RuntimeError: Group size should be a multiple of 32` | Dense fallback |
 | Narrow output width, e.g. 8 | `RuntimeError: OC is not multiple of cta_N = 64` | Dense fallback |
 | ROCm | `RuntimeError: The native AWQ JIT extension is CUDA-only and cannot be built by hipcc` | Portable path |
 | FP16/BF16 activation beside the reconstructed FP32 grid | `RuntimeError: input dtypes must be the same` | Operands promoted to FP32, one cast at the end |
@@ -686,7 +725,7 @@ selection-time check and the constructor read the same module constant
 ```mermaid
 flowchart TD
     A["ParoLinear.validate()<br/>inherited BaseQuantLinear._validate"] --> B["BaseQuantLinear._validate_shape_constraints()"]
-    B --> C{"out_features divisible by SUPPORTS_OUT_FEATURES_DIVISIBLE_BY, which is [8]?"}
+    B --> C{"out_features divisible by CONSTRAINTS.out_features_divisible_by, which is [8]?"}
     C -- "No, for example 9" --> R1["False + NotImplementedError<br/>must be divisible by [8]"]
     C -- "Yes" --> D["ParoLinear.__init__"]
     D --> E{"out_features % PARO_OUT_FEATURES_ALIGN == 0?"}
@@ -700,7 +739,7 @@ flowchart TD
     class R1,R2,R3 blocked
 ```
 
-`SUPPORTS_OUT_FEATURES_DIVISIBLE_BY` and the constructor guard both read the
+`CONSTRAINTS.out_features_divisible_by` and the constructor guard both read the
 single module constant `PARO_OUT_FEATURES_ALIGN`, so the declaration the
 backend selector consumes, the constructor, and `pack_awq` cannot drift apart.
 `ParoMlxQuantLinear` already declared `[8]` for the same layout; this change
@@ -710,13 +749,13 @@ makes the CUDA/CPU class agree with it.
 
 | Mechanism | Previous behavior | New behavior |
 | --- | --- | --- |
-| Declaration consumed by selection | `SUPPORTS_OUT_FEATURES_DIVISIBLE_BY = [1]` at `gptqmodel/nn_modules/qlinear/paro.py:104` (pre-fix) | `[PARO_OUT_FEATURES_ALIGN]` = `[8]` at `paro.py:117` |
+| Declaration consumed by selection | `CONSTRAINTS.out_features_divisible_by = [1]` at `gptqmodel/nn_modules/qlinear/paro.py:104` (pre-fix) | `[PARO_OUT_FEATURES_ALIGN]` = `[8]` at `paro.py:117` |
 | Selection-time validation | `BaseQuantLinear._validate_shape_constraints` at `gptqmodel/nn_modules/qlinear/__init__.py:731-733` computed `out_features % 1`, so 9 passed | The same code computes `out_features % 8`, so 9 fails with `NotImplementedError` |
 | Direct construction | `ParoLinear.__init__` (`paro.py:115-138` pre-fix) had no width check; 9 failed at `AwqTorchLinear.pack` (`torch_awq.py:141`) | `ParoLinear.__init__` raises `ValueError` at `paro.py:155-161`, before `super().__init__` |
-| Auto-padding | `SUPPORTS_AUTO_PADDING = False` at `paro.py:102` (pre-fix), so selection never padded | Unchanged `False` at `paro.py:110`; no unpad exists, so the width is constrained |
+| Auto-padding | `no KERNEL_FEATURE.AUTO_PADDING` at `paro.py:102` (pre-fix), so selection never padded | Unchanged `False` at `paro.py:110`; no unpad exists, so the width is constrained |
 | `pack_awq` on an unaligned width | `ValueError: INT4 AWQ packing requires ... divisible by 8` at `packing_utils.py:42-43` | Unchanged; now defense in depth, unreachable through the public path |
 
-This is fail-closed rather than padded: `SUPPORTS_AUTO_PADDING` is `False` and
+This is fail-closed rather than padded: `KERNEL_FEATURE.AUTO_PADDING` is `False` and
 no unpad step exists in any Paro forward, so padding the output width would
 require changing packing and all four inference paths together. Declaring the
 real alignment keeps every accepted width round-trippable.
@@ -770,7 +809,7 @@ When the rotation angles train, `_ParoRotateTensorFunc.backward` runs
 rotations in reverse. It rotates the saved output and the incoming gradient
 back by `-theta[r]` in shared memory, and records each rotation's angle
 gradient from the swept pair. A second launch, `rotate_grad_reduce_kernel`,
-folds the per-row partials.
+folds the per-granule (or per-chunk, above the partial budget) partials.
 
 ```mermaid
 flowchart TD
@@ -796,7 +835,7 @@ sin/cos factor.
 | Contract | Before | Now |
 | --- | --- | --- |
 | Shared-memory ordering | One barrier between `apply_one` and the readback (`rotation.cu:417` at 4bc0413). Nothing ordered the readback of rotation `r` before the `apply_one` writes of rotation `r-1`, so the gradient was sporadically wrong (up to 4.2 on ROCm and 1.7 on CUDA at 2048 features). | The barrier comes after the readback (`rotation.cu:471`). It orders both the write-after-read and the read-after-write between rotations. A thread reads back only columns it wrote itself, so the readback needs no barrier of its own. |
-| Launch-plan invariance | One partial per `CTA_M`-row tile (`rotation.cu:436`, `:516`). The autotune picks `CTA_M` by timing, so two cold runs could sum in different orders. Llama-3.2-1B picked 8 vs 16 for its 2048x2048 weight shape, and the checkpoints diverged from layer 0. | One partial per fixed 4-row granule (`kRotatePairGradRowGranule`), folded in ascending order. The result is bit-identical for every `cta_m`/`row_pad`. `cta_m=4` results did not change. |
+| Launch-plan invariance | One partial per `CTA_M`-row tile (`rotation.cu:436`, `:516`). The autotune picks `CTA_M` by timing, so two cold runs could sum in different orders. Llama-3.2-1B picked 8 vs 16 for its 2048x2048 weight shape, and the checkpoints diverged from layer 0. | One partial per fixed 4-row granule (`kRotatePairGradRowGranule`), or one per launch-plan-independent chunk above the 16 MiB partial budget, folded in ascending order. The result is bit-identical for every `cta_m`/`row_pad`. `cta_m=4` results did not change. |
 | Angle gradient | `A cos(theta) - B sin(theta)` on the input-side gradient (`rotation.cu:436`, `paro.py:1143`). This is exact only at `theta == 0`: the error against fp64 autograd was 0.7 / 7.1 / 18.5 for \|theta\| up to 0.05 / 0.25 / 1.0. | `A = sum(g_i x_j - g_j x_i)` in `rotate_pair_grad`, `grad_theta` and the torch fallback. These now match fp64 autograd and the unfused optimizer path. |
 
 The `grad_theta` op is reached only when `rotate_pair_grad` is unavailable.
@@ -811,6 +850,65 @@ reproducible when the batch has more than 32 rows.
 | `test_paro_pair_grad_is_launch_plan_invariant` | x, gradient and angle gradient are bit-identical across all 6 launch plans (1, 1000 and 1001 rows) |
 | `test_paro_fused_rotation_theta_grad_matches_autograd` | `rotate_pair_grad`, `grad_theta` and the torch fallback, with and without channel scales, match fp64 autograd for \|theta\| up to 0.8 |
 | `test_paro_pair_grad_reduce_folds_tiles_in_ascending_order` | The granule fold equals adding the per-4-row results one at a time |
+
+### Bounded rotation-gradient partials
+
+The per-granule FP32 partials used to grow with the token count
+(`[KROT, ceil(rows / 4), hidden / 2]`), reaching 256 MiB for an 8192-row,
+8192-hidden prefill.  The sweep now caps that buffer at 16 MiB and 256 chunk
+slots.  When the granule count exceeds the cap, one CTA owns a slot of at
+least four 4-row granules, loops over its row tiles, and folds each rotation's
+granule sums in registers in ascending granule order before writing one partial
+per slot; the reduce kernel folds the slot partials in ascending order.  Chunk
+boundaries depend only on the granule and slot counts, so the angle gradient
+stays bit-identical across `cta_m`/`row_pad` plans.  The flow and before/after
+measurements are in
+[Paro rotation-gradient partials](kernel-scratch-lifecycle.md#paro-rotation-gradient-partials).
+
+| Test | Invariant |
+| --- | --- |
+| `test_paro_pair_grad_chunked_partials_match_per_slot_fold` | A chunked sweep is bit-equal to summing the non-chunked per-slot calls in ascending order, and a sub-cap sweep is bit-equal to summing the per-granule calls |
+| `test_paro_pair_grad_chunked_launch_plan_invariant` | A chunked shape is bit-identical across all six `cta_m`/`row_pad` plans |
+| `test_paro_pair_grad_chunked_matches_fp64_oracle` | A chunked angle gradient matches fp64 autograd within 1e-4 relative / 1e-3 absolute |
+| `test_paro_pair_grad_chunked_scratch_is_bounded` | A 2048x4096 prefill keeps the peak at or below 80 MiB (base: 96.06 MiB, bounded: 72.06 MiB) |
+
+| Field | `rotate_pair_grad` |
+| --- | --- |
+| Operation | Reverse Givens sweep of saved activation `x` and incoming gradient `g`, producing rotated outputs and `dL/dtheta = sum_rows(g_i x_j - g_j x_i)` for every rotation |
+| Regimes | Training backward for FP32 and FP16 CUDA activations; decode rows 1-16 and prefill rows 512-8192+; `krot` 1 or 8, group size 128 |
+| Dispatch domain | `gptqmodel_paro::rotate_pair_grad` on CUDA, FP32/FP16, `krot` 1/8, `group_size` 128, `cta_m` 4/8/16, `row_pad` 0/2; zero rows return empty outputs without a launch; other dtypes fall back to the Torch backward in `gptqmodel/utils/paro.py` |
+| Layouts | Contiguous `x`/`g` `[rows, hidden]`, `idx_ij` int16 `[krot, hidden]`, `theta` `[krot, hidden/2]`, `out_x`/`out_g` same shape/dtype as input (`out_x` is an empty placeholder when `write_x=False`), `grad_theta` FP32 `[krot, hidden/2]` |
+| Numerics | Shared-memory Givens sweep in the operand dtype; FP32 per-granule angle-gradient sums folded in ascending slot then granule order; non-chunked results are bitwise identical to the per-granule kernel; chunked results differ only in FP32 summation association (measured max drift 2.6e-4, fp64 oracle within 1e-4 relative / 1e-3 absolute); output dtype follows the input dtype |
+| Determinism | Fixed ascending slot and granule order, no atomics; bit-identical across repeated runs and all six `cta_m`/`row_pad` plans, including the chunked path |
+| Arch coverage | NVIDIA RTX 4090 (SM 8.9) benchmarked and tested; RTX 5090 (SM 12.0) passed the 30-case regression suite; other CUDA architectures and ROCm/HIP were not built or run here |
+| Resources | Shared memory `2 * ROW_STRIDE * 128` elements for `x_grp`/`g_grp`; transient partials at most 16 MiB and 256 slots (`kRotateGradPartialBudgetBytes`, `kRotateGradMaxChunks`); `write_x=False` omits the full-plane `out_x` allocation and store; no persistent scratch or cache |
+| Runtime contract | Launch shape comes from the existing `cta_m`/`row_pad` selection; no host sync or data-dependent host branch; unchanged stream and graph-capture behaviour; zero-row calls skip the launch |
+| Selectability | `cta_m`/`row_pad` overrides or autotune via `KernelConfig`; the Torch fallback is reached by `_fused_rotate_pair_grad_op` returning `None` (unsupported dtype/device); no new environment switch |
+
+### Bounded backward gradient planes
+
+The autograd wrapper does not consume the inverse-rotated activation returned
+by `rotate_pair_grad`, so it passes `write_x=False` and skips that full-plane
+allocation and store. Its Python backward saves only the operands its enabled
+gradients need, reuses the fresh input-gradient buffer for the FP32 channel
+scale product when the input gradient is not requested, fills the FP32 product
+in 8 MiB row chunks when operand dtypes differ, and multiplies or chunk-casts
+the input gradient in place. The channel-scale `sum(0)` still runs on the same
+assembled FP32 plane, so every gradient stays bit-identical to the previous
+out-of-place formula.
+
+The old/new diagrams, measurements and regression evidence are in
+[Paro rotation backward scratch](kernel-scratch-lifecycle.md#paro-rotation-backward-scratch).
+
+| Test | Invariant |
+| --- | --- |
+| `test_paro_rotate_pair_grad_skips_unused_activation_output` | `write_x=False` returns an empty activation placeholder and bit-identical input gradient and angle gradient across every launch plan and dtype |
+| `test_paro_rotate_pair_grad_skip_omits_activation_plane_peak` | Skipping the store removes one full activation plane from the native call's peak |
+| `test_paro_rotation_backward_peak_bounded` | Rotation-stage, all-gradient, angle-only and channel-scale-only backward peaks stay below their bounds (base fails all four) |
+| `test_paro_rotation_backward_scale_reuse_matches_out_of_place` | In-place and chunked gradient planes are bit-identical to the out-of-place formula across FP32/FP16/BF16 and scale dtypes |
+| `test_paro_rotation_backward_gradients_match_fp64_oracle` | Input, angle and channel-scale gradients match an independent FP64 reference |
+| `test_paro_rotate_pair_grad_skip_handles_empty_batch` | Zero-row calls return empty outputs without launching and keep the angle-gradient shape and zero fill |
+| `test_paro_rotate_pair_grad_meta_honours_write_x` | Fake-tensor tracing reports the empty activation placeholder and full gradient shapes |
 
 ### Module training path
 

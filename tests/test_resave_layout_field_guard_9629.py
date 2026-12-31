@@ -23,7 +23,7 @@ from tokenizers.models import WordLevel
 from tokenizers.pre_tokenizers import Whitespace
 from transformers import LlamaConfig, LlamaForCausalLM, PreTrainedTokenizerFast
 
-from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
+from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, OffloadConfig, PlacementConfig
 from gptqmodel.quantization.config import FORMAT, GPTQConfig
 
 
@@ -77,7 +77,7 @@ def quantized(tmp_path_factory):
 
     model = GPTQModel.load(
         str(dense),
-        quant=GPTQConfig(bits=4, group_size=32, device="cpu", offload_to_disk=False),
+        quant=GPTQConfig(bits=4, group_size=32, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=False)),
         backend=BACKEND.GPTQ_TORCH,
     )
     model.quantize(CalibrationConfig(dataset=CALIBRATION, batch_size=2, min_length=1))
@@ -101,7 +101,7 @@ def test_changed_layout_field_is_refused_without_touching_output(quantized, tmp_
     shutil.copytree(quantized, output)
     before = _directory_digest(output)
 
-    model = GPTQModel.load(str(output), backend=BACKEND.GPTQ_TORCH, device="cpu")
+    model = GPTQModel.load(str(output), backend=BACKEND.GPTQ_TORCH, placement=PlacementConfig(device="cpu"))
     setattr(model.quantize_config, field, value)
 
     with pytest.raises(ValueError, match=field):
@@ -114,11 +114,11 @@ def test_supported_format_change_still_saves(quantized, tmp_path):
     output = tmp_path / "format-change"
     shutil.copytree(quantized, output)
 
-    model = GPTQModel.load(str(output), backend=BACKEND.GPTQ_TORCH, device="cpu")
+    model = GPTQModel.load(str(output), backend=BACKEND.GPTQ_TORCH, placement=PlacementConfig(device="cpu"))
     model.quantize_config.format = FORMAT.GPTQ_V2
     model.save(str(output))
 
-    reloaded = GPTQModel.load(str(output), backend=BACKEND.GPTQ_TORCH, device="cpu")
+    reloaded = GPTQModel.load(str(output), backend=BACKEND.GPTQ_TORCH, placement=PlacementConfig(device="cpu"))
     assert reloaded.quantize_config.format == FORMAT.GPTQ_V2
 
 
@@ -126,8 +126,8 @@ def test_unchanged_resave_still_succeeds(quantized, tmp_path):
     output = tmp_path / "plain"
     shutil.copytree(quantized, output)
 
-    model = GPTQModel.load(str(output), backend=BACKEND.GPTQ_TORCH, device="cpu")
+    model = GPTQModel.load(str(output), backend=BACKEND.GPTQ_TORCH, placement=PlacementConfig(device="cpu"))
     model.save(str(output))
 
-    reloaded = GPTQModel.load(str(output), backend=BACKEND.GPTQ_TORCH, device="cpu")
+    reloaded = GPTQModel.load(str(output), backend=BACKEND.GPTQ_TORCH, placement=PlacementConfig(device="cpu"))
     assert reloaded.quantize_config.bits == 4

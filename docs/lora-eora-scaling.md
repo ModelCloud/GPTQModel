@@ -101,6 +101,11 @@ flowchart TD
 Per-device raw totals preserve the existing multi-device concurrency boundary.
 They are not normalized until all device segments are combined, so batch order
 and the number of calibration batches cannot change a token's weight.
+`_finalize_eigen_scaling_matrix` consumes the popped segment totals and reuses
+the first one as the accumulator, while `eora_compute_lora` builds its float32
+scaling planes in bounded column chunks.  See
+[EoRA and LoRA adapter scratch](kernel-scratch-lifecycle.md#eora-and-lora-adapter-scratch)
+for the measured peak reductions.
 
 ## Before and after
 

@@ -16,7 +16,7 @@ import torch
 from safetensors.torch import load_file
 from transformers import LlamaConfig, LlamaForCausalLM
 
-from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, OffloadConfig, PlacementConfig
 from gptqmodel.quantization.config import QuantizeConfig
 from tests.models.test_w4a_tiny_llama_lifecycle import _tokenizer
 from tests.w4a_hardware_marks import FP8_HARDWARE
@@ -103,9 +103,9 @@ def _round_trip(tmp_path, source_format, target_format):
     _tiny_llama(source)
     qcfg = QuantizeConfig(
         bits=4, group_size=GROUP_SIZE, sym=True, desc_act=False,
-        activation={"mode": "w4afp8"}, format=source_format, offload_to_disk=False,
+        activation={"mode": "w4afp8"}, format=source_format, offload=OffloadConfig(enabled=False),
     )
-    model = GPTQModel.load(str(source), quant=qcfg, device="cuda", dtype=torch.bfloat16)
+    model = GPTQModel.load(str(source), quant=qcfg, placement=PlacementConfig(device="cuda"), dtypes=DtypeConfig(compute=torch.bfloat16))
     model.quantize(CalibrationConfig(dataset=CALIBRATION, batch_size=1), backend=BACKEND.GPTQ_W4AFP8)
     first = tmp_path / "first"
     model.save(str(first))
@@ -113,12 +113,12 @@ def _round_trip(tmp_path, source_format, target_format):
     torch.cuda.empty_cache()
 
     baseline = _output(
-        GPTQModel.load(str(first), backend=BACKEND.AUTO, device="cuda", dtype=torch.bfloat16)
+        GPTQModel.load(str(first), backend=BACKEND.AUTO, placement=PlacementConfig(device="cuda"), dtypes=DtypeConfig(compute=torch.bfloat16))
     )
     first_state = _checkpoint_state(first)
     first_zeros = _qzeros(first_state)
 
-    loaded = GPTQModel.load(str(first), backend=BACKEND.AUTO, device="cuda", dtype=torch.bfloat16)
+    loaded = GPTQModel.load(str(first), backend=BACKEND.AUTO, placement=PlacementConfig(device="cuda"), dtypes=DtypeConfig(compute=torch.bfloat16))
     loaded.quantize_config.format = target_format
     second = tmp_path / "second"
     loaded.save(str(second))
@@ -151,7 +151,7 @@ def _round_trip(tmp_path, source_format, target_format):
         )
 
     # (b) The re-saved file loads and produces the same output.
-    reloaded = GPTQModel.load(str(second), backend=BACKEND.AUTO, device="cuda", dtype=torch.bfloat16)
+    reloaded = GPTQModel.load(str(second), backend=BACKEND.AUTO, placement=PlacementConfig(device="cuda"), dtypes=DtypeConfig(compute=torch.bfloat16))
     torch.testing.assert_close(_output(reloaded), baseline, rtol=0, atol=0)
 
 

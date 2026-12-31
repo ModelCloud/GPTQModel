@@ -10,6 +10,8 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 import torch
 from torch.nn import Module
 
+from gptqmodel_torch.conv1d import is_conv1d
+
 from ..adapter.adapter import Lora
 from ..eora.eora import eora_compute_lora, eora_process_input
 from ..looper.loop_processor import (
@@ -76,8 +78,8 @@ class EoraProcessor(LoopProcessor):
         # needed by eora
         # torch._dynamo.config.capture_scalar_outputs = True
 
-        #self.eora_compute_lora = torch_compile(eora_compute_lora)
-        #self.eora_process_input = torch_compile(eora_process_input)
+        # self.eora_compute_lora = torch_compile(eora_compute_lora)
+        # self.eora_process_input = torch_compile(eora_process_input)
 
         self.eora_compute_lora = eora_compute_lora
         self.eora_process_input = eora_process_input
@@ -98,9 +100,7 @@ class EoraProcessor(LoopProcessor):
 
     def load_continuation_state_dict(self, state):
         restored = dict(state)
-        restored["results"] = {
-            name: Lora(**spec) for name, spec in state["results"].items()
-        }
+        restored["results"] = {name: Lora(**spec) for name, spec in state["results"].items()}
         super().load_continuation_state_dict(restored)
 
     def set_calibration_dataset(self, calibration_dataset):
@@ -124,17 +124,15 @@ class EoraProcessor(LoopProcessor):
 
         # entire module is skipped
         if self.qcfg.dynamic_get(layer_name=module.full_name) is False:
-            module.adapter_cfg = None # hack
+            module.adapter_cfg = None  # hack
             return
 
         adapter_cfg = copy.deepcopy(self.qcfg.adapter)
 
         # dynamic override of adapter.rank
         adapter_cfg.rank = self.qcfg.dynamic_get(
-                module.full_name,
-                key="adapter",
-                sub_key="rank",
-                default=adapter_cfg.rank)
+            module.full_name, key="adapter", sub_key="rank", default=adapter_cfg.rank
+        )
 
         # hack store property inside module
         module.adapter_cfg = adapter_cfg
@@ -184,6 +182,7 @@ class EoraProcessor(LoopProcessor):
                 contribution=contribution,
                 token_count=token_count,
             )
+
         return tmp
 
     def register_moe_root_capture_hook(
@@ -253,9 +252,7 @@ class EoraProcessor(LoopProcessor):
             target_device = self._module_target_devices.pop(name, None)
 
         if not segments:
-            raise RuntimeError(
-                f"EoRA statistics for module '{name}' were not collected before processing."
-            )
+            raise RuntimeError(f"EoRA statistics for module '{name}' were not collected before processing.")
 
         # Reduce in device-identity order, never capture arrival order:
         # floating-point sums are non-associative and worker arrival varies.
@@ -268,15 +265,19 @@ class EoraProcessor(LoopProcessor):
         total = None
         token_count = 0
         for device in ordered_devices:
-            record = segments[device]
+            record = segments.pop(device)
             contribution = record["total"]
-            if contribution.device != target_device:
+            if contribution.device != target_device or contribution.dtype != torch.float32:
                 contribution = contribution.to(device=target_device, dtype=torch.float32)
             if total is None:
-                total = contribution.clone()
+                # The segment map was popped and owns no other reference to
+                # this tensor, so the first contribution can become the
+                # accumulator instead of cloning it.
+                total = contribution
             else:
                 total.add_(contribution)
             token_count += int(record["token_count"])
+            del record, contribution
 
         if total is None or token_count <= 0:
             raise RuntimeError(f"EoRA statistics for module '{name}' contain no activation tokens.")
@@ -303,9 +304,10 @@ class EoraProcessor(LoopProcessor):
 
         eigen_scaling_diag_matrix = self._finalize_eigen_scaling_matrix(module.name)
 
+        transposed_storage = is_conv1d(getattr(module, "module", module))
         tp_info = module.state.get("tp_pad_info")
         pad_cols = 0
-        original_cols = module.weight.data.shape[1]
+        original_cols = module.weight.shape[0 if transposed_storage else 1]
         if isinstance(tp_info, dict):
             pad_cols = int(tp_info.get("pad_cols", 0) or 0)
             original_cols = int(tp_info.get("original_columns", original_cols))
@@ -316,15 +318,15 @@ class EoraProcessor(LoopProcessor):
             dtype=torch.float32,
             device=target_device,
         )
+        wq: torch.Tensor = module.state["wq"]
+        # The covariance and LoRA factors use [out, in] weight coordinates.
+        if transposed_storage:
+            w_wq_delta = w_wq_delta.t()
+            wq = wq.t()
         if pad_cols:
             valid_cols = original_cols + pad_cols
             w_wq_delta = w_wq_delta[:, :valid_cols]
-
-        wq: torch.Tensor = module.state["wq"]
-        if pad_cols:
             wq = wq[:, :valid_cols]
-
-        wq_device = wq.to(device=target_device, dtype=module.module_dtype)
 
         # print(f"types: w = `{w.dtype}`, device = `{w.device}`, wq = `{wq.dtype}`,  device = `{wq.device}`")
         assert w_wq_delta.dtype == torch.float32, f"w_wq_delta dtype: {w_wq_delta.dtype}"
@@ -339,10 +341,17 @@ class EoraProcessor(LoopProcessor):
             device=module.weight.data.device,
         )
 
+        del w_wq_delta
         del eigen_scaling_diag_matrix
 
-        # wq with A/B applied
-        computed_wq = (wq_device + (B @ A)).to(dtype=wq.dtype, device=target_device)
+        # Materialize the reconstructed weight only after the eigensolve has
+        # released its scratch, and accumulate the low-rank update in place.
+        wq_device = wq.to(device=target_device, dtype=module.module_dtype)
+        computed_wq = B @ A
+        computed_wq.add_(wq_device)
+        del wq_device
+        if computed_wq.dtype != wq.dtype or computed_wq.device != target_device:
+            computed_wq = computed_wq.to(dtype=wq.dtype, device=target_device)
 
         if pad_cols:
             computed_wq_trim = computed_wq[:, :original_cols]
@@ -351,16 +360,22 @@ class EoraProcessor(LoopProcessor):
             computed_wq_trim = computed_wq
             wq_trim = wq
 
-        module.state.update({
-            "wq": move_to(wq_trim, device=CPU),
-        })
+        if transposed_storage:
+            computed_wq_trim = computed_wq_trim.t()
+            wq_trim = wq_trim.t()
+
+        module.state.update(
+            {
+                "wq": move_to(wq_trim, device=CPU),
+            }
+        )
 
         assert computed_wq.dtype in (torch.float16, torch.bfloat16)
 
         # override module weight with computed weight with B@A delta
         module.weight.data = computed_wq_trim.to(dtype=module.weight.data.dtype, device=target_device)
 
-        del wq_device, computed_wq
+        del computed_wq
 
         # for assert weight
         # module.state.update({
@@ -373,11 +388,11 @@ class EoraProcessor(LoopProcessor):
         duration = time.time() - start
 
         stats_0 = memory_stats_for_device(DEVICE_0)
-        peak_active_0 = stats_0.get("active_bytes.all.peak", 0) / 1024 ** 2
+        peak_active_0 = stats_0.get("active_bytes.all.peak", 0) / 1024**2
 
         if DEVICE_1 != DEVICE_0:
             stats_1 = memory_stats_for_device(DEVICE_1)
-            peak_active_1 = stats_1.get("active_bytes.all.peak", 0) / 1024 ** 2
+            peak_active_1 = stats_1.get("active_bytes.all.peak", 0) / 1024**2
 
             max_memory = f"{peak_active_0:.2f}MB, {peak_active_1:.2f}MB"
         else:
@@ -391,14 +406,12 @@ class EoraProcessor(LoopProcessor):
         )
 
         eora = Lora(
-                rank=module.adapter_cfg.rank,
-                lora_A=move_to(A.to(dtype=module.module_dtype), device=CPU),
-                lora_B=move_to(B.to(dtype=module.module_dtype), device=CPU),
-            )
+            rank=module.adapter_cfg.rank,
+            lora_A=move_to(A.to(dtype=module.module_dtype), device=CPU),
+            lora_B=move_to(B.to(dtype=module.module_dtype), device=CPU),
+        )
 
-        module.state.update({
-            "adapter": eora
-        })
+        module.state.update({"adapter": eora})
 
         module.state.pop("tp_pad_info", None)
 

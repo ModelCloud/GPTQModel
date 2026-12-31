@@ -1,11 +1,16 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 
+from gptqmodel import capabilities as caps
+
 from ..local import LocalModelLoader
 from .minicpmv_4_6 import MiniCPMV4_6QModel
 
 
 class MiniCPMOcrQModel(MiniCPMV4_6QModel):
+    TRAITS = frozenset({caps.TRAIT.VISION})
+    SUPPORTS = caps.SDPA
+
     fusable = None
     accept_processor_calibration_rows = True
     loader = LocalModelLoader(

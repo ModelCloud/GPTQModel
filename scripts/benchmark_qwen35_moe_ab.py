@@ -327,7 +327,16 @@ def _single_case_main(args: argparse.Namespace) -> int:
     from model_test import BACKEND
     from test_qwen3_5_moe import TestQwen3_5Moe
 
-    from gptqmodel import DEBUG_ON, CalibrationConfig, EagerAttn, Flash2Attn, GPTQModel, RemoteCodeConfig
+    from gptqmodel import (
+        DEBUG_ON,
+        CalibrationConfig,
+        DtypeConfig,
+        EagerAttn,
+        Flash2Attn,
+        GPTQModel,
+        PlacementConfig,
+        RemoteCodeConfig,
+    )
     from gptqmodel.looper.module_looper import StopMainLoop
     from gptqmodel.models.ports.runtime import is_flash_attn_2_available
     from gptqmodel.quantization.config import VramStrategy
@@ -452,8 +461,8 @@ def _single_case_main(args: argparse.Namespace) -> int:
                     self.NATIVE_MODEL_ID,
                     quant=quantize_config,
                     remote=RemoteCodeConfig(model=self.TRUST_REMOTE_CODE, tokenizer=self.TRUST_REMOTE_CODE),
-                    dtype=args.dtype,
-                    device_map=device_map,
+                    dtypes=DtypeConfig.from_compute(args.dtype),
+                    placement=PlacementConfig(plan=device_map),
                     **load_kwargs,
                 )
                 self._record_snapshot("after_load")

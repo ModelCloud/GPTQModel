@@ -3,7 +3,7 @@
 
 """Per-channel (``group_size=-1``) GEMM AWQ must fall back to the portable kernel.
 
-``AwqGEMMLinear.SUPPORTS_GROUP_SIZE`` advertises ``-1``, so the model-wide
+``AwqGEMMLinear.CONSTRAINTS.group_sizes`` advertises ``-1``, so the model-wide
 kernel stays ``AwqGEMMLinear`` for ``AWQConfig(group_size=-1)``.  Packing a
 per-channel module normalizes the group to ``in_features``, so
 ``AwqGEMMLinear._validate`` additionally requires ``out_features %

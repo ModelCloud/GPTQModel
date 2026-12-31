@@ -17,6 +17,8 @@ from torch import nn
 
 import gptqmodel.models.base as base_module
 import gptqmodel.quantization.nf12 as nf12_quantization
+from gptqmodel import OffloadConfig
+from gptqmodel.kernel_capabilities import KERNEL_FEATURE
 from gptqmodel.looper import gptq_processor
 from gptqmodel.looper.loop_processor import ForwardConfig
 from gptqmodel.looper.module_looper import ModuleLooper
@@ -36,20 +38,20 @@ def _bits_equal(actual: torch.Tensor, expected: torch.Tensor) -> bool:
 
 
 def test_auto_dtype_cast_defaults_to_auto_nf12_and_roundtrips():
-    config = QuantizeConfig(offload_to_disk=False)
+    config = QuantizeConfig(offload=OffloadConfig(enabled=False))
 
     assert config.auto_dtype_cast is AutoDtypeCast.AUTO_NF12
     payload = config.to_dict()
     assert payload["auto_dtype_cast"] == "auto_nf12"
     assert QuantizeConfig.from_quant_config(payload).auto_dtype_cast is AutoDtypeCast.AUTO_NF12
 
-    disabled = QuantizeConfig(auto_dtype_cast="off", offload_to_disk=False)
+    disabled = QuantizeConfig(auto_dtype_cast="off", offload=OffloadConfig(enabled=False))
     assert disabled.auto_dtype_cast is AutoDtypeCast.OFF
 
 
 def test_auto_dtype_cast_rejects_unknown_policy():
     with pytest.raises(ValueError, match="auto_dtype_cast"):
-        QuantizeConfig(auto_dtype_cast="fp8", offload_to_disk=False)
+        QuantizeConfig(auto_dtype_cast="fp8", offload=OffloadConfig(enabled=False))
 
 
 def test_fp16_eligibility_requires_an_exact_bf16_roundtrip(monkeypatch):
@@ -100,7 +102,7 @@ def test_hooked_linear_cast_keeps_calibration_hook(monkeypatch):
     actual = packed(torch.randn(2, 64, dtype=torch.bfloat16))
 
     assert spec.kind == "hooked_linear"
-    assert not auto_dtype_cast.AutoNF12HookedLinear.SUPPORTS_BACKEND_SELECTION
+    assert KERNEL_FEATURE.BACKEND_SELECTION not in auto_dtype_cast.AutoNF12HookedLinear.SUPPORTS
     assert len(calls) == 1
     assert calls[0][0] is packed
     assert actual.dtype is torch.bfloat16
@@ -619,7 +621,7 @@ def test_forward_role_packs_and_quant_source_role_restores_dense(monkeypatch):
     harness = base_module.BaseQModel.__new__(base_module.BaseQModel)
     nn.Module.__init__(harness)
     harness.model = model
-    harness.quantize_config = QuantizeConfig(offload_to_disk=False)
+    harness.quantize_config = QuantizeConfig(offload=OffloadConfig(enabled=False))
     harness._checkpoint_source_lock = threading.RLock()
     harness.checkpoint_source = None
     harness.auto_dtype_cast_events = []
@@ -683,7 +685,7 @@ def test_quant_source_releases_packed_storage_for_every_source_kind(monkeypatch,
     harness = base_module.BaseQModel.__new__(base_module.BaseQModel)
     nn.Module.__init__(harness)
     harness.model = model
-    harness.quantize_config = QuantizeConfig(offload_to_disk=False)
+    harness.quantize_config = QuantizeConfig(offload=OffloadConfig(enabled=False))
     harness._checkpoint_source_lock = threading.RLock()
     harness.checkpoint_source = None
     harness.auto_dtype_cast_events = []
@@ -726,7 +728,7 @@ def test_quant_source_keeps_packed_source_when_eora_needs_the_diff(monkeypatch):
     harness = base_module.BaseQModel.__new__(base_module.BaseQModel)
     nn.Module.__init__(harness)
     harness.model = model
-    harness.quantize_config = QuantizeConfig(offload_to_disk=False)
+    harness.quantize_config = QuantizeConfig(offload=OffloadConfig(enabled=False))
     harness._checkpoint_source_lock = threading.RLock()
     harness.checkpoint_source = None
     harness.auto_dtype_cast_events = []
@@ -823,7 +825,7 @@ def test_eora_forward_does_not_repack_the_restored_source(monkeypatch):
     linear = nn.Linear(64, 16, bias=False, dtype=torch.bfloat16)
     harness = base_module.BaseQModel.__new__(base_module.BaseQModel)
     nn.Module.__init__(harness)
-    harness.quantize_config = QuantizeConfig(offload_to_disk=False)
+    harness.quantize_config = QuantizeConfig(offload=OffloadConfig(enabled=False))
     named = NamedModule(linear, name="proj", full_name="proj", layer_index=0)
     named.state["auto_dtype_cast_forward_disabled"] = True
 
@@ -883,7 +885,7 @@ def test_native_floatx_forward_plan_is_left_untouched(monkeypatch):
     harness = base_module.BaseQModel.__new__(base_module.BaseQModel)
     nn.Module.__init__(harness)
     harness.model = model
-    harness.quantize_config = QuantizeConfig(offload_to_disk=False)
+    harness.quantize_config = QuantizeConfig(offload=OffloadConfig(enabled=False))
     harness.quantize_config._native_floatx_forward_plan = {
         "source_format": "fp8",
         "mode": "native",
@@ -910,7 +912,7 @@ def test_decoded_floatx_forward_plan_uses_nf12(monkeypatch):
     harness = base_module.BaseQModel.__new__(base_module.BaseQModel)
     nn.Module.__init__(harness)
     harness.model = model
-    harness.quantize_config = QuantizeConfig(offload_to_disk=False)
+    harness.quantize_config = QuantizeConfig(offload=OffloadConfig(enabled=False))
     harness.quantize_config._native_floatx_forward_plan = {
         "source_format": "fp8",
         "mode": "decode",
@@ -1342,7 +1344,7 @@ def test_quantization_pipeline_installs_nf12_modules_for_every_eligible_kind(mon
     harness = base_module.BaseQModel.__new__(base_module.BaseQModel)
     nn.Module.__init__(harness)
     harness.model = model
-    harness.quantize_config = QuantizeConfig(offload_to_disk=False)
+    harness.quantize_config = QuantizeConfig(offload=OffloadConfig(enabled=False))
     harness._checkpoint_source_lock = threading.RLock()
     harness.checkpoint_source = None
     harness.auto_dtype_cast_events = []
@@ -1446,7 +1448,7 @@ def test_forward_only_processor_keeps_dense_modules_in_the_tree(monkeypatch):
     harness = base_module.BaseQModel.__new__(base_module.BaseQModel)
     nn.Module.__init__(harness)
     harness.model = model
-    harness.quantize_config = QuantizeConfig(offload_to_disk=False)
+    harness.quantize_config = QuantizeConfig(offload=OffloadConfig(enabled=False))
     harness._checkpoint_source_lock = threading.RLock()
     harness.checkpoint_source = None
     harness.auto_dtype_cast_events = []

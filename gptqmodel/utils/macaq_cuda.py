@@ -71,6 +71,16 @@ def _quant_kernel(device, dtype, scale, bh, rne, rounded, vector):
     ])
 
 
+def use_direct_packer(x: torch.Tensor, pre_scale: torch.Tensor | None) -> bool:
+    """GB10 crossover for the direct FP32 multiply and BF16 round before packing."""
+    return (
+        not torch.compiler.is_compiling()
+        and (pre_scale is None or x.numel() >= 2 * 1024**2)
+        and x.dtype in _DTYPES
+        and supported(x.device, torch.bfloat16)
+    )
+
+
 def quantize(x, packed, scales, rounding, round_bf16=False, pre_scale=None, bh=None):
     """Pack contiguous output buffers, optionally rotating 32-wide activation groups."""
     if not x.numel():
@@ -79,10 +89,10 @@ def quantize(x, packed, scales, rounding, round_bf16=False, pre_scale=None, bh=N
         if bh.device != x.device or bh.shape != (32, 32):
             raise ValueError("MACaQ expects a 32x32 rotation on the activation device.")
         bh = bh.contiguous()
-        if pre_scale is not None:
-            if pre_scale.device != x.device or pre_scale.numel() != x.shape[1]:
-                raise ValueError("MACaQ expects one pre-scale per activation column on the activation device.")
-            pre_scale = pre_scale.contiguous()
+    if pre_scale is not None:
+        if pre_scale.device != x.device or pre_scale.numel() != x.shape[1]:
+            raise ValueError("MACaQ expects one pre-scale per activation column on the activation device.")
+        pre_scale = pre_scale.contiguous()
     with torch.cuda.device(x.device):
         _, kernel = _quant_kernel(
             x.device, x.dtype, pre_scale.dtype if pre_scale is not None else None,

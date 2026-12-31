@@ -35,6 +35,25 @@ node paths and names through replacement. Translate legacy keys and layouts at
 config/checkpoint boundaries only. Access normalized fields directly and amend
 missing vocabulary in the same PR.
 
+## Model capabilities
+
+Every package model definition, including a task variant outside `MODEL_MAP`,
+must declare its own nonempty `TRAITS` and explicit `SUPPORTS` as frozensets
+of `TRAIT` and `FEATURE` from `gptqmodel/capabilities.py`. Verify the actual
+port route for each backend and use `SUPPORTS_BY_TYPE` for alias differences.
+Regenerate `docs/model-capabilities.md` with `python -m scripts.model_capabilities`.
+Follow the [declaration and test procedure](docs/attention-support.md#adding-or-changing-an-architecture)
+and the model porting and module-plan skills. These declarations describe
+architecture capabilities.
+
+Each concrete QuantLinear owns explicit `TRAITS` and `SUPPORTS` frozensets of
+`KERNEL_TRAIT` and `KERNEL_FEATURE`, plus frozen `CONSTRAINTS = KernelConstraints(...)`.
+Treat the declarations as authoritative. Never add parallel support flags.
+Check structural traits against the implementation, preserve format priorities,
+and validate runtime restrictions with the selector. Follow
+`docs/kernel-contract.md`, regenerate with `python -m scripts.kernel_capabilities`
+and run `python -m pytest tests/test_kernel_capabilities.py` with affected dispatch tests.
+
 ## Contracts
 
 [`contracts/`](contracts/README.md) holds fixed runtime contracts. Contracts
@@ -89,6 +108,8 @@ changed instructions or examples.
   Prefer native CUDA for new GPU kernels. Retire existing Triton paths when
   the replacement preserves correctness and wins measured decode and prefill
   comparisons. Preserve coverage for other devices and unsupported layouts.
+  Keep the [migration guide](docs/upgrading-to-8.md#triton-dependency-removal)
+  current when selectors or fallback conditions change.
 
 - Prefix every GPTQModel-owned CUDA, Triton and Gluon kernel entry with
   `cutlass_`, including kernels unrelated to CUTLASS. Use the package Triton JIT
@@ -166,10 +187,10 @@ for the procedure.
 | Choosing, screening, claiming, handing off or releasing issue work | [gptqmodel-issue-claims](.agents/skills/gptqmodel-issue-claims/SKILL.md) |
 | Any bug fix or behaviour-changing refactor: test the transition, not just construction | [gptqmodel-regression-test-design](.agents/skills/gptqmodel-regression-test-design/SKILL.md) |
 | Fixing or reviewing native kernel input validation or tiled memory accesses | [Derive bounds from kernel loads and pipeline startup](.agents/skills/gptqmodel-regression-test-design/references/native.md#native-kernel-input-bounds) |
-| Changing a native entry point: audit every launch's stream, empty inputs, and `SUPPORTS_*` declarations against the validator | [Audit the whole entry point](.agents/skills/gptqmodel-regression-test-design/references/native.md#audit-the-whole-entry-point-not-only-the-validator) |
+| Changing a native entry point: audit every launch's stream, empty inputs, and `TRAITS, SUPPORTS, CONSTRAINTS` declarations against the validator | [Audit the whole entry point](.agents/skills/gptqmodel-regression-test-design/references/native.md#audit-the-whole-entry-point-not-only-the-validator) |
 | Guarding non-finite values before packing or persisting: guard the transformed value, not only the source | [Non-finite and overflow guards](.agents/skills/gptqmodel-regression-test-design/references/native.md#non-finite-and-overflow-guards) |
 | An audit or review confirms a high-priority bug: update the owning skill so the bug class cannot recur, when applicable | [Prevent the bug class from recurring](.agents/skills/gptqmodel-audit-and-review/SKILL.md#prevent-the-bug-class-from-recurring) |
-| Any kernel, backend-dispatch, `SUPPORTS_*`, tile/launch geometry or packing-layout change, or a change to AUTO selection or a default fast path: write the kernel contract, validate against an independent oracle over the whole dispatch domain, and verify small-M decode **and** large-M prefill performance against a same-commit baseline | [gptqmodel-kernel-contract-verification](.agents/skills/gptqmodel-kernel-contract-verification/SKILL.md) |
+| Any kernel, backend-dispatch, `TRAITS, SUPPORTS, CONSTRAINTS`, tile/launch geometry or packing-layout change, or a change to AUTO selection or a default fast path: write the kernel contract, validate against an independent oracle over the whole dispatch domain, and verify small-M decode **and** large-M prefill performance against a same-commit baseline | [gptqmodel-kernel-contract-verification](.agents/skills/gptqmodel-kernel-contract-verification/SKILL.md) |
 | Quantization math, packers, kernels, dispatch, fusion or MLX: no dense, dequantized or expanded weight copy (including INT4 → INT8) may outlive its operation, even on fallback or compiled paths | [gptqmodel-torch-oracle-numerics](.agents/skills/gptqmodel-torch-oracle-numerics/SKILL.md) |
 | Sorting, ranking, permutations or top-k selection in quantization code: ties resolve by position on every device (`stable=True`, `deterministic_topk`) | [Deterministic ordering in the Torch oracle skill](.agents/skills/gptqmodel-torch-oracle-numerics/SKILL.md#deterministic-ordering) |
 | Paper-backed quantizer implementation or review, calibration, transforms, scale selection, shared Hessians, or quality and storage metrics | [gptqmodel-quantization-quality](.agents/skills/gptqmodel-quantization-quality/SKILL.md) |

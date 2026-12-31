@@ -7,7 +7,18 @@ import json
 import pytest
 import torch
 
-from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, EagerAttn, GPTQConfig, GPTQModel, ModelConfig
+from gptqmodel import (
+    BACKEND,
+    AWQConfig,
+    CalibrationConfig,
+    DtypeConfig,
+    EagerAttn,
+    GPTQConfig,
+    GPTQModel,
+    ModelConfig,
+    OffloadConfig,
+    PlacementConfig,
+)
 from gptqmodel.models.definitions.t5 import MT5QModel, T5QModel, UMT5QModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.t5.checkpoint import checkpoint_key
@@ -202,7 +213,7 @@ def example():
 def test_unscaled_shared_checkpoint(tmp_path, model_type):
     original = checkpoint(tmp_path, gated=True, model_type=model_type, shared_only=True)
     original.lm_head.weight = original.encoder.token_embedding.weight
-    model = GPTQModel.load(tmp_path, dtype=torch.float32, device="cpu", backend=BACKEND.TORCH).model
+    model = GPTQModel.load(tmp_path, dtypes=DtypeConfig(compute=torch.float32), placement=PlacementConfig(device="cpu"), backend=BACKEND.TORCH).model
     assert model.get_input_embeddings().weight is model.get_output_embeddings().weight
     assert model.config.scale_decoder_outputs is False
     torch.testing.assert_close(model(**example(), use_cache=False).logits, original(**example(), use_cache=False).logits)
@@ -212,7 +223,7 @@ def test_unscaled_shared_checkpoint(tmp_path, model_type):
 @torch.no_grad()
 def test_local_t5_cached_decoder_and_embedding_ownership(tmp_path, gated):
     original = checkpoint(tmp_path, gated)
-    wrapped = GPTQModel.load(tmp_path, dtype=torch.float32, device="cpu", backend=BACKEND.TORCH,
+    wrapped = GPTQModel.load(tmp_path, dtypes=DtypeConfig(compute=torch.float32), placement=PlacementConfig(device="cpu"), backend=BACKEND.TORCH,
                              attn=EagerAttn())
     model = wrapped.model
     assert isinstance(wrapped.tokenizer.tokenizer, T5Tokenizer)
@@ -240,10 +251,10 @@ def test_local_t5_cached_decoder_and_embedding_ownership(tmp_path, gated):
 ])
 def test_t5_quantizes_paired_batches_and_reloads(tmp_path, model_type, gated, method):
     original = checkpoint(tmp_path, gated, model_type)
-    quant = method(bits=4, group_size=16, device="cpu", offload_to_disk=method is GPTQConfig)
+    quant = method(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=method is GPTQConfig))
     if method is AWQConfig:
         quant.fallback = None
-    wrapped = GPTQModel.load(tmp_path, quant=quant, dtype=torch.bfloat16, backend=BACKEND.TORCH)
+    wrapped = GPTQModel.load(tmp_path, quant=quant, dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH)
     if method is GPTQConfig:
         assert wrapped.checkpoint_source is not None
         source, *_ = wrapped.checkpoint_source.resolve_tensor_source("encoder.token_embedding", "weight")
@@ -274,7 +285,7 @@ def test_t5_quantizes_paired_batches_and_reloads(tmp_path, model_type, gated, me
         assert observed == {0, 1, 2}
     output = tmp_path / "packed"
     wrapped.save(output)
-    loaded = GPTQModel.load(output, device="cpu", dtype=torch.bfloat16, backend=BACKEND.TORCH)
+    loaded = GPTQModel.load(output, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH)
     model = loaded.model
     assert model.config.model_type == model_type
     assert sum(hasattr(module, "qweight") for module in model.decoder.modules()) == 3 * (11 if gated else 10)

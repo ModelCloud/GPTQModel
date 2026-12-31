@@ -5,9 +5,11 @@ from ..swin.checkpoint import checkpoint_key as swin_key
 
 
 def checkpoint_key(name):
-    if not name.startswith("swinv2."):
+    if name.startswith("swinv2."):
+        name = name.removeprefix("swinv2.")
+    elif not name.startswith(("embeddings.", "layernorm.", "encoder.layers.")):
         return name
-    name = swin_key("swin." + name.removeprefix("swinv2."))
+    name = swin_key(name)
     return (name.replace(".input_layernorm.", ".post_self_attn_layernorm.")
             .replace(".pre_mlp_layernorm.", ".post_feedforward_layernorm.")
             .replace(".self_attn.position_bias.0.", ".self_attn.position_bias.up.")

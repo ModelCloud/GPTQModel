@@ -10,7 +10,7 @@ from tokenizers import Tokenizer
 from tokenizers.models import WordLevel
 from tokenizers.pre_tokenizers import Whitespace
 
-from gptqmodel import EagerAttn, GPTQModel, RemoteCodeConfig
+from gptqmodel import DtypeConfig, EagerAttn, GPTQModel, PlacementConfig, RemoteCodeConfig
 from gptqmodel.models.definitions.agnes import AgnesQModel
 from gptqmodel.models.ports.agnes.configuration_agnes import AgnesConfig, AgnesTextConfig, AgnesVisionConfig
 from gptqmodel.models.ports.agnes.image_processing_agnes import AgnesImageProcessor
@@ -143,6 +143,39 @@ def test_processor_counts_and_metadata_do_not_leak_between_requests():
 
 
 @pytest.mark.parametrize("kind", ["image", "video"])
+def test_processor_emits_mm_token_type_ids_for_media_placeholders(kind):
+    processor = tiny_processor()
+    if kind == "image":
+        inputs = {
+            "text": ["token_1 <|vision_start|><|image_pad|><|vision_end|>"],
+            "images": [torch.arange(3 * 4 * 4, dtype=torch.uint8).reshape(3, 4, 4)],
+        }
+        media_token_id = processor.image_token_id
+        media_type = 1
+    else:
+        inputs = {
+            "text": ["token_1 <|video_pad|>"],
+            "videos": [torch.arange(2 * 3 * 4 * 4, dtype=torch.uint8).reshape(2, 3, 4, 4)],
+            "video_metadata": [{"fps": 2.0, "total_num_frames": 2, "frames_indices": [0, 1]}],
+        }
+        media_token_id = processor.video_token_id
+        media_type = 2
+
+    opted_out = processor(**inputs, return_tensors="pt", return_mm_token_type_ids=False)
+    assert "mm_token_type_ids" not in opted_out
+
+    batch = processor(**inputs, return_tensors="pt")
+    assert torch.equal(batch["input_ids"], opted_out["input_ids"])
+    assert (batch["input_ids"] == media_token_id).sum().item() == (1 if kind == "image" else 2)
+    mm_token_type_ids = batch["mm_token_type_ids"]
+    assert mm_token_type_ids.shape == batch["input_ids"].shape
+    assert mm_token_type_ids.dtype == torch.int64
+    expected = torch.zeros_like(batch["input_ids"])
+    expected[batch["input_ids"] == media_token_id] = media_type
+    assert torch.equal(mm_token_type_ids, expected)
+
+
+@pytest.mark.parametrize("kind", ["image", "video"])
 @torch.no_grad()
 def test_local_processor_real_pixels_and_save_reload(tmp_path, kind):
     processor = tiny_processor()
@@ -161,6 +194,7 @@ def test_local_processor_real_pixels_and_save_reload(tmp_path, kind):
                       "video_metadata": [{"fps": 2.0, "total_num_frames": 2, "frames_indices": [0, 1]}]}
     batch = restored(**inputs, return_tensors="pt")
     expected = processor(**inputs, return_tensors="pt")
+    assert "mm_token_type_ids" in batch
     for key in expected:
         torch.testing.assert_close(batch[key], expected[key])
     model = AgnesForConditionalGeneration(tiny_config()).eval()
@@ -227,8 +261,8 @@ def test_public_load_owns_model_and_processor_with_malicious_metadata(tmp_path, 
         raise AssertionError("local processor must not re-enter AutoProcessor")
 
     monkeypatch.setattr(AutoProcessor, "from_pretrained", reject_auto_processor)
-    loaded = GPTQModel.load(str(tmp_path), device="cpu", remote=RemoteCodeConfig(model=trust, tokenizer=trust),
-                           dtype=torch.float32, attn=EagerAttn())
+    loaded = GPTQModel.load(str(tmp_path), placement=PlacementConfig(device="cpu"), remote=RemoteCodeConfig(model=trust, tokenizer=trust),
+                           dtypes=DtypeConfig(compute=torch.float32), attn=EagerAttn())
     assert type(loaded.model) is AgnesForConditionalGeneration
     assert type(loaded.model.config) is AgnesConfig
     assert type(loaded.processor) is AgnesProcessor

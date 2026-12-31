@@ -341,7 +341,7 @@ def test_public_gptqmodel_load_uses_local_classes_and_native_tokenizer(tmp_path,
     from tokenizers import Tokenizer
     from tokenizers.models import WordLevel
 
-    from gptqmodel import GPTQModel, RemoteCodeConfig
+    from gptqmodel import DtypeConfig, GPTQModel, PlacementConfig, RemoteCodeConfig
     from gptqmodel.models.ports.k2_horizon import K2HorizonForCausalLM
     from gptqmodel.models.ports.runtime import TokenizersBackend
 
@@ -361,7 +361,7 @@ def test_public_gptqmodel_load_uses_local_classes_and_native_tokenizer(tmp_path,
     ids = torch.tensor([[1, 5, 9]])
     with torch.no_grad():
         expected = model(ids, use_cache=False).logits
-    loaded = GPTQModel.load(str(tmp_path), device="cpu", remote=RemoteCodeConfig(model=trust, tokenizer=trust), dtype=torch.bfloat16)
+    loaded = GPTQModel.load(str(tmp_path), placement=PlacementConfig(device="cpu"), remote=RemoteCodeConfig(model=trust, tokenizer=trust), dtypes=DtypeConfig(compute=torch.bfloat16))
     assert isinstance(loaded, K2HorizonQModel)
     assert type(loaded.model) is K2HorizonForCausalLM
     assert loaded.trust_remote_code is False
@@ -379,7 +379,7 @@ def test_public_awq_scaled_native_pack_save_reload(tmp_path, variant):
     from tokenizers import Tokenizer
     from tokenizers.models import WordLevel
 
-    from gptqmodel import BACKEND, GPTQModel
+    from gptqmodel import BACKEND, DtypeConfig, GPTQModel, PlacementConfig
     from gptqmodel.models.ports.k2_horizon import K2HorizonForCausalLM
     from gptqmodel.models.ports.runtime import TokenizersBackend
     from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
@@ -391,8 +391,8 @@ def test_public_awq_scaled_native_pack_save_reload(tmp_path, variant):
                                   **{str(i): i for i in range(3, 43)}}, unk_token="[UNK]"))
     TokenizersBackend(tokenizer_object=backend, pad_token="[PAD]", unk_token="[UNK]",
                       eos_token="[EOS]").save(tmp_path)
-    wrapper = GPTQModel.load(str(tmp_path), quant=AWQConfig(device="cpu", group_size=16, fallback=None),
-                             backend=BACKEND.TORCH, dtype=torch.float16)
+    wrapper = GPTQModel.load(str(tmp_path), quant=AWQConfig(placement=PlacementConfig(device="cpu"), group_size=16, fallback=None),
+                             backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16))
     calibration = [{"input_ids": torch.tensor([[1, 5, 8, 13, 20, 9, 25, 6]]),
                     "attention_mask": torch.ones(1, 8, dtype=torch.long)} for _ in range(2)]
     wrapper.quantize(
@@ -419,7 +419,7 @@ def test_public_awq_scaled_native_pack_save_reload(tmp_path, variant):
     wrapper.save(str(saved))
     assert list(saved.glob("*.safetensors"))
     assert not list(saved.glob("*.bin"))
-    loaded = GPTQModel.load(str(saved), backend=BACKEND.TORCH, device="cpu", dtype=torch.float16)
+    loaded = GPTQModel.load(str(saved), backend=BACKEND.TORCH, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float16))
     assert {name for name, module in loaded.model.named_modules() if isinstance(module, AwqTorchLinear)} == quantized_names
     with torch.inference_mode():
         torch.testing.assert_close(loaded.model(**calibration[0], use_cache=False).logits, expected, rtol=2e-3, atol=2e-4)

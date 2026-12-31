@@ -11,24 +11,12 @@ import torch
 from safetensors.torch import load_file
 from test_checkpoint_quantization import _tiny_native, assert_identical_tensors
 
-from gptqmodel import BACKEND, CalibrationConfig, CheckpointConfig, GPTQModel, QuantizeConfig
+from gptqmodel import BACKEND, CalibrationConfig, CheckpointConfig, GPTQModel, OffloadConfig, QuantizeConfig
 from gptqmodel.adapter.adapter import Lora
 from gptqmodel.looper.checkpoint import CheckpointExtension, CheckpointStopped
 from gptqmodel.looper.stage_inputs_capture import StageInputsCapture
 from gptqmodel.models.base import BaseQModel, _calibration_tokens_per_row
-
-
-class RecordingTokenizer:
-    def __init__(self, tokenizer):
-        self.tokenizer_owner = tokenizer
-        self.calls = Counter()
-
-    def __getattr__(self, name):
-        return getattr(self.tokenizer_owner, name)
-
-    def __call__(self, text, *args, **kwargs):
-        self.calls[text] += 1
-        return self.tokenizer_owner(text, *args, **kwargs)
+from gptqmodel.utils.load_policy import PlacementConfig
 
 
 def test_text_auto_batch_measures_tokens_instead_of_character_order():
@@ -48,22 +36,33 @@ def test_text_auto_batch_measures_tokens_instead_of_character_order():
     assert _calibration_tokens_per_row(model, config) == 19
 
 
-def test_text_auto_batch_tokenizes_once_and_packs_identically(tmp_path):
+def test_text_auto_batch_tokenizes_once_and_packs_identically(tmp_path, monkeypatch):
     native, _ = _tiny_native(tmp_path, "llama")
-    qcfg = QuantizeConfig(bits=4, group_size=32, device="cpu")
+    qcfg = QuantizeConfig(bits=4, group_size=32, placement=PlacementConfig(device="cpu"))
     model = GPTQModel.load(str(native), quant=qcfg, backend=BACKEND.TORCH)
     texts = ["x" * (400 + i) for i in range(4)] + ["toy " * (16 + i) for i in range(4)]
     config = CalibrationConfig(dataset=texts, batch_size="auto", min_length=0)
     expected_width = max(len(model.tokenizer(text)["input_ids"]) for text in texts)
     assert _calibration_tokens_per_row(model, config) == expected_width
 
-    recorder = RecordingTokenizer(model.tokenizer)
-    model.tokenizer = recorder
-    model.quantize(config, backend=BACKEND.TORCH)
-    assert model.quantized
-    assert recorder.calls == Counter(texts)
+    from gptqmodel.models import base
+    from gptqmodel.utils import calibration
 
-    other = GPTQModel.load(str(native), quant=QuantizeConfig(bits=4, group_size=32, device="cpu"),
+    calls = Counter()
+    tokenize = calibration.tokenize_calibration_text
+
+    def record(tokenizer, text, **kwargs):
+        calls[text] += 1
+        return tokenize(tokenizer, text, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(base, "tokenize_calibration_text", record)
+        patch.setattr(calibration, "tokenize_calibration_text", record)
+        model.quantize(config, backend=BACKEND.TORCH)
+    assert model.quantized
+    assert calls == Counter(texts)
+
+    other = GPTQModel.load(str(native), quant=QuantizeConfig(bits=4, group_size=32, placement=PlacementConfig(device="cpu")),
                            backend=BACKEND.TORCH)
     other.quantize(replace(config, batch_size=1), backend=BACKEND.TORCH)
     model.save(tmp_path / "auto-text")
@@ -103,12 +102,12 @@ def test_checkpoint_keeps_independent_automatic_eora_batch_size(tmp_path, monkey
             patch.setattr(BaseQModel, "_auto_calibration_batch_size", estimate)
             patch.setattr(StageInputsCapture, "cache_inputs", capture)
             qcfg = QuantizeConfig(
-                bits=4, group_size=32, desc_act=False, device="cuda:0", offload_to_disk=True,
-                offload_to_disk_path=str(tmp_path / f"offload-{label}"),
+                bits=4, group_size=32, desc_act=False, placement=PlacementConfig(device="cuda:0"), offload=OffloadConfig(enabled=True, path=str(tmp_path / f'offload-{label}')),
             )
             model = GPTQModel.load(str(native), quant=qcfg, backend=BACKEND.TORCH)
             adapter = Lora(rank=4, path=f"{checkpoint.path}-adapter")
-            model.quantize(calibration, backend=BACKEND.TORCH, checkpoint=checkpoint, adapter=adapter)
+            model.quantize_config.adapter = adapter
+            model.quantize(calibration, backend=BACKEND.TORCH, checkpoint=checkpoint)
             model.save(tmp_path / label)
         return (
             load_file(tmp_path / label / "model.safetensors"),

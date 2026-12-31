@@ -23,13 +23,13 @@ generation-configuration module.
 import copy
 import json
 import os
-import warnings
 from abc import ABC, abstractmethod
 from collections.abc import Callable
 from dataclasses import dataclass, fields, is_dataclass
 from typing import TYPE_CHECKING, Any, Optional, Union
 
 from gptqmodel_torch.checkpoint_paths import validate_checkpoint_auth
+from gptqmodel_torch.kv_policy import BatchingConfig, KVCacheConfig
 
 from ....utils.hub import cached_file, resolve_revision
 from .generation_primitives import (
@@ -464,14 +464,8 @@ class GenerationConfig(PushToHubMixin):
         self.compile_config = kwargs.pop("compile_config", None)
         self.disable_compile = kwargs.pop("disable_compile", None)
 
-        # Deprecated in 5.13
-        self.continuous_batching_config = kwargs.pop("continuous_batching_config", None)
-        if self.continuous_batching_config is not None:
-            msg = (
-                "Passing ContinuousBatchingConfig through GenerationConfig is deprecated and will be removed in v5.19. "
-                "Please pass it separately using the continuous_batching_config kwarg."
-            )
-            warnings.warn(msg, FutureWarning, stacklevel=2)
+        if "continuous_batching_config" in kwargs:
+            raise TypeError("Pass continuous_batching_config directly to generate_batch")
 
         # Deprecated (moved to the Hub). TODO remove for v5
         self.low_memory = kwargs.pop("low_memory", None)
@@ -1625,6 +1619,8 @@ class CompileConfig:
     See [`torch.compile`](https://pytorch.org/docs/stable/generated/torch.compile.html) for more details on the arguments.
 
     Args:
+        enabled (`bool`, *optional*, defaults to `True`):
+            Whether to allow compilation. Omit the policy from the wrapper to select automatically.
         fullgraph (`bool`, *optional*, defaults to `False`):
             If False (default), attempts to discover compilable regions that will be optimized. If True, then require
             that the entire function be capturable into a single graph. If this is not possible (that is, if there are
@@ -1665,9 +1661,17 @@ class CompileConfig:
     # Used to flag our `generate` call to compile on e.g. CPU. Often not optimal, but useful for testing purposes.
     _compile_all_devices = None
 
+    enabled: bool = True
+
+    def __post_init__(self):
+        if type(self.enabled) is not bool:
+            raise TypeError("CompileConfig.enabled must be bool")
+
     def to_dict(self) -> dict[str, Any]:
-        """Serializes this instance to a Python dictionary."""
-        return copy.deepcopy({key: value for key, value in self.__dict__.items() if key != "_compile_all_devices"})
+        """Return only arguments accepted by torch.compile."""
+        return copy.deepcopy({
+            key: value for key, value in self.__dict__.items() if key not in ("_compile_all_devices", "enabled")
+        })
 
 
 
@@ -1676,7 +1680,7 @@ class CompileConfig:
 class ContinuousBatchingConfig:
     """Package-owned configuration for continuous batching.
 
-    The fields and behavior mirror Transformers 5.26's
+    Scheduling fields follow Transformers 5.26's
     ``ContinuousBatchingConfig`` and are consumed by the package-owned
     continuous-batching runtime in :mod:`runtime.continuous_batching`. Unlike
     the framework copy, constructing it never mutates process environment
@@ -1684,11 +1688,10 @@ class ContinuousBatchingConfig:
     before ``init_process_group``.
     """
 
-    page_size: int = 256
+    kv: KVCacheConfig = KVCacheConfig(backend="paged")
     num_blocks: int | None = None
-    max_batch_tokens: int | None = None
+    batching: BatchingConfig = BatchingConfig(max_batch_size=None)
     max_memory_percent: float | None = None
-    max_requests_per_batch: int | None = None
     max_blocks_per_request: int | None = None
     allow_block_sharing: bool = True
     use_async_batching: bool | None = None
@@ -1710,37 +1713,18 @@ class ContinuousBatchingConfig:
     drop_unsupported_processors: bool = True
     disable_nccl_graph_mixing: bool = True
     cpu_group_timeout: float | None = 300.0
-    use_default_compile_configs: bool | None = None
-    max_cached_graphs: int | None = None
-    block_size: int | None = None
 
     def __post_init__(self):
+        if not isinstance(self.batching, BatchingConfig):
+            raise TypeError("batching must be a BatchingConfig")
+        if not isinstance(self.kv, KVCacheConfig):
+            raise TypeError("kv must be a KVCacheConfig")
+        if self.kv.backend != "paged" or self.kv.radix is not None or self.kv.quant is not None or self.kv.attn != "native":
+            raise ValueError("The runtime batch scheduler requires unquantized native paged KV without radix")
         if isinstance(self.varlen_compile_config, dict):
             self.varlen_compile_config = CompileConfig(**self.varlen_compile_config)
         if isinstance(self.decode_compile_config, dict):
             self.decode_compile_config = CompileConfig(**self.decode_compile_config)
-
-        if self.use_default_compile_configs is not None:
-            if self.use_default_compile_configs:
-                level_msg = "setting default_compile_level to 3. Consider using a lower level for faster warmup time."
-                self.default_compile_level = 3
-            else:
-                level_msg = "setting default_compile_level to 0."
-                self.default_compile_level = 0
-            logger.warning(
-                "use_default_compile_configs is deprecated: please use default_compile_level instead. For backwards "
-                f"compatibility, {level_msg}"
-            )
-        if self.max_cached_graphs is not None:
-            logger.warning(
-                "max_cached_graphs is deprecated: maximum number of graph is no longer an issue. Deprecated in 5.13."
-            )
-        if self.block_size is not None:
-            logger.warning(
-                "block_size is deprecated: please use page_size instead. For backwards compatibility, block_size will "
-                "be used as the full attention page size."
-            )
-            self.page_size = self.block_size
 
     @property
     def cuda_graph_booleans(self) -> tuple[bool, bool]:

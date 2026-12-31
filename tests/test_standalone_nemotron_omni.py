@@ -8,7 +8,7 @@ import torch
 from datashoal import SafeTensors
 from eager_ssm_kernels import eager_torch_ssm_kernels
 
-from gptqmodel_torch import load_checkpoint
+from gptqmodel_torch import BatchingConfig, KVCacheConfig, RadixConfig, load_checkpoint
 from gptqmodel_torch.checkpoint import checkpoint_tensors, quantize_checkpoint
 from tests.test_nemotron_omni_local_port import legacy_state, tiny_config, tiny_model
 from tests.test_standalone_beam import unpack_weights
@@ -111,7 +111,7 @@ def test_nemotron_omni_packed_image_video_and_private_dispatch(
         wanted[key] = [chosen.item(), second.item()]
         cached[key] = next_found.logits
     assert (logits["video"][:, -1] - logits["other-video"][:, -1]).abs().max() > 1e-5
-    dispatch = model.continuous_dispatch(page_size=4, max_batch_size=4)
+    dispatch = model.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=4, attn="gather", radix=RadixConfig()), batching=BatchingConfig(max_batch_size=4))
     got = {key: [] for key in wanted}
     for key, row in rows.items():
         dispatch.submit(key, row["input_ids"][0].tolist(), max_new_tokens=2,

@@ -6,7 +6,7 @@
 from model_test import ModelTest
 from parameterized import parameterized
 
-from gptqmodel import BACKEND, GPTQModel
+from gptqmodel import BACKEND, GPTQModel, PlacementConfig
 from gptqmodel.models._const import DEVICE
 
 
@@ -21,7 +21,7 @@ class TestLlama_TorchFused(ModelTest):
         model = GPTQModel.load(
             self.NATIVE_MODEL_ID,
             backend=BACKEND.TORCH_FUSED,
-            device=DEVICE.CPU,
+            placement=PlacementConfig(device=DEVICE.CPU),
         )
         tokenizer = model.tokenizer
         generate_str = self.generate_stable_with_limit(

@@ -65,11 +65,6 @@ def _fake_quant_tensors(in_features=32, out_features=8, group_size=32):
 
 def _patch_backend(monkeypatch, backend, calls):
     if backend == "triton":
-        triton_state = getattr(
-            gemm_awq_triton, "tritonv2", SimpleNamespace(TRITON_AVAILABLE=False)
-        )
-        monkeypatch.setattr(gemm_awq_triton, "tritonv2", triton_state, raising=False)
-        monkeypatch.setattr(triton_state, "TRITON_AVAILABLE", True)
 
         def fake_dequant(qweight, scales, qzeros, *, output_dtype=torch.float16):
             calls["dequant"] += 1
@@ -84,13 +79,10 @@ def _patch_backend(monkeypatch, backend, calls):
             )
 
         monkeypatch.setattr(
-            gemm_awq_triton, "awq_dequantize_triton", fake_dequant, raising=False
-        )
-        monkeypatch.setattr(
             gemm_awq_triton, "awq_gemm_triton", fake_gemm, raising=False
         )
         triton_gemm = _triton_gemm_module(monkeypatch)
-        monkeypatch.setattr(triton_gemm, "awq_dequantize_triton", fake_dequant, raising=False)
+        monkeypatch.setattr("gptqmodel.quantization.awq.modules.dequant.awq_dequantize", fake_dequant)
         monkeypatch.setattr(triton_gemm, "awq_gemm_triton", fake_gemm, raising=False)
         return gemm_awq_triton.AwqGemmTritonFn
 
@@ -111,9 +103,9 @@ def _patch_backend(monkeypatch, backend, calls):
 
 
 def test_awq_triton_declared_shapes_match_kernel_contract():
-    assert AwqGEMMTritonLinear.SUPPORTS_GROUP_SIZE == [-1, 32, 64, 128]
-    assert AwqGEMMTritonLinear.SUPPORTS_IN_FEATURES_DIVISIBLE_BY == [32]
-    assert AwqGEMMTritonLinear.SUPPORTS_OUT_FEATURES_DIVISIBLE_BY == [8]
+    assert AwqGEMMTritonLinear.CONSTRAINTS.group_sizes == (-1, 32, 64, 128)
+    assert AwqGEMMTritonLinear.CONSTRAINTS.in_features_divisible_by == (32,)
+    assert AwqGEMMTritonLinear.CONSTRAINTS.out_features_divisible_by == (8,)
 
 
 @pytest.mark.parametrize("backend", ["jit", "triton"])

@@ -6,6 +6,7 @@ from ..vit.configuration import ViTConfig
 
 class BeitConfig(ViTConfig):
     model_type = "beit"
+    vocab_size: int = 8192
     use_mask_token: bool = False
     use_absolute_position_embeddings: bool = False
     use_relative_position_bias: bool = True
@@ -21,7 +22,7 @@ class BeitConfig(ViTConfig):
     use_auxiliary_head: bool = True
 
     classifier_architecture = "BeitForImageClassification"
-    feature_architecture = None
+    feature_architecture = "BeitModel"
 
     @property
     def layerscale_value(self):
@@ -30,7 +31,13 @@ class BeitConfig(ViTConfig):
     def __post_init__(self, **kwargs):
         super().__post_init__(**kwargs)
         features = self.feature_architecture is not None and self.architectures == [self.feature_architecture]
-        if self.model_type == "beit" and self.architectures == ["BeitForSemanticSegmentation"]:
+        masked = self.model_type == "beit" and self.architectures == ["BeitForMaskedImageModeling"]
+        if masked:
+            if not self.use_mask_token or not self.use_shared_relative_position_bias or self.use_relative_position_bias:
+                raise ValueError("Masked BEiT requires a mask token and only shared relative bias")
+            if not self.use_mean_pooling or self.vocab_size < 1:
+                raise ValueError("Masked BEiT requires the mean-pooling backbone and positive vocabulary size")
+        elif self.model_type == "beit" and self.architectures == ["BeitForSemanticSegmentation"]:
             if min(self.pool_scales, default=0) < 1 or self.image_size < 2 * self.patch_size:
                 raise ValueError("BEiT segmentation requires positive pooling scales and at least a 2x2 grid")
             indices = tuple(self.segmentation_indices)
@@ -44,15 +51,19 @@ class BeitConfig(ViTConfig):
                 raise ValueError("BEiT segmentation requires a single auxiliary convolution")
         elif not features and self.architectures and self.classifier_architecture not in self.architectures:
             raise ValueError(f"{self.model_type} requires an image classification checkpoint")
-        if features:
+        if self.use_absolute_position_embeddings and (
+            self.model_type != "beit" or self.architectures != [self.classifier_architecture]
+        ):
+            raise ValueError("Absolute positions require a BEiT image classifier")
+        if features and self.model_type != "beit":
             if self.use_mean_pooling or self.use_relative_position_bias or not self.use_shared_relative_position_bias:
                 raise ValueError(f"{self.model_type} features require shared relative position bias without mean pooling")
-        else:
+        elif not masked:
             if not self.use_mean_pooling:
                 raise ValueError(f"{self.model_type} requires mean pooling")
-            if not self.use_relative_position_bias or self.use_shared_relative_position_bias:
-                raise ValueError(f"{self.model_type} requires per-layer relative position bias")
-        if self.use_mask_token or self.use_absolute_position_embeddings:
-            raise ValueError(f"{self.model_type} requires no absolute positions or mask token")
+            if self.use_relative_position_bias == self.use_absolute_position_embeddings or self.use_shared_relative_position_bias:
+                raise ValueError(f"{self.model_type} requires either per-layer relative bias or absolute classifier positions")
+        if self.use_mask_token and not masked:
+            raise ValueError(f"{self.model_type} requires no mask token")
         if self.layer_scale_init_value <= 0 or not self.qkv_bias:
             raise ValueError(f"{self.model_type} requires residual scales and query/value biases")

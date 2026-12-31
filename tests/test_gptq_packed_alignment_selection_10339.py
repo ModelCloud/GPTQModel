@@ -27,13 +27,12 @@ pytestmark = [pytest.mark.cpu]
 def _auto_kernel_class():
     """A non-auto-padding AUTO kernel so the bridge returns a dispatcher."""
 
+    from gptqmodel.kernel_capabilities import KERNEL_FEATURE
     declarations = {
-        name: getattr(TorchLinear, name)
-        for name in dir(TorchLinear)
-        if name.startswith("SUPPORTS") and not callable(getattr(TorchLinear, name))
+        "TRAITS": TorchLinear.TRAITS,
+        "SUPPORTS": TorchLinear.SUPPORTS - {KERNEL_FEATURE.AUTO_PADDING, KERNEL_FEATURE.BACKEND_SELECTION},
+        "CONSTRAINTS": TorchLinear.CONSTRAINTS,
     }
-    declarations["SUPPORTS_AUTO_PADDING"] = False
-    declarations["SUPPORTS_BACKEND_SELECTION"] = False
     return type("_AutoKernel", (TorchLinear,), declarations)
 
 
@@ -48,7 +47,7 @@ def auto_kernel_registry(monkeypatch):
         {
             METHOD.GPTQ: {
                 FORMAT.GPTQ: {
-                    BACKEND.GPTQ_TRITON: _AutoKernel,
+                    BACKEND.MARLIN: _AutoKernel,
                     BACKEND.GPTQ_TORCH: TorchLinear,
                 }
             }

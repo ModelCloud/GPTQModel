@@ -13,6 +13,7 @@ from eager_ssm_kernels import eager_torch_ssm_kernels
 from PIL import Image
 from tokenizers import Tokenizer
 
+from gptqmodel import OffloadConfig
 from gptqmodel.models.definitions.zdtaichu5 import ZDTaichu5QModel
 from gptqmodel.models.local import LocalModelLoader
 from gptqmodel.models.ports.native.qwen3_5.modeling_qwen3_5 import Qwen3_5ForCausalLM
@@ -246,7 +247,7 @@ def test_video_before_image_keeps_visual_payload_order(tmp_path):
 @pytest.mark.parametrize("trust,bypass", [(None, None), (False, "0"), (True, "1")])
 @torch.inference_mode()
 def test_public_load_never_executes_hostile_model_tokenizer_processor(tmp_path, monkeypatch, trust, bypass):
-    from gptqmodel import BACKEND, GPTQModel, RemoteCodeConfig
+    from gptqmodel import BACKEND, DtypeConfig, GPTQModel, PlacementConfig, RemoteCodeConfig
 
     if bypass is None:
         monkeypatch.delenv("GPTQ_BYPASS_SAFETY_CHECKS", raising=False)
@@ -270,8 +271,8 @@ def test_public_load_never_executes_hostile_model_tokenizer_processor(tmp_path, 
             value["auto_map"]["AutoTokenizer"] = ["hostile.Evil", "hostile.Evil"]
             value["tokenizer_class"] = "EvilTokenizer"
         p.write_text(json.dumps(value))
-    loaded = GPTQModel.load(str(tmp_path), device="cpu", backend=BACKEND.TORCH,
-                           dtype=torch.float32, remote=RemoteCodeConfig(model=trust, tokenizer=trust))
+    loaded = GPTQModel.load(str(tmp_path), placement=PlacementConfig(device="cpu"), backend=BACKEND.TORCH,
+                           dtypes=DtypeConfig(compute=torch.float32), remote=RemoteCodeConfig(model=trust, tokenizer=trust))
     assert type(loaded.model) is ZDTaichu5_0_ForConditionalGeneration
     assert type(loaded.processor) is ZDTaichu5_0_Processor
     tok = getattr(loaded.tokenizer, "tokenizer", loaded.tokenizer)
@@ -403,7 +404,7 @@ def test_ragged_beams_match_per_row_stepwise_logits_and_cache_isolation():
 @pytest.mark.parametrize("offload", [False, True])
 def test_public_image_awq_scale_search_pack_infer_and_two_exact_cycles(
         tmp_path, monkeypatch, layout, kv_heads, bias, offload):
-    from gptqmodel import BACKEND, GPTQModel
+    from gptqmodel import BACKEND, DtypeConfig, GPTQModel, PlacementConfig
     from gptqmodel.looper import awq_processor
     from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
     from gptqmodel.quantization.config import AWQConfig, CalibrationConfig
@@ -413,9 +414,8 @@ def test_public_image_awq_scale_search_pack_infer_and_two_exact_cycles(
     source.save(tmp_path)
     release_assets(tmp_path)
     model = GPTQModel.load(str(tmp_path), quant=AWQConfig(
-        device="cpu", bits=4, group_size=16, fallback=None, offload_to_disk=offload,
-        offload_to_disk_path=str(tmp_path / "offloaded"),
-    ), backend=BACKEND.TORCH, dtype=torch.float16)
+        placement=PlacementConfig(device="cpu"), bits=4, group_size=16, fallback=None, offload=OffloadConfig(enabled=offload, path=str(tmp_path / 'offloaded')),
+    ), backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16))
     image = Image.frombytes("RGB", (16, 16), bytes(range(256)) * 3)
     conversations = [[{"role": "user", "content": [
         {"type": "image", "image": image}, {"type": "text", "text": "Describe these colors and textures in detail."},
@@ -477,7 +477,7 @@ def test_public_image_awq_scale_search_pack_infer_and_two_exact_cycles(
     for cycle in range(2):
         target = tmp_path / f"quantized-{cycle}"
         model.save(str(target))
-        model = GPTQModel.load(str(target), backend=BACKEND.TORCH, device="cpu", dtype=torch.float16)
+        model = GPTQModel.load(str(target), backend=BACKEND.TORCH, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float16))
         assert {name for name, layer in model.model.named_modules() if isinstance(layer, AwqTorchLinear)} == expected_modules
         assert packed.keys() == model.model.state_dict().keys()
         for key, value in model.model.state_dict().items():

@@ -1,6 +1,8 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 
+from gptqmodel import capabilities as caps
+
 from ...utils.model import MODALITY
 from ..base import BaseQModel
 from ..local import LocalModelLoader
@@ -9,6 +11,9 @@ from ..ports.step5.checkpoint import step5_checkpoint_key_for_load
 
 
 class Step5TextQModel(BaseQModel):
+    TRAITS = frozenset({caps.TRAIT.MOE, caps.TRAIT.CAUSAL})
+    SUPPORTS = caps.EAGER
+
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.step5.configuration_step5.Step5TextConfig",
         model_class="gptqmodel.models.ports.step5.modeling_step5.Step5ForCausalLM",
@@ -82,6 +87,9 @@ class Step5TextQModel(BaseQModel):
 
 
 class Step5VLQModel(Step5TextQModel):
+    TRAITS = frozenset({caps.TRAIT.MOE, caps.TRAIT.VISION})
+    SUPPORTS = caps.EAGER
+
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.step5.configuration_step5.Step5Config",
         model_class="gptqmodel.models.ports.step5.modeling_step5.Step5ForConditionalGeneration",

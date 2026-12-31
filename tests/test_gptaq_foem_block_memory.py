@@ -17,11 +17,13 @@ import pytest
 import torch
 import torch.nn as nn
 
+from gptqmodel import OffloadConfig
 from gptqmodel.looper.named_module import NamedModule
 from gptqmodel.looper.native_processor import NATIVE_INPUTS_STATE_KEY
 from gptqmodel.quantization.config import FOEMConfig, GPTAQConfig, QuantizeConfig
 from gptqmodel.quantization.foem import FOEM
 from gptqmodel.quantization.gptaq import GPTAQ
+from tests.memory_measurement import MIB, measure_peak_memory
 
 
 def _task(
@@ -59,7 +61,7 @@ def _task(
         damp_percent=damp_percent,
         fallback=None,
         mse=0,
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
         **extra,
     )
     named = NamedModule(
@@ -133,32 +135,34 @@ def test_block_pass_does_not_allocate_a_full_quantized_copy(
 def test_block_pass_peak_transient_memory_is_bounded(kind, dtype, ordering):
     rows, cols = 4096, 1024
     device = torch.device("cuda", 0)
-    task = _task(
-        kind,
-        rows,
-        cols,
-        dtype=dtype,
+
+    def setup():
+        task = _task(
+            kind,
+            rows,
+            cols,
+            dtype=dtype,
+            device=device,
+            group_size=128,
+            ordering=ordering,
+        )
+        return lambda: task.quantize(blocksize=128)
+
+    report = measure_peak_memory(
+        setup=setup,
+        baseline_matmul_shapes=[
+            ((rows, 128), (128, cols - 128), torch.float32),
+            ((cols, cols), (cols, cols), torch.float32),
+        ],
         device=device,
-        group_size=128,
-        ordering=ordering,
     )
-    torch.cuda.synchronize(device)
-    torch.cuda.reset_peak_memory_stats(device)
-    baseline = torch.cuda.memory_allocated(device)
-
-    task.quantize(blocksize=128)
-    torch.cuda.synchronize(device)
-
-    peak = torch.cuda.max_memory_allocated(device) - baseline
-    weight_bytes = rows * cols * torch.finfo(torch.float32).bits // 8
     # FP32 FOEM modules keep an exact FP32 raw-weight plane; FP16/BF16 modules
     # narrow that plane to the module dtype.
-    multiplier = 5.25 if kind == "foem" and dtype == torch.float32 else 4.5
-    budget = int(multiplier * weight_bytes)
-    assert peak <= budget, (
-        f"{kind} {dtype} {ordering} peak {peak / 2**20:.2f} MiB exceeds "
-        f"{budget / 2**20:.2f} MiB ({multiplier}x FP32 working weight)"
-    )
+    if kind == "foem":
+        allowance = 60 * MIB
+    else:
+        allowance = 44 * MIB if dtype == torch.float32 else 52 * MIB
+    report.assert_within(allowance, label=f"{kind} {dtype} {ordering}")
 
 
 def _fp64_oracle(weight, kind, alpha, beta, damp_percent):

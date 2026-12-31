@@ -10,7 +10,15 @@ from eager_ssm_kernels import eager_torch_ssm_kernels
 from safetensors.torch import load_file, save_file
 from tokenizers import Tokenizer, models, pre_tokenizers
 
-from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, RemoteCodeConfig
+from gptqmodel import (
+    BACKEND,
+    CalibrationConfig,
+    DtypeConfig,
+    GPTQModel,
+    OffloadConfig,
+    PlacementConfig,
+    RemoteCodeConfig,
+)
 from gptqmodel.models.definitions.nemotron_h_puzzle import NemotronHPuzzleQModel
 from gptqmodel.models.ports.nemotron_h_puzzle import NemotronHPuzzleConfig, NemotronHPuzzleForCausalLM
 from gptqmodel.models.ports.nemotron_h_puzzle.modeling_nemotron_h_puzzle import NemotronHPuzzleCache
@@ -281,9 +289,9 @@ def test_public_load_ignores_hostile_maps_and_retries(tmp_path, monkeypatch, byp
     payload = tensor_path.read_bytes()
     tensor_path.write_bytes(b"broken safetensors")
     with pytest.raises(Exception, match="[Hh]eader|safetensors|Safetensor"):
-        GPTQModel.load(str(tmp_path), remote=RemoteCodeConfig(model=trust, tokenizer=trust), device="cpu", dtype=torch.float32)
+        GPTQModel.load(str(tmp_path), remote=RemoteCodeConfig(model=trust, tokenizer=trust), placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float32))
     tensor_path.write_bytes(payload)
-    loaded = GPTQModel.load(str(tmp_path), remote=RemoteCodeConfig(model=trust, tokenizer=trust), device="cpu", dtype=torch.float32)
+    loaded = GPTQModel.load(str(tmp_path), remote=RemoteCodeConfig(model=trust, tokenizer=trust), placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float32))
     assert type(loaded) is NemotronHPuzzleQModel
     assert type(loaded.model) is NemotronHPuzzleForCausalLM
     with torch.no_grad():
@@ -322,6 +330,44 @@ def test_left_padding_causality_replay_and_cache_reset():
             reference = _moe(h, layer.mixer) if delta is None else delta(h, layer.mixer, mask)
             torch.testing.assert_close(replay.double(), captured.double() + reference, atol=2e-6, rtol=2e-5)
             hidden = replay
+
+
+@pytest.mark.parametrize("implementation", ["eager", "sdpa"])
+@torch.inference_mode()
+def test_captured_puzzle_replay_matches_native_layers_with_padding(implementation):
+    model = varied_model(tiny_config(attn_implementation=implementation))
+    wrapped = NemotronHPuzzleQModel(model=model, quantized=False, quantize_config=None)
+    padding = torch.tensor([[0, 0, 1, 1, 1, 1, 1], [0, 1, 1, 1, 1, 1, 1]])
+    layers = model.model.layers
+    device = TOKENS.device
+    native = []
+
+    def record(layer, args, kwargs, output):
+        native.append((args, kwargs, output))
+
+    hooks = [layer.register_forward_hook(record, with_kwargs=True) for layer in layers]
+    try:
+        model(TOKENS, attention_mask=padding, use_cache=False)
+    finally:
+        for hook in hooks:
+            hook.remove()
+
+    args, kwargs, _ = native[0]
+    wrapped.begin_input_capture_example({"attention_mask": padding}, device)
+    try:
+        captured = wrapped.capture_layer_type_replay_kwargs(args, kwargs, device, kwargs.copy())
+    finally:
+        wrapped.end_input_capture_example()
+
+    hidden = args[0]
+    for layer, (_, native_kwargs, expected) in zip(layers, native, strict=True):
+        replay = wrapped.prepare_layer_replay_kwargs(layer, [hidden], captured.copy(), device)
+        if layer.block_type == "moe":
+            assert replay["attention_mask"] is None
+        else:
+            torch.testing.assert_close(replay["attention_mask"], native_kwargs["attention_mask"])
+        hidden = layer(hidden, **replay)
+        torch.testing.assert_close(hidden, expected, rtol=0, atol=0)
 
 
 @pytest.mark.parametrize("kv_heads", [1, 2, 4])
@@ -407,8 +453,8 @@ def test_public_awq_scaled_pack_infer_and_two_reload_cycles(tmp_path, kv_heads, 
     checkpoint = load_file(tensor_file)
     checkpoint[mtp_key] = dense[mtp_key]
     save_file(checkpoint, tensor_file, metadata={"format": "pt"})
-    qcfg = AWQConfig(bits=4, group_size=16, fallback=None, device="cpu", offload_to_disk=offload)
-    wrapped = GPTQModel.load(str(native), quant=qcfg, dtype=torch.float16)
+    qcfg = AWQConfig(bits=4, group_size=16, fallback=None, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=offload))
+    wrapped = GPTQModel.load(str(native), quant=qcfg, dtypes=DtypeConfig(compute=torch.float16))
     calibration = [dict(tokenizer(text, return_tensors="pt")) for text in
                    ["the quick brown fox jumps over lazy dog", "the fox jumps over the dog"]]
     wrapped.quantize(
@@ -443,7 +489,7 @@ def test_public_awq_scaled_pack_infer_and_two_reload_cycles(tmp_path, kv_heads, 
         # Router columns are multiplied by exactly what its input norm was divided by.
         torch.testing.assert_close((disk_state[router] * disk_state[norm]).float(),
                                    (dense[router] * dense[norm]).float(), rtol=2e-3, atol=2e-3)
-        wrapped = GPTQModel.load(str(out), backend=BACKEND.TORCH, device="cpu", dtype=torch.float16)
+        wrapped = GPTQModel.load(str(out), backend=BACKEND.TORCH, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float16))
         loaded_state = wrapped.model.state_dict()
         assert set(disk_state) - set(loaded_state) == {mtp_key}
         assert all(key.endswith(".qzeros_format") for key in set(loaded_state) - set(disk_state))

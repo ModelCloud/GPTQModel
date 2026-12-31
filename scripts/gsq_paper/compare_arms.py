@@ -22,7 +22,7 @@ from pathlib import Path
 
 import torch
 
-from gptqmodel import BACKEND, GPTQModel, SDPAttn
+from gptqmodel import BACKEND, DtypeConfig, GPTQModel, PlacementConfig, SDPAttn
 from gptqmodel.utils.dataset_loader import load_calibration_documents as documents
 from gptqmodel.utils.torch import resolve_torch_device, torch_empty_cache
 
@@ -33,8 +33,8 @@ def _score_range(model_path, ids_by_document, device, backend, dtype):
     # split the model across devices, and a sharded forward then fails on the
     # first embedding lookup.
     model = GPTQModel.load(model_path, backend=getattr(BACKEND, backend),
-                           dtype=dtype, attn=SDPAttn(),
-                           device_map={'': device})
+                           dtypes=DtypeConfig.from_compute(dtype), attn=SDPAttn(),
+                           placement=PlacementConfig(device=device))
     model.model.to(device).eval()
     per_document, total, tokens = [], 0.0, 0
     with torch.inference_mode():

@@ -27,6 +27,7 @@ from gptqmodel import BACKEND, CalibrationConfig, ConfigBase, ModelBase, Quantiz
 from gptqmodel.models.base import BaseQModel
 from gptqmodel.models.ports.runtime import TokenizersBackend
 from gptqmodel.nn_modules.qlinear.torch import TorchLinear
+from gptqmodel.utils.load_policy import PlacementConfig
 
 
 pytestmark = [pytest.mark.cpu, pytest.mark.slow]
@@ -297,7 +298,7 @@ def _quantize(
     model = ParallelCalibrationQModel._load_source(
         str(tmp_path),
         quantize_config=QuantizeConfig(
-            bits=4, group_size=32, device="cpu", desc_act=False
+            bits=4, group_size=32, placement=PlacementConfig(device="cpu"), desc_act=False
         ),
         backend=BACKEND.TORCH,
         module_tree="auto",
@@ -450,7 +451,7 @@ def test_single_branch_replay_context_is_unchanged(tmp_path):
     model = ParallelCalibrationQModel._load_source(
         str(tmp_path),
         quantize_config=QuantizeConfig(
-            bits=4, group_size=32, device="cpu", desc_act=False
+            bits=4, group_size=32, placement=PlacementConfig(device="cpu"), desc_act=False
         ),
         backend=BACKEND.TORCH,
         module_tree="auto",

@@ -12,6 +12,9 @@ from types import SimpleNamespace
 import pytest
 import torch
 
+from gptqmodel import OffloadConfig
+from gptqmodel.utils.load_policy import PlacementConfig
+
 
 def _write_checkpoint_marker(path):
     with open(path, "w", encoding="utf-8") as marker:
@@ -384,8 +387,8 @@ def test_staged_awq_gpu_survives_post_quantize_views(tmp_path, monkeypatch):
     monkeypatch.setattr(host_mod, "requires_pinned_d2h", lambda device: True)
     training = {"enabled": True, "initializer": "awq", "epochs": 1, "qk_steps": 2,
                 "batch_size": 1, "microbatch_size": 1}
-    quant_config = AWQConfig(bits=4, group_size=32, sym=False, device=DEVICE.CUDA,
-                             offload_to_disk=False, gsq_training=training)
+    quant_config = AWQConfig(bits=4, group_size=32, sym=False, placement=PlacementConfig(device=DEVICE.CUDA),
+                             offload=OffloadConfig(enabled=False), gsq_training=training)
     wrapper = LlamaQModel(model=model, quantized=False, quantize_config=quant_config,
                           tokenizer=tokenizer, model_local_path=str(tmp_path / "dense"))
     wrapper.quantize(
@@ -412,7 +415,7 @@ def test_staged_llama_checkpoint_roundtrip(tmp_path, monkeypatch, method, bits, 
     from tokenizers.models import WordLevel
     from transformers import PreTrainedTokenizerFast
 
-    from gptqmodel import EagerAttn, GPTQModel
+    from gptqmodel import DtypeConfig, EagerAttn, GPTQModel, PlacementConfig
     from gptqmodel.models._const import DEVICE
     from gptqmodel.models.definitions.llama import LlamaQModel
     from gptqmodel.models.ports.native.llama.configuration_llama import LlamaConfig
@@ -459,11 +462,11 @@ def test_staged_llama_checkpoint_roundtrip(tmp_path, monkeypatch, method, bits, 
                     "batch_size": 1, "microbatch_size": 1}
     if method == "gptq":
         quant_config = GPTQConfig(bits=bits, group_size=32, format=FORMAT.GPTQ_V2,
-                                  act_group_aware=False, device=DEVICE.CPU, offload_to_disk=False,
+                                  act_group_aware=False, placement=PlacementConfig(device=DEVICE.CPU), offload=OffloadConfig(enabled=False),
                                   gsq_training=training)
     else:
-        quant_config = AWQConfig(bits=4, group_size=32, sym=False, device=DEVICE.CPU,
-                                 offload_to_disk=False, gsq_training=training)
+        quant_config = AWQConfig(bits=4, group_size=32, sym=False, placement=PlacementConfig(device=DEVICE.CPU),
+                                 offload=OffloadConfig(enabled=False), gsq_training=training)
     wrapper = LlamaQModel(model=model, quantized=False, quantize_config=quant_config,
                           tokenizer=tokenizer, model_local_path=str(tmp_path / "dense"))
     wrapper.quantize(
@@ -498,7 +501,7 @@ def test_staged_llama_checkpoint_roundtrip(tmp_path, monkeypatch, method, bits, 
         before = wrapper.model(ids, use_cache=False).logits
     wrapper.save(str(tmp_path / "quantized"))
     loaded = GPTQModel.load(str(tmp_path / "quantized"), backend=BACKEND.TORCH,
-                            device="cpu", dtype=torch.float16, attn=EagerAttn())
+                            placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float16), attn=EagerAttn())
     assert loaded.quantize_config.gsq_training.to_dict() == wrapper.quantize_config.gsq_training.to_dict()
     with torch.no_grad():
         after = loaded.model(ids, use_cache=False).logits

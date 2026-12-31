@@ -7,7 +7,17 @@ import json
 import pytest
 import torch
 
-from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, GPTQConfig, GPTQModel, ModelConfig
+from gptqmodel import (
+    BACKEND,
+    AWQConfig,
+    CalibrationConfig,
+    DtypeConfig,
+    GPTQConfig,
+    GPTQModel,
+    ModelConfig,
+    OffloadConfig,
+    PlacementConfig,
+)
 from gptqmodel.models.definitions.pix2struct import Pix2StructQModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.native.auto import NativeProcessor
@@ -142,9 +152,9 @@ def checkpoint(tmp_path):
 
 @pytest.mark.parametrize("method", (GPTQConfig, AWQConfig))
 def test_packed_round_trip_preserves_patch_coordinates(tmp_path, checkpoint, method):
-    quant = method(bits=4, group_size=16, device="cpu", offload_to_disk=method is GPTQConfig)
+    quant = method(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=method is GPTQConfig))
     quant.fallback = None
-    model = GPTQModel.load(tmp_path, quant=quant, dtype=torch.bfloat16, backend=BACKEND.TORCH)
+    model = GPTQModel.load(tmp_path, quant=quant, dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH)
     assert type(model.processor) is Pix2StructProcessor
     assert model.processor.tokenizer.encode("A red box.") == model.tokenizer.encode("A red box.")
     batch = model.processor(images=_image())
@@ -161,7 +171,7 @@ def test_packed_round_trip_preserves_patch_coordinates(tmp_path, checkpoint, met
     assert observed == [[257]]
     destination = tmp_path / "packed"
     model.save(destination)
-    loaded = GPTQModel.load(destination, device="cpu", dtype=torch.bfloat16, backend=BACKEND.TORCH)
+    loaded = GPTQModel.load(destination, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH)
     assert sum(hasattr(module, "qweight") for module in loaded.model.decoder.modules()) == 22
     for name, tensor in loaded.model.encoder.state_dict().items():
         torch.testing.assert_close(tensor, checkpoint.encoder.state_dict()[name].to(tensor), atol=0, rtol=0)

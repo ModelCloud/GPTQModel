@@ -10,7 +10,7 @@ import torch
 import torch.nn as nn
 from module_tree.test_subset import _StubAWQProcessor
 
-from gptqmodel import CalibrationConfig
+from gptqmodel import CalibrationConfig, OffloadConfig
 from gptqmodel.looper.named_module import NamedModule
 from gptqmodel.quantization.config import (
     FORMAT,
@@ -28,6 +28,7 @@ from gptqmodel.quantization.config import (
 from gptqmodel.quantization.fallback_smooth import smooth_block
 from gptqmodel.quantization.gptq import GPTQ
 from gptqmodel.utils.fallback import normalize_fallback, should_use_fallback
+from gptqmodel.utils.load_policy import PlacementConfig
 
 
 def test_dict_fallback_keeps_the_dataclass_threshold_default():
@@ -184,7 +185,7 @@ def test_dynamic_fallback_override_survives_a_real_quantize(tmp_path, monkeypatc
         bits=4,
         group_size=32,
         desc_act=False,
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
         dynamic={
             r"+:.*\.mlp\.down$": {
                 "fallback": {"strategy": "median", "threshold": 1e9},
@@ -259,7 +260,7 @@ def test_processor_merges_the_processor_fallback_under_the_override(method, monk
     processor_cls, config_cls, config_kwargs = _processor_and_config(method)
     qcfg = config_cls(
         **config_kwargs,
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
         fallback=Fallback(strategy="rtn", threshold="0.5%"),
         dynamic={"model.proj": {"fallback": {"strategy": "median", "threshold": "2%"}}},
     )
@@ -310,7 +311,7 @@ def test_vptq_and_macaq_apply_the_processor_fallback_without_dynamic_overrides(m
     processor_cls, config_cls, config_kwargs = _processor_and_config(method)
     qcfg = config_cls(
         **config_kwargs,
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
         fallback=Fallback(strategy="rtn", threshold="0.5%"),
     )
     processor = processor_cls(
@@ -329,7 +330,7 @@ def test_vptq_and_macaq_apply_the_processor_fallback_without_dynamic_overrides(m
     with pytest.raises(ValueError):
         config_cls(
             **config_kwargs,
-            device="cpu",
+            placement=PlacementConfig(device="cpu"),
             dynamic={"model.proj": {"fallback": {"strategy": "median"}}},
         )
 
@@ -652,7 +653,7 @@ def test_awq_fallback_falls_back_to_rtn_when_no_activations(monkeypatch):
         group_size=-1,
         fallback={"strategy": "rtn", "threshold": "1.0%"},
         format=FORMAT.GEMM,
-        quant_method=METHOD.AWQ,
+        method=METHOD.AWQ,
     )
     processor = _StubAWQProcessor(
         qcfg=qcfg,
@@ -704,7 +705,7 @@ def _fallback_quantize(
         group_size=group_size,
         sym=sym,
         fallback=Fallback(strategy=strategy, smooth=smooth),
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
     )
     gptq = GPTQ(module=module, qcfg=qcfg)
     gptq.quantizer.configure(perchannel=True)
@@ -743,7 +744,7 @@ def test_fallback_sanitizes_zero_scale_before_low_precision_division(
         group_size=4,
         sym=False,
         fallback=Fallback(strategy=strategy),
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
     )
     gptq = GPTQ(module=module, qcfg=qcfg)
     gptq.quantizer.configure(perchannel=True)
@@ -1233,7 +1234,7 @@ def test_fallback_near_dead_scale_survives_smoothing_and_packing(device, strateg
     with torch.no_grad():
         module.weight.copy_(torch.linspace(-0.8, 0.9, 128, device=device).repeat(32, 1) * 2.0**-24)
     config = QuantizeConfig(bits=4, group_size=128, sym=sym,
-                            fallback=Fallback(strategy=strategy, smooth=smooth), offload_to_disk=False)
+                            fallback=Fallback(strategy=strategy, smooth=smooth), offload=OffloadConfig(enabled=False))
     task = GPTQ(module, config)
     task.quantizer.configure(perchannel=True)
     quantized, scale, zero, groups, *_ = task._fallback_quantize(strategy, blocksize=128)

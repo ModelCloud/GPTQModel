@@ -15,7 +15,7 @@ import pytest
 import torch
 from test_tiny_moe_quant_smoke import _build_local_tokenizer
 
-from gptqmodel import BACKEND, GPTQModel
+from gptqmodel import BACKEND, GPTQModel, PlacementConfig
 from gptqmodel.models.ports.native.gpt_oss.configuration_gpt_oss import GptOssConfig
 from gptqmodel.models.ports.native.gpt_oss.modeling_gpt_oss import GptOssForCausalLM
 from gptqmodel.quantization.config import ExpertsRoutingOverride, MoEConfig, RTNConfig
@@ -74,7 +74,7 @@ def _quantize(model: GptOssForCausalLM, path):
         group_size=16,
         desc_act=False,
         sym=True,
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
         moe=MoEConfig(routing=ExpertsRoutingOverride()),
     )
     quantized = GPTQModel.load(str(native), quant=config, backend=BACKEND.TORCH)
@@ -135,7 +135,7 @@ def test_gpt_oss_interleaved_experts_survive_quantize_save_reload(tmp_path):
 
     saved = tmp_path / "quantized"
     quantized.save(str(saved))
-    reloaded = GPTQModel.load(str(saved), backend=BACKEND.TORCH, device="cpu")
+    reloaded = GPTQModel.load(str(saved), backend=BACKEND.TORCH, placement=PlacementConfig(device="cpu"))
     reloaded_mlp = reloaded.model.model.layers[0].mlp
     _assert_gate_up_mapping(reloaded_mlp)
     _assert_forward_matches_oracle(reloaded_mlp)

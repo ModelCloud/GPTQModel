@@ -76,6 +76,27 @@ score needs `log2`/`logsumexp` evaluation, which rounds the default `norm =
 `2`, `3`, `4`, `8` and both symmetric and asymmetric grids; only `norm = 16`
 changes, and only for the small-magnitude rows this section describes.
 
+## Shrink-grid candidate workspace
+
+`MSEConfig.grid_budget` bounds the candidate work plane of
+`Quantizer._mse_shrink_grid`. An unset budget previously resolved to 16 MiB on
+CPU and 256 MiB on GPU, so a small grouped weight slice could allocate a
+quarter-gigabyte candidate plane. The shrink grid now resolves an unset
+`grid_budget` to 16 MiB on CPU and 32 MiB on GPU; explicit budgets, including
+`0`, are unchanged. The AWQ clip grid (`clip_grid_budget`) keeps its previous
+16 MiB CPU / 256 MiB GPU default. The selected scale, zero and code bounds are
+bitwise identical at every budget because candidate order and the strict
+first-minimum rule do not depend on the chunk boundary.
+
+`_mse_normalizer` folds the candidate axis in chunks. The shrink-grid path
+targets a quarter of the resolved search budget for the mask and masked values
+in each chunk, clamped between 256 KiB and 8 MiB. A single candidate that exceeds
+the target is processed on its own. The reduction also holds per-row vectors.
+The larger chunks reduce launches on wide grids, and the per-row power-of-two
+normalizer remains bitwise identical. See
+[Quantizer shrink-grid workspace](kernel-scratch-lifecycle.md#quantizer-shrink-grid-workspace)
+for the measured peaks and regression evidence.
+
 ## SmoothMSE residual overflow
 
 The SmoothMSE shrink search (`mse_optimal_quant` in

@@ -19,7 +19,9 @@
     "convnextv2": "ConvNextV2QModel",
     "hiera": "HieraQModel",
     "sam": "SamQModel",
+    "sam_hq": "SamHQQModel",
     "sam2_video": "Sam2QModel",
+    "seggpt": "SegGptQModel",
     "vitmatte": "VitMatteQModel",
     "vitpose": "VitPoseQModel",
     "mobilevit": "MobileViTQModel",
@@ -35,8 +37,25 @@
     "vivit": "VivitQModel",
     "timesformer": "TimesformerQModel",
     "vit_mae": "ViTMAEQModel",
+    "clip": "CLIPQModel",
+    "clip_vision_model": "CLIPVisionQModel",
+    "xclip": "XCLIPQModel",
+    "siglip": "SiglipQModel",
+    "flava": "FlavaQModel",
+    "altclip": "AltCLIPQModel",
+    "chinese_clip": "ChineseCLIPQModel",
+    "clap": "ClapQModel",
+    "lxmert": "LxmertQModel",
+    "layoutlm": "LayoutLMQModel",
+    "layoutlmv3": "LayoutLMv3QModel",
+    "visual_bert": "VisualBertQModel",
+    "bridgetower": "BridgeTowerQModel",
+    "vilt": "ViltQModel",
+    "groupvit": "GroupViTQModel",
     "clipseg": "CLIPSegQModel",
+    "siglip2": "Siglip2QModel",
     "vit": "ViTQModel",
+    "vit-hybrid": "ViTHybridQModel",
     "dpt": "DPTQModel",
     "zoedepth": "ZoeDepthQModel",
     "ijepa": "IJepaQModel",
@@ -1655,11 +1674,33 @@
         ["mlp.down"]
       ]
     },
+    "SamHQQModel/gptq": {
+      "layers": ["encoder.layers"],
+      "blocks": [
+        ["input_layernorm:!"],
+        ["self_attn.fused_qkv"],
+        ["self_attn.out"],
+        ["post_attn_layernorm:!"],
+        ["mlp.up"],
+        ["mlp.down"]
+      ]
+    },
     "Sam2QModel/gptq": {
       "layers": ["encoder.layers"],
       "blocks": [
         ["input_layernorm:!"],
         ["residual_projection:!"],
+        ["self_attn.fused_qkv"],
+        ["self_attn.out"],
+        ["post_attn_layernorm:!"],
+        ["mlp.up"],
+        ["mlp.down"]
+      ]
+    },
+    "SegGptQModel/gptq": {
+      "layers": ["encoder.layers"],
+      "blocks": [
+        ["input_layernorm:!"],
         ["self_attn.fused_qkv"],
         ["self_attn.out"],
         ["post_attn_layernorm:!"],
@@ -1736,6 +1777,18 @@
       ]
     },
     "SwinQModel/gptq": {
+      "layers": ["encoder.stages.3.layers"],
+      "blocks": [
+        ["input_layernorm:!"],
+        ["self_attn:!"],
+        ["self_attn.q", "self_attn.k", "self_attn.v"],
+        ["self_attn.out"],
+        ["pre_mlp_layernorm:!"],
+        ["mlp.up"],
+        ["mlp.down"]
+      ]
+    },
+    "ClapQModel/gptq": {
       "layers": ["encoder.stages.3.layers"],
       "blocks": [
         ["input_layernorm:!"],
@@ -1919,6 +1972,160 @@
         ["mlp.down"]
       ]
     },
+    "CLIPQModel/gptq": {
+      "layers": ["vision_model.encoder.layers"],
+      "blocks": [
+        ["input_layernorm:!"],
+        ["self_attn.q", "self_attn.k", "self_attn.v"],
+        ["self_attn.out"],
+        ["post_attn_layernorm:!"],
+        ["mlp.up"],
+        ["mlp.down"]
+      ]
+    },
+    "CLIPVisionQModel/gptq": {
+      "layers": ["vision_model.encoder.layers"],
+      "blocks": [
+        ["input_layernorm:!"],
+        ["self_attn.q", "self_attn.k", "self_attn.v"],
+        ["self_attn.out"],
+        ["post_attn_layernorm:!"],
+        ["mlp.up"],
+        ["mlp.down"]
+      ]
+    },
+    "XCLIPQModel/gptq": {
+      "layers": ["vision_model.encoder.layers"],
+      "blocks": [
+        ["input_layernorm:!"],
+        ["self_attn.q", "self_attn.k", "self_attn.v"],
+        ["self_attn.out"],
+        ["post_attn_layernorm:!"],
+        ["mlp.up"],
+        ["mlp.down"]
+      ]
+    },
+    "SiglipQModel/gptq": {
+      "layers": ["vision_model.encoder.layers"],
+      "blocks": [
+        ["input_layernorm:!"],
+        ["self_attn.q", "self_attn.k", "self_attn.v"],
+        ["self_attn.out"],
+        ["post_attn_layernorm:!"],
+        ["mlp.up"],
+        ["mlp.down"]
+      ]
+    },
+    "FlavaQModel/gptq": {
+      "layers": ["image_model.encoder.layers"],
+      "blocks": [
+        ["input_layernorm:!"],
+        ["self_attn.q", "self_attn.k", "self_attn.v"],
+        ["self_attn.out"],
+        ["post_attn_layernorm:!"],
+        ["mlp.up"],
+        ["mlp.down"]
+      ]
+    },
+    "AltCLIPQModel/gptq": {
+      "layers": ["vision_model.encoder.layers"],
+      "blocks": [
+        ["input_layernorm:!"],
+        ["self_attn.q", "self_attn.k", "self_attn.v"],
+        ["self_attn.out"],
+        ["post_attn_layernorm:!"],
+        ["mlp.up"],
+        ["mlp.down"]
+      ]
+    },
+    "ChineseCLIPQModel/gptq": {
+      "layers": ["vision_model.encoder.layers"],
+      "blocks": [
+        ["input_layernorm:!"],
+        ["self_attn.q", "self_attn.k", "self_attn.v"],
+        ["self_attn.out"],
+        ["post_attn_layernorm:!"],
+        ["mlp.up"],
+        ["mlp.down"]
+      ]
+    },
+    "LxmertQModel/gptq": {
+      "layers": ["lxmert.encoder.layer"],
+      "blocks": [
+        ["attention.self.q", "attention.self.k", "attention.self.v"],
+        ["attention.output.LayerNorm:!"],
+        ["attention.output.out"],
+        ["intermediate.up"],
+        ["output.LayerNorm:!"],
+        ["output.down"]
+      ]
+    },
+    "LayoutLMQModel/gptq": {
+      "layers": ["layoutlm.encoder.layer"],
+      "blocks": [
+        ["attention.self.q", "attention.self.k", "attention.self.v"],
+        ["attention.output.LayerNorm:!"],
+        ["attention.output.out"],
+        ["intermediate.up"],
+        ["output.LayerNorm:!"],
+        ["output.down"]
+      ]
+    },
+    "LayoutLMv3QModel/gptq": {
+      "layers": ["layoutlmv3.encoder.layer"],
+      "blocks": [
+        ["attention.self.q", "attention.self.k", "attention.self.v"],
+        ["attention.output.LayerNorm:!"],
+        ["attention.output.out"],
+        ["intermediate.up"],
+        ["output.LayerNorm:!"],
+        ["output.down"]
+      ]
+    },
+    "VisualBertQModel/gptq": {
+      "layers": ["visual_bert.encoder.layer"],
+      "blocks": [
+        ["attention.self.q", "attention.self.k", "attention.self.v"],
+        ["attention.output.LayerNorm:!"],
+        ["attention.output.out"],
+        ["intermediate.up"],
+        ["output.LayerNorm:!"],
+        ["output.down"]
+      ]
+    },
+    "BridgeTowerQModel/gptq": {
+      "layers": ["vision_model.layers"],
+      "blocks": [
+        ["input_layernorm:!"],
+        ["self_attn.fused_qkv"],
+        ["self_attn.out"],
+        ["post_attn_layernorm:!"],
+        ["mlp.up"],
+        ["mlp.down"]
+      ]
+    },
+    "ViltQModel/gptq": {
+      "layers": ["vilt.encoder.layers"],
+      "blocks": [
+        ["input_layernorm:!"],
+        ["self_attn.q", "self_attn.k", "self_attn.v"],
+        ["self_attn.out"],
+        ["post_attn_layernorm:!"],
+        ["mlp.up"],
+        ["mlp.down"]
+      ]
+    },
+    "GroupViTQModel/gptq": {
+      "layers": ["vision_model.stages.0.layers"],
+      "blocks": [
+        ["input_layernorm:!"],
+        ["self_attn.q", "self_attn.k", "self_attn.v"],
+        ["self_attn.out"],
+        ["post_attn_layernorm:!"],
+        ["mlp.up"],
+        ["mlp.down"]
+      ]
+    },
     "CLIPSegQModel/gptq": {
       "layers": ["clip.vision_model.encoder.layers"],
       "blocks": [
@@ -1930,7 +2137,29 @@
         ["mlp.down"]
       ]
     },
+    "Siglip2QModel/gptq": {
+      "layers": ["vision_model.encoder.layers"],
+      "blocks": [
+        ["input_layernorm:!"],
+        ["self_attn.q", "self_attn.k", "self_attn.v"],
+        ["self_attn.out"],
+        ["post_attn_layernorm:!"],
+        ["mlp.up"],
+        ["mlp.down"]
+      ]
+    },
     "ViTQModel/gptq": {
+      "layers": ["vit.encoder.layers"],
+      "blocks": [
+        ["input_layernorm:!"],
+        ["self_attn.q", "self_attn.k", "self_attn.v"],
+        ["self_attn.out"],
+        ["post_attn_layernorm:!"],
+        ["mlp.up"],
+        ["mlp.down"]
+      ]
+    },
+    "ViTHybridQModel/gptq": {
       "layers": ["vit.encoder.layers"],
       "blocks": [
         ["input_layernorm:!"],

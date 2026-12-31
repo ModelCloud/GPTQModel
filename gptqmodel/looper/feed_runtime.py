@@ -331,7 +331,6 @@ class FeedRuntime:
         if not augmented:
             return
 
-        hit_count = 0
         candidate_count = 0
         synthetic_rows = 0
         stats = FeedStats()
@@ -350,7 +349,6 @@ class FeedRuntime:
             stats=stats,
         ):
             candidate_count += int(chunk.targets.numel())
-            hit_count += int(chunk.hit.sum().item())
             keep = chunk.hit if self.config.reject_target_miss else None
             if keep is None:
                 vectors = chunk.vectors
@@ -379,6 +377,8 @@ class FeedRuntime:
                     subset_names=subset_names,
                 )
 
+        # ``iter_feed_chunks`` already synchronized each chunk's hit count.
+        hit_count = stats.hit_count
         diagnostics["candidate_pairs"] = candidate_count
         diagnostics["target_hits"] = hit_count
         diagnostics["synthetic_rows"] = synthetic_rows

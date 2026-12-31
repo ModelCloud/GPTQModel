@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Any, Dict, Optional
 
 import torch
 
+from gptqmodel import capabilities as caps
 from gptqmodel.models.ports.runtime import GenerationConfig, is_pil_image
 
 from ...utils.calibration import batched_conversations
@@ -36,6 +37,9 @@ IMAGENET_STD = (0.229, 0.224, 0.225)
 
 
 class InternVLChatQModel(BaseQModel):
+    TRAITS = frozenset({caps.TRAIT.VISION})
+    SUPPORTS = caps.EAGER
+
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.internvl_chat.configuration_internvl_chat.InternVLChatConfig",
         model_class="gptqmodel.models.ports.internvl_chat.modeling_internvl_chat.InternVLChatModel",
@@ -434,27 +438,27 @@ class InternVLChatQModel(BaseQModel):
         return [f"language_model.model.layers.{index}.attention.rotary_emb" for index in range(len(core.layers))]
 
     def pre_quantize_generate_hook_end(self):
-        if self.quantize_config.offload_to_disk:
+        if self.quantize_config.offload.enabled:
             offload_to_disk(
                 model=self.model.language_model.model,
                 module=self.model.get_input_embeddings(),
-                disk_path=self.quantize_config.offload_to_disk_path,
+                disk_path=self.quantize_config.offload.path,
             )
             for path in self._decoder_rotary_paths():
                 offload_to_disk(
                     model=self.model.language_model.model,
                     module=self.model.get_submodule(path),
-                    disk_path=self.quantize_config.offload_to_disk_path,
+                    disk_path=self.quantize_config.offload.path,
                 )
             offload_to_disk(
                 model=self.model,
                 module=self.model.vision_model,
-                disk_path=self.quantize_config.offload_to_disk_path,
+                disk_path=self.quantize_config.offload.path,
             )
             offload_to_disk(
                 model=self.model,
                 module=self.model.mlp1,
-                disk_path=self.quantize_config.offload_to_disk_path,
+                disk_path=self.quantize_config.offload.path,
             )
             return
 

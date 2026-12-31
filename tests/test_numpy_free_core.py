@@ -187,6 +187,64 @@ def test_tensor_bytes_does_not_import_numpy(monkeypatch) -> None:
     assert tensor_bytes(tensor) == bytes(range(8))
 
 
+@pytest.mark.parametrize("bits", [4, 8])
+def test_marlin_zero_points_do_not_import_numpy(monkeypatch, bits: int) -> None:
+    from gptqmodel.utils import marlin as marlin_utils
+
+    real_import = builtins.__import__
+
+    def blocked(name, *args, **kwargs):
+        if name == "numpy" or name.startswith("numpy."):
+            raise ModuleNotFoundError("No module named 'numpy'")
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", blocked)
+
+    size_k, size_n = 16, 128
+    pack_factor = 32 // bits
+    mask = (1 << bits) - 1
+    generator = torch.Generator().manual_seed(20261231 + bits)
+    logical = torch.randint(
+        0, mask + 1, (size_n, size_k), dtype=torch.int32, generator=generator
+    ).T
+    # Row 0 saturates every lane so bit 31 is set in every packed word.
+    logical[0, :] = mask
+
+    marlin_order = (0, 2, 4, 6, 1, 3, 5, 7) if bits == 4 else (0, 2, 1, 3)
+    awq_order = (0, 2, 4, 6, 1, 3, 5, 7) if bits == 4 else tuple(range(pack_factor))
+    scale_order = [row + 8 * col for row in range(8) for col in range(8)]
+
+    def pack_row(row, order):
+        words = []
+        for start in range(0, size_n, pack_factor):
+            word = 0
+            for lane, source in enumerate(order):
+                word |= row[start + source] << (lane * bits)
+            words.append(word if word < (1 << 31) else word - (1 << 32))
+        return words
+
+    expected_rows = []
+    awq_rows = []
+    for row in logical.tolist():
+        permuted = [row[base + col] for base in range(0, size_n, 64) for col in scale_order]
+        expected_rows.append(pack_row(permuted, marlin_order))
+        awq_rows.append(pack_row(row, awq_order))
+
+    expected = torch.tensor(expected_rows, dtype=torch.int32)
+    awq_packed = torch.tensor(awq_rows, dtype=torch.int32)
+    devices = [torch.device("cpu")]
+    if torch.cuda.is_available():
+        devices.append(torch.device("cuda", torch.cuda.current_device()))
+    for device in devices:
+        packed = marlin_utils.marlin_zero_points(logical.to(device), size_k, size_n, bits)
+        converted = marlin_utils.awq_to_marlin_zero_points(awq_packed.to(device), size_k, size_n, bits)
+        for output in (packed, converted):
+            assert output.device == device
+            assert output.dtype == torch.int32
+            assert torch.equal(output.cpu(), expected)
+            assert bool((output[0] == -1).all())
+
+
 def _reference_dp(gained: torch.Tensor, steps: list[list[int]], budget: int) -> torch.Tensor:
     """Pure-Python DP used as an independent oracle (no NumPy, no Torch ops)."""
     n_layers, n_options = gained.shape

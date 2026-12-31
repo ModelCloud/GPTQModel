@@ -33,7 +33,7 @@ from tokenizers.models import WordLevel
 from tokenizers.pre_tokenizers import Whitespace
 from transformers import PreTrainedTokenizerFast
 
-from gptqmodel import GPTQModel
+from gptqmodel import DtypeConfig, GPTQModel, OffloadConfig, PlacementConfig
 from gptqmodel.models.definitions.qwen2_5_omni import Qwen2_5_OmniGPTQ
 from gptqmodel.models.ports.native.hunyuan_v1_moe.configuration_hunyuan_v1_moe import HunYuanMoEV1Config
 from gptqmodel.models.ports.native.hunyuan_v1_moe.modeling_hunyuan_v1_moe import HunYuanMoEV1ForCausalLM
@@ -278,7 +278,7 @@ def test_qwen2_5_omni_declares_token2wav_as_fp32():
 def test_hunyuan_a13b_bf16_checkpoint_loads_with_the_router_in_fp32(tmp_path):
     _write_hunyuan_checkpoint(tmp_path)
 
-    loaded = GPTQModel.load(str(tmp_path), device="cpu")
+    loaded = GPTQModel.load(str(tmp_path), placement=PlacementConfig(device="cpu"))
 
     assert isinstance(loaded.model, HunYuanMoEV1ForCausalLM)
     router = loaded.model.model.layers[0].mlp.router.wg.weight
@@ -294,8 +294,8 @@ def test_hunyuan_a13b_quantize_load_without_disk_offload(tmp_path):
         quant=QuantizeConfig(
             bits=4,
             group_size=128,
-            offload_to_disk=False,
-            device="cpu",
+            offload=OffloadConfig(enabled=False),
+            placement=PlacementConfig(device="cpu"),
         ),
     )
 
@@ -306,7 +306,7 @@ def test_hunyuan_a13b_quantize_load_without_disk_offload(tmp_path):
 def test_zamba_7b_v1_bf16_checkpoint_loads_with_a_log_in_fp32(tmp_path):
     _write_zamba_checkpoint(tmp_path)
 
-    loaded = GPTQModel.load(str(tmp_path), device="cpu")
+    loaded = GPTQModel.load(str(tmp_path), placement=PlacementConfig(device="cpu"))
 
     assert isinstance(loaded.model, ZambaForCausalLM)
     assert loaded.model.model.layers[0].mamba.A_log.dtype is torch.float32
@@ -321,8 +321,8 @@ def test_qwen2_5_omni_bf16_checkpoint_loads_with_token2wav_in_fp32(tmp_path, mon
     _skip_qwen2_5_omni_optional_load_requirements(monkeypatch)
     _write_qwen2_5_omni_checkpoint(tmp_path)
 
-    load_kwargs = {} if dtype is None else {"dtype": dtype}
-    loaded = GPTQModel.load(str(tmp_path), device="cpu", **load_kwargs)
+    load_kwargs = {} if dtype is None else {'dtypes': DtypeConfig(compute=dtype)}
+    loaded = GPTQModel.load(str(tmp_path), placement=PlacementConfig(device="cpu"), **load_kwargs)
 
     assert isinstance(loaded.model, Qwen2_5OmniForConditionalGeneration)
     token2wav = {
@@ -347,8 +347,8 @@ def test_qwen2_5_omni_quantize_load_without_disk_offload(tmp_path, monkeypatch):
         quant=QuantizeConfig(
             bits=4,
             group_size=32,
-            offload_to_disk=False,
-            device="cpu",
+            offload=OffloadConfig(enabled=False),
+            placement=PlacementConfig(device="cpu"),
         ),
     )
 
@@ -383,7 +383,7 @@ def test_mixed_load_control_still_rejects_a_corrupted_bf16_parameter(tmp_path):
     """The declaration exempts only the declared fp32 pin, never other corruption."""
 
     _write_zamba_checkpoint(tmp_path)
-    loaded = GPTQModel.load(str(tmp_path), device="cpu")
+    loaded = GPTQModel.load(str(tmp_path), placement=PlacementConfig(device="cpu"))
     loaded.model.model.token_embedding.weight.data = loaded.model.model.token_embedding.weight.data.float()
 
     with pytest.raises(RuntimeError, match="mixed dtypes"):

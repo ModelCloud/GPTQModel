@@ -1,11 +1,16 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
+from gptqmodel import capabilities as caps
+
 from ..local import LocalModelLoader
 from ..ports.dab_detr.checkpoint import checkpoint_key
 from .d_fine import DFineQModel
 
 
 class DabDetrQModel(DFineQModel):
+    TRAITS = frozenset({caps.TRAIT.VISION})
+    SUPPORTS = caps.EAGER
+
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.dab_detr.configuration.DabDetrConfig",
         model_class="gptqmodel.models.ports.dab_detr.modeling.DabDetrForObjectDetection",

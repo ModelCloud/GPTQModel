@@ -161,7 +161,7 @@ def main(argv: list) -> int:
 
     import torch
 
-    from gptqmodel import GPTQModel
+    from gptqmodel import DtypeConfig, GPTQModel, PlacementConfig
     from gptqmodel.models.ports.native.auto import NativeConfig
     from gptqmodel.utils.tt_blockfloat_quant import (
         build_blockfloat_model,
@@ -179,7 +179,7 @@ def main(argv: list) -> int:
         args.dtype, NativeConfig.load(args.model)
     )
     tokenizer = load_tokenizer(args.model)
-    model = GPTQModel.load(args.model, device="cpu", dtype=dtype).model
+    model = GPTQModel.load(args.model, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig.from_compute(dtype)).model
     print(f"[Q] source dtype: {dtype}", flush=True)
 
     if args.calibration is not None:

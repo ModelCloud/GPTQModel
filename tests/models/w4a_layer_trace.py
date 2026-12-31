@@ -18,7 +18,7 @@ def trace(checkpoint: Path, variant: str, prompt_result: Path, output: Path) -> 
     require_w4a_test_headroom(require_scope=True)
     from transformers import AutoModelForCausalLM
 
-    from gptqmodel import BACKEND, GPTQModel
+    from gptqmodel import BACKEND, DtypeConfig, GPTQModel, PlacementConfig
     from gptqmodel.nn_modules.qlinear.w4a_activation import W4AActivation
     from gptqmodel.utils.loading import load_tokenizer
 
@@ -29,11 +29,11 @@ def trace(checkpoint: Path, variant: str, prompt_result: Path, output: Path) -> 
         ).to("cuda:0")
     else:
         backend = {
-            "w4a16": BACKEND.GPTQ_TRITON,
+            "w4a16": BACKEND.GPTQ_TORCH,
             "w4afp8": BACKEND.GPTQ_W4AFP8,
             "w4a_nvfp4": BACKEND.GPTQ_W4A_NVFP4,
         }[variant]
-        core = GPTQModel.load(str(checkpoint), backend=backend, device="cuda:0", dtype=torch.bfloat16).model
+        core = GPTQModel.load(str(checkpoint), backend=backend, placement=PlacementConfig(device="cuda:0"), dtypes=DtypeConfig(compute=torch.bfloat16)).model
     core.eval()
     tokenizer = load_tokenizer(checkpoint, local_files_only=True)
     prompt = json.loads(prompt_result.read_text())["tests"][0]["samples"][0]["prompt"]

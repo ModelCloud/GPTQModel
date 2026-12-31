@@ -7,7 +7,17 @@ import json
 import pytest
 import torch
 
-from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, DtypeConfig, GPTQConfig, GPTQModel, HubConfig
+from gptqmodel import (
+    BACKEND,
+    AWQConfig,
+    CalibrationConfig,
+    DtypeConfig,
+    GPTQConfig,
+    GPTQModel,
+    HubConfig,
+    OffloadConfig,
+    PlacementConfig,
+)
 from gptqmodel.models.definitions.hubert import HubertClassificationQModel, HubertCTCQModel
 from gptqmodel.models.definitions.unispeech_sat import UniSpeechSatCTCQModel
 from gptqmodel.models.definitions.wav2vec2 import Wav2Vec2ClassificationQModel, Wav2Vec2CTCQModel
@@ -191,10 +201,10 @@ def checkpoint(tmp_path, request):
 
 @pytest.mark.parametrize("method", [GPTQConfig, AWQConfig])
 def test_acoustic_ctc_round_trip(tmp_path, checkpoint, method):
-    quant = method(bits=4, group_size=16, device="cpu", offload_to_disk=method is GPTQConfig)
+    quant = method(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=method is GPTQConfig))
     if method is AWQConfig:
         quant.fallback = None
-    wrapped = GPTQModel.load(tmp_path, quant=quant, dtype=torch.bfloat16, backend=BACKEND.TORCH)
+    wrapped = GPTQModel.load(tmp_path, quant=quant, dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH)
     definition = {
         Wav2Vec2ForCTC: Wav2Vec2CTCQModel,
         HubertForCTC: HubertCTCQModel,
@@ -210,7 +220,7 @@ def test_acoustic_ctc_round_trip(tmp_path, checkpoint, method):
     wrapped.quantize(CalibrationConfig(dataset=inputs, batch_size=1, min_length=1), backend=BACKEND.TORCH)
     saved = tmp_path / "packed"
     wrapped.save(saved)
-    packed = GPTQModel.load(saved, dtype=torch.bfloat16, device="cpu", backend=BACKEND.TORCH)
+    packed = GPTQModel.load(saved, dtypes=DtypeConfig(compute=torch.bfloat16), placement=PlacementConfig(device="cpu"), backend=BACKEND.TORCH)
     model = packed.model
     actual = model.base_model.encoder.position_embedding.conv.parametrizations.weight
     original = checkpoint.base_model.encoder.position_embedding.conv.parametrizations.weight
@@ -283,7 +293,7 @@ def test_audio_classification(tmp_path, method, weighted, model_class, definitio
     model.save(source)
     extractor.save(source)
     Wav2Vec2FeatureExtractor(do_normalize=True).save(tmp_path)
-    quant = method(bits=4, group_size=16, device="cpu", offload_to_disk=method is GPTQConfig, fallback=None)
+    quant = method(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=method is GPTQConfig), fallback=None)
     options = {"dtypes": DtypeConfig(compute=torch.bfloat16), "backend": BACKEND.TORCH}
     wrapped = GPTQModel.load(tmp_path, quant=quant, hub=HubConfig(subfolder="classifier", offline=True), **options)
     torch.testing.assert_close(dict(wrapped.processor(waveforms())), dict(batch))
@@ -291,7 +301,7 @@ def test_audio_classification(tmp_path, method, weighted, model_class, definitio
     rows = [wrapped.processor(signal) for signal in waveforms()]
     wrapped.quantize(CalibrationConfig(dataset=rows, batch_size=1, min_length=1), backend=BACKEND.TORCH)
     wrapped.save(tmp_path / "packed")
-    packed = GPTQModel.load(tmp_path / "packed", device="cpu", **options)
+    packed = GPTQModel.load(tmp_path / "packed", placement=PlacementConfig(device="cpu"), **options)
     assert type(packed) is definition
     assert packed.processor.feature_extractor.do_normalize is False
     for layer in packed.model.base_model.encoder.layers:

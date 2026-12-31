@@ -5,7 +5,7 @@
 from torch import nn
 
 from .dimensions import StandaloneConfigBoundary
-from .dispatch import DEFAULT_PREFIX_STATE_BYTES, ContinuousBatcher, ContinuousDispatch
+from .dispatch import ContinuousBatcher, ContinuousDispatch
 from .outputs import DecoderOutput
 
 
@@ -78,7 +78,7 @@ class RecurrentDecoder(nn.Module, metaclass=StandaloneConfigBoundary):
         return DecoderOutput(self.project_logits(hidden), cache)
 
     def continuous_dispatch(
-        self, *, page_size=16, max_batch_size=8, max_prefix_pages=256, max_prefix_state_bytes=DEFAULT_PREFIX_STATE_BYTES,
+        self, *, batching=None, kv=None,
     ):
         if self.training or self.device.type not in {"cpu", "cuda"}:
             raise ValueError("Continuous dispatch requires an evaluation-mode CPU or CUDA model")
@@ -89,10 +89,8 @@ class RecurrentDecoder(nn.Module, metaclass=StandaloneConfigBoundary):
             vocab_size=self.get_input_embeddings().num_embeddings,
             layer_count=len(self.layer_windows) if self.layer_windows is not None else len(self.get_blocks()),
             model_masks=True,
-            page_size=page_size,
-            max_batch_size=max_batch_size,
-            max_prefix_pages=max_prefix_pages,
-            max_prefix_state_bytes=max_prefix_state_bytes,
+            kv=kv,
+            batching=batching,
         )
 
     def continuous_batcher(self, **kwargs):

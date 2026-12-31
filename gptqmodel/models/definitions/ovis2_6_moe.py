@@ -6,6 +6,8 @@
 import torch
 from torch import nn
 
+from gptqmodel import capabilities as caps
+
 from ...utils.torch import as_torch_device
 from ..local import LocalModelLoader
 from ..moe_lifecycle import GateUpDownMoELifecycleHooks
@@ -14,6 +16,9 @@ from .ovis2_5 import Ovis2_5QModel
 
 
 class Ovis2_6_MoeQModel(Ovis2_5QModel):
+    TRAITS = frozenset({caps.TRAIT.MOE, caps.TRAIT.CAUSAL})
+    SUPPORTS = caps.SDPA
+
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.ovis2_6_moe.configuration_ovis2_6.Ovis2_6_Moe_Config",
         model_class="gptqmodel.models.ports.ovis2_6_moe.modeling_ovis2_6.Ovis2_6_MoeForCausalLM",
@@ -80,7 +85,7 @@ class Ovis2_6_MoeQModel(Ovis2_5QModel):
         # Ovis 2.6 checkpoints omit SigLIP2 final_layernorm tensors even though
         # the remote code constructs the LayerNorm. Keep its default init instead of
         # resolving nonexistent checkpoint keys.
-        self._materialize_missing_vision_post_layernorm(as_torch_device(self.quantize_config.device))
+        self._materialize_missing_vision_post_layernorm(as_torch_device(self.quantize_config.placement.device))
         super().pre_quantize_generate_hook_start()
 
     def _layer_type_replay_config(self):
@@ -111,6 +116,9 @@ class Ovis2_6_MoeQModel(Ovis2_5QModel):
 
 
 class Ovis2_6_NextQModel(Ovis2_6_MoeQModel):
+    TRAITS = frozenset({caps.TRAIT.MOE, caps.TRAIT.CAUSAL})
+    SUPPORTS = caps.SDPA
+
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.ovis2_6_moe.configuration_ovis2_6.Ovis2_6_Next_Config",
         model_class="gptqmodel.models.ports.ovis2_6_moe.modeling_ovis2_6.Ovis2_6_NextForCausalLM",

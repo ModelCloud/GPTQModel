@@ -5,6 +5,7 @@
 
 from types import SimpleNamespace
 
+from gptqmodel import capabilities as caps
 from gptqmodel_torch.apertus_keys import vision_checkpoint_key
 
 from ...utils.looper_helpers import normalize_device_like
@@ -17,6 +18,9 @@ from ..local import LocalModelLoader
 
 
 class ApertusQModel(BaseQModel):
+    TRAITS = frozenset({caps.TRAIT.CAUSAL})
+    SUPPORTS = caps.SDPA_FLEX | caps.FLASH
+
     awq_groups_from_tree_order = True
 
     loader = LocalModelLoader(
@@ -54,6 +58,9 @@ class ApertusQModel(BaseQModel):
 
 class Apertus1p5TextQModel(ApertusQModel):
     """Apertus 1.5 text backbone, including extended/pruned vocabulary layouts."""
+    TRAITS = frozenset({caps.TRAIT.CAUSAL})
+    SUPPORTS = caps.SDPA_FLEX | caps.FLASH
+
     fusable = None  # No qualified executor for this definition.
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.apertus.configuration_apertus1p5.Apertus1p5TextConfig",
@@ -63,6 +70,9 @@ class Apertus1p5TextQModel(ApertusQModel):
 
 class Apertus1p5QModel(BaseQModel):
     """Apertus 1.5 multimodal wrapper with an Apertus language backbone."""
+    TRAITS = frozenset({caps.TRAIT.VISION})
+    SUPPORTS = caps.SDPA_FLEX | caps.FLASH
+
 
     awq_groups_from_tree_order = True
 
@@ -142,7 +152,7 @@ class Apertus1p5QModel(BaseQModel):
     ]
 
     def _materialize_module(self, parent, name: str, module_path: str):
-        target_device = normalize_device_like(self.quantize_config.device) or CPU
+        target_device = normalize_device_like(self.quantize_config.placement.device) or CPU
         setattr(
             parent,
             name,
@@ -177,12 +187,12 @@ class Apertus1p5QModel(BaseQModel):
             (core_model, "audio_tokenizer"),
         )
 
-        if self.quantize_config.offload_to_disk:
+        if self.quantize_config.offload.enabled:
             for parent, name in modules:
                 offload_to_disk(
                     model=parent,
                     module=getattr(parent, name),
-                    disk_path=self.quantize_config.offload_to_disk_path,
+                    disk_path=self.quantize_config.offload.path,
                 )
             return
 

@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 # Contact: qubitium@modelcloud.ai, x.com/qubitium
 
+from gptqmodel import capabilities as caps
+
 from ..base import BaseQModel
 from ..local import LocalModelLoader
 from ..moe_lifecycle import GateUpDownMoELifecycleHooks
@@ -20,6 +22,9 @@ class GraniteMoeSWAQModel(BaseQModel):
     ``gate``/``up``/``down`` Linear modules before GPT-QModel
     walks the tree, and the shared expert MLP stays a plain SwiGLU block.
     """
+    TRAITS = frozenset({caps.TRAIT.MOE, caps.TRAIT.CAUSAL})
+    SUPPORTS = caps.FLEX | caps.FLASH
+
 
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.native.auto.NativeConfig",

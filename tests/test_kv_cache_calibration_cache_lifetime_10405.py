@@ -53,7 +53,7 @@ def test_measure_model_releases_previous_cache_before_next_forward(monkeypatch, 
     live_during_forward = []
     model_recorder = _ModelRecorder(model, cache_refs, live_during_forward)
     budget = SimpleNamespace(kv_cache=None, weights_bytes=0, max_context_tokens=lambda: None)
-    stub = SimpleNamespace(model=model_recorder, budget=lambda: budget, kv_quant=None)
+    stub = SimpleNamespace(model=model_recorder, budget=lambda: budget, kv_config=None)
     monkeypatch.setattr(calibrate, "GPTQModel", SimpleNamespace(load=lambda *args, **kwargs: stub))
 
     real_make_cache = calibrate.make_kv_quant_cache

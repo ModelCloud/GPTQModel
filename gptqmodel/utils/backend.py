@@ -14,8 +14,7 @@ class BACKEND(str, Enum):
     # GPTQ kernels
     GPTQ_TORCH_FUSED = "gptq_torch_fused"  # optimized for Intel XPU
     GPTQ_TORCH_INT8 = "gptq_torch_int8"  # optimized CPU int8 fused kernel
-    GPTQ_TORCH = "gptq_torch"  # GOOD: about 80% of triton
-    GPTQ_TRITON = "gptq_triton"  # VERY GOOD: all-around kernel
+    GPTQ_TORCH = "gptq_torch"
     BITSANDBYTES = "bitsandbytes"  # bitsandbytes 4-bit/8-bit kernel with optional CPU/CUDA support
     GPTQ_EXLLAMA_V2 = "gptq_exllama_v2"  # FASTER: optimized for batching > 1
     GPTQ_W4AFP8 = "gptq_w4afp8"  # INT4 GPTQ weights, token-scaled FP8 input on SM12x
@@ -107,16 +106,32 @@ class BACKEND(str, Enum):
     CDQUANT_TORCH = "cdquant_torch"
     # OWQ mixed-precision decoder with weak-column compensation
     OWQ_TORCH = "owq_torch"
+    # MixLLM output-channel mixed-precision decoder
+    MIXLLM_TORCH = "mixllm_torch"
+    # QUIK mixed-precision decoder with full-precision outlier columns
+    QUIK_TORCH = "quik_torch"
     # KronQ bidirectional incoherence affine decoder
     KRONQ_TORCH = "kronq_torch"
     # SqueezeLLM non-uniform codebook + sparse residual decoder
     SQUEEZELLM_TORCH = "squeezellm_torch"
     # ReCast uniform group-grid decoder
     RECAST_TORCH = "recast_torch"
+    # AffineQuant equivalent affine-transform decoder
+    AFFINEQUANT_TORCH = "affinequant_torch"
+    # FlatQuant learnable Kronecker affine-transform decoder
+    FLATQUANT_TORCH = "flatquant_torch"
+    # DuQuant smoothing, rotation and permutation W4A4 decoder
+    DUQUANT_TORCH = "duquant_torch"
     # RPTQ channel-cluster affine decoder
     RPTQ_TORCH = "rptq_torch"
     # GPTVQ 2D codebook decoder
     GPTVQ_TORCH = "gptvq_torch"
+    # AAAC adaptive codebook decoder
+    AAAC_TORCH = "aaac_torch"
+    # SpQR two-level sparse decoder
+    SPQR_TORCH = "spqr_torch"
+    # SliM-LLM mixed-precision group decoder
+    SLIM_LLM_TORCH = "slim_llm_torch"
     FTQ = "ftq"
     FTQ_TORCH = "ftq_torch"
     MDBF_TORCH = "mdbf_torch"
@@ -187,7 +202,6 @@ _LEGACY_BACKEND_BY_METHOD = {
         BACKEND.TORCH_FUSED: BACKEND.GPTQ_TORCH_FUSED,
         BACKEND.TORCH_INT8: BACKEND.GPTQ_TORCH_INT8,
         BACKEND.TORCH: BACKEND.GPTQ_TORCH,
-        BACKEND.TRITON: BACKEND.GPTQ_TRITON,
         BACKEND.EXLLAMA_V2: BACKEND.GPTQ_EXLLAMA_V2,
         BACKEND.BITBLAS: BACKEND.GPTQ_BITBLAS,
     },
@@ -236,6 +250,12 @@ _LEGACY_BACKEND_BY_METHOD = {
     "owq": {
         BACKEND.TORCH: BACKEND.OWQ_TORCH,
     },
+    "mixllm": {
+        BACKEND.TORCH: BACKEND.MIXLLM_TORCH,
+    },
+    "quik": {
+        BACKEND.TORCH: BACKEND.QUIK_TORCH,
+    },
     "kronq": {
         BACKEND.TORCH: BACKEND.KRONQ_TORCH,
     },
@@ -245,11 +265,29 @@ _LEGACY_BACKEND_BY_METHOD = {
     "recast": {
         BACKEND.TORCH: BACKEND.RECAST_TORCH,
     },
+    "affinequant": {
+        BACKEND.TORCH: BACKEND.AFFINEQUANT_TORCH,
+    },
+    "flatquant": {
+        BACKEND.TORCH: BACKEND.FLATQUANT_TORCH,
+    },
+    "duquant": {
+        BACKEND.TORCH: BACKEND.DUQUANT_TORCH,
+    },
     "rptq": {
         BACKEND.TORCH: BACKEND.RPTQ_TORCH,
     },
     "gptvq": {
         BACKEND.TORCH: BACKEND.GPTVQ_TORCH,
+    },
+    "aaac": {
+        BACKEND.TORCH: BACKEND.AAAC_TORCH,
+    },
+    "spqr": {
+        BACKEND.TORCH: BACKEND.SPQR_TORCH,
+    },
+    "slim_llm": {
+        BACKEND.TORCH: BACKEND.SLIM_LLM_TORCH,
     },
     "ftq": {BACKEND.TORCH: BACKEND.FTQ_TORCH},
     "mdbf": {
@@ -284,7 +322,7 @@ _LEGACY_BACKEND_BY_METHOD = {
     },
     # GGUF owns four engines, so the generic aliases must name the matching
     # engine explicitly. They cannot reach the GPTQ-only ``TorchLinear``:
-    # ``get_kernel_for_backend`` filters candidates by ``SUPPORTS_METHODS``.
+    # ``get_kernel_for_backend`` filters candidates by ``CONSTRAINTS.methods``.
     "gguf": {
         BACKEND.TORCH: BACKEND.GGUF_TORCH,
         BACKEND.TRITON: BACKEND.GGUF_TRITON,
@@ -343,6 +381,8 @@ def normalize_backend(
         resolved = backend
     elif isinstance(backend, str):
         normalized = backend.strip()
+        if normalized.lower() in {"gptq_triton", "tritonv2"}:
+            raise ValueError("The GPTQ Triton backend was removed. Use BACKEND.GPTQ_TORCH.")
         if normalized.lower() == "tetra_triton":
             raise ValueError("tetra_triton was removed. Use tetra_cuda on NVIDIA or tetra_torch elsewhere.")
         if not normalized:
@@ -356,6 +396,8 @@ def normalize_backend(
         raise TypeError(f"backend must be a string or BACKEND, got `{type(backend)}`")
 
     method = _normalize_method(quant_method)
+    if method == "gptq" and resolved == BACKEND.TRITON:
+        raise ValueError("The GPTQ Triton backend was removed. Use BACKEND.GPTQ_TORCH.")
     if method == "tetra" and resolved == BACKEND.TRITON:
         raise ValueError("Tetra no longer supports Triton. Use tetra_cuda or tetra_torch.")
     if method is None:

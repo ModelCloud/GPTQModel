@@ -8,7 +8,10 @@ from gptqmodel.quantization import FORMAT, METHOD, QuantizeConfig
 
 def test_explicit_awq_backend_coerces_unsupported_bfloat16(monkeypatch):
     class FakeAwqKernel:
-        SUPPORTS_DTYPES = [torch.float16]
+        TRAITS = frozenset([])
+        SUPPORTS = frozenset([])
+        from types import SimpleNamespace
+        CONSTRAINTS = SimpleNamespace(dtypes=[torch.float16])
         __name__ = "FakeAwqKernel"
 
     monkeypatch.setattr(
@@ -16,7 +19,7 @@ def test_explicit_awq_backend_coerces_unsupported_bfloat16(monkeypatch):
     )
 
     qcfg = QuantizeConfig(
-        bits=4, group_size=128, quant_method=METHOD.AWQ, format=FORMAT.GEMM
+        bits=4, group_size=128, method=METHOD.AWQ, format=FORMAT.GEMM
     )
 
     dtype = loader._coerce_quantized_awq_dtype(
@@ -30,7 +33,7 @@ def test_explicit_awq_backend_coerces_unsupported_bfloat16(monkeypatch):
 
 def test_auto_awq_backend_keeps_requested_dtype():
     qcfg = QuantizeConfig(
-        bits=4, group_size=128, quant_method=METHOD.AWQ, format=FORMAT.GEMM
+        bits=4, group_size=128, method=METHOD.AWQ, format=FORMAT.GEMM
     )
 
     dtype = loader._coerce_quantized_awq_dtype(
@@ -44,7 +47,7 @@ def test_auto_awq_backend_keeps_requested_dtype():
 
 def test_sglang_awq_backend_keeps_requested_bfloat16():
     qcfg = QuantizeConfig(
-        bits=4, group_size=128, quant_method=METHOD.AWQ, format=FORMAT.GEMM
+        bits=4, group_size=128, method=METHOD.AWQ, format=FORMAT.GEMM
     )
 
     dtype = loader._coerce_quantized_awq_dtype(
@@ -58,7 +61,10 @@ def test_sglang_awq_backend_keeps_requested_bfloat16():
 
 def test_explicit_awq_backend_keeps_supported_bfloat16(monkeypatch):
     class FakeAwqKernel:
-        SUPPORTS_DTYPES = [torch.float16, torch.bfloat16]
+        TRAITS = frozenset([])
+        SUPPORTS = frozenset([])
+        from types import SimpleNamespace
+        CONSTRAINTS = SimpleNamespace(dtypes=[torch.float16, torch.bfloat16])
         __name__ = "FakeAwqKernel"
 
     monkeypatch.setattr(
@@ -66,7 +72,7 @@ def test_explicit_awq_backend_keeps_supported_bfloat16(monkeypatch):
     )
 
     qcfg = QuantizeConfig(
-        bits=4, group_size=128, quant_method=METHOD.AWQ, format=FORMAT.GEMM
+        bits=4, group_size=128, method=METHOD.AWQ, format=FORMAT.GEMM
     )
 
     dtype = loader._coerce_quantized_awq_dtype(
@@ -80,7 +86,7 @@ def test_explicit_awq_backend_keeps_supported_bfloat16(monkeypatch):
 
 def _gemv_qcfg(format_code=FORMAT.GEMV):
     return QuantizeConfig(
-        bits=4, group_size=128, quant_method=METHOD.AWQ, format=format_code
+        bits=4, group_size=128, method=METHOD.AWQ, format=format_code
     )
 
 

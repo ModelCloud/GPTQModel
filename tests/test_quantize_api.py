@@ -20,6 +20,7 @@ from gptqmodel import (
     GPTQConfig,
     GPTQModel,
     LDLQSolverConfig,
+    PlacementConfig,
     Quantize,
     RecipeMix,
     RTNConfig,
@@ -45,7 +46,7 @@ MODULES = [
 ROWS = [
     {"input_ids": [(i * 7 + j * 3) % 100 + 4 for j in range(48)], "attention_mask": [1] * 48} for i in range(8)
 ]
-CPU = {"device": "cpu", "backend": BACKEND.TORCH}
+CPU = {"placement": PlacementConfig(device="cpu"), "backend": BACKEND.TORCH}
 
 
 def _bits(mix, name):
@@ -240,7 +241,7 @@ def test_exl3_parts_reach_the_solver_config():
     (lambda: RecipeMix("gptq:int4", routed_experts=KEEP), TypeError, "unknown part `routed_experts`.*experts, lm_head"),
     (lambda: RecipeMix(KEEP), ValueError, "base recipe must quantize"),
     (lambda: RecipeMix("gptq:int4", experts="awq:int4"), ValueError, "one method"),
-    (lambda: RecipeMix("gptq:int4", experts=GPTQConfig(device="cuda:7")), ValueError, "`device` applies to the whole"),
+    (lambda: RecipeMix("gptq:int4", experts=GPTQConfig(placement=PlacementConfig(device="cuda:7"))), ValueError, "`placement` applies to the whole"),
     (lambda: RecipeMix(GPTQConfig(dynamic={"x": {"bits": 8}})), ValueError, "write them as parts"),
     (lambda: RecipeMix("gptq:int4").layers([1], experts="gptq:int2").layers([1, 2], experts="gptq:int3")
      .layers([2, 3], experts="gptq:int5"), ValueError, "overlap and disagree"),

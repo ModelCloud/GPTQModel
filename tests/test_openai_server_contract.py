@@ -153,7 +153,10 @@ def test_defaults_bind_loopback(model):
     assert DEFAULT_HOST == "127.0.0.1"
     assert DEFAULT_PORT == 80
 
-    defaults = inspect.signature(BaseQModel.serve).parameters
+    from gptqmodel import ServeConfig
+
+    assert inspect.signature(BaseQModel.serve).parameters["config"].default == ServeConfig()
+    defaults = inspect.signature(ServeConfig).parameters
     assert defaults["host"].default == "127.0.0.1"
     assert defaults["port"].default == 80
     # Authentication is opt-in, and the key is part of the public API.
@@ -919,8 +922,13 @@ def test_continuous_chat_routes_and_releases_worker(model, encoder_decoder):
     result = Future()
     result.set_result([65, _GENERATED_EOS_ID])
     worker.submit.return_value = result
-    model.continuous_batcher = lambda: worker
-    server = OpenAiServer(model, continuous_batching=True)
+    from gptqmodel import BatchingConfig, KVCacheConfig
+
+    model.continuous_batcher = Mock(return_value=worker)
+    batching = BatchingConfig(max_batch_size=3)
+    kv = KVCacheConfig(backend="paged")
+    server = OpenAiServer(model, batching=batching, kv=kv)
+    model.continuous_batcher.assert_called_once_with(batching=batching, kv=kv)
     request = {"model": "stub-model", "messages": [{"role": "user", "content": "hello"}], "max_tokens": 4}
     try:
         client = TestClient(server.app)

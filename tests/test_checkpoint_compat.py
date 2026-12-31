@@ -17,7 +17,7 @@ import shutil
 import pytest
 import torch
 
-from gptqmodel import CalibrationConfig, GPTQModel, QuantizeConfig
+from gptqmodel import CalibrationConfig, DtypeConfig, GPTQModel, OffloadConfig, PlacementConfig, QuantizeConfig
 from gptqmodel.nn_modules.qlinear import BaseQuantLinear
 from gptqmodel.quantization.awq.utils.packing_utils import pack_awq, unpack_awq
 from gptqmodel.quantization.config import (
@@ -164,9 +164,9 @@ def tiny_mpt_gptq_checkpoint(tmp_path_factory):
     model_dir = _build_tiny_mpt(str(root / "source"))
     model = GPTQModel.load(
         model_dir,
-        device="cpu",
-        dtype=torch.float32,
-        quant=QuantizeConfig(bits=4, group_size=16, offload_to_disk=False),
+        placement=PlacementConfig(device="cpu"),
+        dtypes=DtypeConfig(compute=torch.float32),
+        quant=QuantizeConfig(bits=4, group_size=16, offload=OffloadConfig(enabled=False)),
     )
     model.quantize(CalibrationConfig(dataset=[MPT_CALIBRATION_TEXT] * 4, batch_size=1))
     saved = root / "saved"
@@ -444,7 +444,7 @@ def test_untied_lm_head_quantizes_and_reloads(tmp_path):
     assert quantization_config["dynamic"]["lm_head"]["bits"] == 8
     del model
 
-    reloaded = GPTQModel.load(str(saved_dir), placement="accel:0")
+    reloaded = GPTQModel.load(str(saved_dir), placement=PlacementConfig(plan="accel:0"))
     assert isinstance(reloaded.model.lm_head, BaseQuantLinear)
     assert reloaded.model.lm_head.bits == 8
     input_ids = reloaded.tokenizer("the quick brown fox", return_tensors="pt").input_ids.to(
@@ -464,8 +464,8 @@ def _quantize_tiny_awq_lm_head(tmp_path, *, dynamic):
             group_size=32,
             lm_head=True,
             dynamic=dynamic,
-            device="cpu",
-            offload_to_disk=False,
+            placement=PlacementConfig(device="cpu"),
+            offload=OffloadConfig(enabled=False),
         ),
     )
     model.quantize(CalibrationConfig(dataset=CALIBRATION_TEXT, batch_size=2))
@@ -502,7 +502,7 @@ def test_awq_implicit_lm_head_uses_the_global_contract(tmp_path):
     assert model.model.lm_head.group_size == 32
     del model
 
-    reloaded = GPTQModel.load(str(saved_dir), device="cpu")
+    reloaded = GPTQModel.load(str(saved_dir), placement=PlacementConfig(device="cpu"))
     assert isinstance(reloaded.model.lm_head, BaseQuantLinear)
     assert reloaded.model.lm_head.bits == 4
     assert reloaded.model.lm_head.group_size == 32
@@ -521,7 +521,7 @@ def test_awq_explicit_lm_head_override_is_preserved(tmp_path):
     quantization_config = _saved_quantization_config(saved_dir)
     assert quantization_config["dynamic"]["lm_head"]["bits"] == 8
 
-    reloaded = GPTQModel.load(str(saved_dir), device="cpu")
+    reloaded = GPTQModel.load(str(saved_dir), placement=PlacementConfig(device="cpu"))
     assert isinstance(reloaded.model.lm_head, BaseQuantLinear)
     assert reloaded.model.lm_head.bits == 8
 
@@ -668,8 +668,8 @@ def test_defused_dense_gate_up_checkpoint_warns_and_keeps_split_keys(tmp_path):
         quant=QuantizeConfig(
             bits=4,
             group_size=32,
-            device="cpu",
-            offload_to_disk=False,
+            placement=PlacementConfig(device="cpu"),
+            offload=OffloadConfig(enabled=False),
         ),
     )
     model.quantize(
@@ -703,7 +703,7 @@ def test_defused_dense_gate_up_checkpoint_warns_and_keeps_split_keys(tmp_path):
     assert "GPTQModel.load" in warning
 
     # A loaded quantized checkpoint is re-defused, so a re-save must warn too.
-    reloaded = GPTQModel.load(save_dir, device="cpu")
+    reloaded = GPTQModel.load(save_dir, placement=PlacementConfig(device="cpu"))
     assert len(
         hf_compat_warnings(
             QuantizeConfig(bits=4, group_size=32),
@@ -793,7 +793,7 @@ def test_gptq_resave_preserves_existing_block_name(
     config["quantization_config"]["block_name_to_quantize"] = "transformer.custom_blocks"
     config_path.write_text(json.dumps(config), encoding="utf-8")
 
-    model = GPTQModel.load(str(source), device="cpu")
+    model = GPTQModel.load(str(source), placement=PlacementConfig(device="cpu"))
     resaved = tmp_path / "resaved"
     model.save(str(resaved))
 

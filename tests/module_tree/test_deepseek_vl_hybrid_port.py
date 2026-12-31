@@ -10,7 +10,18 @@ import torch
 from PIL import Image
 from tokenizers import Tokenizer
 
-from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, GPTQConfig, GPTQModel, HubConfig, SDPAttn
+from gptqmodel import (
+    BACKEND,
+    AWQConfig,
+    CalibrationConfig,
+    DtypeConfig,
+    GPTQConfig,
+    GPTQModel,
+    HubConfig,
+    OffloadConfig,
+    PlacementConfig,
+    SDPAttn,
+)
 from gptqmodel.models.definitions.deepseek_vl_hybrid import DeepSeekVLHybridQModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.deepseek_vl_hybrid.checkpoint import normalize_checkpoint
@@ -192,8 +203,8 @@ def test_nested_checkpoint_round_trip_preserves_distinct_head_and_sam_weights(tm
     source = tmp_path / folder
     _write_fixture(tmp_path, image_size=12)
     _write_fixture(source, image_size=16)
-    config = quantizer(bits=4, group_size=16, device=device, offload_to_disk=offload, fallback=None)
-    args = {"dtype": torch.bfloat16, "backend": BACKEND.TORCH, "attn": SDPAttn()}
+    config = quantizer(bits=4, group_size=16, placement=PlacementConfig(device=device), offload=OffloadConfig(enabled=offload), fallback=None)
+    args = {'dtypes': DtypeConfig(compute=torch.bfloat16), 'backend': BACKEND.TORCH, 'attn': SDPAttn()}
     wrapper = GPTQModel.load(tmp_path, hub=HubConfig(offline=True, subfolder=folder), quant=config, **args)
     direct = DeepSeekVLHybridQModel.loader.load_processor(source, local_files_only=True)
     rows = [_prepare(wrapper.processor, color) for color in ("purple", "orange")]
@@ -207,7 +218,7 @@ def test_nested_checkpoint_round_trip_preserves_distinct_head_and_sam_weights(tm
     wrapper.quantize(CalibrationConfig(dataset=rows, min_length=1), backend=BACKEND.TORCH)
     output = tmp_path / "packed"
     wrapper.save(output)
-    packed = GPTQModel.load(output, device=device, hub=HubConfig(offline=True), **args)
+    packed = GPTQModel.load(output, placement=PlacementConfig(device=device), hub=HubConfig(offline=True), **args)
     expected = {f"model.language_model.layers.{i}.{part}" for i in range(2) for part in _PROJECTIONS}
     assert {name for name, layer in packed.model.named_modules() if isinstance(layer, BaseQuantLinear)} == expected
     assert packed.model.get_parameter(_EMBEDDING)[0, 0].item() == -0.125

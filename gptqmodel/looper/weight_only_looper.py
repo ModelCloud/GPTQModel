@@ -22,6 +22,7 @@ from typing import Dict, List, Optional, Tuple
 
 import torch
 
+from gptqmodel_torch.conv1d import is_conv1d
 from gptqmodel_torch.defusing.modeling.replace_modules import materialize_model
 
 from .. import DEVICE_THREAD_POOL
@@ -129,10 +130,14 @@ class WeightOnlyLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAss
         # peer access once, best effort; the helper caches its result, logs one
         # summary, and never blocks quantization when a link is unsupported.
         cross_device_pool = self._cross_device_pool()
-        configure_p2p(getattr(self.gptq_model.quantize_config, "p2p", None))
+        configure_p2p(getattr(getattr(self.gptq_model.quantize_config, "placement", None), "p2p", None))
         configure_kernel(resolve_kernel_config(self.gptq_model.quantize_config, use_process_default=False))
         if len(cross_device_pool) > 1:
             enable_for_devices(cross_device_pool)
+
+    @property
+    def include_external_conv1d(self) -> bool:
+        return isinstance(self.gptq_model.quantize_config, SINQConfig)
 
     def execution_device_pools(self):
         return {
@@ -146,13 +151,13 @@ class WeightOnlyLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAss
         """Resolve the device pool used by weight-only module quantization."""
 
         quant_config = self.gptq_model.quantize_config
-        quant_device_hint = getattr(quant_config, "device", None)
+        quant_device_hint = getattr(getattr(quant_config, "placement", None), "device", None)
         normalized_quant_device = normalize_device_like(quant_device_hint)
         quant_devices = select_forward_devices(normalized_quant_device) if normalized_quant_device else [CPU]
         if not quant_devices:
             quant_devices = [CPU]
 
-        compute_device_filter = getattr(quant_config, "compute_device_filter", None)
+        compute_device_filter = getattr(getattr(quant_config, "placement", None), "compute_device_filter", None)
         if compute_device_filter is not None:
             quant_devices_filtered = compute_device_filter(quant_devices)
             if len(quant_devices_filtered) >= 1:
@@ -548,7 +553,7 @@ class WeightOnlyLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAss
         emit_device_telemetry(
             "weight_only_submodule_finalize_start",
             module=module_label,
-            target_device=getattr(active_qcfg, "device", None),
+            target_device=getattr(getattr(active_qcfg, "placement", None), "device", None),
         )
         try:
             with log_time_block("weight_only_submodule_finalize", logger=log, module_name=module_label):
@@ -566,7 +571,7 @@ class WeightOnlyLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAss
             emit_device_telemetry(
                 "weight_only_submodule_finalize_complete",
                 module=module_label,
-                target_device=getattr(active_qcfg, "device", None),
+                target_device=getattr(getattr(active_qcfg, "placement", None), "device", None),
                 duration_ms=round(duration * 1000.0, 3),
             )
 
@@ -580,7 +585,7 @@ class WeightOnlyLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAss
     ) -> torch.device:
         """Resolve the worker device for one finalize task."""
 
-        target_device = normalize_device_like(getattr(active_qcfg, "device", None))
+        target_device = normalize_device_like(getattr(getattr(active_qcfg, "placement", None), "device", None))
         if target_device is not None and any(target_device == device for device in self._quant_devices):
             return target_device
         return CPU
@@ -814,7 +819,10 @@ class WeightOnlyLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAss
         resolved = full.get(module_name)
         if resolved is None:
             resolved, _ = get_module_by_name_prefix(layer_module, module_name)
-            if resolved is not None and not isinstance(resolved, tuple(SUPPORTS_MODULE_TYPES)):
+            if resolved is not None and not (
+                isinstance(resolved, tuple(SUPPORTS_MODULE_TYPES))
+                or (self.include_external_conv1d and is_conv1d(resolved))
+            ):
                 # A declared name that ``find_modules`` skipped can still
                 # resolve to a placeholder. Nemotron-H declares
                 # ``mixer.fc1_latent_proj`` for the latent-MoE layout, and
@@ -847,9 +855,9 @@ class WeightOnlyLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAss
     def _offload_quantized_module(self, module: NamedModule) -> None:
         """Persist an already-quantized module to disk when offload is enabled."""
         quant_config = self.gptq_model.quantize_config
-        if not quant_config or not getattr(quant_config, "offload_to_disk", False):
+        if not quant_config or not getattr(getattr(quant_config, "offload", None), "enabled", False):
             return
-        offload_path = getattr(quant_config, "offload_to_disk_path", None)
+        offload_path = getattr(getattr(quant_config, "offload", None), "path", None)
         if not offload_path:
             return
 
@@ -1048,8 +1056,8 @@ class WeightOnlyLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAss
         embed_only = bool(embedding_targets) and self.embed_only
         self.gptq_model._model_free_weight_only_replacements_only = False
         if embed_only:
-            quant_config.offload_to_disk = False
-            log.info("`embed_only` does not support `offload_to_disk=True`; setting `offload_to_disk` to `False`.")
+            quant_config.offload.enabled = False
+            log.info("`embed_only` does not support `offload.enabled=True`; setting `offload.enabled` to `False`.")
 
         self._configure_embedding_dynamic_defaults(embedding_targets)
         embedding_target_names = {name for name, _module, _label in embedding_targets}
@@ -1068,7 +1076,10 @@ class WeightOnlyLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAss
             lm_head_module = get_module(self.gptq_model.model, key=lm_head_name)
             if lm_head_module is None:
                 raise ValueError(f"could not find layer {lm_head_name} in the model, exit...")
-            if not isinstance(lm_head_module, tuple(SUPPORTS_MODULE_TYPES)):
+            if not (
+                isinstance(lm_head_module, tuple(SUPPORTS_MODULE_TYPES))
+                or (self.include_external_conv1d and is_conv1d(lm_head_module))
+            ):
                 raise NotImplementedError(
                     f"This type({type(lm_head_module)}) of lm_head quantization is currently not supported. SUPPORTS_MODULE_TYPES is {SUPPORTS_MODULE_TYPES}"
                 )
@@ -1097,7 +1108,7 @@ class WeightOnlyLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAss
                     module_path=module_name,
                 )
 
-        if quant_config.offload_to_disk:
+        if quant_config.offload.enabled:
             log.info("Offloading base modules to disk...")
             base_modules = self.gptq_model.get_base_modules(model=self.gptq_model.model)
             self._offloaded_base_modules = capture_offloaded_base_modules(
@@ -1106,7 +1117,7 @@ class WeightOnlyLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAss
             offload_to_disk(
                 model=self.gptq_model.model,
                 module=base_modules,
-                disk_path=quant_config.offload_to_disk_path,
+                disk_path=quant_config.offload.path,
                 source_root=self.gptq_model.model_local_path,
                 source_checkpoint=getattr(self.gptq_model, "checkpoint_file_name", None),
                 source_tensor_resolver=getattr(
@@ -1258,7 +1269,11 @@ class WeightOnlyLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAss
                 # Resolve concrete submodules after any pre-quantization
                 # transforms so quantization targets the final layer layout.
                 materialize_model(module)
-                full = find_modules(module, name=lm_head_name if is_lm_head_module else "")
+                full = find_modules(
+                    module,
+                    name=lm_head_name if is_lm_head_module else "",
+                    include_external_conv1d=self.include_external_conv1d,
+                )
                 layer_strategy_modules = None if is_lm_head_module else planning_layer_modules
                 layer_strategy_device_map = self._build_layer_strategy_device_map(
                     full=full,

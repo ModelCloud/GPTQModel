@@ -1356,7 +1356,7 @@ def test_paro_output_width_declaration_matches_the_packer():
     """
 
     assert paro_module.PARO_OUT_FEATURES_ALIGN == 8
-    assert ParoLinear.SUPPORTS_OUT_FEATURES_DIVISIBLE_BY == [8]
+    assert ParoLinear.CONSTRAINTS.out_features_divisible_by == (8,)
 
     shared = {
         "bits": 4,

@@ -17,9 +17,10 @@ from safetensors.torch import load_file
 from test_llama_local_port import save_tokenizer
 from transformers import AutoConfig, AutoModelForCausalLM
 
-from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, ShardConfig
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, SaveConfig, ShardConfig
 from gptqmodel.nn_modules.qlinear.qqq import QQQTorchLinear
 from gptqmodel.quantization import QQQConfig
+from gptqmodel.utils.load_policy import PlacementConfig
 from gptqmodel.utils.model_dequant import dequantize_model, detect_format
 from gptqmodel_torch.attention_keys import default_checkpoint_attn_key
 from gptqmodel_torch.checkpoint_keys import default_checkpoint_leaf
@@ -80,10 +81,10 @@ def _read_dense(path):
 
 def _quantize(source, group_size, dtype=torch.float16):
     config = QQQConfig(
-        bits=4, group_size=group_size, sym=True, desc_act=False, device="cpu"
+        bits=4, group_size=group_size, sym=True, desc_act=False, placement=PlacementConfig(device="cpu")
     )
     model = GPTQModel.load(
-        str(source), quant=config, dtype=dtype, backend=BACKEND.TORCH
+        str(source), quant=config, dtypes=DtypeConfig(compute=dtype), backend=BACKEND.TORCH
     )
     model.quantize(CalibrationConfig(dataset=CALIBRATION, batch_size=2, min_length=1))
     return model
@@ -99,7 +100,7 @@ def test_qqq_dense_export_matches_the_kernel_weight(
 
     checkpoint = tmp_path / "checkpoint"
     shard = ShardConfig(layout="flat", max_shard_size="2KB") if sharded else None
-    model.save(dst=checkpoint, shard=shard)
+    model.save(dst=checkpoint, config=SaveConfig(shard=shard))
     assert detect_format(checkpoint, json.loads((checkpoint / "config.json").read_text())) == "qqq"
 
     dense = tmp_path / "dense"
@@ -166,19 +167,19 @@ def test_qqq_dense_export_preserves_biases_and_dynamic_groups(tmp_path):
         group_size=128,
         sym=True,
         desc_act=False,
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
         # One layer uses the channelwise layout while the rest stay grouped.
         dynamic={"model.layers.0.self_attn.q_proj": {"group_size": -1}},
     )
     model = GPTQModel.load(
-        str(source), quant=config, dtype=torch.float16, backend=BACKEND.TORCH
+        str(source), quant=config, dtypes=DtypeConfig(compute=torch.float16), backend=BACKEND.TORCH
     )
     model.quantize(CalibrationConfig(dataset=CALIBRATION, batch_size=2, min_length=1))
     expected, biases = _kernel_state(model)
     assert biases
 
     checkpoint = tmp_path / "checkpoint"
-    model.save(dst=checkpoint, shard=ShardConfig(layout="flat", max_shard_size="2KB"))
+    model.save(dst=checkpoint, config=SaveConfig(shard=ShardConfig(layout="flat", max_shard_size="2KB")))
     dense = tmp_path / "dense"
     dequantize_model(src=checkpoint, dst=dense, dtype=torch.float32, device="cpu")
     state = _read_dense(dense)

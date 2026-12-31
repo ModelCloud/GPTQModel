@@ -9,7 +9,16 @@ from pathlib import Path
 import pytest
 import torch
 
-from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, GPTQConfig, GPTQModel
+from gptqmodel import (
+    BACKEND,
+    AWQConfig,
+    CalibrationConfig,
+    DtypeConfig,
+    GPTQConfig,
+    GPTQModel,
+    OffloadConfig,
+    PlacementConfig,
+)
 from gptqmodel.models.definitions.instructblip import InstructBlipQModel, InstructBlipVideoQModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.blip2.processing import Blip2ImageProcessor
@@ -224,8 +233,8 @@ def test_nested_qformer_and_language_assets(checkpoint, tmp_path, monkeypatch):
 def test_pack_save_and_reload_with_two_tokenizers(checkpoint, tmp_path, quantizer, media):
     from PIL import Image
 
-    quant = quantizer(bits=4, group_size=16, device="cpu", offload_to_disk=quantizer is GPTQConfig, fallback=None)
-    wrapper = GPTQModel.load(checkpoint, quant=quant, dtype=torch.bfloat16, backend=BACKEND.TORCH)
+    quant = quantizer(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=quantizer is GPTQConfig), fallback=None)
+    wrapper = GPTQModel.load(checkpoint, quant=quant, dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH)
     image = Image.new("RGB", (28, 19), "blue")
     visual = image if media == "images" else [image, Image.new("RGB", image.size, "green")]
     inputs = wrapper.processor(**{media: visual}, text="birds", return_tensors="pt")
@@ -234,7 +243,7 @@ def test_pack_save_and_reload_with_two_tokenizers(checkpoint, tmp_path, quantize
     dst = tmp_path / "packed"
     wrapper.save(dst)
     assert (dst / "qformer_tokenizer/tokenizer.json").is_file()
-    packed = GPTQModel.load(dst, dtype=torch.bfloat16, device="cpu", backend=BACKEND.TORCH)
+    packed = GPTQModel.load(dst, dtypes=DtypeConfig(compute=torch.bfloat16), placement=PlacementConfig(device="cpu"), backend=BACKEND.TORCH)
     processed = packed.processor(**{media: visual}, text="birds", return_tensors="pt")
     assert processed.qformer_input_ids.tolist() == [[10, 1]]
     prefix = [18] * 3 if media == "images" else [19] * 6
@@ -256,7 +265,7 @@ def test_video_clip_alignment_and_alias(checkpoint):
     config = json.loads(config_path.read_text())
     config.update(model_type="instructblipvideo", architectures=["InstructBlipVideoForConditionalGeneration"])
     config_path.write_text(json.dumps(config))
-    wrapper = GPTQModel.load(checkpoint, device="cpu", backend=BACKEND.TORCH)
+    wrapper = GPTQModel.load(checkpoint, placement=PlacementConfig(device="cpu"), backend=BACKEND.TORCH)
     assert isinstance(wrapper, InstructBlipVideoQModel)
     p = wrapper.processor
     first = [Image.new("RGB", (28, 19), color) for color in ("blue", "red")]

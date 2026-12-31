@@ -14,7 +14,11 @@ from __future__ import annotations
 import pytest
 import torch
 
-from gptqmodel.nn_modules.qlinear.humming import HummingFP8Linear, HummingLinear
+from gptqmodel.nn_modules.qlinear.humming import (
+    AwqHummingLinear,
+    HummingFP8Linear,
+    HummingLinear,
+)
 from gptqmodel.utils.humming import (
     humming_import_exception,
     humming_supported_device_indices,
@@ -62,6 +66,19 @@ def _pack_gptq_zeros(zeros: torch.Tensor, bits: int) -> torch.Tensor:
     for index in range(pack_factor):
         field = zeros.T[:, index::pack_factor].to(torch.int64) & mask
         words |= field << (bits * index)
+    return words.to(torch.int32)
+
+
+def _pack_awq(codes: torch.Tensor, bits: int) -> torch.Tensor:
+    order = [0, 2, 4, 6, 1, 3, 5, 7]
+    rows, columns = codes.shape
+    grouped = (codes.to(torch.int64) & ((1 << bits) - 1)).reshape(
+        rows, columns // 8, 8
+    )
+    grouped = grouped[:, :, order]
+    words = torch.zeros((rows, columns // 8), dtype=torch.int64)
+    for index in range(8):
+        words |= grouped[:, :, index] << (bits * index)
     return words.to(torch.int32)
 
 
@@ -165,6 +182,37 @@ def _make_fp8_row() -> HummingFP8Linear:
     return module
 
 
+def _make_awq(
+    *, in_features: int = 4096, out_features: int = 4096
+) -> AwqHummingLinear:
+    bits, group_size = 4, 128
+    dtype = torch.float16
+    torch.manual_seed(202)
+    weight = torch.randn((out_features, in_features), dtype=dtype) * 0.5
+    codes, scales, zeros = _quantize(weight, bits=bits, group_size=group_size, sym=False)
+
+    module = AwqHummingLinear(
+        bits=bits,
+        group_size=group_size,
+        desc_act=False,
+        sym=False,
+        in_features=in_features,
+        out_features=out_features,
+        bias=True,
+        pack_dtype=torch.int32,
+        dtype=dtype,
+    )
+    module.qweight = torch.nn.Parameter(
+        _pack_awq(codes.T.contiguous(), bits), requires_grad=False
+    )
+    module.scales = torch.nn.Parameter(scales.T.contiguous(), requires_grad=False)
+    module.qzeros = torch.nn.Parameter(
+        _pack_awq(zeros.T.contiguous(), bits), requires_grad=False
+    )
+    module.bias = torch.randn(out_features, dtype=dtype)
+    return module.to(device=_device())
+
+
 def _make_mxfp4() -> torch.nn.Module:
     from gptqmodel.nn_modules.qlinear.humming import HummingMXFP4Linear
     from gptqmodel.quantization.macaq import (
@@ -225,6 +273,17 @@ def test_mxfp4_humming_post_init_peak_is_bounded():
 
 
 @requires_humming
+def test_awq_humming_post_init_peak_is_bounded():
+    module = _make_awq()
+    payload = _payload_bytes(module)
+    peak = _measure_post_init_peak(module)
+
+    # The tiled AWQ converter must not materialize the full unpacked and
+    # transposed weight planes alongside the checkpoint and final operands.
+    assert peak <= int(1.5 * payload), f"post_init peak {peak} > 1.5 * payload {payload}"
+
+
+@requires_humming
 def test_humming_forward_wider_activation_peak_is_bounded():
     module = _make_gptq(sym=True, in_features=512, out_features=256)
     module.post_init()
@@ -247,4 +306,31 @@ def test_humming_forward_wider_activation_peak_is_bounded():
     assert out.dtype == torch.float32
     # The contiguous fp32 copy and the fp16 kernel input must not overlap with
     # the fp16 result and its fp32 cast; only the two result buffers remain.
+    assert peak <= int(1.6 * out_bytes), f"forward peak {peak} > 1.6 * out {out_bytes}"
+
+
+@requires_humming
+def test_humming_forward_nonviewable_wider_activation_peak_is_bounded():
+    module = _make_gptq(sym=True, in_features=512, out_features=256)
+    module.post_init()
+    batch, sequence = 2, 256
+    backing = torch.randn(
+        sequence, batch, module.in_features, dtype=torch.float32, device=_device()
+    )
+    x = backing.transpose(0, 1)
+    assert not x.is_contiguous()
+    assert x.reshape(-1, module.in_features).data_ptr() != x.data_ptr()
+
+    device = x.device
+    torch.cuda.synchronize(device)
+    base = torch.cuda.memory_allocated(device)
+    torch.cuda.reset_peak_memory_stats(device)
+    out = module(x)
+    torch.cuda.synchronize(device)
+    peak = torch.cuda.max_memory_allocated(device) - base
+    out_bytes = out.numel() * out.element_size()
+
+    assert out.dtype == torch.float32
+    # Flattening a non-viewable leading layout must not stage a second full
+    # plane beside the compute-dtype copy and the fp32 output cast.
     assert peak <= int(1.6 * out_bytes), f"forward peak {peak} > 1.6 * out {out_bytes}"

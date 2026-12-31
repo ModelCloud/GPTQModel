@@ -23,9 +23,10 @@ from __future__ import annotations
 import pytest
 import torch
 
-from gptqmodel import GPTQModel
+from gptqmodel import DtypeConfig, GPTQModel, OffloadConfig
 from gptqmodel.looper.module_looper import StopMainLoop
 from gptqmodel.quantization import FORMAT, AWQConfig, CalibrationConfig, GPTQConfig, RTNConfig
+from gptqmodel.utils.load_policy import PlacementConfig
 from tests.tiny_remote_models import build_wordlevel_tokenizer
 
 
@@ -74,28 +75,28 @@ def _load(model_dir: str, method: str, offload: bool) -> GPTQModel:
         quantize_config = GPTQConfig(
             bits=4,
             group_size=GROUP_SIZE,
-            device="cpu",
-            offload_to_disk=offload,
+            placement=PlacementConfig(device="cpu"),
+            offload=OffloadConfig(enabled=offload),
         )
     elif method == "awq":
         quantize_config = AWQConfig(
             bits=4,
             group_size=GROUP_SIZE,
             format=FORMAT.GEMM,
-            device="cpu",
-            offload_to_disk=offload,
+            placement=PlacementConfig(device="cpu"),
+            offload=OffloadConfig(enabled=offload),
         )
     else:
         quantize_config = RTNConfig(
             bits=4,
             group_size=GROUP_SIZE,
-            device="cpu",
-            offload_to_disk=offload,
+            placement=PlacementConfig(device="cpu"),
+            offload=OffloadConfig(enabled=offload),
         )
     # fp16: the CPU AWQ torch kernel supports fp16/bf16 only, and an
     # unsupported dtype fails at pack time (asynchronously), which would
     # make the stop point nondeterministic.
-    return GPTQModel.load(model_dir, quant=quantize_config, dtype=torch.float16)
+    return GPTQModel.load(model_dir, quant=quantize_config, dtypes=DtypeConfig(compute=torch.float16))
 
 
 def _run_expecting_failure(model: GPTQModel) -> Exception | None:

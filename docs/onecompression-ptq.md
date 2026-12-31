@@ -190,11 +190,12 @@ requires a run without EoRA adapters.
 ## MDBF
 
 ```python
+from gptqmodel import PlacementConfig
 from gptqmodel import MDBFConfig, Quantize
 
 recipe = MDBFConfig(target_bits=1.25, envelope_rank=2, paths=1, device="cpu")
 artifact = Quantize(recipe, model="your-dense-checkpoint").Run().save("model-mdbf")
-reloaded = artifact.load(device="cpu")
+reloaded = artifact.load(placement=PlacementConfig(device="cpu"))
 ```
 
 Each path encodes a source matrix of shape `[N, K]` as `U @ V.T`.

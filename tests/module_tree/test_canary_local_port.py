@@ -8,7 +8,17 @@ import pytest
 import torch
 from tokenizers import Tokenizer, models
 
-from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, GPTQConfig, GPTQModel, HubConfig
+from gptqmodel import (
+    BACKEND,
+    AWQConfig,
+    CalibrationConfig,
+    DtypeConfig,
+    GPTQConfig,
+    GPTQModel,
+    HubConfig,
+    OffloadConfig,
+    PlacementConfig,
+)
 from gptqmodel.models.definitions.canary import CanaryQModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.canary.checkpoint import checkpoint_key
@@ -171,7 +181,7 @@ def test_nested_embedded_feature_tokenizer_and_template(tmp_path):
     with pytest.raises(ValueError, match="does not support language"):
         selected.apply_transcription_request(audio, target_language="xx")
 
-    loaded = GPTQModel.load(root, hub=HubConfig(subfolder="nested"), device="cpu", dtype=torch.float32, backend=BACKEND.TORCH)
+    loaded = GPTQModel.load(root, hub=HubConfig(subfolder="nested"), placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float32), backend=BACKEND.TORCH)
     assert loaded.model.get_input_embeddings().weight is loaded.model.get_output_embeddings().weight
     torch.testing.assert_close(loaded.model.lm_head.bias, expected_model.lm_head.bias, atol=0, rtol=0)
     torch.testing.assert_close(loaded.model.get_decoder().position_embedding.position_table,
@@ -198,8 +208,8 @@ def test_dense_native_factory_can_load_released_names(tmp_path):
 def test_quantized_decoder_round_trip(tmp_path, method):
     source = tmp_path / "source"
     dense = build_checkpoint(source)
-    quant = method(bits=4, group_size=16, device="cpu", offload_to_disk=method is GPTQConfig, fallback=None)
-    wrapped = GPTQModel.load(source, quant=quant, dtype=torch.bfloat16, backend=BACKEND.TORCH)
+    quant = method(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=method is GPTQConfig), fallback=None)
+    wrapped = GPTQModel.load(source, quant=quant, dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH)
     rows = []
     for waveform, target in zip(waveforms(), ("en", "fr"), strict=True):
         prompt, = wrapped.processor.apply_transcription_request(waveform, target_language=target, tokenize=False)
@@ -207,7 +217,7 @@ def test_quantized_decoder_round_trip(tmp_path, method):
     wrapped.quantize(CalibrationConfig(dataset=rows, batch_size=1, min_length=1), backend=BACKEND.TORCH)
     output = tmp_path / "packed"
     wrapped.save(output)
-    packed = GPTQModel.load(output, device="cpu", dtype=torch.bfloat16, backend=BACKEND.TORCH)
+    packed = GPTQModel.load(output, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH)
     for layer in packed.model.get_decoder().layers:
         assert sum(hasattr(module, "qweight") for module in layer.modules()) == 10
     assert not any(hasattr(module, "qweight") for module in packed.model.get_encoder().modules())

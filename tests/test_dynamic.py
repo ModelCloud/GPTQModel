@@ -22,7 +22,7 @@ from parameterized import parameterized  # noqa: E402
 from safetensors import safe_open  # noqa: E402
 from safetensors.torch import load_file, save_file  # noqa: E402
 
-from gptqmodel import BACKEND, GPTQModel  # noqa: E402
+from gptqmodel import BACKEND, GPTQModel, PlacementConfig  # noqa: E402
 from gptqmodel.looper.gptq_processor import GPTQProcessor  # noqa: E402
 from gptqmodel.looper.loop_processor import LoopProcessor  # noqa: E402
 from gptqmodel.looper.named_module import NamedModule  # noqa: E402
@@ -30,7 +30,6 @@ from gptqmodel.looper.native_processor import NATIVE_INPUTS_STATE_KEY  # noqa: E
 from gptqmodel.nn_modules.qlinear import BaseQuantLinear  # noqa: E402
 from gptqmodel.nn_modules.qlinear.marlin import MarlinLinear  # noqa: E402
 from gptqmodel.nn_modules.qlinear.torch import TorchLinear  # noqa: E402
-from gptqmodel.nn_modules.qlinear.tritonv2 import TritonV2Linear  # noqa: E402
 from gptqmodel.quantization import Fallback, QuantizeConfig  # noqa: E402
 from gptqmodel.quantization.config import CalibrationConfig  # noqa: E402
 from gptqmodel.utils import safetensor  # noqa: E402
@@ -144,7 +143,7 @@ class TestDynamic(ModelTest):
             del tensors
 
             corrupted_model = GPTQModel.load(
-                corrupt_dir, backend=BACKEND.TORCH, device=ref_logits.device
+                corrupt_dir, backend=BACKEND.TORCH, placement=PlacementConfig(device=ref_logits.device)
             )
             try:
                 _, _, corrupted_logits, _ = self._capture_reload_reference(
@@ -210,12 +209,11 @@ class TestDynamic(ModelTest):
         [
             # exllama v1/v2 only supports 4bit so does not support dynamic bits control
             (BACKEND.TORCH, TorchLinear),
-            (BACKEND.TRITON, TritonV2Linear),
             (BACKEND.MARLIN, MarlinLinear),
         ]
     )
     def test_dynamic_bits(self, backend, backendQLinear):
-        if backend in (BACKEND.TRITON, BACKEND.MARLIN) and not requires_nvidia_cuda():
+        if backend == BACKEND.MARLIN and not requires_nvidia_cuda():
             self.skipTest(f"{backend.name} is CUDA-only")
         model = GPTQModel.load(
             self.tmp_quant_path.name,
@@ -265,7 +263,7 @@ class TestDynamic(ModelTest):
             # Quantization leaves the model on CPU, while a plain reload
             # targets the default accelerator on a CUDA host.
             q_model = GPTQModel.load(
-                tmp_dir, backend=BACKEND.TORCH, device=reference[2].device
+                tmp_dir, backend=BACKEND.TORCH, placement=PlacementConfig(device=reference[2].device)
             )
             self._assert_reload_matches_in_session(q_model, self.tokenizer, reference)
             self._assert_corrupted_checkpoint_is_detected(tmp_dir, reference)

@@ -250,6 +250,42 @@ class ShardConfig:
             self.layer_prefixes = prefixes or None
 
 
+@dataclass(frozen=True, kw_only=True)
+class SaveConfig:
+    """Checkpoint publication options. The destination is supplied to save()."""
+
+    shard: ShardConfig | None = None
+    meta: dict[str, str] | None = None
+    quantizer: str | None = None
+    eora_dst: str | os.PathLike[str] | None = None
+
+    def __post_init__(self):
+        if self.shard is not None and not isinstance(self.shard, ShardConfig):
+            raise TypeError("SaveConfig.shard must be a ShardConfig")
+        if self.meta is not None and not isinstance(self.meta, dict):
+            raise TypeError("SaveConfig.meta must be a dictionary")
+        if self.quantizer is not None:
+            if not isinstance(self.quantizer, str):
+                raise TypeError("SaveConfig.quantizer must be a string")
+            parts = self.quantizer.split(":")
+            if len(parts) != 2 or not all(part.strip() for part in parts):
+                raise ValueError("SaveConfig.quantizer requires name:version")
+        if self.eora_dst is not None:
+            path = os.fspath(self.eora_dst)
+            if not isinstance(path, str) or not path.strip():
+                raise ValueError("SaveConfig.eora_dst requires a nonempty directory path")
+
+    @classmethod
+    def resolve(cls, config, *, dense=False):
+        if config is None:
+            return cls()
+        if not isinstance(config, cls):
+            raise TypeError("config must be a SaveConfig")
+        if dense and (config.quantizer is not None or config.eora_dst is not None):
+            raise ValueError("quantizer and eora_dst require a quantized checkpoint")
+        return config
+
+
 @dataclass(frozen=True, slots=True)
 class _TensorRef:
     name: str

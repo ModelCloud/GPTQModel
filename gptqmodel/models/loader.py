@@ -16,6 +16,7 @@ import threading
 import time
 import weakref
 from contextlib import nullcontext
+from dataclasses import replace
 from functools import partial, wraps
 from importlib import import_module
 from importlib.metadata import PackageNotFoundError, version
@@ -26,9 +27,12 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional, Sequence, Union
 import pcre
 import torch
 
+from gptqmodel.kernel_capabilities import KERNEL_TRAIT
+
 from .. import _model_global_state
 from ..utils.artifact_security import UnsafeModelArtifactError, validate_checkpoint_artifacts
 from ..utils.kernel import KernelConfig, configure_kernel
+from ..utils.load_policy import PlacementConfig
 from ..utils.loading import _compile_keep_in_fp32_matcher
 from ..utils.modelscope import ensure_modelscope_available
 from ..utils.p2p import P2PConfig, configure_p2p
@@ -63,6 +67,7 @@ from gptqmodel_torch import defusing as defuser
 
 from ..adapter.adapter import Adapter, normalize_adapter
 from ..adapter.remote import RemoteAdapter, configure_explicit_remote_adapter, resolve_checkpoint_adapter_path
+from ..capabilities import ATTN, capabilities_for
 from ..load_config import HUB_FIELDS
 from ..nn_modules.exllamav3 import ExllamaV3Linear
 from ..nn_modules.exllamav3_torch import ExllamaV3TorchLinear
@@ -89,7 +94,7 @@ from ..utils.backend import (
     normalize_backend,
     normalize_profile,
 )
-from ..utils.backend_config import Backend, RuntimeConfig, resolve_backend_config, resolve_quantize_backend
+from ..utils.backend_config import AttnConfig, Backend, RuntimeConfig, resolve_backend_config, resolve_quantize_backend
 from ..utils.exllamav3 import replace_exllamav3_placeholders
 from ..utils.importer import (
     _selector_devices,
@@ -145,6 +150,7 @@ from ..utils.model import (
 )
 from ..utils.torch import xla_device_count
 from ._const import DEVICE, EXPERT_INDEX_PLACEHOLDER, HAS_NPU, normalize_device
+from .attn_support import attn_issue
 from .ports.runtime import ConfigBase, is_flash_attn_2_available
 
 
@@ -421,14 +427,23 @@ def _canonicalize_external_checkpoint_filters(owner, model, qcfg, checkpoint) ->
         qcfg.dynamic = {**additional_exclusions, **(qcfg.dynamic or {})}
 
 
-def _canonicalize_checkpoint_dynamic(owner, model, qcfg, checkpoint) -> None:
+def _canonicalize_checkpoint_dynamic(owner, model, qcfg, checkpoint, *, quantizing: bool = False):
     """Resolve dynamic module rules against checkpoint-owned runtime weights."""
 
-    if not qcfg.dynamic or qcfg.format not in (FORMAT.CPTC, FORMAT.GPTQ, FORMAT.GPTQ_V2, FORMAT.GPTQ_P):
-        return
+    formats = (FORMAT.CPTC, FORMAT.GPTQ, FORMAT.GPTQ_V2, FORMAT.GPTQ_P)
+    if not qcfg.dynamic or not (quantizing or qcfg.format in formats):
+        return qcfg
 
     from ..quantization.config import dynamic_matching_pattern
     from ..utils.model import _checkpoint_tensor_keys
+
+    if quantizing and os.path.isdir(checkpoint):
+        from ..weight_loader.loader import _checkpoint_directory_candidate
+
+        # Use the same single-file and index precedence as the weight loader.
+        checkpoint = _checkpoint_directory_candidate(checkpoint)
+        if checkpoint is None:
+            return qcfg
 
     runtime_modules = find_modules(model)
     source_modules = {
@@ -447,7 +462,7 @@ def _canonicalize_checkpoint_dynamic(owner, model, qcfg, checkpoint) -> None:
             continue
         source_rule = dynamic_matching_pattern(qcfg.dynamic, source)
         runtime_rule = dynamic_matching_pattern(qcfg.dynamic, runtime)
-        if qcfg.format != FORMAT.CPTC:
+        if quantizing or qcfg.format != FORMAT.CPTC:
             # Preserve GPTQ's first match across the released and runtime
             # names. CPTC retains its existing checkpoint-name precedence.
             if source_rule is None or ranks[source_rule] >= ranks.get(runtime_rule, len(ranks)):
@@ -459,7 +474,20 @@ def _canonicalize_checkpoint_dynamic(owner, model, qcfg, checkpoint) -> None:
             changes[runtime] = source_rule
 
     if not changes:
-        return
+        return qcfg
+
+    if quantizing:
+        resolved = {
+            f"{'-' if rule.startswith('-:') else '+'}:^{pcre.escape(runtime)}$": qcfg.dynamic[rule]
+            for runtime, rule in changes.items()
+        }
+        # The winning alias may have the same key as a later runtime rule.
+        # Keep all other rules, including rules for modules created later.
+        for pattern, rule in qcfg.dynamic.items():
+            resolved.setdefault(pattern, rule)
+        qcfg = copy.copy(qcfg)
+        qcfg.dynamic = resolved
+        return qcfg
 
     # Materialize the effective rule for each concrete owner so the same
     # decisions survive a re-save under canonical checkpoint names.
@@ -481,6 +509,7 @@ def _canonicalize_checkpoint_dynamic(owner, model, qcfg, checkpoint) -> None:
         else:
             converted[f"+:{pattern}"] = rule
     qcfg.dynamic = converted
+    return qcfg
 
 
 def _native_quantized_loader_enabled(policy: Optional[KernelConfig] = None) -> bool:
@@ -539,7 +568,7 @@ def _log_per_layer_checkpoint_layout(index_path: str) -> None:
         "Loader: `%s` uses a per-layer directory layout (save or "
         "`reshard` with a per-layer `ShardLayout`). SGLang currently has a loading "
         "bug with this layout and cannot load it directly; bypass it by loading with "
-        "GPT-QModel, or re-save it with shard=None for SGLang deployments.",
+        "GPT-QModel, or re-save it with SaveConfig(shard=None) for SGLang deployments.",
         index_path,
     )
 
@@ -575,14 +604,14 @@ _CHECKPOINT_BACKENDS = {
     # MLX transcodes the AWQ/GPTQ packing of Marlin and BitBLAS checkpoints into its Metal layout.
     FORMAT.MARLIN: ((BACKEND.MLX,), BACKEND.MARLIN, TypeError,
                     "FORMAT.MARLIN requires BACKEND.AUTO or BACKEND.MARLIN: actual = `{backend}`."),
-    FORMAT.BITBLAS: ((BACKEND.MLX,), lambda qcfg: BACKEND.AWQ_BITBLAS if qcfg.quant_method == METHOD.AWQ
+    FORMAT.BITBLAS: ((BACKEND.MLX,), lambda qcfg: BACKEND.AWQ_BITBLAS if qcfg.method == METHOD.AWQ
                      else BACKEND.GPTQ_BITBLAS, TypeError,
                      "FORMAT.BITBLAS requires BACKEND.AUTO or BACKEND.{auto.name}: actual = `{backend}`."),
 }
 # vLLM and SGLang read these checkpoints themselves, so they are admitted after the engine hand-off.
 _KERNEL_ADMITTED_FORMATS = (FORMAT.MARLIN, FORMAT.BITBLAS)
-_ROTATION_BACKENDS = ((BACKEND.GPTQ_TRITON, BACKEND.GPTQ_W4AFP8, BACKEND.GPTQ_W4A_NVFP4), BACKEND.GPTQ_TORCH,
-                      NotImplementedError, "`rotation` is only supported with `gptq_torch`, `gptq_triton`, "
+_ROTATION_BACKENDS = ((BACKEND.GPTQ_W4AFP8, BACKEND.GPTQ_W4A_NVFP4), BACKEND.GPTQ_TORCH,
+                      NotImplementedError, "`rotation` is only supported with `gptq_torch`, "
                       "`gptq_w4afp8`, or `gptq_w4a_nvfp4` backend, got `{backend}`.")
 # Kernels that cannot load a sharded checkpoint -> (name, whether they also require fp16/bf16).
 _UNSHARDED_KERNELS = {BACKEND.MACHETE: ("Machete", False), BACKEND.MARLIN: ("Marlin", True),
@@ -858,12 +887,12 @@ def configure_native_floatx_source_quantization(
     # Direct HF loading coerces packed floatx weights into the shell dtype and
     # loses their scale metadata. CheckpointSource preserves the original storage and
     # is what makes module-local decoding possible.
-    if not quantize_config.offload_to_disk:
+    if not quantize_config.offload.enabled:
         log.info(
             "Loader: enabling checkpoint-backed module decoding for native %s source weights.",
             source_format.upper(),
         )
-        quantize_config.offload_to_disk = True
+        quantize_config.offload.enabled = True
     quantize_config._ensure_offload_temp_dir()
 
     log.info(
@@ -922,6 +951,36 @@ def _explicit_requested_devices(
     if validate_families:
         selector_device_family(targets)  # validate every selected family/capability
     return concrete
+
+
+def _quantization_placement(request: PlacementConfig, device=None) -> PlacementConfig:
+    """Bind the selected ordinals once so prewarm and both loopers use the same pool."""
+    configured = request.device
+    if configured is not None and device is not None:
+        raise ValueError("Specify one device pool on placement or quant.placement")
+    selector = resolve_accel_device(configured if configured is not None else device)
+    if selector is None:
+        return request
+    targets = _explicit_requested_devices(
+        selector if isinstance(selector, (tuple, list)) else (selector,), validate_families=False,
+    )
+    if not targets:
+        return replace(request, device=normalize_device(selector if not isinstance(selector, (tuple, list)) else selector[0]))
+    requested = list(targets)
+    if request.compute_device_filter is not None:
+        allowed = {str(target) for target in request.compute_device_filter(list(requested))}
+        requested = [target for target in requested if str(target) in allowed]
+        if not requested:
+            raise ValueError("compute_device_filter excluded the entire requested device pool")
+    selected = {str(target) for target in requested}
+
+    def restrict(candidates):
+        filtered = [target for target in candidates if str(target) in selected]
+        if not filtered:
+            raise ValueError("No requested quantization devices are available")
+        return filtered
+
+    return replace(request, device=normalize_device(requested[0]), compute_device_filter=restrict)
 
 
 def _explicit_layerwise_devices(device) -> Optional[List[str]]:
@@ -2264,9 +2323,40 @@ def _model_class_supports_flash_attn(model_class) -> bool | None:
     return None
 
 
+def _validate_attn_target(attn: AttnConfig, config, device, dtype) -> None:
+    issue = attn_issue(attn.backend, config, device, dtype, local_only=False)
+    if issue:
+        raise ValueError(f"{attn.implementation}: {issue}")
+
+
+def _auto_flash2(definition, config, device, dtype) -> bool:
+    return (
+        selector_device_family(device) in (DEVICE.CUDA, DEVICE.ROCM)
+        and _supports_flash_attn_2(definition, config)
+        and is_flash_attn_2_available()
+        and attn_issue(ATTN.FLASH2, config, device, dtype, local_only=True) is None
+    )
+
+
+def _quantized_attn_args(definition, config, device, attn: Optional[AttnConfig], dtype=None) -> dict:
+    """Only automatic Flash2 selection depends on the Flash device gate."""
+    if attn is not None:
+        _validate_attn_target(attn, config, device, dtype)
+        return {ATTN_IMPLEMENTATION: attn.implementation}
+    if _auto_flash2(definition, config, device, dtype):
+        log.info("Loader: Auto enabling flash attention2")
+        return {ATTN_IMPLEMENTATION: ATTN.FLASH2.value}
+    return {}
+
+
 def _supports_flash_attn_2(definition, config: ConfigBase) -> bool:
     """Detect whether the class ``definition`` builds exposes FA2 kernels."""
 
+    name = getattr(config, "gptqmodel_source_model_type", getattr(config, "model_type", ""))
+    caps = capabilities_for(definition, str(name).lower())
+    if caps.attention_known:
+        return ATTN.FLASH2 in caps.attention
+    # Third-party definitions may predate the capability contract.
     return bool(_model_class_supports_flash_attn(_definition_model_class(definition, config)))
 
 
@@ -2407,21 +2497,6 @@ def _setup_rotation_online_had(
             f"Rotation `{rotation}` requested but no `mlp.down_proj` QuantLinear "
             "modules were found; online Hadamard transform was not applied."
         )
-
-
-def _is_accelerated_attn_device(device: object) -> bool:
-    """Return True when the selected device can run CUDA/ROCm flash attention."""
-
-    if isinstance(device, (tuple, list)):
-        return bool(device) and _is_accelerated_attn_device(device[0])
-
-    if isinstance(device, torch.device):
-        return device.type in {"cuda", "hip"}
-    if isinstance(device, DEVICE):
-        return device in {DEVICE.CUDA, DEVICE.ROCM}
-    if isinstance(device, str):
-        return device in {"cuda", "rocm", "hip"}
-    return False
 
 
 def _resolve_native_gguf_profile(
@@ -2623,7 +2698,9 @@ def _accepted_quantized_load_kwargs(cls, consumed):
 
 
 def _raise_unexpected_quantized_load_kwargs(cls, leftover, accepted):
-    accepted = accepted.difference(HUB_FIELDS).union({"hub", "remote"})
+    accepted = accepted.difference(HUB_FIELDS, {"dtype", "kernel", "device", "p2p", "_dense_dtypes"}).union(
+        {"hub", "remote", "dtypes", "runtime", "placement"}
+    )
     details = []
     for key in sorted(leftover):
         matches = difflib.get_close_matches(key, sorted(accepted), n=1)
@@ -2830,7 +2907,7 @@ def _reject_native_awq_gemv_on_rocm(
 
 
 # The GEMV/GEMV_FAST/LLM_AWQ layouts are read by kernels that declare
-# ``SUPPORTS_DTYPES = [torch.float16]``. AUTO has not resolved a concrete kernel
+# ``CONSTRAINTS.dtypes = [torch.float16]``. AUTO has not resolved a concrete kernel
 # at load time, but every kernel AUTO can select for these layouts is fp16-only,
 # so the format alone decides the dtype.
 _AWQ_FP16_ONLY_FORMATS = (FORMAT.GEMV, FORMAT.GEMV_FAST, FORMAT.LLM_AWQ)
@@ -2846,7 +2923,7 @@ def _coerce_quantized_awq_dtype(
     run. An auto-selected dtype is fixed to fp16 and logged, and the loader then
     materializes the whole model in that dtype so the forward cannot mix dtypes.
     """
-    if qcfg.quant_method not in (METHOD.AWQ, METHOD.PARO):
+    if qcfg.method not in (METHOD.AWQ, METHOD.PARO):
         return dtype
     if not isinstance(dtype, torch.dtype):
         return dtype
@@ -2859,10 +2936,10 @@ def _coerce_quantized_awq_dtype(
         kernel_name = f"FORMAT.{format_code.name} AWQ GEMV"
     else:
         try:
-            qlinear = get_kernel_for_backend(backend, qcfg.quant_method, format_code)
+            qlinear = get_kernel_for_backend(backend, qcfg.method, format_code)
         except ValueError:
             return dtype
-        supported_dtypes = getattr(qlinear, "SUPPORTS_DTYPES", None) or []
+        supported_dtypes = getattr(getattr(qlinear, "CONSTRAINTS", None), "dtypes", None) or []
         kernel_name = qlinear.__name__
 
     if dtype in supported_dtypes or torch.float16 not in supported_dtypes:
@@ -2991,6 +3068,15 @@ def _requires_tokenizer(cls) -> bool:
     """
 
     return bool(getattr(cls, "require_load_tokenizer", True))
+
+
+def _lazy_checkpoint_aliases(cls, config):
+    """Read optional lazy checkpoint aliases without requiring BaseQModel."""
+
+    hook = getattr(cls, "get_lazy_checkpoint_aliases", None)
+    if callable(hook):
+        return hook(config)
+    return getattr(cls, "lazy_checkpoint_aliases", ())
 
 
 def _get_tokenizer_load_kwargs(model_init_kwargs: Dict) -> Dict:
@@ -3350,6 +3436,7 @@ def ModelLoader(cls):
             runtime: Optional[RuntimeConfig] = None,
             *,
             convert_bin: bool = False,
+            attn: Optional[AttnConfig] = None,
             _dense_dtypes=None,
             **model_init_kwargs,
     ):
@@ -3365,7 +3452,8 @@ def ModelLoader(cls):
         backend, kernel = resolve_quantize_backend(backend, quantize_config, kernel, runtime)
         if p2p is not None and quantize_config is not None:
             # The loopers read this field and install it before enabling peers.
-            quantize_config.p2p = P2PConfig(**p2p) if isinstance(p2p, dict) else p2p
+            peer = P2PConfig(**p2p) if isinstance(p2p, dict) else p2p
+            quantize_config.placement = replace(quantize_config.placement, p2p=peer)
 
         default_dtype_before = _default_dtype_outside_construction()
 
@@ -3381,6 +3469,8 @@ def ModelLoader(cls):
         profile = normalize_profile(profile)
         gguf_load_kwargs = get_gguf_load_kwargs(model_init_kwargs)
         model_init_kwargs_without_internal = dict(model_init_kwargs)
+        if attn is not None:
+            model_init_kwargs_without_internal[ATTN_IMPLEMENTATION] = attn.implementation
         model_init_kwargs_without_internal.pop(INTERNAL_GGUF_FILE_KWARG, None)
 
         tokenizer_trust_remote_code = model_init_kwargs_without_internal.pop("tokenizer_trust_remote_code", trust_remote_code)
@@ -3420,7 +3510,7 @@ def ModelLoader(cls):
 
         mimo_source = is_mimo_mixed_source(config)
 
-        atten_impl = model_init_kwargs.get("attn_implementation", None)
+        atten_impl = model_init_kwargs_without_internal.get(ATTN_IMPLEMENTATION)
 
         if atten_impl is not None and atten_impl != "auto":
             log.info(f"Loader: overriding attn_implementation in config to `{atten_impl}`")
@@ -3435,7 +3525,7 @@ def ModelLoader(cls):
 
         if dtype is None or dtype == "auto" or not isinstance(dtype, torch.dtype):
             dtype_device = selector_device_family(resolved_device)
-            if isinstance(quantize_config, BaseQuantizeConfig) and quantize_config.device is not None:
+            if isinstance(quantize_config, BaseQuantizeConfig) and quantize_config.placement.device is not None:
                 # The dense source is materialized on CPU and each layer is
                 # moved to the quantization device for calibration, so an
                 # auto-selected dtype must follow that device rather than the
@@ -3444,7 +3534,7 @@ def ModelLoader(cls):
                 # non-quantized weights in the host's dtype (fp16 on MPS) and
                 # a CPU reload resolves a different one (bf16), breaking an
                 # exact dtype-preserving round trip.
-                dtype_device = selector_device_family(normalize_device(quantize_config.device))
+                dtype_device = selector_device_family(normalize_device(quantize_config.placement.device))
             dtype = auto_dtype(config=config, device=dtype_device)
 
         # Resolve fp16-only AWQ kernels (the GEMV layouts) before the shell
@@ -3463,13 +3553,17 @@ def ModelLoader(cls):
             # Align config metadata with the dtype we will materialize weights in.
             set_config_dtype(config, dtype)
 
+        if attn is not None:
+            target = getattr(getattr(quantize_config, "placement", None), "device", None)
+            _validate_attn_target(attn, config, normalize_device(target) if target is not None else resolved_device, dtype)
+
         # Do this before tokenizer/model construction so an unsupported target
         # fails immediately rather than after a lengthy checkpoint load.
         if isinstance(quantize_config, BaseQuantizeConfig):
             requested_quant_device = (
                 auto_select_device(None, None)
-                if quantize_config.device is None
-                else normalize_device(quantize_config.device)
+                if quantize_config.placement.device is None
+                else normalize_device(quantize_config.placement.device)
             )
             configure_native_floatx_source_quantization(
                 config,
@@ -3509,6 +3603,8 @@ def ModelLoader(cls):
                         )
                 else:
                     redirect_kwargs = dict(model_init_kwargs)
+                    if attn is not None:
+                        redirect_kwargs["attn"] = attn
                     redirect_kwargs.pop("tokenizer_trust_remote_code", None)
                     # An absent override must stay absent: a definition that
                     # validates its load arguments rejects `tokenizer=None`
@@ -3549,11 +3645,9 @@ def ModelLoader(cls):
                 native_gguf_qspec is not None
                 and native_gguf_qspec.tensor_qtype == _ggml_quantization_type().Q1_0
                 and atten_impl in {None, "auto"}
-                and _is_accelerated_attn_device(resolved_device)
-                and (config.model_type == "qwen3" or _supports_flash_attn_2(cls, config))
-                and is_flash_attn_2_available()
+                and _auto_flash2(cls, config, resolved_device, dtype)
             ):
-                hf_model_init_kwargs[ATTN_IMPLEMENTATION] = "flash_attention_2"
+                hf_model_init_kwargs[ATTN_IMPLEMENTATION] = ATTN.FLASH2.value
                 log.info("Loader: Auto enabling flash_attention_2 for dense Bonsai PROFILE.%s.", effective_profile.name)
             # Load a non-quantized model, but do not perform quantization. For example, for evaluation.
             _call_before_model_load(
@@ -3620,10 +3714,6 @@ def ModelLoader(cls):
 
         quantize_config.calculate_bits_per_weight()
 
-        if quantize_config.device is not None:
-            if device is not None or placement is not None:
-                raise AttributeError("Passing device or placement is not allowed when QuantizeConfig.device is set. Non-quantized model is always loaded as cpu. Please set QuantizeConfig.device for accelerator used in quantization or do not set for auto-selection.")
-
         if quantize_config.desc_act not in cls.supports_desc_act:
             raise ValueError(f"{cls} only supports desc_act={cls.supports_desc_act}, "
                              f"but quantize_config.desc_act is {quantize_config.desc_act}.")
@@ -3638,27 +3728,8 @@ def ModelLoader(cls):
 
         check_versions(cls, cls.require_pkgs)
 
-        # normalize and auto select quantization device is not passed
-        if quantize_config.device is None:
-            # A quantization pool may span compute capabilities; the
-            # single-capability rule only guards inference kernel selection
-            # (#4875).
-            requested_devices = _explicit_requested_devices(
-                device, validate_families=False
-            )
-            # `quantize_config.device` only carries an accelerator family
-            # (ordinals are stripped by `normalize_device`), so an explicit
-            # device list is expressed through the compute filter.
-            quantize_config.device = auto_select_device(None, None)
-            if requested_devices is not None and quantize_config.compute_device_filter is None:
-                wanted = {str(target) for target in requested_devices}
-                quantize_config.compute_device_filter = (
-                    lambda devices, _wanted=wanted: [
-                        target for target in devices if str(target) in _wanted
-                    ]
-                )
-        else:
-            quantize_config.device = normalize_device(quantize_config.device)
+        if quantize_config.placement.device is None:
+            quantize_config.placement = replace(quantize_config.placement, device=auto_select_device(None, None))
 
         # enforce some values despite user specified. The non-quantized
         # source always loads on CPU (Transformers' default; GPT-QModel
@@ -3676,9 +3747,9 @@ def ModelLoader(cls):
 
         # XIELUActivation will use some weights when activation init, so can't use init_empty_weights
         if hasattr(config, "hidden_act") and config.hidden_act == "xielu":
-            quantize_config.offload_to_disk = False
+            quantize_config.offload.enabled = False
 
-        if quantize_config.offload_to_disk:
+        if quantize_config.offload.enabled:
             shell_config = copy.deepcopy(config)
             try:
                 model = build_shell_model(cls.loader, config=shell_config, **model_init_kwargs_without_internal)
@@ -3721,15 +3792,17 @@ def ModelLoader(cls):
                         cls.resolve_checkpoint_map(target_model=model)
                     ),
                     target_model=model,
-                    checkpoint_aliases=cls.get_lazy_checkpoint_aliases(model.config),
+                    checkpoint_aliases=_lazy_checkpoint_aliases(cls, model.config),
                     zero_pad_row_suffixes=getattr(cls, "lazy_zero_pad_row_suffixes", ()),
                     checkpoint_key_for_load=getattr(cls, "checkpoint_key_for_lazy_load", None),
-                    index_from_shard_headers=cls.loader.checkpoint_index_from_shard_headers,
+                    index_from_shard_headers=bool(
+                        getattr(cls.loader, "checkpoint_index_from_shard_headers", False)
+                    ),
                 )
 
                 if checkpoint_source is None:
                     raise RuntimeError(
-                        f"Loader: can't open model path `{checkpoint_dir}` for offload_to_disk."
+                        f"Loader: can't open model path `{checkpoint_dir}` for disk offload."
                     )
 
                 log.info(
@@ -3777,7 +3850,7 @@ def ModelLoader(cls):
             source_label = getattr(instance, "model_local_path", None) or str(src)
             timer.record("model_load", time.perf_counter() - load_start, source=source_label)
 
-        # ``offload_to_disk`` builds a meta shell that ``CheckpointSource`` fills in
+        # ``offload.enabled`` builds a meta shell that ``CheckpointSource`` fills in
         # later, so only the default-dtype invariant applies to it. A ``cpu>`` /
         # ``disk>`` placement keeps offloaded weights in its hook's weights map
         # with meta placeholders by design, like ``_load_quantized`` below.
@@ -3816,6 +3889,7 @@ def ModelLoader(cls):
             runtime: Optional[RuntimeConfig] = None,
             *,
             convert_bin: bool = False,
+            attn: Optional[AttnConfig] = None,
             **kwargs,
     ):
         kwargs = _TrackedKwargs(kwargs)
@@ -3967,7 +4041,6 @@ def ModelLoader(cls):
         checkpoint_dir = checkpoint_selection.require_local_path()
         code_revision = kwargs_without_internal.pop("code_revision", None)
         commit_hash = kwargs_without_internal.pop("_commit_hash", None)
-        attn_implementation = kwargs_without_internal.pop("attn_implementation", None)
         # ``QuantizeConfig.load`` consumes ``format`` below. Pop it
         # here so the strict keyword check sees it as accepted.
         format_override = kwargs_without_internal.pop("format", None)
@@ -4040,7 +4113,6 @@ def ModelLoader(cls):
             "subfolder": subfolder,
             "_raise_exceptions_for_missing_entries": False,
             "_commit_hash": commit_hash,
-            "attn_implementation": attn_implementation,
         }
         if trust_remote_code and code_revision is not None:
             cached_file_kwargs["code_revision"] = code_revision
@@ -4280,15 +4352,7 @@ def ModelLoader(cls):
             load_quantized_model=True,
         )
 
-        supports_flash_attn = _model_class_supports_flash_attn(_definition_model_class(cls, config))
-
-        args = {}
-        if supports_flash_attn and selector_device_family(device) in [DEVICE.CUDA, DEVICE.ROCM]:
-            if attn_implementation is not None:
-                args[ATTN_IMPLEMENTATION] = attn_implementation
-            elif is_flash_attn_2_available():
-                args = {ATTN_IMPLEMENTATION: "flash_attention_2"}
-                log.info("Loader: Auto enabling flash attention2")
+        args = _quantized_attn_args(cls, config, device, attn, dtype)
         args["dtype"] = dtype
 
         # Only the constructor's dtype window needs the global-state writer.
@@ -4464,7 +4528,7 @@ def ModelLoader(cls):
         dispatch_placement = _Placement(dispatch_entries)
         log.info(f"Loader: placement = {load_placement!r}")
         if load_placement.needs_offload_dir and offload_dir is None:
-            offload_dir = getattr(qcfg, "offload_to_disk_path", None)
+            offload_dir = getattr(getattr(qcfg, "offload", None), "path", None)
 
         # Multi-device loading moves shards between GPUs. Pre-enable peer access
         # once so the first transfer is already direct (PyTorch would otherwise
@@ -4505,7 +4569,7 @@ def ModelLoader(cls):
                     )
 
                 if any(
-                    isinstance(m, BaseQuantLinear) and getattr(m, "REQUIRES_FORMAT_V2", False)
+                    isinstance(m, BaseQuantLinear) and (KERNEL_TRAIT.REQUIRES_FORMAT_V2 in getattr(m, "TRAITS", ()))
                     for m in model.modules()
                 ):
                     model = convert_gptq_v1_to_v2_format(model, quant=qcfg)
@@ -4550,15 +4614,21 @@ def ModelLoader(cls):
             BACKEND.GPTQ_BITBLAS,
             BACKEND.AWQ_BITBLAS,
         ]:
+            from ..nn_modules.qlinear.aaac import AAACLinear
+            from ..nn_modules.qlinear.affinequant import AffineQuantLinear
             from ..nn_modules.qlinear.allspark import AllSparkLinear
             from ..nn_modules.qlinear.allspark_awq import AllSparkAwqLinear
             from ..nn_modules.qlinear.cdquant import CDQuantLinear
+            from ..nn_modules.qlinear.duquant import DuQuantLinear
             from ..nn_modules.qlinear.fitq import FITQLinear
+            from ..nn_modules.qlinear.flatquant import FlatQuantLinear
             from ..nn_modules.qlinear.fp8 import TorchFP8Linear
             from ..nn_modules.qlinear.gptvq import GPTVQLinear
             from ..nn_modules.qlinear.kronq import KronQLinear
             from ..nn_modules.qlinear.recast import ReCastLinear
             from ..nn_modules.qlinear.rptq import RPTQLinear
+            from ..nn_modules.qlinear.slim_llm import SlimLLMLinear
+            from ..nn_modules.qlinear.spqr import SpQRLinear
             from ..nn_modules.qlinear.squeezellm import SqueezeLLMLinear
             from ..nn_modules.qlinear.tetra_torch import TetraLinear
             from ..nn_modules.qlinear.vptq_torch import VPTQLinear
@@ -4577,7 +4647,7 @@ def ModelLoader(cls):
                 if getattr(module, "bias", None) is not None and (
                     getattr(module, "weight_scale_inv", None) is not None
                     or hasattr(module, "gguf_tensor_qtype")
-                    or isinstance(module, (VPTQLinear, TetraLinear, FITQLinear, CDQuantLinear, RPTQLinear, KronQLinear, SqueezeLLMLinear, ReCastLinear, GPTVQLinear, AllSparkLinear, AllSparkAwqLinear))
+                    or isinstance(module, (VPTQLinear, TetraLinear, FITQLinear, CDQuantLinear, AAACLinear, RPTQLinear, KronQLinear, SqueezeLLMLinear, SpQRLinear, SlimLLMLinear, ReCastLinear, AffineQuantLinear, FlatQuantLinear, DuQuantLinear, GPTVQLinear, AllSparkLinear, AllSparkAwqLinear))
                 ):
                     keep_in_fp32_modules.append(f"{prefix}bias")
                     is_gguf_linear = False
@@ -4585,7 +4655,7 @@ def ModelLoader(cls):
                         from ..nn_modules.qlinear.gguf import GGUFTorchLinear
 
                         is_gguf_linear = isinstance(module, GGUFTorchLinear)
-                    if is_gguf_linear or isinstance(module, (TorchFP8Linear, VPTQLinear, TetraLinear, FITQLinear, CDQuantLinear, RPTQLinear, KronQLinear, SqueezeLLMLinear, ReCastLinear, GPTVQLinear,
+                    if is_gguf_linear or isinstance(module, (TorchFP8Linear, VPTQLinear, TetraLinear, FITQLinear, CDQuantLinear, AAACLinear, RPTQLinear, KronQLinear, SqueezeLLMLinear, SpQRLinear, SlimLLMLinear, ReCastLinear, AffineQuantLinear, FlatQuantLinear, DuQuantLinear, GPTVQLinear,
                                                              AllSparkLinear, AllSparkAwqLinear)):
                         fp32_bf16_buffer_names.append(f"{prefix}bias")
             load_weights(

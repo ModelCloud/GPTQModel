@@ -36,6 +36,9 @@ from pathlib import Path
 import numpy as np
 import torch
 
+from gptqmodel import OffloadConfig
+from gptqmodel.utils.load_policy import PlacementConfig
+
 
 def parse_args(argv=None):
     parser = argparse.ArgumentParser(
@@ -102,8 +105,8 @@ def quant_config(method, plan, args):
     _check_settings(args, plan.settings)
     config_cls = {"awq": AWQConfig, "exl3": EXL3Config, "gguf": GGUFConfig}[method]
     base = next(iter(plan.dynamic.values()))["bits"]
-    return config_cls(bits=base, dynamic=plan.dynamic, **plan.settings, offload_to_disk=False,
-                      device=resolve_torch_device(args.device))
+    return config_cls(bits=base, dynamic=plan.dynamic, **plan.settings, offload=OffloadConfig(enabled=False),
+                      placement=PlacementConfig(device=resolve_torch_device(args.device)))
 
 
 def awq_dequantize(weight, bits, group_size, sym):
@@ -132,7 +135,7 @@ def awq_dequantize(weight, bits, group_size, sym):
 
 
 def measure(args):
-    from gptqmodel import GPTQModel
+    from gptqmodel import DtypeConfig, GPTQModel, PlacementConfig
     from gptqmodel.quantization.config import AWQConfig, EXL3Config, GGUFConfig
     from gptqmodel.quantization.rco_formats import (
         adapter_for,
@@ -146,10 +149,10 @@ def measure(args):
     sym = True if args.sym is None else args.sym
     config_cls = {"awq": AWQConfig, "exl3": EXL3Config, "gguf": GGUFConfig}[args.method]
     settings = {"group_size": group_size, "sym": sym} if args.method == "awq" else {}
-    adapter = adapter_for(config_cls(bits=options[0], **settings, offload_to_disk=False), options=options)
+    adapter = adapter_for(config_cls(bits=options[0], **settings, offload=OffloadConfig(enabled=False)), options=options)
     device = resolve_torch_device(args.device)
     dtype = getattr(torch, args.dtype)
-    wrapper = GPTQModel.load(args.model, quant=adapter.qcfg, device=device, dtype=dtype)
+    wrapper = GPTQModel.load(args.model, quant=adapter.qcfg, placement=PlacementConfig(device=device), dtypes=DtypeConfig.from_compute(dtype))
     model = wrapper.model.to(device).eval()
     names = list(discover_projections(wrapper))
     if args.limit:
@@ -334,7 +337,7 @@ def allocate(args):
 
 
 def quantize(args):
-    from gptqmodel import CalibrationConfig, GPTQModel
+    from gptqmodel import CalibrationConfig, DtypeConfig, GPTQModel
     from gptqmodel.quantization.rco_formats import RCOPlan, discover_projections
 
     plan = RCOPlan.from_dict(json.loads(Path(args.plan).read_text()))
@@ -352,7 +355,7 @@ def quantize(args):
         backend = BACKEND.AWQ_TORCH
         print(f"RUNTIME: {plan.runtime_note}", flush=True)
     wrapper = GPTQModel.load(
-        args.model, quant=config, dtype=dtype
+        args.model, quant=config, dtypes=DtypeConfig.from_compute(dtype)
     )
     names = discover_projections(wrapper)
     if set(names) != set(plan.names) or not plan.shapes:

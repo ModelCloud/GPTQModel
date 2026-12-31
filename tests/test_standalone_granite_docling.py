@@ -9,6 +9,7 @@ from collections import defaultdict
 import pytest
 import torch
 
+from gptqmodel_torch import BatchingConfig, KVCacheConfig, RadixConfig
 from tests.test_docling_onevision_local_ports import configuration
 from tests.test_standalone_beam import unpack_weights
 from tests.test_standalone_llama import _worker
@@ -188,7 +189,7 @@ def test_docling_packed_features_prefill_and_private_paging(docling_checkpoint, 
             model(wrong, **actual_media)
 
     prompt = torch.tensor([[1, 97, 97, 97, 97, 5, 7]], device=device)
-    engine = model.continuous_dispatch(page_size=2, max_batch_size=3)
+    engine = model.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=2, attn="gather", radix=RadixConfig()), batching=BatchingConfig(max_batch_size=3))
     engine.submit("text", prompt[0].tolist(), max_new_tokens=3)
     engine.step()
     engine.step()

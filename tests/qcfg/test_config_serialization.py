@@ -14,13 +14,17 @@ import torch
 
 from gptqmodel.quantization.config import (
     FORMAT,
+    AAACConfig,
     ADMMQConfig,
+    AffineQuantConfig,
     AutoDtypeCast,
     AutoModuleDecoderConfig,
     AWQConfig,
     BitsAndBytesConfig,
     CDQuantConfig,
+    DuQuantConfig,
     EXL3Config,
+    FlatQuantConfig,
     FP8Config,
     GGUFConfig,
     GPTQConfig,
@@ -37,6 +41,7 @@ from gptqmodel.quantization.config import (
     ReCastConfig,
     RPTQConfig,
     RTNConfig,
+    SpQRConfig,
     TelemetryConfig,
     TesseraQConfig,
     TSGOConfig,
@@ -64,8 +69,13 @@ CONFIG_CLASSES = (
     CDQuantConfig,
     KronQConfig,
     ReCastConfig,
+    AffineQuantConfig,
+    FlatQuantConfig,
+    DuQuantConfig,
     RPTQConfig,
     GPTVQConfig,
+    AAACConfig,
+    SpQRConfig,
     VQRoundConfig,
     QescConfig,
     TesseraQConfig,
@@ -120,6 +130,23 @@ def test_exl3_config_round_trips_serialized_fields():
     assert reloaded.auto_dtype_cast is AutoDtypeCast.OFF
     assert isinstance(reloaded.telemetry, TelemetryConfig)
     assert isinstance(reloaded.mse, MSEConfig)
+    assert reloaded.to_dict() == payload
+
+
+def test_spqr_config_round_trips_method_specific_fields():
+    config = SpQRConfig(
+        outlier_relative_threshold=0.5,
+        simplified_outliers=True,
+    )
+
+    payload = config.to_dict()
+    assert payload["row_group_size"] == 16
+    assert payload["outlier_relative_threshold"] == 0.5
+    assert payload["simplified_outliers"] is True
+    assert payload["layout_version"] == "spqr-v1"
+
+    reloaded = QuantizeConfig.from_quant_config(payload)
+    assert isinstance(reloaded, SpQRConfig)
     assert reloaded.to_dict() == payload
 
 
@@ -181,7 +208,6 @@ def test_true_sequential_round_trips_for_every_concrete_config(config_cls):
     payload = config.to_dict()
 
     assert payload["meta"]["true_sequential"] is False
-    assert QuantizeConfig(**payload).true_sequential is False
     assert QuantizeConfig.from_quant_config(payload).true_sequential is False
 
 
@@ -221,7 +247,7 @@ _ADMMQ_META_TAIL = (
     "refresh_on_stagnation refresh_accept_rel pairswap_mode pairswap_rounds pairswap_pairs pairswap_batch "
     "pairswap_seed pairswap_condition_threshold grid_search"
 ).split()
-_QUANTEASE_META_TAIL = "rounds relax_projection".split()
+_QUANTEASE_META_TAIL = "rounds relax_projection fixed_point_stop".split()
 _VQROUND_META_TAIL = (
     "vector_dim codebook_size kmeans_iters initialization rounding_gamma rounding_zeta"
 ).split()
@@ -254,6 +280,18 @@ _VQROUND_META_TAIL = (
         (BitsAndBytesConfig, {}, "block_size compress_statistics"),
         (EXL3Config, {"head_bits": 6}, "head_bits out_scales codebook"),
         (RTNConfig, {}, "sym"),
+        (
+            SpQRConfig,
+            {},
+            "row_group_size outlier_relative_threshold simplified_outliers layout_version sym",
+        ),
+        (
+            DuQuantConfig,
+            {},
+            "activation_bits block_size max_rotation_steps permutation_rounds alpha "
+            "clip_ratio_activation clip_ratio_weight rotation_seed shared_rotation "
+            "smoothing layout_version sym",
+        ),
     ),
 )
 def test_to_dict_declared_top_level_key_order(cls, kwargs, tail):

@@ -14,7 +14,7 @@ import torch
 import torch.nn.functional as F
 from safetensors.torch import load_file
 
-from gptqmodel import CalibrationConfig
+from gptqmodel import CalibrationConfig, OffloadConfig
 from gptqmodel.models.definitions.internvl_chat import InternVLChatQModel
 from gptqmodel.models.local import LocalModelLoader
 from gptqmodel.models.ports.internvl_chat.configuration_internvl_chat import InternVLChatConfig
@@ -276,7 +276,7 @@ def test_historical_profile_leaves_internlm_and_native_qwen_unchanged(architectu
 def test_real_tokenizer_public_security_and_model_image_reload(architecture, trust, bypass, tmp_path, monkeypatch):
     from PIL import Image
 
-    from gptqmodel import GPTQModel, RemoteCodeConfig
+    from gptqmodel import DtypeConfig, GPTQModel, PlacementConfig, RemoteCodeConfig
     from gptqmodel_torch.tokenization import Tokenicer
 
     if bypass is None:
@@ -303,7 +303,7 @@ def test_real_tokenizer_public_security_and_model_image_reload(architecture, tru
         return result
 
     monkeypatch.setattr(Tokenicer, "load", classmethod(record_normalization))
-    wrapper = GPTQModel.load(str(tmp_path), device="cpu", dtype=torch.float32, remote=RemoteCodeConfig(model=trust, tokenizer=trust))
+    wrapper = GPTQModel.load(str(tmp_path), placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float32), remote=RemoteCodeConfig(model=trust, tokenizer=trust))
     assert len(normalized) == 1 and wrapper.tokenizer is normalized[0][0]
     assert normalized[0][1]["normalize_sentencepiece"] is True
     text = "Hello 世界!"
@@ -323,7 +323,7 @@ def test_real_tokenizer_public_security_and_model_image_reload(architecture, tru
     saved = tmp_path / "saved"
     wrapper.model.save(saved)
     wrapper.tokenizer.save(saved)
-    reloaded = GPTQModel.load(str(saved), device="cpu", dtype=torch.float32, remote=RemoteCodeConfig(model=trust, tokenizer=trust))
+    reloaded = GPTQModel.load(str(saved), placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float32), remote=RemoteCodeConfig(model=trust, tokenizer=trust))
     assert len(normalized) == 2 and reloaded.tokenizer is normalized[1][0]
     assert normalized[1][1]["normalize_sentencepiece"] is True
     actual_batch = reloaded.prepare_inputs_for_conversation([{"role": "user", "content": [Image.new("RGB", (16, 8), (35, 71, 143)),
@@ -340,7 +340,7 @@ def test_real_tokenizer_public_security_and_model_image_reload(architecture, tru
 
 @pytest.mark.parametrize("architecture", ARCHITECTURES)
 def test_real_tokenizer_missing_asset_and_foreign_metadata_repair_retry(architecture, tmp_path):
-    from gptqmodel import GPTQModel, RemoteCodeConfig
+    from gptqmodel import DtypeConfig, GPTQModel, PlacementConfig, RemoteCodeConfig
 
     save_tiny_checkpoint(tmp_path, architecture)
     required = "tokenizer.model" if (tmp_path / "tokenizer.model").exists() else (
@@ -353,7 +353,7 @@ def test_real_tokenizer_missing_asset_and_foreign_metadata_repair_retry(architec
             moved[name] = file.read_bytes()
             file.unlink()
     with pytest.raises((FileNotFoundError, OSError), match="tokenizer.model|vocab.json"):
-        GPTQModel.load(str(tmp_path), device="cpu", dtype=torch.float32)
+        GPTQModel.load(str(tmp_path), placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float32))
     assert required in moved
     for name, data in moved.items():
         (tmp_path / name).write_bytes(data)
@@ -365,21 +365,21 @@ def test_real_tokenizer_missing_asset_and_foreign_metadata_repair_retry(architec
         metadata["tokenizer_class"] = invalid_class
         metadata_path.write_text(json.dumps(metadata))
         with pytest.raises(ValueError, match="does not support tokenizer_class"):
-            GPTQModel.load(str(tmp_path), device="cpu", dtype=torch.float32, remote=RemoteCodeConfig(model=True, tokenizer=True))
+            GPTQModel.load(str(tmp_path), placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float32), remote=RemoteCodeConfig(model=True, tokenizer=True))
     if architecture == "InternLM2ForCausalLM":
         metadata["tokenizer_class"] = "InternLM2TokenizerFast"
         metadata_path.write_text(json.dumps(metadata))
         with pytest.raises(ValueError, match="does not support tokenizer_class"):
-            GPTQModel.load(str(tmp_path), device="cpu", dtype=torch.float32, remote=RemoteCodeConfig(model=True, tokenizer=True))
+            GPTQModel.load(str(tmp_path), placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float32), remote=RemoteCodeConfig(model=True, tokenizer=True))
     metadata["tokenizer_class"] = original_class
     metadata_path.write_text(json.dumps(metadata))
-    repaired = GPTQModel.load(str(tmp_path), device="cpu", dtype=torch.float32)
+    repaired = GPTQModel.load(str(tmp_path), placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float32))
     assert repaired.tokenizer("Hello 世界!")["input_ids"] == source_token_ids(architecture, "Hello 世界!")
 
 
 @pytest.mark.parametrize("architecture", ARCHITECTURES)
 def test_real_tokenizer_public_selected_subfolder_and_root_decoy(architecture, tmp_path):
-    from gptqmodel import GPTQModel, HubConfig
+    from gptqmodel import DtypeConfig, GPTQModel, HubConfig, PlacementConfig
 
     selected = tmp_path / "selected"
     save_tiny_checkpoint(selected, architecture)
@@ -387,7 +387,7 @@ def test_real_tokenizer_public_selected_subfolder_and_root_decoy(architecture, t
     # only the selected folder contains the actual tiny checkpoint tensors.
     tiny_config("Qwen3ForCausalLM").save(tmp_path)
     (tmp_path / "tokenizer_config.json").write_text(json.dumps({"tokenizer_class": "ForeignTokenizer"}))
-    wrapper = GPTQModel.load(str(tmp_path), hub=HubConfig(subfolder="selected", offline=True), device="cpu", dtype=torch.float32)
+    wrapper = GPTQModel.load(str(tmp_path), hub=HubConfig(subfolder="selected", offline=True), placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float32))
     assert wrapper.model.config.llm_config.architectures == [architecture]
     expected_module = expected_tokenizer_module(architecture)
     assert wrapper.tokenizer.tokenizer.__class__.__module__.startswith(expected_module)
@@ -398,7 +398,7 @@ def test_real_tokenizer_public_selected_subfolder_and_root_decoy(architecture, t
 @pytest.mark.parametrize("trust", [False, True])
 @pytest.mark.parametrize("bypass", [False, True])
 def test_public_gptq_load_uses_local_config_and_model_with_hostile_automap(tmp_path, monkeypatch, trust, bypass):
-    from gptqmodel import GPTQModel, RemoteCodeConfig
+    from gptqmodel import DtypeConfig, GPTQModel, PlacementConfig, RemoteCodeConfig
 
     monkeypatch.setenv("GPTQ_BYPASS_SAFETY_CHECKS", "1" if bypass else "0")
     original = save_tiny_checkpoint(tmp_path)
@@ -408,7 +408,7 @@ def test_public_gptq_load_uses_local_config_and_model_with_hostile_automap(tmp_p
     config["llm_config"]["auto_map"] = config["auto_map"]
     config_path.write_text(json.dumps(config))
     (tmp_path / "malicious.py").write_text("raise AssertionError('checkpoint Python executed')\n")
-    loaded = GPTQModel.load(str(tmp_path), device="cpu", dtype=torch.float32, remote=RemoteCodeConfig(model=trust, tokenizer=trust))
+    loaded = GPTQModel.load(str(tmp_path), placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float32), remote=RemoteCodeConfig(model=trust, tokenizer=trust))
     assert type(loaded) is InternVLChatQModel
     assert type(loaded.model) is InternVLChatModel and type(loaded.model.config) is InternVLChatConfig
     ids = torch.tensor([[7, 8, 9]])
@@ -419,15 +419,15 @@ def test_public_gptq_load_uses_local_config_and_model_with_hostile_automap(tmp_p
 @pytest.mark.cpu
 @pytest.mark.parametrize("architecture", ARCHITECTURES)
 def test_public_awq_packs_and_reloads_actual_decoder_weights(tmp_path, architecture):
-    from gptqmodel import BACKEND, GPTQModel
+    from gptqmodel import BACKEND, DtypeConfig, GPTQModel, PlacementConfig
     from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
     from gptqmodel.quantization.config import AWQConfig
 
     original = save_tiny_checkpoint(tmp_path, architecture, llm={"hidden_size": 32, "intermediate_size": 64,
                                     "head_dim": 16, "moe_intermediate_size": 64})
     vision_before = {name: value.clone() for name, value in original.vision_model.state_dict().items()}
-    wrapper = GPTQModel.load(str(tmp_path), quant=AWQConfig(device="cpu", group_size=16, fallback=None,
-                            offload_to_disk=False), backend=BACKEND.TORCH, dtype=torch.float16)
+    wrapper = GPTQModel.load(str(tmp_path), quant=AWQConfig(placement=PlacementConfig(device="cpu"), group_size=16, fallback=None,
+                            offload=OffloadConfig(enabled=False)), backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16))
     calibration = [{"input_ids": torch.tensor([[4, 5, 6, 7, 8, 9, 10, 11]]),
                     "attention_mask": torch.ones(1, 8, dtype=torch.long)} for _ in range(2)]
     wrapper.quantize(
@@ -447,7 +447,7 @@ def test_public_awq_packs_and_reloads_actual_decoder_weights(tmp_path, architect
     saved = tmp_path / "quantized"
     wrapper.save(str(saved))
     assert list(saved.glob("*.safetensors")) and not list(saved.glob("*.bin"))
-    reloaded = GPTQModel.load(str(saved), backend=BACKEND.TORCH, device="cpu", dtype=torch.float16)
+    reloaded = GPTQModel.load(str(saved), backend=BACKEND.TORCH, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float16))
     assert type(reloaded.model) is InternVLChatModel
     assert sum(isinstance(module, AwqTorchLinear) for module in reloaded.model.modules()) == expected_count
     with torch.inference_mode():
@@ -458,10 +458,10 @@ def test_public_awq_packs_and_reloads_actual_decoder_weights(tmp_path, architect
 def test_real_pil_conversation_preparation_and_image_capture(tmp_path, architecture):
     from PIL import Image
 
-    from gptqmodel import GPTQModel
+    from gptqmodel import DtypeConfig, GPTQModel, PlacementConfig
 
     save_tiny_checkpoint(tmp_path, architecture, max_dynamic_patch=2, use_thumbnail=True)
-    wrapper = GPTQModel.load(str(tmp_path), device="cpu", dtype=torch.float32)
+    wrapper = GPTQModel.load(str(tmp_path), placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float32))
     conversation = [{"role": "user", "content": [Image.new("RGB", (16, 8), color=(35, 71, 143)),
                                                  {"type": "text", "text": "What is in this image?"}]}]
     batch = wrapper.prepare_inputs_for_conversation(conversation)

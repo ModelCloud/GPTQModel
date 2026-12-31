@@ -9,7 +9,18 @@ import pytest
 import torch
 from tokenicer.compat.tokenization.legacy_seamless import SeamlessM4TTokenizer
 
-from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, GPTQConfig, GPTQModel, ShardConfig
+from gptqmodel import (
+    BACKEND,
+    AWQConfig,
+    CalibrationConfig,
+    DtypeConfig,
+    GPTQConfig,
+    GPTQModel,
+    OffloadConfig,
+    PlacementConfig,
+    SaveConfig,
+    ShardConfig,
+)
 from gptqmodel.models.definitions.seamless_m4t_v2 import SeamlessM4Tv2QModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.seamless_m4t.processing import SeamlessM4TFeatureExtractor
@@ -123,7 +134,7 @@ def checkpoint(tmp_path):
     weights.pop("lm_head.weight")
     for branch in ("text_encoder", "t2u_model", "vocoder"):
         weights[f"{branch}.weight"] = torch.ones(32, 32)
-    model.save(path, state_dict=weights, shard=ShardConfig(layout="flat", max_shard_size="32KB"))
+    model.save(path, state_dict=weights, config=SaveConfig(shard=ShardConfig(layout="flat", max_shard_size="32KB")))
     assert (path / "model.safetensors.index.json").is_file()
     sidecar = path / "generation_config.json"
     payload = json.loads(sidecar.read_text())
@@ -134,9 +145,9 @@ def checkpoint(tmp_path):
 @pytest.mark.parametrize("method", [GPTQConfig, AWQConfig])
 def test_sharded_checkpoint_packs_and_keeps_translation_languages(checkpoint, tmp_path, method):
     source, dense = checkpoint
-    quant = method(bits=4, group_size=16, device="cpu", offload_to_disk=method is GPTQConfig)
+    quant = method(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=method is GPTQConfig))
     quant.fallback = None
-    model = GPTQModel.load(source, quant=quant, dtype=torch.bfloat16, backend=BACKEND.TORCH)
+    model = GPTQModel.load(source, quant=quant, dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH)
     assert isinstance(model.processor.tokenizer, SeamlessM4TTokenizer)
     if method is GPTQConfig:
         key, *_ = model.checkpoint_source.resolve_tensor_source("model.decoder.token_embedding", "weight")
@@ -150,7 +161,7 @@ def test_sharded_checkpoint_packs_and_keeps_translation_languages(checkpoint, tm
     model.quantize(CalibrationConfig(dataset=[row], batch_size=1, min_length=1), backend=BACKEND.TORCH)
     output = tmp_path / "packed"
     model.save(output)
-    packed = GPTQModel.load(output, device="cpu", dtype=torch.bfloat16, backend=BACKEND.TORCH)
+    packed = GPTQModel.load(output, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH)
     encoder = packed.model.get_encoder()
     assert not any(hasattr(layer, "qweight") for layer in encoder.modules())
     for layer in packed.model.get_decoder().layers:

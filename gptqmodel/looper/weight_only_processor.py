@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import threading
 import time
 from typing import Optional
@@ -71,7 +72,7 @@ def can_prepack_cptc_on_cpu(qcfg: WeightOnlyProcessorConfig) -> bool:
     """Whether this run or module can submit CPTC jobs to CPU workers."""
     if qcfg.method != METHOD.CPTC:
         return False
-    target = normalize_device_like(qcfg.device)
+    target = normalize_device_like(qcfg.placement.device)
     return target is None or target.type == "cpu"
 
 
@@ -188,7 +189,7 @@ class WeightOnlyProcessor(LoopProcessor):
             resolved_module_config_for_clone(resolved_cfg, qcfg_clone),
         )
         if device is not None:
-            qcfg_clone.device = device
+            qcfg_clone.placement = dataclasses.replace(qcfg_clone.placement, device=device)
 
         if self._uses_direct_pack(qcfg_clone):
             # The direct packers do no work here: they pack from the original
@@ -289,7 +290,7 @@ class WeightOnlyProcessor(LoopProcessor):
             format=resolve_quant_format(qcfg.format, qcfg.method),
             quant_method=qcfg.export_quant_method(),
             pack=True,
-            device=normalize_device(qcfg.device),
+            device=normalize_device(qcfg.placement.device),
             pack_dtype=qcfg.pack_dtype,
             multi_select=True,
             adapter=qcfg.adapter,
@@ -357,7 +358,7 @@ class WeightOnlyProcessor(LoopProcessor):
                     # GPU encode stays in the serial path so CUDA/ROCm/NPU
                     # behavior is unchanged; worker processes are CPU-only.
                     return 0
-                device = weight.device if active_qcfg.device is None else active_qcfg.device
+                device = weight.device if active_qcfg.placement.device is None else active_qcfg.placement.device
                 sketch = None
                 if self.cptc_hessian_sketches is not None:
                     sketch = self.cptc_hessian_sketches.get(named.full_name)
@@ -493,7 +494,7 @@ class WeightOnlyProcessor(LoopProcessor):
                 pack_start = time.perf_counter()
                 # Finalization keeps the checkpoint on CPU while CPTC encodes on
                 # the concrete device assigned to this module.
-                pack_kwargs = {"device": active_qcfg.device} if active_qcfg.method in (METHOD.CPTC, METHOD.FTQ, METHOD.MDBF) else {}
+                pack_kwargs = {"device": active_qcfg.placement.device} if active_qcfg.method in (METHOD.CPTC, METHOD.FTQ, METHOD.MDBF) else {}
                 if self.cptc_hessian_sketches is not None:
                     pack_kwargs["sketch"] = self.cptc_hessian_sketches[module.full_name]
                 with log_time_block("module.pack_original", logger=log, module_name=module_label):

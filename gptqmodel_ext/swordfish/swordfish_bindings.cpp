@@ -7,6 +7,7 @@
 // directory or /licenses/SWORDFISH at the project root for the full license.
 //
 // Stable ABI torch.op schema definitions for the Swordfish kernel family.
+// Kernel contract: docs/swordfish-kernel.md
 
 #include <torch/csrc/stable/library.h>
 #include <torch/csrc/stable/tensor.h>
@@ -16,6 +17,9 @@ STABLE_TORCH_LIBRARY_FRAGMENT(gptqmodel_swordfish, ops) {
   // layout. perm applies the act_order row sort during the repack.
   ops.def(
       "swordfish_prepack_B(Tensor b_q_weight, Tensor? perm, SymInt size_k, "
+      "SymInt size_n, int num_bits) -> Tensor");
+  ops.def(
+      "swordfish_prepack_awq_B(Tensor b_q_weight, SymInt size_k, "
       "SymInt size_n, int num_bits) -> Tensor");
 
   // w4a16/w8a16 decode GEMM over the Swordfish ABI v1 packed weight.

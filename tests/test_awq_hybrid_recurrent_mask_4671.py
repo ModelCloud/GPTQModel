@@ -27,6 +27,7 @@ from gptqmodel.looper.awq_processor import (
     AWQProcessor,
     _is_recurrent_attn_layer_type,
 )
+from gptqmodel.utils.load_policy import PlacementConfig
 
 
 def _bare_processor(*, masks, position_ids=None) -> AWQProcessor:
@@ -140,7 +141,7 @@ def _tiny_granite_hybrid(tmp: Path):
 def test_awq_batch_size_one_quantizes_a_mamba_hybrid(tmp_path):
     """End to end: the default batch size must not crash on a hybrid model."""
 
-    from gptqmodel import BACKEND, GPTQModel
+    from gptqmodel import BACKEND, DtypeConfig, GPTQModel
     from gptqmodel.quantization.config import AWQConfig
 
     model = _tiny_granite_hybrid(tmp_path)
@@ -155,8 +156,8 @@ def test_awq_batch_size_one_quantizes_a_mamba_hybrid(tmp_path):
 
     quantized = GPTQModel.load(
         str(tmp_path),
-        quant=AWQConfig(bits=4, group_size=32, desc_act=False, device="cpu"),
-        dtype=torch.bfloat16,
+        quant=AWQConfig(bits=4, group_size=32, desc_act=False, placement=PlacementConfig(device="cpu")),
+        dtypes=DtypeConfig(compute=torch.bfloat16),
     )
     # The port module is imported while loading, so pin its CPU references for
     # the calibration forwards.

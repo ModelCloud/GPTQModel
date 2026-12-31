@@ -11,7 +11,19 @@ import torch
 from PIL import Image
 from tokenizers import Tokenizer, models, pre_tokenizers
 
-from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, GPTQConfig, GPTQModel, HubConfig, ShardConfig
+from gptqmodel import (
+    BACKEND,
+    AWQConfig,
+    CalibrationConfig,
+    DtypeConfig,
+    GPTQConfig,
+    GPTQModel,
+    HubConfig,
+    OffloadConfig,
+    PlacementConfig,
+    SaveConfig,
+    ShardConfig,
+)
 from gptqmodel.models.definitions.kosmos25 import Kosmos25QModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.kosmos25.checkpoint import checkpoint_key
@@ -209,7 +221,7 @@ def checkpoint(tmp_path):
         "image_to_text_projection.query_embeddings": "image_to_text_projection.latent_query",
     }
     source = {names.get(name, name): value for name, value in model.state_dict().items() if name != "lm_head.weight"}
-    model.save(root, state_dict=source, shard=ShardConfig(layout="flat", max_shard_size=20000))
+    model.save(root, state_dict=source, config=SaveConfig(shard=ShardConfig(layout="flat", max_shard_size=20000)))
     return root, model
 
 
@@ -242,7 +254,7 @@ def test_local_loader_selects_nested_processor_assets(checkpoint, tmp_path):
     load_options = {"revision": "fixture", "auth": "fixture-token", "local_files_only": True}
     direct = Kosmos25QModel.loader.load_processor(selected, **load_options)
     root_processor = Kosmos25QModel.loader.load_processor(root, **load_options)
-    model = GPTQModel.load(root, hub=HubConfig(subfolder=subfolder, revision=load_options["revision"], offline=True), auth=load_options["auth"], device="cpu", backend=BACKEND.TORCH)
+    model = GPTQModel.load(root, hub=HubConfig(subfolder=subfolder, revision=load_options["revision"], offline=True), auth=load_options["auth"], placement=PlacementConfig(device="cpu"), backend=BACKEND.TORCH)
     inputs = {"images": images()[:1], "text": "<ocr> <receipt>"}
     actual = model.processor(**inputs)
     root_batch = root_processor(**inputs)
@@ -257,9 +269,9 @@ def test_local_loader_selects_nested_processor_assets(checkpoint, tmp_path):
 def test_sharded_checkpoint_quantize_and_reload(checkpoint, tmp_path, method):
     source, dense = checkpoint
     assert (source / "model.safetensors.index.json").is_file()
-    quant = method(bits=4, group_size=16, device="cpu", offload_to_disk=method is GPTQConfig)
+    quant = method(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=method is GPTQConfig))
     quant.fallback = None
-    model = GPTQModel.load(source, dtype=torch.bfloat16, quant=quant, backend=BACKEND.TORCH)
+    model = GPTQModel.load(source, dtypes=DtypeConfig(compute=torch.bfloat16), quant=quant, backend=BACKEND.TORCH)
     assert "text_model.segment_embedding" in model.calibration_device_module_paths()
     if method is GPTQConfig:
         assert model.checkpoint_source.resolve_tensor_source("text_model.segment_embedding", "weight")[0] == "text_model.model.segment_emb.weight"
@@ -279,7 +291,7 @@ def test_sharded_checkpoint_quantize_and_reload(checkpoint, tmp_path, method):
     torch.testing.assert_close(observed_segments[0], batch.image_embeds_position_mask.ne(0).long())
     output = tmp_path / "packed"
     model.save(output)
-    packed = GPTQModel.load(output, dtype=torch.bfloat16, device="cpu", backend=BACKEND.TORCH)
+    packed = GPTQModel.load(output, dtypes=DtypeConfig(compute=torch.bfloat16), placement=PlacementConfig(device="cpu"), backend=BACKEND.TORCH)
     assert packed.model.get_input_embeddings().weight is packed.model.get_output_embeddings().weight
     assert all(sum(hasattr(leaf, "qweight") for leaf in layer.modules()) == 6 for layer in packed.model.text_model.layers)
     segment = packed.model.text_model.segment_embedding.weight

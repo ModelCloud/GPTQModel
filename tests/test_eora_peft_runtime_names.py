@@ -6,13 +6,9 @@
 
 GPT-QModel saves quantized checkpoints with canonical run-time module names
 (``self_attn.v``, ``mlp.gate``), and the EoRA writer exports the PEFT adapter
-under the same names so it matches the base checkpoint. Two consequences:
-
-* a ``dynamic`` adapter rule must name run-time modules. A rule written with
-  Transformers names (``.*\\.gate_proj.*``) matches nothing and every module
-  silently keeps the default rank;
-* the adapter attaches with PEFT to the model ``GPTQModel.load`` returns, not
-  to a stock Transformers load of the checkpoint.
+under the same names so it matches the base checkpoint. A ``dynamic`` adapter
+rule can match either the released checkpoint spelling or the run-time name.
+PEFT attaches the adapter to the model returned by ``GPTQModel.load``.
 """
 
 import json
@@ -23,7 +19,7 @@ import torch
 from safetensors.torch import load_file
 from transformers import LlamaConfig, LlamaForCausalLM
 
-from gptqmodel import BACKEND, GPTQConfig, GPTQModel, Quantize
+from gptqmodel import BACKEND, GPTQConfig, GPTQModel, OffloadConfig, PlacementConfig, Quantize
 from gptqmodel.adapter.adapter import HF_ADAPTER_FILE_NAME, HF_ADAPTER_WEIGHT_KEY_PREFIX, Lora
 from tests.tiny_tokenizer import write_tiny_tokenizer
 
@@ -36,11 +32,10 @@ from peft.tuners.lora.gptq import GPTQLoraLinear  # noqa: E402
 
 BASE_RANK = 8
 GATE_RANK = 16
-GATE_RULE = r".*\.mlp\.gate$"
 
 
-@pytest.fixture(scope="module")
-def quantized(tmp_path_factory):
+@pytest.fixture(scope="module", params=[r".*\.mlp\.gate$", r".*\.mlp\.gate_proj$"], ids=["runtime", "released"])
+def quantized(tmp_path_factory, request):
     root = tmp_path_factory.mktemp("eora_peft_runtime_names")
     dense = root / "dense"
     torch.manual_seed(0)
@@ -66,9 +61,10 @@ def quantized(tmp_path_factory):
         bits=4,
         group_size=32,
         adapter=Lora(path=str(adapter_dir), rank=BASE_RANK),
-        dynamic={GATE_RULE: {"adapter": {"rank": GATE_RANK}}},
+        dynamic={request.param: {"adapter": {"rank": GATE_RANK}}},
+        offload=OffloadConfig(path=str(root / 'offload')),
     )
-    Quantize(config, model=str(dense), data=rows, device="cpu", backend=BACKEND.TORCH).Run().save(str(out))
+    Quantize(config, model=str(dense), data=rows, placement=PlacementConfig(device="cpu"), backend=BACKEND.TORCH).Run().save(str(out))
     return str(out), str(adapter_dir)
 
 
@@ -84,7 +80,7 @@ def test_adapter_export_uses_runtime_names_and_rule_rank(quantized):
 
     assert not [key for key in weights if "_proj" in key], "adapter keys must use run-time names"
     ranks = {module: _lora_a_rank(weights, module) for module in ("self_attn.v", "mlp.up", "mlp.gate")}
-    # The run-time-name rule reached the adapter, so only mlp.gate is promoted.
+    # Either spelling promotes only mlp.gate.
     assert ranks == {"self_attn.v": BASE_RANK, "mlp.up": BASE_RANK, "mlp.gate": GATE_RANK}
     assert {"v", "gate"} <= set(peft_config["target_modules"])
     assert peft_config["r"] == BASE_RANK
@@ -97,17 +93,17 @@ def test_peft_attaches_adapter_to_gptqmodel_load(quantized):
     input_ids = torch.tensor([[5, 9, 17, 33, 2]], dtype=torch.long)
 
     native = GPTQModel.load(
-        out, backend=BACKEND.GPTQ_TORCH, device="cpu", adapter=Lora(path=adapter_dir, rank=BASE_RANK)
+        out, backend=BACKEND.GPTQ_TORCH, placement=PlacementConfig(device="cpu"), adapter=Lora(path=adapter_dir, rank=BASE_RANK)
     )
     with torch.inference_mode():
         native_logits = native(input_ids=input_ids).logits
     del native
 
-    model = GPTQModel.load(out, backend=BACKEND.GPTQ_TORCH, device="cpu")
+    model = GPTQModel.load(out, backend=BACKEND.GPTQ_TORCH, placement=PlacementConfig(device="cpu"))
     with torch.inference_mode():
         base_logits = model(input_ids=input_ids).logits
 
-    peft_model = PeftModel.from_pretrained(model.model, adapter_dir)
+    peft_model = PeftModel.from_pretrained(model.model, adapter_dir, device_map={"": "cpu"})
     # PEFT injects in place, so the GPT-QModel wrapper now runs the adapter.
     assert peft_model.base_model.model is model.model
 

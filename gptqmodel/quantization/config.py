@@ -8,6 +8,7 @@ import difflib
 import hashlib
 import json
 import math
+import operator
 import os.path
 import tempfile
 import threading
@@ -36,11 +37,30 @@ from ..exllamav3.trellis import EXL3_CODEBOOK_MARKERS, HALF_RATES, Q4NX_RATES, R
 from ..utils.backend_config import RuntimeConfig
 from ..utils.checkpoint_paths import resolve_checkpoint_subfolder
 from ..utils.kernel import KernelConfig, resolve_kernel_config
+from ..utils.load_policy import PlacementConfig
 from ..utils.logger import setup_logger
 from ..utils.p2p import P2PConfig
 from ..utils.vptq import vptq_index_bits
+from .aaac_codec import AAAC_BITS, AAAC_GROUP_SIZES, AAAC_LAYOUT_VERSION, scale_type_for_group_size
+from .affinequant_codec import (
+    LAYOUT_VERSION as AFFINEQUANT_LAYOUT_VERSION,
+)
+from .affinequant_codec import (
+    SUPPORTED_BITS as AFFINEQUANT_SUPPORTED_BITS,
+)
+from .aqlm_codec import (
+    AQLM_CODE_LAYOUT_PAIRED12,
+    AQLM_CODE_LAYOUT_SIGNED,
+    validate_code_layout,
+)
 from .cdquant_codec import CDQUANT_BITS, CDQUANT_LAYOUT_VERSION
 from .cptc import CPTC_CODEBOOK_BF16, CPTC_CODEBOOK_E2M5, CPTCSpec, validate_codebook_format
+from .duquant_codec import (
+    LAYOUT_VERSION as DUQUANT_LAYOUT_VERSION,
+)
+from .duquant_codec import (
+    SUPPORTED_BITS as DUQUANT_SUPPORTED_BITS,
+)
 from .exl3_solver import (
     BestOf,
     GoldenSectionScaleSolverConfig,
@@ -48,11 +68,29 @@ from .exl3_solver import (
     normalize_exl3_scale_solver,
     normalize_exl3_solver,
 )
+from .flatquant_codec import (
+    LAYOUT_VERSION as FLATQUANT_LAYOUT_VERSION,
+)
+from .flatquant_codec import (
+    SUPPORTED_ACT_BITS as FLATQUANT_SUPPORTED_ACT_BITS,
+)
+from .flatquant_codec import (
+    SUPPORTED_BITS as FLATQUANT_SUPPORTED_BITS,
+)
 from .gptvq_codec import GPTVQ_LAYOUT_VERSION
 from .gsq_training_config import GSQTrainingConfig
 from .kronq_codec import KRONQ_BITS, KRONQ_LAYOUT_VERSION
+from .mixllm_codec import HIGH_BITS as MIXLLM_HIGH_BITS
+from .mixllm_codec import LAYOUT_ID as MIXLLM_LAYOUT_VERSION
+from .mixllm_codec import LOW_BITS as MIXLLM_LOW_BITS
 from .nvfp4 import _validate_half_window
 from .owq_codec import OWQ_BITS, OWQ_LAYOUT_VERSION
+from .quik_codec import (
+    QUIK_ACTIVATION_BITS,
+    QUIK_BITS,
+    QUIK_LAYOUT_VERSION,
+    resolve_quik_column_options,
+)
 from .recast_codec import (
     RECAST_LAYOUT_VERSION,
     recast_mode_for,
@@ -183,6 +221,7 @@ META_FIELD_JOINTQ_ENABLED = "jointq"
 META_FIELD_MAGR_ENABLED = "magr"
 META_FIELD_ASTRO_ENABLED = "astro"
 META_FIELD_QRONOS_ENABLED = "qronos"
+META_FIELD_OSAQ_ENABLED = "osaq"
 
 # GPTQModel <= 5.4.x stored the GPTAQ switch as a bare boolean in `meta.gptaq`
 # and kept its coefficient/device in these sibling keys. 5.x replaced the
@@ -226,15 +265,31 @@ class FORMAT(str, Enum):
     KRONQ = "kronq"
     # OWQ outlier-aware mixed precision layout (owq-v1).
     OWQ = "owq"
+    # MixLLM output-channel mixed precision (layout mixllm-v1).
+    MIXLLM = "mixllm"
+    # QUIK mixed-precision body plus full-precision outlier columns (quik-v1).
+    QUIK = "quik"
     # SqueezeLLM non-uniform per-row codebooks with sparse residuals
     # (layout squeezellm-v1).
     SQUEEZELLM = "squeezellm"
     # ReCast uniform group grid (layout recast-uniform-v1).
     RECAST = "recast"
+    # AffineQuant equivalent affine transform (layout affinequant-v1).
+    AFFINEQUANT = "affinequant"
+    # FlatQuant Kronecker-factored affine transform (layout flatquant-v1).
+    FLATQUANT = "flatquant"
+    # DuQuant smoothing, block rotations and zigzag permutation (duquant-v1).
+    DUQUANT = "duquant"
     # RPTQ channel-cluster affine grid (layout rptq-cluster-v1).
     RPTQ = "rptq"
     # GPTVQ 2D vector quantization (layout gptvq-d2-v1).
     GPTVQ = "gptvq"
+    # AAAC activation-aware adaptive codebook layout (aaac-v1).
+    AAAC = "aaac"
+    # SpQR two-level 3-bit affine grids with sparse FP16 outliers.
+    SPQR = "spqr"
+    # SliM-LLM salience-driven groupwise mixed-precision layout.
+    SLIM_LLM = "slim_llm"
     FTQ = "ftq"
     MDBF = "mdbf_v1"
     # SINQ's native GPT-QModel layout: GPTQ-style qweight/qzeros/scales plus
@@ -318,14 +373,31 @@ class METHOD(str, Enum):
     KRONQ = "kronq"
     # OWQ: outlier-aware mixed precision with high-precision weak columns.
     OWQ = "owq"
+    # MixLLM: global output-channel mixed precision.
+    MIXLLM = "mixllm"
+    # QUIK: symmetric low-bit body plus full-precision outlier columns.
+    QUIK = "quik"
     # SqueezeLLM: Fisher-weighted per-row codebooks and sparse residuals.
     SQUEEZELLM = "squeezellm"
     # ReCast: block-level weight shaping with fixed-grid rounding.
     RECAST = "recast"
+    # AffineQuant: block-level equivalent affine transformation.
+    AFFINEQUANT = "affinequant"
+    # FlatQuant: block-wise Kronecker-factored affine transform with clipping.
+    FLATQUANT = "flatquant"
+    # DuQuant: smoothing, block rotations and zigzag permutation with W4A4.
+    DUQUANT = "duquant"
     # RPTQ: activation-range channel clustering with per-cluster affine grids.
     RPTQ = "rptq"
     # GPTVQ: GPTQ-style error compensation with per-group 2D codebooks.
     GPTVQ = "gptvq"
+    # AAAC: activation-aware alternating two-codebook quantization.
+    AAAC = "aaac"
+    # SpQR: GPTQ-style error compensation with two-level 3-bit grids and
+    # sparse FP16 outlier storage.
+    SPQR = "spqr"
+    # SliM-LLM: salience-driven groupwise mixed-precision quantization.
+    SLIM_LLM = "slim_llm"
     FTQ = "ftq"
     MDBF = "mdbf"
     MACAQ = "macaq"
@@ -437,14 +509,30 @@ METHOD_SUPPORTED_BITS: Dict[METHOD, Tuple[int | float, ...]] = {
     METHOD.KRONQ: (2, 4),
     # OWQ stores 3/4-bit row grids plus high-precision weak columns.
     METHOD.OWQ: (3, 4),
+    # MixLLM low-bit rows are 4-bit; high rows are 8-bit.
+    METHOD.MIXLLM: (4,),
+    # QUIK stores 4/8-bit symmetric row grids plus full-precision columns.
+    METHOD.QUIK: (4, 8),
     # SqueezeLLM stores 3/4-bit per-row codebook indices.
     METHOD.SQUEEZELLM: (3, 4),
     # ReCast stores signed/asymmetric 2/3/4-bit grids and 2-bit ternary.
     METHOD.RECAST: (2, 3, 4),
+    # AffineQuant stores 2/3/4/8-bit row-major group grids with FP16 scales.
+    METHOD.AFFINEQUANT: tuple(AFFINEQUANT_SUPPORTED_BITS),
+    # FlatQuant stores 2/3/4/8-bit packed row-major group grids with FP16 scales.
+    METHOD.FLATQUANT: tuple(FLATQUANT_SUPPORTED_BITS),
+    # DuQuant v1 stores 4-bit asymmetric codes and 4-bit per-token activations.
+    METHOD.DUQUANT: tuple(DUQUANT_SUPPORTED_BITS),
     # RPTQ stores packed signed codes with per-cluster FP16 scales and INT16 zeros.
     METHOD.RPTQ: tuple(RPTQ_SUPPORTED_BITS),
     # GPTVQ v1 stores 2D vectors with a 4-bit index per vector (2 bits/weight).
     METHOD.GPTVQ: (2,),
+    # AAAC stores 4-bit indices into one of two BF16 codebooks.
+    METHOD.AAAC: (4,),
+    # SpQR v1 stores 3-bit two-level affine codes plus sparse FP16 outliers.
+    METHOD.SPQR: (3,),
+    # SliM-LLM supports 2/3/4-bit average widths with +/-1-bit groups.
+    METHOD.SLIM_LLM: (2, 3, 4),
     METHOD.FTQ: tuple(rate / 8 for rate in range(8, 65)),
     # MACaQ packs OCP MXFP4: E2M1 values plus one E8M0 scale per 32 values.
     METHOD.MACAQ: (4,),
@@ -627,6 +715,22 @@ def _normalize_sink_policies(raw) -> Tuple["SinkTokenPolicy", ...]:
         seen.add(policy.token_id)
     return policies
 
+@dataclass(kw_only=True)
+class OffloadConfig:
+    """Quantization scratch storage. An omitted path selects a private temporary directory."""
+
+    enabled: bool = True
+    path: str | os.PathLike | None = field(default=None, compare=False)
+
+    def __post_init__(self):
+        if type(self.enabled) is not bool:
+            raise TypeError("OffloadConfig.enabled must be a bool")
+        if self.path is not None:
+            self.path = os.fspath(self.path)
+            if not isinstance(self.path, str) or not self.path:
+                raise ValueError("OffloadConfig.path must be a nonempty text path")
+
+
 @dataclass(frozen=True)
 class CalibrationConfig:
     """Calibration data and preparation policy for ``quantize()``/``requantize()``.
@@ -668,11 +772,22 @@ class CalibrationConfig:
     # files are deleted once nothing references them. ``None`` keeps the
     # inputs in memory.
     spill_path: Optional[Union[str, os.PathLike]] = None
+    # Captured rows can remain on one device or rotate across the compute pool.
+    device: str | torch.device | None = None
     # The model's dataset preparer, bound by ``quantize()`` through ``bind()``.
     # It is not a constructor argument: preparation belongs to the model.
     prepare_dataset: Optional[Any] = field(default=None, init=False, repr=False, compare=False)
 
     def __post_init__(self):
+        if self.device is not None:
+            if isinstance(self.device, str) and self.device.lower() == "balanced":
+                object.__setattr__(self, "device", "balanced")
+            elif isinstance(self.device, (str, torch.device)):
+                from ..utils.looper_helpers import _canonical_device
+
+                object.__setattr__(self, "device", _canonical_device(torch.device(self.device)))
+            else:
+                raise TypeError("CalibrationConfig.device requires a device or 'balanced'")
         for name in ("dataset", "adapter_dataset"):
             value = getattr(self, name)
             if isinstance(value, (str, bytes)):
@@ -1622,16 +1737,32 @@ def resolve_quant_format(
         return FORMAT.SINQ
     if method == METHOD.CDQUANT:
         return FORMAT.CDQUANT
+    if method == METHOD.MIXLLM:
+        return FORMAT.MIXLLM
     if method == METHOD.KRONQ:
         return FORMAT.KRONQ
     if method == METHOD.SQUEEZELLM:
         return FORMAT.SQUEEZELLM
+    if method == METHOD.QUIK:
+        return FORMAT.QUIK
     if method == METHOD.RECAST:
         return FORMAT.RECAST
+    if method == METHOD.AFFINEQUANT:
+        return FORMAT.AFFINEQUANT
+    if method == METHOD.FLATQUANT:
+        return FORMAT.FLATQUANT
+    if method == METHOD.DUQUANT:
+        return FORMAT.DUQUANT
     if method == METHOD.RPTQ:
         return FORMAT.RPTQ
     if method == METHOD.GPTVQ:
         return FORMAT.GPTVQ
+    if method == METHOD.AAAC:
+        return FORMAT.AAAC
+    if method == METHOD.SPQR:
+        return FORMAT.SPQR
+    if method == METHOD.SLIM_LLM:
+        return FORMAT.SLIM_LLM
 
     if isinstance(format_value, FORMAT):
         return format_value
@@ -2572,20 +2703,25 @@ class HessianConfig:
 _MSE_BUDGET_UNITS = {"K": 10, "M": 20, "G": 30}
 
 
-def _normalize_budget_bytes(value: Union[int, str, None], field_name: str) -> Optional[int]:
+def _normalize_budget_bytes(
+    value: Union[int, str, None],
+    field_name: str,
+    *,
+    owner: str = "MSEConfig",
+) -> Optional[int]:
     """Normalize a workspace budget to bytes.
 
     ``int`` is a byte count; a string may carry a ``K``/``M``/``G`` postfix
-    (``"256M"``, ``"1G"``) with an optional trailing ``B``. ``None`` keeps the
-    device-derived default.
+    (``"256M"``, ``"1G"``) with an optional trailing ``B``. ``None`` leaves
+    the owning configuration's default resolution in place.
     """
     if value is None:
         return None
     if isinstance(value, bool):
-        raise ValueError(f"MSEConfig: `{field_name}` must be bytes (int) or a '256M'/'1G' string.")
+        raise ValueError(f"{owner}: `{field_name}` must be bytes (int) or a '256M'/'1G' string.")
     if isinstance(value, int):
         if value < 0:
-            raise ValueError(f"MSEConfig: `{field_name}` must be a non-negative amount of bytes.")
+            raise ValueError(f"{owner}: `{field_name}` must be a non-negative amount of bytes.")
         return value
     if isinstance(value, str):
         text = value.strip().upper()
@@ -2596,7 +2732,7 @@ def _normalize_budget_bytes(value: Union[int, str, None], field_name: str) -> Op
             text = text[:-1]
         if text.isdigit():
             return int(text) << unit
-    raise ValueError(f"MSEConfig: `{field_name}` must be bytes (int) or a '256M'/'1G' string.")
+    raise ValueError(f"{owner}: `{field_name}` must be bytes (int) or a '256M'/'1G' string.")
 
 
 #: Exponent of the automatic, input-weighted search. With the input energy as
@@ -2631,13 +2767,17 @@ class MSEConfig:
     memory: the AWQ path sizes several scratch buffers independently, and a
     single candidate or minimum product tile can exceed the target.
 
-    ``None`` selects a device-derived default (16 MiB on CPU, 256 MiB on GPU);
-    ``0`` forces single-candidate chunking (and one-token product tiles for
-    AWQ). When the active caching allocator pins ``max_split_size_mb``, the AWQ
-    clip budget is additionally capped just below that size so its scratch
-    segments stay splittable; that cap only changes chunk sizes, never the
-    selected bounds. These settings only affect calibration-time scratch, never
-    the stored quantized weights.
+    ``None`` selects a device-derived default: the shrink grid uses 16 MiB on
+    CPU and 32 MiB on GPU, while the AWQ clip grid uses 16 MiB on CPU and
+    256 MiB on GPU. The shrink grid's GPU default fits the per-group candidate
+    plane in cache and measured faster than the larger 256 MiB chunk on an
+    RTX 4090 while keeping the selected grid bitwise identical. ``0`` forces
+    single-candidate chunking (and one-token product tiles for AWQ). When the
+    active caching allocator pins ``max_split_size_mb``, the AWQ clip budget is
+    additionally capped just below that size so its scratch segments stay
+    splittable; that cap only changes chunk sizes, never the selected bounds.
+    These settings only affect calibration-time scratch, never the stored
+    quantized weights.
     """
 
     norm: Optional[float] = field(
@@ -2689,13 +2829,20 @@ class MSEConfig:
 
     @staticmethod
     def resolve_budget_bytes(budget: Optional[int], device: torch.device) -> int:
-        """Resolve a byte budget; ``None`` uses the device default."""
+        """Resolve the AWQ clip-grid byte budget; ``None`` uses the device default."""
         if budget is None:
             budget = (16 if device.type == "cpu" else 256) << 20
         return budget
 
+    @staticmethod
+    def resolve_grid_budget_bytes(budget: Optional[int], device: torch.device) -> int:
+        """Resolve the GPTQ/QQQ shrink-grid byte budget; ``None`` uses the device default."""
+        if budget is None:
+            budget = (16 if device.type == "cpu" else 32) << 20
+        return budget
+
     def grid_budget_bytes(self, device: torch.device) -> int:
-        return self.resolve_budget_bytes(self.grid_budget, device)
+        return self.resolve_grid_budget_bytes(self.grid_budget, device)
 
     def clip_grid_budget_bytes(self, device: torch.device) -> int:
         return self.resolve_budget_bytes(self.clip_grid_budget, device)
@@ -3467,6 +3614,26 @@ def _normalize_feed(
     )
 
 
+@dataclass(frozen=True)
+class IterativeGPTQConfig:
+    """Refit scales first, then update GPTQ codes and scales together.
+
+    Each output row stops at its first rejected proposal. The cap counts
+    attempts, including the initial scale fit. Zero selects plain GPTQ.
+    Export with explicit zero points ("mirror") or the fixed midpoint
+    ("symmetric"). Both start with symmetric GPTQ.
+    """
+
+    max_rounds: Optional[int] = None
+    mode: str = "mirror"
+
+    def __post_init__(self):
+        if self.mode not in ("mirror", "symmetric"):
+            raise ValueError("IterativeGPTQConfig: mode must be 'mirror' or 'symmetric'.")
+        if self.max_rounds is not None and (type(self.max_rounds) is not int or self.max_rounds < 0):
+            raise ValueError("IterativeGPTQConfig: max_rounds must be a nonnegative integer or None.")
+
+
 @dataclass
 class JointQConfig:
     r"""Configuration of the JointQ scale-and-integer refinement.
@@ -3714,6 +3881,106 @@ class AstroConfig:
                 raise ValueError("AstroConfig: `device` must be a non-empty string or torch.device.")
         elif not isinstance(self.device, torch.device):
             raise ValueError("AstroConfig: `device` must be a string or torch.device.")
+
+
+@dataclass
+class OSAQConfig:
+    r"""Configuration for OSAQ outlier self-absorption preprocessing.
+
+    OSAQ (arXiv:2605.04738v2) applies an additive correction in the
+    lowest-curvature eigenspace of the calibration Hessian before the
+    configured GPTQ/RTN solver runs.  It keeps the base checkpoint layout and
+    is recorded under ``meta.osaq``.
+    """
+
+    gamma: float = 1e-4
+    temperature: float = 0.1
+    mu1: float = 1e-3
+    mu2: float = 1e-3
+    dtype: str = "float64"
+    device: Union[str, torch.device] = field(default="auto")
+    solver: str = "gptq"
+
+    def meta_payload(self) -> Dict[str, Any]:
+        """Return the ``meta.osaq`` mapping written into checkpoints."""
+
+        device = self.device
+        return {
+            "gamma": self.gamma,
+            "temperature": self.temperature,
+            "mu1": self.mu1,
+            "mu2": self.mu2,
+            "dtype": self.dtype,
+            "device": device if isinstance(device, str) else str(device),
+            "solver": self.solver,
+        }
+
+    def __post_init__(self):
+        self.gamma = _validate_finite_float(
+            "OSAQConfig", "gamma", self.gamma, minimum=0.0
+        )
+        if not 0.0 < self.gamma < 1.0:
+            raise ValueError(
+                f"OSAQConfig: `gamma` must be in (0, 1), got {self.gamma!r}."
+            )
+        self.temperature = _validate_finite_float(
+            "OSAQConfig", "temperature", self.temperature, minimum=0.0
+        )
+        if self.temperature <= 0.0:
+            raise ValueError(
+                "OSAQConfig: `temperature` must be greater than 0, got "
+                f"{self.temperature!r}."
+            )
+        self.mu1 = _validate_finite_float(
+            "OSAQConfig", "mu1", self.mu1, minimum=0.0
+        )
+        if self.mu1 <= 0.0:
+            raise ValueError(
+                f"OSAQConfig: `mu1` must be greater than 0, got {self.mu1!r}."
+            )
+        self.mu2 = _validate_finite_float(
+            "OSAQConfig", "mu2", self.mu2, minimum=0.0
+        )
+        if self.mu2 <= 0.0:
+            raise ValueError(
+                f"OSAQConfig: `mu2` must be greater than 0, got {self.mu2!r}."
+            )
+        if self.dtype not in ("float32", "float64"):
+            raise ValueError(
+                "OSAQConfig: `dtype` must be `float32` or `float64`, got "
+                f"{self.dtype!r}."
+            )
+        if self.solver not in ("gptq", "rtn"):
+            raise ValueError(
+                "OSAQConfig: `solver` must be `gptq` or `rtn`, got "
+                f"{self.solver!r}."
+            )
+        if isinstance(self.device, str):
+            if not self.device:
+                raise ValueError(
+                    "OSAQConfig: `device` must be a non-empty string or torch.device."
+                )
+        elif not isinstance(self.device, torch.device):
+            raise ValueError(
+                "OSAQConfig: `device` must be a string or torch.device."
+            )
+
+
+def _normalize_osaq(
+    osaq: Optional[Union[OSAQConfig, Dict[str, Any], bool]],
+) -> Optional[OSAQConfig]:
+    """Normalize the nested ``osaq`` option."""
+
+    if osaq is None:
+        return None
+    if isinstance(osaq, bool):
+        return OSAQConfig() if osaq else None
+    if isinstance(osaq, dict):
+        return OSAQConfig(**osaq)
+    if not isinstance(osaq, OSAQConfig):
+        raise ValueError("QuantizeConfig: `osaq` must be an OSAQConfig, dict, boolean, or None.")
+    osaq.__post_init__()
+    return osaq
 
 
 @dataclass
@@ -4091,17 +4358,41 @@ QUANT_METHOD_FORMAT_MAPPING = {
     METHOD.OWQ: {
         FORMAT.OWQ,
     },
+    METHOD.MIXLLM: {
+        FORMAT.MIXLLM,
+    },
+    METHOD.QUIK: {
+        FORMAT.QUIK,
+    },
     METHOD.SQUEEZELLM: {
         FORMAT.SQUEEZELLM,
     },
     METHOD.RECAST: {
         FORMAT.RECAST,
     },
+    METHOD.AFFINEQUANT: {
+        FORMAT.AFFINEQUANT,
+    },
+    METHOD.DUQUANT: {
+        FORMAT.DUQUANT,
+    },
+    METHOD.FLATQUANT: {
+        FORMAT.FLATQUANT,
+    },
     METHOD.RPTQ: {
         FORMAT.RPTQ,
     },
     METHOD.GPTVQ: {
         FORMAT.GPTVQ,
+    },
+    METHOD.AAAC: {
+        FORMAT.AAAC,
+    },
+    METHOD.SPQR: {
+        FORMAT.SPQR,
+    },
+    METHOD.SLIM_LLM: {
+        FORMAT.SLIM_LLM,
     },
     METHOD.FTQ: {FORMAT.FTQ},
     METHOD.MDBF: {FORMAT.MDBF},
@@ -4194,6 +4485,13 @@ KRONQ_EXPORT_FORMATS: Tuple[FORMAT, ...] = (
 OWQ_EXPORT_FORMATS: Tuple[FORMAT, ...] = (
     FORMAT.OWQ,
 )
+MIXLLM_EXPORT_FORMATS: Tuple[FORMAT, ...] = (
+    FORMAT.MIXLLM,
+)
+
+QUIK_EXPORT_FORMATS: Tuple[FORMAT, ...] = (
+    FORMAT.QUIK,
+)
 
 SQUEEZELLM_EXPORT_FORMATS: Tuple[FORMAT, ...] = (
     FORMAT.SQUEEZELLM,
@@ -4201,12 +4499,30 @@ SQUEEZELLM_EXPORT_FORMATS: Tuple[FORMAT, ...] = (
 RECAST_EXPORT_FORMATS: Tuple[FORMAT, ...] = (
     FORMAT.RECAST,
 )
+AFFINEQUANT_EXPORT_FORMATS: Tuple[FORMAT, ...] = (
+    FORMAT.AFFINEQUANT,
+)
+DUQUANT_EXPORT_FORMATS: Tuple[FORMAT, ...] = (
+    FORMAT.DUQUANT,
+)
+FLATQUANT_EXPORT_FORMATS: Tuple[FORMAT, ...] = (
+    FORMAT.FLATQUANT,
+)
 RPTQ_EXPORT_FORMATS: Tuple[FORMAT, ...] = (
     FORMAT.RPTQ,
 )
 
 GPTVQ_EXPORT_FORMATS: Tuple[FORMAT, ...] = (
     FORMAT.GPTVQ,
+)
+AAAC_EXPORT_FORMATS: Tuple[FORMAT, ...] = (
+    FORMAT.AAAC,
+)
+SPQR_EXPORT_FORMATS: Tuple[FORMAT, ...] = (
+    FORMAT.SPQR,
+)
+SLIM_LLM_EXPORT_FORMATS: Tuple[FORMAT, ...] = (
+    FORMAT.SLIM_LLM,
 )
 # Per-layer rotations MACaQ supports: the block Hadamard, or none.
 MACAQ_ROTATIONS: Tuple[str, ...] = ("hadamard", "none")
@@ -4273,10 +4589,18 @@ _UNAMBIGUOUS_EXPORT_METHOD_BY_FORMAT = {
     FORMAT.CDQUANT: METHOD.CDQUANT,
     FORMAT.KRONQ: METHOD.KRONQ,
     FORMAT.OWQ: METHOD.OWQ,
+    FORMAT.MIXLLM: METHOD.MIXLLM,
+    FORMAT.QUIK: METHOD.QUIK,
     FORMAT.SQUEEZELLM: METHOD.SQUEEZELLM,
     FORMAT.RECAST: METHOD.RECAST,
+    FORMAT.AFFINEQUANT: METHOD.AFFINEQUANT,
+    FORMAT.FLATQUANT: METHOD.FLATQUANT,
+    FORMAT.DUQUANT: METHOD.DUQUANT,
     FORMAT.RPTQ: METHOD.RPTQ,
     FORMAT.GPTVQ: METHOD.GPTVQ,
+    FORMAT.AAAC: METHOD.AAAC,
+    FORMAT.SPQR: METHOD.SPQR,
+    FORMAT.SLIM_LLM: METHOD.SLIM_LLM,
     FORMAT.FTQ: METHOD.FTQ,
     FORMAT.MDBF: METHOD.MDBF,
     FORMAT.MXFP4_MACAQ: METHOD.MACAQ,
@@ -4308,7 +4632,8 @@ QUANT_CONFIG_ARG_SYNONYMS = {
     "q_group_size": GROUP_SIZE_FIELD_CODE,
 
     # AWQ compat
-    "version" : FORMAT_FIELD_CODE,
+    "version": FORMAT_FIELD_CODE,
+    "fmt": FORMAT_FIELD_CODE,
 
     # map deprecated aliases to canonical fields
     FORMAT_FIELD_CHECKPOINT: FORMAT_FIELD_CODE,
@@ -6192,6 +6517,18 @@ def apply_scalar_module_overrides(config: "BaseQuantizeConfig", resolved_cfg: Re
         config.weak_columns = resolved_cfg.get("weak_columns")
         if hasattr(config, "target_bpw"):
             config.target_bpw = None
+    if isinstance(config, QuikConfig):
+        config.kept_columns, config.keep_ratio = resolve_quik_column_options(
+            config.kept_columns, config.keep_ratio, resolved_cfg.overrides
+        )
+    elif hasattr(config, "kept_columns"):
+        kept_columns = resolved_cfg.get("kept_columns", None)
+        if kept_columns is not None:
+            config.kept_columns = kept_columns
+    if hasattr(config, "keep_ratio"):
+        keep_ratio = resolved_cfg.get("keep_ratio", None)
+        if keep_ratio is not None:
+            config.keep_ratio = float(keep_ratio)
     if hasattr(config, "target_bpw") and resolved_cfg.get("target_bpw", None) is not None:
         config.target_bpw = float(resolved_cfg.get("target_bpw"))
         if hasattr(config, "weak_columns"):
@@ -6210,6 +6547,8 @@ def apply_scalar_module_overrides(config: "BaseQuantizeConfig", resolved_cfg: Re
     act_group_aware = resolved_cfg.get("act_group_aware", None)
     if act_group_aware is not None:
         config.act_group_aware = act_group_aware
+        if hasattr(config, "_act_group_aware_explicit"):
+            config._act_group_aware_explicit = True
     activation_bits = resolved_cfg.get("activation_bits", None)
     if activation_bits is not None and hasattr(config, "activation_bits"):
         config.activation_bits = activation_bits
@@ -6285,9 +6624,11 @@ def apply_module_overrides(config: "BaseQuantizeConfig", resolved_cfg: ResolvedM
         "fallback": _normalize_fallback,
         "foem": _normalize_foem,
         "g2ptq": _normalize_g2ptq,
+        "iterative": _normalize_iterative_gptq,
         "jointq": _normalize_jointq,
         "magr": _normalize_magr,
         "astro": _normalize_astro,
+        "osaq": _normalize_osaq,
         "gptaq": _normalize_gptaq,
         "qronos": _normalize_qronos,
         "drq": _normalize_drq,
@@ -6303,7 +6644,7 @@ def apply_module_overrides(config: "BaseQuantizeConfig", resolved_cfg: ResolvedM
             # the same way the numeric validators already read it. Applying it
             # overwrote the clone with `None` and the next `__post_init__` died
             # with a bare TypeError (#5659).
-            if canonical in ("gsq", "jointq", "magr", "astro", "qronos", "drq"):
+            if canonical in ("gsq", "iterative", "jointq", "magr", "astro", "qronos", "drq", "osaq"):
                 # These refinements use an explicit None to disable the
                 # run-level setting for the matched module.
                 setattr(config, canonical, None)
@@ -6317,17 +6658,15 @@ def apply_module_overrides(config: "BaseQuantizeConfig", resolved_cfg: ResolvedM
             config.mse = _normalize_mse(value, base=getattr(config, "mse", None))
             continue
         if canonical == "kernel":
-            # A per-module `kernel` rule is a partial override of the run-level
-            # policy. Publish the merged policy as the clone's resolved kernel
-            # too, because `resolve_kernel_config()` prefers that attribute
-            # over `kernel` (#5689).
-            config.kernel = _merge_dynamic_kernel_policy(config, value)
-            config._resolved_kernel = config.kernel
+            # Only the resolved module snapshot may differ from the run policy.
+            config._resolved_kernel = _merge_dynamic_kernel_policy(config, value)
             continue
         normalizer = normalizers.get(canonical)
         if normalizer is not None:
             setattr(config, canonical, normalizer(value))
             continue
+        if canonical == "act_group_aware":
+            config._act_group_aware_explicit = True
         setattr(config, canonical, value)
 
 
@@ -6459,6 +6798,18 @@ def _normalize_g2ptq(
     if not isinstance(g2ptq, G2PTQConfig):
         raise ValueError("QuantizeConfig: `g2ptq` must be a G2PTQConfig, dict, boolean, or None.")
     return g2ptq
+
+
+def _normalize_iterative_gptq(value: Any) -> Optional[IterativeGPTQConfig]:
+    if value is None or value is False:
+        return None
+    if value is True:
+        value = IterativeGPTQConfig()
+    elif isinstance(value, dict):
+        value = IterativeGPTQConfig(**value)
+    elif not isinstance(value, IterativeGPTQConfig):
+        raise ValueError("iterative must be IterativeGPTQConfig, a dictionary, boolean or None.")
+    return None if value.max_rounds == 0 else value
 
 
 def _normalize_jointq(
@@ -6634,18 +6985,6 @@ def _normalize_p2p_config(
     return P2PConfig(**value)
 
 
-def _normalize_kernel_config(
-    value: Optional[Union[KernelConfig, Dict[str, Any]]],
-) -> Optional[KernelConfig]:
-    if value is None:
-        return None
-    if isinstance(value, KernelConfig):
-        return value
-    if not isinstance(value, dict):
-        raise ValueError("QuantizeConfig: `kernel` must be a KernelConfig, dict, or None.")
-    return KernelConfig(**value)
-
-
 def _normalize_moe_config(value: Optional[Union[MoEConfig, Dict[str, Any]]]) -> Optional[MoEConfig]:
     if value is None:
         return None
@@ -6688,11 +7027,7 @@ _TYPE_HINTS_CACHE: Dict[type, Dict[str, Any]] = {}
 #: key check must let them through (#4728).
 _DYNAMIC_LEGACY_KEYS = frozenset(
     {
-        "fmt",
         "nested",
-        "bnb_quant_type",
-        "bnb_block_size",
-        "bnb_compress_statistics",
         # `optimize/requant_embed_lm_head.py` used to publish this no-op knob in
         # every embed/lm_head override, so checkpoints it wrote carry it. No
         # quantization config has the field; accept it on load (and strip it on
@@ -6773,7 +7108,7 @@ def _validate_dynamic_layer_keys(owner, layer_name: str, layer_dict: Mapping) ->
     carries a field belonging to another backend still loads.
     """
 
-    allowed = _known_quantize_config_field_names() | _DYNAMIC_LEGACY_KEYS
+    allowed = _known_quantize_config_field_names() | _DYNAMIC_LEGACY_KEYS | {"kernel"}
     unknown = sorted(key for key in layer_dict if key not in allowed)
     if "exclude_attention_sinks" in unknown:
         # The sink rows are a property of the calibration batch, not of one
@@ -7020,9 +7355,11 @@ def _validate_dynamic_numeric_overrides(owner, layer_name: str, layer_dict: Mapp
         "gptaq": _normalize_gptaq,
         "foem": _normalize_foem,
         "g2ptq": _normalize_g2ptq,
+        "iterative": _normalize_iterative_gptq,
         "jointq": _normalize_jointq,
         "magr": _normalize_magr,
         "astro": _normalize_astro,
+        "osaq": _normalize_osaq,
         "qronos": _normalize_qronos,
         "drq": _normalize_drq,
         "rescomp": _normalize_rescomp,
@@ -7155,7 +7492,21 @@ def _default_damp_percent(method: METHOD) -> float:
     # at 0.05 (= reference GPTQ without AGA). Qwen2.5 is nearly unchanged
     # (20.99 -> 21.30), so this is the cheap correct default; the change is
     # called out in the issue #4074 PR.
-    if method in (METHOD.ADMMQ, METHOD.TSGO, METHOD.RECAST, METHOD.RPTQ, METHOD.GPTVQ, METHOD.TESSERAQ, METHOD.OWQ):
+    if method in (
+        METHOD.ADMMQ,
+        METHOD.TSGO,
+        METHOD.RECAST,
+        METHOD.AFFINEQUANT,
+        METHOD.FLATQUANT,
+        METHOD.DUQUANT,
+        METHOD.RPTQ,
+        METHOD.GPTVQ,
+        METHOD.TESSERAQ,
+        METHOD.OWQ,
+        METHOD.QUIK,
+        METHOD.SPQR,
+        METHOD.SLIM_LLM,
+    ):
         # The ADMM split is insensitive to the damping floor once the
         # preconditioned spectrum is factorized, so the paper's tighter 1%
         # default is used instead of GPTQ's 5%.
@@ -7180,14 +7531,21 @@ def _default_damp_auto_increment(method: METHOD) -> float:
         return 0.0
     if method in (
         METHOD.ADMMQ,
+        METHOD.AQLM,
         METHOD.QUANTEASE,
         METHOD.SIGNROUND,
         METHOD.VQROUND,
         METHOD.TESSERAQ,
         METHOD.TSGO,
         METHOD.RECAST,
+        METHOD.AFFINEQUANT,
+        METHOD.FLATQUANT,
+        METHOD.DUQUANT,
         METHOD.OWQ,
+        METHOD.QUIK,
         METHOD.GPTVQ,
+        METHOD.SPQR,
+        METHOD.SLIM_LLM,
     ):
         # ADMM-Q damps the Hessian once with `damp_percent` and never runs
         # GPTQ's incremental damp-recovery grid, so the shared GPTQ default
@@ -7440,10 +7798,6 @@ def _filter_quantize_config_payload_for_target_cls(target_cls, payload: Dict[str
 
 
 _QUANTIZE_CONFIG_CONSTRUCTOR_ONLY_KEYS = frozenset({"weight_only"})
-# Serialized payloads can carry derived keys that are not dataclass fields.
-# Accept them for the factory so `QuantizeConfig(**config.to_dict())` keeps
-# working; the field they derive from is authoritative when both are present.
-_QUANTIZE_CONFIG_LEGACY_SERIALIZED_KEYS = frozenset({"backend"})
 
 # Paro optimizer settings, written to `meta` in this order (`_META_FIELDS`).
 _PARO_OPT_FIELDS = (
@@ -7467,6 +7821,7 @@ _ADMMQ_SOLVER_FIELDS = (
 _QUANTEASE_SOLVER_FIELDS = (
     "rounds",
     "relax_projection",
+    "fixed_point_stop",
 )
 # SignRound training controls. They only change calibration math and are
 # restored from `meta` on reload.
@@ -7580,9 +7935,11 @@ _SERIALIZED_META_FIELD_NAMES = (
     "foem",
     "rescomp",
     "g2ptq",
+    "iterative",
     "jointq",
     "magr",
     "astro",
+    "osaq",
     "qronos",
     "drq",
     "moequant",
@@ -7598,8 +7955,6 @@ _SERIALIZED_META_FIELD_NAMES = (
     "moe_vram_strategy_devices",
     "moe",
     "p2p",
-    "offload_to_disk",
-    "offload_to_disk_path",
     "pack_impl",
     "mse",
     "mock_quantization",
@@ -7638,18 +7993,23 @@ def _lift_serialized_meta_fields(payload: Dict[str, Any]) -> Dict[str, Any]:
     if not isinstance(meta_payload, dict) or not meta_payload:
         return payload
     lifted = dict(payload)
+    if "offload" not in lifted and ("offload_to_disk" in meta_payload or "offload_to_disk_path" in meta_payload):
+        lifted["offload"] = OffloadConfig(
+            enabled=meta_payload.get("offload_to_disk", True), path=meta_payload.get("offload_to_disk_path")
+        )
     for field_name in _SERIALIZED_META_FIELD_NAMES:
         if field_name not in lifted and field_name in meta_payload:
             lifted[field_name] = meta_payload.get(field_name)
+    if "p2p" in lifted:
+        peer = _normalize_p2p_config(lifted.pop("p2p"))
+        lifted.setdefault("placement", PlacementConfig(p2p=peer))
     return lifted
 
 
 def _validate_quantize_config_factory_kwargs(target_cls, payload: Dict[str, Any]) -> None:
     known_fields = _known_quantize_config_field_names()
     allowed_keys = (
-        known_fields
-        | _QUANTIZE_CONFIG_CONSTRUCTOR_ONLY_KEYS
-        | _QUANTIZE_CONFIG_LEGACY_SERIALIZED_KEYS
+        known_fields | _QUANTIZE_CONFIG_CONSTRUCTOR_ONLY_KEYS
     )
     unknown = sorted(key for key in payload if key not in allowed_keys)
     if unknown:
@@ -7705,86 +8065,27 @@ class QuantizeConfigMeta(type):
         return super().__subclasscheck__(subclass)
 
     def __call__(cls, *args, **kwargs):
-        kwargs = _normalize_quantize_config_constructor_kwargs(kwargs)
+        for key in kwargs:
+            if key in _CHECKPOINT_ONLY_KEYS:
+                raise TypeError(
+                    f"{cls.__name__}: unexpected keyword `{key}`. "
+                    "Read serialized checkpoints with from_quant_config()."
+                )
+        if "offload" in kwargs:
+            if not isinstance(kwargs["offload"], OffloadConfig):
+                raise TypeError("offload must be an OffloadConfig")
+            # Scratch allocation and algorithm-specific disabling belong to this instance.
+            kwargs["offload"] = replace(kwargs["offload"])
         if cls is QuantizeConfig:
-            # A serialized `to_dict()` payload keeps calibration/meta settings
-            # inside `meta`; lift them before class resolution so e.g. an RTN
-            # payload keeps its `weight_only` marker and is not read as AWQ.
-            kwargs = _lift_serialized_meta_fields(kwargs)
             target_cls = _resolve_quantize_config_class(kwargs)
-            # Only a serialized `to_dict()` payload can describe a checkpoint
-            # written before the #5583/#5302 rejections. A fresh construction
-            # must reach `validate_smoother_support`/`validate_applied_options`
-            # and fail instead of silently discarding the option (#6171).
-            serialized_payload = isinstance(kwargs.get(META_FIELD), Mapping) and bool(
-                kwargs.get(META_FIELD)
-            )
-            if serialized_payload:
-                kwargs = _drop_unapplied_smoothers(kwargs, target_cls)
-                kwargs = _drop_unapplied_options(kwargs, target_cls)
             target_kwargs = _prepare_target_quantize_config_kwargs(target_cls, kwargs)
             return type.__call__(target_cls, *args, **target_kwargs)
-        # A concrete class rebuilt from its own `to_dict()` payload must keep
-        # the same meta-held settings as the `QuantizeConfig` factory. Lift
-        # only the fields this class declares.
-        init_fields = {field.name for field in fields(cls) if field.init}
-        kwargs = {
-            key: value
-            for key, value in _lift_serialized_meta_fields(kwargs).items()
-            if key in kwargs or key in init_fields
-        }
         return super().__call__(*args, **kwargs)
 
 
-def _normalize_quantize_config_constructor_kwargs(kwargs: Dict[str, Any]) -> Dict[str, Any]:
-    if not kwargs:
-        return kwargs
-
-    normalized = dict(kwargs)
-    if FORMAT_FIELD_COMPAT_MARLIN in normalized:
-        # Third-party AutoGPTQ checkpoints write `is_marlin_format: false`.
-        # Only the legacy `true` value requested the removed runtime layout.
-        if _is_truthy_compat_flag(normalized.pop(FORMAT_FIELD_COMPAT_MARLIN)):
-            raise ValueError(
-                "QuantizeConfig: `is_marlin_format: true` is no longer supported. Use `format=\"marlin\"` only for legacy checkpoint inspection, "
-                "or `format=\"gptq\"` for new GPTQ quantization."
-            )
-    if METHOD_FIELD_CODE not in normalized and QUANT_METHOD_FIELD in normalized:
-        normalized[METHOD_FIELD_CODE] = normalized[QUANT_METHOD_FIELD]
-    normalized.pop(QUANT_METHOD_FIELD, None)
-
-    if FORMAT_FIELD_CODE not in normalized and FORMAT_FIELD_CHECKPOINT in normalized:
-        normalized[FORMAT_FIELD_CODE] = normalized[FORMAT_FIELD_CHECKPOINT]
-    normalized.pop(FORMAT_FIELD_CHECKPOINT, None)
-
-    # Serialized payloads also use the legacy `version`/`fmt` names for the
-    # checkpoint format and `wbits` for the bit width.
-    for legacy_key in ("version", "fmt"):
-        if legacy_key in normalized:
-            legacy_value = normalized.pop(legacy_key)
-            if FORMAT_FIELD_CODE not in normalized:
-                normalized[FORMAT_FIELD_CODE] = legacy_value
-    if "wbits" in normalized:
-        wbits = normalized.pop("wbits")
-        if BITS_FIELD_CODE not in normalized:
-            normalized[BITS_FIELD_CODE] = wbits
-
-    if "zero_point" in normalized:
-        zero_point = normalized.pop("zero_point")
-        if not isinstance(zero_point, bool):
-            raise TypeError("QuantizeConfig: `zero_point` must be a bool")
-        if SYMMETRIC_FIELD_CODE not in normalized:
-            normalized[SYMMETRIC_FIELD_CODE] = not zero_point
-
-    if MACAQ_ROTATION_FIELD in normalized:
-        # Factory round-trip of a MACaQ `to_dict()` payload (#4225).
-        normalized["rotation"] = normalized.pop(MACAQ_ROTATION_FIELD)
-    if KRONQ_ROTATION_FIELD in normalized:
-        # Factory round-trip of a KronQ `to_dict()` payload.
-        kronq_rotation = normalized.pop(KRONQ_ROTATION_FIELD)
-        if normalized.get("rotation") is None:
-            normalized["rotation"] = kronq_rotation
-    return normalized
+_CHECKPOINT_ONLY_KEYS = frozenset(QUANT_CONFIG_ARG_SYNONYMS) | frozenset(
+    QUANT_CONFIG_ARG_SYNONYMS_NEGATED
+) | {"fmt", FORMAT_FIELD_COMPAT_MARLIN, MACAQ_ROTATION_FIELD, KRONQ_ROTATION_FIELD, "backend"}
 
 
 def _is_truthy_compat_flag(value: Any) -> bool:
@@ -7878,9 +8179,16 @@ _CALIBRATED_METHODS = frozenset(
         METHOD.CDQUANT,
         METHOD.KRONQ,
         METHOD.OWQ,
+        METHOD.QUIK,
         METHOD.SQUEEZELLM,
         METHOD.RECAST,
+        METHOD.AFFINEQUANT,
+        METHOD.FLATQUANT,
+        METHOD.DUQUANT,
         METHOD.GPTVQ,
+        METHOD.AAAC,
+        METHOD.SPQR,
+        METHOD.SLIM_LLM,
         METHOD.OMNIQUANT,
         METHOD.RPTQ,
         METHOD.MACAQ,
@@ -8207,6 +8515,12 @@ _UNAPPLIED_OPTION_RULES = (
         _damp_auto_increment_requested,
         "ADMM-Q damps the Hessian once with `damp_percent` and runs no incremental damp-recovery grid; "
         "leave `damp_auto_increment=0` (the default).",
+    ),
+    (
+        METHOD.AQLM,
+        "damp_auto_increment",
+        _damp_auto_increment_requested,
+        "AQLM does not run incremental damp recovery; leave `damp_auto_increment=0` (the default).",
     ),
     (
         METHOD.QUANTEASE,
@@ -8547,6 +8861,174 @@ _UNAPPLIED_OPTION_RULES = (
         "CDQuant does not run GSQ; remove `gsq`.",
     ),
     (
+        METHOD.AFFINEQUANT,
+        "static_groups",
+        lambda value: value is True,
+        "AffineQuant fits one group grid per row; leave `static_groups=False` (the default).",
+    ),
+    (
+        METHOD.AFFINEQUANT,
+        "act_group_aware",
+        lambda value: value is True,
+        "AffineQuant has no activation-group-aware calibration; leave `act_group_aware=False` (the default).",
+    ),
+    (
+        METHOD.AFFINEQUANT,
+        "damp_auto_increment",
+        _damp_auto_increment_requested,
+        "AffineQuant uses no Hessian damping grid; leave `damp_auto_increment=0`.",
+    ),
+    (
+        METHOD.AFFINEQUANT,
+        "gptaq",
+        lambda value: value is not None,
+        "AffineQuant does not run GPTAQ; remove `gptaq` or use a GPTQ config.",
+    ),
+    (
+        METHOD.AFFINEQUANT,
+        "foem",
+        lambda value: value is not None,
+        "AffineQuant does not run FOEM; remove `foem` or use a GPTQ config.",
+    ),
+    (
+        METHOD.AFFINEQUANT,
+        "g2ptq",
+        lambda value: value is not None,
+        "AffineQuant does not run G2PTQ; remove `g2ptq` or use a GPTQ config.",
+    ),
+    (
+        METHOD.AFFINEQUANT,
+        "jointq",
+        lambda value: value is not None,
+        "AffineQuant does not run JointQ; remove `jointq` or use a GPTQ config.",
+    ),
+    (
+        METHOD.AFFINEQUANT,
+        "moequant",
+        lambda value: value is not None,
+        "AffineQuant does not run MoEQuant; remove `moequant` or use a GPTQ config.",
+    ),
+    (
+        METHOD.AFFINEQUANT,
+        "gsq",
+        lambda value: value not in (None, False),
+        "AffineQuant does not run GSQ; remove `gsq`.",
+    ),
+    (
+        METHOD.FLATQUANT,
+        "static_groups",
+        lambda value: value is True,
+        "FlatQuant fits one group grid per row; leave `static_groups=False` (the default).",
+    ),
+    (
+        METHOD.FLATQUANT,
+        "act_group_aware",
+        lambda value: value is True,
+        "FlatQuant has no activation-group-aware calibration; leave `act_group_aware=False` (the default).",
+    ),
+    (
+        METHOD.FLATQUANT,
+        "damp_auto_increment",
+        _damp_auto_increment_requested,
+        "FlatQuant uses no Hessian damping grid; leave `damp_auto_increment=0`.",
+    ),
+    (
+        METHOD.FLATQUANT,
+        "gptaq",
+        lambda value: value is not None,
+        "FlatQuant does not run GPTAQ; remove `gptaq` or use a GPTQ config.",
+    ),
+    (
+        METHOD.FLATQUANT,
+        "foem",
+        lambda value: value is not None,
+        "FlatQuant does not run FOEM; remove `foem` or use a GPTQ config.",
+    ),
+    (
+        METHOD.FLATQUANT,
+        "g2ptq",
+        lambda value: value is not None,
+        "FlatQuant does not run G2PTQ; remove `g2ptq` or use a GPTQ config.",
+    ),
+    (
+        METHOD.FLATQUANT,
+        "jointq",
+        lambda value: value is not None,
+        "FlatQuant does not run JointQ; remove `jointq` or use a GPTQ config.",
+    ),
+    (
+        METHOD.FLATQUANT,
+        "moequant",
+        lambda value: value is not None,
+        "FlatQuant does not run MoEQuant; remove `moequant` or use a GPTQ config.",
+    ),
+    (
+        METHOD.FLATQUANT,
+        "gsq",
+        lambda value: value not in (None, False),
+        "FlatQuant does not run GSQ; remove `gsq`.",
+    ),
+    (
+        METHOD.DUQUANT,
+        "static_groups",
+        lambda value: value is True,
+        "DuQuant fits one affine grid per row; leave `static_groups=False` (the default).",
+    ),
+    (
+        METHOD.DUQUANT,
+        "act_group_aware",
+        lambda value: value is True,
+        "DuQuant has no activation-group-aware calibration; leave `act_group_aware=False` (the default).",
+    ),
+    (
+        METHOD.DUQUANT,
+        "damp_auto_increment",
+        _damp_auto_increment_requested,
+        "DuQuant uses no Hessian damping grid; leave `damp_auto_increment=0`.",
+    ),
+    (
+        METHOD.DUQUANT,
+        "gptaq",
+        lambda value: value is not None,
+        "DuQuant does not run GPTAQ; remove `gptaq` or use a GPTQ config.",
+    ),
+    (
+        METHOD.DUQUANT,
+        "foem",
+        lambda value: value is not None,
+        "DuQuant does not run FOEM; remove `foem` or use a GPTQ config.",
+    ),
+    (
+        METHOD.DUQUANT,
+        "g2ptq",
+        lambda value: value is not None,
+        "DuQuant does not run G2PTQ; remove `g2ptq` or use a GPTQ config.",
+    ),
+    (
+        METHOD.DUQUANT,
+        "jointq",
+        lambda value: value is not None,
+        "DuQuant does not run JointQ; remove `jointq` or use a GPTQ config.",
+    ),
+    (
+        METHOD.DUQUANT,
+        "moequant",
+        lambda value: value is not None,
+        "DuQuant does not run MoEQuant; remove `moequant` or use a GPTQ config.",
+    ),
+    (
+        METHOD.DUQUANT,
+        "gsq",
+        lambda value: value not in (None, False),
+        "DuQuant does not run GSQ; remove `gsq`.",
+    ),
+    (
+        METHOD.DUQUANT,
+        "mock_quantization",
+        lambda value: value is True,
+        "DuQuant does not support mock quantization; remove `mock_quantization`.",
+    ),
+    (
         METHOD.KRONQ,
         "static_groups",
         lambda value: value is True,
@@ -8769,6 +9251,30 @@ _UNAPPLIED_OPTION_RULES = (
         "GPTVQ does not run GSQ; remove `gsq`.",
     ),
     (
+        METHOD.AAAC,
+        "desc_act",
+        lambda value: value is True,
+        "AAAC uses fixed input-column groups; leave `desc_act=False` (the default).",
+    ),
+    (
+        METHOD.AAAC,
+        "sym",
+        lambda value: value is True,
+        "AAAC stores asymmetric positive group scales; leave `sym=False` (the default).",
+    ),
+    (
+        METHOD.AAAC,
+        "activation",
+        lambda value: value is not None,
+        "AAAC is weight-only; remove `activation`.",
+    ),
+    (
+        METHOD.AAAC,
+        "fallback",
+        lambda value: value is not None and value is not False,
+        "AAAC leaves unobserved projections dense; remove `fallback`.",
+    ),
+    (
         METHOD.QESC,
         "gptaq",
         lambda value: value is not None,
@@ -8878,9 +9384,9 @@ _UNAPPLIED_OPTION_RULES = (
     ),
     (
         METHOD.OMNIQUANT,
-        "offload_to_disk",
-        lambda value: value is True,
-        "OmniQuant requires resident decoder blocks; leave `offload_to_disk=False`.",
+        "offload",
+        lambda value: isinstance(value, OffloadConfig) and value.enabled,
+        "OmniQuant requires resident decoder blocks; leave `offload.enabled=False`.",
     ),
     (
         METHOD.OMNIQUANT,
@@ -8998,6 +9504,18 @@ _UNAPPLIED_OPTION_RULES = (
     ),
 )
 
+_UNAPPLIED_OPTION_RULES = _UNAPPLIED_OPTION_RULES + tuple(
+    (
+        method,
+        "osaq",
+        lambda value: value not in (None, False),
+        "OSAQ preprocessing is applied only by GPTQ and AWQ; "
+        "remove `osaq` or use a GPTQ/AWQ config.",
+    )
+    for method in METHOD
+    if method not in (METHOD.GPTQ, METHOD.AWQ)
+)
+
 
 def _unapplied_options(method: METHOD, get: Callable[[str], Any]) -> List[Tuple[str, str]]:
     """Return ``(key, remedy)`` for every option ``get`` reports that ``method`` ignores."""
@@ -9058,6 +9576,9 @@ def _validate_dynamic_applied_options(owner, layer_name: str, layer_dict: Mappin
     owner_name = owner.__class__.__name__
     label = f"dynamic['{layer_name}']"
 
+    if layer_dict.get("iterative") not in (None, False):
+        if method is not METHOD.GPTQ or _is_weight_only_lifecycle(owner):
+            raise ValueError(f"{owner_name}: `{label}.iterative` requires GPTQ with calibration.")
     if layer_dict.get("jointq") not in (None, False):
         if method is not METHOD.GPTQ or _is_weight_only_lifecycle(owner):
             raise ValueError(f"{owner_name}: `{label}.jointq` requires method `gptq` with calibration.")
@@ -9070,6 +9591,9 @@ def _validate_dynamic_applied_options(owner, layer_name: str, layer_dict: Mappin
     if layer_dict.get("astro") not in (None, False):
         if method is not METHOD.GPTQ or _is_weight_only_lifecycle(owner):
             raise ValueError(f"{owner_name}: `{label}.astro` requires method `gptq` with calibration.")
+    if layer_dict.get("osaq") not in (None, False):
+        if method not in (METHOD.GPTQ, METHOD.AWQ) or _is_weight_only_lifecycle(owner):
+            raise ValueError(f"{owner_name}: `{label}.osaq` requires method `gptq` or `awq`.")
     if layer_dict.get("qronos") not in (None, False):
         if method is not METHOD.GPTQ or _is_weight_only_lifecycle(owner):
             raise ValueError(f"{owner_name}: `{label}.qronos` requires method `gptq` with calibration.")
@@ -9600,7 +10124,7 @@ class BaseQuantizeConfig(metaclass=QuantizeConfigMeta):
     meta: Optional[Dict] = field(default=None)
 
     # normalized to DEVICE after passing to load()
-    device: Optional[Union[str, torch.device]] = field(default=None)
+    placement: PlacementConfig = field(default_factory=PlacementConfig)
 
     telemetry: Union[TelemetryConfig, Dict[str, Any]] = field(default_factory=TelemetryConfig)
 
@@ -9621,27 +10145,10 @@ class BaseQuantizeConfig(metaclass=QuantizeConfigMeta):
     # `original` = legacy CPU pack, `gpu` forces CUDA/ROCm pack, `cpu` forces block CPU pack).
     pack_impl: str = field(default="auto")
 
-    # Enable torch.compile for the Torch kernels' dequantize/matmul paths. This is
-    # a runtime-only choice: it is not stored in the checkpoint because a kernel
-    # compiled by another host may be unusable on the loading host (for example a
-    # dead inductor compile-worker pool). Set it to False, or export
-    # `TORCHDYNAMO_DISABLE=1`, to stay on eager execution.
-    compile: bool = field(
-        default=True,
-        metadata={"help": "Allow torch.compile for Torch kernels during inference"},
-    )
-
     adapter: Optional[Union[Dict[str, Any], Lora]] = field(default=None)
 
     # controls cpu memory saving by offloading layers/modules to disk in the slow quantization process
-    offload_to_disk: bool = field(
-        default=True,
-        metadata={"help": "Offload completed module memory to disk during quantization loop"},
-    )
-    offload_to_disk_path: str = field(
-        default=None,
-        metadata={"help": "Offload disk path. Only applicable if Offload to disk is enabled"},
-    )
+    offload: OffloadConfig = field(default_factory=OffloadConfig)
     _offload_temp_dir: Optional[_SharedTemporaryDirectory] = field(default=None, init=False, repr=False, compare=False)
 
     # Keep the per-processor log file that a quantization run writes to `logs/`.
@@ -9657,46 +10164,12 @@ class BaseQuantizeConfig(metaclass=QuantizeConfigMeta):
     # if calibration is insufficient, fallback to a simple quantization strategy
     fallback: Optional[Fallback] = field(default_factory=Fallback)
 
-    # Callback function to filter devices for compute-intensive stages (quantization and forwarding)
-    compute_device_filter: Optional[callable] = field(
-        default=None,
-        metadata={"help": "Callback function to filter devices for compute-intensive stages. Function signature: fn(devices: List) -> List. "
-                  "Example to exclude device 0: compute_device_filter=lambda devices: [d for d in devices if d.index != 0]"}
-    )
-
     # Device for storing calibration data during input capture
-    calibration_data_device: Optional[Union[str, torch.device]] = field(
-        default=None,
-        metadata={"help": "Device for storing calibration data. 'balanced' = round-robin across GPUs, or specify device like 'cuda:1'."}
-    )
-
     auto_forward_data_parallel: bool = field(
         default=True,
         metadata={"help": "When multi-gpu is detected, we may data clone modules to each gpu for data parallelism "
         "to speed up quantization forwarding. This causes extra time spent (especially for MoE layers) and vram pressure, "
         "leading in some cases to slower forwarding or vram OOM"}
-    )
-
-    # Peer-to-peer policy for multi-GPU quantization and inference. Replaces the
-    # former GPTQMODEL_P2P* environment variables: `mode` ("auto"/"on"/"off"),
-    # `probe`, `probe_mib`, `min_gbps`, `min_ratio`, `use_torch_replicate`.
-    # `None` uses the P2PConfig defaults.
-    p2p: Optional[Union[P2PConfig, Dict[str, Any]]] = field(
-        default=None,
-        metadata={"help": "Peer-to-peer policy for multi-GPU quantization/inference. "
-                  "Pass P2PConfig(mode='auto'|'on'|'off', probe=..., min_gbps=..., min_ratio=..., "
-                  "use_torch_replicate=...) or an equivalent dict. None uses the defaults."},
-    )
-
-    # Kernel, numerical-path and thread-count selection. This is a runtime-only
-    # choice: it is not serialized into the checkpoint, because the kernels and
-    # the host that will load the checkpoint are not the ones that quantized it.
-    # ``None`` uses the KernelConfig defaults. Replaces the former
-    # GPTQMODEL_* / GPTQ_TORCH_* behaviour switches.
-    kernel: Optional[Union[KernelConfig, Dict[str, Any]]] = field(
-        default=None,
-        metadata={"help": "Kernel, numerical-path and thread-count selection. "
-                  "Pass KernelConfig(...) or an equivalent dict. None uses the defaults."},
     )
 
     runtime: Optional[RuntimeConfig] = field(
@@ -9750,22 +10223,6 @@ class BaseQuantizeConfig(metaclass=QuantizeConfigMeta):
                   "Example to forward to all experts: "
                   "moe=MoEConfig(routing=ExpertsRoutingOverride(num_experts_per_tok='all'))"}
     )
-
-    @property
-    def quant_method(self) -> METHOD:
-        return self.method
-
-    @quant_method.setter
-    def quant_method(self, value: Union[str, METHOD]) -> None:
-        self.method = value
-
-    @property
-    def checkpoint_format(self):
-        return self.format
-
-    @checkpoint_format.setter
-    def checkpoint_format(self, value) -> None:
-        self.format = value
 
     @property
     def model_rotation(self) -> Optional[str]:
@@ -9896,10 +10353,10 @@ class BaseQuantizeConfig(metaclass=QuantizeConfigMeta):
         return self._DEFAULT_DESC_ACT
 
     def _ensure_offload_temp_dir(self) -> None:
-        if self.offload_to_disk and not self.offload_to_disk_path:
+        if self.offload.enabled and not self.offload.path:
             self._offload_temp_dir = _create_temp_offload_dir()
-            self.offload_to_disk_path = self._offload_temp_dir.name
-            log.info(f"QuantizeConfig: offload_to_disk_path auto set to temporary dir `{self.offload_to_disk_path}`")
+            self.offload.path = self._offload_temp_dir.name
+            log.info(f"QuantizeConfig: offload.path auto set to temporary dir `{self.offload.path}`")
 
     def _normalize_serialization_fields(self) -> None:
         """Normalize fields that ``to_dict`` serializes with enum/dataclass assumptions.
@@ -9974,7 +10431,7 @@ class BaseQuantizeConfig(metaclass=QuantizeConfigMeta):
             )
 
         # TODO FIXME awq compat which didn't have checkpoint_format before merging to gptqmodel
-        if self.quant_method == METHOD.AWQ and self.format not in AWQ_EXPORT_FORMATS:
+        if self.method == METHOD.AWQ and self.format not in AWQ_EXPORT_FORMATS:
             log.info(f"QuantizeConfig: Auto fix `format` to `{FORMAT.GEMM}`")
             self.format = FORMAT.GEMM
             format_family = self._resolve_checkpoint_format()
@@ -10014,7 +10471,7 @@ class BaseQuantizeConfig(metaclass=QuantizeConfigMeta):
                         key: value
                         for key, value in layer_dict.items()
                         if value is not None
-                        or QUANT_CONFIG_ARG_SYNONYMS.get(key, key) in ("gsq", "jointq", "magr", "astro", "qronos", "drq")
+                        or QUANT_CONFIG_ARG_SYNONYMS.get(key, key) in ("gsq", "iterative", "jointq", "magr", "astro", "qronos", "drq", "osaq")
                     }
                     if isinstance(layer_dict, dict)
                     else layer_dict
@@ -10115,9 +10572,9 @@ class BaseQuantizeConfig(metaclass=QuantizeConfigMeta):
 
         # Rotation fuses orthogonal transforms into the weights and requires
         # materialized tensors; meta-device/shell loading cannot be used.
-        if self.model_rotation and self.offload_to_disk:
-            log.warn(f"{self.__class__.__name__}: `rotation` is incompatible with `offload_to_disk`; disabling disk offload.")
-            self.offload_to_disk = False
+        if self.model_rotation and self.offload.enabled:
+            log.warn(f"{self.__class__.__name__}: `rotation` is incompatible with `offload.enabled`; disabling disk offload.")
+            self.offload.enabled = False
 
         self._ensure_offload_temp_dir()
 
@@ -10133,23 +10590,11 @@ class BaseQuantizeConfig(metaclass=QuantizeConfigMeta):
         )
         self.gc_mode = _normalize_gc_mode(self.gc_mode)
         self.moe = _normalize_moe_config(self.moe)
-        self.p2p = _normalize_p2p_config(self.p2p)
-        self.kernel = _normalize_kernel_config(self.kernel)
+        if not isinstance(self.placement, PlacementConfig):
+            raise TypeError("QuantizeConfig.placement must be a PlacementConfig")
+        if self.placement.plan is not None:
+            raise ValueError("Quantization placement accepts a device pool, not a module plan")
         self._normalize_runtime_config()
-
-        # Normalize calibration_data_device to canonical form if it's a specific device (not "balanced")
-        if self.calibration_data_device is not None:
-            if isinstance(self.calibration_data_device, str):
-                if self.calibration_data_device.lower() == "balanced":
-                    self.calibration_data_device = "balanced"
-                else:
-                    # Import here to avoid circular import
-                    from ..utils.looper_helpers import _canonical_device
-                    self.calibration_data_device = _canonical_device(torch.device(self.calibration_data_device))
-            elif isinstance(self.calibration_data_device, torch.device):
-                # Also normalize when passed as torch.device object
-                from ..utils.looper_helpers import _canonical_device
-                self.calibration_data_device = _canonical_device(self.calibration_data_device)
 
     def extension_set(self, key: str, value: Any):
         if self.adapter is None:
@@ -10398,6 +10843,18 @@ class BaseQuantizeConfig(metaclass=QuantizeConfigMeta):
         external_exclusions: List[str] = []
         external_inclusions: Optional[List[str]] = None
 
+        # Only checkpoint input accepts the flat storage keys. A top-level
+        # value overrides its metadata counterpart without changing the input.
+        offload_keys = ("offload_to_disk", "offload_to_disk_path")
+        if any(name in quantize_cfg for name in offload_keys):
+            wire = dict(quantize_cfg)
+            meta = dict(wire.get(META_FIELD) or {})
+            for name in offload_keys:
+                if name in wire:
+                    meta[name] = wire.pop(name)
+            wire[META_FIELD] = meta
+            quantize_cfg = wire
+
         for key, val in quantize_cfg.items():
             key = key.lower()
 
@@ -10498,7 +10955,7 @@ class BaseQuantizeConfig(metaclass=QuantizeConfigMeta):
                     normalized[key] = val
                 else:
                     normalized[key] = _normalize_format(val)
-            elif key in field_names or key == "codebook_format":
+            elif key in field_names or key in {"codebook_format", "p2p"}:
                 normalized[key] = val
             elif key in _SERIALIZED_LOADER_MARKERS:
                 # `gptqmodel.load_with` is a checkpoint marker, not an option.
@@ -10535,6 +10992,19 @@ class BaseQuantizeConfig(metaclass=QuantizeConfigMeta):
 
         meta_payload = normalized.get(META_FIELD)
         normalized = _lift_serialized_meta_fields(normalized)
+        dynamic = normalized.get("dynamic")
+        if isinstance(dynamic, Mapping):
+            rules = {}
+            for pattern, rule in dynamic.items():
+                if isinstance(rule, Mapping):
+                    rule = dict(rule)
+                    for alias in ("fmt", "bnb_quant_type", "bnb_block_size", "bnb_compress_statistics"):
+                        if alias in rule:
+                            rule.setdefault(QUANT_CONFIG_ARG_SYNONYMS[alias], rule.pop(alias))
+                rules[pattern] = rule
+            normalized["dynamic"] = rules
+        if "p2p" in normalized:
+            normalized["placement"] = PlacementConfig(p2p=_normalize_p2p_config(normalized.pop("p2p")))
 
         # GPTQModel 5.4.x wrote `meta.gptaq` as a boolean and kept the
         # coefficient/device in sibling keys that have no config field of their
@@ -10560,6 +11030,8 @@ class BaseQuantizeConfig(metaclass=QuantizeConfigMeta):
             normalized["magr"] = _normalize_magr(normalized["magr"])
         if isinstance(normalized.get("astro"), bool):
             normalized["astro"] = _normalize_astro(normalized["astro"])
+        if isinstance(normalized.get("osaq"), bool):
+            normalized["osaq"] = _normalize_osaq(normalized["osaq"])
         if isinstance(normalized.get("qronos"), bool):
             normalized["qronos"] = _normalize_qronos(normalized["qronos"])
         if isinstance(normalized.get("drq"), bool):
@@ -10706,9 +11178,9 @@ class BaseQuantizeConfig(metaclass=QuantizeConfigMeta):
                 "smooth": smooth,
             }
 
-        meta_payload["offload_to_disk"] = self.offload_to_disk
+        meta_payload["offload_to_disk"] = self.offload.enabled
         meta_payload["telemetry"] = asdict(self.telemetry)
-        meta_payload["p2p"] = self.p2p.to_dict() if self.p2p is not None else None
+        meta_payload["p2p"] = self.placement.p2p.to_dict() if self.placement.p2p is not None else None
         # ``offload_to_disk_path`` is a local scratch directory chosen for this
         # process (often an auto-created ``/tmp/gptqmodel_*``). Publishing it in
         # a checkpoint makes the artifact machine-specific and leaks the
@@ -10824,16 +11296,13 @@ class BaseQuantizeConfig(metaclass=QuantizeConfigMeta):
         return not self.uses_weight_only_lifecycle()
 
     def quant_linear_init_kwargs(self) -> Dict[str, Any]:
-        return {"compile": self.compile, "kernel": resolve_kernel_config(self)}
+        kernel = resolve_kernel_config(self, use_process_default=False)
+        return {"compile": kernel.torch_compile, "kernel": kernel}
 
     def _normalize_runtime_config(self) -> None:
         if self.runtime is not None:
             if not isinstance(self.runtime, RuntimeConfig):
                 raise TypeError("runtime must be a RuntimeConfig or None")
-            if self.kernel is not None:
-                from ..utils.backend_config import resolve_backend_config
-
-                resolve_backend_config(None, self.kernel, self.runtime)
 
 
 @dataclass
@@ -10946,8 +11415,10 @@ class GPTQConfig(PreProcessorConfig):
     rescomp: Optional[ResCompConfig] = field(default=None)
     g2ptq: Optional[G2PTQConfig] = field(default=None)
     jointq: Optional[JointQConfig] = field(default=None)
+    iterative: Optional[IterativeGPTQConfig] = field(default=None, kw_only=True)
     magr: Optional[MagRConfig] = field(default=None)
     astro: Optional[AstroConfig] = field(default=None)
+    osaq: Optional[OSAQConfig] = field(default=None)
     qronos: Optional[QronosConfig] = field(default=None)
     drq: Optional[DRQConfig] = field(default=None)
     moequant: Optional[MoEQuantConfig] = field(default=None)
@@ -10967,6 +11438,12 @@ class GPTQConfig(PreProcessorConfig):
     def __post_init__(self):
         desc_act_user_value = self.desc_act
         act_group_aware_user_value = self.act_group_aware
+        if not hasattr(self, "_act_group_aware_explicit"):
+            # Distinguish an explicitly requested `act_group_aware=True` from
+            # the GPTQ default.  OSAQ fixes the input-column order, so its
+            # default must disable activation-group reordering; an explicit
+            # request is still rejected below.
+            self._act_group_aware_explicit = act_group_aware_user_value is not None
         super().__post_init__()
 
         if self.damp_percent is None:
@@ -11008,8 +11485,10 @@ class GPTQConfig(PreProcessorConfig):
         self.rescomp = _normalize_rescomp(self.rescomp)
         self.g2ptq = _normalize_g2ptq(self.g2ptq)
         self.jointq = _normalize_jointq(self.jointq)
+        self.iterative = _normalize_iterative_gptq(self.iterative)
         self.magr = _normalize_magr(self.magr)
         self.astro = _normalize_astro(self.astro)
+        self.osaq = _normalize_osaq(self.osaq)
         self.qronos = _normalize_qronos(self.qronos)
         self.drq = _normalize_drq(self.drq)
         self.moequant = _normalize_moequant(self.moequant)
@@ -11023,6 +11502,7 @@ class GPTQConfig(PreProcessorConfig):
         self.validate_jointq()
         self.validate_magr()
         self.validate_astro()
+        self.validate_osaq()
         self.validate_qronos()
         self.validate_drq()
         self._validate_moequant()
@@ -11033,6 +11513,7 @@ class GPTQConfig(PreProcessorConfig):
         if act_group_aware_user_value is None:
             self.act_group_aware = (
                 self.method == METHOD.GPTQ
+                and self.osaq is None
                 and not (
                     self.magr is not None
                     and self.magr.solver == "rtn"
@@ -11048,6 +11529,61 @@ class GPTQConfig(PreProcessorConfig):
         self._resolve_activation_ordering(desc_act_user_value, act_group_aware_user_value)
         if self.act_group_aware and self.desc_act:
             raise ValueError("QuantizeConfig:: `act_group_aware` == `True` requires `desc_act` == `False`.")
+
+        self.validate_iterative_gptq()
+
+    def iterative_gptq_export_modes(self):
+        """Account for module overrides before choosing a checkpoint-wide kernel."""
+        rules = [rule for key, rule in (self.dynamic or {}).items()
+                 if not key.startswith("-") and isinstance(rule, Mapping)]
+        modes = {self.iterative.mode} if self.iterative is not None else set()
+        for rule in rules:
+            option = _normalize_iterative_gptq(rule.get("iterative"))
+            if option is not None:
+                modes.add(option.mode)
+        if modes and any("sym" in rule for rule in rules):
+            raise ValueError("iterative does not support dynamic sym overrides.")
+        return modes
+
+    def iterative_gptq_storage_config(self):
+        """Select explicit zero-point kernels before packing, keeping the caller's grid intact."""
+        modes = self.iterative_gptq_export_modes()
+        if not modes:
+            return self
+        if not self.sym:
+            if "mirror" not in modes or not self.meta_get("iterative_gptq_symmetric_init"):
+                raise ValueError("iterative requires symmetric initialization (sym=True).")
+            return self
+        if "mirror" not in modes:
+            return self
+        storage = copy.copy(self)
+        storage.sym = False
+        storage.meta = {**self.meta, "iterative_gptq_symmetric_init": True}
+        return storage
+
+    def validate_iterative_gptq(self) -> None:
+        if self.iterative is None:
+            return
+        if self.method != METHOD.GPTQ or _is_weight_only_lifecycle(self):
+            raise ValueError("iterative requires GPTQ with calibration.")
+        if not self.sym and not self.meta_get("iterative_gptq_symmetric_init"):
+            raise ValueError("iterative requires symmetric initialization (sym=True).")
+        if self.osaq is not None:
+            raise ValueError("iterative requires group-aware order and cannot be combined with osaq.")
+        if self.bits not in (3, 4) or self.group_size != 128:
+            raise ValueError("iterative requires 3 or 4 bits and group_size=128.")
+        if self.desc_act or not self.act_group_aware or self.static_groups:
+            raise ValueError("iterative requires act_group_aware=True, desc_act=False and static_groups=False.")
+        if self.format not in (FORMAT.GPTQ, FORMAT.GPTQ_V2):
+            raise ValueError("iterative requires GPTQ or GPTQ v2 storage.")
+        if self.mock_quantization or (self.gsq and self.gsq.enabled) or (self.gsq_training and self.gsq_training.enabled):
+            raise ValueError("iterative cannot be combined with mock quantization or GSQ.")
+        for name in (
+            "jointq", "gptaq", "foem", "g2ptq", "rescomp", "qep", "lpcd", "magr", "astro", "qronos", "drq",
+            "moequant", "activation",
+        ):
+            if getattr(self, name) is not None:
+                raise ValueError(f"iterative cannot be combined with {name}.")
 
     def validate_propagation(self) -> None:
         for rule in (self.dynamic or {}).values():
@@ -11196,6 +11732,61 @@ class GPTQConfig(PreProcessorConfig):
             if self.act_group_aware:
                 raise ValueError("GPTQConfig: `magr.solver='rtn'` does not support `act_group_aware=True`.")
 
+    def validate_osaq(self) -> None:
+        """Reject configurations the OSAQ preprocessor cannot honor."""
+
+        if self.osaq is None:
+            return
+        if self.method != METHOD.GPTQ:
+            raise ValueError(
+                f"GPTQConfig: `osaq` requires method `gptq`; got `{self.method.value}`."
+            )
+        for name, value in (
+            ("gptaq", self.gptaq),
+            ("qep", self.qep),
+            ("lpcd", self.lpcd),
+            ("foem", self.foem),
+            ("g2ptq", self.g2ptq),
+            ("jointq", self.jointq),
+            ("magr", self.magr),
+            ("astro", self.astro),
+            ("qronos", self.qronos),
+            ("rescomp", self.rescomp),
+            ("drq", self.drq),
+            ("moequant", self.moequant),
+            ("feed", self.feed),
+        ):
+            if value is not None:
+                raise ValueError(f"GPTQConfig: `osaq` cannot be combined with `{name}`.")
+        if (self.gsq is not None and self.gsq.enabled) or (
+            self.gsq_training is not None and self.gsq_training.enabled
+        ):
+            raise ValueError("GPTQConfig: `osaq` cannot be combined with GSQ.")
+        if self.mock_quantization:
+            raise ValueError("GPTQConfig: `osaq` is incompatible with mock quantization.")
+        if self.activation is not None:
+            raise ValueError("GPTQConfig: `osaq` does not support the W4A activation stream.")
+        if self.desc_act:
+            raise ValueError(
+                "GPTQConfig: `osaq` requires natural input-column order; "
+                "`desc_act=True` is not supported."
+            )
+        if self.static_groups:
+            raise ValueError(
+                "GPTQConfig: `osaq` requires natural input-column order; "
+                "`static_groups=True` is not supported."
+            )
+        if self.act_group_aware:
+            if getattr(self, "_act_group_aware_explicit", True):
+                raise ValueError(
+                    "GPTQConfig: `osaq` requires natural input-column order; "
+                    "`act_group_aware=True` is not supported."
+                )
+            # A per-module `dynamic` rule enabled OSAQ after the run-level
+            # config had already resolved its default `act_group_aware=True`.
+            # Turn the inherited default off instead of rejecting the rule.
+            self.act_group_aware = False
+
     def validate_qronos(self) -> None:
         """Reject configurations the Qronos solver cannot honor.
 
@@ -11250,6 +11841,7 @@ class GPTQConfig(PreProcessorConfig):
             )
         for name, value in (
             ("magr", self.magr),
+            ("osaq", self.osaq),
             ("gptaq", self.gptaq),
             ("qep", self.qep),
             ("lpcd", self.lpcd),
@@ -11544,12 +12136,20 @@ class GPTQConfig(PreProcessorConfig):
                 "kl_last_block": self.g2ptq.kl_last_block,
                 "seed": self.g2ptq.seed,
             }
+        if self.iterative is not None:
+            meta_payload["iterative"] = asdict(self.iterative)
+        else:
+            meta_payload.pop("iterative", None)
         if self.jointq is not None:
             meta_payload["jointq"] = self.jointq.meta_payload()
         if self.magr is not None:
             meta_payload["magr"] = self.magr.meta_payload()
         if self.astro is not None:
             meta_payload["astro"] = self.astro.meta_payload()
+        if self.osaq is None:
+            meta_payload.pop(META_FIELD_OSAQ_ENABLED, None)
+        else:
+            meta_payload[META_FIELD_OSAQ_ENABLED] = self.osaq.meta_payload()
         if self.qronos is not None:
             meta_payload["qronos"] = self.qronos.meta_payload()
         if self.drq is not None:
@@ -11585,6 +12185,21 @@ class GPTQConfig(PreProcessorConfig):
         out["sym"] = self.sym
         out["gsq"] = asdict(self.gsq) if self.gsq is not None else None
         out["gsq_training"] = self.gsq_training.to_dict() if self.gsq_training is not None else None
+
+        if self.act_group_aware and not getattr(self, "_act_group_aware_explicit", True) and self.dynamic:
+            # The serialized run-level value is explicit on reload. Record
+            # natural order on the OSAQ rules that inherited the GPTQ default.
+            out["dynamic"] = {
+                pattern: {**rule, "act_group_aware": False}
+                if (
+                    not pattern.startswith("-:")
+                    and isinstance(rule, dict)
+                    and rule.get("osaq") not in (None, False)
+                    and "act_group_aware" not in rule
+                )
+                else rule
+                for pattern, rule in self.dynamic.items()
+            }
 
 
 @dataclass
@@ -11768,16 +12383,16 @@ class TWLAConfig(GPTQConfig):
             raise ValueError("TWLAConfig: `ila_amp_seq_len` must be positive.")
         if self.ila_amp and self.act_bits != 16:
             raise ValueError("TWLAConfig: `ila_amp=True` selects activation bits itself; leave `act_bits=16`.")
-        if self.ila_amp and self.offload_to_disk:
+        if self.ila_amp and self.offload.enabled:
             # ILA-AMP scores the packed model after every layer is finalized.
             # Disk offload replaces those layers with placement placeholders,
             # so the NLL search would either fail or silently measure the
             # wrong weights. The search is the optional path; keep it exact.
             log.info(
                 "TWLAConfig: `ila_amp=True` is incompatible with disk offload; "
-                "disabling `offload_to_disk`."
+                "disabling `offload.enabled`."
             )
-            self.offload_to_disk = False
+            self.offload.enabled = False
 
 
 def _admmq_default_mse(bits: Union[int, str, GGUFBits]) -> MSEConfig:
@@ -11982,6 +12597,7 @@ class QuantEaseConfig(GPTQConfig):
     format: FORMAT = field(default=FORMAT.GPTQ)
     rounds: int = field(default=25)
     relax_projection: bool = field(default=True)
+    fixed_point_stop: bool = field(default=False)
 
     _METHOD = METHOD.QUANTEASE
     _META_FIELDS = _QUANTEASE_SOLVER_FIELDS
@@ -12285,7 +12901,7 @@ class TesseraQConfig(GPTQConfig):
     group_size: int = field(default=128)
     desc_act: Optional[bool] = field(default=False)
     sym: bool = field(default=False)
-    offload_to_disk: bool = field(default=False)
+    offload: OffloadConfig = field(default_factory=lambda: OffloadConfig(enabled=False))
     fallback: Optional[Fallback] = field(default=None)
     damp_percent: Optional[float] = field(default=0.0)
     damp_auto_increment: Optional[float] = field(default=0.0)
@@ -12332,8 +12948,8 @@ class TesseraQConfig(GPTQConfig):
             raise ValueError(f"{owner}: preprocessors and smoothers are not supported.")
         if self.fallback is not None:
             raise ValueError(f"{owner}: `fallback` is not supported.")
-        if self.offload_to_disk:
-            raise ValueError(f"{owner}: `offload_to_disk=True` is not supported.")
+        if self.offload.enabled:
+            raise ValueError(f"{owner}: `offload.enabled=True` is not supported.")
         if self.lm_head:
             raise ValueError(f"{owner}: `lm_head` quantization is not supported.")
         if resolve_model_rotation(self) is not None:
@@ -12585,13 +13201,13 @@ class OstQuantConfig(GPTQConfig):
         # Disk offload keeps decoder layers on disk and stages them one at a
         # time. The transformation stage needs the whole model resident, so
         # follow the model-wide rotation precedent and disable it instead of
-        # rejecting the default (`offload_to_disk` defaults to True).
-        if self.offload_to_disk:
+        # rejecting the default (`offload.enabled` defaults to True).
+        if self.offload.enabled:
             log.warn(
-                "OstQuantConfig: `offload_to_disk` is incompatible with OSTQuant; "
+                "OstQuantConfig: `offload.enabled` is incompatible with OSTQuant; "
                 "disabling disk offload."
             )
-            self.offload_to_disk = False
+            self.offload.enabled = False
         super().__post_init__()
         self._validate_ost_options()
         if self.desc_act:
@@ -12644,7 +13260,7 @@ class OstQuantConfig(GPTQConfig):
                 f"{owner}: `smoother` is not supported; the OSTQuant stage owns the "
                 "weight transformation."
             )
-        if self.p2p is not None:
+        if self.placement.p2p is not None:
             raise ValueError(
                 f"{owner}: `p2p` is not supported; OSTQuant runs on a single device."
             )
@@ -12741,6 +13357,7 @@ class AWQConfig(PreProcessorConfig):
     gsq: Optional[GSQConfig] = field(default=None)
     gsq_training: Optional[GSQTrainingConfig] = field(default=None)
     drq: Optional[DRQConfig] = field(default=None)
+    osaq: Optional[OSAQConfig] = field(default=None)
     # HF Transformers and vLLM AutoAWQ only skip modules listed here. GPT-QModel
     # expresses the same exclusions as `-:` rules in `dynamic`, so the writer
     # mirrors them into this key for a checkpoint those loaders can consume.
@@ -12797,6 +13414,7 @@ class AWQConfig(PreProcessorConfig):
                 raise ValueError("AWQConfig: choose staged gsq_training or per-linear gsq")
         self.moequant = _normalize_moequant(self.moequant)
         self.drq = _normalize_drq(self.drq)
+        self.osaq = _normalize_osaq(self.osaq)
         if self.moequant is not None:
             if self.moequant.agq:
                 raise ValueError(
@@ -12808,9 +13426,11 @@ class AWQConfig(PreProcessorConfig):
             ):
                 raise ValueError("AWQConfig: `moequant` cannot be combined with GSQ.")
         self.validate_drq()
+        self.validate_osaq()
         for pattern, overrides in (self.dynamic or {}).items():
             if not pattern.startswith("-:") and isinstance(overrides, Mapping):
                 self.validate_drq(overrides)
+                self.validate_osaq(overrides)
         self._awq_declared_dynamic = self._derived_declared_exclusions()
         self._awq_post_init_done = True
 
@@ -12858,6 +13478,36 @@ class AWQConfig(PreProcessorConfig):
 
         if format_code is not FORMAT.GEMM and bits != 4:
             raise ValueError(f"AWQConfig: `drq` requires 4-bit weights with FORMAT.{format_code.name}.")
+
+    def validate_osaq(self, overrides: Optional[Mapping] = None) -> None:
+        """Reject unsupported OSAQ combinations on the effective AWQ config."""
+
+        overrides = overrides or {}
+
+        def effective(name):
+            return overrides.get(name, getattr(self, name, None))
+
+        if effective("osaq") in (None, False):
+            return
+        if self.method != METHOD.AWQ:
+            raise ValueError(
+                f"AWQConfig: `osaq` requires method `awq`; got `{self.method.value}`."
+            )
+        if effective("drq") not in (None, False):
+            raise ValueError("AWQConfig: `osaq` cannot be combined with `drq`.")
+        if (self.gsq is not None and self.gsq.enabled) or (
+            self.gsq_training is not None and self.gsq_training.enabled
+        ):
+            raise ValueError("AWQConfig: `osaq` cannot be combined with GSQ.")
+        if effective("moequant") not in (None, False):
+            raise ValueError("AWQConfig: `osaq` cannot be combined with `moequant`.")
+        for name in ("desc_act", "static_groups", "act_group_aware"):
+            if effective(name):
+                raise ValueError(f"AWQConfig: `osaq` does not support `{name}=True`.")
+        if effective("mock_quantization"):
+            raise ValueError("AWQConfig: `osaq` is incompatible with mock quantization.")
+        if effective("activation") is not None:
+            raise ValueError("AWQConfig: `osaq` cannot use the W4A activation stream.")
 
     def __setattr__(self, name, value):
         super().__setattr__(name, value)
@@ -13015,6 +13665,10 @@ class AWQConfig(PreProcessorConfig):
         )
         if self.drq is not None:
             meta_payload["drq"] = self.drq.meta_payload()
+        if self.osaq is None:
+            meta_payload.pop(META_FIELD_OSAQ_ENABLED, None)
+        else:
+            meta_payload[META_FIELD_OSAQ_ENABLED] = self.osaq.meta_payload()
 
 
 # Per-module `dynamic` keys Paro's grouped scopes (`compute_block`, `layer`)
@@ -13668,6 +14322,7 @@ class AQLMConfig(GPTQConfig):
     kmeans_iters: int = field(default=10)
     kmeans_seed: int = field(default=42)
     kmeans_sample_limit: int = field(default=4096)
+    layout_version: str = field(default=AQLM_CODE_LAYOUT_SIGNED)
 
     _METHOD = METHOD.AQLM
     _EXPORT_FORMATS = AQLM_EXPORT_FORMATS
@@ -13690,6 +14345,7 @@ class AQLMConfig(GPTQConfig):
         "kmeans_iters",
         "kmeans_seed",
         "kmeans_sample_limit",
+        "layout_version",
     )
 
     def _derive_bits(self) -> int:
@@ -13766,6 +14422,7 @@ class AQLMConfig(GPTQConfig):
             "nbits_per_codebook": int(self.nbits_per_codebook),
             "in_group_size": int(self.in_group_size),
             "out_group_size": int(self.out_group_size),
+            "layout_version": self.layout_version,
         }
 
     def _update_output_payload(self, out: Dict[str, Any]) -> None:
@@ -13773,20 +14430,25 @@ class AQLMConfig(GPTQConfig):
 
     def calculate_bits_per_weight(self):
         nominal = self._derive_bits()
-        container_bits = 8 * ((self.nbits_per_codebook + 7) // 8)
-        index_rate = self.num_codebooks * container_bits / self.in_group_size
+        if self.layout_version == AQLM_CODE_LAYOUT_PAIRED12:
+            index_bits = self.num_codebooks * self.nbits_per_codebook
+        else:
+            container_bits = 8 * ((self.nbits_per_codebook + 7) // 8)
+            index_bits = self.num_codebooks * container_bits
+        index_rate = index_bits / self.in_group_size
         log.info(
             f"AQLM nominal rate: {nominal} bpw "
             f"({self.num_codebooks} x {self.nbits_per_codebook} / {self.in_group_size}); "
-            f"stored code-index width: {index_rate:g} bpw before shared codebooks and row scales"
+            f"stored code-index width ({self.layout_version}): {index_rate:g} bpw "
+            "before shared codebooks and row scales"
         )
 
     def __post_init__(self):
         self.num_codebooks = _validate_smooth_int(
             "AQLMConfig", "num_codebooks", self.num_codebooks
         )
-        self.nbits_per_codebook = _validate_smooth_int(
-            "AQLMConfig", "nbits_per_codebook", self.nbits_per_codebook
+        self.nbits_per_codebook = operator.index(
+            _validate_smooth_int("AQLMConfig", "nbits_per_codebook", self.nbits_per_codebook)
         )
         self.in_group_size = _validate_smooth_int(
             "AQLMConfig", "in_group_size", self.in_group_size
@@ -13829,6 +14491,11 @@ class AQLMConfig(GPTQConfig):
                 f"{sorted(AQLM_CODEBOOK_RECIPES)}; got "
                 f"({self.num_codebooks}, {self.nbits_per_codebook})."
             )
+        self.layout_version = validate_code_layout(
+            self.layout_version,
+            bits=self.nbits_per_codebook,
+            num_codebooks=self.num_codebooks,
+        )
         if self.in_group_size not in AQLM_GROUP_SIZES:
             raise ValueError(
                 f"AQLMConfig: `in_group_size` must be one of {AQLM_GROUP_SIZES}, "
@@ -13875,7 +14542,6 @@ class AQLMConfig(GPTQConfig):
         self.group_size = self.in_group_size
         if self.damp_percent is None:
             self.damp_percent = 0.0
-        self.damp_auto_increment = 0.0
         super().__post_init__()
 
 
@@ -14185,6 +14851,103 @@ KRONQ_ROTATIONS: Tuple[str, ...] = ("hadamard", "none")
 SQUEEZELLM_OUTLIER_MODES: Tuple[str, ...] = ("percent", "iqr")
 
 
+
+MIXLLM_VALID_LOW_BITS: Tuple[int, ...] = (MIXLLM_LOW_BITS,)
+MIXLLM_VALID_HIGH_BITS: Tuple[int, ...] = (MIXLLM_HIGH_BITS,)
+MIXLLM_VALID_GROUP_SIZES: Tuple[int, ...] = (128,)
+
+
+@dataclass
+class MixLLMConfig(GPTQConfig):
+    """Configuration for MixLLM global output-channel mixed precision.
+
+    The checkpoint layout ``mixllm-v1`` stores 4-bit asymmetric group codes for
+    low-salience output rows and 8-bit symmetric group codes for globally
+    selected high-salience rows.
+    """
+
+    method: METHOD = field(default=METHOD.MIXLLM)
+    format: FORMAT = field(default=FORMAT.MIXLLM)
+    bits: int = field(default=MIXLLM_LOW_BITS, metadata={"choices": list(MIXLLM_VALID_LOW_BITS)})
+    high_bits: int = field(default=MIXLLM_HIGH_BITS, metadata={"choices": list(MIXLLM_VALID_HIGH_BITS)})
+    high_percent: float = field(default=10.0)
+    group_size: int = field(default=128, metadata={"choices": list(MIXLLM_VALID_GROUP_SIZES)})
+    desc_act: Optional[bool] = field(default=False)
+    sym: bool = field(default=False)
+    use_clip: bool = field(default=True)
+    layout_version: str = field(default=MIXLLM_LAYOUT_VERSION)
+
+    _METHOD = METHOD.MIXLLM
+    _EXPORT_FORMATS = MIXLLM_EXPORT_FORMATS
+    _FACTORY_FORMATS = MIXLLM_EXPORT_FORMATS
+    _DEFAULT_DESC_ACT = False
+    _OUTPUT_FIELDS = ("high_bits", "high_percent", "use_clip", "layout_version")
+
+    def __post_init__(self):
+        if self.desc_act is not None and not isinstance(self.desc_act, bool):
+            raise TypeError(f"{self.__class__.__name__}: `desc_act` must be a bool or None.")
+        if not isinstance(self.sym, bool):
+            raise TypeError(f"{self.__class__.__name__}: `sym` must be a bool.")
+        if isinstance(self.bits, bool) or not isinstance(self.bits, int) or self.bits not in MIXLLM_VALID_LOW_BITS:
+            raise ValueError(f"MixLLMConfig: `bits` must be {MIXLLM_VALID_LOW_BITS}, got {self.bits!r}.")
+        if isinstance(self.high_bits, bool) or not isinstance(self.high_bits, int) or self.high_bits not in MIXLLM_VALID_HIGH_BITS:
+            raise ValueError(f"MixLLMConfig: `high_bits` must be {MIXLLM_VALID_HIGH_BITS}, got {self.high_bits!r}.")
+        if bool(self.desc_act):
+            raise ValueError("MixLLMConfig: `desc_act` is not supported; use desc_act=False.")
+        if bool(self.sym):
+            raise ValueError("MixLLMConfig: low-bit rows use asymmetric grids; `sym` must be False.")
+        if isinstance(self.group_size, bool) or self.group_size not in MIXLLM_VALID_GROUP_SIZES:
+            raise ValueError(
+                f"MixLLMConfig: `group_size` must be one of {MIXLLM_VALID_GROUP_SIZES}, got {self.group_size!r}."
+            )
+        if (
+            isinstance(self.high_percent, bool)
+            or not isinstance(self.high_percent, (int, float))
+            or not math.isfinite(float(self.high_percent))
+            or not 0.0 <= float(self.high_percent) <= 100.0
+        ):
+            raise ValueError("MixLLMConfig: `high_percent` must be in [0, 100].")
+        self.high_percent = float(self.high_percent)
+        if not isinstance(self.use_clip, bool):
+            raise TypeError("MixLLMConfig: `use_clip` must be a bool.")
+        if self.layout_version != MIXLLM_LAYOUT_VERSION:
+            raise ValueError(
+                f"MixLLMConfig: `layout_version` must be {MIXLLM_LAYOUT_VERSION!r}, got {self.layout_version!r}."
+            )
+        incompatible = {
+            "gptaq": self.gptaq, "qep": self.qep, "lpcd": self.lpcd, "foem": self.foem,
+            "rescomp": self.rescomp, "g2ptq": self.g2ptq, "jointq": self.jointq,
+            "magr": self.magr, "qronos": self.qronos, "drq": self.drq,
+            "moequant": self.moequant, "gsq": self.gsq, "gsq_training": self.gsq_training,
+            "activation": self.activation, "preprocessors": self.preprocessors, "adapter": self.adapter,
+        }
+        requested = [name for name, value in incompatible.items()
+                     if value not in (None, False, []) and not (name in ("gsq", "gsq_training") and not getattr(value, "enabled", False))]
+        if requested:
+            raise ValueError("MixLLMConfig: unsupported option(s) for MixLLM: " + ", ".join(f"`{name}`" for name in requested) + ".")
+        if self.mock_quantization:
+            raise ValueError("MixLLMConfig: `mock_quantization` is not supported.")
+        if bool(self.static_groups) or bool(self.act_group_aware):
+            raise ValueError("MixLLMConfig: `static_groups` and `act_group_aware` are not supported.")
+        super().__post_init__()
+
+    def supported_bit_widths(self) -> Tuple[int, ...]:
+        return MIXLLM_VALID_LOW_BITS
+
+    def _normalize_bits_field(self, bits_value, checkpoint_format: FORMAT, *, field: str = "bits"):
+        del checkpoint_format
+        if isinstance(bits_value, bool) or not isinstance(bits_value, int) or bits_value not in MIXLLM_VALID_LOW_BITS:
+            raise ValueError(f"MixLLMConfig: `{field}` must be {MIXLLM_VALID_LOW_BITS}, got {bits_value!r}.")
+        return bits_value
+
+    def quant_linear_init_kwargs(self) -> Dict[str, Any]:
+        return {
+            "kernel": resolve_kernel_config(self),
+            "layout_version": self.layout_version,
+            "high_bits": self.high_bits,
+            "high_percent": self.high_percent,
+        }
+
 @dataclass
 class SqueezeLLMConfig(PreProcessorConfig):
     """Configuration for SqueezeLLM non-uniform weight quantization.
@@ -14211,6 +14974,13 @@ class SqueezeLLMConfig(PreProcessorConfig):
     outlier_iqr_range: float = field(default=1.5)
     max_iters: int = field(default=50)
     layout_version: str = field(default=SQUEEZELLM_LAYOUT_VERSION)
+    fisher_accumulator_bytes: Optional[Union[int, str]] = field(
+        default=None,
+        metadata={
+            "help": "Resident FP32 Fisher accumulator budget in bytes "
+                    "(int or '256M'/'1G'); None uses at least 1 GiB and fits the largest projection"
+        },
+    )
 
     _METHOD = METHOD.SQUEEZELLM
     _EXPORT_FORMATS = SQUEEZELLM_EXPORT_FORMATS
@@ -14282,6 +15052,15 @@ class SqueezeLLMConfig(PreProcessorConfig):
                 f"{owner}: `layout_version` must be {SQUEEZELLM_LAYOUT_VERSION!r}, "
                 f"got {self.layout_version!r}."
             )
+        self.fisher_accumulator_bytes = _normalize_budget_bytes(
+            self.fisher_accumulator_bytes,
+            "fisher_accumulator_bytes",
+            owner=owner,
+        )
+        if self.fisher_accumulator_bytes is not None and self.fisher_accumulator_bytes <= 0:
+            raise ValueError(
+                f"{owner}: `fisher_accumulator_bytes` must be a positive byte count."
+            )
         super().__post_init__()
 
     def supported_bit_widths(self) -> Tuple[int, ...]:
@@ -14329,6 +15108,195 @@ class SqueezeLLMConfig(PreProcessorConfig):
 
     def quant_linear_init_kwargs(self) -> Dict[str, Any]:
         return {}
+
+
+@dataclass
+class AAACConfig(PreProcessorConfig):
+    """Configuration for AAAC activation-aware adaptive codebook quantization.
+
+    Each weight group carries a positive scale, a 4-bit code, and a per
+    selection-group choice between two shared BF16 codebooks.  The ``aaac-v1``
+    layout packs indices, scales, tables and an optional selection bitmap.
+    """
+
+    method: METHOD = field(default=METHOD.AAAC)
+    format: FORMAT = field(default=FORMAT.AAAC)
+    bits: int = field(default=4, metadata={"choices": [AAAC_BITS]})
+    group_size: int = field(default=128)
+    selection_group_size: int = field(default=16)
+    outer_iters: int = field(default=3)
+    inner_iters: int = field(default=10)
+    scale_type: str = field(default="auto")
+    layout_version: str = field(default=AAAC_LAYOUT_VERSION)
+    desc_act: Optional[bool] = field(default=False)
+    sym: bool = field(default=False)
+    fallback: Optional[Fallback] = field(default=None)
+
+    _METHOD = METHOD.AAAC
+    _EXPORT_FORMATS = AAAC_EXPORT_FORMATS
+    _FACTORY_FORMATS = AAAC_EXPORT_FORMATS
+    _DEFAULT_DESC_ACT = False
+    _OUTPUT_FIELDS = (
+        "sym",
+        "selection_group_size",
+        "outer_iters",
+        "inner_iters",
+        "scale_type",
+        "layout_version",
+    )
+
+    def __post_init__(self):
+        owner = type(self).__name__
+        self.bits = _normalize_quant_bits(
+            self.bits,
+            self.format,
+            field="bits",
+            valid_bit_widths=(AAAC_BITS,),
+            method=METHOD.AAAC,
+        )
+        if isinstance(self.group_size, bool) or not isinstance(self.group_size, int):
+            raise TypeError(f"{owner}: `group_size` must be an integer, got {self.group_size!r}.")
+        if self.group_size not in AAAC_GROUP_SIZES:
+            raise ValueError(
+                f"{owner}: `group_size` must be one of {list(AAAC_GROUP_SIZES)}, "
+                f"got {self.group_size!r}."
+            )
+        if isinstance(self.selection_group_size, bool) or not isinstance(self.selection_group_size, int):
+            raise TypeError(
+                f"{owner}: `selection_group_size` must be an integer, "
+                f"got {self.selection_group_size!r}."
+            )
+        if self.selection_group_size <= 0 or self.group_size % self.selection_group_size != 0:
+            raise ValueError(
+                f"{owner}: `selection_group_size` must be a positive divisor of "
+                f"group_size {self.group_size}, got {self.selection_group_size!r}."
+            )
+        for name in ("outer_iters", "inner_iters"):
+            value = getattr(self, name)
+            if isinstance(value, bool) or not isinstance(value, int):
+                raise TypeError(f"{owner}: `{name}` must be an integer, got {value!r}.")
+            if value <= 0:
+                raise ValueError(f"{owner}: `{name}` must be positive, got {value!r}.")
+        if self.desc_act is not None and not isinstance(self.desc_act, bool):
+            raise TypeError(
+                f"{self.__class__.__name__}: `desc_act` must be a bool or None, "
+                f"got {type(self.desc_act).__name__} ({self.desc_act!r})."
+            )
+        if not isinstance(self.sym, bool):
+            raise TypeError(
+                f"{self.__class__.__name__}: `sym` must be a bool, "
+                f"got {type(self.sym).__name__} ({self.sym!r})."
+            )
+        expected_scale_type = scale_type_for_group_size(self.group_size)
+        if not isinstance(self.scale_type, str):
+            raise TypeError(f"{owner}: `scale_type` must be a string, got {self.scale_type!r}.")
+        if self.scale_type not in ("auto", expected_scale_type):
+            raise ValueError(
+                f"{owner}: `scale_type` must be 'auto' or {expected_scale_type!r} for "
+                f"group_size {self.group_size}, got {self.scale_type!r}."
+            )
+        self.scale_type = expected_scale_type
+        if self.layout_version != AAAC_LAYOUT_VERSION:
+            raise ValueError(
+                f"{owner}: `layout_version` must be {AAAC_LAYOUT_VERSION!r}, "
+                f"got {self.layout_version!r}."
+            )
+        super().__post_init__()
+
+    def supported_bit_widths(self) -> Tuple[int, ...]:
+        return (AAAC_BITS,)
+
+    def _normalize_bits_field(self, bits_value, checkpoint_format: FORMAT, *, field: str = "bits"):
+        del checkpoint_format
+        return _normalize_quant_bits(
+            bits_value,
+            FORMAT.AAAC,
+            field=field,
+            valid_bit_widths=(AAAC_BITS,),
+            method=METHOD.AAAC,
+        )
+
+    def _normalize_dynamic_layer_config(
+        self,
+        layer_name: str,
+        layer_dict: Dict[str, Any],
+        *,
+        valid_bit_widths: List[int],
+        checkpoint_format: FORMAT,
+    ) -> None:
+        del valid_bit_widths
+        allowed = {
+            "bits",
+            "group_size",
+            "selection_group_size",
+            "outer_iters",
+            "inner_iters",
+            "scale_type",
+        }
+        unsupported = sorted(key for key in layer_dict if key not in allowed)
+        if unsupported:
+            raise ValueError(
+                f"AAACConfig: dynamic overrides for layer {layer_name!r} may only set "
+                f"{sorted(allowed)} (got {', '.join(unsupported)})."
+            )
+        if "bits" in layer_dict:
+            layer_dict["bits"] = self._normalize_bits_field(
+                layer_dict["bits"], checkpoint_format, field=f"dynamic['{layer_name}'].bits"
+            )
+        group_size = layer_dict.get("group_size", self.group_size)
+        if isinstance(group_size, bool) or not isinstance(group_size, int):
+            raise TypeError(
+                f"AAACConfig: dynamic['{layer_name}'].group_size must be an integer, "
+                f"got {group_size!r}."
+            )
+        if group_size not in AAAC_GROUP_SIZES:
+            raise ValueError(
+                f"AAACConfig: dynamic['{layer_name}'].group_size must be one of "
+                f"{list(AAAC_GROUP_SIZES)}, got {group_size!r}."
+            )
+        selection_group_size = layer_dict.get(
+            "selection_group_size", self.selection_group_size
+        )
+        if isinstance(selection_group_size, bool) or not isinstance(selection_group_size, int):
+            raise TypeError(
+                f"AAACConfig: dynamic['{layer_name}'].selection_group_size must be an integer, "
+                f"got {selection_group_size!r}."
+            )
+        if selection_group_size <= 0 or group_size % selection_group_size != 0:
+            raise ValueError(
+                f"AAACConfig: dynamic['{layer_name}'].selection_group_size must be a "
+                f"positive divisor of group_size {group_size}, got {selection_group_size!r}."
+            )
+        for name in ("outer_iters", "inner_iters"):
+            if name in layer_dict:
+                value = layer_dict[name]
+                if isinstance(value, bool) or not isinstance(value, int):
+                    raise TypeError(
+                        f"AAACConfig: dynamic['{layer_name}'].{name} must be an integer, "
+                        f"got {value!r}."
+                    )
+                if value <= 0:
+                    raise ValueError(
+                        f"AAACConfig: dynamic['{layer_name}'].{name} must be positive, "
+                        f"got {value!r}."
+                    )
+        if "scale_type" in layer_dict:
+            expected_scale_type = scale_type_for_group_size(group_size)
+            scale_type = layer_dict["scale_type"]
+            if scale_type not in ("auto", expected_scale_type):
+                raise ValueError(
+                    f"AAACConfig: dynamic['{layer_name}'].scale_type must be 'auto' or "
+                    f"{expected_scale_type!r}, got {scale_type!r}."
+                )
+            layer_dict["scale_type"] = expected_scale_type
+
+    def quant_linear_init_kwargs(self) -> Dict[str, Any]:
+        return {
+            "kernel": resolve_kernel_config(self),
+            "selection_group_size": self.selection_group_size,
+            "scale_type": self.scale_type,
+            "layout_version": self.layout_version,
+        }
 
 
 @dataclass
@@ -14519,10 +15487,7 @@ class QescConfig(GPTQConfig):
     format: FORMAT = field(default=FORMAT.GPTQ)
     # Teacher capture replays the full-precision model before quantization, so
     # its weights must remain resident rather than being staged from disk.
-    offload_to_disk: bool = field(
-        default=False,
-        metadata={"help": "Offload completed module memory to disk during quantization loop"},
-    )
+    offload: OffloadConfig = field(default_factory=lambda: OffloadConfig(enabled=False))
     # Router calibration mutates the live router during the first quantized-
     # prefix replay; device-parallel replicas would calibrate copies instead.
     auto_forward_data_parallel: bool = field(
@@ -14549,12 +15514,12 @@ class QescConfig(GPTQConfig):
         # Validate bool fields before the QESC-specific overrides below, so a
         # truthy non-bool (for example "False") cannot silently disable them.
         self._validate_bool_fields()
-        if self.offload_to_disk:
+        if self.offload.enabled:
             log.warn(
-                "QescConfig: `offload_to_disk` is incompatible with teacher capture; "
+                "QescConfig: `offload.enabled` is incompatible with teacher capture; "
                 "disabling disk offload."
             )
-            self.offload_to_disk = False
+            self.offload.enabled = False
         if self.auto_forward_data_parallel:
             log.warn(
                 "QescConfig: `auto_forward_data_parallel` is incompatible with live router "
@@ -15043,6 +16008,230 @@ class OWQConfig(GPTQConfig):
         return kwargs
 
 
+QUIK_VALID_BITS: Tuple[int, ...] = tuple(QUIK_BITS)
+QUIK_VALID_ACTIVATION_BITS: Tuple[int, ...] = tuple(QUIK_ACTIVATION_BITS)
+
+
+@dataclass
+class QuikConfig(GPTQConfig):
+    """Configuration for QUIK mixed-precision weight and activation quantization.
+
+    QUIK keeps a selected subset of input columns in full precision and
+    quantizes the remaining columns with a symmetric low-bit grid.  The
+    full-precision columns absorb the GPTQ residual error.  Optional per-token
+    activation quantization is corrected with the stored static row sums.
+    """
+
+    method: METHOD = field(default=METHOD.QUIK)
+    format: FORMAT = field(default=FORMAT.QUIK)
+    bits: int = field(default=4, metadata={"choices": list(QUIK_VALID_BITS)})
+    group_size: int = field(default=-1)
+    desc_act: Optional[bool] = field(default=False)
+    sym: bool = field(default=False)
+    kept_columns: Optional[int] = field(default=None)
+    keep_ratio: float = field(default=0.0625)
+    activation_bits: int = field(
+        default=16, metadata={"choices": list(QUIK_VALID_ACTIVATION_BITS)}
+    )
+    layout_version: str = field(default=QUIK_LAYOUT_VERSION)
+
+    _METHOD = METHOD.QUIK
+    _EXPORT_FORMATS = QUIK_EXPORT_FORMATS
+    _FACTORY_FORMATS = QUIK_EXPORT_FORMATS
+    _DEFAULT_DESC_ACT = False
+    _OUTPUT_FIELDS = (
+        "kept_columns",
+        "keep_ratio",
+        "activation_bits",
+        "layout_version",
+    )
+
+    def __post_init__(self):
+        if self.desc_act is not None and not isinstance(self.desc_act, bool):
+            raise TypeError(
+                f"{self.__class__.__name__}: `desc_act` must be a bool or None, "
+                f"got {type(self.desc_act).__name__} ({self.desc_act!r})."
+            )
+        if not isinstance(self.sym, bool):
+            raise TypeError(
+                f"{self.__class__.__name__}: `sym` must be a bool, "
+                f"got {type(self.sym).__name__} ({self.sym!r})."
+            )
+        if isinstance(self.bits, bool) or not isinstance(self.bits, int):
+            raise ValueError(
+                f"QuikConfig: `bits` must be one of {list(QUIK_VALID_BITS)}, got {self.bits!r}."
+            )
+        if self.bits not in QUIK_VALID_BITS:
+            raise ValueError(
+                f"QuikConfig: `bits` must be one of {list(QUIK_VALID_BITS)}, got {self.bits!r}."
+            )
+        if bool(self.desc_act):
+            raise ValueError("QuikConfig: `desc_act` is not supported; use desc_act=False.")
+        if bool(self.sym):
+            raise ValueError("QuikConfig: QUIK uses symmetric weight grids; `sym` must be False.")
+        if isinstance(self.group_size, bool) or self.group_size != -1:
+            raise ValueError("QuikConfig: only ungrouped (`group_size=-1`) QUIK is supported.")
+        if self.layout_version != QUIK_LAYOUT_VERSION:
+            raise ValueError(
+                f"QuikConfig: `layout_version` must be {QUIK_LAYOUT_VERSION!r}, "
+                f"got {self.layout_version!r}."
+            )
+        if (
+            isinstance(self.activation_bits, bool)
+            or not isinstance(self.activation_bits, int)
+            or self.activation_bits not in QUIK_VALID_ACTIVATION_BITS
+        ):
+            raise ValueError(
+                f"QuikConfig: `activation_bits` must be one of "
+                f"{list(QUIK_VALID_ACTIVATION_BITS)}, got {self.activation_bits!r}."
+            )
+        if self.kept_columns is not None:
+            if (
+                isinstance(self.kept_columns, bool)
+                or not isinstance(self.kept_columns, int)
+                or self.kept_columns < 0
+            ):
+                raise ValueError(
+                    "QuikConfig: `kept_columns` must be a non-negative integer or None."
+                )
+        if (
+            isinstance(self.keep_ratio, bool)
+            or not isinstance(self.keep_ratio, (int, float))
+            or not math.isfinite(float(self.keep_ratio))
+            or not 0.0 <= float(self.keep_ratio) <= 1.0
+        ):
+            raise ValueError(
+                "QuikConfig: `keep_ratio` must be a finite number in [0, 1]."
+            )
+        self.keep_ratio = float(self.keep_ratio)
+
+        incompatible = {
+            "gptaq": self.gptaq,
+            "qep": self.qep,
+            "lpcd": self.lpcd,
+            "foem": self.foem,
+            "rescomp": self.rescomp,
+            "g2ptq": self.g2ptq,
+            "jointq": self.jointq,
+            "magr": self.magr,
+            "qronos": self.qronos,
+            "drq": self.drq,
+            "moequant": self.moequant,
+            "gsq": self.gsq,
+            "gsq_training": self.gsq_training,
+            "activation": self.activation,
+            "preprocessors": self.preprocessors,
+            "adapter": self.adapter,
+        }
+        requested = [
+            name
+            for name, value in incompatible.items()
+            if value not in (None, False, [])
+            and not (name in ("gsq", "gsq_training") and not getattr(value, "enabled", False))
+        ]
+        if requested:
+            raise ValueError(
+                "QuikConfig: unsupported option(s) for QUIK: "
+                + ", ".join(f"`{name}`" for name in requested)
+                + "."
+            )
+        if self.mock_quantization:
+            raise ValueError("QuikConfig: `mock_quantization` is not supported.")
+        if bool(self.static_groups) or bool(self.act_group_aware):
+            raise ValueError(
+                "QuikConfig: `static_groups` and `act_group_aware` are not supported."
+            )
+
+        super().__post_init__()
+
+    def supported_bit_widths(self) -> Tuple[int, ...]:
+        return QUIK_VALID_BITS
+
+    def _normalize_bits_field(self, bits_value, checkpoint_format: FORMAT, *, field: str = "bits"):
+        del checkpoint_format
+        if isinstance(bits_value, bool) or not isinstance(bits_value, int):
+            raise ValueError(
+                "QuikConfig: "
+                f"`{field}` must be one of {list(QUIK_VALID_BITS)}, got {bits_value!r}."
+            )
+        if bits_value not in QUIK_VALID_BITS:
+            raise ValueError(
+                "QuikConfig: "
+                f"`{field}` must be one of {list(QUIK_VALID_BITS)}, got {bits_value!r}."
+            )
+        return bits_value
+
+    def _normalize_dynamic_layer_config(
+        self,
+        layer_name: str,
+        layer_dict: Dict[str, Any],
+        *,
+        valid_bit_widths: List[int],
+        checkpoint_format: FORMAT,
+    ) -> None:
+        del valid_bit_widths
+        allowed = {
+            "bits",
+            "kept_columns",
+            "keep_ratio",
+            "activation_bits",
+            "fallback",
+        }
+        unsupported = sorted(key for key in layer_dict if key not in allowed)
+        if unsupported:
+            raise ValueError(
+                f"QuikConfig: dynamic overrides for layer {layer_name!r} do not support "
+                f"{unsupported}; allowed keys are {sorted(allowed)}."
+            )
+        if "bits" in layer_dict:
+            layer_dict["bits"] = self._normalize_bits_field(
+                layer_dict["bits"],
+                checkpoint_format,
+                field=f"dynamic['{layer_name}'].bits",
+            )
+        if "kept_columns" in layer_dict and layer_dict["kept_columns"] is not None:
+            kept = layer_dict["kept_columns"]
+            if isinstance(kept, bool) or not isinstance(kept, int) or kept < 0:
+                raise ValueError(
+                    f"QuikConfig: dynamic['{layer_name}'].kept_columns must be a "
+                    "non-negative integer or None."
+                )
+        if "keep_ratio" in layer_dict:
+            ratio = layer_dict["keep_ratio"]
+            if (
+                isinstance(ratio, bool)
+                or not isinstance(ratio, (int, float))
+                or not math.isfinite(float(ratio))
+                or not 0.0 <= float(ratio) <= 1.0
+            ):
+                raise ValueError(
+                    f"QuikConfig: dynamic['{layer_name}'].keep_ratio must be a finite "
+                    "number in [0, 1]."
+                )
+            layer_dict["keep_ratio"] = float(ratio)
+        if "activation_bits" in layer_dict:
+            activation_bits = layer_dict["activation_bits"]
+            if (
+                isinstance(activation_bits, bool)
+                or not isinstance(activation_bits, int)
+                or activation_bits not in QUIK_VALID_ACTIVATION_BITS
+            ):
+                raise ValueError(
+                    f"QuikConfig: dynamic['{layer_name}'].activation_bits must be one of "
+                    f"{list(QUIK_VALID_ACTIVATION_BITS)}, got {activation_bits!r}."
+                )
+
+    def quant_linear_init_kwargs(self) -> Dict[str, Any]:
+        kwargs: Dict[str, Any] = {
+            "kernel": resolve_kernel_config(self),
+            "layout_version": self.layout_version,
+            "activation_bits": self.activation_bits,
+        }
+        kwargs["kept_columns"] = self.kept_columns
+        kwargs["keep_ratio"] = self.keep_ratio
+        return kwargs
+
+
 RPTQ_VALID_ACTIVATION_BITS: Tuple[int, ...] = tuple(RPTQ_SUPPORTED_ACTIVATION_BITS)
 RPTQ_SOLVERS: Tuple[str, ...] = ("gptq", "rtn")
 RPTQ_HESSIAN_MODES: Tuple[str, ...] = ("full", "block")
@@ -15392,12 +16581,12 @@ class ReCastConfig(GPTQConfig):
             raise ValueError(
                 "ReCastConfig: `lm_head` quantization is not supported; leave `lm_head=False`."
             )
-        if self.offload_to_disk:
+        if self.offload.enabled:
             log.warn(
                 "ReCastConfig: block-level prefix optimization requires resident "
-                "modules; disabling `offload_to_disk`."
+                "modules; disabling `offload.enabled`."
             )
-            self.offload_to_disk = False
+            self.offload.enabled = False
 
     def supported_bit_widths(self) -> Tuple[int, ...]:
         return RECAST_VALID_BITS
@@ -15436,6 +16625,574 @@ class ReCastConfig(GPTQConfig):
                 sym=self.sym, ternary=self.ternary, bits=self.bits
             ),
         }
+
+
+AFFINEQUANT_VALID_BITS: Tuple[int, ...] = tuple(AFFINEQUANT_SUPPORTED_BITS)
+
+
+@dataclass
+class AffineQuantConfig(GPTQConfig):
+    """Configuration for AffineQuant equivalent affine transformation.
+
+    AffineQuant (arXiv:2403.12544v1) learns an invertible input-channel affine
+    transform and translation per projection against the unquantized decoder
+    block output. A banded gradual mask limits off-diagonal updates during
+    optimization, and the final inverse is validated before packing. The checkpoint layout
+    ``affinequant-v1`` stores packed group codes, FP16 scales/zero points, the
+    FP16 inverse matrix or diagonal vector, FP16 shift, and folded FP32 bias.
+    """
+
+    method: METHOD = field(default=METHOD.AFFINEQUANT)
+    format: FORMAT = field(default=FORMAT.AFFINEQUANT)
+    bits: int = field(default=4, metadata={"choices": list(AFFINEQUANT_VALID_BITS)})
+    group_size: int = field(default=128)
+    desc_act: Optional[bool] = field(default=False)
+    sym: bool = field(default=False)
+    alpha: float = field(default=0.5)
+    stability_factor: float = field(default=1.0)
+    epochs: int = field(default=10)
+    let_lr: float = field(default=5e-3)
+    lwc_lr: float = field(default=1e-2)
+    weight_decay: float = field(default=0.0)
+    micro_batch: int = field(default=2)
+    lwc: bool = field(default=True)
+    use_matrix: bool = field(default=True)
+    use_shift: bool = field(default=True)
+    aug_loss: bool = field(default=False)
+    mask_block_size: Optional[int] = field(default=None)
+    layout_version: str = field(default=AFFINEQUANT_LAYOUT_VERSION)
+
+    offload: OffloadConfig = field(default_factory=lambda: OffloadConfig(enabled=False))
+
+    _METHOD = METHOD.AFFINEQUANT
+    _EXPORT_FORMATS = AFFINEQUANT_EXPORT_FORMATS
+    _FACTORY_FORMATS = AFFINEQUANT_EXPORT_FORMATS
+    _DEFAULT_DESC_ACT = False
+    _OUTPUT_FIELDS = (
+        "alpha",
+        "stability_factor",
+        "epochs",
+        "let_lr",
+        "lwc_lr",
+        "weight_decay",
+        "micro_batch",
+        "lwc",
+        "use_matrix",
+        "use_shift",
+        "aug_loss",
+        "mask_block_size",
+        "layout_version",
+    )
+
+    def __post_init__(self):
+        if self.desc_act is not None and not isinstance(self.desc_act, bool):
+            raise TypeError(
+                f"{self.__class__.__name__}: `desc_act` must be a bool or None, "
+                f"got {type(self.desc_act).__name__} ({self.desc_act!r})."
+            )
+        if not isinstance(self.sym, bool):
+            raise TypeError(
+                f"{self.__class__.__name__}: `sym` must be a bool, "
+                f"got {type(self.sym).__name__} ({self.sym!r})."
+            )
+        for name in ("lwc", "use_matrix", "use_shift", "aug_loss"):
+            value = getattr(self, name)
+            if not isinstance(value, bool):
+                raise TypeError(
+                    f"{self.__class__.__name__}: `{name}` must be a bool, "
+                    f"got {type(value).__name__} ({value!r})."
+                )
+        if not isinstance(self.offload.enabled, bool):
+            raise TypeError(
+                f"{self.__class__.__name__}: `offload.enabled` must be a bool, "
+                f"got {type(self.offload.enabled).__name__} ({self.offload.enabled!r})."
+            )
+        if self.offload.enabled:
+            log.warn(
+                "AffineQuantConfig: block-level optimization requires resident "
+                "modules; disabling `offload.enabled`."
+            )
+            self.offload.enabled = False
+        super().__post_init__()
+        if isinstance(self.bits, bool) or not isinstance(self.bits, int):
+            raise ValueError(
+                f"AffineQuantConfig: `bits` must be one of {list(AFFINEQUANT_VALID_BITS)}, "
+                f"got {self.bits!r}."
+            )
+        if self.bits not in AFFINEQUANT_VALID_BITS:
+            raise ValueError(
+                f"AffineQuantConfig: `bits` must be one of {list(AFFINEQUANT_VALID_BITS)}, "
+                f"got {self.bits!r}."
+            )
+        if bool(self.desc_act):
+            raise ValueError("AffineQuantConfig: `desc_act` is not supported; use desc_act=False.")
+        if isinstance(self.group_size, bool) or not isinstance(self.group_size, int):
+            raise ValueError(
+                f"AffineQuantConfig: `group_size` must be -1 or a positive integer, "
+                f"got {self.group_size!r}."
+            )
+        if self.group_size == 0 or self.group_size < -1:
+            raise ValueError(
+                f"AffineQuantConfig: `group_size` must be -1 or a positive integer, "
+                f"got {self.group_size!r}."
+            )
+        if self.layout_version != AFFINEQUANT_LAYOUT_VERSION:
+            raise ValueError(
+                f"AffineQuantConfig: `layout_version` must be "
+                f"{AFFINEQUANT_LAYOUT_VERSION!r}, got {self.layout_version!r}."
+            )
+        if self.lm_head:
+            raise ValueError(
+                "AffineQuantConfig: `lm_head` quantization is not supported; leave `lm_head=False`."
+            )
+        for name in ("alpha", "stability_factor", "let_lr", "lwc_lr", "weight_decay"):
+            value = getattr(self, name)
+            if (
+                isinstance(value, bool)
+                or not isinstance(value, (int, float))
+                or not math.isfinite(float(value))
+            ):
+                raise ValueError(
+                    f"AffineQuantConfig: `{name}` must be a finite number, got {value!r}."
+                )
+        if not 0.0 <= float(self.alpha) <= 1.0:
+            raise ValueError(
+                f"AffineQuantConfig: `alpha` must be in [0, 1], got {self.alpha!r}."
+            )
+        if not 0.0 < float(self.stability_factor) <= 1.0:
+            raise ValueError(
+                "AffineQuantConfig: `stability_factor` must be in (0, 1], "
+                f"got {self.stability_factor!r}."
+            )
+        if float(self.let_lr) <= 0 or float(self.lwc_lr) <= 0:
+            raise ValueError("AffineQuantConfig: learning rates must be positive.")
+        if float(self.weight_decay) < 0:
+            raise ValueError("AffineQuantConfig: `weight_decay` must be non-negative.")
+        for name, minimum in (("epochs", 0), ("micro_batch", 1)):
+            value = getattr(self, name)
+            if isinstance(value, bool) or not isinstance(value, int):
+                raise TypeError(
+                    f"AffineQuantConfig: `{name}` must be an integer, got {value!r}."
+                )
+            if value < minimum:
+                raise ValueError(
+                    f"AffineQuantConfig: `{name}` must be >= {minimum}, got {value!r}."
+                )
+        if self.mask_block_size is not None:
+            if (
+                isinstance(self.mask_block_size, bool)
+                or not isinstance(self.mask_block_size, int)
+                or self.mask_block_size <= 0
+            ):
+                raise ValueError(
+                    "AffineQuantConfig: `mask_block_size` must be None or a positive integer, "
+                    f"got {self.mask_block_size!r}."
+                )
+
+    def supported_bit_widths(self) -> Tuple[int, ...]:
+        return AFFINEQUANT_VALID_BITS
+
+    def calculate_bits_per_weight(self):
+        log.info(
+            f"AffineQuant uses {self.bits}-bit codes. Stored bits per weight depend on projection "
+            "dimensions because each projection stores its own FP16 inverse."
+        )
+
+    def _normalize_dynamic_layer_config(
+        self,
+        layer_name: str,
+        layer_dict: Dict[str, Any],
+        *,
+        valid_bit_widths: List[int],
+        checkpoint_format: FORMAT,
+    ) -> None:
+        del valid_bit_widths
+        unsupported = sorted(key for key in layer_dict if key != "bits")
+        if unsupported:
+            raise ValueError(
+                f"AffineQuantConfig: dynamic overrides for layer {layer_name!r} may only set "
+                f"`bits` (got {', '.join(unsupported)})."
+            )
+        if "bits" in layer_dict:
+            layer_dict["bits"] = self._normalize_bits_field(
+                layer_dict["bits"],
+                checkpoint_format,
+                field=f"dynamic['{layer_name}'].bits",
+            )
+
+    def quant_linear_init_kwargs(self) -> Dict[str, Any]:
+        return {
+            "kernel": resolve_kernel_config(self),
+            "layout_version": self.layout_version,
+            "use_matrix": bool(self.use_matrix),
+        }
+
+
+DUQUANT_VALID_BITS: Tuple[int, ...] = tuple(DUQUANT_SUPPORTED_BITS)
+
+
+@dataclass
+class DuQuantConfig(GPTQConfig):
+    """Configuration for DuQuant W4A4 quantization.
+
+    DuQuant smooths channel magnitudes, searches block rotations that spread
+    activation outliers, balances channel peaks with a zigzag permutation, and
+    encodes the transformed weight and per-token activations on asymmetric
+    four-bit affine grids.  The ``duquant-v1`` layout stores packed weight
+    codes, FP16 step sizes, INT16 zero points, the FP16 smoothing scale, the
+    INT32 permutation and FP16 block rotations.
+    """
+
+    method: METHOD = field(default=METHOD.DUQUANT)
+    format: FORMAT = field(default=FORMAT.DUQUANT)
+    bits: int = field(default=4, metadata={"choices": list(DUQUANT_VALID_BITS)})
+    group_size: int = field(default=-1)
+    desc_act: Optional[bool] = field(default=False)
+    sym: bool = field(default=False)
+    activation_bits: int = field(default=4, metadata={"choices": [4]})
+    block_size: int = field(default=128)
+    max_rotation_steps: int = field(default=256)
+    permutation_rounds: int = field(default=1)
+    alpha: float = field(default=0.6)
+    clip_ratio_activation: float = field(default=0.9)
+    clip_ratio_weight: float = field(default=0.8)
+    rotation_seed: int = field(default=0)
+    shared_rotation: bool = field(default=False)
+    smoothing: bool = field(default=True)
+    layout_version: str = field(default=DUQUANT_LAYOUT_VERSION)
+
+    _METHOD = METHOD.DUQUANT
+    _EXPORT_FORMATS = DUQUANT_EXPORT_FORMATS
+    _FACTORY_FORMATS = DUQUANT_EXPORT_FORMATS
+    _DEFAULT_DESC_ACT = False
+    _OUTPUT_FIELDS = (
+        "activation_bits",
+        "block_size",
+        "max_rotation_steps",
+        "permutation_rounds",
+        "alpha",
+        "clip_ratio_activation",
+        "clip_ratio_weight",
+        "rotation_seed",
+        "shared_rotation",
+        "smoothing",
+        "layout_version",
+    )
+
+    def __post_init__(self):
+        self._validate_bool_fields()
+        super().__post_init__()
+        if isinstance(self.bits, bool) or not isinstance(self.bits, int) or self.bits not in DUQUANT_VALID_BITS:
+            raise ValueError(
+                f"DuQuantConfig: `bits` must be one of {list(DUQUANT_VALID_BITS)}, got {self.bits!r}."
+            )
+        if isinstance(self.activation_bits, bool) or self.activation_bits != 4:
+            raise ValueError(
+                f"DuQuantConfig: `activation_bits` must be 4, got {self.activation_bits!r}."
+            )
+        if isinstance(self.group_size, bool) or self.group_size != -1:
+            raise ValueError(
+                f"DuQuantConfig: `group_size` must be -1, got {self.group_size!r}."
+            )
+        if self.desc_act not in (False, None):
+            raise ValueError("DuQuantConfig: `desc_act` must be False for DuQuant.")
+        if self.sym is not False:
+            raise ValueError("DuQuantConfig: `sym` must be False for DuQuant.")
+        for name, minimum in (
+            ("block_size", 1),
+            ("max_rotation_steps", 0),
+            ("rotation_seed", 0),
+        ):
+            value = getattr(self, name)
+            if isinstance(value, bool) or not isinstance(value, int):
+                raise TypeError(
+                    f"DuQuantConfig: `{name}` must be an integer, got {value!r}."
+                )
+            if value < minimum:
+                raise ValueError(
+                    f"DuQuantConfig: `{name}` must be >= {minimum}, got {value!r}."
+                )
+        if isinstance(self.permutation_rounds, bool) or not isinstance(
+            self.permutation_rounds, int
+        ):
+            raise TypeError(
+                "DuQuantConfig: `permutation_rounds` must be an integer, got "
+                f"{self.permutation_rounds!r}."
+            )
+        if self.permutation_rounds not in (0, 1):
+            raise ValueError(
+                f"DuQuantConfig: `permutation_rounds` must be 0 or 1, got {self.permutation_rounds!r}."
+            )
+        if self.permutation_rounds and self.max_rotation_steps == 0:
+            raise ValueError(
+                "DuQuantConfig: `permutation_rounds=1` requires `max_rotation_steps > 0`."
+            )
+        for name in ("alpha", "clip_ratio_activation", "clip_ratio_weight"):
+            value = getattr(self, name)
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                raise ValueError(
+                    f"DuQuantConfig: `{name}` must be a finite number, got {value!r}."
+                )
+            value = float(value)
+            if not math.isfinite(value):
+                raise ValueError(
+                    f"DuQuantConfig: `{name}` must be finite, got {value!r}."
+                )
+            setattr(self, name, value)
+        if not 0.0 <= self.alpha <= 1.0:
+            raise ValueError(
+                f"DuQuantConfig: `alpha` must be in [0, 1], got {self.alpha!r}."
+            )
+        for name in ("clip_ratio_activation", "clip_ratio_weight"):
+            if not 0.0 < getattr(self, name) <= 1.0:
+                raise ValueError(
+                    f"DuQuantConfig: `{name}` must be in (0, 1], got {getattr(self, name)!r}."
+                )
+        if self.layout_version != DUQUANT_LAYOUT_VERSION:
+            raise ValueError(
+                f"DuQuantConfig: `layout_version` must be {DUQUANT_LAYOUT_VERSION!r}, "
+                f"got {self.layout_version!r}."
+            )
+        if self.lm_head:
+            raise ValueError(
+                "DuQuantConfig: `lm_head` quantization is not supported; leave `lm_head=False`."
+            )
+
+    def supported_bit_widths(self) -> Tuple[int, ...]:
+        return DUQUANT_VALID_BITS
+
+    def calculate_bits_per_weight(self):
+        log.info(
+            "DuQuant uses 4-bit weight and activation codes. Stored bits per weight "
+            "depend on projection dimensions, rotation sharing and bias storage."
+        )
+
+    def _normalize_dynamic_layer_config(
+        self,
+        layer_name: str,
+        layer_dict: Dict[str, Any],
+        *,
+        valid_bit_widths: List[int],
+        checkpoint_format: FORMAT,
+    ) -> None:
+        del valid_bit_widths
+        unsupported = sorted(key for key in layer_dict if key != "bits")
+        if unsupported:
+            raise ValueError(
+                f"DuQuantConfig: dynamic overrides for layer {layer_name!r} may only set "
+                f"`bits` (got {', '.join(unsupported)})."
+            )
+        if "bits" in layer_dict:
+            layer_dict["bits"] = self._normalize_bits_field(
+                layer_dict["bits"],
+                checkpoint_format,
+                field=f"dynamic['{layer_name}'].bits",
+            )
+
+    def quant_linear_init_kwargs(self) -> Dict[str, Any]:
+        rotation_groups = (
+            (2 if self.permutation_rounds else 1) if self.max_rotation_steps > 0 else 0
+        )
+        return {
+            "kernel": resolve_kernel_config(self),
+            "layout_version": self.layout_version,
+            "block_size": self.block_size,
+            "shared_rotation": self.shared_rotation,
+            "activation_bits": self.activation_bits,
+            "clip_ratio_activation": self.clip_ratio_activation,
+            "rotation_groups": rotation_groups,
+        }
+
+
+FLATQUANT_VALID_BITS: Tuple[int, ...] = tuple(FLATQUANT_SUPPORTED_BITS)
+FLATQUANT_VALID_ACT_BITS: Tuple[int, ...] = tuple(FLATQUANT_SUPPORTED_ACT_BITS)
+FLATQUANT_TRANSFORM_INITS: Tuple[str, ...] = ("identity", "random")
+FLATQUANT_DIAG_INITS: Tuple[str, ...] = ("ones", "smoothquant")
+
+
+@dataclass
+class FlatQuantConfig(GPTQConfig):
+    """Configuration for FlatQuant Kronecker-factored block transforms.
+
+    FlatQuant learns a per-block invertible Kronecker-factored transform
+    ``D P1 (x) P2`` together with learnable weight and activation clipping
+    thresholds. The transformed weights are packed as symmetric per-group
+    codes and the factors are stored in the ``flatquant-v1`` layout.
+    """
+
+    method: METHOD = field(default=METHOD.FLATQUANT)
+    format: FORMAT = field(default=FORMAT.FLATQUANT)
+    bits: int = field(default=4, metadata={"choices": list(FLATQUANT_VALID_BITS)})
+    a_bits: int = field(default=4, metadata={"choices": list(FLATQUANT_VALID_ACT_BITS)})
+    group_size: int = field(default=-1)
+    desc_act: Optional[bool] = field(default=False)
+    sym: bool = field(default=True)
+    epochs: int = field(default=15)
+    lr: float = field(default=5e-3)
+    clip_lr: float = field(default=5e-2)
+    weight_decay: float = field(default=0.0)
+    micro_batch: int = field(default=4)
+    transform_init: str = field(default="random")
+    seed: int = field(default=0)
+    clip_init_logit: float = field(default=4.0)
+    diag_init: str = field(default="smoothquant")
+    alpha: float = field(default=0.3)
+    lwc: bool = field(default=True)
+    lac: bool = field(default=True)
+    share_qkv: bool = field(default=True)
+    share_gate_up: bool = field(default=True)
+    warmup_steps: int = field(default=0)
+    layout_version: str = field(default=FLATQUANT_LAYOUT_VERSION)
+
+    offload: OffloadConfig = field(default_factory=lambda: OffloadConfig(enabled=False))
+
+    _METHOD = METHOD.FLATQUANT
+    _EXPORT_FORMATS = FLATQUANT_EXPORT_FORMATS
+    _FACTORY_FORMATS = FLATQUANT_EXPORT_FORMATS
+    _DEFAULT_DESC_ACT = False
+    _OUTPUT_FIELDS = (
+        "a_bits",
+        "epochs",
+        "lr",
+        "clip_lr",
+        "weight_decay",
+        "micro_batch",
+        "transform_init",
+        "seed",
+        "clip_init_logit",
+        "diag_init",
+        "alpha",
+        "lwc",
+        "lac",
+        "share_qkv",
+        "share_gate_up",
+        "warmup_steps",
+        "layout_version",
+    )
+
+    def __post_init__(self):
+        if self.desc_act is not None and not isinstance(self.desc_act, bool):
+            raise TypeError(
+                f"{self.__class__.__name__}: `desc_act` must be a bool or None, "
+                f"got {type(self.desc_act).__name__} ({self.desc_act!r})."
+            )
+        if not isinstance(self.sym, bool):
+            raise TypeError(
+                f"{self.__class__.__name__}: `sym` must be a bool, got {type(self.sym).__name__} ({self.sym!r})."
+            )
+        for name in ("lwc", "lac", "share_qkv", "share_gate_up"):
+            value = getattr(self, name)
+            if not isinstance(value, bool):
+                raise TypeError(
+                    f"{self.__class__.__name__}: `{name}` must be a bool, got {type(value).__name__} ({value!r})."
+                )
+        if not isinstance(self.offload.enabled, bool):
+            raise TypeError(
+                f"{self.__class__.__name__}: `offload.enabled` must be a bool, "
+                f"got {type(self.offload.enabled).__name__} ({self.offload.enabled!r})."
+            )
+        if self.offload.enabled:
+            log.warn(
+                "FlatQuantConfig: block-level optimization requires resident modules; disabling `offload.enabled`."
+            )
+            self.offload.enabled = False
+        super().__post_init__()
+        if isinstance(self.bits, bool) or not isinstance(self.bits, int):
+            raise ValueError(
+                f"FlatQuantConfig: `bits` must be one of {list(FLATQUANT_VALID_BITS)}, got {self.bits!r}."
+            )
+        if self.bits not in FLATQUANT_VALID_BITS:
+            raise ValueError(
+                f"FlatQuantConfig: `bits` must be one of {list(FLATQUANT_VALID_BITS)}, got {self.bits!r}."
+            )
+        if (
+            isinstance(self.a_bits, bool)
+            or not isinstance(self.a_bits, int)
+            or self.a_bits not in FLATQUANT_VALID_ACT_BITS
+        ):
+            raise ValueError(
+                f"FlatQuantConfig: `a_bits` must be one of {list(FLATQUANT_VALID_ACT_BITS)}, got {self.a_bits!r}."
+            )
+        if bool(self.desc_act):
+            raise ValueError("FlatQuantConfig: `desc_act` is not supported; use desc_act=False.")
+        if not self.sym:
+            raise ValueError("FlatQuantConfig: only symmetric grids are supported; use sym=True.")
+        if self.transform_init not in FLATQUANT_TRANSFORM_INITS:
+            raise ValueError(
+                f"FlatQuantConfig: `transform_init` must be one of "
+                f"{list(FLATQUANT_TRANSFORM_INITS)}, got {self.transform_init!r}."
+            )
+        if self.diag_init not in FLATQUANT_DIAG_INITS:
+            raise ValueError(
+                f"FlatQuantConfig: `diag_init` must be one of {list(FLATQUANT_DIAG_INITS)}, got {self.diag_init!r}."
+            )
+        if self.layout_version != FLATQUANT_LAYOUT_VERSION:
+            raise ValueError(
+                f"FlatQuantConfig: `layout_version` must be {FLATQUANT_LAYOUT_VERSION!r}, got {self.layout_version!r}."
+            )
+        if self.lm_head:
+            raise ValueError("FlatQuantConfig: `lm_head` quantization is not supported; leave `lm_head=False`.")
+        for name in ("alpha", "clip_init_logit", "lr", "clip_lr", "weight_decay"):
+            value = getattr(self, name)
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(float(value)):
+                raise ValueError(f"FlatQuantConfig: `{name}` must be a finite number, got {value!r}.")
+        if not 0.0 <= float(self.alpha) <= 1.0:
+            raise ValueError(f"FlatQuantConfig: `alpha` must be in [0, 1], got {self.alpha!r}.")
+        if float(self.lr) <= 0 or float(self.clip_lr) <= 0:
+            raise ValueError("FlatQuantConfig: learning rates must be positive.")
+        if float(self.weight_decay) < 0:
+            raise ValueError("FlatQuantConfig: `weight_decay` must be non-negative.")
+        for name, minimum in (
+            ("epochs", 0),
+            ("micro_batch", 1),
+            ("warmup_steps", 0),
+            ("seed", 0),
+        ):
+            value = getattr(self, name)
+            if isinstance(value, bool) or not isinstance(value, int):
+                raise TypeError(f"FlatQuantConfig: `{name}` must be an integer, got {value!r}.")
+            if value < minimum:
+                raise ValueError(f"FlatQuantConfig: `{name}` must be >= {minimum}, got {value!r}.")
+
+    def supported_bit_widths(self) -> Tuple[int, ...]:
+        return FLATQUANT_VALID_BITS
+
+    def calculate_bits_per_weight(self):
+        log.info(
+            f"FlatQuant uses {self.bits}-bit codes. Stored bits per weight depend on projection "
+            "dimensions because each projection stores its Kronecker factors, channel scaling, "
+            "and activation clipping metadata."
+        )
+
+    def _normalize_dynamic_layer_config(
+        self,
+        layer_name: str,
+        layer_dict: Dict[str, Any],
+        *,
+        valid_bit_widths: List[int],
+        checkpoint_format: FORMAT,
+    ) -> None:
+        unsupported = sorted(key for key in layer_dict if key != "bits")
+        if unsupported:
+            raise ValueError(
+                "FlatQuantConfig: dynamic overrides for layer "
+                f"{layer_name!r} may only set `bits` (got {', '.join(unsupported)})."
+            )
+        if "bits" in layer_dict:
+            normalized = self._normalize_bits_field(
+                layer_dict["bits"],
+                checkpoint_format,
+                field=f"dynamic['{layer_name}'].bits",
+            )
+            if quant_bits_width(normalized) not in valid_bit_widths:
+                raise ValueError(
+                    f"FlatQuantConfig: dynamic override for layer {layer_name!r} uses "
+                    f"unsupported bits {layer_dict['bits']!r}."
+                )
+            layer_dict["bits"] = normalized
+
+    def quant_linear_init_kwargs(self) -> Dict[str, Any]:
+        return {"a_bits": int(self.a_bits), "kernel": resolve_kernel_config(self)}
 
 
 GPTVQ_VALID_BITS: Tuple[int, ...] = (2,)
@@ -15597,6 +17354,372 @@ class GPTVQConfig(GPTQConfig):
         }
 
 
+SPQR_VALID_BITS: Tuple[int, ...] = (3,)
+
+
+@dataclass
+class SpQRConfig(GPTQConfig):
+    """Configuration for SpQR two-level sparse weight quantization.
+
+    The ``spqr-v1`` layout stores 3-bit first-level codes in groups of 16
+    input columns, 3-bit second-level affine grids over groups of 16 output
+    rows, and a sparse FP16 CSR table for outliers.
+    """
+
+    method: METHOD = field(default=METHOD.SPQR)
+    format: FORMAT = field(default=FORMAT.SPQR)
+    bits: int = field(default=3, metadata={"choices": list(SPQR_VALID_BITS)})
+    group_size: int = field(default=16)
+    desc_act: Optional[bool] = field(default=False)
+    sym: bool = field(default=False)
+    row_group_size: int = field(default=16)
+    outlier_relative_threshold: float = field(default=0.2)
+    simplified_outliers: bool = field(default=False)
+    layout_version: str = field(default="spqr-v1")
+
+    _METHOD = METHOD.SPQR
+    _EXPORT_FORMATS = SPQR_EXPORT_FORMATS
+    _FACTORY_FORMATS = SPQR_EXPORT_FORMATS
+    _DEFAULT_DESC_ACT = False
+    _OUTPUT_FIELDS = (
+        "row_group_size",
+        "outlier_relative_threshold",
+        "simplified_outliers",
+        "layout_version",
+    )
+
+    def __post_init__(self):
+        self._validate_bool_fields()
+        if self.desc_act not in (False, None):
+            raise ValueError("SpQRConfig: `desc_act` must be False for SpQR.")
+        if not isinstance(self.sym, bool) or self.sym:
+            raise ValueError("SpQRConfig: SpQR uses asymmetric affine grids; `sym` must be False.")
+        if isinstance(self.bits, bool) or not isinstance(self.bits, int) or self.bits != 3:
+            raise ValueError(
+                f"SpQRConfig: `bits` must be one of {list(SPQR_VALID_BITS)}, got {self.bits!r}."
+            )
+        if isinstance(self.group_size, bool) or self.group_size != 16:
+            raise ValueError(
+                f"SpQRConfig: `group_size` must be 16, got {self.group_size!r}."
+            )
+        if isinstance(self.row_group_size, bool) or not isinstance(self.row_group_size, int):
+            raise ValueError("SpQRConfig: `row_group_size` must be an integer.")
+        if self.row_group_size != 16:
+            raise ValueError(
+                f"SpQRConfig: `row_group_size` must be 16, got {self.row_group_size!r}."
+            )
+        threshold = self.outlier_relative_threshold
+        if isinstance(threshold, str):
+            if threshold.strip().lower() in ("inf", "+inf", "infinity"):
+                threshold = float("inf")
+            else:
+                raise ValueError(
+                    "SpQRConfig: `outlier_relative_threshold` must be a non-negative "
+                    f"number, `inf`, or the string 'inf', got {threshold!r}."
+                )
+        if (
+            isinstance(threshold, bool)
+            or not isinstance(threshold, (int, float))
+            or math.isnan(float(threshold))
+            or float(threshold) < 0.0
+        ):
+            raise ValueError(
+                "SpQRConfig: `outlier_relative_threshold` must be a non-negative "
+                f"number or infinity, got {threshold!r}."
+            )
+        self.outlier_relative_threshold = float(threshold)
+        if not isinstance(self.simplified_outliers, bool):
+            raise TypeError("SpQRConfig: `simplified_outliers` must be a bool.")
+        if self.layout_version != "spqr-v1":
+            raise ValueError(
+                f"SpQRConfig: `layout_version` must be 'spqr-v1', got {self.layout_version!r}."
+            )
+        incompatible = {
+            "gptaq": self.gptaq,
+            "qep": self.qep,
+            "lpcd": self.lpcd,
+            "foem": self.foem,
+            "rescomp": self.rescomp,
+            "g2ptq": self.g2ptq,
+            "jointq": self.jointq,
+            "magr": self.magr,
+            "qronos": self.qronos,
+            "drq": self.drq,
+            "moequant": self.moequant,
+            "gsq": self.gsq,
+            "gsq_training": self.gsq_training,
+            "activation": self.activation,
+            "preprocessors": self.preprocessors,
+            "adapter": self.adapter,
+        }
+        requested = [
+            name
+            for name, value in incompatible.items()
+            if value not in (None, False, [])
+            and not (name in ("gsq", "gsq_training") and not getattr(value, "enabled", False))
+        ]
+        if requested:
+            raise ValueError(
+                "SpQRConfig: unsupported option(s) for SpQR: "
+                + ", ".join(f"`{name}`" for name in requested)
+                + "."
+            )
+        if self.mock_quantization:
+            raise ValueError("SpQRConfig: `mock_quantization` is not supported.")
+        if bool(self.static_groups) or bool(self.act_group_aware):
+            raise ValueError(
+                "SpQRConfig: `static_groups` and `act_group_aware` are not supported."
+            )
+        super().__post_init__()
+
+    def supported_bit_widths(self) -> Tuple[int, ...]:
+        return SPQR_VALID_BITS
+
+    def _update_output_payload(self, out: Dict[str, Any]) -> None:
+        threshold = out.get("outlier_relative_threshold")
+        if isinstance(threshold, float) and math.isinf(threshold):
+            out["outlier_relative_threshold"] = "inf"
+        super()._update_output_payload(out)
+
+    def calculate_bits_per_weight(self):
+        from .spqr_codec import spqr_stored_bpw
+
+        bpw = spqr_stored_bpw(4096, 4096, 0)
+        log.info(
+            f"Estimated Quantization BPW (bits per weight): {bpw:.6f} bpw "
+            "for a large projection without sparse outliers "
+            "(3-bit first level + 6/16 bits second level + 64/256 bits FP16 grid parameters)"
+        )
+
+    def _normalize_bits_field(
+        self, bits_value, checkpoint_format: FORMAT, *, field: str = "bits"
+    ):
+        del checkpoint_format
+        if isinstance(bits_value, bool) or not isinstance(bits_value, int):
+            raise ValueError(
+                f"SpQRConfig: `{field}` must be one of {list(SPQR_VALID_BITS)}, got {bits_value!r}."
+            )
+        if bits_value not in SPQR_VALID_BITS:
+            raise ValueError(
+                f"SpQRConfig: `{field}` must be one of {list(SPQR_VALID_BITS)}, got {bits_value!r}."
+            )
+
+        return bits_value
+
+    def _normalize_dynamic_layer_config(
+        self,
+        layer_name: str,
+        layer_dict: Dict[str, Any],
+        *,
+        valid_bit_widths: List[int],
+        checkpoint_format: FORMAT,
+    ) -> None:
+        del valid_bit_widths, checkpoint_format
+        unsupported = sorted(key for key in layer_dict if key != "bits")
+        if unsupported:
+            raise ValueError(
+                "SpQRConfig: dynamic overrides for layer "
+                f"{layer_name!r} may only set `bits` (got {', '.join(unsupported)})."
+            )
+        if "bits" in layer_dict:
+            layer_dict["bits"] = self._normalize_bits_field(
+                layer_dict["bits"], FORMAT.SPQR, field=f"dynamic['{layer_name}'].bits"
+            )
+
+    def quant_linear_init_kwargs(self) -> Dict[str, Any]:
+        return {
+            "kernel": resolve_kernel_config(self),
+            "row_group_size": self.row_group_size,
+            "layout_version": self.layout_version,
+        }
+
+
+SLIM_LLM_VALID_BITS: Tuple[int, ...] = (2, 3, 4)
+
+
+@dataclass
+class SlimLLMConfig(GPTQConfig):
+    """Configuration for SliM-LLM salience-driven groupwise mixed precision.
+
+    ``slim-llm-v1`` stores one average bit width per group as either ``N-1``,
+    ``N`` or ``N+1``, packed low-bit-first, plus FP16 per-row group affine
+    parameters.  The default base width is 3 bits with 128-column groups.
+    """
+
+    method: METHOD = field(default=METHOD.SLIM_LLM)
+    format: FORMAT = field(default=FORMAT.SLIM_LLM)
+    bits: int = field(default=3, metadata={"choices": list(SLIM_LLM_VALID_BITS)})
+    group_size: int = field(default=128)
+    desc_act: Optional[bool] = field(default=False)
+    sym: bool = field(default=False)
+    use_sba: bool = field(default=True)
+    use_sqc: bool = field(default=True)
+    salience_weight: float = field(default=1.0)
+    tau_radius: float = field(default=0.1)
+    tau_steps: int = field(default=50)
+    sba_tokens: int = field(default=512)
+    layout_version: str = field(default="slim-llm-v1")
+
+    _METHOD = METHOD.SLIM_LLM
+    _EXPORT_FORMATS = SLIM_LLM_EXPORT_FORMATS
+    _FACTORY_FORMATS = SLIM_LLM_EXPORT_FORMATS
+    _DEFAULT_DESC_ACT = False
+    _OUTPUT_FIELDS = (
+        "use_sba",
+        "use_sqc",
+        "salience_weight",
+        "tau_radius",
+        "tau_steps",
+        "sba_tokens",
+        "layout_version",
+    )
+
+    def __post_init__(self):
+        self._validate_bool_fields()
+        if self.desc_act not in (False, None):
+            raise ValueError("SlimLLMConfig: `desc_act` must be False for SliM-LLM.")
+        if not isinstance(self.sym, bool) or self.sym:
+            raise ValueError("SlimLLMConfig: SliM-LLM uses asymmetric affine grids; `sym` must be False.")
+        if isinstance(self.bits, bool) or not isinstance(self.bits, int) or self.bits not in SLIM_LLM_VALID_BITS:
+            raise ValueError(
+                f"SlimLLMConfig: `bits` must be one of {list(SLIM_LLM_VALID_BITS)}, got {self.bits!r}."
+            )
+        if isinstance(self.group_size, bool) or not isinstance(self.group_size, int) or self.group_size <= 0:
+            raise ValueError(
+                f"SlimLLMConfig: `group_size` must be a positive integer, got {self.group_size!r}."
+            )
+        if not isinstance(self.use_sba, bool):
+            raise TypeError("SlimLLMConfig: `use_sba` must be a bool.")
+        if not isinstance(self.use_sqc, bool):
+            raise TypeError("SlimLLMConfig: `use_sqc` must be a bool.")
+        if (
+            isinstance(self.salience_weight, bool)
+            or not isinstance(self.salience_weight, (int, float))
+            or not math.isfinite(float(self.salience_weight))
+            or float(self.salience_weight) < 0.0
+        ):
+            raise ValueError(
+                "SlimLLMConfig: `salience_weight` must be a finite non-negative number, "
+                f"got {self.salience_weight!r}."
+            )
+        self.salience_weight = float(self.salience_weight)
+        if (
+            isinstance(self.tau_radius, bool)
+            or not isinstance(self.tau_radius, (int, float))
+            or not math.isfinite(float(self.tau_radius))
+            or not 0.0 <= float(self.tau_radius) < 1.0
+        ):
+            raise ValueError(
+                "SlimLLMConfig: `tau_radius` must be in [0, 1), "
+                f"got {self.tau_radius!r}."
+            )
+        self.tau_radius = float(self.tau_radius)
+        if isinstance(self.tau_steps, bool) or not isinstance(self.tau_steps, int) or self.tau_steps <= 0:
+            raise ValueError(
+                f"SlimLLMConfig: `tau_steps` must be a positive integer, got {self.tau_steps!r}."
+            )
+        if isinstance(self.sba_tokens, bool) or not isinstance(self.sba_tokens, int) or self.sba_tokens <= 0:
+            raise ValueError(
+                f"SlimLLMConfig: `sba_tokens` must be a positive integer, got {self.sba_tokens!r}."
+            )
+        if self.layout_version != "slim-llm-v1":
+            raise ValueError(
+                f"SlimLLMConfig: `layout_version` must be 'slim-llm-v1', got {self.layout_version!r}."
+            )
+        incompatible = {
+            "gptaq": self.gptaq,
+            "qep": self.qep,
+            "lpcd": self.lpcd,
+            "foem": self.foem,
+            "rescomp": self.rescomp,
+            "g2ptq": self.g2ptq,
+            "jointq": self.jointq,
+            "magr": self.magr,
+            "qronos": self.qronos,
+            "drq": self.drq,
+            "moequant": self.moequant,
+            "gsq": self.gsq,
+            "gsq_training": self.gsq_training,
+            "activation": self.activation,
+            "preprocessors": self.preprocessors,
+            "adapter": self.adapter,
+        }
+        requested = [
+            name
+            for name, value in incompatible.items()
+            if value not in (None, False, [])
+            and not (name in ("gsq", "gsq_training") and not getattr(value, "enabled", False))
+        ]
+        if requested:
+            raise ValueError(
+                "SlimLLMConfig: unsupported option(s) for SliM-LLM: "
+                + ", ".join(f"`{name}`" for name in requested)
+                + "."
+            )
+        if self.mock_quantization:
+            raise ValueError("SlimLLMConfig: `mock_quantization` is not supported.")
+        if bool(self.static_groups) or bool(self.act_group_aware):
+            raise ValueError(
+                "SlimLLMConfig: `static_groups` and `act_group_aware` are not supported."
+            )
+        super().__post_init__()
+
+    def supported_bit_widths(self) -> Tuple[int, ...]:
+        return SLIM_LLM_VALID_BITS
+
+    def calculate_bits_per_weight(self):
+        from .slim_llm_codec import slim_llm_stored_bpw
+
+        group_count = (4096 + self.group_size - 1) // self.group_size
+        bpw = slim_llm_stored_bpw(
+            4096, 4096, self.group_size, [self.bits] * group_count
+        )
+        log.info(
+            f"Estimated Quantization BPW (bits per weight): {bpw:.6f} bpw "
+            f"for a large projection at an average {self.bits}-bit group width"
+        )
+
+    def _normalize_bits_field(
+        self, bits_value, checkpoint_format: FORMAT, *, field: str = "bits"
+    ):
+        del checkpoint_format
+        if isinstance(bits_value, bool) or not isinstance(bits_value, int):
+            raise ValueError(
+                f"SlimLLMConfig: `{field}` must be one of {list(SLIM_LLM_VALID_BITS)}, got {bits_value!r}."
+            )
+        if bits_value not in SLIM_LLM_VALID_BITS:
+            raise ValueError(
+                f"SlimLLMConfig: `{field}` must be one of {list(SLIM_LLM_VALID_BITS)}, got {bits_value!r}."
+            )
+        return bits_value
+
+    def _normalize_dynamic_layer_config(
+        self,
+        layer_name: str,
+        layer_dict: Dict[str, Any],
+        *,
+        valid_bit_widths: List[int],
+        checkpoint_format: FORMAT,
+    ) -> None:
+        del valid_bit_widths, checkpoint_format
+        unsupported = sorted(key for key in layer_dict if key != "bits")
+        if unsupported:
+            raise ValueError(
+                "SlimLLMConfig: dynamic overrides for layer "
+                f"{layer_name!r} may only set `bits` (got {', '.join(unsupported)})."
+            )
+        if "bits" in layer_dict:
+            layer_dict["bits"] = self._normalize_bits_field(
+                layer_dict["bits"], FORMAT.SLIM_LLM, field=f"dynamic['{layer_name}'].bits"
+            )
+
+    def quant_linear_init_kwargs(self) -> Dict[str, Any]:
+        return {
+            "kernel": resolve_kernel_config(self),
+            "layout_version": self.layout_version,
+        }
+
+
 OMNIQUANT_VALID_BITS: Tuple[int, ...] = (2, 3, 4, 5, 6, 7, 8)
 
 
@@ -15622,7 +17745,7 @@ class OmniQuantConfig(GPTQConfig):
     desc_act: Optional[bool] = field(default=False)
     sym: bool = field(default=False)
     lm_head: bool = field(default=False)
-    offload_to_disk: bool = field(default=False)
+    offload: OffloadConfig = field(default_factory=lambda: OffloadConfig(enabled=False))
 
     lwc: bool = field(default=True)
     let: bool = field(default=False)
@@ -15673,7 +17796,7 @@ class OmniQuantConfig(GPTQConfig):
                 "OmniQuantConfig: `lm_head` quantization is not supported; leave "
                 "`lm_head=False`."
             )
-        if self.p2p is not None:
+        if self.placement.p2p is not None:
             raise ValueError(
                 "OmniQuantConfig: `p2p` is not supported; OmniQuant runs on one device."
             )
@@ -15710,12 +17833,12 @@ class OmniQuantConfig(GPTQConfig):
                         f"{layer_name!r} may only set `bits` "
                         f"(got {', '.join(unsupported)})."
                     )
-        if self.offload_to_disk:
+        if self.offload.enabled:
             log.warn(
                 "OmniQuantConfig: block-level optimization requires resident decoder "
-                "blocks; disabling `offload_to_disk`."
+                "blocks; disabling `offload.enabled`."
             )
-            self.offload_to_disk = False
+            self.offload.enabled = False
 
         super().__post_init__()
 
@@ -15780,9 +17903,9 @@ class OmniQuantConfig(GPTQConfig):
             raise ValueError("OmniQuantConfig: `gsq` is not supported.")
         if self.gsq_training is not None:
             raise ValueError("OmniQuantConfig: `gsq_training` is not supported.")
-        if self.offload_to_disk:
-            raise ValueError("OmniQuantConfig: `offload_to_disk` is not supported.")
-        if self.p2p is not None:
+        if self.offload.enabled:
+            raise ValueError("OmniQuantConfig: `offload.enabled` is not supported.")
+        if self.placement.p2p is not None:
             raise ValueError("OmniQuantConfig: `p2p` is not supported.")
         if self.adapter is not None:
             raise ValueError("OmniQuantConfig: EoRA adapter generation is not supported.")
@@ -16327,10 +18450,9 @@ class FP8Config(PreProcessorConfig):
 
         explicit_block_size = "weight_block_size" in layer_dict
         block_size = _normalize_fp8_weight_block_size(layer_dict.get("weight_block_size"))
-        raw_format = layer_dict.get(FORMAT_FIELD_CODE, layer_dict.get("fmt"))
+        raw_format = layer_dict.get(FORMAT_FIELD_CODE)
         if raw_format is not None:
             layer_dict[FORMAT_FIELD_CODE] = _normalize_fp8_fmt(raw_format)
-        layer_dict.pop("fmt", None)
         method_override_present = "weight_scale_method" in layer_dict
         if method_override_present or explicit_block_size:
             if explicit_block_size:
@@ -16796,7 +18918,7 @@ class BitsAndBytesConfig(PreProcessorConfig):
             valid_bit_widths=METHOD_SUPPORTED_BITS[METHOD.BITSANDBYTES],
             method=METHOD.BITSANDBYTES,
         )
-        raw_format = layer_dict.get(FORMAT_FIELD_CODE, layer_dict.get("bnb_quant_type"))
+        raw_format = layer_dict.get(FORMAT_FIELD_CODE)
         if raw_format is not None:
             layer_dict[FORMAT_FIELD_CODE] = _normalize_bitsandbytes_format(raw_format, bits=dynamic_bits)
         else:
@@ -16811,19 +18933,8 @@ class BitsAndBytesConfig(PreProcessorConfig):
                 effective_format = _normalize_bitsandbytes_format(None, bits=effective_bits)
             if effective_format != self.format:
                 layer_dict[FORMAT_FIELD_CODE] = effective_format
-        layer_dict.pop("bnb_quant_type", None)
-        if "block_size" in layer_dict or "bnb_block_size" in layer_dict:
-            layer_dict["block_size"] = _normalize_bitsandbytes_block_size(
-                layer_dict.get("block_size", layer_dict.get("bnb_block_size"))
-            )
-        layer_dict.pop("bnb_block_size", None)
-        if "compress_statistics" in layer_dict or "bnb_compress_statistics" in layer_dict:
-            # `_validate_dynamic_boolean_overrides` already rejected a string
-            # like `"False"`; keep the real bool instead of re-coercing it.
-            layer_dict["compress_statistics"] = layer_dict.get(
-                "compress_statistics", layer_dict.get("bnb_compress_statistics")
-            )
-        layer_dict.pop("bnb_compress_statistics", None)
+        if "block_size" in layer_dict:
+            layer_dict["block_size"] = _normalize_bitsandbytes_block_size(layer_dict["block_size"])
 
     def quant_linear_init_kwargs(self) -> Dict[str, Any]:
         return {
@@ -16833,29 +18944,6 @@ class BitsAndBytesConfig(PreProcessorConfig):
             "compress_statistics": self.compress_statistics,
         }
 
-    @property
-    def bnb_quant_type(self) -> str:
-        return self.format
-
-    @bnb_quant_type.setter
-    def bnb_quant_type(self, value: str) -> None:
-        self.format = _normalize_bitsandbytes_format(value, bits=int(self.bits))
-
-    @property
-    def bnb_block_size(self) -> int:
-        return self.block_size
-
-    @bnb_block_size.setter
-    def bnb_block_size(self, value: int) -> None:
-        self.block_size = _normalize_bitsandbytes_block_size(value)
-
-    @property
-    def bnb_compress_statistics(self) -> bool:
-        return self.compress_statistics
-
-    @bnb_compress_statistics.setter
-    def bnb_compress_statistics(self, value: bool) -> None:
-        self.compress_statistics = bool(value)
 
 @dataclass
 class EXL3Config(PreProcessorConfig):
@@ -17121,9 +19209,9 @@ class EXL3Config(PreProcessorConfig):
 
         # Rotation fuses orthogonal transforms into the weights and requires
         # materialized tensors; meta-device/shell loading cannot be used.
-        if self.model_rotation and self.offload_to_disk:
-            log.warn(f"{self.__class__.__name__}: `rotation` is incompatible with `offload_to_disk`; disabling disk offload.")
-            self.offload_to_disk = False
+        if self.model_rotation and self.offload.enabled:
+            log.warn(f"{self.__class__.__name__}: `rotation` is incompatible with `offload.enabled`; disabling disk offload.")
+            self.offload.enabled = False
 
         self._ensure_offload_temp_dir()
 
@@ -17139,8 +19227,10 @@ class EXL3Config(PreProcessorConfig):
         )
         self.gc_mode = _normalize_gc_mode(self.gc_mode)
         self.moe = _normalize_moe_config(self.moe)
-        self.p2p = _normalize_p2p_config(self.p2p)
-        self.kernel = _normalize_kernel_config(self.kernel)
+        if not isinstance(self.placement, PlacementConfig):
+            raise TypeError("QuantizeConfig.placement must be a PlacementConfig")
+        if self.placement.plan is not None:
+            raise ValueError("Quantization placement accepts a device pool, not a module plan")
         self._normalize_runtime_config()
 
     def _update_meta_payload(self, meta_payload: Dict[str, Any]) -> None:
@@ -17446,12 +19536,12 @@ class SINQConfig(RTNConfig):
         # weight-only looper runs. The disk-offload meta shell has no weights
         # to forward, so `_calibrate_sinq_awq` rejects it; disable the shell
         # here, where the rest of SINQ's incompatible options are normalized.
-        if self.awq and self.offload_to_disk:
+        if self.awq and self.offload.enabled:
             log.warn(
                 "SINQConfig: A-SINQ calibrates the materialized model, so "
-                "`offload_to_disk` is incompatible; disabling disk offload."
+                "`offload.enabled` is incompatible; disabling disk offload."
             )
-            self.offload_to_disk = False
+            self.offload.enabled = False
         if type(self.awq_samples) is not int or self.awq_samples <= 0:
             raise ValueError(
                 "SINQConfig: `awq_samples` must be a positive integer, "
@@ -17699,7 +19789,7 @@ def clone_weight_only_config_for_module(
         elif isinstance(qcfg_clone, FP8Config):
             dynamic_format = resolved_cfg.get(FORMAT_FIELD_CODE, None)
             if dynamic_format is None:
-                dynamic_format = resolved_cfg.get("fmt", qcfg_clone.format)
+                dynamic_format = qcfg_clone.format
             dynamic_block_size = resolved_cfg.get("weight_block_size", qcfg_clone.weight_block_size)
             block_size = _normalize_fp8_weight_block_size(dynamic_block_size)
             qcfg_clone.format = _normalize_fp8_fmt(dynamic_format)
@@ -17717,16 +19807,16 @@ def clone_weight_only_config_for_module(
                 format_value=FORMAT.BITSANDBYTES,
             )
             qcfg_clone.format = _normalize_bitsandbytes_format(
-                resolved_cfg.get(FORMAT_FIELD_CODE, resolved_cfg.get("bnb_quant_type", qcfg_clone.format)),
+                resolved_cfg.get(FORMAT_FIELD_CODE, qcfg_clone.format),
                 bits=int(qcfg_clone.bits),
             )
             qcfg_clone.block_size = _normalize_bitsandbytes_block_size(
-                resolved_cfg.get("block_size", resolved_cfg.get("bnb_block_size", qcfg_clone.block_size)),
+                resolved_cfg.get("block_size", qcfg_clone.block_size),
             )
             qcfg_clone.compress_statistics = bool(
                 resolved_cfg.get(
                     "compress_statistics",
-                    resolved_cfg.get("bnb_compress_statistics", qcfg_clone.compress_statistics),
+                    qcfg_clone.compress_statistics,
                 )
             )
         elif isinstance(qcfg_clone, FTQConfig):
@@ -17878,9 +19968,17 @@ _METHOD_OR_FORMAT_CONFIG_CLASSES = (
     (METHOD.RPTQ, FORMAT.RPTQ, RPTQConfig),
     (METHOD.KRONQ, FORMAT.KRONQ, KronQConfig),
     (METHOD.OWQ, FORMAT.OWQ, OWQConfig),
+    (METHOD.MIXLLM, FORMAT.MIXLLM, MixLLMConfig),
+    (METHOD.QUIK, FORMAT.QUIK, QuikConfig),
     (METHOD.SQUEEZELLM, FORMAT.SQUEEZELLM, SqueezeLLMConfig),
     (METHOD.RECAST, FORMAT.RECAST, ReCastConfig),
+    (METHOD.AFFINEQUANT, FORMAT.AFFINEQUANT, AffineQuantConfig),
+    (METHOD.FLATQUANT, FORMAT.FLATQUANT, FlatQuantConfig),
+    (METHOD.DUQUANT, FORMAT.DUQUANT, DuQuantConfig),
     (METHOD.GPTVQ, FORMAT.GPTVQ, GPTVQConfig),
+    (METHOD.AAAC, FORMAT.AAAC, AAACConfig),
+    (METHOD.SPQR, FORMAT.SPQR, SpQRConfig),
+    (METHOD.SLIM_LLM, FORMAT.SLIM_LLM, SlimLLMConfig),
     (METHOD.FTQ, FORMAT.FTQ, FTQConfig),
     (METHOD.MDBF, FORMAT.MDBF, MDBFConfig),
     (None, FORMAT.MXFP4_MACAQ, MacaqConfig),
@@ -17993,7 +20091,7 @@ def _resolve_quantize_config_class(payload: Dict[str, Any]) -> type[BaseQuantize
 
 _CONCRETE_QUANTIZE_CONFIG_CLASSES = (
     GPTQConfig, ADMMQConfig, QuantEaseConfig, SignRoundConfig, VQRoundConfig, TSGOConfig, TesseraQConfig, OmniQuantConfig, OstQuantConfig, QescConfig, AWQConfig, ParoConfig, QQQConfig, TWLAConfig, VPTQConfig,
-    TetraConfig, AQLMConfig, LLVQConfig, FITQConfig, CDQuantConfig, RPTQConfig, KronQConfig, OWQConfig, SqueezeLLMConfig, ReCastConfig, GPTVQConfig, FTQConfig, MDBFConfig, MacaqConfig, NVFP4Config, CPTCConfig, NF12Config,
+    TetraConfig, AQLMConfig, LLVQConfig, FITQConfig, CDQuantConfig, RPTQConfig, KronQConfig, OWQConfig, MixLLMConfig, QuikConfig, SqueezeLLMConfig, ReCastConfig, AffineQuantConfig, FlatQuantConfig, DuQuantConfig, GPTVQConfig, SpQRConfig, SlimLLMConfig, FTQConfig, AAACConfig, MDBFConfig, MacaqConfig, NVFP4Config, CPTCConfig, NF12Config,
     TTBlockfloatConfig,
     FP8Config, BitsAndBytesConfig, EXL3Config, RTNConfig, SINQConfig, GGUFConfig,
 )

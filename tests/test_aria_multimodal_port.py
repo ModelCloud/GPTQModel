@@ -9,6 +9,7 @@ from transformers import AriaConfig as RefConfig
 from transformers import AriaForConditionalGeneration as RefModel
 from transformers import AriaImageProcessor as RefImageProcessor
 
+from gptqmodel import OffloadConfig
 from gptqmodel.models.definitions.aria import AriaQModel
 from gptqmodel.models.ports.aria.processing import AriaImageProcessor, AriaProcessor
 from gptqmodel.models.ports.runtime import TokenizersBackend
@@ -107,7 +108,7 @@ def test_real_image_generation_and_checkpoint_layout(tmp_path, original):
 
 @pytest.mark.parametrize("processor_rows", [False, True], ids=["conversation", "mixed_processor_rows"])
 def test_image_calibration_packs_decoder_and_reloads(tmp_path, processor_rows):
-    from gptqmodel import BACKEND, CalibrationConfig, EagerAttn, GPTQModel
+    from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, EagerAttn, GPTQModel, PlacementConfig
     from gptqmodel.nn_modules.qlinear import BaseQuantLinear
     from gptqmodel.quantization import AWQConfig
 
@@ -116,10 +117,10 @@ def test_image_calibration_packs_decoder_and_reloads(tmp_path, processor_rows):
     proc = image_processor()
     proc.save(src)
     cfg = AWQConfig(
-        device="cpu", bits=4, group_size=16, offload_to_disk=True, offload_to_disk_path=str(tmp_path / "offload")
+        placement=PlacementConfig(device="cpu"), bits=4, group_size=16, offload=OffloadConfig(enabled=True, path=str(tmp_path / 'offload'))
     )
     wrapper = GPTQModel.load(
-        str(src), quant=cfg, backend=BACKEND.TORCH, dtype=torch.float16, attn=EagerAttn()
+        str(src), quant=cfg, backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16), attn=EagerAttn()
     )
     with Image.open(PHOTO) as photo:
         batch = proc(images=photo, text="1 <|img|> 4 5 6 7", return_tensors="pt")
@@ -143,7 +144,7 @@ def test_image_calibration_packs_decoder_and_reloads(tmp_path, processor_rows):
     assert all(name.startswith("model.language_model.layers.") for name in packed)
     wrapper.save(str(dst))
     restored = GPTQModel.load(
-        str(dst), backend=BACKEND.AWQ_TORCH, device="cpu", dtype=torch.float16, attn=EagerAttn()
+        str(dst), backend=BACKEND.AWQ_TORCH, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float16), attn=EagerAttn()
     )
     with torch.inference_mode():
         batch["pixel_values"] = batch["pixel_values"].half()

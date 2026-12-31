@@ -20,12 +20,12 @@ from parameterized import parameterized  # noqa: E402
 from gptqmodel import (  # noqa: E402
     BACKEND,
     GPTQModel,
+    PlacementConfig,
     Tokenizer,  # noqa: E402
     get_best_device,
 )
 from gptqmodel.quantization import FORMAT, METHOD  # noqa: E402
 from gptqmodel.utils.importer import get_kernel_for_backend  # noqa: E402
-from tests.accelerator_gates import requires_nvidia_cuda  # noqa: E402
 
 
 pytestmark = [pytest.mark.model, pytest.mark.slow]
@@ -54,14 +54,12 @@ class TestSave(unittest.TestCase):
         [
             (BACKEND.AUTO),
             (BACKEND.EXLLAMA_V2),
-            (BACKEND.TRITON),
+            (BACKEND.GPTQ_TORCH),
             (BACKEND.BITBLAS),
             (BACKEND.MARLIN),
         ]
     )
     def test_save(self, backend: BACKEND):
-        if backend == BACKEND.TRITON and not requires_nvidia_cuda():
-            self.skipTest("TritonV2Linear is CUDA-only")
         if backend != BACKEND.AUTO:
             self._require_backend(backend)
 
@@ -70,7 +68,7 @@ class TestSave(unittest.TestCase):
         tokenizer = Tokenizer.load(src=MODEL_ID)
 
         # origin model produce correct output
-        origin_model = GPTQModel.load(MODEL_ID, backend=backend, device=device)
+        origin_model = GPTQModel.load(MODEL_ID, backend=backend, placement=PlacementConfig(device=device))
         origin_model_predicted_text = self._generate_or_skip(
             origin_model,
             backend,
@@ -85,7 +83,7 @@ class TestSave(unittest.TestCase):
             origin_model.save(tmpdir)
 
             # saved model produce wrong output
-            new_model = GPTQModel.load(tmpdir, backend=backend, device=device)
+            new_model = GPTQModel.load(tmpdir, backend=backend, placement=PlacementConfig(device=device))
 
             new_model_predicted_text = self._generate_or_skip(
                 new_model,

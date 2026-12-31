@@ -8,6 +8,8 @@ from typing import Optional, Tuple
 
 import torch
 
+from gptqmodel.kernel_capabilities import KERNEL_FEATURE, KERNEL_TRAIT, KernelConstraints
+
 from ...models._const import DEVICE, PLATFORM, normalize_device
 from ...quantization import FORMAT, METHOD
 from ...utils.arch import cuda_capability
@@ -33,28 +35,37 @@ class W4AFP8Linear(PackableQuantLinear):
     # Measured on GB10 (sm_121), torch 2.11.0+cu130: eager runs and an explicit
     # torch.cuda.graph capture succeeds, but `forward` is decorated with
     # `@torch.compiler.disable`, so dynamo always breaks: EAGER only.
-    SUPPORTS_COMPILE_LEVEL = COMPILE_LEVEL.EAGER
-    SUPPORTS_GRAPH_CAPTURE = True
 
-    SUPPORTS_BACKENDS = [BACKEND.GPTQ_W4AFP8]
-    SUPPORTS_METHODS = [METHOD.GPTQ]
     # A saved activation policy selects this backend. Ordinary GPTQ loads do not.
-    SUPPORTS_FORMATS = {FORMAT.GPTQ: 0, FORMAT.GPTQ_V2: 0}
-    SUPPORTS_BITS = [4]
-    SUPPORTS_GROUP_SIZE = [128]
-    SUPPORTS_DESC_ACT = [False]
-    SUPPORTS_SYM = [True]
-    SUPPORTS_SHARDS = True
-    SUPPORTS_TRAINING = False
-    SUPPORTS_AUTO_PADDING = False
-    SUPPORTS_IN_FEATURES_DIVISIBLE_BY = [128]
-    SUPPORTS_OUT_FEATURES_DIVISIBLE_BY = [32]
-    SUPPORTS_DEVICES = [DEVICE.CUDA]
-    SUPPORTS_PLATFORM = [PLATFORM.LINUX]
-    SUPPORTS_PACK_DTYPES = [torch.int32]
-    SUPPORTS_ADAPTERS = []
-    SUPPORTS_DTYPES = [torch.float16, torch.bfloat16]
-    REQUIRES_FORMAT_V2 = True
+    TRAITS = frozenset({
+        KERNEL_TRAIT.REQUIRES_FORMAT_V2,
+        KERNEL_TRAIT.GROUPED,
+        KERNEL_TRAIT.PACKED_GROUPED,
+    })
+    SUPPORTS = frozenset({
+        KERNEL_FEATURE.SHARDS,
+        KERNEL_FEATURE.SHARDED_LOAD,
+        KERNEL_FEATURE.GRAPH_CAPTURE,
+        KERNEL_FEATURE.BACKEND_SELECTION,
+        KERNEL_FEATURE.RAW_PACKING,
+    })
+    CONSTRAINTS = KernelConstraints(
+        compile_level=COMPILE_LEVEL.EAGER,
+        backends=(BACKEND.GPTQ_W4AFP8,),
+        methods=(METHOD.GPTQ,),
+        formats={FORMAT.GPTQ: 0, FORMAT.GPTQ_V2: 0},
+        bits=(4,),
+        group_sizes=(128,),
+        desc_act=(False,),
+        sym=(True,),
+        in_features_divisible_by=(128,),
+        out_features_divisible_by=(32,),
+        devices=(DEVICE.CUDA,),
+        platforms=(PLATFORM.LINUX,),
+        pack_dtypes=(torch.int32,),
+        adapters=(),
+        dtypes=(torch.float16, torch.bfloat16),
+    )
     QUANT_TYPE = "w4afp8"
     # Native E4M3 tensor-core products start with Ada Lovelace (SM 8.9);
     # Hopper and Blackwell parts qualify as well. Subclasses with a narrower

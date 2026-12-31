@@ -8,6 +8,7 @@ from abc import ABC, abstractmethod
 from dataclasses import dataclass, field, fields, replace
 from typing import ClassVar, Optional, Union
 
+from ..capabilities import ATTN
 from .backend import BACKEND, normalize_backend
 from .kernel import KernelConfig, _coerce_kernel_config
 
@@ -55,13 +56,15 @@ class TorchConfig(BackendConfig):
     backend: ClassVar[BACKEND] = BACKEND.GPTQ_TORCH
     _kernel_fields: ClassVar[dict[str, str]] = {
         name: f"torch_{name}"
-        for name in ("streaming", "stream_tile", "triton_dequant", "rocm_gemv", "rocm_gemm")
+        for name in ("streaming", "stream_tile", "triton_dequant", "rocm_gemv", "rocm_gemm", "cache_weights", "lookahead")
     }
     streaming: bool = False
     stream_tile: int = 512
     triton_dequant: Optional[bool] = None
     rocm_gemv: bool = True
     rocm_gemm: bool = True
+    cache_weights: bool = False
+    lookahead: bool = False
 
 
 @dataclass(frozen=True)
@@ -136,11 +139,13 @@ class EXL3CUDAConfig(BackendConfig):
 
     backend: ClassVar[BACKEND] = BACKEND.EXL3_EXLLAMA_V3
     _kernel_fields: ClassVar[dict[str, str]] = {
+        "exact_decode": "exl3_exact_decode",
         "fp16_gemv": "exl3_fp16_gemv",
         "fused_gemm": "exl3_fused_gemm",
         "int8_gemv": "exl3_int8_gemv",
         "tile_batch": "exl3_tile_batch",
     }
+    exact_decode: bool = False
     fp16_gemv: bool = False
     fused_gemm: bool = False
     int8_gemv: int = 0
@@ -215,28 +220,56 @@ class TTBlockFloatConfig(BackendConfig):
 class AttnConfig:
     """Select an attention implementation supported by the model."""
 
-    implementation: str
+    backend: ATTN
+    sdpa_force_gqa: bool = field(default=False, kw_only=True)
+    flash_deterministic: bool = field(default=False, kw_only=True)
 
     def __post_init__(self):
-        if not isinstance(self.implementation, str):
-            raise TypeError("AttnConfig.implementation must be a string")
-        if not self.implementation.strip():
-            raise ValueError("AttnConfig.implementation must be non-empty")
+        if type(self.sdpa_force_gqa) is not bool or type(self.flash_deterministic) is not bool:
+            raise TypeError("AttnConfig dispatch flags must be bool")
+        if not isinstance(self.backend, str):
+            raise TypeError("AttnConfig.backend must be an ATTN member")
+        object.__setattr__(self, "backend", ATTN(self.backend))
+
+    @property
+    def implementation(self) -> str:
+        """String used by the local port configuration ABI."""
+        return self.backend.value
+
+
+@dataclass(frozen=True)
+class AutoAttn(AttnConfig):
+    backend: ATTN = field(default=ATTN.AUTO, init=False)
 
 
 @dataclass(frozen=True)
 class SDPAttn(AttnConfig):
-    implementation: str = field(default="sdpa", init=False)
+    backend: ATTN = field(default=ATTN.SDPA, init=False)
 
 
 @dataclass(frozen=True)
 class EagerAttn(AttnConfig):
-    implementation: str = field(default="eager", init=False)
+    backend: ATTN = field(default=ATTN.EAGER, init=False)
 
 
 @dataclass(frozen=True)
 class Flash2Attn(AttnConfig):
-    implementation: str = field(default="flash_attention_2", init=False)
+    backend: ATTN = field(default=ATTN.FLASH2, init=False)
+
+
+@dataclass(frozen=True)
+class Flash3Attn(AttnConfig):
+    backend: ATTN = field(default=ATTN.FLASH3, init=False)
+
+
+@dataclass(frozen=True)
+class Flash4Attn(AttnConfig):
+    backend: ATTN = field(default=ATTN.FLASH4, init=False)
+
+
+@dataclass(frozen=True)
+class FlexAttn(AttnConfig):
+    backend: ATTN = field(default=ATTN.FLEX, init=False)
 
 
 @dataclass(frozen=True)
@@ -248,6 +281,7 @@ class RuntimeConfig(_KernelSettings):
     cpu_pack_workers: Optional[int] = None
     pool_intraop_threads: Optional[int] = None
     floatx_cpu_threads: Optional[int] = None
+    gguf_native_quantized_loader: bool = True
     gguf_dequant_device: Optional[str] = None
     gguf_dequant_chunk_bytes: int = 256 * 1024 * 1024
     # ccache/sccache launcher that torch >= 2.13 prepends to JIT kernel
@@ -256,12 +290,45 @@ class RuntimeConfig(_KernelSettings):
     # without it; ``False`` never uses it; ``True`` always does, with no
     # retry. See docs/jit-kernel-builds.md.
     compiler_cache: Optional[bool] = None
+    # Compile dequantization and matmul in Torch linear kernels.
+    torch_compile: bool = True
     exl3_host_rss_limit_bytes: int = 0
     exl3_cuda_allocation_limit_bytes: int = 0
     exl3_memory_telemetry_interval_batches: int = 0
     exl3_capture_batch_spool: Optional[str] = None
     exl3_capture_batch_checkpoint_interval: int = 1
     exl3_capture_frontier: Optional[str] = None
+    # Shared numerical, build and resource controls without a backend-specific owner.
+    gptq_fused_block_update: bool = True
+    npu_cholesky_block_size: int = 64
+    floatx_cpu_native_fp8: bool = False
+    floatx_cpu_simd_level: int = 2
+    fp8_scaled_mm: Optional[bool] = None
+    cpu_bf16x3_matmul: bool = True
+    disable_bitblas: bool = False
+    bitblas_enable_tuning: Optional[bool] = None
+    gsq_disable_cuda_relaxation: bool = False
+    gsq_disable_hip_relaxation: bool = False
+    fitq_cpu_isa: Optional[int] = None
+    rocm_quant_blas: Optional[str] = None
+    metal_linalg: bool = True
+    mlx_grid_fit: bool = True
+    mlx_gptq_block: bool = True
+    cpu_pack_start_method: Optional[str] = None
+    linear_prewarm: bool = True
+    quantize_prewarm: bool = True
+    pool_prewarm: bool = True
+    machete_offline: bool = False
+    nf12_hip_force_dot_fallback: bool = False
+    tt_cooldown_secs: Optional[float] = None
+    tt_gddr_soft_limit_c: Optional[float] = None
+    tt_gddr_max_wait_secs: Optional[float] = None
+    image_fetch_max_bytes: Optional[int] = None
+    image_fetch_max_pixels: Optional[int] = None
+    kernel_rebuild: bool = False
+    nvcc_compile_level: Optional[str] = None
+    torch_ops_lock_timeout: Optional[float] = None
+    qqq_chunked_fallback: bool = False
 
 
 Backend = Union[str, BACKEND, BackendConfig]
@@ -283,16 +350,11 @@ def resolve_backend_config(
     if kernel is None:
         return selected, KernelConfig(**options) if typed or options else None
     policy = _coerce_kernel_config(kernel)
-    # Legacy KernelConfig includes defaults for every owner. Only settings
-    # differing from those defaults can express a competing request.
-    defaults = KernelConfig()
+    # Internal callers can forward an already resolved snapshot. It must
+    # agree with every explicitly selected owner, including its defaults.
     for key, value in options.items():
-        current = getattr(policy, key)
-        default = getattr(defaults, key)
-        if current != default and current != value:
-            if value != default:
-                raise ValueError(f"Conflicting settings for `{key}` in kernel and typed controls")
-            options[key] = current
+        if getattr(policy, key) != value:
+            raise ValueError(f"Conflicting settings for `{key}` in kernel and typed controls")
     return selected, replace(policy, **options)
 
 
@@ -316,12 +378,8 @@ def inherited_quantize_backend(qcfg, backend):
 def resolve_quantize_backend(backend, qcfg, kernel=None, runtime=None, *, inherit=False):
     """Resolve a quantization config's backend and policy at an API boundary.
 
-    ``qcfg.kernel`` and ``qcfg.runtime`` hold only caller-supplied settings:
-    those given on the config itself and the loader's ``kernel=`` /
-    ``runtime=`` arguments, which replace the field of the same kind. The
-    policy derived from them and a typed backend is kept in
-    ``qcfg._resolved_kernel``, never written back to ``qcfg.kernel``, so a
-    later call cannot mistake it for a caller-supplied legacy policy.
+    The loader resolves a private recipe. Only the live model receives
+    the selected backend, runtime controls and resulting kernel snapshot.
 
     With inherit=True, quantize(backend=AUTO) keeps the dense load's selection.
     """
@@ -337,12 +395,11 @@ def resolve_quantize_backend(backend, qcfg, kernel=None, runtime=None, *, inheri
         kernel = _coerce_kernel_config(kernel)
     if runtime is not None and not isinstance(runtime, RuntimeConfig):
         raise TypeError("runtime must be a RuntimeConfig or None")
-    effective_kernel = kernel if kernel is not None else qcfg.kernel
+    if runtime is not None and qcfg.runtime is not None and runtime != qcfg.runtime:
+        raise ValueError("Conflicting runtime settings on load and quant")
     effective_runtime = runtime if runtime is not None else qcfg.runtime
-    selected, policy = resolve_backend_config(backend, effective_kernel, effective_runtime)
+    selected, policy = resolve_backend_config(backend, kernel, effective_runtime)
     # Record caller settings only once they validated together.
-    if kernel is not None:
-        qcfg.kernel = kernel
     if runtime is not None:
         qcfg.runtime = runtime
     if isinstance(backend, BackendConfig):
@@ -366,5 +423,5 @@ __all__ = [
     "AwqTritonConfig", "SwordfishConfig", "GGUFTorchConfig", "GGUFCPPConfig", "GGUFCUDAConfig",
     "ParoCUDAConfig", "ParoTritonConfig", "BitsAndBytesConfig", "TTBlockFloatConfig",
     "EXL3CUDAConfig", "RuntimeConfig",
-    "AttnConfig", "EagerAttn", "Flash2Attn", "SDPAttn",
+    "AttnConfig", "AutoAttn", "EagerAttn", "Flash2Attn", "Flash3Attn", "Flash4Attn", "FlexAttn", "SDPAttn",
 ]

@@ -5,7 +5,7 @@
 import pytest
 import torch
 
-from gptqmodel import ShardConfig
+from gptqmodel import SaveConfig, ShardConfig
 from tests.test_standalone_llama import compare_decoding, convert_sharded
 
 
@@ -52,7 +52,7 @@ def packed(request, tmp_path_factory):
                 weight.uniform_(-0.35, 0.35)
             elif name.endswith(".bias"):
                 weight.uniform_(-0.03, 0.03)
-        model.save(path / "dense", shard=ShardConfig(layout="flat", max_shard_size="44KB"))
+        model.save(path / "dense", config=SaveConfig(shard=ShardConfig(layout="flat", max_shard_size="44KB")))
     save_tokenizer(path / "dense")
     return convert_sharded(path / "dense", path / "packed", "calibrate_gptq_v2" if released else "convert")
 
@@ -71,12 +71,12 @@ def test_packed_differential_decode(packed, device, tmp_path):
 )
 @torch.inference_mode()
 def test_switch_sdpa_and_cached_padding(packed, device):
-    from gptqmodel import BACKEND, GPTQModel, SDPAttn
+    from gptqmodel import BACKEND, DtypeConfig, GPTQModel, PlacementConfig, SDPAttn
     from gptqmodel_torch import load_checkpoint
 
     actual = load_checkpoint(packed, device=device, dtype=torch.float16)
     expected = GPTQModel.load(
-        str(packed), backend=BACKEND.TORCH, device=device, dtype=torch.float16, attn=SDPAttn()
+        str(packed), backend=BACKEND.TORCH, placement=PlacementConfig(device=device), dtypes=DtypeConfig(compute=torch.float16), attn=SDPAttn()
     ).model.eval()
     ids = torch.tensor([[0, 1, 8, 3], [1, 4, 10, 9]], device=device)
     for impl in ("sdpa", "eager"):

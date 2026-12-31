@@ -4,12 +4,17 @@
 
 import torch
 
+from gptqmodel import capabilities as caps
+
 from ..local import LocalModelLoader
 from .nemotron_h import NemotronHQModel
 
 
 class NemotronHPuzzleQModel(NemotronHQModel):
     """Package-owned heterogeneous Nemotron-Labs-3 Puzzle decoder."""
+    TRAITS = frozenset({caps.TRAIT.CAUSAL})
+    SUPPORTS = caps.SDPA
+
 
     # Kept on the tree tracker: with the routed experts unrouted, the tracker
     # plans the shared-expert group and sends it to fallback, while the
@@ -95,6 +100,16 @@ class NemotronHPuzzleQModel(NemotronHQModel):
     def awq_input_feature_aggregation(cls, module_name):
         # The shared mixer prefix also names sequence-sensitive Mamba/attention blocks.
         return None
+
+    def _build_layer_type_attn_mask(
+        self, text_config, layer_type, hidden_states, raw_attention_mask, position_ids
+    ):
+        # Puzzle uses an additive causal mask with either attention backend.
+        if layer_type == "full_attention":
+            return self._prepare_attn_replay_mask(raw_attention_mask, hidden_states)
+        return super()._build_layer_type_attn_mask(
+            text_config, layer_type, hidden_states, raw_attention_mask, position_ids
+        )
 
     @staticmethod
     def _prepare_attn_replay_mask(attention_mask, hidden_states):

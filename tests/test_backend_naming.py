@@ -78,7 +78,11 @@ def test_legacy_torch_backend_normalizes_by_quant_method():
     assert normalize_backend("torch", quant_method=METHOD.GGUF) == BACKEND.GGUF_TORCH
     assert normalize_backend("torch", quant_method=METHOD.BITSANDBYTES) == BACKEND.BITSANDBYTES
     assert normalize_backend("torch", quant_method=METHOD.RECAST) == BACKEND.RECAST_TORCH
+    assert normalize_backend("torch", quant_method=METHOD.AFFINEQUANT) == BACKEND.AFFINEQUANT_TORCH
+    assert normalize_backend("torch", quant_method=METHOD.FLATQUANT) == BACKEND.FLATQUANT_TORCH
+    assert normalize_backend("torch", quant_method=METHOD.DUQUANT) == BACKEND.DUQUANT_TORCH
     assert normalize_backend("torch", quant_method=METHOD.RPTQ) == BACKEND.RPTQ_TORCH
+    assert normalize_backend("torch", quant_method=METHOD.AAAC) == BACKEND.AAAC_TORCH
 
 
 def test_awq_specific_legacy_backends_normalize_to_canonical_names():

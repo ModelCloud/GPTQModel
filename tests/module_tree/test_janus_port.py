@@ -10,7 +10,18 @@ import torch
 from PIL import Image
 from tokenizers import Tokenizer
 
-from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, GPTQConfig, GPTQModel, HubConfig, SDPAttn
+from gptqmodel import (
+    BACKEND,
+    AWQConfig,
+    CalibrationConfig,
+    DtypeConfig,
+    GPTQConfig,
+    GPTQModel,
+    HubConfig,
+    OffloadConfig,
+    PlacementConfig,
+    SDPAttn,
+)
 from gptqmodel.models.definitions.janus import JanusQModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.janus.checkpoint import normalized_state
@@ -143,8 +154,8 @@ def test_janus_nested_calibration_and_packed_reload(tmp_path, quantizer):
     source = tmp_path / folder
     _fixture(tmp_path, geometry=64)
     _fixture(source, geometry=32)
-    quant = quantizer(bits=4, group_size=16, device="cpu", offload_to_disk=True, fallback=None)
-    options = {"dtype": torch.bfloat16, "backend": BACKEND.TORCH, "attn": SDPAttn()}
+    quant = quantizer(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=True), fallback=None)
+    options = {'dtypes': DtypeConfig(compute=torch.bfloat16), 'backend': BACKEND.TORCH, 'attn': SDPAttn()}
     wrapper = GPTQModel.load(tmp_path, hub=HubConfig(offline=True, subfolder=folder), quant=quant, **options)
     rows = [_batch(wrapper.processor, color) for color in ("purple", "orange")]
     direct = JanusQModel.loader.load_processor(source, local_files_only=True)
@@ -158,7 +169,7 @@ def test_janus_nested_calibration_and_packed_reload(tmp_path, quantizer):
     wrapper.quantize(CalibrationConfig(dataset=rows, min_length=1), backend=BACKEND.TORCH)
     destination = tmp_path / "packed"
     wrapper.save(destination)
-    packed = GPTQModel.load(destination, device="cpu", hub=HubConfig(offline=True), **options)
+    packed = GPTQModel.load(destination, placement=PlacementConfig(device="cpu"), hub=HubConfig(offline=True), **options)
     expected = {f"model.language_model.layers.{i}.{leaf}" for i in range(2) for leaf in _PARTS}
     assert {name for name, layer in packed.model.named_modules() if isinstance(layer, BaseQuantLinear)} == expected
     assert packed.model.get_input_embeddings().weight is not packed.model.get_output_embeddings().weight

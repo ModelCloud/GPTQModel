@@ -36,7 +36,7 @@ from transformers import (
     Qwen2Config,
 )
 
-from gptqmodel import GPTQModel
+from gptqmodel import DtypeConfig, GPTQModel, OffloadConfig, PlacementConfig
 from gptqmodel.models.definitions.internvl import InternVLQModel
 from gptqmodel.quantization.config import CalibrationConfig, GPTQConfig
 from gptqmodel.utils.tied_weights import (
@@ -155,9 +155,9 @@ def _calibration():
 def _load(src):
     return GPTQModel.load(
         str(src),
-        quant=GPTQConfig(bits=4, group_size=32, offload_to_disk=True),
-        device="cpu",
-        dtype=torch.float16,
+        quant=GPTQConfig(bits=4, group_size=32, offload=OffloadConfig(enabled=True)),
+        placement=PlacementConfig(device="cpu"),
+        dtypes=DtypeConfig(compute=torch.float16),
     )
 
 
@@ -228,7 +228,7 @@ def test_text_untied_head_absent_survives_quantize_save_reload(tmp_path):
     assert _saved_heads(saved) == {}, "a tied head must not be stored twice"
     assert _embedding_copies(saved) == 1
 
-    reloaded = GPTQModel.load(str(saved), device="cpu", dtype=torch.float16)
+    reloaded = GPTQModel.load(str(saved), placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float16))
     assert reloaded.model.lm_head.weight is reloaded.model.get_input_embeddings().weight
 
 
@@ -297,5 +297,5 @@ def test_wrapper_untied_head_distinct_stays_untied(tmp_path):
     assert len(saved_heads) == 1
     assert torch.equal(next(iter(saved_heads.values())), source_head)
 
-    reloaded = GPTQModel.load(str(saved), device="cpu", dtype=torch.float16)
+    reloaded = GPTQModel.load(str(saved), placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float16))
     assert torch.equal(reloaded.model.lm_head.weight, source_head)

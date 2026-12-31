@@ -7,6 +7,7 @@ import inspect
 
 import torch
 
+from gptqmodel import capabilities as caps
 from gptqmodel_torch.checkpoint_keys import apply_checkpoint_key_replacements
 
 from ..base import BaseQModel
@@ -29,6 +30,9 @@ def _uses_ordered_partial_sums(config):
 
 
 class BloomQModel(BaseQModel):
+    TRAITS = frozenset({caps.TRAIT.CAUSAL})
+    SUPPORTS = caps.EAGER
+
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.native.auto.NativeConfig",
         model_class="gptqmodel.models.ports.native.auto.NativeForCausalLM",

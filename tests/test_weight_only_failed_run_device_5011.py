@@ -23,10 +23,11 @@ from typing import Callable, Dict
 import pytest
 import torch
 
-from gptqmodel import GPTQModel
+from gptqmodel import DtypeConfig, GPTQModel, OffloadConfig
 from gptqmodel.looper import inflight_layer as run_exit_module
 from gptqmodel.looper.weight_only_looper import WeightOnlyLooper
 from gptqmodel.quantization import config as C
+from gptqmodel.utils.load_policy import PlacementConfig
 
 
 _INJECTED = "injected weight-only failure"
@@ -85,7 +86,7 @@ def _run_failing_quantize(
 
     import gptqmodel.looper.weight_only_processor as weight_only_processor
 
-    model = GPTQModel.load(model_dir, quant=config_factory(), dtype=torch.float16)
+    model = GPTQModel.load(model_dir, quant=config_factory(), dtypes=DtypeConfig(compute=torch.float16))
     original = weight_only_processor.WeightOnlyProcessor.quantize_module
 
     def _fail_in_layer_two(self, module, *args, **kwargs):
@@ -104,12 +105,12 @@ def _run_failing_quantize(
 
 
 CONFIG_FACTORIES: Dict[str, Callable[[], object]] = {
-    "rtn": lambda: C.RTNConfig(bits=4, group_size=32, device="cuda"),
+    "rtn": lambda: C.RTNConfig(bits=4, group_size=32, placement=PlacementConfig(device="cuda")),
     "rtn-no-offload": lambda: C.RTNConfig(
-        bits=4, group_size=32, device="cuda", offload_to_disk=False
+        bits=4, group_size=32, placement=PlacementConfig(device="cuda"), offload=OffloadConfig(enabled=False)
     ),
-    "gguf": lambda: C.GGUFConfig(bits=4, device="cuda"),
-    "gguf-q-k-m": lambda: C.GGUFConfig(bits=4, format="q_k_m", device="cuda"),
+    "gguf": lambda: C.GGUFConfig(bits=4, placement=PlacementConfig(device="cuda")),
+    "gguf-q-k-m": lambda: C.GGUFConfig(bits=4, format="q_k_m", placement=PlacementConfig(device="cuda")),
 }
 
 

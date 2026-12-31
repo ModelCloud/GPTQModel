@@ -228,6 +228,53 @@ def test_sonicmoe_rejects_unsupported_configuration(monkeypatch):
         moe_kernels.sonicmoe_experts_forward(experts, hidden, index.reshape(2, 1), weights)
 
 
+@pytest.mark.parametrize("implementation", ["deepgemm", "sonicmoe"])
+@torch.no_grad()
+def test_step3p7_fused_experts_preserve_batched_shape(monkeypatch, implementation):
+    from gptqmodel.models.ports.step3p7.modeling_step3p7 import Step3p7Experts
+
+    calls = []
+    deepgemm = _DeepGemmFakeKernel()
+    monkeypatch.setattr(moe_kernels, "_is_sm100", lambda: False)
+
+    def routing(hidden, scores, token_indices, expert_ids, up, up_bias, down, down_bias, **kwargs):
+        calls.append(hidden.shape)
+        assert kwargs["activation_type"] == "swiglu"
+        output = torch.zeros_like(hidden)
+        for token, expert, score in zip(token_indices.tolist(), expert_ids.tolist(), scores):
+            gate, value = (up[:, :, expert] @ hidden[token]).chunk(2)
+            output[token] += score * (down[:, :, expert] @ (torch.nn.functional.silu(gate) * value))
+        return output, None
+
+    sonicmoe = SimpleNamespace(
+        enums=SimpleNamespace(ActivationType=SimpleNamespace(SWIGLU="swiglu")),
+        moe_general_routing_inputs=routing,
+    )
+    kernel = deepgemm if implementation == "deepgemm" else sonicmoe
+    monkeypatch.setattr(moe_kernels, "_load_hub_kernel", lambda repo, version: kernel)
+
+    config = SimpleNamespace(
+        experts=2, hidden_size=4, moe_intermediate_size=3, _experts_implementation="eager"
+    )
+    experts = Step3p7Experts(config).to(dtype=torch.bfloat16)
+    torch.manual_seed(19)
+    for parameter in experts.parameters():
+        parameter.normal_(std=0.25)
+    hidden = torch.randn(2, 2, 4, dtype=torch.bfloat16)
+    indices = torch.tensor([[[0, 1], [1, 0]], [[1, 0], [0, 1]]])
+    weights = torch.rand(2, 2, 2, dtype=torch.bfloat16)
+    expected = experts(hidden, indices, weights)
+
+    config._experts_implementation = implementation
+    actual = experts(hidden, indices, weights)
+
+    if implementation == "deepgemm":
+        assert len(deepgemm.calls) == 2
+    else:
+        assert calls == [(4, 4)]
+    torch.testing.assert_close(actual, expected, atol=2e-3, rtol=2e-3)
+
+
 def test_moe_kernel_module_has_no_framework_import():
     for name in ("moe.py", "moe_kernels.py"):
         path = Path("gptqmodel/models/ports/runtime") / name

@@ -38,6 +38,16 @@ with torch.inference_mode():
     logits = model(input_ids=torch.tensor([[1, 2, 3]])).logits
 ```
 
+Portable Torch helpers shared by standalone GPTQ, BitNet and MXFP4/MXFP8
+routes write bounded row or output tiles into one returned result instead of
+materializing full-tensor code, cast, factor and product planes.  GPTQ packing
+uses row-tiled INT32 shifts, and `GPTQLinear.forward` decodes one output tile at
+a time before staging bounded output groups.  BitNet computes its latent scale
+from bounded FP32 tiles accumulated in FP64 and runs online activation
+quantization on one owned FP32 plane per call.  See
+[portable Torch helper scratch](kernel-scratch-lifecycle.md#portable-torch-helper-scratch)
+and [portable helper ternary scale and E2M1 rounding scratch](kernel-scratch-lifecycle.md#portable-helper-ternary-scale-and-e2m1-rounding-scratch).
+
 ## Standalone decoder outputs
 
 Request a cache with `use_cache=True` and pass `cache=output.cache` on
@@ -2074,7 +2084,7 @@ The published BF16 headers match 242 canonical source tensors for the 2B dense c
 
 NanoChat uses the shared paged attention path with reversed rotary sine, unweighted RMS normalization, and capped output logits. Its calibrated GPTQ plan packs both feed-forward projections and all four attention projections. The standalone decoder accepts prepared token IDs.
 
-Zamba keeps one copy of its shared attention block, with separate KV and recurrent state for every layer that calls it. TeleChat retains per-head fused key and value weights and uses the same length-dependent rotary tables as the integrated model. A.X-K1 and GLM-4.7-Flash use the shared compressed MLA cache with their own expert routing and checkpoint layouts. BitNet keeps online activation quantization and accepts the floating-point latent-weight conversion route. BigBird causal checkpoints use the BERT runtime with `original_full` attention.
+Zamba keeps one copy of its shared attention block, with separate KV and recurrent state for every layer that calls it. TeleChat retains per-head fused key and value weights and uses the same length-dependent rotary tables as the integrated model. A.X-K1 and GLM-4.7-Flash use the shared compressed MLA cache with their own expert routing and checkpoint layouts. BitNet keeps online activation quantization and accepts the floating-point latent-weight conversion route. Its `ternary_weights` helper accumulates the projection scale from bounded FP32 tiles in FP64 before filling bounded output tiles, and `bitnet_input` keeps one owned FP32 activation plane in place, preserving the activation dtype and straight-through gradient; see [portable Torch helper scratch](kernel-scratch-lifecycle.md#portable-torch-helper-scratch) and [portable helper ternary scale and E2M1 rounding scratch](kernel-scratch-lifecycle.md#portable-helper-ternary-scale-and-e2m1-rounding-scratch). BigBird causal checkpoints use the BERT runtime with `original_full` attention.
 
 Zamba2 shares the Zamba memory attention and the Mamba2 convolution and scan. The 1.2B Base and Instruct v2 releases use one shared transformer with rotary attention and attention and MLP adapters. The 2.7B release alternates two shared transformers and uses MLP adapters. The loader recognizes global adapter indices in release checkpoints and per-owner indices in local exports. Each logical layer keeps its own Mamba2 convolution and recurrent state. Each hybrid layer also has its own KV pages, even when it shares transformer weights with another layer.
 
@@ -2160,7 +2170,7 @@ flowchart LR
     G[Token-only request] --> H[Shared paged KV and radix cache]
 ```
 
-The `gpt_oss` route accepts the original 20B and 120B MXFP4 safetensors. The published expert banks use packed E2M1 values, E8M0 block-32 scales, and separate biases. Loading retains those buffers and decodes only the current expert's output tile. Attention preserves the learned sink inside the softmax and alternates the checkpoint's full and sliding windows. Continuous dispatch uses the shared paged KV and radix cache.
+The `gpt_oss` route accepts the original 20B and 120B MXFP4 safetensors. The published expert banks use packed E2M1 values, E8M0 block-32 scales, and separate biases. Loading retains those buffers and decodes only the current expert's output tile. The portable decoder fills one bounded row tile at a time; see [portable Torch helper scratch](kernel-scratch-lifecycle.md#portable-torch-helper-scratch). Attention preserves the learned sink inside the softmax and alternates the checkpoint's full and sliding windows. Continuous dispatch uses the shared paged KV and radix cache.
 
 | Entry point | Before | After |
 | --- | --- | --- |
@@ -2466,7 +2476,7 @@ Packed verification covers reduced models and bounded subsets of released weight
 
 ### Decode Kimi K3 text, images, and video
 
-`load_checkpoint` accepts Kimi K3's released compressed-tensors MXFP4 checkpoint for text decoding. It keeps the routed experts in packed E2M1 with one E8M0 scale per 32 values. The Torch reference path decodes bounded weight tiles during each projection. The remaining language weights use the selected activation dtype, with FP32 KDA state and the checkpoint's padded decay vectors trimmed after validating the zero tail.
+`load_checkpoint` accepts Kimi K3's released compressed-tensors MXFP4 checkpoint for text decoding. It keeps the routed experts in packed E2M1 with one E8M0 scale per 32 values. The Torch reference path decodes bounded weight tiles during each projection and writes one output tile at a time; see [portable Torch helper scratch](kernel-scratch-lifecycle.md#portable-torch-helper-scratch). The remaining language weights use the selected activation dtype, with FP32 KDA state and the checkpoint's padded decay vectors trimmed after validating the zero tail.
 
 K3 combines KDA, gated NoPE MLA, SiTU latent experts, and block attention residuals. Each forward builds the residual bank across decoder layers. The generation cache retains the KDA memory and convolution history and paged latent MLA keys and values. Continuous dispatch supports interleaved text and radix reuse. At released dimensions, the 69 recurrent layers hold 414 MiB of FP32 memory matrices per request, before convolution history and attention pages. `max_prefix_pages` limits retained pages, and `max_prefix_state_bytes` limits retained recurrent snapshots.
 

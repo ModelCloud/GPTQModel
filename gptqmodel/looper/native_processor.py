@@ -201,9 +201,12 @@ class NativeProcessor(LoopProcessor):
         if shared is None:
             mask = keep_mask.to(device=inp.device, dtype=torch.bool)
             seq_len = int(mask.shape[1])
+            sample_counts = mask.sum(dim=1).tolist()
+            target = torch.device(target_device)
+            same_device = inp.device == target
             entries = []
-            for sample_index, sample_has_tokens in enumerate(mask.any(dim=1).tolist()):
-                if not sample_has_tokens:
+            for sample_index, sample_count in enumerate(sample_counts):
+                if sample_count == 0:
                     entries.append(None)
                     continue
                 if flattened:
@@ -211,7 +214,18 @@ class NativeProcessor(LoopProcessor):
                     sample_rows = inp[start:start + seq_len]
                 else:
                     sample_rows = inp[sample_index]
-                entries.append(sample_rows[mask[sample_index]].to(device=target_device))
+                if sample_count == seq_len:
+                    # Fully kept sample: copy it directly to the consumer
+                    # device.  It still owns storage (a later layer must not
+                    # pin or alias the live source activation), but the old
+                    # path built an intermediate masked GPU copy first.
+                    entry = sample_rows.to(
+                        device=target,
+                        copy=same_device,
+                    )
+                else:
+                    entry = sample_rows[mask[sample_index]].to(device=target)
+                entries.append(entry)
             # Hold the source and mask so the storage/data_ptr in ``key`` cannot
             # be recycled by a later allocation while the entry is cached.
             shared = (inp, mask, tuple(entries))

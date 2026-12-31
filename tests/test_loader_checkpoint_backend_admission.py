@@ -33,9 +33,9 @@ EXPECTED = {
     (FORMAT.BITBLAS, AWQ): ({B.AWQ_BITBLAS, B.MLX}, B.AWQ_BITBLAS, TypeError,
                             "FORMAT.BITBLAS requires BACKEND.AUTO or BACKEND.AWQ_BITBLAS: "
                             "actual = `BACKEND.GPTQ_EXLLAMA_V2`."),
-    ("rotation", GPTQ): ({B.GPTQ_TORCH, B.GPTQ_TRITON, B.GPTQ_W4AFP8, B.GPTQ_W4A_NVFP4}, B.GPTQ_TORCH,
+    ("rotation", GPTQ): ({B.GPTQ_TORCH, B.GPTQ_W4AFP8, B.GPTQ_W4A_NVFP4}, B.GPTQ_TORCH,
                          NotImplementedError,
-                         "`rotation` is only supported with `gptq_torch`, `gptq_triton`, `gptq_w4afp8`, or "
+                         "`rotation` is only supported with `gptq_torch`, `gptq_w4afp8`, or "
                          "`gptq_w4a_nvfp4` backend, got `BACKEND.GPTQ_EXLLAMA_V2`."),
 }
 

@@ -1,10 +1,12 @@
 import pytest
 import torch
 
+from gptqmodel import OffloadConfig
 from gptqmodel.models.definitions.deepseek_vl_v2 import DeepSeekVLV2QModel
 from gptqmodel.models.local import LocalModelLoader
 from gptqmodel.models.ports.deepseek_vl_v2.configuration_deepseek_vl_v2 import DeepseekVLV2Config
 from gptqmodel.models.ports.deepseek_vl_v2.modeling_deepseek_vl_v2 import DeepseekVLV2ForCausalLM
+from gptqmodel.utils.load_policy import PlacementConfig
 
 
 def tiny_config(use_mla=False, **overrides):
@@ -63,7 +65,7 @@ def test_public_deepseek_load_preserves_native_llama_attention(tmp_path):
     from transformers import LlamaConfig, LlamaForCausalLM
     from transformers.models.llama import modeling_llama
 
-    from gptqmodel import GPTQModel
+    from gptqmodel import GPTQModel, PlacementConfig
 
     original_attention = modeling_llama.LlamaAttention
     llama = LlamaForCausalLM(LlamaConfig(
@@ -78,7 +80,7 @@ def test_public_deepseek_load_preserves_native_llama_attention(tmp_path):
     tokenizer_fixture(tmp_path)
     (tmp_path / "processor_config.json").write_text("{}", encoding="utf-8")
 
-    assert isinstance(GPTQModel.load(str(tmp_path), device="cpu").model, DeepseekVLV2ForCausalLM)
+    assert isinstance(GPTQModel.load(str(tmp_path), placement=PlacementConfig(device="cpu")).model, DeepseekVLV2ForCausalLM)
     assert modeling_llama.LlamaAttention is original_attention
     with torch.no_grad():
         assert llama(torch.tensor([[1, 3, 5]])).logits.shape == (1, 3, 32)
@@ -170,7 +172,7 @@ def test_cache_generation_and_safetensors_roundtrip(tmp_path, mla, q_lora, metho
 def test_poisoned_checkpoint_cannot_replace_packaged_components(tmp_path, monkeypatch, trust, bypass):
     import json
 
-    from gptqmodel import GPTQModel, RemoteCodeConfig
+    from gptqmodel import DtypeConfig, GPTQModel, PlacementConfig, RemoteCodeConfig
     from gptqmodel.models.auto import check_and_get_model_definition
     from gptqmodel.utils.loading import load_model_config, resolve_trust_remote_code
 
@@ -203,7 +205,7 @@ def test_poisoned_checkpoint_cannot_replace_packaged_components(tmp_path, monkey
         tmp_path, config=config, tokenizer=tokenizer, trust_remote_code=trust
     )
     assert type(processor).__module__.startswith("gptqmodel.")
-    public = GPTQModel.load(str(tmp_path), device="cpu", remote=RemoteCodeConfig(model=trust, tokenizer=trust), dtype=torch.float32)
+    public = GPTQModel.load(str(tmp_path), placement=PlacementConfig(device="cpu"), remote=RemoteCodeConfig(model=trust, tokenizer=trust), dtypes=DtypeConfig(compute=torch.float32))
     assert type(public.model) is DeepseekVLV2ForCausalLM
     assert type(public.processor) is type(processor)
     assert public.processor.tokenizer is public.tokenizer.tokenizer
@@ -462,7 +464,7 @@ def test_featureless_awq_packs_or_rejects_missing_features(
         model=model, qlinear_kernel=AwqTorchLinear, rotary_embedding=None, lm_head="language.lm_head"
     )
     options = {"fallback": None} if disable_feature_fallback else {}
-    qcfg = AWQConfig(device="cpu", group_size=-1, bits=4, sym=False, **options)
+    qcfg = AWQConfig(placement=PlacementConfig(device="cpu"), group_size=-1, bits=4, sym=False, **options)
     processor = AWQProcessor(
         tokenizer=None,
         qcfg=qcfg,
@@ -647,7 +649,7 @@ def test_awq_quantize_tiny_deepseek_vl2_replays_rotary_seq_len(tmp_path, monkeyp
 
     import json
 
-    from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, RemoteCodeConfig
+    from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, RemoteCodeConfig
     from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
     from gptqmodel.quantization.config import AWQConfig
 
@@ -682,10 +684,10 @@ def test_awq_quantize_tiny_deepseek_vl2_replays_rotary_seq_len(tmp_path, monkeyp
         quant=AWQConfig(
             bits=4,
             group_size=16,
-            offload_to_disk=False,
-            device="cpu",
+            offload=OffloadConfig(enabled=False),
+            placement=PlacementConfig(device="cpu"),
         ),
-        dtype=torch.float16,
+        dtypes=DtypeConfig(compute=torch.float16),
         remote=RemoteCodeConfig(model=False, tokenizer=False),
     )
 

@@ -18,7 +18,7 @@ import unittest
 
 from logbar import LogBar
 
-from gptqmodel import GPTQModel
+from gptqmodel import GPTQModel, PlacementConfig
 from gptqmodel.utils.loading import load_tokenizer
 
 
@@ -51,7 +51,7 @@ class InferenceSpeed(unittest.TestCase):
         model = GPTQModel.load(
             model_path,
             backend=backend,
-            device=device,
+            placement=PlacementConfig(device=device),
         )
 
         if optimize:

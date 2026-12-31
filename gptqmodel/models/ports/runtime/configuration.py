@@ -1682,7 +1682,7 @@ def recursive_diff_dict(dict_a, dict_b, config_obj=None):
 
 
 def get_head_shapes(config) -> tuple[int | list[int], int | list[int]]:
-    """Returns a tuple `(num_kv_heads, head_dim)`, each of them either a single int for all layers, or a list of int
+    """Returns a tuple `(kv_heads, head_dim)`, each of them either a single int for all layers, or a list of int
     with the value for each layer."""
     head_dim = [
         getattr(layer_config, "head_dim", None) or layer_config.hidden_size // layer_config.num_attention_heads
@@ -1691,14 +1691,14 @@ def get_head_shapes(config) -> tuple[int | list[int], int | list[int]]:
     if len(set(head_dim)) == 1:
         head_dim = head_dim[0]
 
-    num_kv_heads = [
+    kv_heads = [
         getattr(layer_config, "num_key_value_heads", None) or layer_config.num_attention_heads
         for layer_config in config.per_layer_config
     ]
-    if len(set(num_kv_heads)) == 1:
-        num_kv_heads = num_kv_heads[0]
+    if len(set(kv_heads)) == 1:
+        kv_heads = kv_heads[0]
 
-    return num_kv_heads, head_dim
+    return kv_heads, head_dim
 
 
 ConfigBase.push_to_hub = copy_func(ConfigBase.push_to_hub)

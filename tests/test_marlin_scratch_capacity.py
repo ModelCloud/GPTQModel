@@ -22,13 +22,12 @@ def test_shared_cpp_capacity_and_overflow(tmp_path):
 #include <limits>
 
 int main() {
-  const int64_t rows[] = {0,1,8,16,17,32,64,128,512,2048};
-  const int64_t expected[] = {0,270336,270336,270336,1081344,1081344,
-                             2162688,2162688,2162688,2162688};
-  for (int i=0; i<10; ++i) {
+  const int64_t rows[] = {0,1,8,16,17,32,64,128,512,1024,1025,2048,2049,4096,8192};
+  const int64_t expected[] = {0,270336,270336,270336,1081344,1081344,2162688,2162688,2162688,2162688,2162688,2162688,2162688,2162688,2162688};
+  for (int i=0; i<15; ++i) {
     const auto both = marlin::marlin_scratch_sizes_checked(rows[i],28672,132,256,true,true);
     assert(std::get<0>(both)==expected[i]);
-    assert(std::get<1>(both)==rows[i]*28672);
+    assert(std::get<1>(both)==std::min<int64_t>(rows[i],2048)*28672);
     const auto off = marlin::marlin_scratch_sizes_checked(rows[i],28672,132,256,false,false);
     assert(std::get<0>(off)==0 && std::get<1>(off)==0);
   }
@@ -41,8 +40,8 @@ int main() {
   const auto padded = marlin::marlin_scratch_sizes_checked(17,320,132,256,true,true);
   assert(std::get<1>(padded)==5440);
   const auto wide = marlin::marlin_scratch_sizes_checked(100000,100000,132,256,true,true);
-  assert(std::get<1>(wide)==10000000000LL);
-  assert(marlin::checked_scratch_mul(std::get<1>(wide),2,"bytes")==20000000000LL);
+  assert(std::get<1>(wide)==2048LL*100000LL);
+  assert(marlin::checked_scratch_mul(std::get<1>(wide),2,"bytes")==409600000LL);
   bool negative=false, overflow=false, bytes=false;
   try { marlin::marlin_scratch_sizes_checked(-1,320,132,256,true,true); }
   catch(const c10::Error&) { negative=true; }

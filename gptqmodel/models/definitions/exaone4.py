@@ -1,4 +1,6 @@
 
+from gptqmodel import capabilities as caps
+
 from ..base import BaseQModel
 from ..fusable import FusableConfig, LlamaFusableConfig
 from ..local import LocalModelLoader
@@ -6,6 +8,9 @@ from .base_qwen3_vl import BaseQwen3VLGPTQ
 
 
 class Exaone4QModel(BaseQModel):
+
+    TRAITS = frozenset({caps.TRAIT.CAUSAL})
+    SUPPORTS = caps.SDPA_FLEX | caps.FLASH
 
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.exaone4.Exaone4TextConfig",
@@ -52,6 +57,9 @@ class Exaone4QModel(BaseQModel):
 
 class Exaone4_5QModel(BaseQwen3VLGPTQ):
     """Quantization layout for the EXAONE 4.5 vision-language model."""
+    TRAITS = frozenset({caps.TRAIT.VISION})
+    SUPPORTS = caps.SDPA_FLEX | caps.FLASH
+
 
     awq_groups_from_tree_order = True
 

@@ -9,7 +9,7 @@ import torch
 from models.model_test import ModelTest
 from torch import nn
 
-from gptqmodel import CalibrationConfig, GPTQModel
+from gptqmodel import CalibrationConfig, GPTQModel, PlacementConfig
 from gptqmodel.models.writer import QUANT_LOG_NSAMPLES
 from gptqmodel.nn_modules.qlinear import PackableQuantLinear
 from gptqmodel.nn_modules.qlinear.marlin import MarlinLinear
@@ -151,7 +151,7 @@ class TestMoEConfig(ModelTest):
             del model
             torch.cuda.empty_cache()
 
-            quantized_model = GPTQModel.load(tmp_dir, placement="accel")
+            quantized_model = GPTQModel.load(tmp_dir, placement=PlacementConfig(plan="accel"))
             if self.MOE_CONFIG is None:
                 target_cls = nn.Linear
             elif requires_nvidia_cuda():

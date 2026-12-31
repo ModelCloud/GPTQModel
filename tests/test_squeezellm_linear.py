@@ -8,6 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 import torch
+from torch.utils._python_dispatch import TorchDispatchMode
 
 from gptqmodel.models._const import DEVICE
 from gptqmodel.nn_modules.qlinear._checkpoint_layout import squeezellm_tensor_rules
@@ -21,12 +22,22 @@ from gptqmodel.quantization.squeezellm_codec import (
 from gptqmodel.utils.backend import BACKEND
 
 
+class _ScalarReadRecorder(TorchDispatchMode):
+    def __init__(self):
+        self.reads = 0
+
+    def __torch_dispatch__(self, func, types, args=(), kwargs=None):
+        if str(func) == "aten._local_scalar_dense.default":
+            self.reads += 1
+        return func(*args, **(kwargs or {}))
+
+
 def test_kernel_declarations_and_validation():
     SqueezeLLMLinear.verify_supports_params()
-    assert SqueezeLLMLinear.SUPPORTS_BITS == list(SQUEEZELLM_BITS)
-    assert SqueezeLLMLinear.SUPPORTS_DESC_ACT == [False]
-    assert SqueezeLLMLinear.SUPPORTS_SYM == [False]
-    assert SqueezeLLMLinear.SUPPORTS_BACKENDS == [BACKEND.SQUEEZELLM_TORCH]
+    assert SqueezeLLMLinear.CONSTRAINTS.bits == tuple(SQUEEZELLM_BITS)
+    assert SqueezeLLMLinear.CONSTRAINTS.desc_act == (False,)
+    assert SqueezeLLMLinear.CONSTRAINTS.sym == (False,)
+    assert SqueezeLLMLinear.CONSTRAINTS.backends == (BACKEND.SQUEEZELLM_TORCH,)
     ok, err = SqueezeLLMLinear.validate(
         bits=4,
         group_size=-1,
@@ -234,6 +245,40 @@ def test_dense_rows_without_residuals_and_sparse_rows():
     torch.testing.assert_close(
         module(x).to(torch.float64), expected, rtol=1e-4, atol=1e-4
     )
+
+
+@pytest.mark.parametrize("device", ["cpu"] + (["cuda"] if torch.cuda.is_available() else []))
+@pytest.mark.parametrize(
+    ("sparse_rows", "expected_has_residuals"),
+    [((), False), ((0, 2, 5), True)],
+)
+def test_forward_tiles_without_scalar_reads(device, sparse_rows, expected_has_residuals):
+    torch.manual_seed(61)
+    in_features, out_features = 33, 7
+    module, result, codes, linear = _packed_module(
+        3,
+        in_features,
+        out_features,
+        sparse_rows=sparse_rows,
+        bias=True,
+        seed=67,
+    )
+    assert (result.vals.numel() > 0) is expected_has_residuals
+    module = module.to(device)
+    module.DECODE_TILE_VALUES = 2 * in_features  # 2 rows per tile, 4 tiles
+    x = torch.randn(4, in_features, device=device)
+    expected = _expected_linear_fp64(
+        x,
+        _expected_weight_fp64(result, codes).to(device),
+        linear.bias.to(device),
+    )
+    with torch.no_grad():
+        module(x)
+        recorder = _ScalarReadRecorder()
+        with recorder:
+            out = module(x)
+    torch.testing.assert_close(out.to(torch.float64), expected, rtol=1e-4, atol=1e-4)
+    assert recorder.reads == 0
 
 
 @pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16, torch.float16])
@@ -509,6 +554,8 @@ def test_mutated_loaded_state_is_rejected_on_post_init():
     module.bias = torch.full((3,), float("inf"))
     with pytest.raises((ValueError, RuntimeError)):
         module.post_init()
+    with pytest.raises(ValueError, match="bias must be finite"):
+        module(torch.ones(1, 8))
 
 
 def test_checkpoint_tensor_rules_declare_shapes_and_bounded_csr():
@@ -549,9 +596,9 @@ def test_checkpoint_tensor_rules_declare_shapes_and_bounded_csr():
         {"in_features": 33, "out_features": 7, "bits": 4, "bias": False}
     )
     assert "bias" not in no_bias
-    assert set(SqueezeLLMLinear.SUPPORTS_BITS) == set(SQUEEZELLM_BITS)
-    assert SqueezeLLMLinear.SUPPORTS_METHODS == [METHOD.SQUEEZELLM]
-    assert SqueezeLLMLinear.SUPPORTS_DEVICES == [DEVICE.CPU, DEVICE.CUDA, DEVICE.ROCM]
+    assert set(SqueezeLLMLinear.CONSTRAINTS.bits) == set(SQUEEZELLM_BITS)
+    assert SqueezeLLMLinear.CONSTRAINTS.methods == (METHOD.SQUEEZELLM,)
+    assert SqueezeLLMLinear.CONSTRAINTS.devices == (DEVICE.CPU, DEVICE.CUDA, DEVICE.ROCM)
 
 
 def test_state_dict_roundtrip_resizes_variable_residual_buffers():

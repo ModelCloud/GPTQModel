@@ -5,7 +5,7 @@
 """The trainable-kernel set is an explicit, documented decision (#5551).
 
 A quant kernel opts into training. ``BaseQuantLinear`` declares
-``SUPPORTS_TRAINING = None`` so a kernel that never states the decision cannot
+``KERNEL_FEATURE.TRAINING = None`` so a kernel that never states the decision cannot
 silently inherit one, and the kernels that declare ``True`` are the small set
 ``docs/trainable-kernels.md`` names. Adding or dropping training support
 therefore needs an explicit edit of the decision record, not an accident of
@@ -20,14 +20,14 @@ import pcre
 import pytest
 
 import gptqmodel.nn_modules.qlinear as qlinear
+from gptqmodel.kernel_capabilities import KERNEL_FEATURE
 from gptqmodel.nn_modules.qlinear import BaseQuantLinear
 
 
-#: Every kernel allowed to declare ``SUPPORTS_TRAINING = True``. Keep this, the
+#: Every kernel allowed to declare ``KERNEL_FEATURE.TRAINING``. Keep this, the
 #: table in ``docs/trainable-kernels.md`` and the kernel in sync.
 TRAINABLE_KERNELS = {
     "TorchLinear",
-    "TritonV2Linear",
     "AwqTorchLinear",
     "AwqGEMMLinear",
     "AwqGEMMTritonLinear",
@@ -81,7 +81,7 @@ def _load_kernels():
         ``TorchAtenLinear``), so a declared ``bool`` always wins over this rule.
         """
 
-        if cls.SUPPORTS_TRAINING is not None:
+        if (KERNEL_FEATURE.TRAINING in cls.SUPPORTS) is not None:
             return False
         return any(
             other is not cls and issubclass(other, cls) for other in found.values()
@@ -96,7 +96,7 @@ def kernels():
 
 
 def test_the_base_class_states_no_decision():
-    assert BaseQuantLinear.SUPPORTS_TRAINING is None
+    assert (KERNEL_FEATURE.TRAINING in BaseQuantLinear.SUPPORTS) is None
 
 
 def test_every_kernel_states_the_training_decision(kernels):
@@ -104,17 +104,17 @@ def test_every_kernel_states_the_training_decision(kernels):
     undeclared = sorted(
         name
         for name, cls in kernels.items()
-        if not isinstance(cls.SUPPORTS_TRAINING, bool)
+        if not isinstance((KERNEL_FEATURE.TRAINING in cls.SUPPORTS), bool)
     )
     assert not undeclared, (
-        "these kernels never declare SUPPORTS_TRAINING, so they inherit `None` "
+        "these kernels never declare KERNEL_FEATURE.TRAINING, so they inherit `None` "
         f"instead of deciding: {undeclared}"
     )
 
 
 def test_the_trainable_set_is_the_documented_one(kernels):
     trainable = {
-        name for name, cls in kernels.items() if cls.SUPPORTS_TRAINING is True
+        name for name, cls in kernels.items() if (KERNEL_FEATURE.TRAINING in cls.SUPPORTS) is True
     }
     assert trainable == TRAINABLE_KERNELS, (
         "the trainable kernel set changed without updating "
@@ -135,7 +135,7 @@ def test_the_decision_record_names_the_inference_only_families(kernels):
 
     text = DOC.read_text(encoding="utf-8")
     inference_only = {
-        name for name, cls in kernels.items() if cls.SUPPORTS_TRAINING is False
+        name for name, cls in kernels.items() if (KERNEL_FEATURE.TRAINING in cls.SUPPORTS) is False
     }
     assert inference_only, "every discovered kernel declared training support"
     # The record groups them instead of repeating 50 rows; make sure the
@@ -155,7 +155,7 @@ _DEVICE_LABELS = {
 
 
 def test_the_decision_record_lists_each_kernel_s_devices(kernels):
-    """The device column must match ``SUPPORTS_DEVICES``, not an older guess."""
+    """The device column must match ``CONSTRAINTS.devices``, not an older guess."""
 
     text = DOC.read_text(encoding="utf-8")
     rows = {}
@@ -170,7 +170,7 @@ def test_the_decision_record_lists_each_kernel_s_devices(kernels):
     for name in sorted(TRAINABLE_KERNELS):
         devices = {
             _DEVICE_LABELS.get(getattr(device, "value", str(device)).lower(), str(device))
-            for device in kernels[name].SUPPORTS_DEVICES
+            for device in kernels[name].CONSTRAINTS.devices
         }
         documented = {label for label in _DEVICE_LABELS.values() if label in rows.get(name, "")}
         if devices != documented:

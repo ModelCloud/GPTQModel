@@ -25,7 +25,7 @@ import pytest
 import torch
 from transformers import Qwen2Config, Qwen2ForCausalLM
 
-from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, OffloadConfig, PlacementConfig
 from gptqmodel.nn_modules.qlinear import BaseQuantLinear
 from gptqmodel.quantization.config import GPTQConfig, QuantizeConfig
 from tests.tiny_tokenizer import write_tiny_tokenizer
@@ -292,10 +292,10 @@ def quantized_checkpoint(tmp_path_factory):
     ]
     model = GPTQModel.load(
         str(source),
-        quant=GPTQConfig(bits=4, group_size=_GROUP_SIZE, dynamic={EXCLUSION: {}}, offload_to_disk=False),
+        quant=GPTQConfig(bits=4, group_size=_GROUP_SIZE, dynamic={EXCLUSION: {}}, offload=OffloadConfig(enabled=False)),
         backend=BACKEND.TORCH,
-        device="cpu",
-        dtype=torch.float16,
+        placement=PlacementConfig(device="cpu"),
+        dtypes=DtypeConfig(compute=torch.float16),
     )
     model.quantize(
         CalibrationConfig(dataset=calibration, batch_size=1, min_length=1),
@@ -345,7 +345,7 @@ def test_local_checkpoint_loads_when_only_config_json_declares_exclusion(
     assert EXCLUSION not in _read_dynamic(checkpoint / "quantize_config.json")["dynamic"]
 
     model = GPTQModel.load(
-        str(checkpoint), backend=BACKEND.TORCH, device="cpu", dtype=torch.float16
+        str(checkpoint), backend=BACKEND.TORCH, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float16)
     )
 
     _assert_excluded_layer_stayed_dense(model)
@@ -372,7 +372,7 @@ def test_local_checkpoint_loads_when_only_sidecar_declares_exclusion(
     assert EXCLUSION in _read_dynamic(checkpoint / "quantize_config.json")["dynamic"]
 
     model = GPTQModel.load(
-        str(checkpoint), backend=BACKEND.TORCH, device="cpu", dtype=torch.float16
+        str(checkpoint), backend=BACKEND.TORCH, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float16)
     )
 
     _assert_excluded_layer_stayed_dense(model)
@@ -394,7 +394,7 @@ def test_local_checkpoint_loads_when_both_metadata_files_agree(
     assert EXCLUSION in _read_dynamic(checkpoint / "quantize_config.json")["dynamic"]
 
     model = GPTQModel.load(
-        str(checkpoint), backend=BACKEND.TORCH, device="cpu", dtype=torch.float16
+        str(checkpoint), backend=BACKEND.TORCH, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float16)
     )
 
     _assert_excluded_layer_stayed_dense(model)
@@ -459,3 +459,37 @@ def test_native_gptq_dynamic_first_match_includes_released_names(tmp_path):
     torch.testing.assert_close(
         query.qweight, packed["model.layers.0.self_attn.q_proj.qweight"], rtol=0, atol=0,
     )
+
+
+@pytest.mark.parametrize("alternate_filename", [False, True])
+def test_quantize_applies_dynamic_rules_with_released_names(quantized_checkpoint, tmp_path, alternate_filename):
+    source = quantized_checkpoint.parent / "source"
+    if alternate_filename:
+        source = _copy_checkpoint(source, tmp_path / "source")
+        (source / "model.safetensors").rename(source / "pytorch_model.safetensors")
+
+    dynamic = {
+        r"-:.*k_proj$": {},
+        r"+:^model\.layers\.1\.mlp\.up$": {"bits": 4},
+        r".*up_proj$": {"bits": 8},
+        r"+:^model\.layers\.0\.mlp\.up$": {"bits": 4},
+    }
+    config = GPTQConfig(bits=4, group_size=_GROUP_SIZE, dynamic=dynamic, offload=OffloadConfig(enabled=False))
+    model = GPTQModel.load(
+        str(source), quant=config, placement=PlacementConfig(device="cpu"),
+    )
+    dataset = [{"input_ids": torch.arange(32)[None]}] * 4
+    model.quantize(CalibrationConfig(dataset=dataset, batch_size=1, min_length=1), backend=BACKEND.TORCH)
+
+    def assert_module_policy(wrapped):
+        first, second = wrapped.model.model.layers
+        assert isinstance(first.self_attn.k, torch.nn.Linear)
+        assert first.mlp.up.bits == 8
+        assert second.mlp.up.bits == 4
+
+    assert_module_policy(model)
+    assert config.dynamic == dynamic
+
+    saved = tmp_path / "quantized"
+    model.save(str(saved))
+    assert_module_policy(GPTQModel.load(str(saved), placement=PlacementConfig(device="cpu"), backend=BACKEND.TORCH))

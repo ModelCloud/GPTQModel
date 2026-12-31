@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import threading
 from collections.abc import Mapping
-from dataclasses import asdict, dataclass, field, replace
+from dataclasses import asdict, dataclass, replace
 from typing import Any, Optional
 
 import torch
@@ -28,6 +28,7 @@ import torch
 _BOOL_FIELDS = (
     "gptq_fused_block_update",
     "floatx_cpu_native_fp8",
+    "torch_compile",
     "torch_streaming",
     "torch_rocm_gemv",
     "torch_rocm_gemm",
@@ -35,8 +36,6 @@ _BOOL_FIELDS = (
     "torch_lookahead",
     "marlin_fp32",
     "fp32_accum",
-    "sdpa_force_gqa",
-    "flash_attention_deterministic",
     "awq_fused_splitk_reduce",
     "qqq_chunked_fallback",
     "swordfish_deterministic",
@@ -181,6 +180,7 @@ class KernelConfig:
     floatx_cpu_simd_level: int = 2
 
     # Torch GPTQ kernel. Replace ``GPTQ_TORCH_*``.
+    torch_compile: bool = True
     torch_streaming: bool = False
     torch_stream_tile: int = 512
     torch_triton_dequant: Optional[bool] = None
@@ -194,15 +194,6 @@ class KernelConfig:
 
     # Triton GEMM accumulation. Replaces ``GPTQMODEL_FP32_ACCUM``.
     fp32_accum: bool = True
-
-    # Attention backend numerical/dispatch policy. Replaces
-    # ``TRANSFORMERS_SDPA_FORCE_GQA`` and ``FLASH_ATTENTION_DETERMINISTIC``.
-    # ``sdpa_force_gqa`` enables native grouped-query attention in SDPA even
-    # when the package heuristic would repeat K/V; the default keeps the
-    # heuristic. ``flash_attention_deterministic`` passes the deterministic
-    # flag to FlashAttention kernels that accept it.
-    sdpa_force_gqa: bool = field(default=False, kw_only=True)
-    flash_attention_deterministic: bool = field(default=False, kw_only=True)
 
     # FP8 W8A8 ``torch._scaled_mm`` row-scale contract. Replaces
     # ``GPTQMODEL_FP8_SCALED_MM``: ``None`` measures the kernel contract once
@@ -572,8 +563,8 @@ _ACTIVE_CONFIG: KernelConfig = KernelConfig()
 def configure_kernel(config: KernelConfig | Mapping[str, Any] | None) -> KernelConfig:
     """Install the process-wide kernel policy.
 
-    Quantization installs ``BaseQuantizeConfig.kernel``; inference installs the
-    ``kernel=`` argument of ``GPTQModel.load``.  Calling it again replaces the
+    Quantization and inference install the resolved backend and runtime
+    settings for each load. Calling this again replaces the
     policy, and ``None`` restores the defaults.
     """
 
@@ -605,7 +596,7 @@ def resolve_kernel_config(owner: Any = None, *, use_process_default: bool = True
     """Return the policy that applies to ``owner`` (a quantize config).
 
     The policy an API boundary resolved for the config (typed backend plus its
-    runtime or legacy kernel, kept in ``owner._resolved_kernel``) wins; then an
+    runtime, kept in ``owner._resolved_kernel``) wins; then an
     explicit ``owner.kernel`` combined with ``owner.runtime``; otherwise the
     process-wide policy installed by a looper or ``GPTQModel.load`` applies.
     Run boundaries pass ``use_process_default=False`` so an unset run resets

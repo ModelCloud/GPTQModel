@@ -10,7 +10,7 @@ from . import deepseek_v4_ops as ops
 from .checkpoint import CheckpointIndexView
 from .compressed_cache import update_dense_compressed_states
 from .deepseek_config import deepseek_v4_config
-from .dispatch import DEFAULT_PREFIX_STATE_BYTES, ContinuousDispatch
+from .dispatch import ContinuousDispatch
 from .llama import (
     _AppendCache,
     _rotary,
@@ -260,7 +260,7 @@ class StandaloneDeepseekV4(_StandaloneDecoder):
         return DecoderOutput(self.lm_head(self.model.norm(self.model.hc_head(streams))), cache)
 
     def continuous_dispatch(
-        self, *, page_size=16, max_batch_size=8, max_prefix_pages=256, max_prefix_state_bytes=DEFAULT_PREFIX_STATE_BYTES,
+        self, *, batching=None, kv=None,
     ):
         return ContinuousDispatch(
             self,
@@ -270,8 +270,6 @@ class StandaloneDeepseekV4(_StandaloneDecoder):
             layer_count=len(self.layer_windows),
             layer_windows=self.layer_windows,
             model_masks=True,
-            page_size=page_size,
-            max_batch_size=max_batch_size,
-            max_prefix_pages=max_prefix_pages,
-            max_prefix_state_bytes=max_prefix_state_bytes,
+            kv=kv,
+            batching=batching,
         )

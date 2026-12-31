@@ -3,13 +3,31 @@
 
 import pytest
 import torch
-from test_awq_conv1d_gpt2_4887 import _tiny_tokenizer
+from tokenizers import Tokenizer, models, pre_tokenizers
 
-from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, OffloadConfig, PlacementConfig
 from gptqmodel.models.ports.native.qwen2_moe.configuration_qwen2_moe import Qwen2MoeConfig
 from gptqmodel.models.ports.native.qwen2_moe.modeling_qwen2_moe import Qwen2MoeForCausalLM
+from gptqmodel.models.ports.runtime import TokenizersBackend
 from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
 from gptqmodel.quantization.config import AWQConfig
+
+
+def _tiny_tokenizer() -> TokenizersBackend:
+    backend = Tokenizer(
+        models.WordLevel(
+            vocab={f"tok{i}": i for i in range(1000)},
+            unk_token="tok0",
+        )
+    )
+    backend.pre_tokenizer = pre_tokenizers.Whitespace()
+    return TokenizersBackend(
+        tokenizer_object=backend,
+        unk_token="tok0",
+        pad_token="tok0",
+        bos_token="tok1",
+        eos_token="tok2",
+    )
 
 
 @pytest.mark.parametrize("dense_layers", [[], [1], [0, 1]], ids=["sparse", "mixed", "dense"])
@@ -21,12 +39,17 @@ def test_awq_qwen2_moe_packs_the_live_decoder_layout(tmp_path, dense_layers):
         max_position_embeddings=64, moe_intermediate_size=16, shared_expert_intermediate_size=16,
         num_experts=2, num_experts_per_tok=2, mlp_only_layers=dense_layers,
     )
+    tokenizer = _tiny_tokenizer()
     Qwen2MoeForCausalLM(config).save(tmp_path)
-    _tiny_tokenizer().save(tmp_path)
+    tokenizer.save(tmp_path)
+    assert (tmp_path / "tokenizer.json").is_file()
+    assert (tmp_path / "tokenizer_config.json").is_file()
     model = GPTQModel.load(
-        str(tmp_path), quant=AWQConfig(bits=4, group_size=-1, device="cpu", offload_to_disk=False),
-        dtype=torch.bfloat16, backend=BACKEND.AWQ_TORCH,
+        str(tmp_path), quant=AWQConfig(bits=4, group_size=-1, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=False)),
+        dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.AWQ_TORCH,
     )
+    assert tokenizer("tok37 tok4", add_special_tokens=False)["input_ids"] == [37, 4]
+    assert model.tokenizer("tok37 tok4", add_special_tokens=False)["input_ids"] == [37, 4]
     ids = torch.randint(3, config.vocab_size, (4, 16))
     with torch.no_grad():
         reference = model.model(input_ids=ids, use_cache=False).logits.float()
@@ -47,3 +70,13 @@ def test_awq_qwen2_moe_packs_the_live_decoder_layout(tmp_path, dense_layers):
     assert torch.isfinite(quantized).all()
     relative_error = (quantized - reference).norm() / reference.norm()
     assert relative_error < 0.3
+
+    destination = tmp_path / "quantized"
+    model.save(destination)
+    assert (destination / "tokenizer.json").is_file()
+    assert (destination / "tokenizer_config.json").is_file()
+    reloaded = GPTQModel.load(
+        str(destination), dtypes=DtypeConfig(compute=torch.bfloat16), placement=PlacementConfig(device="cpu"), backend=BACKEND.AWQ_TORCH,
+    )
+    assert isinstance(reloaded.tokenizer.tokenizer, TokenizersBackend)
+    assert reloaded.tokenizer("tok37 tok4", add_special_tokens=False).input_ids == [37, 4]

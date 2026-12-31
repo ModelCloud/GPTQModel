@@ -23,6 +23,7 @@ import pytest
 import torch
 from torch import nn
 
+from gptqmodel import OffloadConfig
 from gptqmodel.models.base import _LAYER_TYPE_REPLAY_KWARGS_KEY
 from gptqmodel.models.definitions.gemma3 import Gemma3QModel
 from gptqmodel.models.definitions.gemma3n import (
@@ -42,6 +43,7 @@ from gptqmodel.models.definitions.llama4 import Llama4QModel
 from gptqmodel.models.definitions.olmo3 import Olmo3QModel
 from gptqmodel.models.definitions.plamo3 import Plamo3QModel
 from gptqmodel.models.definitions.raon1_mini import Raon1MiniQModel
+from gptqmodel.utils.load_policy import PlacementConfig
 from tests.tiny_tokenizer import write_tiny_tokenizer
 
 
@@ -434,7 +436,7 @@ def test_qwen3_5_moe_quantize_batch_size_two_rebuilds_full_attention_mask(
 
     from transformers import BatchFeature
 
-    from gptqmodel import BACKEND, GPTQModel
+    from gptqmodel import BACKEND, DtypeConfig, GPTQModel
     from gptqmodel.models.local import LocalModelLoader
     from gptqmodel.models.ports.native.auto import NativeForImageTextToText
     from gptqmodel.models.ports.native.qwen3_5_moe.configuration_qwen3_5_moe import (
@@ -532,10 +534,10 @@ def test_qwen3_5_moe_quantize_batch_size_two_rebuilds_full_attention_mask(
         model = GPTQModel.load(
             str(tmp_path),
             quant=QuantizeConfig(
-                device=device, bits=4, group_size=32, fallback=None, offload_to_disk=offload_to_disk,
+                placement=PlacementConfig(device=device), bits=4, group_size=32, fallback=None, offload=OffloadConfig(enabled=offload_to_disk),
             ),
             backend=BACKEND.TORCH,
-            dtype=torch.float32,
+            dtypes=DtypeConfig(compute=torch.float32),
         )
         assert (model.checkpoint_source is not None) == offload_to_disk
         prepared = model.prepare_dataset(conversations, batch_size=2)
@@ -736,7 +738,7 @@ def test_awq_token_row_replay_uses_the_layer_attention_type():
 
     processor = AWQProcessor(
         tokenizer=None,
-        qcfg=QuantizeConfig(quant_method=METHOD.AWQ, format=FORMAT.GEMM, group_size=8),
+        qcfg=QuantizeConfig(method=METHOD.AWQ, format=FORMAT.GEMM, group_size=8),
         calibration=CalibrationConfig(),
         gptq_model=qmodel,
         model=model,

@@ -67,15 +67,18 @@ On NVIDIA SM80+ with CUDA Python bindings and NVRTC, QQQ dispatches FP16, BF16
 and FP32 rows of width 1–32768 to one block per row. The kernel uses the input
 device's current stream and 64-bit row offsets. Contiguous rows, and 1-D or 2-D
 strided views with uniform row and column strides, are read directly from the
-caller's storage; higher-rank non-contiguous views take one input-dtype
-contiguous copy first. The INT8 codes are always contiguous. Aligned contiguous
-rows with width divisible by four use vector loads and stores; other rows use
-scalar accesses. Each row produces INT8 codes and one FP32 scale, which
-propagates NaNs. A custom operator keeps pointer handling outside compiled graphs.
-ROCm, older GPUs, missing bindings and unsupported layouts use the Torch path.
-The portable helper bounds its FP32 work plane to a 16 MiB row chunk and takes
-one input-dtype copy for large non-contiguous N-D inputs; see
-[QQQ native activation quantization scratch](kernel-scratch-lifecycle.md#qqq-native-activation-quantization-scratch).
+caller's storage. Higher-rank strided views collapse their leading axes into an
+outer grid stride (looping any axes that do not collapse linearly), so they also
+need no input copy. The INT8 codes are always contiguous. Aligned contiguous rows
+with width divisible by four use vector loads and stores; other rows use scalar
+accesses. Each row produces INT8 codes and one FP32 scale, which propagates NaNs.
+A custom operator keeps pointer handling outside compiled graphs. ROCm, older
+GPUs, missing bindings and unsupported layouts use the Torch path. The portable
+helper bounds its FP32 work plane to a 16 MiB chunk and slices a leading axis
+directly from large strided N-D inputs; see
+[QQQ native activation quantization scratch](kernel-scratch-lifecycle.md#qqq-native-activation-quantization-scratch)
+and
+[QQQ higher-rank activation quantization scratch](kernel-scratch-lifecycle.md#qqq-higher-rank-activation-quantization-scratch).
 
 On NVIDIA GB10, the CUDA quantizer matched Torch exactly and reduced median
 latency across 36 combinations of 1, 16, 512 and 2048 rows, widths 4096,
@@ -185,7 +188,7 @@ formula.
 | Consumer | Location | Guarantee |
 | --- | --- | --- |
 | Portable kernel | `gptqmodel/nn_modules/qlinear/qqq.py::QQQLinear.dynamic_quant` | uses the shared helper |
-| CUDA kernel | `gptqmodel/nn_modules/qlinear/qqq_cuda.py::dynamic_quant` | matches codes/scale; reads 1-D/2-D strides directly and returns contiguous codes |
+| CUDA kernel | `gptqmodel/nn_modules/qlinear/qqq_cuda.py::dynamic_quant` | matches codes/scale; reads 1-D/2-D and higher-rank strides directly and returns contiguous codes |
 | GSQ moments | `gptqmodel/quantization/gsq_qqq.py::qqq_calibration_moments` | uses the shared helper |
 | GSQ fitter | `gptqmodel/quantization/gsq_qqq.py::refine_qqq_codes` | consumes the moments unchanged |
 
@@ -198,6 +201,15 @@ divides by the total teacher energy once. Zero-target rows can contribute
 error while adding zero teacher energy. The small-energy fallback is applied
 to the full projection. The previous weighted average counted each local
 fallback as additional teacher energy.
+
+The fitter also keeps the candidate grid compact: a full grid is a 16-byte
+expanded `uint8` view, `qqq_candidate_values` owns one FP32 work plane instead
+of materializing shifted, multiplied and rounded planes beside each other, and
+the relaxation step reuses its Gumbel-noise and score planes in place. The
+selected codes, scores and histories are bitwise identical to the previous
+formula; see
+[GSQ local-refinement candidate scratch](kernel-scratch-lifecycle.md#gsq-local-refinement-candidate-scratch)
+for the diagrams and measurements.
 
 ```mermaid
 flowchart LR

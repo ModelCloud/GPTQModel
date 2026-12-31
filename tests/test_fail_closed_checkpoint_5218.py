@@ -30,6 +30,8 @@ import torch
 from safetensors.torch import load_file, save_file
 from torch import nn
 
+from gptqmodel import OffloadConfig
+
 
 IN_FEATURES = 128
 OUT_FEATURES = 64
@@ -591,7 +593,7 @@ def test_truncated_weight_only_checkpoint_fails_closed(
 ):
     """End-to-end: publish, drop one tensor, and load the checkpoint."""
 
-    from gptqmodel import GPTQModel
+    from gptqmodel import GPTQModel, PlacementConfig
 
     source = tmp_path / "source"
     checkpoint = tmp_path / "checkpoint"
@@ -599,7 +601,7 @@ def test_truncated_weight_only_checkpoint_fails_closed(
     build_checkpoint(source, checkpoint)
 
     input_ids = torch.tensor([[1, 3, 4, 5]])
-    model = GPTQModel.load(str(checkpoint), device="cpu")
+    model = GPTQModel.load(str(checkpoint), placement=PlacementConfig(device="cpu"))
     with torch.inference_mode():
         logits = model.model(input_ids=input_ids, use_cache=False).logits
     assert torch.isfinite(logits).all()
@@ -625,7 +627,7 @@ def test_truncated_weight_only_checkpoint_fails_closed(
         shutil.copytree(checkpoint, truncated)
         _drop(truncated, suffix)
         with pytest.raises(ValueError, match="Missing required quantized weights") as exc:
-            GPTQModel.load(str(truncated), device="cpu")
+            GPTQModel.load(str(truncated), placement=PlacementConfig(device="cpu"))
         assert f"model.layers.0.self_attn.q.{suffix}" in str(exc.value)
 
 
@@ -654,7 +656,7 @@ def mixed_exl3_checkpoint(tmp_path, request):
         torch.manual_seed(5218)
         model = LlamaForCausalLM(config).half()
 
-    qcfg = EXL3Config(bits=3, offload_to_disk=False, tensor_storage={})
+    qcfg = EXL3Config(bits=3, offload=OffloadConfig(enabled=False), tensor_storage={})
     prefix = "model.layers.0.self_attn"
     q4nx_name = f"{prefix}.q"
     # A 48-word tile is valid for each of these codecs. A missing W3 Q4NX
@@ -703,7 +705,7 @@ def mixed_exl3_checkpoint(tmp_path, request):
 )
 @pytest.mark.parametrize("mismatch", [None, "manifest", "payload"])
 def test_public_exl3_loader_checks_checkpoint_codebook_markers(tmp_path, mixed_exl3_checkpoint, backend, device, mismatch):
-    from gptqmodel import GPTQModel, HubConfig
+    from gptqmodel import DtypeConfig, GPTQModel, HubConfig, PlacementConfig
     from gptqmodel.nn_modules.exllamav3 import ExllamaV3Linear
     from gptqmodel.nn_modules.exllamav3_torch import ExllamaV3TorchLinear
     from tests.accelerator_gates import requires_nvidia_cuda
@@ -714,7 +716,7 @@ def test_public_exl3_loader_checks_checkpoint_codebook_markers(tmp_path, mixed_e
     name, marker, shard = mixed_exl3_checkpoint
 
     def load():
-        return GPTQModel.load(str(tmp_path), backend=backend, device=device, dtype=torch.float16, hub=HubConfig(offline=True))
+        return GPTQModel.load(str(tmp_path), backend=backend, placement=PlacementConfig(device=device), dtypes=DtypeConfig(compute=torch.float16), hub=HubConfig(offline=True))
 
     if mismatch == "manifest":
         path = tmp_path / "quantize_config.json"

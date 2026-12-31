@@ -76,8 +76,8 @@ def test_native_exl3_accepts_rdna4_hip_requests(device, monkeypatch):
         "gptqmodel.exllamav3.ext.exl3_native_hip_gemm_available",
         lambda _device=None: True,
     )
-    assert ExllamaV3Linear.SUPPORTS_DEVICES == [DEVICE.CUDA, DEVICE.ROCM]
-    assert DEVICE.ALL in ExllamaV3TorchLinear.SUPPORTS_DEVICES
+    assert ExllamaV3Linear.CONSTRAINTS.devices == (DEVICE.CUDA, DEVICE.ROCM)
+    assert DEVICE.ALL in ExllamaV3TorchLinear.CONSTRAINTS.devices
     ExllamaV3Linear.validate_device(device)
 
 

@@ -34,13 +34,13 @@ class TestMiniCpmDpo(ModelTest):
     USE_FLASH_ATTN = False
 
     def test_minicpm_dpo_native_generate(self):
-        from gptqmodel import GPTQModel, RemoteCodeConfig
+        from gptqmodel import GPTQModel, PlacementConfig, RemoteCodeConfig
 
         model = GPTQModel.load(
             self.NATIVE_MODEL_ID,
             quant=None,
             remote=RemoteCodeConfig(model=False, tokenizer=False),
-            device="cuda:0",
+            placement=PlacementConfig(device="cuda:0"),
         )
         try:
             self.assertInference(model)

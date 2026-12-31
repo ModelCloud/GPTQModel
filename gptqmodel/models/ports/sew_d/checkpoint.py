@@ -3,6 +3,7 @@
 """Resolve released SEW-D projections and relative embedding owners."""
 
 from ..sew.checkpoint import checkpoint_key as squeezed_checkpoint_key
+from ..wav2vec2.checkpoint import encoder_checkpoint_key as acoustic_encoder_checkpoint_key
 
 
 _LAYER_OWNERS = {
@@ -44,3 +45,7 @@ def normalize_checkpoint_state_dict(state_dict):
             raise ValueError(f"Multiple checkpoint tensors resolve to SEW-D weight {target!r}")
         normalized[target] = tensor
     return normalized
+
+
+def encoder_checkpoint_key(name):
+    return acoustic_encoder_checkpoint_key(name, prefix="sew_d", normalize=checkpoint_key)

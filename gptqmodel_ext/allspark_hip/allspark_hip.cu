@@ -451,14 +451,15 @@ template <typename FType>
 __global__ void cutlass_unpack_kernel(const uint8_t* __restrict__ Bq,
                               const FType* __restrict__ Bs,
                               const FType* __restrict__ Bz, FType* __restrict__ B,
-                              int K, int N, int N32, int kt_total,
-                              int group_size) {
+                              int K, int N32, int kt_total,
+                              int group_size, int pair_begin,
+                              int pair_count, int n_start, int n_cols) {
   const int64_t idx = static_cast<int64_t>(blockIdx.x) * blockDim.x + threadIdx.x;
   const int64_t per_pair = static_cast<int64_t>(kt_total) * 64;
-  const int64_t total = static_cast<int64_t>(N32 / 32) * per_pair;
+  const int64_t total = static_cast<int64_t>(pair_count) * per_pair;
   if (idx >= total) return;
 
-  const int p = static_cast<int>(idx / per_pair);
+  const int p = pair_begin + static_cast<int>(idx / per_pair);
   const int rem = static_cast<int>(idx % per_pair);
   const int kt = rem / 64;
   const int c = rem % 64;
@@ -466,7 +467,7 @@ __global__ void cutlass_unpack_kernel(const uint8_t* __restrict__ Bq,
   const int q = c % 2;
 
   const int n = p * 32 + q * 16 + (lane % 16);
-  if (n >= N) return;
+  if (n < n_start || n >= n_start + n_cols) return;
   const int kbase = kt * 16 + (lane / 16) * 8;
   const uint8_t* src = Bq + (static_cast<int64_t>(p) * kt_total + kt) * 512 +
                        lane * 16 + q * 8;
@@ -478,7 +479,7 @@ __global__ void cutlass_unpack_kernel(const uint8_t* __restrict__ Bq,
   for (int j = 0; j < 8; ++j) {
     const int k = kbase + j;
     if (k < K) {
-      B[static_cast<int64_t>(k) * N + n] =
+      B[static_cast<int64_t>(k) * n_cols + (n - n_start)] =
           static_cast<FType>((static_cast<int>(src[j]) - z) * s);
     }
   }
@@ -647,22 +648,25 @@ void allspark_hip_launch_repack(const void* B, const void* Bs, const void* Bz,
 
 void allspark_hip_launch_unpack(const void* Bq, const void* Bs, const void* Bz,
                                 void* B, int K, int N, int N32, int dtype,
-                                int group_size, void* stream) {
+                                int group_size, int n_start, int n_cols,
+                                void* stream) {
   hipStream_t s = reinterpret_cast<hipStream_t>(stream);
   const int kt_total = K / kKTile;
-  const int64_t total = static_cast<int64_t>(N32 / 32) * kt_total * 64;
+  const int pair_begin = n_start / 32;
+  const int pair_count = (n_cols + 31) / 32;
+  const int64_t total = static_cast<int64_t>(pair_count) * kt_total * 64;
   const int block = 256;
   const int grid = static_cast<int>((total + block - 1) / block);
   if (dtype == 0) {
     cutlass_unpack_kernel<f16_t><<<grid, block, 0, s>>>(
         reinterpret_cast<const uint8_t*>(Bq), reinterpret_cast<const f16_t*>(Bs),
-        reinterpret_cast<const f16_t*>(Bz), reinterpret_cast<f16_t*>(B), K, N, N32,
-        kt_total, group_size);
+        reinterpret_cast<const f16_t*>(Bz), reinterpret_cast<f16_t*>(B), K, N32,
+        kt_total, group_size, pair_begin, pair_count, n_start, n_cols);
   } else {
     cutlass_unpack_kernel<__bf16><<<grid, block, 0, s>>>(
         reinterpret_cast<const uint8_t*>(Bq), reinterpret_cast<const __bf16*>(Bs),
         reinterpret_cast<const __bf16*>(Bz), reinterpret_cast<__bf16*>(B), K,
-        N, N32, kt_total, group_size);
+        N32, kt_total, group_size, pair_begin, pair_count, n_start, n_cols);
   }
 }
 

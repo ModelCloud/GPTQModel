@@ -25,6 +25,7 @@ from gptqmodel import (  # noqa: E402
     BACKEND,
     CalibrationConfig,
     GPTQModel,
+    PlacementConfig,
     Tokenizer,  # noqa: E402
     __version__,
     get_best_device,
@@ -57,7 +58,6 @@ class TestQuantization(ModelTest):
             # (QUANT_METHOD.GPTQ, BACKEND.TORCH, True, FORMAT.GPTQ_V2, 4),
             # (QUANT_METHOD.QQQ, BACKEND.AUTO, False, FORMAT.QQQ, 4),
             # (QUANT_METHOD.GPTQ, BACKEND.TORCH, True, FORMAT.GPTQ, 4),
-            # (QUANT_METHOD.GPTQ, BACKEND.TRITON, True, FORMAT.GPTQ_V2, 4),
             # (QUANT_METHOD.GPTQ, BACKEND.EXLLAMA_V2, False, FORMAT.GPTQ, 4),
         ]
     )
@@ -79,7 +79,7 @@ class TestQuantization(ModelTest):
                 sym=sym,
                 format=format,
                 damp_percent=0.05,
-                quant_method=method,
+                method=method,
                 mse=2.5,
             )
         else:
@@ -109,7 +109,7 @@ class TestQuantization(ModelTest):
 
             model = GPTQModel.load(
                 tmpdirname,
-                device=get_best_device(backend),
+                placement=PlacementConfig(device=get_best_device(backend)),
                 backend=backend,
             )
 
@@ -132,7 +132,7 @@ class TestQuantization(ModelTest):
 
             model = GPTQModel.load(
                 tmpdirname,
-                device=get_best_device(backend),
+                placement=PlacementConfig(device=get_best_device(backend)),
             )
             assert isinstance(model.quantize_config, QuantizeConfig)
 

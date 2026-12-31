@@ -17,7 +17,7 @@ from tokenizers.trainers import WordLevelTrainer
 from torch import nn
 from transformers import PreTrainedTokenizerFast
 
-from gptqmodel import BACKEND, CalibrationConfig, EagerAttn, GPTQModel, QuantizeConfig
+from gptqmodel import BACKEND, CalibrationConfig, EagerAttn, GPTQModel, PlacementConfig, QuantizeConfig
 from gptqmodel.models import auto
 from gptqmodel.models.definitions.solar_open import SolarOpenQModel
 from gptqmodel.models.loader import _convert_model_with_defuser
@@ -208,7 +208,7 @@ def test_solar_open_tiny_quantization_smoke(tmp_path):
             bits=4,
             group_size=16,
             desc_act=False,
-            device="cpu",
+            placement=PlacementConfig(device="cpu"),
             moe=MoEConfig(routing=ExpertsRoutingOverride()),
         ),
         backend=BACKEND.TORCH,
@@ -227,7 +227,7 @@ def test_solar_open_tiny_quantization_smoke(tmp_path):
     quantized_model = GPTQModel.load(
         str(quantized_dir),
         backend=BACKEND.TORCH,
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
     )
     modules = dict(quantized_model.named_modules())
     for layer_index in range(source.config.num_hidden_layers):

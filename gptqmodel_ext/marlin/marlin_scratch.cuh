@@ -9,6 +9,12 @@
 
 namespace marlin {
 
+// Maximum activation rows materialized in one Marlin permutation scratch.
+// The GEMM already splits larger batches into independent launches; the
+// permutation buffer can follow the same launch split instead of holding
+// the whole batch at once.
+constexpr int64_t MARLIN_MAX_PERMUTE_ROWS = 2048;
+
 // Keep these calculations in int64_t even though the kernel ABI uses int for
 // dimensions.  The caller checks the ABI limits separately before launching a
 // kernel, while the capacity query must not silently wrap during sizing.
@@ -76,9 +82,12 @@ inline std::tuple<int64_t, int64_t> marlin_scratch_sizes_checked(
 
   int64_t a_tmp_elements = 0;
   if (has_act_order) {
-    // Activation-order permutation needs a full contiguous M x K staging copy.
+    // Activation-order permutation stages at most one launch's rows. Larger
+    // batches are split into independent launches at or below the cap.
+    const int64_t permute_rows =
+        std::min<int64_t>(size_m, MARLIN_MAX_PERMUTE_ROWS);
     a_tmp_elements =
-        checked_scratch_mul(size_m, size_k, "Marlin A scratch capacity");
+        checked_scratch_mul(permute_rows, size_k, "Marlin A scratch capacity");
   }
   return {c_tmp_elements, a_tmp_elements};
 }

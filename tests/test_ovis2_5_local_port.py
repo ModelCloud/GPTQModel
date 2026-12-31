@@ -10,13 +10,14 @@ import pytest
 import torch
 from PIL import Image
 from torch.nn import functional as F
-from transformers import Qwen3Config, Qwen3ForCausalLM, SiglipImageProcessorPil
 
-from gptqmodel import CalibrationConfig
+from gptqmodel import CalibrationConfig, OffloadConfig
 from gptqmodel.models.definitions.ovis2_5 import Ovis2_5QModel
+from gptqmodel.models.ports.native.siglip.image_processing_pil_siglip import SiglipImageProcessorPil
 from gptqmodel.models.ports.ovis2_5.configuration_ovis2_5 import Ovis2_5_Config
 from gptqmodel.models.ports.ovis2_5.modeling_ovis2_5 import Ovis2_5
 from gptqmodel.models.ports.ovis2_5.processing_ovis2_5 import Ovis2_5Processor
+from gptqmodel.models.ports.runtime import GenerationConfig, TokenizersBackend
 
 
 def _config(text=None, vision=None, **kwargs):
@@ -44,19 +45,18 @@ def _assets(path):
     from tokenizers import Tokenizer
     from tokenizers.models import WordLevel
     from tokenizers.pre_tokenizers import Whitespace
-    from transformers import PreTrainedTokenizerFast
 
     backend = Tokenizer(WordLevel({"[PAD]": 0, "[BOS]": 1, "[EOS]": 2, "[UNK]": 3,
                                    **{str(i): i for i in range(4, 64)}}, unk_token="[UNK]"))
     backend.pre_tokenizer = Whitespace()
-    tokenizer = PreTrainedTokenizerFast(tokenizer_object=backend, pad_token="[PAD]", eos_token="[EOS]",
-                                        bos_token="[BOS]", unk_token="[UNK]")
+    tokenizer = TokenizersBackend(tokenizer_object=backend, pad_token="[PAD]", eos_token="[EOS]",
+                                  bos_token="[BOS]", unk_token="[UNK]")
     tokenizer.chat_template = ("{% for message in messages %}{% if message['content'] is string %}"
                                "{{ message['content'] }}{% else %}{% for item in message['content'] %}"
                                "{% if item['type'] == 'image' %}<image>{% elif item['type'] == 'video' %}<video>"
                                "{% else %}{{ item['text'] }}{% endif %}{% endfor %}{% endif %}{% endfor %}")
-    tokenizer.save_pretrained(path)
-    SiglipImageProcessorPil(size={"height": 8, "width": 8}).save_pretrained(path)
+    tokenizer.save(path)
+    SiglipImageProcessorPil(size={"height": 8, "width": 8}).save(path)
     return tokenizer
 
 
@@ -179,6 +179,7 @@ def test_partial_window_tiles_match_independent_equations(frames):
 @pytest.mark.parametrize("backend", ["eager", "sdpa"])
 @torch.no_grad()
 def test_vision_attention_training_dropout_matches_reference(dtype, backend):
+    pytest.importorskip("transformers")
     from transformers import Ovis2_5VisionConfig
     from transformers.models.ovis2_5.modeling_ovis2_5 import Ovis2_5VisionAttention
 
@@ -226,10 +227,12 @@ def test_vision_attention_training_dropout_matches_reference(dtype, backend):
 @pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.bfloat16])
 @pytest.mark.parametrize("attention", ["eager", "sdpa"])
 def test_forward_cache_generation_and_two_dense_safetensors_cycles(tmp_path, dtype, attention):
+    transformers = pytest.importorskip("transformers")
     model = _model(text={"attn_implementation": attention},
                    vision={"attn_implementation": attention, "hidden_size": 128}).to(dtype)
     inputs = _inputs(dtype=dtype, video=True)
-    reference = Qwen3ForCausalLM(Qwen3Config(**model.config.llm_config.to_dict())).to(dtype).eval()
+    reference_config = transformers.Qwen3Config(**model.config.llm_config.to_dict())
+    reference = transformers.Qwen3ForCausalLM(reference_config).to(dtype).eval()
     reference.load_state_dict(_released_llm_state(model))
     with torch.no_grad():
         embeds = model.get_wte()(inputs["input_ids"].clamp_min(0))
@@ -263,7 +266,7 @@ def test_forward_cache_generation_and_two_dense_safetensors_cycles(tmp_path, dty
 @pytest.mark.parametrize("trust", [False, True])
 @pytest.mark.parametrize("bypass", [None, "0", "1"])
 def test_public_hostile_maps_processor_and_repaired_checkpoint_retry(tmp_path, monkeypatch, trust, bypass):
-    from gptqmodel import GPTQModel, RemoteCodeConfig
+    from gptqmodel import DtypeConfig, GPTQModel, PlacementConfig, RemoteCodeConfig
 
     model = _model()
     model.save(tmp_path)
@@ -288,9 +291,9 @@ def test_public_hostile_maps_processor_and_repaired_checkpoint_retry(tmp_path, m
     original = checkpoint.read_bytes()
     checkpoint.write_bytes(b"broken safetensors")
     with pytest.raises(Exception, match="[Hh]eader|[Ss]afetensor|deserializ"):
-        GPTQModel.load(str(tmp_path), remote=RemoteCodeConfig(model=trust, tokenizer=trust), device="cpu", dtype=torch.float32)
+        GPTQModel.load(str(tmp_path), remote=RemoteCodeConfig(model=trust, tokenizer=trust), placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float32))
     checkpoint.write_bytes(original)
-    loaded = GPTQModel.load(str(tmp_path), remote=RemoteCodeConfig(model=trust, tokenizer=trust), device="cpu", dtype=torch.float32)
+    loaded = GPTQModel.load(str(tmp_path), remote=RemoteCodeConfig(model=trust, tokenizer=trust), placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float32))
     assert type(loaded) is Ovis2_5QModel and type(loaded.model) is Ovis2_5
     assert type(loaded.processor) is Ovis2_5Processor
     assert loaded.model.text_tokenizer is loaded.tokenizer.tokenizer is loaded.processor.tokenizer
@@ -325,6 +328,12 @@ def test_direct_assignment_and_invalid_media_failure_then_retry(assign):
 
 def test_patchification_pixels_and_video_frame_order(tmp_path):
     tokenizer = _assets(tmp_path)
+    assert isinstance(tokenizer, TokenizersBackend)
+    assert (tmp_path / "tokenizer.json").is_file()
+    assert (tmp_path / "tokenizer_config.json").is_file()
+    assert [tokenizer.pad_token_id, tokenizer.bos_token_id, tokenizer.eos_token_id,
+            tokenizer.unk_token_id] == [0, 1, 2, 3]
+    assert tokenizer("4 5", add_special_tokens=False)["input_ids"] == [4, 5]
     processor = Ovis2_5Processor.load(tmp_path, config=_config(), tokenizer=tokenizer)
     frames = [Image.fromarray((np.arange(192).reshape(8, 8, 3) + i * 20).astype(np.uint8)) for i in range(3)]
     messages = [{"role": "user", "content": [{"type": "video", "video": frames}, {"type": "text", "text": "4 5"}]}]
@@ -341,7 +350,13 @@ def test_patchification_pixels_and_video_frame_order(tmp_path):
     assert grid.tolist() == [[3, 4, 4]] and ids[0].tolist() == [-303] + [-300] * 12 + [-304, 4, 5]
     saved = tmp_path / "processor"
     processor.save(saved)
+    assert (saved / "tokenizer.json").is_file()
+    assert (saved / "tokenizer_config.json").is_file()
     reloaded = Ovis2_5Processor.load(saved)
+    assert isinstance(reloaded.tokenizer, TokenizersBackend)
+    assert [reloaded.tokenizer.pad_token_id, reloaded.tokenizer.bos_token_id, reloaded.tokenizer.eos_token_id,
+            reloaded.tokenizer.unk_token_id] == [0, 1, 2, 3]
+    assert reloaded.tokenizer("4 5", add_special_tokens=False)["input_ids"] == [4, 5]
     again = reloaded.preprocess_inputs(messages, min_pixels=64, max_pixels=64)
     assert all(torch.equal(a, b) for a, b in zip((ids, pixels, grid), again))
 
@@ -404,20 +419,31 @@ def test_budgeted_thinking_matches_source_two_native_generation_stages(tmp_path)
 
 @pytest.mark.parametrize("media", [False, True])
 def test_saved_generation_policy_reaches_native_decoder_and_two_reloads(tmp_path, media):
-    from transformers import GenerationConfig
+    from gptqmodel import DtypeConfig, GPTQModel, PlacementConfig
 
-    from gptqmodel import GPTQModel
-
+    transformers = pytest.importorskip("transformers")
     model = _model()
     # Non-defaults mirror the released policy's sampling and EOS-list structure.
-    policy = GenerationConfig(do_sample=True, top_k=20, top_p=.95, temperature=.6,
-                              repetition_penalty=1.05, eos_token_id=[2, 63], pad_token_id=0,
-                              bos_token_id=1, max_new_tokens=3, return_dict_in_generate=True,
-                              output_scores=True, multimodal_max_length=8192)
+    generation_options = {
+        "do_sample": True,
+        "top_k": 20,
+        "top_p": .95,
+        "temperature": .6,
+        "repetition_penalty": 1.05,
+        "eos_token_id": [2, 63],
+        "pad_token_id": 0,
+        "bos_token_id": 1,
+        "max_new_tokens": 3,
+        "return_dict_in_generate": True,
+        "output_scores": True,
+    }
+    policy = GenerationConfig(**generation_options, multimodal_max_length=8192)
+    reference_policy = transformers.GenerationConfig(**generation_options)
     model.generation_config = copy.deepcopy(policy)
     inputs = _inputs() if media else {"input_ids": torch.tensor([[1, 5, 6]])}
     for cycle in range(3):
-        reference = Qwen3ForCausalLM(Qwen3Config(**model.config.llm_config.to_dict())).eval()
+        reference_config = transformers.Qwen3Config(**model.config.llm_config.to_dict())
+        reference = transformers.Qwen3ForCausalLM(reference_config).eval()
         reference.load_state_dict(_released_llm_state(model))
         with torch.no_grad():
             ids = inputs["input_ids"]
@@ -427,7 +453,7 @@ def test_saved_generation_policy_reaches_native_decoder_and_two_reloads(tmp_path
                 embeddings[ids == -301] = model.vte.weight[-4]
                 embeddings[ids == -302] = model.vte.weight[-3]
             torch.manual_seed(3525)
-            expected = reference.generate(inputs_embeds=embeddings, generation_config=copy.deepcopy(policy))
+            expected = reference.generate(inputs_embeds=embeddings, generation_config=copy.deepcopy(reference_policy))
             torch.manual_seed(3525)
             actual = model.generate(**inputs)
             assert hasattr(actual, "sequences"), "Saved root generation policy did not reach the native decoder"
@@ -445,14 +471,14 @@ def test_saved_generation_policy_reaches_native_decoder_and_two_reloads(tmp_path
             directory = tmp_path / str(cycle)
             model.save(directory)
             _assets(directory)
-            model = (GPTQModel.load(str(directory), device="cpu", dtype=torch.float32).model
+            model = (GPTQModel.load(str(directory), placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float32)).model
                      if cycle == 0 else Ovis2_5.load(directory)).eval()
 
 
 @pytest.mark.parametrize("kv,bias", [(4, False), (2, True), (1, False)])
 @pytest.mark.parametrize("offload", [False, True])
 def test_public_image_awq_capture_all_linears_and_two_exact_roundtrips(tmp_path, kv, bias, offload, monkeypatch):
-    from gptqmodel import BACKEND, GPTQModel
+    from gptqmodel import BACKEND, DtypeConfig, GPTQModel, PlacementConfig
     from gptqmodel.looper import awq_processor
     from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
     from gptqmodel.quantization.config import AWQConfig
@@ -465,8 +491,7 @@ def test_public_image_awq_capture_all_linears_and_two_exact_roundtrips(tmp_path,
         "mlp.gate", "mlp.up", "mlp.down")}
     dense = {k: v.clone() for k, v in model.state_dict().items() if k not in quantized_weights}
     wrapper = GPTQModel.load(str(tmp_path), quant=AWQConfig(
-        device="cpu", group_size=16, fallback=None, offload_to_disk=offload,
-        offload_to_disk_path=str(tmp_path / "offload")), backend=BACKEND.TORCH, dtype=torch.float16)
+        placement=PlacementConfig(device="cpu"), group_size=16, fallback=None, offload=OffloadConfig(enabled=offload, path=str(tmp_path / 'offload'))), backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16))
     image = Image.fromarray(np.arange(192, dtype=np.uint8).reshape(8, 8, 3))
     calibration = [[{"role": "user", "content": [{"type": "image", "image": image},
                                                   {"type": "text", "text": "4 5 6 7 8 9 10 11"}]}] for _ in range(2)]
@@ -526,7 +551,7 @@ def test_public_image_awq_capture_all_linears_and_two_exact_roundtrips(tmp_path,
     for iteration in range(2):
         destination = tmp_path / f"quantized-{iteration}"
         wrapper.save(str(destination))
-        wrapper = GPTQModel.load(str(destination), backend=BACKEND.TORCH, device="cpu", dtype=torch.float16)
+        wrapper = GPTQModel.load(str(destination), backend=BACKEND.TORCH, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float16))
         assert list(destination.glob("*.safetensors")) and not list(destination.glob("*.bin"))
         assert sum(isinstance(m, AwqTorchLinear) for m in wrapper.model.modules()) == 14
         assert wrapper.model.text_tokenizer is wrapper.processor.tokenizer

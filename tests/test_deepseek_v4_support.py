@@ -18,6 +18,7 @@ from gptqmodel.models.ports.native.deepseek_v4.modeling_deepseek_v4 import (
 from gptqmodel.nn_modules.hooked_linear import HookedLinear
 from gptqmodel.quantization.config import AutoModuleDecoderConfig
 from gptqmodel.utils.exl3_router_candidates import zero_route_recovery_context
+from gptqmodel.utils.load_policy import PlacementConfig
 
 
 def _tiny_v4_config() -> DeepseekV4Config:
@@ -181,7 +182,7 @@ def test_deepseek_v4_pre_quantize_materializes_non_packed_target_layer(
         model=SimpleNamespace(layers=nn.ModuleList([first]))
     )
     harness.quantize_config = SimpleNamespace(
-        method=method, format=format_value, device=torch.device("cpu")
+        method=method, format=format_value, placement=PlacementConfig(device=torch.device("cpu"))
     )
     materialized = nn.Linear(2, 2)
     calls = []
@@ -977,7 +978,7 @@ def test_rtn_round_trip_keeps_the_deepseek_v4_final_norm(tmp_path):
     norm at its init value of 1.0, so this test also pins the tensor values.
     """
 
-    from gptqmodel import GPTQModel
+    from gptqmodel import DtypeConfig, GPTQModel, PlacementConfig
     from gptqmodel.models.loader import _checkpoint_key_converter
     from gptqmodel.quantization.config import FORMAT, CalibrationConfig, RTNConfig
     from gptqmodel.utils.backend import BACKEND
@@ -1009,8 +1010,8 @@ def test_rtn_round_trip_keeps_the_deepseek_v4_final_norm(tmp_path):
 
     wrapped = GPTQModel.load(
         str(dense_dir),
-        quant=RTNConfig(bits=4, group_size=-1, format=FORMAT.GPTQ, device="cpu"),
-        dtype=torch.bfloat16,
+        quant=RTNConfig(bits=4, group_size=-1, format=FORMAT.GPTQ, placement=PlacementConfig(device="cpu")),
+        dtypes=DtypeConfig(compute=torch.bfloat16),
         backend=BACKEND.GPTQ_TORCH,
     )
     wrapped.quantize(
@@ -1033,7 +1034,7 @@ def test_rtn_round_trip_keeps_the_deepseek_v4_final_norm(tmp_path):
     assert torch.equal(saved["model.norm.weight"].float(), expected_norm)
 
     reloaded = GPTQModel.load(
-        str(quantized_dir), dtype=torch.bfloat16, device="cpu", backend=BACKEND.GPTQ_TORCH
+        str(quantized_dir), dtypes=DtypeConfig(compute=torch.bfloat16), placement=PlacementConfig(device="cpu"), backend=BACKEND.GPTQ_TORCH
     )
     loaded_norm = reloaded.model.model.norm.weight.detach().float()
     assert torch.equal(loaded_norm, expected_norm)
@@ -1097,7 +1098,7 @@ def test_default_quantize_keeps_integrated_mtp_tensors_native(tmp_path):
 
     from safetensors.torch import load_file, save_file
 
-    from gptqmodel import GPTQModel
+    from gptqmodel import DtypeConfig, GPTQModel
     from gptqmodel.quantization.config import FORMAT, CalibrationConfig, RTNConfig
     from gptqmodel.utils.backend import BACKEND
     from tests.tiny_remote_models import build_wordlevel_tokenizer
@@ -1118,8 +1119,8 @@ def test_default_quantize_keeps_integrated_mtp_tensors_native(tmp_path):
 
     wrapped = GPTQModel.load(
         str(dense_dir),
-        quant=RTNConfig(bits=4, group_size=-1, format=FORMAT.GPTQ, device="cpu"),
-        dtype=torch.bfloat16,
+        quant=RTNConfig(bits=4, group_size=-1, format=FORMAT.GPTQ, placement=PlacementConfig(device="cpu")),
+        dtypes=DtypeConfig(compute=torch.bfloat16),
         backend=BACKEND.GPTQ_TORCH,
     )
     assert not hasattr(wrapped.model, "mtp")

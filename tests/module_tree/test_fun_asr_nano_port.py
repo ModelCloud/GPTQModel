@@ -12,7 +12,18 @@ from tokenizers import AddedToken, Tokenizer
 from tokenizers.models import WordLevel
 from tokenizers.pre_tokenizers import Whitespace
 
-from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, EagerAttn, GPTQConfig, GPTQModel, HubConfig
+from gptqmodel import (
+    BACKEND,
+    AWQConfig,
+    CalibrationConfig,
+    DtypeConfig,
+    EagerAttn,
+    GPTQConfig,
+    GPTQModel,
+    HubConfig,
+    OffloadConfig,
+    PlacementConfig,
+)
 from gptqmodel.models.definitions.fun_asr_nano import FunAsrNanoQModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.fun_asr_nano.checkpoint import checkpoint_key
@@ -237,9 +248,9 @@ def test_native_speech_loader_restores_publisher_keys(nested_checkpoint):
 @pytest.mark.parametrize("method", [GPTQConfig, AWQConfig])
 def test_nested_assets_and_packed_decoder_round_trip(tmp_path, nested_checkpoint, method):
     root, subfolder = nested_checkpoint
-    quant = method(bits=4, group_size=16, sym=method is GPTQConfig, device="cpu",
-                   offload_to_disk=method is GPTQConfig, fallback=None)
-    args = {"backend": BACKEND.TORCH, "dtype": torch.bfloat16, "attn": EagerAttn()}
+    quant = method(bits=4, group_size=16, sym=method is GPTQConfig, placement=PlacementConfig(device="cpu"),
+                   offload=OffloadConfig(enabled=method is GPTQConfig), fallback=None)
+    args = {'backend': BACKEND.TORCH, 'dtypes': DtypeConfig(compute=torch.bfloat16), 'attn': EagerAttn()}
     source = GPTQModel.load(root, hub=HubConfig(subfolder=subfolder, offline=True), quant=quant, **args)
     if source.checkpoint_source is not None:
         assert source.checkpoint_source.resolve_tensor_source("model.language_model.layers.0.self_attn.q", "weight")[0] == (
@@ -258,7 +269,7 @@ def test_nested_assets_and_packed_decoder_round_trip(tmp_path, nested_checkpoint
     report = inspect_checkpoint(path)
     assert report.model_type == "fun_asr_nano"
     assert report.packed_projections == 14
-    packed = GPTQModel.load(path, device="cpu", hub=HubConfig(offline=True), **args)
+    packed = GPTQModel.load(path, placement=PlacementConfig(device="cpu"), hub=HubConfig(offline=True), **args)
     assert packed.model.lm_head.weight is packed.model.get_input_embeddings().weight
     leaves = {name for name, module in packed.model.named_modules() if isinstance(module, BaseQuantLinear)}
     assert leaves == {f"model.language_model.layers.{layer}.{leaf}" for layer in range(2) for leaf in PROJECTIONS}

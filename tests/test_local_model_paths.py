@@ -9,7 +9,7 @@ from huggingface_hub.errors import IncompleteSnapshotError
 from safetensors.torch import save_file
 from transformers import AutoModelForCausalLM, GenerationConfig, LlamaConfig, LlamaForCausalLM
 
-from gptqmodel import HubConfig, RemoteCodeConfig
+from gptqmodel import DtypeConfig, HubConfig, OffloadConfig, PlacementConfig, RemoteCodeConfig, SDPAttn
 from gptqmodel.models import GPTQModel, auto, loader
 from gptqmodel.quantization import AutoModuleDecoderConfig, EXL3Config, QuantizeConfig
 from gptqmodel.utils import BACKEND, PROFILE
@@ -245,7 +245,7 @@ def test_gptqmodel_source_load_forwards_dtype_kwarg(monkeypatch):
     result = GPTQModel.load(
         "/tmp/fake-model",
         quant=None,
-        dtype=torch.float16,
+        dtypes=DtypeConfig(compute=torch.float16),
     )
 
     assert result is sentinel
@@ -505,9 +505,8 @@ def test_quantized_load_preserves_explicit_load_options(monkeypatch):
         "quantized-checkpoint",
         quant=None,
         backend=BACKEND.TORCH,
-        device="cpu",
-        placement="cpu",
-        dtype=torch.float32,
+        placement=PlacementConfig(device="cpu", plan="cpu"),
+        dtypes=DtypeConfig(compute=torch.float32),
         fuse=True,
         hub=HubConfig(revision="abc123"), remote=RemoteCodeConfig(tokenizer=True),
     )
@@ -648,7 +647,7 @@ def test_quantized_load_forwards_dtype_and_adapter(monkeypatch):
     result = GPTQModel.load(
         "/tmp/fake-model",
         adapter=selected,
-        dtype=torch.bfloat16,
+        dtypes=DtypeConfig(compute=torch.bfloat16),
     )
 
     assert result is sentinel
@@ -739,7 +738,7 @@ def test_model_loader_requires_lazy_turtle_for_offload_to_disk(monkeypatch):
     with pytest.raises(RuntimeError, match="can't open model path"):
         DummyQModel._load_source(
             "/tmp/fake-model",
-            quantize_config=QuantizeConfig(offload_to_disk=True),
+            quantize_config=QuantizeConfig(offload=OffloadConfig(enabled=True)),
             trust_remote_code=False,
         )
 
@@ -844,7 +843,7 @@ def test_model_loader_uses_lazy_turtle_for_local_safetensors(monkeypatch, tmp_pa
 
     instance = DummyQModel._load_source(
         str(model_dir),
-        quantize_config=QuantizeConfig(offload_to_disk=True),
+        quantize_config=QuantizeConfig(offload=OffloadConfig(enabled=True)),
         trust_remote_code=False,
     )
 
@@ -1194,6 +1193,7 @@ def test_model_loader_source_native_bonsai_fast_auto_enables_fa2_on_cuda(monkeyp
     monkeypatch.setattr(loader, "auto_select_device", lambda *_args, **_kwargs: torch.device("cuda"))
     monkeypatch.setattr(loader, "auto_dtype", lambda *_args, **_kwargs: torch.bfloat16)
     monkeypatch.setattr(loader, "is_flash_attn_2_available", lambda: True)
+    monkeypatch.setattr(loader, "attn_issue", lambda *args, **kwargs: None)
     monkeypatch.setattr(
         loader,
         "load_model_config",
@@ -1295,6 +1295,7 @@ def test_model_loader_source_native_bonsai_fast_keeps_explicit_attn_impl(monkeyp
     monkeypatch.setattr(loader, "auto_select_device", lambda *_args, **_kwargs: torch.device("cuda"))
     monkeypatch.setattr(loader, "auto_dtype", lambda *_args, **_kwargs: torch.bfloat16)
     monkeypatch.setattr(loader, "is_flash_attn_2_available", lambda: True)
+    monkeypatch.setattr(loader, "attn_issue", lambda *args, **kwargs: None)
     monkeypatch.setattr(
         loader,
         "load_model_config",
@@ -1321,7 +1322,7 @@ def test_model_loader_source_native_bonsai_fast_keeps_explicit_attn_impl(monkeyp
         "/tmp/fake-model/bonsai.gguf",
         quantize_config=None,
         profile=PROFILE.FAST,
-        attn_implementation="sdpa",
+        attn=SDPAttn(),
     )
 
     assert model_calls[0]["kwargs"]["attn_implementation"] == "sdpa"
@@ -1487,7 +1488,7 @@ def test_model_loader_falls_back_when_meta_shell_build_hits_meta_tensor_item(mon
 
     instance = DummyQModel._load_source(
         "/tmp/fake-model",
-        quantize_config=QuantizeConfig(offload_to_disk=True),
+        quantize_config=QuantizeConfig(offload=OffloadConfig(enabled=True)),
         trust_remote_code=False,
     )
 
@@ -1495,6 +1496,6 @@ def test_model_loader_falls_back_when_meta_shell_build_hits_meta_tensor_item(mon
     assert "device_map" not in load_calls[0]
     assert load_calls[0]["low_cpu_mem_usage"] is False
     assert instance.checkpoint_source is None
-    assert instance.quantize_config.offload_to_disk is True
+    assert instance.quantize_config.offload.enabled is True
     assert instance.model.config._experts_implementation == "linear_loop"
     assert instance.model.config is not base_config

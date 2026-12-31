@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple, Union
 
 import torch
 
+from gptqmodel import capabilities as caps
 from gptqmodel.models.ports.runtime import ProcessorMixin
 
 from ...utils.calibration import _frame_columns, batched_conversations
@@ -111,6 +112,9 @@ def _load_fetch_video():
 
 
 class BaseQwen3VLGPTQ(DeepStackReplayMixin, BaseQModel):
+    TRAITS = frozenset({caps.TRAIT.VISION})
+    SUPPORTS = frozenset()
+
     lazy_checkpoint_aliases = (
         (r"\.visual\.blocks\.(\d+)\.self_attn\.", r".visual.blocks.\1.attn."),
     )

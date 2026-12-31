@@ -20,7 +20,7 @@ Qwen2 model with ``hidden_size=2304`` (4608 bytes in BF16, 9216 in FP32).
 import torch
 from transformers import Qwen2Config, Qwen2ForCausalLM
 
-from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, QuantizeEmbed
+from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, PlacementConfig, QuantizeEmbed
 from gptqmodel.nn_modules.qlinear import BaseQuantLinear
 from gptqmodel.quantization.config import QuantizeConfig
 from tests.tiny_tokenizer import write_tiny_tokenizer
@@ -73,7 +73,7 @@ def _quantized_checkpoint(tmp_path):
     model = GPTQModel.load(
         str(source),
         quant=QuantizeConfig(bits=4, group_size=GROUP_SIZE, desc_act=False),
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
     )
     model.quantize(CalibrationConfig(dataset=_calibration_rows(), batch_size=1))
 
@@ -101,10 +101,10 @@ def test_requantize_output_head_with_final_norm_above_disk_offload_threshold(tmp
     """The loaded norm is restored from its disk bundle before the head stage."""
 
     checkpoint = _quantized_checkpoint(tmp_path)
-    model = GPTQModel.load(str(checkpoint), device="cpu", backend=BACKEND.TORCH)
+    model = GPTQModel.load(str(checkpoint), placement=PlacementConfig(device="cpu"), backend=BACKEND.TORCH)
 
     # The regression only exists when the run disk-offloads the final norm.
-    assert model.quantize_config.offload_to_disk is True
+    assert model.quantize_config.offload.enabled is True
     norm = model.model.model.norm
     norm_bytes = norm.weight.numel() * norm.weight.element_size()
     assert norm_bytes > SMALL_MODULE_OFFLOAD_BYTES, (

@@ -16,6 +16,9 @@ work:
 * ``cast_bf16``: the BF16-activation/FP16-scale casting int4pack path;
 * ``decode`` and ``grad_forward``: the dense runtime decode used by grad
   fallbacks (and AVX512 export/fallback) across GPTQ and AWQ.
+* ``checkpoint_decode``, ``grad_decode_cold`` and ``grad_prefill_cold``: the
+  checkpoint-layout dense decode used before the fused runtime layout is
+  installed, at pure decode and small/large batch.
 """
 
 from __future__ import annotations
@@ -68,6 +71,9 @@ CASES = (
     "cast_bf16_decode",
     "decode",
     "grad_forward",
+    "checkpoint_decode",
+    "grad_decode_cold",
+    "grad_prefill_cold",
 )
 
 
@@ -245,6 +251,22 @@ def _run_case(case: str, family: str, *, warmup: int, iters: int, peak_repeats: 
         fn = None
         scope = torch.no_grad
         shape = f"decode {WORK_IN}->{OUT}"
+    elif case == "checkpoint_decode":
+        rows = 0
+        module = _build(family, in_features=WORK_IN, bias=False)
+        torch.manual_seed(1234)
+        x = torch.randn(1, module.in_features, dtype=torch.bfloat16)
+        fn = lambda: module._dense_weight_for_activation(x)  # noqa: E731
+        scope = torch.no_grad
+        shape = f"checkpoint decode {WORK_IN}->{OUT}"
+    elif case in ("grad_decode_cold", "grad_prefill_cold"):
+        rows = 1 if case == "grad_decode_cold" else 2048
+        module = _build(family, in_features=WORK_IN, bias=False)
+        torch.manual_seed(1234)
+        x = torch.randn(rows, WORK_IN, dtype=torch.bfloat16, requires_grad=True)
+        fn = lambda: module(x)  # noqa: E731
+        scope = torch.enable_grad
+        shape = f"{rows}x{WORK_IN}->{OUT} cold grad"
     else:  # grad_forward
         rows = 2048
         module = _build(family, in_features=WORK_IN, bias=False)
@@ -254,12 +276,18 @@ def _run_case(case: str, family: str, *, warmup: int, iters: int, peak_repeats: 
         scope = torch.enable_grad
         shape = f"{rows}x{WORK_IN}->{OUT} grad"
 
-    # Install the runtime layout once before measuring either path.
-    probe_dtype = torch.float32 if case.startswith("bias_fp32") else torch.bfloat16
-    with torch.no_grad():
-        torch.manual_seed(1234)
-        probe_rows = max(1, rows)
-        module(torch.randn(probe_rows, module.in_features, dtype=probe_dtype))
+    cold_cases = (
+        "checkpoint_decode",
+        "grad_decode_cold",
+        "grad_prefill_cold",
+    )
+    if case not in cold_cases:
+        # Install the runtime layout once before measuring either path.
+        probe_dtype = torch.float32 if case.startswith("bias_fp32") else torch.bfloat16
+        with torch.no_grad():
+            torch.manual_seed(1234)
+            probe_rows = max(1, rows)
+            module(torch.randn(probe_rows, module.in_features, dtype=probe_dtype))
     if fn is None:
         fn = _decode_call(module, family, torch.bfloat16)
 

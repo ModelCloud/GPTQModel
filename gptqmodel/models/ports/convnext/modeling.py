@@ -4,9 +4,11 @@
 import torch
 from torch import nn
 
+from gptqmodel_torch.feature_norm import global_response_norm
+
 from ..donut.modeling import DonutVisionMLP
 from ..model_entry import TypedModelBase
-from ..runtime import ImageClassifierOutput, can_return_tuple
+from ..runtime import BaseModelOutputWithPooling, ImageClassifierOutput, can_return_tuple
 from ..runtime import initialization as init
 from .checkpoint import normalize_checkpoint_state
 from .configuration import ConvNextConfig, ConvNextV2Config
@@ -63,9 +65,7 @@ class GlobalResponseNorm(nn.Module):
 
     def forward(self, tokens):
         # Each channel competes with the mean response of the same image.
-        response = torch.linalg.vector_norm(tokens, dim=1, keepdim=True)
-        relative = response / (response.mean(dim=-1, keepdim=True) + 1e-6)
-        return tokens + (self.weight.flatten() * (tokens * relative) + self.bias.flatten())
+        return global_response_norm(tokens, self.weight, self.bias)
 
 
 class ConvNextV2Block(ConvNextBaseBlock):
@@ -99,7 +99,7 @@ class ConvNextEncoder(nn.Module):
         return grid, tuple(states) or None
 
 
-class ConvNextForImageClassification(TypedModelBase):
+class ConvNextBase(TypedModelBase):
     config_class = ConvNextConfig
     block_class = ConvNextBlock
     main_input_name = "pixel_values"
@@ -111,32 +111,59 @@ class ConvNextForImageClassification(TypedModelBase):
         self.embeddings = PatchStem(config)
         self.encoder = ConvNextEncoder(config, self.block_class)
         self.layernorm = nn.LayerNorm(config.hidden_sizes[-1], eps=config.layer_norm_eps)
-        self.classifier = nn.Linear(config.hidden_sizes[-1], config.num_labels)
-        self.post_init()
 
     def _init_weights(self, module):
         super()._init_weights(module)
         if isinstance(module, ConvNextBlock):
             init.constant_(module.layer_scale_parameter, self.config.layer_scale_init_value)
+        elif isinstance(module, GlobalResponseNorm):
+            init.zeros_(module.weight)
+            init.zeros_(module.bias)
 
     def get_input_embeddings(self):
         return self.embeddings.patch_embeddings
+
+    def _features(self, pixel_values, output_hidden_states):
+        grid, states = self.encoder(self.embeddings(pixel_values), output_hidden_states)
+        return grid, self.layernorm(grid.mean(dim=(-2, -1))), states
+
+
+class ConvNextModel(ConvNextBase):
+    _keys_to_ignore_on_load_unexpected = [r"^classifier\.(weight|bias)$"]
+
+    def __init__(self, config):
+        super().__init__(config)
+        self.post_init()
+
+    @can_return_tuple
+    def forward(self, pixel_values, output_hidden_states=False, **kwargs):
+        grid, pooled, states = self._features(pixel_values, output_hidden_states)
+        return BaseModelOutputWithPooling(
+            last_hidden_state=grid,
+            pooler_output=pooled,
+            hidden_states=states,
+        )
+
+
+class ConvNextV2Model(ConvNextModel):
+    config_class = ConvNextV2Config
+    block_class = ConvNextV2Block
+
+
+class ConvNextForImageClassification(ConvNextBase):
+    def __init__(self, config):
+        super().__init__(config)
+        self.classifier = nn.Linear(config.hidden_sizes[-1], config.num_labels)
+        self.post_init()
 
     @can_return_tuple
     def forward(self, pixel_values, output_hidden_states=False, labels=None, **kwargs):
         if labels is not None:
             raise NotImplementedError("ConvNeXt supports classifier inference only")
-        grid, states = self.encoder(self.embeddings(pixel_values), output_hidden_states)
-        pooled = self.layernorm(grid.mean(dim=(-2, -1)))
+        _, pooled, states = self._features(pixel_values, output_hidden_states)
         return ImageClassifierOutput(logits=self.classifier(pooled), hidden_states=states)
 
 
 class ConvNextV2ForImageClassification(ConvNextForImageClassification):
     config_class = ConvNextV2Config
     block_class = ConvNextV2Block
-
-    def _init_weights(self, module):
-        super()._init_weights(module)
-        if isinstance(module, GlobalResponseNorm):
-            init.zeros_(module.weight)
-            init.zeros_(module.bias)

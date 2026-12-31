@@ -5,11 +5,16 @@
 
 import torch
 
+from gptqmodel import capabilities as caps
+
 from ..base import BaseQModel
 from ..local import LocalModelLoader
 
 
 class FalconMambaQModel(BaseQModel):
+    TRAITS = frozenset({caps.TRAIT.SSM, caps.TRAIT.CAUSAL})
+    SUPPORTS = frozenset()
+
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.native.auto.NativeConfig",
         model_class="gptqmodel.models.ports.native.auto.NativeForCausalLM",

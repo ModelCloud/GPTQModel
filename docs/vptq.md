@@ -256,6 +256,54 @@ blocked conversion replaces two full-width casts. The regression
 `tests/test_vptq_portable_scratch.py` pins the pack, unpack and dequantize
 live peaks.
 
+#### Windowed unpack staging
+
+When the index bit width does not divide 32 (for example the 16+8-bit
+high-quality recipe), `unpack_vptq_indices()` reads each field from a two-word
+window. That path previously built a full-size `int64` merged window and a
+full-size `int64` upper word beside the two `int64` output tensors. It now
+extracts each field in `int32` from the low and next word, writes both `int64`
+outputs in place, and bounds the row chunk at 2 Mi elements. Inputs that fit
+in one chunk keep the original one-shot window; the 4096x4096 layout is
+unchanged. The lifecycle and peak evidence are in
+[VPTQ prefill product plane and windowed unpack scratch](kernel-scratch-lifecycle.md#vptq-prefill-product-plane-and-windowed-unpack-scratch).
+
+```mermaid
+flowchart LR
+    subgraph OLD["Before: full int64 two-word window"]
+        P0["packed int32 words"] --> M0["merged int64<br/>all rows x num_elements"]
+        P0 --> U0["upper int64<br/>all rows x num_elements"]
+        M0 --> R0["residual int64 + indices int64"]
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW["After: chunked int32 window"]
+        P1["packed int32 words"] --> C1{"elements <= 2 Mi?"}
+        C1 -- yes --> W1["one-shot int64 window"]
+        C1 -- no --> W2["row chunk of 2 Mi elements"]
+        W2 --> L2["low int32 word + next int32 word"]
+        L2 --> F2["mask total field in int32"]
+        F2 --> O2["write int64 indices and residual in place"]
+        W1 --> O2
+    end
+```
+
+Measured with `scripts/bench_vptq_portable_memory.py` on an idle RTX 5090
+(SM 12.0), torch 2.15.0+cu132, 16+8-bit layout:
+
+| Case | Peak before | Peak after | Latency before | Latency after |
+| --- | ---: | ---: | ---: | ---: |
+| `unpack_vptq_indices`, 14336x4096 (7.34M indices) | 168.33 MiB | 128.46 MiB | 1.042 ms | 0.475 ms |
+| `unpack_vptq_indices`, 4096x4096 (2.10M indices) | 48.09 MiB | 48.12 MiB | 0.162 ms | 0.168 ms |
+| `VPTQLinear.dequantize`, 14336x4096 | 394.00 MiB | 394.00 MiB | 3.479 ms | 2.949 ms |
+
+The CPU live-storage probe measured 96.1 -> 80.1 MiB for 1024 x 4096 indices.
+The regression is `test_vptq_unpack_windowed_bounds_large_peak` in
+`tests/test_vptq_portable_scratch.py`; it fails at 96.1 MiB on the base tree
+and passes under the 88 MiB bound.
+
 ## Group layout resolution
 
 `VPTQ.quantize_weight()` and `VPTQLinear.__init__()` share
@@ -489,7 +537,7 @@ flowchart TD
     I -->|No| K["_dequantize_cuda then GEMM"]
 ```
 
-Selection is by declared `SUPPORTS_FORMATS` rank, then the kernel's
+Selection is by declared `CONSTRAINTS.formats` rank, then the kernel's
 `validate_once` probe. `VPTQCudaLinear` declares `FORMAT.VPTQ: 110` against the
 portable kernel's `100`, so AUTO orders the native kernel first. `validate_once`
 then has the final say: it rejects ROCm (CUDA-only sources), a host without a
@@ -537,7 +585,7 @@ reconstruction exists only for the duration of the operation.
 ```mermaid
 flowchart TD
     A["GPTQModel.load(backend=BACKEND.AUTO or unset)"] --> B["select_quant_linear()<br/>METHOD.VPTQ / FORMAT.VPTQ"]
-    B --> C["Rank AUTO candidates by SUPPORTS_FORMATS<br/>VPTQCudaLinear 110, VPTQLinear 100"]
+    B --> C["Rank AUTO candidates by CONSTRAINTS.formats<br/>VPTQCudaLinear 110, VPTQLinear 100"]
     C --> D["VPTQCudaLinear.cached_validate_once()"]
     D --> E{"IS_ROCM?"}
     E -->|Yes| T["VPTQLinear<br/>portable Torch kernel"]
@@ -680,14 +728,26 @@ transient. The packed indices, codebooks, outlier tables, permutation, norm
 and bias stay in their checkpoint layout; only the reconstructed weight rows
 are bounded, and each tile is reduced into its own output columns before the
 tiles are concatenated. The wide FP32 path (`preserve_half_range`) and
-batches larger than the decode limit keep one full-weight GEMM so a large
-prefill does not pay repeated GEMM launches or lose its matrix shape.
+batches larger than the decode limit keep one full-weight decode so a large
+prefill does not pay repeated weight reconstructions; the FP32 reduction
+product is bounded separately (see
+[prefill product-plane chunking](#cuda-dense-prefill-product-plane-chunking)). A
+layer below the 80 MiB weight threshold also keeps one GEMM because its full
+weight is already smaller than the tile launch overhead.
 
-Before this change, the dense path always called
-`_dequantize_cuda()` for the whole weight and then `linear_fp32_reduce()`
-(`gptqmodel/nn_modules/qlinear/vptq_cuda.py:269-276` in the pre-change tree).
-The replacement at `gptqmodel/nn_modules/qlinear/vptq_cuda.py:285-318` bounds
-that allocation only where the measured decode path wins:
+Two earlier dense-path transients are now bounded as well. When the codebook
+rounding dtype differed from the activation dtype (for example an FP32
+activation over an FP16 codebook), `_dequantize_cuda(out_dtype=rounding_dtype)`
+materialized a full codebook-dtype weight and `.to(x.dtype)` staged a second
+full activation-dtype copy. The native op now accepts `preserve_half_range`
+with an explicit `out_dtype`: it rounds each reconstructed sum to the codebook
+storage dtype (keeping finite FP16 overflow values wide) and writes the
+activation dtype directly. The wide FP16-overflow path likewise tiles its
+FP32 weight for decode-sized batches instead of always materializing the full
+layer.
+
+The current flow at `gptqmodel/nn_modules/qlinear/vptq_cuda.py:233-358` and
+`gptqmodel_ext/vptq/vptq_kernel.cu:795-835`:
 
 ```mermaid
 flowchart TD
@@ -695,44 +755,138 @@ flowchart TD
     B -->|yes| C["vptq_cuda_linear"]
     B -->|no| D["codebook_rounding_dtype and _cuda_half_range_fits"]
     D --> E{"needs_wide?"}
-    E -->|yes| F["_dequantize_cuda full FP32 weight"]
-    E -->|no| G{"rows <= 64, weight bytes > 80 MiB,<br/>_forward_tile_bounds() returns ranges?"}
-    G -->|no| H["_dequantize_cuda full rounding_dtype weight"]
-    G -->|yes| I["For each range: _dequantize_cuda(index_start, index_end)"]
-    I --> J["linear_fp32_reduce with the bias slice"]
-    J --> K["torch.cat tiles"]
-    F --> L["linear_wide_bias"]
-    H --> M["linear_fp32_reduce"]
-    C --> N["adapter.apply once"]
-    K --> N
-    L --> N
-    M --> N
+    E -->|yes| F{"rows <= 64 and weight bytes > 80 MiB?"}
+    F -->|no| G["_dequantize_cuda full FP32 weight"]
+    F -->|yes| H["For each range: _dequantize_cuda(index_start, index_end,<br/>preserve_half_range=True)"]
+    G --> L["linear_wide_bias"]
+    H --> I["linear_wide_bias with bias slice"]
+    I --> K["torch.cat tiles"]
+    E -->|no| M{"rows <= 64 and weight bytes > 80 MiB?"}
+    M -->|no| N["_dequantize_cuda(out_dtype=x.dtype,<br/>preserve_half_range=rounding_dtype != x.dtype)"]
+    M -->|yes| O["For each range: same single-pass decode"]
+    N --> P["linear_fp32_reduce"]
+    O --> Q["linear_fp32_reduce with bias slice"]
+    Q --> K
+    C --> Z["adapter.apply once"]
+    K --> Z
+    L --> Z
+    P --> Z
     classDef fallback fill:#fff4e5,stroke:#c77700;
-    class F,H,L,M fallback;
+    class G,N,P fallback;
 ```
 
-The fallback branches (full weight or wide FP32 weight) remain the prior
-behavior; they are not error paths. The tiled branch requires every predicate
-to hold, so a smaller layer or a large prefill keeps one GEMM.
+The untiled branches keep one full-weight decode. Decode-sized batches of large
+layers tile and concatenate their output columns; prefill keeps the full weight
+and bounds only the FP32 reduction rows.
 
 | Field | Contract |
 | --- | --- |
 | Operation | Reconstruct `[valid_rows, in_features]` codebook rows and multiply the activation `x` by each tile; add the canonical bias once per output column. |
-| Regimes | Dense path after the packed GEMV cutoff: `rows <= 64` decode/medium batches; `rows > 64` prefill keeps the single full-weight GEMM. |
-| Dispatch domain | `VPTQCudaLinear.forward` when the packed GEMV gate fails; tiling requires `not needs_wide`, `rows <= _VPTQ_CUDA_TILED_MAX_TOKENS` (64), `out_features * in_features * centroids.element_size() > _VPTQ_CUDA_TILED_MIN_BYTES` (80 MiB), and `_forward_tile_bounds()` returning multiple ranges. Otherwise the prior single-GEMM path runs. AUTO backend selection is unchanged. |
-| Layouts | Packed `indices` stay 3D int32; `vptq_dequantize` accepts `index_start`/`index_end` over index rows and returns only the corresponding contiguous `[rows, in_features]` slice. Tile boundaries follow `vector_len`; the last tile trims output-row padding. Output is `[..., out_features]` in the activation dtype. |
-| Numerics | Per-row codebook reconstruction, codebook rounding and the wide-bias epilogue are unchanged. Tiled vs single-GEMM outputs can differ only by GEMM reduction-order rounding; all measured shapes stay within the 2e-3 relative/absolute inference gate. The wide FP32 path is not tiled. |
+| Regimes | Dense path after the packed GEMV cutoff: `rows <= 64` decode/medium batches; `rows > 64` prefill keeps the single full-weight decode and chunks only the FP32 reduction rows when the product plane exceeds 32 MiB. |
+| Dispatch domain | `VPTQCudaLinear.forward` when the packed GEMV gate fails; tiling requires `rows <= _VPTQ_CUDA_TILED_MAX_TOKENS` (64), `out_features * in_features * centroids.element_size() > _VPTQ_CUDA_TILED_MIN_BYTES` (80 MiB), and `_forward_tile_bounds()` returning multiple ranges. It applies to both `needs_wide` and the single-pass widened-activation path. Prefill chunking requires `x.dtype` in FP16/BF16, `rows * out_features * 4 > 32 MiB`, and `rows > chunk_rows` (2048 for `out_features <= 8192`, 1024 above). AUTO backend selection is unchanged. |
+| Layouts | Packed `indices` stay 3D int32; `vptq_dequantize` accepts `index_start`/`index_end` over index rows and returns only the corresponding contiguous `[rows, in_features]` slice. `preserve_half_range=True` with `out_dtype` rounds each codebook sum to the codebook storage dtype before writing the requested dtype; finite FP16 overflows remain wide. Tile boundaries follow `vector_len`; the last tile trims output-row padding. Output is `[..., out_features]` in the activation dtype. |
+| Numerics | Per-row codebook reconstruction, codebook rounding and the wide-bias epilogue are unchanged. The single-pass widened decode is bitwise identical to decoding to the codebook dtype and then casting. Tiled vs single-GEMM outputs can differ only by GEMM reduction-order rounding; all measured shapes stay within the 2e-3 relative/absolute inference gate. |
 | Determinism | Each tile reconstructs rows independently and runs deterministic GEMM; no atomics or split-K state. Repeated calls are bitwise identical. A tiled GEMM may differ from an untiled single GEMM at the last FP bits because the GEMM width changes. |
 | Arch coverage | Measured on RTX 4090 (SM 8.9). SM 12.0 (RTX 5090) validation is recorded in the PR; compiled-only architectures are listed there. |
-| Resources | The tile budget is 96 MiB using the existing per-element estimate; measured FP16 4096x14336 `M=8` peak falls from 120.2 MiB to 40.1 MiB. The full FP32 wide path still materializes one weight per call. |
-| Runtime contract | The tile loop has static Python bounds, no host sync on a prepared layer, and is captured/replayed by `torch.cuda.CUDAGraph`. `SUPPORTS_GRAPH_CAPTURE` remains true; compile level stays `EAGER`. |
+| Resources | The tile budget is 96 MiB. FP32 native tiles reserve 8 bytes per element (twice the 4-byte output, including reduction staging); FP16/BF16 tiles keep the prior 6-10 byte estimate. At `in_features=14336, out_features=4096, M=8`, FP32 activation peak falls from 104.0 MiB to 55.9 MiB and wide FP16 peak from 232.7 MiB to 56.3 MiB; a 4096x4096 FP32-activation decode falls from 104.3 MiB to 72.3 MiB. Prefill above 64 rows keeps its full-weight decode and bounds the FP32 product plane to 32-64 MiB per chunk. |
+| Runtime contract | The tile loop has static Python bounds, no host sync on a prepared layer, and is captured/replayed by `torch.cuda.CUDAGraph` for both the regular and wide tiled paths. `KERNEL_FEATURE.GRAPH_CAPTURE` remains true; compile level stays `EAGER`. |
 | Selectability | `BACKEND.VPTQ_TORCH` forces the portable reference kernel. The pre-change full-weight path is the same-commit baseline for A/B measurements by disabling the tile bounds; no environment switch selects it. |
 
 Measured on RTX 4090 (SM 8.9), FP16, `in_features=14336`,
 `out_features=4096`, `vector_len=8`, `num_centroids=16`, `group_size=14336`:
-peak allocation for the dense path drops from 120.2 MiB to 40.1 MiB at
-`M=8`; at the default limit `M=8..64` tiled decode is 1.03-1.11x faster
-than the full-weight path on this shape.
+`scripts/bench_vptq_cuda_scratch.py` reports the before/after peaks and
+latencies below (RTX 4090, torch 2.15.0+cu132, GPU 3, idle; host shared with
+concurrent jobs on other GPUs, 20 iterations).
+
+| Case (rows) | Before peak | After peak | Before latency | After latency |
+| --- | ---: | ---: | ---: | ---: |
+| FP32 activation, no residual, M=8 | 104.04 MiB | 55.92 MiB | 0.846 ms | 0.583 ms |
+| FP32 activation, no residual, M=64 | 104.79 MiB | 56.66 MiB | 0.934 ms | 0.658 ms |
+| FP32 activation, no residual, M=512 | 352.12 MiB | 240.12 MiB | 2.153 ms | 1.800 ms |
+| Wide FP16 overflow, residual, M=8 | 232.69 MiB | 56.32 MiB | 0.739 ms | 0.631 ms |
+| Wide FP16 overflow, residual, M=64 | 236.62 MiB | 59.84 MiB | 0.750 ms | 0.708 ms |
+| Wide FP16 overflow, residual, M=512 | 268.12 MiB | 268.12 MiB | 1.739 ms | 1.740 ms |
+
+The M=512 rows are prefill controls: they keep the single full-width GEMM and
+do not change. FP16 decode over an FP16 codebook is also unchanged (40.13 MiB
+and 0.485 ms at M=8). The wide and widened-activation decode paths run the
+same bounded-tile graph; a 4096x4096 FP32-activation decode is below the
+tiling threshold and instead uses the single-pass decode, cutting peak from
+104.25 MiB to 72.25 MiB and latency from 0.270 ms to 0.182 ms.
+
+### CUDA dense prefill product-plane chunking
+
+The dense CUDA prefill reconstructs one full weight and lets cuBLAS reuse it
+across the token batch. Its FP32 reduction product plane (`rows * out_features
+* 4` bytes) still grew with the token batch, so a long prompt transiently held
+the full activation-dtype weight plus a full-size FP32 product. The reduction
+now splits only the token rows when the product plane exceeds 32 MiB; the
+weight is still decoded once. The lifecycle and peak evidence are in
+[VPTQ prefill product plane and windowed unpack scratch](kernel-scratch-lifecycle.md#vptq-prefill-product-plane-and-windowed-unpack-scratch).
+
+```mermaid
+flowchart TD
+    subgraph OLD["Before: one full FP32 product plane"]
+        A0["VPTQCudaLinear.forward prefill"] --> B0["_dequantize_cuda full weight"]
+        B0 --> C0["linear_fp32_reduce over all rows<br/>FP32 product M x N x 4 bytes"]
+    end
+```
+
+```mermaid
+flowchart TD
+    subgraph NEW["After: bounded prefill reduction rows"]
+        A1["VPTQCudaLinear.forward prefill"] --> B1["_dequantize_cuda full weight once"]
+        B1 --> C1{"rows above chunk and product plane above 32 MiB?"}
+        C1 -->|no| D1["linear_fp32_reduce over all rows"]
+        C1 -->|yes| E1["_vptq_cuda_chunked_reduce<br/>2048-row chunks when N at most 8192<br/>1024-row chunks when N above 8192"]
+        E1 --> F1["linear_fp32_reduce per chunk<br/>write into output row slice"]
+        D1 --> G1["activation-dtype output"]
+        F1 --> G1
+    end
+```
+
+Decode (`rows <= 64`), small product planes (`<= 32 MiB`), and FP32
+activations (whose FP32 output is the returned tensor) keep the previous
+single reduction. The FP16-overflow wide prefill path is unchanged: row
+chunking that path measured slower on the shared host, so its full FP32
+activation copy remains.
+
+| Field | Contract |
+| --- | --- |
+| Operation | Reconstruct `[out_features, in_features]` codebook rows once, multiply the activation rows by that weight in FP32 reduction, add the canonical bias once, and round to the activation dtype. |
+| Regimes | Dense path after the packed GEMV cutoff. Decode `rows <= 64` uses the existing weight tiles or single GEMM; prefill `rows > 64` keeps one full-weight decode and chunks reduction rows only when `rows * out_features * 4 > 32 MiB`. |
+| Dispatch domain | `VPTQCudaLinear.forward` when the packed GEMV gate and the `needs_wide` gate both fail; `x.dtype` must be FP16 or BF16; `rows > chunk_rows`, where `chunk_rows` is 2048 for `out_features <= 8192` and 1024 above that. FP32 activations and the wide FP16-overflow path keep the single reduction. AUTO backend selection is unchanged. |
+| Layouts | Packed `indices`, codebooks and optional residual/outlier/norm/permutation buffers stay in their checkpoint layout. The decoded weight is `[out_features, in_features]` in the activation dtype and is released after the forward; the output is `[..., out_features]` in the activation dtype. No chunk buffer is retained after the call. |
+| Numerics | Each output row's K-reduction is independent of the row chunk. Chunked and single-GEMM outputs can differ only in GEMM reduction-order rounding; measured shapes stay inside the 2e-3 relative/absolute inference gate and match an independent FP64 codebook oracle. |
+| Determinism | The chunk loop has static bounds and no atomics or split-K state. Repeated calls are bitwise identical; a chunked GEMM can differ from the unchunked GEMM at the last FP bits because the GEMM M dimension changes. |
+| Arch coverage | Measured on RTX 4090 (SM 8.9) and RTX 5090 (SM 12.0); other compiled architectures were not run. |
+| Resources | Peak product plane is `chunk_rows * out_features * 4` bytes (32-64 MiB at the tested shapes). At `in_features=14336, out_features=4096`, the M=8192 peak falls from 304 MiB to 224 MiB; at `in_features=4096, out_features=14336`, it falls from 784 MiB to 420 MiB. |
+| Runtime contract | Static Python loop, no host sync or data-dependent branch, captured/replayed by `torch.cuda.CUDAGraph`. `KERNEL_FEATURE.GRAPH_CAPTURE` stays true; compile level stays `EAGER`. |
+| Selectability | `BACKEND.VPTQ_TORCH` forces the portable reference kernel. The pre-change single-GEMM path is the same-commit baseline in `scripts/bench_vptq_cuda_prefill_scratch.py`; no environment switch selects it. |
+
+Measured with `scripts/bench_vptq_cuda_prefill_scratch.py` (both arms in one
+process via `scripts/bench_ab.py`), idle selected GPU on a shared host, torch
+2.15.0+cu132, `vector_len=8`, `num_centroids=16`, `num_res_centroids=4`,
+FP16 activation and codebook. `bench_ab --self-check` measured a 3.0% A/A
+noise floor.
+
+| GPU | Layer (N x K) | M | Peak before | Peak after | Latency before | Latency after | Verdict |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | --- |
+| RTX 4090 | 4096 x 14336 | 1 | 0.01 MiB | 0.01 MiB | 0.305 ms | 0.305 ms | unchanged decode |
+| RTX 4090 | 4096 x 14336 | 64 | 27.67 MiB | 27.67 MiB | 0.545 ms | 0.531 ms | unchanged decode |
+| RTX 4090 | 4096 x 14336 | 4096 | 208.00 MiB | 192.00 MiB | 3.336 ms | 3.294 ms | within noise, 1.01x |
+| RTX 4090 | 4096 x 14336 | 8192 | 304.00 MiB | 224.00 MiB | 6.349 ms | 6.215 ms | within noise, 1.02x |
+| RTX 4090 | 14336 x 4096 | 2048 | 280.00 MiB | 252.00 MiB | 2.110 ms | 1.987 ms | 1.06x faster |
+| RTX 4090 | 14336 x 4096 | 4096 | 448.00 MiB | 308.00 MiB | 3.823 ms | 3.557 ms | 1.07x faster |
+| RTX 4090 | 14336 x 4096 | 8192 | 784.00 MiB | 420.00 MiB | 7.953 ms | 6.739 ms | 1.18x faster |
+| RTX 5090 | 4096 x 14336 | 8192 | 304.00 MiB | 224.00 MiB | 6.130 ms | 5.949 ms | 1.03x faster |
+| RTX 5090 | 14336 x 4096 | 8192 | 784.00 MiB | 420.00 MiB | 7.742 ms | 6.660 ms | 1.16x faster |
+
+BF16 activations measured the same peaks and 1.06-1.07x faster latency on
+14336 x 4096. The regression
+`tests/kernels/test_vptq_cuda_prefill_scratch.py` pins FP64 oracle parity, the
+peak bound, the decode/FP32 control, and chunked graph replay; the peak node
+fails at 386.0 MiB on the base tree and passes under the 300 MiB bound.
 
 ### Bias epilogue precision
 
@@ -857,3 +1011,83 @@ validation. Replacements and version changes keep the synchronous path
 until the module is prepared again. The ordinary raw operator keeps
 synchronous validation by default. The stream-ordered checks report invalid
 values before packed reduction and need no temporary status tensor.
+
+### CUDA linear output bias
+
+The default build keeps one kernel per layout with a runtime bias check.
+The benchmark can build separate experimental kernels for projections with
+and without bias. Run each command in its own process from the source root.
+Use a fresh build directory for a cold build and the same directory for warm
+comparisons. Include the CUDA toolkit's `cuobjdump` in `PATH` to record SASS
+and register usage and check the compiled variants.
+
+```bash
+python -m scripts.benchmark_vptq_bias --build-directory /tmp/vptq-compare
+python -m scripts.benchmark_vptq_bias --build-directory /tmp/vptq-compare --specialize-bias
+```
+
+The script compares each output against a dense FP64 reconstruction of
+the same random codebook and indices. It reports median CUDA event times
+over 31 graphs of ten calls each. The 128-row case forces the direct operator
+to measure the reduction in isolation. The public module uses the existing
+dense prefill path at that size.
+
+In the split build, host dispatch selects the variant
+after checking tensor metadata. The same Torch operator accepts an optional contiguous
+activation-dtype or FP32 bias of length `out_features` on the activation
+device. In the experimental build, scalar and four-component
+bias-free specializations omit the output
+bias load and addition at compile time. Codebook normalization still uses
+`weight_bias` whenever enabled.
+
+```mermaid
+flowchart TD
+    A["Validate inputs and bias metadata"] --> B{"Empty batch?"}
+    B -->|Yes| C["Return empty output with logical shape"]
+    B -->|No| H{"Benchmark split build?"}
+    H -->|No| I["Runtime bias check in the shared kernel"]
+    I --> G
+    H -->|Yes| D{"Output bias present?"}
+    D -->|Yes| E["Reduce and add bias once before rounding"]
+    D -->|No| F["Reduce without output bias code"]
+    E --> G["Round and store on the current stream"]
+    F --> G
+```
+
+The vectorized path handles four-component vectors without outliers. All
+other supported layouts use the scalar reduction. Both paths keep the
+existing accumulator width, packed operands and activation output dtype.
+The Python module's larger-batch dequantization and GEMM path is unchanged.
+
+The split build remains benchmark-only. On GB10 the initial FP16 1024 × 1024
+prototype increased the extension from 3.156 to 3.822 MB. Median bias-free
+one-row latency held at 6.01 µs for vector length four and rose from 15.59
+to 15.84 µs for length eight. Four-row times rose from 15.30 to 15.51 µs
+and 54.30 to 55.92 µs respectively. These are direct operator measurements
+using CUDA events over 31 graph samples of ten calls each.
+
+#### Check the actual build
+
+A discarded branch inside the non-template host lambda still caused
+NVCC 13.1 to emit 16 linear kernels in the default extension. The compile
+guard now excludes the extra launch from that translation unit. The
+benchmark checks the emitted boolean template variants in `resources.txt`
+and saves `sass.txt` for instruction inspection.
+
+On GB10 (SM 12.0 target, CUDA 13.1 compiler, Torch 2.15.0+cu132) the two
+fresh build directories produced these measurements. The builds ran
+concurrently with sccache enabled, so times include machine contention and
+can vary with cache state.
+
+| Build | Linear kernels | Shared library bytes | Build and load |
+| --- | ---: | ---: | ---: |
+| Default | 8 | 3,156,344 | 55.0 s |
+| Split | 16 | 3,821,840 | 57.9 s |
+
+For FP16 the default and split bias-free cases both used 40 registers per
+thread for the scalar reduction and 43 for the four-component reduction.
+Neither reported local memory or stack usage. Counting static `LDG`
+instructions in the disassembly gave 21 versus 19 for scalar and 64 versus
+56 for four components. These counts include predicated loads. They do
+not measure executed memory transactions. The smaller load count alone
+does not justify switching the default.

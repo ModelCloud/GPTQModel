@@ -1,4 +1,4 @@
-"""Optional native CUDA block update for GPTQ's 128-column path."""
+"""Native CUDA operations for GPTQ and Iterative-GPTQ."""
 
 from pathlib import Path
 
@@ -13,9 +13,11 @@ from gptqmodel.utils.cpp import (
 )
 
 
+_SOURCE_DIR = Path(__file__).resolve().parents[2] / "gptqmodel_ext" / "gptq_block"
+
+
 def _sources() -> list[str]:
-    root = Path(__file__).resolve().parents[2] / "gptqmodel_ext" / "gptq_block"
-    return [str(root / "gptq_block.cpp"), str(root / "gptq_block.cu")]
+    return [str(_SOURCE_DIR / "gptq_block.cpp"), str(_SOURCE_DIR / "gptq_block.cu")]
 
 
 _EXTENSION = TorchOpsJitExtension(
@@ -73,3 +75,32 @@ def gptq_block_update(
         work, hinv, scale, zero, column_group, code_lo, code_hi,
         quantized, errors, losses, maxq,
     )
+
+
+_ITERATIVE = TorchOpsJitExtension(
+    name="gptqmodel_iterative_ops",
+    namespace="gptqmodel_iterative",
+    required_ops=("residuals", "group_dot", "nfx_pack", "nfx_consume"),
+    sources=lambda: [str(_SOURCE_DIR / name) for name in ("iterative.cu", "iterative_nfx.cu")],
+    build_root_env="GPTQMODEL_GPTQ_BLOCK_BUILD_ROOT",
+    default_build_root=lambda: default_torch_ops_build_root("iterative_gptq"),
+    display_name="Iterative-GPTQ scoring",
+    extra_cflags=default_jit_cflags(),
+    extra_cuda_cflags=lambda: default_jit_cuda_cflags(include_lineinfo=True)
+    + [jit_disable_fma_contraction_flag()],
+    force_rebuild_env="GPTQMODEL_GPTQ_BLOCK_FORCE_REBUILD",
+    verbose_env="GPTQMODEL_EXT_VERBOSE",
+    requires_cuda=True,
+    python_abi_dependent=False,
+    stage_hip_sources=False,
+)
+
+
+def iterative_residuals_op():
+    """Load the required FP32 G128 candidate scorer."""
+    return _ITERATIVE.op("residuals")
+
+
+def iterative_group_dot_op():
+    """Load the required FP64 G128 group contraction."""
+    return _ITERATIVE.op("group_dot")

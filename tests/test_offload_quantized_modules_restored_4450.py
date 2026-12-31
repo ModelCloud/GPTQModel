@@ -25,12 +25,13 @@ import torch
 from torch import nn
 from transformers import LlamaConfig, LlamaForCausalLM
 
-from gptqmodel import CalibrationConfig
+from gptqmodel import CalibrationConfig, OffloadConfig
 from gptqmodel.looper.module_looper import ModuleLooper
 from gptqmodel.looper.weight_only_looper import WeightOnlyLooper
 from gptqmodel.nn_modules.qlinear.torch import TorchLinear
 from gptqmodel.quantization import FORMAT
 from gptqmodel.utils.backend import BACKEND
+from gptqmodel.utils.load_policy import PlacementConfig
 from gptqmodel.utils.model import move_module_to_cpu_pinned
 from gptqmodel.utils.offload import (
     bind_private_offload_root,
@@ -118,6 +119,8 @@ def _assert_plain_cpu_model(model):
 
 def _stub_looper(looper_cls, qmodel):
     looper = object.__new__(looper_cls)
+    from threading import Event
+    looper._loop_stop_event = Event()
     looper.gptq_model = qmodel
     looper._offloaded_base_modules = []
     looper._loop_impl = lambda **_kwargs: "finished"
@@ -220,7 +223,8 @@ class _SwitchedKernel(TorchLinear):
     # ``BaseQuantLinear`` subclass, so without the opt-out this stand-in becomes a
     # second selectable ``BACKEND.GPTQ_TORCH`` kernel and later selection calls
     # raise "Multiple kernels matched".
-    SUPPORTS_BACKEND_SELECTION = False
+    TRAITS = frozenset([])
+    SUPPORTS = frozenset([])
 
     def forward(self, x):
         return torch.full((*x.shape[:-1], self.out_features), 7.0, dtype=x.dtype)
@@ -290,7 +294,7 @@ class _Owner:
 
     def __init__(self, model, root):
         self.model = model
-        self.quantize_config = SimpleNamespace(offload_to_disk=True, offload_to_disk_path=str(root))
+        self.quantize_config = SimpleNamespace(offload=OffloadConfig(enabled=True, path=str(root)))
 
     def get_base_modules(self, model):
         return []
@@ -301,7 +305,7 @@ def test_model_survives_wrapper_teardown_after_loop(tmp_path):
     reference = _logits(model)
     owner = _Owner(model, tmp_path / "root")
     run_root = bind_private_offload_root(owner)
-    _offload_like_the_looper(model, names, owner.quantize_config.offload_to_disk_path)
+    _offload_like_the_looper(model, names, owner.quantize_config.offload.path)
     assert os.listdir(run_root)
 
     _stub_looper(ModuleLooper, owner).loop()
@@ -379,7 +383,7 @@ def _tiny_checkpoint(model_dir):
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="the stranded-norm path needs an accelerator quantize device")
 @pytest.mark.parametrize("method", ["rtn", "gptq"])
 def test_default_offload_quantize_leaves_a_normal_in_session_model(tmp_path, method):
-    from gptqmodel import GPTQModel
+    from gptqmodel import DtypeConfig, GPTQModel, PlacementConfig
     from gptqmodel.quantization.config import GPTQConfig, RTNConfig
 
     model_dir = tmp_path / "source"
@@ -392,10 +396,10 @@ def test_default_offload_quantize_leaves_a_normal_in_session_model(tmp_path, met
     qcfg = config_cls(
         bits=4,
         group_size=32,
-        offload_to_disk_path=str(tmp_path / "offload"),
-        device="cuda:0",
+        offload=OffloadConfig(path=str(tmp_path / 'offload')),
+        placement=PlacementConfig(device="cuda:0"),
     )
-    assert qcfg.offload_to_disk
+    assert qcfg.offload.enabled
 
     qmodel = GPTQModel.load(str(model_dir), quant=qcfg, backend=BACKEND.TORCH)
     qmodel.quantize(CalibrationConfig(dataset=calibration, batch_size=1, min_length=1), backend=BACKEND.TORCH)
@@ -411,7 +415,7 @@ def test_default_offload_quantize_leaves_a_normal_in_session_model(tmp_path, met
 
     checkpoint = tmp_path / "quantized"
     qmodel.save(str(checkpoint))
-    reloaded = GPTQModel.load(str(checkpoint), backend=BACKEND.TORCH, device="cpu", dtype=torch.float16)
+    reloaded = GPTQModel.load(str(checkpoint), backend=BACKEND.TORCH, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float16))
     with torch.inference_mode():
         assert torch.equal(reloaded.model(input_ids=ids).logits.float(), in_session)
 
@@ -600,9 +604,8 @@ def test_llava_offload_hook_round_trip_leaves_no_accelerator_tensors(tmp_path):
     definition.checkpoint_source = None
     definition._checkpoint_source_lock = threading.RLock()
     definition.quantize_config = SimpleNamespace(
-        device=torch.device("cuda:0"),
-        offload_to_disk=True,
-        offload_to_disk_path=str(tmp_path / "offload"),
+        placement=PlacementConfig(device=torch.device("cuda:0")),
+        offload=OffloadConfig(enabled=True, path=str(tmp_path / 'offload')),
     )
 
     definition.pre_quantize_generate_hook_start()

@@ -24,6 +24,8 @@ import pcre
 import torch
 import torch.nn as nn
 
+from gptqmodel_torch.conv1d import is_conv1d
+
 from .. import DEVICE_THREAD_POOL
 from ..looper.inflight_layer import InflightLayerTracker
 from ..looper.input_cache import InputCache
@@ -239,10 +241,12 @@ class ModuleLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAssignm
         *,
         extensions=(),
         disk_write_expected: bool = False,
+        calibration=None,
     ):
         """Initialize loop state, device policy, and callback wiring."""
 
         self.processors = processors
+        self.calibration = calibration
         self.extensions = LoopExtensions(extensions)
         if getattr(model, "quantization_layer_boundary_checkpoint", None) is not None:
             # Fail before any work instead of quantizing without the caller's
@@ -297,14 +301,14 @@ class ModuleLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAssignm
                     f"{io_write_speed:.1f} MB/s."
                 )
 
-        quant_device_hint = getattr(self.gptq_model.quantize_config, "device", None)
+        quant_device_hint = getattr(getattr(self.gptq_model.quantize_config, "placement", None), "device", None)
         normalized_quant_device = normalize_device_like(quant_device_hint)
         quant_devices = select_forward_devices(normalized_quant_device) if normalized_quant_device else [CPU]
         if not quant_devices:
             quant_devices = [CPU]
 
         # Apply compute device filter if provided to determine which devices to use for quantization
-        compute_device_filter = getattr(self.gptq_model.quantize_config, "compute_device_filter", None)
+        compute_device_filter = getattr(getattr(self.gptq_model.quantize_config, "placement", None), "compute_device_filter", None)
         if compute_device_filter is not None:
             quant_devices_filtered = compute_device_filter(quant_devices)
             if len(quant_devices_filtered) >= 1:
@@ -415,7 +419,7 @@ class ModuleLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAssignm
         # Processors are built before the looper, so hand the resolved MoE pool
         # to the ones that own per-device capture state. EXL3 keys a routed
         # expert's shared Hessian accumulator by owner device; deriving that
-        # owner from the bare `qcfg.device` family let every data-parallel
+        # owner from the bare `qcfg.placement.device` family let every data-parallel
         # worker resolve "cuda" to its own current GPU (#5093).
         for processor in self.processors:
             processor.bind_moe_quant_devices(self._moe_quant_devices)
@@ -428,7 +432,7 @@ class ModuleLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAssignm
         # caches, logs a single summary line, and never raises in best-effort
         # mode, so a failed probe never blocks quantization.
         cross_device_pool = self._cross_device_pool()
-        configure_p2p(getattr(self.gptq_model.quantize_config, "p2p", None))
+        configure_p2p(getattr(getattr(self.gptq_model.quantize_config, "placement", None), "p2p", None))
         configure_kernel(resolve_kernel_config(self.gptq_model.quantize_config, use_process_default=False))
         if len(cross_device_pool) > 1:
             enable_for_devices(cross_device_pool)
@@ -1639,6 +1643,8 @@ class ModuleLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAssignm
                 return
 
             keep = self._get_processor_mask(processor)
+            mask_tls = getattr(processor, "_mask_tls", None)
+            all_kept = getattr(mask_tls, "all_kept", None) if mask_tls is not None else None
             preserve_batch_keep_mask = getattr(processor, "preserve_batch_keep_mask", False)
 
             timer = self.gptq_model.quant_region_timer
@@ -1652,7 +1658,7 @@ class ModuleLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAssignm
                     # GPTQ needs the original [B, S, H] activations so it can
                     # apply each sample's keep-mask without losing batch boundaries.
                     if not preserve_batch_keep_mask and keep is not None and x.dim() >= 3:
-                        xk = apply_keep_mask_bt(x, keep)
+                        xk = apply_keep_mask_bt(x, keep, all_kept=all_kept)
                         if isinstance(inputs, tuple):
                             new_inputs = (xk,) + tuple(inputs[1:])
                         else:
@@ -1672,7 +1678,7 @@ class ModuleLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAssignm
                         and keep is not None
                         and y0.dim() >= 3
                     ):
-                        yk = apply_keep_mask_bt(y0, keep)
+                        yk = apply_keep_mask_bt(y0, keep, all_kept=all_kept)
                         if isinstance(output, tuple):
                             new_output = (yk,) + tuple(output[1:])
                         else:
@@ -1683,7 +1689,7 @@ class ModuleLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAssignm
                     and keep is not None
                     and output.dim() >= 3
                 ):
-                    new_output = apply_keep_mask_bt(output, keep)
+                    new_output = apply_keep_mask_bt(output, keep, all_kept=all_kept)
             except Exception:
                 new_output = output
             try:
@@ -1712,6 +1718,8 @@ class ModuleLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAssignm
 
             # Get mask using TLS (thread-safe)
             keep = self._get_processor_mask(processor)
+            mask_tls = getattr(processor, "_mask_tls", None)
+            all_kept = getattr(mask_tls, "all_kept", None) if mask_tls is not None else None
             preserve_batch_keep_mask = getattr(processor, "preserve_batch_keep_mask", False)
 
             timer = self.gptq_model.quant_region_timer
@@ -1723,7 +1731,7 @@ class ModuleLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAssignm
                 if isinstance(inputs, (tuple, list)) and len(inputs) > 0 and torch.is_tensor(inputs[0]):
                     x = inputs[0]
                     if not preserve_batch_keep_mask and keep is not None and x.dim() >= 3:
-                        xk = apply_keep_mask_bt(x, keep)
+                        xk = apply_keep_mask_bt(x, keep, all_kept=all_kept)
                         if isinstance(inputs, tuple):
                             new_inputs = (xk,) + tuple(inputs[1:])
                         else:
@@ -1952,12 +1960,24 @@ class ModuleLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAssignm
             if missing_defaults:
                 self.gptq_model.quantize_config.dynamic = {**missing_defaults, **dynamic}
 
+        include_external_conv1d = self.gptq_model.quantize_config.method in (
+            METHOD.PARO,
+            METHOD.VPTQ,
+            METHOD.TETRA,
+            METHOD.MACAQ,
+            METHOD.NVFP4,
+            METHOD.CDQUANT,
+            METHOD.RPTQ,
+        )
         if self._resolve_lm_head_quantization():
             lm_head_module = get_module(self.gptq_model.model, key=self.gptq_model.lm_head)
             if get_module(self.gptq_model.model, key=self.gptq_model.lm_head) is None:
                 raise ValueError(f"could not find layer {self.gptq_model.lm_head} in the model, exit...")
 
-            if not isinstance(lm_head_module, tuple(SUPPORTS_MODULE_TYPES)):
+            if not (
+                isinstance(lm_head_module, tuple(SUPPORTS_MODULE_TYPES))
+                or (include_external_conv1d and is_conv1d(lm_head_module))
+            ):
                 raise NotImplementedError(f"This type({type(lm_head_module)}) of lm_head quantization is currently not "
                                           f"supported. SUPPORTS_MODULE_TYPES is {SUPPORTS_MODULE_TYPES}")
 
@@ -2007,7 +2027,7 @@ class ModuleLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAssignm
         for processor in self.processors:
             processor.release_calibration_dataset()
 
-        if self.gptq_model.quantize_config.offload_to_disk:
+        if self.gptq_model.quantize_config.offload.enabled:
             log.info("Offloading base modules to disk...")
             base_modules = self.gptq_model.get_base_modules(model=self.gptq_model.model)
             if self.embed_quant_mode is not None:
@@ -2023,7 +2043,7 @@ class ModuleLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAssignm
             offload_to_disk(
                 model=self.gptq_model.model,
                 module=base_modules,
-                disk_path=self.gptq_model.quantize_config.offload_to_disk_path,
+                disk_path=self.gptq_model.quantize_config.offload.path,
                 source_root=self.gptq_model.model_local_path,
                 source_checkpoint=getattr(self.gptq_model, "checkpoint_file_name", None),
                 source_tensor_resolver=getattr(
@@ -2139,6 +2159,7 @@ class ModuleLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAssignm
             finalize_progress_cls=FinalizeProgressInfo,
             embed_quant_mode=self.embed_quant_mode,
             embed_only=self.embed_only,
+            include_external_conv1d=include_external_conv1d,
             plan=plan,
             cursor=self.start_step,
             logger=log,

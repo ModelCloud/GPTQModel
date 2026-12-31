@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """K-quant ``GGUFTorchLinear`` layers must be CUDA-graph capturable (#5014).
 
-``GGUFTorchLinear`` declares ``SUPPORTS_GRAPH_CAPTURE = True`` and the compile
+``GGUFTorchLinear`` declares ``KERNEL_FEATURE.GRAPH_CAPTURE`` and the compile
 matrix lists it as capture-safe, but the Q4_K/Q5_K/Q6_K (and Q2_K/Q3_K) block
 dequantizers built their right-shift table with
 ``torch.tensor(values, dtype=torch.uint8, device=blocks.device)`` on every
@@ -30,6 +30,7 @@ import pytest
 import torch
 import torch.nn as nn
 
+from gptqmodel.kernel_capabilities import KERNEL_FEATURE
 from gptqmodel.nn_modules.qlinear import gguf as gguf_module
 from gptqmodel.nn_modules.qlinear._compile_support import graph_capture_safe
 from gptqmodel.nn_modules.qlinear.gguf import GGUFTorchLinear
@@ -42,7 +43,7 @@ IN_FEATURES = 512
 OUT_FEATURES = 256
 CAPTURABLE_BITS = ("q4_0", "q8_0", "q4_k", "q5_k", "q6_k")
 HOST_DEQUANT_BITS = ("q2_k", "q3_k")
-# Every layout ``GGUFTritonKernel`` builds (its ``SUPPORTS_GGUF_QTYPES``).
+# Every layout ``GGUFTritonKernel`` builds (its ``CONSTRAINTS.gguf_qtypes``).
 # #5591: the class used to inherit ``GGUFTorchLinear.GRAPH_CAPTURE_QTYPES``,
 # which listed Q4_0/Q8_0 (rejected by the constructor) and omitted Q1_0.
 TRITON_CAPTURABLE_BITS = ("q1_0", "q1_0_g128", "q4_k", "q5_k", "q6_k")
@@ -221,7 +222,7 @@ def test_graph_capture_declaration_is_per_format(bits, capturable):
     """The class declares the device formats; the helper answers per instance."""
 
     _require_cuda()
-    assert GGUFTorchLinear.SUPPORTS_GRAPH_CAPTURE is True
+    assert (KERNEL_FEATURE.GRAPH_CAPTURE in GGUFTorchLinear.SUPPORTS) is True
     # A class is answered by its declaration: the protocol test needs a bool.
     assert graph_capture_safe(GGUFTorchLinear) is True
 
@@ -255,15 +256,16 @@ def test_instance_refinement_cannot_widen_a_subclass_declaration():
     """A subclass that declares capture off keeps it off (#5014).
 
     ``GGUFCppKernel``/``GGUFCudaKernel`` inherit ``GGUFTorchLinear`` (and its
-    per-format hook) but declare ``SUPPORTS_GRAPH_CAPTURE = False``. The hook
+    per-format hook) but declare ``no KERNEL_FEATURE.GRAPH_CAPTURE``. The hook
     may only narrow the declaration, never raise it, or the helper would claim
     capture for a kernel that never had it.
     """
 
     class _DeclaredUnsafe(GGUFTorchLinear):
-        # ``__new__`` bypasses ``__init__`` (and its SUPPORTS_* registration
+        # ``__new__`` bypasses ``__init__`` (and its TRAITS, SUPPORTS, CONSTRAINTS registration
         # check) -- this only needs a real instance that inherits the hook.
-        SUPPORTS_GRAPH_CAPTURE = False
+        TRAITS = frozenset([])
+        SUPPORTS = frozenset([])
         gguf_tensor_qtype = "q4_k"  # a format the inherited hook would allow
 
     assert graph_capture_safe(_DeclaredUnsafe) is False
@@ -274,7 +276,8 @@ def test_instance_refinement_cannot_widen_a_subclass_declaration():
     assert graph_capture_safe(module) is False
 
     class _DuckDeclaredUnsafe:
-        SUPPORTS_GRAPH_CAPTURE = False
+        TRAITS = frozenset([])
+        SUPPORTS = frozenset([])
 
         @staticmethod
         def supports_graph_capture() -> bool:
@@ -298,7 +301,7 @@ def test_triton_declares_the_qtypes_its_kernels_build():
         "GGUFTritonKernel must declare its own GRAPH_CAPTURE_QTYPES; inheriting "
         "GGUFTorchLinear's set misreports the 1-bit and Q4_0/Q8_0 layouts"
     )
-    assert declared == GGUFTritonKernel.SUPPORTS_GGUF_QTYPES
+    assert declared == GGUFTritonKernel.CONSTRAINTS.gguf_qtypes
     assert "Q4_0" not in declared and "Q8_0" not in declared, (
         "the Triton constructor rejects Q4_0/Q8_0, so they must not be declared capturable"
     )

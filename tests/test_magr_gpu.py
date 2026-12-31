@@ -11,6 +11,7 @@ import pytest
 import torch
 from torch import nn
 
+from gptqmodel import OffloadConfig
 from gptqmodel.quantization import magr
 from gptqmodel.quantization.config import GPTQConfig, MagRConfig
 from gptqmodel.quantization.gptq import GPTQ
@@ -154,7 +155,7 @@ def test_gptq_magr_gpu_quantize_releases_hessian_and_preserves_codes_layout():
         act_group_aware=False,
         magr=MagRConfig(alpha=0.5, iterations=3, dtype="float32"),
         fallback=None,
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
         mse=0,
     )
     task = GPTQ(layer, qcfg=qcfg)

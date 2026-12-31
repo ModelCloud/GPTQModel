@@ -8,6 +8,8 @@ from typing import Optional
 
 import torch
 
+from gptqmodel.kernel_capabilities import KERNEL_FEATURE, KERNEL_TRAIT, KernelConstraints
+
 from ...adapter.adapter import Adapter, Lora
 from ...looper.linear_mode import LinearMode
 from ...models._const import DEVICE, PLATFORM, normalize_device
@@ -19,8 +21,13 @@ from ...quantization import FORMAT, METHOD
 from ...utils.backend import BACKEND
 from ...utils.logger import setup_logger
 from ...utils.torch import TORCH_HAS_FUSED_OPS, dynamo_is_compiling
+from ._adapter_output import finish_adapter
 from ._compile_support import COMPILE_LEVEL
-from ._cpu_int4pack_layout import int4pack_decode_dtype, runtime_int4pack_dense_weight
+from ._cpu_int4pack_layout import (
+    bounded_checkpoint_gptq_weight,
+    int4pack_decode_dtype,
+    runtime_int4pack_dense_weight,
+)
 from ._dequantize_model import dequantize_quantized_model
 from ._fused_train_state import (
     bind_runtime_qzeros,
@@ -324,26 +331,8 @@ class Int4PackedOp(torch.nn.Module):
 
 
 class TorchFusedLinear(PackableQuantLinear):
-    SUPPORTS_BACKENDS = [BACKEND.GPTQ_TORCH_FUSED]
-    SUPPORTS_METHODS = [METHOD.GPTQ]
-    SUPPORTS_FORMATS = {FORMAT.GPTQ: 50, FORMAT.GPTQ_V2: 50}
-    SUPPORTS_BITS = [4]
-    SUPPORTS_GROUP_SIZE = [-1, 16, 32, 64, 128]
-    SUPPORTS_DESC_ACT = [True, False]
-    SUPPORTS_SYM = [True, False]
-    SUPPORTS_SHARDS = True
-    SUPPORTS_TRAINING = True
-    SUPPORTS_AUTO_PADDING = True
-    SUPPORTS_IN_FEATURES_DIVISIBLE_BY = [1]
-    SUPPORTS_OUT_FEATURES_DIVISIBLE_BY = [8]
-    SUPPORTS_DEVICES = [DEVICE.CPU, DEVICE.XPU]
-    SUPPORTS_PLATFORM = [PLATFORM.ALL]
-    SUPPORTS_PACK_DTYPES = [torch.int32]
-    SUPPORTS_ADAPTERS = [Lora]
 
-    SUPPORTS_DTYPES = [torch.float32, torch.float16, torch.bfloat16]
 
-    REQUIRES_FORMAT_V2 = True
 
     # CPU, torch 2.11.0+cu130: eager=True, graph_breaks=0, and
     # dynamo/aot_eager/inductor all reach it for every dtype/bias combination,
@@ -355,13 +344,39 @@ class TorchFusedLinear(PackableQuantLinear):
     # The casting product is now a custom op with a FakeTensor impl
     # (`_int4pack_mm_cast_op`), so #4068 no longer forces those layers eager
     # (#5110).
-    SUPPORTS_COMPILE_LEVEL = COMPILE_LEVEL.INDUCTOR
-    SUPPORTS_COMPILE_EAGER_REASON = (
-        "static-cache generate() auto-compile stays off: no CPU win was measured "
-        "for this kernel in this change; the INDUCTOR level is opt-in via "
-        "optimize() (#4984 policy unchanged)."
+    TRAITS = frozenset({
+        KERNEL_TRAIT.REQUIRES_FORMAT_V2,
+        KERNEL_TRAIT.GROUPED,
+        KERNEL_TRAIT.PACKED_GROUPED,
+    })
+    SUPPORTS = frozenset({
+        KERNEL_FEATURE.SHARDS,
+        KERNEL_FEATURE.SHARDED_LOAD,
+        KERNEL_FEATURE.TRAINING,
+        KERNEL_FEATURE.AUTO_PADDING,
+        KERNEL_FEATURE.BACKEND_SELECTION,
+        KERNEL_FEATURE.RAW_PACKING,
+    })
+    CONSTRAINTS = KernelConstraints(
+        backends=(BACKEND.GPTQ_TORCH_FUSED,),
+        methods=(METHOD.GPTQ,),
+        formats={FORMAT.GPTQ: 50, FORMAT.GPTQ_V2: 50},
+        bits=(4,),
+        group_sizes=(-1, 16, 32, 64, 128),
+        desc_act=(True, False),
+        sym=(True, False),
+        in_features_divisible_by=(1,),
+        out_features_divisible_by=(8,),
+        devices=(DEVICE.CPU, DEVICE.XPU),
+        platforms=(PLATFORM.ALL,),
+        pack_dtypes=(torch.int32,),
+        adapters=(Lora,),
+        dtypes=(torch.float32, torch.float16, torch.bfloat16),
+        compile_level=COMPILE_LEVEL.INDUCTOR,
+        compile_eager_reason="static-cache generate() auto-compile stays off: no CPU win was measured "
+            "for this kernel in this change; the INDUCTOR level is opt-in via "
+            "optimize() (#4984 policy unchanged).",
     )
-    SUPPORTS_GRAPH_CAPTURE = False
 
     # for transformers/optimum tests compat
     QUANT_TYPE = "torch_fused"
@@ -611,7 +626,7 @@ class TorchFusedLinear(PackableQuantLinear):
             # dequantization after a later `eval()` (#4907).
             self.linear_mode = None
 
-        if self.SUPPORTS_TRAINING_USE_TORCH_KERNEL:
+        if KERNEL_FEATURE.TRAINING_USE_TORCH_KERNEL in self.SUPPORTS:
             # training starts
             if mode:
                 # one time clone v1 qzeros and save both v1 and v2 qzeros in memory
@@ -735,6 +750,13 @@ class TorchFusedLinear(PackableQuantLinear):
         # Decode in a dtype that holds every stored weight; a half-precision
         # scale would otherwise overflow before the caller widens it (#5577).
         dtype = int4pack_decode_dtype(self, x.dtype)
+        if getattr(self, "_cpu_transformed", False):
+            return self.dequantize_weight(num_itr=num_itr, dtype=dtype)
+        bounded = bounded_checkpoint_gptq_weight(
+            self, num_itr=num_itr, dtype=dtype
+        )
+        if bounded is not None:
+            return bounded
         return self.dequantize_weight(num_itr=num_itr, dtype=dtype)
 
     def _runtime_dense_weight(
@@ -925,12 +947,7 @@ class TorchFusedLinear(PackableQuantLinear):
                 dense_weight = self._dense_weight_for_activation(x)
             out = self._dense_matmul(x, dense_weight, self.bias).reshape(out_shape)
 
-        if self.adapter:
-            out = self.adapter.apply(x=x, out=out)
-
-        if input_dtype == torch.float32:
-            out = out.to(torch.float32)
-
+        out = finish_adapter(x, out, self.adapter, output_dtype=torch.float32 if input_dtype == torch.float32 else None)
         return out
 
     def _needs_activation_gather(self, device_type: str) -> bool:

@@ -1,6 +1,8 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""Divided space-time attention for video classification."""
+"""Divided space-time attention for video features and classification."""
+
+from functools import partial
 
 import torch
 from torch import nn
@@ -9,10 +11,10 @@ from gptqmodel_torch.attention import eager_attn
 
 from ..depth_anything.modeling import DinoV2Embeddings
 from ..model_entry import TypedModelBase
-from ..runtime import ALL_ATTN_FUNCTIONS, SequenceClassifierOutput, can_return_tuple, capture_outputs
+from ..runtime import ALL_ATTN_FUNCTIONS, BaseModelOutput, SequenceClassifierOutput, can_return_tuple, capture_outputs
 from ..runtime import initialization as init
 from ..vit.modeling import ViTEncoder, ViTLayer
-from .checkpoint import normalize_checkpoint_state
+from .checkpoint import feature_key, normalize_checkpoint_state
 from .configuration import TimesformerConfig
 
 
@@ -87,18 +89,7 @@ class TimesformerEncoder(ViTEncoder):
     layer_class = TimesformerLayer
 
 
-class TimesformerBackbone(nn.Module):
-    def __init__(self, config):
-        super().__init__()
-        self.embedder = TimesformerEmbeddings(config)
-        self.encoder = TimesformerEncoder(config)
-        self.final_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
-
-    def forward(self, pixels):
-        return self.final_layernorm(self.encoder(self.embedder(pixels)).last_hidden_state)
-
-
-class TimesformerForVideoClassification(TypedModelBase):
+class TimesformerBase(TypedModelBase):
     config_class = TimesformerConfig
     base_model_prefix = "timesformer"
     main_input_name = "pixel_values"
@@ -109,12 +100,6 @@ class TimesformerForVideoClassification(TypedModelBase):
     _owns_checkpoint_key_normalization = True
     _normalize_checkpoint_state_dict = staticmethod(normalize_checkpoint_state)
 
-    def __init__(self, config):
-        super().__init__(config)
-        self.timesformer = TimesformerBackbone(config)
-        self.classifier = nn.Linear(config.hidden_size, config.num_labels)
-        self.post_init()
-
     def _init_weights(self, module):
         super()._init_weights(module)
         if isinstance(module, TimesformerEmbeddings):
@@ -124,13 +109,42 @@ class TimesformerForVideoClassification(TypedModelBase):
     def get_input_embeddings(self):
         return None
 
+
+class TimesformerModel(TimesformerBase):
+    _normalize_checkpoint_state_dict = staticmethod(partial(normalize_checkpoint_state, key_fn=feature_key))
+    _keys_to_ignore_on_load_unexpected = [r"^classifier\.(weight|bias)$"]
+
+    def __init__(self, config):
+        super().__init__(config)
+        self.embedder = TimesformerEmbeddings(config)
+        self.encoder = TimesformerEncoder(config)
+        self.final_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
+        self.post_init()
+
     @can_return_tuple
-    @capture_outputs
-    def forward(self, pixel_values, labels=None, **kwargs):
-        if labels is not None:
-            raise NotImplementedError("TimeSformer supports classifier inference only")
+    @capture_outputs(tie_last_hidden_states=False)
+    def forward(self, pixel_values, **kwargs):
         config = self.config
         if pixel_values.shape[1:] != (config.num_frames, config.channels, config.image_size, config.image_size):
             raise ValueError("TimeSformer expects a batch of clips with the configured frame count and dimensions")
-        pooled = self.timesformer(pixel_values)[:, 0]
-        return SequenceClassifierOutput(logits=self.classifier(pooled))
+        hidden = self.encoder(self.embedder(pixel_values)).last_hidden_state
+        return BaseModelOutput(last_hidden_state=self.final_layernorm(hidden))
+
+
+class TimesformerForVideoClassification(TimesformerBase):
+    def __init__(self, config):
+        super().__init__(config)
+        self.timesformer = TimesformerModel(config)
+        self.classifier = nn.Linear(config.hidden_size, config.num_labels)
+        self.post_init()
+
+    @can_return_tuple
+    def forward(self, pixel_values, labels=None, **kwargs):
+        if labels is not None:
+            raise NotImplementedError("TimeSformer supports classifier inference only")
+        features = self.timesformer(pixel_values, return_dict=True, **kwargs)
+        return SequenceClassifierOutput(
+            logits=self.classifier(features.last_hidden_state[:, 0]),
+            hidden_states=features.hidden_states,
+            attentions=features.attentions,
+        )

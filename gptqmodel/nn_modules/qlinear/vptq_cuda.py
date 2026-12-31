@@ -9,6 +9,8 @@ from typing import Optional, Tuple
 
 import torch
 
+from gptqmodel.kernel_capabilities import KERNEL_FEATURE, KERNEL_TRAIT, KernelConstraints
+
 from ...models._const import DEVICE
 from ...quantization import FORMAT, METHOD
 from ...utils.arch import cuda_capability
@@ -16,6 +18,7 @@ from ...utils.backend import BACKEND
 from ...utils.rocm import IS_ROCM
 from ...utils.torch import dynamo_is_compiling
 from ...utils.vptq_cuda import vptq_cuda_runtime_available, vptq_cuda_runtime_error
+from ._adapter_output import finish_adapter
 from ._compile_support import COMPILE_LEVEL
 from ._numerics import codebook_rounding_dtype, linear_fp32_reduce, linear_wide_bias
 from ._runtime_cache import tensor_cache_key
@@ -33,6 +36,51 @@ _VPTQ_CUDA_TILED_MAX_TOKENS = 64
 # layers keep the single full-width GEMM because the extra launches and smaller
 # GEMM tiles cost more than the bounded scratch saves.
 _VPTQ_CUDA_TILED_MIN_BYTES = 80 * 1024 * 1024
+# Dense prefill keeps one full-weight GEMM, but its FP32 reduction product
+# still grows with the token batch. Bound that plane by splitting the rows of
+# the single-GEMM path after the weight is reconstructed once. The chunk width
+# follows the measured GEMM regime: narrow outputs use 2048-row chunks and wide
+# outputs use 1024-row chunks; both stay inside the 3% noise floor.
+_VPTQ_CUDA_PREFILL_PRODUCT_BYTES = 32 * 1024 * 1024
+_VPTQ_CUDA_PREFILL_CHUNK_ROWS = 2048
+_VPTQ_CUDA_PREFILL_CHUNK_ROWS_WIDE_OUT = 1024
+_VPTQ_CUDA_PREFILL_WIDE_OUT_THRESHOLD = 8192
+
+
+def _vptq_cuda_prefill_chunk_rows(module: VPTQLinear, x: torch.Tensor, rows: int):
+    """Return the prefill row chunk for the FP32 reduction product plane."""
+
+    if x.dtype not in (torch.float16, torch.bfloat16):
+        return None
+    out_features = module.out_features
+    if rows * out_features * 4 <= _VPTQ_CUDA_PREFILL_PRODUCT_BYTES:
+        return None
+    chunk_rows = (
+        _VPTQ_CUDA_PREFILL_CHUNK_ROWS_WIDE_OUT
+        if out_features > _VPTQ_CUDA_PREFILL_WIDE_OUT_THRESHOLD
+        else _VPTQ_CUDA_PREFILL_CHUNK_ROWS
+    )
+    return chunk_rows if rows > chunk_rows else None
+
+
+def _vptq_cuda_chunked_reduce(
+    module: VPTQLinear,
+    x: torch.Tensor,
+    weight: torch.Tensor,
+    bias: torch.Tensor | None,
+    rows: int,
+    chunk_rows: int,
+):
+    """Run the single-GEMM reduction over bounded row chunks of the activation."""
+
+    flat_x = x.reshape(rows, module.in_features)
+    out = torch.empty(
+        (rows, module.out_features), dtype=x.dtype, device=x.device
+    )
+    for start in range(0, rows, chunk_rows):
+        stop = min(rows, start + chunk_rows)
+        out[start:stop] = linear_fp32_reduce(flat_x[start:stop], weight, bias)
+    return out.reshape(x.shape[:-1] + (module.out_features,))
 
 
 def _vptq_cuda_fused_max_rows(module: VPTQLinear) -> int:
@@ -71,38 +119,42 @@ class VPTQCudaLinear(VPTQLinear):
     # Measured on sm_80 (A100-class, torch 2.15.0.dev20260928+cu130): eager and an explicit
     # ``torch.cuda.graph`` capture both run with matching output. Dynamo stops
     # at EAGER on the lazy ``import_module`` in the op loader.
-    SUPPORTS_COMPILE_LEVEL = COMPILE_LEVEL.EAGER
-    SUPPORTS_GRAPH_CAPTURE = True
     # The portable sibling opts in (#5102), but the fused CUDA kernel does not:
     # Qwen2.5-0.5B-Instruct VPTQ, fp16, RTX 4090 (sm_89), torch 2.15.0+cu132,
     # 4 prompts x 32 greedy tokens: static-cache generate recompiles to 23
     # graphs with 33 breaks (28 on the lazy op-loader ``import_module``, 5 on
     # custom ops without fake tensors) and decodes 1.69 s vs 0.60 s eager.
     # AUTO selects this kernel on CUDA, so it keeps the #4669 policy off.
-    SUPPORTS_COMPILE = False
-    SUPPORTS_COMPILE_EAGER_REASON = (
-        "static-cache generate recompiles the lazy op loader per step "
-        "(23 graphs, 33 breaks) and decodes 1.7x slower than eager (#5102)"
-    )
 
-    SUPPORTS_BACKENDS = [BACKEND.VPTQ_CUDA]
-    SUPPORTS_METHODS = [METHOD.VPTQ]
     # Rank above the portable Torch kernel (100) so AUTO loads a VPTQ
     # checkpoint on the fused native kernel instead of the reference
     # implementation. ``validate_once`` rejects ROCm and a host where the
     # extension cannot run, so AUTO still falls back to ``VPTQLinear`` there.
-    SUPPORTS_FORMATS = {FORMAT.VPTQ: 110}
-    SUPPORTS_BITS = VPTQLinear.SUPPORTS_BITS
-    SUPPORTS_SHARDS = VPTQLinear.SUPPORTS_SHARDS
-    SUPPORTS_TRAINING = VPTQLinear.SUPPORTS_TRAINING
-    SUPPORTS_AUTO_PADDING = VPTQLinear.SUPPORTS_AUTO_PADDING
-    SUPPORTS_IN_FEATURES_DIVISIBLE_BY = VPTQLinear.SUPPORTS_IN_FEATURES_DIVISIBLE_BY
-    SUPPORTS_OUT_FEATURES_DIVISIBLE_BY = VPTQLinear.SUPPORTS_OUT_FEATURES_DIVISIBLE_BY
-    SUPPORTS_PACK_DTYPES = VPTQLinear.SUPPORTS_PACK_DTYPES
-    SUPPORTS_ADAPTERS = VPTQLinear.SUPPORTS_ADAPTERS
-    SUPPORTS_DEVICES = [DEVICE.CUDA]
-    SUPPORTS_PLATFORM = VPTQLinear.SUPPORTS_PLATFORM
-    SUPPORTS_DTYPES = VPTQLinear.SUPPORTS_DTYPES
+    TRAITS = frozenset({KERNEL_TRAIT.WEIGHT_ONLY})
+    SUPPORTS = frozenset({
+        KERNEL_FEATURE.SHARDS,
+        KERNEL_FEATURE.SHARDED_LOAD,
+        KERNEL_FEATURE.GRAPH_CAPTURE,
+        KERNEL_FEATURE.AUTO_PADDING,
+        KERNEL_FEATURE.BACKEND_SELECTION,
+        KERNEL_FEATURE.RAW_PACKING,
+    })
+    CONSTRAINTS = KernelConstraints(
+        compile_level=COMPILE_LEVEL.EAGER,
+        compile_eager_reason="static-cache generate recompiles the lazy op loader per step "
+            "(23 graphs, 33 breaks) and decodes 1.7x slower than eager (#5102)",
+        backends=(BACKEND.VPTQ_CUDA,),
+        methods=(METHOD.VPTQ,),
+        formats={FORMAT.VPTQ: 110},
+        bits=VPTQLinear.CONSTRAINTS.bits,
+        in_features_divisible_by=VPTQLinear.CONSTRAINTS.in_features_divisible_by,
+        out_features_divisible_by=VPTQLinear.CONSTRAINTS.out_features_divisible_by,
+        pack_dtypes=VPTQLinear.CONSTRAINTS.pack_dtypes,
+        adapters=VPTQLinear.CONSTRAINTS.adapters,
+        devices=(DEVICE.CUDA,),
+        platforms=VPTQLinear.CONSTRAINTS.platforms,
+        dtypes=VPTQLinear.CONSTRAINTS.dtypes,
+    )
     QUANT_TYPE = "vptq_cuda"
 
     @classmethod
@@ -282,44 +334,86 @@ class VPTQCudaLinear(VPTQLinear):
                 torch.float16 in (x.dtype, rounding_dtype)
                 and not self._cuda_half_range_fits()
             )
+            weight_bytes = (
+                self.out_features
+                * self.in_features
+                * self.centroids.weight.element_size()
+            )
+            tiled_decode = (
+                rows <= _VPTQ_CUDA_TILED_MAX_TOKENS
+                and weight_bytes > _VPTQ_CUDA_TILED_MIN_BYTES
+            )
             if needs_wide:
                 # Match packed GEMV: keep finite FP16 overflows wide while
-                # retaining codebook rounding for the other coefficients.
-                # Tiling this FP32 path measured slower at prefill sizes, so
-                # it keeps the single full-width GEMM.
-                weight = self._dequantize_cuda(preserve_half_range=True)
-                out = linear_wide_bias(x, weight, bias)
-            else:
+                # retaining codebook rounding for the other coefficients. The
+                # decoded weight is FP32, so a decode-sized batch can tile the
+                # output rows without changing the reduction; larger batches
+                # keep the single full-width GEMM.
                 tile_bounds = (
-                    self._forward_tile_bounds()
-                    if rows <= _VPTQ_CUDA_TILED_MAX_TOKENS
-                    and self.out_features
-                    * self.in_features
-                    * self.centroids.weight.element_size()
-                    > _VPTQ_CUDA_TILED_MIN_BYTES
+                    # The native tile writes FP32 directly; reserve twice the
+                    # output width for the reduction and staging overhead.
+                    self._forward_tile_bounds(per_element=8)
+                    if tiled_decode
                     else None
                 )
                 if tile_bounds is None:
-                    weight = self._dequantize_cuda(out_dtype=rounding_dtype)
-                    out = linear_fp32_reduce(x, weight.to(dtype=x.dtype), bias)
+                    weight = self._dequantize_cuda(preserve_half_range=True)
+                    out = linear_wide_bias(x, weight, bias)
                 else:
                     tiles = []
                     for index_start, index_end, row_start, row_end in tile_bounds:
                         tile_bias = None if bias is None else bias[row_start:row_end]
                         weight = self._dequantize_cuda(
-                            out_dtype=rounding_dtype,
+                            preserve_half_range=True,
                             index_start=index_start,
                             index_end=index_end,
                         )
-                        tiles.append(
-                            linear_fp32_reduce(x, weight.to(dtype=x.dtype), tile_bias)
+                        tiles.append(linear_wide_bias(x, weight, tile_bias))
+                        del weight
+                    out = torch.cat(tiles, dim=-1)
+            else:
+                # When the codebook rounding target differs from the activation
+                # dtype, ask the kernel to round to the codebook dtype and
+                # write the activation dtype directly. The previous path
+                # materialized a full codebook-dtype weight and then a second
+                # full activation-dtype copy.
+                out_dtype = x.dtype
+                preserve_codebook_rounding = rounding_dtype != out_dtype
+                tile_per_element = (
+                    2 * x.element_size() if x.element_size() > 2 else None
+                )
+                tile_bounds = (
+                    self._forward_tile_bounds(per_element=tile_per_element)
+                    if tiled_decode
+                    else None
+                )
+                if tile_bounds is None:
+                    weight = self._dequantize_cuda(
+                        out_dtype=out_dtype,
+                        preserve_half_range=preserve_codebook_rounding,
+                    )
+                    chunk_rows = _vptq_cuda_prefill_chunk_rows(self, x, rows)
+                    if chunk_rows is None:
+                        out = linear_fp32_reduce(x, weight, bias)
+                    else:
+                        out = _vptq_cuda_chunked_reduce(
+                            self, x, weight, bias, rows, chunk_rows
                         )
+                else:
+                    tiles = []
+                    for index_start, index_end, row_start, row_end in tile_bounds:
+                        tile_bias = None if bias is None else bias[row_start:row_end]
+                        weight = self._dequantize_cuda(
+                            out_dtype=out_dtype,
+                            preserve_half_range=preserve_codebook_rounding,
+                            index_start=index_start,
+                            index_end=index_end,
+                        )
+                        tiles.append(linear_fp32_reduce(x, weight, tile_bias))
                         del weight
                     out = torch.cat(tiles, dim=-1)
 
-        if self.adapter is not None:
-            out = self.adapter.apply(x=x, out=out)
-        return out
+        return finish_adapter(x, out, self.adapter)
 
 
 __all__ = ["VPTQCudaLinear"]

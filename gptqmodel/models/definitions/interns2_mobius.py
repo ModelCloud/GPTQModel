@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+from gptqmodel import capabilities as caps
+
 from ...utils.model import MODALITY
 from ...utils.torch import CPU
 from ..local import LocalModelLoader
@@ -50,6 +52,9 @@ _VISION_MODULES = {
 
 
 class InternS2MobiusQModel(BaseQwen3VLGPTQ):
+    TRAITS = frozenset({caps.TRAIT.VISION, caps.TRAIT.VIDEO})
+    SUPPORTS = caps.SDPA_FLEX | caps.FLASH
+
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.interns2_mobius.configuration_interns2_mobius.InternS2MobiusConfig",
         model_class="gptqmodel.models.ports.interns2_mobius.modeling_interns2_mobius.InternS2MobiusForConditionalGeneration",

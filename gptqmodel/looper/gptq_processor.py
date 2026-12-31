@@ -56,8 +56,10 @@ from ..quantization.config import (
     _normalize_foem,
     _normalize_g2ptq,
     _normalize_gptaq,
+    _normalize_iterative_gptq,
     _normalize_jointq,
     _normalize_magr,
+    _normalize_osaq,
     _normalize_qronos,
     _normalize_rescomp,
     apply_scalar_module_overrides,
@@ -65,6 +67,7 @@ from ..quantization.config import (
     propagation_config_for_module,
 )
 from ..quantization.gptq import SharedHessianFactorCache
+from ..quantization.iterative_gptq import IterativeGPTQ
 from ..quantization.qep import QEP, QEPJointQ
 from ..quantization.tsgo import TSGO
 from ..utils.attn_mask import align_single_head_capture
@@ -140,6 +143,13 @@ def clone_gptq_config_for_module(
 
     qcfg_clone = copy.deepcopy(qcfg)
 
+    # Only the packer consumes the reflected zero points. Even projections
+    # opted out via dynamic rules must start from the original GPTQ grid.
+    if (
+        (getattr(qcfg, "meta", None) or {}).get("iterative_gptq_symmetric_init")
+        and "mirror" in qcfg.iterative_gptq_export_modes()
+    ):
+        qcfg_clone.sym = True
     apply_scalar_module_overrides(qcfg_clone, resolved_cfg)
 
     # The processor-level fallback is the *default* for this run: a per-module
@@ -177,9 +187,13 @@ def clone_gptq_config_for_module(
             qcfg_clone.g2ptq = _normalize_g2ptq(g2ptq_override)
             if qcfg_clone.g2ptq is not None and qcfg.g2ptq is None:
                 raise ValueError("QuantizeConfig: dynamic `g2ptq` requires run-level `g2ptq`.")
+        qcfg_clone.iterative = _normalize_iterative_gptq(
+            resolved_cfg.get("iterative", qcfg_clone.iterative)
+        )
         qcfg_clone.jointq = _normalize_jointq(resolved_cfg.get("jointq", qcfg_clone.jointq))
         qcfg_clone.magr = _normalize_magr(resolved_cfg.get("magr", qcfg_clone.magr))
         qcfg_clone.astro = _normalize_astro(resolved_cfg.get("astro", qcfg_clone.astro))
+        qcfg_clone.osaq = _normalize_osaq(resolved_cfg.get("osaq", qcfg_clone.osaq))
         qcfg_clone.qronos = _normalize_qronos(
             resolved_cfg.get("qronos", qcfg_clone.qronos)
         )
@@ -187,9 +201,11 @@ def clone_gptq_config_for_module(
 
         qcfg_clone.validate_g2ptq()
         qcfg_clone.validate_gsq()
+        qcfg_clone.validate_iterative_gptq()
         qcfg_clone.validate_jointq()
         qcfg_clone.validate_magr()
         qcfg_clone.validate_astro()
+        qcfg_clone.validate_osaq()
         qcfg_clone.validate_qronos()
         qcfg_clone.validate_drq()
         qcfg_clone.validate_rescomp()
@@ -214,6 +230,23 @@ def _drq_requested(config: Any) -> bool:
         if values.get("drq") not in (None, False):
             return True
     return False
+
+
+def _osaq_requested(config: Any) -> bool:
+    """Whether the run-level config or any active dynamic rule enables OSAQ."""
+
+    if getattr(config, "osaq", None) is not None:
+        return True
+    dynamic = getattr(config, "dynamic", None)
+    if not isinstance(dynamic, dict):
+        return False
+    for pattern, values in dynamic.items():
+        if str(pattern).startswith("-:") or not isinstance(values, dict):
+            continue
+        if values.get("osaq") not in (None, False):
+            return True
+    return False
+
 
 def _capture_payload(value: Any) -> Any:
     """Detach one captured tensor for a quantizer; pass ``None`` through.
@@ -263,6 +296,7 @@ class GPTQProcessor(SharedInputCaptureProcessor):
 
         self.calculate_w_wq_diff = calculate_w_wq_diff
         self.avg_losses = []
+        self.iterative_gptq_diagnostics: Dict[str, dict] = {}
         self.admmq_diagnostics: Dict[str, dict] = {}
         self.tsgo_diagnostics: Dict[str, dict] = {}
         # Preserve per-sample keep-mask semantics when batch quantization uses
@@ -345,7 +379,16 @@ class GPTQProcessor(SharedInputCaptureProcessor):
             torch.is_tensor(keep_mask) and inp.ndim >= 3 and keep_mask.ndim == 2
             and keep_mask.shape == inp.shape[:2]
         ):
-            inp = inp[keep_mask.to(device=inp.device, dtype=torch.bool)]
+            mask_tls = getattr(self, "_mask_tls", None)
+            padding_present = (
+                getattr(mask_tls, "mask_has_padding", None)
+                if mask_tls is not None
+                else None
+            )
+            if padding_present is None:
+                padding_present = not bool(keep_mask.all())
+            if padding_present:
+                inp = inp[keep_mask.to(device=inp.device, dtype=torch.bool)]
         if inp.numel() == 0:
             return
         key = self._activation_key(name, module)
@@ -478,6 +521,8 @@ class GPTQProcessor(SharedInputCaptureProcessor):
             tmp = VQRound(module=module, qcfg=qcfg_clone, region_timer=region_timer)
         elif qcfg_clone.method == METHOD.TSGO:
             tmp = TSGO(module=module, qcfg=qcfg_clone, region_timer=region_timer)
+        elif qcfg_clone.iterative is not None:
+            tmp = IterativeGPTQ(module=module, qcfg=qcfg_clone, region_timer=region_timer)
         elif qcfg_clone.jointq is not None:
             tmp = JointQ(module=module, qcfg=qcfg_clone, region_timer=region_timer)
         else:
@@ -693,6 +738,8 @@ class GPTQProcessor(SharedInputCaptureProcessor):
             return ("foem", task.columns, bool(task.gptaq), task.sink_row_cap_median_multiple())
         if type(task) is ResComp:
             return ("rescomp", task.columns, bool(task._use_native_delta), task.sink_row_cap_median_multiple())
+        if type(task) is IterativeGPTQ:
+            return ("iterative", task.columns, *self._hessian_accumulation_settings(task))
         if type(task) is JointQ:
             # JointQ accumulates the same ``X^T X`` as GPTQ, but it keeps the
             # finalized Hessian across its warm start and refinement. Give it
@@ -761,6 +808,8 @@ class GPTQProcessor(SharedInputCaptureProcessor):
             inp_tensor = inp[0]
             mask_tls = getattr(self, "_mask_tls", None)
             keep_mask = getattr(mask_tls, "value", None)
+            all_kept = getattr(mask_tls, "all_kept", None) if mask_tls is not None else None
+            sample_all_kept = getattr(mask_tls, "sample_all_kept", None) if mask_tls is not None else None
             moe_affinity = getattr(self, "_moe_affinity", None)
             if moe_affinity is not None and moe_affinity.has_expert(name):
                 # The padding flag can be false even when the calibration
@@ -796,12 +845,21 @@ class GPTQProcessor(SharedInputCaptureProcessor):
                 and keep_mask.ndim == 2
                 and keep_mask.shape == inp_tensor.shape
             ):
-                keep_on_input = keep_mask.to(device=inp_tensor.device, dtype=torch.bool)
-                selected_ids = inp_tensor[keep_on_input].contiguous()
-                if torch.is_tensor(out) and out.shape[:2] == inp_tensor.shape:
-                    selected_out = out[keep_on_input].contiguous()
+                if all_kept is None:
+                    all_kept = bool(keep_mask.all())
+                if all_kept:
+                    selected_ids = inp_tensor if inp_tensor.is_contiguous() else inp_tensor.contiguous()
+                    if torch.is_tensor(out) and out.shape[:2] == inp_tensor.shape:
+                        selected_out = out if out.is_contiguous() else out.contiguous()
+                    else:
+                        selected_out = out
                 else:
-                    selected_out = out
+                    keep_on_input = keep_mask.to(device=inp_tensor.device, dtype=torch.bool)
+                    selected_ids = inp_tensor[keep_on_input].contiguous()
+                    if torch.is_tensor(out) and out.shape[:2] == inp_tensor.shape:
+                        selected_out = out[keep_on_input].contiguous()
+                    else:
+                        selected_out = out
                 g.add_batch(
                     selected_ids.data, _capture_payload(selected_out), batch_index=batch_idx
                 )  # noqa: F821
@@ -822,26 +880,42 @@ class GPTQProcessor(SharedInputCaptureProcessor):
                 # accumulates GPTQ stats with the same semantics as batch_size=1.
                 mask_tls = getattr(self, "_mask_tls", None)
                 sample_has_tokens = getattr(mask_tls, "sample_has_tokens", None)
+                if sample_all_kept is None:
+                    sample_all_kept = keep_mask.all(dim=1).tolist()
                 if sample_has_tokens is None:
                     sample_has_tokens = keep_mask.any(dim=1).tolist()
                 for sample_index, has_tokens in enumerate(sample_has_tokens):
                     if not has_tokens:
                         continue
 
-                    sample_keep = keep_mask[sample_index]
-                    input_keep = sample_keep.to(device=inp_tensor.device)
-                    sample_inp = inp_tensor[
-                        sample_index : sample_index + 1, input_keep, :
-                    ].contiguous()
+                    all_kept_sample = bool(sample_all_kept[sample_index])
+                    if all_kept_sample:
+                        sample_inp = inp_tensor[sample_index : sample_index + 1]
+                        if not sample_inp.is_contiguous():
+                            sample_inp = sample_inp.contiguous()
+                        input_keep = None
+                    else:
+                        sample_keep = keep_mask[sample_index]
+                        input_keep = sample_keep.to(device=inp_tensor.device)
+                        sample_inp = inp_tensor[sample_index : sample_index + 1, input_keep, :].contiguous()
                     if out_tensor is not None and out_tensor.dim() >= 3 and out_tensor.shape[:2] == inp_tensor.shape[:2]:
-                        output_keep = sample_keep.to(device=out_tensor.device)
-                        sample_out = out_tensor[
-                            sample_index : sample_index + 1, output_keep, :
-                        ].contiguous()
+                        if all_kept_sample:
+                            sample_out = out_tensor[sample_index : sample_index + 1]
+                            if not sample_out.is_contiguous():
+                                sample_out = sample_out.contiguous()
+                        else:
+                            output_keep = sample_keep.to(device=out_tensor.device)
+                            sample_out = out_tensor[sample_index : sample_index + 1, output_keep, :].contiguous()
                     else:
                         sample_out = out
                     # Without sink weights the call stays exactly the unweighted one.
-                    weighted = {} if sink_weights is None else {"row_weights": sink_weights[sample_index][input_keep]}
+                    if sink_weights is None:
+                        weighted = {}
+                    else:
+                        weights = sink_weights[sample_index]
+                        if input_keep is not None:
+                            weights = weights[input_keep]
+                        weighted = {"row_weights": weights}
                     g.add_batch(sample_inp.data, _capture_payload(sample_out), batch_index=batch_idx, **weighted)  # noqa: F821
             elif (
                 torch.is_tensor(inp_tensor)
@@ -869,6 +943,8 @@ class GPTQProcessor(SharedInputCaptureProcessor):
                 )
                 mask_tls = getattr(self, "_mask_tls", None)
                 sample_has_tokens = getattr(mask_tls, "sample_has_tokens", None)
+                if sample_all_kept is None:
+                    sample_all_kept = keep_mask.all(dim=1).tolist()
                 if sample_has_tokens is None:
                     sample_has_tokens = keep_mask.any(dim=1).tolist()
                 seq_len = int(keep_mask.shape[1])
@@ -877,13 +953,31 @@ class GPTQProcessor(SharedInputCaptureProcessor):
                     if not has_tokens:
                         continue
                     start = sample_index * seq_len
-                    sample_keep = keep_mask[sample_index].to(device=inp_tensor.device, dtype=torch.bool)
-                    sample_inp = inp_tensor[start:start + seq_len][sample_keep].contiguous()
+                    all_kept_sample = bool(sample_all_kept[sample_index])
+                    sample_keep = None
+                    if all_kept_sample:
+                        sample_inp = inp_tensor[start : start + seq_len]
+                        if not sample_inp.is_contiguous():
+                            sample_inp = sample_inp.contiguous()
+                    else:
+                        sample_keep = keep_mask[sample_index].to(device=inp_tensor.device, dtype=torch.bool)
+                        sample_inp = inp_tensor[start : start + seq_len][sample_keep].contiguous()
                     if out_rows is not None:
-                        sample_out = out_rows[start:start + seq_len][sample_keep].contiguous()
+                        if all_kept_sample:
+                            sample_out = out_rows[start : start + seq_len]
+                            if not sample_out.is_contiguous():
+                                sample_out = sample_out.contiguous()
+                        else:
+                            sample_out = out_rows[start : start + seq_len][sample_keep].contiguous()
                     else:
                         sample_out = out
-                    weighted = {} if sink_weights is None else {"row_weights": sink_weights[sample_index][sample_keep]}
+                    if sink_weights is None:
+                        weighted = {}
+                    else:
+                        weights = sink_weights[sample_index]
+                        if sample_keep is not None:
+                            weights = weights[sample_keep]
+                        weighted = {"row_weights": weights}
                     g.add_batch(
                         sample_inp.data,
                         _capture_payload(sample_out),
@@ -911,7 +1005,10 @@ class GPTQProcessor(SharedInputCaptureProcessor):
                 if padding_present is None:
                     padding_present = not bool(keep_mask.all())
                 if padding_present:
-                    keep_rows = (inp_tensor != 0).any(dim=-1)
+                    # ``torch.any`` reduces directly on the captured rows; the
+                    # previous ``(inp_tensor != 0).any`` materialized a full
+                    # boolean plane before the same reduction.
+                    keep_rows = torch.any(inp_tensor, dim=-1)
                     kept_inp = inp_tensor[keep_rows].contiguous()
                     if (
                         torch.is_tensor(out)
@@ -1139,6 +1236,11 @@ class GPTQProcessor(SharedInputCaptureProcessor):
         gsq_diagnostics = getattr(g, "gsq_diagnostics", None)
         if gsq_diagnostics is not None:
             module.state["gsq_diagnostics"] = gsq_diagnostics
+        iterative = getattr(g, "iterative_gptq_diagnostics", None)
+        if iterative:
+            module.state["iterative_gptq_diagnostics"] = iterative
+            with self.lock:
+                self.iterative_gptq_diagnostics[module.full_name] = iterative
         jointq_diagnostics = getattr(g, "jointq_diagnostics", None)
         if jointq_diagnostics:
             module.state["jointq_diagnostics"] = jointq_diagnostics
@@ -1164,6 +1266,12 @@ class GPTQProcessor(SharedInputCaptureProcessor):
             entry["module"] = module.full_name
             entry["layer_index"] = module.layer_index
             module.state["drq_diagnostics"] = entry
+        osaq_diagnostics = getattr(g, "osaq_diagnostics", None)
+        if osaq_diagnostics is not None:
+            entry = dict(osaq_diagnostics)
+            entry["module"] = module.full_name
+            entry["layer_index"] = module.layer_index
+            module.state["osaq_diagnostics"] = entry
 
         if PAIR_CAPTURE_STATE_KEY in module.state:
             module.state["lpcd_pair_bits"] = int(g.qcfg.bits)
@@ -1301,6 +1409,7 @@ class GPTQProcessor(SharedInputCaptureProcessor):
             and self.qcfg.activation_mode is None
             and getattr(self.qcfg, "gsq", None) is None
             and not _drq_requested(self.qcfg)
+            and not _osaq_requested(self.qcfg)
             and not self.calculate_w_wq_diff
         )
 
@@ -1454,6 +1563,8 @@ class GPTQProcessor(SharedInputCaptureProcessor):
         if self._feed_runtime is not None:
             self._feed_runtime.clear()
 
+        if self.iterative_gptq_diagnostics:
+            model.iterative_gptq_diagnostics = {"layers": dict(self.iterative_gptq_diagnostics)}
         self._publish_feed_diagnostics(model)
         self._publish_admmq_diagnostics(model)
         self._publish_tsgo_diagnostics(model)
@@ -1561,12 +1672,16 @@ class GPTQProcessor(SharedInputCaptureProcessor):
             return "tsgo"
         if qcfg.method == METHOD.OSTQUANT:
             return "ostquant"
+        if qcfg.iterative is not None:
+            return "iterative_gptq"
         if qcfg.jointq is not None:
             return "jointq"
         if qcfg.magr is not None:
             return "magr"
         if qcfg.astro is not None:
             return "astro"
+        if qcfg.osaq is not None:
+            return "osaq"
         return "gptq"
 
     def _release_host_buffers(self, *tensors: torch.Tensor) -> None:

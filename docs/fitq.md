@@ -85,11 +85,12 @@ flowchart TD
   extension name is `fitq_cpu`), so FITQ quantizes without a GPU. It takes
   the native encoder's arguments and returns the same `(words int32 [R, W],
   q uint8 [R, 256])`. Rings run in parallel on the intra-op thread pool; each
-  thread owns one `O(keep x 64)` workspace, so memory does not grow with the
-  number of rings. A beam step evaluates 16 (AVX-512) or 8 (AVX2) branches
+  thread owns one `O(keep x 64)` workspace plus one reusable step context, so
+  memory does not grow with the number of rings or the ring length. A beam
+  step evaluates 16 (AVX-512) or 8 (AVX2) branches
   per vector, with a scalar path elsewhere; `torch.ops.gptqmodel_fitq_cpu.isa()`
   reports the best available path. Set
-  `FITQConfig(kernel=KernelConfig(fitq_cpu_isa=...))` to cap encoding at scalar
+  `FITQConfig(runtime=RuntimeConfig(fitq_cpu_isa=...))` to cap encoding at scalar
   (0), AVX2 (1), or AVX-512 (2). The default (`None`) uses the best available
   path. Direct `encode_tiles` calls accept the cap as `isa=`. Once `keep`
   candidates exist, a branch that cannot beat the current `keep`-th
@@ -103,7 +104,9 @@ flowchart TD
   (128 C4 samples; 7 minutes with an RTX 4090), and the two checkpoints are
   equally close to BF16 (KL 0.134 vs 0.135, top-1 agreement 80.9% vs
   80.8%). If the extension cannot be built, `encode_tiles` falls back to
-  `encode_rings_reference`, which is 500-2,000x slower on CPU.
+  `encode_rings_reference`, which is 500-2,000x slower on CPU. The reference
+  encoder chunks rings under a 128 MiB scratch budget; see
+  [CPTC and FITQ CPU and Python residual scratch](kernel-scratch-lifecycle.md#cptc-and-fitq-cpu-and-python-residual-scratch).
 * **Row-scale refit.** With the codes fixed, a row's Hessian error depends
   only on its own scale, so `s* = (w H c^T) / (c H c^T)` is exact per row.
   `refit_scales=True` keeps the refit only when it lowers the error. It is
@@ -303,6 +306,27 @@ epilogue that removes the centre through `sum(x~)`, applies `unit * s_row`,
 the inverse output rotation and the bias. The integer GEMV/MMA paths keep
 `q - floor(c)` in the inner loop and remove the fractional centre in the
 epilogue, which is the integer form of `FORMAT.md` §9.3.
+
+The native workspace above 64 tokens is the decoded `N x K` weight operand for
+the vendor GEMM and one `[M, N]` FP32 partial. Both were audited: bounding them
+by output-column tiling or fewer split-K partials regressed decode and prefill
+latency on RTX 4090, so that path is unchanged. See
+[the native audit note](kernel-scratch-lifecycle.md#cptc-native-mma-split-k-partial).
+
+### Native kernel contract
+
+| Field | Contract |
+| --- | --- |
+| Operation | Rotate activations by signed block Hadamard, decode FITQ trellis weights in the rotated basis, multiply, apply `unit * s_row`, inverse-rotate outputs, add optional bias and cast to the activation dtype. |
+| Regimes | `M=1..8` GEMV. FP16/BF16 use tensor-core MMA at `M=9..64` and vendor GEMM with exact integer codes at `M>64`. FP32 uses vendor GEMM with FP32 weights at `M>8`. `N` and `K` are multiples of 16. |
+| Dispatch domain | `FITQCudaLinear` is selected by `AUTO` on CUDA/ROCm when the JIT extension builds; missing extension falls back to `FITQLinear`. Explicit `backend="fitq_torch"` or `"fitq_cpu"` selects the reference decoders. Dtypes are FP16, BF16 and FP32; bits are 2, 2.5, 3, 3.5, 4, 5 and 6. |
+| Layouts | Packed int32 tile streams, FP16 `s_row`, packed int32 signs and optional FP32 bias. No auto padding; input and output widths must be multiples of 16. Input may be non-contiguous and is staged when required; output follows the input leading shape. |
+| Numerics | FP32 GEMV or FP16/BF16 tensor-core operands with FP32 accumulation, followed by centre subtraction, scales, inverse rotation, bias and one final cast. Ordinary chunks keep the unscaled Hadamard arithmetic. Chunks at risk of butterfly overflow use an exact power-of-two pre-scale and matching post-scale. The raw epilogue applies the pre-scale in FP64 when its output would overflow FP32 before the butterfly. |
+| Determinism | Fixed reduction and split order, no atomics; repeated calls at the same shape are bitwise identical. |
+| Arch coverage | CUDA SM80+ and ROCm gfx1200/gfx1201. Validated on SM89 and gfx1201; other declared targets are compiled but not run here. |
+| Resources | Rotated activation copy plus a bounded partial buffer; the `M>64` prefill paths allocate a transient decoded-weight workspace and release it after the GEMM. Shared memory is `chunk * 4` bytes (up to 16 KiB) plus a small reduction array. |
+| Runtime contract | Eager `torch.ops` call on the current stream; the class declares graph capture and compilation unsupported. |
+| Selectability | `backend="fitq_torch"` forces the portable Torch decoder, `backend="fitq_cpu"` the native CPU decoder, and `backend="fitq_cuda"` the native GPU kernel; `AUTO` selects the native kernel when available. |
 
 ### GB10 (SM 12.1)
 
@@ -509,6 +533,30 @@ solver.
   unquantized.
 * The A8 activation route (`FORMAT.md` §9.2) is not implemented; inference is
   A16 (fp16/bf16/fp32 activations).
+
+### Finite extreme activations
+
+The unnormalized Walsh-Hadamard butterfly can grow by the block width before
+the final `1 / sqrt(block)` normalization. A finite activation row whose
+normalized projection is representable can therefore exceed the FP32 range
+inside the butterfly. The portable `hadamard_blocks` and
+`_hadamard_blocks_owned` helpers scale only rows whose peak can overflow; the
+native input rotation checks the result and retries overflowing chunks with an
+exact power-of-two pre-scale. The native output rotation checks each chunk's
+peak after the epilogue and uses the unscaled butterfly for safe chunks.
+Multi-warp chunks combine the range vote with the shared-memory staging
+barrier. At-risk raw chunks repeat the epilogue with the pre-scale applied
+in FP64 before converting to FP32. The backward pass applies the same
+transform to the incoming gradient and selects its scale from the gradient
+itself.
+
+| Case | Previous behavior | Current behavior |
+| --- | --- | --- |
+| Ordinary finite row or chunk | Unscaled butterfly | Same unscaled butterfly, bitwise unchanged |
+| Extreme finite row whose normalized projection fits | Intermediate sum overflows to `inf`/`nan` | Scale by the block's exact power-of-two inverse, then restore after normalization |
+| Native input rotation | FP32 butterfly without a range guard | Per-block finite check after the butterfly; overflowing chunks rerun with an exact power-of-two pre-scale |
+| Native output rotation | FP32 butterfly without a range guard | Check the chunk peak and pre-scale only when needed. Apply the raw pre-scale before converting to FP32. |
+| Torch backward | Differentiate through the forward arithmetic | Apply the range-safe Hadamard to the incoming gradient using its own peak |
 
 ### Activation range before the native output rotation
 

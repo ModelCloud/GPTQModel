@@ -10,6 +10,7 @@ import pytest
 import torch
 
 import gptqmodel.nn_modules.qlinear.nvfp4 as nvfp4_module
+from gptqmodel import OffloadConfig
 from gptqmodel.quantization.nvfp4 import (
     NVFP4_BLOCK,
     NVFP4QuantResult,
@@ -66,7 +67,7 @@ def test_nvfp4_task_hands_over_the_live_layer_dtype(dtype):
     from gptqmodel.quantization.nvfp4 import NVFP4Task
 
     layer = torch.nn.Linear(NVFP4_BLOCK * 2, 16, bias=False, dtype=dtype)
-    task = NVFP4Task(layer, NVFP4Config(scale_selector="max", offload_to_disk=False))
+    task = NVFP4Task(layer, NVFP4Config(scale_selector="max", offload=OffloadConfig(enabled=False)))
     source = task._layer_weight()
     assert source.dtype == dtype
     assert source.data_ptr() == layer.weight.data.data_ptr()
@@ -736,8 +737,8 @@ def test_post_init_rejects_a_wrong_packed_shape():
 
 def test_kernel_declares_the_nvfp4_contract():
     assert nvfp4_module.NVFP4Linear.QUANT_TYPE == "nvfp4"
-    assert nvfp4_module.NVFP4Linear.SUPPORTS_BITS == [4]
-    assert nvfp4_module.NVFP4Linear.SUPPORTS_IN_FEATURES_DIVISIBLE_BY == [NVFP4_BLOCK]
+    assert nvfp4_module.NVFP4Linear.CONSTRAINTS.bits == (4,)
+    assert nvfp4_module.NVFP4Linear.CONSTRAINTS.in_features_divisible_by == (NVFP4_BLOCK,)
     assert nvfp4_module.NVFP4Linear.CHECKPOINT_REQUIRED_BUFFERS == (
         "weight",
         "weight_scale",

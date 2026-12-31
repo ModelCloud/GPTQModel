@@ -22,12 +22,15 @@ import math
 import torch
 from torch.nn.modules.conv import _ConvNd
 
+from gptqmodel.kernel_capabilities import KERNEL_FEATURE, KERNEL_TRAIT, KernelConstraints
 from gptqmodel_torch.layout import is_transformers_conv1d
 
+from ...adapter.adapter import Lora
 from ...models._const import DEVICE, PLATFORM
 from ...quantization import FORMAT, METHOD, SINQ_SUPPORTED_GROUP_SIZES
 from ...quantization.sinq import codebook_tensor, normalize_sinq_codebook
 from ...utils.backend import BACKEND
+from ._adapter_output import finish_adapter
 from ._checkpoint_layout import TensorRule, _effective_group_size, gptq_tensor_rules
 from ._compile_support import COMPILE_LEVEL
 from ._decode_dtype import decode_dtype_for_scales, scale_magnitude_extremes
@@ -97,30 +100,10 @@ class SinqLinear(TorchLinear):
     MODEL_FRAME_WEIGHT_LAYOUT = "in_out"
     MODEL_FRAME_WEIGHT_DTYPE = torch.float32
 
-    SUPPORTS_BACKENDS = [BACKEND.GPTQ_TORCH]
-    SUPPORTS_METHODS = [METHOD.SINQ]
-    SUPPORTS_FORMATS = {FORMAT.SINQ: 20}
-    SUPPORTS_BITS = [2, 3, 4, 8]
-    SUPPORTS_GROUP_SIZE = list(SINQ_SUPPORTED_GROUP_SIZES)
-    SUPPORTS_DESC_ACT = [False]
-    SUPPORTS_SYM = [False]
-    SUPPORTS_SHARDS = True
-    SUPPORTS_TRAINING = False
-    SUPPORTS_AUTO_PADDING = False
-    SUPPORTS_PARTIAL_GROUPS = True
     # 2/4/8-bit layouts accept any width; 3-bit additionally requires
     # 32-aligned axes (`GPTQQuantLinear.packed_dimension_error`).
-    SUPPORTS_IN_FEATURES_DIVISIBLE_BY = [1]
-    SUPPORTS_OUT_FEATURES_DIVISIBLE_BY = [1]
 
-    SUPPORTS_DEVICES = [DEVICE.CPU, DEVICE.CUDA, DEVICE.ROCM]
-    SUPPORTS_CPU_OFFLOAD = True
-    SUPPORTS_PLATFORM = [PLATFORM.ALL]
-    SUPPORTS_PACK_DTYPES = [torch.int32]
-    SUPPORTS_ADAPTERS = []
-    SUPPORTS_DTYPES = [torch.float16, torch.bfloat16]
 
-    REQUIRES_FORMAT_V2 = True
     QUANT_TYPE = "sinq"
 
     # At most 2^20 FP32 values (~4 MiB) of decoded weight per forward tile.
@@ -134,12 +117,38 @@ class SinqLinear(TorchLinear):
     CHECKPOINT_REQUIRED_BUFFERS = ("qweight", "scales", "qzeros", "sinq_scale")
     CHECKPOINT_EXACT_DTYPE_BUFFERS = ("scales", "bias", "sinq_scale", "sinq_zero")
 
-    SUPPORTS_COMPILE_LEVEL = COMPILE_LEVEL.EAGER
-    SUPPORTS_GRAPH_CAPTURE = False
-    SUPPORTS_COMPILE_EAGER_REASON = (
-        "The first SINQ version keeps the portable Torch decode and does not "
-        "opt into static-cache auto-compile; no compiled-generation win has "
-        "been established for this path."
+    TRAITS = frozenset({
+        KERNEL_TRAIT.REQUIRES_FORMAT_V2,
+        KERNEL_TRAIT.GROUPED,
+        KERNEL_TRAIT.PACKED_GROUPED,
+    })
+    SUPPORTS = frozenset({
+        KERNEL_FEATURE.SHARDS,
+        KERNEL_FEATURE.SHARDED_LOAD,
+        KERNEL_FEATURE.CPU_OFFLOAD,
+        KERNEL_FEATURE.BACKEND_SELECTION,
+        KERNEL_FEATURE.RAW_PACKING,
+        KERNEL_FEATURE.PARTIAL_GROUPS,
+    })
+    CONSTRAINTS = KernelConstraints(
+        backends=(BACKEND.GPTQ_TORCH,),
+        methods=(METHOD.SINQ,),
+        formats={FORMAT.SINQ: 20},
+        bits=(2, 3, 4, 8),
+        group_sizes=tuple(SINQ_SUPPORTED_GROUP_SIZES),
+        desc_act=(False,),
+        sym=(False,),
+        in_features_divisible_by=(1,),
+        out_features_divisible_by=(1,),
+        devices=(DEVICE.CPU, DEVICE.CUDA, DEVICE.ROCM),
+        platforms=(PLATFORM.ALL,),
+        pack_dtypes=(torch.int32,),
+        adapters=(),
+        dtypes=(torch.float16, torch.bfloat16),
+        compile_level=COMPILE_LEVEL.EAGER,
+        compile_eager_reason="The first SINQ version keeps the portable Torch decode and does not "
+            "opt into static-cache auto-compile; no compiled-generation win has "
+            "been established for this path.",
     )
 
     @classmethod
@@ -785,7 +794,12 @@ class SinqLinear(TorchLinear):
         compute_dtype = torch.float64 if x.dtype == torch.float64 else torch.float32
         tile = self._decode_tile_cols()
         x_flat = x.reshape(-1, x.shape[-1])
+        adapter = self.adapter
         bias = self.bias
+        epilogue_dtype = compute_dtype
+        if adapter is not None and bias is not None and bias.dtype in (torch.float32, torch.float64):
+            # Preserve the wider accumulation for FP32 and FP64 bias.
+            epilogue_dtype = torch.float64
         # Decode metadata once per forward, not once per tile.
         g_idx = self.g_idx.to(device=self.qweight.device).long()
         zeros = None if self.codebook != "uniform" else self.unpack_zero_points()
@@ -800,23 +814,26 @@ class SinqLinear(TorchLinear):
         # Autocast would narrow the FP32 operands again, which is the round
         # this path exists to defer.
         with torch.autocast(device_type=x.device.type, enabled=False):
+            wide_bias = None if bias is None else bias.to(device=x.device, dtype=epilogue_dtype)
+            # Even a half-precision bias can disappear against a large base.
+            # LoRA is additive, so let it cancel the base before adding bias.
+            defer_bias = isinstance(adapter, Lora) and wide_bias is not None
             if not track_grad:
-                # Write each rounded tile straight into the visible output:
-                # the per-column bias and dtype cast are elementwise, so this
-                # avoids a full compute-dtype output and a second copy. The
-                # activation is cast in bounded row chunks, so the wide
-                # reduction does not materialize a full FP32 activation plane.
+                # Write each rounded tile straight into the visible output
+                # when no adapter follows: the per-column bias and dtype cast
+                # are elementwise, so this avoids a full compute-dtype output
+                # and a second copy. With an adapter, keep the base in the
+                # epilogue dtype so bias and LoRA cancellation happen before
+                # the single final rounding. The activation is cast in bounded
+                # row chunks, so the wide reduction does not materialize a
+                # full FP32 activation plane.
                 rows = x_flat.shape[0]
                 row_chunk = self._decode_row_chunk_rows(rows, compute_dtype)
+                output_dtype = epilogue_dtype if adapter is not None else x.dtype
                 output = torch.empty(
                     (rows, self.out_features),
-                    dtype=x.dtype,
+                    dtype=output_dtype,
                     device=x_flat.device,
-                )
-                wide_bias = (
-                    None
-                    if bias is None
-                    else bias.to(device=x_flat.device, dtype=compute_dtype)
                 )
                 for start in range(0, self.out_features, tile):
                     stop = min(start + tile, self.out_features)
@@ -830,7 +847,9 @@ class SinqLinear(TorchLinear):
                         chunk = x_flat[row_start:row_stop].to(compute_dtype)
                         piece = torch.mm(chunk, weight)
                         del chunk
-                        if wide_bias is not None:
+                        if wide_bias is not None and not defer_bias:
+                            if piece.dtype != epilogue_dtype:
+                                piece = piece.to(epilogue_dtype)
                             piece.add_(wide_bias[start:stop])
                         output[row_start:row_stop, start:stop].copy_(piece)
                         del piece
@@ -852,12 +871,15 @@ class SinqLinear(TorchLinear):
                 # preallocated buffer: an in-place copy from a differentiable
                 # product would not track a gradient with respect to the input.
                 output = pieces[0] if len(pieces) == 1 else torch.cat(pieces, dim=-1)
-                output = output.reshape(out_shape)
-                if bias is not None:
-                    output = output + bias.to(device=output.device, dtype=compute_dtype)
+                output = output.reshape(out_shape).to(epilogue_dtype)
+                if wide_bias is not None and not defer_bias:
+                    output = output + wide_bias
+            if adapter is not None:
+                output = finish_adapter(x, output, adapter)
+                if defer_bias:
+                    output = output + wide_bias
+            if output.dtype != x.dtype:
                 output = output.to(x.dtype)
-            if self.adapter:
-                output = self.adapter.apply(x=x, out=output)
             return output
 
     def _should_use_streaming(self, x: torch.Tensor) -> bool:

@@ -108,19 +108,11 @@ def _fp8(device, dtype):
     return module
 
 
-def _triton_v2(device, dtype):
-    pytest.importorskip("triton")
-    from gptqmodel.nn_modules.qlinear.tritonv2 import TritonV2Linear
-
-    return _gptq(TritonV2Linear, device, dtype)
-
-
-# Every kernel that declares ``SUPPORTS_TRAINING`` and can be built from a
+# Every kernel that declares ``KERNEL_FEATURE.TRAINING`` and can be built from a
 # packed checkpoint without a model. ``devices`` lists the hosts the kernel
 # validates on in this environment.
 KERNELS = {
     "torch": (_gptq, TorchLinear, ("cpu", "cuda")),
-    "triton_v2": (_triton_v2, None, ("cuda",)),
     "torch_fused": (_gptq, TorchFusedLinear, ("cpu", "cuda")),
     "torch_aten": (_gptq, TorchAtenLinear, ("cpu", "cuda")),
     "awq_torch": (_awq, None, ("cuda",)),
@@ -136,8 +128,6 @@ def _cases():
             skip = None
             if device == "cuda" and not CUDA:
                 skip = "CUDA required"
-            if name == "triton_v2" and not CUDA:
-                skip = "TritonV2Linear needs CUDA"
             dtype = torch.float16 if device == "cuda" else torch.float32
             cases.append(
                 pytest.param(
@@ -168,21 +158,6 @@ def test_trainable_kernel_allows_inplace_accumulation(name, builder, cls, device
     assert torch.isfinite(x.grad).all()
 
 
-@pytest.mark.skipif(not CUDA, reason="TritonV2Linear needs CUDA")
-@pytest.mark.parametrize("shape", [(4, IN_FEATURES), (2, 3, IN_FEATURES)])
-def test_triton_v2_eval_kernel_allows_inplace_accumulation(shape):
-    """Eval forwards run the custom ``QuantLinearFunction`` autograd path."""
-    module = _triton_v2("cuda", torch.float16)
-    module.eval()
-    x = torch.randn(*shape, device="cuda", dtype=torch.float16, requires_grad=True)
-
-    out = module(x)
-    out += 1.0
-    out.sum().backward()
-
-    assert x.grad is not None
-
-
 @pytest.mark.parametrize("dtype", [torch.float32, torch.float16])
 @pytest.mark.parametrize(
     "helper,weight_shape",
@@ -202,26 +177,6 @@ def test_fp32_reduction_epilogue_owns_its_storage(helper, weight_shape, dtype):
 
     assert not out._is_view(), "epilogue returned a view of an internal tensor"
     out += 1.0
-
-
-@pytest.mark.skipif(not CUDA, reason="the wide-bias epilogue needs CUDA FP16")
-@pytest.mark.parametrize("shape", [(4, IN_FEATURES), (2, 3, IN_FEATURES)])
-def test_triton_v2_wide_bias_kernel_allows_inplace_accumulation(shape):
-    """A checkpoint FP32 bias takes ``linear_wide_bias`` inside the Function."""
-    module = _triton_v2("cuda", torch.float16).eval()
-    # A checkpoint may store the bias wider than the activations; the epilogue
-    # then keeps it out of the low-precision reduction (autocast narrows the
-    # GEMM operands, so the wide-bias epilogue is the one that runs).
-    module.bias.data = module.bias.data.float()
-    x = torch.randn(*shape, device="cuda", dtype=torch.float16, requires_grad=True)
-
-    with torch.autocast("cuda", dtype=torch.float16):
-        out = module(x)
-
-    assert out.shape == shape[:-1] + (OUT_FEATURES,)
-    out += 1.0
-    out.sum().backward()
-    assert x.grad is not None
 
 
 @pytest.mark.skipif(not CUDA, reason="the wide CUDA GEMM Function needs CUDA")
@@ -276,7 +231,7 @@ def _peft_adalora_gptq_wrapper():
 
 
 @pytest.mark.skipif(not CUDA, reason="CUDA required")
-@pytest.mark.parametrize("name", ["torch", "triton_v2"])
+@pytest.mark.parametrize("name", ["torch"])
 def test_peft_adalora_wrapper_trains_a_gptq_kernel(name):
     """The reported failure: PEFT's wrapper does ``result += output``."""
     with _peft_adalora_gptq_wrapper() as (AdaLoraConfig, SVDQuantLinear):
@@ -338,10 +293,9 @@ def test_awq_gemm_triton_function_allows_inplace_accumulation(monkeypatch, shape
     import types
 
     import gptqmodel.nn_modules.qlinear.gemm_awq_triton as gemm_triton
-    from gptqmodel.quantization.awq.modules.triton import gemm as triton_gemm
 
     weight = torch.randn(128, 128, device="cuda", dtype=torch.float16) / 8
-    monkeypatch.setattr(triton_gemm, "awq_dequantize_triton", lambda *args, **kwargs: weight)
+    monkeypatch.setattr("gptqmodel.quantization.awq.modules.dequant.awq_dequantize", lambda *args, **kwargs: weight)
     # The dequantise-then-GEMM path needs no compiled plan; the fused path is
     # covered by the kernel suites.
     monkeypatch.setattr(

@@ -15,6 +15,8 @@ from typing import Optional, Tuple
 
 import torch
 
+from gptqmodel.kernel_capabilities import KERNEL_FEATURE, KERNEL_TRAIT, KernelConstraints
+
 from ...models._const import DEVICE, PLATFORM
 from ...quantization.config import FORMAT, METHOD
 from ...quantization.mdbf_triton_kernel import (
@@ -33,23 +35,28 @@ from .mdbf import MDBFLinear
 class MDBFTritonLinear(MDBFLinear):
     """MDBF projection with Triton factor decode and FP32 accumulation."""
 
-    SUPPORTS_BACKENDS = [BACKEND.MDBF_TRITON]
-    SUPPORTS_METHODS = [METHOD.MDBF]
-    SUPPORTS_FORMATS = {FORMAT.MDBF: 110}
-    SUPPORTS_BITS = [1]
-    SUPPORTS_SHARDS = True
-    SUPPORTS_TRAINING = False
-    SUPPORTS_COMPILE_LEVEL = COMPILE_LEVEL.EAGER
-    SUPPORTS_COMPILE_EAGER_REASON = "MDBF Triton factor decode is launched eagerly."
-    SUPPORTS_GRAPH_CAPTURE = False
-    SUPPORTS_AUTO_PADDING = False
-    SUPPORTS_IN_FEATURES_DIVISIBLE_BY = [1]
-    SUPPORTS_OUT_FEATURES_DIVISIBLE_BY = [1]
-    SUPPORTS_DEVICES = [DEVICE.CUDA, DEVICE.ROCM]
-    SUPPORTS_PLATFORM = [PLATFORM.ALL]
-    SUPPORTS_PACK_DTYPES = [torch.int32]
-    SUPPORTS_ADAPTERS = []
-    SUPPORTS_DTYPES = [torch.float16, torch.bfloat16, torch.float32]
+    TRAITS = frozenset({KERNEL_TRAIT.WEIGHT_ONLY})
+    SUPPORTS = frozenset({
+        KERNEL_FEATURE.SHARDS,
+        KERNEL_FEATURE.SHARDED_LOAD,
+        KERNEL_FEATURE.BACKEND_SELECTION,
+        KERNEL_FEATURE.RAW_PACKING,
+    })
+    CONSTRAINTS = KernelConstraints(
+        backends=(BACKEND.MDBF_TRITON,),
+        methods=(METHOD.MDBF,),
+        formats={FORMAT.MDBF: 110},
+        bits=(1,),
+        compile_level=COMPILE_LEVEL.EAGER,
+        compile_eager_reason="MDBF Triton factor decode is launched eagerly.",
+        in_features_divisible_by=(1,),
+        out_features_divisible_by=(1,),
+        devices=(DEVICE.CUDA, DEVICE.ROCM),
+        platforms=(PLATFORM.ALL,),
+        pack_dtypes=(torch.int32,),
+        adapters=(),
+        dtypes=(torch.float16, torch.bfloat16, torch.float32),
+    )
 
     QUANT_TYPE = "mdbf_triton"
 

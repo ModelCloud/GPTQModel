@@ -110,7 +110,7 @@ def _auto_kernel_classes():
     mapping = get_auto_backend_kernel_mapping()[METHOD.GPTQ][FORMAT.GPTQ]
     classes = []
     for cls in mapping.values():
-        devices = getattr(cls, "SUPPORTS_DEVICES", [])
+        devices = getattr(getattr(cls, "CONSTRAINTS", None), "devices", [])
         if DEVICE.CPU not in devices and DEVICE.ALL not in devices:
             continue
         if cls not in classes and cls.cached_validate_once()[0]:

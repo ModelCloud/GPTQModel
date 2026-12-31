@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Quantize the BART decoder in native Florence-2 checkpoints."""
 
+from gptqmodel import capabilities as caps
+
 from ...utils.model import MODALITY
 from ..base import BaseQModel
 from ..local import LocalModelLoader
@@ -9,6 +11,9 @@ from ..ports.florence2.checkpoint import checkpoint_key
 
 
 class Florence2QModel(BaseQModel):
+    TRAITS = frozenset({caps.TRAIT.VISION})
+    SUPPORTS = caps.SDPA
+
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.florence2.Florence2Config",
         model_class="gptqmodel.models.ports.florence2.Florence2ForConditionalGeneration",

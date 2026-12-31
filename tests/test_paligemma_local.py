@@ -6,7 +6,16 @@ import pytest
 import torch
 from PIL import Image
 
-from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, GPTQConfig, GPTQModel
+from gptqmodel import (
+    BACKEND,
+    AWQConfig,
+    CalibrationConfig,
+    DtypeConfig,
+    GPTQConfig,
+    GPTQModel,
+    OffloadConfig,
+    PlacementConfig,
+)
 from gptqmodel.models.ports.paligemma.modeling import PaliGemmaConfig, PaliGemmaForConditionalGeneration
 from gptqmodel.models.ports.paligemma.processing import PaliGemmaProcessor
 from tests.tiny_tokenizer import write_tiny_tokenizer
@@ -61,12 +70,12 @@ def test_image_prefix_and_cached_generation(tmp_path, model):
 def test_quantization_reload(tmp_path, model, method):
     data = prepared(tmp_path, model, suffix="an image")
     model.save(tmp_path)
-    cfg = method(bits=4, group_size=16, device="cpu", offload_to_disk=False)
-    wrapped = GPTQModel.load(str(tmp_path), quant=cfg, backend=BACKEND.TORCH, dtype=torch.bfloat16)
+    cfg = method(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=False))
+    wrapped = GPTQModel.load(str(tmp_path), quant=cfg, backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.bfloat16))
     wrapped.quantize(CalibrationConfig(dataset=[data], batch_size=1, min_length=1), backend=BACKEND.TORCH)
     dest = tmp_path / "packed"
     wrapped.save(str(dest))
-    restored = GPTQModel.load(str(dest), backend=BACKEND.TORCH, device="cpu", dtype=torch.bfloat16)
+    restored = GPTQModel.load(str(dest), backend=BACKEND.TORCH, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.bfloat16))
     m = restored.model
     assert torch.isfinite(m(**data).logits).all()
     for block in m.model.language_model.layers:

@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""TritonV2 dense fallback bounds weight and FP32-product scratch.
+"""GPTQ dense fallback bounds weight and FP32-product scratch.
 
 The dense fallback used to materialize the full ``K x N`` decoded weight and
 the full ``M x N`` FP32 product on every call.  Above the tiling thresholds it
@@ -15,7 +15,7 @@ from __future__ import annotations
 import pytest
 import torch
 
-from gptqmodel.nn_modules.qlinear.tritonv2 import TritonV2Linear
+from gptqmodel.nn_modules.qlinear.torch import TorchLinear
 from gptqmodel.nn_modules.triton_utils import dequant as dequant_module
 from gptqmodel.nn_modules.triton_utils.dequant import dequant
 from gptqmodel.quantization import FORMAT
@@ -38,6 +38,13 @@ _PACK_CASES = (
 )
 
 
+def _dense(module, x):
+    return dequant_module.QuantLinearFunction.apply(
+        x, module.qweight, module.scales, module.qzeros, module.g_idx,
+        module.bits, module.pack_dtype_bits, module.maxq, module.bias,
+    )
+
+
 def _module(
     in_features,
     out_features,
@@ -53,7 +60,7 @@ def _module(
     seed=0,
 ):
     torch.manual_seed(seed)
-    module = TritonV2Linear(
+    module = TorchLinear(
         bits=bits,
         group_size=group_size,
         sym=sym,
@@ -92,9 +99,6 @@ def _module(
                     module.bias.to(dtype=bias_dtype), requires_grad=False
                 )
     module.post_init()
-    # Keep these tests on the dense fallback instead of the fused small-M path.
-    module._rocm_gemv_enabled = False
-    module._rocm_gemm_enabled = False
     return module
 
 
@@ -131,7 +135,7 @@ def _spy_tiled(monkeypatch):
 
 
 def _oracle_weight(module):
-    """Independent integer decode on the CPU; never calls the Triton kernel."""
+    """Independent integer decode on the CPU; never calls the GPTQ kernel."""
     bits = module.bits
     maxq = (1 << bits) - 1
     word_bits = module.qweight.element_size() * 8
@@ -153,7 +157,7 @@ def _oracle_weight(module):
 
 
 def _oracle_output(x, module):
-    # The Triton decoder stores its decoded weight in the activation dtype,
+    # The GPTQ decoder stores its decoded weight in the activation dtype,
     # so the independent oracle rounds the decoded weight once before the
     # FP64 reduction, matching test_tritonv2_dispatch.
     weight = _oracle_weight(module).to(device=x.device, dtype=x.dtype).double()
@@ -205,7 +209,7 @@ def _peak_delta(fn):
     return torch.cuda.max_memory_allocated() - baseline
 
 
-def test_tritonv2_dense_tile_policy():
+def test_gptq_dense_tile_policy():
     _dense_tile_columns = getattr(dequant_module, "_dense_tile_columns")
     assert _dense_tile_columns(4096, 4096, 1, torch.float16) is None
     assert _dense_tile_columns(2048, 8192, 1, torch.float16) is None
@@ -234,7 +238,7 @@ def test_tritonv2_dense_tile_policy():
 @pytest.mark.parametrize("bits,pack_dtype", _PACK_CASES)
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
 @pytest.mark.parametrize("desc_act", [False, True])
-def test_tritonv2_dequant_column_tiles_bitwise_match_full(
+def test_gptq_dequant_column_tiles_bitwise_match_full(
     bits, pack_dtype, dtype, desc_act,
 ):
     module = _module(
@@ -258,7 +262,7 @@ def test_tritonv2_dequant_column_tiles_bitwise_match_full(
 
 @requires_cuda
 @pytest.mark.cuda
-def test_tritonv2_dequant_column_tiles_reject_unaligned_ranges():
+def test_gptq_dequant_column_tiles_reject_unaligned_ranges():
     module = _module(256, 512, seed=3)
     arguments = (
         torch.float16, module.qweight, module.scales, module.qzeros,
@@ -274,7 +278,7 @@ def test_tritonv2_dequant_column_tiles_reject_unaligned_ranges():
 @pytest.mark.parametrize("bits,pack_dtype", _PACK_CASES)
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
 @pytest.mark.parametrize("bias_dtype", [None, torch.float16, torch.float32])
-def test_tritonv2_tiled_dense_matches_fp64_oracle(
+def test_gptq_tiled_dense_matches_fp64_oracle(
     monkeypatch, bits, pack_dtype, dtype, bias_dtype,
 ):
     _force_tiling(monkeypatch, columns=128)
@@ -287,7 +291,7 @@ def test_tritonv2_tiled_dense_matches_fp64_oracle(
     )
     x = torch.randn(2, 32, 256, device="cuda", dtype=dtype)
     with torch.inference_mode():
-        actual = module(x)
+        actual = _dense(module, x)
     assert calls, "the dense fallback did not enter the tiled path"
     assert actual.shape == (2, 32, 512)
     assert actual.dtype == dtype
@@ -298,15 +302,15 @@ def test_tritonv2_tiled_dense_matches_fp64_oracle(
 @requires_cuda
 @pytest.mark.cuda
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
-def test_tritonv2_tiled_dense_matches_untiled_under_oracle_gate(
+def test_gptq_tiled_dense_matches_untiled_under_oracle_gate(
     monkeypatch, dtype,
 ):
     module = _module(256, 512, dtype=dtype, bias=True, seed=15)
     x = torch.randn(2, 32, 256, device="cuda", dtype=dtype)
     with torch.inference_mode():
-        untiled = module(x)
+        untiled = _dense(module, x)
         _force_tiling(monkeypatch, columns=128)
-        tiled = module(x)
+        tiled = _dense(module, x)
     assert tiled.shape == untiled.shape
     assert tiled.dtype == untiled.dtype
     eps = torch.finfo(dtype).eps
@@ -318,14 +322,14 @@ def test_tritonv2_tiled_dense_matches_untiled_under_oracle_gate(
 @requires_cuda
 @pytest.mark.cuda
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
-def test_tritonv2_tiled_dense_output_contract_and_no_cache(monkeypatch, dtype):
+def test_gptq_tiled_dense_output_contract_and_no_cache(monkeypatch, dtype):
     _force_tiling(monkeypatch, columns=128)
     calls = _spy_tiled(monkeypatch)
     module = _module(256, 512, dtype=dtype, bias=True, seed=11)
     x = torch.randn(3, 5, 256, device="cuda", dtype=dtype)
     with torch.inference_mode():
-        first = module(x)
-        second = module(x)
+        first = _dense(module, x)
+        second = _dense(module, x)
     assert len(calls) == 2
     assert first.shape == (3, 5, 512)
     assert first.dtype == dtype
@@ -335,14 +339,14 @@ def test_tritonv2_tiled_dense_output_contract_and_no_cache(monkeypatch, dtype):
 
 @requires_cuda
 @pytest.mark.cuda
-def test_tritonv2_tiled_dense_autograd_matches_oracle(monkeypatch):
+def test_gptq_tiled_dense_autograd_matches_oracle(monkeypatch):
     _force_tiling(monkeypatch, columns=128)
     calls = _spy_tiled(monkeypatch)
     module = _module(256, 256, bias=True, seed=12)
     module.bias.requires_grad_(True)
     x = torch.randn(2, 3, 256, device="cuda", dtype=torch.float16) * 0.125
     x.requires_grad_(True)
-    actual = module(x)
+    actual = _dense(module, x)
     assert calls, "the dense fallback did not enter the tiled path"
     weight = _oracle_weight(module).to(device="cuda", dtype=torch.float64)
     expected = x.detach().double().reshape(-1, 256) @ weight + module.bias.detach().double()
@@ -369,20 +373,20 @@ def test_tritonv2_tiled_dense_autograd_matches_oracle(monkeypatch):
 
 @requires_cuda
 @pytest.mark.cuda
-def test_tritonv2_tiled_dense_cuda_graph_capture(monkeypatch):
+def test_gptq_tiled_dense_cuda_graph_capture(monkeypatch):
     _force_tiling(monkeypatch, columns=128)
     module = _module(256, 512, bias=False, seed=13)
     x = torch.randn(64, 256, device="cuda", dtype=torch.float16)
     with torch.inference_mode():
-        module(x)
+        _dense(module, x)
         torch.cuda.synchronize()
         graph = torch.cuda.CUDAGraph()
         with torch.cuda.graph(graph):
-            captured = module(x)
+            captured = _dense(module, x)
         x.copy_(torch.randn_like(x))
         graph.replay()
         torch.cuda.synchronize()
-        eager = module(x)
+        eager = _dense(module, x)
     assert torch.equal(captured, eager)
 
 
@@ -399,13 +403,13 @@ def test_tritonv2_tiled_dense_cuda_graph_capture(monkeypatch):
         (8192, 28672, 2048, 200),
     ],
 )
-def test_tritonv2_dense_peak_is_bounded(
+def test_gptq_dense_peak_is_bounded(
     in_features, out_features, rows, limit_mib,
 ):
     module = _module(in_features, out_features, seed=14)
     x = torch.randn(rows, in_features, device="cuda", dtype=torch.float16)
     with torch.inference_mode():
-        peak = _peak_delta(lambda: module(x))
+        peak = _peak_delta(lambda: _dense(module, x))
     assert peak <= limit_mib * MIB, (
         f"{in_features}x{out_features} rows={rows} peaked "
         f"{peak / MIB:.1f} MiB, above the {limit_mib} MiB bound"

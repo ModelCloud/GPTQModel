@@ -14,7 +14,14 @@ _LAYER_FIELDS = {
 
 
 def checkpoint_key(name):
+    if name.startswith(("embeddings.", "encoder.", "pooler.", "layers.")):
+        name = "beit." + name
     name = name.replace(".attention_scale.", ".attn_scale.")
+    if name == "beit.shared_position_bias.relative_position_bias_table":
+        return "beit.position_bias.relative_position_bias"
+    if name.startswith("beit.encoder.relative_position_bias."):
+        field = name.removeprefix("beit.encoder.relative_position_bias.")
+        return "beit.position_bias." + field.removesuffix("_table")
     if name.startswith("beit.layers."):
         name = "beit.encoder.layer." + name.removeprefix("beit.layers.")
     if name.startswith("beit.encoder.layer."):

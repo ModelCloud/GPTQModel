@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 import torch
 
-from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, PlacementConfig
 from gptqmodel.models import base as model_base
 from gptqmodel.quantization import ost
 from gptqmodel.quantization.config import METHOD, OstQuantConfig
@@ -86,7 +86,7 @@ def test_ostquant_quantize_save_and_metadata(tmp_path: Path, monkeypatch, model_
         group_size=16,
         desc_act=False,
         lm_head=quantize_head,
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
         ost_steps=1,
         ost_kl_top=8,
         ost_seed=5,
@@ -160,7 +160,7 @@ def test_ostquant_quantize_save_and_metadata(tmp_path: Path, monkeypatch, model_
 
     # The exported checkpoint publishes the GPTQ packing contract but keeps the
     # OSTQuant method and schedule for provenance, and it must load and run.
-    reloaded = GPTQModel.load(str(quantized_dir), device="cpu", backend=BACKEND.TORCH)
+    reloaded = GPTQModel.load(str(quantized_dir), placement=PlacementConfig(device="cpu"), backend=BACKEND.TORCH)
     if model_type == "qwen2":
         assert reloaded.model.config.tie_word_embeddings is False
     if quantize_head:
@@ -217,7 +217,7 @@ def test_ostquant_bf16_documented_path_quantizes_and_saves(tmp_path: Path):
         bits=4,
         group_size=16,
         desc_act=False,
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
         ost_steps=1,
         ost_kl_top=8,
         ost_seed=5,
@@ -226,7 +226,7 @@ def test_ostquant_bf16_documented_path_quantizes_and_saves(tmp_path: Path):
         str(model_dir),
         quant=quantize_config,
         backend=BACKEND.TORCH,
-        dtype=torch.bfloat16,
+        dtypes=DtypeConfig(compute=torch.bfloat16),
     )
     model.quantize(
         CalibrationConfig(dataset=calibration, batch_size=3, min_length=1),
@@ -237,7 +237,7 @@ def test_ostquant_bf16_documented_path_quantizes_and_saves(tmp_path: Path):
     assert stats["neutrality_relative_error"] < 8.0 * quantize_config.ost_neutrality_tol
 
     model.save(quantized_dir)
-    reloaded = GPTQModel.load(str(quantized_dir), device="cpu", backend=BACKEND.TORCH)
+    reloaded = GPTQModel.load(str(quantized_dir), placement=PlacementConfig(device="cpu"), backend=BACKEND.TORCH)
     assert reloaded.quantize_config.method == METHOD.OSTQUANT
     encoded = tokenizer("tiny ost calibration sample", return_tensors="pt")
     with torch.inference_mode():
@@ -267,7 +267,7 @@ def test_ostquant_mse_grid_quantizes_saves_and_reloads(tmp_path: Path):
         bits=4,
         group_size=16,
         desc_act=False,
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
         ost_steps=1,
         ost_kl_top=8,
         ost_seed=5,
@@ -286,7 +286,7 @@ def test_ostquant_mse_grid_quantizes_saves_and_reloads(tmp_path: Path):
         saved = json.load(handle)
     assert saved["quantization_config"]["meta"]["mse"] == {"norm": 2.4, "grid_budget": 4096}
 
-    reloaded = GPTQModel.load(str(quantized_dir), device="cpu", backend=BACKEND.TORCH)
+    reloaded = GPTQModel.load(str(quantized_dir), placement=PlacementConfig(device="cpu"), backend=BACKEND.TORCH)
     assert reloaded.quantize_config.method == METHOD.OSTQUANT
     assert reloaded.quantize_config.mse == quantize_config.mse
     encoded = tokenizer("tiny ost calibration sample", return_tensors="pt")
@@ -324,7 +324,7 @@ def test_ostquant_staged_fused_checkpoint_quantizes_saves_and_reloads(
         bits=4,
         group_size=16,
         desc_act=False,
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
         ost_steps=1,
         ost_kl_top=8,
         ost_seed=5,
@@ -366,7 +366,7 @@ def test_ostquant_staged_fused_checkpoint_quantizes_saves_and_reloads(
 
     model.save(quantized_dir)
     reloaded = GPTQModel.load(
-        str(quantized_dir), device="cpu", backend=BACKEND.TORCH
+        str(quantized_dir), placement=PlacementConfig(device="cpu"), backend=BACKEND.TORCH
     )
     assert reloaded.quantize_config.method == METHOD.OSTQUANT
     encoded = tokenizer("tiny ost calibration sample", return_tensors="pt")
@@ -395,7 +395,7 @@ def test_ostquant_staged_fused_checkpoint_preserves_quantized_tensors(tmp_path: 
             bits=4,
             group_size=16,
             desc_act=False,
-            device="cpu",
+            placement=PlacementConfig(device="cpu"),
             ost_steps=0,
             ost_womi=True,
             ost_seed=5,
@@ -432,7 +432,7 @@ def test_ostquant_staging_failure_keeps_the_fused_model(tmp_path: Path, monkeypa
         bits=4,
         group_size=16,
         desc_act=False,
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
         ost_steps=0,
         ost_womi=False,
         ost_stage_fused_checkpoint=True,
@@ -510,7 +510,7 @@ def test_ostquant_staged_fused_checkpoint_on_accelerator(tmp_path: Path):
         bits=4,
         group_size=16,
         desc_act=False,
-        device="cuda:0",
+        placement=PlacementConfig(device="cuda:0"),
         ost_steps=0,
         ost_womi=True,
         ost_seed=5,
@@ -530,7 +530,7 @@ def test_ostquant_staged_fused_checkpoint_on_accelerator(tmp_path: Path):
 
     model.save(quantized_dir)
     reloaded = GPTQModel.load(
-        str(quantized_dir), device="cpu", backend=BACKEND.TORCH
+        str(quantized_dir), placement=PlacementConfig(device="cpu"), backend=BACKEND.TORCH
     )
     encoded = tokenizer("tiny ost calibration sample", return_tensors="pt")
     with torch.inference_mode():

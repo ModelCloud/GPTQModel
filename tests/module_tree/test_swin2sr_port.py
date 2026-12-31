@@ -8,7 +8,17 @@ from pathlib import Path
 import pytest
 import torch
 
-from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, DtypeConfig, EagerAttn, GPTQConfig, GPTQModel, HubConfig
+from gptqmodel import (
+    BACKEND,
+    AWQConfig,
+    CalibrationConfig,
+    DtypeConfig,
+    EagerAttn,
+    GPTQConfig,
+    GPTQModel,
+    HubConfig,
+    PlacementConfig,
+)
 from gptqmodel.models.definitions.swin2sr import Swin2SRQModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.swin2sr.checkpoint import checkpoint_key
@@ -110,7 +120,7 @@ def test_swin2sr_packed_reload(tmp_path, method):
     model.save(src)
     Swin2SRImageProcessor(size_divisor=4).save(src)
     options = {"backend": BACKEND.TORCH, "attn": EagerAttn(), "dtypes": DtypeConfig(compute=torch.bfloat16)}
-    quant = method(bits=4, group_size=-1, device="cpu", fallback=None)
+    quant = method(bits=4, group_size=-1, placement=PlacementConfig(device="cpu"), fallback=None)
     wrapper = GPTQModel.load(tmp_path, hub=HubConfig(subfolder="assets", offline=True), quant=quant, **options)
     image = torch.arange(3 * 11 * 15).reshape(3, 11, 15).byte()
     rows = [dict(wrapper.processor(image.roll(i, 1))) for i in range(2)]
@@ -118,7 +128,7 @@ def test_swin2sr_packed_reload(tmp_path, method):
     wrapper.quantize(CalibrationConfig(dataset=rows, min_length=1, batch_size=1), backend=BACKEND.TORCH)
     saved = tmp_path / "packed"
     wrapper.save(saved)
-    loaded = GPTQModel.load(saved, hub=HubConfig(offline=True), device="cpu", **options)
+    loaded = GPTQModel.load(saved, hub=HubConfig(offline=True), placement=PlacementConfig(device="cpu"), **options)
     assert {k for k, v in loaded.model.named_modules() if isinstance(v, BaseQuantLinear)} == {
         f"stages.0.{name}" for name in _TARGETS
     }

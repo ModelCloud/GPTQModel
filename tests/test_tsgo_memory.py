@@ -12,6 +12,7 @@ import torch
 import torch.nn as nn
 from torch.utils._python_dispatch import TorchDispatchMode
 
+from gptqmodel import OffloadConfig
 from gptqmodel.looper.named_module import NamedModule
 from gptqmodel.quantization import tsgo as tsgo_mod
 from gptqmodel.quantization.config import TSGOConfig
@@ -22,6 +23,7 @@ from gptqmodel.quantization.tsgo import (
     fit_stage1_grid,
     refine_scales,
 )
+from tests.memory_measurement import measure_peak_memory
 
 
 DEVICES = ["cpu"] + (["cuda"] if torch.cuda.is_available() else [])
@@ -385,7 +387,7 @@ def test_task_peak_bounded_and_loss_oracle(device):
         bits=4,
         group_size=128,
         desc_act=False,
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
         beta_steps=5,
         sweeps=1,
         use_drift=False,
@@ -442,42 +444,52 @@ def test_cuda_peak_bounded():
     if not torch.cuda.is_available():
         pytest.skip("requires CUDA or ROCm")
     weight, hessian, drift, ranges, group_of_column = _inputs("cuda")
-    torch.cuda.synchronize()
-    torch.cuda.reset_peak_memory_stats()
-    base = torch.cuda.memory_allocated()
     grid = fit_stage1_grid(weight, hessian, ranges, bits=4, sym=False, literal=False, beta_steps=5)
-    torch.cuda.synchronize()
-    assert torch.cuda.max_memory_allocated() - base <= 14 * _MIB
-
-    torch.cuda.synchronize()
-    torch.cuda.reset_peak_memory_stats()
-    base = torch.cuda.memory_allocated()
-    codes = assign_codes_gptq(
-        weight,
-        hessian,
-        grid.scales,
-        grid.zeros,
-        group_of_column,
-        bits=4,
-        damp_percent=0.01,
-        blocksize=128,
-    )[0]
-    torch.cuda.synchronize()
-    assert torch.cuda.max_memory_allocated() - base <= 82 * _MIB
-
-    torch.cuda.synchronize()
-    torch.cuda.reset_peak_memory_stats()
-    base = torch.cuda.memory_allocated()
-    refine_scales(
-        weight,
-        hessian,
-        drift,
-        grid.scales,
-        grid.zeros,
-        codes,
-        ranges,
-        group_of_column,
-        sweeps=1,
+    stage1 = measure_peak_memory(
+        lambda: fit_stage1_grid(
+            weight, hessian, ranges, bits=4, sym=False, literal=False, beta_steps=5
+        ),
+        baseline_matmul_shapes=[((2048, 128), (128, 128), torch.float32)],
+        device="cuda",
     )
-    torch.cuda.synchronize()
-    assert torch.cuda.max_memory_allocated() - base <= 50 * _MIB
+    stage1.assert_within(4 * _MIB, label="TSGO stage1")
+
+    def assign():
+        return assign_codes_gptq(
+            weight,
+            hessian,
+            grid.scales,
+            grid.zeros,
+            group_of_column,
+            bits=4,
+            damp_percent=0.01,
+            blocksize=128,
+        )
+
+    codes = assign()[0]
+    assign_report = measure_peak_memory(
+        assign,
+        baseline_matmul_shapes=[((2048, 128), (128, 1920), torch.float32)],
+        device="cuda",
+    )
+    assign_report.assert_within(40 * _MIB, label="TSGO assign_codes_gptq")
+
+    def refine():
+        return refine_scales(
+            weight,
+            hessian,
+            drift,
+            grid.scales,
+            grid.zeros,
+            codes,
+            ranges,
+            group_of_column,
+            sweeps=1,
+        )
+
+    refine_report = measure_peak_memory(
+        refine,
+        baseline_matmul_shapes=[((512, 2048), (2048, 2048), torch.float32)],
+        device="cuda",
+    )
+    refine_report.assert_within(24 * _MIB, label="TSGO refine_scales")

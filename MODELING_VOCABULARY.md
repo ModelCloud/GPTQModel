@@ -573,11 +573,11 @@ canonical `down` view; the checkpoint boundary owns the `down_proj` spelling.
 | `hidden_size` | Width of the residual stream. |
 | `intermediate_size` | Inner width of the feed-forward block. `ffn_width` is the resolved Liquid feed-forward width. |
 | `expert_width`, `shared_expert_width` | Inner widths of routed and shared expert feed-forward blocks. |
-| `attn_heads`, `kv_heads` | Query head count and the number of KV heads before repetition. Use these names on attention modules and shared decoder geometry, including when the KV count is computed locally. |
+| `attn_heads`, `kv_heads` | Query head count and the number of KV heads before repetition. Use these names on attention modules, in shared decoder geometry, and for runtime locals and parameters including GGUF conversion helpers. Keep published config field names at the input boundary. Static and paged caches use `kv_heads` for the stored count on each rank. Both caches divide the count for column-sharded `k` and `v` under the same parent or a column-sharded `fused_qkv`. Recognized parents are `self_attn`, `attn`, `global_attn`, and `mixer`. Gathered outputs keep the full count. |
 | `kv_groups` | Query heads per KV head, computed as `attn_heads // kv_heads` for grouped-query attention. Store this ratio as `self.kv_groups` in both native and standalone modules. |
 | `kv_head_dim` | Channels per KV head when the KV width differs from the query width. Use `head_dim` for a shared width. |
 | `head_dim` | Channels per query/key head. Use `self.head_dim` even when a published config supplies `attention_head_size` or `dim_head`. |
-| `key_head_dim`, `value_head_dim` | Per-head key and value widths when defined separately. Keep the whole layer’s `hidden_size` distinct from these widths. |
+| `key_head_dim`, `value_head_dim` | Per-head key and value widths when defined separately. Use these names in attention modules and caches even when the config supplies `k_head_dim` or `v_head_dim`. Keep the whole layer’s `hidden_size` distinct from these widths. |
 | `experts`, `experts_per_token`, `shared_experts` | Routed expert population, selected experts per token, and the separate shared population. |
 | `max_positions` | Maximum position count for a table or cache. Use a qualified form when several tables have different limits. |
 | `batch`, `length` | Batch size and sequence length in a scope with one sequence. Qualify lengths when multiple sequences are present. |

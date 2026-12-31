@@ -11,6 +11,8 @@ from typing import List, Optional, Tuple
 
 import torch
 
+from gptqmodel.kernel_capabilities import KERNEL_FEATURE, KERNEL_TRAIT, KernelConstraints
+
 from ...adapter.adapter import Adapter, Lora
 from ...models._const import DEVICE, PLATFORM
 from ...nn_modules.qlinear import AWQuantLinear, GPTQQuantLinear
@@ -19,7 +21,6 @@ from ...utils.backend import BACKEND
 from ...utils.logger import setup_logger
 from ...utils.marlin import replace_parameter
 from ...utils.marlin_scalar_type import scalar_types
-from ...utils.packed_repack import repack_awq_packed_to_gptq
 from ...utils.rocm import IS_ROCM
 from ...utils.swordfish import (
     _validate_swordfish_device_support,
@@ -30,12 +31,20 @@ from ...utils.swordfish import (
     swordfish_extension_available,
     swordfish_extension_error,
     swordfish_mm,
+    swordfish_prepack_awq_B,
     swordfish_prepack_B,
     swordfish_runtime_error,
 )
 from ._activation import pack_activation
+from ._adapter_output import finish_adapter
 from ._compile_support import COMPILE_LEVEL
-from ._numerics import fp32_bias_operand, fp32_epilogue_context, linear_wide_bias
+from ._numerics import (
+    fp32_bias_operand,
+    fp32_epilogue_context,
+    linear_wide_bias,
+    linear_wide_bias_tiled,
+    wide_bias_is_tileable,
+)
 
 
 log = setup_logger()
@@ -45,6 +54,74 @@ SWORDFISH_ROCM_UNSUPPORTED = (
     "GEMM for NVIDIA tensor cores and has no HIP port. "
     "Use BACKEND.GPTQ_TORCH / AWQ_GEMM_TRITON (or AUTO) on ROCm."
 )
+
+# Swordfish ABI v1 block width (``kBlockN`` / ``kBlockK`` in
+# ``swordfish_types.cuh``). ``swordfish_dequant_dense`` can decode any whole
+# number of packed N blocks: the packed weight's leading axis is ``N / 64``,
+# and each block's scales and zero points are contiguous column slices. The
+# Python wide-bias epilogue therefore reconstructs the weight in column tiles
+# instead of one full ``[K, N]`` panel when the batch is large enough that
+# multiple GEMM calls do not regress latency.
+_SWORDFISH_BLOCK_N = 64
+_SWORDFISH_BLOCK_K = 64
+_SWORDFISH_WIDE_TILE_COLS = 1024
+_SWORDFISH_WIDE_TILE_MIN_ROWS = 2048
+_SWORDFISH_WIDE_CHUNK_BYTES = 64 * 1024 * 1024
+
+
+def _swordfish_wide_tile_width(out_features: int) -> int:
+    tiles = (out_features + _SWORDFISH_WIDE_TILE_COLS - 1) // _SWORDFISH_WIDE_TILE_COLS
+    tile_width = (out_features + tiles - 1) // tiles
+    tile_width = (
+        (tile_width + _SWORDFISH_BLOCK_N - 1) // _SWORDFISH_BLOCK_N
+    ) * _SWORDFISH_BLOCK_N
+    return min(out_features, max(_SWORDFISH_BLOCK_N, tile_width))
+
+
+def _swordfish_wide_tile_eligible(
+    x: torch.Tensor,
+    qweight: torch.Tensor,
+    group_scales: torch.Tensor,
+    group_zeros: Optional[torch.Tensor],
+    bias: torch.Tensor,
+    *,
+    in_features: int,
+    out_features: int,
+) -> bool:
+    if x.device.type != "cuda" or x.dtype not in (torch.float16, torch.bfloat16):
+        return False
+    if qweight.device != x.device or group_scales.device != x.device:
+        return False
+    if not qweight.is_contiguous() or not group_scales.is_contiguous():
+        return False
+    if qweight.dtype != torch.int32:
+        return False
+    if group_scales.dim() != 2:
+        return False
+    if group_scales.dtype != x.dtype or group_scales.shape[-1] != out_features:
+        return False
+    if (
+        in_features % _SWORDFISH_BLOCK_K != 0
+        or out_features % _SWORDFISH_BLOCK_N != 0
+        or qweight.dim() != 3
+        or qweight.shape[0] != out_features // _SWORDFISH_BLOCK_N
+        or qweight.shape[1] != in_features // _SWORDFISH_BLOCK_K
+    ):
+        return False
+    if group_zeros is not None:
+        if (
+            group_zeros.device != x.device
+            or group_zeros.dtype != x.dtype
+            or not group_zeros.is_contiguous()
+            or group_zeros.dim() != 2
+            or group_zeros.shape != group_scales.shape
+        ):
+            return False
+    if not wide_bias_is_tileable(bias, out_features):
+        return False
+    if torch.is_grad_enabled() and (x.requires_grad or bias.requires_grad):
+        return False
+    return True
 
 
 def _wide_bias_linear(
@@ -64,9 +141,54 @@ def _wide_bias_linear(
     The Swordfish GEMM has no bias epilogue and stores its result in the
     activation dtype. Reconstructing the weight for this call is the only
     supported wide path: ``linear_wide_bias`` keeps the product and the stored
-    bias in FP32 and rounds exactly once. The dense weight is call-local; no
-    state is retained after the forward.
+    bias in FP32 and rounds exactly once. For large batches the reconstruction
+    runs in packed-block column tiles so neither the weight nor the FP32
+    product is materialized at full layer size; small batches keep one GEMM so
+    decode latency does not pay per-tile launch overhead. The scratch is
+    call-local; no state is retained after the forward.
     """
+
+    rows = x.numel() // x.shape[-1] if x.shape[-1] else 0
+    if rows >= _SWORDFISH_WIDE_TILE_MIN_ROWS and _swordfish_wide_tile_eligible(
+        x,
+        qweight,
+        group_scales,
+        group_zeros,
+        bias,
+        in_features=in_features,
+        out_features=out_features,
+    ):
+        tile_width = _swordfish_wide_tile_width(out_features)
+
+        def weight_tile(start: int, stop: int) -> torch.Tensor:
+            block_start = start // _SWORDFISH_BLOCK_N
+            block_stop = stop // _SWORDFISH_BLOCK_N
+            scales_tile = group_scales[:, start:stop].contiguous()
+            zeros_tile = (
+                group_zeros[:, start:stop].contiguous()
+                if group_zeros is not None
+                else None
+            )
+            return swordfish_dequant_dense(
+                b_packed=qweight[block_start:block_stop],
+                group_scales=scales_tile,
+                group_zps=zeros_tile,
+                num_bits=bits,
+                group_size=group_size,
+                size_k=in_features,
+                size_n=stop - start,
+                transpose=False,
+            )
+
+        return linear_wide_bias_tiled(
+            x,
+            weight_tile,
+            out_features,
+            bias,
+            tile_width=tile_width,
+            weight_dtype=x.dtype,
+            chunk_bytes=_SWORDFISH_WIDE_CHUNK_BYTES,
+        ).reshape(-1, out_features)
 
     weight = swordfish_dequant_dense(
         b_packed=qweight,
@@ -117,34 +239,36 @@ class SwordfishLinear(GPTQQuantLinear):
     # GPTQ sub-kernel of the shared Swordfish backend. ``BACKEND.SWORDFISH``
     # plus the checkpoint method/format selects this class; no separate
     # GPTQ-specific backend name is required.
-    SUPPORTS_BACKENDS = [BACKEND.SWORDFISH]
-    SUPPORTS_METHODS = [METHOD.GPTQ]
-    SUPPORTS_FORMATS = {FORMAT.GPTQ: 101}
-    SUPPORTS_BITS = [4, 8]
-    SUPPORTS_GROUP_SIZE = [-1, 32, 64, 128]
-    SUPPORTS_DESC_ACT = [True, False]
-    SUPPORTS_SYM = [True, False]
-    SUPPORTS_SHARDS = False
-    SUPPORTS_SHARDED_LOAD = False
-    SUPPORTS_TRAINING = False
-    SUPPORTS_AUTO_PADDING = False
-    SUPPORTS_IN_FEATURES_DIVISIBLE_BY = [64]
-    SUPPORTS_OUT_FEATURES_DIVISIBLE_BY = [64]
 
-    SUPPORTS_DEVICES = [DEVICE.CUDA]
-    SUPPORTS_PLATFORM = [PLATFORM.LINUX]
-    SUPPORTS_PACK_DTYPES = [torch.int32]
-    SUPPORTS_ADAPTERS = [Lora]
-    SUPPORTS_DTYPES = [torch.float16, torch.bfloat16]
 
-    REQUIRES_FORMAT_V2 = True
 
     QUANT_TYPE = "swordfish"
 
     # Swordfish's custom op has no fake/meta kernel, and the runtime only
     # targets sm100/sm103/sm110 (this GB10 is sm_121); dynamo cannot trace it.
-    SUPPORTS_COMPILE_LEVEL = COMPILE_LEVEL.EAGER
-    SUPPORTS_GRAPH_CAPTURE = False
+    TRAITS = frozenset({
+        KERNEL_TRAIT.REQUIRES_FORMAT_V2,
+        KERNEL_TRAIT.GROUPED,
+        KERNEL_TRAIT.PACKED_GROUPED,
+    })
+    SUPPORTS = frozenset({KERNEL_FEATURE.BACKEND_SELECTION})
+    CONSTRAINTS = KernelConstraints(
+        backends=(BACKEND.SWORDFISH,),
+        methods=(METHOD.GPTQ,),
+        formats={FORMAT.GPTQ: 101},
+        bits=(4, 8),
+        group_sizes=(-1, 32, 64, 128),
+        desc_act=(True, False),
+        sym=(True, False),
+        in_features_divisible_by=(64,),
+        out_features_divisible_by=(64,),
+        devices=(DEVICE.CUDA,),
+        platforms=(PLATFORM.LINUX,),
+        pack_dtypes=(torch.int32,),
+        adapters=(Lora,),
+        dtypes=(torch.float16, torch.bfloat16),
+        compile_level=COMPILE_LEVEL.EAGER,
+    )
 
     TYPE_MAP = {
         (4, True): scalar_types.uint4b8,
@@ -464,10 +588,7 @@ class SwordfishLinear(GPTQQuantLinear):
             )
 
         result = output.reshape(x.shape[:-1] + (self.out_features,))
-        if self.adapter is not None:
-            result = self.adapter.apply(x=x, out=result)
-
-        return result
+        return finish_adapter(x, result, self.adapter)
 
 
 def _unpack_cols_torch(
@@ -515,34 +636,32 @@ class AwqSwordfishLinear(AWQuantLinear):
     # AWQ sub-kernel of the shared Swordfish backend. ``BACKEND.SWORDFISH``
     # plus the checkpoint method/format selects this class; no separate
     # AWQ-specific backend name is required.
-    SUPPORTS_BACKENDS = [BACKEND.SWORDFISH]
-    SUPPORTS_METHODS = [METHOD.AWQ]
-    SUPPORTS_FORMATS = {FORMAT.GEMM: 101}
-    SUPPORTS_BITS = [4]
-    SUPPORTS_GROUP_SIZE = [-1, 32, 64, 128]
-    SUPPORTS_DESC_ACT = [False]
-    SUPPORTS_SYM = [True, False]
-    SUPPORTS_SHARDS = False
-    SUPPORTS_SHARDED_LOAD = False
-    SUPPORTS_TRAINING = False
-    SUPPORTS_AUTO_PADDING = False
-    SUPPORTS_IN_FEATURES_DIVISIBLE_BY = [64]
-    SUPPORTS_OUT_FEATURES_DIVISIBLE_BY = [64]
 
-    SUPPORTS_DEVICES = [DEVICE.CUDA]
-    SUPPORTS_PLATFORM = [PLATFORM.LINUX]
-    SUPPORTS_PACK_DTYPES = [torch.int32]
-    SUPPORTS_ADAPTERS = [Lora]
-    SUPPORTS_DTYPES = [torch.float16, torch.bfloat16]
 
-    REQUIRES_FORMAT_V2 = False
 
     QUANT_TYPE = "awq_swordfish"
 
     # Same Swordfish custom op as SwordfishLinear: no fake/meta kernel, and
     # this GB10 (sm_121) is outside its sm100/sm103/sm110 targets.
-    SUPPORTS_COMPILE_LEVEL = COMPILE_LEVEL.EAGER
-    SUPPORTS_GRAPH_CAPTURE = False
+    TRAITS = frozenset({KERNEL_TRAIT.GROUPED, KERNEL_TRAIT.PACKED_GROUPED})
+    SUPPORTS = frozenset({KERNEL_FEATURE.BACKEND_SELECTION})
+    CONSTRAINTS = KernelConstraints(
+        backends=(BACKEND.SWORDFISH,),
+        methods=(METHOD.AWQ,),
+        formats={FORMAT.GEMM: 101},
+        bits=(4,),
+        group_sizes=(-1, 32, 64, 128),
+        desc_act=(False,),
+        sym=(True, False),
+        in_features_divisible_by=(64,),
+        out_features_divisible_by=(64,),
+        devices=(DEVICE.CUDA,),
+        platforms=(PLATFORM.LINUX,),
+        pack_dtypes=(torch.int32,),
+        adapters=(Lora,),
+        dtypes=(torch.float16, torch.bfloat16),
+        compile_level=COMPILE_LEVEL.EAGER,
+    )
 
     TYPE_MAP = {
         (4, True): scalar_types.uint4b8,
@@ -703,21 +822,14 @@ class AwqSwordfishLinear(AWQuantLinear):
     def post_init(self):
         device = self.qweight.device
 
-        # Repack the AWQ N-packed words into the contiguous GPTQ K-packed
-        # layout expected by swordfish_prepack_B without materialising the
-        # full [K, N] int32/int64 code matrices.
-        packed = repack_awq_packed_to_gptq(
+        # Convert AWQ's N-packed words straight into the Swordfish ABI block
+        # layout. The native op undoes AWQ's nibble interleave while writing
+        # the final packed weight, so no full GPTQ-packed staging plane exists.
+        prepacked = swordfish_prepack_awq_B(
             self.qweight.data,
-            self.weight_type,
-            _awq_undo_interleave_order(self.bits),
-        )
-
-        prepacked = swordfish_prepack_B(
-            packed,
             self.in_features,
             self.out_features,
             num_bits=self.bits,
-            perm=None,
         )
         replace_parameter(
             self,
@@ -838,10 +950,7 @@ class AwqSwordfishLinear(AWQuantLinear):
             )
 
         result = output.reshape(x.shape[:-1] + (self.out_features,))
-        if self.adapter is not None:
-            result = self.adapter.apply(x=x, out=result)
-
-        return result
+        return finish_adapter(x, result, self.adapter)
 
 
 __all__ = ["SwordfishLinear", "AwqSwordfishLinear"]

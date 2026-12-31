@@ -17,7 +17,7 @@ import torch
 from tokenizers import Tokenizer, models, pre_tokenizers, trainers
 from transformers import LlamaConfig, LlamaForCausalLM, PreTrainedTokenizerFast
 
-from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
+from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, PlacementConfig
 from gptqmodel.quantization.config import QuantizeConfig
 
 
@@ -80,7 +80,7 @@ def _quantize(source, save_dir, qcfg, backend):
 
 
 def _resave(checkpoint, save_dir, backend):
-    model = GPTQModel.load(str(checkpoint), backend=backend, device="cpu")
+    model = GPTQModel.load(str(checkpoint), backend=backend, placement=PlacementConfig(device="cpu"))
     model.save(str(save_dir))
     del model
 
@@ -127,7 +127,7 @@ def test_export_shell_load_does_not_cast_dtypes(tmp_path, monkeypatch):
     source = _tiny_source(tmp_path / "source")
     quantized = tmp_path / "quantized"
     resaved = tmp_path / "resaved"
-    _quantize(source, quantized, QuantizeConfig(bits=4, group_size=32, desc_act=False, device="cpu"), BACKEND.TORCH)
+    _quantize(source, quantized, QuantizeConfig(bits=4, group_size=32, desc_act=False, placement=PlacementConfig(device="cpu")), BACKEND.TORCH)
 
     recorded = _capture_export_shell_load(monkeypatch)
     _resave(quantized, resaved, BACKEND.TORCH)
@@ -149,7 +149,7 @@ def test_gptq_resave_is_byte_identical(tmp_path):
     source = _tiny_source(tmp_path / "source")
     quantized = tmp_path / "quantized"
     resaved = tmp_path / "resaved"
-    _quantize(source, quantized, QuantizeConfig(bits=4, group_size=32, desc_act=False, device="cpu"), BACKEND.TORCH)
+    _quantize(source, quantized, QuantizeConfig(bits=4, group_size=32, desc_act=False, placement=PlacementConfig(device="cpu")), BACKEND.TORCH)
     _resave(quantized, resaved, BACKEND.TORCH)
 
     before = _shard_tensors(quantized)

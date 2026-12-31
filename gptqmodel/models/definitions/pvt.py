@@ -1,6 +1,10 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""Quantize the final PVT classification stage."""
+"""Quantize the final PVT encoder stage."""
+
+from dataclasses import replace
+
+from gptqmodel import capabilities as caps
 
 from ...utils.model import MODALITY
 from ..base import BaseQModel
@@ -9,6 +13,9 @@ from ..ports.pvt.checkpoint import checkpoint_key
 
 
 class PvtQModel(BaseQModel):
+    TRAITS = frozenset({caps.TRAIT.VISION})
+    SUPPORTS = caps.SDPA
+
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.pvt.configuration.PvtConfig",
         model_class="gptqmodel.models.ports.pvt.modeling.PvtForImageClassification",
@@ -34,3 +41,20 @@ class PvtQModel(BaseQModel):
 
     def awq_fold_declarations(self, layer):
         return []
+
+
+class PvtFeaturesQModel(PvtQModel):
+    TRAITS = frozenset({caps.TRAIT.VISION})
+    SUPPORTS = caps.SDPA
+
+    loader = replace(PvtQModel.loader, model_class="gptqmodel.models.ports.pvt.modeling.PvtModel")
+    modality = []
+    lm_head = "encoder.final_layernorm"
+
+
+def pvt_definition(architectures):
+    if architectures and list(architectures) == ["PvtModel"]:
+        return PvtFeaturesQModel
+    if architectures and list(architectures) != ["PvtForImageClassification"]:
+        raise ValueError("Unsupported PVT architecture")
+    return PvtQModel

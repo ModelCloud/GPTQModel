@@ -17,6 +17,7 @@ from gptqmodel import (  # noqa: E402
     BACKEND,
     CalibrationConfig,
     GPTQModel,
+    PlacementConfig,
     QuantizeConfig,
     Tokenizer,  # noqa: E402
 )
@@ -24,7 +25,6 @@ from gptqmodel.nn_modules.qlinear.bitblas import BitBLASLinear  # noqa: E402
 from gptqmodel.nn_modules.qlinear.exllamav2 import ExllamaV2Linear  # noqa: E402
 from gptqmodel.nn_modules.qlinear.marlin import MarlinLinear  # noqa: E402
 from gptqmodel.nn_modules.qlinear.torch import TorchLinear  # noqa: E402
-from gptqmodel.nn_modules.qlinear.tritonv2 import TritonV2Linear  # noqa: E402
 from tests.accelerator_gates import requires_nvidia_cuda  # noqa: E402
 from tests.eval import evaluate, format_eval_result_table, get_eval_task_metrics  # noqa: E402
 
@@ -37,7 +37,6 @@ TASK_NAME = "arc_challenge"
 class TestBits(unittest.TestCase):
     QLINEAR_DICT = {
         BACKEND.EXLLAMA_V2: ExllamaV2Linear,
-        BACKEND.TRITON: TritonV2Linear,
         BACKEND.TORCH: TorchLinear,
         BACKEND.BITBLAS: BitBLASLinear,
         BACKEND.MARLIN: MarlinLinear,
@@ -69,19 +68,19 @@ class TestBits(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         # TODO Only CUDA Quant Linear is tested for now
-        cls.pack_backends = [BACKEND.TRITON]
+        cls.pack_backends = [BACKEND.TORCH]
         cls.backends = [BACKEND.MARLIN]
 
     def test_bits(self):
         if not requires_nvidia_cuda():
-            self.skipTest("Triton/Marlin kernels are CUDA-only")
+            self.skipTest("Marlin kernels are CUDA-only")
         # quantize
         model_id = "/monster/data/model/Qwen2.5-0.5B-Instruct"
         tokenizer = Tokenizer.load(src=model_id)
         calibration_dataset = ["gptqmodel is an easy-to-use model quantization library with user-friendly apis, based on GPTQ algorithm."]
 
         for quant_backend in self.pack_backends:
-            supports_bits = self.QLINEAR_DICT[quant_backend].SUPPORTS_BITS
+            supports_bits = self.QLINEAR_DICT[quant_backend].CONSTRAINTS.bits
             for bits in supports_bits:
                 print(f"-----------------------quant backend: {quant_backend}-- bits: {bits} ---------------------")
                 quantize_config = QuantizeConfig(bits=bits, group_size=128, sym=True, desc_act=True)
@@ -115,7 +114,7 @@ class TestBits(unittest.TestCase):
             del model
 
             for inference_backend in self.backends:
-                if quantize_config.bits not in self.QLINEAR_DICT[inference_backend].SUPPORTS_BITS:
+                if quantize_config.bits not in self.QLINEAR_DICT[inference_backend].CONSTRAINTS.bits:
                     # Skip inference_backend that does not support the current bits
                     continue
 
@@ -127,7 +126,7 @@ class TestBits(unittest.TestCase):
             f'bits: {quantize_config.bits}, quant_backend: {quant_backend}, inference_backend: {inference_backend}. start eval')
         model = GPTQModel.load(
             tmp_dir,
-            placement="accel",
+            placement=PlacementConfig(plan="accel"),
             backend=inference_backend,
         )
         results = evaluate(

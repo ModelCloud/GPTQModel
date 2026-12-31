@@ -24,6 +24,7 @@ from gptqmodel.models.ports.native.lfm3_vl.configuration_lfm3_vl import Lfm3VlCo
 from gptqmodel.models.ports.native.lfm3_vl.modeling_lfm3_vl import Lfm3VlForConditionalGeneration
 from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
 from gptqmodel.quantization.config import AWQConfig, Fallback, QuantizeConfig
+from gptqmodel.utils.load_policy import PlacementConfig
 from gptqmodel.utils.model import find_modules, get_layers_with_prefixes
 from tests.test_lfm3_omni_local_port import tiny_config as tiny_omni_config
 
@@ -104,7 +105,7 @@ def _fixture(kind, *, device="cpu", layout="native", dtype=torch.float32, fallba
                 attn.gate = gate
                 # Preserve the native forward without a second state_dict owner.
                 object.__setattr__(attn, "g_proj", gate)
-    qcfg = AWQConfig(device="cpu", group_size=16, fallback=fallback)
+    qcfg = AWQConfig(placement=PlacementConfig(device="cpu"), group_size=16, fallback=fallback)
     # Compile the real decoder contract without unrelated media/tokenizer I/O.
     wrapper = definition.__new__(definition)
     nn.Module.__init__(wrapper)

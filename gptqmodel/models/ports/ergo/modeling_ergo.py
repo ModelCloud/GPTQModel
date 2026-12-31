@@ -8,6 +8,7 @@ from torch import nn
 
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.ergo_ops import ErgoFP32Linear, ErgoResidualGate, ErgoRMSNorm
+from gptqmodel_torch.nn import rms_norm_with_float32_gain
 
 from ....quantization.dtype import decode_e8m0_scale
 from ..layer_rotary import LayerRotaryEmbedding
@@ -105,8 +106,7 @@ class ErgoExpertNorm(nn.Module):
         self.eps = c.rms_norm_eps
 
     def forward(self, x, expert_id):
-        v = x.float()
-        return (v * torch.rsqrt(v.square().mean(-1, keepdim=True) + self.eps) * self.weight[expert_id]).to(x.dtype)
+        return rms_norm_with_float32_gain(x, self.weight[expert_id], self.eps)
 
 
 @use_experts_implementation(has_gate=False, is_transposed=True, has_post_expert_norm=True)
@@ -181,8 +181,8 @@ class ErgoTopkRouter(nn.Module):
         scores = logits.sigmoid()
         selected = (scores + self.e_score_correction_bias).topk(self.k, dim=-1).indices
         chosen = scores.gather(-1, selected)
-        weights = self.scale * chosen / chosen.sum(-1, keepdim=True)
-        return logits, weights, selected
+        weights = chosen / (chosen.sum(-1, keepdim=True) + 1e-20) * self.scale
+        return logits, weights.to(x.dtype).float(), selected
 
 
 class ErgoMoE(nn.Module):

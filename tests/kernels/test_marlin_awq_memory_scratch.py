@@ -52,9 +52,27 @@ def _ada_tile_skip_reason() -> str | None:
     return None
 
 
+def _large_tile_skip_reason(allowed_families: tuple[str, ...]) -> str | None:
+    reason = _skip_reason()
+    if reason is not None:
+        return reason
+    family = tuning_family(torch.device("cuda", torch.cuda.current_device()))
+    if family not in allowed_families:
+        return (
+            "Marlin fallback large-weight tiling is enabled on "
+            f"{', '.join(allowed_families)} only; got tuning family {family!r}"
+        )
+    return None
+
+
 _ADA_TILE_ONLY = pytest.mark.skipif(
     _ada_tile_skip_reason() is not None,
     reason=_ada_tile_skip_reason() or "",
+)
+
+_BLACKWELL_LARGE_TILE_ONLY = pytest.mark.skipif(
+    _large_tile_skip_reason(("blackwell",)) is not None,
+    reason=_large_tile_skip_reason(("blackwell",)) or "",
 )
 
 
@@ -325,9 +343,13 @@ def test_awq_marlin_post_init_bounds_staging_peak():
     del layer
 
 
-def _fallback_buffers(bits: int, seed: int):
+def _fallback_buffers(
+    bits: int,
+    seed: int,
+    in_features: int = 4096,
+    out_features: int = 4096,
+):
     generator = torch.Generator().manual_seed(seed)
-    in_features = out_features = 4096
     groups = in_features // GROUP_SIZE
     maxq = (1 << bits) - 1
     codes = torch.randint(
@@ -350,10 +372,20 @@ def _fallback_buffers(bits: int, seed: int):
     return in_features, out_features, codes, zeros, scales
 
 
-def _assert_awq_marlin_scale_fallback(bits: int, seed: int):
+def _assert_awq_marlin_scale_fallback(
+    bits: int,
+    seed: int,
+    *,
+    in_features: int = 4096,
+    out_features: int = 4096,
+    rows: int = 64,
+    peak_limit_mib: float = 60.0,
+    check_determinism: bool = False,
+    dtype: torch.dtype = torch.float16,
+):
     device = torch.device("cuda", torch.cuda.current_device())
     in_features, out_features, codes, zeros, scales = _fallback_buffers(
-        bits, seed
+        bits, seed, in_features=in_features, out_features=out_features
     )
     layer = AwqMarlinLinear(
         bits=bits,
@@ -363,7 +395,7 @@ def _assert_awq_marlin_scale_fallback(bits: int, seed: int):
         in_features=in_features,
         out_features=out_features,
         bias=True,
-        dtype=torch.float16,
+        dtype=dtype,
         backend=BACKEND.MARLIN,
         register_buffers=True,
     ).to(device)
@@ -377,22 +409,26 @@ def _assert_awq_marlin_scale_fallback(bits: int, seed: int):
         )
         layer.bias.copy_(
             torch.randn(
-                out_features, generator=generator, dtype=torch.float16
+                out_features, generator=generator, dtype=dtype
             ).to(device)
         )
         layer.post_init()
     assert layer._marlin_scale_fallback
     x = torch.randn(
-        64, in_features, generator=generator, dtype=torch.float16
+        rows, in_features, generator=generator, dtype=dtype
     ).to(device)
 
     with torch.inference_mode():
         for _ in range(3):
             layer(x)
         peak, actual = _peak_delta(device, lambda: layer(x))
-    assert peak <= 60 * MIB, (
+    assert peak <= peak_limit_mib * MIB, (
         f"AWQ-Marlin scale fallback peaked at {peak / MIB:.1f} MiB"
     )
+    if check_determinism:
+        with torch.inference_mode():
+            repeated = layer(x)
+        assert torch.equal(actual, repeated), "AWQ-Marlin fallback is not deterministic"
     expected = _fp64_affine_forward(
         x, codes.to(device), zeros.to(device), scales.to(device), layer.bias
     )
@@ -481,15 +517,26 @@ def test_awq_marlin_fallback_promotes_fp64_bias():
     assert relative <= 2e-3, f"AWQ-Marlin FP64 bias relative error {relative}"
 
 
-def _assert_gptq_marlin_fallback(bits: int, seed: int, *, sym: bool = False):
+def _assert_gptq_marlin_fallback(
+    bits: int,
+    seed: int,
+    *,
+    sym: bool = False,
+    in_features: int = 4096,
+    out_features: int = 4096,
+    rows: int = 64,
+    peak_limit_mib: float = 72.0,
+    check_determinism: bool = False,
+    dtype: torch.dtype = torch.float16,
+):
     device = torch.device("cuda", torch.cuda.current_device())
     in_features, out_features, codes, zeros, scales = _fallback_buffers(
-        bits, seed
+        bits, seed, in_features=in_features, out_features=out_features
     )
     layer = MarlinLinear(
         bits=bits, group_size=GROUP_SIZE, desc_act=False, sym=sym,
         in_features=in_features, out_features=out_features, bias=True,
-        dtype=torch.float16, backend=BACKEND.MARLIN,
+        dtype=dtype, backend=BACKEND.MARLIN,
     ).to(device)
     generator = torch.Generator().manual_seed(seed + 1)
     with torch.no_grad():
@@ -506,23 +553,27 @@ def _assert_gptq_marlin_fallback(bits: int, seed: int, *, sym: bool = False):
         )
         layer.bias.copy_(
             torch.randn(
-                out_features, generator=generator, dtype=torch.float16
+                out_features, generator=generator, dtype=dtype
             ).to(device)
         )
         layer.qzero_format(format=2)
         layer.post_init()
     assert layer._marlin_scale_fallback
     x = torch.randn(
-        64, in_features, generator=generator,
-        dtype=torch.float16
+        rows, in_features, generator=generator,
+        dtype=dtype
     ).to(device)
     with torch.inference_mode():
         for _ in range(3):
             layer(x)
         peak, actual = _peak_delta(device, lambda: layer(x))
-    assert peak <= 72 * MIB, (
+    assert peak <= peak_limit_mib * MIB, (
         f"GPTQ-Marlin scale fallback peaked at {peak / MIB:.1f} MiB"
     )
+    if check_determinism:
+        with torch.inference_mode():
+            repeated = layer(x)
+        assert torch.equal(actual, repeated), "GPTQ-Marlin fallback is not deterministic"
     oracle_zeros = (
         torch.full_like(zeros, 1 << (bits - 1)) if sym else zeros
     )
@@ -549,6 +600,9 @@ def test_gptq_marlin_fallback_bounds_forward_scratch():
 @pytest.mark.cuda
 @pytest.mark.skipif(_skip_reason() is not None, reason=_skip_reason() or "")
 def test_gptq_marlin_fallback_unpack_path(monkeypatch):
+    from gptqmodel.nn_modules.qlinear import _packed_cuda
+
+    monkeypatch.setattr(_packed_cuda, "driver", None)
     monkeypatch.setattr(marlin_module, "triton_dequant", None)
     _assert_gptq_marlin_fallback(4, 20261243)
 
@@ -726,3 +780,84 @@ def test_gptq_marlin_fallback_rows_above_tile_limit_keep_full_path():
 @pytest.mark.skipif(_skip_reason() is not None, reason=_skip_reason() or "")
 def test_gptq_marlin_fallback_non_tileable_bias_keeps_full_path():
     _assert_gptq_marlin_legacy_dispatch(bias_rows=8)
+
+
+@pytest.mark.parametrize(
+    "in_features,out_features,rows,family,expected",
+    [
+        (512, 512, 64, "ada", 32 * MIB),
+        (512, 512, 65, "ada", None),
+        (4096, 8192, 1, "ada", 32 * MIB),
+        (4096, 8192, 65, "ada", 48 * MIB),
+        (4096, 8192, 128, "ada", 48 * MIB),
+        (4096, 8192, 129, "ada", None),
+        (4096, 8191, 128, "ada", None),
+        (4096, 8192, 1, "blackwell", 48 * MIB),
+        (4096, 8192, 128, "blackwell", 48 * MIB),
+        (4096, 8192, 129, "blackwell", None),
+        (4096, 8191, 128, "blackwell", None),
+        (4096, 8192, 1, "hopper", None),
+        (4096, 8192, 1, "other", None),
+    ],
+)
+def test_marlin_fallback_tile_budget_boundaries(in_features, out_features, rows, family, expected):
+    assert marlin_module._marlin_fallback_tile_budget(in_features, out_features, rows, family) == expected
+
+
+@pytest.mark.parametrize(
+    "in_features,out_features,rows,family,expected",
+    [
+        (512, 512, 64, "ada", 32 * MIB),
+        (4096, 8192, 64, "ada", 32 * MIB),
+        (4096, 8192, 65, "ada", None),
+        (4096, 8192, 1, "blackwell", 64 * MIB),
+        (512, 512, 1, "blackwell", None),
+        (4096, 8192, 32, "blackwell", 64 * MIB),
+        (512, 512, 32, "blackwell", None),
+        (4096, 8191, 1, "blackwell", None),
+        (4096, 8191, 32, "blackwell", None),
+        (512, 512, 33, "blackwell", None),
+        (4096, 8192, 33, "blackwell", None),
+        (4096, 8192, 1, "hopper", None),
+    ],
+)
+def test_awq_marlin_fallback_tile_budget_boundaries(in_features, out_features, rows, family, expected):
+    assert marlin_awq_module._awq_marlin_fallback_tile_budget(in_features, out_features, rows, family) == expected
+
+
+@pytest.mark.parametrize("family", ["ada", "blackwell"])
+@pytest.mark.cuda
+@pytest.mark.skipif(_skip_reason() is not None, reason=_skip_reason() or "")
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16], ids=["fp16", "bf16"])
+@pytest.mark.parametrize("rows", [1, 64, 128])
+def test_gptq_marlin_large_weight_fallback_bounds_forward_scratch(rows, family, dtype):
+    if tuning_family(torch.device("cuda", torch.cuda.current_device())) != family:
+        pytest.skip(f"requires {family} tuning family")
+    _assert_gptq_marlin_fallback(
+        4,
+        20261280 + rows,
+        in_features=4096,
+        out_features=8192,
+        rows=rows,
+        peak_limit_mib=112.0,
+        check_determinism=True,
+        dtype=dtype,
+    )
+
+
+@_BLACKWELL_LARGE_TILE_ONLY
+@pytest.mark.cuda
+@pytest.mark.skipif(_skip_reason() is not None, reason=_skip_reason() or "")
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16], ids=["fp16", "bf16"])
+@pytest.mark.parametrize("rows", [1, 16, 32])
+def test_awq_marlin_large_weight_fallback_bounds_forward_scratch(rows, dtype):
+    _assert_awq_marlin_scale_fallback(
+        4,
+        20261290 + rows,
+        in_features=4096,
+        out_features=8192,
+        rows=rows,
+        peak_limit_mib=128.0,
+        check_determinism=True,
+        dtype=dtype,
+    )

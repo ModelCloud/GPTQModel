@@ -12,7 +12,7 @@ import pytest
 import torch
 from safetensors.torch import load_file
 
-from gptqmodel import BACKEND, GPTQModel
+from gptqmodel import BACKEND, DtypeConfig, GPTQModel, OffloadConfig, PlacementConfig, RuntimeConfig
 from gptqmodel.models.ports.phi3small import (
     SUPPRESSED_TOKEN_IDS,
     Phi3SmallConfig,
@@ -85,15 +85,15 @@ def test_tiny_gptq_pack_save_reload_generate(work_dir):
             bits=4,
             group_size=16,
             desc_act=False,
-            compile=False,
-            offload_to_disk=False,
-            device="cpu",
+            runtime=RuntimeConfig(torch_compile=False),
+            offload=OffloadConfig(enabled=False),
+            placement=PlacementConfig(device="cpu"),
         )
         wrapper = GPTQModel.load(
             str(source),
             quant=quantize_config,
             backend=BACKEND.TORCH,
-            dtype=torch.float32,
+            dtypes=DtypeConfig(compute=torch.float32),
         )
         calibration = CalibrationConfig(
             dataset=[[3, 4, 5, 6, 7, 8, 9, 10] for _ in range(4)],
@@ -133,8 +133,8 @@ def test_tiny_gptq_pack_save_reload_generate(work_dir):
         reloaded = GPTQModel.load(
             str(saved),
             backend=BACKEND.TORCH,
-            device="cpu",
-            dtype=torch.float16,
+            placement=PlacementConfig(device="cpu"),
+            dtypes=DtypeConfig(compute=torch.float16),
         )
         assert reloaded.quantized is True
         assert isinstance(reloaded.model, Phi3SmallForCausalLM)

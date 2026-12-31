@@ -12,7 +12,18 @@ from tokenizers import AddedToken, Tokenizer
 from tokenizers.models import WordLevel
 from tokenizers.pre_tokenizers import Whitespace
 
-from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, EagerAttn, GPTQConfig, GPTQModel, HubConfig
+from gptqmodel import (
+    BACKEND,
+    AWQConfig,
+    CalibrationConfig,
+    DtypeConfig,
+    EagerAttn,
+    GPTQConfig,
+    GPTQModel,
+    HubConfig,
+    OffloadConfig,
+    PlacementConfig,
+)
 from gptqmodel.models.definitions.voxtral_realtime import VoxtralRealtimeQModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.native.auto import NativeForSpeechSeq2Seq, NativeProcessor
@@ -123,8 +134,8 @@ def nested_checkpoint(tmp_path):
 
 def test_chunked_generation_matches_causal_offline_and_reloads_processor(nested_checkpoint):
     root, subfolder = nested_checkpoint
-    model = GPTQModel.load(root, device="cpu", hub=HubConfig(subfolder=subfolder, offline=True),
-                           attn=EagerAttn(), dtype=torch.float32, backend=BACKEND.TORCH)
+    model = GPTQModel.load(root, placement=PlacementConfig(device="cpu"), hub=HubConfig(subfolder=subfolder, offline=True),
+                           attn=EagerAttn(), dtypes=DtypeConfig(compute=torch.float32), backend=BACKEND.TORCH)
     native, report = NativeForSpeechSeq2Seq.load(root, subfolder=subfolder, local_files_only=True,
                                                 dtype=torch.float32, output_loading_info=True)
     assert isinstance(native, VoxtralRealtimeForConditionalGeneration)
@@ -168,9 +179,9 @@ def test_chunked_generation_matches_causal_offline_and_reloads_processor(nested_
 @pytest.mark.parametrize("method", [GPTQConfig, AWQConfig])
 def test_public_packed_round_trip(tmp_path, nested_checkpoint, method):
     root, subfolder = nested_checkpoint
-    common = {"backend": BACKEND.TORCH, "attn": EagerAttn(), "dtype": torch.bfloat16}
-    quant = method(bits=4, group_size=16, sym=method is GPTQConfig, device="cpu",
-                   offload_to_disk=method is GPTQConfig, fallback=None)
+    common = {'backend': BACKEND.TORCH, 'attn': EagerAttn(), 'dtypes': DtypeConfig(compute=torch.bfloat16)}
+    quant = method(bits=4, group_size=16, sym=method is GPTQConfig, placement=PlacementConfig(device="cpu"),
+                   offload=OffloadConfig(enabled=method is GPTQConfig), fallback=None)
     model = GPTQModel.load(root, hub=HubConfig(subfolder=subfolder, offline=True), quant=quant, **common)
     waveform = torch.sin(torch.arange(15000) / 160) / 8
     sample = model.processor(waveform)
@@ -181,7 +192,7 @@ def test_public_packed_round_trip(tmp_path, nested_checkpoint, method):
     out = tmp_path / method.__name__
     model.save(out)
     assert inspect_checkpoint(out).packed_projections == 14
-    reloaded = GPTQModel.load(out, hub=HubConfig(offline=True), device="cpu", **common)
+    reloaded = GPTQModel.load(out, hub=HubConfig(offline=True), placement=PlacementConfig(device="cpu"), **common)
     assert reloaded.model.lm_head.weight is reloaded.model.get_input_embeddings().weight
     assert {name for name, module in reloaded.model.named_modules() if isinstance(module, BaseQuantLinear)} == {
         f"model.language_model.layers.{idx}.{leaf}" for idx in range(2) for leaf in PROJECTIONS

@@ -14,6 +14,8 @@ from typing import Any, Dict, Optional
 import torch
 import torch.nn as nn
 
+from gptqmodel.kernel_capabilities import KERNEL_FEATURE, DeviceConstraints
+
 from ..exllamav3.q4nx import decode_q4nx_states, unpack_q4nx_states
 from ..exllamav3.r4nx import decode_r4nx_states, unpack_r4nx_states
 from ..exllamav3.trellis import EXL3_CODEBOOK_MARKERS, trellis_rate
@@ -276,8 +278,8 @@ class ExllamaV3TorchLinear(ForwardDtypeLockMixin, nn.Module):
     # Every floating EXL3 buffer (the fp16 `suh`/`svh` sign vectors and the
     # bias) loads at its checkpoint dtype; the Hadamard kernels require fp16.
     MODEL_DTYPE_BUFFERS = ()
-    SUPPORTS_SHARDS = True
-    SUPPORTS_DEVICES = [DEVICE.ALL]
+    SUPPORTS = frozenset({KERNEL_FEATURE.SHARDS})
+    CONSTRAINTS = DeviceConstraints((DEVICE.ALL,))
 
     def __init__(
         self,

@@ -34,6 +34,8 @@ from pathlib import Path
 import pytest
 import torch
 
+from gptqmodel.utils.load_policy import PlacementConfig
+
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
@@ -94,7 +96,7 @@ def _quantized_checkpoint(target: Path, family: str) -> Path:
 
     import transformers
 
-    from gptqmodel import GPTQModel
+    from gptqmodel import DtypeConfig, GPTQModel
     from gptqmodel.quantization.config import GPTQConfig
     from tests.tiny_remote_models import build_wordlevel_tokenizer
 
@@ -135,8 +137,8 @@ def _quantized_checkpoint(target: Path, family: str) -> Path:
 
     model = GPTQModel.load(
         str(source),
-        quant=GPTQConfig(bits=4, group_size=32, device="cpu"),
-        dtype=torch.float16,
+        quant=GPTQConfig(bits=4, group_size=32, placement=PlacementConfig(device="cpu")),
+        dtypes=DtypeConfig(compute=torch.float16),
     )
     rows = []
     for _ in range(8):

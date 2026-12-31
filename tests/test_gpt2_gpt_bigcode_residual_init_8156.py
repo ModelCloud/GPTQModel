@@ -7,7 +7,7 @@ import math
 import pytest
 import torch
 
-from gptqmodel import GPTQModel, QuantizeConfig
+from gptqmodel import DtypeConfig, GPTQModel, OffloadConfig, QuantizeConfig
 from gptqmodel.models.ports.native.gpt2.configuration_gpt2 import GPT2Config as NativeGPT2Config
 from gptqmodel.models.ports.native.gpt2.modeling_gpt2 import GPT2LMHeadModel as NativeGPT2LMHeadModel
 from gptqmodel.models.ports.native.gpt_bigcode.configuration_gpt_bigcode import (
@@ -17,6 +17,7 @@ from gptqmodel.models.ports.native.gpt_bigcode.modeling_gpt_bigcode import (
     GPTBigCodeForCausalLM as NativeGPTBigCodeForCausalLM,
 )
 from gptqmodel.models.ports.runtime import initialization as runtime_init
+from gptqmodel.utils.load_policy import PlacementConfig
 
 
 @pytest.mark.parametrize(
@@ -123,8 +124,8 @@ def test_stock_checkpoint_load_preserves_independent_projections_and_cache_parit
 
     loaded = GPTQModel.load(
         str(tmp_path),
-        quant=QuantizeConfig(bits=4, group_size=16, offload_to_disk=False, device="cpu"),
-        dtype=torch.float32,
+        quant=QuantizeConfig(bits=4, group_size=16, offload=OffloadConfig(enabled=False), placement=PlacementConfig(device="cpu")),
+        dtypes=DtypeConfig(compute=torch.float32),
     )
     vendored = loaded.model.eval()
 
@@ -199,8 +200,8 @@ def test_missing_residual_projection_is_scaled_without_overwriting_loaded_peers(
 
     loaded = GPTQModel.load(
         str(tmp_path),
-        quant=QuantizeConfig(bits=4, group_size=16, offload_to_disk=False, device="cpu"),
-        dtype=torch.float32,
+        quant=QuantizeConfig(bits=4, group_size=16, offload=OffloadConfig(enabled=False), placement=PlacementConfig(device="cpu")),
+        dtypes=DtypeConfig(compute=torch.float32),
     )
     vendored = loaded.model.eval()
 

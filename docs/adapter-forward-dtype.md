@@ -57,3 +57,28 @@ activations.
 forwards to the adapter. Enabling compilation here would compile one adapter per
 layer at load time; that needs its own measurement. The cast removal is the
 prerequisite, not the decision.
+
+## Quantized linear output order
+
+The shared output helpers in `gptqmodel/nn_modules/qlinear/_adapter_output.py`
+replace per-backend adapter calls. The backend still chooses which input
+coordinates the adapter sees and when its base rounds. An active binding runs
+once on that input and the reduced base. The helpers retain no tensors.
+
+| Producer | Before the binding | After the binding |
+| --- | --- | --- |
+| AWQ native GEMV, GEMV_FAST and Triton GEMV | Add pending bias to the owned wide accumulator and round to the original input dtype | Preserve the adapter result |
+| AWQ GEMM and ExLlamaV2 AWQ | Receive an already biased result and restore input precision | Preserve the adapter result |
+| Portable Torch AWQ | Keep the biased base at FP32 or wider, preserving an FP64 bias or GEMM decode | Restore the input dtype once |
+| Torch fused GPTQ and AWQ | Keep the fused or fallback base precision | Restore FP32 for FP32 input |
+| Machete and Marlin | Consume the backend result including any bias | Preserve the adapter result |
+
+The portable AWQ GEMM and Torch GPTQ dense fallback share a column-major
+activation layout for the measured wide-output ROCm prefill shapes. This
+layout changes the base GEMM's operands' strides. LoRA receives the original
+activation.
+
+Only the GEMV family passes a pending bias. Its result buffer must be writable
+and have enough precision for the addition. A biased result from other paths
+must never receive a second bias. The adapter must receive the original
+activation even if a native path uses an FP16 temporary for the base kernel.

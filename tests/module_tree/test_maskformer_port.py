@@ -6,7 +6,18 @@ from pathlib import Path
 import pytest
 import torch
 
-from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, DtypeConfig, EagerAttn, GPTQConfig, GPTQModel, HubConfig
+from gptqmodel import (
+    BACKEND,
+    AWQConfig,
+    CalibrationConfig,
+    DtypeConfig,
+    EagerAttn,
+    GPTQConfig,
+    GPTQModel,
+    HubConfig,
+    OffloadConfig,
+    PlacementConfig,
+)
 from gptqmodel.models.definitions.mask2former import Mask2FormerQModel
 from gptqmodel.models.definitions.maskformer import MaskFormerQModel
 from gptqmodel.models.module_plan import ModulePlan
@@ -107,6 +118,48 @@ def test_maskformer_semantics_and_mask_head():
         MaskFormerConfig(backbone_config={"model_type": "resnet"})
 
 
+def test_maskformer_backend_and_encoder_match_reference():
+    pytest.importorskip("transformers", minversion="5.26.0")
+    from transformers.models.maskformer.configuration_maskformer_swin import MaskFormerSwinConfig as RefSwinConfig
+    from transformers.models.maskformer.modeling_maskformer_swin import MaskFormerSwinBackbone
+
+    from gptqmodel.models.ports.donut.checkpoint import checkpoint_key
+
+    config = MaskFormerConfig(**_TINY)
+    model = MaskFormerForInstanceSegmentation(config).eval()
+    assert model.config._attn_implementation == "eager"
+    assert model.encoder.config._attn_implementation == "eager"
+    with pytest.raises(ValueError):
+        MaskFormerForInstanceSegmentation(MaskFormerConfig(**_TINY, attn_implementation="sdpa"))
+
+    reference_config = RefSwinConfig(
+        **{key: value for key, value in _TINY["backbone_config"].items() if key != "model_type"},
+        out_indices=[1, 2, 3, 4], out_features=["stage1", "stage2", "stage3", "stage4"],
+        attn_implementation="eager",
+    )
+    reference = MaskFormerSwinBackbone(reference_config).eval()
+    mapped = {}
+    for name, value in reference.state_dict().items():
+        if name.startswith("model.layernorm."):
+            continue
+        if name.startswith("model."):
+            mapped[checkpoint_key("encoder." + name.removeprefix("model."))] = value
+        else:
+            mapped[name] = value
+    report = model.load_state_dict(mapped, strict=False)
+    assert not report.unexpected_keys
+    assert not [name for name in report.missing_keys if name.startswith("encoder.")]
+
+    pixels = torch.randn(2, 3, 64, 64)
+    for dtype in (torch.float32, torch.float16, torch.bfloat16):
+        ref_dtype, local_dtype = reference.to(dtype), model.to(dtype)
+        with torch.inference_mode():
+            expected = ref_dtype(pixels.to(dtype), output_hidden_states=True).feature_maps
+            actual = local_dtype.encode_pixels(pixels.to(dtype))
+        for expected_map, actual_map in zip(expected, actual, strict=True):
+            torch.testing.assert_close(actual_map, expected_map, atol=1e-5, rtol=1e-5)
+
+
 @pytest.mark.parametrize("method", [GPTQConfig, AWQConfig])
 @_VARIANTS
 def test_maskformer_packed_reload(tmp_path, method, model_cls, options):
@@ -117,14 +170,14 @@ def test_maskformer_packed_reload(tmp_path, method, model_cls, options):
     model.save(src)
     MaskFormerImageProcessor.load(_RELEASE, size={"shortest_edge": 64, "longest_edge": 96}).save(src)
     loading = {"backend": BACKEND.TORCH, "attn": EagerAttn(), "dtypes": DtypeConfig(compute=torch.bfloat16)}
-    quant = method(offload_to_disk=method == GPTQConfig, bits=4, group_size=32, device="cpu", fallback=None)
+    quant = method(offload=OffloadConfig(enabled=method == GPTQConfig), bits=4, group_size=32, placement=PlacementConfig(device="cpu"), fallback=None)
     wrapper = GPTQModel.load(tmp_path, hub=HubConfig(subfolder="assets", offline=True), quant=quant, **loading)
     image = torch.arange(3 * 56 * 70).reshape(3, 56, 70).byte()
     rows = [dict(wrapper.processor(image.roll(i, 1))) for i in range(3)]
     wrapper.quantize(CalibrationConfig(dataset=rows, min_length=1, batch_size=1), backend=BACKEND.TORCH)
     saved = tmp_path / "packed"
     wrapper.save(saved)
-    loaded = GPTQModel.load(saved, hub=HubConfig(offline=True), device="cpu", **loading)
+    loaded = GPTQModel.load(saved, hub=HubConfig(offline=True), placement=PlacementConfig(device="cpu"), **loading)
     assert {k for k, v in loaded.model.named_modules() if isinstance(v, BaseQuantLinear)} == {
         f"encoder.stages.3.layers.{i}.{name}" for i in range(2) for name in _TARGETS
     }

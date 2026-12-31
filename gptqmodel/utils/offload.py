@@ -79,7 +79,7 @@ def bind_private_offload_root(model: nn.Module) -> Optional[str]:
     instead of the caller's shared root (issue #5361).
     """
     config = getattr(model, "quantize_config", None)
-    if config is None or not getattr(config, "offload_to_disk", False):
+    if config is None or not getattr(getattr(config, "offload", None), "enabled", False):
         return None
 
     base = getattr(model, "_private_offload_base_root", None)
@@ -91,7 +91,7 @@ def bind_private_offload_root(model: nn.Module) -> Optional[str]:
         if attempt:
             base = os.path.abspath(os.path.expanduser(os.fspath(attempt)))
     if not base:
-        configured = getattr(config, "offload_to_disk_path", None)
+        configured = getattr(getattr(config, "offload", None), "path", None)
         if not configured:
             return None
         base = os.path.abspath(os.path.expanduser(os.fspath(configured)))
@@ -105,7 +105,8 @@ def bind_private_offload_root(model: nn.Module) -> Optional[str]:
     os.makedirs(run_root, exist_ok=True)
 
     private_config = copy.copy(config)
-    private_config.offload_to_disk_path = run_root
+    private_config.offload = copy.copy(config.offload)
+    private_config.offload.path = run_root
     model.quantize_config = private_config
     model._private_offload_base_root = base
     model._private_offload_run_root = run_root
@@ -1159,24 +1160,15 @@ def _maybe_align(mod: nn.Module, device: torch.device):
 
 @torch.inference_mode(False)
 def _clone_into_parameter(t: torch.Tensor, *, device: torch.device, dtype: Optional[torch.dtype], requires_grad: bool) -> nn.Parameter:
-    target = t
-    if dtype is not None and target.dtype != dtype:
-        target = target.to(dtype)
-    if target.device != device:
-        target = target.to(device, non_blocking=False)
-    # clone to detach from any memory-mapped storage / hook-managed views
-    target = target.detach().clone()
+    # One copy performs the dtype/device conversion and detaches from any
+    # memory-mapped storage or hook-managed view without intermediate clones.
+    target = t.detach().to(device=device, dtype=dtype, copy=True)
     return nn.Parameter(target, requires_grad=requires_grad)
 
 
 @torch.inference_mode(False)
 def _clone_into_buffer(t: torch.Tensor, *, device: torch.device, dtype: Optional[torch.dtype]) -> torch.Tensor:
-    target = t
-    if dtype is not None and target.dtype != dtype:
-        target = target.to(dtype)
-    if target.device != device:
-        target = target.to(device, non_blocking=False)
-    return target.detach().clone()
+    return t.detach().to(device=device, dtype=dtype, copy=True)
 
 
 def _possible_offload_dirs_from_hook(mod: nn.Module) -> Set[str]:

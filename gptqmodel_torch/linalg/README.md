@@ -31,17 +31,36 @@ sources compiled on demand by the [GPU dispatcher](../../docs/gpu-linalg.md).
 
 `_gpu_dispatch.linalg_dispatch` calls `try_gpu` first. For `vector_norm`, when
 no measured native envelope matches, `_gpu_vector_norm.vector_norm_fallback`
-avoids widening the whole operand for large non-last-axis FP16/BF16 inputs:
-L2 uses the native `feature_norm` read, FP64 output tiles columns at one
-million elements, and small, `out`, autograd, autocast, compiled and functorch
-calls keep Torch's path. CPU `range_safe_vector_norm_rows` chunks exceptional
-FP64 recomputation at one million elements. The blocked FP64 QR kernel keeps
-one `n * kPanelColumns` WY scratch panel and recomputes it during Q replay.
+avoids full-plane temporaries for large non-last-axis inputs and FP64 outputs
+only where the native or tiled path measured at least as fast as Torch: the
+existing FP16/BF16 L2 path is unchanged; for `dtype=torch.float64`, the native
+`feature_norm` reads FP16/BF16/FP32 inputs for every order with an FP64
+accumulator, and the base one-million-element column tile remains only when
+the native kernel is unavailable on a low-precision input. Last-axis FP64
+output uses native `vector_norm` for ord 2/+inf (row tiles when alignment
+fails) and 4 Mi-element row tiles for ord 0/1/-inf; global FP64 output uses
+native `vector_norm` for ord 2/+inf and 4 Mi-element chunks for ord 0/1/3.
+Other orders, FP64 inputs, N-D feature axes, middle axes and small inputs stay
+on Torch, as do `out`, autograd, autocast, compiled and functorch calls. CPU
+`range_safe_vector_norm_rows` chunks exceptional FP64 recomputation at one
+million elements. The blocked FP64 QR kernel keeps one `n * kPanelColumns` WY
+scratch panel and recomputes it during Q replay.
+The compact CUDA/HIP QR path writes packed reflectors into the R storage for
+wide and complete tall shapes, or into the Q buffer for square and tall
+reduced shapes whose in-place Q formation fits the cooperative grid; tall
+reduced inputs keep the workspace when the eliminated buffer is below 1 MiB,
+the grid exceeds 256 blocks, batch exceeds 16, or the backend is HIP. See
+[compact QR reflector workspace](../../docs/kernel-scratch-lifecycle.md#compact-qr-reflector-workspace).
+The CUDA Jacobi SVD and pseudoinverse fill opt-in shared memory with the work
+buffer first and then whole right-vector columns, keeping only the remaining
+columns in the resident-wave global workspace; see
+[Jacobi SVD shared-column workspace](../../docs/kernel-scratch-lifecycle.md#jacobi-svd-shared-column-workspace).
 The blocked CUDA/HIP Cholesky inverse reuses the output buffer as its inverse
 workspace for orders from 2048, writing the Gram result into the free upper
 triangle and mirroring it in a second launch; the `n²` workspace remains only
 for smaller orders and aliased non-lower-row-major layouts. See
-[GPU linear algebra](../../docs/gpu-linalg.md#bounded-norm-fallbacks-and-blocked-qr-scratch)
+[GPU linear algebra](../../docs/gpu-linalg.md#bounded-norm-fallbacks-and-blocked-qr-scratch),
+[general vector-norm fallbacks](../../docs/kernel-scratch-lifecycle.md#general-vector-norm-fallbacks-and-fp64-output)
 and [kernel scratch lifecycle](../../docs/kernel-scratch-lifecycle.md#cholesky-inverse-in-place-output-workspace).
 
 ## Module contract
@@ -112,6 +131,11 @@ factorization amortises (see `fp64_cholesky.py`). `vector_norm` at these
 sizes is bandwidth-bound at ~120 GB/s in torch; MLX's CPU reduction is 5-9x
 slower. The 4x4 calls all come from `run_torch_linalg_warmup`, which exists
 to pay one-time library init, not to do work.
+
+`fp64_cholesky` walks the trailing submatrix iteratively and copies each
+diagonal block and panel straight into the torch output, so it keeps one
+shrinking MLX workspace instead of a recursive tree of assembled factors. See
+[Host FP64 Cholesky scratch](../../docs/kernel-scratch-lifecycle.md#host-fp64-cholesky-scratch).
 
 ## Testing
 

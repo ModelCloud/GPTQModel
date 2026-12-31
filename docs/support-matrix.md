@@ -32,13 +32,23 @@ reference inventories, not a promise that every combination works on every devic
 | [LLVQ](llvq.md)            | ✅          | x | x | x | x             |
 | [Tetra](tetra.md)          | ✅          | x | x | x | x             |
 | [FITQ](fitq.md)            | ✅          | x | x | x | x             |
+| [FTQ](ftq.md)              | ✅          | x | x | x | x             |
+| [MDBF](onecompression-ptq.md#mdbf) | ✅ | x | x | x | x             |
 | [CDQuant](cdquant.md)      | ✅          | x | x | x | x             |
 | [RPTQ](rptq.md)            | ✅          | x | x | x | x             |
 | [KronQ](kronq.md)          | ✅          | x | x | x | x             |
 | [OWQ](owq.md)              | ✅          | x | x | x | x             |
+| [MixLLM](mixllm.md)        | ✅          | x | x | x | x             |
+| [QUIK](quik.md)            | ✅          | x | x | x | x             |
 | [SqueezeLLM](squeezellm.md) | ✅         | x | x | x | x             |
+| [SliM-LLM](slim-llm.md)    | ✅          | x | x | x | x             |
 | [ReCast](recast.md)        | ✅          | x | x | x | x             |
+| [AffineQuant](affinequant.md) | ✅       | x | x | x | x             |
+| [FlatQuant](flatquant.md)  | ✅          | x | x | x | x             |
+| [DuQuant](duquant.md)      | ✅          | x | x | x | x             |
 | [GPTVQ](gptvq.md)          | ✅          | x | x | x | x             |
+| [AAAC](aaac.md)            | ✅          | x | x | x | x             |
+| [SpQR](spqr.md)            | ✅          | x | x | x | x             |
 | MACaQ (MXFP4 W4A4)        | ✅          | x | x | x | x             |
 | NVFP4 (W4A16)             | ✅          | x | x | x | x             |
 | NF12                      | ✅          | x | x | x | x             |
@@ -52,6 +62,7 @@ reference inventories, not a promise that every combination works on every devic
 | JointQ                    | ✅          | ✅ | ✅ | ✅ | ✅             |
 | MagR (GPTQ/RTN preprocessing) | ✅      | ✅ | ✅ | ✅ | ✅             |
 | Astro (GPTQ/RTN preprocessing) | ✅      | ✅ | ✅ | ✅ | ✅             |
+| [OSAQ](osaq.md) (GPTQ/AWQ preprocessing) | ✅ | Existing format† | Existing format† | Existing format† | Existing format† |
 | Qronos                    | ✅          | ✅ | ✅ | ✅ | ✅             |
 | [DRQ](drq.md) (GPTQ/AWQ post-quantization) | ✅ | Existing format† | Existing format† | Existing format† | Existing format† |
 | GSQ (GPTQ, AWQ, RTN, QQQ, Paro) | ✅ | Existing format† | Existing format† | Existing format† | Existing format† |
@@ -59,7 +70,7 @@ reference inventories, not a promise that every combination works on every devic
 | [TurboQuant](turboquant.md) (KV cache) | ✅ | x | x | x | x |
 | MoEQuant (GPTQ/AWQ calibration) | ✅ | ✅ | ✅ | ✅ | x |
 
-`GGUF`, `EXL3`, `Paro`, `VPTQ`, `MACaQ`, `NF12`, and `SINQ` are currently native GPT-QModel quantization/runtime paths. SINQ publishes the non-colliding `gptqmodel_sinq` name because Transformers 5.23's `SinqHfQuantizer` owns the plain `sinq` name with a different `W_q`/`meta` layout; load SINQ checkpoints only with `GPTQModel.load`, and treat 2-bit as experimental. FP8 is load-only: GPT-QModel reads production FP8 checkpoints (transformers `FineGrainedFP8`, DeepSeek/Qwen block scales, NVIDIA ModelOpt, MXFP8, NVFP8) and no longer writes its own FP8 layout, so new checkpoints never publish a `gptqmodel_fp8` alias; legacy checkpoints that carry it remain readable and normalize to `fp8`. The MLX backend does not implement FP8: its invented Metal FP8 kernels and loader were removed, so an FP8 load with `backend="mlx"` raises a `ValueError` pointing at the Torch backend. SGLang loading is limited to `METHOD.GPTQ` with `FORMAT.GPTQ`, `FORMAT.GPTQ_V2`, or `FORMAT.MARLIN`, and `METHOD.AWQ` with `FORMAT.GEMM` or `FORMAT.MARLIN`.
+`GGUF`, `EXL3`, `Paro`, `VPTQ`, `MACaQ`, `NF12`, `SINQ`, `SliM-LLM`, and `SpQR` are currently native GPT-QModel quantization/runtime paths. SINQ publishes the non-colliding `gptqmodel_sinq` name because Transformers 5.23's `SinqHfQuantizer` owns the plain `sinq` name with a different `W_q`/`meta` layout; load SINQ checkpoints only with `GPTQModel.load`, and treat 2-bit as experimental. FP8 is load-only: GPT-QModel reads production FP8 checkpoints (transformers `FineGrainedFP8`, DeepSeek/Qwen block scales, NVIDIA ModelOpt, MXFP8, NVFP8) and no longer writes its own FP8 layout, so new checkpoints never publish a `gptqmodel_fp8` alias; legacy checkpoints that carry it remain readable and normalize to `fp8`. The MLX backend does not implement FP8: its invented Metal FP8 kernels and loader were removed, so an FP8 load with `backend="mlx"` raises a `ValueError` pointing at the Torch backend. SGLang loading is limited to `METHOD.GPTQ` with `FORMAT.GPTQ`, `FORMAT.GPTQ_V2`, or `FORMAT.MARLIN`, and `METHOD.AWQ` with `FORMAT.GEMM` or `FORMAT.MARLIN`.
 
 AQLM is loaded with `GPTQModel.load`. Official Hugging Face AQLM base-layout
 checkpoints are readable, while GPT-QModel-native AQLM checkpoints are not
@@ -119,6 +130,12 @@ unchanged. See [MagR](magr.md).
 Astro follows the same checkpoint contract: it preprocesses weights before a
 GPTQ or RTN grid fit, writes the standard GPTQ tensors, and leaves
 `quant_method` unchanged. See [Astro](astro.md).
+
+OSAQ is also not a checkpoint format: it preprocesses a working weight copy
+before a GPTQ, RTN or AWQ grid fit, writes the selected backend's standard
+tensors, and leaves `quant_method` unchanged. Its settings are recorded in
+`meta.osaq`. See [OSAQ](osaq.md).
+
 Qronos is not a checkpoint format either: it replaces the GPTQ first-column
 rounding with a cross-Gram first-code choice and damped tail solve, then
 writes the standard GPTQ tensors with `quant_method: gptq`. It requires paired
@@ -173,7 +190,7 @@ which can mix precisions inside a merged module.
 | `METHOD.GPTQ` CPU | `FORMAT.GPTQ`, `FORMAT.GPTQ_V2` | `BACKEND.GPTQ_TORCH_CPU_AVX512` |
 | `METHOD.AWQ` CPU | `FORMAT.GEMM` | `BACKEND.AWQ_TORCH_CPU_AVX512` |
 | `METHOD.GPTQ` Tenstorrent | `FORMAT.GPTQ`, `FORMAT.GPTQ_V2` | `BACKEND.GPTQ_TT_XLA`, `BACKEND.GPTQ_TTNN`, `BACKEND.GPTQ_TT_BF8` (opt-in `bf8_b` conversion) |
-| `METHOD.GPTQ` | `FORMAT.GPTQ`, `FORMAT.GPTQ_V2`, `FORMAT.GPTQ_P`, `FORMAT.MARLIN`, `FORMAT.BITBLAS` | `FORMAT.GPTQ`: `BACKEND.GPTQ_TORCH_ATEN`, `BACKEND.MACHETE`, `BACKEND.MARLIN`, `BACKEND.GPTQ_EXLLAMA_V2`, `BACKEND.GPTQ_TORCH_FUSED`, `BACKEND.GPTQ_TRITON`, `BACKEND.GPTQ_BITBLAS`, `BACKEND.GPTQ_TORCH`, `BACKEND.GPTQ_TORCH_INT8`<br>`FORMAT.GPTQ_V2`: `BACKEND.GPTQ_TORCH_ATEN`, `BACKEND.GPTQ_EXLLAMA_V2`, `BACKEND.GPTQ_TORCH_FUSED`, `BACKEND.GPTQ_TRITON`, `BACKEND.GPTQ_BITBLAS`, `BACKEND.GPTQ_TORCH`, `BACKEND.GPTQ_TORCH_INT8`<br>`FORMAT.GPTQ_P`: `BACKEND.GPTQ_TORCH`<br>`FORMAT.MARLIN`: `BACKEND.MARLIN`<br>`FORMAT.BITBLAS`: `BACKEND.GPTQ_BITBLAS` |
+| `METHOD.GPTQ` | `FORMAT.GPTQ`, `FORMAT.GPTQ_V2`, `FORMAT.GPTQ_P`, `FORMAT.MARLIN`, `FORMAT.BITBLAS` | `FORMAT.GPTQ`: `BACKEND.GPTQ_TORCH_ATEN`, `BACKEND.MACHETE`, `BACKEND.MARLIN`, `BACKEND.GPTQ_EXLLAMA_V2`, `BACKEND.GPTQ_TORCH_FUSED`, `BACKEND.GPTQ_BITBLAS`, `BACKEND.GPTQ_TORCH`, `BACKEND.GPTQ_TORCH_INT8`<br>`FORMAT.GPTQ_V2`: `BACKEND.GPTQ_TORCH_ATEN`, `BACKEND.GPTQ_EXLLAMA_V2`, `BACKEND.GPTQ_TORCH_FUSED`, `BACKEND.GPTQ_BITBLAS`, `BACKEND.GPTQ_TORCH`, `BACKEND.GPTQ_TORCH_INT8`<br>`FORMAT.GPTQ_P`: `BACKEND.GPTQ_TORCH`<br>`FORMAT.MARLIN`: `BACKEND.MARLIN`<br>`FORMAT.BITBLAS`: `BACKEND.GPTQ_BITBLAS` |
 | `METHOD.AWQ` | `FORMAT.GEMM`, `FORMAT.GEMV`, `FORMAT.GEMV_FAST`, `FORMAT.LLM_AWQ`, `FORMAT.MARLIN`, `FORMAT.BITBLAS` | `FORMAT.GEMM`: `BACKEND.AWQ_TORCH_ATEN`, `BACKEND.MACHETE`, `BACKEND.MARLIN`, `BACKEND.AWQ_EXLLAMA_V2`, `BACKEND.AWQ_GEMM`, `BACKEND.AWQ_GEMM_TRITON`, `BACKEND.AWQ_TORCH_FUSED`, `BACKEND.AWQ_TORCH`, `BACKEND.AWQ_BITBLAS`<br>`FORMAT.GEMV`: `BACKEND.AWQ_GEMV`, `BACKEND.AWQ_GEMV_TRITON`, `BACKEND.AWQ_TORCH` (CPU in-session reader)<br>`FORMAT.GEMV_FAST`: `BACKEND.AWQ_GEMV_FAST`, `BACKEND.AWQ_TORCH` (CPU in-session reader)<br>`FORMAT.LLM_AWQ`: `BACKEND.AWQ_GEMV_FAST`, `BACKEND.AWQ_TORCH` (CPU in-session reader)<br>`FORMAT.MARLIN`: `BACKEND.MACHETE`, `BACKEND.MARLIN`<br>`FORMAT.BITBLAS`: `BACKEND.AWQ_BITBLAS` |
 | `METHOD.GPTQ` / `METHOD.AWQ` Swordfish | `FORMAT.GPTQ` / `FORMAT.GEMM` | `BACKEND.SWORDFISH` |
 | `METHOD.GPTQ` / `METHOD.AWQ` / `METHOD.FP8` / `METHOD.MACAQ` Humming | `FORMAT.GPTQ`, `FORMAT.GPTQ_V2` / `FORMAT.GEMM` / `FORMAT.FP8` / `FORMAT.MXFP4` | `BACKEND.HUMMING` (opt-in; SM75+, dense W2/W4/W8 GPTQ, W4 AWQ, E4M3 FP8 and OCP MXFP4, `humming-kernels` package) |
@@ -189,14 +206,24 @@ which can mix precisions inside a merged module.
 | `METHOD.NVFP4` | `FORMAT.NVFP4` | `BACKEND.NVFP4_TORCH`, `BACKEND.MLX` on Apple Silicon |
 | `METHOD.NF12` (`nf12`) | `FORMAT.NF12` (`nf12`) | `BACKEND.NF12` (`nf12`) |
 | `METHOD.CPTC` (`cptc`) | `FORMAT.CPTC` (`cptc`) | `BACKEND.CPTC` (`cptc`) with a native CPU encoder (AVX2/AVX-512 when available), SM80+ CUDA, gfx1200/gfx1201 ROCm, `BACKEND.MLX` on Apple Silicon (direct and YAQA layouts), and Torch fallback |
+| `METHOD.FTQ` (`ftq`) | `FORMAT.FTQ` (`ftq`) | `BACKEND.FTQ` (GB10 CUDA when available; portable Torch fallback on CPU, CUDA, ROCm, and XPU), `BACKEND.FTQ_TORCH` |
+| `METHOD.MDBF` (`mdbf`) | `FORMAT.MDBF` (`mdbf_v1`) | `BACKEND.MDBF_NATIVE` (SM89/SM120/gfx1201), `BACKEND.MDBF_TRITON` (CUDA/ROCm with Triton), `BACKEND.MDBF_TORCH` (portable CPU/CUDA/ROCm/MPS) |
 | `METHOD.SINQ` (`sinq`) | `FORMAT.SINQ` (`sinq`) | `BACKEND.GPTQ_TORCH` (portable Torch decode; CPU, NVIDIA CUDA, and AMD ROCm), `BACKEND.MLX` for uniform 1D tiling on Apple Silicon |
 | `METHOD.CDQUANT` (`cdquant`) | `FORMAT.CDQUANT` (`cdquant`) | `BACKEND.CDQUANT_TORCH` (portable Torch decode; CPU, CUDA, and ROCm) |
 | `METHOD.RPTQ` (`rptq`) | `FORMAT.RPTQ` (`rptq`) | `BACKEND.RPTQ_TORCH` (portable Torch decode; CPU, CUDA, and ROCm) |
 | `METHOD.KRONQ` (`kronq`) | `FORMAT.KRONQ` (`kronq`) | `BACKEND.KRONQ_TORCH` (portable Torch decode; CPU, CUDA, and ROCm) |
 | `METHOD.OWQ` (`owq`) | `FORMAT.OWQ` (`owq`) | `BACKEND.OWQ_TORCH` (portable Torch decode; CPU, CUDA, and ROCm) |
+| `METHOD.MIXLLM` (`mixllm`) | `FORMAT.MIXLLM` (`mixllm`) | `BACKEND.MIXLLM_TORCH` (portable Torch decode; CPU, CUDA, and ROCm) |
+| `METHOD.QUIK` (`quik`) | `FORMAT.QUIK` (`quik`) | `BACKEND.QUIK_TORCH` (portable Torch decode; CPU, CUDA, and ROCm) |
 | `METHOD.SQUEEZELLM` (`squeezellm`) | `FORMAT.SQUEEZELLM` (`squeezellm`) | `BACKEND.SQUEEZELLM_TORCH` (portable Torch decode; CPU, CUDA, and ROCm) |
+| `METHOD.SLIM_LLM` (`slim_llm`) | `FORMAT.SLIM_LLM` (`slim_llm`) | `BACKEND.SLIM_LLM_TORCH` (portable Torch decode; CPU, CUDA, and ROCm) |
 | `METHOD.RECAST` (`recast`) | `FORMAT.RECAST` (`recast`) | `BACKEND.RECAST_TORCH` (portable Torch decode; CPU, CUDA, and ROCm) |
+| `METHOD.AFFINEQUANT` (`affinequant`) | `FORMAT.AFFINEQUANT` (`affinequant`) | `BACKEND.AFFINEQUANT_TORCH` (portable Torch decode; CPU, CUDA, and ROCm) |
+| `METHOD.FLATQUANT` (`flatquant`) | `FORMAT.FLATQUANT` (`flatquant`) | `BACKEND.FLATQUANT_TORCH` (portable Torch decode; CPU, CUDA, and ROCm) |
+| `METHOD.DUQUANT` (`duquant`) | `FORMAT.DUQUANT` (`duquant`) | `BACKEND.DUQUANT_TORCH` (portable Torch decode; CPU, CUDA, and ROCm) |
 | `METHOD.GPTVQ` (`gptvq`) | `FORMAT.GPTVQ` (`gptvq`) | `BACKEND.GPTVQ_TORCH` (portable Torch decode; CPU, CUDA, and ROCm) |
+| `METHOD.AAAC` (`aaac`) | `FORMAT.AAAC` (`aaac`) | `BACKEND.AAAC_TORCH` (portable Torch decode; CPU, CUDA, and ROCm) |
+| `METHOD.SPQR` (`spqr`) | `FORMAT.SPQR` (`spqr`) | `BACKEND.SPQR_TORCH` (portable Torch decode; CPU, CUDA, and ROCm) |
 | `METHOD.GGUF` | `FORMAT.GGUF` | `BACKEND.GGUF_TRITON`, `BACKEND.GGUF_CPP_CUDA`, `BACKEND.GGUF_CPP_CPU`, `BACKEND.GGUF_TORCH` |
 | `METHOD.FP8` | `FORMAT.FP8` | `BACKEND.FP8_TORCH` |
 | `METHOD.BITSANDBYTES` | `FORMAT.BITSANDBYTES` | `BACKEND.BITSANDBYTES` |

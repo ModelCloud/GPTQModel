@@ -18,6 +18,7 @@ import copy
 import pytest
 import torch
 
+from gptqmodel import OffloadConfig
 from gptqmodel.nn_modules.qlinear.macaq import MacaqLinear, MacaqTritonLinear
 from gptqmodel.quantization import FORMAT, MacaqConfig, QuantizeConfig, macaq, nvfp4
 from gptqmodel.quantization.module_config import resolve_module_constructor_config
@@ -176,9 +177,9 @@ def test_macaq_quantize_weight_rounding(rounding):
 
 
 def test_macaq_config_rounding_roundtrip_and_dynamic_override():
-    assert MacaqConfig(offload_to_disk=False).rounding == "reference"
-    assert MacaqConfig(rounding=None, offload_to_disk=False).rounding == "reference"
-    config = MacaqConfig(rounding=" RNE ", offload_to_disk=False)
+    assert MacaqConfig(offload=OffloadConfig(enabled=False)).rounding == "reference"
+    assert MacaqConfig(rounding=None, offload=OffloadConfig(enabled=False)).rounding == "reference"
+    config = MacaqConfig(rounding=" RNE ", offload=OffloadConfig(enabled=False))
     assert config.rounding == "rne"
     payload = config.to_dict()
     assert payload["rounding"] == "rne"
@@ -188,7 +189,7 @@ def test_macaq_config_rounding_roundtrip_and_dynamic_override():
     assert config.quant_linear_init_kwargs()["rounding"] == "rne"
 
     dynamic = MacaqConfig(
-        dynamic={"mlp": {"rounding": "rne"}}, offload_to_disk=False
+        dynamic={"mlp": {"rounding": "rne"}}, offload=OffloadConfig(enabled=False)
     )
     assert dynamic.dynamic_get("mlp")["rounding"] == "rne"
     module_config = resolve_module_constructor_config(
@@ -198,12 +199,12 @@ def test_macaq_config_rounding_roundtrip_and_dynamic_override():
         sym=True,
         pack_dtype=torch.int32,
         format=FORMAT.MXFP4_MACAQ,
-        init_kwargs=MacaqConfig(offload_to_disk=False).quant_linear_init_kwargs(),
+        init_kwargs=MacaqConfig(offload=OffloadConfig(enabled=False)).quant_linear_init_kwargs(),
         overrides=dynamic.resolve_module_config("mlp").overrides,
     )
     assert module_config.options_dict()["rounding"] == "rne"
     with pytest.raises(ValueError, match="rounding"):
-        MacaqConfig(rounding="ties-to-away", offload_to_disk=False)
+        MacaqConfig(rounding="ties-to-away", offload=OffloadConfig(enabled=False))
 
 
 def test_macaq_linear_rounding_runtime_and_checkpoint_config():
@@ -218,7 +219,7 @@ def test_macaq_linear_rounding_runtime_and_checkpoint_config():
         rotation="none",
         pre_mode="none",
         rounding="rne",
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
     )
     module = MacaqLinear(
         bits=4,
@@ -248,7 +249,7 @@ def test_macaq_linear_rounding_runtime_and_checkpoint_config():
         group_size=BLOCK,
         rotation="none",
         pre_mode="none",
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
     )
     legacy_restored = restore_packed_module(
         legacy, name="layer", config=legacy_config, kernel=MacaqLinear, lm_head_name="lm_head"
@@ -322,7 +323,7 @@ def test_macaq_quantizer_passes_rounding_from_config():
         exp_screen=False,
         exp_offsets=(0,),
         rounding="rne",
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
     )
     task = macaq.Macaq(layer, config)
     task.add_batch(torch.eye(BLOCK))
@@ -362,7 +363,7 @@ def test_macaq_processor_replay_uses_configured_rounding():
         exp_screen=False,
         exp_offsets=(0,),
         rounding="rne",
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
     )
     processor = MacaqProcessor(
         tokenizer=None, qcfg=config, calibration=None, backend=BACKEND.MACAQ_TORCH,
@@ -386,7 +387,7 @@ def test_macaq_processor_replay_uses_configured_rounding():
     reason="MACaQ Triton kernels require NVIDIA CUDA or ROCm gfx1201",
 )
 @pytest.mark.parametrize("rounding", ["rne", "reference"])
-def test_triton_activation_quantizers_honor_rounding(rounding):
+def test_triton_activation_quantizers_honor_rounding(monkeypatch, rounding):
     row = _midpoint_block(device="cuda")
     packed, scales = macaq_triton.quantize_mxfp4(row, rounding=rounding)
     decoded = macaq_triton.dequantize_mxfp4(packed, scales, BLOCK).to(torch.float32)
@@ -402,6 +403,19 @@ def test_triton_activation_quantizers_honor_rounding(rounding):
         row.to(torch.bfloat16), None, bh, rounding=rounding
     ).to(torch.float32)
     assert torch.equal(fused_decoded, expected_fused)
+
+    # A partial final program must write the last group and leave its
+    # neighbours finite when one element poisons the middle group.
+    monkeypatch.setattr(macaq_triton.macaq_cuda, "supported", lambda *_: False)
+    x = row.repeat(2, 17).bfloat16()
+    x[0, BLOCK] = torch.nan
+    x[1, BLOCK + 1] = torch.inf
+    direct = macaq_triton.quantize_mxfp4(x, rounding=rounding)
+    fused = macaq_triton.rot_scale_quantize_mxfp4(x, None, bh, rounding=rounding)
+    for codes, exponents in (direct, fused):
+        assert (exponents[:, 1] == 255).all()
+        assert (exponents[:, 2:] != 255).all()
+        assert torch.equal(codes[:, -BLOCK // 2:], packed.expand(2, -1))
 
 
 @pytest.mark.skipif(
@@ -541,3 +555,18 @@ def test_cuda_activation_pack_without_triton(monkeypatch, rounding):
             assert torch.equal(actual, expected)
         decoded = macaq_triton.dequantize_mxfp4(*direct, x.shape[1])
         assert torch.equal(decoded, macaq.macaq_quantize_activations(x, rounding=rounding))
+
+
+@pytest.mark.parametrize("rounding", ["reference", "rne"])
+def test_cuda_rotated_fp32_prefill_at_16_mib(monkeypatch, rounding):
+    if not torch.cuda.is_available() or not macaq_triton.macaq_cuda.supported(torch.device("cuda"), torch.bfloat16):
+        pytest.skip("Native MACaQ rotation requires CUDA SM80+ and NVRTC")
+    # Exercise dispatch with Triton available, including the largest CUDA prefill.
+    monkeypatch.setattr(macaq_triton, "TRITON_AVAILABLE", True)
+    monkeypatch.setattr(macaq_triton, "_rot_scale_quant_kernel", None, raising=False)
+    x = torch.randn(1024, 4096, device="cuda", dtype=torch.float32)
+    identity = torch.eye(32, device=x.device)
+    packed, scales = macaq_triton.rot_scale_quantize_mxfp4(x, bh=identity, rounding=rounding)
+    actual = macaq_triton.dequantize_mxfp4(packed, scales, x.shape[1])
+    expected = macaq.macaq_quantize_activations(x.bfloat16(), rounding=rounding)
+    assert torch.equal(actual, expected)

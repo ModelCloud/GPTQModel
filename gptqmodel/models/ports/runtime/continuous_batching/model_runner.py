@@ -111,7 +111,7 @@ class ModelRunner:
             )
         # For decode fast path batches, we pad using powers of 2 and use no KV
         else:
-            num_q_tokens = pad_to_pow2(num_q_tokens, self.cb_config.max_requests_per_batch)
+            num_q_tokens = pad_to_pow2(num_q_tokens, self.cb_config.batching.max_batch_size)
             max_kv_read = 0
         return num_q_tokens, max_kv_read
 
@@ -269,9 +269,9 @@ class ModelRunner:
                 num_requests = 1
                 while True:
                     total_duration += self.run_one_warmup(model=model, num_q_tokens=num_requests, max_kv_read=None)
-                    if num_requests >= self.cb_config.max_requests_per_batch:
+                    if num_requests >= self.cb_config.batching.max_batch_size:
                         break
-                    num_requests = min(2 * num_requests, self.cb_config.max_requests_per_batch)
+                    num_requests = min(2 * num_requests, self.cb_config.batching.max_batch_size)
 
             # Switch to the other IO pair if this is async
             if isinstance(self.inputs_and_outputs, ContinuousBatchingAsyncIOs):
@@ -290,14 +290,14 @@ class ModelRunner:
             num_requests = num_q_tokens
             status = RequestStatus.DECODING
             num_q_tokens = 1
-            max_kv_read = self.cb_config.page_size
+            max_kv_read = self.cb_config.kv.tokens_per_page
             logger.debug(f"Warming up decode fast path for {num_requests = }.")
         else:
             num_requests = 1
             status = RequestStatus.PREFILLING
             logger.debug(f"Warming up varlen path for {num_q_tokens = }, {max_kv_read = }.")
         # To limit the compute cost of prefill warmup, we cap the past length to the page size
-        past_length = min(max_kv_read, self.cb_config.page_size)
+        past_length = min(max_kv_read, self.cb_config.kv.tokens_per_page)
         future_states = create_warmup_future_states(num_requests, status, num_q_tokens, past_length, self.cache)
         if not future_states:
             logger.warning(

@@ -24,6 +24,7 @@ from gptqmodel.looper.awq_processor import AWQProcessor
 from gptqmodel.looper.named_module import NamedModule
 from gptqmodel.looper.stage_subset import CalibrationCoveragePolicy, SubsetPlan
 from gptqmodel.quantization.config import AWQConfig, CalibrationConfig
+from gptqmodel.utils.load_policy import PlacementConfig
 
 
 class _ImmediateFuture:
@@ -126,7 +127,7 @@ def _plan(named_modules):
 
 
 def test_uncovered_expert_is_pruned_from_awq_layer_state(monkeypatch):
-    qcfg = AWQConfig(device="cpu", group_size=16, fallback=None)
+    qcfg = AWQConfig(placement=PlacementConfig(device="cpu"), group_size=16, fallback=None)
     layer = _layer(num_experts=3)
     processor = _processor(qcfg, layer)
     named = _named_modules(layer)
@@ -197,7 +198,7 @@ def test_uncovered_expert_is_pruned_from_awq_layer_state(monkeypatch):
 def test_pruned_module_does_not_block_layer_completion():
     """Pruning drops every AWQ record of the module, so the layer still completes."""
 
-    qcfg = AWQConfig(device="cpu", group_size=16, fallback=None)
+    qcfg = AWQConfig(placement=PlacementConfig(device="cpu"), group_size=16, fallback=None)
     layer = _layer(num_experts=2)
     processor = _processor(qcfg, layer)
     named = _named_modules(layer)
@@ -283,7 +284,7 @@ def _build_tiny_qwen3_moe(model_dir):
 def test_tiny_qwen3_moe_awq_fallback_none_keeps_uncovered_experts_dense(tmp_path):
     """The issue's repro: AWQ + ``fallback=None`` with experts that get no tokens."""
 
-    from gptqmodel import BACKEND, GPTQModel
+    from gptqmodel import BACKEND, DtypeConfig, GPTQModel, PlacementConfig
     from gptqmodel.nn_modules.qlinear import BaseQuantLinear
 
     if not torch.cuda.is_available():
@@ -293,7 +294,7 @@ def test_tiny_qwen3_moe_awq_fallback_none_keeps_uncovered_experts_dense(tmp_path
     config, calibration = _build_tiny_qwen3_moe(model_dir)
     qcfg = AWQConfig(bits=4, group_size=32, fallback=None)
 
-    model = GPTQModel.load(str(model_dir), quant=qcfg, dtype=torch.float16)
+    model = GPTQModel.load(str(model_dir), quant=qcfg, dtypes=DtypeConfig(compute=torch.float16))
     model.quantize(CalibrationConfig(dataset=calibration, batch_size=4, min_length=1))
 
     excluded = {
@@ -322,7 +323,7 @@ def test_tiny_qwen3_moe_awq_fallback_none_keeps_uncovered_experts_dense(tmp_path
 
     output_dir = tmp_path / "awq"
     model.save(output_dir)
-    reloaded = GPTQModel.load(str(output_dir), backend=BACKEND.TORCH, device="cuda:0")
+    reloaded = GPTQModel.load(str(output_dir), backend=BACKEND.TORCH, placement=PlacementConfig(device="cuda:0"))
     input_ids = calibration[0]["input_ids"].to("cuda:0")
     with torch.no_grad():
         logits = reloaded.model(input_ids=input_ids).logits

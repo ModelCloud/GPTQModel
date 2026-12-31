@@ -23,7 +23,7 @@ import pytest
 import torch
 from transformers import AutoModelForCausalLM, LlamaConfig, LlamaForCausalLM
 
-from gptqmodel import BACKEND, CalibrationConfig, EagerAttn, GPTQModel
+from gptqmodel import BACKEND, CalibrationConfig, EagerAttn, GPTQModel, PlacementConfig
 from gptqmodel.nn_modules.qlinear import GPTQQuantLinear
 from gptqmodel.quantization import QuantizeConfig
 from gptqmodel.utils.model import _materialize_hf_sym_qzeros
@@ -98,7 +98,7 @@ def _build_legacy_checkpoint(tmp_path):
     wrapped = GPTQModel.load(
         str(current_dir),
         quant=QuantizeConfig(
-            bits=BITS, group_size=GROUP, desc_act=False, sym=True, device="cpu",
+            bits=BITS, group_size=GROUP, desc_act=False, sym=True, placement=PlacementConfig(device="cpu"),
         ),
         backend=BACKEND.GPTQ_TORCH,
     )
@@ -255,7 +255,7 @@ def test_legacy_symmetric_checkpoint_loads_on_a_cpu_only_budget(tmp_path):
     legacy_dir = _build_legacy_checkpoint(tmp_path)
     model = GPTQModel.load(
         str(legacy_dir),
-        placement=Placement.budget({"cpu": "4GiB"}),
+        placement=PlacementConfig(plan=Placement.budget({"cpu": "4GiB"})),
         attn=EagerAttn(),
     ).model.eval()
 
@@ -263,11 +263,11 @@ def test_legacy_symmetric_checkpoint_loads_on_a_cpu_only_budget(tmp_path):
     quantized = [module for module in model.modules() if hasattr(module, "qweight")]
     assert quantized
     for module in quantized:
-        supported = type(module).SUPPORTS_DEVICES or []
+        supported = type(module).CONSTRAINTS.devices or []
         assert DEVICE.CPU in supported or DEVICE.ALL in supported, type(module).__name__
         assert module.qweight.device.type == "cpu"
     reference = GPTQModel.load(
-        str(legacy_dir), device="cpu", backend=BACKEND.TORCH, attn=EagerAttn(),
+        str(legacy_dir), placement=PlacementConfig(device="cpu"), backend=BACKEND.TORCH, attn=EagerAttn(),
     ).model.eval()
     # A CPU kernel other than the portable reference: kernel-level tolerance.
     torch.testing.assert_close(got, _forward(reference, "cpu"), rtol=1e-2, atol=5e-3)
@@ -287,14 +287,14 @@ def test_matching_width_legacy_checkpoint_loads_on_cpu_offload(tmp_path):
     legacy_dir = _build_legacy_checkpoint(tmp_path)
     model = GPTQModel.load(
         str(legacy_dir),
-        placement=Placement.budget({"accel:0": "32KiB", "cpu": "4GiB"}),
+        placement=PlacementConfig(plan=Placement.budget({"accel:0": "32KiB", "cpu": "4GiB"})),
         attn=EagerAttn(),
     ).model.eval()
 
     assert "cpu" in set(model.hf_device_map.values())
     got = _forward(model, "cuda:0").float().cpu()
     reference = GPTQModel.load(
-        str(legacy_dir), device="cpu", backend=BACKEND.TORCH, attn=EagerAttn(),
+        str(legacy_dir), placement=PlacementConfig(device="cpu"), backend=BACKEND.TORCH, attn=EagerAttn(),
     ).model.eval()
     want = _forward(reference, "cpu").float()
     torch.testing.assert_close(got, want, rtol=2e-2, atol=2e-2)

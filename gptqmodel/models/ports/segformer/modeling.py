@@ -10,7 +10,13 @@ from torch.nn import functional as F
 
 from ..d_fine.encoder import DFineFeedForward, DFineSelfAttn
 from ..model_entry import TypedModelBase
-from ..runtime import GradientCheckpointingLayer, ModelOutput, SequenceClassifierOutput, can_return_tuple
+from ..runtime import (
+    BaseModelOutput,
+    GradientCheckpointingLayer,
+    ModelOutput,
+    SequenceClassifierOutput,
+    can_return_tuple,
+)
 from .checkpoint import normalize_checkpoint_state
 from .configuration import SegformerConfig
 
@@ -148,6 +154,21 @@ class SegformerBase(TypedModelBase):
         if pixel_values.ndim != 4 or not pixel_values.numel():
             raise ValueError("Expected a nonempty BCHW image batch")
         return self.encoder(pixel_values)
+
+
+class SegformerModel(SegformerBase):
+    input_modalities = ("image",)
+    _keys_to_ignore_on_load_unexpected = [r"^classifier\.(weight|bias)$"]
+
+    def __init__(self, config):
+        super().__init__(config)
+        self.post_init()
+
+    @can_return_tuple
+    def forward(self, pixel_values, labels=None, output_hidden_states=None, **kwargs):
+        trace = self.config.output_hidden_states if output_hidden_states is None else output_hidden_states
+        features = self.encode(pixel_values, labels)
+        return BaseModelOutput(last_hidden_state=features[-1], hidden_states=features if trace else None)
 
 
 class SegformerForSemanticSegmentation(SegformerBase):

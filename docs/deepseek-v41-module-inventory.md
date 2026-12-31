@@ -10,11 +10,11 @@ The package-owned `DeepSeekV41FlashQModel.loader` selects the config and model
 for the published checkpoint.
 
 ```python
-from gptqmodel import GPTQModel
+from gptqmodel import PlacementConfig, GPTQModel
 
 model = GPTQModel.load(
     src="deepseek-ai/DeepSeek-V4.1-Flash-1017",
-    placement="accel",
+    placement=PlacementConfig(plan="accel"),
 )
 ```
 
@@ -28,6 +28,17 @@ compute capability 8.0 or later use Marlin for tile-aligned projections.
 `backend="marlin"` explicitly requires Marlin for every packed projection.
 `backend="torch"` selects the reference path, which decodes one projection
 at a time. The cache stores keys and values in BF16.
+
+Portable MXFP4 and MXFP8 decode no longer materializes full code, cast, factor
+and product planes beside the returned weight.  `decode_e2m1_rows`,
+`decode_weight`, `decode_mxfp8_rows`, `E8M0Linear.forward` and
+`nearest_e2m1` fill one output from bounded row tiles; E8M0 projections stage
+four output tiles at a time, and E2M1 rounding clamps one magnitude tile in
+place and fills the returned output directly.  Bitwise parity with the prior
+full-plane formulas and FP64 oracles is covered by
+`tests/test_torch_helpers_scratch_memory.py`; see
+[portable Torch helper scratch](kernel-scratch-lifecycle.md#portable-torch-helper-scratch)
+and [portable helper ternary scale and E2M1 rounding scratch](kernel-scratch-lifecycle.md#portable-helper-ternary-scale-and-e2m1-rounding-scratch).
 
 The Blackwell path keeps the original weight and scale bytes and passes E4M3
 activation codes with their block-32 E8M0 scales to the matrix multiply.

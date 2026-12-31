@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Quantize the language decoder of LLaVA-NeXT."""
 
+from gptqmodel import capabilities as caps
+
 from ..local import LocalModelLoader
 from .llava import LlavaQModel
 
@@ -13,6 +15,9 @@ def checkpoint_key(name):
 
 
 class LlavaNextQModel(LlavaQModel):
+    TRAITS = frozenset({caps.TRAIT.VISION})
+    SUPPORTS = caps.SDPA | caps.FLASH
+
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.llava_next.modeling.LlavaNextConfig",
         model_class="gptqmodel.models.ports.llava_next.modeling.LlavaNextForConditionalGeneration",

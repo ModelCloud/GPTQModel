@@ -6,6 +6,7 @@ import math
 import pytest
 import torch
 
+from gptqmodel import OffloadConfig
 from gptqmodel.looper.named_module import NamedModule
 from gptqmodel.looper.native_processor import NATIVE_INPUTS_STATE_KEY
 from gptqmodel.quantization import Qronos, ResComp
@@ -31,7 +32,7 @@ def test_token_loss_scaling(solver, device, blocksize):
     def solve(factor):
         options = {"rescomp": ResCompConfig(alpha=1.0, beta=0.5)} if solver is ResComp else {"qronos": QronosConfig()}
         config = GPTQConfig(
-            bits=4, group_size=-1, sym=True, desc_act=True, act_group_aware=False, offload_to_disk=False, **options
+            bits=4, group_size=-1, sym=True, desc_act=True, act_group_aware=False, offload=OffloadConfig(enabled=False), **options
         )
         layer = torch.nn.Linear(128, 64, bias=False, device=device, dtype=weight.dtype)
         layer.weight.detach().copy_(weight)

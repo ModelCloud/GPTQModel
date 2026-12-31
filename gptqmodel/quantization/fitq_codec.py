@@ -23,6 +23,11 @@ from typing import Dict, Optional, Tuple
 import torch
 
 from ..utils.deterministic_order import deterministic_topk
+from ..utils.hadamard_numerics import (
+    butterfly_inplace,
+    hadamard_autograd,
+    row_scales,
+)
 
 
 _U32 = 0xFFFFFFFF
@@ -258,6 +263,7 @@ def check_pad_bits(code: FITQCode, words: torch.Tensor, n_values: int) -> torch.
 
 
 _DECODE_RING_SCRATCH_BYTES = 256 << 20
+_ENCODE_RING_SCRATCH_BYTES = 128 << 20
 
 
 def _decode_ring_chunk(words: torch.Tensor, code: FITQCode, n_values: int) -> torch.Tensor:
@@ -438,30 +444,16 @@ def hadamard_blocks(x: torch.Tensor, block: int) -> torch.Tensor:
     shape = x.shape
     y = x.reshape(-1, n // block, block)
     if torch.is_grad_enabled() and x.requires_grad:
-        h = 1
-        while h < block:
-            y = y.reshape(y.shape[0], y.shape[1], block // (2 * h), 2, h)
-            a = y[..., 0, :]
-            b = y[..., 1, :]
-            y = torch.stack((a + b, a - b), dim=-2).reshape(y.shape[0], y.shape[1], block)
-            h *= 2
-        return (y * (1.0 / math.sqrt(block))).reshape(shape)
+        return hadamard_autograd(y, block, False).reshape(shape)
 
     # One working copy plus a half-size butterfly temp replaces the three
     # full-size intermediates of the out-of-place path.
+    pre, post = row_scales(y, block)
     work = y.clone()
-    h = 1
-    while h < block:
-        view = work.view(work.shape[0], work.shape[1], block // (2 * h), 2, h)
-        a = view[..., 0, :]
-        b = view[..., 1, :]
-        old_a = a.clone()
-        a.add_(b)
-        b.neg_()
-        b.add_(old_a)
-        del old_a
-        h *= 2
+    work.mul_(pre.unsqueeze(-1))
+    butterfly_inplace(work, block)
     work.mul_(1.0 / math.sqrt(block))
+    work.mul_(post.unsqueeze(-1))
     return work.reshape(shape)
 
 
@@ -482,18 +474,11 @@ def _hadamard_blocks_owned(x: torch.Tensor, block: int) -> torch.Tensor:
         raise ValueError(f"FITQ: Hadamard block {block} must be a power of two dividing {n}")
     shape = x.shape
     work = x.reshape(-1, n // block, block)
-    h = 1
-    while h < block:
-        view = work.view(work.shape[0], work.shape[1], block // (2 * h), 2, h)
-        a = view[..., 0, :]
-        b = view[..., 1, :]
-        old_a = a.clone()
-        a.add_(b)
-        b.neg_()
-        b.add_(old_a)
-        del old_a
-        h *= 2
+    pre, post = row_scales(work, block)
+    work.mul_(pre.unsqueeze(-1))
+    butterfly_inplace(work, block)
     work.mul_(1.0 / math.sqrt(block))
+    work.mul_(post.unsqueeze(-1))
     return work.reshape(shape)
 
 
@@ -519,7 +504,15 @@ def rotate(x: torch.Tensor, signs: Optional[torch.Tensor], block: int) -> torch.
 
     if block == 1:
         return x
-    return hadamard_blocks(x * signs, block)
+    if x.is_contiguous():
+        work = x * signs
+    else:
+        # Produce one contiguous owned plane instead of a broadcast product
+        # followed by the contiguous copy inside the butterfly. The out=
+        # multiply writes that layout in a single pass.
+        work = torch.empty(x.shape, dtype=x.dtype, device=x.device)
+        torch.mul(x, signs, out=work)
+    return _hadamard_blocks_owned(work, block)
 
 
 def unrotate(y: torch.Tensor, signs: Optional[torch.Tensor], block: int) -> torch.Tensor:
@@ -527,7 +520,10 @@ def unrotate(y: torch.Tensor, signs: Optional[torch.Tensor], block: int) -> torc
 
     if block == 1:
         return y
-    return hadamard_blocks(y, block) * signs
+    work = y.clone() if y.is_contiguous() else y.contiguous()
+    work = _hadamard_blocks_owned(work, block)
+    work.mul_(signs)
+    return work
 
 
 def to_rotated_basis(
@@ -726,23 +722,12 @@ def _beam_pass(
     return chosen, chosen_fine, costs[:, 0]
 
 
-def encode_rings_reference(
+def _encode_rings_chunk(
     targets: torch.Tensor,
-    code: FITQCode | str,
-    keep: Optional[int] = None,
-    warmup_steps: int = 16,
+    code: FITQCode,
+    keep: int,
+    warmup_steps: int,
 ) -> Tuple[torch.Tensor, torch.Tensor]:
-    """Encode rings of q-domain targets ``[R, n_values]`` into stream words ``[R, W]``.
-
-    Two passes per ring (tail-biting): pass 1 warms the beam up on the ring's
-    last ``warmup_steps`` steps, runs every step and reads the prefix ``P`` (the
-    final ``L - kS`` trellis bits). Pass 2 starts from ``P`` and forces the
-    last steps to write ``P`` again, so the stored ring is consistent.
-    Returns ``(words int64 [R, W], q uint8 [R, n_values])``.
-    """
-
-    code = get_code(code) if isinstance(code, str) else code
-    keep = code.default_keep if keep is None else int(keep)
     rings, n_values = targets.shape
     n_steps = n_values // VALUES_PER_STEP
     device = targets.device
@@ -789,6 +774,51 @@ def encode_rings_reference(
         words = coarse_words
     q = decode_rings(words, code, n_values)
     return words & _U32, q
+
+
+def encode_rings_reference(
+    targets: torch.Tensor,
+    code: FITQCode | str,
+    keep: Optional[int] = None,
+    warmup_steps: int = 16,
+) -> Tuple[torch.Tensor, torch.Tensor]:
+    """Encode rings of q-domain targets ``[R, n_values]`` into stream words ``[R, W]``.
+
+    Two passes per ring (tail-biting): pass 1 warms the beam up on the ring's
+    last ``warmup_steps`` steps, runs every step and reads the prefix ``P`` (the
+    final ``L - kS`` trellis bits). Pass 2 starts from ``P`` and forces the
+    last steps to write ``P`` again, so the stored ring is consistent. Rings
+    are independent, so they are evaluated in chunks that keep the candidate
+    and backpointer tables within a bounded scratch budget.
+    Returns ``(words int64 [R, W], q uint8 [R, n_values])``.
+    """
+
+    code = get_code(code) if isinstance(code, str) else code
+    keep = code.default_keep if keep is None else int(keep)
+    rings, n_values = targets.shape
+    n_steps = n_values // VALUES_PER_STEP
+    if rings == 0:
+        return (
+            torch.empty((0, code.words_per_ring(n_values)), dtype=torch.int64, device=targets.device),
+            torch.empty((0, n_values), dtype=torch.uint8, device=targets.device),
+        )
+    candidate_bytes = 192 if code.split else 128
+    per_ring = (
+        keep * (1 << code.trellis_kS) * candidate_bytes
+        + n_steps * keep * (48 if code.split else 16)
+        + n_values
+    )
+    chunk = max(1, _ENCODE_RING_SCRATCH_BYTES // max(1, per_ring))
+    words_chunks = []
+    q_chunks = []
+    for start in range(0, rings, chunk):
+        stop = min(start + chunk, rings)
+        words, q = _encode_rings_chunk(targets[start:stop], code, keep, warmup_steps)
+        words_chunks.append(words)
+        q_chunks.append(q)
+    if len(words_chunks) == 1:
+        return words_chunks[0], q_chunks[0]
+    return torch.cat(words_chunks), torch.cat(q_chunks)
 
 
 def q_targets(x: torch.Tensor, code: FITQCode | str, unit: float) -> torch.Tensor:

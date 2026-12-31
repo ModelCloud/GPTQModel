@@ -21,6 +21,7 @@ import pytest
 import torch
 import torch.nn as nn
 
+from gptqmodel.kernel_capabilities import KERNEL_FEATURE
 from gptqmodel.nn_modules.qlinear._compile_support import compile_level, graph_capture_safe
 from gptqmodel.nn_modules.qlinear.bitsandbytes import BitsAndBytesLinear
 from gptqmodel.nn_modules.qlinear.fp8 import TorchFP8Linear
@@ -358,7 +359,7 @@ def test_kernel_reaches_declared_compile_level(case):
                 "captured; capture is declared for the native-FP8 path"
             )
         assert result.graph_capture is True, (
-            f"{case.cls.__name__}: declares SUPPORTS_GRAPH_CAPTURE=True but capture "
+            f"{case.cls.__name__}: declares KERNEL_FEATURE.GRAPH_CAPTURE but capture "
             f"failed: {result.graph_capture_error}"
         )
     elif result.graph_capture:
@@ -370,9 +371,9 @@ def test_kernel_reaches_declared_compile_level(case):
         warnings.warn(message, stacklevel=1)
         print(f"NOTE: {message}")
         if not unsafe and result.output_close.get("cudagraph", True):
-            setattr(case.cls, "SUPPORTS_GRAPH_CAPTURE", True)
+            case.cls.SUPPORTS = case.cls.SUPPORTS | {KERNEL_FEATURE.GRAPH_CAPTURE}
             warnings.warn(
-                f"{case.cls.__name__}: declaration raised to SUPPORTS_GRAPH_CAPTURE=True "
+                f"{case.cls.__name__}: declaration raised to KERNEL_FEATURE.GRAPH_CAPTURE "
                 "after a measured capture matched eager",
                 stacklevel=1,
             )

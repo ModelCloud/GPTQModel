@@ -14,6 +14,7 @@ from datashoal import SafeTensors
 from torch import nn
 from torch.nn import functional as F
 
+from gptqmodel.kernel_capabilities import KERNEL_FEATURE, KERNEL_TRAIT, KernelConstraints
 from gptqmodel_torch.conv1d import Conv1D
 
 from ...models._const import DEVICE, PLATFORM
@@ -96,15 +97,19 @@ def _signs(packed: torch.Tensor) -> torch.Tensor:
     return (1 - 2 * ((packed[:, None].long() >> shifts) & 1)).flatten().float()
 
 
+@functools.lru_cache(maxsize=None)
+def _is_gb10(device: torch.device) -> bool:
+    return torch.cuda.get_device_capability(device) == (12, 1)
+
+
 def _native_backend(device: torch.device, backend: str):
-    if backend != "torch" and device.type == "cuda" and torch.version.hip is None:
+    if backend != "torch" and device.type == "cuda" and torch.version.hip is None and _is_gb10(device):
         try:
             from ...quantization import ftq_gb10
         except ImportError:
             pass
         else:
-            if ftq_gb10.supported(device):
-                return ftq_gb10
+            return ftq_gb10
     if backend == "gb10":
         raise ValueError("The FTQ gb10 backend requires NVIDIA GB10 and Triton")
     return None
@@ -736,23 +741,28 @@ class FTQModelLinear(_FTQExecution, WeightOnlyQuantLinear):
     MODEL_FRAME_WEIGHT_LAYOUT = "out_in"
     MODEL_FRAME_WEIGHT_DTYPE = torch.float32
 
-    SUPPORTS_BACKENDS = [BACKEND.FTQ, BACKEND.FTQ_TORCH]
-    SUPPORTS_METHODS = [METHOD.FTQ]
-    SUPPORTS_FORMATS = {FORMAT.FTQ: 100}
-    SUPPORTS_BITS = METHOD_SUPPORTED_BITS[METHOD.FTQ]
-    SUPPORTS_SHARDS = True
-    SUPPORTS_TRAINING = False
-    SUPPORTS_COMPILE_LEVEL = COMPILE_LEVEL.EAGER
-    SUPPORTS_GRAPH_CAPTURE = False
-    SUPPORTS_COMPILE_EAGER_REASON = "FTQ dispatches packed projection kernels outside the compiled graph."
-    SUPPORTS_AUTO_PADDING = False
-    SUPPORTS_IN_FEATURES_DIVISIBLE_BY = [1]
-    SUPPORTS_OUT_FEATURES_DIVISIBLE_BY = [1]
-    SUPPORTS_DEVICES = [DEVICE.CPU, DEVICE.CUDA, DEVICE.ROCM, DEVICE.XPU]
-    SUPPORTS_PLATFORM = [PLATFORM.ALL]
-    SUPPORTS_PACK_DTYPES = [torch.int32]
-    SUPPORTS_ADAPTERS = []
-    SUPPORTS_DTYPES = list(_FLOAT_DTYPES)
+    TRAITS = frozenset({KERNEL_TRAIT.WEIGHT_ONLY})
+    SUPPORTS = frozenset({
+        KERNEL_FEATURE.SHARDS,
+        KERNEL_FEATURE.SHARDED_LOAD,
+        KERNEL_FEATURE.BACKEND_SELECTION,
+        KERNEL_FEATURE.RAW_PACKING,
+    })
+    CONSTRAINTS = KernelConstraints(
+        backends=(BACKEND.FTQ, BACKEND.FTQ_TORCH),
+        methods=(METHOD.FTQ,),
+        formats={FORMAT.FTQ: 100},
+        bits=METHOD_SUPPORTED_BITS[METHOD.FTQ],
+        compile_level=COMPILE_LEVEL.EAGER,
+        compile_eager_reason="FTQ dispatches packed projection kernels outside the compiled graph.",
+        in_features_divisible_by=(1,),
+        out_features_divisible_by=(1,),
+        devices=(DEVICE.CPU, DEVICE.CUDA, DEVICE.ROCM, DEVICE.XPU),
+        platforms=(PLATFORM.ALL,),
+        pack_dtypes=(torch.int32,),
+        adapters=(),
+        dtypes=tuple(_FLOAT_DTYPES),
+    )
 
     QUANT_TYPE = "ftq"
     CHECKPOINT_REQUIRED_BUFFERS = ("ftq_payload", "ftq_scales", "ftq_signs_in", "bias")

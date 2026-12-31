@@ -5,11 +5,12 @@ from .configuration import L3_DEPTHS
 
 
 def checkpoint_key(name):
-    if name.startswith("swiftformer.patch_embed.patch_embedding."):
-        return "embedder." + name.removeprefix("swiftformer.patch_embed.patch_embedding.")
-    if not name.startswith("swiftformer.encoder.network."):
+    name = name.removeprefix("swiftformer.")
+    if name.startswith("patch_embed.patch_embedding."):
+        return "embedder." + name.removeprefix("patch_embed.patch_embedding.")
+    if not name.startswith("encoder.network."):
         return name
-    index, _, path = name.removeprefix("swiftformer.encoder.network.").partition(".")
+    index, _, path = name.removeprefix("encoder.network.").partition(".")
     stage = (int(index) + 1) // 2
     prefix = f"encoder.layers.{stage}."
     if int(index) % 2:

@@ -20,7 +20,8 @@ from tokenizers.pre_tokenizers import Whitespace
 from tokenizers.trainers import WordLevelTrainer
 from transformers import LlamaConfig, LlamaForCausalLM, PreTrainedTokenizerFast
 
-from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, OffloadConfig, PlacementConfig
+from gptqmodel.kernel_capabilities import KERNEL_TRAIT
 from gptqmodel.quantization import FORMAT
 from gptqmodel.quantization.config import RTNConfig
 
@@ -98,14 +99,14 @@ def quantized_model(tmp_path_factory):
             }
         )
 
-    qcfg = RTNConfig(bits=4, group_size=128, offload_to_disk=False, device="cpu")
+    qcfg = RTNConfig(bits=4, group_size=128, offload=OffloadConfig(enabled=False), placement=PlacementConfig(device="cpu"))
     # Pin FP16 so the live model matches the FP16 reload below bit-for-bit;
     # without it a CPU load picks bfloat16 for the unquantized layers.
     model = GPTQModel.load(
         str(model_dir),
         quant=qcfg,
         backend=BACKEND.TORCH,
-        dtype=torch.float16,
+        dtypes=DtypeConfig(compute=torch.float16),
     )
     model.quantize(
         CalibrationConfig(
@@ -131,7 +132,7 @@ def test_pack_keeps_the_kernel_runtime_qzero_layout(quantized_model):
     model, _, _, _ = quantized_model
     module = model.model.get_submodule(_MODULE)
 
-    assert getattr(type(module), "REQUIRES_FORMAT_V2", False)
+    assert (KERNEL_TRAIT.REQUIRES_FORMAT_V2 in getattr(type(module), "TRAITS", ()))
     assert module.qzero_format() == 2
     assert module._checkpoint_format_on_disk == FORMAT.GPTQ
 
@@ -155,8 +156,8 @@ def test_in_memory_logits_match_the_reloaded_checkpoint(quantized_model):
     reloaded = GPTQModel.load(
         str(checkpoint),
         backend=BACKEND.TORCH,
-        device="cpu",
-        dtype=torch.float16,
+        placement=PlacementConfig(device="cpu"),
+        dtypes=DtypeConfig(compute=torch.float16),
     )
     reloaded_logits = _logits(reloaded, tokenizer)
 

@@ -189,12 +189,14 @@ def test_torch_linear_rejects_non_bool_compile():
 
 
 def test_quantize_config_compile_is_runtime_only():
-    from gptqmodel import QuantizeConfig
+    from gptqmodel import QuantizeConfig, RuntimeConfig
 
-    config = QuantizeConfig(bits=4, group_size=128, compile=False)
+    config = QuantizeConfig(bits=4, group_size=128, runtime=RuntimeConfig(torch_compile=False))
     assert config.quant_linear_init_kwargs()["compile"] is False
     assert "compile" not in config.to_dict()
-    assert QuantizeConfig.from_quant_config(config.to_dict()).compile is True
+    assert QuantizeConfig.from_quant_config(config.to_dict()).quant_linear_init_kwargs()["compile"] is True
+    with pytest.raises(TypeError, match="compile"):
+        QuantizeConfig(compile=False)
 
 
 def _guard_assertion_from_dynamo_frame():

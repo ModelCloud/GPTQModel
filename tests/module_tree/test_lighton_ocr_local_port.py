@@ -6,7 +6,17 @@ import json
 import pytest
 import torch
 
-from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, GPTQConfig, GPTQModel, ModelConfig
+from gptqmodel import (
+    BACKEND,
+    AWQConfig,
+    CalibrationConfig,
+    DtypeConfig,
+    GPTQConfig,
+    GPTQModel,
+    ModelConfig,
+    OffloadConfig,
+    PlacementConfig,
+)
 from gptqmodel.models.definitions.lighton_ocr import LightOnOcrQModel
 from gptqmodel.models.definitions.mistral3 import Mistral3GPTQ
 from gptqmodel.models.local import local_model_loader_for_config
@@ -103,7 +113,7 @@ def pixels(height, width):
 @torch.no_grad()
 def test_two_unequal_pages_do_not_share_vision_attention(tmp_path, checkpoint):
     assert isinstance(ModelConfig.load(tmp_path), LightOnOcrConfig)
-    wrapper = GPTQModel.load(tmp_path, device="cpu", dtype=torch.float32, backend=BACKEND.TORCH)
+    wrapper = GPTQModel.load(tmp_path, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float32), backend=BACKEND.TORCH)
     assert isinstance(wrapper, LightOnOcrQModel)
     processor, model = wrapper.processor, wrapper.model
     images = [pixels(33, 46), pixels(56, 30)]
@@ -125,16 +135,16 @@ def test_two_unequal_pages_do_not_share_vision_attention(tmp_path, checkpoint):
 @pytest.mark.parametrize("method", [GPTQConfig, AWQConfig])
 @torch.no_grad()
 def test_lighton_ocr_packs_and_preserves_processor(tmp_path, checkpoint, method):
-    config = method(bits=4, group_size=16, device="cpu", offload_to_disk=method is GPTQConfig)
+    config = method(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=method is GPTQConfig))
     if method is AWQConfig:
         config.fallback = None
-    wrapper = GPTQModel.load(tmp_path, quant=config, dtype=torch.bfloat16, backend=BACKEND.TORCH)
+    wrapper = GPTQModel.load(tmp_path, quant=config, dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH)
     pixels_and_prompt = {"images": pixels(36, 44), "text": "<image>read this page"}
     data = wrapper.processor(**pixels_and_prompt)
     wrapper.quantize(CalibrationConfig(dataset=[data], batch_size=1, min_length=1), backend=BACKEND.TORCH)
     output = tmp_path / "packed"
     wrapper.save(output)
-    restored = GPTQModel.load(output, device="cpu", dtype=torch.bfloat16, backend=BACKEND.TORCH)
+    restored = GPTQModel.load(output, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH)
     reprocessed = restored.processor(**pixels_and_prompt)
     for key in ("pixel_values", "image_sizes", "input_ids"):
         torch.testing.assert_close(reprocessed[key], data[key])

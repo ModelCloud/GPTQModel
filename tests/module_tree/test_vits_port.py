@@ -8,7 +8,18 @@ from pathlib import Path
 import pytest
 import torch
 
-from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, EagerAttn, GPTQConfig, GPTQModel, HubConfig
+from gptqmodel import (
+    BACKEND,
+    AWQConfig,
+    CalibrationConfig,
+    DtypeConfig,
+    EagerAttn,
+    GPTQConfig,
+    GPTQModel,
+    HubConfig,
+    OffloadConfig,
+    PlacementConfig,
+)
 from gptqmodel.models.definitions.vits import VitsQModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.native.auto import NativeForTextToWaveform, NativeTokenizer
@@ -123,8 +134,8 @@ def test_small_packed_waveform_reloads_with_tokenicer(tmp_path, nested_checkpoin
     assert type(tokenizer).__module__ == "tokenicer.compat.tokenization.legacy_vits"
     tokens = tokenizer("a b", return_tensors="pt")
     torch.testing.assert_close(native.state_dict(), dense.state_dict(), rtol=0, atol=0)
-    options = {"dtype": torch.bfloat16, "backend": BACKEND.TORCH, "attn": EagerAttn()}
-    quant = method(bits=4, group_size=16, device="cpu", fallback=None, offload_to_disk=method is GPTQConfig)
+    options = {'dtypes': DtypeConfig(compute=torch.bfloat16), 'backend': BACKEND.TORCH, 'attn': EagerAttn()}
+    quant = method(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), fallback=None, offload=OffloadConfig(enabled=method is GPTQConfig))
     model = GPTQModel.load(tmp_path, quant=quant, hub=HubConfig(subfolder=subfolder, offline=True), **options)
     rows = [model.tokenizer(text, return_tensors="pt") for text in ("a b c d", "b a d c", "a c d b")]
     model.quantize(CalibrationConfig(dataset=rows, batch_size=1, min_length=1), backend=BACKEND.TORCH)
@@ -134,7 +145,7 @@ def test_small_packed_waveform_reloads_with_tokenicer(tmp_path, nested_checkpoin
         assert len([key for key in checkpoint.keys() if key.endswith(".qweight")]) == 8
         wake = "posterior_encoder.wavenet.res_skip_layers.0.parametrizations.weight.original1"
         torch.testing.assert_close(checkpoint.get_tensor(wake), dense.state_dict()[wake].to(torch.bfloat16))
-    loaded = GPTQModel.load(saved, device="cpu", hub=HubConfig(offline=True), **options)
+    loaded = GPTQModel.load(saved, placement=PlacementConfig(device="cpu"), hub=HubConfig(offline=True), **options)
     assert type(loaded.tokenizer.tokenizer) is type(tokenizer)
     assert torch.equal(loaded.tokenizer("a b", return_tensors="pt")["input_ids"], tokens["input_ids"])
     with torch.inference_mode(), torch.random.fork_rng():

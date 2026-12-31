@@ -42,6 +42,8 @@ from typing import Callable, Dict, Iterable, List, Optional, Sequence, Set, Tupl
 import torch
 from torch import nn
 
+from gptqmodel_torch.projection_bias import ProjectionBias
+
 from .device import DeviceLike
 from .hooks import AlignDevicesHook, add_hook_to_module, attach_align_device_hook
 from .placement import DISK, Placement, PlacementError, Target
@@ -383,6 +385,7 @@ class WeightLoader:
         report.missing = sorted(
             name for name in set(state) - planned - tied_aliases - set(self.skip) if in_scope(name)
         )
+        _validate_projection_bias(model, report, planned)
         if self.strict and (report.missing or report.unexpected):
             raise RuntimeError(
                 f"Strict load of {src} failed: missing={report.missing[:8]} "
@@ -488,7 +491,7 @@ class WeightLoader:
             # checkpoint state and have no offload-store entry to reload. A
             # CPU execution target keeps packed buffers resident: kernels such
             # as ``TorchCpuAvx512Linear`` transform them in ``post_init`` and
-            # do not declare ``SUPPORTS_CPU_OFFLOAD``.
+            # do not declare ``KERNEL_FEATURE.CPU_OFFLOAD``.
             buffer_can_offload = not (
                 name in buffer_names and target.execution.type == "cpu"
             )
@@ -589,7 +592,7 @@ class WeightLoader:
                     # A ``disk>`` target stores packed buffers too, unless the
                     # execution device is CPU: the CPU ATen/AVX512 kernels
                     # rewrite their packed tensors in ``post_init`` and do not
-                    # declare ``SUPPORTS_CPU_OFFLOAD``.
+                    # declare ``KERNEL_FEATURE.CPU_OFFLOAD``.
                     offload_buffers=self.offload_buffers
                     or (target.on_disk and target.execution.type != "cpu"),
                     module_name=name,
@@ -980,6 +983,27 @@ def _subtree_targets(model: nn.Module, placement: Placement) -> Dict[str, Target
     return result
 
 
+def _validate_projection_bias(model, report, planned):
+    """Validate mapped keys before either loader copies its first tensor."""
+    for names, policy in (
+        (report.missing, ProjectionBias.REQUIRED),
+        (report.unexpected, ProjectionBias.FORBIDDEN),
+    ):
+        for key in names:
+            path, separator, leaf = key.rpartition(".")
+            if leaf != "bias":
+                continue
+            # A partial load of other modules does not own this projection.
+            if policy is ProjectionBias.REQUIRED and f"{path}{separator}qweight" not in planned:
+                continue
+            try:
+                module = model.get_submodule(path)
+            except AttributeError:
+                continue
+            if getattr(module, "projection_bias", None) is policy:
+                raise RuntimeError(f"Checkpoint bias mismatch: {key} is {policy.value} by its source projection.")
+
+
 def load_into_existing(model, src, *, strict: bool = False, key_converter=None, skip=()) -> LoadReport:
     """Copy each checkpoint tensor onto the device and dtype its model tensor already has.
 
@@ -1020,6 +1044,7 @@ def load_into_existing(model, src, *, strict: bool = False, key_converter=None, 
         if any(member in planned for member in group)
     }
     report.missing = sorted(set(state) - planned - tied_aliases - skip)
+    _validate_projection_bias(model, report, planned)
     if strict and (report.missing or report.unexpected):
         raise RuntimeError(f"Strict load failed: missing={report.missing[:8]} unexpected={report.unexpected[:8]}")
 

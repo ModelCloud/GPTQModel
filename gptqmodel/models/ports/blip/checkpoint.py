@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""Translate released BLIP parameters to the native captioning model."""
+"""Translate released BLIP parameters to the native captioning and retrieval models."""
 
 _VISION = {
     "layer_norm1": "input_layernorm",
@@ -25,7 +25,8 @@ _TEXT = {
 def checkpoint_key(name):
     if name.startswith("vision_model."):
         return ".".join(_VISION.get(part, part) for part in name.split("."))
-    if name.startswith("text_decoder.bert."):
+    if name.startswith(("text_decoder.bert.", "text_encoder.encoder.layer.", "text_encoder.embeddings.")):
+        name = name.replace("text_encoder.encoder.layer.", "text_encoder.layers.")
         name = name.replace("text_decoder.bert.encoder.layer.", "text_decoder.layers.")
         name = name.replace("text_decoder.bert.embeddings.", "text_decoder.embeddings.")
         name = name.replace(".intermediate.dense.", ".mlp.up.")

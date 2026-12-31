@@ -162,7 +162,7 @@ def test_cpu_layer_rejects_dtype_change_after_forward(
     from tests.module_tree.test_fusion_kernel_backends import _projection
 
     cls = getattr(importlib.import_module(module_name), class_name)
-    if target_dtype not in cls.SUPPORTS_DTYPES:
+    if target_dtype not in cls.CONSTRAINTS.dtypes:
         pytest.skip(f"{class_name} does not support {target_dtype}")
 
     torch.manual_seed(1234)
@@ -983,7 +983,7 @@ def test_cpu_inference_forward_preserves_checkpoint_save_layout(class_name, expe
         }[class_name]
     )
     cls = getattr(module, class_name)
-    if not getattr(cls, "SUPPORTS_DTYPES", [expected_dtype]) or expected_dtype not in cls.SUPPORTS_DTYPES:
+    if not getattr(getattr(cls, "CONSTRAINTS", None), "dtypes", [expected_dtype]) or expected_dtype not in cls.CONSTRAINTS.dtypes:
         pytest.skip(f"{class_name} does not support {expected_dtype}")
 
     from transformers import LlamaConfig, LlamaForCausalLM
@@ -1109,7 +1109,7 @@ def test_transformed_cpu_layer_round_trips_its_own_state_dict(class_name, module
     from tests.test_torch_weight_storage import state_tensors
 
     cls = getattr(importlib.import_module(module_path), class_name)
-    if torch.bfloat16 not in getattr(cls, "SUPPORTS_DTYPES", [torch.bfloat16]):
+    if torch.bfloat16 not in getattr(getattr(cls, "CONSTRAINTS", None), "dtypes", [torch.bfloat16]):
         pytest.skip(f"{class_name} does not support {torch.bfloat16}")
 
     holder, x, baseline = _transformed_layer(cls)
@@ -1219,7 +1219,7 @@ def test_checkpoint_layout_gate_uses_discriminating_operands(class_name, module_
     )
 
     cls = getattr(importlib.import_module(module_path), class_name)
-    if torch.bfloat16 not in getattr(cls, "SUPPORTS_DTYPES", [torch.bfloat16]):
+    if torch.bfloat16 not in getattr(getattr(cls, "CONSTRAINTS", None), "dtypes", [torch.bfloat16]):
         pytest.skip(f"{class_name} does not support {torch.bfloat16}")
 
     holder, _x, _baseline = _transformed_layer(cls)
@@ -1254,7 +1254,7 @@ def test_transformed_cpu_layer_accepts_partial_checkpoint_state(class_name, modu
     from tests.test_torch_weight_storage import state_tensors
 
     cls = getattr(importlib.import_module(module_path), class_name)
-    if torch.bfloat16 not in getattr(cls, "SUPPORTS_DTYPES", [torch.bfloat16]):
+    if torch.bfloat16 not in getattr(getattr(cls, "CONSTRAINTS", None), "dtypes", [torch.bfloat16]):
         pytest.skip(f"{class_name} does not support bfloat16")
     holder, x, baseline = _transformed_layer(cls)
     layer = holder.proj
@@ -1366,7 +1366,7 @@ def test_fused_cpu_group_preserves_checkpoint_save_layout(class_name, module_pat
 
     cls = getattr(importlib.import_module(module_path), class_name)
     dtype = torch.bfloat16
-    if not getattr(cls, "SUPPORTS_DTYPES", [dtype]) or dtype not in cls.SUPPORTS_DTYPES:
+    if not getattr(getattr(cls, "CONSTRAINTS", None), "dtypes", [dtype]) or dtype not in cls.CONSTRAINTS.dtypes:
         pytest.skip(f"{class_name} does not support {dtype}")
 
     torch.manual_seed(31)

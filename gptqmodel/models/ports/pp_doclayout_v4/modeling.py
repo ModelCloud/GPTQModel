@@ -40,10 +40,13 @@ class OrderScores(nn.Module):
         self.proj = nn.ModuleList(nn.Linear(width, width) for _ in range(config.decoder_layers))
         self.q = nn.Linear(width, config.global_pointer_head_size)
         self.k = nn.Linear(width, config.global_pointer_head_size)
+        self.dropout = nn.Dropout(config.gp_dropout_value)
 
     def forward(self, state):
         features = self.proj[-1](state)
-        return (self.q(features) @ self.k(features).transpose(-1, -2)) * self.q.out_features ** -0.5
+        query = self.dropout(self.q(features))
+        key = self.dropout(self.k(features))
+        return (query @ key.transpose(-1, -2)) * self.q.out_features ** -0.5
 
 
 class OrderFusion(nn.Module):
@@ -81,13 +84,14 @@ class PageWarp(nn.Module):
                 for length in features.shape[-2:]]
         y, x = torch.meshgrid(*axes, indexing="ij")
         position = torch.stack((x, y)).expand(features.shape[0], -1, -1, -1)
-        maps = self.body(torch.cat((features, position), dim=1)).flatten(2)
+        maps = self.body(torch.cat((features, position), dim=1)).flatten(2).float()
         pooled = (maps[:, :1].softmax(-1) * maps[:, 1:]).sum(-1)
         bins = self.bin_centers.numel()
         rotation, angles, horizontal, vertical = pooled.split((4, 2, bins, bins), dim=-1)
         turns = rotation.softmax(-1)
         angle = (turns.argmax(-1).to(features) * 90 + angles[:, 0] * 45 + 180) % 360 - 180
-        kx, ky = [(axis.softmax(-1) * self.bin_centers).sum(-1) for axis in (horizontal, vertical)]
+        centers = self.bin_centers.float()
+        kx, ky = [(axis.softmax(-1) * centers).sum(-1) for axis in (horizontal, vertical)]
         return torch.stack((angle, turns.amax(-1), angles[:, 1] * 45, kx, ky), dim=-1)
 
 

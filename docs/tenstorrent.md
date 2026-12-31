@@ -380,11 +380,14 @@ For the CPU dense fallback, the linear and tied head share
 FP32 reduction even when cancellation makes the output representable.
 The fallback retries non-finite results with FP64 operands. Normal finite
 results keep the existing FP32 reduction, and the reconstructed weight stays
-local to the call.
+local to the call.  Instead of decoding the whole weight at once, it decodes
+and multiplies one bounded output-row tile (32 MiB of FP32 weight) at a time
+and writes the activation dtype directly; see
+[Tenstorrent block-float prefill and dense fallback scratch](kernel-scratch-lifecycle.md#tenstorrent-block-float-prefill-and-dense-fallback-scratch).
 
 ```mermaid
 flowchart LR
-    A["_dense_linear"] --> B["Decode and reduce"]
+    A["_dense_linear"] --> B["Decode and reduce bounded output-row tiles"]
     B --> C{"CPU BF16 or FP32 and non-finite result?"}
     C -- no --> D["Return reduction"]
     C -- yes --> E["Retry reduction and bias in FP64"]
@@ -737,7 +740,7 @@ The current implementation removes that silent path.
 
 | Old mechanism | New mechanism | Evidence |
 | --- | --- | --- |
-| `TorchLinear.SUPPORTS_DEVICES = [DEVICE.ALL]` admitted every unknown family | Explicit non-XLA family list; `validate_device()` rejects XLA with guidance | `gptqmodel/nn_modules/qlinear/torch.py:189`, `torch.py:279` |
+| `TorchLinear.CONSTRAINTS.devices = [DEVICE.ALL]` admitted every unknown family | Explicit non-XLA family list; `validate_device()` rejects XLA with guidance | `gptqmodel/nn_modules/qlinear/torch.py:189`, `torch.py:279` |
 | Portable unpack accepted XLA | Raises instead of producing approximate codes | `gptqmodel/nn_modules/qlinear/torch.py:95` |
 | No XLA family existed | `DEVICE.XLA` is explicit and maps to `xla:N` | `gptqmodel/models/_const.py:56`, `_const.py:74` |
 | Device discovery did not distinguish runtime probes from imports | Runtime discovery returns XLA cards; module initialization uses a probe-free selector | `gptqmodel/utils/torch.py:604`, `torch.py:625` |
@@ -764,9 +767,9 @@ Both Tenstorrent kernels declare the **same** device family:
 
 ```python
 # nn_modules/qlinear/ttnn.py:121   native — owns the mesh itself
-SUPPORTS_DEVICES = [DEVICE.XLA]
+CONSTRAINTS.devices = [DEVICE.XLA]
 # nn_modules/qlinear/tt_xla.py:50  XLA — PJRT owns the mesh
-SUPPORTS_DEVICES = [DEVICE.XLA]
+CONSTRAINTS.devices = [DEVICE.XLA]
 ```
 
 So `device=DEVICE.XLA` cannot tell you *which runtime* runs the chips. It only
@@ -951,7 +954,6 @@ This table is the complete registered GPTQ conversion inventory.
 | `TorchFusedLinear` | GPTQ, GPTQ_V2 | CPU, XPU; reject XLA |
 | `TorchInt8Linear` | GPTQ, GPTQ_V2 | CPU; reject XLA |
 | `TorchLinear` | GPTQ, GPTQ_V2, GPTQ_P | CPU, CUDA, ROCm, XPU, NPU, MPS; reject XLA |
-| `TritonV2Linear` | GPTQ, GPTQ_V2 | CUDA; reject XLA |
 | `W4AFP8Linear` | GPTQ, GPTQ_V2 | CUDA; reject XLA |
 | `W4ANVFP4Linear` | GPTQ, GPTQ_V2 | CUDA; reject XLA |
 

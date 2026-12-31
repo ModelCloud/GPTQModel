@@ -10,10 +10,11 @@ import pytest
 import torch
 from torch.nn import functional as F
 
-from gptqmodel import CalibrationConfig
+from gptqmodel import CalibrationConfig, OffloadConfig
 from gptqmodel.models.definitions.llada2 import LLaDA2MoeQModel
 from gptqmodel.models.ports.llada2.configuration_llada2_moe import LLaDA2MoeConfig
 from gptqmodel.models.ports.llada2.modeling_llada2_moe import LLaDA2MoeModelLM
+from gptqmodel.utils.load_policy import PlacementConfig
 from gptqmodel.utils.loading import load_model_config
 
 
@@ -512,7 +513,7 @@ def write_tokenizer(path):
     ],
 )
 def test_public_explicit_version_and_hostile_maps(tmp_path, monkeypatch, version, trust, bypass):
-    from gptqmodel import GPTQModel, RemoteCodeConfig
+    from gptqmodel import DtypeConfig, GPTQModel, PlacementConfig, RemoteCodeConfig
 
     if bypass is None:
         monkeypatch.delenv("GPTQ_BYPASS_SAFETY_CHECKS", raising=False)
@@ -524,7 +525,7 @@ def test_public_explicit_version_and_hostile_maps(tmp_path, monkeypatch, version
     data.pop("llada_version")
     (tmp_path / "config.json").write_text(json.dumps(data))
     loaded = GPTQModel.load(
-        str(tmp_path), device="cpu", dtype=torch.float32, remote=RemoteCodeConfig(model=trust, tokenizer=trust), llada_version=version
+        str(tmp_path), placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float32), remote=RemoteCodeConfig(model=trust, tokenizer=trust), llada_version=version
     )
     assert type(loaded) is LLaDA2MoeQModel
     assert type(loaded.model) is LLaDA2MoeModelLM
@@ -618,7 +619,7 @@ def test_causal_cache_continuation_invalid_mask_retry_and_diffusion_visibility(v
     ],
 )
 def test_public_awq_scaled_all_owners_pack_infer_and_two_reloads(tmp_path, version, kind, offload):
-    from gptqmodel import BACKEND, GPTQModel
+    from gptqmodel import BACKEND, DtypeConfig, GPTQModel, PlacementConfig
     from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
     from gptqmodel.quantization.config import AWQConfig
 
@@ -639,8 +640,8 @@ def test_public_awq_scaled_all_owners_pack_infer_and_two_reloads(tmp_path, versi
         str(tmp_path),
         llada_version=version,
         backend=BACKEND.TORCH,
-        dtype=torch.float16,
-        quant=AWQConfig(device="cpu", group_size=16, fallback=None, offload_to_disk=offload),
+        dtypes=DtypeConfig(compute=torch.float16),
+        quant=AWQConfig(placement=PlacementConfig(device="cpu"), group_size=16, fallback=None, offload=OffloadConfig(enabled=offload)),
     )
     assert wrapper.model.config.llada_version == version
     # Offloaded loads keep weights lazy, so snapshot the saved source norms.
@@ -682,7 +683,7 @@ def test_public_awq_scaled_all_owners_pack_infer_and_two_reloads(tmp_path, versi
         assert list(output.glob("*.safetensors"))
         assert not list(output.glob("*.bin"))
         assert json.loads((output / "config.json").read_text())["llada_version"] == version
-        wrapper = GPTQModel.load(str(output), device="cpu", backend=BACKEND.TORCH, dtype=torch.float16)
+        wrapper = GPTQModel.load(str(output), placement=PlacementConfig(device="cpu"), backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16))
         assert wrapper.model.config.llada_version == version
         state = wrapper.model.state_dict()
         assert state.keys() == source_state.keys()
@@ -699,7 +700,7 @@ def test_public_awq_scaled_all_owners_pack_infer_and_two_reloads(tmp_path, versi
 
 
 def test_ambiguous_metadata_and_unsupported_overrides_fail_closed_then_retry(tmp_path):
-    from gptqmodel import GPTQModel
+    from gptqmodel import DtypeConfig, GPTQModel, PlacementConfig
 
     reference, marker = hostile_checkpoint(tmp_path)
     write_tokenizer(tmp_path)
@@ -708,10 +709,10 @@ def test_ambiguous_metadata_and_unsupported_overrides_fail_closed_then_retry(tmp
     data["_name_or_path"] = "inclusionAI/LLaDA2.1-mini"
     (tmp_path / "config.json").write_text(json.dumps(data))
     with pytest.raises(ValueError, match="Ambiguous.*llada2_moe"):
-        GPTQModel.load(str(tmp_path), device="cpu", dtype=torch.float32)
+        GPTQModel.load(str(tmp_path), placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float32))
     with pytest.raises(ValueError, match="Unsupported.*llada_version"):
-        GPTQModel.load(str(tmp_path), llada_version="2.0-preview", device="cpu", dtype=torch.float32)
-    loaded = GPTQModel.load(str(tmp_path), llada_version="2.1", device="cpu", dtype=torch.float32)
+        GPTQModel.load(str(tmp_path), llada_version="2.0-preview", placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float32))
+    loaded = GPTQModel.load(str(tmp_path), llada_version="2.1", placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float32))
     ids = torch.tensor([[2, 3, 5, 6]])
     with torch.no_grad():
         torch.testing.assert_close(loaded.model(ids).logits, reference(ids).logits, rtol=1e-5, atol=2e-7)
@@ -806,7 +807,7 @@ def test_21_nonconvergent_refinement_fails_with_explicit_budget(monkeypatch):
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
 def test_default_lazy_offload_preserves_strict_fp32_nonzero_bias(tmp_path, dtype):
     """Shared CheckpointSource precision regression, separate from the decoder port."""
-    from gptqmodel import BACKEND, GPTQModel
+    from gptqmodel import BACKEND, DtypeConfig, GPTQModel
     from gptqmodel.quantization.config import AWQConfig
 
     reference = tiny_model("2.0", use_bias=False)
@@ -818,9 +819,9 @@ def test_default_lazy_offload_preserves_strict_fp32_nonzero_bias(tmp_path, dtype
     write_tokenizer(tmp_path)
     wrapper = GPTQModel.load(
         str(tmp_path),
-        dtype=dtype,
+        dtypes=DtypeConfig(compute=dtype),
         backend=BACKEND.TORCH,
-        quant=AWQConfig(device="cpu", group_size=16, fallback=None),
+        quant=AWQConfig(placement=PlacementConfig(device="cpu"), group_size=16, fallback=None),
     )
     calibration = [
         {

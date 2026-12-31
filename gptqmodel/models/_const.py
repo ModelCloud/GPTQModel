@@ -42,7 +42,7 @@ DEFAULT_MAX_SHARD_SIZE = "4GB"
 class DEVICE(str, Enum):
     """GPTQModel hardware families, distinct from PyTorch's runtime namespace.
 
-    In SUPPORTS_DEVICES, CUDA declares NVIDIA and ROCM declares AMD. HIP also
+    In CONSTRAINTS.devices, CUDA declares NVIDIA and ROCM declares AMD. HIP also
     calls its runtime devices "cuda"; normalize requests with normalize_device
     and translate back only at Torch boundaries, never in support declarations.
     """
@@ -118,7 +118,7 @@ def normalize_device(type_value: str | DEVICE | int | torch.device) -> DEVICE:
     HIP reuses torch's ``cuda`` namespace, so on a ROCm host an integer ordinal
     and every ``cuda`` spelling name the AMD accelerator.  They must map to
     ``DEVICE.ROCM``; keeping them as ``DEVICE.CUDA`` lets CUDA-only kernels
-    (Triton V2, W4A-FP8/NVFP4, ...) pass the support-family gate on ROCm.
+    (W4A-FP8/NVFP4, ...) pass the support-family gate on ROCm.
     ``DEVICE.CUDA`` is the CUDA support family, which cannot exist on a ROCm
     host, so it maps to ``DEVICE.ROCM`` there as well.
     """

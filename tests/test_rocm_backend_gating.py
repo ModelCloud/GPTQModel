@@ -8,13 +8,14 @@ These tests are pure CPU: HIP/CUDA runtimes are simulated with monkeypatched
 host without a GPU.  Nothing here claims that a kernel was executed on ROCm.
 """
 
+import dataclasses
 from types import SimpleNamespace
 
 import pytest
 import torch
 
 import gptqmodel.quantization.awq.modules.triton.scheduler as awq_scheduler
-from gptqmodel import CalibrationConfig
+from gptqmodel import CalibrationConfig, OffloadConfig
 from gptqmodel.models._const import DEVICE
 from gptqmodel.nn_modules.qlinear import exllamav2 as exllamav2_module
 from gptqmodel.nn_modules.qlinear import exllamav2_awq as exllamav2_awq_module
@@ -127,7 +128,7 @@ def test_gguf_triton_declares_rocm_and_validates(monkeypatch):
     # The fused GGUF Triton kernels are plain tl.load/tl.dot, and every NVIDIA
     # capability specialization is already skipped on ROCm, so the kernel is
     # usable there with the generic launch configs.
-    assert gguf_triton_module.GGUFTritonKernel.SUPPORTS_DEVICES == [DEVICE.CUDA, DEVICE.ROCM]
+    assert gguf_triton_module.GGUFTritonKernel.CONSTRAINTS.devices == (DEVICE.CUDA, DEVICE.ROCM)
     monkeypatch.setattr(gguf_triton_module, "IS_ROCM", True)
     GGUFTritonKernel = gguf_triton_module.GGUFTritonKernel
     if not gguf_triton_module._TRITON_AVAILABLE:
@@ -150,7 +151,7 @@ def test_gguf_triton_rocm_forward_admits_hip_devices(monkeypatch):
     assert "or IS_ROCM" not in body, "the ROCm forward guard must be gone"
 
 def test_vptq_cuda_declares_cuda_only():
-    assert VPTQCudaLinear.SUPPORTS_DEVICES == [DEVICE.CUDA]
+    assert VPTQCudaLinear.CONSTRAINTS.devices == (DEVICE.CUDA,)
 
 def test_vptq_cuda_rejects_rocm_with_actionable_error(monkeypatch):
     monkeypatch.setattr(vptq_cuda_module, "IS_ROCM", True)
@@ -174,28 +175,28 @@ def test_paro_triton_supports_rocm_explicitly():
     pytest.importorskip("triton")
     from gptqmodel.nn_modules.qlinear.paro_triton import ParoTritonLinear
 
-    assert DEVICE.ROCM in ParoTritonLinear.SUPPORTS_DEVICES
+    assert DEVICE.ROCM in ParoTritonLinear.CONSTRAINTS.devices
     # A positive declared priority makes the kernel AUTO-eligible. On ROCm it
     # outranks the dense ``ParoLinear`` fallback; on CUDA ``ParoLinear`` keeps
     # the higher rank (#4914).
-    assert ParoTritonLinear.SUPPORTS_FORMATS[fp8_module.FORMAT.PARO] > 0
+    assert ParoTritonLinear.CONSTRAINTS.formats[fp8_module.FORMAT.PARO] > 0
 
 
 def test_qqq_marlin_kernel_declares_cuda_only():
     # The Marlin-derived W4A8 extension is CUDA inline PTX that hipcc cannot
     # compile, so QQQLinear must not advertise the ROCm family at all.
-    assert qqq_module.QQQLinear.SUPPORTS_DEVICES == [DEVICE.CUDA]
-    assert DEVICE.ROCM not in qqq_module.QQQLinear.SUPPORTS_DEVICES
+    assert qqq_module.QQQLinear.CONSTRAINTS.devices == (DEVICE.CUDA,)
+    assert DEVICE.ROCM not in qqq_module.QQQLinear.CONSTRAINTS.devices
     # The portable kernel is the ROCm/CPU replacement. Explicit families keep
     # it available on every supported backend without admitting XLA by accident.
-    assert qqq_module.QQQTorchLinear.SUPPORTS_DEVICES == [
+    assert qqq_module.QQQTorchLinear.CONSTRAINTS.devices == (
         DEVICE.CPU,
         DEVICE.CUDA,
         DEVICE.ROCM,
         DEVICE.XPU,
         DEVICE.NPU,
         DEVICE.MPS,
-    ]
+    )
 
 
 def test_qqq_linear_rejects_rocm_with_actionable_error(monkeypatch):
@@ -240,8 +241,8 @@ def test_qqq_processor_selects_torch_kernel_on_rocm(monkeypatch):
 
     monkeypatch.setattr(qqq_processor, "IS_ROCM", True)
     processor = object.__new__(qqq_processor.QQQProcessor)
-    processor.qcfg = QQQConfig(offload_to_disk=False)
-    processor.qcfg.device = DEVICE.ROCM
+    processor.qcfg = QQQConfig(offload=OffloadConfig(enabled=False))
+    processor.qcfg.placement = dataclasses.replace(processor.qcfg.placement, device=DEVICE.ROCM)
 
     processor.requested_backend = BACKEND.AUTO
     assert processor._quant_linear_kernel() == (qqq_module.QQQTorchLinear, BACKEND.QQQ_TORCH)
@@ -265,7 +266,7 @@ def test_qqq_preprocess_does_not_skip_when_dynamic_is_unset():
     from gptqmodel.quantization.config import QQQConfig
 
     processor = object.__new__(QQQProcessor)
-    processor.qcfg = QQQConfig(offload_to_disk=False)
+    processor.qcfg = QQQConfig(offload=OffloadConfig(enabled=False))
     assert processor.qcfg.dynamic is None
     assert processor.qcfg.dynamic_get(layer_name="model.layers.0.self_attn.q") is None
     # Mirror exactly the guard the processor runs.
@@ -288,7 +289,7 @@ def test_qqq_quantize_actually_packs_modules_on_rocm(tmp_path):
     wrote a dense `.weight` and `load()` rebuilt uninitialized packed buffers.
     """
 
-    from gptqmodel import GPTQModel, QuantizeConfig
+    from gptqmodel import GPTQModel, PlacementConfig, QuantizeConfig
     from gptqmodel.nn_modules.qlinear.qqq import QQQTorchLinear
     from gptqmodel.utils.backend import BACKEND
 
@@ -298,10 +299,10 @@ def test_qqq_quantize_actually_packs_modules_on_rocm(tmp_path):
 
     qcfg = QuantizeConfig(
         bits=4, group_size=128, sym=True, desc_act=False,
-        format="qqq", backend=BACKEND.QQQ_TORCH, device="cuda:0", offload_to_disk=False,
+        format="qqq", placement=PlacementConfig(device="cuda:0"), offload=OffloadConfig(enabled=False),
     )
     calib = [("the quick brown fox jumps over the lazy dog quantize weights")] * 8
-    model = GPTQModel.load(fixture, quant=qcfg)
+    model = GPTQModel.load(fixture, quant=qcfg, backend=BACKEND.QQQ_TORCH)
     model.quantize(CalibrationConfig(dataset=calib, batch_size=1))
 
     packed = [m for _, m in model.model.named_modules() if isinstance(m, QQQTorchLinear)]
@@ -316,7 +317,7 @@ def test_qqq_quantize_actually_packs_modules_on_rocm(tmp_path):
         y_ref = ref(x)
 
     model.save(str(tmp_path / "qqq"))
-    reloaded = GPTQModel.load(str(tmp_path / "qqq"), device="cuda:0").model
+    reloaded = GPTQModel.load(str(tmp_path / "qqq"), placement=PlacementConfig(device="cuda:0")).model
     reloaded_layer = reloaded.model.layers[0].self_attn.q
     assert isinstance(reloaded_layer, QQQTorchLinear)
     assert torch.equal(reloaded_layer.B.cpu(), ref.B.cpu())
@@ -387,7 +388,7 @@ def test_cuda_only_backends_reject_rocm_with_actionable_errors(monkeypatch):
         assert ok is False, f"{cls.__name__} must not validate on ROCm"
         message = str(error)
         assert needle in message, f"{cls.__name__}: unhelpful message {message!r}"
-        assert DEVICE.ROCM not in cls.SUPPORTS_DEVICES
+        assert DEVICE.ROCM not in cls.CONSTRAINTS.devices
 
 
 def test_exllamav2_kernels_reject_rocm_without_jit_build(monkeypatch):
@@ -493,9 +494,9 @@ def test_auto_on_rocm_never_selects_a_cuda_only_backend(monkeypatch):
                 continue
             for backend, cls in table.items():
                 if backend.value in denied:
-                    # The candidate list is filtered by SUPPORTS_DEVICES before
+                    # The candidate list is filtered by CONSTRAINTS.devices before
                     # validation, so a CUDA-only kernel can never be reached on
                     # ROCm even though it is registered at priority 100+.
-                    assert DEVICE.ROCM not in cls.SUPPORTS_DEVICES, (
+                    assert DEVICE.ROCM not in cls.CONSTRAINTS.devices, (
                         f"{backend.value} would be considered on ROCm"
                     )

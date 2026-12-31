@@ -91,7 +91,7 @@ class TestQuantAndEORA(ModelTest):
                 act_group_aware=self.ACT_GROUP_AWARE,
                 adapter=eora,
                 format=format,
-                quant_method=quant_method,
+                method=quant_method,
             )
 
             model = GPTQModel.load(

@@ -19,6 +19,7 @@ from gptqmodel.exllamav3.modules.quant.exl3_lib.quantize import block_ldl
 from gptqmodel.quantization import gptq as gptq_mod
 from gptqmodel.quantization.config import QuantizeConfig
 from gptqmodel.quantization.qqq import QQQ
+from gptqmodel.utils.load_policy import PlacementConfig
 
 
 pytestmark = pytest.mark.skipif(
@@ -62,7 +63,7 @@ def _qqq_task(device):
         desc_act=False,
         sym=True,
         damp_percent=0.125,
-        device=str(device),
+        placement=PlacementConfig(device=str(device)),
     )
     task = QQQ(layer, qcfg=qcfg)
     task.quantizer.configure(4, perchannel=True, sym=True, groupsize=16)

@@ -133,8 +133,16 @@ smaller batches keep a single full-width cast so decode latency is unchanged.
 Symmetric groups call `aten::_weight_int8pack_mm` directly; asymmetric groups
 decode one bounded output-channel tile at a time into the single FP32
 accumulator.  The bias is added in place to that accumulator before the one
-cast to the activation dtype.  The full lifecycle and measurements are in
-[Torch INT8 activation and bias scratch](kernel-scratch-lifecycle.md#torch-int8-activation-and-bias-scratch).
+cast to the activation dtype.  Symmetric group products wider than the 16 MiB
+transient budget are accumulated in output-column tiles, and the asymmetric
+tile writes through `torch.mm(..., out=...)`/`addmm_` into the accumulator
+instead of allocating a product plane.  The checkpoint-to-runtime repack
+(`transform_cpu`) decodes packed checkpoint rows in bounded chunks and scatters
+them into the preallocated group-ordered signed-INT8 buffer through the
+inverse channel permutation.  The full lifecycle and measurements are in
+[Torch INT8 activation and bias scratch](kernel-scratch-lifecycle.md#torch-int8-activation-and-bias-scratch)
+and
+[Torch INT8 repack and symmetric group scratch](kernel-scratch-lifecycle.md#torch-int8-repack-and-symmetric-group-scratch).
 
 ## Measured CPU fixture
 

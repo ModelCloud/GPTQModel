@@ -10,6 +10,7 @@ from typing import Optional, Union
 import torch
 from torch import nn
 
+from gptqmodel.kernel_capabilities import KERNEL_FEATURE, KERNEL_TRAIT, KernelConstraints
 from gptqmodel_torch.awq import AWQ_ORDER, AWQ_REVERSE_ORDER, awq_affine_codes
 
 from ...adapter.adapter import Adapter, Lora
@@ -23,9 +24,12 @@ from ...utils.backend import BACKEND
 from ...utils.packing_math import scale_to_storage_dtype
 from ._compile_support import COMPILE_LEVEL
 from .bitblas import (
+    BITBLAS_AWQ_CODE_TILE_BYTES,
     BITBLAS_OPTIMIZE_FEATURES,
     BITBLAS_PACK_CHUNK_BYTES,
     BITBLAS_PROPAGATE_WEIGHTS,
+    BITBLAS_REPACK_CHUNK_BYTES,
+    BITBLAS_UNPACK_CHUNK_BYTES,
     BitblasBaseQuantLinear,
     BitblasQuantizationConfig,
 )
@@ -37,6 +41,98 @@ def _awq_reverse_shifts(device: torch.device, bits: int) -> torch.Tensor:
         dtype=torch.int32,
         device=device,
     )
+
+
+def _awq_affine_codes_tiled(
+    weight: torch.Tensor,
+    scales: torch.Tensor,
+    zeros: torch.Tensor,
+    group_size: int,
+    max_code: int,
+) -> torch.Tensor:
+    """Compute AWQ affine codes one bounded output-row tile at a time.
+
+    ``awq_affine_codes`` promotes its rounded quotient to FP32, so evaluating
+    the full weight at once materializes a full-layer FP32 plane beside the
+    INT8 codes.  Row tiles keep the arithmetic identical while bounding that
+    transient plane to ``BITBLAS_AWQ_CODE_TILE_BYTES``.
+    """
+    rows, cols = weight.shape
+    codes = torch.empty((rows, cols), dtype=torch.int8, device=weight.device)
+    if rows == 0 or cols == 0:
+        return codes
+
+    tile_rows = max(1, BITBLAS_AWQ_CODE_TILE_BYTES // max(1, 4 * cols))
+    for start in range(0, rows, tile_rows):
+        stop = min(rows, start + tile_rows)
+        chunk = awq_affine_codes(
+            weight[start:stop],
+            scales[start:stop],
+            zeros[start:stop],
+            group_size,
+            max_code,
+        )
+        codes[start:stop].copy_(chunk)
+        del chunk
+    return codes
+
+
+def _unpack_awq_codes_chunked(
+    qtensor: torch.Tensor,
+    bits: int,
+    *,
+    transpose: bool,
+    shifts: Optional[torch.Tensor] = None,
+) -> torch.Tensor:
+    """Decode AWQ words into INT8 codes one bounded INT32 row chunk at a time.
+
+    ``transpose`` selects the weight layout ``(out, in)`` from the stored
+    ``(in, words)`` tensor; zero points keep their ``(groups, out)`` layout.
+    """
+    rows = qtensor.shape[0]
+    out_cols = qtensor.shape[1] * (32 // bits)
+    if transpose:
+        out = torch.empty((out_cols, rows), dtype=torch.int8, device=qtensor.device)
+        chunk_rows = max(1, min(rows, BITBLAS_REPACK_CHUNK_BYTES // max(1, out_cols * 4)))
+        for start in range(0, rows, chunk_rows):
+            stop = min(rows, start + chunk_rows)
+            codes = _unpack_columnwise(qtensor[start:stop], bits, dtype=torch.int32, shifts=shifts)
+            out[:, start:stop].copy_(codes.t())
+            del codes
+        return out
+
+    out = torch.empty((rows, out_cols), dtype=torch.int8, device=qtensor.device)
+    chunk_rows = max(1, min(rows, BITBLAS_UNPACK_CHUNK_BYTES // max(1, out_cols * 4)))
+    for start in range(0, rows, chunk_rows):
+        stop = min(rows, start + chunk_rows)
+        codes = _unpack_columnwise(qtensor[start:stop], bits, dtype=torch.int32, shifts=shifts)
+        out[start:stop].copy_(codes)
+        del codes
+    return out
+
+
+def _awq_zeros_group_out(zeros: torch.Tensor) -> torch.Tensor:
+    """Cast ``[out, groups]`` zero points into the transposed INT8 layout.
+
+    Integer inputs narrow in one contiguous copy.  Floating inputs round in
+    bounded group-row tiles so the rounded temporary cannot grow with the
+    whole zero-point table.
+    """
+    out_features, groups = zeros.shape
+    transposed = zeros.t()
+    if not zeros.dtype.is_floating_point:
+        return transposed.to(torch.int8, memory_format=torch.contiguous_format)
+
+    out = torch.empty((groups, out_features), dtype=torch.int8, device=zeros.device)
+    if groups == 0 or out_features == 0:
+        return out
+    tile_rows = max(1, BITBLAS_AWQ_CODE_TILE_BYTES // max(1, 4 * out_features))
+    for start in range(0, groups, tile_rows):
+        stop = min(groups, start + tile_rows)
+        rounded = transposed[start:stop].round()
+        out[start:stop].copy_(rounded)
+        del rounded
+    return out
 
 
 def _pack_awq_weight_direct(qweight: torch.Tensor, bits: int) -> torch.Tensor:
@@ -75,25 +171,8 @@ def _pack_awq_weight_direct(qweight: torch.Tensor, bits: int) -> torch.Tensor:
 
 
 class AWQBitBlasKernel(BitblasBaseQuantLinear):
-    SUPPORTS_BACKENDS = [BACKEND.AWQ_BITBLAS]
-    SUPPORTS_METHODS = [METHOD.AWQ]
-    SUPPORTS_FORMATS = {FORMAT.GEMM: 0, FORMAT.BITBLAS: 30}
-    SUPPORTS_BITS = [4]
-    SUPPORTS_GROUP_SIZE = [-1, 32, 64, 128]
-    SUPPORTS_DESC_ACT = [False, True]
-    SUPPORTS_SYM = [False, True]
-    SUPPORTS_SHARDS = True
-    SUPPORTS_TRAINING = False
-    SUPPORTS_AUTO_PADDING = False
-    SUPPORTS_IN_FEATURES_DIVISIBLE_BY = [16]
-    SUPPORTS_OUT_FEATURES_DIVISIBLE_BY = [16]
 
-    SUPPORTS_DEVICES = [DEVICE.CUDA]
-    SUPPORTS_PLATFORM = [PLATFORM.LINUX, PLATFORM.WIN32]
-    SUPPORTS_PACK_DTYPES = [torch.int32]
-    SUPPORTS_ADAPTERS = [Lora]
 
-    SUPPORTS_DTYPES = [torch.float16, torch.bfloat16]
 
     QUANT_TYPE = "awq_bitblas"
     PACK_ARGS = ("scales", "zeros", "g_idx")
@@ -101,8 +180,30 @@ class AWQBitBlasKernel(BitblasBaseQuantLinear):
     # bitblas is not installed here. The inherited BitBLAS forward reads
     # `data_ptr()` on the host (so no CUDA-graph capture) and dispatches a
     # generated matmul without a fake/meta kernel, so dynamo breaks.
-    SUPPORTS_COMPILE_LEVEL = COMPILE_LEVEL.EAGER
-    SUPPORTS_GRAPH_CAPTURE = False
+    TRAITS = frozenset({KERNEL_TRAIT.GROUPED})
+    SUPPORTS = frozenset({
+        KERNEL_FEATURE.SHARDS,
+        KERNEL_FEATURE.SHARDED_LOAD,
+        KERNEL_FEATURE.BACKEND_SELECTION,
+        KERNEL_FEATURE.RAW_PACKING,
+    })
+    CONSTRAINTS = KernelConstraints(
+        backends=(BACKEND.AWQ_BITBLAS,),
+        methods=(METHOD.AWQ,),
+        formats={FORMAT.GEMM: 0, FORMAT.BITBLAS: 30},
+        bits=(4,),
+        group_sizes=(-1, 32, 64, 128),
+        desc_act=(False, True),
+        sym=(False, True),
+        in_features_divisible_by=(16,),
+        out_features_divisible_by=(16,),
+        devices=(DEVICE.CUDA,),
+        platforms=(PLATFORM.LINUX, PLATFORM.WIN32),
+        pack_dtypes=(torch.int32,),
+        adapters=(Lora,),
+        dtypes=(torch.float16, torch.bfloat16),
+        compile_level=COMPILE_LEVEL.EAGER,
+    )
 
     def __init__(
         self,
@@ -180,15 +281,15 @@ class AWQBitBlasKernel(BitblasBaseQuantLinear):
             raise ValueError("AWQBitBlasKernel.pack requires both scales and zeros.")
 
         stored_scales = scale_to_storage_dtype(scales, self.compute_dtype, label="AWQ BitBLAS scales")
-        weight = source_weight_out_in(linear).contiguous()
+        weight = source_weight_out_in(linear)
         maxq = (1 << self.bits) - 1
 
-        intweight = awq_affine_codes(weight, stored_scales, zeros, self.group_size, maxq).to(torch.int8)
+        intweight = _awq_affine_codes_tiled(weight, stored_scales, zeros, self.group_size, maxq)
 
         self._load_bitblas_quant_state(
             intweight_out_in=intweight,
             scales_out_group=stored_scales,
-            intzeros_group_out=zeros.t().round().to(torch.int8).contiguous(),
+            intzeros_group_out=_awq_zeros_group_out(zeros),
             bias=linear.bias.detach() if linear.bias is not None else None,
         )
 
@@ -199,7 +300,9 @@ class AWQBitBlasKernel(BitblasBaseQuantLinear):
             raise ValueError("AWQBitBlasKernel requires qzeros to repack AWQ checkpoints.")
 
         stored_scales = scale_to_storage_dtype(
-            awq_module.scales.detach(), self.compute_dtype, label="AWQ BitBLAS scales",
+            awq_module.scales.detach(),
+            self.compute_dtype,
+            label="AWQ BitBLAS scales",
         )
         qweight = awq_module.qweight.detach()
         qzeros = qzeros.detach()
@@ -208,28 +311,12 @@ class AWQBitBlasKernel(BitblasBaseQuantLinear):
         intweight = None
         packed_weight = None
         bitblas_matmul = getattr(self, "bitblas_matmul", None)
-        if (
-            bitblas_matmul is not None
-            and bitblas_matmul.weight_transform is None
-            and bits == 4
-        ):
+        if bitblas_matmul is not None and bitblas_matmul.weight_transform is None and bits == 4:
             packed_weight = _pack_awq_weight_direct(qweight, bits)
         else:
-            intweight_codes = _unpack_columnwise(qweight, bits, dtype=torch.int32, shifts=shifts)
-            intweight = torch.empty(
-                (intweight_codes.shape[1], intweight_codes.shape[0]),
-                dtype=torch.int8,
-                device=qweight.device,
-            )
-            intweight.copy_(intweight_codes.t())
+            intweight = _unpack_awq_codes_chunked(qweight, bits, transpose=True, shifts=shifts)
 
-        intzeros_codes = _unpack_columnwise(qzeros, bits, dtype=torch.int32, shifts=shifts)
-        intzeros = torch.empty(
-            intzeros_codes.shape,
-            dtype=torch.int8,
-            device=qzeros.device,
-        )
-        intzeros.copy_(intzeros_codes)
+        intzeros = _unpack_awq_codes_chunked(qzeros, bits, transpose=False, shifts=shifts)
 
         self._load_bitblas_quant_state(
             intweight_out_in=intweight,

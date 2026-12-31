@@ -6,7 +6,7 @@ from torch import nn
 from torch.nn import functional as F
 
 from ..model_entry import TypedModelBase
-from ..runtime import ImageClassifierOutput, can_return_tuple
+from ..runtime import BaseModelOutput, ImageClassifierOutput, can_return_tuple
 from .checkpoint import normalize_checkpoint_state
 from .configuration import SwiftFormerConfig
 
@@ -90,7 +90,7 @@ class SwiftStage(nn.Module):
         return (result, start) if output_hidden_states else result
 
 
-class SwiftFormerForImageClassification(TypedModelBase):
+class SwiftFormerBase(TypedModelBase):
     config_class = SwiftFormerConfig
     main_input_name = "pixel_values"
     input_modalities = ("image",)
@@ -109,16 +109,11 @@ class SwiftFormerForImageClassification(TypedModelBase):
         )
         self.encoder = nn.Module()
         self.encoder.layers = nn.ModuleList(SwiftStage(config, i) for i in range(4))
-        self.norm = nn.BatchNorm2d(config.hidden_sizes[-1], eps=config.batch_norm_eps)
-        self.head = nn.Linear(config.hidden_sizes[-1], config.num_labels)
-        self.dist_head = nn.Linear(config.hidden_sizes[-1], config.num_labels)
-        self.post_init()
 
     def get_input_embeddings(self):
         return self.embedder[0]
 
-    @can_return_tuple
-    def forward(self, pixel_values, output_hidden_states=False, **kwargs):
+    def _features(self, pixel_values, output_hidden_states):
         grid = self.embedder(pixel_values.to(self.embedder[0].weight.dtype))
         states = []
         for layer in self.encoder.layers:
@@ -127,7 +122,37 @@ class SwiftFormerForImageClassification(TypedModelBase):
                 states.extend((start, grid))
             else:
                 grid = layer(grid)
+        return grid, tuple(states) or None
+
+
+class SwiftFormerModel(SwiftFormerBase):
+    _keys_to_ignore_on_load_unexpected = [
+        r"^(head|dist_head)\.(weight|bias)$",
+        r"^norm\.(weight|bias|running_mean|running_var|num_batches_tracked)$",
+    ]
+
+    def __init__(self, config):
+        super().__init__(config)
+        self.post_init()
+
+    @can_return_tuple
+    def forward(self, pixel_values, output_hidden_states=False, **kwargs):
+        grid, states = self._features(pixel_values, output_hidden_states)
+        return BaseModelOutput(last_hidden_state=grid, hidden_states=states)
+
+
+class SwiftFormerForImageClassification(SwiftFormerBase):
+    def __init__(self, config):
+        super().__init__(config)
+        self.norm = nn.BatchNorm2d(config.hidden_sizes[-1], eps=config.batch_norm_eps)
+        self.head = nn.Linear(config.hidden_sizes[-1], config.num_labels)
+        self.dist_head = nn.Linear(config.hidden_sizes[-1], config.num_labels)
+        self.post_init()
+
+    @can_return_tuple
+    def forward(self, pixel_values, output_hidden_states=False, **kwargs):
+        grid, states = self._features(pixel_values, output_hidden_states)
         pooled = self.norm(grid).flatten(2).mean(-1)
         return ImageClassifierOutput(
-            logits=(self.head(pooled) + self.dist_head(pooled)) * 0.5, hidden_states=tuple(states) or None
+            logits=(self.head(pooled) + self.dist_head(pooled)) * 0.5, hidden_states=states
         )

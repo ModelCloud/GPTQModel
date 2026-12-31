@@ -26,7 +26,8 @@ standalone Llama decoder to show exactly when a shared prefix saves work.
 stores each layer's keys and values in pages. A bounded radix index maps a
 parent page and the next token IDs to an immutable page. Requests on the same
 dispatcher can use those pages without running the model again for the shared
-tokens. Use one dispatcher per immutable model, adapter and cache policy.
+tokens. Use one dispatcher per immutable model and cache policy. Select named
+LoRA registrations explicitly per text request as described below.
 Ordinary `generate()` calls do not share this index.
 
 For example, with four tokens per page, warm the index with
@@ -37,37 +38,90 @@ token `10` for the next logits. Changing the branch cannot modify the first
 request's KV. Even an identical text prompt replays its last token.
 
 ```python
-from gptqmodel import PagedKVConfig
+from gptqmodel import KVCacheConfig, RadixConfig
 
 def run_cached(model):
-    policy = PagedKVConfig(page_size=4, max_prefix_pages=64, partial_prefix=True)
-    with model.continuous_batcher(kv_cache=policy) as worker:
+    policy = KVCacheConfig(backend="paged", tokens_per_page=4, radix=RadixConfig(max_pages=64))
+    with model.continuous_batcher(kv=policy) as worker:
         worker.submit([1, 2, 3, 4, 5, 6, 7, 8, 9], max_new_tokens=1).result()
         tokens = worker.submit([1, 2, 3, 4, 5, 6, 10], max_new_tokens=1).result()
         return tokens, worker.cache_stats()
 ```
 
-The same policy works with `model.continuous_dispatch(kv_cache=policy)` and
-the shared standalone decoder API. Import `PagedKVConfig` and `KVBitsConfig`
-from `gptqmodel_torch` in the standalone wheel. Keep `max_batch_size` on the
-scheduler. Put page and prefix limits in the policy when supplying one.
+### One policy per call
 
-| Setting | Effect |
-| --- | --- |
-| `page_size=16` | Number of tokens per physical page. Smaller pages reduce unused space but require more lookups. |
-| `max_prefix_pages=256` | Maximum indexed pages, including prompt tails. Zero disables cross-request reuse while active KV stays paged. |
-| `max_prefix_state_bytes=1 << 30` | Separate byte limit for indexed recurrent snapshots. It does not bound live KV. |
-| `partial_prefix=True` | Allow private copies of matching dense spans. Set to false for whole-page reuse only. |
-| `attn="native"` | Use page-wise attention on eligible single-query layers. Use `"gather"` for a contiguous attention operand. Legacy calls without a policy keep gathered attention. |
-| `quantize=False` | Dense KV. True selects SealKV K4V4. For asymmetric widths pass, for example, `quantize=KVBitsConfig(key=4, value=3)`. |
+Pass a complete policy to `GPTQModel.load`, `model.configure_kv(policy)`, or
+the `kv` keyword of `generate`, `generate_batch`, `continuous_dispatch` and
+`continuous_batcher`. A call replaces the entire model policy for that call.
+Omitting `kv` inherits the model policy. Use `model.configure_kv(None)` to
+clear it. Existing workers keep their policy. The standalone Torch wheel
+exports the same types for paged dispatch.
+
+```python
+from gptqmodel import GPTQModel, KVBitsConfig, KVCacheConfig, RadixConfig, SealKVConfig
+
+def decode(path, input_ids):
+    policy = KVCacheConfig(
+        backend="paged",
+        tokens_per_page=16,
+        radix=RadixConfig(max_pages=256, max_state_bytes=1 << 30, partial_prefix=True),
+        quant=SealKVConfig(bits=KVBitsConfig(key=4, value=3)),
+    )
+    model = GPTQModel.load(path, kv=policy)
+    packed = model.generate(input_ids, max_new_tokens=32, do_sample=False)
+    dense = model.generate(input_ids, max_new_tokens=32, kv=KVCacheConfig(backend="paged"))
+    return packed, dense
+```
+
+| Backend | Quantization | Prefix reuse |
+| --- | --- | --- |
+| `dynamic` (default) | Dense, SealKV or TurboQuant | No radix index |
+| `static` | Dense | No radix index |
+| `paged` | Dense or plain SealKV on eligible full-attention decoders | Set `radix=RadixConfig()` to enable |
+
+A paged policy uses 16 tokens per page by default. Set `attn="gather"` to
+use contiguous attention operands instead of native page attention.
+`radix=None` or `max_pages=0` disables cross-request reuse. The state byte
+budget covers reusable recurrent snapshots. Disable `partial_prefix` for
+whole-page matches only.
+
+### Batch limits
+
+Previously each dispatcher read its own size argument and validated it independently.
+Use `batching=BatchingConfig(max_batch_size=4)` for `continuous_dispatch`,
+`continuous_batcher` or `generate_batch`. Import `BatchingConfig` from either
+`gptqmodel` or `gptqmodel_torch`. For serving, pass
+`ServeConfig(batching=BatchingConfig(max_batch_size=4), kv=policy)`.
+
+```mermaid
+flowchart TD
+    A["BatchingConfig"] --> B{"Positive integer limits or None?"}
+    B -->|No| C["Reject before admitting requests"]
+    B -->|Yes| D["Native dispatcher"]
+    B -->|Yes| E["Runtime batch scheduler"]
+    D --> F["Fixed request cap, default 8"]
+    E --> G["Resolve workload and memory limits on a copy"]
+    G --> H["Cap active requests by the token budget"]
+```
+
+The native dispatcher requires a fixed request cap. Only the runtime scheduler
+supports `max_batch_tokens` and automatic request sizing with
+`max_batch_size=None`. For additional runtime options, use
+`ContinuousBatchingConfig(batching=limits)` and omit the separate `batching`
+argument. Destroy a cached runtime manager before changing its batch limits.
+
+With a paged policy, `generate` accepts greedy decoder-only token batches
+with optional binary left-padding masks and a positive `max_new_tokens`.
+`generate_batch` accepts unpadded token lists. Each call builds a fresh
+dispatcher. Keep a dispatcher or batcher alive for reuse across calls.
+Sampling, beams and framework-specific batch options are rejected on this
+path. Without a policy, ordinary generation uses the underlying model defaults.
+MLX supports dynamic policies only.
 
 ### Quantization and ownership
 
-`GPTQModel.load(..., kv=True)` and `model.enable_kv_quant()` select SealKV
-K4V4. Explicit SealKV settings retain their widths, seed and codebook. Pass
-`model.enable_kv_quant(None)` to clear the model policy for future dispatchers.
-An existing dispatcher retains its configuration. Conflicting quantization
-policies raise an error.
+Both codecs use `bits=KVBitsConfig(key=4, value=4)` by default. Set
+`quant=None` to request dense KV explicitly.
 
 Paged SealKV seals each completed page after the forward succeeds. It stores
 packed codes, means, steps and scales. Unlike the ordinary generation cache,
@@ -139,6 +193,14 @@ Call `cache_stats()` on the dispatcher or worker. The immutable snapshot
 counts eligible text admissions (`requests`), requests reusing at least one
 token (`hits`), `hit_rate`, `partial_hits`, `reused_tokens`, `evictions`,
 `prefix_pages`, `prefix_state_bytes` and direct layer calls (`native_calls`).
+`text_forwards` counts completed text model calls, excluding exact prompt
+cache restores. `mixed_adapter_forwards` counts successful single-token
+forwards combining distinct adapter selections. `mixed_adapter_rows` counts
+all rows in those forwards, including unadapted rows. For example, four
+different selections advancing together through three steps add three
+mixed forwards and twelve rows. The counters store no request identifiers
+or adapter names.
+
 A partial hit also counts as a hit. With no admissions the hit rate is zero.
 
 `kv_bytes` counts unique live and indexed KV tensor payloads. Compare it with
@@ -158,9 +220,12 @@ The first request warms the cache. The second shares four tokens, then
 changes the last one. Both requests ask for a single new token.
 
 ```python
+from gptqmodel_torch import KVCacheConfig, RadixConfig
+
 def compare_prefix_reuse(model):
     def run(capacity):
-        dispatch = model.continuous_dispatch(page_size=2, max_prefix_pages=capacity)
+        policy = KVCacheConfig(backend="paged", tokens_per_page=2, radix=RadixConfig(max_pages=capacity))
+        dispatch = model.continuous_dispatch(kv=policy)
 
         def one_token(name, prompt):
             dispatch.submit(name, prompt, max_new_tokens=1)
@@ -191,8 +256,59 @@ These counts measure scheduler steps, not elapsed time.
 | --- | --- |
 | Both runs take five steps | Use the same dispatcher for both requests within a run. Confirm the common prefix includes full pages and the page budget can retain them. |
 | A repeated prompt still needs a forward pass | The paged text path processes the final prompt token to obtain next-token logits. Some full-prefill decoders have a separate exact-prompt cache. |
-| Memory exceeds the prefix budget | `max_prefix_pages` limits reusable pages. Active request state and temporary attention tensors also occupy memory. Set it to zero to disable prefix reuse. |
+| Memory exceeds the prefix budget | `radix.max_pages` limits reusable pages. Active request state and temporary attention tensors also occupy memory. Set it to zero to disable prefix reuse. |
 | A duplicate ID raises an error | Give each live request its own ID. Finish the request or call `dispatch.cancel(request_id)` before reusing it. |
+
+## Named LoRA adapters for text
+
+[Register named LoRA projections](projection-execution.md) after device placement
+and before starting the dispatcher. Pass a name to each text request using
+`dispatch.submit("a", ids, adapters="finance", max_new_tokens=32)` or
+`batcher.submit(ids, adapters="finance", max_new_tokens=32)`. Omitting the name
+selects the base model even inside an eager adapter scope.
+
+To combine updates, pass `adapters={"finance": 0.75, "coding": 0.25}` to
+`generate` or either submission API. For an eager scope, use
+`model.adapters.use({"finance": 0.75, "coding": 0.25})`. Each coefficient
+multiplies that adapter’s PEFT-scaled update on the projections it targets.
+The base projection and bias contribute once. Names are sorted before
+accumulation. Weights may be negative and are used without normalization.
+Use a nonempty mapping and finite weights within the FP32 range. Zero-weight entries still
+require a registered name. An all-zero mapping selects the base model.
+
+The scheduler resolves all names when the caller submits the request. The
+ordered registration identities and coefficients determine which mixtures
+can share prefix pages and execute together. Changing any contributing weight
+or replacing a contributing registration creates a fresh namespace. By default, requests
+with different registrations run in separate forward calls. Requests with the
+same registration can batch when their model and cache layouts permit it.
+The shared page budget applies across all registrations. Each has its own
+radix root and exact prefill keys. Unloading a name leaves queued and active
+requests on their original weights. Reusing that name starts a cold cache
+namespace. Cached pages keep only the registration identity and release their
+slots through normal eviction.
+
+Named selection supports resident text decoders. Encoder inputs, private
+processor inputs and specialized speech and diffusion workers are unsupported.
+Keep model topology, dtype and device placement fixed while serving.
+
+### Share a forward across different LoRA selections
+
+Use `model.continuous_dispatch(group_adapters=True)` or
+`model.continuous_batcher(group_adapters=True)` to let compatible requests
+share a single base forward. This opt-in path supports native dense Gemma, Llama, Mistral,
+Qwen2 and Qwen3 causal decoders in evaluation mode. Every selected adapter
+must target ordinary `TorchLinear` or `AwqTorchLinear` attention or MLP
+projections that preserve row order. A one-token
+step then runs each base projection once for the batch and adds each low-rank
+update to its own rows. This also works with weighted selections and base rows.
+
+Each selection keeps its own cache namespace. MoE and multimodal variants,
+other models, shared or custom projections, replay and full-prompt execution
+retain separate registration
+groups or their private execution path. Hardware and batch shape affect
+whether grouping improves throughput. Compare both settings with your request
+distribution before enabling it in production.
 
 ## Conditioned inputs
 

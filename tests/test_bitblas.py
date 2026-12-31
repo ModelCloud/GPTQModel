@@ -11,13 +11,11 @@ from parameterized import parameterized
 import gptqmodel.nn_modules.qlinear.bitblas as bitblas_module
 import gptqmodel.utils.bitblas as bitblas_utils
 import gptqmodel.utils.model as model_utils
-from gptqmodel import BACKEND, GPTQModel, RemoteCodeConfig
+from gptqmodel import BACKEND, GPTQModel, RemoteCodeConfig, RuntimeConfig
 from gptqmodel.nn_modules.qlinear.marlin import MarlinLinear, marlin_import_exception
 from gptqmodel.nn_modules.qlinear.torch import TorchLinear
-from gptqmodel.nn_modules.qlinear.tritonv2 import TritonV2Linear
 from gptqmodel.quantization import FORMAT, METHOD, QuantizeConfig
 from gptqmodel.utils.importer import get_kernel_for_backend
-from gptqmodel.utils.kernel import KernelConfig
 from gptqmodel.utils.logger import render_table
 from tests.accelerator_gates import requires_nvidia_cuda
 
@@ -96,14 +94,14 @@ def test_bitblas_tuning_defaults_off_for_repack(monkeypatch):
 
 
 def test_bitblas_tuning_config_override(monkeypatch):
-    """Allow callers to opt in or out of BitBLAS tuning through KernelConfig."""
+    """Allow callers to opt in or out of BitBLAS tuning through RuntimeConfig."""
     monkeypatch.setenv("BITBLAS_ENABLE_TUNING", "1")
     enabled = QuantizeConfig(
         bits=4,
         group_size=32,
         desc_act=False,
         sym=True,
-        kernel=KernelConfig(bitblas_enable_tuning=True),
+        runtime=RuntimeConfig(bitblas_enable_tuning=True),
     )
     assert bitblas_utils._should_enable_bitblas_tuning(repack=True, qcfg=enabled) is True
 
@@ -112,7 +110,7 @@ def test_bitblas_tuning_config_override(monkeypatch):
         group_size=32,
         desc_act=False,
         sym=True,
-        kernel=KernelConfig(bitblas_enable_tuning=False),
+        runtime=RuntimeConfig(bitblas_enable_tuning=False),
     )
     assert bitblas_utils._should_enable_bitblas_tuning(repack=False, qcfg=disabled) is False
     # The retired environment switch no longer participates.
@@ -666,7 +664,7 @@ def test_convert_to_bitblas_preserves_name_and_dtype(monkeypatch):
         desc_act=False,
         sym=True,
         format=FORMAT.BITBLAS,
-        quant_method=METHOD.GPTQ,
+        method=METHOD.GPTQ,
         pack_dtype=torch.int32,
     )
 
@@ -792,7 +790,7 @@ def test_make_quant_falls_back_when_bitblas_operator_is_unrunnable(monkeypatch):
         desc_act=False,
         sym=False,
         format=FORMAT.GPTQ,
-        quant_method=METHOD.GPTQ,
+        method=METHOD.GPTQ,
         pack_dtype=torch.int32,
     )
 
@@ -1106,28 +1104,9 @@ def test_llama3_linear_bitblas_vs_torch_vs_marlin(_, batch, dtype, dtype_name):
         marlin_linear.qzeros.zero_()
     marlin_linear.post_init()
 
-    try:
-        triton_linear = TritonV2Linear(
-            bits=bits,
-            group_size=group_size,
-            desc_act=False,
-            sym=True,
-            in_features=in_features,
-            out_features=out_features,
-            pack_dtype=torch.int32,
-            bias=False,
-        )
-    except ValueError as err:
-        pytest.skip(f"triton unavailable: {err}")
-
-    triton_linear.pack_block(linear, scales.T, zeros.T, g_idx=g_idx.to(torch.int32))
-    triton_linear.post_init()
-    triton_linear = triton_linear.to(device=device, dtype=dtype).eval()
-
     modules = {
         "Torch": torch_linear.to(device=device, dtype=dtype).eval(),
         "Marlin": marlin_linear.eval(),
-        "TritonV2": triton_linear,
     }
     if bitblas_linear is not None:
         modules["BitBLAS"] = bitblas_linear.eval()
@@ -1150,7 +1129,7 @@ def test_llama3_linear_bitblas_vs_torch_vs_marlin(_, batch, dtype, dtype_name):
         except Exception as exc:  # pragma: no cover - diagnostic path
             errors[name] = str(exc)
 
-    for name in ("Torch", "BitBLAS", "Marlin", "TritonV2"):
+    for name in ("Torch", "BitBLAS", "Marlin"):
         module = modules.get(name)
         err = errors.get(name)
         if err:

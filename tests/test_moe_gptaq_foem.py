@@ -29,6 +29,7 @@ from gptqmodel.looper.native_processor import NATIVE_INPUTS_STATE_KEY
 from gptqmodel.quantization.config import FOEMConfig, GPTAQConfig, QuantizeConfig
 from gptqmodel.quantization.foem import FOEM
 from gptqmodel.quantization.gptaq import GPTAQ
+from gptqmodel.utils.load_policy import PlacementConfig
 
 
 def _routed_task(cls, qcfg, native_entries):
@@ -178,13 +179,13 @@ def _build_tiny_qwen2_moe(model_dir: Path):
 
 
 def _quantize_and_load(model_dir: Path, output_dir: Path, calibration, qcfg, device, dtype, batch_size: int = 1):
-    from gptqmodel import BACKEND, GPTQModel
+    from gptqmodel import BACKEND, DtypeConfig, GPTQModel, PlacementConfig
 
     model = GPTQModel.load(
         str(model_dir),
         quant=qcfg,
         backend=BACKEND.TORCH,
-        dtype=dtype,
+        dtypes=DtypeConfig(compute=dtype),
     )
     model.quantize(
         CalibrationConfig(
@@ -195,7 +196,7 @@ def _quantize_and_load(model_dir: Path, output_dir: Path, calibration, qcfg, dev
         backend=BACKEND.TORCH,
     )
     model.save(output_dir)
-    return GPTQModel.load(str(output_dir), backend=BACKEND.TORCH, device=device)
+    return GPTQModel.load(str(output_dir), backend=BACKEND.TORCH, placement=PlacementConfig(device=device))
 
 
 def _perplexity(model, tokenizer, text: str) -> float:
@@ -223,15 +224,15 @@ def test_tiny_qwen2_moe_gptaq_and_foem_quantize(tmp_path: Path, batch_size: int)
     config, tokenizer, calibration = _build_tiny_qwen2_moe(model_dir)
 
     controls = {
-        "gptq": QuantizeConfig(bits=4, group_size=32, desc_act=False, device=device),
+        "gptq": QuantizeConfig(bits=4, group_size=32, desc_act=False, placement=PlacementConfig(device=device)),
         "gptaq": QuantizeConfig(
-            bits=4, group_size=32, desc_act=False, device=device, gptaq=GPTAQConfig(alpha=0.25)
+            bits=4, group_size=32, desc_act=False, placement=PlacementConfig(device=device), gptaq=GPTAQConfig(alpha=0.25)
         ),
         "foem": QuantizeConfig(
             bits=4,
             group_size=32,
             desc_act=False,
-            device=device,
+            placement=PlacementConfig(device=device),
             foem=FOEMConfig(alpha=0.25, beta=0.2),
         ),
     }

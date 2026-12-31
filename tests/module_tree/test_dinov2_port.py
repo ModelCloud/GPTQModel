@@ -18,6 +18,7 @@ from gptqmodel import (
     GPTQConfig,
     GPTQModel,
     HubConfig,
+    PlacementConfig,
     SDPAttn,
 )
 from gptqmodel.models.definitions.dinov2 import (
@@ -130,7 +131,7 @@ def test_nested_image_features(tiny_release):
     bundle, subfolder = source.parents[1], "variants/small"
     proc = NativeProcessor.load(bundle, subfolder=subfolder, local_files_only=True)
     if isinstance(expected, _CLASSIFIERS):
-        loaded = GPTQModel.load(source, device="cpu", hub=HubConfig(offline=True), dtypes=DtypeConfig(compute=torch.bfloat16))
+        loaded = GPTQModel.load(source, placement=PlacementConfig(device="cpu"), hub=HubConfig(offline=True), dtypes=DtypeConfig(compute=torch.bfloat16))
         torch.testing.assert_close(loaded.model.state_dict(), expected.state_dict(), rtol=0, atol=0)
         return
     native = NativeModel.load(bundle, subfolder=subfolder, local_files_only=True, dtype=torch.bfloat16)
@@ -144,8 +145,8 @@ def test_nested_image_features(tiny_release):
 def test_calibration_save_and_reload_preserve_dense_image_owners(tiny_release, tmp_path, recipe):
     source, dense = tiny_release
     quant = (
-        GPTQConfig(bits=4, group_size=-1, desc_act=False, fallback=None, device="cpu")
-        if recipe == "gptq" else AWQConfig(bits=4, group_size=-1, sym=False, device="cpu")
+        GPTQConfig(bits=4, group_size=-1, desc_act=False, fallback=None, placement=PlacementConfig(device="cpu"))
+        if recipe == "gptq" else AWQConfig(bits=4, group_size=-1, sym=False, placement=PlacementConfig(device="cpu"))
     )
     opts = {"dtypes": DtypeConfig(compute=torch.bfloat16), "backend": BACKEND.TORCH,
             "hub": HubConfig(offline=True), "attn": SDPAttn()}
@@ -164,7 +165,7 @@ def test_calibration_save_and_reload_preserve_dense_image_owners(tiny_release, t
         for key, weight in dense.state_dict().items():
             if key.removesuffix(".weight") not in paths:
                 torch.testing.assert_close(tensors.get_tensor(key), weight, rtol=0, atol=0)
-    packed = GPTQModel.load(dest, device="cpu", **opts)
+    packed = GPTQModel.load(dest, placement=PlacementConfig(device="cpu"), **opts)
     assert packed.processor.image_processor.crop_size == {"height": 56, "width": 56}
     held_out = Image.new("RGB", (92, 61), (15, 216, 143))
     field = "logits" if isinstance(dense, _CLASSIFIERS) else "last_hidden_state"

@@ -9,13 +9,24 @@ import pytest
 import torch
 from PIL import Image
 
-from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, DtypeConfig, GPTQConfig, GPTQModel, HubConfig, SDPAttn
-from gptqmodel.models.definitions.glpn import GLPNQModel
+from gptqmodel import (
+    BACKEND,
+    AWQConfig,
+    CalibrationConfig,
+    DtypeConfig,
+    GPTQConfig,
+    GPTQModel,
+    HubConfig,
+    OffloadConfig,
+    PlacementConfig,
+    SDPAttn,
+)
+from gptqmodel.models.definitions.glpn import GLPNQModel, glpn_definition
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.glpn.checkpoint import checkpoint_key
 from gptqmodel.models.ports.glpn.configuration import GLPNConfig
-from gptqmodel.models.ports.glpn.modeling import GLPNForDepthEstimation
-from gptqmodel.models.ports.native.auto import NativeForDepthEstimation, NativeProcessor
+from gptqmodel.models.ports.glpn.modeling import GLPNForDepthEstimation, GLPNModel
+from gptqmodel.models.ports.native.auto import NativeForDepthEstimation, NativeModel, NativeProcessor
 from gptqmodel.weight_loader import safe_open
 
 
@@ -23,6 +34,12 @@ _RELEASE = Path(__file__).parents[1] / "fixtures" / "ports" / "glpn"
 _TINY = {"hidden_sizes": [8, 16, 32, 64], "num_attention_heads": [1, 2, 4, 4], "depths": [1, 1, 1, 2],
          "decoder_hidden_size": 8, "max_depth": 17}
 _TARGETS = {"self_attn.q", "self_attn.k", "self_attn.v", "self_attn.out", "mlp.up", "mlp.down"}
+
+
+def test_glpn_architecture_selection():
+    assert glpn_definition(None) is GLPNQModel
+    with pytest.raises(ValueError, match="Unsupported GLPN architecture"):
+        glpn_definition(["GLPNModel", "GLPNForDepthEstimation"])
 
 
 def test_glpn_kitti_inventory():
@@ -42,26 +59,36 @@ def test_glpn_kitti_inventory():
 
 
 @torch.inference_mode()
-def test_rectangular_depth_and_feature_maps():
+@pytest.mark.parametrize("features", [False, True])
+def test_rectangular_depth_and_feature_maps(features):
     reference = pytest.importorskip("transformers", minversion="5.26.0")
     with torch.random.fork_rng():
         torch.manual_seed(61)
-        oracle = reference.GLPNForDepthEstimation(
+        oracle_class = reference.GLPNModel if features else reference.GLPNForDepthEstimation
+        model_class = GLPNModel if features else GLPNForDepthEstimation
+        oracle = oracle_class(
             reference.GLPNConfig(**_TINY, attn_implementation="eager"),
         ).eval()
-        model = GLPNForDepthEstimation(GLPNConfig(**_TINY, attn_implementation="eager")).eval()
+        model = model_class(GLPNConfig(**_TINY, attn_implementation="eager")).eval()
         pixels = torch.randn(2, 3, 64, 96)
     model.load_state_dict({checkpoint_key(key): tensor for key, tensor in oracle.state_dict().items()}, strict=True)
     expected = oracle(pixels, output_hidden_states=True)
     result = model(pixels, output_hidden_states=True)
     torch.testing.assert_close(result.hidden_states, expected.hidden_states)
-    torch.testing.assert_close(result.predicted_depth, expected.predicted_depth)
+    if features:
+        torch.testing.assert_close(result.last_hidden_state, expected.last_hidden_state)
+        model.config.output_hidden_states = True
+        torch.testing.assert_close(model(pixels).hidden_states, expected.hidden_states)
+        assert model(pixels, output_hidden_states=False).hidden_states is None
+    else:
+        torch.testing.assert_close(result.predicted_depth, expected.predicted_depth)
     with pytest.raises(ValueError, match="nonempty"):
         model(pixels[:0])
 
 
 @pytest.mark.parametrize("method", [GPTQConfig, AWQConfig])
-def test_glpn_native_and_packed_depth(tmp_path, method):
+@pytest.mark.parametrize("features", [False, True])
+def test_glpn_native_and_packed(tmp_path, method, features):
     folder = "vision/depth"
     source = tmp_path / folder
     source.mkdir(parents=True)
@@ -79,10 +106,17 @@ def test_glpn_native_and_packed_depth(tmp_path, method):
     ):
         state[original] = state.pop(owner)
     model.save(source, state_dict=state)
-    native = NativeForDepthEstimation.load(tmp_path, subfolder=folder, local_files_only=True)
-    torch.testing.assert_close(native.state_dict(), model.state_dict(), atol=0, rtol=0)
+    if features:
+        path = source / "config.json"
+        config = json.loads(path.read_text())
+        config["architectures"] = ["GLPNModel"]
+        path.write_text(json.dumps(config))
+    native_class = NativeModel if features else NativeForDepthEstimation
+    native = native_class.load(tmp_path, subfolder=folder, local_files_only=True)
+    expected = {k: v for k, v in model.state_dict().items() if not features or k.startswith("encoder.")}
+    torch.testing.assert_close(native.state_dict(), expected, atol=0, rtol=0)
     options = {"backend": BACKEND.TORCH, "dtypes": DtypeConfig(compute=torch.bfloat16), "attn": SDPAttn()}
-    quant = method(bits=4, group_size=32, device="cpu", offload_to_disk=method is GPTQConfig, fallback=None)
+    quant = method(bits=4, group_size=32, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=method is GPTQConfig), fallback=None)
     wrapped = GPTQModel.load(tmp_path, quant=quant, hub=HubConfig(subfolder=folder, offline=True), **options)
     rows = [wrapped.processor(Image.new("RGB", (84, 52), color)) for color in ("red", "gray", "cyan")]
     wrapped.quantize(CalibrationConfig(dataset=rows, batch_size=1, min_length=1), backend=BACKEND.TORCH)
@@ -92,11 +126,22 @@ def test_glpn_native_and_packed_depth(tmp_path, method):
         assert {name for name in checkpoint.keys() if name.endswith(".qweight")} == {
             f"encoder.stages.3.layers.{index}.{leaf}.qweight" for index in range(2) for leaf in _TARGETS
         }
-        for name in ("encoder.stages.3.layers.0.mlp.depthwise.weight", "depth_head.0.weight"):
+        if features:
+            assert all(key.startswith("encoder.") for key in checkpoint.keys())
+        retained = "encoder.stages.3.norm.weight" if features else "depth_head.0.weight"
+        for name in ("encoder.stages.3.layers.0.mlp.depthwise.weight", retained):
             torch.testing.assert_close(checkpoint.get_tensor(name), model.state_dict()[name].bfloat16(), atol=0, rtol=0)
-    loaded = GPTQModel.load(packed, device="cpu", hub=HubConfig(offline=True), **options)
+    loaded = GPTQModel.load(packed, placement=PlacementConfig(device="cpu"), hub=HubConfig(offline=True), **options)
     batch = loaded.processor(Image.new("RGB", (74, 45), "orange")).to(dtype=torch.bfloat16)
     with torch.inference_mode():
+        if features:
+            assert isinstance(loaded.model, GLPNModel)
+            output = loaded(**batch, output_hidden_states=True)
+            assert output.last_hidden_state.shape == (1, 64, 1, 2)
+            torch.testing.assert_close(output.last_hidden_state, output.hidden_states[-1])
+            expected = wrapped(**batch, output_hidden_states=True)
+            torch.testing.assert_close(output.hidden_states, expected.hidden_states, atol=0, rtol=0)
+            return
         output = loaded(**batch)
         torch.testing.assert_close(output.predicted_depth, wrapped(**batch).predicted_depth, atol=0, rtol=0)
     assert output.predicted_depth.shape == (1, 32, 64)

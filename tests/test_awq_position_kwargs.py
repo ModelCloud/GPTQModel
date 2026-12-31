@@ -20,6 +20,7 @@ import torch.nn as nn
 
 from gptqmodel import CalibrationConfig
 from gptqmodel.looper.awq_processor import AWQProcessor
+from gptqmodel.utils.load_policy import PlacementConfig
 
 
 class _FakeRotary(nn.Module):
@@ -195,7 +196,7 @@ def test_variable_length_awq_runs_on_remote_family(family, tmp_path):
     if not source.is_dir():
         pytest.skip(f"local {family} fixture is unavailable: {source}")
 
-    from gptqmodel import GPTQModel, RemoteCodeConfig
+    from gptqmodel import DtypeConfig, GPTQModel, RemoteCodeConfig
     from gptqmodel.nn_modules.qlinear import BaseQuantLinear
     from gptqmodel.quantization.config import AWQConfig
     from tests.tiny_remote_models import build_tiny_remote_model
@@ -209,10 +210,10 @@ def test_variable_length_awq_runs_on_remote_family(family, tmp_path):
     )
     model = GPTQModel.load(
         str(path),
-        quant=AWQConfig(bits=4, group_size=32, device="cpu", fallback=None),
+        quant=AWQConfig(bits=4, group_size=32, placement=PlacementConfig(device="cpu"), fallback=None),
         remote=RemoteCodeConfig(model=True, tokenizer=True),
         # The Torch AWQ linear only supports fp16/bf16.
-        dtype=torch.float16,
+        dtypes=DtypeConfig(compute=torch.float16),
     )
     generator = torch.Generator().manual_seed(0)
     calibration = [

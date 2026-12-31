@@ -7,12 +7,13 @@ New encodings use the canonical `(nc, fine_bits)` fine step from the FTQ format.
 ## Quantize and reload a model
 
 ```python
+from gptqmodel import PlacementConfig
 from gptqmodel import FTQConfig, Quantize
 
 job = Quantize(FTQConfig(bits=4, device="cuda:0"), model="unsloth/Llama-3.2-1B")
 artifact = job.Run().save("llama-3.2-1b-ftq")
 
-model = artifact.load(device="cuda:0")
+model = artifact.load(placement=PlacementConfig(device="cuda:0"))
 ```
 
 FTQ uses the weight-only looper to pack the projections declared by the model's module plan. It applies a signed 128-column Hadamard rotation before encoding and stores the signs with the packed weights. It needs no calibration set. The GPT-QModel checkpoint stores the packed payload and row scales in Safetensors. `BACKEND.FTQ` selects GB10 execution when available and uses the portable PyTorch path on other supported devices. `BACKEND.FTQ_TORCH` selects the portable path explicitly.
@@ -111,6 +112,11 @@ The portable path now:
 The output dtype and rounding order are unchanged: bias and gated SiLU are still
 evaluated in FP32 before the single cast to the input dtype, and output-side
 rotations still use an FP32 tensor.
+
+The shared `hadamard_blocks` helper protects the normalized rotation from
+intermediate overflow. Rows whose unnormalized butterfly could overflow use
+an exact power-of-two pre-scale and post-scale. Ordinary rows retain the
+previous bitwise result.
 
 ```mermaid
 flowchart LR

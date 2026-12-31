@@ -19,6 +19,8 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 
+from gptqmodel.kernel_capabilities import KERNEL_FEATURE, KERNEL_TRAIT, KernelConstraints
+
 from ...adapter.adapter import Adapter, Lora
 from ...models._const import DEVICE, PLATFORM
 from ...quantization.config import FORMAT, METHOD
@@ -26,6 +28,7 @@ from ...utils.backend import BACKEND
 from ...utils.ggml import GGML_VERSION_SYMBOL, ggml_version_at_least
 from ...utils.kernel import get_kernel_config
 from ...utils.logger import setup_logger
+from ._adapter_output import finish_adapter
 from ._compile_support import COMPILE_LEVEL
 from ._runtime_cache import tensor_cache_key
 from .gguf import _GGUF_TYPE_INFO, GGUFTorchLinear
@@ -35,6 +38,8 @@ log = setup_logger()
 
 # ggml's CPU buffer-from-pointer requires this alignment.
 _GGML_CPU_WEIGHT_ALIGNMENT = 32
+# Bound one CPU bias-add/cast chunk while keeping the full output plane.
+_GGML_CPU_EPILOGUE_CHUNK_BYTES = 2 * 1024 * 1024
 
 # Linux ``madvise`` advice. On a file mapping it only unmaps the range: the
 # pages stay in the page cache and re-fault from it. It would discard a private
@@ -1712,9 +1717,74 @@ def _finish_ggml_output(
 
     if output.device != x_flat.device:
         output = output.to(device=x_flat.device)
-    if bias is not None:
-        output = output + bias.to(device=output.device, dtype=output.dtype)
-    return output.to(x_flat.dtype)
+    if bias is None:
+        return output.to(x_flat.dtype)
+    bias_addend = bias.to(device=output.device, dtype=output.dtype)
+    if torch.is_grad_enabled() and (output.requires_grad or bias.requires_grad):
+        return (output + bias_addend).to(x_flat.dtype)
+    # The native output is owned by this call.  Add the bias and cast it in
+    # bounded row chunks into the returned buffer instead of materializing a
+    # second full-width FP32 plane (which the old out-of-place add allocated)
+    # beside the public-dtype result.
+    result = torch.empty_like(output, dtype=x_flat.dtype)
+    flat_output = output.reshape(-1, output.shape[-1])
+    flat_result = result.reshape(-1, output.shape[-1])
+    cols = flat_output.shape[-1]
+    if cols:
+        row_bytes = cols * output.element_size()
+        chunk_rows = max(
+            1,
+            min(
+                flat_output.shape[0],
+                _GGML_CPU_EPILOGUE_CHUNK_BYTES // max(1, row_bytes),
+            ),
+        )
+        for start in range(0, flat_output.shape[0], chunk_rows):
+            end = min(start + chunk_rows, flat_output.shape[0])
+            flat_result[start:end].copy_(flat_output[start:end] + bias_addend)
+    return result
+
+
+def _ggml_invalid_rows(
+    native: torch.Tensor,
+    native_input: torch.Tensor,
+    *,
+    q8_0: bool,
+) -> np.ndarray:
+    """Find rows whose native ggml product must be recomputed in Torch.
+
+    Both the finiteness scan and the Q8_0 activation block-maximum check run
+    over bounded row chunks.  The previous full-matrix ``np.isfinite`` and
+    ``np.abs`` copies overlapped the FP32 native output and the cast result on
+    long prefill batches.
+    """
+
+    rows = native.shape[0]
+    invalid = np.zeros(rows, dtype=bool)
+    native_rows = native.detach().numpy()
+    input_rows = native_input.detach().numpy() if q8_0 else None
+    width = native_rows.shape[1]
+    if input_rows is not None:
+        width = max(width, input_rows.shape[1])
+    # Bound the per-chunk FP32 absolute-value scratch to 4 MiB.
+    chunk_rows = max(1, min(rows, (4 * 1024 * 1024) // max(1, width * 4)))
+    for start in range(0, rows, chunk_rows):
+        end = min(start + chunk_rows, rows)
+        bad = ~np.isfinite(native_rows[start:end]).all(axis=1)
+        if input_rows is not None:
+            values = np.abs(input_rows[start:end])
+            if end - start != 1 or (
+                (values > 0) & (values <= _GGML_Q8_0_SCALE_ZERO_AMAX)
+            ).any():
+                starts = np.arange(0, values.shape[1], _GGML_Q8_0_ACTIVATION_BLOCK)
+                maxima = np.maximum.reduceat(values, starts, axis=1)
+                bad |= (
+                    (maxima > 0) & (maxima <= _GGML_Q8_0_SCALE_ZERO_AMAX)
+                ).any(axis=1)
+                del maxima
+            del values
+        invalid[start:end] = bad
+    return invalid
 
 
 class GGUFCppKernel(GGUFTorchLinear):
@@ -1726,26 +1796,31 @@ class GGUFCppKernel(GGUFTorchLinear):
     # and no fake/meta implementation. The ggml bridge is also built lazily
     # under a lock on first use. There is no torch op for torch.compile to
     # lower and no host-sync-free eager path to capture, so
-    # ``SUPPORTS_GRAPH_CAPTURE=False`` for the same reason.
-    SUPPORTS_COMPILE_LEVEL = COMPILE_LEVEL.EAGER
-    SUPPORTS_GRAPH_CAPTURE = False
+    # ``no KERNEL_FEATURE.GRAPH_CAPTURE`` for the same reason.
 
-    SUPPORTS_BACKENDS = [BACKEND.GGUF_CPP_CPU]
-    SUPPORTS_METHODS = [METHOD.GGUF]
-    SUPPORTS_FORMATS = {FORMAT.GGUF: 25}
-    SUPPORTS_BITS = [1, 2, 3, 4, 5, 6, 8]
-    SUPPORTS_SHARDS = True
-    SUPPORTS_TRAINING = False
-    SUPPORTS_AUTO_PADDING = True
-    SUPPORTS_IN_FEATURES_DIVISIBLE_BY = [1]
-    SUPPORTS_OUT_FEATURES_DIVISIBLE_BY = [1]
-    SUPPORTS_DEVICES = [DEVICE.CPU]
-    SUPPORTS_PLATFORM = [PLATFORM.ALL]
-    SUPPORTS_PACK_DTYPES = [torch.int8, torch.int16, torch.int32]
-    SUPPORTS_ADAPTERS = [Lora]
-    SUPPORTS_DTYPES = [torch.float16, torch.bfloat16, torch.float32]
 
-    REQUIRES_FORMAT_V2 = False
+    TRAITS = frozenset({KERNEL_TRAIT.WEIGHT_ONLY})
+    SUPPORTS = frozenset({
+        KERNEL_FEATURE.SHARDS,
+        KERNEL_FEATURE.SHARDED_LOAD,
+        KERNEL_FEATURE.AUTO_PADDING,
+        KERNEL_FEATURE.BACKEND_SELECTION,
+    })
+    CONSTRAINTS = KernelConstraints(
+        compile_level=COMPILE_LEVEL.EAGER,
+        backends=(BACKEND.GGUF_CPP_CPU,),
+        methods=(METHOD.GGUF,),
+        formats={FORMAT.GGUF: 25},
+        bits=(1, 2, 3, 4, 5, 6, 8),
+        in_features_divisible_by=(1,),
+        out_features_divisible_by=(1,),
+        devices=(DEVICE.CPU,),
+        platforms=(PLATFORM.ALL,),
+        pack_dtypes=(torch.int8, torch.int16, torch.int32),
+        adapters=(Lora,),
+        dtypes=(torch.float16, torch.bfloat16, torch.float32),
+        compile_eager_reason=GGUFTorchLinear.CONSTRAINTS.compile_eager_reason,
+    )
     AUTOTUNE = False
 
     QUANT_TYPE = "gguf"
@@ -1937,7 +2012,13 @@ class GGUFCppKernel(GGUFTorchLinear):
                 # Reuse the FP32 activations that GGML needs for the scale check.
                 native_input = x_flat.float() if q8_0 else x_flat
                 native = self._forward_ggml_cpu(native_input)
+                # Check the native result before allocating the public-dtype
+                # output so the finiteness and block-maximum scratch cannot
+                # overlap both output planes.
+                invalid = _ggml_invalid_rows(native, native_input, q8_0=q8_0)
+                del native_input
                 output = _finish_ggml_output(self, x_flat, native)
+                del native
             except Exception:
                 # A layout the backend cannot actually run must not make the
                 # path depend on timing or on call order: remember it and take
@@ -1948,60 +2029,47 @@ class GGUFCppKernel(GGUFTorchLinear):
                 # Q8 activation metadata may overflow even for a finite
                 # weight dot. Recover only those rows, without marking the
                 # kernel unsupported for subsequent ordinary inputs.
-                finite = np.isfinite(native.detach().numpy())
-                invalid = None
-                if q8_0:
-                    # A nonzero activation block can acquire a zero FP16
-                    # scale and produce a finite but incomplete native dot.
-                    values = np.abs(native_input.detach().numpy())
-                    # Single-token decode usually has no value in this range.
-                    # Prefill checks block maxima in one pass across its rows.
-                    if values.shape[0] != 1 or ((values > 0) & (values <= _GGML_Q8_0_SCALE_ZERO_AMAX)).any():
-                        starts = np.arange(0, values.shape[1], _GGML_Q8_0_ACTIVATION_BLOCK)
-                        maxima = np.maximum.reduceat(values, starts, axis=1)
-                        invalid = ((maxima > 0) & (maxima <= _GGML_Q8_0_SCALE_ZERO_AMAX)).any(axis=1)
-                if not finite.all():
-                    nonfinite = ~finite.all(axis=1)
-                    invalid = nonfinite if invalid is None else invalid | nonfinite
-                if invalid is not None and invalid.any():
+                if invalid.any():
                     replay = torch.from_numpy(invalid)
                     output[replay] = self._forward_torch_cpu(x_flat[replay], bias=self.bias)
         else:
             output = self._forward_torch_cpu(x_flat, bias=self.bias).to(x_flat.dtype)
 
-        if self.adapter:
-            output = self.adapter.apply(x=x_flat, out=output)
-
-        return output.reshape(original_shape)
+        return finish_adapter(x_flat, output, self.adapter).reshape(original_shape)
 
 class GGUFCudaKernel(GGUFTorchLinear):
     # `llama-cpp-python` is not installed on this host, so the ggml CUDA bridge
     # cannot build. The forward also takes a device lock and mutates the plan
     # cache on the host. Static: EAGER, no capture.
-    SUPPORTS_COMPILE_LEVEL = COMPILE_LEVEL.EAGER
-    SUPPORTS_GRAPH_CAPTURE = False
 
-    SUPPORTS_BACKENDS = [BACKEND.GGUF_CPP_CUDA]
-    SUPPORTS_METHODS = [METHOD.GGUF]
-    SUPPORTS_FORMATS = {FORMAT.GGUF: 35}
     # `bits` alone cannot express this: 1-bit Q1_0/IQ1_S/IQ1_M and 2-bit
     # Q2_K/IQ2_* run through ggml CUDA, but TQ1_0 (1-bit) and TQ2_0 (2-bit)
     # have no GPU convert kernel and abort the process. `__init__` rejects them
     # with NotImplementedError so AUTO can fall back to GGUF_TORCH, and
     # `quantized_matmul_cuda` re-checks as defence in depth.
-    SUPPORTS_BITS = [1, 2, 3, 4, 5, 6, 8]
-    SUPPORTS_SHARDS = True
-    SUPPORTS_TRAINING = False
-    SUPPORTS_AUTO_PADDING = True
-    SUPPORTS_IN_FEATURES_DIVISIBLE_BY = [1]
-    SUPPORTS_OUT_FEATURES_DIVISIBLE_BY = [1]
-    SUPPORTS_DEVICES = [DEVICE.CUDA]
-    SUPPORTS_PLATFORM = [PLATFORM.ALL]
-    SUPPORTS_PACK_DTYPES = [torch.int8, torch.int16, torch.int32]
-    SUPPORTS_ADAPTERS = [Lora]
-    SUPPORTS_DTYPES = [torch.float16, torch.bfloat16, torch.float32]
 
-    REQUIRES_FORMAT_V2 = False
+    TRAITS = frozenset({KERNEL_TRAIT.WEIGHT_ONLY})
+    SUPPORTS = frozenset({
+        KERNEL_FEATURE.SHARDS,
+        KERNEL_FEATURE.SHARDED_LOAD,
+        KERNEL_FEATURE.AUTO_PADDING,
+        KERNEL_FEATURE.BACKEND_SELECTION,
+    })
+    CONSTRAINTS = KernelConstraints(
+        compile_level=COMPILE_LEVEL.EAGER,
+        backends=(BACKEND.GGUF_CPP_CUDA,),
+        methods=(METHOD.GGUF,),
+        formats={FORMAT.GGUF: 35},
+        bits=(1, 2, 3, 4, 5, 6, 8),
+        in_features_divisible_by=(1,),
+        out_features_divisible_by=(1,),
+        devices=(DEVICE.CUDA,),
+        platforms=(PLATFORM.ALL,),
+        pack_dtypes=(torch.int8, torch.int16, torch.int32),
+        adapters=(Lora,),
+        dtypes=(torch.float16, torch.bfloat16, torch.float32),
+        compile_eager_reason=GGUFTorchLinear.CONSTRAINTS.compile_eager_reason,
+    )
     AUTOTUNE = False
 
     QUANT_TYPE = "gguf"
@@ -2220,10 +2288,7 @@ class GGUFCudaKernel(GGUFTorchLinear):
         else:
             output = _finish_ggml_output(self, x_flat, self._forward_native(x_flat))
 
-        if self.adapter:
-            output = self.adapter.apply(x=x_flat, out=output)
-
-        return output.reshape(original_shape)
+        return finish_adapter(x_flat, output, self.adapter).reshape(original_shape)
 
 
     def _forward_native(self, x_flat: torch.Tensor) -> torch.Tensor:

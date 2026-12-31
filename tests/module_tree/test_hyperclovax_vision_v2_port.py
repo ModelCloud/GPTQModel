@@ -9,7 +9,18 @@ import numpy as np
 import pytest
 import torch
 
-from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, DtypeConfig, EagerAttn, GPTQConfig, GPTQModel, HubConfig
+from gptqmodel import (
+    BACKEND,
+    AWQConfig,
+    CalibrationConfig,
+    DtypeConfig,
+    EagerAttn,
+    GPTQConfig,
+    GPTQModel,
+    HubConfig,
+    OffloadConfig,
+    PlacementConfig,
+)
 from gptqmodel.models.definitions.hyperclovax_vision_v2 import HyperCLOVAXVisionV2QModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.hyperclovax_vision_v2.checkpoint import checkpoint_key
@@ -156,7 +167,7 @@ def test_native_processor_and_packed_reload(tmp_path, method):
         "dtypes": DtypeConfig(compute=torch.bfloat16),
         "backend": BACKEND.TORCH, "hub": HubConfig(offline=True), "attn": EagerAttn(),
     }
-    quant = method(bits=4, group_size=16, device="cpu", offload_to_disk=True, fallback=None)
+    quant = method(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=True), fallback=None)
     wrapped = GPTQModel.load(source, quant=quant, **load_options)
     sample = wrapped.processor(**args)
     torch.testing.assert_close(dict(sample), dict(wrapped.processor(text=explicit, **options)))
@@ -166,7 +177,7 @@ def test_native_processor_and_packed_reload(tmp_path, method):
     wrapped.quantize(CalibrationConfig(dataset=[dict(sample)], min_length=1), backend=BACKEND.TORCH)
     path = tmp_path / "packed"
     wrapped.save(path)
-    packed = GPTQModel.load(path, device="cpu", **load_options)
+    packed = GPTQModel.load(path, placement=PlacementConfig(device="cpu"), **load_options)
     assert packed.model.get_input_embeddings().weight is not packed.model.lm_head.weight
     assert {name for name, layer in packed.model.named_modules() if isinstance(layer, BaseQuantLinear)} == {
         f"{_DECODER}.{layer}.{leaf}" for layer in range(2) for leaf in _PROJECTIONS

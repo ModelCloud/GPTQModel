@@ -3,6 +3,31 @@
 
 # Generation compile policy
 
+The public wrapper accepts `kv=KVCacheConfig(backend="static", max_cache_len=2048)`
+and `compile=CompileConfig(enabled=False)`. Import both types from `gptqmodel`.
+The static length reserves capacity across calls. Omit `compile` for automatic
+selection or supply `CompileConfig()` to opt into compilation on supported hardware.
+
+| Before | Current wrapper |
+| --- | --- |
+| `cache_implementation`, `max_cache_len` | `KVCacheConfig.backend`, `KVCacheConfig.max_cache_len` |
+| `cache_config` | Use a supported typed policy through `KVCacheConfig.quant` |
+| `disable_compile`, `compile_config` | `CompileConfig.enabled` and its compilation settings |
+
+```mermaid
+flowchart TD
+    A["BaseQModel.generate"] --> B["validate_generation_controls"]
+    B -->|Legacy key in inputs, kwargs or generation_config| X["TypeError"]
+    B -->|Valid| C["resolve_kv"]
+    C -->|Paged| D["generate_paged"]
+    C -->|Native dense or quantized| E["_generation_compile_kwargs"]
+    E --> F["_prepare_kv_quant_cache"]
+    F -->|Unsupported combination| Y["ValueError"]
+    F -->|Runtime arguments| G["model.generate"]
+```
+
+The older spellings below refer to runtime arguments and historical measurements.
+
 Transformers compiles the forward pass of a static-cache `generate()`
 (`CompileConfig`, `mode="reduce-overhead"`) so a decode loop can be captured as
 one CUDA graph. That only pays off when the kernels inside the loop are
@@ -24,7 +49,7 @@ caller passed: the opt-out is applied to a copy.
 
 `QQQTorchLinear` (`gptqmodel/nn_modules/qlinear/qqq.py:700`) and `VPTQLinear`
 (`gptqmodel/nn_modules/qlinear/vptq_torch.py:45`) declared
-`SUPPORTS_COMPILE = False`, so `_kernels_support_compile()`
+`no KERNEL_FEATURE.COMPILE`, so `_kernels_support_compile()`
 (`gptqmodel/models/base.py:3772`) answered `False` for every AUTO selection of
 those kernels and the policy injected `disable_compile=True`. The compiled
 path was reachable only when the caller explicitly passed
@@ -36,7 +61,7 @@ flowchart TD
     B --> C{"caller set disable_compile<br/>or compile_config?"}
     C -->|"yes"| D["keep the caller's choice"]
     C -->|"no"| E["_kernels_support_compile()<br/>base.py:3772"]
-    E --> F{"every quantized linear<br/>SUPPORTS_COMPILE?"}
+    E --> F{"every quantized linear<br/>KERNEL_FEATURE.COMPILE?"}
     F -->|"dense model"| D
     F -->|"QQQTorchLinear=False qqq.py:700<br/>VPTQLinear=False vptq_torch.py:45"| G["inject disable_compile=True"]
     G --> H["eager static-cache decode<br/>QQQ bf16 2.08 s / VPTQ fp16 0.70 s"]
@@ -48,11 +73,11 @@ flowchart TD
 
 ### After #5102
 
-Both portable kernels now declare `SUPPORTS_COMPILE = True`, so the default
+Both portable kernels now declare `KERNEL_FEATURE.COMPILE`, so the default
 policy keeps transformers' auto-compile for them. The non-compilable
 `QQQLinear` CUDA kernel (`qqq.py:189`) and the fused `VPTQCudaLinear`
 (`vptq_cuda.py:30`) keep the opt-out, and `VPTQCudaLinear` re-declares
-`SUPPORTS_COMPILE = False` because it inherits from `VPTQLinear`.
+`no KERNEL_FEATURE.COMPILE` because it inherits from `VPTQLinear`.
 
 ```mermaid
 flowchart TD
@@ -60,7 +85,7 @@ flowchart TD
     B --> C{"caller set disable_compile<br/>or compile_config?"}
     C -->|"yes"| D["keep the caller's choice"]
     C -->|"no"| E["_kernels_support_compile()<br/>base.py:3772"]
-    E --> F{"every quantized linear<br/>SUPPORTS_COMPILE?"}
+    E --> F{"every quantized linear<br/>KERNEL_FEATURE.COMPILE?"}
     F -->|"dense, QQQTorchLinear, VPTQLinear"| D
     F -->|"QQQLinear, VPTQCudaLinear,<br/>MarlinLinear, TorchLinear, ..."| G["inject disable_compile=True"]
     G --> H["eager static-cache decode"]
@@ -75,16 +100,16 @@ The flag is not inferred from the class name or from a trace alone. A kernel
 only opts in after a model-level static-cache `generate()` traces to one graph
 with zero breaks **and** decodes faster than the eager path on the device it
 claims. A kernel that fails either half stays out and records the measured
-loss in `SUPPORTS_COMPILE_EAGER_REASON`; an opted-in kernel must not keep a
+loss in `CONSTRAINTS.compile_eager_reason`; an opted-in kernel must not keep a
 stale reason.
 
 ```mermaid
 flowchart TD
     M["measure static-cache generate<br/>on the target device"] --> T{"1 model graph,<br/>0 breaks?"}
-    T -->|"no"| O["keep SUPPORTS_COMPILE=False<br/>record the measured loss"]
+    T -->|"no"| O["keep no KERNEL_FEATURE.COMPILE<br/>record the measured loss"]
     T -->|"yes"| W{"compiled decode faster<br/>than eager?"}
     W -->|"no"| O
-    W -->|"yes"| Y["SUPPORTS_COMPILE=True<br/>clear SUPPORTS_COMPILE_EAGER_REASON"]
+    W -->|"yes"| Y["KERNEL_FEATURE.COMPILE<br/>clear CONSTRAINTS.compile_eager_reason"]
     O --> S["policy injects disable_compile=True"]
     Y --> P["policy keeps the auto-compile"]
     style O fill:#fff3cd,stroke:#997404
@@ -101,7 +126,7 @@ does not inherit the torch opt-in.
 
 ## Kernel declaration
 
-`BaseQuantLinear.SUPPORTS_COMPILE` (default `False`) is the per-kernel answer to
+`BaseQuantLinear.KERNEL_FEATURE.COMPILE` (default `False`) is the per-kernel answer to
 "does compiling this forward beat its eager path?". The bar is **trace-clean**,
 and both halves are required:
 
@@ -117,28 +142,28 @@ architecture does not qualify a kernel (#4739).
 
 A kernel that reaches `INDUCTOR` or higher already satisfies half of that bar,
 so it must answer the other half explicitly: either opt in, or record the
-measured loss in `SUPPORTS_COMPILE_EAGER_REASON`. The protocol test rejects the
+measured loss in `CONSTRAINTS.compile_eager_reason`. The protocol test rejects the
 silent case, because that is exactly how `BitsAndBytesLinear` and `MacaqLinear`
 ended up trace-clean and forced eager at the same time (#4984).
 
-| Kernel | `SUPPORTS_COMPILE` | Evidence |
+| Kernel | `KERNEL_FEATURE.COMPILE` | Evidence |
 | --- | --- | --- |
 | `TorchFP8Linear` | `True` | `fullgraph=True` traces clean (host-visible constants only; the decoded-weight bound is a load-time cache). Static-cache decode 0.126 s -> 0.055 s (2.3x, 1 graph, 0 breaks) on the tiny Llama here (#4739) |
 | `AwqTorchLinear` | `True` | trace-clean since #4737's decode-range guard returns before `tensor_cache_key()` under `is_compiling()`. Static-cache decode 0.174 s -> 0.047 s (1 graph, 0 breaks) on the tiny Llama here; 1.36 s -> 0.76 s on Llama-1B/4090 (#4669). Its subclass `ParoLinear` re-declares `False` because its rotation/GEMM path branches on host row counts |
 | `BitsAndBytesLinear` | `True` | the accelerator path is straight-line: 1 graph, 0 breaks, and a compiled static-cache decode is 2.2-3.5x faster than eager on 4090/5090/R9700. Reproduced here on sm_80 (Qwen2.5-0.5B BnB NF4, 4 prompts x 48 tokens): 1.78 s eager, 1.80 s on the old default path, 0.37 s on the default path after the opt-in (5.5x). AUTO selects this kernel for every BitsAndBytes checkpoint on CUDA, so the opt-out cost 2.2-3.5x by default (#4984) |
-| `MacaqLinear` | `True` | `MACAQ_TORCH` traces to 1 graph with 0 breaks and the compiled decode is 9x faster than its eager torch path (6.67 s -> 0.73 s, #4984). The eager forward still cannot be captured (a host->device table copy), which is why `SUPPORTS_GRAPH_CAPTURE` stays `False`: the policy question is about dynamo, not capture |
+| `MacaqLinear` | `True` | `MACAQ_TORCH` traces to 1 graph with 0 breaks and the compiled decode is 9x faster than its eager torch path (6.67 s -> 0.73 s, #4984). The eager forward still cannot be captured (a host->device table copy), which is why `KERNEL_FEATURE.GRAPH_CAPTURE` stays `False`: the policy question is about dynamo, not capture |
 | `QQQTorchLinear` | `True` | the portable torch forward traces to 1 graph with 0 breaks; static-cache decode 2.08 s -> 0.48 s (4.3x) on Qwen2.5-0.5B QQQ bf16, RTX 4090 (sm_89), torch 2.15.0+cu132, 4 prompts x 32 greedy tokens (#5102). The 172-graph reason it used to carry described the native `QQQLinear` CUDA kernel, not this one |
 | `VPTQLinear` | `True` | the portable torch forward adds 1 model graph with 0 breaks (the layer-local `dequantize` compile exists on both paths); static-cache decode 0.70 s -> 0.14 s (5.1x) on Qwen2.5-0.5B VPTQ fp16, RTX 4090, 4 prompts x 32 greedy tokens (#5102). AUTO selects it on ROCm |
-| `MarlinLinear`, `MarlinAwqLinear`, ExLlamaV2, `TorchLinear`, `TritonV2Linear`, `QQQLinear`, EXL3, `ParoLinear` | `False` | custom op without a fake impl, or host-side `data_ptr()`/`id()`/`._version` guards in `forward` |
+| `MarlinLinear`, `MarlinAwqLinear`, ExLlamaV2, `TorchLinear`, `QQQLinear`, EXL3, `ParoLinear` | `False` | custom op without a fake impl, or host-side `data_ptr()`/`id()`/`._version` guards in `forward` |
 | `VPTQCudaLinear` | `False` | inherits from `VPTQLinear`, so it re-declares the opt-out rather than inheriting it: its static-cache decode recompiles the lazy op loader (23 graphs, 33 breaks) and is 0.60 s -> 1.69 s (1.7x slower) on the RTX 4090 above (#5102) |
 
-A kernel whose `SUPPORTS_COMPILE_LEVEL` is `INDUCTOR` or higher has a traceable,
+A kernel whose `CONSTRAINTS.compile_level` is `INDUCTOR` or higher has a traceable,
 lowerable forward, which is the same bar as the policy question above. Opting
 out from there is still allowed (eager really can be faster), but it must record
-the measured loss in `SUPPORTS_COMPILE_EAGER_REASON`, so the two declarations
+the measured loss in `CONSTRAINTS.compile_eager_reason`, so the two declarations
 cannot drift apart again:
 
-| Kernel | Level | `SUPPORTS_COMPILE` | Recorded reason |
+| Kernel | Level | `KERNEL_FEATURE.COMPILE` | Recorded reason |
 | --- | --- | --- | --- |
 | `ParoTritonLinear` | `CUDAGRAPH` | `False` | same model-level loss; the single-layer trace is clean, the decode loop is not |
 | `AwqGEMVTritonLinear`, `AwqGEMVTorchLinear` | `CUDAGRAPH` | `False` | explicit-selection-only / CPU-only GEMV paths, never timed under `generate()` |
@@ -205,14 +230,14 @@ to eager (`max_abs = 0`, `max_rel = 0` on the measured layers).
 
 The fused `VPTQCudaLinear` is the counter-case that keeps the opt-out: it
 inherits from `VPTQLinear`, so without an explicit
-`SUPPORTS_COMPILE = False` it would inherit the portable kernel's opt-in and
+`no KERNEL_FEATURE.COMPILE` it would inherit the portable kernel's opt-in and
 claim a compiled win its own decode loop does not have.
 
 `TorchLinear` is deliberately unchanged in this PR. On the same 4090 and GPTQ
 checkpoint, `GPTQ_TORCH` bf16 measured 0.842 s eager -> 0.189 s compiled (4.5x,
 5 graphs, 0 breaks), but fp16 recompiles to 173 graphs (0 breaks) on a
 data-dependent guard and loses: 0.599 s -> 3.746 s (6.3x slower). A class-level
-`SUPPORTS_COMPILE` cannot express that split, and its declared compile level is
+`KERNEL_FEATURE.COMPILE` cannot express that split, and its declared compile level is
 also `EAGER` for the same fp16/CUDA-streaming path, so a correct dtype-aware
 refinement has to make both declarations instance-aware. That is a separate
 change.
@@ -227,14 +252,14 @@ for Marlin).
 
 ## Capability declarations
 
-`SUPPORTS_COMPILE` answers a policy question ("is compiling not a
+`KERNEL_FEATURE.COMPILE` answers a policy question ("is compiling not a
 pessimization?"). Two more declarations answer capability questions, so a
 caller can pick the level it needs instead of guessing from a class name:
 
 | Declaration | Question | Values |
 | --- | --- | --- |
-| `SUPPORTS_COMPILE_LEVEL` | how far can `torch.compile` take this `forward`? | `NOT_APPLICABLE` < `EAGER` < `DYNAMO` < `AOT_EAGER` < `INDUCTOR` < `CUDAGRAPH` |
-| `SUPPORTS_GRAPH_CAPTURE` | may the **eager** `forward` run inside `torch.cuda.graph(...)`? | `bool` |
+| `CONSTRAINTS.compile_level` | how far can `torch.compile` take this `forward`? | `NOT_APPLICABLE` < `EAGER` < `DYNAMO` < `AOT_EAGER` < `INDUCTOR` < `CUDAGRAPH` |
+| `KERNEL_FEATURE.GRAPH_CAPTURE` | may the **eager** `forward` run inside `torch.cuda.graph(...)`? | `bool` |
 
 `DYNAMO` means `torch.compile(fullgraph=True, backend="eager")` traces with zero
 graph breaks, `AOT_EAGER` adds `aot_autograd`/meta tensors, `INDUCTOR` lowers
@@ -287,7 +312,7 @@ the model then frees it immediately, with cyclic GC disabled.
 
 ## What remains
 
-- A kernel can flip `SUPPORTS_COMPILE` to `True` after it gains a fake
+- A kernel can flip `KERNEL_FEATURE.COMPILE` to `True` after it gains a fake
   implementation for its custom op and moves its identity/version guards out of
   the traced `forward`.
 - `TorchLinear` needs a dtype-aware refinement: bf16 is a compiled win, fp16

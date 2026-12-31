@@ -10,6 +10,7 @@ import pytest
 import torch
 from torch.nn import functional as F
 
+from gptqmodel import OffloadConfig
 from gptqmodel.models.ports.telechat2.configuration_telechat2 import Telechat2Config
 from gptqmodel.models.ports.telechat2.modeling_telechat2 import Telechat2ForCausalLM
 from gptqmodel.models.ports.telechat2.tokenization_telechat2 import Telechat2Tokenizer
@@ -254,15 +255,15 @@ def test_headless_checkpoint_fails_without_inventing_a_language_head(tmp_path):
 
 @pytest.mark.parametrize("kvheads,postnorm,offload", [(4, False, False), (2, True, True), (1, False, True)])
 def test_public_awq_scale_search_all_linears_and_two_exact_reloads(tmp_path, kvheads, postnorm, offload):
-    from gptqmodel import BACKEND, EagerAttn, GPTQModel
+    from gptqmodel import BACKEND, DtypeConfig, EagerAttn, GPTQModel, PlacementConfig
     from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
     from gptqmodel.quantization.config import AWQConfig, CalibrationConfig
     model = _model(vocab_size=131080, num_key_value_heads=kvheads,
                    apply_residual_connection_post_layernorm=postnorm)
     model.save(tmp_path)
     _assets(tmp_path)
-    qcfg = AWQConfig(device="cpu", group_size=16, fallback=None, offload_to_disk=offload)
-    wrapper = GPTQModel.load(str(tmp_path), quant=qcfg, backend=BACKEND.TORCH, dtype=torch.float16,
+    qcfg = AWQConfig(placement=PlacementConfig(device="cpu"), group_size=16, fallback=None, offload=OffloadConfig(enabled=offload))
+    wrapper = GPTQModel.load(str(tmp_path), quant=qcfg, backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16),
                             attn=EagerAttn())
     calibration = [{"input_ids": torch.tensor([[4, 25718, 32471, 5, 9, 10, 11, 12]]),
                     "attention_mask": torch.ones(1, 8, dtype=torch.long)} for _ in range(2)]
@@ -292,7 +293,7 @@ def test_public_awq_scale_search_all_linears_and_two_exact_reloads(tmp_path, kvh
         saved = tmp_path / f"quantized{cycle}"
         wrapper.save(str(saved))
         assert list(saved.glob("*.safetensors")) and not list(saved.glob("*.bin"))
-        wrapper = GPTQModel.load(str(saved), backend=BACKEND.TORCH, device="cpu", dtype=torch.float16,
+        wrapper = GPTQModel.load(str(saved), backend=BACKEND.TORCH, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float16),
                                  attn=EagerAttn())
         for name, value in wrapper.model.state_dict().items():
             torch.testing.assert_close(value, state[name], atol=0, rtol=0)
@@ -304,7 +305,7 @@ def test_public_awq_scale_search_all_linears_and_two_exact_reloads(tmp_path, kvh
 
 @pytest.mark.parametrize("trust,bypass", [(False, None), (True, "0"), (True, "1")])
 def test_public_real_tokenizer_model_hostile_selection_and_two_reloads(tmp_path, monkeypatch, trust, bypass):
-    from gptqmodel import EagerAttn, GPTQModel, RemoteCodeConfig
+    from gptqmodel import DtypeConfig, EagerAttn, GPTQModel, PlacementConfig, RemoteCodeConfig
     if bypass is not None:
         monkeypatch.setenv("GPTQ_BYPASS_SAFETY_CHECKS", bypass)
     else:
@@ -322,7 +323,7 @@ def test_public_real_tokenizer_model_hostile_selection_and_two_reloads(tmp_path,
         payload["tokenizer_class"] = "ForeignTokenizer"
         path.write_text(json.dumps(payload))
     for cycle in range(3):
-        loaded = GPTQModel.load(str(tmp_path), device="cpu", dtype=torch.float32, remote=RemoteCodeConfig(model=trust, tokenizer=trust),
+        loaded = GPTQModel.load(str(tmp_path), placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float32), remote=RemoteCodeConfig(model=trust, tokenizer=trust),
                                attn=EagerAttn())
         assert type(loaded.model) is Telechat2ForCausalLM
         assert isinstance(loaded.tokenizer, Telechat2Tokenizer)

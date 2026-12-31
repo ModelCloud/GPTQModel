@@ -70,12 +70,12 @@ def test_get_kernel_inventory_is_the_public_selectable_view(tmp_path):
 
 
             class Probe(TorchLinear):
-                SUPPORTS_FORMATS = TorchLinear.SUPPORTS_FORMATS
+                CONSTRAINTS = TorchLinear.CONSTRAINTS
 
 
             Registered = external_torch_kernel(
-                "Registered", SUPPORTS_BACKENDS=[BACKEND.GPTQ_TORCH_ATEN],
-                SUPPORTS_METHODS=[METHOD.AWQ], SUPPORTS_FORMATS={FORMAT.LLM_AWQ: 5},
+                "Registered", backends=[BACKEND.GPTQ_TORCH_ATEN],
+                methods=[METHOD.AWQ], formats={FORMAT.LLM_AWQ: 5},
             )
             """
         )
@@ -149,7 +149,7 @@ def test_register_kernel_rejects_non_kernel_types():
 def test_register_kernel_validates_the_kernel_declaration():
     """A malformed declaration raises at registration, not at every later lookup.
 
-    The map builder rejects a non-int ``SUPPORTS_FORMATS`` priority. Before this
+    The map builder rejects a non-int ``CONSTRAINTS.formats`` priority. Before this
     check, such a class registered successfully and then made *every* map build
     raise, leaving the process unable to select any kernel.
     """
@@ -169,43 +169,43 @@ def test_register_kernel_validates_the_kernel_declaration():
             before = list(get_kernel_inventory())
 
             base = dict(
-                SUPPORTS_BACKENDS=[BACKEND.GPTQ_TORCH_ATEN],
-                SUPPORTS_METHODS=[METHOD.AWQ],
+                backends=[BACKEND.GPTQ_TORCH_ATEN],
+                methods=[METHOD.AWQ],
             )
             bad = {
                 "NonIntPriority": external_torch_kernel(
                     "NonIntPriority",
-                    SUPPORTS_FORMATS={FORMAT.LLM_AWQ: "high"},
+                    formats={FORMAT.LLM_AWQ: "high"},
                     **base,
                 ),
                 "NonePriority": external_torch_kernel(
                     "NonePriority",
-                    SUPPORTS_FORMATS={FORMAT.LLM_AWQ: None},
+                    formats={FORMAT.LLM_AWQ: None},
                     **base,
                 ),
                 "NonFormatKey": external_torch_kernel(
                     "NonFormatKey",
-                    SUPPORTS_FORMATS={"not-a-format": 5},
+                    formats={"not-a-format": 5},
                     **base,
                 ),
-                "EmptyFormats": external_torch_kernel("EmptyFormats", SUPPORTS_FORMATS={}, **base),
+                "EmptyFormats": external_torch_kernel("EmptyFormats", formats={}, **base),
                 "NoBackends": external_torch_kernel(
                     "NoBackends",
-                    SUPPORTS_BACKENDS=[],
-                    SUPPORTS_FORMATS={FORMAT.LLM_AWQ: 5},
-                    SUPPORTS_METHODS=[METHOD.AWQ],
+                    backends=[],
+                    formats={FORMAT.LLM_AWQ: 5},
+                    methods=[METHOD.AWQ],
                 ),
                 "NoMethods": external_torch_kernel(
                     "NoMethods",
-                    SUPPORTS_METHODS=[],
-                    SUPPORTS_FORMATS={FORMAT.LLM_AWQ: 5},
-                    SUPPORTS_BACKENDS=[BACKEND.GPTQ_TORCH_ATEN],
+                    methods=[],
+                    formats={FORMAT.LLM_AWQ: 5},
+                    backends=[BACKEND.GPTQ_TORCH_ATEN],
                 ),
                 # A hard opt-out is not a default: registration may not undo it.
                 "OptedOut": external_torch_kernel(
                     "OptedOut",
-                    SUPPORTS_FORMATS={FORMAT.LLM_AWQ: 5},
-                    SUPPORTS_BACKEND_SELECTION=False,
+                    formats={FORMAT.LLM_AWQ: 5},
+                    backend_selection=False,
                     **base,
                 ),
             }
@@ -226,7 +226,7 @@ def test_register_kernel_validates_the_kernel_declaration():
 
             # A well-formed class still registers and joins the inventory.
             good = external_torch_kernel(
-                "GoodKernel", SUPPORTS_FORMATS={FORMAT.LLM_AWQ: 5}, **base
+                "GoodKernel", formats={FORMAT.LLM_AWQ: 5}, **base
             )
             assert register_kernel(good) is good
             assert good in get_kernel_inventory()
@@ -252,8 +252,8 @@ def test_registration_survives_a_map_cache_reset():
             from tests.kernels.registration import external_torch_kernel
 
             KeepMe = external_torch_kernel(
-                "KeepMe", SUPPORTS_BACKENDS=[BACKEND.GPTQ_TORCH_ATEN],
-                SUPPORTS_METHODS=[METHOD.AWQ], SUPPORTS_FORMATS={FORMAT.LLM_AWQ: 7},
+                "KeepMe", backends=[BACKEND.GPTQ_TORCH_ATEN],
+                methods=[METHOD.AWQ], formats={FORMAT.LLM_AWQ: 7},
             )
 
             key = BACKEND.GPTQ_TORCH_ATEN, METHOD.AWQ, FORMAT.LLM_AWQ
@@ -285,10 +285,8 @@ def test_incomplete_registration_preserves_cpu_auto_selection():
             from gptqmodel.utils.importer import get_kernel_inventory, register_kernel, select_quant_linear
 
             class Incomplete(BaseQuantLinear):
-                SUPPORTS_BACKENDS = [BACKEND.GPTQ_TORCH_ATEN]
-                SUPPORTS_METHODS = [METHOD.GPTQ]
-                SUPPORTS_FORMATS = {FORMAT.GPTQ_P: 5}
-
+                SUPPORTS = TorchLinear.SUPPORTS
+                CONSTRAINTS = TorchLinear.CONSTRAINTS
             def cpu_candidates():
                 return select_quant_linear(
                     bits=4, group_size=128, desc_act=False, sym=True, device="cpu",
@@ -298,7 +296,7 @@ def test_incomplete_registration_preserves_cpu_auto_selection():
 
             before = cpu_candidates()
             assert TorchLinear in before
-            with pytest.raises(ValueError, match="SUPPORTS_DEVICES"):
+            with pytest.raises(ValueError, match="TRAITS"):
                 register_kernel(Incomplete)
             assert Incomplete not in get_kernel_inventory()
             assert cpu_candidates() == before
@@ -324,7 +322,7 @@ def test_registration_uses_the_lookup_backend_for_each_method():
             from tests.kernels.registration import external_torch_kernel
 
             conflict = external_torch_kernel(
-                "Conflict", SUPPORTS_BACKENDS=[BACKEND.TORCH], SUPPORTS_FORMATS={FORMAT.GPTQ: 10000},
+                "Conflict", backends=[BACKEND.TORCH], formats={FORMAT.GPTQ: 10000},
             )
             warm, _ = build_kernel_support_maps()
             with pytest.raises(ValueError, match="Conflict.*gptq_torch.*TorchLinear"):
@@ -335,8 +333,8 @@ def test_registration_uses_the_lookup_backend_for_each_method():
 
             # The same input alias resolves differently for each declared method.
             plugin = external_torch_kernel(
-                "Plugin", SUPPORTS_BACKENDS=["torch_int8"], SUPPORTS_METHODS=[METHOD.AWQ, METHOD.GPTQ],
-                SUPPORTS_FORMATS={FORMAT.GPTQ_P: 10000, FORMAT.LLM_AWQ: 10000},
+                "Plugin", backends=["torch_int8"], methods=[METHOD.AWQ, METHOD.GPTQ],
+                formats={FORMAT.GPTQ_P: 10000, FORMAT.LLM_AWQ: 10000},
             )
             register_kernel(plugin)
             auto, supported = build_kernel_support_maps()

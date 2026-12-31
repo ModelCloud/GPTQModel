@@ -245,6 +245,40 @@ def test_fused_forward_keeps_packed_weight_storage():
         ), f"{name} retains an expanded weight plane"
 
 
+@pytest.mark.parametrize("layout", ["permuted", "transposed"])
+def test_noncontiguous_nd_activation_avoids_full_input_copy(layout):
+    """A strided N-D prefill must not materialize an input-sized copy."""
+
+    _require_fused_family()
+    in_features, out_features = 4096, 64
+    module, _, _, _ = _build(
+        GROUP_SIZE, torch.bfloat16, in_features=in_features, out_features=out_features
+    )
+    if layout == "permuted":
+        base = torch.randn(2048, 2, in_features, dtype=torch.bfloat16, device="cuda")
+        x = base.permute(1, 0, 2)
+    else:
+        base = torch.randn(2, 2048, in_features, dtype=torch.bfloat16, device="cuda")
+        x = base.transpose(0, 1)
+    assert not x.is_contiguous()
+
+    with torch.inference_mode():
+        module(x)  # warm the packed operands
+        torch.cuda.synchronize()
+        torch.cuda.empty_cache()
+        torch.cuda.reset_peak_memory_stats()
+        baseline = torch.cuda.memory_allocated()
+        actual = module(x)
+        torch.cuda.synchronize()
+        peak = torch.cuda.max_memory_allocated() - baseline
+
+    expected = module(x.contiguous())
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+    # The old flattening copied 32 MiB of BF16 input before quantizing; only
+    # the 16 MiB INT8 codes, small output and scales should remain transient.
+    assert peak < 24 * 1024 * 1024, f"peak {peak / 1024 / 1024:.1f} MiB"
+
+
 @pytest.mark.parametrize(
     ("group_size", "in_features", "out_features"),
     [(-1, 64, 128), (GROUP_SIZE, 256, 64), (GROUP_SIZE, 256, 192)],
@@ -263,6 +297,28 @@ def test_fused_repack_matches_logical_words_at_tile_boundaries(group_size, in_fe
     logical = codes if group_size != -1 else codes & 0xF
     packed, _, _ = module._torch_gpu_packed_cache.tensors
     torch.testing.assert_close(packed, _pack_codes(logical.to(packed.device)), rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("group_size", [-1, GROUP_SIZE])
+def test_cuda_repack_without_triton(group_size):
+    _require_fused_family(require_triton=False)
+    from gptqmodel.nn_modules.qlinear import qqq_cuda
+
+    if torch.version.hip is not None or qqq_cuda.driver is None:
+        pytest.skip("native repacking requires NVIDIA CUDA bindings")
+    module, codes, _, _ = _build(group_size, torch.float16, in_features=256, out_features=192)
+    # Nonzero storage offset and non-unit strides on both dimensions.
+    checkpoint = module.B.new_empty((module.B.size(0), 2 * module.B.size(1)))[:, 1::2]
+    checkpoint.copy_(module.B)
+    expected = _pack_codes((codes & 15).to(checkpoint.device))
+    compiled = torch.compile(module._build_gpu_packed_weight, backend="eager", fullgraph=True)
+    module.B = checkpoint
+    torch.testing.assert_close(compiled()[0], expected, rtol=0, atol=0)
+    for repack in (qqq_cuda.repack_weight, qqq_module._compiled_repack):
+        actual = repack(checkpoint, group_size != -1)
+        torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+    with pytest.raises(ValueError, match="complete INT32 checkpoint tiles"):
+        qqq_cuda.repack_weight(checkpoint[:, :-1], group_size != -1)
 
 
 def test_fused_repack_rejects_partial_checkpoint_permutation():

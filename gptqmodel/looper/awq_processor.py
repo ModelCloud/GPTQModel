@@ -86,13 +86,16 @@ from ..quantization.config import (
     Fallback,
     FallbackStrategy,
     MSEConfig,
+    OSAQConfig,
     QuantizeConfig,
     _normalize_drq,
     _normalize_mse,
+    _normalize_osaq,
     resolve_quant_format,
 )
 from ..quantization.drq import refine_drq
 from ..quantization.fallback_smooth import affine_range_with_zero, symmetric_range_from_bounds
+from ..quantization.osaq import _all_finite, osaq_preprocess
 from ..quantization.quantizer import narrowing_loses_codes
 from ..utils.attn_mask import (
     align_single_head_capture,
@@ -124,6 +127,16 @@ from .rotary import RotaryReplayMixin
 
 
 log = setup_logger()
+
+
+# Bound the transient materialized activation chunk while accumulating an
+# OSAQ Gram matrix. The Hessian itself is N x N and local to one module.
+_OSAQ_HESSIAN_CHUNK_BYTES = 16 * 1024 * 1024
+
+#: Element budget for one transient plane while staging a symmetric AWQ
+#: candidate or reducing a master weight's column maxima during scale search.
+#: 4M FP32 elements is 16 MiB; larger weights reduce one row tile at a time.
+_AWQ_SYMMETRIC_TILE_ELEMENTS = 4 * 1024 * 1024
 
 
 class _AWQScaleGroupError(ValueError):
@@ -820,6 +833,30 @@ def _awq_repair_symmetric_scale(
     )
 
 
+def _awq_abs_amax_dim0(weight: torch.Tensor) -> torch.Tensor:
+    """Per-input-channel maximum magnitude, reduced in bounded output-row tiles.
+
+    ``weight.abs().amax(dim=0)`` materializes a full weight-sized magnitude
+    plane. The scale search only needs the per-column maximum to classify
+    whether a group can skip the symmetric overflow guards, so the reduction
+    walks output-row tiles whose magnitude plane is bounded by
+    ``_AWQ_SYMMETRIC_TILE_ELEMENTS``. Elementwise ``maximum`` propagates NaN
+    exactly like the full reduction, so the conservative classification is
+    unchanged.
+    """
+
+    weight = weight.detach()
+    if weight.ndim < 2 or weight.numel() <= _AWQ_SYMMETRIC_TILE_ELEMENTS:
+        return weight.abs().amax(dim=0)
+    row_elements = max(weight.numel() // weight.shape[0], 1)
+    tile_rows = max(1, _AWQ_SYMMETRIC_TILE_ELEMENTS // row_elements)
+    column_max = weight[:tile_rows].abs().amax(dim=0)
+    for start in range(tile_rows, weight.shape[0], tile_rows):
+        tile_max = weight[start : start + tile_rows].abs().amax(dim=0)
+        column_max = torch.maximum(column_max, tile_max)
+    return column_max
+
+
 def _awq_symmetric_bound_flags(
     entries: List[Optional[Tuple[torch.Tensor, torch.dtype]]],
     candidate_abs: Optional[torch.Tensor],
@@ -854,7 +891,7 @@ def _awq_symmetric_bound_flags(
         candidates = candidate_abs.to(device=device)
         scaled_maxima = []
         for _, master, _ in pending:
-            column_max = master.detach().abs().amax(dim=0)
+            column_max = _awq_abs_amax_dim0(master)
             scaled_maxima.append((column_max.unsqueeze(0) * candidates).amax())
 
         # Transfer one vector per device and compare in Python float precision.
@@ -864,6 +901,57 @@ def _awq_symmetric_bound_flags(
             limit = float(torch.finfo(decode_dtype).max) * margin
             flags[index] = math.isfinite(scaled_max) and scaled_max <= limit
     return flags
+
+
+def _awq_stage_symmetric_rows(
+    src_view: torch.Tensor,
+    dst_view: torch.Tensor,
+    *,
+    abs_max: Optional[torch.Tensor],
+    bits: int,
+    decode_dtype: torch.dtype,
+    skip_symmetric_bounds: bool,
+) -> None:
+    """Stage a symmetric candidate grid into ``dst_view`` one row tile at a time.
+
+    The previous staging path materialized the full ``abs()`` magnitude plane
+    and a full FP32/FP64 quotient plane for every candidate. Each row of the
+    flattened group view is independent, so processing whole rows in bounded
+    tiles keeps the transient planes bounded while preserving the exact
+    elementwise arithmetic, row maxima, guard repairs and clamp order. When
+    ``src_view`` and ``dst_view`` alias the live weight, each tile computes its
+    quotient before copying into the same rows, so the source is read before it
+    is overwritten.
+    """
+
+    rows, row_elements = src_view.shape
+    tile_rows = max(
+        1, _AWQ_SYMMETRIC_TILE_ELEMENTS // max(row_elements, 1)
+    )
+    max_int = 2 ** (bits - 1) - 1
+    floor = scale_storage_floor(decode_dtype)
+    abs_max_rows = (
+        abs_max.reshape(rows, 1) if abs_max is not None else None
+    )
+    for start in range(0, rows, tile_rows):
+        end = min(start + tile_rows, rows)
+        rows_slice = slice(start, end)
+        src_tile = src_view[rows_slice]
+        dst_tile = dst_view[rows_slice]
+        if abs_max_rows is None:
+            max_val = src_tile.abs().amax(dim=1, keepdim=True)
+        else:
+            max_val = abs_max_rows[rows_slice]
+        scales = (max_val / max_int).clamp_(min=floor)
+        if not skip_symmetric_bounds:
+            scales = _awq_repair_symmetric_scale(
+                scales, max_val, max_int, decode_dtype
+            )
+        dst_tile.copy_(_awq_round_quotient(src_tile, scales))
+        if not skip_symmetric_bounds:
+            bound = _awq_symmetric_code_bound(scales, max_int, decode_dtype)
+            torch.clamp(dst_tile, -bound, bound, out=dst_tile)
+        dst_tile.mul_(scales)
 
 
 #: Sentinel for "the model's declared position limit has not been resolved yet".
@@ -1030,7 +1118,7 @@ def _kernel_shape_supported(
     """Return whether ``kernel`` declares it can pack this module shape.
 
     Uses the kernel's own static shape contract
-    (``SUPPORTS_{IN,OUT}_FEATURES_DIVISIBLE_BY`` through
+    (``CONSTRAINTS.in_features_divisible_by and CONSTRAINTS.out_features_divisible_by`` through
     ``_validate_shape_constraints``) plus, when the kernel has one, its static
     group-size/shape rule (``_validate_group_size_shape``), rather than the full
     ``validate``: the full check also probes runtime availability, and a shape
@@ -1193,7 +1281,7 @@ class AWQProcessor(RotaryReplayMixin, LoopProcessor):
     def _quant_device_is_npu(self) -> bool:
         """Return whether this processor is quantizing for an Ascend NPU runtime."""
 
-        device = getattr(self.qcfg, "device", None)
+        device = getattr(getattr(self.qcfg, "placement", None), "device", None)
         if isinstance(device, DEVICE):
             return device == DEVICE.NPU
         if isinstance(device, torch.device):
@@ -1251,7 +1339,7 @@ class AWQProcessor(RotaryReplayMixin, LoopProcessor):
         if target_format == FORMAT.GEMM:
             if (
                 self._module_bits(module_name, resolved_cfg=resolved_cfg) != 4
-                or group_size not in AwqGEMMLinear.SUPPORTS_GROUP_SIZE
+                or group_size not in AwqGEMMLinear.CONSTRAINTS.group_sizes
             ):
                 return AwqTorchLinear
         if target_format == self.format:
@@ -1396,6 +1484,17 @@ class AWQProcessor(RotaryReplayMixin, LoopProcessor):
             resolver = getattr(self.qcfg, "resolve_module_config", None)
             resolved_cfg = resolver(module.full_name) if resolver is not None else {}
         return _normalize_drq(resolved_cfg.get("drq", getattr(self.qcfg, "drq", None)))
+
+    def _module_osaq(self, module: NamedModule, resolved_cfg=None) -> Optional[OSAQConfig]:
+        """Resolve the effective OSAQ configuration for one AWQ module."""
+        if resolved_cfg is None:
+            resolved_cfg = get_resolved_module_config(module)
+        if resolved_cfg is None:
+            resolver = getattr(self.qcfg, "resolve_module_config", None)
+            resolved_cfg = resolver(module.full_name) if resolver is not None else {}
+        return _normalize_osaq(
+            resolved_cfg.get("osaq", getattr(self.qcfg, "osaq", None))
+        )
 
     def _fallback_for_module(self, resolved_cfg=None, module_name: Optional[str] = None) -> Optional[Fallback]:
         """Resolve the fallback policy that applies to one module.
@@ -1560,7 +1659,7 @@ class AWQProcessor(RotaryReplayMixin, LoopProcessor):
         )
         supported = {
             int(size)
-            for size in getattr(kernel, "SUPPORTS_GROUP_SIZE", ()) or ()
+            for size in getattr(getattr(kernel, "CONSTRAINTS", None), "group_sizes", ()) or ()
             if isinstance(size, int) and size > 0
         }
         for size in sorted(supported, reverse=True):
@@ -2524,6 +2623,7 @@ class AWQProcessor(RotaryReplayMixin, LoopProcessor):
             if cached is not None and cached[0]() is feature:
                 return cached[1]
 
+        source = feature
         host = self._apply_active_keep_mask_to_feature(
             self._drop_padding_only_rows(feature)
         )
@@ -2534,7 +2634,14 @@ class AWQProcessor(RotaryReplayMixin, LoopProcessor):
         if host.device.type != "cpu":
             host = host.detach().cpu()
         else:
-            host = host.detach()
+            keep_mask = getattr(getattr(self, "_mask_tls", None), "value", None)
+            if torch.is_tensor(keep_mask) and host.untyped_storage().data_ptr() == source.untyped_storage().data_ptr():
+                # The all-kept fast path returns a view; an AWQ capture stored
+                # in tasks must own its storage instead of pinning a live
+                # activation.  GPU captures already copy at ``.cpu()``.
+                host = host.detach().clone()
+            else:
+                host = host.detach()
 
         if key is not None:
             with self.lock:
@@ -2574,7 +2681,9 @@ class AWQProcessor(RotaryReplayMixin, LoopProcessor):
         if not padding_present:
             return feature
 
-        keep_rows = (feature != 0).any(dim=-1)
+        # ``torch.any`` reduces directly on the rows instead of first
+        # materializing a full ``feature != 0`` boolean plane.
+        keep_rows = torch.any(feature, dim=-1)
         if bool(keep_rows.all()):
             return feature
         return feature[keep_rows].contiguous()
@@ -2589,17 +2698,25 @@ class AWQProcessor(RotaryReplayMixin, LoopProcessor):
         mask retain their existing behavior.
         """
 
-        keep_mask = getattr(getattr(self, "_mask_tls", None), "value", None)
+        tls = getattr(self, "_mask_tls", None)
+        keep_mask = getattr(tls, "value", None)
         if not torch.is_tensor(feature) or not torch.is_tensor(keep_mask) or keep_mask.ndim != 2:
             return feature
 
         feature = align_single_head_capture(feature, keep_mask)
+        all_kept = getattr(tls, "all_kept", None)
+        if all_kept is None:
+            all_kept = bool(keep_mask.all())
         keep_mask = keep_mask.to(device=feature.device, dtype=torch.bool)
         if feature.dim() >= 3 and tuple(feature.shape[:2]) == tuple(keep_mask.shape):
             flattened = feature.reshape(-1, *feature.shape[2:])
+            if all_kept:
+                return flattened
             return flattened[keep_mask.reshape(-1)].contiguous()
 
         if feature.dim() == 2 and feature.shape[0] == keep_mask.numel():
+            if all_kept:
+                return feature
             return feature[keep_mask.reshape(-1)].contiguous()
 
         return feature
@@ -4321,7 +4438,10 @@ class AWQProcessor(RotaryReplayMixin, LoopProcessor):
             if isinstance(unwrap(module), tuple(SUPPORTS_MODULE_TYPES))
         }
 
-        if input_feat is None and any(self._module_drq(module) for module in named_childs.values()):
+        if input_feat is None and any(
+            self._module_drq(module) is not None or self._module_osaq(module) is not None
+            for module in named_childs.values()
+        ):
             input_feat = self._layer_input_features(state)
 
         log.warning(
@@ -5940,34 +6060,19 @@ class AWQProcessor(RotaryReplayMixin, LoopProcessor):
                 dst_view.sub_(zeros)
                 dst_view.mul_(scales)
         else:
-            if abs_max is None:
-                max_val = src_view.abs().amax(dim=1, keepdim=True)
-            else:
-                # The clip search clamps the block by a bound it already knows, so
-                # the symmetric magnitude it needs is `min(|w|.amax(), bound)`. That
-                # skips the `abs()` plus reduction pair on every grid step.
-                max_val = abs_max.reshape(src_view.shape[0], 1)
-            max_int = 2 ** (bits - 1) - 1
-            scales = (max_val / max_int).clamp_(
-                min=scale_storage_floor(decode_dtype)
+            # The clip search clamps the block by a bound it already knows, so
+            # the symmetric magnitude it needs is `min(|w|.amax(), bound)`. That
+            # skips the `abs()` plus reduction pair on every grid step. Stage
+            # whole group rows in bounded tiles so the candidate magnitude and
+            # rounded quotient planes never span the full weight.
+            _awq_stage_symmetric_rows(
+                src_view,
+                dst_view,
+                abs_max=abs_max,
+                bits=bits,
+                decode_dtype=decode_dtype,
+                skip_symmetric_bounds=skip_symmetric_bounds,
             )
-            if not skip_symmetric_bounds:
-                # Score the candidate on the same grid the packer writes. A scale
-                # whose top code decodes to `inf` in the checkpoint dtype would make
-                # the candidate look worse for a reason unrelated to the clipping
-                # decision, so apply the same per-group repair the staged weights
-                # get.
-                scales = _awq_repair_symmetric_scale(
-                    scales, max_val, max_int, decode_dtype
-                )
-
-            dst_view.copy_(_awq_round_quotient(src_view, scales))
-            if not skip_symmetric_bounds:
-                # Cap the candidate's codes exactly like the staged grid, so a
-                # clipped `abs_max` scores the reconstruction the packer stores.
-                bound = _awq_symmetric_code_bound(scales, max_int, decode_dtype)
-                torch.clamp(dst_view, -bound, bound, out=dst_view)
-            dst_view.mul_(scales)
         if dst_view.dtype.is_floating_point:
             limits = torch.finfo(dst_view.dtype)
             dst_view.clamp_(limits.min, limits.max)
@@ -6905,6 +7010,289 @@ class AWQProcessor(RotaryReplayMixin, LoopProcessor):
         for ref_chunk in reference_output:
             yield ref_chunk
 
+    @staticmethod
+    def _osaq_input_feature(
+        named_module: NamedModule,
+        name: str,
+        input_feat: Optional[Dict[str, torch.Tensor]],
+    ) -> Optional[torch.Tensor]:
+        """Find the captured input feature for one module."""
+        if not input_feat:
+            return None
+        feature = input_feat.get(name)
+        if feature is None:
+            full_name = getattr(named_module, "full_name", None)
+            if full_name is not None:
+                feature = input_feat.get(full_name)
+        if feature is None:
+            feature = input_feat.get(getattr(named_module, "name", ""))
+        return feature
+
+    @staticmethod
+    def _osaq_feature_rows(
+        feature: Optional[torch.Tensor],
+        *,
+        original_cols: int,
+        padded_cols: int,
+        module_label: str,
+    ) -> Optional[torch.Tensor]:
+        """Flatten a module's captured input to rows over original columns only.
+
+        Tensor-parallel padding appends zero columns to the weight, and a
+        caller may also have padded the captured activations. OSAQ must never
+        feed those columns into the Gram matrix or the row softmax.
+        """
+        if feature is None:
+            return None
+        if not isinstance(feature, torch.Tensor):
+            raise ValueError(
+                f"AWQ OSAQ activation for `{module_label}` must be a tensor, "
+                f"got {type(feature).__name__}."
+            )
+        if feature.numel() == 0:
+            return None
+        if feature.dim() == 0:
+            raise ValueError(
+                f"AWQ OSAQ activation for `{module_label}` must have at least one dimension."
+            )
+        width = int(feature.shape[-1])
+        if width == original_cols:
+            selected = feature
+        elif padded_cols != original_cols and width == padded_cols:
+            selected = feature[..., :original_cols]
+        else:
+            raise ValueError(
+                f"AWQ OSAQ activation width {width} does not match module input width "
+                f"{original_cols} (padded width {padded_cols}) for `{module_label}`."
+            )
+        rows = selected.detach().reshape(-1, original_cols)
+        return rows if rows.shape[0] > 0 else None
+
+    @staticmethod
+    def _osaq_hessian_from_rows(
+        rows: torch.Tensor,
+        *,
+        module_label: str,
+        work_dtype: torch.dtype,
+    ) -> torch.Tensor:
+        """Build ``H = X^T X / T`` in bounded activation chunks."""
+        total_rows = int(rows.shape[0])
+        columns = int(rows.shape[1])
+        if total_rows <= 0 or columns <= 0:
+            raise ValueError(
+                f"AWQ OSAQ module `{module_label}` has no calibration rows for its Hessian."
+            )
+        # MPS cannot allocate the default FP64 Gram. Stage only one chunk at a time.
+        device = rows.device
+        if device.type == "mps" and work_dtype == torch.float64:
+            device = torch.device("cpu")
+        hessian = torch.zeros(
+            (columns, columns), dtype=work_dtype, device=device
+        )
+        bytes_per_row = max(
+            1, columns * torch.empty((), dtype=work_dtype).element_size()
+        )
+        chunk_rows = max(
+            1, min(total_rows, _OSAQ_HESSIAN_CHUNK_BYTES // bytes_per_row)
+        )
+        for start in range(0, total_rows, chunk_rows):
+            chunk = rows[start : start + chunk_rows]
+            if not bool(torch.isfinite(chunk).all()):
+                raise ValueError(
+                    f"AWQ OSAQ activation features for `{module_label}` contain "
+                    "non-finite values."
+                )
+            if chunk.device != device:
+                chunk = chunk.cpu()
+            work = chunk.to(dtype=work_dtype)
+            hessian.addmm_(work.transpose(0, 1), work)
+        hessian.div_(float(total_rows))
+        if not _all_finite(hessian):
+            raise ValueError(
+                f"AWQ OSAQ Hessian for `{module_label}` contains non-finite values."
+            )
+        return hessian
+
+    @staticmethod
+    def _osaq_skipped_diagnostics(
+        module_label: str,
+        layer_index: Optional[int],
+        *,
+        rows: int,
+        columns: int,
+        reason: str,
+    ) -> Dict[str, Any]:
+        """Scalar-only diagnostics for an OSAQ module with no usable Hessian."""
+        return {
+            "module": module_label,
+            "layer_index": layer_index,
+            "rows": int(rows),
+            "columns": int(columns),
+            "k": 0,
+            "total_energy": 0.0,
+            "selected_energy": 0.0,
+            "energy_fraction": 0.0,
+            "max_residual": 0.0,
+            "skipped": True,
+            "reason": reason,
+        }
+
+    @staticmethod
+    @contextmanager
+    def _osaq_precision_context(*devices: Any):
+        """Disable ambient autocast on every device OSAQ math can touch."""
+        device_types: List[str] = []
+        for value in devices:
+            if torch.is_tensor(value):
+                device = value.device
+            elif isinstance(value, torch.device):
+                device = value
+            elif isinstance(value, str) and value.strip().lower() != "auto":
+                try:
+                    device = torch.device(value)
+                except (RuntimeError, ValueError):
+                    continue
+            else:
+                continue
+            if device.type and device.type not in device_types:
+                device_types.append(device.type)
+        if "cpu" not in device_types:
+            device_types.append("cpu")
+        with ExitStack() as stack:
+            for device_type in device_types:
+                if (
+                    torch.amp.is_autocast_available(device_type)
+                    and torch.is_autocast_enabled(device_type)
+                ):
+                    stack.enter_context(
+                        torch.autocast(device_type=device_type, enabled=False)
+                    )
+            yield
+
+    def _apply_osaq_to_module(
+        self,
+        named_module: NamedModule,
+        name: str,
+        input_feat: Optional[Dict[str, torch.Tensor]],
+        weight_for_quant: torch.Tensor,
+        original_cols: int,
+        *,
+        cfg: OSAQConfig,
+    ) -> torch.Tensor:
+        """Apply OSAQ to the original columns of one AWQ module's weight.
+
+        The returned tensor keeps the caller's full column width. Any
+        tensor-parallel padding columns stay zero and never participate in the
+        Gram matrix or the OSAQ row softmax. On missing or zero-energy
+        calibration data the source weight is returned unchanged and scalar
+        diagnostics explain the skip.
+        """
+        module_label = getattr(named_module, "full_name", None) or named_module.name
+        layer_index = getattr(named_module, "layer_index", None)
+        padded_cols = int(weight_for_quant.shape[1])
+        if original_cols <= 0 or original_cols > padded_cols:
+            raise ValueError(
+                f"AWQ OSAQ module `{module_label}` has invalid input width "
+                f"{original_cols} for weight columns {padded_cols}."
+            )
+
+        feature = self._osaq_input_feature(named_module, name, input_feat)
+        rows = self._osaq_feature_rows(
+            feature,
+            original_cols=int(original_cols),
+            padded_cols=padded_cols,
+            module_label=module_label,
+        )
+        if rows is None:
+            diagnostics = self._osaq_skipped_diagnostics(
+                module_label,
+                layer_index,
+                rows=0,
+                columns=original_cols,
+                reason="missing_features",
+            )
+            named_module.state["osaq_diagnostics"] = diagnostics
+            log.warning(
+                "AWQ OSAQ: module `%s` has no captured input features; skipping OSAQ preprocessing.",
+                module_label,
+            )
+            return weight_for_quant
+
+        work_dtype = torch.float64 if cfg.dtype == "float64" else torch.float32
+        total_rows = int(rows.shape[0])
+        with self._osaq_precision_context(
+            rows.device, weight_for_quant.device, cfg.device
+        ):
+            hessian = self._osaq_hessian_from_rows(
+                rows,
+                module_label=module_label,
+                work_dtype=work_dtype,
+            )
+            if not bool(torch.count_nonzero(hessian)):
+                del hessian
+                diagnostics = self._osaq_skipped_diagnostics(
+                    module_label,
+                    layer_index,
+                    rows=total_rows,
+                    columns=original_cols,
+                    reason="zero_energy",
+                )
+                named_module.state["osaq_diagnostics"] = diagnostics
+                log.warning(
+                    "AWQ OSAQ: module `%s` -> calibration Hessian has no energy; "
+                    "skipping OSAQ preprocessing.",
+                    module_label,
+                )
+                return weight_for_quant
+
+            # ``hessian`` is already normalized to X^T X / T, so the paper's
+            # Hessian scale is one.
+            result = osaq_preprocess(
+                weight_for_quant[:, :original_cols].detach(),
+                hessian,
+                gamma=float(cfg.gamma),
+                temperature=float(cfg.temperature),
+                mu1=float(cfg.mu1),
+                mu2=float(cfg.mu2),
+                work_dtype=work_dtype,
+                device=cfg.device,
+                hessian_scale=1.0,
+                return_aux=False,
+                _hessian_owned=True,
+            )
+            del hessian
+        diagnostics = {
+            "module": module_label,
+            "layer_index": layer_index,
+            "rows": total_rows,
+            "columns": int(original_cols),
+            "k": int(result.k),
+            "total_energy": float(result.total_energy),
+            "selected_energy": float(result.selected_energy),
+            "energy_fraction": float(result.energy_fraction),
+            "max_residual": float(result.max_residual),
+            "skipped": bool(result.skipped),
+            "reason": "no_spectral_energy" if result.skipped else None,
+        }
+        named_module.state["osaq_diagnostics"] = diagnostics
+        if result.skipped:
+            log.warning(
+                "AWQ OSAQ: module `%s` -> spectrum has no usable energy; "
+                "skipping OSAQ preprocessing.",
+                module_label,
+            )
+            del result
+            return weight_for_quant
+
+        corrected_original = result.weight
+        del result
+        if original_cols == padded_cols:
+            return corrected_original
+        corrected = weight_for_quant.clone()
+        corrected[:, :original_cols].copy_(corrected_original)
+        corrected[:, original_cols:].zero_()
+        return corrected
+
     def _apply_drq_to_module(
         self,
         named_module: NamedModule,
@@ -7078,9 +7466,13 @@ class AWQProcessor(RotaryReplayMixin, LoopProcessor):
         scales_list,
         input_feat: Optional[Dict[str, torch.Tensor]],
     ) -> None:
-        """Pass scaled inputs when the selected modules use DRQ."""
+        """Pass scaled inputs when the selected modules use DRQ or OSAQ."""
 
-        if input_feat and any(self._module_drq(module) for module in named_linears.values()):
+        needs_features = any(
+            self._module_drq(module) is not None or self._module_osaq(module) is not None
+            for module in named_linears.values()
+        )
+        if input_feat is not None and needs_features:
             self.apply_quant(named_linears, scales_list, input_feat=input_feat)
         else:
             self.apply_quant(named_linears, scales_list)
@@ -7134,6 +7526,17 @@ class AWQProcessor(RotaryReplayMixin, LoopProcessor):
             if pad_cols:
                 pad = weight_for_quant.new_zeros(weight_for_quant.shape[0], pad_cols)
                 weight_for_quant = torch.cat((weight_for_quant, pad), dim=1)
+
+            osaq_cfg = self._module_osaq(named_module, resolved_cfg=resolved_cfg)
+            if osaq_cfg is not None:
+                weight_for_quant = self._apply_osaq_to_module(
+                    named_module,
+                    name,
+                    input_feat,
+                    weight_for_quant,
+                    original_cols,
+                    cfg=osaq_cfg,
+                )
 
             module_sym = self._module_sym(named_module.full_name, resolved_cfg=resolved_cfg)
             fallback_strategy = (
@@ -7381,8 +7784,8 @@ class AWQProcessor(RotaryReplayMixin, LoopProcessor):
         raise ValueError(
             f"AWQ FORMAT.{target_format.name} cannot pack module `{module.full_name}` "
             f"({in_features} -> {out_features}): `{kernel.__name__}` requires in_features "
-            f"divisible by {list(getattr(kernel, 'SUPPORTS_IN_FEATURES_DIVISIBLE_BY', []))} and "
-            f"out_features divisible by {list(getattr(kernel, 'SUPPORTS_OUT_FEATURES_DIVISIBLE_BY', []))}. "
+            f"divisible by {list(kernel.CONSTRAINTS.in_features_divisible_by)} and "
+            f"out_features divisible by {list(kernel.CONSTRAINTS.out_features_divisible_by)}. "
             "Quantize with FORMAT.GEMM, or exclude the module with a `-:` dynamic rule."
         )
 
@@ -7607,7 +8010,7 @@ class AWQProcessor(RotaryReplayMixin, LoopProcessor):
                     module=self.gptq_model.model,
                     submodule=module,
                     sym=self.qcfg.sym,
-                    device=self.qcfg.device,
+                    device=self.qcfg.placement.device,
                     lm_head_name=self.gptq_model.lm_head,
                     pack_dtype=self.qcfg.pack_dtype,
                     format=self.format,

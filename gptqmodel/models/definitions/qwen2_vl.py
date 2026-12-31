@@ -5,6 +5,8 @@
 import copy
 from dataclasses import replace
 
+from gptqmodel import capabilities as caps
+
 from ...utils.model import MODALITY
 from ..base import BaseQModel
 from ..fusable import FusableConfig, LlamaFusableConfig
@@ -13,6 +15,9 @@ from .base_qwen2_vl import BaseQwen2VLGPTQ
 
 
 class Qwen2VLQModel(BaseQwen2VLGPTQ):
+    TRAITS = frozenset({caps.TRAIT.VISION})
+    SUPPORTS = caps.SDPA_FLEX | caps.FLASH
+
     vision_checkpoint_mlp_leaves = {"up": "fc1", "down": "fc2"}
 
     loader = LocalModelLoader(
@@ -26,6 +31,9 @@ class Qwen2VLQModel(BaseQwen2VLGPTQ):
 
 class Qwen2VLTextQModel(Qwen2VLQModel):
     """Headless native `Qwen2VLTextModel` (`qwen2_vl_text`): decoder at the root, no vision tower."""
+    TRAITS = frozenset({caps.TRAIT.CAUSAL})
+    SUPPORTS = caps.SDPA_FLEX | caps.FLASH
+
 
     loader = replace(Qwen2VLQModel.loader, tokenizer_class="gptqmodel.models.ports.qwen2_vl.Qwen2Tokenizer")
 

@@ -74,11 +74,18 @@ _UNDECODABLE_METHODS = frozenset(
         "fitq",
         "cdquant",
         "owq",
+        "mixllm",
+        "quik",
         "rptq",
         "kronq",
         "squeezellm",
         "recast",
+        "affinequant",
+        "flatquant",
+        "duquant",
         "gptvq",
+        "spqr",
+        "slim_llm",
         "exl3",
         "tt_blockfloat",
     }
@@ -1992,6 +1999,7 @@ def _awq_gemv_fast_k_order(*, device=None) -> torch.Tensor:
 
 
 _AWQ_AFFINE_TILE_BYTES = 8 * 1024 * 1024
+_AWQ_GEMV_FAST_DECODE_TILE_BYTES = 8 * 1024 * 1024
 
 
 def _dequantize_awq_gemm(qweight, qzeros, scales, bits: int) -> torch.Tensor:
@@ -2067,13 +2075,11 @@ def _dequantize_awq_gemv_fast(
     out_features = row_blocks * 4
     device = qweight.device
     blocks = in_features // 64
-    packed = qweight.to(torch.int32)
-    # Each packed word holds four output rows; ``pack_intweight`` then reshapes
-    # the (64 columns x 4 lanes) tile as if transposed, which mixes the lane
-    # index with the low column bits.  ``src[p]`` is the packed (word, lane)
-    # position that decodes to natural column ``p`` inside one 64-value block.
-    # It is the inverse of ``_awq_gemv_fast_k_order``: the first 32 entries are
-    # the inverse permutation and the last 32 entries are that inverse + 32.
+    # Each packed INT16 word holds four output rows; ``pack_intweight`` then
+    # reshapes the (64 columns x 4 lanes) tile as if transposed, which mixes
+    # the lane index with the low column bits.  ``src[p]`` is the packed
+    # (word, lane) position that decodes to natural column ``p`` inside one
+    # 64-value block: the inverse of ``_awq_gemv_fast_k_order``.
     if src is None:
         positions = torch.arange(64, device=device, dtype=torch.long)
         src = (
@@ -2081,27 +2087,49 @@ def _dequantize_awq_gemv_fast(
             + (positions % 32) // 8
             + 32 * (positions // 32)
         )
-    # Decode one output row per four-row block into the full FP32 weight
-    # directly.  The old path materialized full INT32 nibble, code, and
-    # scatter-index planes (402 MiB for 4096x4096) before the FP32 weight;
-    # this path holds only the weight and one bounded nibble plane.
+    # Decode output-row tiles into the FP32 weight.  Viewing the packed INT16
+    # words as bytes exposes all four nibbles without a full INT32 copy or a
+    # stack of four shifted INT32 planes; the nibble and code planes are bounded
+    # by ``_AWQ_GEMV_FAST_DECODE_TILE_BYTES`` and released per tile.  The old
+    # path materialized full INT32 packed, nibble, and code planes (215 MiB of
+    # transient scratch for an 11008 x 4096 layer) beside the weight.
     weight = torch.empty(
         (out_features, in_features), dtype=torch.float32, device=device
     )
-    words = packed.view(row_blocks, blocks, 64)
-    for row_lane in range(4):
-        lane_words = words[:, :, row_lane * 16 : (row_lane + 1) * 16]
-        nibbles = torch.stack(
-            [(lane_words >> shift) & 0xF for shift in (0, 4, 8, 12)],
-            dim=-1,
+    row_tile = max(
+        1, _AWQ_GEMV_FAST_DECODE_TILE_BYTES // max(1, in_features * 4)
+    )
+    weight_blocks = weight.view(row_blocks, 4, in_features)
+    for start in range(0, row_blocks, row_tile):
+        stop = min(start + row_tile, row_blocks)
+        tile = qweight[start:stop]
+        if tile.dtype != torch.int16:
+            tile = tile.to(torch.int16)
+        words = tile.reshape(stop - start, blocks, 64)
+        # A strided packed buffer (for example, one loaded with
+        # ``assign=True``) can leave a non-unit last stride after reshape,
+        # which the byte view below rejects.  Copy only the bounded tile.
+        if words.stride(-1) != 1:
+            words = words.contiguous()
+        packed_bytes = words.view(torch.uint8)
+        nibbles = torch.empty(
+            (stop - start, blocks, 128, 2),
+            dtype=torch.uint8,
+            device=device,
         )
-        codes = (
-            nibbles.reshape(row_blocks, blocks, 64)
-            .index_select(-1, src)
-            .reshape(row_blocks, in_features)
-        )
-        weight[row_lane::4].copy_(codes)
-    del packed, words
+        nibbles[..., 0] = packed_bytes & 0x0F
+        nibbles[..., 1] = packed_bytes >> 4
+        del packed_bytes, words, tile
+        nibbles = nibbles.reshape(stop - start, blocks, 64, 4)
+        for row_lane in range(4):
+            codes = (
+                nibbles[:, :, row_lane * 16 : (row_lane + 1) * 16, :]
+                .reshape(stop - start, blocks, 64)
+                .index_select(-1, src)
+                .reshape(stop - start, in_features)
+            )
+            weight_blocks[start:stop, row_lane].copy_(codes)
+        del codes, nibbles
 
     if group_size is None or int(group_size) <= 0:
         group_size = in_features

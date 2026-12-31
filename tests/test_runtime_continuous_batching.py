@@ -112,7 +112,7 @@ from transformers.generation.continuous_batching.utils import (
     find_head_dim as framework_find_head_dim,
 )
 from transformers.generation.continuous_batching.utils import (
-    find_num_key_value_heads as framework_find_num_key_value_heads,
+    find_num_key_value_heads as framework_find_kv_heads,
 )
 from transformers.generation.continuous_batching.utils import (
     is_psutil_available as framework_is_psutil_available,
@@ -157,6 +157,7 @@ from gptqmodel.models.ports.runtime.continuous_batching import (
     scheduler,
     utils,
 )
+from gptqmodel_torch.kv_policy import BatchingConfig, KVCacheConfig
 
 
 def _config(
@@ -186,6 +187,30 @@ def _config(
     )
 
 
+def _take_batching(values):
+    return BatchingConfig(
+        max_batch_size=values.pop("max_requests_per_batch"),
+        max_batch_tokens=values.pop("max_batch_tokens"),
+    )
+
+
+def _framework_fields(config):
+    values = vars(config).copy()
+    values["batching"] = _take_batching(values)
+    values["kv"] = KVCacheConfig(backend="paged", tokens_per_page=values.pop("page_size"))
+    for name in ("block_size", "max_cached_graphs", "use_default_compile_configs"):
+        assert values.pop(name, None) is None
+    return values
+
+
+def _package_batch_config(**values):
+    return generation_config.ContinuousBatchingConfig(
+        kv=KVCacheConfig(backend="paged", tokens_per_page=values.pop("page_size")),
+        batching=_take_batching(values),
+        **values,
+    )
+
+
 def _cb_kwargs(**overrides):
     values = {
         "page_size": 4,
@@ -207,7 +232,7 @@ def _cb_kwargs(**overrides):
 def _cache_pair(config=None, **cb_overrides):
     config = config or _config()
     values = _cb_kwargs(**cb_overrides)
-    package_cb = generation_config.ContinuousBatchingConfig(**values)
+    package_cb = _package_batch_config(**values)
     framework_cb = FrameworkContinuousBatchingConfig(**values)
     package_cache = paged_attention_cache.PagedAttnCache(
         config,
@@ -787,7 +812,7 @@ def test_config_and_device_helpers_match_framework():
         SimpleNamespace(num_key_value_heads=2, num_attention_heads=4, head_dim=8, hidden_size=32),
         SimpleNamespace(num_attention_heads=4, head_dim=None, hidden_size=32),
     ):
-        assert utils.find_num_key_value_heads(config) == framework_find_num_key_value_heads(config)
+        assert utils.find_kv_heads(config) == framework_find_kv_heads(config)
         assert utils.find_head_dim(config) == framework_find_head_dim(config)
     for a, b in ((8, 2), (0, 3), (5, 5)):
         assert utils.exact_div(a, b) == framework_exact_div(a, b)
@@ -812,7 +837,7 @@ def test_resolve_continuous_batching_config_matches_framework(device_type):
         use_cuda_graph=None,
         default_compile_level=0,
     )
-    package_cb = generation_config.ContinuousBatchingConfig(**values)
+    package_cb = _package_batch_config(**values)
     framework_cb = FrameworkContinuousBatchingConfig(**values)
     package_hints = utils.WorkloadHints(max_prompt_length=10, max_generated_length=6, num_requests=4)
     framework_hints = FrameworkWorkloadHints(max_prompt_length=10, max_generated_length=6, num_requests=4)
@@ -830,7 +855,7 @@ def test_resolve_continuous_batching_config_matches_framework(device_type):
         has_logit_processors=True,
         device=torch.device(device_type),
     )
-    assert package_resolved.__dict__ == framework_resolved.__dict__
+    assert package_resolved.__dict__ == _framework_fields(framework_resolved)
 
     assert (
         initialization.update_cb_config_after_cache_creation(package_resolved, num_blocks=12, max_batch_tokens=2)
@@ -839,8 +864,9 @@ def test_resolve_continuous_batching_config_matches_framework(device_type):
     assert (
         framework_update_cb_config_after_cache_creation(framework_resolved, num_blocks=12, max_batch_tokens=2) is None
     )
-    assert package_resolved.__dict__ == framework_resolved.__dict__
-    assert package_resolved.max_requests_per_batch == 2
+    assert package_resolved.__dict__ == _framework_fields(framework_resolved)
+    assert package_resolved.batching.max_batch_size == 2
+    assert package_cb.batching == BatchingConfig(max_batch_size=None, max_batch_tokens=64)
 
 
 def test_resolve_decode_fast_path_on_cpu_matches_framework():
@@ -857,7 +883,7 @@ def test_resolve_decode_fast_path_on_cpu_matches_framework():
     )
     package_resolved = initialization.resolve_continuous_batching_config(
         config,
-        generation_config.ContinuousBatchingConfig(**values),
+        _package_batch_config(**values),
         None,
         has_logit_processors=False,
         device=torch.device("cpu"),
@@ -1295,7 +1321,7 @@ def test_continuous_batching_manager_matches_framework():
     package_manager = continuous_api.ContinuousBatchingManager(
         package_model,
         package_gen_config,
-        generation_config.ContinuousBatchingConfig(**_manager_cb_kwargs()),
+        _package_batch_config(**_manager_cb_kwargs()),
         utils.WorkloadHints(max_prompt_length=8, max_generated_length=4, num_requests=2),
     )
     framework_manager = FrameworkContinuousBatchingManager(
@@ -1307,7 +1333,7 @@ def test_continuous_batching_manager_matches_framework():
 
     assert package_model.attn_implementations == framework_model.attn_implementations == ["paged|eager"]
     assert package_config._attn_implementation == framework_config._attn_implementation == "paged|eager"
-    assert package_manager.continuous_batching_config.__dict__ == framework_manager.continuous_batching_config.__dict__
+    assert package_manager.continuous_batching_config.__dict__ == _framework_fields(framework_manager.continuous_batching_config)
     assert package_manager.logit_processor.do_processing is framework_manager.logit_processor.do_processing is False
     assert package_manager.is_tp_driver is framework_manager.is_tp_driver is True
     assert package_manager.num_return_sequences == framework_manager.num_return_sequences == 1
@@ -1516,7 +1542,7 @@ def test_continuous_mixin_lifecycle():
         num_return_sequences=1,
     )
     manager = model.init_continuous_batching(
-        continuous_batching_config=generation_config.ContinuousBatchingConfig(**_manager_cb_kwargs())
+        continuous_batching_config=_package_batch_config(**_manager_cb_kwargs())
     )
     assert isinstance(manager, continuous_api.ContinuousBatchingManager)
     assert manager.model is model
@@ -1524,6 +1550,10 @@ def test_continuous_mixin_lifecycle():
 
     model._cached_continuous_batching_manager = manager
     assert model.init_continuous_batching() is manager
+    changed = _manager_cb_kwargs()
+    changed["max_requests_per_batch"] = 1
+    with pytest.raises(ValueError, match="Batch limits changed"):
+        model.init_continuous_batching(continuous_batching_config=_package_batch_config(**changed))
     model.destroy_cached_continuous_batching_manager()
     assert not hasattr(model, "_cached_continuous_batching_manager")
 
@@ -1656,12 +1686,14 @@ def test_generate_batch_matches_framework(monkeypatch, progress_bar, level):
     package_harness = _PackageHarness(package_manager, package_gen_config)
     framework_harness = _FrameworkHarness(framework_manager, framework_gen_config)
 
+    limits = BatchingConfig(max_batch_size=2, max_batch_tokens=16)
     package_results = package_harness.generate_batch(
         [[1, 2], [3, 4]],
         max_new_tokens=3,
         record_timestamps=True,
         progress_bar=progress_bar,
         warmup=False,
+        batching=limits,
     )
     if progress_bar and level > logging.DEBUG:
         progress.assert_called_once_with(total=2, desc="Solving 2 requests", unit="request")
@@ -1679,6 +1711,7 @@ def test_generate_batch_matches_framework(monkeypatch, progress_bar, level):
     assert list(package_results) == list(framework_results) == ["req_0", "req_1"]
     assert [output.generated_tokens for output in package_results.values()] == [[8], [9]]
     assert [output.generated_tokens for output in framework_results.values()] == [[8], [9]]
+    assert package_harness.context_kwargs["continuous_batching_config"].batching is limits
     assert package_manager.added == framework_manager.added
     assert package_harness.context_kwargs["warmup"] is framework_harness.context_kwargs["warmup"] is False
     assert package_harness.context_kwargs["block"] is framework_harness.context_kwargs["block"] is True
@@ -1686,5 +1719,9 @@ def test_generate_batch_matches_framework(monkeypatch, progress_bar, level):
     package_hints = package_harness.context_kwargs["workload_hints"]
     framework_hints = framework_harness.context_kwargs["workload_hints"]
     assert vars(package_hints) == vars(framework_hints)
+    with pytest.raises(ValueError, match="Set batching once"):
+        package_harness.generate_batch([], batching=BatchingConfig(), continuous_batching_config=_package_batch_config(**_cb_kwargs()))
+    with pytest.raises(TypeError, match="BatchingConfig"):
+        package_harness.generate_batch([], **{"max_requests_per_batch": 4})
     assert package_harness.generate_batch([], progress_bar=False) == {}
     assert framework_harness.generate_batch([], progress_bar=False) == {}

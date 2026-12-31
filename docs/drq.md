@@ -162,6 +162,22 @@ position within that batch. Concurrent completion order has no effect. Untagged
 rows use stream position. AWQ splits the rows already retained by its normal
 calibration policy, so DRQ leaves the scale and clip search budgets intact.
 
+`DRQCapture.add` ranks incoming rows on the CPU before reading their values.
+When the reservoir would exceed capacity, it gathers only the winning new rows
+on the input device and copies those rows to the CPU. It merges the winning old
+and new rows in priority order, with equal priorities keeping their prior order.
+The reservoir promotes its dtype across batches, including batches with no
+winning rows.
+
+```mermaid
+flowchart LR
+    A["GPTQ.add_batch"] --> B["DRQCapture.add: rank CPU priorities"]
+    B --> C["Gather incoming winners on the input device"]
+    C --> D["Copy winning rows to CPU and merge with retained rows"]
+    D --> E["DRQCapture.finalize: return rows in priority order"]
+    E --> F["refine_drq: split calibration rows"]
+```
+
 A seeded permutation orders the retained rows. For three or more rows, each
 checking subset receives up to one quarter of the rows, subject to
 `check_size`. The split can grow the checking subsets to respect
@@ -273,8 +289,12 @@ stay at their group shape `[out_features, groups]`; the solver expands them
 only inside an 8 MiB-bounded row chunk when decoding, refreshing the error
 plane, validating inputs or scoring candidate updates. Code copies, changed
 code counting, finiteness checks and the final decoded weight fill also run in
-row chunks, and solver matrices such as covariance, Cholesky, `e_a` and
-candidate basis planes are released after their last use.
+row chunks. Codes are stored in `int8`; covariance is built and factorized in
+one reusable square buffer, the triangular inverse reuses the identity buffer,
+and each round rebuilds `a_mat` from the search rows instead of retaining a
+Hessian plane. `e_a` is computed in 8 MiB row blocks, one candidate basis is
+updated incrementally across nested prefixes in 8 MiB row chunks, and
+projection and sparse-delta updates reuse their working buffers in place.
 
 The measured before/after peaks, flowcharts, contract and regression test are
 documented in [DRQ refinement scratch](kernel-scratch-lifecycle.md#drq-refinement-scratch).

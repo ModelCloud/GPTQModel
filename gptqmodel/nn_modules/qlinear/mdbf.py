@@ -4,6 +4,8 @@
 
 import torch
 
+from gptqmodel.kernel_capabilities import KERNEL_FEATURE, KERNEL_TRAIT, KernelConstraints
+from gptqmodel.quantization.config import OffloadConfig
 from gptqmodel_torch.conv1d import Conv1D
 
 from ...models._const import DEVICE, PLATFORM
@@ -59,23 +61,28 @@ def _decode_factor(signs, row_envelopes, rank_envelopes):
 class MDBFLinear(WeightOnlyQuantLinear):
     """Run each double-binary path as two eager GEMMs with local unpacking."""
 
-    SUPPORTS_BACKENDS = [BACKEND.MDBF_TORCH]
-    SUPPORTS_METHODS = [METHOD.MDBF]
-    SUPPORTS_FORMATS = {FORMAT.MDBF: 100}
-    SUPPORTS_BITS = [1]
-    SUPPORTS_SHARDS = True
-    SUPPORTS_TRAINING = False
-    SUPPORTS_COMPILE_LEVEL = COMPILE_LEVEL.EAGER
-    SUPPORTS_COMPILE_EAGER_REASON = "MDBF v1 uses eager factor reconstruction."
-    SUPPORTS_GRAPH_CAPTURE = False
-    SUPPORTS_AUTO_PADDING = False
-    SUPPORTS_IN_FEATURES_DIVISIBLE_BY = [1]
-    SUPPORTS_OUT_FEATURES_DIVISIBLE_BY = [1]
-    SUPPORTS_DEVICES = [DEVICE.CPU, DEVICE.CUDA, DEVICE.ROCM, DEVICE.MPS]
-    SUPPORTS_PLATFORM = [PLATFORM.ALL]
-    SUPPORTS_PACK_DTYPES = [torch.int32]
-    SUPPORTS_DTYPES = [torch.float16, torch.bfloat16, torch.float32]
-    SUPPORTS_ADAPTERS = []
+    TRAITS = frozenset({KERNEL_TRAIT.WEIGHT_ONLY})
+    SUPPORTS = frozenset({
+        KERNEL_FEATURE.SHARDS,
+        KERNEL_FEATURE.SHARDED_LOAD,
+        KERNEL_FEATURE.BACKEND_SELECTION,
+        KERNEL_FEATURE.RAW_PACKING,
+    })
+    CONSTRAINTS = KernelConstraints(
+        backends=(BACKEND.MDBF_TORCH,),
+        methods=(METHOD.MDBF,),
+        formats={FORMAT.MDBF: 100},
+        bits=(1,),
+        compile_level=COMPILE_LEVEL.EAGER,
+        compile_eager_reason="MDBF v1 uses eager factor reconstruction.",
+        in_features_divisible_by=(1,),
+        out_features_divisible_by=(1,),
+        devices=(DEVICE.CPU, DEVICE.CUDA, DEVICE.ROCM, DEVICE.MPS),
+        platforms=(PLATFORM.ALL,),
+        pack_dtypes=(torch.int32,),
+        dtypes=(torch.float16, torch.bfloat16, torch.float32),
+        adapters=(),
+    )
 
     QUANT_TYPE = "mdbf"
     MODEL_FRAME_WEIGHT_SUPPORTED = True
@@ -100,7 +107,7 @@ class MDBFLinear(WeightOnlyQuantLinear):
         self._recipe = MDBFConfig(
             target_bits=target_bits, envelope_rank=envelope_rank, paths=paths, seed=seed,
             admm_steps=admm_steps, admm_inner_iters=admm_inner_iters, admm_reg=admm_reg,
-            offload_to_disk=False,
+            offload=OffloadConfig(enabled=False),
         )
         self._rank = mdbf_rank(out_features, in_features, target_bits, envelope_rank, paths)
         if register_buffers:
@@ -127,7 +134,7 @@ class MDBFLinear(WeightOnlyQuantLinear):
     @torch.no_grad()
     def pack_original(self, linear, scales=None, zeros=None, g_idx=None, *, device=None, **kwargs):
         weight = self._weight_to_matrix(linear)
-        if weight.shape != (self.out_features, self.in_features) or weight.dtype not in self.SUPPORTS_DTYPES:
+        if weight.shape != (self.out_features, self.in_features) or weight.dtype not in self.CONSTRAINTS.dtypes:
             raise ValueError("MDBF pack requires a matching FP16, BF16 or FP32 projection.")
         bias = linear.bias
         if bias is not None:

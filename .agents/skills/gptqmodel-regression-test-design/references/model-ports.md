@@ -167,6 +167,24 @@ For an optional child, compare the live attribute by
 identity with its entry in `dict(model.named_modules())` when enabled.
 Check the disabled branch separately as in the [Granite hybrid fixture](../../../../tests/test_standalone_granitemoehybrid.py).
 
+#### Attention backend selection
+
+An explicit eager fixture hides an inherited SDPA default. Remove the override
+from the root and child configs. Check each live component against its family
+reference. For example, [Donut](../../../../tests/module_tree/test_donut_local_port.py)
+defaults to SDPA at the root and eager in the vision encoder. Request SDPA
+explicitly on the eager-only component and require its rejection. Keep an
+SDPA-capable sibling using the shared layer as a positive control.
+
+Where switching is supported, reapply the mixed settings through
+`set_attn_implementation`, then switch one child and back. Check both the
+reported mapping and the next forward. Profile the encoder and decoder
+separately with attention reporting off. Count SDPA calls and compare each
+output with a fresh reference for that backend. A root setting can overwrite
+a shared config or miss a copied one. Trace [layer-local settings](../../../../tests/module_tree/test_sam_port.py)
+through self- and cross-attention too. After a rejected switch, repeat the
+checks to catch a partially applied update.
+
 #### Shared layer arithmetic
 
 Build the layer through each affected family with the same weights as its

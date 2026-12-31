@@ -3,13 +3,15 @@
 
 """QQQ on a BF16 model must build a kernel that can run the model dtype.
 
-Issue #4074 item 2 pinned the in-memory selector to the same ``SUPPORTS_DTYPES``
+Issue #4074 item 2 pinned the in-memory selector to the same ``CONSTRAINTS.dtypes``
 declaration the reload path uses. The native kernel now writes BF16 as well as
 FP16, so a reloaded BF16 checkpoint on CUDA selects ``QQQLinear`` when the JIT
 extension is available. The in-memory model keeps the portable kernel because
 its finished layers still sit on CPU and ``rehome_quantized_kernel`` switches
 them for that device. This test pins both outcomes and the forward.
 """
+
+import dataclasses
 
 import pytest
 import torch
@@ -18,7 +20,7 @@ from tokenizers.models import WordLevel
 from tokenizers.pre_tokenizers import Whitespace
 from transformers import LlamaConfig, LlamaForCausalLM, PreTrainedTokenizerFast
 
-from gptqmodel import CalibrationConfig, GPTQModel, QQQConfig
+from gptqmodel import CalibrationConfig, DtypeConfig, GPTQModel, OffloadConfig, PlacementConfig, QQQConfig
 from gptqmodel.nn_modules.qlinear.qqq import QQQLinear, QQQTorchLinear
 from gptqmodel.utils.backend import BACKEND
 from tests.accelerator_gates import requires_nvidia_cuda
@@ -84,7 +86,7 @@ def _assert_kernel_runs_dtype(model, dtype):
     native, portable = _kernels(model)
     assert native or portable, "QQQ must have packed at least one linear"
     for module in native + portable:
-        assert dtype in type(module).SUPPORTS_DTYPES
+        assert dtype in type(module).CONSTRAINTS.dtypes
 
 
 def _assert_reload_uses_the_runtime_kernel(model, device):
@@ -118,10 +120,10 @@ def test_qqq_bf16_in_memory_model_uses_a_kernel_that_runs_the_model_dtype(tmp_pa
         quant=QQQConfig(
             bits=4,
             group_size=128,
-            offload_to_disk=False,
-            device="cuda:0",
+            offload=OffloadConfig(enabled=False),
+            placement=PlacementConfig(device="cuda:0"),
         ),
-        dtype=torch.bfloat16,
+        dtypes=DtypeConfig(compute=torch.bfloat16),
     )
     model.quantize(CalibrationConfig(dataset=_calibration(), batch_size=1))
 
@@ -140,7 +142,7 @@ def test_qqq_bf16_in_memory_model_uses_a_kernel_that_runs_the_model_dtype(tmp_pa
     del model
     torch.cuda.empty_cache()
 
-    reloaded = GPTQModel.load(str(save_dir), device="cuda:0", dtype=torch.bfloat16)
+    reloaded = GPTQModel.load(str(save_dir), placement=PlacementConfig(device="cuda:0"), dtypes=DtypeConfig(compute=torch.bfloat16))
     _assert_reload_uses_the_runtime_kernel(reloaded.model, input_ids.device)
     _assert_forward(reloaded, input_ids)
 
@@ -151,10 +153,10 @@ def test_qqq_auto_quantize_can_pack_without_native_runtime(tmp_path, monkeypatch
 
     model = GPTQModel.load(
         str(_tiny_llama(tmp_path / "source")),
-        quant=QQQConfig(bits=4, group_size=128, offload_to_disk=False, device="cpu"),
-        dtype=torch.bfloat16,
+        quant=QQQConfig(bits=4, group_size=128, offload=OffloadConfig(enabled=False), placement=PlacementConfig(device="cpu")),
+        dtypes=DtypeConfig(compute=torch.bfloat16),
     )
-    model.quantize_config.device = torch.device("cuda", 0)
+    model.quantize_config.placement = dataclasses.replace(model.quantize_config.placement, device=torch.device('cuda', 0))
     def validate_runtime(cls):
         if cls is QQQLinear:
             return False, ImportError("native QQQ runtime unavailable")
@@ -183,8 +185,8 @@ def test_qqq_auto_quantize_can_pack_without_native_runtime(tmp_path, monkeypatch
 def test_qqq_fp32_auto_cpu_checkpoint_reload(tmp_path):
     model = GPTQModel.load(
         str(_tiny_llama(tmp_path / "source")),
-        quant=QQQConfig(bits=4, group_size=128, offload_to_disk=False, device="cpu"),
-        dtype=torch.float32,
+        quant=QQQConfig(bits=4, group_size=128, offload=OffloadConfig(enabled=False), placement=PlacementConfig(device="cpu")),
+        dtypes=DtypeConfig(compute=torch.float32),
     )
     model.quantize(CalibrationConfig(dataset=_calibration(), batch_size=1))
     assert model.qlinear_kernel is QQQTorchLinear
@@ -196,7 +198,7 @@ def test_qqq_fp32_auto_cpu_checkpoint_reload(tmp_path):
 
     save_dir = tmp_path / "quantized"
     model.save(str(save_dir))
-    reloaded = GPTQModel.load(str(save_dir), device="cpu", dtype=torch.float32)
+    reloaded = GPTQModel.load(str(save_dir), placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float32))
     assert reloaded.qlinear_kernel is QQQTorchLinear
 
     with torch.inference_mode():

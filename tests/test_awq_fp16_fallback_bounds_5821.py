@@ -18,10 +18,11 @@ import torch
 from tokenizers import Tokenizer, models, pre_tokenizers
 from transformers import LlamaConfig, LlamaForCausalLM, PreTrainedTokenizerFast
 
-from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, OffloadConfig
 from gptqmodel.looper.awq_processor import AWQProcessor
 from gptqmodel.quantization.config import AWQConfig, Fallback, FallbackStrategy
 from gptqmodel.utils.importer import get_auto_backend_kernel_mapping
+from gptqmodel.utils.load_policy import PlacementConfig
 
 
 BITS = 4
@@ -149,11 +150,11 @@ def test_public_quantize_stdclip_fallback_on_large_finite_fp16(tmp_path):
             bits=BITS,
             group_size=GROUP_SIZE,
             sym=True,
-            device="cpu",
-            offload_to_disk=False,
+            placement=PlacementConfig(device="cpu"),
+            offload=OffloadConfig(enabled=False),
             fallback=Fallback(strategy=strategy, threshold=4096),
         )
-        model = GPTQModel.load(str(tmp_path), quant=qcfg, dtype=torch.float16, backend=BACKEND.AWQ_TORCH)
+        model = GPTQModel.load(str(tmp_path), quant=qcfg, dtypes=DtypeConfig(compute=torch.float16), backend=BACKEND.AWQ_TORCH)
         model.quantize(calibration, backend=BACKEND.AWQ_TORCH)
         return model
 

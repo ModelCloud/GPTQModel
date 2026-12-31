@@ -10,6 +10,8 @@ from collections import defaultdict
 import torch
 from torch import nn
 
+from gptqmodel.quantization.config import OffloadConfig
+from gptqmodel.utils.load_policy import PlacementConfig
 from gptqmodel.weight_loader import safe_open
 
 from ....looper.gptq_processor import clone_gptq_config_for_module
@@ -18,6 +20,7 @@ from ....nn_modules.qlinear.torch import TorchLinear
 from ....quantization.config import FORMAT, METHOD, CalibrationConfig, GPTQConfig
 from ....quantization.dtype import dequantize_fp8, is_fp4_packed_dtype
 from ....quantization.gptq import GPTQ
+from ....quantization.iterative_gptq import IterativeGPTQ
 from ....utils.kernel import resolve_kernel_config
 from ....utils.model_dequant import dequantize_deepseek_v4_fp4_expert
 from ....utils.packing import hf_pack_layer
@@ -106,8 +109,10 @@ def _quantize_projection(model, path, module, inputs, config):
     rounded_input = not isinstance(module, nn.Linear)
     bias = getattr(module, "bias", None)
     n, k = source.shape
+    solver = IterativeGPTQ if config.iterative is not None else GPTQ
+    storage = config.iterative_gptq_storage_config()
     spec = {
-        "bits": int(config.bits), "group_size": config.group_size, "sym": config.sym, "desc_act": config.desc_act,
+        "bits": int(config.bits), "group_size": config.group_size, "sym": storage.sym, "desc_act": config.desc_act,
         "pack_dtype": str(config.pack_dtype).removeprefix("torch."),
     }
     replacement = V41GPTQLinear(k, n, groups, rounded_input, bias is not None, spec)
@@ -117,13 +122,14 @@ def _quantize_projection(model, path, module, inputs, config):
         dense.weight = nn.Parameter(weight, requires_grad=False)
         if bias is not None:
             dense.bias = nn.Parameter(bias.detach().to(device), requires_grad=False)
-        task = GPTQ(dense, qcfg=config)
+        task = solver(dense, qcfg=config)
         try:
             task.quantizer.configure(perchannel=True)
             for value in inputs:
                 group = (value if groups == 1 else value[..., index, :]).to(device)
                 task.add_batch(fp8_roundtrip(group) if rounded_input else group, None)
             quantized, scales, zeros, group_index, seconds, loss, damp, samples = task.quantize()
+            diagnostics = getattr(task, "iterative_gptq_diagnostics", None)
         finally:
             task.free()
         if not samples or not math.isfinite(loss) or not torch.isfinite(scales).all():
@@ -136,6 +142,8 @@ def _quantize_projection(model, path, module, inputs, config):
             pack_impl=config.pack_impl, device=device, checkpoint_format=FORMAT.GPTQ_V2,
         )
         reports.append({"module": path, "group": index, "samples": samples, "loss": loss, "damp": damp, "duration": seconds})
+        if diagnostics:
+            reports[-1]["iterative_gptq_diagnostics"] = diagnostics
     replacement.to(destination)
     replacement.post_init()
     return replacement, spec, reports
@@ -160,7 +168,7 @@ def _quantize_q4nx_projection(model, path, module, inputs, config):
     # Q4NX consumes the observed BF16 rows at the native Flash route boundary.
     capture_config = GPTQConfig(
         bits=max(2, int(config.runtime_bits)), group_size=-1, desc_act=False,
-        act_group_aware=False, offload_to_disk=False, device=device,
+        act_group_aware=False, offload=OffloadConfig(enabled=False), placement=PlacementConfig(device=device),
     )
     capture = GPTQ(nn.Linear(k, n, bias=False, device="meta"), qcfg=capture_config)
     try:

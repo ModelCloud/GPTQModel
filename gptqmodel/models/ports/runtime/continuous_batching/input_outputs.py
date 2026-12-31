@@ -108,7 +108,7 @@ class ContinuousBatchingIOs:
         self.device = device
         self.config = config
         self.model_dtype = model_dtype
-        self.max_requests_per_batch = continuous_batching_config.max_requests_per_batch
+        self.max_requests_per_batch = continuous_batching_config.batching.max_batch_size
         self.use_cuda_graph_varlen = continuous_batching_config.cuda_graph_booleans[0]
         self.return_logprobs = continuous_batching_config.return_logprobs
         # Setup input-related accumulators

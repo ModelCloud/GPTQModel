@@ -5,6 +5,8 @@ from ..segformer.checkpoint import checkpoint_key as spatial_key
 
 
 def checkpoint_key(name):
+    if name.startswith(("encoder.patch_embeddings.", "encoder.block.", "encoder.layer_norm.")):
+        name = "pvt." + name
     if name.startswith("pvt.encoder.patch_embeddings."):
         stage, path = name.removeprefix("pvt.encoder.patch_embeddings.").split(".", 1)
         path = path.replace("projection.", "patch_embedding.").replace("layer_norm.", "patch_norm.")

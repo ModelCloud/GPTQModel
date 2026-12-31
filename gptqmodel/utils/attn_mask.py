@@ -336,11 +336,19 @@ def align_single_head_capture(
     return x.squeeze(1)
 
 
-def apply_keep_mask_bt(x: torch.Tensor, keep_mask_bs: torch.Tensor | None) -> torch.Tensor:
+def apply_keep_mask_bt(
+    x: torch.Tensor,
+    keep_mask_bs: torch.Tensor | None,
+    *,
+    all_kept: bool | None = None,
+) -> torch.Tensor:
     """
     Apply [B, S] keep-mask to a tensor x of shape [B, S, ...].
     Returns a flattened tensor of shape [N_kept, ...] (collapses batch/time on the kept rows).
     If keep_mask is None or x doesn't have [B, S, ...] leading dims, returns x unchanged.
+    When every mask entry is kept (``all_kept``), flattening is a view instead of a
+    full boolean-gather copy; callers must pass the flag from the once-per-batch
+    mask metadata rather than synchronizing here.
     """
     if keep_mask_bs is None or x.dim() < 2:
         return x
@@ -349,6 +357,12 @@ def apply_keep_mask_bt(x: torch.Tensor, keep_mask_bs: torch.Tensor | None) -> to
     B, S = x.size(0), x.size(1)
     if keep_mask_bs.shape != (B, S):
         raise AssertionError(f"Mask shape {keep_mask_bs.shape} does not match leading dims {(B, S)} of x={tuple(x.shape)}")
+
+    if all_kept:
+        # ``keep_mask_bs`` is known to be all-True, so the boolean gather would
+        # only reproduce a contiguous flattened copy of every row.  A reshape
+        # view keeps the same values and flattened shape without that scratch.
+        return x.reshape(-1, *x.shape[2:])
 
     return x[keep_mask_bs]
 

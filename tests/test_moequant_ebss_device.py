@@ -17,6 +17,7 @@ from gptqmodel.models.base import BaseQModel
 from gptqmodel.models.ports.native.qwen3_moe.configuration_qwen3_moe import Qwen3MoeConfig
 from gptqmodel.models.ports.native.qwen3_moe.modeling_qwen3_moe import Qwen3MoeForCausalLM
 from gptqmodel.quantization.config import CalibrationConfig, EBSSConfig, MoEQuantConfig
+from gptqmodel.utils.load_policy import PlacementConfig
 
 
 pytestmark = [pytest.mark.gpu]
@@ -49,7 +50,7 @@ def _quantizing_wrapper(model: Qwen3MoeForCausalLM, ebss_config: EBSSConfig) -> 
     wrapper.checkpoint_source = None
     wrapper.quantize_config = SimpleNamespace(
         moequant=MoEQuantConfig(agq=False, ebss=ebss_config),
-        device="cuda:0",
+        placement=PlacementConfig(device="cuda:0"),
     )
     wrapper.extract_layers_node = lambda: ["model.layers"]
     return wrapper

@@ -46,6 +46,12 @@ SMOOTH_MAD_DEFAULT_MAXQ = 15
 # candidate-shaped FP32 scratch to this many block elements per chunk.
 _MSE_ROW_CHUNK_ELEMENTS = 2 << 20
 
+# Every smoother except the column-axis row/col RMS is independent per output
+# row.  Bound its FP32 work planes (and the row/col RMS planes) to this many
+# block elements per chunk so a group_size=-1 block never materializes several
+# full-weight FP32 planes at once.
+_SMOOTH_CHUNK_ELEMENTS = 2 << 20
+
 
 def affine_range_with_zero(
     lo: torch.Tensor, hi: torch.Tensor
@@ -229,36 +235,14 @@ def smooth_applies(
     return group_size >= getattr(method, "group_size_threshold", 0)
 
 
-def smooth_block(
+def _smooth_rows(
     block: torch.Tensor,
-    fallback: Fallback,
+    method,
     *,
-    eps: float = 1e-8,
-    group_size: Optional[int] = None,
-    maxq: Optional[int] = None,
-) -> Tuple[torch.Tensor, Optional[torch.Tensor]]:
-    """Apply ``fallback.smooth`` to one weight block.
-
-    ``maxq`` is the code width of the grid the caller will fit. ``SmoothMAD``
-    uses it to bound how far it may move a weight: a clip larger than half of
-    one step (``row_range / maxq``) is not a grid adjustment, so the original
-    weight is kept. The other smoothers do not read it. Direct callers that
-    cannot name their grid keep the 4-bit default.
-    """
-
-    method = getattr(fallback, "smooth", None)
-    if not smooth_applies(method, group_size, width=block.shape[1]):
-        return block, None
-
-    if isinstance(method, SmoothRowCol):
-        axis = (method.axis or "row").lower()
-        if axis == "col":
-            col_rms = _safe_rms(block, dim=0).clamp(min=eps)
-            scale_factor = col_rms.mean().view(1, 1)
-        else:
-            scale_factor = _safe_rms(block, dim=1).clamp(min=eps)
-        return block / scale_factor, scale_factor
-
+    eps: float,
+    maxq: Optional[int],
+) -> torch.Tensor:
+    """Apply a row-independent smoother to one block (no chunking)."""
     block_f = block.float()
 
     if isinstance(method, SmoothSoftNorm):
@@ -267,19 +251,19 @@ def smooth_block(
         k = float(method.k)
         block_norm = (block_f - mean) / rms
         block_norm = torch.clamp(block_norm, -k, k)
-        return (block_norm * rms + mean).to(block.dtype), None
+        return (block_norm * rms + mean).to(block.dtype)
 
     if isinstance(method, SmoothPercentile):
         abs_block = block_f.abs()
         threshold = _quantile(abs_block, float(method.percentile))
-        return torch.clamp(block_f, -threshold, threshold).to(block.dtype), None
+        return torch.clamp(block_f, -threshold, threshold).to(block.dtype)
 
     if isinstance(method, SmoothPercentileAsymmetric):
         low = float(method.low)
         high = float(method.high)
         lo = _quantile(block_f, low)
         hi = _quantile(block_f, high)
-        return _clamp_block(block_f, lo, hi).to(block.dtype), None
+        return _clamp_block(block_f, lo, hi).to(block.dtype)
 
     if isinstance(method, SmoothMAD):
         median = block_f.median(dim=1, keepdim=True).values
@@ -299,17 +283,17 @@ def smooth_block(
         span = block_f.amax(dim=1, keepdim=True) - block_f.amin(dim=1, keepdim=True)
         max_move = (SMOOTH_MAD_STEP_FRACTION * span) / grid_width
         keep = (block_f - clamped).abs() > max_move
-        return torch.where(keep, block_f, clamped).to(block.dtype), None
+        return torch.where(keep, block_f, clamped).to(block.dtype)
 
     if isinstance(method, SmoothOutlier):
         pct = float(method.pct)
         if pct <= 0.0:
-            return block, None
+            return block
         abs_block = block_f.abs()
         k = max(1, int(round(abs_block.shape[1] * (1.0 - pct / 100.0))))
         k = min(k, abs_block.shape[1])
         threshold = torch.kthvalue(abs_block, k, dim=1, keepdim=True).values
-        return torch.clamp(block_f, -threshold, threshold).to(block.dtype), None
+        return torch.clamp(block_f, -threshold, threshold).to(block.dtype)
 
     if isinstance(method, SmoothLog):
         mu = max(float(method.mu), eps)
@@ -321,7 +305,7 @@ def smooth_block(
         # thresholds a tiny ``mu`` produces, which clamps a constant row to
         # zero (#5629). ``expm1`` keeps the threshold exact near zero.
         lin_threshold = torch.expm1(threshold * log_mu) / mu
-        return torch.clamp(block_f, -lin_threshold, lin_threshold).to(block.dtype), None
+        return torch.clamp(block_f, -lin_threshold, lin_threshold).to(block.dtype)
 
     if isinstance(method, SmoothMSE):
         # The MSE search needs the quantizer's code grid and saliency, so only
@@ -337,6 +321,100 @@ def smooth_block(
     # Fail closed: silently returning the block unchanged would advertise a
     # preprocessor the packed weights never received.
     raise ValueError(f"smooth_block does not implement {type(method).__name__}")
+
+
+def _smooth_rowcol(
+    block: torch.Tensor,
+    method: SmoothRowCol,
+    *,
+    eps: float,
+) -> Tuple[torch.Tensor, torch.Tensor]:
+    """Apply the row/col RMS smoother in bounded chunks when needed."""
+    axis = (method.axis or "row").lower()
+    if axis == "col":
+        if block.ndim != 2 or block.numel() <= _SMOOTH_CHUNK_ELEMENTS:
+            col_rms = _safe_rms(block, dim=0).clamp(min=eps)
+        else:
+            rows, cols = block.shape
+            chunk_cols = max(1, _SMOOTH_CHUNK_ELEMENTS // max(1, rows))
+            col_rms = torch.empty(
+                (1, cols), dtype=block.dtype, device=block.device
+            )
+            for start in range(0, cols, chunk_cols):
+                stop = min(cols, start + chunk_cols)
+                col_rms[:, start:stop] = _safe_rms(
+                    block[:, start:stop], dim=0
+                ).clamp(min=eps)
+        scale_factor = col_rms.mean().view(1, 1)
+        return block / scale_factor, scale_factor
+
+    if block.ndim != 2 or block.numel() <= _SMOOTH_CHUNK_ELEMENTS:
+        scale_factor = _safe_rms(block, dim=1).clamp(min=eps)
+    else:
+        rows, cols = block.shape
+        chunk_rows = max(1, _SMOOTH_CHUNK_ELEMENTS // max(1, cols))
+        scale_factor = torch.empty(
+            (rows, 1), dtype=block.dtype, device=block.device
+        )
+        for start in range(0, rows, chunk_rows):
+            stop = min(rows, start + chunk_rows)
+            scale_factor[start:stop] = _safe_rms(
+                block[start:stop], dim=1
+            ).clamp(min=eps)
+    return block / scale_factor, scale_factor
+
+
+def smooth_block(
+    block: torch.Tensor,
+    fallback: Fallback,
+    *,
+    eps: float = 1e-8,
+    group_size: Optional[int] = None,
+    maxq: Optional[int] = None,
+) -> Tuple[torch.Tensor, Optional[torch.Tensor]]:
+    """Apply ``fallback.smooth`` to one weight block.
+
+    ``maxq`` is the code width of the grid the caller will fit. ``SmoothMAD``
+    uses it to bound how far it may move a weight: a clip larger than half of
+    one step (``row_range / maxq``) is not a grid adjustment, so the original
+    weight is kept. The other smoothers do not read it. Direct callers that
+    cannot name their grid keep the 4-bit default.
+
+    Every smoother is row-independent except ``SmoothRowCol(axis="col")``,
+    which is column-independent.  Wide blocks (for example a ``group_size=-1``
+    full weight) are therefore evaluated in bounded row or column chunks so
+    the FP32 work planes never grow with the whole weight.  Per-row and
+    per-column arithmetic is unchanged, so the chunked result is bitwise
+    identical to the unchunked one.
+    """
+
+    method = getattr(fallback, "smooth", None)
+    if not smooth_applies(method, group_size, width=block.shape[1]):
+        return block, None
+
+    if isinstance(method, SmoothRowCol):
+        return _smooth_rowcol(block, method, eps=eps)
+
+    if (
+        isinstance(method, SmoothOutlier)
+        and float(method.pct) <= 0.0
+    ):
+        return block, None
+
+    if block.ndim != 2 or block.numel() <= _SMOOTH_CHUNK_ELEMENTS:
+        return _smooth_rows(block, method, eps=eps, maxq=maxq), None
+
+    rows, cols = block.shape
+    chunk_rows = max(1, _SMOOTH_CHUNK_ELEMENTS // max(1, cols))
+    smoothed = torch.empty_like(block)
+    for start in range(0, rows, chunk_rows):
+        stop = min(rows, start + chunk_rows)
+        smoothed[start:stop].copy_(
+            _smooth_rows(
+                block[start:stop], method, eps=eps, maxq=maxq
+            )
+        )
+    return smoothed, None
 
 
 def _overflow_safe(raw: torch.Tensor, safe: torch.Tensor, lo: torch.Tensor, hi: torch.Tensor) -> torch.Tensor:

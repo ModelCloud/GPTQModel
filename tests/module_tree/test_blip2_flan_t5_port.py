@@ -9,7 +9,16 @@ from pathlib import Path
 import pytest
 import torch
 
-from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, GPTQConfig, GPTQModel
+from gptqmodel import (
+    BACKEND,
+    AWQConfig,
+    CalibrationConfig,
+    DtypeConfig,
+    GPTQConfig,
+    GPTQModel,
+    OffloadConfig,
+    PlacementConfig,
+)
 from gptqmodel.models.definitions.blip2 import Blip2QModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.blip2.checkpoint import checkpoint_key
@@ -29,7 +38,7 @@ def test_released_xl_checkpoint_inventory():
     shapes = {name: list(weight.shape) for name, weight in model.state_dict().items()}
     assert len(shapes) == 1289
     digest = hashlib.sha256(json.dumps(shapes, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
-    assert digest == "7fb004c4de0eca0d60ed27f2255242832d0bc8635f963790e2ab07d5b2b20fa4"
+    assert digest == "36dfec1145f23e71c0c74d05f114da4e6546f357cacb99357d2c1809e1970956"
 
 
 def settings(**kwargs):
@@ -140,9 +149,9 @@ def test_flan_cpu_round_trip_keeps_t5_encoder_and_head_dense(checkpoint, tmp_pat
     from PIL import Image
 
     source, head = checkpoint
-    quant = quantizer(bits=4, group_size=16, device="cpu", offload_to_disk=quantizer is GPTQConfig)
+    quant = quantizer(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=quantizer is GPTQConfig))
     quant.fallback = None
-    wrapper = GPTQModel.load(source, quant=quant, dtype=torch.bfloat16, backend=BACKEND.TORCH)
+    wrapper = GPTQModel.load(source, quant=quant, dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH)
     image = Image.new("RGB", (29, 19), "red")
     inputs = wrapper.processor(images=image, text="two birds are on a rock", return_tensors="pt")
     assert inputs.input_ids[0, :5].tolist() == [18, 18, 18, 7, 8]
@@ -158,7 +167,7 @@ def test_flan_cpu_round_trip_keeps_t5_encoder_and_head_dense(checkpoint, tmp_pat
     wrapper.quantize(CalibrationConfig(dataset=rows, batch_size=1, min_length=1), backend=BACKEND.TORCH)
     destination = tmp_path / "packed"
     wrapper.save(destination)
-    packed = GPTQModel.load(destination, dtype=torch.bfloat16, device="cpu", backend=BACKEND.TORCH)
+    packed = GPTQModel.load(destination, dtypes=DtypeConfig(compute=torch.bfloat16), placement=PlacementConfig(device="cpu"), backend=BACKEND.TORCH)
     text = packed.model.language_model
     assert text.config.decoder.activation_function == "gelu"
     assert sum(hasattr(module, "qweight") for module in text.decoder.modules()) == 22

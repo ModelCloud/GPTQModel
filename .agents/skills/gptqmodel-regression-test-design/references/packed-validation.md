@@ -27,6 +27,27 @@ replacement through `task.module`, and the solver must read from that module.
 A CPU round trip can keep the original projection and miss the rebind. Verify
 the packed payload and logits through save and reload on the target device.
 
+### Rejected pack and retry
+
+Use two valid payloads A and B whose first copied buffer differs. Pack A
+without forwarding, then corrupt only a late field of B. Reusing A for
+both calls hides writes before rejection. Try a truncated factor and a
+broadcastable singleton where the format requires an exact shape. Also
+change a finite [derived row sum](../../../../tests/test_quik_linear.py)
+while keeping its codes and scales fixed.
+
+Require a field-specific error from `pack` and any direct result loader.
+Compare registered names, shapes, dtypes, cloned contents and derived state
+with the snapshot taken after A. Repeat on a deferred target to expose
+premature allocation. Retry valid B on each [unlocked target](../../../../contracts/kernel/forward-dtype.md)
+and compare packed bytes and the first forward with a fresh B control.
+See [Tetra and FITQ](../../../../tests/test_tetra_fitq_pack_validation.py).
+
+Exercise both directions of a [source and target bias mismatch](../../../../tests/test_macaq_pack_bias_11684.py)
+where declarations must agree. For [paired rotations](../../../../tests/test_twla.py),
+omit each factor separately. Check the legal all-absent default and verify
+that two supplied nonidentity factors survive packing.
+
 ### Packed checkpoint validation
 
 When a base class validates checkpoints in `post_init()`, load the same valid

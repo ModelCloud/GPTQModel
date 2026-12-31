@@ -20,6 +20,9 @@ from pathlib import Path
 import pytest
 import torch
 
+from gptqmodel import OffloadConfig
+from gptqmodel.utils.load_policy import PlacementConfig
+
 
 REPO = Path(__file__).resolve().parents[1]
 
@@ -106,7 +109,7 @@ def test_supported_loads_import_no_transformers_model_family(tmp_path):
 
     torch.manual_seed(0)
     source = _tiny_source(tmp_path / "source")
-    qcfg = QuantizeConfig(bits=4, group_size=32, desc_act=False, device="cpu", offload_to_disk=False)
+    qcfg = QuantizeConfig(bits=4, group_size=32, desc_act=False, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=False))
     model = GPTQModel.load(str(source), quant=qcfg, backend=BACKEND.GPTQ_TORCH)
     model.quantize(CalibrationConfig(dataset=CALIBRATION, batch_size=1, min_length=1), backend=BACKEND.GPTQ_TORCH)
     model.save(str(tmp_path / "quant"))
@@ -139,8 +142,10 @@ def test_every_vendored_definition_resolves_its_package_model_class():
         for model_type, path in (
             ("granite4_vision", "ports/granite4_vision"),
             ("sam", "ports/sam"),
+            ("sam_hq", "ports/sam_hq"),
             ("sam2_video", "ports/sam2_video"),
             ("step3p7", "cleanroom/step3p7"),
+            ("seggpt", "ports/seggpt"),
             ("vitmatte", "ports/vitmatte"),
             ("vitpose", "ports/vitpose"),
         )

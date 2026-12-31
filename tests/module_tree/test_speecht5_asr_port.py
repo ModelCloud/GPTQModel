@@ -13,10 +13,13 @@ from gptqmodel import (
     AttnConfig,
     AWQConfig,
     CalibrationConfig,
+    DtypeConfig,
     GPTQConfig,
     GPTQModel,
     HubConfig,
     ModelConfig,
+    OffloadConfig,
+    PlacementConfig,
     SDPAttn,
 )
 from gptqmodel.models.definitions.speecht5 import SpeechT5QModel
@@ -179,7 +182,7 @@ def checkpoint(tmp_path):
 
 def test_public_load_requires_eager_attention(checkpoint):
     source, _ = checkpoint
-    options = {"dtype": torch.float32, "device": "cpu", "hub": HubConfig(offline=True)}
+    options = {'dtypes': DtypeConfig(compute=torch.float32), 'placement': PlacementConfig(device='cpu'), 'hub': HubConfig(offline=True)}
     model = GPTQModel.load(source, **options).model
     for component in (model, model.get_encoder(), model.get_decoder()):
         assert component.get_attn_implementation()[""] == "eager"
@@ -191,9 +194,9 @@ def test_public_load_requires_eager_attention(checkpoint):
 @pytest.mark.parametrize("method", [GPTQConfig, AWQConfig])
 def test_quantized_asr_round_trip(tmp_path, checkpoint, method):
     source, dense = checkpoint
-    quant = method(bits=4, group_size=16, device="cpu", offload_to_disk=method is GPTQConfig)
+    quant = method(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=method is GPTQConfig))
     quant.fallback = None
-    options = {"dtype": torch.bfloat16, "backend": BACKEND.TORCH}
+    options = {'dtypes': DtypeConfig(compute=torch.bfloat16), 'backend': BACKEND.TORCH}
     wrapper = GPTQModel.load(source.parent, hub=HubConfig(offline=True, subfolder=source.name), quant=quant, **options)
     assert type(wrapper.processor.tokenizer).__name__ == "SpeechT5Tokenizer"
     audio = waveforms()[0]
@@ -203,7 +206,7 @@ def test_quantized_asr_round_trip(tmp_path, checkpoint, method):
     wrapper.quantize(CalibrationConfig(dataset=[row], batch_size=1, min_length=1), backend=BACKEND.TORCH)
     saved = tmp_path / "packed"
     wrapper.save(saved)
-    loaded = GPTQModel.load(saved, device="cpu", hub=HubConfig(offline=True), **options)
+    loaded = GPTQModel.load(saved, placement=PlacementConfig(device="cpu"), hub=HubConfig(offline=True), **options)
     model = loaded.model
     assert model.get_input_embeddings().weight is model.get_output_embeddings().weight
     for layer in model.get_decoder().layers:

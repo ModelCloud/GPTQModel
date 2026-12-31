@@ -31,7 +31,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import torch
 from datashoal.hf_compat import load_dataset
 
-from gptqmodel import CalibrationConfig, GPTQModel, HubConfig
+from gptqmodel import CalibrationConfig, DtypeConfig, GPTQModel, HubConfig, OffloadConfig, PlacementConfig
 from gptqmodel.looper.twla_processor import apply_ila_amp
 from gptqmodel.nn_modules.qlinear.twla import TwlaTorchLinear
 from gptqmodel.quantization.config import (
@@ -82,8 +82,7 @@ def _build_config(name: str, args: argparse.Namespace):
         "sym": False,
         "desc_act": False,
         "device": args.device,
-        "calibration_data_device": args.device,
-        "offload_to_disk": False,
+        "offload": OffloadConfig(enabled=False),
     }
     if name == "rtn":
         return RTNConfig(**common)
@@ -132,9 +131,9 @@ def _quantize(name: str, args: argparse.Namespace, calibration: list[str], outpu
     backend = BACKEND.AUTO if name.startswith("twla") else BACKENDS[args.backend]
     started = time.perf_counter()
     torch.cuda.reset_peak_memory_stats(args.device)
-    model = GPTQModel.load(args.model, quant=quant_config, dtype=torch.float16)
+    model = GPTQModel.load(args.model, quant=quant_config, dtypes=DtypeConfig.from_compute(torch.float16))
     model.quantize(
-        CalibrationConfig(dataset=calibration, batch_size=args.batch_size),
+        CalibrationConfig(device=args.device, dataset=calibration, batch_size=args.batch_size),
         backend=backend,
     )
     elapsed = time.perf_counter() - started
@@ -258,8 +257,8 @@ def _derive_activation_row(
         model = GPTQModel.load(
             str(base),
             backend=BACKEND.AUTO,
-            dtype=torch.float16,
-            device=args.device,
+            dtypes=DtypeConfig.from_compute(torch.float16),
+            placement=PlacementConfig(device=args.device),
         )
         batch = _validation_batch(tokenizer, calibration, args)
         if batch is None:
@@ -318,15 +317,13 @@ def _evaluate(
     eval_tokens,
     expect_act_bits: dict[str, int] | None = None,
 ):
-    # AUTO prefers the TritonV2 GPTQ kernel, whose 2-bit asymmetric path does
-    # not reproduce this layout on every host. The benchmark pins the portable
-    # GPTQ Torch kernel so every row reads the checkpoint it just wrote.
+    # Pin the portable GPTQ kernel for consistent 2-bit asymmetric checkpoint reads.
     backend = BACKEND.AUTO if name.startswith("twla") else BACKEND.GPTQ_TORCH
     model = GPTQModel.load(
         str(checkpoint),
         backend=backend,
-        dtype=torch.float16,
-        device=args.device,
+        dtypes=DtypeConfig.from_compute(torch.float16),
+        placement=PlacementConfig(device=args.device),
     )
     if expect_act_bits is not None:
         actual = {
@@ -403,8 +400,8 @@ def main() -> None:
         if name == "dense":
             dense = GPTQModel.load(
                 args.model,
-                device=args.device,
-                dtype=torch.float16,
+                placement=PlacementConfig(device=args.device),
+                dtypes=DtypeConfig.from_compute(torch.float16),
                 hub=HubConfig(offline=args.local_files_only),
             )
             ppl = _perplexity(dense.model, eval_tokens, args.device, args.eval_seq_len)

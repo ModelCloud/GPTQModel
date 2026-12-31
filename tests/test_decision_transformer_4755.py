@@ -20,7 +20,7 @@ import pytest
 import torch
 from transformers import DecisionTransformerConfig, DecisionTransformerModel
 
-from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, PlacementConfig
 from gptqmodel.models.auto import MODEL_MAP, SUPPORTED_MODELS
 from gptqmodel.quantization.config import QuantizeConfig
 from gptqmodel.utils.calibration import prepare_calibration_dataset
@@ -144,9 +144,9 @@ def test_tiny_decision_transformer_quantizes_with_tensor_calibration(tmp_path):
 
     model = GPTQModel.load(
         str(checkpoint),
-        quant=QuantizeConfig(bits=4, group_size=32, device="cpu"),
+        quant=QuantizeConfig(bits=4, group_size=32, placement=PlacementConfig(device="cpu")),
         backend=BACKEND.TORCH,
-        dtype=torch.float32,
+        dtypes=DtypeConfig(compute=torch.float32),
     )
     # A Decision Transformer checkpoint has no tokenizer to load.
     assert model.tokenizer is None
@@ -184,8 +184,8 @@ def test_tiny_decision_transformer_quantizes_with_tensor_calibration(tmp_path):
     reloaded = GPTQModel.load(
         str(quantized_dir),
         backend=BACKEND.TORCH,
-        device="cpu",
-        dtype=torch.bfloat16,
+        placement=PlacementConfig(device="cpu"),
+        dtypes=DtypeConfig(compute=torch.bfloat16),
     )
     assert reloaded.tokenizer is None
 

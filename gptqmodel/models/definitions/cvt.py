@@ -1,12 +1,19 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 
+from dataclasses import replace
+
+from gptqmodel import capabilities as caps
+
 from ..local import LocalModelLoader
 from ..ports.cvt.checkpoint import checkpoint_key
 from .vit import ViTQModel
 
 
 class CvtQModel(ViTQModel):
+    TRAITS = frozenset({caps.TRAIT.VISION})
+    SUPPORTS = caps.SDPA
+
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.cvt.configuration.CvtConfig",
         model_class="gptqmodel.models.ports.cvt.modeling.CvtForImageClassification",
@@ -24,3 +31,13 @@ class CvtQModel(ViTQModel):
         "post_attn_layernorm:!": (),
         "mlp": ("up:2", "down:3"),
     }]
+
+
+class CvtFeaturesQModel(CvtQModel):
+    TRAITS = frozenset({caps.TRAIT.VISION})
+    SUPPORTS = caps.SDPA
+
+    loader = replace(CvtQModel.loader, model_class="gptqmodel.models.ports.cvt.modeling.CvtModel")
+    modality = []
+    # Use a dense exclusion outside the packed layer list for this headless encoder.
+    lm_head = "stages.2.embedder.norm"

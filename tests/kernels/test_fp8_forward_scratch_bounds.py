@@ -587,3 +587,214 @@ def test_fp8_prescale_cuda_peak_is_bounded():
     with torch.inference_mode():
         peak = _peak_cuda_bytes(lambda: module._prescale_lean_activations(x))
     assert peak < 128 * _MIB, f"CUDA prescale peaked at {peak / _MIB:.1f} MiB"
+
+
+# ---------------------------------------------------------------------------
+# W8A8 per-token epilogue and wide-fallback row tiling
+# ---------------------------------------------------------------------------
+
+
+@_CUDA
+def test_fp8_w8a8_block_fast_epilogue_bounds_fp64_plane():
+    """The per-token epilogue must not hold a full ``M x N`` FP64 plane."""
+
+    out_features, in_features, rows = 8192, 4096, 2048
+    module = _kernel(
+        out_features,
+        in_features,
+        method="block",
+        block=(128, 128),
+        scale=1.0,
+        activation_quant_method="per_token",
+    ).to("cuda")
+    module._scaled_mm_hard_disabled = True
+    x = torch.ones((rows, in_features), dtype=torch.bfloat16, device="cuda")
+    with torch.inference_mode():
+        peak = _peak_cuda_bytes(lambda: module(x))
+        actual = module(x)
+    # Unit codes and unit inverse scales decode to one, so the unscaled
+    # product is ``rows x 4096`` ones; the per-token scale restores the input
+    # magnitude, so every output element is ``in_features``.
+    expected = torch.full_like(actual, float(in_features))
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+    # Before the epilogue row slice the full FP64 product plane added 128 MiB
+    # to the 160 MiB decode peak (232 MiB total).
+    assert peak < 192 * _MIB, f"W8A8 fast epilogue peaked at {peak / _MIB:.1f} MiB"
+
+
+@_CUDA
+def test_fp8_w8a8_block_wide_row_chunks_bound_activation_plane():
+    """The wide FP64 fallback must not hold the full ``M x K`` FP64 plane."""
+
+    out_features, in_features, rows = 4096, 14336, 2048
+    codes = torch.zeros(
+        (out_features, in_features), dtype=torch.float32, device="cuda"
+    )
+    codes[:, 0] = 0.25
+    module = _kernel(
+        out_features,
+        in_features,
+        method="block",
+        block=(128, 128),
+        scale=2.0**-129,
+        codes=codes,
+        activation_quant_method="per_token",
+    ).to("cuda")
+    module._scaled_mm_hard_disabled = True
+    x = torch.ones((rows, in_features), dtype=torch.bfloat16, device="cuda")
+    with torch.inference_mode():
+        peak = _peak_cuda_bytes(lambda: module(x))
+        actual = module(x)
+    expected = torch.full_like(actual, 2.0**127)
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+    # The pre-change fallback held a full 224 MiB FP64 activation plane beside
+    # its weight chunk and parts (338 MiB total).
+    assert peak < 260 * _MIB, (
+        f"W8A8 block FP64 wide fallback peaked at {peak / _MIB:.1f} MiB"
+    )
+
+
+@_CUDA
+@pytest.mark.parametrize("method", ["block", "row"])
+@pytest.mark.parametrize("semantics", ["inverse", "multiplier"])
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
+def test_fp8_w8a8_epilogue_row_chunks_are_bitwise_identical(
+    monkeypatch, method, semantics, dtype
+):
+    """Row chunking of the per-token epilogue must not change any output bit."""
+
+    out_features, in_features, rows = 512, 512, 129
+    generator = torch.Generator().manual_seed(71)
+    codes = (torch.rand((out_features, in_features), generator=generator) * 2 - 1)
+    if method == "row":
+        scale = torch.rand((out_features,), generator=generator) + 0.5
+        block = None
+    else:
+        scale = torch.rand((4, 4), generator=generator) + 0.5
+        block = (128, 128)
+    bias = torch.rand((out_features,), generator=generator) - 0.5
+    module = _kernel(
+        out_features,
+        in_features,
+        method=method,
+        block=block,
+        semantics=semantics,
+        scale=scale,
+        codes=codes,
+        bias=bias,
+        activation_quant_method="per_token",
+    ).to("cuda")
+    module._scaled_mm_hard_disabled = True
+    x = torch.randn(
+        (rows, in_features), generator=generator, dtype=dtype
+    ).to("cuda")
+
+    def run(budget: int) -> torch.Tensor:
+        monkeypatch.setattr(
+            fp8_module, "_FP8_W8A8_EPILOGUE_SCRATCH_BYTES", budget, raising=False
+        )
+        with torch.inference_mode():
+            return module(x)
+
+    full = run(1 << 60)
+    tiny = run(1)
+    assert torch.equal(tiny.view(torch.uint8), full.view(torch.uint8))
+    actual = tiny
+    # Independent FP64 reference for the per-token product and scale.
+    x_q, scale_a = module._quantize_input_for_scaled_mm(x)
+    weight64 = module.weight.to(torch.float64)
+    scale64 = module.weight_scale_inv.to(torch.float64)
+    if method == "block":
+        decoded = weight64.reshape(4, 128, 4, 128)
+        decoded = (
+            decoded * scale64[:, None, :, None]
+            if semantics == "multiplier"
+            else decoded / scale64[:, None, :, None]
+        )
+        decoded = decoded.reshape(out_features, in_features)
+        expected = (x_q.to(torch.float64) @ decoded.t()) * scale_a.to(torch.float64)
+    else:
+        scale64 = scale64.reshape(1, -1)
+        product = x_q.to(torch.float64) @ weight64.t()
+        product = (
+            product * scale64
+            if semantics == "multiplier"
+            else product / scale64
+        )
+        expected = product * scale_a.to(torch.float64)
+    expected = (expected + module.bias.to(torch.float64)).to(dtype)
+    limit = 2e-2 if dtype == torch.float16 else 8e-2
+    torch.testing.assert_close(actual, expected, rtol=limit, atol=limit)
+
+
+@_CUDA
+def test_fp8_w8a8_block_wide_row_chunks_match_unbounded(monkeypatch):
+    """Row slicing the FP64 fallback must match its unbounded output bits."""
+
+    out_features, in_features, rows = 2048, 2048, 2048
+    codes = torch.zeros(
+        (out_features, in_features), dtype=torch.float32, device="cuda"
+    )
+    codes[:, 0] = 0.25
+    module = _kernel(
+        out_features,
+        in_features,
+        method="block",
+        block=(128, 128),
+        scale=2.0**-129,
+        codes=codes,
+        activation_quant_method="per_token",
+    ).to("cuda")
+    module._scaled_mm_hard_disabled = True
+    x = torch.ones((rows, in_features), dtype=torch.bfloat16, device="cuda")
+
+    def run(budget: int) -> torch.Tensor:
+        monkeypatch.setattr(
+            fp8_module, "_FP8_W8A8_WIDE_ROW_BYTES", budget, raising=False
+        )
+        with torch.inference_mode():
+            return module(x)
+
+    full = run(1 << 60)
+    split = run(16 * _MIB)
+    assert torch.equal(split.view(torch.uint8), full.view(torch.uint8))
+
+
+@_CUDA
+def test_fp8_w8a8_row_slices_are_cuda_graph_capturable(monkeypatch):
+    """The row-sliced epilogue and wide fallback stay graph-safe."""
+
+    codes = torch.zeros((2048, 2048), dtype=torch.float32)
+    codes[:, 0] = 0.25
+    module = _kernel(
+        2048,
+        2048,
+        method="block",
+        block=(128, 128),
+        scale=2.0**-129,
+        codes=codes,
+        activation_quant_method="per_token",
+    )
+    module = module.to("cuda")
+    module._scaled_mm_hard_disabled = True
+    monkeypatch.setattr(
+        fp8_module, "_FP8_W8A8_WIDE_ROW_BYTES", 16 * _MIB, raising=False
+    )
+    x = torch.ones((2048, 2048), dtype=torch.bfloat16, device="cuda")
+    with torch.inference_mode():
+        eager = module(x)
+        static = x.clone()
+        torch.cuda.synchronize()
+        graph = torch.cuda.CUDAGraph()
+        with torch.cuda.graph(graph):
+            captured = module(static)
+        graph.replay()
+        torch.cuda.synchronize()
+        assert torch.equal(captured.view(torch.uint8), eager.view(torch.uint8))
+
+        changed = torch.randn_like(x)
+        static.copy_(changed)
+        graph.replay()
+        torch.cuda.synchronize()
+        expected = module(changed)
+    assert torch.equal(captured.view(torch.uint8), expected.view(torch.uint8))

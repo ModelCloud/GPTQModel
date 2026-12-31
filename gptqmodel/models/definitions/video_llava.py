@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Quantize the Video-LLaVA decoder with image and video inputs."""
 
+from gptqmodel import capabilities as caps
+
 from ...utils.model import MODALITY
 from ..local import LocalModelLoader
 from ..ports.video_llava.checkpoint import checkpoint_key
@@ -9,6 +11,9 @@ from .llava_next import LlavaNextQModel
 
 
 class VideoLlavaQModel(LlavaNextQModel):
+    TRAITS = frozenset({caps.TRAIT.VISION, caps.TRAIT.VIDEO})
+    SUPPORTS = caps.SDPA | caps.FLASH
+
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.video_llava.configuration.VideoLlavaConfig",
         model_class="gptqmodel.models.ports.video_llava.modeling.VideoLlavaForConditionalGeneration",

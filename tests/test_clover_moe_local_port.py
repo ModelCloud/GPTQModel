@@ -14,6 +14,7 @@ import torch
 from safetensors import safe_open
 from safetensors.torch import save_file
 
+from gptqmodel import OffloadConfig
 from gptqmodel.models.definitions.clover_moe import CloverMoeQModel
 from gptqmodel.models.loader import _convert_model_with_defuser
 from gptqmodel.models.module_plan import ModulePlan
@@ -797,7 +798,7 @@ def test_integrated_gptq_calibration_pack_save_reload_and_generate(tmp_path):
     from tokenizers import Tokenizer
     from tokenizers.models import WordLevel
 
-    from gptqmodel import BACKEND, CalibrationConfig, EagerAttn, GPTQModel
+    from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, EagerAttn, GPTQModel, PlacementConfig
     from gptqmodel.models.ports.runtime import TokenizersBackend
     from gptqmodel.quantization.config import GPTQConfig
 
@@ -818,16 +819,15 @@ def test_integrated_gptq_calibration_pack_save_reload_and_generate(tmp_path):
     config = GPTQConfig(
         bits=4,
         group_size=-1,
-        device="cpu",
-        offload_to_disk=True,
-        offload_to_disk_path=str(tmp_path / "offload"),
+        placement=PlacementConfig(device="cpu"),
+        offload=OffloadConfig(enabled=True, path=str(tmp_path / 'offload')),
     )
     wrapper = GPTQModel.load(
         str(source),
         tokenizer=tokenizer,
         quant=config,
         backend=BACKEND.TORCH,
-        dtype=torch.float16,
+        dtypes=DtypeConfig(compute=torch.float16),
         attn=EagerAttn(),
     )
     assert wrapper.checkpoint_source is not None
@@ -859,8 +859,8 @@ def test_integrated_gptq_calibration_pack_save_reload_and_generate(tmp_path):
     restored = GPTQModel.load(
         str(destination),
         tokenizer=tokenizer,
-        device="cpu",
-        dtype=torch.float16,
+        placement=PlacementConfig(device="cpu"),
+        dtypes=DtypeConfig(compute=torch.float16),
         backend=BACKEND.TORCH,
         attn=EagerAttn(),
     )

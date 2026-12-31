@@ -6,11 +6,16 @@
 
 from collections.abc import Mapping
 
+from gptqmodel import capabilities as caps
+
 from ..base import AWQFoldDeclaration, BaseQModel
 from ..local import LocalModelLoader
 
 
 class Phi4MMGPTQ(BaseQModel):
+    TRAITS = frozenset({caps.TRAIT.CAUSAL, caps.TRAIT.VISION, caps.TRAIT.AUDIO})
+    SUPPORTS = caps.SDPA
+
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.phi4.configuration_phi4.Phi4MMConfig",
         model_class="gptqmodel.models.ports.phi4.modeling_phi4.Phi4MMForCausalLM",

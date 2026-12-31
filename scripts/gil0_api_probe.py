@@ -36,6 +36,8 @@ import threading
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Callable, Dict, List
 
+from gptqmodel import OffloadConfig
+
 
 PROBE_TIMEOUT_SECONDS = 90
 THREADS = 8
@@ -1004,7 +1006,7 @@ def build_probes() -> Dict[str, Callable[[], Any]]:
         expected_pair_update = torch.zeros((1, 4), device="cpu")
         expected_pair_update[:, first_pair] = 1.0
         config = ADMMQConfig(
-            group_size=-1, offload_to_disk=False, pairswap_rounds=1,
+            group_size=-1, offload=OffloadConfig(enabled=False), pairswap_rounds=1,
             pairswap_pairs=2, pairswap_batch=1, pairswap_seed=admm_thread.seed,
         )
 
@@ -1157,6 +1159,31 @@ def build_probes() -> Dict[str, Callable[[], Any]]:
                 torch.testing.assert_close(result.weight, codes.to(dtype), rtol=0, atol=0)
                 if not math.isclose(result.diagnostics["final_j"], 0.09375, rel_tol=1e-6):
                     raise AssertionError("DRQ returned the wrong objective for a rank-one residual")
+
+    drq_capture_indices = iter(range(THREADS * ITERS))
+    drq_capture_lock = threading.Lock()
+    drq_capture_ready = threading.Barrier(THREADS, timeout=30)
+
+    def drq_capture_rows() -> None:
+        from gptqmodel.quantization.drq import DRQCapture, _row_priority
+
+        with drq_capture_lock:
+            index = next(drq_capture_indices)
+        device = torch.device("cuda", index % 2)
+        torch.cuda.set_device(device)
+        capacity = 32
+        capture = DRQCapture(8, capacity=capacity)
+        keep = torch.argsort(_row_priority(torch.arange(128), capture.seed), stable=True)[:capacity]
+        assert bool((keep < 64).any()) and bool((keep >= 64).any())
+        old = torch.arange(64 * 8, dtype=torch.float64).reshape(64, 8) + index + 2**-40
+        new = torch.arange(64, dtype=torch.float16).unsqueeze(1).expand(-1, 8) + index
+        expected = torch.cat((old, new.float())).index_select(0, keep)
+        with torch.cuda.stream(torch.cuda.Stream(device=device)), torch.inference_mode():
+            capture.add(old.to(device))
+            incoming = new.to(device)
+            drq_capture_ready.wait()
+            capture.add(incoming)
+            torch.testing.assert_close(capture.finalize(), expected, rtol=0, atol=0)
 
     svd_thread = threading.local()
     svd_device_lock = threading.Lock()
@@ -1505,7 +1532,7 @@ def build_probes() -> Dict[str, Callable[[], Any]]:
             for factor in (1.0, 8.0):
                 scale_min = torch.full((8,), 2.0**-24 * factor, device="cuda")
                 weight = unit * scale_min.unsqueeze(1)
-                qcfg = GPTQConfig(bits=4, group_size=128, sym=sym, mse=2.4, offload_to_disk=False)
+                qcfg = GPTQConfig(bits=4, group_size=128, sym=sym, mse=2.4, offload=OffloadConfig(enabled=False))
                 quantizer = Quantizer(qcfg)
                 quantizer.configure(perchannel=True)
                 quantizer.find_params(weight, weight=True, scale_min=scale_min)
@@ -1704,6 +1731,16 @@ def build_probes() -> Dict[str, Callable[[], Any]]:
         packed = _pack_codes(codes, 3)
         return torch.equal(_unpack_codes(packed, 3, 65), codes)
 
+    def fp32_exponent_view() -> None:
+        expected = torch.tensor([math.ldexp(1.0, e) for e in range(-126, 127)], dtype=torch.float32)
+        for device_index in (0, 1):
+            with torch.cuda.device(device_index):
+                exponents = torch.arange(1, 254, dtype=torch.int32, device="cuda")
+                bits = torch.bitwise_left_shift(exponents, 23)
+                powers = bits.view(torch.float32)
+                if powers.data_ptr() != bits.data_ptr() or not torch.equal(powers.cpu(), expected):
+                    raise AssertionError("FP32 exponent view changed its values or storage")
+
     def turboquant_trapezoid() -> bool:
         x = torch.linspace(-1.0, 1.0, 4097, dtype=torch.float64, device="cuda")
         density = (1.0 - x.square()).clamp_min(0.0).pow(2.0)
@@ -1728,6 +1765,7 @@ def build_probes() -> Dict[str, Callable[[], Any]]:
         )
 
     def turboquant_cache() -> bool:
+        from gptqmodel import KVBitsConfig
         from gptqmodel.models.ports.native.llama.configuration_llama import LlamaConfig
         from gptqmodel.utils.turboquant import TurboQuantConfig, make_turboquant_cache
 
@@ -1742,7 +1780,7 @@ def build_probes() -> Dict[str, Callable[[], Any]]:
             max_position_embeddings=64,
         )
         cache = make_turboquant_cache(
-            config, TurboQuantConfig(key_bits=4, value_bits=3)
+            config, TurboQuantConfig(bits=KVBitsConfig(4, 3))
         )
         key = torch.randn(1, 2, 1, 32, device="cuda")
         value = torch.randn_like(key)
@@ -2042,6 +2080,7 @@ def build_probes() -> Dict[str, Callable[[], Any]]:
         "QuantEase coordinate sweep": quantease_coordinate_sweep,
         "SignRound autograd": signround_autograd,
         "DRQ refinement": drq_refinement,
+        "DRQ capture row gather": drq_capture_rows,
         "Native GPU eigh": native_gpu_eigh,
         "Native CUDA/HIP LU": native_linalg_lu,
         "Native GPU SVD and pinv": native_gpu_svd_and_pinv,
@@ -2124,6 +2163,7 @@ def build_probes() -> Dict[str, Callable[[], Any]]:
         "torch.bitwise_or": lambda: torch.bitwise_or(torch.arange(1024, device="cuda"), torch.arange(1024, device="cuda")),
         "torch.bitwise_xor": lambda: torch.bitwise_xor(torch.arange(1024, device="cuda"), torch.arange(1024, device="cuda")),
         "torch.bitwise_left_shift + torch.bitwise_right_shift": turboquant_bitpack,
+        "Tensor.view(dtype) FP32 exponent": fp32_exponent_view,
         "torch.bucketize": turboquant_bucketize,
         "torch.cumulative_trapezoid + torch.trapezoid": turboquant_trapezoid,
         "torch.searchsorted": turboquant_searchsorted,
@@ -2184,6 +2224,7 @@ def _requires_two_gpus(name: str) -> bool:
                 "QuantEase coordinate sweep",
                 "SignRound autograd",
                 "DRQ refinement",
+                "DRQ capture row gather",
                 "Native GPU eigh",
                 "Native CUDA/HIP LU",
                 "Native GPU SVD and pinv",
@@ -2199,6 +2240,7 @@ def _requires_two_gpus(name: str) -> bool:
                 "VPTQ deterministic segment sum",
                 "Native CUDA/HIP QR",
                 "Tensor.record_stream",
+                "Tensor.view(dtype) FP32 exponent",
                 "Tensor.numpy strided visibility rows",
             ))
 
@@ -2238,6 +2280,7 @@ def run_child(name: str) -> int:
         "QuantEase coordinate sweep",
         "SignRound autograd",
         "DRQ refinement",
+        "DRQ capture row gather",
         "Native GPU eigh",
         "CUDA/HIP Cholesky inverse out",
         "VQRound vector codebook",
@@ -2249,6 +2292,7 @@ def run_child(name: str) -> int:
         "GPT-QModel native vector norm",
         "Native CUDA/HIP QR",
         "Tensor.record_stream",
+        "Tensor.view(dtype) FP32 exponent",
         "Tensor.numpy strided visibility rows",
     } and getattr(
         sys, "_is_gil_enabled", lambda: True

@@ -7,13 +7,27 @@ import json
 import pytest
 import torch
 
-from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, GPTQConfig, GPTQModel, HubConfig
-from gptqmodel.models.definitions.sew_d import SEWDCTCQModel
+from gptqmodel import (
+    ATTN,
+    BACKEND,
+    AWQConfig,
+    CalibrationConfig,
+    DtypeConfig,
+    EagerAttn,
+    GPTQConfig,
+    GPTQModel,
+    HubConfig,
+    OffloadConfig,
+    PlacementConfig,
+    SDPAttn,
+)
+from gptqmodel.models.definitions.sew_d import SEWDCTCQModel, SEWDEncoderQModel
+from gptqmodel.models.local import local_model_loader_for_config
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.native.auto import NativeForCTC
 from gptqmodel.models.ports.sew_d.checkpoint import checkpoint_key
 from gptqmodel.models.ports.sew_d.configuration import SEWDConfig
-from gptqmodel.models.ports.sew_d.modeling import SEWDForCTC
+from gptqmodel.models.ports.sew_d.modeling import SEWDForCTC, SEWDModel
 from gptqmodel.models.ports.wav2vec2.processing import Wav2Vec2FeatureExtractor
 from gptqmodel.nn_modules.qlinear import BaseQuantLinear
 
@@ -149,8 +163,8 @@ def test_native_ctc_loads_published_relative_weights(tmp_path, checkpoint):
 
 @pytest.mark.parametrize("method", [GPTQConfig, AWQConfig])
 def test_nested_quantization_replays_shared_position_inputs(tmp_path, checkpoint, method):
-    config = method(bits=4, group_size=16, device="cpu", offload_to_disk=True, fallback=None)
-    options = {"dtype": torch.bfloat16, "backend": BACKEND.TORCH}
+    config = method(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=True), fallback=None)
+    options = {'dtypes': DtypeConfig(compute=torch.bfloat16), 'backend': BACKEND.TORCH}
     wrapper = GPTQModel.load(tmp_path, hub=HubConfig(subfolder="speech/released"), quant=config, **options)
     assert type(wrapper) is SEWDCTCQModel
     features = wrapper.processor(waveforms(), sampling_rate=16_000)
@@ -167,7 +181,7 @@ def test_nested_quantization_replays_shared_position_inputs(tmp_path, checkpoint
     wrapper.quantize(CalibrationConfig(dataset=rows, batch_size=2, min_length=1), backend=BACKEND.TORCH)
     destination = tmp_path / "packed"
     wrapper.save(destination)
-    packed = GPTQModel.load(destination, device="cpu", **options)
+    packed = GPTQModel.load(destination, placement=PlacementConfig(device="cpu"), **options)
     expected = {
         f"sew_d.encoder.layers.{index}.{name}" for index in range(2)
         for name in ("self_attn.q", "self_attn.k", "self_attn.v", "self_attn.out", "mlp.up", "mlp.down")
@@ -181,3 +195,50 @@ def test_nested_quantization_replays_shared_position_inputs(tmp_path, checkpoint
     assert actual.sequences[1, 25:].count_nonzero() == 0
     assert torch.isfinite(actual.logits).all()
     assert packed.processor.batch_decode([[4, 4, 0, 4, 6, 5]]) == ["AA B"]
+
+
+@pytest.mark.parametrize("prefix", ["", "sew_d."])
+@torch.no_grad()
+def test_standalone_encoder_resolves_disentangled_weights(tmp_path, prefix):
+    config = SEWDConfig(**tiny_settings(architectures=["SEWDModel"], share_att_key=False))
+    with torch.random.fork_rng():
+        torch.manual_seed(606)
+        encoder = SEWDModel(config).eval()
+    names = {
+        **_RELEASED_NAMES,
+        "sew_d.encoder.layers.0.self_attn.q_position.weight": (
+            "sew_d.encoder.encoder.layer.0.attention.self.pos_query_proj.weight"
+        ),
+        "sew_d.encoder.layers.0.self_attn.k_position.bias": (
+            "sew_d.encoder.encoder.layer.0.attention.self.pos_key_proj.bias"
+        ),
+    }
+    weights = {}
+    for key, tensor in encoder.state_dict().items():
+        source = names.get(f"sew_d.{key}", key).removeprefix("sew_d.")
+        weights[prefix + source] = tensor
+    encoder.save(tmp_path, state_dict=weights)
+    Wav2Vec2FeatureExtractor(return_attention_mask=True).save(tmp_path)
+    metadata = json.loads((tmp_path / "config.json").read_text())
+    assert local_model_loader_for_config(metadata) is SEWDEncoderQModel.loader
+    with pytest.raises(ValueError, match="does not support sdpa"):
+        GPTQModel.load(tmp_path, placement=PlacementConfig(device="cpu"), attn=SDPAttn())
+    loaded = GPTQModel.load(tmp_path, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float32), backend=BACKEND.TORCH, attn=EagerAttn())
+    assert loaded.attn is ATTN.EAGER
+    assert type(loaded) is SEWDEncoderQModel
+    assert loaded.tokenizer is None
+    torch.testing.assert_close(loaded.model.state_dict(), encoder.state_dict(), rtol=0, atol=0)
+    inputs = loaded.processor(waveforms(), sampling_rate=16_000)
+    features = loaded(**inputs)
+    assert tuple(features.keys()) == ("last_hidden_state",)
+    assert features.last_hidden_state.shape == (2, 39, 32)
+    assert features.last_hidden_state[:, -1].count_nonzero() == 0
+    torch.testing.assert_close(features.last_hidden_state, encoder(**inputs).last_hidden_state)
+
+
+@pytest.mark.parametrize("method", [GPTQConfig, AWQConfig])
+def test_standalone_encoder_round_trip(tmp_path, method):
+    from .test_wav2vec2_encoder_port import check_encoder_round_trip
+
+    config = SEWDConfig(**tiny_settings(architectures=["SEWDModel"], share_att_key=method is GPTQConfig))
+    check_encoder_round_trip(tmp_path, method, SEWDModel, SEWDEncoderQModel, "sew_d", config)

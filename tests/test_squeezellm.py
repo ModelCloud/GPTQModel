@@ -103,6 +103,21 @@ def test_config_serialization_and_factory_dispatch():
         QuantizeConfig(method="squeezellm", bits=4, sym=True)
 
 
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [(1024, 1024), ("256M", 256 * 1024**2), ("1G", 1024**3)],
+)
+def test_config_fisher_accumulator_budget_normalization(value, expected):
+    config = SqueezeLLMConfig(fisher_accumulator_bytes=value)
+    assert config.fisher_accumulator_bytes == expected
+
+
+@pytest.mark.parametrize("value", [0, -1, True, 1.5, "bad"])
+def test_config_fisher_accumulator_budget_validation(value):
+    with pytest.raises(ValueError):
+        SqueezeLLMConfig(fisher_accumulator_bytes=value)
+
+
 def test_dynamic_overrides_only_bits():
     config = SqueezeLLMConfig(bits=4, dynamic={r"+:.*down.*": {"bits": 3}})
     assert config.dynamic[r"+:.*down.*"]["bits"] == 3
@@ -125,12 +140,12 @@ def test_kernel_selection_and_declarations():
         pack=True,
     )
     assert kernel is SqueezeLLMLinear
-    assert SqueezeLLMLinear.SUPPORTS_METHODS == [METHOD.SQUEEZELLM]
-    assert SqueezeLLMLinear.SUPPORTS_BITS == [3, 4]
-    assert SqueezeLLMLinear.SUPPORTS_SYM == [False]
-    assert SqueezeLLMLinear.SUPPORTS_DESC_ACT == [False]
-    assert SqueezeLLMLinear.SUPPORTS_BACKENDS == [BACKEND.SQUEEZELLM_TORCH]
-    assert SqueezeLLMLinear.SUPPORTS_DEVICES == [DEVICE.CPU, DEVICE.CUDA, DEVICE.ROCM]
+    assert SqueezeLLMLinear.CONSTRAINTS.methods == (METHOD.SQUEEZELLM,)
+    assert SqueezeLLMLinear.CONSTRAINTS.bits == (3, 4)
+    assert SqueezeLLMLinear.CONSTRAINTS.sym == (False,)
+    assert SqueezeLLMLinear.CONSTRAINTS.desc_act == (False,)
+    assert SqueezeLLMLinear.CONSTRAINTS.backends == (BACKEND.SQUEEZELLM_TORCH,)
+    assert SqueezeLLMLinear.CONSTRAINTS.devices == (DEVICE.CPU, DEVICE.CUDA, DEVICE.ROCM)
     assert BACKEND.SQUEEZELLM_TORCH.value == "squeezellm_torch"
     assert any(cls is SqueezeLLMLinear for cls in iter_quant_linear_kernels())
     SqueezeLLMLinear.verify_supports_params()

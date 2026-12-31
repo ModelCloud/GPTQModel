@@ -394,6 +394,46 @@ The regression extends `tests/test_block_loss_scratch_5734.py`: QQQ must make no
 W-shaped `zeros_like` call, and its reported loss must match an independently
 summed diagonal-Hessian oracle.
 
+## 10. The shrink-grid workspace follows a bounded default
+
+The GPTQ/QQQ MSE shrink grid evaluates its candidate grid in a `(chunk, rows,
+cols)` work plane sized from `MSEConfig.grid_budget`. The previous GPU default
+was 256 MiB, so a per-group weight fit such as `8192 x 128` FP32 allocated 269
+MiB of transient scratch for a 4 MiB slice; the per-row normalizer also masked
+the entire `[n_candidates, rows]` candidate grid before reducing it.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Before: oversized candidate plane"]
+        A1["_mse_shrink_grid"] --> B1["256 MiB default chunk"]
+        B1 --> C1["full candidate x rows x cols plane"]
+        D1["_mse_normalizer"] --> E1["masked copy of full candidate grid"]
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW["After: bounded candidate and normalizer chunks"]
+        A2["_mse_shrink_grid"] --> B2["32 MiB GPU / 16 MiB CPU default"]
+        B2 --> C2["candidate chunk plane"]
+        D2["_mse_normalizer"] --> E2["candidate-axis chunks<br/>mask and values sized to the budget"]
+    end
+```
+
+The selected scale, zero and code bounds are bitwise unchanged. The AWQ clip
+grid default is unchanged at 16 MiB CPU / 256 MiB GPU. Measured on an RTX 4090,
+the `8192 x 128` 4-bit group fit drops from 269.26 MiB to 36.42 MiB and from
+8.37 ms to 3.63 ms; the `4096 x 4096` whole-row fit drops from 257.84 MiB to
+65.55 MiB and from 126.25 ms to 84.22 ms. The CPU default remains 16 MiB, so
+its full-fit peak and latency stayed within noise in that benchmark. The
+shrink-grid path targets a quarter of the resolved budget for the normalizer's
+mask and masked values, clamped between 256 KiB and 8 MiB. This reduces the
+number of reductions in wide-row fits. The direct helper defaults to a 256 KiB
+chunk target. See
+[Quantizer shrink-grid workspace](kernel-scratch-lifecycle.md#quantizer-shrink-grid-workspace)
+and the regression
+[tests/test_quantizer_mse_grid_scratch.py](../tests/test_quantizer_mse_grid_scratch.py).
+
 ## Related reading
 
 * [Calibration layer replay](calibration-replay.md) - the replay contract the

@@ -6,6 +6,7 @@ import ast
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
 import torch
 from transformers.generation.continuous_batching.cache import (
     PagedAttentionCache as FrameworkPagedAttentionCache,
@@ -20,6 +21,7 @@ from gptqmodel.models.ports.runtime.paged_attention_cache import (
     PagedAttnCache,
     RequestState,
 )
+from gptqmodel_torch.kv_policy import BatchingConfig, KVCacheConfig
 
 
 def _config(
@@ -49,7 +51,7 @@ def _config(
 
 def _cb_config(**overrides):
     values = {
-        "page_size": 4,
+        "tokens_per_page": 4,
         "num_blocks": 4,
         "max_batch_tokens": 8,
         "max_memory_percent": 0.9,
@@ -59,6 +61,8 @@ def _cb_config(**overrides):
         "return_logprobs": False,
     }
     values.update(overrides)
+    values["kv"] = KVCacheConfig(backend="paged", tokens_per_page=values.pop("tokens_per_page"))
+    values["batching"] = BatchingConfig(max_batch_size=None, max_batch_tokens=values.pop("max_batch_tokens"))
     return ContinuousBatchingConfig(**values)
 
 
@@ -66,6 +70,29 @@ def _cache(config=None, cb_config=None, dtype=torch.float32):
     config = config or _config()
     cb_config = cb_config or _cb_config()
     return PagedAttnCache(config, cb_config, "cpu", DistributedHelper(None, None), dtype=dtype)
+
+
+@pytest.mark.parametrize("parent", [
+    "model.layers.*.self_attn", "layers.*.attn", "h.*.attn", "layers.*.global_attn", "layers.*.mixer",
+])
+@pytest.mark.parametrize(("names", "style", "expected"), [
+    (("k", "v"), "colwise", 2),
+    (("fused_qkv",), "colwise", 2),
+    (("k_proj", "v_proj"), "colwise", 2),
+    (("k",), "colwise", 4),
+    (("k", "v"), "colwise_gather_output", 4),
+    (("fused_qkv",), "colwise_gather_output", 4),
+])
+def test_paged_cache_per_rank_kv_heads(monkeypatch, parent, names, style, expected):
+    plan = {f"{parent}.{name}": style for name in names}
+    helper = DistributedHelper(None, None, tp_plan=plan)
+    helper.tp_size = 2
+    monkeypatch.setattr(helper, "tp_all_reduce_min", lambda value: value)
+    config = _config(num_key_value_heads=4, num_attention_heads=8, hidden_size=32)
+    cache = PagedAttnCache(config, _cb_config(), "cpu", helper, dtype=torch.float32)
+    allocator = cache.cache_allocators[FULL_ATTN]
+    assert allocator.kv_heads == expected
+    assert allocator.cache_tensor.shape[-2:] == (expected, config.head_dim)
 
 
 def test_construction_builds_allocators_pool_and_cache_tensor():
@@ -147,7 +174,7 @@ def test_update_write_only_path_returns_new_states():
 
 def test_sliding_attention_allocator_and_prefix_sharing_disabled():
     config = _config(layer_types=("sliding_attention",), sliding_window=3)
-    cache = _cache(config, _cb_config(page_size=2, num_blocks=2))
+    cache = _cache(config, _cb_config(tokens_per_page=2, num_blocks=2))
 
     allocator = cache.cache_allocators[SLIDING_ATTN]
     assert allocator.get_seqlen_k(past_length=5, query_length=1) == 3

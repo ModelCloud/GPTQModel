@@ -20,7 +20,7 @@ from safetensors.torch import load_file, save_file
 from tokenizers import Tokenizer, models, pre_tokenizers, trainers
 from transformers import LlamaConfig, LlamaForCausalLM, PreTrainedTokenizerFast
 
-from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, ShardConfig
+from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, OffloadConfig, PlacementConfig, SaveConfig, ShardConfig
 from gptqmodel.models.writer import _quantization_config_for_model_config
 from gptqmodel.nn_modules.exllamav3_torch import ExllamaV3TorchLinear
 from gptqmodel.quantization import FORMAT
@@ -117,7 +117,7 @@ def test_gptq_resave_preserves_fp16_biases_under_bf16_config(tmp_path):
     model = GPTQModel.load(
         str(source),
         quant=QuantizeConfig(
-            bits=4, group_size=32, desc_act=False, device="cpu"
+            bits=4, group_size=32, desc_act=False, placement=PlacementConfig(device="cpu")
         ),
         backend=BACKEND.TORCH,
     )
@@ -141,7 +141,7 @@ def test_gptq_resave_preserves_fp16_biases_under_bf16_config(tmp_path):
     assert len(biases) == 7
     assert all(dtype is torch.float16 for dtype, _ in biases.values())
 
-    loaded = GPTQModel.load(str(quantized), backend=BACKEND.TORCH, device="cpu")
+    loaded = GPTQModel.load(str(quantized), backend=BACKEND.TORCH, placement=PlacementConfig(device="cpu"))
     loaded.save(str(resaved))
     del loaded
 
@@ -190,7 +190,7 @@ def _write_synthetic_exl3_checkpoint(directory, *, source_projection):
         name=module_name,
         tensors=tensors,
     )
-    qcfg = EXL3Config(bits=4.0, device="cpu")
+    qcfg = EXL3Config(bits=4.0, placement=PlacementConfig(device="cpu"))
     qcfg.tensor_storage = {
         module_name: {
             "stored_tensors": {
@@ -238,7 +238,7 @@ def test_exl3_resave_preserves_fp16_sign_vectors(tmp_path, source_projection):
     assert all(dtype is torch.float16 for dtype, _ in sign_vectors.values())
 
     loaded = GPTQModel.load(
-        str(checkpoint), backend=BACKEND.EXL3_TORCH, device="cpu"
+        str(checkpoint), backend=BACKEND.EXL3_TORCH, placement=PlacementConfig(device="cpu")
     )
     loaded_buffers = dict(loaded.model.named_buffers())
     runtime = "model.layers.0.self_attn.q"
@@ -265,20 +265,20 @@ def test_exl3_resave_preserves_fp16_sign_vectors(tmp_path, source_projection):
     assert torch.equal(saved_trellis[1], original_trellis[1])
 
     # The re-saved artifact must remain loadable.
-    GPTQModel.load(str(resaved), backend=BACKEND.EXL3_TORCH, device="cpu")
+    GPTQModel.load(str(resaved), backend=BACKEND.EXL3_TORCH, placement=PlacementConfig(device="cpu"))
 
 
 def test_rejected_save_options_preserve_existing_checkpoint(tmp_path):
     import pytest
 
     source = _tiny_source(tmp_path / "source")
-    qcfg = QuantizeConfig(bits=4, group_size=32, desc_act=False, device="cpu", offload_to_disk=False)
+    qcfg = QuantizeConfig(bits=4, group_size=32, desc_act=False, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=False))
     model = GPTQModel.load(str(source), quant=qcfg, backend=BACKEND.GPTQ_TORCH)
     model.quantize(CalibrationConfig(dataset=CALIBRATION, batch_size=1, min_length=1), backend=BACKEND.GPTQ_TORCH)
 
     destination = tmp_path / "published"
     model.model.generation_config.eos_token_id = 2
-    model.save(str(destination), shard=ShardConfig(layout="single"), meta={"author": "ModelCloud"})
+    model.save(str(destination), config=SaveConfig(shard=ShardConfig(layout="single"), meta={"author": "ModelCloud"}))
     with safe_open(destination / "model.safetensors", framework="pt") as handle:
         assert handle.metadata()["author"] == "ModelCloud"
     names = ("generation_config.json", "config.json", "quantize_config.json", "model.safetensors")
@@ -294,13 +294,13 @@ def test_rejected_save_options_preserve_existing_checkpoint(tmp_path):
             model.save(str(destination), **invalid)
         assert {name: (destination / name).read_bytes() for name in names} == before
 
-    model.save(str(destination), shard=ShardConfig(layout="single"))
+    model.save(str(destination), config=SaveConfig(shard=ShardConfig(layout="single")))
     assert json.loads((destination / "generation_config.json").read_text())["eos_token_id"] == 17
 
 
 def test_quantized_save_keeps_live_decoder_configuration_shared(tmp_path):
     source = _tiny_source(tmp_path / "source")
-    qcfg = QuantizeConfig(bits=4, group_size=32, desc_act=False, device="cpu", offload_to_disk=False)
+    qcfg = QuantizeConfig(bits=4, group_size=32, desc_act=False, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=False))
     model = GPTQModel.load(str(source), quant=qcfg, backend=BACKEND.GPTQ_TORCH)
     model.quantize(CalibrationConfig(dataset=CALIBRATION, batch_size=1, min_length=1), backend=BACKEND.GPTQ_TORCH)
     live = model.model
@@ -312,7 +312,7 @@ def test_quantized_save_keeps_live_decoder_configuration_shared(tmp_path):
     with torch.inference_mode():
         assert live(ids).cache is not None
     target = tmp_path / "published"
-    model.save(str(target), shard=ShardConfig(layout="single"))
+    model.save(str(target), config=SaveConfig(shard=ShardConfig(layout="single")))
 
     live.config.use_cache = False
     with torch.inference_mode():

@@ -17,6 +17,7 @@ from gptqmodel.utils.deterministic_order import deterministic_topk
 from gptqmodel_torch.attention import eager_gqa_forward
 from gptqmodel_torch.model_nodes import describe_multimodal_model, describe_text_model, inherit_module_node
 from gptqmodel_torch.nn import apply_partial_rotary_pos_emb
+from gptqmodel_torch.norm import offset_rms
 
 from ..model_entry import TypedModelBase
 from ..rotary import PatternRotaryEmbedding
@@ -38,8 +39,16 @@ from ..runtime import (
     create_sliding_window_causal_mask,
     merge_with_config_defaults,
     slice_logits_to_keep,
+    use_experts_implementation,
 )
 from ..runtime import initialization as init
+from ..runtime.moe import (
+    ExpertsInterface,
+    _batched_linear,
+    _grouped_linear,
+    _unsort,
+    _weighted_sum,
+)
 from .configuration_step3p7 import (
     Step3p7Config,
     Step3p7TextConfig,
@@ -71,12 +80,7 @@ class Step3p7RMSNorm(nn.Module):
         self.variance_epsilon = float(eps)
 
     def forward(self, hidden_states: torch.Tensor) -> torch.Tensor:
-        dtype = hidden_states.dtype
-        values = hidden_states.float()
-        variance = values.square().mean(dim=-1, keepdim=True)
-        normed = values * torch.rsqrt(variance + self.variance_epsilon)
-        normed = normed * (self.weight.float() + 1.0)
-        return normed.to(dtype)
+        return offset_rms(hidden_states, self.weight, self.variance_epsilon)
 
 
 class Step3p7RotaryEmbedding(PatternRotaryEmbedding):
@@ -107,6 +111,145 @@ class Step3p7MLP(nn.Module):
         return self.down(gate * up)
 
 
+class _Step3p7FusedExpertsView:
+    """Expose fused weights to kernels that require the standard layout."""
+
+    def __init__(self, experts: "Step3p7Experts"):
+        self._experts = experts
+        self.gate_up_proj = torch.cat((experts.gate, experts.up), dim=1)
+        self.down_proj = experts.down
+
+    def __getattr__(self, name):
+        return getattr(self._experts, name)
+
+
+def _step3p7_batched_mm_experts_forward(
+    self: "Step3p7Experts",
+    hidden_states: torch.Tensor,
+    top_k_index: torch.Tensor,
+    top_k_weights: torch.Tensor,
+) -> torch.Tensor:
+    if hidden_states.numel() == 0:
+        return hidden_states
+    original_shape = hidden_states.shape
+    hidden_dim = hidden_states.size(-1)
+    hidden_states = hidden_states.reshape(-1, hidden_dim)
+    num_top_k = top_k_index.size(-1)
+    num_tokens = hidden_states.size(0)
+
+    selected_hidden_states = hidden_states.repeat_interleave(num_top_k, dim=0)
+    expert_ids = top_k_index.reshape(-1)
+    gate = _batched_linear(selected_hidden_states, self.gate[expert_ids])
+    up = _batched_linear(selected_hidden_states, self.up[expert_ids])
+    proj_out = _batched_linear(
+        self._apply_gate(torch.cat((gate, up), dim=-1)),
+        self.down[expert_ids],
+    )
+    final_hidden_states = _weighted_sum(
+        proj_out.view(num_tokens, num_top_k, hidden_dim),
+        top_k_weights.reshape(-1).view(num_tokens, num_top_k),
+    )
+    return final_hidden_states.to(hidden_states.dtype).reshape(original_shape)
+
+
+def _step3p7_grouped_mm_experts_forward(
+    self: "Step3p7Experts",
+    hidden_states: torch.Tensor,
+    top_k_index: torch.Tensor,
+    top_k_weights: torch.Tensor,
+) -> torch.Tensor:
+    if hidden_states.numel() == 0:
+        return hidden_states
+    original_shape = hidden_states.shape
+    hidden_dim = hidden_states.size(-1)
+    hidden_states = hidden_states.reshape(-1, hidden_dim)
+    num_top_k = top_k_index.size(-1)
+    num_tokens = hidden_states.size(0)
+
+    sample_weights = top_k_weights.reshape(-1)
+    expert_ids = top_k_index.reshape(-1)
+    expert_ids_g, perm = torch.sort(expert_ids, stable=True)
+    selected_hidden_states_g = hidden_states[perm // num_top_k]
+
+    device = hidden_states.device
+    histc_input = expert_ids_g.float() if device.type in ("cpu", "mps") else expert_ids_g.int()
+    tokens_per_expert = torch.histc(
+        histc_input, bins=self.num_experts, min=0, max=self.num_experts - 1
+    )
+    offsets = torch.cumsum(tokens_per_expert, dim=0, dtype=torch.int32)
+
+    gate = _grouped_linear(selected_hidden_states_g, self.gate, offsets)
+    up = _grouped_linear(selected_hidden_states_g, self.up, offsets)
+    proj_out = _grouped_linear(
+        self._apply_gate(torch.cat((gate, up), dim=-1)),
+        self.down,
+        offsets,
+    )
+    proj_out = _unsort(proj_out, perm)
+    final_hidden_states = _weighted_sum(
+        proj_out.view(num_tokens, num_top_k, hidden_dim),
+        sample_weights.view(num_tokens, num_top_k),
+    )
+    return final_hidden_states.to(hidden_states.dtype).reshape(original_shape)
+
+
+def _step3p7_fused_experts_forward(
+    forward,
+    experts: Step3p7Experts,
+    hidden_states: torch.Tensor,
+    top_k_index: torch.Tensor,
+    top_k_weights: torch.Tensor,
+) -> torch.Tensor:
+    if top_k_index.numel() == 0:
+        return torch.zeros_like(hidden_states)
+    rows = hidden_states.reshape(-1, experts.hidden_dim)
+    output = forward(_Step3p7FusedExpertsView(experts), rows, top_k_index, top_k_weights)
+    return output.reshape_as(hidden_states)
+
+
+def _step3p7_deepgemm_experts_forward(
+    self: "Step3p7Experts",
+    hidden_states: torch.Tensor,
+    top_k_index: torch.Tensor,
+    top_k_weights: torch.Tensor,
+) -> torch.Tensor:
+    from ..runtime.moe_kernels import deepgemm_bf16_experts_forward
+
+    return _step3p7_fused_experts_forward(
+        deepgemm_bf16_experts_forward, self, hidden_states, top_k_index, top_k_weights
+    )
+
+
+def _step3p7_sonicmoe_experts_forward(
+    self: "Step3p7Experts",
+    hidden_states: torch.Tensor,
+    top_k_index: torch.Tensor,
+    top_k_weights: torch.Tensor,
+) -> torch.Tensor:
+    if self.limit is not None:
+        # SonicMoE's fused activation cannot apply Step3p7's clipping limits.
+        return _step3p7_grouped_mm_experts_forward(self, hidden_states, top_k_index, top_k_weights)
+
+    from ..runtime.moe_kernels import sonicmoe_experts_forward
+
+    return _step3p7_fused_experts_forward(
+        sonicmoe_experts_forward, self, hidden_states, top_k_index, top_k_weights
+    )
+
+
+class _Step3p7ExpertsInterface(ExpertsInterface):
+    _global_mapping = {
+        "batched_mm": _step3p7_batched_mm_experts_forward,
+        "grouped_mm": _step3p7_grouped_mm_experts_forward,
+        "deepgemm": _step3p7_deepgemm_experts_forward,
+        "sonicmoe": _step3p7_sonicmoe_experts_forward,
+    }
+
+
+_STEP3P7_EXPERTS_FUNCTIONS = _Step3p7ExpertsInterface()
+
+
+@use_experts_implementation(experts_interface=_STEP3P7_EXPERTS_FUNCTIONS)
 class Step3p7Experts(nn.Module):
     """Packed routed experts, expanded into canonical per-expert linears by Defuser."""
 

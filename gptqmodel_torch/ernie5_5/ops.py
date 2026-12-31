@@ -7,6 +7,8 @@ import math
 import torch
 from torch.nn import functional as F
 
+from .. import norm as norm_ops
+
 
 _FP8_BLOCK = 128
 _MX_BLOCK = 32
@@ -83,11 +85,7 @@ def fp8_roundtrip(x, block_size=_FP8_BLOCK):
 
 
 def rms_norm(x, weight, eps, *, out_dtype=None):
-    values = x.float()
-    normalized = values * torch.rsqrt(values.square().mean(-1, keepdim=True) + eps)
-    if weight is not None:
-        normalized = normalized * weight.float()
-    return normalized.to(x.dtype if out_dtype is None else out_dtype)
+    return norm_ops.scaled_rms(x, weight, eps, out_dtype=out_dtype)
 
 
 def situ(g, u, beta=4.0, linear_beta=25.0):

@@ -11,6 +11,7 @@ from types import SimpleNamespace
 import pytest
 
 import gptqmodel
+from gptqmodel import OffloadConfig
 from gptqmodel.backend import BitsAndBytesConfig, GGUFCUDAConfig, RuntimeConfig
 from gptqmodel.models import auto
 from gptqmodel.quantization.config import AWQConfig, GPTQConfig, QuantizeConfig
@@ -97,14 +98,14 @@ def test_gguf_cuda_config_has_no_unused_options():
 
 
 @pytest.mark.parametrize("cls,overrides", [
-    (GPTQConfig, {"true_sequential": False, "damp_percent": 0.07, "offload_to_disk": False, "pack_impl": "cpu"}),
-    (AWQConfig, {"true_sequential": False, "offload_to_disk": False, "pack_impl": "cpu"}),
+    (GPTQConfig, {"true_sequential": False, "damp_percent": 0.07, "offload": OffloadConfig(enabled=False), "pack_impl": "cpu"}),
+    (AWQConfig, {"true_sequential": False, "offload": OffloadConfig(enabled=False), "pack_impl": "cpu"}),
 ])
 def test_concrete_class_round_trip_keeps_meta_held_fields(cls, overrides):
     cfg = cls(bits=4, **overrides)
     payload = cfg.to_dict()
     concrete = cls(**payload)
-    factory = QuantizeConfig(**payload)
+    factory = QuantizeConfig.from_quant_config(payload)
     for name, value in overrides.items():
         assert getattr(concrete, name) == value
         assert getattr(concrete, name) == getattr(factory, name)

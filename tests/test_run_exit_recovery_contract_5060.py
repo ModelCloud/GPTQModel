@@ -41,7 +41,7 @@ import pytest
 import torch
 from safetensors.torch import load_file
 
-from gptqmodel import GPTQModel
+from gptqmodel import DtypeConfig, GPTQModel, OffloadConfig
 from gptqmodel.looper import execution_state, inflight_layer
 from gptqmodel.looper.module_looper import ModuleLooper, StopMainLoop
 from gptqmodel.looper.named_module import NamedModule
@@ -49,6 +49,7 @@ from gptqmodel.looper.weight_only_looper import WeightOnlyLooper
 from gptqmodel.models.base import BaseQModel
 from gptqmodel.quantization import CalibrationConfig, GPTQConfig, RTNConfig
 from gptqmodel.quantization.config import AutoDtypeCast
+from gptqmodel.utils.load_policy import PlacementConfig
 from gptqmodel.utils.offload import has_disk_offloaded_modules, is_meta_module
 from gptqmodel.weight_loader.filebacked import FILE_BACKED_ATTR
 from gptqmodel.weight_loader.source import CheckpointSource
@@ -113,20 +114,20 @@ def _load(model_dir: str, looper: str, *, offload: bool) -> GPTQModel:
         quantize_config = GPTQConfig(
             bits=4,
             group_size=GROUP_SIZE,
-            device="cpu",
-            offload_to_disk=offload,
+            placement=PlacementConfig(device="cpu"),
+            offload=OffloadConfig(enabled=offload),
             auto_dtype_cast=AutoDtypeCast.OFF,
         )
     else:
         quantize_config = RTNConfig(
             bits=4,
             group_size=GROUP_SIZE,
-            device="cpu",
-            offload_to_disk=offload,
+            placement=PlacementConfig(device="cpu"),
+            offload=OffloadConfig(enabled=offload),
             auto_dtype_cast=AutoDtypeCast.OFF,
         )
     return GPTQModel.load(
-        model_dir, quant=quantize_config, dtype=torch.float16
+        model_dir, quant=quantize_config, dtypes=DtypeConfig(compute=torch.float16)
     )
 
 

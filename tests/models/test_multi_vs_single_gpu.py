@@ -17,7 +17,7 @@ import torch
 from model_test import ModelTest
 from transformers.utils import is_flash_attn_2_available
 
-from gptqmodel import CalibrationConfig, Flash2Attn, GPTQModel, RemoteCodeConfig
+from gptqmodel import CalibrationConfig, DtypeConfig, Flash2Attn, GPTQModel, RemoteCodeConfig
 from gptqmodel.looper.module_looper import StopMainLoop
 from gptqmodel.models.writer import (
     PROCESS_LOG_LAYER,
@@ -26,6 +26,7 @@ from gptqmodel.models.writer import (
     QUANT_LOG_NSAMPLES,
 )
 from gptqmodel.quantization.config import QuantizeConfig
+from gptqmodel.utils.load_policy import PlacementConfig
 from gptqmodel.utils.torch import torch_empty_cache
 
 
@@ -162,7 +163,7 @@ class TestMultiVsSingleGPU(ModelTest):
                     raise StopMainLoop
 
         quant_config = QuantizeConfig(
-            quant_method=self.METHOD,
+            method=self.METHOD,
             format=self.FORMAT,
             bits=self.BITS,
             group_size=self.GROUP_SIZE,
@@ -171,7 +172,7 @@ class TestMultiVsSingleGPU(ModelTest):
             fallback=self.FALLBACK,
             sym=self.SYM,
             adapter=self.EORA,
-            device=target_devices[0],
+            placement=PlacementConfig(device=target_devices[0]),
             mock_quantization=True,
         )
 
@@ -187,7 +188,7 @@ class TestMultiVsSingleGPU(ModelTest):
             self.NATIVE_MODEL_ID,
             quant=quant_config,
             remote=RemoteCodeConfig(model=self.TRUST_REMOTE_CODE, tokenizer=self.TRUST_REMOTE_CODE),
-            dtype=self.TORCH_DTYPE,
+            dtypes=DtypeConfig(compute=self.TORCH_DTYPE),
             **load_kwargs,
         )
 

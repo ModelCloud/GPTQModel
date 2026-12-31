@@ -9,7 +9,7 @@ import torch
 from eager_ssm_kernels import eager_torch_ssm_kernels
 from torch.nn import functional as F
 
-from gptqmodel import CalibrationConfig
+from gptqmodel import CalibrationConfig, OffloadConfig
 from gptqmodel.models.definitions.nemotron_h import NemotronHQModel
 from gptqmodel.models.loader import _convert_model_with_defuser
 from gptqmodel.models.local import LocalModelLoader
@@ -203,7 +203,7 @@ def test_missing_mixer_parameters_are_initialized_from_the_config(tmp_path):
 @pytest.mark.parametrize("trust", [False, True])
 @pytest.mark.parametrize("bypass", [None, "0", "1"])
 def test_public_native_loading_ignores_malicious_config_and_model_maps(tmp_path, monkeypatch, trust, bypass):
-    from gptqmodel import EagerAttn, GPTQModel, RemoteCodeConfig
+    from gptqmodel import DtypeConfig, EagerAttn, GPTQModel, PlacementConfig, RemoteCodeConfig
     from gptqmodel.utils.loading import load_model_config
 
     if bypass is None:
@@ -213,7 +213,7 @@ def test_public_native_loading_ignores_malicious_config_and_model_maps(tmp_path,
     expected, marker = checkpoint(tmp_path)
     selected = load_model_config(tmp_path, trust_remote_code=trust)
     assert type(selected) is NemotronHConfig
-    actual = GPTQModel.load(str(tmp_path), device="cpu", dtype=torch.float32,
+    actual = GPTQModel.load(str(tmp_path), placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float32),
                            remote=RemoteCodeConfig(model=trust, tokenizer=trust), attn=EagerAttn())
     assert type(actual) is NemotronHQModel
     assert type(actual.model) is NemotronHForCausalLM
@@ -488,11 +488,11 @@ def test_half_load_restores_the_declared_fp32_router_tensors(tmp_path):
     ``_keep_in_fp32_modules_strict``; every other checkpoint tensor narrows.
     """
 
-    from gptqmodel import EagerAttn, GPTQModel
+    from gptqmodel import DtypeConfig, EagerAttn, GPTQModel, PlacementConfig
 
     checkpoint(tmp_path)
     loaded = GPTQModel.load(
-        str(tmp_path), device="cpu", dtype=torch.float16, attn=EagerAttn()
+        str(tmp_path), placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float16), attn=EagerAttn()
     )
 
     assert type(loaded.model) is NemotronHForCausalLM
@@ -506,7 +506,7 @@ def test_half_load_restores_the_declared_fp32_router_tensors(tmp_path):
 @pytest.mark.parametrize("offload", [False, True])
 @pytest.mark.parametrize("layout", ["hybrid", "dense", "moe", "latent"])
 def test_public_awq_packs_every_decoder_linear_and_reload_is_exact(tmp_path, offload, layout):
-    from gptqmodel import BACKEND, EagerAttn, GPTQModel
+    from gptqmodel import BACKEND, DtypeConfig, EagerAttn, GPTQModel, PlacementConfig
     from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
     from gptqmodel.quantization import AWQConfig
 
@@ -532,10 +532,9 @@ def test_public_awq_packs_every_decoder_linear_and_reload_is_exact(tmp_path, off
     dense = {name: value.clone() if name.endswith((".router.weight", ".e_score_correction_bias")) else value.half() for name, value in source.state_dict().items()
              if not any(name.startswith(root + ".") for root in expected_linears)
              and name not in fold_sources}
-    qcfg = AWQConfig(bits=4, group_size=16, device="cpu", fallback=None, offload_to_disk=offload,
-                     offload_to_disk_path=str(tmp_path / "offload"))
+    qcfg = AWQConfig(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), fallback=None, offload=OffloadConfig(enabled=offload, path=str(tmp_path / 'offload')))
     loaded = GPTQModel.load(str(tmp_path / "source"), quant=qcfg, backend=BACKEND.AWQ_TORCH,
-                           dtype=torch.float16, attn=EagerAttn())
+                           dtypes=DtypeConfig(compute=torch.float16), attn=EagerAttn())
     groups = []
     original = loaded.awq_get_modules_for_scaling
 
@@ -585,9 +584,60 @@ def test_public_awq_packs_every_decoder_linear_and_reload_is_exact(tmp_path, off
                             torch.testing.assert_close(saved.get_tensor(key), extras[key], atol=0, rtol=0)
                             seen.add(key)
                 assert seen == set(extras)
-            loaded = GPTQModel.load(str(path), backend=BACKEND.AWQ_TORCH, device="cpu", dtype=torch.float16,
+            loaded = GPTQModel.load(str(path), backend=BACKEND.AWQ_TORCH, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float16),
                                     attn=EagerAttn())
             assert set(loaded.model.state_dict()) == set(state)
             for name, value in loaded.model.state_dict().items():
                 torch.testing.assert_close(value, state[name], atol=0, rtol=0)
             torch.testing.assert_close(loaded.model(ids).logits, expected, atol=0, rtol=0)
+
+
+@pytest.mark.parametrize("definition", ["nemotron_h", "nemotron_h_puzzle", "nemotron_omni"])
+@pytest.mark.parametrize("layer_type", ["mlp", "moe"])
+def test_nemotron_maskless_layer_types_are_mask_independent(definition, layer_type):
+    from gptqmodel.models.definitions.nemotron_h_puzzle import NemotronHPuzzleQModel
+    from gptqmodel.models.definitions.nemotron_omni import NemotronOmniQModel
+
+    definitions = {
+        "nemotron_h": NemotronHQModel,
+        "nemotron_h_puzzle": NemotronHPuzzleQModel,
+        "nemotron_omni": NemotronOmniQModel,
+    }
+    model_def = object.__new__(definitions[definition])
+    hidden = torch.zeros(1, 4, 8)
+    mask = torch.ones(1, 4, dtype=torch.long)
+    positions = torch.arange(4, dtype=torch.long).unsqueeze(0)
+
+    resolved = model_def._build_layer_type_attn_mask(
+        None, layer_type, hidden, mask, positions
+    )
+
+    assert resolved is None
+
+
+def test_nemotron_h_replay_metadata_keeps_attention_masks_and_marks_moe_mlp_maskless():
+    model = native()
+    qmodel = wrapper(model)
+    hidden = torch.zeros(1, 5, model.config.hidden_size)
+    qmodel.begin_input_capture_example(
+        {"attention_mask": torch.ones(1, 5, dtype=torch.long)},
+        torch.device("cpu"),
+    )
+    try:
+        replay = qmodel._build_layer_type_replay_kwargs(
+            args=(hidden,),
+            kwargs={"hidden_states": hidden},
+            batch_device=torch.device("cpu"),
+        )
+    finally:
+        qmodel.end_input_capture_example()
+
+    assert replay is not None
+    for layer_type in ("moe", "mlp"):
+        entry = replay["by_type"][layer_type]
+        assert "attention_mask_unsupported" not in entry
+        assert "attention_mask" in entry
+        assert entry["attention_mask"] is None
+    assert torch.is_tensor(replay["by_type"]["full_attention"]["attention_mask"])
+    linear = replay["by_type"]["linear_attention"]["attention_mask"]
+    assert linear is None or torch.is_tensor(linear)

@@ -21,7 +21,6 @@ from gptqmodel.nn_modules.qlinear.marlin import MarlinLinear
 from gptqmodel.nn_modules.qlinear.marlin_awq import AwqMarlinLinear
 from gptqmodel.nn_modules.qlinear.torch import TorchLinear
 from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
-from gptqmodel.nn_modules.qlinear.tritonv2 import TritonV2Linear
 from gptqmodel.quantization import FORMAT, METHOD
 from gptqmodel.utils.backend import BACKEND
 from gptqmodel.utils.importer import _supports_pack_api, iter_quant_linear_kernels
@@ -134,7 +133,7 @@ def test_post_init_routes_are_declared_by_exllamav2_and_marlin():
     assert {cls for cls in KERNELS if cls.POST_INIT_REFRESHES_OFFLOAD_SNAPSHOT} == marlin
     assert {cls for cls in KERNELS if cls.OFFLOAD_REPLACEMENT is not None} == marlin
     # `gptqmodel_post_init` sizes only the AWQ scratch from the load limits.
-    assert [METHOD.AWQ in cls.SUPPORTS_METHODS for cls in (ExllamaV2Linear, AwqExllamaV2Linear)] == [False, True]
+    assert [METHOD.AWQ in cls.CONSTRAINTS.methods for cls in (ExllamaV2Linear, AwqExllamaV2Linear)] == (False, True)
 
 
 @pytest.mark.parametrize(
@@ -143,7 +142,7 @@ def test_post_init_routes_are_declared_by_exllamav2_and_marlin():
         (
             MarlinLinear,
             (METHOD.GPTQ, FORMAT.GPTQ_V2, (None, FORMAT.GPTQ, FORMAT.GPTQ_V2), BACKEND.GPTQ_TORCH,
-             (TritonV2Linear, TorchLinear)),
+             (TorchLinear,)),
         ),
         (
             AwqMarlinLinear,
@@ -157,6 +156,6 @@ def test_offload_replacement_reads_the_marlin_checkpoint_layout(cls, expected):
     assert cls.OFFLOAD_REPLACEMENT == expected
     method, live_format, _, cpu_backend, kernels = cls.OFFLOAD_REPLACEMENT
     for kernel in kernels:
-        assert method in kernel.SUPPORTS_METHODS
-        assert live_format in kernel.SUPPORTS_FORMATS
-    assert cpu_backend in kernels[-1].SUPPORTS_BACKENDS
+        assert method in kernel.CONSTRAINTS.methods
+        assert live_format in kernel.CONSTRAINTS.formats
+    assert cpu_backend in kernels[-1].CONSTRAINTS.backends

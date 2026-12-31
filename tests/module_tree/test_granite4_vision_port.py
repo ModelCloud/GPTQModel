@@ -13,7 +13,17 @@ from tokenizers import Tokenizer
 from tokenizers.models import WordLevel
 from tokenizers.pre_tokenizers import Whitespace
 
-from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, GPTQConfig, GPTQModel, HubConfig
+from gptqmodel import (
+    BACKEND,
+    AWQConfig,
+    CalibrationConfig,
+    DtypeConfig,
+    GPTQConfig,
+    GPTQModel,
+    HubConfig,
+    OffloadConfig,
+    PlacementConfig,
+)
 from gptqmodel.models.definitions.granite4_vision import Granite4VisionQModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.granite4_vision.adapter import _TARGETS, ADAPTER_FILES
@@ -211,9 +221,9 @@ def test_tiny_nested_quantization_keeps_adapter_and_image_generation(
     tmp_path, nested_checkpoint, quantization, packed_device,
 ):
     root, folder = nested_checkpoint
-    params = {"backend": BACKEND.TORCH, "dtype": torch.bfloat16}
+    params = {'backend': BACKEND.TORCH, 'dtypes': DtypeConfig(compute=torch.bfloat16)}
     quant = quantization(
-        bits=4, group_size=16, device="cpu", offload_to_disk=quantization is GPTQConfig, fallback=None
+        bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=quantization is GPTQConfig), fallback=None
     )
     source = GPTQModel.load(root, hub=HubConfig(subfolder=folder), quant=quant, **params)
     processor = Granite4VisionProcessor.load(root, subfolder=folder)
@@ -240,7 +250,7 @@ def test_tiny_nested_quantization_keeps_adapter_and_image_generation(
     saved = tmp_path / "saved"
     source.save(saved)
     assert all((saved / name).is_file() for name in ADAPTER_FILES)
-    restored = GPTQModel.load(saved, device=packed_device, **params)
+    restored = GPTQModel.load(saved, placement=PlacementConfig(device=packed_device), **params)
     assert sum(isinstance(module, BaseQuantLinear) for module in restored.model.modules()) == 18
     original = source.model.model.language_model.layers[0].self_attn.vision_adapter["q"]
     reloaded = restored.model.model.language_model.layers[0].self_attn.vision_adapter["q"]

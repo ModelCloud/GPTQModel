@@ -305,7 +305,7 @@ def test_budget_with_an_accelerator_resolves_to_the_budget_devices():
 def test_loader_rejects_a_cpu_only_budget_with_an_accelerator_device(tmp_path):
     """The guard must run before a kernel is selected or a checkpoint is read."""
 
-    from gptqmodel import GPTQModel
+    from gptqmodel import GPTQModel, PlacementConfig
     from gptqmodel.models.ports.native.llama.modeling_llama import LlamaConfig
     from gptqmodel.weight_loader import Placement
 
@@ -320,7 +320,7 @@ def test_loader_rejects_a_cpu_only_budget_with_an_accelerator_device(tmp_path):
     config.save(tmp_path)
 
     with pytest.raises(ValueError, match="has no accelerator entry"):
-        GPTQModel.load(str(tmp_path), device="cuda:0", placement=Placement.budget({"cpu": "10GiB"}))
+        GPTQModel.load(str(tmp_path), placement=PlacementConfig(device="cuda:0", plan=Placement.budget({"cpu": "10GiB"})))
 
 
 def test_assign_greedy_device_ids_fills_devices_in_order():

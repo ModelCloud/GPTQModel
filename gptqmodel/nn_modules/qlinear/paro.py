@@ -14,6 +14,8 @@ from typing import Optional, Tuple
 
 import torch
 
+from gptqmodel.kernel_capabilities import KERNEL_FEATURE, KERNEL_TRAIT, KernelConstraints
+
 from ...adapter.adapter import Adapter, Lora
 from ...models._const import DEVICE, PLATFORM
 from ...quantization import FORMAT, METHOD
@@ -38,6 +40,7 @@ from ...utils.paro import (
 from ...utils.rocm import IS_ROCM
 from ...utils.torch import dynamo_is_compiling, dynamo_rejects_graph_breaks
 from . import detach_cpu_operand
+from ._adapter_output import finish_adapter
 from ._compile_support import COMPILE_LEVEL
 from ._fused_train_state import (
     bind_runtime_qzeros,
@@ -553,44 +556,48 @@ class ParoLinear(AwqTorchLinear):
     #
     # CUDA keeps ``EAGER``: the native AWQ GEMM entry point was not re-measured
     # on this CPU-only host, so it does not raise the base declaration.
-    SUPPORTS_COMPILE_LEVEL = COMPILE_LEVEL.EAGER
-    SUPPORTS_COMPILE_LEVEL_BY_DEVICE = {"cpu": COMPILE_LEVEL.INDUCTOR}
-    SUPPORTS_COMPILE_EAGER_REASON = (
-        "static-cache generate() auto-compile stays off: no CPU win was measured "
-        "for this kernel in this change; the INDUCTOR level is opt-in via "
-        "optimize() (#4984 policy unchanged)."
-    )
-    SUPPORTS_GRAPH_CAPTURE = True
 
-    SUPPORTS_BACKENDS = [BACKEND.PARO_CUDA]
-    SUPPORTS_METHODS = [METHOD.PARO]
-    SUPPORTS_FORMATS = {FORMAT.PARO: 55}
-    SUPPORTS_BITS = [4]
-    SUPPORTS_GROUP_SIZE = [-1, 16, 32, 64, 128]
-    SUPPORTS_DESC_ACT = [True, False]
-    SUPPORTS_SYM = [True]
-    SUPPORTS_SHARDS = True
-    SUPPORTS_TRAINING = True
     # The rotation and fused AWQ GEMM branch on host-side row counts and call
     # custom ops, so a compiled decode loop cannot capture this forward. Do not
     # inherit the Torch-AWQ declaration.
-    SUPPORTS_COMPILE = False
-    SUPPORTS_AUTO_PADDING = False
-    SUPPORTS_IN_FEATURES_DIVISIBLE_BY = [1]
     # The inherited INT4 AWQ packer writes eight codes per int32, so an output
     # width that is not a multiple of eight cannot be packed at all. Advertising
     # 1 here let backend selection accept such a layer and fail later inside
     # `pack_awq`; every Paro inference path consumes the same packed
     # layout, so the constraint is a declaration, not a per-kernel detail.
-    SUPPORTS_OUT_FEATURES_DIVISIBLE_BY = [PARO_OUT_FEATURES_ALIGN]
 
-    SUPPORTS_DEVICES = [DEVICE.CPU, DEVICE.CUDA, DEVICE.ROCM, DEVICE.XPU, DEVICE.NPU, DEVICE.MPS]
-    SUPPORTS_PLATFORM = [PLATFORM.ALL]
-    SUPPORTS_PACK_DTYPES = [torch.int32]
-    SUPPORTS_ADAPTERS = [Lora]
-    SUPPORTS_DTYPES = [torch.float16, torch.bfloat16]
 
-    REQUIRES_FORMAT_V2 = False
+    TRAITS = frozenset({KERNEL_TRAIT.GROUPED, KERNEL_TRAIT.PACKED_GROUPED})
+    SUPPORTS = frozenset({
+        KERNEL_FEATURE.SHARDS,
+        KERNEL_FEATURE.SHARDED_LOAD,
+        KERNEL_FEATURE.TRAINING,
+        KERNEL_FEATURE.GRAPH_CAPTURE,
+        KERNEL_FEATURE.CPU_OFFLOAD,
+        KERNEL_FEATURE.BACKEND_SELECTION,
+        KERNEL_FEATURE.RAW_PACKING,
+    })
+    CONSTRAINTS = KernelConstraints(
+        compile_level=COMPILE_LEVEL.EAGER,
+        compile_level_by_device={"cpu": COMPILE_LEVEL.INDUCTOR},
+        compile_eager_reason="static-cache generate() auto-compile stays off: no CPU win was measured "
+            "for this kernel in this change; the INDUCTOR level is opt-in via "
+            "optimize() (#4984 policy unchanged).",
+        backends=(BACKEND.PARO_CUDA,),
+        methods=(METHOD.PARO,),
+        formats={FORMAT.PARO: 55},
+        bits=(4,),
+        group_sizes=(-1, 16, 32, 64, 128),
+        desc_act=(True, False),
+        sym=(True,),
+        in_features_divisible_by=(1,),
+        out_features_divisible_by=(PARO_OUT_FEATURES_ALIGN,),
+        devices=(DEVICE.CPU, DEVICE.CUDA, DEVICE.ROCM, DEVICE.XPU, DEVICE.NPU, DEVICE.MPS),
+        platforms=(PLATFORM.ALL,),
+        pack_dtypes=(torch.int32,),
+        adapters=(Lora,),
+        dtypes=(torch.float16, torch.bfloat16),
+    )
     QUANT_TYPE = "awq_paro"
     # Unlike Torch AWQ, the forward adds an activation-dtype runtime bias.
     MODEL_DTYPE_BUFFERS = ("bias",)
@@ -624,7 +631,7 @@ class ParoLinear(AwqTorchLinear):
         if self.krot <= 0:
             raise ValueError(f"ParoLinear: `krot` must be positive, got {krot}.")
         # Backend selection already rejects this through
-        # `SUPPORTS_OUT_FEATURES_DIVISIBLE_BY`, but a directly constructed layer
+        # `CONSTRAINTS.out_features_divisible_by`, but a directly constructed layer
         # must fail here with the real reason instead of inside `pack_awq`.
         if int(out_features) % PARO_OUT_FEATURES_ALIGN:
             raise ValueError(
@@ -2001,10 +2008,7 @@ class ParoLinear(AwqTorchLinear):
         if out is None:
             out = self._forward_dense(rotated)
 
-        if self.adapter:
-            out = self.adapter.apply(x=x_flat, out=out)
-
-        return out.reshape(original_shape)
+        return finish_adapter(x_flat, out, self.adapter).reshape(original_shape)
 
 
 __all__ = ["ParoLinear"]

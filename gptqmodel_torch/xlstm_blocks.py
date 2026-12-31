@@ -8,6 +8,8 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from . import norm as norm_ops
+
 
 class Norm(nn.Module):
     def __init__(self, size, config, heads=1, center=False):
@@ -23,8 +25,8 @@ class Norm(nn.Module):
         y = x.float() if self.upcast else x
         y = y.unflatten(-1, (self.heads, -1))
         if self.center:
-            y = y - y.mean(-1, keepdim=True)
-        y = (y * torch.rsqrt(y.square().mean(-1, keepdim=True) + self.eps)).flatten(-2).to(x.dtype) * self.weight
+            y = norm_ops.center_last(y)
+        y = norm_ops.normalize_rms(y, self.eps).flatten(-2).to(x.dtype) * self.weight
         return y if self.bias is None else y + self.bias
 
 

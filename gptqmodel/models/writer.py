@@ -20,6 +20,7 @@ from typing import Any, Dict, List, Optional, Sequence, Union
 import pcre
 import torch
 
+from gptqmodel.kernel_capabilities import KERNEL_FEATURE
 from gptqmodel_torch.checkpoint_keys import canonicalize_checkpoint_leaf
 
 from .._quant_methods import (
@@ -49,6 +50,7 @@ from ..quantization.config import (
     META_FIELD_JOINTQ_ENABLED,
     META_FIELD_MAGR_ENABLED,
     META_FIELD_MSE,
+    META_FIELD_OSAQ_ENABLED,
     META_FIELD_QRONOS_ENABLED,
     META_FIELD_QUANTIZER,
     META_FIELD_RESCOMP_ENABLED,
@@ -175,14 +177,58 @@ _QUANTIZED_TENSOR_SUFFIXES = (
     "owq_zeros",
     "owq_weak_weight",
     "owq_weak_indices",
+    "mixllm_w4_codes",
+    "mixllm_w4_scales",
+    "mixllm_w4_zeros",
+    "mixllm_w8_codes",
+    "mixllm_w8_scales",
+    "mixllm_w4_indices",
+    "mixllm_w8_indices",
+    "quik_qweight",
+    "quik_scales",
+    "quik_kept_weight",
+    "quik_perm",
+    "quik_inv_perm",
+    "quik_rows_sum",
     "squeezellm_qweight",
     "squeezellm_codebook",
     "squeezellm_rows",
     "squeezellm_cols",
     "squeezellm_vals",
+    "spqr_qweight",
+    "spqr_group_codes",
+    "spqr_ss",
+    "spqr_zs",
+    "spqr_sz",
+    "spqr_zz",
+    "spqr_rows",
+    "spqr_cols",
+    "spqr_vals",
+    "slim_codes",
+    "slim_bits",
+    "slim_scales",
+    "slim_zeros",
     "recast_codes",
     "recast_scales",
     "recast_zeros",
+    "aq_codes",
+    "aq_scales",
+    "aq_zeros",
+    "aq_inverse",
+    "aq_shift",
+    "aq_bias",
+    "fq_codes",
+    "fq_scales",
+    "fq_left",
+    "fq_right",
+    "fq_diag",
+    "fq_act_clip",
+    "dq_codes",
+    "dq_delta",
+    "dq_zero",
+    "dq_smooth_scale",
+    "dq_perm",
+    "dq_rotations",
     "rptq_codes",
     "rptq_scales",
     "rptq_zeros",
@@ -193,6 +239,10 @@ _QUANTIZED_TENSOR_SUFFIXES = (
     "gptvq_indices",
     "gptvq_codebook",
     "gptvq_codebook_scale",
+    "aaac_indices",
+    "aaac_scales",
+    "aaac_tables",
+    "aaac_selection",
 )
 
 
@@ -1020,6 +1070,10 @@ def _astro_meta(config) -> Optional[Any]:
     return None if config is None else config.meta_payload()
 
 
+def _osaq_meta(config) -> Optional[Any]:
+    return None if config is None else config.meta_payload()
+
+
 def _qronos_meta(config) -> Optional[Any]:
     return None if config is None else config.meta_payload()
 
@@ -1038,6 +1092,7 @@ _SAVE_META_FIELDS = (
     (META_FIELD_JOINTQ_ENABLED, lambda cfg: _jointq_meta(getattr(cfg, "jointq", None))),
     (META_FIELD_MAGR_ENABLED, lambda cfg: _magr_meta(getattr(cfg, "magr", None))),
     (META_FIELD_ASTRO_ENABLED, lambda cfg: _astro_meta(getattr(cfg, "astro", None))),
+    (META_FIELD_OSAQ_ENABLED, lambda cfg: _osaq_meta(getattr(cfg, "osaq", None))),
     (META_FIELD_QRONOS_ENABLED, lambda cfg: _qronos_meta(getattr(cfg, "qronos", None))),
     (META_FIELD_ACT_GROUP_AWARE, lambda cfg: getattr(cfg, "act_group_aware", None)),
     (META_FIELD_RESCOMP_ENABLED, lambda cfg: _solver_meta(getattr(cfg, "rescomp", None), "alpha", "beta")),
@@ -1047,11 +1102,16 @@ _SAVE_META_FIELDS = (
 def _stamp_save_meta(quantize_config) -> None:
     """Write the save-only config fields into ``meta`` in one ordered pass."""
     for key, getter in _SAVE_META_FIELDS:
-        quantize_config.meta_set(key=key, value=getter(quantize_config))
+        value = getter(quantize_config)
+        if key == META_FIELD_OSAQ_ENABLED and value is None:
+            if quantize_config.meta is not None:
+                quantize_config.meta.pop(key, None)
+            continue
+        quantize_config.meta_set(key=key, value=value)
 
 
 def _quant_runtime_format(quantize_config) -> tuple[Any, FORMAT]:
-    method = getattr(quantize_config, "method", getattr(quantize_config, "quant_method", None))
+    method = getattr(quantize_config, "method", None)
     if method == METHOD.QESC:
         method = METHOD.GPTQ
     return method, resolve_quant_format(quantize_config.format, method)
@@ -2465,7 +2525,7 @@ def _export_shell_device(qcfg) -> Optional[DEVICE]:
     method = qcfg.export_quant_method()
     candidates = get_auto_backend_kernel_mapping().get(method, {}).get(fmt, {})
     if any(
-        DEVICE.ALL in cls.SUPPORTS_DEVICES or DEVICE.CPU in cls.SUPPORTS_DEVICES
+        DEVICE.ALL in cls.CONSTRAINTS.devices or DEVICE.CPU in cls.CONSTRAINTS.devices
         for cls in candidates.values()
     ):
         return DEVICE.CPU
@@ -2744,6 +2804,8 @@ def ModelWriter(cls):
             shard = replace(shard, layer_prefixes=self.extract_layers_node())
 
         if getattr(self.quantize_config, "method", None) == METHOD.TT_BLOCKFLOAT:
+            if quantizer is not None or eora_dst is not None:
+                raise ValueError("Block float checkpoints do not support quantizer or eora_dst")
             # Block float is a pre-quantized storage format: the modules already
             # hold packed codes on the hardware grid, so the generic writer has
             # nothing to pack and would rebuild a dense model it cannot
@@ -2781,7 +2843,7 @@ def ModelWriter(cls):
 
         metadata_dict = _normalize_metadata(meta)
         max_shard_size_bytes = shard.max_shard_size if shard.per_layer else shard.limit
-        if not self.qlinear_kernel.SUPPORTS_SHARDS and max_shard_size_bytes is not None:
+        if KERNEL_FEATURE.SHARDS not in self.qlinear_kernel.SUPPORTS and max_shard_size_bytes is not None:
             log.warn("Sharding is not supported for this quant. Disabling sharding.")
             shard = replace(shard, max_shard_size=None)
 
@@ -2829,6 +2891,21 @@ def ModelWriter(cls):
 
         quant_method, runtime_format = _quant_runtime_format(quantize_config)
 
+        if quant_method == METHOD.AFFINEQUANT:
+            from ..nn_modules.qlinear.affinequant import AffineQuantLinear
+
+            for name, module in self.model.named_modules():
+                if not isinstance(module, AffineQuantLinear):
+                    continue
+                for field in ("layout_version", "use_matrix"):
+                    packed_value = getattr(module, field)
+                    configured_value = getattr(quantize_config, field)
+                    if type(configured_value) is not type(packed_value) or configured_value != packed_value:
+                        raise ValueError(
+                            f"Cannot change {field} while saving an AffineQuant checkpoint: "
+                            f"`{name}` was packed with {packed_value!r}, got {configured_value!r}."
+                        )
+
         affine_gptq_checkpoint = quant_method == METHOD.GPTQ and runtime_format in (
             FORMAT.GPTQ, FORMAT.GPTQ_V2, FORMAT.GPTQ_P,
         )
@@ -2837,6 +2914,24 @@ def ModelWriter(cls):
         # changed to a layout that cannot be converted exactly.
         if self.load_quantized_model:
             resolve_resave_format_conversion(quantize_config)
+
+        if quant_method == METHOD.AQLM:
+            from ..nn_modules.qlinear.aqlm_torch import AQLMLinear
+
+            layout_fields = (
+                "layout_version", "bits", "num_codebooks", "nbits_per_codebook", "in_group_size", "out_group_size",
+            )
+            for name, module in self.model.named_modules():
+                if not isinstance(module, AQLMLinear):
+                    continue
+                for field in layout_fields:
+                    stored = getattr(module, field)
+                    requested = getattr(quantize_config, field)
+                    if stored != requested:
+                        raise ValueError(
+                            f"Cannot save AQLM module {name!r} with {field}={requested!r}; "
+                            f"the packed module uses {stored!r}."
+                        )
 
         checkpoint_passthrough_plan = None
 
@@ -2897,7 +2992,7 @@ def ModelWriter(cls):
                     dict.fromkeys([*declared, *dense_modules])
                 )
 
-        offload_root = self.quantize_config.offload_to_disk_path if getattr(self.quantize_config, "offload_to_disk", False) else None
+        offload_root = self.quantize_config.offload.path if getattr(getattr(self.quantize_config, "offload", None), "enabled", False) else None
 
         # Ordinary shell saves need native runtime tensors materialized. Exact
         # checkpoint passthrough instead reads untouched tensors directly under
@@ -3002,6 +3097,16 @@ def ModelWriter(cls):
                 cdquant_bits=str(quantize_config.bits),
                 cdquant_group_size=str(quantize_config.group_size),
             )
+        elif quant_method == METHOD.MIXLLM:
+            metadata_dict.update(
+                quant_method=METHOD.MIXLLM.value,
+                checkpoint_format=FORMAT.MIXLLM.value,
+                layout_version=quantize_config.layout_version,
+                mixllm_bits=str(quantize_config.bits),
+                mixllm_high_bits=str(quantize_config.high_bits),
+                mixllm_high_percent=str(quantize_config.high_percent),
+                mixllm_group_size=str(quantize_config.group_size),
+            )
         elif quant_method == METHOD.OWQ:
             metadata_dict.update(
                 quant_method=METHOD.OWQ.value,
@@ -3013,6 +3118,19 @@ def ModelWriter(cls):
                     if quantize_config.weak_columns is None
                     else str(quantize_config.weak_columns)
                 ),
+            )
+        elif quant_method == METHOD.QUIK:
+            metadata_dict.update(
+                quant_method=METHOD.QUIK.value,
+                checkpoint_format=FORMAT.QUIK.value,
+                layout_version=quantize_config.layout_version,
+                quik_bits=str(quantize_config.bits),
+                quik_kept_columns=(
+                    "auto"
+                    if quantize_config.kept_columns is None
+                    else str(quantize_config.kept_columns)
+                ),
+                quik_activation_bits=str(quantize_config.activation_bits),
             )
         elif quant_method == METHOD.RPTQ:
             metadata_dict.update(
@@ -3063,6 +3181,55 @@ def ModelWriter(cls):
                 recast_group_size=str(quantize_config.group_size),
                 recast_mode=quantize_config.recast_mode,
             )
+        elif quant_method == METHOD.AFFINEQUANT:
+            metadata_dict.update(
+                quant_method=METHOD.AFFINEQUANT.value,
+                checkpoint_format=FORMAT.AFFINEQUANT.value,
+                layout_version=quantize_config.layout_version,
+                affinequant_bits=str(quantize_config.bits),
+                affinequant_group_size=str(quantize_config.group_size),
+                affinequant_sym=str(bool(quantize_config.sym)).lower(),
+                affinequant_use_matrix=str(bool(quantize_config.use_matrix)).lower(),
+            )
+        elif quant_method == METHOD.DUQUANT:
+            metadata_dict.update(
+                quant_method=METHOD.DUQUANT.value,
+                checkpoint_format=FORMAT.DUQUANT.value,
+                layout_version=quantize_config.layout_version,
+                duquant_bits=str(quantize_config.bits),
+                duquant_group_size=str(quantize_config.group_size),
+                duquant_activation_bits=str(quantize_config.activation_bits),
+                duquant_block_size=str(quantize_config.block_size),
+                duquant_max_rotation_steps=str(quantize_config.max_rotation_steps),
+                duquant_permutation_rounds=str(quantize_config.permutation_rounds),
+                duquant_alpha=str(quantize_config.alpha),
+                duquant_clip_ratio_activation=str(quantize_config.clip_ratio_activation),
+                duquant_clip_ratio_weight=str(quantize_config.clip_ratio_weight),
+                duquant_rotation_seed=str(quantize_config.rotation_seed),
+                duquant_shared_rotation=str(bool(quantize_config.shared_rotation)).lower(),
+                duquant_smoothing=str(bool(quantize_config.smoothing)).lower(),
+            )
+        elif quant_method == METHOD.FLATQUANT:
+            metadata_dict.update(
+                quant_method=METHOD.FLATQUANT.value,
+                checkpoint_format=FORMAT.FLATQUANT.value,
+                layout_version=quantize_config.layout_version,
+                flatquant_bits=str(quantize_config.bits),
+                flatquant_act_bits=str(quantize_config.a_bits),
+                flatquant_group_size=str(quantize_config.group_size),
+                flatquant_sym=str(bool(quantize_config.sym)).lower(),
+            )
+        elif quant_method == METHOD.AQLM:
+            metadata_dict.update(
+                quant_method=METHOD.AQLM.value,
+                checkpoint_format=FORMAT.AQLM.value,
+                layout_version=quantize_config.layout_version,
+                aqlm_bits=str(quantize_config.bits),
+                aqlm_num_codebooks=str(quantize_config.num_codebooks),
+                aqlm_nbits_per_codebook=str(quantize_config.nbits_per_codebook),
+                aqlm_in_group_size=str(quantize_config.in_group_size),
+                aqlm_out_group_size=str(quantize_config.out_group_size),
+            )
         elif quant_method == METHOD.GPTVQ:
             metadata_dict.update(
                 quant_method=METHOD.GPTVQ.value,
@@ -3075,6 +3242,47 @@ def ModelWriter(cls):
                 gptvq_vector_size=str(quantize_config.vector_size),
                 gptvq_index_bits=str(quantize_config.index_bits),
                 gptvq_kmeans_iters=str(quantize_config.kmeans_iters),
+            )
+        elif quant_method == METHOD.AAAC:
+            metadata_dict.update(
+                quant_method=METHOD.AAAC.value,
+                checkpoint_format=FORMAT.AAAC.value,
+                layout_version=quantize_config.layout_version,
+                aaac_bits=str(quantize_config.bits),
+                aaac_group_size=str(quantize_config.group_size),
+                aaac_selection_group_size=str(quantize_config.selection_group_size),
+                aaac_scale_type=str(quantize_config.scale_type),
+                aaac_outer_iters=str(quantize_config.outer_iters),
+                aaac_inner_iters=str(quantize_config.inner_iters),
+            )
+        elif quant_method == METHOD.SPQR:
+            metadata_dict.update(
+                quant_method=METHOD.SPQR.value,
+                checkpoint_format=FORMAT.SPQR.value,
+                layout_version=quantize_config.layout_version,
+                spqr_bits=str(quantize_config.bits),
+                spqr_group_size=str(quantize_config.group_size),
+                spqr_row_group_size=str(quantize_config.row_group_size),
+                spqr_outlier_relative_threshold=str(
+                    quantize_config.outlier_relative_threshold
+                ),
+                spqr_simplified_outliers=str(
+                    bool(quantize_config.simplified_outliers)
+                ).lower(),
+            )
+        elif quant_method == METHOD.SLIM_LLM:
+            metadata_dict.update(
+                quant_method=METHOD.SLIM_LLM.value,
+                checkpoint_format=FORMAT.SLIM_LLM.value,
+                layout_version=quantize_config.layout_version,
+                slim_llm_bits=str(quantize_config.bits),
+                slim_llm_group_size=str(quantize_config.group_size),
+                slim_llm_use_sba=str(bool(quantize_config.use_sba)).lower(),
+                slim_llm_use_sqc=str(bool(quantize_config.use_sqc)).lower(),
+                slim_llm_salience_weight=str(quantize_config.salience_weight),
+                slim_llm_tau_radius=str(quantize_config.tau_radius),
+                slim_llm_tau_steps=str(quantize_config.tau_steps),
+                slim_llm_sba_tokens=str(quantize_config.sba_tokens),
             )
         elif quant_method == METHOD.FTQ:
             metadata_dict.update(quant_method=METHOD.FTQ.value, ftq_version="1", ftq_bits=str(quantize_config.bits))
@@ -3094,7 +3302,7 @@ def ModelWriter(cls):
                 "Model: per-layer output writes one sub-directory per decoder layer. "
                 "SGLang currently has a loading bug with this layout and cannot load it "
                 "directly; bypass it by loading with GPT-QModel, or re-save with "
-                "shard=None for SGLang deployments."
+                "SaveConfig(shard=None) for SGLang deployments."
             )
 
         previous_map = _read_safetensors_weight_map(save_dir)
@@ -3309,8 +3517,8 @@ def ModelWriter(cls):
 
         state_dict.clear()
 
-        # save lora
-        if self.quantize_config.adapter:
+        # Only a training run owns exportable EoRA tensors. Inference adapters are inputs.
+        if self.quantize_config.adapter and getattr(self, "lora_results", None):
             _eora_save(self, save_dir=eora_dst if eora_dst else self.quantize_config.adapter.path, model_save_dir=save_dir)
 
         # Copy any requested safetensors files without modifying the index

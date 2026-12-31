@@ -20,6 +20,7 @@ from gptqmodel.quantization.config import (
     QuantizeConfig,
     RTNConfig,
     SmoothMAD,
+    SpQRConfig,
     WeightOnlyConfig,
 )
 from gptqmodel.quantization.dtype import available_float8_dtype_names
@@ -42,7 +43,7 @@ def test_quantize_config_dispatches_gptq_by_default():
     cfg = QuantizeConfig()
 
     assert isinstance(cfg, GPTQConfig)
-    assert cfg.quant_method == METHOD.GPTQ
+    assert cfg.method == METHOD.GPTQ
     assert cfg.format == FORMAT.GPTQ
 
 
@@ -53,11 +54,11 @@ def test_bitblas_export_preserves_quantization_family(config_class, method):
 
 
 def test_quantize_config_dispatches_awq_constructor():
-    cfg = QuantizeConfig(quant_method=METHOD.AWQ, format=FORMAT.GEMM, sym=False)
+    cfg = QuantizeConfig(method=METHOD.AWQ, format=FORMAT.GEMM, sym=False)
 
     assert isinstance(cfg, AWQConfig)
     assert isinstance(cfg, QuantizeConfig)
-    assert cfg.quant_method == METHOD.AWQ
+    assert cfg.method == METHOD.AWQ
     assert cfg.format == FORMAT.GEMM
     assert cfg.sym is False
 
@@ -67,7 +68,7 @@ def test_quantize_config_dispatches_awq_with_canonical_method_field():
 
     assert isinstance(cfg, AWQConfig)
     assert cfg.method == METHOD.AWQ
-    assert cfg.quant_method == METHOD.AWQ
+    assert cfg.method == METHOD.AWQ
     assert cfg.format == FORMAT.GEMM
     assert cfg.sym is False
 
@@ -76,14 +77,14 @@ def test_quantize_config_dispatches_awq_from_format_without_explicit_method():
     cfg = QuantizeConfig(format=FORMAT.GEMM, sym=False)
 
     assert isinstance(cfg, AWQConfig)
-    assert cfg.quant_method == METHOD.AWQ
+    assert cfg.method == METHOD.AWQ
     assert cfg.format == FORMAT.GEMM
     assert cfg.sym is False
 
 
 def test_quantize_config_dispatches_awq_ignoring_legacy_gptq_only_kwargs():
     cfg = QuantizeConfig(
-        quant_method=METHOD.AWQ,
+        method=METHOD.AWQ,
         format=FORMAT.GEMM,
         sym=False,
         act_group_aware=True,
@@ -93,7 +94,7 @@ def test_quantize_config_dispatches_awq_ignoring_legacy_gptq_only_kwargs():
     )
 
     assert isinstance(cfg, AWQConfig)
-    assert cfg.quant_method == METHOD.AWQ
+    assert cfg.method == METHOD.AWQ
     assert cfg.format == FORMAT.GEMM
     assert cfg.sym is False
 
@@ -136,7 +137,7 @@ def test_from_quant_config_remains_lenient_for_legacy_checkpoint_json():
 
 
 def test_quantize_config_rejects_is_marlin_format_constructor_arg():
-    with pytest.raises(ValueError, match="is_marlin_format"):
+    with pytest.raises(TypeError, match="is_marlin_format"):
         QuantizeConfig(is_marlin_format=True)
 
 
@@ -164,8 +165,8 @@ def test_quantize_config_accepts_is_marlin_format_false():
     assert isinstance(cfg, GPTQConfig)
     assert cfg.format == FORMAT.GPTQ
 
-    constructed = QuantizeConfig(bits=4, is_marlin_format=False)
-    assert isinstance(constructed, GPTQConfig)
+    with pytest.raises(TypeError, match="is_marlin_format"):
+        QuantizeConfig(bits=4, is_marlin_format=False)
 
 
 def test_quantize_config_normalizes_string_bits_and_null_sym():
@@ -211,7 +212,7 @@ def test_quantize_config_dispatches_rtn_gguf_export_constructor():
     )
 
     assert isinstance(cfg, GGUFConfig)
-    assert cfg.quant_method == METHOD.GGUF
+    assert cfg.method == METHOD.GGUF
     assert cfg.format == "q_0"
     assert cfg.bits == 4
     assert isinstance(cfg.runtime_bits, GGUFBits)
@@ -228,7 +229,7 @@ def test_quantize_config_dispatches_rtn_from_gguf_weight_only_method():
     )
 
     assert isinstance(cfg, GGUFConfig)
-    assert cfg.quant_method == METHOD.GGUF
+    assert cfg.method == METHOD.GGUF
     assert cfg.format == "q_0"
     assert cfg.bits == 4
     assert isinstance(cfg.runtime_bits, GGUFBits)
@@ -245,7 +246,7 @@ def test_quantize_config_dispatches_rtn_from_gguf_weight_only_method_preserving_
     )
 
     assert isinstance(cfg, GGUFConfig)
-    assert cfg.quant_method == METHOD.GGUF
+    assert cfg.method == METHOD.GGUF
     assert cfg.bits == 5
     assert isinstance(cfg.runtime_bits, GGUFBits)
     assert cfg.runtime_bits == "q5_k_m"
@@ -259,13 +260,13 @@ def test_quantize_config_dispatches_rtn_from_gguf_weight_only_method_preserving_
 
 def test_quantize_config_dispatches_fp8_constructor():
     cfg = QuantizeConfig(
-        quant_method=METHOD.FP8,
+        method=METHOD.FP8,
         format="float8_e5m2",
         weight_scale_method="row",
     )
 
     assert isinstance(cfg, FP8Config)
-    assert cfg.quant_method == METHOD.FP8
+    assert cfg.method == METHOD.FP8
     assert cfg.format == "float8_e5m2"
     assert cfg.weight_scale_method == "row"
     assert cfg.uses_weight_only_lifecycle() is True
@@ -285,7 +286,7 @@ def test_quantize_config_rejects_fp8_from_weight_only_method():
 @pytest.mark.parametrize(("format_value", "expected"), _fp8_alias_cases())
 def test_quantize_config_normalizes_all_supported_fp8_aliases(format_value: str, expected: str):
     cfg = QuantizeConfig(
-        quant_method=METHOD.FP8,
+        method=METHOD.FP8,
         format=format_value,
     )
 
@@ -295,12 +296,12 @@ def test_quantize_config_normalizes_all_supported_fp8_aliases(format_value: str,
 
 def test_quantize_config_dispatches_bitsandbytes_constructor():
     cfg = QuantizeConfig(
-        quant_method=METHOD.BITSANDBYTES,
+        method=METHOD.BITSANDBYTES,
         bits=8,
     )
 
     assert isinstance(cfg, BitsAndBytesConfig)
-    assert cfg.quant_method == METHOD.BITSANDBYTES
+    assert cfg.method == METHOD.BITSANDBYTES
     assert cfg.format == "int8"
     assert cfg.bits == 8
     assert cfg.uses_weight_only_lifecycle() is True
@@ -316,7 +317,7 @@ def test_quantize_config_dispatches_bitsandbytes_from_weight_only_method():
     )
 
     assert isinstance(cfg, BitsAndBytesConfig)
-    assert cfg.quant_method == METHOD.BITSANDBYTES
+    assert cfg.method == METHOD.BITSANDBYTES
     assert cfg.format == "nf4"
     assert cfg.bits == 4
     assert cfg.block_size == 128
@@ -325,10 +326,40 @@ def test_quantize_config_dispatches_bitsandbytes_from_weight_only_method():
 
 
 def test_quantize_config_dispatches_gptq_marlin_constructor():
-    cfg = QuantizeConfig(quant_method=METHOD.GPTQ, format=FORMAT.MARLIN)
+    cfg = QuantizeConfig(method=METHOD.GPTQ, format=FORMAT.MARLIN)
 
     assert isinstance(cfg, GPTQConfig)
     assert cfg.export_quant_method() == METHOD.GPTQ
+
+
+def test_quantize_config_dispatches_spqr_constructor():
+    cfg = QuantizeConfig(
+        method=METHOD.SPQR,
+        bits=3,
+        group_size=16,
+        row_group_size=16,
+        outlier_relative_threshold=0.35,
+        simplified_outliers=True,
+        layout_version="spqr-v1",
+        desc_act=False,
+        sym=False,
+    )
+
+    assert isinstance(cfg, SpQRConfig)
+    assert cfg.method is METHOD.SPQR
+    assert cfg.method == METHOD.SPQR
+    assert cfg.format is FORMAT.SPQR
+    assert cfg.bits == 3
+    assert cfg.group_size == 16
+    assert cfg.row_group_size == 16
+    assert cfg.outlier_relative_threshold == pytest.approx(0.35)
+    assert cfg.simplified_outliers is True
+    assert cfg.layout_version == "spqr-v1"
+    assert cfg.desc_act is False
+    assert cfg.sym is False
+    init_kwargs = cfg.quant_linear_init_kwargs()
+    assert init_kwargs["row_group_size"] == 16
+    assert init_kwargs["layout_version"] == "spqr-v1"
 
 
 def test_from_quant_config_dispatches_awq_and_loads_zero_point():
@@ -487,7 +518,12 @@ _FACTORY_CONTRACT = {
     "RPTQConfig": (METHOD.RPTQ, FORMAT.RPTQ, (), None),
     "KronQConfig": (METHOD.KRONQ, FORMAT.KRONQ, (), None),
     "ReCastConfig": (METHOD.RECAST, FORMAT.RECAST, (), None),
+    "AffineQuantConfig": (METHOD.AFFINEQUANT, FORMAT.AFFINEQUANT, (), None),
+    "FlatQuantConfig": (METHOD.FLATQUANT, FORMAT.FLATQUANT, (), None),
+    "DuQuantConfig": (METHOD.DUQUANT, FORMAT.DUQUANT, (), None),
     "GPTVQConfig": (METHOD.GPTVQ, FORMAT.GPTVQ, (), None),
+    "AAACConfig": (METHOD.AAAC, FORMAT.AAAC, (), None),
+    "SpQRConfig": (METHOD.SPQR, FORMAT.SPQR, (), None),
     "OmniQuantConfig": (
         METHOD.OMNIQUANT,
         FORMAT.GPTQ,
@@ -579,9 +615,17 @@ _DECLARED_CONTRACT = {
     "RPTQConfig": (METHOD.RPTQ, (FORMAT.RPTQ,), False, False, False),
     "KronQConfig": (METHOD.KRONQ, (FORMAT.KRONQ,), False, False, False),
     "OWQConfig": (METHOD.OWQ, (FORMAT.OWQ,), False, False, False),
+    "MixLLMConfig": (METHOD.MIXLLM, (FORMAT.MIXLLM,), False, False, False),
+    "QuikConfig": (METHOD.QUIK, (FORMAT.QUIK,), False, False, False),
     "SqueezeLLMConfig": (METHOD.SQUEEZELLM, (FORMAT.SQUEEZELLM,), False, False, False),
     "ReCastConfig": (METHOD.RECAST, (FORMAT.RECAST,), False, False, False),
+    "AffineQuantConfig": (METHOD.AFFINEQUANT, (FORMAT.AFFINEQUANT,), False, False, False),
+    "FlatQuantConfig": (METHOD.FLATQUANT, (FORMAT.FLATQUANT,), False, False, False),
+    "DuQuantConfig": (METHOD.DUQUANT, (FORMAT.DUQUANT,), False, False, False),
     "GPTVQConfig": (METHOD.GPTVQ, (FORMAT.GPTVQ,), False, False, False),
+    "AAACConfig": (METHOD.AAAC, (FORMAT.AAAC,), False, False, False),
+    "SpQRConfig": (METHOD.SPQR, (FORMAT.SPQR,), False, False, False),
+    "SlimLLMConfig": (METHOD.SLIM_LLM, (FORMAT.SLIM_LLM,), False, False, False),
     "FTQConfig": (METHOD.FTQ, (FORMAT.FTQ,), False, True, False),
     "MDBFConfig": (METHOD.MDBF, (FORMAT.MDBF,), False, True, False),
     "MacaqConfig": (METHOD.MACAQ, (FORMAT.MXFP4_MACAQ, FORMAT.MXFP4), False, False, False),
@@ -667,7 +711,12 @@ _RESOLUTION_ORDER = (
     ("rptq", "rptq", "RPTQConfig"),
     ("kronq", "kronq", "KronQConfig"),
     ("recast", "recast", "ReCastConfig"),
+    ("affinequant", "affinequant", "AffineQuantConfig"),
+    ("flatquant", "flatquant", "FlatQuantConfig"),
+    ("duquant", "duquant", "DuQuantConfig"),
     ("gptvq", "gptvq", "GPTVQConfig"),
+    ("aaac", "aaac", "AAACConfig"),
+    ("spqr", "spqr", "SpQRConfig"),
     ("mdbf", "mdbf_v1", "MDBFConfig"),
     (None, "mxfp4_macaq", "MacaqConfig"),
     ("nf12", "nf12", "NF12Config"),
@@ -734,6 +783,11 @@ _SUBCLASS_CONSTRUCTOR_KWARGS = {
     "FP8Config": {"format": "float8_e5m2"},
     "BitsAndBytesConfig": {"format": "nf4"},
     "GGUFConfig": {"bits": "q4_k_m"},
+    "AAACConfig": {"group_size": 16, "selection_group_size": 4, "outer_iters": 2, "inner_iters": 3},
+    "SpQRConfig": {
+        "outlier_relative_threshold": 0.5,
+        "simplified_outliers": True,
+    },
 }
 
 # Legacy payloads without `sym` that go through each class's
@@ -780,7 +834,7 @@ def test_third_party_subclass_round_trips_like_its_parent(parent, tmp_path, monk
 
     for cfg in loaded:
         assert type(cfg) is sub
-        assert cfg.quant_method == original.quant_method
+        assert cfg.method == original.method
         assert cfg.format == original.format
         assert cfg.to_dict() == expected
     assert not [msg for msg in sub_warnings if "incompatible" in msg]

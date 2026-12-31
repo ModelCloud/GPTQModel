@@ -21,7 +21,7 @@ import torch
 from safetensors.torch import load_file, save_file
 from transformers import AutoModelForImageTextToText
 
-from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, QuantizeConfig
+from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, PlacementConfig, QuantizeConfig
 from gptqmodel.models.auto import MODEL_MAP_CASEFOLD
 from gptqmodel.models.loader import _checkpoint_key_converter
 from gptqmodel.models.writer import (
@@ -168,7 +168,7 @@ def _quantize_and_save(tmp_path, model_type, monkeypatch):
         group_size=-1,
         desc_act=False,
         sym=True,
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
     )
     wrapped = GPTQModel.load(
         str(dense_dir),
@@ -316,7 +316,7 @@ def test_vl_legacy_checkpoint_resave_roundtrip(tmp_path, model_type, monkeypatch
     assert f"{runtime_prefix}.qweight" not in legacy_keys
 
     reloaded = GPTQModel.load(
-        str(quantized_dir), backend=BACKEND.GPTQ_TORCH, device="cpu"
+        str(quantized_dir), backend=BACKEND.GPTQ_TORCH, placement=PlacementConfig(device="cpu")
     )
     quantized = [
         module
@@ -327,7 +327,7 @@ def test_vl_legacy_checkpoint_resave_roundtrip(tmp_path, model_type, monkeypatch
 
     resaved_dir = tmp_path / "resaved"
     reloaded.save(resaved_dir)
-    GPTQModel.load(str(resaved_dir), backend=BACKEND.GPTQ_TORCH, device="cpu")
+    GPTQModel.load(str(resaved_dir), backend=BACKEND.GPTQ_TORCH, placement=PlacementConfig(device="cpu"))
 
     # Compare in runtime names so families that keep writing the runtime
     # layout (InternVL/Qwen2-VL) and Gemma-3's legacy layout both round-trip.

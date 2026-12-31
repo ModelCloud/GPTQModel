@@ -129,6 +129,22 @@ one rotation and one finetune epoch: both-stages peak dropped 546.2 to
 before/after table, including the STE reductions, is in
 [Paro STE calibration scratch](kernel-scratch-lifecycle.md#paro-ste-calibration-scratch).
 
+The non-STE reference path and export stage also bound their transient planes:
+`pseudo_quantize_dequant(use_ste=False)` mutates one fresh plane in place when
+no operand requires gradients, and export releases the transformed weight
+before the inverse rotation and scales its fresh output in place. The
+differentiable out-of-place path is preserved. The measured peaks and
+bitwise-parity evidence are in
+[Paro calibration pseudo-quantize and export scratch](kernel-scratch-lifecycle.md#paro-calibration-pseudo-quantize-and-export-scratch).
+
+The rotation backward that drives both stages now skips the inverse-rotated
+activation plane its caller discards and reuses the fresh input-gradient buffer
+for the channel-scale product when the input gradient is not requested. On a
+2048x4096 FP32 calibration shape the rotation-stage backward peak drops 64 MiB
+while every gradient stays bit-identical to the previous out-of-place formula.
+See
+[Paro rotation backward scratch](kernel-scratch-lifecycle.md#paro-rotation-backward-scratch).
+
 ## Validation contracts
 
 `tests/test_paro.py` compares independent FP64 scales, integer zero points,

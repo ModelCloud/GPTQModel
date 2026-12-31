@@ -39,6 +39,46 @@ policy).  A 64-K restore block spans at most two groups, so it caches their
 the smem transpose; this avoids a second dense-RHS pass.  Biased calls remain
 on the fused MMA epilogue.
 
+## CUDA W8A16 dispatch and scratch contract
+
+| Field | Contract |
+| --- | --- |
+| Operation | W8A16 `A @ dequant(code, scale, zero)` with FP32 accumulation, optional bias added before the single narrowing cast, and a bounded dequantized-RHS cuBLAS fallback for unbiased large batches |
+| Regimes | M 1..16 decode, M 512..16385 prefill; K multiple of 16, N multiple of 16 (padded to 32 in the N32K16 layout); group size -1/K or 32/64/128 dividing K; FP16 and BF16 |
+| Dispatch domain | Explicit `BACKEND.ALLSPARK`, GPTQ/AWQ 8-bit, `desc_act=False`, symmetric; NVIDIA compute capability 80..120. `M > cublas_m_threshold` (default 1024, Ada 16384 when threshold is default) and `bias=None` route to cuBLAS; grouped cuBLAS additionally requires M >= 2048. All other calls use fused split-K MMA. AUTO format rank is 0, so selection is explicit. |
+| Layouts | Packed `qweight` is N32K16 uint8 `(N32, K)`; scales/zeros are group-major `(groups, N32)` or 1-D per-channel; checkpoint tensors remain the persistent source. |
+| Numerics | FP32 accumulation and one cast to the activation dtype. The cuBLAS fallback dequantizes output-column tiles into the activation dtype before the GEMM; each output column is computed by one GEMM, so tiling changes only the scratch layout. For BF16, `CUBLAS_MATH_DISALLOW_REDUCED_PRECISION_REDUCTION` is set for the tiled calls and the prior math mode restored afterwards. FP16 range repair runs after all cuBLAS tiles. Independent FP64 oracle gate is 2e-3 relative/absolute plus one output-dtype ULP. |
+| Determinism | Fixed column-tile order and fixed split-K reduction order; repeated calls and tiled versus full-RHS paths are deterministic within the stated tolerance. |
+| Arch coverage | Compiled for SM80..SM120; measured in this change on SM89 (RTX 4090) and SM120 (RTX 5090). SM80/90 are compiled but not run here. |
+| Resources | Split-K `C_tmp` exists only when `grid_z > 1` and is zero bytes when the tile grid covers at least five SM waves. The cuBLAS dequantized RHS is capped by `max_scratch_bytes` (default 32 MiB); 4096 x 11008 FP16 uses 28.75 MiB. No persistent dense/dequantized cache; one per-call `torch::empty` workspace. |
+| Runtime contract | Same current CUDA stream, graph-capture safe, no host synchronization in the tile loop; selectable with the optional `max_scratch_bytes` argument (`1 << 40` restores the full-RHS path). |
+| Selectability | Explicit backend or the public `allspark_gemm(..., max_scratch_bytes=...)` argument; no environment switches. |
+
+The lifecycle diagrams, before/after table, and measured memory/latency are in
+[AllSpark CUDA scratch](kernel-scratch-lifecycle.md#allspark-cuda-scratch).
+The regression is `tests/test_allspark_scratch_memory.py`; the benchmark is
+`scripts/bench_allspark_native_scratch.py`.
+
+## ROCm W8A16 dispatch and scratch contract
+
+| Field | Contract |
+| --- | --- |
+| Operation | W8A16 `A @ dequant(code, scale, zero)` with FP32 accumulation, optional bias added inside the FP32 epilogue, and a bounded dequantized-RHS rocBLAS fallback for large prefill |
+| Regimes | Native fused WMMA for `M <= 256` or `N <= 8192`, and for any bias whose dtype differs from the activation dtype; otherwise dense prefill fallback at `M > 256` and `N > 8192` |
+| Dispatch domain | Explicit `BACKEND.ALLSPARK`, GPTQ/AWQ 8-bit, RDNA4 `gfx1200`/`gfx1201` only; FP16/BF16 activations, K multiple of 16, N positive multiple of 16; group size -1/K or 32/64/128 dividing K |
+| Layouts | Packed `qweight_packed` is N128K16 uint8 `(N128, K)`; scales/zeros are group-major `(groups, N128)` or 1-D per-channel; checkpoint tensors remain the persistent source |
+| Numerics | FP32 accumulation and one cast to the activation dtype. Activation-dtype bias uses `torch.addmm` in the FP32 epilogue; a wider FP32 bias routes to the native fused epilogue so it is never narrowed or expanded to FP32 weights. The fallback dequantizes bounded output-column tiles into the activation dtype; each output column is computed once, so tiling changes only scratch layout. Independent FP64 oracle gate is 2e-3 relative/absolute plus one output-dtype ULP. |
+| Determinism | Fixed column-tile order from a cached minimum-count integer plan; repeated calls and tiled versus full-RHS paths are deterministic within the stated tolerance. |
+| Arch coverage | Compiled for `gfx1200`/`gfx1201`; measured in this change on `gfx1201` (AMD Radeon AI PRO R9700). `gfx1200` is compiled but not run here; CUDA AllSpark is a separate contract above. |
+| Resources | Fallback dequantized RHS is capped by `max_scratch_bytes` (default 48 MiB); 4096 x 11008 FP16 uses a 43 MiB tile plus a fixed ~80 MiB ROCm BLAS workspace. Wide FP32 bias uses no dense weight copy. No persistent dense/dequantized cache; one per-call tile at a time. |
+| Runtime contract | Same current stream, no host synchronization in the tile loop; selectable with the optional `max_scratch_bytes` argument (`1 << 40` restores the single full-RHS GEMM). |
+| Selectability | Explicit backend or the public `allspark_hip_gemm(..., max_scratch_bytes=...)` argument; no environment switches. |
+
+The lifecycle diagrams, before/after table, and measured memory/latency are in
+[AllSpark HIP scratch](kernel-scratch-lifecycle.md#allspark-hip-scratch).
+The regression is `tests/test_allspark_hip_scratch_memory.py`; the benchmark is
+`scripts/bench_allspark_hip_native_scratch.py`.
+
 ## Current flow
 
 ```mermaid
@@ -46,8 +86,8 @@ flowchart TD
     A["load_state_dict(checkpoint)"] --> B["qweight / qzeros / scales registered"]
     B --> C["post_init -> _ensure_repacked"]
     C --> D["packed_ready: cache key matches sources?"]
-    D -->|no| E["_repack: unpack checkpoint codes"]
-    E --> F["allspark_repack or allspark_hip_repack"]
+    D -->|no| E["_repack: CUDA reads packed int32 words<br/>HIP builds (K, N) uint8 codes"]
+    E --> F["allspark_repack_gptq_packed or allspark_repack_awq<br/>allspark_hip_repack"]
     F --> G["qweight_packed / scales_packed / zeros_packed<br/>persistent=False"]
     G --> H["_packed_key = source key"]
     D -->|yes| I["forward"]
@@ -59,6 +99,26 @@ flowchart TD
 The checkpoint tensors are never dropped. `set` of the exported names is
 `qweight`, `qzeros`, `scales` and `bias` both before and after the first
 forward.
+
+## CUDA GPTQ repack without a code plane
+
+The GPTQ checkpoint stores four consecutive K codes per int32 word.  The
+earlier CUDA repack copied those bytes into a full `(K, N)` uint8 `codes`
+tensor before calling the native swizzle, so the repack peak included both the
+code plane and the persistent N32K16 output.  `AllSparkLinear._repack` now
+calls `allspark_repack_gptq_packed`, which launches
+`rearrange_gptq_packed_weight_as_n32k16_order` and lets
+`cutlass_rearrange_kn_weight_as_n32k16_order_ldg16_kernel<FType, true>` read
+the packed int32 words directly.  The shared N32K16 reorder and store keep the
+layout bit-identical; only the source loader differs.  The HIP WMMA repack
+still takes an unpacked byte plane because its fragment order differs.
+
+| Path | Before | After |
+| --- | --- | --- |
+| CUDA GPTQ repack source | full `(K, N)` uint8 `codes` copy plus native swizzle | native kernel reads `(K/4, N)` int32 words directly |
+| CUDA GPTQ repack peak at 4096 x 11008 | 86.02 MiB | 43.02 MiB |
+| CUDA repacked bytes / scales | unchanged | bit-identical (`allspark_repack` on the byte view) |
+| HIP repack | `(K, N)` byte plane | unchanged |
 
 ## Cache invalidation
 
@@ -137,7 +197,8 @@ stateDiagram-v2
 - [Fusion kernel inventory](fusion-kernel-inventory.md)
 - Numerics follow the Torch-oracle contract for every changed path; the
   AllSpark oracles live in `tests/test_allspark_linear.py`,
-  `tests/test_allspark_awq.py` and `tests/test_allspark_awq_cuda.py`.
+  `tests/test_allspark_awq.py`, `tests/test_allspark_awq_cuda.py` and
+  `tests/test_allspark_scratch_memory.py`.
 
 ## CUDA FP16 reconstructed coefficients
 

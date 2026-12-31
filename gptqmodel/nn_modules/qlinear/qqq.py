@@ -10,6 +10,7 @@ from typing import List, NamedTuple, Optional, Tuple
 
 import torch
 
+from gptqmodel.kernel_capabilities import KERNEL_FEATURE, KERNEL_TRAIT, KernelConstraints
 from gptqmodel_torch.layout import is_transformers_conv1d
 
 from ...adapter.adapter import Adapter, Lora
@@ -23,6 +24,7 @@ from ...utils.logger import setup_logger
 from ...utils.qqq import qqq_gemm, qqq_runtime_available, qqq_runtime_error
 from ...utils.rocm import IS_ROCM
 from ...utils.torch import dynamo_is_compiling
+from ._adapter_output import finish_adapter
 from ._compile_support import COMPILE_LEVEL
 from ._numerics import fp32_epilogue_context, scaled_accumulation
 from ._runtime_cache import tensor_cache_key
@@ -85,6 +87,18 @@ def _compiled_quant_fake(x):
     )
 
 
+@torch.library.custom_op("gptqmodel::qqq_repack", mutates_args=(), device_types="cuda")
+def _compiled_repack(checkpoint: torch.Tensor, grouped: bool) -> torch.Tensor:
+    from .qqq_cuda import repack_weight
+
+    return repack_weight(checkpoint, grouped)
+
+
+@_compiled_repack.register_fake
+def _compiled_repack_fake(checkpoint, grouped):
+    return checkpoint.new_empty((checkpoint.shape[0] * 2, checkpoint.shape[1] // 2))
+
+
 @lru_cache(maxsize=1)
 def _qqq_gpu_gemm():
     """Return the fused W4A8 GEMM launcher, or ``None`` without Triton."""
@@ -139,18 +153,130 @@ def _allocate_reduce_scratch(
 def _reduce_scratch_rows(rows: int, max_par: int) -> int:
     """Return the exact ``C`` rows the native kernel indexes for this batch.
 
-    ``qqq_gemm.cu`` processes at most four 16-row blocks per CTA slice.  A
-    batch up to 64 rows needs only ``16 * ceil(rows / 16)`` scratch rows.  A
-    larger batch launches ``min(max_par, rows // 64)`` parallel 64-row
-    problems, each indexing at most 64 rows of ``C``.  The native validator
-    uses the same bound, so allocating fewer rows is rejected before launch.
+    ``qqq_gemm.cu`` predicates every ``C`` access against the live batch row,
+    so a batch up to 64 rows needs exactly ``rows`` scratch rows; a one-row
+    decode no longer pays for the 16-row tensor-core tile pitch.  A larger
+    batch launches ``min(max_par, rows // 64)`` parallel 64-row problems, each
+    indexing 64 rows of ``C``.  The native validator uses the same bound, so
+    allocating fewer rows is rejected before launch.
     """
 
     if rows <= 0:
         return 0
     if rows <= 64:
-        return 16 * ((rows + 15) // 16)
+        return rows
     return 64 * min(max_par, rows // 64)
+
+
+# The auto thread-config tables from ``qqq_gemm.cu``.  Keep both copies in
+# sync: the Python allocator and the native validator must agree on whether a
+# launch reaches ``global_reduce``.
+_SMALL_BATCH_THREAD_CONFIGS = (
+    (128, 128, 256),
+    (128, 64, 128),
+    (64, 256, 256),
+    (64, 128, 128),
+)
+_LARGE_BATCH_THREAD_CONFIGS = (
+    (64, 256, 256),
+    (128, 128, 256),
+    (64, 128, 128),
+    (128, 64, 128),
+)
+
+
+def _qqq_thread_config(rows: int, in_features: int, out_features: int):
+    """Mirror ``determine_thread_config`` in ``qqq_gemm.cu`` for the auto path."""
+
+    configs = (
+        _SMALL_BATCH_THREAD_CONFIGS if rows <= 16 else _LARGE_BATCH_THREAD_CONFIGS
+    )
+    for thread_k, thread_n, _num_threads in configs:
+        if in_features % thread_k == 0 and out_features % thread_n == 0:
+            return thread_k, thread_n
+    return None
+
+
+@lru_cache(maxsize=512)
+def _qqq_uses_global_reduce(
+    rows: int,
+    in_features: int,
+    out_features: int,
+    group_size: int,
+    max_par: int,
+    sms: int,
+    thread_k: int = -1,
+    thread_n: int = -1,
+) -> bool:
+    """Whether any native QQQ launch for this problem calls ``global_reduce``.
+
+    ``qqq_gemm.cu`` only reads or writes its INT32 ``C`` buffer inside
+    ``global_reduce``, which runs when an output-column slice spans more than
+    one threadblock.  When every launch assigns each block whole column slices
+    (``iters % k_tiles == 0`` for every batch chunk), ``C`` is never touched and
+    a one-row placeholder keeps the pointer valid.  Mirror ``qqq_cuda``'s
+    thread selection, batch chunking, pipeline rounding and slice count so the
+    Python allocator and the native validator agree.
+    """
+
+    if rows <= 0 or in_features <= 0 or out_features <= 0 or sms <= 0:
+        return False
+    if max_par <= 0:
+        return True
+    if thread_k != -1 and thread_n != -1:
+        config = (thread_k, thread_n)
+    else:
+        config = _qqq_thread_config(rows, in_features, out_features)
+    if config is None:
+        return True
+    thread_k, thread_n = config
+    if (
+        thread_k not in (64, 128)
+        or thread_n < 64
+        or in_features % thread_k
+        or out_features % thread_n
+    ):
+        return True
+    group_blocks = -1 if group_size == -1 else group_size // 16
+    if group_blocks != -1 and in_features % group_blocks:
+        return True
+    thread_k_blocks = thread_k // 16
+    thread_n_blocks = thread_n // 16
+    k_tiles = in_features // 16 // thread_k_blocks
+    n_tiles = out_features // 16 // thread_n_blocks
+    if k_tiles <= 0 or n_tiles <= 0:
+        return True
+    ratio = 1 if group_blocks == -1 else group_blocks // thread_k_blocks
+    if ratio <= 0:
+        return True
+
+    tot_m_blocks = (rows + 15) // 16
+    pad = 16 * tot_m_blocks - rows
+    index = 0
+    while index < tot_m_blocks:
+        thread_m_blocks = tot_m_blocks - index
+        launch_rows = rows - 16 * index
+        if thread_m_blocks > 4:
+            par = min((16 * thread_m_blocks - pad) // 64, max_par)
+            launch_rows = 64 * par
+            index += 4 * (par - 1)
+            thread_m_blocks = 4
+        parallel = 1
+        if launch_rows > 16 * thread_m_blocks:
+            parallel = launch_rows // (16 * thread_m_blocks)
+        iters = -(-(k_tiles * n_tiles * parallel) // sms)
+        if group_blocks != -1:
+            iters = ratio * (-(-iters // ratio))
+        if iters % k_tiles:
+            return True
+        index += 4
+    return False
+
+
+@lru_cache(maxsize=None)
+def _cuda_multi_processor_count(device_index: int) -> int:
+    return torch.cuda.get_device_properties(device_index).multi_processor_count
+
 
 # The Marlin-derived QQQ W4A8 kernel (``gptqmodel_ext/qqq/qqq_gemm.cu``) is
 # written against CUDA inline PTX: ``cp.async``, ``mma.sync``, ``ldmatrix``,
@@ -240,7 +366,9 @@ def mul(
     """INT8xINT4 multiply based on Marlin kernel; can be used within `torch.compile`.
     @A: `torch.int8` input matrix of shape `(m, k)` in standard row-major layout
     @B: `torch.int32` weight matrix of original shape `(k, n)` in the specified format; see `Layer.pack()`
-    @C: `torch.int32` reduce buffer with at least ``_reduce_scratch_rows(m, max_par)`` rows and `n` columns
+    @C: `torch.int32` reduce buffer with `n` columns and at least
+        ``_reduce_scratch_rows(m, max_par)`` rows, or one placeholder row when
+        the launch geometry never calls ``global_reduce``
     @D: `torch.float16` or `torch.bfloat16` out matrix of shape `(m, n)` in standard row-major layout
     @s1: `torch.float32` activation per-token quantization scales of shape `(m, 1)`
     @s2: `torch.float32` weight per-channel quantization scales of shape `(1, n)`
@@ -274,37 +402,41 @@ class QQQLinear(GroupedQuantLinear):
     # The native Marlin W4A8 `qqq_gemm` custom op has no fake impl and the
     # per-call reduce scratch/locks allocation is host-side; the JIT extension
     # is also unbuildable here (no CUDA toolkit). Static: EAGER.
-    SUPPORTS_COMPILE_LEVEL = COMPILE_LEVEL.EAGER
-    SUPPORTS_GRAPH_CAPTURE = False
 
-    SUPPORTS_BACKENDS = [BACKEND.QQQ]
-    SUPPORTS_METHODS = [METHOD.QQQ]
-    SUPPORTS_FORMATS = {FORMAT.QQQ: 100}
-    SUPPORTS_BITS = [4]
-    SUPPORTS_GROUP_SIZE = [-1, 128]
-    SUPPORTS_DESC_ACT = [False]
-    SUPPORTS_SYM = [True]
-    SUPPORTS_SHARDS = True
-    SUPPORTS_TRAINING = False
-    SUPPORTS_AUTO_PADDING = False
-    SUPPORTS_IN_FEATURES_DIVISIBLE_BY = [64]
-    SUPPORTS_OUT_FEATURES_DIVISIBLE_BY = [64]
 
-    SUPPORTS_DEVICES = [DEVICE.CUDA]
-    SUPPORTS_PLATFORM = [PLATFORM.LINUX]
-    SUPPORTS_PACK_DTYPES = [torch.int32]
-    SUPPORTS_ADAPTERS = [Lora]
 
     # The native Marlin-derived W4A8 kernel computes in INT32 and writes the
     # activation dtype: it has FP16 and BF16 output epilogues. FP32 activations
     # are not supported.
-    SUPPORTS_DTYPES = [torch.float16, torch.bfloat16]
 
     #: Whether the native Marlin kernel's device restrictions apply: SM80 or
     #: newer on NVIDIA, and no ROCm. The portable FP32 kernel clears this.
     MARLIN_DEVICE_RESTRICTIONS = True
 
-    REQUIRES_FORMAT_V2 = False
+    TRAITS = frozenset({KERNEL_TRAIT.GROUPED})
+    SUPPORTS = frozenset({
+        KERNEL_FEATURE.SHARDS,
+        KERNEL_FEATURE.SHARDED_LOAD,
+        KERNEL_FEATURE.BACKEND_SELECTION,
+        KERNEL_FEATURE.RAW_PACKING,
+    })
+    CONSTRAINTS = KernelConstraints(
+        compile_level=COMPILE_LEVEL.EAGER,
+        backends=(BACKEND.QQQ,),
+        methods=(METHOD.QQQ,),
+        formats={FORMAT.QQQ: 100},
+        bits=(4,),
+        group_sizes=(-1, 128),
+        desc_act=(False,),
+        sym=(True,),
+        in_features_divisible_by=(64,),
+        out_features_divisible_by=(64,),
+        devices=(DEVICE.CUDA,),
+        platforms=(PLATFORM.LINUX,),
+        pack_dtypes=(torch.int32,),
+        adapters=(Lora,),
+        dtypes=(torch.float16, torch.bfloat16),
+    )
 
     # for transformers/optimum tests compat
     QUANT_TYPE = "qqq"
@@ -620,10 +752,40 @@ class QQQLinear(GroupedQuantLinear):
         instead of sharing a process-wide cache that outlives the model
         (#4621).  One allocation also serves both the eager and the compiled
         path: nothing here can be captured as a graph constant.
+
+        When the launch geometry gives every threadblock whole output-column
+        slices, ``global_reduce`` never runs and ``C`` is never touched.  A
+        single-row placeholder keeps the operand valid without allocating the
+        full ``M x N`` INT32 reduce buffer for prefill.  Decode batches up to
+        64 rows keep the original allocation so the hot path stays unchanged.
         """
 
         if device is None:
             device = self.B.device if hasattr(self, "B") else torch.device("cpu")
+        # Keep the decode path unchanged: a batch up to 64 rows only ever
+        # allocates at most 64 rows of C, so the geometry check is only worth
+        # its host-side cost for the larger prefill scratch.
+        if rows is not None and rows > 64:
+            target = torch.device(device)
+            if target.type == "cuda":
+                index = target.index
+                if index is None:
+                    index = torch.cuda.current_device()
+                sms = _cuda_multi_processor_count(index)
+                # The native kernel always stages grouped scales as g128.
+                group_size = -1 if self.group_size == self.in_features else 128
+                if not _qqq_uses_global_reduce(
+                    rows,
+                    self.in_features,
+                    self.out_features,
+                    group_size,
+                    self.max_par,
+                    sms,
+                ):
+                    return torch.empty(
+                        (1, self.out_features), dtype=torch.int32, device=target
+                    )
+            device = target
         return _allocate_reduce_scratch(
             device, self.out_features, self.max_par, rows=rows
         )
@@ -957,13 +1119,16 @@ class QQQLinear(GroupedQuantLinear):
             return self.empty_linear_output(A)
 
         out_shape = A.shape[:-1] + (self.out_features,)
-        A = A.reshape(-1, A.shape[-1])
         quant_A, s1 = self.dynamic_quant(A)
-        D = torch.empty(A.shape[0], self.out_features, dtype=A.dtype, device=A.device)
+        if quant_A.shape != (rows, A.shape[-1]):
+            quant_A = quant_A.reshape(rows, A.shape[-1])
+        if s1.shape != (rows, 1):
+            s1 = s1.reshape(rows, 1)
+        D = torch.empty(rows, self.out_features, dtype=A.dtype, device=A.device)
         mul(
             quant_A, # A
             self.B, # B
-            self._reduce_scratch(A.device, rows=A.shape[0]), # C
+            self._reduce_scratch(A.device, rows=rows), # C
             D, # D
             s1, # s1
             self.s_channel, # s2
@@ -976,10 +1141,8 @@ class QQQLinear(GroupedQuantLinear):
         # TODO: check if we should reshape at end
         D = D.reshape(out_shape)
 
-        if self.adapter:
-            D = self.adapter.apply(x=A, out=D)
-
-        return D.to(dtype=A_dtype)
+        A_flat = A.reshape(rows, A.shape[-1]) if self.adapter is not None else None
+        return finish_adapter(A_flat, D, self.adapter, output_dtype=A_dtype)
 
 
 class _GPUPackedWeight(NamedTuple):
@@ -993,7 +1156,6 @@ class QQQTorchLinear(QQQLinear):
     # Measured on GB10 (sm_121), torch 2.11.0+cu130: eager, dynamo, aot_eager,
     # inductor and reduce-overhead all pass. Explicit torch.cuda.graph capture
     # fails: forward copies the CPU `_scale_perm_single_i` table to the device.
-    SUPPORTS_COMPILE_LEVEL = COMPILE_LEVEL.CUDAGRAPH
     # CPU, torch 2.16.0.dev20261021+cpu: eager=True, graph_breaks=0, and
     # dynamo/aot_eager/inductor all pass. The packed CPU kernel
     # (`qqq_int4`) now has a FakeTensor impl, and the traced forward reads the
@@ -1001,8 +1163,6 @@ class QQQTorchLinear(QQQLinear):
     # calling `_qqq_cpu_kernel()` (importlib) and `_packed_weight_for_cpu()`
     # (RLock + checkpoint rewrite). A compile before any eager call takes the
     # traceable `torch._int_mm` path instead.
-    SUPPORTS_COMPILE_LEVEL_BY_DEVICE = {"cpu": COMPILE_LEVEL.INDUCTOR}
-    SUPPORTS_GRAPH_CAPTURE = False
     # ... and a static-cache `generate()` is a win on this torch kernel:
     # Qwen2.5-0.5B-Instruct QQQ, bf16, RTX 4090 (sm_89), torch 2.15.0+cu132,
     # 4 left-padded prompts x 32 greedy tokens: 2.08 s eager -> 0.48 s compiled
@@ -1010,27 +1170,34 @@ class QQQTorchLinear(QQQLinear):
     # 24-115-break number this declaration used to cite came from the AUTO
     # `QQQLinear` CUDA kernel, not from this torch kernel; #5075 made the packed
     # QQQ op traceable, so the copied reason was stale.
-    SUPPORTS_COMPILE = True
 
-    SUPPORTS_BACKENDS = [BACKEND.QQQ_TORCH]
-    SUPPORTS_METHODS = [METHOD.QQQ]
-    SUPPORTS_FORMATS = {FORMAT.QQQ: 90}
-    SUPPORTS_BITS = [4]
-    SUPPORTS_GROUP_SIZE = [-1, 128]
-    SUPPORTS_DESC_ACT = [False]
-    SUPPORTS_SYM = [True]
-    SUPPORTS_SHARDS = True
-    SUPPORTS_TRAINING = False
-    SUPPORTS_AUTO_PADDING = False
-    SUPPORTS_IN_FEATURES_DIVISIBLE_BY = [64]
-    SUPPORTS_OUT_FEATURES_DIVISIBLE_BY = [64]
-    SUPPORTS_DEVICES = [DEVICE.CPU, DEVICE.CUDA, DEVICE.ROCM, DEVICE.XPU, DEVICE.NPU, DEVICE.MPS]
-    SUPPORTS_PLATFORM = [PLATFORM.ALL]
-    SUPPORTS_PACK_DTYPES = [torch.int32]
-    SUPPORTS_ADAPTERS = [Lora]
-    SUPPORTS_DTYPES = list(QQQ_ACTIVATION_DTYPES)
 
-    REQUIRES_FORMAT_V2 = False
+    TRAITS = frozenset({KERNEL_TRAIT.GROUPED})
+    SUPPORTS = frozenset({
+        KERNEL_FEATURE.SHARDS,
+        KERNEL_FEATURE.SHARDED_LOAD,
+        KERNEL_FEATURE.COMPILE,
+        KERNEL_FEATURE.BACKEND_SELECTION,
+        KERNEL_FEATURE.RAW_PACKING,
+    })
+    CONSTRAINTS = KernelConstraints(
+        compile_level=COMPILE_LEVEL.CUDAGRAPH,
+        compile_level_by_device={"cpu": COMPILE_LEVEL.INDUCTOR},
+        backends=(BACKEND.QQQ_TORCH,),
+        methods=(METHOD.QQQ,),
+        formats={FORMAT.QQQ: 90},
+        bits=(4,),
+        group_sizes=(-1, 128),
+        desc_act=(False,),
+        sym=(True,),
+        in_features_divisible_by=(64,),
+        out_features_divisible_by=(64,),
+        devices=(DEVICE.CPU, DEVICE.CUDA, DEVICE.ROCM, DEVICE.XPU, DEVICE.NPU, DEVICE.MPS),
+        platforms=(PLATFORM.ALL,),
+        pack_dtypes=(torch.int32,),
+        adapters=(Lora,),
+        dtypes=tuple(QQQ_ACTIVATION_DTYPES),
+    )
     QUANT_TYPE = "qqq"
 
     #: Runtime state that ``__init__`` normally creates. ``rehome_quantized_kernel``
@@ -1144,9 +1311,16 @@ class QQQTorchLinear(QQQLinear):
         storage in a decode-friendly order, not an INT8 or FP32 expansion, and
         the scales are the checkpoint scales unpermuted once.
         """
-        from .qqq_gemm_triton import _repack_qqq_weight
+        from . import qqq_cuda
 
-        packed = _repack_qqq_weight(self._checkpoint_B(), self._perm_i)
+        checkpoint = self._checkpoint_B()
+        if torch.version.hip is None and qqq_cuda.driver is not None and checkpoint.is_cuda:
+            repack = _compiled_repack if dynamo_is_compiling() else qqq_cuda.repack_weight
+            packed = repack(checkpoint, self.group_size != self.in_features)
+        else:
+            from .qqq_gemm_triton import _repack_qqq_weight
+
+            packed = _repack_qqq_weight(checkpoint, self._perm_i)
         if self.group_size == self.in_features:
             s_group = torch.empty(
                 0, dtype=self.s_group.dtype, device=packed.device
@@ -1204,6 +1378,7 @@ class QQQTorchLinear(QQQLinear):
         activation: torch.Tensor,
         quant_a: torch.Tensor,
         s1: torch.Tensor,
+        rows: int | None = None,
     ) -> bool:
         """Whether the fused W4A8 GEMM serves this call.
 
@@ -1231,7 +1406,11 @@ class QQQTorchLinear(QQQLinear):
         if (
             quant_a.dtype is not torch.int8
             or not quant_a.is_contiguous()
-            or quant_a.shape != (activation.shape[0], self.in_features)
+            or quant_a.shape
+            != (
+                self.input_rows(activation) if rows is None else rows,
+                self.in_features,
+            )
         ):
             return False
         if (
@@ -1873,13 +2052,15 @@ class QQQTorchLinear(QQQLinear):
 
         A_dtype = A.dtype
         out_shape = A.shape[:-1] + (self.out_features,)
-        A_flat = A.reshape(-1, A.shape[-1])
-        quant_A, s1 = self.dynamic_quant(A_flat)
-        if self._can_use_gpu_qqq_gemm(A_flat, quant_A, s1):
+        quant_A, s1 = self.dynamic_quant(A)
+        if quant_A.shape != (rows, A.shape[-1]):
+            quant_A = quant_A.reshape(rows, A.shape[-1])
+        if s1.shape != (rows, 1):
+            s1 = s1.reshape(rows, 1)
+        if self._can_use_gpu_qqq_gemm(A, quant_A, s1, rows):
             D = self._gpu_qqq_forward(quant_A, s1, A_dtype).reshape(out_shape)
-            if self.adapter:
-                D = self.adapter.apply(x=A_flat, out=D)
-            return D
+            A_flat = A.reshape(rows, A.shape[-1]) if self.adapter is not None else None
+            return finish_adapter(A_flat, D, self.adapter)
 
         packed_result = self._packed_cpu_matmul(quant_A)
         if packed_result is not None:
@@ -1898,10 +2079,10 @@ class QQQTorchLinear(QQQLinear):
                 weight = self._int8_weight_for_forward()
                 accum = self._int8_matmul(quant_A, weight)
                 if accum is None:
-                    with fp32_epilogue_context(A_flat.device.type):
+                    with fp32_epilogue_context(A.device.type):
                         accum = torch.matmul(
                             quant_A.to(torch.float32),
-                            weight.to(device=A_flat.device, dtype=torch.float32),
+                            weight.to(device=A.device, dtype=torch.float32),
                         )
         # Apply both scales through the overflow-safe product: the historical
         # left-to-right order overflows an FP32 intermediate for a finite
@@ -1910,7 +2091,7 @@ class QQQTorchLinear(QQQLinear):
         accum = scaled_accumulation(
             accum,
             s1,
-            s_channel.to(device=A_flat.device, dtype=torch.float32),
+            s_channel.to(device=A.device, dtype=torch.float32),
         )
         if self.bias is not None:
             # The INT8 reduction and scales are still FP32 here. Add bias
@@ -1918,10 +2099,8 @@ class QQQTorchLinear(QQQLinear):
             accum = accum + self.bias.to(device=accum.device, dtype=accum.dtype)
         D = accum.to(dtype=A_dtype).reshape(out_shape)
 
-        if self.adapter:
-            D = self.adapter.apply(x=A_flat, out=D)
-
-        return D
+        A_flat = A.reshape(rows, A.shape[-1]) if self.adapter is not None else None
+        return finish_adapter(A_flat, D, self.adapter)
 
 
 __all__ = ["QQQLinear", "QQQTorchLinear"]

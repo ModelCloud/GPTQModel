@@ -203,7 +203,7 @@ def _tiny_awq_model_dir():
 def test_awq_gemm_non_4bit_global_width_quantizes_with_default_backend(bits):
     """The AUTO pack backend must validate the kernel it will actually use."""
 
-    from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
+    from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, PlacementConfig
     from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
     from gptqmodel.quantization.config import AWQConfig
 
@@ -211,8 +211,8 @@ def test_awq_gemm_non_4bit_global_width_quantizes_with_default_backend(bits):
     model = GPTQModel.load(
         source,
         quant=AWQConfig(bits=bits, group_size=32, sym=False),
-        dtype=torch.bfloat16,
-        device="cuda:0",
+        dtypes=DtypeConfig(compute=torch.bfloat16),
+        placement=PlacementConfig(device="cuda:0"),
     )
     texts = [
         " ".join(["the quick brown fox jumps over the lazy dog"] * (1 + index % 3))
@@ -234,7 +234,7 @@ def test_awq_gemm_kernel_is_cuda_only():
     from gptqmodel.models._const import DEVICE
     from gptqmodel.nn_modules.qlinear.gemm_awq import AwqGEMMLinear
 
-    assert AwqGEMMLinear.SUPPORTS_DEVICES == [DEVICE.CUDA]
+    assert AwqGEMMLinear.CONSTRAINTS.devices == (DEVICE.CUDA,)
 
 
 def test_awq_gemm_validate_once_reports_rocm_gap(monkeypatch):

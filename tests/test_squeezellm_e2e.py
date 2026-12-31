@@ -11,7 +11,7 @@ import pytest
 import torch
 from safetensors import safe_open
 
-from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, OffloadConfig, PlacementConfig, SaveConfig
 from gptqmodel.nn_modules.qlinear.squeezellm import SqueezeLLMLinear
 from gptqmodel.quantization.config import SqueezeLLMConfig
 from gptqmodel.quantization.squeezellm_codec import stored_bpw
@@ -57,10 +57,11 @@ def test_squeezellm_tiny_model_quantize_save_reload(tmp_path, device):
         outlier_percent=5.0,
         max_iters=8,
         dynamic={r"+:.*mlp\.down.*": {"bits": 4}},
-        offload_to_disk=False,
-        device=device,
+        offload=OffloadConfig(enabled=False, path=str(tmp_path / 'fisher-store')),
+        fisher_accumulator_bytes=16 * 1024,
+        placement=PlacementConfig(device=device),
     )
-    model = GPTQModel.load(str(source_dir), quant=qcfg, dtype=torch.bfloat16)
+    model = GPTQModel.load(str(source_dir), quant=qcfg, dtypes=DtypeConfig(compute=torch.bfloat16))
     calibration = [
         {
             "input_ids": torch.tensor(
@@ -74,6 +75,7 @@ def test_squeezellm_tiny_model_quantize_save_reload(tmp_path, device):
         CalibrationConfig(dataset=calibration, batch_size=1, min_length=1),
         backend=BACKEND.SQUEEZELLM_TORCH,
     )
+    assert not any((tmp_path / "fisher-store").iterdir())
 
     model.model.to(device)
     input_ids = torch.tensor([[1, 3, 5, 7, 9, 11]], device=device)
@@ -81,7 +83,7 @@ def test_squeezellm_tiny_model_quantize_save_reload(tmp_path, device):
         before = model.model(input_ids).logits.cpu()
 
     output_dir = tmp_path / "quantized"
-    model.save(str(output_dir), meta={"layout_version": "caller-value", "description": "SqueezeLLM fixture"})
+    model.save(str(output_dir), config=SaveConfig(meta={"layout_version": "caller-value", "description": "SqueezeLLM fixture"}))
 
     payload = json.loads((output_dir / "config.json").read_text())
     quantization = payload["quantization_config"]
@@ -94,13 +96,14 @@ def test_squeezellm_tiny_model_quantize_save_reload(tmp_path, device):
     assert quantization["outlier_mode"] == "percent"
     assert quantization["outlier_percent"] == pytest.approx(5.0)
     assert quantization["layout_version"] == "squeezellm-v1"
+    assert "fisher_accumulator_bytes" not in quantization
 
     sidecar = json.loads((output_dir / "quantize_config.json").read_text())
     assert sidecar["method"] == "squeezellm"
     assert sidecar["format"] == "squeezellm"
     assert sidecar["layout_version"] == "squeezellm-v1"
 
-    reloaded = GPTQModel.load(str(output_dir), dtype=torch.bfloat16, device=device)
+    reloaded = GPTQModel.load(str(output_dir), dtypes=DtypeConfig(compute=torch.bfloat16), placement=PlacementConfig(device=device))
     modules = {
         name: module
         for name, module in reloaded.model.named_modules()

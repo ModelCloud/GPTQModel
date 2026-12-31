@@ -31,6 +31,9 @@ import time
 
 import torch
 
+from gptqmodel import OffloadConfig
+from gptqmodel.utils.load_policy import PlacementConfig
+
 
 TEXTS = [
     "tiny moe calibration sample one with enough tokens to survive minimum length filtering and trigger expert routing",
@@ -87,7 +90,7 @@ def capture(model_dir: str, jobs_file: str) -> list:
             }
             for text in TEXTS
         ]
-        qcfg = CPTCConfig(bits=4, trellis_depth=8, yaqa=True, offload_to_disk=False, device="cpu")
+        qcfg = CPTCConfig(bits=4, trellis_depth=8, yaqa=True, offload=OffloadConfig(enabled=False), placement=PlacementConfig(device="cpu"))
         model = GPTQModel.load(model_dir, quant=qcfg, backend=BACKEND.TORCH)
         start = time.perf_counter()
         model.quantize(

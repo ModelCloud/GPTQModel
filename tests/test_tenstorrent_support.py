@@ -14,7 +14,7 @@ import numpy as np
 import pytest
 import torch
 
-from gptqmodel import ShardConfig
+from gptqmodel import SaveConfig, ShardConfig
 from gptqmodel.models._const import DEVICE
 from gptqmodel.nn_modules.qlinear._numerics import linear_wide_bias
 from gptqmodel.nn_modules.qlinear.tt_xla import XLALinear
@@ -801,7 +801,7 @@ def test_ttnn_dispatch_is_registered_and_kept_out_of_auto():
     assert importer.get_kernel_for_backend(
         BACKEND.GPTQ_TTNN, fmt=FORMAT.GPTQ, quant_method=METHOD.GPTQ
     ) is TTNNLinear
-    assert BACKEND.GPTQ_TTNN in TTNNLinear.SUPPORTS_BACKENDS
+    assert BACKEND.GPTQ_TTNN in TTNNLinear.CONSTRAINTS.backends
     # AUTO keeps the XLA path ahead of the native one so existing model loads
     # do not silently switch execution backends.
     auto = importer.get_auto_backend_kernel_mapping()[METHOD.GPTQ][FORMAT.GPTQ]
@@ -1462,7 +1462,10 @@ def test_release_device_delegates_to_each_native_kernel(monkeypatch):
     released = []
 
     class _Native(torch.nn.Module):
-        SUPPORTS_BACKENDS = [BACKEND.GPTQ_TTNN]
+        TRAITS = frozenset([])
+        SUPPORTS = frozenset([])
+        from types import SimpleNamespace
+        CONSTRAINTS = SimpleNamespace(backends=[BACKEND.GPTQ_TTNN])
 
         def __init__(self, name):
             super().__init__()
@@ -2687,7 +2690,7 @@ def test_public_export_keeps_the_save_contract(tmp_path):
     from safetensors import safe_open
 
     bq = importlib.import_module("gptqmodel.utils.tt_blockfloat_quant")
-    from gptqmodel import GPTQModel
+    from gptqmodel import GPTQModel, PlacementConfig
 
     torch.manual_seed(31)
     model = _tiny_llama()
@@ -2704,15 +2707,14 @@ def test_public_export_keeps_the_save_contract(tmp_path):
         model, first, bits=4, embed_bits=8, config_meta={"source_model": "original/model"}
     )
 
-    loaded = GPTQModel.load(first, device="cpu")
+    loaded = GPTQModel.load(first, placement=PlacementConfig(device="cpu"))
     loaded.model.generation_config.eos_token_id = [2, 3]
     loaded.model.generation_config.max_new_tokens = 17
 
     second = str(tmp_path / "second")
     loaded.save(
         second,
-        shard=ShardConfig(layout="flat", max_shard_size="1KB"),
-        meta={"review": "preserve-me"},
+        config=SaveConfig(shard=ShardConfig(layout="flat", max_shard_size="1KB"), meta={"review": "preserve-me"}),
     )
 
     # Generation settings survive the round trip.
@@ -3405,7 +3407,7 @@ def test_ttnn_load_places_the_model_on_the_requested_chip(device, ordinal):
     the requested chip and produce finite logits from CPU-staged tensors.
     """
 
-    from gptqmodel import GPTQModel, HubConfig
+    from gptqmodel import DtypeConfig, GPTQModel, HubConfig, PlacementConfig
     from gptqmodel.utils.ttnn_runtime import close_mesh, current_mesh, ttnn_device_count
 
     checkpoint = _cached_opt_gptq_checkpoint()
@@ -3422,8 +3424,8 @@ def test_ttnn_load_places_the_model_on_the_requested_chip(device, ordinal):
         model = GPTQModel.load(
             checkpoint,
             backend=BACKEND.GPTQ_TTNN,
-            device=device,
-            dtype=torch.bfloat16,
+            placement=PlacementConfig(device=device),
+            dtypes=DtypeConfig(compute=torch.bfloat16),
             hub=HubConfig(offline=True),
         )
         mesh = current_mesh()
@@ -4248,11 +4250,11 @@ def test_gptqmodel_load_consumes_a_blockfloat_checkpoint(tmp_path):
     out = str(tmp_path / "ckpt")
     bq.save_blockfloat_model(model, out, bits=4, embed_bits=8)
 
-    from gptqmodel import GPTQModel
+    from gptqmodel import GPTQModel, PlacementConfig
     from gptqmodel.nn_modules.qlinear.tt_blockfloat import TTBlockfloatLinear
     from gptqmodel.quantization import METHOD
 
-    loaded = GPTQModel.load(out, device="cpu")
+    loaded = GPTQModel.load(out, placement=PlacementConfig(device="cpu"))
     assert loaded.quantized is True
     assert loaded.quantize_config.method == METHOD.TT_BLOCKFLOAT
 
@@ -4275,7 +4277,7 @@ def test_gptqmodel_load_consumes_a_blockfloat_checkpoint(tmp_path):
     import pytest
 
     with pytest.raises(NotImplementedError, match="load on CPU"):
-        GPTQModel.load(out, device="xla:0")
+        GPTQModel.load(out, placement=PlacementConfig(device="xla:0"))
 
 
 def test_gptqmodel_load_accepts_a_blockfloat_checkpoint_selected_by_subfolder(tmp_path):
@@ -4310,11 +4312,11 @@ def test_gptqmodel_load_accepts_a_blockfloat_checkpoint_selected_by_subfolder(tm
     packed = root / "packed"
     bq.save_blockfloat_model(model, str(packed), bits=4, embed_bits=8)
 
-    from gptqmodel import GPTQModel, HubConfig
+    from gptqmodel import GPTQModel, HubConfig, PlacementConfig
     from gptqmodel.nn_modules.qlinear.tt_blockfloat import TTBlockfloatLinear
 
-    direct = GPTQModel.load(str(packed), device="cpu")
-    nested = GPTQModel.load(str(root), hub=HubConfig(subfolder="packed"), device="cpu")
+    direct = GPTQModel.load(str(packed), placement=PlacementConfig(device="cpu"))
+    nested = GPTQModel.load(str(root), hub=HubConfig(subfolder="packed"), placement=PlacementConfig(device="cpu"))
 
     assert nested.quantized is True
     assert nested.quantize_config.method == METHOD.TT_BLOCKFLOAT
@@ -4718,9 +4720,9 @@ def test_shipped_modeling_file_makes_transformers_load_correctly(tmp_path):
     assert type(remote).__name__ == "TTBlockfloatForCausalLM"
     assert type(remote.model.embed_tokens).__name__ == "TTBlockfloatEmbedding"
 
-    from gptqmodel import GPTQModel
+    from gptqmodel import GPTQModel, PlacementConfig
 
-    ours = GPTQModel.load(out, device="cpu").model
+    ours = GPTQModel.load(out, placement=PlacementConfig(device="cpu")).model
 
     ids = torch.randint(0, 64, (1, 6))
     with torch.no_grad():

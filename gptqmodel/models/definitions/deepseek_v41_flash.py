@@ -5,8 +5,10 @@ from os import fspath
 
 import torch
 
+from gptqmodel import capabilities as caps
+
 from ...quantization.config import METHOD, QuantizeConfig
-from ...reshard import ShardConfig
+from ...reshard import SaveConfig, ShardConfig
 from ...utils.backend import BACKEND, PROFILE, normalize_backend
 from ...utils.loading import (
     INTERNAL_CHECKPOINT_SELECTION_KWARG,
@@ -21,6 +23,9 @@ from ..local import LocalModelLoader
 
 
 class DeepSeekV41FlashQModel(BaseQModel):
+    TRAITS = frozenset({caps.TRAIT.CAUSAL, caps.TRAIT.VISION})
+    SUPPORTS = caps.EAGER
+
     owns_weight_dtypes = True
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.deepseek_v41_flash.configuration.DeepSeekV41FlashConfig",
@@ -147,12 +152,11 @@ class DeepSeekV41FlashQModel(BaseQModel):
         with self.model.calibration():
             return quantize_projections(self, calibration, projections)
 
-    def save(
-        self, dst, *, meta=None, shard: ShardConfig | None = None, quantizer=None, eora_dst=None,
-    ):
+    def save(self, dst, *, config: SaveConfig | None = None):
         from ..ports.deepseek_v41_flash.writer import save_checkpoint
 
-        policy = ShardConfig.for_save(shard)
-        if eora_dst is not None or policy.per_layer:
+        options = SaveConfig.resolve(config)
+        policy = ShardConfig.for_save(options.shard)
+        if options.eora_dst is not None or policy.per_layer:
             raise ValueError("DeepSeek V4.1 checkpoint save uses a single indexed model with all its components")
-        return save_checkpoint(self, dst, meta=meta, shard=policy, quantizer=quantizer)
+        return save_checkpoint(self, dst, meta=options.meta, shard=policy, quantizer=options.quantizer)

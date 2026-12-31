@@ -8,7 +8,18 @@ from pathlib import Path
 import pytest
 import torch
 
-from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, DtypeConfig, EagerAttn, GPTQConfig, GPTQModel, HubConfig
+from gptqmodel import (
+    BACKEND,
+    AWQConfig,
+    CalibrationConfig,
+    DtypeConfig,
+    EagerAttn,
+    GPTQConfig,
+    GPTQModel,
+    HubConfig,
+    OffloadConfig,
+    PlacementConfig,
+)
 from gptqmodel.models.definitions.owlv2 import Owlv2QModel
 from gptqmodel.models.definitions.owlvit import OwlViTQModel
 from gptqmodel.models.module_plan import ModulePlan
@@ -102,6 +113,16 @@ def test_owlvit_detector_matches_reference(detector):
         torch.testing.assert_close(actual[key], expected[key])
     if detector is Owlv2ForObjectDetection:
         torch.testing.assert_close(actual.objectness_logits, expected.objectness_logits)
+        pixels = batch.pixel_values
+        actual_pair = model.image_guided_detection(pixel_values=pixels, query_pixel_values=pixels.flip(0))
+        expected_pair = oracle.image_guided_detection(pixel_values=pixels, query_pixel_values=pixels.flip(0))
+        for key in ("logits", "target_pred_boxes", "query_pred_boxes", "class_embeds"):
+            torch.testing.assert_close(actual_pair[key], expected_pair[key])
+        torch.testing.assert_close(
+            # Compare postprocessors on identical inputs because NMS is discontinuous.
+            processor.post_process_image_guided_detection(actual_pair, target_sizes=sizes),
+            expected_processor.post_process_image_guided_detection(actual_pair, target_sizes=torch.tensor(sizes)),
+        )
     options = {"threshold": 0.0, "target_sizes": sizes}
     torch.testing.assert_close(processor.post_process_object_detection(actual, **options),
                                expected_processor.post_process_object_detection(expected, **options))
@@ -128,7 +149,7 @@ def test_owlvit_packed_reload(tmp_path, method, model, aliases):
     processor(size={"height": 64, "width": 64}).save(source)
     write_clip_tokenizer(source)
     options = {"dtypes": DtypeConfig(compute=torch.bfloat16), "attn": EagerAttn(), "backend": BACKEND.TORCH}
-    quant = method(bits=4, group_size=32, device="cpu", fallback=None, offload_to_disk=method is GPTQConfig)
+    quant = method(bits=4, group_size=32, placement=PlacementConfig(device="cpu"), fallback=None, offload=OffloadConfig(enabled=method is GPTQConfig))
     loaded = GPTQModel.load(tmp_path, quant=quant, hub=HubConfig(subfolder="nested", offline=True), **options)
     generator = torch.Generator().manual_seed(19)
     images = torch.randint(0, 256, (4, 3, 73, 82), dtype=torch.uint8, generator=generator)
@@ -140,7 +161,7 @@ def test_owlvit_packed_reload(tmp_path, method, model, aliases):
     loaded.quantize(CalibrationConfig(dataset=rows, batch_size=1, min_length=1), backend=BACKEND.TORCH)
     dst = tmp_path / "packed"
     loaded.save(dst)
-    packed = GPTQModel.load(dst, device="cpu", hub=HubConfig(offline=True), **options)
+    packed = GPTQModel.load(dst, placement=PlacementConfig(device="cpu"), hub=HubConfig(offline=True), **options)
     assert {path for path, module in packed.model.named_modules() if isinstance(module, BaseQuantLinear)} == {
         f"owlvit.vision_model.encoder.layers.{i}.{path}" for i in range(2) for path in TARGETS
     }
@@ -157,6 +178,18 @@ def test_owlvit_packed_reload(tmp_path, method, model, aliases):
         assert result["text_labels"] == [queries[i] for i in result["labels"].tolist()]
     torch.testing.assert_close(before.logits, after.logits, atol=0, rtol=0)
     torch.testing.assert_close(before.pred_boxes, after.pred_boxes, atol=0, rtol=0)
+    guided = packed.processor(images=images[:2], query_images=images[:2].flip(0)).to(torch.bfloat16)
+    with torch.inference_mode():
+        live = loaded.model.image_guided_detection(**guided)
+        saved = packed.model.image_guided_detection(**guided)
+    assert saved.logits.shape == (2, 64, 1) and saved.logits.isfinite().all()
+    torch.testing.assert_close(saved.logits, live.logits, atol=0, rtol=0)
+    torch.testing.assert_close(saved.target_pred_boxes, after.pred_boxes, atol=0, rtol=0)
+    torch.testing.assert_close(saved.query_pred_boxes, after.pred_boxes.flip(0), atol=0, rtol=0)
+    with pytest.raises(ValueError, match="one query"):
+        packed.model.image_guided_detection(guided.pixel_values, guided.query_pixel_values[:1])
+    decode = packed.processor.post_process_image_guided_detection
+    torch.testing.assert_close(decode(live), decode(saved), atol=0, rtol=0)
     if model is Owlv2ForObjectDetection:
         assert after.objectness_logits.shape == (2, 64)
         torch.testing.assert_close(before.objectness_logits, after.objectness_logits, atol=0, rtol=0)
@@ -198,3 +231,31 @@ def test_owlv2_square_padding_and_query_scores():
     assert [row["labels"].item() for row in results] == [1, 0]
     torch.testing.assert_close(results[0]["boxes"], torch.tensor([[0., 0., 4., 2.]]))
     torch.testing.assert_close(results[1]["boxes"], torch.tensor([[0., 0., 2., 4.]]))
+
+
+@pytest.mark.parametrize("square", [False, True])
+def test_image_query_suppression_and_display_scores(square):
+    from types import SimpleNamespace
+
+    pytest.importorskip("torchvision")
+    from gptqmodel.models.ports.owlv2.processing import Owlv2ImageProcessor
+    from gptqmodel.models.ports.owlvit.processing import OwlViTImageProcessor
+
+    processor = Owlv2ImageProcessor() if square else OwlViTImageProcessor()
+    outputs = SimpleNamespace(
+        logits=torch.logit(torch.tensor([[[0.5], [0.8], [0.7], [0.01], [0.2]]])),
+        target_pred_boxes=torch.tensor([[
+            [0.5, 0.5, 0.3, 0.3], [0.8, 0.8, 0.2, 0.2], [0.8, 0.8, 0.2, 0.2],
+            [0.1, 0.1, 0.1, 0.1], [0.2, 0.2, 0.1, 0.1],
+        ]]),
+    )
+    decode = processor.post_process_image_guided_detection
+    result, = decode(outputs, threshold=0.5, target_sizes=[(50, 100)])
+    assert result["labels"] is None
+    torch.testing.assert_close(result["scores"], torch.tensor([7 / 12, 1.0]))
+    expected = torch.tensor([[35., 35., 65., 65.], [70., 70., 90., 90.]])
+    if not square:
+        expected[:, 1::2] /= 2
+    torch.testing.assert_close(result["boxes"], expected)
+    assert decode(outputs, nms_threshold=1)[0]["scores"].numel() == 4
+    assert decode(outputs, threshold=0.9)[0]["boxes"].shape == (0, 4)

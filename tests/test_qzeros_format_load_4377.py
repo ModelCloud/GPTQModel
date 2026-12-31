@@ -15,6 +15,7 @@ and every zero point moved one step.
 import torch
 
 from gptqmodel import BACKEND
+from gptqmodel.kernel_capabilities import KERNEL_TRAIT
 from gptqmodel.nn_modules.qlinear.torch import TorchLinear
 from gptqmodel.quantization import FORMAT
 
@@ -65,7 +66,7 @@ def _v1_loaded_module() -> TorchLinear:
 
 def test_fresh_v2_module_converts_a_copied_v1_state_dict():
     source = _v1_loaded_module()
-    assert getattr(type(source), "REQUIRES_FORMAT_V2", False)
+    assert (KERNEL_TRAIT.REQUIRES_FORMAT_V2 in getattr(type(source), "TRAITS", ()))
     assert source.qzero_format() == 2
 
     state = source.state_dict()

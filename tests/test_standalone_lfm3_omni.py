@@ -9,9 +9,11 @@ import pytest
 import torch
 from safetensors.torch import load_file, save_file
 
+from gptqmodel_torch import KVCacheConfig, RadixConfig
+
 
 def _create_source(root):
-    from gptqmodel import ShardConfig
+    from gptqmodel import SaveConfig, ShardConfig
     from gptqmodel.models.ports.lfm3_omni.configuration_liquid_codec import LiquidCodecConfig
     from gptqmodel.models.ports.lfm3_omni.modeling_liquid_codec import LiquidCodecModel
     from tests.test_lfm3_omni_local_port import tiny_model, tiny_processor
@@ -24,7 +26,7 @@ def _create_source(root):
             for weight in native.model.audio_encoder.downsample.parameters():
                 weight.mul_(8)
         native.config.auto_map = {"AutoModelForMultimodalLM": "missing.Model"}
-        native.save(source, shard=ShardConfig(layout="flat", max_shard_size="16KB"))
+        native.save(source, config=SaveConfig(shard=ShardConfig(layout="flat", max_shard_size="16KB")))
         processor = tiny_processor()
         codec = LiquidCodecConfig(
             encoder_dim=16, encoder_conv_dim=8, stft_n_fft=16, stft_win_length=16,
@@ -70,10 +72,10 @@ def _worker(root, device, mode):
         sampler = model.sample_audio_frame
         reference_codes = None
     else:
-        from gptqmodel import BACKEND, GPTQModel, SDPAttn
+        from gptqmodel import BACKEND, DtypeConfig, GPTQModel, PlacementConfig, SDPAttn
 
         model = GPTQModel.load(
-            str(packed), device=device, dtype=torch.float16, backend=BACKEND.TORCH, attn=SDPAttn(),
+            str(packed), placement=PlacementConfig(device=device), dtypes=DtypeConfig(compute=torch.float16), backend=BACKEND.TORCH, attn=SDPAttn(),
         ).model.eval()
         out = model(**prompt, use_cache=True)
         hidden = model.model(**prompt, use_cache=False).last_hidden_state
@@ -99,7 +101,7 @@ def _worker(root, device, mode):
     audio = results["audio_features"]
     assert audio.shape[0] == 5 and audio.abs().max() > 0 and not torch.equal(audio[:2], audio[3:])
     if mode == "standalone":
-        engine = model.continuous_dispatch(page_size=3)
+        engine = model.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=3, attn="gather", radix=RadixConfig()))
         engine.submit("media", ids[0].tolist(), processor_inputs=prompt, max_new_tokens=2)
         engine.submit("text", [1, 4, 5], max_new_tokens=2)
         events = []

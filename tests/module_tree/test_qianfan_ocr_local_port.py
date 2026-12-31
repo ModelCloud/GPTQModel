@@ -10,7 +10,17 @@ import pytest
 import torch
 from PIL import Image
 
-from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, GPTQConfig, GPTQModel, HubConfig
+from gptqmodel import (
+    BACKEND,
+    AWQConfig,
+    CalibrationConfig,
+    DtypeConfig,
+    GPTQConfig,
+    GPTQModel,
+    HubConfig,
+    OffloadConfig,
+    PlacementConfig,
+)
 from gptqmodel.models.definitions.qianfan_ocr import QianfanOCRQModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.native.auto import NativeConfig, NativeForImageTextToText, NativeProcessor
@@ -21,7 +31,7 @@ from gptqmodel.models.ports.qianfan_ocr.modeling import QianfanOCRForConditional
 from gptqmodel.models.ports.qianfan_ocr.processing import QianfanOCRProcessor
 from gptqmodel.models.ports.runtime import TokenizersBackend
 from gptqmodel.nn_modules.qlinear import BaseQuantLinear
-from gptqmodel.reshard import ShardConfig
+from gptqmodel.reshard import SaveConfig, ShardConfig
 from gptqmodel_torch.defusing import get_checkpoint_conversion_mapping
 from tests.tiny_tokenizer import write_tiny_tokenizer
 
@@ -105,7 +115,7 @@ def checkpoint(tmp_path):
     )
     for source in released_keys:
         weights[source] = weights.pop(checkpoint_key(source))
-    model.save(tmp_path, state_dict=weights, shard=ShardConfig(layout="flat", max_shard_size="24KB"))
+    model.save(tmp_path, state_dict=weights, config=SaveConfig(shard=ShardConfig(layout="flat", max_shard_size="24KB")))
 
     config_path = tmp_path / "config.json"
     fields = json.loads(config_path.read_text())
@@ -161,7 +171,7 @@ def test_qianfan_ocr_released_checkpoint_plan_and_batched_processor(tmp_path, ch
 
     dense = checkpoint(**inputs, use_cache=False).logits
     torch.testing.assert_close(model(**inputs, use_cache=False).logits, dense)
-    wrapper = GPTQModel.load(tmp_path, device="cpu", dtype=torch.float32, backend=BACKEND.TORCH)
+    wrapper = GPTQModel.load(tmp_path, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float32), backend=BACKEND.TORCH)
     assert isinstance(wrapper, QianfanOCRQModel)
     torch.testing.assert_close(wrapper.model(**inputs, use_cache=False).logits, dense)
     first_layer = model.get_image_features(inputs.pixel_values, vision_feature_layer=0).pooler_output
@@ -180,7 +190,7 @@ def test_qianfan_ocr_loads_selected_processor_assets(tmp_path, checkpoint):
     root_template = tmp_path / "chat_template.jinja"
     root_template.write_text("wrong template")
 
-    opts = {"device": "cpu", "dtype": torch.float32}
+    opts = {'placement': PlacementConfig(device='cpu'), 'dtypes': DtypeConfig(compute=torch.float32)}
     direct = GPTQModel.load(selected, hub=HubConfig(offline=True), **opts)
     nested = GPTQModel.load(tmp_path, hub=HubConfig(offline=True, subfolder=subfolder), **opts)
     square = Image.new("RGB", (32, 32), "green")
@@ -206,8 +216,8 @@ def test_qianfan_ocr_pack_reload_with_processor(tmp_path, checkpoint, algorithm)
     stale_index = json.dumps(index)
     index_path.write_text(stale_index)
 
-    quant = algorithm(bits=4, group_size=16, device="cpu", offload_to_disk=algorithm is GPTQConfig, fallback=None)
-    wrapper = GPTQModel.load(tmp_path, quant=quant, dtype=torch.bfloat16, backend=BACKEND.TORCH)
+    quant = algorithm(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=algorithm is GPTQConfig), fallback=None)
+    wrapper = GPTQModel.load(tmp_path, quant=quant, dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH)
     if algorithm is GPTQConfig:
         assert wrapper.checkpoint_source.session.shard_of(key) == shard
     page = Image.new("RGB", (32, 32), "red")
@@ -219,7 +229,7 @@ def test_qianfan_ocr_pack_reload_with_processor(tmp_path, checkpoint, algorithm)
 
     output = tmp_path / "packed"
     wrapper.save(output)
-    restored = GPTQModel.load(output, device="cpu", dtype=torch.bfloat16, backend=BACKEND.TORCH)
+    restored = GPTQModel.load(output, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH)
     assert {name for name, mod in restored.model.named_modules() if isinstance(mod, BaseQuantLinear)} == expected
     reparsed = chat(restored.processor, page)
     for key in sample:

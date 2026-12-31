@@ -18,6 +18,7 @@ import torch
 from torch.nn import Module
 from torch.nn.modules.conv import _ConvNd
 
+from gptqmodel.quantization.config import OffloadConfig
 from gptqmodel_torch.conv1d import Conv1D
 
 from ..exllamav3.modules.quant.exl3_lib.quantize import (
@@ -165,7 +166,7 @@ def routed_expert_owner_devices(qcfg, pool=None) -> list[torch.device]:
     (``ModuleLooper._moe_quant_devices`` after ``compute_device_filter``).
     Prefer it over re-deriving the devices from the config: the pool is
     already concrete and filtered to what this run may use. Otherwise a bare
-    ``qcfg.device`` family is expanded to its visible ordinals (#5093).
+    ``qcfg.placement.device`` family is expanded to its visible ordinals (#5093).
     """
 
     devices = [
@@ -178,7 +179,7 @@ def routed_expert_owner_devices(qcfg, pool=None) -> list[torch.device]:
         return _expand_family_owner_devices(
             [torch.device(device) for device in pool]
         )
-    configured = getattr(qcfg, "device", None)
+    configured = getattr(getattr(qcfg, "placement", None), "device", None)
     if configured is None:
         return []
     return _expand_family_owner_devices([as_torch_device(configured)])
@@ -2218,8 +2219,8 @@ class EXL3Processor(SharedInputCaptureProcessor):
             # (768 per DeepSeek V4 MoE block) and repeats that setup every
             # layer. The enclosing EXL3 config remains responsible for actual
             # module offload through its explicitly configured shared path.
-            offload_to_disk=False,
-            device=module_qcfg.device,
+            offload=OffloadConfig(enabled=False),
+            placement=module_qcfg.placement,
             pack_dtype=module_qcfg.pack_dtype,
             act_group_aware=False,
         )

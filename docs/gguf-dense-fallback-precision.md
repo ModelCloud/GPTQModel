@@ -17,19 +17,22 @@ The CPU dense GGUF Torch path uses FP32 operands for low-precision activations
 with bias. An outer BF16 autocast context can still narrow its `torch.mm`
 result to BF16 before the FP32 bias is added. An FP16 Q8_0 input with a 100000
 dot and a -100000 FP32 bias then returns -160 instead of zero.
-`_forward_dequant_matmul` temporarily disables CPU autocast around the FP32
-matmul only when autocast is active, then adds the FP32 bias and rounds the
-result once. `_forward_fused_k` already keeps this case wide when selected and
-is unchanged.
+`_forward_dequant_matmul` delegates this CPU low-precision biased case to
+`_forward_wide_dequant`, which temporarily disables CPU autocast around the
+FP32 matmul only when autocast is active, adds the FP32 bias in place on the
+product plane, and rounds the result once. It keeps the dense weight only for
+the CPU non-finite repair; elsewhere the weight is released before the bias
+add and output cast. `_forward_fused_k` already keeps this case wide when
+selected and is unchanged.
 
 ```mermaid
 flowchart TD
     A["GGUFTorchLinear.forward"] --> B{"Dense CPU low precision with bias?"}
-    B -- "Yes" --> C["_forward_dequant_matmul reconstructs temporary FP32 weight"]
+    B -- "Yes" --> C["_forward_wide_dequant reconstructs temporary FP32 weight"]
     C --> D{"CPU autocast active?"}
     D -- "Yes" --> E["Disable CPU autocast around torch.mm"]
     D -- "No" --> F["Run torch.mm directly"]
-    E --> G["Add FP32 bias and round once to activation dtype"]
+    E --> G["Add FP32 bias in place and round once to activation dtype"]
     F --> G
     B -- "No" --> H["Existing fused or other reduction path"]
     A -. "Old outer BF16 autocast" .-> X["FP32 dot rounded to BF16 before bias; finite cancellation lost"]
@@ -39,9 +42,12 @@ flowchart TD
 
 | Mechanism | Before | After |
 | --- | --- | --- |
-| Dense CPU reduction | `gguf.py:1715-1716` called `torch.mm` under the caller's autocast context | Disable CPU autocast around FP32 `torch.mm` only when autocast is active |
+| Dense CPU reduction | `gguf.py:1715-1716` called `torch.mm` under the caller's autocast context and added the bias out of place | Delegate to `_forward_wide_dequant`, disable CPU autocast around FP32 `torch.mm`, add the bias in place, and round once |
 | Fused CPU reduction | `_forward_fused_k` already kept this test case wide when explicitly selected | Unchanged; tested as a control |
 | Inference storage | Only packed GGUF bytes survived each forward | The same packed bytes survive; temporary FP32 weight and chunks are released |
+
+The single-product-plane and in-place bias lifetime is documented in
+[GGUF Torch forward, NumPy decode and CPU scan scratch](kernel-scratch-lifecycle.md#gguf-torch-forward-numpy-decode-and-cpu-scan-scratch).
 
 An independent FP64 and FP32 Q8_0 oracle gives exactly zero for the FP16
 100000 + (-100000) case. On Torch 2.16.0.dev20261102+cu130, public dense CPU
@@ -68,7 +74,7 @@ forwards. Timings include dequantization and the Python call:
 ```mermaid
 flowchart TD
     A["GGUFTorchLinear.forward chooses dense fallback"] --> Z{"CPU low precision with bias?"}
-    Z -- "Yes" --> Y["_forward_dequant_matmul uses FP32 weight, input and bias"]
+    Z -- "Yes" --> Y["_forward_wide_dequant uses FP32 weight, input and bias"]
     Y --> G["Round output once to activation dtype"]
     Z -- "No" --> B["_use_fp32_gguf_weight checks activation dtype and qtype"]
     B -- "BF16 or FP16 other format" --> C["dequantize_weight returns temporary FP32 weight"]

@@ -7,6 +7,7 @@ from types import SimpleNamespace
 import pytest
 import torch
 
+from gptqmodel_torch import BatchingConfig, KVCacheConfig, RadixConfig
 from gptqmodel_torch.dispatch import ContinuousBatcher, ContinuousDispatch, _Page, _PrefixPageIndex
 
 
@@ -27,7 +28,7 @@ class RecordingDecoder:
 
 def engine(model, capacity=4):
     return ContinuousDispatch(model, device="cpu", dtype=torch.float32,
-                              max_batch_size=2, page_size=2, max_prefix_pages=capacity)
+                              batching=BatchingConfig(max_batch_size=2), kv=KVCacheConfig(backend="paged", tokens_per_page=2, attn="gather", radix=RadixConfig(max_pages=capacity)))
 
 
 def test_prefix_reuse_and_mixed_length_admission():
@@ -104,7 +105,7 @@ def test_radix_admission_owns_an_evicted_recurrent_snapshot(device):
             return torch.nn.functional.one_hot(hidden.squeeze(-1).long().remainder(10), 10)
 
     model = AddingDecoder({"vocab_size": 10}).to(device).eval()
-    dispatch = model.continuous_dispatch(page_size=2, max_prefix_pages=4, max_prefix_state_bytes=4)
+    dispatch = model.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=2, attn="gather", radix=RadixConfig(max_pages=4, max_state_bytes=4)))
     dispatch.submit("first", [1, 2, 3], max_new_tokens=1)
     assert dispatch.step() == dispatch.step() == []
     assert dispatch.step() == [("first", 6, True)]
@@ -148,12 +149,14 @@ def test_exact_text_prefill_reuses_logits_and_recurrent_state_with_an_independen
 
     dispatch = ContinuousDispatch(
         forward, device="cpu", dtype=torch.float32, layer_count=1, model_masks=True,
-        exact_text_prefill=True, page_size=2, max_batch_size=3, max_prefix_pages=4, max_prefix_state_bytes=52,
+        exact_text_prefill=True, kv=KVCacheConfig(backend="paged", tokens_per_page=2, attn="gather", radix=RadixConfig(max_pages=4, max_state_bytes=52)), batching=BatchingConfig(max_batch_size=3),
     )
     for label, prompt in (("first", [1, 2, 3]), ("same", [1, 2, 3]), ("different", [4, 5, 6])):
         dispatch.submit(label, prompt, max_new_tokens=2)
     assert dispatch.step() == [("first", 6, False), ("same", 6, False), ("different", 5, False)]
     assert calls == [[1, 2, 3], [4, 5, 6]]
+    assert dispatch.cache_stats().text_forwards == len(calls) == 2
+    assert dispatch.cache_stats().mixed_adapter_forwards == 0
     assert list(dispatch._exact_prefix.entries) == [(4, 5, 6)]
     assert dispatch.step() == [("first", 2, True), ("same", 2, True), ("different", 0, True)]
 
@@ -235,10 +238,38 @@ def test_full_prompt_late_join_with_equal_prompt_lengths():
 
 def test_partial_prefix_replays_only_divergent_tail():
     model = RecordingDecoder()
-    dispatch = ContinuousDispatch(model, device="cpu", dtype=torch.float32, page_size=4)
+    dispatch = ContinuousDispatch(model, device="cpu", dtype=torch.float32, kv=KVCacheConfig(backend="paged", tokens_per_page=4, attn="gather", radix=RadixConfig()))
     dispatch.submit("first", [1, 2, 3, 4, 5], max_new_tokens=1)
     for _ in range(5):
         dispatch.step()
     dispatch.submit("branch", [1, 2, 8], max_new_tokens=1)
     assert dispatch.step() == [("branch", 1, True)]
     assert model.positions[-1] == [2]
+
+
+@pytest.mark.parametrize("bad_limit", [True, 1.5])
+def test_direct_dispatch_rejects_raw_invalid_limit(bad_limit):
+    with pytest.raises(TypeError, match="max_batch_size"):
+        ContinuousDispatch(None, device="cpu", dtype=torch.float32, **{"max_batch_size": bad_limit})
+
+
+@pytest.mark.parametrize("bad_limit", [True, 1.5, 0, -1])
+def test_batch_policy_validates_both_limits(bad_limit):
+    for key in ("max_batch_size", "max_batch_tokens"):
+        with pytest.raises(ValueError, match=key):
+            BatchingConfig(**{key: bad_limit})
+
+
+def test_dispatch_rejects_unsupported_token_budget():
+    with pytest.raises(ValueError, match="max_batch_tokens"):
+        ContinuousDispatch(None, device="cpu", dtype=torch.float32, batching=BatchingConfig(max_batch_tokens=8))
+
+
+def test_batch_limit_controls_admission():
+    dispatch = ContinuousDispatch(
+        RecordingDecoder(), device="cpu", dtype=torch.float32, batching=BatchingConfig(max_batch_size=1),
+    )
+    dispatch.submit("first", [1], max_new_tokens=1)
+    dispatch.submit("next", [2], max_new_tokens=1)
+    assert [row[0] for row in dispatch.step()] == ["first"]
+    assert [row[0] for row in dispatch.step()] == ["next"]

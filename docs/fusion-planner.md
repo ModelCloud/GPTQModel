@@ -1,10 +1,10 @@
 # Post-quantization fusion planner
 
 The fusion planner consumes `model.module_plan()` and combines compatible
-Q/K/V or gate/up projections for inference. Definition-owned contracts qualify
-102 registered model types, with per-model profiles listed in the
-[qualification matrix](fusion-model-coverage.md). MoE expert paths remain
-excluded; compatible attention in MoE models can qualify independently.
+Q/K/V or gate/up projections for inference. The [qualification matrix](fusion-model-coverage.md)
+lists supported profiles. Attention, shared MLPs and routed experts have
+separate eligibility rules. Klear, Bailing MoE, LLaDA2 MoE and Xing4.0 declare
+the opt-in routed expert profile.
 Introduced in [PR #3567](https://github.com/ModelCloud/GPTQModel/pull/3567).
 The [ExLlamaV2 descriptor lifecycle](exllamav2-descriptor-lifecycle.md)
 documents how its destructive native shuffle is preserved across cache clears,
@@ -30,7 +30,7 @@ plan = model.fuse(overrides={"model.layers.0.mlp": False})
 
 # Optional opt-in at loading or quantization finalization.
 model = GPTQModel.load(src="/path/to/quantized-llama", fuse=True)
-# model = Quantize("gptq:int4", model=source, data=calibration).Run(fuse=True).model
+# model = Quantize("gptq:int4", model=source, data=calibration, fuse=True).Run().model
 # plan = model.fuse()                      # Reapply and receive the current plan
 ```
 
@@ -191,8 +191,67 @@ Portable `TorchLinear` / `AwqTorchLinear` executors also remain available for
 int32-packed 2/4/8-bit weights. They require equal GPTQ group indices and
 compatible unpadded shapes. The portable Torch AWQ GQA QKV case remains
 conservatively excluded; that restriction does not apply to the validated native
-Marlin executor. Adapters, projection/offload hooks, and online projection
-rotation are excluded.
+Marlin executor. Projection and offload hooks and online projection rotation
+disable fusion.
+
+### LoRA and routed expert execution
+
+Torch GPTQ projections can share a base multiplication when every sibling
+has a frozen, materialized LoRA adapter. The executor splits the wide base
+result at the original output widths, applies each adapter to its own slice
+and restores the input dtype. Ranks and scales may differ. Partial coverage
+and trainable adapters retain independent execution. Dense groups also retain
+independent execution for request-scoped bindings.
+
+For a supported quantized model with static or named LoRA on routed expert gate and up
+projections, opt in after binding the adapters with
+`plan = model.fuse(overrides={"expert_gate_up": True})`. Inspect each
+decision with `plan.print()` before generating tokens.
+
+For named adapters, register both projections with the same adapter manager
+before planning. Enable fusion once outside the request scope. Each call
+within `with model.adapters.use("name"):` resolves the current gate and up
+adapters without storing them in the packed executor. A weighted request
+such as `with model.adapters.use({"red": 0.5, "blue": -0.25}):` uses the
+same packed base. Each projection applies its terms in the manager's order,
+keeping the accumulator wide until the last update.
+
+The selected adapters together must cover both projections. Gate and up
+may have different numbers of terms. Every term must be a frozen,
+materialized LoRA. Base requests, incomplete coverage, trainable terms
+and segmented adapters use the native expert projections. An installed
+group can therefore have zero fused calls.
+
+The planner expands the declared expert index over each live module list.
+Set an exact override such as `"model.layers.0.mlp.experts.1": False` to
+exclude a single expert. Router selection, shared experts, down projections
+and output mixing keep their original execution. A packed three-dimensional
+expert bank has no individual projection parents and remains ineligible.
+Calling `model.fuse()` alone leaves this profile disabled.
+
+### Routed MLP measurement
+
+Run `python -m tests.benchmark_routed_lora --device cuda:0 --iterations 20`
+from the repository root. The benchmark uses a synthetic Klear MLP with
+2,048 input channels, 768 intermediate channels, eight experts and top-2
+routing. Each expert has Torch GPTQ INT4 gate and up projections with group
+size 128 and static rank-16 LoRA. The FP16 workload includes the router,
+independent down projections, shared expert and output mixing.
+
+On a shared NVIDIA GB10, four alternating samples per mode after five
+warmups per sample gave the following synchronized median times. Memory
+is the maximum additional Torch allocation above the warmed baseline and
+excludes installation. The error compares final MLP outputs with the
+independent projection run.
+
+| Rows | Active experts | Independent µs | Fused µs | Independent peak bytes | Fused peak bytes | Max absolute error |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 2 | 4,527 | 3,448 | 36,719,616 | 39,866,880 | 0.000123 |
+| 512 | 8 | 9,100 | 4,654 | 40,564,736 | 43,923,968 | 0.000489 |
+
+Fusion used about 3 MiB more temporary memory on this workload. Shared
+device timings are indicative only. Repeat the comparison on an idle
+device with representative routing and expert widths before deployment.
 
 ### Native kernel contracts
 
@@ -233,7 +292,7 @@ flowchart TD
 
 | Finalized layout | Output concatenation and lifecycle |
 | --- | --- |
-| Torch GPTQ/AWQ, TritonV2, AWQ GEMM/Triton GEMM | Native packed columns; direct source launches compact strided packed operands temporarily. |
+| Torch GPTQ/AWQ, AWQ GEMM/Triton GEMM | Native packed columns; direct source launches compact strided packed operands temporarily. |
 | Marlin GPTQ/AWQ | Complete N64 tiles; a new zero-initialized workspace sized for the device. Workspace rebinding/resizing/dtype changes force a cold rebuild. |
 | CPU ATen/AVX512/legacy int4pack | Finalized HF packed output rows; grouped scale/zero columns. Rebuild affine metadata and legacy child operators from current sources. |
 | AWQ GEMV/Triton GEMV | Native output rows, including scale/zero rows. |
@@ -414,7 +473,7 @@ policy resolves during planning; it adds no policy lookup to the token loop.
 | Two eligible profiles target the same parent | `ValueError` before installation; no ambiguous overlapping groups |
 | Valid profile, incompatible layer/config/kernel | Record a skipped group and its reason |
 
-Constructor opt-in and `quantize(..., fuse=True)` preflight the same definition
+Load-time opt-in with `fuse=True` preflights the definition
 before calibration. The profile grants eligibility; caller opt-in controls
 activation. An inherited definition can set `fusable = None` to reject fusion.
 
@@ -569,8 +628,9 @@ compiled descriptor are runtime state, not new model-definition weight obligatio
 The planner is a correctness-gated execution option, not a guarantee of speedup
 for every batch size or device. Evaluate its packed-memory cost and measured
 latency on the target workload. Full-model measurements below apply to Llama
-3.2 1B. Other models need their own workload measurements; expert fusion,
-additional backends and compiled fused execution need dedicated validation.
+3.2 1B. The expert test compares routed logits and gate/up outputs against
+separate execution and an integer-grid reference. Measure performance on
+the intended expert distribution before enabling this path in production.
 
 ## CPU, CUDA and ROCm validation
 
@@ -762,10 +822,10 @@ calibration fixture for comparing execution, not a model-quality claim:
 
 ```python
 import torch
-from gptqmodel import AWQConfig, BACKEND, DtypeConfig, EagerAttn, Quantize
+from gptqmodel import OffloadConfig, AWQConfig, BACKEND, DtypeConfig, EagerAttn, Quantize
 
 qcfg = AWQConfig(bits=4, group_size=128, sym=True, desc_act=False,
-                 offload_to_disk=False)
+                 offload=OffloadConfig(enabled=False))
 text = ("The capital of France is Paris. Science and mathematics explain the "
         "natural world. Good software tests verify every important result. ")
 job = Quantize(qcfg, model="/path/to/Llama-3.2-1B-Instruct", data=[text * 12 for _ in range(16)],

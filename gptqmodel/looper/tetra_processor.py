@@ -7,7 +7,7 @@ from typing import Callable, Dict, Optional, Tuple
 import torch
 from torch.nn import Module
 
-from gptqmodel_torch.conv1d import Conv1D
+from gptqmodel_torch.conv1d import is_conv1d
 
 from ..looper.loop_processor import (
     CalibrationTypes,
@@ -122,7 +122,7 @@ class TetraProcessor(SharedInputCaptureProcessor):
 
     @staticmethod
     def _replay_weight(module: NamedModule, weight: torch.Tensor) -> torch.Tensor:
-        if isinstance(module.module, Conv1D):
+        if is_conv1d(module.module):
             return weight.t()
         return weight
 
@@ -193,7 +193,7 @@ class TetraProcessor(SharedInputCaptureProcessor):
         backend = (
             BACKEND.TETRA_CUDA
             if getattr(kernel, "QUANT_TYPE", None) == "tetra_cuda"
-            else self.linear_cls.SUPPORTS_BACKENDS[0]
+            else self.linear_cls.CONSTRAINTS.backends[0]
         )
         qmodule = self.build_quant_module(
             module,

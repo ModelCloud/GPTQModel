@@ -7,6 +7,7 @@ import json
 import pytest
 import torch
 
+from gptqmodel_torch import BatchingConfig, KVCacheConfig, RadixConfig
 from tests.test_ouro_local_port import tiny_model
 from tests.test_standalone_beam import unpack_weights
 
@@ -59,7 +60,7 @@ def test_recurrent_slots_and_tokenwise_exit_parity(ouro_checkpoint, device):
         torch.testing.assert_close(after.logits, expected[:, -3:], atol=8e-5, rtol=8e-5)
         assert tuple(pair[0].size(2) for pair in after.cache.layers.values()) == (11, 3) * 3
 
-    scheduler = model.continuous_dispatch(page_size=2, max_batch_size=2)
+    scheduler = model.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=2, attn="gather", radix=RadixConfig()), batching=BatchingConfig(max_batch_size=2))
     scheduler.submit("warm", ids[:-2], max_new_tokens=1)
     while not scheduler.step():
         pass

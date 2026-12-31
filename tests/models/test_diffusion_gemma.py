@@ -9,7 +9,7 @@ import pytest
 import torch
 from model_test import ModelTest
 
-from gptqmodel import BACKEND, GPTQModel
+from gptqmodel import BACKEND, DtypeConfig, GPTQModel, PlacementConfig
 from gptqmodel.models.definitions.diffusion_gemma import (
     _DIFFUSION_GEMMA_MASKS,
     DiffusionGemmaQModel,
@@ -187,13 +187,13 @@ def test_quantized_checkpoint_reloads_with_tied_decoder(tmp_path, monkeypatch):
     rows = [{"input_ids": list(range(1 + i, 49 + i)), "attention_mask": [1] * 48} for i in range(8)]
     quantized = GPTQModel.load(
         str(source),
-        quant=GPTQConfig(bits=4, group_size=32, device="cpu"),
-        dtype=torch.bfloat16,
+        quant=GPTQConfig(bits=4, group_size=32, placement=PlacementConfig(device="cpu")),
+        dtypes=DtypeConfig(compute=torch.bfloat16),
     )
     quantized.quantize(CalibrationConfig(dataset=rows, batch_size=1))
     quantized.save(str(saved))
 
-    loaded = GPTQModel.load(str(saved), device="cpu")
+    loaded = GPTQModel.load(str(saved), placement=PlacementConfig(device="cpu"))
     _assert_tied_decoder_is_quantized(loaded, model)
 
     output = loaded.model(
@@ -208,7 +208,7 @@ def test_quantized_checkpoint_reloads_with_tied_decoder(tmp_path, monkeypatch):
     # definition's ``after_make_quant`` hook this save raises before writing.
     loaded.save(str(resaved))
 
-    reloaded = GPTQModel.load(str(resaved), device="cpu")
+    reloaded = GPTQModel.load(str(resaved), placement=PlacementConfig(device="cpu"))
     _assert_tied_decoder_is_quantized(reloaded, model)
     reloaded_output = reloaded.model(
         input_ids=torch.tensor([[1, 2, 3, 4]]),

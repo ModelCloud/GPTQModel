@@ -16,6 +16,7 @@
 #include <ATen/cuda/CUDAContext.h>
 #include <c10/cuda/CUDAException.h>
 #include <c10/cuda/CUDAGuard.h>
+#include <optional>
 #include "gemv_cuda.h"
 #define VECTORIZE_FACTOR 8
 #define Q_VECTORIZE_FACTOR 8
@@ -55,6 +56,21 @@ __device__ __forceinline__ void store_gemv_output(float* ptr, float value) {
   *ptr = value;
 }
 
+// Optional bias fused into the FP32 reduction before the single output
+// rounding. A non-null pointer is either FP16 or FP32 as selected by
+// bias_is_float.
+// Contract: docs/awq-native-gemv-bias-epilogue.md
+__device__ __forceinline__ float load_gemv_bias(
+    const void* bias, int col, bool bias_is_float) {
+  if (bias == nullptr) {
+    return 0.0f;
+  }
+  if (bias_is_float) {
+    return reinterpret_cast<const float*>(bias)[col];
+  }
+  return __half2float(reinterpret_cast<const half*>(bias)[col]);
+}
+
 
 /*
 Computes GEMV (group_size = 64).
@@ -72,7 +88,8 @@ Notes:
 */
 template <typename output_t>
 __global__ void cutlass_gemv_kernel_g64(
-  const float4* _inputs, const uint32_t* weight, const uint32_t* zeros, const half* scaling_factors, output_t* _outputs, 
+  const float4* _inputs, const uint32_t* weight, const uint32_t* zeros, const half* scaling_factors, output_t* _outputs,
+  const void* __restrict__ bias, bool bias_is_float,
   const int IC, const int OC){
     const int group_size = 64;
     float psum = 0;
@@ -124,7 +141,7 @@ __global__ void cutlass_gemv_kernel_g64(
     }
     psum = warp_reduce_sum(psum);
     if (threadIdx.x == 0) {
-     store_gemv_output(outputs + oc_idx, psum);
+     store_gemv_output(outputs + oc_idx, psum + load_gemv_bias(bias, oc_idx, bias_is_float));
     }
 }
 
@@ -145,7 +162,8 @@ Notes:
 */
 template <typename output_t>
 __global__ void cutlass_gemv_kernel_g128(
-  const float4* _inputs, const uint32_t* weight, const uint32_t* zeros, const half* scaling_factors, output_t* _outputs, 
+  const float4* _inputs, const uint32_t* weight, const uint32_t* zeros, const half* scaling_factors, output_t* _outputs,
+  const void* __restrict__ bias, bool bias_is_float,
   const int IC, const int OC){
     const int group_size = 128;
     float psum = 0;
@@ -196,7 +214,7 @@ __global__ void cutlass_gemv_kernel_g128(
     }
     psum = warp_reduce_sum(psum);
     if (threadIdx.x == 0) {
-     store_gemv_output(outputs + oc_idx, psum);
+     store_gemv_output(outputs + oc_idx, psum + load_gemv_bias(bias, oc_idx, bias_is_float));
     }
 }
 
@@ -227,13 +245,15 @@ static void launch_gemv_forward(
     const half* scaling_factors,
     output_t* out_feats,
     int num_in_channels,
-    int num_out_channels)
+    int num_out_channels,
+    const void* bias,
+    bool bias_is_float)
 {
     if (group_size == 64)
     {
       cutlass_gemv_kernel_g64<output_t><<<num_blocks, num_threads, 0, stream>>>(
         // pointers
-        in_feats, kernel, zeros, scaling_factors, out_feats,
+        in_feats, kernel, zeros, scaling_factors, out_feats, bias, bias_is_float,
         // constants
         num_in_channels, num_out_channels
       );
@@ -242,7 +262,7 @@ static void launch_gemv_forward(
     {
       cutlass_gemv_kernel_g128<output_t><<<num_blocks, num_threads, 0, stream>>>(
         // pointers
-        in_feats, kernel, zeros, scaling_factors, out_feats,
+        in_feats, kernel, zeros, scaling_factors, out_feats, bias, bias_is_float,
         // constants
         num_in_channels, num_out_channels
       );
@@ -255,7 +275,8 @@ torch::Tensor gemv_forward_cuda(
     torch::Tensor _scaling_factors,
     torch::Tensor _zeros,
     int group_size,
-    bool fp32_output)
+    bool fp32_output,
+    const std::optional<torch::Tensor>& _bias)
 {
     // Validate the ABI before converting tensors to raw pointers. This turns
     // malformed layouts or cross-device buffers into actionable Python errors.
@@ -304,6 +325,27 @@ torch::Tensor gemv_forward_cuda(
     TORCH_CHECK(_scaling_factors.size(0) == num_out_channels &&
                     _scaling_factors.size(1) == packed_groups * PACK_FACTOR,
                 "AWQ GEMV scale shape does not match input channels.");
+    const void* bias = nullptr;
+    bool bias_is_float = false;
+    if (_bias.has_value())
+    {
+        const torch::Tensor& bias_tensor = *_bias;
+        TORCH_CHECK(bias_tensor.is_cuda() &&
+                        bias_tensor.device() == _in_feats.device(),
+                    "AWQ GEMV bias must be on the same CUDA device.");
+        TORCH_CHECK(bias_tensor.dim() == 1 &&
+                        bias_tensor.size(0) == num_out_channels,
+                    "AWQ GEMV bias must be a 1D tensor of length n.");
+        TORCH_CHECK(bias_tensor.is_contiguous(),
+                    "AWQ GEMV bias must be contiguous.");
+        TORCH_CHECK(bias_tensor.scalar_type() == at::kHalf ||
+                        bias_tensor.scalar_type() == at::kFloat,
+                    "AWQ GEMV bias must be float16 or float32.");
+        bias_is_float = bias_tensor.scalar_type() == at::kFloat;
+        bias = bias_is_float
+                   ? static_cast<const void*>(bias_tensor.data_ptr<float>())
+                   : static_cast<const void*>(bias_tensor.data_ptr<at::Half>());
+    }
 
     // Kernels must follow the input tensor's device, not the caller's current
     // device (which may differ in multi-GPU inference).
@@ -332,7 +374,7 @@ torch::Tensor gemv_forward_cuda(
       launch_gemv_forward<float>(
         group_size, num_blocks, num_threads, stream,
         in_feats, kernel, zeros, scaling_factors, _out_feats.data_ptr<float>(),
-        num_in_channels, num_out_channels);
+        num_in_channels, num_out_channels, bias, bias_is_float);
     }
     else
     {
@@ -340,7 +382,7 @@ torch::Tensor gemv_forward_cuda(
         group_size, num_blocks, num_threads, stream,
         in_feats, kernel, zeros, scaling_factors,
         reinterpret_cast<half*>(_out_feats.data_ptr<at::Half>()),
-        num_in_channels, num_out_channels);
+        num_in_channels, num_out_channels, bias, bias_is_float);
     }
     C10_CUDA_KERNEL_LAUNCH_CHECK();
     return _out_feats;

@@ -146,7 +146,7 @@ def run(checkpoint: Path, reference: Path, calibration: Path, output: Path, *, r
     for name in ("tokenizer.json", "tokenizer_config.json", "chat_template.jinja"):
         if (checkpoint / name).read_bytes() != (reference / name).read_bytes():
             raise ValueError(f"Teacher tokenizer differs: {name}")
-    from gptqmodel import BACKEND, GPTQModel
+    from gptqmodel import BACKEND, DtypeConfig, GPTQModel, PlacementConfig
     from gptqmodel.utils.loading import load_tokenizer
 
     tokenizer = load_tokenizer(checkpoint, local_files_only=True)
@@ -154,9 +154,9 @@ def run(checkpoint: Path, reference: Path, calibration: Path, output: Path, *, r
     # The selection partition is used here only for a save/reload probe.
     probe = _calibration_ids(tokenizer, calibration, 1, 128, partition="selection")[0][None].cuda()
     student_wrapper = GPTQModel.load(str(checkpoint), backend=BACKEND.GPTQ_W4A_NVFP4,
-                                     device="cuda:0", dtype=torch.bfloat16)
-    teacher_wrapper = GPTQModel.load(str(reference), backend=BACKEND.GPTQ_TRITON,
-                                     device="cuda:0", dtype=torch.bfloat16)
+                                     placement=PlacementConfig(device="cuda:0"), dtypes=DtypeConfig(compute=torch.bfloat16))
+    teacher_wrapper = GPTQModel.load(str(reference), backend=BACKEND.GPTQ_TORCH,
+                                     placement=PlacementConfig(device="cuda:0"), dtypes=DtypeConfig(compute=torch.bfloat16))
     core, teacher = student_wrapper.model.eval(), teacher_wrapper.model.eval()
     suffixes = ("qweight", "qzeros", "scales", "g_idx")
     native = _tensor_digest(core.state_dict(), suffixes)
@@ -172,7 +172,7 @@ def run(checkpoint: Path, reference: Path, calibration: Path, output: Path, *, r
     gc.collect()
     torch.cuda.empty_cache()
     restored = GPTQModel.load(str(output), backend=BACKEND.GPTQ_W4A_NVFP4,
-                             device="cuda:0", dtype=torch.bfloat16).model.eval()
+                             placement=PlacementConfig(device="cuda:0"), dtypes=DtypeConfig(compute=torch.bfloat16)).model.eval()
     with torch.inference_mode():
         after = restored(input_ids=probe, use_cache=False).logits.cpu()
     torch.testing.assert_close(before, after, rtol=0, atol=0)

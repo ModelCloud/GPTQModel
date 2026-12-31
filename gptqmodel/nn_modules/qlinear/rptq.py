@@ -17,6 +17,8 @@ from typing import Optional
 import torch
 import torch.nn as nn
 
+from gptqmodel.kernel_capabilities import KERNEL_FEATURE, KERNEL_TRAIT, KernelConstraints
+
 from ...models._const import DEVICE, PLATFORM
 from ...quantization import FORMAT, METHOD
 from ...quantization.rptq_codec import (
@@ -33,6 +35,7 @@ from . import WeightOnlyQuantLinear
 from ._checkpoint_layout import rptq_tensor_rules
 from ._compile_support import COMPILE_LEVEL
 from ._numerics import fp32_epilogue_context
+from ._runtime_cache import tensor_cache_key
 
 
 _DECODE_CHUNK_VALUES = 1 << 20
@@ -61,27 +64,31 @@ class RPTQLinear(WeightOnlyQuantLinear):
         "rptq_act_zeros",
     )
 
-    SUPPORTS_BACKENDS = [BACKEND.RPTQ_TORCH]
-    SUPPORTS_METHODS = [METHOD.RPTQ]
-    SUPPORTS_FORMATS = {FORMAT.RPTQ: 100}
-    SUPPORTS_BITS = list(SUPPORTED_BITS)
-    SUPPORTS_DESC_ACT = [False]
-    SUPPORTS_SYM = [False]
-    SUPPORTS_SHARDS = True
-    SUPPORTS_TRAINING = False
-    SUPPORTS_COMPILE_LEVEL = COMPILE_LEVEL.EAGER
-    SUPPORTS_GRAPH_CAPTURE = False
-    SUPPORTS_COMPILE_EAGER_REASON = "RPTQ decodes cluster grids per tile inside forward."
-    SUPPORTS_AUTO_PADDING = False
-    SUPPORTS_IN_FEATURES_DIVISIBLE_BY = [1]
-    SUPPORTS_OUT_FEATURES_DIVISIBLE_BY = [1]
-    SUPPORTS_DEVICES = [DEVICE.CPU, DEVICE.CUDA, DEVICE.ROCM]
-    SUPPORTS_PLATFORM = [PLATFORM.ALL]
-    SUPPORTS_PACK_DTYPES = [torch.int32]
-    SUPPORTS_ADAPTERS = []
-    SUPPORTS_DTYPES = [torch.float16, torch.bfloat16, torch.float32]
 
-    REQUIRES_FORMAT_V2 = False
+    TRAITS = frozenset({KERNEL_TRAIT.WEIGHT_ONLY})
+    SUPPORTS = frozenset({
+        KERNEL_FEATURE.SHARDS,
+        KERNEL_FEATURE.SHARDED_LOAD,
+        KERNEL_FEATURE.BACKEND_SELECTION,
+        KERNEL_FEATURE.RAW_PACKING,
+    })
+    CONSTRAINTS = KernelConstraints(
+        backends=(BACKEND.RPTQ_TORCH,),
+        methods=(METHOD.RPTQ,),
+        formats={FORMAT.RPTQ: 100},
+        bits=tuple(SUPPORTED_BITS),
+        desc_act=(False,),
+        sym=(False,),
+        compile_level=COMPILE_LEVEL.EAGER,
+        compile_eager_reason="RPTQ decodes cluster grids per tile inside forward.",
+        in_features_divisible_by=(1,),
+        out_features_divisible_by=(1,),
+        devices=(DEVICE.CPU, DEVICE.CUDA, DEVICE.ROCM),
+        platforms=(PLATFORM.ALL,),
+        pack_dtypes=(torch.int32,),
+        adapters=(),
+        dtypes=(torch.float16, torch.bfloat16, torch.float32),
+    )
     QUANT_TYPE = "rptq"
 
     MODEL_FRAME_WEIGHT_SUPPORTED = True
@@ -181,9 +188,9 @@ class RPTQLinear(WeightOnlyQuantLinear):
             return False, NotImplementedError(
                 f"{cls} only supports group_size `-1`: actual group_size = `{group_size}`"
             )
-        if bits not in cls.SUPPORTS_BITS:
+        if bits not in cls.CONSTRAINTS.bits:
             return False, NotImplementedError(
-                f"{cls} only supports bits `{cls.SUPPORTS_BITS}`: actual bits = `{bits}`"
+                f"{cls} only supports bits `{cls.CONSTRAINTS.bits}`: actual bits = `{bits}`"
             )
         if activation_bits is not None and activation_bits not in SUPPORTED_ACTIVATION_BITS:
             return False, NotImplementedError(
@@ -314,7 +321,14 @@ class RPTQLinear(WeightOnlyQuantLinear):
                 self.bias = None
 
     def clear_weight_cache(self) -> None:
-        """RPTQ keeps no decoded weight cache; nothing to clear."""
+        """RPTQ keeps no decoded weight cache; drop cluster metadata."""
+
+        self._cluster_cache = None
+
+    def __getstate__(self):
+        state = super().__getstate__()
+        state.pop("_cluster_cache", None)
+        return state
 
     def pack(self, linear: nn.Module = None, *, rptq_result=None, **kwargs):
         """Copy an ``RPTQQuantResult`` payload into the persistent buffers."""
@@ -391,10 +405,12 @@ class RPTQLinear(WeightOnlyQuantLinear):
 
     def _load_from_state_dict(self, *args, **kwargs):
         self._packed_validated = False
+        self.clear_weight_cache()
         super()._load_from_state_dict(*args, **kwargs)
 
     def _validate_loaded_state(self) -> None:
         self._packed_validated = False
+        self.clear_weight_cache()
         if self.checkpoint_payload_is_meta():
             return
         validate_rptq_tensors(
@@ -424,9 +440,28 @@ class RPTQLinear(WeightOnlyQuantLinear):
     def validate_decode_range(self) -> None:
         self._validate_loaded_state()
 
-    def _cluster_columns(self, device: torch.device) -> torch.Tensor:
-        sizes = (self.rptq_bounds[1:] - self.rptq_bounds[:-1]).to(device=device, dtype=torch.int64)
-        return torch.repeat_interleave(torch.arange(self.clusters, dtype=torch.int64, device=device), sizes)
+    def _cluster_metadata(self) -> tuple[list[int], torch.Tensor]:
+        bounds = self.rptq_bounds
+        key = tensor_cache_key(bounds)
+        device = bounds.device
+        stream = torch.cuda.current_stream(device) if device.type == "cuda" else None
+        cached = getattr(self, "_cluster_cache", None)
+        if cached is not None and cached[0] == key:
+            if cached[1] == stream:
+                return cached[2], cached[3]
+            bounds_list = cached[2]
+        else:
+            bounds_list = bounds.tolist()
+        sizes = (bounds[1:] - bounds[:-1]).to(dtype=torch.int64)
+        columns = torch.repeat_interleave(
+            torch.arange(self.clusters, dtype=torch.int64, device=device),
+            sizes,
+            output_size=self.in_features,
+        )
+        # Host bounds can be shared, but device indices belong to the stream
+        # that enqueued their construction.
+        self._cluster_cache = (key, stream, bounds_list, columns)
+        return bounds_list, columns
 
     def _decoded_rows(
         self,
@@ -447,6 +482,7 @@ class RPTQLinear(WeightOnlyQuantLinear):
                 chunk_rows,
                 self.in_features,
                 self.bits,
+                check_padding=False,
             )
             scales = self.rptq_scales[start + offset : start + chunk_stop].to(device=signed.device, dtype=dtype)
             zeros = self.rptq_zeros[start + offset : start + chunk_stop].to(device=signed.device, dtype=dtype)
@@ -464,7 +500,7 @@ class RPTQLinear(WeightOnlyQuantLinear):
         dtype = torch.float32 if dtype is None else dtype
         self._validate_loaded_state()
         device = self.rptq_codes.device
-        cluster_columns = self._cluster_columns(device)
+        _, cluster_columns = self._cluster_metadata()
         perm = self.rptq_perm.to(device=device, dtype=torch.int64)
         original = torch.empty((self.out_features, self.in_features), dtype=dtype, device=device)
         rows_per_chunk = max(1, _DECODE_CHUNK_VALUES // max(1, self.in_features))
@@ -474,20 +510,29 @@ class RPTQLinear(WeightOnlyQuantLinear):
             original[start:stop, perm] = decoded.to(dtype)
         return original
 
-    def _apply_activation_quant(self, values: torch.Tensor) -> torch.Tensor:
+    def _apply_activation_quant(
+        self,
+        values: torch.Tensor,
+        *,
+        bounds_list: Optional[list[int]] = None,
+    ) -> torch.Tensor:
         if self.activation_bits == 16:
             return values
+        if bounds_list is None:
+            bounds_list = self._cluster_metadata()[0]
         if self.activation_dynamic:
             return _quantize_dequantize_activations_dynamic_fp32_inplace(
-                values, self.rptq_bounds, self.activation_bits
+                values,
+                self.rptq_bounds,
+                self.activation_bits,
+                bounds_list=bounds_list,
             )
         device = values.device
         scales = self.rptq_act_scales.to(device=device, dtype=torch.float32)
         zeros = self.rptq_act_zeros.to(device=device, dtype=torch.float32)
-        bounds = [int(value) for value in self.rptq_bounds.tolist()]
         for index in range(self.clusters):
-            start = bounds[index]
-            stop = bounds[index + 1]
+            start = bounds_list[index]
+            stop = bounds_list[index + 1]
             segment = values[:, start:stop]
             codes = torch.round(segment / scales[index]) + zeros[index]
             codes = codes.clamp(
@@ -497,6 +542,7 @@ class RPTQLinear(WeightOnlyQuantLinear):
             values[:, start:stop] = scales[index] * (codes - zeros[index])
         return values
 
+    @torch.no_grad()
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         empty = self.empty_linear_output(x)
         if empty is not None:
@@ -514,11 +560,20 @@ class RPTQLinear(WeightOnlyQuantLinear):
         flat = flat.index_select(1, perm)
         if flat.dtype != torch.float32:
             flat = flat.to(torch.float32)
-        flat = self._apply_activation_quant(flat)
+        bounds_list, cluster_columns = self._cluster_metadata()
+        flat = self._apply_activation_quant(flat, bounds_list=bounds_list)
 
-        cluster_columns = self._cluster_columns(self.rptq_codes.device)
         rows_per_tile = max(1, self.DECODE_TILE_VALUES // max(1, self.in_features))
-        chunks = []
+        if self.out_features <= rows_per_tile:
+            with fp32_epilogue_context(x.device.type):
+                weight = self._decoded_rows(0, self.out_features, cluster_columns)
+                out = torch.nn.functional.linear(flat, weight)
+                if self.bias is not None:
+                    out = out + self.bias
+                del weight
+            del flat
+            return out.reshape(*x.shape[:-1], self.out_features).to(dtype)
+        out = torch.empty((rows, self.out_features), dtype=dtype, device=x.device)
         with fp32_epilogue_context(x.device.type):
             for start in range(0, self.out_features, rows_per_tile):
                 stop = min(start + rows_per_tile, self.out_features)
@@ -526,15 +581,10 @@ class RPTQLinear(WeightOnlyQuantLinear):
                 y = torch.nn.functional.linear(flat, weight)
                 if self.bias is not None:
                     y = y + self.bias[start:stop]
-                chunks.append(y)
-                del weight
+                out[:, start:stop].copy_(y)
+                del weight, y
         del flat
-        if len(chunks) == 1:
-            out = chunks[0]
-        else:
-            out = torch.cat(chunks, dim=-1)
-        del chunks
-        return out.reshape(*x.shape[:-1], self.out_features).to(dtype)
+        return out.reshape(*x.shape[:-1], self.out_features)
 
     def extra_repr(self) -> str:
         return (

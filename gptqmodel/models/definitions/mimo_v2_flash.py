@@ -4,6 +4,8 @@
 
 """Native Transformers ``MiMoV2FlashForCausalLM`` (MiMo-V2-Flash)."""
 
+from gptqmodel import capabilities as caps
+
 from ..base import BaseQModel
 from ..local import LocalModelLoader
 from ..moe_lifecycle import GateUpDownMoELifecycleHooks
@@ -16,6 +18,9 @@ class MimoV2FlashQModel(BaseQModel):
     MiMo-V2-Flash configs report `model_type == "mimo_v2_flash"`, which had no
     definition and fell back to `BaseQModel` ("no explicit module_tree").
     """
+    TRAITS = frozenset({caps.TRAIT.MOE, caps.TRAIT.CAUSAL})
+    SUPPORTS = caps.FLEX | caps.FLASH
+
 
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.native.auto.NativeConfig",

@@ -127,7 +127,7 @@ def test_awq_scale_folds_preserve_every_decoder_layer_output(kv_heads):
 @pytest.mark.parametrize("tied,rope", [(False, "default"), (True, "llama3")])
 @torch.no_grad()
 def test_awq_scale_search_quantizes_packs_every_linear_and_round_trips(tmp_path, tied, rope):
-    from gptqmodel import BACKEND, GPTQModel
+    from gptqmodel import BACKEND, DtypeConfig, GPTQModel, PlacementConfig
     from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
     from gptqmodel.quantization.config import AWQConfig
     model = tiny_model(tie_word_embeddings=tied, rope_scaling=ROPE[rope])
@@ -138,8 +138,8 @@ def test_awq_scale_search_quantizes_packs_every_linear_and_round_trips(tmp_path,
             norms[name] = value.half().clone()
     model.save(tmp_path)
     write_tokenizer(tmp_path)
-    qcfg = AWQConfig(device="cpu", group_size=16, fallback=None)
-    wrapper = GPTQModel.load(str(tmp_path), quant=qcfg, backend=BACKEND.TORCH, dtype=torch.float16)
+    qcfg = AWQConfig(placement=PlacementConfig(device="cpu"), group_size=16, fallback=None)
+    wrapper = GPTQModel.load(str(tmp_path), quant=qcfg, backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16))
     calibration = [{"input_ids": torch.tensor([[4, 5, 6, 7, 8, 9, 10, 11]]),
                     "attention_mask": torch.ones(1, 8, dtype=torch.long)} for _ in range(2)]
     wrapper.quantize(
@@ -155,7 +155,7 @@ def test_awq_scale_search_quantizes_packs_every_linear_and_round_trips(tmp_path,
     saved = tmp_path / "quantized"
     wrapper.save(str(saved))
     assert list(saved.glob("*.safetensors")) and not list(saved.glob("*.bin"))
-    restored = GPTQModel.load(str(saved), backend=BACKEND.TORCH, device="cpu", dtype=torch.float16)
+    restored = GPTQModel.load(str(saved), backend=BACKEND.TORCH, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float16))
     assert sum(isinstance(module, AwqTorchLinear) for module in restored.model.modules()) == 14
     # Scale search folds input scales into the input/post-attention norms, so they must differ from the source.
     assert any(not torch.equal(restored.model.state_dict()[name], value) for name, value in norms.items())

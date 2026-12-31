@@ -12,6 +12,8 @@ from pathlib import Path
 import pytest
 import torch
 
+from gptqmodel_torch import BatchingConfig, KVCacheConfig, RadixConfig
+
 
 _FIXTURES = Path(__file__).parent / "fixtures" / "cleanroom" / "locateanything"
 _VARIANTS = ("qwen2_gqa", "qwen2_mqa_tied", "qwen3_bias", "qwen2_sliding")
@@ -109,7 +111,7 @@ def _packed_worker(source, destination, format, device):
 
     inverted = {**media, "pixel_values": -media["pixel_values"]}
     identities = {"image": media, "projected": {"visual_features": projected}, "other": inverted}
-    engine = model.continuous_dispatch(page_size=2, max_batch_size=3)
+    engine = model.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=2, attn="gather", radix=RadixConfig()), batching=BatchingConfig(max_batch_size=3))
     wanted = {}
     for request_id, payload in identities.items():
         direct = model.generate_tokens(prompt, generation_mode="slow", max_new_tokens=4, **payload)

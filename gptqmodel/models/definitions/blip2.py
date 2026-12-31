@@ -6,6 +6,8 @@ from collections.abc import Mapping
 
 import torch
 
+from gptqmodel import capabilities as caps
+
 from ..local import LocalModelLoader
 from ..ports.blip2.checkpoint import LAZY_CHECKPOINT_ALIASES, checkpoint_key, checkpoint_key_for_lazy_load
 from .blip import BlipQModel
@@ -14,6 +16,9 @@ from .t5 import T5QModel
 
 
 class Blip2QModel(BlipQModel):
+    TRAITS = frozenset({caps.TRAIT.VISION})
+    SUPPORTS = caps.SDPA
+
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.blip2.configuration.Blip2Config",
         model_class="gptqmodel.models.ports.blip2.modeling.Blip2ForConditionalGeneration",

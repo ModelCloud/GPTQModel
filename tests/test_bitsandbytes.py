@@ -21,7 +21,7 @@ from tokenizers.trainers import WordLevelTrainer
 from transformers import LlamaConfig, LlamaForCausalLM, PreTrainedTokenizerFast
 
 import gptqmodel.utils.model as model_utils
-from gptqmodel import GPTQModel, HubConfig
+from gptqmodel import DtypeConfig, GPTQModel, HubConfig, PlacementConfig
 from gptqmodel.models._const import DEVICE
 from gptqmodel.nn_modules.qlinear.bitsandbytes import (
     _BITSANDBYTES_4BIT_STATE_BUFFER_NAMES,
@@ -1542,8 +1542,8 @@ def test_gptqmodel_load_reloads_bitsandbytes_4bit_checkpoint(tmp_path):
     loaded = GPTQModel.load(
         str(model_dir),
         backend=BACKEND.BITSANDBYTES,
-        device="cpu",
-        dtype=torch.float16,
+        placement=PlacementConfig(device="cpu"),
+        dtypes=DtypeConfig(compute=torch.float16),
         hub=HubConfig(offline=True),
     )
 

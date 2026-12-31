@@ -21,7 +21,7 @@ import torch.nn.functional as F
 from torch.nn.modules.conv import _ConvNd
 
 from gptqmodel_torch.layout import is_transformers_conv1d
-from gptqmodel_torch.linalg._gpu_dispatch import linalg_dispatch
+from gptqmodel_torch.linalg._gpu_dispatch import linalg_dispatch, native_supported
 from gptqmodel_torch.linalg._gpu_vector_norm import range_safe_vector_norm_rows
 
 from .._alloc_conf import large_hessian_alloc_hint
@@ -63,6 +63,7 @@ from .gar import (
 from .gsq_scalar import gsq_enabled_for, refine_gptq_scalar
 from .magr import magr_preprocess, resolve_magr_alpha
 from .npu_linalg import npu_inverse_cholesky_factor
+from .osaq import osaq_preprocess
 from .quantizer import (
     HF_OPTIMUM,
     SCALE_STORAGE_FLOOR,
@@ -821,8 +822,9 @@ def _move_static_groups(groups, device: torch.device):
 
 #: Largest scratch a column permutation may allocate.  The gather is chunked by
 #: rows, so a wide projection permutes through a bounded buffer instead of a
-#: second full-size copy of its FP32 weight.
-_PERMUTE_CHUNK_VALUES = 8 * 1024 * 1024
+#: second full-size copy of its FP32 weight.  The budget also bounds the
+#: symmetric Hessian gather, where the full matrix and weight are live.
+_PERMUTE_CHUNK_VALUES = 2 * 1024 * 1024
 # Cap the elementwise difference and absolute-value temporaries used by the
 # diagnostic reconstruction error. The values are the same; only the
 # reduction is chunked so a full rows x columns scratch is never allocated.
@@ -1005,7 +1007,29 @@ def recover_damped_hessian_factor(
         if H.device.type in ("cpu", "cuda"):
             # cholesky_inverse permits the factor as its output.
             # Reuse that buffer while keeping H intact for damp retries.
+            native_inverse = native_supported(
+                "cholesky_inverse", cholesky_result, out=cholesky_result
+            )
             linalg_dispatch("cholesky_inverse", cholesky_result, out=cholesky_result)
+            # The native Cholesky kernel returns a fresh tensor. Keep that
+            # path where it runs; the Torch fallback accepts ``out`` and can
+            # finish in place without a second matrix allocation.
+            if native_supported("cholesky", cholesky_result, upper=True):
+                return cholesky_upper(cholesky_result)
+            f_contiguous = (
+                cholesky_result.dim() == 2
+                and cholesky_result.stride() == (1, cholesky_result.shape[0])
+            )
+            if cholesky_result.is_contiguous() and native_inverse:
+                # The native inverse wrote a symmetric matrix in row-major
+                # order. Torch's upper Cholesky on a row-major ``out`` allocates
+                # a full matrix-sized temporary, while its column-major path
+                # runs in place. The transpose view is the same symmetric
+                # matrix and keeps the exact factor bits.
+                upper_view = cholesky_result.mT
+                return cholesky_upper(upper_view, out=upper_view)
+            if cholesky_result.is_contiguous() or f_contiguous:
+                return cholesky_upper(cholesky_result, out=cholesky_result)
             return cholesky_upper(cholesky_result)
         return cholesky_upper(linalg_dispatch("cholesky_inverse", cholesky_result))
 
@@ -1457,6 +1481,7 @@ class GPTQ:
         drq_cfg = getattr(self.qcfg, "drq", None)
         self._drq_capture: Optional[DRQCapture] = None
         self.drq_diagnostics: Optional[Dict[str, Any]] = None
+        self.osaq_diagnostics: Optional[Dict[str, Any]] = None
         if (
             drq_cfg is not None
             and not isinstance(self.module, nn.Embedding)
@@ -1657,6 +1682,83 @@ class GPTQ:
             work_dtype=torch.float64 if cfg.dtype == "float64" else torch.float32,
             device=cfg.device,
         )
+
+    def _osaq_preprocess_weight(self, weight: torch.Tensor) -> Optional[torch.Tensor]:
+        """Preprocess the working weight with OSAQ, or return None without energy."""
+
+        cfg = getattr(self.qcfg, "osaq", None)
+        if cfg is None:
+            return None
+        self._validate_osaq_order()
+        if self.H is None or not bool(torch.count_nonzero(self.H)):
+            log.warn(
+                "OSAQ: Module `%s` -> Hessian has no calibration energy; skipping OSAQ preprocessing.",
+                self.name,
+            )
+            self._record_osaq_skipped()
+            return None
+        columns = self._original_columns
+        working = weight[:, :columns]
+        result = osaq_preprocess(
+            working,
+            self.H[:columns, :columns],
+            gamma=cfg.gamma,
+            temperature=cfg.temperature,
+            mu1=cfg.mu1,
+            mu2=cfg.mu2,
+            work_dtype=torch.float64 if cfg.dtype == "float64" else torch.float32,
+            device=cfg.device,
+            hessian_scale=0.5,
+            return_aux=False,
+            _output_buffer=working,
+        )
+        self.osaq_diagnostics = {
+            "k": int(result.k),
+            "total_energy": float(result.total_energy),
+            "selected_energy": float(result.selected_energy),
+            "energy_fraction": float(result.energy_fraction),
+            "max_residual": float(result.max_residual),
+            "skipped": bool(result.skipped),
+        }
+        if result.skipped:
+            log.warn(
+                "OSAQ: Module `%s` -> spectrum has no usable energy; skipping OSAQ preprocessing.",
+                self.name,
+            )
+            del result
+            return None
+        if self._tp_pad_cols:
+            # Padding is needed by the downstream block pass and stayed
+            # untouched while OSAQ wrote the original columns in place.
+            return weight
+        return result.weight
+
+    def _validate_osaq_order(self) -> None:
+        """OSAQ requires the natural column order and non-static groups."""
+
+        if getattr(self.qcfg, "osaq", None) is None:
+            return
+        if (
+            getattr(self.qcfg, "desc_act", False)
+            or getattr(self.qcfg, "act_group_aware", False)
+            or getattr(self.qcfg, "static_groups", False)
+        ):
+            raise ValueError(
+                "GPTQ: `osaq` requires natural column order (`desc_act=False`, "
+                "`act_group_aware=False`) and `static_groups=False`."
+            )
+
+    def _record_osaq_skipped(self) -> None:
+        """Record OSAQ diagnostics when preprocessing has no usable Hessian."""
+
+        self.osaq_diagnostics = {
+            "k": 0,
+            "total_energy": 0.0,
+            "selected_energy": 0.0,
+            "energy_fraction": 0.0,
+            "max_residual": 0.0,
+            "skipped": True,
+        }
 
     def prepare_block_grid(
         self,
@@ -2954,6 +3056,29 @@ class GPTQ:
                 and self.H.shape == (self.columns, self.columns)
                 and self.H.device == device
             )
+            reuse_partial = None
+            if (
+                self.H is None
+                and total_samples > 0
+                and self._device_hessian_partials
+                and all(
+                    torch.device(partial_device) == device
+                    and partial.dtype == torch.float32
+                    for partial_device, partial in self._device_hessian_partials.items()
+                )
+            ):
+                first_partial_device = _ordered_partial_devices(
+                    self._device_hessian_partials
+                )[0]
+                reuse_partial = self._device_hessian_partials[first_partial_device]
+                partial_event = self._device_hessian_partial_ready.get(
+                    torch.device(first_partial_device)
+                )
+                if partial_event is not None:
+                    if device.type == "cuda":
+                        torch.cuda.current_stream(device).wait_event(partial_event)
+                    else:
+                        partial_event.synchronize()
 
             cpu_after_oom = reuse_buffer and self.hessian_on_cpu_after_oom
             result_accum: torch.Tensor
@@ -2963,6 +3088,12 @@ class GPTQ:
                     result_accum.mul_(float(previous_samples) / float(total_samples))
                 else:
                     result_accum.zero_()
+            elif reuse_partial is not None:
+                # All live partials already live on the target device, so the
+                # first one can become the normalized Hessian instead of a
+                # separate zero matrix that doubles the transient.
+                result_accum = reuse_partial
+                result_accum.mul_(2.0 / float(total_samples))
             else:
                 try:
                     result_accum = torch.zeros(
@@ -3019,7 +3150,11 @@ class GPTQ:
 
             # GPU workers can finish in a different order after restart. A
             # stable reduction order avoids changing floating-point rounding.
-            reduction_sources = list(self._device_hessian_partials.values())
+            reduction_sources = [
+                partial
+                for partial in self._device_hessian_partials.values()
+                if partial is not reuse_partial
+            ]
             # Reuse one staging buffer instead of allocating a temporary per
             # partial. With P2P enabled the copy is direct GPU-to-GPU; without
             # it the regular ``to(device)`` fallback below still applies.
@@ -3043,6 +3178,8 @@ class GPTQ:
                     reduction_staging = None
             for partial_device in _ordered_partial_devices(self._device_hessian_partials):
                 partial = self._device_hessian_partials[partial_device]
+                if partial is reuse_partial:
+                    continue
                 partial_device = torch.device(partial_device)
                 partial_event = self._device_hessian_partial_ready.get(partial_device)
                 if partial_event is not None:
@@ -3937,6 +4074,14 @@ class GPTQ:
         ):
             return self._quantize_guarded(blocksize=blocksize)
 
+    def _fallback_requested(self):
+        from ..utils.fallback import should_use_fallback
+
+        return self.nsamples == 0 or (
+            not self.feed_augmented
+            and should_use_fallback(self.fallback, float(self.nsamples), self.expected_nsamples)
+        )
+
     def _quantize_guarded(
             self,
             blocksize=128,
@@ -4258,6 +4403,11 @@ class GPTQ:
             self,
             blocksize=128,
     ):
+        osaq_cfg = getattr(self.qcfg, "osaq", None)
+        if osaq_cfg is not None:
+            self._validate_osaq_order()
+            if isinstance(self.module, nn.Embedding):
+                raise ValueError("GPTQ: `osaq` does not support embedding quantization.")
         if isinstance(self.module, nn.Embedding):
             return self._quantize_embedding(blocksize=blocksize)
 
@@ -4272,7 +4422,7 @@ class GPTQ:
         target_device = getattr(self.module, "target_device", None)
         result_device = torch.device(self.module.weight.data.device)
         cpu_fallback_used = False
-        from ..utils.fallback import resolve_fallback_strategy, resolve_threshold, should_use_fallback
+        from ..utils.fallback import resolve_fallback_strategy, resolve_threshold
 
         magr_cfg = getattr(self.qcfg, "magr", None)
         astro_cfg = getattr(self.qcfg, "astro", None)
@@ -4284,14 +4434,7 @@ class GPTQ:
             # RTN is the only data-independent grid, so use it even when the
             # threshold fallback is disabled rather than ship an all-zero module.
             resolved_strategy = FallbackStrategy.RTN
-        fallback_requested = zero_samples or (
-            not self.feed_augmented
-            and should_use_fallback(
-                self.fallback,
-                float(self.nsamples),
-                self.expected_nsamples,
-            )
-        )
+        fallback_requested = self._fallback_requested()
         threshold_raw, is_percent = resolve_threshold(self.fallback, self.expected_nsamples)
         fallback_configured = threshold_raw is not None
 
@@ -4327,19 +4470,44 @@ class GPTQ:
                 else None
             )
             preprocessed_weight = None
-            if magr_cfg is not None and magr_cfg.alpha != 0.0 and not zero_samples:
-                # MagR needs the full calibrated Hessian before the fallback
-                # grid fit; the ordinary fallback path drops the partials to
-                # save memory, so finalize first when preprocessing is active.
+            need_magr = (
+                magr_cfg is not None
+                and magr_cfg.alpha != 0.0
+                and not zero_samples
+            )
+            need_astro = (
+                astro_cfg is not None
+                and astro_cfg.beta != 0.0
+                and not zero_samples
+            )
+            need_osaq = osaq_cfg is not None and not zero_samples
+            if need_magr or need_astro or need_osaq:
+                # Preprocessors read the full calibrated Hessian before the
+                # fallback grid fit; the ordinary fallback path drops the
+                # partials to save memory, so finalize first when active.
                 self.finalize_hessian(target_device=fallback_device)
                 self._release_deferred_hessian_sources()
-                preprocessed_weight = self._magr_preprocess_weight(self.clone_module(device=self.H.device))
-            elif astro_cfg is not None and astro_cfg.beta != 0.0 and not zero_samples:
-                # Astro likewise needs the full calibrated Hessian before the
-                # fallback grid fit and the ordinary fallback drops partials.
-                self.finalize_hessian(target_device=fallback_device)
-                self._release_deferred_hessian_sources()
-                preprocessed_weight = self._astro_preprocess_weight(self.clone_module(device=self.H.device))
+                source_weight = self.clone_module(device=self.H.device)
+                if need_magr:
+                    preprocessed_weight = self._magr_preprocess_weight(source_weight)
+                elif need_astro:
+                    preprocessed_weight = self._astro_preprocess_weight(source_weight)
+                if need_osaq:
+                    osaq_source = (
+                        source_weight if preprocessed_weight is None else preprocessed_weight
+                    )
+                    osaq_weight = self._osaq_preprocess_weight(osaq_source)
+                    if osaq_weight is not None:
+                        if (
+                            preprocessed_weight is not None
+                            and preprocessed_weight is not source_weight
+                        ):
+                            del preprocessed_weight
+                        preprocessed_weight = osaq_weight
+                    del osaq_weight
+                del source_weight
+            elif osaq_cfg is not None and zero_samples:
+                self._record_osaq_skipped()
             with self.lock:
                 self._device_hessian_partials.clear()
                 self._device_hessian_partial_ready.clear()
@@ -4412,6 +4580,21 @@ class GPTQ:
                     FallbackStrategy.RTN, blocksize, target_device=W.device, weight=W,
                 )
 
+        if osaq_cfg is not None:
+            osaq_weight = self._osaq_preprocess_weight(W)
+            # A zero spectrum cannot be corrected, and the RTN solver must not
+            # invert the Hessian at all.
+            use_rtn = osaq_weight is None or osaq_cfg.solver == "rtn"
+            if osaq_weight is not None:
+                # A CPU block retry must start from the preprocessed weight.
+                weight_from_module = False
+                W = osaq_weight
+            del osaq_weight
+            if use_rtn:
+                return self._fallback_quantize(
+                    FallbackStrategy.RTN, blocksize, target_device=W.device, weight=W,
+                )
+
         # H = self.H.to(device=self.H.device)
 
         # Capture the retry diagonal before any activation ordering. The mock
@@ -4468,14 +4651,13 @@ class GPTQ:
             perm = torch.argsort(torch.diag(self.H), descending=True, stable=True)
             ordered_energy = _gather_columns(energy, perm)
             try:
-                # Allocate the ordered statistics and bounded scratch before
-                # mutating W so the CPU retry starts with natural-order inputs.
+                # Keep the natural-order Hessian available until every gather
+                # succeeds so the CPU retry can rebuild the same ordering.
                 H_permuted = gather_symmetric_permutation(self.H, perm)
                 correction_permuted = (
                     None if qronos_correction is None else
                     gather_symmetric_permutation(qronos_correction, perm)
                 )
-                W_scratch, W_chunk = _permutation_scratch(W)
             except RuntimeError as exc:
                 if self.H.device.type != "cuda" or not _is_memory_allocation_failure(exc):
                     raise
@@ -4496,8 +4678,8 @@ class GPTQ:
                 if self.qcfg.static_groups:
                     scale, zero = _move_static_groups(groups, cpu_device)
             else:
-                _apply_column_permutation(W, perm, W_scratch, W_chunk)
-                del W_scratch
+                # ``self.H`` owns the permuted Hessian now, so the natural-order
+                # matrix is released before the weight scratch is allocated.
                 self.H = H_permuted
                 qronos_correction = correction_permuted
                 del correction_permuted
@@ -4505,6 +4687,26 @@ class GPTQ:
                 # keep the full fp32 Hessian resident through the block pass
                 # (#5717).
                 del H_permuted
+                try:
+                    W_scratch, W_chunk = _permutation_scratch(W)
+                except RuntimeError as exc:
+                    if W.device.type != "cuda" or not _is_memory_allocation_failure(exc):
+                        raise
+                    self.log_cpu_fallback("Hessian permutation", W.device)
+                    self._disable_shared_hessian_cache()
+                    cpu_fallback_used = True
+                    cpu_device = torch.device("cpu")
+                    perm = perm.to(device=cpu_device)
+                    W = W.to(device=cpu_device)[:, perm]
+                    self.H = self.H.to(device=cpu_device)
+                    if qronos_correction is not None:
+                        qronos_correction = qronos_correction.to(device=cpu_device)
+                    self._fit_weight_params(W, energy=ordered_energy)
+                    if self.qcfg.static_groups:
+                        scale, zero = _move_static_groups(groups, cpu_device)
+                else:
+                    _apply_column_permutation(W, perm, W_scratch, W_chunk)
+                    del W_scratch
             invperm = torch.argsort(perm, stable=True)
 
         elif self.qcfg.act_group_aware and use_hessian:
@@ -4528,7 +4730,6 @@ class GPTQ:
                     None if qronos_correction is None else
                     gather_symmetric_permutation(qronos_correction, final_perm)
                 )
-                W_scratch, W_chunk = _permutation_scratch(W)
             except RuntimeError as exc:
                 if self.H.device.type != "cuda" or not _is_memory_allocation_failure(exc):
                     raise
@@ -4549,14 +4750,34 @@ class GPTQ:
                 if self.qcfg.static_groups:
                     scale, zero = _move_static_groups(groups, cpu_device)
             else:
-                _apply_column_permutation(W, final_perm, W_scratch, W_chunk)
-                del W_scratch
+                # See the desc_act branch: release the natural-order Hessian
+                # before allocating the weight-permutation scratch.
                 self.H = H_permuted
                 qronos_correction = correction_permuted
                 del correction_permuted
                 # See the desc_act branch: drop the local so only ``self.H``
                 # references the Hessian (#5717).
                 del H_permuted
+                try:
+                    W_scratch, W_chunk = _permutation_scratch(W)
+                except RuntimeError as exc:
+                    if W.device.type != "cuda" or not _is_memory_allocation_failure(exc):
+                        raise
+                    self.log_cpu_fallback("act-group Hessian permutation", W.device)
+                    self._disable_shared_hessian_cache()
+                    cpu_fallback_used = True
+                    cpu_device = torch.device("cpu")
+                    final_perm = final_perm.to(device=cpu_device)
+                    W = W.to(device=cpu_device)[:, final_perm]
+                    self.H = self.H.to(device=cpu_device)
+                    if qronos_correction is not None:
+                        qronos_correction = qronos_correction.to(device=cpu_device)
+                    self._fit_weight_params(W, energy=ordered_energy)
+                    if self.qcfg.static_groups:
+                        scale, zero = _move_static_groups(groups, cpu_device)
+                else:
+                    _apply_column_permutation(W, final_perm, W_scratch, W_chunk)
+                    del W_scratch
 
         # Column order the block pass sees, for rebuilding ``W`` on retry.
         block_column_perm = None
@@ -4572,12 +4793,29 @@ class GPTQ:
         static_group_of_column = _static_group_of_column(static_group_perm, self.qcfg.group_size)
 
         if use_hessian:
+            osaq_damp_override = (
+                0.01
+                if osaq_cfg is not None
+                and osaq_cfg.solver == "gptq"
+                and not self.qcfg.mock_quantization
+                else None
+            )
+            inverse_kwargs = (
+                {"damp_percent_override": osaq_damp_override}
+                if osaq_damp_override is not None
+                else {}
+            )
             try:
                 ordering = "desc_act" if self.qcfg.desc_act else (
                     "act_group_aware" if self.qcfg.act_group_aware else "natural"
                 )
                 cache = self._shared_hessian_cache
-                if cache is None or self._shared_hessian_cache_disabled:
+                if osaq_damp_override is not None:
+                    # OSAQ uses its own fixed compensation damping, so a
+                    # shared factor computed with qcfg.damp_percent is invalid.
+                    self._disable_shared_hessian_cache()
+                    Hinv, damp = self.hessian_inverse(self.H, **inverse_kwargs)
+                elif cache is None or self._shared_hessian_cache_disabled:
                     Hinv, damp = self.hessian_inverse(self.H)
                 else:
                     def _compute_shared_inverse():
@@ -4609,7 +4847,7 @@ class GPTQ:
                 if self.qcfg.static_groups:
                     scale, zero = _move_static_groups(groups, cpu_device)
                 self._disable_shared_hessian_cache()
-                Hinv, damp = self.hessian_inverse(self.H)
+                Hinv, damp = self.hessian_inverse(self.H, **inverse_kwargs)
         else:
             Hinv, damp = None, 0.0
 

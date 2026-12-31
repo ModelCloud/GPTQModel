@@ -9,6 +9,8 @@ from collections import defaultdict
 import pytest
 import torch
 
+from gptqmodel_torch import BatchingConfig, KVCacheConfig
+
 
 _DEVICES = [
     "cpu", pytest.param("cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")),
@@ -68,11 +70,11 @@ def _check_cache(got, oracle):
 @pytest.mark.parametrize("device", _DEVICES)
 @torch.inference_mode()
 def test_longllama_packed_prefill_and_local_flush(checkpoint, device):
-    from gptqmodel import BACKEND, GPTQModel
+    from gptqmodel import BACKEND, DtypeConfig, GPTQModel, PlacementConfig
     from gptqmodel_torch import load_checkpoint
 
     model = load_checkpoint(checkpoint, device=device, dtype=torch.float16)
-    reference = GPTQModel.load(str(checkpoint), backend=BACKEND.TORCH, device=device, dtype=torch.float16).model
+    reference = GPTQModel.load(str(checkpoint), backend=BACKEND.TORCH, placement=PlacementConfig(device=device), dtypes=DtypeConfig(compute=torch.float16)).model
     ids = torch.tensor([[0, 0, 3, 7, 11, 5, 3, 8, 15, 7, 11], [0, 0, 0, 5, 6, 8, 9, 4, 10, 17, 22]], device=device)
     mask = ids.ne(0)
     initial = model(ids, attention_mask=mask, use_cache=True)
@@ -117,7 +119,7 @@ def test_longllama_dispatch_cohorts_preserve_each_window_partition(checkpoint, d
             expected[ident].append(token.item())
             out = model(token, cache=out.cache, use_cache=True)
 
-    engine = model.continuous_dispatch(page_size=2, max_batch_size=3, max_prefix_pages=8)
+    engine = model.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=2, attn="gather"), batching=BatchingConfig(max_batch_size=3))
     actual = defaultdict(list)
 
     def step():

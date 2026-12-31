@@ -29,10 +29,17 @@ from gptqmodel.nn_modules.qlinear.w4a_boundary import NVFP4BoundaryQuantizer
 from gptqmodel.quantization.activation_calibration import measure_nvfp4_producers
 from gptqmodel.quantization.activation_floatx import (
     _nvfp4_mse_quantize_blocks,
+    fp8_token_qdq,
     nvfp4_block_qdq,
     nvfp4_global_scale,
 )
-from gptqmodel.quantization.fallback_smooth import mse_optimal_quant
+from gptqmodel.quantization.config import (
+    Fallback,
+    FallbackStrategy,
+    SmoothMAD,
+    SmoothRowCol,
+)
+from gptqmodel.quantization.fallback_smooth import mse_optimal_quant, smooth_block
 from gptqmodel.quantization.feed import iter_feed_chunks
 from gptqmodel.quantization.quantizer import quantize_prepared
 
@@ -319,6 +326,55 @@ def _benchmark_cases(device, size):
         "measure_nvfp4_producers held-out",
         (reference, decoded_target, token_scale, scales, global_scale, sample),
         lambda: measure_nvfp4_producers(core, [sample]),
+    ))
+
+    # Wide-block smoothers (group_size=-1 full weight) and a typical group.
+    smooth_block_fp16 = torch.randn(
+        (rows, columns * 2), dtype=torch.float16, device=device
+    )
+    smooth_mad = Fallback(
+        strategy=FallbackStrategy.RTN, threshold=True, smooth=SmoothMAD(k=2.75)
+    )
+    cases.append((
+        "smooth_block SmoothMAD wide",
+        (smooth_block_fp16,),
+        lambda: smooth_block(
+            smooth_block_fp16, smooth_mad, group_size=columns * 2, maxq=15
+        ),
+    ))
+    smooth_group_fp16 = torch.randn(
+        (rows * 4, 128), dtype=torch.float16, device=device
+    )
+    cases.append((
+        "smooth_block SmoothMAD group128",
+        (smooth_group_fp16,),
+        lambda: smooth_block(
+            smooth_group_fp16, smooth_mad, group_size=128, maxq=15
+        ),
+    ))
+    smooth_rowcol = Fallback(
+        strategy=FallbackStrategy.RTN,
+        threshold=True,
+        smooth=SmoothRowCol(axis="col"),
+    )
+    cases.append((
+        "smooth_block SmoothRowCol col wide",
+        (smooth_block_fp16,),
+        lambda: smooth_block(
+            smooth_block_fp16, smooth_rowcol, group_size=columns * 2
+        ),
+    ))
+
+    # FP8 per-token QDQ on a large half-precision activation.
+    fp8_rows = rows * 2
+    fp8_width = columns * 2
+    fp8_x = torch.randn(
+        (fp8_rows, fp8_width), dtype=torch.bfloat16, device=device
+    )
+    cases.append((
+        "fp8_token_qdq bf16",
+        (fp8_x,),
+        lambda: fp8_token_qdq(fp8_x),
     ))
     return cases
 

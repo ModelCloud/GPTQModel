@@ -5,7 +5,7 @@ from ..vit.checkpoint import checkpoint_key as vit_key
 
 
 def checkpoint_key(name):
-    name = name.removeprefix("cvt.encoder.")
+    name = name.removeprefix("cvt.").removeprefix("encoder.")
     name = name.replace(".embedding.convolution_embeddings.projection.", ".embedder.projection.")
     name = name.replace(".embedding.convolution_embeddings.normalization.", ".embedder.norm.")
     if name.endswith(".cls_token"):

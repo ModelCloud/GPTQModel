@@ -22,7 +22,7 @@ from safetensors.torch import save_file
 from tokenizers import Tokenizer, models, pre_tokenizers
 from transformers import LlamaConfig, LlamaForCausalLM, PreTrainedTokenizerFast
 
-from gptqmodel import CalibrationConfig
+from gptqmodel import CalibrationConfig, OffloadConfig
 from gptqmodel.utils.offload import (
     FILE_BACKED_NAME,
     offload_to_disk,
@@ -178,7 +178,7 @@ def _tiny_tokenizer() -> PreTrainedTokenizerFast:
 
 
 def test_quantize_references_source_embedding_in_offload_dir(tmp_path):
-    from gptqmodel import BACKEND, GPTQModel
+    from gptqmodel import BACKEND, DtypeConfig, GPTQModel, PlacementConfig
     from gptqmodel.quantization.config import QuantizeConfig
 
     torch.manual_seed(4395)
@@ -207,9 +207,9 @@ def test_quantize_references_source_embedding_in_offload_dir(tmp_path):
     offload_root = tmp_path / "offload"
     model = GPTQModel.load(
         str(source),
-        quant=QuantizeConfig(bits=4, group_size=32, offload_to_disk=True, offload_to_disk_path=str(offload_root)),
-        device="cpu",
-        dtype=torch.float32,
+        quant=QuantizeConfig(bits=4, group_size=32, offload=OffloadConfig(enabled=True, path=str(offload_root))),
+        placement=PlacementConfig(device="cpu"),
+        dtypes=DtypeConfig(compute=torch.float32),
     )
     model.quantize(
         CalibrationConfig(

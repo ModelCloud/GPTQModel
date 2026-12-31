@@ -315,6 +315,97 @@ def test_trainer_updates_deterministically_and_folds():
         assert torch.isfinite(low).all() and torch.isfinite(up).all()
 
 
+@pytest.mark.parametrize(
+    ("target_shape", "mask_shape"),
+    [
+        ((3, 8), (3,)),
+        ((2, 3, 8), (2, 3)),
+    ],
+)
+def test_batch_loss_applies_token_mask_for_leading_dims(target_shape, mask_shape):
+    produced = torch.zeros(target_shape)
+    target = produced.clone()
+    keep = torch.ones(mask_shape, dtype=torch.bool)
+    keep[..., -1] = False
+    target[..., -1, :] = 100.0
+
+    valid = OmniQuantBlockTrainer._valid_token_mask([keep], 0, target)
+    assert valid is not None and torch.equal(valid, keep)
+    loss = OmniQuantBlockTrainer._batch_loss(produced, target, valid)
+
+    assert loss.item() == pytest.approx(0.0, abs=1e-7)
+
+
+@pytest.mark.parametrize(
+    ("target_shape", "mask_shape"),
+    [
+        ((3, 8), (3,)),
+        ((2, 3, 8), (2, 3)),
+    ],
+)
+def test_batch_loss_rejects_fully_masked_batch(target_shape, mask_shape):
+    produced = torch.zeros(target_shape)
+    target = produced.clone()
+    keep = torch.zeros(mask_shape, dtype=torch.bool)
+
+    valid = OmniQuantBlockTrainer._valid_token_mask([keep], 0, target)
+    assert valid is not None and torch.equal(valid, keep)
+    with pytest.raises(RuntimeError, match="OmniQuant loss has no valid tokens"):
+        OmniQuantBlockTrainer._batch_loss(produced, target, valid)
+
+
+@pytest.mark.parametrize(
+    ("input_shape", "mask_shape"),
+    [
+        ((3, 8), (3,)),
+        ((1, 3, 8), (1, 3)),
+    ],
+)
+def test_trainer_ignores_masked_target_rows(input_shape, mask_shape):
+    torch.manual_seed(5)
+    block, targets, norm_groups = _toy_block_and_specs()
+    inputs = torch.randn(input_shape)
+    with torch.no_grad():
+        clean = block(inputs)
+    mask = torch.zeros(mask_shape, dtype=torch.bool)
+    mask[..., :-1] = True
+    perturbed = clean.clone()
+    perturbed[..., -1, :] = 100.0
+
+    def run(target):
+        trainer = OmniQuantBlockTrainer(
+            block,
+            targets=targets,
+            norm_groups=norm_groups,
+            v_out=("self_attn.v", "self_attn.out"),
+            lwc=True,
+            let=False,
+            alpha=0.5,
+            group_size=8,
+        )
+        loss = trainer.train(
+            inputs=[[inputs]],
+            outputs=[[target]],
+            attention_masks=[mask],
+            epochs=1,
+            lwc_lr=1e-2,
+            let_lr=1e-2,
+            weight_decay=0.0,
+        )
+        return trainer, loss
+
+    clean_trainer, clean_loss = run(clean)
+    masked_trainer, masked_loss = run(perturbed)
+
+    assert masked_loss == pytest.approx(clean_loss, rel=1e-7, abs=1e-9)
+    assert clean_trainer.lwc_factors.keys() == masked_trainer.lwc_factors.keys()
+    for path in clean_trainer.lwc_factors:
+        for left, right in zip(
+            clean_trainer.lwc_factors[path], masked_trainer.lwc_factors[path]
+        ):
+            torch.testing.assert_close(left, right, rtol=0, atol=0)
+
+
 def test_ste_matches_forward_quantization_and_passes_gradients():
     weight = torch.tensor(
         [[0.1, 0.2, 0.3, 0.4], [-0.4, -0.2, 0.1, 0.3]], dtype=torch.float32
@@ -371,3 +462,146 @@ def test_let_fold_rejects_nonfinite_storage(path, source):
             include_linear_weights=False,
         )
     assert getattr(module, name) is original
+
+
+@pytest.mark.parametrize(
+    "failure",
+    ["norm_weight", "norm_bias", "linear_weight", "v_weight", "v_bias", "out_weight"],
+)
+def test_let_fold_late_failure_leaves_block_unchanged(failure):
+    block, _, norm_groups = _toy_block_and_specs()
+    block.half()
+    scales = {
+        "input_layernorm": torch.full((8,), 2.0),
+        "post_attn_layernorm": torch.full((8,), 2.0),
+        "self_attn.v": torch.full((8,), 2.0),
+    }
+    if failure == "norm_weight":
+        scales["post_attn_layernorm"].fill_(0.5)
+        block.post_attn_layernorm.weight.data.fill_(40000.0)
+    elif failure == "norm_bias":
+        scales["post_attn_layernorm"].fill_(0.5)
+        block.post_attn_layernorm.bias.data.fill_(40000.0)
+    elif failure == "linear_weight":
+        block.self_attn.k.weight.data.fill_(40000.0)
+    elif failure == "v_weight":
+        scales["self_attn.v"].fill_(0.5)
+        block.self_attn.v.weight.data.fill_(20000.0)
+    elif failure == "v_bias":
+        scales["self_attn.v"].fill_(0.5)
+        block.self_attn.v.bias.data.fill_(40000.0)
+    else:
+        block.self_attn.out.weight.data.fill_(40000.0)
+
+    before = {
+        name: (param, param.detach().clone())
+        for name, param in block.named_parameters()
+    }
+    with pytest.raises(ValueError, match="non-finite"):
+        fold_let_scales(
+            block,
+            norm_groups=norm_groups,
+            v_out=("self_attn.v", "self_attn.out"),
+            let_scales=scales,
+        )
+    after = dict(block.named_parameters())
+    assert after.keys() == before.keys()
+    for name, (original, value) in before.items():
+        assert after[name] is original, name
+        assert torch.equal(after[name].detach(), value), name
+
+
+def test_let_fold_retry_after_failure_matches_pristine():
+    failing, _, norm_groups = _toy_block_and_specs()
+    pristine, _, _ = _toy_block_and_specs()
+    for block in (failing, pristine):
+        block.half()
+        block.post_attn_layernorm.weight.data.fill_(40000.0)
+
+    failing_scales = {
+        "input_layernorm": torch.full((8,), 2.0),
+        "post_attn_layernorm": torch.full((8,), 0.5),
+        "self_attn.v": torch.full((8,), 2.0),
+    }
+    with pytest.raises(ValueError, match="non-finite"):
+        fold_let_scales(
+            failing,
+            norm_groups=norm_groups,
+            v_out=("self_attn.v", "self_attn.out"),
+            let_scales=failing_scales,
+        )
+    for (name_a, param_a), (name_b, param_b) in zip(
+        failing.named_parameters(), pristine.named_parameters()
+    ):
+        assert name_a == name_b
+        assert torch.equal(param_a.detach(), param_b.detach()), name_a
+
+    valid_scales = {
+        **failing_scales,
+        "post_attn_layernorm": torch.full((8,), 1.0),
+    }
+    for block in (failing, pristine):
+        fold_let_scales(
+            block,
+            norm_groups=norm_groups,
+            v_out=("self_attn.v", "self_attn.out"),
+            let_scales=valid_scales,
+        )
+    for (name_a, param_a), (name_b, param_b) in zip(
+        failing.named_parameters(), pristine.named_parameters()
+    ):
+        assert name_a == name_b
+        assert torch.equal(param_a.detach(), param_b.detach()), name_a
+
+
+def test_refine_layer_before_replay_keeps_fold_metadata_on_failure():
+    import threading
+    from types import SimpleNamespace
+
+    from gptqmodel.looper.omniquant_processor import OmniQuantProcessor
+
+    processor = object.__new__(OmniQuantProcessor)
+    processor.qcfg = SimpleNamespace(lpcd=None)
+    processor._omni_lock = threading.Lock()
+    processor._omni_fold_meta = {}
+
+    block, _, norm_groups = _toy_block_and_specs()
+    block.half()
+    block.post_attn_layernorm.weight.data.fill_(40000.0)
+    failing_scales = {
+        "input_layernorm": torch.full((8,), 2.0),
+        "post_attn_layernorm": torch.full((8,), 0.5),
+    }
+    meta = {
+        "norm_groups": norm_groups,
+        "v_out": ("self_attn.v", "self_attn.out"),
+        "let_scales": failing_scales,
+        "v_scale_expansion": None,
+    }
+    processor._omni_fold_meta[id(block)] = meta
+
+    with pytest.raises(ValueError, match="non-finite"):
+        processor.refine_layer_before_replay(block, {}, None)
+    assert processor._omni_fold_meta.get(id(block)) is meta
+    assert torch.equal(
+        block.input_layernorm.weight.detach(), torch.ones(8, dtype=torch.float16)
+    )
+    assert torch.equal(
+        block.post_attn_layernorm.weight.detach(),
+        torch.full((8,), 40000.0, dtype=torch.float16),
+    )
+
+    meta["let_scales"] = {
+        **failing_scales,
+        "post_attn_layernorm": torch.full((8,), 1.0),
+    }
+    processor.refine_layer_before_replay(block, {}, None)
+    assert id(block) not in processor._omni_fold_meta
+    assert torch.equal(
+        block.input_layernorm.weight.detach(),
+        torch.full((8,), 0.5, dtype=torch.float16),
+    )
+    assert torch.equal(
+        block.post_attn_layernorm.weight.detach(),
+        torch.full((8,), 40000.0, dtype=torch.float16),
+    )

@@ -17,7 +17,7 @@ from tests.test_standalone_mixtral import check_packed_moe
 
 @pytest.fixture(scope="module", params=["deepseek_v2", "deepseek_v3", "kimi_k2", "sarvam_mla", "axk1"])
 def packed(request, tmp_path_factory):
-    from gptqmodel import ShardConfig
+    from gptqmodel import SaveConfig, ShardConfig
     from gptqmodel.models.ports.deepseek_v2.configuration_deepseek_v2 import DeepseekV2Config
     from gptqmodel.models.ports.deepseek_v2.modeling_deepseek_v2 import DeepseekV2ForCausalLM
     from gptqmodel.models.ports.deepseek_v3 import DeepseekV3Config, DeepseekV3ForCausalLM
@@ -96,9 +96,9 @@ def packed(request, tmp_path_factory):
         }
         weights["model.layers.1.post_mlp_layernorm.weight"] = torch.linspace(0.7, 1.4, cfg.hidden_size)
         weights["model.layers.0.post_mlp_layernorm.weight"] = torch.zeros(cfg.hidden_size)
-        model.save(source, state_dict=weights, shard=ShardConfig(layout="flat", max_shard_size="32KB"), save_original_format=False)
+        model.save(source, state_dict=weights, config=SaveConfig(shard=ShardConfig(layout="flat", max_shard_size="32KB")), save_original_format=False)
     else:
-        model.save(source, shard=ShardConfig(layout="flat", max_shard_size="32KB"))
+        model.save(source, config=SaveConfig(shard=ShardConfig(layout="flat", max_shard_size="32KB")))
     assert (source / "model.safetensors.index.json").exists()
     if kimi:
         file = source / "config.json"
@@ -157,13 +157,13 @@ def test_packed_mla(packed, tmp_path, device):
 
 @torch.inference_mode()
 def test_latent_cache_payload(packed):
-    from gptqmodel import BACKEND, EagerAttn, GPTQModel
+    from gptqmodel import BACKEND, DtypeConfig, EagerAttn, GPTQModel, PlacementConfig
     from gptqmodel_torch import load_checkpoint
 
     path, _ = packed
     standalone = load_checkpoint(path, dtype=torch.float16)
     production = GPTQModel.load(
-        str(path), backend=BACKEND.TORCH, device="cpu", dtype=torch.float16, attn=EagerAttn()
+        str(path), backend=BACKEND.TORCH, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float16), attn=EagerAttn()
     ).model.eval()
     ids = torch.tensor([[1, 14, 7, 20], [2, 4, 19, 12]])
     cache = production_cache = None

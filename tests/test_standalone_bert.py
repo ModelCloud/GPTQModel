@@ -5,6 +5,7 @@
 import pytest
 import torch
 
+from gptqmodel_torch import BatchingConfig, KVCacheConfig, RadixConfig
 from tests.test_standalone_llama import compare_decoding, convert_sharded
 
 
@@ -98,7 +99,7 @@ def conditioned_rocbert_probe(model, mode, device):
     ids = torch.tensor([[1, 11, 9, 22, 7]], device=device)
     result, actual = {}, {}
     if mode == "standalone":
-        dispatch = model.continuous_dispatch(page_size=2, max_batch_size=2)
+        dispatch = model.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=2, attn="gather", radix=RadixConfig()), batching=BatchingConfig(max_batch_size=2))
     for index, key in enumerate(("left", "right")):
         shape = (ids + 11 * index) % 73
         sounds = (ids.flip(-1) + 7 * index) % 65
@@ -122,12 +123,12 @@ def conditioned_rocbert_probe(model, mode, device):
 
 @torch.inference_mode()
 def test_source_cross_attention_and_type_embeddings(packed_bert):
-    from gptqmodel import BACKEND, EagerAttn, GPTQModel
+    from gptqmodel import BACKEND, DtypeConfig, EagerAttn, GPTQModel, PlacementConfig
     from gptqmodel_torch import load_checkpoint
 
     packed = load_checkpoint(packed_bert, dtype=torch.float16)
     reference = GPTQModel.load(
-        str(packed_bert), backend=BACKEND.TORCH, dtype=torch.float16, device="cpu", attn=EagerAttn()
+        str(packed_bert), backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16), placement=PlacementConfig(device="cpu"), attn=EagerAttn()
     ).model.eval()
     torch.manual_seed(32)
     ids = torch.tensor([[1, 5, 11, 9]])
@@ -144,7 +145,7 @@ def test_source_cross_attention_and_type_embeddings(packed_bert):
                          {"input_shape_ids": shape, "input_pronunciation_ids": sound}):
             torch.testing.assert_close(packed(input_ids=ids, **features, **args).logits,
                                        reference(input_ids=ids, **features, **args).logits, atol=1e-3, rtol=2e-3)
-        scheduler = packed.continuous_dispatch(page_size=2, max_batch_size=2)
+        scheduler = packed.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=2, attn="gather", radix=RadixConfig()), batching=BatchingConfig(max_batch_size=2))
         expected = {}
         for key, aux in (("shape", shape), ("other", shape.flip(-1))):
             features = {"input_shape_ids": aux, "input_pronunciation_ids": sound}
@@ -201,7 +202,7 @@ def test_source_cross_attention_and_type_embeddings(packed_bert):
             )
         # A padded prefill uses nonpadding counts. Each cached continuation
         # starts at the source checkpoint's physical cache length.
-        scheduler = packed.continuous_dispatch(page_size=2)
+        scheduler = packed.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=2, attn="gather", radix=RadixConfig()))
         scheduler.submit("padded", ids[0].tolist(), max_new_tokens=3)
         current, history = ids, None
         for step in range(3):
@@ -243,3 +244,54 @@ def test_big_bird_rejects_sparse_attention(options):
 
     with pytest.raises(ValueError, match="original_full"):
         StandaloneBert({"model_type": "big_bird", "is_decoder": True, **options})
+
+
+@pytest.mark.parametrize(
+    ("family", "tied", "bias_keys"),
+    [
+        ("data2vec-text", False, "both"),
+        ("roberta", False, "both"),
+        ("roberta", True, "both"),
+        ("roberta", True, "head"),
+        ("roberta", True, "decoder"),
+    ],
+)
+@torch.inference_mode()
+def test_roberta_checkpoint_uses_projection_bias(tmp_path, family, tied, bias_keys):
+    from safetensors.torch import save_file
+    from transformers import AutoConfig, AutoModelForCausalLM
+
+    from gptqmodel_torch import load_checkpoint
+    from gptqmodel_torch.checkpoint import quantize_checkpoint
+
+    vocab = 16
+    config = AutoConfig.for_model(
+        family, is_decoder=True, hidden_size=16, intermediate_size=32, num_hidden_layers=1,
+        num_attention_heads=2, vocab_size=vocab, max_position_embeddings=8, tie_word_embeddings=tied,
+    )
+    source = AutoModelForCausalLM.from_config(config)
+    source.lm_head.decoder.weight.zero_()
+    weights = {name: value.clone() for name, value in source.state_dict().items()}
+    expected = torch.arange(vocab, dtype=torch.float32) / vocab
+    weights["lm_head.bias"] = -expected
+    weights["lm_head.decoder.bias"] = expected
+    if bias_keys == "head":
+        weights["lm_head.bias"] = weights.pop("lm_head.decoder.bias")
+    elif bias_keys == "decoder":
+        del weights["lm_head.bias"]
+
+    dense = tmp_path / "dense"
+    dense.mkdir()
+    config.to_json_file(dense / "config.json")
+    save_file(weights, dense / "model.safetensors")
+    packed = quantize_checkpoint(dense, tmp_path / "packed", group_size=16)
+
+    model = load_checkpoint(packed)
+    embedding = model.backbone.embeddings.token_embedding
+    assert (model.lm_head.decoder.weight is embedding.weight) == tied
+    if bias_keys == "both":
+        torch.testing.assert_close(model.lm_head.bias, -expected, atol=0, rtol=0)
+    else:
+        assert model.lm_head.decoder.bias is None
+    logits = model(input_ids=torch.tensor([[3, 4]])).logits
+    torch.testing.assert_close(logits, expected.expand(1, 2, vocab), atol=0, rtol=0)

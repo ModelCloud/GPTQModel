@@ -9,7 +9,18 @@ from pathlib import Path
 import pytest
 import torch
 
-from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, DtypeConfig, GPTQConfig, GPTQModel, HubConfig, SDPAttn
+from gptqmodel import (
+    BACKEND,
+    AWQConfig,
+    CalibrationConfig,
+    DtypeConfig,
+    GPTQConfig,
+    GPTQModel,
+    HubConfig,
+    OffloadConfig,
+    PlacementConfig,
+    SDPAttn,
+)
 from gptqmodel.models.definitions.lw_detr import LwDetrQModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.lw_detr.checkpoint import checkpoint_key
@@ -116,7 +127,7 @@ def test_windowed_encoder_pack_and_reload(tmp_path, method):
         "backend": BACKEND.TORCH,
         "hub": HubConfig(offline=True),
     }
-    quant = method(bits=4, group_size=16, device="cpu", fallback=None, offload_to_disk=method is GPTQConfig)
+    quant = method(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), fallback=None, offload=OffloadConfig(enabled=method is GPTQConfig))
     wrapped = GPTQModel.load(root, quant=quant, **options)
     rows = [wrapped.processor(torch.randint(256, (3, 64, 96), dtype=torch.uint8), do_resize=False) for _ in range(3)]
     wrapped.quantize(CalibrationConfig(dataset=rows, batch_size=1, min_length=1), backend=BACKEND.TORCH)
@@ -131,7 +142,7 @@ def test_windowed_encoder_pack_and_reload(tmp_path, method):
             "model.decoder.layers.0.cross_attn.weight_projection.weight",
         ):
             torch.testing.assert_close(archive.get_tensor(name), dense.state_dict()[name].bfloat16())
-    loaded = GPTQModel.load(packed, device="cpu", **options)
+    loaded = GPTQModel.load(packed, placement=PlacementConfig(device="cpu"), **options)
     with torch.inference_mode():
         inputs = rows[0].to(dtype=torch.bfloat16)
         before, after = wrapped(**inputs), loaded(**inputs)

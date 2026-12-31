@@ -121,16 +121,15 @@ def _oracle_dense_weight(
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
 @requires_nvidia_cuda
 @pytest.mark.cuda
-def test_paro_triton_dequantize_direct_activation_dtype_matches_cast(dtype):
-    pytest.importorskip("triton")
-    from gptqmodel.quantization.paro.modules.triton.gemm import paro_dequantize_triton
+def test_paro_dequantize_direct_activation_dtype_matches_cast(dtype):
+    from gptqmodel.quantization.paro.modules.dequant import paro_dequantize
 
     qweight, qzeros, scales, codes, zeros = _packed_buffers(4, 128, 128, 128)
     qweight = qweight.cuda()
     qzeros = qzeros.cuda()
     scales = scales.cuda()
-    old = paro_dequantize_triton(qweight, scales, qzeros).to(dtype)
-    direct = paro_dequantize_triton(qweight, scales, qzeros, dtype=dtype)
+    old = paro_dequantize(qweight, scales, qzeros).to(dtype)
+    direct = paro_dequantize(qweight, scales, qzeros, dtype=dtype)
 
     assert direct.dtype is dtype
     assert torch.equal(direct, old)
@@ -158,14 +157,14 @@ def test_paro_triton_dense_writes_activation_dtype_without_wide_copy(
     )
     x = torch.randn(4, 128, device="cuda", dtype=dtype)
     seen = []
-    original = paro_triton_module.paro_dequantize_triton
+    original = paro_triton_module.paro_dequantize
 
     def tracked(*args, **kwargs):
         result = original(*args, **kwargs)
         seen.append((kwargs.get("dtype"), result.dtype))
         return result
 
-    monkeypatch.setattr(paro_triton_module, "paro_dequantize_triton", tracked)
+    monkeypatch.setattr(paro_triton_module, "paro_dequantize", tracked)
     with torch.inference_mode():
         actual = module._forward_triton_dense(x)
 

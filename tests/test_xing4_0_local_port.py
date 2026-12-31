@@ -8,7 +8,7 @@ import pytest
 import torch
 import torch.nn.functional as F
 
-from gptqmodel import BACKEND, EagerAttn, GPTQModel, RemoteCodeConfig
+from gptqmodel import BACKEND, DtypeConfig, EagerAttn, GPTQModel, OffloadConfig, PlacementConfig, RemoteCodeConfig
 from gptqmodel.models.definitions.xing4_0 import Xing4_0QModel
 from gptqmodel.models.ports.xing4_0.configuration_xing4_0 import Xing4_0Config
 from gptqmodel.models.ports.xing4_0.modeling_xing4_0 import Xing4_0ForCausalLM
@@ -203,8 +203,8 @@ def test_public_hostile_maps_real_tokenizer_generation_and_two_dense_cycles(tmp_
     else:
         monkeypatch.setenv("GPTQ_BYPASS_SAFETY_CHECKS", bypass)
     expected, marker = checkpoint(tmp_path / "source")
-    loaded = GPTQModel.load(str(tmp_path / "source"), remote=RemoteCodeConfig(model=trust is True, tokenizer=trust is True, revision="untrusted"), dtype=torch.float32,
-                           device="cpu", attn=EagerAttn(), )
+    loaded = GPTQModel.load(str(tmp_path / "source"), remote=RemoteCodeConfig(model=trust is True, tokenizer=trust is True, revision="untrusted"), dtypes=DtypeConfig(compute=torch.float32),
+                           placement=PlacementConfig(device="cpu"), attn=EagerAttn(), )
     assert type(loaded.model) is Xing4_0ForCausalLM
     assert type(loaded.model.config) is Xing4_0Config
     assert type(loaded.tokenizer.tokenizer) is Xing4_0Tokenizer
@@ -226,7 +226,7 @@ def test_public_hostile_maps_real_tokenizer_generation_and_two_dense_cycles(tmp_
         destination = tmp_path / f"cycle-{index}"
         loaded.model.save(destination)
         loaded.tokenizer.save(destination)
-        loaded = GPTQModel.load(str(destination), dtype=torch.float32, device="cpu", remote=RemoteCodeConfig(model=trust is True, tokenizer=trust is True),
+        loaded = GPTQModel.load(str(destination), dtypes=DtypeConfig(compute=torch.float32), placement=PlacementConfig(device="cpu"), remote=RemoteCodeConfig(model=trust is True, tokenizer=trust is True),
                                attn=EagerAttn())
     assert not marker.exists()
 
@@ -290,9 +290,9 @@ def test_public_awq_scale_search_every_linear_independent_stream_capture_two_rel
              "model.layers.40.mlp.router.e_score_correction_bias": torch.tensor([0.00391319, -0.002332191])}
     payload = tmp_path / "source/model.safetensors"
     save_file(load_file(payload) | extra, payload, metadata={"format": "pt"})
-    qcfg = AWQConfig(device="cpu", group_size=16, fallback=None, offload_to_disk=offload)
+    qcfg = AWQConfig(placement=PlacementConfig(device="cpu"), group_size=16, fallback=None, offload=OffloadConfig(enabled=offload))
     wrapper = GPTQModel.load(str(tmp_path / "source"), quant=qcfg, backend=BACKEND.TORCH,
-                            dtype=torch.float16, attn=EagerAttn())
+                            dtypes=DtypeConfig(compute=torch.float16), attn=EagerAttn())
     targets = {name for name, module in source.named_modules() if isinstance(module, torch.nn.Linear)
                and name.startswith("model.layers.") and not name.endswith(".router")}
     # Scale search folds into the decoder norms and compensates the router
@@ -357,7 +357,7 @@ def test_public_awq_scale_search_every_linear_independent_stream_capture_two_rel
         saved = {key: value for shard in destination.glob("*.safetensors") for key, value in load_file(shard).items()}
         for key, value in extra.items():
             torch.testing.assert_close(saved[key], value, rtol=0, atol=0)
-        wrapper = GPTQModel.load(str(destination), backend=BACKEND.TORCH, device="cpu", dtype=torch.float16,
+        wrapper = GPTQModel.load(str(destination), backend=BACKEND.TORCH, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float16),
                                 attn=EagerAttn())
         assert {name for name, module in wrapper.model.named_modules() if isinstance(module, AwqTorchLinear)} == targets
         assert set(wrapper.model.state_dict()) == set(state)
@@ -424,10 +424,10 @@ def test_public_corrupt_vocabulary_fails_then_repair_retries(tmp_path, monkeypat
     original = vocab.read_bytes()
     vocab.write_bytes(b"invalid proto")
     with pytest.raises(RuntimeError, match="Xing4_0Tokenizer.*tokenizer.model"):
-        GPTQModel.load(str(tmp_path), remote=RemoteCodeConfig(model=trust is True, tokenizer=trust is True), device="cpu", dtype=torch.float32)
+        GPTQModel.load(str(tmp_path), remote=RemoteCodeConfig(model=trust is True, tokenizer=trust is True), placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float32))
     assert not marker.exists()
     vocab.write_bytes(original)
-    restored = GPTQModel.load(str(tmp_path), remote=RemoteCodeConfig(model=trust is True, tokenizer=trust is True), device="cpu", dtype=torch.float32)
+    restored = GPTQModel.load(str(tmp_path), remote=RemoteCodeConfig(model=trust is True, tokenizer=trust is True), placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float32))
     assert restored.tokenizer.tokenizer.encode("A\x00B", add_special_tokens=False) == [465, 140, 124428]
     assert not marker.exists()
 
@@ -554,7 +554,7 @@ def test_no_native_mapping_and_public_actual_release_vocabulary_text_forward(tmp
     assert "xing4_0" not in CONFIG_MAPPING_NAMES
     assert "xing4_0" not in MODEL_FOR_CAUSAL_LM_MAPPING_NAMES
     source, marker = checkpoint(tmp_path, tiny_model(vocab_size=131072))
-    loaded = GPTQModel.load(str(tmp_path), device="cpu", dtype=torch.float32, attn=EagerAttn())
+    loaded = GPTQModel.load(str(tmp_path), placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float32), attn=EagerAttn())
     tokens = loaded.tokenizer("Hello 世界", return_tensors="pt")
     assert tokens["input_ids"].tolist() == [[29864, 34912]]
     with torch.no_grad():

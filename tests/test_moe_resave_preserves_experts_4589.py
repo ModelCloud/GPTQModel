@@ -26,7 +26,7 @@ from tokenizers.pre_tokenizers import Whitespace  # noqa: E402
 from tokenizers.trainers import WordLevelTrainer  # noqa: E402
 from transformers import OlmoeConfig, OlmoeForCausalLM, PreTrainedTokenizerFast  # noqa: E402
 
-from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, QuantizeConfig  # noqa: E402
+from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, PlacementConfig, QuantizeConfig  # noqa: E402
 from gptqmodel.quantization.config import ExpertsRoutingOverride, MoEConfig  # noqa: E402
 
 
@@ -101,7 +101,7 @@ def quantized_olmoe(tmp_path_factory):
         bits=4,
         group_size=32,
         desc_act=False,
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
         moe=MoEConfig(routing=ExpertsRoutingOverride()),
     )
     model = GPTQModel.load(
@@ -126,7 +126,7 @@ def test_resave_quantized_olmoe_keeps_every_expert(quantized_olmoe):
     source, root = quantized_olmoe
     resaved = root / "resaved"
 
-    model = GPTQModel.load(str(source), backend=BACKEND.TORCH, device="cpu")
+    model = GPTQModel.load(str(source), backend=BACKEND.TORCH, placement=PlacementConfig(device="cpu"))
     model.save(resaved)
 
     original = _read_safetensors(source)
@@ -147,7 +147,7 @@ def test_resave_quantized_olmoe_keeps_every_expert(quantized_olmoe):
     assert nonzero > 0
 
     # The re-saved checkpoint must still load.
-    reloaded = GPTQModel.load(str(resaved), backend=BACKEND.TORCH, device="cpu")
+    reloaded = GPTQModel.load(str(resaved), backend=BACKEND.TORCH, placement=PlacementConfig(device="cpu"))
     assert reloaded is not None
 
 
@@ -155,7 +155,7 @@ def test_resave_refuses_when_expert_shell_is_not_defused(quantized_olmoe, monkey
     source, root = quantized_olmoe
     refused = root / "refused"
 
-    model = GPTQModel.load(str(source), backend=BACKEND.TORCH, device="cpu")
+    model = GPTQModel.load(str(source), backend=BACKEND.TORCH, placement=PlacementConfig(device="cpu"))
 
     # Simulate the pre-fix shell: skip the Defuser conversion so the shell keeps
     # its fused 3-D expert parameters and has no slot for the per-expert keys.

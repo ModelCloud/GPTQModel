@@ -11,7 +11,8 @@ torch::Tensor allspark_w8a16_gemm(
     torch::Tensor const& b_scales, c10::optional<torch::Tensor> const& b_qzeros,
     int64_t n, int64_t group_size, int64_t sm_count, int64_t sm_version,
     int64_t CUBLAS_M_THRESHOLD, bool has_zp, bool n32k16_reorder,
-    c10::optional<torch::Tensor> const& bias) {
+    c10::optional<torch::Tensor> const& bias,
+    c10::optional<int64_t> const& max_scratch_bytes) {
   TORCH_CHECK_NOT_IMPLEMENTED(
       false, "allspark_w8a16_gemm(..) requires CUDA_ARCH >= 8.0");
   return torch::empty({1, 1});
@@ -841,6 +842,7 @@ static int64_t allspark_next_power_of_two(int64_t value) {
 }
 
 static int allspark_default_split(int64_t tiles, int k, int sm_count) {
+  if (tiles >= 5LL * sm_count) return 1;
   const int max_slices = std::max(1, k / 256);
   for (int n_slice = 1; n_slice < max_slices; ++n_slice) {
     int64_t n_block = tiles * n_slice;
@@ -887,7 +889,10 @@ size_t allspark_qgemm_w8a16_perc_n32k16_ampere_workspace_size(
     const int64_t tiles = int64_t(grid_x) * grid_y;
     const int max_slices = std::max(1, k / 256);
     int n_slice;
-    if (m <= 16) {
+    if (tiles >= 5LL * sm_count) {
+      n_slice = 1;
+      enable_fuse = (m >= 16 && tiles >= sm_count / 2);
+    } else if (m <= 16) {
       const int64_t target = (2LL * sm_count + tiles - 1) / tiles;
       n_slice = int(allspark_next_power_of_two(std::max<int64_t>(1, target)));
       enable_fuse = (m >= 16 && tiles >= sm_count / 2);
@@ -924,7 +929,9 @@ size_t allspark_qgemm_w8a16_perc_n32k16_ampere_workspace_size(
     grid_y = (n + Ntile - 1) / Ntile;
     const int64_t tiles = int64_t(grid_x) * int64_t(grid_y);
 
-    if (m <= 8) {
+    if (tiles >= 5LL * sm_count) {
+      k_slice = k;
+    } else if (m <= 8) {
       // Decode band: keep each split near 400 K so every SM has work while
       // avoiding a large wave tail.
       int splits = (k + 447) / 448;
@@ -1013,10 +1020,15 @@ size_t allspark_qgemm_w8a16_perc_n32k16_ampere_workspace_size(
 // restore from N32K16 order to original N-major order
 // K % 16 == 0, N % 8 == 0
 // each block process 64(k) * 32(n) result elements
+//
+// ``n_block_base`` selects the first 32-column block of the destination tile
+// and ``tile_cols`` is that tile's row stride, so the same kernel fills one
+// bounded column slice of the dequantized RHS instead of the whole matrix.
 template <typename FT, typename QT, bool APPLY_AFFINE>
 __global__ void cutlass_restore_N32_K16_dequantize_rhs_w8a16_perc_kernel(
     const QT* qdata, const FT* scales, const FT* zeros, FT* fdata,
-    const int N_32align, const int N, const int K, const int GroupSize) {
+    const int N_32align, const int N, const int K, const int GroupSize,
+    const int n_block_base, const int tile_cols) {
   __shared__ FT smem[64 * 32];
   // A 64-K block spans at most two groups for the smallest supported grouped
   // tile (group_size=32). Load their naturally-indexed 32-N metadata once;
@@ -1024,6 +1036,7 @@ __global__ void cutlass_restore_N32_K16_dequantize_rhs_w8a16_perc_kernel(
   // pass and keeps the grouped path at one weight-streaming traversal.
   __shared__ FT group_scales[2][32];
   __shared__ FT group_zeros[2][32];
+  const int col_block = n_block_base + blockIdx.x;
   if constexpr (!APPLY_AFFINE) {
     const int k_block_base = blockIdx.y * 64;
     const int group_base = k_block_base / GroupSize;
@@ -1031,7 +1044,7 @@ __global__ void cutlass_restore_N32_K16_dequantize_rhs_w8a16_perc_kernel(
     if (threadIdx.x < 64) {
       const int group_local = threadIdx.x / 32;
       const int n_local = threadIdx.x % 32;
-      const int n_global = blockIdx.x * 32 + n_local;
+      const int n_global = col_block * 32 + n_local;
       const int group = group_base + group_local;
       if (n_global < N && group < group_count) {
         const int lane = n_global & 31;
@@ -1048,11 +1061,11 @@ __global__ void cutlass_restore_N32_K16_dequantize_rhs_w8a16_perc_kernel(
   }
   int warp_id = threadIdx.x / 32;
   int lane_id = threadIdx.x % 32;
-  const int src_row_idx = blockIdx.x * 8 + lane_id / 4;
+  const int src_row_idx = col_block * 8 + lane_id / 4;
   const int src_col_idx =
       blockIdx.y * 64 * 4 + warp_id * 16 * 4 + (lane_id % 4) * 16;
   const int src_offset = src_row_idx * K * 4 + src_col_idx;
-  int params_nidx = blockIdx.x * 32 + (lane_id / 4) * 4;
+  int params_nidx = col_block * 32 + (lane_id / 4) * 4;
 
   QT qval_reg[16];
   const QT* pdata = qdata + src_offset;
@@ -1101,12 +1114,13 @@ __global__ void cutlass_restore_N32_K16_dequantize_rhs_w8a16_perc_kernel(
   }
 
   const int dst_row_base_kidx = blockIdx.y * 64 + threadIdx.x / 4;
-  const int dst_col_nidx = blockIdx.x * 32 + (threadIdx.x % 4) * 8;
+  const int dst_col_local = blockIdx.x * 32 + (threadIdx.x % 4) * 8;
+  const int dst_col_global = col_block * 32 + (threadIdx.x % 4) * 8;
   #pragma unroll
   for (int i = 0; i < 2; ++i) {
     int dst_row_kidx = dst_row_base_kidx + i * 32;
-    int dst_offset = dst_row_kidx * N + dst_col_nidx;
-    if (dst_row_kidx < K && dst_col_nidx < N) {
+    int dst_offset = dst_row_kidx * tile_cols + dst_col_local;
+    if (dst_row_kidx < K && dst_col_global < N) {
       if constexpr (!APPLY_AFFINE) {
         const int group_base = (blockIdx.y * 64) / GroupSize;
         const int group_local = dst_row_kidx / GroupSize - group_base;
@@ -1129,22 +1143,73 @@ void restore_N32_K16_dequantize_rhs_w8a16(const QT* qdata, const FT* scales,
                                           const FT* zeros, FT* fdata,
                                           const int N_32align, const int N,
                                           const int K, const int GroupSize,
+                                          const int n_block_base,
+                                          const int col_blocks,
+                                          const int tile_cols,
                                           cudaStream_t stream) {
   TORCH_CHECK(N % 8 == 0 && K % 16 == 0 && N_32align % 32 == 0,
               "Unsupported shape");
+  TORCH_CHECK(tile_cols % 32 == 0 && tile_cols > 0,
+              "AllSpark cuBLAS tile width must be a positive multiple of 32");
+  TORCH_CHECK(col_blocks > 0 && col_blocks * 32 <= tile_cols,
+              "AllSpark cuBLAS tile blocks must fit inside the tile stride");
+  TORCH_CHECK(n_block_base >= 0 && (n_block_base + col_blocks) * 32 <= N_32align,
+              "AllSpark cuBLAS tile exceeds the aligned output width");
   const int BLOCK = 128;
-  dim3 grid(N_32align / 32, ((K / 16) + 3) / 4);
+  dim3 grid(col_blocks, ((K / 16) + 3) / 4);
   if (GroupSize == -1 || GroupSize == K) {
     cutlass_restore_N32_K16_dequantize_rhs_w8a16_perc_kernel<FT, QT, true>
         <<<grid, BLOCK, 0, stream>>>(qdata, scales, zeros, fdata, N_32align, N,
-                                     K, K);
+                                     K, K, n_block_base, tile_cols);
   } else {
     TORCH_CHECK(GroupSize > 0 && K % GroupSize == 0 && GroupSize % 32 == 0,
                 "AllSpark grouped cuBLAS expects a 32-aligned group dividing K");
     cutlass_restore_N32_K16_dequantize_rhs_w8a16_perc_kernel<FT, QT, false>
         <<<grid, BLOCK, 0, stream>>>(qdata, scales, zeros, fdata, N_32align, N,
-                                     K, GroupSize);
+                                     K, GroupSize, n_block_base, tile_cols);
   }
+}
+
+// Cap the cuBLAS fallback's dequantized-RHS scratch. The full RHS is
+// ``K * N * sizeof(FType)`` bytes (86 MiB for a 4096 x 11008 FP16 layer); the
+// GEMM is instead run over bounded output-column tiles whose width is a
+// multiple of the 32-column dequant block. A caller can pass an explicit
+// budget through the op's optional argument; the default bounds one call to
+// 32 MiB without changing the per-column math.
+constexpr int64_t kAllsparkCublasScratchBudgetBytes = 32LL * 1024 * 1024;
+constexpr int64_t kAllsparkCublasMinTileCols = 32;
+
+inline int64_t allspark_cublas_tile_cols(int64_t k, int64_t n,
+                                         int64_t elem_size,
+                                         int64_t max_scratch_bytes) {
+  TORCH_CHECK(k > 0 && n > 0 && elem_size > 0 && max_scratch_bytes > 0,
+              "AllSpark cuBLAS tiling requires positive dimensions and budget");
+  const int64_t n_aligned = (n + 31) / 32 * 32;
+  const int64_t row_bytes = k * elem_size;
+  int64_t budget_cols = max_scratch_bytes / row_bytes;
+  budget_cols = (budget_cols / 32) * 32;
+  if (budget_cols < kAllsparkCublasMinTileCols) {
+    budget_cols = kAllsparkCublasMinTileCols;
+  }
+  if (budget_cols >= n_aligned) {
+    return n_aligned;
+  }
+  // Split the output columns into balanced tiles instead of one full tile plus
+  // a narrow tail: the GEMM cost per tile is closer to equal and the rounded
+  // width still fits inside the caller's budget.
+  const int64_t tiles = (n_aligned + budget_cols - 1) / budget_cols;
+  const int64_t balanced = (n_aligned + tiles - 1) / tiles;
+  const int64_t tile_cols = (balanced + 31) / 32 * 32;
+  return std::min(n_aligned, tile_cols);
+}
+
+inline size_t allspark_cublas_workspace_bytes(int64_t k, int64_t n,
+                                              int64_t elem_size,
+                                              int64_t max_scratch_bytes) {
+  const int64_t tile_cols =
+      allspark_cublas_tile_cols(k, n, elem_size, max_scratch_bytes);
+  return static_cast<size_t>(k) * static_cast<size_t>(tile_cols) *
+         static_cast<size_t>(elem_size);
 }
 
 // Unbiased dequant + cuBLAS. A biased call never reaches here: cuBLAS has no
@@ -1156,20 +1221,19 @@ void w8a16_gemm_dq_cublas(const FT* in, const QT* rhs_qdata_ptr,
                           const FT* rhs_scales_ptr, const FT* rhs_zeros_ptr,
                           FT* out, void* workspace, const int M,
                           const int N_32align, const int N, const int K,
-                          const int group_size, cudaStream_t stream,
-                          cublasHandle_t handle) {
+                          const int group_size, const int64_t max_scratch_bytes,
+                          cudaStream_t stream, cublasHandle_t handle) {
   static_assert(
       std::is_same<FT, half>::value || std::is_same<FT, nv_bfloat16>::value,
       "only float16 and bfloat16 is supported");
-  // Dequant
+  const int tile_cols = static_cast<int>(allspark_cublas_tile_cols(
+      K, N, static_cast<int64_t>(sizeof(FT)), max_scratch_bytes));
+  // Dequant and GEMM one bounded output-column tile at a time. Each tile
+  // reuses the same workspace; only the scratch footprint shrinks.
   FT* rhs_fdata_ptr = static_cast<FT*>(workspace);
-  restore_N32_K16_dequantize_rhs_w8a16(rhs_qdata_ptr, rhs_scales_ptr,
-                                       rhs_zeros_ptr, rhs_fdata_ptr, N_32align,
-                                       N, K, group_size, stream);
-  // cuBLAS GEMM
-  int lda = K;
-  int ldb = N;
-  int ldc = N;
+  const int lda = K;
+  const int ldb = tile_cols;
+  const int ldc = N;
   const float alpha = 1.0f;
   const float beta = 0.0f;
   cudaDataType_t cuda_type;
@@ -1178,10 +1242,35 @@ void w8a16_gemm_dq_cublas(const FT* in, const QT* rhs_qdata_ptr,
   } else {
     cuda_type = CUDA_R_16BF;
   }
-  CHECK_CUBLAS(cublasGemmEx(handle, CUBLAS_OP_N, CUBLAS_OP_N, N, M, K, &alpha,
-                            rhs_fdata_ptr, cuda_type, ldb, in, cuda_type, lda,
-                            &beta, out, cuda_type, ldc, CUDA_R_32F,
-                            CUBLAS_GEMM_DEFAULT_TENSOR_OP));
+  cublasMath_t previous_math_mode = CUBLAS_DEFAULT_MATH;
+  bool restore_math_mode = false;
+  if constexpr (std::is_same<FT, nv_bfloat16>::value) {
+    CHECK_CUBLAS(cublasGetMathMode(handle, &previous_math_mode));
+    const cublasMath_t bounded_math_mode = static_cast<cublasMath_t>(
+        previous_math_mode | CUBLAS_MATH_DISALLOW_REDUCED_PRECISION_REDUCTION);
+    if (bounded_math_mode != previous_math_mode) {
+      CHECK_CUBLAS(cublasSetMathMode(handle, bounded_math_mode));
+      restore_math_mode = true;
+    }
+  }
+  for (int col0 = 0; col0 < N; col0 += tile_cols) {
+    const int cols = std::min(tile_cols, N - col0);
+    const int col_blocks = (cols + 31) / 32;
+    // Pass the tile's actual aligned block count so the dequant kernel never
+    // launches a padded block past N_32align.
+    TORCH_CHECK((col0 / 32) + col_blocks <= N_32align / 32,
+                "AllSpark cuBLAS tile exceeds the aligned output width");
+    restore_N32_K16_dequantize_rhs_w8a16(
+        rhs_qdata_ptr, rhs_scales_ptr, rhs_zeros_ptr, rhs_fdata_ptr, N_32align,
+        N, K, group_size, col0 / 32, col_blocks, tile_cols, stream);
+    CHECK_CUBLAS(cublasGemmEx(
+        handle, CUBLAS_OP_N, CUBLAS_OP_N, cols, M, K, &alpha, rhs_fdata_ptr,
+        cuda_type, ldb, in, cuda_type, lda, &beta, out + col0, cuda_type, ldc,
+        CUDA_R_32F, CUBLAS_GEMM_DEFAULT_TENSOR_OP));
+  }
+  if (restore_math_mode) {
+    CHECK_CUBLAS(cublasSetMathMode(handle, previous_math_mode));
+  }
 }
 
 // Single source of truth for the prefill dispatch. The workspace sizing in
@@ -1212,12 +1301,12 @@ void allspark_qgemm_w8a16_perc_ampere(
     FType* C, const int M, const int N_32align, const int N, const int K,
     void* workspace, const BlockTileSplitkParams& fused_gemm_params,
     const int group_size, int CUBLAS_M_THRESHOLD, const int sm_version,
-    cudaStream_t stream, cublasHandle_t handle, const void* bias = nullptr,
-    int bias32 = 0) {
+    const int64_t max_scratch_bytes, cudaStream_t stream,
+    cublasHandle_t handle, const void* bias = nullptr, int bias32 = 0) {
   if (allspark_use_cublas(M, CUBLAS_M_THRESHOLD, bias, K, group_size)) {
     w8a16_gemm_dq_cublas<FType, QType>(A, B, B_scale, B_zero, C, workspace, M,
-                                       N_32align, N, K, group_size, stream,
-                                       handle);
+                                       N_32align, N, K, group_size,
+                                       max_scratch_bytes, stream, handle);
   } else {
     ampere_hgemm_W8A16_perc_f16_f16_MtilexNtilex32_mma16816_multistage_AN_BTN32K16_CN_splitk<
         FType, QType>(A, B, B_scale, B_zero, C, M, N, K, workspace, sm_version,
@@ -1250,7 +1339,8 @@ torch::Tensor allspark_w8a16_gemm(
     torch::Tensor const& b_scales, c10::optional<torch::Tensor> const& b_qzeros,
     int64_t n, int64_t group_size, int64_t sm_count, int64_t sm_version,
     int64_t CUBLAS_M_THRESHOLD, bool has_zp, bool n32k16_reorder,
-    c10::optional<torch::Tensor> const& bias) {
+    c10::optional<torch::Tensor> const& bias,
+    c10::optional<int64_t> const& max_scratch_bytes) {
   // Verify device and strides
   TORCH_CHECK(a.device().is_cuda(), "A is not on GPU");
   TORCH_CHECK(a.is_contiguous(), "A is not contiguous");
@@ -1342,8 +1432,15 @@ torch::Tensor allspark_w8a16_gemm(
   size_t ws_size = 0;
   const bool use_cublas = allspark::allspark_use_cublas(
       m, effective_cublas_threshold, bias_ptr, k, group_size);
+  const int64_t scratch_limit_bytes =
+      max_scratch_bytes.has_value()
+          ? *max_scratch_bytes
+          : allspark::kAllsparkCublasScratchBudgetBytes;
+  TORCH_CHECK(scratch_limit_bytes > 0,
+              "AllSpark cuBLAS scratch budget must be positive");
   if (use_cublas) {
-    ws_size = k * n * 2;  // sizeof(f16)==2
+    ws_size = allspark::allspark_cublas_workspace_bytes(
+        k, n, static_cast<int64_t>(a.element_size()), scratch_limit_bytes);
   } else {
     ws_size = allspark::allspark_qgemm_w8a16_perc_n32k16_ampere_workspace_size(
         m, n, k, static_cast<int>(group_size), sm_count,
@@ -1363,7 +1460,7 @@ torch::Tensor allspark_w8a16_gemm(
         reinterpret_cast<const __half*>(b_zero_ptr),
         reinterpret_cast<__half*>(c_ptr), m, n_32align, n, k, ws,
         fused_gemm_params, group_size, effective_cublas_threshold, sm_version,
-        stream, handle, bias_ptr, bias32);
+        scratch_limit_bytes, stream, handle, bias_ptr, bias32);
     const int64_t output_elements = c.numel();
     if (use_cublas && output_elements != 0) {
       constexpr int threads = 128;
@@ -1382,7 +1479,7 @@ torch::Tensor allspark_w8a16_gemm(
         reinterpret_cast<const __nv_bfloat16*>(b_zero_ptr),
         reinterpret_cast<__nv_bfloat16*>(c_ptr), m, n_32align, n, k, ws,
         fused_gemm_params, group_size, effective_cublas_threshold, sm_version,
-        stream, handle, bias_ptr, bias32);
+        scratch_limit_bytes, stream, handle, bias_ptr, bias32);
   }
 
   return c;

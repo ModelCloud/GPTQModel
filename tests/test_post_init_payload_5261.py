@@ -33,6 +33,8 @@ import pytest
 import torch
 from torch import nn
 
+from gptqmodel.kernel_capabilities import KERNEL_FEATURE
+from gptqmodel.utils.load_policy import PlacementConfig
 from tests.offload_test_utils import cpu_offload
 
 
@@ -119,7 +121,7 @@ def _calibration(base: Path):
 
 
 def _quantize_format(base: Path, destination: Path, name: str) -> None:
-    from gptqmodel import BACKEND, CalibrationConfig, EagerAttn, GPTQModel
+    from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, EagerAttn, GPTQModel
     from gptqmodel.quantization.config import (
         GPTQConfig,
         NF12Config,
@@ -129,12 +131,12 @@ def _quantize_format(base: Path, destination: Path, name: str) -> None:
 
     formats = {
         "gptq": (
-            GPTQConfig(bits=4, group_size=128, desc_act=False, device="cuda:0"),
+            GPTQConfig(bits=4, group_size=128, desc_act=False, placement=PlacementConfig(device="cuda:0")),
             BACKEND.TORCH,
         ),
-        "nf12": (NF12Config(device="cuda:0"), BACKEND.TORCH),
+        "nf12": (NF12Config(placement=PlacementConfig(device="cuda:0")), BACKEND.TORCH),
         "qqq": (
-            QQQConfig(bits=4, group_size=128, desc_act=False, device="cuda:0"),
+            QQQConfig(bits=4, group_size=128, desc_act=False, placement=PlacementConfig(device="cuda:0")),
             BACKEND.QQQ_TORCH,
         ),
         "vptq": (
@@ -143,7 +145,7 @@ def _quantize_format(base: Path, destination: Path, name: str) -> None:
                 num_res_centroids=[-1, -1],
                 vector_lens=[-1, 8],
                 kmeans_iters=8,
-                device="cuda:0",
+                placement=PlacementConfig(device="cuda:0"),
             ),
             BACKEND.VPTQ_TORCH,
         ),
@@ -153,7 +155,7 @@ def _quantize_format(base: Path, destination: Path, name: str) -> None:
         str(base),
         quant=qcfg,
         backend=backend,
-        dtype=torch.float16,
+        dtypes=DtypeConfig(compute=torch.float16),
         attn=EagerAttn(),
     )
     model.quantize(
@@ -335,13 +337,13 @@ def _assert_post_init_side_effect(name, modules):
 def test_plain_single_gpu_load_runs_post_init_and_forwards(checkpoints, name):
     """`GPTQModel.load(device="cuda:0")` must not read a kernel's `qweight`."""
 
-    from gptqmodel import GPTQModel
+    from gptqmodel import DtypeConfig, GPTQModel, PlacementConfig
 
     if name not in checkpoints:
         pytest.skip(f"{name} is not available in this runtime")
 
     model = GPTQModel.load(
-        str(checkpoints[name]), device="cuda:0", dtype=torch.float16
+        str(checkpoints[name]), placement=PlacementConfig(device="cuda:0"), dtypes=DtypeConfig(compute=torch.float16)
     )
     try:
         modules = _quantized_modules(model)
@@ -461,7 +463,8 @@ def test_payload_contract_covers_kernels_without_qweight(kernel):
 class _PayloadOnlyLayer(nn.Module):
     """A layer whose payload is `weight`, with no `qweight` attribute."""
 
-    SUPPORTS_CPU_OFFLOAD = True
+    TRAITS = frozenset([])
+    SUPPORTS = frozenset([KERNEL_FEATURE.CPU_OFFLOAD])
 
     def __init__(self):
         super().__init__()
@@ -518,7 +521,8 @@ def test_post_init_offloaded_fails_closed_without_the_declaration():
     from gptqmodel.utils.model import _post_init_offloaded
 
     class _Undeclared(_PayloadOnlyLayer):
-        SUPPORTS_CPU_OFFLOAD = False
+        TRAITS = frozenset([])
+        SUPPORTS = frozenset([])
 
     layer = _Undeclared()
     cpu_offload(
@@ -527,7 +531,7 @@ def test_post_init_offloaded_fails_closed_without_the_declaration():
         offload_buffers=True,
     )
 
-    with pytest.raises(RuntimeError, match="SUPPORTS_CPU_OFFLOAD"):
+    with pytest.raises(RuntimeError, match="KERNEL_FEATURE.CPU_OFFLOAD"):
         _post_init_offloaded(layer)
     assert layer.calls == 0
 
@@ -569,7 +573,7 @@ def test_gptqmodel_post_init_materializes_a_meta_nf12_layer(monkeypatch):
     # NF12's `post_init` only reads the payload, so it is safe to run while
     # materialized. Declare that so the generic branch is exercised instead of
     # the fail-closed CUDA-only error.
-    monkeypatch.setattr(NF12Linear, "SUPPORTS_CPU_OFFLOAD", True)
+    monkeypatch.setattr(NF12Linear, "SUPPORTS", NF12Linear.SUPPORTS | {KERNEL_FEATURE.CPU_OFFLOAD})
 
     gptqmodel_post_init(nn.Sequential(layer))
 

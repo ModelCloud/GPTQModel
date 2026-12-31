@@ -15,6 +15,9 @@ from pathlib import Path
 import pytest
 import torch
 
+from gptqmodel import OffloadConfig
+from gptqmodel.utils.load_policy import PlacementConfig
+
 
 _TEXT = [
     "tiny astro calibration sample one with enough tokens to survive filtering",
@@ -73,7 +76,7 @@ def _calibration(tokenizer):
 
 
 def _quantize(model_dir: Path, output_dir: Path, astro, calibration):
-    from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
+    from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel
     from gptqmodel.quantization.config import QuantizeConfig
 
     config = QuantizeConfig(
@@ -82,14 +85,14 @@ def _quantize(model_dir: Path, output_dir: Path, astro, calibration):
         desc_act=False,
         act_group_aware=False,
         astro=astro,
-        device="cpu",
-        offload_to_disk=False,
+        placement=PlacementConfig(device="cpu"),
+        offload=OffloadConfig(enabled=False),
     )
     model = GPTQModel.load(
         str(model_dir),
         quant=config,
         backend=BACKEND.TORCH,
-        dtype=torch.bfloat16,
+        dtypes=DtypeConfig(compute=torch.bfloat16),
     )
     model.quantize(
         CalibrationConfig(dataset=calibration, batch_size=1, min_length=1),
@@ -103,7 +106,7 @@ def _quantize(model_dir: Path, output_dir: Path, astro, calibration):
 def test_astro_model_quantize_save_reload_inference(tmp_path: Path):
     from safetensors.torch import load_file
 
-    from gptqmodel import BACKEND, GPTQModel
+    from gptqmodel import BACKEND, DtypeConfig, GPTQModel, PlacementConfig
     from gptqmodel.quantization import AstroConfig
 
     model_dir = tmp_path / "native"
@@ -152,7 +155,7 @@ def test_astro_model_quantize_save_reload_inference(tmp_path: Path):
     )
 
     reloaded = GPTQModel.load(
-        str(astro_dir), backend=BACKEND.TORCH, device="cpu", dtype=torch.bfloat16
+        str(astro_dir), backend=BACKEND.TORCH, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.bfloat16)
     )
     assert isinstance(reloaded.quantize_config.astro, AstroConfig)
     assert reloaded.quantize_config.astro == astro_config

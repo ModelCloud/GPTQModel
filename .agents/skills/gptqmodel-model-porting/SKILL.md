@@ -37,7 +37,7 @@ docs/transformers5-model-ports.md). Every supported model is selected by its def
    - masks from the package runtime (`create_causal_mask`,
      `create_sliding_window_causal_mask`, `create_bidirectional_mask`, ...);
      no `_prepare_4d_*`, `AttentionMaskConverter`, `_update_causal_mask`;
-   - attention through `ALL_ATTENTION_FUNCTIONS` / `eager_attn_forward`;
+   - attention through `ALL_ATTN_FUNCTIONS` / `eager_attn_forward`;
      layers subclass `GradientCheckpointingLayer`;
    - outputs via `@merge_with_config_defaults`, `@capture_outputs`,
      `_can_record_outputs` and `@can_return_tuple`; no manual
@@ -71,6 +71,18 @@ docs/transformers5-model-ports.md). Every supported model is selected by its def
    adapt external source, including Hugging Face Transformers modeling,
    configuration, or processor modules. The release and reference specify
    the behavior. The GPT-QModel implementation owns the code and structure.
+
+## Declare traits and capabilities
+
+Read [the capability contract](../../../docs/attention-support.md#adding-or-changing-an-architecture)
+before editing a port, definition or alias. Each definition owns a nonempty
+`TRAITS` and an explicit `SUPPORTS`, including task classes outside the map.
+Trace the selected model class, inherited forwards, component overrides and
+`ALL_ATTN_FUNCTIONS` or the port's own dispatch table. A generic Flash flag
+alone cannot qualify a generation. Verify FA2, FA3 and FA4 separately.
+Gate configuration-dependent differences in the definition resolver and
+device eligibility in `models/attn_support.py`. Keep typed `attn=` through
+both loader paths. Regenerate the matrix and run the linked checks.
 
 ## Continuous decoder onboarding
 
@@ -232,7 +244,8 @@ forward-path hits that discover model geometry or select a module.
    - **Shared layers.** Match each family's [scale placement, dropout and gain rounding](../gptqmodel-regression-test-design/references/model-ports.md#shared-layer-arithmetic)
      through the layer that selects the implementation. Check the input
      precision supplied by its caller.
-   - **Attention policy.** For hybrid decoders, compare
+   - **Attention policy.** Test [backend defaults, rejection and switching](../gptqmodel-regression-test-design/references/model-ports.md#attention-backend-selection)
+     through each component that runs attention. For hybrid decoders, compare
      [visible keys per query](../gptqmodel-regression-test-design/references/configuration-and-replay.md#calibration-mask-meaning-and-shape)
      in native forward and calibration under each supported policy.
      For encoder-decoder ports, check [source visibility](../gptqmodel-regression-test-design/references/model-ports.md#encoder-and-cross-attention-visibility)

@@ -3,6 +3,8 @@
 
 """Pack the six MLP expansions in every full-resolution residual stage."""
 
+from gptqmodel import capabilities as caps
+
 from ...utils.model import MODALITY
 from ..base import BaseQModel
 from ..local import LocalModelLoader
@@ -10,6 +12,9 @@ from ..ports.swin2sr.checkpoint import checkpoint_key
 
 
 class Swin2SRQModel(BaseQModel):
+    TRAITS = frozenset({caps.TRAIT.VISION})
+    SUPPORTS = caps.EAGER
+
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.swin2sr.configuration.Swin2SRConfig",
         model_class="gptqmodel.models.ports.swin2sr.modeling.Swin2SRForImageSuperResolution",

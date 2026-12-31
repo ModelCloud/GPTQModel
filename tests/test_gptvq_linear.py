@@ -5,6 +5,7 @@ from dataclasses import replace
 
 import pytest
 import torch
+from torch.utils._python_dispatch import TorchDispatchMode
 
 from gptqmodel.looper.checkpoint_modules import (
     packed_module_config,
@@ -117,6 +118,16 @@ def _packed_module(
 DEVICES = ["cpu"] + (["cuda"] if torch.cuda.is_available() else [])
 
 
+class _ScalarReadRecorder(TorchDispatchMode):
+    def __init__(self):
+        self.reads = 0
+
+    def __torch_dispatch__(self, func, types, args=(), kwargs=None):
+        if str(func) == "aten._local_scalar_dense.default":
+            self.reads += 1
+        return func(*args, **(kwargs or {}))
+
+
 def test_kernel_selection_and_declarations():
     kernel = select_quant_linear(
         bits=2,
@@ -132,13 +143,13 @@ def test_kernel_selection_and_declarations():
         out_features=8,
     )
     assert kernel is GPTVQLinear
-    assert GPTVQLinear.SUPPORTS_BACKENDS == [BACKEND.GPTVQ_TORCH]
-    assert GPTVQLinear.SUPPORTS_METHODS == [METHOD.GPTVQ]
-    assert GPTVQLinear.SUPPORTS_FORMATS == {FORMAT.GPTVQ: 100}
-    assert GPTVQLinear.SUPPORTS_BITS == [2]
-    assert GPTVQLinear.SUPPORTS_DESC_ACT == [False]
-    assert GPTVQLinear.SUPPORTS_SYM == [True]
-    assert GPTVQLinear.SUPPORTS_IN_FEATURES_DIVISIBLE_BY == [256]
+    assert GPTVQLinear.CONSTRAINTS.backends == (BACKEND.GPTVQ_TORCH,)
+    assert GPTVQLinear.CONSTRAINTS.methods == (METHOD.GPTVQ,)
+    assert GPTVQLinear.CONSTRAINTS.formats == {FORMAT.GPTVQ: 100}
+    assert GPTVQLinear.CONSTRAINTS.bits == (2,)
+    assert GPTVQLinear.CONSTRAINTS.desc_act == (False,)
+    assert GPTVQLinear.CONSTRAINTS.sym == (True,)
+    assert GPTVQLinear.CONSTRAINTS.in_features_divisible_by == (256,)
     assert GPTVQLinear.CHECKPOINT_REQUIRED_BUFFERS == (
         "gptvq_indices",
         "gptvq_codebook",
@@ -535,4 +546,35 @@ def test_first_forward_rejects_noncanonical_assigned_bias(dtype):
     state["bias"] = state["bias"].to(dtype)
     module.load_state_dict(state, assign=True)
     with pytest.raises(ValueError, match="bias must be float32"):
+        module(torch.ones(1, 256))
+
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_forward_tiles_without_revalidating_codebook(device):
+    module, _, _ = _packed_module(out_features=16, in_features=256, device=device)
+    module.DECODE_TILE_VALUES = 8 * module.in_features
+    x = torch.randn(4, 256, device=device)
+    with torch.no_grad():
+        expected = module(x)
+        recorder = _ScalarReadRecorder()
+        with recorder:
+            actual = module(x)
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+    assert recorder.reads == 0
+
+
+@pytest.mark.parametrize("damage", ["zero", "nan", "overflow"])
+def test_loaded_damaged_codebook_is_rejected_before_tile_decode(damage):
+    module, _, _ = _packed_module(out_features=8, in_features=256)
+    state = module.state_dict()
+    scale = state["gptvq_codebook_scale"].clone()
+    if damage == "zero":
+        scale.zero_()
+    elif damage == "nan":
+        scale[0] = float("nan")
+    else:
+        scale[0] = torch.finfo(torch.float32).max
+    state["gptvq_codebook_scale"] = scale
+    module.load_state_dict(state, assign=True)
+    with pytest.raises(ValueError):
         module(torch.ones(1, 256))

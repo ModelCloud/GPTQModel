@@ -16,7 +16,7 @@ from functools import lru_cache, partial
 import mlx.core as mx
 
 from .mlx_runtime import model_dtype as _model_dtype
-from .sealkv import KVBitsConfig, SealKVConfig, _codec_tables
+from .sealkv import KVBitsConfig, SealKVConfig, _codec_tables, sealkv_for_module
 from .sealkv_mlx import _REPLAY_SPANS, center, encode, replay, replay_cache, unrotate
 from .sealkv_mlx_attention import packed_attn
 from .sealkv_mlx_fit import adjusted_scale, fit_value_scales, top_two, unpack_rate2
@@ -340,7 +340,7 @@ def make_sealkv_mlx_cache(model, config: SealKVConfig, dtype=None, *, balance_ap
     def layer_cache(path, width):
         from dataclasses import replace
 
-        policy = config.for_module(path)
+        policy = sealkv_for_module(config, path)
         if policy.balance and balance_applied:
             policy = replace(policy, balance=False)
         return SealKVMlxCache(policy, int(width), dtype)

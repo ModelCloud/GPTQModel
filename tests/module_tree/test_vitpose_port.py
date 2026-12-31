@@ -8,7 +8,17 @@ from pathlib import Path
 import pytest
 import torch
 
-from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, DtypeConfig, EagerAttn, GPTQConfig, GPTQModel, HubConfig
+from gptqmodel import (
+    BACKEND,
+    AWQConfig,
+    CalibrationConfig,
+    DtypeConfig,
+    EagerAttn,
+    GPTQConfig,
+    GPTQModel,
+    HubConfig,
+    PlacementConfig,
+)
 from gptqmodel.models.definitions.vitpose import VitPoseQModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.vitpose.checkpoint import checkpoint_key, normalize_checkpoint_state
@@ -127,7 +137,7 @@ def test_vitpose_nested_checkpoint_and_packed_reload(tmp_path, recipe, plus):
         (_PORT / "preprocessor_config.json").read_text(), encoding="utf-8"
     )
     options = {"backend": BACKEND.TORCH, "attn": EagerAttn(), "dtypes": DtypeConfig(compute=torch.bfloat16)}
-    quant = recipe(bits=4, group_size=16, device="cpu", fallback=None)
+    quant = recipe(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), fallback=None)
     working = GPTQModel.load(tmp_path, quant=quant, hub=HubConfig(subfolder="variants/base", offline=True), **options)
     rng = torch.Generator().manual_seed(61)
     images = torch.randint(0, 256, (5, 3, 61, 59), generator=rng, dtype=torch.uint8)
@@ -144,7 +154,7 @@ def test_vitpose_nested_checkpoint_and_packed_reload(tmp_path, recipe, plus):
         for key, weight in dense.state_dict().items():
             if key.removesuffix(".weight") not in paths:
                 torch.testing.assert_close(tensors.get_tensor(key), weight, rtol=0, atol=0)
-    packed = GPTQModel.load(dest, device="cpu", hub=HubConfig(offline=True), **options)
+    packed = GPTQModel.load(dest, placement=PlacementConfig(device="cpu"), hub=HubConfig(offline=True), **options)
     assert packed.tokenizer is None
     inputs = packed.processor(images[-1], boxes=[[[0, 0, 59, 61]]], return_tensors="pt")
     assert inputs.pixel_values.shape == (1, 3, 256, 192)

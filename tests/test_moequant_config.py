@@ -86,7 +86,7 @@ def test_moequant_serialized_kwargs_roundtrip():
             ebss=EBSSConfig(num_sentences=2, seq_len=8, width=2, seed=3)
         ),
     )
-    rebuilt = QuantizeConfig(**config.to_dict())
+    rebuilt = QuantizeConfig.from_quant_config(config.to_dict())
     assert isinstance(rebuilt, GPTQConfig)
     assert rebuilt.moequant == config.moequant
     assert rebuilt.is_quantized_by_moequant() is True

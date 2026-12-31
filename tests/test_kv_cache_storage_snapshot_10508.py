@@ -149,7 +149,7 @@ def test_snapshot_shared_offset_views_across_layers_and_kv(device):
 @pytest.mark.parametrize(
     ("policy", "packed_cls"),
     [
-        pytest.param(TurboQuantConfig(key_bits=4, value_bits=4), TurboQuantLayer, id="turboquant"),
+        pytest.param(TurboQuantConfig(bits=KVBitsConfig(4, 4)), TurboQuantLayer, id="turboquant"),
         pytest.param(SealKVConfig(bits=KVBitsConfig(4, 2)), SealKVLayer, id="sealkv"),
     ],
 )
@@ -282,7 +282,7 @@ def test_measure_model_releases_passed_and_returned_caches_before_next_forward(
             return model(*args, cache=cache, use_cache=use_cache, **kwargs)
 
     budget = SimpleNamespace(kv_cache=None, weights_bytes=0, max_context_tokens=lambda: None)
-    stub = SimpleNamespace(model=_DistinctModel(), budget=lambda: budget, kv_quant=None)
+    stub = SimpleNamespace(model=_DistinctModel(), budget=lambda: budget, kv_config=None)
     monkeypatch.setattr(calibrate, "GPTQModel", SimpleNamespace(load=lambda *args, **kwargs: stub))
 
     real_make_cache = calibrate.make_kv_quant_cache

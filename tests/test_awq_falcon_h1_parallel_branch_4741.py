@@ -26,12 +26,13 @@ from safetensors.torch import load_file
 from test_awq_scaling_groups import _BASE_CONFIG, _features, _field_names, _tiny_model
 from transformers import AutoConfig, AutoModelForCausalLM
 
-from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, OffloadConfig
 from gptqmodel.looper.awq_processor import AWQProcessor
 from gptqmodel.models.auto import MODEL_MAP
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.quantization.awq.utils.module import get_op_name
 from gptqmodel.quantization.config import AWQConfig
+from gptqmodel.utils.load_policy import PlacementConfig
 from tests.tiny_tokenizer import write_tiny_tokenizer
 
 
@@ -95,9 +96,9 @@ def test_falcon_h1_checkpoint_load_preserves_fp32_a_log(tmp_path, dtype):
 
     model = GPTQModel.load(
         str(tmp_path),
-        quant=AWQConfig(bits=4, group_size=32, device="cpu", offload_to_disk=False),
+        quant=AWQConfig(bits=4, group_size=32, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=False)),
         backend=BACKEND.TORCH,
-        dtype=dtype,
+        dtypes=DtypeConfig(compute=dtype),
     )
     for name, weight in transitions.items():
         parameter = model.model.get_parameter(name)
@@ -150,7 +151,7 @@ def test_awq_scales_the_parallel_branch_instead_of_falling_back(tmp_path, monkey
 
     model = GPTQModel.load(
         str(tmp_path / "source"),
-        quant=AWQConfig(bits=4, group_size=32, device="cpu", offload_to_disk=False),
+        quant=AWQConfig(bits=4, group_size=32, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=False)),
         backend=BACKEND.TORCH,
     )
     layer0 = model.model.model.layers[0]

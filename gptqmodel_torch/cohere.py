@@ -7,6 +7,7 @@ import math
 import torch
 from torch import nn
 
+from . import norm as norm_ops
 from .llama import _MLP, _Attn, _positive_float, _StandaloneDecoder
 from .nn import rms_norm
 
@@ -18,8 +19,7 @@ class _LayerNorm(nn.Module):
         self.eps = eps
 
     def forward(self, x):
-        values = x.float()
-        centered = values - values.mean(-1, keepdim=True)
+        centered = norm_ops.center_last(x.float())
         return self.weight * rms_norm(centered, self.eps).to(x.dtype)
 
 

@@ -8,12 +8,17 @@ that set at config construction instead of failing later at kernel selection.
 
 import pytest
 
+from gptqmodel import OffloadConfig
 from gptqmodel.quantization.config import (
     METHOD,
+    AAACConfig,
     ADMMQConfig,
+    AffineQuantConfig,
     AWQConfig,
     BitsAndBytesConfig,
+    DuQuantConfig,
     EXL3Config,
+    FlatQuantConfig,
     FP8Config,
     GGUFBits,
     GGUFConfig,
@@ -26,6 +31,7 @@ from gptqmodel.quantization.config import (
     QuantizeConfig,
     ReCastConfig,
     RTNConfig,
+    SpQRConfig,
     TesseraQConfig,
     TSGOConfig,
     VPTQConfig,
@@ -46,7 +52,12 @@ SUPPORTED_BITS = {
     AWQConfig: (2, 3, 4, 8),
     QQQConfig: (4,),
     ReCastConfig: (2, 3, 4),
+    AffineQuantConfig: (2, 3, 4, 8),
+    FlatQuantConfig: (2, 3, 4, 8),
+    DuQuantConfig: (4,),
     GPTVQConfig: (2,),
+    AAACConfig: (4,),
+    SpQRConfig: (3,),
     ParoConfig: (4,),
     FP8Config: (8,),
     BitsAndBytesConfig: (4, 8),
@@ -59,17 +70,18 @@ SUPPORTED_BITS = {
 def _build(config_cls, bits, **kwargs):
     if config_cls is QescConfig:
         kwargs.setdefault("qesc_top_k", 4)
-    return config_cls(bits=bits, offload_to_disk=False, **kwargs)
+    return config_cls(bits=bits, offload=OffloadConfig(enabled=False), **kwargs)
 
 
 @pytest.mark.parametrize("config_cls", list(SUPPORTED_BITS))
 @pytest.mark.parametrize("bits", [2.5, 2.25, 4.5, "2.5"])
 def test_fractional_bits_is_rejected(config_cls, bits):
-    match = (
-        "not an integer trellis width"
-        if config_cls is EXL3Config
-        else "not an integer bit width"
-    )
+    if config_cls is EXL3Config:
+        match = "not an integer trellis width"
+    elif config_cls is SpQRConfig:
+        match = "must be one of"
+    else:
+        match = "not an integer bit width"
     with pytest.raises(ValueError, match=match):
         _build(config_cls, bits)
 
@@ -80,11 +92,12 @@ def test_bits_outside_method_support_is_rejected(config_cls, supported, bits):
     if bits in supported:
         _build(config_cls, bits)
     else:
-        match = (
-            "between 1.0 and 8.0"
-            if config_cls is EXL3Config
-            else "supported bit widths"
-        )
+        if config_cls is EXL3Config:
+            match = "between 1.0 and 8.0"
+        elif config_cls is SpQRConfig:
+            match = "must be one of"
+        else:
+            match = "supported bit widths"
         with pytest.raises(ValueError, match=match):
             _build(config_cls, bits)
 
@@ -184,6 +197,21 @@ def test_bitsandbytes_dynamic_bits_is_validated_without_int_truncation():
     )
 
 
+def test_spqr_dynamic_bits_must_be_three():
+    with pytest.raises(ValueError, match="must be one of"):
+        _build(
+            SpQRConfig,
+            3,
+            dynamic={"model.layers.0.mlp.down_proj": {"bits": 4}},
+        )
+
+    _build(
+        SpQRConfig,
+        3,
+        dynamic={"model.layers.0.mlp.down_proj": {"bits": 3}},
+    )
+
+
 def test_dynamic_error_names_the_layer_and_field():
     with pytest.raises(
         ValueError,
@@ -201,27 +229,33 @@ def test_quantize_config_dispatcher_uses_method_support():
         ValueError,
         match=r"`bits=5` is not supported for method `awq`",
     ):
-        QuantizeConfig(quant_method=METHOD.AWQ, bits=5, offload_to_disk=False)
+        QuantizeConfig(method=METHOD.AWQ, bits=5, offload=OffloadConfig(enabled=False))
 
     with pytest.raises(
         ValueError,
         match=r"`bits=3` is not supported for method `qqq`",
     ):
-        QuantizeConfig(quant_method=METHOD.QQQ, bits=3, offload_to_disk=False)
+        QuantizeConfig(method=METHOD.QQQ, bits=3, offload=OffloadConfig(enabled=False))
 
     with pytest.raises(
         ValueError,
         match=r"`bits=3` is not supported for method `paro`",
     ):
-        QuantizeConfig(quant_method=METHOD.PARO, bits=3, offload_to_disk=False)
+        QuantizeConfig(method=METHOD.PARO, bits=3, offload=OffloadConfig(enabled=False))
 
-    cfg = QuantizeConfig(quant_method=METHOD.AWQ, bits=4, offload_to_disk=False)
+    cfg = QuantizeConfig(method=METHOD.AWQ, bits=4, offload=OffloadConfig(enabled=False))
     assert isinstance(cfg, AWQConfig)
 
-    for bits in (2, 3):
-        assert isinstance(QuantizeConfig(quant_method=METHOD.AWQ, bits=bits, offload_to_disk=False), AWQConfig)
+    with pytest.raises(ValueError, match="must be one of"):
+        QuantizeConfig(method=METHOD.SPQR, bits=4, offload=OffloadConfig(enabled=False))
 
-    cfg = QuantizeConfig(quant_method=METHOD.AWQ, bits=8, offload_to_disk=False)
+    cfg = QuantizeConfig(method=METHOD.SPQR, bits=3, offload=OffloadConfig(enabled=False))
+    assert isinstance(cfg, SpQRConfig)
+
+    for bits in (2, 3):
+        assert isinstance(QuantizeConfig(method=METHOD.AWQ, bits=bits, offload=OffloadConfig(enabled=False)), AWQConfig)
+
+    cfg = QuantizeConfig(method=METHOD.AWQ, bits=8, offload=OffloadConfig(enabled=False))
     assert isinstance(cfg, AWQConfig)
 
 
@@ -230,7 +264,7 @@ def test_exl3_fractional_error_names_the_width_that_would_have_been_used():
         ValueError,
         match="not an integer trellis width",
     ) as excinfo:
-        EXL3Config(bits=2.5, offload_to_disk=False)
+        EXL3Config(bits=2.5, offload=OffloadConfig(enabled=False))
 
     message = str(excinfo.value)
     assert "2.5" in message
@@ -243,7 +277,7 @@ def test_exl3_fractional_head_bits_and_dynamic_widths_are_rejected():
         ValueError,
         match=r"`head_bits=4\.5` is not an integer trellis width",
     ):
-        EXL3Config(bits=3, head_bits=4.5, offload_to_disk=False)
+        EXL3Config(bits=3, head_bits=4.5, offload=OffloadConfig(enabled=False))
 
     with pytest.raises(
         ValueError,
@@ -252,7 +286,7 @@ def test_exl3_fractional_head_bits_and_dynamic_widths_are_rejected():
         EXL3Config(
             bits=3,
             dynamic={"model.layers.0.mlp.down_proj": {"bits": 2.5}},
-            offload_to_disk=False,
+            offload=OffloadConfig(enabled=False),
         )
 
 
@@ -263,7 +297,7 @@ def test_exl3_integer_dynamic_map_expresses_a_fractional_average():
             "model.layers.0.mlp.up_proj": {"bits": 2},
             "model.layers.1.mlp.down_proj": {"bits": 3},
         },
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
     )
 
     assert cfg.runtime_bits == 4
@@ -273,7 +307,7 @@ def test_exl3_integer_dynamic_map_expresses_a_fractional_average():
 
 
 def test_exl3_integer_bits_round_trip():
-    cfg = EXL3Config(bits=3, offload_to_disk=False)
+    cfg = EXL3Config(bits=3, offload=OffloadConfig(enabled=False))
 
     payload = cfg.to_dict()
     assert payload["bits"] == 3.0
@@ -282,7 +316,7 @@ def test_exl3_integer_bits_round_trip():
 
 def test_gguf_bits_outside_aliases_is_rejected():
     with pytest.raises(ValueError, match="supported bit widths"):
-        GGUFConfig(bits=7, offload_to_disk=False)
+        GGUFConfig(bits=7, offload=OffloadConfig(enabled=False))
 
     _build(GGUFConfig, "q4_0")
     _build(GGUFConfig, "q3_k")
@@ -299,9 +333,9 @@ def test_dispatcher_honors_explicit_gguf_method():
     an unsupported GGUF width bypass the GGUF width check entirely."""
 
     with pytest.raises(ValueError, match="supported bit widths"):
-        QuantizeConfig(quant_method=METHOD.GGUF, bits=7, offload_to_disk=False)
+        QuantizeConfig(method=METHOD.GGUF, bits=7, offload=OffloadConfig(enabled=False))
 
-    cfg = QuantizeConfig(quant_method=METHOD.GGUF, bits=3, offload_to_disk=False)
+    cfg = QuantizeConfig(method=METHOD.GGUF, bits=3, offload=OffloadConfig(enabled=False))
     assert isinstance(cfg, GGUFConfig)
     assert cfg.bits == 3
 

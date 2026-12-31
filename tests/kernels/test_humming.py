@@ -15,13 +15,16 @@ import json
 import pytest
 import torch
 
+from gptqmodel.kernel_capabilities import KERNEL_FEATURE
 from gptqmodel.nn_modules.qlinear.humming import AwqHummingLinear, HummingLinear
 from gptqmodel.quantization import FORMAT, METHOD
 from gptqmodel.utils import importer
 from gptqmodel.utils.backend import BACKEND
 from gptqmodel.utils.humming import (
+    _HUMMING_TILED_AWQ,
     HUMMING_AWQ_BITS,
     HUMMING_GPTQ_BITS,
+    _convert_awq_humming_tensors,
     humming_apply_linear,
     humming_compute_config,
     humming_import_exception,
@@ -335,6 +338,67 @@ def test_awq_humming_matches_dequantized_reference(bits: int, group_size: int):
 
 
 @requires_humming
+@pytest.mark.parametrize(
+    ("in_features", "out_features", "group_size"),
+    [
+        (512, 256, 32),
+        (512, 256, 64),
+        (512, 256, 128),
+        (640, 256, 128),
+        (384, 192, 128),
+        (512, 256, -1),
+    ],
+)
+def test_awq_humming_tiled_conversion_is_bitwise_equal(
+    in_features: int, out_features: int, group_size: int
+):
+    """The tiled converter must reproduce humming's schema conversion exactly."""
+
+    if not _HUMMING_TILED_AWQ:
+        pytest.skip("installed humming has no tiled AWQ conversion support")
+
+    from humming.schema import BaseWeightSchema
+
+    torch.manual_seed(101 + in_features + out_features + group_size)
+    weight = torch.randn(out_features, in_features, dtype=torch.float16) * 0.5
+    codes, scales, zeros = _quantize(weight, bits=4, group_size=group_size, sym=False)
+    qweight = _pack_awq(codes.T.contiguous(), 4)
+    qzeros = _pack_awq(zeros.T.contiguous(), 4)
+    bias = torch.randn(out_features, dtype=torch.float16)
+
+    device = _device()
+    source = {
+        "qweight": qweight.to(device),
+        "scales": scales.T.contiguous().to(device),
+        "qzeros": qzeros.to(device),
+        "bias": bias.to(device),
+    }
+    config = {"quant_method": "awq", "bits": 4, "group_size": group_size, "zero_point": True}
+    schema = BaseWeightSchema.from_config(config)
+    ref_schema, ref = schema.convert_humming(
+        tensors=dict(source),
+        shape_n_stacks=[out_features],
+        shape_k_stacks=[in_features],
+        param_dtype=torch.float16,
+        device=device,
+        allow_inplace=True,
+    )
+    got_schema, got = _convert_awq_humming_tensors(
+        schema,
+        source_tensors=dict(source),
+        shape_n=out_features,
+        shape_k=in_features,
+        param_dtype=torch.float16,
+        device=device,
+        allow_inplace=True,
+    )
+    assert got_schema == ref_schema
+    assert set(got) == set(ref)
+    for name in ref:
+        assert torch.equal(got[name], ref[name]), f"{name} differs from humming schema"
+
+
+@requires_humming
 def test_humming_pads_tile_misaligned_shapes():
     """in/out features that are not humming tile multiples still round-trip."""
 
@@ -405,6 +469,51 @@ def test_humming_wider_activation_round_trips_its_dtype():
     assert out.shape == (4, out_features)
 
 
+@requires_humming
+@pytest.mark.parametrize(("batch", "sequence"), [(2, 256), (3, 128)])
+def test_humming_nonviewable_wider_activation_matches_reference(
+    batch: int, sequence: int
+):
+    """Flattening a non-viewable wider activation must not change the result."""
+
+    in_features, out_features = 512, 256
+    bits, group_size = 4, 128
+    module, codes, scales, zeros, bias = _make_gptq(
+        in_features=in_features,
+        out_features=out_features,
+        bits=bits,
+        group_size=group_size,
+        sym=True,
+        dtype=torch.float16,
+        bias=True,
+    )
+    backing = torch.randn(
+        sequence, batch, in_features, dtype=torch.float32, device=_device()
+    )
+    x = backing.transpose(0, 1)
+    flat = x.reshape(-1, in_features)
+    assert flat.data_ptr() != x.data_ptr(), "fixture must force a non-viewable flatten"
+
+    got = module(x)
+    control = module(x.contiguous())
+    assert control.shape == got.shape
+    assert control.dtype == got.dtype == torch.float32
+
+    # The Humming kernel runs in the layer's fp16 compute dtype and casts the
+    # public result back to fp32. Compare against the dequantized fp16-compute
+    # oracle rounded once to fp16, then widened by the public dtype cast.
+    ref = _reference_linear(
+        flat.to(torch.float16),
+        codes.to(_device()),
+        scales,
+        zeros,
+        group_size,
+        bias,
+    ).to(torch.float16)
+    _assert_matches_reference(got.reshape(-1, out_features), ref, atol=0.05)
+    _assert_matches_reference(control.reshape(-1, out_features), ref, atol=0.05)
+
+
 def test_humming_compute_config_uses_explicit_arguments():
     assert json.loads(humming_compute_config()) == {
         "use_batch_invariant": False,
@@ -450,16 +559,16 @@ def test_humming_batch_invariant_is_reproducible():
 
 
 def test_humming_backend_registration():
-    assert HummingLinear.SUPPORTS_BACKENDS == [BACKEND.HUMMING]
-    assert AwqHummingLinear.SUPPORTS_BACKENDS == [BACKEND.HUMMING]
-    assert HummingLinear.SUPPORTS_METHODS == [METHOD.GPTQ]
-    assert AwqHummingLinear.SUPPORTS_METHODS == [METHOD.AWQ]
-    assert FORMAT.GPTQ in HummingLinear.SUPPORTS_FORMATS
-    assert FORMAT.GPTQ_V2 in HummingLinear.SUPPORTS_FORMATS
-    assert FORMAT.GEMM in AwqHummingLinear.SUPPORTS_FORMATS
+    assert HummingLinear.CONSTRAINTS.backends == (BACKEND.HUMMING,)
+    assert AwqHummingLinear.CONSTRAINTS.backends == (BACKEND.HUMMING,)
+    assert HummingLinear.CONSTRAINTS.methods == (METHOD.GPTQ,)
+    assert AwqHummingLinear.CONSTRAINTS.methods == (METHOD.AWQ,)
+    assert FORMAT.GPTQ in HummingLinear.CONSTRAINTS.formats
+    assert FORMAT.GPTQ_V2 in HummingLinear.CONSTRAINTS.formats
+    assert FORMAT.GEMM in AwqHummingLinear.CONSTRAINTS.formats
     # Priority 0 = format support without changing AUTO's default kernel.
-    assert all(priority == 0 for priority in HummingLinear.SUPPORTS_FORMATS.values())
-    assert all(priority == 0 for priority in AwqHummingLinear.SUPPORTS_FORMATS.values())
+    assert all(priority == 0 for priority in HummingLinear.CONSTRAINTS.formats.values())
+    assert all(priority == 0 for priority in AwqHummingLinear.CONSTRAINTS.formats.values())
 
 
 def test_humming_is_registered_but_not_auto_selected(monkeypatch):
@@ -665,12 +774,12 @@ def test_humming_float_formats_registered():
         HummingMXFP4Linear,
     )
 
-    assert HummingFP8Linear.SUPPORTS_BACKENDS == [BACKEND.HUMMING]
-    assert HummingFP8Linear.SUPPORTS_METHODS == [METHOD.FP8]
-    assert HummingFP8Linear.SUPPORTS_FORMATS == {FORMAT.FP8: 0}
-    assert HummingMXFP4Linear.SUPPORTS_BACKENDS == [BACKEND.HUMMING]
-    assert HummingMXFP4Linear.SUPPORTS_METHODS == [METHOD.MACAQ]
-    assert HummingMXFP4Linear.SUPPORTS_FORMATS == {FORMAT.MXFP4: 0}
+    assert HummingFP8Linear.CONSTRAINTS.backends == (BACKEND.HUMMING,)
+    assert HummingFP8Linear.CONSTRAINTS.methods == (METHOD.FP8,)
+    assert HummingFP8Linear.CONSTRAINTS.formats == {FORMAT.FP8: 0}
+    assert HummingMXFP4Linear.CONSTRAINTS.backends == (BACKEND.HUMMING,)
+    assert HummingMXFP4Linear.CONSTRAINTS.methods == (METHOD.MACAQ,)
+    assert HummingMXFP4Linear.CONSTRAINTS.formats == {FORMAT.MXFP4: 0}
 
     assert (
         importer.get_kernel_for_backend(BACKEND.HUMMING, METHOD.FP8, FORMAT.FP8)
@@ -712,5 +821,5 @@ def test_humming_declares_neither_a_compiled_level_nor_graph_capture():
         HummingFP8Linear,
         HummingMXFP4Linear,
     ):
-        assert cls.SUPPORTS_COMPILE_LEVEL == COMPILE_LEVEL.EAGER, cls.__name__
-        assert cls.SUPPORTS_GRAPH_CAPTURE is False, cls.__name__
+        assert cls.CONSTRAINTS.compile_level == COMPILE_LEVEL.EAGER, cls.__name__
+        assert (KERNEL_FEATURE.GRAPH_CAPTURE in cls.SUPPORTS) is False, cls.__name__

@@ -1173,6 +1173,78 @@ int qqq_cuda(
   return ret;
 }
 
+// Whether any launch of `qqq_cuda` reaches `global_reduce`, the only code
+// that reads or writes the INT32 `C` buffer.  When every threadblock owns
+// whole output-column slices (`iters % k_tiles == 0` for each batch chunk),
+// `C` is never touched and one placeholder row keeps the pointer valid.
+// Mirror `qqq_cuda`'s thread selection, batch chunking, group alignment and
+// slice geometry so the Python allocator and this validator agree.
+static bool qqq_gemm_uses_global_reduce(
+  int prob_m,
+  int prob_n,
+  int prob_k,
+  int groupsize,
+  int thread_k,
+  int thread_n,
+  int sms,
+  int max_par,
+  int dev
+) {
+  if (prob_m <= 0 || prob_n <= 0 || prob_k <= 0)
+    return false;
+  if (sms == -1 &&
+      cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, dev) != cudaSuccess)
+    return true;
+  if (sms <= 0 || max_par <= 0)
+    return true;
+
+  thread_config_t th_config;
+  if (thread_k != -1 && thread_n != -1) {
+    th_config = thread_config_t{thread_k, thread_n, USER_THREADS};
+  } else {
+    th_config = determine_thread_config(prob_m, prob_n, prob_k);
+  }
+  int group_blocks = (groupsize == -1) ? -1 : groupsize / 16;
+  if (!is_valid_config(th_config, prob_m, prob_n, prob_k) ||
+      (group_blocks != -1 && prob_k % group_blocks != 0))
+    return true;
+
+  const int thread_k_blocks = th_config.thread_k / 16;
+  const int thread_n_blocks = th_config.thread_n / 16;
+  const int k_tiles = prob_k / 16 / thread_k_blocks;
+  const int n_tiles = prob_n / 16 / thread_n_blocks;
+  if (k_tiles <= 0 || n_tiles <= 0)
+    return true;
+  const int ratio = (group_blocks == -1) ? 1 : group_blocks / thread_k_blocks;
+  if (ratio <= 0)
+    return true;
+
+  const int tot_m = prob_m;
+  const int tot_m_blocks = ceildiv(tot_m, 16);
+  const int pad = 16 * tot_m_blocks - tot_m;
+  for (int i = 0; i < tot_m_blocks; i += 4) {
+    int thread_m_blocks = tot_m_blocks - i;
+    int launch_m = tot_m - 16 * i;
+    if (thread_m_blocks > 4) {
+      int par = (16 * thread_m_blocks - pad) / 64;
+      if (par > max_par)
+        par = max_par;
+      launch_m = 64 * par;
+      i += 4 * (par - 1);
+      thread_m_blocks = 4;
+    }
+    int parallel = 1;
+    if (launch_m > 16 * thread_m_blocks)
+      parallel = launch_m / (16 * thread_m_blocks);
+    int iters = ceildiv(k_tiles * n_tiles * parallel, sms);
+    if (group_blocks != -1)
+      iters = ratio * ceildiv(iters, ratio);
+    if (iters % k_tiles != 0)
+      return true;
+  }
+  return false;
+}
+
 void qqq_gemm(
   const torch::Tensor& A,
   const torch::Tensor& B,
@@ -1227,16 +1299,30 @@ void qqq_gemm(
     AT_ERROR("C must be contiguous.");
   if (C.device() != device)
     AT_ERROR("C must be on the same device as A.");
-  // The kernel indexes at most 16 rows per 16-row batch block, and a batch
-  // above 64 rows launches at most min(max_par, m / 64) parallel 64-row
-  // problems.  Allocating the full max_par * 64 rows for a small decode batch
+  // `global_reduce` predicates every C access with the live batch row, so a
+  // batch up to 64 rows needs exactly its own rows (M=1 needs one row, not the
+  // 16-row tile pitch).  A batch above 64 rows launches at most
+  // min(max_par, m / 64) parallel 64-row problems and each problem owns 64
+  // rows.  Allocating the full max_par * 64 rows for a small decode batch
   // would waste most of the per-call reduce buffer.
+  // When the launch geometry never reaches `global_reduce`, one placeholder
+  // row is enough; `qqq_cuda` still receives a valid, non-null pointer.
   const int64_t min_c_rows = prob_m <= 64
-      ? static_cast<int64_t>(ceildiv(prob_m, 16)) * 16
+      ? static_cast<int64_t>(prob_m)
       : static_cast<int64_t>(std::min(max_par, prob_m / 64)) * 64;
-  if (C.size(0) < min_c_rows || C.size(1) != prob_n)
+  const int groupsize_hint = (s3.numel() != 0) ? 128 : -1;
+  const bool needs_global_reduce =
+      prob_m > 0 && prob_n > 0 && prob_k > 0 &&
+      qqq_gemm_uses_global_reduce(
+        prob_m, prob_n, prob_k, groupsize_hint, thread_k, thread_n,
+        sms, max_par, A.get_device());
+  const int64_t required_c_rows =
+      (prob_m <= 0 || prob_n <= 0 || prob_k <= 0 || needs_global_reduce)
+          ? min_c_rows
+          : 1;
+  if (C.size(0) < required_c_rows || C.size(1) != prob_n)
     AT_ERROR(
-      "C must have shape (>= ", min_c_rows, ", ", prob_n, "), but got (",
+      "C must have shape (>= ", required_c_rows, ", ", prob_n, "), but got (",
       C.size(0), ", ", C.size(1), ")."
     );
 

@@ -16,6 +16,7 @@ import torch
 import torch.nn as nn
 
 from gptqmodel.models.definitions.mpt import MptQModel
+from gptqmodel.utils.load_policy import PlacementConfig
 
 
 class _ResidualMLP(nn.Module):
@@ -78,7 +79,7 @@ def test_awq_quantize_on_mpt_applies_the_ffn_scale_group(tmp_path):
     from tokenizers.trainers import WordLevelTrainer
     from transformers import PreTrainedTokenizerFast
 
-    from gptqmodel import GPTQModel
+    from gptqmodel import DtypeConfig, GPTQModel
     from gptqmodel.quantization.config import FORMAT, AWQConfig, CalibrationConfig
 
     config = getattr(transformers, "MptConfig", None)
@@ -109,8 +110,8 @@ def test_awq_quantize_on_mpt_applies_the_ffn_scale_group(tmp_path):
 
     model = GPTQModel.load(
         str(model_dir),
-        quant=AWQConfig(bits=4, group_size=32, format=FORMAT.GEMM, device="cpu"),
-        dtype=torch.float16,
+        quant=AWQConfig(bits=4, group_size=32, format=FORMAT.GEMM, placement=PlacementConfig(device="cpu")),
+        dtypes=DtypeConfig(compute=torch.float16),
     )
 
     generator = torch.Generator().manual_seed(0)

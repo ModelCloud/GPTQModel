@@ -9,6 +9,8 @@ from typing import Any, Callable, Optional, Tuple
 
 import torch
 
+from gptqmodel.kernel_capabilities import KERNEL_FEATURE, KERNEL_TRAIT, KernelConstraints
+
 from ...adapter.adapter import Adapter, Lora
 from ...models._const import DEVICE, PLATFORM
 from ...quantization import FORMAT, METHOD
@@ -17,6 +19,7 @@ from ...utils.logger import setup_logger
 from ...utils.python import has_gil_disabled
 from ...utils.rocm import IS_ROCM
 from . import gguf_bias_cuda
+from ._adapter_output import finish_adapter
 from ._compile_support import COMPILE_LEVEL
 from ._runtime_cache import tensor_cache_key
 from .gguf import GGUFTorchLinear, _unpack_q4_k_scale_min_torch, gguf_tensor_qtype
@@ -314,122 +317,28 @@ if _TRITON_AVAILABLE:
                     corrected = acc + tl.load(bias_ptr + col).to(tl.float64)
                     tl.store(out_ptr + row * n + col, corrected.to(out_ptr.dtype.element_ty))
 
+    def _config(m, n, *, stages, warps):
+        return triton.Config({"BLOCK_SIZE_M": m, "BLOCK_SIZE_N": n}, num_stages=stages, num_warps=warps)
+
+
     _GGUF_TRITON_SMALL_CONFIGS = [
-        triton.Config(
-            {
-                "BLOCK_SIZE_M": 8,
-                "BLOCK_SIZE_N": 32,
-            },
-            num_stages=2,
-            num_warps=4,
-        ),
-        triton.Config(
-            {
-                "BLOCK_SIZE_M": 16,
-                "BLOCK_SIZE_N": 32,
-            },
-            num_stages=2,
-            num_warps=4,
-        ),
-        triton.Config(
-            {
-                "BLOCK_SIZE_M": 16,
-                "BLOCK_SIZE_N": 64,
-            },
-            num_stages=2,
-            num_warps=4,
-        ),
+        _config(8, 32, stages=2, warps=4),
+        _config(16, 32, stages=2, warps=4),
+        _config(16, 64, stages=2, warps=4),
     ]
 
     _GGUF_TRITON_LARGE_CONFIGS = [
-        triton.Config(
-            {
-                "BLOCK_SIZE_M": 8,
-                "BLOCK_SIZE_N": 16,
-            },
-            num_stages=2,
-            num_warps=2,
-        ),
-        triton.Config(
-            {
-                "BLOCK_SIZE_M": 8,
-                "BLOCK_SIZE_N": 32,
-            },
-            num_stages=2,
-            num_warps=2,
-        ),
-        triton.Config(
-            {
-                "BLOCK_SIZE_M": 16,
-                "BLOCK_SIZE_N": 16,
-            },
-            num_stages=2,
-            num_warps=2,
-        ),
-        triton.Config(
-            {
-                "BLOCK_SIZE_M": 16,
-                "BLOCK_SIZE_N": 16,
-            },
-            num_stages=4,
-            num_warps=4,
-        ),
-        triton.Config(
-            {
-                "BLOCK_SIZE_M": 8,
-                "BLOCK_SIZE_N": 32,
-            },
-            num_stages=4,
-            num_warps=4,
-        ),
-        triton.Config(
-            {
-                "BLOCK_SIZE_M": 16,
-                "BLOCK_SIZE_N": 32,
-            },
-            num_stages=2,
-            num_warps=4,
-        ),
-        triton.Config(
-            {
-                "BLOCK_SIZE_M": 16,
-                "BLOCK_SIZE_N": 32,
-            },
-            num_stages=4,
-            num_warps=4,
-        ),
-        triton.Config(
-            {
-                "BLOCK_SIZE_M": 16,
-                "BLOCK_SIZE_N": 64,
-            },
-            num_stages=2,
-            num_warps=4,
-        ),
-        triton.Config(
-            {
-                "BLOCK_SIZE_M": 32,
-                "BLOCK_SIZE_N": 16,
-            },
-            num_stages=2,
-            num_warps=4,
-        ),
-        triton.Config(
-            {
-                "BLOCK_SIZE_M": 32,
-                "BLOCK_SIZE_N": 32,
-            },
-            num_stages=2,
-            num_warps=4,
-        ),
-        triton.Config(
-            {
-                "BLOCK_SIZE_M": 32,
-                "BLOCK_SIZE_N": 64,
-            },
-            num_stages=2,
-            num_warps=8,
-        ),
+        _config(8, 16, stages=2, warps=2),
+        _config(8, 32, stages=2, warps=2),
+        _config(16, 16, stages=2, warps=2),
+        _config(16, 16, stages=4, warps=4),
+        _config(8, 32, stages=4, warps=4),
+        _config(16, 32, stages=2, warps=4),
+        _config(16, 32, stages=4, warps=4),
+        _config(16, 64, stages=2, warps=4),
+        _config(32, 16, stages=2, warps=4),
+        _config(32, 32, stages=2, warps=4),
+        _config(32, 64, stages=2, warps=8),
     ]
     _GGUF_TRITON_LARGE_NUM_BLOCKS = 16
 
@@ -444,8 +353,10 @@ if _TRITON_AVAILABLE:
         return tl.dot(activation, low, accumulator)
 
 
+    # Q1 shares one dot loop. Keep separate launch signatures and tuning
+    # caches for byte and word layouts, with a literal 16 blocks at K=2048.
     @triton_jit
-    def _gguf_q1_0_g128_fused_matmul_kernel_impl(
+    def _gguf_q1_dot(
         x_ptr,
         sign_ptr,
         scale_ptr,
@@ -467,6 +378,7 @@ if _TRITON_AVAILABLE:
         FORCE_FP32_DOT: tl.constexpr,
         BLOCK_SIZE_M: tl.constexpr,
         BLOCK_SIZE_N: tl.constexpr,
+        WORDS: tl.constexpr,
     ):
         pid_m = tl.program_id(0)
         pid_n = tl.program_id(1)
@@ -477,7 +389,6 @@ if _TRITON_AVAILABLE:
         n_mask = offs_n < N
 
         accumulator = tl.zeros((BLOCK_SIZE_M, BLOCK_SIZE_N), dtype=tl.float32)
-        bit_shifts = tl.arange(0, 8)
 
         for block_idx in range(0, NUM_BLOCKS):
             scale = tl.load(
@@ -494,16 +405,27 @@ if _TRITON_AVAILABLE:
                     other=0.0,
                 )
 
-                packed = tl.load(
-                    sign_ptr
-                    + block_idx * stride_qb
-                    + (sign_group * 4 + tl.arange(0, 4))[:, None] * stride_qq
-                    + offs_n[None, :] * stride_qn,
-                    mask=n_mask[None, :],
-                    other=0,
-                )
-                sign_bits = (packed[:, None, :] >> bit_shifts[None, :, None]) & 0x01
-                signs = tl.reshape(sign_bits, (32, BLOCK_SIZE_N))
+                if not WORDS:
+                    packed = tl.load(
+                        sign_ptr
+                        + block_idx * stride_qb
+                        + (sign_group * 4 + tl.arange(0, 4))[:, None] * stride_qq
+                        + offs_n[None, :] * stride_qn,
+                        mask=n_mask[None, :],
+                        other=0,
+                    )
+                    bit_shifts = tl.arange(0, 8)
+                    sign_bits = (packed[:, None, :] >> bit_shifts[None, :, None]) & 0x01
+                    signs = tl.reshape(sign_bits, (32, BLOCK_SIZE_N))
+                else:
+                    packed = tl.load(
+                        sign_ptr + block_idx * stride_qb + sign_group * stride_qq + offs_n * stride_qn,
+                        mask=n_mask,
+                        other=0,
+                    )
+                    packed = tl.cast(packed, tl.uint32)
+                    bit_shifts = tl.arange(0, 32)
+                    signs = (packed[None, :] >> bit_shifts[:, None]) & 0x01
                 weight = (tl.cast(signs, tl.float16) * 2.0 - 1.0) * scale[None, :]
                 if x_ptr.dtype.element_ty == tl.float32 or FORCE_FP32_DOT:
                     accumulator += tl.dot(
@@ -521,235 +443,62 @@ if _TRITON_AVAILABLE:
             out_ptr + offs_m[:, None] * stride_om + offs_n[None, :] * stride_on,
             accumulator,
             mask=m_mask[:, None] & n_mask[None, :],
+        )
+
+    @triton_jit
+    def _gguf_q1_0_g128_fused_matmul_kernel_impl(
+        x_ptr, sign_ptr, scale_ptr, out_ptr, bias_ptr, M, N, NUM_BLOCKS,
+        stride_xm, stride_xk, stride_qb, stride_qq, stride_qn, stride_sb, stride_sn, stride_om, stride_on,
+        HAS_BIAS: tl.constexpr, FORCE_FP32_DOT: tl.constexpr,
+        BLOCK_SIZE_M: tl.constexpr, BLOCK_SIZE_N: tl.constexpr,
+    ):
+        _gguf_q1_dot(
+            x_ptr, sign_ptr, scale_ptr, out_ptr, bias_ptr, M, N, NUM_BLOCKS,
+            stride_xm, stride_xk, stride_qb, stride_qq, stride_qn,
+            stride_sb, stride_sn, stride_om, stride_on,
+            HAS_BIAS, FORCE_FP32_DOT, BLOCK_SIZE_M, BLOCK_SIZE_N, False,
         )
 
     @triton_jit
     def _gguf_q1_0_g128_u32_fused_matmul_kernel_impl(
-        x_ptr,
-        sign_ptr,
-        scale_ptr,
-        out_ptr,
-        bias_ptr,
-        M,
-        N,
-        NUM_BLOCKS,
-        stride_xm,
-        stride_xk,
-        stride_qb,
-        stride_qg,
-        stride_qn,
-        stride_sb,
-        stride_sn,
-        stride_om,
-        stride_on,
-        HAS_BIAS: tl.constexpr,
-        FORCE_FP32_DOT: tl.constexpr,
-        BLOCK_SIZE_M: tl.constexpr,
-        BLOCK_SIZE_N: tl.constexpr,
+        x_ptr, sign_ptr, scale_ptr, out_ptr, bias_ptr, M, N, NUM_BLOCKS,
+        stride_xm, stride_xk, stride_qb, stride_qg, stride_qn, stride_sb, stride_sn, stride_om, stride_on,
+        HAS_BIAS: tl.constexpr, FORCE_FP32_DOT: tl.constexpr,
+        BLOCK_SIZE_M: tl.constexpr, BLOCK_SIZE_N: tl.constexpr,
     ):
-        pid_m = tl.program_id(0)
-        pid_n = tl.program_id(1)
-
-        offs_m = pid_m.to(tl.int64) * BLOCK_SIZE_M + tl.arange(0, BLOCK_SIZE_M)
-        offs_n = pid_n * BLOCK_SIZE_N + tl.arange(0, BLOCK_SIZE_N)
-        m_mask = offs_m < M
-        n_mask = offs_n < N
-
-        accumulator = tl.zeros((BLOCK_SIZE_M, BLOCK_SIZE_N), dtype=tl.float32)
-        bit_shifts = tl.arange(0, 32)
-
-        for block_idx in range(0, NUM_BLOCKS):
-            scale = tl.load(
-                scale_ptr + block_idx * stride_sb + offs_n * stride_sn,
-                mask=n_mask,
-                other=0.0,
-            )
-
-            for sign_group in range(0, 4):
-                offs_k = block_idx * 128 + sign_group * 32 + tl.arange(0, 32)
-                a = tl.load(
-                    x_ptr + offs_m[:, None] * stride_xm + offs_k[None, :] * stride_xk,
-                    mask=m_mask[:, None],
-                    other=0.0,
-                )
-
-                packed = tl.load(
-                    sign_ptr + block_idx * stride_qb + sign_group * stride_qg + offs_n * stride_qn,
-                    mask=n_mask,
-                    other=0,
-                )
-                packed = tl.cast(packed, tl.uint32)
-                sign_bits = (packed[None, :] >> bit_shifts[:, None]) & 0x01
-                weight = (tl.cast(sign_bits, tl.float16) * 2.0 - 1.0) * scale[None, :]
-                if x_ptr.dtype.element_ty == tl.float32 or FORCE_FP32_DOT:
-                    accumulator += tl.dot(
-                        a.to(tl.float32), weight.to(tl.float32), input_precision="ieee"
-                    )
-                elif x_ptr.dtype.element_ty == tl.bfloat16:
-                    accumulator = _gguf_dot_bf16(a, weight, accumulator)
-                else:
-                    accumulator += tl.dot(a, weight)
-
-        if HAS_BIAS:
-            bias = tl.load(bias_ptr + offs_n, mask=n_mask, other=0.0).to(tl.float32)
-            accumulator += bias[None, :]
-        tl.store(
-            out_ptr + offs_m[:, None] * stride_om + offs_n[None, :] * stride_on,
-            accumulator,
-            mask=m_mask[:, None] & n_mask[None, :],
+        _gguf_q1_dot(
+            x_ptr, sign_ptr, scale_ptr, out_ptr, bias_ptr, M, N, NUM_BLOCKS,
+            stride_xm, stride_xk, stride_qb, stride_qg, stride_qn,
+            stride_sb, stride_sn, stride_om, stride_on,
+            HAS_BIAS, FORCE_FP32_DOT, BLOCK_SIZE_M, BLOCK_SIZE_N, True,
         )
 
     @triton_jit
     def _gguf_q1_0_g128_k2048_fused_matmul_kernel_impl(
-        x_ptr,
-        sign_ptr,
-        scale_ptr,
-        out_ptr,
-        bias_ptr,
-        M,
-        N,
-        stride_xm,
-        stride_xk,
-        stride_qb,
-        stride_qq,
-        stride_qn,
-        stride_sb,
-        stride_sn,
-        stride_om,
-        stride_on,
-        HAS_BIAS: tl.constexpr,
-        FORCE_FP32_DOT: tl.constexpr,
-        BLOCK_SIZE_M: tl.constexpr,
-        BLOCK_SIZE_N: tl.constexpr,
+        x_ptr, sign_ptr, scale_ptr, out_ptr, bias_ptr, M, N,
+        stride_xm, stride_xk, stride_qb, stride_qq, stride_qn, stride_sb, stride_sn, stride_om, stride_on,
+        HAS_BIAS: tl.constexpr, FORCE_FP32_DOT: tl.constexpr,
+        BLOCK_SIZE_M: tl.constexpr, BLOCK_SIZE_N: tl.constexpr,
     ):
-        pid_m = tl.program_id(0)
-        pid_n = tl.program_id(1)
-
-        offs_m = pid_m.to(tl.int64) * BLOCK_SIZE_M + tl.arange(0, BLOCK_SIZE_M)
-        offs_n = pid_n * BLOCK_SIZE_N + tl.arange(0, BLOCK_SIZE_N)
-        m_mask = offs_m < M
-        n_mask = offs_n < N
-
-        accumulator = tl.zeros((BLOCK_SIZE_M, BLOCK_SIZE_N), dtype=tl.float32)
-        bit_shifts = tl.arange(0, 8)
-
-        for block_idx in range(0, 16):
-            scale = tl.load(
-                scale_ptr + block_idx * stride_sb + offs_n * stride_sn,
-                mask=n_mask,
-                other=0.0,
-            )
-
-            for sign_group in range(0, 4):
-                offs_k = block_idx * 128 + sign_group * 32 + tl.arange(0, 32)
-                a = tl.load(
-                    x_ptr + offs_m[:, None] * stride_xm + offs_k[None, :] * stride_xk,
-                    mask=m_mask[:, None],
-                    other=0.0,
-                )
-
-                packed = tl.load(
-                    sign_ptr
-                    + block_idx * stride_qb
-                    + (sign_group * 4 + tl.arange(0, 4))[:, None] * stride_qq
-                    + offs_n[None, :] * stride_qn,
-                    mask=n_mask[None, :],
-                    other=0,
-                )
-                sign_bits = (packed[:, None, :] >> bit_shifts[None, :, None]) & 0x01
-                signs = tl.reshape(sign_bits, (32, BLOCK_SIZE_N))
-                weight = (tl.cast(signs, tl.float16) * 2.0 - 1.0) * scale[None, :]
-                if x_ptr.dtype.element_ty == tl.float32 or FORCE_FP32_DOT:
-                    accumulator += tl.dot(
-                        a.to(tl.float32), weight.to(tl.float32), input_precision="ieee"
-                    )
-                elif x_ptr.dtype.element_ty == tl.bfloat16:
-                    accumulator = _gguf_dot_bf16(a, weight, accumulator)
-                else:
-                    accumulator += tl.dot(a, weight)
-
-        if HAS_BIAS:
-            bias = tl.load(bias_ptr + offs_n, mask=n_mask, other=0.0).to(tl.float32)
-            accumulator += bias[None, :]
-        tl.store(
-            out_ptr + offs_m[:, None] * stride_om + offs_n[None, :] * stride_on,
-            accumulator,
-            mask=m_mask[:, None] & n_mask[None, :],
+        _gguf_q1_dot(
+            x_ptr, sign_ptr, scale_ptr, out_ptr, bias_ptr, M, N, 16,
+            stride_xm, stride_xk, stride_qb, stride_qq, stride_qn,
+            stride_sb, stride_sn, stride_om, stride_on,
+            HAS_BIAS, FORCE_FP32_DOT, BLOCK_SIZE_M, BLOCK_SIZE_N, False,
         )
 
     @triton_jit
     def _gguf_q1_0_g128_u32_k2048_fused_matmul_kernel_impl(
-        x_ptr,
-        sign_ptr,
-        scale_ptr,
-        out_ptr,
-        bias_ptr,
-        M,
-        N,
-        stride_xm,
-        stride_xk,
-        stride_qb,
-        stride_qg,
-        stride_qn,
-        stride_sb,
-        stride_sn,
-        stride_om,
-        stride_on,
-        HAS_BIAS: tl.constexpr,
-        FORCE_FP32_DOT: tl.constexpr,
-        BLOCK_SIZE_M: tl.constexpr,
-        BLOCK_SIZE_N: tl.constexpr,
+        x_ptr, sign_ptr, scale_ptr, out_ptr, bias_ptr, M, N,
+        stride_xm, stride_xk, stride_qb, stride_qg, stride_qn, stride_sb, stride_sn, stride_om, stride_on,
+        HAS_BIAS: tl.constexpr, FORCE_FP32_DOT: tl.constexpr,
+        BLOCK_SIZE_M: tl.constexpr, BLOCK_SIZE_N: tl.constexpr,
     ):
-        pid_m = tl.program_id(0)
-        pid_n = tl.program_id(1)
-
-        offs_m = pid_m.to(tl.int64) * BLOCK_SIZE_M + tl.arange(0, BLOCK_SIZE_M)
-        offs_n = pid_n * BLOCK_SIZE_N + tl.arange(0, BLOCK_SIZE_N)
-        m_mask = offs_m < M
-        n_mask = offs_n < N
-
-        accumulator = tl.zeros((BLOCK_SIZE_M, BLOCK_SIZE_N), dtype=tl.float32)
-        bit_shifts = tl.arange(0, 32)
-
-        for block_idx in range(0, 16):
-            scale = tl.load(
-                scale_ptr + block_idx * stride_sb + offs_n * stride_sn,
-                mask=n_mask,
-                other=0.0,
-            )
-
-            for sign_group in range(0, 4):
-                offs_k = block_idx * 128 + sign_group * 32 + tl.arange(0, 32)
-                a = tl.load(
-                    x_ptr + offs_m[:, None] * stride_xm + offs_k[None, :] * stride_xk,
-                    mask=m_mask[:, None],
-                    other=0.0,
-                )
-
-                packed = tl.load(
-                    sign_ptr + block_idx * stride_qb + sign_group * stride_qg + offs_n * stride_qn,
-                    mask=n_mask,
-                    other=0,
-                )
-                packed = tl.cast(packed, tl.uint32)
-                sign_bits = (packed[None, :] >> bit_shifts[:, None]) & 0x01
-                weight = (tl.cast(sign_bits, tl.float16) * 2.0 - 1.0) * scale[None, :]
-                if x_ptr.dtype.element_ty == tl.float32 or FORCE_FP32_DOT:
-                    accumulator += tl.dot(
-                        a.to(tl.float32), weight.to(tl.float32), input_precision="ieee"
-                    )
-                elif x_ptr.dtype.element_ty == tl.bfloat16:
-                    accumulator = _gguf_dot_bf16(a, weight, accumulator)
-                else:
-                    accumulator += tl.dot(a, weight)
-
-        if HAS_BIAS:
-            bias = tl.load(bias_ptr + offs_n, mask=n_mask, other=0.0).to(tl.float32)
-            accumulator += bias[None, :]
-        tl.store(
-            out_ptr + offs_m[:, None] * stride_om + offs_n[None, :] * stride_on,
-            accumulator,
-            mask=m_mask[:, None] & n_mask[None, :],
+        _gguf_q1_dot(
+            x_ptr, sign_ptr, scale_ptr, out_ptr, bias_ptr, M, N, 16,
+            stride_xm, stride_xk, stride_qb, stride_qg, stride_qn,
+            stride_sb, stride_sn, stride_om, stride_on,
+            HAS_BIAS, FORCE_FP32_DOT, BLOCK_SIZE_M, BLOCK_SIZE_N, True,
         )
 
     _gguf_q1_0_g128_fused_matmul_kernel_small = custom_autotune.autotune(
@@ -1110,6 +859,7 @@ def _launch(
     x: torch.Tensor,
     output: torch.Tensor,
     *args,
+    **fixed_config,
 ) -> torch.Tensor:
     if x.device.type != "cuda":
         raise RuntimeError("GGUF Triton fused matmul requires CUDA/ROCm tensors.")
@@ -1126,30 +876,10 @@ def _launch(
     # by its placement must enter that device first or Triton raises
     # "Pointer argument cannot be accessed from Triton" while cuda:0 is current.
     with torch.cuda.device(x.device):
-        kernel[grid](*args)
-    return output
-
-
-def _launch_with_meta(
-    kernel: Callable,
-    x: torch.Tensor,
-    output: torch.Tensor,
-    *args,
-    **meta,
-) -> torch.Tensor:
-    if x.device.type != "cuda":
-        raise RuntimeError("GGUF Triton fused matmul requires CUDA/ROCm tensors.")
-    if x.shape[0] == 0 or output.shape[1] == 0:
-        return output
-
-    def grid(meta_args):
-        return (
-            triton.cdiv(x.shape[0], meta_args["BLOCK_SIZE_M"]),
-            triton.cdiv(output.shape[1], meta_args["BLOCK_SIZE_N"]),
-        )
-
-    with torch.cuda.device(x.device):
-        kernel[grid](*args, **meta)
+        if fixed_config:
+            kernel[grid(fixed_config)](*args, **fixed_config)
+        else:
+            kernel[grid](*args)
     return output
 
 
@@ -1676,7 +1406,7 @@ def _launch_q1_0_g128_u32_fixed_matmul(
 ) -> torch.Tensor:
     output = torch.empty((x.shape[0], scale.shape[1]), device=x.device, dtype=output_dtype or x.dtype)
     bias_ptr, has_bias = _prepare_bias_arg(output, bias)
-    return _launch_with_meta(
+    return _launch(
         _gguf_q1_0_g128_u32_fused_matmul_kernel_impl,
         x,
         output,
@@ -1715,7 +1445,7 @@ def _launch_q1_0_g128_u32_k2048_fixed_matmul(
 ) -> torch.Tensor:
     output = torch.empty((x.shape[0], scale.shape[1]), device=x.device, dtype=output_dtype or x.dtype)
     bias_ptr, has_bias = _prepare_bias_arg(output, bias)
-    return _launch_with_meta(
+    return _launch(
         _gguf_q1_0_g128_u32_k2048_fused_matmul_kernel_impl,
         x,
         output,
@@ -1753,7 +1483,7 @@ def _launch_q1_0_g128_fixed_matmul(
 ) -> torch.Tensor:
     output = torch.empty((x.shape[0], scale.shape[1]), device=x.device, dtype=output_dtype or x.dtype)
     bias_ptr, has_bias = _prepare_bias_arg(output, bias)
-    return _launch_with_meta(
+    return _launch(
         _gguf_q1_0_g128_fused_matmul_kernel_impl,
         x,
         output,
@@ -1792,7 +1522,7 @@ def _launch_q1_0_g128_k2048_fixed_matmul(
 ) -> torch.Tensor:
     output = torch.empty((x.shape[0], scale.shape[1]), device=x.device, dtype=output_dtype or x.dtype)
     bias_ptr, has_bias = _prepare_bias_arg(output, bias)
-    return _launch_with_meta(
+    return _launch(
         _gguf_q1_0_g128_k2048_fused_matmul_kernel_impl,
         x,
         output,
@@ -1831,7 +1561,7 @@ def _launch_q4_k_fixed_matmul(
 ) -> torch.Tensor:
     output = torch.empty((x.shape[0], scale.shape[2]), device=x.device, dtype=output_dtype or x.dtype)
     bias_ptr, has_bias = _prepare_bias_arg(output, bias)
-    return _launch_with_meta(
+    return _launch(
         _gguf_q4_k_fused_matmul_kernel_impl,
         x,
         output,
@@ -1877,7 +1607,7 @@ def _launch_q5_k_fixed_matmul(
 ) -> torch.Tensor:
     output = torch.empty((x.shape[0], scale.shape[2]), device=x.device, dtype=output_dtype or x.dtype)
     bias_ptr, has_bias = _prepare_bias_arg(output, bias)
-    return _launch_with_meta(
+    return _launch(
         _gguf_q5_k_fused_matmul_kernel_impl,
         x,
         output,
@@ -1926,7 +1656,7 @@ def _launch_q6_k_fixed_matmul(
 ) -> torch.Tensor:
     output = torch.empty((x.shape[0], scale.shape[2]), device=x.device, dtype=output_dtype or x.dtype)
     bias_ptr, has_bias = _prepare_bias_arg(output, bias)
-    return _launch_with_meta(
+    return _launch(
         _gguf_q6_k_fused_matmul_kernel_impl,
         x,
         output,
@@ -2223,17 +1953,10 @@ class GGUFTritonKernel(GGUFTorchLinear):
     # Measured on GB10 (sm_121), torch 2.11.0+cu130: eager runs and an explicit
     # torch.cuda.graph capture succeeds, but dynamo breaks on
     # `tensor.is_inference()` plus the raw Triton launches: EAGER only.
-    SUPPORTS_COMPILE_LEVEL = COMPILE_LEVEL.EAGER
-    SUPPORTS_GRAPH_CAPTURE = True
 
-    SUPPORTS_BACKENDS = [BACKEND.GGUF_TRITON]
-    SUPPORTS_METHODS = [METHOD.GGUF]
-    SUPPORTS_FORMATS = {FORMAT.GGUF: 45}
-    SUPPORTS_BITS = [1, 4, 5, 6]
     # The fused Triton kernels only implement these ggml tensor layouts. The
     # bit width is not enough to identify one (Q4_0 and Q4_K are both 4-bit),
     # so AUTO selection must consult the resolved qtype.
-    SUPPORTS_GGUF_QTYPES = frozenset({"Q1_0", "Q1_0_g128", "Q4_K", "Q5_K", "Q6_K"})
 
     #: GGUF tensor types whose fused Triton forward is safe under an explicit
     #: ``torch.cuda.CUDAGraph`` capture (#5591). The fused kernels are pure
@@ -2246,24 +1969,38 @@ class GGUFTritonKernel(GGUFTorchLinear):
     #: replay and a changed-input replay are bitwise identical to eager for all
     #: five layouts, including the Q6_K wide-scale path.
     GRAPH_CAPTURE_QTYPES = frozenset({"Q1_0", "Q1_0_g128", "Q4_K", "Q5_K", "Q6_K"})
-    SUPPORTS_SHARDS = True
-    SUPPORTS_TRAINING = False
-    SUPPORTS_AUTO_PADDING = True
-    SUPPORTS_IN_FEATURES_DIVISIBLE_BY = [1]
-    SUPPORTS_OUT_FEATURES_DIVISIBLE_BY = [1]
     # ROCm is supported: the fused kernels use only tl.load/tl.dot and every
     # NVIDIA capability specialization below is already skipped there (see
     # ``_cuda_device_capability``, which returns None on ROCm), so ROCm runs the
     # generic launch configs.  Measured 5-13x faster than GGUF_TORCH on gfx1201
     # at both decode and prefill, so AUTO selects this kernel on ROCm; see
     # docs/rocm-rdna4.md for the numbers.
-    SUPPORTS_DEVICES = [DEVICE.CUDA, DEVICE.ROCM]
-    SUPPORTS_PLATFORM = [PLATFORM.LINUX, PLATFORM.WIN32]
-    SUPPORTS_PACK_DTYPES = [torch.int8, torch.int16, torch.int32]
-    SUPPORTS_ADAPTERS = [Lora]
-    SUPPORTS_DTYPES = [torch.float16, torch.bfloat16, torch.float32]
 
-    REQUIRES_FORMAT_V2 = False
+    TRAITS = frozenset({KERNEL_TRAIT.WEIGHT_ONLY})
+    SUPPORTS = frozenset({
+        KERNEL_FEATURE.SHARDS,
+        KERNEL_FEATURE.SHARDED_LOAD,
+        KERNEL_FEATURE.GRAPH_CAPTURE,
+        KERNEL_FEATURE.AUTO_PADDING,
+        KERNEL_FEATURE.BACKEND_SELECTION,
+        KERNEL_FEATURE.RAW_PACKING,
+    })
+    CONSTRAINTS = KernelConstraints(
+        compile_level=COMPILE_LEVEL.EAGER,
+        backends=(BACKEND.GGUF_TRITON,),
+        methods=(METHOD.GGUF,),
+        formats={FORMAT.GGUF: 45},
+        bits=(1, 4, 5, 6),
+        gguf_qtypes=("Q1_0", "Q1_0_g128", "Q4_K", "Q5_K", "Q6_K"),
+        in_features_divisible_by=(1,),
+        out_features_divisible_by=(1,),
+        devices=(DEVICE.CUDA, DEVICE.ROCM),
+        platforms=(PLATFORM.LINUX, PLATFORM.WIN32),
+        pack_dtypes=(torch.int8, torch.int16, torch.int32),
+        adapters=(Lora,),
+        dtypes=(torch.float16, torch.bfloat16, torch.float32),
+        compile_eager_reason=GGUFTorchLinear.CONSTRAINTS.compile_eager_reason,
+    )
     AUTOTUNE = False
 
     QUANT_TYPE = "gguf"
@@ -2296,7 +2033,7 @@ class GGUFTritonKernel(GGUFTorchLinear):
             register_buffers=register_buffers,
             **kwargs,
         )
-        if self.gguf_tensor_qtype not in self.SUPPORTS_GGUF_QTYPES:
+        if self.gguf_tensor_qtype not in self.CONSTRAINTS.gguf_qtypes:
             raise NotImplementedError(
                 f"{self.__class__.__name__} only supports fused GGUF Triton formats "
                 f"(Q1_0, Q4_K, Q5_K, Q6_K). Actual GGUF qtype: {self.gguf_tensor_qtype}. "
@@ -2306,7 +2043,7 @@ class GGUFTritonKernel(GGUFTorchLinear):
 
     @classmethod
     def supports_gguf_qtype(cls, bits) -> bool:
-        return gguf_tensor_qtype(bits) in cls.SUPPORTS_GGUF_QTYPES
+        return gguf_tensor_qtype(bits) in cls.CONSTRAINTS.gguf_qtypes
 
     @classmethod
     def validate_once(cls) -> Tuple[bool, Optional[Exception]]:
@@ -2903,10 +2640,7 @@ class GGUFTritonKernel(GGUFTorchLinear):
         if self.bias is None and input_dtype != output.dtype:
             output = output.to(dtype=input_dtype)
 
-        if self.adapter:
-            output = self.adapter.apply(x=x_flat, out=output)
-
-        return output.reshape(original_shape)
+        return finish_adapter(x_flat, output, self.adapter).reshape(original_shape)
 
 
 __all__ = [

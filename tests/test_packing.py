@@ -68,7 +68,6 @@ def gen_quant(k: int, n: int, groupsize: int, bits: int):
 
 class TestRepacking(unittest.TestCase):
     QLINEAR_DICT = {
-        # BACKEND.TRITON: TritonV2Linear,
         BACKEND.TORCH: TorchLinear,
         # BACKEND.TORCH_FUSED: TorchFusedLinear,
     }

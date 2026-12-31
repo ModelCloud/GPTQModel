@@ -12,6 +12,8 @@ import pytest
 import torch
 from datashoal import SafeTensors
 
+from gptqmodel_torch import BatchingConfig, KVCacheConfig, RadixConfig
+
 
 _ROOT = Path(__file__).resolve().parents[1]
 _VARIANTS = ("clip-llama", "clip-qwen2", "s2-gemma2", "adaptive-llama", "partition-gemma2", "publisher", "community")
@@ -275,7 +277,7 @@ def _worker(source, packed, output, variant, fmt, device):
             torch.testing.assert_close(result, outputs["image.prefill"], atol=0, rtol=0)
         with pytest.raises(ValueError, match="image atoms and visual crops"):
             model(ids.repeat(2, 1), pixel_values=[None, crops.repeat(2, 1, 1, 1)])
-    dispatch = model.continuous_dispatch(page_size=4, max_batch_size=3)
+    dispatch = model.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=4, attn="gather", radix=RadixConfig()), batching=BatchingConfig(max_batch_size=3))
     for label, (ids, pixels) in requests.items():
         inputs = None if pixels is None else {"input_ids": ids, "pixel_values": pixels}
         dispatch.submit(label, ids[0].tolist(), max_new_tokens=2, processor_inputs=inputs)
@@ -295,7 +297,7 @@ def _worker(source, packed, output, variant, fmt, device):
         embeddings = model.embed_media(ids, image_pixels)
         # Keep the completed suffix of an oversized media prompt, as the original generator does.
         model.max_length = 3
-        short = model.continuous_dispatch(page_size=4)
+        short = model.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=4, attn="gather", radix=RadixConfig()))
         short.submit("short", image_ids[0].tolist(), max_new_tokens=1, processor_inputs={"pixel_values": image_pixels})
         short._admit()
         assert short._active["short"].tokens == ids[0, -3:].tolist()

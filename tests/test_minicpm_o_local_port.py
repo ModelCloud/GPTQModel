@@ -13,7 +13,7 @@ import torch
 from native_parity_naming import align_state
 from torch.nn import functional as F
 
-from gptqmodel import BACKEND, GPTQModel, RemoteCodeConfig
+from gptqmodel import BACKEND, DtypeConfig, GPTQModel, OffloadConfig, PlacementConfig, RemoteCodeConfig
 from gptqmodel.models.definitions.minicpm_o import MiniCPMOQModel
 from gptqmodel.models.local import LocalModelLoader
 from gptqmodel.models.ports.minicpm_o.configuration_minicpmo import MiniCPMOConfig
@@ -255,7 +255,7 @@ def test_public_local_security_policy_and_native_owners(tmp_path, monkeypatch, v
     source = tiny_model(version=version)
     marker = write_checkpoint(tmp_path, source, True)
     model = GPTQModel.load(
-        str(tmp_path), backend=BACKEND.TORCH, device="cpu", dtype=torch.float32, remote=RemoteCodeConfig(model=trust, tokenizer=trust)
+        str(tmp_path), backend=BACKEND.TORCH, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float32), remote=RemoteCodeConfig(model=trust, tokenizer=trust)
     )
     assert type(model) is MiniCPMOQModel
     assert type(model.model.config) is MiniCPMOConfig
@@ -646,13 +646,13 @@ def test_failed_config_asset_and_payload_repaired_retry(tmp_path, version):
     values["version"] = "9.9"
     (tmp_path / "config.json").write_text(json.dumps(values))
     with pytest.raises(ValueError, match="version"):
-        GPTQModel.load(str(tmp_path), backend=BACKEND.TORCH, device="cpu", dtype=torch.float32)
+        GPTQModel.load(str(tmp_path), backend=BACKEND.TORCH, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float32))
     (tmp_path / "config.json").write_text(original)
     saved = (tmp_path / "preprocessor_config.json").read_text()
     (tmp_path / "preprocessor_config.json").write_text("{bad")
     # #6475: the artifact screen rejects malformed metadata before the load starts.
     with pytest.raises(UnsafeModelArtifactError, match="invalid JSON"):
-        GPTQModel.load(str(tmp_path), backend=BACKEND.TORCH, device="cpu", dtype=torch.float32)
+        GPTQModel.load(str(tmp_path), backend=BACKEND.TORCH, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float32))
     (tmp_path / "preprocessor_config.json").write_text(saved)
     from safetensors.torch import load_file, save_file
 
@@ -660,9 +660,9 @@ def test_failed_config_asset_and_payload_repaired_retry(tmp_path, version):
     payload["llm.model.layers.0.self_attn.q.weight"] = torch.zeros(1, 1)
     save_file(payload, tmp_path / "model.safetensors")
     with pytest.raises((RuntimeError, ValueError)):
-        GPTQModel.load(str(tmp_path), backend=BACKEND.TORCH, device="cpu", dtype=torch.float32)
+        GPTQModel.load(str(tmp_path), backend=BACKEND.TORCH, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float32))
     source.save(tmp_path)
-    restored = GPTQModel.load(str(tmp_path), backend=BACKEND.TORCH, device="cpu", dtype=torch.float32)
+    restored = GPTQModel.load(str(tmp_path), backend=BACKEND.TORCH, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float32))
     for key, value in source.state_dict().items():
         torch.testing.assert_close(restored.model.state_dict()[key], value, atol=0, rtol=0)
     assert not (tmp_path / "CHECKPOINT_PYTHON_EXECUTED").exists()
@@ -682,13 +682,12 @@ def test_actual_public_awq_image_capture_pack_infer_and_two_reloads(tmp_path, ve
     source = tiny_model(version=version, dtype=torch.float16, tts=True)
     write_checkpoint(tmp_path, source)
     config = AWQConfig(
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
         group_size=16,
         fallback=None,
-        offload_to_disk=offload,
-        offload_to_disk_path=str(tmp_path / "offload"),
+        offload=OffloadConfig(enabled=offload, path=str(tmp_path / 'offload')),
     )
-    wrapper = GPTQModel.load(str(tmp_path), quant=config, backend=BACKEND.TORCH, dtype=torch.float16)
+    wrapper = GPTQModel.load(str(tmp_path), quant=config, backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16))
     # AWQ folds its scales into the decoder input/post-attention norms; every
     # other non-decoder tensor and the per-head q/k norms stay dense.
     folded = ("input_layernorm.", "post_attn_layernorm.")
@@ -748,7 +747,7 @@ def test_actual_public_awq_image_capture_pack_infer_and_two_reloads(tmp_path, ve
         saved = tmp_path / f"quantized-{cycle}"
         wrapper.save(str(saved))
         assert list(saved.glob("*.safetensors")) and not list(saved.rglob("*.bin"))
-        restored = GPTQModel.load(str(saved), backend=BACKEND.TORCH, device="cpu", dtype=torch.float16)
+        restored = GPTQModel.load(str(saved), backend=BACKEND.TORCH, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float16))
         assert sum(isinstance(m, AwqTorchLinear) for m in restored.model.modules()) == 14
         for key, value in wrapper.model.state_dict().items():
             torch.testing.assert_close(restored.model.state_dict()[key], value, atol=0, rtol=0)
@@ -806,8 +805,8 @@ def test_public_save_keeps_released_remote_code_metadata(tmp_path):
         quant=RTNConfig(
             bits=4,
             group_size=16,
-            offload_to_disk=False,
-            device="cpu",
+            offload=OffloadConfig(enabled=False),
+            placement=PlacementConfig(device="cpu"),
         ),
         backend=BACKEND.TORCH,
     )

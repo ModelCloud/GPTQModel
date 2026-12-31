@@ -27,6 +27,7 @@ from gptqmodel.nn_modules.qlinear.gemv_fast_awq import AwqGEMVFastLinear, LLMAwq
 from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
 from gptqmodel.quantization import FORMAT, METHOD
 from gptqmodel.quantization.config import CalibrationConfig, QuantizeConfig
+from gptqmodel.utils.load_policy import PlacementConfig
 
 
 _KERNEL_BY_FORMAT = {
@@ -42,7 +43,7 @@ def _processor(fmt: FORMAT) -> AWQProcessor:
         bits=4,
         group_size=128,
         desc_act=False,
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
         method=METHOD.AWQ,
         format=fmt,
     )
@@ -87,7 +88,7 @@ def test_non_gemm_format_never_falls_back_to_the_gemm_layout(fmt, in_features, o
 
     # Whatever kernel is chosen must write this checkpoint's own layout.
     assert resolved is not AwqTorchLinear
-    assert fmt in resolved.SUPPORTS_FORMATS
+    assert fmt in resolved.CONSTRAINTS.formats
 
 
 @pytest.mark.parametrize("fmt", [FORMAT.GEMV_FAST, FORMAT.LLM_AWQ])

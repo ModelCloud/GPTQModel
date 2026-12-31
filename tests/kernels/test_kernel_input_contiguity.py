@@ -37,7 +37,7 @@ def test_bitblas_forward_packs_a_strided_activation():
     )
     torch.nn.Module.__init__(module)
     module._compute_dtype = torch.float16
-    module.SUPPORTS_DTYPES = [torch.float16]
+    module.CONSTRAINTS = SimpleNamespace(dtypes=(torch.float16,))
     module.out_features = 8
     module.bias = None
     module.adapter = None

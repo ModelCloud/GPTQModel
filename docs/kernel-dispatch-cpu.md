@@ -50,7 +50,7 @@ size instead of failing on the first forward.
 The same CPU op also requires the packed row width to be a multiple of 16
 (`aten::_convert_weight_to_int4pack_for_cpu` rejects any other `N`).
 `TorchAtenLinear` and `TorchAtenAwqLinear` are CPU-only, so they declare
-`SUPPORTS_OUT_FEATURES_DIVISIBLE_BY = [16]`
+`CONSTRAINTS.out_features_divisible_by = [16]`
 (`torch_aten_kernel.py:101`). `TorchFusedLinear` and `TorchFusedAwqLinear`
 also serve XPU, whose packer only needs the nibble pack factor of 8; they keep
 the `[8]` declaration and apply the CPU-only 16-wide check in
@@ -94,7 +94,7 @@ same packed op (`torch_aten_kernel_awq.py`, `torch_fused_awq.py`).
 
 | Mechanism | Before | After |
 | --- | --- | --- |
-| Aten output width | `SUPPORTS_OUT_FEATURES_DIVISIBLE_BY = [1]` (`torch_aten_kernel.py:82` at 6c3421c) | `[16]`, enforced before construction |
+| Aten output width | `CONSTRAINTS.out_features_divisible_by = [1]` (`torch_aten_kernel.py:82` at 6c3421c) | `[16]`, enforced before construction |
 | Fused output width | `[1]` for CPU and XPU | `[8]` plus a CPU-only 16-wide check |
 | `group_size == in_features` | accepted by the base escape, rejected later by ATen | rejected during selection |
 | AVX512 group size | inherited from `TorchAtenLinear` | still owns `[16, 32, 64, 128, 256, 512]` |
@@ -120,9 +120,10 @@ finishes before dense weight dequantization or multiplication. The next
 same-dtype inference call can use the packed buffers without changing their dtypes. See the
 [forward dtype contract](../contracts/kernel/forward-dtype.md).
 
-Runtime scratch for the biased epilogues, casting int4pack op and dense
-runtime decoders is bounded; see
-[portable CPU int4pack forward and decode scratch](kernel-scratch-lifecycle.md#portable-cpu-int4pack-forward-and-decode-scratch).
+Runtime scratch for the biased epilogues, casting int4pack op, dense runtime
+decoders and AVX512 unpack windows is bounded; see
+[portable CPU int4pack forward and decode scratch](kernel-scratch-lifecycle.md#portable-cpu-int4pack-forward-and-decode-scratch)
+and [bounded checkpoint decode and tiled AVX512 unpack](kernel-scratch-lifecycle.md#bounded-checkpoint-decode-and-tiled-avx512-unpack).
 
 ### `dequantize_model` contract
 
@@ -178,9 +179,7 @@ Two placement rules keep that path runnable (#4866):
   instead, the same choice `max_memory` makes for structural modules.
 
 A CUDA-only kernel such as `MarlinLinear` or `ExllamaV2Linear` needs CUDA during
-`post_init`, so it cannot serve that map. `TritonV2Linear` is CUDA-only for
-execution but its `post_init` only validates `g_idx` bounds with Torch ops, so
-it remains valid.
+`post_init`, so it cannot serve that map.
 
 ```mermaid
 flowchart TD
@@ -190,16 +189,16 @@ flowchart TD
     C -- "yes" --> E["cpu_offload = True"]
     E --> F["make_quant(..., cpu_offload=True)"]
     F --> G["select_quant_linear(..., cpu_offload=True)"]
-    G --> H{"SUPPORTS_DEVICES contains<br/>CPU or DEVICE.ALL?"}
+    G --> H{"CONSTRAINTS.devices contains<br/>CPU or DEVICE.ALL?"}
     H -- "yes" --> I["kernel is post_init-safe"]
-    H -- "no" --> J{"SUPPORTS_CPU_OFFLOAD?"}
+    H -- "no" --> J{"KERNEL_FEATURE.CPU_OFFLOAD?"}
     J -- "yes" --> I
     J -- "no" --> K["reject candidate<br/>cannot run post_init on CPU"]
     style K fill:#f8d7da,stroke:#b02a37,stroke-width:2px
 ```
 
-`SUPPORTS_CPU_OFFLOAD` is a separate declaration from `SUPPORTS_DEVICES`. It is
-`True` on `TritonV2Linear` and `AwqGEMMTritonLinear`; the default on
+`KERNEL_FEATURE.CPU_OFFLOAD` is a separate declaration from `CONSTRAINTS.devices`. It is
+`True` on `AwqGEMMTritonLinear`; the default on
 `BaseQuantLinear` is `False` (fail closed). An explicit `gptq_marlin` or
 `gptq_exllamav2` request with a CPU-offload map raises with the same message.
 
@@ -216,7 +215,7 @@ on `BaseQuantLinear`. They do not test kernel classes or `QUANT_TYPE` names.
 
 | Declaration (default) | Set by | Read by |
 | --- | --- | --- |
-| `POST_INIT_SCRATCH_SPACE` (`False`) | `ExllamaV2Linear`, `AwqExllamaV2Linear` | `gptqmodel_post_init` sizes one `ScratchSpace` per device and calls `post_init(scratch_space=...)`. Only the AWQ kernel (`METHOD.AWQ` in `SUPPORTS_METHODS`) is sized from `max_input_length`/`awq_batch_size`. |
+| `POST_INIT_SCRATCH_SPACE` (`False`) | `ExllamaV2Linear`, `AwqExllamaV2Linear` | `gptqmodel_post_init` sizes one `ScratchSpace` per device and calls `post_init(scratch_space=...)`. Only the AWQ kernel (`METHOD.AWQ` in `CONSTRAINTS.methods`) is sized from `max_input_length`/`awq_batch_size`. |
 | `POST_INIT_REFRESHES_OFFLOAD_SNAPSHOT` (`False`) | `MarlinLinear`, `AwqMarlinLinear` | `gptqmodel_post_init` calls `_post_init_cpu_offloaded_marlin` (#5022) |
 | `OFFLOAD_REPLACEMENT` (`None`) | `MarlinLinear`, `AwqMarlinLinear` | the HF bridge reselection (#6152), below: `(method, live format, accepted module.format values, CPU backend, accepted kernels)` |
 | `PACK_ARGS` (`()`) | `AWQuantLinear` and `AWQBitBlasKernel`: `scales, zeros, g_idx`; `QQQLinear`: `scales, s_extra` | `pack_module` calls `module.pack(linear, **those tensors)`. Empty means the `pack_impl` choice. |
@@ -283,7 +282,7 @@ flowchart TD
     B --> C["checkpoint_payload_tensors()<br/>resolve CHECKPOINT_REQUIRED_BUFFERS"]
     C --> D{"any payload tensor<br/>is meta?"}
     D -- "no, resident" --> E["submodule.post_init()"]
-    D -- "yes, disk-offloaded" --> F{"SUPPORTS_CPU_OFFLOAD?"}
+    D -- "yes, disk-offloaded" --> F{"KERNEL_FEATURE.CPU_OFFLOAD?"}
     F -- "no" --> G["RuntimeError<br/>fail closed"]
     F -- "yes" --> H["hook.pre_forward -> post_init<br/>-> hook.post_forward"]
     style E fill:#d1e7dd,stroke:#146c43,stroke-width:2px
@@ -319,6 +318,8 @@ Marlin repack path.
 
 Measured on Qwen2.5-0.5B-Instruct-GPTQ-Int4 with
 `model.layers.2`/`model.layers.3` mapped to `cpu`:
+
+These historical measurements predate the removal of the GPTQ Triton backend.
 
 | Path | Kernel | Load | Logits vs explicit `gptq_triton` |
 | --- | --- | --- | --- |
@@ -607,9 +608,29 @@ reducing BF16 activations against integer residuals. An unscaled sum can
 overflow even when the final output is finite. The shared `gemm_int4()`
 checks BF16 inputs for subnormals before native dispatch, and checks the
 native output for non-finites. Both cases use scale-before-multiply FP64
-arithmetic. The retry decodes at most
-128 weight columns at a time and adds the canonical bias before converting
-to BF16.
+arithmetic. The retry decodes at most 128 weight columns at a time and adds
+the canonical bias before converting to BF16.
+
+The retry no longer materialises a full `[M, K]` FP64 activation or expanded
+`[128, K]` zero and scale planes. It copies activation rows into one reusable
+row buffer capped at 64 MiB and reuses one `[min(128, N), K]` decoded weight
+tile, broadcasting each group's zero point and scale in place. Splitting only
+rows keeps the K reduction and 128-column tiles identical, so the output stays
+bitwise equal to the previous formulation. See
+[AVX512-BF16 INT4 recovery scratch](kernel-scratch-lifecycle.md#avx512-bf16-int4-recovery-scratch).
+
+| Resource | Value |
+| --- | --- |
+| Operation | Scale-before-multiply FP64 group-scaled INT4 GEMM fallback with canonical FP32 bias |
+| Regimes | Any `M`; small-M decode and large-M prefill; GPTQ and AWQ group sizes 16/32/64/128/256/512 |
+| Dispatch domain | `gemm_int4` when the AVX512-BF16 input contains a subnormal, or when its native output contains a non-finite value; otherwise the native AVX512 path runs |
+| Layouts | Unchanged packed `qweight`, `qzeros`, `scales`, optional bias; output `[M, N]` BF16 |
+| Numerics | Bit-exact against the previous FP64 recovery; row-chunked matmul preserves K reduction and 128-column tiles; bias added in FP64 before one BF16 round |
+| Determinism | No atomics; fixed row-chunk and column-tile order; repeated calls are bitwise identical |
+| Arch coverage | x86-64 CPU with AVX512-BF16; verified on AMD Zen 5 (Eng Sample 100-000001458-01) |
+| Resources | One reusable FP64 activation row buffer capped at 64 MiB, one reusable `[min(128, N), K]` decoded tile, and call-local output; no retained scratch |
+| Runtime contract | `KERNEL_FEATURE.GRAPH_CAPTURE` unchanged (`False`); no host sync or new environment switch |
+| Selectability | Existing `TorchCpuAvx512Linear`/`TorchCpuAvx512AwqLinear` selection; recovery is internal to `gemm_int4` and triggered only by subnormal input or non-finite native output |
 
 ```mermaid
 flowchart LR

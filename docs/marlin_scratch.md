@@ -2,7 +2,7 @@
 
 The GEMM wrapper accepts `c_tmp=None, a_tmp=None` at the end of its original
 argument list. Both FP16 and BF16 torch.ops schemas have the same extension.
-Absent buffers retain the original C++ allocation behavior. Provided buffers
+Absent buffers allocate the bounded capacity described below. Provided buffers
 are passed to the CUDA GEMM itself; outputs are still freshly allocated.
 Kernel tiles, packing, arithmetic and reduction precision are unchanged.
 
@@ -15,13 +15,19 @@ counts**, not bytes. The query and GEMM use one shared C++ implementation:
   elements. `effective_thread_n` is `128` for `M <= 16` because the only
   instantiated `thread_m_blocks=1` tiles have `thread_n <= 128`, and is
   `max_thread_n` (256) for larger `M`.
-* Permutation: `M * K` elements of the activation dtype.
+* Permutation: `min(M, 2048) * K` elements of the activation dtype.
 * An inactive feature, or M=0, needs zero elements for its corresponding buffer.
 
 Here K is the **executed K**, including padding. Python caches query results,
 but does not duplicate the CUDA capacity formula. Wide integer arithmetic and
 overflow checks protect element/byte calculations and the existing integer
 kernel interface.
+
+For activation-order GEMMs (`has_act_order`), the permutation scratch holds
+only the rows of one GEMM launch. The launch loop caps each permutation launch
+at 2048 rows and reuses the same buffer for every chunk on the calling CUDA
+stream. A caller that still supplies the legacy full `M * K` buffer passes
+capacity validation; the bounded allocation is only a lower bound.
 
 C++ checks every supplied nonempty scratch for device, dtype, contiguity,
 capacity, 16-byte address alignment, and shared storage with every GEMM tensor
@@ -76,8 +82,7 @@ another graph or eager execution that can overlap it. The caller must retain
 all tensor owners and observe CUDA stream lifetime rules. The graph test uses
 ten replays with changing inputs, rather than a single successful capture.
 
-No GPU is available in this development environment, so numerical correctness,
-low-level graph replay and performance remain **unverified on GPU**.
+Low-level graph capture and replay are covered by the CUDA tests below.
 
 ## Small-M reduction scratch
 
@@ -110,18 +115,49 @@ were unchanged. `M = 17` keeps the 256-wide capacity because
 `tests/kernels/test_marlin_small_m_scratch.py` and the shared C++ sizing helper
 is checked by `tests/test_marlin_scratch_capacity.py`.
 
+## Bounded activation-order permutation scratch
+
+The activation-order path previously permuted the entire `M x K` activation
+into `a_tmp` before entering the split-M GEMM loop, so the buffer grew with
+batch size. It now permutes each launch's `prob_m_split` rows (at most 2048)
+inside the loop and reuses one `min(M, 2048) * K` buffer on the same CUDA
+stream. Arithmetic and launch ordering per row are unchanged, so outputs are
+bitwise identical to the legacy full-batch permutation.
+
+On an idle RTX 4090 (SM 8.9, torch 2.15.0+cu132), 4-bit activation-order GPTQ
+with group size 32 and FP32 reduction, FP16 peak delta and latency were:
+
+| Layer (N x K) | M | Peak before | Peak after | Latency before | Latency after |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 4096 x 4096 | 1 | 1.02 MiB | 1.02 MiB | 0.0130 ms | 0.0131 ms |
+| 4096 x 4096 | 2048 | 40.00 MiB | 40.00 MiB | 0.9084 ms | 0.9081 ms |
+| 4096 x 4096 | 4096 | 72.00 MiB | 56.00 MiB | 1.8369 ms | 1.8304 ms |
+| 4096 x 4096 | 8192 | 136.00 MiB | 88.00 MiB | 3.4149 ms | 3.4056 ms |
+| 11008 x 4096 | 2048 | 67.00 MiB | 67.00 MiB | 2.2624 ms | 2.2533 ms |
+| 11008 x 4096 | 8192 | 244.00 MiB | 196.00 MiB | 9.0722 ms | 9.0528 ms |
+| 4096 x 14336 | 4096 | 152.00 MiB | 96.00 MiB | 5.8800 ms | 5.8672 ms |
+
+Every FP16 row is within its 3.0%-3.4% measured noise floor. BF16 shares the
+memory savings with ratios 0.998-1.012 inside 3.0%-4.1% noise, and RTX 5090
+FP16 repeats the matrix with ratios 0.991-1.007 inside 3.0%-3.1% noise. The
+full flow, contract and red/green evidence are in
+[Marlin activation-order permutation scratch](kernel-scratch-lifecycle.md#marlin-activation-order-permutation-scratch).
+
 ## Why not allocate scratch per layer?
 
 Illustrative costs, not measurements: with 132 SMs and `max_thread_n=256`,
-maximum reduction scratch is **8.25 MiB**. At M=2048 and K=28672,
-FP16/BF16 permutation scratch alone is **112 MiB**.
+maximum reduction scratch is **8.25 MiB**. At M=4096 and K=28672, FP16/BF16
+permutation scratch was **112 MiB** before the 2048-row cap and is now
+**56 MiB** (and 16 MiB for K=4096 at M=8192 instead of 64 MiB). Batches at
+or below 2048 rows keep their existing size.
 
 For an illustrative 80-layer model with seven projections per layer, six with
-K=8192 and one with K=28672, permanent M=2048 scratch for every projection would
-consume about **28.26 GiB** (4.51 GiB reduction plus 23.75 GiB permutation).
-This excludes weights, outputs, locks and allocator overhead. Shared bounded
-execution-context reuse avoids that per-projection commitment; large requests
-may still temporarily allocate beyond 64 MiB.
+K=8192 and one with K=28672, permanent M=4096 scratch for every projection
+would have consumed about **52.01 GiB** (4.51 GiB reduction plus 47.50 GiB
+permutation) before this cap; the capped permutation share is **23.75 GiB**
+(about 28.26 GiB total). This excludes weights, outputs, locks and allocator
+overhead. Shared bounded execution-context reuse avoids that per-projection
+commitment; large requests may still temporarily allocate beyond 64 MiB.
 
 The context's device must be the current CUDA device at entry. For a different
 device, enter `torch.cuda.device(target_device)` before entering its scratch
@@ -134,9 +170,12 @@ python -m pytest -q tests/test_marlin_jit.py tests/test_marlin_permute.py \
     tests/test_marlin_scratch_capacity.py tests/test_marlin_scratch_interface.py \
     tests/test_marlin_scratch_context.py tests/test_marlin_scratch_regressions.py \
     tests/test_marlin_scratch_benchmark.py tests/test_marlin_scratch_cuda.py \
-    tests/kernels/test_marlin_small_m_scratch.py
+    tests/kernels/test_marlin_small_m_scratch.py \
+    tests/kernels/test_marlin_permute_scratch.py
 python scripts/benchmark_marlin_scratch.py --list-cases
 python scripts/benchmark_marlin_scratch.py --graph --output /tmp/marlin-scratch-ab
+CUDA_VISIBLE_DEVICES=0 python scripts/bench_marlin_permute_scratch.py \
+    --baseline-root ../marlin_base --dtype fp16
 ```
 
 The default matrix has 198 cases: FP16/BF16; GPTQ with/without act-order and AWQ
@@ -196,3 +235,22 @@ test/compile record and all **198 individual A/B case statuses**, including
 source revision and hashes. Every performance case is `not_run` because CUDA
 is unavailable. Profiler/allocator reductions and latency improvements remain
 unmeasured, so reuse remains opt-in.
+
+## Validation record (2026-12-31)
+
+The bounded permutation scratch was validated on an idle RTX 4090 (SM 8.9)
+and RTX 5090 (SM 12.0), torch 2.15.0+cu132, against base `66505e16d` in a
+separate checkout. The new `tests/kernels/test_marlin_permute_scratch.py` and
+updated `tests/test_marlin_scratch_capacity.py` pass (19 passed) on FP16 and
+BF16. The targeted Marlin family run reports 137 passed with two visible CUDA
+devices, including the wrong-device validation. On the unmodified base the
+new peak test fails at `33,560,576 <= 25,170,016` bytes and the capacity
+checks fail at the 2048-row cap, so the tests detect the old full-batch
+scratch.
+
+The 4-bit activation-order benchmark above covers FP16 and BF16 from `M=1` to
+`M=8192` on the RTX 4090, and FP16 on the RTX 5090; all rows stay within the
+measured noise floor. The benchmark and tests are in
+`scripts/bench_marlin_permute_scratch.py`,
+`tests/kernels/test_marlin_permute_scratch.py` and
+`tests/test_marlin_scratch_capacity.py`.

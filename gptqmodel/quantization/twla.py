@@ -59,6 +59,11 @@ TRITS_PER_WORD = 16
 #: transient bounded while preserving the exact decoded values.
 _UNPACK_TILE_BYTES = 8 * 1024 * 1024
 
+#: Upper bound on the INT64 packing scratch allocated per ``pack_trits`` call.
+#: The old full-layer INT64 expansion allocated 16 bytes per code element; the
+#: row tile keeps both the widened codes and shifted words bounded.
+_PACK_TILE_BYTES = 8 * 1024 * 1024
+
 #: Ternary codes are stored as ``trit + 1`` in ``{0, 1, 2}``; code 3 is unused.
 TERNARY_OFFSET = 1
 
@@ -79,9 +84,42 @@ TWLA_MAX_ROTATION_DIM = 1024
 #: Bound the flattened rows evaluated together for independent TWLA groups.
 _GROUP_ROW_BUDGET = 16384
 
+#: Bound the transient product of one Torch column-feedback rank-one update.
+_FEEDBACK_UPDATE_BYTES = 8 * 1024 * 1024
+
 
 def _column_feedback_available() -> bool:
     return twla_feedback.available()
+
+
+def _subtract_rank_one(
+    destination: torch.Tensor,
+    error: torch.Tensor,
+    factor: torch.Tensor,
+    *,
+    budget_bytes: int = _FEEDBACK_UPDATE_BYTES,
+) -> None:
+    """Subtract ``error[:, None] * factor[None, :]`` into ``destination``.
+
+    Rows are processed in chunks so the transient product stays within
+    ``budget_bytes``.  Each element still performs the same multiply and the
+    same subtraction, so the result is bitwise identical to the unchunked
+    expression.
+    """
+
+    rows, width = destination.shape
+    if rows == 0 or width == 0:
+        return
+    row_bytes = width * error.element_size()
+    chunk_rows = max(1, int(budget_bytes) // max(1, row_bytes))
+    if chunk_rows >= rows:
+        destination.sub_(error[:, None] * factor[None, :])
+        return
+    for row_start in range(0, rows, chunk_rows):
+        row_stop = min(row_start + chunk_rows, rows)
+        destination[row_start:row_stop].sub_(
+            error[row_start:row_stop, None] * factor[None, :]
+        )
 
 
 def _round_metadata(
@@ -495,55 +533,83 @@ def e2m_atq(
     w = weight.detach().float()
     rows, cols = w.shape
 
-    if not bool(torch.isfinite(w).all()):
-        raise ValueError("e2m_atq requires finite weights")
-
     # A finite row near the FP32 maximum can still overflow ``w.mean(dim=1)``
     # and the centered difference.  Keep the common case in FP32 and widen the
     # whole block when any element is large enough to make an intermediate
     # overflow possible.  ``cols + 1`` covers the mean, centered difference,
     # scale and reconstruction reductions with one conservative bound.
     safe_limit = torch.finfo(torch.float32).max / float(cols + 1)
-    if bool(w.abs().amax() > safe_limit):
+    max_abs = float(w.abs().amax())
+    if not math.isfinite(max_abs):
+        raise ValueError("e2m_atq requires finite weights")
+    if max_abs > safe_limit:
         w = w.to(torch.float64)
 
-    def support_aware_scale(centered: torch.Tensor, codes: torch.Tensor) -> torch.Tensor:
-        support = codes.abs().sum(dim=1)
-        return (codes * centered).sum(dim=1) / support.clamp_min(eps)
+    def support_aware_scale(
+        centered: torch.Tensor,
+        codes: torch.Tensor,
+        scratch: torch.Tensor,
+    ) -> torch.Tensor:
+        # The product and absolute value both reuse one caller-owned full-size
+        # buffer, so the Stage I pass does not materialize extra full matrices.
+        torch.mul(codes, centered, out=scratch)
+        numerator = scratch.sum(dim=1)
+        torch.abs(codes, out=scratch)
+        support = scratch.sum(dim=1)
+        return numerator / support.clamp_min(eps)
 
-    def ternary_codes(centered: torch.Tensor, scale: torch.Tensor) -> torch.Tensor:
+    def ternary_codes(
+        centered: torch.Tensor,
+        scale: torch.Tensor,
+        out: torch.Tensor,
+    ) -> torch.Tensor:
         # Algorithm 3 step 8 with the appendix's element-wise form: for fixed
         # ``(mu, alpha)`` the objective separates per entry and the minimizing
         # code is ``argmin_{t in {-1,0,1}} (u - alpha * t)^2``, i.e. keep the
         # signed value when it is farther than half a scale from the shift.
         # The TWN rule ``Delta = 0.75 * mean|u|`` is only the initializer.
         threshold = 0.5 * scale.abs()
-        return torch.sign(centered) * (centered.abs() > threshold[:, None])
+        torch.abs(centered, out=out)
+        outside = out > threshold[:, None]
+        torch.sign(centered, out=out)
+        out.mul_(outside)
+        return out
 
     mu = w.mean(dim=1)
-    centered = w - mu[:, None]
-    delta = 0.75 * centered.abs().mean(dim=1)
-    trits = torch.sign(centered) * (centered.abs() > delta[:, None])
-    alpha = support_aware_scale(centered, trits)
-    reconstruction = alpha[:, None] * trits + mu[:, None]
+    centered = torch.empty_like(w, memory_format=torch.contiguous_format)
+    trits = torch.empty_like(centered)
+    reconstruction = torch.empty_like(centered)
+    torch.sub(w, mu[:, None], out=centered)
+    torch.abs(centered, out=reconstruction)
+    delta = 0.75 * reconstruction.mean(dim=1)
+    torch.sign(centered, out=trits)
+    trits.mul_(reconstruction > delta[:, None])
+    alpha = support_aware_scale(centered, trits, reconstruction)
+    torch.mul(alpha[:, None], trits, out=reconstruction)
+    reconstruction.add_(mu[:, None])
 
     # Algorithm 3's coordinate order is mu -> alpha -> (Delta, T).  Updating T
     # before alpha (as an earlier draft did) makes the returned alpha stale for
     # the pattern it is paired with and breaks the monotone-decrease argument.
     for _ in range(int(iters)):
-        residual = w - reconstruction
-        mu = mu + residual.mean(dim=1)
-        centered = w - mu[:, None]
-        alpha = support_aware_scale(centered, trits)
-        trits = ternary_codes(centered, alpha)
-        reconstruction = alpha[:, None] * trits + mu[:, None]
+        # The residual reuses ``centered``; once it has updated ``mu`` the same
+        # buffer receives the new centered weights.  ``reconstruction`` is
+        # reused as the row-product scratch before being rebuilt below.
+        torch.sub(w, reconstruction, out=centered)
+        mu = mu + centered.mean(dim=1)
+        torch.sub(w, mu[:, None], out=centered)
+        alpha = support_aware_scale(centered, trits, reconstruction)
+        trits = ternary_codes(centered, alpha, trits)
+        torch.mul(alpha[:, None], trits, out=reconstruction)
+        reconstruction.add_(mu[:, None])
 
     # Re-fit the scale once for the final pattern.  This is the same
     # support-aware least-squares update and cannot increase the Euclidean
     # objective; Stage II below then relocates (alpha, mu) in the metric.
-    centered = w - mu[:, None]
-    alpha = support_aware_scale(centered, trits)
-    reconstruction = alpha[:, None] * trits + mu[:, None]
+    torch.sub(w, mu[:, None], out=centered)
+    alpha = support_aware_scale(centered, trits, reconstruction)
+    torch.mul(alpha[:, None], trits, out=reconstruction)
+    reconstruction.add_(mu[:, None])
 
     if second_moment is not None:
         raw = second_moment.detach()
@@ -604,12 +670,20 @@ def e2m_atq(
     trits = trits.to(torch.float32)
     alpha = alpha.to(torch.float32)
     mu = mu.to(torch.float32)
-    reconstruction = alpha[:, None] * trits + mu[:, None]
-    if not bool(
-        torch.isfinite(alpha).all()
-        & torch.isfinite(mu).all()
-        & torch.isfinite(reconstruction).all()
-    ):
+    if reconstruction.dtype != torch.float32:
+        reconstruction = torch.empty(
+            (rows, cols), dtype=torch.float32, device=w.device
+        )
+    torch.mul(alpha[:, None], trits, out=reconstruction)
+    reconstruction.add_(mu[:, None])
+    finite = bool(torch.isfinite(alpha).all() & torch.isfinite(mu).all())
+    if finite and reconstruction.numel():
+        # Extremum reductions propagate NaN and report infinities without
+        # materialising a full-layer boolean mask beside the Stage I buffers.
+        finite = math.isfinite(float(reconstruction.amax())) and math.isfinite(
+            float(reconstruction.amin())
+        )
+    if not finite:
         raise ValueError(
             "e2m_atq produced a non-finite row scale or shift in float32; "
             "the weight block is outside the representable range"
@@ -667,7 +741,6 @@ def twla_block_quantize(
 
     w = weight.detach().float().clone()
     trits_all = torch.zeros(rows, cols, dtype=torch.int8, device=w.device)
-    recon_all = torch.zeros_like(w)
     alpha_all = torch.zeros(rows, num_groups, dtype=torch.float32, device=w.device)
     mu_all = torch.zeros(rows, num_groups, dtype=torch.float32, device=w.device)
 
@@ -680,13 +753,9 @@ def twla_block_quantize(
         and hinv.dtype == torch.float32
     ):
         if _column_feedback_available():
-            if w.device.type != "cuda" or blocksize <= 1024:
-                feedback_ops = twla_feedback.column_feedback_ops(w.device)
+            feedback_ops = twla_feedback.column_feedback_ops(w.device)
 
     valid_diagonal = None
-    if hinv is not None and feedback_ops is None:
-        diagonal = hinv.diagonal()
-        valid_diagonal = (torch.isfinite(diagonal) & (diagonal != 0)).tolist()
 
     group_rows = max(1, _GROUP_ROW_BUDGET // max(1, rows))
     batch_groups = (
@@ -714,7 +783,10 @@ def twla_block_quantize(
             trits_all[:, start:stop] = trits.reshape(rows, group_count * blocksize).to(
                 torch.int8
             )
-            recon_all[:, start:stop] = recon.reshape(rows, group_count * blocksize)
+            # This group range has been consumed by E2M, so its ``w`` columns
+            # become the reconstruction output instead of allocating a second
+            # full-layer FP32 tensor.
+            w[:, start:stop].copy_(recon.reshape(rows, group_count * blocksize))
             alpha_all[:, group_start:group_stop] = alpha.reshape(rows, group_count)
             mu_all[:, group_start:group_stop] = mu.reshape(rows, group_count)
 
@@ -728,28 +800,44 @@ def twla_block_quantize(
             if metadata_dtype is not None:
                 recon = alpha[:, None] * trits + mu[:, None]
             trits_all[:, start:end] = trits.to(torch.int8)
-            recon_all[:, start:end] = recon
             alpha_all[:, block_index] = alpha
             mu_all[:, block_index] = mu
 
-            if hinv is None:
+            # The final block has no remaining columns to receive feedback, so
+            # skipping the update preserves the result.
+            if hinv is None or end == cols:
+                w1.copy_(recon)
                 continue
             if feedback_ops is not None:
                 feedback_ops.column_feedback(w, recon, hinv, start, end)
-                continue
-            hinv1 = hinv[start:end, start:end]
-            count = end - start
-            for column in range(count):
-                if not valid_diagonal[start + column]:
-                    continue
-                diagonal = hinv1[column, column]
-                error = (w1[:, column] - recon[:, column]) / diagonal
-                if column + 1 < count:
-                    w1[:, column + 1:] -= (
-                        error[:, None] * hinv1[column, column + 1:][None, :]
-                    )
-                if end < cols:
-                    w[:, end:] -= error[:, None] * hinv[start + column, end:][None, :]
+            else:
+                if valid_diagonal is None:
+                    diagonal = hinv.diagonal()
+                    valid_diagonal = (
+                        torch.isfinite(diagonal) & (diagonal != 0)
+                    ).tolist()
+                hinv1 = hinv[start:end, start:end]
+                count = end - start
+                for column in range(count):
+                    if not valid_diagonal[start + column]:
+                        continue
+                    diagonal = hinv1[column, column]
+                    error = (w1[:, column] - recon[:, column]) / diagonal
+                    if column + 1 < count:
+                        _subtract_rank_one(
+                            w1[:, column + 1:],
+                            error,
+                            hinv1[column, column + 1:],
+                        )
+                    if end < cols:
+                        _subtract_rank_one(
+                            w[:, end:],
+                            error,
+                            hinv[start + column, end:],
+                        )
+            # Feedback only updates trailing columns.  The current block is
+            # finished, so reuse its storage for the reconstruction output.
+            w1.copy_(recon)
 
     if group_size == -1:
         g_idx = torch.zeros(cols, dtype=torch.int32, device=w.device)
@@ -761,7 +849,7 @@ def twla_block_quantize(
         "scales": alpha_all,
         "shifts": mu_all,
         "g_idx": g_idx,
-        "reconstruction": recon_all,
+        "reconstruction": w,
     }
 
 
@@ -834,10 +922,28 @@ def pack_trits(trits: torch.Tensor) -> torch.Tensor:
     if not bool(((trits == -1) | (trits == 0) | (trits == 1)).all()):
         raise ValueError("TWLA codes must be ternary values in {-1, 0, 1}")
     rows, cols = trits.shape
-    codes = (trits.to(torch.int64) + TERNARY_OFFSET).reshape(rows, cols // TRITS_PER_WORD, TRITS_PER_WORD)
+    words = cols // TRITS_PER_WORD
     shifts = torch.arange(TRITS_PER_WORD, device=trits.device, dtype=torch.int64) * 2
-    packed = (codes << shifts).sum(dim=-1)
-    return packed.t().contiguous().to(torch.int32)
+    packed = torch.empty((words, rows), dtype=torch.int32, device=trits.device)
+    if rows == 0:
+        return packed
+    # Widening every code to INT64 costs 16 bytes per element (the widened
+    # code and its shifted value).  Pack one row tile at a time and copy the
+    # final INT32 words into the transposed checkpoint layout.
+    element_bytes = 8 * 2
+    chunk_rows = max(1, _PACK_TILE_BYTES // max(1, cols * element_bytes))
+    chunk_rows = min(rows, chunk_rows)
+    for start in range(0, rows, chunk_rows):
+        stop = min(start + chunk_rows, rows)
+        chunk_rows_actual = stop - start
+        codes = trits[start:stop].to(torch.int64)
+        codes.add_(TERNARY_OFFSET)
+        codes = codes.reshape(
+            chunk_rows_actual, words, TRITS_PER_WORD
+        )
+        chunk = (codes << shifts).sum(dim=-1)
+        packed[:, start:stop].copy_(chunk.t())
+    return packed
 
 
 def unpack_trits(qweight: torch.Tensor, in_features: int) -> torch.Tensor:
@@ -951,22 +1057,15 @@ def quantize_activation(
         raise ValueError("activation clip must be in (0, 1]")
     if eps <= 0.0:
         raise ValueError("activation eps must be positive")
-    wide = x.float()
     if x.is_floating_point():
         limit = torch.finfo(x.dtype).max
     else:
         limit = torch.finfo(torch.float32).max
-    # ``wide`` is FP32, so a wider source dtype (FP64) must use the working
-    # dtype's finite bound; passing an FP64 bound to clamp raises on conversion.
-    limit = min(limit, torch.finfo(wide.dtype).max)
-    # An upstream rotation can overflow the activation dtype even when every
-    # source value is finite.  Saturate those infinities before the range fit;
-    # NaN is left untouched so non-finite inputs still surface.
-    if x.dtype == torch.float32:
-        wide = wide.clamp(min=-limit, max=limit)
-    else:
-        wide.clamp_(min=-limit, max=limit)
-    rows, cols = wide.shape
+    # The working buffer is FP32, so a wider source dtype (FP64) must use the
+    # working dtype's finite bound; passing an FP64 bound to clamp raises on
+    # conversion.
+    limit = min(limit, torch.finfo(torch.float32).max)
+    rows, cols = x.shape
     if group_size is None or int(group_size) <= 0:
         group = cols
     else:
@@ -974,15 +1073,33 @@ def quantize_activation(
     groups = (cols + group - 1) // group
     pad = groups * group - cols
     if pad:
-        work = torch.nn.functional.pad(wide, (0, pad))
+        # Convert, clamp and pad into one owned FP32 buffer.  Padding a
+        # separate widened copy first kept two full FP32 activation planes
+        # alive while the result was still being rounded.
+        work = torch.zeros(
+            (rows, cols + pad), dtype=torch.float32, device=x.device
+        )
+        work[:, :cols].copy_(x)
+        # An upstream rotation can overflow the activation dtype even when
+        # every source value is finite.  Saturate those infinities before the
+        # range fit; NaN is left untouched so non-finite inputs still surface.
+        work.clamp_(min=-limit, max=limit)
         # Only the quantization buffer needs padding. Reduce the actual tail
         # separately so padded values cannot contribute either extremum.
         prefix = (groups - 1) * group
-        full = wide[:, :prefix].reshape(rows, groups - 1, group)
-        tail = wide[:, prefix:]
+        full = work[:, :prefix].reshape(rows, groups - 1, group)
+        tail = work[:, prefix:cols]
         grouped_min = torch.cat((full.amin(-1), tail.amin(1, keepdim=True)), dim=1)
         grouped_max = torch.cat((full.amax(-1), tail.amax(1, keepdim=True)), dim=1)
     else:
+        wide = x.float()
+        # An upstream rotation can overflow the activation dtype even when
+        # every source value is finite.  Saturate those infinities before the
+        # range fit; NaN is left untouched so non-finite inputs still surface.
+        if x.dtype == torch.float32:
+            wide = wide.clamp(min=-limit, max=limit)
+        else:
+            wide.clamp_(min=-limit, max=limit)
         work = wide
         grouped_min = wide.reshape(rows, groups, group).amin(-1)
         grouped_max = wide.reshape(rows, groups, group).amax(-1)
@@ -995,7 +1112,7 @@ def quantize_activation(
     # every reconstruction below would collapse to ``0 * inf = NaN``.  Compute
     # the per-group span in FP64 and narrow only the scale.
     step = (xmax.double() - xmin.double()) / levels
-    scale = step.clamp_min(eps).to(wide.dtype)
+    scale = step.clamp_min(eps).to(work.dtype)
     small_step = step < eps
     precise = None
     selected = None

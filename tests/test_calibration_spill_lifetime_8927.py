@@ -7,7 +7,8 @@ import pytest
 import torch
 from test_checkpoint_quantization import _tiny_native
 
-from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, QuantizeConfig
+from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, OffloadConfig, QuantizeConfig
+from gptqmodel.utils.load_policy import PlacementConfig
 
 
 @pytest.mark.parametrize("device", [
@@ -17,7 +18,7 @@ from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, QuantizeConfig
 def test_aborted_capture_cleans_scratch_spills_while_exception_is_held(tmp_path, device):
     native, rows = _tiny_native(tmp_path, "llama")
     model = GPTQModel.load(
-        str(native), quant=QuantizeConfig(bits=4, group_size=32, device=device, offload_to_disk=False),
+        str(native), quant=QuantizeConfig(bits=4, group_size=32, placement=PlacementConfig(device=device), offload=OffloadConfig(enabled=False)),
         backend=BACKEND.TORCH,
     )
     scratch = tmp_path / "calibration-scratch"

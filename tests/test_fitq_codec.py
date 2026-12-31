@@ -3,6 +3,7 @@
 """FITQ codec against the normative vectors of FORMAT.md §6.8 (CC BY 4.0, Morrowmake)."""
 
 import json
+import math
 import struct
 from pathlib import Path
 
@@ -117,3 +118,127 @@ def test_row_tiled_decode_matches_the_full_matrix(name):
 
     with pytest.raises(ValueError):
         codec.dequantize_rotated_rows(streams, code, code.default_unit, s_row, rows, columns, 4, 20)
+
+
+def _legacy_hadamard_blocks(x, block):
+    """The pre-fix in-place butterfly, used as the ordinary-input control."""
+
+    shape = x.shape
+    work = x.reshape(-1, x.shape[-1] // block, block).clone()
+    h = 1
+    while h < block:
+        view = work.view(work.shape[0], work.shape[1], block // (2 * h), 2, h)
+        a = view[..., 0, :]
+        b = view[..., 1, :]
+        old_a = a.clone()
+        a.add_(b)
+        b.neg_()
+        b.add_(old_a)
+        del old_a
+        h *= 2
+    work.mul_(1.0 / math.sqrt(block))
+    return work.reshape(shape)
+
+
+def _legacy_hadamard_blocks_grad(x, block):
+    """The pre-fix autograd butterfly, used as the ordinary-input control."""
+
+    shape = x.shape
+    y = x.reshape(-1, x.shape[-1] // block, block)
+    h = 1
+    while h < block:
+        y = y.reshape(y.shape[0], y.shape[1], block // (2 * h), 2, h)
+        a = y[..., 0, :]
+        b = y[..., 1, :]
+        y = torch.stack((a + b, a - b), dim=-2).reshape(y.shape[0], y.shape[1], block)
+        h *= 2
+    return (y * (1.0 / math.sqrt(block))).reshape(shape)
+
+
+def _dense_hadamard(dim):
+    matrix = torch.ones(1, 1, dtype=torch.float64)
+    while matrix.shape[0] < dim:
+        matrix = torch.cat(
+            (torch.cat((matrix, matrix), dim=1), torch.cat((matrix, -matrix), dim=1)),
+            dim=0,
+        )
+    return matrix
+
+
+@pytest.mark.parametrize("dtype", (torch.float32, torch.float64))
+@pytest.mark.parametrize("block", (2, 16, 64, 128))
+def test_hadamard_blocks_ordinary_rows_keep_legacy_bits(dtype, block):
+    torch.manual_seed(11681)
+    x = torch.randn(4, 3 * block, dtype=dtype) * 0.25
+    expected = _legacy_hadamard_blocks(x, block)
+
+    actual = codec.hadamard_blocks(x, block)
+    assert torch.equal(actual, expected)
+
+    owned = x.clone()
+    actual_owned = codec._hadamard_blocks_owned(owned, block)
+    assert torch.equal(actual_owned, expected)
+
+    requires_grad = x.clone().requires_grad_(True)
+    actual_grad = codec.hadamard_blocks(requires_grad, block)
+    assert torch.equal(actual_grad.detach(), _legacy_hadamard_blocks_grad(x, block))
+
+
+@pytest.mark.parametrize("block", (64, 128))
+def test_hadamard_blocks_extreme_finite_rows_stay_finite(block):
+    extreme = torch.full((2, block), 2.0**123, dtype=torch.float32)
+    ordinary = torch.randn(2, block, dtype=torch.float32) * 0.5
+    x = torch.cat((extreme, ordinary), dim=0)
+
+    expected_wide = (extreme.double() @ _dense_hadamard(block).t()) / math.sqrt(block)
+    assert torch.isfinite(expected_wide).all()
+    expected_ordinary = _legacy_hadamard_blocks(ordinary, block)
+
+    actual = codec.hadamard_blocks(x, block)
+    assert torch.isfinite(actual).all()
+    torch.testing.assert_close(actual[:2], expected_wide.float(), rtol=1e-6, atol=0)
+    assert torch.equal(actual[2:], expected_ordinary)
+
+    owned = x.clone()
+    actual_owned = codec._hadamard_blocks_owned(owned, block)
+    assert torch.equal(actual_owned, actual)
+
+
+@pytest.mark.parametrize("block", (64, 128))
+def test_hadamard_blocks_extreme_rows_keep_autograd(block):
+    extreme = torch.full((2, block), 2.0**123, dtype=torch.float32)
+    ordinary = torch.randn(2, block, dtype=torch.float32) * 0.5
+    x = torch.cat((extreme, ordinary), dim=0).requires_grad_(True)
+    y = codec.hadamard_blocks(x, block)
+    assert torch.isfinite(y).all()
+
+    weight = torch.randn_like(y)
+    (y * weight).sum().backward()
+    expected = (weight.double() @ _dense_hadamard(block)) / math.sqrt(block)
+    torch.testing.assert_close(x.grad.double(), expected, rtol=1e-5, atol=1e-5)
+
+
+@pytest.mark.parametrize("compiled", (False, True), ids=("eager", "compiled"))
+def test_hadamard_blocks_backward_uses_gradient_range(compiled):
+    block = 64
+    x = torch.stack((torch.ones(block), torch.full((block,), 2.0**123))).requires_grad_()
+    upstream = torch.full_like(x, 2.0**123)
+    expected = (upstream.double() @ _dense_hadamard(block) / math.sqrt(block)).float()
+    assert expected.isfinite().all()
+
+    rotate = codec.hadamard_blocks
+    if compiled:
+        rotate = torch.compile(rotate, backend="aot_eager", fullgraph=True)
+    (actual,) = torch.autograd.grad(rotate(x, block), x, upstream)
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+
+
+def test_hadamard_blocks_forward_ad_uses_tangent_range():
+    block = 64
+    x = torch.ones(block, requires_grad=True)
+    tangent = torch.full_like(x, 2.0**123)
+    expected = (tangent.double() @ _dense_hadamard(block) / math.sqrt(block)).float()
+    with torch.autograd.forward_ad.dual_level():
+        dual = torch.autograd.forward_ad.make_dual(x, tangent)
+        actual = torch.autograd.forward_ad.unpack_dual(codec.hadamard_blocks(dual, block)).tangent
+        torch.testing.assert_close(actual, expected, rtol=0, atol=0)

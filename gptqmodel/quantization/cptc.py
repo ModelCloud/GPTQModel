@@ -257,7 +257,12 @@ def _viterbi_reference(blocks, decoded, spec):
 
 
 def _encode_batch_size(spec: CPTCSpec) -> int:
-    per_block = spec.block_size * (1 << (spec.trellis_depth - spec.bits)) + 12 * (1 << spec.trellis_depth)
+    if spec.trellis_depth == spec.bits:
+        # No carry bits: the search is a per-symbol argmin over one float32
+        # error plane [blocks, block_size, 2**bits] rather than a backpointer.
+        per_block = spec.block_size * (1 << spec.trellis_depth) * 4
+    else:
+        per_block = spec.block_size * (1 << (spec.trellis_depth - spec.bits)) + 12 * (1 << spec.trellis_depth)
     return min(4096, max(1, _SCRATCH_BYTES // per_block))
 
 
@@ -291,6 +296,9 @@ def viterbi_encode(blocks: torch.Tensor, decoded: torch.Tensor, spec: CPTCSpec, 
             # cost that can erase the difference between adjacent values.
             error = chunk.float().unsqueeze(-1) - decoded
             paths.append(error.abs_().argmin(dim=-1).int())
+            # Release the chunk before the next split allocates its own error
+            # plane; otherwise two full chunks stay live at the boundary.
+            del error
         elif native is None:
             paths.append(_viterbi_reference(chunk.float(), decoded, spec))
         else:

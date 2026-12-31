@@ -3,6 +3,7 @@
 
 """AQLM config recipes, checkpoint metadata and official HF config parsing."""
 
+from enum import IntEnum
 from types import SimpleNamespace
 
 import pytest
@@ -42,6 +43,24 @@ def test_aqlm_config_derives_supported_rate(num_codebooks, nbits, group_size, ex
     assert config.format is FORMAT.AQLM
     assert config.quant_linear_init_kwargs()["in_group_size"] == group_size
     assert config.quant_linear_init_kwargs()["nbits_per_codebook"] == nbits
+
+
+class _CodebookWidth(IntEnum):
+    SIGNED = 8
+    PAIRED = 12
+
+
+@pytest.mark.parametrize(("bits", "layout"), ((_CodebookWidth.SIGNED, "signed"), (_CodebookWidth.PAIRED, "paired12-v1")))
+def test_aqlm_config_normalizes_integer_subclasses_for_the_codec(bits, layout):
+    config = AQLMConfig(num_codebooks=2, nbits_per_codebook=bits, layout_version=layout)
+    assert config.nbits_per_codebook == bits
+    assert type(config.quant_linear_init_kwargs()["nbits_per_codebook"]) is int
+
+
+@pytest.mark.parametrize("bits", (8.0, 8.9, "8", True))
+def test_aqlm_config_rejects_non_integer_codebook_width(bits):
+    with pytest.raises(TypeError, match="nbits_per_codebook"):
+        AQLMConfig(num_codebooks=2, nbits_per_codebook=bits)
 
 
 @pytest.mark.parametrize(
@@ -210,3 +229,43 @@ def test_aqlm_save_warns_to_use_gptqmodel_loader():
     assert len(warnings) == 1
     assert "GPTQModel.load" in warnings[0]
     assert "AqlmHfQuantizer" in warnings[0]
+
+
+def test_aqlm_paired12_layout_roundtrips_through_config_serialization():
+    config = AQLMConfig(
+        num_codebooks=2,
+        nbits_per_codebook=12,
+        in_group_size=8,
+        layout_version="paired12-v1",
+    )
+    assert config.layout_version == "paired12-v1"
+    assert config.quant_linear_init_kwargs()["layout_version"] == "paired12-v1"
+    payload = config.to_dict()
+    assert payload["layout_version"] == "paired12-v1"
+    restored = QuantizeConfig.from_quant_config(payload)
+    assert isinstance(restored, AQLMConfig)
+    assert restored.layout_version == "paired12-v1"
+    assert restored.to_dict() == payload
+
+
+def test_aqlm_config_defaults_to_signed_layout_and_rejects_invalid_layouts():
+    config = AQLMConfig()
+    assert config.layout_version == "signed"
+    assert config.quant_linear_init_kwargs()["layout_version"] == "signed"
+
+    with pytest.raises(ValueError, match="paired12"):
+        AQLMConfig(
+            num_codebooks=1,
+            nbits_per_codebook=16,
+            in_group_size=8,
+            layout_version="paired12-v1",
+        )
+    with pytest.raises(ValueError, match="paired12"):
+        AQLMConfig(
+            num_codebooks=2,
+            nbits_per_codebook=8,
+            in_group_size=8,
+            layout_version="paired12-v1",
+        )
+    with pytest.raises(ValueError, match="layout"):
+        AQLMConfig(layout_version="unknown")

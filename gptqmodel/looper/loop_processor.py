@@ -802,11 +802,12 @@ class LoopProcessor:
                         continue
                     input_ids = row["input_ids"]
                     if isinstance(input_ids, torch.Tensor):
-                        if input_ids.dim() <= 2:
+                        # Multiple-choice inputs add a choices axis before the token axis.
+                        if input_ids.ndim in (1, 2, 3):
                             input_ids_length = input_ids.shape[-1]
                         else:
                             raise ValueError(
-                                "Expected a 1-dimensional tensor or 2-dimensional tensor for 'input_ids', but got a tensor with {0} dimensions.".format(
+                                "Expected a 1-, 2- or 3-dimensional tensor for 'input_ids', but got a tensor with {0} dimensions.".format(
                                     input_ids.dim()))
                     else:
                         input_ids_length = len(input_ids)
@@ -1078,6 +1079,9 @@ class LoopProcessor:
         if not torch.is_tensor(keep_mask) or keep_mask.ndim != 2:
             return inp
         inp = align_single_head_capture(inp, keep_mask)
+        all_kept = getattr(tls, "all_kept", None)
+        if all_kept:
+            return inp
         # A flattened `[B*S, H]` full grid still carries the batch geometry, so
         # filter it with the calibration mask exactly like `[B, S, H]`. It used
         # to keep its padding rows: only sinks were removed, which made the
@@ -1332,7 +1336,7 @@ class LoopProcessor:
                 module=model.model,
                 submodule=module,
                 sym=qcfg.sym,
-                device=qcfg.device,
+                device=qcfg.placement.device,
                 lm_head_name=model.lm_head,
                 pack_dtype=qcfg.pack_dtype,
                 register_buffers=False,

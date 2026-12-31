@@ -20,13 +20,14 @@ from pathlib import Path
 
 import pytest
 from tokenizers import Tokenizer, models
-from transformers import LlamaConfig, LlamaForCausalLM, PreTrainedTokenizerFast
+from transformers import LlamaConfig, LlamaForCausalLM
 
 import gptqmodel.models.base as base_module
-from gptqmodel import BACKEND, CalibrationConfig
+from gptqmodel import BACKEND, CalibrationConfig, OffloadConfig
 from gptqmodel.adapter.adapter import Lora
 from gptqmodel.looper.loop_processor import LoopProcessor
 from gptqmodel.models.definitions.llama import LlamaQModel
+from gptqmodel.models.ports.runtime import TokenizersBackend
 from gptqmodel.models.quantization_run_plan import (
     ProcessorStep,
 )
@@ -35,6 +36,7 @@ from gptqmodel.models.quantization_run_plan import (
 )
 from gptqmodel.quantization import QuantizeConfig
 from gptqmodel.quantization.config import AutoDtypeCast, AutoModuleDecoderConfig
+from gptqmodel.utils.load_policy import PlacementConfig
 
 
 SMI_THREAD_PREFIX = "device-smi"
@@ -82,7 +84,7 @@ def _build_qmodel(tmp_path: Path) -> LlamaQModel:
     model = LlamaForCausalLM(config).eval()
     model.save_pretrained(source)
 
-    tokenizer = PreTrainedTokenizerFast(
+    tokenizer = TokenizersBackend(
         tokenizer_object=Tokenizer(
             models.WordLevel({"[PAD]": 0, "[UNK]": 1, "a": 2}, unk_token="[UNK]")
         ),
@@ -97,8 +99,8 @@ def _build_qmodel(tmp_path: Path) -> LlamaQModel:
             bits=4,
             group_size=32,
             desc_act=False,
-            device="cpu",
-            offload_to_disk=False,
+            placement=PlacementConfig(device="cpu"),
+            offload=OffloadConfig(enabled=False),
             auto_dtype_cast=AutoDtypeCast.OFF,
         ),
         model_local_path=str(source),
@@ -181,6 +183,7 @@ def test_later_processor_failure_releases_the_processors_already_built(
     monkeypatch.setattr(base_module, "processor_class", failing_processor_class)
 
     with pytest.raises(ValueError, match="EoRA processor construction failed"):
+        qmodel.quantize_config.adapter = Lora(rank=1)
         qmodel.quantize(
             CalibrationConfig(
                 dataset=CALIBRATION,
@@ -188,7 +191,6 @@ def test_later_processor_failure_releases_the_processors_already_built(
                 batch_size=1,
             ),
             backend=BACKEND.GPTQ_TORCH,
-            adapter=Lora(rank=1),
         )
 
     # The prologue must release every processor it built, not only the ones a
@@ -225,6 +227,7 @@ def test_every_built_processor_is_released_when_a_later_one_fails(
     monkeypatch.setattr(base_module, "processor_class", failing_processor_class)
 
     with pytest.raises(ValueError, match="EoRA processor construction failed"):
+        qmodel.quantize_config.adapter = Lora(rank=1)
         qmodel.quantize(
             CalibrationConfig(
                 dataset=CALIBRATION,
@@ -232,7 +235,6 @@ def test_every_built_processor_is_released_when_a_later_one_fails(
                 batch_size=1,
             ),
             backend=BACKEND.GPTQ_TORCH,
-            adapter=Lora(rank=1),
         )
 
     assert released == ["ModulePreProcessor", "GPTQProcessor"], released

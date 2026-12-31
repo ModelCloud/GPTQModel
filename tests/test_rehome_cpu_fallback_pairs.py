@@ -21,6 +21,7 @@ import pytest
 import torch
 from torch import nn
 
+from gptqmodel import OffloadConfig
 from gptqmodel.models.base import rehome_quantized_kernel, select_in_session_quant_linear
 from gptqmodel.nn_modules.qlinear import BaseQuantLinear
 from gptqmodel.nn_modules.qlinear.gemm_awq import AwqGEMMLinear
@@ -36,9 +37,9 @@ IN_FEATURES = 256
 OUT_FEATURES = 256
 
 _CONFIGS = {
-    "awq_gemm": lambda: AWQConfig(bits=4, format="gemm", group_size=128, offload_to_disk=False),
-    "qqq": lambda: QQQConfig(bits=4, group_size=128, offload_to_disk=False),
-    "gguf_q4_k_m": lambda: GGUFConfig(bits="q4_k_m", offload_to_disk=False),
+    "awq_gemm": lambda: AWQConfig(bits=4, format="gemm", group_size=128, offload=OffloadConfig(enabled=False)),
+    "qqq": lambda: QQQConfig(bits=4, group_size=128, offload=OffloadConfig(enabled=False)),
+    "gguf_q4_k_m": lambda: GGUFConfig(bits="q4_k_m", offload=OffloadConfig(enabled=False)),
 }
 
 # The calibration-time kernels a CUDA host selects for these formats. The
@@ -101,8 +102,8 @@ def _cpu_fallback_sources(config_name: str, qcfg) -> list[type[BaseQuantLinear]]
         cls
         for cls in _registry_kernel_classes()
         if cls.__name__ in allowed
-        and method in (cls.SUPPORTS_METHODS or ())
-        and fmt in (cls.SUPPORTS_FORMATS or {})
+        and method in (cls.CONSTRAINTS.methods or ())
+        and fmt in (cls.CONSTRAINTS.formats or {})
         and _supports_pack_api(cls)
     ]
 

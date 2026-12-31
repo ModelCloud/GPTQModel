@@ -11,6 +11,8 @@ from pathlib import Path
 import pytest
 import torch
 
+from gptqmodel_torch import BatchingConfig, KVCacheConfig, RadixConfig
+
 
 @pytest.fixture(scope="module")
 def source(tmp_path_factory):
@@ -27,7 +29,7 @@ def source(tmp_path_factory):
         config["vision_config"]["max_image_size"] = 32
         model = HYV4VLForConditionalGeneration(HYV4VLConfig(**config)).eval()
         source = tmp_path_factory.mktemp("hy4-vision")
-        model.save(source, save_original_format=True)
+        model.save_pretrained(source, save_original_format=True)
     checkpoint = source / "model.safetensors"
     state = {
         name.replace(".hc_pre.hc_attn_layer.", ".hc_attn_layer.hc_pre.")
@@ -60,8 +62,9 @@ def test_hyv4vl_release_inventory():
     assert len(shapes) == 61610
     assert len(packed) == 59880
     assert sum(name.startswith("model.vision_tower.") for name in shapes) == 649
+    # The text and vision towers register their post-attention norms as post_attn_layernorm.
     digest = hashlib.sha256(json.dumps(shapes, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
-    assert digest == "d11c4077cf67305782318e3b5f080b1447bcb3aacee69d44c5ff250985a9d674"
+    assert digest == "d516c5cca47e921e4be8fe17450bffef749b97428a3b7ac4c7b581f6c403f3e6"
 
 
 def _prompts(device):
@@ -107,7 +110,7 @@ def _trace(model, device):
 
 
 def _verify_dispatch(model, device, tokens):
-    engine = model.continuous_dispatch(page_size=2, max_batch_size=5)
+    engine = model.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=2, attn="gather", radix=RadixConfig()), batching=BatchingConfig(max_batch_size=5))
     history = {key: [] for key in tokens}
     for name, ids, options in _prompts(device):
         engine.submit(name, ids[0].tolist(), processor_inputs=options or None, max_new_tokens=3)

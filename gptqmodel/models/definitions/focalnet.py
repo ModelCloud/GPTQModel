@@ -1,12 +1,19 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 
+from dataclasses import replace
+
+from gptqmodel import capabilities as caps
+
 from ..local import LocalModelLoader
 from ..ports.focalnet.checkpoint import checkpoint_key
 from .vit import ViTQModel
 
 
 class FocalNetQModel(ViTQModel):
+    TRAITS = frozenset({caps.TRAIT.VISION})
+    SUPPORTS = frozenset()
+
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.focalnet.configuration.FocalNetConfig",
         model_class="gptqmodel.models.ports.focalnet.modeling.FocalNetForImageClassification",
@@ -25,3 +32,15 @@ class FocalNetQModel(ViTQModel):
         "norm2:!": (),
         "mlp": ("up:1", "down:2"),
     }]
+
+
+class FocalNetFeaturesQModel(FocalNetQModel):
+    TRAITS = frozenset({caps.TRAIT.VISION})
+    SUPPORTS = frozenset()
+
+    loader = replace(
+        FocalNetQModel.loader,
+        model_class="gptqmodel.models.ports.focalnet.modeling.FocalNetModel",
+    )
+    modality = []
+    lm_head = "layernorm"

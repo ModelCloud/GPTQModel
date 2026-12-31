@@ -33,22 +33,22 @@ LeapQuant uses three training-free mechanisms:
 ## Usage
 
 ```python
-from gptqmodel import GPTQModel, LeapQuantConfig
+from gptqmodel import GPTQModel, KVCacheConfig, LeapQuantConfig
 
 model = GPTQModel.load(
     src="Kimi/Kimi-K3",
-    state=LeapQuantConfig(bits=8, window=16, rank=4),
+    kv=KVCacheConfig(state=LeapQuantConfig(bits=8, window=16, rank=4)),
 )
 out = model.generate("...", max_new_tokens=128)
 ```
 
 The option is off by default. It can be enabled or disabled after loading, but
 the policy must be set before the first forward; an existing recurrent-state
-cache keeps the policy it was created with.
+cache keeps the policy it was created with. Recurrent state requires the dynamic cache and cannot be combined with KV quantization. Set it on the model before generation.
 
 ```python
-model.enable_state_quant(LeapQuantConfig(bits=8))
-model.enable_state_quant(None)  # use the unquantized path for new caches
+model.configure_kv(KVCacheConfig(state=LeapQuantConfig(bits=8)))
+model.configure_kv(None)  # use the unquantized path for new caches
 ```
 
 | Field | Default | Meaning |

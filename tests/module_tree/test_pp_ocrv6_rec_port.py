@@ -10,7 +10,18 @@ import torch
 from PIL import Image, ImageDraw
 from safetensors import safe_open
 
-from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, GPTQConfig, GPTQModel, HubConfig, SDPAttn
+from gptqmodel import (
+    BACKEND,
+    AWQConfig,
+    CalibrationConfig,
+    DtypeConfig,
+    GPTQConfig,
+    GPTQModel,
+    HubConfig,
+    OffloadConfig,
+    PlacementConfig,
+    SDPAttn,
+)
 from gptqmodel.models.definitions.pp_ocrv6_rec import PPOCRV6SmallRecQModel, PPOCRV6TinyRecQModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.native.auto import NativeForTextRecognition, NativeProcessor
@@ -152,7 +163,7 @@ def test_dense_auto_load_uses_nested_checkpoint_and_character_assets(tmp_path, c
     assert processor.image_processor.character_list == _CHARS
     assert NativeProcessor.load(tmp_path, local_files_only=True).image_processor.character_list[1] == "B"
     attn = {"attn": SDPAttn()} if case is _SMALL else {}
-    wrapper = GPTQModel.load(tmp_path, device="cpu", dtype=torch.float32,
+    wrapper = GPTQModel.load(tmp_path, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float32),
                             hub=HubConfig(offline=True, subfolder=subfolder), **attn)
     assert wrapper.tokenizer is None
     assert wrapper.processor.image_processor.character_list == _CHARS
@@ -172,8 +183,8 @@ def test_dense_auto_load_uses_nested_checkpoint_and_character_assets(tmp_path, c
 def test_quantization_packs_recognition_projections_and_reloads(tmp_path, case, quant_config):
     source = tmp_path / "source"
     dense = _fixture(source, case, _CHARS)
-    quant = quant_config(bits=4, group_size=-1, device="cpu", fallback=None, offload_to_disk=True)
-    options = {"dtype": torch.bfloat16, "backend": BACKEND.TORCH, "hub": HubConfig(offline=True)}
+    quant = quant_config(bits=4, group_size=-1, placement=PlacementConfig(device="cpu"), fallback=None, offload=OffloadConfig(enabled=True))
+    options = {'dtypes': DtypeConfig(compute=torch.bfloat16), 'backend': BACKEND.TORCH, 'hub': HubConfig(offline=True)}
     if case is _SMALL:
         options["attn"] = SDPAttn()
     working = GPTQModel.load(source, quant=quant, **options)
@@ -194,7 +205,7 @@ def test_quantization_packs_recognition_projections_and_reloads(tmp_path, case, 
             saved = checkpoint.get_tensor(key)
             torch.testing.assert_close(saved, dense.state_dict()[key].to(saved), atol=0, rtol=0)
 
-    packed = GPTQModel.load(destination, device="cpu", **options)
+    packed = GPTQModel.load(destination, placement=PlacementConfig(device="cpu"), **options)
     assert packed.processor.image_processor.character_list == _CHARS
     assert packed.tokenizer is None
     with torch.inference_mode():

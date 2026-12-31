@@ -8,7 +8,18 @@ from pathlib import Path
 import pytest
 import torch
 
-from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, DtypeConfig, EagerAttn, GPTQConfig, GPTQModel, HubConfig
+from gptqmodel import (
+    BACKEND,
+    AWQConfig,
+    CalibrationConfig,
+    DtypeConfig,
+    EagerAttn,
+    GPTQConfig,
+    GPTQModel,
+    HubConfig,
+    OffloadConfig,
+    PlacementConfig,
+)
 from gptqmodel.models.definitions.audioflamingo3 import AudioFlamingo3QModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.audioflamingo3.checkpoint import checkpoint_key
@@ -141,7 +152,7 @@ def test_audio_processor_and_public_packed_replay(checkpoint, tmp_path, quantize
         processor.apply_transcription_request([])
 
     common = {"backend": BACKEND.TORCH, "dtypes": DtypeConfig(compute=torch.bfloat16), "attn": EagerAttn()}
-    config = quantizer(bits=4, group_size=16, device="cpu", fallback=None, offload_to_disk=True)
+    config = quantizer(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), fallback=None, offload=OffloadConfig(enabled=True))
     model = GPTQModel.load(source, quant=config, hub=HubConfig(subfolder=subfolder, offline=True), **common)
     model.quantize(CalibrationConfig(dataset=[batch], batch_size=1, min_length=1), backend=BACKEND.TORCH)
     destination = tmp_path / "packed"
@@ -153,7 +164,7 @@ def test_audio_processor_and_public_packed_replay(checkpoint, tmp_path, quantize
         for key in ("model.audio_tower.conv1.weight", "model.multi_modal_projector.input_projection.weight", "lm_head.weight"):
             actual = file.get_tensor(key)
             torch.testing.assert_close(actual, dense.state_dict()[key].to(actual), atol=0, rtol=0)
-    loaded = GPTQModel.load(destination, device="cpu", hub=HubConfig(offline=True), **common)
+    loaded = GPTQModel.load(destination, placement=PlacementConfig(device="cpu"), hub=HubConfig(offline=True), **common)
     for name, tensor in loaded.processor.apply_transcription_request(waves).items():
         torch.testing.assert_close(tensor, batch[name], atol=0, rtol=0)
     before = model.generate(**batch, max_new_tokens=3, use_cache=True, return_dict_in_generate=True, output_scores=True)

@@ -456,7 +456,7 @@ def save_tokenizer(path):
 @pytest.mark.parametrize("trust", [False, True])
 @pytest.mark.parametrize("bypass", [None, "0", "1"])
 def test_public_load_cannot_execute_hostile_maps(tmp_path, monkeypatch, model_type, trust, bypass):
-    from gptqmodel import BACKEND, GPTQModel, RemoteCodeConfig
+    from gptqmodel import BACKEND, DtypeConfig, GPTQModel, PlacementConfig, RemoteCodeConfig
 
     model = local_model(model_type)
     model.save(tmp_path)
@@ -470,7 +470,7 @@ def test_public_load_cannot_execute_hostile_maps(tmp_path, monkeypatch, model_ty
     else:
         monkeypatch.setenv("GPTQ_BYPASS_SAFETY_CHECKS", bypass)
     wrapper = GPTQModel.load(
-        str(tmp_path), backend=BACKEND.TORCH, device="cpu", dtype=torch.float32, remote=RemoteCodeConfig(model=trust, tokenizer=trust)
+        str(tmp_path), backend=BACKEND.TORCH, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float32), remote=RemoteCodeConfig(model=trust, tokenizer=trust)
     )
     assert type(wrapper) is LlamaQModel
     assert type(wrapper.model) is type(model)
@@ -497,7 +497,7 @@ def test_public_load_cannot_execute_hostile_maps(tmp_path, monkeypatch, model_ty
     ],
 )
 def test_public_plain_awq_quantizes_every_linear_save_reload(tmp_path, model_type, kv_heads):
-    from gptqmodel import BACKEND, GPTQModel
+    from gptqmodel import BACKEND, DtypeConfig, GPTQModel, PlacementConfig
     from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
     from gptqmodel.quantization.config import AWQConfig
 
@@ -516,9 +516,9 @@ def test_public_plain_awq_quantizes_every_linear_save_reload(tmp_path, model_typ
     before = {k: v.clone() for k, v in model.state_dict().items() if ".weight" not in k or "norm" in k}
     wrapper = GPTQModel.load(
         str(source),
-        quant=AWQConfig(device="cpu", group_size=16, fallback=None),
+        quant=AWQConfig(placement=PlacementConfig(device="cpu"), group_size=16, fallback=None),
         backend=BACKEND.TORCH,
-        dtype=torch.float16,
+        dtypes=DtypeConfig(compute=torch.float16),
     )
     layer = wrapper.model.model.layers[0]
     assert wrapper.awq_get_modules_for_scaling(layer, {}, {}) == []
@@ -548,7 +548,7 @@ def test_public_plain_awq_quantizes_every_linear_save_reload(tmp_path, model_typ
     assert torch.isfinite(logits).all()
     wrapper.save(str(output))
     assert list(output.glob("*.safetensors")) and not list(output.glob("*.bin"))
-    reloaded = GPTQModel.load(str(output), backend=BACKEND.TORCH, device="cpu", dtype=torch.float16)
+    reloaded = GPTQModel.load(str(output), backend=BACKEND.TORCH, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float16))
     assert sum(isinstance(m, AwqTorchLinear) for m in reloaded.model.modules()) == 7
     with torch.inference_mode():
         torch.testing.assert_close(reloaded.model(**samples[0], use_cache=False).logits, logits, atol=0, rtol=0)
@@ -557,7 +557,7 @@ def test_public_plain_awq_quantizes_every_linear_save_reload(tmp_path, model_typ
         torch.testing.assert_close(value, expected_state[key], atol=0, rtol=0)
     second = tmp_path / "resaved"
     reloaded.save(str(second))
-    again = GPTQModel.load(str(second), backend=BACKEND.TORCH, device="cpu", dtype=torch.float16)
+    again = GPTQModel.load(str(second), backend=BACKEND.TORCH, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float16))
     assert set(again.model.state_dict()) == set(expected_state)
     for key, value in again.model.state_dict().items():
         torch.testing.assert_close(value, expected_state[key], atol=0, rtol=0)

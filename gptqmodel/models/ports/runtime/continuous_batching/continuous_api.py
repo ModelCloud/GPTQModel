@@ -29,6 +29,8 @@ import torch.distributed as dist
 from logbar import tqdm
 from torch import nn
 
+from gptqmodel_torch.kv_policy import BatchingConfig
+
 from ..configuration import ConfigBase
 from ..generation_config import ContinuousBatchingConfig, GenerationConfig
 from ..generation_primitives import LogitsProcessorList
@@ -730,6 +732,8 @@ class ContinuousBatchingManager:
         )
 
         # Fully resolve the continuous batching config now that we have the model, the config and the logit processor
+        # Keep the immutable request limits for comparisons before workload and memory caps.
+        self.requested_batching = continuous_batching_config.batching
         self.continuous_batching_config = resolve_continuous_batching_config(
             config=self.model.config.get_text_config(),
             cb_config=continuous_batching_config,
@@ -1208,7 +1212,7 @@ class ContinuousBatchingManager:
         scheduler = scheduler_cls(
             cache=paged_attention_cache,
             safety_margin=self.continuous_batching_config.safety_margin,
-            max_requests_per_batch=self.continuous_batching_config.max_requests_per_batch,
+            max_requests_per_batch=self.continuous_batching_config.batching.max_batch_size,
         )
 
         # Create the batch processor
@@ -1296,6 +1300,8 @@ class ContinuousMixin:
         # If a persistent manager is found we return it
         cached_manager = getattr(self, "_cached_continuous_batching_manager", None)
         if isinstance(cached_manager, ContinuousBatchingManager):
+            if continuous_batching_config is not None and continuous_batching_config.batching != cached_manager.requested_batching:
+                raise ValueError("Batch limits changed. Call destroy_cached_continuous_batching_manager() first.")
             logger.info(
                 "Cached continuous batching manager found: it will be re-used instead of creating a new one. If you"
                 " want to create a new manager, you should call `destroy_cached_continuous_batching_manager` first."
@@ -1315,14 +1321,7 @@ class ContinuousMixin:
 
         # Retrieve continuous batching config, or create it if none is provided
         if continuous_batching_config is None:
-            if isinstance(getattr(gen_config, "continuous_batching_config", None), ContinuousBatchingConfig):
-                logger.warning(
-                    "Passing ContinuousBatchingConfig through GenerationConfig is deprecated. Please pass it separately"
-                    " using the continuous_batching_config kwarg."
-                )
-                continuous_batching_config = gen_config.continuous_batching_config
-            else:
-                continuous_batching_config = ContinuousBatchingConfig()
+            continuous_batching_config = ContinuousBatchingConfig()
 
         # Create and return the manager
         return ContinuousBatchingManager(
@@ -1389,6 +1388,8 @@ class ContinuousMixin:
         progress_bar: bool = False,
         persistent_manager: bool = False,
         warmup: bool = True,
+        *,
+        batching: BatchingConfig | None = None,
         **kwargs,
     ) -> dict[str, GenerationOutput]:
         """Generate sequences for a batch of prompts using continuous batching.
@@ -1396,7 +1397,8 @@ class ContinuousMixin:
         Args:
             inputs: List of input token sequences (prompts)
             generation_config: Optional generation configuration
-            continuous_batching_config: Optional continuous batching configuration
+            continuous_batching_config: Optional runtime configuration with a nested batching policy.
+            batching: Optional BatchingConfig when continuous_batching_config is omitted.
             record_timestamps: If set to true, the requests will have a timestamp for each token generated
             progress_bar: If set to true, a progress bar will be displayed
             persistent_manager: whether to persist the manager after the generation is finished. Default is False.
@@ -1404,6 +1406,14 @@ class ContinuousMixin:
         Returns:
             `dict[str, GenerationOutput]`: a dictionary of request ids to GenerationOutput objects
         """
+        for key in ("max_batch_size", "max_batch_tokens", "max_requests_per_batch"):
+            if key in kwargs:
+                raise TypeError(f"Unexpected {key}. Pass batching=BatchingConfig(...)")
+        if batching is not None:
+            if continuous_batching_config is not None:
+                raise ValueError("Set batching once on the continuous_batching_config")
+            continuous_batching_config = ContinuousBatchingConfig(batching=batching)
+
         # If no input are provided, return an empty dictionary
         if not inputs:
             return {}

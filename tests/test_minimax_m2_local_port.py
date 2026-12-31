@@ -13,7 +13,16 @@ import torch.nn.functional as F
 from awq_neutrality import assert_awq_folds_neutral
 from transformers import PreTrainedTokenizerFast
 
-from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, HubConfig, RemoteCodeConfig
+from gptqmodel import (
+    BACKEND,
+    CalibrationConfig,
+    DtypeConfig,
+    GPTQModel,
+    HubConfig,
+    OffloadConfig,
+    PlacementConfig,
+    RemoteCodeConfig,
+)
 from gptqmodel.models.auto import MODEL_MAP
 from gptqmodel.models.loader import _convert_model_with_defuser
 from gptqmodel.models.ports.native.auto import NativeConfig, NativeForCausalLM
@@ -466,8 +475,8 @@ def test_public_hostile_selection_and_retry(tmp_path, monkeypatch, model_type, t
     wrapper = GPTQModel.load(
         str(root),
         hub=HubConfig(subfolder="nested"), remote=RemoteCodeConfig(model=trust, tokenizer=trust),
-        device="cpu",
-        dtype=torch.float32,
+        placement=PlacementConfig(device="cpu"),
+        dtypes=DtypeConfig(compute=torch.float32),
         backend=BACKEND.TORCH,
     )
     assert type(wrapper.model) is type(expected)
@@ -483,13 +492,13 @@ def test_public_hostile_selection_and_retry(tmp_path, monkeypatch, model_type, t
     data = weight_file.read_bytes()
     weight_file.write_bytes(b"broken")
     with pytest.raises(Exception, match="[Hh]eader|safetensor|buffer"):
-        GPTQModel.load(str(root), hub=HubConfig(subfolder="nested"), remote=RemoteCodeConfig(model=trust, tokenizer=trust), device="cpu", backend=BACKEND.TORCH)
+        GPTQModel.load(str(root), hub=HubConfig(subfolder="nested"), remote=RemoteCodeConfig(model=trust, tokenizer=trust), placement=PlacementConfig(device="cpu"), backend=BACKEND.TORCH)
     weight_file.write_bytes(data)
     retry = GPTQModel.load(
         str(root),
         hub=HubConfig(subfolder="nested"), remote=RemoteCodeConfig(model=trust, tokenizer=trust),
-        device="cpu",
-        dtype=torch.float32,
+        placement=PlacementConfig(device="cpu"),
+        dtypes=DtypeConfig(compute=torch.float32),
         backend=BACKEND.TORCH,
     )
     with torch.inference_mode():
@@ -552,8 +561,8 @@ def test_public_awq_pack_infer_and_two_reloads(tmp_path, model_type, shared, pos
 
     path = tmp_path / "native"
     original, marker = hostile_checkpoint(path, model_type, shared=shared, postnorm=postnorm)
-    config = AWQConfig(bits=4, group_size=16, device="cpu", offload_to_disk=offload, fallback=None)
-    wrapper = GPTQModel.load(str(path), quant=config, dtype=torch.float16, backend=BACKEND.TORCH)
+    config = AWQConfig(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=offload), fallback=None)
+    wrapper = GPTQModel.load(str(path), quant=config, dtypes=DtypeConfig(compute=torch.float16), backend=BACKEND.TORCH)
     wrapper.quantize(
         CalibrationConfig(dataset=[{"input_ids": row[None], "attention_mask": torch.ones_like(row)[None]} for row in IDS], batch_size=1, min_length=1),
         backend=BACKEND.TORCH,
@@ -594,7 +603,7 @@ def test_public_awq_pack_infer_and_two_reloads(tmp_path, model_type, shared, pos
         before = {k: v.clone() for k, v in wrapper.model.state_dict().items()}
         wrapper.save(target)
         assert list(target.glob("*.safetensors")) and not list(target.glob("*.bin"))
-        wrapper = GPTQModel.load(str(target), device="cpu", dtype=torch.float16, backend=BACKEND.TORCH)
+        wrapper = GPTQModel.load(str(target), placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float16), backend=BACKEND.TORCH)
         assert set(wrapper.model.state_dict()) == set(before)
         for name, value in before.items():
             torch.testing.assert_close(wrapper.model.state_dict()[name], value, rtol=0, atol=0)

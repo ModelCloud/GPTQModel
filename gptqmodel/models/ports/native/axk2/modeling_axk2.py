@@ -64,21 +64,21 @@ class AXK2Attn(indexed.DeepseekV32Attn):
         self.qk_head_dim = self.qk_nope_head_dim + self.qk_rope_head_dim
         self.kv_lora_rank = config.kv_lora_rank
         self.q_lora_rank = config.q_lora_rank
-        self.v_head_dim = config.v_head_dim
+        self.value_head_dim = config.v_head_dim
         self.is_causal = True
         self.scaling = mla.yarn_apply_mscale(config.rope_parameters, self.qk_head_dim**-0.5)
         query_width = self.attn_heads * self.qk_head_dim
         self.q_a_proj = nn.Linear(config.hidden_size, self.q_lora_rank, bias=config.attention_bias)
         self.q_a_layernorm = self.norm_class(self.q_lora_rank, config.rms_norm_eps)
-        self.q_gate_proj = nn.Linear(2 * self.q_lora_rank, query_width + self.attn_heads * self.v_head_dim, bias=False)
+        self.q_gate_proj = nn.Linear(2 * self.q_lora_rank, query_width + self.attn_heads * self.value_head_dim, bias=False)
         self.kv_a_proj_with_mqa = nn.Linear(
             config.hidden_size, self.kv_lora_rank + self.qk_rope_head_dim, bias=config.attention_bias
         )
         self.kv_a_layernorm = self.norm_class(self.kv_lora_rank)
         self.kv_b_proj = nn.Linear(
-            self.kv_lora_rank, self.attn_heads * (self.qk_nope_head_dim + self.v_head_dim), bias=False
+            self.kv_lora_rank, self.attn_heads * (self.qk_nope_head_dim + self.value_head_dim), bias=False
         )
-        self.out = nn.Linear(self.attn_heads * self.v_head_dim, config.hidden_size, bias=config.attention_bias)
+        self.out = nn.Linear(self.attn_heads * self.value_head_dim, config.hidden_size, bias=config.attention_bias)
 
         self.indexer = AXK2Indexer(config, layer_idx)
 
@@ -87,7 +87,7 @@ class AXK2Attn(indexed.DeepseekV32Attn):
         raw = self.q_a_proj(hidden_states)
         latent_q = self.q_a_layernorm(raw)
         packed = self.q_gate_proj(torch.cat((latent_q, raw), -1))
-        query, gate = split_gated_query(packed, self.qk_head_dim, self.v_head_dim)
+        query, gate = split_gated_query(packed, self.qk_head_dim, self.value_head_dim)
         q, qr = query.transpose(1, 2).split((self.qk_nope_head_dim, self.qk_rope_head_dim), -1)
         kv, kr = self.kv_a_proj_with_mqa(hidden_states).split([self.kv_lora_rank, self.qk_rope_head_dim], -1)
         qr, kr = self.rotate_queries_keys(qr, kr.unsqueeze(1), position_embeddings)

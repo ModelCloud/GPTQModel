@@ -63,3 +63,12 @@ interleaved rounds of ten synchronized forwards measured median latencies of
 0.050 ms before and 0.118 ms after the fix. The packed weight occupied
 1,114,112 bytes; each corrected biased forward used a transient 4,194,304-byte
 FP32 weight and retained zero dense-weight bytes afterward.
+
+On CPU the native FP32 result is not mutated. The non-grad epilogue preallocates
+the public-dtype result and adds the stored bias in bounded 2 MiB row chunks
+instead of materializing a second full-width FP32 add plane beside the cast.
+On a 2048-row `2048 x 8192` Q8_0 layer the isolated epilogue allocation peak
+fell from 96.0 MiB to 34.0 MiB, the full forward allocation peak from 160.0 MiB
+to 98.0 MiB, and median latency from 81.20 ms to 72.55 ms across three alternating runs (the shared host load varied widely); outputs stay
+bitwise equal to the full-plane add. Grad-enabled calls keep the out-of-place
+add. See [GGUF residual decoder, packer, epilogue and FP16 load scratch](kernel-scratch-lifecycle.md#gguf-residual-decoder-packer-epilogue-and-fp16-load-scratch).

@@ -124,7 +124,7 @@ legacy `awq_`/`llm-awq` `QUANT_TYPE` label) uses the shared AWQ
 flowchart TD
     A["hf_pack_layer(module, ...)"] --> B{"QUANT_TYPE == 'qqq'?"}
     B -->|yes| C["module.pack(linear, scales, s_extra)"]
-    B -->|no| D{"AWQ backend?<br/>QUANT_TYPE starts with 'awq_' or is 'llm-awq'<br/>OR METHOD.AWQ in SUPPORTS_METHODS"}
+    B -->|no| D{"AWQ backend?<br/>QUANT_TYPE starts with 'awq_' or is 'llm-awq'<br/>OR METHOD.AWQ in CONSTRAINTS.methods"}
     D -->|yes| E["module.pack(linear, scales, zeros, g_idx)"]
     D -->|no| F{"hasattr(module, 'pack_original')?"}
     F -->|no| G["raise ValueError<br/>no supported packing path"]
@@ -133,7 +133,7 @@ flowchart TD
 
 | Mechanism | Before | After |
 | --- | --- | --- |
-| AWQ recognition (`gptqmodel/utils/packing.py:609`) | `QUANT_TYPE` prefix `awq_` or exact `llm-awq` only | prefix **or** declared `METHOD.AWQ` in `SUPPORTS_METHODS` |
+| AWQ recognition (`gptqmodel/utils/packing.py:609`) | `QUANT_TYPE` prefix `awq_` or exact `llm-awq` only | prefix **or** declared `METHOD.AWQ` in `CONSTRAINTS.methods` |
 | AllSpark (`QUANT_TYPE="allspark"`, `METHOD.AWQ`) | fell through to the `pack_original` branch and raised `ValueError` | routed to its AWQ `pack()` |
 
 AWQ kernels accept the same `pack_impl` values. `auto`/`gpu` stage the source

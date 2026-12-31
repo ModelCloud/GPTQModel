@@ -34,7 +34,6 @@ from gptqmodel.nn_modules.qlinear.torch_aten_kernel import TorchAtenLinear
 from gptqmodel.nn_modules.qlinear.torch_cpu_avx512 import TorchCpuAvx512Linear
 from gptqmodel.nn_modules.qlinear.torch_fused import TorchFusedLinear
 from gptqmodel.nn_modules.qlinear.torch_int8 import TorchInt8Linear
-from gptqmodel.nn_modules.qlinear.tritonv2 import TritonV2Linear
 from gptqmodel.quantization import FORMAT
 from tests.kernels.compile_probe import graph_unsafe_constructs, probe, skip_without_measurable_device
 
@@ -304,11 +303,6 @@ CASES = [
     Case(MarlinLinear, _build_marlin, _marlin_unavailable),
     Case(MacheteLinear, None, _machete_unavailable),
     Case(ExllamaV2Linear, _build_exllamav2, lambda: _unavailable(ExllamaV2Linear)),
-    Case(
-        TritonV2Linear,
-        lambda: _packable(TritonV2Linear, device="cuda", cuda_graph=True),
-        lambda: _unavailable(TritonV2Linear),
-    ),
     Case(BitblasLinear, None, _bitblas_unavailable),
     Case(AllSparkLinear, _build_allspark, lambda: _unavailable(AllSparkLinear)),
 ]
@@ -344,7 +338,7 @@ def test_kernel_reaches_declared_compile_level(case):
 
     if graph_capture_safe(case.cls):
         assert result.graph_capture is True, (
-            f"{case.cls.__name__}: declares SUPPORTS_GRAPH_CAPTURE=True but capture "
+            f"{case.cls.__name__}: declares KERNEL_FEATURE.GRAPH_CAPTURE but capture "
             f"failed: {result.graph_capture_error}"
         )
     elif result.graph_capture:

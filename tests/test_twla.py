@@ -14,6 +14,7 @@ import torch.nn.functional as F
 from torch import nn
 from torch.utils._python_dispatch import TorchDispatchMode
 
+from gptqmodel import OffloadConfig
 from gptqmodel.looper.named_module import NamedModule
 from gptqmodel.looper.twla_processor import TwlaProcessor, _nll, apply_ila_amp
 from gptqmodel.models._const import DEVICE
@@ -992,6 +993,173 @@ def test_twla_feedback_block_width_limit_matches_serial(device, columns):
         assert torch.equal(native[key], serial[key]), key
 
 
+def _serial_column_feedback(work, recon, hinv, start, end):
+    """Independent sequential Torch oracle for columns ``[start, end)``."""
+
+    columns = work.shape[1]
+    diagonal = hinv.diagonal()
+    valid = torch.isfinite(diagonal) & (diagonal != 0)
+    for column in range(start, end):
+        if not valid[column]:
+            continue
+        error = (work[:, column] - recon[:, column - start]) / hinv[column, column]
+        if column + 1 < end:
+            work[:, column + 1 : end] -= (
+                error[:, None] * hinv[column, column + 1 : end][None, :]
+            )
+        if end < columns:
+            work[:, end:] -= error[:, None] * hinv[column, end:][None, :]
+
+
+@pytest.mark.parametrize("device", ("cpu", "cuda"))
+@pytest.mark.parametrize("columns,end", ((2048, 1024), (2500, 2048), (4096, 2048)))
+def test_twla_feedback_wide_block_matches_independent_serial(device, columns, end):
+    """Blocks wider than 1024 columns stay bitwise identical to the Torch oracle."""
+
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires CUDA or ROCm")
+    from gptqmodel.quantization import twla as twla_module
+
+    available = getattr(twla_module, "_column_feedback_available", None)
+    if available is None or not available():
+        pytest.skip("TWLA native feedback extension is unavailable")
+    ops = twla_module.twla_feedback.column_feedback_ops(torch.device(device))
+    assert ops is not None
+
+    generator = torch.Generator().manual_seed(177)
+    rows = 7
+    work = torch.randn(rows, columns, generator=generator).to(device) * 0.1
+    recon = torch.randn(rows, end, generator=generator).to(device) * 0.1
+    matrix = torch.randn(columns, columns, generator=generator).to(device)
+    hessian = matrix @ matrix.t() + torch.eye(columns, device=device) * 4.0
+    hinv = torch.linalg.cholesky(
+        torch.cholesky_inverse(torch.linalg.cholesky(hessian)), upper=True
+    )
+    # Exercise invalid diagonals on both sides of the 1024-column chunk edge.
+    for column in (3, 1023, 1024, 1500, columns - 1):
+        hinv[column, column] = 0.0 if column % 2 else float("nan")
+
+    expected = work.clone()
+    _serial_column_feedback(expected, recon, hinv, 0, end)
+
+    actual = work.clone()
+    ops.column_feedback(actual, recon, hinv, 0, end)
+    # Columns inside [start, end) are consumed only; the trailing columns are
+    # the observable result of the feedback pass.
+    assert torch.equal(actual[:, end:], expected[:, end:])
+
+
+@pytest.mark.parametrize("device", ("cpu", "cuda"))
+def test_twla_block_quantize_wide_block_dispatches_native_chunks(device, monkeypatch):
+    """A wide intermediate block reaches the native launcher once and skips the final block."""
+
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires CUDA or ROCm")
+    from gptqmodel.quantization import twla as twla_module
+
+    available = getattr(twla_module, "_column_feedback_available", None)
+    if available is None or not available():
+        pytest.skip("TWLA native feedback extension is unavailable")
+    real_ops = twla_module.twla_feedback.column_feedback_ops(torch.device(device))
+    assert real_ops is not None
+    calls = []
+
+    class _RecordingOps:
+        def column_feedback(self, work, recon, hinv, start, end):
+            calls.append((start, end))
+            return real_ops.column_feedback(work, recon, hinv, start, end)
+
+    monkeypatch.setattr(
+        twla_module.twla_feedback,
+        "column_feedback_ops",
+        lambda device: _RecordingOps(),
+    )
+
+    generator = torch.Generator().manual_seed(178)
+    columns = 4096
+    block = 2048
+    rows = 9
+    weight = torch.randn(rows, columns, generator=generator).to(device) * 0.1
+    matrix = torch.randn(columns, columns, generator=generator).to(device) / 64.0
+    hessian = matrix @ matrix.t() + torch.eye(columns, device=device)
+    hinv = torch.linalg.cholesky(
+        torch.cholesky_inverse(torch.linalg.cholesky(hessian)), upper=True
+    )
+    hinv[7, 7] = float("nan")
+
+    kwargs = {
+        "group_size": block,
+        "blocksize": block,
+        "e2m_iters": 0,
+        "metadata_dtype": torch.float16,
+    }
+    native = twla_block_quantize(weight, None, hinv, **kwargs)
+    serial = twla_block_quantize(
+        weight, None, hinv, use_native_feedback=False, **kwargs
+    )
+    for key in native:
+        assert torch.equal(native[key], serial[key]), key
+    # Only the first block has trailing columns to update; the final block is
+    # skipped, and the wide block stays one native call that chunks internally.
+    assert calls == [(0, block)]
+
+
+@pytest.mark.parametrize("device", ("cpu", "cuda"))
+def test_twla_single_group_skips_feedback_entirely(device, monkeypatch):
+    """One whole-row group has no later columns, so feedback is dead work."""
+
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires CUDA or ROCm")
+    from gptqmodel.quantization import twla as twla_module
+
+    available = getattr(twla_module, "_column_feedback_available", None)
+    if available is None or not available():
+        pytest.skip("TWLA native feedback extension is unavailable")
+    real_ops = twla_module.twla_feedback.column_feedback_ops(torch.device(device))
+    assert real_ops is not None
+    calls = []
+
+    class _RecordingOps:
+        def column_feedback(self, work, recon, hinv, start, end):
+            calls.append((start, end))
+            return real_ops.column_feedback(work, recon, hinv, start, end)
+
+    monkeypatch.setattr(
+        twla_module.twla_feedback,
+        "column_feedback_ops",
+        lambda device: _RecordingOps(),
+    )
+
+    generator = torch.Generator().manual_seed(179)
+    columns = 2048
+    rows = 8
+    weight = torch.randn(rows, columns, generator=generator).to(device) * 0.1
+    matrix = torch.randn(columns, columns, generator=generator).to(device) / 45.0
+    hessian = matrix @ matrix.t() + torch.eye(columns, device=device)
+    hinv = torch.linalg.cholesky(
+        torch.cholesky_inverse(torch.linalg.cholesky(hessian)), upper=True
+    )
+
+    kwargs = {
+        "group_size": -1,
+        "blocksize": columns,
+        "e2m_iters": 0,
+        "metadata_dtype": torch.float16,
+    }
+    counter = _OpCounter()
+    with counter:
+        native = twla_block_quantize(weight, None, hinv, **kwargs)
+    serial = twla_block_quantize(
+        weight, None, hinv, use_native_feedback=False, **kwargs
+    )
+    for key in native:
+        assert torch.equal(native[key], serial[key]), key
+    assert calls == []
+    # Without feedback the pass only performs the E2M and bookkeeping work; the
+    # old Torch fallback dispatched several ops per column (thousands here).
+    assert counter.count < 500
+
+
 def test_twla_independent_groups_batch_e2m_calls(monkeypatch):
     """Calibration-free groups have no ordering dependency and share one call."""
 
@@ -1582,6 +1750,53 @@ def test_kernel_identity_rotation_when_kotms_disabled():
     assert int(kernel.twla_enabled.item()) == 0
 
 
+@pytest.mark.parametrize("omitted", ["left", "right"])
+def test_kernel_pack_rejects_one_sided_rotation(omitted):
+    trits, scales, shifts, g_idx, linear, left, right = _synthetic_layer(
+        32, 4, group_size=16, seed=22
+    )
+    kernel = _make_kernel(in_features=32, out_features=4, group_size=16, dtype=torch.float32)
+    factors = {"left": left, "right": right}
+    factors[omitted] = None
+    with pytest.raises(ValueError, match="requires both `left` and `right`"):
+        kernel.pack(
+            linear,
+            qweight=pack_trits(trits),
+            scales=scales,
+            shifts=shifts,
+            g_idx=g_idx,
+            left=factors["left"],
+            right=factors["right"],
+        )
+
+
+def test_kernel_pack_defaults_missing_rotation_pair_to_identity():
+    trits, scales, shifts, g_idx, linear, _left, _right = _synthetic_layer(
+        32, 4, group_size=16, seed=22
+    )
+    kernel = _make_kernel(in_features=32, out_features=4, group_size=16, dtype=torch.float32)
+    kernel.pack(
+        linear,
+        qweight=pack_trits(trits),
+        scales=scales,
+        shifts=shifts,
+        g_idx=g_idx,
+        kotms_enabled=False,
+    )
+    torch.testing.assert_close(kernel.twla_l, torch.eye(kernel.dim_l), rtol=0, atol=0)
+    torch.testing.assert_close(kernel.twla_r, torch.eye(kernel.dim_r), rtol=0, atol=0)
+
+
+def test_kernel_pack_preserves_both_rotation_factors():
+    trits, scales, shifts, g_idx, linear, left, right = _synthetic_layer(
+        32, 4, group_size=16, seed=22
+    )
+    kernel = _make_kernel(in_features=32, out_features=4, group_size=16, dtype=torch.float32)
+    _pack_kernel(kernel, linear, trits, scales, shifts, g_idx, left, right)
+    torch.testing.assert_close(kernel.twla_l, left, rtol=0, atol=0)
+    torch.testing.assert_close(kernel.twla_r, right, rtol=0, atol=0)
+
+
 @pytest.mark.parametrize("device", ["cpu", "cuda"])
 def test_kernel_fp16_rotation_preserves_finite_weighted_sum(device):
     if device == "cuda" and not torch.cuda.is_available():
@@ -1749,13 +1964,13 @@ def test_kernel_pack_rejects_metadata_that_overflows_fp16():
 
 
 def test_kernel_declares_expected_contract():
-    assert TwlaTorchLinear.SUPPORTS_METHODS == [METHOD.TWLA]
-    assert TwlaTorchLinear.SUPPORTS_FORMATS == {FORMAT.TWLA: 100}
-    assert TwlaTorchLinear.SUPPORTS_BACKENDS == [BACKEND.TWLA_TORCH]
-    assert TwlaTorchLinear.SUPPORTS_BITS == [2]
-    assert DEVICE.CPU in TwlaTorchLinear.SUPPORTS_DEVICES
-    assert DEVICE.CUDA in TwlaTorchLinear.SUPPORTS_DEVICES
-    assert DEVICE.ROCM in TwlaTorchLinear.SUPPORTS_DEVICES
+    assert TwlaTorchLinear.CONSTRAINTS.methods == (METHOD.TWLA,)
+    assert TwlaTorchLinear.CONSTRAINTS.formats == {FORMAT.TWLA: 100}
+    assert TwlaTorchLinear.CONSTRAINTS.backends == (BACKEND.TWLA_TORCH,)
+    assert TwlaTorchLinear.CONSTRAINTS.bits == (2,)
+    assert DEVICE.CPU in TwlaTorchLinear.CONSTRAINTS.devices
+    assert DEVICE.CUDA in TwlaTorchLinear.CONSTRAINTS.devices
+    assert DEVICE.ROCM in TwlaTorchLinear.CONSTRAINTS.devices
     assert get_kernel_for_backend(BACKEND.TWLA_TORCH, METHOD.TWLA, FORMAT.TWLA) is TwlaTorchLinear
 
 
@@ -1824,7 +2039,7 @@ def test_config_rejects_unsupported_values(kwargs):
 
 
 def test_config_ila_amp_disables_disk_offload():
-    assert TWLAConfig(ila_amp=True, offload_to_disk=True).offload_to_disk is False
+    assert TWLAConfig(ila_amp=True, offload=OffloadConfig(enabled=True)).offload.enabled is False
 
 
 def test_config_dict_roundtrip():
@@ -1855,7 +2070,7 @@ def _solver_task(*, with_hessian: bool):
         kotms_iters=2,
         kotms_guard=False,
         act_bits=16,
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
     )
     task = TWLA(module=named, qcfg=cfg)
     if with_hessian:
@@ -1913,7 +2128,7 @@ def test_solver_guard_reuses_e2m_result_without_feedback(monkeypatch):
         kotms_iters=2,
         kotms_guard=True,
         act_bits=16,
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
     )
     task = TWLA(module=named, qcfg=cfg)
     task.nsamples = 0
@@ -1950,7 +2165,7 @@ def test_solver_kotms_preserves_packed_codes_and_replay_under_autocast(device):
     inputs = torch.randn(128, 64, generator=generator)
     inputs[:, :8] += 1.3 * inputs[:, 8:16]
     cfg = TWLAConfig(
-        group_size=32, kotms=True, kotms_iters=4, kotms_guard=False, offload_to_disk=False,
+        group_size=32, kotms=True, kotms_iters=4, kotms_guard=False, offload=OffloadConfig(enabled=False),
     )
 
     def run(enabled):
@@ -1990,7 +2205,7 @@ def test_solver_rejects_metadata_underflow():
         e2m_iters=15,
         kotms=False,
         act_bits=16,
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
     )
     task = TWLA(module=named, qcfg=cfg)
     task.nsamples = 0
@@ -2002,7 +2217,7 @@ def test_solver_rejects_metadata_underflow():
 def test_solver_rejects_an_oversized_rotation_before_calibration():
     layer = nn.Linear(16496, 4, bias=False)
     with pytest.raises(ValueError, match=r"TWLA: .*dense rotation factor"):
-        TWLA(layer, TWLAConfig(offload_to_disk=False))
+        TWLA(layer, TWLAConfig(offload=OffloadConfig(enabled=False)))
 
 
 def test_solver_replays_an_oversized_capture_only_projection_without_rotation(monkeypatch):
@@ -2016,7 +2231,7 @@ def test_solver_replays_an_oversized_capture_only_projection_without_rotation(mo
         raise AssertionError("TWLA allocated a rotation for a capture-only projection")
 
     monkeypatch.setattr(torch, "eye", fail)
-    task = TWLA(named, TWLAConfig(offload_to_disk=False))
+    task = TWLA(named, TWLAConfig(offload=OffloadConfig(enabled=False)))
     replay, *_ = task.quantize()
 
     assert task.take_replay_pack().replay is replay
@@ -2133,7 +2348,7 @@ def test_ila_amp_helper_assigns_bits_within_budget():
         ila_amp_avg_bits=4.0,
         ila_amp_rows=2,
         ila_amp_seq_len=4,
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
     )
     generator = torch.Generator().manual_seed(43)
     input_ids = torch.randint(0, 16, (2, 4), generator=generator)
@@ -2151,7 +2366,7 @@ def test_ila_amp_helper_assigns_bits_within_budget():
 
 def test_ila_amp_helper_skips_a_model_without_twla_modules():
     model = SimpleNamespace(model=_ToyLM([]))
-    cfg = TWLAConfig(ila_amp=True, offload_to_disk=False)
+    cfg = TWLAConfig(ila_amp=True, offload=OffloadConfig(enabled=False))
     input_ids = torch.zeros((1, 2), dtype=torch.long)
     assert apply_ila_amp(model, cfg, (input_ids, torch.ones_like(input_ids))) is None
 

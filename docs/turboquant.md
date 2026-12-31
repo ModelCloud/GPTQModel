@@ -29,7 +29,7 @@ The paper's two constructions are used here:
    orthogonal transform, quantize every coordinate with a Lloyd-Max codebook
    fitted to the Beta distribution of a random point on the unit sphere, and
    store the vector norm.
-2. **TurboQuant-prod (keys).** Apply the same MSE stage with `key_bits - 1`
+2. **TurboQuant-prod (keys).** Apply the same MSE stage with `bits.key - 1`
    bits, then sketch the residual with a one-bit QJL transform. The residual
    norm is stored and the sketch is replayed at readout to reduce the
    inner-product bias of the MSE stage.
@@ -82,11 +82,11 @@ flowchart LR
 ## Usage
 
 ```python
-from gptqmodel import GPTQModel, TurboQuantConfig
+from gptqmodel import GPTQModel, KVBitsConfig, KVCacheConfig, TurboQuantConfig
 
 model = GPTQModel.load(
     src="meta-llama/Llama-3.1-8B-Instruct",
-    kv=TurboQuantConfig(key_bits=4, value_bits=3),
+    kv=KVCacheConfig(quant=TurboQuantConfig(bits=KVBitsConfig(4, 3))),
 )
 out = model.generate("...", max_new_tokens=128)
 ```
@@ -96,22 +96,22 @@ the policy must be set before a cache is created; a cache keeps the policy it
 was built with.
 
 ```python
-model.enable_kv_quant(TurboQuantConfig(key_bits=4, value_bits=4))
-model.enable_kv_quant(None)  # use the dense cache for new generations
+model.configure_kv(KVCacheConfig(quant=TurboQuantConfig()))
+model.configure_kv(None)  # use the dense cache for new generations
 ```
 
 | Field | Default | Meaning |
 | --- | --- | --- |
-| `key_bits` | `4` | Total key budget. With `use_qjl` the MSE stage gets `key_bits - 1` bits and the residual sketch gets one bit. |
-| `value_bits` | `4` | Value MSE budget. |
+| `bits.key` | `4` | Total key budget. With `use_qjl` the MSE stage gets `bits.key - 1` bits and the residual sketch gets one bit. |
+| `bits.value` | `4` | Value MSE budget. |
 | `use_qjl` | `True` | Use TurboQuant-prod for keys. `False` uses the plain MSE quantizer for both sides. |
 | `seed` | `0` | Seed for the Hadamard sign patterns. The codebook is deterministic. |
 | `codebook` | `beta` | `beta` is the paper's coordinate density; `gaussian` is an ablation. |
 | `center_keys` | `True` | Subtract a frozen per-channel key mean before packing and add it back at readout. |
 | `center_min_tokens` | `16` | Shortest first chunk that may estimate `mu_k`; a shorter chunk disables centering for that cache. |
 
-`key_bits` and `value_bits` are in `{2, 3, 4}`. The uniform average is
-`(key_bits + value_bits) / 2`: `4/3` is the 3.5-bit point and `3/2` is the
+`bits.key` and `bits.value` are in `{2, 3, 4}`. The uniform average is
+`(bits.key + bits.value) / 2`: `4/3` is the 3.5-bit point and `3/2` is the
 2.5-bit point used in the paper's generation experiments. The paper's
 3.5-bit and 2.5-bit runs additionally split outlier channels into a higher-bit
 group; this phase uses uniform per-vector bits, so the average is the same but
@@ -239,12 +239,12 @@ The implementation fails closed instead of silently degrading:
   of at least 8.
 - Sliding-window, chunked, hybrid, MLA, compressed and indexed attention
   layers are rejected when the cache is built.
-- Static and compiled caches are rejected. Pass `disable_compile=True` or
+- Static and compiled caches are rejected. Pass `compile=CompileConfig(enabled=False)` or
   leave compilation off.
 - Assistant decoding, prompt lookup, early-exit decoding, multi-token
   prediction and custom generation callbacks are rejected.
 - A caller-provided `cache` must be a `TurboQuantDynamicCache`.
-  `cache_implementation="dynamic"` selects the TurboQuant cache when enabled.
+  Select TurboQuant through `kv=KVCacheConfig(quant=TurboQuantConfig())`.
 - `crop`/rollback, offloading and starting from prepopulated dense cache
   data are rejected. Beam reorder, batch selection and explicit batch repeats
   work on packed data.
@@ -356,9 +356,9 @@ Select SealKV for native full-attention generation with the same runtime
 bits per coordinate. Existing checkpoints require no conversion.
 
 ```python
-from gptqmodel import GPTQModel, KVBitsConfig, SealKVConfig
+from gptqmodel import GPTQModel, KVBitsConfig, KVCacheConfig, SealKVConfig
 
-model = GPTQModel.load(src=model_path, kv=SealKVConfig(bits=KVBitsConfig(4, 2)))
+model = GPTQModel.load(src=model_path, kv=KVCacheConfig(quant=SealKVConfig(bits=KVBitsConfig(4, 2))))
 output = model.generate("Describe the scene.", max_new_tokens=32)
 ```
 
@@ -387,7 +387,7 @@ MLX/Metal codec: the Viterbi encode runs on MLX and replay is a single fused
 Metal kernel that unpacks the codes, applies the block mean and token scale,
 and performs the signed Walsh-Hadamard rotation. Encoding matches the Torch
 codec bit-for-bit; replay matches within `2.4e-7`. With `backend="mlx"`, the
-same `kv=SealKVConfig(...)` option installs `SealKVMlxCache` into `mlx_lm`
+same `kv=KVCacheConfig(quant=SealKVConfig(...))` option installs `SealKVMlxCache` into `mlx_lm`
 generation; the cache keeps the sink, packed blocks and dense tail, and
 materializes keys and values for the stock attention path. See
 [MLX runtime](mlx-runtime.md#sealkv-codec-on-metal).
@@ -581,6 +581,34 @@ alternating runs; reproduce with
 The mechanism diagrams and invariants live in
 [SealKV encode scratch](kernel-scratch-lifecycle.md#sealkv-encode-scratch).
 
+#### SealKV arena growth and batch transforms
+
+Long decode caches grow their arena at capacity boundaries, beam batch changes
+reorder or repeat packed records, and large unequal-width prefills rotate keys
+and values separately when they cannot use the paired encoder. Arena growth now
+resizes one field at a time instead of overlapping a complete replacement
+arena; reorder and repeat write directly into the final packed allocation
+instead of a merged staging tensor; and large `_seal_block` calls outside the
+paired-encoder limit stage one FP32 rotated operand at a time. Packed payloads,
+means, steps and scales remain bitwise identical.
+
+| Qwen3-8B layer, batch 1, 8 KV heads, dim 128, K4V2 | Before | After |
+| --- | ---: | ---: |
+| Initial 8,192-token prefill peak | 30.86 MiB | 26.61 MiB |
+| Chunked prefill `_stage` peak | 14.63 MiB | 10.38 MiB |
+| Arena growth peak | 7.40 MiB | 4.38 MiB |
+| Batch repeat peak | 22.35 MiB | 15.90 MiB |
+| 144-step decode loop peak, including growth | 9.53 MiB | 4.41 MiB |
+| Initial prefill stage median | 5.059 ms | 5.120 ms |
+| Chunked prefill stage median | 5.291 ms | 5.306 ms |
+| Decode step median | 0.0379 ms | 0.0368 ms |
+
+Measured on an idle RTX 4090 (SM89, GPU 3, torch 2.15.0+cu132, Triton 3.9.0)
+over two alternating rounds; reproduce with
+`python scripts/benchmark_sealkv_memory.py --tokens 8192 --kb 4 --vb 2 --layers 8 --repeats 9`.
+The lifecycle diagrams and contracts live in
+[SealKV arena growth and batch transforms](kernel-scratch-lifecycle.md#sealkv-arena-growth-and-batch-transforms).
+
 The default CPTC codebook uses the published 10-bit-window coefficients and
 Gaussian conditional-mean initialization. Select `codebook="1mad"` for the
 QTIP variant. See the [SealKV paper](https://arxiv.org/abs/2612.02036) and
@@ -642,7 +670,7 @@ stateDiagram-v2
 
 ### TurboQuant on Apple Silicon
 
-With `backend="mlx"`, `kv=TurboQuantConfig(...)` installs
+With `backend="mlx"`, `kv=KVCacheConfig(quant=TurboQuantConfig(...))` installs
 `TurboQuantMlxCache` into `mlx_lm` generation. The codebooks and rotation signs
 are solved once on the CPU and moved to MLX; quantization, bit packing and
 readout run on Metal. The cache follows the Torch layout exactly: per-token

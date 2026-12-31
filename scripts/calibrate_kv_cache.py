@@ -39,7 +39,15 @@ from typing import Any
 
 import torch
 
-from gptqmodel import GPTQModel, KVBitsConfig, SealKVConfig, TurboQuantConfig
+from gptqmodel import (
+    DtypeConfig,
+    GPTQModel,
+    KVBitsConfig,
+    KVCacheConfig,
+    PlacementConfig,
+    SealKVConfig,
+    TurboQuantConfig,
+)
 from gptqmodel.models.ports.runtime import CacheStorageSnapshot, snapshot_cache_storage
 from gptqmodel.utils.turboquant import make_kv_quant_cache
 
@@ -161,14 +169,14 @@ def _turboquant_expected(
     expected_dims = 2 * kv_heads * head_dim
     if any(layer.dims != expected_dims for layer in estimate.layers):
         return None
-    key_mse_bits = policy.key_bits - (1 if policy.use_qjl else 0)
+    key_mse_bits = policy.bits.key - (1 if policy.use_qjl else 0)
     # Per (batch, kv-head, token) pair: packed key/value codes, FP32 RMS,
     # FP16 residual norm + packed 1-bit QJL sketch when QJL is enabled.
     per_vector = (
         (head_dim * key_mse_bits + 7) // 8
         + 4  # key RMS, FP32
         + (2 + (head_dim + 7) // 8 if policy.use_qjl else 0)
-        + (head_dim * policy.value_bits + 7) // 8
+        + (head_dim * policy.bits.value + 7) // 8
         + 4  # value RMS, FP32
     )
     total = len(estimate.layers) * tokens * kv_heads * per_vector
@@ -182,9 +190,9 @@ def _policy(name: str):
     if name == "dense":
         return None
     if name == "turbo_k4v4":
-        return TurboQuantConfig(key_bits=4, value_bits=4)
+        return TurboQuantConfig(bits=KVBitsConfig(4, 4))
     if name == "turbo_k4v2":
-        return TurboQuantConfig(key_bits=4, value_bits=2)
+        return TurboQuantConfig(bits=KVBitsConfig(4, 2))
     if name == "sealkv_k4v2":
         return SealKVConfig(bits=KVBitsConfig(4, 2))
     raise ValueError(f"unknown policy `{name}`")
@@ -285,9 +293,9 @@ def _measure_model(
     policy = _policy(policy_name)
     model = GPTQModel.load(
         str(model_path),
-        device=device,
-        dtype=dtype,
-        kv=policy,
+        placement=PlacementConfig(device=device),
+        dtypes=DtypeConfig.from_compute(dtype),
+        kv=KVCacheConfig(quant=policy),
     )
     config = model.model.config
     text_config = _decoder_config(config)
@@ -389,7 +397,7 @@ def _measure_model(
                     "forward_free_delta_bytes": (
                         None if before_free is None or after_free is None else before_free - after_free
                     ),
-                    "budget_policy_repr": str(getattr(model, "kv_quant", None)),
+                    "budget_policy_repr": str(getattr(model, "kv_config", None)),
                     "budget_max_context_tokens": budget.max_context_tokens(),
                 }
             )

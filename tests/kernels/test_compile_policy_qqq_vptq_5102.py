@@ -5,7 +5,7 @@
 `QQQTorchLinear` and `VPTQLinear` are trace-clean under `torch.compile` and a
 model-level static-cache `generate()` adds one graph with zero breaks and
 decodes several times faster than the eager path. They used to keep
-`SUPPORTS_COMPILE = False`, either citing a number measured on a different
+`no KERNEL_FEATURE.COMPILE`, either citing a number measured on a different
 kernel (`QQQLinear`) or recording that nobody had timed the portable path yet,
 so the #4669 policy forced every ROCm AUTO QQQ/VPTQ checkpoint, and CUDA bf16
 QQQ, onto that slower eager path.
@@ -22,6 +22,7 @@ import pytest
 import torch
 import torch.nn as nn
 
+from gptqmodel.kernel_capabilities import KERNEL_FEATURE
 from gptqmodel.models.base import BaseQModel
 from gptqmodel.nn_modules.qlinear._compile_support import (
     COMPILE_POLICY_FLOOR,
@@ -97,8 +98,8 @@ CASES = [
 def test_portable_kernel_declares_compile_support(kernel_cls, build):
     """The policy flag must follow the measured static-cache win."""
 
-    assert kernel_cls.SUPPORTS_COMPILE is True
-    assert not (kernel_cls.SUPPORTS_COMPILE_EAGER_REASON or "").strip(), (
+    assert (KERNEL_FEATURE.COMPILE in kernel_cls.SUPPORTS) is True
+    assert not (kernel_cls.CONSTRAINTS.compile_eager_reason or "").strip(), (
         "an opted-in kernel must not keep the old measured-loss reason"
     )
     assert compile_level(kernel_cls) >= COMPILE_POLICY_FLOOR
@@ -120,12 +121,12 @@ def test_the_fp16_cuda_qqq_kernel_stays_opted_out():
     """The opt-in belongs to the torch kernel, not its FP16 CUDA parent."""
 
     assert QQQLinear is not QQQTorchLinear
-    assert QQQLinear.SUPPORTS_COMPILE is False
+    assert (KERNEL_FEATURE.COMPILE in QQQLinear.SUPPORTS) is False
 
 
 def test_vptq_cuda_sibling_does_not_inherit_the_torch_opt_in():
     """The fused CUDA kernel recompiles (23 graphs, 33 breaks) and loses."""
 
     assert issubclass(VPTQCudaLinear, VPTQLinear)
-    assert VPTQCudaLinear.SUPPORTS_COMPILE is False
-    assert (VPTQCudaLinear.SUPPORTS_COMPILE_EAGER_REASON or "").strip()
+    assert (KERNEL_FEATURE.COMPILE in VPTQCudaLinear.SUPPORTS) is False
+    assert (VPTQCudaLinear.CONSTRAINTS.compile_eager_reason or "").strip()

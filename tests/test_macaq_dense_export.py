@@ -17,9 +17,10 @@ from safetensors.torch import load_file, save_file
 from test_llama_local_port import save_tokenizer
 from transformers import AutoConfig, AutoModelForCausalLM
 
-from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, ShardConfig
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, SaveConfig, ShardConfig
 from gptqmodel.nn_modules.qlinear.macaq import MacaqLinear
 from gptqmodel.quantization import MacaqConfig
+from gptqmodel.utils.load_policy import PlacementConfig
 from gptqmodel.utils.model_dequant import dequantize_model, detect_format
 
 
@@ -53,8 +54,8 @@ def _source(tmp_path, *, bias=False):
 def _quantize(source, **config_kwargs):
     model = GPTQModel.load(
         str(source),
-        quant=MacaqConfig(bits=4, group_size=32, device="cpu", **config_kwargs),
-        dtype=torch.float16,
+        quant=MacaqConfig(bits=4, group_size=32, placement=PlacementConfig(device="cpu"), **config_kwargs),
+        dtypes=DtypeConfig(compute=torch.float16),
         backend=BACKEND.TORCH,
     )
     model.quantize(CalibrationConfig(dataset=CALIBRATION, batch_size=2, min_length=1))
@@ -119,7 +120,7 @@ def test_macaq_dense_export_matches_the_effective_weight(tmp_path, sharded):
 
     checkpoint = tmp_path / "checkpoint"
     shard = ShardConfig(layout="flat", max_shard_size="2KB") if sharded else None
-    model.save(dst=checkpoint, shard=shard)
+    model.save(dst=checkpoint, config=SaveConfig(shard=shard))
     assert detect_format(checkpoint, json.loads((checkpoint / "config.json").read_text())) == "macaq"
 
     dense = tmp_path / "dense"
@@ -143,7 +144,7 @@ def test_macaq_dense_export_preserves_bias_and_loads_in_transformers(tmp_path):
     assert biases
 
     checkpoint = tmp_path / "checkpoint"
-    model.save(dst=checkpoint, shard=ShardConfig(layout="flat", max_shard_size="2KB"))
+    model.save(dst=checkpoint, config=SaveConfig(shard=ShardConfig(layout="flat", max_shard_size="2KB")))
     dense = tmp_path / "dense"
     dequantize_model(src=checkpoint, dst=dense, dtype=torch.float32, device="cpu")
 

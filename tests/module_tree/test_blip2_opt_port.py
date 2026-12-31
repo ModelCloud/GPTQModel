@@ -8,7 +8,16 @@ import json
 import pytest
 import torch
 
-from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, GPTQConfig, GPTQModel
+from gptqmodel import (
+    BACKEND,
+    AWQConfig,
+    CalibrationConfig,
+    DtypeConfig,
+    GPTQConfig,
+    GPTQModel,
+    OffloadConfig,
+    PlacementConfig,
+)
 from gptqmodel.models.definitions.blip2 import Blip2QModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.blip2.checkpoint import checkpoint_key
@@ -22,8 +31,8 @@ IMAGE_TOKEN = 18
 
 
 @pytest.mark.parametrize(("image_size", "vocab", "image_id", "digest"), [
-    (224, 50304, 50265, "2d1013fedd9af9970549a6bd3da11b35c852851d8b2c472e472df80e633d290f"),
-    (364, 50272, None, "9abf6283df3b12a24f758d79aaa688dee9317ccc0f370c624ed3262b76fbb76f"),
+    (224, 50304, 50265, "4d7a3a0fbcb80c45a4c2850ae310e69724c8777e765f11da3185b1f8f03da8a9"),
+    (364, 50272, None, "c073226fc1c4319fd5dc0490cc0057867154708ac375e3c851cb068aa86b3690"),
 ])
 def test_released_checkpoint_inventory(image_size, vocab, image_id, digest):
     config = Blip2Config(
@@ -193,9 +202,9 @@ def test_quantization_selects_opt_and_preserves_image_queries(checkpoint, tmp_pa
     from PIL import Image
 
     source, queries, image_id = checkpoint
-    quant = quantizer(bits=4, group_size=16, device="cpu", offload_to_disk=quantizer is GPTQConfig)
+    quant = quantizer(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=quantizer is GPTQConfig))
     quant.fallback = None
-    model = GPTQModel.load(source, quant=quant, dtype=torch.bfloat16, backend=BACKEND.TORCH)
+    model = GPTQModel.load(source, quant=quant, dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH)
     assert type(model) is Blip2QModel
     rows = [model.processor(images=Image.new("RGB", (31, 24), color), text="two birds are on a rock", return_tensors="pt")
             for color in ("red", "green")]
@@ -207,7 +216,7 @@ def test_quantization_selects_opt_and_preserves_image_queries(checkpoint, tmp_pa
     model.quantize(CalibrationConfig(dataset=rows, batch_size=1, min_length=1), backend=BACKEND.TORCH)
     output = tmp_path / "packed"
     model.save(output)
-    packed = GPTQModel.load(output, device="cpu", dtype=torch.bfloat16, backend=BACKEND.TORCH)
+    packed = GPTQModel.load(output, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH)
     torch.testing.assert_close(packed.model.qformer.query_tokens, queries, rtol=0, atol=0)
     assert packed.model.get_input_embeddings().weight is packed.model.get_output_embeddings().weight
     assert sum(hasattr(module, "qweight") for module in packed.model.language_model.modules()) == 12

@@ -24,6 +24,7 @@ import pytest
 import torch
 from torch import nn
 
+from gptqmodel import OffloadConfig
 from gptqmodel.looper import gptq_processor
 from gptqmodel.looper.gptq_processor import GPTQProcessor
 from gptqmodel.looper.loop_processor import ForwardConfig
@@ -106,7 +107,7 @@ def _qcfg(
         desc_act=desc_act,
         act_group_aware=False,
         damp_percent=0.01,
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
         pack_impl="block",
         mse=0,  # the whole-row reference is the full-range grid
         **variant,
@@ -383,7 +384,7 @@ def _pack_processor(kind: str):
         desc_act=False,
         act_group_aware=False,
         damp_percent=0.01,
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
         pack_impl="block",
         **variant,
     )

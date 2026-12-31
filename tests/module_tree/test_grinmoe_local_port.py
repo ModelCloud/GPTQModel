@@ -7,6 +7,7 @@ import pytest
 import torch
 from awq_neutrality import assert_awq_folds_neutral
 
+from gptqmodel import OffloadConfig
 from gptqmodel.looper.module_looper import ModuleLooper
 from gptqmodel.models.auto import MODEL_MAP
 from gptqmodel.models.definitions.grinmoe import GrinMoeQModel
@@ -25,7 +26,7 @@ def test_actual_checkpoint_owners_plan_roles_lifecycle_and_looper(device, bias, 
     with torch.device(device):
         model = GrinMoeQModel.loader.build(config)
     _convert_model_with_defuser(GrinMoeQModel, model, cleanup_original=False)
-    qcfg = QuantizeConfig(group_size=8, offload_to_disk=False)
+    qcfg = QuantizeConfig(group_size=8, offload=OffloadConfig(enabled=False))
     wrapper = GrinMoeQModel(model=model, quantized=False, quantize_config=qcfg)
     assert MODEL_MAP["grinmoe"] is GrinMoeQModel
     assert {k for k, v in MODEL_MAP.items() if v is GrinMoeQModel} == {"grinmoe"}

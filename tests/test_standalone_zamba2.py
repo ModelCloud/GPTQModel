@@ -8,7 +8,8 @@ import json
 import pytest
 import torch
 
-from gptqmodel import ShardConfig
+from gptqmodel import SaveConfig, ShardConfig
+from gptqmodel_torch import KVCacheConfig, RadixConfig
 from tests.test_standalone_llama import _worker
 
 
@@ -37,7 +38,7 @@ def packed_zamba2(request, tmp_path_factory):
                 value.normal_(0.0, 0.13)
     root = tmp_path_factory.mktemp("zamba2")
     dense = root / "dense"
-    model.save(dense, shard=ShardConfig(layout="flat", max_shard_size="64KB"), save_original_format=False)
+    model.save(dense, config=SaveConfig(shard=ShardConfig(layout="flat", max_shard_size="64KB")), save_original_format=False)
     options = json.loads((dense / "config.json").read_text())
     options["auto_map"] = {"AutoModelForCausalLM": "never.Import"}
     (dense / "config.json").write_text(json.dumps(options))
@@ -93,7 +94,7 @@ def test_zamba2_shared_memory_and_paged_continuation(packed_zamba2, format_, dev
 
     prompts = {"first": prompt, "second": [*prompt[:-1], 17]}
     output = {key: [] for key in prompts}
-    dispatch = model.continuous_dispatch(page_size=2)
+    dispatch = model.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=2, attn="gather", radix=RadixConfig()))
     for step in range(12):
         if step in (0, 2):
             name = "first" if step == 0 else "second"
@@ -144,4 +145,16 @@ def test_released_zamba2_headers(width, layers, state, heads, hybrids, memory, r
     shapes, projections = _source_shapes(model)
     del shapes["lm_head.weight"]
     assert len(shapes) == count and len(projections) == 2 * layers + len(hybrids)
+    # The recorded headers use the released spellings. Translate only
+    # known module segments and keep the published digests independent.
+    aliases = {
+        "token_embedding": "embed_tokens",
+        "q": "q_proj", "k": "k_proj", "v": "v_proj", "out": "o_proj",
+        "mlp": "feed_forward", "fused_gate_up": "gate_up_proj", "down": "down_proj",
+    }
+    shapes = {
+        ".".join(aliases.get(part, part) for part in name.split(".")): shape
+        for name, shape in shapes.items()
+    }
+    assert len(shapes) == count
     assert hashlib.sha256(json.dumps(shapes, sort_keys=True, separators=(",", ":")).encode()).hexdigest() == digest

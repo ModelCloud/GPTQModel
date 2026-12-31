@@ -32,7 +32,7 @@ from transformers import (
     Qwen2ForCausalLM,
 )
 
-from gptqmodel import GPTQModel
+from gptqmodel import DtypeConfig, GPTQModel, OffloadConfig, PlacementConfig
 from gptqmodel.models.definitions.internvl import InternVLQModel
 from gptqmodel.nn_modules.qlinear import BaseQuantLinear
 from gptqmodel.quantization.config import CalibrationConfig, GPTQConfig
@@ -133,9 +133,9 @@ def _calibration():
 def _quantize(src, out):
     model = GPTQModel.load(
         str(src),
-        quant=GPTQConfig(bits=4, group_size=32, offload_to_disk=True),
-        device="cpu",
-        dtype=torch.float16,
+        quant=GPTQConfig(bits=4, group_size=32, offload=OffloadConfig(enabled=True)),
+        placement=PlacementConfig(device="cpu"),
+        dtypes=DtypeConfig(compute=torch.float16),
     )
     model.quantize(CalibrationConfig(dataset=_calibration(), batch_size=1, min_length=1))
     model.save(str(out))
@@ -161,9 +161,9 @@ def test_untied_internvl_head_survives_quantize_and_save(tmp_path):
 
     model = GPTQModel.load(
         str(source),
-        quant=GPTQConfig(bits=4, group_size=32, offload_to_disk=True),
-        device="cpu",
-        dtype=torch.float16,
+        quant=GPTQConfig(bits=4, group_size=32, offload=OffloadConfig(enabled=True)),
+        placement=PlacementConfig(device="cpu"),
+        dtypes=DtypeConfig(compute=torch.float16),
     )
 
     # Meta-shell check: the load-time snapshot resolved the untied head before
@@ -184,7 +184,7 @@ def test_untied_internvl_head_survives_quantize_and_save(tmp_path):
     assert len(saved_heads) == 1, f"lm_head.weight was dropped: {sorted(saved_heads)}"
     assert torch.equal(next(iter(saved_heads.values())), source_head)
 
-    reloaded = GPTQModel.load(str(saved), device="cpu", dtype=torch.float16)
+    reloaded = GPTQModel.load(str(saved), placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float16))
     assert torch.equal(reloaded.model.lm_head.weight, source_head)
     assert reloaded.model.lm_head.weight is not reloaded.model.get_input_embeddings().weight
 
@@ -250,11 +250,11 @@ def test_untied_head_can_be_quantized_and_reloaded(tmp_path, offload_to_disk):
         quant=GPTQConfig(
             bits=4,
             group_size=32,
-            offload_to_disk=offload_to_disk,
+            offload=OffloadConfig(enabled=offload_to_disk),
             lm_head=True,
         ),
-        device="cpu",
-        dtype=torch.float16,
+        placement=PlacementConfig(device="cpu"),
+        dtypes=DtypeConfig(compute=torch.float16),
     )
     model.quantize(CalibrationConfig(dataset=_calibration(), batch_size=1, min_length=1))
     assert isinstance(model.get_output_embeddings(), BaseQuantLinear)
@@ -265,7 +265,7 @@ def test_untied_head_can_be_quantized_and_reloaded(tmp_path, offload_to_disk):
     saved_config = json.loads((saved / "config.json").read_text())
     assert saved_config["tie_word_embeddings"] is False
 
-    reloaded = GPTQModel.load(str(saved), device="cpu", dtype=torch.float16)
+    reloaded = GPTQModel.load(str(saved), placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float16))
     assert isinstance(reloaded.get_output_embeddings(), BaseQuantLinear)
     assert reloaded.get_output_embeddings().weight is not reloaded.get_input_embeddings().weight
 

@@ -35,7 +35,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import torch
 import torch.nn.functional as F
 
-from gptqmodel import GPTQModel, HubConfig, TurboQuantConfig
+from gptqmodel import DtypeConfig, GPTQModel, HubConfig, KVBitsConfig, KVCacheConfig, PlacementConfig, TurboQuantConfig
 from gptqmodel.models.ports.runtime import DynamicCache
 from gptqmodel.utils.dataset_loader import load_dataset
 from gptqmodel.utils.torch import torch_sync
@@ -59,8 +59,7 @@ def _policy(name: str) -> TurboQuantConfig | None:
         center_keys = False
     key_bits, value_bits = body.split("/")
     return TurboQuantConfig(
-        key_bits=int(key_bits),
-        value_bits=int(value_bits),
+        bits=KVBitsConfig(int(key_bits), int(value_bits)),
         center_keys=center_keys,
     )
 
@@ -240,8 +239,8 @@ def main() -> None:
 
     model = GPTQModel.load(
         args.model,
-        device=args.device,
-        dtype=dtype,
+        placement=PlacementConfig(device=args.device),
+        dtypes=DtypeConfig.from_compute(dtype),
         hub=HubConfig(offline=args.local_files_only),
     )
     lengths = [int(item) for item in args.context_lengths.split(",") if item.strip()]
@@ -250,7 +249,7 @@ def main() -> None:
     rows = []
     for name in [item.strip() for item in args.configs.split(",") if item.strip()]:
         policy = _policy(name)
-        model.enable_kv_quant(policy)
+        model.configure_kv(KVCacheConfig(quant=policy))
         prefill_ppl = _prefill_perplexity(model.model, tokens, args.eval_seq_len, policy)
         decode_ppl = _decode_perplexity(
             model.model,

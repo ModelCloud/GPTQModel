@@ -10,7 +10,16 @@ import pytest
 import torch
 import torch.nn.functional as F
 
-from gptqmodel import BACKEND, CalibrationConfig, EagerAttn, GPTQModel, RemoteCodeConfig
+from gptqmodel import (
+    BACKEND,
+    CalibrationConfig,
+    DtypeConfig,
+    EagerAttn,
+    GPTQModel,
+    OffloadConfig,
+    PlacementConfig,
+    RemoteCodeConfig,
+)
 from gptqmodel.models.definitions.nemotron_labs_diffusion import NemotronLabsDiffusionQModel as Definition
 from gptqmodel.models.ports.nemotron_labs_diffusion import NemotronLabsDiffusionConfig as Config
 from gptqmodel.models.ports.nemotron_labs_diffusion import NemotronLabsDiffusionModel as Model
@@ -22,6 +31,7 @@ from gptqmodel.models.ports.nemotron_labs_diffusion.generation import (
 from gptqmodel.models.ports.nemotron_labs_diffusion.modeling_ministral import attn_keep_mask
 from gptqmodel.models.ports.runtime import DynamicCache, StaticCache
 from gptqmodel.utils.loading import load_model_config
+from gptqmodel_torch import BatchingConfig
 
 
 @pytest.fixture(autouse=True)
@@ -221,7 +231,7 @@ def test_public_package_owner_ignores_hostile_auto_map(tmp_path, monkeypatch, tr
         monkeypatch.setenv("GPTQ_BYPASS_SAFETY_CHECKS", bypass)
     selected = load_model_config(path, trust_remote_code=trust)
     assert type(selected) is Config
-    loaded = GPTQModel.load(str(path), backend=BACKEND.TORCH, device="cpu", dtype=dtype,
+    loaded = GPTQModel.load(str(path), backend=BACKEND.TORCH, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=dtype),
                            remote=RemoteCodeConfig(model=trust, tokenizer=trust), attn=EagerAttn())
     assert isinstance(loaded, Definition) and type(loaded.model) is Model
     reference = tiny_model().to(dtype)
@@ -546,9 +556,9 @@ def test_public_awq_pack_infer_two_safetensors_cycles(tmp_path, paradigm, offloa
     folded_norms = {key for key in original_dense if key.endswith(("input_layernorm.weight",
                                                                      "post_attn_layernorm.weight"))}
     marker = hostile_checkpoint(path, model)
-    config = AWQConfig(bits=4, group_size=16, device="cpu", offload_to_disk=offload, fallback=None)
+    config = AWQConfig(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=offload), fallback=None)
     loaded = GPTQModel.load(str(path), quant=config, backend=BACKEND.TORCH,
-                           dtype=torch.float16, attn=EagerAttn())
+                           dtypes=DtypeConfig(compute=torch.float16), attn=EagerAttn())
     rows = [{"input_ids": torch.tensor([[1, 4, 7, 9, 10, 12, 15, 2]]), "attention_mask": torch.ones(1, 8, dtype=torch.long)},
             {"input_ids": torch.tensor([[1, 3, 6, 8, 11, 13, 16, 2]]), "attention_mask": torch.ones(1, 8, dtype=torch.long)}]
     loaded.quantize(
@@ -579,8 +589,8 @@ def test_public_awq_pack_infer_two_safetensors_cycles(tmp_path, paradigm, offloa
         destination = tmp_path / f"packed-{cycle}"
         loaded.save(str(destination))
         assert list(destination.glob("*.safetensors")) and not list(destination.glob("*.bin"))
-        loaded = GPTQModel.load(str(destination), device="cpu", backend=BACKEND.AWQ_TORCH,
-                                dtype=torch.float16, attn=EagerAttn())
+        loaded = GPTQModel.load(str(destination), placement=PlacementConfig(device="cpu"), backend=BACKEND.AWQ_TORCH,
+                                dtypes=DtypeConfig(compute=torch.float16), attn=EagerAttn())
         actual = loaded.model.state_dict()
         assert set(actual) == set(state)
         for key, expected_value in state.items():
@@ -619,7 +629,7 @@ def test_continuous_block_generation_uses_owned_prefix():
     ids = torch.tensor([[3, 4, 6]])
     options = {"block_length": 4, "eos_token_id": 0}
     oracle, _ = model.generate(ids, max_new_tokens=8, **options)
-    dispatch = DiffusionDispatch(model, generation_kwargs=options, max_batch_size=2)
+    dispatch = DiffusionDispatch(model, generation_kwargs=options, batching=BatchingConfig(max_batch_size=2))
     dispatch.submit("first", ids[0].tolist(), max_new_tokens=8, eos_token_ids=[0])
     assert dispatch.step() == []
     dispatch.submit("second", ids[0].tolist(), max_new_tokens=8, eos_token_ids=[0])

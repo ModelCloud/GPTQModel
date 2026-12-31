@@ -11,6 +11,8 @@ from pathlib import Path
 import pytest
 import torch
 
+from gptqmodel_torch import BatchingConfig, KVCacheConfig, RadixConfig
+
 
 _PROMPTS = ((1, 7, 4, 6, 9), (1, 7, 4, 6, 8, 11, 19), (5, 18, 34, 1))
 _NEW_TOKENS = 4
@@ -23,12 +25,12 @@ _NEW_TOKENS = 4
 def test_chatglm_packed_checkpoint_and_dispatch(tmp_path, ratio, checkpoint_format, wide, device):
     from safetensors.torch import load_file
 
-    from gptqmodel import ShardConfig
+    from gptqmodel import SaveConfig, ShardConfig
     from tests.test_chatglm_local_port import _model, _poison
 
     source = tmp_path / "source"
     original = _model(rope_ratio=ratio, fp32_residual_connection=wide, attn_implementation="sdpa").half().eval()
-    original.save(source, shard=ShardConfig(layout="flat", max_shard_size="16KB"))
+    original.save(source, config=SaveConfig(shard=ShardConfig(layout="flat", max_shard_size="16KB")))
     marker = _poison(source)
     for mode in ("standalone", "reference"):
         subprocess.run([sys.executable, "-m", __name__, mode, str(tmp_path), checkpoint_format, device], check=True, timeout=180)
@@ -125,7 +127,7 @@ def _worker(mode, root, checkpoint_format, device):
 
     if mode == "standalone":
         assert all(key.shape == value.shape == (2, 2, 7, 8) for key, value in tail.cache.layers.values())
-        engine = model.continuous_dispatch(page_size=3, max_batch_size=2)
+        engine = model.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=3, attn="gather", radix=RadixConfig()), batching=BatchingConfig(max_batch_size=2))
         events = {i: [] for i in range(len(_PROMPTS))}
         for i, prompt in enumerate(_PROMPTS):
             engine.submit(i, prompt, max_new_tokens=_NEW_TOKENS)

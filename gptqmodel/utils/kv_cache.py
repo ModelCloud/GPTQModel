@@ -27,7 +27,9 @@ per layer:
 ``compressed``   DeepSeek V4 CSA/HCA: a sliding branch plus pooled
                  entries every ``compress_rate`` source tokens. CSA keeps a
                  compressor and a Lightning Indexer stream. HCA keeps only the
-                 compressor. Each stream retains a fixed FP32 compression tail.
+                 compressor. Each stream retains a fixed compression tail
+                 (FP32 under float16 and FP8, port cache dtype otherwise;
+                 the standalone runtime keeps FP32 tails for all dtypes).
                  Sliding views can retain the full prefill allocation.
 
 Stacks that mix those (GLM5, DeepSeek V4.1 Flash, Gemma4 and similar) declare the
@@ -40,6 +42,7 @@ into a total that looks authoritative.
 from collections.abc import Mapping as _MappingABC
 from collections.abc import Sequence as _SequenceABC
 from dataclasses import dataclass, field
+from numbers import Integral
 from typing import Any, Optional, Sequence, Tuple
 
 import torch
@@ -699,6 +702,15 @@ def _mla_dims(source: Any, layer_cfg: Any) -> Optional[int]:
         return None
 
 
+def _attn_dimension(value: Any, *, default: Optional[int] = None) -> Optional[int]:
+    """Read an integer shape, with None and integer zero as unset values."""
+    if value is None:
+        return default
+    if isinstance(value, bool) or not isinstance(value, Integral) or value < 0:
+        return None
+    return int(value) or default
+
+
 def _gqa_dims(
         source: Any,
         layer_cfg: Any,
@@ -717,15 +729,19 @@ def _gqa_dims(
         # view. Guessing ``hidden_size // heads`` here is what made Gemma 4
         # report 210 KiB/token, so report unknown instead.
         return None
-    kv_heads = kv_heads or heads
-    if not head_dim and heads and hidden:
+    heads = _attn_dimension(heads)
+    if heads is None:
+        return None
+    kv_heads = _attn_dimension(kv_heads, default=heads)
+    head_dim = _attn_dimension(head_dim, default=0)
+    if kv_heads is None or head_dim is None:
+        return None
+    if head_dim == 0:
+        hidden = _attn_dimension(hidden)
+        if hidden is None:
+            return None
         head_dim = hidden // heads
-    if not (heads and kv_heads and head_dim):
-        return None
-    try:
-        return 2 * int(kv_heads) * int(head_dim)
-    except (TypeError, ValueError):
-        return None
+    return 2 * kv_heads * head_dim if head_dim else None
 
 
 _HYBRID_TYPES = frozenset({"hybrid"})
@@ -1025,6 +1041,16 @@ def _estimate_for_stack(
                                   _safe_get(source, "index_head_dim"))) or head_dim
                 pooled = head_dim + indexer_dims
                 tail_elements = 2 * rate * pooled * (4 if csa else 1)
+                # Port loaders honor `_keep_in_fp32_modules` (FP16-only via
+                # `_get_dtype_plan` / `_native_fp32_checkpoint_names`) and skip
+                # compressor projections from FP8 conversion; bfloat16 and other
+                # dtypes retain the tail in `resolved_dtype`. StandaloneDeepseekV4
+                # separately pins these weights to FP32 under all dtypes.
+                tail_dtype = (
+                    torch.float32
+                    if resolved_dtype == torch.float16 or _DTYPE_ITEMSIZE[resolved_dtype] == 1
+                    else resolved_dtype
+                )
                 # Sliding K/V are views into separate full prefill allocations.
                 # Budget for one-shot prefill, even after the window fills.
                 resolved.append(LayerCache(
@@ -1034,7 +1060,7 @@ def _estimate_for_stack(
                     compress_rate=rate,
                     compressed_streams=2 if csa else 1,
                     stores_partial_group=True,
-                    tail_bytes=tail_elements * _DTYPE_ITEMSIZE[torch.float32],
+                    tail_bytes=tail_elements * _DTYPE_ITEMSIZE[tail_dtype],
                 ))
             else:
                 unclassified.append(layer_type)

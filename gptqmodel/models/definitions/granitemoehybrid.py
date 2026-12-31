@@ -5,6 +5,8 @@
 
 from types import MethodType
 
+from gptqmodel import capabilities as caps
+
 from ..base import AWQFoldDeclaration, BaseQModel
 from ..fusable import FusableConfig, LlamaFusableConfig
 from ..local import LocalModelLoader
@@ -16,6 +18,9 @@ from .granitemoe import (
 
 
 class GraniteMoeHybridQModel(BaseQModel):
+    TRAITS = frozenset({caps.TRAIT.MOE, caps.TRAIT.CAUSAL})
+    SUPPORTS = caps.SDPA_FLEX | caps.FLASH
+
     published_moe_router_name = "router"
 
     loader = LocalModelLoader(

@@ -16,7 +16,18 @@ from typing import Iterable, List, Sequence, Tuple
 
 import torch
 
-from ...utils.metal_linalg import qr as _metal_qr
+from ...utils.metal_linalg import (
+    cholesky as _metal_cholesky,
+)
+from ...utils.metal_linalg import (
+    qr as _metal_qr,
+)
+from ...utils.metal_linalg import (
+    solve_triangular as _metal_solve_triangular,
+)
+
+
+_CHOLESKY_QR_MIN_SIZE = 128
 
 
 def _symmetrize(matrix: torch.Tensor) -> torch.Tensor:
@@ -49,11 +60,58 @@ def project_stiefel(gradient: torch.Tensor, param: torch.Tensor) -> torch.Tensor
     return projected
 
 
-def _retract_qr_matrix(matrix: torch.Tensor) -> torch.Tensor:
-    q, r = _metal_qr(matrix, mode="reduced")
-    diagonal = torch.diagonal(r, dim1=-2, dim2=-1)
+def _canonical_columns(matrix: torch.Tensor, diagonal: torch.Tensor) -> torch.Tensor:
     signs = torch.where(diagonal < 0, -torch.ones_like(diagonal), torch.ones_like(diagonal))
-    return q.mul_(signs.unsqueeze(-2))
+    return matrix.mul_(signs.unsqueeze(-2))
+
+
+def _cholesky_qr_matrix(matrix: torch.Tensor) -> torch.Tensor:
+    """Return orthonormal columns from a well-conditioned square matrix.
+
+    For ``X = Q R`` the Gram matrix is ``X^T X = R^T R``. Its Cholesky factor
+    ``L`` gives ``R = L^T``, so ``Q = X R^{-1}`` needs one bounded triangular
+    solve and no pivoting workspace. The caller falls back to Householder QR
+    when the matrix is not safely conditioned for this route.
+    """
+
+    gram = matrix.transpose(-1, -2) @ matrix
+    try:
+        factor = _metal_cholesky(gram)
+    finally:
+        del gram
+    diagonal = torch.diagonal(factor, dim1=-2, dim2=-1).clone()
+    scale = diagonal.abs().amax(dim=-1, keepdim=True)
+    # Cholesky QR squares the input condition number. Only take it when the
+    # factor's diagonal ratio bounds the original matrix near orthogonality.
+    floor = 0.25
+    if not bool(torch.isfinite(diagonal).all()) or bool(
+        (diagonal.abs() <= scale * floor).any()
+    ):
+        raise torch.linalg.LinAlgError(
+            "OSTQuant: matrix is ill-conditioned for Cholesky QR."
+        )
+    solution = _metal_solve_triangular(
+        factor, matrix.transpose(-1, -2), upper=False
+    )
+    del factor
+    q = solution.transpose(-1, -2).contiguous()
+    del solution
+    return _canonical_columns(q, diagonal)
+
+
+def _retract_qr_matrix(matrix: torch.Tensor) -> torch.Tensor:
+    square = matrix.ndim >= 2 and matrix.shape[-2] == matrix.shape[-1]
+    if (
+        square
+        and matrix.shape[-1] > _CHOLESKY_QR_MIN_SIZE
+        and matrix.dtype in (torch.float32, torch.float64)
+    ):
+        try:
+            return _cholesky_qr_matrix(matrix)
+        except torch.linalg.LinAlgError:
+            pass
+    q, r = _metal_qr(matrix, mode="reduced")
+    return _canonical_columns(q, torch.diagonal(r, dim1=-2, dim2=-1))
 
 
 def retract_qr(param: torch.Tensor, step: torch.Tensor) -> torch.Tensor:
@@ -141,14 +199,17 @@ class OstOptimizer:
                 moment.mul_(self._beta1).add_(tangent, alpha=1.0 - self._beta1)
                 norm_sq = tangent.square().sum(dim=(-2, -1), keepdim=True)
                 variance.mul_(self._beta2).add_(norm_sq, alpha=1.0 - self._beta2)
+                del tangent, norm_sq
                 denominator = variance / bias2
                 denominator.sqrt_().add_(self._eps)
                 update = moment / bias1
                 update.div_(denominator)
                 update.mul_(-rotation_lr).add_(param_work)
                 retracted = _retract_qr_matrix(update)
+                del update
                 param.copy_(retracted.to(param.dtype))
                 moment.copy_(project_stiefel(moment, retracted))
+                del retracted
 
         if scaling_lr != 0.0:
             for index, (_, param) in enumerate(self._scaling):

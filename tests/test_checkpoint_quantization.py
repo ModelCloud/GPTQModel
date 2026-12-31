@@ -27,7 +27,15 @@ from transformers.models.qwen3_moe.modeling_qwen3_moe import (
     Qwen3MoeForCausalLM,
 )
 
-from gptqmodel import BACKEND, CalibrationConfig, CheckpointConfig, GPTQModel, QuantizeConfig
+from gptqmodel import (
+    BACKEND,
+    CalibrationConfig,
+    CheckpointConfig,
+    GPTQModel,
+    OffloadConfig,
+    PlacementConfig,
+    QuantizeConfig,
+)
 from gptqmodel.looper.checkpoint import CheckpointExtension, CheckpointStopped
 from gptqmodel.looper.gptq_checkpoint import (
     GPTQCheckpointAdapter,
@@ -391,9 +399,8 @@ def test_quantized_tensors_equal_after_resume(tmp_path, monkeypatch, family, g2p
             group_size=32,
             g2ptq=g2ptq,
             desc_act=False,
-            device="cpu",
-            offload_to_disk=True,
-            offload_to_disk_path=str(tmp_path / f"offload-{output}"),
+            placement=PlacementConfig(device="cpu"),
+            offload=OffloadConfig(enabled=True, path=str(tmp_path / f'offload-{output}')),
             moe=MoEConfig(routing=ExpertsRoutingOverride())
             if family == "qwen3_moe"
             else None,
@@ -478,9 +485,8 @@ def test_dynamic_quantized_tensors_equal_after_resume(tmp_path, monkeypatch):
             bits=4,
             group_size=32,
             desc_act=False,
-            device="cpu",
-            offload_to_disk=True,
-            offload_to_disk_path=str(tmp_path / f"offload-{output}"),
+            placement=PlacementConfig(device="cpu"),
+            offload=OffloadConfig(enabled=True, path=str(tmp_path / f'offload-{output}')),
             dynamic={
                 r"+:^model\.layers\.0\.self_attn\.q$": {
                     "bits": 8,
@@ -553,9 +559,8 @@ def test_dynamic_weight_only_quantized_tensors_equal_after_resume(
         config = RTNConfig(
             bits=4,
             group_size=32,
-            device="cpu",
-            offload_to_disk=True,
-            offload_to_disk_path=str(tmp_path / f"offload-{output}"),
+            placement=PlacementConfig(device="cpu"),
+            offload=OffloadConfig(enabled=True, path=str(tmp_path / f'offload-{output}')),
             dynamic={
                 r"+:^model\.layers\.0\.self_attn\.q$": {
                     "bits": 8,
@@ -575,7 +580,7 @@ def test_dynamic_weight_only_quantized_tensors_equal_after_resume(
         )
         model.save(tmp_path / output)
         loaded = GPTQModel.load(
-            str(tmp_path / output), device="cpu", backend=BACKEND.TORCH
+            str(tmp_path / output), placement=PlacementConfig(device="cpu"), backend=BACKEND.TORCH
         )
         q_proj = loaded.model.model.layers[0].self_attn.q
         assert q_proj.bits == 8
@@ -632,10 +637,9 @@ def test_runtime_calibration_exclusions_survive_resume(tmp_path, monkeypatch):
             bits=4,
             group_size=32,
             desc_act=False,
-            device="cpu",
+            placement=PlacementConfig(device="cpu"),
             fallback=None,
-            offload_to_disk=True,
-            offload_to_disk_path=str(tmp_path / f"offload-{output}"),
+            offload=OffloadConfig(enabled=True, path=str(tmp_path / f'offload-{output}')),
             moe=MoEConfig(routing=ExpertsRoutingOverride(num_experts_per_tok=2)),
         )
         model = GPTQModel.load(
@@ -659,7 +663,7 @@ def test_runtime_calibration_exclusions_survive_resume(tmp_path, monkeypatch):
             for pattern in saved_config["dynamic"]
         )
         loaded = GPTQModel.load(
-            str(tmp_path / output), device="cpu", backend=BACKEND.TORCH
+            str(tmp_path / output), placement=PlacementConfig(device="cpu"), backend=BACKEND.TORCH
         )
         del loaded
         return load_file(tmp_path / output / "model.safetensors")
@@ -866,9 +870,8 @@ def test_resumed_quantize_leaves_a_usable_in_session_model(tmp_path, monkeypatch
             bits=4,
             group_size=32,
             desc_act=False,
-            device="cpu",
-            offload_to_disk=True,
-            offload_to_disk_path=str(tmp_path / f"offload-{output}"),
+            placement=PlacementConfig(device="cpu"),
+            offload=OffloadConfig(enabled=True, path=str(tmp_path / f'offload-{output}')),
             dynamic={r"-:^model\.layers\.1\.": {}},
         )
         model = GPTQModel.load(str(native), quant=config, backend=BACKEND.TORCH)
@@ -949,10 +952,9 @@ def _quantize_tiny(
         bits=4,
         group_size=32,
         **({} if rtn else {"desc_act": False}),
-        device=device,
+        placement=PlacementConfig(device=device),
         lm_head=lm_head,
-        offload_to_disk=True,
-        offload_to_disk_path=str(tmp_path / f"offload-{output}"),
+        offload=OffloadConfig(enabled=True, path=str(tmp_path / f'offload-{output}')),
         moe=MoEConfig(routing=ExpertsRoutingOverride())
         if family == "qwen3_moe"
         else None,
@@ -1271,8 +1273,7 @@ def test_checkpoint_preserves_calibration_shuffle_across_ambient_rng_states(tmp_
     def quantize(name, seed, checkpoint):
         random.seed(seed)
         model = GPTQModel.load(str(native), quant=QuantizeConfig(
-            bits=4, group_size=32, desc_act=False, device="cpu", offload_to_disk=True,
-            offload_to_disk_path=str(tmp_path / f"offload-{name}"),
+            bits=4, group_size=32, desc_act=False, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=True, path=str(tmp_path / f'offload-{name}')),
         ), backend=BACKEND.TORCH)
         model.quantize(calibration, backend=BACKEND.TORCH, checkpoint=checkpoint)
         model.save(tmp_path / name)
@@ -1319,8 +1320,7 @@ def test_checkpoint_reuses_resolved_auto_batch_size_when_cuda_memory_changes(tmp
         with monkeypatch.context() as patch:
             patch.setattr(BaseQModel, "_auto_calibration_batch_size", estimate)
             qcfg = QuantizeConfig(
-                bits=4, group_size=32, desc_act=False, device="cuda:0", offload_to_disk=True,
-                offload_to_disk_path=str(tmp_path / f"offload-{label}"),
+                bits=4, group_size=32, desc_act=False, placement=PlacementConfig(device="cuda:0"), offload=OffloadConfig(enabled=True, path=str(tmp_path / f'offload-{label}')),
             )
             model = GPTQModel.load(str(native), quant=qcfg, backend=BACKEND.TORCH)
             model.quantize(calibration, backend=BACKEND.TORCH, checkpoint=state)

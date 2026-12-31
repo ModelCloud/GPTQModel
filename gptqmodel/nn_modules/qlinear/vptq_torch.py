@@ -16,6 +16,8 @@ from typing import Any, Dict, List, Optional
 import torch
 import torch.nn as nn
 
+from gptqmodel.kernel_capabilities import KERNEL_FEATURE, KERNEL_TRAIT, KernelConstraints
+
 from ...adapter.adapter import Adapter, Lora
 from ...models._const import DEVICE, PLATFORM
 from ...quantization import FORMAT, METHOD
@@ -32,6 +34,7 @@ from ...utils.vptq import (
     vptq_packed_words,
 )
 from . import WeightOnlyQuantLinear
+from ._adapter_output import finish_adapter
 from ._compile_support import COMPILE_LEVEL
 from ._numerics import (
     bias_narrows_losslessly,
@@ -93,12 +96,9 @@ class VPTQLinear(WeightOnlyQuantLinear):
     # Measured on GB10 (sm_121), torch 2.11.0+cu130: eager, dynamo, aot_eager,
     # inductor and reduce-overhead pass, and an explicit torch.cuda.graph
     # capture succeeds with output matching eager.
-    SUPPORTS_COMPILE_LEVEL = COMPILE_LEVEL.CUDAGRAPH
     # CPU, torch 2.16.0.dev20261021+cpu: eager=True, graph_breaks=0, and
     # dynamo/aot_eager/inductor all pass. CUDA-graph capture is CUDA-only, so
     # the portable CPU forward's ceiling is INDUCTOR.
-    SUPPORTS_COMPILE_LEVEL_BY_DEVICE = {"cpu": COMPILE_LEVEL.INDUCTOR}
-    SUPPORTS_GRAPH_CAPTURE = True
     # Static-cache `generate()` adds one model graph with zero breaks and
     # decodes 3.5-5.0x faster than eager: Qwen2.5-0.5B-Instruct VPTQ, fp16,
     # RTX 4090 (sm_89), torch 2.15.0+cu132, 4 left-padded prompts x 32 greedy
@@ -106,26 +106,35 @@ class VPTQLinear(WeightOnlyQuantLinear):
     # exists on both paths, so the model graph is the delta. AUTO selects this
     # kernel on ROCm (the CUDA kernel cannot run there), so the previous
     # unmeasured opt-out cost every ROCm VPTQ checkpoint by default.
-    SUPPORTS_COMPILE = True
 
-    SUPPORTS_BACKENDS = [BACKEND.VPTQ_TORCH]
-    SUPPORTS_METHODS = [METHOD.VPTQ]
-    SUPPORTS_FORMATS = {FORMAT.VPTQ: 100}
-    SUPPORTS_BITS = [1, 2, 3, 4, 5, 6, 7, 8]
-    SUPPORTS_SHARDS = True
-    SUPPORTS_TRAINING = False
-    SUPPORTS_AUTO_PADDING = True
-    SUPPORTS_IN_FEATURES_DIVISIBLE_BY = [1]
-    SUPPORTS_OUT_FEATURES_DIVISIBLE_BY = [1]
 
-    SUPPORTS_DEVICES = [DEVICE.CPU, DEVICE.CUDA, DEVICE.ROCM, DEVICE.XPU, DEVICE.NPU, DEVICE.MPS]
-    SUPPORTS_PLATFORM = [PLATFORM.ALL]
-    SUPPORTS_PACK_DTYPES = [torch.int32]
-    SUPPORTS_ADAPTERS = [Lora]
 
-    SUPPORTS_DTYPES = [torch.float16, torch.bfloat16, torch.float32]
 
-    REQUIRES_FORMAT_V2 = False
+    TRAITS = frozenset({KERNEL_TRAIT.WEIGHT_ONLY})
+    SUPPORTS = frozenset({
+        KERNEL_FEATURE.SHARDS,
+        KERNEL_FEATURE.SHARDED_LOAD,
+        KERNEL_FEATURE.COMPILE,
+        KERNEL_FEATURE.GRAPH_CAPTURE,
+        KERNEL_FEATURE.AUTO_PADDING,
+        KERNEL_FEATURE.BACKEND_SELECTION,
+        KERNEL_FEATURE.RAW_PACKING,
+    })
+    CONSTRAINTS = KernelConstraints(
+        compile_level=COMPILE_LEVEL.CUDAGRAPH,
+        compile_level_by_device={"cpu": COMPILE_LEVEL.INDUCTOR},
+        backends=(BACKEND.VPTQ_TORCH,),
+        methods=(METHOD.VPTQ,),
+        formats={FORMAT.VPTQ: 100},
+        bits=(1, 2, 3, 4, 5, 6, 7, 8),
+        in_features_divisible_by=(1,),
+        out_features_divisible_by=(1,),
+        devices=(DEVICE.CPU, DEVICE.CUDA, DEVICE.ROCM, DEVICE.XPU, DEVICE.NPU, DEVICE.MPS),
+        platforms=(PLATFORM.ALL,),
+        pack_dtypes=(torch.int32,),
+        adapters=(Lora,),
+        dtypes=(torch.float16, torch.bfloat16, torch.float32),
+    )
 
     QUANT_TYPE = "vptq"
 
@@ -885,32 +894,45 @@ class VPTQLinear(WeightOnlyQuantLinear):
             limit = math.inf
         return bound < limit
 
-    def _forward_tile_rows(self, *, wide: bool = False) -> int:
+    def _forward_tile_rows(
+        self, *, wide: bool = False, per_element: Optional[int] = None
+    ) -> int:
         """Return the output-row count decoded by one forward tile."""
 
         # Budget for the gathered values, the contiguous tile and unpacked
         # indices. Use the padded input width, which is decoded before trim.
         stored_bytes = self.centroids.weight.element_size()
-        if wide:
-            # Arithmetic, outlier concatenation, and permutation can each
-            # hold two FP64 tiles at once.
-            two_wide_tiles = (
-                self.enable_residual or self.enable_norm or self.enable_outlier or self.enable_perm
-            )
-            per_element = 18 if two_wide_tiles else 10 + stored_bytes
-        else:
-            per_element = 10 if (self.enable_residual or self.enable_norm) else 2 * stored_bytes + 2
+        if per_element is None:
+            if wide:
+                # Arithmetic, outlier concatenation, and permutation can each
+                # hold two FP64 tiles at once.
+                two_wide_tiles = (
+                    self.enable_residual
+                    or self.enable_norm
+                    or self.enable_outlier
+                    or self.enable_perm
+                )
+                per_element = 18 if two_wide_tiles else 10 + stored_bytes
+            else:
+                per_element = (
+                    10
+                    if (self.enable_residual or self.enable_norm)
+                    else 2 * stored_bytes + 2
+                )
         columns = self.outlier_size + self.group_num * self.group_size
         budget = _VPTQ_FORWARD_TILE_BYTES // (per_element * columns)
         rows = min(_VPTQ_FORWARD_TILE_MAX_ROWS, budget)
         return max(self.vector_len, (rows // self.vector_len) * self.vector_len)
 
     def _forward_tile_bounds(
-        self, *, wide: bool = False
+        self, *, wide: bool = False, per_element: Optional[int] = None
     ) -> Optional[List[tuple[int, int, int, int]]]:
         """Return per-tile index-row and output-row bounds, or None if one tile."""
 
-        tile_indices = self._forward_tile_rows(wide=wide) // self.vector_len
+        tile_indices = (
+            self._forward_tile_rows(wide=wide, per_element=per_element)
+            // self.vector_len
+        )
         if self.num_indices <= tile_indices:
             return None
         bounds = []
@@ -1172,9 +1194,7 @@ class VPTQLinear(WeightOnlyQuantLinear):
                     tiles.append(linear_wide_bias(wide_x, weight, tile_bias))
                     del weight
                 out = torch.cat(tiles, dim=-1).to(device=x.device)
-        if self.adapter is not None:
-            out = self.adapter.apply(x=x, out=out)
-        return out
+        return finish_adapter(x, out, self.adapter)
 
     def extra_repr(self) -> str:
         return (
@@ -1214,8 +1234,8 @@ class VPTQLinear(WeightOnlyQuantLinear):
         )
         if not ok:
             return ok, err
-        if bits not in cls.SUPPORTS_BITS:
+        if bits not in cls.CONSTRAINTS.bits:
             return False, NotImplementedError(
-                f"{cls} only supports `{cls.SUPPORTS_BITS}` nominal bits: actual bits = `{bits}`"
+                f"{cls} only supports `{cls.CONSTRAINTS.bits}` nominal bits: actual bits = `{bits}`"
             )
         return True, None

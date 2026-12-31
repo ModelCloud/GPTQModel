@@ -12,7 +12,7 @@ import pytest
 import torch
 from safetensors.torch import load_file, save_file
 
-from gptqmodel import GPTQModel
+from gptqmodel import GPTQModel, OffloadConfig, PlacementConfig
 from gptqmodel.quantization.config import FORMAT, CalibrationConfig, QuantizeConfig
 from gptqmodel_torch.ernie5_5.cache import ErnieDraftCache
 
@@ -73,7 +73,7 @@ def _single_thread():
 @pytest.mark.parametrize("number", ["1", "2"])
 def test_frozen_checkpoint_cases(number):
     torch.manual_seed(0)
-    model = GPTQModel.load(str(FIXTURES / number), device="cpu", backend="torch")
+    model = GPTQModel.load(str(FIXTURES / number), placement=PlacementConfig(device="cpu"), backend="torch")
     inputs = load_file(str(FIXTURES / f"{number}_inputs.safetensors"))
     expected = load_file(str(FIXTURES / f"{number}_expected.safetensors"))
     outputs = {}
@@ -186,10 +186,10 @@ def test_quantized_projection_fixture(tmp_path):
         desc_act=False,
         act_group_aware=False,
         mse=0,  # the released fixture was recorded without a scale search
-        offload_to_disk_path=str(tmp_path / "offload"),
+        offload=OffloadConfig(path=str(tmp_path / 'offload')),
     )
     wrapper = GPTQModel.load(
-        str(FIXTURES / "2"), quant=config, device="cpu", backend="torch"
+        str(FIXTURES / "2"), quant=config, placement=PlacementConfig(device="cpu"), backend="torch"
     )
     wrapper.quantize(calibration=calibration, projections=selected)
     model = wrapper.model
@@ -231,7 +231,7 @@ def test_quantized_projection_fixture(tmp_path):
     assert (destination / "model.safetensors.index.json").is_file()
     assert (destination / "tokenizer.json").is_file()
 
-    reloaded = GPTQModel.load(str(destination), device="cpu", backend="torch")
+    reloaded = GPTQModel.load(str(destination), placement=PlacementConfig(device="cpu"), backend="torch")
     reload_model = reloaded.model
     reload_model.eval()
     reload_logits = reload_model(input_ids=calibration_ids, use_cache=False).logits
@@ -264,7 +264,7 @@ def test_quantized_projection_fixture(tmp_path):
             weights[target] = name
     save_file(tensors, shard_path)
     index_path.write_text(json.dumps(index), encoding="utf-8")
-    legacy = GPTQModel.load(destination, device="cpu", backend="torch")
+    legacy = GPTQModel.load(destination, placement=PlacementConfig(device="cpu"), backend="torch")
     assert len(legacy.model.layers[1].self_attn.wkv_b.projections) == 4
     legacy_logits = legacy.model(input_ids=calibration_ids, use_cache=False).logits
     _assert_tensor(legacy_logits, expected["reload"], atol=FP32_ATOL, rtol=FP32_RTOL, label="quant.legacy")
@@ -274,7 +274,7 @@ def test_quantized_projection_fixture(tmp_path):
     resaved_index = json.loads((resaved / index_path.name).read_text(encoding="utf-8"))["weight_map"]
     resaved_heads = {key for key in resaved_index if key.startswith(prefix)}
     assert resaved_heads == {key for key in weights if key.startswith(prefix)}
-    resaved_model = GPTQModel.load(resaved, device="cpu", backend="torch").model
+    resaved_model = GPTQModel.load(resaved, placement=PlacementConfig(device="cpu"), backend="torch").model
     torch.testing.assert_close(
         resaved_model(input_ids=calibration_ids, use_cache=False).logits, legacy_logits, atol=0, rtol=0,
     )
@@ -282,7 +282,7 @@ def test_quantized_projection_fixture(tmp_path):
     tensors[prefix + "1.qzeros_format"].fill_(1)
     save_file(tensors, shard_path)
     with pytest.raises(ValueError, match="requires the v2 zero-point convention"):
-        GPTQModel.load(destination, device="cpu", backend="torch")
+        GPTQModel.load(destination, placement=PlacementConfig(device="cpu"), backend="torch")
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires a CUDA or ROCm device")
@@ -290,9 +290,9 @@ def test_accelerator_projection_gptq_round_trip(tmp_path):
     device = "cuda:0"
     inputs = load_file(str(FIXTURES / "quant_inputs.safetensors"))["calibration"]
     config = QuantizeConfig(
-        bits=4, group_size=32, desc_act=False, act_group_aware=False, device=device, offload_to_disk=False,
+        bits=4, group_size=32, desc_act=False, act_group_aware=False, placement=PlacementConfig(device=device), offload=OffloadConfig(enabled=False),
     )
-    wrapper = GPTQModel.load(FIXTURES / "2", quant=config, device=device, backend="torch")
+    wrapper = GPTQModel.load(FIXTURES / "2", quant=config, placement=PlacementConfig(device=device), backend="torch")
     selected = ["layers.0.self_attn.wo_a", "layers.1.self_attn.wkv_b"]
     wrapper.quantize(CalibrationConfig(dataset=inputs, min_length=0), projections=selected)
     assert set(wrapper.model.config.gptqmodel_ernie_projections) == set(selected)
@@ -303,6 +303,6 @@ def test_accelerator_projection_gptq_round_trip(tmp_path):
     assert torch.isfinite(before).all()
     destination = tmp_path / "packed"
     wrapper.save(destination)
-    reloaded = GPTQModel.load(destination, device=device, backend="torch").model
+    reloaded = GPTQModel.load(destination, placement=PlacementConfig(device=device), backend="torch").model
     after = reloaded(input_ids=inputs, use_cache=False).logits
     torch.testing.assert_close(after, before, atol=0, rtol=0)

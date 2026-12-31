@@ -4,9 +4,11 @@
 # Contact: qubitium@modelcloud.ai, x.com/qubitium
 # -- do not touch
 import copy
+import dataclasses
 import gc
 import os
 import sys
+from collections.abc import Mapping
 
 
 if sys.platform == "darwin":
@@ -41,7 +43,7 @@ import shutil  # noqa: E402
 import tempfile  # noqa: E402
 import textwrap  # noqa: E402
 import unittest  # noqa: E402
-from collections.abc import Iterable, Mapping  # noqa: E402
+from collections.abc import Iterable  # noqa: E402
 
 import torch.cuda  # noqa: E402
 
@@ -120,10 +122,14 @@ from gptqmodel import (  # noqa: E402
     BACKEND,
     DEBUG_ON,
     CalibrationConfig,
+    DtypeConfig,
     EagerAttn,
     Flash2Attn,
     GPTQModel,
+    OffloadConfig,
+    PlacementConfig,
     RemoteCodeConfig,
+    SaveConfig,
     ShardConfig,
     SinkTokenPolicy,
 )
@@ -1283,8 +1289,8 @@ class ModelTest(unittest.TestCase):
                 marlin_group_sizes = ()
                 marlin_sym = ()
             else:
-                marlin_group_sizes = tuple(getattr(MarlinLinear, "SUPPORTS_GROUP_SIZE", ()))
-                marlin_sym = tuple(getattr(MarlinLinear, "SUPPORTS_SYM", ()))
+                marlin_group_sizes = tuple(getattr(getattr(MarlinLinear, "CONSTRAINTS", None), "group_sizes", ()))
+                marlin_sym = tuple(getattr(getattr(MarlinLinear, "CONSTRAINTS", None), "sym", ()))
 
             requested_group_size = getattr(self, "GROUP_SIZE", None)
             requested_sym = getattr(self, "SYM", None)
@@ -1716,7 +1722,7 @@ class ModelTest(unittest.TestCase):
                     moe_vram_strategy_devices=self.MOE_VRAM_STRATEGY_DEVICES,
                     dynamic=self.DYNAMIC,
                     moe=self.MOE_CONFIG,
-                    offload_to_disk=self.OFFLOAD_TO_DISK,
+                    offload=OffloadConfig(enabled=self.OFFLOAD_TO_DISK),
                 )
             elif self.METHOD == METHOD.PARO:
                 return ParoConfig(
@@ -1733,7 +1739,7 @@ class ModelTest(unittest.TestCase):
                     moe_vram_strategy_devices=self.MOE_VRAM_STRATEGY_DEVICES,
                     dynamic=self.DYNAMIC,
                     moe=self.MOE_CONFIG,
-                    offload_to_disk=self.OFFLOAD_TO_DISK,
+                    offload=OffloadConfig(enabled=self.OFFLOAD_TO_DISK),
                 )
 
         if self.WEIGHT_ONLY is not None:
@@ -1772,7 +1778,7 @@ class ModelTest(unittest.TestCase):
             )
 
         return QuantizeConfig(
-            quant_method=self.METHOD,
+            method=self.METHOD,
             format=self.FORMAT,
             bits=self.BITS,
             group_size=self.GROUP_SIZE,
@@ -1795,7 +1801,7 @@ class ModelTest(unittest.TestCase):
             dynamic=self.DYNAMIC,
             hessian=HessianConfig(chunk_size=self.HESSIAN_CHUNK_SIZE),
             moe=self.MOE_CONFIG,
-            offload_to_disk=self._mode_specific_test_setting("OFFLOAD_TO_DISK"),
+            offload=OffloadConfig(enabled=self._mode_specific_test_setting('OFFLOAD_TO_DISK')),
         )
 
     @staticmethod
@@ -1860,13 +1866,13 @@ class ModelTest(unittest.TestCase):
             # with a peer-mapping allocation ceiling, that ceiling can sit
             # below the continuous-batching cache budget used during
             # evaluation, so keep small models on one device end to end.
-            quantize_config.compute_device_filter = _first_cuda_device_filter
-        load_kwargs = dict(remote=RemoteCodeConfig(model=trust_remote_code, tokenizer=trust_remote_code), dtype=dtype, **args)
+            quantize_config.placement = dataclasses.replace(quantize_config.placement, compute_device_filter=_first_cuda_device_filter)
+        load_kwargs = dict(remote=RemoteCodeConfig(model=trust_remote_code, tokenizer=trust_remote_code), dtypes=DtypeConfig.from_compute(dtype), **args)
         if "placement" not in load_kwargs and "device" not in load_kwargs:
             if self.LOAD_BACKEND == torch_fused_backend:
-                load_kwargs["placement"] = "cpu"
+                load_kwargs["placement"] = PlacementConfig(plan="cpu")
             else:
-                load_kwargs["placement"] = "cuda:0" if pin_single_gpu else "accel"
+                load_kwargs["placement"] = PlacementConfig(plan="cuda:0" if pin_single_gpu else "accel")
         # A pre-quantized checkpoint carries its own quantization settings and
         # rejects a caller config by design. Probe the checkpoint metadata
         # before loading so ``quantize_config`` is never passed for it; the
@@ -1984,7 +1990,7 @@ class ModelTest(unittest.TestCase):
                     os.makedirs(path, exist_ok=True)
                     self.clear_directory(path)
 
-                    model.save(path, shard=self.SHARD)
+                    model.save(path, config=SaveConfig(shard=self.SHARD))
                     self._print_post_quant_artifacts(path)
 
                     if not reload_after_save:
@@ -2073,12 +2079,12 @@ class ModelTest(unittest.TestCase):
         explicit_device = "device" in load_kwargs
         inserted_placement = False
         if "placement" not in load_kwargs and not explicit_device:
-            load_kwargs["placement"] = default_placement
+            load_kwargs['placement'] = PlacementConfig(plan=default_placement)
             inserted_placement = True
 
         # Post-quant CI runs may expose multiple GPUs; pin loading to the first one to avoid spread-out auto maps.
         if (
-            (inserted_placement or load_kwargs.get("placement") == "accel")
+            (inserted_placement or load_kwargs.get("placement") == PlacementConfig(plan="accel"))
             and not explicit_device
             and active_backend != torch_fused_backend
             and torch.cuda.is_available()
@@ -2092,7 +2098,7 @@ class ModelTest(unittest.TestCase):
 
             if multi_device:
                 if self.EVAL_SINGLE_GPU:
-                    load_kwargs["placement"] = "cuda:0"
+                    load_kwargs['placement'] = PlacementConfig(plan='cuda:0')
 
         model = GPTQModel.load(
             src,

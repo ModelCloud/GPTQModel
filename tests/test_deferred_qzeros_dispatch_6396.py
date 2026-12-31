@@ -257,12 +257,12 @@ def test_real_legacy_checkpoint_loads_on_a_mixed_gpu_cpu_placement():
     GPT-QModel process Transformers has no Accelerate dispatch (#6471).
     """
 
-    from gptqmodel import GPTQModel
+    from gptqmodel import GPTQModel, PlacementConfig
     from gptqmodel.weight_loader import Placement
 
     model = GPTQModel.load(
         REAL_LEGACY_CHECKPOINT,
-        placement=Placement.budget({"accel:0": "3GiB", "cpu": "14GiB"}),
+        placement=PlacementConfig(plan=Placement.budget({"accel:0": "3GiB", "cpu": "14GiB"})),
     ).model.eval()
 
     assert _meta_qzeros(model) == []

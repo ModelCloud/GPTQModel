@@ -14,6 +14,7 @@ import torch
 from datashoal import SafeTensors
 from safetensors.torch import load_file
 
+from gptqmodel_torch import BatchingConfig, KVCacheConfig, RadixConfig
 from tests.test_standalone_llama import _block_model_dependencies
 
 
@@ -289,7 +290,7 @@ def _run(mode, source, destination, argument):
     from gptqmodel_torch import load_checkpoint
 
     model = load_checkpoint(source, device=argument, dtype=torch.float32)
-    dispatcher = model.continuous_dispatch(page_size=2, max_batch_size=2)
+    dispatcher = model.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=2, attn="gather", radix=RadixConfig()), batching=BatchingConfig(max_batch_size=2))
     result, emitted = {}, [[], [], []]
     for i, (ids, options) in enumerate(_media_requests()):
         ids = ids.to(argument)

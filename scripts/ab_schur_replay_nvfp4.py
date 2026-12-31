@@ -35,7 +35,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import torch
 import torch.nn as nn
 
-from gptqmodel import GPTQModel
+from gptqmodel import GPTQModel, PlacementConfig
 from gptqmodel.quantization.nvfp4 import gptq_nvfp4_quantize
 from gptqmodel.utils.dataset_loader import load_dataset
 from gptqmodel_torch.tokenization._framework import load_tokenizer
@@ -246,7 +246,7 @@ def main() -> int:
 
     print(f"Loading tokenizer/model from {args.model}", flush=True)
     tokenizer = load_tokenizer(args.model)
-    model = GPTQModel.load(args.model, device=device).model
+    model = GPTQModel.load(args.model, placement=PlacementConfig(device=device)).model
     model.eval()
     model.config.use_cache = False
 

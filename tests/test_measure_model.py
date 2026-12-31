@@ -18,7 +18,7 @@ import pytest
 import torch
 from transformers import LlamaConfig, LlamaForCausalLM
 
-from gptqmodel import GPTQModel
+from gptqmodel import GPTQModel, PlacementConfig
 from gptqmodel.measure import (
     GradedThresholdConfig,
     KLDConfig,
@@ -55,7 +55,7 @@ def tiny_model(tmp_path_factory):
     # all-special `WordLevel` vocabulary is both unusable and too small for a
     # `vocab_size=128` model.
     write_tiny_tokenizer(source, vocab_size=config.vocab_size)
-    return GPTQModel.load(str(source), device="cpu"), source
+    return GPTQModel.load(str(source), placement=PlacementConfig(device="cpu")), source
 
 
 def _config(reference, **overrides):

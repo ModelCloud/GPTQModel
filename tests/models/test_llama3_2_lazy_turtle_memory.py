@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import gc
 from dataclasses import dataclass
 from pathlib import Path
@@ -10,7 +11,7 @@ from pathlib import Path
 import torch
 from model_test import ModelTest
 
-from gptqmodel import CalibrationConfig, EagerAttn, GPTQModel
+from gptqmodel import CalibrationConfig, DtypeConfig, EagerAttn, GPTQModel
 from gptqmodel.looper.module_looper import StopMainLoop
 from gptqmodel.utils.torch import torch_empty_cache
 
@@ -172,13 +173,13 @@ class TestLlama3_2LazyTurtleMemory(ModelTest):
         dataset = None
         try:
             quantize_config = self._build_quantize_config()
-            quantize_config.device = torch.device("cuda")
+            quantize_config.placement = dataclasses.replace(quantize_config.placement, device=torch.device('cuda'))
             quantize_config.wait_for_submodule_finalizers = True
 
             model = GPTQModel.load(
                 self.NATIVE_MODEL_ID,
                 quant=quantize_config,
-                dtype=self.TORCH_DTYPE,
+                dtypes=DtypeConfig(compute=self.TORCH_DTYPE),
                 attn=EagerAttn(),
             )
 

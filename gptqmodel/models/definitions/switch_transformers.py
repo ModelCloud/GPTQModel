@@ -2,11 +2,16 @@
 # SPDX-License-Identifier: Apache-2.0
 """Quantize the attention and routed feed-forward weights of a Switch decoder."""
 
+from gptqmodel import capabilities as caps
+
 from ..ports.switch_transformers.checkpoint import checkpoint_key, checkpoint_key_for_lazy_load
 from .t5 import T5QModel, T5SharedHeadCheckpointLoader
 
 
 class SwitchTransformersQModel(T5QModel):
+    TRAITS = frozenset({caps.TRAIT.MOE, caps.TRAIT.ENCODER_DECODER})
+    SUPPORTS = caps.SDPA
+
     loader = T5SharedHeadCheckpointLoader(
         config_class="gptqmodel.models.ports.switch_transformers.configuration.SwitchTransformersConfig",
         model_class="gptqmodel.models.ports.switch_transformers.modeling.SwitchTransformersForConditionalGeneration",

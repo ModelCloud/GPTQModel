@@ -4,7 +4,6 @@ import os
 import sys
 import time
 import types
-from types import SimpleNamespace
 
 import pytest
 import torch
@@ -43,9 +42,6 @@ def _fake_quant_tensors(in_features: int = 32, out_features: int = 8, group_size
 
 def _patch_backend(monkeypatch, backend: str, calls):
     if backend == "triton":
-        triton_state = getattr(gemm_awq_triton, "tritonv2", SimpleNamespace(TRITON_AVAILABLE=False))
-        monkeypatch.setattr(gemm_awq_triton, "tritonv2", triton_state, raising=False)
-        monkeypatch.setattr(triton_state, "TRITON_AVAILABLE", True)
 
         def fake_dequant(qweight, scales, qzeros, *, output_dtype=torch.float16):
             calls["dequant"] += 1
@@ -57,10 +53,9 @@ def _patch_backend(monkeypatch, backend: str, calls):
             out_features = qweight.shape[1] * 8
             return torch.ones(input.shape[0], out_features, device=input.device, dtype=input.dtype)
 
-        monkeypatch.setattr(gemm_awq_triton, "awq_dequantize_triton", fake_dequant, raising=False)
         monkeypatch.setattr(gemm_awq_triton, "awq_gemm_triton", fake_gemm, raising=False)
         triton_gemm = _triton_gemm_module(monkeypatch)
-        monkeypatch.setattr(triton_gemm, "awq_dequantize_triton", fake_dequant, raising=False)
+        monkeypatch.setattr("gptqmodel.quantization.awq.modules.dequant.awq_dequantize", fake_dequant)
         monkeypatch.setattr(triton_gemm, "awq_gemm_triton", fake_gemm, raising=False)
 
         return gemm_awq_triton.AwqGemmTritonFn
@@ -78,9 +73,6 @@ def _patch_backend(monkeypatch, backend: str, calls):
 
     monkeypatch.setattr(gemm_awq, "awq_dequantize_weights", fake_dequant)
     monkeypatch.setattr(gemm_awq, "_awq_cuda_gemm_forward", fake_gemm)
-    triton_state = getattr(gemm_awq_triton, "tritonv2", SimpleNamespace(TRITON_AVAILABLE=False))
-    monkeypatch.setattr(gemm_awq_triton, "tritonv2", triton_state, raising=False)
-    monkeypatch.setattr(triton_state, "TRITON_AVAILABLE", False)
     return gemm_awq.AwqGemmFn
 
 
@@ -88,6 +80,8 @@ def _patch_backend(monkeypatch, backend: str, calls):
 def test_fp16_matmul_heuristic_prefers_dequant_for_large_matrices(monkeypatch, backend):
     calls = {"dequant": 0, "gemm": 0}
     fn = _patch_backend(monkeypatch, backend, calls)
+    # A dense plan must work without the fused Triton module.
+    monkeypatch.setitem(sys.modules, _TRITON_GEMM_MODULE, None)
 
     group_size = 32
     out_features = 8
@@ -158,8 +152,7 @@ def _available_bench_backends():
     backends = []
     if gemm_awq.awq_runtime_available():
         backends.append("awq_jit")
-    triton_mod = getattr(gemm_awq_triton, "tritonv2", None)
-    if triton_mod is not None and getattr(triton_mod, "TRITON_AVAILABLE", False):
+    if importlib.util.find_spec("triton") is not None:
         backends.append("triton")
     return backends
 
@@ -213,17 +206,15 @@ def test_fp16_matmul_heuristic_benchmark(case_name, batch, seq, in_features, out
     qzeros = torch.zeros((in_features // group_size, out_features // 8), device=device, dtype=torch.int32)
 
     if backend == "triton":
-        from gptqmodel.quantization.awq.modules.triton.gemm import awq_dequantize_triton, awq_gemm_triton
+        from gptqmodel.quantization.awq.modules.dequant import awq_dequantize
+        from gptqmodel.quantization.awq.modules.triton.gemm import awq_gemm_triton
 
     def run_dequant_matmul():
         with torch.inference_mode():
             if backend == "awq_jit":
                 weight = gemm_awq.awq_dequantize_weights(qweight, scales, qzeros, 0, 0, 0, False)
             else:
-                try:
-                    weight = awq_dequantize_triton(qweight, scales, qzeros)
-                except AttributeError as err:
-                    pytest.skip(f"Triton backend is incompatible: {err}")
+                weight = awq_dequantize(qweight, scales, qzeros)
             return torch.matmul(x, weight.to(x.dtype))
 
     def run_fused_gemm():

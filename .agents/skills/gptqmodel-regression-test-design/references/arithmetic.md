@@ -52,6 +52,24 @@ calibration objectives and candidate ranking, use the
   use a ranking reversal to test assignment and a single cluster with
   unequal member scales to isolate the centroid update.
 
+#### Token loss before normalization
+
+Make the FP32 sum overflow while the token mean fits. For example, two
+losses of `2**127` have a finite mean and an unrepresentable FP32 sum.
+Confirm both conditions independently. Compare the public loss with an
+FP64 oracle that widens before squaring and weights each batch by its
+token count. Split the same tokens into unequal batches with different
+means to catch averaging batch means equally.
+
+For [ReCast](../../../../tests/test_recast_solver.py), compare gradients
+for predictions and targets too. Exercise the [batch accumulator](../../../../tests/test_recast_e2e.py)
+separately with a single batch loss that exceeds FP32 before averaging
+with a zero-loss batch. For [ResComp and Qronos](../../../../tests/test_token_loss_scaling.py),
+scale both calibration streams by the same power of two. Check identical
+reconstruction and quadratic loss scaling with a full block and a short
+final block. Include an ordinary finite control and check the documented
+error or retry path for genuinely non-finite loss.
+
 #### Router precision
 
 Fixed expert IDs bypass selection. For [Gemma 4 routing](../../../../tests/test_gemma4_router_precision.py),
@@ -63,6 +81,19 @@ logits and require the winner to switch. Follow the model's selection rules
 for actual ties. For the expert-parallel combine, reverse two expert slots
 with opposite outputs and unequal FP32 weights. Check the residual after
 restoring slot order and the returned expert dtype.
+
+For teacher-mask calibration with direct logits and precomputed top-k inputs,
+rank in the teacher/source precision and cast only the selected values to the
+optimizer precision. Test both public paths on adjacent FP64 values, exact
+ties, and chunk boundaries; compare selected indices, loss, and updated
+weights. Casting the full logits tensor to compute dtype first can collapse
+adjacent values into a tie and select a different expert.
+
+For bounded calibration replay, include raw and precomputed teacher
+targets. Measure peak live bytes by device with the original captures
+excluded. Use a batch larger than the validation chunk and multiple CPU
+batches feeding a device solver. This catches whole-batch validation
+temporaries and per-batch device masks that accumulate before solving.
 
 For [grouped selection](../../../../tests/test_grouped_router_selection.py),
 make **every corrected score negative**. With two groups of two, keep one

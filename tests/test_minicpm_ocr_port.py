@@ -13,7 +13,17 @@ from tokenizers import Tokenizer
 from tokenizers.models import WordLevel
 from tokenizers.pre_tokenizers import Whitespace
 
-from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, GPTQConfig, GPTQModel, HubConfig
+from gptqmodel import (
+    BACKEND,
+    AWQConfig,
+    CalibrationConfig,
+    DtypeConfig,
+    GPTQConfig,
+    GPTQModel,
+    HubConfig,
+    OffloadConfig,
+    PlacementConfig,
+)
 from gptqmodel.models.definitions.minicpm_ocr import MiniCPMOcrQModel
 from gptqmodel.models.ports.minicpm_ocr.configuration import MiniCPMOcrConfig, MiniCPMOcrVisionConfig
 from gptqmodel.models.ports.minicpm_ocr.modeling import MiniCPMOcrForConditionalGeneration
@@ -144,8 +154,8 @@ def test_public_ocr_calibration_packs_and_reloads_with_image_conditioning(tmp_pa
     batch = MiniCPMOcrQModel.prepare_inputs_for_conversations(processor, red_prompt)
     assert batch.target_sizes.tolist() == [[4, 4]]
     assert batch.input_ids.eq(62).sum().item() == 4
-    qconfig = method(bits=4, group_size=16, device="cpu", fallback=None, offload_to_disk=False)
-    options = {"backend": BACKEND.TORCH, "dtype": torch.bfloat16}
+    qconfig = method(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), fallback=None, offload=OffloadConfig(enabled=False))
+    options = {'backend': BACKEND.TORCH, 'dtypes': DtypeConfig(compute=torch.bfloat16)}
 
     with eager_torch_ssm_kernels(), torch.inference_mode():
         model = GPTQModel.load(source, hub=HubConfig(subfolder=subfolder, offline=True), quant=qconfig, **options)
@@ -156,7 +166,7 @@ def test_public_ocr_calibration_packs_and_reloads_with_image_conditioning(tmp_pa
         before = model.model(**batch, use_cache=False).logits
         destination = tmp_path / "packed"
         model.save(destination)
-        reloaded = GPTQModel.load(destination, device="cpu", hub=HubConfig(offline=True), **options)
+        reloaded = GPTQModel.load(destination, placement=PlacementConfig(device="cpu"), hub=HubConfig(offline=True), **options)
         packed = {name for name, layer in reloaded.model.named_modules() if isinstance(layer, BaseQuantLinear)}
         mlp = ("mlp.gate", "mlp.up", "mlp.down")
         slots = [

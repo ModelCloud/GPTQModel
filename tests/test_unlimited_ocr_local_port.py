@@ -9,6 +9,7 @@ import pcre
 import pytest
 import torch
 
+from gptqmodel import OffloadConfig
 from gptqmodel.models.definitions.unlimited_ocr import UnlimitedOCRQModel
 from gptqmodel.models.ports.native.unlimited_ocr.configuration_unlimited_ocr import UnlimitedOcrConfig
 from gptqmodel.models.ports.native.unlimited_ocr.modeling_unlimited_ocr import UnlimitedOcrForConditionalGeneration
@@ -242,7 +243,7 @@ def test_legacy_text_embedding_maps_to_canonical(legacy):
 def test_legacy_text_embedding_loads_into_canonical_slot(tmp_path, legacy):
     from safetensors.torch import load_file, save_file
 
-    from gptqmodel import BACKEND, EagerAttn, GPTQModel
+    from gptqmodel import BACKEND, DtypeConfig, EagerAttn, GPTQModel, PlacementConfig
     from gptqmodel_torch.defusing.modeling.update_module import update_module
 
     source = source_fixture(tmp_path / "source", legacy=True)
@@ -251,8 +252,8 @@ def test_legacy_text_embedding_loads_into_canonical_slot(tmp_path, legacy):
     state[legacy] = state.pop("model.token_embedding.weight")
     save_file(state, str(path), metadata={"format": "pt"})
     loaded = GPTQModel.load(
-        str(tmp_path / "source"), device="cpu", backend=BACKEND.TORCH,
-        dtype=torch.float32, attn=EagerAttn(),
+        str(tmp_path / "source"), placement=PlacementConfig(device="cpu"), backend=BACKEND.TORCH,
+        dtypes=DtypeConfig(compute=torch.float32), attn=EagerAttn(),
     )
     update_module(source, cleanup_original=False)
     update_module(loaded.model, cleanup_original=False)
@@ -289,7 +290,7 @@ def test_unlimited_ocr_ignores_unused_patch_embedding_in_load_report():
 @pytest.mark.parametrize("legacy", [False, True])
 @pytest.mark.parametrize("trust,bypass", [(False, None), (True, "1")])
 def test_actual_public_hostile_load_image_cache_and_two_saves(tmp_path, monkeypatch, legacy, trust, bypass):
-    from gptqmodel import BACKEND, EagerAttn, GPTQModel, RemoteCodeConfig
+    from gptqmodel import BACKEND, DtypeConfig, EagerAttn, GPTQModel, PlacementConfig, RemoteCodeConfig
     from gptqmodel_torch.tokenization import Tokenicer
 
     original_load = Tokenicer.load
@@ -310,8 +311,8 @@ def test_actual_public_hostile_load_image_cache_and_two_saves(tmp_path, monkeypa
     original_assets = {name: (tmp_path / "source" / name).read_bytes()
                        for name in ["config.json", "tokenizer.json", "tokenizer_config.json", "special_tokens_map.json"]}
     loaded = GPTQModel.load(
-        str(tmp_path / "source"), device="cpu", backend=BACKEND.TORCH,
-        dtype=torch.float32, remote=RemoteCodeConfig(model=trust, tokenizer=trust), attn=EagerAttn(),
+        str(tmp_path / "source"), placement=PlacementConfig(device="cpu"), backend=BACKEND.TORCH,
+        dtypes=DtypeConfig(compute=torch.float32), remote=RemoteCodeConfig(model=trust, tokenizer=trust), attn=EagerAttn(),
     )
     from gptqmodel.models.ports.native.unlimited_ocr.processing_unlimited_ocr import UnlimitedOcrProcessor
     assert type(loaded.model) is UnlimitedOcrForConditionalGeneration
@@ -333,8 +334,8 @@ def test_actual_public_hostile_load_image_cache_and_two_saves(tmp_path, monkeypa
         loaded.model.save(target)
         loaded.tokenizer.save(target)
         loaded.processor.save(target)
-        loaded = GPTQModel.load(str(target), device="cpu", backend=BACKEND.TORCH,
-                                dtype=torch.float32, attn=EagerAttn())
+        loaded = GPTQModel.load(str(target), placement=PlacementConfig(device="cpu"), backend=BACKEND.TORCH,
+                                dtypes=DtypeConfig(compute=torch.float32), attn=EagerAttn())
         update_module(loaded.model, cleanup_original=False)
         with torch.inference_mode():
             torch.testing.assert_close(loaded.model(**row, use_cache=False).logits, expected, rtol=0, atol=0)
@@ -461,7 +462,7 @@ def test_independent_source_decoder_oracle(kv_heads, implementation, bias, layou
 def test_public_image_awq_scale_search_pack_infer_two_reloads(tmp_path, monkeypatch, layout, offload):
     from PIL import Image
 
-    from gptqmodel import BACKEND, EagerAttn, GPTQModel
+    from gptqmodel import BACKEND, DtypeConfig, EagerAttn, GPTQModel, PlacementConfig
     from gptqmodel.looper import awq_processor
     from gptqmodel.looper.loop_processor import CalibrationConfig
     from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
@@ -469,9 +470,9 @@ def test_public_image_awq_scale_search_pack_infer_two_reloads(tmp_path, monkeypa
     from gptqmodel_torch.defusing.modeling.update_module import update_module
 
     source = source_fixture(tmp_path / "source", legacy=True, layout=layout, released_vocab=True)
-    qcfg = AWQConfig(device="cpu", group_size=16, fallback=None, offload_to_disk=offload)
+    qcfg = AWQConfig(placement=PlacementConfig(device="cpu"), group_size=16, fallback=None, offload=OffloadConfig(enabled=offload))
     loaded = GPTQModel.load(str(tmp_path / "source"), quant=qcfg, backend=BACKEND.TORCH,
-                            dtype=torch.float16, attn=EagerAttn())
+                            dtypes=DtypeConfig(compute=torch.float16), attn=EagerAttn())
     update_module(source, cleanup_original=False)
     expected_count = {"dense": 14, "mixed": 26, "sparse": 38}[layout]
     projections = ("q", "k", "v", "out", "gate", "up", "down")
@@ -564,8 +565,8 @@ def test_public_image_awq_scale_search_pack_infer_two_reloads(tmp_path, monkeypa
             else:
                 save_file({name: value.contiguous() for name, value in state.items()},
                           target / "model.safetensors", metadata={"format": "pt"})
-        loaded = GPTQModel.load(str(target), device="cpu", backend=BACKEND.TORCH,
-                                dtype=torch.float16, attn=EagerAttn())
+        loaded = GPTQModel.load(str(target), placement=PlacementConfig(device="cpu"), backend=BACKEND.TORCH,
+                                dtypes=DtypeConfig(compute=torch.float16), attn=EagerAttn())
         assert set(loaded.model.state_dict()) == set(packed)
         for key, value in packed.items():
             torch.testing.assert_close(loaded.model.state_dict()[key], value, rtol=0, atol=0)
@@ -577,11 +578,11 @@ def test_public_image_awq_scale_search_pack_infer_two_reloads(tmp_path, monkeypa
 def test_released_tokenizer_and_processor_ids_pixels_two_reload_cycles(tmp_path):
     from PIL import Image
 
-    from gptqmodel import BACKEND, GPTQModel
+    from gptqmodel import BACKEND, DtypeConfig, GPTQModel, PlacementConfig
 
     source_fixture(tmp_path / "source", released_vocab=True)
-    loaded = GPTQModel.load(str(tmp_path / "source"), device="cpu", backend=BACKEND.TORCH,
-                            dtype=torch.float32)
+    loaded = GPTQModel.load(str(tmp_path / "source"), placement=PlacementConfig(device="cpu"), backend=BACKEND.TORCH,
+                            dtypes=DtypeConfig(compute=torch.float32))
     expected_ids = [
         ("Free OCR.", [21431, 126041, 16]),
         ("Hello café 你好!", [19923, 57664, 223, 30594, 3]),
@@ -613,20 +614,20 @@ def test_released_tokenizer_and_processor_ids_pixels_two_reload_cycles(tmp_path)
             loaded.model.save(target)
             loaded.tokenizer.save(target)
             loaded.processor.save(target)
-            loaded = GPTQModel.load(str(target), device="cpu", backend=BACKEND.TORCH, dtype=torch.float32)
+            loaded = GPTQModel.load(str(target), placement=PlacementConfig(device="cpu"), backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float32))
 
 
 def test_public_corrupt_source_repair_and_retry(tmp_path):
-    from gptqmodel import BACKEND, EagerAttn, GPTQModel
+    from gptqmodel import BACKEND, DtypeConfig, EagerAttn, GPTQModel, PlacementConfig
 
     source = source_fixture(tmp_path, legacy=True)
     path = tmp_path / "model.safetensors"
     original = path.read_bytes()
     path.write_bytes(b"incomplete")
     with pytest.raises(Exception, match="[Hh]eader|safetensor|buffer"):
-        GPTQModel.load(str(tmp_path), device="cpu", backend=BACKEND.TORCH, dtype=torch.float32)
+        GPTQModel.load(str(tmp_path), placement=PlacementConfig(device="cpu"), backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float32))
     path.write_bytes(original)
-    loaded = GPTQModel.load(str(tmp_path), device="cpu", backend=BACKEND.TORCH, dtype=torch.float32,
+    loaded = GPTQModel.load(str(tmp_path), placement=PlacementConfig(device="cpu"), backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float32),
                             attn=EagerAttn())
     from gptqmodel_torch.defusing.modeling.update_module import update_module
     update_module(source, cleanup_original=False)
@@ -650,11 +651,11 @@ def test_native_eager_gqa_defect_and_owned_rejection():
 def test_native_global_local_image_cache_greedy_beam_and_media_retry(tmp_path, size, expected_images, dtype):
     from PIL import Image
 
-    from gptqmodel import BACKEND, GPTQModel, SDPAttn
+    from gptqmodel import BACKEND, DtypeConfig, GPTQModel, PlacementConfig, SDPAttn
 
     source_fixture(tmp_path, released_vocab=True)
-    loaded = GPTQModel.load(str(tmp_path), device="cpu", backend=BACKEND.TORCH,
-                            dtype=dtype, attn=SDPAttn())
+    loaded = GPTQModel.load(str(tmp_path), placement=PlacementConfig(device="cpu"), backend=BACKEND.TORCH,
+                            dtypes=DtypeConfig(compute=dtype), attn=SDPAttn())
     image = Image.fromarray(torch.arange(size[0] * size[1] * 3).remainder(256).byte().reshape(size[1], size[0], 3).numpy())
     for prompt in ["No image marker.", "<image><image>"]:
         with pytest.raises(ValueError, match="exactly one"):

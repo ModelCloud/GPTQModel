@@ -4,6 +4,8 @@
 # Contact: qubitium@modelcloud.ai, x.com/qubitium
 
 
+from gptqmodel import capabilities as caps
+
 from ..base import BaseQModel
 from ..fusable import FusableConfig, LlamaFusableConfig
 from ..local import LocalModelLoader
@@ -20,6 +22,9 @@ def _text_mlp_key(name: str, source: str, target: str) -> str:
 
 
 class Llama4QModel(BaseQModel):
+    TRAITS = frozenset({caps.TRAIT.MOE, caps.TRAIT.VISION})
+    SUPPORTS = caps.SDPA_FLEX | caps.FLASH
+
     # some bug in the attention_mask of transformers.modeling_llama4,
     # so batch quantization for Llama4 is temporarily not supported.
     fusable = FusableConfig("llama4").merge(LlamaFusableConfig(), profiles=("qkv",))
@@ -111,6 +116,9 @@ class Llama4QModel(BaseQModel):
 
 
 class Llama4TextQModel(Llama4QModel):
+    TRAITS = frozenset({caps.TRAIT.MOE, caps.TRAIT.CAUSAL})
+    SUPPORTS = caps.SDPA_FLEX | caps.FLASH
+
     fusable = FusableConfig("llama4_text").merge(Llama4QModel.fusable)
 
     shared_input_verified_model_types = frozenset({"llama4_text"})

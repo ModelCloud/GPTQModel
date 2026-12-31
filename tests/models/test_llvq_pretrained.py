@@ -10,7 +10,7 @@ import torch
 import torch.nn.functional as F
 from huggingface_hub import snapshot_download
 
-from gptqmodel import CalibrationConfig, GPTQModel, LLVQConfig
+from gptqmodel import CalibrationConfig, DtypeConfig, GPTQModel, LLVQConfig, OffloadConfig, PlacementConfig
 from gptqmodel.nn_modules.qlinear.llvq_torch import LLVQLinear
 
 
@@ -57,8 +57,8 @@ def test_pretrained_llvq_perplexity_and_generation(tmp_path, record_property):
         except LocalEntryNotFoundError:
             pytest.skip(f"cache {MODEL}@{REVISION} or set GPTQMODEL_LLVQ_TEST_MODEL")
 
-    config = LLVQConfig(device="cpu", offload_to_disk=False)
-    wrapper = GPTQModel.load(source, quant=config, dtype=torch.float32)
+    config = LLVQConfig(placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=False))
+    wrapper = GPTQModel.load(source, quant=config, dtypes=DtypeConfig(compute=torch.float32))
     sequences = [wrapper.tokenizer(text, return_tensors="pt").input_ids for text in HELD_OUT]
     dense_loss = _mean_token_loss(wrapper.model.eval(), sequences)
     wrapper.quantize(CalibrationConfig(dataset=CALIBRATION, batch_size=1, min_length=1))
@@ -72,7 +72,7 @@ def test_pretrained_llvq_perplexity_and_generation(tmp_path, record_property):
     assert expected.shape[1] > prompt.shape[1]
     packed_loss = _mean_token_loss(wrapper.model.eval(), sequences)
     wrapper.save(str(tmp_path / "packed"))
-    restored = GPTQModel.load(str(tmp_path / "packed"), device="cpu", dtype=torch.float32)
+    restored = GPTQModel.load(str(tmp_path / "packed"), placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float32))
     assert sum(isinstance(m, LLVQLinear) for m in restored.model.modules()) == count
     with torch.inference_mode():
         torch.testing.assert_close(restored.model.generate(**kwargs), expected, rtol=0, atol=0)

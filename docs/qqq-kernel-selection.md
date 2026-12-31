@@ -9,7 +9,7 @@ CUDA update keeps its existing native path.
 QQQ has two inference kernels:
 
 - `QQQLinear` — the Marlin-derived W4A8 CUDA kernel, declared
-  `SUPPORTS_DTYPES = [torch.float16, torch.bfloat16]`: the INT32 reduction and
+  `CONSTRAINTS.dtypes = [torch.float16, torch.bfloat16]`: the INT32 reduction and
   FP32 scales feed an FP16 or a BF16 output epilogue.
 - `QQQTorchLinear` — the portable Torch kernel for FP16, BF16 and FP32
   activations on CPU, CUDA, ROCm, XPU, NPU and MPS.
@@ -89,6 +89,16 @@ bias epilogue with a pre-bias sum above the FP16 range, recovery from an
 overflowing intermediate scale product, native FP32 rejection and INT32 packed
 weight storage.
 
+The native kernel's per-call INT32 reduce scratch is sized to the rows
+`global_reduce` predicates, not the 16-row tensor-core tile pitch: `M` rows for
+`M <= 64` and `64 * min(max_par, M // 64)` above.  Single-token decode
+allocates one row (56 KiB at `N = 14336`) instead of 16 rows (0.88 MiB).  See
+[QQQ small-batch reduce scratch](kernel-scratch-lifecycle.md#qqq-small-batch-reduce-scratch).
+When the launch geometry gives every threadblock whole output-column slices,
+`global_reduce` never runs and a one-row placeholder replaces the full
+`M x N` buffer; see
+[QQQ unused prefill reduce scratch](kernel-scratch-lifecycle.md#qqq-unused-prefill-reduce-scratch).
+
 ## Rehoming packed modules
 
 After quantization, `rehome_quantized_kernel()` can reinterpret a packed
@@ -141,12 +151,20 @@ flowchart TD
     E -->|"yes"| H["Wait on readiness event and record consumer stream"]
     E -->|"no"| I["qqq_gemm()"]
     H --> I
-    F --> J["_repack_qqq_weight() writes graph-local INT4 words"]
+    F --> R{"NVIDIA with CUDA bindings?"}
+    R -->|yes| J["CUDA qqq_repack produces graph-local INT4 words"]
+    R -->|no| J2["Triton repack produces graph-local INT4 words"]
+    J2 --> I
     J --> I
     G --> K["Portable Torch matmul"]
     I --> L["Output"]
     K --> L
 ```
+
+On NVIDIA with CUDA bindings, the eager path repacks checkpoint words
+using native CUDA. A cold compiled call uses the same kernel through
+`gptqmodel::qqq_repack`. ROCm and installations without the bindings
+retain the Triton repacker. The fused W4A8 GEMM still requires Triton.
 
 Eager calls publish the packed operands and the event recorded after repacking
 as one cache entry. A consumer on another stream waits on that event and
@@ -159,13 +177,13 @@ reuse the packed cache.
 | --- | --- |
 | Operation | Quantize each activation row to INT8. Multiply by the INT8 grid decoded from INT4 weights. Apply FP32 activation and channel scales and bias before rounding to the activation dtype. |
 | Regimes | Decode and prefill with positive M. N and K are divisible by 64, with K also divisible by 128 for grouped weights. K is at most `INT8_INT32_MAX_REDUCTION`. Zero rows return an empty output before dispatch. |
-| Dispatch domain | `BACKEND.QQQ_TORCH` in QQQ format with group size 128 or per-channel weights. The fused path requires contiguous INT8 activation codes, FP32 row scales, FP16 or BF16 activations, Triton and an Ada, Blackwell or RDNA4 tuning family. Other inputs use the portable Torch fallback. |
+| Dispatch domain | `BACKEND.QQQ_TORCH` in QQQ format with group size 128 or per-channel weights. The fused path requires contiguous INT8 activation codes, FP32 row scales, FP16 or BF16 activations, Triton and an Ada, Blackwell or RDNA4 tuning family. Strided 1-D, 2-D and higher-rank activations are quantized directly into contiguous codes, so the input itself does not need to be contiguous. Other inputs use the portable Torch fallback. |
 | Layouts | Checkpoint `B` stores INT32 words for 16 input rows per checkpoint row. The repacker gathers nibbles through the module's inverse permutation and writes contiguous `[K // 8, N]` INT32 words. Group and channel scales use contiguous FP16 and FP32 respectively. |
 | Numerics | Exact INT4 repacking and INT32 accumulation. The FP32 epilogue uses overflow-safe scale reassociation, adds bias once, and casts once to the activation dtype. Tests compare with an independent integer oracle at `rtol=atol=2e-3` and require bitwise eager and compiled parity on the covered inputs. |
 | Determinism | The repacker writes each output word once. GEMM uses a fixed K-block reduction order with no atomics. |
 | Arch coverage | The fused path was exercised on CUDA and ROCm. The Blackwell profile shares the CUDA tile configuration. |
-| Resources | The cold repacker writes four bits per weight and forms the nibbles in registers. It allocates the packed layout and small scale and permutation operands. The warmed path reuses its packed operands. The native GEMM's per-call INT32 reduce scratch is sized to the rows the batch indexes: 16 rows for single-token decode, up to `max_par * 64` rows for large prefill. |
-| Runtime contract | `SUPPORTS_COMPILE_LEVEL` allows Inductor's `reduce-overhead` mode. `SUPPORTS_GRAPH_CAPTURE = False` covers explicit graph capture. The module invalidates the cache on placement and checkpoint transitions. |
+| Resources | The cold repacker writes four bits per weight and forms the nibbles in registers. It allocates the packed layout and small scale and permutation operands. The warmed path reuses its packed operands. The native GEMM's per-call INT32 reduce scratch is sized to the live rows the batch indexes: `M` rows for `M <= 64` (one row for single-token decode), and `64 * min(max_par, M // 64)` rows above. When every launch owns whole output-column slices, `global_reduce` never runs and one placeholder row replaces that buffer; see [QQQ small-batch reduce scratch](kernel-scratch-lifecycle.md#qqq-small-batch-reduce-scratch) and [QQQ unused prefill reduce scratch](kernel-scratch-lifecycle.md#qqq-unused-prefill-reduce-scratch). Activation quantization reads strided higher-rank views directly with a two-dimensional grid instead of copying the input; see [QQQ higher-rank activation quantization scratch](kernel-scratch-lifecycle.md#qqq-higher-rank-activation-quantization-scratch). |
+| Runtime contract | `CONSTRAINTS.compile_level` allows Inductor's `reduce-overhead` mode. `no KERNEL_FEATURE.GRAPH_CAPTURE` covers explicit graph capture. The module invalidates the cache on placement and checkpoint transitions. |
 | Selectability | `BACKEND.QQQ_TORCH` selects the portable module. Its family and input gate chooses the fused or Torch path. |
 
 | Mechanism | Before | After |
@@ -176,5 +194,6 @@ reuse the packed cache.
 | Cache publication | Eager stored the layout and readiness in separate fields. | One cache entry binds the storage to its producing stream and event. Cross-stream consumers wait before GEMM. |
 
 The regressions in `tests/kernels/test_qqq_torch_gpu_gemm.py` cover bitwise
-repacking, cross-stream ordering and the transient allocation of the compiled
-fused path.
+repacking, cross-stream ordering, the transient allocation of the compiled
+fused path, and strided higher-rank prefill inputs that must not copy the input
+before quantization.

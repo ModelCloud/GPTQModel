@@ -19,7 +19,7 @@ from tokenizers.models import WordLevel
 from tokenizers.pre_tokenizers import Whitespace
 from tokenizers.trainers import WordLevelTrainer
 
-from gptqmodel import BACKEND, GPTQModel, QuantizeConfig
+from gptqmodel import BACKEND, GPTQModel, PlacementConfig, QuantizeConfig
 from gptqmodel.models import auto
 from gptqmodel.models.definitions.qwen4 import (
     QWEN4_35B_A3B_INDEXER_CONFIG,
@@ -282,7 +282,7 @@ def test_composite_text_config_selects_and_loads_causal_lm(tmp_path: Path):
     assert auto.check_and_get_model_definition(str(composite_dir)) is Qwen4ExpTextQModel
 
     tokenizer = TokenizersBackend.load(src=str(tokenizer_dir))
-    model = GPTQModel.load(str(composite_dir), backend=BACKEND.TORCH, device="cpu", tokenizer=tokenizer)
+    model = GPTQModel.load(str(composite_dir), backend=BACKEND.TORCH, placement=PlacementConfig(device="cpu"), tokenizer=tokenizer)
     assert isinstance(model.model, Qwen4ExpForCausalLM)
     assert model.model.config.model_type == "qwen4_exp_text"
 
@@ -292,7 +292,7 @@ def test_synthetic_qwen4_35b_a3b_quantizes_and_round_trips(tmp_path: Path):
     model_dir = tmp_path / "source"
     _, tokenizer = _build_checkpoint(model_dir)
 
-    quantize_config = QuantizeConfig(bits=4, group_size=32, desc_act=False, device="cpu")
+    quantize_config = QuantizeConfig(bits=4, group_size=32, desc_act=False, placement=PlacementConfig(device="cpu"))
     model = GPTQModel.load(
         str(model_dir),
         quant=quantize_config,
@@ -312,7 +312,7 @@ def test_synthetic_qwen4_35b_a3b_quantizes_and_round_trips(tmp_path: Path):
 
     saved = tmp_path / "quantized"
     model.save(str(saved))
-    reloaded = GPTQModel.load(str(saved), backend=BACKEND.TORCH, device="cpu")
+    reloaded = GPTQModel.load(str(saved), backend=BACKEND.TORCH, placement=PlacementConfig(device="cpu"))
     assert reloaded.quantized
 
     input_ids = torch.tensor([[1, 2, 3, 4]])

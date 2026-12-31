@@ -1,0 +1,87 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+
+import hashlib
+import json
+from pathlib import Path
+
+import pytest
+import torch
+from tokenizers import Tokenizer, models
+
+from gptqmodel import (
+    BACKEND,
+    AWQConfig,
+    CalibrationConfig,
+    DtypeConfig,
+    EagerAttn,
+    GPTQConfig,
+    GPTQModel,
+    HubConfig,
+    OffloadConfig,
+    PlacementConfig,
+)
+from gptqmodel.models.definitions.siglip import checkpoint_key
+from gptqmodel.models.ports.native.siglip2.configuration_siglip2 import Siglip2Config
+from gptqmodel.models.ports.native.siglip2.modeling_siglip2 import Siglip2Model
+from gptqmodel.nn_modules.qlinear import BaseQuantLinear
+
+
+def test_siglip2_release():
+    # google/siglip2-base-patch16-naflex at b53b807d3a2d5e2b3911292f2d69e5341cdc064c
+    config = Siglip2Config.load(Path(__file__).parents[1] / "fixtures/ports/siglip2")
+    with torch.device("meta"):
+        state = Siglip2Model(config).state_dict()
+    released = {}
+    fields = {"input_layernorm": "layer_norm1", "post_attn_layernorm": "layer_norm2",
+              "up": "fc1", "down": "fc2", "out": "out_proj", "q": "q_proj", "k": "k_proj", "v": "v_proj"}
+    for owner, tensor in state.items():
+        parts = owner.replace(".head.self_attn.", ".head.attention.").split(".")
+        if owner.startswith("vision_model.final_layernorm."):
+            parts[1] = "post_layernorm"
+        elif owner.startswith("text_model.final_layernorm."):
+            parts[1] = "final_layer_norm"
+        if len(parts) > 1:
+            parts[-2] = fields.get(parts[-2], parts[-2])
+        key = ".".join(parts)
+        assert checkpoint_key(key) == owner
+        released[key] = list(tensor.shape)
+    assert hashlib.sha256(json.dumps(released, sort_keys=True).encode()).hexdigest() == (
+        "3d95272b7dc9d9dfb7e021a9c947a532bc87dd2f1f20e4137756b2baa173202a"
+    )
+
+
+@pytest.mark.parametrize("recipe", [GPTQConfig, AWQConfig])
+def test_siglip2_naflex_reload(tmp_path, recipe):
+    tower = {"hidden_size": 32, "num_hidden_layers": 1, "intermediate_size": 64, "num_attention_heads": 4}
+    config = Siglip2Config(text_config=dict(tower, vocab_size=64), vision_config=dict(tower, num_patches=16, patch_size=4))
+    dense = Siglip2Model(config).eval().bfloat16()
+    dense.save(tmp_path)
+    vocab = {"<pad>": 0, "<eos>": 1, "<bos>": 2, "<unk>": 3, "a": 4}
+    Tokenizer(models.BPE(vocab, [], unk_token="<unk>")).save(str(tmp_path / "tokenizer.json"))
+    (tmp_path / "tokenizer_config.json").write_text(json.dumps({
+        "tokenizer_class": "GemmaTokenizer", "pad_token": "<pad>", "padding_side": "right",
+    }))
+    (tmp_path / "preprocessor_config.json").write_text(json.dumps({
+        "patch_size": 4, "max_num_patches": 16, "image_processor_type": "Siglip2ImageProcessorFast",
+    }))
+    options = {"hub": HubConfig(offline=True), "backend": BACKEND.TORCH, "attn": EagerAttn(),
+                   "dtypes": DtypeConfig(compute=torch.bfloat16)}
+    quant = recipe(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), fallback=None, offload=OffloadConfig(enabled=False))
+    working = GPTQModel.load(tmp_path, quant=quant, **options)
+    rows = [{"pixel_values": torch.randn(1, 16, 48), "spatial_shapes": torch.tensor([[h, w]]),
+                 "pixel_attention_mask": (torch.arange(16)[None] < h*w).long()} for h, w in [(3, 5), (4, 3)]]
+    working.quantize(CalibrationConfig(dataset=rows, batch_size=1, min_length=1), backend=BACKEND.TORCH)
+    working.save(tmp_path / "packed")
+    packed = GPTQModel.load(tmp_path / "packed", placement=PlacementConfig(device="cpu"), **options)
+    assert packed.processor(text=["a"], return_tensors="pt").input_ids[0, -1].item() == 0
+    targets = {name for name, module in packed.model.named_modules() if isinstance(module, BaseQuantLinear)}
+    assert targets == {"vision_model.encoder.layers.0." + leaf for leaf in
+                       ("self_attn.q", "self_attn.k", "self_attn.v", "self_attn.out", "mlp.up", "mlp.down")}
+    with torch.inference_mode():
+        inputs = {k: torch.cat([row[k] for row in rows]) for k in rows[0]}
+        inputs["pixel_values"] = inputs["pixel_values"].bfloat16()
+        inputs["input_ids"] = torch.tensor([[4, 1, 0]])
+        y = packed.model(**inputs).logits_per_image
+        assert y.shape == (2, 1) and y.isfinite().all()
+        torch.testing.assert_close(y, working.model(**inputs).logits_per_image, rtol=0, atol=0)

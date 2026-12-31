@@ -99,7 +99,7 @@ def test_public_awq_scale_search_packs_every_linear_and_reloads(tmp_path, monkey
     from tokenizers.models import WordLevel
     from transformers import PreTrainedTokenizerFast
 
-    from gptqmodel import BACKEND, GPTQModel
+    from gptqmodel import BACKEND, DtypeConfig, GPTQModel, PlacementConfig
     from gptqmodel.looper import awq_processor
 
     torch.manual_seed(29)
@@ -107,8 +107,8 @@ def test_public_awq_scale_search_packs_every_linear_and_reloads(tmp_path, monkey
     vocab = {"<pad>": 0, "<unk>": 1} | {f"t{index}": index for index in range(2, 31)}
     PreTrainedTokenizerFast(tokenizer_object=Tokenizer(WordLevel(vocab, unk_token="<unk>")),
                             pad_token="<pad>", unk_token="<unk>").save_pretrained(tmp_path)
-    wrapper = GPTQModel.load(str(tmp_path), quant=AWQConfig(device="cpu", group_size=16, fallback=None),
-                             backend=BACKEND.TORCH, dtype=torch.float16)
+    wrapper = GPTQModel.load(str(tmp_path), quant=AWQConfig(placement=PlacementConfig(device="cpu"), group_size=16, fallback=None),
+                             backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16))
     applied = []
     original_apply_scale = awq_processor.apply_scale
 
@@ -132,7 +132,7 @@ def test_public_awq_scale_search_packs_every_linear_and_reloads(tmp_path, monkey
     assert torch.isfinite(expected).all()
     saved = tmp_path / "quantized"
     wrapper.save(str(saved))
-    reloaded = GPTQModel.load(str(saved), backend=BACKEND.TORCH, device="cpu", dtype=torch.float16)
+    reloaded = GPTQModel.load(str(saved), backend=BACKEND.TORCH, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float16))
     assert sum(isinstance(module, AwqTorchLinear) for module in reloaded.model.modules()) == 14
     with torch.inference_mode():
         torch.testing.assert_close(reloaded.model(ids).logits, expected, atol=2e-4, rtol=2e-3)

@@ -96,10 +96,25 @@ def _group_min_max(weight: torch.Tensor, group_size: int) -> Tuple[torch.Tensor,
     return torch.cat(mins, dim=1), torch.cat(maxs, dim=1)
 
 
-def _group_scale_index(in_features: int, group_size: int, device: torch.device) -> torch.Tensor:
+def _expand_group_values(
+    values: torch.Tensor,
+    in_features: int,
+    group_size: int,
+) -> torch.Tensor:
+    """Broadcast one value per group across its columns without index_select."""
+
+    out_features = values.shape[0]
     if group_size == -1 or group_size >= in_features:
-        return torch.zeros(in_features, dtype=torch.long, device=device)
-    return torch.arange(in_features, dtype=torch.long, device=device) // group_size
+        return values.expand(out_features, in_features)
+    full = in_features // group_size
+    remainder = in_features % group_size
+    full_part = values[:, :full, None].expand(out_features, full, group_size).reshape(
+        out_features, full * group_size
+    )
+    if remainder == 0:
+        return full_part
+    tail_part = values[:, full : full + 1].expand(out_features, remainder)
+    return torch.cat((full_part, tail_part), dim=1)
 
 
 def _fake_quant_rows(
@@ -124,9 +139,8 @@ def _fake_quant_rows(
     zero = torch.round(torch.clamp(-low / scale, min=-_MAX_SCALE, max=_MAX_SCALE))
     zero = torch.clamp(zero, min=0.0, max=maxq)
 
-    group_index = _group_scale_index(work.shape[1], group_size, work.device)
-    scale_col = scale.index_select(1, group_index)
-    zero_col = zero.index_select(1, group_index)
+    scale_col = _expand_group_values(scale, work.shape[1], group_size)
+    zero_col = _expand_group_values(zero, work.shape[1], group_size)
 
     scaled = work / scale_col
     rounded = torch.round(scaled)
@@ -140,7 +154,7 @@ def _fake_quant_rows(
             # stored scale up even when the original replay step fits.
             stored_scale = scale.to(torch.float16).to(scale.dtype)
             limit = finite_grid_steps(torch.maximum(scale, stored_scale), torch.finfo(torch.float16).max)
-            limit = limit.index_select(1, group_index)
+            limit = _expand_group_values(limit, work.shape[1], group_size)
         rounded = torch.clamp(rounded, min=-limit, max=limit)
     codes = torch.clamp(rounded + zero_col, min=0.0, max=maxq)
     quantized = scale_col * (codes - zero_col)
@@ -380,15 +394,28 @@ def fold_let_scales(
     if not let_scales:
         return
 
-    def _replace_param(module: nn.Module, name: str, value: torch.Tensor) -> None:
-        old = getattr(module, name, None)
-        if old is None:
-            return
-        requires_grad = bool(getattr(old, "requires_grad", False))
-        value = checked_let_parameter(name, value, old)
-        setattr(module, name, nn.Parameter(value, requires_grad=requires_grad))
+    # Resolve every target and its ordered transforms before touching the live
+    # block. Only 1-D scale vectors are retained; full weight planes are
+    # recomputed one target at a time below so validation stays atomic without
+    # accumulating large linear scratch.
+    def _build_plan() -> Tuple[Dict[Tuple[int, str], Dict[str, Any]], List[Tuple[int, str]]]:
+        plan: Dict[Tuple[int, str], Dict[str, Any]] = {}
+        order: List[Tuple[int, str]] = []
 
-    with torch.no_grad():
+        def _add_op(
+            module: nn.Module,
+            name: str,
+            kind: str,
+            scale: torch.Tensor,
+        ) -> None:
+            key = (id(module), name)
+            entry = plan.get(key)
+            if entry is None:
+                entry = {"module": module, "name": name, "operations": []}
+                plan[key] = entry
+                order.append(key)
+            entry["operations"].append((kind, scale))
+
         for norm_path, linear_paths in norm_groups.items():
             scale = let_scales.get(str(norm_path))
             if scale is None:
@@ -397,63 +424,95 @@ def fold_let_scales(
             norm_weight = getattr(norm, "weight", None)
             if norm_weight is None:
                 raise ValueError(f"norm `{norm_path}` has no weight")
-            target = norm_weight.device
-            scale_t = scale.detach().to(device=target, dtype=torch.float32)
-            _replace_param(
-                norm,
-                "weight",
-                (_fresh_float32_copy(norm_weight).div_(scale_t)).to(dtype=norm_weight.dtype),
-            )
-            norm_bias = getattr(norm, "bias", None)
-            if norm_bias is not None:
-                _replace_param(
-                    norm,
-                    "bias",
-                    (_fresh_float32_copy(norm_bias).div_(scale_t)).to(dtype=norm_bias.dtype),
-                )
+            scale_t = scale.detach().to(device=norm_weight.device, dtype=torch.float32)
+            _add_op(norm, "weight", "div", scale_t)
+            if getattr(norm, "bias", None) is not None:
+                _add_op(norm, "bias", "div", scale_t)
             if include_linear_weights:
                 for path in linear_paths:
                     linear = block.get_submodule(str(path))
                     weight = linear.weight
-                    scale_l = scale.detach().to(device=weight.device, dtype=torch.float32)
-                    _replace_param(
-                        linear,
-                        "weight",
-                        (_fresh_float32_copy(weight).mul_(scale_l[None, :])).to(dtype=weight.dtype),
+                    scale_l = scale.detach().to(
+                        device=weight.device, dtype=torch.float32
                     )
+                    _add_op(linear, "weight", "mul_cols", scale_l)
 
         v_path, out_path = (str(v_out[0]), str(v_out[1]))
         scale = let_scales.get(v_path)
-        if scale is None:
-            return
-        v_linear = block.get_submodule(v_path)
-        v_weight = v_linear.weight
-        scale_v = scale.detach().to(device=v_weight.device, dtype=torch.float32)
-        if include_linear_weights:
-            _replace_param(
-                v_linear,
-                "weight",
-                (_fresh_float32_copy(v_weight).div_(scale_v[:, None])).to(dtype=v_weight.dtype),
+        if scale is not None:
+            v_linear = block.get_submodule(v_path)
+            v_weight = v_linear.weight
+            scale_v = scale.detach().to(
+                device=v_weight.device, dtype=torch.float32
             )
-        v_bias = getattr(v_linear, "bias", None)
-        if v_bias is not None and include_linear_biases:
-            _replace_param(
-                v_linear,
-                "bias",
-                (_fresh_float32_copy(v_bias).div_(scale_v)).to(dtype=v_bias.dtype),
+            if include_linear_weights:
+                _add_op(v_linear, "weight", "div_rows", scale_v)
+            v_bias = getattr(v_linear, "bias", None)
+            if v_bias is not None and include_linear_biases:
+                _add_op(v_linear, "bias", "div", scale_v)
+            if include_linear_weights:
+                out_linear = block.get_submodule(out_path)
+                out_weight = out_linear.weight
+                scale_o = scale.detach().to(
+                    device=out_weight.device, dtype=torch.float32
+                )
+                if v_scale_expansion is not None:
+                    num_kv_heads, num_heads = v_scale_expansion
+                    scale_o = expand_kv_scale(
+                        scale_o, num_kv_heads=num_kv_heads, num_heads=num_heads
+                    )
+                _add_op(out_linear, "weight", "mul_cols", scale_o)
+
+        return plan, order
+
+    def _apply_operations(
+        module: nn.Module,
+        name: str,
+        operations: Sequence[Tuple[str, torch.Tensor]],
+    ) -> torch.Tensor:
+        current = getattr(module, name, None)
+        if current is None:
+            raise ValueError(f"LET fold target `{name}` has no parameter")
+        for kind, scale_t in operations:
+            work = _fresh_float32_copy(current)
+            if kind == "div":
+                work.div_(scale_t)
+            elif kind == "div_rows":
+                work.div_(scale_t[:, None])
+            elif kind == "mul_cols":
+                work.mul_(scale_t[None, :])
+            else:
+                raise ValueError(f"unknown LET fold operation: {kind}")
+            current = checked_let_parameter(
+                name, work.to(dtype=current.dtype), current
             )
-        if include_linear_weights:
-            out_linear = block.get_submodule(out_path)
-            out_weight = out_linear.weight
-            scale_o = scale.detach().to(device=out_weight.device, dtype=torch.float32)
-            if v_scale_expansion is not None:
-                num_kv_heads, num_heads = v_scale_expansion
-                scale_o = expand_kv_scale(scale_o, num_kv_heads=num_kv_heads, num_heads=num_heads)
-            _replace_param(
-                out_linear,
-                "weight",
-                (_fresh_float32_copy(out_weight).mul_(scale_o[None, :])).to(dtype=out_weight.dtype),
+            del work
+        return current
+
+    with torch.no_grad():
+        plan, order = _build_plan()
+
+        # Validate every target in its storage dtype before committing any
+        # replacement. Large transformed planes are discarded per target.
+        for key in order:
+            entry = plan[key]
+            value = _apply_operations(
+                entry["module"], entry["name"], entry["operations"]
             )
+            del value
+
+        for key in order:
+            entry = plan[key]
+            module = entry["module"]
+            name = entry["name"]
+            old = getattr(module, name, None)
+            if old is None:
+                continue
+            requires_grad = bool(getattr(old, "requires_grad", False))
+            del old
+            value = _apply_operations(module, name, entry["operations"])
+            setattr(module, name, nn.Parameter(value, requires_grad=requires_grad))
+            del value
 
 
 def _clone_block(block: nn.Module, device: torch.device) -> nn.Module:
@@ -569,21 +628,33 @@ class _OmniLinear(nn.Module):
         self._lwc_refs = ((low_raw_ref, up_raw_ref),) if low_raw_ref is not None and up_raw_ref is not None else ()
 
     def _weight_bias(self):
-        output_scale = self._output_scale_refs[0] if self._output_scale_refs else None
-        if output_scale is not None:
-            output_scale = _ste_stabilize_let_scale(output_scale)
-        input_scale = None
-        input_expansion = None
+        if not self._output_scale_refs and not self._input_scale_refs:
+            # No LET channel scales: quantize the owned float32 buffer
+            # directly instead of cloning a folded-weight plane.
+            return self.weight, self.bias
+        weight = self.weight
+        bias = self.bias
+        if self._output_scale_refs:
+            scale = _ste_stabilize_let_scale(self._output_scale_refs[0]).to(
+                device=weight.device, dtype=torch.float32
+            )
+            # Out-of-place scaling saves the owned base weight and the
+            # one-dimensional scale instead of an in-place full-weight clone.
+            weight = weight / scale[:, None]
+            if bias is not None:
+                bias = bias.to(dtype=torch.float32) / scale
         if self._input_scale_refs:
             input_scale, input_expansion = self._input_scale_refs[0]
-            input_scale = _ste_stabilize_let_scale(input_scale)
-        return fold_linear_parameters(
-            self.weight,
-            self.bias,
-            input_scale=input_scale,
-            input_scale_expansion=input_expansion,
-            output_scale=output_scale,
-        )
+            scale = _ste_stabilize_let_scale(input_scale).to(
+                device=self.weight.device, dtype=torch.float32
+            )
+            if input_expansion is not None:
+                num_kv_heads, num_heads = input_expansion
+                scale = expand_kv_scale(
+                    scale, num_kv_heads=num_kv_heads, num_heads=num_heads
+                )
+            weight = weight * scale[None, :]
+        return weight, bias
 
     def forward(self, x):
         weight, bias = self._weight_bias()
@@ -829,10 +900,8 @@ class OmniQuantBlockTrainer:
         diff = produced.to(dtype=torch.float32) - target.to(dtype=torch.float32)
         if keep is not None:
             keep = keep.to(device=diff.device, dtype=torch.bool)
-            if keep.ndim == 2 and diff.ndim == 3 and keep.shape == diff.shape[:2]:
+            if tuple(keep.shape) == tuple(diff.shape[:-1]):
                 diff = diff[keep]
-            elif keep.numel() == diff.numel():
-                diff = diff.reshape(-1)[keep.reshape(-1)]
             else:
                 keep = None
         if diff.numel() == 0:

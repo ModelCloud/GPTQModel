@@ -10,7 +10,7 @@ from safetensors.torch import save_file
 
 from gptqmodel.models.ports.llava_onevision1_5.configuration import LlavaOnevision15Config
 from gptqmodel.models.ports.llava_onevision1_5.modeling import LlavaOnevision15ForConditionalGeneration
-from gptqmodel_torch import load_checkpoint
+from gptqmodel_torch import BatchingConfig, KVCacheConfig, RadixConfig, load_checkpoint
 from gptqmodel_torch.checkpoint import checkpoint_tensors, quantize_checkpoint
 from tests.test_docling_onevision_local_ports import configuration
 from tests.test_standalone_beam import unpack_weights
@@ -119,7 +119,7 @@ def test_packed_onevision_images_video_cache_and_dispatch(tmp_path, device, kind
     with pytest.raises(ValueError, match="cannot cross prompt rows"):
         model(bad_ids, **batched)
 
-    engine = model.continuous_dispatch(page_size=2, max_batch_size=3)
+    engine = model.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=2, attn="gather", radix=RadixConfig()), batching=BatchingConfig(max_batch_size=3))
     engine.submit("warm", text[0].tolist(), max_new_tokens=1)
     warm = [event for _ in range(text.size(1)) for event in engine.step()]
     assert len(warm) == 1 and warm[0][0] == "warm"

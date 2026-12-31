@@ -8,9 +8,11 @@ from types import SimpleNamespace
 import torch
 from torch import nn
 
+from gptqmodel import OffloadConfig
 from gptqmodel.models.definitions.mllama import MLlamaQModel, MLlamaTextQModel
 from gptqmodel.models.ports.native.mllama.configuration_mllama import MllamaTextConfig
 from gptqmodel.models.ports.native.mllama.modeling_mllama import MllamaForCausalLM
+from gptqmodel.utils.load_policy import PlacementConfig
 from gptqmodel.utils.model import find_modules, get_layers_with_prefixes
 from gptqmodel.weight_loader.translate import CheckpointTranslator
 
@@ -212,9 +214,8 @@ def test_mllama_pre_quantize_hooks_materialize_text_input_modules():
     nn.Module.__init__(instance)
     instance.model = _CurrentMllamaWrapper()
     instance.quantize_config = SimpleNamespace(
-        device="cpu",
-        offload_to_disk=False,
-        offload_to_disk_path="/tmp/unused",
+        placement=PlacementConfig(device="cpu"),
+        offload=OffloadConfig(enabled=False, path='/tmp/unused'),
     )
     instance._checkpoint_source_lock = threading.RLock()
     instance.checkpoint_source = None
@@ -232,9 +233,8 @@ def test_mllama_run_input_capture_calls_first_decoder_layer_directly():
     nn.Module.__init__(instance)
     instance.model = _CurrentMllamaWrapper()
     instance.quantize_config = SimpleNamespace(
-        device="cpu",
-        offload_to_disk=False,
-        offload_to_disk_path="/tmp/unused",
+        placement=PlacementConfig(device="cpu"),
+        offload=OffloadConfig(enabled=False, path='/tmp/unused'),
     )
     instance._checkpoint_source_lock = threading.RLock()
     instance.checkpoint_source = None
@@ -277,9 +277,8 @@ def test_mllama_run_input_capture_moves_input_ids_to_embedding_device():
     nn.Module.__init__(instance)
     instance.model = _CurrentMllamaWrapper()
     instance.quantize_config = SimpleNamespace(
-        device="meta",
-        offload_to_disk=False,
-        offload_to_disk_path="/tmp/unused",
+        placement=PlacementConfig(device="meta"),
+        offload=OffloadConfig(enabled=False, path='/tmp/unused'),
     )
 
     embedding = _RecordingEmbedding()

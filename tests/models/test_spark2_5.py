@@ -32,14 +32,14 @@ class TestSpark2_5(ModelTest):
     def test_spark2_5_native_generate_uses_package_owned_model(self):
         """Current native masks work directly without checkpoint monkeypatching."""
 
-        from gptqmodel import GPTQModel, RemoteCodeConfig
+        from gptqmodel import GPTQModel, PlacementConfig, RemoteCodeConfig
         from gptqmodel.models.ports.spark2_5.modeling_spark import Spark2_5ForCausalLM
 
         model = GPTQModel.load(
             self.NATIVE_MODEL_ID,
             quant=None,
             remote=RemoteCodeConfig(model=False, tokenizer=False),
-            device="cuda:0",
+            placement=PlacementConfig(device="cuda:0"),
         )
         try:
             assert type(model.model) is Spark2_5ForCausalLM
