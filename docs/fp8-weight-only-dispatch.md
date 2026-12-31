@@ -79,6 +79,10 @@ The per-token scale and bias are applied in bounded row slices, and the FP64
 wide fallback bounds its activation and product planes with 1024-row-aligned
 slices above 128 MiB; see
 [FP8 W8A8 per-token epilogue and wide-fallback row tiling](kernel-scratch-lifecycle.md#fp8-w8a8-per-token-epilogue-and-wide-fallback-row-tiling).
+The block-scale fast branch also bounds its FP32 activation and product planes
+with row chunks and output-column panels once their combined size exceeds
+64 MiB; see
+[FP8 W8A8 block fast-branch row and column tiling](kernel-scratch-lifecycle.md#fp8-w8a8-block-fast-branch-row-and-column-tiling).
 
 The opt-in is the module method `set_activation_quant_method`, or the
 `activation_quant_method` constructor keyword:
@@ -139,5 +143,6 @@ input is on a device outside the CPU and CUDA/HIP paths.
 | `tests/kernels/test_fp8_kernel.py::test_fp8_w8a8_hip_fp16_skips_bf16_output_kernel` | Aligned FP16 calls on HIP preserve values between BF16 outputs |
 | `tests/kernels/test_fp8_kernel.py::test_fp8_w8a16_default_does_not_quantize_activations` | The default W8A16 path keeps activations wide |
 | `tests/kernels/test_fp8_kernel.py::test_fp8_w8a8_per_token_rejects_unsigned_e8m0_format` | `per_token` rejects the unsigned E8M0 weight format |
+| `tests/kernels/test_fp8_w8a8_block_fast_scratch.py` | The block fast branch bounds its FP32 activation/product planes, matches the whole-plane path and FP64 oracle, and stays deterministic and CUDA-graph capturable |
 
 Introduced for issue #4177; fallback consistency fixed for issue #10895.

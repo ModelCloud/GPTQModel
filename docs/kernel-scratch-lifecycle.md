@@ -2673,6 +2673,124 @@ are pinned by `test_fp8_w8a8_block_fast_epilogue_bounds_fp64_plane`,
 [Tests](../tests/kernels/test_fp8_forward_scratch_bounds.py),
 [Benchmark](../scripts/bench_fp8_block_w8a8_scratch.py)
 
+## FP8 W8A8 block fast-branch row and column tiling
+
+The block-scale fast branch of `TorchFP8Linear._forward_quantized_wide_matmul`
+still materialised two full planes before its per-token epilogue:
+
+* `x_q.float()` converted the whole `[M, K]` FP8 activation code plane into an
+  FP32 plane; and
+* `_forward_block_decode` produced a whole `[M, N]` FP32 product plane for the
+  epilogue, even though its decoded weight panel was already column-bounded.
+
+For a wide prefill these planes grow with the token count.  Activation rows and
+output columns are independent in the block decode, the FP32 GEMM and the
+per-token scale, so the fast branch now tiles both axes when the whole planes
+exceed `_FP8_W8A8_BLOCK_FULL_BYTES` (64 MiB):
+
+* `_w8a8_block_row_chunk` bounds one FP32 activation slice to
+  `_FP8_W8A8_BLOCK_ACT_BYTES` (64 MiB), aligned to 256 rows for GEMM
+  throughput;
+* `_block_decode_tile_columns` bounds one decoded FP32 weight panel plus its
+  FP32 product to `_FP8_BLOCK_DECODE_SCRATCH_BYTES` (80 MiB), using the row
+  chunk height;
+* `_forward_quantized_block_decode` chooses row-outer or column-outer order
+  from the shape alone to minimise repeated decode or activation-conversion
+  traffic, decodes each panel once per row chunk, and passes each FP32 product
+  tile straight to `_scale_per_token_output` with the final output view as
+  `out`, so the rounded slice is written in place without a second output copy.
+
+The whole-plane path is retained when the combined FP32 activation and product
+planes fit 64 MiB, so small-M decode and moderate prefills keep their original
+launch shape and latency.  Each decoded panel and FP32 tile is released before
+the next one is allocated; no decoded weight or panel survives the forward.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Before: whole FP32 activation and product planes"]
+        X0["x_q M x K FP8"] --> A0["x_q.float()<br/>M x K FP32 plane"]
+        A0 --> D0["_forward_block_decode<br/>bounded weight panels, full M x N FP32 product"]
+        D0 --> E0["_scale_per_token_output<br/>row-sliced FP64 epilogue"]
+        E0 --> O0["activation-dtype out M x N"]
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW["After: bounded rows and output columns"]
+        X1["x_q M x K FP8"] --> B1{"M*(K+N)*4 <= 64 MiB?"}
+        B1 -- "yes" --> P1["whole-plane path<br/>unchanged"]
+        B1 -- "no" --> C1["row chunk <= 64 MiB<br/>column panel <= 80 MiB"]
+        C1 --> R1["choose row- or column-outer order<br/>from shape cost"]
+        R1 --> D1["decode one weight panel<br/>FP8 -> FP32"]
+        D1 --> M1["FP32 GEMM on one row chunk<br/>and one column panel"]
+        M1 --> E1["_scale_per_token_output<br/>per-token scale, bias, rounding"]
+        E1 --> O1["write directly into out slice"]
+        O1 --> N1{"more tiles?"}
+        N1 -- "yes" --> D1
+        N1 -- "no" --> R1out["activation-dtype out M x N"]
+    end
+```
+
+| Path | Before | After |
+| --- | --- | --- |
+| Block W8A8 fast-branch activation | Whole `M x K` FP32 plane from `x_q.float()` | Row chunks under 64 MiB; FP8 code plane stays whole |
+| Block W8A8 fast-branch product | Whole `M x N` FP32 plane from the tiled block decode | Row-by-column FP32 tiles under the 80 MiB panel budget |
+| Per-token epilogue | Row-sliced FP64 plane copied into a freshly allocated output | Same row-sliced FP64 arithmetic, written directly into the final output view |
+| Small-M decode / moderate prefill | Whole-plane path | Unchanged when `M * (K + N) * 4 <= 64 MiB` |
+
+Column-only tiling keeps the original GEMM row shape and is bitwise identical
+to the whole-plane path.  Row chunking splits the GEMM's M dimension, so a
+multi-chunk output can differ from the whole-plane GEMM by at most one
+activation-dtype rounding step; the FP64 oracle gate and the per-element
+arithmetic order are unchanged.  The tiling order, chunk heights and panel
+widths depend only on shapes, dtypes and block rows, never on tensor values,
+so the path stays deterministic and CUDA-graph capturable.
+
+Measured on RTX 4090 (SM89, `CUDA_VISIBLE_DEVICES=0`) and RTX 5090 (SM120,
+`CUDA_VISIBLE_DEVICES=2`), torch 2.15.0+cu132, Triton 3.9.0, CUDA 13.2, on a
+shared host.  Both GPUs were idle at the start of each run; no exclusive GPU
+lock was taken.  Peak is the `torch.cuda.max_memory_allocated` delta over the
+resident module and input, including the required output.  Baseline is the
+same-commit old whole-plane arm (`_FP8_W8A8_BLOCK_FULL_BYTES = 1 << 60`);
+candidate is the shipped 64 MiB whole-plane threshold.  Latency is the
+interleaved `scripts/bench_ab.py` median (5 rounds, 8 iterations for M <= 2048,
+4 iterations above; 3% measured noise floor, 4% at M = 2048 on 14336 x 4096).
+Command:
+
+```bash
+CUDA_VISIBLE_DEVICES=0 PYTHONPATH=. /root/venv/bin/python \
+  scripts/bench_fp8_w8a8_block_fast_scratch.py --rounds 5 --iters 8
+```
+
+| Device | Layer N x K | M | Peak before | Peak after | Median before | Median after | Verdict |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | --- |
+| RTX 4090 | 4096 x 4096 | 1 | 72.16 MiB | 72.16 MiB | 0.2097 ms | 0.2097 ms | unchanged |
+| RTX 4090 | 4096 x 4096 | 16 | 72.69 MiB | 72.69 MiB | 0.2441 ms | 0.2440 ms | unchanged |
+| RTX 4090 | 4096 x 4096 | 128 | 76.63 MiB | 76.63 MiB | 0.3911 ms | 0.3893 ms | unchanged |
+| RTX 4090 | 4096 x 4096 | 512 | 90.13 MiB | 90.13 MiB | 0.6155 ms | 0.6171 ms | unchanged |
+| RTX 4090 | 4096 x 4096 | 2048 | 128.13 MiB | 128.13 MiB | 2.1041 ms | 2.1078 ms | unchanged |
+| RTX 4090 | 4096 x 4096 | 8192 | 344.16 MiB | 240.03 MiB | 7.5831 ms | 7.5435 ms | 1.005x faster |
+| RTX 4090 | 14336 x 4096 | 1 | 72.22 MiB | 72.22 MiB | 0.4634 ms | 0.4627 ms | unchanged |
+| RTX 4090 (wide) | 14336 x 4096 | 128 | 83.63 MiB | 83.63 MiB | 0.9881 ms | 0.9912 ms | unchanged |
+| RTX 4090 (wide) | 14336 x 4096 | 512 | 118.13 MiB | 118.13 MiB | 1.9656 ms | 1.9601 ms | unchanged |
+| RTX 4090 (wide) | 14336 x 4096 | 2048 | 223.91 MiB | 152.13 MiB | 7.1016 ms | 6.9005 ms | 1.029x faster |
+| RTX 4090 (wide) | 14336 x 4096 | 8192 | 751.94 MiB | 400.03 MiB | 25.5002 ms | 25.2216 ms | 1.011x faster |
+| RTX 5090 | 4096 x 4096 | 8192 | 344.16 MiB | 240.03 MiB | 13.0589 ms | 12.8988 ms | 1.012x faster |
+| RTX 5090 (wide) | 14336 x 4096 | 2048 | 223.91 MiB | 152.13 MiB | 12.5649 ms | 12.2895 ms | 1.022x faster |
+| RTX 5090 (wide) | 14336 x 4096 | 8192 | 751.94 MiB | 400.03 MiB | 25.4627 ms | 25.1862 ms | 1.011x faster |
+
+Small-M decode cells keep their original peaks and latency.  The 64 MiB
+threshold is crossed only by large prefills; peak drops by 30-47% in those
+cells without a per-shape regression.
+
+The allocation bound, oracle parity, bitwise column-only parity, determinism,
+CUDA-graph replay and panel release are pinned by
+[tests/kernels/test_fp8_w8a8_block_fast_scratch.py](../tests/kernels/test_fp8_w8a8_block_fast_scratch.py).
+
+[Tests](../tests/kernels/test_fp8_w8a8_block_fast_scratch.py),
+[Benchmark](../scripts/bench_fp8_w8a8_block_fast_scratch.py)
+
 ## FP4 and NVFP4 transient scratch
 
 The portable NVFP4 activation encoder (`nvfp4_input`) cast a whole prefill
