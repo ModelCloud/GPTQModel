@@ -14151,6 +14151,108 @@ The regressions are in
 The benchmark is
 [scripts/bench_awq_utils_memory.py](../scripts/bench_awq_utils_memory.py).
 
+## AWQ quantization uint8 code plane
+
+`quantize_awq_weight` rounds every group into integer codes in `[0, 2^bits - 1]`
+and immediately packs them into `qweight` and `qzeros`. The previous packer
+kept the full code plane in the source weight dtype even though the codes fit
+in `uint8`: a 4096x4096 FP16 weight materialized a 32 MiB FP16 code plane
+beside the 16 MiB FP32 rounding tile, while the packed output itself is only
+8 MiB. The standalone path now asks `_quantize_affine_groups` for
+`codes_dtype=torch.uint8`, so the code plane is half the FP16 size (a quarter
+of FP32) and the packers still cast each field or lane to INT32 exactly as
+before.
+
+The boundary-repair helper `_awq_bound_affine_into` decodes a code against its
+zero point and scale to detect an overflowing endpoint. It previously cast
+that decoded value back to the code dtype before comparing with `±inf`, which
+is wrong for `uint8` codes because the value is outside the code grid. The
+decoded value now stays in the scale/zero dtype for `uint8` codes; all other
+code dtypes keep the existing cast.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Before: full float code plane"]
+        W0["weight [out, in] FP16"] --> F0["_awq_affine_qparams: scales, zeros"]
+        W0 --> R0["_awq_round_affine_codes<br/>row tile FP32 16 MiB"]
+        R0 --> C0["codes [out*groups, group]<br/>FP16 32 MiB"]
+        F0 --> C0
+        C0 --> P0["pack_awq: qweight 8 MiB<br/>plus INT32 lane buffer 8 MiB"]
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW["After: compact uint8 code plane"]
+        W1["weight [out, in] FP16"] --> F1["_awq_affine_qparams: scales, zeros"]
+        W1 --> R1["_awq_round_affine_codes<br/>row tile FP32 16 MiB"]
+        R1 --> C1["codes [out*groups, group]<br/>uint8 16 MiB"]
+        F1 --> C1
+        C1 --> P1["pack_awq: qweight 8 MiB<br/>plus INT32 lane buffer 8 MiB"]
+        P1 --> Q1["qweight, qzeros, scales"]
+    end
+```
+
+| Path | Before | After |
+| --- | --- | --- |
+| Full code plane for 4096x4096 FP16 | `weight.dtype` FP16: 32 MiB | `uint8`: 16 MiB |
+| Full code plane for 4096x4096 FP32 | FP32: 64 MiB | `uint8`: 16 MiB |
+| Rounding scratch | One FP32 tile (16 MiB at the 4M-element budget) | Same FP32 tile |
+| `quantize_awq_weight` peak, 4096x4096 FP16 4-bit | 49 MiB | 33 MiB |
+| `quantize_awq_weight` peak, 4096x4096 FP16 8-bit | 57 MiB | 41 MiB |
+| Packed checkpoint bytes | unchanged | unchanged (bitwise identical) |
+| `_awq_bound_affine_into` on `uint8` codes | decoded cast to `uint8`, overflow mask lost | decoded compared in scale/zero dtype |
+
+Measured on 2026-12-31 on a shared host with one idle RTX 4090
+(`CUDA_VISIBLE_DEVICES=1`), torch `2.15.0+cu132`, load average about 78.
+CUDA peak is the synchronized `torch.cuda.max_memory_allocated` delta; CPU
+peak is live storage from the `TorchDispatchMode` probe. Latency uses the
+alternating A/B protocol in `scripts/bench_ab.py`; the CUDA noise floor was
+3.0% and the CPU noise floor was 3.0-4.3%. Commands:
+
+```bash
+CUDA_VISIBLE_DEVICES=1 PYTHONPATH=. /root/venv/bin/python \
+  scripts/bench_awq_quantize_code_plane.py --device cuda:0 --size 4096 --rounds 6 --iters 10
+PYTHONPATH=. /root/venv/bin/python \
+  scripts/bench_awq_quantize_code_plane.py --device cpu --size 4096 --rounds 6 --iters 5 --threads 8 --skip-infer
+```
+
+| Device | Operation | Peak before | Peak after | Latency before | Latency after |
+| --- | --- | ---: | ---: | ---: | ---: |
+| RTX 4090 | `quantize_awq_weight`, 4-bit, 4096x4096 FP16 | 49.00 MiB | 33.00 MiB | 876.1 us | 884.0 us |
+| RTX 4090 | `quantize_awq_weight`, 8-bit, 4096x4096 FP16 | 57.00 MiB | 41.00 MiB | 1355.5 us | 1367.5 us |
+| CPU, 8 threads | `quantize_awq_weight`, 4-bit, 4096x4096 FP16 | 49.00 MiB | 33.00 MiB | 34227.4 us | 28247.0 us |
+| CPU, 8 threads | `quantize_awq_weight`, 8-bit, 4096x4096 FP16 | 57.00 MiB | 41.00 MiB | 37420.5 us | 34455.4 us |
+
+The CUDA latency differences are inside the 3.0% noise floor. CPU latency
+improves because the packed code plane is half the previous write/read
+volume. The inference path is unchanged: on the same RTX 4090,
+`AwqTorchLinear` 4096x4096 forward measured 0.350 -> 0.351 ms at `M=1` decode,
+0.412 -> 0.410 ms at `M=512` prefill and 0.713 -> 0.715 ms at `M=2048` prefill
+on the base and candidate trees (forward outputs are untouched; differences
+are within the 3.0% noise floor).
+
+Contracts:
+
+- `quantize_awq_weight` keeps `qweight`, `qzeros` and `scales` bitwise equal
+  to the previous FP16/BF16/FP32 code-plane path for every bit width and
+  overflow-repair fixture; the independent scalar oracle covers bits
+  2,3,4,5,8 and CUDA bitwise parity covers bits 2-8, FP16/BF16/FP32 weights
+  and the overflow-repair fixtures.
+- `_awq_round_affine_codes(..., result_dtype=...)` defaults to the source
+  weight dtype, so `_awq_round_affine_codes` and `_quantize_affine_groups`
+  keep their existing dtype and results for looper and GPTQ callers.
+- `_quantize_affine_groups` accepts `codes_dtype=torch.uint8` only for the
+  standalone packer; repair still uses the same monotone endpoint rules, and
+  the repair path decodes `uint8` codes in the scale/zero dtype.
+- No dense code plane, packed word plane or dequantized weight is retained
+  after the call, and no inference module or checkpoint layout changes.
+
+Regression tests are in
+[tests/test_awq_pack_rounding_scratch.py](../tests/test_awq_pack_rounding_scratch.py)
+and the benchmark is
+[scripts/bench_awq_quantize_code_plane.py](../scripts/bench_awq_quantize_code_plane.py).
+
 ## AWQ search replay and statistics scratch
 
 AWQ scale search previously had three transient scratch paths whose size
