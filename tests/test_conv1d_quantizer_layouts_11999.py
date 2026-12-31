@@ -9,7 +9,9 @@ import pytest
 import torch
 from torch import nn
 
+from gptqmodel.adapter.adapter import Lora
 from gptqmodel.looper.cdquant_processor import CDQuantProcessor
+from gptqmodel.looper.eora_processor import EoraProcessor
 from gptqmodel.looper.macaq_processor import MacaqProcessor
 from gptqmodel.looper.module_preprocessor import _get_number_of_rows_and_cols
 from gptqmodel.looper.named_module import NamedModule
@@ -47,6 +49,10 @@ class Conv1D(nn.Module):
         self.nx = nx
         self.weight = nn.Parameter(torch.empty(nx, nf))
         self.bias = nn.Parameter(torch.zeros(nf))
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return nn.functional.linear(x, self.weight.t(), getattr(self, "bias", None))
+
 
 def _layer(kind: str) -> nn.Module:
     if kind == "owned":
@@ -243,3 +249,79 @@ def test_processor_restores_external_conv1d_layout(monkeypatch, kind):
 
     assert tuple(named.weight.data.shape) == (IN_FEATURES, OUT_FEATURES)
     torch.testing.assert_close(named.weight.data, replayed.t(), rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("kind", ["macaq", "rptq"])
+@pytest.mark.parametrize("has_bias", [False, True], ids=["no-bias-attribute", "with-bias"])
+def test_structural_conv1d_packed_replay_bias(kind, has_bias):
+    rng = torch.Generator().manual_seed(41)
+    layer = Conv1D(nf=32, nx=64)
+    with torch.no_grad():
+        layer.weight.copy_(torch.randn(layer.weight.shape, generator=rng))
+        if has_bias:
+            layer.bias.copy_(torch.randn(layer.bias.shape, generator=rng))
+        else:
+            del layer.bias
+    bias = getattr(layer, "bias", None)
+    model = SimpleNamespace(model=nn.Module(), lm_head="lm_head")
+    model.model.proj = layer
+    named = NamedModule(layer, name="proj", full_name="proj", layer_index=0)
+    processor = _processor(kind)
+    processor.preprocess(named)
+    samples = torch.randn(128, 64, generator=rng)
+    with torch.no_grad():
+        processor.pre_process_fwd_hook(named.name)(layer, (samples,), layer(samples))
+    assert processor.tasks[named.name].nsamples == len(samples)
+
+    processor.process(named)
+    probe = samples[:4]
+    with torch.inference_mode():
+        replay_output = layer(probe)
+    assert torch.isfinite(replay_output).all()
+
+    processor.submodule_finalize(named, model)
+    packed = model.model.proj
+    assert (packed.in_features, packed.out_features) == (64, 32)
+    if has_bias:
+        torch.testing.assert_close(packed.bias, bias, rtol=0, atol=0)
+    else:
+        assert packed.bias is None
+    with torch.inference_mode():
+        torch.testing.assert_close(packed(probe), replay_output, rtol=0, atol=0)
+
+
+def test_macaq_conv1d_eora_preserves_storage_layout():
+    rng = torch.Generator().manual_seed(42)
+    layer = Conv1D(nf=32, nx=64).bfloat16()
+    with torch.no_grad():
+        layer.weight.copy_(torch.randn(layer.weight.shape, generator=rng))
+    named = NamedModule(layer, name="proj", full_name="proj", layer_index=0)
+    qcfg = MacaqConfig(adapter=Lora(rank=2), n_flip_iters=1, offload_to_disk=False)
+    calibration = CalibrationConfig()
+    primary = MacaqProcessor(
+        tokenizer=None, qcfg=qcfg, calibration=calibration, calculate_w_wq_diff=True,
+    )
+    samples = torch.randn(128, 64, generator=rng).bfloat16()
+    primary.preprocess(named)
+    primary.tasks[named.name].add_batch(samples)
+    primary.process(named)
+    packed_base = named.weight.detach().clone()
+
+    eora = EoraProcessor(tokenizer=None, qcfg=qcfg, calibration=calibration)
+    eora.num_batches = 1
+    eora.preprocess(named)
+    hook = layer.register_forward_hook(eora.pre_process_fwd_hook(named.name))
+    try:
+        with torch.no_grad():
+            layer(samples)
+    finally:
+        hook.remove()
+    eora.process(named)
+
+    adapter = named.state["adapter"]
+    assert adapter.lora_A.shape == (2, 64)
+    assert adapter.lora_B.shape == (32, 2)
+    delta = (adapter.lora_B @ adapter.lora_A).t()
+    assert torch.count_nonzero(delta) > 0
+    torch.testing.assert_close(named.weight, packed_base + delta, rtol=0, atol=0)
+    torch.testing.assert_close(named.state["wq"], packed_base, rtol=0, atol=0)

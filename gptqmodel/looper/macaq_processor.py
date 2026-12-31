@@ -179,12 +179,13 @@ class MacaqProcessor(SharedInputCaptureProcessor):
 
         qlinear_cls, _ = self._linear_cls()
         qcfg = task.qcfg
+        bias = getattr(linear, "bias", None)
         replay = qlinear_cls(
             bits=4,
             group_size=qcfg.group_size,
             in_features=task.columns,
             out_features=task.rows,
-            bias=linear.bias is not None,
+            bias=bias is not None,
             pack_dtype=qcfg.pack_dtype,
             block_size=qcfg.block_size,
             had_block=qcfg.had_block,
@@ -195,7 +196,7 @@ class MacaqProcessor(SharedInputCaptureProcessor):
             rounding=qcfg.rounding,
             dtype=module.module_dtype,
         ).to(module.weight.device)
-        replay.load_quant_result(result, bias=linear.bias)
+        replay.load_quant_result(result, bias=bias)
 
         # Retain the original forward only for this calibration layer. In
         # particular, W4A4 activation rounding must affect the next block's

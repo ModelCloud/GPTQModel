@@ -103,7 +103,7 @@ class RPTQProcessor(GPTQProcessor):
             bits=result.bits,
             in_features=result.in_features,
             out_features=result.out_features,
-            bias=linear.bias is not None,
+            bias=getattr(linear, "bias", None) is not None,
             pack_dtype=task.qcfg.pack_dtype,
             dtype=module.module_dtype,
             activation_bits=result.activation_bits,
