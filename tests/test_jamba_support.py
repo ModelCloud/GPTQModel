@@ -177,6 +177,7 @@ def test_jamba_definition_contract_and_module_tree():
 def test_jamba_moe_hooks_replay_every_routed_expert():
     """The declared MoE hooks must forward every routed expert during calibration."""
 
+    from gptqmodel.models.ports.native.jamba.configuration_jamba import JambaConfig as LocalConfig
     from gptqmodel.models.ports.native.jamba.modeling_jamba import (
         JambaForCausalLM as NativeJambaForCausalLM,
     )
@@ -185,7 +186,7 @@ def test_jamba_moe_hooks_replay_every_routed_expert():
     config = _tiny_jamba_config()
     # The definition tree describes the vendored runtime (`mlp`); the stock
     # Transformers class still names its FFN `feed_forward`.
-    model = NativeJambaForCausalLM(config).eval()
+    model = NativeJambaForCausalLM(LocalConfig.from_dict(config.to_dict())).eval()
     layer = model.model.layers[1]
     convert_model(model, cleanup_original=False)
 
