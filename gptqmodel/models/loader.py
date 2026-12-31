@@ -63,6 +63,7 @@ from gptqmodel_torch import defusing as defuser
 
 from ..adapter.adapter import Adapter, normalize_adapter
 from ..adapter.remote import RemoteAdapter, configure_explicit_remote_adapter, resolve_checkpoint_adapter_path
+from ..capabilities import ATTN, capabilities_for
 from ..load_config import HUB_FIELDS
 from ..nn_modules.exllamav3 import ExllamaV3Linear
 from ..nn_modules.exllamav3_torch import ExllamaV3TorchLinear
@@ -89,7 +90,7 @@ from ..utils.backend import (
     normalize_backend,
     normalize_profile,
 )
-from ..utils.backend_config import Backend, RuntimeConfig, resolve_backend_config, resolve_quantize_backend
+from ..utils.backend_config import AttnConfig, Backend, RuntimeConfig, resolve_backend_config, resolve_quantize_backend
 from ..utils.exllamav3 import replace_exllamav3_placeholders
 from ..utils.importer import (
     _selector_devices,
@@ -2287,9 +2288,32 @@ def _model_class_supports_flash_attn(model_class) -> bool | None:
     return None
 
 
+def _validate_attention_device(attn: Optional[AttnConfig], device) -> None:
+    if attn is None or attn.backend not in (ATTN.FLASH2, ATTN.FLASH3, ATTN.FLASH4):
+        return
+    family = selector_device_family(device)
+    if family is not None and family not in (DEVICE.CUDA, DEVICE.ROCM):
+        raise ValueError(f"{attn.implementation} requires CUDA or ROCm, got {family.value}.")
+
+
+def _quantized_attention_args(definition, config, device, attn: Optional[AttnConfig]) -> dict:
+    """Only automatic Flash2 selection depends on the Flash device gate."""
+    if attn is not None:
+        _validate_attention_device(attn, device)
+        return {ATTN_IMPLEMENTATION: attn.implementation}
+    if (selector_device_family(device) in (DEVICE.CUDA, DEVICE.ROCM)
+            and _supports_flash_attn_2(definition, config) and is_flash_attn_2_available()):
+        log.info("Loader: Auto enabling flash attention2")
+        return {ATTN_IMPLEMENTATION: "flash_attention_2"}
+    return {}
+
+
 def _supports_flash_attn_2(definition, config: ConfigBase) -> bool:
     """Detect whether the class ``definition`` builds exposes FA2 kernels."""
 
+    name = getattr(config, "gptqmodel_source_model_type", getattr(config, "model_type", ""))
+    if not capabilities_for(definition, str(name).lower()).permits(ATTN.FLASH2):
+        return False
     return bool(_model_class_supports_flash_attn(_definition_model_class(definition, config)))
 
 
@@ -3373,6 +3397,7 @@ def ModelLoader(cls):
             runtime: Optional[RuntimeConfig] = None,
             *,
             convert_bin: bool = False,
+            attn: Optional[AttnConfig] = None,
             _dense_dtypes=None,
             **model_init_kwargs,
     ):
@@ -3404,6 +3429,8 @@ def ModelLoader(cls):
         profile = normalize_profile(profile)
         gguf_load_kwargs = get_gguf_load_kwargs(model_init_kwargs)
         model_init_kwargs_without_internal = dict(model_init_kwargs)
+        if attn is not None:
+            model_init_kwargs_without_internal[ATTN_IMPLEMENTATION] = attn.implementation
         model_init_kwargs_without_internal.pop(INTERNAL_GGUF_FILE_KWARG, None)
 
         tokenizer_trust_remote_code = model_init_kwargs_without_internal.pop("tokenizer_trust_remote_code", trust_remote_code)
@@ -3443,7 +3470,7 @@ def ModelLoader(cls):
 
         mimo_source = is_mimo_mixed_source(config)
 
-        atten_impl = model_init_kwargs.get("attn_implementation", None)
+        atten_impl = model_init_kwargs_without_internal.get(ATTN_IMPLEMENTATION)
 
         if atten_impl is not None and atten_impl != "auto":
             log.info(f"Loader: overriding attn_implementation in config to `{atten_impl}`")
@@ -3455,6 +3482,10 @@ def ModelLoader(cls):
             device, placement, validate_families=False
         )
         resolved_device = auto_select_device(resolved_device, backend)
+
+        if attn is not None:
+            target = getattr(quantize_config, "device", None)
+            _validate_attention_device(attn, normalize_device(target) if target is not None else resolved_device)
 
         if dtype is None or dtype == "auto" or not isinstance(dtype, torch.dtype):
             dtype_device = selector_device_family(resolved_device)
@@ -3532,6 +3563,8 @@ def ModelLoader(cls):
                         )
                 else:
                     redirect_kwargs = dict(model_init_kwargs)
+                    if attn is not None:
+                        redirect_kwargs["attn"] = attn
                     redirect_kwargs.pop("tokenizer_trust_remote_code", None)
                     # An absent override must stay absent: a definition that
                     # validates its load arguments rejects `tokenizer=None`
@@ -3839,6 +3872,7 @@ def ModelLoader(cls):
             runtime: Optional[RuntimeConfig] = None,
             *,
             convert_bin: bool = False,
+            attn: Optional[AttnConfig] = None,
             **kwargs,
     ):
         kwargs = _TrackedKwargs(kwargs)
@@ -3990,7 +4024,6 @@ def ModelLoader(cls):
         checkpoint_dir = checkpoint_selection.require_local_path()
         code_revision = kwargs_without_internal.pop("code_revision", None)
         commit_hash = kwargs_without_internal.pop("_commit_hash", None)
-        attn_implementation = kwargs_without_internal.pop("attn_implementation", None)
         # ``QuantizeConfig.load`` consumes ``format`` below. Pop it
         # here so the strict keyword check sees it as accepted.
         format_override = kwargs_without_internal.pop("format", None)
@@ -4063,7 +4096,6 @@ def ModelLoader(cls):
             "subfolder": subfolder,
             "_raise_exceptions_for_missing_entries": False,
             "_commit_hash": commit_hash,
-            "attn_implementation": attn_implementation,
         }
         if trust_remote_code and code_revision is not None:
             cached_file_kwargs["code_revision"] = code_revision
@@ -4303,15 +4335,7 @@ def ModelLoader(cls):
             load_quantized_model=True,
         )
 
-        supports_flash_attn = _model_class_supports_flash_attn(_definition_model_class(cls, config))
-
-        args = {}
-        if supports_flash_attn and selector_device_family(device) in [DEVICE.CUDA, DEVICE.ROCM]:
-            if attn_implementation is not None:
-                args[ATTN_IMPLEMENTATION] = attn_implementation
-            elif is_flash_attn_2_available():
-                args = {ATTN_IMPLEMENTATION: "flash_attention_2"}
-                log.info("Loader: Auto enabling flash attention2")
+        args = _quantized_attention_args(cls, config, device, attn)
         args["dtype"] = dtype
 
         # Only the constructor's dtype window needs the global-state writer.

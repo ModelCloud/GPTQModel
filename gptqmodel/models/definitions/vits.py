@@ -2,12 +2,17 @@
 # SPDX-License-Identifier: Apache-2.0
 """Pack MMS VITS text-attention linears and preserve dense synthesis."""
 
+from gptqmodel import capabilities as caps
+
 from ..base import BaseQModel
 from ..local import DecoderCheckpointLoader
 from ..ports.vits.checkpoint import checkpoint_key
 
 
 class VitsQModel(BaseQModel):
+    TRAITS = frozenset()
+    SUPPORTS = caps.EAGER
+
     loader = DecoderCheckpointLoader(
         config_class="gptqmodel.models.ports.vits.configuration.VitsConfig",
         model_class="gptqmodel.models.ports.vits.modeling.VitsModel",

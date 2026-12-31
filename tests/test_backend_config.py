@@ -10,7 +10,7 @@ import pytest
 import torch
 
 import gptqmodel.backend as configs
-from gptqmodel import GPTQModel, MarlinConfig
+from gptqmodel import GPTQModel, MarlinConfig, SDPAttn
 from gptqmodel.backend import BACKEND, BackendConfig, RuntimeConfig, TorchConfig
 from gptqmodel.models._const import DEVICE, PLATFORM
 from gptqmodel.models.base import resolve_pack_backend
@@ -437,12 +437,14 @@ def test_public_entry_points_forward_typed_selection(monkeypatch, tmp_path, sour
     monkeypatch.setattr(auto, "native_floatx_source_format", lambda *args, **kwargs: None)
     monkeypatch.setattr(auto, "_kick_quantize_prewarms", lambda *args, **kwargs: None)
     monkeypatch.setattr(auto, "_prebuild_device_thread_pool", lambda *args, **kwargs: None)
-    monkeypatch.setattr(auto, "load_model_config", lambda *args, **kwargs: SimpleNamespace())
+    monkeypatch.setattr(auto, "load_model_config", lambda *args, **kwargs: SimpleNamespace(model_type="llama"))
     monkeypatch.setattr(auto, "_is_supported_quantization_config", lambda *args: not source)
-    kwargs = {"backend": MarlinConfig(fp32=False)}
+    kwargs = {"backend": MarlinConfig(fp32=False), "attn": SDPAttn()}
     if source:
         kwargs["quant"] = QuantizeConfig(runtime=RuntimeConfig(cpu_pack_workers=2))
     assert GPTQModel.load(str(tmp_path), **kwargs) is result
+    assert captured["attn"] is kwargs["attn"]
+    assert "attn_implementation" not in captured
     if source:
         # The model definition re-resolves the caller's own arguments against
         # the same config, so it receives them unchanged.

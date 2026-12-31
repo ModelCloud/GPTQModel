@@ -1,5 +1,7 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
+from gptqmodel import capabilities as caps
+
 from ...utils.model import MODALITY
 from ..base import BaseQModel
 from ..local import LocalModelLoader
@@ -7,6 +9,9 @@ from ._vlm_calibration import prepare_vlm_calibration_dataset
 
 
 class _MediaDecoder(BaseQModel):
+    TRAITS = frozenset()
+    SUPPORTS = frozenset()
+
     modality = [MODALITY.TEXT, MODALITY.IMAGE_TO_TEXT]
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.native.auto.NativeConfig",
@@ -25,6 +30,9 @@ class _MediaDecoder(BaseQModel):
 
 
 class GotOcr2QModel(_MediaDecoder):
+    TRAITS = frozenset()
+    SUPPORTS = caps.SDPA | caps.CONDITIONAL_FLASH
+
     pre_lm_head_norm_module = "model.language_model.norm"
     rotary_embedding = "model.language_model.rotary_emb"
     module_tree = ["model", "language_model", "layers", "#", {
@@ -40,6 +48,9 @@ class GotOcr2QModel(_MediaDecoder):
 
 
 class Phi4MultimodalQModel(_MediaDecoder):
+    TRAITS = frozenset({caps.TRAIT.CAUSAL})
+    SUPPORTS = caps.SDPA_FLEX | caps.CONDITIONAL_FLASH
+
     pre_lm_head_norm_module = "model.norm"
     rotary_embedding = "model.rotary_emb"
     module_tree = ["model", "layers", "#", {

@@ -1,11 +1,16 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
+from gptqmodel import capabilities as caps
+
 from ..local import LocalModelLoader
 from ..ports.nemotron_asr_streaming.checkpoint import checkpoint_key_for_load
 from .parakeet import ParakeetRNNTQModel
 
 
 class NemotronAsrStreamingQModel(ParakeetRNNTQModel):
+    TRAITS = frozenset()
+    SUPPORTS = caps.SDPA
+
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.nemotron_asr_streaming.configuration.NemotronAsrStreamingConfig",
         model_class="gptqmodel.models.ports.nemotron_asr_streaming.modeling.NemotronAsrStreamingForRNNT",

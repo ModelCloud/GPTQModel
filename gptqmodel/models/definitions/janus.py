@@ -1,6 +1,8 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 
+from gptqmodel import capabilities as caps
+
 from ..local import LocalModelLoader
 from ..ports.janus.checkpoint import checkpoint_key
 from .deepseek_vl import DeepSeekVLQModel
@@ -8,6 +10,9 @@ from .deepseek_vl import DeepSeekVLQModel
 
 class JanusQModel(DeepSeekVLQModel):
     """Pack the language decoder for text generation and image understanding."""
+    TRAITS = frozenset()
+    SUPPORTS = caps.SDPA | caps.CONDITIONAL_FLASH
+
 
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.janus.configuration.JanusConfig",

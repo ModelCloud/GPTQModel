@@ -2,12 +2,17 @@
 # SPDX-License-Identifier: Apache-2.0
 """Quantize AST audio encoder projections."""
 
+from gptqmodel import capabilities as caps
+
 from ..base import BaseQModel
 from ..local import LocalModelLoader
 from ..ports.ast.checkpoint import checkpoint_key
 
 
 class ASTQModel(BaseQModel):
+    TRAITS = frozenset({caps.TRAIT.AUDIO})
+    SUPPORTS = caps.SDPA
+
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.ast.configuration.ASTConfig",
         model_class="gptqmodel.models.ports.ast.modeling.ASTForAudioClassification",

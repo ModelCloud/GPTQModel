@@ -3,6 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # Contact: qubitium@modelcloud.ai, x.com/qubitium
 
+from gptqmodel import capabilities as caps
 from gptqmodel.models.ports.runtime import ProcessorMixin
 
 from ...utils.model import MODALITY, move_to, nested_move_to
@@ -15,6 +16,9 @@ from .qwen3_5 import Qwen3_5QModel
 
 
 class MiniCPMV4_6QModel(BaseQModel):
+    TRAITS = frozenset()
+    SUPPORTS = caps.SDPA
+
     fusable = FusableConfig("minicpmv4_6").merge(Qwen3_5QModel.fusable)
 
     loader = LocalModelLoader(

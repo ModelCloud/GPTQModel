@@ -7,11 +7,16 @@ import inspect
 
 import torch
 
+from gptqmodel import capabilities as caps
+
 from ..base import BaseQModel
 from ..local import LocalModelLoader
 
 
 class MptQModel(BaseQModel):
+    TRAITS = frozenset({caps.TRAIT.CAUSAL})
+    SUPPORTS = caps.EAGER
+
     lazy_checkpoint_aliases = (
         (r"\.self_attn\.fused_qkv\.", ".attn.Wqkv."),
         (r"\.self_attn\.out\.", ".attn.out_proj."),

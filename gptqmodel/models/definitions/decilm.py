@@ -5,12 +5,17 @@
 
 from torch import nn
 
+from gptqmodel import capabilities as caps
+
 from ..base import generate_node_for_awq_scaling
 from ..local import LocalModelLoader
 from . import LlamaQModel
 
 
 class DeciLMQModel(LlamaQModel):
+    TRAITS = frozenset({caps.TRAIT.CAUSAL})
+    SUPPORTS = caps.SDPA
+
     awq_groups_from_tree_order = True
 
     fusable = None  # No qualified executor for this definition.

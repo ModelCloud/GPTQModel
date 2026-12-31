@@ -1,6 +1,8 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 
+from gptqmodel import capabilities as caps
+
 from ..base import BaseQModel
 from ..local import LocalModelLoader
 from ..moe_lifecycle import GateUpDownMoELifecycleHooks
@@ -8,6 +10,9 @@ from ..moe_lifecycle import GateUpDownMoELifecycleHooks
 
 class Raon1MiniQModel(BaseQModel):
     """KRAFTON Raon-1 mini hybrid RDA/MLA model with routed MoE layers."""
+    TRAITS = frozenset({caps.TRAIT.MOE, caps.TRAIT.CAUSAL})
+    SUPPORTS = caps.SDPA
+
 
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.raon1_mini.configuration_raon1_mini.Raon1MiniConfig",

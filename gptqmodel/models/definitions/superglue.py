@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Quantize SuperGlue graph blocks."""
 
+from gptqmodel import capabilities as caps
+
 from ...utils.model import MODALITY
 from ..base import BaseQModel
 from ..local import LocalModelLoader
@@ -9,6 +11,9 @@ from ..ports.superglue.checkpoint import checkpoint_key
 
 
 class SuperGlueQModel(BaseQModel):
+    TRAITS = frozenset()
+    SUPPORTS = caps.EAGER
+
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.superglue.configuration.SuperGlueConfig",
         model_class="gptqmodel.models.ports.superglue.modeling.SuperGlueForKeypointMatching",

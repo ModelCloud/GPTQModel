@@ -4,6 +4,8 @@ from pathlib import Path
 
 import torch
 
+from gptqmodel import capabilities as caps
+
 from ...weight_loader.reader import safe_open
 from ..base import BaseQModel
 from ..local import LocalModelLoader
@@ -17,6 +19,9 @@ from .qwen3_5_text import Qwen3_5TextQModel
 
 
 class JevQModel(BaseQModel):
+    TRAITS = frozenset()
+    SUPPORTS = caps.SDPA
+
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.jev.JevConfig",
         model_class="gptqmodel.models.ports.jev.JevForDecision",

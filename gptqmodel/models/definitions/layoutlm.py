@@ -3,12 +3,17 @@
 
 from dataclasses import replace
 
+from gptqmodel import capabilities as caps
+
 from ..local import LocalModelLoader
 from ..ports.chinese_clip.checkpoint import checkpoint_key
 from .visual_bert import VisualBertQModel
 
 
 class LayoutLMQModel(VisualBertQModel):
+    TRAITS = frozenset()
+    SUPPORTS = caps.SDPA
+
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.layoutlm.configuration.LayoutLMConfig",
         model_class="gptqmodel.models.ports.layoutlm.modeling.LayoutLMModel",
@@ -22,6 +27,9 @@ class LayoutLMQModel(VisualBertQModel):
 
 
 class LayoutLMQuestionAnsweringQModel(LayoutLMQModel):
+    TRAITS = frozenset()
+    SUPPORTS = caps.SDPA
+
     loader = replace(
         LayoutLMQModel.loader,
         model_class="gptqmodel.models.ports.layoutlm.modeling.LayoutLMForQuestionAnswering",
@@ -30,6 +38,9 @@ class LayoutLMQuestionAnsweringQModel(LayoutLMQModel):
 
 
 class LayoutLMTokenQModel(LayoutLMQModel):
+    TRAITS = frozenset()
+    SUPPORTS = caps.SDPA
+
     loader = replace(
         LayoutLMQModel.loader,
         model_class="gptqmodel.models.ports.layoutlm.modeling.LayoutLMForTokenClassification",

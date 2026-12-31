@@ -9,6 +9,8 @@ from typing import Any, Dict
 
 import torch
 
+from gptqmodel import capabilities as caps
+
 from ...utils.calibration import batched_conversations
 from ...utils.model import MODALITY
 from ..base import BaseQModel
@@ -18,6 +20,9 @@ from ._vlm_calibration import prepare_vlm_calibration_dataset
 
 class LocateAnythingQModel(BaseQModel):
     """Quantize LocateAnything's Qwen decoder while keeping its vision path dense."""
+    TRAITS = frozenset()
+    SUPPORTS = caps.SDPA
+
 
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.locateanything.configuration_locateanything.LocateAnythingConfig",

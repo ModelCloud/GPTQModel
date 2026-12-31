@@ -4,6 +4,8 @@
 
 from dataclasses import replace
 
+from gptqmodel import capabilities as caps
+
 from ...utils.model import MODALITY
 from ..local import LocalModelLoader
 from ..ports.pvt_v2.checkpoint import checkpoint_key
@@ -11,6 +13,9 @@ from .segformer import SegformerQModel
 
 
 class PvtV2QModel(SegformerQModel):
+    TRAITS = frozenset({caps.TRAIT.VISION})
+    SUPPORTS = caps.EAGER
+
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.pvt_v2.configuration.PvtV2Config",
         model_class="gptqmodel.models.ports.pvt_v2.modeling.PvtV2ForImageClassification",
@@ -26,6 +31,9 @@ class PvtV2QModel(SegformerQModel):
 
 
 class PvtV2FeaturesQModel(PvtV2QModel):
+    TRAITS = frozenset({caps.TRAIT.VISION})
+    SUPPORTS = caps.EAGER
+
     loader = replace(PvtV2QModel.loader, model_class="gptqmodel.models.ports.pvt_v2.modeling.PvtV2Model")
     modality = []
     lm_head = "encoder.stages.3.norm"

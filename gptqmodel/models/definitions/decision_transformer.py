@@ -5,6 +5,8 @@
 
 """GPT-QModel support for Decision Transformer offline-RL checkpoints (#4755)."""
 
+from gptqmodel import capabilities as caps
+
 from ..base import BaseQModel
 from ..local import LocalModelLoader
 
@@ -23,6 +25,9 @@ class DecisionTransformerQModel(BaseQModel):
     instead of ``input_ids``, so tokenizer loading is skipped and calibration
     rows are forwarded as keyword arguments.
     """
+    TRAITS = frozenset()
+    SUPPORTS = caps.SDPA
+
 
     # `DecisionTransformerModel` is not a causal LM; `AutoModel` resolves it.
     loader = LocalModelLoader(

@@ -7,6 +7,8 @@ from typing import Any, Dict
 
 import torch
 
+from gptqmodel import capabilities as caps
+
 from ...utils.calibration import batched
 from ...utils.image import fetch_image
 from ...utils.model import MODALITY, get_module
@@ -20,6 +22,9 @@ from ._vlm_calibration import prepare_vlm_calibration_dataset
 
 class UnlimitedOCRQModel(BaseQModel):
     """Native Transformers 5 Unlimited-OCR conditional generation and conversion."""
+    TRAITS = frozenset({caps.TRAIT.MOE})
+    SUPPORTS = caps.SDPA
+
 
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.unlimited_ocr.UnlimitedOcrConfigLoader",

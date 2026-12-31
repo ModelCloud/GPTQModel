@@ -3,6 +3,8 @@
 # SPDX-License-Identifier: MIT
 """GPT-QModel definition for the Phi-3-small 8K causal decoder."""
 
+from gptqmodel import capabilities as caps
+
 from ..awq_folds import AWQFoldDeclaration
 from ..base import BaseQModel
 from ..local import LocalModelLoader
@@ -13,6 +15,9 @@ from ..ports.phi3small.checkpoint import (
 
 
 class Phi3SmallQModel(BaseQModel):
+    TRAITS = frozenset({caps.TRAIT.CAUSAL})
+    SUPPORTS = caps.SDPA
+
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.phi3small.configuration_phi3small.Phi3SmallConfig",
         model_class="gptqmodel.models.ports.phi3small.modeling_phi3small.Phi3SmallForCausalLM",

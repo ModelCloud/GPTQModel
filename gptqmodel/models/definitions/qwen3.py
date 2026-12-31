@@ -3,6 +3,8 @@
 # SPDX-License-Identifier: Apache-2.0
 # Contact: qubitium@modelcloud.ai, x.com/qubitium
 
+from gptqmodel import capabilities as caps
+
 from ..fusable import FusableConfig, LlamaFusableConfig
 from ..ports.qwen3 import Qwen3Loader
 from . import LlamaQModel
@@ -14,6 +16,9 @@ class Qwen3QModel(LlamaQModel):
     ahead of the attention projections. We mark those helper modules as
     non-quantized so the layer walker captures the complete structure.
     """
+    TRAITS = frozenset({caps.TRAIT.DENSE, caps.TRAIT.CAUSAL, caps.TRAIT.ROPE})
+    SUPPORTS = caps.SDPA_FLEX | caps.FLASH
+
 
     fusable = FusableConfig("qwen3").merge(LlamaFusableConfig())
 

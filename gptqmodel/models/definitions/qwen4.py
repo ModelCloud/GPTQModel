@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from gptqmodel import capabilities as caps
 from gptqmodel_torch.qwen4_metadata import (
     QWEN4_35B_EOS_TOKEN_ID,
     QWEN4_35B_FULL_ATTN_INTERVAL,
@@ -125,6 +126,9 @@ class _PlainQwen4AWQ:
 
 class Qwen4QModel(_PlainQwen4AWQ, BaseQModel):
     """Released dense Qwen4 with its vision tower."""
+    TRAITS = frozenset()
+    SUPPORTS = caps.SDPA_FLEX | caps.FLASH
+
 
     loader = _COMPOSITE_LOADER
     require_load_processor = True
@@ -145,6 +149,9 @@ class Qwen4QModel(_PlainQwen4AWQ, BaseQModel):
 
 class Qwen4TextQModel(Qwen4QModel):
     """Released dense Qwen4 text decoder."""
+    TRAITS = frozenset({caps.TRAIT.CAUSAL})
+    SUPPORTS = caps.SDPA_FLEX | caps.FLASH
+
 
     loader = _TEXT_LOADER
     require_load_processor = False
@@ -155,6 +162,9 @@ class Qwen4TextQModel(Qwen4QModel):
 
 class Qwen4MoeQModel(_PlainQwen4AWQ, Qwen4ExpQModel):
     """Released Qwen4 MoE with its vision tower and layer-local PLE."""
+    TRAITS = frozenset({caps.TRAIT.MOE})
+    SUPPORTS = caps.SDPA_FLEX | caps.CONDITIONAL_FLASH
+
 
     fusable = None
     loader = _COMPOSITE_LOADER
@@ -174,6 +184,9 @@ class Qwen4MoeQModel(_PlainQwen4AWQ, Qwen4ExpQModel):
 
 class Qwen4MoeTextQModel(Qwen4MoeQModel):
     """Released Qwen4 MoE text decoder."""
+    TRAITS = frozenset({caps.TRAIT.MOE, caps.TRAIT.CAUSAL})
+    SUPPORTS = caps.SDPA_FLEX | caps.CONDITIONAL_FLASH
+
 
     engram_modules = ("model.layers.*.ple.ple_embedding.ngram_embedding",)
     loader = _TEXT_LOADER

@@ -5,6 +5,8 @@
 
 import copy
 
+from gptqmodel import capabilities as caps
+
 from ...utils.model import MODALITY
 from ..base import BaseQModel
 from ..fusable import FusableConfig, LlamaFusableConfig
@@ -13,6 +15,9 @@ from .base_qwen2_vl import BaseQwen2VLGPTQ
 
 
 class Qwen2_5_VLQModel(BaseQwen2VLGPTQ):
+    TRAITS = frozenset({caps.TRAIT.VISION})
+    SUPPORTS = caps.SDPA_FLEX | caps.CONDITIONAL_FLASH
+
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.qwen2_5_vl.modeling_qwen2_5_vl.Qwen2_5_VLConfigLoader",
         model_class="gptqmodel.models.ports.qwen2_5_vl.modeling_qwen2_5_vl.Qwen2_5_VLModelLoader",
@@ -23,6 +28,9 @@ class Qwen2_5_VLQModel(BaseQwen2VLGPTQ):
 
 class Qwen2_5_VLTextQModel(Qwen2_5_VLQModel):
     """Headless native `Qwen2_5_VLTextModel` (`qwen2_5_vl_text`): decoder at the root, no vision tower."""
+    TRAITS = frozenset()
+    SUPPORTS = caps.SDPA_FLEX | caps.CONDITIONAL_FLASH
+
 
     module_tree = ["layers", "#", copy.deepcopy(BaseQwen2VLGPTQ.module_tree[-1])]
     pre_lm_head_norm_module = "norm"

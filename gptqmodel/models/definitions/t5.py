@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Quantize T5-family text decoders from paired source and target batches."""
 
+from gptqmodel import capabilities as caps
+
 from ..base import BaseQModel
 from ..local import DecoderCheckpointLoader, _checkpoint_keys
 from ..ports.t5.checkpoint import LAZY_CHECKPOINT_ALIASES, checkpoint_key, checkpoint_key_for_lazy_load
@@ -19,6 +21,9 @@ class T5SharedHeadCheckpointLoader(DecoderCheckpointLoader):
 
 
 class T5QModel(BaseQModel):
+    TRAITS = frozenset()
+    SUPPORTS = caps.SDPA
+
     loader = T5SharedHeadCheckpointLoader(
         config_class="gptqmodel.models.ports.t5.configuration.T5Config",
         model_class="gptqmodel.models.ports.t5.modeling.T5ForConditionalGeneration",
@@ -56,6 +61,9 @@ class T5QModel(BaseQModel):
 
 
 class MT5QModel(T5QModel):
+    TRAITS = frozenset()
+    SUPPORTS = caps.SDPA
+
     loader = T5SharedHeadCheckpointLoader(
         config_class="gptqmodel.models.ports.t5.configuration.MT5Config",
         model_class="gptqmodel.models.ports.t5.modeling.MT5ForConditionalGeneration",
@@ -65,6 +73,9 @@ class MT5QModel(T5QModel):
 
 
 class UMT5QModel(T5QModel):
+    TRAITS = frozenset()
+    SUPPORTS = caps.SDPA
+
     loader = T5SharedHeadCheckpointLoader(
         config_class="gptqmodel.models.ports.t5.configuration.UMT5Config",
         model_class="gptqmodel.models.ports.t5.modeling.UMT5ForConditionalGeneration",

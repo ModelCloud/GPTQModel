@@ -6,6 +6,8 @@ from __future__ import annotations
 
 from typing import Any, Dict
 
+from gptqmodel import capabilities as caps
+
 from ...utils.calibration import batched_conversations
 from ...utils.model import MODALITY
 from ..base import BaseQModel
@@ -18,6 +20,9 @@ from ._vlm_calibration import prepare_vlm_calibration_dataset
 
 class PaddleOCRVLQModel(BaseQModel):
     """Quantize the PaddleOCR-VL text decoder; keep vision and projector dense."""
+    TRAITS = frozenset({caps.TRAIT.VISION})
+    SUPPORTS = caps.SDPA
+
 
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.paddleocr_vl.configuration_paddleocr_vl.PaddleOCRVLConfig",

@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Quantize all LED text-decoder attention and MLP projections."""
 
+from gptqmodel import capabilities as caps
 from gptqmodel_torch.checkpoint_keys import BART_SHARED_EMBEDDING_ALIASES
 
 from ..base import BaseQModel
@@ -10,6 +11,9 @@ from ..ports.led.checkpoint import LAZY_CHECKPOINT_ALIASES, checkpoint_key
 
 
 class LEDQModel(BaseQModel):
+    TRAITS = frozenset()
+    SUPPORTS = caps.SDPA
+
     loader = DecoderCheckpointLoader(
         config_class="gptqmodel.models.ports.led.configuration.LEDConfig",
         model_class="gptqmodel.models.ports.led.modeling.LEDForConditionalGeneration",

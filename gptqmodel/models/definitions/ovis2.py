@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Optional
 
+from gptqmodel import capabilities as caps
 from gptqmodel.models.ports.runtime import ProcessorMixin
 
 from ...utils.image import extract_vision_info, fetch_image
@@ -23,6 +24,9 @@ if TYPE_CHECKING:
 
 
 class Ovis2QModel(BaseQModel):
+    TRAITS = frozenset()
+    SUPPORTS = caps.SDPA | caps.FLASH
+
     fusable = FusableConfig("ovis2").merge(Qwen2QModel.fusable)
 
     _VISION_PREFIX = "model.vision_tower.transformer.encoder.layers."

@@ -1,5 +1,7 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
+from gptqmodel import capabilities as caps
+
 from ..base import BaseQModel
 from ..local import LocalModelLoader
 from ..looped_capture import LoopedLayerCaptureMixin
@@ -7,6 +9,9 @@ from ..ports.dory.checkpoint import release_names
 
 
 class DoryQModel(LoopedLayerCaptureMixin, BaseQModel):
+    TRAITS = frozenset({caps.TRAIT.CAUSAL})
+    SUPPORTS = caps.SDPA
+
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.dory.DoryConfig",
         model_class="gptqmodel.models.ports.dory.DoryForCausalLM",

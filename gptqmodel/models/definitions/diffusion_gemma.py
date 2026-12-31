@@ -9,6 +9,8 @@ from typing import Any, Dict
 import torch
 from torch import nn
 
+from gptqmodel import capabilities as caps
+
 from ...nn_modules.qlinear import BaseQuantLinear
 from ...utils.device import get_device
 from ...utils.model import MODALITY, get_module_by_name_prefix, move_to, nested_move_to
@@ -192,6 +194,9 @@ def _refresh_tied_weight_metadata(
 
 class DiffusionGemmaQModel(BaseQModel):
     """Quantization definition for native Transformers DiffusionGemma checkpoints."""
+    TRAITS = frozenset()
+    SUPPORTS = caps.SDPA_FLEX | caps.FLASH
+
     fusable = FusableConfig("diffusion_gemma").merge(LlamaFusableConfig(), profiles=("gate_up",))
 
 

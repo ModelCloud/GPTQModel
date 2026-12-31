@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Quantize the text decoder in PP-FormulaNet image-to-LaTeX checkpoints."""
 
+from gptqmodel import capabilities as caps
+
 from ...utils.model import MODALITY
 from ..base import BaseQModel
 from ..local import LocalModelLoader
@@ -10,6 +12,9 @@ from .mbart import MBartTranslationQModel
 
 
 class PPFormulaNetQModel(BaseQModel):
+    TRAITS = frozenset()
+    SUPPORTS = caps.SDPA
+
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.pp_formulanet.configuration.PPFormulaNetConfig",
         model_class="gptqmodel.models.ports.pp_formulanet.modeling.PPFormulaNetForConditionalGeneration",

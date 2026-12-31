@@ -5,6 +5,8 @@
 
 import torch
 
+from gptqmodel import capabilities as caps
+
 from ...utils.device import get_device
 from ...utils.model import get_module_by_name_prefix, move_to, nested_move_to
 from ..base import BaseQModel
@@ -52,6 +54,9 @@ def _prepare_olmo3_replay_kwargs(model_def, layer, layer_input, additional_input
 
 
 class Olmo3QModel(BaseQModel):
+    TRAITS = frozenset({caps.TRAIT.CAUSAL})
+    SUPPORTS = caps.SDPA_FLEX | caps.FLASH
+
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.native.auto.NativeConfig",
         model_class="gptqmodel.models.ports.native.auto.NativeForCausalLM",

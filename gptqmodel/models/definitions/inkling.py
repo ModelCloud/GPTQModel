@@ -7,6 +7,7 @@ from typing import Any, Dict
 
 import torch
 
+from gptqmodel import capabilities as caps
 from gptqmodel.models.ports.runtime import create_causal_mask, create_sliding_window_causal_mask
 
 from ...utils.model import MODALITY
@@ -17,6 +18,9 @@ from ..moe_lifecycle import GateUpDownMoELifecycleHooks
 
 
 class InklingMMQModel(BaseQModel):
+    TRAITS = frozenset({caps.TRAIT.MOE})
+    SUPPORTS = caps.SDPA_FLEX | caps.FLASH
+
     fusable = FusableConfig("inkling_mm_model").merge(LlamaFusableConfig(), profiles=("qkv",))
 
     loader = LocalModelLoader(

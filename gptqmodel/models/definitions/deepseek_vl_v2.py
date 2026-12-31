@@ -10,6 +10,8 @@ from typing import TYPE_CHECKING, Optional
 import torch
 from torch import nn
 
+from gptqmodel import capabilities as caps
+
 from ...utils.calibration import batched_conversations
 from ...utils.image import fetch_image
 from ...utils.model import MODALITY, get_module
@@ -26,6 +28,9 @@ if TYPE_CHECKING:
 
 
 class DeepSeekVLV2QModel(BaseQModel):
+    TRAITS = frozenset({caps.TRAIT.MOE, caps.TRAIT.CAUSAL})
+    SUPPORTS = caps.SDPA
+
     awq_groups_from_tree_order = True
 
     loader = LocalModelLoader(

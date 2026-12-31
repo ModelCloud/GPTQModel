@@ -1,10 +1,15 @@
 # SPDX-License-Identifier: Apache-2.0
+from gptqmodel import capabilities as caps
+
 from ...utils.model import MODALITY
 from ..local import LocalModelLoader
 from .persimmon import PersimmonQModel
 
 
 class FuyuQModel(PersimmonQModel):
+    TRAITS = frozenset({caps.TRAIT.CAUSAL})
+    SUPPORTS = caps.SDPA_FLEX | caps.CONDITIONAL_FLASH
+
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.fuyu.FuyuConfig",
         model_class="gptqmodel.models.ports.fuyu.FuyuForCausalLM",

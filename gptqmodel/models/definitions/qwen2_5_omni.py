@@ -3,12 +3,17 @@
 # SPDX-License-Identifier: Apache-2.0
 # Contact: qubitium@modelcloud.ai, x.com/qubitium
 
+from gptqmodel import capabilities as caps
+
 from ..fusable import FusableConfig, LlamaFusableConfig
 from ..local import LocalModelLoader
 from .base_qwen2_5_omni import BaseQwen2_5_OmniGPTQ
 
 
 class Qwen2_5_OmniGPTQ(BaseQwen2_5_OmniGPTQ):
+    TRAITS = frozenset()
+    SUPPORTS = caps.SDPA_FLEX | caps.CONDITIONAL_FLASH
+
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.native.auto.NativeConfig",
         model_class="gptqmodel.models.ports.native.auto.NativeForTextToWaveform",

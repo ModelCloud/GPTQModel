@@ -1,11 +1,16 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 
+from gptqmodel import capabilities as caps
+
 from ..base import BaseQModel
 from ..local import LocalModelLoader
 
 
 class Molmo3QModel(BaseQModel):
+    TRAITS = frozenset()
+    SUPPORTS = caps.SDPA
+
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.molmo3.configuration_molmo3.Molmo3Config",
         model_class="gptqmodel.models.ports.molmo3.modeling_molmo3.Molmo3ForConditionalGeneration",

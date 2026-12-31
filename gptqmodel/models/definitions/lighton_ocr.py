@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Quantize the Qwen3 language decoder of LightOnOCR."""
 
+from gptqmodel import capabilities as caps
+
 from ..local import LocalModelLoader
 from ..ports.lighton_ocr.checkpoint import checkpoint_key
 from .llava import LlavaQModel
@@ -9,6 +11,9 @@ from .qwen3 import Qwen3QModel
 
 
 class LightOnOcrQModel(LlavaQModel):
+    TRAITS = frozenset()
+    SUPPORTS = caps.SDPA_FLEX | caps.CONDITIONAL_FLASH
+
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.lighton_ocr.configuration.LightOnOcrConfig",
         model_class="gptqmodel.models.ports.lighton_ocr.modeling.LightOnOcrForConditionalGeneration",

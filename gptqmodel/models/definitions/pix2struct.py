@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Quantize Pix2Struct's text decoder using processor-prepared image patches."""
 
+from gptqmodel import capabilities as caps
+
 from ...utils.model import MODALITY
 from ..local import LocalModelLoader
 from ..ports.pix2struct.checkpoint import checkpoint_key
@@ -9,6 +11,9 @@ from .t5 import T5QModel
 
 
 class Pix2StructQModel(T5QModel):
+    TRAITS = frozenset()
+    SUPPORTS = caps.SDPA
+
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.pix2struct.configuration.Pix2StructConfig",
         model_class="gptqmodel.models.ports.pix2struct.modeling.Pix2StructForConditionalGeneration",

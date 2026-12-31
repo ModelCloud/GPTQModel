@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Optional
 
 import torch
 
+from gptqmodel import capabilities as caps
 from gptqmodel.models.ports.runtime import ProcessorMixin
 
 from ...utils.calibration import batched_conversations
@@ -48,6 +49,9 @@ _THINKER_LAYER_MODULES = {
 
 
 class Qwen3OmniMoeGPTQ(DeepStackReplayMixin, OmniThinkerCheckpointLayoutMixin, BaseQModel):
+    TRAITS = frozenset({caps.TRAIT.MOE})
+    SUPPORTS = caps.SDPA_FLEX | caps.CONDITIONAL_FLASH
+
     fusable = FusableConfig("qwen3_omni_moe").merge(LlamaFusableConfig(), profiles=("qkv",))
 
     ATTN_MASKS_REQUIRED_FOR_INPUT = True

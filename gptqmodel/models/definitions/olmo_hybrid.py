@@ -12,12 +12,17 @@ a gated output norm, so the generic Llama tree cannot resolve them through
 ``ModulePlan.find()``.
 """
 
+from gptqmodel import capabilities as caps
+
 from ..base import BaseQModel
 from ..fusable import FusableConfig, LlamaFusableConfig
 from ..local import LocalModelLoader
 
 
 class OlmoHybridQModel(BaseQModel):
+    TRAITS = frozenset({caps.TRAIT.CAUSAL})
+    SUPPORTS = caps.SDPA_FLEX | caps.CONDITIONAL_FLASH
+
     awq_groups_from_tree_order = True
 
     loader = LocalModelLoader(

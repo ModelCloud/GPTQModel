@@ -4,11 +4,16 @@
 # Contact: qubitium@modelcloud.ai, x.com/qubitium
 
 
+from gptqmodel import capabilities as caps
+
 from ..base import BaseQModel
 from ..local import LocalModelLoader
 
 
 class GlmASRGPTQ(BaseQModel):
+    TRAITS = frozenset()
+    SUPPORTS = caps.SDPA | caps.FLASH
+
     # `AutoModel` builds `GlmAsrModel`, which has no `lm_head` and nests the
     # text decoder directly under `language_model`. The checkpoint is a
     # `GlmAsrForConditionalGeneration`, so load the complete wrapper and

@@ -6,6 +6,8 @@ from collections.abc import Mapping
 
 import torch
 
+from gptqmodel import capabilities as caps
+
 from ..base import BaseQModel
 from ..local import LocalModelLoader
 from ._vlm_calibration import finalize_conversation_batches, pop_conversation_calibration_options
@@ -27,6 +29,9 @@ def _loader(family):
 
 
 class Gemma4AssistantQModel(BaseQModel):
+    TRAITS = frozenset({caps.TRAIT.CAUSAL})
+    SUPPORTS = caps.EAGER
+
     loader = _loader("Gemma4Assistant")
     checkpoint_key_for_load = staticmethod(checkpoint_key)
     checkpoint_key_for_lazy_load = checkpoint_key
@@ -67,4 +72,7 @@ class Gemma4AssistantQModel(BaseQModel):
 
 
 class Gemma4UnifiedAssistantQModel(Gemma4AssistantQModel):
+    TRAITS = frozenset({caps.TRAIT.CAUSAL})
+    SUPPORTS = caps.EAGER
+
     loader = _loader("Gemma4UnifiedAssistant")

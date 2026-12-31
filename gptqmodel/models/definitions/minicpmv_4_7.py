@@ -1,6 +1,7 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 
+from gptqmodel import capabilities as caps
 from gptqmodel_torch.attention_keys import default_checkpoint_attn_key
 from gptqmodel_torch.checkpoint_keys import default_checkpoint_leaf
 
@@ -10,6 +11,9 @@ from .minicpmv_4_6 import MiniCPMV4_6QModel
 
 
 class MiniCPMV4_7QModel(MiniCPMV4_6QModel):
+    TRAITS = frozenset()
+    SUPPORTS = caps.SDPA
+
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.minicpmv4_7.configuration.MiniCPMV4_7Config",
         model_class="gptqmodel.models.ports.minicpmv4_7.modeling.MiniCPMV4_7ForConditionalGeneration",

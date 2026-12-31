@@ -5,6 +5,8 @@
 
 from collections.abc import Mapping
 
+from gptqmodel import capabilities as caps
+
 from ...quantization import METHOD
 from ..base import BaseQModel
 from ..fusable import FusableConfig, LlamaFusableConfig
@@ -18,6 +20,15 @@ class _LlamaAliasLoader(LocalModelLoader):
 
 
 class LlamaQModel(BaseQModel):
+    TRAITS = frozenset({caps.TRAIT.DENSE, caps.TRAIT.CAUSAL, caps.TRAIT.ROPE})
+    SUPPORTS = caps.SDPA_FLEX | caps.FLASH
+    SUPPORTS_BY_TYPE = {
+        "llama": caps.SDPA_FLEX | caps.FLASH | caps.TRANSFORMS,
+        "cohere2": caps.SDPA_FLEX | caps.CONDITIONAL_FLASH,
+        "longllama": caps.EAGER,
+        "helium": caps.SDPA_FLEX | caps.CONDITIONAL_FLASH,
+    }
+
     loader = _LlamaAliasLoader(
         config_class="gptqmodel.models.ports.llama.dispatch.LlamaAliasConfig",
         model_class="gptqmodel.models.ports.llama.dispatch.LlamaAliasForCausalLM",
@@ -79,18 +90,18 @@ class LlamaQModel(BaseQModel):
     # instead of claiming the class. Lookup is non-inheriting; see
     # `gptqmodel.models.base.rotation_supported` and
     # docs/rotation-model-support.md.
-    supports_rotation = frozenset({"llama"})
+    supports_rotation = caps.transform_types(caps.FEATURE.ROTATION, SUPPORTS_BY_TYPE)
 
     # OSTQuant learns and fuses orthogonal/scaling transforms around the same
     # plain decoder layout: an `x * w` RMSNorm and a post-attention norm that
     # feeds the MLP. The declaration is per model type and is never inherited;
     # see `gptqmodel.models.base.ost_supported`.
-    supports_ost = frozenset({"llama"})
+    supports_ost = caps.transform_types(caps.FEATURE.OST, SUPPORTS_BY_TYPE)
 
     # OmniQuant's block-wise equivalent transformations rely on the same plain
     # decoder layout: separate norm -> q/k/v and norm -> gate/up edges plus a
     # v -> out edge. The declaration is per model type and never inherited.
-    supports_omni = frozenset({"llama"})
+    supports_omni = caps.transform_types(caps.FEATURE.OMNI, SUPPORTS_BY_TYPE)
 
     fusable = FusableConfig((
         "llama", "cohere", "cohere2", "gemma", "granite", "helium", "mistral",

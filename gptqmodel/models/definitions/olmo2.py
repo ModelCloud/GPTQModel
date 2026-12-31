@@ -11,12 +11,17 @@ non-quantized, so they must appear as excluded leaves in the module tree; the
 generic Llama tree cannot resolve them through ``ModulePlan.find()``.
 """
 
+from gptqmodel import capabilities as caps
+
 from ..fusable import FusableConfig, LlamaFusableConfig
 from ..local import LocalModelLoader
 from . import LlamaQModel
 
 
 class Olmo2QModel(LlamaQModel):
+    TRAITS = frozenset({caps.TRAIT.CAUSAL})
+    SUPPORTS = caps.SDPA_FLEX | caps.FLASH
+
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.native.auto.NativeConfig",
         model_class="gptqmodel.models.ports.native.auto.NativeForCausalLM",

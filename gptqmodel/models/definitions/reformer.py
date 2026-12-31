@@ -1,10 +1,15 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
+from gptqmodel import capabilities as caps
+
 from ..base import BaseQModel
 from ..local import LocalModelLoader
 
 
 class ReformerQModel(BaseQModel):
+    TRAITS = frozenset()
+    SUPPORTS = caps.EAGER
+
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.reformer.ReformerConfig",
         model_class="gptqmodel.models.ports.reformer.ReformerModelWithLMHead",

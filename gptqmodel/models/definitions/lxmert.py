@@ -1,12 +1,17 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 
+from gptqmodel import capabilities as caps
+
 from ..local import LocalModelLoader
 from ..ports.lxmert.checkpoint import checkpoint_key
 from .vit import ViTQModel
 
 
 class LxmertQModel(ViTQModel):
+    TRAITS = frozenset()
+    SUPPORTS = caps.SDPA
+
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.lxmert.configuration.LxmertConfig",
         model_class="gptqmodel.models.ports.lxmert.modeling.LxmertForQuestionAnswering",

@@ -3,6 +3,8 @@
 # SPDX-License-Identifier: Apache-2.0
 # Contact: qubitium@modelcloud.ai, x.com/qubitium
 
+from gptqmodel import capabilities as caps
+
 from ..fusable import FusableConfig, LlamaFusableConfig
 from ..local import LocalModelLoader
 from ..moe_lifecycle import GateUpDownMoELifecycleHooks
@@ -10,6 +12,9 @@ from .base_qwen3_vl import BaseQwen3VLGPTQ
 
 
 class Qwen3_VLQModel(BaseQwen3VLGPTQ):
+    TRAITS = frozenset({caps.TRAIT.VISION})
+    SUPPORTS = caps.SDPA_FLEX | caps.CONDITIONAL_FLASH
+
     awq_groups_from_tree_order = True
 
     loader = LocalModelLoader(
@@ -24,6 +29,9 @@ class Qwen3_VLQModel(BaseQwen3VLGPTQ):
 
 class Qwen3_VL_MoeQModel(BaseQwen3VLGPTQ):
     """Qwen3-VL MoE decoder with defused per-expert linear projections."""
+    TRAITS = frozenset({caps.TRAIT.MOE, caps.TRAIT.VISION})
+    SUPPORTS = caps.SDPA_FLEX | caps.CONDITIONAL_FLASH
+
 
     awq_groups_from_tree_order = True
 

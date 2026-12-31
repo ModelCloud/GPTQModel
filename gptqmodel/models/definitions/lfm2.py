@@ -3,6 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # Contact: qubitium@modelcloud.ai, x.com/qubitium
 
+from gptqmodel import capabilities as caps
 from gptqmodel_torch.lfm2 import export_lfm_mlp_key, import_lfm_mlp_key
 
 from ..base import BaseQModel
@@ -11,6 +12,9 @@ from ..local import LocalModelLoader
 
 
 class LFM2QModel(BaseQModel):
+    TRAITS = frozenset({caps.TRAIT.CAUSAL})
+    SUPPORTS = caps.SDPA_FLEX | caps.FLASH
+
     awq_groups_from_tree_order = True
 
     loader = LocalModelLoader(

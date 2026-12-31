@@ -2,11 +2,16 @@
 # SPDX-License-Identifier: Apache-2.0
 """NaFlex calibration keeps the per-image patch mask and grid together."""
 
+from gptqmodel import capabilities as caps
+
 from ..local import LocalModelLoader
 from .siglip import SiglipQModel, checkpoint_key
 
 
 class Siglip2QModel(SiglipQModel):
+    TRAITS = frozenset()
+    SUPPORTS = caps.SDPA_FLEX | caps.CONDITIONAL_FLASH
+
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.native.siglip2.configuration_siglip2.Siglip2Config",
         model_class="gptqmodel.models.ports.native.siglip2.modeling_siglip2.Siglip2Model",

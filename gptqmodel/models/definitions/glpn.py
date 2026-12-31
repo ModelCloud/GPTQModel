@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Quantize the final GLPN depth estimation stage."""
 
+from gptqmodel import capabilities as caps
+
 from ...utils.model import MODALITY
 from ..local import LocalModelLoader
 from ..ports.glpn.checkpoint import checkpoint_key
@@ -9,6 +11,9 @@ from .segformer import SegformerQModel
 
 
 class GLPNQModel(SegformerQModel):
+    TRAITS = frozenset()
+    SUPPORTS = caps.SDPA
+
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.glpn.configuration.GLPNConfig",
         model_class="gptqmodel.models.ports.glpn.modeling.GLPNForDepthEstimation",

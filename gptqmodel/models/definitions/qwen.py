@@ -7,11 +7,16 @@ import inspect
 
 import torch
 
+from gptqmodel import capabilities as caps
+
 from ..base import AWQFoldDeclaration, BaseQModel, generate_node_for_awq_scaling
 from ..local import LocalModelLoader
 
 
 class QwenQModel(BaseQModel):
+    TRAITS = frozenset()
+    SUPPORTS = caps.SDPA
+
     awq_groups_from_tree_order = True
     # QWenAttn accepts either a planar padding mask or an explicit
     # [1, 1, T, T] causal keep grid, so the token-row replay can keep packed

@@ -1,11 +1,16 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 
+from gptqmodel import capabilities as caps
+
 from ..local import LocalModelLoader
 from .native_media_decoders import GotOcr2QModel
 
 
 class FastVlmQModel(GotOcr2QModel):
+    TRAITS = frozenset()
+    SUPPORTS = caps.SDPA | caps.CONDITIONAL_FLASH
+
     require_load_processor = True
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.fastvlm.configuration.FastVlmConfig",

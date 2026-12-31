@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Quantize only the Phi-3 decoder, leaving CLIP and the image projector dense."""
 
+from gptqmodel import capabilities as caps
+
 from ...utils.model import MODALITY
 from ..local import LocalModelLoader
 from .phi3 import Phi3QModel
@@ -23,6 +25,9 @@ def checkpoint_key_for_load(name):
 
 
 class Phi3VQModel(Phi3QModel):
+    TRAITS = frozenset({caps.TRAIT.CAUSAL})
+    SUPPORTS = caps.SDPA_FLEX | caps.CONDITIONAL_FLASH
+
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.phi3_v.modeling.Phi3VConfig",
         model_class="gptqmodel.models.ports.phi3_v.modeling.Phi3VForCausalLM",

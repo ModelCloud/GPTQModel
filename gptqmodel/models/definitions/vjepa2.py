@@ -1,12 +1,17 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 
+from gptqmodel import capabilities as caps
+
 from ..local import DecoderCheckpointLoader
 from ..ports.vjepa2.checkpoint import checkpoint_key
 from .vit import ViTQModel
 
 
 class VJEPA2QModel(ViTQModel):
+    TRAITS = frozenset()
+    SUPPORTS = caps.SDPA
+
     loader = DecoderCheckpointLoader(
         config_class="gptqmodel.models.ports.vjepa2.configuration.VJEPA2Config",
         model_class="gptqmodel.models.ports.vjepa2.modeling.VJEPA2Model",

@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Quantize the ten Pegasus-X decoder linears per layer."""
 
+from gptqmodel import capabilities as caps
 from gptqmodel_torch.checkpoint_keys import BART_SHARED_EMBEDDING_ALIASES
 
 from ..base import BaseQModel
@@ -10,6 +11,9 @@ from ..ports.pegasus_x.checkpoint import checkpoint_key
 
 
 class PegasusXQModel(BaseQModel):
+    TRAITS = frozenset()
+    SUPPORTS = caps.SDPA
+
     loader = DecoderCheckpointLoader(
         config_class="gptqmodel.models.ports.pegasus_x.configuration.PegasusXConfig",
         model_class="gptqmodel.models.ports.pegasus_x.modeling.PegasusXForConditionalGeneration",

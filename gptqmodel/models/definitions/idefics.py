@@ -6,6 +6,8 @@ from collections.abc import Mapping
 
 import pcre
 
+from gptqmodel import capabilities as caps
+
 from ...utils.model import MODALITY
 from ..base import BaseQModel
 from ..local import LocalModelLoader
@@ -14,6 +16,9 @@ from ._vlm_calibration import finalize_conversation_batches, pop_conversation_ca
 
 
 class IdeficsQModel(BaseQModel):
+    TRAITS = frozenset()
+    SUPPORTS = caps.SDPA
+
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.idefics.configuration.IdeficsConfig",
         model_class="gptqmodel.models.ports.idefics.modeling.IdeficsForVisionText2Text",

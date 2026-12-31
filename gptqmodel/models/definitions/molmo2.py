@@ -1,6 +1,8 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 
+from gptqmodel import capabilities as caps
+
 from ...utils.model import MODALITY
 from ...weight_loader.translate import CheckpointTranslator
 from ..local import LocalModelLoader
@@ -10,6 +12,9 @@ from .llava_next import LlavaNextQModel
 
 class Molmo2QModel(LlavaNextQModel):
     """Pack Molmo2's language decoder while keeping the visual path dense."""
+    TRAITS = frozenset()
+    SUPPORTS = caps.SDPA
+
 
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.molmo2.configuration.Molmo2Config",

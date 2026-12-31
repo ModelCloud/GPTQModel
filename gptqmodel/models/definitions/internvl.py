@@ -8,6 +8,7 @@ from typing import Any, Dict
 
 import torch
 
+from gptqmodel import capabilities as caps
 from gptqmodel.models.ports.runtime import ProcessorMixin
 
 from ...utils.model import MODALITY
@@ -19,6 +20,9 @@ from .qwen2 import Qwen2QModel
 
 class InternVLQModel(BaseQModel):
     """Quantization definition for the Transformers-native InternVL model."""
+    TRAITS = frozenset({caps.TRAIT.VISION})
+    SUPPORTS = caps.SDPA_FLEX | caps.FLASH
+
     fusable = FusableConfig("internvl").merge(Qwen2QModel.fusable)
 
 

@@ -12,6 +12,8 @@ from collections.abc import Mapping
 
 import torch
 
+from gptqmodel import capabilities as caps
+
 from ..local import LocalModelLoader
 from ._vlm_calibration import finalize_conversation_batches, pop_conversation_calibration_options
 from .qwen3_5 import Qwen3_5QModel
@@ -27,6 +29,9 @@ def _is_chat_conversation(row) -> bool:
 
 class QwenDriveQModel(Qwen3_5QModel):
     """Quantization definition for the ``vlm.*`` part of Qwen-Drive."""
+    TRAITS = frozenset()
+    SUPPORTS = caps.SDPA | caps.CONDITIONAL_FLASH
+
     fusable = None  # No qualified executor for this definition.
 
 

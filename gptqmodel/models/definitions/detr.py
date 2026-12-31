@@ -2,12 +2,17 @@
 # SPDX-License-Identifier: Apache-2.0
 from dataclasses import replace
 
+from gptqmodel import capabilities as caps
+
 from ..local import LocalModelLoader
 from ..ports.detr.checkpoint import checkpoint_key
 from .d_fine import DFineQModel
 
 
 class DetrQModel(DFineQModel):
+    TRAITS = frozenset({caps.TRAIT.VISION})
+    SUPPORTS = caps.SDPA
+
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.detr.configuration.DetrConfig",
         model_class="gptqmodel.models.ports.detr.modeling.DetrForObjectDetection",
@@ -21,6 +26,9 @@ class DetrQModel(DFineQModel):
 
 
 class DetrSegmentationQModel(DetrQModel):
+    TRAITS = frozenset({caps.TRAIT.VISION})
+    SUPPORTS = caps.SDPA
+
     loader = replace(
         DetrQModel.loader,
         model_class="gptqmodel.models.ports.detr.segmentation.DetrForSegmentation",
@@ -36,6 +44,9 @@ def detr_definition(architectures):
 
 
 class TableTransformerQModel(DetrQModel):
+    TRAITS = frozenset({caps.TRAIT.VISION})
+    SUPPORTS = caps.SDPA
+
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.detr.configuration.TableTransformerConfig",
         model_class="gptqmodel.models.ports.detr.modeling.TableTransformerForObjectDetection",

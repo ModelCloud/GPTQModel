@@ -1,6 +1,8 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 
+from gptqmodel import capabilities as caps
+
 from ...utils.model import MODALITY
 from ..local import LocalModelLoader
 from ..ports.vitpose.checkpoint import checkpoint_key
@@ -8,6 +10,9 @@ from .vit import ViTQModel
 
 
 class VitPoseQModel(ViTQModel):
+    TRAITS = frozenset()
+    SUPPORTS = caps.SDPA
+
     # Per-dataset projections can see no calibration rows. Only pack the shared MLP and attention.
     module_tree = [*ViTQModel.module_tree[:-1], {
         **ViTQModel.module_tree[-1],

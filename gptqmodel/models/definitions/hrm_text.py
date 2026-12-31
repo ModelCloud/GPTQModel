@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 
 
+from gptqmodel import capabilities as caps
+
 from ..base import BaseQModel
 from ..fusable import FusableConfig, LlamaFusableConfig
 from ..local import LocalModelLoader
@@ -14,6 +16,9 @@ class Chunk:
 
 
 class HrmTextQModel(LoopedLayerCaptureMixin, BaseQModel):
+    TRAITS = frozenset({caps.TRAIT.CAUSAL})
+    SUPPORTS = caps.SDPA_FLEX | caps.FLASH
+
     awq_groups_from_tree_order = True
 
     loader = LocalModelLoader(

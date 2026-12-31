@@ -1,6 +1,8 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 
+from gptqmodel import capabilities as caps
+
 from ..fusable import FusableConfig, LlamaFusableConfig
 from ..local import LocalModelLoader
 from .qwen3_moe import Qwen3MoeQModel
@@ -11,6 +13,9 @@ class Qwen3_5_MoeTextQModel(Qwen3MoeQModel):
     Text-only Qwen 3.5/3.6 MoE shells use the causal LM loader and keep routed
     experts under `model.layers`.
     """
+    TRAITS = frozenset({caps.TRAIT.MOE, caps.TRAIT.CAUSAL})
+    SUPPORTS = caps.SDPA_FLEX | caps.CONDITIONAL_FLASH
+
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.native.auto.NativeConfig",
         model_class="gptqmodel.models.ports.native.auto.NativeForCausalLM",

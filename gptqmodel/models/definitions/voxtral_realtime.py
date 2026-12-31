@@ -6,6 +6,8 @@ from collections.abc import Mapping
 
 import torch.nn.functional as F
 
+from gptqmodel import capabilities as caps
+
 from ..base import BaseQModel
 from ..local import LocalModelLoader
 from ._vlm_calibration import finalize_conversation_batches, pop_conversation_calibration_options
@@ -18,6 +20,9 @@ def checkpoint_key(name):
 
 
 class VoxtralRealtimeQModel(BaseQModel):
+    TRAITS = frozenset()
+    SUPPORTS = caps.SDPA
+
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.voxtral_realtime.configuration.VoxtralRealtimeConfig",
         model_class="gptqmodel.models.ports.voxtral_realtime.modeling.VoxtralRealtimeForConditionalGeneration",

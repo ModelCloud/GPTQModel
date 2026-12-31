@@ -8,6 +8,7 @@ from abc import ABC, abstractmethod
 from dataclasses import dataclass, field, fields, replace
 from typing import ClassVar, Optional, Union
 
+from ..capabilities import ATTN
 from .backend import BACKEND, normalize_backend
 from .kernel import KernelConfig, _coerce_kernel_config
 
@@ -215,28 +216,52 @@ class TTBlockFloatConfig(BackendConfig):
 class AttnConfig:
     """Select an attention implementation supported by the model."""
 
-    implementation: str
+    backend: ATTN
 
     def __post_init__(self):
-        if not isinstance(self.implementation, str):
-            raise TypeError("AttnConfig.implementation must be a string")
-        if not self.implementation.strip():
-            raise ValueError("AttnConfig.implementation must be non-empty")
+        if not isinstance(self.backend, str):
+            raise TypeError("AttnConfig.backend must be an ATTN member")
+        object.__setattr__(self, "backend", ATTN(self.backend))
+
+    @property
+    def implementation(self) -> str:
+        """String used by the local port configuration ABI."""
+        return self.backend.value
+
+
+@dataclass(frozen=True)
+class AutoAttn(AttnConfig):
+    backend: ATTN = field(default=ATTN.AUTO, init=False)
 
 
 @dataclass(frozen=True)
 class SDPAttn(AttnConfig):
-    implementation: str = field(default="sdpa", init=False)
+    backend: ATTN = field(default=ATTN.SDPA, init=False)
 
 
 @dataclass(frozen=True)
 class EagerAttn(AttnConfig):
-    implementation: str = field(default="eager", init=False)
+    backend: ATTN = field(default=ATTN.EAGER, init=False)
 
 
 @dataclass(frozen=True)
 class Flash2Attn(AttnConfig):
-    implementation: str = field(default="flash_attention_2", init=False)
+    backend: ATTN = field(default=ATTN.FLASH2, init=False)
+
+
+@dataclass(frozen=True)
+class Flash3Attn(AttnConfig):
+    backend: ATTN = field(default=ATTN.FLASH3, init=False)
+
+
+@dataclass(frozen=True)
+class Flash4Attn(AttnConfig):
+    backend: ATTN = field(default=ATTN.FLASH4, init=False)
+
+
+@dataclass(frozen=True)
+class FlexAttn(AttnConfig):
+    backend: ATTN = field(default=ATTN.FLEX, init=False)
 
 
 @dataclass(frozen=True)
@@ -366,5 +391,5 @@ __all__ = [
     "AwqTritonConfig", "SwordfishConfig", "GGUFTorchConfig", "GGUFCPPConfig", "GGUFCUDAConfig",
     "ParoCUDAConfig", "ParoTritonConfig", "BitsAndBytesConfig", "TTBlockFloatConfig",
     "EXL3CUDAConfig", "RuntimeConfig",
-    "AttnConfig", "EagerAttn", "Flash2Attn", "SDPAttn",
+    "AttnConfig", "AutoAttn", "EagerAttn", "Flash2Attn", "Flash3Attn", "Flash4Attn", "FlexAttn", "SDPAttn",
 ]

@@ -2,12 +2,17 @@
 # SPDX-License-Identifier: Apache-2.0
 """Quantize the visual encoder independently of the text queries."""
 
+from gptqmodel import capabilities as caps
+
 from ..local import LocalModelLoader
 from ..ports.owlvit.checkpoint import checkpoint_key
 from .vit import ViTQModel
 
 
 class OwlViTQModel(ViTQModel):
+    TRAITS = frozenset({caps.TRAIT.VISION})
+    SUPPORTS = caps.SDPA
+
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.owlvit.configuration.OwlViTConfig",
         model_class="gptqmodel.models.ports.owlvit.modeling.OwlViTForObjectDetection",

@@ -3,12 +3,17 @@
 # SPDX-License-Identifier: Apache-2.0
 # Contact: qubitium@modelcloud.ai, x.com/qubitium
 
+from gptqmodel import capabilities as caps
+
 from ..local import LocalModelLoader
 from .base_qwen3_vl import BaseQwen3VLGPTQ
 
 
 class MageVLQModel(BaseQwen3VLGPTQ):
     """Quantize Mage-VL's Qwen3 decoder while keeping the custom vision tower dense."""
+    TRAITS = frozenset({caps.TRAIT.VISION})
+    SUPPORTS = caps.SDPA | caps.FLASH
+
 
     awq_groups_from_tree_order = True
 

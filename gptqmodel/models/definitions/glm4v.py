@@ -1,5 +1,7 @@
 # Contact: qubitium@modelcloud.ai, x.com/qubitium
 
+from gptqmodel import capabilities as caps
+
 from ..base import BaseQModel
 from ..fusable import FusableConfig, LlamaFusableConfig
 from ..local import LocalModelLoader
@@ -22,6 +24,9 @@ _GLM4V_VISION_LOAD_REPLACEMENTS = (
 
 
 class Glm4vGPTQ(BaseQModel):
+    TRAITS = frozenset()
+    SUPPORTS = caps.SDPA_FLEX | caps.CONDITIONAL_FLASH
+
     fusable = FusableConfig("glm4v").merge(LlamaFusableConfig(), profiles=("qkv",))
 
     loader = LocalModelLoader(

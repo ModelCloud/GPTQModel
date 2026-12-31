@@ -5,12 +5,17 @@
 
 import torch
 
+from gptqmodel import capabilities as caps
+
 from ...utils.model import has_cpu_offload_hooks, move_to
 from ..base import AWQFoldDeclaration, BaseQModel
 from ..local import LocalModelLoader
 
 
 class PanguAlphaQModel(BaseQModel):
+    TRAITS = frozenset({caps.TRAIT.CAUSAL})
+    SUPPORTS = caps.EAGER
+
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.pangu_alpha.GPTPanguConfig",
         model_class="gptqmodel.models.ports.pangu_alpha.GPTPanguForCausalLM",

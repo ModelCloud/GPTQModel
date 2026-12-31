@@ -4,6 +4,8 @@
 
 from collections.abc import Mapping
 
+from gptqmodel import capabilities as caps
+
 from ..base import BaseQModel
 from ..local import LocalModelLoader
 from ..ports.vibevoice_asr.checkpoint import checkpoint_key
@@ -12,6 +14,9 @@ from .llava import LlavaQModel
 
 
 class VibeVoiceAsrQModel(BaseQModel):
+    TRAITS = frozenset()
+    SUPPORTS = caps.SDPA
+
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.vibevoice_asr.configuration.VibeVoiceAsrConfig",
         model_class="gptqmodel.models.ports.vibevoice_asr.modeling.VibeVoiceAsrForConditionalGeneration",

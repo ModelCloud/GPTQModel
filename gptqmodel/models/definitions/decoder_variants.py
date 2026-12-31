@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 from types import SimpleNamespace
 
+from gptqmodel import capabilities as caps
+
 from ..base import BaseQModel
 from ..local import LocalModelLoader
 from .deepseek_v3 import DeepSeekV3QModel
@@ -27,6 +29,9 @@ class _PlainAWQ:
 
 
 class ArceeQModel(_PlainAWQ, BaseQModel):
+    TRAITS = frozenset({caps.TRAIT.CAUSAL})
+    SUPPORTS = caps.SDPA_FLEX | caps.CONDITIONAL_FLASH
+
     loader = _loader("Arcee")
     pre_lm_head_norm_module = "model.norm"
     module_tree = [
@@ -41,14 +46,23 @@ class ArceeQModel(_PlainAWQ, BaseQModel):
 
 
 class NemotronQModel(ArceeQModel):
+    TRAITS = frozenset({caps.TRAIT.CAUSAL})
+    SUPPORTS = caps.SDPA_FLEX | caps.CONDITIONAL_FLASH
+
     loader = _loader("Nemotron")
 
 
 class MinistralQModel(_PlainAWQ, LlamaQModel):
+    TRAITS = frozenset({caps.TRAIT.CAUSAL})
+    SUPPORTS = caps.SDPA_FLEX | caps.CONDITIONAL_FLASH
+
     loader = _loader("Ministral")
 
 
 class HyperCLOVAXQModel(_PlainAWQ, LlamaQModel):
+    TRAITS = frozenset({caps.TRAIT.CAUSAL})
+    SUPPORTS = caps.SDPA_FLEX | caps.CONDITIONAL_FLASH
+
     loader = _loader("HyperCLOVAX")
     layer_modules_strict = False
     module_tree = [
@@ -64,6 +78,9 @@ class HyperCLOVAXQModel(_PlainAWQ, LlamaQModel):
 
 
 class VaultGemmaQModel(_PlainAWQ, BaseQModel):
+    TRAITS = frozenset({caps.TRAIT.CAUSAL})
+    SUPPORTS = caps.FLEX | caps.CONDITIONAL_FLASH
+
     loader = _loader("VaultGemma")
     pre_lm_head_norm_module = "model.norm"
     module_tree = [
@@ -80,6 +97,9 @@ class VaultGemmaQModel(_PlainAWQ, BaseQModel):
 
 
 class YoutuQModel(_PlainAWQ, BaseQModel):
+    TRAITS = frozenset({caps.TRAIT.CAUSAL})
+    SUPPORTS = caps.SDPA_FLEX | caps.CONDITIONAL_FLASH
+
     loader = _loader("Youtu")
     pre_lm_head_norm_module = "model.norm"
     rotary_embedding = "model.rotary_emb"
@@ -96,6 +116,9 @@ class YoutuQModel(_PlainAWQ, BaseQModel):
 
 
 class AXK1QModel(_PlainAWQ, DeepSeekV3QModel):
+    TRAITS = frozenset({caps.TRAIT.MOE, caps.TRAIT.CAUSAL})
+    SUPPORTS = caps.SDPA_FLEX | caps.CONDITIONAL_FLASH
+
     loader = _loader("AXK1")
     defuser_generic_experts = True
     module_tree = [
@@ -120,4 +143,7 @@ class AXK1QModel(_PlainAWQ, DeepSeekV3QModel):
 
 
 class Kolibri1QModel(Kolibri1_1QModel):
+    TRAITS = frozenset({caps.TRAIT.MOE, caps.TRAIT.CAUSAL})
+    SUPPORTS = caps.SDPA_FLEX | caps.CONDITIONAL_FLASH
+
     loader = _loader("Kolibri1")

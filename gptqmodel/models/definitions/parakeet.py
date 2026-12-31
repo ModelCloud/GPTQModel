@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Quantize the FastConformer encoder used by published Parakeet checkpoints."""
 
+from gptqmodel import capabilities as caps
 from gptqmodel_torch.checkpoint_keys import canonicalize_checkpoint_key
 
 from ..base import BaseQModel
@@ -19,6 +20,9 @@ def _loader(config, model):
 
 
 class ParakeetCTCQModel(BaseQModel):
+    TRAITS = frozenset()
+    SUPPORTS = caps.SDPA
+
     loader = _loader("ParakeetCTCConfig", "ParakeetForCTC")
     require_load_processor = True
     calibration_inputs = "tensor_kwargs"
@@ -51,9 +55,15 @@ class ParakeetCTCQModel(BaseQModel):
 
 
 class ParakeetRNNTQModel(ParakeetCTCQModel):
+    TRAITS = frozenset()
+    SUPPORTS = caps.SDPA
+
     loader = _loader("ParakeetRNNTConfig", "ParakeetForRNNT")
     lm_head = "joint.head"
 
 
 class ParakeetTDTQModel(ParakeetRNNTQModel):
+    TRAITS = frozenset()
+    SUPPORTS = caps.SDPA
+
     loader = _loader("ParakeetTDTConfig", "ParakeetForTDT")

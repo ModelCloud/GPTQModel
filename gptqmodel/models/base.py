@@ -32,6 +32,7 @@ from gptqmodel_torch.tokenization import Tokenicer, render_chat
 
 from .. import DEVICE_THREAD_POOL
 from ..adapter.adapter import Adapter
+from ..capabilities import ATTN, FEATURE, TRAIT, ModelCapabilities, capabilities_for
 from ..nn_modules.exllamav3 import ExllamaV3Linear
 from ..nn_modules.exllamav3_torch import ExllamaV3TorchLinear
 from ..nn_modules.qlinear import BaseQuantLinear
@@ -1971,6 +1972,67 @@ class _UnsupportedModelLoader:
 
 
 class BaseQModel(nn.Module):
+    TRAITS: frozenset[TRAIT] = frozenset()
+    SUPPORTS: frozenset[FEATURE] = frozenset()
+
+    @property
+    def capabilities(self) -> ModelCapabilities:
+        config = self.model.config
+        name = str(getattr(config, "gptqmodel_source_model_type", config.model_type)).lower()
+        return capabilities_for(type(self), name)
+
+    @property
+    def traits(self) -> frozenset[TRAIT]:
+        return self.capabilities.traits
+
+    def supports(self, feature: FEATURE) -> bool:
+        return feature in self.capabilities.supports
+
+    @property
+    def attn(self) -> ATTN | None:
+        """Selected top-level backend, if the port exposes a single choice."""
+        value = getattr(self.model.config, "_attn_implementation", None)
+        if isinstance(value, str):
+            try:
+                return ATTN(value.removeprefix("paged|"))
+            except ValueError:
+                pass
+        return None
+
+    def explain_attention(self) -> dict[ATTN, str]:
+        """Check local dependencies and placement without downloading kernels."""
+        from .ports.runtime.flash_attention import _import_kernel_module
+        from .ports.runtime.import_utils import is_torch_flex_attn_available
+
+        caps = self.capabilities
+        devices = {parameter.device.type for parameter in self.model.parameters()}
+        reasons = {}
+        for backend in ATTN:
+            if backend is ATTN.AUTO:
+                continue
+            if backend not in caps.attention:
+                reason = "generation unverified" if caps.permits(backend) else "undeclared"
+            elif backend is ATTN.FLEX and not is_torch_flex_attn_available():
+                reason = "FlexAttention unavailable in PyTorch"
+            elif backend in (ATTN.FLASH2, ATTN.FLASH3, ATTN.FLASH4):
+                if "cuda" not in devices:
+                    reason = "requires CUDA or ROCm placement"
+                else:
+                    try:
+                        _import_kernel_module(backend.value)
+                    except (ImportError, AttributeError, OSError, RuntimeError) as exc:
+                        reason = f"local kernel unavailable: {exc}"
+                    else:
+                        reason = "available"
+            else:
+                reason = "available"
+            reasons[backend] = reason
+        return reasons
+
+    def available_attention(self) -> frozenset[ATTN]:
+        """Local candidates. The forward still checks tensor and kernel constraints."""
+        return frozenset(k for k, reason in self.explain_attention().items() if reason == "available")
+
     # Class-method APIs remain available to model definitions.  Calls through
     # an instance are wrapped in ``__getattribute__`` below so they resolve
     # against that instance's immutable effective tree.

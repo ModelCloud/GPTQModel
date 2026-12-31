@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Quantize the DINOv2 transformer blocks of Depth Anything."""
 
+from gptqmodel import capabilities as caps
+
 from ...utils.model import MODALITY
 from ..base import BaseQModel
 from ..local import LocalModelLoader
@@ -9,6 +11,9 @@ from ..ports.depth_anything.checkpoint import checkpoint_key
 
 
 class DepthAnythingQModel(BaseQModel):
+    TRAITS = frozenset()
+    SUPPORTS = caps.SDPA
+
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.depth_anything.configuration.DepthAnythingConfig",
         model_class="gptqmodel.models.ports.depth_anything.modeling.DepthAnythingForDepthEstimation",

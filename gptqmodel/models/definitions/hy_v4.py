@@ -1,10 +1,15 @@
 # SPDX-License-Identifier: Apache-2.0
+from gptqmodel import capabilities as caps
+
 from ...utils.model import MODALITY
 from ..local import LocalModelLoader
 from .hy_v4_vl import HYV4VLQModel
 
 
 class HYV4QModel(HYV4VLQModel):
+    TRAITS = frozenset({caps.TRAIT.MOE, caps.TRAIT.CAUSAL})
+    SUPPORTS = caps.FLEX | caps.CONDITIONAL_FLASH
+
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.hy_v4.HYV4Config",
         model_class="gptqmodel.models.ports.hy_v4.HYV4ForCausalLM",

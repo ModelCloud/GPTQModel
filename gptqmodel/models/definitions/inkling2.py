@@ -1,9 +1,14 @@
 # SPDX-License-Identifier: Apache-2.0
+from gptqmodel import capabilities as caps
+
 from ..local import LocalModelLoader
 from .inkling2_loop import Inkling2LoopQModel
 
 
 class Inkling2QModel(Inkling2LoopQModel):
+    TRAITS = frozenset({caps.TRAIT.MOE})
+    SUPPORTS = caps.EAGER
+
     defuser_generic_experts = True
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.inkling2.Inkling2Config",

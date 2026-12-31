@@ -5,6 +5,7 @@
 import torch
 from torch import nn
 
+from gptqmodel import capabilities as caps
 from gptqmodel_torch.checkpoint_keys import BART_SHARED_EMBEDDING_ALIASES
 
 from ..base import BaseQModel
@@ -14,6 +15,9 @@ from .seq_decoders import MarianQModel
 
 
 class MarianTranslationQModel(BaseQModel):
+    TRAITS = frozenset()
+    SUPPORTS = caps.SDPA_FLEX | caps.CONDITIONAL_FLASH
+
     loader = DecoderCheckpointLoader(
         config_class=MarianQModel.loader.config_class,
         model_class="gptqmodel.models.ports.marian.modeling.MarianMTModel",

@@ -5,6 +5,8 @@
 from collections.abc import Mapping
 from dataclasses import replace
 
+from gptqmodel import capabilities as caps
+
 from ...utils.model import MODALITY
 from ..base import BaseQModel
 from ..local import LocalModelLoader
@@ -14,6 +16,9 @@ from .vit import ViTQModel
 
 
 class BlipQModel(BaseQModel):
+    TRAITS = frozenset()
+    SUPPORTS = caps.EAGER
+
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.blip.configuration.BlipConfig",
         model_class="gptqmodel.models.ports.blip.modeling.BlipForConditionalGeneration",
@@ -57,6 +62,9 @@ class BlipQModel(BaseQModel):
 
 
 class BlipRetrievalQModel(ViTQModel):
+    TRAITS = frozenset({caps.TRAIT.VISION})
+    SUPPORTS = caps.EAGER
+
     loader = replace(BlipQModel.loader, model_class="gptqmodel.models.ports.blip.modeling.BlipForImageTextRetrieval")
     checkpoint_key_for_load = staticmethod(checkpoint_key)
     checkpoint_key_for_lazy_load = checkpoint_key_for_load
@@ -76,5 +84,8 @@ class BlipRetrievalQModel(ViTQModel):
 
 
 class BlipVQAQModel(BlipRetrievalQModel):
+    TRAITS = frozenset({caps.TRAIT.VISION})
+    SUPPORTS = caps.EAGER
+
     loader = replace(BlipQModel.loader, model_class="gptqmodel.models.ports.blip.modeling.BlipForQuestionAnswering")
     lm_head = "text_decoder.lm_head"

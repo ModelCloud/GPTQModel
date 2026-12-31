@@ -11,6 +11,7 @@ quantized module tree.
 
 import torch
 
+from gptqmodel import capabilities as caps
 from gptqmodel.models.ports.runtime import create_causal_mask
 
 from ...utils.attn_mask import normalize_seq_mask
@@ -21,6 +22,9 @@ from ..local import LocalModelLoader
 
 class AgnesQModel(BaseQModel):
     """Quantization layout for the multimodal Agnes 3.0 Flash decoder."""
+    TRAITS = frozenset()
+    SUPPORTS = caps.SDPA | caps.CONDITIONAL_FLASH
+
 
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.agnes.configuration_agnes.AgnesConfig",

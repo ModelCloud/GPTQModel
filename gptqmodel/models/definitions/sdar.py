@@ -4,6 +4,8 @@
 
 import torch
 
+from gptqmodel import capabilities as caps
+
 from ...utils.attn_mask import position_ids_from_mask
 from ..base import BaseQModel
 from ..local import LocalModelLoader
@@ -21,6 +23,9 @@ def checkpoint_key_for_save(name: str) -> str:
 
 
 class SDARQModel(BaseQModel):
+    TRAITS = frozenset({caps.TRAIT.CAUSAL})
+    SUPPORTS = caps.SDPA
+
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.sdar.SDARConfig",
         model_class="gptqmodel.models.ports.sdar.SDARForCausalLM",

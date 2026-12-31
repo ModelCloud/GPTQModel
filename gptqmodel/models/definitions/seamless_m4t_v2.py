@@ -2,12 +2,17 @@
 # SPDX-License-Identifier: Apache-2.0
 """Quantize the SeamlessM4T v2 text decoder from speech and target text."""
 
+from gptqmodel import capabilities as caps
+
 from ..local import LocalModelLoader
 from ..ports.seamless_m4t_v2.checkpoint import checkpoint_key, checkpoint_key_for_lazy_load
 from .seamless_m4t import SeamlessM4TQModel
 
 
 class SeamlessM4Tv2QModel(SeamlessM4TQModel):
+    TRAITS = frozenset({caps.TRAIT.AUDIO})
+    SUPPORTS = caps.SDPA
+
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.seamless_m4t_v2.configuration.SeamlessM4Tv2Config",
         model_class="gptqmodel.models.ports.seamless_m4t_v2.modeling.SeamlessM4Tv2ForSpeechToText",

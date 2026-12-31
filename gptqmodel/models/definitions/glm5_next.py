@@ -19,6 +19,8 @@ from typing import Any
 import torch
 from torch import nn
 
+from gptqmodel import capabilities as caps
+
 from ...utils.exl3_router_candidates import bind_sigmoid_grouped_router_recovery
 from ...utils.model import move_to
 from ..base import BaseQModel
@@ -209,6 +211,9 @@ class Glm5NextQuantizationLoader(LocalModelLoader):
 
 
 class Glm5NextQModel(GlmSharedIndexerAwqReplayMixin, BaseQModel):
+    TRAITS = frozenset({caps.TRAIT.MOE})
+    SUPPORTS = caps.SDPA
+
     shared_input_verified_model_types = frozenset({"glm5_next"})
 
     awq_groups_from_tree_order = True

@@ -4,12 +4,17 @@
 
 from dataclasses import replace
 
+from gptqmodel import capabilities as caps
+
 from ..local import LocalModelLoader
 from ..ports.vilt.checkpoint import checkpoint_key
 from .vit import ViTQModel
 
 
 class ViltQModel(ViTQModel):
+    TRAITS = frozenset()
+    SUPPORTS = caps.EAGER
+
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.vilt.configuration.ViltConfig",
         model_class="gptqmodel.models.ports.vilt.modeling.ViltForQuestionAnswering",
@@ -26,6 +31,9 @@ class ViltQModel(ViTQModel):
 
 
 class ViltPairQModel(ViltQModel):
+    TRAITS = frozenset({caps.TRAIT.VISION})
+    SUPPORTS = caps.EAGER
+
     loader = replace(
         ViltQModel.loader,
         model_class="gptqmodel.models.ports.vilt.modeling.ViltForImagesAndTextClassification",
@@ -34,6 +42,9 @@ class ViltPairQModel(ViltQModel):
 
 
 class ViltRetrievalQModel(ViltQModel):
+    TRAITS = frozenset({caps.TRAIT.VISION})
+    SUPPORTS = caps.EAGER
+
     loader = replace(
         ViltQModel.loader,
         model_class="gptqmodel.models.ports.vilt.modeling.ViltForImageAndTextRetrieval",

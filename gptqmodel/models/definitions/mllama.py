@@ -7,6 +7,8 @@ from types import SimpleNamespace
 
 import torch
 
+from gptqmodel import capabilities as caps
+
 from ...utils.model import get_module, get_module_name, move_to
 from ..base import BaseQModel
 from ..fusable import FusableConfig, LlamaFusableConfig
@@ -15,6 +17,9 @@ from ..local import LocalModelLoader
 
 # TODO FIXME: we currently do not support quantizing cross attention layer (pixel_values)
 class MLlamaQModel(BaseQModel):
+    TRAITS = frozenset({caps.TRAIT.VISION})
+    SUPPORTS = caps.SDPA_FLEX
+
     # NativeForPreTraining resolves the vendored MllamaForConditionalGeneration for mllama.
     fusable = FusableConfig("mllama").merge(LlamaFusableConfig())
 
@@ -228,6 +233,9 @@ class MLlamaQModel(BaseQModel):
 
 
 class MLlamaTextQModel(MLlamaQModel):
+    TRAITS = frozenset({caps.TRAIT.CAUSAL})
+    SUPPORTS = caps.SDPA_FLEX
+
     fusable = FusableConfig("mllama_text_model").merge(MLlamaQModel.fusable)
 
     # Transformers' causal-LM table has no `mllama_text_model` entry; bind the

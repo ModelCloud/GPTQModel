@@ -1,10 +1,15 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
+from gptqmodel import capabilities as caps
+
 from ..base import BaseQModel
 from ..local import DecoderCheckpointLoader
 
 
 class XLNetDecoderQModel(BaseQModel):
+    TRAITS = frozenset()
+    SUPPORTS = caps.EAGER
+
     loader = DecoderCheckpointLoader(
         config_class="gptqmodel.models.ports.xlnet_decoder.XLNetConfig",
         model_class="gptqmodel.models.ports.xlnet_decoder.XLNetLMHeadModel",

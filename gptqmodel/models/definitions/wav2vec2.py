@@ -5,12 +5,17 @@
 import torch
 from torch import nn
 
+from gptqmodel import capabilities as caps
+
 from ..base import BaseQModel
 from ..local import DecoderCheckpointLoader, LocalModelLoader
 from ..ports.wav2vec2.checkpoint import checkpoint_key
 
 
 class Wav2Vec2CTCQModel(BaseQModel):
+    TRAITS = frozenset({caps.TRAIT.AUDIO})
+    SUPPORTS = caps.SDPA
+
     loader = DecoderCheckpointLoader(
         config_class="gptqmodel.models.ports.wav2vec2.configuration.Wav2Vec2Config",
         model_class="gptqmodel.models.ports.wav2vec2.modeling.Wav2Vec2ForCTC",
@@ -46,6 +51,9 @@ class Wav2Vec2CTCQModel(BaseQModel):
 
 
 class Wav2Vec2ClassificationQModel(Wav2Vec2CTCQModel):
+    TRAITS = frozenset({caps.TRAIT.AUDIO})
+    SUPPORTS = caps.SDPA
+
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.wav2vec2.configuration.Wav2Vec2Config",
         model_class="gptqmodel.models.ports.wav2vec2.modeling.Wav2Vec2ForSequenceClassification",

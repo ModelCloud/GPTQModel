@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Quantize the image encoder of a paired SigLIP checkpoint."""
 
+from gptqmodel import capabilities as caps
+
 from ..local import LocalModelLoader
 from ..ports.clipseg.checkpoint import checkpoint_key as clip_key
 from .vit import ViTQModel
@@ -14,6 +16,9 @@ def checkpoint_key(name):
 
 
 class SiglipQModel(ViTQModel):
+    TRAITS = frozenset()
+    SUPPORTS = caps.SDPA_FLEX | caps.CONDITIONAL_FLASH
+
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.native.siglip.configuration_siglip.SiglipConfig",
         model_class="gptqmodel.models.ports.native.siglip.modeling_siglip.SiglipModel",

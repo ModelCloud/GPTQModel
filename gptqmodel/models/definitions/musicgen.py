@@ -1,10 +1,15 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
+from gptqmodel import capabilities as caps
+
 from ..base import BaseQModel
 from ..local import LocalModelLoader
 
 
 class MusicgenQModel(BaseQModel):
+    TRAITS = frozenset({caps.TRAIT.CAUSAL})
+    SUPPORTS = caps.SDPA
+
     lazy_checkpoint_aliases = (
         (r"\.cross_attn\.", ".encoder_attn."),
         (r"\.cross_attn_layer_norm\.", ".encoder_attn_layer_norm."),
@@ -35,6 +40,9 @@ class MusicgenQModel(BaseQModel):
 
 
 class MusicgenMelodyQModel(MusicgenQModel):
+    TRAITS = frozenset({caps.TRAIT.CAUSAL})
+    SUPPORTS = caps.SDPA
+
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.musicgen.MusicgenMelodyDecoderConfig",
         model_class="gptqmodel.models.ports.musicgen.MusicgenMelodyForCausalLM",
@@ -60,6 +68,9 @@ def _composite_loader(family):
 
 
 class MusicgenCompositeQModel(MusicgenQModel):
+    TRAITS = frozenset()
+    SUPPORTS = caps.SDPA
+
     loader = _composite_loader("Musicgen")
     checkpoint_key_for_load = staticmethod(composite_checkpoint_key)
     checkpoint_key_for_lazy_load = composite_checkpoint_key
@@ -81,6 +92,9 @@ class MusicgenCompositeQModel(MusicgenQModel):
 
 
 class MusicgenMelodyCompositeQModel(MusicgenCompositeQModel):
+    TRAITS = frozenset()
+    SUPPORTS = caps.SDPA
+
     loader = _composite_loader("MusicgenMelody")
     calibration_device_modules = (*MusicgenCompositeQModel.calibration_device_modules, "audio_enc_to_dec_proj")
     module_tree = ["decoder", *MusicgenMelodyQModel.module_tree]

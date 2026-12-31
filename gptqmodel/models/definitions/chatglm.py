@@ -7,6 +7,7 @@ from typing import List
 import pcre
 import torch
 
+from gptqmodel import capabilities as caps
 from gptqmodel_torch.checkpoint_keys import (
     CHATGLM_FUSED_GATE_UP,
     CHATGLM_FUSED_GATE_UP_ALIASES,
@@ -19,6 +20,9 @@ from ..local import LocalModelLoader
 
 
 class ChatGLMQModel(BaseQModel):
+    TRAITS = frozenset()
+    SUPPORTS = caps.SDPA
+
     lazy_checkpoint_aliases = tuple(
         (pcre.escape(CHATGLM_FUSED_GATE_UP), source) for source in CHATGLM_FUSED_GATE_UP_ALIASES
     )

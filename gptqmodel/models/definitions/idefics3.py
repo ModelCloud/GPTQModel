@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Quantize Idefics3's text decoder with the image tower kept dense."""
 
+from gptqmodel import capabilities as caps
 from gptqmodel_torch.checkpoint_keys import canonicalize_checkpoint_key
 
 from ..local import LocalModelLoader
@@ -9,6 +10,9 @@ from .smolvlm import SmolVLMQModel
 
 
 class Idefics3QModel(SmolVLMQModel):
+    TRAITS = frozenset()
+    SUPPORTS = caps.SDPA_FLEX | caps.CONDITIONAL_FLASH
+
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.idefics3.configuration.Idefics3Config",
         model_class="gptqmodel.models.ports.idefics3.modeling.Idefics3ForConditionalGeneration",

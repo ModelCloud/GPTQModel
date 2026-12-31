@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Quantize Idefics2's Mistral decoder with the vision and Perceiver weights kept dense."""
 
+from gptqmodel import capabilities as caps
 from gptqmodel_torch.checkpoint_keys import canonicalize_checkpoint_key
 
 from ..local import LocalModelLoader
@@ -9,6 +10,9 @@ from .smolvlm import SmolVLMQModel
 
 
 class Idefics2QModel(SmolVLMQModel):
+    TRAITS = frozenset()
+    SUPPORTS = caps.SDPA_FLEX | caps.FLASH
+
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.native.idefics2.configuration_idefics2.Idefics2Config",
         model_class="gptqmodel.models.ports.native.idefics2.modeling_idefics2.Idefics2ForConditionalGeneration",

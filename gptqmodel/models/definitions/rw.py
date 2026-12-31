@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # Contact: qubitium@modelcloud.ai, x.com/qubitium
 
+from gptqmodel import capabilities as caps
 from gptqmodel_torch.checkpoint_keys import apply_checkpoint_key_replacements
 
 from ..base import BaseQModel
@@ -20,6 +21,9 @@ _FALCON_DENSE_EXPORT_REPLACEMENTS = (
 
 class RwgQModel(BaseQModel):
     """Historical RW aliases with explicit config translation to native Falcon."""
+    TRAITS = frozenset({caps.TRAIT.CAUSAL})
+    SUPPORTS = caps.SDPA
+
 
     require_trust_remote_code = False
 
@@ -114,6 +118,9 @@ class FalconQModel(RwgQModel):
     The two-norm parallel decoder is a different layout (``ln_attn``/``ln_mlp``);
     ``_model_module_tree`` selects it from the live config.
     """
+    TRAITS = frozenset({caps.TRAIT.CAUSAL})
+    SUPPORTS = caps.SDPA
+
 
     # Both ALiBi and RoPE use the vendored Falcon model.
     loader = LocalModelLoader(

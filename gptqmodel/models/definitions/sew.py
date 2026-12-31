@@ -2,12 +2,17 @@
 # SPDX-License-Identifier: Apache-2.0
 """GPTQ and plain AWQ for the squeezed encoder's Transformer layers."""
 
+from gptqmodel import capabilities as caps
+
 from ..local import DecoderCheckpointLoader
 from ..ports.sew.checkpoint import checkpoint_key
 from .wav2vec2 import Wav2Vec2CTCQModel
 
 
 class SEWCTCQModel(Wav2Vec2CTCQModel):
+    TRAITS = frozenset()
+    SUPPORTS = caps.SDPA
+
     loader = DecoderCheckpointLoader(
         config_class="gptqmodel.models.ports.sew.configuration.SEWConfig",
         model_class="gptqmodel.models.ports.sew.modeling.SEWForCTC",

@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Any, Dict, Optional
 
 import torch
 
+from gptqmodel import capabilities as caps
 from gptqmodel.models.ports.runtime import GenerationConfig, is_pil_image
 
 from ...utils.calibration import batched_conversations
@@ -36,6 +37,9 @@ IMAGENET_STD = (0.229, 0.224, 0.225)
 
 
 class InternVLChatQModel(BaseQModel):
+    TRAITS = frozenset()
+    SUPPORTS = caps.EAGER
+
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.internvl_chat.configuration_internvl_chat.InternVLChatConfig",
         model_class="gptqmodel.models.ports.internvl_chat.modeling_internvl_chat.InternVLChatModel",

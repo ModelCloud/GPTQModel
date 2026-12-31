@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Kimi-VL A3B-Instruct definition and quantization ownership."""
 
+from gptqmodel import capabilities as caps
+
 from ...utils.model import MODALITY
 from ..base import BaseQModel
 from ..local import LocalModelLoader
@@ -16,6 +18,9 @@ def kimi_vl_checkpoint_key_for_load(name: str) -> str:
 
 class KimiVLQModel(BaseQModel):
     """Quantize only the text decoder projections and routed/shared experts."""
+    TRAITS = frozenset({caps.TRAIT.MOE, caps.TRAIT.VISION})
+    SUPPORTS = caps.SDPA
+
 
     # The MLA attention, MoE router and multimodal towers have no qualified
     # fusion executor. Keep projection fusion disabled rather than guessing.

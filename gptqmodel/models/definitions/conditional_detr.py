@@ -1,11 +1,16 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
+from gptqmodel import capabilities as caps
+
 from ..local import LocalModelLoader
 from ..ports.conditional_detr.checkpoint import checkpoint_key
 from .d_fine import DFineQModel
 
 
 class ConditionalDetrQModel(DFineQModel):
+    TRAITS = frozenset({caps.TRAIT.VISION})
+    SUPPORTS = caps.SDPA
+
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.conditional_detr.configuration.ConditionalDetrConfig",
         model_class="gptqmodel.models.ports.conditional_detr.modeling.ConditionalDetrForObjectDetection",

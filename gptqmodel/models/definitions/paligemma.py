@@ -4,6 +4,8 @@
 
 from collections.abc import Mapping
 
+from gptqmodel import capabilities as caps
+
 from ...utils.model import MODALITY
 from ..base import BaseQModel
 from ..local import LocalModelLoader
@@ -18,6 +20,9 @@ def checkpoint_key(name):
 
 
 class PaliGemmaQModel(BaseQModel):
+    TRAITS = frozenset()
+    SUPPORTS = caps.SDPA
+
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.paligemma.modeling.PaliGemmaConfig",
         model_class="gptqmodel.models.ports.paligemma.modeling.PaliGemmaForConditionalGeneration",

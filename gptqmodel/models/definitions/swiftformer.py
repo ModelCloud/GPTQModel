@@ -3,12 +3,17 @@
 
 from dataclasses import replace
 
+from gptqmodel import capabilities as caps
+
 from ..local import LocalModelLoader
 from ..ports.swiftformer.checkpoint import checkpoint_key
 from .vit import ViTQModel
 
 
 class SwiftFormerQModel(ViTQModel):
+    TRAITS = frozenset({caps.TRAIT.VISION})
+    SUPPORTS = caps.EAGER
+
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.swiftformer.configuration.SwiftFormerConfig",
         model_class="gptqmodel.models.ports.swiftformer.modeling.SwiftFormerForImageClassification",
@@ -37,6 +42,9 @@ class SwiftFormerQModel(ViTQModel):
 
 
 class SwiftFormerFeaturesQModel(SwiftFormerQModel):
+    TRAITS = frozenset({caps.TRAIT.VISION})
+    SUPPORTS = caps.EAGER
+
     loader = replace(
         SwiftFormerQModel.loader,
         model_class="gptqmodel.models.ports.swiftformer.modeling.SwiftFormerModel",

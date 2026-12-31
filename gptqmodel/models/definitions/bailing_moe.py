@@ -3,6 +3,8 @@
 # SPDX-License-Identifier: Apache-2.0
 # Contact: qubitium@modelcloud.ai, x.com/qubitium
 
+from gptqmodel import capabilities as caps
+
 from ..base import BaseQModel
 from ..fusable import FusableConfig
 from ..local import LocalModelLoader
@@ -10,6 +12,9 @@ from ..moe_lifecycle import GateUpDownMoELifecycleHooks
 
 
 class BailingMoeQModel(BaseQModel):
+    TRAITS = frozenset({caps.TRAIT.MOE, caps.TRAIT.CAUSAL})
+    SUPPORTS = caps.SDPA
+
     awq_groups_from_tree_order = True
 
     fusable = FusableConfig("bailing_moe").with_routed_lora()

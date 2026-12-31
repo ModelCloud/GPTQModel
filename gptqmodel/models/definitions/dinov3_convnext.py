@@ -1,12 +1,17 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 
+from gptqmodel import capabilities as caps
+
 from ..local import LocalModelLoader
 from ..ports.dinov3_convnext.checkpoint import checkpoint_key
 from .convnext import ConvNextQModel
 
 
 class DINOv3ConvNextQModel(ConvNextQModel):
+    TRAITS = frozenset()
+    SUPPORTS = caps.EAGER
+
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.dinov3_convnext.configuration.DINOv3ConvNextConfig",
         model_class="gptqmodel.models.ports.dinov3_convnext.modeling.DINOv3ConvNextModel",

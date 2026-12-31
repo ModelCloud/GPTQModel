@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Quantize Granite 4.0 Vision's language decoder with vision conditioning."""
 
+from gptqmodel import capabilities as caps
+
 from ..local import LocalModelLoader
 from .llava import LlavaQModel
 
@@ -13,6 +15,9 @@ def checkpoint_key(name):
 
 
 class Granite4VisionQModel(LlavaQModel):
+    TRAITS = frozenset()
+    SUPPORTS = caps.SDPA
+
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.granite4_vision.configuration.Granite4VisionConfig",
         model_class="gptqmodel.models.ports.granite4_vision.modeling.Granite4VisionForConditionalGeneration",

@@ -1,6 +1,8 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 
+from gptqmodel import capabilities as caps
+
 from ...utils.model import MODALITY
 from ..local import LocalModelLoader
 from ..ports.maskformer.checkpoint import checkpoint_key
@@ -8,6 +10,9 @@ from .swin import SwinQModel
 
 
 class MaskFormerQModel(SwinQModel):
+    TRAITS = frozenset()
+    SUPPORTS = caps.EAGER
+
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.maskformer.configuration.MaskFormerConfig",
         model_class="gptqmodel.models.ports.maskformer.modeling.MaskFormerForInstanceSegmentation",

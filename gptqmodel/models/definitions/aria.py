@@ -1,10 +1,15 @@
 # SPDX-License-Identifier: Apache-2.0
+from gptqmodel import capabilities as caps
+
 from ...utils.model import MODALITY
 from ..local import LocalModelLoader
 from .aria_text import AriaTextQModel
 
 
 class AriaQModel(AriaTextQModel):
+    TRAITS = frozenset({caps.TRAIT.MOE})
+    SUPPORTS = caps.SDPA | caps.CONDITIONAL_FLASH
+
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.aria.AriaConfig",
         model_class="gptqmodel.models.ports.aria.AriaForConditionalGeneration",

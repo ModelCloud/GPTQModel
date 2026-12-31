@@ -7,6 +7,7 @@ from typing import Dict
 
 import torch
 
+from gptqmodel import capabilities as caps
 from gptqmodel.models.ports.runtime import ProcessorMixin, create_causal_mask, create_sliding_window_causal_mask
 
 from ...utils.device import get_device
@@ -29,6 +30,9 @@ class CohereCompassQModel(BaseQModel):
     The vision tower stays in its native dtype. Quantization targets the text
     decoder, whose attention and MLP consume the same normalized layer input.
     """
+    TRAITS = frozenset()
+    SUPPORTS = caps.SDPA_FLEX | caps.FLASH
+
     fusable = FusableConfig("cohere_compass").merge(LlamaFusableConfig())
 
 

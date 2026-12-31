@@ -4,6 +4,8 @@
 
 from __future__ import annotations
 
+from gptqmodel import capabilities as caps
+
 from ...utils.model import MODALITY
 from ..base import BaseQModel
 from ..local import LocalModelLoader
@@ -49,6 +51,9 @@ class StepRoboticsLocalModelLoader(LocalModelLoader):
 
 class StepRoboticsQModel(BaseQModel):
     """Step3-VL-10B multimodal model with a dense Qwen3 text decoder."""
+    TRAITS = frozenset({caps.TRAIT.CAUSAL})
+    SUPPORTS = caps.EAGER
+
 
     loader = StepRoboticsLocalModelLoader(
         config_class=(

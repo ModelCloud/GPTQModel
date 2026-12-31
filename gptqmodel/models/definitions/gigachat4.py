@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+from gptqmodel import capabilities as caps
 from gptqmodel_torch.checkpoint_keys import canonicalize_checkpoint_key
 
 from ..base import BaseQModel
@@ -21,6 +22,9 @@ def _checkpoint_key_for_load(name: str) -> str:
 
 class GigaChat4QModel(BaseQModel):
     """GPT-QModel definition for GigaChat 4 sparse MLA/GDN MoE."""
+    TRAITS = frozenset({caps.TRAIT.MOE, caps.TRAIT.CAUSAL})
+    SUPPORTS = caps.SDPA_FLEX
+
 
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.gigachat4.GigaChat4Config",

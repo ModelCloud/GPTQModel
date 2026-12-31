@@ -3,6 +3,8 @@
 # SPDX-License-Identifier: Apache-2.0
 # Contact: qubitium@modelcloud.ai, x.com/qubitium
 
+from gptqmodel import capabilities as caps
+
 from ...utils.calibration import batched
 from ...utils.model import MODALITY, get_module
 from ..base import BaseQModel
@@ -13,6 +15,9 @@ from ._vlm_calibration import prepare_vlm_calibration_dataset
 
 
 class DeepSeekOCR2QModel(BaseQModel):
+    TRAITS = frozenset({caps.TRAIT.MOE})
+    SUPPORTS = caps.SDPA
+
     fusable = FusableConfig("deepseek_ocr2").merge(LlamaFusableConfig(), profiles=("qkv",))
 
     loader = LocalModelLoader(

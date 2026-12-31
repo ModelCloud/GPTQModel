@@ -3,6 +3,8 @@
 # SPDX-License-Identifier: Apache-2.0
 # Contact: qubitium@modelcloud.ai, x.com/qubitium
 
+from gptqmodel import capabilities as caps
+
 from ..base import BaseQModel
 from ..fusable import FusableConfig, LlamaFusableConfig
 from ..local import LocalModelLoader
@@ -11,6 +13,9 @@ from ..moe_lifecycle import GateUpDownMoELifecycleHooks
 
 class Qwen2MoeQModel(BaseQModel):
     """Qwen2 MoE definition aligned to the upstream HF forward execution order."""
+    TRAITS = frozenset({caps.TRAIT.MOE, caps.TRAIT.CAUSAL, caps.TRAIT.ROPE})
+    SUPPORTS = caps.SDPA_FLEX | caps.CONDITIONAL_FLASH
+
 
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.native.auto.NativeConfig",

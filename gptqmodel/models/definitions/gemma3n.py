@@ -7,6 +7,8 @@ from types import MethodType
 
 import torch
 
+from gptqmodel import capabilities as caps
+
 from ...utils.device import get_device
 from ...utils.model import get_module_by_name_prefix, move_to, nested_move_to
 from ..fusable import FusableConfig, LlamaFusableConfig
@@ -227,6 +229,9 @@ def _restore_gemma3n_per_layer_input_capture(model_def):
 
 
 class Gemma3nTextQModel(LlamaQModel):
+    TRAITS = frozenset({caps.TRAIT.CAUSAL})
+    SUPPORTS = caps.SDPA_FLEX | caps.FLASH
+
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.native.auto.NativeConfig",
         model_class="gptqmodel.models.ports.native.auto.NativeForCausalLM",
@@ -299,6 +304,9 @@ class Gemma3nTextQModel(LlamaQModel):
 
 
 class Gemma3nForConditionalGenerationGPTQ(Gemma3nTextQModel):
+    TRAITS = frozenset()
+    SUPPORTS = caps.SDPA_FLEX | caps.FLASH
+
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.native.auto.NativeConfig",
         model_class="gptqmodel.models.ports.native.auto.NativeForCausalLM",

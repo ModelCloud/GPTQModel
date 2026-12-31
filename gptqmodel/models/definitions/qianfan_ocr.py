@@ -1,6 +1,8 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 
+from gptqmodel import capabilities as caps
+
 from ..local import LocalModelLoader
 from ..ports.qianfan_ocr.checkpoint import checkpoint_key
 from .internvl import InternVLQModel
@@ -9,6 +11,9 @@ from .qwen3 import Qwen3QModel
 
 class QianfanOCRQModel(InternVLQModel):
     """Quantize Qianfan-OCR's language decoder, retaining its dense image path."""
+    TRAITS = frozenset()
+    SUPPORTS = caps.SDPA_FLEX | caps.FLASH
+
 
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.qianfan_ocr.configuration.QianfanOCRConfig",

@@ -4,6 +4,8 @@
 
 from collections.abc import Mapping
 
+from gptqmodel import capabilities as caps
+
 from ..local import LocalModelLoader
 from ..ports.kosmos25.checkpoint import checkpoint_key
 from ._vlm_calibration import finalize_conversation_batches, pop_conversation_calibration_options
@@ -11,6 +13,9 @@ from .kosmos2 import Kosmos2QModel
 
 
 class Kosmos25QModel(Kosmos2QModel):
+    TRAITS = frozenset()
+    SUPPORTS = caps.SDPA
+
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.kosmos25.configuration.Kosmos25Config",
         model_class="gptqmodel.models.ports.kosmos25.modeling.Kosmos25ForConditionalGeneration",

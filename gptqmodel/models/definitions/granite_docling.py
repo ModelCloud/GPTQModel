@@ -1,5 +1,7 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
+from gptqmodel import capabilities as caps
+
 from ...utils.model import MODALITY
 from ..base import BaseQModel
 from ..local import LocalModelLoader
@@ -7,6 +9,9 @@ from .base_qwen3_vl import DeepStackReplayMixin
 
 
 class GraniteDoclingQModel(DeepStackReplayMixin, BaseQModel):
+    TRAITS = frozenset()
+    SUPPORTS = caps.SDPA
+
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.granite_docling.GraniteDoclingConfig",
         model_class="gptqmodel.models.ports.granite_docling.GraniteDoclingForConditionalGeneration",

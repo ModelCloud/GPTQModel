@@ -7,6 +7,7 @@ from typing import List
 
 import torch
 
+from gptqmodel import capabilities as caps
 from gptqmodel_torch.checkpoint_keys import apply_checkpoint_key_replacements
 
 from ...utils.model import get_module_by_name_prefix
@@ -62,6 +63,9 @@ _OPT_DENSE_EXPORT_REPLACEMENTS = (
 
 
 class OptQModel(BaseQModel):
+    TRAITS = frozenset({caps.TRAIT.CAUSAL})
+    SUPPORTS = caps.SDPA
+
     lazy_checkpoint_aliases = (
         (r"\.up\.", ".fc1."),
         (r"\.down\.", ".fc2."),

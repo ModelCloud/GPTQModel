@@ -2,12 +2,17 @@
 # SPDX-License-Identifier: Apache-2.0
 """Quantize M2M100 and dense NLLB decoders from paired translations."""
 
+from gptqmodel import capabilities as caps
+
 from ..base import BaseQModel
 from ..local import DecoderCheckpointLoader
 from ..ports.m2m100.checkpoint import LAZY_CHECKPOINT_ALIASES, checkpoint_key, checkpoint_key_for_lazy_load
 
 
 class M2M100QModel(BaseQModel):
+    TRAITS = frozenset()
+    SUPPORTS = caps.SDPA
+
     loader = DecoderCheckpointLoader(
         config_class="gptqmodel.models.ports.m2m100.configuration.M2M100Config",
         model_class="gptqmodel.models.ports.m2m100.modeling.M2M100ForConditionalGeneration",

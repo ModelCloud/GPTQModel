@@ -3,6 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # Contact: qubitium@modelcloud.ai, x.com/qubitium
 
+from gptqmodel import capabilities as caps
 from gptqmodel.models.ports.runtime import ProcessorMixin
 
 from ...utils.audio import process_audio_info
@@ -13,6 +14,9 @@ from .qwen2 import Qwen2QModel
 
 
 class Qwen2AudioGPTQ(BaseQModel):
+    TRAITS = frozenset({caps.TRAIT.AUDIO})
+    SUPPORTS = caps.SDPA
+
     fusable = FusableConfig("qwen2_audio").merge(Qwen2QModel.fusable)
 
     loader = LocalModelLoader(

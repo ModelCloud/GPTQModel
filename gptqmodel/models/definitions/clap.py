@@ -1,12 +1,17 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 
+from gptqmodel import capabilities as caps
+
 from ..local import LocalModelLoader
 from ..ports.clap.checkpoint import checkpoint_key
 from .swin import SwinQModel
 
 
 class ClapQModel(SwinQModel):
+    TRAITS = frozenset()
+    SUPPORTS = caps.EAGER
+
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.clap.configuration.ClapConfig",
         model_class="gptqmodel.models.ports.clap.modeling.ClapModel",
