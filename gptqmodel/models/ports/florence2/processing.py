@@ -4,6 +4,7 @@
 
 import pcre
 
+from ...processing import save_tokenizer
 from ..native.clip.image_processing_clip import CLIPImageProcessor
 from ..runtime import BatchFeature, ProcessorMixin
 from .configuration import Florence2Config
@@ -78,7 +79,7 @@ class Florence2Processor(ProcessorMixin):
 
     def save(self, dst, **kwargs):
         self.image_processor.save(dst, **kwargs)
-        return self.tokenizer.save(dst, **kwargs)
+        return save_tokenizer(self.tokenizer, dst, **kwargs)
 
     def _image_slots(self, height, width):
         for kernel, stride, padding in self.patch_geometry:

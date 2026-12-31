@@ -8,6 +8,7 @@ import torch
 
 from gptqmodel.models.ports.runtime import ProcessorMixin
 
+from ...processing import save_tokenizer
 from ..native.clip.image_processing_clip import CLIPImageProcessor
 from ..native.siglip.image_processing_siglip import SiglipImageProcessor
 from ..runtime import BatchFeature
@@ -216,5 +217,5 @@ class OvisProcessor(ProcessorMixin):
 
     def save(self, dst, **kwargs):
         self.image_processor.save(dst, **kwargs)
-        self.tokenizer.save(dst, **kwargs)
+        save_tokenizer(self.tokenizer, dst, **kwargs)
         self.config.save(dst)

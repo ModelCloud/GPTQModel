@@ -10,6 +10,7 @@ import torch
 
 from gptqmodel_torch.log_mel_encoder import spatial_audio_token_count
 
+from ...processing import save_tokenizer
 from ..native.whisper.feature_extraction_whisper import WhisperFeatureExtractor
 from ..runtime import BatchFeature, TokenizersBackend
 
@@ -42,7 +43,7 @@ class Qwen3ASRProcessor:
         root = Path(dst)
         root.mkdir(parents=True, exist_ok=True)
         (root / "processor_config.json").write_text(json.dumps(self.settings, indent=2) + "\n")
-        return self.tokenizer.save(dst, **kwargs)
+        return save_tokenizer(self.tokenizer, dst, **kwargs)
 
     def apply_transcription_request(self, audio, *, language=None, sampling_rate=16000, return_tensors="pt"):
         if sampling_rate != self.sampling_rate:

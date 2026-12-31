@@ -16,6 +16,7 @@ import torch
 from gptqmodel.models.ports.runtime import ProcessorMixin
 
 from ....utils.hub import cached_file
+from ...processing import save_tokenizer
 from .configuration_minicpm import MiniCPMVConfig
 from .image_processing_minicpmv import MiniCPMVBatchFeature, MiniCPMVImageProcessor
 
@@ -61,7 +62,7 @@ class MiniCPMVProcessor(ProcessorMixin):
         path = Path(dst)
         path.mkdir(parents=True, exist_ok=True)
         self.image_processor.save(path)
-        self.tokenizer.save(path)
+        save_tokenizer(self.tokenizer, path)
         destination = path / "processor_config.json"
         destination.write_text(json.dumps({"processor_class": type(self).__name__}, indent=2) + "\n")
         return [str(destination)]

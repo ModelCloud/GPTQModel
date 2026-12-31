@@ -13,6 +13,7 @@ import torch
 import torchvision
 from torch.nn.utils.rnn import pad_sequence
 
+from ...processing import save_tokenizer
 from ..runtime import (
     BaseImageProcessor,
     BatchFeature,
@@ -415,7 +416,7 @@ class Phi4MMProcessor(ProcessorMixin):
             "audio_feat_stride": self.audio_processor.feat_stride,
         }
         (path / "preprocessor_config.json").write_text(json.dumps(settings, indent=2) + "\n", encoding="utf-8")
-        self.tokenizer.save(path, **kwargs)
+        save_tokenizer(self.tokenizer, path, **kwargs)
         return [str(path / "preprocessor_config.json")]
 
     def __call__(

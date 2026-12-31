@@ -3,6 +3,7 @@
 
 from tokenicer.compat.tokenization.legacy_bert import BertTokenizer
 
+from ...processing import save_tokenizer
 from ..runtime import ProcessorMixin
 from ..vit.processing import ViTImageProcessor
 
@@ -25,7 +26,7 @@ class ChineseCLIPProcessor(ProcessorMixin):
 
     def save(self, dst, **kwargs):
         self.image_processor.save(dst, **kwargs)
-        return self.tokenizer.save(dst, **kwargs)
+        return save_tokenizer(self.tokenizer, dst, **kwargs)
 
     def __call__(self, images=None, text=None, *, return_tensors="pt", padding=True, **kwargs):
         if images is None:

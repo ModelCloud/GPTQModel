@@ -125,6 +125,7 @@ from ..weight_loader.source import materialize_all_meta_from_source, materialize
 from ._const import DEVICE
 from .ports.native.auto import get_tokenizer_config
 from .ports.runtime import DecisionConfig, FeatureExtractionMixin, TokenizersBackend, is_processor
+from .processing import save_tokenizer
 
 
 log = setup_logger()
@@ -1118,7 +1119,7 @@ def _quant_runtime_format(quantize_config) -> tuple[Any, FORMAT]:
 
 def _save_tokenizer_and_processor(owner, save_dir: str) -> None:
     if owner.tokenizer:
-        owner.tokenizer.save(save_dir)
+        save_tokenizer(owner.tokenizer, save_dir)
     # Save the processor *after* the tokenizer. `processor.save_pretrained()` re-saves its
     # tokenizer and then writes the processor-level `chat_template.jinja`; saving in the
     # reverse order lets a text-only tokenizer template clobber the audio/vision-aware

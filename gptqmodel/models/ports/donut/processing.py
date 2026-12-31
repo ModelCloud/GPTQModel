@@ -5,6 +5,7 @@
 import torch
 from torch.nn import functional as F
 
+from ...processing import save_tokenizer
 from ..runtime import BatchFeature, ProcessorMixin
 from ..runtime.image_processing_backends import TorchvisionBackend
 from ..runtime.image_utils import SizeDict
@@ -157,7 +158,7 @@ class DonutProcessor(ProcessorMixin):
 
     def save(self, dst, **kwargs):
         self.image_processor.save(dst, **kwargs)
-        return self.tokenizer.save(dst, **kwargs)
+        return save_tokenizer(self.tokenizer, dst, **kwargs)
 
     def __call__(self, images=None, text=None, *, add_special_tokens=None, padding=False, truncation=False,
                  max_length=None, return_tensors="pt", **image_options):

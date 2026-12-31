@@ -4,6 +4,7 @@
 
 import torch
 
+from ...processing import save_tokenizer
 from ..native.siglip.image_processing_siglip import SiglipImageProcessor
 from ..runtime import BatchFeature, TokenizersBackend
 
@@ -32,7 +33,7 @@ class PaliGemmaProcessor:
 
     def save(self, dst, **kwargs):
         self.image_processor.save(dst, **kwargs)
-        return self.tokenizer.save(dst, **kwargs)
+        return save_tokenizer(self.tokenizer, dst, **kwargs)
 
     def __call__(self, images, text="", suffix=None, *, padding=True, return_tensors="pt"):
         texts = [text] if isinstance(text, str) else list(text)

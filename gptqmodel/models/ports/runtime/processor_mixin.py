@@ -36,6 +36,7 @@ from ....utils.hub import (
     list_repo_templates,
     resolve_revision,
 )
+from ...processing import save_tokenizer
 from . import logging
 from .audio_utils import AudioInput, load_audio, make_list_of_audio
 from .chat_template_utils import _normalize_chat_messages, render_jinja_template
@@ -750,10 +751,10 @@ class ProcessorMixin(PushToHubMixin):
                 attribute._set_processor_class(self.__class__.__name__)
                 # Save the tokenizer in its own vocab file. The other attributes are saved as part of `processor_config.json`
                 if attribute_name == modality:
-                    attribute.save(dst)
+                    save_tokenizer(attribute, dst)
                 else:
                     # if a model has multiple tokenizers, save the additional tokenizers in their own folders.
-                    attribute.save(os.path.join(dst, attribute_name))
+                    save_tokenizer(attribute, os.path.join(dst, attribute_name))
 
         # Store chat templates separately from the processor config.
         output_processor_file = os.path.join(dst, PROCESSOR_NAME)

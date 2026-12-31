@@ -9,6 +9,7 @@ from pathlib import Path
 import torch
 from torch.nn import functional as F
 
+from ...processing import save_tokenizer
 from ..native.clip.image_processing_clip import CLIPImageProcessor
 from ..runtime import BatchFeature, ProcessorMixin
 from ..runtime.image_utils import SizeDict, make_flat_list_of_images
@@ -55,7 +56,7 @@ class LlavaNextProcessor(ProcessorMixin):
         (root / "processor_config.json").write_text(json.dumps(settings, indent=2) + "\n")
         if self.chat_template is not None:
             (root / "chat_template.jinja").write_text(self.chat_template)
-        return self.tokenizer.save(dst, **kwargs)
+        return save_tokenizer(self.tokenizer, dst, **kwargs)
 
     def _rgb(self, image):
         return self.image_processor(

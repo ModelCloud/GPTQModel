@@ -8,6 +8,7 @@ from pathlib import Path
 import torch
 from torch.nn.utils.rnn import pad_sequence
 
+from ...processing import save_tokenizer
 from ..runtime import BatchFeature, ProcessorMixin
 from ..runtime.audio_utils import load_audio, make_list_of_audio_chat_template, mel_filter_bank
 from .configuration import GraniteSpeechConfig
@@ -57,7 +58,7 @@ class GraniteSpeechProcessor(ProcessorMixin):
         (root / "processor_config.json").write_text(json.dumps(settings, indent=2) + "\n")
         if self.chat_template is not None:
             (root / "chat_template.jinja").write_text(self.chat_template)
-        return self.tokenizer.save(dst, **kwargs)
+        return save_tokenizer(self.tokenizer, dst, **kwargs)
 
     def _features(self, clips):
         waveforms = []

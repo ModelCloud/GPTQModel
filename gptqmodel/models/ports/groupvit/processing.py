@@ -1,6 +1,7 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 
+from ...processing import save_tokenizer
 from ..native.clip.image_processing_clip import CLIPImageProcessor
 from ..runtime import ProcessorMixin
 from .configuration import GroupViTConfig
@@ -24,7 +25,7 @@ class GroupViTProcessor(ProcessorMixin):
 
     def save(self, dst, **kwargs):
         self.image_processor.save(dst, **kwargs)
-        return self.tokenizer.save(dst, **kwargs)
+        return save_tokenizer(self.tokenizer, dst, **kwargs)
 
     def __call__(self, images, text=None, *, return_tensors="pt", **kwargs):
         pixels = self.image_processor(images, return_tensors=return_tensors, **kwargs)

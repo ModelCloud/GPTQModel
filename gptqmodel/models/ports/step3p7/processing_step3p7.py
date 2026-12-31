@@ -12,6 +12,7 @@ from gptqmodel_torch.checkpoint_paths import get_config_selection_kwargs
 
 from ....utils.hub import cached_file
 from ....utils.loading import load_tokenizer
+from ...processing import save_tokenizer
 from ..runtime import BatchFeature, ProcessorMixin
 from ..runtime.io import safe_load_json_file
 from .configuration_step3p7 import Step3p7Config
@@ -109,7 +110,7 @@ class Step3p7Processor(ProcessorMixin):
         directory = Path(dst)
         directory.mkdir(parents=True, exist_ok=True)
         self.image_processor.save(directory)
-        self.tokenizer.save(directory)
+        save_tokenizer(self.tokenizer, directory)
         config = {
             "processor_class": type(self).__name__,
             "patch_token_len": self.patch_token_len,

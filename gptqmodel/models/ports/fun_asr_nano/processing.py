@@ -12,6 +12,7 @@ from torch.nn import functional as F
 from gptqmodel_torch.tokenization import Tokenicer
 
 from ....utils.hub import cached_file
+from ...processing import save_tokenizer
 from ..native.auto import _hub_options
 from ..runtime import BatchFeature, ProcessorMixin, SequenceFeatureExtractor, TokenizersBackend, safe_load_json_file
 from ..runtime.audio_utils import hertz_to_mel, load_audio, make_list_of_audio_chat_template, window_function
@@ -161,7 +162,7 @@ class FunAsrNanoProcessor(ProcessorMixin):
             "processor_class": type(self).__name__,
         }
         (root / "processor_config.json").write_text(json.dumps(settings, indent=2) + "\n")
-        return self.tokenizer.save(dst, **kwargs)
+        return save_tokenizer(self.tokenizer, dst, **kwargs)
 
     def apply_transcription_request(self, audio, *, language=None, prompt=None, keywords=None, tokenize=True, **kwargs):
         clips = _audio_batch(audio)

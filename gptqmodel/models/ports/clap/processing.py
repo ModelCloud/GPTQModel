@@ -5,6 +5,7 @@ import numpy as np
 import torch
 from tokenicer.compat.tokenization.legacy_roberta import RobertaTokenizer
 
+from ...processing import save_tokenizer
 from ..runtime import BatchFeature, ProcessorMixin, SequenceFeatureExtractor
 from ..runtime.audio_utils import make_list_of_audio_chat_template, mel_filter_bank, spectrogram, window_function
 
@@ -69,7 +70,7 @@ class ClapProcessor(ProcessorMixin):
 
     def save(self, dst, **kwargs):
         self.feature_extractor.save(dst, **kwargs)
-        return self.tokenizer.save(dst, **kwargs)
+        return save_tokenizer(self.tokenizer, dst, **kwargs)
 
     def __call__(self, audio=None, text=None, *, sampling_rate=None, return_tensors="pt", padding=True, **kwargs):
         if audio is None:

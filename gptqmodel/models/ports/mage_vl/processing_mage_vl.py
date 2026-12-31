@@ -33,6 +33,8 @@ from typing import List, Optional, Sequence, Union
 import pcre
 import torch
 
+from ...processing import save_tokenizer
+
 
 # Special-token strings used by the checkpoint's tokenizer / chat_template.
 VISION_START = "<|vision_start|>"
@@ -175,7 +177,7 @@ class MageVLProcessor:
             raise ValueError("Saving a Mage-VL processor requires an image processor.")
         path = Path(dst)
         path.mkdir(parents=True, exist_ok=True)
-        self.tokenizer.save(path, **kwargs)
+        save_tokenizer(self.tokenizer, path, **kwargs)
         self.image_processor.save(path)
         config_path = path / "preprocessor_config.json"
         config = json.loads(config_path.read_text())

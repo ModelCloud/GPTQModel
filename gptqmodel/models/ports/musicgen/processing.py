@@ -8,6 +8,7 @@ from pathlib import Path
 import torch
 from torch.nn import functional as F
 
+from ...processing import save_tokenizer
 from ..runtime import BatchFeature, TokenizersBackend
 
 
@@ -31,7 +32,7 @@ class MusicgenProcessor:
         root = Path(dst)
         root.mkdir(parents=True, exist_ok=True)
         (root / "preprocessor_config.json").write_text(json.dumps(self.settings, indent=2) + "\n")
-        return self.tokenizer.save(dst, **kwargs)
+        return save_tokenizer(self.tokenizer, dst, **kwargs)
 
     def _chroma(self, audio):
         n_fft = self.settings["n_fft"]

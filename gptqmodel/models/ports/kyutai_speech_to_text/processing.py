@@ -10,6 +10,7 @@ import torch
 from torch.nn import functional as F
 
 from ....utils.hub import cached_file
+from ...processing import save_tokenizer
 from ..native.auto import NativeTokenizer
 from ..runtime import BatchFeature, ProcessorMixin, safe_load_json_file
 
@@ -41,7 +42,7 @@ class KyutaiSpeechToTextProcessor(ProcessorMixin):
         target = Path(dst)
         target.mkdir(parents=True, exist_ok=True)
         (target / "preprocessor_config.json").write_text(json.dumps(self.settings, indent=2) + "\n", encoding="utf-8")
-        return self.tokenizer.save(dst, **kwargs)
+        return save_tokenizer(self.tokenizer, dst, **kwargs)
 
     def __call__(self, audio, *, sampling_rate=None, return_tensors="pt"):
         if sampling_rate is not None and sampling_rate != self.sampling_rate:

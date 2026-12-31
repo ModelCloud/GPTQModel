@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Document patches and Kosmos-2.5 image slots around Tokenicer text."""
 
+from ...processing import save_tokenizer
 from ..pix2struct.processing import Pix2StructImageProcessor
 from ..runtime import BatchFeature, ProcessorMixin
 from .configuration import Kosmos25Config
@@ -42,7 +43,7 @@ class Kosmos25Processor(ProcessorMixin):
 
     def save(self, dst, **kwargs):
         self.image_processor.save(dst, **kwargs)
-        return self.tokenizer.save(dst, **kwargs)
+        return save_tokenizer(self.tokenizer, dst, **kwargs)
 
     def __call__(self, images=None, text=None, *, padding=False, truncation=False, max_length=None,
                  padding_side=None, pad_to_multiple_of=None, return_tensors="pt", **image_options):

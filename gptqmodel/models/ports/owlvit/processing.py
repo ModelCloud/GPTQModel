@@ -3,6 +3,7 @@
 
 import torch
 
+from ...processing import save_tokenizer
 from ..runtime import ProcessorMixin
 from ..runtime.constants import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD
 from ..runtime.image_transforms import center_to_corners_format
@@ -81,7 +82,7 @@ class OwlViTProcessor(ProcessorMixin):
 
     def save(self, dst, **kwargs):
         self.image_processor.save(dst, **kwargs)
-        return self.tokenizer.save(dst, **kwargs)
+        return save_tokenizer(self.tokenizer, dst, **kwargs)
 
     def __call__(self, images, text=None, *, query_images=None, return_tensors="pt", **kwargs):
         pixels = self.image_processor(images, return_tensors=return_tensors, **kwargs)

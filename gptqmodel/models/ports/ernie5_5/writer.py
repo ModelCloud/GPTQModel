@@ -14,6 +14,7 @@ import torch
 from ....quantization.config import FORMAT
 from ....reshard import ShardConfig
 from ....utils.model import TensorSource, streaming_state_dict_to_shards
+from ...processing import save_tokenizer
 
 
 def _checkpoint_sources(model):
@@ -59,7 +60,7 @@ def save_checkpoint(wrapper, dst, *, meta, shard: ShardConfig, quantizer):
             (root / filename).write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
         tokenizer = getattr(wrapper, "tokenizer", None)
         if tokenizer is not None:
-            tokenizer.save(staging)
+            save_tokenizer(tokenizer, staging)
             tokenizer_config = root / "tokenizer_config.json"
             if tokenizer_config.is_file():
                 tokenizer_data = json.loads(tokenizer_config.read_text(encoding="utf-8"))

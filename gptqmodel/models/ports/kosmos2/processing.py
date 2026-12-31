@@ -6,6 +6,7 @@ import math
 
 import pcre
 
+from ...processing import save_tokenizer
 from ..native.clip.image_processing_clip import CLIPImageProcessor
 from ..runtime import BatchFeature, ProcessorMixin
 from .configuration import Kosmos2Config
@@ -83,7 +84,7 @@ class Kosmos2Processor(ProcessorMixin):
 
     def save(self, dst, **kwargs):
         self.image_processor.save(dst, **kwargs)
-        return self.tokenizer.save(dst, **kwargs)
+        return save_tokenizer(self.tokenizer, dst, **kwargs)
 
     def __call__(self, images=None, text=None, bboxes=None, *, num_image_tokens=None, first_image_token_id=4,
                  add_eos_token=False, padding=False, truncation=False, max_length=None, pad_to_multiple_of=None,

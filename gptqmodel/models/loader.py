@@ -44,6 +44,7 @@ from ..utils.tied_weights import (
 )
 from ..weight_loader.source import CheckpointSource
 from ..weight_loader.translate import CheckpointTranslator
+from .processing import save_tokenizer
 
 
 if ensure_modelscope_available():
@@ -4707,7 +4708,7 @@ def ModelLoader(cls):
                 else:
                     save_model(temp_dir, mlx_weights, donate_model=True)
                     save_config(mlx_config, config_path=temp_dir + "/config.json")
-                    tokenizer.save(temp_dir)
+                    save_tokenizer(tokenizer, temp_dir)
 
                     model, _ = load(temp_dir)
 

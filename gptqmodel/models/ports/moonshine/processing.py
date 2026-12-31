@@ -7,6 +7,7 @@ from pathlib import Path
 import numpy as np
 import torch
 
+from ...processing import save_tokenizer
 from ..runtime import BatchFeature, ProcessorMixin, SequenceFeatureExtractor
 from ..runtime.audio_utils import load_audio, make_list_of_audio_chat_template
 from .configuration import MoonshineConfig
@@ -73,7 +74,7 @@ class MoonshineProcessor(ProcessorMixin):
 
     def save(self, dst, **kwargs):
         self.feature_extractor.save(dst)
-        return self.tokenizer.save(dst, **kwargs)
+        return save_tokenizer(self.tokenizer, dst, **kwargs)
 
     def __call__(self, audio=None, text=None, padding=True, return_tensors="pt", **kwargs):
         if audio is None:

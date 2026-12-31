@@ -8,6 +8,7 @@ from pathlib import Path
 import numpy as np
 import torch
 
+from ...processing import save_tokenizer
 from ..native.parakeet.feature_extraction_parakeet import ParakeetFeatureExtractor
 from ..runtime import TokenizersBackend
 
@@ -34,7 +35,7 @@ class CohereAsrV2Processor:
         root = Path(dst)
         root.mkdir(parents=True, exist_ok=True)
         (root / "processor_config.json").write_text(json.dumps(self.config, indent=2) + "\n")
-        return self.tokenizer.save(dst, **kwargs)
+        return save_tokenizer(self.tokenizer, dst, **kwargs)
 
     def decode(self, tokens, **kwargs):
         return self.tokenizer.decode(tokens, **kwargs)

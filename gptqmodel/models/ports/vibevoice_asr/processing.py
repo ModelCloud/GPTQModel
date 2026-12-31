@@ -11,6 +11,7 @@ from torch.nn import functional as F
 from torch.nn.utils.rnn import pad_sequence
 
 from ....utils.hub import cached_file
+from ...processing import save_tokenizer
 from ..native.auto import NativeTokenizer, _hub_options
 from ..runtime import BatchFeature, ProcessorMixin, safe_load_json_file
 from ..runtime.audio_utils import load_audio
@@ -48,7 +49,7 @@ class VibeVoiceAsrProcessor(ProcessorMixin):
         root = Path(dst)
         root.mkdir(parents=True, exist_ok=True)
         (root / "processor_config.json").write_text(json.dumps(self.settings, indent=2) + "\n")
-        return self.tokenizer.save(dst, **kwargs)
+        return save_tokenizer(self.tokenizer, dst, **kwargs)
 
     @staticmethod
     def _batch(audio):

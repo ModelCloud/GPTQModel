@@ -23,6 +23,7 @@ import pcre
 import torch
 from PIL import Image
 
+from ...processing import save_tokenizer
 from ..native.whisper.feature_extraction_whisper import WhisperFeatureExtractor
 from ..runtime import (
     BaseImageProcessor,
@@ -1090,7 +1091,7 @@ class MiniCPMOProcessor(ProcessorMixin):
         }
         filename = directory / "preprocessor_config.json"
         filename.write_text(json.dumps(values, indent=2) + "\n", encoding="utf-8")
-        self.tokenizer.save(directory)
+        save_tokenizer(self.tokenizer, directory)
         return [str(filename)]
 
     def get_audio_placeholder(

@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """UDOP page images and Tokenicer document inputs."""
 
+from ...processing import save_tokenizer
 from ..runtime import (
     IMAGENET_STANDARD_MEAN,
     IMAGENET_STANDARD_STD,
@@ -82,7 +83,7 @@ class UdopProcessor(ProcessorMixin):
 
     def save(self, dst, **kwargs):
         self.image_processor.save(dst, **kwargs)
-        return self.tokenizer.save(dst, **kwargs)
+        return save_tokenizer(self.tokenizer, dst, **kwargs)
 
     def __call__(self, images=None, text=None, *, text_pair=None, boxes=None, word_labels=None,
                  text_target=None, return_tensors="pt", apply_ocr=None, images_kwargs=None, **kwargs):

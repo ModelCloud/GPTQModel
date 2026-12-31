@@ -63,6 +63,7 @@ from typing import List, Optional, Sequence, Tuple, Union
 
 import torch
 
+from ..models.processing import save_tokenizer
 from ..nn_modules.qlinear._numerics import fp32_epilogue_context
 from ..quantization.quantizer import _neutralize_dead_columns
 from ..reshard import ShardConfig
@@ -2200,7 +2201,7 @@ def save_blockfloat_model(
         handle.write(modeling_source)
 
     if tokenizer is not None:
-        tokenizer.save(dst)
+        save_tokenizer(tokenizer, dst)
 
     return {
         "layers": len(bits_per_layer),

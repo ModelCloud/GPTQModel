@@ -10,6 +10,7 @@ import torch
 import torch.nn.functional as F
 
 from ....utils.hub import cached_file
+from ...processing import save_tokenizer
 from ..native.auto import NativeTokenizer
 from ..runtime import BatchFeature, ProcessorMixin, safe_load_json_file
 from ..runtime.audio_utils import mel_filter_bank
@@ -79,7 +80,7 @@ class VoxtralRealtimeProcessor(ProcessorMixin):
         root = Path(dst)
         root.mkdir(parents=True, exist_ok=True)
         (root / "processor_config.json").write_text(json.dumps(self.settings, indent=2) + "\n", encoding="utf-8")
-        return self.tokenizer.save(dst, **kwargs)
+        return save_tokenizer(self.tokenizer, dst, **kwargs)
 
     def _waveforms(self, audio):
         if audio is None or not len(audio):

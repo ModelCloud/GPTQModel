@@ -15,6 +15,7 @@ from typing import Optional
 
 import torch
 
+from ...processing import save_tokenizer
 from ..runtime import BatchFeature, ImagesKwargs, MultiModalData, ProcessingKwargs, ProcessorMixin, VideosKwargs
 
 
@@ -86,7 +87,7 @@ class ZDTaichu5_0_Processor(ProcessorMixin):
         path = Path(dst)
         path.mkdir(parents=True, exist_ok=True)
         self.image_processor.save(path)
-        self.tokenizer.save(path)
+        save_tokenizer(self.tokenizer, path)
         if hasattr(self, "config") and not (path / "config.json").exists():
             self.config.save(path)
         return []

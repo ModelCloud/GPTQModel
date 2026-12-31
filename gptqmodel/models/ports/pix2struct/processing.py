@@ -10,6 +10,7 @@ import torch
 from torch.nn import functional as F
 
 from ....utils.hub import cached_file
+from ...processing import save_tokenizer
 from ..runtime import BatchFeature, ProcessorMixin
 from ..runtime.image_processing_backends import TorchvisionBackend
 from ..runtime.processing import ImagesKwargs
@@ -132,7 +133,7 @@ class Pix2StructProcessor(ProcessorMixin):
 
     def save(self, dst, **kwargs):
         self.image_processor.save(dst, **kwargs)
-        return self.tokenizer.save(dst, **kwargs)
+        return save_tokenizer(self.tokenizer, dst, **kwargs)
 
     def __call__(self, images=None, text=None, *, header_text=None, padding=False, truncation=False, max_length=None,
                  add_special_tokens=None, return_tensors="pt", **image_options):

@@ -3,6 +3,7 @@
 
 import torch
 
+from ...processing import save_tokenizer
 from ..runtime import BatchFeature, ProcessorMixin
 from ..runtime.image_processing_backends import TorchvisionBackend
 from .configuration import GroundingDinoConfig
@@ -80,7 +81,7 @@ class GroundingDinoProcessor(ProcessorMixin):
 
     def save(self, dst, **kwargs):
         self.image_processor.save(dst, **kwargs)
-        return self.tokenizer.save(dst, **kwargs)
+        return save_tokenizer(self.tokenizer, dst, **kwargs)
 
     def __call__(self, images, text, *, return_tensors="pt", padding=True, truncation=False, max_length=None, **image_kwargs):
         pixels = self.image_processor(images, return_tensors=return_tensors, **image_kwargs)

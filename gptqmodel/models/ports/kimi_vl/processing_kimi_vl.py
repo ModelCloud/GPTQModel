@@ -9,6 +9,7 @@ from pathlib import Path
 import torch
 from PIL import Image
 
+from ...processing import save_tokenizer
 from .image_processing_kimi_vl import KimiVLImageProcessor
 
 
@@ -90,7 +91,7 @@ class KimiVLProcessor:
         root = Path(dst)
         root.mkdir(parents=True, exist_ok=True)
         self.image_processor.save(root)
-        self.tokenizer.save(root, **kwargs)
+        save_tokenizer(self.tokenizer, root, **kwargs)
         if self.config is not None and hasattr(self.config, "save"):
             self.config.save(root)
         return root

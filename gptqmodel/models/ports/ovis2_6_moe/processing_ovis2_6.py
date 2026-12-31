@@ -9,6 +9,7 @@ import torch
 
 from gptqmodel.models.ports.runtime import ProcessorMixin
 
+from ...processing import save_tokenizer
 from ..native.siglip.image_processing_siglip import SiglipImageProcessor
 from .vision import (
     IMAGE_PLACEHOLDER,
@@ -50,7 +51,7 @@ class Ovis26Processor(ProcessorMixin):
 
     def save(self, dst, **kwargs):
         self.image_processor.save(dst, **kwargs)
-        self.tokenizer.save(dst, **kwargs)
+        save_tokenizer(self.tokenizer, dst, **kwargs)
 
     def __call__(self, messages, **kwargs):
         ids, pixels, grids = self.preprocess_inputs(messages, **kwargs)

@@ -10,6 +10,7 @@ import torch
 
 from gptqmodel.models.ports.runtime import ProcessorMixin
 
+from ...processing import save_tokenizer
 from ..native.siglip.image_processing_pil_siglip import SiglipImageProcessorPil
 from ..runtime import BatchFeature
 from .configuration_ovis2_5 import Ovis2_5_Config
@@ -51,7 +52,7 @@ class Ovis2_5Processor(ProcessorMixin):
     def save(self, dst, **kwargs):
         os.makedirs(dst, exist_ok=True)
         self.image_processor.save(dst)
-        self.tokenizer.save(dst)
+        save_tokenizer(self.tokenizer, dst)
         # A standalone processor needs the merge stride and image budgets on reload.
         # Leave a model writer's existing (possibly quantized) config untouched.
         if not os.path.exists(os.path.join(dst, "config.json")):

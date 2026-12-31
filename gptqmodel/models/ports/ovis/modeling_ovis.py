@@ -8,6 +8,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from ...processing import save_tokenizer
 from ..model_entry import TypedModelBase
 from ..native.clip.modeling_clip import CLIPVisionModel
 from ..native.gemma2.modeling_gemma2 import Gemma2ForCausalLM
@@ -313,5 +314,5 @@ class Ovis(TypedModelBase, GenerationMixin):
         self.visual_tokenizer.image_processor.save(dst)
         tokenizer = self.get_text_tokenizer()
         if tokenizer is not None:
-            tokenizer.save(dst)
+            save_tokenizer(tokenizer, dst)
         return result
