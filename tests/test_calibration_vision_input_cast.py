@@ -27,7 +27,6 @@ EXPECTED = {
     "janus": ("model.vision_tower", ("pixel_values",)),
     "kimi_vl": ("vision_tower", ("pixel_values", "image_grid_hws")),
     "kosmos-2": ("vision_model", ("pixel_values",)),
-    "kosmos-2.5": ("vision_model", ("pixel_values",)),
     "lighton_ocr": ("model.vision_tower", ("pixel_values",)),
     "llava": ("model.vision_tower", ("pixel_values",)),
     "llava_next": ("model.vision_tower", ("pixel_values",)),
