@@ -15786,6 +15786,112 @@ Scratch contract:
   carriers and releases each decoded, delta and squared plane before the next
   chunk.  Non-NVFP4 modes retain the full decode.
 
+## Calibration capture and producer amax scratch
+
+FEED's `iter_feed_chunks` and NVFP4 producer calibration's
+`BoundaryMaximum.observe` still materialized activation-sized planes after the
+[quantization helper scratch](#quantization-helper-scratch) pass:
+
+1. `iter_feed_chunks` built full-chunk FP32 pair differences and passed them
+   to the caller's norm.  The norm's own FP32 intermediates plus the
+   differences and normalized planes stayed live through the `yield`, so a
+   2048-row x 4096-hidden chunk peaked near 120 MiB while `FeedRuntime` ran
+   gate/up fusion.
+2. `BoundaryMaximum.observe` called `value.detach().abs().amax()`, which
+   copied the full activation plane before reducing it to one scalar.
+
+`iter_feed_chunks` now builds pair differences and applies `norm` in row tiles
+of at most `_FEED_WORK_ELEMENTS = 2 << 20` elements (8 MiB in FP32), writing
+the cast vectors into one chunk output buffer.  Router selection still runs
+once over the assembled chunk.  `BoundaryMaximum.observe` now computes
+`max(amax(value), -amin(value))` from two scalar reductions.  No persistent
+cache, environment switch, or inference change is involved.
+
+```mermaid
+flowchart TD
+    subgraph OLD_FEED["Old: full-chunk FEED planes"]
+        F1["iter_feed_chunks pair chunk"] --> F2["FP32 differences for all chunk rows"]
+        F2 --> F3["norm(differences) keeps full planes"]
+        F3 --> F4["vectors cast and yielded"]
+        F4 --> F5["differences and normalized stay alive during gate/up fusion"]
+    end
+    subgraph OLD_AMAX["Old: producer amax"]
+        A1["BoundaryMaximum.observe"] --> A2["value.detach().abs() full-plane copy"]
+        A2 --> A3["amax scalar"]
+    end
+```
+
+```mermaid
+flowchart TD
+    subgraph NEW_FEED["New: tiled FEED chunk"]
+        G1["pair chunk split into 2M-element row tiles"] --> G2["tile differences and norm"]
+        G2 --> G3["write vectors into chunk buffer"]
+        G3 --> G4["router logits and deterministic top-k once"]
+        G4 --> G5["yield; tile planes released"]
+        G2 -. "non-finite difference or norm" .-> X1["ValueError"]
+    end
+    subgraph NEW_AMAX["New: scalar-only producer amax"]
+        B1["BoundaryMaximum.observe"] --> B2["amax and amin scalar reductions"]
+        B2 --> B3["max(amax, -amin) device scalar"]
+        B3 -. "non-finite at finalize" .-> X2["ValueError"]
+    end
+    classDef failure fill:#fee2e2,stroke:#b91c1c,color:#7f1d1d
+    class X1,X2 failure
+```
+
+Measured with
+[scripts/bench_calibration_scratch.py](../scripts/bench_calibration_scratch.py)
+on base commit `172a38c1e` and this change.  CPU runs used a shared host
+(AMD Eng Sample 100-000001458-01, 640 logical CPUs, load average 11.5-15.3)
+with `torch.set_num_threads(4)`; each CPU row is the median of three
+alternating base/candidate runs.  CUDA runs used an idle RTX 4090
+(`CUDA_VISIBLE_DEVICES=2`, nvidia-smi index 3, 0% before each run and
+1-4 MiB used across the runs), driver 615.71.10, torch 2.15.0+cu132,
+Python 3.14.4.  Peak is the live-storage peak of a `TorchDispatchMode` probe
+on CPU and `torch.cuda.max_memory_allocated()` minus the pre-call allocation
+on CUDA.  Latency is the median per call after warmup.
+
+| Scenario | Device | Peak before | Peak after | Median before | Median after |
+| --- | --- | ---: | ---: | ---: | ---: |
+| FEED first pair chunk, 48 experts, 4096 hidden, 2048 rows, BF16, RMSNorm | CPU | 120.03 MiB | 46.05 MiB | 60.53 ms | 36.33 ms |
+| FEED first pair chunk, 48 experts, 4096 hidden, 2048 rows, BF16, RMSNorm | CUDA | 120.03 MiB | 46.05 MiB | 1.290 ms | 1.741 ms |
+| Producer amax observation, 4096x4096 BF16 | CPU | 32.00 MiB | 0.00 MiB | 5.41 ms | 1.51 ms |
+| Producer amax observation, 4096x4096 BF16 | CUDA | 32.00 MiB | 0.002 MiB | 0.0389 ms | 0.0386 ms |
+
+The FEED chunk outputs and stats digest match bitwise between base and
+candidate on both devices, and the producer amax digest matches exactly.  The
+CUDA FEED chunk pays about 0.45 ms for the four-tile row loop on this 2048-row
+chunk; the CPU run is faster from better cache locality, and both devices cut
+the peak by 74 MiB.  `BoundaryMaximum` is faster on CPU and unchanged on CUDA.
+
+Inference is untouched: no inference file changes in this diff.  A packed
+`TorchLinear` 4096x4096 BF16 forward timed by
+[scripts/bench_calibration_inference.py](../scripts/bench_calibration_inference.py)
+on the same base and candidate checkouts gave M=1 0.04303 -> 0.04241 ms,
+M=8 0.05215 -> 0.05153 ms and M=2048 0.56854 -> 0.56811 ms; all are within the
+`scripts/bench_ab.py --self-check` noise floor on the GPU of 3.0%.
+
+Scratch contracts:
+
+- `iter_feed_chunks` processes pair differences and the caller's `norm` in
+  row tiles of at most `_FEED_WORK_ELEMENTS = 2 << 20` elements.  `norm` must
+  preserve each row independently.  Pair order, zero-difference skips, FP32
+  differences, cast vectors, targets, selected experts, hit flags and
+  deterministic top-k tie order are unchanged.  Sparse chunks clone only the
+  populated rows so no full-capacity buffer outlives the chunk.
+- `BoundaryMaximum.observe` reduces `amax`/`amin` to device scalars without a
+  full-plane `abs` copy; non-finite values still propagate and finalization
+  still raises `ValueError`.  No host synchronization is added before `scale`.
+
+The regressions live in
+[tests/test_calibration_scratch_memory.py](../tests/test_calibration_scratch_memory.py).
+On the unmodified base `172a38c1e`, 6 of 20 cases fail at the intended
+assertions: both FEED tile-granularity cases (`norm` received 600 rows against
+a 512-row tile), both FEED peak cases (120.03 > 64 MiB) and both producer amax
+peak cases (16.00 > 2 MiB).  The remaining 14 parity, tie-order, non-contiguous,
+special-value and non-finite controls pass on the base.  After the change all
+20 pass.
+
 ## Quantization helper smooth and FP8 scratch
 
 `smooth_block` in
@@ -18026,7 +18132,13 @@ Audited without code changes:
   reconstruction; scalar and tensor grids and code bounds stay bitwise
   identical, while grad-requiring inputs keep the out-of-place path.
 - FEED casts only selected router pair rows to FP32 and subtracts them in
-  place; the full router weight is never materialized in FP32.
+  place; the full router weight is never materialized in FP32.  Pair
+  differences and the caller's row-independent `norm` run in bounded row
+  tiles of at most 2M elements, and no full-chunk difference or norm plane
+  survives the yield.
+- NVFP4 producer calibration's `BoundaryMaximum.observe` derives max(|x|)
+  from scalar `amax`/`amin` reductions without a full-plane `abs` copy;
+  non-finite values still propagate and finalization still rejects them.
 - Held-out NVFP4 producer measurement decodes and accumulates reference,
   delta, energy and amax in bounded FP32 row chunks; nonfinite decoded values
   still raise `ValueError`.

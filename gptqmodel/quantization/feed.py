@@ -26,6 +26,9 @@ from ..utils.model import MOE_TOPK_FIELD_NAMES
 
 
 FEED_SUPPORTED_MODEL_TYPES = frozenset({"qwen3_moe", "qwen2_moe", "mixtral", "gpt_oss"})
+# Keep each FEED work tile at 2M elements (8 MiB in FP32) so pair
+# differences and the caller's row-wise norm stay bounded per tile.
+_FEED_WORK_ELEMENTS = 2 << 20
 
 
 def validate_feed_model_type(model_type: Optional[str]) -> None:
@@ -188,7 +191,8 @@ def iter_feed_chunks(
 
     Pass a :class:`FeedStats` instance in ``stats`` to read the number of
     skipped zero-difference pairs and emitted candidates after consuming the
-    iterator.
+    iterator.  ``norm`` is applied independently to bounded row tiles, so it
+    must preserve each row's values without mixing rows.
     """
 
     if isinstance(chunk_rows, bool) or not isinstance(chunk_rows, int) or chunk_rows <= 0:
@@ -206,40 +210,74 @@ def iter_feed_chunks(
     num_experts = int(weight.shape[0])
     top_k = router_top_k(router, num_experts)
     device = weight.device
+    hidden = int(weight.shape[1])
+    tile_rows = max(1, _FEED_WORK_ELEMENTS // hidden)
 
     for pair_i, pair_j in _pair_chunks(num_experts, chunk_rows, device):
-        # Cast only the selected pair rows and fold the subtraction into the
-        # first chunk plane instead of materializing the full router in FP32.
-        differences = weight[pair_i].to(dtype=torch.float32)
-        differences.sub_(weight[pair_j].to(dtype=torch.float32))
-        if not torch.isfinite(differences).all():
-            raise ValueError("FEED: router weight differences contain non-finite values.")
-        nonzero = differences.ne(0).any(dim=1)
-        skipped = int((~nonzero).sum().item())
-        stats.zero_difference_count += skipped
-        if skipped == differences.shape[0]:
-            continue
-        if skipped:
-            differences = differences[nonzero]
-            pair_i = pair_i[nonzero]
-        targets = pair_i.to(dtype=torch.long)
-        row_count = differences.shape[0]
-        stats.candidate_count += row_count
+        # Process the pair chunk in bounded row tiles so neither the pair
+        # difference planes nor the caller's norm can expand to the full
+        # synthetic chunk.  The chunk output buffers keep the deterministic
+        # pair order and exact row values; router selection still runs once
+        # over the assembled chunk.
+        capacity = int(pair_i.numel())
+        vectors_out = targets_out = None
+        offset = 0
+        for start in range(0, capacity, tile_rows):
+            stop = min(start + tile_rows, capacity)
+            tile_i = pair_i[start:stop]
+            tile_j = pair_j[start:stop]
+            differences = weight[tile_i].to(dtype=torch.float32)
+            differences.sub_(weight[tile_j].to(dtype=torch.float32))
+            if not torch.isfinite(differences).all():
+                raise ValueError("FEED: router weight differences contain non-finite values.")
+            nonzero = differences.ne(0).any(dim=1)
+            nonzero_count = int(nonzero.sum().item())
+            skipped = differences.shape[0] - nonzero_count
+            stats.zero_difference_count += skipped
+            if nonzero_count == 0:
+                continue
+            if skipped:
+                differences = differences[nonzero]
+                tile_i = tile_i[nonzero]
+            targets = tile_i.to(dtype=torch.long)
+            row_count = differences.shape[0]
+            stats.candidate_count += row_count
 
+            with torch.no_grad(), _autocast_disabled(device):
+                normalized = norm(differences)
+                if not torch.is_tensor(normalized) or normalized.shape != differences.shape:
+                    raise ValueError("FEED: norm must preserve the [rows, hidden] difference shape.")
+                if not torch.isfinite(normalized).all():
+                    raise ValueError("FEED: norm produced non-finite synthetic vectors.")
+                vectors = normalized.to(dtype=torch.float32).to(device=device, dtype=activation_dtype)
+                if not torch.isfinite(vectors).all():
+                    raise ValueError(f"FEED: synthetic vectors overflow {activation_dtype}.")
+
+            if vectors_out is None:
+                vectors_out = torch.empty(
+                    (capacity, hidden), dtype=activation_dtype, device=device
+                )
+                targets_out = torch.empty(capacity, dtype=torch.long, device=device)
+            vectors_out[offset:offset + row_count] = vectors
+            targets_out[offset:offset + row_count] = targets
+            offset += row_count
+            del differences, normalized, vectors
+
+        if offset == 0:
+            continue
+        vectors = vectors_out[:offset]
+        targets = targets_out[:offset]
+        del vectors_out, targets_out
+        if offset < capacity:
+            # Zero-difference rows can leave the full-capacity buffers mostly
+            # empty; keep only the populated rows when that happens.
+            vectors = vectors.clone()
+            targets = targets.clone()
         with torch.no_grad(), _autocast_disabled(device):
-            normalized = norm(differences)
-            if not torch.is_tensor(normalized) or normalized.shape != differences.shape:
-                raise ValueError("FEED: norm must preserve the [rows, hidden] difference shape.")
-            if not torch.isfinite(normalized).all():
-                raise ValueError("FEED: norm produced non-finite synthetic vectors.")
-            vectors = normalized.to(dtype=torch.float32).to(device=device, dtype=activation_dtype)
-            if not torch.isfinite(vectors).all():
-                raise ValueError(f"FEED: synthetic vectors overflow {activation_dtype}.")
             logits = router_logits(router, vectors, num_experts=num_experts)
             _, selected = deterministic_topk(logits, top_k, dim=-1)
             selected = selected.to(dtype=torch.long)
             hit = (selected == targets.unsqueeze(1)).any(dim=1)
-
         stats.chunk_count += 1
         stats.hit_count += int(hit.sum().item())
         yield FeedChunk(

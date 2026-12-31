@@ -319,6 +319,7 @@ pages below document specific features, compatibility boundaries, and implementa
 - [EoRA and LoRA adapter scratch](kernel-scratch-lifecycle.md#eora-and-lora-adapter-scratch)
 - [DRQ refinement scratch](kernel-scratch-lifecycle.md#drq-refinement-scratch)
 - [Quantization helper scratch](kernel-scratch-lifecycle.md#quantization-helper-scratch)
+- [Calibration capture and producer amax scratch](kernel-scratch-lifecycle.md#calibration-capture-and-producer-amax-scratch)
 - [OmniQuant LET fold scratch](kernel-scratch-lifecycle.md#omniquant-let-fold-scratch)
 - [Quantization helper smooth and FP8 scratch](kernel-scratch-lifecycle.md#quantization-helper-smooth-and-fp8-scratch)
 - [SpQR solver and decode scratch](kernel-scratch-lifecycle.md#spqr-solver-and-decode-scratch)

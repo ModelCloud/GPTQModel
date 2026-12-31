@@ -153,7 +153,10 @@ class BoundaryMaximum:
         # Retain one device-side scalar with a NaN/inf-propagating maximum so
         # per-sample observation neither allocates a finiteness mask nor forces
         # a host-device synchronization until the producer scale is finalized.
-        sample_amax = value.detach().abs().amax()
+        # max(|x|) is max(amax(x), -amin(x)); both reductions return scalars, so
+        # the full-plane absolute-value copy is avoided.
+        sample = value.detach()
+        sample_amax = torch.maximum(sample.amax(), -sample.amin())
         if self._amax_tensor is None:
             self._amax_tensor = sample_amax
         elif sample_amax.device == self._amax_tensor.device:
