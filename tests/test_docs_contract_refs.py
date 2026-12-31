@@ -214,7 +214,7 @@ ILLUSTRATIVE_BLOCKS = {
 NOT_EXECUTED_BLOCKS = {
     ("docs/admmq.md", "e9bc207b9a7a"):
         "needs a CUDA device and downloads `Qwen/Qwen2.5-0.5B-Instruct`; `calibration_texts` comes from the prose",
-    ("docs/duquant.md", "021c2bbbff41"):
+    ("docs/duquant.md", "4a6264d87200"):
         "downloads `Qwen/Qwen2.5-0.5B-Instruct` and `calibration` comes from the prose",
     ("docs/aqlm.md", "807314ec1e24"):
         "downloads `Qwen/Qwen3-0.6B` and quantizes on CUDA; `texts` comes from the prose",
@@ -226,7 +226,7 @@ NOT_EXECUTED_BLOCKS = {
         "uses placeholder `path/to/...` checkpoint paths and CUDA",
     ("docs/cptc.md", "a4416e7bd022"):
         "uses placeholder `path/to/...` checkpoint paths and CUDA",
-    ("docs/feed.md", "d8e2a1c87d66"):
+    ("docs/feed.md", "dec025ae878e"):
         "downloads `Qwen/Qwen3-30B-A3B`; `calibration_config` comes from the prose",
     ("docs/fitq.md", "6b5dc16e0643"):
         "downloads a model and quantizes it; `calibration` comes from the prose",
@@ -270,7 +270,7 @@ NOT_EXECUTED_BLOCKS = {
         "downloads placeholder Hub ids (`org/model`)",
     ("docs/quantize-api.md", "0331b7472d35"):
         "downloads `Qwen/Qwen3-0.6B`; `texts` comes from the prose",
-    ("docs/quantize-api.md", "2e35f0adfedf"):
+    ("docs/quantize-api.md", "27ca565624cf"):
         "downloads `Qwen/Qwen3-0.6B`; `texts` comes from the prose",
     ("docs/quantize-api.md", "bed505e00361"):
         "continuation snippet: `texts` comes from the prose",
@@ -280,11 +280,11 @@ NOT_EXECUTED_BLOCKS = {
         "uses placeholder `/path/to/model` checkpoint paths",
     ("docs/leapquant.md", "29780ae58fef"):
         "downloads `Kimi/Kimi-K3`; the prompt is the literal `...`",
-    ("docs/turboquant.md", "872558793322"):
+    ("docs/turboquant.md", "097151933d9b"):
         "downloads `meta-llama/Llama-3.1-8B-Instruct`; the prompt is the literal `...`",
-    ("docs/turboquant.md", "3d59709c454b"):
+    ("docs/turboquant.md", "9556b98cd06c"):
         "continuation snippet: `model` is defined in the prose",
-    ("docs/turboquant.md", "e57cf0a15419"):
+    ("docs/turboquant.md", "55c9a4545426"):
         "requires a supplied checkpoint path for SealKV generation",
     ("docs/looper-checkpoint-redesign.md", "282a7298280f"):
         "continuation snippet: `model_id` and `calibration` are defined in the prose",
