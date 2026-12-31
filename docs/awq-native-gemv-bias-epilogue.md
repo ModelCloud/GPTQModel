@@ -113,6 +113,56 @@ first promotes the FP32 plane to FP64, so the wide bias still joins the
 complete reduction without keeping the old FP32 and FP64 planes side by side.
 The change is bitwise equal to the previous out-of-place epilogue.
 
+### Host full-weight GEMM row chunks
+
+The large-M full-weight fallback in `AwqGemmFn` reconstructs the whole weight
+and multiplies it in FP32. On Ada and Blackwell long prefills it now bounds the
+FP32 product by balanced row chunks, preallocates the activation-dtype output,
+and fuses the stored bias add with the output rounding through
+`torch.add(..., out=output_slice)`. The reconstructed weight is released before
+the final cast on the non-chunked path as well. Shapes outside the row-chunk
+domain keep the single GEMM; no dense weight or scratch survives the call.
+
+```mermaid
+flowchart LR
+    subgraph OLDFW["Before: full-row FP32 product and separate bias cast"]
+        X0["x_2d"] --> W0["full reconstructed weight"]
+        W0 --> P0["FP32 product M x N"]
+        P0 --> B0{"bias present?"}
+        B0 -- "yes" --> A0["promote and add in place"]
+        B0 -- "no" --> C0["cast to x.dtype"]
+        A0 --> C0
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEWFW["After: bounded FP32 row chunks and fused epilogue"]
+        X1["x_2d"] --> G1{"Ada or Blackwell long prefill?"}
+        G1 -- "no" --> S1["single full-row GEMM"]
+        S1 --> E1["release weight, fused add and round"]
+        G1 -- "yes" --> O1["preallocate activation-dtype output"]
+        O1 --> L1["row chunk loop"]
+        L1 --> P1["FP32 product chunk"]
+        P1 --> E2{"bias present?"}
+        E2 -- "yes" --> T1["torch.add out=output slice"]
+        E2 -- "no" --> U1["copy_ into output slice"]
+        T1 --> D1["del product, next chunk"]
+        U1 --> D1
+        D1 --> W1["del weight, return output"]
+    end
+```
+
+| Field | Value |
+| --- | --- |
+| Operation | Full reconstructed AWQ weight, FP32-accumulating GEMM over balanced row chunks, fused bias add and single activation-dtype rounding |
+| Regimes | Large-M prefill full-weight fallback (`rows > 1024`, or `rows >= 640` with `fp32_accum=True`) when output-column tiling is not selected |
+| Dispatch domain | Ada and Blackwell only. Ada caps at two chunks; Blackwell uses up to six chunks with a bias, and up to three without a bias only when `rows > in_features`. Requires `rows >= in_features`, `rows > 2 * budget_rows`, and a 32 MiB FP32 product budget. Other families and shapes keep the single GEMM |
+| Numerics | Fused bias add and rounding are bitwise equal to the previous promote-add-cast, including FP64 bias, with no promoted product plane. Sampled Blackwell row chunks matched the previous full-row GEMM bitwise; Ada row chunks change the GEMM row count and measured at most `5.4e-5` relative, within the independent FP64 packed-code oracle tolerance |
+| Resources | Reconstructed weight stays live across chunks; each chunk's FP32 product is released before the next; output is the only full activation-dtype plane. No retained scratch |
+| Runtime contract | Shape-static chunk count and loop with no host sync; CUDA graph capture verified bitwise against eager. No environment switch or global state |
+| Selectability | Unchanged `backend=BACKEND.AWQ_GEMM`; no opt-in switch. Full scratch and measurement detail is in [legacy AWQ GEMM scratch](kernel-scratch-lifecycle.md#legacy-awq-gemm-dequantize-then-gemm-scratch) |
+
 ## Failure paths
 
 | Situation | Behavior |

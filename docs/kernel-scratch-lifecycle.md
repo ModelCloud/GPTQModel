@@ -4809,7 +4809,9 @@ runs an FP32-accumulating GEMM. On Ada (SM 8.9) the large-M path now
 reconstructs one bounded output-column panel at a time. The legacy full-weight
 path remains above 4096 rows, for more than 2048 rows without bias, and on
 CUDA families where column splitting measured slower (Blackwell measured
-0.78-0.83x). The `wide_scale` fallback (FP32 checkpoint scales with a bias
+0.78-0.83x). On Ada and Blackwell long prefills, that full-weight fallback
+now also bounds its FP32 product plane by balanced row chunks and fuses the
+bias add with the output rounding. The `wide_scale` fallback (FP32 checkpoint scales with a bias
 wider than the activation dtype) reconstructs an FP32 weight through
 `dequantize_gemm` and adds the bias in a wide epilogue. On Ada and Blackwell
 it tiles output columns when `out_features > 4096` or `2048 < rows <= 4096`;
@@ -4850,7 +4852,7 @@ flowchart LR
         B1 --> C1["copy_ into activation-dtype output"]
         C1 --> M1{"more column tiles?"}
         M1 -- "yes" --> T1
-        G1 -- "no" --> L1["legacy full weight and full-row product"]
+        G1 -- "no" --> L1["full-weight fallback<br/>row-chunked or single GEMM"]
     end
     classDef fallback fill:#fff4ce,stroke:#986800,color:#111
     class L1 fallback
@@ -4862,6 +4864,55 @@ promoted plane. The FP32 product is the only wide plane for FP16/BF16/FP32
 biases. Non-tileable broadcast biases and the legacy shapes above keep the
 full-weight path. On Blackwell and other CUDA families the legacy path is kept
 because splitting the columns measured slower than one full-width GEMM.
+
+### Full-weight fallback tensor lifecycle
+
+The full-weight fallback preallocates the activation-dtype output and multiplies
+the reconstructed weight over balanced row chunks. Each chunk's FP32 product is
+released before the next chunk. When a bias is present, `torch.add(..., out=)`
+adds the stored bias and rounds into the activation-dtype output in one kernel,
+so an FP64 bias no longer materializes a promoted FP64 product plane. Shapes
+outside the row-chunk domain keep one GEMM, release the reconstructed weight
+before the epilogue, and use the same fused add-and-round into the output.
+
+```mermaid
+flowchart LR
+    subgraph OLDFW["Before: full-row FP32 product and separate bias cast"]
+        X0["x_2d"] --> D0["awq_dequantize_weights"]
+        D0 --> W0["full reconstructed weight"]
+        W0 --> P0["_awq_fp32_output_mm<br/>full-row FP32 product"]
+        P0 --> B0{"bias present?"}
+        B0 -- "yes" --> E0["promote and add in place"]
+        B0 -- "no" --> C0["cast to x.dtype"]
+        E0 --> C0
+        W0 -. "live through product" .-> P0
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEWFW["After: bounded FP32 product row chunks"]
+        X1["x_2d"] --> G1{"Ada or Blackwell and<br/>row-chunk gate?"}
+        G1 -- "no" --> S1["single GEMM full-row product"]
+        S1 --> R1["release reconstructed weight"]
+        R1 --> E1["fused add and round into x.dtype"]
+        G1 -- "yes" --> O1["preallocate activation-dtype output"]
+        O1 --> L1["row chunk loop"]
+        L1 --> P1["_awq_fp32_output_mm chunk"]
+        P1 --> A1{"bias?"}
+        A1 -- "yes" --> T1["torch.add out=output slice"]
+        A1 -- "no" --> U1["copy_ into output slice"]
+        T1 --> D1["del product"]
+        U1 --> D1
+        D1 --> M1{"more chunks?"}
+        M1 -- "yes" --> L1
+        M1 -- "no" --> W1["del weight, return output"]
+    end
+```
+
+With a bias, Blackwell long prefills use up to six balanced chunks; without a
+bias they use up to three only when `rows > in_features`. Ada caps both at two
+chunks. Other shapes and CUDA families keep the single-GEMM path.
 
 ### Wide-scale tensor lifecycle
 
@@ -4952,6 +5003,8 @@ slowdown from two narrow-K GEMMs.
 | --- | --- | --- |
 | Large-M forward weight and product | Full reconstructed weight and full-row FP32 product live together; bias add previously allocated a second FP32 plane (`gemm_awq.py`: `AwqGemmFn.forward` at `d80f3ba6c`) | On Ada, output-column weight tiles under an 8 MiB budget and row chunks under a 32 MiB FP32 product budget; bias added in place; legacy full-weight path elsewhere (`_awq_tiled_forward`) |
 | Large-M forward cast | Weight and FP32 product both live while casting to the activation dtype | Each tile copies its rounded product into the preallocated activation-dtype output; weight panel is released before the next panel |
+| Full-weight fallback product | Full reconstructed weight and full-row FP32 product live together; an FP64 bias also promoted the whole product to a second FP64 plane before the cast (`gemm_awq.py`: `AwqGemmFn.forward` at `b46ee86e6`) | On Ada and Blackwell long prefills, balanced row chunks bound the FP32 product plane; Blackwell uses up to six chunks with a bias and up to three without, Ada caps at two (`_awq_full_weight_row_chunked`) |
+| Full-weight fallback epilogue | Bias added in place, then a full-plane cast allocated the activation-dtype output while the product was still live | The activation-dtype output is preallocated and each chunk uses `torch.add(..., out=)` to fuse the bias add and rounding; the non-chunked path releases the weight before the same fused add (`_awq_full_weight_row_chunked`) |
 | Wide-scale forward epilogue | `linear_wide_bias` kept the full FP32 weight, full-row FP32 activation copy, FP32 product, second FP32 bias plane and cast output live (`gemm_awq.py`: wide-scale branch at `d80f3ba6c`) | On Ada and Blackwell, `_awq_wide_linear_tiled` reconstructs 32 MiB FP32 weight panels and fills 32 MiB FP32 row chunks into the output with an in-place bias add; `_awq_wide_linear_chunked` keeps the 24 MiB row-chunked full-weight path elsewhere |
 | Backward weight reconstruction | Always reconstructed the full weight and kept it through the full `grad_output` product (`gemm_awq.py`: `_awq_chunked_backward` at `9b473d5e6`) | Tiles above a 64 MiB weight threshold when `in_features >= 2 * out_features` into two group-aligned tiles and writes each product directly into `grad_input` (`_awq_chunked_backward`) |
 | Persistent state | Packed buffers only | Unchanged: no dense weight or scratch is cached on the module |
@@ -4993,27 +5046,79 @@ The tiled forward results are not bitwise identical to the full-weight path
 because the GEMM column width changes the accumulation grouping: measured
 relative differences were at most `5.65e-5` for FP16/BF16 forward and
 `1.72e-5` for the wide-scale fallback, while staying within FP16 rounding of
-the independent FP64 oracle. Legacy rows are bitwise identical. Backward
+the independent FP64 oracle. Rows that keep the single GEMM are bitwise
+identical. Full-weight row chunks change the GEMM row count on Ada, where the
+sampled relative difference was at most `5.4e-5`; on Blackwell the sampled
+row-chunked cases matched bitwise. Backward
 results from the earlier change are bitwise identical when the weight is
 below the tile threshold or the shape guard keeps the single GEMM; when both
 thresholds hold, tile width changes the FP32 accumulation grouping and the
 measured relative difference is at most `5.3e-4` (bounded by the independent
 FP64 oracle).
 
+#### Full-weight row-chunk measurements
+
+Measured on base `b46ee86e6` with the same interleaved `scripts/bench_ab.py`
+protocol (12 rounds x 15 calls; noise floor 3.0%; A/A self-check 106.4 vs
+106.4 us on RTX 5090 and 95.6 vs 95.9 us on RTX 4090). The host was shared;
+the tested GPUs reported 0% utilization, the RTX 5090 had 1 MiB resident and
+the RTX 4090 had 528 MiB resident from other sessions.
+
+```bash
+CUDA_VISIBLE_DEVICES=<free-5090-or-4090> PYTHONPATH=. /root/venv/bin/python \
+  scripts/bench_awq_qlinear_scratch.py \
+  --baseline-root <base-b46ee86e6-checkout> \
+  --skip-gemv --skip-marlin --skip-cpu --rounds 12 --iters 15
+```
+
+RTX 5090 (SM 12.0):
+
+| Path | Shape (M x K -> N) | Peak before | Peak after | Latency before | Latency after | Verdict |
+| --- | --- | ---: | ---: | ---: | ---: | --- |
+| forward fp16, decode | 1 x 4096 -> 4096, bias | 0.14 MiB | 0.14 MiB | 33.0 us | 33.0 us | 1.00x, bitwise |
+| forward fp16, prefill | 512 x 4096 -> 4096, bias | 72.00 MiB | 72.00 MiB | 154.7 us | 154.6 us | 1.00x, bitwise |
+| forward fp16 | 2048 x 4096 -> 11008, bias | 204.00 MiB | 204.00 MiB | 1218.1 us | 1175.8 us | 1.04x faster, bitwise |
+| forward fp16 | 4096 x 4096 -> 11008, bias | 290.00 MiB | 232.68 MiB | 2286.0 us | 2181.8 us | 1.05x faster, bitwise |
+| forward fp16 | 4096 x 4096 -> 11008, no bias | 290.00 MiB | 290.00 MiB | 2038.8 us | 2045.1 us | 1.00x, within noise, bitwise |
+| forward fp16 | 8192 x 4096 -> 4096, bias | 192.00 MiB | 160.00 MiB | 1610.8 us | 1575.4 us | 1.02x, within noise, bitwise |
+| forward fp16 | 8192 x 4096 -> 4096, no bias | 192.00 MiB | 170.67 MiB | 1433.6 us | 1472.6 us | 0.97x, within noise, bitwise |
+| forward fp16 | 8192 x 4096 -> 11008, bias | 516.00 MiB | 347.36 MiB | 4392.4 us | 4205.3 us | 1.04x faster, bitwise |
+| forward fp16 | 8192 x 4096 -> 11008, no bias | 516.00 MiB | 404.68 MiB | 3960.3 us | 3930.8 us | 1.01x, within noise, bitwise |
+| forward fp16 | 4096 x 4096 -> 16384, bias | 416.00 MiB | 330.69 MiB | 3387.0 us | 3301.3 us | 1.03x, within noise, bitwise |
+| forward fp16 | 8192 x 4096 -> 16384, bias | 768.00 MiB | 501.38 MiB | 6487.1 us | 6084.2 us | 1.07x faster, bitwise |
+
+RTX 4090 (SM 8.9):
+
+| Path | Shape (M x K -> N) | Peak before | Peak after | Latency before | Latency after | Verdict |
+| --- | --- | ---: | ---: | ---: | ---: | --- |
+| forward fp16, decode | 1 x 4096 -> 4096, bias | 0.14 MiB | 0.14 MiB | 32.7 us | 32.9 us | 0.99x, within noise, bitwise |
+| forward fp16, prefill | 512 x 4096 -> 4096, bias | 72.00 MiB | 72.00 MiB | 223.2 us | 223.5 us | 1.00x, bitwise |
+| forward fp16 | 4096 x 4096 -> 11008, bias | 118.12 MiB | 118.12 MiB | 2417.1 us | 2420.0 us | 1.00x, bitwise |
+| forward fp16 | 8192 x 4096 -> 4096, bias | 192.00 MiB | 168.12 MiB | 1978.5 us | 1569.0 us | 1.26x faster, rel 5.39e-5 |
+| forward fp16 | 8192 x 4096 -> 4096, no bias | 192.00 MiB | 168.12 MiB | 1715.5 us | 1551.6 us | 1.11x faster, rel 5.37e-5 |
+| forward fp16 | 8192 x 4096 -> 11008, bias | 220.12 MiB | 220.12 MiB | 5869.5 us | 5869.8 us | 1.00x, bitwise |
+| forward fp16 | 8192 x 4096 -> 16384, bias | 304.12 MiB | 304.12 MiB | 8894.4 us | 8974.5 us | 0.99x, within noise, bitwise |
+
+Ada's wide layers (`out_features > 4096`) already use the output-column tiled
+path, so the row-chunk change only affects `rows > 4096` and `out_features <=
+4096` there. An additional targeted check at `16384 x 4096 -> 4096` lowered the
+peak from `384.00` to `296.12 MiB`; bias latency was `1.15x` faster and
+no-bias latency stayed within noise (`0.995x`).
+
 ### Kernel contract
 
 | Field | Value |
 | --- | --- |
-| Operation | 4-bit AWQ affine decode `(code - zero) * scale`, FP32-accumulating GEMM, one bias add before the single activation-dtype rounding; backward reconstructs the weight and multiplies `grad_output @ W.T` |
+| Operation | 4-bit AWQ affine decode `(code - zero) * scale`, FP32-accumulating GEMM over bounded row chunks when the full reconstructed weight is kept, fused bias add and single activation-dtype rounding, output-column tiling on Ada, and backward `grad_output @ W.T` |
 | Regimes | Large-M prefill (`rows > 1024`, or `rows >= 640` with `fp32_accum=True`) and the wide-scale fallback at any M; backward at any M |
-| Dispatch domain | Forward rows `0` return the empty output. On Ada (SM 8.9), native forward tiles output columns when `out_features > 4096` or `rows <= 4096` with `(rows <= 2048 or bias present)`; rows above 4096, rows above 2048 without bias, non-tileable bias, and non-Ada families keep the full-weight path. Wide-scale tiles when the family is Ada/Blackwell and (`out_features > 4096` or `2048 < rows <= 4096`); other shapes/families use `_awq_wide_linear_chunked`. Backward tiles only when `in_features * out_features * scales.element_size() > 64 MiB`, `in_features >= 2 * out_features`, and there is more than one scale group. FP16/BF16 activations, group sizes `-1/32/64/128`, `out_features` multiple of 64 |
+| Dispatch domain | Forward rows `0` return the empty output. On Ada (SM 8.9), native forward tiles output columns when `out_features > 4096` or `rows <= 4096` with `(rows <= 2048 or bias present)`; rows above 4096, rows above 2048 without bias, non-tileable bias, and non-Ada families keep the full-weight path. On Ada and Blackwell the full-weight fallback chunks rows when `rows >= in_features`, `rows > 2 * budget_rows`, and the family cap allows it: Ada caps at two chunks, Blackwell at six with a bias and at three without a bias (without a bias `rows` must exceed `in_features`). Wide-scale tiles when the family is Ada/Blackwell and (`out_features > 4096` or `2048 < rows <= 4096`); other shapes/families use `_awq_wide_linear_chunked`. Backward tiles only when `in_features * out_features * scales.element_size() > 64 MiB`, `in_features >= 2 * out_features`, and there is more than one scale group. FP16/BF16 activations, group sizes `-1/32/64/128`, `out_features` multiple of 64 |
 | Layouts | Unchanged `qweight [in, out/8]`, `qzeros [groups, out/8]`, `scales [groups, out]`; no repack, no padding change |
-| Numerics | Tiled forward differs by at most `5.65e-5` relative from the full-weight formula (GEMM column width changes the FP32 grouping) and stays within FP16 rounding of the independent FP64 packed-code oracle; wide-scale tiled differs by at most `1.72e-5`; legacy rows are bitwise equal; backward tiled path bounded by `2e-3` relative against the independent FP64 oracle (measured `<= 5.3e-4`). FP64 bias keeps FP64 accumulation |
+| Numerics | Tiled forward differs by at most `5.65e-5` relative from the full-weight formula (GEMM column width changes the FP32 grouping) and stays within FP16 rounding of the independent FP64 packed-code oracle; wide-scale tiled differs by at most `1.72e-5`; single-GEMM rows and sampled Blackwell row chunks are bitwise equal; Ada row chunks change the GEMM row count and measured at most `5.4e-5` relative, within the FP64-oracle tolerance; the fused bias add and activation-dtype rounding match the previous promote-add-cast bitwise; backward tiled path bounded by `2e-3` relative against the independent FP64 oracle (measured `<= 5.3e-4`). FP64 bias keeps FP64 accumulation without a promoted product plane |
 | Determinism | Fixed balanced chunk sizes; no atomics, no data-dependent ordering, repeated runs identical |
-| Arch coverage | NVIDIA RTX 4090 (SM 8.9) and RTX 5090 (SM 12.0) run. Native forward tiling runs on 4090 and falls back to legacy on 5090; wide-scale tiling runs on both. SM80/SM90 not run; native extension is CUDA-only, ROCm not supported |
-| Resources | Ada native forward: reconstructed weight panel bounded by an 8 MiB budget (rounded to 8 output columns) and FP32 product row chunks by a 32 MiB target in at most four chunks. Wide-scale tiling: 32 MiB FP32 weight panel and 32 MiB product row budget; legacy wide path keeps 24 MiB row chunks. Backward weight tile is half the full weight above 64 MiB when `in_features >= 2 * out_features`. No retained scratch |
-| Runtime contract | `KERNEL_FEATURE.GRAPH_CAPTURE` unchanged; chunk count is shape-static and loops have no host sync. No new environment switch or global state |
-| Selectability | Unchanged `backend=BACKEND.AWQ_GEMM`; no opt-in switch. Compare against base commit `a162dd4f8` or force `BACKEND.AWQ_TORCH` |
+| Arch coverage | NVIDIA RTX 4090 (SM 8.9) and RTX 5090 (SM 12.0) run. Native forward output-column tiling runs on 4090; full-weight row chunks run on both 4090 and 5090; wide-scale tiling runs on both. SM80/SM90 not run; native extension is CUDA-only, ROCm not supported |
+| Resources | Ada native forward: reconstructed weight panel bounded by an 8 MiB budget (rounded to 8 output columns) and FP32 product row chunks by a 32 MiB target in at most four chunks. Full-weight fallback: the reconstructed weight is kept, and the FP32 product is bounded by a 32 MiB target in at most six chunks with a bias or three without a bias (two on Ada); the activation-dtype output is preallocated and filled chunk by chunk. Wide-scale tiling: 32 MiB FP32 weight panel and 32 MiB product row budget; legacy wide path keeps 24 MiB row chunks. Backward weight tile is half the full weight above 64 MiB when `in_features >= 2 * out_features`. No retained scratch |
+| Runtime contract | `KERNEL_FEATURE.GRAPH_CAPTURE` unchanged; chunk count is shape-static and loops have no host sync. CUDA graph capture of the full-weight row-chunked path matches eager bitwise. No new environment switch or global state |
+| Selectability | Unchanged `backend=BACKEND.AWQ_GEMM`; no opt-in switch. Compare against base `a162dd4f8` for the earlier tiling change or `b46ee86e6` for the full-weight row chunks, or force `BACKEND.AWQ_TORCH` |
 
 The regression tests live in
 [`tests/kernels/test_awq_gemm_memory_scratch.py`](../tests/kernels/test_awq_gemm_memory_scratch.py).
@@ -5021,6 +5126,15 @@ Together with the GEMV and Marlin suites, on unmodified base `a162dd4f8`,
 18 of the 80 nodes fail at peak assertions (7 AWQ GEMM, 3 GEMV, 8 Marlin); the
 62 correctness, boundary and control nodes pass. After the change all 80 pass
 on RTX 4090; on RTX 5090 65 pass and the 15 Ada-only tiling peak nodes skip.
+
+For the full-weight row chunks, `tests/kernels/test_awq_gemm_memory_scratch.py`
+adds `test_full_weight_chunk_rows_dispatch_boundaries`,
+`test_full_weight_row_chunks_bound_fp32_product_scratch` (nine peak-bound rows)
+and `test_full_weight_row_chunks_cuda_graph_capturable`. On unmodified base
+`b46ee86e6`, all nine peak-bound rows fail on RTX 5090 (for example `768` vs
+`520 MiB` and `516` vs `420 MiB`), while three fail on RTX 4090 because Ada's
+wide layers already take the tiled path. After the change the full file reports
+59 passed on RTX 4090 and 54 passed with 5 Ada-only skips on RTX 5090.
 
 ## Native AWQ GEMV and GEMV_FAST bias epilogue
 
