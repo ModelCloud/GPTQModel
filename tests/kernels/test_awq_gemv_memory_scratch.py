@@ -16,6 +16,7 @@ from torch.profiler import ProfilerActivity, profile
 from gptqmodel.nn_modules.qlinear.gemv_awq import AwqGEMVTorchLinear
 from gptqmodel.nn_modules.qlinear.gemv_fast_awq import (
     AwqGEMVFastTorchLinear,
+    LLMAwqTorchLinear,
     pack_intweight,
 )
 from gptqmodel.utils.arch import tuning_family
@@ -247,8 +248,11 @@ def test_portable_gemv_forward_peak_is_bounded_and_bitwise_exact():
 
 
 @pytest.mark.cpu
-def test_portable_gemv_forward_preserves_fp64_bias_rounding():
-    in_features = out_features = 128
+@pytest.mark.parametrize("in_features,out_features", [(128, 128), (2048, 1088)])
+@pytest.mark.parametrize("bias_dtype", [torch.float32, torch.float64])
+def test_portable_gemv_forward_adds_bias_to_each_output_tile(
+    in_features, out_features, bias_dtype
+):
     qweight, qzeros, scales = _gemv_buffers(out_features, in_features, seed=23)
     module = AwqGEMVTorchLinear(
         bits=4,
@@ -261,7 +265,7 @@ def test_portable_gemv_forward_preserves_fp64_bias_rounding():
         pack_dtype=torch.int32,
         register_buffers=True,
     )
-    bias = torch.linspace(-1, 1, out_features, dtype=torch.float64)
+    bias = torch.linspace(-1, 1, out_features, dtype=bias_dtype)
     with torch.no_grad():
         module.qweight.copy_(qweight)
         module.qzeros.copy_(qzeros)
@@ -741,7 +745,7 @@ def _capture_saved_tensors(fn):
         saved.append((tuple(tensor.shape), tensor.untyped_storage().nbytes()))
         return tensor.detach()
 
-    with torch.autograd.graph.saved_tensors_hooks(pack, lambda tensor: tensor):
+    with torch.enable_grad(), torch.autograd.graph.saved_tensors_hooks(pack, lambda tensor: tensor):
         output = fn()
     return output, saved
 
@@ -775,14 +779,12 @@ def test_portable_gemv_grad_mode_does_not_retain_decoded_tiles(
 
     x = torch.ones(1, in_features, dtype=torch.float16, requires_grad=True)
     actual, saved = _capture_saved_tensors(lambda: module(x))
-    control = module(x.detach())
+    with torch.no_grad():
+        control = module(x)
 
     assert torch.equal(actual, control)
     assert torch.isfinite(actual).all()
-    decoded_bytes = in_features * out_features * 4
-    assert sum(size for _, size in saved) < decoded_bytes, (
-        f"grad-enabled GEMV retained decoded weights: {saved}"
-    )
+    assert not saved, f"grad-enabled GEMV saved tensors for backward: {saved}"
     assert not actual.requires_grad
 
 
@@ -805,13 +807,14 @@ def test_portable_gemv_grad_mode_does_not_retain_decoded_tiles(
     "rows,in_features,out_features",
     [(1, 128, 128), (1, 2048, 4096), (129, 256, 128)],
 )
+@pytest.mark.parametrize("linear_cls", [AwqGEMVFastTorchLinear, LLMAwqTorchLinear])
 def test_portable_gemv_fast_grad_mode_does_not_retain_decoded_weights(
-    device, rows, in_features, out_features
+    device, rows, in_features, out_features, linear_cls
 ):
     _, qweight, qzeros, scales = _gemv_fast_buffers(
         out_features, in_features, seed=103
     )
-    module = AwqGEMVFastTorchLinear(
+    module = linear_cls(
         bits=4,
         group_size=GROUP_SIZE,
         sym=False,
@@ -825,18 +828,16 @@ def test_portable_gemv_fast_grad_mode_does_not_retain_decoded_weights(
     with torch.no_grad():
         module.qweight.copy_(qweight.to(device))
         module.scales.copy_(scales.to(device))
-        module.qzeros.copy_(qzeros.to(device))
+        getattr(module, module.zeros_name).copy_(qzeros.to(device))
 
     x = torch.randn(
         rows, in_features, dtype=torch.float16, device=device
     ).requires_grad_()
     actual, saved = _capture_saved_tensors(lambda: module(x))
-    control = module(x.detach())
+    with torch.no_grad():
+        control = module(x)
 
     assert torch.equal(actual, control)
     assert torch.isfinite(actual).all()
-    decoded_bytes = in_features * out_features * 4
-    assert sum(size for _, size in saved) < decoded_bytes, (
-        f"grad-enabled GEMV_FAST retained decoded weights: {saved}"
-    )
+    assert not saved, f"grad-enabled {linear_cls.__name__} saved tensors for backward: {saved}"
     assert not actual.requires_grad
