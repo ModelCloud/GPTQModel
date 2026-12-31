@@ -31,17 +31,22 @@ sources compiled on demand by the [GPU dispatcher](../../docs/gpu-linalg.md).
 
 `_gpu_dispatch.linalg_dispatch` calls `try_gpu` first. For `vector_norm`, when
 no measured native envelope matches, `_gpu_vector_norm.vector_norm_fallback`
-avoids widening the whole operand for large non-last-axis FP16/BF16 inputs:
-L2 uses the native `feature_norm` read, FP64 output tiles columns at one
-million elements, and small, `out`, autograd, autocast, compiled and functorch
-calls keep Torch's path. CPU `range_safe_vector_norm_rows` chunks exceptional
-FP64 recomputation at one million elements. The blocked FP64 QR kernel keeps
-one `n * kPanelColumns` WY scratch panel and recomputes it during Q replay.
+avoids full-plane temporaries for large non-last-axis inputs and FP64 outputs:
+the native `feature_norm` reads FP16/BF16/FP32 inputs for every order and
+accumulates in FP32 or FP64; FP64 inputs and unsupported devices tile columns
+at one million elements. Last-axis and global FP64 outputs use the native
+`vector_norm` kernel for ord 2 or +inf when aligned, and otherwise tile rows or
+chunk the global reduction at one million elements. Small inputs, `out`,
+autograd, autocast, compiled and functorch calls keep Torch's path. CPU
+`range_safe_vector_norm_rows` chunks exceptional FP64 recomputation at one
+million elements. The blocked FP64 QR kernel keeps one `n * kPanelColumns` WY
+scratch panel and recomputes it during Q replay.
 The blocked CUDA/HIP Cholesky inverse reuses the output buffer as its inverse
 workspace for orders from 2048, writing the Gram result into the free upper
 triangle and mirroring it in a second launch; the `n²` workspace remains only
 for smaller orders and aliased non-lower-row-major layouts. See
-[GPU linear algebra](../../docs/gpu-linalg.md#bounded-norm-fallbacks-and-blocked-qr-scratch)
+[GPU linear algebra](../../docs/gpu-linalg.md#bounded-norm-fallbacks-and-blocked-qr-scratch),
+[general vector-norm fallbacks](../../docs/kernel-scratch-lifecycle.md#general-vector-norm-fallbacks-and-fp64-output)
 and [kernel scratch lifecycle](../../docs/kernel-scratch-lifecycle.md#cholesky-inverse-in-place-output-workspace).
 
 ## Module contract
