@@ -20,6 +20,7 @@ import copy
 import importlib
 import inspect
 import pkgutil
+from types import SimpleNamespace
 
 import pytest
 import torch
@@ -232,6 +233,28 @@ def test_conversation_path_rejects_concat_size(cls):
             batch_size=1,
             calibration_dataset_concat_size=64,
         )
+
+
+def test_voxtral_realtime_preserves_pretokenized_and_processor_rows():
+    model = _make_model(definitions.VoxtralRealtimeQModel)
+    pretokenized = model.prepare_dataset(
+        [{"input_ids": list(range(12)), "attention_mask": [1] * 12}],
+        batch_size=1,
+    )
+    assert pretokenized[0]["input_ids"].tolist() == [list(range(12))]
+
+    model.model = SimpleNamespace(config=SimpleNamespace(audio_length_per_tok=2))
+    model.processor = SimpleNamespace(stream_pad_id=99)
+    row = {
+        "input_ids": torch.tensor([[1, 2]]),
+        "attention_mask": torch.tensor([[1, 1]]),
+        "input_features": torch.zeros(1, 6),
+    }
+
+    batches = model.prepare_dataset((item for item in [row]), batch_size=1)
+
+    assert batches[0]["input_ids"].tolist() == [[1, 2, 99]]
+    assert batches[0]["attention_mask"].tolist() == [[1, 1, 1]]
 
 
 @pytest.mark.parametrize(

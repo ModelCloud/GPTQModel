@@ -4,13 +4,19 @@
 
 from collections.abc import Mapping
 
+import torch
 import torch.nn.functional as F
 
 from gptqmodel import capabilities as caps
 
 from ..base import BaseQModel
 from ..local import LocalModelLoader
-from ._vlm_calibration import finalize_conversation_batches, pop_conversation_calibration_options
+from ._vlm_calibration import (
+    finalize_conversation_batches,
+    pop_conversation_calibration_options,
+    prepare_vlm_calibration_dataset,
+    processor_prepared_rows,
+)
 
 
 def checkpoint_key(name):
@@ -53,10 +59,7 @@ class VoxtralRealtimeQModel(BaseQModel):
     def awq_fold_declarations(self, layer):
         return []
 
-    def prepare_dataset(self, calibration_dataset, batch_size=1, **kwargs):
-        rows = [calibration_dataset] if isinstance(calibration_dataset, Mapping) else list(calibration_dataset)
-        if not rows:
-            raise ValueError("Supply Voxtral Realtime processor tensors for calibration")
+    def _prepare_processor_rows(self, rows):
         padded_rows = []
         for raw in rows:
             row = dict(raw)
@@ -71,5 +74,29 @@ class VoxtralRealtimeQModel(BaseQModel):
             if "attention_mask" in row:
                 row["attention_mask"] = F.pad(row["attention_mask"], (0, missing), value=1)
             padded_rows.append(row)
-        sort, minimum = pop_conversation_calibration_options(kwargs, label="voxtral_realtime")
-        return finalize_conversation_batches(padded_rows, sort=sort, min_length=minimum, label="voxtral_realtime")
+        return padded_rows
+
+    def prepare_dataset(self, calibration_dataset, batch_size=1, **kwargs):
+        rows = calibration_dataset
+        if isinstance(rows, Mapping):
+            if {"input_ids", "input_features"} <= rows.keys() and torch.is_tensor(rows["input_features"]):
+                rows = [rows]
+        elif not isinstance(rows, (str, bytes)):
+            rows = list(rows)
+        prepared = processor_prepared_rows(rows)
+        if prepared is not None:
+            sort, minimum = pop_conversation_calibration_options(kwargs, label="voxtral_realtime")
+            return finalize_conversation_batches(
+                self._prepare_processor_rows(prepared),
+                sort=sort,
+                min_length=minimum,
+                label="voxtral_realtime",
+            )
+        return prepare_vlm_calibration_dataset(
+            self,
+            rows,
+            batch_size=batch_size,
+            options=kwargs,
+            prepare_conversations=self._prepare_processor_rows,
+            label="voxtral_realtime",
+        )
