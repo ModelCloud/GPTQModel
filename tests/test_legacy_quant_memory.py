@@ -330,7 +330,7 @@ def test_rtn_streamed_matches_legacy_path(monkeypatch, case, device):
         cols, group, smooth = 12, 4, None
         template = nn.Conv1d(4, 6, 3, bias=False, dtype=torch.float16)
     elif case == "conv2d":
-        cols, group, smooth = 12, 4, None
+        cols, group, smooth = 8, 4, None
         template = nn.Conv2d(2, 3, 2, bias=False, dtype=torch.float16)
     elif case == "gpt2-conv1d":
         cols, group, smooth = 6, 3, None
@@ -369,7 +369,25 @@ def test_rtn_streamed_matches_legacy_path(monkeypatch, case, device):
     config = RTNConfig(
         bits=bits, group_size=group, sym=sym, smooth=smooth, offload_to_disk=False
     )
+    # Exercise a partial final tile even for these small layout fixtures.
+    budget = "_RTN_ROW_CPU_CHUNK_ELEMENTS" if device == "cpu" else "_RTN_ROW_CHUNK_ELEMENTS"
+    tile_rows = 2 if case == "conv2d" else 5
+    monkeypatch.setattr(rtn_mod, budget, tile_rows * cols)
+    chunks = []
+    read_chunk = RTN._weight_row_chunk
+
+    def record_chunk(task, start, stop, device):
+        chunks.append((start, stop))
+        return read_chunk(task, start, stop, device)
+
+    monkeypatch.setattr(RTN, "_weight_row_chunk", record_chunk)
     streamed = _rtn_streamed_payload(build(), config)
+    if case == "smooth-col":
+        assert not chunks
+    else:
+        assert len(chunks) > 1
+        assert chunks[-1][1] - chunks[-1][0] < chunks[0][1] - chunks[0][0]
+
     monkeypatch.setattr(RTN, "_can_stream_rows", lambda *args, **kwargs: False, raising=False)
     legacy = _rtn_streamed_payload(build(), config)
 
