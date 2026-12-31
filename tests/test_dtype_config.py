@@ -3,7 +3,7 @@
 import pytest
 import torch
 
-from gptqmodel import GPTQModel, RuntimeConfig
+from gptqmodel import DtypeConfig, GPTQModel, RuntimeConfig
 from gptqmodel.utils.backend_config import resolve_backend_config
 from gptqmodel.utils.kernel import KernelConfig
 

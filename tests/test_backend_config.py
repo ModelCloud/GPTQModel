@@ -517,3 +517,13 @@ def test_awq_native_options_are_passed_to_the_op_without_global_lookup(monkeypat
     configure_kernel(KernelConfig(fp32_accum=True, awq_fused_splitk_reduce=True))
     gemm_awq._awq_cuda_gemm_forward(None, None, None, None, 8, kernel=policy)
     assert captured[0][-2:] == (False, False)
+
+
+def test_load_rejects_competing_quantization_controls():
+    quant = QuantizeConfig(runtime=RuntimeConfig(cpu_pack_workers=2), kernel=KernelConfig(cpu_workers=3))
+    with pytest.raises(ValueError, match="Conflicting runtime"):
+        GPTQModel.load("unused", quant=quant, runtime=RuntimeConfig(cpu_pack_workers=4))
+    with pytest.raises(ValueError, match="Conflicting kernel"):
+        GPTQModel.load("unused", quant=quant, kernel=KernelConfig(cpu_workers=4))
+    assert quant.runtime.cpu_pack_workers == 2
+    assert quant.kernel.cpu_workers == 3

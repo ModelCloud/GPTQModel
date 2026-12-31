@@ -2070,8 +2070,8 @@ class GPTQModel:
         if isinstance(model, torch.nn.Module):
             # Attention forwards use this load's settings even after another
             # load replaces the shared kernel policy.
-            sdpa_force_gqa = kernel.sdpa_force_gqa if kernel is not None else False
-            flash_attention_deterministic = kernel.flash_attention_deterministic if kernel is not None else False
+            sdpa_force_gqa = attn.sdpa_force_gqa if attn is not None else False
+            flash_attention_deterministic = attn.flash_deterministic if attn is not None else False
             for module in model.modules():
                 if hasattr(module, "kv_groups"):
                     module._sdpa_force_gqa = sdpa_force_gqa

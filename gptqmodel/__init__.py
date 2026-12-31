@@ -56,7 +56,7 @@ _RETIRED_KERNEL_ENV_VARS = {
     "APHRODITE_SWORDFISH_DENSE_M": "KernelConfig.swordfish_dense_m",
     "APHRODITE_SWORDFISH_DETERMINISTIC": "KernelConfig.swordfish_deterministic",
     "BITBLAS_ENABLE_TUNING": "KernelConfig.bitblas_enable_tuning",
-    "FLASH_ATTENTION_DETERMINISTIC": "KernelConfig.flash_attention_deterministic",
+    "FLASH_ATTENTION_DETERMINISTIC": "AttnConfig.flash_deterministic",
     "GPTQMODEL_AWQ_DISABLE_FUSED_SPLITK_REDUCE": "KernelConfig.awq_fused_splitk_reduce",
     "GPTQMODEL_AWQ_TRITON_SCHEDULE": "KernelConfig.awq_triton_schedule",
     "GPTQMODEL_BITSANDBYTES_CPU_INT8_DENSE": "KernelConfig.bitsandbytes_cpu_int8_dense",
@@ -156,7 +156,7 @@ _RETIRED_KERNEL_ENV_VARS = {
     "GPTQ_TORCH_STREAMING": "KernelConfig.torch_streaming",
     "GPTQ_TORCH_STREAM_TILE": "KernelConfig.torch_stream_tile",
     "GPTQ_TORCH_TRITON_DEQUANT": "KernelConfig.torch_triton_dequant",
-    "TRANSFORMERS_SDPA_FORCE_GQA": "KernelConfig.sdpa_force_gqa",
+    "TRANSFORMERS_SDPA_FORCE_GQA": "AttnConfig.sdpa_force_gqa",
 }
 _WARNED_RETIRED_KERNEL_ENV_VARS: set[str] = set()
 

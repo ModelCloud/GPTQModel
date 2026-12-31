@@ -217,8 +217,12 @@ class AttnConfig:
     """Select an attention implementation supported by the model."""
 
     backend: ATTN
+    sdpa_force_gqa: bool = field(default=False, kw_only=True)
+    flash_deterministic: bool = field(default=False, kw_only=True)
 
     def __post_init__(self):
+        if type(self.sdpa_force_gqa) is not bool or type(self.flash_deterministic) is not bool:
+            raise TypeError("AttnConfig dispatch flags must be bool")
         if not isinstance(self.backend, str):
             raise TypeError("AttnConfig.backend must be an ATTN member")
         object.__setattr__(self, "backend", ATTN(self.backend))
@@ -343,7 +347,7 @@ def resolve_quantize_backend(backend, qcfg, kernel=None, runtime=None, *, inheri
 
     ``qcfg.kernel`` and ``qcfg.runtime`` hold only caller-supplied settings:
     those given on the config itself and the loader's ``kernel=`` /
-    ``runtime=`` arguments, which replace the field of the same kind. The
+    ``runtime=`` arguments, which must agree with explicit config settings. The
     policy derived from them and a typed backend is kept in
     ``qcfg._resolved_kernel``, never written back to ``qcfg.kernel``, so a
     later call cannot mistake it for a caller-supplied legacy policy.
@@ -362,6 +366,10 @@ def resolve_quantize_backend(backend, qcfg, kernel=None, runtime=None, *, inheri
         kernel = _coerce_kernel_config(kernel)
     if runtime is not None and not isinstance(runtime, RuntimeConfig):
         raise TypeError("runtime must be a RuntimeConfig or None")
+    if kernel is not None and qcfg.kernel is not None and kernel != qcfg.kernel:
+        raise ValueError("Conflicting kernel settings on load and quant")
+    if runtime is not None and qcfg.runtime is not None and runtime != qcfg.runtime:
+        raise ValueError("Conflicting runtime settings on load and quant")
     effective_kernel = kernel if kernel is not None else qcfg.kernel
     effective_runtime = runtime if runtime is not None else qcfg.runtime
     selected, policy = resolve_backend_config(backend, effective_kernel, effective_runtime)

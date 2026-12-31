@@ -18,7 +18,7 @@ from gptqmodel.models.ports.runtime.generation_config import (
     GenerationConfig,
 )
 from gptqmodel.models.ports.runtime.generation_mixin import GenerationMixin
-from gptqmodel.utils.kernel import KernelConfig, configure_kernel, reset_kernel_config
+from gptqmodel.utils.kernel import KernelConfig, reset_kernel_config
 
 
 @pytest.fixture(autouse=True)
@@ -43,13 +43,12 @@ def test_sdpa_gqa_ignores_environment(monkeypatch):
     assert runtime_attention.use_gqa_in_sdpa(*_gqa_inputs()) is False
 
 
-def test_sdpa_gqa_uses_kernel_config(monkeypatch):
+def test_sdpa_gqa_uses_explicit_policy(monkeypatch):
     monkeypatch.setattr(runtime_attention, "_XPU_AVAILABLE", False)
     monkeypatch.setattr(runtime_attention, "_MPS_AVAILABLE", False)
     monkeypatch.delenv("TRANSFORMERS_SDPA_FORCE_GQA", raising=False)
-    configure_kernel(KernelConfig(sdpa_force_gqa=True))
 
-    assert runtime_attention.use_gqa_in_sdpa(*_gqa_inputs()) is True
+    assert runtime_attention.use_gqa_in_sdpa(*_gqa_inputs(), force_gqa=True) is True
 
 
 def _fake_flash_kernel(q, k, v, deterministic=False):
@@ -77,11 +76,10 @@ def test_flash_attention_determinism_ignores_environment(monkeypatch):
     assert _flash_kwargs()["deterministic"] is False
 
 
-def test_flash_attention_determinism_uses_kernel_config(monkeypatch):
+def test_flash_attention_determinism_uses_explicit_policy(monkeypatch):
     monkeypatch.delenv("FLASH_ATTENTION_DETERMINISTIC", raising=False)
-    configure_kernel(KernelConfig(flash_attention_deterministic=True))
 
-    assert _flash_kwargs()["deterministic"] is True
+    assert _flash_kwargs(deterministic=True)["deterministic"] is True
     assert _flash_kwargs(deterministic=False)["deterministic"] is False
 
 
@@ -128,10 +126,10 @@ def test_loaded_attention_keeps_its_policy(tiny_llama, monkeypatch, backend):
 
         monkeypatch.setattr(flash_attention, "_load_kernels", lambda implementation: (fake_flash, None, None))
 
-    policy = KernelConfig(sdpa_force_gqa=True, flash_attention_deterministic=True)
+    policy = SDPAttn(sdpa_force_gqa=True, flash_deterministic=True)
 
-    def load(kernel=None):
-        return GPTQModel.load(tiny_llama, device="cpu", attn=SDPAttn(), kernel=kernel)
+    def load(attn=None):
+        return GPTQModel.load(tiny_llama, device="cpu", attn=attn or SDPAttn())
 
     def forward(loaded, **kwargs):
         module = loaded.model.get_submodule("model.layers.0.self_attn")
@@ -149,7 +147,6 @@ def test_loaded_attention_keeps_its_policy(tiny_llama, monkeypatch, backend):
     second = load()
     forward(second)
     forward(first)
-    configure_kernel(policy)
     forward(second)
     assert selected == [True, False, True, False]
 
@@ -193,16 +190,16 @@ def test_continuous_batching_preserves_explicit_nccl_environment(monkeypatch):
 
 
 def test_attention_policy_fields_are_validated_booleans():
-    default = KernelConfig()
+    default = gptqmodel.SDPAttn()
     assert default.sdpa_force_gqa is False
-    assert default.flash_attention_deterministic is False
-    assert KernelConfig(sdpa_force_gqa=True).sdpa_force_gqa is True
-    assert KernelConfig(flash_attention_deterministic=True).flash_attention_deterministic is True
+    assert default.flash_deterministic is False
+    assert gptqmodel.SDPAttn(sdpa_force_gqa=True).sdpa_force_gqa is True
+    assert gptqmodel.SDPAttn(flash_deterministic=True).flash_deterministic is True
 
     with pytest.raises(TypeError):
-        KernelConfig(sdpa_force_gqa=1)
+        gptqmodel.SDPAttn(sdpa_force_gqa=1)
     with pytest.raises(TypeError):
-        KernelConfig(flash_attention_deterministic="yes")
+        gptqmodel.SDPAttn(flash_deterministic="yes")
 
 
 def test_retired_attention_environment_variables_are_reported(monkeypatch):
@@ -219,5 +216,5 @@ def test_attention_options_preserve_kernel_config_positional_arguments():
     # The fifteenth positional argument selected FP8 row scaling before attention options existed.
     config = KernelConfig(True, 64, None, False, 2, False, 512, None, True, True, False, False, True, True, True)
     assert config.fp8_scaled_mm is True
-    assert config.sdpa_force_gqa is False
-    assert config.flash_attention_deterministic is False
+    with pytest.raises(TypeError):
+        KernelConfig(sdpa_force_gqa=True)

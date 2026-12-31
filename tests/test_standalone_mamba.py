@@ -38,7 +38,10 @@ def packed_mamba(request, tmp_path_factory):
     else:
         config = AutoConfig.for_model(request.param, **parameters)
         model = AutoModelForCausalLM.from_config(config)
-    model.half().save_pretrained(folder / "dense", max_shard_size="32KB")
+    if request.param == "mamba2":
+        model.half().save(folder / "dense", max_shard_size="32KB")
+    else:
+        model.half().save_pretrained(folder / "dense", max_shard_size="32KB")
     PreTrainedTokenizerFast(
         tokenizer_object=Tokenizer(models.WordLevel({str(i): i for i in range(96)}, unk_token="0")),
         unk_token="0",
