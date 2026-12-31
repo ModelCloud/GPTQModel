@@ -326,6 +326,18 @@ _DEVICES = [
 
 
 @pytest.mark.parametrize("device", _DEVICES)
+@pytest.mark.parametrize("scale", [2.0**-30, 1.0, 2.0**20])
+def test_spectral_norm_preserves_fp32_under_autocast(device, scale):
+    hessian = torch.tensor([[4., 2.], [2., 3.]], device=device) * scale
+    expected = torch.linalg.eigvalsh(hessian.cpu().double())[-1].item()
+    with torch.autocast(device, dtype=torch.float16):
+        assert torch.is_autocast_enabled(device)
+        got = estimate_spectral_norm(hessian)
+        assert torch.is_autocast_enabled(device)
+    assert got / expected == pytest.approx(1.0, rel=1e-6)
+
+
+@pytest.mark.parametrize("device", _DEVICES)
 def test_spectral_norm_second_start_recovers_nonzero_lower_eigenspace(device):
     # The fixed seed is an eigenvector of the lower eigenvalue. Its product is
     # nonzero, so the first start stays in that invariant subspace. The second
