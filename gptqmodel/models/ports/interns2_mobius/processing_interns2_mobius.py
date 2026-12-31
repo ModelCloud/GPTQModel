@@ -8,6 +8,7 @@ import os
 
 import torch
 
+from ....utils.checkpoint_paths import normalize_checkpoint_subfolder, resolve_checkpoint_subfolder
 from ..native.qwen2_vl.image_processing_qwen2_vl import Qwen2VLImageProcessor
 from ..native.qwen3_vl.processing_qwen3_vl import Qwen3VLProcessor
 from ..native.qwen3_vl.video_processing_qwen3_vl import Qwen3VLVideoProcessor
@@ -98,6 +99,8 @@ class InternS2MobiusProcessor(Qwen3VLProcessor):
         local_files_only=False,
         token=None,
         revision="main",
+        *,
+        subfolder="",
         **kwargs,
     ):
         """Load a processor with package-owned subprocessors.
@@ -111,18 +114,24 @@ class InternS2MobiusProcessor(Qwen3VLProcessor):
 
         kwargs.pop("trust_remote_code", None)
         kwargs.pop("code_revision", None)
+        subfolder = normalize_checkpoint_subfolder(subfolder)
+        if subfolder and os.path.isdir(src):
+            src = resolve_checkpoint_subfolder(src, subfolder)
+            subfolder = ""
         selection_kwargs = {
             "cache_dir": cache_dir,
             "force_download": force_download,
             "local_files_only": local_files_only,
             "token": token,
             "revision": revision,
+            "subfolder": subfolder,
         }
+        component_kwargs = cls._component_options(selection_kwargs)
         config = kwargs.pop("config", None)
         if config is None:
             try:
                 config = InternS2MobiusConfig.load(
-                    src, **cls._component_options(selection_kwargs)
+                    src, **component_kwargs
                 )
             except OSError:
                 config = None
@@ -137,7 +146,7 @@ class InternS2MobiusProcessor(Qwen3VLProcessor):
         if image_processor is None:
             try:
                 image_processor = InternS2MobiusImageProcessor.load(
-                    src, **selection_kwargs
+                    src, **component_kwargs
                 )
             except (OSError, ValueError):
                 image_processor = InternS2MobiusImageProcessor()
@@ -146,7 +155,7 @@ class InternS2MobiusProcessor(Qwen3VLProcessor):
         if video_processor is None:
             try:
                 video_processor = InternS2MobiusVideoProcessor.load(
-                    src, **selection_kwargs
+                    src, **component_kwargs
                 )
             except (OSError, ValueError):
                 video_processor = InternS2MobiusVideoProcessor()
