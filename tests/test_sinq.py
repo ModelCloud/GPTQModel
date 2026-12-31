@@ -4362,6 +4362,90 @@ def test_sinq_awq_conv1d_search_matches_transposed_linear():
     assert mse == pytest.approx(conv_loss, rel=1e-5, abs=1e-8)
 
 
+def test_sinq_awq_owned_and_structural_conv1d_targets_and_scale():
+    from gptqmodel_torch.conv1d import Conv1D as OwnedConv1D
+
+    class Conv1D(nn.Module):
+        def __init__(self, nf, nx):
+            super().__init__()
+            self.nf = nf
+            self.nx = nx
+            self.weight = nn.Parameter(torch.empty(nx, nf))
+            self.bias = nn.Parameter(torch.zeros(nf))
+
+        def forward(self, x):
+            return x @ self.weight + self.bias
+
+    class ConvModel(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.owned = OwnedConv1D(16, 8)
+            self.external = Conv1D(12, 8)
+            self.head = nn.Linear(12, 4, bias=False)
+            self.bad_conv = nn.Conv1d(8, 12, kernel_size=1)
+
+            class WrongNfConv1D(nn.Module):
+                def __init__(self):
+                    super().__init__()
+                    self.nf = 4
+                    self.weight = nn.Parameter(torch.randn(8, 12))
+
+            self.bad_named = WrongNfConv1D()
+
+    targets = _target_linears(
+        ConvModel(),
+        lm_head=False,
+        qcfg=SINQConfig(bits=4, group_size=8, awq=True, offload_to_disk=False),
+    )
+    assert set(targets) == {"owned", "external", "head"}
+    assert isinstance(targets["owned"], OwnedConv1D)
+    assert isinstance(targets["external"], Conv1D)
+    assert isinstance(targets["head"], nn.Linear)
+
+    torch.manual_seed(0)
+    linear = nn.Linear(64, 32, bias=False, dtype=torch.float32)
+    with torch.no_grad():
+        linear.weight.copy_(torch.randn(32, 64) * 0.05)
+        linear.weight[:, :8] *= 8.0
+    activations = torch.randn(512, 64)
+    activations[:, :8] *= 25.0
+    qcfg = SINQConfig(
+        bits=4,
+        group_size=32,
+        kurtosis_threshold=None,
+        offload_to_disk=False,
+    )
+    linear_scale, linear_loss = compute_sinq_awq_scale(
+        linear, activations, qcfg, grid=8
+    )
+
+    for conv in (OwnedConv1D(32, 64), Conv1D(32, 64)):
+        with torch.no_grad():
+            conv.weight.copy_(linear.weight.t())
+            conv.bias.zero_()
+        conv_scale, conv_loss = compute_sinq_awq_scale(
+            conv, activations, qcfg, grid=8
+        )
+        assert conv_scale is not None
+        torch.testing.assert_close(conv_scale, linear_scale, rtol=0, atol=0)
+        assert conv_loss == pytest.approx(linear_loss, rel=1e-6, abs=1e-8)
+
+        task = SINQ(conv, qcfg, awq_scale=conv_scale)
+        replay = task.quantize()[0]
+        effective = replay.t() * task.sinq_scale
+        reference = activations @ conv.weight
+        mse = (activations @ effective.t() - reference).square().mean().item()
+        assert mse == pytest.approx(conv_loss, rel=1e-5, abs=1e-8)
+
+    with pytest.raises(TypeError, match="nn.Linear or transformers.Conv1D"):
+        compute_sinq_awq_scale(
+            torch.nn.Conv1d(64, 32, kernel_size=1, bias=False),
+            activations,
+            qcfg,
+            grid=8,
+        )
+
+
 def test_sinq_awq_warns_when_no_target_layers():
     class EmbeddingOnly(nn.Module):
         def __init__(self):

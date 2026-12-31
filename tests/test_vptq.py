@@ -3112,6 +3112,75 @@ def test_vptq_transformers_conv1d_roundtrip():
     assert float(relative_error) < 0.5
 
 
+@pytest.mark.parametrize("layout_kind", ["owned", "external"])
+def test_vptq_owned_and_structural_conv1d_roundtrip(layout_kind):
+    """Owned and structurally compatible Conv1D modules share the round trip."""
+
+    import torch.nn as nn
+
+    from gptqmodel_torch.conv1d import Conv1D as OwnedConv1D
+
+    class Conv1D(nn.Module):
+        def __init__(self, nf, nx):
+            super().__init__()
+            self.nf = nf
+            self.nx = nx
+            self.weight = nn.Parameter(torch.empty(nx, nf))
+            self.bias = nn.Parameter(torch.zeros(nf))
+
+        def forward(self, x):
+            return torch.addmm(
+                self.bias,
+                x.reshape(-1, x.shape[-1]),
+                self.weight,
+            ).reshape(*x.shape[:-1], self.nf)
+
+    torch.manual_seed(31)
+    if layout_kind == "owned":
+        conv1d = OwnedConv1D(16, 32)
+    else:
+        conv1d = Conv1D(16, 32)
+    with torch.no_grad():
+        conv1d.weight.copy_(torch.randn(32, 16) * 0.05)
+        conv1d.bias.copy_(torch.randn(16) * 0.05)
+
+    qcfg = VPTQConfig(
+        vector_lens=[-1, 4],
+        num_centroids=[-1, 64],
+        num_res_centroids=[-1, -1],
+        kmeans_iters=8,
+    )
+    quantizer = VPTQ(module=conv1d, qcfg=qcfg)
+    activations = torch.randn(2, 7, 32)
+    quantizer.add_batch(activations)
+    result, _duration, _loss = quantizer.quantize()
+
+    module = build_module(qcfg, 32, 16, bias=True)
+    module.pack(linear=conv1d, vptq_result=result)
+
+    dequantized = module.dequantize()
+    assert dequantized.shape == (16, 32)
+    assert torch.equal(dequantized, result.quantized_weight)
+    actual = module(activations)
+    expected = conv1d(activations)
+    relative_error = (actual - expected).detach().norm() / expected.detach().norm()
+    assert float(relative_error) < 0.5
+
+
+def test_vptq_rejects_malformed_structural_conv1d():
+    import torch.nn as nn
+
+    class Conv1D(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.nf = 7
+            self.weight = nn.Parameter(torch.randn(16, 8))
+
+    qcfg = VPTQConfig(vector_lens=[-1, 4], num_centroids=[-1, 16], kmeans_iters=2)
+    with pytest.raises(ValueError, match="nn.Linear.*transformers.Conv1D"):
+        VPTQ(module=Conv1D(), qcfg=qcfg)
+
+
 def test_vptq_linear_applies_lora_adapter():
     """A loaded LoRA adapter must be added to the dequantized linear output."""
 
