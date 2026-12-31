@@ -259,11 +259,12 @@ def test_qesc_batch_slices_preserve_fp64_teacher_ranking(monkeypatch):
         for start, stop in zip(boundaries, boundaries[1:])
     ]
     actual_w, actual_loss = qesc.qesc_calibrate_from_batches(
-        batches, weight, top_k=1, steps=2
+        batches, torch.nn.Parameter(weight), top_k=1, steps=2
     )
     assert torch.equal(actual_w, expected_w)
     assert torch.equal(actual_loss, expected_loss)
     assert actual_w[0].item() > actual_w[1].item()
+    assert actual_w.grad_fn is None
 
 
 def test_qesc_fp64_teacher_ranks_before_mps_transfer():

@@ -450,6 +450,7 @@ def qesc_calibrate_router(
     )
 
 
+@torch.no_grad()
 def qesc_calibrate_from_batches(
     batches: Iterable[Dict[str, Any]],
     initial_weight: torch.Tensor,
@@ -464,6 +465,7 @@ def qesc_calibrate_from_batches(
     ``teacher_top_values``/``teacher_top_indices`` or raw ``teacher_logits``
     (and ``teacher_inputs`` for the ``shared_w`` control). Rows are consumed
     in global order with chunk boundaries preserved across batch boundaries.
+    The solver computes gradients explicitly and returns a detached weight.
     """
     _validate_variant(variant)
     if isinstance(top_k, bool) or not isinstance(top_k, int) or top_k <= 0:
