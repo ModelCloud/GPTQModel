@@ -17237,6 +17237,130 @@ Regression tests are in
 and the benchmark is
 [scripts/bench_awq_quantize_code_plane.py](../scripts/bench_awq_quantize_code_plane.py).
 
+## AWQ bounded pack and repack scratch
+
+The standalone AWQ packers and ExLlama repack helpers previously sized
+transient planes from the full 32-bit word layout even when the packed output
+was only a fraction of it. `unpack_reorder_pack` materialized a full INT32
+code plane before repacking, `pack_exllama` materialized a full shifted lane
+copy (or a full transposed field plane for non-INT4 widths), and
+`_pack_contiguous` built a full `blocks x bits` word tensor plus per-word field
+slices for widths whose lanes tile a 32-bit word exactly.
+
+The bounded path selects a direct lane or row layout when the width divides
+32: `_pack_contiguous` writes 2/4-bit output words from one output-sized lane
+buffer, `pack_exllama` packs 2/4/8-bit groups in bounded row tiles, and
+`unpack_reorder_pack` transposes packed words lane by lane for 2/4/8-bit
+without a code plane. Generic 3/5/6/7-bit repacking unpacks bounded row chunks
+inside a 16 MiB budget. INT4 qzeros are permuted directly and the other widths
+copy qzeros with trailing padding bits cleared, preserving the previous
+repacked bytes.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Before: full-plane AWQ pack and repack"]
+        P0["_pack_contiguous values"] --> W0["blocks x bits word plane"]
+        W0 --> F0["per-word full-width field slice"]
+        F0 --> O0["sum fields into packed words"]
+        E0["pack_exllama 2/4/8-bit codes"] --> T0["transpose or full lane copy"]
+        T0 --> L0["shift and sum every lane"]
+        U0["unpack_reorder_pack packed"] --> C0["full INT32 code plane"]
+        C0 --> R0["pack_exllama full-width lane copy"]
+        U0 --> Z0["unpack qzeros plane then repack"]
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW["After: bounded AWQ pack and repack"]
+        P1["_pack_contiguous values"] --> D1{"bits 2 or 4 and width aligned?"}
+        D1 -- yes --> W1["one output-sized word plane<br/>one lane copy at a time"]
+        D1 -- no --> F1["strided 32-code blocks<br/>one word field at a time"]
+        W1 --> O1["return packed words"]
+        F1 --> O1
+        E1["pack_exllama 2/4/8-bit codes"] --> G1{"bits == 4?"}
+        G1 -- yes --> L1["4 MiB row-tile lane shifts"]
+        G1 -- no --> G2["4 MiB group-row tile direct pack"]
+        L1 --> O2["return ExLlama words"]
+        G2 --> O2
+        U1["unpack_reorder_pack packed"] --> B1{"bits in 2,4,8?"}
+        B1 -- yes --> T1["lane-wise transpose<br/>no code plane"]
+        B1 -- no --> C1["16 MiB row-chunk unpack and pack"]
+        T1 --> O3["return repacked qweight and qzeros"]
+        C1 --> O3
+        P1 -. "bits outside 2..8" .-> X1["raise ValueError"]
+    end
+    classDef failure fill:#fee2e2,stroke:#b91c1c,color:#7f1d1d
+    class X1 failure
+```
+
+Measured on 2026-12-31 on a shared host with one idle RTX 4090
+(`CUDA_VISIBLE_DEVICES=3`), torch `2.15.0+cu132`, load average about 21-31
+during the helper runs. CUDA peak is the synchronized
+`torch.cuda.max_memory_allocated` delta; latency uses the alternating A/B
+protocol in `scripts/bench_ab.py` (six rounds, ten iterations, 1.5 s GPU
+warmup). The measured per-operation noise floor was 3.0-3.2%; the same-host
+4096x4096 matmul self-check reported 7.6%. Command:
+
+```bash
+CUDA_VISIBLE_DEVICES=3 PYTHONPATH=. /root/venv/bin/python \
+  scripts/bench_awq_packing_memory.py --device cuda:0 --size 4096 \
+  --rounds 6 --iters 10 --skip-infer
+```
+
+4096x4096 INT32 code and uint8 value fixtures (peak delta in MiB, median
+latency in us):
+
+| Operation | Peak before | Peak after | Latency before | Latency after | Speedup |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `_pack_contiguous` 2-bit uint8 | 36.00 | 8.00 | 407.6 | 360.6 | 1.13x |
+| `_pack_contiguous` 4-bit uint8 | 24.00 | 16.00 | 451.6 | 355.5 | 1.27x |
+| `pack_exllama` 2-bit INT32 | 36.00 | 8.00 | 509.2 | 471.2 | 1.08x |
+| `pack_exllama` 4-bit INT32 | 16.00 | 12.00 | 242.9 | 224.4 | 1.08x |
+| `pack_exllama` 8-bit INT32 | 32.00 | 20.00 | 746.2 | 587.1 | 1.27x |
+| `unpack_reorder_pack` 2-bit | 100.50 | 8.00 | 2458.8 | 303.6 | 8.10x |
+| `unpack_reorder_pack` 3-bit | 94.50 | 25.10 | 2602.1 | 1236.1 | 2.11x |
+| `unpack_reorder_pack` 4-bit | 80.50 | 16.00 | 396.8 | 334.2 | 1.19x |
+| `unpack_reorder_pack` 5-bit | 92.00 | 26.88 | 2933.5 | 2221.9 | 1.32x |
+| `unpack_reorder_pack` 6-bit | 96.00 | 27.81 | 3072.1 | 2500.9 | 1.23x |
+| `unpack_reorder_pack` 7-bit | 100.00 | 29.47 | 3212.8 | 2973.4 | 1.08x |
+| `unpack_reorder_pack` 8-bit | 104.00 | 32.00 | 3143.1 | 170.1 | 18.48x |
+
+The inference path is unchanged. On the same RTX 4090, `AwqTorchLinear`
+4096x4096 forward measured base -> candidate 0.344 -> 0.347 ms at `M=1`
+decode, 0.342 -> 0.342 ms at `M=8` decode, 0.410 -> 0.409 ms at `M=512`
+prefill and 0.719 -> 0.718 ms at `M=2048` prefill. Differences are inside the
+3.0% noise floor and the dequantize path was not modified.
+
+Contracts:
+
+- Every public AWQ helper keeps its existing signature and returns the same
+  bit pattern as the previous implementation on CPU and CUDA for widths 2
+  through 8, supported dtypes, boundary shapes, partial tails and real AWQ
+  checkpoint layer tensors.
+- `_pack_contiguous` uses the direct lane path only for 2/4-bit inputs whose
+  width is divisible by `32 / bits`; other widths and remainder widths keep
+  the strided 32-code block path, and a zero width returns an empty packed
+  tensor without allocating a word plane.
+- `pack_exllama` chunks INT4 weight and zero lanes into a 4 MiB row-tile
+  budget while preserving the modulo-2^32 add semantics; 2/8-bit widths pack
+  group rows directly with a bounded tail; other widths and the NPU powers
+  branch keep their previous behavior.
+- `unpack_reorder_pack` transposes 2/4/8-bit packed words lane by lane without
+  a code plane, chunks generic widths within a 16 MiB budget, masks trailing
+  padding bits on qzeros, and accepts `qzeros=None` for non-INT4 widths.
+- No dense code plane, unpacked weight or scratch buffer is cached between
+  calls; only the existing `_AWQ_SHIFTS_CACHE` extraction table is retained.
+
+The regression tests are in
+[tests/test_awq_pack_rounding_scratch.py](../tests/test_awq_pack_rounding_scratch.py)
+and the benchmark is
+[scripts/bench_awq_packing_memory.py](../scripts/bench_awq_packing_memory.py).
+On base `e19873f86`, the 13 memory-bound assertions fail at their peak checks
+and the 3 missing-qzeros cases fail on the old unpack path, while the
+scalar-oracle parity and partial-tail cases pass; with this change the full
+file passes (196 passed, 1 skipped).
+
 ## AWQ search replay and statistics scratch
 
 AWQ scale search previously had three transient scratch paths whose size
