@@ -133,6 +133,11 @@ log = setup_logger()
 # OSAQ Gram matrix. The Hessian itself is N x N and local to one module.
 _OSAQ_HESSIAN_CHUNK_BYTES = 16 * 1024 * 1024
 
+#: Element budget for one transient plane while staging a symmetric AWQ
+#: candidate or reducing a master weight's column maxima during scale search.
+#: 4M FP32 elements is 16 MiB; larger weights reduce one row tile at a time.
+_AWQ_SYMMETRIC_TILE_ELEMENTS = 4 * 1024 * 1024
+
 
 class _AWQScaleGroupError(ValueError):
     """A declared group cannot be evaluated safely with its current replay."""
@@ -828,6 +833,30 @@ def _awq_repair_symmetric_scale(
     )
 
 
+def _awq_abs_amax_dim0(weight: torch.Tensor) -> torch.Tensor:
+    """Per-input-channel maximum magnitude, reduced in bounded output-row tiles.
+
+    ``weight.abs().amax(dim=0)`` materializes a full weight-sized magnitude
+    plane. The scale search only needs the per-column maximum to classify
+    whether a group can skip the symmetric overflow guards, so the reduction
+    walks output-row tiles whose magnitude plane is bounded by
+    ``_AWQ_SYMMETRIC_TILE_ELEMENTS``. Elementwise ``maximum`` propagates NaN
+    exactly like the full reduction, so the conservative classification is
+    unchanged.
+    """
+
+    weight = weight.detach()
+    if weight.ndim < 2 or weight.numel() <= _AWQ_SYMMETRIC_TILE_ELEMENTS:
+        return weight.abs().amax(dim=0)
+    row_elements = max(weight.numel() // weight.shape[0], 1)
+    tile_rows = max(1, _AWQ_SYMMETRIC_TILE_ELEMENTS // row_elements)
+    column_max = weight[:tile_rows].abs().amax(dim=0)
+    for start in range(tile_rows, weight.shape[0], tile_rows):
+        tile_max = weight[start : start + tile_rows].abs().amax(dim=0)
+        column_max = torch.maximum(column_max, tile_max)
+    return column_max
+
+
 def _awq_symmetric_bound_flags(
     entries: List[Optional[Tuple[torch.Tensor, torch.dtype]]],
     candidate_abs: Optional[torch.Tensor],
@@ -862,7 +891,7 @@ def _awq_symmetric_bound_flags(
         candidates = candidate_abs.to(device=device)
         scaled_maxima = []
         for _, master, _ in pending:
-            column_max = master.detach().abs().amax(dim=0)
+            column_max = _awq_abs_amax_dim0(master)
             scaled_maxima.append((column_max.unsqueeze(0) * candidates).amax())
 
         # Transfer one vector per device and compare in Python float precision.
@@ -872,6 +901,57 @@ def _awq_symmetric_bound_flags(
             limit = float(torch.finfo(decode_dtype).max) * margin
             flags[index] = math.isfinite(scaled_max) and scaled_max <= limit
     return flags
+
+
+def _awq_stage_symmetric_rows(
+    src_view: torch.Tensor,
+    dst_view: torch.Tensor,
+    *,
+    abs_max: Optional[torch.Tensor],
+    bits: int,
+    decode_dtype: torch.dtype,
+    skip_symmetric_bounds: bool,
+) -> None:
+    """Stage a symmetric candidate grid into ``dst_view`` one row tile at a time.
+
+    The previous staging path materialized the full ``abs()`` magnitude plane
+    and a full FP32/FP64 quotient plane for every candidate. Each row of the
+    flattened group view is independent, so processing whole rows in bounded
+    tiles keeps the transient planes bounded while preserving the exact
+    elementwise arithmetic, row maxima, guard repairs and clamp order. When
+    ``src_view`` and ``dst_view`` alias the live weight, each tile computes its
+    quotient before copying into the same rows, so the source is read before it
+    is overwritten.
+    """
+
+    rows, row_elements = src_view.shape
+    tile_rows = max(
+        1, _AWQ_SYMMETRIC_TILE_ELEMENTS // max(row_elements, 1)
+    )
+    max_int = 2 ** (bits - 1) - 1
+    floor = scale_storage_floor(decode_dtype)
+    abs_max_rows = (
+        abs_max.reshape(rows, 1) if abs_max is not None else None
+    )
+    for start in range(0, rows, tile_rows):
+        end = min(start + tile_rows, rows)
+        rows_slice = slice(start, end)
+        src_tile = src_view[rows_slice]
+        dst_tile = dst_view[rows_slice]
+        if abs_max_rows is None:
+            max_val = src_tile.abs().amax(dim=1, keepdim=True)
+        else:
+            max_val = abs_max_rows[rows_slice]
+        scales = (max_val / max_int).clamp_(min=floor)
+        if not skip_symmetric_bounds:
+            scales = _awq_repair_symmetric_scale(
+                scales, max_val, max_int, decode_dtype
+            )
+        dst_tile.copy_(_awq_round_quotient(src_tile, scales))
+        if not skip_symmetric_bounds:
+            bound = _awq_symmetric_code_bound(scales, max_int, decode_dtype)
+            torch.clamp(dst_tile, -bound, bound, out=dst_tile)
+        dst_tile.mul_(scales)
 
 
 #: Sentinel for "the model's declared position limit has not been resolved yet".
@@ -5980,34 +6060,19 @@ class AWQProcessor(RotaryReplayMixin, LoopProcessor):
                 dst_view.sub_(zeros)
                 dst_view.mul_(scales)
         else:
-            if abs_max is None:
-                max_val = src_view.abs().amax(dim=1, keepdim=True)
-            else:
-                # The clip search clamps the block by a bound it already knows, so
-                # the symmetric magnitude it needs is `min(|w|.amax(), bound)`. That
-                # skips the `abs()` plus reduction pair on every grid step.
-                max_val = abs_max.reshape(src_view.shape[0], 1)
-            max_int = 2 ** (bits - 1) - 1
-            scales = (max_val / max_int).clamp_(
-                min=scale_storage_floor(decode_dtype)
+            # The clip search clamps the block by a bound it already knows, so
+            # the symmetric magnitude it needs is `min(|w|.amax(), bound)`. That
+            # skips the `abs()` plus reduction pair on every grid step. Stage
+            # whole group rows in bounded tiles so the candidate magnitude and
+            # rounded quotient planes never span the full weight.
+            _awq_stage_symmetric_rows(
+                src_view,
+                dst_view,
+                abs_max=abs_max,
+                bits=bits,
+                decode_dtype=decode_dtype,
+                skip_symmetric_bounds=skip_symmetric_bounds,
             )
-            if not skip_symmetric_bounds:
-                # Score the candidate on the same grid the packer writes. A scale
-                # whose top code decodes to `inf` in the checkpoint dtype would make
-                # the candidate look worse for a reason unrelated to the clipping
-                # decision, so apply the same per-group repair the staged weights
-                # get.
-                scales = _awq_repair_symmetric_scale(
-                    scales, max_val, max_int, decode_dtype
-                )
-
-            dst_view.copy_(_awq_round_quotient(src_view, scales))
-            if not skip_symmetric_bounds:
-                # Cap the candidate's codes exactly like the staged grid, so a
-                # clipped `abs_max` scores the reconstruction the packer stores.
-                bound = _awq_symmetric_code_bound(scales, max_int, decode_dtype)
-                torch.clamp(dst_view, -bound, bound, out=dst_view)
-            dst_view.mul_(scales)
         if dst_view.dtype.is_floating_point:
             limits = torch.finfo(dst_view.dtype)
             dst_view.clamp_(limits.min, limits.max)
