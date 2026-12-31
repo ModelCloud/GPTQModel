@@ -268,10 +268,9 @@ _MSE_NORMALIZER_MAX_SCRATCH_BYTES = 8 << 20
 def _mse_normalizer_scratch_bytes(grid_budget: int) -> int:
     """Bound normalizer scratch while keeping the search workspace usable.
 
-    A normalizer chunk is temporary and released before the shrink-grid
-    candidate plane is allocated.  Reserving up to a quarter of the search
-    budget for it avoids the tiny-chunk launch storm on wide rows while
-    keeping the scratch bounded for very large explicit budgets.
+    The normalizer releases each chunk before the shrink-grid candidate
+    plane is allocated. A quarter of the search budget, clamped between
+    256 KiB and 8 MiB, amortizes reduction launches on wide grids.
     """
 
     return max(
@@ -318,42 +317,23 @@ def _mse_normalizer(
     rows = scales.shape[-1]
     candidates = scales.shape[0]
     if candidates == 0:
-        # Preserve the reduction's empty-input error instead of inventing a
-        # normalizer for a grid that cannot exist.
-        largest = torch.where(
-            torch.isfinite(scales) & (scales > 0),
-            scales,
-            torch.full_like(scales, float("inf")),
-        ).amax(dim=0)
-    else:
-        # Fold the candidate axis in bounded row chunks so the masked
-        # candidate grid never materializes beside the candidate scales
-        # themselves. The reduction is pure max over the same masked values,
-        # so it is bitwise identical to a single ``amax`` over the full grid.
-        chunk = max(
-            1,
-            min(
-                candidates,
-                max_scratch_bytes // max(1, rows * scales.element_size()),
-            ),
+        return scales.amax(dim=0)  # Preserve the empty reduction error.
+
+    # The mask and masked values coexist during where. Size both together,
+    # with at least one candidate for grids wider than the target.
+    bytes_per_candidate = rows * (scales.element_size() + 1)  # bool mask
+    chunk = max(1, min(candidates, max_scratch_bytes // max(1, bytes_per_candidate)))
+    largest = None
+    for start in range(0, candidates, chunk):
+        block = scales[start:start + chunk]
+        # NaN and nonpositive steps compare false. Positive infinity already
+        # has the sentinel value. Any sentinel gives the row a unit normalizer.
+        block_largest = torch.where(block > 0, block, float("inf")).amax(dim=0)
+        largest = (
+            block_largest
+            if largest is None
+            else torch.maximum(largest, block_largest)
         )
-        largest = None
-        for start in range(0, candidates, chunk):
-            block = scales[start:start + chunk]
-            # ``amax`` over a masked block keeps the reduction on the device;
-            # rows with no usable step fall back to a unit normalizer
-            # (all-zero groups, NaN/inf candidates). Their objectives stay
-            # non-finite or exactly zero, which the caller's NaN handling
-            # already covers.
-            work = block.clone()
-            work.masked_fill_(~torch.isfinite(work), float("inf"))
-            work.masked_fill_(work <= 0, float("inf"))
-            block_largest = work.amax(dim=0)
-            largest = (
-                block_largest
-                if largest is None
-                else torch.maximum(largest, block_largest)
-            )
     usable = torch.isfinite(largest) & (largest > 0)
     largest = torch.where(usable, largest, torch.ones_like(largest))
     # ``frexp`` splits a finite positive value into a mantissa in ``[0.5, 1)``
