@@ -218,8 +218,10 @@ class FunAsrNanoForConditionalGeneration(TypedModelBase, GenerationMixin):
                 slots = inputs_embeds.eq(marker).all(dim=-1)
             else:
                 slots = input_ids.eq(self.config.audio_token_id)
-            if input_features is not None and (
-                slots.shape[0] != input_features_mask.shape[0]
+            # Precomputed frames are flattened too. Check row boundaries before scattering.
+            if input_features_mask is not None and (
+                input_features_mask.ndim != 2
+                or slots.shape[0] != input_features_mask.shape[0]
                 or not torch.equal(slots.sum(-1), input_features_mask.to(slots.device).bool().sum(-1))
             ):
                 raise ValueError("Each audio placeholder count must match the clip's valid frames")
