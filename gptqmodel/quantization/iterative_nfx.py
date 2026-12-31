@@ -45,6 +45,21 @@ class PackedRows:
         )
 
 
+def _predict_nf57_overflow(matrix):
+    """Estimate low-exponent escapes before scanning or packing the full matrix."""
+    groups = matrix.view(-1, 8)
+    if len(groups) < 65536:
+        return False
+    # Odd strides cover different columns of power-of-two projections.
+    stride = (len(groups) // 4096) | 1
+    sample = groups[stride // 2::stride]
+    exponents = (sample.view(torch.int64) >> 52) & 2047
+    # The full peak can only raise the lower edge of the exponent window.
+    # Require twice the 1% escape budget to allow for sampling noise.
+    base = 2 * ((exponents.amax() - 14) // 2)
+    return bool((exponents.amin(dim=1) < base).sum() * 50 > len(sample))
+
+
 def pack_rows(matrix, stats=None):
     """Keep the dense source until the complete compressed payload is usable."""
     def record(reason, used=0, stored=None):
@@ -69,6 +84,9 @@ def pack_rows(matrix, stats=None):
     spec = format_for(matrix.dtype).SPEC
     pack = _ITERATIVE.op("nfx_pack")
     try:
+        if matrix.dtype == torch.float64 and _predict_nf57_overflow(matrix):
+            record("predicted_overflow")
+            return matrix
         # Leave one exponent above the peak when aligning to NFX's even
         # window. Reserve bounded space for exceptional groups of eight.
         low, high = torch.aminmax(matrix)

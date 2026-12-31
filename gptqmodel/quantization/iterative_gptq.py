@@ -22,8 +22,6 @@ from .quantizer import SCALE_STORAGE_FLOOR, WeightGrid
 
 _GROUP = 128
 _CPU_ROWS = 256
-# Limit each full-width FP64 row buffer to 64 MiB on large projections.
-_CUDA_BATCH_ELEMENTS = 8 * 1024 * 1024
 
 
 def _cuda_workspace_bytes(device):
@@ -523,8 +521,6 @@ class IterativeGPTQ(GPTQ):
         # Approximate live row vectors and FP64 group systems, including solve scratch.
         row_bytes = 64 * self.columns + 32 * (self.columns // _GROUP) ** 2
         batch = _CPU_ROWS if budget is None else max(1, budget // row_bytes)
-        if gram.is_cuda and torch.version.hip is None:
-            batch = min(batch, max(1, _CUDA_BATCH_ELEMENTS // self.columns))
         tolerance = _score_tolerance(gram)
         start_row = 0
         while start_row < self.rows:

@@ -251,3 +251,67 @@ def test_projected_comparison_rescores_ambiguous_rows():
         score, score, torch.ones(3, dtype=torch.bool, device="cuda"),
     )
     assert improved.tolist() == [True, False, False]
+
+
+def test_nf57_prediction_keeps_dense_values_and_allows_compressible_rows():
+    matrix = torch.ones(1024, 1024, device="cuda", dtype=torch.float64)
+    stats = {}
+    packed = pack_rows(matrix, stats)
+    assert isinstance(packed, PackedRows)
+    assert stats["packed"] == 1
+    matrix[:, ::8] = 2.0**-30
+    stats = {}
+    assert pack_rows(matrix, stats) is matrix
+    assert stats["predicted_overflow"] == 1
+    assert stats["allocated_bytes"] == matrix.nbytes
+    # An isolated peak missed by the sample must still hit the full escape guard.
+    matrix.fill_(1)
+    matrix[0, 0] = 2.0**30
+    stats = {}
+    assert pack_rows(matrix, stats) is matrix
+    assert stats["overflow"] == 1
+
+
+@pytest.mark.parametrize("bits", [3, 4])
+@torch.no_grad()
+def test_qwen3_real_weight_adaptive_batch_and_scoring(monkeypatch, bits):
+    import json
+    from pathlib import Path
+
+    from safetensors import safe_open
+
+    root = Path("/monster/data/model/Qwen3-8B-Base")
+    index = root / "model.safetensors.index.json"
+    if not index.is_file():
+        pytest.skip("Local Qwen3-8B-Base checkpoint unavailable")
+    if torch.cuda.mem_get_info()[0] < 3 * 2**30:
+        pytest.skip("Full-width regression requires 3 GiB free")
+    key = "model.layers.0.self_attn.o_proj.weight"
+    shard = json.loads(index.read_text())["weight_map"][key]
+    with safe_open(str(root / shard), framework="pt") as source:
+        weight = source.get_tensor(key)
+    layer = torch.nn.Linear(4096, 4096, bias=False, device="meta")
+    layer.weight = torch.nn.Parameter(weight.cuda(), requires_grad=False)
+    generator = torch.Generator(device="cuda").manual_seed(21)
+    x = torch.randn(8192, 4096, generator=generator, device="cuda", dtype=weight.dtype)
+    config = GPTQConfig(bits=bits, iterative=IterativeGPTQConfig(), offload_to_disk=False)
+    original = iterative_gptq._score_tolerance
+    row_bytes = 64 * 4096 + 32 * 32**2
+    for rows in (4096, 2048):
+        monkeypatch.setattr(iterative_gptq, "_cuda_workspace_bytes", lambda device, n=rows: n * row_bytes)
+        results = []
+        for scorer in (original, lambda gram: None):
+            monkeypatch.setattr(iterative_gptq, "_score_tolerance", scorer)
+            task = IterativeGPTQ(layer, config)
+            task.quantizer.configure(perchannel=True)
+            task.add_batch(x, None)
+            result = task.quantize()
+            task.release_replay_pack()
+            stats = task.iterative_gptq_diagnostics["nf57"]
+            assert stats["dense_bytes"] == 4096**2 * 8
+            assert sum(stats.get(k, 0) for k in ("packed", "overflow", "predicted_overflow")) == 4096 // rows
+            results.append((*result[:4], result[5]))
+        # Re-encoding GEMM rounding can change with batch shape. Compare
+        # projected and direct objectives at each fixed shape independently.
+        assert all(torch.equal(a, b) for a, b in zip(results[0][:4], results[1][:4], strict=True))
+        assert results[0][4] == results[1][4]

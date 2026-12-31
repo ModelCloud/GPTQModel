@@ -130,10 +130,10 @@ Check the selected backend on the target hardware before comparing latency.
 
 ### Output-row scheduling
 
-The initial GPTQ pass runs once. On NVIDIA CUDA, each refinement batch
-covers at most 8,388,608 weight elements, with a minimum of one row.
-This caps each full-width FP64 row buffer at 64 MiB for ordinary layer
-widths. A 4096 × 4096 projection runs in two batches of 2048 rows.
+The initial GPTQ pass runs once. CUDA refines all output rows together
+when the estimated workspace fits. Smaller batches reduce peak memory
+but repeat block updates. Changing the row count can also change GEMM
+rounding during error propagation and lead to different codes.
 Each row stops independently and each scale covers 128 input columns.
 
 The solver widens the weight slice to FP64 for its norm and matrix product.
@@ -254,7 +254,11 @@ and inference formats stay unchanged.
 
 Each operation uses the input device and current CUDA stream. The escape
 budget is one group per 32 groups for NF28 and one per 100 for NF57,
-with a minimum of one. If a table would overflow or packing runs out
+with a minimum of one. For NF57 matrices with at least 65,536 groups,
+the solver samples about 4,096 groups at an odd stride. If more than 2%
+contain exponents below the sample window, it keeps the dense matrix.
+This heuristic can skip a compressible matrix. Every attempted pack
+still checks the full escape count. If a table would overflow or packing runs out
 of memory, the solver keeps that matrix dense. Row batches can share
 the packed weights and escape table. The FP64 product belongs to one
 batch. The implementation reuses the warm-start factor and group order
@@ -273,9 +277,10 @@ module name. DeepSeek V4.1 Flash and ERNIE 5.5 projection reports include
 
 - `tried` and `accepted` count rows per round. Empty lists mean no refinement ran.
 - `nf28` and `nf57` count packing outcomes by batch. Missing counters are zero.
-  `packed` indicates success. Dense storage reasons are `unsupported`, `overflow`
+  `packed` indicates success. Dense storage reasons are `unsupported`, `predicted_overflow`, `overflow`
   and `oom`. CPU execution uses the dense path.
 - `escape_groups` counts groups requiring raw storage, including overflow attempts.
+  Skipped packs do not contribute an escape count.
   `dense_bytes` and `allocated_bytes` sum source and retained payload sizes across
   completed batches, including reserved escape capacity. These totals do not
   measure peak VRAM.
