@@ -22,6 +22,8 @@ class BeitQModel(ViTQModel):
 
 
 class BeitFeaturesQModel(BeitQModel):
+    # The direct key mapper covers both bare and classifier-prefixed checkpoints.
+    CHECKPOINT_MAP = ()
     loader = LocalModelLoader(
         config_class=BeitQModel.loader.config_class,
         model_class="gptqmodel.models.ports.beit.modeling.BeitModel",

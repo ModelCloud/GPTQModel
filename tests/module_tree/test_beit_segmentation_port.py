@@ -251,7 +251,7 @@ def test_beit_features_from_classifier(tmp_path, method):
         "attn": EagerAttn(),
         "hub": HubConfig(offline=True),
     }
-    quant = method(bits=4, group_size=32, device="cpu", offload_to_disk=False, fallback=None)
+    quant = method(bits=4, group_size=32, device="cpu", offload_to_disk=method is GPTQConfig, fallback=None)
     wrapped = GPTQModel.load(tmp_path, quant=quant, **options)
     rows = [{"pixel_values": torch.randn(1, 3, 32, 32)} for _ in range(3)]
     wrapped.quantize(CalibrationConfig(dataset=rows, batch_size=1, min_length=1), backend=BACKEND.TORCH)
