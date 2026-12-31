@@ -16610,7 +16610,7 @@ class AffineQuantConfig(GPTQConfig):
     block output. A banded gradual mask limits off-diagonal updates during
     optimization, and the final inverse is validated before packing. The checkpoint layout
     ``affinequant-v1`` stores packed group codes, FP16 scales/zero points, the
-    FP16 inverse transform and shift, and the folded FP32 bias.
+    FP16 inverse matrix or diagonal vector, FP16 shift, and folded FP32 bias.
     """
 
     method: METHOD = field(default=METHOD.AFFINEQUANT)
@@ -16792,7 +16792,11 @@ class AffineQuantConfig(GPTQConfig):
             )
 
     def quant_linear_init_kwargs(self) -> Dict[str, Any]:
-        return {"kernel": resolve_kernel_config(self)}
+        return {
+            "kernel": resolve_kernel_config(self),
+            "layout_version": self.layout_version,
+            "use_matrix": bool(self.use_matrix),
+        }
 
 
 DUQUANT_VALID_BITS: Tuple[int, ...] = tuple(DUQUANT_SUPPORTED_BITS)

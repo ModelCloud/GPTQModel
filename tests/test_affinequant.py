@@ -58,7 +58,6 @@ def test_config_defaults_and_validation():
     assert config.layout_version == LAYOUT_VERSION == "affinequant-v1"
     assert config.offload_to_disk is False
     assert config.lm_head is False
-
     for bits in (2, 3, 4, 8):
         assert AffineQuantConfig(bits=bits).bits == bits
     for bad in (1, 5, 6, 7, 16, 2.5, True):
@@ -87,7 +86,7 @@ def test_config_defaults_and_validation():
     with pytest.raises((TypeError, ValueError)):
         AffineQuantConfig(mask_block_size=0)
     with pytest.raises((TypeError, ValueError)):
-        AffineQuantConfig(layout_version="affinequant-v0")
+        AffineQuantConfig(layout_version="invalid")
     with pytest.raises((TypeError, ValueError)):
         AffineQuantConfig(lm_head=True)
 
@@ -247,6 +246,34 @@ def test_checkpoint_tensor_rules_and_linear_buffers():
             )
             assert rules["aq_zeros"].dtypes == frozenset({torch.uint8})
 
+    diagonal_rules = affinequant_tensor_rules(
+        {
+            "in_features": 16,
+            "out_features": 8,
+            "bits": 4,
+            "group_size": 8,
+            "sym": True,
+            "bias": False,
+            "layout_version": "affinequant-v1",
+            "use_matrix": False,
+        }
+    )
+    assert diagonal_rules["aq_inverse"].shape == (DimensionRule.exact(16),)
+    assert diagonal_rules["aq_inverse"].dtypes == frozenset({torch.float16})
+
+    packed_diagonal_rules = affinequant_tensor_rules(
+        {
+            "in_features": 16,
+            "out_features": 8,
+            "bits": 4,
+            "group_size": 8,
+            "sym": True,
+            "bias": False,
+            "options": {"layout_version": "affinequant-v1", "use_matrix": False},
+        }
+    )
+    assert packed_diagonal_rules["aq_inverse"].shape == (DimensionRule.exact(16),)
+
     module = AffineQuantLinear(
         bits=4,
         in_features=16,
@@ -257,6 +284,8 @@ def test_checkpoint_tensor_rules_and_linear_buffers():
         format=FORMAT.AFFINEQUANT,
         backend=BACKEND.AFFINEQUANT_TORCH,
     )
+    assert module.layout_version == "affinequant-v1"
+    assert module.use_matrix is True
     assert module.aq_codes.dtype == torch.uint8
     assert module.aq_scales.dtype == torch.float16
     assert module.aq_zeros.dtype == torch.uint8
@@ -265,6 +294,21 @@ def test_checkpoint_tensor_rules_and_linear_buffers():
     assert module.bias.dtype == torch.float32
     assert "weight" not in module.state_dict()
     assert "aq_codes" in module.CHECKPOINT_REQUIRED_BUFFERS
+
+    diagonal = AffineQuantLinear(
+        bits=4,
+        in_features=16,
+        out_features=8,
+        group_size=8,
+        sym=True,
+        bias=False,
+        format=FORMAT.AFFINEQUANT,
+        backend=BACKEND.AFFINEQUANT_TORCH,
+        layout_version="affinequant-v1",
+        use_matrix=False,
+    )
+    assert diagonal.aq_inverse.shape == (16,)
+    assert diagonal.aq_inverse.dtype == torch.float16
 
     biasless = AffineQuantLinear(
         bits=4,
@@ -291,3 +335,32 @@ def test_checkpoint_tensor_rules_and_linear_buffers():
     )
     assert "bias" not in biasless_rules
     assert "aq_bias" in biasless_rules
+
+
+def test_checkpoint_metadata_rejects_unknown_layout_and_bad_flags():
+    with pytest.raises(ValueError):
+        AffineQuantConfig(layout_version="invalid")
+    with pytest.raises(TypeError):
+        AffineQuantConfig(use_matrix="yes")
+
+    for bad in (
+        {"in_features": 16, "out_features": 8, "bits": 4, "layout_version": "invalid"},
+        {
+            "in_features": 16,
+            "out_features": 8,
+            "bits": 4,
+            "layout_version": "affinequant-v1",
+            "use_matrix": "yes",
+        },
+    ):
+        config = {
+            "in_features": 16,
+            "out_features": 8,
+            "bits": 4,
+            "group_size": 8,
+            "sym": True,
+            "bias": False,
+        }
+        config.update(bad)
+        with pytest.raises((TypeError, ValueError)):
+            affinequant_tensor_rules(config)

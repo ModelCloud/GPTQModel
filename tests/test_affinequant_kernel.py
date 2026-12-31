@@ -5,6 +5,8 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import pytest
 import torch
 
@@ -57,6 +59,45 @@ def _payload(
         sym=sym,
     )
     return weight, inverse, grid, folded, result
+
+
+def _diagonal_payload(
+    *,
+    bits: int,
+    group_size: int,
+    sym: bool,
+    in_features: int,
+    out_features: int,
+    with_bias: bool,
+    seed: int = 11,
+):
+    generator = torch.Generator(device="cpu").manual_seed(seed)
+    weight = torch.randn((out_features, in_features), generator=generator, dtype=torch.float32)
+    shift = torch.randn(in_features, generator=generator, dtype=torch.float32) * 0.1
+    diagonal = torch.linspace(0.25, 1.5, in_features, dtype=torch.float32)
+    diagonal[0] = 1e-4
+    inverse = torch.reciprocal(diagonal)
+    bias = torch.randn(out_features, generator=generator, dtype=torch.float32) if with_bias else None
+    transformed = weight * diagonal.unsqueeze(0)
+    grid = encode_weight(transformed, bits=bits, group_size=group_size, sym=sym)
+    folded = shift @ weight.T
+    if bias is not None:
+        folded = folded + bias
+    result = AffineQuantQuantResult(
+        codes=grid.codes,
+        scales=grid.scales,
+        zeros=grid.zeros_packed,
+        inverse=inverse,
+        shift=shift,
+        bias=folded,
+        in_features=in_features,
+        out_features=out_features,
+        bits=bits,
+        group_size=group_size,
+        sym=sym,
+        use_matrix=False,
+    )
+    return weight, diagonal, inverse, grid, folded, result
 
 
 @pytest.mark.parametrize("device", DEVICES)
@@ -274,3 +315,153 @@ def test_affinequant_effective_and_model_frame_weight():
         out_features,
         in_features,
     )
+
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_affinequant_diagonal_forward_and_effective_weight(device):
+    in_features, out_features, group_size = 17, 13, 4
+    _, _, _, grid, folded, result = _diagonal_payload(
+        bits=4,
+        group_size=group_size,
+        sym=False,
+        in_features=in_features,
+        out_features=out_features,
+        with_bias=True,
+    )
+    assert torch.count_nonzero(result.shift) > 0
+    assert torch.count_nonzero(folded) > 0
+    module = AffineQuantLinear(
+        bits=4,
+        in_features=in_features,
+        out_features=out_features,
+        bias=True,
+        group_size=group_size,
+        desc_act=False,
+        sym=False,
+        pack_dtype=torch.int32,
+        dtype=torch.float32,
+        backend=BACKEND.AFFINEQUANT_TORCH,
+        format=FORMAT.AFFINEQUANT,
+        layout_version="affinequant-v1",
+        use_matrix=False,
+    )
+    assert module.aq_inverse.shape == (in_features,)
+    module.pack(linear=None, affinequant_result=result)
+    module = module.to(device)
+    assert module.aq_inverse.shape == (in_features,)
+    assert module.aq_inverse.dtype == torch.float16
+
+    x = torch.randn((5, in_features), dtype=torch.float32, device=device)
+    x_cpu = x.detach().cpu()
+    with torch.inference_mode():
+        actual = module(x).cpu()
+    stored_shift = result.shift.to(torch.float16).float().double()
+    stored_inverse = result.inverse.to(torch.float16).float().double()
+    expected = ((x_cpu.double() - stored_shift) * stored_inverse) @ grid.decoded.double().T + folded.double()
+    torch.testing.assert_close(actual, expected.float(), rtol=1e-4, atol=1e-4)
+
+    original_tile = AffineQuantLinear.DECODE_TILE_VALUES
+    AffineQuantLinear.DECODE_TILE_VALUES = 2 * in_features
+    try:
+        with torch.inference_mode():
+            tiled = module(x).cpu()
+    finally:
+        AffineQuantLinear.DECODE_TILE_VALUES = original_tile
+    torch.testing.assert_close(tiled, actual, rtol=1e-5, atol=1e-5)
+
+    stored_inverse_fp32 = result.inverse.to(torch.float16).float()
+    expected_weight = grid.decoded * stored_inverse_fp32.unsqueeze(0)
+    torch.testing.assert_close(
+        module.effective_weight(torch.float32).cpu(),
+        expected_weight,
+        rtol=1e-5,
+        atol=1e-5,
+    )
+    torch.testing.assert_close(
+        module.model_frame_weight(dtype=torch.float32).cpu(),
+        expected_weight,
+        rtol=1e-5,
+        atol=1e-5,
+    )
+
+
+def test_affinequant_diagonal_pack_rejects_unrepresentable_inverse():
+    in_features, out_features, group_size = 8, 4, 4
+    _, _, _, _, _, result = _diagonal_payload(
+        bits=4,
+        group_size=group_size,
+        sym=True,
+        in_features=in_features,
+        out_features=out_features,
+        with_bias=False,
+    )
+    result = replace(result, inverse=torch.full((in_features,), 1e5, dtype=torch.float32))
+    module = AffineQuantLinear(
+        bits=4,
+        in_features=in_features,
+        out_features=out_features,
+        bias=False,
+        group_size=group_size,
+        desc_act=False,
+        sym=True,
+        pack_dtype=torch.int32,
+        dtype=torch.float32,
+        backend=BACKEND.AFFINEQUANT_TORCH,
+        format=FORMAT.AFFINEQUANT,
+        layout_version="affinequant-v1",
+        use_matrix=False,
+    )
+    with pytest.raises(ValueError, match="float16"):
+        module.pack(linear=None, affinequant_result=result)
+
+
+def test_affinequant_diagonal_inconsistent_metadata():
+    in_features, out_features, group_size = 8, 4, 4
+    _, _, _, _, _, vector_result = _diagonal_payload(
+        bits=4,
+        group_size=group_size,
+        sym=True,
+        in_features=in_features,
+        out_features=out_features,
+        with_bias=False,
+    )
+    diagonal = AffineQuantLinear(
+        bits=4,
+        in_features=in_features,
+        out_features=out_features,
+        bias=False,
+        group_size=group_size,
+        desc_act=False,
+        sym=True,
+        pack_dtype=torch.int32,
+        dtype=torch.float32,
+        backend=BACKEND.AFFINEQUANT_TORCH,
+        format=FORMAT.AFFINEQUANT,
+        layout_version="affinequant-v1",
+        use_matrix=False,
+    )
+    square_result = replace(vector_result, inverse=torch.diag(vector_result.inverse))
+    with pytest.raises(ValueError, match="inverse"):
+        diagonal.pack(linear=None, affinequant_result=square_result)
+
+    matrix = AffineQuantLinear(
+        bits=4,
+        in_features=in_features,
+        out_features=out_features,
+        bias=False,
+        group_size=group_size,
+        desc_act=False,
+        sym=True,
+        pack_dtype=torch.int32,
+        dtype=torch.float32,
+        backend=BACKEND.AFFINEQUANT_TORCH,
+        format=FORMAT.AFFINEQUANT,
+        layout_version="affinequant-v1",
+        use_matrix=True,
+    )
+    with pytest.raises(ValueError, match="inverse|use_matrix"):
+        matrix.pack(linear=None, affinequant_result=vector_result)
+
+    diagonal.aq_inverse = torch.eye(in_features, dtype=torch.float16)
+    with pytest.raises(ValueError, match="inverse"):
+        diagonal.validate_decode_range()

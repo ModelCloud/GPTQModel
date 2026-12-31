@@ -132,6 +132,7 @@ class AffineQuantQuantResult:
     group_size: int
     sym: bool
     layout_version: str = AFFINEQUANT_LAYOUT_VERSION
+    use_matrix: bool = True
     stats: Dict[str, Any] = field(default_factory=dict)
 
 
@@ -559,6 +560,7 @@ class AffineQuantProcessor(GPTQProcessor):
                 bits=int(spec.bits),
                 group_size=int(spec.group_size),
                 sym=bool(spec.sym),
+                use_matrix=bool(spec.use_matrix),
                 stats=stats,
             )
             del grid, result
@@ -601,6 +603,8 @@ class AffineQuantProcessor(GPTQProcessor):
             dtype=dtype,
             backend=BACKEND.AFFINEQUANT_TORCH,
             format=FORMAT.AFFINEQUANT,
+            layout_version=result.layout_version,
+            use_matrix=result.use_matrix,
         )
         replay.pack(linear=live, affinequant_result=result)
         replay = replay.to(live.weight.device)

@@ -40,6 +40,7 @@ __all__ = [
     "AFFINEQUANT_LAYOUT_VERSION",
     "SUPPORTED_BITS",
     "AffineQuantGrid",
+    "validate_layout_version",
     "validate_bits",
     "validate_group_size",
     "group_count",
@@ -76,6 +77,16 @@ def validate_bits(bits) -> int:
     if isinstance(bits, bool) or not isinstance(bits, int) or bits not in SUPPORTED_BITS:
         raise ValueError(f"AffineQuant bits must be one of {SUPPORTED_BITS}, got {bits!r}.")
     return int(bits)
+
+
+def validate_layout_version(layout_version) -> str:
+    """Validate a supported AffineQuant checkpoint layout version."""
+
+    if layout_version != LAYOUT_ID:
+        raise ValueError(
+            f"AffineQuant layout_version must be {LAYOUT_ID!r}, got {layout_version!r}."
+        )
+    return str(layout_version)
 
 
 def validate_group_size(group_size):
@@ -163,6 +174,7 @@ def stored_bpw(
     include_inverse: bool = False,
     include_shift: bool = False,
     include_bias: bool = False,
+    inverse_layout: str = "matrix",
     inverse_bytes: int = 2,
     shift_bytes: int = 2,
     bias_bytes: int = 4,
@@ -178,13 +190,16 @@ def stored_bpw(
     ):
         if not isinstance(flag, bool):
             raise ValueError(f"AffineQuant {name} must be a bool, got {flag!r}.")
+    if inverse_layout not in ("matrix", "diagonal"):
+        raise ValueError(f"AffineQuant inverse_layout must be 'matrix' or 'diagonal', got {inverse_layout!r}.")
     inverse_bytes = _validate_nonnegative_int(inverse_bytes, "inverse_bytes")
     shift_bytes = _validate_nonnegative_int(shift_bytes, "shift_bytes")
     bias_bytes = _validate_nonnegative_int(bias_bytes, "bias_bytes")
 
     total = payload_bytes(out_features, in_features, group_size, bits, sym)
     if include_inverse:
-        total += in_features * in_features * inverse_bytes
+        inverse_count = in_features if inverse_layout == "diagonal" else in_features * in_features
+        total += inverse_count * inverse_bytes
     if include_shift:
         total += in_features * shift_bytes
     if include_bias:
