@@ -232,7 +232,7 @@ def collect_hessian_sketches(model, projections, batches, *, device, seed, exclu
     handles = []
     sketches = {}
     rng = torch.Generator(device=device).manual_seed(seed)
-    was_training = model.training
+    training_modes = [(module, module.training) for module in model.modules()]
     samples = 0
     keep_statistics = None
     try:
@@ -280,7 +280,9 @@ def collect_hessian_sketches(model, projections, batches, *, device, seed, exclu
             handle.remove()
         for parameter, old in zip(parameters, requires_grad, strict=True):
             parameter.requires_grad_(old)
-        model.train(was_training)
+        # A recursive train() call would overwrite intentionally mixed modes.
+        for module, was_training in training_modes:
+            module.training = was_training
 
 
 @torch.inference_mode(False)
