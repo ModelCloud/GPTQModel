@@ -283,6 +283,7 @@ pages below document specific features, compatibility boundaries, and implementa
 - [Smoother applicability](smoother-applicability.md)
 - [Cancelled and failed run model state](cancelled-run-contract.md)
 - [Quantization memory and tensor lifetimes](quantization-memory.md)
+- [Compressed-cache merge and offload restore scratch](kernel-scratch-lifecycle.md#compressed-cache-merge-and-offload-restore-scratch)
 - [AffineQuant codec, forward and trainer scratch](kernel-scratch-lifecycle.md#affinequant-codec-forward-and-trainer-scratch)
 - [FlatQuant codec and forward scratch](kernel-scratch-lifecycle.md#flatquant-codec-and-forward-scratch)
 - [Looper native-capture handoff scratch](kernel-scratch-lifecycle.md#looper-native-capture-handoff-scratch)

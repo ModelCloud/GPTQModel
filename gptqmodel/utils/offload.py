@@ -1159,24 +1159,15 @@ def _maybe_align(mod: nn.Module, device: torch.device):
 
 @torch.inference_mode(False)
 def _clone_into_parameter(t: torch.Tensor, *, device: torch.device, dtype: Optional[torch.dtype], requires_grad: bool) -> nn.Parameter:
-    target = t
-    if dtype is not None and target.dtype != dtype:
-        target = target.to(dtype)
-    if target.device != device:
-        target = target.to(device, non_blocking=False)
-    # clone to detach from any memory-mapped storage / hook-managed views
-    target = target.detach().clone()
+    # One copy performs the dtype/device conversion and detaches from any
+    # memory-mapped storage or hook-managed view without intermediate clones.
+    target = t.detach().to(device=device, dtype=dtype, copy=True)
     return nn.Parameter(target, requires_grad=requires_grad)
 
 
 @torch.inference_mode(False)
 def _clone_into_buffer(t: torch.Tensor, *, device: torch.device, dtype: Optional[torch.dtype]) -> torch.Tensor:
-    target = t
-    if dtype is not None and target.dtype != dtype:
-        target = target.to(dtype)
-    if target.device != device:
-        target = target.to(device, non_blocking=False)
-    return target.detach().clone()
+    return t.detach().to(device=device, dtype=dtype, copy=True)
 
 
 def _possible_offload_dirs_from_hook(mod: nn.Module) -> Set[str]:

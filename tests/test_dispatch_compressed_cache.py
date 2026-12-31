@@ -265,3 +265,99 @@ def test_compressed_state_merge_uses_single_scatter_per_row(monkeypatch, device)
     result = cache.update_compressed_states(states, 0, counts, 1, group_size)
     assert result.shape == (1, page_count * page_size, dim)
     assert len(calls) <= 8, f"compressed merge issued {len(calls)} index_copy_ calls for {page_count} pages"
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA unavailable")
+def test_dense_compressed_update_allocates_only_the_result_cache():
+    """The dense merge must not allocate a padded cache plus a final copy."""
+
+    device = torch.device("cuda")
+    group_size = 4
+    length = 32768
+    dim = 512
+    counts = torch.arange(length + 1, device=device).expand(2, -1).contiguous()
+    capacity = (counts.size(1) + group_size - 2) // group_size
+    previous = torch.randn(2, capacity, dim, device=device, dtype=torch.bfloat16)
+    states = torch.randn(2, 1, dim, device=device, dtype=torch.bfloat16)
+    torch.cuda.synchronize()
+    torch.cuda.reset_peak_memory_stats()
+    baseline = torch.cuda.memory_allocated()
+
+    result = update_dense_compressed_states(previous, states, counts, 1, group_size)
+    torch.cuda.synchronize()
+
+    result_bytes = result.numel() * result.element_size()
+    peak_delta = torch.cuda.max_memory_allocated() - baseline
+    assert result_bytes == 16 * 1024 * 1024
+    assert peak_delta <= result_bytes * 1.25, (
+        f"dense compressed update peaked at {peak_delta / 2**20:.1f} MiB for a "
+        f"{result_bytes / 2**20:.1f} MiB result"
+    )
+
+
+@pytest.mark.parametrize(
+    "device",
+    ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA unavailable"))],
+)
+@pytest.mark.parametrize("group_size", [1, 3, 8])
+@pytest.mark.parametrize("candidates", [0, 1, 3])
+@pytest.mark.parametrize("has_previous", [False, True])
+def test_dense_compressed_update_matches_padded_oracle(device, group_size, candidates, has_previous):
+    """Bitwise parity with the padded scatter the bounded update replaced."""
+
+    torch.manual_seed(29)
+    rows, length, dim = 3, 29, 5
+    base = torch.arange(length + 1, device=device).expand(rows, -1)
+    offsets = torch.tensor([0, 5, 13], device=device)[:, None]
+    counts = (base - offsets).clamp(min=0)
+    capacity = (counts.size(1) + group_size - 2) // group_size
+    previous_width = max(capacity - 2, 0) if has_previous else 0
+    previous = torch.randn(rows, previous_width, dim, device=device) if has_previous else None
+    states = torch.randn(rows, candidates, dim, device=device)
+
+    got = update_dense_compressed_states(previous, states, counts, 1, group_size)
+
+    padded = states.new_zeros(rows, capacity + candidates, dim)
+    if previous is not None and previous_width:
+        padded[:, :previous_width] = previous
+    starts = counts[:, -2].long() // group_size
+    if candidates:
+        slots = starts[:, None] + torch.arange(candidates, device=device)
+        padded.scatter_(1, slots[..., None].expand_as(states), states)
+    want = padded[:, :capacity].contiguous()
+    assert torch.equal(got, want)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA unavailable")
+def test_compressed_page_merge_bounds_transient_staging():
+    """Merging pages must not allocate a padded copy beside the gathered values."""
+
+    device = torch.device("cuda")
+    page_size = 16
+    page_count = 512
+    dim = 512
+    sequence = page_size * page_count
+    stream = ("compressed", 0, "indexer")
+    req = _Request([], 1, frozenset(), pages=[_Page() for _ in range(page_count)], position=sequence)
+    for page_index, page in enumerate(req.pages):
+        first = torch.tensor(page_index * page_size, device=device)
+        page.layers[stream] = _CompressedPage(
+            first, first + page_size, torch.randn(page_size, dim, device=device, dtype=torch.bfloat16)
+        )
+    cache = _BatchCache([req], page_size, layer_count=1)
+    counts = torch.arange(sequence + 1, device=device).expand(1, -1).contiguous()
+    states = torch.randn(1, 1, dim, device=device, dtype=torch.bfloat16)
+    torch.cuda.synchronize()
+    torch.cuda.reset_peak_memory_stats()
+    baseline = torch.cuda.memory_allocated()
+
+    result = cache.update_compressed_states(states, 0, counts, 1, 1)
+    torch.cuda.synchronize()
+
+    result_bytes = result.numel() * result.element_size()
+    peak_delta = torch.cuda.max_memory_allocated() - baseline
+    assert result_bytes == 8 * 1024 * 1024
+    assert peak_delta <= result_bytes * 3.5, (
+        f"page merge peaked at {peak_delta / 2**20:.1f} MiB for a "
+        f"{result_bytes / 2**20:.1f} MiB result"
+    )

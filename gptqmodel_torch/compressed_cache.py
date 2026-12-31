@@ -11,14 +11,37 @@ def update_dense_compressed_states(previous, states, counts, query_length, group
     """Replace the current group candidates at each row's unpadded offset."""
     starts = counts[:, -query_length - 1].long() // group_size
     capacity = (counts.size(1) + group_size - 2) // group_size
-    # The padded slots accept candidates beyond the final capacity without
-    # reading row lengths back from the device.
-    history = states.new_zeros(states.size(0), capacity + states.size(1), states.size(2))
-    if previous is not None:
-        history[:, :previous.size(1)] = previous
-    slots = starts[:, None] + torch.arange(states.size(1), device=states.device)
-    history.scatter_(1, slots[..., None].expand_as(states), states)
-    return history[:, :capacity].contiguous()
+    rows = states.size(0)
+    # One trailing sentinel row absorbs candidates beyond the final capacity
+    # without a padded copy of the whole cache; the returned prefix view is
+    # still contiguous.
+    sentinel = rows * capacity
+    storage = states.new_zeros(sentinel + 1, states.size(2))
+    history = storage[:sentinel].view(rows, capacity, states.size(2))
+    if previous is not None and capacity:
+        keep = min(previous.size(1), capacity)
+        if keep:
+            history[:, :keep] = previous[:, :keep]
+    candidates = states.size(1)
+    if candidates and capacity:
+        if candidates == 1:
+            flat_slots = starts.reshape(-1) + (
+                torch.arange(rows, device=states.device) * capacity
+            )
+            index = torch.where(starts.reshape(-1) < capacity, flat_slots, sentinel)
+            storage.index_copy_(0, index, states[:, 0, :])
+            return history
+        slots = starts[:, None] + torch.arange(candidates, device=states.device)
+        flat_slots = slots + (
+            torch.arange(rows, device=states.device) * capacity
+        )[:, None]
+        index = torch.where(slots < capacity, flat_slots, sentinel)
+        storage.index_copy_(
+            0,
+            index.reshape(-1),
+            states.reshape(-1, states.size(2)),
+        )
+    return history
 
 
 @dataclass
@@ -105,12 +128,8 @@ class CompressedCacheMixin:
             is_last = torch.ones_like(sorted_keys, dtype=torch.bool)
             if total > 1:
                 is_last[:-1] = sorted_keys[:-1] != sorted_keys[1:]
-            # Keep each live index's last writer; move all other slots to unique
-            # discarded sentinel positions.
-            final_keys = torch.where(
-                is_last & (sorted_keys < capacity), sorted_keys, capacity + positions[order]
-            )
-            buffer = states.new_zeros((capacity + total, *tail_shape))
-            buffer.index_copy_(0, final_keys, values[order])
-            row.copy_(buffer[:capacity])
+            # Write each live index's last writer straight into the result row;
+            # the kept keys are unique, so no padded staging buffer is needed.
+            keep = is_last & (sorted_keys < capacity)
+            row.index_copy_(0, sorted_keys[keep], values[order[keep]])
         return merged
