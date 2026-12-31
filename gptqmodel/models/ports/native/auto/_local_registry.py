@@ -356,6 +356,7 @@ MODEL = vendored.MODEL | _entries({
     "ijepa": "ijepa.modeling.IJepaModel",
     "mobilevit": "mobilevit.modeling.MobileViTModel",
     "levit": "levit.modeling.LevitModel",
+    "swiftformer": "swiftformer.modeling.SwiftFormerModel",
     "segformer": "segformer.modeling.SegformerModel",
     "vit_msn": "vit_msn.modeling.ViTMSNModel",
     "vjepa2": "vjepa2.modeling.VJEPA2Model",

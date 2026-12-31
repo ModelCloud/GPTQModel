@@ -410,7 +410,7 @@ from .definitions.swinv2 import Swinv2QModel, swinv2_definition  # noqa: E402
 from .definitions.focalnet import FocalNetFeaturesQModel, FocalNetQModel  # noqa: E402
 from .definitions.superglue import SuperGlueQModel  # noqa: E402
 from .definitions.lightglue import LightGlueQModel  # noqa: E402
-from .definitions.swiftformer import SwiftFormerQModel  # noqa: E402
+from .definitions.swiftformer import SwiftFormerFeaturesQModel, SwiftFormerQModel  # noqa: E402
 from .definitions.convnext import ConvNextFeaturesQModel, ConvNextQModel, ConvNextV2FeaturesQModel, ConvNextV2QModel  # noqa: E402
 from .definitions.hiera import HieraQModel, hiera_definition  # noqa: E402
 from .definitions.sam import SamHQQModel, SamQModel  # noqa: E402
@@ -1421,6 +1421,8 @@ def select_model_definition(model_type: str, config) -> type:
         return ConvNextV2FeaturesQModel
     if model_type == "levit" and getattr(config, "architectures", None) == ["LevitModel"]:
         return LevitFeaturesQModel
+    if model_type == "swiftformer" and getattr(config, "architectures", None) == ["SwiftFormerModel"]:
+        return SwiftFormerFeaturesQModel
     if model_type == "mobilevit":
         return mobilevit_definition(getattr(config, "architectures", None))
 
