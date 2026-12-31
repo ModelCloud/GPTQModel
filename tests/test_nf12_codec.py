@@ -1324,7 +1324,8 @@ def test_fallback_tiled_escape_rows_match_full_decode(monkeypatch):
     assert module._fallback_tile_rows(torch.float32) == 16
 
 
-def test_fallback_tiled_cpu_retry_matches_full_weight_semantics(monkeypatch):
+@pytest.mark.parametrize("compiled", [False, True])
+def test_fallback_tiled_cpu_retry_matches_full_weight_semantics(monkeypatch, compiled):
     """A non-finite tile retries the whole output in FP64, like the old path."""
 
     import gptqmodel.nn_modules.qlinear.nf12 as nf12_module
@@ -1342,13 +1343,15 @@ def test_fallback_tiled_cpu_retry_matches_full_weight_semantics(monkeypatch):
     ).to(torch.bfloat16)
     module = NF12Linear(bits=12, in_features=64, out_features=32, bias=False)
     module.load_quant_result(quantize_nf12_weight(weight))
+    module.post_init()
     x = torch.randn(3, 64, dtype=torch.float32)
     x[0, :2] = 2.0
     x[1, :2] = 0.0
     x[2, :2] = -2.0
 
     with torch.inference_mode():
-        out = module(x)
+        forward = torch.compile(module, backend="eager", fullgraph=True) if compiled else module
+        out = forward(x)
     expected = (x.double() @ weight.double().T).to(torch.float32)
     assert torch.equal(out, expected)
     assert module._fallback_tile_rows(torch.float32) == 16
