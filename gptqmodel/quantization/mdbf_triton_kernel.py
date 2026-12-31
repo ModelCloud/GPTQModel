@@ -78,10 +78,22 @@ if TRITON_AVAILABLE:
 
     @triton_jit(do_not_specialize=["total", "columns", "rank"])
     def _mdbf_split_or_accumulate_kernel(
-        projection, signs, row_env, rank_env, max_abs, pair, output,
-        projection_size, total, columns, rank, wide_programs,
-        ENVELOPES: tl.constexpr, SPLIT_BLOCK: tl.constexpr,
-        OUTPUTS: tl.constexpr, RANK_BLOCK: tl.constexpr,
+        projection,
+        signs,
+        row_env,
+        rank_env,
+        max_abs,
+        pair,
+        output,
+        projection_size,
+        total,
+        columns,
+        rank,
+        wide_programs,
+        ENVELOPES: tl.constexpr,
+        SPLIT_BLOCK: tl.constexpr,
+        OUTPUTS: tl.constexpr,
+        RANK_BLOCK: tl.constexpr,
     ):
         pid = tl.program_id(0)
         use_split = tl.load(max_abs) <= 65504.0
@@ -109,14 +121,16 @@ if TRITON_AVAILABLE:
                     valid = (offsets[:, None] < total) & (indices[None, :] < rank)
                     proj = tl.load(
                         projection + rows[:, None] * rank + indices[None, :],
-                        mask=valid, other=0.0,
+                        mask=valid,
+                        other=0.0,
                     )
                     amplitude = tl.zeros((OUTPUTS, RANK_BLOCK), tl.float32)
                     for e in tl.static_range(ENVELOPES):
                         u_row = tl.load(row_env + channels * ENVELOPES + e).to(tl.float32)
                         u_rank = tl.load(
                             rank_env + indices * ENVELOPES + e,
-                            mask=indices < rank, other=0.0,
+                            mask=indices < rank,
+                            other=0.0,
                         ).to(tl.float32)
                         amplitude = tl.fma(u_row[:, None], u_rank[None, :], amplitude)
                     factor = channels[:, None] * rank + indices[None, :]
@@ -145,8 +159,7 @@ def _validate_factor(
     expected_signs = (rows * rank + 7) // 8
     if signs.shape[0] != expected_signs:
         raise ValueError(
-            f"MDBF Triton decode expected {expected_signs} sign bytes for "
-            f"{rows}x{rank}, got {signs.shape[0]}."
+            f"MDBF Triton decode expected {expected_signs} sign bytes for {rows}x{rank}, got {signs.shape[0]}."
         )
     return rows, rank, envelopes
 
@@ -259,16 +272,31 @@ def mdbf_triton_split_or_accumulate(
     if total == 0:
         return torch.empty((2, *projection.shape), dtype=torch.float16, device=projection.device)
 
-    max_abs = projection.abs().amax()
+    # The infinity norm is the same max-abs scalar without materializing a
+    # projection-sized abs temporary.  NaN and +/-inf propagate as before.
+    max_abs = torch.linalg.vector_norm(projection, ord=float("inf"))
     pair = torch.empty((2, *projection.shape), dtype=torch.float16, device=projection.device)
     outputs = 4
     wide_programs = min(triton.cdiv(output.numel(), outputs), 128)
     programs = max(triton.cdiv(total, _DEFAULT_BLOCK), wide_programs)
     _mdbf_split_or_accumulate_kernel[(programs,)](
-        projection, signs, row_envelopes, rank_envelopes, max_abs, pair, output,
-        total, output.numel(), output.shape[1], projection.shape[1], wide_programs,
-        ENVELOPES=row_envelopes.shape[1], SPLIT_BLOCK=_DEFAULT_BLOCK,
-        OUTPUTS=outputs, RANK_BLOCK=32, num_warps=4,
+        projection,
+        signs,
+        row_envelopes,
+        rank_envelopes,
+        max_abs,
+        pair,
+        output,
+        total,
+        output.numel(),
+        output.shape[1],
+        projection.shape[1],
+        wide_programs,
+        ENVELOPES=row_envelopes.shape[1],
+        SPLIT_BLOCK=_DEFAULT_BLOCK,
+        OUTPUTS=outputs,
+        RANK_BLOCK=32,
+        num_warps=4,
     )
     return pair
 
