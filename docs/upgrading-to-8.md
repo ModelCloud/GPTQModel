@@ -29,7 +29,7 @@ Read external quantization metadata with `QuantizeConfig.from_quant_config(paylo
 | Torch linear kernel compilation | `RuntimeConfig(torch_compile=False)` |
 | Generation compilation and cache | `model.generate(..., compile=CompileConfig(enabled=False), kv=KVCacheConfig(backend="static", max_cache_len=2048))` |
 | Request scheduling | `batching=BatchingConfig(...)` on the dispatcher or `ServeConfig` |
-| Serving | `model.serve(ServeConfig(mode="async", port=8000))` |
+| Serving | `model.serve(ServeConfig(port=8000))` |
 | Checkpoint publication | `model.save(dst, config=SaveConfig(...))` |
 
 Dynamic rules accept fields declared by the selected recipe, including fields
@@ -37,9 +37,14 @@ added by subclasses. Keep `placement`, `runtime` and `offload` on the recipe.
 For GGUF, choose a quantization type such as `bits="q4_k_m"` and omit the
 fixed fields `group_size`, `sym` and `desc_act`.
 
-Replace `async_mode=True` with `mode="async"` to run the server in a background
-thread. The default `mode="sync"` blocks until shutdown. The port must be an
-integer from 0 to 65535. Port 0 asks the operating system to choose a free port.
+`model.serve()` now runs the server in a background thread by default, with
+or without the Python GIL. Omit the old `async_mode=True` argument. Call
+`model.serve_wait_until_ready()` before sending requests and
+`model.serve_shutdown()` when finished. To block until shutdown, use
+`model.serve(ServeConfig(mode="sync"))`.
+
+The port must be an integer from 0 to 65535. Port 0 asks the operating system
+to choose a free port.
 
 ## Start in a separate environment
 

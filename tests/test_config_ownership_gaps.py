@@ -75,12 +75,12 @@ def test_serve_config_rejects_invalid_values(kwargs):
 
 
 def test_serve_config_valid_limits_and_defaults():
-    assert ServeConfig().mode == "sync"
+    assert ServeConfig().mode == "async"
     assert ServeConfig(port=0, api_key=[]).port == 0
     assert ServeConfig(port=65535, mode="async", allowed_hosts=["localhost"]).mode == "async"
 
 
-@pytest.mark.parametrize("mode", ["sync", "async"])
+@pytest.mark.parametrize("mode", [None, "sync", "async"])
 def test_serve_forwards_mode_to_server(mode):
     from types import SimpleNamespace
     from unittest.mock import patch
@@ -88,8 +88,11 @@ def test_serve_forwards_mode_to_server(mode):
     from gptqmodel.models.base import BaseQModel
 
     with patch("gptqmodel.utils.openai_server.OpenAiServer") as server:
-        BaseQModel.serve(SimpleNamespace(), ServeConfig(mode=mode))
-        server.return_value.start.assert_called_once_with(host="127.0.0.1", port=80, mode=mode)
+        if mode is None:
+            BaseQModel.serve(SimpleNamespace())
+        else:
+            BaseQModel.serve(SimpleNamespace(), ServeConfig(mode=mode))
+        server.return_value.start.assert_called_once_with(host="127.0.0.1", port=80, mode=mode or "async")
 
 
 @pytest.mark.parametrize("key,value", [("group_size", -1), ("sym", True), ("desc_act", False)])
