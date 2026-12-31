@@ -1396,6 +1396,10 @@ def select_model_definition(model_type: str, config) -> type:
         return BlipRetrievalQModel
     if model_type == "hubert":
         return hubert_definition(getattr(config, "architectures", None))
+    if model_type == "wav2vec2-conformer":
+        from .definitions.wav2vec2_conformer import wav2vec2_conformer_definition
+
+        return wav2vec2_conformer_definition(getattr(config, "architectures", None))
     if model_type == "wav2vec2":
         return wav2vec2_definition(getattr(config, "architectures", None))
 

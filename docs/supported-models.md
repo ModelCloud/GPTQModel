@@ -4221,7 +4221,24 @@ GPTQ and plain AWQ pack eight linears per encoder block. The feature projection,
 relative-key embeddings, convolution branches, subsampling adapter, and CTC
 head stay dense. Calibrate with one processed waveform per row.
 
+### Wav2Vec2-Conformer encoder
+
+To extract acoustic features from a [Conformer CTC release](#wav2vec2-conformer-ctc),
+set `"architectures": ["Wav2Vec2ConformerModel"]` in a local copy of
+`config.json` alongside the weights and preprocessor configuration. Load the
+directory with `model = GPTQModel.load(local_path)`. The original configuration
+continues to select the CTC head.
+
+Use `inputs = model.processor(waveforms, sampling_rate=16000)` with mono audio.
+Keep the padding mask for clips of different lengths. `model(**inputs)` returns
+normalized frontend features in `extract_features` and contextual frames in
+`last_hidden_state`. Use the processor batches for calibration. GPTQ and plain
+AWQ pack eight projections per block and retain the convolution branches,
+BatchNorm statistics and relative or rotary position parameters.
+
 ### Wav2Vec2-Conformer CTC
+
+For acoustic features without transcript decoding, see the [standalone encoder](#wav2vec2-conformer-encoder).
 
 The two Large LibriSpeech releases support native CTC inference, GPTQ, and
 plain AWQ. Enable `convert_bin=True` on the first load of the
