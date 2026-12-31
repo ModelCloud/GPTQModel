@@ -1428,7 +1428,7 @@ recipe packs all 72 projections and omits the classifier from the export.
 For higher feature agreement, add
 `dynamic={r"-:^beit\.encoder\.layers\.[0-9]\.": {}}` to the four-bit
 configuration. This packs only the last two blocks. On one held-out
-screenshot, cosine similarity to the flattened FP32 token sequence rose
+synthetic invoice image, cosine similarity to the flattened FP32 token sequence rose
 from 0.792 to 0.970 for GPTQ and from 0.778 to 0.976 for plain AWQ.
 This CPU check used group size 32, two calibration photos and their
 horizontal flips. Check the tradeoff on your images.
