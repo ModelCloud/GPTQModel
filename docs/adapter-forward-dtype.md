@@ -69,7 +69,7 @@ once on that input and the reduced base. The helpers retain no tensors.
 | --- | --- | --- |
 | AWQ native GEMV, GEMV_FAST and Triton GEMV | Add pending bias to the owned wide accumulator and round to the original input dtype | Preserve the adapter result |
 | AWQ GEMM and ExLlamaV2 AWQ | Receive an already biased result and restore input precision | Preserve the adapter result |
-| Portable Torch AWQ | Preserve the base path’s dtype | Restore the input dtype |
+| Portable Torch AWQ | Keep a wide base when an adapter is bound | Restore the input dtype once |
 | Torch fused GPTQ and AWQ | Keep the fused or fallback base precision | Restore FP32 for FP32 input |
 | Machete and Marlin | Consume the backend result including any bias | Preserve the adapter result |
 

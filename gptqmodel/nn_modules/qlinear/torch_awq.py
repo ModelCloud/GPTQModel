@@ -23,7 +23,7 @@ from ...quantization.awq.utils.packing_utils import (
 from ...utils.backend import BACKEND
 from ...utils.logger import setup_logger
 from . import AWQuantLinear
-from ._adapter_output import finish_adapter
+from ._adapter_output import adapter_base_dtype, finish_adapter
 from ._awq_decode import AwqDecodeRangeMixin
 from ._checkpoint_layout import awq_gemm_tensor_rules
 from ._compile_support import COMPILE_LEVEL
@@ -395,6 +395,7 @@ class AwqTorchLinear(AwqDecodeRangeMixin, AWQuantLinear):
         decode_dtype: torch.dtype,
         bias: Optional[torch.Tensor],
         tile_columns: int,
+        output_dtype: torch.dtype,
     ) -> torch.Tensor:
         """Run the dense product one output-column tile at a time."""
 
@@ -406,7 +407,7 @@ class AwqTorchLinear(AwqDecodeRangeMixin, AWQuantLinear):
         )
         output = torch.empty(
             (x_flat.shape[0], self.out_features),
-            dtype=compute_dtype,
+            dtype=output_dtype,
             device=x_flat.device,
         )
         for start in range(0, self.out_features, tile_columns):
@@ -424,9 +425,13 @@ class AwqTorchLinear(AwqDecodeRangeMixin, AWQuantLinear):
                 and weight.dtype == compute_dtype
                 and not wide_autocast_bias
             ):
-                tile = matmul_fp32_reduce(x_flat, weight, bias=tile_bias)
+                tile = matmul_fp32_reduce(
+                    x_flat, weight, bias=tile_bias, out_dtype=output_dtype
+                )
             else:
-                tile = linear_wide_bias(x_flat, weight.t(), tile_bias)
+                tile = linear_wide_bias(
+                    x_flat, weight.t(), tile_bias, out_dtype=output_dtype
+                )
             output[:, start:stop].copy_(tile)
             del weight, tile
         return output
@@ -566,6 +571,7 @@ class AwqTorchLinear(AwqDecodeRangeMixin, AWQuantLinear):
         # first produces `inf`/`0`, which no later FP32 reduction recovers.
         decode_dtype = self._decode_dtype_for_activation(compute_dtype)
         bias = self._bias_for_compute(device=device)
+        base_dtype = adapter_base_dtype(x_flat, bias, self.adapter)
         tile_columns = self._tile_columns_for(
             x_flat, decode_dtype=decode_dtype, bias=bias
         )
@@ -575,6 +581,7 @@ class AwqTorchLinear(AwqDecodeRangeMixin, AWQuantLinear):
                 decode_dtype=decode_dtype,
                 bias=bias,
                 tile_columns=tile_columns,
+                output_dtype=base_dtype,
             )
         else:
             weight = self._dequantize_weight_for_inference(
@@ -593,17 +600,22 @@ class AwqTorchLinear(AwqDecodeRangeMixin, AWQuantLinear):
             if (
                 self._direct_cpu_product and bias is None and device.type == "cpu"
                 and half_compute and compute_dtype == weight.dtype
+                and base_dtype == compute_dtype
                 and not autocast_active("cpu")
             ):
                 # CPU half and BF16 use the same product as matmul_fp32_reduce.
                 # Skip its device and bias dispatch for this resolved projection.
                 output = torch.matmul(x_flat, weight)
             elif half_compute and weight.dtype == compute_dtype and not wide_autocast_bias:
-                output = matmul_fp32_reduce(x_flat, weight, bias=bias)
+                output = matmul_fp32_reduce(
+                    x_flat, weight, bias=bias, out_dtype=base_dtype
+                )
             else:
                 # Reduce in FP32 or FP64 with the stored bias before rounding to
                 # the activation dtype. The reconstructed weight stays call-local.
-                output = linear_wide_bias(x_flat, weight.t(), bias)
+                output = linear_wide_bias(
+                    x_flat, weight.t(), bias, out_dtype=base_dtype
+                )
 
         output = finish_adapter(x_flat, output, self.adapter, output_dtype=input_dtype)
         output = output.reshape(original_shape)

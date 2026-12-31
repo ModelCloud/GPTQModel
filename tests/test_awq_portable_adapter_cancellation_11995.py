@@ -1,0 +1,95 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+
+import pytest
+import torch
+
+from gptqmodel.adapter.adapter import Lora
+from gptqmodel.nn_modules.qlinear.gemv_awq import AwqGEMVTorchLinear
+from gptqmodel.nn_modules.qlinear.gemv_fast_awq import AwqGEMVFastTorchLinear
+from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
+
+
+_DEVICES = ["cpu"] + (["cuda"] if torch.cuda.is_available() else [])
+_CASES = [
+    (AwqGEMVTorchLinear, ["cpu"]),
+    (AwqGEMVFastTorchLinear, _DEVICES),
+    (AwqTorchLinear, _DEVICES),
+]
+
+
+def _make_layer(cls, device, *, in_features=128, out_features=128):
+    layer = cls(
+        bits=4,
+        group_size=128,
+        sym=False,
+        desc_act=False,
+        in_features=in_features,
+        out_features=out_features,
+        bias=False,
+        register_buffers=True,
+    ).to(device).eval()
+    if cls is AwqGEMVFastTorchLinear:
+        layer.qweight.fill_(0x2222)
+        getattr(layer, layer.zeros_name).fill_(-1)
+    else:
+        layer.qweight.fill_(0x22222222)
+        layer.qzeros.fill_(0x11111111)
+    layer.scales.fill_(1)
+    layer.post_init()
+    return layer
+
+
+def _bind_cancelling_adapter(layer, device):
+    layer.adapter = Lora(
+        rank=1,
+        lora_A=torch.ones(layer.in_features, 1, device=device, dtype=torch.float16),
+        lora_B=torch.full(
+            (1, layer.out_features), -1., device=device, dtype=torch.float16
+        ),
+    )
+
+
+@pytest.mark.parametrize(
+    "cls,device",
+    [
+        pytest.param(cls, device, id=f"{cls.__name__}-{device}")
+        for cls, devices in _CASES
+        for device in devices
+    ],
+)
+@pytest.mark.parametrize("rows", [1, 129])
+@pytest.mark.parametrize("magnitude", [1.0, 512.0])
+def test_awq_portable_adapter_cancels_fp16_base(cls, device, rows, magnitude):
+    layer = _make_layer(cls, device)
+    _bind_cancelling_adapter(layer, device)
+    x = torch.full((rows, 128), magnitude, dtype=torch.float16, device=device)
+    with torch.inference_mode():
+        output = layer(x)
+    assert output.dtype == torch.float16
+    assert torch.isfinite(output).all()
+    torch.testing.assert_close(output, torch.zeros_like(output), atol=0, rtol=0)
+
+
+@pytest.mark.parametrize("device", _DEVICES)
+def test_awq_torch_tiled_adapter_cancels_fp16_base(device, monkeypatch):
+    from gptqmodel.nn_modules.qlinear import torch_awq
+
+    monkeypatch.setattr(torch_awq, "_awq_torch_tile_columns", lambda *args, **kwargs: 64)
+    layer = _make_layer(AwqTorchLinear, device)
+    _bind_cancelling_adapter(layer, device)
+    calls = []
+    original = layer._forward_tiled
+
+    def wrapped(*args, **kwargs):
+        calls.append(1)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(layer, "_forward_tiled", wrapped)
+    x = torch.full((1, 128), 512.0, dtype=torch.float16, device=device)
+    with torch.inference_mode():
+        output = layer(x)
+    assert calls == [1]
+    assert output.dtype == torch.float16
+    assert torch.isfinite(output).all()
+    torch.testing.assert_close(output, torch.zeros_like(output), atol=0, rtol=0)

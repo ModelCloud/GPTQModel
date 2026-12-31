@@ -21,7 +21,7 @@ from ...utils.backend import BACKEND
 from ...utils.gemv import calculate_zeros_width
 from ...utils.logger import setup_logger
 from ...utils.packing_math import scale_to_storage_dtype
-from ._adapter_output import finish_adapter, finish_awq_output
+from ._adapter_output import adapter_base_dtype, finish_adapter, finish_awq_output
 from ._compile_support import COMPILE_LEVEL
 from ._numerics import fp32_bias_operand, fp32_epilogue_context
 
@@ -609,6 +609,7 @@ class AwqGEMVTorchLinear(AwqGEMVLinear):
 
         inputs = x.reshape(-1, x.shape[-1])
         input_dtype = inputs.dtype
+        base_dtype = adapter_base_dtype(inputs, self.bias, self.adapter)
         shifts, code_mask, group_index, groups = self._dequantize_metadata()
         # One wide reduction and a single rounding at the end: the FP32
         # accumulator is what the accelerator GEMV kernels use, so the portable
@@ -621,7 +622,7 @@ class AwqGEMVTorchLinear(AwqGEMVLinear):
         inputs_fp32 = inputs.to(torch.float32)
         output = torch.empty(
             (inputs.shape[0], self.out_features),
-            dtype=input_dtype,
+            dtype=base_dtype,
             device=inputs.device,
         )
         bias = (
@@ -650,9 +651,11 @@ class AwqGEMVTorchLinear(AwqGEMVLinear):
                         product = product + bias
                     else:
                         product.add_(bias)
-                output[:, start:stop].copy_(product.to(dtype=input_dtype))
+                output[:, start:stop].copy_(product.to(dtype=base_dtype))
 
-        return finish_adapter(inputs, output, self.adapter).reshape(out_shape)
+        return finish_adapter(
+            inputs, output, self.adapter, output_dtype=input_dtype
+        ).reshape(out_shape)
 
 
 __all__ = [
