@@ -1008,6 +1008,7 @@ def _to_fp16_checked(
     return stored
 
 
+@torch.no_grad()
 @_preserve_working_precision("weight")
 def solve_kronq_weight(
     weight: torch.Tensor,
@@ -1028,6 +1029,10 @@ def solve_kronq_weight(
     replay_dtype: Optional[torch.dtype] = None,
 ) -> KronQQuantResult:
     """Solve one projection and return the persisted ``kronq-v1`` payload.
+
+    Fisher gradients are collected before this post-training solve. Keep the
+    transformed Hessian and the persisted payload independent of the source
+    parameter graph so factorization can reuse its Cholesky buffer.
 
     ``replay_dtype`` identifies the model weight dtype when the solver receives a
     widened working copy.
