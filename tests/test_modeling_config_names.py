@@ -187,27 +187,20 @@ def test_direct_native_construction_from_external_metadata(family):
     assert model.config._attn_implementation == "eager"
 
 
-def test_direct_native_constructor_leaves_unrelated_config_untouched():
-    from gptqmodel.models.ports.native.lfm3.modeling_lfm3 import Lfm3Model
+@pytest.mark.parametrize("causal_lm", [False, True], ids=["decoder", "causal_lm"])
+def test_direct_native_constructor_rejects_foreign_config_before_serializing(causal_lm):
+    from gptqmodel.models.ports.native.lfm3.modeling_lfm3 import Lfm3ForCausalLM, Lfm3Model
 
     class Foreign:
-        calls = 0
+        _attn_implementation = "eager"
+        _experts_implementation = "eager"
 
         def to_dict(self):
-            type(self).calls += 1
-            return {
-                "vocab_size": 96, "hidden_size": 64, "intermediate_size": 128,
-                "num_hidden_layers": 2, "head_dim": 16, "num_attention_heads": 4,
-                "num_key_value_heads": 2, "layer_types": ["conv", "full_attention"],
-                "pad_token_id": 0, "bos_token_id": 1, "eos_token_id": 2,
-            }
+            pytest.fail("the model constructor called a foreign config serializer")
 
-    source = Foreign()
-    assert Lfm3Model._normalize_constructor_config(source) is source
-    assert Foreign.calls == 0
-    with pytest.raises(AttributeError):
-        Lfm3Model(source)
-    assert Foreign.calls == 0
+    model_class = Lfm3ForCausalLM if causal_lm else Lfm3Model
+    with pytest.raises(TypeError, match=r"Lfm3Config\.from_dict"):
+        model_class(Foreign())
 
 
 def test_direct_native_constructor_preserves_nested_package_config_implementations():

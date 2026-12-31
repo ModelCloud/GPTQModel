@@ -33,7 +33,10 @@ class TypedModelBase(ModelBase):
         if family is None or not issubclass(family, ModelingConfig):
             return config
         if not isinstance(config, ConfigBase):
-            return config
+            raise TypeError(
+                f"{cls.__name__} requires a GPT-QModel ConfigBase instance. "
+                f"Convert external metadata with {family.__name__}.from_dict() before construction."
+            )
         to_dict = getattr(config, "to_dict", None)
         if not callable(to_dict):
             return config
