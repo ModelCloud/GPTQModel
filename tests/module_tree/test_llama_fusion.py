@@ -17,6 +17,7 @@ from torch.utils.cpp_extension import CUDA_HOME
 from transformers import PreTrainedModel
 
 import gptqmodel.models.fusion as fusion
+import gptqmodel.nn_modules.qlinear.torch as torch_linear_module
 from gptqmodel.models.definitions.llama import LlamaQModel
 from gptqmodel.models.fusable import LlamaFusableConfig
 from gptqmodel.models.ports.runtime import DynamicCache
@@ -360,7 +361,7 @@ def test_source_operands_share_only_fused_storage_and_unfuse_restores_it(method,
         torch.testing.assert_close(tensor, original[name], rtol=0, atol=0)
 
 
-def test_warm_compiled_decode_does_not_pin_source_operands_through_fusion():
+def test_warm_compiled_decode_does_not_pin_source_operands_through_fusion(monkeypatch):
     """Fusion must not leave the pre-fusion buffers alive in a compiled graph (#5797).
 
     ``torch.compile`` used to trace the bound ``dequantize_weight``, so dynamo
@@ -370,6 +371,7 @@ def test_warm_compiled_decode_does_not_pin_source_operands_through_fusion():
     so a fused model kept a second copy of every packed weight alive.  Compiling
     the operand-taking decoder keeps the graph free of module attributes.
     """
+    monkeypatch.setattr(torch_linear_module, "has_gil_disabled", lambda: False, raising=False)
     model, _ = _wrapper("gptq")
     projections = [module for layer in model.model.model.layers
                    for module in (layer.self_attn.q, layer.self_attn.k,

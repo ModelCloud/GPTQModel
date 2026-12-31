@@ -34,6 +34,7 @@ from ...utils.backend import BACKEND
 from ...utils.kernel import resolve_kernel_config
 from ...utils.logger import setup_logger
 from ...utils.planar_packing import planar_decode_rows
+from ...utils.python import has_gil_disabled
 from ...utils.rocm import IS_ROCM
 from ...utils.torch import dynamo_is_compiling, model_execution_device_scope, model_global_state_lock, torch_compile
 from ._adapter_output import adapter_base_dtype, apply_adapter_output, lora_prefill_tile
@@ -981,6 +982,21 @@ class TorchLinear(PackableQuantLinear):
         if not self._compile_enabled:
             self.optimized = True
             log.info.once("Optimize: `TorchLinear` torch.compile disabled by `compile=False`.")
+            return
+
+        if has_gil_disabled():
+            # ``_decode_248_weight`` is one code object shared by every
+            # TorchLinear layer. Installing a separate torch.compile wrapper on
+            # each layer makes dynamo manage that shared code object's cache
+            # from several wrappers and threads; under free-threading that path
+            # can crash while entering a warm compiled call (#12037). Keep the
+            # eager decoder instead. The model-level forward compile still
+            # serves the graph when explicitly requested.
+            self.optimized = True
+            log.info.once(
+                "Optimize: `TorchLinear` per-layer torch.compile skipped on "
+                "free-threaded Python (GIL disabled)."
+            )
             return
 
         if backend is None:

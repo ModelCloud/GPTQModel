@@ -947,9 +947,12 @@ def test_partial_load_state_dict_keeps_runtime_qzeros_layout(tmp_path):
     assert torch.equal(saved_qzeros, state[source_qzeros_key])
 
 
-def test_optimized_torch_linear_model_pickles(tmp_path):
+def test_optimized_torch_linear_model_pickles(tmp_path, monkeypatch):
     """`torch.save(model)` must survive `optimize()`'s compiled callable."""
 
+    import gptqmodel.nn_modules.qlinear.torch as torch_qlinear
+
+    monkeypatch.setattr(torch_qlinear, "has_gil_disabled", lambda: False, raising=False)
     source = tmp_path / "v1"
     _build_gptq_v1_checkpoint(str(source))
     model = _load(str(source))
@@ -1025,8 +1028,8 @@ def _assert_pickle_round_trip(tmp_path, kind, module, compiled_attr):
         eager = restored(x)
         optimized = module(x)
     # The restored module runs eager; the live module is compiled except for
-    # VPTQ under free-threading, so the two differ only by fp16 rounding in the
-    # fused epilogue.
+    # kernels that skip their per-layer wrapper under free-threading, so the
+    # two differ only by fp16 rounding in the fused epilogue.
     torch.testing.assert_close(eager, optimized, rtol=1e-2, atol=1e-5)
 
     assert restored.optimized is False
@@ -1043,8 +1046,8 @@ def _assert_pickle_round_trip(tmp_path, kind, module, compiled_attr):
 def test_optimized_cpu_kernels_pickle_round_trip(tmp_path, kind):
     """#4091 item 6: kernels that store a compiled callable must pickle.
 
-    VPTQLinear skips its per-layer wrapper under free-threading (#5228), so
-    the eager module must remain picklable instead.
+    TorchLinear and VPTQLinear skip their per-layer wrapper under
+    free-threading (#5228), so the eager module must remain picklable instead.
     """
 
     module = _optimized_pickle_kernel(kind).eval()
@@ -1058,9 +1061,9 @@ def test_optimized_cpu_kernels_pickle_round_trip(tmp_path, kind):
         "exl3": "_compiled_forward",
         "vptq": "dequantize",
     }[kind]
-    if kind == "vptq" and has_gil_disabled():
-        # VPTQLinear deliberately skips its per-layer wrapper under
-        # free-threading (#5228): one code object is shared by every layer and
+    if kind in ("torch", "vptq") and has_gil_disabled():
+        # TorchLinear and VPTQLinear deliberately skip their per-layer wrapper
+        # under free-threading: one code object is shared by every layer and
         # dynamo's per-code-object cache is not thread-safe. Keep the eager
         # module picklable instead of requiring a compiled shadow.
         assert compiled_attr not in module.__dict__, (

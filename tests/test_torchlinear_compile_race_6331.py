@@ -213,11 +213,18 @@ def test_eager_forward_waits_out_a_trace(tiny_model, monkeypatch):
     assert results == [torch.Size([1, 4, 32]), torch.Size([1, 4, 32])]
 
 
-def test_single_threaded_generate_still_works_and_compiles(tiny_model):
+def test_single_threaded_generate_still_works_and_compiles(tiny_model, monkeypatch):
     """The writer/reader split must not break the normal serial path."""
 
+    import gptqmodel.nn_modules.qlinear.torch as torch_linear_module
+
+    monkeypatch.setattr(torch_linear_module, "has_gil_disabled", lambda: False, raising=False)
     modules = find_modules(tiny_model.model, layers=[TorchLinear])
     assert modules, "the tiny checkpoint has no TorchLinear module"
+    for module in modules.values():
+        if "dequantize_weight" not in module.__dict__:
+            module.optimized = False
+            module.optimize()
 
     ids = torch.tensor([[1, 2, 3, 4]])
     frames_before = dynamo_traced_frames()

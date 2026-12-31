@@ -342,9 +342,14 @@ for every other reader, and restores them on exit. `BaseQModel.forward`,
 module call in this model runs inside the trace. Warm forwards still overlap.
 
 The upgrade is bounded to one compile. A compile that has to wait for an
-in-flight `generate()` waits until that reader releases, and no longer. A model
-that never calls `optimize()` still installs `TorchLinear`'s decode compile in
-`post_init`, so the writer path is the default on CPU `BACKEND.GPTQ_TORCH`.
+in-flight `generate()` waits until that reader releases, and no longer. With
+the GIL enabled, a model that never calls `optimize()` still installs
+`TorchLinear`'s decode compile in `post_init`, so the writer path is the default
+on CPU `BACKEND.GPTQ_TORCH`. On a free-threaded interpreter `TorchLinear`
+skips that per-layer wrapper: every layer shares one `_decode_248_weight` code
+object, and dynamo's per-code-object cache is not free-thread safe. The eager
+decoder serves the layer; an explicit model-level `optimize()` can still
+compile the forward graph.
 
 ### Concurrent construction (#5421)
 

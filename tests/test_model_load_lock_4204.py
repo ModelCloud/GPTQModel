@@ -29,7 +29,6 @@ from gptqmodel.models import loader as loader_module
 from gptqmodel.models.base import BaseQModel
 from gptqmodel.models.ports.native.llama.configuration_llama import LlamaConfig
 from gptqmodel.models.ports.native.llama.modeling_llama import LlamaForCausalLM
-from gptqmodel.nn_modules.qlinear.torch import TorchLinear
 from gptqmodel.quantization import RTNConfig
 from gptqmodel.utils import model_dequant
 from gptqmodel.utils import tt_blockfloat_quant as tt_module
@@ -310,37 +309,25 @@ def _write_tiny_rtn_checkpoint(tmp_path: Path) -> Path:
     reason="the compile/load default-dtype race is qualified on free-threaded Python",
 )
 def test_first_compile_cannot_restore_dtype_over_a_concurrent_load(tmp_path, monkeypatch):
-    """A first TorchLinear compile must not save/restore dtype across a load (#5127).
+    """A first compile must not save/restore dtype across a load (#5127).
 
     The load thread is held inside transformers' bf16 window while holding
     ``_MODEL_LOAD_LOCK``. The forward thread then triggers dynamo's lazy first
     trace, whose ``preserve_global_state`` saves bf16. If that trace is not
     serialized with the load, it restores bf16 *after* the load restored fp32,
     leaving the process default dtype wrong. The barriers make the interleaving
-    deterministic instead of relying on the race window.
+    deterministic instead of relying on the race window. The compiled callable
+    is deliberately not a TorchLinear decoder: per-layer TorchLinear
+    compilation is disabled while the GIL is disabled.
     """
+
+    from gptqmodel.utils.torch import torch_compile
 
     dynamo = pytest.importorskip("torch._dynamo")
     checkpoint = _write_tiny_rtn_checkpoint(tmp_path)
-    warm = GPTQModel.load(
-        str(checkpoint),
-        placement=PlacementConfig(device="cpu"),
-        dtypes=DtypeConfig(compute=torch.bfloat16),
-        backend=BACKEND.GPTQ_TORCH,
-    )
-    compiled_modules = []
-    for module in warm.model.modules():
-        if not isinstance(module, TorchLinear):
-            continue
-        # Eager backend keeps the trace fast; dynamo still saves/restores the
-        # process-global default dtype around it.
-        module.optimized = False
-        module.optimize(backend="eager")
-        compiled = getattr(module.dequantize_weight, "_compiled", None)
-        if getattr(compiled, "_torchdynamo_orig_callable", None) is None:
-            pytest.skip("torch.compile is unavailable on this interpreter/torch build")
-        compiled_modules.append(module)
-    assert compiled_modules, "the checkpoint has no TorchLinear modules"
+    compiled = torch_compile(lambda value: value * 2, backend="eager")
+    if getattr(compiled, "_torchdynamo_orig_callable", None) is None:
+        pytest.skip("torch.compile is unavailable on this interpreter/torch build")
     dynamo.reset()
 
     original_dtype = torch.float32
@@ -399,13 +386,11 @@ def test_first_compile_cannot_restore_dtype_over_a_concurrent_load(tmp_path, mon
         finally:
             load_done.set()
 
-    ids = torch.tensor([[1, 2, 3, 4]])
-
     def _first_forward():
         forward_ident["id"] = threading.get_ident()
         try:
             with torch.inference_mode():
-                warm.model(ids)
+                compiled(torch.ones(2))
         except BaseException as exc:  # noqa: BLE001 - reported below
             forward_errors.append(exc)
 
