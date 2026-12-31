@@ -2548,7 +2548,7 @@ class GGUFTritonKernel(GGUFTorchLinear):
                 "Load GGUF models on CUDA/ROCm or use BACKEND.GGUF_TORCH for the torch fallback."
             )
         if self.input_rows(x) == 0:
-            return self.empty_linear_output(x)
+            return self.empty_linear_output(x, operands=(self.bias,))
 
         # The fused Triton matmuls are raw launches with no backward. Use the
         # differentiable GGUF torch path when autograd must flow through the
