@@ -504,10 +504,11 @@ def test_qesc_config_dynamic_overrides_are_restricted():
         {"activation": "w4afp8"},
         {"true_sequential": False},
         {"qesc_top_k": 8},
-        {"offload": OffloadConfig(enabled=True)},
     ):
         with pytest.raises(ValueError, match="dynamic overrides"):
             QescConfig(qesc_top_k=2, dynamic={"model.layers.0.*": rule})
+    with pytest.raises(TypeError, match="unknown .*offload"):
+        QescConfig(qesc_top_k=2, dynamic={"model.layers.0.*": {"offload": OffloadConfig(enabled=True)}})
 
 
 @pytest.mark.parametrize("backend", ["auto", "torch"])
