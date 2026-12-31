@@ -275,6 +275,18 @@ def test_rtn_streamed_avoids_full_fp32_planes(monkeypatch, smooth):
 
 
 @pytest.mark.parametrize(
+    "device",
+    [
+        "cpu",
+        pytest.param(
+            "cuda",
+            marks=pytest.mark.skipif(
+                not torch.cuda.is_available(), reason="CUDA or ROCm accelerator is required"
+            ),
+        ),
+    ],
+)
+@pytest.mark.parametrize(
     "case",
     [
         "plain-tail",
@@ -293,7 +305,7 @@ def test_rtn_streamed_avoids_full_fp32_planes(monkeypatch, smooth):
         "bf16-pack",
     ],
 )
-def test_rtn_streamed_matches_legacy_path(monkeypatch, case):
+def test_rtn_streamed_matches_legacy_path(monkeypatch, case, device):
     """Every streamed smoother/layout matches the full-plane legacy pass."""
 
     torch.manual_seed(73)
@@ -352,7 +364,7 @@ def test_rtn_streamed_matches_legacy_path(monkeypatch, case):
             layer.weight.copy_(source)
         if hasattr(template, "_tp_pad_info"):
             layer._tp_pad_info = template._tp_pad_info
-        return layer
+        return layer.to(device)
 
     config = RTNConfig(
         bits=bits, group_size=group, sym=sym, smooth=smooth, offload_to_disk=False
@@ -388,7 +400,8 @@ def test_rtn_streamed_validates_each_row_chunk(monkeypatch):
 )
 def test_rtn_streamed_gpu_peak_is_bounded():
     device = torch.device("cuda", torch.cuda.current_device())
-    assert normalize_device(device) in (DEVICE.CUDA, DEVICE.ROCM)
+    expected_family = DEVICE.ROCM if torch.version.hip is not None else DEVICE.CUDA
+    assert normalize_device(device) == expected_family
     rows, columns = 8192, 4096
     layer = nn.Linear(columns, rows, bias=False, dtype=torch.float16, device=device)
     with torch.no_grad():
