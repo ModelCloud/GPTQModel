@@ -290,7 +290,7 @@ RCO reconstruction scoring accumulates FP64 error and reference energies in boun
 
 QuantEase row-chunks its coordinate sweep and objective, reusing the output plane as the working weight and reordering owned columns in place; see [QuantEase solver and objective scratch](docs/kernel-scratch-lifecycle.md#quantease-solver-and-objective-scratch).
 
-OmniQuant tiles fake-quant working planes into 4M-element row tiles with checkpointed backward recomputation and reuses cloned block and LET-fold storage; see [OmniQuant block-training scratch](docs/kernel-scratch-lifecycle.md#omniquant-quantization-and-block-training-scratch).
+OmniQuant tiles fake-quant working planes into 4M-element row tiles with checkpointed backward recomputation, reuses cloned block storage, and folds LET channel scales out of place without a cloned full weight plane; see [OmniQuant block-training scratch](docs/kernel-scratch-lifecycle.md#omniquant-quantization-and-block-training-scratch) and [OmniQuant LET fold scratch](docs/kernel-scratch-lifecycle.md#omniquant-let-fold-scratch).
 
 OSTQuant tiles fake-quant weights and outer embedding/head transforms at 4M elements, streams each fused projection into its parameter, releases WMI eigensolve inputs as soon as they are consumed, uses guarded Cholesky Stiefel retraction with a Householder fallback, releases full teacher logits before the student forward, and reuses optimizer planes; see [OSTQuant training and fusion scratch](docs/kernel-scratch-lifecycle.md#ostquant-training-and-fusion-scratch) and [OSTQuant memory and scratch](docs/ostquant.md#memory-and-scratch).
 

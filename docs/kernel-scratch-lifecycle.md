@@ -14040,6 +14040,106 @@ parity across devices, dtypes, learn and replay branches, partial groups,
 gradients, trainer parameter parity, in-place LET fold parity, clone privacy
 and FP64 oracle checks.  After the change all 30 nodes pass.
 
+## OmniQuant LET fold scratch
+
+`_OmniLinear._weight_bias` in
+[omniquant.py](../gptqmodel/quantization/omniquant.py#L585) prepares the weight
+that `fake_quant_weight` quantizes on every block-training forward.  The old
+path delegated to `fold_linear_parameters`, which first cast the owned float32
+weight and then unconditionally called `.clone()` before applying LET scales
+in place.  That allocated a full `[out, in]` float32 plane even when neither
+LET scale existed, and with LET scales the in-place `div_`/`mul_` kept both the
+pre-fold clone and the intermediate plane in autograd while the checkpointed
+fake-quant tile kept the folded plane.  Every projection therefore retained
+one or more extra full-size planes for the whole backward pass.
+
+The no-LET path now returns the owned `self.weight` and `self.bias` buffers
+directly.  The scaled path folds out of place: `weight / output_scale[:, None]`
+and `weight * input_scale[None, :]` save the already-resident base buffer and
+the one-dimensional scale vectors instead of a cloned full plane.  The bias is
+scaled out of place only when an output scale exists.  The fake-quant tile
+policy and the packed GPTQ checkpoint are unchanged.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Before: fold helper clones and saves full planes"]
+        W0["_OmniLinear.weight"] --> F0["fold_linear_parameters<br/>clone full out x in plane"]
+        F0 --> D0{"LET scales?"}
+        D0 -- none --> Q0["fake_quant_weight on clone"]
+        D0 -- input --> M0["in-place mul saves pre-mul clone"]
+        D0 -- output and input --> P0["in-place div saves clone<br/>in-place mul saves intermediate"]
+        M0 --> Q1["checkpoint saves folded plane"]
+        P0 --> Q1
+    end
+    style F0 fill:#ffccc7,stroke:#cf1322
+    style M0 fill:#ffccc7,stroke:#cf1322
+    style P0 fill:#ffccc7,stroke:#cf1322
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW["After: reuse the owned buffer and out-of-place 1-D scales"]
+        W1["_OmniLinear.weight"] --> D1{"LET scales?"}
+        D1 -- none --> Q2["fake_quant_weight on owned weight<br/>no full clone"]
+        D1 -- input --> S1["weight * input_scale<br/>saves base weight + 1-D scale"]
+        D1 -- output and input --> S2["weight / output_scale then * input_scale<br/>saves base weight and 1-D scales"]
+        S1 --> Q3["checkpoint saves folded tile input"]
+        S2 --> Q3
+        Q3 --> V{"non-finite folded tile?"}
+        V -- yes --> X["ValueError"]
+        V -- no --> R["quantized plane for F.linear"]
+    end
+    style Q2 fill:#d9f7be,stroke:#237804
+    style S1 fill:#d9f7be,stroke:#237804
+    style S2 fill:#d9f7be,stroke:#237804
+    style X fill:#fee2e2,stroke:#b91c1c,color:#7f1d1d
+```
+
+| Plane or copy | Before | After | Lifetime |
+| --- | --- | --- | --- |
+| No-LET fold | Unconditional full `[out, in]` clone per linear per forward | Quantize the owned float32 buffer directly | One forward call |
+| Input-only LET fold | Pre-fold full clone plus checkpointed folded plane | Base buffer (already resident), one 1-D scale, plus checkpointed folded plane | Forward and backward of one block step |
+| Input and output LET fold | Pre-fold clone, intermediate plane, and folded plane | Base buffer, 1-D scales, intermediate plane, and folded plane | Forward and backward of one block step |
+| Bias | Cloned full 1-D bias on every call | Owned bias buffer; divided out of place only with an output scale | One forward call |
+
+The per-linear savings equal one full `[out, in]` float32 plane; for a
+Llama-3-8B-shaped block (hidden 4096, MLP 14336) the seven projections retain
+800 MiB less at the peak.  Outputs, gradients, and trained parameters remain
+bitwise identical on CPU and CUDA because the elementwise arithmetic and
+reduction shapes are unchanged.
+
+### Measured impact
+
+Measured on an idle NVIDIA GeForce RTX 4090 (`CUDA_VISIBLE_DEVICES=0`, driver
+615.71.10) with Python 3.14.4, torch 2.15.0+cu132 and Triton 3.9.0 on a shared
+host (load average 56-64).  The harness is
+[scripts/bench_omniquant_scratch.py](../scripts/bench_omniquant_scratch.py); it
+loads the base checkout's `omniquant.py` in the same process, alternates the
+two arms through `scripts/bench_ab.py`, and reports both the
+`TorchDispatchMode` live-storage peak and `torch.cuda.max_memory_allocated`
+delta above resident inputs.  The block is hidden 2048, MLP 4096, sequence 32,
+one epoch; latency is the median wall time for a full trainer step.
+
+| Case | Peak before | Peak after | Peak change | Latency before | Latency after | Noise |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| LWC, 2048/4096, seq 32, live peak | 540.03 MiB | **412.03 MiB** | -128.00 MiB (-23.7%) | 108.2 ms | 104.6 ms | 27.6%, within noise |
+| LWC + LET, 2048/4096, seq 32, live peak | 668.59 MiB | **540.59 MiB** | -128.00 MiB (-19.1%) | 118.0 ms | 88.9 ms | 31.9%, 1.33x faster |
+| LWC, 2048/4096, seq 32, CUDA allocated peak | 539.78 MiB | **411.78 MiB** | -128.00 MiB | - | - | - |
+| LWC + LET, 2048/4096, seq 32, CUDA allocated peak | 668.34 MiB | **540.34 MiB** | -128.00 MiB | - | - | - |
+| LWC, 4096/14336, seq 8, CUDA peak | 2765.5 MiB | **1965.5 MiB** | -800.0 MiB (-28.9%) | - | - | - |
+| LWC + LET, 4096/14336, seq 8, CUDA peak | 3469.9 MiB | **2669.9 MiB** | -800.0 MiB (-23.1%) | - | - | - |
+| LWC, 1024/2048, seq 8, CPU live peak | 158.98 MiB | **126.98 MiB** | -32.00 MiB (-20.1%) | - | - | - |
+| LWC + LET, 1024/2048, seq 8, CPU live peak | 191.07 MiB | **159.07 MiB** | -32.00 MiB (-16.7%) | - | - | - |
+
+CPU trainer latency was dominated by shared-host load (noise floor 48-222%)
+and stayed within noise.  The regression is
+[tests/test_omniquant_memory.py](../tests/test_omniquant_memory.py): on the
+unmodified base, `test_let_fold_saves_no_cloned_full_plane` (all six device and
+mode cases), `test_no_let_linear_quantizes_owned_weight` (both devices), and
+both `test_trainer_large_block_peak_bounded_cuda` cases fail; after the change
+all 14 new nodes pass, and the full-plane oracle cases match outputs and every
+gradient bitwise.
+
 ## AWQ packing, affine rounding and repack scratch
 
 The AWQ checkpoint packers and standalone affine quantizer keep only the

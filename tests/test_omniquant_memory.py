@@ -19,6 +19,7 @@ import gptqmodel.quantization.omniquant as omniquant
 from gptqmodel.quantization.omniquant import (
     OmniQuantBlockTrainer,
     _clone_block,
+    _OmniLinear,
     fake_quant_weight,
     fold_let_scales,
     fold_linear_parameters,
@@ -369,6 +370,163 @@ def test_trainer_chunking_preserves_trained_parameters(monkeypatch):
             assert torch.equal(left, right)
 
 
+@pytest.mark.parametrize("mode", ["input", "both"])
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+def test_let_fold_matches_full_plane_oracle(device, mode):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires an accelerator")
+    torch.manual_seed(53)
+    out_features, in_features, group_size = 11, 17, 4
+    groups = (in_features + group_size - 1) // group_size
+    lin = nn.Linear(in_features, out_features, bias=True).to(device)
+    with torch.no_grad():
+        lin.weight.copy_(torch.randn(out_features, in_features))
+        lin.bias.copy_(torch.randn(out_features))
+    in_scale = (torch.rand(in_features, device=device) + 0.2).requires_grad_(True)
+    out_scale = (
+        (torch.rand(out_features, device=device) + 0.2).requires_grad_(True)
+        if mode == "both"
+        else None
+    )
+    low = torch.rand(out_features, groups, device=device, requires_grad=True)
+    up = torch.rand(out_features, groups, device=device, requires_grad=True)
+    x = torch.randn(3, in_features, device=device, requires_grad=True)
+
+    # Independent full-plane reference: manual fold plus the full-plane
+    # affine-grid formulation, with no shared tiling or fold helper.
+    ref_in = in_scale.detach().clone().requires_grad_(True)
+    ref_out = (
+        out_scale.detach().clone().requires_grad_(True)
+        if out_scale is not None
+        else None
+    )
+    ref_low = low.detach().clone().requires_grad_(True)
+    ref_up = up.detach().clone().requires_grad_(True)
+    ref_x = x.detach().clone().requires_grad_(True)
+    base = lin.weight.detach().float()
+    folded = base
+    bias = lin.bias.detach().float()
+    if ref_out is not None:
+        folded = folded / ref_out[:, None]
+        bias = bias / ref_out
+    folded = folded * ref_in[None, :]
+    ref_quantized, _, _, _, _ = _full_plane_reference(
+        folded,
+        bits=4,
+        group_size=group_size,
+        low_factor=torch.sigmoid(ref_low),
+        up_factor=torch.sigmoid(ref_up),
+        learn=True,
+        replay_dtype=torch.float16,
+    )
+    expected = torch.nn.functional.linear(ref_x, ref_quantized, bias)
+    upstream = torch.randn_like(expected)
+    (expected * upstream).sum().backward()
+
+    module = _OmniLinear(
+        lin,
+        bits=4,
+        group_size=group_size,
+        replay_dtype=torch.float16,
+        input_scale_ref=in_scale,
+        output_scale_ref=out_scale,
+        low_raw_ref=low,
+        up_raw_ref=up,
+    ).to(device)
+    actual = module(x)
+    (actual * upstream).sum().backward()
+
+    assert torch.equal(actual, expected)
+    assert torch.equal(x.grad, ref_x.grad)
+    assert torch.equal(in_scale.grad, ref_in.grad)
+    assert torch.equal(low.grad, ref_low.grad)
+    assert torch.equal(up.grad, ref_up.grad)
+    if out_scale is not None:
+        assert torch.equal(out_scale.grad, ref_out.grad)
+
+
+@pytest.mark.parametrize("mode", ["none", "input", "both"])
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+def test_let_fold_saves_no_cloned_full_plane(device, mode):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires an accelerator")
+    torch.manual_seed(59)
+    out_features, in_features, group_size = 128, 256, 32
+    groups = (in_features + group_size - 1) // group_size
+    lin = nn.Linear(in_features, out_features, bias=False).to(device)
+    in_scale = (
+        (torch.rand(in_features, device=device) + 0.2).requires_grad_(True)
+        if mode != "none"
+        else None
+    )
+    out_scale = (
+        (torch.rand(out_features, device=device) + 0.2).requires_grad_(True)
+        if mode == "both"
+        else None
+    )
+    low = torch.rand(out_features, groups, device=device, requires_grad=True)
+    up = torch.rand(out_features, groups, device=device, requires_grad=True)
+    module = _OmniLinear(
+        lin,
+        bits=4,
+        group_size=group_size,
+        replay_dtype=torch.float16,
+        input_scale_ref=in_scale,
+        output_scale_ref=out_scale,
+        low_raw_ref=low,
+        up_raw_ref=up,
+    ).to(device)
+    x = torch.randn(2, in_features, device=device, requires_grad=True)
+    saved = {}
+
+    def pack(tensor):
+        saved[tensor.untyped_storage().data_ptr()] = (
+            tensor.numel() * tensor.element_size()
+        )
+        return tensor
+
+    with torch.autograd.graph.saved_tensors_hooks(pack, lambda tensor: tensor):
+        module(x)
+
+    weight_bytes = module.weight.numel() * module.weight.element_size()
+    base_ptr = module.weight.untyped_storage().data_ptr()
+    new_full_planes = [
+        ptr
+        for ptr, size in saved.items()
+        if ptr != base_ptr and size >= weight_bytes
+    ]
+    # The quantized weight is required; LET folds may save one plane for the
+    # input scale and one for the output scale, but never the old pre-fold
+    # weight clone.
+    allowed = {"none": 1, "input": 2, "both": 3}[mode]
+    assert len(new_full_planes) <= allowed
+
+
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+def test_no_let_linear_quantizes_owned_weight(monkeypatch, device):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires an accelerator")
+    torch.manual_seed(61)
+    lin = nn.Linear(32, 16, bias=True).to(device)
+    module = _OmniLinear(
+        lin,
+        bits=4,
+        group_size=8,
+        replay_dtype=torch.float16,
+    ).to(device)
+    captured = {}
+    original = omniquant.fake_quant_weight
+
+    def capture(weight, **kwargs):
+        captured["ptr"] = weight.data_ptr()
+        return original(weight, **kwargs)
+
+    monkeypatch.setattr(omniquant, "fake_quant_weight", capture)
+    x = torch.randn(2, 32, device=device)
+    module(x)
+    assert captured["ptr"] == module.weight.data_ptr()
+
+
 @pytest.mark.parametrize("dtype", [torch.float32, torch.float16])
 @pytest.mark.parametrize("with_output_scale", [False, True])
 def test_fold_linear_parameters_in_place_matches_reference(dtype, with_output_scale):
@@ -639,6 +797,92 @@ def test_trainer_peak_bounded_cuda():
     # backend-calibrated bound.
     allowance = 120 * MIB if torch.version.hip is not None else 168 * MIB
     report.assert_within(allowance, label="OmniQuant trainer")
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires an accelerator")
+@pytest.mark.parametrize(
+    ("let", "allowance_mib"),
+    [(False, 470), (True, 600)],
+)
+def test_trainer_large_block_peak_bounded_cuda(let, allowance_mib):
+    class _Block(nn.Module):
+        def __init__(self, hidden, mlp):
+            super().__init__()
+            self.input_layernorm = nn.LayerNorm(hidden)
+            self.self_attn = nn.Module()
+            self.self_attn.q = nn.Linear(hidden, hidden, bias=False)
+            self.self_attn.k = nn.Linear(hidden, hidden, bias=False)
+            self.self_attn.v = nn.Linear(hidden, hidden, bias=False)
+            self.self_attn.out = nn.Linear(hidden, hidden, bias=False)
+            self.post_attn_layernorm = nn.LayerNorm(hidden)
+            self.mlp = nn.Module()
+            self.mlp.gate = nn.Linear(hidden, mlp, bias=False)
+            self.mlp.up = nn.Linear(hidden, mlp, bias=False)
+            self.mlp.down = nn.Linear(mlp, hidden, bias=False)
+
+        def forward(self, x):
+            normed = self.input_layernorm(x)
+            value = self.self_attn.v(normed)
+            hidden = x + self.self_attn.out(value)
+            normed2 = self.post_attn_layernorm(hidden)
+            gate = self.mlp.gate(normed2)
+            up = self.mlp.up(normed2)
+            return hidden + self.mlp.down(torch.nn.functional.silu(gate) * up)
+
+    def setup():
+        torch.manual_seed(0)
+        device = torch.device("cuda")
+        hidden, mlp, seq = 2048, 4096, 32
+        block = _Block(hidden, mlp).to(device)
+        x = torch.randn(1, seq, hidden, device=device)
+        inputs = [[x]]
+        with torch.no_grad():
+            outputs = [[block(x)]]
+        targets = {
+            path: {"bits": 4, "group_size": 128}
+            for path in (
+                "self_attn.q",
+                "self_attn.k",
+                "self_attn.v",
+                "self_attn.out",
+                "mlp.gate",
+                "mlp.up",
+                "mlp.down",
+            )
+        }
+        norm_groups = {
+            "input_layernorm": ("self_attn.q", "self_attn.k", "self_attn.v"),
+            "post_attn_layernorm": ("mlp.gate", "mlp.up"),
+        }
+
+        def run():
+            trainer = OmniQuantBlockTrainer(
+                block,
+                targets=targets,
+                norm_groups=norm_groups,
+                v_out=("self_attn.v", "self_attn.out"),
+                lwc=True,
+                let=let,
+                alpha=0.5,
+                group_size=128,
+            )
+            trainer.train(
+                inputs=inputs,
+                outputs=outputs,
+                epochs=1,
+                lwc_lr=1e-2,
+                let_lr=1e-2,
+                weight_decay=0.0,
+            )
+
+        return run
+
+    report = measure_peak_memory(
+        setup=setup,
+        baseline_matmul_shapes=[((32, 2048), (2048, 4096), torch.float32)],
+        device="cuda",
+    )
+    report.assert_within(allowance_mib * MIB, label="OmniQuant large trainer")
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires an accelerator")
