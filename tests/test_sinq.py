@@ -4485,8 +4485,10 @@ def test_sinq_awq_warns_when_no_target_layers():
 
 
 @pytest.mark.slow
-def test_sinq_awq_conv1d_tiny_model_calibrates_and_quantizes(tmp_path):
+@pytest.mark.parametrize("external", [False, True], ids=["owned", "external"])
+def test_sinq_awq_conv1d_tiny_model_calibrates_and_quantizes(tmp_path, external):
     from transformers import GPT2Config, GPT2LMHeadModel
+    from transformers.pytorch_utils import Conv1D as ExternalConv1D
 
     from gptqmodel.models.ports.runtime import Conv1D
     from tests.tiny_tokenizer import write_tiny_tokenizer
@@ -4502,7 +4504,8 @@ def test_sinq_awq_conv1d_tiny_model_calibrates_and_quantizes(tmp_path):
         eos_token_id=2,
         pad_token_id=0,
     )
-    GPT2LMHeadModel(config).save_pretrained(tmp_path)
+    source = GPT2LMHeadModel(config)
+    source.save_pretrained(tmp_path)
     write_tiny_tokenizer(tmp_path, vocab_size=64)
 
     qcfg = SINQConfig(
@@ -4515,17 +4518,21 @@ def test_sinq_awq_conv1d_tiny_model_calibrates_and_quantizes(tmp_path):
         device="cpu",
     )
     model = GPTQModel.load(str(tmp_path), quant=qcfg, dtype=torch.float32)
+    name = "transformer.h.0.self_attn.fused_qkv"
+    if external:
+        model.model.set_submodule(name, source.transformer.h[0].attn.c_attn)
     dense_targets = {
         name: module
         for name, module in model.model.named_modules()
-        if isinstance(module, (nn.Linear, Conv1D)) and name != "lm_head"
+        if isinstance(module, (nn.Linear, Conv1D, ExternalConv1D)) and name != "lm_head"
     }
     conv_names = {
         name
         for name, module in dense_targets.items()
-        if isinstance(module, Conv1D)
+        if isinstance(module, (Conv1D, ExternalConv1D))
     }
     assert len(conv_names) == 4
+    conv_shapes = {name: dense_targets[name].weight.shape for name in conv_names}
 
     text = "the quick brown fox jumps over the lazy dog " * 4
     model.quantize(CalibrationConfig(dataset=[text], batch_size=1, min_length=0))
@@ -4538,8 +4545,10 @@ def test_sinq_awq_conv1d_tiny_model_calibrates_and_quantizes(tmp_path):
     )
     assert conv_names <= set(stats.scales) | set(stats.plain)
     assert stats.scales
-    for name in stats.scales:
-        assert isinstance(model.model.get_submodule(name), SinqLinear)
+    for target, shape in conv_shapes.items():
+        packed = model.model.get_submodule(target)
+        assert isinstance(packed, SinqLinear), target
+        assert (packed.in_features, packed.out_features) == shape
 
 
 def test_sinq_awq_config_round_trip_and_validation():

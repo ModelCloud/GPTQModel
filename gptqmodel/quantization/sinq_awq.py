@@ -29,13 +29,13 @@ import torch.nn as nn
 
 from gptqmodel_torch.conv1d import is_conv1d
 
+from ..utils.model import find_modules
 from .awq.search import AWQ_SCALE_GRID, weight_mean
 from .awq.search import candidate_scales as awq_scale_candidates
 from .config import SINQConfig, clone_weight_only_config_for_module
 from .sinq import SINQ, _kurtosis_tensor, apply_sinq_scale
 
 
-# A-SINQ calibrates both projection layouts the weight-only looper quantizes.
 # Upper bound for captured calibration rows held on the host at once. Larger
 # models replay the calibration batches in target chunks instead of keeping
 # every projection's rows resident until the search finishes.
@@ -51,16 +51,6 @@ class SinqAwqLayoutError(ValueError):
 
 def _is_sinq_target(module: nn.Module) -> bool:
     return isinstance(module, nn.Linear) or is_conv1d(module)
-
-
-def _find_sinq_targets(module: nn.Module, name: str = "") -> Dict[str, nn.Module]:
-    if _is_sinq_target(module):
-        return {name: module}
-    targets: Dict[str, nn.Module] = {}
-    for child_name, child in module.named_children():
-        child_path = f"{name}.{child_name}" if name else child_name
-        targets.update(_find_sinq_targets(child, child_path))
-    return targets
 
 
 @dataclass
@@ -497,7 +487,7 @@ def _target_linears(
     assuming it is named ``lm_head``.
     """
 
-    modules = _find_sinq_targets(model)
+    modules = find_modules(model, layers=(nn.Linear,), include_external_conv1d=True)
     targets = {
         name: module
         for name, module in modules.items()
