@@ -449,7 +449,7 @@ from .definitions.clipseg import CLIPSegQModel  # noqa: E402
 from .definitions.siglip import SiglipQModel  # noqa: E402
 from .definitions.siglip2 import Siglip2QModel  # noqa: E402
 from .definitions.vit import ViTQModel  # noqa: E402
-from .definitions.vit_hybrid import ViTHybridQModel  # noqa: E402
+from .definitions.vit_hybrid import ViTHybridFeaturesQModel, ViTHybridQModel  # noqa: E402
 from .definitions.ijepa import IJepaQModel  # noqa: E402
 from .definitions.vit_msn import ViTFeaturesQModel, ViTMSNQModel  # noqa: E402
 from .definitions.vjepa2 import VJEPA2QModel  # noqa: E402
@@ -1457,6 +1457,8 @@ def select_model_definition(model_type: str, config) -> type:
         return YolosFeaturesQModel
     if model_type == "vit" and getattr(config, "architectures", None) == ["ViTModel"]:
         return ViTFeaturesQModel
+    if model_type == "vit-hybrid" and getattr(config, "architectures", None) == ["ViTHybridModel"]:
+        return ViTHybridFeaturesQModel
     if model_type == "deit" and getattr(config, "architectures", None) == ["DeiTModel"]:
         return DeiTFeaturesQModel
     if model_type == "data2vec-audio":

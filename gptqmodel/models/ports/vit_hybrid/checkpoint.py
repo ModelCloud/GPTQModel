@@ -14,5 +14,9 @@ def checkpoint_key(name):
     return vit_key(name)
 
 
-def normalize_checkpoint_state(state_dict):
-    return normalize_vit(state_dict, key_fn=checkpoint_key)
+def feature_key(name):
+    return checkpoint_key("vit." + name.removeprefix("vit.")).removeprefix("vit.")
+
+
+def normalize_checkpoint_state(state_dict, *, key_fn=checkpoint_key):
+    return normalize_vit(state_dict, key_fn=key_fn)
