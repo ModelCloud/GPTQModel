@@ -13,7 +13,6 @@ from .nn import fixed_row_projection, linear_with_checkpoint_bias
 
 _GPTQ_PACK_TILE_ELEMENTS = 1 << 23
 _GPTQ_CHECK_TILE_ELEMENTS = 1 << 23
-_GPTQ_OUTPUT_GROUP = 8
 
 
 def validate_gptq_config(quant):
@@ -78,7 +77,7 @@ def _all_finite_tiled(tensor):
     return bool(torch.isfinite(peak))
 
 
-def _gptq_linear(x, weight, bias):
+def _gptq_linear(x, weight, bias, out=None):
     if (
         x.device.type == "cuda"
         and torch.version.hip is None
@@ -100,8 +99,15 @@ def _gptq_linear(x, weight, bias):
                 output = torch.mm(flat, weight.T, out_dtype=torch.float32) + bias.float()
             else:
                 output = torch.addmm(bias.float(), flat, weight.T, out_dtype=torch.float32)
+            if out is not None:
+                out.copy_(output.view(*x.shape[:-1], weight.shape[0]))
+                return out
             return output.to(x.dtype).reshape(*x.shape[:-1], weight.shape[0])
-    return linear_with_checkpoint_bias(x, weight, bias)
+    output = linear_with_checkpoint_bias(x, weight, bias)
+    if out is not None:
+        out.copy_(output)
+        return out
+    return output
 
 
 class GPTQLinear(nn.Module):
@@ -165,6 +171,8 @@ class GPTQLinear(nn.Module):
         return weight
 
     def forward(self, x):
+        if self.out_features == 0:
+            return torch.empty((*x.shape[:-1], 0), dtype=x.dtype, device=x.device)
         # Tile outputs so peak expanded weight memory stays bounded on wide FFNs.
         tile = max(8, 8 * ((2**20 // self.in_features) // 8))
         groups = self.g_idx.long()
@@ -175,31 +183,20 @@ class GPTQLinear(nn.Module):
         # Overflowing individual weights can still have a finite dot product.
         operand_dtype = decode_dtype if bound > torch.finfo(x.dtype).max else x.dtype
         shifts = torch.arange(0, 32, 4, dtype=torch.int32, device=self.qweight.device)
-        if self.out_features == 0:
-            return torch.empty((*x.shape[:-1], 0), dtype=x.dtype, device=x.device)
-        single = self.out_features <= tile
-        output = None if single else torch.empty((*x.shape[:-1], self.out_features), dtype=x.dtype, device=x.device)
-        pending = []
-        pending_start = 0
+        output = torch.empty((*x.shape[:-1], self.out_features), dtype=x.dtype, device=x.device)
         for start in range(0, self.out_features, tile):
             end = min(start + tile, self.out_features)
             weight = self._decode_tile(start, end, shifts, groups, decode_dtype, operand_dtype)
             bias = self.bias[start:end] if self.bias is not None else None
-            project = partial(_gptq_linear, weight=weight, bias=bias)
-            tile_output = fixed_row_projection(x, project, self.row_tile_size)
-            if single:
-                return tile_output
-            pending.append(tile_output)
-            del weight, project, tile_output
-            if len(pending) >= _GPTQ_OUTPUT_GROUP or end == self.out_features:
-                if torch.is_grad_enabled():
-                    combined = pending[0] if len(pending) == 1 else torch.cat(pending, dim=-1)
-                    output[..., pending_start:end].copy_(combined)
-                    del combined
-                else:
-                    torch.cat(pending, dim=-1, out=output[..., pending_start:end])
-                pending.clear()
-                pending_start = end
+            tile_out = output[..., start:end]
+            if self.row_tile_size:
+                project = partial(_gptq_linear, weight=weight, bias=bias)
+                tile_output = fixed_row_projection(x, project, self.row_tile_size)
+                tile_out.copy_(tile_output)
+                del tile_output, project
+            else:
+                _gptq_linear(x, weight, bias, out=tile_out)
+            del weight, tile_out
         return output
 
 
@@ -217,7 +214,9 @@ def quantize_gptq_weight(weight, *, group_size=128, checkpoint_format="gptq_v2")
     grouped = weight.reshape(-1, group)
     if not _all_finite_tiled(grouped):
         raise ValueError("Weights and their decoded grid values must be finite")
-    codes, scales, zeros = _quantize_affine_groups(grouped, 4)
+    # Codes are 4-bit integers; keep the full code plane in uint8 instead of
+    # the source weight dtype while the packer casts each lane to INT32.
+    codes, scales, zeros = _quantize_affine_groups(grouped, 4, codes_dtype=torch.uint8)
     code_min, code_max = codes.aminmax(dim=1, keepdim=True)
     if not (
         ((code_min - zeros) * scales).isfinite().all()
