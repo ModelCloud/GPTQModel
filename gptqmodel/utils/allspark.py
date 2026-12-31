@@ -88,7 +88,11 @@ def _allspark_ldflags() -> list[str]:
 _ALLSPARK_EXTENSION = TorchOpsJitExtension(
     name=_ALLSPARK_OPS_NAME,
     namespace=_ALLSPARK_NAMESPACE,
-    required_ops=("allspark_w8a16_gemm", "rearrange_kn_weight_as_n32k16_order"),
+    required_ops=(
+        "allspark_w8a16_gemm",
+        "rearrange_kn_weight_as_n32k16_order",
+        "rearrange_gptq_packed_weight_as_n32k16_order",
+    ),
     sources=_allspark_sources,
     build_root_env="GPTQMODEL_ALLSPARK_BUILD_ROOT",
     default_build_root=lambda: default_torch_ops_build_root("allspark"),
@@ -143,19 +147,7 @@ def _validate_group_size(group_size: int, k: int) -> int:
     return group_size
 
 
-def allspark_repack(qweight: torch.Tensor, scales: torch.Tensor, n: int, k: int,
-                    zeros: torch.Tensor | None = None, group_size: int = -1):
-    """Rearrange a (K, N) uint8 weight into the kernel's N32K16 order.
-
-    ``scales`` / ``zeros`` may be per-output-channel (shape ``(N,)``) or grouped
-    (shape ``(K/group_size, N)``). ``group_size=-1`` is the per-channel alias
-    for ``K``. ``zeros`` is the zero-point **code** (AWQ) and is adjusted by the
-    kernel's bias-128 conversion (``zero_awq - 128``) by the caller.
-
-    The returned scale/zero arrays keep the existing one-dimensional shape for
-    a single group and use ``(groups, N32)`` for grouped layouts; the kernel
-    reads group-major metadata.
-    """
+def _allspark_repack_buffers(qweight, scales, n, k, zeros, group_size):
     group_size = _validate_group_size(group_size, k)
     groups = k // group_size
     n_32align = (n + 32 - 1) // 32 * 32
@@ -174,6 +166,50 @@ def allspark_repack(qweight: torch.Tensor, scales: torch.Tensor, n: int, k: int,
     else:
         zeros_2d = None
         zeros_reordered = None
+    return (
+        group_size,
+        groups,
+        n_32align,
+        qweight_reordered,
+        scales_2d,
+        scales_reordered,
+        zeros_2d,
+        zeros_reordered,
+    )
+
+
+def _allspark_repack_result(groups, n_32align, k, qweight_reordered,
+                            scales_reordered, zeros_reordered):
+    if groups == 1:
+        scales_reordered = scales_reordered[0]
+        if zeros_reordered is not None:
+            zeros_reordered = zeros_reordered[0]
+    return qweight_reordered.view(n_32align, k), scales_reordered, zeros_reordered
+
+
+def allspark_repack(qweight: torch.Tensor, scales: torch.Tensor, n: int, k: int,
+                    zeros: torch.Tensor | None = None, group_size: int = -1):
+    """Rearrange a (K, N) uint8 weight into the kernel's N32K16 order.
+
+    ``scales`` / ``zeros`` may be per-output-channel (shape ``(N,)``) or grouped
+    (shape ``(K/group_size, N)``). ``group_size=-1`` is the per-channel alias
+    for ``K``. ``zeros`` is the zero-point **code** (AWQ) and is adjusted by the
+    kernel's bias-128 conversion (``zero_awq - 128``) by the caller.
+
+    The returned scale/zero arrays keep the existing one-dimensional shape for
+    a single group and use ``(groups, N32)`` for grouped layouts; the kernel
+    reads group-major metadata.
+    """
+    (
+        group_size,
+        groups,
+        n_32align,
+        qweight_reordered,
+        scales_2d,
+        scales_reordered,
+        zeros_2d,
+        zeros_reordered,
+    ) = _allspark_repack_buffers(qweight, scales, n, k, zeros, group_size)
     torch.ops.gptqmodel_allspark.rearrange_kn_weight_as_n32k16_order(
         qweight,
         scales_2d,
@@ -187,11 +223,56 @@ def allspark_repack(qweight: torch.Tensor, scales: torch.Tensor, n: int, k: int,
         n_32align,
         group_size,
     )
-    if groups == 1:
-        scales_reordered = scales_reordered[0]
-        if zeros_reordered is not None:
-            zeros_reordered = zeros_reordered[0]
-    return qweight_reordered.view(n_32align, k), scales_reordered, zeros_reordered
+    return _allspark_repack_result(
+        groups, n_32align, k, qweight_reordered, scales_reordered, zeros_reordered
+    )
+
+
+def allspark_repack_gptq_packed(qweight: torch.Tensor, scales: torch.Tensor, n: int, k: int,
+                                zeros: torch.Tensor | None = None, group_size: int = -1):
+    """Rearrange a packed GPTQ ``(K/4, N)`` int32 weight into N32K16 order.
+
+    The kernel reads each checkpoint int32 word directly (little-endian bytes
+    are the four consecutive K codes) instead of materializing a full ``(K, N)``
+    uint8 code plane.  The output layout and values match
+    :func:`allspark_repack` called with the byte view of ``qweight``.
+    """
+    if k % 4:
+        raise ValueError(f"AllSpark GPTQ packed weight requires K divisible by 4, got {k}")
+    if qweight.dtype != torch.int32:
+        raise ValueError("AllSpark GPTQ packed weight must be int32")
+    if qweight.dim() != 2 or tuple(qweight.shape) != (k // 4, n):
+        raise ValueError(
+            f"AllSpark GPTQ packed weight must have shape ({k // 4}, {n}), "
+            f"got {tuple(qweight.shape)}"
+        )
+    qweight = qweight.contiguous()
+    (
+        group_size,
+        groups,
+        n_32align,
+        qweight_reordered,
+        scales_2d,
+        scales_reordered,
+        zeros_2d,
+        zeros_reordered,
+    ) = _allspark_repack_buffers(qweight, scales, n, k, zeros, group_size)
+    torch.ops.gptqmodel_allspark.rearrange_gptq_packed_weight_as_n32k16_order(
+        qweight,
+        scales_2d,
+        zeros_2d,
+        zeros_2d is not None,
+        qweight_reordered,
+        scales_reordered,
+        zeros_reordered,
+        k,
+        n,
+        n_32align,
+        group_size,
+    )
+    return _allspark_repack_result(
+        groups, n_32align, k, qweight_reordered, scales_reordered, zeros_reordered
+    )
 
 
 def allspark_repack_awq(qweight: torch.Tensor, qzeros: torch.Tensor,

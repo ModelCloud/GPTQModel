@@ -33,7 +33,7 @@ from ...utils.allspark import (
     ALLSPARK_K_ALIGN,
     ALLSPARK_N_ALIGN,
     allspark_gemm,
-    allspark_repack,
+    allspark_repack_gptq_packed,
     allspark_supported,
     prewarm_allspark_extension,
 )
@@ -280,20 +280,16 @@ class AllSparkLinear(GPTQQuantLinear):
         self.validate_device(qweight.device)
         k4, n = qweight.shape
         k = k4 * self.pack_factor
-        # Each int32 holds four consecutive K-axis code bytes. Viewing the
-        # words as bytes and moving the byte axis ahead of N produces the
-        # contiguous (K, N) code matrix without the two int32-sized broadcast
-        # temporaries that previously cost 8 bytes per weight.
-        codes = (
-            qweight.contiguous()
-            .view(torch.uint8)
-            .view(k4, n, self.pack_factor)
-            .permute(0, 2, 1)
-            .reshape(k, n)
-        )
-
         scales = self.scales.data.reshape(self._num_groups, self.out_features).contiguous()
         if self._hip:
+            # The RDNA4 WMMA repack takes an unpacked (K, N) byte plane.
+            codes = (
+                qweight.contiguous()
+                .view(torch.uint8)
+                .view(k4, n, self.pack_factor)
+                .permute(0, 2, 1)
+                .reshape(k, n)
+            )
             with torch.cuda.device(qweight.device):
                 if not prewarm_allspark_hip_extension():
                     raise RuntimeError("AllSpark HIP extension failed to build")
@@ -304,8 +300,10 @@ class AllSparkLinear(GPTQQuantLinear):
         else:
             if not prewarm_allspark_extension():
                 raise RuntimeError("AllSpark extension failed to build")
-            packed, packed_scales, _ = allspark_repack(
-                codes.contiguous(), scales, self.out_features, self.in_features,
+            # Read the checkpoint's packed int32 words directly: no full (K, N)
+            # byte plane is materialized for the CUDA repack.
+            packed, packed_scales, _ = allspark_repack_gptq_packed(
+                qweight, scales, self.out_features, self.in_features,
                 group_size=self.requested_group_size,
             )
         self.register_buffer("qweight_packed", packed, persistent=False)

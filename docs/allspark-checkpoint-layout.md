@@ -86,8 +86,8 @@ flowchart TD
     A["load_state_dict(checkpoint)"] --> B["qweight / qzeros / scales registered"]
     B --> C["post_init -> _ensure_repacked"]
     C --> D["packed_ready: cache key matches sources?"]
-    D -->|no| E["_repack: unpack checkpoint codes"]
-    E --> F["allspark_repack or allspark_hip_repack"]
+    D -->|no| E["_repack: CUDA reads packed int32 words<br/>HIP builds (K, N) uint8 codes"]
+    E --> F["allspark_repack_gptq_packed or allspark_repack_awq<br/>allspark_hip_repack"]
     F --> G["qweight_packed / scales_packed / zeros_packed<br/>persistent=False"]
     G --> H["_packed_key = source key"]
     D -->|yes| I["forward"]
@@ -99,6 +99,26 @@ flowchart TD
 The checkpoint tensors are never dropped. `set` of the exported names is
 `qweight`, `qzeros`, `scales` and `bias` both before and after the first
 forward.
+
+## CUDA GPTQ repack without a code plane
+
+The GPTQ checkpoint stores four consecutive K codes per int32 word.  The
+earlier CUDA repack copied those bytes into a full `(K, N)` uint8 `codes`
+tensor before calling the native swizzle, so the repack peak included both the
+code plane and the persistent N32K16 output.  `AllSparkLinear._repack` now
+calls `allspark_repack_gptq_packed`, which launches
+`rearrange_gptq_packed_weight_as_n32k16_order` and lets
+`cutlass_rearrange_kn_weight_as_n32k16_order_ldg16_kernel<FType, true>` read
+the packed int32 words directly.  The shared N32K16 reorder and store keep the
+layout bit-identical; only the source loader differs.  The HIP WMMA repack
+still takes an unpacked byte plane because its fragment order differs.
+
+| Path | Before | After |
+| --- | --- | --- |
+| CUDA GPTQ repack source | full `(K, N)` uint8 `codes` copy plus native swizzle | native kernel reads `(K/4, N)` int32 words directly |
+| CUDA GPTQ repack peak at 4096 x 11008 | 86.02 MiB | 43.02 MiB |
+| CUDA repacked bytes / scales | unchanged | bit-identical (`allspark_repack` on the byte view) |
+| HIP repack | `(K, N)` byte plane | unchanged |
 
 ## Cache invalidation
 
