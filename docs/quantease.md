@@ -37,7 +37,11 @@ representable even when `B H` and `W H` are large.
 schedule: on zero-based rounds `1 mod 3` up to round 25, except the final round,
 live columns are updated continuously without projection. The final round always
 projects, so the returned weights lie on the grid. Set `relax_projection=False`
-for strict projected coordinate descent.
+for strict projected coordinate descent. With strict projection,
+`fixed_point_stop=True` stops a row chunk after a complete sweep leaves every
+coordinate unchanged. The relaxed schedule is never stopped early because its
+next round can change the projection rule. Fixed-point stopping is off by
+default.
 
 A calibration-dead column (zero Hessian diagonal) is not divided by zero; it
 takes its own round-to-nearest projection onto the fitted grid.
@@ -47,7 +51,8 @@ takes its own round-to-nearest projection onto the fitted grid.
 `QuantEaseConfig` accepts 2-8 bits and reuses GPTQ packing, kernels and
 checkpoint formats (`gptq`, `gptq_v2`, `gptq_p`, `marlin`, `bitblas`). The
 checkpoint publishes `quant_method: gptq` so existing runtimes read it as GPTQ,
-and records `method: quantease`, `rounds` and `relax_projection` in metadata.
+and records `method: quantease`, `rounds`, `relax_projection` and
+`fixed_point_stop` in metadata.
 
 `group_size=-1` fits one grid per output row; positive group sizes fit one grid
 per input group. `desc_act=True` uses the same stable Hessian-diagonal ordering
@@ -110,6 +115,33 @@ column at a time; the result is bitwise identical to a full-plane sweep. The
 reconstruction objective accumulates the same quadratic form over bounded row
 chunks, and `desc_act` reorders owned columns in place. Full details and the
 old/new flowcharts live in [QuantEase solver and objective scratch](kernel-scratch-lifecycle.md#quantease-solver-and-objective-scratch).
+With `fixed_point_stop=True`, a chunk also keeps two boolean row masks and
+reads them once after each completed strict sweep.
+
+### Strict fixed-point stop flow
+
+`fixed_point_stop` only changes the strict sweep exit. A row chunk clears its
+change mask at the start of each round, updates every column and residual
+product, then reads the mask once after the complete sweep. Relaxed schedules
+and single-round runs keep the full configured path.
+
+```mermaid
+flowchart TD
+    Start["quantease_solve row chunk"] --> Enabled{"fixed_point_stop enabled?"}
+    Enabled -->|No| Full["Run all configured rounds"]
+    Enabled -->|Yes| Strict{"Strict projection and multiple rounds?"}
+    Strict -->|No| Full
+    Strict -->|Yes| Round["Begin round and clear changed_rows"]
+    Round --> Column["Update column and residual product"]
+    Column --> More{"More columns?"}
+    More -->|Yes| Column
+    More -->|No| Read["Read changed_rows.any once"]
+    Read --> Unchanged{"Any row changed?"}
+    Unchanged -->|No| Stop["Stop chunk and keep result"]
+    Unchanged -->|Yes| Last{"Last round?"}
+    Last -->|Yes| Stop
+    Last -->|No| Round
+```
 
 | Case (`torch 2.15.0+cu132`, RTX 4090 GPU 3 idle) | Peak before | Peak after | Latency before | Latency after |
 | --- | --- | --- | --- | --- |

@@ -12570,7 +12570,10 @@ round schedule. Each chunk reuses its slice of the result plane as the working
 weight, keeps only a bounded residual product, and reads the Hessian one column
 at a time; a dtype or device mismatch casts only the current column. The
 result is bitwise identical to the full-plane sweep because every coordinate
-update and residual rank-one product is independent per output row.
+update and residual rank-one product is independent per output row. When
+`fixed_point_stop=True` selects strict projection, the chunk also keeps two
+boolean row masks (at most one byte per output row each) and reads whether the
+completed sweep changed any row once per sweep.
 
 `quantease_objective` accumulates the same quadratic form over balanced row
 chunks. Each chunk owns at most its delta, Gram product, and weighted product
@@ -12586,6 +12589,7 @@ in place only on an owned clone.
 | --- | --- | --- | --- |
 | Solver working weight | Full `[rows, columns]` clone | Result-plane row slice | One row chunk |
 | Solver residual product | Full `[rows, columns]` plane | One bounded row-chunk plane | One row chunk |
+| Fixed-point stop masks | None | Two `[chunk_rows]` boolean vectors | One row chunk when `fixed_point_stop=True` |
 | Hessian cast | Full `[columns, columns]` copy when dtype differs | Per-column cast vector, zero copy when dtype matches | One column step |
 | Objective intermediates | Full delta, Gram product and weighted product planes | Three bounded row-chunk planes, at most 2M elements each | One objective chunk |
 | `desc_act` reorder | Full `weight[:, perm]` and `quantized[:, inv]` copies | Chunked in-place column reorder for owned tensors | One row chunk |

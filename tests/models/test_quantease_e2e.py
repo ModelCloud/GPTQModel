@@ -97,6 +97,7 @@ def test_tiny_llama_quantease_roundtrip(tmp_path, desc_act, dynamic):
         desc_act=desc_act,
         rounds=4,
         relax_projection=False,
+        fixed_point_stop=True,
         dynamic=dynamic,
         offload_to_disk=False,
     )
@@ -140,6 +141,7 @@ def test_tiny_llama_quantease_roundtrip(tmp_path, desc_act, dynamic):
     assert loaded.quantize_config.method is METHOD.QUANTEASE
     assert loaded.quantize_config.rounds == 4
     assert loaded.quantize_config.relax_projection is False
+    assert loaded.quantize_config.fixed_point_stop is True
     assert loaded.quantize_config.desc_act is desc_act
 
     restored = _packed_modules(loaded)
