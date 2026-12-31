@@ -11,7 +11,7 @@ from ..ports.pegasus_x.checkpoint import checkpoint_key
 
 
 class PegasusXQModel(BaseQModel):
-    TRAITS = frozenset()
+    TRAITS = frozenset({caps.TRAIT.ENCODER_DECODER})
     SUPPORTS = caps.SDPA
 
     loader = DecoderCheckpointLoader(

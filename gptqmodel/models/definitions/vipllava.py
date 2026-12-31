@@ -10,8 +10,8 @@ from .llava_next import LlavaNextQModel
 
 
 class VipLlavaQModel(LlavaNextQModel):
-    TRAITS = frozenset()
-    SUPPORTS = caps.SDPA | caps.CONDITIONAL_FLASH
+    TRAITS = frozenset({caps.TRAIT.VISION})
+    SUPPORTS = caps.SDPA | caps.FLASH
 
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.vipllava.configuration.VipLlavaConfig",

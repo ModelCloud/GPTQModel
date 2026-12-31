@@ -19,7 +19,7 @@ from ..local import LocalModelLoader
 
 class LFM2VLQModel(BaseQModel):
     TRAITS = frozenset({caps.TRAIT.VISION})
-    SUPPORTS = caps.SDPA_FLEX | caps.CONDITIONAL_FLASH
+    SUPPORTS = caps.SDPA_FLEX | caps.FLASH
 
     awq_groups_from_tree_order = True
 

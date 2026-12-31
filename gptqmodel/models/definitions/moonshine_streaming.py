@@ -10,7 +10,7 @@ from .moonshine import MoonshineQModel
 
 
 class MoonshineStreamingQModel(MoonshineQModel):
-    TRAITS = frozenset()
+    TRAITS = frozenset({caps.TRAIT.AUDIO})
     SUPPORTS = caps.SDPA
 
     loader = LocalModelLoader(

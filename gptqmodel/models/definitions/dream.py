@@ -9,7 +9,7 @@ from . import LlamaQModel
 
 
 class DreamQModel(LlamaQModel):
-    TRAITS = frozenset()
+    TRAITS = frozenset({caps.TRAIT.DIFFUSION})
     SUPPORTS = caps.SDPA
 
     fusable = None  # No qualified executor for this definition.

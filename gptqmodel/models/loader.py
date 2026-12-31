@@ -146,6 +146,7 @@ from ..utils.model import (
 )
 from ..utils.torch import xla_device_count
 from ._const import DEVICE, EXPERT_INDEX_PLACEHOLDER, HAS_NPU, normalize_device
+from .attn_support import attn_issue
 from .ports.runtime import ConfigBase, is_flash_attn_2_available
 
 
@@ -2288,23 +2289,29 @@ def _model_class_supports_flash_attn(model_class) -> bool | None:
     return None
 
 
-def _validate_attention_device(attn: Optional[AttnConfig], device) -> None:
-    if attn is None or attn.backend not in (ATTN.FLASH2, ATTN.FLASH3, ATTN.FLASH4):
-        return
-    family = selector_device_family(device)
-    if family is not None and family not in (DEVICE.CUDA, DEVICE.ROCM):
-        raise ValueError(f"{attn.implementation} requires CUDA or ROCm, got {family.value}.")
+def _validate_attn_target(attn: AttnConfig, config, device, dtype) -> None:
+    issue = attn_issue(attn.backend, config, device, dtype, local_only=False)
+    if issue:
+        raise ValueError(f"{attn.implementation}: {issue}")
 
 
-def _quantized_attention_args(definition, config, device, attn: Optional[AttnConfig]) -> dict:
+def _auto_flash2(definition, config, device, dtype) -> bool:
+    return (
+        selector_device_family(device) in (DEVICE.CUDA, DEVICE.ROCM)
+        and _supports_flash_attn_2(definition, config)
+        and is_flash_attn_2_available()
+        and attn_issue(ATTN.FLASH2, config, device, dtype, local_only=True) is None
+    )
+
+
+def _quantized_attn_args(definition, config, device, attn: Optional[AttnConfig], dtype=None) -> dict:
     """Only automatic Flash2 selection depends on the Flash device gate."""
     if attn is not None:
-        _validate_attention_device(attn, device)
+        _validate_attn_target(attn, config, device, dtype)
         return {ATTN_IMPLEMENTATION: attn.implementation}
-    if (selector_device_family(device) in (DEVICE.CUDA, DEVICE.ROCM)
-            and _supports_flash_attn_2(definition, config) and is_flash_attn_2_available()):
+    if _auto_flash2(definition, config, device, dtype):
         log.info("Loader: Auto enabling flash attention2")
-        return {ATTN_IMPLEMENTATION: "flash_attention_2"}
+        return {ATTN_IMPLEMENTATION: ATTN.FLASH2.value}
     return {}
 
 
@@ -2312,8 +2319,10 @@ def _supports_flash_attn_2(definition, config: ConfigBase) -> bool:
     """Detect whether the class ``definition`` builds exposes FA2 kernels."""
 
     name = getattr(config, "gptqmodel_source_model_type", getattr(config, "model_type", ""))
-    if not capabilities_for(definition, str(name).lower()).permits(ATTN.FLASH2):
-        return False
+    caps = capabilities_for(definition, str(name).lower())
+    if caps.attention_known:
+        return ATTN.FLASH2 in caps.attention
+    # Third-party definitions may predate the capability contract.
     return bool(_model_class_supports_flash_attn(_definition_model_class(definition, config)))
 
 
@@ -2454,21 +2463,6 @@ def _setup_rotation_online_had(
             f"Rotation `{rotation}` requested but no `mlp.down_proj` QuantLinear "
             "modules were found; online Hadamard transform was not applied."
         )
-
-
-def _is_accelerated_attn_device(device: object) -> bool:
-    """Return True when the selected device can run CUDA/ROCm flash attention."""
-
-    if isinstance(device, (tuple, list)):
-        return bool(device) and _is_accelerated_attn_device(device[0])
-
-    if isinstance(device, torch.device):
-        return device.type in {"cuda", "hip"}
-    if isinstance(device, DEVICE):
-        return device in {DEVICE.CUDA, DEVICE.ROCM}
-    if isinstance(device, str):
-        return device in {"cuda", "rocm", "hip"}
-    return False
 
 
 def _resolve_native_gguf_profile(
@@ -3483,10 +3477,6 @@ def ModelLoader(cls):
         )
         resolved_device = auto_select_device(resolved_device, backend)
 
-        if attn is not None:
-            target = getattr(quantize_config, "device", None)
-            _validate_attention_device(attn, normalize_device(target) if target is not None else resolved_device)
-
         if dtype is None or dtype == "auto" or not isinstance(dtype, torch.dtype):
             dtype_device = selector_device_family(resolved_device)
             if isinstance(quantize_config, BaseQuantizeConfig) and quantize_config.device is not None:
@@ -3516,6 +3506,10 @@ def ModelLoader(cls):
         if isinstance(dtype, torch.dtype) and get_config_dtype(config) != dtype:
             # Align config metadata with the dtype we will materialize weights in.
             set_config_dtype(config, dtype)
+
+        if attn is not None:
+            target = getattr(quantize_config, "device", None)
+            _validate_attn_target(attn, config, normalize_device(target) if target is not None else resolved_device, dtype)
 
         # Do this before tokenizer/model construction so an unsupported target
         # fails immediately rather than after a lengthy checkpoint load.
@@ -3605,11 +3599,9 @@ def ModelLoader(cls):
                 native_gguf_qspec is not None
                 and native_gguf_qspec.tensor_qtype == _ggml_quantization_type().Q1_0
                 and atten_impl in {None, "auto"}
-                and _is_accelerated_attn_device(resolved_device)
-                and (config.model_type == "qwen3" or _supports_flash_attn_2(cls, config))
-                and is_flash_attn_2_available()
+                and _auto_flash2(cls, config, resolved_device, dtype)
             ):
-                hf_model_init_kwargs[ATTN_IMPLEMENTATION] = "flash_attention_2"
+                hf_model_init_kwargs[ATTN_IMPLEMENTATION] = ATTN.FLASH2.value
                 log.info("Loader: Auto enabling flash_attention_2 for dense Bonsai PROFILE.%s.", effective_profile.name)
             # Load a non-quantized model, but do not perform quantization. For example, for evaluation.
             _call_before_model_load(
@@ -4335,7 +4327,7 @@ def ModelLoader(cls):
             load_quantized_model=True,
         )
 
-        args = _quantized_attention_args(cls, config, device, attn)
+        args = _quantized_attn_args(cls, config, device, attn, dtype)
         args["dtype"] = dtype
 
         # Only the constructor's dtype window needs the global-state writer.

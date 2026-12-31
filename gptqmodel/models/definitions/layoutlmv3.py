@@ -11,7 +11,7 @@ from .vit import ViTQModel
 
 
 class LayoutLMv3QModel(ViTQModel):
-    TRAITS = frozenset()
+    TRAITS = frozenset({caps.TRAIT.VISION})
     SUPPORTS = caps.SDPA
 
     loader = LocalModelLoader(
@@ -36,7 +36,7 @@ class LayoutLMv3QModel(ViTQModel):
 
 
 class LayoutLMv3TokenQModel(LayoutLMv3QModel):
-    TRAITS = frozenset()
+    TRAITS = frozenset({caps.TRAIT.VISION})
     SUPPORTS = caps.SDPA
 
     loader = replace(
@@ -46,7 +46,7 @@ class LayoutLMv3TokenQModel(LayoutLMv3QModel):
 
 
 class LayoutLMv3QAModel(LayoutLMv3QModel):
-    TRAITS = frozenset()
+    TRAITS = frozenset({caps.TRAIT.VISION})
     SUPPORTS = caps.SDPA
 
     loader = replace(

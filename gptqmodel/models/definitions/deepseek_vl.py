@@ -14,7 +14,7 @@ from .llama import LlamaQModel
 
 class DeepSeekVLQModel(BaseQModel):
     TRAITS = frozenset({caps.TRAIT.VISION})
-    SUPPORTS = caps.SDPA | caps.CONDITIONAL_FLASH
+    SUPPORTS = caps.SDPA | caps.FLASH
 
     fusable = FusableConfig("deepseek_vl").merge(LlamaQModel.fusable)
 

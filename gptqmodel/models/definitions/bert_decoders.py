@@ -78,7 +78,7 @@ class Data2VecTextDecoderQModel(RobertaDecoderQModel):
 
 
 class BertDecoderQModel(RobertaDecoderQModel):
-    TRAITS = frozenset()
+    TRAITS = frozenset({caps.TRAIT.TEXT})
     SUPPORTS = caps.SDPA
 
     loader = _loader("BertConfig", "BertLMHeadModel")
@@ -87,7 +87,7 @@ class BertDecoderQModel(RobertaDecoderQModel):
 
 
 class BertGenerationQModel(BertDecoderQModel):
-    TRAITS = frozenset()
+    TRAITS = frozenset({caps.TRAIT.TEXT})
     SUPPORTS = caps.SDPA
 
     loader = _loader("BertGenerationConfig", "BertGenerationDecoder")

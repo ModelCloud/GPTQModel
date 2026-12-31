@@ -11,8 +11,8 @@ from .base_qwen3_vl import BaseQwen3VLGPTQ
 
 
 class GlmOCRGPTQ(BaseQwen3VLGPTQ):
-    TRAITS = frozenset()
-    SUPPORTS = caps.SDPA_FLEX | caps.CONDITIONAL_FLASH
+    TRAITS = frozenset({caps.TRAIT.VISION})
+    SUPPORTS = caps.SDPA_FLEX | caps.FLASH
 
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.native.auto.NativeConfig",

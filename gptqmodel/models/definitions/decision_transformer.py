@@ -25,7 +25,7 @@ class DecisionTransformerQModel(BaseQModel):
     instead of ``input_ids``, so tokenizer loading is skipped and calibration
     rows are forwarded as keyword arguments.
     """
-    TRAITS = frozenset()
+    TRAITS = frozenset({caps.TRAIT.CAUSAL})
     SUPPORTS = caps.SDPA
 
 

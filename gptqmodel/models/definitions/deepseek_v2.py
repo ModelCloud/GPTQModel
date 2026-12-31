@@ -13,7 +13,7 @@ from ..moe_lifecycle import GateUpDownMoELifecycleHooks
 # Both DeepSeek-v2 and DeepSeek-v2-lite are supported in this model def
 class DeepSeekV2QModel(BaseQModel):
     TRAITS = frozenset({caps.TRAIT.MOE, caps.TRAIT.MLA, caps.TRAIT.CAUSAL})
-    SUPPORTS = caps.SDPA_FLEX | caps.CONDITIONAL_FLASH
+    SUPPORTS = caps.SDPA_FLEX | caps.FLASH
 
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.deepseek_v2.configuration_deepseek_v2.DeepseekV2Config",

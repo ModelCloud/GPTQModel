@@ -7,7 +7,7 @@ from ..local import DecoderCheckpointLoader
 
 
 class XLNetDecoderQModel(BaseQModel):
-    TRAITS = frozenset()
+    TRAITS = frozenset({caps.TRAIT.TEXT})
     SUPPORTS = caps.EAGER
 
     loader = DecoderCheckpointLoader(

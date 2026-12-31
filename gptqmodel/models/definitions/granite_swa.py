@@ -18,7 +18,7 @@ class GraniteSWAQModel(LlamaQModel):
     quantized normally.
     """
     TRAITS = frozenset({caps.TRAIT.CAUSAL})
-    SUPPORTS = caps.FLEX | caps.CONDITIONAL_FLASH
+    SUPPORTS = caps.FLEX | caps.FLASH
 
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.native.auto.NativeConfig",

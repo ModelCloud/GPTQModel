@@ -11,8 +11,8 @@ from .qwen3 import Qwen3QModel
 
 
 class LightOnOcrQModel(LlavaQModel):
-    TRAITS = frozenset()
-    SUPPORTS = caps.SDPA_FLEX | caps.CONDITIONAL_FLASH
+    TRAITS = frozenset({caps.TRAIT.VISION})
+    SUPPORTS = caps.SDPA_FLEX | caps.FLASH
 
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.lighton_ocr.configuration.LightOnOcrConfig",

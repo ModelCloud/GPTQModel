@@ -9,7 +9,7 @@ from ..local import LocalModelLoader
 
 class VoxtralGPTQ(BaseQModel):
     TRAITS = frozenset({caps.TRAIT.AUDIO})
-    SUPPORTS = caps.SDPA | caps.CONDITIONAL_FLASH
+    SUPPORTS = caps.SDPA | caps.FLASH
 
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.native.auto.NativeConfig",

@@ -7,7 +7,7 @@ from ..local import LocalModelLoader
 
 
 class OpenAIGPTQModel(BaseQModel):
-    TRAITS = frozenset()
+    TRAITS = frozenset({caps.TRAIT.CAUSAL})
     SUPPORTS = caps.EAGER
 
     loader = LocalModelLoader(

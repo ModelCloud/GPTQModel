@@ -24,9 +24,7 @@ class LlamaQModel(BaseQModel):
     SUPPORTS = caps.SDPA_FLEX | caps.FLASH
     SUPPORTS_BY_TYPE = {
         "llama": caps.SDPA_FLEX | caps.FLASH | caps.TRANSFORMS,
-        "cohere2": caps.SDPA_FLEX | caps.CONDITIONAL_FLASH,
         "longllama": caps.EAGER,
-        "helium": caps.SDPA_FLEX | caps.CONDITIONAL_FLASH,
     }
 
     loader = _LlamaAliasLoader(

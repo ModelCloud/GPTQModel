@@ -27,7 +27,7 @@ _GPT2_DENSE_EXPORT_REPLACEMENTS = (
 
 
 class GPT2QModel(BaseQModel):
-    TRAITS = frozenset()
+    TRAITS = frozenset({caps.TRAIT.CAUSAL})
     SUPPORTS = caps.SDPA | caps.FLASH
 
     loader = LocalModelLoader(

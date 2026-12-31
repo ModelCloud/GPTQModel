@@ -10,8 +10,8 @@ from .smolvlm import SmolVLMQModel
 
 
 class Idefics3QModel(SmolVLMQModel):
-    TRAITS = frozenset()
-    SUPPORTS = caps.SDPA_FLEX | caps.CONDITIONAL_FLASH
+    TRAITS = frozenset({caps.TRAIT.VISION})
+    SUPPORTS = caps.SDPA_FLEX | caps.FLASH
 
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.idefics3.configuration.Idefics3Config",

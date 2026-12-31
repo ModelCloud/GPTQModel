@@ -95,8 +95,8 @@ class KimiLinearQModel(BaseQModel):
     both the running prefix and the residual bank, including at resume points,
     so BaseQModel.quantize() fails closed instead of dropping that state.
     """
-    TRAITS = frozenset({caps.TRAIT.CAUSAL})
-    SUPPORTS = caps.SDPA_FLEX | caps.CONDITIONAL_FLASH
+    TRAITS = frozenset({caps.TRAIT.MOE, caps.TRAIT.CAUSAL})
+    SUPPORTS = caps.SDPA
 
 
     loader = LocalModelLoader(

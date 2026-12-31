@@ -14,7 +14,7 @@ from ..moe_lifecycle import GateUpDownMoELifecycleHooks
 class SolarOpenQModel(BaseQModel):
     """GPTQ definition for Solar Open's GQA MoE decoder."""
     TRAITS = frozenset({caps.TRAIT.MOE, caps.TRAIT.CAUSAL})
-    SUPPORTS = caps.SDPA_FLEX | caps.CONDITIONAL_FLASH
+    SUPPORTS = caps.SDPA_FLEX | caps.FLASH
 
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.native.auto.NativeConfig",

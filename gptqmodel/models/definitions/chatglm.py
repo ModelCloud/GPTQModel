@@ -20,7 +20,7 @@ from ..local import LocalModelLoader
 
 
 class ChatGLMQModel(BaseQModel):
-    TRAITS = frozenset()
+    TRAITS = frozenset({caps.TRAIT.CAUSAL})
     SUPPORTS = caps.SDPA
 
     lazy_checkpoint_aliases = tuple(

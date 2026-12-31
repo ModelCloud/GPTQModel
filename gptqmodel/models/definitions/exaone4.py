@@ -57,7 +57,7 @@ class Exaone4QModel(BaseQModel):
 
 class Exaone4_5QModel(BaseQwen3VLGPTQ):
     """Quantization layout for the EXAONE 4.5 vision-language model."""
-    TRAITS = frozenset()
+    TRAITS = frozenset({caps.TRAIT.VISION})
     SUPPORTS = caps.SDPA_FLEX | caps.FLASH
 
 

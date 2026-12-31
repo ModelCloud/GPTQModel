@@ -7,7 +7,6 @@ import json
 from pathlib import Path
 
 from gptqmodel import FEATURE, GPTQModel
-from gptqmodel.capabilities import FLASH
 
 
 DOC = Path(__file__).resolve().parents[1] / "docs" / "model-capabilities.md"
@@ -23,12 +22,12 @@ def records():
 
 
 def markdown():
-    columns = [f for f in FEATURE if f is not FEATURE.FLASH_FAMILY]
+    columns = list(FEATURE)
     rows = [
         "# Architecture capabilities",
         "",
         "Generated with `python -m scripts.model_capabilities`. See [attention selection](attention-support.md).",
-        "Y means a declared port route. ? means the port advertises Flash without a generation guarantee.",
+        "Y means a declared port route for the selected architecture.",
         "A dash means no declaration. These are architecture defaults, not hardware test results.",
         "",
         "| Model type | Declared traits | Eager | SDPA | FA2 | FA3 | FA4 | Flex | Rotation | OST | Omni |",
@@ -38,8 +37,7 @@ def markdown():
         features = record["supports"]
         cells = [name, ", ".join(record["traits"]) or "-"]
         for feature in columns:
-            conditional = feature in FLASH and FEATURE.FLASH_FAMILY.value in features
-            cells.append("Y" if feature.value in features else "?" if conditional else "-")
+            cells.append("Y" if feature.value in features else "-")
         rows.append("| " + " | ".join(cells) + " |")
     return "\n".join(rows) + "\n"
 

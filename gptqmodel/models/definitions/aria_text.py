@@ -8,7 +8,7 @@ from .qwen3_moe import Qwen3MoeQModel
 
 class AriaTextQModel(Qwen3MoeQModel):
     TRAITS = frozenset({caps.TRAIT.MOE, caps.TRAIT.CAUSAL})
-    SUPPORTS = caps.SDPA_FLEX | caps.CONDITIONAL_FLASH
+    SUPPORTS = caps.SDPA_FLEX | caps.FLASH
 
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.aria_text.AriaTextConfig",

@@ -25,7 +25,7 @@ if TYPE_CHECKING:
 class NemotronOmniQModel(NemotronHQModel):
     """GPTQ wrapper for Nemotron Omni models that embed a Nemotron-H language backbone."""
     TRAITS = frozenset({caps.TRAIT.VISION})
-    SUPPORTS = caps.SDPA | caps.CONDITIONAL_FLASH
+    SUPPORTS = caps.SDPA | caps.FLASH
 
 
     # Kept on the tree tracker: the MoE group's `mixer` search feature (which

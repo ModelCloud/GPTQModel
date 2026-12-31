@@ -7,7 +7,7 @@ from ..local import LocalModelLoader
 
 
 class CTRLQModel(BaseQModel):
-    TRAITS = frozenset()
+    TRAITS = frozenset({caps.TRAIT.CAUSAL})
     SUPPORTS = caps.SDPA | caps.FLASH
 
     loader = LocalModelLoader(

@@ -19,7 +19,7 @@ from .granitemoe import (
 
 class GraniteMoeHybridQModel(BaseQModel):
     TRAITS = frozenset({caps.TRAIT.MOE, caps.TRAIT.CAUSAL})
-    SUPPORTS = caps.SDPA_FLEX | caps.CONDITIONAL_FLASH
+    SUPPORTS = caps.SDPA_FLEX | caps.FLASH
 
     published_moe_router_name = "router"
 

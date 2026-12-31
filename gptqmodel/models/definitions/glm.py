@@ -15,9 +15,6 @@ from ..local import LocalModelLoader
 class GlmQModel(BaseQModel):
     TRAITS = frozenset({caps.TRAIT.CAUSAL})
     SUPPORTS = caps.SDPA_FLEX | caps.FLASH
-    SUPPORTS_BY_TYPE = {
-        "glm4": caps.SDPA_FLEX | caps.CONDITIONAL_FLASH,
-    }
 
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.native.auto.NativeConfig",

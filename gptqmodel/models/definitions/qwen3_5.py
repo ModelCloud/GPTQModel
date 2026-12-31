@@ -16,8 +16,8 @@ class Qwen3_5QModel(LlamaQModel):
     ahead of the attention projections. We mark those helper modules as
     non-quantized so the layer walker captures the complete structure.
     """
-    TRAITS = frozenset()
-    SUPPORTS = caps.SDPA_FLEX | caps.CONDITIONAL_FLASH
+    TRAITS = frozenset({caps.TRAIT.VISION})
+    SUPPORTS = caps.SDPA_FLEX | caps.FLASH
 
 
     awq_groups_from_tree_order = True

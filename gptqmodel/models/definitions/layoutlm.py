@@ -11,7 +11,7 @@ from .visual_bert import VisualBertQModel
 
 
 class LayoutLMQModel(VisualBertQModel):
-    TRAITS = frozenset()
+    TRAITS = frozenset({caps.TRAIT.TEXT})
     SUPPORTS = caps.SDPA
 
     loader = LocalModelLoader(
@@ -27,7 +27,7 @@ class LayoutLMQModel(VisualBertQModel):
 
 
 class LayoutLMQuestionAnsweringQModel(LayoutLMQModel):
-    TRAITS = frozenset()
+    TRAITS = frozenset({caps.TRAIT.TEXT})
     SUPPORTS = caps.SDPA
 
     loader = replace(
@@ -38,7 +38,7 @@ class LayoutLMQuestionAnsweringQModel(LayoutLMQModel):
 
 
 class LayoutLMTokenQModel(LayoutLMQModel):
-    TRAITS = frozenset()
+    TRAITS = frozenset({caps.TRAIT.TEXT})
     SUPPORTS = caps.SDPA
 
     loader = replace(

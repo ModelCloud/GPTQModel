@@ -59,7 +59,7 @@ class ApertusQModel(BaseQModel):
 class Apertus1p5TextQModel(ApertusQModel):
     """Apertus 1.5 text backbone, including extended/pruned vocabulary layouts."""
     TRAITS = frozenset({caps.TRAIT.CAUSAL})
-    SUPPORTS = caps.SDPA_FLEX | caps.CONDITIONAL_FLASH
+    SUPPORTS = caps.SDPA_FLEX | caps.FLASH
 
     fusable = None  # No qualified executor for this definition.
     loader = LocalModelLoader(
@@ -71,7 +71,7 @@ class Apertus1p5TextQModel(ApertusQModel):
 class Apertus1p5QModel(BaseQModel):
     """Apertus 1.5 multimodal wrapper with an Apertus language backbone."""
     TRAITS = frozenset({caps.TRAIT.VISION})
-    SUPPORTS = caps.SDPA_FLEX | caps.CONDITIONAL_FLASH
+    SUPPORTS = caps.SDPA_FLEX | caps.FLASH
 
 
     awq_groups_from_tree_order = True

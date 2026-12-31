@@ -10,7 +10,7 @@ from .granitemoe_swa import GraniteMoeSWAQModel
 class GraniteMoeSharedQModel(GraniteMoeSWAQModel):
     """The shared dense branch and routed experts read the same normalized state."""
     TRAITS = frozenset({caps.TRAIT.MOE, caps.TRAIT.CAUSAL})
-    SUPPORTS = caps.SDPA_FLEX | caps.CONDITIONAL_FLASH
+    SUPPORTS = caps.SDPA_FLEX | caps.FLASH
 
 
     loader = LocalModelLoader(

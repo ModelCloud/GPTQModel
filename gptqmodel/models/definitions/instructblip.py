@@ -11,7 +11,7 @@ from .t5 import T5QModel
 
 
 class InstructBlipQModel(Blip2QModel):
-    TRAITS = frozenset()
+    TRAITS = frozenset({caps.TRAIT.VISION})
     SUPPORTS = caps.SDPA
 
     loader = LocalModelLoader(
@@ -27,7 +27,7 @@ class InstructBlipQModel(Blip2QModel):
 
 
 class InstructBlipVideoQModel(InstructBlipQModel):
-    TRAITS = frozenset()
+    TRAITS = frozenset({caps.TRAIT.VISION, caps.TRAIT.VIDEO})
     SUPPORTS = caps.SDPA
 
     loader = LocalModelLoader(

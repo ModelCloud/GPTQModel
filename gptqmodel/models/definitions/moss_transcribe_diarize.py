@@ -6,7 +6,7 @@ from .qwen3 import Qwen3QModel
 
 
 class MossTranscribeDiarizeQModel(Qwen3QModel):
-    TRAITS = frozenset()
+    TRAITS = frozenset({caps.TRAIT.AUDIO})
     SUPPORTS = caps.SDPA
 
     loader = LocalModelLoader(

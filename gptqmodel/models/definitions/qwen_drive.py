@@ -29,8 +29,8 @@ def _is_chat_conversation(row) -> bool:
 
 class QwenDriveQModel(Qwen3_5QModel):
     """Quantization definition for the ``vlm.*`` part of Qwen-Drive."""
-    TRAITS = frozenset()
-    SUPPORTS = caps.SDPA | caps.CONDITIONAL_FLASH
+    TRAITS = frozenset({caps.TRAIT.VISION})
+    SUPPORTS = caps.SDPA | caps.FLASH
 
     fusable = None  # No qualified executor for this definition.
 

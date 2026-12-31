@@ -37,7 +37,7 @@ docs/transformers5-model-ports.md). Every supported model is selected by its def
    - masks from the package runtime (`create_causal_mask`,
      `create_sliding_window_causal_mask`, `create_bidirectional_mask`, ...);
      no `_prepare_4d_*`, `AttentionMaskConverter`, `_update_causal_mask`;
-   - attention through `ALL_ATTENTION_FUNCTIONS` / `eager_attn_forward`;
+   - attention through `ALL_ATTN_FUNCTIONS` / `eager_attn_forward`;
      layers subclass `GradientCheckpointingLayer`;
    - outputs via `@merge_with_config_defaults`, `@capture_outputs`,
      `_can_record_outputs` and `@can_return_tuple`; no manual
@@ -71,6 +71,18 @@ docs/transformers5-model-ports.md). Every supported model is selected by its def
    adapt external source, including Hugging Face Transformers modeling,
    configuration, or processor modules. The release and reference specify
    the behavior. The GPT-QModel implementation owns the code and structure.
+
+## Declare traits and capabilities
+
+Read [the capability contract](../../../docs/attention-support.md#adding-or-changing-an-architecture)
+before editing a port, definition or alias. Each definition owns a nonempty
+`TRAITS` and an explicit `SUPPORTS`, including task classes outside the map.
+Trace the selected model class, inherited forwards, component overrides and
+`ALL_ATTN_FUNCTIONS` or the port's own dispatch table. A generic Flash flag
+alone cannot qualify a generation. Verify FA2, FA3 and FA4 separately.
+Gate configuration-dependent differences in the definition resolver and
+device eligibility in `models/attn_support.py`. Keep typed `attn=` through
+both loader paths. Regenerate the matrix and run the linked checks.
 
 ## Continuous decoder onboarding
 

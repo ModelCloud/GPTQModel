@@ -241,3 +241,20 @@ def test_flash_attention_missing_kernel_raises(monkeypatch):
     q, k, v = _qkv()
     with pytest.raises(ImportError, match="flash_attention_2"):
         flash_attention.flash_attn_forward(module, q, k, v, None)
+
+
+@pytest.mark.parametrize("version", (2, 3, 4))
+def test_requested_flash_generation_reaches_kernel_resolver(monkeypatch, version):
+    requested = f"flash_attention_{version}"
+    calls = []
+
+    def resolve(implementation):
+        calls.append(implementation)
+        return (lambda q, k, v, **kwargs: q), None, None
+
+    monkeypatch.setattr(flash_attention, "_import_kernel_module", resolve)
+    module = _Attn()
+    module.config._attn_implementation = requested
+    forward = runtime_attention.ALL_ATTN_FUNCTIONS.get_interface(requested, None)
+    forward(module, *_qkv(), None)
+    assert calls == [requested]

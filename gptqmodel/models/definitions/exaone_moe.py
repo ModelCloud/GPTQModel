@@ -9,7 +9,7 @@ from .glm4_moe import GLM4MoEGPTQ
 class ExaoneMoeQModel(GLM4MoEGPTQ):
     """Dense MLPs and shared/routed sparse blocks all use gated SwiGLU projections."""
     TRAITS = frozenset({caps.TRAIT.MOE, caps.TRAIT.CAUSAL})
-    SUPPORTS = caps.SDPA_FLEX | caps.CONDITIONAL_FLASH
+    SUPPORTS = caps.SDPA_FLEX | caps.FLASH
 
 
     loader = LocalModelLoader(

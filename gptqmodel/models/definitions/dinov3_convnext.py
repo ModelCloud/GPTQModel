@@ -9,7 +9,7 @@ from .convnext import ConvNextQModel
 
 
 class DINOv3ConvNextQModel(ConvNextQModel):
-    TRAITS = frozenset()
+    TRAITS = frozenset({caps.TRAIT.VISION})
     SUPPORTS = caps.EAGER
 
     loader = LocalModelLoader(

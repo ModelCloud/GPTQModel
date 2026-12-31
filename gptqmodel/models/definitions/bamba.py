@@ -8,7 +8,7 @@ from ..local import LocalModelLoader
 
 class BambaQModel(BaseQModel):
     TRAITS = frozenset({caps.TRAIT.CAUSAL})
-    SUPPORTS = caps.SDPA_FLEX | caps.CONDITIONAL_FLASH
+    SUPPORTS = caps.SDPA_FLEX | caps.FLASH
 
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.bamba.BambaConfig",

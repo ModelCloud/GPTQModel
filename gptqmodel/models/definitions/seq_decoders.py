@@ -48,7 +48,7 @@ class BartQModel(BaseQModel):
 
 class WhisperDecoderQModel(BartQModel):
     TRAITS = frozenset({caps.TRAIT.AUDIO, caps.TRAIT.CAUSAL})
-    SUPPORTS = caps.SDPA_FLEX | caps.CONDITIONAL_FLASH
+    SUPPORTS = caps.SDPA_FLEX | caps.FLASH
 
     loader = StandaloneDecoderLoader(config_class="gptqmodel.models.ports.native.whisper.configuration_whisper.WhisperConfig",
                                      model_class="gptqmodel.models.ports.native.whisper.modeling_whisper.WhisperForCausalLM")
@@ -58,7 +58,7 @@ class WhisperDecoderQModel(BartQModel):
 
 class WhisperConditionalQModel(MoonshineQModel):
     TRAITS = frozenset({caps.TRAIT.AUDIO})
-    SUPPORTS = caps.SDPA_FLEX | caps.CONDITIONAL_FLASH
+    SUPPORTS = caps.SDPA_FLEX | caps.FLASH
 
     loader = DecoderCheckpointLoader(
         config_class=WhisperDecoderQModel.loader.config_class,
@@ -79,7 +79,7 @@ class WhisperConditionalQModel(MoonshineQModel):
 
 class WhisperClassifierQModel(BaseQModel):
     TRAITS = frozenset({caps.TRAIT.AUDIO})
-    SUPPORTS = caps.SDPA_FLEX | caps.CONDITIONAL_FLASH
+    SUPPORTS = caps.SDPA_FLEX | caps.FLASH
 
     loader = LocalModelLoader(
         config_class=WhisperDecoderQModel.loader.config_class,
@@ -115,63 +115,63 @@ def whisper_definition(architectures):
 
 class BigBirdPegasusQModel(BartQModel):
     TRAITS = frozenset({caps.TRAIT.CAUSAL})
-    SUPPORTS = caps.SDPA_FLEX | caps.CONDITIONAL_FLASH
+    SUPPORTS = caps.SDPA_FLEX | caps.FLASH
 
     loader = _loader("BigBirdPegasus")
 
 
 class BlenderbotQModel(BartQModel):
     TRAITS = frozenset({caps.TRAIT.CAUSAL})
-    SUPPORTS = caps.SDPA_FLEX | caps.CONDITIONAL_FLASH
+    SUPPORTS = caps.SDPA_FLEX | caps.FLASH
 
     loader = _loader("Blenderbot")
 
 
 class BlenderbotSmallQModel(BartQModel):
     TRAITS = frozenset({caps.TRAIT.CAUSAL})
-    SUPPORTS = caps.SDPA_FLEX | caps.CONDITIONAL_FLASH
+    SUPPORTS = caps.SDPA_FLEX | caps.FLASH
 
     loader = _loader("BlenderbotSmall")
 
 
 class MarianQModel(BartQModel):
     TRAITS = frozenset({caps.TRAIT.CAUSAL})
-    SUPPORTS = caps.SDPA_FLEX | caps.CONDITIONAL_FLASH
+    SUPPORTS = caps.SDPA_FLEX | caps.FLASH
 
     loader = _loader("Marian")
 
 
 class MBartQModel(BartQModel):
     TRAITS = frozenset({caps.TRAIT.CAUSAL})
-    SUPPORTS = caps.SDPA_FLEX | caps.CONDITIONAL_FLASH
+    SUPPORTS = caps.SDPA_FLEX | caps.FLASH
 
     loader = _loader("MBart")
 
 
 class MvpQModel(BartQModel):
     TRAITS = frozenset({caps.TRAIT.CAUSAL})
-    SUPPORTS = caps.SDPA_FLEX | caps.CONDITIONAL_FLASH
+    SUPPORTS = caps.SDPA_FLEX | caps.FLASH
 
     loader = _loader("Mvp")
 
 
 class PegasusQModel(BartQModel):
     TRAITS = frozenset({caps.TRAIT.CAUSAL})
-    SUPPORTS = caps.SDPA_FLEX | caps.CONDITIONAL_FLASH
+    SUPPORTS = caps.SDPA_FLEX | caps.FLASH
 
     loader = _loader("Pegasus")
 
 
 class PLBartQModel(BartQModel):
     TRAITS = frozenset({caps.TRAIT.CAUSAL})
-    SUPPORTS = caps.SDPA_FLEX | caps.CONDITIONAL_FLASH
+    SUPPORTS = caps.SDPA_FLEX | caps.FLASH
 
     loader = _loader("PLBart")
 
 
 class TrOCRQModel(BartQModel):
     TRAITS = frozenset({caps.TRAIT.CAUSAL})
-    SUPPORTS = caps.SDPA_FLEX | caps.CONDITIONAL_FLASH
+    SUPPORTS = caps.SDPA_FLEX | caps.FLASH
 
     loader = _loader("TrOCR")
     lm_head = "output_projection"

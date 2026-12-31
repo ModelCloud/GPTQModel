@@ -14,7 +14,7 @@ from .qwen3 import Qwen3QModel
 
 
 class FunAsrNanoQModel(BaseQModel):
-    TRAITS = frozenset()
+    TRAITS = frozenset({caps.TRAIT.AUDIO})
     SUPPORTS = caps.SDPA
 
     loader = LocalModelLoader(

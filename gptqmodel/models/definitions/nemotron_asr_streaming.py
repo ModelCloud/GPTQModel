@@ -8,7 +8,7 @@ from .parakeet import ParakeetRNNTQModel
 
 
 class NemotronAsrStreamingQModel(ParakeetRNNTQModel):
-    TRAITS = frozenset()
+    TRAITS = frozenset({caps.TRAIT.AUDIO})
     SUPPORTS = caps.SDPA
 
     loader = LocalModelLoader(

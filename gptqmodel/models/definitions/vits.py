@@ -10,7 +10,7 @@ from ..ports.vits.checkpoint import checkpoint_key
 
 
 class VitsQModel(BaseQModel):
-    TRAITS = frozenset()
+    TRAITS = frozenset({caps.TRAIT.AUDIO})
     SUPPORTS = caps.EAGER
 
     loader = DecoderCheckpointLoader(

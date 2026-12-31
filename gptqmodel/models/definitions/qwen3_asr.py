@@ -26,7 +26,7 @@ class Qwen3ASRLoader(LocalModelLoader):
 
 
 class Qwen3ASRQModel(BaseQModel):
-    TRAITS = frozenset()
+    TRAITS = frozenset({caps.TRAIT.AUDIO})
     SUPPORTS = caps.SDPA
 
     loader = Qwen3ASRLoader(

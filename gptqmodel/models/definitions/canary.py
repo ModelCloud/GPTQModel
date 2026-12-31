@@ -10,7 +10,7 @@ from .speech_to_text import Speech2TextQModel
 
 
 class CanaryQModel(Speech2TextQModel):
-    TRAITS = frozenset()
+    TRAITS = frozenset({caps.TRAIT.AUDIO})
     SUPPORTS = caps.SDPA
 
     loader = LocalModelLoader(

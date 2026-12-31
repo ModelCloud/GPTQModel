@@ -58,7 +58,7 @@ _LAYER_MODULES = {
 class KimiLinearNativeQModel(BaseQModel):
     """Quantize native ``KimiLinearForCausalLM`` with the ordinary GPTQ looper."""
     TRAITS = frozenset({caps.TRAIT.MOE})
-    SUPPORTS = caps.SDPA_FLEX | caps.CONDITIONAL_FLASH
+    SUPPORTS = caps.SDPA_FLEX | caps.FLASH
 
 
     # auto.py dispatches non-K3 ``kimi_linear`` configs here (not through

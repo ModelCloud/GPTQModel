@@ -15,6 +15,16 @@ For new models and definition changes, also qualify AWQ under the
 [AWQ onboarding skill](../gptqmodel-awq-model-onboarding/SKILL.md); a correct
 inventory does not prove scale sources, consumers or search objectives.
 
+## Capability coverage
+
+For each new or changed definition, alias and task variant, check exact-class
+`TRAITS` and `SUPPORTS` ownership, positive and negative backend selection, and
+the concrete port. Test `SUPPORTS_BY_TYPE` overrides without granting a
+sibling alias a transform. Regenerate the matrix and run the
+[capability tests](../../../docs/attention-support.md#adding-or-changing-an-architecture)
+alongside the module-plan tests. A meta build verifies routing only.
+Report GPU runs and unavailable optional kernels separately.
+
 ## Registry and model-specific tests
 
 Every new `MODEL_MAP` entry, including an alias, must add an explicit case to

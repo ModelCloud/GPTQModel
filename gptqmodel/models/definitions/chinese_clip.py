@@ -10,8 +10,8 @@ from .vit import ViTQModel
 
 
 class ChineseCLIPQModel(ViTQModel):
-    TRAITS = frozenset()
-    SUPPORTS = caps.SDPA_FLEX | caps.CONDITIONAL_FLASH
+    TRAITS = frozenset({caps.TRAIT.VISION})
+    SUPPORTS = caps.SDPA_FLEX | caps.FLASH
 
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.chinese_clip.configuration.ChineseCLIPConfig",

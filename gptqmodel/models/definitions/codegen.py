@@ -26,7 +26,7 @@ _CODEGEN_DENSE_EXPORT_REPLACEMENTS = (
 
 class CodeGenQModel(BaseQModel):
     TRAITS = frozenset({caps.TRAIT.CAUSAL})
-    SUPPORTS = caps.SDPA_FLEX | caps.CONDITIONAL_FLASH
+    SUPPORTS = caps.SDPA_FLEX | caps.FLASH
 
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.codegen.configuration_codegen.CodeGenConfig",

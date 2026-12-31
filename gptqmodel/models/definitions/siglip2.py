@@ -9,8 +9,8 @@ from .siglip import SiglipQModel, checkpoint_key
 
 
 class Siglip2QModel(SiglipQModel):
-    TRAITS = frozenset()
-    SUPPORTS = caps.SDPA_FLEX | caps.CONDITIONAL_FLASH
+    TRAITS = frozenset({caps.TRAIT.VISION})
+    SUPPORTS = caps.SDPA_FLEX | caps.FLASH
 
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.native.siglip2.configuration_siglip2.Siglip2Config",

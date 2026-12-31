@@ -30,8 +30,8 @@ class _MediaDecoder(BaseQModel):
 
 
 class GotOcr2QModel(_MediaDecoder):
-    TRAITS = frozenset()
-    SUPPORTS = caps.SDPA | caps.CONDITIONAL_FLASH
+    TRAITS = frozenset({caps.TRAIT.VISION})
+    SUPPORTS = caps.SDPA | caps.FLASH
 
     pre_lm_head_norm_module = "model.language_model.norm"
     rotary_embedding = "model.language_model.rotary_emb"
@@ -48,8 +48,8 @@ class GotOcr2QModel(_MediaDecoder):
 
 
 class Phi4MultimodalQModel(_MediaDecoder):
-    TRAITS = frozenset({caps.TRAIT.CAUSAL})
-    SUPPORTS = caps.SDPA_FLEX | caps.CONDITIONAL_FLASH
+    TRAITS = frozenset({caps.TRAIT.CAUSAL, caps.TRAIT.VISION, caps.TRAIT.AUDIO})
+    SUPPORTS = caps.SDPA_FLEX | caps.FLASH
 
     pre_lm_head_norm_module = "model.norm"
     rotary_embedding = "model.rotary_emb"

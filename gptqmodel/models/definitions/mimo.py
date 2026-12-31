@@ -12,7 +12,7 @@ from . import LlamaQModel
 # MiMo is based on Qwen2
 class MimoQModel(LlamaQModel):
     TRAITS = frozenset({caps.TRAIT.CAUSAL})
-    SUPPORTS = caps.SDPA_FLEX | caps.CONDITIONAL_FLASH
+    SUPPORTS = caps.SDPA_FLEX | caps.FLASH
 
     fusable = None  # No qualified executor for this definition.
 

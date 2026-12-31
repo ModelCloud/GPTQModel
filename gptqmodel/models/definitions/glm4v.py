@@ -24,8 +24,8 @@ _GLM4V_VISION_LOAD_REPLACEMENTS = (
 
 
 class Glm4vGPTQ(BaseQModel):
-    TRAITS = frozenset()
-    SUPPORTS = caps.SDPA_FLEX | caps.CONDITIONAL_FLASH
+    TRAITS = frozenset({caps.TRAIT.VISION})
+    SUPPORTS = caps.SDPA_FLEX | caps.FLASH
 
     fusable = FusableConfig("glm4v").merge(LlamaFusableConfig(), profiles=("qkv",))
 

@@ -14,7 +14,7 @@ from ..local import LocalModelLoader
 
 
 class QwenQModel(BaseQModel):
-    TRAITS = frozenset()
+    TRAITS = frozenset({caps.TRAIT.CAUSAL})
     SUPPORTS = caps.SDPA
 
     awq_groups_from_tree_order = True

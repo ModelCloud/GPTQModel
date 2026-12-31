@@ -35,6 +35,17 @@ node paths and names through replacement. Translate legacy keys and layouts at
 config/checkpoint boundaries only. Access normalized fields directly and amend
 missing vocabulary in the same PR.
 
+## Model capabilities
+
+Every package model definition, including a task variant outside `MODEL_MAP`,
+must declare its own nonempty `TRAITS` and explicit `SUPPORTS` as frozensets
+of `TRAIT` and `FEATURE` from `gptqmodel/capabilities.py`. Verify the actual
+port route for each backend and use `SUPPORTS_BY_TYPE` for alias differences.
+Regenerate `docs/model-capabilities.md` with `python -m scripts.model_capabilities`.
+Follow the [declaration and test procedure](docs/attention-support.md#adding-or-changing-an-architecture)
+and the model porting and module-plan skills. These declarations describe
+architecture capabilities. Kernel `SUPPORTS_*` contracts remain separate.
+
 ## Contracts
 
 [`contracts/`](contracts/README.md) holds fixed runtime contracts. Contracts

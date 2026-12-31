@@ -12,7 +12,7 @@ from .depth_anything import DepthAnythingQModel
 
 
 class Dinov2QModel(DepthAnythingQModel):
-    TRAITS = frozenset()
+    TRAITS = frozenset({caps.TRAIT.VISION})
     SUPPORTS = caps.SDPA
 
     loader = LocalModelLoader(
@@ -30,7 +30,7 @@ class Dinov2QModel(DepthAnythingQModel):
 
 
 class Dinov2WithRegistersQModel(Dinov2QModel):
-    TRAITS = frozenset()
+    TRAITS = frozenset({caps.TRAIT.VISION})
     SUPPORTS = caps.SDPA
 
     loader = LocalModelLoader(

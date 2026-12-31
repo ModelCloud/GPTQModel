@@ -14,8 +14,8 @@ def checkpoint_key(name):
 
 
 class XCLIPQModel(ViTQModel):
-    TRAITS = frozenset()
-    SUPPORTS = caps.SDPA_FLEX | caps.CONDITIONAL_FLASH
+    TRAITS = frozenset({caps.TRAIT.VISION, caps.TRAIT.VIDEO})
+    SUPPORTS = caps.SDPA_FLEX | caps.FLASH
 
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.xclip.modeling.XCLIPConfig",

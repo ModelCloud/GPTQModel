@@ -15,7 +15,7 @@ def checkpoint_key(name):
 
 
 class Granite4VisionQModel(LlavaQModel):
-    TRAITS = frozenset()
+    TRAITS = frozenset({caps.TRAIT.VISION})
     SUPPORTS = caps.SDPA
 
     loader = LocalModelLoader(

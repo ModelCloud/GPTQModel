@@ -9,7 +9,7 @@ from .audioflamingo3 import AudioFlamingo3QModel
 
 
 class MusicFlamingoQModel(AudioFlamingo3QModel):
-    TRAITS = frozenset()
+    TRAITS = frozenset({caps.TRAIT.AUDIO})
     SUPPORTS = caps.SDPA
 
     loader = LocalModelLoader(

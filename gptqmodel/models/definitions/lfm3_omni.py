@@ -25,7 +25,7 @@ class LFM3OmniQModel(LFM3QModel):
     `model.depth_decoder.*`, ...), so no HF conversion map is needed.
     """
     TRAITS = frozenset({caps.TRAIT.VISION})
-    SUPPORTS = caps.SDPA_FLEX | caps.CONDITIONAL_FLASH
+    SUPPORTS = caps.SDPA_FLEX | caps.FLASH
 
 
     loader = LocalModelLoader(

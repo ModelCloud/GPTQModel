@@ -15,7 +15,7 @@ from ..ports.llava_qwen2.multimodal import IMAGE_TOKEN_INDEX
 
 class LlavaQwen2QModel(BaseQModel):
     TRAITS = frozenset({caps.TRAIT.CAUSAL, caps.TRAIT.VISION})
-    SUPPORTS = caps.SDPA_FLEX | caps.CONDITIONAL_FLASH
+    SUPPORTS = caps.SDPA_FLEX | caps.FLASH
 
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.llava_qwen2.configuration_llava_qwen2.LlavaConfig",

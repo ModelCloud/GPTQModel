@@ -10,7 +10,7 @@ from .vit import ViTQModel
 
 
 class GroupViTQModel(ViTQModel):
-    TRAITS = frozenset()
+    TRAITS = frozenset({caps.TRAIT.VISION})
     SUPPORTS = caps.EAGER
 
     loader = LocalModelLoader(

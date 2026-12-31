@@ -11,7 +11,7 @@ from .llava_next import LlavaNextQModel, checkpoint_key
 
 class LlavaOnevisionQModel(LlavaNextQModel):
     TRAITS = frozenset({caps.TRAIT.VISION, caps.TRAIT.VIDEO})
-    SUPPORTS = caps.SDPA | caps.CONDITIONAL_FLASH
+    SUPPORTS = caps.SDPA | caps.FLASH
 
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.llava_onevision.modeling.LlavaOnevisionConfig",

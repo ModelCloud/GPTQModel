@@ -20,7 +20,7 @@ class Qwen3NextGPTQ(BaseQModel):
       - Dynamic expert indexing via config.num_experts
     """
     TRAITS = frozenset({caps.TRAIT.MOE, caps.TRAIT.CAUSAL})
-    SUPPORTS = caps.SDPA_FLEX | caps.CONDITIONAL_FLASH
+    SUPPORTS = caps.SDPA_FLEX | caps.FLASH
 
 
     loader = LocalModelLoader(

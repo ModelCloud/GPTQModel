@@ -9,7 +9,7 @@ from .swin import SwinQModel
 
 
 class ClapQModel(SwinQModel):
-    TRAITS = frozenset()
+    TRAITS = frozenset({caps.TRAIT.AUDIO})
     SUPPORTS = caps.EAGER
 
     loader = LocalModelLoader(

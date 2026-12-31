@@ -7,6 +7,9 @@ from enum import Enum
 
 
 class TRAIT(str, Enum):
+    TEXT = "text"
+    ENCODER_DECODER = "encoder_decoder"
+    DIFFUSION = "diffusion"
     MOE = "moe"
     DENSE = "dense"
     CAUSAL = "causal"
@@ -35,7 +38,6 @@ class FEATURE(str, Enum):
     ATTN_FLASH3 = ATTN.FLASH3.value
     ATTN_FLASH4 = ATTN.FLASH4.value
     ATTN_FLEX = ATTN.FLEX.value
-    FLASH_FAMILY = "flash_family"
     ROTATION = "rotation"
     OST = "ost"
     OMNI = "omni"
@@ -46,7 +48,7 @@ SDPA = EAGER | {FEATURE.ATTN_SDPA}
 FLEX = EAGER | {FEATURE.ATTN_FLEX}
 SDPA_FLEX = SDPA | FLEX
 FLASH = frozenset({FEATURE.ATTN_FLASH2, FEATURE.ATTN_FLASH3, FEATURE.ATTN_FLASH4})
-CONDITIONAL_FLASH = frozenset({FEATURE.FLASH_FAMILY})
+FLASH2 = frozenset({FEATURE.ATTN_FLASH2})
 TRANSFORMS = frozenset({FEATURE.ROTATION, FEATURE.OST, FEATURE.OMNI})
 
 
@@ -61,10 +63,7 @@ class ModelCapabilities:
         return frozenset(ATTN(f.value) for f in self.supports if f.name.startswith("ATTN_"))
 
     def permits(self, backend: ATTN) -> bool:
-        """Allow unresolved Flash families to defer version checks to their port."""
-        if backend is ATTN.AUTO or not self.attention_known or backend in self.attention:
-            return True
-        return FEATURE.FLASH_FAMILY in self.supports and FEATURE(backend.value) in FLASH
+        return backend is ATTN.AUTO or not self.attention_known or backend in self.attention
 
     def validate(self, model_type: str, backend: ATTN) -> None:
         if self.permits(backend):

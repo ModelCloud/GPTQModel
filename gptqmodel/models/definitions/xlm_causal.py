@@ -8,7 +8,7 @@ from ..ports.xlm_causal import release_names
 
 
 class XLMDecoderQModel(BaseQModel):
-    TRAITS = frozenset()
+    TRAITS = frozenset({caps.TRAIT.TEXT})
     SUPPORTS = caps.EAGER
 
     loader = DecoderCheckpointLoader(

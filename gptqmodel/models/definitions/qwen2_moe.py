@@ -14,7 +14,7 @@ from ..moe_lifecycle import GateUpDownMoELifecycleHooks
 class Qwen2MoeQModel(BaseQModel):
     """Qwen2 MoE definition aligned to the upstream HF forward execution order."""
     TRAITS = frozenset({caps.TRAIT.MOE, caps.TRAIT.CAUSAL, caps.TRAIT.ROPE})
-    SUPPORTS = caps.SDPA_FLEX | caps.CONDITIONAL_FLASH
+    SUPPORTS = caps.SDPA_FLEX | caps.FLASH
 
 
     loader = LocalModelLoader(

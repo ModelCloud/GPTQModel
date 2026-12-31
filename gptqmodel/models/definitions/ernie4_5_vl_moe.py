@@ -29,7 +29,7 @@ if TYPE_CHECKING:
 
 class Ernie4_5_VLMoeQModel(BaseQModel):
     TRAITS = frozenset({caps.TRAIT.MOE, caps.TRAIT.VISION})
-    SUPPORTS = caps.SDPA_FLEX | caps.CONDITIONAL_FLASH
+    SUPPORTS = caps.SDPA_FLEX | caps.FLASH
 
     fusable = FusableConfig("ernie4_5_vl_moe").merge(LlamaFusableConfig(), profiles=("qkv",))
 

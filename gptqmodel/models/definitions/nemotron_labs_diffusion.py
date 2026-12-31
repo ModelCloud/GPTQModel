@@ -12,7 +12,7 @@ from ..local import LocalModelLoader
 
 
 class NemotronLabsDiffusionQModel(BaseQModel):
-    TRAITS = frozenset()
+    TRAITS = frozenset({caps.TRAIT.DIFFUSION})
     SUPPORTS = caps.SDPA
 
     require_trust_remote_code = False

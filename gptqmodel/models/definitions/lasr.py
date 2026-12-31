@@ -10,7 +10,7 @@ from ..ports.lasr.checkpoint import checkpoint_key
 
 
 class LasrCTCQModel(BaseQModel):
-    TRAITS = frozenset()
+    TRAITS = frozenset({caps.TRAIT.AUDIO})
     SUPPORTS = caps.SDPA
 
     loader = DecoderCheckpointLoader(

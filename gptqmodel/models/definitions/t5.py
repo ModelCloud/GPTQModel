@@ -21,7 +21,7 @@ class T5SharedHeadCheckpointLoader(DecoderCheckpointLoader):
 
 
 class T5QModel(BaseQModel):
-    TRAITS = frozenset()
+    TRAITS = frozenset({caps.TRAIT.ENCODER_DECODER})
     SUPPORTS = caps.SDPA
 
     loader = T5SharedHeadCheckpointLoader(
@@ -61,7 +61,7 @@ class T5QModel(BaseQModel):
 
 
 class MT5QModel(T5QModel):
-    TRAITS = frozenset()
+    TRAITS = frozenset({caps.TRAIT.ENCODER_DECODER})
     SUPPORTS = caps.SDPA
 
     loader = T5SharedHeadCheckpointLoader(
@@ -73,7 +73,7 @@ class MT5QModel(T5QModel):
 
 
 class UMT5QModel(T5QModel):
-    TRAITS = frozenset()
+    TRAITS = frozenset({caps.TRAIT.ENCODER_DECODER})
     SUPPORTS = caps.SDPA
 
     loader = T5SharedHeadCheckpointLoader(

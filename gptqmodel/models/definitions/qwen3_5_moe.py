@@ -13,7 +13,7 @@ from .base_qwen3_vl import BaseQwen3VLGPTQ
 
 class Qwen3_5_MoeQModel(BaseQwen3VLGPTQ):
     TRAITS = frozenset({caps.TRAIT.MOE})
-    SUPPORTS = caps.SDPA_FLEX | caps.CONDITIONAL_FLASH
+    SUPPORTS = caps.SDPA_FLEX | caps.FLASH
 
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.native.auto.NativeConfig",

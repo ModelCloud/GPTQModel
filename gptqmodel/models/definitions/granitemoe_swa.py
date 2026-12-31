@@ -23,7 +23,7 @@ class GraniteMoeSWAQModel(BaseQModel):
     walks the tree, and the shared expert MLP stays a plain SwiGLU block.
     """
     TRAITS = frozenset({caps.TRAIT.MOE, caps.TRAIT.CAUSAL})
-    SUPPORTS = caps.FLEX | caps.CONDITIONAL_FLASH
+    SUPPORTS = caps.FLEX | caps.FLASH
 
 
     loader = LocalModelLoader(

@@ -30,7 +30,7 @@ class _PlainAWQ:
 
 class ArceeQModel(_PlainAWQ, BaseQModel):
     TRAITS = frozenset({caps.TRAIT.CAUSAL})
-    SUPPORTS = caps.SDPA_FLEX | caps.CONDITIONAL_FLASH
+    SUPPORTS = caps.SDPA_FLEX | caps.FLASH
 
     loader = _loader("Arcee")
     pre_lm_head_norm_module = "model.norm"
@@ -47,21 +47,21 @@ class ArceeQModel(_PlainAWQ, BaseQModel):
 
 class NemotronQModel(ArceeQModel):
     TRAITS = frozenset({caps.TRAIT.CAUSAL})
-    SUPPORTS = caps.SDPA_FLEX | caps.CONDITIONAL_FLASH
+    SUPPORTS = caps.SDPA_FLEX | caps.FLASH
 
     loader = _loader("Nemotron")
 
 
 class MinistralQModel(_PlainAWQ, LlamaQModel):
     TRAITS = frozenset({caps.TRAIT.CAUSAL})
-    SUPPORTS = caps.SDPA_FLEX | caps.CONDITIONAL_FLASH
+    SUPPORTS = caps.SDPA_FLEX | caps.FLASH
 
     loader = _loader("Ministral")
 
 
 class HyperCLOVAXQModel(_PlainAWQ, LlamaQModel):
     TRAITS = frozenset({caps.TRAIT.CAUSAL})
-    SUPPORTS = caps.SDPA_FLEX | caps.CONDITIONAL_FLASH
+    SUPPORTS = caps.SDPA_FLEX | caps.FLASH
 
     loader = _loader("HyperCLOVAX")
     layer_modules_strict = False
@@ -79,7 +79,7 @@ class HyperCLOVAXQModel(_PlainAWQ, LlamaQModel):
 
 class VaultGemmaQModel(_PlainAWQ, BaseQModel):
     TRAITS = frozenset({caps.TRAIT.CAUSAL})
-    SUPPORTS = caps.FLEX | caps.CONDITIONAL_FLASH
+    SUPPORTS = caps.FLEX | caps.FLASH
 
     loader = _loader("VaultGemma")
     pre_lm_head_norm_module = "model.norm"
@@ -98,7 +98,7 @@ class VaultGemmaQModel(_PlainAWQ, BaseQModel):
 
 class YoutuQModel(_PlainAWQ, BaseQModel):
     TRAITS = frozenset({caps.TRAIT.CAUSAL})
-    SUPPORTS = caps.SDPA_FLEX | caps.CONDITIONAL_FLASH
+    SUPPORTS = caps.SDPA_FLEX | caps.FLASH
 
     loader = _loader("Youtu")
     pre_lm_head_norm_module = "model.norm"
@@ -117,7 +117,7 @@ class YoutuQModel(_PlainAWQ, BaseQModel):
 
 class AXK1QModel(_PlainAWQ, DeepSeekV3QModel):
     TRAITS = frozenset({caps.TRAIT.MOE, caps.TRAIT.CAUSAL})
-    SUPPORTS = caps.SDPA_FLEX | caps.CONDITIONAL_FLASH
+    SUPPORTS = caps.SDPA_FLEX | caps.FLASH
 
     loader = _loader("AXK1")
     defuser_generic_experts = True
@@ -144,6 +144,6 @@ class AXK1QModel(_PlainAWQ, DeepSeekV3QModel):
 
 class Kolibri1QModel(Kolibri1_1QModel):
     TRAITS = frozenset({caps.TRAIT.MOE, caps.TRAIT.CAUSAL})
-    SUPPORTS = caps.SDPA_FLEX | caps.CONDITIONAL_FLASH
+    SUPPORTS = caps.SDPA_FLEX | caps.FLASH
 
     loader = _loader("Kolibri1")

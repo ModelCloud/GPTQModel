@@ -179,6 +179,8 @@ def test_every_definition_owns_immutable_capabilities():
         for key, member in (("TRAITS", TRAIT), ("SUPPORTS", FEATURE)):
             values = attrs.get(key)
             assert isinstance(values, frozenset), (name, key)
+            if key == "TRAITS":
+                assert values, name
             assert all(isinstance(item, member) for item in values), (name, key)
         for alias, values in attrs.get("SUPPORTS_BY_TYPE", {}).items():
             assert MODEL_MAP[alias] is definition, (name, alias)

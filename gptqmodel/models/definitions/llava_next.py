@@ -16,7 +16,7 @@ def checkpoint_key(name):
 
 class LlavaNextQModel(LlavaQModel):
     TRAITS = frozenset({caps.TRAIT.VISION})
-    SUPPORTS = caps.SDPA | caps.CONDITIONAL_FLASH
+    SUPPORTS = caps.SDPA | caps.FLASH
 
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.llava_next.modeling.LlavaNextConfig",

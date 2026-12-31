@@ -9,7 +9,7 @@ from .dinov2 import Dinov2QModel
 
 
 class DINOv3ViTQModel(Dinov2QModel):
-    TRAITS = frozenset()
+    TRAITS = frozenset({caps.TRAIT.VISION})
     SUPPORTS = caps.SDPA
 
     loader = LocalModelLoader(

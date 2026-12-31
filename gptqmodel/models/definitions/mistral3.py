@@ -10,8 +10,8 @@ from .llama import LlamaQModel
 
 
 class Mistral3GPTQ(BaseQModel):
-    TRAITS = frozenset()
-    SUPPORTS = caps.SDPA_FLEX | caps.CONDITIONAL_FLASH
+    TRAITS = frozenset({caps.TRAIT.VISION})
+    SUPPORTS = caps.SDPA_FLEX | caps.FLASH
 
     lazy_checkpoint_aliases = (
         (r"\.transformer\.layers\.(\d+)\.self_attn\.", r".transformer.layers.\1.attention."),

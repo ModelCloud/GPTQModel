@@ -9,7 +9,7 @@ from .t5 import T5QModel, T5SharedHeadCheckpointLoader
 
 
 class SwitchTransformersQModel(T5QModel):
-    TRAITS = frozenset()
+    TRAITS = frozenset({caps.TRAIT.MOE, caps.TRAIT.ENCODER_DECODER})
     SUPPORTS = caps.SDPA
 
     loader = T5SharedHeadCheckpointLoader(

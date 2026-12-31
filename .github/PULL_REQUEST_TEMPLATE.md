@@ -41,6 +41,10 @@ Include benchmark commands and conditions. Explain any unavailable measurements.
 Required for new model support, model-type aliases, and definition changes.
 See `.agents/skills/gptqmodel-model-plan-tests/SKILL.md`.
 
+- [ ] Each definition declares `TRAITS` and `SUPPORTS`. Alias and task variants,
+      port dispatch and the regenerated [capability matrix](docs/model-capabilities.md)
+      were checked per the [onboarding guide](docs/attention-support.md#adding-or-changing-an-architecture).
+
 - [ ] Every new `MODEL_MAP` entry has an explicit registry plan case.
 - [ ] A new model-specific module-plan unit test builds the real model class
       and verifies declared paths, checkpoint weight ownership/tags, roles,

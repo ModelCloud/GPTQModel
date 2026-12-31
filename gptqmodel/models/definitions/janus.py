@@ -10,8 +10,8 @@ from .deepseek_vl import DeepSeekVLQModel
 
 class JanusQModel(DeepSeekVLQModel):
     """Pack the language decoder for text generation and image understanding."""
-    TRAITS = frozenset()
-    SUPPORTS = caps.SDPA | caps.CONDITIONAL_FLASH
+    TRAITS = frozenset({caps.TRAIT.VISION})
+    SUPPORTS = caps.SDPA | caps.FLASH
 
 
     loader = LocalModelLoader(

@@ -183,7 +183,7 @@ class Gemma4UnifiedForConditionalGenerationGPTQ(Gemma4UnifiedTextQModel):
 
     Same decoder as the text-only variant, nested under ``model.language_model``.
     """
-    TRAITS = frozenset()
+    TRAITS = frozenset({caps.TRAIT.VISION})
     SUPPORTS = caps.SDPA_FLEX | caps.FLASH
 
     fusable = FusableConfig("gemma4_unified").merge(Gemma4UnifiedTextQModel.fusable)

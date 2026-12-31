@@ -126,7 +126,7 @@ class _PlainQwen4AWQ:
 
 class Qwen4QModel(_PlainQwen4AWQ, BaseQModel):
     """Released dense Qwen4 with its vision tower."""
-    TRAITS = frozenset()
+    TRAITS = frozenset({caps.TRAIT.VISION})
     SUPPORTS = caps.SDPA_FLEX | caps.FLASH
 
 
@@ -163,7 +163,7 @@ class Qwen4TextQModel(Qwen4QModel):
 class Qwen4MoeQModel(_PlainQwen4AWQ, Qwen4ExpQModel):
     """Released Qwen4 MoE with its vision tower and layer-local PLE."""
     TRAITS = frozenset({caps.TRAIT.MOE})
-    SUPPORTS = caps.SDPA_FLEX | caps.CONDITIONAL_FLASH
+    SUPPORTS = caps.SDPA_FLEX | caps.FLASH
 
 
     fusable = None
@@ -185,7 +185,7 @@ class Qwen4MoeQModel(_PlainQwen4AWQ, Qwen4ExpQModel):
 class Qwen4MoeTextQModel(Qwen4MoeQModel):
     """Released Qwen4 MoE text decoder."""
     TRAITS = frozenset({caps.TRAIT.MOE, caps.TRAIT.CAUSAL})
-    SUPPORTS = caps.SDPA_FLEX | caps.CONDITIONAL_FLASH
+    SUPPORTS = caps.SDPA_FLEX | caps.FLASH
 
 
     engram_modules = ("model.layers.*.ple.ple_embedding.ngram_embedding",)

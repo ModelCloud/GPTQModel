@@ -21,7 +21,7 @@ from gptqmodel import (
 )
 from gptqmodel.capabilities import TRANSFORMS, capabilities_for
 from gptqmodel.models.auto import MODEL_MAP
-from gptqmodel.models.loader import _quantized_attention_args
+from gptqmodel.models.loader import _quantized_attn_args
 from scripts.model_capabilities import DOC, markdown
 
 
@@ -47,15 +47,21 @@ def test_aliases_and_subclasses_are_scoped():
     assert not capabilities_for(Child, "llama").supports
 
 
-def test_attention_validation_separates_conditional_and_declared():
+def test_attn_validation_uses_versioned_routes():
     caps = GPTQModel.capabilities("gemma2")
     with pytest.raises(ValueError, match="gemma2 does not support sdpa"):
         caps.validate("gemma2", ATTN.SDPA)
     caps.validate("gemma2", ATTN.AUTO)
     assert ATTN.FLEX in caps.attention
-    conditional = GPTQModel.capabilities("cohere2")
-    assert ATTN.FLASH4 not in conditional.attention
-    assert conditional.permits(ATTN.FLASH4)
+    from gptqmodel.models.ports.native.gpt_neo.modeling_gpt_neo import GPT_NEO_ATTN_CLASSES
+
+    neo = GPTQModel.capabilities("gpt_neo")
+    assert neo.attention == {ATTN(key) for key in GPT_NEO_ATTN_CLASSES}
+    for backend in (ATTN.FLASH3, ATTN.FLASH4):
+        with pytest.raises(ValueError, match="does not support"):
+            neo.validate("gpt_neo", backend)
+    assert GPTQModel.capabilities("hy_v4").attention == {ATTN.EAGER}
+    assert ATTN.FLASH4 in GPTQModel.capabilities("cohere2").attention
     with pytest.raises(ValueError):
         AttnConfig("typo")
 
@@ -70,10 +76,10 @@ def test_presets(preset, backend):
 
 def test_quantized_cpu_explicit_attention_bypasses_auto_flash_gate():
     for preset in (EagerAttn(), SDPAttn(), FlexAttn()):
-        args = _quantized_attention_args(object, None, torch.device("cpu"), preset)
+        args = _quantized_attn_args(object, None, torch.device("cpu"), preset)
         assert args == {"attn_implementation": preset.implementation}
     with pytest.raises(ValueError, match="requires CUDA or ROCm"):
-        _quantized_attention_args(object, None, torch.device("cpu"), Flash2Attn())
+        _quantized_attn_args(object, None, torch.device("cpu"), Flash2Attn())
 
 
 def test_loaded_capabilities_and_cpu_diagnostics():
@@ -84,8 +90,8 @@ def test_loaded_capabilities_and_cpu_diagnostics():
     assert wrapper.attn is ATTN.SDPA
     assert wrapper.supports(FEATURE.OMNI)
     assert TRAIT.ROPE in wrapper.traits
-    assert ATTN.SDPA in wrapper.available_attention()
-    assert "CUDA" in wrapper.explain_attention()[ATTN.FLASH2]
+    assert ATTN.SDPA in wrapper.available_attn()
+    assert "CUDA" in wrapper.explain_attn()[ATTN.FLASH2]
 
 
 def test_tiny_llama_cpu_load_and_forward(tmp_path):
@@ -106,3 +112,25 @@ def test_tiny_llama_cpu_load_and_forward(tmp_path):
             outputs.append(wrapper.model(input_ids=torch.tensor([[4, 9, 7]])).logits)
     for output in outputs[1:]:
         torch.testing.assert_close(output, outputs[0], atol=0.005, rtol=0.005)
+
+
+@pytest.mark.parametrize("backend, capability, dtype, dim, failure", [
+    (ATTN.FLASH2, (7, 5), torch.float16, 64, "GPU"),
+    (ATTN.FLASH2, (8, 0), torch.float32, 64, "float16"),
+    (ATTN.FLASH2, (8, 0), torch.float16, 320, "dimension"),
+    (ATTN.FLASH3, (8, 9), torch.float16, 128, "GPU"),
+    (ATTN.FLASH3, (9, 0), torch.bfloat16, 128, None),
+    (ATTN.FLASH4, (8, 0), torch.float16, 128, "GPU"),
+    (ATTN.FLASH4, (12, 1), torch.bfloat16, 64, None),
+])
+def test_flash_device_constraints(backend, capability, dtype, dim, failure):
+    from gptqmodel.models._const import DEVICE
+    from gptqmodel.models.attn_support import AttnTarget
+
+    issue = AttnTarget(DEVICE.CUDA, capability, dtype, dim).incompatibility(backend)
+    if failure is None:
+        assert issue is None
+    else:
+        assert failure in issue
+    if backend != ATTN.FLASH2:
+        assert "NVIDIA" in AttnTarget(DEVICE.ROCM, None, dtype, dim).incompatibility(backend)

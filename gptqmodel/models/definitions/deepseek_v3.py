@@ -12,7 +12,7 @@ from ..moe_lifecycle import GateUpDownMoELifecycleHooks
 
 class DeepSeekV3QModel(BaseQModel):
     TRAITS = frozenset({caps.TRAIT.MOE, caps.TRAIT.MLA, caps.TRAIT.CAUSAL})
-    SUPPORTS = caps.SDPA_FLEX | caps.CONDITIONAL_FLASH
+    SUPPORTS = caps.SDPA_FLEX | caps.FLASH
 
     awq_groups_from_tree_order = True
 

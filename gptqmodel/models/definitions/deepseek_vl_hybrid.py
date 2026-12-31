@@ -9,7 +9,7 @@ from .deepseek_vl import DeepSeekVLQModel
 
 
 class DeepSeekVLHybridQModel(DeepSeekVLQModel):
-    TRAITS = frozenset()
+    TRAITS = frozenset({caps.TRAIT.VISION})
     SUPPORTS = caps.SDPA
 
     loader = LocalModelLoader(

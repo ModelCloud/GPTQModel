@@ -13,7 +13,7 @@ _PORT = "gptqmodel.models.ports.pp_ocrv6_rec"
 
 
 class PPOCRV6SmallRecQModel(PPOCRV5MobileRecQModel):
-    TRAITS = frozenset()
+    TRAITS = frozenset({caps.TRAIT.VISION})
     SUPPORTS = caps.SDPA
 
     loader = LocalModelLoader(
@@ -27,7 +27,7 @@ class PPOCRV6SmallRecQModel(PPOCRV5MobileRecQModel):
 
 
 class PPOCRV6TinyRecQModel(PPOCRV6SmallRecQModel):
-    TRAITS = frozenset()
+    TRAITS = frozenset({caps.TRAIT.VISION})
     SUPPORTS = caps.EAGER
 
     loader = LocalModelLoader(

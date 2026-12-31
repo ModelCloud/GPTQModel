@@ -10,7 +10,7 @@ from .wav2vec2 import Wav2Vec2CTCQModel
 
 
 class SEWDCTCQModel(Wav2Vec2CTCQModel):
-    TRAITS = frozenset()
+    TRAITS = frozenset({caps.TRAIT.AUDIO})
     SUPPORTS = caps.EAGER
 
     loader = DecoderCheckpointLoader(

@@ -33,7 +33,7 @@ class SamQModel(ViTQModel):
 
 
 class SamHQQModel(SamQModel):
-    TRAITS = frozenset()
+    TRAITS = frozenset({caps.TRAIT.VISION})
     SUPPORTS = caps.SDPA
 
     loader = LocalModelLoader(

@@ -9,7 +9,7 @@ from .vit import ViTQModel
 
 
 class VJEPA2QModel(ViTQModel):
-    TRAITS = frozenset()
+    TRAITS = frozenset({caps.TRAIT.VISION, caps.TRAIT.VIDEO})
     SUPPORTS = caps.SDPA
 
     loader = DecoderCheckpointLoader(

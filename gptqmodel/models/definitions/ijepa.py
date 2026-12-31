@@ -9,7 +9,7 @@ from .vit_msn import ViTMSNQModel
 
 
 class IJepaQModel(ViTMSNQModel):
-    TRAITS = frozenset()
+    TRAITS = frozenset({caps.TRAIT.VISION})
     SUPPORTS = caps.SDPA
 
     loader = DecoderCheckpointLoader(

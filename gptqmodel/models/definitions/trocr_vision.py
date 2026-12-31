@@ -10,7 +10,7 @@ from .donut import DonutQModel
 
 
 class TrOCRVisionQModel(DonutQModel):
-    TRAITS = frozenset()
+    TRAITS = frozenset({caps.TRAIT.VISION})
     SUPPORTS = caps.SDPA
 
     loader = LocalModelLoader(

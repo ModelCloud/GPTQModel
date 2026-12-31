@@ -10,7 +10,7 @@ from ..ports.m2m100.checkpoint import LAZY_CHECKPOINT_ALIASES, checkpoint_key, c
 
 
 class M2M100QModel(BaseQModel):
-    TRAITS = frozenset()
+    TRAITS = frozenset({caps.TRAIT.ENCODER_DECODER})
     SUPPORTS = caps.SDPA
 
     loader = DecoderCheckpointLoader(

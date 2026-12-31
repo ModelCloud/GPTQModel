@@ -15,7 +15,7 @@ from .llama import LlamaQModel
 class LlavaQModel(BaseQModel):
     """Hugging Face Transformers LLaVA (e.g. LLaVA-1.5) model definition."""
     TRAITS = frozenset({caps.TRAIT.VISION})
-    SUPPORTS = caps.SDPA | caps.CONDITIONAL_FLASH
+    SUPPORTS = caps.SDPA | caps.FLASH
 
     fusable = FusableConfig("llava").merge(LlamaQModel.fusable)
 

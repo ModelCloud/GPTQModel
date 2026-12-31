@@ -11,7 +11,7 @@ from .marian import MarianTranslationQModel
 
 
 class FSMTQModel(BaseQModel):
-    TRAITS = frozenset()
+    TRAITS = frozenset({caps.TRAIT.ENCODER_DECODER})
     SUPPORTS = caps.SDPA_FLEX
 
     loader = DecoderCheckpointLoader(

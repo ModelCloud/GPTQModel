@@ -69,7 +69,7 @@ NEMOTRON_H_LAYER_MODULES = {
 
 class NemotronHQModel(BaseQModel):
     TRAITS = frozenset({caps.TRAIT.CAUSAL})
-    SUPPORTS = caps.SDPA_FLEX | caps.CONDITIONAL_FLASH
+    SUPPORTS = caps.SDPA_FLEX | caps.FLASH
 
     loader = _NativeLoader(
         config_class="gptqmodel.models.ports.nemotron_h.NemotronHConfig",

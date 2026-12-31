@@ -10,7 +10,7 @@ from .llama import LlamaQModel
 
 class OmniASRQModel(BaseQModel):
     """Quantize the Llama transcription decoder, preserving the acoustic frontend and projector."""
-    TRAITS = frozenset()
+    TRAITS = frozenset({caps.TRAIT.AUDIO})
     SUPPORTS = caps.SDPA
 
 
@@ -33,7 +33,7 @@ class OmniASRQModel(BaseQModel):
 
 class OmniASRCTCQModel(BaseQModel):
     """Quantize the six attention and MLP projections in each acoustic block."""
-    TRAITS = frozenset()
+    TRAITS = frozenset({caps.TRAIT.AUDIO})
     SUPPORTS = caps.SDPA
 
 

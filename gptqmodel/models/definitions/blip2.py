@@ -16,7 +16,7 @@ from .t5 import T5QModel
 
 
 class Blip2QModel(BlipQModel):
-    TRAITS = frozenset()
+    TRAITS = frozenset({caps.TRAIT.VISION})
     SUPPORTS = caps.SDPA
 
     loader = LocalModelLoader(

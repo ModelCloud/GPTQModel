@@ -15,7 +15,7 @@ from ..moe_lifecycle import GateUpDownMoELifecycleHooks
 class Qwen4ExpQModel(BaseQModel):
     """Qwen3.8-Flash-Next / Qwen4 experimental multimodal MoE."""
     TRAITS = frozenset({caps.TRAIT.MOE})
-    SUPPORTS = caps.SDPA_FLEX | caps.CONDITIONAL_FLASH
+    SUPPORTS = caps.SDPA_FLEX | caps.FLASH
 
     fusable = FusableConfig("qwen4_exp").merge(LlamaFusableConfig(), profiles=("qkv",))
 
@@ -121,7 +121,7 @@ class Qwen4ExpQModel(BaseQModel):
 class Qwen4ExpTextQModel(Qwen4ExpQModel):
     """Qwen4-Exp text-only checkpoints with the standalone decoder layout."""
     TRAITS = frozenset({caps.TRAIT.MOE, caps.TRAIT.CAUSAL})
-    SUPPORTS = caps.SDPA_FLEX | caps.CONDITIONAL_FLASH
+    SUPPORTS = caps.SDPA_FLEX | caps.FLASH
 
     fusable = FusableConfig("qwen4_exp_text").merge(Qwen4ExpQModel.fusable)
 

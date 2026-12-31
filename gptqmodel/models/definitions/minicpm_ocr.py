@@ -8,7 +8,7 @@ from .minicpmv_4_6 import MiniCPMV4_6QModel
 
 
 class MiniCPMOcrQModel(MiniCPMV4_6QModel):
-    TRAITS = frozenset()
+    TRAITS = frozenset({caps.TRAIT.VISION})
     SUPPORTS = caps.SDPA
 
     fusable = None

@@ -13,7 +13,7 @@ from ..moe_lifecycle import GateUpDownMoELifecycleHooks
 class DeepSeekV32QModel(BaseQModel):
     """DeepSeek-V3.2 MLA/DSA model with dense and routed/shared-MoE layers."""
     TRAITS = frozenset({caps.TRAIT.MOE, caps.TRAIT.MLA, caps.TRAIT.CAUSAL})
-    SUPPORTS = caps.SDPA_FLEX | caps.CONDITIONAL_FLASH
+    SUPPORTS = caps.SDPA_FLEX | caps.FLASH
 
 
     loader = LocalModelLoader(

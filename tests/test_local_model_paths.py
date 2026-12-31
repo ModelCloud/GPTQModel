@@ -1194,6 +1194,7 @@ def test_model_loader_source_native_bonsai_fast_auto_enables_fa2_on_cuda(monkeyp
     monkeypatch.setattr(loader, "auto_select_device", lambda *_args, **_kwargs: torch.device("cuda"))
     monkeypatch.setattr(loader, "auto_dtype", lambda *_args, **_kwargs: torch.bfloat16)
     monkeypatch.setattr(loader, "is_flash_attn_2_available", lambda: True)
+    monkeypatch.setattr(loader, "attn_issue", lambda *args, **kwargs: None)
     monkeypatch.setattr(
         loader,
         "load_model_config",
@@ -1295,6 +1296,7 @@ def test_model_loader_source_native_bonsai_fast_keeps_explicit_attn_impl(monkeyp
     monkeypatch.setattr(loader, "auto_select_device", lambda *_args, **_kwargs: torch.device("cuda"))
     monkeypatch.setattr(loader, "auto_dtype", lambda *_args, **_kwargs: torch.bfloat16)
     monkeypatch.setattr(loader, "is_flash_attn_2_available", lambda: True)
+    monkeypatch.setattr(loader, "attn_issue", lambda *args, **kwargs: None)
     monkeypatch.setattr(
         loader,
         "load_model_config",

@@ -11,7 +11,7 @@ from .qwen3 import Qwen3QModel
 
 class QianfanOCRQModel(InternVLQModel):
     """Quantize Qianfan-OCR's language decoder, retaining its dense image path."""
-    TRAITS = frozenset()
+    TRAITS = frozenset({caps.TRAIT.VISION})
     SUPPORTS = caps.SDPA_FLEX | caps.FLASH
 
 

@@ -68,7 +68,7 @@ def _composite_loader(family):
 
 
 class MusicgenCompositeQModel(MusicgenQModel):
-    TRAITS = frozenset()
+    TRAITS = frozenset({caps.TRAIT.AUDIO})
     SUPPORTS = caps.SDPA
 
     loader = _composite_loader("Musicgen")
@@ -92,7 +92,7 @@ class MusicgenCompositeQModel(MusicgenQModel):
 
 
 class MusicgenMelodyCompositeQModel(MusicgenCompositeQModel):
-    TRAITS = frozenset()
+    TRAITS = frozenset({caps.TRAIT.AUDIO})
     SUPPORTS = caps.SDPA
 
     loader = _composite_loader("MusicgenMelody")

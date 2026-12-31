@@ -13,7 +13,7 @@ from ._vlm_calibration import finalize_conversation_batches, pop_conversation_ca
 
 
 class CohereAsrV2QModel(BaseQModel):
-    TRAITS = frozenset()
+    TRAITS = frozenset({caps.TRAIT.AUDIO})
     SUPPORTS = caps.EAGER
 
     loader = LocalModelLoader(

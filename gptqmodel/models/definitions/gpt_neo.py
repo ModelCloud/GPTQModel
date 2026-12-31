@@ -27,7 +27,7 @@ _GPT_NEO_DENSE_EXPORT_REPLACEMENTS = (
 
 class GptNeoQModel(BaseQModel):
     TRAITS = frozenset({caps.TRAIT.CAUSAL})
-    SUPPORTS = caps.EAGER | caps.FLASH
+    SUPPORTS = caps.EAGER | caps.FLASH2
 
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.native.auto.NativeConfig",

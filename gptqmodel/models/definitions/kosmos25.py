@@ -13,7 +13,7 @@ from .kosmos2 import Kosmos2QModel
 
 
 class Kosmos25QModel(Kosmos2QModel):
-    TRAITS = frozenset()
+    TRAITS = frozenset({caps.TRAIT.VISION})
     SUPPORTS = caps.SDPA
 
     loader = LocalModelLoader(

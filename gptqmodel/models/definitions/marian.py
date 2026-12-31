@@ -15,8 +15,8 @@ from .seq_decoders import MarianQModel
 
 
 class MarianTranslationQModel(BaseQModel):
-    TRAITS = frozenset()
-    SUPPORTS = caps.SDPA_FLEX | caps.CONDITIONAL_FLASH
+    TRAITS = frozenset({caps.TRAIT.ENCODER_DECODER})
+    SUPPORTS = caps.SDPA_FLEX | caps.FLASH
 
     loader = DecoderCheckpointLoader(
         config_class=MarianQModel.loader.config_class,

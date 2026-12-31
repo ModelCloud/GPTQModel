@@ -13,7 +13,7 @@ from .base_qwen3_vl import BaseQwen3VLGPTQ
 
 class Qwen3_VLQModel(BaseQwen3VLGPTQ):
     TRAITS = frozenset({caps.TRAIT.VISION})
-    SUPPORTS = caps.SDPA_FLEX | caps.CONDITIONAL_FLASH
+    SUPPORTS = caps.SDPA_FLEX | caps.FLASH
 
     awq_groups_from_tree_order = True
 
@@ -30,7 +30,7 @@ class Qwen3_VLQModel(BaseQwen3VLGPTQ):
 class Qwen3_VL_MoeQModel(BaseQwen3VLGPTQ):
     """Qwen3-VL MoE decoder with defused per-expert linear projections."""
     TRAITS = frozenset({caps.TRAIT.MOE, caps.TRAIT.VISION})
-    SUPPORTS = caps.SDPA_FLEX | caps.CONDITIONAL_FLASH
+    SUPPORTS = caps.SDPA_FLEX | caps.FLASH
 
 
     awq_groups_from_tree_order = True

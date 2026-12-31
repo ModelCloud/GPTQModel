@@ -8,8 +8,8 @@ from .native_media_decoders import GotOcr2QModel
 
 
 class FastVlmQModel(GotOcr2QModel):
-    TRAITS = frozenset()
-    SUPPORTS = caps.SDPA | caps.CONDITIONAL_FLASH
+    TRAITS = frozenset({caps.TRAIT.VISION})
+    SUPPORTS = caps.SDPA | caps.FLASH
 
     require_load_processor = True
     loader = LocalModelLoader(

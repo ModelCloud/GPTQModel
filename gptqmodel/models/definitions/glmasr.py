@@ -11,7 +11,7 @@ from ..local import LocalModelLoader
 
 
 class GlmASRGPTQ(BaseQModel):
-    TRAITS = frozenset()
+    TRAITS = frozenset({caps.TRAIT.AUDIO})
     SUPPORTS = caps.SDPA | caps.FLASH
 
     # `AutoModel` builds `GlmAsrModel`, which has no `lm_head` and nests the

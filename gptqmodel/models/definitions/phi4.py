@@ -13,7 +13,7 @@ from ..local import LocalModelLoader
 
 
 class Phi4MMGPTQ(BaseQModel):
-    TRAITS = frozenset({caps.TRAIT.CAUSAL})
+    TRAITS = frozenset({caps.TRAIT.CAUSAL, caps.TRAIT.VISION, caps.TRAIT.AUDIO})
     SUPPORTS = caps.SDPA
 
     loader = LocalModelLoader(

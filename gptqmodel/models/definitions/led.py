@@ -11,7 +11,7 @@ from ..ports.led.checkpoint import LAZY_CHECKPOINT_ALIASES, checkpoint_key
 
 
 class LEDQModel(BaseQModel):
-    TRAITS = frozenset()
+    TRAITS = frozenset({caps.TRAIT.ENCODER_DECODER})
     SUPPORTS = caps.SDPA
 
     loader = DecoderCheckpointLoader(

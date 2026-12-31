@@ -1999,39 +1999,29 @@ class BaseQModel(nn.Module):
                 pass
         return None
 
-    def explain_attention(self) -> dict[ATTN, str]:
+    def explain_attn(self) -> dict[ATTN, str]:
         """Check local dependencies and placement without downloading kernels."""
-        from .ports.runtime.flash_attention import _import_kernel_module
-        from .ports.runtime.import_utils import is_torch_flex_attn_available
+        from .attn_support import attn_issue
 
         caps = self.capabilities
-        devices = {parameter.device.type for parameter in self.model.parameters()}
+        devices = {param.device for param in self.model.parameters() if param.device.type != "meta"}
+        dtype = getattr(self.model, "dtype", None)
         reasons = {}
         for backend in ATTN:
             if backend is ATTN.AUTO:
                 continue
             if backend not in caps.attention:
-                reason = "generation unverified" if caps.permits(backend) else "undeclared"
-            elif backend is ATTN.FLEX and not is_torch_flex_attn_available():
-                reason = "FlexAttention unavailable in PyTorch"
-            elif backend in (ATTN.FLASH2, ATTN.FLASH3, ATTN.FLASH4):
-                if "cuda" not in devices:
-                    reason = "requires CUDA or ROCm placement"
-                else:
-                    try:
-                        _import_kernel_module(backend.value)
-                    except (ImportError, AttributeError, OSError, RuntimeError) as exc:
-                        reason = f"local kernel unavailable: {exc}"
-                    else:
-                        reason = "available"
+                reasons[backend] = "undeclared"
+            elif not devices:
+                reasons[backend] = "no materialized parameters"
             else:
-                reason = "available"
-            reasons[backend] = reason
+                issue = attn_issue(backend, self.model.config, sorted(devices, key=str), dtype, local_only=True)
+                reasons[backend] = issue or "available"
         return reasons
 
-    def available_attention(self) -> frozenset[ATTN]:
+    def available_attn(self) -> frozenset[ATTN]:
         """Local candidates. The forward still checks tensor and kernel constraints."""
-        return frozenset(k for k, reason in self.explain_attention().items() if reason == "available")
+        return frozenset(k for k, reason in self.explain_attn().items() if reason == "available")
 
     # Class-method APIs remain available to model definitions.  Calls through
     # an instance are wrapped in ``__getattribute__`` below so they resolve

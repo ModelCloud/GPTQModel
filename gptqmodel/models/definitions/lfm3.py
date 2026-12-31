@@ -73,7 +73,7 @@ class LFM3QModel(BaseQModel):
     checkpoint `self_attn.gate` weights to native `self_attn.g_proj`.
     """
     TRAITS = frozenset({caps.TRAIT.CAUSAL})
-    SUPPORTS = caps.SDPA_FLEX | caps.CONDITIONAL_FLASH
+    SUPPORTS = caps.SDPA_FLEX | caps.FLASH
 
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.native.auto.NativeConfig",

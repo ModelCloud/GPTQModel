@@ -19,7 +19,7 @@ from .qwen3_5_text import Qwen3_5TextQModel
 
 
 class JevQModel(BaseQModel):
-    TRAITS = frozenset()
+    TRAITS = frozenset({caps.TRAIT.TEXT})
     SUPPORTS = caps.SDPA
 
     loader = LocalModelLoader(

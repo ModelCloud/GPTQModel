@@ -14,7 +14,7 @@ from .llava import LlavaQModel
 
 
 class VibeVoiceAsrQModel(BaseQModel):
-    TRAITS = frozenset()
+    TRAITS = frozenset({caps.TRAIT.AUDIO})
     SUPPORTS = caps.SDPA
 
     loader = LocalModelLoader(

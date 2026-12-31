@@ -7,7 +7,7 @@ from ..local import LocalModelLoader
 
 
 class ReformerQModel(BaseQModel):
-    TRAITS = frozenset()
+    TRAITS = frozenset({caps.TRAIT.TEXT})
     SUPPORTS = caps.EAGER
 
     loader = LocalModelLoader(

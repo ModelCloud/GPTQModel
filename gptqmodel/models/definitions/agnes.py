@@ -22,8 +22,8 @@ from ..local import LocalModelLoader
 
 class AgnesQModel(BaseQModel):
     """Quantization layout for the multimodal Agnes 3.0 Flash decoder."""
-    TRAITS = frozenset()
-    SUPPORTS = caps.SDPA | caps.CONDITIONAL_FLASH
+    TRAITS = frozenset({caps.TRAIT.VISION})
+    SUPPORTS = caps.SDPA | caps.FLASH
 
 
     loader = LocalModelLoader(

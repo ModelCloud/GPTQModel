@@ -16,8 +16,8 @@ def checkpoint_key(name):
 
 
 class SiglipQModel(ViTQModel):
-    TRAITS = frozenset()
-    SUPPORTS = caps.SDPA_FLEX | caps.CONDITIONAL_FLASH
+    TRAITS = frozenset({caps.TRAIT.VISION})
+    SUPPORTS = caps.SDPA_FLEX | caps.FLASH
 
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.native.siglip.configuration_siglip.SiglipConfig",

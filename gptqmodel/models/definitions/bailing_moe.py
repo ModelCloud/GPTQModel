@@ -14,6 +14,7 @@ from ..moe_lifecycle import GateUpDownMoELifecycleHooks
 class BailingMoeQModel(BaseQModel):
     TRAITS = frozenset({caps.TRAIT.MOE, caps.TRAIT.CAUSAL})
     SUPPORTS = caps.SDPA
+    SUPPORTS_BY_TYPE = {"bailing_hybrid": caps.SDPA_FLEX | caps.FLASH}
 
     awq_groups_from_tree_order = True
 

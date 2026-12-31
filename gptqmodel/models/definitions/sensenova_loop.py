@@ -47,8 +47,8 @@ class SenseNovaLoopQModel(LoopedLayerCaptureMixin, Qwen3_5QModel):
     in the released index are ignored by the fixed-count model itself and are
     preserved verbatim here.
     """
-    TRAITS = frozenset()
-    SUPPORTS = caps.SDPA_FLEX | caps.CONDITIONAL_FLASH
+    TRAITS = frozenset({caps.TRAIT.TEXT, caps.TRAIT.VISION})
+    SUPPORTS = caps.SDPA_FLEX | caps.FLASH
 
 
     out_of_model_tensors = {"prefixes": ["mtp", "model.language_model.loop_gate"]}

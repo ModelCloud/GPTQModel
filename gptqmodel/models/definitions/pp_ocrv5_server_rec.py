@@ -10,7 +10,7 @@ from .pp_ocrv5_mobile_rec import PPOCRV5MobileRecQModel
 
 
 class PPOCRV5ServerRecQModel(PPOCRV5MobileRecQModel):
-    TRAITS = frozenset()
+    TRAITS = frozenset({caps.TRAIT.VISION})
     SUPPORTS = caps.SDPA
 
     loader = LocalModelLoader(

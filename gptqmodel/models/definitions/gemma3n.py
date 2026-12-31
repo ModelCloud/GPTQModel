@@ -304,7 +304,7 @@ class Gemma3nTextQModel(LlamaQModel):
 
 
 class Gemma3nForConditionalGenerationGPTQ(Gemma3nTextQModel):
-    TRAITS = frozenset()
+    TRAITS = frozenset({caps.TRAIT.VISION, caps.TRAIT.AUDIO})
     SUPPORTS = caps.SDPA_FLEX | caps.FLASH
 
     loader = LocalModelLoader(

@@ -20,7 +20,7 @@ def _loader(config, model):
 
 
 class ParakeetCTCQModel(BaseQModel):
-    TRAITS = frozenset()
+    TRAITS = frozenset({caps.TRAIT.AUDIO})
     SUPPORTS = caps.SDPA
 
     loader = _loader("ParakeetCTCConfig", "ParakeetForCTC")
@@ -55,7 +55,7 @@ class ParakeetCTCQModel(BaseQModel):
 
 
 class ParakeetRNNTQModel(ParakeetCTCQModel):
-    TRAITS = frozenset()
+    TRAITS = frozenset({caps.TRAIT.AUDIO})
     SUPPORTS = caps.SDPA
 
     loader = _loader("ParakeetRNNTConfig", "ParakeetForRNNT")
@@ -63,7 +63,7 @@ class ParakeetRNNTQModel(ParakeetCTCQModel):
 
 
 class ParakeetTDTQModel(ParakeetRNNTQModel):
-    TRAITS = frozenset()
+    TRAITS = frozenset({caps.TRAIT.AUDIO})
     SUPPORTS = caps.SDPA
 
     loader = _loader("ParakeetTDTConfig", "ParakeetForTDT")
