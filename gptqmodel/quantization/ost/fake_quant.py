@@ -110,7 +110,7 @@ def _fake_quant_groups(
     limits = FitLimits.for_dtype(weight.dtype)
     solver_budget = grid_budget
     if mse > 0.0:
-        budget = MSEConfig.resolve_budget_bytes(grid_budget, weight.device)
+        budget = MSEConfig.resolve_grid_budget_bytes(grid_budget, weight.device)
         if grid_budget is None:
             # The training grid search keeps its candidate workspace bounded
             # without changing candidate order or the selected winner.
