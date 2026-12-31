@@ -170,12 +170,9 @@ def _index_first_axis(tensor: torch.Tensor, indices: torch.Tensor) -> torch.Tens
     return tensor.reshape(-1, *tensor.shape[2:])[indices]
 
 
-def _unpad(
-    hidden_states: torch.Tensor,
-    attention_mask: torch.Tensor,
-):
-    indices, cu_seqlens, max_seqlen = _mask_indices(attention_mask)
-    return _index_first_axis(hidden_states, indices), indices, cu_seqlens, max_seqlen
+def _use_fixed_shape_unpadding(query_length: int, attention_mask: torch.Tensor) -> bool:
+    # Above these sizes, copying full padded buffers can cost more than exact unpadding.
+    return query_length <= 2048 and attention_mask.numel() <= 8192 and is_torchdynamo_compiling()
 
 
 def _pad(
@@ -191,24 +188,27 @@ def _pad(
         dtype=hidden_states.dtype,
     )
     output[indices] = hidden_states
+    output = output.view(batch, seqlen, *hidden_states.shape[1:])
     if valid_mask is not None:
-        # The compiled path keeps the full tensor shape and marks padded rows after scattering.
-        mask_shape = (batch, seqlen) + (1,) * (output.ndim - 2)
-        output = torch.where(
-            valid_mask.view(mask_shape),
-            output,
-            torch.zeros_like(output),
-        )
-    return output.view(batch, seqlen, *hidden_states.shape[1:])
+        output = output.masked_fill(~valid_mask[..., None, None], 0)
+    return output
 
 
-def _mask_indices(attention_mask: torch.Tensor):
+def _mask_indices(attention_mask: torch.Tensor, fixed_shape: bool):
     seqlens = attention_mask.sum(dim=-1, dtype=torch.int32)
     cu_seqlens = F.pad(torch.cumsum(seqlens, dim=0, dtype=torch.int32), (1, 0))
-    if is_torchdynamo_compiling():
-        # Keep a fixed shape while tracing: valid tokens first, then the masked tail.
-        indices = torch.argsort(attention_mask.flatten(), descending=True, stable=True)
-        max_seqlen = attention_mask.shape[-1]
+    if fixed_shape:
+        # Give valid and masked tokens separate consecutive slots in input order.
+        flat_mask = attention_mask.flatten()
+        positions = torch.arange(flat_mask.numel(), device=flat_mask.device)
+        valid_prefix = flat_mask.cumsum(dim=0, dtype=torch.int32)
+        packed_positions = torch.where(flat_mask, valid_prefix - 1, cu_seqlens[-1:] + positions - valid_prefix)
+        indices = torch.empty_like(positions).scatter_(0, packed_positions, positions)
+        batch, max_seqlen = attention_mask.shape
+        full_offsets = torch.arange(1, batch + 1, dtype=torch.int32, device=attention_mask.device) * max_seqlen
+        padding_offsets = full_offsets - cu_seqlens[1:] + cu_seqlens[-1:]
+        # FlashAttention offsets must cover the buffer. Give each row's padding its own sequence.
+        cu_seqlens = torch.cat((cu_seqlens, padding_offsets))
     else:
         indices = torch.nonzero(attention_mask.flatten(), as_tuple=False).flatten()
         max_seqlen = seqlens.max().item()
@@ -216,7 +216,13 @@ def _mask_indices(attention_mask: torch.Tensor):
 
 
 def _unpad_query_key_value(query, key, value, attention_mask, query_length, is_causal):
-    indices_k, cu_seqlens_k, max_seqlen_k = _mask_indices(attention_mask)
+    # Keep padding out of FlashAttention's backward, where even a zero
+    # output gradient can propagate nonfinite values from masked inputs.
+    needs_backward = torch.is_grad_enabled() and (query.requires_grad or key.requires_grad or value.requires_grad)
+    fixed_shape = not needs_backward and _use_fixed_shape_unpadding(query_length, attention_mask)
+    if fixed_shape:
+        attention_mask = attention_mask.to(torch.bool)
+    indices_k, cu_seqlens_k, max_seqlen_k = _mask_indices(attention_mask, fixed_shape)
     if key.shape[1] > attention_mask.shape[-1]:
         seq_len = attention_mask.shape[-1]
         key = key[:, :seq_len]
@@ -224,23 +230,31 @@ def _unpad_query_key_value(query, key, value, attention_mask, query_length, is_c
     batch, kv_length = key.shape[:2]
     key = _index_first_axis(key, indices_k)
     value = _index_first_axis(value, indices_k)
+    query_mask = None
     if query_length == kv_length:
         query = _index_first_axis(query, indices_k)
-        return query, key, value, indices_k, cu_seqlens_k, cu_seqlens_k, max_seqlen_k, max_seqlen_k
-    if query_length == 1:
-        cu_seqlens_q = torch.arange(batch + 1, dtype=torch.int32, device=query.device)
-        query = query.squeeze(1)
-        return query, key, value, cu_seqlens_q[:-1], cu_seqlens_q, cu_seqlens_k, 1, max_seqlen_k
-    if not is_causal:
+        indices_q, cu_seqlens_q, max_seqlen_q = indices_k, cu_seqlens_k, max_seqlen_k
+        query_mask = attention_mask
+    elif query_length == 1 or not is_causal:
         query = query.reshape(batch * query_length, *query.shape[2:])
         indices_q = torch.arange(batch * query_length, device=query.device)
         cu_seqlens_q = torch.arange(
             0, (batch + 1) * query_length, query_length, dtype=torch.int32, device=query.device
         )
-        return query, key, value, indices_q, cu_seqlens_q, cu_seqlens_k, query_length, max_seqlen_k
-    query_mask = attention_mask[:, -query_length:]
-    query, indices_q, cu_seqlens_q, max_seqlen_q = _unpad(query, query_mask)
-    return query, key, value, indices_q, cu_seqlens_q, cu_seqlens_k, max_seqlen_q, max_seqlen_k
+        max_seqlen_q = query_length
+        if fixed_shape:
+            cu_seqlens_q = torch.cat((cu_seqlens_q, cu_seqlens_q[-1:].expand(batch)))
+    else:
+        query_mask = attention_mask[:, -query_length:]
+        indices_q, cu_seqlens_q, max_seqlen_q = _mask_indices(query_mask, fixed_shape)
+        query = _index_first_axis(query, indices_q)
+    if fixed_shape:
+        # FA2's single-query GQA reshape assumes one query for every sequence.
+        max_seqlen_q = max(max_seqlen_q, 2)
+    return (
+        query, key, value, indices_q, cu_seqlens_q, cu_seqlens_k,
+        max_seqlen_q, max_seqlen_k, query_mask if fixed_shape else None,
+    )
 
 
 def _prepare_from_position_ids(query, key, value, position_ids):
@@ -329,7 +343,7 @@ def _flash_attn_forward(
         return out.view(batch_size, -1, *out.shape[-2:])
 
     if attention_mask is not None:
-        q, k, v, indices_q, cu_q, cu_k, max_q, max_k = _unpad_query_key_value(
+        q, k, v, indices_q, cu_q, cu_k, max_q, max_k, query_mask = _unpad_query_key_value(
             query_states, key_states, value_states, attention_mask, query_length, is_causal
         )
         if varlen_fn is None:
@@ -342,15 +356,6 @@ def _flash_attn_forward(
         )
         out = varlen_fn(q, k, v, cu_seqlens_q=cu_q, cu_seqlens_k=cu_k, **kernel_kwargs)
         out = out[0] if isinstance(out, tuple) else out
-        query_mask = None
-        if is_torchdynamo_compiling():
-            kv_length = key_states.shape[1]
-            if kv_length > attention_mask.shape[-1]:
-                kv_length = attention_mask.shape[-1]
-            if query_length == kv_length:
-                query_mask = attention_mask.flatten()
-            elif query_length != 1 and is_causal:
-                query_mask = attention_mask[:, -query_length:].flatten()
         return _pad(out, indices_q, batch_size, query_length, query_mask)
 
     if all(value is not None for value in (cu_seq_lens_q, cu_seq_lens_k, max_length_q, max_length_k)):
