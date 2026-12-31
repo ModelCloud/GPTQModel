@@ -21025,3 +21025,100 @@ Their cells were within the 3.0% noise floor or faster except the explicitly
 listed noise floors. The Radeon AI PRO R9700 and HIP builds were not run on
 this host; HIP keeps the previous placement. `tests/test_gpu_linalg_svd.py`
 pins the shared-column peak allowance and the Torch FP64 oracle parity.
+
+## FTQ GB10 split partials
+
+`ftq_gb10.project` stages FP32 split-K partials before the native reducer sums
+them on the current stream and casts to the output dtype. The projection
+previously allocated `(projections, splits, tokens, out_features)` FP32 for the
+whole token range: a gated prefill at `M = 8192`, `N = 14336` and one split
+staged `2 * 8192 * 14336 * 4 = 896 MiB` beside the 224 MiB FP16 result. The
+portable fallback then allocated a full `sum(1)` plane and gated product planes
+in addition.
+
+`project` now computes the split count and K tiling once from the global task
+list, then slices token ranges (or grouped task-plan ranges) so each staged
+partial plane fits `_PARTIAL_SCRATCH_BYTES` (64 MiB). A single token row of a
+very wide layer may exceed that budget. The portable fallback reduces each
+chunk in row slices bounded by `_REDUCE_SCRATCH_BYTES` (16 MiB). Each output row
+keeps the same block sizes, split order and FP32 bias/SiLU epilogue as the
+single-launch path. Grouped slices carry a local task plan plus clipped
+per-expert counts so bias rows and empty experts stay aligned. Direct ungated
+single-split projections still write straight to the output without partials.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Old: one full-token FP32 partial plane"]
+        A1["project tokens=8192, gated"] --> B1["compute splits and k_tiles"]
+        B1 --> C1["partials shape projections x splits x tokens x out<br/>896 MiB at 2 x 1 x 8192 x 14336"]
+        C1 --> P1["_project launch"]
+        P1 --> R1["_reduce sum splits, bias, gate, cast"]
+        R1 --> O1["result FP16 224 MiB"]
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW["New: bounded token slices"]
+        A2["project tokens=8192, gated"] --> B2["compute global splits, k_tiles, task plan"]
+        B2 --> D2{"partials fit 64 MiB?"}
+        D2 -- "Yes" --> H2["one _project launch"]
+        D2 -- "No" --> E2["slice tokens or grouped task plan<br/>partials at most 64 MiB"]
+        E2 --> F2["_project on slice"]
+        F2 --> G2["_reduce slice into result rows"]
+        G2 -->|"next slice"| E2
+        H2 --> I2["_reduce"]
+        I2 --> O2["result FP16"]
+        G2 --> O2
+    end
+```
+
+| Mechanism | Before | After |
+| --- | --- | --- |
+| Partial plane | Full `(projections, splits, tokens, out_features)` FP32 | Token/task slice bounded by 64 MiB, except one token row of an unusually wide layer |
+| Split count and K tiling | Computed from the global task list | Unchanged; computed once from the global task list |
+| Grouped slices | Whole plan and token range | Local plan offsets plus clipped per-expert counts for bias and portable reduction |
+| Portable fallback | Full `partials.sum(1)` and gated product planes | Row slices bounded by 16 MiB |
+| Direct ungated single split | Writes straight to result | Unchanged |
+| Arithmetic order | One row's FMA, split sum, bias and SiLU/up order | Unchanged; chunked and single launches are bitwise equal |
+
+Measured with `scripts/bench_ftq_gb10_partials.py` on a shared host with the
+selected GPU idle, `--rounds 6 --iters 8`, torch 2.15.0+cu132. The baseline arm
+restores the unlimited partial budget (single launch); the candidate arm uses
+the shipped 64 MiB budget. Both arms run in one process through
+`scripts/bench_ab.py`. The measured noise floor was 3.0-3.4%; every row was
+bitwise equal across arms. The native reducer source was compiled for the
+local SM89/SM120 architecture as a test proxy because GB10 SM121 hardware was
+not present on this host; the shipped SM121 reducer source is unchanged.
+
+| GPU | Regime | M | Layer (N x K) | Variant | Peak before (MiB) | Peak after (MiB) | Saved (MiB) | Median before (ms) | Median after (ms) | Verdict |
+| --- | --- | ---: | --- | --- | ---: | ---: | ---: | ---: | ---: | --- |
+| RTX 4090 | decode | 1 | 14336 x 4096 | gated FP16 | 0.1 | 0.1 | 0.0 | 0.227 | 0.227 | within noise |
+| RTX 4090 | decode | 4 | 14336 x 4096 | gated FP16 | 0.5 | 0.5 | 0.0 | 0.798 | 0.797 | within noise |
+| RTX 4090 | decode | 16 | 14336 x 4096 | gated FP16 | 2.2 | 2.2 | 0.0 | 0.615 | 0.614 | within noise |
+| RTX 4090 | prefill | 512 | 14336 x 4096 | gated FP16 | 70.0 | 70.0 | 0.0 | 16.65 | 16.66 | within noise |
+| RTX 4090 | prefill | 2048 | 14336 x 4096 | gated FP16 | 280.0 | 120.0 | 160.0 | 66.53 | 67.78 | within noise |
+| RTX 4090 | prefill | 8192 | 14336 x 4096 | gated FP16 | 1120.0 | 288.0 | 832.0 | 270.46 | 274.40 | within noise |
+| RTX 4090 | grouped | 3072 | 4096 x 2048 | 4 experts, gated FP16 | 120.0 | 88.0 | 32.0 | 14.70 | 14.75 | within noise |
+| RTX 5090 | decode | 1 | 14336 x 4096 | gated FP16 | 0.1 | 0.1 | 0.0 | 0.171 | 0.170 | within noise |
+| RTX 5090 | decode | 4 | 14336 x 4096 | gated FP16 | 0.5 | 0.5 | 0.0 | 0.569 | 0.570 | within noise |
+| RTX 5090 | decode | 16 | 14336 x 4096 | gated FP16 | 2.2 | 2.2 | 0.0 | 0.450 | 0.450 | within noise |
+| RTX 5090 | prefill | 512 | 14336 x 4096 | gated FP16 | 70.0 | 70.0 | 0.0 | 12.32 | 12.32 | within noise |
+| RTX 5090 | prefill | 2048 | 14336 x 4096 | gated FP16 | 280.0 | 120.0 | 160.0 | 49.37 | 50.21 | within noise |
+| RTX 5090 | prefill | 8192 | 14336 x 4096 | gated FP16 | 1120.0 | 288.0 | 832.0 | 198.21 | 201.79 | within noise |
+| RTX 5090 | grouped | 3072 | 4096 x 2048 | 4 experts, gated FP16 | 120.0 | 88.0 | 32.0 | 10.56 | 10.58 | within noise |
+
+The GB10 encoder was audited on the same host. `_encode_weight` passes at most
+`_ENCODE_BATCH` (4096) tiles to `search` for the native path, so its beam
+history is bounded at `4096 * 128 * 16 * 2 = 16 MiB` and symbols at 0.5 MiB.
+Measured peak around `_encode_tiles(..., gb10=True)` was 13.5 MiB for 1024 tiles
+and 54.0 MiB for 4096 tiles, scaling with the bounded batch rather than the
+weight size; no encoder change was needed.
+
+The regression is
+[`tests/kernels/test_ftq_gb10_scratch.py`](../tests/kernels/test_ftq_gb10_scratch.py).
+It compares forced multi-chunk projections against an FP64 Torch oracle and
+the single-launch path bitwise, covers decode, prefill, grouped experts, empty
+experts, fine planes and encoded fixture weights, exercises the native reducer
+on chunked slices, and pins the 96 MiB scratch allowance on the 4096 x 4096
+shape (the pre-fix path measures 384.0 MiB).

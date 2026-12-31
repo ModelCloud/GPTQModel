@@ -22,6 +22,13 @@ except ImportError:
 _SOURCE = Path(__file__).resolve().parents[2] / "gptqmodel_ext/ftq/reduce.cu"
 _TYPES = (ctypes.c_void_p,) * 4 + (ctypes.c_longlong,) + (ctypes.c_int,) * 3
 _DTYPES = (torch.float32, torch.float16, torch.bfloat16, None)
+# One token row of FP32 split-K partials can still exceed this budget when a
+# layer has an unusually wide output; otherwise a projection never stages more
+# than one bounded token slice at a time.
+_PARTIAL_SCRATCH_BYTES = 64 * 1024 * 1024
+# The portable fallback sums the split axis and forms the gated product one
+# bounded row slice at a time; the native reducer writes directly to output.
+_REDUCE_SCRATCH_BYTES = 16 * 1024 * 1024
 
 
 @functools.cache
@@ -310,13 +317,46 @@ def _reduce(partials, bias, plan, result, groups, tile, tasks):
     banks, splits, tokens, columns = partials.shape
     experts = len(groups) if groups is not None else 1
     if driver is None or tasks > 65535 or torch.compiler.is_compiling() or columns >= 2**31:
-        total = partials.sum(1)
+        if torch.compiler.is_compiling():
+            total = partials.sum(1)
+            if bias is not None:
+                offset = 0
+                for expert, count in enumerate(groups if groups is not None else (tokens,)):
+                    total[:, offset:offset + count].add_(
+                        bias.reshape(banks, experts, 1, columns)[:, expert]
+                    )
+                    offset += count
+            result.copy_(total[0] if banks == 1 else torch.nn.functional.silu(total[0]) * total[1])
+            return
+        planes = banks + (2 if banks == 2 else 0)
+        row_bytes = planes * columns * 4
+        rows_per_chunk = max(1, _REDUCE_SCRATCH_BYTES // row_bytes)
+        bias_planes = None
+        bounds = None
         if bias is not None:
-            offset = 0
-            for expert, count in enumerate(groups if groups is not None else (tokens,)):
-                total[:, offset:offset + count].add_(bias.reshape(banks, experts, 1, columns)[:, expert])
-                offset += count
-        result.copy_(total[0] if banks == 1 else torch.nn.functional.silu(total[0]) * total[1])
+            bias_planes = bias.reshape(banks, experts, 1, columns)
+            if groups is not None:
+                bounds = []
+                start = 0
+                for count in groups:
+                    bounds.append((start, start + count))
+                    start += count
+        for lo in range(0, tokens, rows_per_chunk):
+            hi = min(lo + rows_per_chunk, tokens)
+            total = partials[:, :, lo:hi].sum(1)
+            if bias is not None:
+                offset = 0
+                for expert, (start, end) in enumerate(
+                    bounds if bounds is not None else ((0, tokens),)
+                ):
+                    count = max(0, min(hi, end) - max(lo, start))
+                    if count:
+                        total[:, offset : offset + count].add_(bias_planes[:, expert])
+                        offset += count
+            destination = result[lo:hi]
+            destination.copy_(
+                total[0] if banks == 1 else torch.nn.functional.silu(total[0]) * total[1]
+            )
         return
     if bias is not None:
         bias = bias.contiguous()
@@ -345,8 +385,16 @@ def project(
     groups: tuple[int, ...] | None = None,
     gated: bool = False,
 ) -> torch.Tensor:
-    """Fused compressed matmul. The only globally stored scratch is split output."""
+    """Fused compressed matmul with bounded per-call split partials.
+
+    Token slices bound the FP32 split-K staging plane.  Every output row still
+    runs the same single-row arithmetic and split reduction order as an
+    unchunked launch, so slicing changes only the launch grid.
+    """
     tokens, k = x.shape
+    if not tokens:
+        return torch.empty((0, out_features), device=x.device, dtype=output_dtype)
+    x = x.contiguous()
     nc, fine = _rate_layout(rate)
     maximum = max(groups) if groups is not None else tokens
     bm, bn, bk = (1, 16, 128) if maximum <= 4 else (16, 32, 32)
@@ -355,15 +403,19 @@ def project(
     projections = 2 if gated else 1
     if groups is not None:
         routes = []
+        ranges = []
         start = 0
         for expert, count in enumerate(groups):
             end = start + count
+            ranges.append((start, end))
             routes.extend((expert, offset, end) for offset in range(start, end, bm))
             start = end
         plan = torch.tensor(routes, dtype=torch.int32, device=x.device)
         tasks = len(routes)
     else:
         plan = x
+        routes = None
+        ranges = None
         tasks = _ceil_div(tokens, bm)
     # Keep enough CTAs in flight on GB10's 48 SMs, then bound the split-output cost.
     k_blocks = _ceil_div(k, bk)
@@ -373,46 +425,102 @@ def project(
     splits = _ceil_div(k_blocks, k_tiles)
     direct = splits == 1 and not gated
     result = torch.empty((tokens, out_features), device=x.device, dtype=output_dtype)
-    partials = (
-        result
-        if direct
-        else torch.empty((projections, splits, tokens, out_features), device=x.device, dtype=torch.float32)
-    )
     bias_arg = bias if bias is not None else result
     lut_values = lut.shape[-2] * 2
-    _project[(n_tiles, splits, tasks * projections)](
-        x.contiguous(),
-        payload,
-        payload.view(torch.int32),
-        scales,
-        lut,
-        plan,
-        bias_arg,
-        partials,
-        tokens,
-        k,
-        out_features,
-        _ceil_div(k, 16) * 16,
-        scales.shape[-1],
-        experts,
-        tasks,
-        splits,
-        k_tiles,
-        rate,
-        nc,
-        fine,
-        delta,
-        31 - ((lut_values // 2).bit_length() - 1),
-        lut_values,
-        lut.dtype == torch.int8,
-        groups is not None,
-        direct and bias is not None,
-        bm,
-        bn,
-        bk,
-        enable_fp_fusion=False,
-        num_warps=4,
-    )
-    if not direct:
+    pad_k = _ceil_div(k, 16) * 16
+    pad_n = scales.shape[-1]
+    shift = 31 - ((lut_values // 2).bit_length() - 1)
+    int8 = lut.dtype == torch.int8
+
+    def launch(x_in, plan_in, partials_in, tokens_in, tasks_in):
+        _project[(n_tiles, splits, tasks_in * projections)](
+            x_in,
+            payload,
+            payload.view(torch.int32),
+            scales,
+            lut,
+            plan_in,
+            bias_arg,
+            partials_in,
+            tokens_in,
+            k,
+            out_features,
+            pad_k,
+            pad_n,
+            experts,
+            tasks_in,
+            splits,
+            k_tiles,
+            rate,
+            nc,
+            fine,
+            delta,
+            shift,
+            lut_values,
+            int8,
+            groups is not None,
+            direct and bias is not None,
+            bm,
+            bn,
+            bk,
+            enable_fp_fusion=False,
+            num_warps=4,
+        )
+
+    if direct:
+        launch(x, plan, result, tokens, tasks)
+        return result
+
+    row_bytes = projections * splits * out_features * 4
+    chunk_tokens = max(1, _PARTIAL_SCRATCH_BYTES // row_bytes)
+    if groups is None:
+        if tokens <= chunk_tokens:
+            partials = torch.empty(
+                (projections, splits, tokens, out_features), device=x.device, dtype=torch.float32
+            )
+            launch(x, x, partials, tokens, tasks)
+            _reduce(partials, bias, x, result, None, bm, tasks)
+            return result
+        for lo in range(0, tokens, chunk_tokens):
+            hi = min(lo + chunk_tokens, tokens)
+            span = hi - lo
+            chunk_tasks = _ceil_div(span, bm)
+            partials = torch.empty(
+                (projections, splits, span, out_features), device=x.device, dtype=torch.float32
+            )
+            x_chunk = x[lo:hi]
+            launch(x_chunk, x_chunk, partials, span, chunk_tasks)
+            _reduce(partials, bias, x_chunk, result[lo:hi], None, bm, chunk_tasks)
+            del partials
+        return result
+
+    tasks_per_chunk = max(1, chunk_tokens // bm)
+    if tasks_per_chunk >= tasks:
+        partials = torch.empty(
+            (projections, splits, tokens, out_features), device=x.device, dtype=torch.float32
+        )
+        launch(x, plan, partials, tokens, tasks)
         _reduce(partials, bias, plan, result, groups, bm, tasks)
+        return result
+    for first in range(0, tasks, tasks_per_chunk):
+        last = min(first + tasks_per_chunk, tasks)
+        lo = routes[first][1]
+        hi = routes[last - 1][2]
+        span = hi - lo
+        chunk_plan = plan[first:last].clone()
+        chunk_plan[:, 1] -= lo
+        chunk_plan[:, 2] -= lo
+        chunk_groups = tuple(
+            max(0, min(hi, end) - max(lo, begin)) for begin, end in ranges
+        )
+        chunk_tasks = last - first
+        partials = torch.empty(
+            (projections, splits, span, out_features), device=x.device, dtype=torch.float32
+        )
+        x_chunk = x[lo:hi]
+        launch(x_chunk, chunk_plan, partials, span, chunk_tasks)
+        _reduce(
+            partials, bias, chunk_plan, result[lo:hi], chunk_groups, bm, chunk_tasks
+        )
+        del partials, chunk_plan
     return result
