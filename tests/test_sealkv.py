@@ -2824,7 +2824,7 @@ def test_standalone_trellis_native_crossover(width, rows, bits, monkeypatch):
 
 
 @pytest.mark.skipif(not requires_nvidia_cuda(), reason="requires NVIDIA CUDA")
-@pytest.mark.parametrize("width,bits,limit", [(128, 2, 768), (128, 3, 768), (128, 4, 3072), (256, 4, 1 << 20)])
+@pytest.mark.parametrize("width,bits,limit", [(128, 2, 768), (128, 3, 1024), (128, 4, 3072), (256, 4, 1 << 20)])
 def test_wide_standalone_trellis_dispatch(width, bits, limit, monkeypatch):
     from gptqmodel.utils import sealkv_cuda, sealkv_trellis
     from gptqmodel_torch.kv_codec import _codec_tables
@@ -2864,8 +2864,8 @@ def test_standalone_trellis_mid_batch_boundaries(bits, lower, upper, monkeypatch
 
 
 @pytest.mark.skipif(not requires_nvidia_cuda(), reason="requires NVIDIA CUDA")
-@pytest.mark.parametrize("chunk_rows", [16, 2048, 3072])
-def test_engram_native_pack_does_not_import_fused_cache(monkeypatch, chunk_rows):
+@pytest.mark.parametrize("bits,chunk_rows", [(4, 16), (3, 1024), (4, 2048), (4, 3072)])
+def test_engram_native_pack_does_not_import_fused_cache(monkeypatch, bits, chunk_rows):
     import sys
 
     from gptqmodel import utils
@@ -2878,10 +2878,10 @@ def test_engram_native_pack_does_not_import_fused_cache(monkeypatch, chunk_rows)
         pytest.skip("requires native CUDA and SM80+")
     if chunk_rows > 512 and torch.cuda.get_device_capability() != (12, 1):
         pytest.skip("large native chunks require GB10")
-    table = PackedEngramEmbedding(chunk_rows + 1, 128, 4, device=rows.device, dtype=torch.float32)
+    table = PackedEngramEmbedding(chunk_rows + 1, 128, bits, device=rows.device, dtype=torch.float32)
     rotated = _unrotate(rows, table.signs)
     scale = rotated.square().mean(-1, keepdim=True).sqrt() * 0.5
-    expected = _encode(rotated / scale, 4, table.book)
+    expected = _encode(rotated / scale, bits, table.book)
     monkeypatch.delattr(utils, "sealkv_cuda", raising=False)
     monkeypatch.setitem(sys.modules, "gptqmodel.utils.sealkv_cuda", None)
     # Repeat a small independent oracle across a full chunk and a one-row tail.
