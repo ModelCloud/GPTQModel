@@ -8,6 +8,7 @@ import pytest
 import torch
 
 from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, DtypeConfig, GPTQConfig, GPTQModel, HubConfig
+from gptqmodel.models.definitions import unispeech_sat
 from gptqmodel.models.definitions.unispeech_sat import UniSpeechSatFrameClassificationQModel, UniSpeechSatXVectorQModel
 from gptqmodel.models.definitions.wavlm import WavLMCTCQModel, WavLMFrameClassificationQModel, WavLMXVectorQModel
 from gptqmodel.models.module_plan import ModulePlan
@@ -15,6 +16,7 @@ from gptqmodel.models.ports.unispeech_sat.configuration import UniSpeechSatConfi
 from gptqmodel.models.ports.unispeech_sat.modeling import (
     UniSpeechSatForAudioFrameClassification,
     UniSpeechSatForXVector,
+    UniSpeechSatModel,
 )
 from gptqmodel.models.ports.wav2vec2.checkpoint import checkpoint_key as acoustic_checkpoint_key
 from gptqmodel.models.ports.wav2vec2.processing import Wav2Vec2FeatureExtractor
@@ -175,13 +177,28 @@ def test_unispeech_sat_base_plus_sv_inventory():
     digest = hashlib.sha256(json.dumps(shapes, sort_keys=True).encode()).hexdigest()
     assert digest == "ffd569f51349cd8653a0082ce763a9a3d07564ac3ca7060d748270c0e5a03cb3"
 
-    plan = ModulePlan.from_tree(UniSpeechSatXVectorQModel.module_tree)
+    _check_sat_plan(model.unispeech_sat, UniSpeechSatXVectorQModel)
+
+
+def test_unispeech_sat_base_plus_sv_encoder_inventory():
+    # Only the 211 tensors under unispeech_sat in the same a492b4b release.
+    with torch.device("meta"):
+        encoder = UniSpeechSatModel(UniSpeechSatConfig())
+    shapes = {name: list(weight.shape) for name, weight in encoder.state_dict().items()}
+    assert len(shapes) == 211
+    digest = hashlib.sha256(json.dumps(shapes, sort_keys=True).encode()).hexdigest()
+    assert digest == "0d02156be223d5b8e3c9165fadc61674e37c7d5683166bb83ff2c835ed6a9a02"
+    _check_sat_plan(encoder, unispeech_sat.UniSpeechSatEncoderQModel)
+
+
+def _check_sat_plan(encoder, definition):
+    plan = ModulePlan.from_tree(definition.module_tree)
     expected = {"self_attn.q", "self_attn.k", "self_attn.v", "self_attn.out", "mlp.up", "mlp.down"}
-    for layer in model.unispeech_sat.encoder.layers:
+    for layer in encoder.encoder.layers:
         owners = {name.rsplit(".", 1)[0] for name in layer.state_dict()}
         assert owners == expected | {"self_attn_layer_norm", "final_layernorm"}
         assert {name for name in owners if plan.find(name).quantize} == expected
-        assert UniSpeechSatXVectorQModel.awq_fold_declarations(None, layer) == []
+        assert definition.awq_fold_declarations(None, layer) == []
 
 
 @pytest.fixture(params=[WavLMForXVector, UniSpeechSatForXVector])
@@ -338,3 +355,12 @@ def test_speaker_round_trip(tmp_path, method, speaker_model, definition):
     torch.testing.assert_close(output.embeddings, expected.embeddings, atol=0, rtol=0)
     assert output.embeddings.shape == (2, 8)
     assert torch.isfinite(output.embeddings).all()
+
+
+@pytest.mark.parametrize("method", [GPTQConfig, AWQConfig])
+def test_unispeech_sat_encoder_round_trip(tmp_path, method):
+    from .test_wav2vec2_ctc_port import settings as acoustic_settings
+    from .test_wav2vec2_encoder_port import check_encoder_round_trip
+
+    config = UniSpeechSatConfig(**acoustic_settings(architectures=["UniSpeechSatModel"]))
+    check_encoder_round_trip(tmp_path, method, UniSpeechSatModel, unispeech_sat.UniSpeechSatEncoderQModel, "unispeech_sat", config)

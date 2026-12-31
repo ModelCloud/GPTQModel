@@ -169,7 +169,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | Wav2Vec2-Conformer CTC | `wav2vec2-conformer` |
 | Data2Vec Audio CTC | `data2vec-audio` |
 | UniSpeech CTC | `unispeech` |
-| [UniSpeech-SAT CTC](#unispeech-sat-ctc), [UniSpeech-SAT XVector](#unispeech-sat-xvector), [diarization](#unispeech-sat-diarization) | `unispeech-sat` |
+| [UniSpeech-SAT CTC](#unispeech-sat-ctc), [encoder](#unispeech-sat-encoder), [UniSpeech-SAT XVector](#unispeech-sat-xvector), [diarization](#unispeech-sat-diarization) | `unispeech-sat` |
 | MPT | `mpt` |
 | Muse Glimmer | `muse_glimmer` |
 | MusicGen and MusicGen Melody | `musicgen`, `musicgen_melody`, `musicgen_decoder`, `musicgen_melody_decoder` |
@@ -4332,16 +4332,28 @@ original waveform. The two speaker slots are local to the recording.
 GPTQ and plain AWQ pack 72 encoder projections. The frontend, learned layer
 mixture and frame classifier stay dense.
 
-<details>
-<summary>How UniSpeech-SAT selects a task head</summary>
+### UniSpeech-SAT encoder
 
-The previous loader treated frame classification as a CTC mismatch.
-Dense and packed loads now select the waveform processor and output
-head from the checkpoint architecture.
+To extract features from [Base Plus SV](https://huggingface.co/microsoft/unispeech-sat-base-plus-sv/tree/a492b4bf41b1bd2fa6e6d07c6eae573b3f711b66),
+copy the checkpoint locally and set `"architectures": ["UniSpeechSatModel"]`
+in the copy's `config.json`. Load it with
+`model = GPTQModel.load(local_path, convert_bin=True)`. The waveform processor
+accepts 16 kHz mono audio. Pass its batch to `model(**batch)` for
+`extract_features` and `last_hidden_state`. The speaker head is ignored.
+GPTQ and plain AWQ pack six projections per block and keep the frontend dense.
+The original configuration still loads the XVector head.
+
+<details>
+<summary>How UniSpeech-SAT selects an encoder or task head</summary>
+
+Dense and packed loads use the same architecture selector. Previously,
+a standalone encoder reached the CTC architecture check and failed.
 
 ```mermaid
 flowchart TD
     A["local_model_loader_for_config and select_model_definition"] --> B{"Single architecture in unispeech_sat_definition"}
+    B -->|UniSpeechSatModel| K["UniSpeechSatEncoderQModel"]
+    K --> L["Wav2Vec2AudioProcessor and UniSpeechSatModel"]
     B -->|UniSpeechSatForAudioFrameClassification| I["UniSpeechSatFrameClassificationQModel"]
     I --> J["Wav2Vec2AudioProcessor and UniSpeechSatForAudioFrameClassification"]
     B -->|UniSpeechSatForXVector| C["UniSpeechSatXVectorQModel"]
