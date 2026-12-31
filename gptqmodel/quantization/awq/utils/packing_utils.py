@@ -304,7 +304,7 @@ def _repack_awq4_zeros(qzeros: torch.Tensor) -> torch.Tensor:
 def _repack_contiguous_zeros(qzeros: torch.Tensor, bits: int) -> torch.Tensor:
     """Copy continuous AWQ zero points, clearing any trailing padding bits."""
     rows, words = qzeros.shape
-    out = qzeros.clone()
+    out = qzeros.to(dtype=torch.int32, memory_format=torch.contiguous_format, copy=True)
     if rows == 0 or words == 0:
         return out
     cols = words * 32 // bits
