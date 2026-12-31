@@ -151,3 +151,18 @@ def test_vitmatte_matches_reference(dtype):
     torch.testing.assert_close(
         local(pixels).alphas.float(), reference(pixel_values=pixels).alphas.float(), atol=1e-6, rtol=1e-6
     )
+
+
+@pytest.mark.parametrize("as_numpy", [False, True])
+def test_vitmatte_2d_trimaps(as_numpy):
+    from gptqmodel.models.ports.vitmatte.processing import VitMatteProcessor
+
+    processor = VitMatteProcessor.load(_PORT)
+    image = torch.zeros(3, 9, 13, dtype=torch.uint8)
+    mask = torch.arange(9 * 13, dtype=torch.uint8).reshape(9, 13)
+    if as_numpy:
+        mask = mask.numpy()
+    expected = processor(image, trimaps=mask[None]).pixel_values
+    torch.testing.assert_close(processor(image, trimaps=mask).pixel_values, expected)
+    batch = processor([image, image], trimaps=[mask, mask]).pixel_values
+    torch.testing.assert_close(batch, expected.expand(2, -1, -1, -1))

@@ -38,6 +38,13 @@ class VitMatteImageProcessor(TorchvisionBackend):
             x = F.pad(x, (0, -x.shape[-1] % divisor, 0, -x.shape[-2] % divisor))
         return BatchFeature({"pixel_values": x}, tensor_type=return_tensors)
 
+    def _prepare_images_structure(self, images, expected_ndims=3):
+        # A grayscale trimap may omit the channel axis. The backend adds it in process_image.
+        first = images[0] if isinstance(images, (list, tuple)) and images else images
+        if getattr(first, "ndim", None) == 2:
+            expected_ndims = 2
+        return super()._prepare_images_structure(images, expected_ndims=expected_ndims)
+
 
 class VitMatteProcessor(Dinov2Processor):
     @classmethod
