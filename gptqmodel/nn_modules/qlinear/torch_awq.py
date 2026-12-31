@@ -572,6 +572,9 @@ class AwqTorchLinear(AwqDecodeRangeMixin, AWQuantLinear):
         decode_dtype = self._decode_dtype_for_activation(compute_dtype)
         bias = self._bias_for_compute(device=device)
         base_dtype = adapter_base_dtype(x_flat, bias, self.adapter)
+        if self.adapter is not None:
+            # An FP64 decode can leave a residual that FP32 would round away.
+            base_dtype = torch.promote_types(base_dtype, decode_dtype)
         tile_columns = self._tile_columns_for(
             x_flat, decode_dtype=decode_dtype, bias=bias
         )

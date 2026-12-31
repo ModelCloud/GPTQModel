@@ -93,3 +93,41 @@ def test_awq_torch_tiled_adapter_cancels_fp16_base(device, monkeypatch):
     assert output.dtype == torch.float16
     assert torch.isfinite(output).all()
     torch.testing.assert_close(output, torch.zeros_like(output), atol=0, rtol=0)
+
+
+@pytest.mark.parametrize("tiled", [False, True])
+@pytest.mark.parametrize("device", _DEVICES)
+def test_awq_torch_adapter_preserves_fp64_decode(device, tiled, monkeypatch):
+    from gptqmodel.nn_modules.qlinear import torch_awq
+
+    if tiled:
+        monkeypatch.setattr(torch_awq, "_awq_torch_tile_columns", lambda *args, **kwargs: 64)
+    layer = _make_layer(AwqTorchLinear, device)
+    # A unit input and 128 identical decoded weights give 128 + 2**-18.
+    # FP32 rounds this to 128 before LoRA can reveal the residual.
+    layer.scales = torch.full_like(layer.scales, 1 + 2.**-25, dtype=torch.float64)
+    layer.clear_weight_cache()
+    _bind_cancelling_adapter(layer, device)
+    x = torch.ones((1, 128), dtype=torch.float16, device=device)
+
+    with torch.inference_mode():
+        output = layer(x)
+
+    torch.testing.assert_close(output, torch.full_like(x, 2.**-18), atol=0, rtol=0)
+
+
+def test_awq_gemv_tiled_adapter_uses_each_bias_slice(monkeypatch):
+    from gptqmodel.nn_modules.qlinear import gemv_awq
+
+    monkeypatch.setattr(gemv_awq, "_AWQ_GEMV_TILE_BYTES", 64 * 128 * 4)
+    layer = _make_layer(AwqGEMVTorchLinear, "cpu")
+    layer.bias = torch.tensor([2.**-17, -2.**-18], dtype=torch.float64).repeat_interleave(64)
+    _bind_cancelling_adapter(layer, "cpu")
+    x = torch.full((1, 128), 512., dtype=torch.float16)
+
+    with torch.inference_mode():
+        output = layer(x)
+
+    # The product and adapter delta are +65536 and -65536 in every column.
+    # The output must preserve each bias, including its bits below FP32.
+    torch.testing.assert_close(output, layer.bias.to(x.dtype).unsqueeze(0), atol=0, rtol=0)

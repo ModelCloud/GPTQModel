@@ -646,11 +646,12 @@ class AwqGEMVTorchLinear(AwqGEMVLinear):
                 # old full-weight path used, so CPU BLAS rounding is unchanged.
                 product = torch.matmul(inputs_fp32, weight.t().contiguous())
                 if bias is not None:
-                    if bias.dtype == torch.float64 and product.dtype != torch.float64:
+                    tile_bias = bias[start:stop]
+                    if tile_bias.dtype == torch.float64 and product.dtype != torch.float64:
                         # Preserve an FP64 bias's low bits through the add.
-                        product = product + bias
+                        product = product + tile_bias
                     else:
-                        product.add_(bias)
+                        product.add_(tile_bias)
                 output[:, start:stop].copy_(product.to(dtype=base_dtype))
 
         return finish_adapter(
