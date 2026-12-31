@@ -283,6 +283,12 @@ class AQLMLinear(WeightOnlyQuantLinear):
                 f"AQLM state tensor {key!r} must have dtype {self.code_dtype} "
                 f"and shape {self.code_shape}, got {codes.dtype} and {tuple(codes.shape)}."
             )
+        # Only signed 12-bit codes have spare container bits that decode would mask.
+        if isinstance(codes, torch.Tensor) and self.code_dtype == torch.int16 and self.nbits_per_codebook == 12:
+            try:
+                self._validate_code_range(codes)
+            except ValueError as exc:
+                raise RuntimeError(f"Invalid AQLM state tensor {key!r}: {exc}") from exc
         super()._load_from_state_dict(state_dict, prefix, *args, **kwargs)
 
     def _validate_code_range(self, codes: torch.Tensor) -> None:
@@ -293,7 +299,7 @@ class AQLMLinear(WeightOnlyQuantLinear):
             return
         lower = -(1 << (bits - 1))
         upper = (1 << (bits - 1)) - 1
-        low_value, high_value = torch.aminmax(codes.to(torch.int64))
+        low_value, high_value = torch.aminmax(codes if codes.dtype == torch.int16 else codes.to(torch.int64))
         if int(low_value) < lower or int(high_value) > upper:
             raise ValueError(
                 f"codes must fit the signed {bits}-bit container range "

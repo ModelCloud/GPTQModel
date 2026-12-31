@@ -545,3 +545,23 @@ def test_aqlm_lora_cancels_wide_base_without_retaining_decoded_weight(tile_value
 
     torch.testing.assert_close(actual, torch.zeros_like(actual), rtol=0, atol=0)
     assert not saved_shapes
+
+
+@pytest.mark.parametrize("assign", [False, True])
+@pytest.mark.parametrize("invalid", [-2049, 2048])
+def test_aqlm_linear_rejects_out_of_range_signed12_state_before_copy(assign, invalid):
+    layer = AQLMLinear(
+        bits=3, in_features=16, out_features=3, num_codebooks=2,
+        nbits_per_codebook=12, dtype=torch.float32, register_buffers=True,
+    )
+    before = {name: value.clone() for name, value in layer.state_dict().items()}
+    state = {name: torch.ones_like(value) for name, value in before.items()}
+    state["codes"][0, 0, 0] = invalid
+    with pytest.raises(RuntimeError, match="signed 12-bit"):
+        layer.load_state_dict(state, assign=assign)
+    for name, value in layer.state_dict().items():
+        assert torch.equal(value, before[name])
+
+    state["codes"][0, 0] = torch.tensor([-2048, 2047])
+    layer.load_state_dict(state, assign=assign)
+    assert torch.equal(layer.codes, state["codes"])
