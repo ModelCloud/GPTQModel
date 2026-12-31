@@ -165,7 +165,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [SpeechT5 ASR](#speecht5-asr) | `speecht5` |
 | [Wav2Vec2 encoder](#wav2vec2-encoder), Wav2Vec2 and HuBERT CTC, [Wav2Vec2 keyword spotting](#wav2vec2-keyword-spotting), [HuBERT frame features](#hubert-frame-features), [HuBERT audio classification](#hubert-audio-classification) | `wav2vec2`, `hubert` |
 | [LASR CTC](#lasr-ctc) | `lasr_ctc` |
-| Wav2Vec2-BERT CTC | `wav2vec2-bert` |
+| [Wav2Vec2-BERT encoder](#wav2vec2-bert-encoder) and CTC | `wav2vec2-bert` |
 | Wav2Vec2-Conformer CTC | `wav2vec2-conformer` |
 | [Data2Vec Audio encoder and CTC](#data2vec-audio-ctc) | `data2vec-audio` |
 | UniSpeech CTC | `unispeech` |
@@ -4191,6 +4191,33 @@ text = model.processor.batch_decode(ids, skip_special_tokens=True)
 
 The public Ghana and Ghana v2 checkpoints both use safetensors.
 [Ghana](https://huggingface.co/samwell/medasr-ghana) · [Ghana v2](https://huggingface.co/samwell/medasr-ghana-v2)
+
+### Wav2Vec2-BERT encoder
+
+Use `"architectures": ["Wav2Vec2BertModel"]` in the checkpoint configuration
+for standalone acoustic features. For example, set the `architectures` field
+in a local copy of the [English CV16 release](https://huggingface.co/hf-audio/wav2vec2-bert-CV16-en/tree/be3a861666d0d9379e1409e9d9f44fc98e535a1a).
+Keep the original safetensors and processor configuration. The encoder
+accepts bare or `wav2vec2_bert.`-prefixed weights and skips the CTC head.
+It needs no vocabulary or tokenizer.
+
+```python
+from gptqmodel import GPTQModel
+
+
+def encode_speech(checkpoint, waveform):
+    model = GPTQModel.load(checkpoint)
+    inputs = model.processor(audio=waveform, sampling_rate=16_000).to(model.model.device)
+    output = model(**inputs)
+    return output.last_hidden_state, output.extract_features
+```
+
+For one second of 16 kHz mono audio, CV16 produces 49 normalized input
+frames of width 160 in `extract_features` and 25 contextual frames of
+width 1024 after the adapter in `last_hidden_state`. GPTQ and plain AWQ
+target the four attention and four feed-forward linears per block. Calibrate
+with processed waveforms. The projection, relative-key embeddings,
+convolutions and adapter stay dense.
 
 ### Wav2Vec2-BERT CTC
 

@@ -10,6 +10,7 @@ from ..model_entry import TypedModelBase
 from ..runtime import (
     BaseModelOutput,
     OutputRecorder,
+    can_return_tuple,
     capture_outputs,
     create_bidirectional_mask,
     merge_with_config_defaults,
@@ -17,7 +18,7 @@ from ..runtime import (
 from ..runtime import initialization as init
 from ..seamless_m4t.modeling import SeamlessM4TFeatureProjection, SeamlessM4TSubsampler
 from ..speech_to_text.modeling import Speech2TextMLP
-from ..wav2vec2.modeling import Wav2Vec2ForCTC, Wav2Vec2MaskEmbedding
+from ..wav2vec2.modeling import Wav2Vec2BaseModelOutput, Wav2Vec2ForCTC, Wav2Vec2MaskEmbedding
 from ..wav2vec2_conformer.modeling import (
     Wav2Vec2ConformerAttn,
     Wav2Vec2ConformerConvolution,
@@ -161,6 +162,9 @@ class Wav2Vec2BertModel(TypedModelBase):
         else:
             super()._init_weights(module)
 
+    def get_input_embeddings(self):
+        return None
+
     def feature_lengths(self, lengths):
         if self.subsampler is not None:
             for layer in self.subsampler.layers:
@@ -171,10 +175,11 @@ class Wav2Vec2BertModel(TypedModelBase):
         lengths = self.feature_lengths(attention_mask.sum(-1))
         return torch.arange(frames, device=lengths.device) < lengths[:, None]
 
+    @can_return_tuple
     def forward(self, input_features, attention_mask=None, mask_time_indices=None, **kwargs):
         if input_features.ndim != 3 or not input_features.shape[0] or not input_features.shape[1]:
             raise ValueError("Wav2Vec2-BERT requires nonempty [batch, frames, channels] acoustic features")
-        state = self.feature_projection(input_features)
+        state, features = self.feature_projection(input_features, return_features=True)
         if self.config.apply_spec_augment and mask_time_indices is not None and self.mask_embedding is not None:
             state = self.mask_embedding(state, mask_time_indices)
         output = self.encoder(state, attention_mask=attention_mask, **kwargs)
@@ -183,7 +188,12 @@ class Wav2Vec2BertModel(TypedModelBase):
             state = state + 0.5 * self.mlp_dropout(self.mlp(state))
         if self.subsampler is not None:
             state = self.subsampler(state, attention_mask)
-        return BaseModelOutput(last_hidden_state=state, hidden_states=output.hidden_states, attentions=output.attentions)
+        return Wav2Vec2BaseModelOutput(
+            last_hidden_state=state,
+            extract_features=features,
+            hidden_states=output.hidden_states,
+            attentions=output.attentions,
+        )
 
 
 class Wav2Vec2BertForCTC(Wav2Vec2ForCTC):

@@ -117,8 +117,10 @@ class SeamlessM4TFeatureProjection(nn.Module):
         self.projection = nn.Linear(config.input_features, config.hidden_size)
         self.dropout = nn.Dropout(config.dropout if dropout is None else dropout)
 
-    def forward(self, state):
-        return self.dropout(self.projection(self.layernorm(state.to(self.projection.weight))))
+    def forward(self, state, *, return_features=False):
+        features = self.layernorm(state.to(self.projection.weight))
+        projected = self.dropout(self.projection(features))
+        return (projected, features) if return_features else projected
 
 
 class SeamlessM4TSpeechEncoder(TypedModelBase):
