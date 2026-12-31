@@ -6,7 +6,7 @@ from typing import Any, Dict, Optional
 
 import torch
 
-from gptqmodel_torch.conv1d import Conv1D
+from gptqmodel_torch.conv1d import is_conv1d
 
 from ..looper.checkpoint_modules import is_packed_module
 from ..looper.gptq_processor import GPTQProcessor, clone_gptq_config_for_module
@@ -77,7 +77,7 @@ class RPTQProcessor(GPTQProcessor):
 
     @staticmethod
     def _replay_weight(module: NamedModule, weight: torch.Tensor) -> torch.Tensor:
-        if isinstance(module.module, Conv1D):
+        if is_conv1d(module.module):
             return weight.t()
         return weight
 
@@ -103,7 +103,7 @@ class RPTQProcessor(GPTQProcessor):
             bits=result.bits,
             in_features=result.in_features,
             out_features=result.out_features,
-            bias=linear.bias is not None,
+            bias=getattr(linear, "bias", None) is not None,
             pack_dtype=task.qcfg.pack_dtype,
             dtype=module.module_dtype,
             activation_bits=result.activation_bits,

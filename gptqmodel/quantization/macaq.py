@@ -47,7 +47,7 @@ import torch
 import torch.nn as nn
 
 from gptqmodel_torch.awq_search import wide_float64
-from gptqmodel_torch.conv1d import Conv1D
+from gptqmodel_torch.conv1d import is_conv1d
 
 from ..looper.named_module import NamedModule
 from ..utils.arch import rocm_arch
@@ -1103,14 +1103,14 @@ class Macaq:
             self.layer = module
             self.name = getattr(module, "name", module.__class__.__name__)
 
-        if not isinstance(self.layer, (nn.Linear, Conv1D)):
+        if not (isinstance(self.layer, nn.Linear) or is_conv1d(self.layer)):
             raise ValueError(
                 f"MACaQ supports only `nn.Linear` and `transformers.Conv1D` layers, got "
                 f"`{self.layer.__class__.__name__}`."
             )
 
         weight = self.layer.weight
-        if isinstance(self.layer, Conv1D):
+        if is_conv1d(self.layer):
             rows, columns = weight.shape[1], weight.shape[0]
         else:
             rows, columns = weight.shape[0], weight.shape[1]
@@ -1230,7 +1230,7 @@ class Macaq:
 
     def _layer_weight(self) -> torch.Tensor:
         weight = self.layer.weight.data
-        if isinstance(self.layer, Conv1D):
+        if is_conv1d(self.layer):
             weight = weight.t()
         return weight.float()
 

@@ -13,7 +13,7 @@ from typing import Any, Dict, Optional
 import torch
 import torch.nn as nn
 
-from gptqmodel_torch.conv1d import Conv1D
+from gptqmodel_torch.conv1d import is_conv1d
 
 from ..looper.named_module import NamedModule
 from ..utils.fallback import should_use_fallback
@@ -789,13 +789,13 @@ class RPTQ:
             self._named_module = None
             self.layer = module
             self.name = getattr(module, "name", module.__class__.__name__)
-        if not isinstance(self.layer, (nn.Linear, Conv1D)):
+        if not (isinstance(self.layer, nn.Linear) or is_conv1d(self.layer)):
             raise ValueError(
                 "RPTQ supports only `nn.Linear` and `transformers.Conv1D` layers, got "
                 f"`{self.layer.__class__.__name__}`."
             )
         weight = self.layer.weight
-        if isinstance(self.layer, Conv1D):
+        if is_conv1d(self.layer):
             self.rows, self.columns = weight.shape[1], weight.shape[0]
         else:
             self.rows, self.columns = weight.shape[0], weight.shape[1]
@@ -932,7 +932,7 @@ class RPTQ:
 
     def _layer_weight(self) -> torch.Tensor:
         weight = self.layer.weight.data
-        if isinstance(self.layer, Conv1D):
+        if is_conv1d(self.layer):
             weight = weight.t()
         return weight
 

@@ -19579,8 +19579,11 @@ transient candidate planes remained after the helper pass:
 The shrink grid now resolves an unset `grid_budget` to 16 MiB on CPU (unchanged)
 and 32 MiB on GPU; explicit budgets, including `0`, are preserved. The AWQ clip
 grid keeps its previous 16 MiB CPU / 256 MiB GPU default. `_mse_normalizer`
-folds the candidate axis in bounded chunks and masks one cloned chunk in place,
-so the masked candidate grid never exists beside `scales`. Candidate order, the
+folds the candidate axis in chunks, with one boolean mask and one masked
+tensor per chunk. The shrink-grid path targets a quarter of the resolved
+budget for those tensors, clamped between 256 KiB and 8 MiB. The reduction
+also holds per-row vectors. A single candidate that exceeds the target is
+processed on its own. Candidate order, the
 strict first-minimum tie break, the power-of-two normalizer and the selected
 scale/zero remain bitwise identical. No persistent cache, environment switch or
 inference change is involved.
@@ -19602,12 +19605,12 @@ flowchart TD
     subgraph NEW["New: bounded candidate and normalizer chunks"]
         A2["Quantizer.fit_weight"] --> B2["_mse_shrink_grid"]
         B2 --> C2["budget: 16 MiB CPU / 32 MiB GPU<br/>or explicit grid_budget"]
-        C2 --> D2["candidate chunk plane within budget"]
-        D2 --> E2["score candidates in candidate order"]
-        E2 --> F2["_mse_normalizer"]
-        F2 --> G2["candidate-axis chunks<br/>clone one chunk and mask in place"]
+        C2 --> F2["_mse_normalizer"]
+        F2 --> G2["candidate-axis chunks<br/>one mask and masked values"]
         G2 --> H2["fold max into one per-row largest"]
         H2 --> I2["same power-of-two normalizer"]
+        I2 --> D2["allocate candidate work plane"]
+        D2 --> E2["score candidates in candidate order"]
         C2 -. "zero or tiny budget" .-> X1["single-candidate chunks"]
         E2 -. "NaN objective" .-> X2["+inf; never selected"]
     end
@@ -19664,9 +19667,10 @@ Scratch contract:
 - `_mse_shrink_grid` sizes its candidate chunk from the resolved budget; a
   single candidate can exceed the target for very wide rows. Candidate order,
   the strict first-minimum tie rule and NaN-to-`+inf` handling are unchanged.
-- `_mse_normalizer` folds the candidate axis in chunks of at most 256 KiB of
-  candidate-row elements, masks a clone of one chunk in place and never mutates
-  `scales`; the result is bitwise identical to the full-grid expression.
+- `_mse_normalizer` sizes each chunk for both the boolean mask and the masked
+  values. It reads `scales` without mutating it. Per-row reduction vectors are
+  additional scratch, and a single candidate can exceed the chunk target.
+  The result is bitwise identical to the full-grid expression.
 - The selected grid, stored weights, code bounds and replay values are
   unchanged; no persistent cache or inference state is added.
 

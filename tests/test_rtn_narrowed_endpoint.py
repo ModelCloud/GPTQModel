@@ -390,11 +390,11 @@ def test_packed_layer_dequantizes_to_the_narrowed_grid(bits):
     assert dequantized.abs().max().item() <= FP16_MAX
 
 
-@pytest.mark.skipif(not torch.cuda.is_available() or torch.version.hip is not None, reason="requires NVIDIA CUDA")
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA or ROCm accelerator is required")
 @pytest.mark.parametrize("sym", [True, False])
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16, torch.float32])
-def test_rtn_batches_cuda_groups_with_serial_fit_parity(monkeypatch, sym, dtype):
-    device = torch.device("cuda:0")
+def test_rtn_batches_accelerator_groups_with_serial_fit_parity(monkeypatch, sym, dtype):
+    device = torch.device("cuda", torch.cuda.current_device())
     generator = torch.Generator().manual_seed(57)
     weight = torch.randn(32, 9 * GROUP_SIZE + 7, generator=generator).to(device=device, dtype=dtype)
     weight[0, :GROUP_SIZE].zero_()

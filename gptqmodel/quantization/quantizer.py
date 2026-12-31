@@ -261,7 +261,29 @@ def _tensor_version(tensor: torch.Tensor) -> int | None:
         return None
 
 
-def _mse_normalizer(scales: torch.Tensor) -> torch.Tensor:
+_MSE_NORMALIZER_MIN_SCRATCH_BYTES = 256 << 10
+_MSE_NORMALIZER_MAX_SCRATCH_BYTES = 8 << 20
+
+
+def _mse_normalizer_scratch_bytes(grid_budget: int) -> int:
+    """Bound normalizer scratch while keeping the search workspace usable.
+
+    The normalizer releases each chunk before the shrink-grid candidate
+    plane is allocated. A quarter of the search budget, clamped between
+    256 KiB and 8 MiB, amortizes reduction launches on wide grids.
+    """
+
+    return max(
+        _MSE_NORMALIZER_MIN_SCRATCH_BYTES,
+        min(_MSE_NORMALIZER_MAX_SCRATCH_BYTES, grid_budget // 4),
+    )
+
+
+def _mse_normalizer(
+    scales: torch.Tensor,
+    *,
+    max_scratch_bytes: int = _MSE_NORMALIZER_MIN_SCRATCH_BYTES,
+) -> torch.Tensor:
     """Return one power-of-two residual normalizer per row for the shrink grid.
 
     The grid scores ``sum_j |deq_j - x_j| ** norm``.  Raising a residual to a
@@ -295,39 +317,23 @@ def _mse_normalizer(scales: torch.Tensor) -> torch.Tensor:
     rows = scales.shape[-1]
     candidates = scales.shape[0]
     if candidates == 0:
-        # Preserve the reduction's empty-input error instead of inventing a
-        # normalizer for a grid that cannot exist.
-        largest = torch.where(
-            torch.isfinite(scales) & (scales > 0),
-            scales,
-            torch.full_like(scales, float("inf")),
-        ).amax(dim=0)
-    else:
-        # Fold the candidate axis in bounded row chunks so the masked
-        # candidate grid never materializes beside the candidate scales
-        # themselves. The reduction is pure max over the same masked values,
-        # so it is bitwise identical to a single ``amax`` over the full grid.
-        chunk = max(
-            1,
-            min(candidates, (256 << 10) // max(1, rows * scales.element_size())),
+        return scales.amax(dim=0)  # Preserve the empty reduction error.
+
+    # The mask and masked values coexist during where. Size both together,
+    # with at least one candidate for grids wider than the target.
+    bytes_per_candidate = rows * (scales.element_size() + 1)  # bool mask
+    chunk = max(1, min(candidates, max_scratch_bytes // max(1, bytes_per_candidate)))
+    largest = None
+    for start in range(0, candidates, chunk):
+        block = scales[start:start + chunk]
+        # NaN and nonpositive steps compare false. Positive infinity already
+        # has the sentinel value. Any sentinel gives the row a unit normalizer.
+        block_largest = torch.where(block > 0, block, float("inf")).amax(dim=0)
+        largest = (
+            block_largest
+            if largest is None
+            else torch.maximum(largest, block_largest)
         )
-        largest = None
-        for start in range(0, candidates, chunk):
-            block = scales[start:start + chunk]
-            # ``amax`` over a masked block keeps the reduction on the device;
-            # rows with no usable step fall back to a unit normalizer
-            # (all-zero groups, NaN/inf candidates). Their objectives stay
-            # non-finite or exactly zero, which the caller's NaN handling
-            # already covers.
-            work = block.clone()
-            work.masked_fill_(~torch.isfinite(work), float("inf"))
-            work.masked_fill_(work <= 0, float("inf"))
-            block_largest = work.amax(dim=0)
-            largest = (
-                block_largest
-                if largest is None
-                else torch.maximum(largest, block_largest)
-            )
     usable = torch.isfinite(largest) & (largest > 0)
     largest = torch.where(usable, largest, torch.ones_like(largest))
     # ``frexp`` splits a finite positive value into a mantissa in ``[0.5, 1)``
@@ -774,7 +780,11 @@ def _mse_shrink_grid(
     # absolute magnitude to zero for a high ``mse`` or a rescaled row.  The
     # division is exact in every supported dtype, so a zero error stays zero
     # and equal candidates stay equal.
-    normalizer = _mse_normalizer(scales).unsqueeze(-1)
+    budget = MSEConfig.resolve_grid_budget_bytes(grid_budget, dev)
+    normalizer = _mse_normalizer(
+        scales,
+        max_scratch_bytes=_mse_normalizer_scratch_bytes(budget),
+    ).unsqueeze(-1)
     # The affine path needs only the ``q`` workspace; trits additionally
     # hold two f32 dequant masks while forming the output.
     elem_size = torch.empty((), dtype=work_dtype).element_size()
@@ -788,7 +798,6 @@ def _mse_shrink_grid(
     # per-candidate launch storm and feeds the wide memory bus; on CPU the same
     # footprint only evicts the L3-resident working set the sequential loop
     # enjoyed, so ``None`` resolves to a small CPU default.
-    budget = MSEConfig.resolve_grid_budget_bytes(grid_budget, dev)
     chunk = max(
         1, min(n_candidates, budget // max(bytes_per_elem * rows * cols, 1))
     )
