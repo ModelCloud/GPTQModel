@@ -41,7 +41,7 @@ request's KV. Even an identical text prompt replays its last token.
 from gptqmodel import KVCacheConfig, RadixConfig
 
 def run_cached(model):
-    policy = KVCacheConfig(backend="paged", page_size=4, radix=RadixConfig(max_pages=64))
+    policy = KVCacheConfig(backend="paged", tokens_per_page=4, radix=RadixConfig(max_pages=64))
     with model.continuous_batcher(kv=policy) as worker:
         worker.submit([1, 2, 3, 4, 5, 6, 7, 8, 9], max_new_tokens=1).result()
         tokens = worker.submit([1, 2, 3, 4, 5, 6, 10], max_new_tokens=1).result()
@@ -63,7 +63,7 @@ from gptqmodel import GPTQModel, KVBitsConfig, KVCacheConfig, RadixConfig, SealK
 def decode(path, input_ids):
     policy = KVCacheConfig(
         backend="paged",
-        page_size=16,
+        tokens_per_page=16,
         radix=RadixConfig(max_pages=256, max_state_bytes=1 << 30, partial_prefix=True),
         quant=SealKVConfig(bits=KVBitsConfig(key=4, value=3)),
     )
@@ -199,7 +199,7 @@ from gptqmodel_torch import KVCacheConfig, RadixConfig
 
 def compare_prefix_reuse(model):
     def run(capacity):
-        policy = KVCacheConfig(backend="paged", page_size=2, radix=RadixConfig(max_pages=capacity))
+        policy = KVCacheConfig(backend="paged", tokens_per_page=2, radix=RadixConfig(max_pages=capacity))
         dispatch = model.continuous_dispatch(kv=policy)
 
         def one_token(name, prompt):

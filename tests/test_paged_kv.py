@@ -80,10 +80,10 @@ def _run(dispatch, prompt):
 def test_warm_cold_and_branch_ownership(quantize):
     model = _model()
     quant = SealKVConfig(bits=quantize if isinstance(quantize, KVBitsConfig) else KVBitsConfig()) if quantize else None
-    policy = KVCacheConfig(backend="paged", page_size=4, radix=RadixConfig(), quant=quant)
+    policy = KVCacheConfig(backend="paged", tokens_per_page=4, radix=RadixConfig(), quant=quant)
     dispatch = BaseQModel.continuous_dispatch(model, kv=policy)
     control = BaseQModel.continuous_dispatch(model, kv=KVCacheConfig(
-        backend="paged", page_size=4, attn="gather", quant=quant,
+        backend="paged", tokens_per_page=4, attn="gather", quant=quant,
     ))
     for prompt in ([1, 2, 3, 4, 5], [1, 2, 3, 4, 6], [1, 2, 3, 8, 9]):
         assert _run(dispatch, prompt) == _run(control, prompt)
@@ -106,12 +106,16 @@ def test_warm_cold_and_branch_ownership(quantize):
 
 
 def test_paged_policy_replacement_and_snapshot():
+    assert KVCacheConfig(backend="paged").tokens_per_page == 16
+    with pytest.raises(TypeError, match="page_size"):
+        KVCacheConfig(backend="paged", page_size=4)
     model = _model()
-    policy = KVCacheConfig(backend="paged", page_size=4, radix=RadixConfig(max_pages=7),
+    policy = KVCacheConfig(backend="paged", tokens_per_page=4, radix=RadixConfig(max_pages=7),
                            quant=SealKVConfig(bits=KVBitsConfig(4, 3), seed=8))
     BaseQModel.configure_kv(model, policy)
     dispatch = BaseQModel.continuous_dispatch(model)
     assert dispatch.kv_config.quant.bits == KVBitsConfig(4, 3)
+    assert dispatch.page_size == 4
     assert dispatch.kv_config.quant.seed == 8 and dispatch.max_prefix_pages == 7
     dense = BaseQModel.continuous_dispatch(model, kv=KVCacheConfig(backend="paged"))
     assert dense.kv_config.quant is None and dense.max_prefix_pages == 0
@@ -124,7 +128,7 @@ def test_paged_policy_replacement_and_snapshot():
     {"backend": "static", "quant": SealKVConfig()},
     {"backend": "dynamic", "radix": RadixConfig()},
     {"backend": "paged", "quant": TurboQuantConfig()},
-    {"backend": "paged", "page_size": 0},
+    {"backend": "paged", "tokens_per_page": 0},
     {"backend": "paged", "quant": SealKVConfig(balance=True)},
 ])
 def test_invalid_kv_policy(options):
@@ -134,7 +138,7 @@ def test_invalid_kv_policy(options):
 
 def test_incomplete_page_fork_and_eviction():
     model = _model()
-    dispatch = BaseQModel.continuous_dispatch(model, kv=KVCacheConfig(backend="paged", page_size=8, radix=RadixConfig(max_pages=1)))
+    dispatch = BaseQModel.continuous_dispatch(model, kv=KVCacheConfig(backend="paged", tokens_per_page=8, radix=RadixConfig(max_pages=1)))
     first = _run(dispatch, [1, 2, 3])
     _run(dispatch, [1, 2, 4])
     assert dispatch.cache_stats().reused_tokens == 2
@@ -184,9 +188,9 @@ def test_standalone_uses_shared_kernel_and_batcher_stats():
         "rope_theta": 10000.0, "rms_norm_eps": 1e-5,
     })
     reference = model.continuous_dispatch(
-        kv=KVCacheConfig(backend="paged", page_size=4, attn="gather", quant=SealKVConfig())
+        kv=KVCacheConfig(backend="paged", tokens_per_page=4, attn="gather", quant=SealKVConfig())
     )
-    policy = KVCacheConfig(backend="paged", page_size=4, radix=RadixConfig(), quant=SealKVConfig())
+    policy = KVCacheConfig(backend="paged", tokens_per_page=4, radix=RadixConfig(), quant=SealKVConfig())
     with model.continuous_batcher(kv=policy) as batcher:
         for prompt in ([1, 2, 3, 4, 5], [1, 2, 3, 4, 9]):
             assert batcher.submit(prompt, max_new_tokens=2).result(timeout=15) == _run(reference, prompt)
@@ -196,7 +200,7 @@ def test_standalone_uses_shared_kernel_and_batcher_stats():
 
 def test_disabled_partial_prefix_and_full_page_replay():
     model = _model()
-    dispatch = BaseQModel.continuous_dispatch(model, kv=KVCacheConfig(backend="paged", page_size=4, radix=RadixConfig(partial_prefix=False)))
+    dispatch = BaseQModel.continuous_dispatch(model, kv=KVCacheConfig(backend="paged", tokens_per_page=4, radix=RadixConfig(partial_prefix=False)))
     _run(dispatch, [1, 2, 3, 4, 5])
     _run(dispatch, [1, 2, 3, 6])
     assert dispatch.cache_stats().reused_tokens == 0
@@ -210,7 +214,7 @@ def test_failed_step_never_publishes_partly_written_page():
         cache.update(values, values, 0)
         raise RuntimeError("failed after cache write")
 
-    dispatch = ContinuousDispatch(fail, device="cpu", dtype=torch.float32, kv=KVCacheConfig(backend="paged", page_size=1, radix=RadixConfig()))
+    dispatch = ContinuousDispatch(fail, device="cpu", dtype=torch.float32, kv=KVCacheConfig(backend="paged", tokens_per_page=1, radix=RadixConfig()))
     dispatch.submit("bad", [1], max_new_tokens=1)
     with pytest.raises(RuntimeError, match="failed after cache write"):
         dispatch.step()

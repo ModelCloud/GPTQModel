@@ -424,7 +424,7 @@ def test_continuous_dispatch_matches_cached_generation():
         )
         expected[request_id] = result[0, len(prompt):].tolist()
 
-    dispatch = wrapper.continuous_dispatch(kv=KVCacheConfig(backend="paged", page_size=2, radix=RadixConfig()))
+    dispatch = wrapper.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=2, radix=RadixConfig()))
     actual = {request_id: [] for request_id in expected}
     for request_id, prompt in enumerate(prompts):
         dispatch.submit(request_id, prompt, max_new_tokens=2)

@@ -124,7 +124,7 @@ def test_conditioned_late_join_preserves_generated_logits(family):
     wrapper = BaseQModel.__new__(BaseQModel)
     torch.nn.Module.__init__(wrapper)
     wrapper.model = model
-    dispatcher = wrapper.continuous_dispatch(kv=KVCacheConfig(backend="paged", page_size=2, radix=RadixConfig()), max_batch_size=2)
+    dispatcher = wrapper.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=2, radix=RadixConfig()), max_batch_size=2)
     events = []
     seen = []
 
@@ -170,7 +170,7 @@ def test_shared_pages_restart_with_the_matching_recurrent_state(family, layout):
     wrapper = BaseQModel.__new__(BaseQModel)
     torch.nn.Module.__init__(wrapper)
     wrapper.model = model
-    dispatcher = wrapper.continuous_dispatch(kv=KVCacheConfig(backend="paged", page_size=2, radix=RadixConfig()), max_batch_size=2)
+    dispatcher = wrapper.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=2, radix=RadixConfig()), max_batch_size=2)
     shared = [1, 3, 4, 7]
     dispatcher.submit("seed", shared + [5], max_new_tokens=1)
     for _ in range(5):

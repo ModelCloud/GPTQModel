@@ -364,7 +364,7 @@ def test_dynamic_rotary_full_prefill_and_frequency_state_are_request_local(famil
         observed.append((kwargs["input_ids"].size(1), result.logits[:, -1]))
         return result
 
-    dispatch = BaseQModel.continuous_dispatch(SimpleNamespace(model=model, forward=record), kv=KVCacheConfig(backend="paged", page_size=2, radix=RadixConfig()))
+    dispatch = BaseQModel.continuous_dispatch(SimpleNamespace(model=model, forward=record), kv=KVCacheConfig(backend="paged", tokens_per_page=2, radix=RadixConfig()))
     rotary = model.model.rotary_emb if family == "llama" else model.model.layers[0].self_attn.rotary_emb
     saved = rotary.inv_freq
     original = saved.clone()

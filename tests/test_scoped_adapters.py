@@ -379,7 +379,7 @@ def test_mixed_lora_single_forward_and_independent_radix_roots(device, family, l
     assert not torch.allclose(expected[2], expected[1])
     calls = []
     hook = model.register_forward_hook(lambda _, args, output: calls.append(output.logits[:, -1].clone()))
-    engine = BaseQModel.continuous_dispatch(wrapper, kv=KVCacheConfig(backend="paged", page_size=2, radix=RadixConfig()), group_adapters=True)
+    engine = BaseQModel.continuous_dispatch(wrapper, kv=KVCacheConfig(backend="paged", tokens_per_page=2, radix=RadixConfig()), group_adapters=True)
     for ident, selection in enumerate(selections):
         engine.submit(ident, prompt, adapters=selection, max_new_tokens=1)
     assert engine.step() == []

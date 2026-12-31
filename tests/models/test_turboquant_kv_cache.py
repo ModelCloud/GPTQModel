@@ -440,7 +440,7 @@ def test_generate_beam_search_retains_packed_cache(loaded_models):
 def test_paged_generation_and_batching_share_policy(source):
     from gptqmodel import RadixConfig, SealKVConfig
 
-    policy = KVCacheConfig(backend="paged", page_size=2, radix=RadixConfig(max_pages=5),
+    policy = KVCacheConfig(backend="paged", tokens_per_page=2, radix=RadixConfig(max_pages=5),
                            quant=SealKVConfig(bits=KVBitsConfig(4, 3)))
     model = GPTQModel.load(source, device="cpu", dtype=torch.float32, kv=policy)
     ids = torch.tensor([[4, 5, 6], [4, 5, 7]])

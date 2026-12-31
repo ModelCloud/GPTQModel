@@ -630,7 +630,7 @@ class ContinuousDispatch:
                 raise ValueError("Continuous dispatch requires backend='paged'")
             if (page_size, max_prefix_pages, max_prefix_state_bytes) != (16, 256, DEFAULT_PREFIX_STATE_BYTES):
                 raise ValueError("Set page and prefix limits in kv only")
-            page_size = kv.page_size
+            page_size = kv.tokens_per_page
             max_prefix_pages = kv.radix.max_pages if kv.radix else 0
             max_prefix_state_bytes = kv.radix.max_state_bytes if kv.radix else 0
         if page_size < 1 or max_batch_size < 1 or max_prefix_pages < 0:
@@ -679,7 +679,7 @@ class ContinuousDispatch:
         self.max_prefix_pages = max_prefix_pages
         self.max_prefix_position = max_prefix_position
         self.kv_config = kv or KVCacheConfig(
-            backend="paged", page_size=page_size, attn="gather",
+            backend="paged", tokens_per_page=page_size, attn="gather",
             radix=RadixConfig(max_pages=max_prefix_pages, max_state_bytes=max_prefix_state_bytes),
         )
         self._codec = None

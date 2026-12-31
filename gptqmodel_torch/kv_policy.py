@@ -146,7 +146,7 @@ class KVCacheConfig:
     """A complete cache policy. None for quant or radix disables that feature."""
 
     backend: Literal["dynamic", "static", "paged"] = "dynamic"
-    page_size: int | None = None
+    tokens_per_page: int | None = None
     radix: RadixConfig | None = None
     quant: SealKVConfig | TurboQuantConfig | None = None
     attn: Literal["native", "gather"] = "native"
@@ -159,15 +159,15 @@ class KVCacheConfig:
         if self.radix is not None and not isinstance(self.radix, RadixConfig):
             raise TypeError("radix requires RadixConfig or None")
         if self.backend != "paged":
-            if self.radix is not None or self.page_size is not None or self.attn != "native":
-                raise ValueError("radix, page_size and paged attention require the paged backend")
+            if self.radix is not None or self.tokens_per_page is not None or self.attn != "native":
+                raise ValueError("radix, tokens_per_page and paged attention require the paged backend")
             if self.backend == "static" and self.quant is not None:
                 raise ValueError("Static KV quantization is unsupported")
             return
-        if self.page_size is None:
-            object.__setattr__(self, "page_size", 16)
-        if type(self.page_size) is not int or self.page_size < 1:
-            raise ValueError("page_size must be a positive integer")
+        if self.tokens_per_page is None:
+            object.__setattr__(self, "tokens_per_page", 16)
+        if type(self.tokens_per_page) is not int or self.tokens_per_page < 1:
+            raise ValueError("tokens_per_page must be a positive integer")
         if self.attn not in ("native", "gather"):
             raise ValueError("attn must be native or gather")
         quant = self.quant
