@@ -23,8 +23,9 @@ class ConvNextBaseConfig(ModelingConfig):
 
     def __post_init__(self, **kwargs):
         super().__post_init__(**kwargs)
-        if self.architectures and (len(self.architectures) != 1 or self.architectures[0] not in self._architectures):
-            raise ValueError(f"ConvNeXt expects one of {self._architectures}")
+        standalone = self.model_type == "convnext" and self.architectures == ["ConvNextModel"]
+        if self.architectures and self._architecture not in self.architectures and not standalone:
+            raise ValueError(f"ConvNeXt requires a {self._architecture} checkpoint")
         if tuple(self.depths) != TINY_DEPTHS or self.num_stages != 4 or len(self.hidden_sizes) != 4:
             raise ValueError("ConvNeXt Tiny requires four stages with depths 3, 3, 9 and 3")
         if self.hidden_act != "gelu" or self.patch_size < 1:
@@ -33,7 +34,7 @@ class ConvNextBaseConfig(ModelingConfig):
 
 class ConvNextConfig(ConvNextBaseConfig):
     model_type = "convnext"
-    _architectures = ("ConvNextForImageClassification", "ConvNextModel")
+    _architecture = "ConvNextForImageClassification"
     layer_scale_init_value: float = 1e-6
 
     def __post_init__(self, **kwargs):
@@ -44,4 +45,4 @@ class ConvNextConfig(ConvNextBaseConfig):
 
 class ConvNextV2Config(ConvNextBaseConfig):
     model_type = "convnextv2"
-    _architectures = ("ConvNextV2ForImageClassification",)
+    _architecture = "ConvNextV2ForImageClassification"

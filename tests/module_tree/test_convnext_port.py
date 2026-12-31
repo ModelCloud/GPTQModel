@@ -174,5 +174,5 @@ def test_convnext_feature_dispatch(tmp_path):
         output = features(pixel_values=image)
         assert output.last_hidden_state.shape == (2, 64, 2, 3)
         torch.testing.assert_close(classifier.classifier(output.pooler_output), classifier(image).logits)
-    with pytest.raises(ValueError, match="expects one"):
+    with pytest.raises(ValueError, match="ConvNextV2ForImageClassification"):
         ConvNextV2Config(architectures=["ConvNextModel"])
