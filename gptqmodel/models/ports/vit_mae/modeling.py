@@ -128,6 +128,9 @@ class ViTMAEForPreTraining(ViTMAEBase):
 
     def __init__(self, config):
         super().__init__(config)
+        count = (config.image_size // config.patch_size) ** 2
+        if int(count * (1 - config.mask_ratio)) == count:
+            raise ValueError("ViT-MAE reconstruction requires at least one masked patch")
         self.vit = ViTMAEModel(config)
         self.decoder = ReconstructionDecoder(config)
         self.post_init()

@@ -174,3 +174,11 @@ def test_vit_mae_packed_reload(tmp_path, recipe, features):
         expected = working(**inputs)
         for key in ("last_hidden_state" if features else "logits", "mask", "ids_restore"):
             torch.testing.assert_close(actual[key], expected[key], atol=0, rtol=0)
+
+
+@pytest.mark.parametrize("ratio", [0.0, 1e-18])
+def test_reconstruction_rejects_empty_effective_mask(ratio):
+    config = ViTMAEConfig(**_TINY, architectures=["ViTMAEModel"], mask_ratio=ratio)
+    assert ViTMAEModel(config).eval()(torch.rand(1, 3, 16, 16)).mask.sum() == 0
+    with pytest.raises(ValueError, match="at least one masked patch"):
+        ViTMAEForPreTraining(config)
