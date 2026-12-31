@@ -1044,3 +1044,99 @@ def test_gptq_linear_zero_outputs_supports_meta_autograd():
     y.sum().backward()
     assert x.grad is not None and x.grad.shape == x.shape and x.grad.is_meta
     assert layer.bias.grad is not None and layer.bias.grad.shape == (0,) and layer.bias.grad.is_meta
+
+
+@pytest.mark.parametrize("device", DEVICES)
+@pytest.mark.parametrize("shape", [(0, 64), (2, 0, 64)], ids=["rows", "batched"])
+@pytest.mark.parametrize(
+    "trainable",
+    [("x",), ("bias",), ("scales",), ("x", "bias", "scales")],
+    ids=["input", "bias", "scales", "all"],
+)
+def test_gptq_linear_empty_rows_preserves_shape_and_autograd(device, shape, trainable, monkeypatch):
+    layer = GPTQLinear(64, 16, 32, True, checkpoint_format="gptq_v2").to(device)
+    layer.qweight.fill_(0x11111111)
+    layer.qzeros.zero_()
+    layer.scales.fill_(0.5).requires_grad_("scales" in trainable)
+    layer.bias.requires_grad_("bias" in trainable)
+
+    def reject_decode(*args, **kwargs):
+        pytest.fail("empty GPTQ batch decoded weights")
+
+    x = torch.empty(shape, dtype=torch.float16, device=device, requires_grad="x" in trainable)
+    autocast_dtype = torch.float16 if device == "cuda" else torch.bfloat16
+    with monkeypatch.context() as patch, torch.autocast(device, dtype=autocast_dtype):
+        patch.setattr(layer, "_decode_tile", reject_decode)
+        output = layer(x)
+        with torch.no_grad():
+            assert not layer(x).requires_grad
+    assert output.shape == (*shape[:-1], 16)
+    assert output.dtype == x.dtype and output.device == x.device
+    assert output.requires_grad
+    output.sum().backward()
+    for name, operand in (("x", x), ("bias", layer.bias), ("scales", layer.scales)):
+        if name in trainable:
+            assert operand.grad is not None, f"missing gradient for {name}"
+            torch.testing.assert_close(operand.grad, torch.zeros_like(operand), atol=0, rtol=0)
+        else:
+            assert operand.grad is None
+
+    control = torch.ones((2, 64), dtype=x.dtype, device=device)
+    control_output = layer(control)
+    expected = torch.full((2, 16), 32.0, dtype=x.dtype, device=device)
+    torch.testing.assert_close(control_output, expected, atol=0, rtol=0)
+
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_gptq_linear_empty_rows_validates_input_width(device):
+    layer = GPTQLinear(64, 16, 32, True, checkpoint_format="gptq_v2").to(device)
+    x = torch.empty((0, 63), dtype=torch.float32, device=device)
+    with pytest.raises(ValueError, match="64"):
+        layer(x)
+    x = torch.empty((2, 0, 65), dtype=torch.float32, device=device, requires_grad=True)
+    with pytest.raises(ValueError, match="64"):
+        layer(x)
+
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_gptq_linear_empty_rows_rejects_integer_activations(device):
+    layer = GPTQLinear(64, 16, 32, False).to(device)
+    with pytest.raises(TypeError, match="floating point"):
+        layer(torch.empty((0, 64), dtype=torch.int64, device=device))
+
+
+@pytest.mark.parametrize("device", DEVICES)
+@pytest.mark.parametrize("rows", [0, 2])
+def test_gptq_linear_empty_rows_rejects_zero_input_width(device, rows):
+    layer = GPTQLinear(0, 16, 32, False).to(device)
+    with pytest.raises(ValueError, match="positive input width"):
+        layer(torch.empty((rows, 0), device=device))
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA device mismatch check")
+def test_gptq_linear_empty_rows_validates_device():
+    layer = GPTQLinear(64, 16, 32, True, checkpoint_format="gptq_v2").cuda()
+    x = torch.empty((0, 64), dtype=torch.float32, device="cpu")
+    with pytest.raises(RuntimeError, match="same device"):
+        layer(x)
+
+
+@pytest.mark.parametrize("device", DEVICES)
+@pytest.mark.parametrize("shape", [(0, 512), (2, 0, 512)], ids=["rows", "batched"])
+def test_gptq_linear_empty_rows_bounds_scratch(device, shape):
+    layer = GPTQLinear(512, 4096, 128, True, checkpoint_format="gptq_v2").to(device)
+    layer.qweight.zero_()
+    layer.qzeros.zero_()
+    layer.scales.fill_(1)
+    x = torch.empty(shape, dtype=torch.float32, device=device)
+
+    def run():
+        with torch.no_grad():
+            return layer(x)
+
+    peak = _measure_peak_mib(
+        torch.device(device),
+        run,
+        (layer.qweight, layer.qzeros, layer.scales, layer.g_idx, x),
+    )
+    assert peak < 0.1, f"{device} empty-row GPTQLinear peak {peak:.1f} MiB"
