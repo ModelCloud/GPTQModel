@@ -8,6 +8,7 @@ import difflib
 import hashlib
 import json
 import math
+import operator
 import os.path
 import tempfile
 import threading
@@ -14443,8 +14444,8 @@ class AQLMConfig(GPTQConfig):
         self.num_codebooks = _validate_smooth_int(
             "AQLMConfig", "num_codebooks", self.num_codebooks
         )
-        self.nbits_per_codebook = _validate_smooth_int(
-            "AQLMConfig", "nbits_per_codebook", self.nbits_per_codebook
+        self.nbits_per_codebook = operator.index(
+            _validate_smooth_int("AQLMConfig", "nbits_per_codebook", self.nbits_per_codebook)
         )
         self.in_group_size = _validate_smooth_int(
             "AQLMConfig", "in_group_size", self.in_group_size
