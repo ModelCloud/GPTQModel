@@ -1664,14 +1664,8 @@ set `"architectures": ["VideoMAEModel"]` in `config.json`. Keep
 `use_mean_pooling` enabled. The loader skips the pooling norm and
 classification head. The original architecture still returns class logits.
 
-```python
-from gptqmodel import GPTQModel
-
-model = GPTQModel.load("./videomae-features", device="cpu")
-inputs = model.processor(videos=frames, return_tensors="pt")
-features = model(**inputs).last_hidden_state
-```
-
+Follow the classification example below with the local directory as
+the first argument to `GPTQModel.load`. Read `model(**inputs).last_hidden_state`.
 Each 16-frame clip yields 1,568 vectors of width 768. An optional boolean
 `bool_masked_pos` of shape `[batch, 1568]` removes marked tubelets before
 attention. Leave the same positive number of visible tubelets in each clip.
