@@ -18,11 +18,11 @@ from typing import Any
 
 import torch
 
+from gptqmodel.quantization.awq.modules import SUPPORTED_GROUP_SIZES
 from gptqmodel.utils.kernel import get_kernel_config
 
 
 # Keep these sets aligned with the packing and kernel layouts we have tested.
-SUPPORTED_GROUP_SIZES = (32, 64, 128)
 SUPPORTED_SPLITS = (1, 2, 4, 8, 16, 32)
 MAX_PLAN_CACHE = 256
 

@@ -2579,8 +2579,8 @@ def select_quant_linear(
             # device for `forward`. A kernel that needs CUDA during
             # `post_init` (Marlin, ExLlamaV2, ...) would load and then fail, so
             # reject it here. The declaration is separate from
-            # `SUPPORTS_DEVICES`: Triton V2 needs CUDA to execute but its
-            # `post_init` is CPU-safe.
+            # `SUPPORTS_DEVICES`: a CUDA-only forward can still have a
+            # CPU-safe `post_init`.
             device_support = getattr(cls, "SUPPORTS_DEVICES", [])
             if (
                 DEVICE.ALL not in device_support

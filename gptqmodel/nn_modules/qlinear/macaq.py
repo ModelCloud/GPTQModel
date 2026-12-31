@@ -695,10 +695,9 @@ class MacaqLinear(WeightOnlyQuantLinear):
         # `compute_dtype`: `.to(dtype)` moves the buffers but not the attribute.
         dtype = self._forward_dtype(x_flat)
         if self.activation_precision == "w4a4":
-            # Fuse D1 scaling with an identity only when there is a scale to
-            # apply. An untransformed input can go to the direct packer.
+            # Large CUDA prefills can apply D1 directly without an identity rotation.
             bh = self.BH
-            if bh is None and self.pre_scale is not None:
+            if bh is None and self.pre_scale is not None and not macaq_cuda.use_direct_packer(x_flat, self.pre_scale):
                 bh = self._kernel_identity_bh
                 if bh is None or bh.device != x_flat.device or bh.dtype != dtype:
                     bh = torch.eye(self.had_block, dtype=dtype, device=x_flat.device)

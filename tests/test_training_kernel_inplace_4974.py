@@ -293,10 +293,9 @@ def test_awq_gemm_triton_function_allows_inplace_accumulation(monkeypatch, shape
     import types
 
     import gptqmodel.nn_modules.qlinear.gemm_awq_triton as gemm_triton
-    from gptqmodel.quantization.awq.modules.triton import gemm as triton_gemm
 
     weight = torch.randn(128, 128, device="cuda", dtype=torch.float16) / 8
-    monkeypatch.setattr(triton_gemm, "awq_dequantize_triton", lambda *args, **kwargs: weight)
+    monkeypatch.setattr("gptqmodel.quantization.awq.modules.dequant.awq_dequantize", lambda *args, **kwargs: weight)
     # The dequantise-then-GEMM path needs no compiled plan; the fused path is
     # covered by the kernel suites.
     monkeypatch.setattr(

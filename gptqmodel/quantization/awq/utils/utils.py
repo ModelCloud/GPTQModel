@@ -9,11 +9,6 @@ import torch
 
 
 ipex_available = importlib.util.find_spec("intel_extension_for_pytorch") is not None
-try:
-    triton_available = True
-except ImportError:
-    triton_available = False
-
 
 
 def compute_memory_used_pct(device):

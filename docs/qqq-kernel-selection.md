@@ -147,12 +147,20 @@ flowchart TD
     E -->|"yes"| H["Wait on readiness event and record consumer stream"]
     E -->|"no"| I["qqq_gemm()"]
     H --> I
-    F --> J["_repack_qqq_weight() writes graph-local INT4 words"]
+    F --> R{"NVIDIA with CUDA bindings?"}
+    R -->|yes| J["CUDA qqq_repack produces graph-local INT4 words"]
+    R -->|no| J2["Triton repack produces graph-local INT4 words"]
+    J2 --> I
     J --> I
     G --> K["Portable Torch matmul"]
     I --> L["Output"]
     K --> L
 ```
+
+On NVIDIA with CUDA bindings, the eager path repacks checkpoint words
+using native CUDA. A cold compiled call uses the same kernel through
+`gptqmodel::qqq_repack`. ROCm and installations without the bindings
+retain the Triton repacker. The fused W4A8 GEMM still requires Triton.
 
 Eager calls publish the packed operands and the event recorded after repacking
 as one cache entry. A consumer on another stream waits on that event and

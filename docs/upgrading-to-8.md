@@ -33,6 +33,11 @@ Triton for its own compiler. The standalone runtime ships no Triton kernels.
 For gated delta models, replace `triangular_solver="triton"` with
 `triangular_solver="auto"`. See the [solver dispatch table](gated-delta-triangular-solve.md).
 
+For direct decoder calls, import `paro_dequantize` from
+`gptqmodel.quantization.paro.modules.dequant` and `awq_dequantize` from
+`gptqmodel.quantization.awq.modules.dequant`. Both dispatch to native CUDA
+on eligible NVIDIA workloads and retain Triton fallbacks.
+
 The following operations can run without Triton. Native CUDA kernels use
 CUDA Python bindings and NVRTC on supported NVIDIA devices. A model may
 still use a separate Triton operation in the same forward.
@@ -40,12 +45,12 @@ still use a separate Triton operation in the same forward.
 | Operation | Migration | Remaining dependency |
 | --- | --- | --- |
 | GPTQ INT2/3/4/8 | [Packed weight decoding](triton-dispatch.md) uses CUDA on SM80+. | Wide INT3 FP32 output retains Triton when enabled. |
-| MXFP8 | CUDA decodes W8A16 weights for up to 16 rows and 32 MiB of weights. | Larger workloads prefer Triton when installed. |
+| MXFP8 | On SM89+, CUDA handles W8A16 through 16 rows with up to 32 MiB of weights, or 17–64 rows with up to 16 MiB. | Larger workloads prefer Triton when installed. |
 | W4A FP8 | Token packing, INT4 unpacking and packed grouped FP8 GEMM use CUDA. | NVFP4 has a separate packer. |
-| NVFP4 | CUDA handles W4A activation packing, decoding, group accumulation, wide bias and range repair. | CUDA handles W4A16 decode on SM89+. Larger prefills still prefer Triton. |
+| NVFP4 | CUDA handles W4A activation packing, decoding, group accumulation, wide bias and range repair. | [W4A16 on SM89+](nvfp4.md#execution-paths) prefers CUDA through 16 rows, or 32 rows with at most 8 MiB of packed weights. Larger prefills prefer Triton when installed. |
 | Jet Nemotron | BF16 chunk-state products use PyTorch batched matrix multiplication with FP32 output on NVIDIA SM80+. | No Triton kernel is required for this operation. |
 | FP8 W8A16 | BF16 lean prescale, output repair, block weight decoding and BF16 block overflow repair use CUDA. | Fused block GEMV still uses Triton. |
-| QQQ | Token quantization uses CUDA. | The optional W4A8 Triton GEMM remains available. |
+| QQQ | Token quantization and [checkpoint repacking](qqq-kernel-selection.md#compiled-portable-forward) use CUDA on eligible NVIDIA devices. | The optional W4A8 Triton GEMM remains available. |
 | Rank-16 LoRA | [Vector decode](torch-streaming-decode-dtype.md#cuda-and-hip-vector-decode) runs on CUDA for SM89, SM120 and SM121, and through HIPRTC on gfx1201. | The prefill epilogue uses CUDA, HIPRTC or Torch. Ada prefill uses CUDA for supported packed INT4 tiles. ROCm retains Triton for tiled weight decoding. |
 | bitsandbytes | [Scale expansion and standalone NF4/FP4 decoding](bitsandbytes-4bit-decode.md) use CUDA or Torch. | The tuned RDNA fused GEMM still uses Triton. |
 | TWLA | CUDA performs FP16 narrowing and marks rows requiring repair. | The fused ternary GEMM still uses Triton. |

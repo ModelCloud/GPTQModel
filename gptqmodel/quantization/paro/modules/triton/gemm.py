@@ -25,7 +25,6 @@ import triton.language as tl
 
 from gptqmodel.quantization.awq.modules.triton.dequant import _awq_lanes, _awq_shifts
 from gptqmodel.quantization.paro.modules.dequant import SUPPORTED_GROUP_SIZES
-from gptqmodel.quantization.paro.modules.dequant import paro_dequantize as paro_dequantize_triton
 from gptqmodel.utils.arch import tuning_family
 from gptqmodel.utils.kernel import get_kernel_config
 from gptqmodel.utils.triton_device import get_same_device_cm
@@ -371,7 +370,6 @@ def paro_gemm_triton_prefill(
 
 
 __all__ = [
-    "paro_dequantize_triton",
     "paro_gemm_launch_config",
     "paro_gemm_triton_decode",
     "paro_gemm_triton_prefill",

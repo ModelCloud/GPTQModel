@@ -86,6 +86,18 @@ def _compiled_quant_fake(x):
     )
 
 
+@torch.library.custom_op("gptqmodel::qqq_repack", mutates_args=(), device_types="cuda")
+def _compiled_repack(checkpoint: torch.Tensor, grouped: bool) -> torch.Tensor:
+    from .qqq_cuda import repack_weight
+
+    return repack_weight(checkpoint, grouped)
+
+
+@_compiled_repack.register_fake
+def _compiled_repack_fake(checkpoint, grouped):
+    return checkpoint.new_empty((checkpoint.shape[0] * 2, checkpoint.shape[1] // 2))
+
+
 @lru_cache(maxsize=1)
 def _qqq_gpu_gemm():
     """Return the fused W4A8 GEMM launcher, or ``None`` without Triton."""
@@ -1143,9 +1155,16 @@ class QQQTorchLinear(QQQLinear):
         storage in a decode-friendly order, not an INT8 or FP32 expansion, and
         the scales are the checkpoint scales unpermuted once.
         """
-        from .qqq_gemm_triton import _repack_qqq_weight
+        from . import qqq_cuda
 
-        packed = _repack_qqq_weight(self._checkpoint_B(), self._perm_i)
+        checkpoint = self._checkpoint_B()
+        if torch.version.hip is None and qqq_cuda.driver is not None and checkpoint.is_cuda:
+            repack = _compiled_repack if dynamo_is_compiling() else qqq_cuda.repack_weight
+            packed = repack(checkpoint, self.group_size != self.in_features)
+        else:
+            from .qqq_gemm_triton import _repack_qqq_weight
+
+            packed = _repack_qqq_weight(checkpoint, self._perm_i)
         if self.group_size == self.in_features:
             s_group = torch.empty(
                 0, dtype=self.s_group.dtype, device=packed.device

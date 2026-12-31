@@ -705,8 +705,11 @@ and `pre_mode` from the quant config: it registers `BH` only for
 both off a layer stores just `W_packed` (E2M1 nibbles), `W_scales` (E8M0
 bytes) and an optional `bias`. The W4A16 forward is then a plain MXFP4
 dequantize-matmul with no extra activation pass. When neither rotation nor
-D1 prescaling is requested, Triton W4A4 packs the BF16 activation grid directly.
-A prescale without a rotation still uses the fused kernel with an identity.
+D1 prescaling is requested, W4A4 packs the BF16 activation grid directly.
+For D1 prescaling without rotation, the eager CUDA packer multiplies in
+FP32 and rounds to BF16 before packing when the input has at least
+2,097,152 elements. Smaller prescaled calls and ROCm use the fused
+rotation path with an identity matrix.
 
 The checkpoint format follows the stored tensors:
 

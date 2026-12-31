@@ -40,9 +40,7 @@ from gptqmodel.nn_modules.qlinear._numerics import (
 )
 from gptqmodel.nn_modules.qlinear.paro import ParoLinear
 from gptqmodel.nn_modules.qlinear.paro_triton import ParoTritonLinear
-from gptqmodel.quantization.paro.modules.triton.gemm import (
-    paro_dequantize_triton,
-)
+from gptqmodel.quantization.paro.modules.dequant import paro_dequantize
 from gptqmodel.utils.paro import build_identity_rotation_buffers
 
 
@@ -152,14 +150,14 @@ def _old_triton_dense(module, rotated):
         torch.float16,
         torch.bfloat16,
     ):
-        weight = paro_dequantize_triton(
+        weight = paro_dequantize(
             module.qweight,
             module.scales,
             module.qzeros,
             dtype=rotated.dtype,
         )
     else:
-        weight = paro_dequantize_triton(module.qweight, module.scales, module.qzeros)
+        weight = paro_dequantize(module.qweight, module.scales, module.qzeros)
     if weight.dtype != rotated.dtype or weight.device != rotated.device:
         weight = weight.to(device=rotated.device, dtype=rotated.dtype)
     bias = module.bias

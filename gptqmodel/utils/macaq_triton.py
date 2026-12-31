@@ -363,11 +363,13 @@ def _quantize_mxfp4_rows(
 ) -> None:
     """Quantize ``x`` into caller-owned packed/E8M0 row buffers."""
 
-    if (pre_scale is None and not IS_ROCM and not torch.compiler.is_compiling()
-            and macaq_cuda.supported(x.device, torch.bfloat16)
-            and x.dtype in (torch.float16, torch.bfloat16, torch.float32)
-            and packed.is_contiguous() and e8m0.is_contiguous() and packed.data_ptr() % 4 == 0):
-        return macaq_cuda.quantize(x, packed, e8m0, rounding, round_bf16)
+    if (
+        macaq_cuda.use_direct_packer(x, pre_scale)
+        and packed.is_contiguous()
+        and e8m0.is_contiguous()
+        and packed.data_ptr() % 4 == 0
+    ):
+        return macaq_cuda.quantize(x, packed, e8m0, rounding, round_bf16, pre_scale=pre_scale)
     rows, k = x.shape
     groups = k // MXFP4_BLOCK
     block_groups = min(triton.next_power_of_2(groups), 16)

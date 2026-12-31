@@ -233,11 +233,8 @@ def test_paro_tile_column_policy():
 @pytest.mark.cuda
 @pytest.mark.parametrize("group_size", [32, 64, 128, "per_channel"])
 @pytest.mark.parametrize("out_dtype", [torch.float16, torch.bfloat16])
-def test_paro_dequantize_triton_column_range_matches_full(group_size, out_dtype):
-    pytest.importorskip("triton")
-    from gptqmodel.quantization.paro.modules.triton.gemm import (
-        paro_dequantize_triton,
-    )
+def test_paro_dequantize_column_range_matches_full(group_size, out_dtype):
+    from gptqmodel.quantization.paro.modules.dequant import paro_dequantize
 
     in_features = 256
     out_features = 256
@@ -247,7 +244,7 @@ def test_paro_dequantize_triton_column_range_matches_full(group_size, out_dtype)
     qweight = qweight.cuda()
     qzeros = qzeros.cuda()
     scales = scales.cuda()
-    full = paro_dequantize_triton(qweight, scales, qzeros)
+    full = paro_dequantize(qweight, scales, qzeros)
     for start, stop in (
         (0, 0),
         (0, 8),
@@ -257,11 +254,11 @@ def test_paro_dequantize_triton_column_range_matches_full(group_size, out_dtype)
         (248, 256),
         (0, 256),
     ):
-        tile = paro_dequantize_triton(qweight, scales, qzeros, col_start=start, col_stop=stop)
+        tile = paro_dequantize(qweight, scales, qzeros, col_start=start, col_stop=stop)
         assert tile.dtype == scales.dtype
         assert tile.shape == (in_features, stop - start)
         assert torch.equal(tile, full[:, start:stop])
-        direct = paro_dequantize_triton(
+        direct = paro_dequantize(
             qweight,
             scales,
             qzeros,
@@ -275,11 +272,8 @@ def test_paro_dequantize_triton_column_range_matches_full(group_size, out_dtype)
 
 @requires_nvidia_cuda
 @pytest.mark.cuda
-def test_paro_dequantize_triton_column_range_rejects_invalid():
-    pytest.importorskip("triton")
-    from gptqmodel.quantization.paro.modules.triton.gemm import (
-        paro_dequantize_triton,
-    )
+def test_paro_dequantize_column_range_rejects_invalid():
+    from gptqmodel.quantization.paro.modules.dequant import paro_dequantize
 
     qweight, qzeros, scales = _packed_buffers(4, 128, 128, 32, seed=7)
     qweight = qweight.cuda()
@@ -293,7 +287,7 @@ def test_paro_dequantize_triton_column_range_rejects_invalid():
         (64, 32),
     ):
         with pytest.raises(AssertionError):
-            paro_dequantize_triton(qweight, scales, qzeros, col_start=start, col_stop=stop)
+            paro_dequantize(qweight, scales, qzeros, col_start=start, col_stop=stop)
 
 
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
@@ -554,9 +548,7 @@ def test_paro_triton_wide_matmul_matches_matmul_fp32_reduce(dtype, bias_dtype, s
 @pytest.mark.cuda
 def test_paro_triton_streamed_cast_matches_full_decode_cast():
     pytest.importorskip("triton")
-    from gptqmodel.quantization.paro.modules.triton.gemm import (
-        paro_dequantize_triton,
-    )
+    from gptqmodel.quantization.paro.modules.dequant import paro_dequantize
 
     module = _module(
         ParoTritonLinear,
@@ -570,7 +562,7 @@ def test_paro_triton_streamed_cast_matches_full_decode_cast():
     x = torch.empty(1, 2048, dtype=torch.bfloat16, device="cuda")
     with torch.inference_mode():
         streamed = module._dequantize_triton_cast_streamed(x)
-        full = paro_dequantize_triton(module.qweight, module.scales, module.qzeros).to(torch.bfloat16)
+        full = paro_dequantize(module.qweight, module.scales, module.qzeros).to(torch.bfloat16)
     assert streamed.dtype == torch.bfloat16
     assert streamed.shape == full.shape
     assert torch.equal(streamed, full)
@@ -581,9 +573,7 @@ def test_paro_triton_streamed_cast_matches_full_decode_cast():
 def test_paro_triton_mismatch_dense_matches_full_decode(monkeypatch):
     pytest.importorskip("triton")
     from gptqmodel.nn_modules.qlinear import paro_triton as paro_triton_module
-    from gptqmodel.quantization.paro.modules.triton.gemm import (
-        paro_dequantize_triton,
-    )
+    from gptqmodel.quantization.paro.modules.dequant import paro_dequantize
 
     in_features = 128
     out_features = 256
@@ -603,7 +593,7 @@ def test_paro_triton_mismatch_dense_matches_full_decode(monkeypatch):
     x = torch.randn(128, in_features, dtype=torch.bfloat16, device="cuda")
     with torch.inference_mode():
         actual = module._forward_triton_dense(x)
-        weight = paro_dequantize_triton(module.qweight, module.scales, module.qzeros).to(
+        weight = paro_dequantize(module.qweight, module.scales, module.qzeros).to(
             device=x.device, dtype=x.dtype
         )
         bias = module.bias

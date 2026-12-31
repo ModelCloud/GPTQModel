@@ -1,9 +1,14 @@
 <!-- SPDX-FileCopyrightText: 2026 ModelCloud.ai
 SPDX-License-Identifier: Apache-2.0 -->
 
-# GPTQ Triton decode and small-M dispatch
+# GPTQ CUDA decode and small-M dispatch
 
 For single-iteration evaluation on NVIDIA SM80+, TorchLinear decodes contiguous 2-, 3-, 4- and 8-bit weights and zero points packed into INT32 with CUDA. Each thread handles one output column and unpacks one word for 2, 4 or 8 bits. For continuous INT3 it reads three INT32 words per 32 codes, including the two codes that span words. It respects the range-checked output dtype. Planar layouts, training and scale gradients bypass this kernel. When Triton is enabled, INT3 FP32 outputs above 16,777,216 elements keep the Triton path because the 4096 × 11008 benchmark showed no consistent CUDA gain.
+
+The shared `_decode_for_matmul` helper has separate CUDA limits. For eager
+NVIDIA calls with 32-bit packing it tries whole INT2/3/4/8 weights through
+4,194,304 output elements and INT2/4/8 column tiles through 8,388,608 elements.
+INT3 requires FP16 scales and FP16 output. It uses whole weights because 32 codes span three packed words.
 
 On Intel XPU, backend selection verifies the installed Triton runtime by decoding a 32 × 32 INT4 matrix on the current device. The probe checks every output against the expected value and caches the result per device. It uses fixed inputs so validation leaves the model RNG unchanged.
 
@@ -269,4 +274,38 @@ flowchart TD
     H --> I[lora16_into]
     E -. Launch failure .-> J[Raise CUDA error]
     style J fill:#fcc,color:#111
+```
+
+## CUDA migration coverage
+
+The packed CUDA decoder and the fused linear operators have different jobs.
+The [small-M benchmark](../tests/benchmark/benchmark_gptq_cuda_small_m.py)
+times native decode plus matmul against normal TorchLinear dispatch using CUDA
+events and a cold cache. A decoder win alone does not establish a fused GEMM win.
+
+| Operation | Previous path | Current CUDA coverage | Remaining work |
+| --- | --- | --- | --- |
+| [QQQ](qqq-kernel-selection.md) | Gather-based checkpoint permutation | Two packed reads per eight codes on NVIDIA with CUDA bindings | W4A8 GEMM, ROCm and binding fallback |
+| [MACaQ](macaq.md) | Identity rotation for D1 pre-scaling | Direct eligible W4A4 packing from 2,097,152 elements | Small activations and scaled GEMM |
+| [MXFP8 and NVFP4](nvfp4.md) | Short prefills above 16 rows used fused Triton | Up to 64 rows at 16 MiB for MXFP8 and 32 rows at 8 MiB for NVFP4 | Wide and long prefills |
+| AWQ and [PARO](paro.md) | Decoder exported through a Triton alias | Direct decoder imports | Fused projections and portable fallbacks |
+| NF28 | Split-K reduction imported the Triton module | CUDA flags and reduction load independently | Limb packing, partial products and HIP |
+
+The remaining kernel families include GPTQ fused GEMV/GEMM, bitsandbytes,
+GGUF, TWLA, MDBF, FTQ beam search and projection, FP8 block and Tenstorrent
+block-float operations, SealKV center encoding and attention, NF12 FP32 and
+NF57 HIP. Keep their correctness and performance comparisons until each
+replacement covers the same inputs and devices. Historical results, checkpoint
+field names and migration errors do not imply a runtime dependency.
+
+On GB10, standalone SealKV encoding of 16,384 rows at width 256 took roughly
+twice as long with CUDA as with Triton for 2-bit and 3-bit codes. Both produced
+identical bytes. Retain the large-row fallback when available.
+
+```mermaid
+flowchart LR
+    A[Packed operation] --> B{Eligible CUDA shape and device?}
+    B -->|Yes| C[Native CUDA]
+    B -->|No| D[Existing format-specific dispatch]
+    D --> E[Portable or fused kernel]
 ```

@@ -127,7 +127,7 @@ def test_packed_matmul_forward_backward_and_tiles(monkeypatch, bits):
         torch.testing.assert_close(tiled, y, rtol=0, atol=0)
 
 
-@pytest.mark.parametrize("bits", [2, 4, 8])
+@pytest.mark.parametrize("bits", [2, 3, 4, 8])
 def test_whole_weight_cuda_limit(monkeypatch, bits):
     pytest.importorskip("triton")
     from gptqmodel.nn_modules.triton_utils import dequant as backend
@@ -145,5 +145,7 @@ def test_whole_weight_cuda_limit(monkeypatch, bits):
         )
         if width == 2048:
             assert torch.equal(value, scales.new_full((2048, width), (1 << bits) - 1))
+            if bits == 3:
+                assert backend._decode_for_matmul(torch.float32, words, scales, zeros, groups, 3, 32, 7) is fallback
         else:
             assert value is fallback

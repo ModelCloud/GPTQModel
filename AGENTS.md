@@ -89,6 +89,8 @@ changed instructions or examples.
   Prefer native CUDA for new GPU kernels. Retire existing Triton paths when
   the replacement preserves correctness and wins measured decode and prefill
   comparisons. Preserve coverage for other devices and unsupported layouts.
+  Keep the [migration guide](docs/upgrading-to-8.md#triton-dependency-removal)
+  current when selectors or fallback conditions change.
 
 - Prefix every GPTQModel-owned CUDA, Triton and Gluon kernel entry with
   `cutlass_`, including kernels unrelated to CUTLASS. Use the package Triton JIT
