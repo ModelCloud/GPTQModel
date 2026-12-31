@@ -111,3 +111,27 @@ def test_solver_constraints_apply_before_export_kernel_selection():
     assert report.selected_kernel is None
     assert report.issues[0].component == "quantization"
     assert "bits" in report.issues[0].reason
+
+
+@pytest.mark.parametrize("device", [DEVICE.CUDA, DEVICE.ROCM, DEVICE.XPU, "xpu:0", "mps", DEVICE.MPS,
+                                    DEVICE.NPU, DEVICE.XLA, ["cpu", "cuda"]])
+def test_unavailable_accelerator_blocks_kernel_selection(monkeypatch, device):
+    from gptqmodel.utils import torch as torch_utils
+
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
+    if hasattr(torch, "xpu"):
+        monkeypatch.setattr(torch.xpu, "is_available", lambda: False)
+    monkeypatch.setattr(torch.backends.mps, "is_available", lambda: False)
+    monkeypatch.setattr(torch_utils, "HAS_NPU", False)
+    monkeypatch.setattr(torch_utils, "HAS_XLA", False)
+
+    report = GPTQModel.compatibility("llama", device=device, backend="torch")
+    assert report.selected_kernel is None
+    assert [issue.component for issue in report.issues] == ["device"]
+
+
+def test_mps_ordinal_outside_visible_range(monkeypatch):
+    monkeypatch.setattr(torch.backends.mps, "is_available", lambda: True)
+    report = GPTQModel.compatibility("llama", device="mps:1", backend="torch")
+    assert report.selected_kernel is None
+    assert report.issues[0].component == "device"
