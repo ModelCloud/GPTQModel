@@ -3034,6 +3034,15 @@ def _requires_tokenizer(cls) -> bool:
     return bool(getattr(cls, "require_load_tokenizer", True))
 
 
+def _lazy_checkpoint_aliases(cls, config):
+    """Read optional lazy checkpoint aliases without requiring BaseQModel."""
+
+    hook = getattr(cls, "get_lazy_checkpoint_aliases", None)
+    if callable(hook):
+        return hook(config)
+    return getattr(cls, "lazy_checkpoint_aliases", ())
+
+
 def _get_tokenizer_load_kwargs(model_init_kwargs: Dict) -> Dict:
     """Tokenizer options that must match the config/weight selection.
 
@@ -3769,10 +3778,12 @@ def ModelLoader(cls):
                         cls.resolve_checkpoint_map(target_model=model)
                     ),
                     target_model=model,
-                    checkpoint_aliases=cls.get_lazy_checkpoint_aliases(model.config),
+                    checkpoint_aliases=_lazy_checkpoint_aliases(cls, model.config),
                     zero_pad_row_suffixes=getattr(cls, "lazy_zero_pad_row_suffixes", ()),
                     checkpoint_key_for_load=getattr(cls, "checkpoint_key_for_lazy_load", None),
-                    index_from_shard_headers=cls.loader.checkpoint_index_from_shard_headers,
+                    index_from_shard_headers=bool(
+                        getattr(cls.loader, "checkpoint_index_from_shard_headers", False)
+                    ),
                 )
 
                 if checkpoint_source is None:
