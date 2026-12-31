@@ -510,7 +510,7 @@ mode = sys.argv[2]
 
 from gptqmodel import Tokenizer as NativeTokenizer
 
-from gptqmodel import BACKEND, GPTQModel, CalibrationConfig
+from gptqmodel import BACKEND, GPTQModel, CalibrationConfig, DtypeConfig, PlacementConfig
 from gptqmodel.quantization import OffloadConfig, GPTQConfig
 
 tokenizer = NativeTokenizer.load(src=model_dir)
@@ -532,17 +532,17 @@ if mode == "filter":
         group_size=32,
         desc_act=False,
         offload=OffloadConfig(enabled=False),
-        compute_device_filter=lambda devices: [d for d in devices if d.index != 0],
+        placement=PlacementConfig(compute_device_filter=lambda devices: [d for d in devices if d.index != 0]),
     )
-    model = GPTQModel.load(model_dir, quant=config, dtype=torch.float16, backend=BACKEND.TORCH)
+    model = GPTQModel.load(model_dir, quant=config, dtypes=DtypeConfig(compute=torch.float16), backend=BACKEND.TORCH)
 else:
     config = GPTQConfig(bits=4, group_size=32, desc_act=False, offload=OffloadConfig(enabled=False))
     model = GPTQModel.load(
         model_dir,
-        config,
-        dtype=torch.float16,
+        quant=config,
+        dtypes=DtypeConfig(compute=torch.float16),
         backend=BACKEND.TORCH,
-        device=("cuda:1",),
+        placement=PlacementConfig(device=("cuda:1",)),
     )
 
 after_load = bool(query(0)) if query is not None else None
