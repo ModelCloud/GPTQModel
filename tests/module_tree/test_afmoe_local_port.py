@@ -16,6 +16,7 @@ from gptqmodel.looper.loop_processor import CalibrationConfig
 from gptqmodel.looper.module_looper import ModuleLooper
 from gptqmodel.models.definitions.afmoe import AfMoeQModel
 from gptqmodel.models.loader import _convert_model_with_defuser
+from gptqmodel.models.ports.native.afmoe.configuration_afmoe import AfmoeConfig as VendoredAfmoeConfig
 from gptqmodel.models.ports.native.afmoe.modeling_afmoe import AfmoeForCausalLM as VendoredAfmoeForCausalLM
 from gptqmodel.quantization.config import AWQConfig
 from tests.test_afmoe_local_port import split_expert_checkpoint, tiny_config
@@ -48,6 +49,14 @@ def test_full_native_meta_inventory_matches_pinned_checkpoint_schema(checkpoint)
     del model
 
 
+def _native_config(config):
+    return VendoredAfmoeConfig.from_dict(
+        config.to_dict(),
+        attn_implementation=config._attn_implementation,
+        experts_implementation=config._experts_implementation,
+    )
+
+
 @pytest.mark.parametrize("device", ["cpu", "meta"])
 @pytest.mark.parametrize("dense_layers", [0, 1, 2])
 def test_real_checkpoint_owners_and_moe_consumers(device, dense_layers):
@@ -56,7 +65,7 @@ def test_real_checkpoint_owners_and_moe_consumers(device, dense_layers):
         checkpoint_model = AfmoeForCausalLM(config)
     source_keys = set(split_expert_checkpoint(checkpoint_model))
     with torch.device(device):
-        model = VendoredAfmoeForCausalLM(config)
+        model = VendoredAfmoeForCausalLM(_native_config(config))
     _convert_model_with_defuser(AfMoeQModel, model, cleanup_original=True)
     from gptqmodel_torch.checkpoint_keys import canonicalize_checkpoint_key
 
@@ -101,7 +110,7 @@ def test_real_checkpoint_owners_and_moe_consumers(device, dense_layers):
 def _routed_tiny_model(dense_layers, **overrides):
     torch.manual_seed(52)
     config = tiny_config(num_dense_layers=dense_layers, **overrides)
-    model = VendoredAfmoeForCausalLM(config).eval()
+    model = VendoredAfmoeForCausalLM(_native_config(config)).eval()
     _convert_model_with_defuser(AfMoeQModel, model, cleanup_original=True)
     with torch.no_grad():
         for layer in model.model.layers:
