@@ -170,7 +170,7 @@ def test_definition_plain_awq_policy_has_no_scale_groups():
 def test_public_plain_awq_packs_every_selected_linear_without_groups(tmp_path):
     from tokenizers import Tokenizer, decoders, models, pre_tokenizers, trainers
 
-    from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
+    from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, PlacementConfig
     from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
     from gptqmodel.quantization.config import AWQConfig
 
@@ -218,7 +218,7 @@ def test_public_plain_awq_packs_every_selected_linear_without_groups(tmp_path):
             device="cpu", group_size=16, fallback=None, offload_to_disk=False
         ),
         backend=BACKEND.TORCH,
-        dtype=torch.bfloat16,
+        dtypes=DtypeConfig(compute=torch.bfloat16),
     )
     samples = [
         {"input_ids": torch.tensor([[4, 5, 6, 7, 8, 9, 10, 11]]), "attention_mask": torch.ones(1, 8, dtype=torch.long)}
@@ -268,7 +268,7 @@ def test_public_plain_awq_packs_every_selected_linear_without_groups(tmp_path):
     output = tmp_path / "packed"
     wrapper.save(str(output))
     assert list(output.glob("*.safetensors"))
-    reloaded = GPTQModel.load(str(output), backend=BACKEND.TORCH, device="cpu", dtype=torch.bfloat16)
+    reloaded = GPTQModel.load(str(output), backend=BACKEND.TORCH, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.bfloat16))
     assert sum(isinstance(module, AwqTorchLinear) for module in reloaded.model.modules()) == len(expected)
     with torch.inference_mode():
         torch.testing.assert_close(

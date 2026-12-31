@@ -710,7 +710,7 @@ def test_gptq_dense_export_preserves_gpt2_conv1d_layout(tmp_path):
     """GPT-2 GPTQ weights export as published Conv1D [in, out] matrices."""
     from test_llama_local_port import save_tokenizer
 
-    from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, QuantizeConfig
+    from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, PlacementConfig, QuantizeConfig
 
     source = tmp_path / "gpt2"
     config = AutoConfig.for_model(
@@ -733,9 +733,9 @@ def test_gptq_dense_export_preserves_gpt2_conv1d_layout(tmp_path):
     model = GPTQModel.load(
         str(source),
         quant=quantize_config,
-        dtype=torch.float16,
+        dtypes=DtypeConfig(compute=torch.float16),
         backend=BACKEND.TORCH,
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
     )
     calibration = [
         {"input_ids": [1, 3, 5, 7, 9, 11, 13, 15], "attention_mask": [1] * 8}

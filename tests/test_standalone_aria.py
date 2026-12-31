@@ -9,6 +9,8 @@ from collections import defaultdict
 import pytest
 import torch
 
+from gptqmodel_torch import KVCacheConfig, RadixConfig
+
 
 def _source(path, layout):
     from safetensors.torch import save_file
@@ -90,7 +92,7 @@ def aria_checkpoints(tmp_path_factory):
 )
 @torch.inference_mode()
 def test_aria_image_logits_cache_dispatch_and_release_layouts(aria_checkpoints, device):
-    from gptqmodel import BACKEND, EagerAttn, GPTQModel
+    from gptqmodel import BACKEND, DtypeConfig, EagerAttn, GPTQModel, PlacementConfig
     from gptqmodel_torch import load_checkpoint
     from gptqmodel_torch.checkpoint import checkpoint_tensors
 
@@ -104,7 +106,7 @@ def test_aria_image_logits_cache_dispatch_and_release_layouts(aria_checkpoints, 
 
     model = load_checkpoint(packed["current"], device=device)
     oracle = GPTQModel.load(
-        str(packed["current"]), backend=BACKEND.TORCH, dtype=torch.float16, device=device, attn=EagerAttn(),
+        str(packed["current"]), backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16), placement=PlacementConfig(device=device), attn=EagerAttn(),
     ).model.eval()
     torch.manual_seed(617)
     pictures = torch.rand((3, 3, 16, 16)).to(device=device, dtype=torch.float16)
@@ -119,7 +121,7 @@ def test_aria_image_logits_cache_dispatch_and_release_layouts(aria_checkpoints, 
     ids_two = torch.tensor([[1, 9, 9, 9, 9, 4, 9, 9, 9, 9, 5]], device=device)
 
     greedy = {}
-    engine = model.continuous_dispatch(page_size=2)
+    engine = model.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=2, attn="gather", radix=RadixConfig()))
     events = defaultdict(list)
     for ident, (prompt, pixels, mask) in enumerate(((ids, pictures[:1], masks[:1]), (ids_two, pictures[1:], masks[1:]))):
         media = {"pixel_values": pixels, "pixel_mask": mask}

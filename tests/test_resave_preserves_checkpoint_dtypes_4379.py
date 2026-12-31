@@ -20,7 +20,7 @@ from safetensors.torch import load_file, save_file
 from tokenizers import Tokenizer, models, pre_tokenizers, trainers
 from transformers import LlamaConfig, LlamaForCausalLM, PreTrainedTokenizerFast
 
-from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, ShardConfig
+from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, PlacementConfig, ShardConfig
 from gptqmodel.models.writer import _quantization_config_for_model_config
 from gptqmodel.nn_modules.exllamav3_torch import ExllamaV3TorchLinear
 from gptqmodel.quantization import FORMAT
@@ -141,7 +141,7 @@ def test_gptq_resave_preserves_fp16_biases_under_bf16_config(tmp_path):
     assert len(biases) == 7
     assert all(dtype is torch.float16 for dtype, _ in biases.values())
 
-    loaded = GPTQModel.load(str(quantized), backend=BACKEND.TORCH, device="cpu")
+    loaded = GPTQModel.load(str(quantized), backend=BACKEND.TORCH, placement=PlacementConfig(device="cpu"))
     loaded.save(str(resaved))
     del loaded
 
@@ -238,7 +238,7 @@ def test_exl3_resave_preserves_fp16_sign_vectors(tmp_path, source_projection):
     assert all(dtype is torch.float16 for dtype, _ in sign_vectors.values())
 
     loaded = GPTQModel.load(
-        str(checkpoint), backend=BACKEND.EXL3_TORCH, device="cpu"
+        str(checkpoint), backend=BACKEND.EXL3_TORCH, placement=PlacementConfig(device="cpu")
     )
     loaded_buffers = dict(loaded.model.named_buffers())
     runtime = "model.layers.0.self_attn.q"
@@ -265,7 +265,7 @@ def test_exl3_resave_preserves_fp16_sign_vectors(tmp_path, source_projection):
     assert torch.equal(saved_trellis[1], original_trellis[1])
 
     # The re-saved artifact must remain loadable.
-    GPTQModel.load(str(resaved), backend=BACKEND.EXL3_TORCH, device="cpu")
+    GPTQModel.load(str(resaved), backend=BACKEND.EXL3_TORCH, placement=PlacementConfig(device="cpu"))
 
 
 def test_rejected_save_options_preserve_existing_checkpoint(tmp_path):

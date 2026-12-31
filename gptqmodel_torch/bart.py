@@ -217,16 +217,15 @@ class _SourceDecoder(_StandaloneDecoder):
             )
         return DecoderOutput(self.project_logits(x), cache)
 
-    def continuous_dispatch(self, *, page_size=16, max_batch_size=8, max_prefix_pages=256):
+    def continuous_dispatch(self, *, max_batch_size=8, kv=None):
         if self.training or self.device.type not in {"cpu", "cuda"}:
             raise ValueError("Continuous dispatch requires an evaluation-mode CPU or CUDA model")
         return ContinuousDispatch(
             self,
             device=self.device,
             dtype=self.dtype,
-            page_size=page_size,
+            kv=kv,
             max_batch_size=max_batch_size,
-            max_prefix_pages=max_prefix_pages,
             layer_count=len(self.layer_windows),
             vocab_size=self.config["vocab"],
             conditional=self.source_adapter() if self.supports_source else None,

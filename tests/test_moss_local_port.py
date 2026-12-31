@@ -305,7 +305,7 @@ def _write_tokenizer(path):
 @pytest.mark.parametrize("bypass", [None, "0", "1"])
 @torch.inference_mode()
 def test_moss_public_model_and_tokenizer_ignore_hostile_maps(tmp_path, monkeypatch, trust, bypass):
-    from gptqmodel import GPTQModel, HubConfig, RemoteCodeConfig
+    from gptqmodel import DtypeConfig, GPTQModel, HubConfig, PlacementConfig, RemoteCodeConfig
     model = _model()
     path = tmp_path / "nested"
     model.save(path)
@@ -322,7 +322,7 @@ def test_moss_public_model_and_tokenizer_ignore_hostile_maps(tmp_path, monkeypat
     monkeypatch.delenv("GPTQ_BYPASS_SAFETY_CHECKS", raising=False)
     if bypass is not None:
         monkeypatch.setenv("GPTQ_BYPASS_SAFETY_CHECKS", bypass)
-    loaded = GPTQModel.load(str(tmp_path), hub=HubConfig(subfolder="nested"), remote=RemoteCodeConfig(model=trust, tokenizer=trust), device="cpu", dtype=torch.float32,
+    loaded = GPTQModel.load(str(tmp_path), hub=HubConfig(subfolder="nested"), remote=RemoteCodeConfig(model=trust, tokenizer=trust), placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float32),
                             )
     assert isinstance(loaded, MossQModel) and isinstance(loaded.model, MossForCausalLM)
     assert loaded.trust_remote_code is False and not marker.exists()
@@ -334,14 +334,14 @@ def test_moss_public_model_and_tokenizer_ignore_hostile_maps(tmp_path, monkeypat
 @pytest.mark.parametrize("rotary", [4, 8])
 @pytest.mark.parametrize("offload", [False, True])
 def test_moss_public_awq_all_linears_two_roundtrips(tmp_path, rotary, offload):
-    from gptqmodel import BACKEND, GPTQModel
+    from gptqmodel import BACKEND, DtypeConfig, GPTQModel, PlacementConfig
     from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
     from gptqmodel.quantization.config import AWQConfig
     model = _model(rotary_dim=rotary)
     model.save(tmp_path)
     _write_tokenizer(tmp_path)
     qcfg = AWQConfig(device="cpu", group_size=16, fallback=None, offload_to_disk=offload)
-    wrapper = GPTQModel.load(str(tmp_path), quant=qcfg, backend=BACKEND.TORCH, dtype=torch.float16)
+    wrapper = GPTQModel.load(str(tmp_path), quant=qcfg, backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16))
     calibration = [{"input_ids": torch.tensor([[3, 4, 5, 6, 7, 8, 9, 10]]),
                     "attention_mask": torch.ones(1, 8, dtype=torch.long)} for _ in range(2)]
     planner, emitted = wrapper.awq_get_modules_for_scaling, []
@@ -376,7 +376,7 @@ def test_moss_public_awq_all_linears_two_roundtrips(tmp_path, rotary, offload):
         saved = tmp_path / f"quantized-{cycle}"
         wrapper.save(str(saved))
         assert list(saved.glob("*.safetensors")) and not list(saved.glob("*.bin"))
-        reloaded = GPTQModel.load(str(saved), backend=BACKEND.TORCH, device="cpu", dtype=torch.float16)
+        reloaded = GPTQModel.load(str(saved), backend=BACKEND.TORCH, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float16))
         snapshot = reloaded.model.state_dict()
         assert set(snapshot) == set(packed_state)
         for key, tensor in snapshot.items():
@@ -401,7 +401,7 @@ def test_moss_rejects_incompatible_layouts(kwargs, match):
 @pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.bfloat16])
 @torch.inference_mode()
 def test_moss_public_safetensors_failure_repair_retry(tmp_path, dtype):
-    from gptqmodel import GPTQModel
+    from gptqmodel import DtypeConfig, GPTQModel, PlacementConfig
 
     source = _model()
     source.save(tmp_path)
@@ -411,10 +411,10 @@ def test_moss_public_safetensors_failure_repair_retry(tmp_path, dtype):
     weights.write_bytes(b"invalid header")
     try:
         with pytest.raises(Exception, match="(?i)safetensor|header"):
-            GPTQModel.load(str(tmp_path), device="cpu", dtype=dtype)
+            GPTQModel.load(str(tmp_path), placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=dtype))
     finally:
         weights.write_bytes(saved)
-    loaded = GPTQModel.load(str(tmp_path), device="cpu", dtype=dtype)
+    loaded = GPTQModel.load(str(tmp_path), placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=dtype))
     assert isinstance(loaded.model, MossForCausalLM)
     ids = torch.tensor([[3, 5, 7]])
     source = source.to(dtype)
@@ -563,7 +563,7 @@ def _write_original_tokenizer_metadata(path, eos_token="<eom>"):
 @pytest.mark.parametrize("bypass", [None, "0", "1"])
 @pytest.mark.parametrize("eos_token", ["<|endoftext|>", "<eom>"])
 def test_moss_original_legacy_tokens_public_security_save_and_retry(tmp_path, monkeypatch, trust, bypass, eos_token):
-    from gptqmodel import GPTQModel, RemoteCodeConfig
+    from gptqmodel import DtypeConfig, GPTQModel, PlacementConfig, RemoteCodeConfig
     from gptqmodel.utils.loading import load_tokenizer
 
     model = _model()
@@ -576,7 +576,7 @@ def test_moss_original_legacy_tokens_public_security_save_and_retry(tmp_path, mo
         monkeypatch.delenv("GPTQ_BYPASS_SAFETY_CHECKS", raising=False)
     else:
         monkeypatch.setenv("GPTQ_BYPASS_SAFETY_CHECKS", bypass)
-    loaded = GPTQModel.load(str(tmp_path), device="cpu", dtype=torch.float32, remote=RemoteCodeConfig(model=trust, tokenizer=trust))
+    loaded = GPTQModel.load(str(tmp_path), placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float32), remote=RemoteCodeConfig(model=trust, tokenizer=trust))
     texts = ["Hello 中文 123", "def foo():\n    return 123\n\t\tpass", "<|Human|>: 你好<eoh>\n<|MOSS|>: Hi<eom>"]
     for text in texts:
         expected = _source_bpe_ids(text, vocab, [], added=added)

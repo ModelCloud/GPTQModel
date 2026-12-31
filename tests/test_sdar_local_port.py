@@ -239,10 +239,10 @@ def test_strict_load_canonical_roundtrip_and_sentinels(tmp_path):
     weights = load_file(source / "model.safetensors")
     weights.pop("model.norm.weight")
     save_file(weights, missing / "model.safetensors")
-    from gptqmodel import BACKEND, GPTQModel
+    from gptqmodel import BACKEND, DtypeConfig, GPTQModel, PlacementConfig
 
     with pytest.raises((ValueError, RuntimeError, KeyError)):
-        GPTQModel.load(str(missing), device="cpu", backend=BACKEND.TORCH, dtype=torch.float32)
+        GPTQModel.load(str(missing), placement=PlacementConfig(device="cpu"), backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float32))
 
 
 def test_initialization_embedding_replacement_and_nodes():
@@ -629,11 +629,11 @@ def test_generation_validation_and_partial_blocks():
 
 
 def test_gptqmodel_generate_accepts_tensor_and_tokenized_prompt(tmp_path):
-    from gptqmodel import BACKEND, GPTQModel
+    from gptqmodel import BACKEND, GPTQModel, PlacementConfig
 
     tiny_model().save(tmp_path)
     write_tiny_tokenizer(tmp_path)
-    wrapper = GPTQModel.load(str(tmp_path), backend=BACKEND.TORCH, device="cpu")
+    wrapper = GPTQModel.load(str(tmp_path), backend=BACKEND.TORCH, placement=PlacementConfig(device="cpu"))
     text = "hello world"
     prompt = wrapper.tokenizer(text, return_tensors="pt")
     options = {"max_new_tokens": 2, "block_size": 2, "mask_token_id": 31, "top_k": 1}
@@ -747,7 +747,7 @@ def test_loss_logits_to_keep_and_generation_strategies():
 
 
 def test_awq_plain_quantization_without_folds(tmp_path):
-    from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
+    from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, PlacementConfig
     from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
     from gptqmodel.quantization.config import AWQConfig
 
@@ -758,7 +758,7 @@ def test_awq_plain_quantization_without_folds(tmp_path):
         bits=4, group_size=16, device="cpu", offload_to_disk=False, fallback=None
     )
     wrapper = GPTQModel.load(
-        str(source), quant=settings, backend=BACKEND.TORCH, dtype=torch.float16
+        str(source), quant=settings, backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16)
     )
     before = {
         name: tensor.clone()
@@ -801,7 +801,7 @@ def test_awq_plain_quantization_without_folds(tmp_path):
     destination = tmp_path / "awq-packed"
     wrapper.save(str(destination))
     restored = GPTQModel.load(
-        str(destination), backend=BACKEND.TORCH, device="cpu", dtype=torch.float16
+        str(destination), backend=BACKEND.TORCH, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float16)
     )
     assert {
         name for name, module in restored.model.named_modules()
@@ -881,7 +881,7 @@ def test_sdar_loads_without_transformers(tmp_path):
 
 
 def test_gptq_load_hostile_auto_map_and_tiny_quantization(tmp_path):
-    from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, QuantizeConfig
+    from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, PlacementConfig, QuantizeConfig
     from gptqmodel.nn_modules.qlinear import BaseQuantLinear
 
     source = tmp_path / "source"
@@ -904,7 +904,7 @@ def test_gptq_load_hostile_auto_map_and_tiny_quantization(tmp_path):
     tokenizer_config["auto_map"] = {"AutoTokenizer": ["checkpoint_python.Qwen2Tokenizer", None]}
     (source / "tokenizer_config.json").write_text(json.dumps(tokenizer_config))
 
-    loaded = GPTQModel.load(str(source), device="cpu", backend=BACKEND.TORCH, dtype=torch.float32)
+    loaded = GPTQModel.load(str(source), placement=PlacementConfig(device="cpu"), backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float32))
     assert type(loaded.model) is SDARForCausalLM
     assert not marker.exists()
     assert loaded.tokenizer.encode("w1 w2", add_special_tokens=False) == [5, 6, 5, 7]
@@ -915,7 +915,7 @@ def test_gptq_load_hostile_auto_map_and_tiny_quantization(tmp_path):
     assert logits.shape == (1, 4, 32)
 
     settings = QuantizeConfig(bits=4, group_size=16, device="cpu", desc_act=False, offload_to_disk=False)
-    wrapper = GPTQModel.load(str(source), quant=settings, backend=BACKEND.TORCH, dtype=torch.float16)
+    wrapper = GPTQModel.load(str(source), quant=settings, backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16))
     expected_linears = {
         name for name, module in wrapper.model.named_modules()
         if isinstance(module, nn.Linear) and name.startswith("model.layers.")
@@ -946,7 +946,7 @@ def test_gptq_load_hostile_auto_map_and_tiny_quantization(tmp_path):
     assert not list(destination.rglob("*.py"))
     saved_config = json.loads((destination / "config.json").read_text())
     assert "auto_map" not in saved_config
-    restored = GPTQModel.load(str(destination), backend=BACKEND.TORCH, device="cpu", dtype=torch.float16)
+    restored = GPTQModel.load(str(destination), backend=BACKEND.TORCH, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float16))
     with torch.inference_mode():
         actual = restored.model(ids, attention_mask=mask, position_ids=positions, use_cache=False).logits
     torch.testing.assert_close(actual, expected, atol=0.01, rtol=0.01)

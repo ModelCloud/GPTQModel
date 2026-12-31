@@ -390,14 +390,14 @@ def test_loads_the_tokenizer_from_the_checkpoint_directory(tmp_path):
 
 
 def test_native_qwen3_loads_gguf_with_nondefault_head_width(tmp_path):
-    from gptqmodel import BACKEND, GPTQModel
+    from gptqmodel import BACKEND, DtypeConfig, GPTQModel, PlacementConfig
 
     source = tmp_path / "checkpoint"
     source.mkdir()
     _, tensors = _build_checkpoint(source, tied=False, include_lm_head=True)
     path = _run_package(source, tmp_path)
 
-    loaded = GPTQModel.load(str(path), backend=BACKEND.GGUF_TORCH, device="cpu", dtype=torch.float16)
+    loaded = GPTQModel.load(str(path), backend=BACKEND.GGUF_TORCH, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float16))
     assert loaded.model.config.head_dim == HEAD_DIM == 64
     for name, released_name in (
         ("model.layers.0.self_attn.q", "model.layers.0.self_attn.q_proj"),

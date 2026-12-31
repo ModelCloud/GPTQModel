@@ -5,7 +5,7 @@ import pytest
 import torch
 from tokenizers import Tokenizer, models, pre_tokenizers
 
-from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, PlacementConfig
 from gptqmodel.models.ports.native.qwen2_moe.configuration_qwen2_moe import Qwen2MoeConfig
 from gptqmodel.models.ports.native.qwen2_moe.modeling_qwen2_moe import Qwen2MoeForCausalLM
 from gptqmodel.models.ports.runtime import TokenizersBackend
@@ -46,7 +46,7 @@ def test_awq_qwen2_moe_packs_the_live_decoder_layout(tmp_path, dense_layers):
     assert (tmp_path / "tokenizer_config.json").is_file()
     model = GPTQModel.load(
         str(tmp_path), quant=AWQConfig(bits=4, group_size=-1, device="cpu", offload_to_disk=False),
-        dtype=torch.bfloat16, backend=BACKEND.AWQ_TORCH,
+        dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.AWQ_TORCH,
     )
     assert tokenizer("tok37 tok4", add_special_tokens=False)["input_ids"] == [37, 4]
     assert model.tokenizer("tok37 tok4", add_special_tokens=False)["input_ids"] == [37, 4]
@@ -76,7 +76,7 @@ def test_awq_qwen2_moe_packs_the_live_decoder_layout(tmp_path, dense_layers):
     assert (destination / "tokenizer.json").is_file()
     assert (destination / "tokenizer_config.json").is_file()
     reloaded = GPTQModel.load(
-        str(destination), dtype=torch.bfloat16, device="cpu", backend=BACKEND.AWQ_TORCH,
+        str(destination), dtypes=DtypeConfig(compute=torch.bfloat16), placement=PlacementConfig(device="cpu"), backend=BACKEND.AWQ_TORCH,
     )
     assert isinstance(reloaded.tokenizer.tokenizer, TokenizersBackend)
     assert reloaded.tokenizer("tok37 tok4", add_special_tokens=False).input_ids == [37, 4]

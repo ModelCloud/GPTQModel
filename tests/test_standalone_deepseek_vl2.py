@@ -6,7 +6,7 @@ import pytest
 import torch
 from safetensors.torch import save_file
 
-from gptqmodel_torch import load_checkpoint
+from gptqmodel_torch import KVCacheConfig, RadixConfig, load_checkpoint
 from gptqmodel_torch.checkpoint import checkpoint_tensors, quantize_checkpoint
 from tests.test_standalone_beam import unpack_weights
 
@@ -162,7 +162,7 @@ def test_deepseek_vl2_packed_images_cache_and_dispatch(tmp_path, layout, kind, c
     with pytest.raises(ValueError, match="exceeds the supplied"):
         actual(ids, **{**media, "images_spatial_crop": torch.tensor([[[2, 2]]])})
 
-    engine = actual.continuous_dispatch(page_size=2, max_batch_size=3)
+    engine = actual.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=2, attn="gather", radix=RadixConfig()), max_batch_size=3)
     engine.submit("warm", text[0].tolist(), max_new_tokens=1)
     for _ in range(text.size(1)):
         engine.step()

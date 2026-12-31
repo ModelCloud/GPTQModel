@@ -11,7 +11,7 @@ import pytest
 import torch
 from safetensors import safe_open
 
-from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, PlacementConfig
 from gptqmodel.looper.duquant_processor import DuQuantProcessor
 from gptqmodel.nn_modules.qlinear.duquant import DuQuantLinear
 from gptqmodel.quantization.config import DuQuantConfig
@@ -93,7 +93,7 @@ def test_duquant_tiny_model_quantize_save_reload(tmp_path, monkeypatch, device, 
         offload_to_disk_path=str(tmp_path / "offload"),
         device=device,
     )
-    model = GPTQModel.load(str(source_dir), quant=qcfg, dtype=dtype)
+    model = GPTQModel.load(str(source_dir), quant=qcfg, dtypes=DtypeConfig(compute=dtype))
     model.quantize(
         CalibrationConfig(dataset=_calibration(), batch_size=1, min_length=1),
         backend=BACKEND.DUQUANT_TORCH,
@@ -119,7 +119,7 @@ def test_duquant_tiny_model_quantize_save_reload(tmp_path, monkeypatch, device, 
     assert quantization["shared_rotation"] is True
     assert quantization["layout_version"] == "duquant-v1"
 
-    reloaded = GPTQModel.load(str(output_dir), dtype=dtype, device=device)
+    reloaded = GPTQModel.load(str(output_dir), dtypes=DtypeConfig(compute=dtype), placement=PlacementConfig(device=device))
     modules = {name: module for name, module in reloaded.model.named_modules() if isinstance(module, DuQuantLinear)}
     assert len(modules) == 7
     assert all(module.bits == 4 for module in modules.values())
@@ -200,7 +200,7 @@ def test_duquant_tiny_model_quantize_save_reload(tmp_path, monkeypatch, device, 
     with torch.inference_mode():
         after = reloaded.model(input_ids).logits.clone()
     torch.testing.assert_close(before, after, rtol=0, atol=0)
-    resaved_model = GPTQModel.load(str(resave_dir), dtype=dtype, device=device)
+    resaved_model = GPTQModel.load(str(resave_dir), dtypes=DtypeConfig(compute=dtype), placement=PlacementConfig(device=device))
     with torch.inference_mode():
         torch.testing.assert_close(resaved_model.model(input_ids).logits, before, rtol=0, atol=0)
 
@@ -216,7 +216,7 @@ def test_duquant_failed_quantization_releases_packed_replay(tmp_path, monkeypatc
         offload_to_disk_path=str(tmp_path / "offload"),
         device="cpu",
     )
-    model = GPTQModel.load(str(source_dir), quant=qcfg, dtype=torch.float32)
+    model = GPTQModel.load(str(source_dir), quant=qcfg, dtypes=DtypeConfig(compute=torch.float32))
     process = DuQuantProcessor.process
     captured = []
 

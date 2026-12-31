@@ -25,7 +25,7 @@ from tokenizers.trainers import WordLevelTrainer
 from transformers import JambaConfig, JambaForCausalLM, PreTrainedTokenizerFast
 from transformers.masking_utils import create_causal_mask
 
-from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, QuantizeConfig
+from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, PlacementConfig, QuantizeConfig
 from gptqmodel.models import auto
 from gptqmodel.models.definitions.jamba import JambaQModel
 from gptqmodel.models.module_plan import ModulePlan
@@ -177,6 +177,7 @@ def test_jamba_definition_contract_and_module_tree():
 def test_jamba_moe_hooks_replay_every_routed_expert():
     """The declared MoE hooks must forward every routed expert during calibration."""
 
+    from gptqmodel.models.ports.native.jamba.configuration_jamba import JambaConfig as LocalConfig
     from gptqmodel.models.ports.native.jamba.modeling_jamba import (
         JambaForCausalLM as NativeJambaForCausalLM,
     )
@@ -185,7 +186,7 @@ def test_jamba_moe_hooks_replay_every_routed_expert():
     config = _tiny_jamba_config()
     # The definition tree describes the vendored runtime (`mlp`); the stock
     # Transformers class still names its FFN `feed_forward`.
-    model = NativeJambaForCausalLM(config).eval()
+    model = NativeJambaForCausalLM(LocalConfig.from_dict(config.to_dict())).eval()
     layer = model.model.layers[1]
     convert_model(model, cleanup_original=False)
 
@@ -333,7 +334,7 @@ def test_tiny_jamba_gptq_quantization_smoke(tmp_path: Path):
     )
     model.save(quantized_dir)
 
-    quantized = GPTQModel.load(str(quantized_dir), backend=BACKEND.TORCH, device="cpu")
+    quantized = GPTQModel.load(str(quantized_dir), backend=BACKEND.TORCH, placement=PlacementConfig(device="cpu"))
     modules = dict(quantized.model.named_modules())
 
     for name in (

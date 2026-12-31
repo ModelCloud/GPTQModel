@@ -13,7 +13,7 @@ import pytest
 import torch
 from safetensors.torch import load_file, save_file
 
-from gptqmodel import BACKEND, GPTQModel, RemoteCodeConfig
+from gptqmodel import BACKEND, DtypeConfig, GPTQModel, PlacementConfig, RemoteCodeConfig
 from gptqmodel.models.auto import MODEL_MAP
 from gptqmodel.models.definitions.paddleocr_vl import PaddleOCRVLQModel
 from gptqmodel.models.ports.paddleocr_vl.checkpoint import (
@@ -648,7 +648,7 @@ def test_hostile_auto_map_is_ignored(tmp_path, monkeypatch, trust):
         f"from pathlib import Path\nPath({str(marker)!r}).write_text('ran')\nclass Hostile: pass\n"
     )
     write_tiny_tokenizer(target, vocab_size=64)
-    loaded = GPTQModel.load(str(target), remote=RemoteCodeConfig(model=trust, tokenizer=trust), device="cpu", dtype=torch.float32)
+    loaded = GPTQModel.load(str(target), remote=RemoteCodeConfig(model=trust, tokenizer=trust), placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float32))
     assert type(loaded.model) is PaddleOCRVLForConditionalGeneration
     assert type(loaded.model.config) is PaddleOCRVLConfig
     assert not marker.exists()
@@ -684,7 +684,7 @@ def test_tiny_awq_quantize_save_reload(tmp_path):
         str(target),
         quant=AWQConfig(device="cpu", group_size=16, offload_to_disk=False),
         backend=BACKEND.TORCH,
-        dtype=torch.float16,
+        dtypes=DtypeConfig(compute=torch.float16),
         remote=RemoteCodeConfig(model=False, tokenizer=False),
     )
     model.quantize(CalibrationConfig(dataset=calibration, batch_size=1, min_length=1), backend=BACKEND.TORCH)
@@ -700,7 +700,7 @@ def test_tiny_awq_quantize_save_reload(tmp_path):
     keys = load_file(str(out / "model.safetensors"))
     assert "model.layers.0.self_attn.q.qweight" in keys
     assert "modality_projector.linear_2.weight" in keys
-    reloaded = GPTQModel.load(str(out), backend=BACKEND.TORCH, device="cpu")
+    reloaded = GPTQModel.load(str(out), backend=BACKEND.TORCH, placement=PlacementConfig(device="cpu"))
     reloaded_quantized = [
         name for name, module in reloaded.model.named_modules() if isinstance(module, AwqTorchLinear)
     ]
@@ -740,7 +740,7 @@ def test_tiny_gptq_quantize_save_reload(tmp_path):
         str(target),
         quant=GPTQConfig(device="cpu", group_size=16, offload_to_disk=False),
         backend=BACKEND.TORCH,
-        dtype=torch.float16,
+        dtypes=DtypeConfig(compute=torch.float16),
         remote=RemoteCodeConfig(model=False, tokenizer=False),
     )
     model.quantize(CalibrationConfig(dataset=calibration, batch_size=1, min_length=1), backend=BACKEND.TORCH)
@@ -756,7 +756,7 @@ def test_tiny_gptq_quantize_save_reload(tmp_path):
     keys = load_file(str(out / "model.safetensors"))
     assert "model.layers.0.self_attn.q.qweight" in keys
     assert "modality_projector.linear_2.weight" in keys
-    reloaded = GPTQModel.load(str(out), backend=BACKEND.TORCH, device="cpu")
+    reloaded = GPTQModel.load(str(out), backend=BACKEND.TORCH, placement=PlacementConfig(device="cpu"))
     reloaded_quantized = [
         name for name, module in reloaded.model.named_modules() if isinstance(module, TorchLinear)
     ]

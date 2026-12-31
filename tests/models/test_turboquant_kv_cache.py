@@ -17,7 +17,15 @@ import torch
 from tokenizers import Tokenizer, models, pre_tokenizers
 from transformers import DynamicCache, GenerationConfig, LlamaConfig, LlamaForCausalLM, PreTrainedTokenizerFast
 
-from gptqmodel import GPTQModel, KVBitsConfig, KVCacheConfig, LeapQuantConfig, TurboQuantConfig
+from gptqmodel import (
+    DtypeConfig,
+    GPTQModel,
+    KVBitsConfig,
+    KVCacheConfig,
+    LeapQuantConfig,
+    PlacementConfig,
+    TurboQuantConfig,
+)
 from gptqmodel.utils.turboquant import TurboQuantDynamicCache, make_turboquant_cache
 
 
@@ -63,8 +71,8 @@ def source(tmp_path_factory):
 
 @pytest.fixture(scope="module")
 def loaded_models(source):
-    dense = GPTQModel.load(source, device="cpu", dtype=torch.float32)
-    quant = GPTQModel.load(source, device="cpu", dtype=torch.float32, kv=KVCacheConfig(quant=_DEFAULT_KV))
+    dense = GPTQModel.load(source, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float32))
+    quant = GPTQModel.load(source, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float32), kv=KVCacheConfig(quant=_DEFAULT_KV))
     return dense, quant
 
 
@@ -99,19 +107,17 @@ def bias_source(tmp_path_factory):
 
 @pytest.fixture(scope="module")
 def bias_models(bias_source):
-    dense = GPTQModel.load(bias_source, device="cpu", dtype=torch.float32)
-    quant = GPTQModel.load(bias_source, device="cpu", dtype=torch.float32, kv=KVCacheConfig(quant=_DEFAULT_KV))
+    dense = GPTQModel.load(bias_source, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float32))
+    quant = GPTQModel.load(bias_source, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float32), kv=KVCacheConfig(quant=_DEFAULT_KV))
     return dense, quant
 
 
 @pytest.fixture(autouse=True)
 def _restore_policy(loaded_models):
     quant = loaded_models[1]
-    quant.state_quant = None
     quant._runtime_generate = None
     quant.configure_kv(KVCacheConfig(quant=_DEFAULT_KV))
     yield
-    quant.state_quant = None
     quant._runtime_generate = None
     quant.configure_kv(KVCacheConfig(quant=_DEFAULT_KV))
 
@@ -134,7 +140,7 @@ def test_load_enables_runtime_policy(loaded_models):
 def test_sealkv_generate_across_seal_boundary(source, loaded_models, device, key_bits, value_bits):
     from gptqmodel import KVBitsConfig, SealKVConfig
 
-    model = GPTQModel.load(source, device=device, dtype=torch.float32, kv=KVCacheConfig(quant=SealKVConfig(bits=KVBitsConfig(key_bits, value_bits))))
+    model = GPTQModel.load(source, placement=PlacementConfig(device=device), dtypes=DtypeConfig(compute=torch.float32), kv=KVCacheConfig(quant=SealKVConfig(bits=KVBitsConfig(key_bits, value_bits))))
     ids = _ids(batch=1, length=384)
     output = model.generate(ids.to(device), min_new_tokens=3, max_new_tokens=3, return_dict_in_generate=True)
     dense, _ = loaded_models
@@ -155,10 +161,9 @@ def test_load_rejects_combined_policy(source):
     with pytest.raises(ValueError, match="cannot be combined"):
         GPTQModel.load(
             source,
-            device="cpu",
-            dtype=torch.float32,
-            kv=KVCacheConfig(quant=_DEFAULT_KV),
-            state=LeapQuantConfig(bits=8),
+            placement=PlacementConfig(device="cpu"),
+            dtypes=DtypeConfig(compute=torch.float32),
+            kv=KVCacheConfig(quant=_DEFAULT_KV, state=LeapQuantConfig(bits=8)),
         )
 
 
@@ -357,11 +362,11 @@ def test_toggle_and_combined_policy_guards(loaded_models):
     assert quant.kv_config.quant == _DEFAULT_KV
 
     with pytest.raises(ValueError, match="cannot be combined"):
-        quant.enable_state_quant(LeapQuantConfig(bits=8))
-    assert quant.state_quant is None
-    quant.state_quant = LeapQuantConfig(bits=8)
-    with pytest.raises(ValueError, match="cannot be combined"):
-        quant.configure_kv(KVCacheConfig(quant=_DEFAULT_KV))
+        KVCacheConfig(quant=_DEFAULT_KV, state=LeapQuantConfig(bits=8))
+    assert quant.kv_config.state is None
+    with pytest.raises(ValueError, match="no LeapQuant-capable"):
+        quant.configure_kv(KVCacheConfig(state=LeapQuantConfig()))
+    assert quant.kv_config.quant == _DEFAULT_KV
 
 
 def test_runtime_generate_guard(loaded_models):
@@ -442,7 +447,7 @@ def test_paged_generation_and_batching_share_policy(source):
 
     policy = KVCacheConfig(backend="paged", tokens_per_page=2, radix=RadixConfig(max_pages=5),
                            quant=SealKVConfig(bits=KVBitsConfig(4, 3)))
-    model = GPTQModel.load(source, device="cpu", dtype=torch.float32, kv=policy)
+    model = GPTQModel.load(source, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float32), kv=policy)
     ids = torch.tensor([[4, 5, 6], [4, 5, 7]])
     options = {"max_new_tokens": 3, "eos_token_id": None}
     generated = model.generate(ids, **options)
@@ -468,4 +473,4 @@ def test_paged_generation_and_batching_share_policy(source):
 @pytest.mark.parametrize("invalid", [True, False, _DEFAULT_KV])
 def test_load_rejects_unwrapped_kv(source, invalid):
     with pytest.raises(TypeError, match="KVCacheConfig"):
-        GPTQModel.load(source, device="cpu", kv=invalid)
+        GPTQModel.load(source, placement=PlacementConfig(device="cpu"), kv=invalid)

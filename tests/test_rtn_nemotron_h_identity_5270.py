@@ -125,12 +125,12 @@ def test_tiny_nemotron_h_rtn_quantize_completes(tmp_path):
         tokenizer_object=backend, unk_token="[UNK]", pad_token="[UNK]", eos_token="[UNK]"
     ).save(tmp_path)
 
-    from gptqmodel import GPTQModel
+    from gptqmodel import DtypeConfig, GPTQModel
     from gptqmodel.nn_modules.qlinear.torch import TorchLinear
     from gptqmodel.quantization.config import RTNConfig
 
     quantized = GPTQModel.load(
-        str(tmp_path), quant=RTNConfig(bits=4, group_size=16, device="cpu"), dtype=torch.float32
+        str(tmp_path), quant=RTNConfig(bits=4, group_size=16, device="cpu"), dtypes=DtypeConfig(compute=torch.float32)
     )
     quantized.quantize()
 

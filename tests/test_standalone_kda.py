@@ -9,7 +9,7 @@ import torch
 from datashoal import SafeTensors
 
 from gptqmodel import ShardConfig
-from gptqmodel_torch import load_checkpoint
+from gptqmodel_torch import KVCacheConfig, RadixConfig, load_checkpoint
 from gptqmodel_torch.checkpoint import checkpoint_tensors
 from gptqmodel_torch.qwen_delta import recurrent_delta
 from tests.test_standalone_llama import _worker, convert_sharded
@@ -90,7 +90,7 @@ def _assert_dispatch(model, device):
     from gptqmodel_torch.dispatch import _BatchCache
 
     prompts = {"seed": [1, 7, 9, 3, 4], "first": [1, 7, 9, 3, 6], "second": [1, 7, 9, 3, 8]}
-    dispatcher = model.continuous_dispatch(page_size=2, max_batch_size=2)
+    dispatcher = model.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=2, attn="gather", radix=RadixConfig()), max_batch_size=2)
     dispatcher.submit("seed", prompts["seed"], max_new_tokens=1)
     for _ in prompts["seed"]:
         dispatcher.step()
@@ -138,11 +138,11 @@ def _assert_dispatch(model, device):
 @pytest.mark.parametrize("device", _DEVICE)
 @torch.inference_mode()
 def test_solar_open2_packed_paged_and_append(solar_checkpoint, device):
-    from gptqmodel import BACKEND, GPTQModel, SDPAttn
+    from gptqmodel import BACKEND, DtypeConfig, GPTQModel, PlacementConfig, SDPAttn
 
     actual = load_checkpoint(solar_checkpoint, device=device)
     reference = GPTQModel.load(
-        str(solar_checkpoint), backend=BACKEND.TORCH, device=device, dtype=torch.float16, attn=SDPAttn(),
+        str(solar_checkpoint), backend=BACKEND.TORCH, placement=PlacementConfig(device=device), dtypes=DtypeConfig(compute=torch.float16), attn=SDPAttn(),
     ).model.eval()
     ids = torch.tensor([[0, 0, 3, 7, 5, 9], [1, 5, 9, 8, 6, 7]], device=device)
     valid = ids.ne(0)

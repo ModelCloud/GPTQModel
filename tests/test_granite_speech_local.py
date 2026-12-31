@@ -7,7 +7,7 @@ import pytest
 import torch
 from safetensors.torch import save_file
 
-from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, GPTQConfig, GPTQModel
+from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, DtypeConfig, GPTQConfig, GPTQModel, PlacementConfig
 from gptqmodel.models.ports.granite_speech.configuration import GraniteSpeechConfig
 from gptqmodel.models.ports.granite_speech.modeling import GraniteSpeechForConditionalGeneration
 from gptqmodel.models.ports.granite_speech.processing import GraniteSpeechProcessor
@@ -80,7 +80,7 @@ def test_released_granite_speech_tensor_inventory():
 @torch.no_grad()
 def test_speech_adapter_cache_and_batch(tmp_path, checkpoint):
     reference, processor = checkpoint
-    model = GPTQModel.load(str(tmp_path), device="cpu", dtype=torch.float32, backend=BACKEND.TORCH)
+    model = GPTQModel.load(str(tmp_path), placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float32), backend=BACKEND.TORCH)
     speech = processor(["<|audio|> transcribe", "<|audio|> this clip"],
                        audio=[waveform(1300), waveform(7320)], padding=True, padding_side="left")
     assert speech.input_features_mask.sum(dim=1).tolist() == [3, 6]
@@ -113,11 +113,11 @@ def test_speech_quantization_reload(tmp_path, checkpoint, method):
     reference, processor = checkpoint
     data = processor("<|audio|> transcribe this clip", audio=waveform(8000))
     config = method(bits=4, group_size=16, device="cpu", offload_to_disk=method is GPTQConfig)
-    wrapper = GPTQModel.load(str(tmp_path), quant=config, dtype=torch.bfloat16, backend=BACKEND.TORCH)
+    wrapper = GPTQModel.load(str(tmp_path), quant=config, dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH)
     wrapper.quantize(CalibrationConfig(dataset=[data], batch_size=1, min_length=1), backend=BACKEND.TORCH)
     dest = tmp_path / "packed"
     wrapper.save(str(dest))
-    loaded = GPTQModel.load(str(dest), device="cpu", dtype=torch.bfloat16, backend=BACKEND.TORCH)
+    loaded = GPTQModel.load(str(dest), placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH)
     prepared = loaded.processor("<|audio|> transcribe this clip", audio=waveform(8000))
     torch.testing.assert_close(prepared, data)
     for layer, original in zip(loaded.model.model.language_model.layers, reference.model.language_model.layers, strict=True):

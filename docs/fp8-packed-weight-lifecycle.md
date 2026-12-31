@@ -79,7 +79,7 @@ independent Torch decode and matmul oracle.
 ## Measured load peak
 
 A production FP8 checkpoint of `HuggingFaceTB/SmolLM2-135M` (210 packed E4M3
-weights) loaded with `GPTQModel.load(..., device="cuda")` on an NVIDIA GB10.
+weights) loaded with `GPTQModel.load(..., placement=PlacementConfig(device="cuda"))` on an NVIDIA GB10.
 Peak allocated memory is `torch.cuda.max_memory_allocated()`; host peak is the
 process `VmHWM` after the load. Both runs produced the same state-dict SHA-256
 (`24c449…` for BF16, `e232d0…` for FP16).

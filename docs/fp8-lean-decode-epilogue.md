@@ -207,8 +207,11 @@ rounding. It reads no scale values on the host during CUDA/ROCm graph capture.
 `_forward_lean_scaled_matmul` allocates the cast codes for the current call and
 releases them when the call returns.  When output-column tiling is active, each
 tile's code panel and FP32 product are released before the next tile is
-allocated.  Block scaling mutates that fresh tensor in place; it never mutates
-the packed weight.  No decoded tensor is stored in a module attribute, buffer,
+allocated.  The portable block branch checks native eligibility before casting
+anything and, when the native single-pass path is unavailable, decodes one
+block-aligned output-column panel at a time under the same 80 MiB combined
+budget.  Block scaling mutates that fresh tensor in place; it never mutates the
+packed weight.  No decoded tensor is stored in a module attribute, buffer,
 closure or compiled graph constant, so repeated forwards re-read the packed
 payload and observe any mutation of it.
 
@@ -240,6 +243,14 @@ payload and observe any mutation of it.
 | `tests/kernels/test_fp8_lean_fallback_scratch.py::test_fp8_lean_fallback_row_chunks_preserve_bias_gradient` | Trainable bias keeps its exact gradient through the staged output copy |
 | `tests/kernels/test_fp8_lean_fallback_scratch.py::test_fp8_lean_fallback_chunked_path_is_fullgraph_compilable` | The chunked Torch fallback traces as one graph and matches eager |
 | `scripts/bench_fp8_lean_fallback_scratch.py` | Interleaved whole-plane vs bounded staging A/B for decode and prefill shapes with peak memory and latency |
+| `tests/kernels/test_fp8_lean_block_scratch.py::test_fp8_lean_block_portable_bounds_peak_scratch` | A 14336 x 4096 portable block layer at M=2048 splits into panels, stays under 200 MiB and matches the analytic output; the base tree holds about 280 MiB |
+| `tests/kernels/test_fp8_lean_block_scratch.py::test_fp8_lean_block_tiled_path_matches_fp64_oracle` | Portable block panels match an independent FP64 oracle for FP16/BF16, both scale semantics and scalar, 1-D and `1 x N` bias |
+| `tests/kernels/test_fp8_lean_block_scratch.py::test_fp8_lean_block_tiled_fixture_is_bitwise_equal` | Exact fixtures stay bitwise equal across a tile boundary |
+| `tests/kernels/test_fp8_lean_block_scratch.py::test_fp8_lean_block_tiled_bias_gradient_matches_full_width` | Trainable bias keeps its exact gradient through the paneled path |
+| `tests/kernels/test_fp8_lean_block_scratch.py::test_fp8_lean_block_tiled_path_is_cuda_graph_capturable` | Captured/replayed portable block panels match eager before and after changing the static input |
+| `tests/kernels/test_fp8_lean_block_scratch.py::test_fp8_lean_block_tiled_path_is_fullgraph_compilable` | The paneled portable branch traces as one full graph and matches the analytic output |
+| `tests/kernels/test_fp8_lean_block_scratch.py::test_fp8_lean_block_checks_native_eligibility_before_cast` | An eligible direct call returns the native single-pass decode without casting the full weight; the base tree casts it first |
+| `scripts/bench_fp8_lean_block_scratch.py` | Interleaved same-commit full-width vs paneled portable block A/B for decode and prefill shapes with peak memory and latency |
 | `tests/kernels/test_fp8_kernel.py::test_fp8_default_forward_is_w8a16` | Default W8A16 output matches the FP64 oracle at `rtol=atol=2e-3` |
 | `tests/test_fp8_native_cast_probe_5429.py` | The cast probe covers all 256 codes of all four FP8 formats, caches one verdict per device/dtype pair, stays unmeasured (and uncached) during capture/tracing, and the lean gate follows the verdict |
 | `tests/test_fp8_dequant_inplace.py` | The reference `_dequantize_native` arithmetic is unchanged |
@@ -328,3 +339,18 @@ with the BF16 prefill 1.37x faster and every measured cell within its noise
 floor or faster.  Full diagrams, the before/after table and validation notes
 are in
 [FP8 lean Torch fallback row and column staging](kernel-scratch-lifecycle.md#fp8-lean-torch-fallback-row-and-column-staging).
+
+### Portable block-scale branch
+
+The portable block branch of `_forward_lean_scaled_matmul` runs for block-scale
+payloads the native single-pass decode declines: `torch.compile`/`export`,
+non-contiguous activations, capture without a warmed block plan, and ROCm
+devices whose native FP8 cast is bit-exact.  It now checks native eligibility
+before casting anything, and otherwise decodes one block-row-aligned
+output-column panel at a time under the same 80 MiB combined decoded-panel plus
+FP32-product budget as the native single-pass decode.  On a 14336 x 4096 layer
+the peak falls from 144.05 to 72.05 MiB at M=1 and from 280.00 to 168.00 MiB
+at M=2048 on an RTX 4090; decode runs 1.11-1.12x faster and the 2048-row
+prefill stays within the 3% noise floor.  Full diagrams, contract and
+before/after tables are in
+[FP8 portable block-scale lean output-column tiling](kernel-scratch-lifecycle.md#fp8-portable-block-scale-lean-output-column-tiling).

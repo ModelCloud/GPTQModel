@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import torch
 
-from gptqmodel import GPTQModel
+from gptqmodel import DtypeConfig, GPTQModel
 from gptqmodel.looper.awq_processor import AWQProcessor
 from gptqmodel.quantization.config import FORMAT, AWQConfig, CalibrationConfig, SinkTokenPolicy
 from gptqmodel.utils.attn_mask import normalize_seq_mask
@@ -103,7 +103,7 @@ def _run_awq(tmp_path, monkeypatch, *, batch_size, exclude_sinks=False):
     model = GPTQModel.load(
         str(model_dir),
         quant=AWQConfig(bits=4, group_size=32, format=FORMAT.GEMM, device="cpu"),
-        dtype=torch.float16,
+        dtypes=DtypeConfig(compute=torch.float16),
     )
     model.quantize(
         CalibrationConfig(

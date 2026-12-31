@@ -6,7 +6,7 @@ from __future__ import annotations
 import pytest
 import torch
 
-from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, PlacementConfig
 from gptqmodel.nn_modules.qlinear.mixllm import MixLLMLinear
 from gptqmodel.quantization.config import MixLLMConfig
 
@@ -43,7 +43,7 @@ def test_mixllm_accelerator_quantize_reload_round_trip(tmp_path, mixllm_source):
         bits=4, high_bits=8, group_size=128, high_percent=10,
         offload_to_disk=False, device="cuda",
     )
-    model = GPTQModel.load(str(mixllm_source), quant=qcfg, dtype=torch.bfloat16)
+    model = GPTQModel.load(str(mixllm_source), quant=qcfg, dtypes=DtypeConfig(compute=torch.bfloat16))
     calibration = [
         {"input_ids": torch.tensor([[1, 3, 5, 7, 9, 11, 13, 15]]),
          "attention_mask": torch.ones((1, 8), dtype=torch.int64)}
@@ -59,7 +59,7 @@ def test_mixllm_accelerator_quantize_reload_round_trip(tmp_path, mixllm_source):
         before = model.model(input_ids).logits.clone()
     saved = tmp_path / "quantized"
     model.save(str(saved))
-    reloaded = GPTQModel.load(str(saved), dtype=torch.bfloat16, device="cuda")
+    reloaded = GPTQModel.load(str(saved), dtypes=DtypeConfig(compute=torch.bfloat16), placement=PlacementConfig(device="cuda"))
     modules = [
         module for module in reloaded.model.modules()
         if isinstance(module, MixLLMLinear)
@@ -77,7 +77,7 @@ def test_mixllm_preserves_split_placement_on_calibration_rejection(mixllm_source
     model = GPTQModel.load(
         str(mixllm_source),
         quant=MixLLMConfig(offload_to_disk=False, device="cuda:0"),
-        dtype=torch.bfloat16,
+        dtypes=DtypeConfig(compute=torch.bfloat16),
     )
     projection = model.model.get_output_embeddings()
     projection.to("cuda:0")

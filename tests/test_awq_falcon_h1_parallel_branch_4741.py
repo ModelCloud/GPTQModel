@@ -26,7 +26,7 @@ from safetensors.torch import load_file
 from test_awq_scaling_groups import _BASE_CONFIG, _features, _field_names, _tiny_model
 from transformers import AutoConfig, AutoModelForCausalLM
 
-from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel
 from gptqmodel.looper.awq_processor import AWQProcessor
 from gptqmodel.models.auto import MODEL_MAP
 from gptqmodel.models.module_plan import ModulePlan
@@ -97,7 +97,7 @@ def test_falcon_h1_checkpoint_load_preserves_fp32_a_log(tmp_path, dtype):
         str(tmp_path),
         quant=AWQConfig(bits=4, group_size=32, device="cpu", offload_to_disk=False),
         backend=BACKEND.TORCH,
-        dtype=dtype,
+        dtypes=DtypeConfig(compute=dtype),
     )
     for name, weight in transitions.items():
         parameter = model.model.get_parameter(name)

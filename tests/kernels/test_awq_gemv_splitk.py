@@ -242,7 +242,7 @@ def test_real_qwen25_awq_gemv_greedy_decode_stays_finite(tmp_path):
     checks every returned score tensor for non-finite values.
     """
     _require_runtime()
-    from gptqmodel import BACKEND, GPTQModel, QuantizeConfig
+    from gptqmodel import BACKEND, DtypeConfig, GPTQModel, PlacementConfig, QuantizeConfig
     from gptqmodel.nn_modules.qlinear.gemv_awq import AwqGEMVLinear
     from gptqmodel.quantization import FORMAT, METHOD
 
@@ -256,8 +256,8 @@ def test_real_qwen25_awq_gemv_greedy_decode_stays_finite(tmp_path):
         str(QWEN25_DENSE_PATH),
         quant=quantize_config,
         backend=BACKEND.AWQ_GEMV,
-        device="cuda",
-        dtype=torch.float16,
+        placement=PlacementConfig(device="cuda"),
+        dtypes=DtypeConfig(compute=torch.float16),
     )
     torch.manual_seed(0)
     calibration = [
@@ -271,7 +271,7 @@ def test_real_qwen25_awq_gemv_greedy_decode_stays_finite(tmp_path):
     model.save(str(tmp_path))
     del model
 
-    model = GPTQModel.load(str(tmp_path), backend=BACKEND.AWQ_GEMV, device="cuda")
+    model = GPTQModel.load(str(tmp_path), backend=BACKEND.AWQ_GEMV, placement=PlacementConfig(device="cuda"))
     assert any(isinstance(module, AwqGEMVLinear) for _, module in model.named_modules())
 
     torch.manual_seed(0)

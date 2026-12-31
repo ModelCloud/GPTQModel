@@ -9,6 +9,8 @@ from pathlib import Path
 import pytest
 import torch
 
+from gptqmodel_torch import KVCacheConfig, RadixConfig
+
 
 def _media_tokenizer():
     from tokenizers import Tokenizer, models, pre_tokenizers
@@ -180,14 +182,14 @@ def _worker(mode, root, device):
         quantize_checkpoint(root / "source", root / "packed", group_size=32)
         model = load_checkpoint(root / "packed", dtype=torch.float16, device=device)
     else:
-        from gptqmodel import BACKEND, EagerAttn, GPTQModel
+        from gptqmodel import BACKEND, DtypeConfig, EagerAttn, GPTQModel, PlacementConfig
 
         model = GPTQModel.load(
             str(root / "packed"),
             backend=BACKEND.TORCH,
             attn=EagerAttn(),
-            device=device,
-            dtype=torch.float16,
+            placement=PlacementConfig(device=device),
+            dtypes=DtypeConfig(compute=torch.float16),
         ).model.eval()
     prompts = []
     results = {}
@@ -200,7 +202,7 @@ def _worker(mode, root, device):
         ids = torch.tensor([[10]], device=device)
         results[f"decode{i}"] = model(input_ids=ids, cache=out.cache, use_cache=True).logits.float()
     if mode == "standalone":
-        engine = model.continuous_dispatch(page_size=3, max_batch_size=2)
+        engine = model.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=3, attn="gather", radix=RadixConfig()), max_batch_size=2)
         events = {i: [] for i in range(3)}
         for i, p in enumerate(prompts):
             engine.submit(i, p["input_ids"][0].tolist(), processor_inputs=p, max_new_tokens=3)
@@ -268,17 +270,17 @@ def _compare_float32_oracle(root, regular):
 def test_unified_media_projection_follows_vision_placement(tmp_path):
     from safetensors.torch import load_file
 
-    from gptqmodel import BACKEND, EagerAttn, GPTQModel
+    from gptqmodel import BACKEND, DtypeConfig, EagerAttn, GPTQModel, PlacementConfig
     from gptqmodel_torch.checkpoint import quantize_checkpoint
 
     _source(tmp_path)
     packed = tmp_path / "packed"
     quantize_checkpoint(tmp_path / "source", packed, group_size=32)
-    options = {"backend": BACKEND.TORCH, "attn": EagerAttn(), "dtype": torch.float16}
-    resident = GPTQModel.load(str(packed), device="cuda:0", **options).model.eval()
+    options = {'backend': BACKEND.TORCH, 'attn': EagerAttn(), 'dtypes': DtypeConfig(compute=torch.float16)}
+    resident = GPTQModel.load(str(packed), placement=PlacementConfig(device="cuda:0"), **options).model.eval()
     placed = GPTQModel.load(
         str(packed),
-        placement={"": "cuda:0", "model.embed_vision": "cuda:1", "model.embed_audio": "cuda:1"},
+        placement=PlacementConfig(plan={"": "cuda:0", "model.embed_vision": "cuda:1", "model.embed_audio": "cuda:1"}),
         **options,
     ).model.eval()
     projection = placed.model.embed_vision.multimodal_embedder.embedding_projection
@@ -380,7 +382,7 @@ def test_text_dispatch_remaps_generated_media_token(tmp_path, regular):
     expected = next_logits(pad, model)
     assert not torch.allclose(next_logits(media, model._text_forward), expected)
 
-    dispatch = model.continuous_dispatch(page_size=2)
+    dispatch = model.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=2, attn="gather", radix=RadixConfig()))
     dispatch.submit("text", prompt[0].tolist(), max_new_tokens=2)
     observed = []
     choose = dispatch._text_choices

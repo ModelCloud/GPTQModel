@@ -17,7 +17,7 @@ import torch
 from tokenizers import Tokenizer, models, pre_tokenizers, trainers
 from transformers import LlamaConfig, LlamaForCausalLM, PreTrainedTokenizerFast
 
-from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
+from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, PlacementConfig
 from gptqmodel.quantization.config import QuantizeConfig
 
 
@@ -80,7 +80,7 @@ def _quantize(source, save_dir, qcfg, backend):
 
 
 def _resave(checkpoint, save_dir, backend):
-    model = GPTQModel.load(str(checkpoint), backend=backend, device="cpu")
+    model = GPTQModel.load(str(checkpoint), backend=backend, placement=PlacementConfig(device="cpu"))
     model.save(str(save_dir))
     del model
 

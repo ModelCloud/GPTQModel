@@ -10,6 +10,8 @@ from pathlib import Path
 import pytest
 import torch
 
+from gptqmodel_torch import KVCacheConfig, RadixConfig
+
 
 def _check_in_worker(mode, root, device):
     subprocess.run(
@@ -107,14 +109,14 @@ def _worker(mode, root, device):
         head = model.language_model.lm_head if is_llama4 else model.lm_head
         assert (head.weight is model.get_input_embeddings().weight) == model.tied_weights
     else:
-        from gptqmodel import BACKEND, EagerAttn, GPTQModel
+        from gptqmodel import BACKEND, DtypeConfig, EagerAttn, GPTQModel, PlacementConfig
         from gptqmodel.nn_modules.qlinear import BaseQuantLinear
 
         model = GPTQModel.load(
             str(root / "packed"),
             backend=BACKEND.TORCH,
-            device=device,
-            dtype=torch.float16,
+            placement=PlacementConfig(device=device),
+            dtypes=DtypeConfig(compute=torch.float16),
             attn=EagerAttn(),
         ).model.eval()
         language = model.language_model if is_llama4 else model.model.language_model
@@ -141,7 +143,7 @@ def _worker(mode, root, device):
     token = torch.tensor([[4]], device=device)
     results["decode"] = model(input_ids=token, cache=prefix.cache, use_cache=True).logits.float()
     if mode == "standalone":
-        engine = model.continuous_dispatch(page_size=2, max_batch_size=2)
+        engine = model.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=2, attn="gather", radix=RadixConfig()), max_batch_size=2)
         event_ids = {0: [], 1: []}
         for key, media in enumerate((pixels, pixels.flip(-1))):
             engine.submit(

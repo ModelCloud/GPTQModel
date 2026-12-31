@@ -13,7 +13,16 @@ from tokenizers.models import WordLevel
 from transformers import PreTrainedTokenizerFast, Qwen2Config, Qwen2ForCausalLM
 from transformers.cache_utils import DynamicCache
 
-from gptqmodel import BACKEND, CalibrationConfig, EagerAttn, GPTQModel, HubConfig, RemoteCodeConfig
+from gptqmodel import (
+    BACKEND,
+    CalibrationConfig,
+    DtypeConfig,
+    EagerAttn,
+    GPTQModel,
+    HubConfig,
+    PlacementConfig,
+    RemoteCodeConfig,
+)
 from gptqmodel.models.definitions.mimo import MimoQModel
 from gptqmodel.models.ports.mimo.configuration_mimo import MiMoConfig
 from gptqmodel.models.ports.mimo.modeling_mimo import MiMoForCausalLM
@@ -105,7 +114,7 @@ def test_public_load_local_model_and_tokenizer(tmp_path, monkeypatch, trust, byp
         monkeypatch.delenv("GPTQ_BYPASS_SAFETY_CHECKS", raising=False)
     else:
         monkeypatch.setenv("GPTQ_BYPASS_SAFETY_CHECKS", bypass)
-    loaded = GPTQModel.load(str(tmp_path), device="cpu", dtype=torch.float32, remote=RemoteCodeConfig(model=trust, tokenizer=trust),
+    loaded = GPTQModel.load(str(tmp_path), placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float32), remote=RemoteCodeConfig(model=trust, tokenizer=trust),
                            attn=EagerAttn())
     assert isinstance(loaded, MimoQModel)
     assert type(loaded.model) is MiMoForCausalLM
@@ -324,7 +333,7 @@ def test_public_awq_scales_packs_every_decoder_and_preserves_dense_mtp(tmp_path,
     source = tmp_path / "source"
     expected, marker = checkpoint(source, num_key_value_heads=kv)
     qcfg = AWQConfig(device="cpu", group_size=16, fallback=fallback, offload_to_disk=False)
-    model = GPTQModel.load(str(source), quant=qcfg, backend=BACKEND.TORCH, dtype=torch.float16)
+    model = GPTQModel.load(str(source), quant=qcfg, backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16))
     # MTP, embeddings, the final norm and lm_head stay outside the decoder loop.
     dense = {k: v.clone() for k, v in model.model.state_dict().items() if not k.startswith("model.layers.")}
     decoder_norms = {k: v.clone() for k, v in model.model.state_dict().items()
@@ -366,7 +375,7 @@ def test_public_awq_scales_packs_every_decoder_and_preserves_dense_mtp(tmp_path,
     destination = tmp_path / "quantized"
     model.save(str(destination))
     assert list(destination.glob("*.safetensors")) and not list(destination.glob("*.bin"))
-    reloaded = GPTQModel.load(str(destination), device="cpu", backend=BACKEND.TORCH, dtype=torch.float16)
+    reloaded = GPTQModel.load(str(destination), placement=PlacementConfig(device="cpu"), backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16))
     assert type(reloaded.model) is MiMoForCausalLM
     assert len(reloaded.model.model.mtp_layers) == 1
     for key, value in model.model.state_dict().items():
@@ -387,10 +396,10 @@ def test_public_subfolder_selection_and_corrupt_config_repair_retry(tmp_path):
     contents = config_path.read_text()
     config_path.write_text("{invalid")
     with pytest.raises(OSError, match="JSON"):
-        GPTQModel.load(str(tmp_path), hub=HubConfig(subfolder="nested"), dtype=torch.float32, device="cpu")
+        GPTQModel.load(str(tmp_path), hub=HubConfig(subfolder="nested"), dtypes=DtypeConfig(compute=torch.float32), placement=PlacementConfig(device="cpu"))
     assert not marker.exists()
     config_path.write_text(contents)
-    loaded = GPTQModel.load(str(tmp_path), hub=HubConfig(subfolder="nested"), remote=RemoteCodeConfig(model=True, tokenizer=True), dtype=torch.float32, device="cpu",
+    loaded = GPTQModel.load(str(tmp_path), hub=HubConfig(subfolder="nested"), remote=RemoteCodeConfig(model=True, tokenizer=True), dtypes=DtypeConfig(compute=torch.float32), placement=PlacementConfig(device="cpu"),
                            attn=EagerAttn(), )
     assert type(loaded.model) is MiMoForCausalLM
     with torch.inference_mode():

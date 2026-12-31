@@ -56,7 +56,7 @@ def quantized(tmp_path_factory):
     """
     from transformers import LlamaConfig, LlamaForCausalLM
 
-    from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
+    from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, PlacementConfig
     from gptqmodel.quantization.config import EXL3Config
     from tests.tiny_remote_models import build_wordlevel_tokenizer
 
@@ -86,8 +86,8 @@ def quantized(tmp_path_factory):
     model = GPTQModel.load(
         str(source),
         quant=EXL3Config(bits=3.0, codebook="mul1", offload_to_disk=False),
-        device="cuda:0",
-        dtype=torch.float16,
+        placement=PlacementConfig(device="cuda:0"),
+        dtypes=DtypeConfig(compute=torch.float16),
         backend=BACKEND.EXL3_EXLLAMA_V3,
     )
     model.quantize(
@@ -101,9 +101,9 @@ def quantized(tmp_path_factory):
 
 @pytest.fixture(scope="module")
 def auto_model(quantized):
-    from gptqmodel import GPTQModel
+    from gptqmodel import DtypeConfig, GPTQModel, PlacementConfig
 
-    return GPTQModel.load(str(quantized), device="cuda:0", dtype=torch.float16)
+    return GPTQModel.load(str(quantized), placement=PlacementConfig(device="cuda:0"), dtypes=DtypeConfig(compute=torch.float16))
 
 
 def _projection(model):
@@ -160,12 +160,12 @@ def test_auto_backend_reaches_the_native_projection_on_gfx1201(auto_model):
 
 
 def test_auto_load_without_a_device_reaches_native(quantized):
-    from gptqmodel import GPTQModel
+    from gptqmodel import DtypeConfig, GPTQModel
     from gptqmodel.nn_modules.exllamav3 import ExllamaV3Linear
 
     # The default placement must resolve the same native kernel as an explicit
     # ``device="cuda:0"``; the loader expands it to a one-ordinal sequence.
-    model = GPTQModel.load(str(quantized), dtype=torch.float16)
+    model = GPTQModel.load(str(quantized), dtypes=DtypeConfig(compute=torch.float16))
     assert type(_projection(model)) is ExllamaV3Linear
 
 
@@ -209,14 +209,14 @@ def test_auto_load_matches_the_fp64_oracle(auto_model, rows):
 
 
 def test_explicit_exllama_v3_loads_native_on_gfx1201(quantized):
-    from gptqmodel import GPTQModel
+    from gptqmodel import DtypeConfig, GPTQModel, PlacementConfig
     from gptqmodel.nn_modules.exllamav3 import ExllamaV3Linear
     from gptqmodel.utils.backend import BACKEND
 
     model = GPTQModel.load(
         str(quantized),
-        device="cuda:0",
-        dtype=torch.float16,
+        placement=PlacementConfig(device="cuda:0"),
+        dtypes=DtypeConfig(compute=torch.float16),
         backend=BACKEND.EXL3_EXLLAMA_V3,
     )
     projection = _projection(model)

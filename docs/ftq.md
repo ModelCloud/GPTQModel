@@ -7,12 +7,13 @@ New encodings use the canonical `(nc, fine_bits)` fine step from the FTQ format.
 ## Quantize and reload a model
 
 ```python
+from gptqmodel import PlacementConfig
 from gptqmodel import FTQConfig, Quantize
 
 job = Quantize(FTQConfig(bits=4, device="cuda:0"), model="unsloth/Llama-3.2-1B")
 artifact = job.Run().save("llama-3.2-1b-ftq")
 
-model = artifact.load(device="cuda:0")
+model = artifact.load(placement=PlacementConfig(device="cuda:0"))
 ```
 
 FTQ uses the weight-only looper to pack the projections declared by the model's module plan. It applies a signed 128-column Hadamard rotation before encoding and stores the signs with the packed weights. It needs no calibration set. The GPT-QModel checkpoint stores the packed payload and row scales in Safetensors. `BACKEND.FTQ` selects GB10 execution when available and uses the portable PyTorch path on other supported devices. `BACKEND.FTQ_TORCH` selects the portable path explicitly.

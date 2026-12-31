@@ -18,6 +18,7 @@ from gptqmodel import (
     GPTQConfig,
     GPTQModel,
     HubConfig,
+    PlacementConfig,
     SDPAttn,
 )
 from gptqmodel.models.definitions.vit_mae import ViTMAEFeaturesQModel, ViTMAEQModel
@@ -109,9 +110,9 @@ def test_vit_mae_feature_checkpoint(tmp_path, bare):
     config.write_text(json.dumps({**json.loads(config.read_text()), "architectures": ["ViTMAEModel"]}))
     (tmp_path / "preprocessor_config.json").write_text(json.dumps({"size": 16, "crop_size": 16}))
     with pytest.raises(ValueError, match="vit_mae does not support"):
-        GPTQModel.load(tmp_path, device="cpu", backend=BACKEND.TORCH, attn=FlexAttn())
+        GPTQModel.load(tmp_path, placement=PlacementConfig(device="cpu"), backend=BACKEND.TORCH, attn=FlexAttn())
     model = GPTQModel.load(
-        tmp_path, device="cpu", backend=BACKEND.TORCH, attn=SDPAttn() if bare else EagerAttn(),
+        tmp_path, placement=PlacementConfig(device="cpu"), backend=BACKEND.TORCH, attn=SDPAttn() if bare else EagerAttn(),
         dtypes=DtypeConfig(compute=torch.float32),
     )
     assert model.attn is (ATTN.SDPA if bare else ATTN.EAGER)
@@ -163,7 +164,7 @@ def test_vit_mae_packed_reload(tmp_path, recipe, features):
         for key, weight in (dense.vit if features else dense).state_dict().items():
             if key.removesuffix(".weight") not in paths:
                 torch.testing.assert_close(tensors.get_tensor(key), weight, rtol=0, atol=0)
-    packed = GPTQModel.load(dest, device="cpu", hub=HubConfig(offline=True), **options)
+    packed = GPTQModel.load(dest, placement=PlacementConfig(device="cpu"), hub=HubConfig(offline=True), **options)
     assert packed.tokenizer is None
     inputs = packed.processor(images[-1], return_tensors="pt")
     assert inputs.pixel_values.shape == (1, 3, 16, 16)

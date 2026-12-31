@@ -6,7 +6,7 @@ from test_llama_local_port import save_tokenizer
 from test_seq_decoders_local_port import FAMILIES
 from transformers import AutoConfig, AutoModelForCausalLM
 
-from gptqmodel import BACKEND, CalibrationConfig, EagerAttn, GPTQModel
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, EagerAttn, GPTQModel, PlacementConfig
 from gptqmodel.models.auto import MODEL_MAP
 from gptqmodel.nn_modules.qlinear import BaseQuantLinear
 from gptqmodel.quantization.config import AWQConfig, GPTQConfig
@@ -31,7 +31,7 @@ def test_decoder_quantization_reload(family, recipe, tmp_path):
     source.save_pretrained(path)
     save_tokenizer(path)
     config = recipe(device="cpu", bits=4, group_size=16, offload_to_disk=True, offload_to_disk_path=str(tmp_path / "offload"))
-    model = GPTQModel.load(str(path), quant=config, backend=BACKEND.TORCH, dtype=torch.float16,
+    model = GPTQModel.load(str(path), quant=config, backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16),
                            attn=EagerAttn())
     assert type(model) is MODEL_MAP[family]
     ids = torch.tensor([[3, 10, 21, 7, 3, 10, 21, 7]])
@@ -56,7 +56,7 @@ def test_decoder_quantization_reload(family, recipe, tmp_path):
         before = model.model(ids, use_cache=False).logits
     output = tmp_path / "packed"
     model.save(str(output))
-    reloaded = GPTQModel.load(str(output), backend=BACKEND.TORCH, device="cpu", dtype=torch.float16,
+    reloaded = GPTQModel.load(str(output), backend=BACKEND.TORCH, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float16),
                               attn=EagerAttn())
     with torch.inference_mode():
         after = reloaded.model(ids, use_cache=False).logits

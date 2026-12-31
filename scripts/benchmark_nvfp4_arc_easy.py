@@ -28,13 +28,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import torch
 
-from gptqmodel import GPTQModel
+from gptqmodel import DtypeConfig, GPTQModel, PlacementConfig
 from gptqmodel.utils.dataset_loader import load_dataset
 from gptqmodel_torch.tokenization._framework import load_tokenizer
 
 
 def _load_model(path: str, device: torch.device):
-    return GPTQModel.load(path, device=device, dtype=torch.float16).model.eval()
+    return GPTQModel.load(path, placement=PlacementConfig(device=device), dtypes=DtypeConfig.from_compute(torch.float16)).model.eval()
 
 
 @torch.inference_mode()

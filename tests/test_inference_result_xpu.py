@@ -14,7 +14,7 @@ import torch
 from models.model_test import ModelTest
 from parameterized import parameterized
 
-from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, QuantizeConfig
+from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, PlacementConfig, QuantizeConfig
 from gptqmodel.models._const import DEVICE
 
 
@@ -61,7 +61,7 @@ class TestInferenceResultXPU(ModelTest):
           model = GPTQModel.load(
               tmpdir,
               backend=backend,
-              device=device,
+              placement=PlacementConfig(device=device),
           )
 
           tokenizer = model.tokenizer

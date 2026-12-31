@@ -22,7 +22,7 @@ from pathlib import Path
 import pytest
 import torch
 
-from gptqmodel import CalibrationConfig, GPTQModel, Tokenizer
+from gptqmodel import CalibrationConfig, DtypeConfig, GPTQModel, PlacementConfig, Tokenizer
 from gptqmodel.nn_modules.qlinear import BaseQuantLinear
 from gptqmodel.quantization import FORMAT, METHOD
 from gptqmodel.quantization.config import QuantizeConfig, RTNConfig
@@ -109,7 +109,7 @@ def _perplexity(model, chunks: torch.Tensor, device: torch.device) -> float:
 
 def _quantize_and_measure(model_path, quantize_config, calibration, chunks, tmp_path, label) -> float:
     device = torch.device("cuda:0")
-    model = GPTQModel.load(model_path, quant=quantize_config, dtype=torch.float16)
+    model = GPTQModel.load(model_path, quant=quantize_config, dtypes=DtypeConfig(compute=torch.float16))
     model.quantize(CalibrationConfig(dataset=calibration, batch_size=1, sort="desc"))
 
     save_path = tmp_path / label
@@ -117,7 +117,7 @@ def _quantize_and_measure(model_path, quantize_config, calibration, chunks, tmp_
     del model
     torch.cuda.empty_cache()
 
-    reloaded = GPTQModel.load(str(save_path), device="cuda:0", dtype=torch.float16)
+    reloaded = GPTQModel.load(str(save_path), placement=PlacementConfig(device="cuda:0"), dtypes=DtypeConfig(compute=torch.float16))
     ppl = _perplexity(reloaded.model, chunks, device)
     del reloaded
     torch.cuda.empty_cache()
@@ -195,7 +195,7 @@ def test_awq_quantize_with_batch_size_greater_than_one(tmp_path):
     model = GPTQModel.load(
         str(MODEL_PATH),
         quant=QuantizeConfig(method=METHOD.AWQ, **common),
-        dtype=torch.float16,
+        dtypes=DtypeConfig(compute=torch.float16),
     )
     save_path = tmp_path / "awq-batch-size-4"
     try:
@@ -207,7 +207,7 @@ def test_awq_quantize_with_batch_size_greater_than_one(tmp_path):
         del model
         torch.cuda.empty_cache()
 
-    reloaded = GPTQModel.load(str(save_path), device="cuda:0", dtype=torch.float16)
+    reloaded = GPTQModel.load(str(save_path), placement=PlacementConfig(device="cuda:0"), dtypes=DtypeConfig(compute=torch.float16))
     try:
         ppl = _perplexity(reloaded.model, chunks, device=torch.device("cuda:0"))
     finally:

@@ -13,7 +13,7 @@ from pathlib import Path
 
 import torch
 
-from gptqmodel import EagerAttn, GPTQModel
+from gptqmodel import DtypeConfig, EagerAttn, GPTQModel, PlacementConfig
 from gptqmodel.models.fusion import _SHARED_OPERANDS, _set_operand
 from gptqmodel.utils.backend import BACKEND
 
@@ -35,7 +35,7 @@ def layout(tensor, fused):
 
 
 def benchmark(method, path, args):
-    model = GPTQModel.load(path, backend=BACKEND.AUTO, device="cuda:0", dtype=torch.float16,
+    model = GPTQModel.load(path, backend=BACKEND.AUTO, placement=PlacementConfig(device="cuda:0"), dtypes=DtypeConfig(compute=torch.float16),
                           fuse=True, attn=EagerAttn())
     assert model.quantize_config.bits == 4 and model.quantize_config.group_size == 128
     assert model.quantize_config.sym and not model.quantize_config.desc_act

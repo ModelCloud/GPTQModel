@@ -18,6 +18,7 @@ from gptqmodel import (
     GPTQConfig,
     GPTQModel,
     HubConfig,
+    PlacementConfig,
 )
 from gptqmodel.models.definitions.pvt_v2 import PvtV2QModel
 from gptqmodel.models.module_plan import ModulePlan
@@ -127,7 +128,7 @@ def test_pvt_v2_native_and_packed_outputs(tmp_path, method, features):
         head = "encoder.stages.3.norm.weight" if features else "classifier.weight"
         for name in ("encoder.stages.3.layers.0.mlp.depthwise.weight", head):
             torch.testing.assert_close(checkpoint.get_tensor(name), model.state_dict()[name].bfloat16(), atol=0, rtol=0)
-    loaded = GPTQModel.load(packed, device="cpu", hub=HubConfig(offline=True), **options)
+    loaded = GPTQModel.load(packed, placement=PlacementConfig(device="cpu"), hub=HubConfig(offline=True), **options)
     batch = loaded.processor(Image.new("RGB", (74, 45), "orange")).to(dtype=torch.bfloat16)
     with torch.inference_mode():
         output = loaded(**batch)

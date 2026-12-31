@@ -8,7 +8,7 @@ import math
 import torch
 from benchmark_turboquant_kv import _load_tokens
 
-from gptqmodel import GPTQModel, KVBitsConfig, SealKVConfig
+from gptqmodel import DtypeConfig, GPTQModel, KVBitsConfig, PlacementConfig, SealKVConfig
 from gptqmodel.utils.turboquant import make_kv_quant_cache
 
 
@@ -41,7 +41,7 @@ def main():
     args = parser.parse_args()
     if min(args.contexts) < 385 or min(args.windows, args.steps) < 1:
         parser.error("use contexts >=385 and positive window and step counts")
-    wrapper = GPTQModel.load(args.model, device="cuda", dtype=torch.bfloat16)
+    wrapper = GPTQModel.load(args.model, placement=PlacementConfig(device="cuda"), dtypes=DtypeConfig.from_compute(torch.bfloat16))
     width = max(args.contexts) + args.steps + 1
     tokens = _load_tokens(wrapper.tokenizer, "test", args.windows, width)
     windows = tokens.reshape(-1, width)

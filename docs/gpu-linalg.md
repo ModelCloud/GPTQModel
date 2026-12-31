@@ -2195,6 +2195,32 @@ available for this run.
 PYTHONPATH=. python scripts/bench_gpu_linalg_memory.py --reps 5
 ```
 
+### Jacobi SVD shared-column placement
+
+The CUDA Jacobi SVD and pseudoinverse now fill opt-in dynamic shared memory
+with the work buffer first, then as many whole right-vector columns as fit.
+The remaining columns and the leverage vector stay in the resident-wave global
+workspace. The kernel arithmetic and accumulation order are unchanged, so
+outputs remain bitwise identical to the previous placement.
+
+| Field | State |
+| --- | --- |
+| Operation | Thin SVD (`U S Vh`) and Moore-Penrose pseudoinverse from one-sided Jacobi rotations |
+| Regimes | Small batches from 1 matrix through the wide-batch queue; 128x128 batches use shared work columns and bounded global slots |
+| Dispatch domain | `_gpu_svd.svd_supported` and `pinv_supported`; unchanged shapes, dtypes, batch floors and GPU families. Placement chooses opt-in shared memory when the kernel is CUDA; HIP keeps the previous placement |
+| Layouts | Contiguous strided FP32/FP64 input; U, S and Vh outputs unchanged. Work buffer in shared memory when it fits; right-vector columns split as a shared prefix followed by a global suffix; leverage vector follows the right vectors |
+| Numerics | Same FP64 work buffers, rotation order and accumulation as the base kernel; sampled outputs bitwise identical, Torch FP64 oracle parity covered by `tests/test_gpu_linalg_svd.py` |
+| Determinism | Same schedule, tie order and atomic work queue; identical outputs run to run |
+| Arch coverage | RTX 4090 (`sm_89`) and RTX 5090 (`sm_120`) run; Radeon AI PRO R9700 (`gfx1201`) not run on this host and keeps the previous HIP placement |
+| Resources | Up to the device opt-in dynamic shared memory limit; remaining global workspace is capped at one resident wave. No scratch survives the call |
+| Runtime contract | All allocations and launches use the caller's stream; no host sync added. The bounded status copy is unchanged |
+| Selectability | No public switch: compare against the same source with the `run_jacobi` placement reverted, as done for the measured A/B below |
+
+Measured on RTX 4090 and RTX 5090 with the alternating `scripts/bench_ab.py`
+protocol; see
+[Jacobi SVD shared-column workspace](kernel-scratch-lifecycle.md#jacobi-svd-shared-column-workspace)
+for the full peak-memory and latency table and noise floors.
+
 ## In-place Cholesky inverse workspace
 
 `invert_blocked_factor` in `cholesky_inverse.cu` no longer allocates a full

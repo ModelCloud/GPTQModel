@@ -12,6 +12,7 @@ peak ceilings that fail on the full-weight path.
 from __future__ import annotations
 
 import sys
+import warnings
 
 import pytest
 import torch
@@ -23,6 +24,7 @@ from gptqmodel.nn_modules.qlinear.bitsandbytes import (
 )
 from gptqmodel.nn_modules.qlinear.bitsandbytes_cuda import dequantize_4bit_rows
 from gptqmodel.utils.kernel import KernelConfig
+from tests.accelerator_gates import requires_nvidia_cuda
 
 
 bnb = pytest.importorskip("bitsandbytes")
@@ -223,7 +225,14 @@ def test_wide_bias_4bit_tiled_matches_fp64_oracle(monkeypatch, compressed, dtype
 
 @pytest.mark.cuda
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="wide 4-bit bias is CUDA-only")
-def test_wide_bias_4bit_tiled_cancellation_boundary(monkeypatch):
+@pytest.mark.parametrize(
+    ("in_features", "compress"),
+    [(512, True), (520, False)],
+)
+@pytest.mark.parametrize("rows", [1, 17])
+def test_wide_bias_4bit_tiled_cancellation_boundary(
+    monkeypatch, in_features, compress, rows
+):
     """A wide FP32 bias cancels across every tile boundary before FP16 rounding."""
 
     bnb_module = sys.modules[BitsAndBytesLinear.__module__]
@@ -236,7 +245,7 @@ def test_wide_bias_4bit_tiled_cancellation_boundary(monkeypatch):
     monkeypatch.setattr(bnb_module, "_WIDE_BIAS_MIN_OUTFEATURES", 16)
     monkeypatch.setattr(bnb_module, "_WIDE_BIAS_MIN_FULL_BYTES", 0)
 
-    in_features, out_features = 512, 128
+    out_features = 128
     linear = nn.Linear(in_features, out_features, bias=True).float().eval()
     with torch.no_grad():
         linear.weight.zero_()
@@ -252,7 +261,7 @@ def test_wide_bias_4bit_tiled_cancellation_boundary(monkeypatch):
         bias=True,
         format="nf4",
         block_size=64,
-        compress_statistics=True,
+        compress_statistics=compress,
         dtype=torch.float16,
         kernel=KernelConfig(bitsandbytes_triton=False),
         register_buffers=False,
@@ -264,7 +273,7 @@ def test_wide_bias_4bit_tiled_cancellation_boundary(monkeypatch):
     quant_state = kernel._refresh_quant_state()
     assert bnb_module._wide_bias_4bit_tile_width(quant_state, 1) < out_features
 
-    x = torch.zeros(17, in_features, device="cuda", dtype=torch.float16)
+    x = torch.zeros(rows, in_features, device="cuda", dtype=torch.float16)
     x[:, 0] = 32768.0
     expected = (32768.0 + linear.bias.detach()).to(torch.float16).cuda()
     with torch.inference_mode():
@@ -313,13 +322,117 @@ def test_wide_bias_4bit_fp32_decode_matches_fp64_oracle(monkeypatch, rows):
 
 
 @pytest.mark.cuda
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="wide 4-bit bias is CUDA-only")
-def test_wide_bias_4bit_tiled_graph_replay_matches_eager(monkeypatch):
-    """The row-tiled wide-bias loop is static enough for CUDA graph replay."""
+@pytest.mark.skipif(not requires_nvidia_cuda(), reason="FP32 activation decode requires NVIDIA CUDA")
+@pytest.mark.parametrize("compressed", [False, True])
+@pytest.mark.parametrize("tiled", [False, True])
+def test_wide_bias_4bit_misaligned_decode_preserves_weight_precision(
+    monkeypatch, compressed, tiled
+):
+    bnb_module = sys.modules[BitsAndBytesLinear.__module__]
+    # K=544 allows a compressed tile boundary every 512 output columns.
+    in_features, out_features = 544, 1024
+    monkeypatch.setattr(bnb_module, "tuning_family", lambda device: "ada")
+    if tiled:
+        monkeypatch.setattr(bnb_module, "_WIDE_BIAS_MIN_OUTFEATURES", 0)
+        monkeypatch.setattr(bnb_module, "_WIDE_BIAS_MIN_FULL_BYTES", 0)
+        monkeypatch.setattr(bnb_module, "_WIDE_BIAS_DECODE_TILE_COLUMNS", {"ada": 1024})
+
+    code = 0.7229568362236023  # NF4 code 14, not exactly representable in FP16.
+    linear = nn.Linear(in_features, out_features, dtype=torch.float32)
+    with torch.no_grad():
+        linear.weight.fill_(1)
+        linear.weight[:, 0] = code
+        linear.bias.fill_(1 - code * 32768)
+    kernel = BitsAndBytesLinear(
+        bits=4,
+        group_size=-1,
+        sym=True,
+        desc_act=False,
+        in_features=in_features,
+        out_features=out_features,
+        bias=True,
+        format="nf4",
+        block_size=64,
+        compress_statistics=compressed,
+        dtype=torch.float16,
+        kernel=KernelConfig(bitsandbytes_triton=False),
+        register_buffers=False,
+    ).eval()
+    kernel.pack_original(linear=linear, scales=None, zeros=None)
+    kernel = kernel.cuda()
+
+    row_ranges = []
+
+    def record_tile(weight, quant_state, start, stop, **kwargs):
+        row_ranges.append((start, stop))
+        return dequantize_4bit_rows(weight, quant_state, start, stop, **kwargs)
+
+    decoder_module = sys.modules[dequantize_4bit_rows.__module__]
+    monkeypatch.setattr(decoder_module, "dequantize_4bit_rows", record_tile)
+
+    x = torch.zeros(1, in_features, device="cuda", dtype=torch.float16)
+    x[0, 0] = 32768
+    with torch.inference_mode():
+        actual = kernel(x)
+    torch.testing.assert_close(actual, torch.ones_like(actual), rtol=0, atol=0)
+    assert row_ranges == ([(0, 512), (512, 1024)] if tiled else [])
+
+
+@pytest.mark.cuda
+@pytest.mark.skipif(not requires_nvidia_cuda(), reason="FP32 activation decode requires NVIDIA CUDA")
+@pytest.mark.parametrize("compressed", [False, True])
+@pytest.mark.parametrize("rows", [1, 2, 4])
+def test_wide_bias_4bit_misaligned_decode_peak_is_bounded(
+    monkeypatch, compressed, rows
+):
+    """A width that misses block alignment must not take the vendor fallback."""
 
     bnb_module = sys.modules[BitsAndBytesLinear.__module__]
+    # Exercise the measured tile policy on NVIDIA CUDA.
+    monkeypatch.setattr(bnb_module, "tuning_family", lambda device: "ada")
+
+    in_features, out_features = 4128, 8192
+    kernel, _ = _build_kernel(
+        in_features=in_features,
+        out_features=out_features,
+        dtype=torch.float16,
+        compress=compressed,
+    )
+    kernel = kernel.cuda()
+    torch.manual_seed(rows)
+    x = torch.randn(rows, in_features, device="cuda", dtype=torch.float16)
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        peak, out = _peak_delta(lambda: kernel(x))
+    assert out.shape == (rows, out_features)
+    assert out.dtype == torch.float16
+    assert not any(
+        "not aligned for fast kernel" in str(warning.message)
+        for warning in caught
+    ), "misaligned decode must not enter the vendor slow fallback"
+    assert peak <= 64 * MIB, (
+        f"misaligned decode peaked at {peak / MIB:.1f} MiB; "
+        "it must use the bounded tile path instead of the vendor fallback"
+    )
+
+
+@pytest.mark.cuda
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="wide 4-bit bias is CUDA-only")
+@pytest.mark.parametrize(
+    ("rows", "in_features", "out_features", "tile_columns"),
+    [(16, 512, 64, 16), (1, 544, 1024, 1024)],
+)
+def test_wide_bias_4bit_tiled_graph_replay_matches_eager(
+    monkeypatch, rows, in_features, out_features, tile_columns
+):
+    """The row-tiled wide-bias loop is static enough for CUDA graph replay."""
+
+    if rows == 1 and not requires_nvidia_cuda():
+        pytest.skip("FP32 activation decode requires NVIDIA CUDA")
+    bnb_module = sys.modules[BitsAndBytesLinear.__module__]
     monkeypatch.setattr(
-        bnb_module, "_WIDE_BIAS_DECODE_TILE_COLUMNS", {"ada": 16, "blackwell": 16}
+        bnb_module, "_WIDE_BIAS_DECODE_TILE_COLUMNS", {"ada": tile_columns, "blackwell": tile_columns}
     )
     monkeypatch.setattr(
         bnb_module, "_WIDE_BIAS_PREFILL_TILE_COLUMNS", {"ada": 16, "blackwell": 16}
@@ -327,7 +440,6 @@ def test_wide_bias_4bit_tiled_graph_replay_matches_eager(monkeypatch):
     monkeypatch.setattr(bnb_module, "_WIDE_BIAS_MIN_OUTFEATURES", 16)
     monkeypatch.setattr(bnb_module, "_WIDE_BIAS_MIN_FULL_BYTES", 0)
 
-    in_features, out_features = 512, 64
     kernel, _ = _build_kernel(
         in_features=in_features,
         out_features=out_features,
@@ -335,7 +447,7 @@ def test_wide_bias_4bit_tiled_graph_replay_matches_eager(monkeypatch):
         compress=True,
     )
     kernel = kernel.cuda()
-    x = torch.randn(16, in_features, device="cuda", dtype=torch.float16)
+    x = torch.randn(rows, in_features, device="cuda", dtype=torch.float16)
     with torch.inference_mode():
         eager_warm = kernel(x)
     torch.cuda.synchronize()

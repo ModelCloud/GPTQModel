@@ -12,7 +12,7 @@ import torch
 from tokenizers import Tokenizer, models, pre_tokenizers
 from transformers import LlamaConfig, LlamaForCausalLM, PreTrainedTokenizerFast
 
-from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, PlacementConfig
 from gptqmodel.quantization.config import METHOD, ADMMQConfig
 
 
@@ -103,7 +103,7 @@ def test_tiny_llama_admmq_roundtrip(tmp_path, desc_act, dynamic, capfd):
         pairswap_batch=2,
         offload_to_disk=False,
     )
-    model = GPTQModel.load(str(source), quant=qcfg, device=DEVICE, dtype=DTYPE)
+    model = GPTQModel.load(str(source), quant=qcfg, placement=PlacementConfig(device=DEVICE), dtypes=DtypeConfig(compute=DTYPE))
     calibration = [
         "A short calibration sentence about a fox. A short calibration sentence about a fox.",
         "Another sentence about the moon. Another sentence about the moon.",
@@ -168,7 +168,7 @@ def test_tiny_llama_admmq_roundtrip(tmp_path, desc_act, dynamic, capfd):
 
     model.save(str(saved))
     loaded = GPTQModel.load(
-        str(saved), backend=BACKEND.GPTQ_TORCH, device=DEVICE, dtype=DTYPE
+        str(saved), backend=BACKEND.GPTQ_TORCH, placement=PlacementConfig(device=DEVICE), dtypes=DtypeConfig(compute=DTYPE)
     )
 
     assert isinstance(loaded.quantize_config, ADMMQConfig)

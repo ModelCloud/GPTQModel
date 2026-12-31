@@ -12,6 +12,8 @@ import pytest
 import torch
 from datashoal import SafeTensors
 
+from gptqmodel_torch import KVCacheConfig, RadixConfig
+
 
 def _model_config():
     from tests.test_ernie4_5_vl_moe_local_port import tiny_config
@@ -155,7 +157,7 @@ def _clean_worker(source, packed, output, fmt):
         traces["text_routing_control"] = model(ids, **inactive).logits.cpu()
         with pytest.raises(ValueError, match="MoE token types"):
             model(ids, **{**values, "moe_mm_token_type_ids": torch.ones_like(ids) * 3})
-    dispatcher = model.continuous_dispatch(page_size=2, max_batch_size=4)
+    dispatcher = model.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=2, attn="gather", radix=RadixConfig()), max_batch_size=4)
     emitted = {label: [] for label in requests}
     for label, (ids, values) in requests.items():
         dispatcher.submit(label, ids[0].tolist(), max_new_tokens=2, processor_inputs=values or None)

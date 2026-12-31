@@ -14,7 +14,16 @@ from tokenizers.models import BPE, WordLevel
 from torch.nn import functional as F
 from transformers import AutoTokenizer
 
-from gptqmodel import BACKEND, CalibrationConfig, EagerAttn, GPTQModel, HubConfig, RemoteCodeConfig
+from gptqmodel import (
+    BACKEND,
+    CalibrationConfig,
+    DtypeConfig,
+    EagerAttn,
+    GPTQModel,
+    HubConfig,
+    PlacementConfig,
+    RemoteCodeConfig,
+)
 from gptqmodel.models.definitions.minicpm import MiniCPMGPTQ
 from gptqmodel.models.ports.minicpm import MiniCPMConfig, MiniCPMForCausalLM
 from gptqmodel.models.ports.runtime import TokenizersBackend
@@ -188,7 +197,7 @@ def test_public_loader_ignores_all_checkpoint_code(tmp_path, monkeypatch, trust,
     config = load_model_config(tmp_path, trust_remote_code=trust)
     assert type(config) is MiniCPMConfig
     loaded = GPTQModel.load(str(tmp_path), quant=None, remote=RemoteCodeConfig(model=trust, tokenizer=trust),
-                            device="cpu", dtype=torch.float32, attn=EagerAttn())
+                            placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float32), attn=EagerAttn())
     assert isinstance(loaded, MiniCPMGPTQ)
     assert type(loaded.model) is MiniCPMForCausalLM
     assert type(loaded.model.config) is MiniCPMConfig
@@ -213,7 +222,7 @@ def test_released_moe_router_gate_key_loads_into_canonical_router(tmp_path):
     assert not any(".mlp.router." in name for name in released)
     save_file(released, str(source / "model.safetensors"))
     loaded = GPTQModel.load(
-        str(source), quant=None, device="cpu", dtype=torch.float32, attn=EagerAttn()
+        str(source), quant=None, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float32), attn=EagerAttn()
     )
     assert hasattr(loaded.model.model.layers[0].mlp, "router")
     assert not hasattr(loaded.model.model.layers[0].mlp, "gate")
@@ -230,7 +239,7 @@ def test_batched_gptq_save_and_reload_ignores_checkpoint_python(tmp_path):
         quant=QuantizeConfig(bits=4, group_size=16, device="cpu", offload_to_disk=False),
         remote=RemoteCodeConfig(model=True, tokenizer=True),
         backend=BACKEND.TORCH,
-        dtype=torch.float16,
+        dtypes=DtypeConfig(compute=torch.float16),
     )
     ids = torch.tensor([[2, 4, 7, 5, 6, 4, 5, 7]])
     calibration = [
@@ -251,7 +260,7 @@ def test_batched_gptq_save_and_reload_ignores_checkpoint_python(tmp_path):
     assert not json.loads((destination / "config.json").read_text()).get("auto_map")
 
     reloaded = GPTQModel.load(
-        str(destination), device="cpu", backend=BACKEND.TORCH, dtype=torch.float16, remote=RemoteCodeConfig(model=True, tokenizer=True)
+        str(destination), placement=PlacementConfig(device="cpu"), backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16), remote=RemoteCodeConfig(model=True, tokenizer=True)
     )
     assert type(reloaded.model) is MiniCPMForCausalLM
     assert reloaded.trust_remote_code is False
@@ -273,17 +282,17 @@ def test_legacy_architecture_conflict_fails_before_code_and_repairs(tmp_path, mo
     payload = json.loads(path.read_text())
     payload.pop("model_type")
     path.write_text(json.dumps(payload))
-    first = GPTQModel.load(str(tmp_path), device="cpu", dtype=torch.float32,
+    first = GPTQModel.load(str(tmp_path), placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float32),
                            remote=RemoteCodeConfig(model=True, tokenizer=True), attn=EagerAttn())
     broken = dict(payload, architectures=architectures)
     path.write_text(json.dumps(broken))
     with pytest.raises(ValueError, match="architectures"):
         load_model_config(tmp_path, trust_remote_code=True)
     with pytest.raises(ValueError, match="architectures"):
-        GPTQModel.load(str(tmp_path), device="cpu", remote=RemoteCodeConfig(model=True, tokenizer=True))
+        GPTQModel.load(str(tmp_path), placement=PlacementConfig(device="cpu"), remote=RemoteCodeConfig(model=True, tokenizer=True))
     assert not marker.exists()
     path.write_text(json.dumps(payload))
-    repaired = GPTQModel.load(str(tmp_path), device="cpu", dtype=torch.float32,
+    repaired = GPTQModel.load(str(tmp_path), placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float32),
                               remote=RemoteCodeConfig(model=True, tokenizer=True), attn=EagerAttn())
     assert type(repaired.model) is MiniCPMForCausalLM
     ids = torch.tensor([[2, 4, 7, 6]])
@@ -322,7 +331,7 @@ def test_legacy_sentencepiece_bpe_is_not_rewritten_as_mistral_bytelevel(tmp_path
     assert native.encode(text, add_special_tokens=False) == expected
     loaded = load_tokenizer(tmp_path, model_config=config, trust_remote_code=False)
     assert loaded.encode(text, add_special_tokens=False) == expected
-    public = GPTQModel.load(str(tmp_path), quant=None, device="cpu", dtype=torch.float32,
+    public = GPTQModel.load(str(tmp_path), quant=None, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float32),
                            remote=RemoteCodeConfig(model=False, tokenizer=False), attn=EagerAttn())
     assert public.tokenizer.encode(text, add_special_tokens=False) == expected
     ids = torch.tensor([expected])
@@ -548,7 +557,7 @@ def test_tied_checkpoint_public_load_and_save_keep_one_exact_owner(tmp_path, moe
             source.save(destination)
             for asset in (tmp_path / "source").glob("*token*.json"):
                 shutil.copyfile(asset, destination / asset.name)
-        loaded = GPTQModel.load(str(destination), device="cpu", dtype=dtype, attn=EagerAttn())
+        loaded = GPTQModel.load(str(destination), placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=dtype), attn=EagerAttn())
         assert loaded.model.lm_head.weight is loaded.model.model.token_embedding.weight
         for name, value in loaded.model.state_dict().items():
             torch.testing.assert_close(value, source.state_dict()[name], atol=0, rtol=0)
@@ -569,9 +578,9 @@ def test_subfolder_bad_safetensors_repair_and_same_path_retry(tmp_path, dtype):
     original = (nested / "model.safetensors").read_bytes()
     (nested / "model.safetensors").write_bytes(b"corrupt safetensors")
     with pytest.raises(Exception, match="[Hh]eader|[Ss]afetensor"):
-        GPTQModel.load(str(tmp_path), hub=HubConfig(subfolder="nested"), device="cpu", dtype=dtype)
+        GPTQModel.load(str(tmp_path), hub=HubConfig(subfolder="nested"), placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=dtype))
     (nested / "model.safetensors").write_bytes(original)
-    loaded = GPTQModel.load(str(tmp_path), hub=HubConfig(subfolder="nested"), device="cpu", dtype=dtype, attn=EagerAttn())
+    loaded = GPTQModel.load(str(tmp_path), hub=HubConfig(subfolder="nested"), placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=dtype), attn=EagerAttn())
     ids = torch.tensor([[2, 4, 5]])
     with torch.no_grad():
         torch.testing.assert_close(loaded.model(ids).logits, source.to(dtype)(ids).logits, atol=0, rtol=0)
@@ -613,7 +622,7 @@ def test_public_awq_scale_search_pack_infer_two_safetensors_cycles(tmp_path, mon
                                   num_experts=3 if moe else 0, num_experts_per_tok=2 if moe else 0)
     qcfg = AWQConfig(device="cpu", group_size=16, fallback=fallback, offload_to_disk=False,
                      moe=MoEConfig(routing=ExpertsRoutingOverride()) if all_experts and moe else None)
-    model = GPTQModel.load(str(tmp_path / "source"), quant=qcfg, backend=BACKEND.TORCH, dtype=torch.float16)
+    model = GPTQModel.load(str(tmp_path / "source"), quant=qcfg, backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16))
     applied = []
     original_apply_scale = awq_processor.apply_scale
 
@@ -659,7 +668,7 @@ def test_public_awq_scale_search_pack_infer_two_safetensors_cycles(tmp_path, mon
             model.save(str(destination))
             assert list(destination.glob("*.safetensors"))
             assert not list(destination.glob("*.bin"))
-            model = GPTQModel.load(str(destination), device="cpu", backend=BACKEND.TORCH, dtype=torch.float16)
+            model = GPTQModel.load(str(destination), placement=PlacementConfig(device="cpu"), backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16))
             assert set(model.model.state_dict()) == set(state)
             for name, value in model.model.state_dict().items():
                 torch.testing.assert_close(value, state[name], atol=0, rtol=0)

@@ -18,7 +18,7 @@ from unittest.mock import patch
 import torch
 import transformers
 
-from gptqmodel import CalibrationConfig, CheckpointConfig, GPTQModel
+from gptqmodel import CalibrationConfig, CheckpointConfig, DtypeConfig, GPTQModel
 from gptqmodel.looper import module_looper
 from gptqmodel.looper.checkpoint import CheckpointExtension, CheckpointStopped
 from gptqmodel.looper.stage_inputs_capture import StageInputsCapture
@@ -71,7 +71,7 @@ def _quantize(source, workdir, label, calibration, checkpoint=None):
             offload_to_disk=True,
             offload_to_disk_path=str(workdir / label),
         ),
-        dtype=torch.float16,
+        dtypes=DtypeConfig(compute=torch.float16),
     )
     model.quantize(calibration, checkpoint=checkpoint)
     return model

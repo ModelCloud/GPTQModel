@@ -431,7 +431,7 @@ def _write_tiny_tokenizer(path):
 def test_gemma4_kv_shared_awq_quantize_keeps_consumer_projections_quantized(tmp_path):
     """End to end: leaving the norm fold still quantizes every consumer projection."""
 
-    from gptqmodel import GPTQModel
+    from gptqmodel import DtypeConfig, GPTQModel
     from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
     from gptqmodel.quantization.config import AWQConfig, CalibrationConfig
 
@@ -446,7 +446,7 @@ def test_gemma4_kv_shared_awq_quantize_keeps_consumer_projections_quantized(tmp_
             device="cpu",
             offload_to_disk=False,
         ),
-        dtype=torch.float16,
+        dtypes=DtypeConfig(compute=torch.float16),
     )
     generator = torch.Generator().manual_seed(0)
     calibration = [

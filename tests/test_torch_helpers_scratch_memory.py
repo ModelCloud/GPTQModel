@@ -169,6 +169,12 @@ def _old_ternary_weights(weight):
     return ((weight.float() * scale).round().clamp(-1, 1) / scale).to(weight.dtype)
 
 
+def _fp64_ternary_weights(weight):
+    mean = weight.float().abs().double().mean()
+    scale = mean.to(torch.float32).clamp_min(1e-5).reciprocal()
+    return ((weight.float() * scale).round().clamp(-1, 1) / scale).to(weight.dtype)
+
+
 def _old_bitnet_input(x, online):
     if not online:
         return x
@@ -305,22 +311,51 @@ def test_nearest_e2m1_chunk_boundaries_match_fp64_oracle(device, dtype):
     assert _bitwise_equal(nearest_e2m1(empty), _old_nearest_e2m1(empty))
 
 
+@pytest.mark.parametrize("device", DEVICES)
 @pytest.mark.parametrize(
     "dtype", [torch.bfloat16, torch.float16, torch.float32, torch.float64],
     ids=["bf16", "fp16", "fp32", "fp64"],
 )
-def test_ternary_weights_chunk_boundaries_match_old_formula(dtype):
-    generator = torch.Generator().manual_seed(1704)
-    source = torch.randn((1100, 4096), generator=generator, dtype=dtype)
+def test_ternary_weights_chunk_boundaries_match_fp64_oracle(device, dtype):
+    generator = torch.Generator(device=device).manual_seed(1704)
+    source = torch.randn((1100, 4096), generator=generator, device=device, dtype=dtype)
     weight = source[:, ::2]  # non-contiguous view crossing the 2 Mi-element tile
+    before = weight.clone()
     actual = ternary_weights(weight)
-    expected = _old_ternary_weights(weight)
-    assert _bitwise_equal(actual, expected)
+    assert torch.equal(weight, before)
+    expected = _fp64_ternary_weights(weight)
+    previous = _old_ternary_weights(weight)
+    torch.testing.assert_close(actual, expected, atol=1e-6, rtol=1e-6)
+    torch.testing.assert_close(actual, previous, atol=1e-6, rtol=1e-6)
     scalar = torch.tensor(-0.3, dtype=dtype)
-    assert _bitwise_equal(ternary_weights(scalar), _old_ternary_weights(scalar))
+    torch.testing.assert_close(ternary_weights(scalar), _fp64_ternary_weights(scalar), atol=0, rtol=0)
     empty = torch.empty((0, 32), dtype=dtype)
     assert ternary_weights(empty).shape == empty.shape
     assert ternary_weights(empty).dtype == dtype
+
+
+@pytest.mark.parametrize("device", DEVICES)
+@pytest.mark.parametrize(
+    "dtype", [torch.bfloat16, torch.float16, torch.float32, torch.float64],
+    ids=["bf16", "fp16", "fp32", "fp64"],
+)
+def test_ternary_weights_special_values_match_fp64_oracle(device, dtype):
+    device = torch.device(device)
+    special = torch.tensor(
+        [-float("inf"), float("inf"), float("nan"), -0.0, 0.0, -1e-7, 1e-7, -1.0, 1.0],
+        dtype=dtype, device=device,
+    )
+    cases = (
+        torch.zeros((4, 16), dtype=dtype, device=device),
+        torch.tensor([-0.0, 0.0] * 8, dtype=dtype, device=device),
+        special,
+        special.repeat(4, 1),
+        torch.tensor([-1.0, -0.5000001, -0.5, 0.5, 0.5000001, 1.0], dtype=dtype, device=device),
+    )
+    for weight in cases:
+        actual = ternary_weights(weight)
+        expected = _fp64_ternary_weights(weight)
+        torch.testing.assert_close(actual, expected, atol=1e-6, rtol=1e-6, equal_nan=True)
 
 
 @pytest.mark.parametrize(
@@ -586,7 +621,7 @@ def test_nearest_e2m1_bounds_scratch(device):
         (4096, 4096), generator=generator, device=device, dtype=torch.float32
     ) * 4
     peak = _measure_peak_mib(torch.device(device), lambda: nearest_e2m1(values), (values,))
-    assert peak < 160, f"{device} nearest_e2m1 peak {peak:.1f} MiB"
+    assert peak < 96, f"{device} nearest_e2m1 peak {peak:.1f} MiB"
 
 
 @pytest.mark.parametrize("device", DEVICES)
@@ -596,7 +631,7 @@ def test_ternary_weights_bounds_scratch(device):
         (4096, 4096), generator=generator, device=torch.device(device), dtype=torch.bfloat16
     )
     peak = _measure_peak_mib(torch.device(device), lambda: ternary_weights(weight), (weight,))
-    assert peak < 96, f"{device} ternary_weights peak {peak:.1f} MiB"
+    assert peak < 48, f"{device} ternary_weights peak {peak:.1f} MiB"
 
 
 @pytest.mark.parametrize("device", DEVICES)
@@ -630,7 +665,7 @@ def test_quantize_gptq_weight_bounds_scratch(device):
         lambda: quantize_gptq_weight(weight, group_size=128, checkpoint_format="gptq_v2"),
         (weight,),
     )
-    assert peak < 70, f"{device} quantize_gptq_weight peak {peak:.1f} MiB"
+    assert peak < 52, f"{device} quantize_gptq_weight peak {peak:.1f} MiB"
 
 
 @pytest.mark.parametrize("device", DEVICES)
@@ -644,7 +679,35 @@ def test_quantize_gptq_weight_wide_bounds_scratch(device):
         lambda: quantize_gptq_weight(weight, group_size=128, checkpoint_format="gptq_v2"),
         (weight,),
     )
-    assert peak < 90, f"{device} quantize_gptq_weight wide peak {peak:.1f} MiB"
+    assert peak < 70, f"{device} quantize_gptq_weight wide peak {peak:.1f} MiB"
+
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_quantize_gptq_weight_very_wide_bounds_scratch(device):
+    generator = torch.Generator(device=device).manual_seed(1724)
+    weight = torch.randn(
+        (14336, 4096), generator=generator, device=torch.device(device), dtype=torch.bfloat16
+    )
+    peak = _measure_peak_mib(
+        torch.device(device),
+        lambda: quantize_gptq_weight(weight, group_size=128, checkpoint_format="gptq_v2"),
+        (weight,),
+    )
+    assert peak < 135, f"{device} quantize_gptq_weight very wide peak {peak:.1f} MiB"
+
+
+@pytest.mark.parametrize(
+    "dtype", [torch.bfloat16, torch.float16, torch.float32], ids=["bf16", "fp16", "fp32"]
+)
+def test_quantize_gptq_weight_uint8_codes_match_float_codes(dtype):
+    torch.manual_seed(1725)
+    weight = torch.randn((512, 1024), dtype=dtype)
+    packed = quantize_gptq_weight(weight, group_size=128, checkpoint_format="gptq_v2")
+    codes, scales, zeros = _quantize_affine_groups(weight.reshape(-1, 128), 4)
+    zeros = zeros.reshape(512, -1).T.int()
+    assert torch.equal(packed["qweight"], _old_pack_last(codes.reshape_as(weight)).T.contiguous())
+    assert torch.equal(packed["qzeros"], _old_pack_last(zeros))
+    assert torch.equal(packed["scales"], scales.reshape(512, -1).T.contiguous())
 
 
 @pytest.mark.parametrize("device", DEVICES)
@@ -690,7 +753,12 @@ def test_e8m0_linear_bounds_cuda_scratch():
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA peak-memory test")
-def test_gptq_linear_forward_bounds_cuda_scratch():
+@pytest.mark.parametrize(
+    ("rows", "limit"),
+    [(2048, 67), (8192, 240)],
+    ids=["m2048", "m8192"],
+)
+def test_gptq_linear_forward_bounds_cuda_scratch(rows, limit):
     torch.manual_seed(1720)
     layer = GPTQLinear(4096, 14336, 128, False, checkpoint_format="gptq_v2").to("cuda")
     layer.qweight.copy_(
@@ -700,10 +768,63 @@ def test_gptq_linear_forward_bounds_cuda_scratch():
         torch.randint(0, 2**31 - 1, layer.qzeros.shape, dtype=torch.int32, device="cuda")
     )
     layer.scales.copy_(torch.randn(layer.scales.shape, device="cuda") * 0.01)
-    x = torch.randn((2048, 4096), device="cpu", dtype=torch.bfloat16).to("cuda")
+    x = torch.randn((rows, 4096), device="cpu", dtype=torch.bfloat16).to("cuda")
     peak = _measure_peak_mib(
         torch.device("cuda"),
         lambda: layer(x),
         (layer.qweight, layer.qzeros, layer.scales, layer.g_idx, x),
     )
-    assert peak < 90, f"GPTQLinear M=2048 peak {peak:.1f} MiB"
+    assert peak < limit, f"GPTQLinear M={rows} peak {peak:.1f} MiB"
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA peak-memory test")
+def test_gptq_linear_row_tiled_forward_bounds_cuda_scratch():
+    torch.manual_seed(1727)
+    layer = GPTQLinear(
+        1024, 9216, 128, False, checkpoint_format="gptq_v2", row_tile_size=8
+    ).to("cuda")
+    layer.qweight.copy_(
+        torch.randint(0, 2**31 - 1, layer.qweight.shape, dtype=torch.int32, device="cuda")
+    )
+    layer.qzeros.copy_(
+        torch.randint(0, 2**31 - 1, layer.qzeros.shape, dtype=torch.int32, device="cuda")
+    )
+    layer.scales.copy_(torch.randn(layer.scales.shape, device="cuda") * 0.01)
+    x = torch.randn((512, 1024), device="cuda", dtype=torch.bfloat16)
+    peak = _measure_peak_mib(
+        torch.device("cuda"),
+        lambda: layer(x),
+        (layer.qweight, layer.qzeros, layer.scales, layer.g_idx, x),
+    )
+    assert peak < 20, f"GPTQLinear row-tile peak {peak:.1f} MiB"
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA row-tiled projection")
+def test_gptq_linear_row_tiled_forward_matches_old():
+    torch.manual_seed(1726)
+    layer = GPTQLinear(1024, 1088, 128, True, checkpoint_format="gptq_v2", row_tile_size=8).to("cuda")
+    layer.qweight.copy_(
+        torch.randint(0, 2**31 - 1, layer.qweight.shape, dtype=torch.int32, device="cuda")
+    )
+    layer.qzeros.copy_(
+        torch.randint(0, 2**31 - 1, layer.qzeros.shape, dtype=torch.int32, device="cuda")
+    )
+    layer.scales.copy_(torch.randn(layer.scales.shape, device="cuda") * 0.01)
+    with torch.no_grad():
+        layer.bias.copy_(torch.randn(layer.bias.shape, device="cuda"))
+    x = torch.randn((2, 9, 1024), device="cuda", dtype=torch.bfloat16)
+    with torch.inference_mode():
+        actual = layer(x)
+        expected = _old_gptq_forward(layer, x)
+    assert _bitwise_equal(actual, expected)
+
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_gptq_linear_empty_rows_and_columns(device):
+    layer = GPTQLinear(64, 16, 32, False, checkpoint_format="gptq").to(device)
+    x = torch.empty((0, 64), dtype=torch.float32, device=device)
+    output = layer(x)
+    assert output.shape == (0, 16) and output.dtype == x.dtype
+    empty_layer = GPTQLinear(64, 0, 32, False).to(device)
+    output = empty_layer(torch.zeros((2, 64), dtype=torch.float32, device=device))
+    assert output.shape == (2, 0) and output.dtype == torch.float32

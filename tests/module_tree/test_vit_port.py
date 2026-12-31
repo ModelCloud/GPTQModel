@@ -8,7 +8,17 @@ from pathlib import Path
 import pytest
 import torch
 
-from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, DtypeConfig, EagerAttn, GPTQConfig, GPTQModel, HubConfig
+from gptqmodel import (
+    BACKEND,
+    AWQConfig,
+    CalibrationConfig,
+    DtypeConfig,
+    EagerAttn,
+    GPTQConfig,
+    GPTQModel,
+    HubConfig,
+    PlacementConfig,
+)
 from gptqmodel.models.definitions.beit import BeitQModel
 from gptqmodel.models.definitions.data2vec_vision import Data2VecVisionFeaturesQModel, Data2VecVisionQModel
 from gptqmodel.models.definitions.deit import DeiTQModel
@@ -296,7 +306,7 @@ def _packed_reload(tmp_path, recipe, config_cls, model_cls, key_fn, prefix, fiel
         for key, weight in dense.state_dict().items():
             if key.removesuffix(".weight") not in paths:
                 torch.testing.assert_close(tensors.get_tensor(key), weight, rtol=0, atol=0)
-    packed = GPTQModel.load(dest, device="cpu", hub=HubConfig(offline=True), **options)
+    packed = GPTQModel.load(dest, placement=PlacementConfig(device="cpu"), hub=HubConfig(offline=True), **options)
     assert packed.tokenizer is None
     inputs = packed.processor(images[-1], return_tensors="pt")
     assert inputs.pixel_values.shape == (1, 3, 16, 16)

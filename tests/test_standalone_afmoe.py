@@ -11,6 +11,7 @@ import torch
 from torch.nn import functional as F
 
 from gptqmodel import ShardConfig
+from gptqmodel_torch import KVCacheConfig, RadixConfig
 from tests.test_standalone_falcon_h1 import compare_request_state, padding_probe
 from tests.test_standalone_llama import _PROMPTS, convert_sharded
 from tests.test_standalone_mixtral import check_packed_moe
@@ -112,7 +113,7 @@ def test_afmoe_reverse_load_order_keeps_activations_and_paged_tokens(packed_mode
         decoder = load_checkpoint(path, device=device)
         first = decoder(ids[:, :-2], use_cache=True)
         cached = decoder(ids[:, -2:], cache=first.cache, use_cache=True).logits
-        dispatch = decoder.continuous_dispatch(page_size=2)
+        dispatch = decoder.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=2, attn="gather", radix=RadixConfig()))
         dispatch.submit("probe", ids[0].tolist(), max_new_tokens=2)
         events = [event for _ in range(ids.size(1) + 2) for event in dispatch.step()]
         assert len(events) == 2 and events[-1][2]

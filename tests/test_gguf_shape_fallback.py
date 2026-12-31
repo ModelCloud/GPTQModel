@@ -18,7 +18,7 @@ import pcre
 import pytest
 import torch
 
-from gptqmodel import BACKEND, GPTQModel
+from gptqmodel import BACKEND, DtypeConfig, GPTQModel, PlacementConfig
 from gptqmodel.nn_modules.qlinear.gguf import GGUFTorchLinear
 from gptqmodel.quantization import FORMAT
 from gptqmodel.quantization import config as config_module
@@ -168,8 +168,8 @@ def _tiny_model(tmp_path: Path, config: GGUFConfig) -> GPTQModel:
         str(model_dir),
         quant=config,
         backend=BACKEND.TORCH,
-        device="cpu",
-        dtype=torch.float32,
+        placement=PlacementConfig(device="cpu"),
+        dtypes=DtypeConfig(compute=torch.float32),
     )
 
 
@@ -226,7 +226,7 @@ def test_default_save_records_the_fallback_override(tmp_path: Path):
 
     # The saved checkpoint loads through the existing GGUF kernels with the
     # recorded type and no padded row.
-    loaded = GPTQModel.load(str(save_dir), device="cpu", backend=BACKEND.TORCH)
+    loaded = GPTQModel.load(str(save_dir), placement=PlacementConfig(device="cpu"), backend=BACKEND.TORCH)
     modules = {
         name: module
         for name, module in loaded.model.named_modules()
@@ -350,7 +350,7 @@ def test_explicit_dynamic_rule_keeps_shape_fallback_through_save_and_reload(tmp_
     assert payload["dynamic"][f"^{pcre.escape(name)}$"] == {"bits": 5, "format": "q_0"}
     assert payload["dynamic"][name] == {"bits": 4, "format": "q_k_m"}
 
-    loaded = GPTQModel.load(str(save_dir), device="cpu", backend=BACKEND.TORCH)
+    loaded = GPTQModel.load(str(save_dir), placement=PlacementConfig(device="cpu"), backend=BACKEND.TORCH)
     loaded_q = loaded.model.get_submodule(name)
     assert loaded_q.gguf_tensor_qtype == "Q5_0"
     assert loaded_q.padded_in_features == 896

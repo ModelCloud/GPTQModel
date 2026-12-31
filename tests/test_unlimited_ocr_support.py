@@ -11,7 +11,7 @@ from PIL import Image
 from test_unlimited_ocr_local_port import source_fixture, tiny_config
 from torch import nn
 
-from gptqmodel import BACKEND, GPTQModel
+from gptqmodel import BACKEND, DtypeConfig, GPTQModel, PlacementConfig
 from gptqmodel.models import auto
 from gptqmodel.models.base import BaseQModel
 from gptqmodel.models.definitions.unlimited_ocr import UnlimitedOCRQModel
@@ -93,7 +93,7 @@ def test_unlimited_ocr_keeps_multimodal_modules_in_base_dtype(native_wrapper):
 
 def test_unlimited_ocr_prepares_native_image_layout_and_retries(tmp_path):
     source_fixture(tmp_path, released_vocab=True)
-    wrapper = GPTQModel.load(str(tmp_path), dtype=torch.float32, backend=BACKEND.TORCH, device="cpu")
+    wrapper = GPTQModel.load(str(tmp_path), dtypes=DtypeConfig(compute=torch.float32), backend=BACKEND.TORCH, placement=PlacementConfig(device="cpu"))
     image = Image.fromarray(torch.arange(32 * 32 * 3).remainder(256).byte().reshape(32, 32, 3).numpy())
     with pytest.raises(ValueError, match="exactly one"):
         wrapper.prepare_dataset([{"image": image, "text": "No image placeholder"}])

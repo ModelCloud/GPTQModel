@@ -19,7 +19,7 @@ import torch
 from safetensors.torch import load_file
 from transformers import LlamaConfig, LlamaForCausalLM
 
-from gptqmodel import BACKEND, GPTQConfig, GPTQModel, Quantize
+from gptqmodel import BACKEND, GPTQConfig, GPTQModel, PlacementConfig, Quantize
 from gptqmodel.adapter.adapter import HF_ADAPTER_FILE_NAME, HF_ADAPTER_WEIGHT_KEY_PREFIX, Lora
 from tests.tiny_tokenizer import write_tiny_tokenizer
 
@@ -64,7 +64,7 @@ def quantized(tmp_path_factory, request):
         dynamic={request.param: {"adapter": {"rank": GATE_RANK}}},
         offload_to_disk_path=str(root / "offload"),
     )
-    Quantize(config, model=str(dense), data=rows, device="cpu", backend=BACKEND.TORCH).Run().save(str(out))
+    Quantize(config, model=str(dense), data=rows, placement=PlacementConfig(device="cpu"), backend=BACKEND.TORCH).Run().save(str(out))
     return str(out), str(adapter_dir)
 
 
@@ -93,13 +93,13 @@ def test_peft_attaches_adapter_to_gptqmodel_load(quantized):
     input_ids = torch.tensor([[5, 9, 17, 33, 2]], dtype=torch.long)
 
     native = GPTQModel.load(
-        out, backend=BACKEND.GPTQ_TORCH, device="cpu", adapter=Lora(path=adapter_dir, rank=BASE_RANK)
+        out, backend=BACKEND.GPTQ_TORCH, placement=PlacementConfig(device="cpu"), adapter=Lora(path=adapter_dir, rank=BASE_RANK)
     )
     with torch.inference_mode():
         native_logits = native(input_ids=input_ids).logits
     del native
 
-    model = GPTQModel.load(out, backend=BACKEND.GPTQ_TORCH, device="cpu")
+    model = GPTQModel.load(out, backend=BACKEND.GPTQ_TORCH, placement=PlacementConfig(device="cpu"))
     with torch.inference_mode():
         base_logits = model(input_ids=input_ids).logits
 

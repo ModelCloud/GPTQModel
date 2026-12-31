@@ -360,6 +360,7 @@ flowchart TD
 ## Configuration
 
 ```python
+from gptqmodel import PlacementConfig
 import torch
 from gptqmodel import DtypeConfig, GPTQConfig, Quantize
 
@@ -369,8 +370,8 @@ qcfg = GPTQConfig(
     offload_to_disk=False,
 )
 dtypes = DtypeConfig(compute=torch.bfloat16)
-job = Quantize(qcfg, model=model_path, data=calibration_data, device="cuda", dtypes=dtypes)
-loaded = job.Run().save(output_path).load(device="cuda", dtypes=dtypes)
+job = Quantize(qcfg, model=model_path, data=calibration_data, placement=PlacementConfig(device="cuda"), dtypes=dtypes)
+loaded = job.Run().save(output_path).load(placement=PlacementConfig(device="cuda"), dtypes=dtypes)
 ```
 
 The stream policy selects its own backend when `backend=AUTO` and is

@@ -8,7 +8,17 @@ from pathlib import Path
 import pytest
 import torch
 
-from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, DtypeConfig, EagerAttn, GPTQConfig, GPTQModel, HubConfig
+from gptqmodel import (
+    BACKEND,
+    AWQConfig,
+    CalibrationConfig,
+    DtypeConfig,
+    EagerAttn,
+    GPTQConfig,
+    GPTQModel,
+    HubConfig,
+    PlacementConfig,
+)
 from gptqmodel.models.definitions.clap import ClapQModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.clap.configuration import ClapConfig
@@ -82,7 +92,7 @@ def test_clap_reload(tmp_path, recipe, fused):
         for k, v in dense.state_dict().items():
             if k.rpartition(".")[0] not in targets:
                 torch.testing.assert_close(packed.get_tensor(k), v, atol=0, rtol=0)
-    loaded = GPTQModel.load(dst, device="cpu", **opts)
+    loaded = GPTQModel.load(dst, placement=PlacementConfig(device="cpu"), **opts)
     inputs = loaded.processor(audio=torch.sin(torch.arange(24000) * 0.1), text=["a", "b"])
     torch.testing.assert_close(rows[0]["input_features"], inputs.input_features, atol=0, rtol=0)
     inputs["input_features"] = inputs.input_features.bfloat16()

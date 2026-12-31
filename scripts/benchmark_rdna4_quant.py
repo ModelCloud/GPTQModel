@@ -252,7 +252,7 @@ def _timed(device: torch.device, fn) -> tuple[float, Any]:
 
 
 def run(args: argparse.Namespace) -> int:
-    from gptqmodel import CalibrationConfig, GPTQModel
+    from gptqmodel import CalibrationConfig, DtypeConfig, GPTQModel
     from gptqmodel.utils.backend import BACKEND
     from gptqmodel_torch.tokenization._framework import load_tokenizer
 
@@ -306,7 +306,7 @@ def run(args: argparse.Namespace) -> int:
         lambda: GPTQModel.load(
             args.model,
             quant=config,
-            dtype=dtype,
+            dtypes=DtypeConfig.from_compute(dtype),
         ),
     )
     record("model_load", seconds)

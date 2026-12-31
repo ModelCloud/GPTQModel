@@ -1228,13 +1228,20 @@ def _restore_hf_bridge_canonical_weights(model: nn.Module, meta) -> None:
             )
         return
     session = CheckpointSession(src=checkpoint)
-    if export_id is not None and any(
-        (session.metadata(shard) or {}).get(META_FIELD_EXPORT_ID) != export_id
+    shard_export_ids = {
+        shard: (session.metadata(shard) or {}).get(META_FIELD_EXPORT_ID)
         for shard in set(session.weight_map.values())
-    ):
+    }
+    if export_id is not None:
+        if any(shard_id != export_id for shard_id in shard_export_ids.values()):
+            raise RuntimeError(
+                "The Transformers GPTQ bridge found a different GPT-QModel export than the loaded config. "
+                "Load this checkpoint with GPTQModel.load."
+            )
+    elif any(shard_id is not None for shard_id in shard_export_ids.values()):
         raise RuntimeError(
-            "The Transformers GPTQ bridge found a different GPT-QModel export than the loaded config. "
-            "Load this checkpoint with GPTQModel.load."
+            "The Transformers GPTQ bridge found a GPT-QModel export identifier in the checkpoint shards "
+            "that is missing from the loaded config. Load this checkpoint with GPTQModel.load."
         )
     live = model.state_dict(keep_vars=True)
     replacements = {}
@@ -1246,11 +1253,6 @@ def _restore_hf_bridge_canonical_weights(model: nn.Module, meta) -> None:
             replacements[canonical] = (name, tensor)
     if not replacements:
         return
-    if export_id is None:
-        raise RuntimeError(
-            "This canonical GPT-QModel checkpoint lacks the Transformers bridge export identifier. "
-            "Load with GPTQModel.load and re-save to enable plain Transformers loading."
-        )
 
     missing_packed = sorted(
         name for name in session.weight_map

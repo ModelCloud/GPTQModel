@@ -1668,7 +1668,7 @@
   "status": "generated"
  },
  "whisper/feature_extraction_whisper.py": {
-  "sha256": "e78ee5684e4bddf5144f14dc861223af23307b3cd85621ad6a7482e1a8badefe",
+  "sha256": "943d02db6a2b3e1203dde6da44eac4f483afb5c8d92c92bb6e72834d40ddc9da",
   "status": "patched"
  },
  "whisper/generation_whisper.py": {

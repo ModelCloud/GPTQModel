@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import threading
 from collections.abc import Mapping
-from dataclasses import asdict, dataclass, field, replace
+from dataclasses import asdict, dataclass, replace
 from typing import Any, Optional
 
 import torch
@@ -35,8 +35,6 @@ _BOOL_FIELDS = (
     "torch_lookahead",
     "marlin_fp32",
     "fp32_accum",
-    "sdpa_force_gqa",
-    "flash_attention_deterministic",
     "awq_fused_splitk_reduce",
     "qqq_chunked_fallback",
     "swordfish_deterministic",
@@ -194,15 +192,6 @@ class KernelConfig:
 
     # Triton GEMM accumulation. Replaces ``GPTQMODEL_FP32_ACCUM``.
     fp32_accum: bool = True
-
-    # Attention backend numerical/dispatch policy. Replaces
-    # ``TRANSFORMERS_SDPA_FORCE_GQA`` and ``FLASH_ATTENTION_DETERMINISTIC``.
-    # ``sdpa_force_gqa`` enables native grouped-query attention in SDPA even
-    # when the package heuristic would repeat K/V; the default keeps the
-    # heuristic. ``flash_attention_deterministic`` passes the deterministic
-    # flag to FlashAttention kernels that accept it.
-    sdpa_force_gqa: bool = field(default=False, kw_only=True)
-    flash_attention_deterministic: bool = field(default=False, kw_only=True)
 
     # FP8 W8A8 ``torch._scaled_mm`` row-scale contract. Replaces
     # ``GPTQMODEL_FP8_SCALED_MM``: ``None`` measures the kernel contract once
@@ -573,7 +562,7 @@ def configure_kernel(config: KernelConfig | Mapping[str, Any] | None) -> KernelC
     """Install the process-wide kernel policy.
 
     Quantization installs ``BaseQuantizeConfig.kernel``; inference installs the
-    ``kernel=`` argument of ``GPTQModel.load``.  Calling it again replaces the
+    resolved backend and runtime settings from ``GPTQModel.load``.  Calling it again replaces the
     policy, and ``None`` restores the defaults.
     """
 

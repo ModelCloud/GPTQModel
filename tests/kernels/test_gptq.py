@@ -13,7 +13,7 @@ import torch
 from logbar import LogBar
 from parameterized import parameterized
 
-from gptqmodel import BACKEND, GPTQModel, RemoteAdapter
+from gptqmodel import BACKEND, DtypeConfig, GPTQModel, PlacementConfig, RemoteAdapter
 from gptqmodel.adapter.adapter import Adapter, AdapterCache, Lora
 from gptqmodel.adapter.remote import configure_explicit_remote_adapter
 from gptqmodel.models._const import DEVICE as DEVICE_FAMILY
@@ -325,8 +325,8 @@ class TestKernelOutput(unittest.TestCase):
             self.model_path,
             backend=backend,
             adapter=RemoteAdapter(adapter, revision=LORA_REVISION, sha256=LORA_SHA256) if adapter is not None else None,
-            dtype=dtype,
-            device=DEVICE,
+            dtypes=DtypeConfig(compute=dtype),
+            placement=PlacementConfig(device=DEVICE),
         )
 
         target_qlinear_cls = self.target_qliner_map[backend]

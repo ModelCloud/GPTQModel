@@ -21,7 +21,7 @@ from transformers.models.deepseek_v2.modeling_deepseek_v2 import (
     DeepseekV2RotaryEmbedding as NativeRotaryEmbedding,
 )
 
-from gptqmodel import GPTQModel, RemoteCodeConfig
+from gptqmodel import DtypeConfig, GPTQModel, PlacementConfig, RemoteCodeConfig
 from gptqmodel.looper.awq_processor import AWQProcessor
 from gptqmodel.looper.loop_processor import CalibrationConfig
 from gptqmodel.looper.named_module import NamedModule
@@ -801,7 +801,7 @@ def test_public_load_owns_config_and_model_despite_auto_map(tmp_path, monkeypatc
     assert resolve_trust_remote_code(path, trust_remote_code=trust) is False
     selected = load_model_config(path, trust_remote_code=trust)
     assert type(selected) is DeepseekV2Config
-    loaded = GPTQModel.load(str(path), remote=RemoteCodeConfig(model=trust, tokenizer=trust), device="cpu", dtype=torch.float32)
+    loaded = GPTQModel.load(str(path), remote=RemoteCodeConfig(model=trust, tokenizer=trust), placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float32))
     assert type(loaded) is DeepSeekV2QModel
     assert type(loaded.model) is DeepseekV2ForCausalLM
     ids = torch.tensor([[1, 6, 3, 7]])
@@ -837,7 +837,7 @@ def test_public_quantization_shell_materializes_exact_checkpoint_weights(tmp_pat
     save_checkpoint(path, original, malicious=True)
     wrapped = GPTQModel.load(
         str(path), quant=QuantizeConfig(device="cpu", group_size=-1, offload_to_disk=True),
-        dtype=torch.float32,
+        dtypes=DtypeConfig(compute=torch.float32),
     )
     assert wrapped.checkpoint_source is not None
     assert DeepSeekV2QModel.resolve_checkpoint_map(wrapped.model) is not None

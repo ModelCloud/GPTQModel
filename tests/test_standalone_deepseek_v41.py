@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 import torch
 
+from gptqmodel_torch import KVCacheConfig, RadixConfig
 from tests.test_standalone_llama import _block_model_dependencies
 
 
@@ -56,7 +57,7 @@ def _run_model(model, device, standalone):
     prompts = {"a": [3, 7, 11, 14, 8], "b": [3, 7, 11, 14, 6, 20]}
     tokens = {name: [] for name in prompts}
     if standalone:
-        batcher = model.continuous_dispatch(page_size=2, max_batch_size=2)
+        batcher = model.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=2, attn="gather", radix=RadixConfig()), max_batch_size=2)
         batcher.submit("a", prompts["a"], max_new_tokens=4)
         for _ in range(32):
             for key, token, _ in batcher.step():
@@ -92,7 +93,7 @@ def _run_model(model, device, standalone):
 )
 @pytest.mark.parametrize("packed", [True, False], ids=["packed", "source"])
 def test_v41_mixed_checkpoint(source, tmp_path, device, packed):
-    from gptqmodel import BACKEND, GPTQModel
+    from gptqmodel import BACKEND, DtypeConfig, GPTQModel, PlacementConfig
 
     path = source
     if packed:
@@ -100,7 +101,7 @@ def test_v41_mixed_checkpoint(source, tmp_path, device, packed):
         _worker("convert", source, path, "cpu")
     _worker("infer", path, tmp_path / "actual.pt", device)
     actual = torch.load(tmp_path / "actual.pt", weights_only=True)
-    prod = GPTQModel.load(str(path), backend=BACKEND.TORCH, device=device, dtype=torch.bfloat16)
+    prod = GPTQModel.load(str(path), backend=BACKEND.TORCH, placement=PlacementConfig(device=device), dtypes=DtypeConfig(compute=torch.bfloat16))
     if packed:
         assert prod.quantized
     expected = _run_model(prod.model, device, False)

@@ -12,6 +12,7 @@ import pytest
 import torch
 from safetensors.torch import load_file, save_file
 
+from gptqmodel_torch import KVCacheConfig, RadixConfig
 from tests.test_standalone_llama import _block_model_dependencies, convert_sharded
 
 
@@ -131,7 +132,7 @@ def _run(mode, checkpoint, device, output):
 
 
 def _verify_dispatch(model, ids):
-    dispatch = model.continuous_dispatch(page_size=2, max_prefix_pages=4)
+    dispatch = model.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=2, attn="gather", radix=RadixConfig(max_pages=4)))
     prompts = {"a": ids[0, :9].tolist(), "b": ids[0, [0, 1, 9, 3, 10, 5, 6, 7]].tolist()}
     expected = {}
     for key, tokens in prompts.items():
@@ -181,10 +182,10 @@ def _verify_calibration(source, destination):
 def _worker(mode, source, device, output):
     torch.set_num_threads(1)
     if mode == "reference":
-        from gptqmodel import BACKEND, GPTQModel, SDPAttn
+        from gptqmodel import BACKEND, DtypeConfig, GPTQModel, PlacementConfig, SDPAttn
 
         model = GPTQModel.load(
-            source, backend=BACKEND.TORCH, device=device, dtype=torch.float16, attn=SDPAttn(),
+            source, backend=BACKEND.TORCH, placement=PlacementConfig(device=device), dtypes=DtypeConfig(compute=torch.float16), attn=SDPAttn(),
         ).model.eval()
     else:
         _block_model_dependencies()

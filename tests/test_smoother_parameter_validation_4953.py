@@ -15,7 +15,7 @@ import torch
 from tokenizers import Tokenizer, models
 from transformers import LlamaConfig, LlamaForCausalLM, PreTrainedTokenizerFast
 
-from gptqmodel import BACKEND, GPTQModel
+from gptqmodel import BACKEND, DtypeConfig, GPTQModel
 from gptqmodel.nn_modules.qlinear import BaseQuantLinear
 from gptqmodel.quantization import config as C
 
@@ -160,7 +160,7 @@ def test_valid_smoother_config_still_quantizes(tmp_path):
         device="cpu",
         smoother=C.SmootherConfig(smooth=C.SmoothMAD(k=2.75)),
     )
-    model = GPTQModel.load(str(source), quant=quantize_config, dtype=torch.float32)
+    model = GPTQModel.load(str(source), quant=quantize_config, dtypes=DtypeConfig(compute=torch.float32))
     model.quantize(backend=BACKEND.GPTQ_TORCH)
 
     quantized = [

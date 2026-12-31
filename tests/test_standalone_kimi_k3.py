@@ -10,6 +10,8 @@ from pathlib import Path
 import pytest
 import torch
 
+from gptqmodel_torch import KVCacheConfig, RadixConfig
+
 
 _IDS = {"one": [1, 8, 9, 3, 5, 13], "two": [1, 8, 9, 3, 7, 2, 15]}
 _GROUP = 16
@@ -134,7 +136,7 @@ def _worker(source, target, mode, device):
         assert all(not key.endswith("weight_packed") for key in tensors)
         model = load_checkpoint(target, device=device, dtype=torch.float32)
     traces, expected = _trace(model, device)
-    scheduler = model.continuous_dispatch(page_size=2, max_batch_size=2)
+    scheduler = model.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=2, attn="gather", radix=RadixConfig()), max_batch_size=2)
 
     def drain(keys):
         output = {key: [] for key in keys}

@@ -78,13 +78,13 @@ def _calibration(tokenizer):
 
 
 def _quantize(model_dir: Path, output_dir: Path, quant_config, calibration, backend):
-    from gptqmodel import CalibrationConfig, GPTQModel
+    from gptqmodel import CalibrationConfig, DtypeConfig, GPTQModel
 
     model = GPTQModel.load(
         str(model_dir),
         quant=quant_config,
         backend=backend,
-        dtype=torch.bfloat16,
+        dtypes=DtypeConfig(compute=torch.bfloat16),
     )
     model.quantize(
         CalibrationConfig(dataset=calibration, batch_size=1, min_length=1),
@@ -173,7 +173,7 @@ def _drq_config():
 def test_drq_gptq_model_quantize_save_reload_inference(
     tmp_path: Path, act_group_aware: bool
 ):
-    from gptqmodel import BACKEND, GPTQModel
+    from gptqmodel import BACKEND, DtypeConfig, GPTQModel, PlacementConfig
     from gptqmodel.quantization.config import DRQConfig, GPTQConfig
 
     model_dir = tmp_path / "native"
@@ -229,8 +229,8 @@ def test_drq_gptq_model_quantize_save_reload_inference(
     reloaded = GPTQModel.load(
         str(drq_dir),
         backend=BACKEND.TORCH,
-        device="cpu",
-        dtype=torch.bfloat16,
+        placement=PlacementConfig(device="cpu"),
+        dtypes=DtypeConfig(compute=torch.bfloat16),
     )
     assert isinstance(reloaded.quantize_config.drq, DRQConfig)
     assert reloaded.quantize_config.drq == drq_config
@@ -245,7 +245,7 @@ def test_drq_gptq_model_quantize_save_reload_inference(
 
 @pytest.mark.slow
 def test_drq_awq_model_quantize_save_reload_inference(tmp_path: Path):
-    from gptqmodel import BACKEND, GPTQModel
+    from gptqmodel import BACKEND, DtypeConfig, GPTQModel, PlacementConfig
     from gptqmodel.quantization.config import FORMAT, AWQConfig, DRQConfig
 
     model_dir = tmp_path / "native"
@@ -299,8 +299,8 @@ def test_drq_awq_model_quantize_save_reload_inference(tmp_path: Path):
     reloaded = GPTQModel.load(
         str(drq_dir),
         backend=BACKEND.AWQ_TORCH,
-        device="cpu",
-        dtype=torch.bfloat16,
+        placement=PlacementConfig(device="cpu"),
+        dtypes=DtypeConfig(compute=torch.bfloat16),
     )
     assert isinstance(reloaded.quantize_config.drq, DRQConfig)
     assert reloaded.quantize_config.drq == drq_config

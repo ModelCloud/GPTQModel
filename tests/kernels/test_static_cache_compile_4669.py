@@ -25,7 +25,7 @@ from tokenizers.trainers import WordLevelTrainer
 from transformers import PreTrainedTokenizerFast
 from transformers.models.llama.modeling_llama import LlamaConfig, LlamaForCausalLM
 
-from gptqmodel import BACKEND, GPTQModel
+from gptqmodel import BACKEND, GPTQModel, PlacementConfig
 from gptqmodel.quantization.config import CalibrationConfig, GPTQConfig
 from tests.accelerator_gates import requires_nvidia_cuda
 
@@ -100,7 +100,7 @@ def _quantized_model(root, tmp_path):
     )
     model.save(str(tmp_path / "quantized"))
     # Marlin cannot pack raw weights; it is a load target for the checkpoint.
-    return GPTQModel.load(str(tmp_path / "quantized"), backend=BACKEND.MARLIN, device="cuda:0")
+    return GPTQModel.load(str(tmp_path / "quantized"), backend=BACKEND.MARLIN, placement=PlacementConfig(device="cuda:0"))
 
 
 def _generate(model, inputs, **kwargs):

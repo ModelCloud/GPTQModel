@@ -167,6 +167,117 @@ def _reduce_scratch_rows(rows: int, max_par: int) -> int:
         return rows
     return 64 * min(max_par, rows // 64)
 
+
+# The auto thread-config tables from ``qqq_gemm.cu``.  Keep both copies in
+# sync: the Python allocator and the native validator must agree on whether a
+# launch reaches ``global_reduce``.
+_SMALL_BATCH_THREAD_CONFIGS = (
+    (128, 128, 256),
+    (128, 64, 128),
+    (64, 256, 256),
+    (64, 128, 128),
+)
+_LARGE_BATCH_THREAD_CONFIGS = (
+    (64, 256, 256),
+    (128, 128, 256),
+    (64, 128, 128),
+    (128, 64, 128),
+)
+
+
+def _qqq_thread_config(rows: int, in_features: int, out_features: int):
+    """Mirror ``determine_thread_config`` in ``qqq_gemm.cu`` for the auto path."""
+
+    configs = (
+        _SMALL_BATCH_THREAD_CONFIGS if rows <= 16 else _LARGE_BATCH_THREAD_CONFIGS
+    )
+    for thread_k, thread_n, _num_threads in configs:
+        if in_features % thread_k == 0 and out_features % thread_n == 0:
+            return thread_k, thread_n
+    return None
+
+
+@lru_cache(maxsize=512)
+def _qqq_uses_global_reduce(
+    rows: int,
+    in_features: int,
+    out_features: int,
+    group_size: int,
+    max_par: int,
+    sms: int,
+    thread_k: int = -1,
+    thread_n: int = -1,
+) -> bool:
+    """Whether any native QQQ launch for this problem calls ``global_reduce``.
+
+    ``qqq_gemm.cu`` only reads or writes its INT32 ``C`` buffer inside
+    ``global_reduce``, which runs when an output-column slice spans more than
+    one threadblock.  When every launch assigns each block whole column slices
+    (``iters % k_tiles == 0`` for every batch chunk), ``C`` is never touched and
+    a one-row placeholder keeps the pointer valid.  Mirror ``qqq_cuda``'s
+    thread selection, batch chunking, pipeline rounding and slice count so the
+    Python allocator and the native validator agree.
+    """
+
+    if rows <= 0 or in_features <= 0 or out_features <= 0 or sms <= 0:
+        return False
+    if max_par <= 0:
+        return True
+    if thread_k != -1 and thread_n != -1:
+        config = (thread_k, thread_n)
+    else:
+        config = _qqq_thread_config(rows, in_features, out_features)
+    if config is None:
+        return True
+    thread_k, thread_n = config
+    if (
+        thread_k not in (64, 128)
+        or thread_n < 64
+        or in_features % thread_k
+        or out_features % thread_n
+    ):
+        return True
+    group_blocks = -1 if group_size == -1 else group_size // 16
+    if group_blocks != -1 and in_features % group_blocks:
+        return True
+    thread_k_blocks = thread_k // 16
+    thread_n_blocks = thread_n // 16
+    k_tiles = in_features // 16 // thread_k_blocks
+    n_tiles = out_features // 16 // thread_n_blocks
+    if k_tiles <= 0 or n_tiles <= 0:
+        return True
+    ratio = 1 if group_blocks == -1 else group_blocks // thread_k_blocks
+    if ratio <= 0:
+        return True
+
+    tot_m_blocks = (rows + 15) // 16
+    pad = 16 * tot_m_blocks - rows
+    index = 0
+    while index < tot_m_blocks:
+        thread_m_blocks = tot_m_blocks - index
+        launch_rows = rows - 16 * index
+        if thread_m_blocks > 4:
+            par = min((16 * thread_m_blocks - pad) // 64, max_par)
+            launch_rows = 64 * par
+            index += 4 * (par - 1)
+            thread_m_blocks = 4
+        parallel = 1
+        if launch_rows > 16 * thread_m_blocks:
+            parallel = launch_rows // (16 * thread_m_blocks)
+        iters = -(-(k_tiles * n_tiles * parallel) // sms)
+        if group_blocks != -1:
+            iters = ratio * (-(-iters // ratio))
+        if iters % k_tiles:
+            return True
+        index += 4
+    return False
+
+
+@lru_cache(maxsize=None)
+def _cuda_multi_processor_count(device_index: int) -> int:
+    return torch.cuda.get_device_properties(device_index).multi_processor_count
+
+
 # The Marlin-derived QQQ W4A8 kernel (``gptqmodel_ext/qqq/qqq_gemm.cu``) is
 # written against CUDA inline PTX: ``cp.async``, ``mma.sync``, ``ldmatrix``,
 # ``__cvta_generic_to_shared``, ``cvt.rn.f16.f32`` and ``ld.global.acquire.gpu``.
@@ -255,7 +366,9 @@ def mul(
     """INT8xINT4 multiply based on Marlin kernel; can be used within `torch.compile`.
     @A: `torch.int8` input matrix of shape `(m, k)` in standard row-major layout
     @B: `torch.int32` weight matrix of original shape `(k, n)` in the specified format; see `Layer.pack()`
-    @C: `torch.int32` reduce buffer with at least ``_reduce_scratch_rows(m, max_par)`` rows and `n` columns
+    @C: `torch.int32` reduce buffer with `n` columns and at least
+        ``_reduce_scratch_rows(m, max_par)`` rows, or one placeholder row when
+        the launch geometry never calls ``global_reduce``
     @D: `torch.float16` or `torch.bfloat16` out matrix of shape `(m, n)` in standard row-major layout
     @s1: `torch.float32` activation per-token quantization scales of shape `(m, 1)`
     @s2: `torch.float32` weight per-channel quantization scales of shape `(1, n)`
@@ -639,10 +752,40 @@ class QQQLinear(GroupedQuantLinear):
         instead of sharing a process-wide cache that outlives the model
         (#4621).  One allocation also serves both the eager and the compiled
         path: nothing here can be captured as a graph constant.
+
+        When the launch geometry gives every threadblock whole output-column
+        slices, ``global_reduce`` never runs and ``C`` is never touched.  A
+        single-row placeholder keeps the operand valid without allocating the
+        full ``M x N`` INT32 reduce buffer for prefill.  Decode batches up to
+        64 rows keep the original allocation so the hot path stays unchanged.
         """
 
         if device is None:
             device = self.B.device if hasattr(self, "B") else torch.device("cpu")
+        # Keep the decode path unchanged: a batch up to 64 rows only ever
+        # allocates at most 64 rows of C, so the geometry check is only worth
+        # its host-side cost for the larger prefill scratch.
+        if rows is not None and rows > 64:
+            target = torch.device(device)
+            if target.type == "cuda":
+                index = target.index
+                if index is None:
+                    index = torch.cuda.current_device()
+                sms = _cuda_multi_processor_count(index)
+                # The native kernel always stages grouped scales as g128.
+                group_size = -1 if self.group_size == self.in_features else 128
+                if not _qqq_uses_global_reduce(
+                    rows,
+                    self.in_features,
+                    self.out_features,
+                    group_size,
+                    self.max_par,
+                    sms,
+                ):
+                    return torch.empty(
+                        (1, self.out_features), dtype=torch.int32, device=target
+                    )
+            device = target
         return _allocate_reduce_scratch(
             device, self.out_features, self.max_par, rows=rows
         )

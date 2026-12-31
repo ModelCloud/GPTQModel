@@ -26,8 +26,11 @@ from tests.test_lfm3_local_port import shell, tiny_config
 @pytest.mark.parametrize("conv_bias", [False, True])
 @pytest.mark.parametrize("attention_bias", [False, True])
 def test_native_state_dict_owners_and_quantization_plan(kv_heads, sandwich, gate, conv_bias, attention_bias):
-    config = tiny_config(num_key_value_heads=kv_heads, use_sandwich_norm=sandwich,
-                         use_attention_gate=gate, conv_bias=conv_bias, attention_bias=attention_bias)
+    stock_config = tiny_config(num_key_value_heads=kv_heads, use_sandwich_norm=sandwich,
+                               use_attention_gate=gate, conv_bias=conv_bias, attention_bias=attention_bias)
+    config = Lfm3Config.from_dict(
+        stock_config.to_dict(), attn_implementation=stock_config._attn_implementation,
+    )
     with torch.device("meta"):
         model = Lfm3ForCausalLM(config)
     _convert_model_with_defuser(LFM3QModel, model, cleanup_original=False)

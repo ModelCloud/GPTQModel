@@ -17,7 +17,6 @@ import torch
 import torch.nn.functional as F
 from torch import nn
 
-from ....utils.kernel import get_kernel_config
 from .import_utils import is_flash_attn_2_available
 
 
@@ -134,7 +133,7 @@ def _kernel_kwargs(
         kwargs["window_size"] = (sliding_window - 1, sliding_window - 1)
     if "deterministic" in parameters:
         if deterministic is None:
-            deterministic = get_kernel_config().flash_attention_deterministic
+            deterministic = False
         kwargs["deterministic"] = deterministic
     if softcap is not None:
         if "softcap" not in parameters:

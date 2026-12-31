@@ -15,12 +15,13 @@ Albert Tseng, Qingyao Sun, David Hou, and Christopher De Sa. [QTIP paper](https:
 ## Quantize and load
 
 ```python
+from gptqmodel import PlacementConfig
 from gptqmodel import CPTCConfig, Quantize
 
 qcfg = CPTCConfig(bits=4, trellis_depth=16, block_size=128, device="cuda:0")
 artifact = Quantize(qcfg, model="path/to/dense-model").Run().save("path/to/cptc-checkpoint")
 
-model = artifact.load(device="cuda:0")
+model = artifact.load(placement=PlacementConfig(device="cuda:0"))
 ```
 
 `bits` accepts 1–6. `trellis_depth` ranges from `bits` to 16, and `table_q`

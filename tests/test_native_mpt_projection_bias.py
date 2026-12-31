@@ -42,7 +42,7 @@ def test_native_mpt_projection_biases_load_with_checkpoint_config(tmp_path, no_b
 
 
 def test_mpt_quantized_checkpoint_preserves_nonzero_projection_biases(tmp_path):
-    from gptqmodel import BACKEND, GPTQModel
+    from gptqmodel import BACKEND, DtypeConfig, GPTQModel, PlacementConfig
     from gptqmodel.quantization.config import CalibrationConfig, GPTQConfig
     from tests.test_llama_local_port import save_tokenizer
 
@@ -61,7 +61,7 @@ def test_mpt_quantized_checkpoint_preserves_nonzero_projection_biases(tmp_path):
     model.save(source)
     save_tokenizer(source)
     wrapper = GPTQModel.load(str(source), quant=GPTQConfig(bits=4, group_size=32, device="cpu"),
-                             backend=BACKEND.TORCH, dtype=torch.float16)
+                             backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16))
     ids = torch.tensor([[1, 4, 5, 6, 7, 8, 9, 10]])
     sample = {"input_ids": ids, "attention_mask": torch.ones_like(ids)}
     wrapper.quantize(CalibrationConfig(dataset=[sample] * 3, batch_size=1, min_length=1), backend=BACKEND.TORCH)
@@ -69,7 +69,7 @@ def test_mpt_quantized_checkpoint_preserves_nonzero_projection_biases(tmp_path):
         expected_logits = wrapper.model(**sample, use_cache=False).logits
     output = tmp_path / "packed"
     wrapper.save(str(output))
-    restored = GPTQModel.load(str(output), device="cpu", backend=BACKEND.TORCH, dtype=torch.float16)
+    restored = GPTQModel.load(str(output), placement=PlacementConfig(device="cpu"), backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16))
     for name in names:
         layer = restored.model.transformer.blocks[0].get_submodule(name)
         assert hasattr(layer, "qweight")

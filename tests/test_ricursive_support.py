@@ -13,7 +13,7 @@ from tokenizers import Tokenizer
 from tokenizers.models import WordLevel
 from tokenizers.pre_tokenizers import Whitespace
 
-from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, QuantizeConfig
+from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, PlacementConfig, QuantizeConfig
 from gptqmodel.models import auto
 from gptqmodel.models.definitions.ricursive import RicursiveQModel
 from gptqmodel.nn_modules.qlinear.torch import TorchLinear
@@ -256,7 +256,7 @@ def test_tiny_ricursive_gptq_quantization_smoke(tmp_path: Path):
     quantized = GPTQModel.load(
         str(quantized_dir),
         backend=BACKEND.TORCH,
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
     )
     modules = dict(quantized.model.named_modules())
 

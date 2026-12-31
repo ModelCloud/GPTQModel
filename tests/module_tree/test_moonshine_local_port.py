@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 import torch
 
-from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, GPTQConfig, GPTQModel
+from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, DtypeConfig, GPTQConfig, GPTQModel, PlacementConfig
 from gptqmodel.models.definitions.moonshine import MoonshineQModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.moonshine.configuration import MoonshineConfig
@@ -79,7 +79,7 @@ def wave(length):
 @torch.no_grad()
 def test_moonshine_waveform_masks_and_cache(tmp_path, checkpoint):
     source, processor = checkpoint
-    wrapper = GPTQModel.load(str(tmp_path), device="cpu", dtype=torch.float32, backend=BACKEND.TORCH)
+    wrapper = GPTQModel.load(str(tmp_path), placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float32), backend=BACKEND.TORCH)
     model = wrapper.model
     audio = processor([wave(2471), wave(3700)], sampling_rate=16000)
     encoded = model.get_encoder()(**audio)
@@ -124,11 +124,11 @@ def test_moonshine_decoder_quantization_and_reload(tmp_path, checkpoint, method)
     calibration = processor(wave(3230), text="transcribe this clip", sampling_rate=16000)
     assert int(calibration.labels.max()) < initial.config.vocab
     config = method(bits=4, group_size=16, device="cpu", offload_to_disk=method is GPTQConfig)
-    wrapper = GPTQModel.load(str(tmp_path), quant=config, dtype=torch.bfloat16, backend=BACKEND.TORCH)
+    wrapper = GPTQModel.load(str(tmp_path), quant=config, dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH)
     wrapper.quantize(CalibrationConfig(dataset=[calibration], batch_size=1, min_length=1), backend=BACKEND.TORCH)
     dest = tmp_path / "packed"
     wrapper.save(str(dest))
-    loaded = GPTQModel.load(str(dest), device="cpu", dtype=torch.bfloat16, backend=BACKEND.TORCH)
+    loaded = GPTQModel.load(str(dest), placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH)
     audio = loaded.processor(wave(3230), sampling_rate=16000)
     torch.testing.assert_close(audio.input_values, calibration.input_values)
     for layer in loaded.model.model.decoder.layers:

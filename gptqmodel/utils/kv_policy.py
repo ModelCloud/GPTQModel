@@ -5,14 +5,14 @@
 from gptqmodel_torch.kv_policy import KVCacheConfig
 
 
-def resolve_kv(model, kv):
+def resolve_kv(model, kv, *, configuring=False):
     """A call policy replaces the entire model policy, including dense overrides."""
     policy = getattr(model, "kv_config", None) if kv is None else kv
     if policy is not None:
         if not isinstance(policy, KVCacheConfig):
             raise TypeError("kv must be a KVCacheConfig")
-        if policy.quant is not None and getattr(model, "state_quant", None) is not None:
-            raise ValueError("KV-cache quantization and LeapQuant recurrent-state quantization cannot be combined")
+        if not configuring and policy.state != getattr(getattr(model, "kv_config", None), "state", None):
+            raise ValueError("Recurrent state must be set through configure_kv before generation")
         if policy.backend != "dynamic" and getattr(model, "_runtime_generate", None) is not None:
             raise ValueError("External runtime generation requires dynamic KV")
     return policy

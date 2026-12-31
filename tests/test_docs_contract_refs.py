@@ -212,17 +212,17 @@ ILLUSTRATIVE_BLOCKS = {
 # need an optional runtime, or continue an example whose inputs are defined in
 # the prose. Keep the reason specific; "does not run" is not a reason.
 NOT_EXECUTED_BLOCKS = {
-    ("docs/admmq.md", "5598378854df"):
+    ("docs/admmq.md", "e9bc207b9a7a"):
         "needs a CUDA device and downloads `Qwen/Qwen2.5-0.5B-Instruct`; `calibration_texts` comes from the prose",
     ("docs/duquant.md", "021c2bbbff41"):
         "downloads `Qwen/Qwen2.5-0.5B-Instruct` and `calibration` comes from the prose",
-    ("docs/aqlm.md", "4cdbff521bfe"):
+    ("docs/aqlm.md", "807314ec1e24"):
         "downloads `Qwen/Qwen3-0.6B` and quantizes on CUDA; `texts` comes from the prose",
     ("docs/backend-selection.md", "51ce4bbd4fc6"):
         "loads placeholder Hub ids (`org/model`); no checkpoint is available in CI",
     ("docs/calibration-config.md", "61a4bb44dec4"):
         "downloads `Qwen/Qwen3-0.6B`; `calibration_texts` comes from the prose",
-    ("docs/cptc.md", "d29c42af6bf2"):
+    ("docs/cptc.md", "bc53e0a7b00b"):
         "uses placeholder `path/to/...` checkpoint paths and CUDA",
     ("docs/cptc.md", "a4416e7bd022"):
         "uses placeholder `path/to/...` checkpoint paths and CUDA",
@@ -230,7 +230,7 @@ NOT_EXECUTED_BLOCKS = {
         "downloads `Qwen/Qwen3-30B-A3B`; `calibration_config` comes from the prose",
     ("docs/fitq.md", "6b5dc16e0643"):
         "downloads a model and quantizes it; `calibration` comes from the prose",
-    ("docs/deepseek-v41-module-inventory.md", "e77a12d5ecd6"):
+    ("docs/deepseek-v41-module-inventory.md", "a6385da2321f"):
         "downloads the 101B `deepseek-ai/DeepSeek-V4.1-Flash` checkpoint",
     ("docs/deepseek-v41-module-inventory.md", "5ce5e4e5839c"):
         "downloads the 101B `deepseek-ai/DeepSeek-V4.1-Flash` checkpoint",
@@ -240,11 +240,11 @@ NOT_EXECUTED_BLOCKS = {
         "downloads a Hub model and adapter",
     ("docs/exl3-native-decode.md", "501612685b0a"):
         "continuation snippet: `checkpoint` is defined in the prose",
-    ("docs/fusion-planner.md", "fbac46facac6"):
+    ("docs/fusion-planner.md", "b16b030c3df5"):
         "placeholder `/path/to/quantized-llama` checkpoint",
     ("docs/fusion-planner.md", "e74294912483"):
         "placeholder `/path/to/Llama-3.2-1B-Instruct` checkpoint and CUDA",
-    ("docs/ftq.md", "3ebe7331d258"):
+    ("docs/ftq.md", "421f9ba3bb2c"):
         "downloads `unsloth/Llama-3.2-1B` and needs CUDA",
     ("docs/g2ptq.md", "a68bb345dd03"):
         "placeholder `model-path` and undefined `calibration`",
@@ -252,7 +252,7 @@ NOT_EXECUTED_BLOCKS = {
         "requires the optional llama-cpp-python package",
     ("docs/gguf-package.md", "c0a3fecb007d"):
         "requires an existing local package directory",
-    ("docs/gptq-w4a-gb10.md", "2d38bc00bc5c"):
+    ("docs/gptq-w4a-gb10.md", "332189b9d78d"):
         "continuation snippet: `model_path`, `calibration_data`, and `output_path` are defined in the prose; CUDA",
     ("docs/hf_packing_api.md", "1f0f998865c6"):
         "continuation snippet: `linear`, `scales`, `zeros`, and `g_idx` are defined in the prose",
@@ -266,7 +266,7 @@ NOT_EXECUTED_BLOCKS = {
         "downloads `Qwen/Qwen3-0.6B`; `calibration` comes from the prose",
     ("docs/kernel-config.md", "d5623001b152"):
         "downloads placeholder Hub ids (`org/model`)",
-    ("docs/kernel-config.md", "2cbfe7e3d36a"):
+    ("docs/kernel-config.md", "aa68aa353d1c"):
         "downloads placeholder Hub ids (`org/model`)",
     ("docs/quantize-api.md", "0331b7472d35"):
         "downloads `Qwen/Qwen3-0.6B`; `texts` comes from the prose",
@@ -278,7 +278,7 @@ NOT_EXECUTED_BLOCKS = {
         "uses placeholder `/path/to/model` checkpoint paths",
     ("docs/signround.md", "34485cc7004f"):
         "uses placeholder `/path/to/model` checkpoint paths",
-    ("docs/leapquant.md", "dce56ec99148"):
+    ("docs/leapquant.md", "29780ae58fef"):
         "downloads `Kimi/Kimi-K3`; the prompt is the literal `...`",
     ("docs/turboquant.md", "872558793322"):
         "downloads `meta-llama/Llama-3.1-8B-Instruct`; the prompt is the literal `...`",
@@ -304,13 +304,13 @@ NOT_EXECUTED_BLOCKS = {
         "downloads the 30B `Qwen/Qwen3-30B-A3B` checkpoint",
     ("docs/multi_gpu_quantization.md", "679df289faee"):
         "placeholder model id and undefined `calibration_dataset`; CUDA",
-    ("docs/multi_gpu_quantization.md", "b467f288d12d"):
+    ("docs/multi_gpu_quantization.md", "79b7fcb33602"):
         "placeholder `/path/to/quantized` checkpoint",
     ("docs/nf12-tenstorrent.md", "ee6b147e6d6e"):
         "requires the optional Tenstorrent TTNN runtime; `model` is defined in the prose",
     ("docs/onecompression-ptq.md", "dc99722f3715"):
         "uses placeholder `your-llama-checkpoint`; `calibration_rows` comes from the prose",
-    ("docs/onecompression-ptq.md", "c9888cd9a136"):
+    ("docs/onecompression-ptq.md", "c0b7085d3060"):
         "uses placeholder `your-dense-checkpoint` checkpoint path",
     ("docs/parallel-module-trees.md", "412997e62f48"):
         "placeholder `path-or-repo` model id and CUDA",
@@ -323,7 +323,7 @@ NOT_EXECUTED_BLOCKS = {
         "continuation snippet: `model` and `input_ids` are defined in the prose",
     # `quantization-guide.md` block 0 is the full end-to-end run; blocks 2 and
     # 5-13 are config-only recipes and do run.
-    ("docs/quantization-guide.md", "124d10789adb"):
+    ("docs/quantization-guide.md", "3187454b723a"):
         "downloads C4 and `Qwen/Qwen3-0.6B`; needs CUDA",
     ("docs/quantization-guide.md", "4ed125bcaa4c"):
         "`reshard` needs an existing `Qwen3-0.6B-GPTQ-W4A16` checkpoint",
@@ -349,57 +349,57 @@ NOT_EXECUTED_BLOCKS = {
         "requires a local MusicGen decoder checkpoint and calibration_batches",
     ("docs/supported-models.md", "3f955cd7bdee"):
         "downloads `microsoft/kosmos-2-patch14-224`; `image` comes from the prose",
-    ("docs/supported-models.md", "f79e1ed84ac9"):
+    ("docs/supported-models.md", "bb146cb88a26"):
         "downloads `florence-community/Florence-2-base-ft`; reads reader-supplied `photo.png`; needs CUDA",
-    ("docs/supported-models.md", "0598661b4822"):
+    ("docs/supported-models.md", "8ee4afc16f99"):
         "downloads `microsoft/udop-large`; reads reader-supplied `invoice.png`; `words`, `boxes` come from the prose; needs CUDA",
     ("docs/supported-models.md", "632e41dd3b57"):
         "downloads `microsoft/kosmos-2.5`; `image` comes from the prose",
-    ("docs/supported-models.md", "63e2d750eabf"):
+    ("docs/supported-models.md", "3580dc9102b1"):
         "downloads `Salesforce/blip-image-captioning-large`; reads reader-supplied `photo.jpg`; needs CUDA",
-    ("docs/supported-models.md", "b5787300ff1a"):
+    ("docs/supported-models.md", "934b61f65eba"):
         "downloads `deepseek-community/deepseek-vl-7b-chat`; reads reader-supplied `photo.jpg`; needs CUDA",
-    ("docs/supported-models.md", "ba677ddaae86"):
+    ("docs/supported-models.md", "9737b651b2e6"):
         "downloads `deepseek-community/Janus-Pro-1B`; reads reader-supplied `photo.jpg`; needs CUDA",
-    ("docs/supported-models.md", "efaee60cae5b"):
+    ("docs/supported-models.md", "b15b86ccc812"):
         "downloads `KamilaMila/FastVLM-0.5B`; reads reader-supplied `scene.jpg`; needs CUDA",
-    ("docs/supported-models.md", "cbb7fd29c69f"):
+    ("docs/supported-models.md", "bb58754ffbb0"):
         "downloads `openbmb/MiniCPM-V-4.7-1B`; reads reader-supplied `photo.png`; needs CUDA",
-    ("docs/supported-models.md", "8ab239da9033"):
+    ("docs/supported-models.md", "f012134ca6a0"):
         "downloads `openbmb/MiniCPM-OCR-1.0`; reads reader-supplied `document.png`; needs CUDA",
-    ("docs/supported-models.md", "591a02901e28"):
+    ("docs/supported-models.md", "d059f5b623cc"):
         "downloads `PaddlePaddle/PP-Chart2Table_safetensors`; reads reader-supplied `chart.png`; needs CUDA",
-    ("docs/supported-models.md", "d3ce92827dc7"):
+    ("docs/supported-models.md", "be7939c458b9"):
         "downloads `PaddlePaddle/PP-FormulaNet_plus-L_safetensors`; reads reader-supplied `equation.png`; needs CUDA",
-    ("docs/supported-models.md", "bf1292ac6b7e"):
+    ("docs/supported-models.md", "23cc1fdd17d9"):
         "downloads `facebook/dinov2-small`; `image` comes from the prose",
-    ("docs/supported-models.md", "effd4a5feb2a"):
+    ("docs/supported-models.md", "38e79081472a"):
         "downloads `facebook/vit-msn-small`; `image` comes from the prose",
-    ("docs/supported-models.md", "8a9cb39f6d1c"):
+    ("docs/supported-models.md", "44820ea4f03e"):
         "downloads `facebook/deit-tiny-distilled-patch16-224`; reads reader-supplied `photo.jpg`",
-    ("docs/supported-models.md", "c3ac59e41c4b"):
+    ("docs/supported-models.md", "25037d49d186"):
         "downloads `MCG-NJU/videomae-base-finetuned-kinetics`; `frames` comes from the prose",
-    ("docs/supported-models.md", "29732e1ab079"):
+    ("docs/supported-models.md", "10d90426e228"):
         "downloads `google/vit-base-patch16-224`; reads reader-supplied `photo.jpg`",
-    ("docs/supported-models.md", "116317b317b2"):
+    ("docs/supported-models.md", "22c44345edaf"):
         "downloads `nvidia/segformer-b0-finetuned-ade-512-512`; reads reader-supplied `photo.jpg`",
-    ("docs/supported-models.md", "3b973d70079b"):
+    ("docs/supported-models.md", "fef0b8758d82"):
         "downloads `depth-anything/Depth-Anything-V2-Small-hf`; reads reader-supplied `scene.jpg`",
-    ("docs/supported-models.md", "cc2246108e85"):
+    ("docs/supported-models.md", "cee8992a076d"):
         "downloads `hustvl/yolos-tiny`; `image` comes from the prose",
-    ("docs/supported-models.md", "b95ff38389c5"):
+    ("docs/supported-models.md", "63a7347ba39c"):
         "downloads `ustc-community/dfine-nano-coco`; reads reader-supplied `scene.jpg`",
-    ("docs/supported-models.md", "6146f737498d"):
+    ("docs/supported-models.md", "fe8127b99a32"):
         "downloads `PekingU/rtdetr_v2_r18vd`; reads reader-supplied `photo.jpg`",
-    ("docs/supported-models.md", "719cee13e0c2"):
+    ("docs/supported-models.md", "aec576d2f735"):
         "downloads `PaddlePaddle/PP-OCRv5_mobile_rec_safetensors`; reads reader-supplied `text-line.png`; needs CUDA",
-    ("docs/supported-models.md", "a0ae4652a57b"):
+    ("docs/supported-models.md", "2e7364ab19ba"):
         "downloads `PaddlePaddle/PP-OCRv5_server_rec_safetensors`; reads reader-supplied `text-line.png`",
-    ("docs/supported-models.md", "afd5addcc759"):
+    ("docs/supported-models.md", "bb3b02235278"):
         "downloads `PaddlePaddle/PP-OCRv6_small_rec_safetensors`; reads reader-supplied `text-line.png`",
-    ("docs/supported-models.md", "89fc7e6d6904"):
+    ("docs/supported-models.md", "f0720e107516"):
         "downloads `microsoft/trocr-base-printed`; reads reader-supplied `line.png`; needs CUDA",
-    ("docs/supported-models.md", "48817dae178f"):
+    ("docs/supported-models.md", "e74bfc4011da"):
         "downloads `IDEA-Research/grounding-dino-tiny`; reads reader-supplied `garden.jpg`",
     ("docs/supported-models.md", "083e5f570c77"):
         "downloads `naver-clova-ix/donut-base-finetuned-docvqa`; reads reader-supplied `invoice.png`",
@@ -407,13 +407,13 @@ NOT_EXECUTED_BLOCKS = {
         "downloads `facebook/nougat-small`; reads reader-supplied `paper-page.png`",
     ("docs/supported-models.md", "d5409005172a"):
         "downloads `google/pix2struct-docvqa-base`; reads reader-supplied `invoice.png`",
-    ("docs/supported-models.md", "5f675e1dbdee"):
+    ("docs/supported-models.md", "c29ffcd365cb"):
         "downloads `Salesforce/blip2-opt-2.7b`; reads reader-supplied `photo.jpg`; needs CUDA",
-    ("docs/supported-models.md", "229d8ed17402"):
+    ("docs/supported-models.md", "2af3615b25b3"):
         "downloads `Salesforce/blip2-flan-t5-xl`; reads reader-supplied `photo.jpg`; needs CUDA",
-    ("docs/supported-models.md", "e0e9ed66dff0"):
+    ("docs/supported-models.md", "5e9da0ec89c2"):
         "downloads `Salesforce/instructblip-flan-t5-xl`; reads reader-supplied `photo.jpg`; needs CUDA",
-    ("docs/supported-models.md", "7e64f1d8fd35"):
+    ("docs/supported-models.md", "8a1bee1a9283"):
         "downloads `Salesforce/instructblip-flan-t5-xl`; needs CUDA",
     ("docs/supported-models.md", "f298f117ee9a"):
         "downloads `baidu/Qianfan-OCR`; reads reader-supplied `invoice.png`",
@@ -445,11 +445,11 @@ NOT_EXECUTED_BLOCKS = {
         "downloads `microsoft/unispeech-1350-en-168-es-ft-1h`; `waveform` comes from the prose",
     ("docs/supported-models.md", "db6b23a03dae"):
         "downloads `microsoft/unispeech-sat-base-100h-libri-ft`; `waveform` comes from the prose",
-    ("docs/supported-models.md", "0440c984e648"):
+    ("docs/supported-models.md", "74b85e99089d"):
         "downloads `FunAudioLLM/Fun-ASR-Nano-2512-hf`; `waveform` comes from the prose; needs CUDA",
-    ("docs/supported-models.md", "a2a1294c43ee"):
+    ("docs/supported-models.md", "546537003a77"):
         "downloads `ibm-granite/granite-speech-5.0-470m-turboctc`; `waveform` comes from the prose; needs CUDA",
-    ("docs/supported-models.md", "8443f3d12e3d"):
+    ("docs/supported-models.md", "deb1a7156a86"):
         "downloads `hf-audio/omniasr-ctc-300m-v2`; `waveforms` comes from the prose; needs CUDA",
     ("docs/supported-models.md", "a02be3004070"):
         "downloads `asapp/sew-tiny-100k-ft-ls100h`; `waveform` comes from the prose",
@@ -469,31 +469,31 @@ NOT_EXECUTED_BLOCKS = {
         "downloads `facebook/wmt19-en-de`",
     ("docs/supported-models.md", "5e9a29a6e01a"):
         "downloads `Helsinki-NLP/opus-mt-fr-en`",
-    ("docs/supported-models.md", "baa4ee810b42"):
+    ("docs/supported-models.md", "f58fe654c875"):
         "downloads `allenai/led-base-16384-ms2`; needs CUDA",
-    ("docs/supported-models.md", "e6accad52c9f"):
+    ("docs/supported-models.md", "6d5cc41e8c68"):
         "downloads `google/pegasus-x-base`; needs CUDA",
     ("docs/supported-models.md", "c2c8b857c9f6"):
         "downloads `facebook/mbart-large-50-many-to-many-mmt`",
     ("docs/supported-models.md", "914289aa43d6"):
         "downloads `facebook/nllb-200-distilled-600M`",
-    ("docs/supported-models.md", "dc4dbc492965"):
+    ("docs/supported-models.md", "8de1c72b5a1f"):
         "downloads `kyutai/stt-2.6b-en-trfs`; `waveform_24khz` comes from the prose; needs CUDA",
     ("docs/supported-models.md", "d017d8f5d559"):
         "downloads `nvidia/nemotron-speech-streaming-en-0.6b`; `waveform` comes from the prose",
-    ("docs/supported-models.md", "65e03ff658fa"):
+    ("docs/supported-models.md", "358bd3fc752a"):
         "downloads `MIT/ast-finetuned-audioset-10-10-0.4593`; `waveform` comes from the prose",
-    ("docs/supported-models.md", "3e04c0e3dfdd"):
+    ("docs/supported-models.md", "e4bb5d64d70a"):
         "downloads `nvidia/audio-flamingo-3-hf`; `samples` comes from the prose; needs CUDA",
-    ("docs/supported-models.md", "dfb6684b269d"):
+    ("docs/supported-models.md", "3a7b9676d123"):
         "downloads `nvidia/music-flamingo-2601-hf`; `samples` comes from the prose; needs CUDA",
     ("docs/supported-models.md", "045e72d051fe"):
         "uses placeholder `/path/to/checkpoint` checkpoint path; `waveform` comes from the prose",
-    ("docs/supported-models.md", "4a76465688c5"):
+    ("docs/supported-models.md", "fb2b167ef4d5"):
         "downloads `microsoft/VibeVoice-ASR-HF`; `waveform` comes from the prose; needs CUDA",
     ("docs/supported-models.md", "f497bcdf6500"):
         "downloads `facebook/mms-tts-eng`",
-    ("docs/supported-models.md", "965c23558fb8"):
+    ("docs/supported-models.md", "348007180867"):
         "downloads `superb/hubert-base-superb-er`; `waveform` comes from the prose",
     ("docs/tenstorrent.md", "c8803cfe9ce5"):
         "continuation snippet: `chain`, `hidden`, and `mesh` are defined in the prose",
@@ -941,7 +941,7 @@ def test_doc_loader_examples_use_placement_not_device_map():
                 ):
                     continue
                 for keyword in node.keywords:
-                    if keyword.arg in REMOVED_LOADER_KWARGS:
+                    if keyword.arg in (*REMOVED_LOADER_KWARGS, "dtype", "device", "p2p", "kernel", "state"):
                         offenders.append(
                             f"{rel} block {index} line {node.lineno}: GPTQModel.{node.func.attr}({keyword.arg}=...)"
                         )

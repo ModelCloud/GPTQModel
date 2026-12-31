@@ -14,7 +14,7 @@ from typing import Dict, Iterable, List, Tuple
 from tabulate import tabulate
 
 import gptqmodel
-from gptqmodel import GPTQModel, RemoteCodeConfig
+from gptqmodel import DtypeConfig, GPTQModel, RemoteCodeConfig
 from gptqmodel.models.base import BaseQModel
 from tests.eval import (
     evaluate,
@@ -226,7 +226,7 @@ def main() -> None:
         args.model,
         backend=backend,
         remote=RemoteCodeConfig(model=args.trust_remote_code, tokenizer=args.trust_remote_code),
-        dtype=args.dtype,
+        dtypes=DtypeConfig.from_compute(args.dtype),
         **load_kwargs,
     )
 

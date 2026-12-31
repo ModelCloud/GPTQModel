@@ -10,6 +10,7 @@ import pytest
 import torch
 from safetensors.torch import save_file
 
+from gptqmodel_torch import KVCacheConfig, RadixConfig
 from tests.test_minimax_m2_local_port import IDS, source_state, tiny_model
 from tests.test_standalone_beam import unpack_weights
 from tests.test_standalone_falcon_h1 import padding_probe
@@ -86,7 +87,7 @@ def test_minimax01_mixed_attention_inference(minimax_checkpoint, device):
     ])
     torch.testing.assert_close(padded, want_padded, **options)
 
-    dispatch = model.continuous_dispatch(page_size=2, max_batch_size=2)
+    dispatch = model.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=2, attn="gather", radix=RadixConfig()), max_batch_size=2)
     prompt = IDS[0].tolist()
     dispatch.submit("warm", prompt[:-1], max_new_tokens=1)
     for _ in range(len(prompt) + 1):

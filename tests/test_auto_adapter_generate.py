@@ -47,7 +47,7 @@ def _run_adapter_generate(tmp_path, monkeypatch, *, device, auth=None):
         "calibration": CalibrationConfig(dataset=["sample"]),
     }
     if device is not None:
-        kwargs["device"] = device
+        kwargs["placement"] = auto.PlacementConfig(device=device)
 
     auto.GPTQModel.adapter.generate("native", **kwargs)
 
@@ -61,7 +61,7 @@ def test_adapter_generate_defaults_to_loader_device_selection(tmp_path, monkeypa
         device=None,
     )
 
-    assert [kwargs["device"] for _, kwargs in load_calls] == [None, None]
+    assert [kwargs["placement"] for _, kwargs in load_calls] == [None, None]
     assert find_modules_calls == [("quantized-model", [auto.TorchLinear])]
     assert generate_calls[0]["quantized_modules"].keys() == {"module"}
 
@@ -78,7 +78,7 @@ def test_adapter_generate_forwards_explicit_device(tmp_path, monkeypatch):
     assert [kwargs["auth"] for _, kwargs in load_calls] == ["test-credential"] * 2
     assert "quant" not in load_calls[0][1]
     assert load_calls[1][1]["quant"] == "qcfg"
-    assert [kwargs["device"] for _, kwargs in load_calls] == ["cuda:2", "cuda:2"]
+    assert [kwargs["placement"] for _, kwargs in load_calls] == [auto.PlacementConfig(device="cuda:2")] * 2
 
 
 @pytest.mark.parametrize(("auth", "error"), [(True, TypeError), (False, TypeError), (" ", ValueError)])

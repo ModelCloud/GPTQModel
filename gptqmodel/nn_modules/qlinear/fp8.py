@@ -2050,6 +2050,111 @@ class TorchFP8Linear(WeightOnlyQuantLinear):
             return torch.cat(parts, dim=1)
         return out
 
+    def _forward_portable_block_matmul(
+        self,
+        x_flat: torch.Tensor,
+        bias: torch.Tensor | None = None,
+        *,
+        weight: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        """Torch block-scale decode for payloads the CUDA path cannot serve.
+
+        The reference block decode casts the exact FP8 codes to the activation
+        dtype and applies the block scale before the GEMM.  Output columns are
+        independent, so a wide projection decodes and multiplies one bounded
+        panel at a time under the same 80 MiB combined budget as the single-pass
+        block decode.  Each panel keeps the exact block layout and the
+        mixed-dtype scale op, so the arithmetic matches the full-width path;
+        only the GEMM tile width can change the last reduction bits.
+        """
+
+        device = x_flat.device
+        weight = self.weight if weight is None else weight
+        if weight.device != device:
+            weight = weight.to(device=device)
+        block_rows, block_cols = self.weight_block_size
+        block_rows, block_cols = int(block_rows), int(block_cols)
+        rows, in_features = x_flat.shape
+        out_features, _ = weight.shape
+        scale = self.weight_scale_inv
+        if rows == 0 or out_features == 0:
+            return torch.empty(
+                (rows, out_features), dtype=x_flat.dtype, device=device
+            )
+        bias_tileable = (
+            bias is None
+            or bias.numel() == 1
+            or (bias.ndim == 1 and bias.shape[0] == out_features)
+            or (bias.ndim == 2 and bias.shape[0] == 1 and bias.shape[1] == out_features)
+        )
+        tile_columns = (
+            _block_decode_tile_columns(
+                out_features,
+                in_features,
+                rows,
+                x_flat.dtype,
+                block_rows,
+            )
+            if bias_tileable
+            else out_features
+        )
+
+        def bias_tile(start: int, stop: int) -> torch.Tensor | None:
+            if bias is None or bias.numel() == 1:
+                return bias
+            if bias.ndim == 1:
+                return bias[start:stop]
+            return bias[:, start:stop]
+
+        def decode_panel(start: int, stop: int) -> torch.Tensor:
+            codes = weight[start:stop].to(dtype=x_flat.dtype)
+            blocks = codes.view(
+                (stop - start) // block_rows,
+                block_rows,
+                in_features // block_cols,
+                block_cols,
+            )
+            scale_panel = scale[start // block_rows : stop // block_rows]
+            # Keep the scale in FP32: the mixed-dtype in-place op promotes to
+            # FP32, divides there and rounds once into the activation dtype.
+            if self.weight_scale_semantics == "multiplier":
+                blocks.mul_(scale_panel[:, None, :, None])
+            else:
+                blocks.div_(scale_panel[:, None, :, None])
+            return codes
+
+        if tile_columns >= out_features:
+            codes = decode_panel(0, out_features)
+            return matmul_fp32_reduce(x_flat, codes.t(), bias=bias)
+
+        needs_grad = torch.is_grad_enabled() and (
+            x_flat.requires_grad
+            or (bias is not None and bias.requires_grad)
+            or self.weight.requires_grad
+            or self.weight_scale_inv.requires_grad
+        )
+        parts: list[torch.Tensor] | None = [] if needs_grad else None
+        out = (
+            None
+            if needs_grad
+            else torch.empty((rows, out_features), dtype=x_flat.dtype, device=device)
+        )
+        for start in range(0, out_features, tile_columns):
+            stop = min(out_features, start + tile_columns)
+            codes = decode_panel(start, stop)
+            part = matmul_fp32_reduce(
+                x_flat, codes.t(), bias=bias_tile(start, stop)
+            )
+            del codes
+            if parts is not None:
+                parts.append(part)
+            else:
+                out[:, start:stop].copy_(part)
+                del part
+        if parts is not None:
+            return torch.cat(parts, dim=1)
+        return out
+
     def _forward_quantized_block_decode(
         self,
         x_q: torch.Tensor,
@@ -2237,29 +2342,11 @@ class TorchFP8Linear(WeightOnlyQuantLinear):
             weight = weight.to(device=device)
 
         if self.weight_scale_method == "block":
-            # FP8 -> FP16/BF16 is exact (both hold more mantissa bits than
-            # E4M3 or E5M2), so this pass does not lose weight precision. The
-            # scale is not applied yet.
-            codes = weight.to(dtype=x_flat.dtype)
-            block_rows, block_cols = self.weight_block_size
-            rows, cols = codes.shape
-            scale = self.weight_scale_inv
             if self._block_decode_eligible(x_flat, fused=False):
                 return self._forward_block_decode(x_flat, bias=bias)
-            blocks = codes.view(
-                rows // block_rows, block_rows, cols // block_cols, block_cols
+            return self._forward_portable_block_matmul(
+                x_flat, bias=bias, weight=weight
             )
-            # Keep the scale in FP32: the mixed-dtype in-place op promotes to
-            # FP32, divides there and rounds once into the activation dtype.
-            # The stored code is exact in FP16/BF16, so this is the same
-            # arithmetic as the reference ``weight.float() / scale`` path, but
-            # without the full FP32 weight temporary. ``codes`` was just
-            # allocated for this call, so scaling it in place is safe.
-            if self.weight_scale_semantics == "multiplier":
-                blocks.mul_(scale[:, None, :, None])
-            else:
-                blocks.div_(scale[:, None, :, None])
-            return matmul_fp32_reduce(x_flat, codes.t(), bias=bias)
 
         scale = self.weight_scale_inv
         if scale.device != device or scale.dtype != torch.float32:

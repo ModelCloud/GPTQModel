@@ -11,6 +11,7 @@ import pytest
 import torch
 from safetensors.torch import load_file, save_file
 
+from gptqmodel_torch import KVCacheConfig, RadixConfig
 from tests.test_standalone_llama import _block_model_dependencies, _worker
 
 
@@ -52,10 +53,10 @@ def probe(mode, path, device, output):
 
         model = load_checkpoint(path, device=device, dtype=torch.float16)
     else:
-        from gptqmodel import BACKEND, GPTQModel
+        from gptqmodel import BACKEND, DtypeConfig, GPTQModel, PlacementConfig
         from gptqmodel.nn_modules.qlinear import BaseQuantLinear
 
-        model = GPTQModel.load(str(path), device=device, backend=BACKEND.TORCH, dtype=torch.float16).model.eval()
+        model = GPTQModel.load(str(path), placement=PlacementConfig(device=device), backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16)).model.eval()
         assert type(model).__name__ == "ProphetNetForCausalLM"
         assert sum(isinstance(m, BaseQuantLinear) for m in model.modules()) == 14
     torch.manual_seed(17)
@@ -101,7 +102,7 @@ def probe(mode, path, device, output):
                 counts[index] += 1
 
             layer.cross_attn.key_proj.register_forward_hook(count)
-        engine = model.continuous_dispatch(page_size=2, max_batch_size=3)
+        engine = model.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=2, attn="gather", radix=RadixConfig()), max_batch_size=3)
         engine.submit(0, prompts[0], processor_inputs=sources[0], max_new_tokens=4)
         emitted = [[], [], []]
         for step in range(6):

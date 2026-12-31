@@ -94,7 +94,7 @@ def _quantized_checkpoint(target: Path, family: str) -> Path:
 
     import transformers
 
-    from gptqmodel import GPTQModel
+    from gptqmodel import DtypeConfig, GPTQModel
     from gptqmodel.quantization.config import GPTQConfig
     from tests.tiny_remote_models import build_wordlevel_tokenizer
 
@@ -136,7 +136,7 @@ def _quantized_checkpoint(target: Path, family: str) -> Path:
     model = GPTQModel.load(
         str(source),
         quant=GPTQConfig(bits=4, group_size=32, device="cpu"),
-        dtype=torch.float16,
+        dtypes=DtypeConfig(compute=torch.float16),
     )
     rows = []
     for _ in range(8):

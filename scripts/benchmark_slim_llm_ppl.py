@@ -32,7 +32,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import torch
 from datashoal.hf_compat import load_dataset
 
-from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, HubConfig
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, HubConfig, PlacementConfig
 from gptqmodel.nn_modules.qlinear.slim_llm import SlimLLMLinear
 from gptqmodel.quantization.config import (
     FORMAT,
@@ -153,7 +153,7 @@ def _quantize(
     model = GPTQModel.load(
         args.model,
         quant=quant_config,
-        dtypes=DtypeConfig(compute=torch.float16),
+        dtypes=DtypeConfig.from_compute(torch.float16),
         hub=HubConfig(offline=args.local_files_only),
     )
     model.quantize(
@@ -228,8 +228,8 @@ def _evaluate(
     model = GPTQModel.load(
         str(checkpoint),
         backend=backend,
-        dtypes=DtypeConfig(compute=torch.float16),
-        device=args.device,
+        dtypes=DtypeConfig.from_compute(torch.float16),
+        placement=PlacementConfig(device=args.device),
     )
     payload_bytes, elements = _quantized_payload_stats(model.model, checkpoint)
     ppl = _perplexity(model.model, eval_tokens, args.device, args.eval_seq_len)
@@ -327,8 +327,8 @@ def main() -> None:
         if name == "dense":
             dense = GPTQModel.load(
                 args.model,
-                device=args.device,
-                dtypes=DtypeConfig(compute=torch.float16),
+                placement=PlacementConfig(device=args.device),
+                dtypes=DtypeConfig.from_compute(torch.float16),
                 hub=HubConfig(offline=args.local_files_only),
             )
             ppl = _perplexity(

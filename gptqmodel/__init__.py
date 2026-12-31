@@ -56,7 +56,7 @@ _RETIRED_KERNEL_ENV_VARS = {
     "APHRODITE_SWORDFISH_DENSE_M": "KernelConfig.swordfish_dense_m",
     "APHRODITE_SWORDFISH_DETERMINISTIC": "KernelConfig.swordfish_deterministic",
     "BITBLAS_ENABLE_TUNING": "KernelConfig.bitblas_enable_tuning",
-    "FLASH_ATTENTION_DETERMINISTIC": "KernelConfig.flash_attention_deterministic",
+    "FLASH_ATTENTION_DETERMINISTIC": "AttnConfig.flash_deterministic",
     "GPTQMODEL_AWQ_DISABLE_FUSED_SPLITK_REDUCE": "KernelConfig.awq_fused_splitk_reduce",
     "GPTQMODEL_AWQ_TRITON_SCHEDULE": "KernelConfig.awq_triton_schedule",
     "GPTQMODEL_BITSANDBYTES_CPU_INT8_DENSE": "KernelConfig.bitsandbytes_cpu_int8_dense",
@@ -79,7 +79,7 @@ _RETIRED_KERNEL_ENV_VARS = {
     "GPTQMODEL_EXL3_CAPTURE_FRONTIER": "KernelConfig.exl3_capture_frontier",
     "GPTQMODEL_EXL3_CPU_BF16X3": "KernelConfig.cpu_bf16x3_matmul",
     "GPTQMODEL_EXL3_CUDA_ALLOCATION_LIMIT_BYTES": "KernelConfig.exl3_cuda_allocation_limit_bytes",
-    "GPTQMODEL_EXL3_EXACT_DECODE": "KernelConfig.exl3_exact_decode",
+    "GPTQMODEL_EXL3_EXACT_DECODE": "EXL3CUDAConfig.exact_decode",
     # Located the per-projection EXL3 error journal, which was removed.
     "GPTQMODEL_EXL3_ERROR_JOURNAL": None,
     "GPTQMODEL_EXL3_HOST_RSS_LIMIT_BYTES": "KernelConfig.exl3_host_rss_limit_bytes",
@@ -109,7 +109,7 @@ _RETIRED_KERNEL_ENV_VARS = {
     "GPTQMODEL_IMAGE_FETCH_MAX_PIXELS": "KernelConfig.image_fetch_max_pixels",
     "GPTQMODEL_INTERNAL_GGUF_DEQUANT_DEVICE": "KernelConfig.gguf_dequant_device",
     "GPTQMODEL_INTERNAL_GGUF_DEQUANT_MAX_BYTES": "KernelConfig.gguf_dequant_chunk_bytes",
-    "GPTQMODEL_INTERNAL_GGUF_QUANTIZED_LOADER": "KernelConfig.gguf_native_quantized_loader",
+    "GPTQMODEL_INTERNAL_GGUF_QUANTIZED_LOADER": "RuntimeConfig.gguf_native_quantized_loader",
     # The direct-to-Torch dense GGUF import redirected Transformers' loader and
     # was removed with every other Transformers patch; it has no replacement.
     "GPTQMODEL_INTERNAL_GGUF_TORCH_LOADER": None,
@@ -156,7 +156,7 @@ _RETIRED_KERNEL_ENV_VARS = {
     "GPTQ_TORCH_STREAMING": "KernelConfig.torch_streaming",
     "GPTQ_TORCH_STREAM_TILE": "KernelConfig.torch_stream_tile",
     "GPTQ_TORCH_TRITON_DEQUANT": "KernelConfig.torch_triton_dequant",
-    "TRANSFORMERS_SDPA_FORCE_GQA": "KernelConfig.sdpa_force_gqa",
+    "TRANSFORMERS_SDPA_FORCE_GQA": "AttnConfig.sdpa_force_gqa",
 }
 _WARNED_RETIRED_KERNEL_ENV_VARS: set[str] = set()
 
@@ -581,6 +581,7 @@ from .utils import BACKEND, PROFILE
 from .utils.engram import EngramConfig
 from .utils.kernel import KernelConfig  # noqa: F401
 from .utils.leapquant import LeapQuantConfig
+from .utils.load_policy import BatchingConfig, PlacementConfig, ServeConfig
 from .utils.p2p import P2PConfig
 from .utils.sealkv import KVBitsConfig, SealKVConfig
 from .utils.turboquant import TurboQuantConfig

@@ -22,7 +22,7 @@ from parameterized import parameterized  # noqa: E402
 from safetensors import safe_open  # noqa: E402
 from safetensors.torch import load_file, save_file  # noqa: E402
 
-from gptqmodel import BACKEND, GPTQModel  # noqa: E402
+from gptqmodel import BACKEND, GPTQModel, PlacementConfig  # noqa: E402
 from gptqmodel.looper.gptq_processor import GPTQProcessor  # noqa: E402
 from gptqmodel.looper.loop_processor import LoopProcessor  # noqa: E402
 from gptqmodel.looper.named_module import NamedModule  # noqa: E402
@@ -143,7 +143,7 @@ class TestDynamic(ModelTest):
             del tensors
 
             corrupted_model = GPTQModel.load(
-                corrupt_dir, backend=BACKEND.TORCH, device=ref_logits.device
+                corrupt_dir, backend=BACKEND.TORCH, placement=PlacementConfig(device=ref_logits.device)
             )
             try:
                 _, _, corrupted_logits, _ = self._capture_reload_reference(
@@ -263,7 +263,7 @@ class TestDynamic(ModelTest):
             # Quantization leaves the model on CPU, while a plain reload
             # targets the default accelerator on a CUDA host.
             q_model = GPTQModel.load(
-                tmp_dir, backend=BACKEND.TORCH, device=reference[2].device
+                tmp_dir, backend=BACKEND.TORCH, placement=PlacementConfig(device=reference[2].device)
             )
             self._assert_reload_matches_in_session(q_model, self.tokenizer, reference)
             self._assert_corrupted_checkpoint_is_detected(tmp_dir, reference)

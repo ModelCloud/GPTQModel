@@ -203,7 +203,7 @@ def test_retired_gguf_env_vars_warn_and_have_no_effect(monkeypatch):
 
     assert warned == set(RETIRED)
     text = "\n".join(calls)
-    assert "KernelConfig.gguf_native_quantized_loader" in text
+    assert "RuntimeConfig.gguf_native_quantized_loader" in text
     # The direct dense import redirected Transformers' loader; it is gone.
     assert "GPTQMODEL_INTERNAL_GGUF_TORCH_LOADER is retired and has no effect; the feature was removed" in text
     assert "KernelConfig.gguf_dequant_device" in text

@@ -10,7 +10,15 @@ import pytest
 import torch
 from safetensors.torch import load_file
 
-from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQConfig, GPTQModel, IterativeGPTQConfig
+from gptqmodel import (
+    BACKEND,
+    CalibrationConfig,
+    DtypeConfig,
+    GPTQConfig,
+    GPTQModel,
+    IterativeGPTQConfig,
+    PlacementConfig,
+)
 from gptqmodel.quantization import FORMAT
 
 
@@ -89,7 +97,7 @@ def test_iterative_gptq_save_reload(tiny_model, tmp_path, bits, fmt, mode):
     assert saved["sym"] == (mode == "symmetric")
     assert saved["meta"]["iterative"] == {"max_rounds": 3, "mode": mode}
     assert saved["quant_method"] == "gptq"
-    restored = GPTQModel.load(str(dest), backend=BACKEND.TORCH, device="cpu", dtypes=DtypeConfig(compute=torch.bfloat16))
+    restored = GPTQModel.load(str(dest), backend=BACKEND.TORCH, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.bfloat16))
     assert restored.quantize_config.iterative == opt
     assert restored.quantize_config.sym == (mode == "symmetric")
     for instance in (model, restored):

@@ -17,6 +17,7 @@ Hugging Face AQLM container layout.
 ## Quantize and load
 
 ```python
+from gptqmodel import PlacementConfig
 from gptqmodel import AQLMConfig, BACKEND, Quantize
 
 qcfg = AQLMConfig(
@@ -31,7 +32,7 @@ artifact = Quantize(
     device="cuda:0",
 ).Run().save("Qwen3-0.6B-AQLM-2bit")
 
-model = artifact.load(device="cuda:0", backend=BACKEND.AQLM_TORCH)
+model = artifact.load(placement=PlacementConfig(device="cuda:0"), backend=BACKEND.AQLM_TORCH)
 ```
 
 Calibration supplies the input activations used to form the layer Hessian.

@@ -7,7 +7,7 @@ from safetensors.torch import load_file
 from test_llama_local_port import save_tokenizer
 from transformers import AutoConfig, AutoModelForCausalLM
 
-from gptqmodel import BACKEND, CalibrationConfig, EagerAttn, GPTQModel
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, EagerAttn, GPTQModel, PlacementConfig
 from gptqmodel.models.auto import MODEL_MAP
 from gptqmodel.nn_modules.qlinear import BaseQuantLinear
 from gptqmodel.quantization import AWQConfig
@@ -51,7 +51,7 @@ def test_released_layout_quantizes_and_reloads(model_type, tmp_path):
     model.save_pretrained(source)
     save_tokenizer(source)
     config = AWQConfig(device="cpu", bits=4, group_size=16, offload_to_disk=False)
-    wrapper = GPTQModel.load(str(source), quant=config, dtype=torch.float16,
+    wrapper = GPTQModel.load(str(source), quant=config, dtypes=DtypeConfig(compute=torch.float16),
                              backend=BACKEND.TORCH, attn=EagerAttn())
     assert type(wrapper) is MODEL_MAP[model_type]
     if model_type == "beam":
@@ -73,7 +73,7 @@ def test_released_layout_quantizes_and_reloads(model_type, tmp_path):
     assert packed
     destination = tmp_path / "packed"
     wrapper.save(str(destination))
-    restored = GPTQModel.load(str(destination), backend=BACKEND.AWQ_TORCH, device="cpu", dtype=torch.float16,
+    restored = GPTQModel.load(str(destination), backend=BACKEND.AWQ_TORCH, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float16),
                               attn=EagerAttn())
     assert {name for name, m in restored.model.named_modules() if isinstance(m, BaseQuantLinear)} == packed
     with torch.inference_mode():

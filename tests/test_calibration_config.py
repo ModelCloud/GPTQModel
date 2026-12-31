@@ -20,7 +20,7 @@ from tokenizers import Tokenizer, models, pre_tokenizers, trainers
 from transformers import LlamaConfig, LlamaForCausalLM, PreTrainedTokenizerFast
 
 import gptqmodel
-from gptqmodel import CalibrationConfig, GPTQModel, QuantizeConfig
+from gptqmodel import CalibrationConfig, GPTQModel, PlacementConfig, QuantizeConfig
 from gptqmodel.models import auto
 from gptqmodel.models.base import BaseQModel
 from gptqmodel.quantization.config import (
@@ -260,7 +260,7 @@ def test_quantize_forwards_every_field_to_dataset_preparation(tiny_llama_dir, mo
         return original(self, **kwargs)
 
     monkeypatch.setattr(BaseQModel, "prepare_dataset", recording_prepare)
-    model = GPTQModel.load(tiny_llama_dir, quant=QuantizeConfig(bits=4, group_size=32), device="cpu")
+    model = GPTQModel.load(tiny_llama_dir, quant=QuantizeConfig(bits=4, group_size=32), placement=PlacementConfig(device="cpu"))
     model.quantize(
         CalibrationConfig(
             dataset=_texts(),
@@ -289,14 +289,14 @@ def test_quantize_forwards_every_field_to_dataset_preparation(tiny_llama_dir, mo
 def test_default_run_on_a_non_llama3_checkpoint_writes_no_sink_provenance(tiny_llama_dir):
     """``None`` resolves to off for a checkpoint whose definition does not opt in (#6498)."""
 
-    model = GPTQModel.load(tiny_llama_dir, quant=QuantizeConfig(bits=4, group_size=32), device="cpu")
+    model = GPTQModel.load(tiny_llama_dir, quant=QuantizeConfig(bits=4, group_size=32), placement=PlacementConfig(device="cpu"))
     model.quantize(CalibrationConfig(dataset=_texts(), batch_size=4))
     assert model.quantized
     assert META_FIELD_CALIBRATION_EXCLUDE_ATTENTION_SINKS not in (model.quantize_config.meta or {})
 
 
 def test_quantize_end_to_end_with_sink_provenance(tiny_llama_dir, tmp_path):
-    model = GPTQModel.load(tiny_llama_dir, quant=QuantizeConfig(bits=4, group_size=32), device="cpu")
+    model = GPTQModel.load(tiny_llama_dir, quant=QuantizeConfig(bits=4, group_size=32), placement=PlacementConfig(device="cpu"))
     model.quantize(CalibrationConfig(
             dataset=_texts(),
             batch_size=4,
@@ -306,7 +306,7 @@ def test_quantize_end_to_end_with_sink_provenance(tiny_llama_dir, tmp_path):
     assert model.quantize_config.meta_get(META_FIELD_CALIBRATION_EXCLUDE_ATTENTION_SINKS) is True
 
     model.save(str(tmp_path))
-    reloaded = GPTQModel.load(str(tmp_path), device="cpu")
+    reloaded = GPTQModel.load(str(tmp_path), placement=PlacementConfig(device="cpu"))
     assert reloaded.quantize_config.meta_get(META_FIELD_CALIBRATION_EXCLUDE_ATTENTION_SINKS) is True
     ids = torch.tensor([[4, 5, 6, 7]])
     with torch.inference_mode():
@@ -321,7 +321,7 @@ def test_quantized_reload_records_checkpoint_name_or_path(tiny_llama_dir, tmp_pa
     ``config.name_or_path`` to ``serve()`` and downstream tooling.
     """
 
-    model = GPTQModel.load(tiny_llama_dir, quant=QuantizeConfig(bits=4, group_size=32), device="cpu")
+    model = GPTQModel.load(tiny_llama_dir, quant=QuantizeConfig(bits=4, group_size=32), placement=PlacementConfig(device="cpu"))
     model.quantize(CalibrationConfig(dataset=_texts(), batch_size=4))
     model.save(str(tmp_path))
 
@@ -329,13 +329,13 @@ def test_quantized_reload_records_checkpoint_name_or_path(tiny_llama_dir, tmp_pa
     # config really has no name for Transformers to pick up.
     assert not json.loads((tmp_path / "config.json").read_text()).get("_name_or_path")
 
-    reloaded = GPTQModel.load(str(tmp_path), device="cpu")
+    reloaded = GPTQModel.load(str(tmp_path), placement=PlacementConfig(device="cpu"))
     assert reloaded.config.name_or_path == str(tmp_path)
     assert reloaded.model.name_or_path == str(tmp_path)
 
 
 def test_adapter_dataset_requires_a_lora_adapter(tiny_llama_dir):
-    model = GPTQModel.load(tiny_llama_dir, quant=QuantizeConfig(bits=4, group_size=32), device="cpu")
+    model = GPTQModel.load(tiny_llama_dir, quant=QuantizeConfig(bits=4, group_size=32), placement=PlacementConfig(device="cpu"))
     with pytest.raises(ValueError, match="adapter_dataset requires a `Lora` adapter"):
         model.quantize(CalibrationConfig(dataset=_texts(), adapter_dataset=_texts(4)))
     assert not model.quantized
@@ -354,10 +354,10 @@ def test_adapter_dataset_feeds_only_the_eora_pass(tiny_llama_dir, tmp_path, monk
     monkeypatch.setattr(BaseQModel, "prepare_dataset", recording_prepare)
     main_texts = _texts(8)
     adapter_texts = [text.upper() for text in _texts(4)]
-    model = GPTQModel.load(tiny_llama_dir, quant=QuantizeConfig(bits=4, group_size=32), device="cpu")
+    model = GPTQModel.load(tiny_llama_dir, quant=QuantizeConfig(bits=4, group_size=32), placement=PlacementConfig(device="cpu"))
+    model.quantize_config.adapter = Lora(rank=4, path=str(tmp_path / 'lora'))
     model.quantize(
         CalibrationConfig(dataset=main_texts, batch_size=4, adapter_dataset=adapter_texts),
-        adapter=Lora(rank=4, path=str(tmp_path / "lora")),
     )
 
     assert model.quantized
@@ -367,11 +367,11 @@ def test_adapter_dataset_feeds_only_the_eora_pass(tiny_llama_dir, tmp_path, monk
 def test_weight_only_quantize_takes_no_calibration(tmp_path, tiny_llama_dir):
     from gptqmodel.quantization.config import RTNConfig
 
-    model = GPTQModel.load(tiny_llama_dir, quant=RTNConfig(bits=4, group_size=32), device="cpu")
+    model = GPTQModel.load(tiny_llama_dir, quant=RTNConfig(bits=4, group_size=32), placement=PlacementConfig(device="cpu"))
     model.quantize()
     assert model.quantized
 
-    calibrated = GPTQModel.load(tiny_llama_dir, quant=QuantizeConfig(bits=4, group_size=32), device="cpu")
+    calibrated = GPTQModel.load(tiny_llama_dir, quant=QuantizeConfig(bits=4, group_size=32), placement=PlacementConfig(device="cpu"))
     with pytest.raises(ValueError, match="CalibrationConfig.dataset is required"):
         calibrated.quantize()
 
@@ -418,7 +418,7 @@ def test_failed_calibration_restores_default_model_cache(tiny_llama_dir, device)
 
     model = GPTQModel.load(
         tiny_llama_dir, quant=QuantizeConfig(bits=4, group_size=32, offload_to_disk=False),
-        device=device, backend=BACKEND.TORCH,
+        placement=PlacementConfig(device=device), backend=BACKEND.TORCH,
     )
     model.model.config.use_cache = True
 

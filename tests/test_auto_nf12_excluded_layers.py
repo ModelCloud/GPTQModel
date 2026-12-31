@@ -27,7 +27,7 @@ from tokenizers.trainers import WordLevelTrainer
 from torch import nn
 from transformers import LlamaConfig, LlamaForCausalLM, PreTrainedTokenizerFast
 
-from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, QuantizeConfig
+from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, PlacementConfig, QuantizeConfig
 from gptqmodel.adapter.adapter import Lora
 from gptqmodel.quantization.config import AWQConfig, NF12Config
 from gptqmodel.utils import auto_dtype_cast
@@ -146,8 +146,8 @@ def _saved_tensor_names(checkpoint: Path) -> list[str]:
 def _reload_logits(checkpoint: Path, native: Path) -> tuple[torch.Tensor, torch.Tensor]:
     tokenizer = PreTrainedTokenizerFast.from_pretrained(native)
     ids = tokenizer("the quick brown fox", return_tensors="pt")["input_ids"].to("cuda:0")
-    reloaded = GPTQModel.load(str(checkpoint), backend=BACKEND.TORCH, device="cuda:0")
-    reference = GPTQModel.load(str(native), backend=BACKEND.TORCH, device="cuda:0")
+    reloaded = GPTQModel.load(str(checkpoint), backend=BACKEND.TORCH, placement=PlacementConfig(device="cuda:0"))
+    reference = GPTQModel.load(str(native), backend=BACKEND.TORCH, placement=PlacementConfig(device="cuda:0"))
     with torch.inference_mode():
         return reloaded.model(input_ids=ids).logits.float(), reference.model(input_ids=ids).logits.float()
 

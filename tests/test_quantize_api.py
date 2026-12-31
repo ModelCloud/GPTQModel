@@ -20,6 +20,7 @@ from gptqmodel import (
     GPTQConfig,
     GPTQModel,
     LDLQSolverConfig,
+    PlacementConfig,
     Quantize,
     RecipeMix,
     RTNConfig,
@@ -45,7 +46,7 @@ MODULES = [
 ROWS = [
     {"input_ids": [(i * 7 + j * 3) % 100 + 4 for j in range(48)], "attention_mask": [1] * 48} for i in range(8)
 ]
-CPU = {"device": "cpu", "backend": BACKEND.TORCH}
+CPU = {"placement": PlacementConfig(device="cpu"), "backend": BACKEND.TORCH}
 
 
 def _bits(mix, name):

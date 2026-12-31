@@ -225,7 +225,7 @@ def test_disk_release_keeps_a_tied_head_on_the_released_embedding(tmp_path, monk
     vocab x hidden copy stayed on the quantization device through layer 0.
     """
 
-    from gptqmodel import GPTQModel, QuantizeConfig
+    from gptqmodel import GPTQModel, PlacementConfig, QuantizeConfig
     from gptqmodel.looper.stage_inputs_capture import StageInputsCapture
     from gptqmodel.quantization.config import CalibrationConfig
     from gptqmodel.weight_loader.filebacked import FILE_BACKED_ATTR
@@ -235,7 +235,7 @@ def test_disk_release_keeps_a_tied_head_on_the_released_embedding(tmp_path, monk
     qmodel = GPTQModel.load(
         str(checkpoint),
         quant=QuantizeConfig(bits=4, group_size=32, offload_to_disk_path=str(tmp_path / "offload")),
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
     )
     assert qmodel.quantize_config.offload_to_disk and qmodel.checkpoint_source is not None
 

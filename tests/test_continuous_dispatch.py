@@ -7,6 +7,7 @@ from types import SimpleNamespace
 import pytest
 import torch
 
+from gptqmodel_torch import KVCacheConfig, RadixConfig
 from gptqmodel_torch.dispatch import ContinuousBatcher, ContinuousDispatch, _Page, _PrefixPageIndex
 
 
@@ -27,7 +28,7 @@ class RecordingDecoder:
 
 def engine(model, capacity=4):
     return ContinuousDispatch(model, device="cpu", dtype=torch.float32,
-                              max_batch_size=2, page_size=2, max_prefix_pages=capacity)
+                              max_batch_size=2, kv=KVCacheConfig(backend="paged", tokens_per_page=2, attn="gather", radix=RadixConfig(max_pages=capacity)))
 
 
 def test_prefix_reuse_and_mixed_length_admission():
@@ -104,7 +105,7 @@ def test_radix_admission_owns_an_evicted_recurrent_snapshot(device):
             return torch.nn.functional.one_hot(hidden.squeeze(-1).long().remainder(10), 10)
 
     model = AddingDecoder({"vocab_size": 10}).to(device).eval()
-    dispatch = model.continuous_dispatch(page_size=2, max_prefix_pages=4, max_prefix_state_bytes=4)
+    dispatch = model.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=2, attn="gather", radix=RadixConfig(max_pages=4, max_state_bytes=4)))
     dispatch.submit("first", [1, 2, 3], max_new_tokens=1)
     assert dispatch.step() == dispatch.step() == []
     assert dispatch.step() == [("first", 6, True)]
@@ -148,7 +149,7 @@ def test_exact_text_prefill_reuses_logits_and_recurrent_state_with_an_independen
 
     dispatch = ContinuousDispatch(
         forward, device="cpu", dtype=torch.float32, layer_count=1, model_masks=True,
-        exact_text_prefill=True, page_size=2, max_batch_size=3, max_prefix_pages=4, max_prefix_state_bytes=52,
+        exact_text_prefill=True, kv=KVCacheConfig(backend="paged", tokens_per_page=2, attn="gather", radix=RadixConfig(max_pages=4, max_state_bytes=52)), max_batch_size=3,
     )
     for label, prompt in (("first", [1, 2, 3]), ("same", [1, 2, 3]), ("different", [4, 5, 6])):
         dispatch.submit(label, prompt, max_new_tokens=2)
@@ -237,7 +238,7 @@ def test_full_prompt_late_join_with_equal_prompt_lengths():
 
 def test_partial_prefix_replays_only_divergent_tail():
     model = RecordingDecoder()
-    dispatch = ContinuousDispatch(model, device="cpu", dtype=torch.float32, page_size=4)
+    dispatch = ContinuousDispatch(model, device="cpu", dtype=torch.float32, kv=KVCacheConfig(backend="paged", tokens_per_page=4, attn="gather", radix=RadixConfig()))
     dispatch.submit("first", [1, 2, 3, 4, 5], max_new_tokens=1)
     for _ in range(5):
         dispatch.step()

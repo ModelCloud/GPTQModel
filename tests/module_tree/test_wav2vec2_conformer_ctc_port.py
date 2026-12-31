@@ -18,6 +18,7 @@ from gptqmodel import (
     Flash2Attn,
     GPTQConfig,
     GPTQModel,
+    PlacementConfig,
     SDPAttn,
 )
 from gptqmodel.models.definitions.wav2vec2_conformer import Wav2Vec2ConformerCTCQModel, Wav2Vec2ConformerEncoderQModel
@@ -175,11 +176,11 @@ def test_ctc_round_trip(tmp_path, checkpoint, method):
     quant = method(bits=4, group_size=16, device="cpu", offload_to_disk=method is GPTQConfig)
     if method is AWQConfig:
         quant.fallback = None
-    model = GPTQModel.load(tmp_path, quant=quant, dtype=torch.bfloat16, backend=BACKEND.TORCH)
+    model = GPTQModel.load(tmp_path, quant=quant, dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH)
     assert type(model) is Wav2Vec2ConformerCTCQModel
     if checkpoint.config.position_mode == "rotary":
         frequencies = checkpoint.state_dict()[ROTARY_KEY]
-        dense = GPTQModel.load(tmp_path, dtype=torch.bfloat16, backend=BACKEND.TORCH, device="cpu")
+        dense = GPTQModel.load(tmp_path, dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH, placement=PlacementConfig(device="cpu"))
         torch.testing.assert_close(dense.model.state_dict()[ROTARY_KEY], frequencies, rtol=0, atol=0)
         del dense
     assert model.processor.tokenizer.encode("A B") == [4, 6, 5]
@@ -187,7 +188,7 @@ def test_ctc_round_trip(tmp_path, checkpoint, method):
     model.quantize(CalibrationConfig(dataset=rows, batch_size=1, min_length=1), backend=BACKEND.TORCH)
     output_path = tmp_path / "packed"
     model.save(output_path)
-    packed = GPTQModel.load(output_path, dtype=torch.bfloat16, device="cpu", backend=BACKEND.TORCH)
+    packed = GPTQModel.load(output_path, dtypes=DtypeConfig(compute=torch.bfloat16), placement=PlacementConfig(device="cpu"), backend=BACKEND.TORCH)
     encoder = packed.model.wav2vec2_conformer.encoder
     if checkpoint.config.position_mode == "rotary":
         saved = load_file(output_path / "model.safetensors")
@@ -213,9 +214,9 @@ def test_standalone_conformer_features(tmp_path, checkpoint, method):
     config["architectures"] = ["Wav2Vec2ConformerModel"]
     config_path.write_text(json.dumps(config))
     with pytest.raises(ValueError, match="does not support"):
-        GPTQModel.load(tmp_path, device="cpu", attn=Flash2Attn())
+        GPTQModel.load(tmp_path, placement=PlacementConfig(device="cpu"), attn=Flash2Attn())
     dense = GPTQModel.load(
-        tmp_path, device="cpu", backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float32), attn=EagerAttn(),
+        tmp_path, placement=PlacementConfig(device="cpu"), backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float32), attn=EagerAttn(),
     )
     assert dense.attn is ATTN.EAGER
     assert type(dense) is Wav2Vec2ConformerEncoderQModel
@@ -241,7 +242,7 @@ def test_standalone_conformer_features(tmp_path, checkpoint, method):
     rows = [model.processor(signal, sampling_rate=16000) for signal in waveforms()]
     model.quantize(CalibrationConfig(dataset=rows, batch_size=1, min_length=1), backend=BACKEND.TORCH)
     model.save(tmp_path / "packed")
-    packed = GPTQModel.load(tmp_path / "packed", device="cpu", **options)
+    packed = GPTQModel.load(tmp_path / "packed", placement=PlacementConfig(device="cpu"), **options)
     assert type(packed) is Wav2Vec2ConformerEncoderQModel
     assert packed.attn is model.attn is ATTN.SDPA
     for block in packed.model.encoder.layers:

@@ -9,6 +9,7 @@ from copy import deepcopy
 import pytest
 import torch
 
+from gptqmodel_torch import KVCacheConfig, RadixConfig
 from tests.test_standalone_llama import _worker
 
 
@@ -107,7 +108,7 @@ def test_voxtral_packed_audio_and_interleaved_decode(packed_voxtral, format_, de
     with pytest.raises(ValueError, match="audio placeholder tokens"):
         model(multi_ids, input_features=signal)
 
-    dispatch = model.continuous_dispatch(page_size=2)
+    dispatch = model.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=2, attn="gather", radix=RadixConfig()))
     generated = [[], []]
     encoded = []
     hook = model.model.audio_tower.register_forward_hook(lambda *_args: encoded.append(True))

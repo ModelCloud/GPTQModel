@@ -43,8 +43,10 @@ routes write bounded row or output tiles into one returned result instead of
 materializing full-tensor code, cast, factor and product planes.  GPTQ packing
 uses row-tiled INT32 shifts, and `GPTQLinear.forward` decodes one output tile at
 a time before staging bounded output groups.  BitNet computes its latent scale
-and online activation quantization on one owned FP32 plane per call.  See
-[portable Torch helper scratch](kernel-scratch-lifecycle.md#portable-torch-helper-scratch).
+from bounded FP32 tiles accumulated in FP64 and runs online activation
+quantization on one owned FP32 plane per call.  See
+[portable Torch helper scratch](kernel-scratch-lifecycle.md#portable-torch-helper-scratch)
+and [portable helper ternary scale and E2M1 rounding scratch](kernel-scratch-lifecycle.md#portable-helper-ternary-scale-and-e2m1-rounding-scratch).
 
 ## Standalone decoder outputs
 
@@ -2082,7 +2084,7 @@ The published BF16 headers match 242 canonical source tensors for the 2B dense c
 
 NanoChat uses the shared paged attention path with reversed rotary sine, unweighted RMS normalization, and capped output logits. Its calibrated GPTQ plan packs both feed-forward projections and all four attention projections. The standalone decoder accepts prepared token IDs.
 
-Zamba keeps one copy of its shared attention block, with separate KV and recurrent state for every layer that calls it. TeleChat retains per-head fused key and value weights and uses the same length-dependent rotary tables as the integrated model. A.X-K1 and GLM-4.7-Flash use the shared compressed MLA cache with their own expert routing and checkpoint layouts. BitNet keeps online activation quantization and accepts the floating-point latent-weight conversion route. Its `ternary_weights` and `bitnet_input` helpers compute one owned FP32 plane in place and fill bounded row tiles, preserving the activation dtype and straight-through gradient; see [portable Torch helper scratch](kernel-scratch-lifecycle.md#portable-torch-helper-scratch). BigBird causal checkpoints use the BERT runtime with `original_full` attention.
+Zamba keeps one copy of its shared attention block, with separate KV and recurrent state for every layer that calls it. TeleChat retains per-head fused key and value weights and uses the same length-dependent rotary tables as the integrated model. A.X-K1 and GLM-4.7-Flash use the shared compressed MLA cache with their own expert routing and checkpoint layouts. BitNet keeps online activation quantization and accepts the floating-point latent-weight conversion route. Its `ternary_weights` helper accumulates the projection scale from bounded FP32 tiles in FP64 before filling bounded output tiles, and `bitnet_input` keeps one owned FP32 activation plane in place, preserving the activation dtype and straight-through gradient; see [portable Torch helper scratch](kernel-scratch-lifecycle.md#portable-torch-helper-scratch) and [portable helper ternary scale and E2M1 rounding scratch](kernel-scratch-lifecycle.md#portable-helper-ternary-scale-and-e2m1-rounding-scratch). BigBird causal checkpoints use the BERT runtime with `original_full` attention.
 
 Zamba2 shares the Zamba memory attention and the Mamba2 convolution and scan. The 1.2B Base and Instruct v2 releases use one shared transformer with rotary attention and attention and MLP adapters. The 2.7B release alternates two shared transformers and uses MLP adapters. The loader recognizes global adapter indices in release checkpoints and per-owner indices in local exports. Each logical layer keeps its own Mamba2 convolution and recurrent state. Each hybrid layer also has its own KV pages, even when it shares transformer weights with another layer.
 

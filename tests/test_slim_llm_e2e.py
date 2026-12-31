@@ -12,7 +12,7 @@ import pytest
 import torch
 from safetensors import safe_open
 
-from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, PlacementConfig
 from gptqmodel.nn_modules.qlinear.slim_llm import SlimLLMLinear
 from gptqmodel.quantization.config import SlimLLMConfig
 from gptqmodel.quantization.slim_llm_codec import slim_llm_payload_bytes
@@ -121,7 +121,7 @@ def _run_tiny_lifecycle(tmp_path, device):
     assert sidecar["format"] == "slim_llm"
     assert sidecar["layout_version"] == "slim-llm-v1"
 
-    reloaded = GPTQModel.load(str(output_dir), dtypes=dtypes, device=device)
+    reloaded = GPTQModel.load(str(output_dir), dtypes=dtypes, placement=PlacementConfig(device=device))
     modules = {
         name: module
         for name, module in reloaded.model.named_modules()
@@ -181,7 +181,7 @@ def _run_tiny_lifecycle(tmp_path, device):
     with torch.inference_mode():
         after = reloaded.model(input_ids).logits.clone()
     torch.testing.assert_close(before, after, rtol=0, atol=0)
-    loaded_again = GPTQModel.load(str(resave_dir), dtypes=dtypes, device=device)
+    loaded_again = GPTQModel.load(str(resave_dir), dtypes=dtypes, placement=PlacementConfig(device=device))
     with torch.inference_mode():
         torch.testing.assert_close(
             loaded_again.model(input_ids).logits, before, rtol=0, atol=0

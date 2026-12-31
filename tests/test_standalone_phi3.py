@@ -8,7 +8,7 @@ import pytest
 import torch
 from transformers import Phi3Config, Phi3ForCausalLM
 
-from gptqmodel_torch import load_checkpoint
+from gptqmodel_torch import KVCacheConfig, RadixConfig, load_checkpoint
 from gptqmodel_torch.checkpoint import quantize_checkpoint
 
 
@@ -81,7 +81,7 @@ def test_phi3_packed_projection_logits_and_generation(tmp_path, fmt, window, dev
         visible = padding[:, start:end]
         torch.testing.assert_close(out.logits[visible], expected[:, start:end][visible], atol=2e-5, rtol=1e-4)
         cache = out.cache
-    dispatcher = model.continuous_dispatch(page_size=2, max_batch_size=2)
+    dispatcher = model.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=2, attn="gather", radix=RadixConfig()), max_batch_size=2)
     prompts = {"first": [1, 3, 4], "second": [1, 3, 8, 7, 6]}
     actual = {key: [] for key in prompts}
     expected = {}

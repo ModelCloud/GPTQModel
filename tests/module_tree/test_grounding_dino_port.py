@@ -16,7 +16,17 @@ from tokenizers.normalizers import BertNormalizer
 from tokenizers.pre_tokenizers import BertPreTokenizer
 from tokenizers.processors import TemplateProcessing
 
-from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, DtypeConfig, EagerAttn, GPTQConfig, GPTQModel, HubConfig
+from gptqmodel import (
+    BACKEND,
+    AWQConfig,
+    CalibrationConfig,
+    DtypeConfig,
+    EagerAttn,
+    GPTQConfig,
+    GPTQModel,
+    HubConfig,
+    PlacementConfig,
+)
 from gptqmodel.models.definitions.grounding_dino import GroundingDinoQModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.grounding_dino.checkpoint import checkpoint_key
@@ -124,7 +134,7 @@ def checkpoint(tmp_path):
 def test_offline_detector_with_padded_images_and_prompts(checkpoint, compute):
     source, dense = checkpoint
     model = GPTQModel.load(
-        source, device="cpu", hub=HubConfig(offline=True), attn=EagerAttn(),
+        source, placement=PlacementConfig(device="cpu"), hub=HubConfig(offline=True), attn=EagerAttn(),
         dtypes=DtypeConfig(compute=compute),
     )
     images = [Image.new("RGB", (64, 32), "#67794f"), Image.new("RGB", (40, 48), "#5f788d")]
@@ -166,7 +176,7 @@ def test_packed_detector_preserves_dense_owners_and_processor(checkpoint, tmp_pa
     destination = tmp_path / method.__name__
     model.save(destination)
     assert (destination / "preprocessor_config.json").is_file()
-    packed = GPTQModel.load(destination, device="cpu", **options)
+    packed = GPTQModel.load(destination, placement=PlacementConfig(device="cpu"), **options)
     inputs = packed.processor(images=image, text=["bird", "tree"], do_resize=False)
     torch.testing.assert_close(dict(inputs), dict(rows[0]), rtol=0, atol=0)
     owners = {path for path, module in packed.model.named_modules() if isinstance(module, BaseQuantLinear)}

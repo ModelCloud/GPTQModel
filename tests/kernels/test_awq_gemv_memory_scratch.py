@@ -248,10 +248,13 @@ def test_portable_gemv_forward_peak_is_bounded_and_bitwise_exact():
 
 
 @pytest.mark.cpu
-@pytest.mark.parametrize("in_features,out_features", [(128, 128), (2048, 1088)])
+@pytest.mark.parametrize(
+    "in_features,out_features,bias_shape",
+    [(128, 128, (128,)), (2048, 1088, (1088,)), (2048, 1088, (1, 1088)), (2048, 1088, ())],
+)
 @pytest.mark.parametrize("bias_dtype", [torch.float32, torch.float64])
 def test_portable_gemv_forward_adds_bias_to_each_output_tile(
-    in_features, out_features, bias_dtype
+    in_features, out_features, bias_shape, bias_dtype
 ):
     qweight, qzeros, scales = _gemv_buffers(out_features, in_features, seed=23)
     module = AwqGEMVTorchLinear(
@@ -265,7 +268,7 @@ def test_portable_gemv_forward_adds_bias_to_each_output_tile(
         pack_dtype=torch.int32,
         register_buffers=True,
     )
-    bias = torch.linspace(-1, 1, out_features, dtype=bias_dtype)
+    bias = torch.linspace(-1, 1, out_features if bias_shape else 1, dtype=bias_dtype).reshape(bias_shape)
     with torch.no_grad():
         module.qweight.copy_(qweight)
         module.qzeros.copy_(qzeros)
@@ -531,6 +534,92 @@ def test_gemv_fast_portable_non_tileable_bias_keeps_full_path():
 
 
 @pytest.mark.cpu
+@pytest.mark.parametrize(
+    "kernel_cls,zeros_name",
+    [
+        pytest.param(AwqGEMVFastTorchLinear, "qzeros", id="gemv_fast"),
+        pytest.param(LLMAwqTorchLinear, "scaled_zeros", id="llm_awq"),
+    ],
+)
+@pytest.mark.parametrize("assign", [False, True], ids=["copy", "assign"])
+def test_gemv_fast_portable_forward_accepts_strided_qweight(
+    kernel_cls, zeros_name, assign
+):
+    in_features = out_features = 128
+
+    def layer():
+        return kernel_cls(
+            bits=4,
+            group_size=GROUP_SIZE,
+            sym=False,
+            desc_act=False,
+            in_features=in_features,
+            out_features=out_features,
+            bias=False,
+            register_buffers=True,
+        ).eval()
+
+    state = layer().state_dict()
+    qweight = torch.empty(
+        (in_features, out_features // 4), dtype=torch.int16
+    ).t()
+    qweight[0::2].fill_(0x4321)
+    qweight[1::2].fill_(0x2222)
+    assert qweight.stride() == (1, 32) and not qweight.is_contiguous()
+    state["qweight"] = qweight
+    state[zeros_name].fill_(-1)
+    state["scales"].fill_(1)
+
+    module = layer()
+    module.load_state_dict(state, assign=assign)
+    module.post_init()
+    if assign:
+        assert module.qweight.stride() == (1, 32)
+
+    x = torch.ones(1, in_features, dtype=torch.float16)
+    with torch.inference_mode():
+        actual = module(x)
+
+    # A 0x4321 packed row has nibble lanes [1, 2, 3, 4] (mean 2.5); a 0x2222
+    # row has lanes [2, 2, 2, 2]. With offset -1 and unit scale, every output
+    # row of a block sums to 128 * (mean - 1): 192 or 128 respectively.
+    block = torch.tensor([192.0] * 4 + [128.0] * 4, dtype=torch.float16)
+    expected = block.repeat(out_features // 8).unsqueeze(0)
+    assert actual.dtype == x.dtype and actual.shape == (1, out_features)
+    assert torch.equal(actual, expected)
+
+
+@pytest.mark.cpu
+@pytest.mark.parametrize("layout", ["transposed", "column_slice"])
+def test_gemv_fast_dequant_accepts_strided_qweight(layout):
+    in_features = out_features = 128
+    _, qweight, qzeros, scales = _gemv_fast_buffers(
+        out_features, in_features, seed=79
+    )
+    if layout == "transposed":
+        strided = torch.empty(
+            (in_features, out_features // 4), dtype=qweight.dtype
+        ).t()
+    else:
+        wide = torch.empty(
+            (out_features // 4, in_features * 2), dtype=qweight.dtype
+        )
+        strided = wide[:, ::2]
+    strided.copy_(qweight)
+    assert strided.shape == qweight.shape
+    assert strided.stride(-1) != 1
+    assert torch.equal(strided, qweight)
+
+    actual = _dequantize_awq_gemv_fast(
+        strided, qzeros, scales, bits=4, group_size=GROUP_SIZE
+    )
+    expected = _reference_dequantize_awq_gemv_fast(
+        qweight, qzeros, scales, bits=4, group_size=GROUP_SIZE
+    )
+    assert torch.equal(actual, expected)
+
+
+@pytest.mark.cpu
 def test_gemv_fast_portable_rows_above_tile_limit_keep_full_path():
     in_features, out_features = 256, 128
     rows = 129  # One row above the portable output-row tiling limit.
@@ -620,12 +709,19 @@ def test_gemv_fast_dequant_bounded_tile_is_bitwise_exact(
 @pytest.mark.cuda
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA device required")
 @pytest.mark.parametrize("out_features", [4096, 11008])
-def test_gemv_fast_dequant_tiled_intermediates_are_bounded(out_features):
+@pytest.mark.parametrize("strided", [False, True], ids=["contiguous", "strided"])
+def test_gemv_fast_dequant_tiled_intermediates_are_bounded(out_features, strided):
     in_features = 4096
     codes, qweight, qzeros, scales = _gemv_fast_buffers(
         out_features, in_features, seed=67
     )
     qweight = qweight.cuda()
+    if strided:
+        storage = qweight.new_empty((qweight.shape[0], in_features * 2))
+        packed = storage[:, ::2]
+        packed.copy_(qweight)
+        qweight = packed
+        assert qweight.stride(-1) == 2
     qzeros = qzeros.cuda()
     scales = scales.cuda()
     weight_bytes = out_features * in_features * 4
@@ -649,10 +745,9 @@ def test_gemv_fast_dequant_tiled_intermediates_are_bounded(out_features):
         qweight, qzeros, scales, bits=4, group_size=GROUP_SIZE
     )
     assert torch.equal(actual, expected)
-    # Base decoded full INT32 packed, nibble, and code planes beside the
-    # weight: 144 MiB for 4096x4096 and 387 MiB for 11008x4096.  Bounded tiles
-    # add at most 36 MiB over the returned weight.
-    assert peak <= weight_bytes + 36 * MIB, (
+    # One tile needs 8 MiB of nibbles, a 4 MiB byte operation result, and
+    # at most 4 MiB of packed scratch. Allow 1 MiB of allocator headroom.
+    assert peak <= weight_bytes + 17 * MIB, (
         f"GEMV_FAST {out_features}x{in_features} decode peaked "
         f"{peak / MIB:.1f} MiB"
     )

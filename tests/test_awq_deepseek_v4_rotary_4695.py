@@ -22,7 +22,7 @@ import torch.nn as nn
 from transformers.models.deepseek_v4.configuration_deepseek_v4 import DeepseekV4Config
 from transformers.models.deepseek_v4.modeling_deepseek_v4 import DeepseekV4ForCausalLM
 
-from gptqmodel import EagerAttn, GPTQModel
+from gptqmodel import DtypeConfig, EagerAttn, GPTQModel
 from gptqmodel.looper.awq_processor import AWQProcessor
 from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
 from gptqmodel.quantization.config import AWQConfig, CalibrationConfig
@@ -210,7 +210,7 @@ def test_awq_quantizes_tiny_deepseek_v4_with_decoupled_rope_types(tmp_path):
             device="cpu",
             offload_to_disk=False,
         ),
-        dtype=torch.bfloat16,
+        dtypes=DtypeConfig(compute=torch.bfloat16),
         attn=EagerAttn(),
     )
     calibration = [

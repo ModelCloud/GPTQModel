@@ -17,7 +17,7 @@ from safetensors.torch import load_file, save_file
 from tokenizers import Tokenizer
 from tokenizers.models import WordLevel
 
-from gptqmodel import BACKEND, CalibrationConfig, EagerAttn, GPTQModel
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, EagerAttn, GPTQModel, PlacementConfig
 from gptqmodel.nn_modules.qlinear import BaseQuantLinear
 from gptqmodel.nn_modules.qlinear.torch import TorchLinear
 from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
@@ -164,7 +164,7 @@ def test_step3p5_quantization_round_trip_preserves_exclusions_and_mtp(
     wrapper = GPTQModel.load(
         str(source),
         quant=quantize_config,
-        dtype=torch.float16,
+        dtypes=DtypeConfig(compute=torch.float16),
         backend=backend,
         attn=EagerAttn(),
     )
@@ -216,8 +216,8 @@ def test_step3p5_quantization_round_trip_preserves_exclusions_and_mtp(
     reloaded = GPTQModel.load(
         str(destination),
         backend=backend,
-        device="cpu",
-        dtype=torch.float16,
+        placement=PlacementConfig(device="cpu"),
+        dtypes=DtypeConfig(compute=torch.float16),
     )
     reloaded_packed = _packed_modules(reloaded)
     assert set(reloaded_packed) == expected

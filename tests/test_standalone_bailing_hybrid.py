@@ -9,6 +9,7 @@ import pytest
 import torch
 
 from gptqmodel import ShardConfig
+from gptqmodel_torch import KVCacheConfig, RadixConfig
 from tests.test_standalone_falcon_h1 import padding_probe
 from tests.test_standalone_llama import convert_sharded
 from tests.test_standalone_mixtral import check_packed_moe
@@ -75,7 +76,7 @@ def test_bailing_hybrid_packed_state_and_interleaved_decode(packed_hybrid, forma
     individual = [model(torch.tensor([row], device=device)).logits[0].float().cpu() for row in ([3, 11, 5], [3, 5, 6, 7, 8])]
     torch.testing.assert_close(padded, torch.cat(individual), atol=1e-3, rtol=3e-3)
 
-    dispatch = model.continuous_dispatch(page_size=2, max_prefix_pages=8)
+    dispatch = model.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=2, attn="gather", radix=RadixConfig(max_pages=8)))
     dispatch.submit("first", prompt, max_new_tokens=3)
 
     def check_request(req):

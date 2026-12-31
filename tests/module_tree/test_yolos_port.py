@@ -8,7 +8,17 @@ from pathlib import Path
 import pytest
 import torch
 
-from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, DtypeConfig, EagerAttn, GPTQConfig, GPTQModel, HubConfig
+from gptqmodel import (
+    BACKEND,
+    AWQConfig,
+    CalibrationConfig,
+    DtypeConfig,
+    EagerAttn,
+    GPTQConfig,
+    GPTQModel,
+    HubConfig,
+    PlacementConfig,
+)
 from gptqmodel.models.definitions.yolos import YolosFeaturesQModel, YolosQModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.vit.checkpoint import checkpoint_key
@@ -131,7 +141,7 @@ def test_yolos_nested_assets_and_encoder_quantization(tmp_path, method, architec
     working.quantize(CalibrationConfig(dataset=rows, batch_size=1, min_length=1), backend=BACKEND.TORCH)
     destination = tmp_path / "packed"
     working.save(destination)
-    packed = GPTQModel.load(destination, device="cpu", hub=HubConfig(offline=True), **options)
+    packed = GPTQModel.load(destination, placement=PlacementConfig(device="cpu"), hub=HubConfig(offline=True), **options)
     assert isinstance(packed.model, architecture)
     prefix = "" if architecture is YolosModel else "vit."
     assert {name for name, layer in packed.model.named_modules() if isinstance(layer, BaseQuantLinear)} == {

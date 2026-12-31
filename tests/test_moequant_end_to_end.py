@@ -15,7 +15,7 @@ from tokenizers.models import WordLevel
 from tokenizers.pre_tokenizers import Whitespace
 from tokenizers.trainers import WordLevelTrainer
 
-from gptqmodel import BACKEND, CPTCConfig, GPTQModel, QuantizeConfig
+from gptqmodel import BACKEND, CPTCConfig, GPTQModel, PlacementConfig, QuantizeConfig
 from gptqmodel.models.ports.native.qwen3_moe.configuration_qwen3_moe import Qwen3MoeConfig
 from gptqmodel.models.ports.native.qwen3_moe.modeling_qwen3_moe import Qwen3MoeForCausalLM
 from gptqmodel.models.ports.runtime import TokenizersBackend
@@ -122,7 +122,7 @@ def test_gptq_agq_tiny_moe_roundtrip(tmp_path: Path):
 
     saved = tmp_path / "agq"
     model.save(str(saved))
-    reloaded = GPTQModel.load(str(saved), backend=BACKEND.TORCH, device="cpu")
+    reloaded = GPTQModel.load(str(saved), backend=BACKEND.TORCH, placement=PlacementConfig(device="cpu"))
     assert reloaded.quantize_config.moequant.agq is True
     _assert_generates(reloaded)
 
@@ -160,7 +160,7 @@ def test_awq_ebss_tiny_moe_roundtrip(tmp_path: Path):
 
     saved = tmp_path / "ebss"
     model.save(str(saved))
-    reloaded = GPTQModel.load(str(saved), backend=BACKEND.TORCH, device="cpu")
+    reloaded = GPTQModel.load(str(saved), backend=BACKEND.TORCH, placement=PlacementConfig(device="cpu"))
     assert reloaded.quantize_config.moequant.ebss.seed == 0
     _assert_generates(reloaded)
 
@@ -275,6 +275,6 @@ def test_cptc_yaqa_tiny_moe_roundtrip(tmp_path: Path):
 
     saved = tmp_path / "cptc"
     model.save(str(saved))
-    reloaded = GPTQModel.load(str(saved), backend=BACKEND.TORCH, device="cpu")
+    reloaded = GPTQModel.load(str(saved), backend=BACKEND.TORCH, placement=PlacementConfig(device="cpu"))
     assert reloaded.quantize_config.yaqa is True
     _assert_generates(reloaded)

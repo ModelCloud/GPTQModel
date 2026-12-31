@@ -7,7 +7,7 @@ from safetensors.torch import save_file
 from tokenizers import Tokenizer
 from tokenizers.models import WordLevel
 
-from gptqmodel import CalibrationConfig, GPTQModel
+from gptqmodel import CalibrationConfig, DtypeConfig, GPTQModel, PlacementConfig
 from gptqmodel.models.ports.native.llama.configuration_llama import LlamaConfig
 from gptqmodel.models.ports.native.llama.modeling_llama import LlamaForCausalLM
 from gptqmodel.models.ports.runtime import TokenizersBackend
@@ -120,7 +120,7 @@ def test_real_tied_embedding_alias_public_awq_default_and_explicit_reload(tmp_pa
     wrapped = GPTQModel.load(
         str(source),
         quant=AWQConfig(device="cpu", group_size=16, fallback=None, offload_to_disk=True),
-        dtype=torch.float16,
+        dtypes=DtypeConfig(compute=torch.float16),
         backend=BACKEND.TORCH,
     )
     ids = torch.tensor([[1, 5, 7, 6, 8, 9], [1, 4, 6, 8, 3, 7]])
@@ -132,8 +132,8 @@ def test_real_tied_embedding_alias_public_awq_default_and_explicit_reload(tmp_pa
         expected = wrapped.model(ids, use_cache=False).logits
     path = tmp_path / "packed"
     wrapped.save(str(path))
-    placement = {"placement": "cpu"} if explicit else {"device": "cpu"}
-    actual = GPTQModel.load(str(path), backend=BACKEND.TORCH, dtype=torch.float16, **placement)
+    placement = {'placement': PlacementConfig(plan='cpu')} if explicit else {'placement': PlacementConfig(device='cpu')}
+    actual = GPTQModel.load(str(path), backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16), **placement)
     assert actual.model.model.token_embedding.weight is actual.model.lm_head.weight
     if alias:
         assert actual.model.model.embedding_alias["word_embeddings"] is actual.model.model.token_embedding

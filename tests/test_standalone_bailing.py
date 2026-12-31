@@ -9,6 +9,7 @@ import pytest
 import torch
 
 from gptqmodel import ShardConfig
+from gptqmodel_torch import KVCacheConfig, RadixConfig
 from tests.test_standalone_falcon_h1 import compare_request_state, padding_probe
 from tests.test_standalone_llama import _PROMPTS, convert_sharded
 from tests.test_standalone_mixtral import check_packed_moe
@@ -110,7 +111,7 @@ def test_bailing_load_other_projection_format_then_repeat(packed_bailing, device
         model = load_checkpoint(path, device=device)
         partial = model(ids[:, :-2], use_cache=True)
         cached = model(ids[:, -2:], cache=partial.cache, use_cache=True).logits
-        dispatch = model.continuous_dispatch(page_size=2)
+        dispatch = model.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=2, attn="gather", radix=RadixConfig()))
         dispatch.submit("probe", ids[0].tolist(), max_new_tokens=2)
         events = [event for _ in range(ids.size(1) + 2) for event in dispatch.step()]
         assert len(events) == 2 and events[-1][2]

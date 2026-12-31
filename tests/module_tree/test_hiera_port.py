@@ -7,7 +7,17 @@ from pathlib import Path
 import pytest
 import torch
 
-from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, DtypeConfig, EagerAttn, GPTQConfig, GPTQModel, HubConfig
+from gptqmodel import (
+    BACKEND,
+    AWQConfig,
+    CalibrationConfig,
+    DtypeConfig,
+    EagerAttn,
+    GPTQConfig,
+    GPTQModel,
+    HubConfig,
+    PlacementConfig,
+)
 from gptqmodel.models.definitions.hiera import HieraQModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.hiera.checkpoint import checkpoint_key, normalize_checkpoint_state
@@ -112,7 +122,7 @@ def test_hiera_nested_checkpoint_and_packed_reload(tmp_path, recipe, architectur
         assert not hasattr(working.model, "classifier")
         with torch.inference_mode():
             pixels = rows[0]["pixel_values"].bfloat16()
-            encoder = GPTQModel.load(source, device="cpu", hub=HubConfig(offline=True), **options)
+            encoder = GPTQModel.load(source, placement=PlacementConfig(device="cpu"), hub=HubConfig(offline=True), **options)
             features = encoder.model(pixel_values=pixels)
             torch.testing.assert_close(dense.classifier(features.pooler_output), dense(pixels).logits)
     working.quantize(CalibrationConfig(dataset=rows, batch_size=1, min_length=1), backend=BACKEND.TORCH)
@@ -128,7 +138,7 @@ def test_hiera_nested_checkpoint_and_packed_reload(tmp_path, recipe, architectur
                 continue
             if key.removesuffix(".weight") not in paths:
                 torch.testing.assert_close(tensors.get_tensor(key), weight, rtol=0, atol=0)
-    packed = GPTQModel.load(dest, device="cpu", hub=HubConfig(offline=True), **options)
+    packed = GPTQModel.load(dest, placement=PlacementConfig(device="cpu"), hub=HubConfig(offline=True), **options)
     assert packed.tokenizer is None
     inputs = packed.processor(images[-1], return_tensors="pt")
     assert inputs.pixel_values.shape == (1, 3, 64, 64)

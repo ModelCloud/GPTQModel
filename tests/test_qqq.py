@@ -26,7 +26,7 @@ os.environ["CUDA_DEVICE_ORDER"] = "PCI_BUS_ID"
 # -- end do not touch
 from logbar import LogBar
 
-from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, QuantizeConfig  # noqa: E402
+from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, PlacementConfig, QuantizeConfig  # noqa: E402
 
 
 log = LogBar.shared()
@@ -46,7 +46,7 @@ class TestGroupSize(unittest.TestCase):
     def test_load_group_128(self):
         model = GPTQModel.load(
             "/monster/data/model/QQQ-Llama-3-8b-g128",
-            device="cuda"
+            placement=PlacementConfig(device="cuda")
         )
 
         self.assert_qqq_linear(model)
@@ -86,7 +86,7 @@ class TestGroupSize(unittest.TestCase):
 
             model = GPTQModel.load(
                 tmp_dir_name,
-                device="cuda"
+                placement=PlacementConfig(device="cuda")
             )
 
             self.assert_qqq_linear(model)

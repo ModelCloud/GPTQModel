@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 import torch
 
+from gptqmodel_torch import KVCacheConfig, RadixConfig
 from tests.test_standalone_llama import _worker, compare_decoding
 
 
@@ -130,10 +131,10 @@ def media_worker(mode, packed, output, device):
 
         model = load_checkpoint(packed, device=device, dtype=torch.float16)
     else:
-        from gptqmodel import BACKEND, EagerAttn, GPTQModel
+        from gptqmodel import BACKEND, DtypeConfig, EagerAttn, GPTQModel, PlacementConfig
 
         model = GPTQModel.load(
-            str(packed), backend=BACKEND.TORCH, device=device, dtype=torch.float16, attn=EagerAttn()
+            str(packed), backend=BACKEND.TORCH, placement=PlacementConfig(device=device), dtypes=DtypeConfig(compute=torch.float16), attn=EagerAttn()
         ).model.eval()
     inputs = load_file(packed.parent / "prompt.safetensors", device=str(device))
     ids = inputs.pop("input_ids")
@@ -155,7 +156,7 @@ def media_worker(mode, packed, output, device):
         generated.append(tokens)
     assert not torch.equal(results["prefill0"], results["prefill1"])
     if mode == "standalone":
-        engine = model.continuous_dispatch(page_size=2, max_batch_size=2)
+        engine = model.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=2, attn="gather", radix=RadixConfig()), max_batch_size=2)
         generated = [[], []]
         contexts = {}
         steps = [0, 0]

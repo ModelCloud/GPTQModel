@@ -10,7 +10,15 @@ from awq_neutrality import assert_awq_folds_neutral
 from torch import nn
 from torch.nn import functional as F
 
-from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, RemoteCodeConfig, ShardConfig
+from gptqmodel import (
+    BACKEND,
+    CalibrationConfig,
+    DtypeConfig,
+    GPTQModel,
+    PlacementConfig,
+    RemoteCodeConfig,
+    ShardConfig,
+)
 from gptqmodel.models.definitions.ouro import OuroQModel
 from gptqmodel.models.local import LocalModelLoader
 from gptqmodel.models.ports.ouro import OuroConfig, OuroForCausalLM, UniversalTransformerCache
@@ -305,8 +313,8 @@ def test_public_owned_loader_hostile_metadata_and_same_path_retry(tmp_path, monk
         str(tmp_path),
         quant=None,
         remote=RemoteCodeConfig(model=trust, tokenizer=trust),
-        device="cpu",
-        dtype=torch.float32,
+        placement=PlacementConfig(device="cpu"),
+        dtypes=DtypeConfig(compute=torch.float32),
         backend=BACKEND.TORCH,
     )
     assert type(loaded.model) is OuroForCausalLM
@@ -489,7 +497,7 @@ def test_public_awq_all_reused_linears_two_exact_reloads(tmp_path, kv_heads, off
         offload_to_disk=offload,
         offload_to_disk_path=str(tmp_path / "offload") if offload else None,
     )
-    loaded = GPTQModel.load(str(source_dir), quant=qcfg, backend=BACKEND.TORCH, dtype=torch.float16)
+    loaded = GPTQModel.load(str(source_dir), quant=qcfg, backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16))
     assert (loaded.checkpoint_source is not None) is offload
     assert any(parameter.is_meta for parameter in loaded.model.parameters()) is offload
     calibration = [
@@ -537,7 +545,7 @@ def test_public_awq_all_reused_linears_two_exact_reloads(tmp_path, kv_heads, off
             assert state.keys() == previous_state.keys()
             for key in state:
                 torch.testing.assert_close(state[key], previous_state[key], rtol=0, atol=0)
-        loaded = GPTQModel.load(str(path), device="cpu", backend=BACKEND.TORCH, dtype=torch.float16)
+        loaded = GPTQModel.load(str(path), placement=PlacementConfig(device="cpu"), backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16))
         assert type(loaded.model) is OuroForCausalLM
         with torch.inference_mode():
             logits = loaded.model(**calibration[0], use_cache=False).logits

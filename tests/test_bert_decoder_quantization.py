@@ -5,7 +5,7 @@ import torch
 from test_llama_local_port import save_tokenizer
 from transformers import AutoConfig, AutoModelForCausalLM
 
-from gptqmodel import BACKEND, CalibrationConfig, EagerAttn, GPTQModel
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, EagerAttn, GPTQModel, PlacementConfig
 from gptqmodel.nn_modules.qlinear import BaseQuantLinear
 from gptqmodel.quantization.config import AWQConfig, GPTQConfig
 
@@ -59,7 +59,7 @@ def test_causal_checkpoint_public_quantize_and_reload(tmp_path, family, recipe):
     save_tokenizer(src)
     quant = recipe(device="cpu", bits=4, group_size=16, offload_to_disk=False)
     wrapper = GPTQModel.load(
-        str(src), quant=quant, backend=BACKEND.TORCH, dtype=torch.float16, attn=EagerAttn()
+        str(src), quant=quant, backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16), attn=EagerAttn()
     )
     ids = torch.tensor([[5, 8, 12, 3, 22, 17, 6, 9]])
     samples = [{"input_ids": v, "attention_mask": torch.ones_like(v)} for v in (ids, ids.flip(-1))]
@@ -72,7 +72,7 @@ def test_causal_checkpoint_public_quantize_and_reload(tmp_path, family, recipe):
     target = tmp_path / "packed"
     wrapper.save(str(target))
     restored = GPTQModel.load(
-        str(target), backend=BACKEND.TORCH, device="cpu", dtype=torch.float16, attn=EagerAttn()
+        str(target), backend=BACKEND.TORCH, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float16), attn=EagerAttn()
     )
     assert {k for k, m in restored.model.named_modules() if isinstance(m, BaseQuantLinear)} == packed
     with torch.inference_mode():

@@ -13,6 +13,7 @@ import torch
 from datashoal import SafeTensors
 from safetensors.torch import load_file
 
+from gptqmodel_torch import KVCacheConfig, RadixConfig
 from tests.test_standalone_llama import _block_model_dependencies
 
 
@@ -237,7 +238,7 @@ def _run(mode, source, destination, argument):
     start = model(ids[:, :17], position_ids=positions[:, :17], use_cache=True)
     cached = model(ids[:, 17:], position_ids=positions[:, 17:], cache=start.cache, use_cache=True).logits
     result = {"prefill": prefill.cpu(), "cached": cached.cpu()}
-    engine = model.continuous_dispatch(page_size=4, max_batch_size=2)
+    engine = model.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=4, attn="gather", radix=RadixConfig()), max_batch_size=2)
     engine.submit(0, _PROMPTS[0], max_new_tokens=3)
     tokens = [[], [], []]
     for _ in range(20):

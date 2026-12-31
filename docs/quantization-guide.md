@@ -92,6 +92,7 @@ checkpoint. To use another recipe, replace the `qcfg` and `backend` assignments
 with one of the blocks in the next section; keep the rest of the workflow.
 
 ```python
+from gptqmodel import PlacementConfig
 import gc
 
 import torch
@@ -117,7 +118,7 @@ if qcfg.requires_calibration_dataset():
     )
     texts = [row["text"] for row in dataset.take(256)]
 
-job = Quantize(qcfg, model=model_id, data=texts, device="cuda:0",
+job = Quantize(qcfg, model=model_id, data=texts, placement=PlacementConfig(device="cuda:0"),
                dtypes=DtypeConfig(compute=torch.float16))
 artifact = job.Run(backend=backend).save(quant_path)
 
@@ -125,7 +126,7 @@ artifact = job.Run(backend=backend).save(quant_path)
 gc.collect()
 torch.cuda.empty_cache()
 
-loaded = artifact.load(device="cuda:0", dtypes=DtypeConfig(compute=load_dtype), backend=backend)
+loaded = artifact.load(placement=PlacementConfig(device="cuda:0"), dtypes=DtypeConfig(compute=load_dtype), backend=backend)
 tokens = loaded.generate(
     "The capital of France is", max_new_tokens=16, do_sample=False,
 )[0]

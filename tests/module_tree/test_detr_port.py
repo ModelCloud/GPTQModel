@@ -18,6 +18,7 @@ from gptqmodel import (
     GPTQConfig,
     GPTQModel,
     HubConfig,
+    PlacementConfig,
     SDPAttn,
 )
 from gptqmodel.models.definitions.conditional_detr import ConditionalDetrQModel
@@ -267,7 +268,7 @@ def test_encoder_quantization_and_reload(tmp_path, method, release, detector):
             retained.extend(("bbox_attn.q.weight", "bbox_attn.k.bias", "mask_head.out_lay.weight"))
         for key in retained:
             torch.testing.assert_close(f.get_tensor(key), dense.state_dict()[key].bfloat16())
-    loaded = GPTQModel.load(dst, device="cpu", **options)
+    loaded = GPTQModel.load(dst, placement=PlacementConfig(device="cpu"), **options)
     assert isinstance(loaded.processor, DetrProcessor)
     assert type(loaded.model) is detector
     with torch.inference_mode():

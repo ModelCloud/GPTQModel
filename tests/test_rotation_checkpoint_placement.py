@@ -5,7 +5,7 @@ import pytest
 import torch
 from tokenizers import Tokenizer, models, pre_tokenizers
 
-from gptqmodel import CalibrationConfig, GPTQModel, QuantizeConfig
+from gptqmodel import CalibrationConfig, DtypeConfig, GPTQModel, PlacementConfig, QuantizeConfig
 from gptqmodel.models.ports.native.llama.modeling_llama import LlamaConfig, LlamaForCausalLM
 from gptqmodel.models.ports.runtime import TokenizersBackend
 from gptqmodel.quantization.config import FORMAT
@@ -32,7 +32,7 @@ def mixed_rotation_checkpoint(tmp_path_factory):
     ).save(source)
     cfg = QuantizeConfig(bits=4, group_size=16, desc_act=False, format=FORMAT.GPTQ_V2,
                          rotation="hadamard", offload_to_disk=False, pack_impl="original", device="cpu")
-    model = GPTQModel.load(str(source), quant=cfg, backend=BACKEND.TORCH, dtype=torch.float16)
+    model = GPTQModel.load(str(source), quant=cfg, backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16))
     model.quantize(CalibrationConfig(dataset=[{"input_ids": [4, 5, 7, 11, 17, 21]}], min_length=1),
                    backend=BACKEND.TORCH)
     model.save(str(packed))
@@ -48,7 +48,7 @@ def mixed_rotation_checkpoint(tmp_path_factory):
 ])
 def test_reloaded_rotation_places_factor_with_packed_projection(mixed_rotation_checkpoint, device):
     model = GPTQModel.load(str(mixed_rotation_checkpoint), backend=BACKEND.TORCH,
-                           dtype=torch.float16, device=device)
+                           dtypes=DtypeConfig(compute=torch.float16), placement=PlacementConfig(device=device))
     down = model.model.model.layers[0].mlp.down
     x = torch.randn(2, 768, device=device, dtype=torch.float16)
     expected = down(x)

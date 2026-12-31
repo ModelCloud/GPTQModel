@@ -7,7 +7,16 @@ import json
 import pytest
 import torch
 
-from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, GPTQConfig, GPTQModel, ModelConfig
+from gptqmodel import (
+    BACKEND,
+    AWQConfig,
+    CalibrationConfig,
+    DtypeConfig,
+    GPTQConfig,
+    GPTQModel,
+    ModelConfig,
+    PlacementConfig,
+)
 from gptqmodel.models.definitions.idefics2 import Idefics2QModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.idefics2.processing import Idefics2Processor, LlamaTokenizer
@@ -119,7 +128,7 @@ def image():
 
 @torch.no_grad()
 def test_split_override_and_aligned_image_features(checkpoint, tmp_path):
-    wrapped = GPTQModel.load(tmp_path, device="cpu", dtype=torch.float32, backend=BACKEND.TORCH)
+    wrapped = GPTQModel.load(tmp_path, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float32), backend=BACKEND.TORCH)
     model, processor = wrapped.model, wrapped.processor
     args = {"images": image(), "text": "<image>describe the image", "return_tensors": "pt"}
     one_view = processor(**args)
@@ -151,13 +160,13 @@ def test_quantize_and_reload_existing_perceiver(checkpoint, tmp_path, method):
     quantizer = method(bits=4, group_size=16, device="cpu", offload_to_disk=method is GPTQConfig)
     if method is AWQConfig:
         quantizer.fallback = None
-    source = GPTQModel.load(tmp_path, quant=quantizer, dtype=torch.bfloat16, backend=BACKEND.TORCH)
+    source = GPTQModel.load(tmp_path, quant=quantizer, dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH)
     args = {"images": image(), "text": "<image> a red rectangle", "return_tensors": "pt"}
     inputs = source.processor(**args)
     source.quantize(CalibrationConfig(dataset=[inputs], batch_size=1, min_length=1), backend=BACKEND.TORCH)
     output = tmp_path / "quantized"
     source.save(output)
-    loaded = GPTQModel.load(output, device="cpu", dtype=torch.bfloat16, backend=BACKEND.TORCH)
+    loaded = GPTQModel.load(output, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH)
     saved_inputs = loaded.processor(**args)
     for key in inputs:
         torch.testing.assert_close(inputs[key], saved_inputs[key])

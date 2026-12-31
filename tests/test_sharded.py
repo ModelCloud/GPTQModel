@@ -20,7 +20,7 @@ import torch  # noqa: E402
 from models.model_test import ModelTest  # noqa: E402
 from transformers import AutoTokenizer  # noqa: E402
 
-from gptqmodel import GPTQModel  # noqa: E402
+from gptqmodel import GPTQModel, PlacementConfig  # noqa: E402
 
 
 class TestSharded(unittest.TestCase):
@@ -35,7 +35,7 @@ class TestSharded(unittest.TestCase):
     def test_save_and_load(self):
         model = GPTQModel.load(
             self.MODEL_ID,
-            placement="accel",
+            placement=PlacementConfig(plan="accel"),
         )
 
         tokenizer = AutoTokenizer.from_pretrained(self.MODEL_ID)
@@ -53,7 +53,7 @@ class TestSharded(unittest.TestCase):
 
             model = GPTQModel.load(
                 tmp_dir,
-                placement="accel",
+                placement=PlacementConfig(plan="accel"),
             )
 
             result = ModelTest.generate_stable_with_limit(
@@ -70,7 +70,7 @@ class TestSharded(unittest.TestCase):
     def test_save_and_load_no_shard(self):
         model = GPTQModel.load(
             self.MODEL_ID,
-            placement="accel",
+            placement=PlacementConfig(plan="accel"),
         )
 
         tokenizer = AutoTokenizer.from_pretrained(self.MODEL_ID)
@@ -88,7 +88,7 @@ class TestSharded(unittest.TestCase):
 
             model = GPTQModel.load(
                 tmp_dir,
-                placement="accel",
+                placement=PlacementConfig(plan="accel"),
             )
 
             result = ModelTest.generate_stable_with_limit(

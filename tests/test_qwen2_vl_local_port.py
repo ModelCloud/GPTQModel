@@ -15,7 +15,16 @@ from transformers.models.qwen2_vl.configuration_qwen2_vl import Qwen2VLConfig as
 from transformers.models.qwen2_vl.configuration_qwen2_vl import Qwen2VLTextConfig as OracleQwen2VLTextConfig
 from transformers.models.qwen2_vl.processing_qwen2_vl import Qwen2VLProcessor as OracleQwen2VLProcessor
 
-from gptqmodel import AttnConfig, CalibrationConfig, EagerAttn, GPTQModel, HubConfig, RemoteCodeConfig
+from gptqmodel import (
+    AttnConfig,
+    CalibrationConfig,
+    DtypeConfig,
+    EagerAttn,
+    GPTQModel,
+    HubConfig,
+    PlacementConfig,
+    RemoteCodeConfig,
+)
 from gptqmodel.models.definitions.qwen2_vl import Qwen2VLQModel
 from gptqmodel.models.ports import qwen2_vl
 from gptqmodel.models.ports.native.auto import NativeForCausalLM, NativeForImageTextToText, NativeModel
@@ -243,7 +252,7 @@ def test_selected_native_classes_and_public_security(tmp_path, monkeypatch, text
     config = load_model_config(path, trust_remote_code=trust)
     assert type(config) is type(reference.config)
     model = GPTQModel.load(
-        str(path), device="cpu", dtype=torch.float32, remote=RemoteCodeConfig(model=trust, tokenizer=trust), attn=EagerAttn()
+        str(path), placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float32), remote=RemoteCodeConfig(model=trust, tokenizer=trust), attn=EagerAttn()
     )
     assert type(model.model) is type(reference)
     assert set(model.model.state_dict()) == set(reference.state_dict())
@@ -333,8 +342,8 @@ def test_direct_assignment_and_subfolder_public_reload(tmp_path, text, assign):
     actual = GPTQModel.load(
         str(path.parent),
         hub=HubConfig(subfolder="nested"), remote=RemoteCodeConfig(model=False, tokenizer=False),
-        dtype=torch.float32,
-        device="cpu",
+        dtypes=DtypeConfig(compute=torch.float32),
+        placement=PlacementConfig(device="cpu"),
         attn=EagerAttn(),
     )
     torch.testing.assert_close(output_tensor(actual.model, ids), output_tensor(expected, ids))
@@ -349,9 +358,9 @@ def test_public_corrupt_safetensors_then_repaired_retry(tmp_path, text):
     good = checkpoint.read_bytes()
     checkpoint.write_bytes(b"invalid checkpoint header")
     with pytest.raises((ValueError, OSError, SafetensorError), match="(?i)(header|safetensor)"):
-        GPTQModel.load(str(tmp_path), device="cpu", dtype=torch.float32)
+        GPTQModel.load(str(tmp_path), placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float32))
     checkpoint.write_bytes(good)
-    actual = GPTQModel.load(str(tmp_path), device="cpu", dtype=torch.float32, attn=EagerAttn())
+    actual = GPTQModel.load(str(tmp_path), placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float32), attn=EagerAttn())
     ids = torch.tensor([[1, 9, 4, 16]])
     torch.testing.assert_close(output_tensor(actual.model, ids), output_tensor(expected, ids))
 
@@ -369,7 +378,7 @@ def test_native_image_video_cache_and_generation(tmp_path, dtype, implementation
     from PIL import Image
 
     save_fixture(tmp_path)
-    model = GPTQModel.load(str(tmp_path), device="cpu", dtype=dtype, attn=AttnConfig(implementation))
+    model = GPTQModel.load(str(tmp_path), placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=dtype), attn=AttnConfig(implementation))
     image = Image.fromarray(((np.arange(8 * 8 * 3).reshape(8, 8, 3) * 7 + 13) % 256).astype(np.uint8))
     video = [image, image.transpose(Image.Transpose.FLIP_LEFT_RIGHT)]
     inputs = model.processor(
@@ -491,7 +500,7 @@ def test_real_pinned_tokenizer_and_media_processor(tmp_path, text):
         Qwen2VLVideoProcessor(
             patch_size=14, temporal_patch_size=2, merge_size=2, min_pixels=3136, max_pixels=3136
         ).save(source)
-    model = GPTQModel.load(str(source), dtype=torch.float32, device="cpu", attn=EagerAttn())
+    model = GPTQModel.load(str(source), dtypes=DtypeConfig(compute=torch.float32), placement=PlacementConfig(device="cpu"), attn=EagerAttn())
     for oracle in assets["oracles"]:
         assert model.tokenizer.encode(oracle["text"], add_special_tokens=False) == oracle["ids"]
         assert model.tokenizer.decode(oracle["ids"], skip_special_tokens=False) == oracle["text"]
@@ -560,7 +569,7 @@ def test_public_awq_pack_and_two_reloads(tmp_path, text, legacy, offload):
         offload_to_disk_path=str(tmp_path / "offload"),
     )
     wrapper = GPTQModel.load(
-        str(source), quant=qcfg, backend=BACKEND.TORCH, dtype=torch.float16, attn=EagerAttn()
+        str(source), quant=qcfg, backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16), attn=EagerAttn()
     )
     calibration = [
         {"input_ids": torch.tensor([[1, 4, 7, 13, 9, 12, 6, 8]]), "attention_mask": torch.ones(1, 8, dtype=torch.long)}
@@ -633,7 +642,7 @@ def test_public_awq_pack_and_two_reloads(tmp_path, text, legacy, offload):
                 # dense, so the AWQ writer must publish it for external loaders.
                 assert declared and all(name.startswith("model.visual") for name in declared)
             wrapper = GPTQModel.load(
-                str(path), device="cpu", backend=BACKEND.TORCH, dtype=torch.float16, attn=EagerAttn()
+                str(path), placement=PlacementConfig(device="cpu"), backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16), attn=EagerAttn()
             )
             assert set(wrapper.model.state_dict()) == set(state)
             for key, value in state.items():

@@ -10,7 +10,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from gptqmodel import GPTQModel
+from gptqmodel import GPTQModel, PlacementConfig
 from gptqmodel.models.definitions.ernie5_5 import Ernie5_5QModel
 from gptqmodel.models.fusable import require_fusable_config
 from gptqmodel.models.module_plan import ModulePlan
@@ -91,7 +91,7 @@ def test_draft_layers_are_declared_out_of_model():
 
 def test_loaded_decoder_weights_match_plan_and_gptq_targets():
     checkpoint = FIXTURES.parents[1] / "fixtures" / "cleanroom" / "ernie5_5" / "2"
-    wrapper = GPTQModel.load(checkpoint, device="cpu", backend="torch")
+    wrapper = GPTQModel.load(checkpoint, placement=PlacementConfig(device="cpu"), backend="torch")
     plan = wrapper.module_plan()
     simple = {
         name for block in wrapper.simple_layer_modules(wrapper.model.config, None) for name in block

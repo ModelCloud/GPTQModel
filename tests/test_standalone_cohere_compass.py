@@ -89,12 +89,12 @@ def test_cohere_compass_packed_logits_and_interleaved_greedy(cohere_compass_chec
 
 
 def test_compass_multiaxis_rotary(cohere_compass_checkpoint):
-    from gptqmodel import BACKEND, EagerAttn, GPTQModel
+    from gptqmodel import BACKEND, DtypeConfig, EagerAttn, GPTQModel, PlacementConfig
     from gptqmodel_torch import load_checkpoint
 
     packed = cohere_compass_checkpoint
     reference = GPTQModel.load(
-        str(packed), backend=BACKEND.TORCH, device="cpu", dtype=torch.float16, attn=EagerAttn()
+        str(packed), backend=BACKEND.TORCH, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float16), attn=EagerAttn()
     ).model.eval()
     actual = load_checkpoint(packed, device="cpu", dtype=torch.float16).eval()
     ids = torch.tensor([[8, 19, 7, 13, 44, 88, 60]])

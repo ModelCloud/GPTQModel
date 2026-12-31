@@ -9,6 +9,7 @@ import pytest
 import torch
 from torch.nn import functional as F
 
+from gptqmodel_torch import KVCacheConfig, RadixConfig
 from tests.test_standalone_llama import _worker
 
 
@@ -143,7 +144,7 @@ def test_bailing_v3_packed_state_and_interleaved_tokens(packed_v3, format_, devi
             assert (gate > limit).any() and (up.abs() > limit).any()
             gate, up = gate.clamp(max=limit), up.clamp(-limit, limit)
         torch.testing.assert_close(mlp(h), mlp.down(gate * up), rtol=0, atol=0)
-    dispatch = model.continuous_dispatch(page_size=2)
+    dispatch = model.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=2, attn="gather", radix=RadixConfig()))
     prompts = {"a": [3, 11, 5, 9, 13], "b": [3, 11, 5, 17]}
     actual = {name: [] for name in prompts}
     for step in range(14):

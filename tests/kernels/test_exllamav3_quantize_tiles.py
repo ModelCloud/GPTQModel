@@ -233,7 +233,7 @@ def test_exl3_tiny_llama_quantize_and_reload(tmp_path, bits, codebook):
     from safetensors.torch import load_file
     from transformers import LlamaConfig, LlamaForCausalLM
 
-    from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
+    from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, PlacementConfig
     from gptqmodel.nn_modules.exllamav3 import ExllamaV3Linear
     from gptqmodel.quantization.config import EXL3Config
     from gptqmodel.utils.kernel import KernelConfig
@@ -260,7 +260,7 @@ def test_exl3_tiny_llama_quantize_and_reload(tmp_path, bits, codebook):
         offload_to_disk=False,
         kernel=KernelConfig(exl3_tile_batch=4),
     )
-    model = GPTQModel.load(str(source), quant=cfg, device="cuda:0", dtype=torch.float16)
+    model = GPTQModel.load(str(source), quant=cfg, placement=PlacementConfig(device="cuda:0"), dtypes=DtypeConfig(compute=torch.float16))
     tokens = torch.randint(4, 128, (8, 32), generator=torch.Generator().manual_seed(119)).tolist()
     dataset = [{"input_ids": row, "attention_mask": [1] * len(row)} for row in tokens]
     model.quantize(CalibrationConfig(dataset=dataset, batch_size=2))
@@ -281,7 +281,7 @@ def test_exl3_tiny_llama_quantize_and_reload(tmp_path, bits, codebook):
 
     loaded_policy = KernelConfig(exl3_tile_batch=2)
     restored = GPTQModel.load(
-        str(quantized), device="cuda:0", backend=BACKEND.EXL3_EXLLAMA_V3, dtype=torch.float16,
+        str(quantized), placement=PlacementConfig(device="cuda:0"), backend=BACKEND.EXL3_EXLLAMA_V3, dtypes=DtypeConfig(compute=torch.float16),
         kernel=loaded_policy,
     )
     reloaded = restored.model.get_submodule(projection)
@@ -300,7 +300,7 @@ def test_exl3_tiny_llama_quantize_and_reload(tmp_path, bits, codebook):
         assert restored.model.get_submodule(control).mcg.dtype == torch.int32
         assert reloaded.mcg is None
         portable = GPTQModel.load(
-            str(quantized), device="cpu", backend=BACKEND.EXL3_TORCH, dtype=torch.float16,
+            str(quantized), placement=PlacementConfig(device="cpu"), backend=BACKEND.EXL3_TORCH, dtypes=DtypeConfig(compute=torch.float16),
         )
         assert portable.model.get_submodule(projection).q4nx.item() == 0x83DCD12D - (1 << 32)
         with torch.inference_mode():

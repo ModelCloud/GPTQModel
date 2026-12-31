@@ -7,6 +7,7 @@ import pytest
 import torch
 from safetensors.torch import load_file
 
+from gptqmodel_torch import KVCacheConfig, RadixConfig
 from tests.test_standalone_llama import _worker, assert_greedy_decoding
 
 
@@ -117,7 +118,7 @@ def test_marin_alias_loads_packed_qwen3_with_identical_dispatch(qwen3_checkpoint
 
     def probe(path):
         model = load_checkpoint(path, device="cpu", dtype=torch.float32)
-        dispatcher = model.continuous_dispatch(page_size=2)
+        dispatcher = model.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=2, attn="gather", radix=RadixConfig()))
         dispatcher.submit("text", ids[0].tolist(), max_new_tokens=3)
         with torch.inference_mode():
             output = model(ids, use_cache=True)

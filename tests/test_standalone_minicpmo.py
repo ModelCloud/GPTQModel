@@ -7,7 +7,7 @@ import pytest
 import torch
 from datashoal import SafeTensors
 
-from gptqmodel_torch import load_checkpoint
+from gptqmodel_torch import KVCacheConfig, RadixConfig, load_checkpoint
 from gptqmodel_torch.checkpoint import checkpoint_tensors, quantize_checkpoint, runtime_checkpoint_key_map
 from tests.test_minicpm_o_local_port import MiniCPMO, MiniCPMOConfig, tiny_config
 from tests.test_standalone_beam import unpack_weights
@@ -147,7 +147,7 @@ def test_minicpmo_prepared_media_quantizes_and_dispatches(tmp_path, version, for
         assert next_id.equal(other.logits[:, -1:].argmax(-1))
         tokens[label] = [chosen.item(), next_id.item()]
     assert (prefills["image"] - prefills["contrast"]).abs().max() > 1e-4
-    queue = model.continuous_dispatch(page_size=4, max_batch_size=len(rows))
+    queue = model.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=4, attn="gather", radix=RadixConfig()), max_batch_size=len(rows))
     decoded = {label: [] for label in tokens}
     for label, row in rows.items():
         queue.submit(label, row["input_ids"][0].tolist(), max_new_tokens=2,

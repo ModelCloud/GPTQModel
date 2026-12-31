@@ -14,7 +14,7 @@ from tokenizers import AddedToken, Tokenizer, decoders
 from tokenizers.models import BPE, WordLevel
 from tokenizers.pre_tokenizers import ByteLevel, Whitespace
 
-from gptqmodel import EagerAttn, GPTQModel
+from gptqmodel import DtypeConfig, EagerAttn, GPTQModel, PlacementConfig
 from gptqmodel.models.auto import check_and_get_model_definition
 from gptqmodel.models.definitions.qwen4 import Qwen4MoeQModel, Qwen4QModel
 from gptqmodel.models.ports.qwen4 import Qwen4Config, Qwen4ForCausalLM, Qwen4ForConditionalGeneration, Qwen4TextConfig
@@ -442,7 +442,7 @@ def test_qwen4_public_moe_load_assembles_ple_shards(tmp_path):
     for index, shard in enumerate(expected.chunk(2, dim=0)):
         state[key.removesuffix(".weight") + f".shard_{index}.weight"] = shard.contiguous()
     SafeTensors.save(tmp_path / "model.safetensors", state, metadata={"format": "pt"})
-    loaded = GPTQModel.load(str(tmp_path), device="cpu", dtype=torch.float32)
+    loaded = GPTQModel.load(str(tmp_path), placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float32))
     assert isinstance(loaded, Qwen4MoeQModel)
     torch.testing.assert_close(loaded.model.get_parameter(key), expected, atol=0, rtol=0)
     messages = [{"role": "user", "content": [{"type": "text", "text": "hello"}]}]
@@ -468,7 +468,7 @@ def test_qwen4_public_moe_load_assembles_ple_shards(tmp_path):
     from gptqmodel.utils.engram import quantize_engrams
 
     options = EngramConfig(bits=3, chunk_rows=7)
-    compressed = GPTQModel.load(str(tmp_path), device="cpu", dtype=torch.float32, engram=options)
+    compressed = GPTQModel.load(str(tmp_path), placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float32), engram=options)
     name = key.removesuffix(".weight")
     packed = compressed.model.get_submodule(name)
     ids = torch.tensor([[1, len(expected) - 1]])
@@ -495,7 +495,7 @@ def test_qwen4_awq_plain_quantization_packs_the_decoder(moe, expected_count, tmp
     TokenizersBackend(tokenizer_object=backend, unk_token="0", pad_token="0").save(tmp_path)
     quantize_config = AWQConfig(bits=4, group_size=-1, device="cpu", offload_to_disk=False, fallback=None)
     model = GPTQModel.load(
-        str(tmp_path), quant=quantize_config, dtype=torch.float16, backend=BACKEND.AWQ_TORCH, attn=EagerAttn(),
+        str(tmp_path), quant=quantize_config, dtypes=DtypeConfig(compute=torch.float16), backend=BACKEND.AWQ_TORCH, attn=EagerAttn(),
     )
     planned = {name for block in model.simple_layer_modules(config, quantize_config) for name in block}
     expected = {
@@ -556,7 +556,7 @@ def test_public_engram_cached_generation(bits, tmp_path):
     attn = torch.ones_like(prompt)
     dense_logits = model(input_ids=prompt, attention_mask=attn).logits.float()
 
-    loaded = GPTQModel.load(str(tmp_path), dtype=torch.bfloat16, device="cpu", engram=EngramConfig(bits=bits))
+    loaded = GPTQModel.load(str(tmp_path), dtypes=DtypeConfig(compute=torch.bfloat16), placement=PlacementConfig(device="cpu"), engram=EngramConfig(bits=bits))
     generated = loaded.model.generate(
         prompt, attention_mask=attn, min_new_tokens=4, max_new_tokens=4, do_sample=False, use_cache=True,
     )

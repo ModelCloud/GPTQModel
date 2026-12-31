@@ -938,7 +938,7 @@ Configuration lives on `BaseQuantizeConfig.p2p` (`P2PConfig`); there are no
 environment variables:
 
 ```python
-from gptqmodel import GPTQModel
+from gptqmodel import PlacementConfig, GPTQModel
 from gptqmodel.quantization.config import GPTQConfig
 from gptqmodel.utils.p2p import P2PConfig
 
@@ -955,11 +955,10 @@ config = GPTQConfig(
 )
 
 # Inference on an already-quantized checkpoint:
-model = GPTQModel.load(src="/path/to/quantized", p2p=P2PConfig(probe=True))
+model = GPTQModel.load(src="/path/to/quantized", placement=PlacementConfig(p2p=P2PConfig(probe=True)))
 ```
 
-A plain dict with the same keys works anywhere
-a `P2PConfig` is accepted. `None` uses the defaults.
+The quantization config also accepts a dictionary. Placement requires a `P2PConfig`. `None` uses the defaults.
 
 | Field | Default | Meaning |
 |---|---|---|

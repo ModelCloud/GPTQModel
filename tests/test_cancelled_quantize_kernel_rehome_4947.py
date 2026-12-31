@@ -25,7 +25,7 @@ import torch
 from tokenizers import Tokenizer, models
 from transformers import LlamaConfig, LlamaForCausalLM, PreTrainedTokenizerFast
 
-from gptqmodel import BACKEND, CalibrationConfig, CheckpointConfig, GPTQModel
+from gptqmodel import BACKEND, CalibrationConfig, CheckpointConfig, DtypeConfig, GPTQModel
 from gptqmodel.looper.module_looper import StopMainLoop
 from gptqmodel.models.base import _kernel_supports_device
 from gptqmodel.nn_modules.qlinear.qqq import QQQLinear, QQQTorchLinear
@@ -97,7 +97,7 @@ def _quantize_config(method: str):
 
 def _load_qmodel(source: Path, method: str):
     return GPTQModel.load(
-        str(source), quant=_quantize_config(method), dtype=torch.float16
+        str(source), quant=_quantize_config(method), dtypes=DtypeConfig(compute=torch.float16)
     )
 
 

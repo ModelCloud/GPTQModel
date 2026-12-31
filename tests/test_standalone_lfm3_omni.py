@@ -9,6 +9,8 @@ import pytest
 import torch
 from safetensors.torch import load_file, save_file
 
+from gptqmodel_torch import KVCacheConfig, RadixConfig
+
 
 def _create_source(root):
     from gptqmodel import ShardConfig
@@ -70,10 +72,10 @@ def _worker(root, device, mode):
         sampler = model.sample_audio_frame
         reference_codes = None
     else:
-        from gptqmodel import BACKEND, GPTQModel, SDPAttn
+        from gptqmodel import BACKEND, DtypeConfig, GPTQModel, PlacementConfig, SDPAttn
 
         model = GPTQModel.load(
-            str(packed), device=device, dtype=torch.float16, backend=BACKEND.TORCH, attn=SDPAttn(),
+            str(packed), placement=PlacementConfig(device=device), dtypes=DtypeConfig(compute=torch.float16), backend=BACKEND.TORCH, attn=SDPAttn(),
         ).model.eval()
         out = model(**prompt, use_cache=True)
         hidden = model.model(**prompt, use_cache=False).last_hidden_state
@@ -99,7 +101,7 @@ def _worker(root, device, mode):
     audio = results["audio_features"]
     assert audio.shape[0] == 5 and audio.abs().max() > 0 and not torch.equal(audio[:2], audio[3:])
     if mode == "standalone":
-        engine = model.continuous_dispatch(page_size=3)
+        engine = model.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=3, attn="gather", radix=RadixConfig()))
         engine.submit("media", ids[0].tolist(), processor_inputs=prompt, max_new_tokens=2)
         engine.submit("text", [1, 4, 5], max_new_tokens=2)
         events = []

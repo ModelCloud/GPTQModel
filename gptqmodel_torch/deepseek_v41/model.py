@@ -9,7 +9,7 @@ import torch
 from torch import nn
 
 from ..dimensions import StandaloneConfigBoundary
-from ..dispatch import DEFAULT_PREFIX_STATE_BYTES, ContinuousBatcher, ContinuousDispatch
+from ..dispatch import ContinuousBatcher, ContinuousDispatch
 from ..gptq import GPTQLinear
 from ..outputs import DecoderOutput
 from .backbone import V41Backbone
@@ -158,7 +158,7 @@ class StandaloneDeepseekV41(V41Backbone, nn.Module, metaclass=StandaloneConfigBo
         )
 
     def continuous_dispatch(
-        self, *, page_size=16, max_batch_size=8, max_prefix_pages=256, max_prefix_state_bytes=DEFAULT_PREFIX_STATE_BYTES,
+        self, *, max_batch_size=8, kv=None,
     ):
         return ContinuousDispatch(
             self,
@@ -167,10 +167,8 @@ class StandaloneDeepseekV41(V41Backbone, nn.Module, metaclass=StandaloneConfigBo
             vocab_size=self.vocab_size,
             model_masks=True,
             layer_count=len(self.layers),
-            page_size=page_size,
+            kv=kv,
             max_batch_size=max_batch_size,
-            max_prefix_pages=max_prefix_pages,
-            max_prefix_state_bytes=max_prefix_state_bytes,
         )
 
     def continuous_batcher(self, **kwargs):

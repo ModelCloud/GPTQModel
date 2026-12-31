@@ -7,7 +7,18 @@ import json
 import pytest
 import torch
 
-from gptqmodel import ATTN, BACKEND, TRAIT, AWQConfig, CalibrationConfig, DtypeConfig, GPTQConfig, GPTQModel, SDPAttn
+from gptqmodel import (
+    ATTN,
+    BACKEND,
+    TRAIT,
+    AWQConfig,
+    CalibrationConfig,
+    DtypeConfig,
+    GPTQConfig,
+    GPTQModel,
+    PlacementConfig,
+    SDPAttn,
+)
 from gptqmodel.capabilities import capabilities_for
 from gptqmodel.models.definitions.wav2vec2_bert import Wav2Vec2BertCTCQModel, Wav2Vec2BertEncoderQModel
 from gptqmodel.models.module_plan import ModulePlan
@@ -168,7 +179,7 @@ def checkpoint(tmp_path):
 def test_ctc_quantize_save_and_reload(tmp_path, checkpoint, method):
     quant = method(bits=4, group_size=16, device="cpu", offload_to_disk=method is GPTQConfig)
     quant.fallback = None
-    model = GPTQModel.load(tmp_path, quant=quant, dtype=torch.bfloat16, backend=BACKEND.TORCH)
+    model = GPTQModel.load(tmp_path, quant=quant, dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH)
     assert type(model) is Wav2Vec2BertCTCQModel
     assert model.processor.tokenizer.pad_token_id == 7
     assert model.processor.tokenizer.encode("A B") == [4, 3, 5]
@@ -176,7 +187,7 @@ def test_ctc_quantize_save_and_reload(tmp_path, checkpoint, method):
     model.quantize(CalibrationConfig(dataset=rows, batch_size=1, min_length=1), backend=BACKEND.TORCH)
     output_path = tmp_path / "packed"
     model.save(output_path)
-    packed = GPTQModel.load(output_path, dtype=torch.bfloat16, device="cpu", backend=BACKEND.TORCH)
+    packed = GPTQModel.load(output_path, dtypes=DtypeConfig(compute=torch.bfloat16), placement=PlacementConfig(device="cpu"), backend=BACKEND.TORCH)
     native = packed.model.wav2vec2_bert
     baseline = checkpoint.wav2vec2_bert
     for block, dense in zip(native.encoder.layers, baseline.encoder.layers, strict=True):
@@ -245,7 +256,7 @@ def test_standalone_bert_encoder_round_trip(tmp_path, method):
     wrapped.quantize(CalibrationConfig(dataset=rows, batch_size=1, min_length=1), backend=BACKEND.TORCH)
     output = tmp_path / "packed"
     wrapped.save(output)
-    packed = GPTQModel.load(output, device="cpu", **options)
+    packed = GPTQModel.load(output, placement=PlacementConfig(device="cpu"), **options)
     assert type(packed.model) is Wav2Vec2BertModel
     assert wrapped.attn is packed.attn is ATTN.SDPA
     assert packed.model.encoder.layers[0].self_attn.config._attn_implementation == "sdpa"

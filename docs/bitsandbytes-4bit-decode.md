@@ -100,14 +100,19 @@ staging:
   64 MiB, on NVIDIA CUDA with FP16 compute and an FP32 1-D bias: the vendor
   `matmul_4bit` takes an FP32 activation and the stored FP32 bias, accumulates
   in FP32, and casts once to the input dtype.  No dense weight is materialized.
-  Grad-enabled calls keep the differentiable full path.
+  The vendor fast kernel requires `in_features` to be a multiple of the block
+  size. Misaligned widths use FP32 row tiles when the shape admits tiling, or
+  an explicit full FP32 decode otherwise. Both preserve the vendor fallback's
+  weight precision before bias cancellation. Grad-enabled calls keep the
+  differentiable full path.
 - Larger output widths (`out_features > 4096`) whose full weight is at least
   48 MiB: `dequantize_4bit_rows` decodes aligned output-row tiles directly from
   the packed bytes and block scales, and `linear_wide_bias_tiled` adds the
   FP32 bias once per row chunk before rounding the output.  Decode uses a
-  4096-column tile (6144 on Blackwell); Ada prefill uses a 2048-column tile,
-  and the tile is capped at 64 MiB.  Blackwell prefill and unmeasured device
-  families keep the full-weight path.
+  4096-column tile (6144 on Blackwell). The FP32 decode path starts from half
+  that width to account for the larger elements and tiles only when an aligned
+  tile fits the 64 MiB weight budget. Ada prefill uses a 2048-column tile.
+  Blackwell prefill and unmeasured device families keep the full-weight path.
 - Smaller layers, non-tileable bias shapes, FP64 bias and the remaining shapes
   keep the full-weight fallback; splitting them did not beat the full GEMM.
 
@@ -119,7 +124,7 @@ plane or reconstructed weight survives the forward.
 
 | Contract | Before | After |
 | --- | --- | --- |
-| Dense weight | Full `out_features x in_features` weight per call | Decode: none; tiled prefill: one aligned tile at most 64 MiB |
+| Dense weight | Full `out_features x in_features` weight per call | Aligned vendor decode: none. Misaligned small decode: one FP32 tile where eligible, full FP32 decode otherwise. |
 | FP32 product | Full `rows x out_features` plane | Row chunk bounded by the 24 MiB `linear_wide_bias_tiled` budget |
 | Output dtype | Input dtype | Input dtype |
 | Autograd | Differentiable full path | Grad-enabled calls keep the full path |
@@ -129,8 +134,9 @@ plane or reconstructed weight survives the forward.
 covers independent FP64 parity for compressed and uncompressed scales in FP16
 and BF16, forced multi-tile decode and prefill, partial trailing tiles, the
 FP32-bias cancellation boundary across tile boundaries, small decode through
-the vendor FP32 activation path, the grad-enabled fallback, CUDA graph replay
-and the CPU row-tile path.  The peak ceilings fail on the full-weight revision.
+the vendor FP32 activation path, misaligned decode peak ceilings and
+cancellation, the grad-enabled fallback, CUDA graph replay and the CPU
+row-tile path.  The peak ceilings fail on the full-weight revision.
 
 See
 [BitsAndBytes 4-bit wide-bias fallback scratch](kernel-scratch-lifecycle.md#bitsandbytes-4-bit-wide-bias-fallback-scratch)

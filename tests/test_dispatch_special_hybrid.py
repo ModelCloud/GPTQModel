@@ -11,6 +11,7 @@ from test_kimi_k3_local_port import KimiK3ForConditionalGeneration, KimiLinearFo
 from test_raon1_mini_local_port import _model as raon
 
 from gptqmodel.models.dispatch import resolve_dispatch_model
+from gptqmodel_torch import KVCacheConfig, RadixConfig
 from gptqmodel_torch.dispatch import ContinuousDispatch, _BatchCache, _Page, _Request
 
 
@@ -48,7 +49,7 @@ def compare_continuations(model):
         device="cpu",
         dtype=model.dtype,
         layer_count=6,
-        page_size=2,
+        kv=KVCacheConfig(backend="paged", tokens_per_page=2, attn="gather", radix=RadixConfig()),
         model_masks=adapter.model_masks,
         full_prefill=adapter.full_prefill,
         replay_prefix=adapter.replay_prefix,

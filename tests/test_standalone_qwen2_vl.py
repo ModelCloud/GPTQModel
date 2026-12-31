@@ -11,6 +11,8 @@ from pathlib import Path
 import pytest
 import torch
 
+from gptqmodel_torch import KVCacheConfig, RadixConfig
+
 
 _QWEN4_ALIASES = {"qwen4_dense": "qwen4", "qwen4dense": "qwen4", "qwen4moe": "qwen4_moe"}
 _QWEN4_ROUTED = {"qwen4_moe", "qwen4_exp", "qwen4moe"}
@@ -683,13 +685,13 @@ def _worker(mode, root, device):
     elif family in _GLM_VISION:
         model = _glm_vision_packed_reference(root, device, family)
     else:
-        from gptqmodel import BACKEND, EagerAttn, GPTQModel
+        from gptqmodel import BACKEND, DtypeConfig, EagerAttn, GPTQModel, PlacementConfig
 
         model = GPTQModel.load(
             str(root / "packed"),
             backend=BACKEND.TORCH,
-            device=device,
-            dtype=torch.float16,
+            placement=PlacementConfig(device=device),
+            dtypes=DtypeConfig(compute=torch.float16),
             attn=EagerAttn(),
         ).model.eval()
         if calibrate and device == "cpu":
@@ -762,7 +764,7 @@ def _worker(mode, root, device):
         model(**prompts[1], use_cache=True)
         continued = model(input_ids=torch.tensor([[7]], device=device), cache=first.cache, use_cache=True)
         torch.testing.assert_close(continued.logits.float(), results["decode0"], atol=0, rtol=0)
-        engine = model.continuous_dispatch(page_size=3, max_batch_size=2)
+        engine = model.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=3, attn="gather", radix=RadixConfig()), max_batch_size=2)
         events = {i: [] for i in range(len(prompts))}
         for i, p in enumerate(prompts):
             engine.submit(i, p["input_ids"][0].tolist(), processor_inputs=p, max_new_tokens=4)
@@ -989,7 +991,7 @@ def _compare_packed(tmp_path, device, *, calibrate=False):
 def production_qwen3_vl(tmp_path_factory, request):
     from safetensors import safe_open
 
-    from gptqmodel import BACKEND, CalibrationConfig, EagerAttn, GPTQModel
+    from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, EagerAttn, GPTQModel
     from gptqmodel.quantization import AWQConfig
 
     root = tmp_path_factory.mktemp("production_qwen3_vl")
@@ -999,7 +1001,7 @@ def production_qwen3_vl(tmp_path_factory, request):
         str(root / "source"),
         quant=quant,
         backend=BACKEND.TORCH,
-        dtype=torch.float16,
+        dtypes=DtypeConfig(compute=torch.float16),
         attn=EagerAttn(),
     )
     rows = torch.randint(8, 63, (4, 32), generator=torch.Generator().manual_seed(929))

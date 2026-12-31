@@ -30,7 +30,7 @@ import torch.nn as nn
 from tokenizers import Tokenizer, models, pre_tokenizers, trainers
 from transformers import LlamaConfig, LlamaForCausalLM, PreTrainedTokenizerFast
 
-from gptqmodel import GPTQModel
+from gptqmodel import GPTQModel, PlacementConfig
 from gptqmodel.looper.gptq_processor import GPTQProcessor
 from gptqmodel.looper.loop_processor import LoopProcessor
 from gptqmodel.looper.module_looper import ModuleLooper
@@ -519,7 +519,7 @@ def tiny_llama_bos_dir(tmp_path_factory) -> str:
 
 
 def _quantize(path, weight, stale_meta=False):
-    model = GPTQModel.load(path, quant=QuantizeConfig(bits=4, group_size=32), device="cpu")
+    model = GPTQModel.load(path, quant=QuantizeConfig(bits=4, group_size=32), placement=PlacementConfig(device="cpu"))
     assert model.tokenizer.bos_token_id == 0
     if stale_meta:
         model.quantize_config.meta_set(
@@ -580,7 +580,7 @@ def test_quantize_end_to_end_weights_the_sinks_and_records_provenance(tiny_llama
     assert any(not torch.equal(weighted_q[k], plain_q[k]) for k in weighted_q)
 
     weighted.save(str(tmp_path))
-    reloaded = GPTQModel.load(str(tmp_path), device="cpu")
+    reloaded = GPTQModel.load(str(tmp_path), placement=PlacementConfig(device="cpu"))
     assert reloaded.quantize_config.meta_get(META_FIELD_CALIBRATION_ATTENTION_SINK_POLICIES) == [
         {"token_id": None, "exclude": False, "weight": WEIGHT}
     ]

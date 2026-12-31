@@ -8,7 +8,17 @@ from pathlib import Path
 import pytest
 import torch
 
-from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, DtypeConfig, EagerAttn, GPTQConfig, GPTQModel, HubConfig
+from gptqmodel import (
+    BACKEND,
+    AWQConfig,
+    CalibrationConfig,
+    DtypeConfig,
+    EagerAttn,
+    GPTQConfig,
+    GPTQModel,
+    HubConfig,
+    PlacementConfig,
+)
 from gptqmodel.models.definitions.d_fine import DFineQModel
 from gptqmodel.models.definitions.deimv2 import Deimv2QModel
 from gptqmodel.models.definitions.pp_doclayout_v2 import PPDocLayoutV2QModel
@@ -183,7 +193,7 @@ def test_d_fine_nested_assets_and_encoder_quantization(tmp_path, method, definit
     working.quantize(CalibrationConfig(dataset=rows, batch_size=1, min_length=1), backend=BACKEND.TORCH)
     destination = tmp_path / "packed"
     working.save(destination)
-    packed = GPTQModel.load(destination, device="cpu", hub=HubConfig(offline=True), **options)
+    packed = GPTQModel.load(destination, placement=PlacementConfig(device="cpu"), hub=HubConfig(offline=True), **options)
     assert {name for name, layer in packed.model.named_modules() if isinstance(layer, BaseQuantLinear)} == {
         f"model.encoder.layers.0.{name}" for name in TARGETS
     }

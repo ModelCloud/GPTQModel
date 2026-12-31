@@ -9,7 +9,7 @@ import pytest
 import torch
 from safetensors.torch import save_file
 
-from gptqmodel_torch import load_checkpoint
+from gptqmodel_torch import KVCacheConfig, RadixConfig, load_checkpoint
 from gptqmodel_torch.checkpoint import _checkpoint_index, _source_shapes, checkpoint_tensors, quantize_checkpoint
 from gptqmodel_torch.hrm_text import StandaloneHrmText
 from tests.test_standalone_beam import unpack_weights
@@ -159,7 +159,7 @@ def test_hrm_text_packed_logits_cache_dispatch_and_prefix(tmp_path, kind, device
     assert all(key.shape[2] == value.shape[2] == 7 for key, value in continued.cache.layers.values())
     assert expected.isdisjoint(model.state_dict())
 
-    dispatch = model.continuous_dispatch(page_size=2, max_batch_size=2)
+    dispatch = model.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=2, attn="gather", radix=RadixConfig()), max_batch_size=2)
     prefix = ids[:1, :3]
     prefix_types = token_types[:1, :3]
     causal_prompt = ids[1:2, 1:]
@@ -175,10 +175,10 @@ def test_hrm_text_packed_logits_cache_dispatch_and_prefix(tmp_path, kind, device
 
     shared_prompt = causal_prompt[0].tolist()
     prompts = (shared_prompt + [19, 23], shared_prompt + [21, 25])
-    warm = model.continuous_dispatch(page_size=2, max_batch_size=2)
+    warm = model.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=2, attn="gather", radix=RadixConfig()), max_batch_size=2)
     warm.submit("prime", prompts[0], max_new_tokens=1)
     assert _drain(warm)["prime"]
-    cold = model.continuous_dispatch(page_size=2, max_batch_size=2, max_prefix_pages=0)
+    cold = model.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=2, attn="gather", radix=RadixConfig(max_pages=0)), max_batch_size=2)
     cold_starts, cold_logits, cold_tokens = _causal_dispatch_trace(cold, prompts)
     warm_starts, warm_logits, warm_tokens = _causal_dispatch_trace(warm, prompts)
     assert cold_starts[0] == (0, 0) and warm_starts[0] == (4, 4)
