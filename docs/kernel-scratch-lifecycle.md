@@ -192,6 +192,102 @@ pins the exact row count and fresh per-call allocation,
 `tests/kernels/test_qqq_native_bf16.py` compares minimal `C` with the portable
 oracle and with a full-capacity `C` bitwise.
 
+### QQQ unused prefill reduce scratch
+
+`qqq_gemm.cu` reads and writes `C` only inside `global_reduce`, which runs
+when an output-column slice spans more than one threadblock.  The host splits
+`k_tiles * n_tiles * parallel` tiles into `iters = ceil(total / sms)` tiles per
+block; when `iters % k_tiles == 0` for every batch chunk, each block owns whole
+output-column slices, `slice_count` stays one, and `C` and the split-K locks are
+never touched.  For a 4096 x 14336 grouped g128 layer on a 128-SM RTX 4090,
+`M = 1024`, `2048` and `8192` satisfy that condition, yet the previous
+allocator still requested `64 * min(max_par, M // 64) = 1024` rows of `C`:
+`1024 * 14336 * 4 = 56 MiB` of dead INT32 scratch per forward.  On a 170-SM
+RTX 5090 the same shape splits column slices, so `C` is genuinely needed.
+
+`_qqq_uses_global_reduce()` mirrors `qqq_cuda`'s thread selection, batch
+chunking, group alignment and slice count.  When it proves no launch reaches
+`global_reduce`, `QQQLinear._reduce_scratch` allocates a single `(1, N)` row
+placeholder and the native validator requires only that row, keeping the
+pointer valid without changing any arithmetic.  The geometry check runs only
+for `M > 64`; decode keeps its original allocation and host path unchanged.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Old: full reduce buffer whenever M > 64"]
+        A["QQQLinear.forward<br/>M = 2048"] --> B["_reduce_scratch<br/>1024 rows"]
+        B --> C["C: 1024 x N INT32<br/>56 MiB at N = 14336"]
+        C --> K["qqq_gemm launch"]
+        K -.->|"iters % k_tiles == 0<br/>slice_count == 1"| N["global_reduce never runs<br/>C never touched"]
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW["New: geometry-gated placeholder"]
+        A2["QQQLinear.forward<br/>M > 64"] --> D{"_qqq_uses_global_reduce<br/>iters % k_tiles != 0?"}
+        D -- "No" --> P["1 x N INT32 placeholder<br/>56 KiB at N = 14336"]
+        D -- "Yes" --> F["live-row C<br/>64 * min(max_par, M // 64) rows"]
+        P --> K2["qqq_gemm launch"]
+        F --> K2
+        K2 --> G{"slice_count > 1?"}
+        G -- "No" --> W["write_result; C untouched"]
+        G -- "Yes" --> R["global_reduce reads/writes C"]
+    end
+    style D fill:#ffe0b2,stroke:#e65100
+    style R fill:#e8f5e9,stroke:#2e7d32
+```
+
+| Mechanism | Before | After |
+| --- | --- | --- |
+| C rows when every launch owns whole column slices | `64 * min(max_par, M // 64)` (1024 rows for `M >= 1024`) | 1 placeholder row |
+| `4096 x 14336` g128 BF16, `M = 1024/2048/8192`, 128-SM RTX 4090 | 56 MiB INT32 `C` per forward | 56 KiB placeholder, `C` untouched |
+| Same shape on a 170-SM RTX 5090 | `C` required (slices split) | unchanged, full live-row `C` |
+| Decode `M <= 64` | `M` rows | unchanged; no geometry check on the hot path |
+| Native validator | required `M` / `64 * min(max_par, M // 64)` rows | requires that bound only when a launch reaches `global_reduce`; otherwise one row |
+| Output | full-capacity `C` | bitwise equal; placeholder `C` stays sentinel |
+
+Measured with `scripts/bench_qqq_gemm_unused_reduce_scratch.py` on a shared host
+with the selected GPU idle, `--rounds 10 --iters 30`, torch 2.15.0+cu132.  The
+baseline arm always allocates the pre-fix full `C`; the candidate arm uses the
+shipped placeholder decision.  Both arms run in one process with alternating
+order through `scripts/bench_ab.py`; `scripts/bench_ab.py --self-check`
+reported a 3.0% A/A noise floor on both GPUs.  Peak is the
+`torch.cuda.max_memory_allocated` delta around one forward; latency is the
+round median.  Every row was bitwise equal across arms.
+
+RTX 4090 (128 SMs), 4096 x 14336 grouped g128 BF16:
+
+| M | C rows before -> after | Peak before (MiB) | Peak after (MiB) | Saved (MiB) | Median before (ms) | Median after (ms) | Verdict |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| 1 | 1 -> 1 | 0.100 | 0.100 | 0.000 | 0.0542 | 0.0541 | within noise |
+| 4 | 4 -> 4 | 0.358 | 0.358 | 0.000 | 0.0551 | 0.0553 | within noise |
+| 16 | 16 -> 16 | 1.389 | 1.389 | 0.000 | 0.0559 | 0.0557 | within noise |
+| 512 | 512 -> 512 | 44.016 | 44.016 | 0.000 | 0.1984 | 0.1999 | within noise |
+| 1024 | 1024 -> 1 | 88.018 | 32.072 | 55.946 | 0.3432 | 0.3442 | within noise |
+| 2048 | 1024 -> 1 | 120.021 | 64.076 | 55.945 | 0.6681 | 0.6687 | within noise |
+| 8192 | 1024 -> 1 | 312.045 | 256.100 | 55.945 | 2.6562 | 2.6624 | within noise |
+
+RTX 5090 (170 SMs), 4096 x 14336 grouped g128 BF16, and a 2048 x 256 layer
+that satisfies the whole-column condition on both SM counts:
+
+| Layer | M | C rows before -> after | Peak before (MiB) | Peak after (MiB) | Saved (MiB) | Median before (ms) | Median after (ms) | Verdict |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --: |
+| 4096 x 14336 | 1024 | 1024 -> 1024 | 88.018 | 88.018 | 0.000 | 0.3505 | 0.3516 | within noise |
+| 4096 x 14336 | 2048 | 1024 -> 1024 | 120.021 | 120.021 | 0.000 | 0.6619 | 0.6628 | within noise |
+| 4096 x 14336 | 8192 | 1024 -> 1024 | 312.045 | 312.045 | 0.000 | 2.6315 | 2.6313 | within noise |
+| 2048 x 256 | 1024 | 1024 -> 1 | 12.256 | 4.264 | 7.992 | 0.0521 | 0.0530 | within noise |
+| 2048 x 256 | 2048 | 1024 -> 1 | 16.510 | 8.518 | 7.992 | 0.0609 | 0.0616 | within noise |
+| 2048 x 256 | 8192 | 1024 -> 1 | 42.033 | 34.041 | 7.992 | 0.1122 | 0.1131 | within noise |
+
+The regression is
+[`tests/kernels/test_qqq_gemm_unused_reduce_scratch.py`](../tests/kernels/test_qqq_gemm_unused_reduce_scratch.py).
+It pins the geometry table, the placeholder allocation and validator boundary,
+bitwise equality with a full `C` and the portable Torch oracle, and the bounded
+prefill peak.  On the pre-fix tree the placeholder shape assertion reports
+`(1024, 2048)` instead of `(1, 2048)` and the peak test reports `12.07 MiB`
+instead of `< 6 MiB`.
+
 ## QQQ split-K lock array
 
 `qqq_gemm` also uses its `workspace` argument as a split-K barrier: each CTA
