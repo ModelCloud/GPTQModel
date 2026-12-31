@@ -246,7 +246,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [Depth Anything V2 Small](#depth-anything-v2-small) | `depth_anything` |
 | [CvT-13](#cvt-13) | `cvt` |
 | [LeViT-128S](#levit-128s) | `levit` |
-| [MobileViT XX-Small](#mobilevit-xx-small), [DeepLabV3 MobileViT Small](#deeplabv3-mobilevit-small) | `mobilevit` |
+| [MobileViT XX-Small classification and features](#mobilevit-xx-small), [DeepLabV3 MobileViT Small](#deeplabv3-mobilevit-small) | `mobilevit` |
 | [Swin Tiny classification and features](#swin-tiny), [Swin Base SimMIM](#swin-base-simmim) | `swin` |
 | [Swin2SR Lightweight](#swin2sr-lightweight) | `swin2sr` |
 | [SwinV2 Tiny classification and features](#swinv2-tiny) | `swinv2` |
@@ -1314,10 +1314,20 @@ Load the released PyTorch ZIP through DataShoal with
 The conversion is cached. Get the predicted classes with
 `model(**model.processor(images=image)).logits.argmax(-1)`.
 
+To extract features, set `"architectures": ["MobileViTModel"]` in the
+`config.json` of a local copy of the release. Load the directory with
+`model = GPTQModel.load(path, device="cpu", convert_bin=True)` and call
+`features = model(**model.processor(images=image), output_hidden_states=True)`.
+For a 256 × 256 crop, `features.last_hidden_state` has shape
+`[batch, 320, 8, 8]`, `features.pooler_output` is its spatial mean with
+shape `[batch, 320]`, and `features.hidden_states` contains five stage maps
+before the final channel expansion. The feature model omits the two
+classifier tensors from its export.
+
 For calibration, supply a list of processor outputs containing `pixel_values`.
 GPTQ and plain AWQ pack the 18 attention and MLP projections in the final
 three transformer blocks. Earlier stages, convolutions, normalization layers
-and the classification head stay dense. CPU validation used 4 bits and group size 32.
+and the classification head, when present, stay dense. CPU validation used 4 bits and group size 32.
 
 ### Swin Tiny
 

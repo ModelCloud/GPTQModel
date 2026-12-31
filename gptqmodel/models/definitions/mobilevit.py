@@ -25,6 +25,15 @@ class MobileViTQModel(ViTQModel):
     module_tree = ["stages", "4", *ViTQModel.module_tree[1:]]
 
 
+class MobileViTFeaturesQModel(MobileViTQModel):
+    loader = replace(
+        MobileViTQModel.loader,
+        model_class="gptqmodel.models.ports.mobilevit.modeling.MobileViTModel",
+    )
+    modality = []
+    lm_head = "conv_1x1_exp"
+
+
 class MobileViTSegmentationQModel(MobileViTQModel):
     loader = replace(
         MobileViTQModel.loader,
@@ -35,6 +44,8 @@ class MobileViTSegmentationQModel(MobileViTQModel):
 
 
 def mobilevit_definition(architectures):
+    if architectures and list(architectures) == ["MobileViTModel"]:
+        return MobileViTFeaturesQModel
     if architectures and list(architectures) == ["MobileViTForSemanticSegmentation"]:
         return MobileViTSegmentationQModel
     if architectures and list(architectures) != ["MobileViTForImageClassification"]:
