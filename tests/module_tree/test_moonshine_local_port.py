@@ -51,8 +51,8 @@ def test_moonshine_release_geometry_and_plan(width, depth, digest):
     assert plan.find("self_attn.q.extra") is None
 
 
-@pytest.fixture
-def checkpoint(tmp_path):
+@pytest.fixture(params=["post_attn_layernorm", "post_attention_layernorm"])
+def checkpoint(tmp_path, request):
     write_tiny_tokenizer(tmp_path, vocab_size=64, texts=["transcribe this clip", "ready to test"])
     tokenizer = TokenizersBackend.load(tmp_path)
     config = MoonshineConfig(
@@ -71,7 +71,7 @@ def checkpoint(tmp_path):
             layer.cross_attn_layer_norm.weight.copy_(torch.linspace(0.5, 1.25, 48))
             layer.pre_mlp_layernorm.weight.copy_(torch.linspace(1.25, 0.5, 48))
     state = dict(model.state_dict())
-    for original, target in (("cross_attn_layer_norm", "post_attention_layernorm"),
+    for original, target in (("cross_attn_layer_norm", request.param),
                              ("pre_mlp_layernorm", "final_layernorm"), ("mlp.fused_gate_up", "mlp.fc1")):
         original, target = ("model.decoder.layers.0." + name for name in (original, target))
         for name in tuple(state):
