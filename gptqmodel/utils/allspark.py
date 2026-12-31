@@ -247,6 +247,9 @@ def allspark_repack_gptq_packed(qweight: torch.Tensor, scales: torch.Tensor, n: 
             f"got {tuple(qweight.shape)}"
         )
     qweight = qweight.contiguous()
+    # A contiguous slice can retain an offset incompatible with 128-bit loads.
+    if qweight.data_ptr() % 16:
+        qweight = qweight.clone()
     (
         group_size,
         groups,
