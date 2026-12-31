@@ -19074,6 +19074,81 @@ Audited without code changes:
   host internally materializes the same contiguous device temporary (measured
   32.0 MiB peak for an 8192 x 2048 FP16 strided slice either way).
 
+## Paged stream and compressed-cache merge scratch
+
+The follow-up to [compressed-cache merge and offload restore scratch](#compressed-cache-merge-and-offload-restore-scratch)
+removed the remaining full-result transient copies in `gptqmodel_torch/paged_stream.py`
+and `gptqmodel_torch/compressed_cache.py`.
+
+`read_stream` concatenated each request's page pieces into a row tensor and then
+stacked every row, keeping two full copies of the stream live.  `update_compressed_states`
+still concatenated all page values and gathered the kept rows before writing the
+merged result, and a single-page prefill paid both copies even though its live
+groups are one contiguous range.  `append_stream` only grows the writable page's
+stream, so its transient is bounded by one page; `gptqmodel/utils/kv_cache.py`
+only estimates config shapes and byte counts and allocates no tensors, so neither
+needed a code change.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Old: full-row copies"]
+        A1["read_stream"] --> B1["cat pages per request"]
+        B1 --> C1["stack all rows"]
+        D1["update_compressed_states"] --> E1["cat every page value"]
+        E1 --> F1["gather kept rows"]
+        F1 --> G1["index_copy into merged result"]
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW["New: bounded scratch"]
+        A2["read_stream"] --> B2["cat one row"]
+        B2 --> C2["stack bounded row groups into result"]
+        D2["update_compressed_states: single page"] --> E2["index stored rows directly into result"]
+        F2["update_compressed_states: multiple pages"] --> G2["scatter_reduce amax last writer"]
+        G2 --> H2["index_select page values and zero sentinel into result"]
+    end
+```
+
+| Mechanism | Before | After |
+| --- | --- | --- |
+| Paged stream read, B4 x 8192 x 576 bf16 (36.0 MiB result) | 72.0 MiB peak, 0.3895 ms | 54.0 MiB peak, 0.3841 ms |
+| Paged stream read, B1 x 8192 x 1024 bf16 (16.0 MiB result) | 32.0 MiB peak, 0.1037 ms | 16.0 MiB peak, 0.0919 ms |
+| Paged stream read, B8 x 4096 x 512 bf16 (32.0 MiB result) | 64.0 MiB peak, 0.3973 ms | 48.0 MiB peak, 0.4016 ms |
+| Multi-page compressed merge, B1 x 8192 groups x 512 bf16 (8.0 MiB result) | 24.6 MiB peak, 0.8829 ms | 16.3 MiB peak, 0.7465 ms |
+| Multi-page compressed merge, B4 x 4096 groups x 512 bf16 (16.0 MiB result) | 24.3 MiB peak, 2.4094 ms | 20.2 MiB peak, 1.8389 ms |
+| Single-page prefill merge, 4096 x 512 bf16 (4.0 MiB result) | 12.3 MiB peak, 0.3935 ms | 4.2 MiB peak, 0.1501 ms |
+| Single-page prefill merge, 8192 x 1024 bf16 (16.0 MiB result) | 48.7 MiB peak, 0.4176 ms | 16.4 MiB peak, 0.1612 ms |
+
+Measured with `python -m scripts.bench_paged_cache_scratch --device cuda:0
+--rounds 10 --iters 25` on a shared host's RTX 5090 (CUDA index 2, torch
+2.15.0+cu132).  Peak is `torch.cuda.max_memory_allocated() -
+torch.cuda.memory_allocated()` around one call; latency is the
+`scripts/bench_ab.py` interleaved median.  `scripts/bench_ab.py --self-check`
+reported a 3.0% noise floor on the host, and every reported row measured 3.0%.
+The multi-request paged-stream rows are within that noise except the
+single-request row, which is faster; every compressed-merge row is faster.
+ROCm and MPS were not executed.
+
+The regression is `tests/test_paged_stream_scratch.py` plus the updated
+`tests/test_dispatch_compressed_cache.py`.  The parity tests compare
+`read_stream` with the previous per-request cat plus stack path on CPU and CUDA,
+including mixed row dtypes, missing streams, unequal lengths and gradients, and
+compare the compressed merge with `_reference_update_compressed_states` over
+non-monotonic overlapping page ranges.  On base `949f69239`, the four memory
+budgets fail at 24.6 MiB for an 8.0 MiB result, 12.3 MiB for a 4.0 MiB result,
+64.0 MiB for a 32.0 MiB result and 32.0 MiB for a 16.0 MiB result; the branch
+passes all 87 nodes of both files.
+
+Audited without code changes:
+
+- `gptqmodel/utils/kv_cache.py` only estimates config shapes and byte counts;
+  it allocates no tensors and holds no cache state.
+- `append_stream` in `gptqmodel_torch/paged_stream.py` still copies one
+  writable page when it grows; the page is the cache's own storage and its
+  transient copy is bounded by one page.
+
 ## Quantizer shrink-grid workspace
 
 `Quantizer.find_params` and `Quantizer.fit_weight` score the GPTQ/QQQ MSE
@@ -19594,6 +19669,13 @@ Scratch contract:
 - Offloaded parameter and buffer restoration converts dtype and device in one
   copy after detaching; no intermediate full tensor remains live beside the
   result.
+
+- Paged-stream reads write bounded row groups directly into the stacked result;
+  a single request avoids the stack copy, and mixed row dtypes, shapes or
+  gradients keep the original stack path and error semantics.
+- Compressed-cache merges write each row's last writer directly from page
+  values; a single page indexes its stored rows without a staging copy, and
+  multi-page merges resolve overlapping groups with exact integer `amax`.
 
 ## Compact QR reflector workspace
 

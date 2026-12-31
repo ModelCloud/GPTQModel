@@ -357,7 +357,77 @@ def test_compressed_page_merge_bounds_transient_staging():
     result_bytes = result.numel() * result.element_size()
     peak_delta = torch.cuda.max_memory_allocated() - baseline
     assert result_bytes == 8 * 1024 * 1024
-    assert peak_delta <= result_bytes * 3.5, (
+    assert peak_delta <= result_bytes * 2.25, (
         f"page merge peaked at {peak_delta / 2**20:.1f} MiB for a "
         f"{result_bytes / 2**20:.1f} MiB result"
     )
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA unavailable")
+def test_compressed_single_page_prefill_bounds_transient_staging():
+    """A single page's merge indexes stored rows directly, without a copy."""
+
+    device = torch.device("cuda")
+    page_size = 16
+    candidates = 4096
+    dim = 512
+    stream = ("compressed", 0, "indexer")
+    req = _Request([], 1, frozenset(), pages=[_Page()], position=0)
+    req.pages[0].layers[stream] = _CompressedPage(
+        torch.tensor(0, device=device),
+        torch.tensor(0, device=device),
+        torch.zeros(page_size + candidates, dim, device=device, dtype=torch.bfloat16),
+    )
+    cache = _BatchCache([req], page_size, layer_count=1)
+    counts = torch.arange(candidates + 1, device=device).expand(1, -1).contiguous()
+    states = torch.randn(1, candidates, dim, device=device, dtype=torch.bfloat16)
+    torch.cuda.synchronize()
+    torch.cuda.reset_peak_memory_stats()
+    baseline = torch.cuda.memory_allocated()
+
+    result = cache.update_compressed_states(states, 0, counts, candidates, 1)
+    torch.cuda.synchronize()
+
+    result_bytes = result.numel() * result.element_size()
+    peak_delta = torch.cuda.max_memory_allocated() - baseline
+    assert torch.equal(result[0], states[0])
+    assert result_bytes == 4 * 1024 * 1024
+    assert peak_delta <= result_bytes * 1.5, (
+        f"single-page merge peaked at {peak_delta / 2**20:.1f} MiB for a "
+        f"{result_bytes / 2**20:.1f} MiB result"
+    )
+
+
+@pytest.mark.parametrize(
+    "device",
+    ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA unavailable"))],
+)
+@pytest.mark.parametrize("page_count", [1, 4])
+def test_compressed_merge_arbitrary_page_ranges_match_reference(device, page_count):
+    """Non-monotonic overlapping page ranges keep the last-writer rule."""
+
+    page_size = 4
+    group_size = 2
+    dim = 6
+    stream = ("compressed", 0, "indexer")
+    rows = 2
+    requests = [
+        _Request([], 1, frozenset(), pages=[_Page() for _ in range(page_count)], position=8)
+        for _ in range(rows)
+    ]
+    torch.manual_seed(41)
+    for request in requests:
+        for page in request.pages:
+            first = torch.randint(0, 6, (), device=device)
+            end = first + torch.randint(0, 7, (), device=device)
+            page.layers[stream] = _CompressedPage(
+                first, end, torch.randn(4, dim, device=device)
+            )
+    actual = _BatchCache(requests, page_size, layer_count=1)
+    expected = _BatchCache(requests, page_size, layer_count=1)
+    counts = torch.arange(9, device=device).expand(rows, -1).contiguous()
+    states = torch.empty(rows, 0, dim, device=device)
+
+    got = actual.update_compressed_states(states, 0, counts, 1, group_size)
+    want = _reference_update_compressed_states(expected, states, 0, counts, 1, group_size)
+    assert torch.equal(got, want)

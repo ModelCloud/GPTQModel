@@ -103,33 +103,96 @@ class CompressedCacheMixin:
             self._write_state(("compression_tail", layer_idx, name), tail)
 
         # Merge each row's page histories with a constant number of tensor ops.
-        # Later pages overwrite earlier pages at overlapping group indices, so a
-        # stable sort keeps history order and the last duplicate writer wins.
+        # Later pages overwrite earlier pages at overlapping group indices; the
+        # last position that writes a group is its winner.
         tail_shape = states.shape[2:]
         device = states.device
-        merged = states.new_zeros((len(histories), capacity, *tail_shape))
+        differentiable = torch.is_grad_enabled() and (
+            states.requires_grad
+            or any(entry.values.requires_grad for history in histories for entry in history)
+        )
+        merged = (
+            states.new_zeros((len(histories), capacity, *tail_shape))
+            if differentiable
+            else states.new_empty((len(histories), capacity, *tail_shape))
+        )
+        sentinel = None
         for row, history in zip(merged, histories):
             if not history:
+                if not differentiable:
+                    row.zero_()
                 continue
             widths = [entry.values.size(0) for entry in history]
             total = sum(widths)
+            if total == 0:
+                if not differentiable:
+                    row.zero_()
+                continue
+            if differentiable:
+                firsts = torch.stack([entry.first_group for entry in history]).to(device=device)
+                ends = torch.stack([entry.end_group for entry in history]).to(device=device)
+                width_tensor = torch.tensor(widths, dtype=torch.long, device=device)
+                offsets = torch.cumsum(width_tensor, 0) - width_tensor
+                positions = torch.arange(total, device=device)
+                local = positions - torch.repeat_interleave(offsets, width_tensor)
+                indices = torch.repeat_interleave(firsts, width_tensor) + local
+                live_ends = torch.repeat_interleave(ends, width_tensor)
+                values = torch.cat([entry.values for entry in history], dim=0)
+                live = (indices < live_ends) & (indices < capacity)
+                keys = torch.where(live, indices, capacity + positions)
+                sorted_keys, order = torch.sort(keys, stable=True)
+                is_last = torch.ones_like(sorted_keys, dtype=torch.bool)
+                if total > 1:
+                    is_last[:-1] = sorted_keys[:-1] != sorted_keys[1:]
+                keep = is_last & (sorted_keys < capacity)
+                row.index_copy_(0, sorted_keys[keep], values[order[keep]])
+                continue
+
+            if len(history) == 1:
+                # A single page's live entries form one contiguous range, so
+                # its stored rows can be indexed directly without a sort or
+                # concatenated staging buffer.
+                entry = history[0]
+                staging = entry.values
+                width = staging.size(0)
+                local = torch.arange(width, device=device)
+                indices = entry.first_group + local
+                live = (indices < entry.end_group) & (indices < capacity)
+                perm = torch.full((capacity,), width, dtype=torch.long, device=device)
+                perm.index_copy_(0, indices[live], local[live])
+                dead = perm == width
+                perm.masked_fill_(dead, 0)
+                if staging.dtype == row.dtype:
+                    torch.index_select(staging, 0, perm, out=row)
+                else:
+                    row.copy_(torch.index_select(staging, 0, perm))
+                row[dead] = 0
+                continue
+
             firsts = torch.stack([entry.first_group for entry in history]).to(device=device)
             ends = torch.stack([entry.end_group for entry in history]).to(device=device)
             width_tensor = torch.tensor(widths, dtype=torch.long, device=device)
             offsets = torch.cumsum(width_tensor, 0) - width_tensor
             positions = torch.arange(total, device=device)
-            local = positions - torch.repeat_interleave(offsets, width_tensor)
-            indices = torch.repeat_interleave(firsts, width_tensor) + local
+            indices = torch.repeat_interleave(firsts - offsets, width_tensor) + positions
             live_ends = torch.repeat_interleave(ends, width_tensor)
-            values = torch.cat([entry.values for entry in history], dim=0)
             live = (indices < live_ends) & (indices < capacity)
-            keys = torch.where(live, indices, capacity + positions)
-            sorted_keys, order = torch.sort(keys, stable=True)
-            is_last = torch.ones_like(sorted_keys, dtype=torch.bool)
-            if total > 1:
-                is_last[:-1] = sorted_keys[:-1] != sorted_keys[1:]
-            # Write each live index's last writer straight into the result row;
-            # the kept keys are unique, so no padded staging buffer is needed.
-            keep = is_last & (sorted_keys < capacity)
-            row.index_copy_(0, sorted_keys[keep], values[order[keep]])
+            # The highest position writing a live group index is its last
+            # writer. Integer amax is exact and order-independent, so no sort
+            # or gathered copy is needed; dead slots read the zero sentinel row.
+            last = torch.full((capacity + 1,), -1, dtype=torch.long, device=device)
+            last.scatter_reduce_(
+                0, torch.where(live, indices, capacity), positions, reduce="amax", include_self=True
+            )
+            perm = last[:capacity]
+            dead = perm < 0
+            perm.masked_fill_(dead, total)
+            if sentinel is None:
+                sentinel = states.new_zeros((1, *tail_shape))
+            staging = torch.cat([entry.values for entry in history] + [sentinel], dim=0)
+            if staging.dtype == row.dtype:
+                torch.index_select(staging, 0, perm, out=row)
+            else:
+                row.copy_(torch.index_select(staging, 0, perm))
+            del staging
         return merged
