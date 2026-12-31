@@ -199,7 +199,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [FocalNet Tiny classification and features](#focalnet-tiny) | `focalnet` |
 | [ConvNeXt Tiny classification and features](#convnext-tiny) | `convnext` |
 | [Hiera Tiny](#hiera-tiny), [Hiera Tiny MAE](#hiera-tiny-mae) | `hiera` |
-| [SwiftFormer L3](#swiftformer-l3) | `swiftformer` |
+| [SwiftFormer L3 classification and features](#swiftformer-l3) | `swiftformer` |
 | [ConvNeXt V2 Tiny features and classification](#convnext-v2-tiny) | `convnextv2` |
 | [Data2Vec Vision Base](#data2vec-vision-base) | `data2vec-vision` |
 | [DeiT Tiny Distilled](#deit-tiny-distilled) | `deit` |
@@ -1570,6 +1570,15 @@ For 4-bit GPTQ or plain AWQ use group size 32 and image batches from
 and output projections. Convolutions, batch norms, learned layer scales,
 the global weighting vector and classification heads stay dense.
 No AWQ scales are folded across the normalized query and key paths.
+
+For spatial features, set `"architectures": ["SwiftFormerModel"]` in a local
+copy of the release's `config.json` and pass that directory to
+`GPTQModel.load` with `convert_bin=True`. The encoder omits the final
+classification batch norm and both heads. For 224 × 224 inputs,
+`model(**inputs).last_hidden_state` has shape `[batch, 512, 7, 7]`.
+Set `output_hidden_states=True` to return the input and output grids of
+all four stages after any downsampling. Both GPTQ and plain AWQ can pack
+the same 16 projections as the classifier.
 
 ### ConvNeXt V2 Tiny
 
