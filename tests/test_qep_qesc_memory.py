@@ -11,8 +11,11 @@ import pytest
 import torch
 from torch.utils._python_dispatch import TorchDispatchMode
 
+from gptqmodel.looper.qesc_processor import QESCProcessor
 from gptqmodel.quantization import qesc
+from gptqmodel.quantization.config import CalibrationConfig, QescConfig
 from gptqmodel.quantization.qep import QEP, corrected_weight
+from gptqmodel.utils.looper_helpers import bind_processor_masks
 from tests.memory_measurement import measure_peak_memory
 
 
@@ -22,10 +25,11 @@ MIB = 1024 * 1024
 class _LiveBytesProbe(TorchDispatchMode):
     """Peak live storage bytes of tensors created during the probed call."""
 
-    def __init__(self, ignore=()):
+    def __init__(self, ignore=(), *, device=None):
         super().__init__()
         self._refs = {}
         self.peak = 0
+        self._device = device
         self._ignore = {
             tensor.untyped_storage().data_ptr()
             for tensor in ignore
@@ -50,7 +54,9 @@ class _LiveBytesProbe(TorchDispatchMode):
             items = []
         self._clean()
         for tensor in items:
-            if tensor.numel() == 0:
+            if tensor.numel() == 0 or (
+                self._device is not None and tensor.device != self._device
+            ):
                 continue
             storage = tensor.untyped_storage()
             ptr = storage.data_ptr()
@@ -627,3 +633,135 @@ def test_qesc_teacher_capture_peak_bounded_cpu():
             device=torch.device("cpu"),
         )
     assert probe.peak < 5 * MIB
+
+
+@pytest.mark.parametrize(
+    "variant,limit_mib", [("frozen_teacher", 150), ("shared_w", 200)]
+)
+def test_qesc_processor_prepass_peak_bounded_cpu(variant, limit_mib):
+    class _Router(torch.nn.Module):
+        def __init__(self, hidden, experts, top_k):
+            super().__init__()
+            self.weight = torch.nn.Parameter(torch.randn(experts, hidden))
+            self.top_k = top_k
+
+        def forward(self, x):
+            return torch.nn.functional.linear(x.reshape(-1, x.shape[-1]), self.weight)
+
+    class _Model(torch.nn.Module):
+        def __init__(self, hidden, experts, top_k):
+            super().__init__()
+            self.router = _Router(hidden, experts, top_k)
+
+        def forward(self, x):
+            return self.router(x)
+
+    rows = [1000, 1500, 1596]
+    hidden, experts, top_k = 4096, 8, 2
+    torch.manual_seed(29)
+    model = _Model(hidden, experts, top_k)
+    teacher_hidden = [torch.randn(row_count, hidden) for row_count in rows]
+    cache = qesc.collect_qesc_teacher_cache(
+        model,
+        [{"hidden": batch} for batch in teacher_hidden],
+        top_k=top_k,
+        device=torch.device("cpu"),
+        variant=variant,
+    )
+    del teacher_hidden
+    student_hidden = [torch.randn(row_count, hidden) for row_count in rows]
+    qcfg = QescConfig(qesc_top_k=top_k, qesc_steps=1)
+    qcfg.qesc_variant = variant
+    processor = QESCProcessor(
+        tokenizer=None,
+        qcfg=qcfg,
+        calibration=CalibrationConfig(),
+        teacher_cache=cache,
+    )
+    subset = {
+        "experts": types.SimpleNamespace(state={"is_routed_expert": True})
+    }
+
+    def run_forward_batches(**_kwargs):
+        for batch_index, batch in enumerate(student_hidden):
+            processor._set_current_batch_index(batch_index)
+            bind_processor_masks(processor, None, padding_mask=None)
+            try:
+                model(batch)
+            finally:
+                processor._set_current_batch_index(None)
+        return []
+
+    cache_tensors = tuple(
+        tensor
+        for per_batch in cache.values()
+        for entry in per_batch.values()
+        for tensor in entry.values()
+        if isinstance(tensor, torch.Tensor)
+    )
+    with _LiveBytesProbe(ignore=tuple(student_hidden) + cache_tensors) as probe:
+        processor.prepare_subset_forward_capture(
+            layer_module=model,
+            subset=subset,
+            run_forward_batches=run_forward_batches,
+            shared_kv_cache_dict={},
+            reuse_kv=False,
+        )
+    assert probe.peak < limit_mib * MIB
+
+
+@pytest.mark.parametrize(
+    "variant,device",
+    [
+        ("frozen_teacher", "cpu"),
+        pytest.param(
+            "shared_w",
+            "cuda",
+            marks=pytest.mark.skipif(
+                not torch.cuda.is_available(), reason="requires an accelerator"
+            ),
+        ),
+    ],
+)
+def test_qesc_batch_teacher_scratch_bounded(variant, device, monkeypatch):
+    hidden, experts = 2, 16
+    top_k = 8
+    monkeypatch.setattr(qesc, "_QESC_INPUT_CHUNK_ELEMENTS", 256 * experts)
+    monkeypatch.setattr(qesc, "_QESC_MASK_CHUNK_ELEMENTS", 256 * experts)
+    generator = torch.Generator().manual_seed(31)
+    weight = torch.randn(experts, hidden, generator=generator).to(device)
+    students = [torch.randn(rows, hidden, generator=generator) for rows in (4095, 4098)]
+    teachers = [torch.randn(student.shape, generator=generator) for student in students]
+    # Ties straddle top_k, while the last expert is one FP64 step above the tie.
+    logit_row = torch.ones(experts, dtype=torch.float64)
+    logit_row[-1] += torch.finfo(torch.float64).eps
+    logits = [logit_row.expand(student.shape[0], -1) for student in students]
+    batches = []
+    for student, teacher, logit in zip(students, teachers, logits):
+        batch = {"student_inputs": student}
+        if variant == "frozen_teacher":
+            values, indices = torch.sort(logit, dim=-1, descending=True, stable=True)
+            batch["teacher_top_values"] = values[:, :top_k].contiguous()
+            batch["teacher_top_indices"] = indices[:, :top_k].to(torch.int16).contiguous()
+        else:
+            batch["teacher_logits"] = logit
+            batch["teacher_inputs"] = teacher
+        batches.append(batch)
+
+    captured = tuple(tensor for batch in batches for tensor in batch.values())
+    with _LiveBytesProbe(ignore=(weight, *captured), device=weight.device) as probe:
+        actual = qesc.qesc_calibrate_from_batches(
+            batches, weight, top_k=top_k, steps=2, variant=variant
+        )
+    assert probe.peak < 128 * 1024
+    expected = _qesc_autograd_oracle(
+        torch.cat(logits),
+        torch.cat(students),
+        weight.cpu().double(),
+        top_k=top_k,
+        steps=2,
+        variant=variant,
+        teacher_inputs=torch.cat(teachers),
+    )
+    for result, reference in zip(actual, expected):
+        torch.testing.assert_close(result.cpu(), reference.to(result.dtype), rtol=1e-6, atol=1e-6)

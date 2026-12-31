@@ -89,6 +89,12 @@ ties, and chunk boundaries; compare selected indices, loss, and updated
 weights. Casting the full logits tensor to compute dtype first can collapse
 adjacent values into a tie and select a different expert.
 
+For bounded calibration replay, include raw and precomputed teacher
+targets. Measure peak live bytes by device with the original captures
+excluded. Use a batch larger than the validation chunk and multiple CPU
+batches feeding a device solver. This catches whole-batch validation
+temporaries and per-batch device masks that accumulate before solving.
+
 For [grouped selection](../../../../tests/test_grouped_router_selection.py),
 make **every corrected score negative**. With two groups of two, keep one
 group and select two experts. Use corrected scores `[-0.1, -0.4, -0.7, -0.8]`
