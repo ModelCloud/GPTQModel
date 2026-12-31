@@ -6,7 +6,7 @@ from test_llama_local_port import save_tokenizer
 from test_seq_decoders_local_port import FAMILIES
 from transformers import AutoConfig, AutoModelForCausalLM
 
-from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, EagerAttn, GPTQModel, PlacementConfig
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, EagerAttn, GPTQModel, OffloadConfig, PlacementConfig
 from gptqmodel.models.auto import MODEL_MAP
 from gptqmodel.nn_modules.qlinear import BaseQuantLinear
 from gptqmodel.quantization.config import AWQConfig, GPTQConfig
@@ -30,7 +30,7 @@ def test_decoder_quantization_reload(family, recipe, tmp_path):
     path = tmp_path / "original"
     source.save_pretrained(path)
     save_tokenizer(path)
-    config = recipe(device="cpu", bits=4, group_size=16, offload_to_disk=True, offload_to_disk_path=str(tmp_path / "offload"))
+    config = recipe(placement=PlacementConfig(device="cpu"), bits=4, group_size=16, offload=OffloadConfig(enabled=True, path=str(tmp_path / 'offload')))
     model = GPTQModel.load(str(path), quant=config, backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16),
                            attn=EagerAttn())
     assert type(model) is MODEL_MAP[family]

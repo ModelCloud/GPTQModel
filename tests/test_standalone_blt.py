@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 import torch
 
-from gptqmodel_torch import KVCacheConfig, RadixConfig
+from gptqmodel_torch import BatchingConfig, KVCacheConfig, RadixConfig
 
 
 _FIRST = [7, 9, 2, 11, 4, 19, 22, 5]
@@ -91,7 +91,7 @@ def _packed_worker(source, output, fmt, device):
     logits = {"entropy": entropy.logits.cpu(), "fixed": model(ids, patch_lengths=fixed, attention_mask=mask).logits.cpu()}
     expected = {name: model.generate_tokens(ids[i:i+1], max_new_tokens=3)[0].tolist()
                 for i, name in enumerate(("first", "second"))}
-    dispatch = model.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=2, attn="gather", radix=RadixConfig()), max_batch_size=2)
+    dispatch = model.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=2, attn="gather", radix=RadixConfig()), batching=BatchingConfig(max_batch_size=2))
     dispatch.submit("first", _FIRST, max_new_tokens=3)
     dispatch.submit("second", _SECOND, max_new_tokens=3)
     got = {name: [] for name in expected}
@@ -153,7 +153,7 @@ def test_blt_replay_keeps_entropy_patch_cohorts_independent():
     singleton = [integrated(row, use_cache=False).logits[:, -1].argmax(-1).item() for row in ids.split(1)]
     assert batched == [149, 158] and singleton == [16, 158]
     for model in (standalone, BltQModel(model=integrated, quantized=False, quantize_config=None)):
-        dispatch = model.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=2, attn="gather", radix=RadixConfig()), max_batch_size=2)
+        dispatch = model.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=2, attn="gather", radix=RadixConfig()), batching=BatchingConfig(max_batch_size=2))
         dispatch.submit("first", _FIRST, max_new_tokens=1)
         dispatch.submit("second", _SECOND, max_new_tokens=1)
         assert dispatch.step() == [("first", 16, True), ("second", 158, True)]

@@ -14,6 +14,7 @@ from gptqmodel import (
     GPTQConfig,
     GPTQModel,
     ModelConfig,
+    OffloadConfig,
     PlacementConfig,
 )
 from gptqmodel.models.definitions.lighton_ocr import LightOnOcrQModel
@@ -134,7 +135,7 @@ def test_two_unequal_pages_do_not_share_vision_attention(tmp_path, checkpoint):
 @pytest.mark.parametrize("method", [GPTQConfig, AWQConfig])
 @torch.no_grad()
 def test_lighton_ocr_packs_and_preserves_processor(tmp_path, checkpoint, method):
-    config = method(bits=4, group_size=16, device="cpu", offload_to_disk=method is GPTQConfig)
+    config = method(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=method is GPTQConfig))
     if method is AWQConfig:
         config.fallback = None
     wrapper = GPTQModel.load(tmp_path, quant=config, dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH)

@@ -97,33 +97,33 @@ class MiniCPMV4_6QModel(BaseQModel):
 
     def pre_quantize_generate_hook_start(self):
         language_model = self.model.model.language_model
-        self.shell_module_materialize(language_model.token_embedding, self.quantize_config.device)
-        self.shell_module_materialize(language_model.rotary_emb, self.quantize_config.device)
-        self.shell_module_materialize(self.model.model.vision_tower, self.quantize_config.device)
-        self.shell_module_materialize(self.model.model.merger, self.quantize_config.device)
+        self.shell_module_materialize(language_model.token_embedding, self.quantize_config.placement.device)
+        self.shell_module_materialize(language_model.rotary_emb, self.quantize_config.placement.device)
+        self.shell_module_materialize(self.model.model.vision_tower, self.quantize_config.placement.device)
+        self.shell_module_materialize(self.model.model.merger, self.quantize_config.placement.device)
 
     def pre_quantize_generate_hook_end(self):
         language_model = self.model.model.language_model
-        if self.quantize_config.offload_to_disk:
+        if self.quantize_config.offload.enabled:
             offload_to_disk(
                 model=language_model,
                 module=language_model.token_embedding,
-                disk_path=self.quantize_config.offload_to_disk_path,
+                disk_path=self.quantize_config.offload.path,
             )
             offload_to_disk(
                 model=language_model,
                 module=language_model.rotary_emb,
-                disk_path=self.quantize_config.offload_to_disk_path,
+                disk_path=self.quantize_config.offload.path,
             )
             offload_to_disk(
                 model=self.model,
                 module=self.model.model.vision_tower,
-                disk_path=self.quantize_config.offload_to_disk_path,
+                disk_path=self.quantize_config.offload.path,
             )
             offload_to_disk(
                 model=self.model,
                 module=self.model.model.merger,
-                disk_path=self.quantize_config.offload_to_disk_path,
+                disk_path=self.quantize_config.offload.path,
             )
             return
 

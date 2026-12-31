@@ -34,7 +34,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import torch
 from datashoal.hf_compat import load_dataset
 
-from gptqmodel import CalibrationConfig, DtypeConfig, GPTQModel, HubConfig, PlacementConfig
+from gptqmodel import CalibrationConfig, DtypeConfig, GPTQModel, HubConfig, OffloadConfig, PlacementConfig
 from gptqmodel.quantization.config import (
     FORMAT,
     ADMMQConfig,
@@ -85,7 +85,6 @@ def _build_config(name: str, args: argparse.Namespace):
         "desc_act": False,
         "format": FORMAT.GPTQ,
         "device": args.device,
-        "calibration_data_device": args.device,
     }
     if name == "rtn":
         return RTNConfig(**common)
@@ -100,7 +99,7 @@ def _build_config(name: str, args: argparse.Namespace):
             overrides["max_iter"] = int(name.removeprefix("admmq-"))
         if args.mse_norm is not None:
             overrides["mse"] = MSEConfig(norm=args.mse_norm)
-        return ADMMQConfig(**common, offload_to_disk=False, **overrides)
+        return ADMMQConfig(**common, offload=OffloadConfig(enabled=False), **overrides)
     raise ValueError(f"Unsupported config: {name}")
 
 
@@ -110,7 +109,7 @@ def _quantize(name: str, args: argparse.Namespace, calibration: list[str], outpu
     torch.cuda.reset_peak_memory_stats(args.device)
     model = GPTQModel.load(args.model, quant=quant_config, dtypes=DtypeConfig.from_compute(torch.float16))
     model.quantize(
-        CalibrationConfig(dataset=calibration, batch_size=args.batch_size),
+        CalibrationConfig(device=args.device, dataset=calibration, batch_size=args.batch_size),
         backend=BACKENDS[args.backend],
     )
     elapsed = time.perf_counter() - started

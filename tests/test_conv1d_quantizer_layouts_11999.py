@@ -24,6 +24,7 @@ from gptqmodel.quantization.config import (
     CDQuantConfig,
     MacaqConfig,
     NVFP4Config,
+    OffloadConfig,
     RPTQConfig,
     TetraConfig,
 )
@@ -76,7 +77,7 @@ def _task(task_cls, module):
         RPTQ: RPTQConfig,
         NVFP4Task: NVFP4Config,
     }[task_cls]
-    return task_cls(module, qcfg=config_cls(offload_to_disk=False))
+    return task_cls(module, qcfg=config_cls(offload=OffloadConfig(enabled=False)))
 
 
 @pytest.mark.parametrize("kind", ["owned", "structural"])
@@ -198,31 +199,31 @@ def _processor(kind: str):
     if kind == "tetra":
         return TetraProcessor(
             tokenizer=None,
-            qcfg=TetraConfig(offload_to_disk=False),
+            qcfg=TetraConfig(offload=OffloadConfig(enabled=False)),
             calibration=calibration,
         )
     if kind == "macaq":
         return MacaqProcessor(
             tokenizer=None,
-            qcfg=MacaqConfig(offload_to_disk=False),
+            qcfg=MacaqConfig(offload=OffloadConfig(enabled=False)),
             calibration=calibration,
         )
     if kind == "nvfp4":
         return NVFP4Processor(
             tokenizer=None,
-            qcfg=NVFP4Config(offload_to_disk=False),
+            qcfg=NVFP4Config(offload=OffloadConfig(enabled=False)),
             calibration=calibration,
         )
     if kind == "cdquant":
         return CDQuantProcessor(
             tokenizer=None,
-            qcfg=CDQuantConfig(offload_to_disk=False),
+            qcfg=CDQuantConfig(offload=OffloadConfig(enabled=False)),
             calibration=calibration,
         )
     if kind in ("rptq",):
         return RPTQProcessor(
             tokenizer=None,
-            qcfg=RPTQConfig(offload_to_disk=False),
+            qcfg=RPTQConfig(offload=OffloadConfig(enabled=False)),
             calibration=calibration,
         )
     raise AssertionError(kind)
@@ -296,7 +297,7 @@ def test_macaq_conv1d_eora_preserves_storage_layout():
     with torch.no_grad():
         layer.weight.copy_(torch.randn(layer.weight.shape, generator=rng))
     named = NamedModule(layer, name="proj", full_name="proj", layer_index=0)
-    qcfg = MacaqConfig(adapter=Lora(rank=2), n_flip_iters=1, offload_to_disk=False)
+    qcfg = MacaqConfig(adapter=Lora(rank=2), n_flip_iters=1, offload=OffloadConfig(enabled=False))
     calibration = CalibrationConfig()
     primary = MacaqProcessor(
         tokenizer=None, qcfg=qcfg, calibration=calibration, calculate_w_wq_diff=True,

@@ -8,6 +8,7 @@ from torch import nn
 
 from gptqmodel.models import auto
 from gptqmodel.models.definitions.xing4_0 import Xing4_0QModel
+from gptqmodel.utils.load_policy import PlacementConfig
 
 
 def test_xing4_0_registry_and_loader_contract(tmp_path):
@@ -79,7 +80,7 @@ def test_xing4_0_lm_head_hook_reduces_hyperconnection_streams():
     nn.Module.__init__(qmodel)
     qmodel.model = _Root()
     qmodel.quantize_config = SimpleNamespace(
-        device=torch.device("cpu"), activation_mode=None
+        placement=PlacementConfig(device=torch.device("cpu")), activation_mode=None
     )
     stream_4d = torch.arange(24, dtype=torch.float32).square().reshape(1, 2, 3, 4)
     stream_3d = torch.arange(8, dtype=torch.float32).reshape(1, 2, 4)

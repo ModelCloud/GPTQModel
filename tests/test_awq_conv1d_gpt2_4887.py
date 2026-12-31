@@ -22,7 +22,7 @@ from tokenizers import Tokenizer, models, pre_tokenizers
 from torch import nn
 from transformers import GPT2Config, GPT2LMHeadModel, PreTrainedTokenizerFast
 
-from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, PlacementConfig
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, OffloadConfig, PlacementConfig
 from gptqmodel.nn_modules.qlinear.gemv_awq import AwqGEMVLinear
 from gptqmodel.nn_modules.qlinear.gemv_fast_awq import AwqGEMVFastLinear
 from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
@@ -103,7 +103,7 @@ def test_awq_gpt2_conv1d_quantize_save_reload(tmp_path, model_type):
 
     model = GPTQModel.load(
         str(model_dir),
-        quant=AWQConfig(bits=4, group_size=128, device="cpu", offload_to_disk=False),
+        quant=AWQConfig(bits=4, group_size=128, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=False)),
         dtypes=DtypeConfig(compute=torch.bfloat16),
         backend=BACKEND.AWQ_TORCH,
     )

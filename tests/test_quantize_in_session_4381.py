@@ -15,6 +15,7 @@ import torch
 from torch import nn
 from transformers import LlamaConfig, LlamaForCausalLM
 
+from gptqmodel import OffloadConfig
 from gptqmodel.looper.weight_only_looper import WeightOnlyLooper
 from gptqmodel.models._const import DEVICE
 from gptqmodel.models.base import (
@@ -30,6 +31,7 @@ from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
 from gptqmodel.quantization.config import AWQConfig, GGUFConfig, QQQConfig, RTNConfig
 from gptqmodel.utils.backend import BACKEND
 from gptqmodel.utils.importer import clear_validation_cache
+from gptqmodel.utils.load_policy import PlacementConfig
 from gptqmodel.utils.offload import is_meta_module
 
 
@@ -81,7 +83,7 @@ class _StubWeightOnlyQModel:
         self.model = model
         self.source = source
         self.materialize = materialize
-        self.quantize_config = RTNConfig(bits=4, group_size=32, offload_to_disk=False, device="cpu")
+        self.quantize_config = RTNConfig(bits=4, group_size=32, offload=OffloadConfig(enabled=False), placement=PlacementConfig(device="cpu"))
 
     def get_base_modules(self, model):
         del model
@@ -134,9 +136,9 @@ def test_weight_only_loop_raises_when_meta_base_modules_cannot_materialize():
 @pytest.mark.parametrize(
     ("qcfg", "expected"),
     [
-        (AWQConfig(bits=4, format="gemm", group_size=128, offload_to_disk=False), AwqTorchLinear),
-        (QQQConfig(bits=4, group_size=128, offload_to_disk=False), QQQTorchLinear),
-        (GGUFConfig(bits="q4_k_m", offload_to_disk=False), GGUFTorchLinear),
+        (AWQConfig(bits=4, format="gemm", group_size=128, offload=OffloadConfig(enabled=False)), AwqTorchLinear),
+        (QQQConfig(bits=4, group_size=128, offload=OffloadConfig(enabled=False)), QQQTorchLinear),
+        (GGUFConfig(bits="q4_k_m", offload=OffloadConfig(enabled=False)), GGUFTorchLinear),
     ],
 )
 def test_post_quantize_selector_picks_cpu_capable_kernel(monkeypatch, qcfg, expected):
@@ -193,7 +195,7 @@ def test_rehome_quantized_kernel_switches_cuda_only_module(monkeypatch):
     module.__class__ = _CudaOnlyAwq
     fake_model = SimpleNamespace(
         model=_ModuleTree(module),
-        quantize_config=AWQConfig(bits=4, format="gemm", group_size=128, offload_to_disk=False),
+        quantize_config=AWQConfig(bits=4, format="gemm", group_size=128, offload=OffloadConfig(enabled=False)),
         qlinear_kernel=_CudaOnlyAwq,
     )
     monkeypatch.setattr("gptqmodel.models.base.select_in_session_quant_linear", lambda *_args: AwqTorchLinear)
@@ -253,7 +255,7 @@ def test_rehome_quantized_kernel_raises_when_no_portable_kernel(monkeypatch):
     module.__class__ = _CudaOnlyAwq
     fake_model = SimpleNamespace(
         model=_ModuleTree(module),
-        quantize_config=AWQConfig(bits=4, format="gemm", group_size=128, offload_to_disk=False),
+        quantize_config=AWQConfig(bits=4, format="gemm", group_size=128, offload=OffloadConfig(enabled=False)),
         qlinear_kernel=_CudaOnlyAwq,
     )
 

@@ -132,7 +132,6 @@ class _DummyGptqModel:
     def __init__(self) -> None:
         self.quantize_config = types.SimpleNamespace(
             auto_forward_data_parallel=True,
-            calibration_data_device=None,
         )
 
     @staticmethod

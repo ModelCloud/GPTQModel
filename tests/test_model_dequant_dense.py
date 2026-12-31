@@ -19,6 +19,7 @@ from safetensors.torch import save_file
 from torch import nn
 from transformers import AutoConfig, AutoModelForCausalLM
 
+from gptqmodel import OffloadConfig
 from gptqmodel.nn_modules.qlinear.torch import TorchQuantEmbeddings
 from gptqmodel.quantization import FORMAT
 from gptqmodel.utils.model_dequant import (
@@ -728,7 +729,7 @@ def test_gptq_dense_export_preserves_gpt2_conv1d_layout(tmp_path):
     AutoModelForCausalLM.from_config(config).eval().half().save_pretrained(source)
     save_tokenizer(source)
     quantize_config = QuantizeConfig(
-        bits=4, group_size=32, desc_act=False, sym=True, offload_to_disk=False
+        bits=4, group_size=32, desc_act=False, sym=True, offload=OffloadConfig(enabled=False)
     )
     model = GPTQModel.load(
         str(source),

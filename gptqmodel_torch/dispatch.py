@@ -12,7 +12,7 @@ from weakref import WeakSet
 import torch
 
 from .compressed_cache import CompressedCacheMixin
-from .kv_policy import KVCacheConfig, RadixConfig
+from .kv_policy import KVCacheConfig, RadixConfig, dispatch_batch_size
 from .paged_kv import CacheStats, PageCodec, SealedRows, paged_attn, read_rows
 
 
@@ -614,7 +614,7 @@ class ContinuousDispatch:
         full_prefill=False,
         exact_text_prefill=False,
         prompt_only_prefix=False,
-        max_batch_size=8,
+        batching=None,
         max_prefix_position=None,
         sliding_window=None,
         layer_windows=None,
@@ -629,8 +629,7 @@ class ContinuousDispatch:
         page_size = kv.tokens_per_page
         max_prefix_pages = kv.radix.max_pages if kv.radix else 0
         max_prefix_state_bytes = kv.radix.max_state_bytes if kv.radix else 0
-        if max_batch_size < 1:
-            raise ValueError("invalid batch size")
+        max_batch_size = dispatch_batch_size(batching)
         if max_prefix_position is not None and (type(max_prefix_position) is not int or max_prefix_position < 0):
             raise ValueError("max_prefix_position must be a nonnegative integer")
         if sliding_window is not None and (type(sliding_window) is not int or sliding_window < 1):

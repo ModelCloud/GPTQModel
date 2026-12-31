@@ -23,7 +23,7 @@ from gptqmodel.models.ports.runtime import (
     SynthIDTextWatermarkingConfig,
     WatermarkingConfig,
 )
-from gptqmodel_torch.kv_policy import KVCacheConfig
+from gptqmodel_torch.kv_policy import BatchingConfig, KVCacheConfig
 
 
 def test_generation_config_is_package_owned():
@@ -184,9 +184,10 @@ def test_continuous_batching_config_is_package_owned_and_matches_framework():
 
     ours = ContinuousBatchingConfig()
     theirs = FrameworkContinuousBatchingConfig()
+    assert ours.batching == BatchingConfig(max_batch_size=None)
     assert ours.kv.tokens_per_page == 16
     for field, value in vars(ours).items():
-        if field != "kv":
+        if field not in {"kv", "batching"}:
             assert value == getattr(theirs, field)
 
     assert ours.cuda_graph_booleans == (False, False)
@@ -203,7 +204,7 @@ def test_continuous_batching_config_is_package_owned_and_matches_framework():
     assert compiled.varlen_compile_config.mode == "max-autotune"
     assert compiled.decode_compile_config.mode == "default"
 
-    for name in ("tokens_per_page", "page_size", "block_size", "max_cached_graphs", "use_default_compile_configs"):
+    for name in ("max_requests_per_batch", "max_batch_tokens", "max_batch_size", "tokens_per_page", "page_size", "block_size", "max_cached_graphs", "use_default_compile_configs"):
         with pytest.raises(TypeError, match=name):
             ContinuousBatchingConfig(**{name: 64})
 

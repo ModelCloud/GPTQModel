@@ -18,7 +18,7 @@ import pcre
 import pytest
 import torch
 
-from gptqmodel import BACKEND, DtypeConfig, GPTQModel, PlacementConfig
+from gptqmodel import BACKEND, DtypeConfig, GPTQModel, OffloadConfig, PlacementConfig
 from gptqmodel.nn_modules.qlinear.gguf import GGUFTorchLinear
 from gptqmodel.quantization import FORMAT
 from gptqmodel.quantization import config as config_module
@@ -298,7 +298,7 @@ def test_saved_fallback_rule_does_not_shadow_prefix_neighbor(tmp_path: Path):
         bits=4,
         format="q_0",
         dynamic={NAME: {"bits": 4, "format": "q_k_m", "mse": 0.0}},
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
     )
     owner = torch.nn.Module()
     owner.model = torch.nn.Module()

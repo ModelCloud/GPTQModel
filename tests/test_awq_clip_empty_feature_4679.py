@@ -28,7 +28,7 @@ pytestmark = [pytest.mark.cpu]
 
 def _processor():
     return _ClipTestAWQProcessor(
-        QuantizeConfig(quant_method=METHOD.AWQ, format=FORMAT.GEMM, group_size=32)
+        QuantizeConfig(method=METHOD.AWQ, format=FORMAT.GEMM, group_size=32)
     )
 
 

@@ -9,6 +9,7 @@ import torch
 from tokenizers import Tokenizer
 from tokenizers.models import WordLevel
 
+from gptqmodel import OffloadConfig
 from gptqmodel.models.definitions.gigachat35 import GigaChat35QModel
 from gptqmodel.models.ports.gigachat35 import (
     GigaChat35Config,
@@ -476,8 +477,8 @@ def test_public_gptq_and_plain_awq_roundtrip(tmp_path):
             GPTQConfig(
                 bits=4,
                 group_size=16,
-                device="cpu",
-                offload_to_disk_path=str(tmp_path / "offload-gptq"),
+                placement=PlacementConfig(device="cpu"),
+                offload=OffloadConfig(path=str(tmp_path / 'offload-gptq')),
             ),
             None,
             TorchLinear,
@@ -487,9 +488,9 @@ def test_public_gptq_and_plain_awq_roundtrip(tmp_path):
             AWQConfig(
                 bits=4,
                 group_size=16,
-                device="cpu",
+                placement=PlacementConfig(device="cpu"),
                 fallback=None,
-                offload_to_disk_path=str(tmp_path / "offload-awq"),
+                offload=OffloadConfig(path=str(tmp_path / 'offload-awq')),
             ),
             [],
             AwqTorchLinear,
@@ -597,14 +598,14 @@ def test_direct_query_branch_quantization_roundtrip(tmp_path, method):
     assert len(expected) == 19
     if method == "gptq":
         qcfg = GPTQConfig(
-            bits=4, group_size=16, device="cpu",
-            offload_to_disk_path=str(tmp_path / "offload"),
+            bits=4, group_size=16, placement=PlacementConfig(device="cpu"),
+            offload=OffloadConfig(path=str(tmp_path / 'offload')),
         )
         packed_type = TorchLinear
     else:
         qcfg = AWQConfig(
-            bits=4, group_size=16, device="cpu", fallback=None,
-            offload_to_disk_path=str(tmp_path / "offload"),
+            bits=4, group_size=16, placement=PlacementConfig(device="cpu"), fallback=None,
+            offload=OffloadConfig(path=str(tmp_path / 'offload')),
         )
         packed_type = AwqTorchLinear
     wrapper = GPTQModel.load(str(path), quant=qcfg, backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16))

@@ -228,7 +228,7 @@ def test_protocol_python_and_yaml_compile_to_same_gguf_config():
     assert isinstance(python_cfg, GGUFConfig)
     assert isinstance(yaml_cfg, GGUFConfig)
     assert python_cfg.to_dict() == yaml_cfg.to_dict()
-    assert python_cfg.quant_method == METHOD.GGUF
+    assert python_cfg.method == METHOD.GGUF
     assert python_cfg.runtime_bits == "q4_k_m"
     assert python_cfg.format == "q_k_m"
 
@@ -238,7 +238,7 @@ def test_protocol_plan_compiles_to_expected_gguf_config():
     cfg = compile_plan_to_quantize_config(plan)
 
     assert isinstance(cfg, GGUFConfig)
-    assert cfg.quant_method == METHOD.GGUF
+    assert cfg.method == METHOD.GGUF
     assert cfg.bits == 4
     assert cfg.runtime_bits == "q4_k_m"
     assert cfg.format == "q_k_m"
@@ -366,7 +366,7 @@ def test_negative_match_gguf_protocol_compiles_to_dynamic_skip_config():
     assert isinstance(python_cfg, GGUFConfig)
     assert isinstance(yaml_cfg, GGUFConfig)
     assert python_cfg.to_dict() == yaml_cfg.to_dict()
-    assert python_cfg.quant_method == METHOD.GGUF
+    assert python_cfg.method == METHOD.GGUF
     assert python_cfg.runtime_bits == "q4_k_m"
     assert python_cfg.format == "q_k_m"
     assert python_cfg.dynamic == {r"-:.*(?:.*layers\.2.*)": {}}
@@ -379,8 +379,8 @@ def test_negative_match_gptq_protocol_compiles_to_dynamic_skip_config():
     assert isinstance(python_cfg, GPTQConfig)
     assert isinstance(yaml_cfg, GPTQConfig)
     assert type(python_cfg) is type(yaml_cfg)
-    assert python_cfg.quant_method == METHOD.GPTQ
-    assert yaml_cfg.quant_method == METHOD.GPTQ
+    assert python_cfg.method == METHOD.GPTQ
+    assert yaml_cfg.method == METHOD.GPTQ
     assert python_cfg.format == FORMAT.GPTQ
     assert yaml_cfg.format == FORMAT.GPTQ
     assert python_cfg.bits == 4
@@ -402,8 +402,8 @@ def test_negative_match_awq_protocol_compiles_to_dynamic_skip_config():
     assert isinstance(python_cfg, AWQConfig)
     assert isinstance(yaml_cfg, AWQConfig)
     assert type(python_cfg) is type(yaml_cfg)
-    assert python_cfg.quant_method == METHOD.AWQ
-    assert yaml_cfg.quant_method == METHOD.AWQ
+    assert python_cfg.method == METHOD.AWQ
+    assert yaml_cfg.method == METHOD.AWQ
     assert python_cfg.format == FORMAT.GEMM
     assert yaml_cfg.format == FORMAT.GEMM
     assert python_cfg.bits == 4

@@ -21,6 +21,7 @@ from gptqmodel import (
     EagerAttn,
     GPTQModel,
     HubConfig,
+    OffloadConfig,
     PlacementConfig,
     RemoteCodeConfig,
 )
@@ -236,7 +237,7 @@ def test_batched_gptq_save_and_reload_ignores_checkpoint_python(tmp_path):
     _, marker = _checkpoint(source, num_hidden_layers=1)
     model = GPTQModel.load(
         str(source),
-        quant=QuantizeConfig(bits=4, group_size=16, device="cpu", offload_to_disk=False),
+        quant=QuantizeConfig(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=False)),
         remote=RemoteCodeConfig(model=True, tokenizer=True),
         backend=BACKEND.TORCH,
         dtypes=DtypeConfig(compute=torch.float16),
@@ -620,7 +621,7 @@ def test_public_awq_scale_search_pack_infer_two_safetensors_cycles(tmp_path, mon
 
     source, marker = _checkpoint(tmp_path / "source", num_hidden_layers=1,
                                   num_experts=3 if moe else 0, num_experts_per_tok=2 if moe else 0)
-    qcfg = AWQConfig(device="cpu", group_size=16, fallback=fallback, offload_to_disk=False,
+    qcfg = AWQConfig(placement=PlacementConfig(device="cpu"), group_size=16, fallback=fallback, offload=OffloadConfig(enabled=False),
                      moe=MoEConfig(routing=ExpertsRoutingOverride()) if all_experts and moe else None)
     model = GPTQModel.load(str(tmp_path / "source"), quant=qcfg, backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16))
     applied = []

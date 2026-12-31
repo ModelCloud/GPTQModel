@@ -11,7 +11,7 @@ from tokenizers import Tokenizer
 from tokenizers.models import WordLevel
 from torch.nn import functional as F
 
-from gptqmodel import DtypeConfig, GPTQModel, PlacementConfig, RemoteCodeConfig
+from gptqmodel import DtypeConfig, GPTQModel, OffloadConfig, PlacementConfig, RemoteCodeConfig
 from gptqmodel.models.auto import MODEL_MAP
 from gptqmodel.models.definitions.deepseek_v4 import DeepSeekV4QModel
 from gptqmodel.models.loader import _convert_model_with_defuser
@@ -81,8 +81,8 @@ def test_public_fp16_awq_with_fp32_compressor(tmp_path, offload):
         str(model_dir),
         dtypes=DtypeConfig(compute=torch.float16),
         quant=AWQConfig(
-            device="cpu", format=FORMAT.GEMM, group_size=-1, fallback=None,
-            offload_to_disk=offload, offload_to_disk_path=str(tmp_path / "offload"),
+            placement=PlacementConfig(device="cpu"), format=FORMAT.GEMM, group_size=-1, fallback=None,
+            offload=OffloadConfig(enabled=offload, path=str(tmp_path / 'offload')),
         ),
     )
     ids = [2, 3, 4, 5, 6, 7, 8, 9]

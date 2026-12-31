@@ -34,6 +34,7 @@ from gptqmodel.looper.native_processor import NativeProcessor
 from gptqmodel.quantization import gptq as gptq_module
 from gptqmodel.quantization.config import CalibrationConfig, GPTQConfig
 from gptqmodel.utils.attn_mask import align_single_head_capture, apply_keep_mask_bt
+from gptqmodel.utils.load_policy import PlacementConfig
 
 
 BATCH = 2
@@ -236,7 +237,7 @@ def _attn_rows(directory, batch_size, monkeypatch):
     ]
     model = GPTQModel.load(
         str(directory),
-        quant=GPTQConfig(bits=4, group_size=32, device="cpu"),
+        quant=GPTQConfig(bits=4, group_size=32, placement=PlacementConfig(device="cpu")),
         dtypes=DtypeConfig(compute=torch.float32),
         attn=EagerAttn(),
     )

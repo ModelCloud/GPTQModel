@@ -15,7 +15,7 @@ from types import SimpleNamespace
 import pytest
 import torch
 
-from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, PlacementConfig, QuantizeEmbed
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, OffloadConfig, PlacementConfig, QuantizeEmbed
 from gptqmodel.models._const import DEVICE
 from gptqmodel.models.base import rehome_quantized_kernel
 from gptqmodel.nn_modules.qlinear import BaseQuantLinear
@@ -159,7 +159,7 @@ def _awq_quantized_checkpoint() -> str:
     output = str(Path(tempfile.mkdtemp(prefix="requant_embed_5116_awq_")) / "quantized")
     model = GPTQModel.load(
         source,
-        quant=QuantizeConfig(bits=4, group_size=32, quant_method=METHOD.AWQ, format=FORMAT.GEMM),
+        quant=QuantizeConfig(bits=4, group_size=32, method=METHOD.AWQ, format=FORMAT.GEMM),
         placement=PlacementConfig(device="cpu"),
     )
     model.quantize(CalibrationConfig(dataset=_calibration_texts(), batch_size=2))
@@ -317,7 +317,7 @@ def test_rehome_refuses_a_marlin_runtime_layout_module():
     fake_model = SimpleNamespace(
         model=tree,
         quantize_config=AWQConfig(
-            bits=4, format="gemm", group_size=GROUP_SIZE, offload_to_disk=False
+            bits=4, format="gemm", group_size=GROUP_SIZE, offload=OffloadConfig(enabled=False)
         ),
         qlinear_kernel=_CudaOnlyAwqMarlin,
     )

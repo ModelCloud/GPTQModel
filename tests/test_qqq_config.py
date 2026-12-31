@@ -4,15 +4,16 @@
 import pytest
 import torch
 
-from gptqmodel import QQQConfig, QuantizeConfig
+from gptqmodel import OffloadConfig, QQQConfig, QuantizeConfig
 from gptqmodel.nn_modules.qlinear.qqq import QQQLinear, QQQTorchLinear
 from gptqmodel.quantization import FORMAT, METHOD
 from gptqmodel.quantization.qqq import QQQ
+from gptqmodel.utils.load_policy import PlacementConfig
 from tests.accelerator_gates import requires_nvidia_cuda
 
 
 def test_qqq_config_defaults_to_no_activation_order():
-    config = QQQConfig(bits=4, group_size=128, offload_to_disk=False)
+    config = QQQConfig(bits=4, group_size=128, offload=OffloadConfig(enabled=False))
 
     assert config.method == METHOD.QQQ
     assert config.format == FORMAT.QQQ
@@ -28,10 +29,10 @@ def test_qqq_default_damp_percent_matches_gptq():
     wikitext-2 PPL on Llama-3.2-1B QQQ4; 0.05 measures 34.4 (reference GPTQ
     without AGA).
     """
-    assert QQQConfig(bits=4, group_size=128, offload_to_disk=False).damp_percent == 0.05
+    assert QQQConfig(bits=4, group_size=128, offload=OffloadConfig(enabled=False)).damp_percent == 0.05
     assert QuantizeConfig(
-        bits=4, group_size=128, quant_method=METHOD.QQQ, format=FORMAT.QQQ,
-        offload_to_disk=False,
+        bits=4, group_size=128, method=METHOD.QQQ, format=FORMAT.QQQ,
+        offload=OffloadConfig(enabled=False),
     ).damp_percent == 0.05
 
 
@@ -56,7 +57,7 @@ def test_qqq_processor_kernel_selection_follows_supports_dtypes(monkeypatch):
     monkeypatch.setattr(QQQLinear, "cached_validate_once", classmethod(lambda cls: (True, None)))
     monkeypatch.setattr(QQQLinear, "validate_device", classmethod(validate_target))
     processor = object.__new__(qqq_processor.QQQProcessor)
-    processor.qcfg = QQQConfig(bits=4, group_size=128, offload_to_disk=False, device=target)
+    processor.qcfg = QQQConfig(bits=4, group_size=128, offload=OffloadConfig(enabled=False), placement=PlacementConfig(device=target))
     processor.requested_backend = BACKEND.AUTO
 
     assert processor._quant_linear_kernel(dtype=torch.bfloat16) == (
@@ -88,7 +89,7 @@ def test_qqq_processor_kernel_selection_follows_supports_dtypes(monkeypatch):
 
 
 def test_qqq_config_serializes_vllm_weight_bits_alias():
-    payload = QQQConfig(bits=4, group_size=128, offload_to_disk=False).to_dict()
+    payload = QQQConfig(bits=4, group_size=128, offload=OffloadConfig(enabled=False)).to_dict()
 
     assert payload["bits"] == 4
     assert payload["wbits"] == 4
@@ -98,9 +99,9 @@ def test_quantize_config_factory_defaults_qqq_to_no_activation_order():
     config = QuantizeConfig(
         bits=4,
         group_size=128,
-        quant_method=METHOD.QQQ,
+        method=METHOD.QQQ,
         format=FORMAT.QQQ,
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
     )
 
     assert isinstance(config, QQQConfig)
@@ -126,7 +127,7 @@ def test_qqq_config_rejects_activation_order():
             bits=4,
             group_size=128,
             desc_act=True,
-            offload_to_disk=False,
+            offload=OffloadConfig(enabled=False),
         )
 
 
@@ -136,7 +137,7 @@ def test_qqq_config_rejects_asymmetric_quantization():
             bits=4,
             group_size=128,
             sym=False,
-            offload_to_disk=False,
+            offload=OffloadConfig(enabled=False),
         )
 
 
@@ -146,7 +147,7 @@ def test_qqq_config_rejects_dynamic_asymmetric_override():
             bits=4,
             group_size=128,
             dynamic={"model.layers.0.self_attn.q_proj": {"sym": False}},
-            offload_to_disk=False,
+            offload=OffloadConfig(enabled=False),
         )
 
 
@@ -161,7 +162,7 @@ def test_qqq_per_channel_config_normalizes_activation_order():
         bits=4,
         group_size=-1,
         desc_act=True,
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
     )
 
     assert config.desc_act is False
@@ -212,7 +213,7 @@ def test_qqq_config_rejects_dynamic_activation_order():
                     "desc_act": True,
                 }
             },
-            offload_to_disk=False,
+            offload=OffloadConfig(enabled=False),
         )
 
 
@@ -223,7 +224,7 @@ def test_qqq_dynamic_per_channel_activation_order_is_normalized():
         bits=4,
         group_size=-1,
         dynamic={layer: {"desc_act": True}},
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
     )
 
     assert config.dynamic[layer]["desc_act"] is False
@@ -236,7 +237,7 @@ def test_qqq_dynamic_per_channel_group_override_normalizes_activation_order():
         bits=4,
         group_size=128,
         dynamic={layer: {"group_size": -1, "desc_act": True}},
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
     )
 
     assert config.dynamic[layer]["desc_act"] is False
@@ -293,7 +294,7 @@ def test_qqq_linear_per_channel_normalizes_activation_order(kernel_cls):
 
 def test_qqq_quantize_rejects_activation_order_before_hessian_work():
     layer = torch.nn.Linear(128, 128, bias=False)
-    config = QQQConfig(bits=4, group_size=128, offload_to_disk=False)
+    config = QQQConfig(bits=4, group_size=128, offload=OffloadConfig(enabled=False))
     config.desc_act = True
 
     task = QQQ(layer, config)

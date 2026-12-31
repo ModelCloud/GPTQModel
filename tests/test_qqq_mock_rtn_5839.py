@@ -16,8 +16,10 @@ from unittest.mock import patch
 import torch
 from torch import nn
 
+from gptqmodel import OffloadConfig
 from gptqmodel.quantization.config import Fallback, QQQConfig
 from gptqmodel.quantization.qqq import QQQ
+from gptqmodel.utils.load_policy import PlacementConfig
 
 
 IN_FEATURES = 64
@@ -34,8 +36,8 @@ def _build(seed: int, mock: bool, fallback=None) -> QQQ:
         sym=True,
         fallback=fallback,
         mock_quantization=mock,
-        device="cpu",
-        offload_to_disk=False,
+        placement=PlacementConfig(device="cpu"),
+        offload=OffloadConfig(enabled=False),
     )
     task = QQQ(layer, qcfg=qcfg)
     task.quantizer.configure(bits=BITS, perchannel=True, groupsize=-1, sym=True)

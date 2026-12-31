@@ -48,7 +48,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import torch
 from datashoal.hf_compat import load_dataset
 
-from gptqmodel import CalibrationConfig, DtypeConfig, GPTQModel, HubConfig, PlacementConfig
+from gptqmodel import CalibrationConfig, DtypeConfig, GPTQModel, HubConfig, OffloadConfig, PlacementConfig
 from gptqmodel.quantization.config import (
     FORMAT,
     GPTQConfig,
@@ -137,8 +137,8 @@ def build_config(name, args):
             clusters=args.clusters,
             solver=solver,
             hessian_mode=hessian_mode,
-            device=args.device,
-            offload_to_disk=False,
+            placement=PlacementConfig(device=args.device),
+            offload=OffloadConfig(enabled=False),
         )
     baseline = _baseline(name)
     if baseline is not None:
@@ -149,7 +149,7 @@ def build_config(name, args):
             "desc_act": False,
             "format": FORMAT.GPTQ,
             "device": args.device,
-            "offload_to_disk": False,
+            "offload": OffloadConfig(enabled=False),
         }
         if kind == "rtn":
             return RTNConfig(**common, sym=False)

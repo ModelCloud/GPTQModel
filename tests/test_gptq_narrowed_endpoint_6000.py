@@ -25,6 +25,7 @@ import pytest
 import torch
 import torch.nn as nn
 
+from gptqmodel import OffloadConfig
 from gptqmodel.nn_modules.qlinear.torch import TorchLinear
 from gptqmodel.quantization import FORMAT
 from gptqmodel.quantization.config import QuantizeConfig
@@ -53,7 +54,7 @@ def _config(bits: int, *, sym: bool, group_size: int = GROUP_SIZE) -> QuantizeCo
         desc_act=False,
         act_group_aware=False,
         format=FORMAT.GPTQ,
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
     )
 
 

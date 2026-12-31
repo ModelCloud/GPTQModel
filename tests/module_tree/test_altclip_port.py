@@ -88,7 +88,7 @@ def test_altclip_packed_reload(tmp_path, recipe):
     XLMRobertaTokenizer(vocab=vocab).save(source)
     (source / "preprocessor_config.json").write_text(json.dumps({"size": 48}), encoding="utf-8")
     options = {"backend": BACKEND.TORCH, "attn": EagerAttn(), "dtypes": DtypeConfig(compute=torch.bfloat16)}
-    quant = recipe(bits=4, group_size=16, device="cpu", fallback=None)
+    quant = recipe(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), fallback=None)
     working = GPTQModel.load(
         tmp_path, quant=quant, hub=HubConfig(subfolder="nested/altclip", offline=True), **options
     )

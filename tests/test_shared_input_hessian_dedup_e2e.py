@@ -17,6 +17,7 @@ from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
 from gptqmodel.looper.gptq_processor import GPTQProcessor
 from gptqmodel.quantization import GPTQ
 from gptqmodel.quantization.config import METHOD, HessianConfig, QuantizeConfig
+from gptqmodel.utils.load_policy import PlacementConfig
 
 
 @pytest.fixture(scope="module")
@@ -92,7 +93,7 @@ def _quantize_patched(model_dir: str, method: METHOD, dedup: bool, monkeypatch) 
         bits=4,
         group_size=32,
         desc_act=False,
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
         hessian=HessianConfig(dedup_shared_inputs=dedup),
     )
     model = GPTQModel.load(model_dir, quant=qcfg, backend=BACKEND.TORCH)

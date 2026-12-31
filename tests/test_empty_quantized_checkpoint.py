@@ -12,6 +12,7 @@ from gptqmodel import (
     CalibrationConfig,
     DtypeConfig,
     GPTQModel,
+    OffloadConfig,
     PlacementConfig,
     QuantizeConfig,
     QuantizeEmbed,
@@ -39,7 +40,7 @@ def _load(source, dynamic=None, rotation=None, config=QuantizeConfig):
     return GPTQModel.load(
         str(source[0]), backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16),
         quant=config(
-            bits=8, group_size=32, device="cpu", offload_to_disk=False,
+            bits=8, group_size=32, device="cpu", offload=OffloadConfig(enabled=False),
             dynamic=dynamic, rotation=rotation,
         ),
     )

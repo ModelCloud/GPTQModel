@@ -34,7 +34,7 @@ import torch
 from safetensors.torch import save_file
 from torch import nn
 
-from gptqmodel import BACKEND, GPTQModel, PlacementConfig
+from gptqmodel import BACKEND, CompileConfig, GPTQModel, KVCacheConfig, PlacementConfig
 from gptqmodel.nn_modules.qlinear.fp8 import TorchFP8Linear
 from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
 from tests.fp8_test_utils import pack_fp8_module
@@ -322,17 +322,17 @@ def test_fp8_static_cache_keeps_the_compile_and_beats_eager(tmp_path):
     dynamic, _, _ = _generate(model, inputs)
     dynamic, _, _ = _generate(model, inputs)  # warm lazy kernels
 
-    eager_static, _, _ = _generate(model, inputs, cache_implementation="static", disable_compile=True)
+    eager_static, _, _ = _generate(model, inputs, kv=KVCacheConfig(backend="static"), compile=CompileConfig(enabled=False))
     assert torch.equal(eager_static, dynamic), "the eager static cache must reproduce the dynamic tokens"
 
-    compiled_static, stats, breaks = _generate(model, inputs, cache_implementation="static")
+    compiled_static, stats, breaks = _generate(model, inputs, kv=KVCacheConfig(backend="static"))
     assert stats.get("unique_graphs", 0) >= 1, "FP8 must keep the static-cache compile"
     assert not breaks, f"the FP8 declaration claims a clean trace, got {breaks}"
     # Deterministic run to run even though inductor changes the reduction order.
-    again, _, _ = _generate(model, inputs, cache_implementation="static")
+    again, _, _ = _generate(model, inputs, kv=KVCacheConfig(backend="static"))
     assert torch.equal(compiled_static, again)
 
-    eager_ms = _median_generate_ms(model, inputs, disable_compile=True)
+    eager_ms = _median_generate_ms(model, inputs, compile=CompileConfig(enabled=False))
     compiled_ms = _median_generate_ms(model, inputs)
     assert compiled_ms < eager_ms, (
         f"the compiled FP8 static cache must beat eager ({compiled_ms:.3f} s vs {eager_ms:.3f} s)"
@@ -348,7 +348,7 @@ def _median_generate_ms(model, inputs, **kwargs):
             max_new_tokens=32,
             min_new_tokens=32,
             do_sample=False,
-            cache_implementation="static",
+            kv=KVCacheConfig(backend="static"),
             **kwargs,
         )
         torch.cuda.synchronize()

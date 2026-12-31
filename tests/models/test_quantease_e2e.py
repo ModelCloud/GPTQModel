@@ -13,7 +13,7 @@ import torch
 from tokenizers import Tokenizer, models, pre_tokenizers
 from transformers import LlamaConfig, LlamaForCausalLM, PreTrainedTokenizerFast
 
-from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, PlacementConfig
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, OffloadConfig, PlacementConfig
 from gptqmodel.quantization.config import METHOD, QuantEaseConfig
 from gptqmodel.weight_loader import safe_open
 
@@ -99,7 +99,7 @@ def test_tiny_llama_quantease_roundtrip(tmp_path, desc_act, dynamic):
         relax_projection=False,
         fixed_point_stop=True,
         dynamic=dynamic,
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
     )
     model = GPTQModel.load(str(source), quant=qcfg, placement=PlacementConfig(device=DEVICE), dtypes=DtypeConfig(compute=DTYPE))
     calibration = [

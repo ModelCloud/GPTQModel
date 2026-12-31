@@ -14,6 +14,7 @@ import pytest
 import torch
 import torch.nn as nn
 
+from gptqmodel import OffloadConfig
 from gptqmodel.looper.named_module import NamedModule
 from gptqmodel.looper.native_processor import NATIVE_INPUTS_STATE_KEY
 from gptqmodel.quantization import foem as foem_module
@@ -121,7 +122,7 @@ def _task(kind, device):
         "fallback": None,
     }
     if kind == "qqq":
-        task = QQQ(layer, QQQConfig(**common, offload_to_disk=False))
+        task = QQQ(layer, QQQConfig(**common, offload=OffloadConfig(enabled=False)))
         task.quantizer.configure(
             bits=4, perchannel=True, sym=True, groupsize=GROUP, mse=False
         )

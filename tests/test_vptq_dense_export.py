@@ -17,7 +17,7 @@ from safetensors.torch import load_file, save_file
 from test_llama_local_port import save_tokenizer
 from transformers import AutoConfig, AutoModelForCausalLM
 
-from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, PlacementConfig, ShardConfig
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, PlacementConfig, SaveConfig, ShardConfig
 from gptqmodel.nn_modules.qlinear.vptq_cuda import VPTQCudaLinear
 from gptqmodel.nn_modules.qlinear.vptq_torch import VPTQLinear
 from gptqmodel.quantization import VPTQConfig
@@ -132,7 +132,7 @@ def test_vptq_dense_export_matches_the_kernel_weight(tmp_path, sharded):
 
     checkpoint = tmp_path / "checkpoint"
     shard = ShardConfig(layout="flat", max_shard_size="2KB") if sharded else None
-    model.save(dst=checkpoint, shard=shard)
+    model.save(dst=checkpoint, config=SaveConfig(shard=shard))
     sidecar = checkpoint / "vptq_weight_shapes.json"
     assert sidecar.exists()
     assert len(json.loads(sidecar.read_text())) == len(expected)
@@ -155,7 +155,7 @@ def test_vptq_dense_export_fuses_split_mlp_and_experts(tmp_path, family):
     kernel_weights, _ = _kernel_state(model)
 
     checkpoint = tmp_path / "checkpoint"
-    model.save(dst=checkpoint, shard=ShardConfig(layout="flat", max_shard_size="2KB"))
+    model.save(dst=checkpoint, config=SaveConfig(shard=ShardConfig(layout="flat", max_shard_size="2KB")))
     index = json.loads((checkpoint / "model.safetensors.index.json").read_text())
     weight_map = index["weight_map"]
 
@@ -254,7 +254,7 @@ def test_vptq_dense_export_preserves_bias_and_loads_in_transformers(tmp_path):
     assert biases
 
     checkpoint = tmp_path / "checkpoint"
-    model.save(dst=checkpoint, shard=ShardConfig(layout="flat", max_shard_size="2KB"))
+    model.save(dst=checkpoint, config=SaveConfig(shard=ShardConfig(layout="flat", max_shard_size="2KB")))
     dense = tmp_path / "dense"
     dequantize_model(src=checkpoint, dst=dense, dtype=torch.float16, device="cpu")
 

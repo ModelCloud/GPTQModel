@@ -9,6 +9,7 @@ from types import SimpleNamespace
 import pytest
 import torch
 
+from gptqmodel import OffloadConfig
 from gptqmodel.models.base import BaseQModel
 from gptqmodel.quantization import METHOD, CalibrationConfig
 from gptqmodel.utils.calibration import batched_conversations, normalize_chat_calibration_sample
@@ -295,7 +296,7 @@ def test_quantize_with_calibration_honors_calibration_min_length(monkeypatch):
         preprocessors=None,
         gc_mode=None,
         activation_mode=None,
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
         fallback=None,
     )
     prepared_datasets = []
@@ -347,7 +348,7 @@ def test_calibrated_preprocessor_factory_omits_primary_only_arguments(monkeypatc
         preprocessors=[object()],
         gc_mode=None,
         activation_mode=None,
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
         fallback=None,
     )
     constructed = []

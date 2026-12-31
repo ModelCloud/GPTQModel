@@ -11,7 +11,7 @@ import torch
 from safetensors import safe_open
 from safetensors.torch import load_file, save_file
 
-from gptqmodel import CalibrationConfig, DtypeConfig, GPTQModel, PlacementConfig
+from gptqmodel import CalibrationConfig, DtypeConfig, GPTQModel, OffloadConfig, PlacementConfig, SaveConfig
 from gptqmodel.models.ports.native.qwen2.configuration_qwen2 import Qwen2Config
 from gptqmodel.models.ports.native.qwen2.modeling_qwen2 import Qwen2ForCausalLM
 from gptqmodel.nn_modules.qlinear.aqlm_torch import AQLMLinear
@@ -92,8 +92,8 @@ def test_tiny_qwen_aqlm_quantize_save_reload_and_official_layout(tmp_path, num_c
         epochs=0,
         kmeans_iters=2,
         kmeans_sample_limit=256,
-        offload_to_disk=False,
-        device="cpu",
+        offload=OffloadConfig(enabled=False),
+        placement=PlacementConfig(device="cpu"),
     )
     model = GPTQModel.load(
         str(source),
@@ -274,8 +274,8 @@ def test_tiny_qwen_aqlm_paired12_layout_quantize_save_reload(tmp_path):
         epochs=0,
         kmeans_iters=2,
         kmeans_sample_limit=256,
-        offload_to_disk=False,
-        device="cpu",
+        offload=OffloadConfig(enabled=False),
+        placement=PlacementConfig(device="cpu"),
     )
     model = GPTQModel.load(
         str(source),
@@ -339,7 +339,7 @@ def test_tiny_qwen_aqlm_paired12_layout_quantize_save_reload(tmp_path):
         model.save(str(saved))
     assert not saved.exists()
     model.quantize_config.layout_version = "paired12-v1"
-    model.save(str(saved), meta={"layout_version": "signed"})
+    model.save(str(saved), config=SaveConfig(meta={"layout_version": "signed"}))
     descriptor = json.loads((saved / "config.json").read_text())["quantization_config"]
     assert descriptor["quant_method"] == "aqlm"
     assert descriptor["layout_version"] == "paired12-v1"

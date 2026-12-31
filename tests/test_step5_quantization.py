@@ -19,7 +19,7 @@ from safetensors.torch import load_file, save_file
 from tokenizers import Tokenizer
 from tokenizers.models import WordLevel
 
-from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, EagerAttn, GPTQModel, PlacementConfig
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, EagerAttn, GPTQModel, OffloadConfig, PlacementConfig
 from gptqmodel.models.ports.step5 import (
     Step5Config,
     Step5ForCausalLM,
@@ -244,8 +244,8 @@ def _saved_tensors(directory: Path) -> dict[str, torch.Tensor]:
             GPTQConfig(
                 bits=4,
                 group_size=16,
-                device="cpu",
-                offload_to_disk=False,
+                placement=PlacementConfig(device="cpu"),
+                offload=OffloadConfig(enabled=False),
                 fallback=None,
             ),
             BACKEND.TORCH,
@@ -256,8 +256,8 @@ def _saved_tensors(directory: Path) -> dict[str, torch.Tensor]:
             AWQConfig(
                 bits=4,
                 group_size=16,
-                device="cpu",
-                offload_to_disk=False,
+                placement=PlacementConfig(device="cpu"),
+                offload=OffloadConfig(enabled=False),
                 fallback=None,
             ),
             BACKEND.AWQ_TORCH,
@@ -419,8 +419,8 @@ def test_step5_multimodal_quantization_preserves_vision_projector_and_mtp(
         quant=GPTQConfig(
             bits=4,
             group_size=16,
-            device="cpu",
-            offload_to_disk=False,
+            placement=PlacementConfig(device="cpu"),
+            offload=OffloadConfig(enabled=False),
             fallback=None,
         ),
         dtypes=DtypeConfig(compute=torch.float16),
@@ -527,7 +527,7 @@ _STANDALONE_BODY = textwrap.dedent(
 
     import torch
     from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
-    from gptqmodel.quantization.config import GPTQConfig
+    from gptqmodel.quantization.config import OffloadConfig, GPTQConfig
 
     source = Path(sys.argv[1])
     exported = Path(sys.argv[2])
@@ -538,7 +538,7 @@ _STANDALONE_BODY = textwrap.dedent(
             bits=4,
             group_size=16,
             device="cpu",
-            offload_to_disk=False,
+            offload=OffloadConfig(enabled=False),
             fallback=None,
         ),
         dtype=torch.float16,

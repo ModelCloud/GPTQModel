@@ -17,6 +17,7 @@ from gptqmodel import (
     GPTQConfig,
     GPTQModel,
     HubConfig,
+    OffloadConfig,
     PlacementConfig,
 )
 from gptqmodel.models.definitions.video_llama_3 import VideoLlama3QModel
@@ -185,7 +186,7 @@ def test_processor_and_checkpoint_quantized_round_trip(tmp_path, quantizer):
         weights[released] = weights.pop(native)
     model.save(source, state_dict=weights, save_original_format=False)
 
-    method = quantizer(bits=4, group_size=16, device="cpu", offload_to_disk=True, fallback=None)
+    method = quantizer(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=True), fallback=None)
     load_options = {'dtypes': DtypeConfig(compute=torch.bfloat16), 'backend': BACKEND.TORCH, 'hub': HubConfig(offline=True)}
     wrapped = GPTQModel.load(source, quant=method, **load_options)
     data = wrapped.processor(**args)

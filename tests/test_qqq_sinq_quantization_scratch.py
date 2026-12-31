@@ -22,6 +22,7 @@ from torch import nn
 from torch.utils._python_dispatch import TorchDispatchMode
 
 import gptqmodel.quantization.sinq as sinq_module
+from gptqmodel import OffloadConfig
 from gptqmodel.quantization.config import QQQConfig, QuantizeConfig, SINQConfig
 from gptqmodel.quantization.qqq import QQQ, Quantizer
 from gptqmodel.quantization.quantizer import SCALE_STORAGE_FLOOR, FitLimits
@@ -33,6 +34,7 @@ from gptqmodel.quantization.sinq import (
     codebook_tensor,
 )
 from gptqmodel.quantization.sinq_awq import compute_sinq_awq_scale
+from gptqmodel.utils.load_policy import PlacementConfig
 
 
 MIB = 1024 * 1024
@@ -195,8 +197,8 @@ def test_qqq_fallback_matches_separate_buffer_reference(device, dtype):
         sym=True,
         desc_act=False,
         mock_quantization=True,
-        device=device,
-        offload_to_disk=False,
+        placement=PlacementConfig(device=device),
+        offload=OffloadConfig(enabled=False),
     )
     task = QQQ(layer, qcfg)
     task.quantizer.configure(

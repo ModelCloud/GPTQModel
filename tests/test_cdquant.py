@@ -8,6 +8,7 @@ import torch
 
 from gptqmodel import (
     CalibrationConfig,
+    OffloadConfig,
     QuantizeConfig,
     SinkTokenPolicy,
 )
@@ -486,7 +487,7 @@ def test_cdquant_weighted_capture_preserves_fp64_gram_and_prior_snapshot():
 
 
 def test_meta_construction_and_restore_keep_buffers_on_meta():
-    config = CDQuantConfig(bits=3, group_size=8, offload_to_disk=False)
+    config = CDQuantConfig(bits=3, group_size=8, offload=OffloadConfig(enabled=False))
     with torch.device("meta"):
         module = CDQuantLinear(
             bits=3,
@@ -554,7 +555,7 @@ def test_module_cast_preserves_checkpoint_buffer_dtypes():
 
 
 def test_checkpoint_descriptor_rejects_illegal_buffer_dtype():
-    config = CDQuantConfig(bits=3, group_size=8, offload_to_disk=False)
+    config = CDQuantConfig(bits=3, group_size=8, offload=OffloadConfig(enabled=False))
     module = CDQuantLinear(
         bits=3,
         in_features=16,

@@ -12,7 +12,7 @@ import pytest
 import torch
 from safetensors import safe_open
 
-from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, PlacementConfig
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, OffloadConfig, PlacementConfig, SaveConfig
 from gptqmodel.nn_modules.qlinear.slim_llm import SlimLLMLinear
 from gptqmodel.quantization.config import SlimLLMConfig
 from gptqmodel.quantization.slim_llm_codec import slim_llm_payload_bytes
@@ -88,8 +88,8 @@ def _run_tiny_lifecycle(tmp_path, device):
         use_sqc=True,
         tau_steps=4,
         sba_tokens=16,
-        offload_to_disk=False,
-        device=device,
+        offload=OffloadConfig(enabled=False),
+        placement=PlacementConfig(device=device),
     )
     model = GPTQModel.load(str(source), quant=qcfg, dtypes=dtypes)
     model.quantize(
@@ -102,7 +102,7 @@ def _run_tiny_lifecycle(tmp_path, device):
         before = model.model(input_ids).logits.clone()
 
     output_dir = tmp_path / "quantized"
-    model.save(str(output_dir), meta={"description": "SliM-LLM fixture"})
+    model.save(str(output_dir), config=SaveConfig(meta={"description": "SliM-LLM fixture"}))
 
     payload = json.loads((output_dir / "config.json").read_text())
     quantization = payload["quantization_config"]

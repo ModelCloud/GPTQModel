@@ -21,6 +21,7 @@ from gptqmodel.models.definitions.k2_horizon import K2HorizonGPTQ, K2HorizonQMod
 from gptqmodel.models.loader import _convert_model_with_defuser
 from gptqmodel.models.ports.k2_horizon import K2HorizonConfig, K2HorizonForCausalLM
 from gptqmodel.quantization.config import AWQConfig
+from gptqmodel.utils.load_policy import PlacementConfig
 from gptqmodel_torch.attention_keys import default_checkpoint_attn_key
 from gptqmodel_torch.checkpoint_keys import default_checkpoint_leaf
 from tests.test_k2_horizon_local_port import variant_config
@@ -123,7 +124,7 @@ def test_awq_no_group_fallback_quantizes_every_supported_linear_without_mutating
             torch.manual_seed(281)
             model = K2HorizonForCausalLM(variant_config(variant)).eval()
         wrapper = _wrapper(model)
-        processor = AWQProcessor(tokenizer=None, qcfg=AWQConfig(device="cpu", group_size=4, fallback=None),
+        processor = AWQProcessor(tokenizer=None, qcfg=AWQConfig(placement=PlacementConfig(device="cpu"), group_size=4, fallback=None),
                                  calibration=CalibrationConfig(), gptq_model=wrapper,
                                  model=model, calculate_w_wq_diff=False)
         processor.draw_progress = lambda *args, **kwargs: None

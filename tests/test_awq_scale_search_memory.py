@@ -33,6 +33,7 @@ from gptqmodel import CalibrationConfig
 from gptqmodel.looper.awq_processor import AWQProcessor
 from gptqmodel.quantization.awq.quantize.scale import apply_scale
 from gptqmodel.quantization.config import AWQConfig
+from gptqmodel.utils.load_policy import PlacementConfig
 
 
 def _processor():
@@ -326,7 +327,7 @@ def _search_fixture(x):
     ).eval()
     processor = AWQProcessor(
         tokenizer=None,
-        qcfg=AWQConfig(device="cpu", group_size=32, sym=True),
+        qcfg=AWQConfig(placement=PlacementConfig(device="cpu"), group_size=32, sym=True),
         calibration=CalibrationConfig(),
         gptq_model=types.SimpleNamespace(model=layer, rotary_embedding=None),
         model=layer,

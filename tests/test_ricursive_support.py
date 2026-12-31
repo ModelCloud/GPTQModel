@@ -246,7 +246,7 @@ def test_tiny_ricursive_gptq_quantization_smoke(tmp_path: Path):
 
     model = GPTQModel.load(
         str(model_dir),
-        quant=QuantizeConfig(bits=4, group_size=32, desc_act=False, device="cpu"),
+        quant=QuantizeConfig(bits=4, group_size=32, desc_act=False, placement=PlacementConfig(device="cpu")),
         backend=BACKEND.TORCH,
     )
     calibration = [{"input_ids": torch.randint(0, 256, (64,))} for _ in range(8)]

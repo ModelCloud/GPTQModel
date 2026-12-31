@@ -83,7 +83,32 @@ A paged policy uses 16 tokens per page by default. Set `attn="gather"` to
 use contiguous attention operands instead of native page attention.
 `radix=None` or `max_pages=0` disables cross-request reuse. The state byte
 budget covers reusable recurrent snapshots. Disable `partial_prefix` for
-whole-page matches only. Keep `max_batch_size` on the scheduler.
+whole-page matches only.
+
+### Batch limits
+
+Previously each dispatcher read its own size argument and validated it independently.
+Use `batching=BatchingConfig(max_batch_size=4)` for `continuous_dispatch`,
+`continuous_batcher` or `generate_batch`. Import `BatchingConfig` from either
+`gptqmodel` or `gptqmodel_torch`. For serving, pass
+`ServeConfig(batching=BatchingConfig(max_batch_size=4), kv=policy)`.
+
+```mermaid
+flowchart TD
+    A["BatchingConfig"] --> B{"Positive integer limits or None?"}
+    B -->|No| C["Reject before admitting requests"]
+    B -->|Yes| D["Native dispatcher"]
+    B -->|Yes| E["Runtime batch scheduler"]
+    D --> F["Fixed request cap, default 8"]
+    E --> G["Resolve workload and memory limits on a copy"]
+    G --> H["Cap active requests by the token budget"]
+```
+
+The native dispatcher requires a fixed request cap. Only the runtime scheduler
+supports `max_batch_tokens` and automatic request sizing with
+`max_batch_size=None`. For additional runtime options, use
+`ContinuousBatchingConfig(batching=limits)` and omit the separate `batching`
+argument. Destroy a cached runtime manager before changing its batch limits.
 
 With a paged policy, `generate` accepts greedy decoder-only token batches
 with optional binary left-padding masks and a positive `max_new_tokens`.

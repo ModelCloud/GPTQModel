@@ -57,9 +57,9 @@ def packed_classic(request, tmp_path_factory):
             if name.endswith(".bias"):
                 param.uniform_(-0.1, 0.1)
     if family == "ctrl":
-        from gptqmodel import ShardConfig
+        from gptqmodel import SaveConfig, ShardConfig
 
-        model.half().save(dense, shard=ShardConfig(layout="flat", max_shard_size="54KB"))
+        model.half().save(dense, config=SaveConfig(shard=ShardConfig(layout="flat", max_shard_size="54KB")))
     else:
         model.half().save_pretrained(dense, max_shard_size="54KB")
     if variant == "neo":

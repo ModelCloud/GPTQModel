@@ -39,7 +39,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import torch
 
-from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, PlacementConfig
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, OffloadConfig, PlacementConfig
 from gptqmodel.measure import (
     KLDConfig,
     MeasureConfig,
@@ -139,8 +139,7 @@ def _build_config(
         "sym": True,
         "desc_act": False,
         "device": device,
-        "calibration_data_device": device,
-        "offload_to_disk": False,
+        "offload": OffloadConfig(enabled=False),
     }
     if name == "gptq4":
         return GPTQConfig(**common), BACKEND.GPTQ_TORCH
@@ -164,7 +163,7 @@ def _build_config(
     if name == "mdbf":
         return MDBFConfig(
             target_bits=mdbf_target_bits, admm_steps=mdbf_admm_steps, admm_reg=mdbf_admm_reg,
-            device=device, offload_to_disk=False,
+            placement=PlacementConfig(device=device), offload=OffloadConfig(enabled=False),
         ), BACKEND.MDBF_TORCH
     if name == "awq4":
         # Match AutoAWQ's default `zero_point=True` (asymmetric).
@@ -183,9 +182,8 @@ def _build_config(
                 group_size=128,
                 sym=False,
                 desc_act=False,
-                device=device,
-                calibration_data_device=device,
-                offload_to_disk=False,
+                placement=PlacementConfig(device=device),
+                offload=OffloadConfig(enabled=False),
                 epochs=omniquant_epochs,
                 lwc_lr=omniquant_lwc_lr,
                 let_lr=omniquant_let_lr,
@@ -198,18 +196,16 @@ def _build_config(
     if name == "nf12":
         return (
             NF12Config(
-                device=device,
-                calibration_data_device=device,
-                offload_to_disk=False,
+                placement=PlacementConfig(device=device),
+                offload=OffloadConfig(enabled=False),
             ),
             BACKEND.NF12,
         )
     if name == "nvfp4":
         return (
             NVFP4Config(
-                device=device,
-                calibration_data_device=device,
-                offload_to_disk=False,
+                placement=PlacementConfig(device=device),
+                offload=OffloadConfig(enabled=False),
             ),
             BACKEND.AUTO,
         )
@@ -231,9 +227,8 @@ def _build_config(
                 rotation_seed=0,
                 shared_rotation=duquant_shared_rotation,
                 smoothing=not rtn,
-                device=device,
-                calibration_data_device=device,
-                offload_to_disk=False,
+                placement=PlacementConfig(device=device),
+                offload=OffloadConfig(enabled=False),
             ),
             BACKEND.DUQUANT_TORCH,
         )
@@ -247,9 +242,8 @@ def _build_config(
                 sensitivity_percent=0.0 if dense else 0.05,
                 outlier_mode="iqr" if iqr else "percent",
                 outlier_percent=0.0 if dense else 0.4,
-                device=device,
-                calibration_data_device=device,
-                offload_to_disk=False,
+                placement=PlacementConfig(device=device),
+                offload=OffloadConfig(enabled=False),
             ),
             BACKEND.SQUEEZELLM_TORCH,
         )
@@ -346,6 +340,7 @@ def _run_config(name: str, dense, tokenizer, calib_ids, eval_ids, args) -> Dict[
     started = time.perf_counter()
     model.quantize(
         CalibrationConfig(
+            device=args.device,
             dataset=[calib_ids],
             concat_size=args.calibration_seq_len,
             batch_size=1,

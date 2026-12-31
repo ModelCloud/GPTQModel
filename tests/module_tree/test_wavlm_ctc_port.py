@@ -15,6 +15,7 @@ from gptqmodel import (
     GPTQConfig,
     GPTQModel,
     HubConfig,
+    OffloadConfig,
     PlacementConfig,
 )
 from gptqmodel.models.definitions import unispeech_sat
@@ -166,7 +167,7 @@ def test_standalone_wavlm_round_trip(tmp_path, checkpoint, method):
         assert {name for name in owners if plan.find(name).quantize} == projections
         assert dense.awq_fold_declarations(block) == []
 
-    quant = method(bits=4, group_size=16, device="cpu", offload_to_disk=method is GPTQConfig, fallback=None)
+    quant = method(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=method is GPTQConfig), fallback=None)
     model = GPTQModel.load(tmp_path, quant=quant, dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH)
     rows = [dict(model.processor(signal, sampling_rate=16000)) for signal in waveforms()]
     model.quantize(CalibrationConfig(dataset=rows, batch_size=1, min_length=1), backend=BACKEND.TORCH)
@@ -189,7 +190,7 @@ def test_standalone_wavlm_round_trip(tmp_path, checkpoint, method):
 
 @pytest.mark.parametrize("method", [GPTQConfig, AWQConfig])
 def test_ctc_round_trip(tmp_path, checkpoint, method):
-    quant = method(bits=4, group_size=16, device="cpu", offload_to_disk=method is GPTQConfig)
+    quant = method(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=method is GPTQConfig))
     if method is AWQConfig:
         quant.fallback = None
     model = GPTQModel.load(tmp_path, quant=quant, dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH)
@@ -389,7 +390,7 @@ def test_speaker_round_trip(tmp_path, method, speaker_model, definition):
     dense.save(source, state_dict=weights)
     Wav2Vec2FeatureExtractor(return_attention_mask=True, do_normalize=False).save(source)
     Wav2Vec2FeatureExtractor(do_normalize=True).save(tmp_path)
-    quant = method(bits=4, group_size=16, device="cpu", offload_to_disk=method is GPTQConfig, fallback=None)
+    quant = method(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=method is GPTQConfig), fallback=None)
     options = {"dtypes": DtypeConfig(compute=torch.bfloat16), "backend": BACKEND.TORCH}
     model = GPTQModel.load(tmp_path, quant=quant, hub=HubConfig(subfolder="speaker", offline=True), **options)
     assert type(model) is definition

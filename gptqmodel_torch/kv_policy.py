@@ -206,9 +206,13 @@ class KVCacheConfig:
     radix: RadixConfig | None = None
     quant: SealKVConfig | TurboQuantConfig | None = None
     state: LeapQuantConfig | None = None
+    max_cache_len: int | None = None
     attn: Literal["native", "gather"] = "native"
 
     def __post_init__(self):
+        if self.max_cache_len is not None:
+            if self.backend != "static" or type(self.max_cache_len) is not int or self.max_cache_len < 1:
+                raise ValueError("max_cache_len requires a static cache and a positive integer")
         if self.state is not None:
             if not isinstance(self.state, LeapQuantConfig):
                 raise TypeError("state requires LeapQuantConfig")
@@ -237,3 +241,28 @@ class KVCacheConfig:
             not isinstance(quant, SealKVConfig) or quant.balance or quant.dynamic or quant.two_direction_fit
         ):
             raise ValueError("Paged KV requires plain SealKV without MLX or value-fit options")
+
+
+@dataclass(frozen=True, kw_only=True)
+class BatchingConfig:
+    """Request and token budgets. The runtime scheduler can infer both from its workload."""
+
+    max_batch_size: int | None = 8
+    max_batch_tokens: int | None = None
+
+    def __post_init__(self):
+        for name in ("max_batch_size", "max_batch_tokens"):
+            value = getattr(self, name)
+            if value is not None and (type(value) is not int or value < 1):
+                raise ValueError(f"{name} must be a positive integer or None")
+
+
+def dispatch_batch_size(batching: BatchingConfig | None) -> int:
+    """Native dispatch has a fixed request cap and cannot budget prompt tokens."""
+    if batching is None:
+        batching = BatchingConfig()
+    if not isinstance(batching, BatchingConfig):
+        raise TypeError("batching must be a BatchingConfig")
+    if batching.max_batch_tokens is not None or batching.max_batch_size is None:
+        raise ValueError("Native dispatch requires max_batch_size and does not support max_batch_tokens")
+    return batching.max_batch_size

@@ -90,7 +90,7 @@ def test_planar_model_quantize_save_reload_inference(bits: int, tmp_path: Path):
         group_size=32,
         desc_act=False,
         format=FORMAT.GPTQ_P,
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
     )
 
     model = GPTQModel.load(str(model_dir), quant=quantize_config, backend=BACKEND.TORCH)
@@ -209,7 +209,7 @@ def test_planar_model_resave_preserves_qzeros_and_logits(bits: int, tmp_path: Pa
         group_size=32,
         desc_act=False,
         format=FORMAT.GPTQ_P,
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
     )
     model = GPTQModel.load(str(model_dir), quant=quantize_config, backend=BACKEND.TORCH)
     model.quantize(CalibrationConfig(dataset=calibration, batch_size=1, min_length=1), backend=BACKEND.TORCH)

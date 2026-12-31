@@ -14,6 +14,7 @@ import torch.nn.functional as F
 from torch import nn
 from torch.utils._python_dispatch import TorchDispatchMode
 
+from gptqmodel import OffloadConfig
 from gptqmodel.looper.named_module import NamedModule
 from gptqmodel.looper.twla_processor import TwlaProcessor, _nll, apply_ila_amp
 from gptqmodel.models._const import DEVICE
@@ -2038,7 +2039,7 @@ def test_config_rejects_unsupported_values(kwargs):
 
 
 def test_config_ila_amp_disables_disk_offload():
-    assert TWLAConfig(ila_amp=True, offload_to_disk=True).offload_to_disk is False
+    assert TWLAConfig(ila_amp=True, offload=OffloadConfig(enabled=True)).offload.enabled is False
 
 
 def test_config_dict_roundtrip():
@@ -2069,7 +2070,7 @@ def _solver_task(*, with_hessian: bool):
         kotms_iters=2,
         kotms_guard=False,
         act_bits=16,
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
     )
     task = TWLA(module=named, qcfg=cfg)
     if with_hessian:
@@ -2127,7 +2128,7 @@ def test_solver_guard_reuses_e2m_result_without_feedback(monkeypatch):
         kotms_iters=2,
         kotms_guard=True,
         act_bits=16,
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
     )
     task = TWLA(module=named, qcfg=cfg)
     task.nsamples = 0
@@ -2164,7 +2165,7 @@ def test_solver_kotms_preserves_packed_codes_and_replay_under_autocast(device):
     inputs = torch.randn(128, 64, generator=generator)
     inputs[:, :8] += 1.3 * inputs[:, 8:16]
     cfg = TWLAConfig(
-        group_size=32, kotms=True, kotms_iters=4, kotms_guard=False, offload_to_disk=False,
+        group_size=32, kotms=True, kotms_iters=4, kotms_guard=False, offload=OffloadConfig(enabled=False),
     )
 
     def run(enabled):
@@ -2204,7 +2205,7 @@ def test_solver_rejects_metadata_underflow():
         e2m_iters=15,
         kotms=False,
         act_bits=16,
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
     )
     task = TWLA(module=named, qcfg=cfg)
     task.nsamples = 0
@@ -2216,7 +2217,7 @@ def test_solver_rejects_metadata_underflow():
 def test_solver_rejects_an_oversized_rotation_before_calibration():
     layer = nn.Linear(16496, 4, bias=False)
     with pytest.raises(ValueError, match=r"TWLA: .*dense rotation factor"):
-        TWLA(layer, TWLAConfig(offload_to_disk=False))
+        TWLA(layer, TWLAConfig(offload=OffloadConfig(enabled=False)))
 
 
 def test_solver_replays_an_oversized_capture_only_projection_without_rotation(monkeypatch):
@@ -2230,7 +2231,7 @@ def test_solver_replays_an_oversized_capture_only_projection_without_rotation(mo
         raise AssertionError("TWLA allocated a rotation for a capture-only projection")
 
     monkeypatch.setattr(torch, "eye", fail)
-    task = TWLA(named, TWLAConfig(offload_to_disk=False))
+    task = TWLA(named, TWLAConfig(offload=OffloadConfig(enabled=False)))
     replay, *_ = task.quantize()
 
     assert task.take_replay_pack().replay is replay
@@ -2347,7 +2348,7 @@ def test_ila_amp_helper_assigns_bits_within_budget():
         ila_amp_avg_bits=4.0,
         ila_amp_rows=2,
         ila_amp_seq_len=4,
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
     )
     generator = torch.Generator().manual_seed(43)
     input_ids = torch.randint(0, 16, (2, 4), generator=generator)
@@ -2365,7 +2366,7 @@ def test_ila_amp_helper_assigns_bits_within_budget():
 
 def test_ila_amp_helper_skips_a_model_without_twla_modules():
     model = SimpleNamespace(model=_ToyLM([]))
-    cfg = TWLAConfig(ila_amp=True, offload_to_disk=False)
+    cfg = TWLAConfig(ila_amp=True, offload=OffloadConfig(enabled=False))
     input_ids = torch.zeros((1, 2), dtype=torch.long)
     assert apply_ila_amp(model, cfg, (input_ids, torch.ones_like(input_ids))) is None
 

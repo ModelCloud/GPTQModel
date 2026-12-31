@@ -11,7 +11,9 @@ from pathlib import Path
 import pytest
 import torch
 
-from gptqmodel_torch import KVCacheConfig, RadixConfig
+from gptqmodel import OffloadConfig
+from gptqmodel.utils.load_policy import PlacementConfig
+from gptqmodel_torch import BatchingConfig, KVCacheConfig, RadixConfig
 
 
 _QWEN4_ALIASES = {"qwen4_dense": "qwen4", "qwen4dense": "qwen4", "qwen4moe": "qwen4_moe"}
@@ -31,9 +33,9 @@ def _save_model(model, dst, *, max_shard_size, save_original_format=None, state_
         model.save_pretrained(dst, **kwargs)
         return
 
-    from gptqmodel.reshard import ShardConfig
+    from gptqmodel.reshard import SaveConfig, ShardConfig
 
-    kwargs = {"shard": ShardConfig(layout="flat", max_shard_size=max_shard_size)}
+    kwargs = {"config": SaveConfig(shard=ShardConfig(layout="flat", max_shard_size=max_shard_size))}
     if save_original_format is not None:
         kwargs["save_original_format"] = save_original_format
     if state_dict is not None:
@@ -764,7 +766,7 @@ def _worker(mode, root, device):
         model(**prompts[1], use_cache=True)
         continued = model(input_ids=torch.tensor([[7]], device=device), cache=first.cache, use_cache=True)
         torch.testing.assert_close(continued.logits.float(), results["decode0"], atol=0, rtol=0)
-        engine = model.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=3, attn="gather", radix=RadixConfig()), max_batch_size=2)
+        engine = model.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=3, attn="gather", radix=RadixConfig()), batching=BatchingConfig(max_batch_size=2))
         events = {i: [] for i in range(len(prompts))}
         for i, p in enumerate(prompts):
             engine.submit(i, p["input_ids"][0].tolist(), processor_inputs=p, max_new_tokens=4)
@@ -996,7 +998,7 @@ def production_qwen3_vl(tmp_path_factory, request):
 
     root = tmp_path_factory.mktemp("production_qwen3_vl")
     _source(root, request.param)
-    quant = AWQConfig(bits=4, group_size=16, sym=False, device="cpu", offload_to_disk=False, fallback=None)
+    quant = AWQConfig(bits=4, group_size=16, sym=False, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=False), fallback=None)
     model = GPTQModel.load(
         str(root / "source"),
         quant=quant,

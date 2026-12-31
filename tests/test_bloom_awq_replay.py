@@ -21,6 +21,7 @@ from gptqmodel.models.ports.native.bloom.modeling_bloom import BloomForCausalLM,
 from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
 from gptqmodel.quantization.awq.quantize.scale import apply_scale
 from gptqmodel.quantization.config import AWQConfig, CalibrationConfig
+from gptqmodel.utils.load_policy import PlacementConfig
 
 
 @pytest.fixture(autouse=True)
@@ -106,7 +107,7 @@ def _case(*, batch=3, heads=4, post_layernorm=False, dtype=torch.float32):
 def _processor(case, *, chunked=True, fallback=None):
     return AWQProcessor(
         tokenizer=None,
-        qcfg=AWQConfig(device="cpu", group_size=8, fallback=fallback, scale_search_chunked_activations=chunked),
+        qcfg=AWQConfig(placement=PlacementConfig(device="cpu"), group_size=8, fallback=fallback, scale_search_chunked_activations=chunked),
         calibration=CalibrationConfig(batch_size=1),
         gptq_model=case.wrapper,
         model=case.model,
@@ -377,7 +378,7 @@ def test_bloom_awq_cpu_quantization_completes(tmp_path, post_layernorm):
     ).save_pretrained(tmp_path)
     assert list(tmp_path.glob("*.safetensors"))
     assert not list(tmp_path.glob("*.bin"))
-    qcfg = AWQConfig(device="cpu", group_size=16, fallback=None)
+    qcfg = AWQConfig(placement=PlacementConfig(device="cpu"), group_size=16, fallback=None)
     model = GPTQModel.load(str(tmp_path), quant=qcfg, backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16))
     calibration = [
         {"input_ids": torch.tensor([[4, 5, 6, 7, 4, 5, 6, 7]]), "attention_mask": torch.ones(1, 8, dtype=torch.long)}

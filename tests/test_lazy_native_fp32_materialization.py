@@ -6,7 +6,16 @@ import pytest
 import torch
 from safetensors.torch import load_file, save_file
 
-from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, EagerAttn, GPTQModel, PlacementConfig, RemoteCodeConfig
+from gptqmodel import (
+    BACKEND,
+    CalibrationConfig,
+    DtypeConfig,
+    EagerAttn,
+    GPTQModel,
+    OffloadConfig,
+    PlacementConfig,
+    RemoteCodeConfig,
+)
 from gptqmodel.models.definitions.klear import KlearQModel
 from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
 from gptqmodel.quantization.config import AWQConfig
@@ -36,8 +45,7 @@ def test_public_awq_native_fp32_pack_and_two_reloads(tmp_path, dtype, offload):
     tokenizer = _build_local_tokenizer(native)
     calibration = _build_calibration_dataset(tokenizer)
     config = AWQConfig(
-        bits=4, group_size=16, device="cpu", fallback=None, offload_to_disk=offload,
-        offload_to_disk_path=str(tmp_path / "offload"),
+        bits=4, group_size=16, placement=PlacementConfig(device="cpu"), fallback=None, offload=OffloadConfig(enabled=offload, path=str(tmp_path / 'offload')),
     )
     model = GPTQModel.load(str(native), quant=config, backend=BACKEND.TORCH,
                           dtypes=DtypeConfig(compute=dtype), attn=EagerAttn(), remote=RemoteCodeConfig(model=False, tokenizer=False))

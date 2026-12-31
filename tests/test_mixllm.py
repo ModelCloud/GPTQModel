@@ -12,6 +12,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
+from gptqmodel import OffloadConfig
 from gptqmodel.quantization import FORMAT
 from gptqmodel.quantization.config import METHOD, MixLLMConfig
 
@@ -126,8 +127,7 @@ def test_mixllm_tiny_model_quantize_save_reload(tmp_path, offload_to_disk):
     build_wordlevel_tokenizer().save(source_dir)
     qcfg = MixLLMConfig(
         bits=4, high_bits=8, group_size=128, high_percent=10,
-        offload_to_disk=offload_to_disk, device="cpu",
-        offload_to_disk_path=str(tmp_path / "offload"),
+        offload=OffloadConfig(enabled=offload_to_disk, path=str(tmp_path / 'offload')), placement=PlacementConfig(device="cpu"),
     )
     model = GPTQModel.load(str(source_dir), quant=qcfg, dtypes=DtypeConfig(compute=torch.bfloat16))
     if offload_to_disk:
@@ -161,7 +161,7 @@ def test_quantizer_guards_nonfinite_weights_and_handles_degenerate_groups():
     from gptqmodel.quantization.config import MixLLMConfig
     from gptqmodel.quantization.mixllm import MixLLM
 
-    cfg = MixLLMConfig(bits=4, high_bits=8, group_size=128, high_percent=0, use_clip=False, offload_to_disk=False)
+    cfg = MixLLMConfig(bits=4, high_bits=8, group_size=128, high_percent=0, use_clip=False, offload=OffloadConfig(enabled=False))
     bad = nn.Linear(128, 2, bias=False)
     bad.weight.data[0, 0] = float("nan")
     with pytest.raises(ValueError, match="finite"):
@@ -293,7 +293,7 @@ def test_linear_tiling_bias_dtype_lock_and_effective_weight():
     linear = nn.Linear(256, 8, bias=True)
     cfg = MixLLMConfig(
         bits=4, high_bits=8, group_size=128, high_percent=0, use_clip=True,
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
     )
     task = MixLLM(module=linear, qcfg=cfg, high_rows=[1, 4])
     result, _, _ = task.quantize()
@@ -372,7 +372,7 @@ def test_all_high_rows_and_empty_low_payload_round_trip():
     linear = nn.Linear(256, 3, bias=False)
     cfg = MixLLMConfig(
         bits=4, high_bits=8, group_size=128, high_percent=100,
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
     )
     result, _, _ = MixLLM(module=linear, qcfg=cfg, high_rows=[0, 1, 2]).quantize()
     assert result.low_rows == 0 and result.high_rows == 3
@@ -400,7 +400,7 @@ def test_pack_validates_result_metadata():
     linear = nn.Linear(256, 3, bias=False)
     cfg = MixLLMConfig(
         bits=4, high_bits=8, group_size=128, high_percent=0,
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
     )
     result, _, _ = MixLLM(module=linear, qcfg=cfg, high_rows=[1]).quantize()
     module = MixLLMLinear(

@@ -23,12 +23,13 @@ from module_tree.looper_doubles import ModelDouble
 from tokenizers import Tokenizer, models
 from transformers import LlamaConfig, LlamaForCausalLM, PreTrainedTokenizerFast
 
-from gptqmodel import BACKEND, CalibrationConfig
+from gptqmodel import BACKEND, CalibrationConfig, OffloadConfig
 from gptqmodel.looper import inflight_layer as run_exit_module
 from gptqmodel.looper.module_looper import ModuleLooper
 from gptqmodel.models.definitions.llama import LlamaQModel
 from gptqmodel.quantization import QuantizeConfig
 from gptqmodel.quantization.config import AutoDtypeCast
+from gptqmodel.utils.load_policy import PlacementConfig
 
 
 CALIBRATION = [{"input_ids": [1, 3, 5, 7, 9, 11, 13, 15], "attention_mask": [1] * 8}]
@@ -169,9 +170,8 @@ def _build_qmodel(tmp_path: Path) -> LlamaQModel:
             bits=4,
             group_size=32,
             desc_act=False,
-            device="cpu",
-            offload_to_disk=True,
-            offload_to_disk_path=str(tmp_path / "offload"),
+            placement=PlacementConfig(device="cpu"),
+            offload=OffloadConfig(enabled=True, path=str(tmp_path / 'offload')),
             auto_dtype_cast=AutoDtypeCast.OFF,
         ),
         model_local_path=str(source),
@@ -184,7 +184,7 @@ def test_failed_quantize_does_not_leak_offload_bundles(tmp_path, monkeypatch):
     from gptqmodel.looper import stage_layer
 
     qmodel = _build_qmodel(tmp_path)
-    offload_root = Path(qmodel.quantize_config.offload_to_disk_path)
+    offload_root = Path(qmodel.quantize_config.offload.path)
     real_offload = stage_layer.offload_to_disk
 
     def slow_offload(**kwargs):

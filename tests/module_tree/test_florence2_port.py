@@ -17,6 +17,7 @@ from gptqmodel import (
     GPTQConfig,
     GPTQModel,
     HubConfig,
+    OffloadConfig,
     PlacementConfig,
 )
 from gptqmodel.models.definitions.florence2 import Florence2QModel
@@ -151,7 +152,7 @@ def test_nested_processor_resolves_selected_image_and_tokenizer(source, tmp_path
 @pytest.mark.parametrize("config_class", [GPTQConfig, AWQConfig])
 def test_released_key_aliases_quantize_save_reload(source, tmp_path, config_class):
     root, dense = source
-    quant = config_class(bits=4, group_size=32, device="cpu", fallback=None, offload_to_disk=True)
+    quant = config_class(bits=4, group_size=32, placement=PlacementConfig(device="cpu"), fallback=None, offload=OffloadConfig(enabled=True))
     wrapper = GPTQModel.load(root, quant=quant, dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH, hub=HubConfig(offline=True))
     image = torch.arange(3 * 16 * 20).remainder(256).reshape(3, 16, 20).to(torch.uint8)
     row = dict(wrapper.processor(images=image, text="<CAPTION>"))

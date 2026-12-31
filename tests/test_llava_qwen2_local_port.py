@@ -485,7 +485,7 @@ def test_public_awq_image_calibration_pack_infer_and_safetensors_reload(tmp_path
                    image_grid_pinpoints=[[size, size]])
     model.save(tmp_path)
     _write_tokenizer(tmp_path)
-    wrapper = GPTQModel.load(str(tmp_path), quant=AWQConfig(device="cpu", group_size=16, fallback=None),
+    wrapper = GPTQModel.load(str(tmp_path), quant=AWQConfig(placement=PlacementConfig(device="cpu"), group_size=16, fallback=None),
                              backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16))
     size = model.get_vision_tower().image_processor.crop_size["height"]
     conversation = [{"role": "user", "content": [{"type": "image", "image": Image.new("RGB", (size, size), (50, 100, 150))},

@@ -14,6 +14,7 @@ import pytest
 import torch
 import torch.nn as nn
 
+from gptqmodel import OffloadConfig
 from gptqmodel.looper.named_module import NamedModule
 from gptqmodel.nn_modules.qlinear import _scales_for_storage
 from gptqmodel.quantization.config import (
@@ -334,7 +335,7 @@ def test_rtn_smooth_mse_uses_the_fp16_scale_storage_floor():
         linear.weight.fill_(1e-7)
 
     qcfg = RTNConfig(
-        bits=4, group_size=128, sym=True, smooth=SmoothMSE(), offload_to_disk=False,
+        bits=4, group_size=128, sym=True, smooth=SmoothMSE(), offload=OffloadConfig(enabled=False),
     )
     _quantized, scale, _zero, _g_idx, *_ = RTN(linear, qcfg).quantize()
 
@@ -354,7 +355,7 @@ def test_rtn_smooth_rowcol_bounds_the_restored_scale():
         group_size=128,
         sym=True,
         smooth=SmoothRowCol(axis="row"),
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
     )
     _quantized, scale, _zero, _g_idx, *_ = RTN(linear, qcfg).quantize()
 

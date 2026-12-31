@@ -8,6 +8,7 @@ from gptqmodel.models import auto
 from gptqmodel.models.base import BaseQModel
 from gptqmodel.models.definitions.hunyuan_vl import HunYuanVLQModel
 from gptqmodel.models.ports.native.auto import CONFIG_MAPPING
+from gptqmodel.utils.load_policy import PlacementConfig
 from gptqmodel.utils.model import MODALITY
 
 
@@ -62,7 +63,7 @@ def test_hunyuan_vl_keeps_multimodal_and_embedding_modules_in_base_dtype():
 def test_hunyuan_vl_materialize_uses_canonical_device_and_module_path():
     qmodel = object.__new__(HunYuanVLQModel)
     nn.Module.__init__(qmodel)
-    qmodel.quantize_config = SimpleNamespace(device="cuda")
+    qmodel.quantize_config = SimpleNamespace(placement=PlacementConfig(device="cuda"))
     parent = nn.Module()
     parent.token_embedding = nn.Embedding(8, 4, device="meta")
     calls = []

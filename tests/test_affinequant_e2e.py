@@ -11,7 +11,7 @@ import pytest
 import torch
 from safetensors import safe_open
 
-from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, PlacementConfig
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, OffloadConfig, PlacementConfig, SaveConfig
 from gptqmodel.looper.affinequant_processor import AffineQuantProcessor
 from gptqmodel.nn_modules.qlinear.affinequant import AffineQuantLinear
 from gptqmodel.quantization.affinequant_codec import payload_bytes, stored_bpw
@@ -63,7 +63,7 @@ def test_affinequant_checkpoint_keeps_lwc_bounds(tmp_path, sym):
     saved_scales = []
     for lwc in (False, True):
         qcfg = AffineQuantConfig(
-            group_size=8, sym=sym, epochs=0, lwc=lwc, use_shift=False, device="cpu"
+            group_size=8, sym=sym, epochs=0, lwc=lwc, use_shift=False, placement=PlacementConfig(device="cpu")
         )
         model = GPTQModel.load(str(source_dir), quant=qcfg, dtypes=DtypeConfig(compute=torch.float32))
         model.quantize(CalibrationConfig(dataset=_calibration(), batch_size=1, min_length=1))
@@ -81,7 +81,7 @@ def test_affinequant_checkpoint_keeps_lwc_bounds(tmp_path, sym):
 
 def test_affinequant_failed_quantization_releases_packed_replay(tmp_path, monkeypatch):
     source_dir = _tiny_model_dir(tmp_path)
-    qcfg = AffineQuantConfig(group_size=8, epochs=0, device="cpu")
+    qcfg = AffineQuantConfig(group_size=8, epochs=0, placement=PlacementConfig(device="cpu"))
     model = GPTQModel.load(str(source_dir), quant=qcfg, dtypes=DtypeConfig(compute=torch.float32))
     process = AffineQuantProcessor.process
     captured = []
@@ -127,8 +127,8 @@ def test_affinequant_tiny_model_quantize_save_reload(tmp_path, sym, use_matrix, 
         use_shift=True,
         lwc=True,
         layout_version="affinequant-v1",
-        offload_to_disk=False,
-        device=quant_device,
+        offload=OffloadConfig(enabled=False),
+        placement=PlacementConfig(device=quant_device),
     )
     model = GPTQModel.load(str(source_dir), quant=qcfg, dtypes=DtypeConfig(compute=dtype))
     model.quantize(
@@ -142,7 +142,7 @@ def test_affinequant_tiny_model_quantize_save_reload(tmp_path, sym, use_matrix, 
     assert torch.isfinite(before).all()
 
     output_dir = tmp_path / "quantized"
-    model.save(str(output_dir), meta={"description": "AffineQuant fixture"})
+    model.save(str(output_dir), config=SaveConfig(meta={"description": "AffineQuant fixture"}))
 
     payload = json.loads((output_dir / "config.json").read_text())
     quantization = payload["quantization_config"]
@@ -267,7 +267,7 @@ def test_affinequant_inconsistent_metadata_is_rejected(tmp_path, field, value):
         use_shift=True,
         lwc=False,
         layout_version="affinequant-v1",
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
     )
     model = GPTQModel.load(str(source_dir), quant=qcfg, dtypes=DtypeConfig(compute=torch.float32))
     model.quantize(CalibrationConfig(dataset=_calibration(), batch_size=1, min_length=1))

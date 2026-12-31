@@ -14,8 +14,10 @@ convention, so the applied damping is the one the config asked for.
 import pytest
 import torch
 
+from gptqmodel import OffloadConfig
 from gptqmodel.quantization.config import QuantizeConfig
 from gptqmodel.quantization.qqq import QQQ
+from gptqmodel.utils.load_policy import PlacementConfig
 
 
 ROWS, COLUMNS = 32, 64
@@ -43,8 +45,8 @@ def _task(hessian, *, damp_percent, damp_auto_increment):
         sym=True,
         damp_percent=damp_percent,
         damp_auto_increment=damp_auto_increment,
-        device="cpu",
-        offload_to_disk=False,
+        placement=PlacementConfig(device="cpu"),
+        offload=OffloadConfig(enabled=False),
     )
     task = QQQ(layer, qcfg=qcfg)
     task.quantizer.configure(4, perchannel=True, sym=True, groupsize=16)

@@ -108,7 +108,7 @@ def test_gguf_quantize_config_round_trip():
     assert cfg.runtime_bits.quality is None
     assert cfg.group_size == -1
     assert cfg.desc_act is False
-    assert cfg.quant_method == METHOD.GGUF
+    assert cfg.method == METHOD.GGUF
     assert cfg.export_quant_method() == METHOD.GGUF
     assert isinstance(cfg.smoother, SmootherConfig)
     assert isinstance(cfg.smooth, SmoothMAD)
@@ -132,7 +132,7 @@ def test_gguf_quantize_config_round_trip():
     assert reloaded.format == cfg.format
     assert reloaded.bits == 4
     assert reloaded.runtime_bits == "q4_0"
-    assert reloaded.quant_method == METHOD.GGUF
+    assert reloaded.method == METHOD.GGUF
     assert reloaded.export_quant_method() == cfg.export_quant_method()
     assert isinstance(reloaded.smooth, SmoothMAD)
     assert reloaded.smooth.k == pytest.approx(1.25)
@@ -155,7 +155,7 @@ def test_bitsandbytes_quantize_config_round_trip_4bit():
         smoother=SmoothMAD(k=1.2),
     )
 
-    assert cfg.quant_method == METHOD.BITSANDBYTES
+    assert cfg.method == METHOD.BITSANDBYTES
     assert cfg.format == "nf4"
     assert cfg.bits == 4
     assert cfg.block_size == 128
@@ -182,7 +182,7 @@ def test_bitsandbytes_quantize_config_round_trip_4bit():
 def test_bitsandbytes_quantize_config_round_trip_8bit():
     cfg = BitsAndBytesConfig(bits=8)
 
-    assert cfg.quant_method == METHOD.BITSANDBYTES
+    assert cfg.method == METHOD.BITSANDBYTES
     assert cfg.format == "int8"
     assert cfg.bits == 8
     assert cfg.uses_weight_only_lifecycle() is True
@@ -193,7 +193,7 @@ def test_bitsandbytes_quantize_config_round_trip_8bit():
     assert isinstance(reloaded, BitsAndBytesConfig)
     assert reloaded.bits == 8
     assert reloaded.format == "int8"
-    assert reloaded.quant_method == METHOD.BITSANDBYTES
+    assert reloaded.method == METHOD.BITSANDBYTES
 
 
 def test_gguf_config_registers_smoother_preprocessor():
@@ -310,7 +310,7 @@ def test_rtn_quantize_config_supports_gguf_bits_round_trip(
     reloaded = QuantizeConfig.from_quant_config(payload)
 
     assert isinstance(reloaded, GGUFConfig)
-    assert reloaded.quant_method == METHOD.GGUF
+    assert reloaded.method == METHOD.GGUF
     assert reloaded.format == format
     assert reloaded.bits == bit_width
     assert reloaded.runtime_bits.bits == bit_width

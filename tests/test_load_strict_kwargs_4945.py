@@ -26,6 +26,7 @@ from gptqmodel import (
     EagerAttn,
     GPTQModel,
     HubConfig,
+    OffloadConfig,
     PlacementConfig,
     SDPAttn,
     Tokenizer,
@@ -73,8 +74,8 @@ def quantized_checkpoint(tmp_path_factory, source_model_path):
         quant=GPTQConfig(
             bits=4,
             group_size=128,
-            device="cpu",
-            offload_to_disk=False,
+            placement=PlacementConfig(device="cpu"),
+            offload=OffloadConfig(enabled=False),
         ),
         backend=BACKEND.TORCH,
         dtypes=DtypeConfig(compute=torch.float16),

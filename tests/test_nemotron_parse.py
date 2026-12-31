@@ -10,7 +10,16 @@ import pytest
 import torch
 from PIL import Image
 
-from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, DtypeConfig, GPTQConfig, GPTQModel, PlacementConfig
+from gptqmodel import (
+    BACKEND,
+    AWQConfig,
+    CalibrationConfig,
+    DtypeConfig,
+    GPTQConfig,
+    GPTQModel,
+    OffloadConfig,
+    PlacementConfig,
+)
 from gptqmodel.models.definitions.nemotron_parse import NemotronParseQModel, checkpoint_key_for_load
 from gptqmodel.models.ports.nemotron_parse.modeling import NemotronParseConfig, NemotronParseForConditionalGeneration
 from gptqmodel.models.ports.nemotron_parse.processing import NemotronParseImageProcessor, NemotronParseProcessor
@@ -112,7 +121,7 @@ def test_document_quantization(tmp_path, method, tied):
     model.save(tmp_path)
     processor.save(tmp_path)
     data = processor(images=Image.new("RGB", (22, 30)), text="a b c " * 10)
-    cfg = method(bits=4, group_size=16, device="cpu", offload_to_disk=False)
+    cfg = method(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=False))
     wrapped = GPTQModel.load(str(tmp_path), quant=cfg, backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.bfloat16))
     wrapped.quantize(CalibrationConfig(dataset=[data], batch_size=1, min_length=1), backend=BACKEND.TORCH)
     output = tmp_path / "packed"

@@ -11,6 +11,7 @@ from types import SimpleNamespace
 import pytest
 import torch
 
+from gptqmodel import OffloadConfig
 from gptqmodel.models.auto import MODEL_MAP
 from gptqmodel.models.definitions.mistral_large4 import MistralLarge4QModel
 from gptqmodel.models.loader import _convert_model_with_defuser
@@ -128,7 +129,7 @@ def test_every_decoder_weight_has_a_declared_owner(monkeypatch):
 
 
 def test_awq_is_rejected_and_fusion_is_unqualified():
-    config = QuantizeConfig(method=METHOD.AWQ, offload_to_disk=False)
+    config = QuantizeConfig(method=METHOD.AWQ, offload=OffloadConfig(enabled=False))
     with pytest.raises(NotImplementedError):
         MistralLarge4QModel._load_source(
             src="unused",

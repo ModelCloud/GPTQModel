@@ -16,9 +16,10 @@ from tokenizers.pre_tokenizers import Whitespace
 from tokenizers.trainers import WordLevelTrainer
 from transformers import LlamaConfig, LlamaForCausalLM, PreTrainedTokenizerFast
 
-from gptqmodel import BACKEND, GPTQModel, QuantizeConfig
+from gptqmodel import BACKEND, GPTQModel, OffloadConfig, QuantizeConfig
 from gptqmodel.quantization import METHOD
 from gptqmodel.quantization.config import CalibrationConfig
+from gptqmodel.utils.load_policy import PlacementConfig
 
 
 pytestmark = pytest.mark.skipif(
@@ -68,7 +69,7 @@ def test_gptq_quantizes_on_mps(tmp_path):
         for text in TEXTS
     ]
     qcfg = QuantizeConfig(
-        bits=4, group_size=128, desc_act=False, device="mps", method=METHOD.GPTQ, offload_to_disk=False
+        bits=4, group_size=128, desc_act=False, placement=PlacementConfig(device="mps"), method=METHOD.GPTQ, offload=OffloadConfig(enabled=False)
     )
     model = GPTQModel.load(str(tmp_path), quant=qcfg, backend=BACKEND.TORCH)
 

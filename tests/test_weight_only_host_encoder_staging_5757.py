@@ -21,11 +21,13 @@ import pytest
 import torch
 from torch import nn
 
+from gptqmodel import OffloadConfig
 from gptqmodel.looper.weight_only_processor import WeightOnlyProcessor
 from gptqmodel.models.base import BaseQModel
 from gptqmodel.nn_modules.qlinear.gguf import GGUFTorchLinear
 from gptqmodel.quantization.config import BitsAndBytesConfig, GGUFConfig, NF12Config, RTNConfig
 from gptqmodel.utils.backend import BACKEND
+from gptqmodel.utils.load_policy import PlacementConfig
 
 
 _SIZE = 128
@@ -64,7 +66,7 @@ def _model(native: nn.Module, config) -> _OneProjection:
 
 
 def _gguf_config(device: str) -> GGUFConfig:
-    return GGUFConfig(bits="q4_0", smoother=None, offload_to_disk=False, device=device)
+    return GGUFConfig(bits="q4_0", smoother=None, offload=OffloadConfig(enabled=False), placement=PlacementConfig(device=device))
 
 
 def _run(model: _OneProjection, *, pack_failure: bool = False):
@@ -159,7 +161,7 @@ def test_bitsandbytes_accelerator_run_keeps_the_host_source_on_the_host():
     pytest.importorskip("bitsandbytes")
 
     native = _native()
-    placements = _run(_model(native, BitsAndBytesConfig(bits=4, device="cuda:0")))
+    placements = _run(_model(native, BitsAndBytesConfig(bits=4, placement=PlacementConfig(device="cuda:0"))))
 
     assert placements == ["cpu", "cpu", "cpu"], placements
 
@@ -169,11 +171,11 @@ def test_nf12_accelerator_run_leaves_staging_to_its_native_encoder():
     """NF12 stages an eligible host source itself, so the looper must not."""
 
     host_native = _native()
-    _run(_model(host_native, NF12Config(device="cpu")))
+    _run(_model(host_native, NF12Config(placement=PlacementConfig(device="cpu"))))
     cpu_bytes = _packed_bytes(host_native.model.layers[0].proj)
 
     accelerator_native = _native()
-    placements = _run(_model(accelerator_native, NF12Config(device="cuda:0")))
+    placements = _run(_model(accelerator_native, NF12Config(placement=PlacementConfig(device="cuda:0"))))
 
     assert placements == ["cpu", "cpu", "cpu"], placements
     assert _packed_bytes(accelerator_native.model.layers[0].proj) == cpu_bytes
@@ -185,7 +187,7 @@ def test_rtn_accelerator_run_still_quantizes_on_the_device():
 
     native = _native()
     placements = _run(
-        _model(native, RTNConfig(device="cuda:0", bits=4, group_size=32, format="gptq"))
+        _model(native, RTNConfig(placement=PlacementConfig(device="cuda:0"), bits=4, group_size=32, format="gptq"))
     )
 
     assert placements == ["cpu", "cuda", "cuda"], placements

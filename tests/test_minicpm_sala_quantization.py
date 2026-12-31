@@ -12,7 +12,7 @@ import torch
 from tokenizers import Tokenizer
 from tokenizers.models import WordLevel
 
-from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, EagerAttn, GPTQModel, PlacementConfig
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, EagerAttn, GPTQModel, OffloadConfig, PlacementConfig
 from gptqmodel.models.definitions.minicpm_sala import MiniCPMSALAQModel
 from gptqmodel.models.ports.runtime import TokenizersBackend
 from gptqmodel.nn_modules.qlinear import BaseQuantLinear
@@ -100,8 +100,8 @@ def test_plain_quantization_round_trip_and_generate(tmp_path, quantizer):
         quantize_config = GPTQConfig(
             bits=4,
             group_size=16,
-            device="cpu",
-            offload_to_disk=False,
+            placement=PlacementConfig(device="cpu"),
+            offload=OffloadConfig(enabled=False),
             fallback=None,
         )
         backend = BACKEND.TORCH
@@ -110,8 +110,8 @@ def test_plain_quantization_round_trip_and_generate(tmp_path, quantizer):
         quantize_config = AWQConfig(
             bits=4,
             group_size=16,
-            device="cpu",
-            offload_to_disk=False,
+            placement=PlacementConfig(device="cpu"),
+            offload=OffloadConfig(enabled=False),
             fallback=None,
         )
         backend = BACKEND.AWQ_TORCH

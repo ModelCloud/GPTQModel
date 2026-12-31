@@ -7,8 +7,9 @@ import pytest
 import torch
 from test_checkpoint_quantization import _tiny_native
 
-from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, QuantizeConfig
+from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, OffloadConfig, QuantizeConfig
 from gptqmodel.looper import forward_executor
+from gptqmodel.utils.load_policy import PlacementConfig
 
 
 @pytest.mark.parametrize("device", [
@@ -26,7 +27,7 @@ def test_serial_replay_places_each_layer_once_per_pass(tmp_path, monkeypatch, de
 
     monkeypatch.setattr(forward_executor, "rehome_module_to_device", record_rehome)
     config = QuantizeConfig(
-        bits=4, group_size=32, device=device, offload_to_disk=False, auto_forward_data_parallel=False,
+        bits=4, group_size=32, placement=PlacementConfig(device=device), offload=OffloadConfig(enabled=False), auto_forward_data_parallel=False,
     )
     model = GPTQModel.load(str(native), quant=config, backend=BACKEND.TORCH)
     model.quantize(CalibrationConfig(dataset=rows, batch_size=1, min_length=1), backend=BACKEND.TORCH)

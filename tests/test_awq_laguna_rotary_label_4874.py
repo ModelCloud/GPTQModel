@@ -171,7 +171,7 @@ def test_awq_quantize_on_laguna_with_varying_lengths_completes(tmp_path):
 
     model = GPTQModel.load(
         str(model_dir),
-        quant=AWQConfig(bits=4, group_size=32, device="cpu"),
+        quant=AWQConfig(bits=4, group_size=32, placement=PlacementConfig(device="cpu")),
         dtypes=DtypeConfig(compute=torch.float16),
     )
 

@@ -81,7 +81,7 @@ def _quantize(
     output: Path,
     patch_model=None,
 ) -> dict:
-    quantize_config = QuantizeConfig(bits=4, group_size=32, device="cpu")
+    quantize_config = QuantizeConfig(bits=4, group_size=32, placement=PlacementConfig(device="cpu"))
     # FP32 calibration keeps the forward independent of the batch shape: in
     # BF16 the GEMM blocking changes with `batch_size`, which alone moves expert
     # codes by ~10% and would mask the padding effect under test.

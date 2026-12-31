@@ -1,10 +1,12 @@
 import pytest
 import torch
 
+from gptqmodel import OffloadConfig
 from gptqmodel.models.definitions.deepseek_vl_v2 import DeepSeekVLV2QModel
 from gptqmodel.models.local import LocalModelLoader
 from gptqmodel.models.ports.deepseek_vl_v2.configuration_deepseek_vl_v2 import DeepseekVLV2Config
 from gptqmodel.models.ports.deepseek_vl_v2.modeling_deepseek_vl_v2 import DeepseekVLV2ForCausalLM
+from gptqmodel.utils.load_policy import PlacementConfig
 
 
 def tiny_config(use_mla=False, **overrides):
@@ -462,7 +464,7 @@ def test_featureless_awq_packs_or_rejects_missing_features(
         model=model, qlinear_kernel=AwqTorchLinear, rotary_embedding=None, lm_head="language.lm_head"
     )
     options = {"fallback": None} if disable_feature_fallback else {}
-    qcfg = AWQConfig(device="cpu", group_size=-1, bits=4, sym=False, **options)
+    qcfg = AWQConfig(placement=PlacementConfig(device="cpu"), group_size=-1, bits=4, sym=False, **options)
     processor = AWQProcessor(
         tokenizer=None,
         qcfg=qcfg,
@@ -682,8 +684,8 @@ def test_awq_quantize_tiny_deepseek_vl2_replays_rotary_seq_len(tmp_path, monkeyp
         quant=AWQConfig(
             bits=4,
             group_size=16,
-            offload_to_disk=False,
-            device="cpu",
+            offload=OffloadConfig(enabled=False),
+            placement=PlacementConfig(device="cpu"),
         ),
         dtypes=DtypeConfig(compute=torch.float16),
         remote=RemoteCodeConfig(model=False, tokenizer=False),

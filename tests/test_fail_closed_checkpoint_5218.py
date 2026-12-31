@@ -30,6 +30,8 @@ import torch
 from safetensors.torch import load_file, save_file
 from torch import nn
 
+from gptqmodel import OffloadConfig
+
 
 IN_FEATURES = 128
 OUT_FEATURES = 64
@@ -654,7 +656,7 @@ def mixed_exl3_checkpoint(tmp_path, request):
         torch.manual_seed(5218)
         model = LlamaForCausalLM(config).half()
 
-    qcfg = EXL3Config(bits=3, offload_to_disk=False, tensor_storage={})
+    qcfg = EXL3Config(bits=3, offload=OffloadConfig(enabled=False), tensor_storage={})
     prefix = "model.layers.0.self_attn"
     q4nx_name = f"{prefix}.q"
     # A 48-word tile is valid for each of these codecs. A missing W3 Q4NX

@@ -14,11 +14,12 @@ import torch
 from tokenizers import Tokenizer, models, pre_tokenizers
 from transformers import LlamaConfig, LlamaForCausalLM, PreTrainedTokenizerFast
 
-from gptqmodel import BACKEND, DtypeConfig, GPTQModel
+from gptqmodel import BACKEND, DtypeConfig, GPTQModel, OffloadConfig
 from gptqmodel.quantization.awq.utils.packing_utils import reverse_awq_order, unpack_awq
 from gptqmodel.quantization.config import FORMAT, RTNConfig
 from gptqmodel.quantization.quantizer import Quantizer
 from gptqmodel.utils.importer import get_auto_backend_kernel_mapping
+from gptqmodel.utils.load_policy import PlacementConfig
 
 
 CHECKPOINT_TARGET = "model.layers.0.self_attn.q_proj"
@@ -62,8 +63,8 @@ def _quantize(directory):
         group_size=GROUP_SIZE,
         sym=False,
         format=FORMAT.GEMM,
-        device="cpu",
-        offload_to_disk=False,
+        placement=PlacementConfig(device="cpu"),
+        offload=OffloadConfig(enabled=False),
     )
     model = GPTQModel.load(str(directory), quant=qcfg, dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.AWQ_TORCH)
     model.quantize(backend=BACKEND.AWQ_TORCH)
@@ -134,7 +135,7 @@ def test_bf16_rtn_affine_normal_range_results_unchanged_5857(tmp_path):
 def test_bf16_symmetric_affine_scale_stays_finite_5857():
     """The symmetric zero-centered range uses the same overflow-prone span."""
 
-    qcfg = RTNConfig(bits=BITS, group_size=GROUP_SIZE, sym=True, device="cpu")
+    qcfg = RTNConfig(bits=BITS, group_size=GROUP_SIZE, sym=True, placement=PlacementConfig(device="cpu"))
     quantizer = Quantizer(qcfg=qcfg)
     quantizer.configure(perchannel=True)
     x = torch.zeros(1, GROUP_SIZE, dtype=torch.bfloat16)

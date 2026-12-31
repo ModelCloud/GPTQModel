@@ -6,7 +6,7 @@
 import os
 import tempfile
 
-from gptqmodel import Tokenizer
+from gptqmodel import OffloadConfig, Tokenizer
 from gptqmodel.nn_modules.qlinear.marlin import MarlinLinear
 from gptqmodel.utils.dataset_loader import load_dataset
 from gptqmodel.utils.torch import torch_empty_cache
@@ -501,7 +501,7 @@ class TestModelSave(unittest.TestCase):
     def test_model_save_with_non_persistent_buffer(self, offload_to_disk):
         quantize_config = QuantizeConfig(
             bits=4,
-            offload_to_disk=offload_to_disk,
+            offload=OffloadConfig(enabled=offload_to_disk),
         )
 
         model = GPTQModel.load(
@@ -568,7 +568,7 @@ class DummyQModel:
 
     def __init__(self):
         self.support_batch_quantize = False
-        self.quantize_config = types.SimpleNamespace(device=None, moe_routing_bypass=lambda: None)
+        self.quantize_config = types.SimpleNamespace(placement=PlacementConfig(device=None), moe_routing_bypass=lambda: None)
         self.layer_callback = None
 
 

@@ -12,7 +12,16 @@ from tokenizers import Tokenizer
 from tokenizers.models import WordLevel
 from transformers import AutoModelForCausalLM, Ernie4_5_MoeConfig, Ernie4_5_MoeForCausalLM, PreTrainedTokenizerFast
 
-from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, EagerAttn, GPTQModel, PlacementConfig, RemoteCodeConfig
+from gptqmodel import (
+    BACKEND,
+    CalibrationConfig,
+    DtypeConfig,
+    EagerAttn,
+    GPTQModel,
+    OffloadConfig,
+    PlacementConfig,
+    RemoteCodeConfig,
+)
 from gptqmodel.models.auto import MODEL_MAP
 from gptqmodel.models.definitions.ernie4_5_moe import Ernie4_5_MoeQModel
 from gptqmodel.models.loader import _convert_model_with_defuser
@@ -217,7 +226,7 @@ def test_original_numbered_experts_and_legacy_statics_checkpoint_load_exactly(tm
 def test_awq_scales_and_quantizes_every_native_projection_and_preserves_routers(tmp_path, caplog, dtype):
     source = tmp_path / "source"
     reference, marker = checkpoint(source, num_hidden_layers=2, intermediate_size=32, moe_intermediate_size=16)
-    qcfg = AWQConfig(bits=4, group_size=16, device="cpu", offload_to_disk=False)
+    qcfg = AWQConfig(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=False))
     model = GPTQModel.load(str(source), quant=qcfg, backend=BACKEND.TORCH,
                           dtypes=DtypeConfig(compute=dtype), attn=EagerAttn())
     reference_state = reference.state_dict()

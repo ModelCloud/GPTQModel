@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 import torch
 
-from gptqmodel_torch import KVCacheConfig, RadixConfig
+from gptqmodel_torch import BatchingConfig, KVCacheConfig, RadixConfig
 
 
 _ROOT = Path(__file__).resolve().parents[1]
@@ -442,7 +442,7 @@ def _run(mode, checkpoint, device, destination, state_atol=None):
                 tokens[key].append(new.item())
                 ids = torch.cat((ids, new), dim=-1)
     else:
-        dispatch = model.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=2, attn="gather", radix=RadixConfig()), max_batch_size=2)
+        dispatch = model.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=2, attn="gather", radix=RadixConfig()), batching=BatchingConfig(max_batch_size=2))
         dispatch.submit("first", prompts["first"], max_new_tokens=_NEW_TOKENS)
         events = []
         shared_pages = ()

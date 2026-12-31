@@ -7,7 +7,8 @@ import pytest
 import torch
 from safetensors.torch import load_file
 
-from gptqmodel import ShardConfig
+from gptqmodel import OffloadConfig, SaveConfig, ShardConfig
+from gptqmodel.utils.load_policy import PlacementConfig
 from tests.test_standalone_llama import _worker, compare_decoding
 
 
@@ -34,7 +35,7 @@ def packed(tmp_path_factory, request):
     )
     torch.manual_seed(932)
     model = Qwen4ForCausalLM(config).half().eval()
-    model.save(root / "source", shard=ShardConfig(layout="flat", max_shard_size="48KB"))
+    model.save(root / "source", config=SaveConfig(shard=ShardConfig(layout="flat", max_shard_size="48KB")))
     save_tokenizer(root / "source")
     publish_checkpoint(root, request.param)
     return root / "packed"
@@ -47,7 +48,7 @@ def publish_checkpoint(root, mode):
         from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, EagerAttn, GPTQModel
         from gptqmodel.quantization import AWQConfig
 
-        quant = AWQConfig(bits=4, group_size=32, sym=False, device="cpu", offload_to_disk=False, fallback=None)
+        quant = AWQConfig(bits=4, group_size=32, sym=False, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=False), fallback=None)
         wrapper = GPTQModel.load(
             str(root / "source"), quant=quant, backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16), attn=EagerAttn()
         )

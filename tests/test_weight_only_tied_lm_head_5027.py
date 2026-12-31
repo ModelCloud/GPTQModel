@@ -25,6 +25,7 @@ from transformers import LlamaConfig, LlamaForCausalLM, PreTrainedTokenizerFast
 
 from gptqmodel import DtypeConfig, GPTQModel
 from gptqmodel.quantization.config import CalibrationConfig, RTNConfig
+from gptqmodel.utils.load_policy import PlacementConfig
 from gptqmodel.utils.tied_weights import lm_head_quantization_is_tied
 
 
@@ -129,8 +130,8 @@ def test_rtn_lm_head_on_a_tied_model_is_refused_before_any_layer(tmp_path, offlo
     """The default offload path must fail up front, not after the layer loop."""
 
     _save_tiny_tied_model(tmp_path)
-    qcfg = RTNConfig(bits=4, group_size=32, lm_head=True, device="cpu")
-    qcfg.offload_to_disk = offload_to_disk
+    qcfg = RTNConfig(bits=4, group_size=32, lm_head=True, placement=PlacementConfig(device="cpu"))
+    qcfg.offload.enabled = offload_to_disk
     model = GPTQModel.load(str(tmp_path), quant=qcfg, dtypes=DtypeConfig(compute=torch.float16))
 
     first_proj = model.model.model.layers[0].self_attn.q

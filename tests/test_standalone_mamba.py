@@ -29,7 +29,7 @@ def packed_mamba(request, tmp_path_factory):
     }
     torch.manual_seed(850)
     if request.param == "mamba2":
-        from gptqmodel import ShardConfig
+        from gptqmodel import SaveConfig, ShardConfig
         from gptqmodel.models.ports.mamba_ssm import Mamba2Config, Mamba2ForCausalLM
 
         config = Mamba2Config(
@@ -40,7 +40,7 @@ def packed_mamba(request, tmp_path_factory):
         config = AutoConfig.for_model(request.param, **parameters)
         model = AutoModelForCausalLM.from_config(config)
     if request.param == "mamba2":
-        model.half().save(folder / "dense", shard=ShardConfig(max_shard_size="32KB"))
+        model.half().save(folder / "dense", config=SaveConfig(shard=ShardConfig(max_shard_size="32KB")))
     else:
         model.half().save_pretrained(folder / "dense", max_shard_size="32KB")
     PreTrainedTokenizerFast(

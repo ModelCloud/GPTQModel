@@ -24,11 +24,13 @@ import pytest
 import torch
 from torch import nn
 
+from gptqmodel import OffloadConfig
 from gptqmodel.models import base as base_module
 from gptqmodel.models._const import CPU, DEVICE
 from gptqmodel.models.auto import MODEL_MAP
 from gptqmodel.models.base import BaseQModel
 from gptqmodel.models.ports.native.auto import CONFIG_MAPPING
+from gptqmodel.utils.load_policy import PlacementConfig
 from gptqmodel.utils.model import get_module_name
 
 
@@ -121,9 +123,8 @@ def _definition(model_type, offload_to_disk):
     definition.model = model
     definition.model_local_path = ""
     definition.quantize_config = SimpleNamespace(
-        device=DEVICE.CUDA,
-        offload_to_disk=offload_to_disk,
-        offload_to_disk_path="/offload",
+        placement=PlacementConfig(device=DEVICE.CUDA),
+        offload=OffloadConfig(enabled=offload_to_disk, path='/offload'),
     )
     definition._checkpoint_source_lock = threading.RLock()
     definition.checkpoint_source = None
@@ -234,10 +235,10 @@ def test_disk_release_keeps_a_tied_head_on_the_released_embedding(tmp_path, monk
     _tiny_tied_lfm2_vl_checkpoint(checkpoint)
     qmodel = GPTQModel.load(
         str(checkpoint),
-        quant=QuantizeConfig(bits=4, group_size=32, offload_to_disk_path=str(tmp_path / "offload")),
+        quant=QuantizeConfig(bits=4, group_size=32, offload=OffloadConfig(path=str(tmp_path / 'offload'))),
         placement=PlacementConfig(device="cpu"),
     )
-    assert qmodel.quantize_config.offload_to_disk and qmodel.checkpoint_source is not None
+    assert qmodel.quantize_config.offload.enabled and qmodel.checkpoint_source is not None
 
     token_embedding = qmodel.model.get_input_embeddings()
     released = {}

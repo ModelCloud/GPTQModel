@@ -28,6 +28,7 @@ from eager_ssm_kernels import eager_torch_ssm_kernels
 from torch import nn
 
 from gptqmodel.models.loader import _convert_model_with_defuser
+from gptqmodel.utils.load_policy import PlacementConfig
 from gptqmodel.utils.looper_helpers import clone_module_for_devices, release_module_replicas
 from tests.test_defuser_vendored_classes import _build, _Definition
 
@@ -193,7 +194,7 @@ def _quantize_expert_checkpoint(source, tokenizer, checkpoint, *, reference):
     model = GPTQModel.load(
         str(source),
         quant=QuantizeConfig(
-            bits=4, group_size=32, desc_act=False, device="cpu", method=METHOD.AWQ, format=FORMAT.GEMM,
+            bits=4, group_size=32, desc_act=False, placement=PlacementConfig(device="cpu"), method=METHOD.AWQ, format=FORMAT.GEMM,
         ),
         backend=BACKEND.TORCH,
     )

@@ -30,6 +30,7 @@ from torch import nn
 from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
 from gptqmodel.nn_modules.qlinear import GPTQQuantLinear, qzeros_standard_shape
 from gptqmodel.quantization import QuantizeConfig
+from gptqmodel.utils.load_policy import PlacementConfig
 from gptqmodel.utils.model import _materialize_hf_sym_qzeros
 
 
@@ -84,7 +85,7 @@ def _build_legacy_checkpoint(tmp_path):
     wrapped = GPTQModel.load(
         str(base),
         quant=QuantizeConfig(
-            bits=BITS, group_size=GROUP, desc_act=False, sym=True, device="cpu"
+            bits=BITS, group_size=GROUP, desc_act=False, sym=True, placement=PlacementConfig(device="cpu")
         ),
         backend=BACKEND.GPTQ_TORCH,
     )

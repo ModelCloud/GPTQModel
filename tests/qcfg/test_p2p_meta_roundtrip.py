@@ -5,7 +5,9 @@
 
 import pytest
 
+from gptqmodel import OffloadConfig
 from gptqmodel.quantization.config import QuantizeConfig
+from gptqmodel.utils.load_policy import PlacementConfig
 from gptqmodel.utils.p2p import P2PConfig, configure_p2p, get_p2p_config
 
 
@@ -19,21 +21,20 @@ def _restore_p2p_policy():
 
 
 def test_quantize_config_round_trips_p2p_mode_from_meta():
-    cfg = QuantizeConfig(p2p={"mode": "off"}, offload_to_disk=False)
+    cfg = QuantizeConfig(placement=PlacementConfig(p2p=P2PConfig(mode="off")), offload=OffloadConfig(enabled=False))
 
     payload = cfg.to_dict()
     assert payload["meta"]["p2p"]["mode"] == "off"
 
     reloaded = QuantizeConfig.from_quant_config(payload)
 
-    assert isinstance(reloaded.p2p, P2PConfig)
-    assert reloaded.p2p.mode == "off"
-    assert configure_p2p(reloaded.p2p).mode == "off"
-    assert reloaded.to_dict()["meta"]["p2p"] == reloaded.p2p.to_dict()
+    assert isinstance(reloaded.placement.p2p, P2PConfig)
+    assert reloaded.placement.p2p.mode == "off"
+    assert configure_p2p(reloaded.placement.p2p).mode == "off"
+    assert reloaded.to_dict()["meta"]["p2p"] == reloaded.placement.p2p.to_dict()
 
 
-@pytest.mark.parametrize("as_dict", [False, True], ids=["config", "dict"])
-def test_quantize_config_round_trips_full_p2p_policy(as_dict):
+def test_quantize_config_round_trips_full_p2p_policy():
     policy = P2PConfig(
         mode="on",
         probe=True,
@@ -43,15 +44,14 @@ def test_quantize_config_round_trips_full_p2p_policy(as_dict):
         use_torch_replicate=True,
         use_rocm_nested_peer_copy=True,
     )
-    cfg = QuantizeConfig(p2p=policy.to_dict() if as_dict else policy, offload_to_disk=False)
+    cfg = QuantizeConfig(placement=PlacementConfig(p2p=policy), offload=OffloadConfig(enabled=False))
 
     reloaded = QuantizeConfig.from_quant_config(cfg.to_dict())
 
-    assert reloaded.p2p == policy
+    assert reloaded.placement.p2p == policy
 
 
-@pytest.mark.parametrize("as_dict", [False, True], ids=["config", "dict"])
-def test_quantize_config_p2p_survives_save(tmp_path, as_dict):
+def test_quantize_config_p2p_survives_save(tmp_path):
     policy = P2PConfig(
         mode="off",
         probe=True,
@@ -61,13 +61,13 @@ def test_quantize_config_p2p_survives_save(tmp_path, as_dict):
         use_torch_replicate=True,
         use_rocm_nested_peer_copy=True,
     )
-    cfg = QuantizeConfig(p2p=policy.to_dict() if as_dict else policy, offload_to_disk=False)
+    cfg = QuantizeConfig(placement=PlacementConfig(p2p=policy), offload=OffloadConfig(enabled=False))
 
     cfg.save(tmp_path)
     loaded = QuantizeConfig.load(tmp_path)
 
-    assert isinstance(loaded.p2p, P2PConfig)
-    assert loaded.p2p == policy
+    assert isinstance(loaded.placement.p2p, P2PConfig)
+    assert loaded.placement.p2p == policy
     assert loaded.to_dict()["meta"]["p2p"] == policy.to_dict()
 
 
@@ -82,19 +82,19 @@ def test_quantize_config_p2p_survives_save(tmp_path, as_dict):
     ids=["dict", "config", "empty-dict", "none"],
 )
 def test_top_level_p2p_overrides_stale_meta_policy(override, expected):
-    cfg = QuantizeConfig(p2p={"mode": "off"}, offload_to_disk=False)
+    cfg = QuantizeConfig(placement=PlacementConfig(p2p=P2PConfig(mode="off")), offload=OffloadConfig(enabled=False))
     payload = cfg.to_dict()
 
     restored = QuantizeConfig.from_quant_config({**payload, "p2p": override})
 
-    assert restored.p2p == expected
+    assert restored.placement.p2p == expected
     assert restored.to_dict()["meta"]["p2p"] == (expected.to_dict() if expected is not None else None)
     assert payload["meta"]["p2p"]["mode"] == "off"
 
 
 @pytest.mark.parametrize("missing", [False, True], ids=["null", "legacy-missing"])
 def test_quantize_config_without_p2p_keeps_default_none(missing):
-    cfg = QuantizeConfig(offload_to_disk=False)
+    cfg = QuantizeConfig(offload=OffloadConfig(enabled=False))
     payload = cfg.to_dict()
     assert payload["meta"]["p2p"] is None
     if missing:
@@ -102,8 +102,8 @@ def test_quantize_config_without_p2p_keeps_default_none(missing):
 
     reloaded = QuantizeConfig.from_quant_config(payload)
 
-    assert cfg.p2p is None
-    assert reloaded.p2p is None
+    assert cfg.placement.p2p is None
+    assert reloaded.placement.p2p is None
 
 
 @pytest.mark.parametrize(
@@ -116,7 +116,7 @@ def test_quantize_config_without_p2p_keeps_default_none(missing):
     ids=["invalid-type", "invalid-mode", "invalid-probe-size"],
 )
 def test_quantize_config_rejects_invalid_meta_p2p(policy, message):
-    payload = QuantizeConfig(offload_to_disk=False).to_dict()
+    payload = QuantizeConfig(offload=OffloadConfig(enabled=False)).to_dict()
     payload["meta"]["p2p"] = policy
 
     with pytest.raises(ValueError, match=message):

@@ -9,6 +9,7 @@ from transformers import AriaConfig as RefConfig
 from transformers import AriaForConditionalGeneration as RefModel
 from transformers import AriaImageProcessor as RefImageProcessor
 
+from gptqmodel import OffloadConfig
 from gptqmodel.models.definitions.aria import AriaQModel
 from gptqmodel.models.ports.aria.processing import AriaImageProcessor, AriaProcessor
 from gptqmodel.models.ports.runtime import TokenizersBackend
@@ -116,7 +117,7 @@ def test_image_calibration_packs_decoder_and_reloads(tmp_path, processor_rows):
     proc = image_processor()
     proc.save(src)
     cfg = AWQConfig(
-        device="cpu", bits=4, group_size=16, offload_to_disk=True, offload_to_disk_path=str(tmp_path / "offload")
+        placement=PlacementConfig(device="cpu"), bits=4, group_size=16, offload=OffloadConfig(enabled=True, path=str(tmp_path / 'offload'))
     )
     wrapper = GPTQModel.load(
         str(src), quant=cfg, backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16), attn=EagerAttn()

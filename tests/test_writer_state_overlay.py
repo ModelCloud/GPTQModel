@@ -9,9 +9,10 @@ import torch
 from safetensors import safe_open
 from safetensors.torch import save_file
 
-from gptqmodel import ShardConfig, reshard
+from gptqmodel import OffloadConfig, SaveConfig, ShardConfig, reshard
 from gptqmodel.models import writer
 from gptqmodel.utils import model as model_utils
+from gptqmodel.utils.load_policy import PlacementConfig
 
 
 class _FakeEXL3(torch.nn.Module):
@@ -352,7 +353,7 @@ def test_indexed_save_reads_only_auxiliary_tensor_owner(tmp_path, monkeypatch):
         json.dumps({"metadata": {}, "weight_map": weight_map}), encoding="utf-8"
     )
 
-    qcfg = QuantizeConfig(bits=4, group_size=32, desc_act=False, device="cpu", offload_to_disk=False)
+    qcfg = QuantizeConfig(bits=4, group_size=32, desc_act=False, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=False))
     model = GPTQModel.load(str(source), quant=qcfg, backend=BACKEND.GPTQ_TORCH)
     model.quantize(CalibrationConfig(dataset=CALIBRATION, batch_size=1, min_length=1), backend=BACKEND.GPTQ_TORCH)
     model.out_of_model_tensors = {"prefixes": ["mtp"]}
@@ -365,7 +366,7 @@ def test_indexed_save_reads_only_auxiliary_tensor_owner(tmp_path, monkeypatch):
 
     monkeypatch.setattr(writer, "safe_open", track)
     destination = tmp_path / "export"
-    model.save(str(destination), shard=ShardConfig(layout="single"))
+    model.save(str(destination), config=SaveConfig(shard=ShardConfig(layout="single")))
     published = load_file(destination / "model.safetensors")
     torch.testing.assert_close(published[extra_key], expected, rtol=0, atol=0)
     owner = source / weight_map[extra_key]
@@ -373,5 +374,5 @@ def test_indexed_save_reads_only_auxiliary_tensor_owner(tmp_path, monkeypatch):
 
     owner.unlink()
     with pytest.raises(ValueError, match="missing from or unreadable"):
-        model.save(str(tmp_path / "missing"), shard=ShardConfig(layout="single"))
+        model.save(str(tmp_path / "missing"), config=SaveConfig(shard=ShardConfig(layout="single")))
     assert not (tmp_path / "missing").exists()

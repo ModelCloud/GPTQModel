@@ -31,7 +31,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import torch
 from datashoal.hf_compat import load_dataset
 
-from gptqmodel import CalibrationConfig, DtypeConfig, GPTQModel, HubConfig, PlacementConfig
+from gptqmodel import CalibrationConfig, DtypeConfig, GPTQModel, HubConfig, OffloadConfig, PlacementConfig
 from gptqmodel.looper.twla_processor import apply_ila_amp
 from gptqmodel.nn_modules.qlinear.twla import TwlaTorchLinear
 from gptqmodel.quantization.config import (
@@ -82,8 +82,7 @@ def _build_config(name: str, args: argparse.Namespace):
         "sym": False,
         "desc_act": False,
         "device": args.device,
-        "calibration_data_device": args.device,
-        "offload_to_disk": False,
+        "offload": OffloadConfig(enabled=False),
     }
     if name == "rtn":
         return RTNConfig(**common)
@@ -134,7 +133,7 @@ def _quantize(name: str, args: argparse.Namespace, calibration: list[str], outpu
     torch.cuda.reset_peak_memory_stats(args.device)
     model = GPTQModel.load(args.model, quant=quant_config, dtypes=DtypeConfig.from_compute(torch.float16))
     model.quantize(
-        CalibrationConfig(dataset=calibration, batch_size=args.batch_size),
+        CalibrationConfig(device=args.device, dataset=calibration, batch_size=args.batch_size),
         backend=backend,
     )
     elapsed = time.perf_counter() - started

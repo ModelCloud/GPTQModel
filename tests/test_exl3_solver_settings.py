@@ -17,6 +17,7 @@ import torch
 from torch import nn
 
 import gptqmodel.looper.exllamav3_processor as processor_module
+from gptqmodel import OffloadConfig
 from gptqmodel.exllamav3.modules.quant.exl3_lib import quantize as exl3_quantize
 from gptqmodel.looper.exllamav3_processor import (
     EXL3Processor,
@@ -63,7 +64,7 @@ def test_per_module_rules_change_only_the_fields_they_name():
             "+:.*up_proj": {"solver": GRID},
         },
     )
-    restored = QuantizeConfig(**json.loads(json.dumps(config.to_dict(), default=str)))
+    restored = QuantizeConfig.from_quant_config(json.loads(json.dumps(config.to_dict(), default=str)))
     for source in (config, restored):
         def resolve(name, source=source):
             return clone_exllamav3_config_for_module(source, f"model.layers.0.mlp.{name}")
@@ -76,7 +77,7 @@ def test_per_module_rules_change_only_the_fields_they_name():
 
 
 def test_returning_to_the_defaults_clears_the_saved_setting():
-    restored = QuantizeConfig(**EXL3Config(bits=3, solver={"damping": 0.1}).to_dict())
+    restored = QuantizeConfig.from_quant_config(EXL3Config(bits=3, solver={"damping": 0.1}).to_dict())
     restored.solver = LDLQSolverConfig()
     assert "solver" not in restored.to_dict()["meta"]
 
@@ -249,7 +250,7 @@ def _feed(processor, modules, batches):
 
 @pytest.mark.parametrize("shared", [False, True])
 def test_processor_solves_each_module_with_its_held_out_winner(monkeypatch, shared):
-    config = EXL3Config(bits=3, solver=GRID, offload_to_disk=False)
+    config = EXL3Config(bits=3, solver=GRID, offload=OffloadConfig(enabled=False))
     batches = _calibration(10, seed=3)
     processor, modules = _processor(config, batches)
     if shared:
@@ -305,18 +306,18 @@ def test_processor_solves_each_module_with_its_held_out_winner(monkeypatch, shar
 
 
 def test_a_fixed_solver_captures_no_second_hessian():
-    processor, _ = _processor(EXL3Config(bits=3, offload_to_disk=False), _calibration(3))
+    processor, _ = _processor(EXL3Config(bits=3, offload=OffloadConfig(enabled=False)), _calibration(3))
     assert all(task["capture"].exl3_held_out is None for task in processor.tasks.values())
 
 
 def test_too_few_batches_fail_before_calibration():
     with pytest.raises(ValueError, match="one calibration batch in 5, but this run has 4"):
-        _processor(EXL3Config(bits=3, solver=GRID, offload_to_disk=False), _calibration(4))
+        _processor(EXL3Config(bits=3, solver=GRID, offload=OffloadConfig(enabled=False)), _calibration(4))
 
 
 def test_a_module_without_held_out_rows_uses_the_first_candidate(monkeypatch):
     batches = _calibration(5)
-    processor, modules = _processor(EXL3Config(bits=3, solver=GRID, offload_to_disk=False), batches)
+    processor, modules = _processor(EXL3Config(bits=3, solver=GRID, offload=OffloadConfig(enabled=False)), batches)
     _feed(processor, modules, batches[:4])  # nothing routed here in the held-out batch
     name = NAMES[0]
     monkeypatch.setattr(processor_module, "quantize_exl3", None)

@@ -6,13 +6,14 @@ from types import SimpleNamespace
 import pytest
 import torch
 
+from gptqmodel import OffloadConfig
 from gptqmodel.looper.exllamav3_processor import EXL3Processor, clone_exllamav3_config_for_module
 from gptqmodel.quantization.config import EXL3Config, QuantizeConfig
 
 
 @pytest.mark.parametrize("bits", [1.5, 2.5, 3.5, "2.5"])
 def test_mul1_native_half_rate_survives_checkpoint_config(bits):
-    qc = EXL3Config(bits=bits, codebook="mul1", offload_to_disk=False)
+    qc = EXL3Config(bits=bits, codebook="mul1", offload=OffloadConfig(enabled=False))
     assert qc.runtime_bits == float(bits)
     payload = qc.to_dict()
     assert payload["bits"] == float(bits)
@@ -28,7 +29,7 @@ def test_half_rate_survives_head_and_dynamic_resolution():
         head_bits="3.5",
         codebook="mul1",
         dynamic={projection: {"bits": "1.5"}},
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
     )
     restored = QuantizeConfig.from_quant_config(cfg.to_dict())
     assert restored.head_bits == 3.5
@@ -48,7 +49,7 @@ def test_dynamic_half_rate_can_select_its_own_codebook():
         bits=2,
         codebook="mcg",
         dynamic={projection: {"bits": 2.5, "codebook": "mul1"}},
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
     )
     resolved = clone_exllamav3_config_for_module(cfg, projection)
     assert (resolved.runtime_bits, resolved.codebook) == (2.5, "mul1")
@@ -68,7 +69,7 @@ def test_q4nx_recipe_reaches_projection_quantizer_after_config_round_trip(bits):
             projection: {"bits": bits, "codebook": " Q4NX "},
             "model.layers.0.self_attn.q_proj": {"bits": 4},
         },
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
     )
     restored = QuantizeConfig.from_quant_config(cfg.to_dict())
     resolved = clone_exllamav3_config_for_module(restored, projection)
@@ -92,7 +93,7 @@ def test_head_rate_uses_its_dynamic_codebook_after_config_round_trip(lm_head_nam
         lm_head=True,
         head_bits="6",
         dynamic={lm_head_name: {"bits": 4, "codebook": " MCG ", **head_override}},
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
     )
     restored = QuantizeConfig.from_quant_config(cfg.to_dict())
     assert restored.head_bits == 6
@@ -125,14 +126,14 @@ def test_head_rate_is_checked_when_dynamic_codebook_does_not_match_head():
         lm_head=True,
         head_bits=6,
         dynamic={"not_the_head": {"bits": 4, "codebook": "mcg"}},
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
     )
     with pytest.raises(ValueError, match=r"q4nx supports.*head_bits=6"):
         clone_exllamav3_config_for_module(cfg, "lm_head")
 
 
 def test_head_bits_enables_lm_head_quantization():
-    cfg = EXL3Config(bits=4.0, head_bits=6, offload_to_disk=False)
+    cfg = EXL3Config(bits=4.0, head_bits=6, offload=OffloadConfig(enabled=False))
 
     # `head_bits` is the EXL3 request to quantize the output head. The looper
     # only visits the head when `lm_head` is true, so the rate must not be
@@ -152,7 +153,7 @@ def test_head_bits_respects_an_explicit_lm_head_false():
         bits=4.0,
         head_bits=6,
         lm_head=False,
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
     )
 
     # An explicit opt-out wins over the implied request. A tied-head run
@@ -166,7 +167,7 @@ def test_head_bits_absent_does_not_enable_lm_head_quantization():
     cfg = EXL3Config(
         bits=4.0,
         lm_head=False,
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
     )
 
     assert cfg.head_bits is None
@@ -206,7 +207,7 @@ def test_exl3_save_load_save_drops_injected_lm_head_group_size(tmp_path):
     cfg = EXL3Config(
         bits=4,
         head_bits=6,
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
     )
     # ModuleLooper._loop_impl injects this GPTQ-style rule after construction
     # when lm_head is enabled, so it bypasses __post_init__ normalization.
@@ -276,7 +277,7 @@ def test_q4nx_rejects_other_rates_in_global_and_dynamic_config(bits):
 @pytest.mark.parametrize("bits,codebook", [(2.5, "3inst"), (2.25, "mul1"), (4.5, "mul1")])
 def test_unsupported_rate_and_codebook_pairs_are_rejected(bits, codebook):
     with pytest.raises(ValueError, match="Native half-bit rates"):
-        EXL3Config(bits=bits, codebook=codebook, offload_to_disk=False)
+        EXL3Config(bits=bits, codebook=codebook, offload=OffloadConfig(enabled=False))
 
 
 @pytest.mark.parametrize("bits", [2.5, 2.25, 3.5, 7.75, "2.5"])

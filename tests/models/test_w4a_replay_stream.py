@@ -9,6 +9,7 @@ import torch
 import torch.nn.functional as F
 from transformers import LlamaConfig, LlamaForCausalLM
 
+from gptqmodel import OffloadConfig
 from gptqmodel.looper.gptq_processor import GPTQProcessor
 from gptqmodel.looper.named_module import NamedModule
 from gptqmodel.nn_modules.hooked_linear import HookedLinear
@@ -432,7 +433,7 @@ def test_replay_hessian_input_matches_encoded_stream(mode, skip_first):
             "mode": mode,
             **({"recipe": "least_squares"} if mode == "w4a_nvfp4" else {}),
         },
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
         dynamic={"-:^model.layers\\.0\\.": {}} if skip_first else None,
     )
     layer = model.model.layers[1 if skip_first else 0]
@@ -493,7 +494,7 @@ def test_replay_preserves_pristine_residual_with_zero_branches(mode):
             "mode": mode,
             **({"recipe": "least_squares"} if mode == "w4a_nvfp4" else {}),
         },
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
     )
     layer = model.model.layers[0]
     install_w4a_llama_replay(model, qcfg)
@@ -528,7 +529,7 @@ def test_replay_norm_consumes_pristine_residual(mode):
             "mode": mode,
             **({"recipe": "least_squares"} if mode == "w4a_nvfp4" else {}),
         },
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
     )
     layer = model.model.layers[0]
     captured = []
@@ -641,7 +642,7 @@ def test_installed_replay_rounds_pre_rotated_down_operand_once(monkeypatch, mode
             "mode": mode,
             **({"recipe": "least_squares"} if mode == "w4a_nvfp4" else {}),
         },
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
     )
     calls = []
 

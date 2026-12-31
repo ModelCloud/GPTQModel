@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 import torch
 
-from gptqmodel_torch import KVCacheConfig, RadixConfig
+from gptqmodel_torch import BatchingConfig, KVCacheConfig, RadixConfig
 from tests.test_standalone_mimo_v2_media import _tokens
 
 
@@ -188,7 +188,7 @@ def _run(entry, source, root, mode, device):
         precomputed = model(ids, mm_encoder_outputs=encoded).logits
         torch.testing.assert_close(precomputed.cpu(), outputs["a.prefill"], atol=0, rtol=0)
 
-        dispatcher = model.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=2, attn="gather", radix=RadixConfig()), max_batch_size=2)
+        dispatcher = model.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=2, attn="gather", radix=RadixConfig()), batching=BatchingConfig(max_batch_size=2))
         dispatcher.submit("text", prompt, max_new_tokens=1)
         assert len(_tokens(dispatcher, 1, steps=len(prompt) + 10)["text"]) == 1
         text_pages = set(map(id, dispatcher._prefix.values()))

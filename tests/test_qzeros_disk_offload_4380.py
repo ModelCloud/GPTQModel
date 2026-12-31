@@ -23,7 +23,7 @@ from tokenizers.trainers import WordLevelTrainer
 from torch import nn
 from transformers import LlamaConfig, LlamaForCausalLM, PreTrainedTokenizerFast
 
-from gptqmodel import BACKEND, DtypeConfig, GPTQModel, HubConfig, PlacementConfig
+from gptqmodel import BACKEND, DtypeConfig, GPTQModel, HubConfig, OffloadConfig, PlacementConfig
 from gptqmodel.nn_modules.qlinear.torch import TorchLinear
 from gptqmodel.quantization import FORMAT, QuantizeConfig
 from gptqmodel.utils.offload import FILE_BACKED_NAME, offload_to_disk, undo_offload_to_disk
@@ -253,7 +253,7 @@ def test_offload_bundle_round_trips_through_gptqmodel_load(tmp_path):
         desc_act=False,
         sym=True,
         format=FORMAT.GPTQ,
-        offload_to_disk=False,
+        offload=OffloadConfig(enabled=False),
     ).save(str(checkpoint))
     _save_tokenizer(str(checkpoint))
 

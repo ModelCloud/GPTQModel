@@ -8,6 +8,7 @@ import pytest
 import torch
 import torch.nn as nn
 
+from gptqmodel import OffloadConfig
 from gptqmodel.looper.named_module import NamedModule
 from gptqmodel.looper.tesseraq_processor import TesseraQProcessor
 from gptqmodel.quantization.cdquant import CDQuant, solve_cdquant_weight
@@ -64,7 +65,7 @@ def _run_quantease(weight, inputs, *, desc_act, damp_percent=0.0):
             rounds=4,
             relax_projection=False,
             damp_percent=damp_percent,
-            offload_to_disk=False,
+            offload=OffloadConfig(enabled=False),
             mse=0.0,
         ),
     )
@@ -130,7 +131,7 @@ def test_cdquant_quantize_weight_dead_column_does_not_set_owc_grid():
     hessian = inputs.T @ inputs
     layer = nn.Linear(8, 4, bias=False)
     layer.weight.data.copy_(_with_dead_weight(weight, _DEAD))
-    task = CDQuant(layer, CDQuantConfig(bits=4, group_size=8, offload_to_disk=False))
+    task = CDQuant(layer, CDQuantConfig(bits=4, group_size=8, offload=OffloadConfig(enabled=False)))
     task.nsamples = inputs.shape[0]
     task.fallback = None
     result, _ = task.quantize_weight(_with_dead_weight(weight, _DEAD), hessian)
@@ -229,7 +230,7 @@ def test_signround_quantizer_retains_dead_column_from_hessian():
             iters=200,
             batch_size=8,
             seed=42,
-            offload_to_disk=False,
+            offload=OffloadConfig(enabled=False),
         ),
     )
     task.add_batch(inputs, None)
@@ -244,7 +245,7 @@ def test_signround_keeps_live_columns_missing_from_reservoir():
     layer.weight.data.copy_(_with_dead_weight(weight, _DEAD))
     task = SignRound(
         layer,
-        SignRoundConfig(bits=4, group_size=8, iters=2, calibration_rows=1, offload_to_disk=False),
+        SignRoundConfig(bits=4, group_size=8, iters=2, calibration_rows=1, offload=OffloadConfig(enabled=False)),
     )
     inputs[0, 0] = 1.0
     task.add_batch(inputs, None)

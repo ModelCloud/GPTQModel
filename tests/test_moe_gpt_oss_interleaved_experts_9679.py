@@ -74,7 +74,7 @@ def _quantize(model: GptOssForCausalLM, path):
         group_size=16,
         desc_act=False,
         sym=True,
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
         moe=MoEConfig(routing=ExpertsRoutingOverride()),
     )
     quantized = GPTQModel.load(str(native), quant=config, backend=BACKEND.TORCH)

@@ -15,6 +15,7 @@ import pytest
 import torch
 import torch.nn as nn
 
+from gptqmodel import OffloadConfig
 from gptqmodel.looper.named_module import NamedModule
 from gptqmodel.looper.native_processor import NATIVE_INPUTS_STATE_KEY, NativeProcessor
 from gptqmodel.quantization.config import (
@@ -247,7 +248,7 @@ def test_foem_omits_raw_weight_clone_at_zero_beta(device):
         named = NamedModule(layer, name="proj", full_name="model.layers.0.proj", layer_index=0)
         named.state[NATIVE_INPUTS_STATE_KEY] = [native]
         config = QuantizeConfig(
-            bits=4, group_size=8, desc_act=False, offload_to_disk=False,
+            bits=4, group_size=8, desc_act=False, offload=OffloadConfig(enabled=False),
             foem=FOEMConfig(alpha=0.25, beta=beta),
         )
         task = FOEM(named, config)
@@ -439,7 +440,7 @@ def test_native_correction_solve_preserves_packed_grid_under_autocast(device, ki
     native = replay + 0.4 * torch.randn(replay.shape, generator=generator)
     correction = GPTAQConfig(alpha=1.0) if kind == "gptaq" else FOEMConfig(alpha=1.0, beta=0.2)
     config = QuantizeConfig(
-        bits=4, group_size=8, desc_act=False, offload_to_disk=False, **{kind: correction},
+        bits=4, group_size=8, desc_act=False, offload=OffloadConfig(enabled=False), **{kind: correction},
     )
 
     def solve(enabled):

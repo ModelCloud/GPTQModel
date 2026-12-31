@@ -137,7 +137,7 @@ class _TypedDecoderLayer(nn.Module):
 
 def _make_processor(rotary: nn.Module, *, preserve_explicit_position_embeddings: bool = False) -> AWQProcessor:
     qcfg = QuantizeConfig(
-        quant_method=METHOD.AWQ,
+        method=METHOD.AWQ,
         format=FORMAT.GEMM,
         group_size=128,
     )

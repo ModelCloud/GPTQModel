@@ -8,6 +8,7 @@ import torch
 from torch import nn
 
 from gptqmodel.looper.stage_inputs_capture import StageInputsCapture
+from gptqmodel.utils.load_policy import PlacementConfig
 
 
 class FakeLayer(nn.Module):
@@ -34,10 +35,9 @@ class TestStageInputsCapture(unittest.TestCase):
         layer_names_list = layer_names
 
         quantize_config = MagicMock()
-        quantize_config.device = torch.device("cpu")
-        quantize_config.calibration_data_device = None
-        quantize_config.offload_to_disk = False
-        quantize_config.compute_device_filter = None
+        quantize_config.placement = PlacementConfig(device=torch.device('cpu'))
+        quantize_config.offload.enabled = False
+
 
         gptq_model = MagicMock()
         gptq_model.model = gptq_model_model or FakeModel()

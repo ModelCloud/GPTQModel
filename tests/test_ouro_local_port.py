@@ -15,8 +15,10 @@ from gptqmodel import (
     CalibrationConfig,
     DtypeConfig,
     GPTQModel,
+    OffloadConfig,
     PlacementConfig,
     RemoteCodeConfig,
+    SaveConfig,
     ShardConfig,
 )
 from gptqmodel.models.definitions.ouro import OuroQModel
@@ -253,7 +255,7 @@ def test_padded_cache_continuation_generation_and_safetensors(tmp_path, dtype, b
         assert torch.equal(greedy, manual)
         for cycle in range(2):
             path = tmp_path / str(cycle)
-            model.save(path, shard=ShardConfig(layout="flat", max_shard_size="20KB"))
+            model.save(path, config=SaveConfig(shard=ShardConfig(layout="flat", max_shard_size="20KB")))
             assert list(path.glob("*.safetensors")) and not list(path.glob("*.bin"))
             loaded = OuroQModel.loader.load(path, dtype=dtype, attn_implementation=backend).eval()
             for key, value in model.state_dict().items():
@@ -491,11 +493,10 @@ def test_public_awq_all_reused_linears_two_exact_reloads(tmp_path, kv_heads, off
     source_dir = tmp_path / "source"
     source, marker = write_checkpoint(source_dir, num_key_value_heads=kv_heads)
     qcfg = AWQConfig(
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
         group_size=16,
         fallback=None,
-        offload_to_disk=offload,
-        offload_to_disk_path=str(tmp_path / "offload") if offload else None,
+        offload=OffloadConfig(enabled=offload, path=str(tmp_path / 'offload') if offload else None),
     )
     loaded = GPTQModel.load(str(source_dir), quant=qcfg, backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16))
     assert (loaded.checkpoint_source is not None) is offload
@@ -582,7 +583,7 @@ def test_public_gptq_eora_calibrates_each_processor_on_its_own_capture(tmp_path)
     dataset, adapter_dataset = rows(1), rows(2)
 
     def quantize(adapter, **calibration):
-        qcfg = QuantizeConfig(bits=4, group_size=16, device="cpu", offload_to_disk=False, adapter=adapter)
+        qcfg = QuantizeConfig(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=False), adapter=adapter)
         loaded = GPTQModel.load(str(source_dir), quant=qcfg, backend=BACKEND.TORCH)
         loaded.quantize(CalibrationConfig(batch_size=1, min_length=1, **calibration), backend=BACKEND.TORCH)
         packed = {

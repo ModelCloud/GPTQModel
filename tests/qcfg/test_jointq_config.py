@@ -27,7 +27,7 @@ from gptqmodel.quantization.config import (
 
 
 def _json_round_trip(config):
-    return QuantizeConfig(**json.loads(json.dumps(config.to_dict())))
+    return QuantizeConfig.from_quant_config(json.loads(json.dumps(config.to_dict())))
 
 
 @pytest.mark.parametrize(

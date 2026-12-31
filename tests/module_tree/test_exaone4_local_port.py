@@ -21,6 +21,7 @@ from gptqmodel.models.auto import MODEL_MAP
 from gptqmodel.models.loader import _convert_model_with_defuser
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.quantization.config import AWQConfig
+from gptqmodel.utils.load_policy import PlacementConfig
 from gptqmodel.utils.model import get_layers_with_prefixes
 from gptqmodel_torch.attention_keys import canonicalize_attn_key
 from gptqmodel_torch.checkpoint_keys import (
@@ -140,7 +141,7 @@ def test_awq_scales_and_quantizes_every_native_linear_without_norm_folds(tmp_pat
         model=model, qlinear_kernel=None, rotary_embedding=None, lm_head="lm_head",
         awq_get_modules_for_scaling=planner.awq_get_modules_for_scaling,
     )
-    qcfg = AWQConfig(device="cpu", group_size=16, fallback=fallback)
+    qcfg = AWQConfig(placement=PlacementConfig(device="cpu"), group_size=16, fallback=fallback)
     processor = AWQProcessor(tokenizer=None, qcfg=qcfg, calibration=CalibrationConfig(), gptq_model=wrapper,
                              model=model, calculate_w_wq_diff=False)
     processor.draw_progress = lambda *args, **kwargs: None

@@ -86,7 +86,7 @@ def _write_tiny_checkpoint(path: Path, *, pad_token_id, tokenizer_files) -> Path
 
 
 def _quantize_config():
-    return QuantizeConfig(bits=4, group_size=16, desc_act=False, device="cpu")
+    return QuantizeConfig(bits=4, group_size=16, desc_act=False, placement=PlacementConfig(device="cpu"))
 
 
 @pytest.fixture(scope="module")

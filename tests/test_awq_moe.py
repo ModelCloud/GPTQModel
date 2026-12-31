@@ -56,7 +56,7 @@ class TestGroupSize(unittest.TestCase):
         quantize_config = QuantizeConfig(
             bits=4,
             group_size=group_size,
-            quant_method=METHOD.AWQ,
+            method=METHOD.AWQ,
             format=FORMAT.GEMM,
         )
 

@@ -17,12 +17,13 @@ import torch
 from tokenizers import Tokenizer, models
 from transformers import LlamaConfig, LlamaForCausalLM, PreTrainedTokenizerFast
 
-from gptqmodel import BACKEND, CalibrationConfig
+from gptqmodel import BACKEND, CalibrationConfig, OffloadConfig
 from gptqmodel.looper.module_looper import StopMainLoop
 from gptqmodel.models.definitions.llama import LlamaQModel
 from gptqmodel.nn_modules.hooked_linear import HookedLinear
 from gptqmodel.quantization import QuantizeConfig
 from gptqmodel.quantization.config import AutoDtypeCast
+from gptqmodel.utils.load_policy import PlacementConfig
 
 
 CALIBRATION = [{"input_ids": [1, 3, 5, 7, 9, 11, 13, 15], "attention_mask": [1] * 8}]
@@ -61,9 +62,8 @@ def _build_qmodel(tmp_path: Path) -> LlamaQModel:
             bits=4,
             group_size=32,
             desc_act=False,
-            device="cpu",
-            offload_to_disk=True,
-            offload_to_disk_path=str(tmp_path / "offload"),
+            placement=PlacementConfig(device="cpu"),
+            offload=OffloadConfig(enabled=True, path=str(tmp_path / 'offload')),
             auto_dtype_cast=AutoDtypeCast.OFF,
         ),
         model_local_path=str(source),

@@ -21,6 +21,8 @@ import torch
 from PIL import Image
 from safetensors.torch import load_file, save_file
 
+from gptqmodel import OffloadConfig
+
 
 FIXTURE_DIR = Path(__file__).parent / "fixtures" / "cleanroom" / "kimi_vl"
 
@@ -967,9 +969,8 @@ def test_tiny_gptq_quantize_pack_save_reload_and_generate(work_root, offload_to_
             bits=4,
             group_size=-1,
             desc_act=False,
-            device="cpu",
-            offload_to_disk=offload_to_disk,
-            offload_to_disk_path=str(work_root / "offload") if offload_to_disk else None,
+            placement=PlacementConfig(device="cpu"),
+            offload=OffloadConfig(enabled=offload_to_disk, path=str(work_root / 'offload') if offload_to_disk else None),
         ),
         backend=BACKEND.TORCH,
         dtypes=DtypeConfig(compute=torch.float32),

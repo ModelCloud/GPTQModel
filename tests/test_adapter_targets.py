@@ -23,6 +23,7 @@ from gptqmodel.adapter.targeting import (
     module_matches_targets_with_aliases,
 )
 from gptqmodel.quantization import QuantizeConfig
+from gptqmodel.utils.load_policy import PlacementConfig
 from gptqmodel.utils.model import (
     apply_dense_module_adapters,
     create_quant_module,
@@ -398,7 +399,7 @@ def _quantize_tiny_llama(tmp_path):
 
     model = GPTQModel.load(
         str(native),
-        quant=QuantizeConfig(bits=4, group_size=32, desc_act=False, device="cpu"),
+        quant=QuantizeConfig(bits=4, group_size=32, desc_act=False, placement=PlacementConfig(device="cpu")),
         backend=BACKEND.TORCH,
     )
     model.quantize(

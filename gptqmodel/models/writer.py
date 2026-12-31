@@ -1111,7 +1111,7 @@ def _stamp_save_meta(quantize_config) -> None:
 
 
 def _quant_runtime_format(quantize_config) -> tuple[Any, FORMAT]:
-    method = getattr(quantize_config, "method", getattr(quantize_config, "quant_method", None))
+    method = getattr(quantize_config, "method", None)
     if method == METHOD.QESC:
         method = METHOD.GPTQ
     return method, resolve_quant_format(quantize_config.format, method)
@@ -2804,6 +2804,8 @@ def ModelWriter(cls):
             shard = replace(shard, layer_prefixes=self.extract_layers_node())
 
         if getattr(self.quantize_config, "method", None) == METHOD.TT_BLOCKFLOAT:
+            if quantizer is not None or eora_dst is not None:
+                raise ValueError("Block float checkpoints do not support quantizer or eora_dst")
             # Block float is a pre-quantized storage format: the modules already
             # hold packed codes on the hardware grid, so the generic writer has
             # nothing to pack and would rebuild a dense model it cannot
@@ -2990,7 +2992,7 @@ def ModelWriter(cls):
                     dict.fromkeys([*declared, *dense_modules])
                 )
 
-        offload_root = self.quantize_config.offload_to_disk_path if getattr(self.quantize_config, "offload_to_disk", False) else None
+        offload_root = self.quantize_config.offload.path if getattr(getattr(self.quantize_config, "offload", None), "enabled", False) else None
 
         # Ordinary shell saves need native runtime tensors materialized. Exact
         # checkpoint passthrough instead reads untouched tensors directly under
@@ -3300,7 +3302,7 @@ def ModelWriter(cls):
                 "Model: per-layer output writes one sub-directory per decoder layer. "
                 "SGLang currently has a loading bug with this layout and cannot load it "
                 "directly; bypass it by loading with GPT-QModel, or re-save with "
-                "shard=None for SGLang deployments."
+                "SaveConfig(shard=None) for SGLang deployments."
             )
 
         previous_map = _read_safetensors_weight_map(save_dir)
@@ -3515,8 +3517,8 @@ def ModelWriter(cls):
 
         state_dict.clear()
 
-        # save lora
-        if self.quantize_config.adapter:
+        # Only a training run owns exportable EoRA tensors. Inference adapters are inputs.
+        if self.quantize_config.adapter and getattr(self, "lora_results", None):
             _eora_save(self, save_dir=eora_dst if eora_dst else self.quantize_config.adapter.path, model_save_dir=save_dir)
 
         # Copy any requested safetensors files without modifying the index

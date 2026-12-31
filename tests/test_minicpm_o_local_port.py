@@ -13,7 +13,7 @@ import torch
 from native_parity_naming import align_state
 from torch.nn import functional as F
 
-from gptqmodel import BACKEND, DtypeConfig, GPTQModel, PlacementConfig, RemoteCodeConfig
+from gptqmodel import BACKEND, DtypeConfig, GPTQModel, OffloadConfig, PlacementConfig, RemoteCodeConfig
 from gptqmodel.models.definitions.minicpm_o import MiniCPMOQModel
 from gptqmodel.models.local import LocalModelLoader
 from gptqmodel.models.ports.minicpm_o.configuration_minicpmo import MiniCPMOConfig
@@ -682,11 +682,10 @@ def test_actual_public_awq_image_capture_pack_infer_and_two_reloads(tmp_path, ve
     source = tiny_model(version=version, dtype=torch.float16, tts=True)
     write_checkpoint(tmp_path, source)
     config = AWQConfig(
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
         group_size=16,
         fallback=None,
-        offload_to_disk=offload,
-        offload_to_disk_path=str(tmp_path / "offload"),
+        offload=OffloadConfig(enabled=offload, path=str(tmp_path / 'offload')),
     )
     wrapper = GPTQModel.load(str(tmp_path), quant=config, backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.float16))
     # AWQ folds its scales into the decoder input/post-attention norms; every
@@ -806,8 +805,8 @@ def test_public_save_keeps_released_remote_code_metadata(tmp_path):
         quant=RTNConfig(
             bits=4,
             group_size=16,
-            offload_to_disk=False,
-            device="cpu",
+            offload=OffloadConfig(enabled=False),
+            placement=PlacementConfig(device="cpu"),
         ),
         backend=BACKEND.TORCH,
     )

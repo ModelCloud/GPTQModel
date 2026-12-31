@@ -16,10 +16,12 @@ from unittest.mock import patch
 import torch
 from torch import nn
 
+from gptqmodel import OffloadConfig
 from gptqmodel.looper.gptq_processor import GPTQProcessor
 from gptqmodel.looper.module_looper import ModuleLooper
 from gptqmodel.quantization.config import CalibrationConfig, GPTQConfig, SinkTokenPolicy
 from gptqmodel.quantization.gptq import GPTQ
+from gptqmodel.utils.load_policy import PlacementConfig
 from gptqmodel.utils.looper_helpers import bind_processor_masks, forward_batch_worker
 
 
@@ -47,7 +49,7 @@ def _identity_prepare(calibration_dataset, **kwargs):
 
 
 def _run(x, padding_mask, *, worker, routed=False):
-    qcfg = GPTQConfig(bits=4, group_size=16, offload_to_disk=False, device="cpu")
+    qcfg = GPTQConfig(bits=4, group_size=16, offload=OffloadConfig(enabled=False), placement=PlacementConfig(device="cpu"))
     ids = torch.tensor([[0, 1, 2, 3], [4, 5, 6, 7]])
     calibration = CalibrationConfig(
         dataset=[{"input_ids": ids, "attention_mask": padding_mask}],

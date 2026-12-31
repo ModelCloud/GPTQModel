@@ -241,10 +241,12 @@ class ModuleLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAssignm
         *,
         extensions=(),
         disk_write_expected: bool = False,
+        calibration=None,
     ):
         """Initialize loop state, device policy, and callback wiring."""
 
         self.processors = processors
+        self.calibration = calibration
         self.extensions = LoopExtensions(extensions)
         if getattr(model, "quantization_layer_boundary_checkpoint", None) is not None:
             # Fail before any work instead of quantizing without the caller's
@@ -299,14 +301,14 @@ class ModuleLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAssignm
                     f"{io_write_speed:.1f} MB/s."
                 )
 
-        quant_device_hint = getattr(self.gptq_model.quantize_config, "device", None)
+        quant_device_hint = getattr(getattr(self.gptq_model.quantize_config, "placement", None), "device", None)
         normalized_quant_device = normalize_device_like(quant_device_hint)
         quant_devices = select_forward_devices(normalized_quant_device) if normalized_quant_device else [CPU]
         if not quant_devices:
             quant_devices = [CPU]
 
         # Apply compute device filter if provided to determine which devices to use for quantization
-        compute_device_filter = getattr(self.gptq_model.quantize_config, "compute_device_filter", None)
+        compute_device_filter = getattr(getattr(self.gptq_model.quantize_config, "placement", None), "compute_device_filter", None)
         if compute_device_filter is not None:
             quant_devices_filtered = compute_device_filter(quant_devices)
             if len(quant_devices_filtered) >= 1:
@@ -417,7 +419,7 @@ class ModuleLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAssignm
         # Processors are built before the looper, so hand the resolved MoE pool
         # to the ones that own per-device capture state. EXL3 keys a routed
         # expert's shared Hessian accumulator by owner device; deriving that
-        # owner from the bare `qcfg.device` family let every data-parallel
+        # owner from the bare `qcfg.placement.device` family let every data-parallel
         # worker resolve "cuda" to its own current GPU (#5093).
         for processor in self.processors:
             processor.bind_moe_quant_devices(self._moe_quant_devices)
@@ -430,7 +432,7 @@ class ModuleLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAssignm
         # caches, logs a single summary line, and never raises in best-effort
         # mode, so a failed probe never blocks quantization.
         cross_device_pool = self._cross_device_pool()
-        configure_p2p(getattr(self.gptq_model.quantize_config, "p2p", None))
+        configure_p2p(getattr(getattr(self.gptq_model.quantize_config, "placement", None), "p2p", None))
         configure_kernel(resolve_kernel_config(self.gptq_model.quantize_config, use_process_default=False))
         if len(cross_device_pool) > 1:
             enable_for_devices(cross_device_pool)
@@ -2025,7 +2027,7 @@ class ModuleLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAssignm
         for processor in self.processors:
             processor.release_calibration_dataset()
 
-        if self.gptq_model.quantize_config.offload_to_disk:
+        if self.gptq_model.quantize_config.offload.enabled:
             log.info("Offloading base modules to disk...")
             base_modules = self.gptq_model.get_base_modules(model=self.gptq_model.model)
             if self.embed_quant_mode is not None:
@@ -2041,7 +2043,7 @@ class ModuleLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAssignm
             offload_to_disk(
                 model=self.gptq_model.model,
                 module=base_modules,
-                disk_path=self.gptq_model.quantize_config.offload_to_disk_path,
+                disk_path=self.gptq_model.quantize_config.offload.path,
                 source_root=self.gptq_model.model_local_path,
                 source_checkpoint=getattr(self.gptq_model, "checkpoint_file_name", None),
                 source_tensor_resolver=getattr(

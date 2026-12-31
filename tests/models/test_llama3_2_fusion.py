@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 import torch
 
-from gptqmodel import CalibrationConfig, DtypeConfig, EagerAttn, GPTQModel, PlacementConfig
+from gptqmodel import CalibrationConfig, DtypeConfig, EagerAttn, GPTQModel, OffloadConfig, PlacementConfig
 from gptqmodel.nn_modules.qlinear import BaseQuantLinear
 from gptqmodel.quantization import FORMAT, QuantizeConfig
 from gptqmodel.utils.backend import BACKEND
@@ -132,7 +132,7 @@ def test_tiny_llama_fusion_after_fresh_quantization(tmp_path, automatic):
                                        bos_token="<s>", eos_token="</s>")
     tokenizer.save_pretrained(source)
     qcfg = QuantizeConfig(bits=4, group_size=128, sym=True, desc_act=False, format=FORMAT.GPTQ_V2,
-                         offload_to_disk=False)
+                         offload=OffloadConfig(enabled=False))
     options = {"fuse": True} if automatic else {}
     model = GPTQModel.load(str(source), quant=qcfg, placement=PlacementConfig(device="cuda:0"), dtypes=DtypeConfig(compute=torch.float16), **options,
                           attn=EagerAttn())

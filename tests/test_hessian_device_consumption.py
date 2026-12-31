@@ -13,6 +13,7 @@ import pytest
 import torch
 
 import gptqmodel.quantization.qqq as qqq_module
+from gptqmodel import OffloadConfig
 from gptqmodel.quantization.aqlm import AQLM
 from gptqmodel.quantization.config import AQLMConfig, QQQConfig, VPTQConfig
 from gptqmodel.quantization.qqq import QQQ
@@ -121,7 +122,7 @@ def test_aqlm_quantize_uses_the_layer_device_after_a_foreign_materialization(mon
             epochs=0,
             steps_per_epoch=0,
             kmeans_iters=0,
-            offload_to_disk=False,
+            offload=OffloadConfig(enabled=False),
         ),
     )
     task.fallback = None

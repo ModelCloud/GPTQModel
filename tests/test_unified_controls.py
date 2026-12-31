@@ -17,10 +17,10 @@ def test_removed_load_controls_fail_before_access(options):
 
 
 def test_conflicting_peer_policy_preserves_quant_config():
-    quant = QuantizeConfig(p2p=P2PConfig(mode="off"))
+    quant = QuantizeConfig(placement=PlacementConfig(p2p=P2PConfig(mode="off")))
     with pytest.raises(ValueError, match="Conflicting P2P"):
         GPTQModel.load("unused", quant=quant, placement=PlacementConfig(p2p=P2PConfig(mode="on")))
-    assert quant.p2p.mode == "off"
+    assert quant.placement.p2p.mode == "off"
 
 
 def test_serve_contract():

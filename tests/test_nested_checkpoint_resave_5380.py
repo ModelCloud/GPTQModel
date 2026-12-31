@@ -18,7 +18,7 @@ import pytest
 import torch
 from transformers import LlamaConfig, LlamaForCausalLM
 
-from gptqmodel import BACKEND, GPTQModel, HubConfig, PlacementConfig
+from gptqmodel import BACKEND, GPTQModel, HubConfig, OffloadConfig, PlacementConfig
 from gptqmodel.quantization.config import RTNConfig
 from tests.test_adapter_targets import _write_tiny_llama_tokenizer
 
@@ -46,7 +46,7 @@ def _nested_quantized_checkpoint(root):
     _write_tiny_llama_tokenizer(nested)
 
     model = GPTQModel.load(
-        str(nested), quant=RTNConfig(bits=4, group_size=32, offload_to_disk=True)
+        str(nested), quant=RTNConfig(bits=4, group_size=32, offload=OffloadConfig(enabled=True))
     )
     model.quantize()
     model.save(str(nested))

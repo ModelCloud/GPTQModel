@@ -130,7 +130,7 @@ class _BaseLlama3_2GPTQProtocol(ModelTest):
 
     def _assert_layer0_only_dynamic(self, cfg):
         assert isinstance(cfg, GPTQConfig)
-        assert cfg.quant_method == METHOD.GPTQ
+        assert cfg.method == METHOD.GPTQ
         assert cfg.format == FORMAT.GPTQ
         # The compiler prefixes every exclusion selector with `.*(?:...)`:
         # protocol selectors use `pcre.search` while `dynamic` rules are

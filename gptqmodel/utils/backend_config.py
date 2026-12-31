@@ -290,6 +290,8 @@ class RuntimeConfig(_KernelSettings):
     # without it; ``False`` never uses it; ``True`` always does, with no
     # retry. See docs/jit-kernel-builds.md.
     compiler_cache: Optional[bool] = None
+    # Compile dequantization and matmul in Torch linear kernels.
+    torch_compile: bool = True
     exl3_host_rss_limit_bytes: int = 0
     exl3_cuda_allocation_limit_bytes: int = 0
     exl3_memory_telemetry_interval_batches: int = 0
@@ -348,16 +350,11 @@ def resolve_backend_config(
     if kernel is None:
         return selected, KernelConfig(**options) if typed or options else None
     policy = _coerce_kernel_config(kernel)
-    # Legacy KernelConfig includes defaults for every owner. Only settings
-    # differing from those defaults can express a competing request.
-    defaults = KernelConfig()
+    # Internal callers can forward an already resolved snapshot. It must
+    # agree with every explicitly selected owner, including its defaults.
     for key, value in options.items():
-        current = getattr(policy, key)
-        default = getattr(defaults, key)
-        if current != default and current != value:
-            if value != default:
-                raise ValueError(f"Conflicting settings for `{key}` in kernel and typed controls")
-            options[key] = current
+        if getattr(policy, key) != value:
+            raise ValueError(f"Conflicting settings for `{key}` in kernel and typed controls")
     return selected, replace(policy, **options)
 
 
@@ -381,12 +378,8 @@ def inherited_quantize_backend(qcfg, backend):
 def resolve_quantize_backend(backend, qcfg, kernel=None, runtime=None, *, inherit=False):
     """Resolve a quantization config's backend and policy at an API boundary.
 
-    ``qcfg.kernel`` and ``qcfg.runtime`` hold only caller-supplied settings:
-    those given on the config itself and the loader's ``kernel=`` /
-    ``runtime=`` arguments, which must agree with explicit config settings. The
-    policy derived from them and a typed backend is kept in
-    ``qcfg._resolved_kernel``, never written back to ``qcfg.kernel``, so a
-    later call cannot mistake it for a caller-supplied legacy policy.
+    The loader resolves a private recipe. Only the live model receives
+    the selected backend, runtime controls and resulting kernel snapshot.
 
     With inherit=True, quantize(backend=AUTO) keeps the dense load's selection.
     """
@@ -402,16 +395,11 @@ def resolve_quantize_backend(backend, qcfg, kernel=None, runtime=None, *, inheri
         kernel = _coerce_kernel_config(kernel)
     if runtime is not None and not isinstance(runtime, RuntimeConfig):
         raise TypeError("runtime must be a RuntimeConfig or None")
-    if kernel is not None and qcfg.kernel is not None and kernel != qcfg.kernel:
-        raise ValueError("Conflicting kernel settings on load and quant")
     if runtime is not None and qcfg.runtime is not None and runtime != qcfg.runtime:
         raise ValueError("Conflicting runtime settings on load and quant")
-    effective_kernel = kernel if kernel is not None else qcfg.kernel
     effective_runtime = runtime if runtime is not None else qcfg.runtime
-    selected, policy = resolve_backend_config(backend, effective_kernel, effective_runtime)
+    selected, policy = resolve_backend_config(backend, kernel, effective_runtime)
     # Record caller settings only once they validated together.
-    if kernel is not None:
-        qcfg.kernel = kernel
     if runtime is not None:
         qcfg.runtime = runtime
     if isinstance(backend, BackendConfig):

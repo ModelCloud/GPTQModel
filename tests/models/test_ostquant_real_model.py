@@ -21,7 +21,7 @@ from pathlib import Path
 import pytest
 import torch
 
-from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, HubConfig, PlacementConfig
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, HubConfig, OffloadConfig, PlacementConfig
 from gptqmodel.quantization.config import METHOD, OstQuantConfig, QuantizeConfig
 
 
@@ -147,7 +147,7 @@ def test_ostquant_perplexity_beats_gptq_on_real_model():
         "group_size": -1,
         "sym": True,
         "desc_act": False,
-        "offload_to_disk": False,
+        "offload": OffloadConfig(enabled=False),
     }
     gptq_ppl = _quantized_perplexity(
         model_id,

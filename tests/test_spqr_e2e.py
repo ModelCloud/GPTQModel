@@ -11,7 +11,7 @@ import pytest
 import torch
 from safetensors import safe_open
 
-from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, PlacementConfig
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, OffloadConfig, PlacementConfig, SaveConfig
 from gptqmodel.nn_modules.qlinear.spqr import SpQRLinear
 from gptqmodel.quantization.config import SpQRConfig
 from gptqmodel.quantization.spqr_codec import spqr_payload_bytes
@@ -68,8 +68,8 @@ def test_spqr_tiny_model_quantize_save_reload(tmp_path, device):
     qcfg = SpQRConfig(
         simplified_outliers=True,
         outlier_relative_threshold=0.2,
-        offload_to_disk=False,
-        device=device,
+        offload=OffloadConfig(enabled=False),
+        placement=PlacementConfig(device=device),
     )
     model = GPTQModel.load(str(source_dir), quant=qcfg, dtypes=dtypes)
     model.quantize(
@@ -85,7 +85,7 @@ def test_spqr_tiny_model_quantize_save_reload(tmp_path, device):
     output_dir = tmp_path / "quantized"
     model.save(
         str(output_dir),
-        meta={"layout_version": "caller-value", "description": "SpQR fixture"},
+        config=SaveConfig(meta={"layout_version": "caller-value", "description": "SpQR fixture"}),
     )
 
     payload = json.loads((output_dir / "config.json").read_text())

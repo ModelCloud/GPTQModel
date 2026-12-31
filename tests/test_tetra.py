@@ -11,6 +11,7 @@ import torch
 import torch.nn as nn
 from torch.utils._python_dispatch import TorchDispatchMode
 
+from gptqmodel import OffloadConfig
 from gptqmodel.quantization.config import (
     FORMAT,
     METHOD,
@@ -137,7 +138,7 @@ def test_rejected_rotation_never_runs_qr(monkeypatch):
 def test_quantizer_rejects_an_oversized_odd_factor_before_calibration():
     layer = nn.Linear(4095, 4, bias=False)
     with pytest.raises(ValueError, match=r"Tetra: `Linear`.*odd rotation factor"):
-        Tetra(layer, TetraConfig(search_effort="fast", offload_to_disk=False))
+        Tetra(layer, TetraConfig(search_effort="fast", offload=OffloadConfig(enabled=False)))
 
 
 def test_gain_centroids_are_sorted_and_positive():
@@ -497,7 +498,7 @@ def test_quantize_weight_keeps_a_remainder_exact():
 @pytest.mark.parametrize("width", [48, 50])
 def test_quantize_returns_compact_cpu_tail(width):
     linear = nn.Linear(width, 4, bias=False)
-    task = Tetra(linear, TetraConfig(search_effort="fast", offload_to_disk=False))
+    task = Tetra(linear, TetraConfig(search_effort="fast", offload=OffloadConfig(enabled=False)))
     result, _ = task.quantize_weight(linear.weight.detach(), _spd(width, 17))
 
     assert result.tail.shape == (4, width % 24)
@@ -536,7 +537,7 @@ def test_tetra_row_scale_squares_the_owned_normalization_buffer(device):
 def test_quantize_large_finite_weights_retain_their_scale():
     width = 24
     layer = nn.Linear(width, 2, bias=False)
-    task = Tetra(layer, TetraConfig(search_effort="fast", offload_to_disk=False))
+    task = Tetra(layer, TetraConfig(search_effort="fast", offload=OffloadConfig(enabled=False)))
     weight = torch.arange(1, 2 * width + 1, dtype=torch.float32).reshape(2, width) / 32
     hessian = _spd(width, 42)
     scale = 2.0**70
@@ -558,7 +559,7 @@ def test_tetra_packed_quiet_row_uses_its_actual_scale(device):
 
     generator = torch.Generator().manual_seed(8456)
     ordinary = torch.randn(128, 48, generator=generator, device="cpu").to(device) * 0.125
-    config = TetraConfig(search_effort="fast", rotation_seed=5, offload_to_disk=False)
+    config = TetraConfig(search_effort="fast", rotation_seed=5, offload=OffloadConfig(enabled=False))
     output = []
     for multiplier in (1.0, 2.0**-48):
         weight = ordinary.clone()
@@ -590,7 +591,7 @@ def test_forward_with_input_grad_does_not_save_decoded_weight(tile_rows):
     layer = nn.Linear(width, height, bias=True)
     task = Tetra(
         layer,
-        TetraConfig(search_effort="fast", rotation_seed=5, offload_to_disk=False),
+        TetraConfig(search_effort="fast", rotation_seed=5, offload=OffloadConfig(enabled=False)),
     )
     task.add_batch(torch.randn(64, width))
     result, *_ = task.quantize()
@@ -772,17 +773,17 @@ def test_config_rejects_incompatible_options():
 )
 def test_config_rejects_unused_dynamic_overrides(override):
     with pytest.raises(ValueError, match=r"dynamic overrides.*proj"):
-        TetraConfig(dynamic={"+:proj": override}, offload_to_disk=False)
+        TetraConfig(dynamic={"+:proj": override}, offload=OffloadConfig(enabled=False))
 
 
 def test_config_allows_dynamic_exclusion():
-    config = TetraConfig(dynamic={"-:proj": {}}, offload_to_disk=False)
+    config = TetraConfig(dynamic={"-:proj": {}}, offload=OffloadConfig(enabled=False))
     assert config.resolve_module_config("proj").excluded
     assert not config.resolve_module_config("other").excluded
 
 
 def test_checkpoint_config_drops_legacy_tetra_overrides():
-    payload = TetraConfig(offload_to_disk=False).to_dict()
+    payload = TetraConfig(offload=OffloadConfig(enabled=False)).to_dict()
     payload["dynamic"] = {
         "+:keep_proj": {"search_effort": "paper"},
         "+:skip_proj": {"percdamp": 0.15},
@@ -809,7 +810,7 @@ def test_config_round_trip_preserves_fields():
 @pytest.mark.parametrize("bad", [float("nan"), float("inf"), float("-inf")])
 def test_config_rejects_a_non_finite_rotation_seed(bad):
     with pytest.raises((ValueError, TypeError, OverflowError)):
-        TetraConfig(rotation_seed=bad, offload_to_disk=False)
+        TetraConfig(rotation_seed=bad, offload=OffloadConfig(enabled=False))
 
 
 @pytest.mark.parametrize("device", ["cpu", "cuda"])
@@ -859,7 +860,7 @@ def test_run_plan_declares_tetra_checkpointing():
     from gptqmodel.models import ProcessorStep
     from gptqmodel.models.quantization_run_plan import QuantizationRunPlan
 
-    config = TetraConfig(offload_to_disk=False)
+    config = TetraConfig(offload=OffloadConfig(enabled=False))
     plan = QuantizationRunPlan.build(
         config,
         format_code=FORMAT.TETRA,
@@ -876,7 +877,7 @@ def test_run_plan_declares_tetra_checkpointing():
 def test_save_warning_names_gptqmodel_for_tetra():
     from gptqmodel.models.writer import hf_compat_warnings
 
-    warnings = hf_compat_warnings(TetraConfig(offload_to_disk=False), FORMAT.TETRA)
+    warnings = hf_compat_warnings(TetraConfig(offload=OffloadConfig(enabled=False)), FORMAT.TETRA)
     refused = [message for message in warnings if "GPT-QModel-only layout" in message]
 
     assert len(refused) == 1
@@ -895,7 +896,7 @@ def test_tetra_quantize_keeps_fp32_rotation_and_codes_under_autocast(device, wid
     layer = nn.Linear(width, 16, bias=False, device=device)
     layer.weight.data.copy_(weight)
     inputs = inputs.to(device)
-    config = TetraConfig(search_effort="fast", rotation_seed=5, offload_to_disk=False)
+    config = TetraConfig(search_effort="fast", rotation_seed=5, offload=OffloadConfig(enabled=False))
     records = []
     original = TetraRotation.rotate_hessian
 

@@ -23,6 +23,7 @@ from tokenizers import Tokenizer, models, pre_tokenizers
 from gptqmodel.models.auto import MODEL_MAP
 from gptqmodel.models.ports.native.auto import NativeProcessor, _registry
 from gptqmodel.models.ports.runtime import TokenizersBackend
+from gptqmodel.utils.load_policy import PlacementConfig
 
 
 NATIVE = "gptqmodel.models.ports.native."
@@ -416,7 +417,7 @@ def test_quantize_save_keeps_the_multimodal_processor(model_type, tmp_path):
     wrapped = GPTQModel.load(
         str(source),
         quant=QuantizeConfig(
-            bits=4, group_size=-1, desc_act=False, sym=True, device="cpu"
+            bits=4, group_size=-1, desc_act=False, sym=True, placement=PlacementConfig(device="cpu")
         ),
         backend=BACKEND.GPTQ_TORCH,
     )

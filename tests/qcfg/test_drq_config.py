@@ -39,7 +39,7 @@ LAYER = "model.layers.0.self_attn.v_proj"
 
 
 def _json_round_trip(config):
-    return QuantizeConfig(**json.loads(json.dumps(config.to_dict())))
+    return QuantizeConfig.from_quant_config(json.loads(json.dumps(config.to_dict())))
 
 
 def _config_pairs():
@@ -252,7 +252,7 @@ def test_from_quant_config_normalizes_legacy_bool_drq(value, expected):
     else:
         assert restored.drq == expected
 
-    factory = QuantizeConfig(**json.loads(json.dumps(payload)))
+    factory = QuantizeConfig.from_quant_config(json.loads(json.dumps(payload)))
     if expected is None:
         assert factory.drq is None
     else:

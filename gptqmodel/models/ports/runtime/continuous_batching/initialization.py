@@ -16,6 +16,7 @@ helper mutates the config in place; `resolve_continuous_batching_config` orchest
 
 import warnings
 from copy import deepcopy
+from dataclasses import replace
 from math import ceil
 
 import torch
@@ -115,18 +116,18 @@ def resolve_using_hints(cb_config: ContinuousBatchingConfig, workload_hints: Wor
             blocks_per_request = int(ceil(max_sequence_length / cb_config.kv.tokens_per_page)) + 1
             cb_config.max_blocks_per_request = blocks_per_request + (blocks_per_request % 2)
     # The maximum number of requests per batch is the minimum of the workload hints and the fallback default
-    if cb_config.max_requests_per_batch is None and workload_hints is not None:
+    if cb_config.batching.max_batch_size is None and workload_hints is not None:
         if workload_hints.num_requests > 0:  # guard against bad hints
             max_requests_per_batch = min(workload_hints.num_requests, FALLBACK_DEFAULTS["max_requests_per_batch"])
         else:
             max_requests_per_batch = FALLBACK_DEFAULTS["max_requests_per_batch"]
-        cb_config.max_requests_per_batch = max_requests_per_batch
+        cb_config.batching = replace(cb_config.batching, max_batch_size=max_requests_per_batch)
 
 
 def resolve_without_hints(cb_config: ContinuousBatchingConfig) -> None:
     """Fills any remaining unset/sentinel attribute with a fallback default."""
-    if cb_config.max_requests_per_batch is None:
-        cb_config.max_requests_per_batch = FALLBACK_DEFAULTS["max_requests_per_batch"]
+    if cb_config.batching.max_batch_size is None:
+        cb_config.batching = replace(cb_config.batching, max_batch_size=FALLBACK_DEFAULTS["max_requests_per_batch"])
     if cb_config.max_blocks_per_request is None:
         cb_config.max_blocks_per_request = FALLBACK_DEFAULTS["max_blocks_per_request"]
     if cb_config.q_padding_interval_size == 0:
@@ -219,6 +220,12 @@ def resolve_compile_configs(
             decode_config = None
     else:
         decode_config = cb_config.decode_compile_config
+
+    # An explicit eager choice also suppresses fallback and level-based compilation.
+    if not getattr(varlen_config, "enabled", True):
+        varlen_config = None
+    if not getattr(decode_config, "enabled", True):
+        decode_config = None
 
     # For decode, we throw a warning if the fast decode path is not available and a compile config was found
     if not decode_fast_path_available and decode_config is not None:
@@ -339,9 +346,11 @@ def update_cb_config_after_cache_creation(
     """Updates the continuous batching config with the concrete values inferred during the creation of the cache."""
     # Memoize concrete values
     cb_config.num_blocks = num_blocks
-    cb_config.max_batch_tokens = max_batch_tokens
-    # Cap the number of max requests per batch to the max tokens per batch
-    cb_config.max_requests_per_batch = min(cb_config.max_requests_per_batch, max_batch_tokens)
+    cb_config.batching = replace(
+        cb_config.batching,
+        max_batch_tokens=max_batch_tokens,
+        max_batch_size=min(cb_config.batching.max_batch_size, max_batch_tokens),
+    )
     # TODO: add a cap based on the cache size to the number of concurrent requests if it's usefull
 
 

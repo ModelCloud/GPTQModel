@@ -6,6 +6,7 @@ import pytest
 import torch
 from transformers import AutoConfig, AutoModelForCausalLM
 
+from gptqmodel import OffloadConfig
 from gptqmodel.models.definitions.text_backbones import (
     CohereCompassTextQModel,
     Dots3NoteTextQModel,
@@ -96,8 +97,7 @@ def test_text_decoder_awq_roundtrip(tmp_path, family, packed_count):
     reference.save_pretrained(src, save_original_format=False)
     del reference
     save_tokenizer(src)
-    qcfg = AWQConfig(device="cpu", bits=4, group_size=16, offload_to_disk=True,
-                     offload_to_disk_path=str(tmp_path / "offload"))
+    qcfg = AWQConfig(placement=PlacementConfig(device="cpu"), bits=4, group_size=16, offload=OffloadConfig(enabled=True, path=str(tmp_path / 'offload')))
     wrapper = GPTQModel.load(str(src), quant=qcfg, backend=BACKEND.TORCH,
                              dtypes=DtypeConfig(compute=torch.float16), attn=EagerAttn())
     assert type(wrapper) is DEFINITIONS[family]

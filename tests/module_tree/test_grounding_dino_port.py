@@ -25,6 +25,7 @@ from gptqmodel import (
     GPTQConfig,
     GPTQModel,
     HubConfig,
+    OffloadConfig,
     PlacementConfig,
 )
 from gptqmodel.models.definitions.grounding_dino import GroundingDinoQModel
@@ -166,8 +167,8 @@ def test_packed_detector_preserves_dense_owners_and_processor(checkpoint, tmp_pa
         "dtypes": DtypeConfig(compute=torch.bfloat16), "attn": EagerAttn(),
         "backend": BACKEND.TORCH, "hub": HubConfig(offline=True),
     }
-    quant = method(bits=4, group_size=16, device="cpu", fallback=None, sym=method is GPTQConfig,
-                   offload_to_disk=method is GPTQConfig)
+    quant = method(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), fallback=None, sym=method is GPTQConfig,
+                   offload=OffloadConfig(enabled=method is GPTQConfig))
     model = GPTQModel.load(source, quant=quant, **options)
     image = Image.new("RGB", (65, 49), "#cd914e")
     rows = [model.processor(images=image, text=labels, do_resize=False)

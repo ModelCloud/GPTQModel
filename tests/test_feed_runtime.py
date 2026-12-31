@@ -16,6 +16,7 @@ from torch.nn import functional as F
 from torch.utils._python_dispatch import TorchDispatchMode
 
 import gptqmodel.looper.feed_runtime as feed_runtime_module
+from gptqmodel import OffloadConfig
 from gptqmodel.looper.feed_runtime import FeedRuntime
 from gptqmodel.looper.gptq_processor import GPTQProcessor
 from gptqmodel.models.module_plan import ModulePlan, ModuleSpec
@@ -461,7 +462,7 @@ def test_feed_runtime_uses_per_expert_activation_host():
 def test_feed_layer_cleanup_releases_tasks_and_preserves_diagnostics():
     processor = GPTQProcessor(
         tokenizer=None,
-        qcfg=GPTQConfig(feed=FeedConfig(tau=None, chunk_rows=4), offload_to_disk=False),
+        qcfg=GPTQConfig(feed=FeedConfig(tau=None, chunk_rows=4), offload=OffloadConfig(enabled=False)),
         calibration=CalibrationConfig(),
     )
     layer, experts = _build_fixture()

@@ -4,7 +4,7 @@
 import pytest
 import torch
 
-from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, PlacementConfig
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, OffloadConfig, PlacementConfig
 from gptqmodel.models._const import DEVICE
 from gptqmodel.models.ports.gigachat4.modeling_gigachat4 import GigaChat4DynamicCache
 from gptqmodel.nn_modules.qlinear import BaseQuantLinear
@@ -162,17 +162,17 @@ def test_gpu_quantization_pack_save_reload_forward_generate(
         qcfg = GPTQConfig(
             bits=4,
             group_size=16,
-            device=_family(),
-            offload_to_disk_path=str(tmp_path / "offload-gptq"),
+            placement=PlacementConfig(device=_family()),
+            offload=OffloadConfig(path=str(tmp_path / 'offload-gptq')),
         )
         expected_type = TorchLinear
     else:
         qcfg = AWQConfig(
             bits=4,
             group_size=16,
-            device=_family(),
+            placement=PlacementConfig(device=_family()),
             fallback=None,
-            offload_to_disk_path=str(tmp_path / "offload-awq"),
+            offload=OffloadConfig(path=str(tmp_path / 'offload-awq')),
         )
         expected_type = AwqTorchLinear
 

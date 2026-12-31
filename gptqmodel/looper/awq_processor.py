@@ -1281,7 +1281,7 @@ class AWQProcessor(RotaryReplayMixin, LoopProcessor):
     def _quant_device_is_npu(self) -> bool:
         """Return whether this processor is quantizing for an Ascend NPU runtime."""
 
-        device = getattr(self.qcfg, "device", None)
+        device = getattr(getattr(self.qcfg, "placement", None), "device", None)
         if isinstance(device, DEVICE):
             return device == DEVICE.NPU
         if isinstance(device, torch.device):
@@ -8010,7 +8010,7 @@ class AWQProcessor(RotaryReplayMixin, LoopProcessor):
                     module=self.gptq_model.model,
                     submodule=module,
                     sym=self.qcfg.sym,
-                    device=self.qcfg.device,
+                    device=self.qcfg.placement.device,
                     lm_head_name=self.gptq_model.lm_head,
                     pack_dtype=self.qcfg.pack_dtype,
                     format=self.format,

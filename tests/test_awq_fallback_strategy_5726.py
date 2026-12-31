@@ -25,6 +25,7 @@ from gptqmodel.quantization.config import (
     Fallback,
     FallbackStrategy,
 )
+from gptqmodel.utils.load_policy import PlacementConfig
 
 
 BITS = 4
@@ -104,7 +105,7 @@ def _run(
         bits=BITS,
         group_size=GROUP_SIZE,
         sym=sym,
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
         fallback=Fallback(strategy=strategy, threshold=False),
         dynamic=dynamic,
     )

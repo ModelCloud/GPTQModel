@@ -4,6 +4,7 @@
 # Contact: qubitium@modelcloud.ai, x.com/qubitium
 # -- do not touch
 import copy
+import dataclasses
 import gc
 import os
 import sys
@@ -125,8 +126,10 @@ from gptqmodel import (  # noqa: E402
     EagerAttn,
     Flash2Attn,
     GPTQModel,
+    OffloadConfig,
     PlacementConfig,
     RemoteCodeConfig,
+    SaveConfig,
     ShardConfig,
     SinkTokenPolicy,
 )
@@ -1719,7 +1722,7 @@ class ModelTest(unittest.TestCase):
                     moe_vram_strategy_devices=self.MOE_VRAM_STRATEGY_DEVICES,
                     dynamic=self.DYNAMIC,
                     moe=self.MOE_CONFIG,
-                    offload_to_disk=self.OFFLOAD_TO_DISK,
+                    offload=OffloadConfig(enabled=self.OFFLOAD_TO_DISK),
                 )
             elif self.METHOD == METHOD.PARO:
                 return ParoConfig(
@@ -1736,7 +1739,7 @@ class ModelTest(unittest.TestCase):
                     moe_vram_strategy_devices=self.MOE_VRAM_STRATEGY_DEVICES,
                     dynamic=self.DYNAMIC,
                     moe=self.MOE_CONFIG,
-                    offload_to_disk=self.OFFLOAD_TO_DISK,
+                    offload=OffloadConfig(enabled=self.OFFLOAD_TO_DISK),
                 )
 
         if self.WEIGHT_ONLY is not None:
@@ -1775,7 +1778,7 @@ class ModelTest(unittest.TestCase):
             )
 
         return QuantizeConfig(
-            quant_method=self.METHOD,
+            method=self.METHOD,
             format=self.FORMAT,
             bits=self.BITS,
             group_size=self.GROUP_SIZE,
@@ -1798,7 +1801,7 @@ class ModelTest(unittest.TestCase):
             dynamic=self.DYNAMIC,
             hessian=HessianConfig(chunk_size=self.HESSIAN_CHUNK_SIZE),
             moe=self.MOE_CONFIG,
-            offload_to_disk=self._mode_specific_test_setting("OFFLOAD_TO_DISK"),
+            offload=OffloadConfig(enabled=self._mode_specific_test_setting('OFFLOAD_TO_DISK')),
         )
 
     @staticmethod
@@ -1863,7 +1866,7 @@ class ModelTest(unittest.TestCase):
             # with a peer-mapping allocation ceiling, that ceiling can sit
             # below the continuous-batching cache budget used during
             # evaluation, so keep small models on one device end to end.
-            quantize_config.compute_device_filter = _first_cuda_device_filter
+            quantize_config.placement = dataclasses.replace(quantize_config.placement, compute_device_filter=_first_cuda_device_filter)
         load_kwargs = dict(remote=RemoteCodeConfig(model=trust_remote_code, tokenizer=trust_remote_code), dtypes=DtypeConfig.from_compute(dtype), **args)
         if "placement" not in load_kwargs and "device" not in load_kwargs:
             if self.LOAD_BACKEND == torch_fused_backend:
@@ -1987,7 +1990,7 @@ class ModelTest(unittest.TestCase):
                     os.makedirs(path, exist_ok=True)
                     self.clear_directory(path)
 
-                    model.save(path, shard=self.SHARD)
+                    model.save(path, config=SaveConfig(shard=self.SHARD))
                     self._print_post_quant_artifacts(path)
 
                     if not reload_after_save:

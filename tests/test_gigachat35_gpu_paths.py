@@ -6,7 +6,7 @@ import json
 import pytest
 import torch
 
-from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, PlacementConfig
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, OffloadConfig, PlacementConfig
 from gptqmodel.models._const import DEVICE
 from gptqmodel.nn_modules.qlinear import AWQuantLinear, BaseQuantLinear, PackableQuantLinear
 from gptqmodel.quantization.config import AWQConfig, GPTQConfig
@@ -162,7 +162,7 @@ def test_gpu_fp8_checkpoint_loads_and_matches_dequantized_oracle(tmp_path):
         "activation_scheme": "dynamic",
         "fmt": "e4m3",
         "quant_method": "fp8",
-        "offload_to_disk": False,
+        "offload": OffloadConfig(enabled=False),
         "weight_block_size": list(block),
         "ignored_layers": [
             "lm_head", "embed_tokens", "shared_head.head", "mlp.gate.weight", "eh_proj",
@@ -249,7 +249,7 @@ def test_gpu_quantization_uses_gpu_pack_and_reloads(tmp_path, monkeypatch, metho
         "group_size": 16,
         "device": _family(),
         "pack_impl": "auto",
-        "offload_to_disk_path": str(tmp_path / "offload"),
+        "offload": OffloadConfig(path=str(tmp_path / 'offload')),
     }
     if method == "AWQ":
         config_kwargs["fallback"] = None

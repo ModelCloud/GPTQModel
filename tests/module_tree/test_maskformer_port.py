@@ -15,6 +15,7 @@ from gptqmodel import (
     GPTQConfig,
     GPTQModel,
     HubConfig,
+    OffloadConfig,
     PlacementConfig,
 )
 from gptqmodel.models.definitions.mask2former import Mask2FormerQModel
@@ -169,7 +170,7 @@ def test_maskformer_packed_reload(tmp_path, method, model_cls, options):
     model.save(src)
     MaskFormerImageProcessor.load(_RELEASE, size={"shortest_edge": 64, "longest_edge": 96}).save(src)
     loading = {"backend": BACKEND.TORCH, "attn": EagerAttn(), "dtypes": DtypeConfig(compute=torch.bfloat16)}
-    quant = method(offload_to_disk=method == GPTQConfig, bits=4, group_size=32, device="cpu", fallback=None)
+    quant = method(offload=OffloadConfig(enabled=method == GPTQConfig), bits=4, group_size=32, placement=PlacementConfig(device="cpu"), fallback=None)
     wrapper = GPTQModel.load(tmp_path, hub=HubConfig(subfolder="assets", offline=True), quant=quant, **loading)
     image = torch.arange(3 * 56 * 70).reshape(3, 56, 70).byte()
     rows = [dict(wrapper.processor(image.roll(i, 1))) for i in range(3)]

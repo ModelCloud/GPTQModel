@@ -15,7 +15,15 @@ from tokenizers.models import WordLevel
 from transformers import Kimi_K25Config as OracleConfig
 from transformers import Kimi_K25ForConditionalGeneration as OracleKimi
 
-from gptqmodel import CalibrationConfig, DtypeConfig, EagerAttn, GPTQModel, PlacementConfig, RemoteCodeConfig
+from gptqmodel import (
+    CalibrationConfig,
+    DtypeConfig,
+    EagerAttn,
+    GPTQModel,
+    OffloadConfig,
+    PlacementConfig,
+    RemoteCodeConfig,
+)
 from gptqmodel.models.auto import MODEL_MAP, check_and_get_model_definition
 from gptqmodel.models.definitions.kimi_k25 import KimiK25QModel
 from gptqmodel.models.loader import _convert_model_with_defuser
@@ -321,7 +329,7 @@ def test_public_awq_preserves_shared_tokenizer_across_two_save_reloads(tmp_path,
     )
     save_real_tokenizer(tmp_path)
     reference = TikTokenTokenizer.load(TOKENIZER_FIXTURES)
-    config = AWQConfig(device="cpu", group_size=16, fallback=None, offload_to_disk=False)
+    config = AWQConfig(placement=PlacementConfig(device="cpu"), group_size=16, fallback=None, offload=OffloadConfig(enabled=False))
     wrapper = GPTQModel.load(str(tmp_path), quant=config, backend=BACKEND.TORCH,
                             dtypes=DtypeConfig(compute=torch.float16), attn=EagerAttn(), remote=RemoteCodeConfig(model=False, tokenizer=False))
     assert wrapper.processor.tokenizer is wrapper.tokenizer.tokenizer

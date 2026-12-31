@@ -8,7 +8,7 @@ import json
 import pytest
 import torch
 
-from gptqmodel import ShardConfig
+from gptqmodel import SaveConfig, ShardConfig
 from gptqmodel_torch import KVCacheConfig, RadixConfig
 from tests.test_standalone_falcon_h1 import padding_probe
 from tests.test_standalone_llama import convert_sharded
@@ -38,7 +38,7 @@ def packed_hybrid(tmp_path_factory):
     weights = model.state_dict()
     qkv_key = "model.layers.0.self_attn.fused_qkv.weight"
     weights[qkv_key] = weights[qkv_key].bfloat16()
-    model.save(source, state_dict=weights, shard=ShardConfig(layout="flat", max_shard_size="24KB"), save_original_format=False)
+    model.save(source, state_dict=weights, config=SaveConfig(shard=ShardConfig(layout="flat", max_shard_size="24KB")), save_original_format=False)
     save_tokenizer(source)
     config_path = source / "config.json"
     payload = json.loads(config_path.read_text())

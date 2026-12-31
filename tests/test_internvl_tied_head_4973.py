@@ -36,7 +36,7 @@ from transformers import (
     Qwen2Config,
 )
 
-from gptqmodel import DtypeConfig, GPTQModel, PlacementConfig
+from gptqmodel import DtypeConfig, GPTQModel, OffloadConfig, PlacementConfig
 from gptqmodel.models.definitions.internvl import InternVLQModel
 from gptqmodel.quantization.config import CalibrationConfig, GPTQConfig
 from gptqmodel.utils.tied_weights import (
@@ -155,7 +155,7 @@ def _calibration():
 def _load(src):
     return GPTQModel.load(
         str(src),
-        quant=GPTQConfig(bits=4, group_size=32, offload_to_disk=True),
+        quant=GPTQConfig(bits=4, group_size=32, offload=OffloadConfig(enabled=True)),
         placement=PlacementConfig(device="cpu"),
         dtypes=DtypeConfig(compute=torch.float16),
     )

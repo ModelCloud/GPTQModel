@@ -20,7 +20,9 @@ from tempfile import TemporaryDirectory
 
 import torch
 
+from gptqmodel import OffloadConfig
 from gptqmodel.utils.dataset_loader import load_calibration_documents as documents
+from gptqmodel.utils.load_policy import PlacementConfig
 
 
 DEFAULT_BATCH_SIZE = 4
@@ -206,8 +208,8 @@ def main():
     if args.backend == 'mlx' and not rco_mlx_available():
         raise SystemExit('MLX RCO requires macOS arm64 with `pip install "gptqmodel[mlx]"`')
     config = GPTQConfig(bits=options[-1], group_size=args.group_size, sym=True, desc_act=False,
-                        act_group_aware=False, format=FORMAT.GPTQ_V2, device=device,
-                        offload_to_disk=False)
+                        act_group_aware=False, format=FORMAT.GPTQ_V2, placement=PlacementConfig(device=device),
+                        offload=OffloadConfig(enabled=False))
     wrapper = GPTQModel.load(args.model, quant=config, dtypes=DtypeConfig.from_compute(torch.bfloat16),
                             attn=SDPAttn())
     wrapper.model.to(device).eval().requires_grad_(False)

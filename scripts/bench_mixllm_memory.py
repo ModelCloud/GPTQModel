@@ -27,6 +27,9 @@ from pathlib import Path
 
 import torch
 
+from gptqmodel import OffloadConfig
+from gptqmodel.utils.load_policy import PlacementConfig
+
 
 DEFAULT_ROWS = [1, 4, 16, 512, 2048, 8192]
 
@@ -117,8 +120,8 @@ def _measure_quantize(args):
         group_size=128,
         high_percent=10,
         use_clip=True,
-        offload_to_disk=False,
-        device="cuda",
+        offload=OffloadConfig(enabled=False),
+        placement=PlacementConfig(device="cuda"),
     )
     high_rows = [row for row in range(args.fit_out) if row % 10 == 0]
     for _ in range(args.warmup):

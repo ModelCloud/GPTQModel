@@ -10,7 +10,16 @@ import torch
 from tokenizers import Tokenizer, models, pre_tokenizers
 from transformers import LlamaConfig, LlamaForCausalLM, PreTrainedTokenizerFast
 
-from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, PlacementConfig, ShardConfig
+from gptqmodel import (
+    BACKEND,
+    CalibrationConfig,
+    DtypeConfig,
+    GPTQModel,
+    OffloadConfig,
+    PlacementConfig,
+    SaveConfig,
+    ShardConfig,
+)
 from gptqmodel.nn_modules.qlinear.w4a_activation import W4AActivation
 from gptqmodel.nn_modules.qlinear.w4a_floatx import W4AFP8Linear
 from gptqmodel.nn_modules.qlinear.w4a_nvfp4 import W4ANVFP4Linear
@@ -53,7 +62,7 @@ def test_tiny_llama_quantize_save_reload(tmp_path, activation, recipe, backend, 
     qcfg = QuantizeConfig(
         bits=4, group_size=128, sym=True, desc_act=False,
         activation={"mode": activation, **({"recipe": recipe} if recipe else {})},
-        rotation=rotation, offload_to_disk=False,
+        rotation=rotation, offload=OffloadConfig(enabled=False),
         gptaq=GPTAQConfig(alpha=1.0, device="cpu") if gptaq else None,
     )
     model = GPTQModel.load(str(source), quant=qcfg, placement=PlacementConfig(device="cuda"), dtypes=DtypeConfig(compute=torch.bfloat16))
@@ -144,7 +153,7 @@ def test_tiny_llama_mixed_fp8_attention_nvfp4_mlp(tmp_path):
     qcfg = QuantizeConfig(
         bits=4, group_size=128, sym=True, desc_act=False,
         activation={"mode": "w4a_nvfp4", "attention": {"mode": "w4afp8"}},
-        rotation=None, offload_to_disk=False,
+        rotation=None, offload=OffloadConfig(enabled=False),
     )
     model = GPTQModel.load(str(source), quant=qcfg, placement=PlacementConfig(device="cuda"), dtypes=DtypeConfig(compute=torch.bfloat16))
     calibration = [
@@ -216,7 +225,7 @@ def test_tiny_llama_per_layer_mlp_fp8_override(tmp_path):
             "attention": {"mode": "w4afp8"},
             "mlp": {"mode": "w4afp8", "layers": [0]},
         },
-        rotation=None, offload_to_disk=False,
+        rotation=None, offload=OffloadConfig(enabled=False),
     )
     model = GPTQModel.load(str(source), quant=qcfg, placement=PlacementConfig(device="cuda"), dtypes=DtypeConfig(compute=torch.bfloat16))
     calibration = [
@@ -296,7 +305,7 @@ def test_calibrated_producers_survive_standard_model_save(tmp_path):
     with torch.inference_mode():
         expected = wrapper.model(input_ids=samples[0][None].cuda(), use_cache=False).logits.cpu()
     original_tensors = load_file(str(source / "model.safetensors"))
-    wrapper.save(str(calibrated), shard=ShardConfig(layout="single"))
+    wrapper.save(str(calibrated), config=SaveConfig(shard=ShardConfig(layout="single")))
     saved_tensors = load_file(str(calibrated / "model.safetensors"))
     assert set(saved_tensors) == set(original_tensors)
     for name in original_tensors:
@@ -349,7 +358,7 @@ def test_fixed_producer_scales_installed_during_fresh_quantization(tmp_path):
         bits=4, group_size=128, sym=True, desc_act=False,
         activation={"mode": "w4a_nvfp4", "recipe": "least_squares",
                     "global_scales": fixed},
-        rotation="hadamard", offload_to_disk=False,
+        rotation="hadamard", offload=OffloadConfig(enabled=False),
     )
     model = GPTQModel.load(str(source), quant=qcfg, placement=PlacementConfig(device="cuda"), dtypes=DtypeConfig(compute=torch.bfloat16))
     calibration = [

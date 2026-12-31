@@ -23,7 +23,7 @@ from tokenizers.models import WordLevel
 from tokenizers.pre_tokenizers import Whitespace
 from transformers import LlamaConfig, LlamaForCausalLM, PreTrainedTokenizerFast
 
-from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, PlacementConfig
+from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, OffloadConfig, PlacementConfig
 from gptqmodel.quantization.config import FORMAT, GPTQConfig
 
 
@@ -77,7 +77,7 @@ def quantized(tmp_path_factory):
 
     model = GPTQModel.load(
         str(dense),
-        quant=GPTQConfig(bits=4, group_size=32, device="cpu", offload_to_disk=False),
+        quant=GPTQConfig(bits=4, group_size=32, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=False)),
         backend=BACKEND.GPTQ_TORCH,
     )
     model.quantize(CalibrationConfig(dataset=CALIBRATION, batch_size=2, min_length=1))

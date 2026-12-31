@@ -25,6 +25,7 @@ from gptqmodel import CalibrationConfig
 from gptqmodel.looper.input_cache import InputCache
 from gptqmodel.looper.paro_processor import ParoProcessor
 from gptqmodel.quantization.config import ParoConfig
+from gptqmodel.utils.load_policy import PlacementConfig
 
 
 pytestmark = [pytest.mark.cpu, pytest.mark.slow]
@@ -52,7 +53,7 @@ def _quantize_with_mask_recorders(tmp_path, monkeypatch):
     qcfg = ParoConfig(
         bits=4,
         group_size=32,
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
         opt_scope="layer",
         opt_rotation_epochs=1,
         opt_finetune_epochs=1,

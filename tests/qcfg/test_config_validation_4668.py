@@ -145,11 +145,10 @@ def test_dynamic_rejects_unknown_keys_with_a_close_match_hint():
     assert "did you mean `bits`" in message
 
 
-def test_dynamic_accepts_known_and_legacy_keys():
-    """A real field, and the documented ``fmt`` alias, must still work."""
-
+def test_dynamic_requires_canonical_keys():
     GPTQConfig(bits=4, group_size=128, dynamic={r".*down_proj": {"bits": 8, "group_size": 32}})
-    GPTQConfig(bits=4, group_size=128, dynamic={r".*proj": {"bits": 8, "fmt": "gemm"}})
+    with pytest.raises(TypeError, match="fmt"):
+        GPTQConfig(bits=4, group_size=128, dynamic={r".*proj": {"bits": 8, "fmt": "gemm"}})
 
 
 def test_spqr_dynamic_only_allows_supported_bits():
@@ -219,19 +218,13 @@ def test_dynamic_bool_overrides_still_accept_real_booleans():
     assert cfg.dynamic[r".*down_proj"]["true_sequential"] is False
 
 
-def test_bitsandbytes_dynamic_accepts_and_normalizes_legacy_aliases():
-    """The documented BnB aliases must survive the ``dynamic`` key check (#4728)."""
-
-    cfg = BitsAndBytesConfig(
-        bits=4,
-        dynamic={
-            r".*down_proj": {
-                "bnb_quant_type": "fp4",
-                "bnb_block_size": 128,
-                "bnb_compress_statistics": False,
-            }
-        },
-    )
+def test_bitsandbytes_dynamic_aliases_only_accepted_on_checkpoint_read():
+    dynamic = {r".*down_proj": {
+        "bnb_quant_type": "fp4", "bnb_block_size": 128, "bnb_compress_statistics": False,
+    }}
+    with pytest.raises(TypeError, match="bnb_"):
+        BitsAndBytesConfig(bits=4, dynamic=dynamic)
+    cfg = QuantizeConfig.from_quant_config({"quant_method": "bitsandbytes", "bits": 4, "dynamic": dynamic})
     assert cfg.dynamic[r".*down_proj"] == {
         "format": "fp4",
         "block_size": 128,
@@ -239,13 +232,11 @@ def test_bitsandbytes_dynamic_accepts_and_normalizes_legacy_aliases():
     }
 
 
-def test_bitsandbytes_dynamic_rejects_string_for_alias_bool():
-    """The alias must reach the bool validator, not just the key check."""
-
-    with pytest.raises(TypeError, match=r"bnb_compress_statistics` must be a bool"):
+def test_bitsandbytes_dynamic_rejects_string_for_bool():
+    with pytest.raises(TypeError, match=r"compress_statistics` must be a bool"):
         BitsAndBytesConfig(
             bits=4,
-            dynamic={r".*down_proj": {"bnb_compress_statistics": "False"}},
+            dynamic={r".*down_proj": {"compress_statistics": "False"}},
         )
 
 

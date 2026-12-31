@@ -145,8 +145,8 @@ def test_nested_image_features(tiny_release):
 def test_calibration_save_and_reload_preserve_dense_image_owners(tiny_release, tmp_path, recipe):
     source, dense = tiny_release
     quant = (
-        GPTQConfig(bits=4, group_size=-1, desc_act=False, fallback=None, device="cpu")
-        if recipe == "gptq" else AWQConfig(bits=4, group_size=-1, sym=False, device="cpu")
+        GPTQConfig(bits=4, group_size=-1, desc_act=False, fallback=None, placement=PlacementConfig(device="cpu"))
+        if recipe == "gptq" else AWQConfig(bits=4, group_size=-1, sym=False, placement=PlacementConfig(device="cpu"))
     )
     opts = {"dtypes": DtypeConfig(compute=torch.bfloat16), "backend": BACKEND.TORCH,
             "hub": HubConfig(offline=True), "attn": SDPAttn()}

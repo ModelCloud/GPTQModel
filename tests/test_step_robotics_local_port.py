@@ -21,7 +21,7 @@ from tokenizers import Tokenizer
 from tokenizers.models import WordLevel
 from tokenizers.pre_tokenizers import Whitespace
 
-from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, EagerAttn, GPTQModel, PlacementConfig
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, EagerAttn, GPTQModel, OffloadConfig, PlacementConfig
 from gptqmodel.models.definitions.step_robotics import StepRoboticsQModel
 from gptqmodel.models.ports.runtime import DynamicCache, TokenizersBackend
 from gptqmodel.models.ports.step_robotics import (
@@ -887,8 +887,8 @@ def test_tiny_gptq_calibration_pack_save_reload_and_generation():
     quantize_config = GPTQConfig(
         bits=4,
         group_size=16,
-        device="cpu",
-        offload_to_disk=False,
+        placement=PlacementConfig(device="cpu"),
+        offload=OffloadConfig(enabled=False),
         fallback=None,
     )
     model = GPTQModel.load(

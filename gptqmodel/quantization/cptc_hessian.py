@@ -205,7 +205,7 @@ def collect_model_hessian_sketches(qmodel, batches, *, exclude_token_ids=None):
             raise ValueError(f"CPTC YAQA requires a linear projection at {name}")
         validate_tile_shape(projection.in_features, projection.out_features, config.block_size)
 
-    device = as_torch_device(config.device)
+    device = as_torch_device(config.placement.device)
     materialize_remaining_meta_modules(qmodel)
     original_device = model.device
     try:

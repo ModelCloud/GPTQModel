@@ -8,7 +8,16 @@ import json
 import pytest
 import torch
 
-from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, DtypeConfig, GPTQConfig, GPTQModel, PlacementConfig
+from gptqmodel import (
+    BACKEND,
+    AWQConfig,
+    CalibrationConfig,
+    DtypeConfig,
+    GPTQConfig,
+    GPTQModel,
+    OffloadConfig,
+    PlacementConfig,
+)
 from gptqmodel.models.definitions.blip import BlipQModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.blip.checkpoint import checkpoint_key
@@ -148,7 +157,7 @@ def test_quantized_caption_round_trip_with_checkpoint_aliases(checkpoint, tmp_pa
     from PIL import Image
 
     source, bias = checkpoint
-    config = quantizer(bits=4, group_size=16, device="cpu", offload_to_disk=quantizer is GPTQConfig)
+    config = quantizer(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=quantizer is GPTQConfig))
     config.fallback = None
     wrapper = GPTQModel.load(source, quant=config, dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH)
     assert type(wrapper) is BlipQModel
@@ -280,7 +289,7 @@ def test_retrieval_and_vqa_packed_reload(checkpoint, tmp_path, quantizer, vqa):
     )
     model.save(source, state_dict=weights)
     options = {"backend": BACKEND.TORCH, "hub": HubConfig(offline=True), "dtypes": DtypeConfig(compute=torch.bfloat16)}
-    config = quantizer(bits=4, group_size=16, device="cpu", fallback=None, offload_to_disk=quantizer is GPTQConfig)
+    config = quantizer(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), fallback=None, offload=OffloadConfig(enabled=quantizer is GPTQConfig))
     wrapper = GPTQModel.load(source, quant=config, **options)
     rows = [{"pixel_values": torch.randn(1, 3, 16, 16)} for _ in range(2)]
     wrapper.quantize(CalibrationConfig(dataset=rows, batch_size=1, min_length=1), backend=BACKEND.TORCH)

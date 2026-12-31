@@ -92,7 +92,7 @@ def test_feed_roundtrip_and_checkpoint_provenance():
     assert reloaded.feed == config.feed
     assert reloaded.is_quantized_by_feed() is True
 
-    rebuilt = QuantizeConfig(**payload)
+    rebuilt = QuantizeConfig.from_quant_config(payload)
     assert isinstance(rebuilt, GPTQConfig)
     assert rebuilt.feed == config.feed
     assert rebuilt.is_quantized_by_feed() is True

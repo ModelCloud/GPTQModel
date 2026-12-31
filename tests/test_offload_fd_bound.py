@@ -13,7 +13,7 @@ from transformers.models.qwen3_moe.modeling_qwen3_moe import (
     Qwen3MoeForCausalLM,
 )
 
-from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, PlacementConfig, QuantizeConfig
+from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, OffloadConfig, PlacementConfig, QuantizeConfig
 from gptqmodel.quantization.config import ExpertsRoutingOverride, MoEConfig, RTNConfig
 from gptqmodel.utils import offload as offload_utils
 
@@ -108,9 +108,8 @@ def test_offload_keeps_open_file_backed_mappings_bounded(tmp_path, method, monke
     common = {
         "bits": 4,
         "group_size": 32,
-        "device": "cpu",
-        "offload_to_disk": True,
-        "offload_to_disk_path": str(offload_dir),
+        "placement": PlacementConfig(device="cpu"),
+        "offload": OffloadConfig(enabled=True, path=str(offload_dir)),
         "moe": MoEConfig(routing=ExpertsRoutingOverride()),
     }
     config = (
@@ -150,8 +149,8 @@ def test_checkpoint_load_keeps_open_mappings_bounded(tmp_path):
         bits=4,
         group_size=32,
         desc_act=False,
-        device="cpu",
-        offload_to_disk=False,
+        placement=PlacementConfig(device="cpu"),
+        offload=OffloadConfig(enabled=False),
         moe=MoEConfig(routing=ExpertsRoutingOverride()),
     )
     model = GPTQModel.load(str(native), quant=config, backend=BACKEND.TORCH)

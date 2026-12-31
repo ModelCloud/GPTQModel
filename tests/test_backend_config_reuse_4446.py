@@ -79,9 +79,9 @@ def test_typed_backend_after_runtime_config_load_and_quantize(fake_load):
 
     qcfg = QuantizeConfig(bits=4, runtime=RuntimeConfig(cpu_pack_workers=2))
     fake_load(qcfg)
-    assert qcfg.kernel is None
-    fake_load(qcfg, backend=TorchConfig(streaming=True))
-    assert qcfg.kernel is None
+    assert not hasattr(qcfg, "kernel")
+    qcfg = fake_load(qcfg, backend=TorchConfig(streaming=True)).quantize_config
+    assert not hasattr(qcfg, "kernel")
     policy = _looper_policy(qcfg)
     assert policy.torch_streaming is True
     assert policy.cpu_pack_workers == 2
@@ -92,29 +92,30 @@ def test_typed_backend_after_runtime_config_load_and_quantize(fake_load):
     assert policy.torch_stream_tile == 64
     assert policy.torch_streaming is False
     assert policy.cpu_pack_workers == 2
-    assert qcfg.kernel is None
+    assert not hasattr(qcfg, "kernel")
     assert _looper_policy(qcfg) is policy
 
 
 def test_reusing_a_config_with_a_different_runtime(fake_load):
     qcfg = QuantizeConfig(bits=4)
     first = RuntimeConfig(cpu_pack_workers=2)
-    fake_load(qcfg, runtime=first)
-    with pytest.raises(ValueError, match="Conflicting runtime"):
-        fake_load(qcfg, runtime=RuntimeConfig(cpu_pack_workers=3))
-    assert qcfg.runtime is first
-    assert _looper_policy(qcfg).cpu_pack_workers == 2
-    assert get_kernel_config().cpu_pack_workers == 2
+    loaded = fake_load(qcfg, runtime=first)
+    second = fake_load(qcfg, runtime=RuntimeConfig(cpu_pack_workers=3))
+    assert qcfg.runtime is None
+    assert loaded.quantize_config is not qcfg
+    assert _looper_policy(loaded.quantize_config).cpu_pack_workers == 2
+    assert _looper_policy(second.quantize_config).cpu_pack_workers == 3
+    assert get_kernel_config().cpu_pack_workers == 3
 
 
 def test_enum_selection_after_a_typed_load_uses_defaults(fake_load):
     """(c) ``BACKEND.TORCH`` after ``TorchConfig(...)`` selects Torch with defaults."""
 
     qcfg = QuantizeConfig(bits=4)
-    fake_load(qcfg, backend=TorchConfig(streaming=True, stream_tile=128))
+    qcfg = fake_load(qcfg, backend=TorchConfig(streaming=True, stream_tile=128)).quantize_config
     assert get_kernel_config().torch_streaming is True
-    fake_load(qcfg, backend=BACKEND.TORCH)
-    assert qcfg.kernel is None
+    qcfg = fake_load(qcfg, backend=BACKEND.TORCH).quantize_config
+    assert not hasattr(qcfg, "kernel")
     assert _looper_policy(qcfg).to_dict() == DEFAULTS
     assert get_kernel_config().to_dict() == DEFAULTS
     assert fake_load.calls[-1] == (BACKEND.TORCH, None)
@@ -124,7 +125,7 @@ def test_quantize_enum_after_a_typed_load_drops_the_typed_settings(fake_load):
     """(c) ``quantize(backend=BACKEND.MARLIN)`` after a typed Torch load."""
 
     qcfg = QuantizeConfig(bits=4)
-    fake_load(qcfg, backend=TorchConfig(streaming=True))
+    qcfg = fake_load(qcfg, backend=TorchConfig(streaming=True)).quantize_config
     selected, policy = resolve_quantize_backend(BACKEND.MARLIN, qcfg, inherit=True)
     assert (selected, policy) == (BACKEND.MARLIN, None)
     assert _looper_policy(qcfg).to_dict() == DEFAULTS
@@ -137,22 +138,21 @@ def test_config_runtime_conflicts_with_a_kernel_argument(fake_load):
     qcfg = QuantizeConfig(bits=4, runtime=runtime)
     with pytest.raises(TypeError, match="kernel="):
         fake_load(qcfg, kernel=KernelConfig(cpu_pack_workers=3))
-    assert qcfg.kernel is None and qcfg.runtime is runtime
+    assert not hasattr(qcfg, "kernel") and qcfg.runtime is runtime
 
 
-def test_config_kernel_conflicts_with_a_runtime_argument(fake_load):
-    kernel = KernelConfig(cpu_pack_workers=3)
-    qcfg = QuantizeConfig(bits=4, kernel=kernel)
-    with pytest.raises(ValueError, match="cpu_pack_workers"):
+def test_config_runtime_conflicts_with_a_runtime_argument(fake_load):
+    qcfg = QuantizeConfig(bits=4, runtime=RuntimeConfig(cpu_pack_workers=3))
+    with pytest.raises(ValueError, match="Conflicting runtime"):
         fake_load(qcfg, runtime=RuntimeConfig(cpu_pack_workers=2))
-    assert qcfg.kernel is kernel and qcfg.runtime is None
+    assert qcfg.runtime.cpu_pack_workers == 3
 
 
 def test_legacy_mapping_is_rejected(fake_load):
     qcfg = QuantizeConfig(bits=4)
     with pytest.raises(TypeError, match="kernel="):
         fake_load(qcfg, kernel={"cpu_pack_workers": 3})
-    assert qcfg.kernel is None
+    assert not hasattr(qcfg, "kernel")
 
 
 def test_quant_linear_kwargs_carry_the_resolved_policy():
@@ -160,7 +160,7 @@ def test_quant_linear_kwargs_carry_the_resolved_policy():
 
     for qcfg in (QuantizeConfig(bits=4), AWQConfig(bits=4)):
         resolve_quantize_backend(MarlinConfig(fp32=False), qcfg, runtime=RuntimeConfig(cpu_pack_workers=2))
-        assert qcfg.kernel is None
+        assert not hasattr(qcfg, "kernel")
         policy = qcfg.quant_linear_init_kwargs()["kernel"]
         assert policy.marlin_fp32 is False
         assert policy.cpu_pack_workers == 2
@@ -180,7 +180,7 @@ def test_load_backend_selection_is_inherited_by_quantize(fake_load, selection, e
 
     qcfg = AWQConfig(bits=4) if expected is BACKEND.AWQ_TORCH else QuantizeConfig(bits=4)
 
-    fake_load(qcfg, backend=selection)
+    qcfg = fake_load(qcfg, backend=selection).quantize_config
     assert fake_load.calls[-1][0] is expected
 
     selected, _ = resolve_quantize_backend(BACKEND.AUTO, qcfg, inherit=True)
@@ -193,7 +193,7 @@ def test_explicit_enum_load_is_inherited_without_a_typed_config(fake_load):
     """The issue's exact case: enum load, then quantize(backend=AUTO)."""
 
     qcfg = AWQConfig(bits=4, group_size=128)
-    fake_load(qcfg, backend=BACKEND.AWQ_TORCH)
+    qcfg = fake_load(qcfg, backend=BACKEND.AWQ_TORCH).quantize_config
 
     selected, policy = resolve_quantize_backend(BACKEND.AUTO, qcfg, inherit=True)
 
@@ -206,7 +206,7 @@ def test_unknown_load_backend_raises_instead_of_falling_back_to_auto(fake_load, 
     qcfg = QuantizeConfig(bits=4)
 
     with pytest.raises((TypeError, ValueError)):
-        fake_load(qcfg, backend=invalid)
+        qcfg = fake_load(qcfg, backend=invalid)
 
     assert getattr(qcfg, "_load_backend", None) is None
     assert resolve_quantize_backend(BACKEND.AUTO, qcfg, inherit=True) == (BACKEND.AUTO, None)

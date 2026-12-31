@@ -9,10 +9,11 @@ import torch
 from safetensors.torch import save_file
 from torch import nn
 
-from gptqmodel import CalibrationConfig, NormConfig, QuantizeConfig, QuantizeEmbed, QuantizeEmbedConfig
+from gptqmodel import CalibrationConfig, NormConfig, OffloadConfig, QuantizeConfig, QuantizeEmbed, QuantizeEmbedConfig
 from gptqmodel.models.base import BaseQModel
 from gptqmodel.quantization import FORMAT
 from gptqmodel.quantization import QuantizeEmbedConfig as QuantizationEmbedConfig
+from gptqmodel.utils.load_policy import PlacementConfig
 from gptqmodel.weight_loader.session import CheckpointSession
 
 
@@ -112,7 +113,7 @@ def test_requantize_rejects_a_mutated_embed_only_before_quantizing():
 
 def test_quantize_rejects_a_mutated_embed_config_before_any_layer_work():
     model = _bare_model(quantized=False)
-    model.quantize_config = QuantizeConfig(bits=4, group_size=128, device="cpu")
+    model.quantize_config = QuantizeConfig(bits=4, group_size=128, placement=PlacementConfig(device="cpu"))
     model.prepare_dataset = lambda **_kwargs: pytest.fail("must reject before dataset preparation")
     model._quantize_with_calibration = lambda **_kwargs: pytest.fail("must reject before replay")
 
@@ -273,7 +274,7 @@ def test_requantize_checks_persistence_before_dispatch(tmp_path, operation, brok
     model.model_local_path = str(tmp_path)
     model.model = nn.Module()
     model.checkpoint_source = None
-    model.quantize_config = QuantizeConfig(format=FORMAT.GPTQ_V2, offload_to_disk=False)
+    model.quantize_config = QuantizeConfig(format=FORMAT.GPTQ_V2, offload=OffloadConfig(enabled=False))
     selected = tmp_path / "gptq_model-4bit-16g.safetensors.index.json"
     model.model.checkpoint_file_name = str(selected)
     if broken == "shard-missing":

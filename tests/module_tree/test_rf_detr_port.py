@@ -16,6 +16,7 @@ from gptqmodel import (
     GPTQConfig,
     GPTQModel,
     HubConfig,
+    OffloadConfig,
     PlacementConfig,
 )
 from gptqmodel.models.ports.rf_detr.checkpoint import checkpoint_key
@@ -78,7 +79,7 @@ def test_windowed_encoder_reload(tmp_path, method, detector):
         "hub": HubConfig(offline=True),
         "dtypes": DtypeConfig(compute=torch.bfloat16),
     }
-    quant = method(bits=4, group_size=16, device="cpu", fallback=None, offload_to_disk=method is GPTQConfig)
+    quant = method(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), fallback=None, offload=OffloadConfig(enabled=method is GPTQConfig))
     wrapper = GPTQModel.load(src, quant=quant, **opts)
     rows = [wrapper.processor(torch.randint(256, (3, 64, 64), dtype=torch.uint8), do_resize=False) for _ in range(3)]
     wrapper.quantize(CalibrationConfig(dataset=rows, batch_size=1, min_length=1), backend=BACKEND.TORCH)

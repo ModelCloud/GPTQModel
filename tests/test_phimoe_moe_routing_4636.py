@@ -26,6 +26,7 @@ from gptqmodel.models.base import BaseQModel
 from gptqmodel.models.definitions.phi3 import PhiMoEGPTQForCausalLM
 from gptqmodel.models.loader import _convert_model_with_defuser
 from gptqmodel.models.module_plan import ModulePlan
+from gptqmodel.utils.load_policy import PlacementConfig
 from gptqmodel.utils.model import find_moe_routing_modules, restore_moe_topk, set_moe_topk
 
 
@@ -201,9 +202,7 @@ class _DummyQModel:
 
     def __init__(self, lifecycle_hooks):
         self.quantize_config = types.SimpleNamespace(
-            device=torch.device("cpu"),
-            calibration_data_device=None,
-            compute_device_filter=None,
+            placement=PlacementConfig(device=torch.device("cpu"), compute_device_filter=None),
             auto_forward_data_parallel=True,
             dense_vram_strategy="exclusive",
             dense_vram_strategy_devices=None,

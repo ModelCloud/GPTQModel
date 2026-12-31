@@ -23,6 +23,7 @@ from .dispatch import (
 from .dispatch import (
     _Request as _PageRequest,
 )
+from .kv_policy import dispatch_batch_size
 
 
 _NEMOTRON_DIFFUSION = {"nemotron_labs_diffusion", "nemotron_labs_diffusion_vlm"}
@@ -343,14 +344,12 @@ class DiffusionDispatch:
     """
 
     def __init__(
-        self, model, *, max_batch_size=8, page_size=16, max_prefix_pages=0,
+        self, model, *, batching=None, page_size=16, max_prefix_pages=0,
         generation_kwargs=None, forward_context=nullcontext,
     ):
         if not supports_diffusion_dispatch(model):
             raise ValueError("model does not expose a supported native diffusion sampler")
-        self.max_batch_size = index(max_batch_size)
-        if self.max_batch_size < 1:
-            raise ValueError("max_batch_size must be positive")
+        self.max_batch_size = dispatch_batch_size(batching)
         self.page_size = index(page_size)
         if self.page_size < 1:
             raise ValueError("page_size must be positive")

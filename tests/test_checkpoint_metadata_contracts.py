@@ -10,7 +10,7 @@ import os
 import pytest
 import torch
 
-from gptqmodel import ShardConfig
+from gptqmodel import OffloadConfig, ShardConfig
 from gptqmodel.quantization.config import QuantizeConfig
 from gptqmodel.utils.model import TensorSource, streaming_state_dict_to_shards
 
@@ -59,9 +59,9 @@ def test_index_total_size_counts_tensor_bytes_not_file_bytes(tmp_path, limit):
 
 
 def test_quantize_config_does_not_publish_the_local_offload_path():
-    config = QuantizeConfig(bits=4, offload_to_disk=True)
+    config = QuantizeConfig(bits=4, offload=OffloadConfig(enabled=True))
     config._ensure_offload_temp_dir()
-    assert config.offload_to_disk_path
+    assert config.offload.path
 
     payload = config.to_dict()
 
@@ -78,4 +78,4 @@ def test_legacy_offload_path_is_still_read():
             "meta": {"offload_to_disk": True, "offload_to_disk_path": "/tmp/legacy"},
         }
     )
-    assert config.offload_to_disk_path == "/tmp/legacy"
+    assert config.offload.path == "/tmp/legacy"

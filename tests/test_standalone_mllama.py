@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 import torch
 
-from gptqmodel_torch import KVCacheConfig, RadixConfig
+from gptqmodel_torch import BatchingConfig, KVCacheConfig, RadixConfig
 from tests.test_standalone_llama import _worker, compare_decoding
 
 
@@ -18,7 +18,7 @@ from tests.test_standalone_llama import _worker, compare_decoding
     ids=["text-awq", "image-awq", "text-gptqv2", "image-gptqv2"],
 )
 def checkpoint(request, tmp_path_factory):
-    from gptqmodel import ShardConfig
+    from gptqmodel import SaveConfig, ShardConfig
     from gptqmodel.models.ports.native.mllama.configuration_mllama import (
         MllamaConfig,
         MllamaTextConfig,
@@ -68,7 +68,7 @@ def checkpoint(request, tmp_path_factory):
                 value.fill_(0.8)
             if name.startswith("model.multi_modal_projector"):
                 value.normal_(std=0.2)
-    model.half().eval().save(source, shard=ShardConfig(layout="flat", max_shard_size="24KB"))
+    model.half().eval().save(source, config=SaveConfig(shard=ShardConfig(layout="flat", max_shard_size="24KB")))
     write_tokenizer(source)
     if family == "image":
         serialized = json.loads((source / "model.safetensors.index.json").read_text())["weight_map"]
@@ -156,7 +156,7 @@ def media_worker(mode, packed, output, device):
         generated.append(tokens)
     assert not torch.equal(results["prefill0"], results["prefill1"])
     if mode == "standalone":
-        engine = model.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=2, attn="gather", radix=RadixConfig()), max_batch_size=2)
+        engine = model.continuous_dispatch(kv=KVCacheConfig(backend="paged", tokens_per_page=2, attn="gather", radix=RadixConfig()), batching=BatchingConfig(max_batch_size=2))
         generated = [[], []]
         contexts = {}
         steps = [0, 0]

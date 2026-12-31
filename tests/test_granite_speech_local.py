@@ -7,7 +7,16 @@ import pytest
 import torch
 from safetensors.torch import save_file
 
-from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, DtypeConfig, GPTQConfig, GPTQModel, PlacementConfig
+from gptqmodel import (
+    BACKEND,
+    AWQConfig,
+    CalibrationConfig,
+    DtypeConfig,
+    GPTQConfig,
+    GPTQModel,
+    OffloadConfig,
+    PlacementConfig,
+)
 from gptqmodel.models.ports.granite_speech.configuration import GraniteSpeechConfig
 from gptqmodel.models.ports.granite_speech.modeling import GraniteSpeechForConditionalGeneration
 from gptqmodel.models.ports.granite_speech.processing import GraniteSpeechProcessor
@@ -112,7 +121,7 @@ def test_speech_adapter_cache_and_batch(tmp_path, checkpoint):
 def test_speech_quantization_reload(tmp_path, checkpoint, method):
     reference, processor = checkpoint
     data = processor("<|audio|> transcribe this clip", audio=waveform(8000))
-    config = method(bits=4, group_size=16, device="cpu", offload_to_disk=method is GPTQConfig)
+    config = method(bits=4, group_size=16, placement=PlacementConfig(device="cpu"), offload=OffloadConfig(enabled=method is GPTQConfig))
     wrapper = GPTQModel.load(str(tmp_path), quant=config, dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH)
     wrapper.quantize(CalibrationConfig(dataset=[data], batch_size=1, min_length=1), backend=BACKEND.TORCH)
     dest = tmp_path / "packed"
