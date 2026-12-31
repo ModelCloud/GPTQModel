@@ -13,7 +13,12 @@ import torch.nn as nn
 from ...adapter.adapter import Adapter, Lora
 from ...models._const import DEVICE, PLATFORM
 from ...quantization import FORMAT, METHOD
-from ...quantization.aqlm_codec import decode_aqlm_weight
+from ...quantization.aqlm_codec import (
+    AQLM_CODE_LAYOUT_PAIRED12,
+    AQLM_CODE_LAYOUT_SIGNED,
+    decode_aqlm_weight,
+    validate_code_layout,
+)
 from ...utils.backend import BACKEND
 from ..forward_dtype_lock import require_no_forward
 from . import WeightOnlyQuantLinear
@@ -25,7 +30,7 @@ from ._numerics import autocast_active, codebook_rounding_dtype, linear_fp32_red
 class AQLMLinear(WeightOnlyQuantLinear):
     """AQLM linear layer with packed codebooks and no dense weight cache.
 
-    Persistent state is limited to the codebooks, signed-container indices,
+    Persistent state is limited to the codebooks, packed indices,
     output-row scales and optional bias.  Every forward decodes a bounded
     output-row tile, multiplies it, and releases the temporary weight before
     the next tile.
@@ -81,6 +86,8 @@ class AQLMLinear(WeightOnlyQuantLinear):
         bias_dtype: Optional[torch.dtype] = None,
         name: Optional[str] = None,
         register_buffers: bool = False,
+        *,
+        layout_version: str = AQLM_CODE_LAYOUT_SIGNED,
         **kwargs,
     ):
         self.num_codebooks = int(num_codebooks)
@@ -103,9 +110,23 @@ class AQLMLinear(WeightOnlyQuantLinear):
             raise ValueError(
                 f"AQLMLinear requires `nbits_per_codebook` in (8, 12, 16); got {self.nbits_per_codebook}."
             )
+        self.layout_version = validate_code_layout(
+            layout_version,
+            bits=self.nbits_per_codebook,
+            num_codebooks=self.num_codebooks,
+        )
         self.codebook_size = 1 << self.nbits_per_codebook
         self.num_groups = int(in_features) // self.in_group_size
-        self.code_dtype = torch.int8 if self.nbits_per_codebook <= 8 else torch.int16
+        if self.layout_version == AQLM_CODE_LAYOUT_PAIRED12:
+            self.code_dtype = torch.uint8
+            self.code_shape = (int(out_features), self.num_groups, 3)
+        else:
+            self.code_dtype = torch.int8 if self.nbits_per_codebook <= 8 else torch.int16
+            self.code_shape = (
+                int(out_features),
+                self.num_groups,
+                self.num_codebooks,
+            )
         self._storage_dtype = dtype if dtype in (torch.float16, torch.bfloat16, torch.float32) else torch.float16
         bias_dtype = bias_dtype or self._storage_dtype
 
@@ -216,7 +237,7 @@ class AQLMLinear(WeightOnlyQuantLinear):
             self._set_buffer(
                 "codes",
                 torch.zeros(
-                    (self.out_features, self.num_groups, self.num_codebooks),
+                    self.code_shape,
                     dtype=self.code_dtype,
                     device=target_device,
                 ),
@@ -247,17 +268,38 @@ class AQLMLinear(WeightOnlyQuantLinear):
                 1,
                 self.in_group_size,
             ),
-            "codes": (self.out_features, self.num_groups, self.num_codebooks),
+            "codes": self.code_shape,
             "scales": (self.out_features, 1, 1, 1),
         }
 
-    @staticmethod
-    def _validate_code_range(codes: torch.Tensor, bits: int) -> None:
+    def _load_from_state_dict(self, state_dict, prefix, *args, **kwargs):
+        require_no_forward(self, "load AQLM state")
+        key = f"{prefix}codes"
+        codes = state_dict.get(key)
+        if isinstance(codes, torch.Tensor) and (
+            codes.dtype != self.code_dtype or tuple(codes.shape) != self.code_shape
+        ):
+            raise RuntimeError(
+                f"AQLM state tensor {key!r} must have dtype {self.code_dtype} "
+                f"and shape {self.code_shape}, got {codes.dtype} and {tuple(codes.shape)}."
+            )
+        # Only signed 12-bit codes have spare container bits that decode would mask.
+        if isinstance(codes, torch.Tensor) and self.code_dtype == torch.int16 and self.nbits_per_codebook == 12:
+            try:
+                self._validate_code_range(codes)
+            except ValueError as exc:
+                raise RuntimeError(f"Invalid AQLM state tensor {key!r}: {exc}") from exc
+        super()._load_from_state_dict(state_dict, prefix, *args, **kwargs)
+
+    def _validate_code_range(self, codes: torch.Tensor) -> None:
+        if self.layout_version == AQLM_CODE_LAYOUT_PAIRED12:
+            return
+        bits = self.nbits_per_codebook
         if codes.numel() == 0 or codes.device.type == "meta":
             return
         lower = -(1 << (bits - 1))
         upper = (1 << (bits - 1)) - 1
-        low_value, high_value = torch.aminmax(codes.to(torch.int64))
+        low_value, high_value = torch.aminmax(codes if codes.dtype == torch.int16 else codes.to(torch.int64))
         if int(low_value) < lower or int(high_value) > upper:
             raise ValueError(
                 f"codes must fit the signed {bits}-bit container range "
@@ -279,7 +321,7 @@ class AQLMLinear(WeightOnlyQuantLinear):
                 f"{type(self).__name__} `{self.name}`: `codes` must have dtype "
                 f"{self.code_dtype}, got {self.codes.dtype}."
             )
-        self._validate_code_range(self.codes, self.nbits_per_codebook)
+        self._validate_code_range(self.codes)
         for name in ("codebooks", "scales"):
             tensor = getattr(self, name)
             if tensor.device.type != "meta" and not bool(torch.isfinite(tensor).all()):
@@ -316,16 +358,7 @@ class AQLMLinear(WeightOnlyQuantLinear):
         scales = result.scales
         if not all(isinstance(t, torch.Tensor) for t in (codebooks, codes, scales)):
             raise ValueError(f"{type(self).__name__}`{self.name}`: result tensors must be torch.Tensor values.")
-        expected = {
-            "codebooks": (
-                self.num_codebooks,
-                self.codebook_size,
-                1,
-                self.in_group_size,
-            ),
-            "codes": (self.out_features, self.num_groups, self.num_codebooks),
-            "scales": (self.out_features, 1, 1, 1),
-        }
+        expected = self._expected_buffers()
         for name, tensor in (
             ("codebooks", codebooks),
             ("codes", codes),
@@ -343,7 +376,13 @@ class AQLMLinear(WeightOnlyQuantLinear):
                 raise ValueError(f"{type(self).__name__} `{self.name}`: result `{name}` contains non-finite values.")
         if codes.dtype == torch.bool or codes.is_floating_point() or codes.is_complex():
             raise TypeError(f"{type(self).__name__} `{self.name}`: result `codes` must be an integer tensor.")
-        self._validate_code_range(codes, self.nbits_per_codebook)
+        if self.layout_version == AQLM_CODE_LAYOUT_PAIRED12:
+            if codes.dtype != torch.uint8:
+                raise TypeError(
+                    f"{type(self).__name__} `{self.name}`: paired12-v1 `codes` must use torch.uint8, "
+                    f"got {codes.dtype}."
+                )
+        self._validate_code_range(codes)
 
     def load_quant_result(self, result: Any, bias: Optional[torch.Tensor] = None) -> None:
         """Install an AQLM quantization result without changing its storage dtype."""
@@ -354,7 +393,6 @@ class AQLMLinear(WeightOnlyQuantLinear):
         codes = result.codes
         scales = result.scales
         if codes.dtype != self.code_dtype:
-            self._validate_code_range(codes, self.nbits_per_codebook)
             codes = codes.to(self.code_dtype)
 
         device = getattr(self, "device", None)
@@ -416,6 +454,7 @@ class AQLMLinear(WeightOnlyQuantLinear):
             out_dtype=target_dtype,
             device=target_device,
             tile_rows=tile_rows,
+            layout_version=self.layout_version,
         )
 
     def dequantize_weight(self, num_itr: int = 1, dtype: Optional[torch.dtype] = None) -> torch.Tensor:
@@ -451,6 +490,7 @@ class AQLMLinear(WeightOnlyQuantLinear):
                 self.scales[start:end],
                 out_dtype=rounding_dtype,
                 device=x.device,
+                layout_version=self.layout_version,
             )
             tile_bias = None if bias is None else bias[start:end]
             try:
@@ -508,4 +548,5 @@ class AQLMLinear(WeightOnlyQuantLinear):
             f"num_codebooks={self.num_codebooks}, "
             f"nbits_per_codebook={self.nbits_per_codebook}, "
             f"in_group_size={self.in_group_size}, out_group_size={self.out_group_size}"
+            f", layout_version={self.layout_version}"
         )

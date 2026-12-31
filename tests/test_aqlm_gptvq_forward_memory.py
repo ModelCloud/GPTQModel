@@ -21,6 +21,8 @@ from gptqmodel.nn_modules.qlinear.aqlm_torch import AQLMLinear
 from gptqmodel.nn_modules.qlinear.gptvq import GPTVQLinear
 from gptqmodel.quantization import gptvq_codec as gptvq_codec
 from gptqmodel.quantization.aqlm_codec import (
+    AQLM_CODE_LAYOUT_PAIRED12,
+    AQLM_CODE_LAYOUT_SIGNED,
     decode_aqlm_weight,
     pack_codebook_indices,
 )
@@ -95,6 +97,7 @@ def _aqlm_module(
     num_codebooks=2,
     dtype=torch.float16,
     seed=11,
+    layout_version=AQLM_CODE_LAYOUT_SIGNED,
 ):
     generator = torch.Generator().manual_seed(seed)
     codebook_size = 1 << bits
@@ -107,7 +110,7 @@ def _aqlm_module(
         (out_features, in_features // 8, num_codebooks),
         generator=generator,
     )
-    codes = pack_codebook_indices(indices, bits).to(device)
+    codes = pack_codebook_indices(indices, bits, layout_version=layout_version).to(device)
     scales = (
         torch.rand((out_features, 1, 1, 1), generator=generator) + 0.5
     ).to(dtype=dtype, device=device)
@@ -121,6 +124,7 @@ def _aqlm_module(
         nbits_per_codebook=bits,
         in_group_size=8,
         out_group_size=1,
+        layout_version=layout_version,
         dtype=dtype,
         register_buffers=True,
     ).to(device)
@@ -226,6 +230,54 @@ def test_aqlm_decode_peak_scratch_is_bounded(device):
     )
     # Base: 26.02 MiB on CPU and CUDA.
     assert peak < 24.0, f"{device} AQLM decode peak {peak:.2f} MiB"
+
+
+@pytest.mark.parametrize("device", DEVICES)
+@pytest.mark.parametrize(
+    ("rows", "limit_mib"),
+    [(1, 14.0), (512, 30.0)],
+)
+def test_aqlm_paired12_forward_peak_scratch_is_bounded(device, rows, limit_mib):
+    module = _aqlm_module(device, layout_version=AQLM_CODE_LAYOUT_PAIRED12)
+    x = torch.randn(
+        (rows, 4096),
+        dtype=torch.float16,
+        generator=torch.Generator().manual_seed(101),
+    ).to(device)
+    peak = _measure_peak(
+        device,
+        lambda: module(x),
+        ignore=(x, *module.buffers()),
+    )
+    assert peak < limit_mib, f"{device} paired12 AQLM forward M={rows} peak {peak:.2f} MiB"
+
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_aqlm_paired12_decode_peak_scratch_is_bounded(device):
+    generator = torch.Generator().manual_seed(17)
+    codebooks = torch.randn((2, 4096, 1, 8), generator=generator).to(
+        dtype=torch.float16, device=device
+    )
+    raw = torch.randint(0, 4096, (2048, 256, 2), generator=generator, dtype=torch.int64)
+    codes = pack_codebook_indices(
+        raw, 12, layout_version=AQLM_CODE_LAYOUT_PAIRED12
+    ).to(device)
+    scales = (
+        torch.rand((2048, 1, 1, 1), generator=generator) + 0.5
+    ).to(dtype=torch.float16, device=device)
+    peak = _measure_peak(
+        device,
+        lambda: decode_aqlm_weight(
+            codebooks,
+            codes,
+            scales,
+            out_dtype=torch.float32,
+            device=device,
+            layout_version=AQLM_CODE_LAYOUT_PAIRED12,
+        ),
+        ignore=(codebooks, codes, scales),
+    )
+    assert peak < 24.0, f"{device} paired12 AQLM decode peak {peak:.2f} MiB"
 
 
 @pytest.mark.parametrize("device", DEVICES)

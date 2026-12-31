@@ -46,6 +46,11 @@ from .affinequant_codec import (
 from .affinequant_codec import (
     SUPPORTED_BITS as AFFINEQUANT_SUPPORTED_BITS,
 )
+from .aqlm_codec import (
+    AQLM_CODE_LAYOUT_PAIRED12,
+    AQLM_CODE_LAYOUT_SIGNED,
+    validate_code_layout,
+)
 from .cdquant_codec import CDQUANT_BITS, CDQUANT_LAYOUT_VERSION
 from .cptc import CPTC_CODEBOOK_BF16, CPTC_CODEBOOK_E2M5, CPTCSpec, validate_codebook_format
 from .duquant_codec import (
@@ -14300,6 +14305,7 @@ class AQLMConfig(GPTQConfig):
     kmeans_iters: int = field(default=10)
     kmeans_seed: int = field(default=42)
     kmeans_sample_limit: int = field(default=4096)
+    layout_version: str = field(default=AQLM_CODE_LAYOUT_SIGNED)
 
     _METHOD = METHOD.AQLM
     _EXPORT_FORMATS = AQLM_EXPORT_FORMATS
@@ -14322,6 +14328,7 @@ class AQLMConfig(GPTQConfig):
         "kmeans_iters",
         "kmeans_seed",
         "kmeans_sample_limit",
+        "layout_version",
     )
 
     def _derive_bits(self) -> int:
@@ -14398,6 +14405,7 @@ class AQLMConfig(GPTQConfig):
             "nbits_per_codebook": int(self.nbits_per_codebook),
             "in_group_size": int(self.in_group_size),
             "out_group_size": int(self.out_group_size),
+            "layout_version": self.layout_version,
         }
 
     def _update_output_payload(self, out: Dict[str, Any]) -> None:
@@ -14405,12 +14413,17 @@ class AQLMConfig(GPTQConfig):
 
     def calculate_bits_per_weight(self):
         nominal = self._derive_bits()
-        container_bits = 8 * ((self.nbits_per_codebook + 7) // 8)
-        index_rate = self.num_codebooks * container_bits / self.in_group_size
+        if self.layout_version == AQLM_CODE_LAYOUT_PAIRED12:
+            index_bits = self.num_codebooks * self.nbits_per_codebook
+        else:
+            container_bits = 8 * ((self.nbits_per_codebook + 7) // 8)
+            index_bits = self.num_codebooks * container_bits
+        index_rate = index_bits / self.in_group_size
         log.info(
             f"AQLM nominal rate: {nominal} bpw "
             f"({self.num_codebooks} x {self.nbits_per_codebook} / {self.in_group_size}); "
-            f"stored code-index width: {index_rate:g} bpw before shared codebooks and row scales"
+            f"stored code-index width ({self.layout_version}): {index_rate:g} bpw "
+            "before shared codebooks and row scales"
         )
 
     def __post_init__(self):
@@ -14461,6 +14474,11 @@ class AQLMConfig(GPTQConfig):
                 f"{sorted(AQLM_CODEBOOK_RECIPES)}; got "
                 f"({self.num_codebooks}, {self.nbits_per_codebook})."
             )
+        self.layout_version = validate_code_layout(
+            self.layout_version,
+            bits=self.nbits_per_codebook,
+            num_codebooks=self.num_codebooks,
+        )
         if self.in_group_size not in AQLM_GROUP_SIZES:
             raise ValueError(
                 f"AQLMConfig: `in_group_size` must be one of {AQLM_GROUP_SIZES}, "

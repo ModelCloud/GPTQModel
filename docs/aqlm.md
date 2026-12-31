@@ -65,7 +65,7 @@ is an integer in `{1, 2, 3}`. The supported combinations are:
 | 2 | 8 | 16 | 1 | `int8` |
 | 1 | 16 | 8 | 2 | `int16` |
 | 1 | 16 | 16 | 1 | `int16` |
-| 2 | 12 | 8 | 3 | `int16` |
+| 2 | 12 | 8 | 3 | `int16` or paired `uint8` |
 
 `bits` is derived from the recipe and recorded for selection and logging.
 `group_size` accepts `-1` or `in_group_size` and is normalized to
@@ -86,6 +86,7 @@ The solver supports these controls:
 | `kmeans_iters` | `10` | Residual k-means initialization iterations. |
 | `kmeans_seed` | `42` | Seed for deterministic k-means initialization. |
 | `kmeans_sample_limit` | `4096` | Requested sample budget. The solver uses at least one vector per center when the layer has enough vectors. |
+| `layout_version` | `"signed"` | Index container layout; `"paired12-v1"` selects the three-byte layout for the `(2, 12)` recipe. |
 
 The default `"paper"` optimizer profile uses betas `(0.90, 0.95)`, a fixed
 output-row/group/codebook traversal order, fixed seeds, deterministic top-k
@@ -107,13 +108,28 @@ GPT-QModel native AQLM checkpoints are safetensors files loaded with
 | Tensor | Shape | Storage |
 | --- | --- | --- |
 | `codebooks` | `[M, K, 1, g]` | Floating point; dtype follows the model/checkpoint dtype. |
-| `codes` | `[O, J, M]` | Signed container holding unsigned indices; `int8` for 8-bit codebooks and `int16` for 12- and 16-bit codebooks. |
+| `codes` | `[O, J, M]` or `[O, J, 3]` | Signed container holding unsigned indices by default (`int8` for 8-bit codebooks and `int16` for 12- and 16-bit codebooks). With `layout_version="paired12-v1"` for the `(2, 12)` recipe, `codes` is `uint8` with shape `[O, J, 3]`. |
 | `scales` | `[O, 1, 1, 1]` | Floating point; dtype follows the model/checkpoint dtype. |
 | `bias` | `[O]` | Present when the source linear has a bias. Load and re-save preserve its stored dtype and values. |
 
 Here `M` is `num_codebooks`, `K = 2**nbits_per_codebook`, `g` is
 `in_group_size`, `J = in_features / g`, and `O` is `out_features`. Unsigned
 indices are stored in the signed container using two's-complement encoding.
+
+The default `layout_version="signed"` is the published Hugging Face container
+layout, and existing signed checkpoints remain readable. The optional
+`layout_version="paired12-v1"` applies only to the `(2, 12)` recipe. It stores
+each pair of 12-bit indices as a little-endian 24-bit group: codebook 0 occupies
+bits 0..11, codebook 1 occupies bits 12..23, and the three bytes hold bits
+0..7, 8..15, and 16..23 respectively. Quantization and decode convert the
+indices to unsigned values before pairing or splitting, and decode unpacks only
+the active output-row tile.
+
+GPT-QModel writes the layout and recipe to the safetensors metadata and the
+quantization config. Loading uses the config to construct `AQLMLinear` and
+checks the stored shape and dtype against that layout. A missing
+`layout_version` in a legacy config selects `signed`. Saving rejects config
+fields that disagree with the packed layers.
 
 Stored payload bits per weight are
 
@@ -122,12 +138,14 @@ Stored payload bits per weight are
 ```
 
 excluding bias, file headers, and other model tensors. The nominal rate is not
-the stored rate. In particular, the 2x12 recipe stores 12-bit indices in
-`int16`, so each codebook costs 16 bits per group element. For a 4096x4096
-projection with `in_group_size=8` and FP16 codebooks and scales, the payload is
-8,527,872 bytes, or about **4.066 BPW**, rather than the nominal 3.0 BPW.
-Codebook and scale dtypes follow the model/checkpoint dtype; the 4.066 figure
-assumes FP16 storage for both.
+the stored rate. With the default signed layout, the 2x12 recipe stores 12-bit
+indices in `int16`, so each codebook costs 16 bits per group element. For a
+4096x4096 projection with `in_group_size=8` and FP16 codebooks and scales, the
+payload is 8,527,872 bytes, or about **4.066 BPW**, rather than the nominal 3.0
+BPW. With `layout_version="paired12-v1"`, the index payload drops from
+8,388,608 to 6,291,456 bytes and the total payload is 6,430,720 bytes, or about
+**3.066 BPW**; codebook and scale dtypes still follow the model/checkpoint
+dtype.
 
 Because the codebooks are per projection, stored BPW also depends on the
 projection dimensions. On a small model, codebook overhead can dominate the
@@ -210,19 +228,26 @@ and
 ```mermaid
 flowchart TD
     A["AQLMConfig"] --> B["AQLMProcessor captures XᵀX"]
-    B --> C["AQLM.quantize_weight fits and packs codebooks, codes and scales"]
-    C --> D["AQLMProcessor packs and installs AQLMLinear"]
-    D --> E["GPT-QModel safetensors checkpoint"]
-    E --> F["GPTQModel.load validates required AQLM tensors"]
+    B --> C["AQLM.quantize_weight fits codebooks and scales"]
+    C --> P["pack_codebook_indices uses layout_version"]
+    P --> D["AQLMProcessor installs AQLMLinear"]
+    D --> V{"GPTQModel.save checks packed layout"}
+    V -- "matches config" --> E["Safetensors checkpoint and quantization config"]
+    V -- "mismatch" --> X["Reject save"]
+    E --> F["GPTQModel.load checks tensors against the configured layout"]
     G["Compatible Hugging Face AQLM checkpoint"] --> F
-    F --> H["AQLMLinear.forward decodes one output-row tile at a time"]
+    F -- "invalid tensor shape or dtype" --> Y["Reject load"]
+    F -- "valid" --> H["AQLMLinear.forward decodes one output-row tile at a time"]
     H --> I["Wide reduction, stored bias, optional LoRA delta, output cast"]
+    classDef failure fill:#ffe8e8,stroke:#b30000,color:#111;
+    class X,Y failure;
 ```
 
-Before AQLM support, `GPTQModel.load` rejected AQLM metadata during method
-selection. The quantization path uses the per-layer calibration and replay
-loop. The load path selects the Torch decoder from the AQLM format and checks
-each required tensor before model execution.
+| Stage | Signed layout before layout selection | Layout-aware flow |
+| --- | --- | --- |
+| Pack | `pack_codebook_indices` writes one signed container per index. | `layout_version` selects signed containers or three bytes per pair for the 2x12 recipe. |
+| Save and load | The recipe implies the signed shape and dtype. | The config describes the layout, and the writer records it in the safetensors header. The loader checks tensors against the config. |
+| Decode | `unpack_codebook_indices` masks the active signed tile. | The same helper can split three packed bytes into two unsigned indices per group in the active tile. |
 
 ## Compatibility and limits
 
