@@ -35,3 +35,10 @@ class LayoutLMv3TokenQModel(LayoutLMv3QModel):
         LayoutLMv3QModel.loader,
         model_class="gptqmodel.models.ports.layoutlmv3.modeling.LayoutLMv3ForTokenClassification",
     )
+
+
+class LayoutLMv3QAModel(LayoutLMv3QModel):
+    loader = replace(
+        LayoutLMv3QModel.loader,
+        model_class="gptqmodel.models.ports.layoutlmv3.modeling.LayoutLMv3ForQuestionAnswering",
+    )

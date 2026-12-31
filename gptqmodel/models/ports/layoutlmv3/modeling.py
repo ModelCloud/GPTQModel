@@ -7,7 +7,7 @@ import torch
 from torch import nn
 
 from ..native.roberta.modeling_roberta import RobertaEmbeddings, RobertaEncoder, RobertaModelBase
-from ..runtime import TokenClassifierOutput
+from ..runtime import QuestionAnsweringModelOutput, TokenClassifierOutput
 from .configuration import LayoutLMv3Config
 
 
@@ -122,3 +122,21 @@ class LayoutLMv3ForTokenClassification(LayoutLMv3Model):
         encoded = super().forward(input_ids, bbox, pixel_values, attention_mask, token_type_ids, **kwargs)
         text = encoded.last_hidden_state[:, :input_ids.size(1)]
         return TokenClassifierOutput(logits=self.classifier(self.dropout(text)))
+
+
+class LayoutLMv3ForQuestionAnswering(LayoutLMv3Model):
+    def __init__(self, config):
+        if config.num_labels != 2:
+            raise ValueError("LayoutLMv3 QA requires start and end labels")
+        super().__init__(config)
+        self.qa_outputs = nn.Module()
+        self.qa_outputs.dense = nn.Linear(config.hidden_size, config.hidden_size)
+        self.qa_outputs.out_proj = nn.Linear(config.hidden_size, 2)
+        self.dropout = nn.Dropout(config.hidden_dropout_prob)
+        self.post_init()
+
+    def forward(self, input_ids=None, bbox=None, pixel_values=None, attention_mask=None, token_type_ids=None, **kwargs):
+        encoded = super().forward(input_ids, bbox, pixel_values, attention_mask, token_type_ids, **kwargs)
+        hidden = self.qa_outputs.dense(self.dropout(encoded.last_hidden_state)).tanh()
+        start, end = self.qa_outputs.out_proj(self.dropout(hidden)).unbind(-1)
+        return QuestionAnsweringModelOutput(start_logits=start.contiguous(), end_logits=end.contiguous())

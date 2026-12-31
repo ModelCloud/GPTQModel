@@ -440,7 +440,7 @@ from .definitions.clap import ClapQModel  # noqa: E402
 from .definitions.layoutlm import LayoutLMQModel, LayoutLMQuestionAnsweringQModel  # noqa: E402
 from .definitions.lxmert import LxmertQModel  # noqa: E402
 from .definitions.visual_bert import VisualBertMultipleChoiceQModel, VisualBertQModel, VisualBertReasoningQModel  # noqa: E402
-from .definitions.layoutlmv3 import LayoutLMv3QModel, LayoutLMv3TokenQModel  # noqa: E402
+from .definitions.layoutlmv3 import LayoutLMv3QAModel, LayoutLMv3QModel, LayoutLMv3TokenQModel  # noqa: E402
 from .definitions.bridgetower import BridgeTowerMaskedQModel, BridgeTowerQModel  # noqa: E402
 from .definitions.vilt import ViltPairQModel, ViltQModel, ViltRetrievalQModel  # noqa: E402
 from .definitions.groupvit import GroupViTQModel  # noqa: E402
@@ -1370,6 +1370,8 @@ def select_model_definition(model_type: str, config) -> type:
     if model_type == "videomae":
         return videomae_definition(getattr(config, "architectures", None))
 
+    if model_type == "layoutlmv3" and "LayoutLMv3ForQuestionAnswering" in (getattr(config, "architectures", None) or ()):
+        return LayoutLMv3QAModel
     if model_type == "layoutlmv3" and "LayoutLMv3ForTokenClassification" in (getattr(config, "architectures", None) or ()):
         return LayoutLMv3TokenQModel
     if model_type == "vilt":
