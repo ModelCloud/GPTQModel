@@ -4,13 +4,8 @@
 import pytest
 import torch
 
-
-# Every case here exercises a Triton kernel module that imports Triton.
-pytest.importorskip("triton")
-
 from gptqmodel.nn_modules.qlinear.gemm_awq_triton import AwqGEMMTritonLinear
-from gptqmodel.quantization.awq.modules.triton import gemm as triton_gemm
-from gptqmodel.quantization.awq.modules.triton.gemm import awq_gemm_triton
+from gptqmodel.quantization.awq.modules.dequant import awq_dequantize
 from gptqmodel.quantization.awq.utils.packing_utils import dequantize_gemm
 
 
@@ -55,25 +50,21 @@ def _make_packed_buffers(bits: int, in_features: int, out_features: int, group_s
         pytest.param(64, 32, 4, -1, "positive", id="negative-y"),
     ],
 )
-def test_awq_triton_dequant_rejects_invalid_tiles(
-    monkeypatch, in_features, group_size, block_size_x, block_size_y, message
+def test_awq_dequant_rejects_invalid_tiles(
+    in_features, group_size, block_size_x, block_size_y, message
 ):
     groups = in_features // group_size
     qweight = torch.zeros((in_features, 5), dtype=torch.int32)
     qzeros = torch.zeros((groups, 5), dtype=torch.int32)
     scales = torch.ones((groups, 40), dtype=torch.float16)
 
-    def unexpected_launch(_):
-        pytest.fail("invalid tile reached the Triton launch")
-
-    monkeypatch.setattr(triton_gemm, "get_same_device_cm", unexpected_launch)
     with pytest.raises(ValueError, match=message):
-        triton_gemm.awq_dequantize_triton(
+        awq_dequantize(
             qweight, scales, qzeros, block_size_x=block_size_x, block_size_y=block_size_y
         )
 
 
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA or ROCm required for AWQ Triton")
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA or ROCm required for AWQ")
 @pytest.mark.parametrize(
     ("in_features", "group_size", "block_size_y"),
     [
@@ -82,7 +73,7 @@ def test_awq_triton_dequant_rejects_invalid_tiles(
         pytest.param(24, 24, 32, id="single-group-smaller-than-tile"),
     ],
 )
-def test_awq_triton_dequant_tile_matches_torch(in_features, group_size, block_size_y):
+def test_awq_dequant_tile_matches_torch(in_features, group_size, block_size_y):
     groups, out_features = in_features // group_size, 40
     codes = torch.arange(in_features * out_features, dtype=torch.int32).view(in_features, out_features) % 16
     zeros = (torch.arange(groups * out_features, dtype=torch.int32).view(groups, out_features) + 3) % 16
@@ -90,7 +81,7 @@ def test_awq_triton_dequant_tile_matches_torch(in_features, group_size, block_si
     group_indices = torch.arange(in_features) // group_size
     expected = ((codes - zeros[group_indices]).float() * scales[group_indices].float()).half()
 
-    actual = triton_gemm.awq_dequantize_triton(
+    actual = awq_dequantize(
         _pack_awq_tensor(codes, 4).cuda(),
         scales.cuda(),
         _pack_awq_tensor(zeros, 4).cuda(),
@@ -151,6 +142,8 @@ def test_awq_triton_fp32_accum_matches_manual_dequant():
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required for AWQ Triton accumulation test")
 def test_awq_triton_fp32_accum_reduces_dense_error():
     pytest.importorskip("triton")
+    from gptqmodel.quantization.awq.modules.triton.gemm import awq_gemm_triton
+
     torch.manual_seed(0)
 
     bits = 4
@@ -209,6 +202,8 @@ def test_awq_triton_fp32_accum_reduces_dense_error():
 def test_awq_triton_supported_groups_splits_and_tails(group_size, split_k_iters, seed, amplitude):
     """Exercise the legal packing contract, tails and each atomic split count."""
     pytest.importorskip("triton")
+    from gptqmodel.quantization.awq.modules.triton.gemm import awq_gemm_triton
+
     torch.manual_seed(seed)
     K, N, M = 256, 264, 3  # N and M intentionally miss the 32 tile.
     actual_group = K if group_size == -1 else group_size
@@ -233,6 +228,8 @@ def test_awq_triton_supported_groups_splits_and_tails(group_size, split_k_iters,
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required for AWQ Triton split-1 test")
 def test_awq_triton_split1_repeated_calls_have_no_uninitialized_output():
     pytest.importorskip("triton")
+    from gptqmodel.quantization.awq.modules.triton.gemm import awq_gemm_triton
+
     K, N = 320, 264
     qweight, qzeros, scales, _ = _make_packed_buffers(4, K, N, 64)
     qweight, qzeros, scales = qweight.cuda(), qzeros.cuda(), scales.cuda()
@@ -255,6 +252,8 @@ def test_awq_triton_split1_repeated_calls_have_no_uninitialized_output():
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required for AWQ Triton uneven split test")
 def test_awq_triton_split8_handles_uneven_k_tile_work():
     pytest.importorskip("triton")
+    from gptqmodel.quantization.awq.modules.triton.gemm import awq_gemm_triton
+
     torch.manual_seed(5)
     K, N, G = 320, 264, 64  # Ten BK=32 tiles distributed across eight splits.
     qweight, qzeros, scales, _ = _make_packed_buffers(4, K, N, G)

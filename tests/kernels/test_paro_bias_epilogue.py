@@ -12,8 +12,8 @@ pytest.importorskip("triton")
 
 import gptqmodel.nn_modules.qlinear.paro_triton as paro_module
 from gptqmodel.quantization.awq.utils.packing_utils import AWQ_ORDER, pack_awq_columns
+from gptqmodel.quantization.paro.modules.dequant import paro_dequantize
 from gptqmodel.quantization.paro.modules.triton.gemm import (
-    paro_dequantize_triton,
     paro_gemm_triton_decode,
     paro_gemm_triton_prefill,
 )
@@ -115,7 +115,7 @@ def test_fused_paro_accepts_strided_operands(dtype, rows, operand):
         actual = kernel(
             arguments["input"], arguments["qweight"], arguments["scales"], arguments["qzeros"], bias,
         )
-        dequantized = paro_dequantize_triton(
+        dequantized = paro_dequantize(
             arguments["qweight"], arguments["scales"], arguments["qzeros"],
         )
     # 0x11111111 is eight ones, qzeros=0, and scales=1: the logical weight is all ones.
@@ -147,14 +147,14 @@ def test_paro_module_fused_and_dense_bias_paths(dtype, rows, monkeypatch):
     module.paro_triton_autotune_enabled = False
 
     dequant_refs = []
-    original_dequant = paro_module.paro_dequantize_triton
+    original_dequant = paro_module.paro_dequantize
 
     def tracked_dequant(*args, **kwargs):
         weight = original_dequant(*args, **kwargs)
         dequant_refs.append(weakref.ref(weight))
         return weight
 
-    monkeypatch.setattr(paro_module, "paro_dequantize_triton", tracked_dequant)
+    monkeypatch.setattr(paro_module, "paro_dequantize", tracked_dequant)
     with torch.inference_mode():
         fused = module(x)
         dense = module._run_plan("dense", x)

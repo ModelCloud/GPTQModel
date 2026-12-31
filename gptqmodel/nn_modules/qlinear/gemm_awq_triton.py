@@ -77,22 +77,22 @@ def _dense_chunk_rows(in_features, out_features, group, element_bytes):
 
 
 def _decode_awq_tile(qweight, qzeros, scales, start, stop, group, dtype):
-    from ...quantization.awq.modules.triton.gemm import awq_dequantize_triton
+    from ...quantization.awq.modules.dequant import awq_dequantize
 
     groups = slice(start // group, (stop + group - 1) // group)
-    return awq_dequantize_triton(qweight[start:stop], scales[groups], qzeros[groups], output_dtype=dtype)
+    return awq_dequantize(qweight[start:stop], scales[groups], qzeros[groups], output_dtype=dtype)
 
 
 def _decode_awq_columns(qweight, qzeros, scales, start, stop, dtype):
     """Decode one output-column panel and keep its packed slices for repair."""
 
-    from ...quantization.awq.modules.triton.gemm import awq_dequantize_triton
+    from ...quantization.awq.modules.dequant import awq_dequantize
 
     word_start, word_stop = start // 8, stop // 8
     qweight_tile = qweight[:, word_start:word_stop].contiguous()
     qzeros_tile = qzeros[:, word_start:word_stop].contiguous()
     scales_tile = scales[:, start:stop].contiguous()
-    weight = awq_dequantize_triton(qweight_tile, scales_tile, qzeros_tile, output_dtype=dtype)
+    weight = awq_dequantize(qweight_tile, scales_tile, qzeros_tile, output_dtype=dtype)
     return weight, qweight_tile, qzeros_tile, scales_tile
 
 
@@ -408,8 +408,6 @@ class AwqGemmTritonFn(torch.autograd.Function):
             # empty path and avoid compiling/launching a zero-row kernel.
             return empty_linear_output(x, out_features)
 
-        from ...quantization.awq.modules.triton.gemm import awq_gemm_triton
-
         # Triton consumes [rows, features]; restore leading dimensions later.
         x_2d = x.reshape(rows, x.shape[-1]).contiguous()
         request = prefer_backend if isinstance(prefer_backend, dict) else {}
@@ -459,6 +457,8 @@ class AwqGemmTritonFn(torch.autograd.Function):
         if not plan.fused:
             out = _dense_awq_forward(x_2d, qweight, qzeros, scales, bias, actual_group_size)
         else:
+            from ...quantization.awq.modules.triton.gemm import awq_gemm_triton
+
             output_dtype = torch.float32 if bias is not None else x.dtype
             product_dtype = torch.float64 if wide_scales else output_dtype
             out = awq_gemm_triton(

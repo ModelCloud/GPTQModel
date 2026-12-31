@@ -170,7 +170,7 @@ dequantizer. For 16-bit outputs above 16,777,216 elements, Triton remains
 preferred when installed because CUDA did not consistently improve latency
 on GB10.
 
-The compatibility alias `paro_dequantize_triton` accepts an optional `dtype` for its output.  When a
+`paro_dequantize` accepts an optional output `dtype`. When a
 checkpoint stores FP32 scales while the activation is FP16 or BF16, the dense
 plan now asks the kernel to write the activation dtype directly.  The kernel
 still evaluates the affine decode in registers and casts once at the store, so
@@ -178,7 +178,7 @@ this is bitwise identical to materializing the FP32 weight and casting it
 afterward, without keeping both full-width weights alive.  Other
 scale/activation mismatches keep the historical rounding order by decoding into
 one target-dtype weight buffer in 32 MiB column tiles, so the source-dtype and
-target-dtype full weights never coexist.  `paro_dequantize_triton` also accepts
+target-dtype full weights never coexist.  `paro_dequantize` also accepts
 an eight-column-aligned `col_start`/`col_stop` range and decodes only that
 output-column tile directly from the full packed operands.
 
@@ -247,7 +247,7 @@ existing paths. The measurements and old/new diagrams are in
 
 The Triton dense plan streams dtype-mismatch casts in 32 MiB tiles and
 releases the reconstructed weight before the output cast for `rows >= 512`.
-`paro_dequantize_triton` accepts `col_start` and `col_stop` multiples of eight
+`paro_dequantize` accepts `col_start` and `col_stop` multiples of eight
 with `0 <= col_start <= col_stop <= out_features`; a full-range call is
 bitwise identical to the pre-change kernel.
 

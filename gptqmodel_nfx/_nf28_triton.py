@@ -138,7 +138,7 @@ def cutlass_gemv_partial(
 
 
 def _gemv(x, planes, bias):
-    from ._nf28_splitk import _finish
+    from ._nf28_cuda import _finish
 
     m, k = x.shape
     n = planes.high.shape[1]

@@ -2331,9 +2331,7 @@ is unaffected because these paths perform no sorting or top-k selection. Every
 decoded chunk is local to its call; no decoded or expanded weight survives the
 forward.
 
-The Triton prescale launch itself now uses eight warps above 4096 elements and
-recomputes its small-term mask after the reductions, removing register spills at
-the 32768-element lean width; see
+For the current CUDA launch and historical Triton spill measurements, see
 [BitBLAS conversion module lifetime and FP8 lean-prescale launch scratch](#bitblas-conversion-module-lifetime-and-fp8-lean-prescale-launch-scratch).
 
 The native lean epilogue's whole-layer code cast and FP32 product are now
@@ -2767,7 +2765,7 @@ words. The nibble decode used to materialize stacked and transposed full-size
 uint8 planes, the centered decode widened and subtracted into two separate
 int16 planes, `post_init` converted the whole layer through full FP32 and
 INT64 planes, and `fp8_weight_operand` copied a non-contiguous packed view
-even though the fused Triton unpack kernel already accepts strides.
+before unpacking. The native CUDA unpacker accepts input and output strides.
 
 ```mermaid
 flowchart LR
@@ -2804,7 +2802,7 @@ flowchart LR
 | `unpack_int4_codes` | `torch.stack` kept both nibble planes live, then `permute`/`reshape` copied a third full uint8 plane | Two strided bitwise writes fill the returned uint8 plane directly (1 B/weight) |
 | `_centered_int4_codes` | uint8 codes plus a widened int16 copy and a second int16 subtraction result | Widen once and subtract 8 in place on the int16 plane |
 | `W4ANVFP4Linear.post_init` | Whole-layer centered codes, FP32 high/low, INT64 code lookup, and `cat`/`transpose` copies | Output-column tiles of 4M weights fill the transposed byte planes; integer floor division and small balanced codes avoid FP32/INT64 planes |
-| `W4AFP8Linear.fp8_weight_operand` | A non-contiguous packed qweight was copied contiguous before the fused Triton unpack | The kernel consumes the packed tensor's native strides; only the E4M3 operand is allocated |
+| `W4AFP8Linear.fp8_weight_operand` | A non-contiguous packed qweight was copied contiguous before unpacking | The kernel consumes the packed tensor's native strides; only the E4M3 operand is allocated |
 
 Measured with
 [`scripts/bench_w4a_packing_memory.py`](../scripts/bench_w4a_packing_memory.py)
@@ -3956,15 +3954,22 @@ flowchart LR
 
 ### FP8 lean prescale
 
-`fp8_lean_prescale` launches one Triton program per activation row with
+On NVIDIA SM80+, `fp8_lean_prescale` launches one CUDA block per BF16 row
+with 1–32768 features. It writes a contiguous BF16 operand and one signed
+FP32 restore factor per row. Aligned 32768-wide rows use 256 threads with
+eight BF16 values per vector. Other layouts use four values or scalar loads.
+See [CUDA prescale timings](fp8-lean-decode-epilogue.md#cuda-prescale-timings).
+
+The diagrams and spill measurements below cover two historical Triton versions.
+The original prescale launched one Triton program per activation row with
 `BLOCK_K = next_power_of_two(in_features)`, up to 32768.  The previous kernel
 kept the FP32 activation vector, its magnitude vector, and the small-term mask
 live across both reductions, and always launched with four warps.  The 32768
 case therefore spilled 60 registers per thread on SM89 and 160 on SM120.
 
-The kernel now reduces the small-term predicate to one scalar before the
-restore factor is known, recomputes `small` from the original vector for the
-final scale, and launches eight warps when the block exceeds 4096 elements.
+The revised Triton kernel reduced the small-term predicate to one scalar before the
+restore factor was known, recomputed `small` from the original vector for the
+final scale, and launched eight warps when the block exceeds 4096 elements.
 The scaled BF16 output and FP32 restore vector are bitwise unchanged.
 
 ```mermaid
@@ -4648,6 +4653,10 @@ and from 2.22 to 1.36 ms. The W4A16 Torch path at M=128 dropped from 0.67 to
 
 ## MACaQ Triton activation scratch
 
+[Native CUDA packing](macaq.md) now covers eligible NVIDIA activations.
+The Triton results below describe the earlier implementation, which still
+handles ROCm and selected large rotated inputs.
+
 The Triton W4A4 activation path previously copied the whole activation before
 every launch. Untransformed inputs materialized `x2.to(bfloat16)` as a separate
 full-size plane, and row-strided inputs such as `base[::2]` materialized a
@@ -5132,7 +5141,7 @@ Rows above those limits, weights below 128 MiB, non-tileable broadcast biases,
 grad-enabled calls, and other CUDA families keep the legacy full-weight path.
 `linear_wide_bias_tiled` streams row chunks (24 MiB FP32 product target, at most
 four chunks) into the activation-dtype output. `AwqMarlinLinear` reconstructs
-each panel through the native CUDA `awq_dequantize` for eligible 4-bit inputs or
+each panel through `gptqmodel.quantization.awq.modules.dequant.awq_dequantize` for eligible 4-bit inputs or
 `dequantize_gemm` for 8-bit and portable execution. `MarlinLinear` decodes
 eligible INT4 and INT8 checkpoints with native CUDA. Both the full and tiled
 routes read the parent row strides and write only the requested FP32 columns.
@@ -5253,12 +5262,12 @@ tests are bitwise identical and remain within `2e-3` of the FP64 oracle.
 | --- | --- |
 | Operation | Fallback affine decode `(code - zero) * scale` into FP32, FP32-accumulating GEMM, one bias add before the single activation-dtype rounding; 4-bit and 8-bit GPTQ/AWQ packed layouts |
 | Regimes | Any M in the fallback. Ada keeps M at most 64 at 32 MiB for every weight size; Ada M 65..128 and Blackwell M 1..128 use a 48 MiB GPTQ tile when the full FP32 weight is at least 128 MiB; Blackwell AWQ M 1..32 uses a 64 MiB tile under the same weight threshold. Larger M and other families use the legacy full weight. Bits 4/8 for Marlin, 2/4/8 for the shared Triton decoder column tiles, group sizes `-1/32/64/128` |
-| Dispatch domain | `_marlin_scale_fallback` true (FP32 scales not exact in the activation dtype). `_marlin_fallback_tile_budget` / `_awq_marlin_fallback_tile_budget` select the budget from `in_features * out_features * 4`, `rows`, and `tuning_family`; a non-`None` budget requires tileable bias (scalar, 1-D `[N]` or 2-D `[1, N]`), `out_features % pack_factor == 0`, and no grad-requiring operands. GPTQ Marlin Triton tiles also require contiguous 32-bit packed buffers, whole-word alignment, matching shapes and devices, and `max(K * tile_width, qweight.numel(), scales.numel()) < 2**31`; a Triton path that fails these keeps the legacy full-weight path. Without Triton, `_unpack_checkpoint_weight` row-chunks both tiled and legacy paths |
+| Dispatch domain | `_marlin_scale_fallback` true (FP32 scales not exact in the activation dtype). `_marlin_fallback_tile_budget` / `_awq_marlin_fallback_tile_budget` select the budget from `in_features * out_features * 4`, `rows`, and `tuning_family`; a non-`None` budget requires tileable bias (scalar, 1-D `[N]` or 2-D `[1, N]`), `out_features % pack_factor == 0`, and no grad-requiring operands. GPTQ Marlin tries CUDA first for eager INT4/8 packed in 32-bit words. The optional Triton tile fallback requires contiguous 32-bit packed buffers on the same device and `max(K * tile_width, qweight.numel(), scales.numel()) < 2**31`. Otherwise `_unpack_checkpoint_weight` handles the requested columns in row chunks |
 | Layouts | Unchanged packed buffers: GPTQ `qweight [K/pack, N]` and `qzeros [groups, N/pack]`; AWQ `qweight [K, N/pack]` and `qzeros [groups, N/pack]`; scales keep FP32 for the fallback; no repack |
 | Numerics | Legacy rows are bitwise identical to the pre-change path. Tiled rows differ only by FP32 GEMM column grouping: relative difference is at most `1.93e-5` against base across the measured cells and within `2e-3` of the independent FP64 packed-code oracle for FP16 and BF16. Column-tile decode is bitwise identical to the full decode. FP64 bias promotes the product before the add. Bits 8 uses `pack_factor = 32 // 8 = 4` for tile and word slicing |
 | Determinism | Fixed output-column and row chunk sizes; no atomics or data-dependent ordering; repeated runs are bitwise identical in the tests |
 | Arch coverage | RTX 4090 (SM 8.9) and RTX 5090 (SM 12.0) run for tiled and legacy FP16/BF16 paths. Hopper and other families are policy-tested to keep the legacy path but not executed. Other architectures not run |
-| Resources | Tiled fallback: FP32 weight tile bounded by 32/48/64 MiB by cell, FP32 product row chunks targeting 24 MiB, unpack row chunks of 16 MiB; GPTQ Triton tiles read parent strides directly with no contiguous slice copy. Legacy fallback keeps the full FP32 weight but unpacked code/scale planes stay row-chunked. No retained scratch |
+| Resources | Tiled fallback: FP32 weight tile bounded by 32/48/64 MiB by cell, FP32 product row chunks targeting 24 MiB, unpack row chunks of 16 MiB; GPTQ CUDA and Triton tiles read parent strides directly with no contiguous slice copy. Legacy fallback keeps the full FP32 weight but unpacked code/scale planes stay row-chunked. No retained scratch |
 | Runtime contract | `SUPPORTS_GRAPH_CAPTURE` unchanged; dispatch is shape/architecture static and has no host sync. No new environment switch or global state |
 | Selectability | `backend=BACKEND.MARLIN` with inexact FP32 scales; no opt-in switch. Compare against base commit `ad1f0f047` with `--baseline-root` |
 
@@ -8521,10 +8530,11 @@ flowchart LR
         B2 --> GW2["grad_weight N"]
         B2 --> GS2["grad_scale small"]
         B2 -.->|"released per chunk"| CH2["centered + neg-scaled chunk, 8 MiB each"]
-        O2 -.->|"opt-in Triton backward"| T2["one reused N partial buffer"]
+        O2 -.->|"opt-in CUDA backward"| T2["one reused N partial buffer"]
     end
 ```
 
+The following historical results predate the CUDA STE migration.
 Measured on an idle RTX 4090 (SM 8.9, GPU 0 at 0% utilization before both runs),
 torch 2.16.0.dev20261102+cu130, Triton 3.9.0, `CUDA_VISIBLE_DEVICES=0`, FP32
 group size 128, with synchronized CUDA-event runs (warmup 5, 20 iterations).

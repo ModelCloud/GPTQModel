@@ -23,7 +23,6 @@ from gptqmodel.utils.kernel import get_kernel_config
 from gptqmodel.utils.triton_device import get_same_device_cm
 from gptqmodel.utils.triton_jit import jit as triton_jit
 
-from ..dequant import awq_dequantize as awq_dequantize_triton  # noqa: F401
 from .scheduler import validate_fused_config
 
 

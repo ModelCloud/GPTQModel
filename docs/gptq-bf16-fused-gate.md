@@ -134,4 +134,4 @@ CUDA_DEVICE_ORDER=PCI_BUS_ID CUDA_VISIBLE_DEVICES=4 PYTHONPATH=$PWD \
 
 Introduced in PR #5921 for [issue #5740](https://github.com/ModelCloud/GPTQModel/issues/5740).
 The fused launch tables and their contracts are documented in
-[GPTQ Triton decode and small-M dispatch](triton-dispatch.md).
+[GPTQ CUDA decode and small-M dispatch](triton-dispatch.md).

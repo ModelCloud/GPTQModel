@@ -17,7 +17,7 @@ from pathlib import Path
 
 import torch
 
-from .triton.scheduler import SUPPORTED_GROUP_SIZES
+from . import SUPPORTED_GROUP_SIZES
 
 
 try:

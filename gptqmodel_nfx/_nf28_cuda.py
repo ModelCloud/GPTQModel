@@ -66,3 +66,56 @@ def finish_small_prefill(x, planes, partials, flags, bias, y):
     stream = torch.cuda.current_stream(x.device).cuda_stream
     _check(driver.cuLaunchKernel(kernel, n // 64, m, 1, 64, 1, 1, 0, stream, (args, _FINISH_TYPES), 0))
     return y
+
+
+@functools.cache
+def _flags_kernel(device):
+    source = Path(__file__).resolve().parents[1] / "gptqmodel_ext/nfx/nf28_flags.cu"
+    major, minor = torch.cuda.get_device_capability(device)
+    return compile_cuda(source, b"cutlass_nf28_flags", [f"-arch=sm_{major}{minor}"])
+
+
+_FLAG_TYPES = (ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int)
+
+
+def _row_flags(inputs, flags, limbs):
+    rows, width = inputs.shape
+    # Wide prefill packs both limbs faster in the existing fused path.
+    if torch.version.hip or driver is None or limbs is not None:
+        from ._nf28_splitk import cutlass_row_flags
+
+        cutlass_row_flags[(rows,)](inputs, flags, width, 1024, limbs)
+        return
+    _, kernel = _flags_kernel(inputs.device)
+    stream = torch.cuda.current_stream(inputs.device).cuda_stream
+    args = (inputs.data_ptr(), flags.data_ptr(), width)
+    _check(driver.cuLaunchKernel(kernel, rows, 1, 1, 256, 1, 1, 0, stream, (args, _FLAG_TYPES), 0))
+
+
+@functools.cache
+def _finish_kernel(device, split):
+    source = Path(__file__).resolve().parents[1] / "gptqmodel_ext/nfx/nf28_finish.cu"
+    major, minor = torch.cuda.get_device_capability(device)
+    return compile_cuda(source, b"cutlass_nf28_finish", [f"-arch=sm_{major}{minor}", f"-DSPLIT={split}"])
+
+
+_RAW_STREAM = getattr(torch._C, "_cuda_getCurrentRawStream", None)
+_SPLIT_FINISH_TYPES = (ctypes.c_void_p,) * 3 + (ctypes.c_int,) * 2
+
+
+def _finish(partials, bias, y):
+    """Reduce fresh, aligned FP32 split-K buffers on the caller's current device."""
+    split, _, n = partials.shape
+    if torch.version.hip or driver is None:
+        from ._nf28_splitk import cutlass_finish
+
+        cutlass_finish[((y.numel() + 255) // 256,)](
+            partials, bias if bias is not None else y, y,
+            y.numel(), n, split, bias is not None, 256,
+        )
+        return
+    _, kernel = _finish_kernel(y.device, split)
+    stream = _RAW_STREAM(y.device.index) if _RAW_STREAM else torch.cuda.current_stream(y.device).cuda_stream
+    count = y.numel() // 4
+    args = (partials.data_ptr(), bias.data_ptr() if bias is not None else 0, y.data_ptr(), count, n // 4)
+    _check(driver.cuLaunchKernel(kernel, (count + 127) // 128, 1, 1, 128, 1, 1, 0, stream, (args, _SPLIT_FINISH_TYPES), 0))

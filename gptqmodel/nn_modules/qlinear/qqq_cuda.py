@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""Operation-local QQQ activation quantization with FP32 scales.
+"""QQQ checkpoint repacking and activation quantization with FP32 scales.
 
 The CUDA kernel reads contiguous rows and 1-D/2-D strided views directly from
 the caller's storage, so a padded-row or column-strided activation does not
@@ -95,3 +95,30 @@ def dynamic_quant(x):
             stream = torch.cuda.current_stream(x.device).cuda_stream
             _check(driver.cuLaunchKernel(kernel, rows, 1, 1, threads, 1, 1, 0, stream, (args, _TYPES), 0))
     return codes, scales
+
+
+_REPACK_TYPES = (ctypes.c_void_p,) * 2 + (ctypes.c_longlong,) * 3 + (ctypes.c_int,) * 2
+
+
+@functools.cache
+def _repack_kernel(device):
+    major, minor = torch.cuda.get_device_capability(device)
+    return compile_cuda(_SOURCE.with_name("repack.cu"), b"cutlass_qqq_repack", [f"-arch=sm_{major}{minor}"])
+
+
+def repack_weight(checkpoint, grouped):
+    """Reorder QQQ INT4 checkpoint tiles without copying a permutation to CUDA."""
+    if not checkpoint.is_cuda or torch.version.hip is not None or driver is None:
+        raise RuntimeError("QQQ native repacking requires NVIDIA CUDA bindings.")
+    rows, columns = checkpoint.shape
+    if checkpoint.dtype is not torch.int32 or columns % 128:
+        raise ValueError("QQQ repacking requires complete INT32 checkpoint tiles.")
+    packed = checkpoint.new_empty((rows * 2, columns // 2))
+    tiles = checkpoint.numel() // 128
+    if tiles:
+        args = (checkpoint.data_ptr(), packed.data_ptr(), tiles, *checkpoint.stride(), columns // 128, int(grouped))
+        with torch.cuda.device(checkpoint.device):
+            _, kernel = _repack_kernel(checkpoint.device)
+            stream = torch.cuda.current_stream(checkpoint.device).cuda_stream
+            _check(driver.cuLaunchKernel(kernel, (tiles + 3) // 4, 1, 1, 256, 1, 1, 0, stream, (args, _REPACK_TYPES), 0))
+    return packed

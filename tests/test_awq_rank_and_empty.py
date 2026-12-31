@@ -79,13 +79,10 @@ def _patch_backend(monkeypatch, backend, calls):
             )
 
         monkeypatch.setattr(
-            gemm_awq_triton, "awq_dequantize_triton", fake_dequant, raising=False
-        )
-        monkeypatch.setattr(
             gemm_awq_triton, "awq_gemm_triton", fake_gemm, raising=False
         )
         triton_gemm = _triton_gemm_module(monkeypatch)
-        monkeypatch.setattr(triton_gemm, "awq_dequantize_triton", fake_dequant, raising=False)
+        monkeypatch.setattr("gptqmodel.quantization.awq.modules.dequant.awq_dequantize", fake_dequant)
         monkeypatch.setattr(triton_gemm, "awq_gemm_triton", fake_gemm, raising=False)
         return gemm_awq_triton.AwqGemmTritonFn
 

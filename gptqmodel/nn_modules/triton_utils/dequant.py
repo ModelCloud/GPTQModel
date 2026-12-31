@@ -439,8 +439,11 @@ def _decode_for_matmul(dtype, qweight, scales, qzeros, g_idx, bits, pack_bits, m
     width = scales.shape[1] if columns is None else columns[1] - columns[0]
     # Whole weights avoid the slicing overhead of the Triton tile launcher.
     limit = (4 if columns is None else 8) * 1024**2
+    # GB10 measured a gain for whole INT3 weights through 2048 x 2048 in FP16.
+    whole_int3 = bits == 3 and columns is None and dtype == scales.dtype == torch.float16
     if (g_idx.numel() * width <= limit
-            and pack_bits == 32 and bits in (2, 4, 8) and maxq == (1 << bits) - 1
+            and pack_bits == 32 and (bits in (2, 4, 8) or whole_int3)
+            and maxq == (1 << bits) - 1
             and qweight.is_cuda and not IS_ROCM and not torch.compiler.is_compiling()):
         from ..qlinear._packed_cuda import decode
 

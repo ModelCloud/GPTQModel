@@ -604,7 +604,7 @@ def test_awq_triton_bf16_graph_replay_rechecks_range(path):
 
 def test_awq_triton_dense_single_group_respects_tile_budget(monkeypatch):
     from gptqmodel.nn_modules.qlinear import gemm_awq_triton
-    from gptqmodel.quantization.awq.modules.triton import gemm
+    from gptqmodel.quantization.awq.modules import dequant
     from gptqmodel.quantization.awq.modules.triton.scheduler import AwqTritonPlan
 
     k, n = 96, 24
@@ -620,7 +620,7 @@ def test_awq_triton_dense_single_group_respects_tile_budget(monkeypatch):
     budget_rows = 40
     budget = budget_rows * n * torch.float32.itemsize
     monkeypatch.setattr(gemm_awq_triton, "_AWQ_DENSE_TILE_BYTES", budget)
-    original_decode = gemm.awq_dequantize_triton
+    original_decode = dequant.awq_dequantize
     decoded_rows = []
 
     def track_decode(*args, **kwargs):
@@ -629,7 +629,7 @@ def test_awq_triton_dense_single_group_respects_tile_budget(monkeypatch):
         assert weight.nbytes <= budget
         return weight
 
-    monkeypatch.setattr(gemm, "awq_dequantize_triton", track_decode)
+    monkeypatch.setattr(dequant, "awq_dequantize", track_decode)
     x = torch.ones(1, k, device=_DEVICE, dtype=torch.bfloat16)
     expected = x.double() @ _oracle_weight(codes, zeros, scales, k)
     torch.testing.assert_close(module(x), expected.bfloat16(), rtol=0, atol=0)

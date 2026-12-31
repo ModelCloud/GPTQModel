@@ -7,6 +7,10 @@ description: Validate new or changed quantized-linear kernels, shared headers, l
 
 # Kernel contract, validation and verification
 
+- For CUDA migrations, verify the native path without Triton installed and
+  compare it with the previous path on matched decode and prefill workloads.
+  Check explicit selectors, AUTO and remaining fallback devices separately.
+  Label historical measurements with the implementation actually timed.
 - Prefix every GPTQModel-owned CUDA, Triton and Gluon kernel entry with
   `cutlass_`, including kernels unrelated to CUTLASS. Use the package Triton JIT
   for automatic symbol naming. For native, generated, embedded and standalone

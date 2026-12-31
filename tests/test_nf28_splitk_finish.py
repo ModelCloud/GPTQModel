@@ -23,12 +23,10 @@ def _reference(parts, bias):
 
 @pytest.mark.parametrize("split", [1, 2, 4, 8, 16])
 @pytest.mark.parametrize("biased", [False, True])
-def test_cuda_finish_preserves_split_order_and_bias(split, biased, monkeypatch):
-    pytest.importorskip("triton")
+def test_cuda_finish_preserves_split_order_and_bias(split, biased):
     pytest.importorskip("cuda.bindings")
-    from gptqmodel_nfx import _nf28_splitk as backend
+    from gptqmodel_nfx import _nf28_cuda as backend
 
-    monkeypatch.setattr(backend, "cutlass_finish", None)
     with torch.cuda.stream(torch.cuda.Stream()):
         parts = torch.randn(split, 7, 192, dtype=torch.float32, device="cuda")
         parts[0, 0, :3] = parts.new_tensor([float("nan"), float("inf"), -float("inf")])
@@ -39,9 +37,8 @@ def test_cuda_finish_preserves_split_order_and_bias(split, biased, monkeypatch):
 
 
 def test_cuda_finish_graph_uses_live_operands():
-    pytest.importorskip("triton")
     pytest.importorskip("cuda.bindings")
-    from gptqmodel_nfx._nf28_splitk import _finish
+    from gptqmodel_nfx._nf28_cuda import _finish
 
     parts = torch.randn(8, 32, 4096, dtype=torch.float32, device="cuda")
     bias = parts.new_empty(4096).normal_()

@@ -118,7 +118,7 @@ def normalize_device(type_value: str | DEVICE | int | torch.device) -> DEVICE:
     HIP reuses torch's ``cuda`` namespace, so on a ROCm host an integer ordinal
     and every ``cuda`` spelling name the AMD accelerator.  They must map to
     ``DEVICE.ROCM``; keeping them as ``DEVICE.CUDA`` lets CUDA-only kernels
-    (Triton V2, W4A-FP8/NVFP4, ...) pass the support-family gate on ROCm.
+    (W4A-FP8/NVFP4, ...) pass the support-family gate on ROCm.
     ``DEVICE.CUDA`` is the CUDA support family, which cannot exist on a ROCm
     host, so it maps to ``DEVICE.ROCM`` there as well.
     """

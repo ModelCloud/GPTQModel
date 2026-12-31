@@ -17,7 +17,7 @@ import torch
 
 from ...models._const import DEVICE, PLATFORM
 from ...quantization import FORMAT
-from ...quantization.paro.modules.dequant import paro_dequantize as paro_dequantize_triton
+from ...quantization.paro.modules.dequant import paro_dequantize
 from ...utils import has_gil_disabled
 from ...utils.backend import BACKEND
 from ...utils.kernel import resolve_kernel_config
@@ -240,9 +240,9 @@ class ParoTritonLinear(ParoLinear):
             # Keep the pre-tiling fast path for layers whose full weight is
             # already small enough that splitting would only add launches.
             if direct_dtype:
-                weight = paro_dequantize_triton(self.qweight, self.scales, self.qzeros, dtype=rotated.dtype)
+                weight = paro_dequantize(self.qweight, self.scales, self.qzeros, dtype=rotated.dtype)
             else:
-                weight = paro_dequantize_triton(self.qweight, self.scales, self.qzeros)
+                weight = paro_dequantize(self.qweight, self.scales, self.qzeros)
             if weight.dtype != rotated.dtype or weight.device != rotated.device:
                 weight = weight.to(device=rotated.device, dtype=rotated.dtype)
             bias = self.bias
@@ -276,9 +276,9 @@ class ParoTritonLinear(ParoLinear):
             if same_device and self.bits == 4 and not direct_dtype and self.scales.dtype != rotated.dtype:
                 weight = self._dequantize_triton_cast_streamed(rotated)
             elif direct_dtype:
-                weight = paro_dequantize_triton(self.qweight, self.scales, self.qzeros, dtype=rotated.dtype)
+                weight = paro_dequantize(self.qweight, self.scales, self.qzeros, dtype=rotated.dtype)
             else:
-                weight = paro_dequantize_triton(self.qweight, self.scales, self.qzeros)
+                weight = paro_dequantize(self.qweight, self.scales, self.qzeros)
             if weight.dtype != rotated.dtype or weight.device != rotated.device:
                 weight = weight.to(device=rotated.device, dtype=rotated.dtype)
             bias = self._prepare_triton_bias(rotated)
@@ -393,7 +393,7 @@ class ParoTritonLinear(ParoLinear):
         direct_dtype: bool,
     ) -> torch.Tensor:
         if direct_dtype:
-            return paro_dequantize_triton(
+            return paro_dequantize(
                 self.qweight,
                 self.scales,
                 self.qzeros,
@@ -401,7 +401,7 @@ class ParoTritonLinear(ParoLinear):
                 col_start=start,
                 col_stop=stop,
             )
-        return paro_dequantize_triton(
+        return paro_dequantize(
             self.qweight,
             self.scales,
             self.qzeros,
@@ -428,7 +428,7 @@ class ParoTritonLinear(ParoLinear):
         )
         for start in range(0, self.out_features, columns):
             stop = min(start + columns, self.out_features)
-            tile = paro_dequantize_triton(
+            tile = paro_dequantize(
                 self.qweight,
                 self.scales,
                 self.qzeros,

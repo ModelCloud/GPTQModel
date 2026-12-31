@@ -497,13 +497,14 @@ def nvfp4_w4a16_linear(
         wide_bias and (out_dtype or x.dtype) in (torch.float16, torch.bfloat16, torch.float32)
         and not torch.compiler.is_compiling() and nvfp4_cuda.supported(x.device)
     )
-    # One warp handles a 16x16 output tile. Larger prefills benefit from
-    # Triton's multi-warp weight reuse when that backend is installed.
+    # On GB10 two 16-row CUDA tiles win through 8 MiB of packed weights.
+    # Larger prefills benefit from multi-warp weight reuse.
     gemm = (
         not wide_bias and (out_dtype or x.dtype) in (torch.float16, torch.bfloat16)
         and not torch.compiler.is_compiling()
         and (not TRITON_AVAILABLE or (
-            rows <= 16 and all(v is None for v in (block_m, block_n, block_k, num_warps, num_stages))
+            (rows <= 16 or (rows <= 32 and w_packed.numel() <= 8 * 1024 * 1024))
+            and all(v is None for v in (block_m, block_n, block_k, num_warps, num_stages))
         ))
         and nvfp4_cuda.gemm_supported(x.device)
     )
@@ -636,14 +637,13 @@ def mxfp8_w8a16_linear(
     if weight.ndim != 2:
         raise ValueError("MXFP8: weights must be a 2-D tensor.")
     rows = x.numel() // x.shape[-1]
-    # On GB10 native decode wins through 32 MiB of E4M3 weights. Larger
-    # weights and prefill benefit from Triton's multi-warp reuse.
+    # GB10 favors CUDA through 32 MiB for decode and 16 MiB for short prefills.
     gemm = (
         (out_dtype or x.dtype) in (torch.float16, torch.bfloat16)
         and (bias is None or bias.dtype in (torch.float16, torch.bfloat16, torch.float32))
         and not torch.compiler.is_compiling()
         and (not TRITON_AVAILABLE or (
-            rows <= 16 and weight.numel() <= 32 * 1024 * 1024
+            rows <= 64 and weight.numel() <= (32 if rows <= 16 else 16) * 1024 * 1024
             and all(v is None for v in (block_m, block_n, block_k, num_warps, num_stages))
         ))
         and nvfp4_cuda.gemm_supported(x.device)

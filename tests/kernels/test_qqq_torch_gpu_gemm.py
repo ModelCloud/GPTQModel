@@ -265,6 +265,28 @@ def test_fused_repack_matches_logical_words_at_tile_boundaries(group_size, in_fe
     torch.testing.assert_close(packed, _pack_codes(logical.to(packed.device)), rtol=0, atol=0)
 
 
+@pytest.mark.parametrize("group_size", [-1, GROUP_SIZE])
+def test_cuda_repack_without_triton(group_size):
+    _require_fused_family(require_triton=False)
+    from gptqmodel.nn_modules.qlinear import qqq_cuda
+
+    if torch.version.hip is not None or qqq_cuda.driver is None:
+        pytest.skip("native repacking requires NVIDIA CUDA bindings")
+    module, codes, _, _ = _build(group_size, torch.float16, in_features=256, out_features=192)
+    # Nonzero storage offset and non-unit strides on both dimensions.
+    checkpoint = module.B.new_empty((module.B.size(0), 2 * module.B.size(1)))[:, 1::2]
+    checkpoint.copy_(module.B)
+    expected = _pack_codes((codes & 15).to(checkpoint.device))
+    compiled = torch.compile(module._build_gpu_packed_weight, backend="eager", fullgraph=True)
+    module.B = checkpoint
+    torch.testing.assert_close(compiled()[0], expected, rtol=0, atol=0)
+    for repack in (qqq_cuda.repack_weight, qqq_module._compiled_repack):
+        actual = repack(checkpoint, group_size != -1)
+        torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+    with pytest.raises(ValueError, match="complete INT32 checkpoint tiles"):
+        qqq_cuda.repack_weight(checkpoint[:, :-1], group_size != -1)
+
+
 def test_fused_repack_rejects_partial_checkpoint_permutation():
     _require_fused_family()
     from gptqmodel.nn_modules.qlinear.qqq_gemm_triton import _repack_qqq_weight
