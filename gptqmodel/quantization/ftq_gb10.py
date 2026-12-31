@@ -29,6 +29,7 @@ _PARTIAL_SCRATCH_BYTES = 64 * 1024 * 1024
 # The portable fallback sums the split axis and forms the gated product one
 # bounded row slice at a time; the native reducer writes directly to output.
 _REDUCE_SCRATCH_BYTES = 16 * 1024 * 1024
+_MAX_GRID_Z = 65535
 
 
 @functools.cache
@@ -227,6 +228,7 @@ def _project(
     PAD_N: tl.constexpr,
     EXPERTS: tl.constexpr,
     TASKS,
+    PLANE_OFFSET,
     SPLITS,
     K_TILES,
     RATE: tl.constexpr,
@@ -242,7 +244,7 @@ def _project(
     BN: tl.constexpr,
     BK: tl.constexpr,
 ):
-    task_and_projection = tl.program_id(2)
+    task_and_projection = PLANE_OFFSET + tl.program_id(2)
     projection = task_and_projection // TASKS
     expert, start, end = _route(Plan, task_and_projection % TASKS, TOKENS, BM, GROUPED)
     bank = projection * EXPERTS + expert
@@ -316,7 +318,7 @@ def _project(
 def _reduce(partials, bias, plan, result, groups, tile, tasks):
     banks, splits, tokens, columns = partials.shape
     experts = len(groups) if groups is not None else 1
-    if driver is None or tasks > 65535 or torch.compiler.is_compiling() or columns >= 2**31:
+    if driver is None or tasks > _MAX_GRID_Z or torch.compiler.is_compiling() or columns >= 2**31:
         if torch.compiler.is_compiling():
             total = partials.sum(1)
             if bias is not None:
@@ -408,7 +410,7 @@ def project(
         for expert, count in enumerate(groups):
             end = start + count
             ranges.append((start, end))
-            routes.extend((expert, offset, end) for offset in range(start, end, bm))
+            routes.extend((expert, offset, min(offset + bm, end)) for offset in range(start, end, bm))
             start = end
         plan = torch.tensor(routes, dtype=torch.int32, device=x.device)
         tasks = len(routes)
@@ -433,39 +435,45 @@ def project(
     int8 = lut.dtype == torch.int8
 
     def launch(x_in, plan_in, partials_in, tokens_in, tasks_in):
-        _project[(n_tiles, splits, tasks_in * projections)](
-            x_in,
-            payload,
-            payload.view(torch.int32),
-            scales,
-            lut,
-            plan_in,
-            bias_arg,
-            partials_in,
-            tokens_in,
-            k,
-            out_features,
-            pad_k,
-            pad_n,
-            experts,
-            tasks_in,
-            splits,
-            k_tiles,
-            rate,
-            nc,
-            fine,
-            delta,
-            shift,
-            lut_values,
-            int8,
-            groups is not None,
-            direct and bias is not None,
-            bm,
-            bn,
-            bk,
-            enable_fp_fusion=False,
-            num_warps=4,
-        )
+        # Keep the full task count for bank selection even when a launch
+        # boundary falls inside the second projection of a gated product.
+        total_planes = tasks_in * projections
+        for offset in range(0, total_planes, _MAX_GRID_Z):
+            planes = min(total_planes - offset, _MAX_GRID_Z)
+            _project[(n_tiles, splits, planes)](
+                x_in,
+                payload,
+                payload.view(torch.int32),
+                scales,
+                lut,
+                plan_in,
+                bias_arg,
+                partials_in,
+                tokens_in,
+                k,
+                out_features,
+                pad_k,
+                pad_n,
+                experts,
+                tasks_in,
+                offset,
+                splits,
+                k_tiles,
+                rate,
+                nc,
+                fine,
+                delta,
+                shift,
+                lut_values,
+                int8,
+                groups is not None,
+                direct and bias is not None,
+                bm,
+                bn,
+                bk,
+                enable_fp_fusion=False,
+                num_warps=4,
+            )
 
     if direct:
         launch(x, plan, result, tokens, tasks)
@@ -494,6 +502,16 @@ def project(
             del partials
         return result
 
+    # A single full tile may exceed the scratch budget for very wide layers.
+    # Mask its tail while retaining the original projection block and K splits.
+    if chunk_tokens < bm:
+        routes = [
+            (expert, row, min(row + chunk_tokens, end))
+            for expert, start, end in routes
+            for row in range(start, end, chunk_tokens)
+        ]
+        plan = torch.tensor(routes, dtype=torch.int32, device=x.device)
+        tasks = len(routes)
     tasks_per_chunk = max(1, chunk_tokens // bm)
     if tasks_per_chunk >= tasks:
         partials = torch.empty(

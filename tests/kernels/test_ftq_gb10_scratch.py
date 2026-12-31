@@ -164,6 +164,14 @@ def test_gb10_chunked_project_matches_torch_oracle(
     # to compare directly against FP64.
     monkeypatch.setattr(ftq_gb10, "_PARTIAL_SCRATCH_BYTES", 2048)
     monkeypatch.setattr(ftq_gb10, "_REDUCE_SCRATCH_BYTES", 2048)
+    reduce = ftq_gb10._reduce
+
+    def check_scratch(partials, *args):
+        row_bytes = partials.size(0) * partials.size(1) * partials.size(3) * partials.element_size()
+        assert partials.nbytes <= max(ftq_gb10._PARTIAL_SCRATCH_BYTES, row_bytes)
+        return reduce(partials, *args)
+
+    monkeypatch.setattr(ftq_gb10, "_reduce", check_scratch)
     actual = ftq_gb10.project(
         x,
         payload,
@@ -251,11 +259,10 @@ def test_gb10_project_empty_tokens_returns_empty_output():
 
 
 @CUDA_REQUIRED
-@pytest.mark.parametrize("grouped", [False, True], ids=["linear", "grouped"])
-def test_gb10_split_partial_peak_is_bounded(monkeypatch, grouped):
+@pytest.mark.parametrize("groups", [None, (2048, 0, 2048), (4095, 0, 1)], ids=["linear", "grouped", "skewed"])
+def test_gb10_split_partial_peak_is_bounded(monkeypatch, groups):
     monkeypatch.setattr(ftq_gb10, "driver", None)
     tokens, out_features, in_features, rate = 4096, 4096, 16, 16
-    groups = (2048, 0, 2048) if grouped else None
     payload, scales, lut, bias = _cases(
         tokens, out_features, in_features, rate, True, groups
     )
@@ -377,3 +384,18 @@ def test_gb10_native_reducer_matches_chunked_oracle(
         bias=bias,
     )
     torch.testing.assert_close(chunked, expected, rtol=2e-3, atol=2e-3)
+
+
+@CUDA_REQUIRED
+@pytest.mark.parametrize("gated", [False, True])
+def test_gb10_projection_spans_cuda_grid_limit(monkeypatch, gated):
+    """The 65,536th task plane must write the correct row and projection."""
+    monkeypatch.setattr(ftq_gb10, "driver", None)
+    tokens = (65536 // (2 if gated else 1)) * 16
+    n, k, rate = 8, 16, 16
+    args = _cases(tokens, n, k, rate, gated, None)
+    x = torch.randn(tokens, k, device="cuda", dtype=torch.float16)
+    kwargs = {"out_features": n, "rate": rate, "delta": 0.0, "output_dtype": x.dtype, "gated": gated}
+    expected = ftq_gb10.project(torch.cat((x[:16], x[-16:])), *args, **kwargs)
+    out = ftq_gb10.project(x, *args, **kwargs)
+    assert torch.equal(torch.cat((out[:16], out[-16:])), expected)

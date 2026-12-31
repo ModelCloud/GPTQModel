@@ -99,7 +99,7 @@ class VideoMAEForVideoClassification(VideoMAEBase):
     def __init__(self, config):
         super().__init__(config)
         self.videomae = VideoMAEBackbone(config)
-        self.fc_norm = nn.LayerNorm(config.hidden_size, eps=1e-5)
+        self.fc_norm = nn.LayerNorm(config.hidden_size, eps=1e-5) if config.use_mean_pooling else None
         self.classifier = nn.Linear(config.hidden_size, config.num_labels)
         self.post_init()
 
@@ -108,8 +108,9 @@ class VideoMAEForVideoClassification(VideoMAEBase):
     def forward(self, pixel_values, labels=None, **kwargs):
         if labels is not None:
             raise NotImplementedError("VideoMAE supports classifier inference only")
-        pooled = self.videomae(pixel_values).mean(dim=1)
-        return SequenceClassifierOutput(logits=self.classifier(self.fc_norm(pooled)))
+        hidden = self.videomae(pixel_values)
+        pooled = self.fc_norm(hidden.mean(dim=1)) if self.fc_norm is not None else hidden[:, 0]
+        return SequenceClassifierOutput(logits=self.classifier(pooled))
 
 
 class VideoMAEDecoder(ViTEncoder):
@@ -142,6 +143,8 @@ class VideoMAEDecoder(ViTEncoder):
 class VideoMAEForPreTraining(VideoMAEBase):
     def __init__(self, config):
         super().__init__(config)
+        if config.norm_pix_loss and config.tubelet_size * config.patch_size**2 == 1:
+            raise ValueError("VideoMAE normalized pixel loss requires at least two samples per channel in each tubelet")
         self.videomae = VideoMAEBackbone(config)
         self.decoder = VideoMAEDecoder(config)
         self.post_init()

@@ -546,3 +546,11 @@ def test_cpu_range_safe_row_norm_keeps_mixed_row_paths(dtype):
     for index in (3, 7, 11):
         expected = torch.linalg.vector_norm(x[index].double(), dim=0)
         torch.testing.assert_close(actual[index], expected, rtol=1e-13, atol=0)
+
+
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float32])
+def test_cpu_range_safe_row_norm_preserves_mixed_subnormal_square_energy(dtype):
+    x = torch.full((1, 2051), 2.0**-75, dtype=dtype)
+    x[0, 0] = 2.0**-63
+    expected = torch.linalg.vector_norm(x, dim=1, dtype=torch.float64)
+    torch.testing.assert_close(range_safe_vector_norm_rows(x), expected, rtol=1e-13, atol=0)

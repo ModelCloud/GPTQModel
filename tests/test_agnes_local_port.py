@@ -143,7 +143,8 @@ def test_processor_counts_and_metadata_do_not_leak_between_requests():
 
 
 @pytest.mark.parametrize("kind", ["image", "video"])
-def test_processor_emits_mm_token_type_ids_for_media_placeholders(kind):
+@pytest.mark.parametrize("merge_size", [None, 1])
+def test_processor_emits_mm_token_type_ids_for_media_placeholders(kind, merge_size):
     processor = tiny_processor()
     if kind == "image":
         inputs = {
@@ -161,12 +162,15 @@ def test_processor_emits_mm_token_type_ids_for_media_placeholders(kind):
         media_token_id = processor.video_token_id
         media_type = 2
 
+    if merge_size is not None:
+        inputs[f"{kind}s_kwargs"] = {"merge_size": merge_size}
     opted_out = processor(**inputs, return_tensors="pt", return_mm_token_type_ids=False)
     assert "mm_token_type_ids" not in opted_out
 
     batch = processor(**inputs, return_tensors="pt")
     assert torch.equal(batch["input_ids"], opted_out["input_ids"])
-    assert (batch["input_ids"] == media_token_id).sum().item() == (1 if kind == "image" else 2)
+    patches = 4 if kind == "image" else 8
+    assert (batch["input_ids"] == media_token_id).sum().item() == patches // (merge_size or 2) ** 2
     mm_token_type_ids = batch["mm_token_type_ids"]
     assert mm_token_type_ids.shape == batch["input_ids"].shape
     assert mm_token_type_ids.dtype == torch.int64

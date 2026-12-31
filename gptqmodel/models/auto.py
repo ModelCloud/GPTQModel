@@ -1813,8 +1813,11 @@ class GPTQModel:
     def compatibility(cls, model_type: str, *, quantization=None, backend=BACKEND.AUTO, attn=None,
                       device=None, dtype=None, kv=None, config=None, local_only=False, **selection) -> Compatibility:
         """Validate a recipe's exported layout, attention and KV policy without loading weights."""
-        from ..quantization.config import resolve_quant_format
+        from ..quantization.config import GPTQConfig, resolve_quant_format
         from ..utils.importer import _selector_devices, select_quant_linear
+        from ..utils.rocm import IS_ROCM
+        from ..utils.torch import HAS_NPU, HAS_XLA, xla_device_count
+        from ._const import DEVICE
         from .attn_support import attn_issue
 
         issues = []
@@ -1828,6 +1831,9 @@ class GPTQModel:
         try:
             if quantization is not None:
                 recipe = _load_recipe(quantization)
+                if isinstance(recipe, GPTQConfig) and recipe.method == METHOD.GPTQ:
+                    # Mirror refinement exports explicit zero points even with symmetric initialization.
+                    recipe = recipe.iterative_gptq_storage_config()
                 fields = {
                     "bits": recipe.bits, "group_size": recipe.group_size, "desc_act": recipe.desc_act,
                     "sym": recipe.sym, "format": resolve_quant_format(recipe.format, recipe.method),
@@ -1891,11 +1897,26 @@ class GPTQModel:
 
         try:
             for target in _selector_devices(device) or ():
-                if isinstance(target, torch.device) and target.type == "cuda":
-                    count = torch.cuda.device_count()
-                    if count == 0 or (target.index is not None and target.index >= count):
-                        issues.append(CompatibilityIssue("device", f"{target} unavailable ({count} visible devices)"))
-        except (TypeError, ValueError, RuntimeError) as exc:
+                if target.type == "cuda":
+                    # Explicit families distinguish AMD from NVIDIA. Torch
+                    # device strings use the CUDA namespace on both builds.
+                    if isinstance(target, DEVICE) and (target == DEVICE.ROCM) != IS_ROCM:
+                        count = 0
+                    else:
+                        count = torch.cuda.device_count() if torch.cuda.is_available() else 0
+                elif target.type == "xpu":
+                    count = torch.xpu.device_count() if hasattr(torch, "xpu") and torch.xpu.is_available() else 0
+                elif target.type == "mps":
+                    count = int(torch.backends.mps.is_available())
+                elif target.type == "npu":
+                    count = torch.npu.device_count() if HAS_NPU else 0
+                elif target.type == "xla":
+                    count = xla_device_count() if HAS_XLA else 0
+                else:
+                    continue
+                if count == 0 or (target.index is not None and target.index >= count):
+                    issues.append(CompatibilityIssue("device", f"{target} unavailable ({count} visible devices)"))
+        except (TypeError, ValueError, RuntimeError, ImportError, OSError) as exc:
             issues.append(CompatibilityIssue("device", str(exc)))
 
         kernel = None
