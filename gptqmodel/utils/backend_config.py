@@ -290,6 +290,8 @@ class RuntimeConfig(_KernelSettings):
     # without it; ``False`` never uses it; ``True`` always does, with no
     # retry. See docs/jit-kernel-builds.md.
     compiler_cache: Optional[bool] = None
+    # Compile dequantization and matmul in Torch linear kernels.
+    torch_compile: bool = True
     exl3_host_rss_limit_bytes: int = 0
     exl3_cuda_allocation_limit_bytes: int = 0
     exl3_memory_telemetry_interval_batches: int = 0

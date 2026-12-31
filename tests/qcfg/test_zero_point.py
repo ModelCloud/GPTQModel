@@ -5,7 +5,7 @@ import json
 
 import pytest
 
-from gptqmodel.quantization.config import FORMAT, METHOD, QuantizeConfig
+from gptqmodel.quantization.config import FORMAT, METHOD, AWQConfig, QuantizeConfig
 
 
 def test_awq_zero_point_load_normalization():
@@ -116,7 +116,7 @@ def test_awq_symmetric_config_round_trips_through_sorted_config_json():
 
     for restored in (
         QuantizeConfig.from_quant_config(sorted_payload),
-        type(QuantizeConfig(method=METHOD.AWQ, format=FORMAT.GEMM)).from_quant_config(sorted_payload),
+        AWQConfig.from_quant_config(sorted_payload),
     ):
         assert restored.sym is True
         assert restored.to_dict()["zero_point"] is True

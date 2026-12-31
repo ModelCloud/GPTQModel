@@ -10,8 +10,8 @@ from pathlib import Path
 
 import torch
 
-from gptqmodel.utils.load_policy import PlacementConfig
 from gptqmodel.quantization.config import OffloadConfig
+from gptqmodel.utils.load_policy import PlacementConfig
 
 from ..quantization.gsq_training import staged_projection_names
 from ..quantization.gsq_training_config import GSQTrainingConfig

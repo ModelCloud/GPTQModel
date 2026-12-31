@@ -10,8 +10,8 @@ from collections import defaultdict
 import torch
 from torch import nn
 
-from gptqmodel.utils.load_policy import PlacementConfig
 from gptqmodel.quantization.config import OffloadConfig
+from gptqmodel.utils.load_policy import PlacementConfig
 from gptqmodel.weight_loader import safe_open
 
 from ....looper.gptq_processor import clone_gptq_config_for_module

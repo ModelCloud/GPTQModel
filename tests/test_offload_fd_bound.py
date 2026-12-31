@@ -108,7 +108,7 @@ def test_offload_keeps_open_file_backed_mappings_bounded(tmp_path, method, monke
     common = {
         "bits": 4,
         "group_size": 32,
-        "device": "cpu",
+        "placement": PlacementConfig(device="cpu"),
         "offload": OffloadConfig(enabled=True, path=str(offload_dir)),
         "moe": MoEConfig(routing=ExpertsRoutingOverride()),
     }

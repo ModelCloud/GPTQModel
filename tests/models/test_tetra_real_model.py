@@ -128,13 +128,13 @@ def test_tiny_qwen_tetra_checkpoint_requires_payload(tmp_path, method, buffer):
         payload["bos_token"] = payload["eos_token"]
         tokenizer_config.write_text(json.dumps(payload))
 
-    options = {"percdamp": 0.05, "device": "cpu", "offload": OffloadConfig(enabled=False)}
+    options = {"percdamp": 0.05, "placement": PlacementConfig(device="cpu"), "offload": OffloadConfig(enabled=False)}
     if method == "llvq":
         qcfg = LLVQConfig(codebook_search=CodeBookSearchConfig(preset="fast"), **options)
     else:
         qcfg = TetraConfig(search_effort="fast", **options)
     load_kwargs = {'placement': PlacementConfig(device='cpu'), 'dtypes': DtypeConfig(compute=torch.bfloat16)}
-    model = GPTQModel.load(str(source), quant=qcfg, dtypes=DtypeConfig(compute=load_kwargs["dtype"]))
+    model = GPTQModel.load(str(source), quant=qcfg, dtypes=load_kwargs["dtypes"])
     ids = torch.randint(3, config.vocab_size, (4, 32), generator=torch.Generator().manual_seed(7))
     exclude_sinks = method == "llvq"
     if exclude_sinks:

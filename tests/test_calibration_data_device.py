@@ -605,7 +605,7 @@ class _DummyGPTQModelForLooper:
         self.calibration = CalibrationConfig(device=calibration_data_device)
         self.quantize_config = types.SimpleNamespace(
             placement=PlacementConfig(device=torch.device(quant_device), compute_device_filter=compute_device_filter),
-            
+
             auto_forward_data_parallel=auto_forward_data_parallel,
             dense_vram_strategy=dense_vram_strategy,
             dense_vram_strategy_devices=dense_vram_strategy_devices,
@@ -1331,7 +1331,7 @@ def test_run_input_capture_replaces_out_of_range_input_ids():
             return [d for d in devices if d != torch.device("cuda:1")]
 
         quantize_config = self._create_quantize_config(
-            compute_device_filter=compute_device_filter,
+            placement=PlacementConfig(compute_device_filter=compute_device_filter),
         )
 
         model = GPTQModel.load(self.NATIVE_MODEL_ID, quant=quantize_config)

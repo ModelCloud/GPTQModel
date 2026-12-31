@@ -10,8 +10,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-from gptqmodel import OffloadConfig
-from gptqmodel import PlacementConfig
+from gptqmodel import OffloadConfig, PlacementConfig
 from gptqmodel.quantization.squeezellm_grad import (
     SqueezeLLMGradientError,
     collect_model_squeezellm_fishers,

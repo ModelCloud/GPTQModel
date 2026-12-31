@@ -260,7 +260,7 @@ def test_processor_merges_the_processor_fallback_under_the_override(method, monk
     processor_cls, config_cls, config_kwargs = _processor_and_config(method)
     qcfg = config_cls(
         **config_kwargs,
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
         fallback=Fallback(strategy="rtn", threshold="0.5%"),
         dynamic={"model.proj": {"fallback": {"strategy": "median", "threshold": "2%"}}},
     )
@@ -311,7 +311,7 @@ def test_vptq_and_macaq_apply_the_processor_fallback_without_dynamic_overrides(m
     processor_cls, config_cls, config_kwargs = _processor_and_config(method)
     qcfg = config_cls(
         **config_kwargs,
-        device="cpu",
+        placement=PlacementConfig(device="cpu"),
         fallback=Fallback(strategy="rtn", threshold="0.5%"),
     )
     processor = processor_cls(
@@ -330,7 +330,7 @@ def test_vptq_and_macaq_apply_the_processor_fallback_without_dynamic_overrides(m
     with pytest.raises(ValueError):
         config_cls(
             **config_kwargs,
-            device="cpu",
+            placement=PlacementConfig(device="cpu"),
             dynamic={"model.proj": {"fallback": {"strategy": "median"}}},
         )
 
