@@ -38,10 +38,10 @@ schedule: on zero-based rounds `1 mod 3` up to round 25, except the final round,
 live columns are updated continuously without projection. The final round always
 projects, so the returned weights lie on the grid. Set `relax_projection=False`
 for strict projected coordinate descent. With strict projection,
-`fixed_point_stop=True` stops a row chunk after a complete sweep leaves every
-coordinate unchanged. The relaxed schedule is never stopped early because its
-next round can change the projection rule. Fixed-point stopping is off by
-default.
+`fixed_point_stop=True` can stop a row chunk after a complete sweep leaves
+every coordinate unchanged and the residual product finite. The relaxed
+schedule runs every configured sweep because the next round can change the
+projection rule. Fixed-point stopping is off by default.
 
 A calibration-dead column (zero Hessian diagonal) is not divided by zero; it
 takes its own round-to-nearest projection onto the fitted grid.
@@ -108,40 +108,13 @@ bit-width combinations depend on the selected packer.
 
 ## Solver scratch and bounded memory
 
-The solver processes independent output-row chunks through the full round
-schedule. Each chunk reuses its slice of the result plane as the working
-weight, keeps only a bounded residual product, and reads the Hessian one
-column at a time; the result is bitwise identical to a full-plane sweep. The
+The solver processes independent output-row chunks. Each chunk reuses its
+slice of the result plane as the working weight, keeps a bounded residual
+product, and reads the Hessian one column at a time. Independent row updates
+preserve bitwise parity with a full-plane sweep. The
 reconstruction objective accumulates the same quadratic form over bounded row
 chunks, and `desc_act` reorders owned columns in place. Full details and the
 old/new flowcharts live in [QuantEase solver and objective scratch](kernel-scratch-lifecycle.md#quantease-solver-and-objective-scratch).
-With `fixed_point_stop=True`, a chunk also keeps two boolean row masks and
-reads them once after each completed strict sweep.
-
-### Strict fixed-point stop flow
-
-`fixed_point_stop` only changes the strict sweep exit. A row chunk clears its
-change mask at the start of each round, updates every column and residual
-product, then reads the mask once after the complete sweep. Relaxed schedules
-and single-round runs keep the full configured path.
-
-```mermaid
-flowchart TD
-    Start["quantease_solve row chunk"] --> Enabled{"fixed_point_stop enabled?"}
-    Enabled -->|No| Full["Run all configured rounds"]
-    Enabled -->|Yes| Strict{"Strict projection and multiple rounds?"}
-    Strict -->|No| Full
-    Strict -->|Yes| Round["Begin round and clear changed_rows"]
-    Round --> Column["Update column and residual product"]
-    Column --> More{"More columns?"}
-    More -->|Yes| Column
-    More -->|No| Read["Read changed_rows.any once"]
-    Read --> Unchanged{"Any row changed?"}
-    Unchanged -->|No| Stop["Stop chunk and keep result"]
-    Unchanged -->|Yes| Last{"Last round?"}
-    Last -->|Yes| Stop
-    Last -->|No| Round
-```
 
 | Case (`torch 2.15.0+cu132`, RTX 4090 GPU 3 idle) | Peak before | Peak after | Latency before | Latency after |
 | --- | --- | --- | --- | --- |
@@ -151,6 +124,30 @@ flowchart TD
 | CPU `quantease_solve` 16384 x 1024 FP32, 1 round | 128.1 MiB | 96.1 MiB | 1320.8 ms | 1481.6 ms |
 
 The regression coverage is [tests/test_quantease_memory.py](../tests/test_quantease_memory.py).
+
+### Strict fixed-point stop flow
+
+With `fixed_point_stop=True` and multiple strict rounds, each row chunk uses
+two boolean masks. Before every nonfinal sweep, the solver clears the change mask, updates
+every column and residual product, then reduces the mask after the sweep. If
+all coordinates are unchanged, it checks the residual product for finiteness
+with a scalar reduction. A zero coordinate delta can still change the
+residual when multiplied by a non-finite Hessian entry.
+
+```mermaid
+flowchart TD
+    Start["quantease_solve row chunk"] --> Enabled{"Enabled for strict projection with multiple rounds?"}
+    Enabled -->|No| Full["Run all configured rounds"]
+    Enabled -->|Yes| Sweep["Run tracked sweep"]
+    Sweep --> Changed{"Any coordinate changed?"}
+    Changed -->|Yes| Next{"Is the next round final?"}
+    Changed -->|No| Finite{"Residual product finite?"}
+    Finite -->|Yes| Stop["Return chunk result"]
+    Finite -->|No| Next
+    Next -->|Yes| Final["Run final sweep"]
+    Next -->|No| Sweep
+    Final --> Stop
+```
 
 ## Outlier-aware variant
 

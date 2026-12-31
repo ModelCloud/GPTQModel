@@ -195,8 +195,8 @@ def quantease_solve(
     maintains ``(B - W) H`` with a rank-one update after each column change, so it
     performs one matrix-vector-sized outer product per column rather than
     recomputing the full product. When ``fixed_point_stop`` is true and
-    ``relax_projection`` is false, each row chunk stops after a complete sweep
-    leaves every coordinate unchanged.
+    ``relax_projection`` is false, each row chunk can stop after a complete
+    sweep leaves every coordinate unchanged and the residual product finite.
     """
 
     if rounds < 1:
@@ -274,7 +274,7 @@ def quantease_solve(
                 params[column] = (scale, zero, lo, hi)
 
         changed_rows = (
-            torch.zeros(row_end - row_start, dtype=torch.bool, device=device)
+            torch.empty(row_end - row_start, dtype=torch.bool, device=device)
             if stop_at_fixed_point
             else None
         )
@@ -305,8 +305,12 @@ def quantease_solve(
                     torch.ne(delta, 0, out=delta_changed)
                     changed_rows.logical_or_(delta_changed)
             if check_changes and not bool(changed_rows.any().item()):
-                break
-        del b, w, residual_product, params
+                # A zero delta can still change the residual via 0 * Inf.
+                # Reduce the existing chunk without allocating a finite-value mask.
+                residual_bound = torch.linalg.vector_norm(residual_product, ord=math.inf)
+                if math.isfinite(residual_bound.item()):
+                    break
+        del b, w, residual_product, params, changed_rows, delta_changed
 
     return result
 

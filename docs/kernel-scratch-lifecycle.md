@@ -12565,15 +12565,17 @@ flowchart TD
   Q1 --> P1["in-place chunked column reorder"]
 ```
 
-`quantease_solve` processes independent output-row chunks through the full
-round schedule. Each chunk reuses its slice of the result plane as the working
-weight, keeps only a bounded residual product, and reads the Hessian one column
-at a time; a dtype or device mismatch casts only the current column. The
+`quantease_solve` processes independent output-row chunks. Each chunk reuses
+its slice of the result plane as the working weight, keeps a bounded residual
+product, and reads the Hessian one column at a time. A dtype or device mismatch
+casts only the current column. The
 result is bitwise identical to the full-plane sweep because every coordinate
 update and residual rank-one product is independent per output row. When
-`fixed_point_stop=True` selects strict projection, the chunk also keeps two
-boolean row masks (at most one byte per output row each) and reads whether the
-completed sweep changed any row once per sweep.
+fixed-point stopping is enabled for strict projection with multiple rounds,
+the chunk also keeps two boolean row masks (one byte per row each). Before
+the final round, a scalar reduction checks whether any coordinate changed.
+If every coordinate is unchanged, a second scalar reduction checks whether
+the existing residual product is finite.
 
 `quantease_objective` accumulates the same quadratic form over balanced row
 chunks. Each chunk owns at most its delta, Gram product, and weighted product
@@ -12589,16 +12591,15 @@ in place only on an owned clone.
 | --- | --- | --- | --- |
 | Solver working weight | Full `[rows, columns]` clone | Result-plane row slice | One row chunk |
 | Solver residual product | Full `[rows, columns]` plane | One bounded row-chunk plane | One row chunk |
-| Fixed-point stop masks | None | Two `[chunk_rows]` boolean vectors | One row chunk when `fixed_point_stop=True` |
+| Fixed-point stop masks | None | Two `[chunk_rows]` boolean vectors | One row chunk in opt-in strict multi-round solves |
 | Hessian cast | Full `[columns, columns]` copy when dtype differs | Per-column cast vector, zero copy when dtype matches | One column step |
 | Objective intermediates | Full delta, Gram product and weighted product planes | Three bounded row-chunk planes, at most 2M elements each | One objective chunk |
 | `desc_act` reorder | Full `weight[:, perm]` and `quantized[:, inv]` copies | Chunked in-place column reorder for owned tensors | One row chunk |
 | Dead-column mask | Out-of-place full `masked_fill` | In-place on an owned clone; out-of-place only for retry-owned `module_copy` | Call only |
 
-No persistent cache, configuration field, environment switch, dtype contract,
-or dispatch rule is added. The solver keeps at most one full work-dtype output
-plane plus one bounded residual chunk (10M elements) and the objective keeps at
-most three bounded chunk planes (2M elements each).
+The solver keeps a full work-dtype output plane and a bounded residual chunk
+(10M elements), plus the optional fixed-point masks. The objective keeps up
+to three bounded chunk planes (2M elements each).
 
 ### Measured impact
 

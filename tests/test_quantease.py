@@ -424,9 +424,12 @@ def _counted_solve(
     return result, len(calls)
 
 
-def test_quantease_strict_fixed_point_stop_is_opt_in(monkeypatch):
-    weight = torch.tensor([[1.2]], dtype=torch.float64)
-    hessian = torch.tensor([[1.0]], dtype=torch.float64)
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+def test_quantease_strict_fixed_point_stop_is_opt_in(monkeypatch, device):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires an accelerator")
+    weight = torch.tensor([[1.2]], dtype=torch.float64, device=device)
+    hessian = torch.tensor([[1.0]], dtype=torch.float64, device=device)
     grid = _fixed_grid(1, 1)
 
     default_result, default_projections = _counted_solve(
@@ -450,6 +453,31 @@ def test_quantease_strict_fixed_point_stop_is_opt_in(monkeypatch):
     assert default_projections == 5
     assert stopped_projections == 2
     torch.testing.assert_close(default_result, stopped_result, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+def test_quantease_strict_fixed_point_requires_finite_residual(device):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires an accelerator")
+    weight = torch.tensor([[0.0, 1.0]], dtype=torch.float64, device=device)
+    hessian = torch.tensor([[1.0, math.inf], [math.inf, math.inf]], dtype=torch.float64, device=device)
+    grid = _fixed_grid(1, 2)
+
+    # Both coordinates already lie on the grid. The last column is dead, but
+    # its zero delta times the infinite Hessian entry contaminates the first
+    # column's residual after the first column has already been projected.
+    expected = weight.clone()
+    expected[0, 0] = math.nan
+    for fixed_point_stop in (False, True):
+        result = quantease_solve(
+            weight,
+            hessian,
+            [grid],
+            rounds=2,
+            relax_projection=False,
+            fixed_point_stop=fixed_point_stop,
+        )
+        torch.testing.assert_close(result, expected, rtol=0, atol=0, equal_nan=True)
 
 
 def test_quantease_strict_stops_after_full_unchanged_sweep(monkeypatch):
