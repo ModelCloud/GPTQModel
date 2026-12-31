@@ -3,8 +3,9 @@
 """Enforce MODELING_VOCABULARY.md without importing any model dependencies."""
 
 import ast
-import re
 from pathlib import Path
+
+import pcre
 
 
 def _legacy_head_member(node, *, modeling=False, attn=False):
@@ -127,7 +128,7 @@ def test_cache_kv_head_vocabulary():
     runtime = Path(__file__).resolve().parents[1] / "gptqmodel/models/ports/runtime"
     for filename in ("cache.py", "generation_mixin.py", "distributed_parallel.py", "paged_attention_cache.py"):
         source = (runtime / filename).read_text(encoding="utf-8")
-        assert not re.search(r"\b(?:layer_)?num_heads?\b", source), filename
+        assert not pcre.search(r"\b(?:layer_)?num_heads?\b", source), filename
 
     # Config attributes and wire keys keep their published spellings.
     legacy = {"num_attention_heads", "num_key_value_heads", "num_kv_heads", "find_num_key_value_heads"}
@@ -166,7 +167,7 @@ def test_kv_vocabulary():
     root = Path(__file__).resolve().parents[1]
     # Match entire identifiers, including quoted dict keys and dynamic attribute names.
     # Published num_key_value_heads and its family-specific variants remain wire fields.
-    legacy = re.compile(
+    legacy = pcre.compile(
         r"\b(?:(?:configured_|global_|linear_|sliding_attn_|swa_)?key_value_heads(?:_per_layer)?"
         r"|num_key_value_groups|num_kv_groups|key_value_head_dim)\b"
     )
