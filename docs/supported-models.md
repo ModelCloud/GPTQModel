@@ -163,7 +163,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [SeamlessM4T v1 speech-to-text](#seamlessm4t-v1-speech-to-text) | `seamless_m4t` |
 | [SeamlessM4T v2 speech-to-text](#seamlessm4t-v2-speech-to-text) | `seamless_m4t_v2` |
 | [SpeechT5 ASR](#speecht5-asr) | `speecht5` |
-| Wav2Vec2 and HuBERT CTC, [Wav2Vec2 keyword spotting](#wav2vec2-keyword-spotting), [HuBERT audio classification](#hubert-audio-classification) | `wav2vec2`, `hubert` |
+| [Wav2Vec2 encoder](#wav2vec2-encoder), Wav2Vec2 and HuBERT CTC, [Wav2Vec2 keyword spotting](#wav2vec2-keyword-spotting), [HuBERT audio classification](#hubert-audio-classification) | `wav2vec2`, `hubert` |
 | [LASR CTC](#lasr-ctc) | `lasr_ctc` |
 | Wav2Vec2-BERT CTC | `wav2vec2-bert` |
 | Wav2Vec2-Conformer CTC | `wav2vec2-conformer` |
@@ -4103,6 +4103,30 @@ print(model.model.config.id2label[label])
 GPTQ and AWQ pack six linear layers in each of the 12 encoder blocks. The
 convolutional front end, learned mixture of 13 hidden states, projector and
 classifier stay dense. Calibration uses waveform batches without transcripts.
+
+### Wav2Vec2 encoder
+
+Use a checkpoint with `architectures` set to `["Wav2Vec2Model"]` to extract
+frame representations without loading a tokenizer. For example, make a local
+copy of [SUPERB keyword spotting](https://huggingface.co/superb/wav2vec2-base-superb-ks/tree/372e0486cd83e6f0c05c20a27262e9ca09450d24)
+and change that field in its `config.json`. Keep the processor metadata and
+weights. The loader accepts both bare and `wav2vec2.`-prefixed weights and
+ignores the classifier. Use `convert_bin=True` for the original PyTorch ZIP.
+
+```python
+from gptqmodel import GPTQModel
+
+model = GPTQModel.load("./wav2vec2-encoder", convert_bin=True)
+inputs = model.processor(audio=waveform, sampling_rate=16_000).to(model.model.device)
+output = model(**inputs)
+print(output.last_hidden_state.shape, output.extract_features.shape)
+```
+
+For one second of mono audio, this checkpoint produces 49 frames with 768
+contextual features and 512 normalized convolution features each. Calibrate
+with one processed waveform per row. GPTQ and plain AWQ pack the four
+attention projections and two feed-forward projections per block. The
+waveform frontend and position convolution remain dense.
 
 <a id="wav2vec2-ctc"></a>
 

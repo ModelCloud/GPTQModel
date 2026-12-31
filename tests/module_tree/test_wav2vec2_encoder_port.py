@@ -4,7 +4,7 @@
 import pytest
 import torch
 
-from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, GPTQConfig, GPTQModel
+from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, DtypeConfig, GPTQConfig, GPTQModel
 from gptqmodel.models.definitions.wav2vec2 import Wav2Vec2EncoderQModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.wav2vec2.checkpoint import encoder_checkpoint_key
@@ -33,14 +33,14 @@ def check_encoder_round_trip(tmp_path, method, model_class, definition, prefix, 
     model.save(tmp_path, state_dict=weights)
     Wav2Vec2FeatureExtractor(return_attention_mask=True).save(tmp_path)
     quant = method(bits=4, group_size=16, device="cpu", offload_to_disk=method is GPTQConfig, fallback=None)
-    wrapped = GPTQModel.load(tmp_path, quant=quant, dtype=torch.bfloat16, backend=BACKEND.TORCH)
+    wrapped = GPTQModel.load(tmp_path, quant=quant, dtypes=DtypeConfig(compute=torch.bfloat16), backend=BACKEND.TORCH)
     assert type(wrapped) is definition
     assert wrapped.tokenizer is None
     rows = [dict(wrapped.processor(signal, sampling_rate=16000)) for signal in waveforms()]
     wrapped.quantize(CalibrationConfig(dataset=rows, batch_size=1, min_length=1), backend=BACKEND.TORCH)
     saved = tmp_path / "packed"
     wrapped.save(saved)
-    packed = GPTQModel.load(saved, dtype=torch.bfloat16, device="cpu", backend=BACKEND.TORCH)
+    packed = GPTQModel.load(saved, dtypes=DtypeConfig(compute=torch.bfloat16), device="cpu", backend=BACKEND.TORCH)
     assert type(packed) is definition
     assert type(packed.model) is model_class
     for layer in packed.model.encoder.layers:
