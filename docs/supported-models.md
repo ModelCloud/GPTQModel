@@ -197,7 +197,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [V-JEPA 2 ViT-L/16](#v-jepa-2-video-features) | `vjepa2` |
 | [BEiT Base](#beit-base), [masked BEiT](#masked-beit), [DiT RVL-CDIP](#dit-rvl-cdip) | `beit` |
 | [FocalNet Tiny](#focalnet-tiny) | `focalnet` |
-| [ConvNeXt Tiny](#convnext-tiny) | `convnext` |
+| [ConvNeXt Tiny classification and features](#convnext-tiny) | `convnext` |
 | [Hiera Tiny](#hiera-tiny), [Hiera Tiny MAE](#hiera-tiny-mae) | `hiera` |
 | [SwiftFormer L3](#swiftformer-l3) | `swiftformer` |
 | [ConvNeXt V2 Tiny](#convnext-v2-tiny) | `convnextv2` |
@@ -1484,10 +1484,24 @@ For a PIL image, `inputs = model.processor(image.convert("RGB"))` resizes
 the short edge to 256 pixels and takes a 224 × 224 center crop.
 Read the label ID with `model(**inputs).logits.argmax(dim=-1).item()`.
 
+To extract features, use a local copy of the same release and set
+`"architectures": ["ConvNextModel"]` in its `config.json`. Load the directory
+with `GPTQModel.load(path, convert_bin=True, device="cpu")` and call
+`output = model(**model.processor(image.convert("RGB")))`. This selects the
+encoder alone. The two classifier tensors are unused and stay out of the
+packed checkpoint. The original `ConvNextForImageClassification` setting
+continues to select the classifier.
+
+For a batch of 224 × 224 crops, `output.last_hidden_state` has shape
+`[batch, 768, 7, 7]`. The encoder averages the grid over its two spatial axes
+and applies the final layer normalization to give `output.pooler_output`
+with shape `[batch, 768]`. Pass `output_hidden_states=True` for the stem
+and four stage outputs.
+
 Use processed image batches for calibration. GPTQ and plain AWQ pack
 both linear MLP projections in each of the 18 blocks. A group size of
 32 divides every stage width. Convolutions, normalization, residual
-scales and the classifier stay dense.
+scales and the classifier, when present, stay dense.
 
 ### SwiftFormer L3
 

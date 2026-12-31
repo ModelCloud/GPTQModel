@@ -6,4 +6,4 @@ References for checkpoint geometry and validation:
 - A ConvNet for the 2020s, arXiv:2201.03545
 - facebook/convnextv2-tiny-1k-224 at f4db009e63145e02b3c075aa64d90ce41bcca4b1
 - ConvNeXt V2: Co-designing and Scaling ConvNets with Masked Autoencoders, arXiv:2301.00808
-- Transformers 5.26.0 ConvNeXt classifier for external numerical validation
+- Transformers 5.26.0 ConvNextModel and ConvNeXt classifiers for external numerical validation
