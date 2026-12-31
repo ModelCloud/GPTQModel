@@ -524,7 +524,7 @@ from .definitions.pp_doclayout_v4 import PPDocLayoutV4QModel  # noqa: E402
 from .definitions.rt_detr_v2 import RTDetrQModel, RTDetrV2QModel  # noqa: E402
 from .definitions.owlvit import OwlViTQModel  # noqa: E402
 from .definitions.owlv2 import Owlv2QModel  # noqa: E402
-from .definitions.yolos import YolosQModel  # noqa: E402
+from .definitions.yolos import YolosFeaturesQModel, YolosQModel  # noqa: E402
 from .definitions.d_fine import DFineQModel  # noqa: E402
 from .definitions.deimv2 import Deimv2QModel  # noqa: E402
 from .definitions.fsmt import FSMTQModel
@@ -1436,6 +1436,8 @@ def select_model_definition(model_type: str, config) -> type:
         return dpt_definition(getattr(config, "architectures", None))
     if model_type == "timesformer" and getattr(config, "architectures", None) == ["TimesformerModel"]:
         return TimesformerFeaturesQModel
+    if model_type == "yolos" and getattr(config, "architectures", None) == ["YolosModel"]:
+        return YolosFeaturesQModel
     if model_type == "vit" and getattr(config, "architectures", None) == ["ViTModel"]:
         return ViTFeaturesQModel
     if model_type == "deit" and getattr(config, "architectures", None) == ["DeiTModel"]:
