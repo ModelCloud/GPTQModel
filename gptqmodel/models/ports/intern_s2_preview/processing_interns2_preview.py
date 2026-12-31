@@ -248,7 +248,8 @@ class InternS2PreviewProcessor(ProcessorMixin):
             time_series_inputs = {}
 
         if image_grid_thw is not None:
-            merge_length = self.image_processor.merge_size**2
+            merge_size = output_kwargs["images_kwargs"].get("merge_size") or self.image_processor.merge_size
+            merge_length = merge_size**2
             index = 0
             for i in range(len(text)):
                 while self.image_token in text[i]:
@@ -258,7 +259,8 @@ class InternS2PreviewProcessor(ProcessorMixin):
                 text[i] = text[i].replace("<|placeholder|>", self.image_token)
 
         if video_grid_thw is not None:
-            merge_length = self.video_processor.merge_size**2
+            merge_size = output_kwargs["videos_kwargs"].get("merge_size") or self.video_processor.merge_size
+            merge_length = merge_size**2
             index = 0
             for i in range(len(text)):
                 while self.video_token in text[i]:
