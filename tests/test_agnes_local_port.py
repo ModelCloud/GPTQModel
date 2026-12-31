@@ -161,7 +161,12 @@ def test_processor_emits_mm_token_type_ids_for_media_placeholders(kind):
         media_token_id = processor.video_token_id
         media_type = 2
 
+    opted_out = processor(**inputs, return_tensors="pt", return_mm_token_type_ids=False)
+    assert "mm_token_type_ids" not in opted_out
+
     batch = processor(**inputs, return_tensors="pt")
+    assert torch.equal(batch["input_ids"], opted_out["input_ids"])
+    assert (batch["input_ids"] == media_token_id).sum().item() == (1 if kind == "image" else 2)
     mm_token_type_ids = batch["mm_token_type_ids"]
     assert mm_token_type_ids.shape == batch["input_ids"].shape
     assert mm_token_type_ids.dtype == torch.int64
