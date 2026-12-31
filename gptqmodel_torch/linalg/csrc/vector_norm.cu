@@ -9,8 +9,10 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstdint>
 #include <limits>
+#include <type_traits>
 #include <vector>
 
 namespace {
@@ -271,86 +273,219 @@ void launch_split_norm(const at::Tensor& x, at::Tensor& out, int rows, int width
 
 // Feature-major calibration tensors expose one contiguous output value per
 // column. Adjacent lanes load adjacent columns, so one team reduces each
-// column while the CTA covers RowsPerBlock columns at once.
-template <typename T, int RowsPerBlock, int Threads>
+// column while the CTA covers RowsPerBlock columns at once. The mode covers
+// the same orders Torch's vector_norm accepts without widening the operand:
+// L2, L1, max, min, nonzero count, and a generic finite p-norm.
+enum class FeatureNormMode { L2, L1, Max, Min, Count, P };
+
+template <typename Acc>
+__device__ Acc feature_norm_pow(Acc base, double exponent) {
+  if constexpr (std::is_same_v<Acc, double>) {
+    return pow(base, exponent);
+  } else {
+    return powf(base, static_cast<float>(exponent));
+  }
+}
+
+template <FeatureNormMode Mode, typename Acc>
+__device__ Acc feature_norm_init() {
+  if constexpr (Mode == FeatureNormMode::Max) {
+    return Acc(0);
+  } else if constexpr (Mode == FeatureNormMode::Min) {
+    return static_cast<Acc>(INFINITY);
+  } else {
+    return Acc(0);
+  }
+}
+
+template <FeatureNormMode Mode, typename Acc>
+__device__ Acc feature_norm_combine(Acc a, Acc b) {
+  if constexpr (Mode == FeatureNormMode::Max) {
+    return (b > a || isnan(b)) ? b : a;
+  } else if constexpr (Mode == FeatureNormMode::Min) {
+    return (b < a || isnan(b)) ? b : a;
+  } else {
+    return a + b;
+  }
+}
+
+template <FeatureNormMode Mode, typename Acc>
+__device__ Acc feature_norm_accumulate(Acc acc, Acc value, double p) {
+  const Acc magnitude = fabs(value);
+  if constexpr (Mode == FeatureNormMode::L2) {
+    return acc + value * value;
+  } else if constexpr (Mode == FeatureNormMode::L1) {
+    return acc + magnitude;
+  } else if constexpr (Mode == FeatureNormMode::Max) {
+    return (isnan(magnitude) || magnitude > acc) ? magnitude : acc;
+  } else if constexpr (Mode == FeatureNormMode::Min) {
+    return (isnan(magnitude) || magnitude < acc) ? magnitude : acc;
+  } else if constexpr (Mode == FeatureNormMode::Count) {
+    return acc + (value != Acc(0) ? Acc(1) : Acc(0));
+  } else {
+    return acc + feature_norm_pow(magnitude, p);
+  }
+}
+
+template <FeatureNormMode Mode, typename Acc>
+__device__ Acc feature_norm_finish(Acc acc, double p) {
+  if constexpr (Mode == FeatureNormMode::L2) {
+    return sqrt(acc);
+  } else if constexpr (Mode == FeatureNormMode::P) {
+    return feature_norm_pow(acc, 1.0 / p);
+  } else {
+    return acc;
+  }
+}
+
+template <FeatureNormMode Mode, typename T, typename Acc, int Partitions>
+__device__ Acc accumulate_feature_column(
+    const T* row, int width, int64_t stride, int first, bool active, double p) {
+  Acc first_acc = feature_norm_init<Mode, Acc>();
+  Acc second_acc = feature_norm_init<Mode, Acc>();
+  if (active) {
+    int64_t col = first;
+    for (; col + Partitions < width; col += Partitions * 2) {
+      first_acc = feature_norm_accumulate<Mode, Acc>(
+          first_acc, static_cast<Acc>(row[col * stride]), p);
+      second_acc = feature_norm_accumulate<Mode, Acc>(
+          second_acc, static_cast<Acc>(row[(col + Partitions) * stride]), p);
+    }
+    if (col < width) {
+      first_acc = feature_norm_accumulate<Mode, Acc>(
+          first_acc, static_cast<Acc>(row[col * stride]), p);
+    }
+  }
+  return feature_norm_combine<Mode, Acc>(first_acc, second_acc);
+}
+
+template <FeatureNormMode Mode, typename T, int RowsPerBlock, int Threads, typename Out, typename Acc>
 __global__ void cutlass_column_major_norm(
-    const T* input, float* output, int rows, int width, int64_t column_stride) {
+    const T* input, Out* output, int rows, int width, int64_t column_stride, double p) {
   constexpr int Partitions = Threads / RowsPerBlock;
-  __shared__ float partial[Partitions][RowsPerBlock];
+  __shared__ Acc partial[Partitions][RowsPerBlock];
   const int local_row = threadIdx.x % RowsPerBlock;
   const int partition = threadIdx.x / RowsPerBlock;
   const int row = blockIdx.x * RowsPerBlock + local_row;
   const bool active = row < rows;
   const T* data = input + (active ? row : 0);
-  partial[partition][local_row] = accumulate_column_major<T, float, Partitions>(
-      data, width, column_stride, partition, active);
+  partial[partition][local_row] = accumulate_feature_column<Mode, T, Acc, Partitions>(
+      data, width, column_stride, partition, active, p);
   __syncthreads();
   if (partition == 0 && active) {
-    float sum = 0;
+    Acc sum = feature_norm_init<Mode, Acc>();
 #pragma unroll
-    for (int p = 0; p < Partitions; ++p) {
-      sum += partial[p][local_row];
+    for (int part = 0; part < Partitions; ++part) {
+      sum = feature_norm_combine<Mode, Acc>(sum, partial[part][local_row]);
     }
-    output[row] = sqrt(sum);
+    output[row] = static_cast<Out>(feature_norm_finish<Mode, Acc>(sum, p));
   }
 }
 
-template <typename T>
-void launch_column_major_norm(
-    const at::Tensor& x, at::Tensor& out, cudaStream_t stream) {
-  constexpr int kRowsPerBlock = 8;
-  constexpr int kColumnThreads = 256;
-  const int rows = x.size(1);
-  const int width = x.size(0);
-  cutlass_column_major_norm<T, kRowsPerBlock, kColumnThreads>
-      <<<1 + (rows - 1) / kRowsPerBlock, kColumnThreads, 0, stream>>>(
-          x.const_data_ptr<T>(), out.mutable_data_ptr<float>(), rows, width, x.stride(0));
+template <FeatureNormMode Mode, typename T, int RowsPerBlock, int Tile, typename Acc>
+__global__ void cutlass_split_feature_norm(
+    const T* input, Acc* partial, int rows, int width, int64_t column_stride, double p) {
+  constexpr int Partitions = kThreads / RowsPerBlock;
+  __shared__ Acc shared[Partitions][RowsPerBlock];
+  const int local_row = threadIdx.x % RowsPerBlock;
+  const int partition = threadIdx.x / RowsPerBlock;
+  const int row = blockIdx.x * RowsPerBlock + local_row;
+  const int offset = blockIdx.y * Tile;
+  const bool active = row < rows;
+  const auto* data = input + offset * column_stride + (active ? row : 0);
+  shared[partition][local_row] = accumulate_feature_column<Mode, T, Acc, Partitions>(
+      data, min(Tile, width - offset), column_stride, partition, active, p);
+  __syncthreads();
+  if (partition == 0 && active) {
+    Acc sum = feature_norm_init<Mode, Acc>();
+#pragma unroll
+    for (int part = 0; part < Partitions; ++part) {
+      sum = feature_norm_combine<Mode, Acc>(sum, shared[part][local_row]);
+    }
+    partial[static_cast<int64_t>(blockIdx.y) * rows + row] = sum;
+  }
 }
 
-template <int RowsPerBlock, int Threads>
+template <FeatureNormMode Mode, int RowsPerBlock, int Threads, typename Out, typename Acc>
 __global__ void cutlass_finish_feature_norm(
-    const float* partial, float* output, int rows, int tiles) {
+    const Acc* partial, Out* output, int rows, int tiles, double p) {
   constexpr int Partitions = Threads / RowsPerBlock;
-  __shared__ float shared[Partitions][RowsPerBlock];
+  __shared__ Acc shared[Partitions][RowsPerBlock];
   const int local_row = threadIdx.x % RowsPerBlock;
   const int partition = threadIdx.x / RowsPerBlock;
   const int row = blockIdx.x * RowsPerBlock + local_row;
   const bool active = row < rows;
-  float sum = 0;
+  Acc sum = feature_norm_init<Mode, Acc>();
   if (active) {
     for (int tile = partition; tile < tiles; tile += Partitions) {
-      sum += partial[static_cast<int64_t>(tile) * rows + row];
+      sum = feature_norm_combine<Mode, Acc>(
+          sum, partial[static_cast<int64_t>(tile) * rows + row]);
     }
   }
   shared[partition][local_row] = sum;
   __syncthreads();
   if (partition == 0 && active) {
-    sum = 0;
+    sum = feature_norm_init<Mode, Acc>();
 #pragma unroll
-    for (int p = 0; p < Partitions; ++p) {
-      sum += shared[p][local_row];
+    for (int part = 0; part < Partitions; ++part) {
+      sum = feature_norm_combine<Mode, Acc>(sum, shared[part][local_row]);
     }
-    output[row] = sqrt(sum);
+    output[row] = static_cast<Out>(feature_norm_finish<Mode, Acc>(sum, p));
   }
 }
 
-template <typename T>
-void launch_split_feature_norm(
-    const at::Tensor& x, at::Tensor& out, cudaStream_t stream) {
-  constexpr int kRowsPerBlock = 8;
-  constexpr int kTile = 256;
-  constexpr int kFinishThreads = 256;
+constexpr int kFeatureRowsPerBlock = 8;
+constexpr int kFeatureThreads = 256;
+constexpr int kFeatureTile = 256;
+
+template <FeatureNormMode Mode, typename T, typename Out, typename Acc>
+void launch_feature_norm_mode(
+    const at::Tensor& x, at::Tensor& out, double p, cudaStream_t stream) {
   const int rows = x.size(1);
   const int width = x.size(0);
-  const int tiles = 1 + (width - 1) / kTile;
-  auto partial = at::empty({tiles, rows}, x.options().dtype(at::kFloat));
-  cutlass_split_column_major_norm<T, kRowsPerBlock, kTile>
-      <<<dim3(1 + (rows - 1) / kRowsPerBlock, tiles), kThreads, 0, stream>>>(
-          x.const_data_ptr<T>(), partial.mutable_data_ptr<float>(), rows, width, x.stride(0));
+  if (width > 8192) {
+    const int tiles = 1 + (width - 1) / kFeatureTile;
+    auto partial = at::empty({tiles, rows}, x.options().dtype(c10::CppTypeToScalarType<Acc>::value));
+    cutlass_split_feature_norm<Mode, T, kFeatureRowsPerBlock, kFeatureTile, Acc>
+        <<<dim3(1 + (rows - 1) / kFeatureRowsPerBlock, tiles), kThreads, 0, stream>>>(
+            x.template const_data_ptr<T>(), partial.template mutable_data_ptr<Acc>(), rows, width,
+            x.stride(0), p);
+    C10_CUDA_KERNEL_LAUNCH_CHECK();
+    cutlass_finish_feature_norm<Mode, kFeatureRowsPerBlock, kFeatureThreads, Out, Acc>
+        <<<1 + (rows - 1) / kFeatureRowsPerBlock, kFeatureThreads, 0, stream>>>(
+            partial.template const_data_ptr<Acc>(), out.template mutable_data_ptr<Out>(), rows, tiles, p);
+  } else {
+    cutlass_column_major_norm<Mode, T, kFeatureRowsPerBlock, kFeatureThreads, Out, Acc>
+        <<<1 + (rows - 1) / kFeatureRowsPerBlock, kFeatureThreads, 0, stream>>>(
+            x.template const_data_ptr<T>(), out.template mutable_data_ptr<Out>(), rows, width,
+            x.stride(0), p);
+  }
   C10_CUDA_KERNEL_LAUNCH_CHECK();
-  cutlass_finish_feature_norm<kRowsPerBlock, kFinishThreads>
-      <<<1 + (rows - 1) / kRowsPerBlock, kFinishThreads, 0, stream>>>(
-          partial.const_data_ptr<float>(), out.mutable_data_ptr<float>(), rows, tiles);
+}
+
+template <typename T, typename Out, typename Acc>
+void dispatch_feature_norm(
+    const at::Tensor& x, at::Tensor& out, int mode, double p, cudaStream_t stream) {
+  switch (mode) {
+    case 0:
+      launch_feature_norm_mode<FeatureNormMode::L2, T, Out, Acc>(x, out, p, stream);
+      break;
+    case 1:
+      launch_feature_norm_mode<FeatureNormMode::L1, T, Out, Acc>(x, out, p, stream);
+      break;
+    case 2:
+      launch_feature_norm_mode<FeatureNormMode::Max, T, Out, Acc>(x, out, p, stream);
+      break;
+    case 3:
+      launch_feature_norm_mode<FeatureNormMode::Min, T, Out, Acc>(x, out, p, stream);
+      break;
+    case 4:
+      launch_feature_norm_mode<FeatureNormMode::Count, T, Out, Acc>(x, out, p, stream);
+      break;
+    default:
+      launch_feature_norm_mode<FeatureNormMode::P, T, Out, Acc>(x, out, p, stream);
+      break;
+  }
 }
 
 template <bool Max, typename T, typename Acc>
@@ -431,8 +566,9 @@ at::Tensor vector_norm(const at::Tensor& x, bool global, bool max, bool keepdim,
                   input_dtype == at::kBFloat16,
               "vector_norm expects real floating input");
   TORCH_CHECK(input_dtype == dtype ||
-                  ((input_dtype == at::kHalf || input_dtype == at::kBFloat16) && dtype == at::kFloat),
-              "vector_norm expects matching input/output dtype or low precision to float");
+                  ((input_dtype == at::kHalf || input_dtype == at::kBFloat16 ||
+                    input_dtype == at::kFloat) && (dtype == at::kFloat || dtype == at::kDouble)),
+              "vector_norm expects matching input/output dtype or wider float output");
   TORCH_CHECK(x.numel() > 0 && x.numel() <= INT32_MAX && x.storage_offset() % kVector == 0,
               "vector_norm expects a nonempty vector-aligned tensor in the supported size range");
   const int width = global ? x.numel() : x.size(-1);
@@ -463,6 +599,8 @@ at::Tensor vector_norm(const at::Tensor& x, bool global, bool max, bool keepdim,
       AT_DISPATCH_CASE(at::kHalf, [&] {
         if (dtype == at::kFloat) {
           dispatch<at::Half, float>(x, output, global, max, rows, width, stream);
+        } else if (dtype == at::kDouble) {
+          dispatch<at::Half, double>(x, output, global, max, rows, width, stream);
         } else {
           dispatch<at::Half, at::Half>(x, output, global, max, rows, width, stream);
         }
@@ -470,46 +608,75 @@ at::Tensor vector_norm(const at::Tensor& x, bool global, bool max, bool keepdim,
       AT_DISPATCH_CASE(at::kBFloat16, [&] {
         if (dtype == at::kFloat) {
           dispatch<at::BFloat16, float>(x, output, global, max, rows, width, stream);
+        } else if (dtype == at::kDouble) {
+          dispatch<at::BFloat16, double>(x, output, global, max, rows, width, stream);
         } else {
           dispatch<at::BFloat16, at::BFloat16>(x, output, global, max, rows, width, stream);
         }
       })
       AT_DISPATCH_CASE(at::kFloat, [&] {
-        dispatch<float, float>(x, output, global, max, rows, width, stream);
+        if (dtype == at::kDouble) {
+          dispatch<float, double>(x, output, global, max, rows, width, stream);
+        } else {
+          dispatch<float, float>(x, output, global, max, rows, width, stream);
+        }
       }));
   return output;
 }
 
-at::Tensor feature_norm(const at::Tensor& x, bool keepdim) {
+at::Tensor feature_norm(const at::Tensor& x, bool keepdim, double order, at::ScalarType dtype) {
   const auto input_dtype = x.scalar_type();
   TORCH_CHECK(x.is_cuda() && x.dim() == 2 && x.size(0) > 0 && x.size(1) > 0 && !x.is_neg(),
               "feature_norm expects a nonempty real CUDA/ROCm matrix");
   TORCH_CHECK(x.stride(1) == 1 && x.stride(0) >= x.size(1),
               "feature_norm expects contiguous feature-major columns");
-  TORCH_CHECK(input_dtype == at::kHalf || input_dtype == at::kBFloat16,
-              "feature_norm expects FP16 or BF16 input");
+  TORCH_CHECK(input_dtype == at::kHalf || input_dtype == at::kBFloat16 ||
+                  input_dtype == at::kFloat,
+              "feature_norm expects FP16, BF16 or FP32 input");
+  TORCH_CHECK(dtype == at::kFloat || dtype == at::kDouble,
+              "feature_norm expects a float32 or float64 output dtype");
   TORCH_CHECK(x.size(0) <= INT32_MAX && x.size(1) <= INT32_MAX,
               "feature_norm expects dimensions in the supported size range");
+  int mode = 5;
+  double p = 0.0;
+  if (order == 0.0) {
+    mode = 4;
+  } else if (order == 1.0) {
+    mode = 1;
+  } else if (order == 2.0) {
+    mode = 0;
+  } else if (std::isinf(order)) {
+    mode = order > 0 ? 2 : 3;
+  } else {
+    p = order;
+  }
   const c10::cuda::CUDAGuard guard(x.device());
   std::vector<int64_t> shape{x.size(1)};
   if (keepdim) {
     shape = {1, x.size(1)};
   }
-  auto output = at::empty(shape, x.options().dtype(at::kFloat));
+  auto output = at::empty(shape, x.options().dtype(dtype));
   auto stream = at::cuda::getCurrentCUDAStream();
   AT_DISPATCH_SWITCH(input_dtype, "feature_norm",
       AT_DISPATCH_CASE(at::kHalf, [&] {
-        if (x.size(0) > 8192) {
-          launch_split_feature_norm<at::Half>(x, output, stream);
+        if (dtype == at::kFloat) {
+          dispatch_feature_norm<at::Half, float, float>(x, output, mode, p, stream);
         } else {
-          launch_column_major_norm<at::Half>(x, output, stream);
+          dispatch_feature_norm<at::Half, double, double>(x, output, mode, p, stream);
         }
       })
       AT_DISPATCH_CASE(at::kBFloat16, [&] {
-        if (x.size(0) > 8192) {
-          launch_split_feature_norm<at::BFloat16>(x, output, stream);
+        if (dtype == at::kFloat) {
+          dispatch_feature_norm<at::BFloat16, float, float>(x, output, mode, p, stream);
         } else {
-          launch_column_major_norm<at::BFloat16>(x, output, stream);
+          dispatch_feature_norm<at::BFloat16, double, double>(x, output, mode, p, stream);
+        }
+      })
+      AT_DISPATCH_CASE(at::kFloat, [&] {
+        if (dtype == at::kFloat) {
+          dispatch_feature_norm<float, float, float>(x, output, mode, p, stream);
+        } else {
+          dispatch_feature_norm<float, double, double>(x, output, mode, p, stream);
         }
       }));
   C10_CUDA_KERNEL_LAUNCH_CHECK();
