@@ -16,8 +16,7 @@ from __future__ import annotations
 import json
 import sysconfig
 import threading
-import time
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -29,6 +28,7 @@ from gptqmodel.models import loader as loader_module
 from gptqmodel.models.base import BaseQModel
 from gptqmodel.models.ports.native.llama.configuration_llama import LlamaConfig
 from gptqmodel.models.ports.native.llama.modeling_llama import LlamaForCausalLM
+from gptqmodel.models.ports.runtime import checkpoint_io
 from gptqmodel.quantization import RTNConfig
 from gptqmodel.utils import model_dequant
 from gptqmodel.utils import tt_blockfloat_quant as tt_module
@@ -313,7 +313,7 @@ def test_first_compile_cannot_restore_dtype_over_a_concurrent_load(tmp_path, mon
 
     The load thread is held inside the native model construction's bf16 window
     while holding the model-global-state writer. The forward thread triggers
-    Dynamo's lazy first trace, whose ``preserve_global_state`` saves bf16. A trace
+    Dynamo's lazy first trace, whose ``preserve_global_state`` could save bf16. A trace
     that overlaps the load could restore bf16 after the load restored fp32,
     leaving the process default dtype wrong. The barriers make the interleaving
     deterministic instead of relying on the race window. The compiled callable
@@ -325,61 +325,47 @@ def test_first_compile_cannot_restore_dtype_over_a_concurrent_load(tmp_path, mon
 
     dynamo = pytest.importorskip("torch._dynamo")
     checkpoint = _write_tiny_rtn_checkpoint(tmp_path)
-    compile_dtypes = []
+    trace_state = []
+    reader_attempt = threading.Event()
+    load_bf16 = threading.Event()
+    release_load = threading.Event()
+    load_errors = []
+    forward_errors = []
+
+    class RecordingLock(_model_global_state._ModelGlobalStateLock):
+        def reader(self):
+            if load_bf16.is_set() and threading.current_thread() is forward_thread:
+                reader_attempt.set()
+            return super().reader()
+
+    lock = RecordingLock()
+    monkeypatch.setattr(_model_global_state, "_MODEL_GLOBAL_STATE_LOCK", lock)
+    construction = checkpoint_io._construction_context
+
+    @contextmanager
+    def hold_construction(*args, **kwargs):
+        with construction(*args, **kwargs):
+            if torch.get_default_dtype() == torch.bfloat16 and not load_bf16.is_set():
+                assert lock.holds_writer()
+                load_bf16.set()
+                assert release_load.wait(timeout=60)
+            yield
+
+    monkeypatch.setattr(checkpoint_io, "_construction_context", hold_construction)
+    original_dtype = torch.get_default_dtype()
+    assert original_dtype == torch.float32
 
     def record_compile(graph_module, _example_inputs):
-        compile_dtypes.append(torch.get_default_dtype())
+        trace_state.append((torch.get_default_dtype(), lock.holds_writer()))
         return graph_module.forward
 
     compiled = torch_compile(lambda value: value * 2, backend=record_compile)
     if getattr(compiled, "_torchdynamo_orig_callable", None) is None:
         pytest.skip("torch.compile is unavailable on this interpreter/torch build")
     dynamo.reset()
-
-    original_dtype = torch.float32
-    torch.set_default_dtype(original_dtype)
-
-    lock = _SignallingLock()
-    monkeypatch.setattr(_model_global_state, "_MODEL_GLOBAL_STATE_LOCK", lock)
-
-    load_bf16 = threading.Event()
-    compile_restore = threading.Event()
-    release_load = threading.Event()
-    release_compile = threading.Event()
-    load_done = threading.Event()
-    load_ident = {}
-    forward_ident = {}
-    load_errors = []
-    forward_errors = []
-
-    real_set_default_dtype = torch.set_default_dtype
-
-    def guarded_set_default_dtype(dtype):
-        real_set_default_dtype(dtype)
-        ident = threading.get_ident()
-        if (
-            ident == load_ident.get("id")
-            and dtype == torch.bfloat16
-            and not load_bf16.is_set()
-        ):
-            # Hold native model construction in the bf16 window while it
-            # owns the model-global-state writer.
-            load_bf16.set()
-            release_load.wait(timeout=60)
-        elif (
-            ident == forward_ident.get("id")
-            and dtype == torch.bfloat16
-            and load_bf16.is_set()
-            and not load_done.is_set()
-        ):
-            # Dynamo is about to restore the dtype it captured before tracing.
-            compile_restore.set()
-            release_compile.wait(timeout=60)
-
-    monkeypatch.setattr(torch, "set_default_dtype", guarded_set_default_dtype)
+    value = torch.ones(2)
 
     def _load():
-        load_ident["id"] = threading.get_ident()
         try:
             GPTQModel.load(
                 str(checkpoint),
@@ -389,48 +375,31 @@ def test_first_compile_cannot_restore_dtype_over_a_concurrent_load(tmp_path, mon
             )
         except BaseException as exc:  # noqa: BLE001 - reported below
             load_errors.append(exc)
-        finally:
-            load_done.set()
 
     def _first_forward():
-        forward_ident["id"] = threading.get_ident()
         try:
             with torch.inference_mode():
-                compiled(torch.ones(2))
+                compiled(value)
         except BaseException as exc:  # noqa: BLE001 - reported below
             forward_errors.append(exc)
 
     load_thread = threading.Thread(target=_load, daemon=True)
-    load_thread.start()
-    assert load_bf16.wait(timeout=60), "the load never entered its bf16 window"
-
     forward_thread = threading.Thread(target=_first_forward, daemon=True)
-    forward_thread.start()
+    load_thread.start()
+    try:
+        assert load_bf16.wait(timeout=60), f"load never entered bf16 construction: {load_errors!r}"
+        forward_thread.start()
+        assert reader_attempt.wait(timeout=60), f"compile never requested the reader: {forward_errors!r}"
+        assert not trace_state
+    finally:
+        release_load.set()
+        load_thread.join(timeout=60)
+        if forward_thread.ident is not None:
+            forward_thread.join(timeout=60)
 
-    # Pre-fix the compile reaches its dtype restore while the load is still
-    # blocked; post-fix it waits for the load lock and signals ``waited``.
-    saw_restore = False
-    deadline = time.monotonic() + 60
-    while time.monotonic() < deadline:
-        if compile_restore.wait(timeout=0.05):
-            saw_restore = True
-            break
-        if lock.waited.wait(timeout=0.05):
-            break
-
-    release_load.set()
-    load_thread.join(timeout=60)
     assert not load_thread.is_alive(), "the load thread did not finish"
-    if saw_restore:
-        release_compile.set()
-    forward_thread.join(timeout=60)
     assert not forward_thread.is_alive(), "the forward thread did not finish"
-
-    assert torch.get_default_dtype() == original_dtype, (
-        "a concurrent first compile restored its bf16 snapshot after the load "
-        f"restored fp32: {torch.get_default_dtype()}"
-    )
     assert not load_errors, f"concurrent load failed: {load_errors!r}"
     assert not forward_errors, f"concurrent first forward failed: {forward_errors!r}"
-    assert lock.waited.is_set(), "the first compile did not wait for model construction"
-    assert compile_dtypes == [original_dtype], "the first forward did not trace after dtype restoration"
+    assert torch.get_default_dtype() == original_dtype
+    assert trace_state == [(original_dtype, True)], "first trace requires restored dtype and writer ownership"
