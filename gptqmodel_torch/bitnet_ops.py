@@ -27,16 +27,15 @@ def ternary_weights(weight):
     # MPS lacks float64. Move each source tile to the host before widening.
     scale_device = torch.device("cpu") if weight.device.type == "mps" else weight.device
     total = torch.zeros((), dtype=torch.float64, device=scale_device)
-    with torch.no_grad():
-        for start in range(0, weight.shape[0], scale_rows):
-            stop = min(weight.shape[0], start + scale_rows)
-            tile = weight[start:stop].to(scale_device)
-            if tile.dtype == torch.float64:
-                # Match the FP32 values used in the projection pass.
-                tile = tile.float()
-            tile = tile.double()
-            total += tile.abs_().sum()
-            del tile
+    for start in range(0, weight.shape[0], scale_rows):
+        stop = min(weight.shape[0], start + scale_rows)
+        tile = weight[start:stop].to(scale_device)
+        if tile.dtype == torch.float64:
+            # Match the FP32 values used in the projection pass.
+            tile = tile.float()
+        tile = tile.double()
+        total += tile.abs_().sum()
+        del tile
     # Keep the mean itself. Its FP32 reciprocal can round to a subnormal that
     # decodes to infinity even when the original mean is finite.
     scale = (total / weight.numel()).to(

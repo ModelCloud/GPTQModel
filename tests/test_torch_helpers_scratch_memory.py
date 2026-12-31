@@ -410,6 +410,16 @@ def test_ternary_weights_preserve_maximum_finite_fp32(device, shape):
 
 
 @pytest.mark.parametrize("device", DEVICES)
+def test_ternary_weights_scale_gradient(device):
+    weight = torch.tensor([[-1.0, 7.0]], device=device, requires_grad=True)
+    rounded = ternary_weights(weight)
+    assert torch.equal(rounded, weight.new_tensor([[0.0, 4.0]]))
+    rounded.sum().backward()
+    # Only the second code contributes, through the mean absolute weight.
+    assert torch.equal(weight.grad, weight.new_tensor([[-0.5, 0.5]]))
+
+
+@pytest.mark.parametrize("device", DEVICES)
 def test_bitnet_linear_preserves_small_quantized_weight_with_grad(device):
     from gptqmodel.models.ports.differential import bitnet_linear
 
