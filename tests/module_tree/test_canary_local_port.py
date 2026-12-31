@@ -232,3 +232,12 @@ def test_quantized_decoder_round_trip(tmp_path, method):
         cached = packed.generate(**batch, **generation)
         assert cached.shape == (2, 6)
         assert torch.equal(cached, packed.generate(**batch, use_cache=False, **generation))
+
+
+@pytest.mark.parametrize("prefix", ["", "model."])
+@pytest.mark.parametrize("suffix", ["weight", "bias"])
+def test_decoder_cross_attn_norm_checkpoint_aliases(prefix, suffix):
+    layer = f"{prefix}decoder.layers.0."
+    target = f"{layer}cross_attn_layer_norm.{suffix}"
+    for alias in ("post_attention_layernorm", "post_attn_layernorm", "cross_attn_layer_norm"):
+        assert checkpoint_key(f"{layer}{alias}.{suffix}") == target
