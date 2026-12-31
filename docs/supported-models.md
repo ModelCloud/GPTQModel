@@ -234,7 +234,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [Mask2Former Swin Tiny](#mask2former-swin-tiny) | `mask2former` |
 | [UperNet ConvNeXt Tiny](#upernet-convnext-tiny) | `upernet` |
 | [SuperGlue Outdoor](#superglue-outdoor) | `superglue` |
-| [GLPN KITTI](#glpn-kitti) | `glpn` |
+| [GLPN KITTI depth and features](#glpn-kitti) | `glpn` |
 | [ViTPose Base Simple](#vitpose-base-simple), [ViTPose++ Small](#vitpose-small) | `vitpose` |
 | [SAM ViT-B](#sam-vit-b) | `sam` |
 | [SAM HQ ViT-B](#sam-hq-vit-b) | `sam_hq` |
@@ -2470,8 +2470,30 @@ Use `output = model(**model.processor(image))` and
 `model.processor.post_process_depth_estimation(output, [(image.height, image.width)])[0]["predicted_depth"]`
 to restore a depth map to the original image size.
 
-Pass processor outputs as calibration batches. GPTQ and plain AWQ pack the
-18 attention and MLP projections in the final encoder stage. Earlier stages,
+For image features, copy the converted checkpoint, processor and configuration
+to a local directory. Set `"architectures": ["GLPNModel"]` in its `config.json`
+and load that directory. The encoder omits the decoder and depth head.
+Use `output = model(**model.processor(image), output_hidden_states=True)` for
+four BCHW maps. For a 128 × 192 input, `output.last_hidden_state` has shape
+`(1, 512, 4, 6)`.
+
+| Local `architectures` | Previous loader | Current loader |
+| --- | --- | --- |
+| `["GLPNModel"]` | Depth estimation | Image features |
+| Missing or `["GLPNForDepthEstimation"]` | Depth estimation | Depth estimation |
+| Other nonempty declarations | Depth estimation | Error |
+
+```mermaid
+flowchart LR
+    A["GPTQModel.load"] --> B{"glpn_definition"}
+    B -->|GLPNModel| C["GLPNFeaturesQModel"] --> D["GLPNModel"]
+    B -->|Depth or default| E["GLPNQModel"] --> F["GLPNForDepthEstimation"]
+    B -->|Ambiguous or unsupported| G["ValueError"]
+    style G stroke:#d33,stroke-width:2px
+```
+
+For either architecture, pass processor outputs as calibration batches.
+GPTQ and plain AWQ pack the 18 attention and MLP projections in the final encoder stage. Earlier stages,
 depthwise convolutions, normalization, feature fusion and the depth head stay dense.
 
 ### ViTPose Base Simple
