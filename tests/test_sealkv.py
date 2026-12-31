@@ -2824,7 +2824,7 @@ def test_standalone_trellis_native_crossover(width, rows, bits, monkeypatch):
 
 
 @pytest.mark.skipif(not requires_nvidia_cuda(), reason="requires NVIDIA CUDA")
-@pytest.mark.parametrize("width,bits,limit", [(128, 2, 768), (128, 3, 768), (128, 4, 2048), (256, 4, 1 << 20)])
+@pytest.mark.parametrize("width,bits,limit", [(128, 2, 768), (128, 3, 768), (128, 4, 3072), (256, 4, 1 << 20)])
 def test_wide_standalone_trellis_dispatch(width, bits, limit, monkeypatch):
     from gptqmodel.utils import sealkv_cuda, sealkv_trellis
     from gptqmodel_torch.kv_codec import _codec_tables
@@ -2864,7 +2864,7 @@ def test_standalone_trellis_mid_batch_boundaries(bits, lower, upper, monkeypatch
 
 
 @pytest.mark.skipif(not requires_nvidia_cuda(), reason="requires NVIDIA CUDA")
-@pytest.mark.parametrize("chunk_rows", [16, 2048])
+@pytest.mark.parametrize("chunk_rows", [16, 2048, 3072])
 def test_engram_native_pack_does_not_import_fused_cache(monkeypatch, chunk_rows):
     import sys
 
@@ -2876,7 +2876,7 @@ def test_engram_native_pack_does_not_import_fused_cache(monkeypatch, chunk_rows)
     rows = torch.randn(17, 128, device="cuda")
     if sealkv_trellis.driver is None or not sealkv_trellis.standalone_encode_supported(rows):
         pytest.skip("requires native CUDA and SM80+")
-    if chunk_rows == 2048 and torch.cuda.get_device_capability() != (12, 1):
+    if chunk_rows > 512 and torch.cuda.get_device_capability() != (12, 1):
         pytest.skip("large native chunks require GB10")
     table = PackedEngramEmbedding(chunk_rows + 1, 128, 4, device=rows.device, dtype=torch.float32)
     rotated = _unrotate(rows, table.signs)
