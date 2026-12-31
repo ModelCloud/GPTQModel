@@ -25,6 +25,10 @@ from gptqmodel.weight_loader import CheckpointSession
 
 @pytest.fixture
 def tiny_model(tmp_path):
+    return _make_tiny_model(tmp_path)
+
+
+def _make_tiny_model(tmp_path):
     from tokenizers import Tokenizer
     from tokenizers.models import WordLevel
     from tokenizers.pre_tokenizers import Whitespace
@@ -52,10 +56,10 @@ def tiny_model(tmp_path):
     return path, ids
 
 
-def _run(source, ids, dest, bits, fmt, option, dynamic=None):
+def _run(source, ids, dest, bits, fmt, option, dynamic=None, *, device="cpu"):
     config = GPTQConfig(
         bits=bits, group_size=128, format=fmt, iterative=option,
-        device="cpu", offload_to_disk=False, dynamic=dynamic,
+        device=device, offload_to_disk=False, dynamic=dynamic,
     )
     model = GPTQModel.load(str(source), quant=config, backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.bfloat16))
     samples = [{"input_ids": x, "attention_mask": torch.ones_like(x)} for x in ids.split(1)]
@@ -65,9 +69,9 @@ def _run(source, ids, dest, bits, fmt, option, dynamic=None):
     return model, load_file(str(dest / "model.safetensors"))
 
 
-def _reload(path, backend):
+def _reload(path, backend, *, device="cpu", dtype=torch.bfloat16):
     return GPTQModel.load(
-        str(path), backend=backend, placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.bfloat16),
+        str(path), backend=backend, placement=PlacementConfig(device=device), dtypes=DtypeConfig(compute=dtype),
     )
 
 

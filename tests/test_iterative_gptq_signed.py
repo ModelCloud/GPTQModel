@@ -111,10 +111,14 @@ def test_no_clipping_or_implicit_sign_policy():
 
 def test_signed_backend_gate():
     cfg = GPTQConfig(bits=3, format=FORMAT.GPTQ_V2, iterative={"mode": "signed"})
-    assert KERNEL_FEATURE.SIGNED_SCALES_CPU in TorchLinear.SUPPORTS
+    assert KERNEL_FEATURE.SIGNED_SCALES in TorchLinear.SUPPORTS
     assert select_in_session_quant_linear(cfg, "cpu") is TorchLinear
-    with pytest.raises(ValueError, match="Torch CPU"):
-        select_in_session_quant_linear(cfg, "cuda")
+    if torch.version.hip is None:
+        assert signed_scale_backend(BACKEND.AUTO, "cuda:1") == BACKEND.GPTQ_TORCH
+        assert signed_scale_backend(BACKEND.MARLIN, "cuda:0", load_bits=4, dtype=torch.float16) == BACKEND.MARLIN
+    for bits, dtype in ((3, torch.float16), (4, torch.bfloat16), (4, None)):
+        with pytest.raises(ValueError, match="W4 inference"):
+            signed_scale_backend(BACKEND.MARLIN, "cuda:0", load_bits=bits, dtype=dtype)
     for pack in (False, True):
         args = {
             "bits": 3, "group_size": 128, "desc_act": False, "sym": True, "meta": cfg.to_dict()["meta"], "pack": pack,
@@ -124,7 +128,7 @@ def test_signed_backend_gate():
         with pytest.raises(ValueError, match="GPTQModel.load"):
             hf_select_quant_linear_v2(**args, format="gptq_v2", quant_method="gptq")
     assert signed_scale_backend(BACKEND.AUTO, "cpu") == BACKEND.GPTQ_TORCH
-    for backend, device in [(BACKEND.GPTQ_TORCH, "mps"), (BACKEND.AUTO, "cuda"), (BACKEND.MARLIN, "cpu")]:
+    for backend, device in [(BACKEND.GPTQ_TORCH, "mps"), (BACKEND.MARLIN, "cuda"), (BACKEND.MARLIN, "cpu")]:
         with pytest.raises(ValueError, match="Torch CPU"):
             signed_scale_backend(backend, device)
 

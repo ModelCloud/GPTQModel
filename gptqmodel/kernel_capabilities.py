@@ -39,7 +39,7 @@ class KERNEL_FEATURE(str, Enum):
     CPU_OFFLOAD = "cpu_offload"
     BACKEND_SELECTION = "backend_selection"
     RAW_PACKING = "raw_packing"
-    SIGNED_SCALES_CPU = "signed_scales_cpu"
+    SIGNED_SCALES = "signed_scales"
     PARTIAL_GROUPS = "partial_groups"
 
 

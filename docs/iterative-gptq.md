@@ -44,8 +44,8 @@ required for supported operations. The first build needs a working CUDA
 toolchain. CPU quantization does not load this extension.
 
 Use W3 or W4, complete contiguous groups of 128, dynamic group fitting,
-group-aware ordering and a linear layer. Positive-scale exports require
-CPU or CUDA with FP64 support. The signed export requires CPU.
+group-aware ordering and a linear layer. Quantization requires
+CPU or NVIDIA CUDA with FP64 support.
 All modes use symmetric initialization. Asymmetric starting
 grids, global activation order, static groups, padding and simultaneous solver
 refinements such as JointQ or OSAQ are unsupported. Positive-scale exports
@@ -60,7 +60,7 @@ The default is `mode="mirror"`. Choose a fixed-midpoint mode only when the targe
 | --- | --- | --- |
 | `"mirror"` (default) | `false` | Reflect both the code and zero point. Reconstructed weights are unchanged. Select a backend that reads per-group zero points. |
 | `"symmetric"` | `true` | Keep the midpoint. Negate the centered codes and re-evaluate any unrepresentable endpoint. Useful for kernels requiring symmetric weights. |
-| `"signed"` (experimental) | `true` | Keep both the original integer codes and the sign of each FP16 scale at the fixed midpoint. CPU Torch only. |
+| `"signed"` (experimental) | `true` | Keep both the original integer codes and the sign of each FP16 scale at the fixed midpoint. Torch on CPU or NVIDIA CUDA. W4 also supports explicit Marlin inference in FP16. |
 
 For a stored code `q`, zero point `z`, negative scale `s`, and
 `M = 2**bits - 1`, the mirror identity is
@@ -79,7 +79,7 @@ and changes only on strict improvement. This preserves the signed search
 trajectory while providing a valid rollback point. Mirror and symmetric
 export can therefore produce different weights and perplexities.
 
-### Native signed scales on CPU
+### Native signed scales
 
 ```python
 from gptqmodel import BACKEND, GPTQConfig, IterativeGPTQConfig
@@ -92,12 +92,25 @@ config = GPTQConfig(
 backend = BACKEND.TORCH
 ```
 
-Use this backend for calibration. Pass `placement=PlacementConfig(device="cpu")`
-to `GPTQModel.load` when reloading a signed checkpoint.
-In signed mode, CPU AUTO also selects TorchLinear, including the export
-shell used when saving a reloaded model. Other devices, specialized
-kernels and the Hugging Face bridge with signed metadata are disabled.
-Third-party readers may ignore the marker. Use mirror for portability.
+Quantize with Torch. For NVIDIA CUDA, set `device="cuda:0"` in the config.
+On reload, pass `placement=PlacementConfig(device="cpu")` or
+`placement=PlacementConfig(device="cuda:0")` to `GPTQModel.load`.
+AUTO selects TorchLinear on both devices, including the export shell
+used when saving a reloaded model.
+
+| Reload backend | Device | Signed format |
+| --- | --- | --- |
+| `BACKEND.TORCH` or `BACKEND.AUTO` | CPU or NVIDIA CUDA | W3 and W4, eager Torch |
+| `BACKEND.MARLIN` | Supported NVIDIA CUDA device | W4 only, explicit `dtypes=DtypeConfig(compute=torch.float16)` |
+
+For Marlin, load the signed W4 checkpoint with FP16 compute. The loader
+checks the original zero points before replacing them with the kernel's
+implicit midpoint. It permutes the signed scales along with the packed
+weights. BF16 compute can round an FP16 step, so the signed Marlin path
+rejects that request. Use Torch for W3 or BF16. The Hugging Face bridge
+rejects signed metadata. Third-party readers may ignore the marker. Use
+mirror when the target runtime reads explicit zero points but has no
+verified signed-scale support.
 
 The checkpoint uses GPTQ v2 with int32 packed words, a fixed midpoint
 `z = 2**(bits - 1)` and contiguous groups. It declares
@@ -116,11 +129,9 @@ path requires finite FP16 steps with magnitude in
 original midpoint and contiguous group map. A mismatched zero point
 fails validation before the first forward.
 
-The CPU decoder uses the same eager W3 and W4 arithmetic as mirror,
-including the W4 FP32 product before narrowing to BF16. Use one activation
-dtype per instance. The CPU tests exercise FP16, BF16 and FP32 on one
-and multiple tokens. The CUDA solver comparisons below cover the two
-positive-scale exports only.
+The Torch decoder uses eager W3 and W4 arithmetic, including the W4 FP32
+product before narrowing to BF16. Use one activation dtype per instance.
+The CUDA solver comparisons below cover the two positive-scale exports.
 
 ### Signed export and reload
 
@@ -128,13 +139,13 @@ positive-scale exports only.
 | --- | --- | --- |
 | `quantization/iterative_gptq.py:163` | Export positive magnitudes | Keep the signed step and fixed midpoint |
 | `nn_modules/qlinear/__init__.py:3164` | Explicit codes require positive steps | Check the signed grid before writing buffers |
-| `models/loader.py:4188` | Normal backend selection | Require eager CPU Torch for the whole checkpoint |
+| `models/loader.py:4188` | Normal backend selection | Use Torch on CPU or NVIDIA CUDA, or request W4 FP16 Marlin on CUDA |
 | `utils/model.py:3418` | Repair symmetric W4 zero points | Validate the original signed layer's zero points |
 
 ```mermaid
 flowchart TD
     A{"GPTQConfig.uses_signed_scales()"} -->|No| B[Existing export policy]
-    A -->|Yes| C{"signed_scale_backend on CPU?"}
+    A -->|Yes| C{"signed_scale_backend on CPU or NVIDIA CUDA?"}
     C -->|Unsupported| X[Raise ValueError]
     C -->|Torch or AUTO| D["_export_grid keeps q, z and s"]
     D --> E{"recover_signed_codes and validate_signed_grid"}
@@ -142,21 +153,24 @@ flowchart TD
     E -->|Valid| F["pack_with_codes and save"]
     F --> G{"GPTQModel.load checks metadata and backend"}
     G -->|Mismatch| X
-    G -->|Verified| H{"TorchLinear.post_init checks original grid"}
+    G -->|Torch| H{"TorchLinear.post_init checks original grid"}
+    G -->|Explicit CUDA W4 FP16| J{"MarlinLinear.post_init checks original grid"}
+    J -->|Invalid| X
+    J -->|Valid| K["Repack weights and permute signed scales"]
     H -->|Invalid| X
     H -->|Valid| I["TorchLinear._forward_dequantized"]
     classDef reject fill:#fde2e2,stroke:#982020,color:#461313
     classDef success fill:#dcfce7,stroke:#166534,color:#062f18
     class X reject
-    class I success
+    class I,K success
 ```
 
 The signed path supports both decode and prefill with no token-count
 threshold. For a linear projection with shape `[out, in]`, the logical scale
 table has shape `[in / 128, out]`. There is no padding or extra sign tensor.
-The eager path reuses the CPU reduction and bias handling. It only expands
-weights for the current operation. Compilation, graph capture, accelerator
-offload and specialized kernels are outside this mode's support.
+The eager path only expands weights for the current operation. Marlin
+uses its existing packed kernel. Other specialized kernels, graph capture,
+compiled Torch inference and accelerator offload are unverified.
 
 ## Quantization flow
 

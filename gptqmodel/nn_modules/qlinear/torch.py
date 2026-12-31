@@ -685,7 +685,7 @@ class TorchLinear(PackableQuantLinear):
         KERNEL_FEATURE.CPU_OFFLOAD,
         KERNEL_FEATURE.BACKEND_SELECTION,
         KERNEL_FEATURE.RAW_PACKING,
-        KERNEL_FEATURE.SIGNED_SCALES_CPU,
+        KERNEL_FEATURE.SIGNED_SCALES,
     })
     CONSTRAINTS = KernelConstraints(
         backends=(BACKEND.GPTQ_TORCH,),
@@ -736,7 +736,7 @@ class TorchLinear(PackableQuantLinear):
         if not isinstance(self._gptq_signed_scales, bool):
             raise TypeError("gptq_signed_scales must be a boolean.")
         if self._gptq_signed_scales and (
-            KERNEL_FEATURE.SIGNED_SCALES_CPU not in self.SUPPORTS or format != FORMAT.GPTQ_V2 or not sym or desc_act
+            KERNEL_FEATURE.SIGNED_SCALES not in self.SUPPORTS or format != FORMAT.GPTQ_V2 or not sym or desc_act
             or bits not in (3, 4) or group_size != 128 or in_features % 128 or pack_dtype != torch.int32
         ):
             raise ValueError("Invalid signed GPTQ grid. Use symmetric W3/W4 G128 GPTQ_V2 with int32 words.")
@@ -875,8 +875,8 @@ class TorchLinear(PackableQuantLinear):
         if self.gptq_signed_scales:
             from ._signed_scales import validate_signed_grid
 
-            if self.scales.device.type != "cpu" or self.scales.dtype != torch.float16:
-                raise ValueError(f"{self.name}: signed GPTQ requires FP16 scales on CPU.")
+            if _device_family(self.scales.device) not in (DEVICE.CPU, DEVICE.CUDA) or self.scales.dtype != torch.float16:
+                raise ValueError(f"{self.name}: signed GPTQ requires FP16 scales on CPU or NVIDIA CUDA.")
             validate_signed_grid(
                 self.scales, self.unpack_zero_points(), self.g_idx, midpoint=1 << (self.bits - 1), name=self.name,
             )
@@ -960,9 +960,9 @@ class TorchLinear(PackableQuantLinear):
         it; otherwise the range-safe decode keeps the reduction wide (#5606).
         """
         if self.gptq_signed_scales:
-            if self.scales.device.type != "cpu":
-                raise ValueError("Signed GPTQ decoding is only enabled on CPU.")
-            # Match the CPU mirror decoder's FP32 product before a BF16 cast.
+            if _device_family(self.scales.device) not in (DEVICE.CPU, DEVICE.CUDA):
+                raise ValueError("Signed GPTQ decoding requires CPU or NVIDIA CUDA.")
+            # Keep the eager FP32 product before a BF16 cast, including on CUDA.
             if not self.training and self.bits == 4:
                 return self._dequantize_weight_cached_248(num_itr=num_itr, dtype=dtype)
             return super().dequantize_weight(num_itr=num_itr, dtype=self._resolve_decode_dtype(dtype))
@@ -1183,8 +1183,8 @@ class TorchLinear(PackableQuantLinear):
 
     def _forward_dispatch(self, x: torch.Tensor, out_shape):
         if self.gptq_signed_scales:
-            if x.device.type != "cpu":
-                raise ValueError("Signed GPTQ inference is only enabled on CPU.")
+            if _device_family(x.device) not in (DEVICE.CPU, DEVICE.CUDA):
+                raise ValueError("Signed GPTQ inference requires CPU or NVIDIA CUDA.")
             return self._forward_dequantized(x, out_shape, self._input_channel_scale())
         streaming = self._should_use_streaming(x)
         streaming_workspace = None

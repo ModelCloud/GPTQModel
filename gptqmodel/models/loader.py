@@ -4191,7 +4191,7 @@ def ModelLoader(cls):
         backend = normalize_backend(backend, quant_method=export_quant_method)
         backend = backend_for_activation(qcfg.activation_mode, backend)
         if isinstance(qcfg, GPTQConfig) and qcfg.uses_signed_scales():
-            backend = signed_scale_backend(backend, device)
+            backend = signed_scale_backend(backend, device, load_bits=qcfg.bits, dtype=dtype)
         backend = _auto_select_mlx_backend(
             backend, device, config, qcfg, export_quant_method, format_code, adapter, dtype
         )

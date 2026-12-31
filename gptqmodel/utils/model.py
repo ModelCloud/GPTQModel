@@ -811,7 +811,7 @@ def make_quant(
 
     if "gptq_signed_scales" in init_kwargs:
         # The re-save shell selects AUTO independently of the initial load.
-        backend = signed_scale_backend(backend, device)
+        backend = signed_scale_backend(backend, device, load_bits=None if pack else bits, dtype=dtype)
 
     # BitBLAS-native checkpoints can load directly. Other formats need a compatible preload kernel first.
     if not pack and backend in [BACKEND.GPTQ_BITBLAS, BACKEND.AWQ_BITBLAS]:
@@ -998,9 +998,9 @@ def create_quant_module(
     tmp_pack_dtype = module_config.pack_dtype
     tmp_init_kwargs = module_config.options_dict()
     if tmp_init_kwargs.get("gptq_signed_scales") and (
-        KERNEL_FEATURE.SIGNED_SCALES_CPU not in linear_cls.SUPPORTS or not isinstance(submodule, nn.Linear)
+        KERNEL_FEATURE.SIGNED_SCALES not in linear_cls.SUPPORTS or not isinstance(submodule, nn.Linear)
     ):
-        raise ValueError(f"{name}: signed scales require a linear projection with TorchLinear.")
+        raise ValueError(f"{name}: signed scales require a supported GPTQ linear projection.")
 
     validate_bits = tmp_bits if format == FORMAT.FTQ else quant_bits_width(tmp_bits)
     constructor_bits = tmp_bits if getattr(linear_cls, "QUANT_TYPE", None) == "gguf" else validate_bits
@@ -3456,6 +3456,7 @@ def _normalize_sym_qzeros_to_midpoint(model, *, check_scale_sign=False) -> None:
     """
 
     repaired = []
+    cuda_sign_checks = collections.defaultdict(list)
     for name, module in model.named_modules():
         if not isinstance(module, GPTQQuantLinear):
             continue
@@ -3465,10 +3466,14 @@ def _normalize_sym_qzeros_to_midpoint(model, *, check_scale_sign=False) -> None:
         bits = getattr(module, "bits", None)
         if check_scale_sign and bits in (3, 4) and module.group_size == 128:
             # If both JSON declarations were stripped, AUTO may select a different
-            # kernel. Inspect the original CPU table before backend conversion.
+            # kernel. Check the original table before backend conversion, with
+            # a single host synchronization per CUDA device.
             scales = getattr(module, "scales", None)
-            if isinstance(scales, torch.Tensor) and scales.device.type == "cpu" and bool((scales < 0).any()):
-                raise ValueError(f"{name}: undeclared negative GPTQ scales. Check meta.gptq_signed_scales.")
+            if isinstance(scales, torch.Tensor):
+                if scales.is_cuda:
+                    cuda_sign_checks[scales.device].append((name, (scales < 0).any()))
+                elif scales.device.type == "cpu" and bool((scales < 0).any()):
+                    raise ValueError(f"{name}: undeclared negative GPTQ scales. Check meta.gptq_signed_scales.")
         # ``qzeros_symmetric_word`` is only defined for the continuous 2/4/8-bit
         # layouts; the 3/5/6/7-bit words interleave lanes, so they have no
         # single constant word to compare against.
@@ -3558,6 +3563,12 @@ def _normalize_sym_qzeros_to_midpoint(model, *, check_scale_sign=False) -> None:
         else:
             detail = f"{int(distinct.numel())} distinct words -> {expected:#010x}"
         repaired.append(f"{name} ({bits}-bit: {detail})")
+
+    for checks in cuda_sign_checks.values():
+        flags = torch.stack([flag for _, flag in checks]).tolist()
+        if any(flags):
+            name = checks[flags.index(True)][0]
+            raise ValueError(f"{name}: undeclared negative GPTQ scales. Check meta.gptq_signed_scales.")
 
     if repaired:
         preview = ", ".join(repaired[:3])

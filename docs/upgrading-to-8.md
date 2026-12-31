@@ -63,6 +63,7 @@ still use a separate Triton operation in the same forward.
 | MACaQ | NVIDIA CUDA decodes W4A16 MXFP4 weights and packs MXFP4 activations. | ROCm keeps the Triton decoder. The W4A4 GEMM and some rotated batches still use Triton. |
 | GGUF | SM80+ CUDA handles bias and overflow repair for Q1_0, Q4_K, Q5_K and Q6_K. | The fused product and fallback repair still use Triton. |
 | AWQ | Marlin weight decoding and group clipping use CUDA for contiguous supported tensors and bounded Torch operations elsewhere. | GEMV and GEMM still have Triton paths. |
+| [Iterative-GPTQ](iterative-gptq.md#native-signed-scales) | Signed W3/W4 G128 loads with eager Torch on CPU and NVIDIA CUDA. Explicit W4 FP16 Marlin uses the existing CUDA kernel. | Signed checkpoints bypass Triton. |
 | NFX | NF28 tile packing, weight decoding, selected prefill and split-K reductions, and NF57 residue and digit conversion use native CUDA on eligible devices. | NF28 projection still has Triton kernels. |
 
 SealKV uses CUDA for scale fitting, single and paired rotations and replay on supported devices. Standalone encoding also runs without Triton. When Triton is installed, large batches and width 256 prefer its encoder. Fused encoding and single-query attention still use Triton.
