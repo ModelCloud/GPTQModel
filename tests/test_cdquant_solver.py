@@ -2,10 +2,14 @@
 # SPDX-License-Identifier: Apache-2.0
 
 
+import itertools
+
 import numpy as np
 import pytest
 import torch
+from torch.utils._python_dispatch import TorchDispatchMode
 
+from gptqmodel.quantization import cdquant as cdquant_mod
 from gptqmodel.quantization.cdquant import (
     CDQUANT_GAMMA_GRID,
     CDQuant,
@@ -19,6 +23,86 @@ from gptqmodel.quantization.cdquant_codec import (
     pack_cdquant_codes,
 )
 from gptqmodel.quantization.config import CDQuantConfig, Fallback
+
+
+class _CudaScalarReadRecorder(TorchDispatchMode):
+    def __init__(self):
+        self.reads = 0
+
+    def __torch_dispatch__(self, func, types, args=(), kwargs=None):
+        if (
+            func == torch.ops.aten._local_scalar_dense.default
+            and args[0].is_cuda
+        ):
+            self.reads += 1
+        return func(*args, **(kwargs or {}))
+
+
+def _independent_bcd_oracle(
+    weight,
+    hessian,
+    scales,
+    offsets,
+    codes,
+    *,
+    bits,
+    group_size,
+    damping,
+    damping_space,
+    block_size,
+    partitions,
+):
+    """Scalar FP64 BCD reference with the documented first-win tie order."""
+
+    rows, columns = weight.shape
+    effective_group = columns if group_size <= 0 else min(group_size, columns)
+    group_of_column = torch.arange(columns) // effective_group
+    w = weight.double()
+    h = hessian.double()
+    a = scales.double()[:, group_of_column]
+    b = offsets.double()[:, group_of_column]
+    q = codes.double().clone()
+    lam = (
+        float(damping) * float(torch.diagonal(h).mean())
+        if damping
+        else 0.0
+    )
+    if damping_space == "weight":
+        objective_matrix = h + lam * torch.eye(columns, dtype=torch.float64)
+    else:
+        objective_matrix = h
+
+    def row_loss(row, row_codes):
+        residual = a[row] * row_codes + b[row] - w[row]
+        loss = (residual * (residual @ objective_matrix)).sum()
+        if damping_space == "code":
+            loss = loss + lam * row_codes.square().sum()
+        return loss
+
+    for permutation in partitions:
+        blocks = sorted(
+            tuple(sorted(permutation[start : start + block_size]))
+            for start in range(0, columns, block_size)
+        )
+        next_q = q.clone()
+        for row in range(rows):
+            old_loss = float(row_loss(row, q[row]).item())
+            best_delta = None
+            best_block = None
+            for block in blocks:
+                for values in itertools.product(
+                    range(1 << bits), repeat=len(block)
+                ):
+                    trial = q[row].clone()
+                    trial[list(block)] = torch.tensor(values, dtype=torch.float64)
+                    delta = float(row_loss(row, trial).item()) - old_loss
+                    if best_delta is None or delta < best_delta:
+                        best_delta = delta
+                        best_block = trial
+            if best_delta is not None and best_delta < 0:
+                next_q[row] = best_block
+        q = next_q
+    return q.long()
 
 
 def _independent_decode(result):
@@ -953,3 +1037,177 @@ def test_shared_init_mode_uses_one_gamma_per_row():
             cd_steps=0,
             bcd_steps=0,
         )
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="accelerator unavailable")
+def test_bcd_scalar_reads_do_not_scale_with_width_or_blocks():
+    torch.manual_seed(42)
+    rows = 16
+    reads = {}
+    for columns in (32, 64):
+        weight = torch.rand(rows, columns, device="cuda") * 15
+        hessian = torch.eye(columns, device="cuda")
+        scales = torch.ones(rows, 1, device="cuda")
+        offsets = torch.zeros(rows, 1, device="cuda")
+        codes = weight.round().long()
+        for bcd_steps in (0, 1, 2):
+            with _CudaScalarReadRecorder() as recorder:
+                optimize_cdquant_codes(
+                    weight,
+                    hessian,
+                    scales,
+                    offsets,
+                    codes,
+                    bits=4,
+                    group_size=columns,
+                    bcd_steps=bcd_steps,
+                )
+            reads[columns, bcd_steps] = recorder.reads
+
+    for bcd_steps in (0, 1, 2):
+        assert reads[32, bcd_steps] == reads[64, bcd_steps]
+    baseline = reads[32, 0]
+    assert reads[32, 1] <= baseline + 2
+    assert reads[32, 2] <= baseline + 3
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="accelerator unavailable")
+def test_bcd_accepted_updates_do_not_scale_scalar_reads_with_width():
+    torch.manual_seed(42)
+    rows = 16
+    reads = {}
+    for columns in (32, 64):
+        weight = torch.full((rows, columns), 0.6, device="cuda")
+        hessian = torch.eye(columns, device="cuda")
+        scales = torch.ones(rows, 1, device="cuda")
+        offsets = torch.zeros(rows, 1, device="cuda")
+        codes = torch.zeros((rows, columns), dtype=torch.int64, device="cuda")
+        for bcd_steps in (0, 1):
+            with _CudaScalarReadRecorder() as recorder:
+                _, _, stats = optimize_cdquant_codes(
+                    weight,
+                    hessian,
+                    scales,
+                    offsets,
+                    codes,
+                    bits=2,
+                    group_size=columns,
+                    bcd_steps=bcd_steps,
+                )
+            reads[columns, bcd_steps] = recorder.reads
+            if bcd_steps:
+                assert stats["bcd_updates"] == rows
+    assert reads[32, 0] == reads[64, 0]
+    assert reads[32, 1] == reads[64, 1]
+    assert reads[32, 1] <= reads[32, 0] + 2
+
+
+@pytest.mark.parametrize("damping_space", ["weight", "code"])
+@pytest.mark.parametrize("fixture", ["ties", "zero_curvature"])
+def test_bcd_selection_matches_independent_scalar_oracle(damping_space, fixture):
+    columns = 5
+    bits = 2
+    block_size = 2
+    if fixture == "ties":
+        hessian = torch.eye(columns, dtype=torch.float64)
+        weight = torch.tensor(
+            [
+                [0.6, 0.6, 0.6, 0.6, 0.6],
+                [1.5, 1.5, 0.2, 0.2, 0.2],
+                [0.4, 0.9, 0.7, 1.1, 0.3],
+            ],
+            dtype=torch.float64,
+        )
+    else:
+        hessian = torch.diag(
+            torch.tensor([0.0, 1.0, 1.0, 1.0, 1.0], dtype=torch.float64)
+        )
+        weight = torch.tensor(
+            [
+                [0.9, 0.6, 0.6, 0.6, 0.6],
+                [0.8, 0.9, 0.1, 0.7, 0.2],
+                [1.2, 0.2, 0.8, 0.3, 0.6],
+            ],
+            dtype=torch.float64,
+        )
+    scales = torch.ones((3, 1), dtype=torch.float64)
+    offsets = torch.zeros((3, 1), dtype=torch.float64)
+    codes = torch.zeros((3, columns), dtype=torch.int64)
+    partitions = [
+        [0, 1, 2, 3, 4],
+        [4, 3, 2, 1, 0],
+        [2, 0, 4, 1, 3],
+    ]
+    damping = 0.4
+    solved, _, _ = optimize_cdquant_codes(
+        weight,
+        hessian,
+        scales,
+        offsets,
+        codes,
+        bits=bits,
+        group_size=columns,
+        damping=damping,
+        damping_space=damping_space,
+        cd_steps=0,
+        bcd_steps=len(partitions),
+        block_size=block_size,
+        partitions=partitions,
+        work_dtype=torch.float64,
+    )
+    expected = _independent_bcd_oracle(
+        weight,
+        hessian,
+        scales,
+        offsets,
+        codes,
+        bits=bits,
+        group_size=columns,
+        damping=damping,
+        damping_space=damping_space,
+        block_size=block_size,
+        partitions=partitions,
+    )
+    assert torch.equal(solved, expected)
+
+
+@pytest.mark.parametrize("damping_space", ["weight", "code"])
+@pytest.mark.parametrize("work_dtype", [torch.float64, torch.float32])
+def test_bcd_batching_chunks_preserve_codes_and_updates(
+    monkeypatch, damping_space, work_dtype
+):
+    torch.manual_seed(101)
+    columns = 5
+    rows = 7
+    weight = torch.randn(rows, columns, dtype=work_dtype)
+    x = torch.randn(9, columns, dtype=work_dtype)
+    hessian = x.T @ x
+    scales = torch.ones((rows, 1), dtype=work_dtype)
+    offsets = torch.zeros((rows, 1), dtype=work_dtype)
+    codes = torch.randint(0, 4, (rows, columns), dtype=torch.int64)
+    partitions = [
+        [0, 1, 2, 3, 4],
+        [4, 3, 2, 1, 0],
+        [2, 0, 4, 1, 3],
+    ]
+    kwargs = {
+        "bits": 2,
+        "group_size": columns,
+        "damping": 0.35,
+        "damping_space": damping_space,
+        "cd_steps": 0,
+        "bcd_steps": len(partitions),
+        "block_size": 2,
+        "partitions": partitions,
+        "work_dtype": work_dtype,
+    }
+    baseline_codes, baseline_loss, baseline_stats = optimize_cdquant_codes(
+        weight, hessian, scales, offsets, codes, **kwargs
+    )
+    monkeypatch.setattr(cdquant_mod, "_BCD_CANDIDATE_ELEMENT_BUDGET", 12)
+    chunked_codes, chunked_loss, chunked_stats = optimize_cdquant_codes(
+        weight, hessian, scales, offsets, codes, **kwargs
+    )
+    assert torch.equal(chunked_codes, baseline_codes)
+    assert torch.equal(chunked_loss, baseline_loss)
+    assert chunked_stats == baseline_stats
