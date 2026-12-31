@@ -20,6 +20,7 @@ from pathlib import Path
 
 import pytest
 import torch
+from torch.overrides import TorchFunctionMode
 
 from gptqmodel.nn_modules.exllamav3 import ExllamaV3Linear
 from gptqmodel.nn_modules.exllamav3_bf16_kernels import FP16_SAFE_AMAX
@@ -39,16 +40,22 @@ requires_two_gpus = pytest.mark.skipif(
 )
 
 
-def _forbid_ldexp(monkeypatch) -> None:
-    """Make any ``torch.ldexp`` call fail the test."""
+class _CheckLdexp(TorchFunctionMode):
+    """Inspect calls on this thread before a wrong-device launch can fault."""
 
-    def _ldexp(*args, **kwargs):
-        raise AssertionError(
-            "torch.ldexp launches on the current device and faults on another "
-            "GPU (#5263); use torch.pow(2, exponent) or a device guard"
-        )
+    def __init__(self, *, forbid=False):
+        super().__init__()
+        self.forbid = forbid
+        self.devices = []
 
-    monkeypatch.setattr(torch, "ldexp", _ldexp)
+    def __torch_function__(self, func, types, args=(), kwargs=None):
+        if func is torch.ldexp or func is torch.Tensor.ldexp:
+            assert not self.forbid, "unexpected ldexp call"
+            operand = args[0] if args else kwargs["input"]
+            if operand.is_cuda:
+                assert torch.cuda.current_device() == operand.device.index
+            self.devices.append(operand.device)
+        return func(*args, **(kwargs or {}))
 
 
 def _bf16_prescale_module() -> ExllamaV3Linear:
@@ -83,7 +90,7 @@ def _prescale_reference(module, x):
 
 
 @pytest.mark.parametrize("device", ["cpu", "cuda"])
-def test_bf16_prescale_never_calls_ldexp(monkeypatch, device):
+def test_bf16_prescale_never_calls_ldexp(device):
     if device == "cuda" and not HAS_CUDA:
         pytest.skip("CUDA device required")
 
@@ -91,8 +98,8 @@ def test_bf16_prescale_never_calls_ldexp(monkeypatch, device):
     x = _bf16_wide_input(device)
     expected_input, expected_scale = _prescale_reference(module, x)
 
-    _forbid_ldexp(monkeypatch)
-    native_input, output_scale = module._prescale_from_row_amax(x, module._row_amax(x))
+    with _CheckLdexp(forbid=True):
+        native_input, output_scale = module._prescale_from_row_amax(x, module._row_amax(x))
 
     # ``pow(2, exponent)`` reproduces the old ``ldexp`` scale bit for bit.
     assert torch.equal(output_scale.view(torch.int32), expected_scale.view(torch.int32))
@@ -124,63 +131,26 @@ def test_bf16_prescale_on_a_non_current_device():
     assert torch.equal(native_input.view(torch.int16), expected_input.view(torch.int16))
 
 
-def test_e8m0_decode_never_calls_ldexp(monkeypatch):
+def test_e8m0_decode_never_calls_ldexp():
     """Every E8M0 byte except 255 must decode bit-exactly without ``ldexp``."""
     encoded = torch.arange(255, dtype=torch.uint8)
     # FP64 ``2**exponent`` is exact for the whole E8M0 range.
     expected = torch.pow(2.0, encoded.double() - 127).float()
 
-    _forbid_ldexp(monkeypatch)
-    decoded = decode_e8m0_scale(encoded)
+    with _CheckLdexp(forbid=True):
+        decoded = decode_e8m0_scale(encoded)
 
     assert torch.equal(decoded.view(torch.int32), expected.view(torch.int32))
     # Byte 0 is the denormal 2**-127 that ``exp2`` rounds one ulp low on CUDA.
     assert decoded[0].item() == 2.0**-127
 
 
-def _record_cuda_device_guards(monkeypatch):
-    recorded = []
-    active_depth = [0]
-    real_device = torch.cuda.device
-
-    class _RecordingDevice(real_device):
-        # A subclass keeps ``isinstance(..., torch.cuda.device)`` working for
-        # torch's own device-index helper while recording each guard.
-        def __init__(self, device=None, *args, **kwargs):
-            recorded.append(device)
-            super().__init__(device, *args, **kwargs)
-
-        def __enter__(self):
-            active_depth[0] += 1
-            return super().__enter__()
-
-        def __exit__(self, *args):
-            active_depth[0] -= 1
-            return super().__exit__(*args)
-
-    monkeypatch.setattr(torch.cuda, "device", _RecordingDevice)
-    return recorded, active_depth
-
-
-def test_nvfp4_block_search_enters_the_tensor_device(monkeypatch):
-    """The NVFP4 ``ldexp`` site must select the tensors' device."""
-    recorded, _ = _record_cuda_device_guards(monkeypatch)
-    blocks = torch.linspace(1.0, 1e4, 16).reshape(1, 1, 16)
-    global_scale = torch.tensor(2.0**-9, dtype=torch.float32)
-
-    _nvfp4_mse_quantize_blocks(blocks, global_scale)
-
-    # A CPU tensor must not enter a CUDA device context at all.
-    assert recorded == []
-
-    if not HAS_CUDA:
-        return
-    blocks = blocks.cuda()
-    global_scale = global_scale.cuda()
-    _nvfp4_mse_quantize_blocks(blocks, global_scale)
-    # ``evaluate`` runs once per candidate seed and refinement.
-    assert recorded
-    assert all(device == blocks.device for device in recorded)
+def test_nvfp4_block_search_enters_the_tensor_device(ldexp_device):
+    blocks = torch.linspace(1.0, 1e4, 16).reshape(1, 1, 16).to(ldexp_device)
+    global_scale = torch.tensor(2.0**-9, dtype=torch.float32, device=ldexp_device)
+    with _CheckLdexp() as check:
+        _nvfp4_mse_quantize_blocks(blocks, global_scale)
+    assert set(check.devices) == {blocks.device}
 
 
 @pytest.fixture(params=[
@@ -237,8 +207,7 @@ def test_aqlm_beam_search_never_calls_ldexp(monkeypatch, ldexp_device):
         scales = scales_cpu.to(device)
         codes = torch.zeros((vals_cpu.shape[0], 1), dtype=torch.long, device=device)
         codebooks = torch.zeros((1, 2, 1), dtype=dtype, device=device)
-        with monkeypatch.context() as ctx:
-            _forbid_ldexp(ctx)
+        with _CheckLdexp(forbid=True):
             aqlm._beam_search(weight32, None, codebooks, scales, codes, beam_size=1)
         int_dtype = torch.int32 if dtype == torch.float32 else torch.int64
         assert torch.equal(
@@ -247,19 +216,7 @@ def test_aqlm_beam_search_never_calls_ldexp(monkeypatch, ldexp_device):
         assert torch.equal(captured["scaled_scales"], expected_scaled)
 
 
-def test_recast_token_loss_enters_the_tensor_device(monkeypatch, ldexp_device):
-    recorded, active_depth = _record_cuda_device_guards(monkeypatch)
-    real_ldexp = torch.ldexp
-    ldexp_depths = []
-
-    def _spy_ldexp(operand, exponent):
-        ldexp_depths.append(active_depth[0])
-        # Check before launching so a missing guard fails without faulting.
-        if operand.is_cuda:
-            assert torch.cuda.current_device() == operand.device.index
-        return real_ldexp(operand, exponent)
-
-    monkeypatch.setattr(torch, "ldexp", _spy_ldexp)
+def test_recast_token_loss_enters_the_tensor_device(ldexp_device):
     cases = (
         (torch.float32, 1.0, 1e-12),
         (torch.float32, 1e30, 1e-12),
@@ -270,28 +227,26 @@ def test_recast_token_loss_enters_the_tensor_device(monkeypatch, ldexp_device):
     )
     cpu_refs = {}
     for dtype, scale, token_floor in cases:
-        ldexp_depths.clear()
         produced = (torch.tensor([[1.0, 2.0]], dtype=dtype) * scale).requires_grad_()
         target = torch.tensor([[1.5, 2.5]], dtype=dtype) * scale
-        loss = recast_token_loss(produced, target, token_floor=token_floor)
+        with _CheckLdexp() as check:
+            loss = recast_token_loss(produced, target, token_floor=token_floor)
         assert torch.isfinite(loss)
         loss.backward()
         assert produced.grad is not None and bool(torch.isfinite(produced.grad).all())
-        assert ldexp_depths == [0]
+        assert check.devices == [produced.device]
         cpu_refs[(dtype, scale, token_floor)] = (loss.detach(), produced.grad.detach())
-    assert recorded == []
 
     if ldexp_device.type == "cpu":
         return
     original_device = torch.cuda.current_device()
     for dtype, scale, token_floor in cases:
-        recorded.clear()
-        ldexp_depths.clear()
         produced = (
             torch.tensor([[1.0, 2.0]], dtype=dtype, device=ldexp_device) * scale
         ).requires_grad_()
         target = torch.tensor([[1.5, 2.5]], dtype=dtype, device=ldexp_device) * scale
-        loss = recast_token_loss(produced, target, token_floor=token_floor)
+        with _CheckLdexp() as check:
+            loss = recast_token_loss(produced, target, token_floor=token_floor)
         assert torch.cuda.current_device() == original_device
         assert torch.isfinite(loss)
         loss.backward()
@@ -299,9 +254,7 @@ def test_recast_token_loss_enters_the_tensor_device(monkeypatch, ldexp_device):
         ref_loss, ref_grad = cpu_refs[(dtype, scale, token_floor)]
         torch.testing.assert_close(loss.detach().cpu(), ref_loss, rtol=0, atol=0)
         torch.testing.assert_close(produced.grad.detach().cpu(), ref_grad, rtol=0, atol=0)
-        assert recorded
-        assert all(device == produced.device for device in recorded)
-        assert ldexp_depths and all(depth > 0 for depth in ldexp_depths)
+        assert check.devices == [produced.device]
 
 
 def test_only_device_guarded_paths_call_ldexp():
