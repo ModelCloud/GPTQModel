@@ -33,11 +33,10 @@ def _attn_query_chunks(heads, keys, queries, elements):
 
 
 def _attn_query_slice(tensor, rows):
-    if tensor.ndim == 2:
-        return tensor[rows, :]
-    if tensor.ndim == 3:
-        return tensor[:, rows, :]
-    raise ValueError("LPCD attention masks must be token-major or head-major tensors.")
+    if tensor.ndim not in (2, 3):
+        raise ValueError("LPCD attention masks must be token-major or head-major tensors.")
+    # Key-only masks and biases broadcast across every query chunk.
+    return tensor if tensor.shape[-2] == 1 else tensor[..., rows, :]
 
 
 def _grid_codes(weight, scales, zeros, max_code):

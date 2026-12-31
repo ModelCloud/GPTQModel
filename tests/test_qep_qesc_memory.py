@@ -12,7 +12,7 @@ import torch
 from torch import nn
 from torch.utils._python_dispatch import TorchDispatchMode
 
-from gptqmodel.looper.lpcd_pairs import AttnRows, ScopeRows, _attn_losses, _mlp_losses
+from gptqmodel.looper.lpcd_pairs import AttnRows, ScopeRows, _attn_losses, _attn_mask, _mlp_losses
 from gptqmodel.looper.qesc_processor import QESCProcessor
 from gptqmodel.quantization import lpcd, qesc
 from gptqmodel.quantization.config import CalibrationConfig, QescConfig
@@ -1039,6 +1039,21 @@ def test_lpcd_probabilities_chunked_and_inplace_match_dense(device, tokens, monk
     none_allowed = torch.zeros_like(allowed)
     masked = lpcd.attn_probabilities(scores, none_allowed, bias)
     assert torch.equal(masked, torch.zeros_like(masked))
+
+
+@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(
+    not torch.cuda.is_available(), reason="requires an accelerator",
+))])
+def test_lpcd_chunked_probabilities_broadcast_captured_key_bias(device):
+    tokens = 512
+    mask = torch.linspace(-1, 1, tokens).view(1, 1, 1, tokens)
+    mask[..., 0] = -torch.inf
+    allowed, bias = _attn_mask(mask, None, 0, slice(0, tokens), None, True)
+    allowed, bias = allowed.to(device), bias.to(device)
+    scores = torch.zeros(16, tokens, tokens, device=device)
+    expected = (scores + bias).masked_fill(~allowed, -torch.inf).softmax(-1).masked_fill(~allowed, 0.0)
+    actual = lpcd.attn_probabilities(scores, allowed, bias, consume=True)
+    assert torch.equal(actual, expected)
 
 
 @pytest.mark.parametrize(
