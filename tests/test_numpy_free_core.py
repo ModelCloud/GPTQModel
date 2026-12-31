@@ -203,65 +203,46 @@ def test_marlin_zero_points_do_not_import_numpy(monkeypatch, bits: int) -> None:
     size_k, size_n = 16, 128
     pack_factor = 32 // bits
     mask = (1 << bits) - 1
-    torch.manual_seed(20261231 + bits)
-    logical = torch.randint(0, mask + 1, (size_k, size_n), dtype=torch.int32)
+    generator = torch.Generator().manual_seed(20261231 + bits)
+    logical = torch.randint(
+        0, mask + 1, (size_n, size_k), dtype=torch.int32, generator=generator
+    ).T
     # Row 0 saturates every lane so bit 31 is set in every packed word.
     logical[0, :] = mask
 
-    source_map = marlin_utils._marlin_zero_point_source_map(bits, awq=False)
+    marlin_order = (0, 2, 4, 6, 1, 3, 5, 7) if bits == 4 else (0, 2, 1, 3)
+    awq_order = (0, 2, 4, 6, 1, 3, 5, 7) if bits == 4 else tuple(range(pack_factor))
+    scale_order = [row + 8 * col for row in range(8) for col in range(8)]
+
+    def pack_row(row, order):
+        words = []
+        for start in range(0, size_n, pack_factor):
+            word = 0
+            for lane, source in enumerate(order):
+                word |= row[start + source] << (lane * bits)
+            words.append(word if word < (1 << 31) else word - (1 << 32))
+        return words
+
     expected_rows = []
+    awq_rows = []
     for row in logical.tolist():
-        words = []
-        for col in range(0, size_n, pack_factor):
-            word = 0
-            for lane in range(pack_factor):
-                out_col = col + lane
-                src_col = (out_col // 64) * 64 + source_map[out_col % 64]
-                word |= (row[src_col] & mask) << (lane * bits)
-            if word >= (1 << 31):
-                word -= 1 << 32
-            words.append(word)
-        expected_rows.append(words)
+        permuted = [row[base + col] for base in range(0, size_n, 64) for col in scale_order]
+        expected_rows.append(pack_row(permuted, marlin_order))
+        awq_rows.append(pack_row(row, awq_order))
+
     expected = torch.tensor(expected_rows, dtype=torch.int32)
-
-    packed = marlin_utils.marlin_zero_points(logical, size_k, size_n, bits)
-    assert torch.equal(packed, expected)
-    assert bool((packed[0] == -1).all())
-
-    awq_source_map = marlin_utils._marlin_zero_point_source_map(bits, awq=True)
-    awq_packed = torch.empty((size_k, size_n // pack_factor), dtype=torch.int32)
-    for col in range(size_n // pack_factor):
-        word = torch.zeros(size_k, dtype=torch.int32)
-        for lane in range(pack_factor):
-            word = word | (logical[:, col * pack_factor + lane] << (lane * bits))
-        awq_packed[:, col] = word
-
-    awq_expected_rows = []
-    for row in logical.tolist():
-        words = []
-        for col in range(0, size_n, pack_factor):
-            word = 0
-            for lane in range(pack_factor):
-                out_col = col + lane
-                src_col = (out_col // 64) * 64 + awq_source_map[out_col % 64]
-                word |= (row[src_col] & mask) << (lane * bits)
-            if word >= (1 << 31):
-                word -= 1 << 32
-            words.append(word)
-        awq_expected_rows.append(words)
-    awq_expected = torch.tensor(awq_expected_rows, dtype=torch.int32)
-
-    converted = marlin_utils.awq_to_marlin_zero_points(awq_packed, size_k, size_n, bits)
-    assert torch.equal(converted, awq_expected)
-    assert bool((converted[0] == -1).all())
-
+    awq_packed = torch.tensor(awq_rows, dtype=torch.int32)
+    devices = [torch.device("cpu")]
     if torch.cuda.is_available():
-        packed_cuda = marlin_utils.marlin_zero_points(logical.cuda(), size_k, size_n, bits)
-        assert torch.equal(packed_cuda.cpu(), packed)
-        converted_cuda = marlin_utils.awq_to_marlin_zero_points(
-            awq_packed.cuda(), size_k, size_n, bits
-        )
-        assert torch.equal(converted_cuda.cpu(), converted)
+        devices.append(torch.device("cuda", torch.cuda.current_device()))
+    for device in devices:
+        packed = marlin_utils.marlin_zero_points(logical.to(device), size_k, size_n, bits)
+        converted = marlin_utils.awq_to_marlin_zero_points(awq_packed.to(device), size_k, size_n, bits)
+        for output in (packed, converted):
+            assert output.device == device
+            assert output.dtype == torch.int32
+            assert torch.equal(output.cpu(), expected)
+            assert bool((output[0] == -1).all())
 
 
 def _reference_dp(gained: torch.Tensor, steps: list[list[int]], budget: int) -> torch.Tensor:

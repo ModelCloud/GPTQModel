@@ -1590,7 +1590,8 @@ def awq_to_marlin_zero_points(q_zp_packed: torch.Tensor, size_k: int,
         size_n, num_bits, awq=True, device=work_device
     ).reshape(words, pack_factor)
     source_word = source_index // pack_factor
-    source_bit = (source_index % pack_factor) * num_bits
+    # Keep the shifts in int32 so the gathered words stay in their packed dtype.
+    source_bit = (source_index % pack_factor).to(torch.int32) * num_bits
     shifts = torch.arange(
         pack_factor, dtype=torch.int32, device=work_device
     ) * num_bits
@@ -1604,8 +1605,9 @@ def awq_to_marlin_zero_points(q_zp_packed: torch.Tensor, size_k: int,
     for start in range(0, size_k, rows_per_chunk):
         stop = min(start + rows_per_chunk, size_k)
         chunk = q_zp_packed[start:stop].detach().to(device=work_device, dtype=torch.int32)
-        values = (chunk[:, source_word] >> source_bit) & mask
-        packed[start:stop] = (values << shifts).sum(dim=2, dtype=torch.int32)
+        values = chunk[:, source_word]
+        values.bitwise_right_shift_(source_bit).bitwise_and_(mask).bitwise_left_shift_(shifts)
+        packed[start:stop] = values.sum(dim=2, dtype=torch.int32)
     return packed if work_device == device else packed.to(device)
 
 
