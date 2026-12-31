@@ -157,6 +157,7 @@ from gptqmodel.models.ports.runtime.continuous_batching import (
     scheduler,
     utils,
 )
+from gptqmodel_torch.kv_policy import KVCacheConfig
 
 
 def _config(
@@ -188,14 +189,14 @@ def _config(
 
 def _framework_fields(config):
     values = vars(config).copy()
-    values["tokens_per_page"] = values.pop("page_size")
+    values["kv"] = KVCacheConfig(backend="paged", tokens_per_page=values.pop("page_size"))
     for name in ("block_size", "max_cached_graphs", "use_default_compile_configs"):
         assert values.pop(name, None) is None
     return values
 
 
 def _package_batch_config(**values):
-    return generation_config.ContinuousBatchingConfig(tokens_per_page=values.pop("page_size"), **values)
+    return generation_config.ContinuousBatchingConfig(kv=KVCacheConfig(backend="paged", tokens_per_page=values.pop("page_size")), **values)
 
 
 def _cb_kwargs(**overrides):

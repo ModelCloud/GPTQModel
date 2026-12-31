@@ -183,7 +183,7 @@ def test_quantization_packs_recognition_projections_and_reloads(tmp_path, case, 
     source = tmp_path / "source"
     dense = _fixture(source, case, _CHARS)
     quant = quant_config(bits=4, group_size=-1, device="cpu", fallback=None, offload_to_disk=True)
-    options = {"dtype": torch.bfloat16, "backend": BACKEND.TORCH, "hub": HubConfig(offline=True)}
+    options = {'dtypes': DtypeConfig(compute=torch.bfloat16), 'backend': BACKEND.TORCH, 'hub': HubConfig(offline=True)}
     if case is _SMALL:
         options["attn"] = SDPAttn()
     working = GPTQModel.load(source, quant=quant, **options)

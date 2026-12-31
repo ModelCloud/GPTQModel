@@ -302,7 +302,7 @@ def test_public_loader_owns_tokenizer_despite_unknown_checkpoint_class(tmp_path,
 
 @torch.no_grad()
 def test_public_missing_scientific_asset_fails_without_serialized_fallback_then_retries(tmp_path, monkeypatch):
-    from gptqmodel import GPTQModel, RemoteCodeConfig
+    from gptqmodel import DtypeConfig, GPTQModel, PlacementConfig, RemoteCodeConfig
 
     _, tokenizer = save_tiny_owned_checkpoint(tmp_path)
     tiny_processor().tokenizer.backend_tokenizer.save(str(tmp_path / "tokenizer.json"))
@@ -314,7 +314,7 @@ def test_public_missing_scientific_asset_fails_without_serialized_fallback_then_
     monkeypatch.delenv("GPTQ_BYPASS_SAFETY_CHECKS", raising=False)
     asset = tmp_path / "tokenizer_XNA.model"
     asset.rename(tmp_path / "hold.model")
-    options = {"device": "cpu", "dtype": torch.float32, "remote": RemoteCodeConfig(model=False, tokenizer=False)}
+    options = {'placement': PlacementConfig(device='cpu'), 'dtypes': DtypeConfig(compute=torch.float32), 'remote': RemoteCodeConfig(model=False, tokenizer=False)}
     with pytest.raises((OSError, RuntimeError), match="tokenizer_XNA.model"):
         GPTQModel.load(str(tmp_path), **options)
     (tmp_path / "hold.model").rename(asset)

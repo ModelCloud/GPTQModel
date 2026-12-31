@@ -21,6 +21,7 @@ from gptqmodel.models.ports.runtime.paged_attention_cache import (
     PagedAttnCache,
     RequestState,
 )
+from gptqmodel_torch.kv_policy import KVCacheConfig
 
 
 def _config(
@@ -60,6 +61,7 @@ def _cb_config(**overrides):
         "return_logprobs": False,
     }
     values.update(overrides)
+    values["kv"] = KVCacheConfig(backend="paged", tokens_per_page=values.pop("tokens_per_page"))
     return ContinuousBatchingConfig(**values)
 
 

@@ -150,7 +150,7 @@ def test_standalone_wavlm_round_trip(tmp_path, checkpoint, method):
     config = json.loads(config_path.read_text())
     config["architectures"] = ["WavLMModel"]
     config_path.write_text(json.dumps(config))
-    options = {"device": "cpu", "backend": BACKEND.TORCH}
+    options = {'placement': PlacementConfig(device='cpu'), 'backend': BACKEND.TORCH}
     dense = GPTQModel.load(tmp_path, dtypes=DtypeConfig(compute=torch.float32), **options)
     assert type(dense) is WavLMEncoderQModel
     inputs = dense.processor(waveforms(), sampling_rate=16000)

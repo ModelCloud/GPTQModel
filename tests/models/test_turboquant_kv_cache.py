@@ -115,11 +115,9 @@ def bias_models(bias_source):
 @pytest.fixture(autouse=True)
 def _restore_policy(loaded_models):
     quant = loaded_models[1]
-    quant.state_quant = None
     quant._runtime_generate = None
     quant.configure_kv(KVCacheConfig(quant=_DEFAULT_KV))
     yield
-    quant.state_quant = None
     quant._runtime_generate = None
     quant.configure_kv(KVCacheConfig(quant=_DEFAULT_KV))
 
@@ -165,8 +163,7 @@ def test_load_rejects_combined_policy(source):
             source,
             placement=PlacementConfig(device="cpu"),
             dtypes=DtypeConfig(compute=torch.float32),
-            kv=KVCacheConfig(quant=_DEFAULT_KV),
-            state=LeapQuantConfig(bits=8),
+            kv=KVCacheConfig(quant=_DEFAULT_KV, state=LeapQuantConfig(bits=8)),
         )
 
 
@@ -365,11 +362,11 @@ def test_toggle_and_combined_policy_guards(loaded_models):
     assert quant.kv_config.quant == _DEFAULT_KV
 
     with pytest.raises(ValueError, match="cannot be combined"):
-        quant.enable_state_quant(LeapQuantConfig(bits=8))
-    assert quant.state_quant is None
-    quant.state_quant = LeapQuantConfig(bits=8)
-    with pytest.raises(ValueError, match="cannot be combined"):
-        quant.configure_kv(KVCacheConfig(quant=_DEFAULT_KV))
+        KVCacheConfig(quant=_DEFAULT_KV, state=LeapQuantConfig(bits=8))
+    assert quant.kv_config.state is None
+    with pytest.raises(ValueError, match="no LeapQuant-capable"):
+        quant.configure_kv(KVCacheConfig(state=LeapQuantConfig()))
+    assert quant.kv_config.quant == _DEFAULT_KV
 
 
 def test_runtime_generate_guard(loaded_models):

@@ -163,7 +163,7 @@ def test_native_ctc_loads_published_relative_weights(tmp_path, checkpoint):
 @pytest.mark.parametrize("method", [GPTQConfig, AWQConfig])
 def test_nested_quantization_replays_shared_position_inputs(tmp_path, checkpoint, method):
     config = method(bits=4, group_size=16, device="cpu", offload_to_disk=True, fallback=None)
-    options = {"dtype": torch.bfloat16, "backend": BACKEND.TORCH}
+    options = {'dtypes': DtypeConfig(compute=torch.bfloat16), 'backend': BACKEND.TORCH}
     wrapper = GPTQModel.load(tmp_path, hub=HubConfig(subfolder="speech/released"), quant=config, **options)
     assert type(wrapper) is SEWDCTCQModel
     features = wrapper.processor(waveforms(), sampling_rate=16_000)

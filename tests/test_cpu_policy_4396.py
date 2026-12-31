@@ -11,7 +11,7 @@ import pytest
 import gptqmodel
 from gptqmodel import PlacementConfig
 from gptqmodel.models import auto
-from gptqmodel.utils.backend_config import RuntimeConfig
+from gptqmodel.utils.backend_config import GGUFCPPConfig, RuntimeConfig
 from gptqmodel.utils.kernel import KernelConfig, configure_kernel, reset_kernel_config
 from gptqmodel.utils.p2p import P2PConfig
 
@@ -99,17 +99,18 @@ def test_second_load_resizes_the_existing_singleton_pool(isolated_pool, monkeypa
 def test_load_forwards_kernel_and_p2p_to_the_definition(isolated_pool, monkeypatch, tmp_path):
     captured, pool_sizes = [], []
     model_dir = _install_fake_dense_load(monkeypatch, tmp_path, captured, pool_sizes)
-    policy = KernelConfig(gguf_cpp_native_matmul=False, gguf_cpp_threads=3)
+    policy = GGUFCPPConfig(native_matmul=False, threads=3)
     p2p = P2PConfig(mode="off")
 
     auto.GPTQModel.load(
         model_dir,
         quant=_fake_quantize_config(),
-        kernel=policy,
+        backend=policy,
         placement=PlacementConfig(p2p=p2p, device="cpu"),
     )
 
-    assert captured[0]["kernel"] is policy
+    assert captured[0]["backend"] is policy
+    assert captured[0]["kernel"] is None
     assert captured[0]["p2p"] is p2p
 
 
@@ -157,7 +158,7 @@ def test_each_retired_env_var_warns_exactly_once(monkeypatch):
 
 def test_behavior_env_switches_are_retired():
     expected = {
-        "GPTQMODEL_EXL3_EXACT_DECODE": "KernelConfig.exl3_exact_decode",
+        "GPTQMODEL_EXL3_EXACT_DECODE": "EXL3CUDAConfig.exact_decode",
         "GPTQMODEL_FITQ_CPU_ISA": "KernelConfig.fitq_cpu_isa",
     }
     for name, replacement in expected.items():

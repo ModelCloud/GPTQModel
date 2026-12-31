@@ -100,7 +100,7 @@ def test_typed_backend_owns_its_tuning():
     assert EXL3CUDAConfig(tile_batch=2).to_kernel_config().exl3_tile_batch == 2
     assert ParoCUDAConfig(rotate_autotune=False).to_kernel_config().paro_rotate_autotune is False
     with pytest.raises(TypeError):
-        RuntimeConfig(cpu_bf16x3_matmul=False)
+        RuntimeConfig(exl3_exact_decode=True)
 
 
 def test_storage_is_not_rounded_through_compute(tmp_path):

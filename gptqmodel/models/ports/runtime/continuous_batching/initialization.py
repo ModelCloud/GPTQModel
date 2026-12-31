@@ -112,7 +112,7 @@ def resolve_using_hints(cb_config: ContinuousBatchingConfig, workload_hints: Wor
     if cb_config.max_blocks_per_request is None and workload_hints is not None:
         max_sequence_length = workload_hints.max_prompt_length + workload_hints.max_generated_length
         if max_sequence_length > 0:
-            blocks_per_request = int(ceil(max_sequence_length / cb_config.tokens_per_page)) + 1
+            blocks_per_request = int(ceil(max_sequence_length / cb_config.kv.tokens_per_page)) + 1
             cb_config.max_blocks_per_request = blocks_per_request + (blocks_per_request % 2)
     # The maximum number of requests per batch is the minimum of the workload hints and the fallback default
     if cb_config.max_requests_per_batch is None and workload_hints is not None:
@@ -347,5 +347,5 @@ def update_cb_config_after_cache_creation(
 
 def check_cb_values_bounds(cb_config: ContinuousBatchingConfig) -> None:
     """Checks the bounds on some values of the continuous batching config."""
-    if cb_config.tokens_per_page < BOUNDS["tokens_per_page"][0]:
-        raise ValueError(f"tokens_per_page must be at least {BOUNDS['tokens_per_page'][0]} but got {cb_config.tokens_per_page = }")
+    if cb_config.kv.tokens_per_page < BOUNDS["tokens_per_page"][0]:
+        raise ValueError(f"tokens_per_page must be at least {BOUNDS['tokens_per_page'][0]} but got {cb_config.kv.tokens_per_page = }")

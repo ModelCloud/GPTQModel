@@ -64,7 +64,7 @@ def quantized(tmp_path_factory, request):
         dynamic={request.param: {"adapter": {"rank": GATE_RANK}}},
         offload_to_disk_path=str(root / "offload"),
     )
-    Quantize(config, model=str(dense), data=rows, device="cpu", backend=BACKEND.TORCH).Run().save(str(out))
+    Quantize(config, model=str(dense), data=rows, placement=PlacementConfig(device="cpu"), backend=BACKEND.TORCH).Run().save(str(out))
     return str(out), str(adapter_dir)
 
 

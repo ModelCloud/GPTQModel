@@ -132,7 +132,7 @@ def test_tiny_qwen_tetra_checkpoint_requires_payload(tmp_path, method, buffer):
         qcfg = LLVQConfig(codebook_search=CodeBookSearchConfig(preset="fast"), **options)
     else:
         qcfg = TetraConfig(search_effort="fast", **options)
-    load_kwargs = {"device": "cpu", "dtype": torch.bfloat16}
+    load_kwargs = {'placement': PlacementConfig(device='cpu'), 'dtypes': DtypeConfig(compute=torch.bfloat16)}
     model = GPTQModel.load(str(source), quant=qcfg, dtypes=DtypeConfig(compute=load_kwargs["dtype"]))
     ids = torch.randint(3, config.vocab_size, (4, 32), generator=torch.Generator().manual_seed(7))
     exclude_sinks = method == "llvq"

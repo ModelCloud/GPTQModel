@@ -18,7 +18,7 @@ from ..quantization.recipe import KEEP, RecipeMix, as_recipe, describe_recipe
 #: Options of ``model.quantize()`` that ``Run`` passes on. ``projections`` exists
 #: only for DeepSeek V4.1.
 _RUN_OPTIONS = frozenset({
-    "tokenizer", "backend", "adapter", "embed", "checkpoint", "fuse", "measure_error", "projections",
+    "tokenizer", "backend", "embed", "checkpoint", "measure_error", "projections",
 })
 
 
@@ -62,7 +62,7 @@ class Quantize:
 
     ``recipe`` is a string, a method config or a :class:`RecipeMix`. ``data`` is
     calibration data, or a ``CalibrationConfig`` to change how it is prepared;
-    weight-only recipes need none. ``load`` options, such as ``device``, ``dtypes``
+    weight-only recipes need none. ``load`` options, such as ``placement``, ``dtypes``
     and ``backend``, go to ``GPTQModel.load``. Nothing is read before ``Run``.
     """
 
@@ -123,7 +123,7 @@ class Quantize:
             raise TypeError(
                 f"Quantize.Run: unexpected option `{unknown[0]}`"
                 + (f" (did you mean `{close[0]}`?)" if close else "")
-                + ". Load options such as `device` belong to `Quantize(...)`."
+                + ". Load options such as `placement` belong to `Quantize(...)`."
             )
         config = self.Compile()
         data = self.data

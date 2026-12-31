@@ -79,7 +79,7 @@ _RETIRED_KERNEL_ENV_VARS = {
     "GPTQMODEL_EXL3_CAPTURE_FRONTIER": "KernelConfig.exl3_capture_frontier",
     "GPTQMODEL_EXL3_CPU_BF16X3": "KernelConfig.cpu_bf16x3_matmul",
     "GPTQMODEL_EXL3_CUDA_ALLOCATION_LIMIT_BYTES": "KernelConfig.exl3_cuda_allocation_limit_bytes",
-    "GPTQMODEL_EXL3_EXACT_DECODE": "KernelConfig.exl3_exact_decode",
+    "GPTQMODEL_EXL3_EXACT_DECODE": "EXL3CUDAConfig.exact_decode",
     # Located the per-projection EXL3 error journal, which was removed.
     "GPTQMODEL_EXL3_ERROR_JOURNAL": None,
     "GPTQMODEL_EXL3_HOST_RSS_LIMIT_BYTES": "KernelConfig.exl3_host_rss_limit_bytes",
@@ -109,7 +109,7 @@ _RETIRED_KERNEL_ENV_VARS = {
     "GPTQMODEL_IMAGE_FETCH_MAX_PIXELS": "KernelConfig.image_fetch_max_pixels",
     "GPTQMODEL_INTERNAL_GGUF_DEQUANT_DEVICE": "KernelConfig.gguf_dequant_device",
     "GPTQMODEL_INTERNAL_GGUF_DEQUANT_MAX_BYTES": "KernelConfig.gguf_dequant_chunk_bytes",
-    "GPTQMODEL_INTERNAL_GGUF_QUANTIZED_LOADER": "KernelConfig.gguf_native_quantized_loader",
+    "GPTQMODEL_INTERNAL_GGUF_QUANTIZED_LOADER": "RuntimeConfig.gguf_native_quantized_loader",
     # The direct-to-Torch dense GGUF import redirected Transformers' loader and
     # was removed with every other Transformers patch; it has no replacement.
     "GPTQMODEL_INTERNAL_GGUF_TORCH_LOADER": None,

@@ -15,7 +15,7 @@ GPT-QModel supplies the model-specific grouping, device placement and dtype poli
 - **`device_map` and `max_memory` are removed from GPT-QModel APIs.**
   `GPTQModel.load` raises `TypeError` for
   `device_map=`, `max_memory=`, `offload_folder=`, `offload_state_dict=` and
-  `offload_buffers=`. Use `placement=` (a `Placement`, a target string such as
+  `offload_buffers=`. Use `placement=PlacementConfig(plan=...)` (a `Placement`, a target string such as
   `"accel"` / `"accel:0"` / `"cpu>accel:0"`, a rules dict, or
   `Placement.budget({...})`) with `offload_dir=` on the placement for `disk>` targets.
 - **External callers** own Accelerate dispatch when they load a checkpoint
@@ -198,18 +198,17 @@ flowchart TD
 
 ## Public API: `placement=`
 
-GPT-QModel does not consume Accelerate's placement vocabulary. `GPTQModel.load` takes `placement=`
-and `device=`:
+Use `GPTQModel.load(src, placement=PlacementConfig(device=..., plan=..., p2p=...))`. Each argument below belongs to `PlacementConfig`.
 
 | Argument | Meaning |
 | --- | --- |
-| `placement=Placement(...)` | used as is (bound to the model when it is a policy) |
-| `placement="accel"` / `"accel:auto"` | `accel:auto` |
-| `placement="accel:1"`, `"cuda:1"`, `"cpu"`, `"cpu>accel:0"`, `torch.device` | the whole model on that target |
-| `placement={"": "accel:0", "model.layers.[16:]": "accel:1"}` | those rules (the Placement language) |
-| `placement=Placement.budget({...})` | budget packing (quantized loads use GPT-QModel's deterministic layer-wise builder under the budget) |
+| `plan=Placement(...)` | used as is (bound to the model when it is a policy) |
+| `plan="accel"` / `"accel:auto"` | `accel:auto` |
+| `plan="accel:1"`, `"cuda:1"`, `"cpu"`, `"cpu>accel:0"`, `torch.device` | the whole model on that target |
+| `plan={"": "accel:0", "model.layers.[16:]": "accel:1"}` | those rules (the Placement language) |
+| `plan=Placement.budget({...})` | budget packing (quantized loads use GPT-QModel's deterministic layer-wise builder under the budget) |
 | `device="accel:1"` / `"cuda:1"` / `("accel:0", "accel:1")` | one device (whole model) or a device pool (layer-wise split) |
-| `placement=Placement(rules, offload_dir=...)` | directory for `disk>` targets, retained when binding a policy |
+| `plan=Placement(rules, offload_dir=...)` | directory for `disk>` targets, retained when binding a policy |
 
 Passing `device_map=`, `max_memory=`, `offload_folder=`, `offload_state_dict=`
 or `offload_buffers=` raises `TypeError` naming the replacement: there is no
@@ -378,7 +377,7 @@ flowchart TD
 - `CpuOffload` and `AlignDevicesHook` drive packed modules that own only
   buffers.
 - A `cpu>` entry that spans decoder blocks (for example the whole-model
-  `placement="cpu>accel:0"`) is split into its placement units, so the
+  `placement=PlacementConfig(plan="cpu>accel:0")`) is split into its placement units, so the
   `CpuOffload` chain holds one unit on the accelerator at a time, and the
   entry module sends the chain's last unit back to CPU when its forward
   returns. Before, a whole-model rule was a chain of one and stayed resident

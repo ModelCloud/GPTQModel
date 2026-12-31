@@ -127,7 +127,7 @@ def test_nested_omniasr_ctc_processor_labels_and_greedy_padding(native_snapshot)
 @pytest.mark.parametrize("method", [GPTQConfig, AWQConfig])
 def test_omniasr_ctc_quantization_and_offline_reload(tmp_path, native_snapshot, method):
     root, folder = native_snapshot
-    common = {"backend": BACKEND.TORCH, "dtype": torch.bfloat16, "attn": EagerAttn()}
+    common = {'backend': BACKEND.TORCH, 'dtypes': DtypeConfig(compute=torch.bfloat16), 'attn': EagerAttn()}
     dense = GPTQModel.load(root, hub=HubConfig(subfolder=folder, offline=True), placement=PlacementConfig(device="cpu"), **common)
     norms = {name: param.detach().clone() for name, param in dense.model.named_parameters()
              if ".layer_norm." in name or ".final_layernorm." in name}

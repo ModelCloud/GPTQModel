@@ -9,7 +9,16 @@ import numpy as np
 import pytest
 import torch
 
-from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, GPTQConfig, GPTQModel, HubConfig, PlacementConfig
+from gptqmodel import (
+    BACKEND,
+    AWQConfig,
+    CalibrationConfig,
+    DtypeConfig,
+    GPTQConfig,
+    GPTQModel,
+    HubConfig,
+    PlacementConfig,
+)
 from gptqmodel.models.definitions.video_llama_3 import VideoLlama3QModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.runtime import TokenizersBackend
@@ -177,7 +186,7 @@ def test_processor_and_checkpoint_quantized_round_trip(tmp_path, quantizer):
     model.save(source, state_dict=weights, save_original_format=False)
 
     method = quantizer(bits=4, group_size=16, device="cpu", offload_to_disk=True, fallback=None)
-    load_options = {"dtype": torch.bfloat16, "backend": BACKEND.TORCH, "hub": HubConfig(offline=True)}
+    load_options = {'dtypes': DtypeConfig(compute=torch.bfloat16), 'backend': BACKEND.TORCH, 'hub': HubConfig(offline=True)}
     wrapped = GPTQModel.load(source, quant=method, **load_options)
     data = wrapped.processor(**args)
     assert data.image_grid_thw.tolist() == [[1, 2, 4]]

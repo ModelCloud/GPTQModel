@@ -263,7 +263,9 @@ def _run(mode, checkpoint, device, destination, state_atol=None):
 
         attn = "sdpa" if family in ("youtu", "telechat", "nanbeige", "doge", "lfm3") else "eager"
         wrapped = GPTQModel.load(
-            str(checkpoint), backend=BACKEND.TORCH, placement=PlacementConfig(device=device), dtypes=DtypeConfig(compute=torch.float16), attn=None if family in ("mamba", "mamba2", "falcon_mamba") else AttnConfig(attn),
+            str(checkpoint), backend=BACKEND.TORCH, placement=PlacementConfig(device=device),
+            dtypes=DtypeConfig(compute=torch.float16),
+            attn=None if family in ("mamba", "mamba2", "falcon_mamba") else AttnConfig(attn),
         )
         model = wrapped.model.eval()
         from safetensors import safe_open

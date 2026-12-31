@@ -108,7 +108,8 @@ def test_checkpoint_keeps_independent_automatic_eora_batch_size(tmp_path, monkey
             )
             model = GPTQModel.load(str(native), quant=qcfg, backend=BACKEND.TORCH)
             adapter = Lora(rank=4, path=f"{checkpoint.path}-adapter")
-            model.quantize(calibration, backend=BACKEND.TORCH, checkpoint=checkpoint, adapter=adapter)
+            model.quantize_config.adapter = adapter
+            model.quantize(calibration, backend=BACKEND.TORCH, checkpoint=checkpoint)
             model.save(tmp_path / label)
         return (
             load_file(tmp_path / label / "model.safetensors"),

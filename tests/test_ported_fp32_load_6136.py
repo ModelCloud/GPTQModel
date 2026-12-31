@@ -33,7 +33,7 @@ from tokenizers.models import WordLevel
 from tokenizers.pre_tokenizers import Whitespace
 from transformers import PreTrainedTokenizerFast
 
-from gptqmodel import GPTQModel, PlacementConfig
+from gptqmodel import DtypeConfig, GPTQModel, PlacementConfig
 from gptqmodel.models.definitions.qwen2_5_omni import Qwen2_5_OmniGPTQ
 from gptqmodel.models.ports.native.hunyuan_v1_moe.configuration_hunyuan_v1_moe import HunYuanMoEV1Config
 from gptqmodel.models.ports.native.hunyuan_v1_moe.modeling_hunyuan_v1_moe import HunYuanMoEV1ForCausalLM
@@ -321,7 +321,7 @@ def test_qwen2_5_omni_bf16_checkpoint_loads_with_token2wav_in_fp32(tmp_path, mon
     _skip_qwen2_5_omni_optional_load_requirements(monkeypatch)
     _write_qwen2_5_omni_checkpoint(tmp_path)
 
-    load_kwargs = {} if dtype is None else {"dtype": dtype}
+    load_kwargs = {} if dtype is None else {'dtypes': DtypeConfig(compute=dtype)}
     loaded = GPTQModel.load(str(tmp_path), placement=PlacementConfig(device="cpu"), **load_kwargs)
 
     assert isinstance(loaded.model, Qwen2_5OmniForConditionalGeneration)

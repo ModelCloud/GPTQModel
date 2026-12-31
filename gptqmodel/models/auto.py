@@ -11,7 +11,6 @@ import os
 from .._alloc_conf import apply_default_alloc_conf
 from ..utils.logger import setup_logger
 from ..utils.engram import EngramConfig, quantize_engrams
-from ..utils.leapquant import LeapQuantConfig
 from ..utils.kv_policy import KVCacheConfig
 from ..utils.quant_metadata import describe_unsupported_metadata, find_unsupported_metadata
 
@@ -80,7 +79,7 @@ from ..utils.linalg_warmup import (  # noqa: E402
     kick_torch_quantize_prewarm,
 )
 from ..utils.model import auto_dtype, find_modules  # noqa: E402
-from ..utils.kernel import KernelConfig, configure_kernel, resolve_kernel_config  # noqa: E402
+from ..utils.kernel import configure_kernel, resolve_kernel_config  # noqa: E402
 from ..dtypes import DtypeConfig, DtypePlan  # noqa: E402
 from ..load_config import HubConfig, RemoteCodeConfig, apply_load_controls  # noqa: E402
 from ..kernel_capabilities import KERNEL_FEATURE, KERNEL_TRAIT, Compatibility, CompatibilityIssue, KernelCapabilities
@@ -1837,17 +1836,17 @@ class GPTQModel:
             remote: Optional[RemoteCodeConfig] = None,
             adapter: Optional[Adapter | Dict | RemoteAdapter] = None,
             fuse: bool = False,
-            kernel: Optional[Union[KernelConfig, Dict]] = None,
             module_tree: Optional[Union[str, List[Any], tuple]] = None,
             runtime: Optional[RuntimeConfig] = None,
             attn: Optional[AttnConfig] = None,
-            state: Optional["LeapQuantConfig"] = None,
             tokenizer: Optional[TokenizerBase] = None,
             convert_bin: bool = False,
             engram: Optional[EngramConfig] = None,
             kv: Optional[KVCacheConfig] = None,
             **kwargs,
     ):
+        if "kernel" in kwargs:
+            raise TypeError("Use a typed backend and runtime=RuntimeConfig(...) instead of kernel=")
         if "device" in kwargs or "p2p" in kwargs:
             raise TypeError("Use placement=PlacementConfig(device=..., p2p=...)")
         if placement is not None and not isinstance(placement, PlacementConfig):
@@ -1875,7 +1874,7 @@ class GPTQModel:
         validate_checkpoint_auth(auth)
         ensure_nofile_limit()
         for key in (
-            "_dense_dtypes", "token", "use_auth_token", "torch_dtype", "quantize_config", "state_quant", "kv_quant", "kv_cache", "kv_config",
+            "_dense_dtypes", "token", "use_auth_token", "torch_dtype", "quantize_config", "state", "state_quant", "kv_quant", "kv_cache", "kv_config",
             "auto_bin_to_safetensor", "allow_remote_adapter", "adapter_revision", "adapter_sha256",
         ):
             if key in kwargs:
@@ -1887,11 +1886,6 @@ class GPTQModel:
         quantize_config = quant
         if kv is not None and not isinstance(kv, KVCacheConfig):
             raise TypeError("kv must be a KVCacheConfig")
-        if state is not None and kv is not None and kv.quant is not None:
-            raise ValueError(
-                "GPTQModel.load: `state` (LeapQuant) and `kv` "
-                "cannot be combined yet."
-            )
         if type(fuse) is not bool:
             raise TypeError("Fusion enabled must be bool")
         if type(convert_bin) is not bool:
@@ -1910,8 +1904,8 @@ class GPTQModel:
             p2p = p2p or quantize_config.p2p
             quantize_config.p2p = p2p
         # Source definitions resolve the original options against the quantization config.
-        requested_backend, requested_kernel = backend, kernel
-        backend, kernel = resolve_quantize_backend(backend, quantize_config, kernel, runtime)
+        requested_backend = backend
+        backend, kernel = resolve_quantize_backend(backend, quantize_config, runtime=runtime)
         _install_kernel_policy(kernel)
         if quantize_config is not None:
             _kick_quantize_prewarms(device, placement, kwargs, quantize_config=quantize_config)
@@ -2060,7 +2054,7 @@ class GPTQModel:
                 backend=requested_backend,
                 profile=profile,
                 trust_remote_code=trust_remote_code,
-                kernel=requested_kernel,
+                kernel=None,
                 runtime=runtime,
                 p2p=p2p,
                 module_tree=module_tree,
@@ -2087,8 +2081,6 @@ class GPTQModel:
                 m.dtypes = DtypePlan.from_model(model, compute)
         if engram is not None:
             quantize_engrams(m, engram)
-        if state is not None:
-            m.enable_state_quant(state)
         if kv is not None:
             m.configure_kv(kv)
 

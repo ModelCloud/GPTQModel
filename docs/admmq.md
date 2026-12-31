@@ -337,6 +337,7 @@ configured schedule on every layer.
 ## Configuration
 
 ```python
+from gptqmodel import PlacementConfig
 from gptqmodel import ADMMQConfig, Quantize
 
 qcfg = ADMMQConfig(
@@ -353,7 +354,7 @@ qcfg = ADMMQConfig(
     pairswap_mode="always",
     pairswap_rounds=5,
 )
-job = Quantize(qcfg, model="Qwen/Qwen2.5-0.5B-Instruct", data=calibration_texts, device="cuda")
+job = Quantize(qcfg, model="Qwen/Qwen2.5-0.5B-Instruct", data=calibration_texts, placement=PlacementConfig(device="cuda"))
 job.Run().save("qwen-admmq-4bit")
 ```
 

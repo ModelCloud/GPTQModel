@@ -10,11 +10,11 @@ The package-owned `DeepSeekV41FlashQModel.loader` selects the config and model
 for the published checkpoint.
 
 ```python
-from gptqmodel import GPTQModel
+from gptqmodel import PlacementConfig, GPTQModel
 
 model = GPTQModel.load(
     src="deepseek-ai/DeepSeek-V4.1-Flash-1017",
-    placement="accel",
+    placement=PlacementConfig(plan="accel"),
 )
 ```
 

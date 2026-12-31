@@ -181,6 +181,7 @@ def test_later_processor_failure_releases_the_processors_already_built(
     monkeypatch.setattr(base_module, "processor_class", failing_processor_class)
 
     with pytest.raises(ValueError, match="EoRA processor construction failed"):
+        qmodel.quantize_config.adapter = Lora(rank=1)
         qmodel.quantize(
             CalibrationConfig(
                 dataset=CALIBRATION,
@@ -188,7 +189,6 @@ def test_later_processor_failure_releases_the_processors_already_built(
                 batch_size=1,
             ),
             backend=BACKEND.GPTQ_TORCH,
-            adapter=Lora(rank=1),
         )
 
     # The prologue must release every processor it built, not only the ones a
@@ -225,6 +225,7 @@ def test_every_built_processor_is_released_when_a_later_one_fails(
     monkeypatch.setattr(base_module, "processor_class", failing_processor_class)
 
     with pytest.raises(ValueError, match="EoRA processor construction failed"):
+        qmodel.quantize_config.adapter = Lora(rank=1)
         qmodel.quantize(
             CalibrationConfig(
                 dataset=CALIBRATION,
@@ -232,7 +233,6 @@ def test_every_built_processor_is_released_when_a_later_one_fails(
                 batch_size=1,
             ),
             backend=BACKEND.GPTQ_TORCH,
-            adapter=Lora(rank=1),
         )
 
     assert released == ["ModulePreProcessor", "GPTQProcessor"], released

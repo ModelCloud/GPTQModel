@@ -157,7 +157,7 @@ def released_names(tmp_path, request):
 def test_packed_ctc_preserves_feature_projection_and_upsampling(tmp_path, released_names, method):
     quant = method(bits=4, group_size=16, device="cpu", offload_to_disk=method is GPTQConfig)
     quant.fallback = None
-    loader = {"dtype": torch.bfloat16, "backend": BACKEND.TORCH}
+    loader = {'dtypes': DtypeConfig(compute=torch.bfloat16), 'backend': BACKEND.TORCH}
     wrapped = GPTQModel.load(tmp_path, hub=HubConfig(subfolder="release"), quant=quant, **loader)
     assert type(wrapped) is SEWCTCQModel
     assert wrapped.processor.tokenizer.encode("A B") == [4, 6, 5]
@@ -212,7 +212,7 @@ def test_standalone_encoder_features_and_packed_reload(tmp_path, released_names,
     torch.testing.assert_close(features.last_hidden_state, released_names.sew(**batch).last_hidden_state)
 
     quant = method(bits=4, group_size=16, device="cpu", offload_to_disk=method is GPTQConfig, fallback=None)
-    loader = {"dtype": torch.bfloat16, "backend": BACKEND.TORCH}
+    loader = {'dtypes': DtypeConfig(compute=torch.bfloat16), 'backend': BACKEND.TORCH}
     wrapped = GPTQModel.load(assets, quant=quant, **loader)
     if method is GPTQConfig:
         assert wrapped.checkpoint_source.resolve_tensor_source("encoder.upsample", "weight")[0] == (

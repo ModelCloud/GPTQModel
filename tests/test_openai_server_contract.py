@@ -153,7 +153,10 @@ def test_defaults_bind_loopback(model):
     assert DEFAULT_HOST == "127.0.0.1"
     assert DEFAULT_PORT == 80
 
-    defaults = inspect.signature(BaseQModel.serve).parameters
+    from gptqmodel import ServeConfig
+
+    assert inspect.signature(BaseQModel.serve).parameters["config"].default == ServeConfig()
+    defaults = inspect.signature(ServeConfig).parameters
     assert defaults["host"].default == "127.0.0.1"
     assert defaults["port"].default == 80
     # Authentication is opt-in, and the key is part of the public API.

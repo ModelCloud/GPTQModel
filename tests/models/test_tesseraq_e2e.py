@@ -108,7 +108,8 @@ def test_tiny_llama_tesseraq_roundtrip(tmp_path, quant_out, bits, checkpoint_for
             model.quantize(calibration_config, embed=QuantizeEmbed.OUTPUT)
     else:
         with pytest.raises(NotImplementedError, match="TesseraQ.*adapter"):
-            model.quantize(calibration_config, adapter=Lora(rank=1))
+            model.quantize_config.adapter = Lora(rank=1)
+            model.quantize(calibration_config)
     assert not model.quantized
     assert model.quantize_config.adapter is None
     model.quantize(calibration_config, backend=BACKEND.GPTQ_TORCH)

@@ -14,7 +14,17 @@ from tokenizers import Tokenizer
 from tokenizers.models import WordLevel
 from tokenizers.pre_tokenizers import Whitespace
 
-from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, GPTQConfig, GPTQModel, HubConfig, PlacementConfig, SDPAttn
+from gptqmodel import (
+    BACKEND,
+    AWQConfig,
+    CalibrationConfig,
+    DtypeConfig,
+    GPTQConfig,
+    GPTQModel,
+    HubConfig,
+    PlacementConfig,
+    SDPAttn,
+)
 from gptqmodel.models.ports.minicpmv4_7.configuration import MiniCPMV4_7Config, MiniCPMV4_7VisionConfig
 from gptqmodel.models.ports.minicpmv4_7.modeling import MiniCPMV4_7ForConditionalGeneration
 from gptqmodel.models.ports.minicpmv4_7.processing import MiniCPMV4_7Processor
@@ -152,7 +162,7 @@ def test_offline_quantization_keeps_canvas_processor_and_untied_weights(tmp_path
     rows = [dict(loaded(images=[Image.new("RGB", (8, 8), color)], text="name <pic> color"))
             for color in ("red", "green")]
     quant = method(bits=4, group_size=16, device="cpu", fallback=None, offload_to_disk=False)
-    options = {"backend": BACKEND.TORCH, "dtype": torch.bfloat16, "attn": SDPAttn()}
+    options = {'backend': BACKEND.TORCH, 'dtypes': DtypeConfig(compute=torch.bfloat16), 'attn': SDPAttn()}
     with eager_torch_ssm_kernels(), torch.inference_mode():
         packed = GPTQModel.load(source, hub=HubConfig(subfolder=subfolder, offline=True), quant=quant, **options)
         packed.quantize(CalibrationConfig(dataset=rows, min_length=1), backend=BACKEND.TORCH)

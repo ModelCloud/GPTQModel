@@ -23,13 +23,13 @@ generation-configuration module.
 import copy
 import json
 import os
-import warnings
 from abc import ABC, abstractmethod
 from collections.abc import Callable
 from dataclasses import dataclass, fields, is_dataclass
 from typing import TYPE_CHECKING, Any, Optional, Union
 
 from gptqmodel_torch.checkpoint_paths import validate_checkpoint_auth
+from gptqmodel_torch.kv_policy import KVCacheConfig
 
 from ....utils.hub import cached_file, resolve_revision
 from .generation_primitives import (
@@ -1678,7 +1678,7 @@ class ContinuousBatchingConfig:
     before ``init_process_group``.
     """
 
-    tokens_per_page: int = 16
+    kv: KVCacheConfig = KVCacheConfig(backend="paged")
     num_blocks: int | None = None
     max_batch_tokens: int | None = None
     max_memory_percent: float | None = None
@@ -1706,6 +1706,10 @@ class ContinuousBatchingConfig:
     cpu_group_timeout: float | None = 300.0
 
     def __post_init__(self):
+        if not isinstance(self.kv, KVCacheConfig):
+            raise TypeError("kv must be a KVCacheConfig")
+        if self.kv.backend != "paged" or self.kv.radix is not None or self.kv.quant is not None or self.kv.attn != "native":
+            raise ValueError("The runtime batch scheduler requires unquantized native paged KV without radix")
         if isinstance(self.varlen_compile_config, dict):
             self.varlen_compile_config = CompileConfig(**self.varlen_compile_config)
         if isinstance(self.decode_compile_config, dict):

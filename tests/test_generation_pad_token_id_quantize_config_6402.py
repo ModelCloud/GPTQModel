@@ -24,7 +24,7 @@ import pytest
 import torch
 from transformers import Qwen3Config, Qwen3ForCausalLM
 
-from gptqmodel import CalibrationConfig, EagerAttn, GPTQModel, Tokenizer
+from gptqmodel import CalibrationConfig, DtypeConfig, EagerAttn, GPTQModel, PlacementConfig, Tokenizer
 from gptqmodel.quantization.config import QuantizeConfig
 from gptqmodel.utils.backend import BACKEND
 from tests.tiny_tokenizer import write_tiny_tokenizer
@@ -77,15 +77,11 @@ def _quantize_config():
 
 
 def _load(path, *, quantize_config=False, tokenizer=None):
-    kwargs = {
-        "dtype": torch.float32,
-        "backend": BACKEND.TORCH,
-        "attn": EagerAttn(),
-    }
+    kwargs = {'dtypes': DtypeConfig(compute=torch.float32), 'backend': BACKEND.TORCH, 'attn': EagerAttn()}
     if quantize_config:
         kwargs["quant"] = _quantize_config()
     else:
-        kwargs["device"] = "cpu"
+        kwargs['placement'] = PlacementConfig(device='cpu')
     if tokenizer is not None:
         kwargs["tokenizer"] = tokenizer
     return GPTQModel.load(str(path), **kwargs)

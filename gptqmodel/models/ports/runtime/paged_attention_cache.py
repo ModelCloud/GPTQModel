@@ -1295,7 +1295,7 @@ class PagedAttnCache:
             kv_heads=kv_heads,
             config=self.config,
             cache_dtype=self.dtype,
-            page_size=continuous_batching_config.tokens_per_page,
+            page_size=continuous_batching_config.kv.tokens_per_page,
             allow_block_sharing=continuous_batching_config.allow_block_sharing,
         )
 

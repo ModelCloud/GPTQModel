@@ -1110,8 +1110,10 @@ def test_v41_exl3_grouped_routing_matches_expert_order(v41_checkpoint, bits, cod
     from gptqmodel.models.ports.deepseek_v41_flash.exl3 import _GroupedTables
 
     tensors = _replace_v41_experts(v41_checkpoint, bits=bits, all_experts=True, codebook=codebook)
-    kernel = KernelConfig(exl3_exact_decode=True) if exact else None
-    model = GPTQModel.load(v41_checkpoint, placement=PlacementConfig(device="cuda"), backend="exl3_exllama_v3", kernel=kernel)
+    from gptqmodel import EXL3CUDAConfig
+
+    model = GPTQModel.load(v41_checkpoint, placement=PlacementConfig(device="cuda"),
+                           backend=EXL3CUDAConfig(exact_decode=exact))
     assert model.quantize_config.codebook == codebook
     layer = model.model.layers[0].mlp
     leaves = ("trellis", "suh", "svh", codebook)

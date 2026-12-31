@@ -14,11 +14,7 @@ chunk differently. This page records the explicit policy that replaced them.
 
 ## The policy
 
-Three `KernelConfig` fields own the decision. They are accepted through
-`kernel=KernelConfig(...)` (or an equivalent mapping) and through the shared
-`RuntimeConfig` adapter; typed backend configurations such as
-`GGUFTorchConfig`/`GGUFCPPConfig` tune execution, not checkpoint loading, and
-do not expose them.
+Three `RuntimeConfig` fields control checkpoint loading. Pass the policy as `runtime=` to `GPTQModel.load`.
 
 | Field | Default | Decides |
 | --- | --- | --- |

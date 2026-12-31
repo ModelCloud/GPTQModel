@@ -562,7 +562,7 @@ def configure_kernel(config: KernelConfig | Mapping[str, Any] | None) -> KernelC
     """Install the process-wide kernel policy.
 
     Quantization installs ``BaseQuantizeConfig.kernel``; inference installs the
-    ``kernel=`` argument of ``GPTQModel.load``.  Calling it again replaces the
+    resolved backend and runtime settings from ``GPTQModel.load``.  Calling it again replaces the
     policy, and ``None`` restores the defaults.
     """
 

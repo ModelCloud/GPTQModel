@@ -719,7 +719,7 @@ def test_public_missing_model_type_uses_only_declared_architecture_and_retries(l
     root, path, payload, marker, reference = legacy_owned_checkpoint
     if bypass is not None:
         monkeypatch.setenv(BYPASS_ENV, bypass)
-    options = {"device": "cpu", "dtype": torch.float32, "attn": EagerAttn(), "hub": HubConfig(subfolder="nested", offline=True), "remote": RemoteCodeConfig(model=trust, tokenizer=trust)}
+    options = {'placement': PlacementConfig(device='cpu'), 'dtypes': DtypeConfig(compute=torch.float32), 'attn': EagerAttn(), 'hub': HubConfig(subfolder='nested', offline=True), 'remote': RemoteCodeConfig(model=trust, tokenizer=trust)}
     selected = load_model_config(root, subfolder="nested", trust_remote_code=trust)
     assert type(selected) is type(reference.config)
     assert resolve_trust_remote_code(root, subfolder="nested", trust_remote_code=trust) is False

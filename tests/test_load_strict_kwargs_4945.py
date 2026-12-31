@@ -116,7 +116,7 @@ def test_quantized_load_rejects_dtype_typo_with_a_suggestion(quantized_checkpoin
 
     message = str(excinfo.value)
     assert "`dtpye`" in message
-    assert "did you mean `dtype`" in message
+    assert "did you mean `dtypes`" in message
 
 
 def test_quantized_load_rejects_attn_implementation_typo_with_a_suggestion(

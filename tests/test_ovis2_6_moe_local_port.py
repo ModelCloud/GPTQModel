@@ -331,7 +331,7 @@ def test_public_hostile_checkpoint_is_data_only(definition, config_class, trust,
 def test_public_missing_post_ln_corrupt_payload_repair_retry(definition, config_class, offload, tmp_path):
     from safetensors.torch import load_file, save_file
 
-    from gptqmodel import BACKEND, EagerAttn, GPTQModel
+    from gptqmodel import BACKEND, DtypeConfig, EagerAttn, GPTQModel, PlacementConfig
     from gptqmodel.quantization.config import AWQConfig
 
     checkpoint(tmp_path, definition, config_class)
@@ -341,7 +341,7 @@ def test_public_missing_post_ln_corrupt_payload_repair_retry(definition, config_
     save_file(state, file, metadata={"format": "pt"})
     payload = file.read_bytes()
     file.write_bytes(b"invalid-safetensors")
-    options = {"backend": BACKEND.TORCH, "dtype": torch.float16, "device": "cpu", "attn": EagerAttn()}
+    options = {'backend': BACKEND.TORCH, 'dtypes': DtypeConfig(compute=torch.float16), 'placement': PlacementConfig(device='cpu'), 'attn': EagerAttn()}
     with pytest.raises(Exception, match="header|safetensor|buffer"):
         GPTQModel.load(str(tmp_path), **options)
     file.write_bytes(payload)

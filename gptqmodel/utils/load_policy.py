@@ -2,19 +2,29 @@
 # SPDX-License-Identifier: Apache-2.0
 """Public placement and serving policies."""
 
+from __future__ import annotations
+
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
+from typing import TYPE_CHECKING
+
+import torch
 
 from gptqmodel_torch.kv_policy import KVCacheConfig
 
 from .p2p import P2PConfig
 
 
+if TYPE_CHECKING:
+    from ..weight_loader import Placement, Target
+
+
 @dataclass(frozen=True, kw_only=True)
 class PlacementConfig:
     """Select the execution family or pool, optional module plan, and peer access."""
 
-    device: object = None
-    plan: object = None
+    device: str | int | torch.device | Sequence[str | int | torch.device] | None = None
+    plan: Placement | str | torch.device | Mapping[str, str | torch.device | Target] | None = None
     p2p: P2PConfig | None = None
 
     def __post_init__(self):

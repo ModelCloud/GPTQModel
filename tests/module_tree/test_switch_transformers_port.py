@@ -8,7 +8,16 @@ from pathlib import Path
 import pytest
 import torch
 
-from gptqmodel import AWQConfig, CalibrationConfig, EagerAttn, GPTQConfig, GPTQModel, HubConfig, PlacementConfig
+from gptqmodel import (
+    AWQConfig,
+    CalibrationConfig,
+    DtypeConfig,
+    EagerAttn,
+    GPTQConfig,
+    GPTQModel,
+    HubConfig,
+    PlacementConfig,
+)
 from gptqmodel.models.definitions.switch_transformers import SwitchTransformersQModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.switch_transformers.checkpoint import checkpoint_key
@@ -123,7 +132,7 @@ def test_switch_native_experts_pack_and_reload(tmp_path, method):
     # Tied head is recoverable from the shared source key.
     state.pop("lm_head.weight")
     dense.save(source, state_dict=state)
-    options = {"dtype": torch.bfloat16, "backend": BACKEND.TORCH, "attn": EagerAttn()}
+    options = {'dtypes': DtypeConfig(compute=torch.bfloat16), 'backend': BACKEND.TORCH, 'attn': EagerAttn()}
     quant = method(bits=4, group_size=16, device="cpu", fallback=None, offload_to_disk=method is GPTQConfig)
     wrapper = GPTQModel.load(tmp_path, quant=quant, hub=HubConfig(subfolder="assets/model", offline=True), **options)
     rng = torch.Generator().manual_seed(40)

@@ -189,7 +189,7 @@ def test_qianfan_ocr_loads_selected_processor_assets(tmp_path, checkpoint):
     root_template = tmp_path / "chat_template.jinja"
     root_template.write_text("wrong template")
 
-    opts = {"device": "cpu", "dtype": torch.float32}
+    opts = {'placement': PlacementConfig(device='cpu'), 'dtypes': DtypeConfig(compute=torch.float32)}
     direct = GPTQModel.load(selected, hub=HubConfig(offline=True), **opts)
     nested = GPTQModel.load(tmp_path, hub=HubConfig(offline=True, subfolder=subfolder), **opts)
     square = Image.new("RGB", (32, 32), "green")

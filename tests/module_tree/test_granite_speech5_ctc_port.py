@@ -15,6 +15,7 @@ from gptqmodel import (
     BACKEND,
     AWQConfig,
     CalibrationConfig,
+    DtypeConfig,
     EagerAttn,
     GPTQConfig,
     GPTQModel,
@@ -160,7 +161,7 @@ def nested(tmp_path):
 @pytest.mark.parametrize("method", [GPTQConfig, AWQConfig])
 def test_nested_processor_checkpoint_and_packed_ctc(tmp_path, nested, method):
     path, folder = nested
-    params = {"backend": BACKEND.TORCH, "dtype": torch.bfloat16, "attn": EagerAttn()}
+    params = {'backend': BACKEND.TORCH, 'dtypes': DtypeConfig(compute=torch.bfloat16), 'attn': EagerAttn()}
     quant = method(bits=4, group_size=16, device="cpu", offload_to_disk=method is GPTQConfig, fallback=None)
     wrapper = GPTQModel.load(path, hub=HubConfig(subfolder=folder), quant=quant, **params)
     if wrapper.checkpoint_source is not None:

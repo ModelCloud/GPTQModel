@@ -30,7 +30,7 @@ plan = model.fuse(overrides={"model.layers.0.mlp": False})
 
 # Optional opt-in at loading or quantization finalization.
 model = GPTQModel.load(src="/path/to/quantized-llama", fuse=True)
-# model = Quantize("gptq:int4", model=source, data=calibration).Run(fuse=True).model
+# model = Quantize("gptq:int4", model=source, data=calibration, fuse=True).Run().model
 # plan = model.fuse()                      # Reapply and receive the current plan
 ```
 
@@ -473,7 +473,7 @@ policy resolves during planning; it adds no policy lookup to the token loop.
 | Two eligible profiles target the same parent | `ValueError` before installation; no ambiguous overlapping groups |
 | Valid profile, incompatible layer/config/kernel | Record a skipped group and its reason |
 
-Constructor opt-in and `quantize(..., fuse=True)` preflight the same definition
+Load-time opt-in with `fuse=True` preflights the definition
 before calibration. The profile grants eligibility; caller opt-in controls
 activation. An inherited definition can set `fusable = None` to reject fusion.
 

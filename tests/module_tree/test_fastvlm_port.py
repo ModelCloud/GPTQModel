@@ -10,7 +10,16 @@ import torch
 from PIL import Image
 from tokenizers import Tokenizer
 
-from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, GPTQConfig, GPTQModel, HubConfig, PlacementConfig
+from gptqmodel import (
+    BACKEND,
+    AWQConfig,
+    CalibrationConfig,
+    DtypeConfig,
+    GPTQConfig,
+    GPTQModel,
+    HubConfig,
+    PlacementConfig,
+)
 from gptqmodel.models.definitions.fastvlm import FastVlmQModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.fastvlm.configuration import FastVlmConfig
@@ -145,7 +154,7 @@ def test_fastvlm_nested_assets_and_checkpoint_round_trip(tmp_path, quantizer):
     _fixture(tmp_path, image_size=64)
     _fixture(source)
     config = quantizer(bits=4, group_size=16, device="cpu", offload_to_disk=True, fallback=None)
-    args = {"dtype": torch.bfloat16, "backend": BACKEND.TORCH}
+    args = {'dtypes': DtypeConfig(compute=torch.bfloat16), 'backend': BACKEND.TORCH}
     wrapper = GPTQModel.load(tmp_path, hub=HubConfig(subfolder=folder, offline=True), quant=config, **args)
     direct = FastVlmQModel.loader.load_processor(source, local_files_only=True)
     rows = [_prepare(wrapper.processor, color) for color in ("purple", "orange")]

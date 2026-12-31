@@ -56,13 +56,15 @@ class TorchConfig(BackendConfig):
     backend: ClassVar[BACKEND] = BACKEND.GPTQ_TORCH
     _kernel_fields: ClassVar[dict[str, str]] = {
         name: f"torch_{name}"
-        for name in ("streaming", "stream_tile", "triton_dequant", "rocm_gemv", "rocm_gemm")
+        for name in ("streaming", "stream_tile", "triton_dequant", "rocm_gemv", "rocm_gemm", "cache_weights", "lookahead")
     }
     streaming: bool = False
     stream_tile: int = 512
     triton_dequant: Optional[bool] = None
     rocm_gemv: bool = True
     rocm_gemm: bool = True
+    cache_weights: bool = False
+    lookahead: bool = False
 
 
 @dataclass(frozen=True)
@@ -137,11 +139,13 @@ class EXL3CUDAConfig(BackendConfig):
 
     backend: ClassVar[BACKEND] = BACKEND.EXL3_EXLLAMA_V3
     _kernel_fields: ClassVar[dict[str, str]] = {
+        "exact_decode": "exl3_exact_decode",
         "fp16_gemv": "exl3_fp16_gemv",
         "fused_gemm": "exl3_fused_gemm",
         "int8_gemv": "exl3_int8_gemv",
         "tile_batch": "exl3_tile_batch",
     }
+    exact_decode: bool = False
     fp16_gemv: bool = False
     fused_gemm: bool = False
     int8_gemv: int = 0
@@ -277,6 +281,7 @@ class RuntimeConfig(_KernelSettings):
     cpu_pack_workers: Optional[int] = None
     pool_intraop_threads: Optional[int] = None
     floatx_cpu_threads: Optional[int] = None
+    gguf_native_quantized_loader: bool = True
     gguf_dequant_device: Optional[str] = None
     gguf_dequant_chunk_bytes: int = 256 * 1024 * 1024
     # ccache/sccache launcher that torch >= 2.13 prepends to JIT kernel
@@ -291,6 +296,37 @@ class RuntimeConfig(_KernelSettings):
     exl3_capture_batch_spool: Optional[str] = None
     exl3_capture_batch_checkpoint_interval: int = 1
     exl3_capture_frontier: Optional[str] = None
+    # Shared numerical, build and resource controls without a backend-specific owner.
+    gptq_fused_block_update: bool = True
+    npu_cholesky_block_size: int = 64
+    floatx_cpu_native_fp8: bool = False
+    floatx_cpu_simd_level: int = 2
+    fp8_scaled_mm: Optional[bool] = None
+    cpu_bf16x3_matmul: bool = True
+    disable_bitblas: bool = False
+    bitblas_enable_tuning: Optional[bool] = None
+    gsq_disable_cuda_relaxation: bool = False
+    gsq_disable_hip_relaxation: bool = False
+    fitq_cpu_isa: Optional[int] = None
+    rocm_quant_blas: Optional[str] = None
+    metal_linalg: bool = True
+    mlx_grid_fit: bool = True
+    mlx_gptq_block: bool = True
+    cpu_pack_start_method: Optional[str] = None
+    linear_prewarm: bool = True
+    quantize_prewarm: bool = True
+    pool_prewarm: bool = True
+    machete_offline: bool = False
+    nf12_hip_force_dot_fallback: bool = False
+    tt_cooldown_secs: Optional[float] = None
+    tt_gddr_soft_limit_c: Optional[float] = None
+    tt_gddr_max_wait_secs: Optional[float] = None
+    image_fetch_max_bytes: Optional[int] = None
+    image_fetch_max_pixels: Optional[int] = None
+    kernel_rebuild: bool = False
+    nvcc_compile_level: Optional[str] = None
+    torch_ops_lock_timeout: Optional[float] = None
+    qqq_chunked_fallback: bool = False
 
 
 Backend = Union[str, BACKEND, BackendConfig]

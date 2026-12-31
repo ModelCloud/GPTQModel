@@ -15,6 +15,7 @@ from gptqmodel import (
     BACKEND,
     AWQConfig,
     CalibrationConfig,
+    DtypeConfig,
     EagerAttn,
     GPTQConfig,
     GPTQModel,
@@ -132,7 +133,7 @@ def test_processor_and_streaming_after_cache_wrap(checkpoint):
 @pytest.mark.parametrize("method", [GPTQConfig, AWQConfig])
 def test_packed_checkpoint_keeps_mimi_and_transcribes(checkpoint, tmp_path, method):
     src, subfolder, dense = checkpoint
-    options = {"dtype": torch.bfloat16, "attn": EagerAttn(), "backend": BACKEND.TORCH}
+    options = {'dtypes': DtypeConfig(compute=torch.bfloat16), 'attn': EagerAttn(), 'backend': BACKEND.TORCH}
     quant = method(bits=4, group_size=16, device="cpu", fallback=None, sym=method is GPTQConfig,
                    offload_to_disk=method is GPTQConfig)
     model = GPTQModel.load(src, hub=HubConfig(subfolder=subfolder, offline=True), quant=quant, **options)

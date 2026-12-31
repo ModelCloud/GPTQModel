@@ -76,7 +76,8 @@ def test_generator_calibration_with_lora_adapter(tiny_llama_dir, tmp_path):
     lora_dir = tmp_path / "lora"
     model = GPTQModel.load(tiny_llama_dir, quant=QuantizeConfig(bits=4, group_size=128))
 
-    model.quantize(CalibrationConfig(dataset=_generator(), batch_size=4), adapter=Lora(rank=4, path=str(lora_dir)))
+    model.quantize_config.adapter = Lora(rank=4, path=str(lora_dir))
+    model.quantize(CalibrationConfig(dataset=_generator(), batch_size=4))
 
     assert model.quantized
     # EoRA adapters are generated during quantize() and persisted by save().
@@ -88,13 +89,13 @@ def test_generator_adapter_calibration_dataset(tiny_llama_dir, tmp_path):
     lora_dir = tmp_path / "lora"
     model = GPTQModel.load(tiny_llama_dir, quant=QuantizeConfig(bits=4, group_size=128))
 
+    model.quantize_config.adapter = Lora(rank=4, path=str(lora_dir))
     model.quantize(
         CalibrationConfig(
             dataset=_texts(),
             batch_size=4,
             adapter_dataset=(text for text in _texts()),
         ),
-        adapter=Lora(rank=4, path=str(lora_dir)),
     )
 
     assert model.lora_results

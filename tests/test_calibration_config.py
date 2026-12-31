@@ -355,9 +355,9 @@ def test_adapter_dataset_feeds_only_the_eora_pass(tiny_llama_dir, tmp_path, monk
     main_texts = _texts(8)
     adapter_texts = [text.upper() for text in _texts(4)]
     model = GPTQModel.load(tiny_llama_dir, quant=QuantizeConfig(bits=4, group_size=32), placement=PlacementConfig(device="cpu"))
+    model.quantize_config.adapter = Lora(rank=4, path=str(tmp_path / 'lora'))
     model.quantize(
         CalibrationConfig(dataset=main_texts, batch_size=4, adapter_dataset=adapter_texts),
-        adapter=Lora(rank=4, path=str(tmp_path / "lora")),
     )
 
     assert model.quantized

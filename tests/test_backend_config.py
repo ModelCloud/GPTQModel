@@ -104,7 +104,7 @@ def test_shared_runtime_and_backend_options_are_composed_without_global_mutation
 
 
 def test_conflicting_policies_fail_before_checkpoint_access():
-    with pytest.raises(ValueError, match="cpu_workers"):
+    with pytest.raises(TypeError, match="kernel="):
         GPTQModel.load("does-not-exist", runtime=RuntimeConfig(cpu_workers=2), kernel=KernelConfig(cpu_workers=3))
 
 
@@ -523,7 +523,7 @@ def test_load_rejects_competing_quantization_controls():
     quant = QuantizeConfig(runtime=RuntimeConfig(cpu_pack_workers=2), kernel=KernelConfig(cpu_workers=3))
     with pytest.raises(ValueError, match="Conflicting runtime"):
         GPTQModel.load("unused", quant=quant, runtime=RuntimeConfig(cpu_pack_workers=4))
-    with pytest.raises(ValueError, match="Conflicting kernel"):
+    with pytest.raises(TypeError, match="kernel="):
         GPTQModel.load("unused", quant=quant, kernel=KernelConfig(cpu_workers=4))
     assert quant.runtime.cpu_pack_workers == 2
     assert quant.kernel.cpu_workers == 3

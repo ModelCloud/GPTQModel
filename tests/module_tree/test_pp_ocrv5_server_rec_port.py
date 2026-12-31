@@ -153,7 +153,7 @@ def test_calibration_packs_svtr_and_preserves_dense_server_and_ctc_weights(tmp_p
     source = tmp_path / "source"
     dense = _fixture(source, _CHARACTERS)
     quant = quant_config(bits=4, group_size=-1, device="cpu", fallback=None, offload_to_disk=True)
-    options = {"dtype": torch.bfloat16, "backend": BACKEND.TORCH, "hub": HubConfig(offline=True), "attn": SDPAttn()}
+    options = {'dtypes': DtypeConfig(compute=torch.bfloat16), 'backend': BACKEND.TORCH, 'hub': HubConfig(offline=True), 'attn': SDPAttn()}
     working = GPTQModel.load(source, quant=quant, **options)
     geometry = {"height": 48, "width": 96}
     rows = []

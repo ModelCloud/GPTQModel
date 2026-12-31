@@ -12,6 +12,7 @@ from gptqmodel import (
     BACKEND,
     AWQConfig,
     CalibrationConfig,
+    DtypeConfig,
     EagerAttn,
     GPTQConfig,
     GPTQModel,
@@ -132,7 +133,7 @@ def test_small_packed_waveform_reloads_with_tokenicer(tmp_path, nested_checkpoin
     assert type(tokenizer).__module__ == "tokenicer.compat.tokenization.legacy_vits"
     tokens = tokenizer("a b", return_tensors="pt")
     torch.testing.assert_close(native.state_dict(), dense.state_dict(), rtol=0, atol=0)
-    options = {"dtype": torch.bfloat16, "backend": BACKEND.TORCH, "attn": EagerAttn()}
+    options = {'dtypes': DtypeConfig(compute=torch.bfloat16), 'backend': BACKEND.TORCH, 'attn': EagerAttn()}
     quant = method(bits=4, group_size=16, device="cpu", fallback=None, offload_to_disk=method is GPTQConfig)
     model = GPTQModel.load(tmp_path, quant=quant, hub=HubConfig(subfolder=subfolder, offline=True), **options)
     rows = [model.tokenizer(text, return_tensors="pt") for text in ("a b c d", "b a d c", "a c d b")]

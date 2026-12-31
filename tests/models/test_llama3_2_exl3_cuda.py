@@ -187,7 +187,7 @@ def test_llama3_2_1b_instruct_exl3_w35_quantize_reload_and_quality(tmp_path):
     source = _local_directory("GPTQMODEL_EXL3_E2E_MODEL_DIR")
     data_dir = _local_directory("GPTQMODEL_EXL3_E2E_DATA_DIR")
     checkpoint = tmp_path / "exl3-llama-1b-w35"
-    options = {"dtype": torch.bfloat16, "attn": SDPAttn()}
+    options = {'dtypes': DtypeConfig(compute=torch.bfloat16), 'attn': SDPAttn()}
 
     tokenizer = AutoTokenizer.from_pretrained(source, local_files_only=True)
     tokenizer.pad_token = tokenizer.pad_token or tokenizer.eos_token

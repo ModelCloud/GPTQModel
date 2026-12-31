@@ -10,7 +10,17 @@ import torch
 from PIL import Image
 from tokenizers import Tokenizer
 
-from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, GPTQConfig, GPTQModel, HubConfig, PlacementConfig, SDPAttn
+from gptqmodel import (
+    BACKEND,
+    AWQConfig,
+    CalibrationConfig,
+    DtypeConfig,
+    GPTQConfig,
+    GPTQModel,
+    HubConfig,
+    PlacementConfig,
+    SDPAttn,
+)
 from gptqmodel.models.definitions.deepseek_vl_hybrid import DeepSeekVLHybridQModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.deepseek_vl_hybrid.checkpoint import normalize_checkpoint
@@ -193,7 +203,7 @@ def test_nested_checkpoint_round_trip_preserves_distinct_head_and_sam_weights(tm
     _write_fixture(tmp_path, image_size=12)
     _write_fixture(source, image_size=16)
     config = quantizer(bits=4, group_size=16, device=device, offload_to_disk=offload, fallback=None)
-    args = {"dtype": torch.bfloat16, "backend": BACKEND.TORCH, "attn": SDPAttn()}
+    args = {'dtypes': DtypeConfig(compute=torch.bfloat16), 'backend': BACKEND.TORCH, 'attn': SDPAttn()}
     wrapper = GPTQModel.load(tmp_path, hub=HubConfig(offline=True, subfolder=folder), quant=config, **args)
     direct = DeepSeekVLHybridQModel.loader.load_processor(source, local_files_only=True)
     rows = [_prepare(wrapper.processor, color) for color in ("purple", "orange")]

@@ -611,7 +611,7 @@ def _run_paro_case(
         model_path,
         quant=qcfg,
         remote=RemoteCodeConfig(model=False, tokenizer=False),
-        dtypes=DtypeConfig(compute=normalized_dtype),
+        dtypes=DtypeConfig.from_compute(normalized_dtype),
     )
     _prepare_eval_tokenizer(model)
     # Layer-scope live optimization pins the portable PyTorch rotation path
@@ -702,7 +702,7 @@ def run_paro_first_layer_case(
         model_path,
         quant=QuantizeConfig(method=METHOD.PARO, format=FORMAT.PARO),
         remote=RemoteCodeConfig(model=False, tokenizer=False),
-        dtypes=DtypeConfig(compute=normalized_dtype),
+        dtypes=DtypeConfig.from_compute(normalized_dtype),
         placement=PlacementConfig(plan=_single_gpu_placement()),
     )
     dynamic = build_prefix_layer_dynamic(probe_model, num_quant_layers=num_quant_layers)
@@ -809,7 +809,7 @@ def run_paro_selected_modules_case(
         model_path,
         quant=QuantizeConfig(method=METHOD.PARO, format=FORMAT.PARO),
         remote=RemoteCodeConfig(model=False, tokenizer=False),
-        dtypes=DtypeConfig(compute=normalized_dtype),
+        dtypes=DtypeConfig.from_compute(normalized_dtype),
         placement=PlacementConfig(plan=_single_gpu_placement()),
     )
     dynamic = build_selected_modules_dynamic(probe_model, layer_idx=layer_idx, module_names=module_names)

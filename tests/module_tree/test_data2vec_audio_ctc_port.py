@@ -168,7 +168,7 @@ def test_standalone_encoder_dense(tmp_path, encoder_checkpoint, bare):
 @torch.no_grad()
 def test_standalone_encoder_round_trip(tmp_path, encoder_checkpoint, method):
     quant = method(bits=4, group_size=16, device="cpu", offload_to_disk=method is GPTQConfig, fallback=None)
-    options = {"dtype": torch.bfloat16, "backend": BACKEND.TORCH}
+    options = {'dtypes': DtypeConfig(compute=torch.bfloat16), 'backend': BACKEND.TORCH}
     model = GPTQModel.load(tmp_path, quant=quant, **options)
     assert type(model) is Data2VecAudioEncoderQModel
     assert not hasattr(model.model, "lm_head")

@@ -117,9 +117,9 @@ def test_eora_quantized_model_saves_twice_with_complete_adapters(tiny_llama_dir,
         backend=BACKEND.GPTQ_TORCH,
     )
 
+    model.quantize_config.adapter = Lora(rank=4, path=str(tmp_path / 'adapter-0'))
     model.quantize(
         CalibrationConfig(dataset=_calibration_texts(), batch_size=2),
-        adapter=Lora(rank=4, path=str(tmp_path / "adapter-0")),
     )
 
     first_base = tmp_path / "export-1"
@@ -190,9 +190,9 @@ def test_eora_quantized_model_saves_to_pathlike_directories(tiny_llama_dir, tmp_
         quant=QuantizeConfig(bits=4, group_size=32, desc_act=False, device="cpu"),
         backend=BACKEND.GPTQ_TORCH,
     )
+    model.quantize_config.adapter = Lora(rank=4, path=tmp_path / 'adapter-0')
     model.quantize(
         CalibrationConfig(dataset=_calibration_texts(), batch_size=2),
-        adapter=Lora(rank=4, path=tmp_path / "adapter-0"),
     )
 
     # Adapter written to the configured `Lora.path`.

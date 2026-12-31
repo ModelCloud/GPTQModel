@@ -3666,12 +3666,8 @@ class BaseQModel(nn.Module):
         # is the tokenizer `save()` writes and `generate()` uses.
         tokenizer: Optional[TokenizerBase] = None,
         backend: Optional[Backend] = BACKEND.AUTO,
-        # eora adapter generation needs config Lora(rank=1, path='lora.safetensors');
-        # its samples are `CalibrationConfig.adapter_dataset`.
-        adapter: Adapter = None,
         embed: Optional[Union[QuantizeEmbedConfig, QuantizeEmbed]] = None,
         checkpoint: Optional["CheckpointConfig"] = None,
-        fuse: Optional[bool] = None,
         # Weight-only direct-pack methods skip the
         # logging-only weight-error MAE by default; requesting it reconstructs
         # every dense weight. It never changes the packed payload.
@@ -3745,7 +3741,7 @@ class BaseQModel(nn.Module):
         if self.quantize_config.method == METHOD.TESSERAQ:
             if embed_quant_config is not None:
                 raise NotImplementedError("TesseraQ does not support `embed` quantization.")
-            if adapter is not None or self.quantize_config.adapter is not None:
+            if self.quantize_config.adapter is not None:
                 raise NotImplementedError("TesseraQ does not support EoRA adapter generation.")
         if embed_quant_config is not None and not self.quantized:
             embed_mode = embed_quant_config.embed_quant_mode
@@ -3791,15 +3787,8 @@ class BaseQModel(nn.Module):
         if not self.quantized and callable(resolve_tied_lm_head):
             resolve_tied_lm_head(tied=lm_head_quantization_is_tied(self))
 
-        if fuse is not None and type(fuse) is not bool:
-            raise TypeError("Fusion enabled must be bool")
-        fusion_requested = fuse if fuse is not None else getattr(self, "_auto_fusion", False)
-        if fusion_requested:
+        if getattr(self, "_auto_fusion", False):
             require_fusable_config(type(self), getattr(self.model.config, "model_type", None))
-        if fuse is not None:
-            self._auto_fusion = fuse
-            if not fuse:
-                self.fuse(False)
 
         if self.quantize_config is None or not isinstance(self.quantize_config, BaseQuantizeConfig):
             raise AttributeError("`quantize_config` must be not None")
@@ -3829,7 +3818,7 @@ class BaseQModel(nn.Module):
 
             if not isinstance(checkpoint, CheckpointConfig):
                 raise TypeError("checkpoint must be a CheckpointConfig")
-            validate_checkpoint_support(self, embed_quant_config=embed_quant_config, adapter=adapter)
+            validate_checkpoint_support(self, embed_quant_config=embed_quant_config, adapter=self.quantize_config.adapter)
 
         BaseQModel._refuse_rotated_retry(self)
         if self.quantized and embed_quant_config is None:
@@ -3858,7 +3847,7 @@ class BaseQModel(nn.Module):
                     result = quantize_llama_gsq_public(
                         self, calibration=calibration, tokenizer=tokenizer, backend=backend,
                         unsupported={
-                            "adapter": adapter,
+                            "adapter": self.quantize_config.adapter,
                             "CalibrationConfig.adapter_dataset": calibration.adapter_dataset,
                             "embed_quant_config": embed_quant_config,
                             "checkpoint": checkpoint,
@@ -3988,10 +3977,6 @@ class BaseQModel(nn.Module):
             if BITBLAS_AVAILABLE is False:
                 raise ValueError(bitblas_unavailable_reason())
 
-        # overwrite quantize_config.adapter
-        if adapter is not None:
-            self.quantize_config.adapter = adapter
-
         from ..adapter.adapter import Lora
 
         if calibration.adapter_dataset is not None and not isinstance(
@@ -3999,7 +3984,7 @@ class BaseQModel(nn.Module):
         ):
             raise ValueError(
                 "CalibrationConfig.adapter_dataset requires a `Lora` adapter "
-                "(quantize(adapter=Lora(...)) or quantize_config.adapter)."
+                "on quantize_config.adapter."
             )
 
         if self.quantize_config.method == METHOD.EXL3:
@@ -4429,7 +4414,6 @@ class BaseQModel(nn.Module):
         embed: Optional[Union[QuantizeEmbedConfig, QuantizeEmbed]] = None,
         tokenizer: Optional[TokenizerBase] = None,
         backend: Optional[BACKEND] = BACKEND.AUTO,
-        adapter: Adapter = None,
         norm: Optional[NormConfig] = None,
     ) -> Dict[str, List[Dict[str, str]]]:
         if not isinstance(calibration, CalibrationConfig):
@@ -4518,7 +4502,6 @@ class BaseQModel(nn.Module):
                     embed_quant_config=embed_quant_config,
                     tokenizer=tokenizer,
                     backend=backend,
-                    adapter=adapter,
                 )
             if norm is not None:
                 result = dict(result or {})
@@ -4778,7 +4761,6 @@ class BaseQModel(nn.Module):
         embed_quant_config: QuantizeEmbedConfig,
         tokenizer: Optional[TokenizerBase],
         backend: Optional[BACKEND],
-        adapter: Adapter,
     ):
         # Quantized checkpoint loading may use only a device map, leaving the
         # quantization device unset. Requantization still needs a concrete
@@ -4834,7 +4816,6 @@ class BaseQModel(nn.Module):
                 calibration=calibration,
                 tokenizer=tokenizer,
                 backend=backend,
-                adapter=adapter,
                 embed=embed_quant_config,
             )
         finally:
@@ -6014,12 +5995,6 @@ class BaseQModel(nn.Module):
                 "KV-cache quantization is not supported by runtime generation; "
                 "load the model with a supported softmax-attention implementation instead."
             )
-        if getattr(self, "state_quant", None) is not None:
-            raise ValueError(
-                "KV-cache quantization and LeapQuant recurrent-state "
-                "quantization cannot be combined yet."
-            )
-
         model_config = getattr(self.model, "config", None)
         if model_config is None:
             raise ValueError("KV-cache quantization requires a model config")
@@ -6670,43 +6645,17 @@ class BaseQModel(nn.Module):
     def after_model_load(self, model, load_quantized_model):
         return model
 
-    def enable_state_quant(self, config=None):
-        """Enable or disable LeapQuant recurrent-state quantization.
-
-        ``config`` is a :class:`gptqmodel.LeapQuantConfig`, or ``None`` to
-        restore the unquantized FP32 path. The setting lives on the live model
-        instances only and is never written into a checkpoint. Call this before
-        the first forward; an already-created recurrent-state cache keeps the
-        policy it was built with.
-        """
-
-        from ..utils.leapquant import LeapQuantConfig
-
-        if config is not None and not isinstance(config, LeapQuantConfig):
-            raise TypeError(f"state_quant must be a LeapQuantConfig or None, got {type(config).__name__}")
-
-        if config is not None and self.kv_config is not None and self.kv_config.quant is not None:
-            raise ValueError(
-                "KV-cache quantization and LeapQuant recurrent-state "
-                "quantization cannot be combined yet."
-            )
-        targets = []
-        if getattr(self, "_runtime_generate", None) is None:
-            targets = [module for module in self.model.modules() if getattr(module, "supports_state_quant", False)]
-        if config is not None and not targets:
-            raise ValueError(
-                f"{type(self.model).__name__} has no LeapQuant-capable linear-attention port; "
-                "supported ports are Kimi K3 KDA, Qwen3.5 and Qwen3.5-MoE GDN, "
-                "Qwen3-Next GDN, and GLM-5.3 KDA."
-            )
-        for module in targets:
-            module._gptqmodel_state_quant = config
-        self.state_quant = config
-        return self
-
     def configure_kv(self, kv: KVCacheConfig | None):
         """Replace the policy for future calls. Existing dispatchers own their snapshots."""
-        policy = resolve_kv(self, kv) if kv is not None else None
+        policy = resolve_kv(self, kv, configuring=True) if kv is not None else None
+        state = policy.state if policy is not None else None
+        previous = getattr(getattr(self, "kv_config", None), "state", None)
+        targets = []
+        if state is not None or previous is not None:
+            if getattr(self, "_runtime_generate", None) is None and not getattr(self, "_mlx_runtime", False):
+                targets = [module for module in self.model.modules() if getattr(module, "supports_state_quant", False)]
+            if state is not None and not targets:
+                raise ValueError(f"{type(self.model).__name__} has no LeapQuant-capable linear-attention port")
         config = policy.quant if policy is not None and policy.backend == "dynamic" else None
         if getattr(self, "_mlx_runtime", False):
             self.kv_config = policy
@@ -6740,6 +6689,8 @@ class BaseQModel(nn.Module):
                     f"{type(self.model).__name__} cannot use KV-cache "
                     f"quantization: {exc}"
                 ) from exc
+        for module in targets:
+            module._gptqmodel_state_quant = state
         self.kv_config = policy
         return self
 

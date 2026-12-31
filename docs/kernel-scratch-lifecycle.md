@@ -1709,7 +1709,7 @@ bounded grouped peak and the absence of a retained expanded plane.
 
 The default QQQ Torch portable GEMM decodes a full INT8 weight plane and widens
 it to FP32 for `torch.matmul`. To reduce transient weight memory, pass
-`kernel=KernelConfig(qqq_chunked_fallback=True)` to `GPTQModel.load`. This
+`runtime=RuntimeConfig(qqq_chunked_fallback=True)` to `GPTQModel.load`. This
 option leaves the fused GPU and packed CPU GEMMs ahead of the portable
 fallback. An eligible CPU `torch._int_mm` still gets first use of the INT8
 plane. If it fails, the plane is released and the failure memo skips that

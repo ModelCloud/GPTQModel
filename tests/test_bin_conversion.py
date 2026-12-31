@@ -105,7 +105,7 @@ def test_legacy_bin_with_quantization_and_packed_reload(checkpoint, monkeypatch)
     torch.save(model.state_dict(), root / "pytorch_model.bin")
     monkeypatch.setattr(torch, "load", _forbid_unpickling)
     cfg = GPTQConfig(bits=4, group_size=16, device="cpu", offload_to_disk=True)
-    kwargs = {"dtype": torch.bfloat16, "backend": BACKEND.TORCH}
+    kwargs = {'dtypes': DtypeConfig(compute=torch.bfloat16), 'backend': BACKEND.TORCH}
     wrapped = GPTQModel.load(root, quant=cfg, convert_bin=True, **kwargs)
     ids = [1, 8, 9, 10, 11, 12]
     batch = {"input_ids": [ids], "attention_mask": [[1] * len(ids)]}

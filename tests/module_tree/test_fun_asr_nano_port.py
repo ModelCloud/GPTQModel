@@ -16,6 +16,7 @@ from gptqmodel import (
     BACKEND,
     AWQConfig,
     CalibrationConfig,
+    DtypeConfig,
     EagerAttn,
     GPTQConfig,
     GPTQModel,
@@ -248,7 +249,7 @@ def test_nested_assets_and_packed_decoder_round_trip(tmp_path, nested_checkpoint
     root, subfolder = nested_checkpoint
     quant = method(bits=4, group_size=16, sym=method is GPTQConfig, device="cpu",
                    offload_to_disk=method is GPTQConfig, fallback=None)
-    args = {"backend": BACKEND.TORCH, "dtype": torch.bfloat16, "attn": EagerAttn()}
+    args = {'backend': BACKEND.TORCH, 'dtypes': DtypeConfig(compute=torch.bfloat16), 'attn': EagerAttn()}
     source = GPTQModel.load(root, hub=HubConfig(subfolder=subfolder, offline=True), quant=quant, **args)
     if source.checkpoint_source is not None:
         assert source.checkpoint_source.resolve_tensor_source("model.language_model.layers.0.self_attn.q", "weight")[0] == (

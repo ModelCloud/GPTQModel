@@ -270,13 +270,13 @@ def _compare_float32_oracle(root, regular):
 def test_unified_media_projection_follows_vision_placement(tmp_path):
     from safetensors.torch import load_file
 
-    from gptqmodel import BACKEND, EagerAttn, GPTQModel, PlacementConfig
+    from gptqmodel import BACKEND, DtypeConfig, EagerAttn, GPTQModel, PlacementConfig
     from gptqmodel_torch.checkpoint import quantize_checkpoint
 
     _source(tmp_path)
     packed = tmp_path / "packed"
     quantize_checkpoint(tmp_path / "source", packed, group_size=32)
-    options = {"backend": BACKEND.TORCH, "attn": EagerAttn(), "dtype": torch.float16}
+    options = {'backend': BACKEND.TORCH, 'attn': EagerAttn(), 'dtypes': DtypeConfig(compute=torch.float16)}
     resident = GPTQModel.load(str(packed), placement=PlacementConfig(device="cuda:0"), **options).model.eval()
     placed = GPTQModel.load(
         str(packed),

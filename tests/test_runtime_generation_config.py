@@ -23,6 +23,7 @@ from gptqmodel.models.ports.runtime import (
     SynthIDTextWatermarkingConfig,
     WatermarkingConfig,
 )
+from gptqmodel_torch.kv_policy import KVCacheConfig
 
 
 def test_generation_config_is_package_owned():
@@ -183,9 +184,9 @@ def test_continuous_batching_config_is_package_owned_and_matches_framework():
 
     ours = ContinuousBatchingConfig()
     theirs = FrameworkContinuousBatchingConfig()
-    assert ours.tokens_per_page == 16
+    assert ours.kv.tokens_per_page == 16
     for field, value in vars(ours).items():
-        if field != "tokens_per_page":
+        if field != "kv":
             assert value == getattr(theirs, field)
 
     assert ours.cuda_graph_booleans == (False, False)
@@ -202,6 +203,15 @@ def test_continuous_batching_config_is_package_owned_and_matches_framework():
     assert compiled.varlen_compile_config.mode == "max-autotune"
     assert compiled.decode_compile_config.mode == "default"
 
-    for name in ("page_size", "block_size", "max_cached_graphs", "use_default_compile_configs"):
+    for name in ("tokens_per_page", "page_size", "block_size", "max_cached_graphs", "use_default_compile_configs"):
         with pytest.raises(TypeError, match=name):
-            ContinuousBatchingConfig(tokens_per_page=16, **{name: 64})
+            ContinuousBatchingConfig(**{name: 64})
+
+
+def test_batch_scheduler_rejects_unimplemented_kv_modes():
+    from gptqmodel_torch.kv_policy import RadixConfig
+
+    for policy in (KVCacheConfig(), KVCacheConfig(backend="paged", radix=RadixConfig()),
+                   KVCacheConfig(backend="paged", attn="gather")):
+        with pytest.raises(ValueError, match="native paged"):
+            ContinuousBatchingConfig(kv=policy)

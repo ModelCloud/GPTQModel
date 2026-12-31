@@ -5,7 +5,63 @@
 from dataclasses import dataclass, field, replace
 from typing import Literal
 
+import torch
+
 from .kv_codec import _CPTC_TAPS, KVBitsConfig
+
+
+_SUPPORTED_BITS = (4, 6, 8)
+_SUPPORTED_BUFFER_DTYPES = (torch.float16, torch.bfloat16, torch.float32)
+
+
+@dataclass(frozen=True)
+class LeapQuantConfig:
+    """Configuration for runtime recurrent-state quantization."""
+
+    bits: int = 8
+    window: int = 16
+    rank: int = 4
+    smooth: bool = True
+    use_cuda: bool = True
+    buffer_dtype: torch.dtype = torch.bfloat16
+    lowrank_iters: int = 2
+    lowrank_oversample: int = 4
+    seed: int = 0
+
+    def __post_init__(self) -> None:
+        if isinstance(self.bits, bool) or not isinstance(self.bits, int) or self.bits not in _SUPPORTED_BITS:
+            raise ValueError(f"LeapQuantConfig.bits must be one of {_SUPPORTED_BITS}, got {self.bits!r}")
+        if isinstance(self.window, bool) or not isinstance(self.window, int) or self.window < 1:
+            raise ValueError(f"LeapQuantConfig.window must be a positive integer, got {self.window!r}")
+        if isinstance(self.rank, bool) or not isinstance(self.rank, int) or self.rank < 0:
+            raise ValueError(f"LeapQuantConfig.rank must be a non-negative integer, got {self.rank!r}")
+        if not isinstance(self.smooth, bool):
+            raise TypeError(f"LeapQuantConfig.smooth must be bool, got {type(self.smooth).__name__}")
+        if not isinstance(self.use_cuda, bool):
+            raise TypeError(f"LeapQuantConfig.use_cuda must be bool, got {type(self.use_cuda).__name__}")
+        if self.buffer_dtype not in _SUPPORTED_BUFFER_DTYPES:
+            raise ValueError(
+                "LeapQuantConfig.buffer_dtype must be float16, bfloat16, or float32, "
+                f"got {self.buffer_dtype!r}"
+            )
+        if (
+            isinstance(self.lowrank_iters, bool)
+            or not isinstance(self.lowrank_iters, int)
+            or self.lowrank_iters < 0
+        ):
+            raise ValueError("LeapQuantConfig.lowrank_iters must be a non-negative integer")
+        if (
+            isinstance(self.lowrank_oversample, bool)
+            or not isinstance(self.lowrank_oversample, int)
+            or self.lowrank_oversample < 0
+        ):
+            raise ValueError("LeapQuantConfig.lowrank_oversample must be a non-negative integer")
+        if isinstance(self.seed, bool) or not isinstance(self.seed, int):
+            raise TypeError("LeapQuantConfig.seed must be an integer")
+
+    @property
+    def qmax(self) -> float:
+        return float(2 ** (self.bits - 1) - 1)
 
 
 _SUPPORTED_CODEBOOKS = ("beta", "gaussian")
@@ -149,9 +205,15 @@ class KVCacheConfig:
     tokens_per_page: int | None = None
     radix: RadixConfig | None = None
     quant: SealKVConfig | TurboQuantConfig | None = None
+    state: LeapQuantConfig | None = None
     attn: Literal["native", "gather"] = "native"
 
     def __post_init__(self):
+        if self.state is not None:
+            if not isinstance(self.state, LeapQuantConfig):
+                raise TypeError("state requires LeapQuantConfig")
+            if self.quant is not None or self.backend != "dynamic":
+                raise ValueError("LeapQuant and KV quantization or non-dynamic caches cannot be combined")
         if self.backend not in ("dynamic", "static", "paged"):
             raise ValueError("KV backend must be dynamic, static or paged")
         if self.quant is not None and not isinstance(self.quant, (SealKVConfig, TurboQuantConfig)):

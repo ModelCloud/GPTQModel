@@ -10,7 +10,17 @@ import torch
 from PIL import Image
 from tokenizers import Tokenizer
 
-from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, GPTQConfig, GPTQModel, HubConfig, PlacementConfig, SDPAttn
+from gptqmodel import (
+    BACKEND,
+    AWQConfig,
+    CalibrationConfig,
+    DtypeConfig,
+    GPTQConfig,
+    GPTQModel,
+    HubConfig,
+    PlacementConfig,
+    SDPAttn,
+)
 from gptqmodel.models.definitions.janus import JanusQModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.janus.checkpoint import normalized_state
@@ -144,7 +154,7 @@ def test_janus_nested_calibration_and_packed_reload(tmp_path, quantizer):
     _fixture(tmp_path, geometry=64)
     _fixture(source, geometry=32)
     quant = quantizer(bits=4, group_size=16, device="cpu", offload_to_disk=True, fallback=None)
-    options = {"dtype": torch.bfloat16, "backend": BACKEND.TORCH, "attn": SDPAttn()}
+    options = {'dtypes': DtypeConfig(compute=torch.bfloat16), 'backend': BACKEND.TORCH, 'attn': SDPAttn()}
     wrapper = GPTQModel.load(tmp_path, hub=HubConfig(offline=True, subfolder=folder), quant=quant, **options)
     rows = [_batch(wrapper.processor, color) for color in ("purple", "orange")]
     direct = JanusQModel.loader.load_processor(source, local_files_only=True)

@@ -27,7 +27,7 @@ from transformers import (
     WhisperFeatureExtractor,
 )
 
-from gptqmodel import BACKEND, CalibrationConfig, EagerAttn, GPTQModel, PlacementConfig, QuantizeConfig
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, EagerAttn, GPTQModel, PlacementConfig, QuantizeConfig
 from gptqmodel.models import auto
 from gptqmodel.models import base as base_module
 from gptqmodel.models.definitions.qwen2_audio import Qwen2AudioGPTQ
@@ -348,7 +348,7 @@ def test_qwen2_audio_feature_dtype_boundary(tmp_path, device, dtype):
     inputs = processor(text=f"tok5 {AUDIO_TOKEN} tok10", audio=[_synthetic_audio()],
                        sampling_rate=16000, return_tensors="pt").to(device)
     assert inputs["input_features"].dtype == torch.float32
-    options = {"backend": BACKEND.TORCH, "device": device, "dtype": dtype, "attn": EagerAttn()}
+    options = {'backend': BACKEND.TORCH, 'placement': PlacementConfig(device=device), 'dtypes': DtypeConfig(compute=dtype), 'attn': EagerAttn()}
     reference_model = GPTQModel.load(str(tmp_path), **options).model.eval()
     reference_inputs = dict(inputs, input_features=inputs["input_features"].to(dtype))
     expected = reference_model(**reference_inputs, use_cache=False).logits

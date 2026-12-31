@@ -727,10 +727,10 @@ weights. The original Microsoft release uses a separate DaViT tensor layout.
 [Base](https://huggingface.co/florence-community/Florence-2-base) · [Base FT](https://huggingface.co/florence-community/Florence-2-base-ft)
 
 ```python
-from gptqmodel import GPTQModel
+from gptqmodel import PlacementConfig, GPTQModel
 from PIL import Image
 
-model = GPTQModel.load("florence-community/Florence-2-base-ft", device="cuda:0")
+model = GPTQModel.load("florence-community/Florence-2-base-ft", placement=PlacementConfig(device="cuda:0"))
 image = Image.open("photo.png").convert("RGB")
 task = "<OD>"
 batch = model.processor(images=image, text=task).to("cuda:0")
@@ -754,10 +754,10 @@ per layer while the document encoder runs in floating point.
 [UDOP Large](https://huggingface.co/microsoft/udop-large) · [UDOP Large-512](https://huggingface.co/microsoft/udop-large-512)
 
 ```python
-from gptqmodel import GPTQModel
+from gptqmodel import PlacementConfig, GPTQModel
 from PIL import Image
 
-model = GPTQModel.load("microsoft/udop-large", device="cuda:0")
+model = GPTQModel.load("microsoft/udop-large", placement=PlacementConfig(device="cuda:0"))
 image = Image.open("invoice.png").convert("RGB")
 batch = model.processor(
     images=image,
@@ -815,9 +815,9 @@ safetensors through DataShoal. [Base checkpoint](https://huggingface.co/Salesfor
 
 ```python
 from PIL import Image
-from gptqmodel import GPTQModel
+from gptqmodel import PlacementConfig, GPTQModel
 
-model = GPTQModel.load("Salesforce/blip-image-captioning-large", device="cuda:0")
+model = GPTQModel.load("Salesforce/blip-image-captioning-large", placement=PlacementConfig(device="cuda:0"))
 with Image.open("photo.jpg") as image:
     inputs = model.processor(images=image, text="a photograph of", return_tensors="pt")
 ids = model.generate(**inputs.to("cuda:0"), max_new_tokens=24)
@@ -832,7 +832,7 @@ image encoder and caption output head remain dense.
 #### BLIP image-text retrieval
 
 Load [BLIP ITM Base COCO](https://huggingface.co/Salesforce/blip-itm-base-coco/tree/bed8ad38cb2d04a5a4bdf2d071b3c3c0a4aa724c)
-with `model = GPTQModel.load("Salesforce/blip-itm-base-coco", device="cpu", convert_bin=True)`.
+with `model = GPTQModel.load("Salesforce/blip-itm-base-coco", placement=PlacementConfig(device="cpu"), convert_bin=True)`.
 DataShoal caches the converted weights. Prepare paired images and captions with
 `inputs = model.processor(images=images, text=captions, padding=True, return_tensors="pt")`.
 Use `model.model(**inputs).itm_score` for two logits per pair, with the match
@@ -846,7 +846,7 @@ projections and the matching head remain dense.
 #### BLIP visual question answering
 
 Load [BLIP VQA Base](https://huggingface.co/Salesforce/blip-vqa-base/tree/787b3d35d57e49572baabd22884b3d5a05acf072)
-with `model = GPTQModel.load("Salesforce/blip-vqa-base", device="cpu")`.
+with `model = GPTQModel.load("Salesforce/blip-vqa-base", placement=PlacementConfig(device="cpu"))`.
 Pair each image with a question using
 `inputs = model.processor(images=images, text=questions, padding=True, return_tensors="pt")`.
 Generate answers with `ids = model.model.generate(**inputs, max_new_tokens=12)`
@@ -864,9 +864,9 @@ image aligner use their dense weights.
 
 ```python
 from PIL import Image
-from gptqmodel import GPTQModel
+from gptqmodel import PlacementConfig, GPTQModel
 
-model = GPTQModel.load("deepseek-community/deepseek-vl-7b-chat", device="cuda:0")
+model = GPTQModel.load("deepseek-community/deepseek-vl-7b-chat", placement=PlacementConfig(device="cuda:0"))
 conversation = [{"role": "user", "content": [
     {"type": "image", "image": Image.open("photo.jpg").convert("RGB")},
     {"type": "text", "text": "What is shown in this image?"},
@@ -889,9 +889,9 @@ Tokenicer supplies the tokenizer and chat template.
 
 ```python
 from PIL import Image
-from gptqmodel import GPTQModel
+from gptqmodel import PlacementConfig, GPTQModel
 
-model = GPTQModel.load("deepseek-community/Janus-Pro-1B", device="cuda:0")
+model = GPTQModel.load("deepseek-community/Janus-Pro-1B", placement=PlacementConfig(device="cuda:0"))
 messages = [{"role": "user", "content": [
     {"type": "image", "image": Image.open("photo.jpg").convert("RGB")},
     {"type": "text", "text": "What is shown?"},
@@ -915,9 +915,9 @@ the `timm` FastViT backbone. The original Apple checkpoint uses the
 
 ```python
 from PIL import Image
-from gptqmodel import GPTQModel
+from gptqmodel import PlacementConfig, GPTQModel
 
-model = GPTQModel.load("KamilaMila/FastVLM-0.5B", device="cuda:0")
+model = GPTQModel.load("KamilaMila/FastVLM-0.5B", placement=PlacementConfig(device="cuda:0"))
 with Image.open("scene.jpg") as image:
     prompt = [{"role": "user", "content": [
         {"type": "image", "image": image},
@@ -949,9 +949,9 @@ to both the processor and generation. The release defaults to 16× merging.
 
 ```python
 from PIL import Image
-from gptqmodel import GPTQModel, SDPAttn
+from gptqmodel import PlacementConfig, GPTQModel, SDPAttn
 
-model = GPTQModel.load("openbmb/MiniCPM-V-4.7-1B", device="cuda:0", attn=SDPAttn())
+model = GPTQModel.load("openbmb/MiniCPM-V-4.7-1B", placement=PlacementConfig(device="cuda:0"), attn=SDPAttn())
 with Image.open("photo.png") as image:
     prompt = [{"role": "user", "content": [
         {"type": "image", "image": image},
@@ -996,9 +996,9 @@ in the existing `gptqmodel[media]` and `gptqmodel[video]` extras.
 
 ```python
 from PIL import Image
-from gptqmodel import GPTQModel
+from gptqmodel import PlacementConfig, GPTQModel
 
-model = GPTQModel.load("openbmb/MiniCPM-OCR-1.0", device="cuda:0")
+model = GPTQModel.load("openbmb/MiniCPM-OCR-1.0", placement=PlacementConfig(device="cuda:0"))
 with Image.open("document.png") as image:
     prompt = [{"role": "user", "content": [
         {"type": "image", "image": image},
@@ -1049,9 +1049,9 @@ the generated text.
 
 ```python
 from PIL import Image
-from gptqmodel import GPTQModel
+from gptqmodel import PlacementConfig, GPTQModel
 
-model = GPTQModel.load("PaddlePaddle/PP-Chart2Table_safetensors", device="cuda:0")
+model = GPTQModel.load("PaddlePaddle/PP-Chart2Table_safetensors", placement=PlacementConfig(device="cuda:0"))
 with Image.open("chart.png") as image:
     prompt = [{"role": "user", "content": [{"type": "image", "image": image}]}]
     batch = model.processor.apply_chat_template(
@@ -1074,9 +1074,9 @@ LaTeX formulas from images. Load the released checkpoints through `GPTQModel.loa
 
 ```python
 from PIL import Image
-from gptqmodel import GPTQModel
+from gptqmodel import PlacementConfig, GPTQModel
 
-model = GPTQModel.load("PaddlePaddle/PP-FormulaNet_plus-L_safetensors", device="cuda:0")
+model = GPTQModel.load("PaddlePaddle/PP-FormulaNet_plus-L_safetensors", placement=PlacementConfig(device="cuda:0"))
 with Image.open("equation.png") as image:
     batch = model.processor(images=image)
 ids = model.generate(**batch.to("cuda:0"), max_new_tokens=128)
@@ -1131,9 +1131,9 @@ returns a pooled class token and the full sequence of normalized image features.
 The released processor resizes the short edge to 256 pixels and crops a 224-pixel square.
 
 ```python
-from gptqmodel import GPTQModel
+from gptqmodel import PlacementConfig, GPTQModel
 
-encoder = GPTQModel.load("facebook/dinov2-small", device="cpu")
+encoder = GPTQModel.load("facebook/dinov2-small", placement=PlacementConfig(device="cpu"))
 features = encoder(**encoder.processor(images=image)).pooler_output
 ```
 
@@ -1170,7 +1170,7 @@ flowchart LR
 
 [Swin2SR Lightweight ×2](https://huggingface.co/caidas/swin2SR-lightweight-x2-64/tree/07e8e61492ce6daf4f34c651622960faf110c17f)
 doubles both dimensions of an RGB image. Load it with
-`model = GPTQModel.load("caidas/swin2SR-lightweight-x2-64", device="cpu")`.
+`model = GPTQModel.load("caidas/swin2SR-lightweight-x2-64", placement=PlacementConfig(device="cpu"))`.
 For a PIL image, use `model(**model.processor(image)).reconstruction` and
 crop the result to `[..., :2 * image.height, :2 * image.width]`. The processor
 rescales pixels and pads the bottom and right symmetrically to the next
@@ -1213,7 +1213,7 @@ encodes sampled RGB clips. Use an even number of frames. Each token
 represents two frames and a 16 × 16 patch at 256 × 256 resolution.
 A 64-frame clip produces 8,192 tokens of width 1,024.
 
-Load with `model = GPTQModel.load("facebook/vjepa2-vitl-fpc64-256", device="cpu")`
+Load with `model = GPTQModel.load("facebook/vjepa2-vitl-fpc64-256", placement=PlacementConfig(device="cpu"))`
 and prepare `inputs = model.processor(videos=frames, return_tensors="pt")`.
 Use `model(**inputs, skip_predictor=True).last_hidden_state` for features.
 The default forward also computes `predictor_output.last_hidden_state`.
@@ -1237,7 +1237,7 @@ Check downstream quality on representative clips.
 
 [The released feature encoder](https://huggingface.co/facebook/ijepa_vith14_1k/tree/f157467ea509bc356ff9f61fd3c0d840eec5e04e)
 returns 256 patch vectors of width 1280 for each 224 × 224 RGB image.
-Load it with `encoder = GPTQModel.load("facebook/ijepa_vith14_1k", device="cpu")`.
+Load it with `encoder = GPTQModel.load("facebook/ijepa_vith14_1k", placement=PlacementConfig(device="cpu"))`.
 Use `encoder(**encoder.processor(images=image)).last_hidden_state` for the
 full grid. The first token represents the top-left patch. There is no class token.
 
@@ -1254,9 +1254,9 @@ The original release uses PyTorch ZIP weights. Set `convert_bin=True` to let
 DataShoal convert them to safetensors once and reuse the cached file.
 
 ```python
-from gptqmodel import GPTQModel
+from gptqmodel import PlacementConfig, GPTQModel
 
-encoder = GPTQModel.load("facebook/vit-msn-small", device="cpu", convert_bin=True)
+encoder = GPTQModel.load("facebook/vit-msn-small", placement=PlacementConfig(device="cpu"), convert_bin=True)
 tokens = encoder(**encoder.processor(images=image)).last_hidden_state
 image_features = tokens[:, 0]
 patch_features = tokens[:, 1:]
@@ -1285,7 +1285,7 @@ Pass `output_hidden_states=True` for each stage input and the final tokens.
 
 [Microsoft CvT-13](https://huggingface.co/microsoft/cvt-13/tree/84e365a5f6a5ca987486abb25f3d8e5265cdc44d)
 classifies RGB images with three convolutional transformer stages.
-Load it with `model = GPTQModel.load("microsoft/cvt-13", device="cpu")`.
+Load it with `model = GPTQModel.load("microsoft/cvt-13", placement=PlacementConfig(device="cpu"))`.
 The processor resizes the short edge to 256 pixels, center-crops a 224 × 224
 square and applies ImageNet normalization. Get the predicted classes with
 `model(**model.processor(images=image)).logits.argmax(-1)`.
@@ -1325,13 +1325,13 @@ transformer stage are packed. The atrous pyramid and pixel classifier stay dense
 classifies RGB images. The processor resizes the short edge to 288 pixels,
 takes a 256 × 256 center crop, rescales values to [0, 1] and switches to BGR.
 Load the released PyTorch ZIP through DataShoal with
-`model = GPTQModel.load("apple/mobilevit-xx-small", device="cpu", convert_bin=True)`.
+`model = GPTQModel.load("apple/mobilevit-xx-small", placement=PlacementConfig(device="cpu"), convert_bin=True)`.
 The conversion is cached. Get the predicted classes with
 `model(**model.processor(images=image)).logits.argmax(-1)`.
 
 To extract features, set `"architectures": ["MobileViTModel"]` in the
 `config.json` of a local copy of the release. Load the directory with
-`model = GPTQModel.load(path, device="cpu", convert_bin=True)` and call
+`model = GPTQModel.load(path, placement=PlacementConfig(device="cpu"), convert_bin=True)` and call
 `features = model(**model.processor(images=image), output_hidden_states=True)`.
 For a 256 × 256 crop, `features.last_hidden_state` has shape
 `[batch, 320, 8, 8]`, `features.pooler_output` is its spatial mean with
@@ -1383,7 +1383,7 @@ stages, norms, relative positions and pixel shuffle decoder remain dense.
 
 [Data2Vec Vision Base](https://huggingface.co/facebook/data2vec-vision-base/tree/72a7bdadab41d0e9a2c8d6887b9f8a50eebb8e0f)
 extracts features from 224 × 224 RGB images. Load the encoder with
-`model = GPTQModel.load("facebook/data2vec-vision-base", device="cpu", convert_bin=True)`.
+`model = GPTQModel.load("facebook/data2vec-vision-base", placement=PlacementConfig(device="cpu"), convert_bin=True)`.
 Call `model(**model.processor(image, return_tensors="pt")).last_hidden_state`
 for 197 normalized tokens of width 768. The class token comes first, followed
 by a 14 × 14 patch grid. All 12 blocks share one relative position bias table.
@@ -1391,7 +1391,7 @@ by a 14 × 14 patch grid. All 12 blocks share one relative position bias table.
 [Data2Vec Vision Base FT1K](https://huggingface.co/facebook/data2vec-vision-base-ft1k/tree/9c7678bab4dcde1342510d62f201db7f8e98e6ff)
 classifies 224 × 224 RGB images into 1,000 ImageNet classes. The release
 provides legacy PyTorch ZIP weights. Use
-`GPTQModel.load("facebook/data2vec-vision-base-ft1k", device="cpu", convert_bin=True)`
+`GPTQModel.load("facebook/data2vec-vision-base-ft1k", placement=PlacementConfig(device="cpu"), convert_bin=True)`
 to opt into DataShoal conversion. Later loads reuse the local safetensors.
 
 Call `inputs = model.processor(image, return_tensors="pt")` and
@@ -1408,7 +1408,7 @@ classifies 224 × 224 RGB images by averaging the 196 patch tokens before
 normalization. The classifier uses one relative position bias table per
 encoder block and requires the checkpoint's original patch grid.
 
-Load with `model = GPTQModel.load("microsoft/beit-base-patch16-224", device="cpu")`.
+Load with `model = GPTQModel.load("microsoft/beit-base-patch16-224", placement=PlacementConfig(device="cpu"))`.
 For a PIL image, use `inputs = model.processor(image.convert("RGB"))` and
 read the top label ID with `model(**inputs).logits.argmax(dim=-1).item()`.
 
@@ -1437,7 +1437,7 @@ horizontal flips. Check the tradeoff on your images.
 
 [BEiT Base Patch16 224 PT22K](https://huggingface.co/microsoft/beit-base-patch16-224-pt22k/tree/49128b46539bd7dfad519b5e1014b050edabd9f6)
 predicts 8,192 visual vocabulary scores for each of 196 patches. Load with
-`model = GPTQModel.load("microsoft/beit-base-patch16-224-pt22k", device="cpu")`.
+`model = GPTQModel.load("microsoft/beit-base-patch16-224-pt22k", placement=PlacementConfig(device="cpu"))`.
 For one RGB PIL image, use `batch = model.processor(image)` and
 `mask = (torch.arange(196) % 4 == 0).unsqueeze(0)`. Read the masked scores
 with `model(**batch, bool_masked_pos=mask).logits[mask]`. Each mask row
@@ -1460,7 +1460,7 @@ with two calibration photos and their horizontal flips.
 
 [Microsoft DiT Base RVL-CDIP](https://huggingface.co/microsoft/dit-base-finetuned-rvlcdip/tree/87fb1d94bf7aad1469a1aabe19a4666da28c4947)
 classifies a page into 16 document types using the BEiT architecture.
-Load it with `model = GPTQModel.load("microsoft/dit-base-finetuned-rvlcdip", device="cpu", convert_bin=True)`.
+Load it with `model = GPTQModel.load("microsoft/dit-base-finetuned-rvlcdip", placement=PlacementConfig(device="cpu"), convert_bin=True)`.
 DataShoal converts the legacy checkpoint once. Pass an RGB PIL page through
 `inputs = model.processor(page.convert("RGB"), return_tensors="pt")` and read
 `model(**inputs).logits.argmax(-1)`. The processor resizes the entire page
@@ -1490,7 +1490,7 @@ and auxiliary training head stay dense.
 
 [Hiera Tiny MAE](https://huggingface.co/facebook/hiera-tiny-224-mae-hf/tree/69fe13599be39d20119ed5e03a7ba7f2d83a0830)
 reconstructs masked regions of 224 × 224 RGB images. Load it with
-`model = GPTQModel.load("facebook/hiera-tiny-224-mae-hf", device="cpu")`
+`model = GPTQModel.load("facebook/hiera-tiny-224-mae-hf", placement=PlacementConfig(device="cpu"))`
 and prepare `inputs = model.processor(image, return_tensors="pt")`.
 For repeatable masking, pass the same random scores to
 `model(**inputs, noise=noise)`, where `noise = torch.rand(1, 49)` for one image.
@@ -1506,7 +1506,7 @@ fusion convolutions and eight decoder blocks stay dense.
 
 [Hiera Tiny 224 IN1K](https://huggingface.co/facebook/hiera-tiny-224-in1k-hf/tree/338416869b968d22be84f4f70c3bc8a118df9fa7)
 classifies 224 × 224 RGB images into 1,000 ImageNet classes. Load with
-`model = GPTQModel.load("facebook/hiera-tiny-224-in1k-hf", device="cpu")`.
+`model = GPTQModel.load("facebook/hiera-tiny-224-in1k-hf", placement=PlacementConfig(device="cpu"))`.
 Use `inputs = model.processor(image, return_tensors="pt")` and
 `model(**inputs).logits.argmax(-1)` for class IDs.
 
@@ -1534,7 +1534,7 @@ choosing between the two plans.
 
 [Microsoft FocalNet Tiny](https://huggingface.co/microsoft/focalnet-tiny/tree/20d638e48e9b0f915874420a937b55f0a104f85c)
 classifies RGB images with short-range focal modulation. Load the PyTorch ZIP
-weights with `model = GPTQModel.load("microsoft/focalnet-tiny", device="cpu", convert_bin=True)`.
+weights with `model = GPTQModel.load("microsoft/focalnet-tiny", placement=PlacementConfig(device="cpu"), convert_bin=True)`.
 DataShoal caches the converted safetensors. The processor resizes the short edge
 to 256 pixels and takes a 224 × 224 center crop. Get the predicted classes with
 `model(**model.processor(images=image)).logits.argmax(-1)`.
@@ -1557,7 +1557,7 @@ and stage features as tokens and channel-first grids.
 
 [ConvNeXt Tiny 224](https://huggingface.co/facebook/convnext-tiny-224/tree/6166b7613034066690a621d8bf25ffdf181a34f0)
 ships a PyTorch ZIP checkpoint. Load it with
-`model = GPTQModel.load("facebook/convnext-tiny-224", convert_bin=True, device="cpu")`
+`model = GPTQModel.load("facebook/convnext-tiny-224", convert_bin=True, placement=PlacementConfig(device="cpu"))`
 to let DataShoal create a reusable safetensors copy.
 
 For a PIL image, `inputs = model.processor(image.convert("RGB"))` resizes
@@ -1566,7 +1566,7 @@ Read the label ID with `model(**inputs).logits.argmax(dim=-1).item()`.
 
 To extract features, use a local copy of the same release and set
 `"architectures": ["ConvNextModel"]` in its `config.json`. Load the directory
-with `GPTQModel.load(path, convert_bin=True, device="cpu")` and call
+with `GPTQModel.load(path, convert_bin=True, placement=PlacementConfig(device="cpu"))` and call
 `output = model(**model.processor(image.convert("RGB")))`. This selects the
 encoder alone. The two classifier tensors are unused and stay out of the
 packed checkpoint. The original `ConvNextForImageClassification` setting
@@ -1587,7 +1587,7 @@ scales and the classifier, when present, stay dense.
 
 [SwiftFormer L3](https://huggingface.co/MBZUAI/swiftformer-l3/tree/3f51f84092c610d62a17d5948d66530669c7bfca)
 uses a legacy PyTorch ZIP checkpoint. Load with
-`model = GPTQModel.load("MBZUAI/swiftformer-l3", device="cpu", convert_bin=True)`
+`model = GPTQModel.load("MBZUAI/swiftformer-l3", placement=PlacementConfig(device="cpu"), convert_bin=True)`
 to convert it once through DataShoal. For a PIL image run
 `logits = model.model(**model.processor(image)).logits`. The classifier
 averages both heads after spatial pooling.
@@ -1614,7 +1614,7 @@ the same 16 projections as the classifier.
 [ConvNeXt V2 Tiny 1K 224](https://huggingface.co/facebook/convnextv2-tiny-1k-224/tree/f4db009e63145e02b3c075aa64d90ce41bcca4b1)
 uses global response normalization between the two MLP projections.
 Load the published safetensors with
-`model = GPTQModel.load("facebook/convnextv2-tiny-1k-224", device="cpu")`.
+`model = GPTQModel.load("facebook/convnextv2-tiny-1k-224", placement=PlacementConfig(device="cpu"))`.
 For a PIL image, use `inputs = model.processor(image.convert("RGB"))`
 and `model(**inputs).logits.argmax(dim=-1).item()` for its label ID.
 
@@ -1643,9 +1643,9 @@ can convert the published PyTorch ZIP checkpoint into local safetensors.
 
 ```python
 from PIL import Image
-from gptqmodel import GPTQModel
+from gptqmodel import PlacementConfig, GPTQModel
 
-model = GPTQModel.load("facebook/deit-tiny-distilled-patch16-224", convert_bin=True, device="cpu")
+model = GPTQModel.load("facebook/deit-tiny-distilled-patch16-224", convert_bin=True, placement=PlacementConfig(device="cpu"))
 pixels = model.processor(Image.open("photo.jpg").convert("RGB"))
 outputs = model(**pixels)
 print(outputs.logits.argmax(-1).item())
@@ -1714,9 +1714,9 @@ each frame. The mean-pooled classifier consumes batches shaped
 `[batch, 16, 3, 224, 224]`.
 
 ```python
-from gptqmodel import GPTQModel
+from gptqmodel import PlacementConfig, GPTQModel
 
-model = GPTQModel.load("MCG-NJU/videomae-base-finetuned-kinetics", device="cpu")
+model = GPTQModel.load("MCG-NJU/videomae-base-finetuned-kinetics", placement=PlacementConfig(device="cpu"))
 inputs = model.processor(videos=frames, return_tensors="pt")
 scores = model(**inputs).logits.softmax(dim=-1)
 ```
@@ -1742,7 +1742,7 @@ Each block attends across frames at each patch location, then across
 patches within each frame. Frame updates to the class token are averaged.
 
 Load the published PyTorch ZIP checkpoint with
-`GPTQModel.load("facebook/timesformer-base-finetuned-k400", device="cpu", convert_bin=True)`
+`GPTQModel.load("facebook/timesformer-base-finetuned-k400", placement=PlacementConfig(device="cpu"), convert_bin=True)`
 to enable one-time DataShoal conversion. Prepare a clip with
 `inputs = model.processor(videos=frames, return_tensors="pt")`.
 Use `model(**inputs).logits` for 400 class scores, or provide a list of
@@ -1758,7 +1758,7 @@ divided space-time layout is supported.
 
 In a local copy of the Kinetics-400 release above, set
 `"architectures": ["TimesformerModel"]` in `config.json` and load the
-directory with `GPTQModel.load(path, device="cpu", convert_bin=True)`.
+directory with `GPTQModel.load(path, placement=PlacementConfig(device="cpu"), convert_bin=True)`.
 This selects the encoder and omits the classifier. The published
 `TimesformerForVideoClassification` setting keeps the 400-way head.
 
@@ -1767,13 +1767,13 @@ Pass eight sampled RGB frames through the same processor and read
 `[batch, 1569, 768]`. The first token summarizes the clip. The remaining
 196 patch locations each contribute eight consecutive frame tokens.
 GPTQ and plain AWQ pack the same 84 projections under `encoder.layers`.
-The standalone export reloads directly with `GPTQModel.load(path, device="cpu")`.
+The standalone export reloads directly with `GPTQModel.load(path, placement=PlacementConfig(device="cpu"))`.
 
 ### ViViT features
 
 In a local copy of the [Kinetics-400 checkpoint](#vivit-video-classification),
 set `"architectures": ["VivitModel"]` in `config.json`. Load the directory
-with `GPTQModel.load(path, device="cpu", convert_bin=True)`. This omits
+with `GPTQModel.load(path, placement=PlacementConfig(device="cpu"), convert_bin=True)`. This omits
 the action classifier. The release has no trained pooler.
 
 Process 32 sampled RGB frames with `model.processor(videos=frames, return_tensors="pt")`.
@@ -1782,7 +1782,7 @@ followed by 3,136 tubelet tokens, with shape `[batch, 3137, 768]`.
 For 4-bit GPTQ or plain AWQ with group size 32, use
 `dynamic={r"-:^vivit[.]encoder[.]layers[.][0-7][.]": {}}` to pack the
 24 projections in blocks 8–11. Reload the saved features model with
-`GPTQModel.load(path, device="cpu")`.
+`GPTQModel.load(path, placement=PlacementConfig(device="cpu"))`.
 
 ### ViViT video classification
 
@@ -1793,7 +1793,7 @@ normalization. The encoder attends to a class token and 3,136 video tokens
 with learned positions. The classifier returns 400 action scores.
 
 Load the PyTorch ZIP release with
-`GPTQModel.load("google/vivit-b-16x2-kinetics400", device="cpu", convert_bin=True)`.
+`GPTQModel.load("google/vivit-b-16x2-kinetics400", placement=PlacementConfig(device="cpu"), convert_bin=True)`.
 DataShoal converts the checkpoint to safetensors for reuse on later loads.
 Call `model.processor(videos=frames, return_tensors="pt")` on your clip
 and pass the resulting dictionary to `model(**inputs).logits`.
@@ -1816,7 +1816,7 @@ videos before choosing a recipe.
 reconstructs masked patches of 224 × 224 images. Pass one noise value per
 patch to repeat a particular mask. Omitting `noise` draws a new mask each time.
 
-Load the checkpoint with `GPTQModel.load("facebook/vit-mae-base", device="cpu")`
+Load the checkpoint with `GPTQModel.load("facebook/vit-mae-base", placement=PlacementConfig(device="cpu"))`
 and use `model.processor(image, return_tensors="pt")` on an RGB image. Call
 `output = model(**inputs, noise=noise)` with a tensor shaped `[batch_size, 196]`.
 Use `model.model.unpatchify(output.logits)` to arrange the predicted patches
@@ -1831,7 +1831,7 @@ embedding, normalization layers and complete reconstruction decoder stay dense.
 For standalone features, use a local copy of Base and set
 `"architectures": ["ViTMAEModel"]` in `config.json`. Keep the processor
 configuration with the weights. Load the directory with
-`model = GPTQModel.load(path, device="cpu")` and pass the same pixels and
+`model = GPTQModel.load(path, placement=PlacementConfig(device="cpu"))` and pass the same pixels and
 noise as above. At the default masking ratio, `output.last_hidden_state`
 contains the class token followed by 49 visible patches in noise order. Set
 `"mask_ratio": 0.0` in the encoder configuration and pass ascending noise
@@ -1843,7 +1843,7 @@ before and after quantization.
 
 ### X-CLIP Base
 
-Load [Microsoft X-CLIP Base](https://huggingface.co/microsoft/xclip-base-patch32/tree/a2e27a78a2b5d802e894b8a1ef14f3a8ce490963) with `model = GPTQModel.load("microsoft/xclip-base-patch32", device="cpu")`.
+Load [Microsoft X-CLIP Base](https://huggingface.co/microsoft/xclip-base-patch32/tree/a2e27a78a2b5d802e894b8a1ef14f3a8ce490963) with `model = GPTQModel.load("microsoft/xclip-base-patch32", placement=PlacementConfig(device="cpu"))`.
 Pass eight decoded RGB frames per video to `model.processor(videos=frames, return_tensors="pt")` and prompts to `model.tokenizer(prompts, padding=True, return_tensors="pt")`.
 Call `model.model(**video_inputs, **text_inputs).logits_per_video` with pixels cast to the model dtype.
 Use video inputs alone for calibration. GPTQ and plain AWQ pack 72 spatial projections. Temporal messages, video pooling, prompt adaptation and the text encoder stay dense.
@@ -1852,7 +1852,7 @@ Use video inputs alone for calibration. GPTQ and plain AWQ pack 72 spatial proje
 
 Download the [IP-Adapter image encoder](https://huggingface.co/h94/IP-Adapter/tree/018e402774aeeddd60609b4ecdb7e298259dc729/models/image_encoder)
 configuration and safetensors into a local directory. Load it with
-`model = GPTQModel.load("models/image_encoder", device="cpu")`. For a PIL image,
+`model = GPTQModel.load("models/image_encoder", placement=PlacementConfig(device="cpu"))`. For a PIL image,
 `model.model(**model.processor(image)).image_embeds` returns the unnormalized
 1,024-dimensional projection. The default CLIP processor crops to 224 pixels.
 This encoder runs independently of the diffusion pipeline.
@@ -1866,7 +1866,7 @@ embedding, norms and final visual projection stay dense. AWQ folds no scales.
 Use the [OpenAI CLIP ViT-B/32 safetensors conversion](https://huggingface.co/openai/clip-vit-base-patch32/tree/c237dc49a33fc61debc9276459120b7eac67e7ef)
 with the release tokenizer and image processing assets. The original PyTorch
 archive has noncontiguous weights that DataShoal rejects. Load the local
-snapshot with `model = GPTQModel.load(snapshot, device="cpu")`.
+snapshot with `model = GPTQModel.load(snapshot, placement=PlacementConfig(device="cpu"))`.
 
 Prepare an RGB image with `pixels = model.processor(image).pixel_values` and
 prompts with `tokens = model.tokenizer(["a cat", "a dog"], padding=True, return_tensors="pt")`.
@@ -1883,7 +1883,7 @@ projections and logit scale stay dense. No AWQ scales are folded.
 
 [Google SigLIP Base patch 16](https://huggingface.co/google/siglip-base-patch16-224/tree/7fd15f0689c79d79e38b1c2e2e2370a7bf2761ed)
 pairs a 224 by 224 image with text prompts. Load the paired checkpoint with
-`model = GPTQModel.load("google/siglip-base-patch16-224", device="cpu")`.
+`model = GPTQModel.load("google/siglip-base-patch16-224", placement=PlacementConfig(device="cpu"))`.
 For a PIL image, prepare `inputs = model.processor(images=image, text=["a photo of a dog", "a photo of a cat"], padding="max_length", return_tensors="pt")`.
 The text encoder pools the final position, so keep the released 64-token
 padding length. Use `model.model(**inputs).logits_per_image.sigmoid()`
@@ -1900,7 +1900,7 @@ This entry covers the paired SiglipModel checkpoint.
 
 Use [LAION CLAP HTSAT unfused](https://huggingface.co/laion/clap-htsat-unfused/tree/8fa0f1c6d0433df6e97c127f64b2a1d6c0dcda8a)
 to compare audio clips with text. Load with
-`model = GPTQModel.load("laion/clap-htsat-unfused", convert_bin=True, device="cpu")`
+`model = GPTQModel.load("laion/clap-htsat-unfused", convert_bin=True, placement=PlacementConfig(device="cpu"))`
 to convert the legacy PyTorch archive once with DataShoal. Pass mono
 48 kHz waveforms of up to ten seconds to
 `inputs = model.processor(audio=clips, sampling_rate=48000, text=prompts)`.
@@ -1910,7 +1910,7 @@ for one row per clip and one column per prompt. Split longer recordings
 before processing with this checkpoint.
 
 For longer clips, load [LAION CLAP HTSAT fused](https://huggingface.co/laion/clap-htsat-fused/tree/365dea6ef167def6676140ed93bbc43f84dabb28)
-with `GPTQModel.load("laion/clap-htsat-fused", device="cpu")`. Use the same
+with `GPTQModel.load("laion/clap-htsat-fused", placement=PlacementConfig(device="cpu"))`. Use the same
 processor call and pass both `input_features` and `is_longer` for calibration
 and inference. Fusion combines a full-recording overview with three sampled
 ten-second crops. Short clips repeat across four views. For a batch of short
@@ -1925,7 +1925,7 @@ normalization layers stay dense. AWQ folds no scales.
 ### FLAVA
 
 Load [facebook/flava-full](https://huggingface.co/facebook/flava-full/tree/51e2b5fac49169959b01da7f3708d8e0d8d7304a)
-with `model = GPTQModel.load("facebook/flava-full", device="cpu", convert_bin=True)`.
+with `model = GPTQModel.load("facebook/flava-full", placement=PlacementConfig(device="cpu"), convert_bin=True)`.
 Pass an RGB image and candidate captions to
 `inputs = model.processor(images=image, text=captions, padding=True, return_tensors="pt")`.
 Move inputs to the model device and cast pixels to its compute dtype.
@@ -1964,7 +1964,7 @@ flowchart TD
 ### AltCLIP
 
 Load [BAAI/AltCLIP](https://huggingface.co/BAAI/AltCLIP/tree/17788d7d45af0e41d0f10682fe91d655ac96435c)
-with `model = GPTQModel.load("BAAI/AltCLIP", device="cpu", convert_bin=True)`.
+with `model = GPTQModel.load("BAAI/AltCLIP", placement=PlacementConfig(device="cpu"), convert_bin=True)`.
 DataShoal converts the original PyTorch archive once. Tokenicer handles
 the multilingual prompts. Prepare the batch with
 `inputs = model.processor(images=image, text=["a dog", "一只猫"])` and
@@ -1982,7 +1982,7 @@ Download the [Chinese CLIP ViT-B/16 safetensors revision](https://huggingface.co
 including `config.json`, `preprocessor_config.json`, `vocab.txt` and
 `model.safetensors`. The main branch's PyTorch file includes a noncontiguous
 tensor that DataShoal rejects. Load the local snapshot with
-`model = GPTQModel.load(path, device="cpu")`. Assign
+`model = GPTQModel.load(path, placement=PlacementConfig(device="cpu"))`. Assign
 `inputs = model.processor(images=image, text=["春节", "圣诞节"])`, then call
 `model.model(**inputs)` and read `logits_per_image`. Tokenicer handles
 the released BERT vocabulary.
@@ -2077,7 +2077,7 @@ stay dense. AWQ applies no scale folds.
 ### LayoutLM Base
 
 Load [Microsoft LayoutLM Base and document QA](https://huggingface.co/microsoft/layoutlm-base-uncased/tree/30e3cdd39c11f09757b0fcf7598533d05052acef)
-with `model = GPTQModel.load("microsoft/layoutlm-base-uncased", device="cpu")`.
+with `model = GPTQModel.load("microsoft/layoutlm-base-uncased", placement=PlacementConfig(device="cpu"))`.
 Pass `input_ids`, `attention_mask` and `bbox` to `model.model` for token features
 (`last_hidden_state`) and a document vector (`pooler_output`). Supply OCR boxes as
 integer left, top, right, bottom coordinates normalized to 0–1000, shaped
@@ -2090,7 +2090,7 @@ Token and spatial embeddings, normalization and pooling remain dense.
 
 For extractive answers, load
 [Impira LayoutLM Document QA](https://huggingface.co/impira/layoutlm-document-qa/tree/beed3c4d02d86017ebca5bd0fdf210046b907aa6)
-with `model = GPTQModel.load("impira/layoutlm-document-qa", device="cpu")`.
+with `model = GPTQModel.load("impira/layoutlm-document-qa", placement=PlacementConfig(device="cpu"))`.
 Use the checkpoint tokenizer for the question and document pair. Supply
 aligned boxes for the entire sequence, including question and separator
 tokens. Omit token type IDs since this checkpoint has a single segment.
@@ -2100,7 +2100,7 @@ start. All LayoutLM profiles require external OCR and box alignment.
 
 For token classification, load
 [LayoutLM FUNSD](https://huggingface.co/mrm8488/layoutlm-finetuned-funsd/tree/a34c75dc3cf7c2576b64135162cafc745005dc0d)
-with `model = GPTQModel.load("mrm8488/layoutlm-finetuned-funsd", device="cpu")`.
+with `model = GPTQModel.load("mrm8488/layoutlm-finetuned-funsd", placement=PlacementConfig(device="cpu"))`.
 Use the same aligned inputs as the base encoder. The dense classifier returns
 `model.model(**inputs).logits` shaped `[batch, tokens, 13]`. Ignore padding and
 special tokens when reading predictions. The checkpoint names classes
@@ -2109,7 +2109,7 @@ special tokens when reading predictions. The checkpoint names classes
 ### LXMERT VQA
 
 Load [LXMERT VQA](https://huggingface.co/unc-nlp/lxmert-vqa-uncased/tree/945e6172c6c93befbe8d64683f22d34cb567e8ab)
-with `GPTQModel.load("unc-nlp/lxmert-vqa-uncased", convert_bin=True, device="cpu")`.
+with `GPTQModel.load("unc-nlp/lxmert-vqa-uncased", convert_bin=True, placement=PlacementConfig(device="cpu"))`.
 Supply question token IDs, detector features `visual_feats` shaped
 `[batch, regions, 2048]` and normalized boxes `visual_pos` shaped
 `[batch, regions, 4]` in xyxy order. Pass `attention_mask` and
@@ -2139,7 +2139,7 @@ answer head stay dense. AWQ applies no scale folds.
 ### ViLT VQA
 
 Load the [ViLT VQA release](https://huggingface.co/dandelin/vilt-b32-finetuned-vqa/tree/d0a1f6ab88522427a7ae76ceb6e1e1e7b68a1d08)
-with `model = GPTQModel.load("dandelin/vilt-b32-finetuned-vqa", device="cpu", convert_bin=True)`.
+with `model = GPTQModel.load("dandelin/vilt-b32-finetuned-vqa", placement=PlacementConfig(device="cpu"), convert_bin=True)`.
 DataShoal converts the legacy weights once. Pass an RGB image and a short
 question to `inputs = model.processor(image, text="How many people are there?", return_tensors="pt")`.
 Read the answer with `model.model.config.id2label[model.model(**inputs).logits.argmax(-1).item()]`.
@@ -2153,7 +2153,7 @@ patch projection, pooling and the answer classifier stay dense.
 ### ViLT NLVR2
 
 Load the [two-image ViLT classifier](https://huggingface.co/dandelin/vilt-b32-finetuned-nlvr2/tree/d72f414aeb17ccbc50114a64346b3ce4bb6954b1)
-with `model = GPTQModel.load("dandelin/vilt-b32-finetuned-nlvr2", device="cpu", convert_bin=True)`.
+with `model = GPTQModel.load("dandelin/vilt-b32-finetuned-nlvr2", placement=PlacementConfig(device="cpu"), convert_bin=True)`.
 Pass two ordered RGB images per statement using
 `inputs = model.processor([left, right], text="Only the left image shows a dog.")`.
 Read the prediction with `model.model.config.id2label[model.model(**inputs).logits.argmax(-1).item()]`.
@@ -2168,7 +2168,7 @@ modality embeddings. Their pooled representations feed a dense classifier.
 ### ViLT retrieval
 
 Load the [ViLT COCO checkpoint](https://huggingface.co/dandelin/vilt-b32-finetuned-coco/tree/2f3f7f3f62a3f4f429c26309256485bbd9b0e40a)
-with `model = GPTQModel.load("dandelin/vilt-b32-finetuned-coco", device="cpu", convert_bin=True)`.
+with `model = GPTQModel.load("dandelin/vilt-b32-finetuned-coco", placement=PlacementConfig(device="cpu"), convert_bin=True)`.
 To rank two captions for one RGB image, use
 `inputs = model.processor([image, image], text=["a cat", "a bus"])`.
 Read one raw score per pair with `scores = model.model(**inputs).logits[:, 0]`.
@@ -2198,7 +2198,7 @@ flowchart TD
 ### BridgeTower retrieval
 
 Load the [BridgeTower base ITM-MLM release](https://huggingface.co/BridgeTower/bridgetower-base-itm-mlm/tree/6cfb318bb08588808368a9ab1fe26609bc148f1f)
-with `model = GPTQModel.load("BridgeTower/bridgetower-base-itm-mlm", device="cpu", convert_bin=True)`.
+with `model = GPTQModel.load("BridgeTower/bridgetower-base-itm-mlm", placement=PlacementConfig(device="cpu"), convert_bin=True)`.
 The loader recognizes the paired text and vision architecture names in
 the original config. DataShoal converts the ZIP weights once. Use
 `inputs = model.processor(images=[image], text=["a bird"])` with one caption
@@ -2223,7 +2223,7 @@ AWQ applies no scale folds.
 ### GroupViT image-text scoring
 
 Load [NVIDIA GroupViT GCC-YFCC](https://huggingface.co/nvidia/groupvit-gcc-yfcc/tree/751f6d9a37c9e9e42ba527cc99d3c21b137bd2a3)
-with `model = GPTQModel.load("nvidia/groupvit-gcc-yfcc", device="cpu", convert_bin=True)`.
+with `model = GPTQModel.load("nvidia/groupvit-gcc-yfcc", placement=PlacementConfig(device="cpu"), convert_bin=True)`.
 DataShoal converts the PyTorch ZIP checkpoint once. For a PIL image, prepare
 `inputs = model.processor(images=image, text=["a cat", "a dog"])` and read
 `model.model(**inputs).logits_per_image` with one column per prompt. Tokenicer
@@ -2241,7 +2241,7 @@ and projection heads stay dense. AWQ applies no scale folds.
 
 [CIDAS CLIPSeg RD64 refined](https://huggingface.co/CIDAS/clipseg-rd64-refined/tree/999e0328d9e10b484360c477313983f9afdd7050)
 produces one foreground mask per image. Load it with
-`model = GPTQModel.load("CIDAS/clipseg-rd64-refined", device="cpu")`.
+`model = GPTQModel.load("CIDAS/clipseg-rd64-refined", placement=PlacementConfig(device="cpu"))`.
 Use `pixels = model.processor(images, return_tensors="pt").pixel_values`
 for the target images and apply the same processor to the prompt images.
 Call `model.model(pixel_values=pixels, conditional_pixel_values=prompts).logits`.
@@ -2262,7 +2262,7 @@ heads and mask decoder stay dense. AWQ applies no scale folds.
 [ViT Base Patch16 224 ImageNet-21k](https://huggingface.co/google/vit-base-patch16-224-in21k/tree/b4569560a39a0f1af58e3ddaf17facf20ab919b0)
 returns normalized class and patch tokens in `last_hidden_state` and a
 768-dimensional class vector in `pooler_output`. Load it with
-`model = GPTQModel.load("google/vit-base-patch16-224-in21k", device="cpu")`
+`model = GPTQModel.load("google/vit-base-patch16-224-in21k", placement=PlacementConfig(device="cpu"))`
 and pass a PIL image to `model(**model.processor(image))`. GPTQ and plain
 AWQ pack 72 encoder projections. The patch embedding, layer norms and
 pooler's linear projection remain dense.
@@ -2277,9 +2277,9 @@ and two MLP projections in each of the twelve encoder blocks.
 
 ```python
 from PIL import Image
-from gptqmodel import GPTQModel
+from gptqmodel import PlacementConfig, GPTQModel
 
-model = GPTQModel.load("google/vit-base-patch16-224", device="cpu")
+model = GPTQModel.load("google/vit-base-patch16-224", placement=PlacementConfig(device="cpu"))
 pixels = model.processor(Image.open("photo.jpg").convert("RGB"))
 label = model(**pixels).logits.argmax(-1).item()
 print(model.model.config.id2label[label])
@@ -2293,7 +2293,7 @@ different patch grid, pass `interpolate_pos_encoding=True` in the forward call.
 
 [Google ViT Hybrid Base BiT 384](https://huggingface.co/google/vit-hybrid-base-bit-384/tree/e8cc9d5fe904240b3b0035837daeabff06202bf2)
 uses a three-stage BiT backbone to produce a 24 × 24 feature grid. Load it
-with `model = GPTQModel.load("google/vit-hybrid-base-bit-384", device="cpu")`.
+with `model = GPTQModel.load("google/vit-hybrid-base-bit-384", placement=PlacementConfig(device="cpu"))`.
 For a PIL image, `model(**model.processor(image)).logits` returns ImageNet
 class scores. The processor resizes the shorter side to 384 pixels and
 takes a square center crop.
@@ -2316,7 +2316,7 @@ and classifier remain dense. AWQ does not fold scales.
 uses learned positions on a fixed 224 × 224 image grid. The final stage
 prepends a class token for ImageNet classification.
 
-Load the classifier with `model = GPTQModel.load("Zetatech/pvt-tiny-224", device="cpu")`.
+Load the classifier with `model = GPTQModel.load("Zetatech/pvt-tiny-224", placement=PlacementConfig(device="cpu"))`.
 Use `model(**model.processor(image)).logits.argmax(dim=-1)` for class IDs.
 Set `output_hidden_states=True` to collect all eight block outputs and the
 final normalized sequence.
@@ -2339,13 +2339,13 @@ classifier (when present) stay dense.
 resizes RGB images to 224 × 224 and returns 1,000 ImageNet logits per image.
 Pass `output_hidden_states=True` for all four spatial feature maps.
 
-Load the classifier with `model = GPTQModel.load("OpenGVLab/pvt_v2_b0", device="cpu")`.
+Load the classifier with `model = GPTQModel.load("OpenGVLab/pvt_v2_b0", placement=PlacementConfig(device="cpu"))`.
 Use `model(**model.processor(image)).logits.argmax(dim=-1)` for class IDs.
 
 For a standalone encoder, copy the release locally and set
 `"architectures": ["PvtV2Model"]` in its `config.json` before loading.
 The loader drops the classifier and keeps the encoder weights. For example,
-`encoder = GPTQModel.load(local_dir, device="cpu")` followed by
+`encoder = GPTQModel.load(local_dir, placement=PlacementConfig(device="cpu"))` followed by
 `encoder(**encoder.processor(image)).last_hidden_state` returns a
 `[1, 256, 7, 7]` spatial feature map. The packed checkpoint preserves
 the encoder selection.
@@ -2391,7 +2391,7 @@ remain dense. The auxiliary training head is preserved on export.
 
 The [MiT-B0 ImageNet classifier](https://huggingface.co/nvidia/mit-b0/tree/80983a413c30d36a39c20203974ae7807835e2b4)
 shares the SegFormer B0 encoder. Load the legacy weights with
-`model = GPTQModel.load("nvidia/mit-b0", convert_bin=True, device="cpu")`.
+`model = GPTQModel.load("nvidia/mit-b0", convert_bin=True, placement=PlacementConfig(device="cpu"))`.
 For an RGB image, `model(**model.processor(image)).logits` returns one
 score per ImageNet class. The processor resizes each image to 512 × 512.
 The classifier averages the final spatial features before scoring 1,000 classes.
@@ -2405,7 +2405,7 @@ patch embeddings, depthwise convolutions and norms stay dense.
 For a standalone encoder, make a local copy of the MiT-B0 checkpoint above
 and set `"architectures": ["SegformerModel"]` in its `config.json`.
 Keep the image processor config and weights. Load the copy with
-`model = GPTQModel.load(path, convert_bin=True, device="cpu")`. The loader
+`model = GPTQModel.load(path, convert_bin=True, placement=PlacementConfig(device="cpu"))`. The loader
 uses the 192 encoder tensors and omits the two ImageNet classifier tensors.
 Quantize this copy to export the encoder alone, using the same final-stage
 GPTQ or plain AWQ policy as the classifier.
@@ -2442,10 +2442,10 @@ the class at each pixel.
 ```python
 import torch
 from PIL import Image
-from gptqmodel import DtypeConfig, GPTQModel
+from gptqmodel import PlacementConfig, DtypeConfig, GPTQModel
 
 segmenter = GPTQModel.load(
-    "nvidia/segformer-b0-finetuned-ade-512-512", device="cpu", dtypes=DtypeConfig(compute=torch.float32),
+    "nvidia/segformer-b0-finetuned-ade-512-512", placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float32),
 )
 image = Image.open("photo.jpg").convert("RGB")
 with torch.inference_mode():
@@ -2463,7 +2463,7 @@ patch embeddings, depthwise convolutions, norms and segmentation head stay dense
 
 [LightGlue SuperPoint](https://huggingface.co/ETH-CVG/lightglue_superpoint/tree/5f5f626efee99f37dbc9eafea879d24d297aeab8)
 matches pairs of images with a dense SuperPoint detector and nine adaptive
-matching layers. Load with `model = GPTQModel.load("ETH-CVG/lightglue_superpoint", device="cpu")`.
+matching layers. Load with `model = GPTQModel.load("ETH-CVG/lightglue_superpoint", placement=PlacementConfig(device="cpu"))`.
 For two PIL images call `output = model.model(**model.processor([left, right]))`.
 Filter padded points with `output.mask` and unmatched points with
 `output.matches >= 0`. Match indices refer to the original point order
@@ -2480,7 +2480,7 @@ heads stay dense. No AWQ scales are folded across views.
 
 [SuperGlue Outdoor](https://huggingface.co/magic-leap-community/superglue_outdoor/tree/f4041f88aa6789c46558efaafc98316c6b58a382)
 matches keypoints across pairs of images. Load with
-`model = GPTQModel.load("magic-leap-community/superglue_outdoor", device="cpu")`.
+`model = GPTQModel.load("magic-leap-community/superglue_outdoor", placement=PlacementConfig(device="cpu"))`.
 Pass a pair of PIL images to `inputs = model.processor([left, right])` and call
 `output = model.model(**inputs)`. Coordinates are normalized by width and height.
 Use `output.mask` to exclude padding and `output.matches >= 0` to select mutual
@@ -2497,7 +2497,7 @@ batch norms, final projection and optimal transport remain dense.
 
 [GLPN KITTI](https://huggingface.co/vinvino02/glpn-kitti/tree/e9e84852cb27aa6347db0f98bf86e296505ac014)
 publishes legacy PyTorch ZIP weights. Use
-`model = GPTQModel.load("vinvino02/glpn-kitti", device="cpu", convert_bin=True)`
+`model = GPTQModel.load("vinvino02/glpn-kitti", placement=PlacementConfig(device="cpu"), convert_bin=True)`
 to convert them once with DataShoal. Subsequent loads reuse the safetensors.
 
 The processor rounds each RGB image dimension down to a multiple of 32.
@@ -2646,7 +2646,7 @@ transition shortcut, pyramid neck, prompt encoder and mask decoder stay dense.
 
 [BAAI SegGPT ViT Large](https://huggingface.co/BAAI/seggpt-vit-large/tree/77b179b5a1b50a48bd04ef3138804cfacc2ced73)
 predicts an RGB mask for a query image given one example image and its
-mask. Load it with `model = GPTQModel.load("BAAI/seggpt-vit-large", device="cpu")`.
+mask. Load it with `model = GPTQModel.load("BAAI/seggpt-vit-large", placement=PlacementConfig(device="cpu"))`.
 For PIL RGB images and a black and white prompt mask (0 and 255), call
 `inputs = model.processor(query, prompt_images=example, prompt_masks=mask)`.
 The processor resizes all three inputs to 448 × 448. Pass the inputs to
@@ -2759,9 +2759,9 @@ Calibrate with rows from `model.processor(image)` as tensor-keyword inputs.
 ```python
 from PIL import Image
 import torch
-from gptqmodel import GPTQModel
+from gptqmodel import PlacementConfig, GPTQModel
 
-model = GPTQModel.load("depth-anything/Depth-Anything-V2-Small-hf", device="cpu")
+model = GPTQModel.load("depth-anything/Depth-Anything-V2-Small-hf", placement=PlacementConfig(device="cpu"))
 image = Image.open("scene.jpg").convert("RGB")
 with torch.inference_mode():
     outputs = model(**model.processor(image))
@@ -2777,7 +2777,7 @@ release has the DINOv2 GELU backbone and a relative-depth head.
 
 Load [google/owlvit-base-patch32](https://huggingface.co/google/owlvit-base-patch32/tree/cbc355fb364588351c5d51c7f74465e8e7ec6f72)
 for text-guided object detection. With a PIL image, call
-`detector = GPTQModel.load("google/owlvit-base-patch32", device="cpu")` and
+`detector = GPTQModel.load("google/owlvit-base-patch32", placement=PlacementConfig(device="cpu"))` and
 `inputs = detector.processor(images=image, text=["a photo of a dog", "a photo of a cat"])`.
 Tokenicer prepares the CLIP queries. Run `outputs = detector(**inputs)`, then use
 `detector.processor.post_process_grounded_object_detection(outputs, threshold=0.1, target_sizes=[(image.height, image.width)])`
@@ -2798,7 +2798,7 @@ Boxes contain normalized center coordinates, width and height.
 ### OWLv2 Base Patch16 Ensemble
 
 Load [google/owlv2-base-patch16-ensemble](https://huggingface.co/google/owlv2-base-patch16-ensemble/tree/cfd3195ba4ea9592eec887ded089f4c08eff231d)
-with `GPTQModel.load("google/owlv2-base-patch16-ensemble", device="cpu")`.
+with `GPTQModel.load("google/owlv2-base-patch16-ensemble", placement=PlacementConfig(device="cpu"))`.
 Use the [OWL-ViT text query workflow](#owl-vit-base-patch32). Tokenicer handles
 CLIP prompts. The image processor pads the bottom or right edge to a square
 and resizes to 960 × 960. Provide the original height and width when decoding
@@ -2823,9 +2823,9 @@ Load `hustvl/yolos-tiny` for COCO object detection. The native processor resizes
 pads images. Pass the original heights and widths to recover pixel coordinates.
 
 ```python
-from gptqmodel import GPTQModel
+from gptqmodel import PlacementConfig, GPTQModel
 
-detector = GPTQModel.load("hustvl/yolos-tiny", device="cpu")
+detector = GPTQModel.load("hustvl/yolos-tiny", placement=PlacementConfig(device="cpu"))
 batch = detector.processor(images=image, return_tensors="pt")
 detections = detector.processor.post_process_object_detection(
     detector(**batch), threshold=0.5, target_sizes=[image.size[::-1]],
@@ -2876,9 +2876,9 @@ sigmoid confidence scores and converts the boxes to corner coordinates.
 ```python
 from PIL import Image
 import torch
-from gptqmodel import GPTQModel
+from gptqmodel import PlacementConfig, GPTQModel
 
-model = GPTQModel.load("ustc-community/dfine-nano-coco", device="cpu")
+model = GPTQModel.load("ustc-community/dfine-nano-coco", placement=PlacementConfig(device="cpu"))
 with Image.open("scene.jpg") as image, torch.inference_mode():
     outputs = model(**model.processor(images=image))
     detections = model.processor.post_process_object_detection(
@@ -2915,7 +2915,7 @@ flowchart LR
 ### Deformable DETR ResNet-50
 
 Load [SenseTime Deformable DETR](https://huggingface.co/SenseTime/deformable-detr/tree/83ecd26945199939cb82806f988debdb71e6f43e)
-with `model = GPTQModel.load("SenseTime/deformable-detr", device="cpu")`.
+with `model = GPTQModel.load("SenseTime/deformable-detr", placement=PlacementConfig(device="cpu"))`.
 Use the [RT-DETRv2 example](#rt-detrv2-r18) with both `pixel_values` and
 `pixel_mask` from the processor. The mask determines the valid region at
 each resolution. This port covers the four-level single-stage release
@@ -2938,7 +2938,7 @@ flowchart LR
 ### Conditional DETR ResNet-50
 
 Load [Microsoft Conditional DETR](https://huggingface.co/microsoft/conditional-detr-resnet-50/tree/8f8795fb7c319c7862d4f4cd699e76bb09cf2593)
-with `model = GPTQModel.load("microsoft/conditional-detr-resnet-50", device="cpu")`.
+with `model = GPTQModel.load("microsoft/conditional-detr-resnet-50", placement=PlacementConfig(device="cpu"))`.
 Follow the [RT-DETRv2 example](#rt-detrv2-r18) and keep the processor's
 `pixel_mask` alongside `pixel_values` during calibration and inference.
 The processor ranks 100 query-class pairs by sigmoid score before applying
@@ -3218,10 +3218,10 @@ boxes back into the original image dimensions.
 ```python
 import torch
 from PIL import Image
-from gptqmodel import DtypeConfig, GPTQModel
+from gptqmodel import PlacementConfig, DtypeConfig, GPTQModel
 
 detector = GPTQModel.load(
-    "PekingU/rtdetr_v2_r18vd", device="cpu", dtypes=DtypeConfig(compute=torch.float32),
+    "PekingU/rtdetr_v2_r18vd", placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float32),
 )
 image = Image.open("photo.jpg").convert("RGB")
 batch = detector.processor(image).to(detector.model.device)
@@ -3253,9 +3253,9 @@ text lines. The processor returns recognized text and its CTC confidence.
 
 ```python
 from PIL import Image
-from gptqmodel import GPTQModel
+from gptqmodel import PlacementConfig, GPTQModel
 
-model = GPTQModel.load("PaddlePaddle/PP-OCRv5_mobile_rec_safetensors", device="cuda:0")
+model = GPTQModel.load("PaddlePaddle/PP-OCRv5_mobile_rec_safetensors", placement=PlacementConfig(device="cuda:0"))
 with Image.open("text-line.png") as image:
     batch = model.processor(images=image, return_tensors="pt").to("cuda:0")
 result = model.processor.post_process_text_recognition(model(**batch))
@@ -3275,9 +3275,9 @@ decoder as the mobile variant.
 
 ```python
 from PIL import Image
-from gptqmodel import GPTQModel
+from gptqmodel import PlacementConfig, GPTQModel
 
-model = GPTQModel.load("PaddlePaddle/PP-OCRv5_server_rec_safetensors", device="cpu")
+model = GPTQModel.load("PaddlePaddle/PP-OCRv5_server_rec_safetensors", placement=PlacementConfig(device="cpu"))
 with Image.open("text-line.png") as image:
     batch = model.processor(images=image, return_tensors="pt")
 result = model.processor.post_process_text_recognition(model(**batch))
@@ -3297,9 +3297,9 @@ decoding. It returns text with mean per-character confidence.
 
 ```python
 from PIL import Image
-from gptqmodel import GPTQModel, SDPAttn
+from gptqmodel import PlacementConfig, GPTQModel, SDPAttn
 
-model = GPTQModel.load("PaddlePaddle/PP-OCRv6_small_rec_safetensors", device="cpu", attn=SDPAttn())
+model = GPTQModel.load("PaddlePaddle/PP-OCRv6_small_rec_safetensors", placement=PlacementConfig(device="cpu"), attn=SDPAttn())
 with Image.open("text-line.png") as image:
     batch = model.processor(images=image)
 result = model.processor.post_process_text_recognition(model(**batch))
@@ -3322,9 +3322,9 @@ The `trocr` model type continues to select a standalone causal decoder.
 
 ```python
 from PIL import Image
-from gptqmodel import GPTQModel
+from gptqmodel import PlacementConfig, GPTQModel
 
-model = GPTQModel.load("microsoft/trocr-base-printed", device="cuda:0")
+model = GPTQModel.load("microsoft/trocr-base-printed", placement=PlacementConfig(device="cuda:0"))
 batch = model.processor(images=Image.open("line.png").convert("RGB"), return_tensors="pt")
 ids = model.generate(**batch.to("cuda:0"), max_new_tokens=64)
 lines = model.processor.batch_decode(ids, skip_special_tokens=True)
@@ -3348,10 +3348,10 @@ corner-format boxes in the image's original pixel coordinates.
 ```python
 from PIL import Image
 
-from gptqmodel import GPTQModel
+from gptqmodel import PlacementConfig, GPTQModel
 
 image = Image.open("garden.jpg").convert("RGB")
-model = GPTQModel.load("IDEA-Research/grounding-dino-tiny", device="cpu")
+model = GPTQModel.load("IDEA-Research/grounding-dino-tiny", placement=PlacementConfig(device="cpu"))
 inputs = model.processor(images=image, text=["flower pot", "watering can"])
 outputs = model(**inputs)
 detections = model.processor.post_process_grounded_object_detection(
@@ -3485,9 +3485,9 @@ The COCO release uses 364-pixel images and an embedding prefix.
 
 ```python
 from PIL import Image
-from gptqmodel import GPTQModel
+from gptqmodel import PlacementConfig, GPTQModel
 
-model = GPTQModel.load("Salesforce/blip2-opt-2.7b", device="cuda:0")
+model = GPTQModel.load("Salesforce/blip2-opt-2.7b", placement=PlacementConfig(device="cuda:0"))
 with Image.open("photo.jpg") as image:
     inputs = model.processor(images=image, text="Question: What is in the photo? Answer:", return_tensors="pt")
 tokens = model.generate(**inputs.to("cuda:0"), max_new_tokens=24)
@@ -3519,9 +3519,9 @@ and image question answering. Pass the image and optional question through
 
 ```python
 from PIL import Image
-from gptqmodel import GPTQModel
+from gptqmodel import PlacementConfig, GPTQModel
 
-model = GPTQModel.load("Salesforce/blip2-flan-t5-xl", device="cuda:0")
+model = GPTQModel.load("Salesforce/blip2-flan-t5-xl", placement=PlacementConfig(device="cuda:0"))
 with Image.open("photo.jpg") as image:
     batch = model.processor(images=image, text="Question: What is in the photo? Answer:", return_tensors="pt")
 tokens = model.generate(**batch.to("cuda:0"), max_new_tokens=24)
@@ -3555,9 +3555,9 @@ and untied head stay dense. [Released checkpoint](https://huggingface.co/Salesfo
 
 ```python
 from PIL import Image
-from gptqmodel import GPTQModel
+from gptqmodel import PlacementConfig, GPTQModel
 
-model = GPTQModel.load("Salesforce/instructblip-flan-t5-xl", device="cuda:0")
+model = GPTQModel.load("Salesforce/instructblip-flan-t5-xl", placement=PlacementConfig(device="cuda:0"))
 inputs = model.processor(
     images=Image.open("photo.jpg").convert("RGB"),
     text="How many birds are visible?",
@@ -3581,9 +3581,9 @@ equal frame counts and one instruction per clip. [Released checkpoint](https://h
 
 ```python
 from PIL import Image
-from gptqmodel import GPTQModel
+from gptqmodel import PlacementConfig, GPTQModel
 
-model = GPTQModel.load("Salesforce/instructblip-flan-t5-xl", device="cuda:0")
+model = GPTQModel.load("Salesforce/instructblip-flan-t5-xl", placement=PlacementConfig(device="cuda:0"))
 frames = [Image.open(f"frame-{index}.jpg").convert("RGB") for index in range(4)]
 inputs = model.processor(
     videos=frames, text="What happens in the clip?", return_tensors="pt",
@@ -4120,12 +4120,12 @@ waveform amplitudes and supplies an attention mask for padded batches. Set
 
 ```python
 import torch
-from gptqmodel import DtypeConfig, GPTQModel, HubConfig
+from gptqmodel import PlacementConfig, DtypeConfig, GPTQModel, HubConfig
 
 model = GPTQModel.load(
     "superb/hubert-base-superb-er",
     hub=HubConfig(revision="bac0e14e92f7f9fd56671c5060e572e883cad667"),
-    device="cpu", dtypes=DtypeConfig(compute=torch.float32), convert_bin=True,
+    placement=PlacementConfig(device="cpu"), dtypes=DtypeConfig(compute=torch.float32), convert_bin=True,
 )
 inputs = model.processor(waveform, sampling_rate=16_000)
 with torch.inference_mode():
@@ -4496,9 +4496,9 @@ requests accept Chinese, English, or Japanese language hints, context, and
 hotwords. [Fun-ASR-Nano-2512-hf](https://huggingface.co/FunAudioLLM/Fun-ASR-Nano-2512-hf/tree/418ca82f6ae519ef4d16e0510252dfb65923c5e2)
 
 ```python
-from gptqmodel import GPTQModel
+from gptqmodel import PlacementConfig, GPTQModel
 
-model = GPTQModel.load("FunAudioLLM/Fun-ASR-Nano-2512-hf", device="cuda:0")
+model = GPTQModel.load("FunAudioLLM/Fun-ASR-Nano-2512-hf", placement=PlacementConfig(device="cuda:0"))
 inputs = model.processor.apply_transcription_request(waveform, language="en").to("cuda:0")
 sequences = model.generate(**inputs, max_new_tokens=128)
 transcripts = model.processor.batch_decode(
@@ -4519,9 +4519,9 @@ Tokenicer decodes the greedy frame IDs.
 [Granite Speech 5.0 470M TurboCTC](https://huggingface.co/ibm-granite/granite-speech-5.0-470m-turboctc/tree/b8e0718e5b6d70b2e079add8a07c7689c95b89f1)
 
 ```python
-from gptqmodel import GPTQModel
+from gptqmodel import PlacementConfig, GPTQModel
 
-model = GPTQModel.load("ibm-granite/granite-speech-5.0-470m-turboctc", device="cuda:0")
+model = GPTQModel.load("ibm-granite/granite-speech-5.0-470m-turboctc", placement=PlacementConfig(device="cuda:0"))
 inputs = model.processor(audio=waveform, sampling_rate=16_000, return_tensors="pt").to("cuda:0")
 frame_ids = model.generate(**inputs)
 print(model.processor.batch_decode(frame_ids, skip_special_tokens=True))
@@ -4539,9 +4539,9 @@ and delegates grouped CTC decoding to Tokenicer.
 [OmniASR CTC 300M v2](https://huggingface.co/hf-audio/omniasr-ctc-300m-v2/tree/fb9c4942543c9f3dbfa09df7d448618dd47cd1b5)
 
 ```python
-from gptqmodel import GPTQModel
+from gptqmodel import PlacementConfig, GPTQModel
 
-model = GPTQModel.load("hf-audio/omniasr-ctc-300m-v2", device="cuda:0")
+model = GPTQModel.load("hf-audio/omniasr-ctc-300m-v2", placement=PlacementConfig(device="cuda:0"))
 inputs = model.processor(audio=waveforms, sampling_rate=16_000).to("cuda:0")
 print(model.processor.batch_decode(model.generate(**inputs), skip_special_tokens=True))
 ```
@@ -4923,9 +4923,9 @@ tokenizer.
 
 ```python
 import torch
-from gptqmodel import GPTQModel
+from gptqmodel import PlacementConfig, GPTQModel
 
-model = GPTQModel.load("allenai/led-base-16384-ms2", device="cuda:0")
+model = GPTQModel.load("allenai/led-base-16384-ms2", placement=PlacementConfig(device="cuda:0"))
 batch = model.tokenizer("The council approved funds to repair the bridge.", return_tensors="pt").to("cuda:0")
 batch["global_attention_mask"] = torch.zeros_like(batch["attention_mask"])
 batch["global_attention_mask"][:, 0] = 1
@@ -4953,9 +4953,9 @@ For that checkpoint, place the original Base tokenizer assets in the local
 arXiv checkpoint directory before loading it.
 
 ```python
-from gptqmodel import GPTQModel
+from gptqmodel import PlacementConfig, GPTQModel
 
-model = GPTQModel.load("google/pegasus-x-base", convert_bin=True, device="cuda:0")
+model = GPTQModel.load("google/pegasus-x-base", convert_bin=True, placement=PlacementConfig(device="cuda:0"))
 batch = model.tokenizer("The park board approved a wetland restoration plan.", return_tensors="pt").to("cuda:0")
 ids = model.generate(**batch, max_new_tokens=32)
 summaries = model.tokenizer.batch_decode(ids, skip_special_tokens=True)
@@ -5037,9 +5037,9 @@ calibration rows as for T5.
 The native port supports the released [Kyutai STT 2.6B English checkpoint](https://huggingface.co/kyutai/stt-2.6b-en-trfs/tree/005de8e7800698a4c9963a5ac000e185b410c2f5). It accepts 24 kHz mono audio and uses Tokenicer to decode transcript tokens.
 
 ```python
-from gptqmodel import GPTQModel
+from gptqmodel import PlacementConfig, GPTQModel
 
-model = GPTQModel.load("kyutai/stt-2.6b-en-trfs", device="cuda:0")
+model = GPTQModel.load("kyutai/stt-2.6b-en-trfs", placement=PlacementConfig(device="cuda:0"))
 batch = model.processor(waveform_24khz, sampling_rate=24000, return_tensors="pt").to(model.model.device)
 tokens = model.generate(**batch)
 transcript = model.processor.batch_decode(tokens[:, 1:].cpu(), skip_special_tokens=True)
@@ -5112,9 +5112,9 @@ with shape `(batch, 1214, 768)`. Its `pooler_output` averages the normalized
 classification and distillation tokens. Quantized exports preserve this selection.
 
 ```python
-from gptqmodel import GPTQModel
+from gptqmodel import PlacementConfig, GPTQModel
 
-model = GPTQModel.load("MIT/ast-finetuned-audioset-10-10-0.4593", device="cpu")
+model = GPTQModel.load("MIT/ast-finetuned-audioset-10-10-0.4593", placement=PlacementConfig(device="cpu"))
 inputs = model.processor(audio=waveform, sampling_rate=16000)
 scores = model(**inputs).logits.sigmoid()
 ```
@@ -5134,10 +5134,10 @@ text. A request packs one recording per prompt and keeps up to 600 seconds of au
 
 ```python
 import torch
-from gptqmodel import DtypeConfig, GPTQModel
+from gptqmodel import PlacementConfig, DtypeConfig, GPTQModel
 
 model = GPTQModel.load(
-    "nvidia/audio-flamingo-3-hf", device="cuda", dtypes=DtypeConfig(compute=torch.bfloat16),
+    "nvidia/audio-flamingo-3-hf", placement=PlacementConfig(device="cuda"), dtypes=DtypeConfig(compute=torch.bfloat16),
 )
 batch = model.processor.apply_transcription_request(samples, sampling_rate=16_000)
 output = model.generate(**batch.to(model.model.device), max_new_tokens=128, use_cache=True)
@@ -5171,10 +5171,10 @@ recording, including when a batch contains clips of different lengths.
 
 ```python
 import torch
-from gptqmodel import DtypeConfig, GPTQModel
+from gptqmodel import PlacementConfig, DtypeConfig, GPTQModel
 
 model = GPTQModel.load(
-    "nvidia/music-flamingo-2601-hf", device="cuda", dtypes=DtypeConfig(compute=torch.bfloat16),
+    "nvidia/music-flamingo-2601-hf", placement=PlacementConfig(device="cuda"), dtypes=DtypeConfig(compute=torch.bfloat16),
 )
 conversation = [{"role": "user", "content": [
     {"type": "audio", "audio": samples},
@@ -5245,9 +5245,9 @@ chat template to create the corresponding audio slots. An optional `prompt`
 adds transcription context such as names or vocabulary.
 
 ```python
-from gptqmodel import GPTQModel
+from gptqmodel import PlacementConfig, GPTQModel
 
-model = GPTQModel.load("microsoft/VibeVoice-ASR-HF", device="cuda:0")
+model = GPTQModel.load("microsoft/VibeVoice-ASR-HF", placement=PlacementConfig(device="cuda:0"))
 batch = model.processor.apply_transcription_request(waveform, sampling_rate=24000)
 ids = model.generate(**batch, sample=False, max_new_tokens=256)
 segments = model.processor.decode(ids[:, batch.input_ids.shape[-1]:], return_format="parsed")
@@ -5313,7 +5313,7 @@ flowchart LR
 ### SigLIP2 Base NaFlex
 
 Load [Google SigLIP2 Base NaFlex](https://huggingface.co/google/siglip2-base-patch16-naflex/tree/b53b807d3a2d5e2b3911292f2d69e5341cdc064c)
-with `model = GPTQModel.load("google/siglip2-base-patch16-naflex", device="cpu")`.
+with `model = GPTQModel.load("google/siglip2-base-patch16-naflex", placement=PlacementConfig(device="cpu"))`.
 For image and text scoring, pass an RGB image and candidate captions to
 `inputs = model.processor(images=image, text=captions, return_tensors="pt")`.
 Read `model.model(**inputs).logits_per_image` for the image-by-caption score matrix.

@@ -71,9 +71,7 @@ and AWQ 4-bit `g128` (626 tensors) are bitwise identical to `main` at
 
 `requantize(calibration, *, ...)` and
 `GPTQModel.adapter.generate(src, *, packed, adapter, calibration, ...)`
-take the same object. `quantize()` keeps `tokenizer=`, `backend=`, `adapter=`,
-`embed=`, `checkpoint=` and `fuse=` as
-keyword-only arguments: none of them describes calibration data.
+take the same object. Set `adapter` on the quantization config and pass `fuse=True` when loading.
 
 * `embed=` selects endpoint quantization and
   are only accepted by `requantize()` on a loaded quantized checkpoint. A fresh
@@ -217,7 +215,7 @@ flowchart LR
 
 | before (`main` at `2ed6a6e4f`) | after |
 | --- | --- |
-| `quantize(calibration=None, calibration_concat_size=None, calibration_sort="desc", batch_size=1, tokenizer=None, backend=..., adapter=None, adapter_calibration_dataset=None, calibration_data_min_length=10, calibration_concat_separator=None, ..., calibration_exclude_attention_sinks=False)` (`gptqmodel/models/base.py:2095`), every argument positional-or-keyword | `quantize(calibration: Optional[CalibrationConfig] = None, *, tokenizer, backend, adapter, embed_quant_config, embed_quant_mode, checkpoint, fuse)` (`gptqmodel/models/base.py:2095`) |
+| `quantize(calibration=None, calibration_concat_size=None, calibration_sort="desc", batch_size=1, tokenizer=None, backend=..., adapter=None, adapter_calibration_dataset=None, calibration_data_min_length=10, calibration_concat_separator=None, ..., calibration_exclude_attention_sinks=False)` (`gptqmodel/models/base.py:2095`), every argument positional-or-keyword | `quantize(calibration: Optional[CalibrationConfig] = None, *, tokenizer, backend, embed, checkpoint, measure_error)` (`gptqmodel/models/base.py:2095`) |
 | internal `CalibrationConfig(dataset, prepare_dataset, concat_size, sort=None, concat_separator, batch_size, attention_sink)` (`gptqmodel/looper/loop_processor.py:334`) | one public `CalibrationConfig` (`gptqmodel/quantization/config.py:261`) with `min_length` and `adapter_dataset`; `prepare_dataset` set by `bind()` (`config.py:335`) |
 | `BaseQModel._build_calibration_config(...)` (`base.py:2835`) assembled it from seven arguments | removed; `calibration.bind(...)` (`base.py:2851`) |
 | `partial(self.prepare_dataset, calibration_data_min_length=...)` (`base.py:2897`) | `LoopProcessor` forwards `calibration.min_length` (`gptqmodel/looper/loop_processor.py:569`) |

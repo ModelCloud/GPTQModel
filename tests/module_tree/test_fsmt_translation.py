@@ -12,6 +12,7 @@ from gptqmodel import (
     BACKEND,
     AWQConfig,
     CalibrationConfig,
+    DtypeConfig,
     EagerAttn,
     GPTQConfig,
     GPTQModel,
@@ -230,7 +231,7 @@ def test_nested_checkpoint_tokenizer_and_packed_reload(tmp_path, legacy_checkpoi
     assert type(native_tokenizer).__module__ == "tokenicer.compat.tokenization.legacy_fsmt"
     assert native_tokenizer.encode("a b") == [4, 5, 2]
 
-    options = {"backend": BACKEND.TORCH, "dtype": torch.bfloat16, "attn": EagerAttn()}
+    options = {'backend': BACKEND.TORCH, 'dtypes': DtypeConfig(compute=torch.bfloat16), 'attn': EagerAttn()}
     quant = method(bits=4, group_size=16, device="cpu", offload_to_disk=method is GPTQConfig, fallback=None)
     model = GPTQModel.load(tmp_path, quant=quant, hub=HubConfig(subfolder=subfolder, offline=True), **options)
     training = [

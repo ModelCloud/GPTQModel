@@ -443,7 +443,7 @@ def test_public_hostile_config_model_tokenizer_and_repaired_safetensors_retry(tm
         )
     selected = load_model_config(str(tmp_path), trust_remote_code=trust, code_revision="nonexistent")
     assert type(selected) is NanbeigeConfig
-    kwargs = {"device": "cpu", "backend": BACKEND.TORCH, "dtype": torch.float32, "remote": RemoteCodeConfig(model=trust, tokenizer=trust, revision="nonexistent")}
+    kwargs = {'placement': PlacementConfig(device='cpu'), 'backend': BACKEND.TORCH, 'dtypes': DtypeConfig(compute=torch.float32), 'remote': RemoteCodeConfig(model=trust, tokenizer=trust, revision='nonexistent')}
     wrapped = GPTQModel.load(str(tmp_path), **kwargs)
     assert type(wrapped) is NanbeigeQModel
     assert type(wrapped.model) is NanbeigeForCausalLM
