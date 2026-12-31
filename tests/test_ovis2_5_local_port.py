@@ -424,7 +424,7 @@ def test_saved_generation_policy_reaches_native_decoder_and_two_reloads(tmp_path
     transformers = pytest.importorskip("transformers")
     model = _model()
     # Non-defaults mirror the released policy's sampling and EOS-list structure.
-    policy_options = {
+    generation_options = {
         "do_sample": True,
         "top_k": 20,
         "top_p": .95,
@@ -436,9 +436,9 @@ def test_saved_generation_policy_reaches_native_decoder_and_two_reloads(tmp_path
         "max_new_tokens": 3,
         "return_dict_in_generate": True,
         "output_scores": True,
-        "multimodal_max_length": 8192,
     }
-    policy = GenerationConfig(**policy_options)
+    policy = GenerationConfig(**generation_options, multimodal_max_length=8192)
+    reference_policy = transformers.GenerationConfig(**generation_options)
     model.generation_config = copy.deepcopy(policy)
     inputs = _inputs() if media else {"input_ids": torch.tensor([[1, 5, 6]])}
     for cycle in range(3):
@@ -453,9 +453,7 @@ def test_saved_generation_policy_reaches_native_decoder_and_two_reloads(tmp_path
                 embeddings[ids == -301] = model.vte.weight[-4]
                 embeddings[ids == -302] = model.vte.weight[-3]
             torch.manual_seed(3525)
-            expected = reference.generate(
-                inputs_embeds=embeddings, generation_config=transformers.GenerationConfig(**policy_options),
-            )
+            expected = reference.generate(inputs_embeds=embeddings, generation_config=copy.deepcopy(reference_policy))
             torch.manual_seed(3525)
             actual = model.generate(**inputs)
             assert hasattr(actual, "sequences"), "Saved root generation policy did not reach the native decoder"

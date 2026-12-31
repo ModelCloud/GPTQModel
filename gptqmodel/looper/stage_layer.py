@@ -590,6 +590,7 @@ def run_layer_stage(
     finalize_progress_cls,
     embed_quant_mode: Optional[QuantizeEmbed] = None,
     embed_only: Optional[bool] = None,
+    include_external_conv1d: bool = False,
     last_quantized_layer_index: object = _UNRESOLVED_LAYER_EXTENT,
     plan: Optional[LoopPlan] = None,
     cursor: int = 0,
@@ -799,6 +800,7 @@ def run_layer_stage(
         full = find_modules(
             module,
             name=embedding_module_name or (looper.gptq_model.lm_head if is_lm_head_module else ""),
+            include_external_conv1d=include_external_conv1d,
         )
 
         for p_index, processor in enumerate(looper.processors):
@@ -911,7 +913,11 @@ def run_layer_stage(
                     module = live_endpoint
                     looper._track_inflight_layer(module, inflight_home)
                     if is_lm_head_module:
-                        full = find_modules(module, name=looper.gptq_model.lm_head)
+                        full = find_modules(
+                            module,
+                            name=looper.gptq_model.lm_head,
+                            include_external_conv1d=include_external_conv1d,
+                        )
                     cur_layer_device = get_device(module)
                     if getattr(cur_layer_device, "type", None) == "meta":
                         cur_layer_device = normalize_device_like(

@@ -23,7 +23,6 @@ from gptqmodel.nn_modules.qlinear.machete_awq import (
 )
 from gptqmodel.nn_modules.qlinear.swordfish import (
     AwqSwordfishLinear,
-    _unpack_cols_torch,
 )
 from gptqmodel.nn_modules.qlinear.swordfish import (
     _awq_undo_interleave_order as swordfish_awq_order,
@@ -302,21 +301,56 @@ def test_awq_swordfish_post_init_preserves_prepack_input():
 
     captured = {}
 
-    def fake_prepack(b_q_weight, size_k, size_n, num_bits, perm=None):
+    def fake_prepack(b_q_weight, size_k, size_n, num_bits):
         captured["weight"] = b_q_weight
         return b_q_weight.clone()
 
-    with patch.object(swordfish, "swordfish_prepack_B", side_effect=fake_prepack):
+    with patch.object(swordfish, "swordfish_prepack_awq_B", side_effect=fake_prepack):
         module.post_init()
 
-    codes = _unpack_cols_torch(qweight, 4, 128, 128)
-    codes = undo_swordfish_awq(codes, 4)
-    view = codes.view(128 // 32, 32 // 8, 8, 128)
-    shifts = torch.arange(0, 32, 4, dtype=torch.int32)
-    packed = (view.to(torch.int64) << shifts.view(1, 1, 8, 1)).sum(dim=2, dtype=torch.int64)
-    expected = packed.to(torch.int32).view(16, 128).contiguous()
-    assert torch.equal(captured["weight"], expected)
+    assert torch.equal(captured["weight"], qweight)
     assert captured["weight"].is_contiguous()
+
+
+def test_awq_swordfish_post_init_does_not_stage_a_gptq_plane(monkeypatch):
+    module = _new_machete_module(
+        AwqSwordfishLinear,
+        bits=4,
+        group_size=128,
+        desc_act=False,
+        sym=False,
+        in_features=128,
+        out_features=128,
+        register_buffers=True,
+    )
+    qweight = torch.randint(
+        -(2**31), 2**31 - 1, (128, 16), dtype=torch.int32
+    )
+    module.qweight.data.copy_(qweight)
+    module.scales.data.fill_(0.25)
+    module.qzeros.data.fill_(_packed_word(0, 4))
+    captured = {}
+
+    def fail_repack(*args, **kwargs):
+        raise AssertionError(
+            "AwqSwordfishLinear.post_init must not materialize a full GPTQ plane"
+        )
+
+    def fake_prepack(b_q_weight, size_k, size_n, num_bits):
+        captured["weight"] = b_q_weight
+        captured["shape"] = (size_k, size_n, num_bits)
+        return b_q_weight.clone()
+
+    monkeypatch.setattr(
+        swordfish, "repack_awq_packed_to_gptq", fail_repack, raising=False
+    )
+    monkeypatch.setattr(
+        swordfish, "swordfish_prepack_awq_B", fake_prepack, raising=False
+    )
+    module.post_init()
+
+    assert torch.equal(captured["weight"], qweight)
+    assert captured["shape"] == (128, 128, 4)
 
 
 _CUDA_SKIP = pytest.mark.skipif(
@@ -408,3 +442,66 @@ def test_permute_gptq_peak_memory_below_unpacked_path():
     assert old_peak > 8 * packed_bytes
     assert new_peak <= 6 * packed_bytes
     assert new_peak * 2 < old_peak
+
+
+@_CUDA_SKIP
+def test_awq_swordfish_post_init_peak_excludes_gptq_staging():
+    device = torch.device("cuda", torch.cuda.current_device())
+    in_features = out_features = 4096
+    qweight = torch.randint(
+        -(2**31),
+        2**31 - 1,
+        (in_features, out_features // 8),
+        dtype=torch.int32,
+        device=device,
+    )
+    packed_bytes = qweight.numel() * qweight.element_size()
+
+    def fresh_module():
+        module = _new_machete_module(
+            AwqSwordfishLinear,
+            bits=4,
+            group_size=128,
+            desc_act=False,
+            sym=False,
+            in_features=in_features,
+            out_features=out_features,
+            register_buffers=True,
+        ).to(device)
+        with torch.no_grad():
+            module.qweight.copy_(qweight)
+            module.scales.fill_(0.25)
+            module.qzeros.zero_()
+        return module
+
+    def fake_prepack(*args, **kwargs):
+        return torch.empty(
+            (out_features // 64, in_features // 64, 512),
+            dtype=torch.int32,
+            device=device,
+        )
+
+    def run(module):
+        with patch.object(
+            swordfish, "swordfish_prepack_awq_B", side_effect=fake_prepack, create=True
+        ), patch.object(swordfish, "swordfish_prepack_B", side_effect=fake_prepack):
+            module.post_init()
+
+    # The base path materializes a full GPTQ-packed plane plus the native
+    # Marlin intermediate before the output block tensor (about 3x packed
+    # bytes in native memory). The direct AWQ prepack allocates only the
+    # output block tensor.
+    warmup = fresh_module()
+    run(warmup)
+    del warmup
+    module = fresh_module()
+    torch.cuda.synchronize(device)
+    torch.cuda.reset_peak_memory_stats(device)
+    baseline = torch.cuda.memory_allocated(device)
+    run(module)
+    torch.cuda.synchronize(device)
+    peak = torch.cuda.max_memory_allocated(device) - baseline
+    assert peak < 2 * packed_bytes, (
+        f"AWQ Swordfish post_init peak {peak / 1048576:.2f} MiB exceeds "
+        f"2x packed weight ({2 * packed_bytes / 1048576:.2f} MiB)"
+    )

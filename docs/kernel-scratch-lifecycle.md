@@ -2605,6 +2605,109 @@ every output-column tile and is not duplicated per tile.
 [Tests](../tests/kernels/test_fp8_lean_tile_scratch.py),
 [Benchmark](../scripts/bench_fp8_lean_scratch.py)
 
+## FP8 lean Torch fallback row and column staging
+
+The Torch lean fallback in
+[`_forward_lean_scaled_matmul`](../gptqmodel/nn_modules/qlinear/fp8.py)
+serves FP16 row/tensor layers on every device and BF16 row/tensor layers during
+compilation, without native CUDA kernels, or with a trainable bias.  Before
+this change it cast the whole `N x K` weight into the activation dtype, held a
+full `2M x N` (BF16) or `M x N` (FP16) FP32 product, and built full `M x N` FP64
+restore, scale and bias planes.  On a 14336 x 4096 layer at M = 2048 the BF16
+fallback peaked at 1040.01 MiB and the FP16 fallback at 392.00 MiB; even M = 1
+cast the full 112 MiB code panel.
+
+Decode-sized batches (`rows <= 16`) now cast and GEMM bounded output-column
+tiles using the existing 48 MiB total / 32 MiB code budgets.  The two-part
+BF16 decode GEMM doubles the row count and is counterproductive when the output
+width is the narrow side, so it tiles only when `out_features > in_features`;
+narrow-output wide-K decodes keep one full-width cuBLAS call and still run the
+in-place epilogue.  Larger batches keep the full output width per GEMM and
+chunk rows toward a 32 MiB per-chunk budget for the activation operand and
+FP32 product, rounded down to a power of two with a 512-row floor (1024 GEMM
+rows for the BF16 two-part operand) so cuBLAS keeps prefill throughput.  The
+weight codes are cast once per call, and
+the epilogue slices its FP64 restore, scale and bias planes under a 16 MiB row
+budget while scaling the FP32 product and adding bias in place.  Layers whose
+whole-plane staging estimate is already at most 64 MiB keep the original
+single-panel path so small projections pay no tiling overhead.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Before: whole-plane Torch fallback"]
+        X0["x_flat M x K"] --> P0["_prescale_lean_activations<br/>combined 2M x K BF16 or M x K"]
+        W0["weight FP8 N x K"] --> C0["codes = weight.to(dtype)<br/>N x K"]
+        P0 --> MM0["torch.mm full product<br/>2M x N or M x N FP32"]
+        C0 --> MM0
+        MM0 --> R0["full M x N FP64 restore, scale, bias<br/>plus FP32 scaled plane when no restore"]
+        R0 --> O0["output M x N"]
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW["After: bounded Torch fallback staging"]
+        X1["x_flat M x K"] --> D1{"whole-plane estimate<br/>over 64 MiB?"}
+        D1 -- "no" --> F1["_lean_full_output<br/>original single-panel path"]
+        D1 -- "yes" --> R1{"rows <= 16?"}
+        R1 -- "yes" --> C1["_lean_tile_columns<br/>output-column tiles"]
+        C1 --> CC1["per tile: cast codes C x K<br/>FP32 product M x C"]
+        CC1 --> E1["_lean_torch_epilogue<br/>in-place scale and bias<br/>write out[:, start:stop]"]
+        R1 -- "no" --> RC1["row chunks: 32 MiB budget<br/>power-of-two, min 512 rows"]
+        RC1 --> W1["cast codes N x K once"]
+        RC1 --> A1["per chunk: _prescale_lean_activations<br/>plus FP32 product"]
+        A1 --> E2["_lean_torch_epilogue<br/>FP64 planes bounded to 16 MiB<br/>write out[start:stop]"]
+        F1 --> OUT1["M x N output"]
+        E1 --> OUT1
+        E2 --> OUT1
+    end
+```
+
+Narrow-output BF16 decode rows skip the column-tile branch and take the row
+path with one full-width GEMM; their peak code plane stays whole but the
+in-place epilogue avoids the old FP64 temporaries.  The staged output is
+written directly into the preallocated `M x N` result; `copy_` preserves a
+trainable bias gradient.  Splitting output columns leaves each dot product's
+reduction independent, while row chunks change the GEMM M dimension and can
+select a different cuBLAS reduction order: measured outputs differ by at most
+one activation-dtype ULP on random fixtures, and FP64-oracle parity holds.
+
+Measured on an idle RTX 4090 (SM 89, `torch 2.15.0+cu132`, CUDA 13.2) with
+`CUDA_VISIBLE_DEVICES=3`; the host was shared, the other GPUs were idle when
+checked, and no exclusive GPU lock was taken.  Peak is the
+`torch.cuda.max_memory_allocated` delta over the resident module and input,
+including the required output tensor; latency is the interleaved
+`scripts/bench_ab.py` median over eight rounds of 20 calls.  Command:
+
+```bash
+CUDA_VISIBLE_DEVICES=3 PYTHONPATH=. /root/venv/bin/python \
+  scripts/bench_fp8_lean_fallback_scratch.py --rounds 8 --iters 20
+```
+
+| Layer N x K | M | Dtype | Peak before | Peak after | Median before | Median after | Verdict |
+| --- | ---: | --- | ---: | ---: | ---: | ---: | --- |
+| 14336 x 4096 | 1 | FP16 | 120.18 MiB | 40.17 MiB | 0.3160 ms | 0.2533 ms | 1.25x faster |
+| 14336 x 4096 | 1 | BF16 | 120.25 MiB | 40.20 MiB | 0.5313 ms | 0.5028 ms | 1.06x faster |
+| 14336 x 4096 | 2048 | FP16 | 392.00 MiB | 204.12 MiB | 1.9105 ms | 1.8229 ms | 1.05x faster |
+| 14336 x 4096 | 2048 | BF16 | 1040.01 MiB | 247.97 MiB | 6.9886 ms | 5.0899 ms | 1.37x faster |
+| 11008 x 4096 | 2048 | BF16 | 806.01 MiB | 195.96 MiB | 5.4604 ms | 4.0869 ms | 1.34x faster |
+| 4096 x 11008 | 1 | FP16 | 94.14 MiB | 29.64 MiB | 0.2405 ms | 0.1954 ms | 1.23x faster |
+| 4096 x 11008 | 2048 | BF16 | 428.01 MiB | 155.50 MiB | 4.2103 ms | 3.5636 ms | 1.18x faster |
+| 4096 x 14336 | 1 | FP16 | 120.14 MiB | 36.14 MiB | 0.3168 ms | 0.2572 ms | 1.23x faster |
+| 4096 x 14336 | 16 | BF16 | 121.50 MiB | 121.63 MiB | 0.5234 ms | 0.4340 ms | 1.21x faster |
+| 4096 x 14336 | 2048 | FP16 | 192.00 MiB | 144.12 MiB | 1.6147 ms | 1.5475 ms | 1.04x faster |
+| 4096 x 14336 | 2048 | BF16 | 480.01 MiB | 188.00 MiB | 5.0175 ms | 4.2402 ms | 1.18x faster |
+| 4096 x 4096 | 2048 | BF16 | 320.01 MiB | 88.00 MiB | 2.2987 ms | 1.5249 ms | 1.51x faster |
+
+No measured cell regressed beyond the 3-4% noise floor; small 4096 x 4096
+decode layers stay on the original single-panel path and are unchanged.
+The two narrow-output wide-K BF16 decode rows keep their 94-120 MiB code plane
+but still run 1.21-1.28x faster because the epilogue no longer allocates full
+FP64 planes.  All 40 measured cells are in the benchmark output.
+
+[Tests](../tests/kernels/test_fp8_lean_fallback_scratch.py),
+[Benchmark](../scripts/bench_fp8_lean_fallback_scratch.py)
+
 ## FP8 block-scale decode output-column tiling
 
 The block-scale single-pass decode in
@@ -3800,6 +3903,111 @@ Forward tiling is measured against base `a162dd4f8` with
 The decoded weights and forward outputs match independent packed-layout
 oracles; see [tests](../tests/kernels/test_awq_gemv_memory_scratch.py) and the
 [measurement script](../scripts/bench_awq_gemv_memory.py).
+
+## GEMV_FAST decode intermediate-plane tiling
+
+The portable `AwqGEMVFastTorchLinear` / `LLMAwqTorchLinear` readers and the
+`dequantize_model` export path share `_dequantize_awq_gemv_fast`.  The
+previously bounded weight plane was still accompanied by three full-size
+decode intermediates: a full INT32 copy of the packed INT16 words, a full
+per-lane `torch.stack` of four shifted INT32 nibble planes, and the full
+`index_select` code plane.  For an `11008 x 4096` layer those intermediates
+added 215 MiB beside the 172 MiB FP32 weight, for a 387 MiB decode peak.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Before: full-plane decode intermediates"]
+        Q0["packed qweight<br/>INT16 words"] --> P0["full INT32 packed copy"]
+        P0 --> L0["4 lanes:<br/>stack 4 shifted INT32 nibble planes"]
+        L0 --> C0["full INT32 codes plane"]
+        C0 --> W0["FP32 weight rows"]
+    end
+```
+
+```mermaid
+flowchart LR
+    Q1["packed qweight<br/>INT16 words"] --> T1["output-row tile under<br/>8 MiB code budget"]
+    T1 --> B1["view INT16 words as bytes"]
+    B1 --> N1["preallocated uint8 nibble tile<br/>low nibble and high nibble"]
+    N1 --> L1["per-lane index_select into FP32 weight rows"]
+    L1 --> W1["FP32 weight"]
+    L1 --> MORE{"more row tiles?"}
+    MORE -- yes --> T1
+    MORE -- no --> SCALE["apply scale and offset in place"]
+```
+
+Each INT16 word packs four 4-bit codes, so viewing the word as two bytes and
+extracting the low and high nibbles of each byte exposes all four codes without
+a full INT32 copy or a stack of shifted INT32 planes.  The nibble tile is
+preallocated under `_AWQ_GEMV_FAST_DECODE_TILE_BYTES` (8 MiB of INT32 code
+equivalents), filled in place, and released per row tile.  The output is
+bitwise identical to the previous decoder for the default and explicit `src`
+permutations, including uneven group tails; `forward` no longer computes the
+default `src` permutation per call because the helper derives it once.
+
+| Mechanism | Before | After |
+| --- | --- | --- |
+| Packed word widening | Full `qweight.to(int32)` copy | INT16 tile viewed as bytes |
+| Nibble extraction | 4 shifted INT32 planes stacked per lane | 2 uint8 nibbles per byte in one bounded preallocated tile |
+| Code gather | Full `index_select` plane per lane | Bounded per-tile, per-lane gather into the FP32 weight |
+| Intermediate scratch | Full-size planes beside the weight; 80 MiB at 4096x4096, 215 MiB at 11008x4096 | About 18 MiB on CUDA (up to ~26 MiB on the CPU live-storage probe), independent of layer size |
+| Persistent state | Packed weights only | Unchanged; no cache or dense weight retained |
+
+Measured with [`scripts/bench_awq_gemv_decode_tile.py`](../scripts/bench_awq_gemv_decode_tile.py)
+against a same-process baseline reproducing the previous decoder and forward.
+Peak is the synchronized `torch.cuda.max_memory_allocated` delta (CPU peak is
+live tensor storage); latency uses [`scripts/bench_ab.py`](../scripts/bench_ab.py)
+interleaved arms.  `scripts/bench_ab.py --self-check` measured a 3.0% noise
+floor on both GPUs.  Every latency row was bitwise identical across arms.
+
+| GPU | Operation | Shape | Peak before | Peak after | Median before | Median after | Verdict |
+| --- | --- | --- | ---: | ---: | ---: | ---: | --- |
+| RTX 4090 (SM 8.9) | decode | 4096x4096 | 144.00 MiB | 82.00 MiB | 777.0 us | 394.8 us | 1.97x faster |
+| RTX 4090 (SM 8.9) | forward M=1 | 4096x4096 | 72.02 MiB | 44.02 MiB | 830.7 us | 400.0 us | 2.08x faster |
+| RTX 4090 (SM 8.9) | forward M=512 | 4096x4096 | 144.00 MiB | 88.12 MiB | 1240.6 us | 844.5 us | 1.47x faster |
+| RTX 4090 (SM 8.9) | decode | 11008x4096 | 387.00 MiB | 190.00 MiB | 2705.4 us | 1296.1 us | 2.09x faster |
+| RTX 4090 (SM 8.9) | forward M=1 | 11008x4096 | 72.04 MiB | 44.04 MiB | 2188.1 us | 1087.7 us | 2.01x faster |
+| RTX 4090 (SM 8.9) | forward M=512 | 11008x4096 | 387.00 MiB | 209.62 MiB | 3924.6 us | 2763.0 us | 1.42x faster |
+| RTX 5090 (SM 12.0) | decode | 4096x4096 | 144.00 MiB | 82.00 MiB | 466.3 us | 297.9 us | 1.57x faster |
+| RTX 5090 (SM 12.0) | forward M=1 | 4096x4096 | 144.00 MiB | 96.03 MiB | 498.4 us | 337.6 us | 1.48x faster |
+| RTX 5090 (SM 12.0) | forward M=512 | 4096x4096 | 144.00 MiB | 112.00 MiB | 779.0 us | 610.8 us | 1.28x faster |
+| RTX 5090 (SM 12.0) | decode | 11008x4096 | 387.00 MiB | 190.00 MiB | 1518.0 us | 1024.2 us | 1.48x faster |
+| RTX 5090 (SM 12.0) | forward M=1 | 11008x4096 | 387.00 MiB | 204.06 MiB | 1607.2 us | 1121.7 us | 1.43x faster |
+| RTX 5090 (SM 12.0) | forward M=512 | 11008x4096 | 387.00 MiB | 233.50 MiB | 2385.6 us | 1912.2 us | 1.25x faster |
+| CPU | decode | 4096x4096 | 144.00 MiB | 90.00 MiB | — | — | shared-host latency noisy |
+| CPU | decode | 11008x4096 | 387.00 MiB | 211.50 MiB | — | — | shared-host latency noisy |
+| CPU | forward M=1 | 4096x4096 / 11008x4096 | 80.54 / 94.91 MiB | 52.54 / 66.91 MiB | — | — | peak only |
+| CPU | forward M=512 | 4096x4096 / 11008x4096 | 148.00 / 391.00 MiB | 94.00 / 231.09 MiB | — | — | peak only |
+
+The CPU host was shared during measurement; the A/A control reported a 193%
+spread, so CPU latency is not claimed.  CPU peak uses a live-storage dispatch
+probe and excludes resident packed buffers.
+
+The regression tests are in
+[`tests/kernels/test_awq_gemv_memory_scratch.py`](../tests/kernels/test_awq_gemv_memory_scratch.py).
+On base `e44873e51`, the new peak assertions fail at 144 MiB (4096x4096
+decode/forward) and 387 MiB (11008x4096 decode) while the bounded build passes
+at 82/190 MiB; the bitwise-parity node passes on both trees and proves the
+decoded values and custom `src` path are unchanged.  The native AWQ GEMV and
+GEMV_FAST wrappers were audited for this scope: `gemv_forward_cuda_decode`
+allocates only its output, and `gemm_forward_cuda_prefill` only allocates an
+`M <= 32` FP32 partial plane, so the portable decoder intermediates were the
+remaining full-plane hotspot.
+
+### Kernel contract
+
+| Field | Value |
+| --- | --- |
+| Operation | Reconstruct FP32 `[out, in]` GEMV_FAST weight from packed INT16 words: `(code) * scale + offset` in FP32 order |
+| Regimes | Portable fallback/export for any `M`, `N` divisible by 4, `K` divisible by 64, bits 4, group size dividing or padding the input width |
+| Dispatch domain | `AwqGEMVFastTorchLinear` / `LLMAwqTorchLinear` portable forward and `dequantize_model`; no native dispatch change |
+| Layouts | Unchanged `qweight [out/4, in]` INT16, `zeros`/`scales [padded_groups, out]` FP16; row tile only changes staging |
+| Numerics | Bitwise identical to the previous decode for default and explicit `src`, equal and uneven group tails; output FP32 |
+| Determinism | Fixed row-tile budget; sequential per-lane gather and in-place affine; no atomics |
+| Arch coverage | CPU and CUDA (SM 8.9 RTX 4090, SM 12.0 RTX 5090) run; no ROCm/MPS qualification |
+| Resources | About 18 MiB CUDA (up to ~26 MiB CPU probe) nibble/code scratch beside the returned weight; no persistent scratch |
+| Runtime contract | Same graph-capture/compile declarations as the parent class; no host sync or env switch |
+| Selectability | Unchanged portable fallback selection; custom `src` still accepted by `_dequantize_awq_gemv_fast` |
 
 ## AWQ Triton GEMV and scaled activation scratch
 
@@ -5224,6 +5432,89 @@ the extra 0.74 ms is the cost of the tiled unpack/pack passes.
 [Conversion parity](../tests/kernels/test_humming.py),
 [memory regressions](../tests/kernels/test_humming_memory.py), and
 [benchmark](../scripts/bench_humming_memory.py) reproduce the evidence.
+
+## Humming non-viewable activation staging
+
+Humming's native launcher reads a contiguous 2-D `[M, K]` activation. The
+shared forward helper first flattened an ND activation with
+`x.reshape(-1, K)` and only then made it contiguous in the compute dtype. When
+the leading dimensions could not be merged into a view (for example a
+transposed `[S, B, K]` layout) and the activation was wider than the fp16/bf16
+compute dtype, `reshape` materialized one full plane in the input dtype and
+the following `to(..., memory_format=contiguous_format)` materialized a second
+full plane in the compute dtype. Wide `K` layers such as down projections
+peaked at both planes together.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Before: flatten then cast"]
+        X0["x [B, S, K] fp32<br/>non-viewable"] --> R0["reshape -> full fp32 copy"]
+        R0 --> C0["to fp16 contiguous -> second copy"]
+        C0 --> G0["Humming GEMM"]
+        G0 --> O0["fp16 result"] --> Z0["cast to fp32 output"]
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW["After: cast then flatten"]
+        X1["x [B, S, K] fp32<br/>non-viewable"] --> C1["to fp16 contiguous -> one copy"]
+        C1 --> R1["reshape -> [M, K] view"]
+        R1 --> G1["Humming GEMM"]
+        G1 --> O1["fp16 result"] --> Z1["cast to fp32 output"]
+    end
+```
+
+`_HummingKernelMixin._humming_forward()` now makes the ND activation
+contiguous in the compute dtype before flattening. A same-dtype input takes
+the same single `.contiguous()` path, and a contiguous input remains a
+zero-copy view, so the contiguous decode and prefill paths are unchanged. The
+staged tensor has the same logical element order as before; output values and
+the forward dtype contract are unchanged.
+
+Measured on an idle RTX 4090 (GPU 0, SM89, torch 2.15.0+cu132,
+`humming-kernels` 0.1.20; CUDA_VISIBLE_DEVICES=0) with
+`torch.cuda.max_memory_allocated` deltas around one warmed forward and the
+3-D non-viewable fixture from `scripts/bench_humming_memory.py`:
+
+| Workload | Peak before | Peak after | Change |
+| --- | ---: | ---: | ---: |
+| `K=11008, N=4096, M=16` fp32 | 1.008 MiB | 0.461 MiB | -0.547 MiB (-54.3%) |
+| `K=11008, N=4096, M=512` fp32 | 32.250 MiB | 14.750 MiB | -17.500 MiB (-54.3%) |
+| `K=11008, N=4096, M=2048` fp32 | 129.000 MiB | 59.000 MiB | -70.000 MiB (-54.3%) |
+| `K=8192, N=256, M=2048` fp32 | 96.000 MiB | 33.000 MiB | -63.000 MiB (-65.6%) |
+| `K=4096, N=4096, M=2048` fp32 | 48.000 MiB | 48.000 MiB | 0 (output cast dominates) |
+| `K=4096, N=4096, M=512` 2-D strided fp32 | 12.000 MiB | 12.000 MiB | 0 |
+| `K=4096, N=4096, M=2048` fp16 | 32.000 MiB | 32.000 MiB | 0 |
+
+Same-process alternating A/B latency with `scripts/bench_humming_staging.py`
+(`rounds=8`, `iters=20`, `warmup=10`; `scripts/bench_ab.py --self-check`
+reported 0.99x within a 3.9% noise floor) on the same idle GPU:
+
+| Shape | Mode | M | Regime | Baseline | Candidate | Verdict |
+| --- | --- | ---: | --- | ---: | ---: | --- |
+| `4096x4096` | fp16 contiguous | 1 | decode | 28.0 us | 28.0 us | within noise |
+| `4096x4096` | fp16 contiguous | 16 | decode | 29.4 us | 29.4 us | within noise |
+| `4096x4096` | fp16 contiguous | 2048 | prefill | 271.0 us | 270.6 us | within noise |
+| `4096x4096` | fp32 non-viewable | 16 | decode | 49.8 us | 43.2 us | 1.15x faster |
+| `4096x4096` | fp32 non-viewable | 512 | prefill | 114.0 us | 108.1 us | 1.06x faster |
+| `4096x4096` | fp32 non-viewable | 2048 | prefill | 327.5 us | 287.5 us | 1.14x faster |
+| `11008x4096` | fp16 contiguous | 16 | decode | 37.0 us | 37.1 us | within noise |
+| `11008x4096` | fp16 contiguous | 2048 | prefill | 711.8 us | 711.8 us | within noise |
+| `11008x4096` | fp32 non-viewable | 16 | decode | 45.5 us | 41.3 us | 1.10x faster |
+| `11008x4096` | fp32 non-viewable | 512 | prefill | 209.7 us | 198.7 us | 1.06x faster |
+| `11008x4096` | fp32 non-viewable | 2048 | prefill | 962.3 us | 804.8 us | 1.20x faster |
+
+The contiguous rows are controls: their no-op staging order changed but stays
+within the noise floor. The wider non-viewable rows are faster because the
+removed input-dtype copy no longer runs before the GEMM. The regression test
+asserts the non-viewable fp32 output matches both the contiguous control shape
+and the independent dequantized fp16-compute oracle in
+[`tests/kernels/test_humming.py`](../tests/kernels/test_humming.py), while the
+peak bound is pinned by
+[`tests/kernels/test_humming_memory.py`](../tests/kernels/test_humming_memory.py).
+The staging A/B is reproduced by `scripts/bench_humming_staging.py`; peak
+memory by `scripts/bench_humming_memory.py`.
 
 ## MACaQ Torch fallback scratch
 
@@ -6821,6 +7112,97 @@ panel (unrelated to the bias epilogue) is unchanged. The Machete audit found
 no comparable residual: its StreamK workspace query is at most 0.50 MiB on the
 tested decode shapes and zero on prefill shapes, and its biased forward holds
 only the call-owned FP32 image plus the final activation-dtype cast.
+
+## Swordfish prepack scratch
+
+Swordfish's packed ABI v1 weight is `(NB, KB, 512|1024)` int32 block-linear:
+64-column N blocks, 64-row K blocks, and 512 words per 4-bit block or 1024
+words per 8-bit block. Before this change, `swordfish_prepack_B` called
+`gptq_marlin_repack` into a flat Marlin buffer and then launched
+`retile_marlin_to_blocks` into a second, full Swordfish output buffer. Both
+planes were live during the retile, so a GPTQ repack peaked at twice the
+packed weight. `AwqSwordfishLinear.post_init` also called
+`repack_awq_packed_to_gptq` before native prepack, which materialized a full
+GPTQ-packed staging plane first; AWQ repacking therefore peaked at three times
+the packed weight.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Old Swordfish prepack"]
+        Q0["GPTQ qweight: K/4 x N"] --> M0["gptq_marlin_repack<br/>flat Marlin plane"]
+        A0["AWQ qweight: K x N/8"] --> R0["repack_awq_packed_to_gptq<br/>full GPTQ staging plane"]
+        R0 --> M0
+        M0 --> T0["retile_marlin_to_blocks<br/>full Swordfish output"]
+    end
+```
+
+`cutlass_swordfish_prepack_gptq_kernel` now computes the Swordfish block
+offset inside the repack kernel and writes each k16 x n64 Marlin tile directly
+into its `(nb, kb, tile_in_block)` destination. The new
+`cutlass_prepack_awq4_to_blocks` kernel reads one 64 x 64 block of AWQ's
+N-packed words into shared memory, undoes AWQ's nibble interleave, and emits
+the Swordfish block words directly. `AwqSwordfishLinear.post_init` calls the
+new `swordfish_prepack_awq_B` op instead of
+`repack_awq_packed_to_gptq` plus `swordfish_prepack_B`. The existing
+`swordfish_prepack_B` host API and the packed weight layout are unchanged.
+
+```mermaid
+flowchart LR
+    subgraph NEW["New Swordfish prepack"]
+        Q1["GPTQ qweight: K/4 x N"] --> P1["cutlass_swordfish_prepack_gptq_kernel<br/>direct block write"]
+        A1["AWQ qweight: K x N/8"] --> P2["cutlass_prepack_awq4_to_blocks<br/>direct block write"]
+        P1 --> O1["Swordfish output: NB x KB x 512 or 1024 words"]
+        P2 --> O1
+    end
+```
+
+Measured with `scripts/bench_ab.py` on an idle RTX 4090 (GPU 0, SM89, torch
+2.15.0+cu132). The full Swordfish extension targets SM100/SM103/SM110 and was
+not executed on Ada; the old and new prepack CUDA sources were compiled as
+standalone SM89 modules, and their outputs were compared bitwise for GPTQ
+4-bit and 8-bit, a permuted 4-bit case, and AWQ 4-bit shapes from 64x64
+through 512x1024, including an independent Torch layout oracle. The
+measurement alternates the old and new arms in one process for 8 rounds with
+30 iterations per round for GPTQ and 20 for AWQ; the observed noise floor was
+3.0-5.8%. Peak is the `torch.cuda.max_memory_allocated` delta over the
+already-resident checkpoint input.
+
+| Path | K x N | Peak before (MiB) | Peak after (MiB) | Saved (MiB) | Before (us) | After (us) | Speedup |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| GPTQ 4-bit | 4096 x 4096 | 16.00 | 8.00 | 8.00 | 28.4 | 21.8 | 1.30x |
+| GPTQ 4-bit | 4096 x 11008 | 43.00 | 21.50 | 21.50 | 59.3 | 43.2 | 1.37x |
+| GPTQ 4-bit | 14336 x 4096 | 56.00 | 28.00 | 28.00 | 99.8 | 49.1 | 2.03x |
+| GPTQ 8-bit | 4096 x 4096 | 32.00 | 16.00 | 16.00 | 70.7 | 60.1 | 1.18x |
+| GPTQ 8-bit | 4096 x 11008 | 86.00 | 43.00 | 43.00 | 213.5 | 144.7 | 1.48x |
+| GPTQ 8-bit | 14336 x 4096 | 112.00 | 56.00 | 56.00 | 288.2 | 187.0 | 1.54x |
+| AWQ 4-bit | 4096 x 4096 | 24.00 | 8.00 | 16.00 | 2928.2 | 16.7 | 175.5x |
+| AWQ 4-bit | 4096 x 11008 | 64.50 | 21.50 | 43.00 | 8541.6 | 31.0 | 275.6x |
+| AWQ 4-bit | 14336 x 4096 | 84.00 | 28.00 | 56.00 | 10137.9 | 37.3 | 271.8x |
+
+At the smallest boundary shape, `192 x 256`, GPTQ 4-bit fell from 0.05 MiB /
+14.6 us to 0.02 MiB / 10.9 us and AWQ 4-bit from 0.26 MiB / 200.8 us to
+0.02 MiB / 9.1 us. Every measured cell was faster; no dispatch cell regressed.
+
+The forward path is unchanged, so the wrapper benchmark
+(`scripts/bench_cutlass_fwd_scratch.py --iters 20 --warmup 2`) was run against
+the base and candidate trees with the SM100 entry points mocked by call-local
+stand-ins. Small-M decode and large-M prefill stayed within noise:
+
+| Scenario (FP16, K=4096) | Peak before | Peak after | Median before | Median after |
+| --- | ---: | ---: | ---: | ---: |
+| Swordfish bias decode M=1, N=4096 | 40.14 MiB | 40.14 MiB | 0.1156 ms | 0.1157 ms |
+| Swordfish bias prefill M=4096, N=4096 | 104.12 MiB | 104.12 MiB | 0.8858 ms | 0.8818 ms |
+| Swordfish permuted activation M=2048, N=64 | 16.25 MiB | 16.25 MiB | 0.0860 ms | 0.0821 ms |
+
+The native layout and scratch regressions are
+[tests/kernels/test_swordfish_prepack_scratch.py](../tests/kernels/test_swordfish_prepack_scratch.py)
+and
+[tests/test_packed_repack_scratch.py](../tests/test_packed_repack_scratch.py).
+On the base tree the Python staging assertions fail because
+`AwqSwordfishLinear.post_init` materializes a full GPTQ plane; the candidate
+passes both the no-staging and peak-ceiling checks. The native parity and peak
+tests require a Blackwell runtime and were skipped on SM89; the standalone
+SM89 build above provides the parity and memory evidence for this host.
 
 ## ExLlamaV2 and ExLlamaV2-AWQ bias epilogue
 
@@ -16464,7 +16846,8 @@ and outer cases use 1024/4096 and 16384x512 shapes:
 | `train_ost_transforms` 1 step, vocab 8192, seq 128, 2 layers FP32 | 34.2 -> **30.4** |
 
 The CPU `mse=2.4` case is unchanged because the CPU default MSE budget is
-already 16 MiB; the CUDA default is 256 MiB.
+already 16 MiB; at the time of that measurement the CUDA default was 256 MiB
+(it is now 32 MiB; see [Quantizer shrink-grid workspace](#quantizer-shrink-grid-workspace)).
 
 Scratch contract:
 
@@ -18274,6 +18657,114 @@ Audited without code changes:
   host internally materializes the same contiguous device temporary (measured
   32.0 MiB peak for an 8192 x 2048 FP16 strided slice either way).
 
+## Quantizer shrink-grid workspace
+
+`Quantizer.find_params` and `Quantizer.fit_weight` score the GPTQ/QQQ MSE
+shrink grid in [quantizer.py](../gptqmodel/quantization/quantizer.py). Two
+transient candidate planes remained after the helper pass:
+
+1. `_mse_shrink_grid` sized its `(chunk, rows, cols)` candidate work plane to
+   the device default. The old GPU default was 256 MiB, so a per-group weight
+   slice such as `8192 x 128` FP32 allocated up to 256 MiB while the slice
+   itself was 4 MiB.
+2. `_mse_normalizer` materialized a masked copy of the complete
+   `[n_candidates, rows]` grid (`isfinite & > 0`, `full_like(inf)` and
+   `where`) before reducing to one normalizer per row.
+
+The shrink grid now resolves an unset `grid_budget` to 16 MiB on CPU (unchanged)
+and 32 MiB on GPU; explicit budgets, including `0`, are preserved. The AWQ clip
+grid keeps its previous 16 MiB CPU / 256 MiB GPU default. `_mse_normalizer`
+folds the candidate axis in bounded chunks and masks one cloned chunk in place,
+so the masked candidate grid never exists beside `scales`. Candidate order, the
+strict first-minimum tie break, the power-of-two normalizer and the selected
+scale/zero remain bitwise identical. No persistent cache, environment switch or
+inference change is involved.
+
+```mermaid
+flowchart TD
+    subgraph OLD["Old: legacy 256 MiB GPU candidate chunk"]
+        A1["Quantizer.fit_weight"] --> B1["_mse_shrink_grid"]
+        B1 --> C1["chunk sized to 256 MiB default<br/>chunk x rows x cols plane"]
+        C1 --> D1["score candidates in one oversized plane"]
+        D1 --> E1["_mse_normalizer"]
+        E1 --> F1["isfinite & > 0 mask<br/>full_like(inf) and where copy"]
+        F1 --> G1["amax over the full candidate grid"]
+    end
+```
+
+```mermaid
+flowchart TD
+    subgraph NEW["New: bounded candidate and normalizer chunks"]
+        A2["Quantizer.fit_weight"] --> B2["_mse_shrink_grid"]
+        B2 --> C2["budget: 16 MiB CPU / 32 MiB GPU<br/>or explicit grid_budget"]
+        C2 --> D2["candidate chunk plane within budget"]
+        D2 --> E2["score candidates in candidate order"]
+        E2 --> F2["_mse_normalizer"]
+        F2 --> G2["candidate-axis chunks<br/>clone one chunk and mask in place"]
+        G2 --> H2["fold max into one per-row largest"]
+        H2 --> I2["same power-of-two normalizer"]
+        C2 -. "zero or tiny budget" .-> X1["single-candidate chunks"]
+        E2 -. "NaN objective" .-> X2["+inf; never selected"]
+    end
+    classDef failure fill:#fee2e2,stroke:#b91c1c,color:#7f1d1d
+    class X1,X2 failure
+```
+
+Measured with
+[scripts/bench_quantizer_grid_scratch.py](../scripts/bench_quantizer_grid_scratch.py)
+on base commit `e44873e51` and this change. The benchmark compares the legacy
+device default (256 MiB GPU, 16 MiB CPU) with the checkout default in one
+process using the alternating A/B protocol in `scripts/bench_ab.py`. CUDA runs
+used an idle RTX 4090 (`CUDA_VISIBLE_DEVICES=3`, nvidia-smi index 3, 1 MiB used
+and 0% utilization before the run; other GPUs were shared) with driver
+615.71.10, torch 2.15.0+cu132 and Python 3.14.4. CPU runs used four Torch
+threads on the shared AMD Eng Sample 100-000001458-01 host (640 logical CPUs,
+load average 88). Peak is the `TorchDispatchMode` live-storage peak (resident
+input excluded) on CPU and `torch.cuda.max_memory_allocated()` minus the
+pre-call allocation on CUDA. Latency is the alternating A/B median after
+warmup.
+
+| Scenario | Device | Peak before | Peak after | Median before | Median after |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 8192x128 FP32, 4-bit g128 symmetric fit | CUDA | 269.26 MiB | **36.42 MiB** | 8.37 ms | **3.63 ms** |
+| 11008x128 FP32, 2-bit asymmetric g128 fit | CUDA | 278.47 MiB | **42.14 MiB** | 29.76 ms | **11.13 ms** (noise 45%) |
+| 8192x128 FP32, 8-bit g128 symmetric fit | CUDA | 269.26 MiB | **36.42 MiB** | 7.31 ms | **3.18 ms** |
+| 4096x4096 FP32, 4-bit g=-1 symmetric fit | CUDA | 257.84 MiB | **65.55 MiB** | 126.25 ms | **84.22 ms** |
+| Strided col-major 8192x128 FP32, 4-bit g128 fit | CUDA | 269.26 MiB | **36.42 MiB** | 7.34 ms | **3.29 ms** |
+| 4096x128 FP32, 4-bit g128 symmetric fit | CPU | 18.21 MiB | 18.21 MiB | 18.50 ms | 18.44 ms (within noise) |
+| `_mse_normalizer` over 160x11008 FP32 candidate grid | CPU | 15.12 MiB | **0.66 MiB** | n/a | n/a |
+
+The GPU default therefore cuts the candidate plane by about 87-88% for the
+common grouped shapes and 75% for the whole-row case, while also avoiding the
+oversized-chunk cache thrash; the GPU fit is 1.5-2.7x faster in the measured
+shapes. The CPU default is intentionally unchanged at 16 MiB, so the full-fit
+peak and latency stay within noise; its candidate-grid normalizer no longer
+allocates the full masked copy. The selected scale, zero and code bounds match
+the explicit 256 MiB and 32 MiB budgets bitwise on CPU and CUDA, including
+2-bit asymmetric and strided inputs.
+
+Inference is untouched: no inference file changes in this diff. A packed
+`TorchLinear` 4096x4096 BF16 forward timed by
+[scripts/bench_calibration_inference.py](../scripts/bench_calibration_inference.py)
+on the same base and candidate checkouts gave M=1 0.04242 -> 0.04248 ms, M=8
+0.05151 -> 0.05134 ms and M=2048 0.56301 -> 0.56513 ms; all are within the
+`scripts/bench_ab.py --self-check` noise floor of 3.0% on that GPU.
+
+Scratch contract:
+
+- `MSEConfig.resolve_grid_budget_bytes(None, device)` resolves the shrink-grid
+  workspace to 16 MiB on CPU and 32 MiB on GPU. Explicit `grid_budget` values,
+  including `0`, are returned unchanged. The AWQ clip grid keeps
+  `resolve_budget_bytes`'s 16 MiB CPU / 256 MiB GPU defaults.
+- `_mse_shrink_grid` sizes its candidate chunk from the resolved budget; a
+  single candidate can exceed the target for very wide rows. Candidate order,
+  the strict first-minimum tie rule and NaN-to-`+inf` handling are unchanged.
+- `_mse_normalizer` folds the candidate axis in chunks of at most 256 KiB of
+  candidate-row elements, masks a clone of one chunk in place and never mutates
+  `scales`; the result is bitwise identical to the full-grid expression.
+- The selected grid, stored weights, code bounds and replay values are
+  unchanged; no persistent cache or inference state is added.
+
 ## Contracts
 
 - RTN row streaming keeps at most one bounded FP32 tile on CPU/CUDA; no full
@@ -18297,6 +18788,11 @@ Audited without code changes:
 - A ResComp original-weight snapshot uses the module dtype for FP16/BF16
   modules and promotes exactly at the per-column use site; the FP32 module
   path still clones FP32.
+- The GPTQ/QQQ shrink grid resolves an unset `grid_budget` to 16 MiB on CPU
+  and 32 MiB on GPU while preserving explicit budgets and the 256 MiB AWQ clip
+  default; candidate chunks remain ordered and bitwise identical, and the
+  per-row normalizer folds the candidate axis without a full masked candidate
+  grid or mutating its input.
 - SliM-LLM solver scratch keeps one FP32 working plane reused for the quantized
   weight, one SBA candidate plane, row-bounded SQC tau candidates, streaming
   uint8 packing and chunked finiteness checks; inference prefill chunks FP32

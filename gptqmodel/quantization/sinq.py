@@ -27,7 +27,7 @@ from typing import NamedTuple
 
 import torch
 
-from gptqmodel_torch.conv1d import Conv1D
+from gptqmodel_torch.conv1d import is_conv1d
 
 from .config import SINQConfig
 from .quantizer import SCALE_STORAGE_FLOOR, FitLimits, narrowing_loses_codes
@@ -1308,7 +1308,7 @@ class SINQ(RTN):
             start = stop
         mean_abs_err = weights.abs_().mean().item()
 
-        if isinstance(self.module, Conv1D):
+        if is_conv1d(self.module):
             quantized = quantized.t()
             replay = replay.t()
 

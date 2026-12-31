@@ -174,14 +174,17 @@ class _HummingKernelMixin:
 
         input_dtype = x.dtype
         # The native ABI reads one contiguous [M, K] activation.
-        input_2d = x.reshape(-1, x.shape[-1])
-        if input_2d.dtype != self.compute_dtype:
-            # One copy covers both the dtype cast and the contiguous layout.
-            input_2d = input_2d.to(
+        if x.dtype != self.compute_dtype:
+            # Make the ND input contiguous in the compute dtype before
+            # flattening it. A non-viewable leading layout would otherwise
+            # materialize a full copy in the input dtype and a second copy in
+            # the compute dtype.
+            input_2d = x.to(
                 dtype=self.compute_dtype, memory_format=torch.contiguous_format
             )
         else:
-            input_2d = input_2d.contiguous()
+            input_2d = x.contiguous()
+        input_2d = input_2d.reshape(-1, x.shape[-1])
 
         zero_point = None
         if self.has_zero_point and self.HUMMING_ZERO_POINT_ATTR is not None:

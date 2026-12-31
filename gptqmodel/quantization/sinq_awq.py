@@ -27,7 +27,7 @@ from typing import Callable, Dict, Iterable, List, Optional
 import torch
 import torch.nn as nn
 
-from gptqmodel_torch.conv1d import Conv1D
+from gptqmodel_torch.conv1d import is_conv1d
 
 from ..utils.model import find_modules
 from .awq.search import AWQ_SCALE_GRID, weight_mean
@@ -36,8 +36,6 @@ from .config import SINQConfig, clone_weight_only_config_for_module
 from .sinq import SINQ, _kurtosis_tensor, apply_sinq_scale
 
 
-# A-SINQ calibrates both projection layouts the weight-only looper quantizes.
-_TARGET_TYPES = (nn.Linear, Conv1D)
 # Upper bound for captured calibration rows held on the host at once. Larger
 # models replay the calibration batches in target chunks instead of keeping
 # every projection's rows resident until the search finishes.
@@ -49,6 +47,10 @@ _CANDIDATE_STEP_TILE_ELEMENTS = 1 << 21
 
 class SinqAwqLayoutError(ValueError):
     """A target's captured activations do not match its weight layout."""
+
+
+def _is_sinq_target(module: nn.Module) -> bool:
+    return isinstance(module, nn.Linear) or is_conv1d(module)
 
 
 @dataclass
@@ -228,8 +230,8 @@ def _top_candidates(
     return torch.sort(ranked, stable=True).values.tolist()
 
 
-def _check_activation_width(linear: nn.Linear | Conv1D, width: int) -> None:
-    in_features = linear.weight.shape[0 if isinstance(linear, Conv1D) else 1]
+def _check_activation_width(linear: nn.Module, width: int) -> None:
+    in_features = linear.weight.shape[0 if is_conv1d(linear) else 1]
     if width != in_features:
         raise SinqAwqLayoutError(
             f"A-SINQ activation width {width} does not match "
@@ -239,7 +241,7 @@ def _check_activation_width(linear: nn.Linear | Conv1D, width: int) -> None:
 
 @torch.inference_mode()
 def compute_sinq_awq_scale(
-    linear: nn.Linear | Conv1D,
+    linear: nn.Module,
     activations: torch.Tensor,
     qcfg: SINQConfig,
     *,
@@ -259,14 +261,14 @@ def compute_sinq_awq_scale(
     full grid because the proxy does not model their fit.
     """
 
-    if not isinstance(linear, _TARGET_TYPES):
+    if not _is_sinq_target(linear):
         raise TypeError(
             "A-SINQ requires an nn.Linear or transformers.Conv1D target, got "
             f"{type(linear).__name__}."
         )
     _check_activation_width(linear, activations.shape[-1])
     weight = linear.weight.detach().float()
-    if isinstance(linear, Conv1D):
+    if is_conv1d(linear):
         # ``Conv1D`` stores ``[in_features, out_features]`` and computes
         # ``x @ weight``; the search and the SINQ fit use ``[out, in]``.
         weight = weight.t().contiguous()
@@ -485,12 +487,11 @@ def _target_linears(
     assuming it is named ``lm_head``.
     """
 
-    modules = find_modules(model, layers=_TARGET_TYPES)
+    modules = find_modules(model, layers=(nn.Linear,), include_external_conv1d=True)
     targets = {
         name: module
         for name, module in modules.items()
-        if isinstance(module, _TARGET_TYPES)
-        and qcfg.dynamic_get(layer_name=name) is not False
+        if qcfg.dynamic_get(layer_name=name) is not False
     }
     if not lm_head:
         targets.pop(_resolve_output_head_name(model, modules, lm_head_name), None)
@@ -642,7 +643,7 @@ def _capture_target_chunks(
     current_bytes = 0
     rows = max(rows, 1)
     for name, module in targets.items():
-        in_features = module.weight.shape[0] if isinstance(module, Conv1D) else module.in_features
+        in_features = module.weight.shape[0] if is_conv1d(module) else module.in_features
         estimate = rows * max(int(in_features), 1) * dtype_bytes
         if current and current_bytes + estimate > budget_bytes:
             chunks.append(current)
@@ -752,7 +753,7 @@ def compute_sinq_awq_scales(
                     result.skipped.append(name)
                     continue
                 resolved = qcfg.resolve_module_config(name)
-                in_features = module.weight.shape[0] if isinstance(module, Conv1D) else module.in_features
+                in_features = module.weight.shape[0] if is_conv1d(module) else module.in_features
                 module_config = clone_weight_only_config_for_module(
                     qcfg, name, resolved_cfg=resolved, in_features=in_features,
                 )

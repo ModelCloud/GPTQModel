@@ -292,14 +292,42 @@ def _mse_normalizer(scales: torch.Tensor) -> torch.Tensor:
     candidate always outranks it.
     """
 
-    positive = torch.isfinite(scales) & (scales > 0)
-    # ``amax`` over a masked copy keeps the reduction on the device; rows with
-    # no usable step fall back to a unit normalizer (all-zero groups, NaN/inf
-    # candidates).  Their objectives stay non-finite or exactly zero, which
-    # the caller's NaN handling already covers.
-    largest = torch.where(
-        positive, scales, torch.full_like(scales, float("inf"))
-    ).amax(dim=0)
+    rows = scales.shape[-1]
+    candidates = scales.shape[0]
+    if candidates == 0:
+        # Preserve the reduction's empty-input error instead of inventing a
+        # normalizer for a grid that cannot exist.
+        largest = torch.where(
+            torch.isfinite(scales) & (scales > 0),
+            scales,
+            torch.full_like(scales, float("inf")),
+        ).amax(dim=0)
+    else:
+        # Fold the candidate axis in bounded row chunks so the masked
+        # candidate grid never materializes beside the candidate scales
+        # themselves. The reduction is pure max over the same masked values,
+        # so it is bitwise identical to a single ``amax`` over the full grid.
+        chunk = max(
+            1,
+            min(candidates, (256 << 10) // max(1, rows * scales.element_size())),
+        )
+        largest = None
+        for start in range(0, candidates, chunk):
+            block = scales[start:start + chunk]
+            # ``amax`` over a masked block keeps the reduction on the device;
+            # rows with no usable step fall back to a unit normalizer
+            # (all-zero groups, NaN/inf candidates). Their objectives stay
+            # non-finite or exactly zero, which the caller's NaN handling
+            # already covers.
+            work = block.clone()
+            work.masked_fill_(~torch.isfinite(work), float("inf"))
+            work.masked_fill_(work <= 0, float("inf"))
+            block_largest = work.amax(dim=0)
+            largest = (
+                block_largest
+                if largest is None
+                else torch.maximum(largest, block_largest)
+            )
     usable = torch.isfinite(largest) & (largest > 0)
     largest = torch.where(usable, largest, torch.ones_like(largest))
     # ``frexp`` splits a finite positive value into a mantissa in ``[0.5, 1)``
@@ -759,7 +787,7 @@ def _mse_shrink_grid(
     # per-candidate launch storm and feeds the wide memory bus; on CPU the same
     # footprint only evicts the L3-resident working set the sequential loop
     # enjoyed, so ``None`` resolves to a small CPU default.
-    budget = MSEConfig.resolve_budget_bytes(grid_budget, dev)
+    budget = MSEConfig.resolve_grid_budget_bytes(grid_budget, dev)
     chunk = max(
         1, min(n_candidates, budget // max(bytes_per_elem * rows * cols, 1))
     )

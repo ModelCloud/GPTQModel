@@ -139,10 +139,14 @@ operands exist, before tile padding and repacking, so the source, converted,
 padded and repacked full-size weights do not overlap. Symmetric GPTQ uses
 Humming's in-place integer conversion, and the unused GPTQ `g_idx` parameter is
 emptied after conversion. The forward path also collapses the contiguous and
-compute-dtype copies into one for strided/wider activations and releases the
-temporary fp16 input/output before casting the public result back to the input
-dtype. Measurements and the lifetime diagrams are in
-[Humming conversion scratch](kernel-scratch-lifecycle.md#humming-conversion-and-wider-activation-staging).
+compute-dtype copies into one for strided/wider activations, makes a
+non-viewable ND activation contiguous in the compute dtype before flattening so
+it does not allocate a full input-dtype copy beside the staging copy, and
+releases the temporary fp16 input/output before casting the public result back
+to the input dtype. Measurements and the lifetime diagrams are in
+[Humming conversion scratch](kernel-scratch-lifecycle.md#humming-conversion-and-wider-activation-staging)
+and
+[Humming non-viewable activation staging](kernel-scratch-lifecycle.md#humming-non-viewable-activation-staging).
 
 The per-call compute policy mirrors the vLLM/SGLang compute-config JSON.
 `humming_compute_config()` returns the dense/fp32 default that layers use, so
@@ -192,4 +196,5 @@ bit-exact repeated forwards.
 
 `scripts/bench_humming_memory.py --device 3` reproduces the post-init and
 forward peak-memory and latency measurements for GPTQ, AWQ, FP8 and MXFP4
-4096x4096 layers.
+4096x4096 layers. `scripts/bench_humming_staging.py` reproduces the same-process
+alternating A/B check for contiguous fp16 and non-viewable fp32 activations.
