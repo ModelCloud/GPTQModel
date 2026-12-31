@@ -685,7 +685,7 @@ GPT-QModel covers all 204 model types in the Transformers 5.27.1 causal-LM regis
 | Qwen 2 / 2.5 / 3 VL / 3 VL MoE | `qwen2_vl`, `qwen2_vl_text`, `qwen2_5_vl`, `qwen2_5_vl_text`, `qwen3_vl`, `qwen3_vl_moe` |
 | Qwen 2.5 / 3 Omni | `qwen2_5_omni`, `qwen3_omni_moe` |
 | Qwen-Drive 1.0 | `qwen_drive` |
-| [Audio Spectrogram Transformer](docs/supported-models.md#audio-spectrogram-transformer) | `audio-spectrogram-transformer` |
+| [Audio Spectrogram Transformer (classification and features)](docs/supported-models.md#audio-spectrogram-transformer) | `audio-spectrogram-transformer` |
 | [Audio Flamingo 3](docs/supported-models.md#audio-flamingo-3) | `audioflamingo3` |
 | [Music Flamingo](docs/supported-models.md#music-flamingo) | `musicflamingo` |
 | Qwen2-Audio | `qwen2_audio` |

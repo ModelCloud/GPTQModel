@@ -404,7 +404,7 @@ from .definitions.florence2 import Florence2QModel  # noqa: E402
 from .definitions.fastvlm import FastVlmQModel  # noqa: E402
 from .definitions.pp_chart2table import PPChart2TableQModel  # noqa: E402
 from .definitions.pp_formulanet import PPFormulaNetQModel  # noqa: E402
-from .definitions.ast import ASTQModel  # noqa: E402
+from .definitions.ast import ASTFeaturesQModel, ASTQModel  # noqa: E402
 from .definitions.swin2sr import Swin2SRQModel  # noqa: E402
 from .definitions.swinv2 import Swinv2QModel, swinv2_definition  # noqa: E402
 from .definitions.focalnet import FocalNetFeaturesQModel, FocalNetQModel  # noqa: E402
@@ -1410,6 +1410,8 @@ def select_model_definition(model_type: str, config) -> type:
     if model_type == "detr":
         return detr_definition(getattr(config, "architectures", None))
 
+    if model_type == "audio-spectrogram-transformer" and getattr(config, "architectures", None) == ["ASTModel"]:
+        return ASTFeaturesQModel
     if model_type == "cvt" and getattr(config, "architectures", None) == ["CvtModel"]:
         return CvtFeaturesQModel
 
