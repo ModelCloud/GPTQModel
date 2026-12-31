@@ -118,11 +118,12 @@ class InternS2MobiusProcessor(Qwen3VLProcessor):
             "token": token,
             "revision": revision,
         }
+        component_kwargs = cls._component_options(selection_kwargs)
         config = kwargs.pop("config", None)
         if config is None:
             try:
                 config = InternS2MobiusConfig.load(
-                    src, **cls._component_options(selection_kwargs)
+                    src, **component_kwargs
                 )
             except OSError:
                 config = None
@@ -137,7 +138,7 @@ class InternS2MobiusProcessor(Qwen3VLProcessor):
         if image_processor is None:
             try:
                 image_processor = InternS2MobiusImageProcessor.load(
-                    src, **selection_kwargs
+                    src, **component_kwargs
                 )
             except (OSError, ValueError):
                 image_processor = InternS2MobiusImageProcessor()
@@ -146,7 +147,7 @@ class InternS2MobiusProcessor(Qwen3VLProcessor):
         if video_processor is None:
             try:
                 video_processor = InternS2MobiusVideoProcessor.load(
-                    src, **selection_kwargs
+                    src, **component_kwargs
                 )
             except (OSError, ValueError):
                 video_processor = InternS2MobiusVideoProcessor()
