@@ -1008,9 +1008,11 @@ def test_activation_checkpointing_recomputes_with_the_original_shared_attention(
     assert observed.cache is None
 
 
+@pytest.mark.parametrize("implementation", ["eager", "batched_mm", "grouped_mm"])
 @torch.no_grad()
-def test_routed_experts_skip_padding_and_preserve_slot_weights():
+def test_routed_experts_skip_padding_and_preserve_slot_weights(implementation):
     model = _fixture_model()
+    model.set_experts_implementation(implementation)
     experts = model.model.language_model.layers[1].mlp.experts
     rows = torch.linspace(-1, 1, steps=96).reshape(3, 32)
     routes = torch.tensor([[3, 0], [2, 4], [0, 3]])
@@ -1022,9 +1024,18 @@ def test_routed_experts_skip_padding_and_preserve_slot_weights():
             gate = torch.nn.functional.silu(gate_weight @ rows[row])
             expected[row] += weights[row, slot] * (experts.down_proj[expert] @ (gate * (up_weight @ rows[row])))
     torch.testing.assert_close(experts(rows, routes, weights), expected)
-    routes[1, 1] = 5
-    with pytest.raises(ValueError, match="Invalid expert route"):
-        experts(rows, routes, weights)
+
+    # Expert 0 serves only the would-be padding slot on row 1.
+    # A zero routing weight cannot mask a nonfinite expert output.
+    experts.down_proj[0, 0].fill_(float("nan"))
+    weights[1, 1] = float("nan")
+    torch.testing.assert_close(experts(rows[1:2], routes[1:2], weights[1:2]), expected[1:2])
+
+    for invalid in (-1, 5):
+        invalid_routes = routes.clone()
+        invalid_routes[1, 1] = invalid
+        with pytest.raises(ValueError, match="Invalid expert route"):
+            experts(rows, invalid_routes, weights)
 
 
 @pytest.mark.skipif(not HAS_FIXTURE, reason="frozen cleanroom fixture is not present")

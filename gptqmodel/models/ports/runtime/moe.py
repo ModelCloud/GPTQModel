@@ -418,7 +418,7 @@ def _grouped_mm(
         elif hasattr(torch, "_grouped_mm"):
             return torch._grouped_mm(input.to(weight.dtype), weight, offs=offs)
 
-    return torch.ops.transformers.grouped_mm_fallback(input.to(weight.dtype), weight, offs=offs)
+    return torch.ops.gptqmodel.grouped_mm_fallback(input.to(weight.dtype), weight, offs=offs)
 
 
 def _grouped_linear(
@@ -475,7 +475,7 @@ def grouped_mm_experts_forward(
     expert_ids = top_k_index.reshape(-1)  # (S,)
 
     # Sort by expert for grouped processing
-    expert_ids_g, perm = torch.sort(expert_ids)
+    expert_ids_g, perm = torch.sort(expert_ids, stable=True)
     selected_hidden_states_g = hidden_states[perm // num_top_k]
 
     # Compute offsets for grouped_mm

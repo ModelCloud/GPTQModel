@@ -24,9 +24,11 @@ from ..rope_parameters import yarn_apply_mscale
 from ..rotary import SPLIT_HALF, RotaryEmbedding
 from ..runtime import (
     ALL_ATTN_FUNCTIONS,
+    ALL_EXPERTS_FUNCTIONS,
     BaseModelOutputWithPooling,
     Cache,
     CacheLayerMixin,
+    ExpertsInterface,
     GenerationMixin,
     GradientCheckpointingLayer,
     ModelOutput,
@@ -183,7 +185,36 @@ class MistralLarge4Router(nn.Module):
         return logits, weights, order
 
 
-@use_experts_implementation
+def _validated_mistral_large4_experts_forward(implementation: str):
+    forward = ALL_EXPERTS_FUNCTIONS[implementation]
+
+    def _forward(self, hidden_states, top_k_index, top_k_weights):
+        if top_k_index.numel() == 0:
+            return torch.zeros_like(hidden_states)
+        minimum, maximum = torch.aminmax(top_k_index)
+        minimum, maximum = torch.stack((minimum, maximum)).tolist()
+        if minimum < 0 or maximum > self.num_experts:
+            raise ValueError("Invalid expert route")
+        if maximum == self.num_experts:
+            # The eager loop skips padding without evaluating any substitute expert.
+            return self._forward_eager(hidden_states, top_k_index, top_k_weights)
+        return forward(self, hidden_states, top_k_index, top_k_weights)
+
+    _forward.__name__ = f"{implementation}_validated_experts_forward"
+    return _forward
+
+
+class _MistralLarge4ExpertsInterface(ExpertsInterface):
+    _global_mapping = {
+        name: _validated_mistral_large4_experts_forward(name)
+        for name in ("batched_mm", "grouped_mm", "deepgemm", "sonicmoe")
+    }
+
+
+_MISTRAL_LARGE4_EXPERTS_FUNCTIONS = _MistralLarge4ExpertsInterface()
+
+
+@use_experts_implementation(experts_interface=_MISTRAL_LARGE4_EXPERTS_FUNCTIONS)
 class MistralLarge4Experts(nn.Module):
     def __init__(self, config: MistralLarge4TextConfig):
         super().__init__()
@@ -204,6 +235,14 @@ class MistralLarge4Experts(nn.Module):
         return self.act_fn(gate) * up
 
     def forward(
+        self,
+        hidden_states: torch.Tensor,
+        top_k_index: torch.Tensor,
+        top_k_weights: torch.Tensor,
+    ) -> torch.Tensor:
+        return self._forward_eager(hidden_states, top_k_index, top_k_weights)
+
+    def _forward_eager(
         self,
         hidden_states: torch.Tensor,
         top_k_index: torch.Tensor,
@@ -1237,10 +1276,6 @@ class MistralLarge4ModelBase(NativeModelBase):
     _keep_in_fp32_modules = ("indexer.weights_proj",)
     _keep_in_fp32_modules_strict = ("rotary_emb", "mlp.router.weight")
     checkpoint_basenames = CHECKPOINT_BASENAMES
-
-    @classmethod
-    def _can_set_experts_implementation(cls):
-        return False
 
     def save(self, *args, save_original_format=False, **kwargs):
         return super().save(*args, save_original_format=save_original_format, **kwargs)
