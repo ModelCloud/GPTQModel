@@ -5330,6 +5330,89 @@ the extra 0.74 ms is the cost of the tiled unpack/pack passes.
 [memory regressions](../tests/kernels/test_humming_memory.py), and
 [benchmark](../scripts/bench_humming_memory.py) reproduce the evidence.
 
+## Humming non-viewable activation staging
+
+Humming's native launcher reads a contiguous 2-D `[M, K]` activation. The
+shared forward helper first flattened an ND activation with
+`x.reshape(-1, K)` and only then made it contiguous in the compute dtype. When
+the leading dimensions could not be merged into a view (for example a
+transposed `[S, B, K]` layout) and the activation was wider than the fp16/bf16
+compute dtype, `reshape` materialized one full plane in the input dtype and
+the following `to(..., memory_format=contiguous_format)` materialized a second
+full plane in the compute dtype. Wide `K` layers such as down projections
+peaked at both planes together.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Before: flatten then cast"]
+        X0["x [B, S, K] fp32<br/>non-viewable"] --> R0["reshape -> full fp32 copy"]
+        R0 --> C0["to fp16 contiguous -> second copy"]
+        C0 --> G0["Humming GEMM"]
+        G0 --> O0["fp16 result"] --> Z0["cast to fp32 output"]
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW["After: cast then flatten"]
+        X1["x [B, S, K] fp32<br/>non-viewable"] --> C1["to fp16 contiguous -> one copy"]
+        C1 --> R1["reshape -> [M, K] view"]
+        R1 --> G1["Humming GEMM"]
+        G1 --> O1["fp16 result"] --> Z1["cast to fp32 output"]
+    end
+```
+
+`_HummingKernelMixin._humming_forward()` now makes the ND activation
+contiguous in the compute dtype before flattening. A same-dtype input takes
+the same single `.contiguous()` path, and a contiguous input remains a
+zero-copy view, so the contiguous decode and prefill paths are unchanged. The
+staged tensor has the same logical element order as before; output values and
+the forward dtype contract are unchanged.
+
+Measured on an idle RTX 4090 (GPU 0, SM89, torch 2.15.0+cu132,
+`humming-kernels` 0.1.20; CUDA_VISIBLE_DEVICES=0) with
+`torch.cuda.max_memory_allocated` deltas around one warmed forward and the
+3-D non-viewable fixture from `scripts/bench_humming_memory.py`:
+
+| Workload | Peak before | Peak after | Change |
+| --- | ---: | ---: | ---: |
+| `K=11008, N=4096, M=16` fp32 | 1.008 MiB | 0.461 MiB | -0.547 MiB (-54.3%) |
+| `K=11008, N=4096, M=512` fp32 | 32.250 MiB | 14.750 MiB | -17.500 MiB (-54.3%) |
+| `K=11008, N=4096, M=2048` fp32 | 129.000 MiB | 59.000 MiB | -70.000 MiB (-54.3%) |
+| `K=8192, N=256, M=2048` fp32 | 96.000 MiB | 33.000 MiB | -63.000 MiB (-65.6%) |
+| `K=4096, N=4096, M=2048` fp32 | 48.000 MiB | 48.000 MiB | 0 (output cast dominates) |
+| `K=4096, N=4096, M=512` 2-D strided fp32 | 12.000 MiB | 12.000 MiB | 0 |
+| `K=4096, N=4096, M=2048` fp16 | 32.000 MiB | 32.000 MiB | 0 |
+
+Same-process alternating A/B latency with `scripts/bench_humming_staging.py`
+(`rounds=8`, `iters=20`, `warmup=10`; `scripts/bench_ab.py --self-check`
+reported 0.99x within a 3.9% noise floor) on the same idle GPU:
+
+| Shape | Mode | M | Regime | Baseline | Candidate | Verdict |
+| --- | --- | ---: | --- | ---: | ---: | --- |
+| `4096x4096` | fp16 contiguous | 1 | decode | 28.0 us | 28.0 us | within noise |
+| `4096x4096` | fp16 contiguous | 16 | decode | 29.4 us | 29.4 us | within noise |
+| `4096x4096` | fp16 contiguous | 2048 | prefill | 271.0 us | 270.6 us | within noise |
+| `4096x4096` | fp32 non-viewable | 16 | decode | 49.8 us | 43.2 us | 1.15x faster |
+| `4096x4096` | fp32 non-viewable | 512 | prefill | 114.0 us | 108.1 us | 1.06x faster |
+| `4096x4096` | fp32 non-viewable | 2048 | prefill | 327.5 us | 287.5 us | 1.14x faster |
+| `11008x4096` | fp16 contiguous | 16 | decode | 37.0 us | 37.1 us | within noise |
+| `11008x4096` | fp16 contiguous | 2048 | prefill | 711.8 us | 711.8 us | within noise |
+| `11008x4096` | fp32 non-viewable | 16 | decode | 45.5 us | 41.3 us | 1.10x faster |
+| `11008x4096` | fp32 non-viewable | 512 | prefill | 209.7 us | 198.7 us | 1.06x faster |
+| `11008x4096` | fp32 non-viewable | 2048 | prefill | 962.3 us | 804.8 us | 1.20x faster |
+
+The contiguous rows are controls: their no-op staging order changed but stays
+within the noise floor. The wider non-viewable rows are faster because the
+removed input-dtype copy no longer runs before the GEMM. The regression test
+asserts the non-viewable fp32 output matches both the contiguous control shape
+and the independent dequantized fp16-compute oracle in
+[`tests/kernels/test_humming.py`](../tests/kernels/test_humming.py), while the
+peak bound is pinned by
+[`tests/kernels/test_humming_memory.py`](../tests/kernels/test_humming_memory.py).
+The staging A/B is reproduced by `scripts/bench_humming_staging.py`; peak
+memory by `scripts/bench_humming_memory.py`.
+
 ## MACaQ Torch fallback scratch
 
 The portable `MacaqLinear` Torch fallback decodes the packed weight and, for

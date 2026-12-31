@@ -339,6 +339,7 @@ pages below document specific features, compatibility boundaries, and implementa
 - [BitBLAS affine pack and weight-transform fallback scratch](kernel-scratch-lifecycle.md#bitblas-affine-pack-and-weight-transform-fallback-scratch)
 - [Humming conversion and wider-activation staging](kernel-scratch-lifecycle.md#humming-conversion-and-wider-activation-staging)
 - [Humming AWQ tiled conversion scratch](kernel-scratch-lifecycle.md#humming-awq-tiled-conversion-scratch)
+- [Humming non-viewable activation staging](kernel-scratch-lifecycle.md#humming-non-viewable-activation-staging)
 - [AWQ packing, affine rounding and repack scratch](kernel-scratch-lifecycle.md#awq-packing-affine-rounding-and-repack-scratch)
 - [AWQ quantization uint8 code plane](kernel-scratch-lifecycle.md#awq-quantization-uint8-code-plane)
 - [AWQ search replay and statistics scratch](kernel-scratch-lifecycle.md#awq-search-replay-and-statistics-scratch)
