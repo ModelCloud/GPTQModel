@@ -4,7 +4,9 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Callable, Mapping, Sequence
+from concurrent.futures import Future
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Literal
 
@@ -33,6 +35,21 @@ class PlacementConfig:
             raise TypeError("PlacementConfig.compute_device_filter must be callable")
         if self.p2p is not None and not isinstance(self.p2p, P2PConfig):
             raise TypeError("PlacementConfig.p2p must be a P2PConfig")
+
+
+class ServerReady:
+    """One server startup. Await from any loop, or use result() in synchronous code."""
+
+    def __init__(self, started: Future[bool]):
+        self._started = started
+
+    def __await__(self):
+        # A timeout or cancellation belongs to the waiter, never the shared startup.
+        return asyncio.shield(asyncio.wrap_future(self._started)).__await__()
+
+    def result(self, timeout: float | None = None) -> bool:
+        """Block until listening or raise the startup error or TimeoutError."""
+        return self._started.result(timeout=timeout)
 
 
 DEFAULT_QUEUE_SIZE = 64

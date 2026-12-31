@@ -136,7 +136,7 @@ from ..utils.host import module_to_cpu
 from ..utils.importer import _dynamic_bits_supported, select_quant_linear
 from ..utils.kv_cache import KVCacheEstimate, estimate_kv_cache
 from ..utils.kv_policy import KVCacheConfig, generate_paged, resolve_kv, validate_generation_controls
-from ..utils.load_policy import ServeConfig
+from ..utils.load_policy import ServeConfig, ServerReady
 from ..utils.loading import (
     CheckpointSelection,
     autofix_model_config,
@@ -2379,7 +2379,7 @@ class BaseQModel(nn.Module):
         self.quantization_run_plan: Optional[QuantizationRunPlan] = None
         self.quant_region_timer = QuantizationRegionTimer(logger=log)
         self._runtime_generate = None
-        # Populated by `serve()`; `serve_shutdown()`/`serve_wait_until_ready()` read it.
+        # Populated by `serve()` and cleared by `serve_shutdown()`.
         self.server = None
 
         self.processor: ProcessorMixin = None
@@ -6528,7 +6528,12 @@ class BaseQModel(nn.Module):
 
         return self
 
-    def serve(self, config: ServeConfig = ServeConfig()):
+    def serve(self, config: ServeConfig = ServeConfig()) -> ServerReady:
+        """Start serving. Await the returned handle before sending requests.
+
+        The default background mode returns immediately. Explicit sync mode
+        blocks until shutdown and returns the completed startup handle.
+        """
         from ..utils.openai_server import OpenAiServer
 
         if not isinstance(config, ServeConfig):
@@ -6537,7 +6542,7 @@ class BaseQModel(nn.Module):
                                    batching=config.batching, kv=config.kv,
                                    concurrency=config.concurrency, queue_size=config.queue_size)
         try:
-            self.server.start(host=config.host, port=config.port, mode=config.mode)
+            return self.server.start(host=config.host, port=config.port, mode=config.mode)
         except BaseException:
             self.serve_shutdown()
             raise
@@ -6553,10 +6558,6 @@ class BaseQModel(nn.Module):
             # owns) so a serve/shutdown/reload loop can release the weights.
             # This is safe to call twice and safe when `serve()` was never used.
             self.server = None
-
-    def serve_wait_until_ready(self, timeout: int = 30, check_interval: float = 0.1):
-        if self.server is not None:
-            self.server.wait_until_ready(timeout=timeout, check_interval=check_interval)
 
     def before_model_load(self, model_local_path: str, load_quantized_model: bool):
         pass

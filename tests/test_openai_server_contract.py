@@ -1153,3 +1153,29 @@ def test_active_http_cancellation_keeps_capacity_until_worker_finishes(model):
         asyncio.run(scenario())
     finally:
         server.shutdown()
+
+
+def test_await_ready_accepts_first_batched_chat_request(tokenizer):
+    from gptqmodel import ServeConfig
+
+    native = _NativeModel(tokenizer)
+    native.model = native.forward = native._llama
+    native.continuous_batcher = BaseQModel.continuous_batcher.__get__(native)
+    native.continuous_dispatch = BaseQModel.continuous_dispatch.__get__(native)
+    native.serve_shutdown = BaseQModel.serve_shutdown.__get__(native)
+
+    async def scenario():
+        ready = BaseQModel.serve(native, ServeConfig(port=0, concurrency=2, queue_size=2))
+        try:
+            assert await asyncio.wait_for(ready, timeout=15) is True
+            port = native.server.uvicorn_server.servers[0].sockets[0].getsockname()[1]
+            async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{port}", trust_env=False, timeout=15) as client:
+                response = await client.post("/v1/chat/completions", json={
+                    "model": "stub-model", "messages": [{"role": "user", "content": "hi"}], "max_tokens": 2,
+                })
+            assert response.status_code == 200, response.text
+            assert response.json()["usage"]["completion_tokens"] > 0
+        finally:
+            native.serve_shutdown()
+
+    asyncio.run(scenario())

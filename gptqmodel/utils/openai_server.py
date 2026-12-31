@@ -21,7 +21,7 @@ import torch
 from gptqmodel_torch.kv_policy import BatchingConfig, KVCacheConfig
 
 from .generation_result import GenerationResult
-from .load_policy import DEFAULT_QUEUE_SIZE, ServeConfig, validate_serve_mode
+from .load_policy import DEFAULT_QUEUE_SIZE, ServeConfig, ServerReady, validate_serve_mode
 
 
 try:
@@ -482,6 +482,19 @@ class _EndpointState:
         return _bearer_token_matches(authorization, self.api_tokens)
 
 
+class _ServingUvicorn(uvicorn.Server):
+    """Signal readiness after Uvicorn binds its sockets, beyond ASGI lifespan startup."""
+
+    def __init__(self, config):
+        super().__init__(config)
+        self.listening = Future()
+
+    async def startup(self, sockets=None):
+        await super().startup(sockets=sockets)
+        if self.started and not self.should_exit:
+            self.listening.set_result(True)
+
+
 class OpenAiServer:
     def __init__(self, model, api_key: str = None, allowed_hosts: list = None,
                  batching: BatchingConfig | None = None, kv: KVCacheConfig | None = None,
@@ -862,28 +875,35 @@ class OpenAiServer:
         )
         self._host_validation_installed = True
 
-    def start(self, host: str = DEFAULT_HOST, port: int = DEFAULT_PORT, mode: str = "async"):
+    def start(self, host: str = DEFAULT_HOST, port: int = DEFAULT_PORT, mode: str = "async") -> ServerReady:
         validate_serve_mode(mode)
         self._validate_bind(host, self.api_keys)
         self._install_host_validation(host)
         config = uvicorn.Config(self.app, host=host, port=port, log_level="info")
-        self.uvicorn_server = uvicorn.Server(config)
+        server = self.uvicorn_server = _ServingUvicorn(config)
+        ready = ServerReady(server.listening)
 
         def run_server():
             try:
-                self.uvicorn_server.run()
+                server.run()
+            except (Exception, SystemExit) as exc:
+                if server.listening.done():
+                    raise
+                # Uvicorn converts bind errors to SystemExit. Send a normal
+                # exception across the thread boundary without retaining its frames.
+                cause = exc.__context__ if isinstance(exc, SystemExit) else exc
+                server.listening.set_exception(RuntimeError(f"Server startup failed: {cause or exc}"))
             finally:
-                # Uvicorn can also stop without going through shutdown() (for
-                # example when should_exit is set directly); release either way.
+                if not server.listening.done():
+                    server.listening.set_exception(RuntimeError("Server stopped before it was ready."))
                 self._release()
 
         if mode == "async":
-            thread = threading.Thread(target=run_server, daemon=False)
-            thread.start()
-            print(f"GPT-QModel OpenAi Server has started asynchronously at http://{host}:{port}.")
+            threading.Thread(target=run_server, name="gptqmodel-serve", daemon=False).start()
         else:
             run_server()
-            print(f"GPT-QModel OpenAi Server has started synchronously at http://{host}:{port}.")
+            ready.result()
+        return ready
 
     def shutdown(self):
         if self.uvicorn_server is not None:
@@ -906,12 +926,3 @@ class OpenAiServer:
         self.model = None
         self.tokenizer = None
         self.app = None
-
-    def wait_until_ready(self, timeout: int = 30, check_interval: float = 0.1):
-        if self.uvicorn_server is None:
-            raise RuntimeError("GPT-QModel OpenAi server has not been started yet.")
-        start_time = time.time()
-        while not self.uvicorn_server.started:
-            if time.time() - start_time > timeout:
-                raise TimeoutError("GPT-QModel OpenAi server failed to start within the specified time.")
-            time.sleep(check_interval)

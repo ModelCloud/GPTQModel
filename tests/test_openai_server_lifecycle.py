@@ -10,6 +10,7 @@ rest of the process. These tests use a CPU stub model because the defect is a
 Python reference chain, not a GPU behaviour.
 """
 
+import asyncio
 import gc
 import json
 import os
@@ -50,7 +51,6 @@ class _ServeStub:
 
     serve = BaseQModel.serve
     serve_shutdown = BaseQModel.serve_shutdown
-    serve_wait_until_ready = BaseQModel.serve_wait_until_ready
 
     def __init__(self):
         self.tokenizer = _StubTokenizer()
@@ -68,8 +68,8 @@ def _free_port() -> int:
 
 def _start(model):
     port = _free_port()
-    model.serve(ServeConfig(host="127.0.0.1", port=port))
-    model.serve_wait_until_ready(timeout=15)
+    ready = model.serve(ServeConfig(host="127.0.0.1", port=port))
+    assert ready.result(timeout=15) is True
     return model.server, port
 
 
@@ -250,8 +250,8 @@ def test_gpu_memory_does_not_grow_across_serve_cycles():
     for _ in range(2):
         model = GPTQModel.load(_GPU_MODEL_PATH, backend=BACKEND.MARLIN, placement=PlacementConfig(device="cuda:0"))
         port = _free_port()
-        model.serve(ServeConfig(host="127.0.0.1", port=port, mode="async"))
-        model.serve_wait_until_ready(timeout=60)
+        ready = model.serve(ServeConfig(host="127.0.0.1", port=port, mode="async"))
+        assert ready.result(timeout=60) is True
         model.serve_shutdown()
         assert model.server is None
         del model
@@ -261,3 +261,49 @@ def test_gpu_memory_does_not_grow_across_serve_cycles():
 
     growth_mib = (allocations[1] - allocations[0]) / 2**20
     assert growth_mib < 64, f"VRAM grew by {growth_mib:.1f} MiB across serve cycles: {allocations}"
+
+
+def test_ready_waits_for_listener_and_survives_one_waiter_timing_out(monkeypatch):
+    import threading
+
+    import uvicorn
+
+    release = threading.Event()
+    startup = uvicorn.Server.startup
+
+    async def delayed(server, *args, **kwargs):
+        assert await asyncio.to_thread(release.wait, 10)
+        await startup(server, *args, **kwargs)
+
+    monkeypatch.setattr(uvicorn.Server, "startup", delayed)
+    model = _ServeStub()
+    port = _free_port()
+    ready = model.serve(ServeConfig(port=port))
+
+    async def check():
+        with pytest.raises(TimeoutError):
+            await asyncio.wait_for(ready, timeout=0.05)
+        release.set()
+        assert await asyncio.wait_for(ready, timeout=10) is True
+        assert await ready is True
+
+    try:
+        asyncio.run(check())
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=5) as response:
+            assert response.status == 200
+    finally:
+        release.set()
+        model.serve_shutdown()
+
+
+def test_ready_reports_bind_failure():
+    model = _ServeStub()
+    with socket.socket() as occupied:
+        occupied.bind(("127.0.0.1", 0))
+        occupied.listen()
+        ready = model.serve(ServeConfig(port=occupied.getsockname()[1]))
+        try:
+            with pytest.raises(RuntimeError, match="startup failed"):
+                asyncio.run(asyncio.wait_for(ready, timeout=10))
+        finally:
+            model.serve_shutdown()

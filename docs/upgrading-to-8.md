@@ -38,9 +38,11 @@ For GGUF, choose a quantization type such as `bits="q4_k_m"` and omit the
 fixed fields `group_size`, `sym` and `desc_act`.
 
 `model.serve()` now runs the server in a background thread by default, with
-or without the Python GIL. Omit the old `async_mode=True` argument. Call
-`model.serve_wait_until_ready()` before sending requests and
-`model.serve_shutdown()` when finished. To block until shutdown, use
+or without the Python GIL. Omit the old `async_mode=True` argument. Save the
+returned handle with `ready = model.serve(ServeConfig(port=8000))`. Use
+`await ready` in async code or `ready.result(timeout=30)` in synchronous code.
+The handle resolves to `True` once the server is listening and raises on startup
+failure. Call `model.serve_shutdown()` when finished. To block until shutdown, use
 `model.serve(ServeConfig(mode="sync"))`.
 
 The port must be an integer from 0 to 65535. Port 0 asks the operating system
