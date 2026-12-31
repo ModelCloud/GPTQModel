@@ -22,6 +22,7 @@ from torch.utils._python_dispatch import TorchDispatchMode
 
 from gptqmodel.looper.named_module import NamedModule
 from gptqmodel.looper.native_processor import NATIVE_INPUTS_STATE_KEY
+from gptqmodel.models._const import DEVICE, normalize_device
 from gptqmodel.quantization import rtn as rtn_mod
 from gptqmodel.quantization.config import (
     FallbackStrategy,
@@ -274,6 +275,18 @@ def test_rtn_streamed_avoids_full_fp32_planes(monkeypatch, smooth):
 
 
 @pytest.mark.parametrize(
+    "device",
+    [
+        "cpu",
+        pytest.param(
+            "cuda",
+            marks=pytest.mark.skipif(
+                not torch.cuda.is_available(), reason="CUDA or ROCm accelerator is required"
+            ),
+        ),
+    ],
+)
+@pytest.mark.parametrize(
     "case",
     [
         "plain-tail",
@@ -292,7 +305,7 @@ def test_rtn_streamed_avoids_full_fp32_planes(monkeypatch, smooth):
         "bf16-pack",
     ],
 )
-def test_rtn_streamed_matches_legacy_path(monkeypatch, case):
+def test_rtn_streamed_matches_legacy_path(monkeypatch, case, device):
     """Every streamed smoother/layout matches the full-plane legacy pass."""
 
     torch.manual_seed(73)
@@ -317,7 +330,7 @@ def test_rtn_streamed_matches_legacy_path(monkeypatch, case):
         cols, group, smooth = 12, 4, None
         template = nn.Conv1d(4, 6, 3, bias=False, dtype=torch.float16)
     elif case == "conv2d":
-        cols, group, smooth = 12, 4, None
+        cols, group, smooth = 8, 4, None
         template = nn.Conv2d(2, 3, 2, bias=False, dtype=torch.float16)
     elif case == "gpt2-conv1d":
         cols, group, smooth = 6, 3, None
@@ -351,12 +364,30 @@ def test_rtn_streamed_matches_legacy_path(monkeypatch, case):
             layer.weight.copy_(source)
         if hasattr(template, "_tp_pad_info"):
             layer._tp_pad_info = template._tp_pad_info
-        return layer
+        return layer.to(device)
 
     config = RTNConfig(
         bits=bits, group_size=group, sym=sym, smooth=smooth, offload_to_disk=False
     )
+    # Exercise a partial final tile even for these small layout fixtures.
+    budget = "_RTN_ROW_CPU_CHUNK_ELEMENTS" if device == "cpu" else "_RTN_ROW_CHUNK_ELEMENTS"
+    tile_rows = 2 if case == "conv2d" else 5
+    monkeypatch.setattr(rtn_mod, budget, tile_rows * cols)
+    chunks = []
+    read_chunk = RTN._weight_row_chunk
+
+    def record_chunk(task, start, stop, device):
+        chunks.append((start, stop))
+        return read_chunk(task, start, stop, device)
+
+    monkeypatch.setattr(RTN, "_weight_row_chunk", record_chunk)
     streamed = _rtn_streamed_payload(build(), config)
+    if case == "smooth-col":
+        assert not chunks
+    else:
+        assert len(chunks) > 1
+        assert chunks[-1][1] - chunks[-1][0] < chunks[0][1] - chunks[0][0]
+
     monkeypatch.setattr(RTN, "_can_stream_rows", lambda *args, **kwargs: False, raising=False)
     legacy = _rtn_streamed_payload(build(), config)
 
@@ -382,9 +413,13 @@ def test_rtn_streamed_validates_each_row_chunk(monkeypatch):
         RTN(layer, _rtn_config(4, 16, True)).quantize()
 
 
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA is required")
-def test_rtn_streamed_cuda_peak_is_bounded():
+@pytest.mark.skipif(
+    not torch.cuda.is_available(), reason="CUDA or ROCm accelerator is required"
+)
+def test_rtn_streamed_gpu_peak_is_bounded():
     device = torch.device("cuda", torch.cuda.current_device())
+    expected_family = DEVICE.ROCM if torch.version.hip is not None else DEVICE.CUDA
+    assert normalize_device(device) == expected_family
     rows, columns = 8192, 4096
     layer = nn.Linear(columns, rows, bias=False, dtype=torch.float16, device=device)
     with torch.no_grad():
@@ -402,7 +437,8 @@ def test_rtn_streamed_cuda_peak_is_bounded():
     # bounded group-fit scratch stay under 4x the FP16 weight; the legacy
     # path keeps two full FP32 planes plus the same fit scratch.
     assert peak <= int(4.0 * weight_bytes), (
-        f"RTN CUDA peak {peak / MIB:.2f} MiB exceeds {4.0 * weight_bytes / MIB:.2f} MiB"
+        f"RTN accelerator peak {peak / MIB:.2f} MiB exceeds "
+        f"{4.0 * weight_bytes / MIB:.2f} MiB"
     )
 
 
