@@ -16447,6 +16447,100 @@ the memory deltas are controlled.  The float64 eigensolve workspace is
 unchanged, so at large hidden sizes `eora_compute_lora()`'s standalone peak is
 still dominated by `torch.linalg.eigh`.  ROCm and MPS were not executed here.
 
+## Compressed-cache merge and offload restore scratch
+
+`update_dense_compressed_states` and `CompressedCacheMixin.update_compressed_states`
+build a full cache-sized tensor on every update.  The dense path allocated a
+padded `(capacity + candidates)` history, scattered candidates into it, then
+allocated a second contiguous `capacity` result and copied the prefix.  The
+page merge concatenated every page's values, allocated a padded `capacity +
+total` buffer, scattered the sorted rows into it, and copied the first
+`capacity` rows into the result.  Restoring offloaded leaves through
+`_clone_into_parameter` and `_clone_into_buffer` also chained `.to(dtype)`,
+`.to(device)` and `.clone()`, keeping two full copies live when both dtype and
+device changed.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Old: padded scratch then copy"]
+        A1["update_dense_compressed_states"] --> B1["history: capacity + candidates"]
+        B1 --> C1["scatter candidates"]
+        C1 --> D1["contiguous copy: capacity"]
+        E1["update_compressed_states"] --> F1["cat page values"]
+        F1 --> G1["sort keys and index_copy into padded buffer"]
+        G1 --> H1["copy first capacity rows"]
+        I1["offload restore"] --> J1["to dtype"]
+        J1 --> K1["to device"]
+        K1 --> L1["clone"]
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW["New: one result allocation"]
+        A2["update_dense_compressed_states"] --> B2["storage: rows * capacity + 1 sentinel row"]
+        B2 --> C2["index_copy valid slots, sentinel otherwise"]
+        C2 --> D2["contiguous prefix view: rows x capacity"]
+        E2["update_compressed_states"] --> F2["cat page values"]
+        F2 --> G2["sort keys, keep last writer per group"]
+        G2 --> H2["index_copy live rows directly into merged result"]
+        I2["offload restore"] --> J2["detach"]
+        J2 --> K2["single to(device, dtype, copy=True)"]
+    end
+```
+
+The dense sentinel row absorbs candidates whose group index is at or past
+`capacity`; the returned prefix is still contiguous, so attention consumers
+see the same layout.  The page merge keeps the stable sort order and last
+writer rule, but writes only the winning rows into the result instead of
+allocating a padded staging buffer and copying it back.  Offload restore
+performs the dtype/device conversion and detach in one copy, so the
+intermediate tensor never coexists with the final parameter or buffer.
+
+| Mechanism | Before | After |
+| --- | --- | --- |
+| Dense compressed update, 16 MiB result | 32.0 MiB peak delta | 16.0 MiB peak delta |
+| Page merge, 8 MiB result | 40.5 MiB peak delta | 24.6 MiB peak delta |
+| Offload clone, CPU FP16 to CUDA FP32 64 MiB | 128.0 MiB peak delta | 64.0 MiB peak delta |
+| Offload clone, same dtype 32 MiB | 64.0 MiB peak delta | 32.0 MiB peak delta |
+| Dense compressed latency, 8192 groups x 512 bf16 | 0.0537 ms | 0.0540 ms (within noise) |
+| Page merge latency, 512 pages x 16 x 512 bf16 | 0.864 ms | 0.896 ms (4% effect) |
+| Offload clone latency, 32 MiB CPU to 64 MiB CUDA | 12.89 ms | 12.51 ms (within noise) |
+
+Measured with `scripts/bench_kv_offload_scratch.py --device cuda:0 --rounds 8
+--iters 20` on an idle RTX 4090 (CUDA index 3, torch 2.15.0+cu132).  Peak is
+`torch.cuda.max_memory_allocated() - torch.cuda.memory_allocated()` around one
+call; latency is the `scripts/bench_ab.py` interleaved median.  The CUDA
+latency figures come from a shared host and only the memory deltas are
+controlled; ROCm and MPS were not executed.
+
+The regression is `tests/test_dispatch_compressed_cache.py` plus
+`tests/test_offload_clone_scratch.py`.  The compressed parity tests compare the
+dense update against the old padded scatter oracle and the page merge against
+`_reference_update_compressed_states` with `torch.equal` on CPU and CUDA,
+including ragged counts, zero candidates, group boundaries and pages crossing
+capacity.  The memory tests assert the peak budgets above; on base
+`d39c46b50`, the dense test fails at 32.0 MiB against a 20.0 MiB budget, the
+page merge test fails at 40.5 MiB against a 28.0 MiB budget, and the offload
+clone tests fail at 128.0 MiB against an 80.0 MiB budget for the dtype
+conversion and at 64.0 MiB against a 40.0 MiB budget for the same dtype, while
+all 62 parity and control nodes pass.  The branch passes all 68 nodes.
+
+Audited without code changes:
+
+- `gptqmodel/utils/kv_cache.py` only estimates config shapes and byte counts;
+  it allocates no tensors and holds no cache state.
+- `gptqmodel/utils/host_memory.py` only resolves glibc `malloc_trim` and
+  returns freed arenas to the OS; it has no scratch buffer.
+- `gptqmodel/utils/p2p.py` needs one full pinned host buffer for a direction
+  whose peer copy is unusable.  Chunking that fallback would serialize every
+  H2D leg; probe buffers are bounded by `P2PConfig.probe_mib` and the 4 MiB
+  validation payload.
+- `gptqmodel/utils/cuda_activation_buffer.py` still makes a contiguous copy
+  for non-contiguous activations because a direct strided `copy_` to pinned
+  host internally materializes the same contiguous device temporary (measured
+  32.0 MiB peak for an 8192 x 2048 FP16 strided slice either way).
+
 ## Contracts
 
 - RTN row streaming keeps at most one bounded FP32 tile on CPU/CUDA; no full
@@ -16815,3 +16909,13 @@ still dominated by `torch.linalg.eigh`.  ROCm and MPS were not executed here.
   preallocated input dtype.  No decoded weight or activation scratch is
   retained by the module; codec planes are returned outputs only, and forward
   and codec outputs remain bitwise identical to the previous full-plane path.
+- The dense compressed-cache update writes candidates into one result
+  allocation plus a single sentinel row; it does not allocate a padded history
+  and a second contiguous copy, and its output is bitwise identical to the
+  padded scatter path.
+- The page-based compressed-cache merge gathers page values and writes only the
+  winning rows into the merged result; no padded staging buffer survives the
+  call, and the merge stays bitwise identical to the pagewise reference.
+- Offloaded parameter and buffer restoration converts dtype and device in one
+  copy after detaching; no intermediate full tensor remains live beside the
+  result.
