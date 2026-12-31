@@ -298,9 +298,36 @@ NF57 HIP. Keep their correctness and performance comparisons until each
 replacement covers the same inputs and devices. Historical results, checkpoint
 field names and migration errors do not imply a runtime dependency.
 
-On GB10, standalone SealKV encoding of 16,384 rows at width 256 took roughly
-twice as long with CUDA as with Triton for 2-bit and 3-bit codes. Both produced
-identical bytes. Retain the large-row fallback when available.
+## SealKV standalone encoding
+
+One warp encodes one FP32 row against a contiguous 1,024-entry FP32 codebook.
+The CUDA encoder packs each lane's predecessor choices into 32-bit words.
+Separating warm-up from the reverse pass lets the compiler unroll eight
+coordinates at a time. The forward trace still starts at the lowest-cost
+boundary and resolves ties by lowest state. The payload remains exactly
+`width * bits / 8` bytes per row.
+
+| GB10 input | Previous CUDA limit | Current CUDA limit |
+| --- | ---: | ---: |
+| Width 128, 2/3/4 bits | 512 rows | 768 rows |
+| Width 256, 4 bits | 0 rows | 16,384 rows |
+| Width 256, 2/3 bits | 0 rows | 0 rows |
+
+These limits apply when both launchers are available. Other widths and
+architectures retain their previous limits. With CUDA bindings alone, native
+encoding handles every supported width. The fused cache encoder and attention
+paths are separate.
+
+```mermaid
+flowchart LR
+    A[Standalone rows] --> B{CUDA bindings available?}
+    B -->|Yes| C{Within limit or only CUDA available?}
+    C -->|Yes| D[Warp encoder with lane-private trace]
+    C -->|No| E[Persistent encoder]
+    B -->|No, Triton installed| E
+```
+
+## General dispatch
 
 ```mermaid
 flowchart LR

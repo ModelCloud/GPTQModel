@@ -202,9 +202,13 @@ def encode(rows, bits, book):
     payload = rows.new_empty((len(flat), width * bits // 8), dtype=torch.uint8)
     if not rows.numel():
         return payload.reshape(*rows.shape[:-1], width * bits // 8)
-    # Warp-local trace storage helps short rows but reduces occupancy at
-    # larger widths. Keep the faster persistent launcher when available.
-    if driver is not None and (tl is None or len(flat) <= _NATIVE_ENCODE_MAX_ROWS[width]):
+    # GB10 benefits from lane-private traces on wider rows. Keep other
+    # architectures and rates on their existing measured crossovers.
+    limit = _NATIVE_ENCODE_MAX_ROWS[width]
+    if (len(flat) > limit and (width == 128 or (width == 256 and bits == 4))
+            and torch.cuda.get_device_capability(rows.device) == (12, 1)):
+        limit = 768 if width == 128 else 16384
+    if driver is not None and (tl is None or len(flat) <= limit):
         device = rows.device.index
         with _device_context(device):
             _, kernel = _trellis_kernel(device, width, bits)

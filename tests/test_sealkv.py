@@ -2821,3 +2821,23 @@ def test_standalone_trellis_native_crossover(width, rows, bits, monkeypatch):
     actual = sealkv_cuda.encode(x, bits, book)
     monkeypatch.setattr(sealkv_cuda, "driver", None)
     assert torch.equal(actual, sealkv_cuda.encode(x, bits, book))
+
+
+@pytest.mark.skipif(not requires_nvidia_cuda(), reason="requires NVIDIA CUDA")
+@pytest.mark.parametrize("width,bits,limit", [(128, 2, 768), (128, 3, 768), (128, 4, 768), (256, 4, 16384)])
+def test_wide_standalone_trellis_dispatch(width, bits, limit, monkeypatch):
+    from gptqmodel.utils import sealkv_cuda
+    from gptqmodel_torch.kv_codec import _codec_tables
+
+    if torch.cuda.get_device_capability() != (12, 1) or sealkv_cuda.driver is None or sealkv_cuda.tl is None:
+        pytest.skip("requires GB10, CUDA bindings and the comparison encoder")
+    _, book = _codec_tables(width, 0, "cptc")
+    book = book.cuda()
+    x = torch.randn(limit + 1, width, device="cuda")
+    x[::17].zero_()
+    with monkeypatch.context() as m:
+        m.setattr(sealkv_cuda, "_encode_kernel", None)
+        native = sealkv_cuda.encode(x[:-1], bits, book)
+    monkeypatch.setattr(sealkv_cuda, "_trellis_kernel", None)
+    persistent = sealkv_cuda.encode(x, bits, book)
+    assert torch.equal(native, persistent[:-1])
