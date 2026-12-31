@@ -34,7 +34,6 @@ import torch
 from gptqmodel import BACKEND, EagerAttn, GPTQModel
 from gptqmodel.quantization import GPTQConfig
 from gptqmodel.quantization.config import CalibrationConfig
-from tests.accelerator_gates import requires_nvidia_cuda
 from tests.test_optimize_no_reference_cycle_4937 import _Harness, _TinyLM
 
 
@@ -58,13 +57,6 @@ def _cuda_ready() -> bool:
         return False
     free, _total = torch.cuda.mem_get_info()
     return free >= 2 * 2**30
-
-
-def _require_nvidia_for(backend) -> None:
-    """Skip a CUDA-only backend on a HIP build, like the #5056 gates."""
-
-    if backend == BACKEND.GPTQ_TRITON and not requires_nvidia_cuda():
-        pytest.skip(f"{backend.name} is CUDA-only; ROCm (HIP) is not supported")
 
 
 @pytest.fixture(scope="module")
@@ -155,7 +147,7 @@ def _run_two_generates(checkpoint):
     model = GPTQModel.load(
         checkpoint,
         device="cuda:0",
-        backend=BACKEND.GPTQ_TRITON,
+        backend=BACKEND.GPTQ_TORCH,
         dtype=torch.float16,
         attn=EagerAttn(),
     )
@@ -194,11 +186,10 @@ def _run_optimized_generate(checkpoint, backend, baseline):
     return weakref.ref(hf_model), resident
 
 
-@pytest.mark.parametrize("backend", [BACKEND.GPTQ_TRITON, BACKEND.GPTQ_TORCH])
+@pytest.mark.parametrize("backend", [BACKEND.GPTQ_TORCH])
 def test_optimize_generate_does_not_pin_the_model(quantized_checkpoint, backend):
     """Dropping the model must free it with cyclic GC disabled (#5020)."""
 
-    _require_nvidia_for(backend)
     if not _cuda_ready():
         pytest.skip("needs a CUDA device with 2 GiB free for the regression")
 
@@ -232,7 +223,6 @@ def test_optimize_generate_does_not_pin_the_model(quantized_checkpoint, backend)
 def test_repeated_generate_does_not_accumulate(quantized_checkpoint):
     """A second generate re-traces decode frames; those must be released too."""
 
-    _require_nvidia_for(BACKEND.GPTQ_TRITON)
     if not _cuda_ready():
         pytest.skip("needs a CUDA device with 2 GiB free for the regression")
 
@@ -251,14 +241,3 @@ def test_repeated_generate_does_not_accumulate(quantized_checkpoint):
     finally:
         if gc_was_enabled:
             gc.enable()
-
-
-def test_triton_node_uses_the_shared_nvidia_gate(monkeypatch):
-    """``[gptq_triton]`` must skip on HIP through the #5056 predicate."""
-
-    monkeypatch.setattr(torch.version, "hip", "7.16.26385")
-    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
-    with pytest.raises(pytest.skip.Exception):
-        _require_nvidia_for(BACKEND.GPTQ_TRITON)
-    # The portable Torch backend is not gated.
-    _require_nvidia_for(BACKEND.GPTQ_TORCH)

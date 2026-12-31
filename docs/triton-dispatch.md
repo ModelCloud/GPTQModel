@@ -13,131 +13,20 @@ dequantize + matmul is dominated by weight traffic:
 - `gptq_gemv` for single-token decode (`M == 1`), and
 - `gptq_gemm` for the small-batch band (`M` in 2..64 on Ada/Blackwell).
 
-`TorchLinear` already dispatched to them from `_forward_eager`. The Triton
-backend did not: `TritonV2Linear.forward` always called `QuantLinearFunction`,
-which materializes the whole `K x N` weight before the matmul. The fused GEMM
-also re-fetched every packed int32 word once per 4-bit lane and gathered
-`g_idx`/`scales`/`qzeros` per element, so its measured win stopped at
-`K <= 2048, N <= 2048, M <= 16`.
+## GPTQ backend migration
 
-This page records the reroute, the packed-load rewrite, and the two contracts
-that keep them honest: split-K off is bitwise identical to the old kernel, and
-split-K on is never less accurate than the old kernel.
-
-## TritonV2 forward
-
-`TritonV2Linear.forward` reshapes and rotates the activation before using
-`TorchLinear._try_forward_fused`. This shared method evaluates the GEMV and
-small-M GEMM eligibility checks once against the actual launch operand. A
-fused miss reaches `QuantLinearFunction` when the decoded weights fit.
-For forward products, `_decode_for_matmul` tries CUDA on SM80+ for contiguous 2-, 4- and 8-bit
-weights packed into INT32. The decoder accepts up to 4,194,304 elements for a
-whole weight or 8,388,608 for a column tile. Larger outputs, input gradients,
-other layouts and traced graphs retain the
-Triton decoder. The explicit TritonV2 backend still requires Triton. The range-safe Torch decode handles weights that would overflow
-that decoder. Training and empty batches use the parent forward.
+GPTQ no longer accepts `BACKEND.GPTQ_TRITON` or `BACKEND.TRITON`.
+Use `BACKEND.GPTQ_TORCH` for an explicit reader or leave selection to AUTO.
+Existing packed GPTQ checkpoints need no conversion. TorchLinear can still use
+the shared fused kernels above when available.
 
 ```mermaid
 flowchart TD
-    A["TritonV2Linear.forward"] --> B{"Training or empty batch?"}
-    B -->|Yes| C["TorchLinear.forward"]
-    B -->|No| D["Flatten and rotate"]
-    D --> E["TorchLinear._try_forward_fused"]
-    E -->|Eligible| G["GPTQ GEMV or small-M GEMM"]
-    E -->|Declined| R{"Decoded weight fits activation dtype?"}
-    R -->|Yes| H["QuantLinearFunction.apply"]
-    H --> I{Eligible packed CUDA weight or tile?}
-    I -->|Yes| J[cutlass_gptq_decode]
-    I -->|No| K[Triton dequant]
-    J --> L[Dense or tiled product]
-    K --> L
-    J -. Launch failure .-> M[Raise CUDA error]
-    style M fill:#fcc,color:#111
-    R -->|No| W{"Range-safe prefill<br/>rows >= 2048?"}
-    W -->|No| U["Untiled range-safe decode and reduction"]
-    W -->|Yes| V{"Tiled plan eligible?"}
-    V -->|Yes| T["Bounded column tiles<br/>linear_wide_bias_tiled"]
-    V -->|No| U
+    A["GPTQ backend selection"] --> B{"Requested backend"}
+    B -- "GPTQ_TRITON or TRITON" --> C["Error during selection"]
+    B -- "GPTQ_TORCH" --> D["TorchLinear"]
+    B -- "AUTO" --> E["Choose a compatible kernel"]
 ```
-
-| Fused call | Before | After |
-| --- | --- | --- |
-| Whole weight up to 4,194,304 elements | CUDA through 1,048,576 elements | CUDA for eligible forward calls |
-| Tiled product | Triton decode | Packed CUDA where eligible, Triton otherwise |
-| M=1 | Outer GEMV check, then executor GEMV check | Executor GEMV check |
-| Small M | Outer GEMM check, then executor GEMM check | Executor GEMM check |
-
-## Range-safe decode
-
-`QuantLinearFunction` asks the selected decoder to store its output in the
-activation dtype. The kernel accumulates in FP32, but the
-store rounds the decoded weight to that dtype first. A checkpoint whose
-per-group scale makes `(code - zero) * scale` exceed the activation dtype's
-finite range therefore produces an `inf` weight, and a later `0 * inf` in the
-GEMM produces `NaN` before any wide reduction can help. `BACKEND.TORCH` does
-not have this hole: `TorchLinear` decodes in `decode_dtype_for_scales`' dtype
-and keeps the reduction wide (`torch.py:588`).
-
-Before #5738, the TritonV2 eval path had no range gate:
-
-```mermaid
-flowchart TD
-    A["TritonV2Linear.forward<br/>eval"] --> B["QuantLinearFunction.apply"]
-    B --> C["dequant<br/>out_dtype = input.dtype"]
-    C --> D{"decoded weight fits<br/>input.dtype"}
-    D -->|"yes"| E["finite matmul"]
-    D -->|"no"| F["inf weight<br/>then 0 * inf = NaN"]:::failure
-
-    classDef failure fill:#ffdddd,stroke:#cc0000,color:#660000
-```
-
-After #5738, the module reuses the #5606 range-safe decode when the Triton
-kernel cannot stage the weight:
-
-```mermaid
-flowchart TD
-    A["TritonV2Linear.forward<br/>eval"] --> B{"fused GEMV/GEMM gate"}
-    B -->|"yes"| F["gptq_gemv / gptq_gemm<br/>range-gated by #5606"]
-    B -->|"no"| R{"_decoded_weight_fits(x.dtype)"}
-    R -->|"yes"| C["QuantLinearFunction.apply<br/>dequant in x.dtype"]
-    R -->|"no"| D["TorchLinear.forward<br/>wide decode + linear_wide_bias"]:::fallback
-    C --> E["finite matmul"]
-    D --> E
-
-    classDef fallback fill:#ffdddd,stroke:#cc0000,color:#660000
-```
-
-The gate reads the eager-precomputed answer from `_decoded_weight_fits`
-(`torch.py:1229`), the same cache the fused gate already consults, so a
-steady-state forward adds no host reduction or device synchronization and the
-packed weights are untouched. It also covers the FP64 decode that the Triton
-kernel cannot store. AUTO still selects `TritonV2Linear`; only the overflowing
-decode falls back, exactly as the fused GEMV/GEMM gate already does
-(`torch.py:740`).
-
-| Mechanism | Before (`main`) | After |
-| --- | --- | --- |
-| `TritonV2Linear.forward` (`tritonv2.py:160-196`) | eval always calls `QuantLinearFunction` | `_decoded_weight_fits(x.dtype)` gate before the whole-weight decode; an overflowing decode takes `TorchLinear.forward` |
-| Triton decode `out_dtype` (`dequant.py:352`) | always `input.dtype` | unchanged for a fitting weight; not reached for an overflowing weight |
-| Torch wide branch (`torch.py:588`) | only `BACKEND.TORCH` | reused by the TritonV2 range fallback |
-| Overflowing prefill fallback (`tritonv2.py`) | full FP32 weight, activation and product | aligned 1024/2048-column tiles reduce bounded row chunks into one activation-dtype output |
-| Fused GEMV/GEMM gate (`torch.py:740`) | range-gated by #5606 | unchanged |
-
-The contract is finite-for-finite parity with `BACKEND.TORCH`. The 4-bit
-asymmetric fixture (code 15, zero 0, FP16 scale 8192, so the weight is 122880)
-returns 32 `NaN` values on the old FP16 path and `30720.0` on both backends
-after the gate; BF16 was already finite and is unchanged.
-
-### Range-safe prefill tiling
-
-An overflowing forward with at least 2048 rows and a full FP32 weight of at
-least 64 MiB now decodes aligned output-column tiles and reduces bounded row
-chunks into one preallocated activation-dtype output. The plan uses 2048-column
-tiles up to a 128 MiB full weight and 1024-column tiles above that, halving a
-tile wider than 128 MiB, with a 256 MiB activation/product chunk budget. Rows
-below 2048, small weights, activation planes above the chunk budget, adapters,
-planar layouts, autograd, `torch.compile`, ROCm and FP64 decodes keep the
-untiled path. See [TritonV2 range-safe fallback scratch](kernel-scratch-lifecycle.md#tritonv2-range-safe-fallback-scratch).
 
 ## Packed-load small-M GEMM
 
@@ -194,13 +83,11 @@ flowchart TD
 
 | Mechanism | Before (`main`) | After |
 | --- | --- | --- |
-| `TritonV2Linear.forward` (`tritonv2.py:160-186`) | always `QuantLinearFunction` | `TorchLinear._try_forward_fused` before the Triton dequantization path |
 | packed words (`gptq_gemm.py:215-275`) | `[BLOCK_K, BLOCK_N]` addresses; each word fetched `32 / bits` times | one `[BLOCK_K / pack_factor, BLOCK_N]` load, unpacked in registers |
 | scales / zeros | per-element gather even for identity `g_idx` | one `[BLOCK_N]` row per K-tile when the group is uniform |
 | Ada gate (`gptq_gemm.py:144-146`, `arch.py:70-71`) | `M <= 16`, `K <= 2048`, `N <= 2048` | `M <= 64`, no K/N caps |
 | Blackwell | no launch entry | `blackwell` entry, same kernel |
 | split-K | none | deterministic FP32 partials, `S` in `{2, 4, 8}` |
-| overflow decode (`tritonv2.py:185`) | `QuantLinearFunction` stores `inf`, GEMM returns `NaN` | parent wide decode; prefill rows >= 2048 use bounded column tiles |
 
 ## Streaming dispatch precedence
 
@@ -251,29 +138,6 @@ flowchart TD
 | Runtime contract | Streaming is eager on CUDA/HIP. The workspace comparison uses shape and dtype metadata. |
 | Selectability | `TorchConfig(streaming=True, rocm_gemv=False, rocm_gemm=False)` selects streaming for eligible inputs. `TorchConfig(streaming=False)` uses eager dispatch. |
 
-## Dense fallback scratch contract
-
-When streaming is not active and the fused GEMV/small-M GEMM declines, the
-whole-weight fallback in `quant_matmul` bounds its scratch through
-`_dense_tile_columns`, `_tiled_dense_eligible` and `_tiled_quant_matmul`
-(`gptqmodel/nn_modules/triton_utils/dequant.py`). The tile policy, old/new
-lifecycle diagrams and measurements are in
-[kernel scratch lifecycle](kernel-scratch-lifecycle.md#tritonv2-dense-fallback-scratch).
-No new kernel, dispatch class or environment switch is involved.
-
-| Contract field | Behavior |
-| --- | --- |
-| Operation | GPTQ dequantization followed by the linear projection `y = x @ dequant(qweight, scales, qzeros, g_idx) + bias`. The tiled fallback decodes one output-column tile and reduces bounded input-row chunks into the preallocated activation-dtype output. |
-| Regimes | Dense fallback after fused GEMV/small-M GEMM and streaming decline. Decode/small batch (`rows <= 64` and `65..1023`), mid batch (`1024..2047`) and prefill (`rows >= 2048`) use the thresholds in the scratch page. Supports bits 2/4/8, pack bits 8/16/32, FP16/BF16, bias absent or 1-D. |
-| Dispatch domain | `quant_matmul` when `transpose=False`, grad mode off, CUDA non-ROCm, input dtype FP16/BF16, bits in 2/4/8, `pack_bits` in 8/16/32, packed-word and output-column alignment satisfied, 1-D or absent bias, shapes/devices consistent, and dense offsets fit signed 32-bit. `_dense_tile_columns` returns a plan; otherwise the untiled `dequant` + matmul path runs. No AUTO or backend ranking change. |
-| Layouts | Packed `qweight`, `qzeros`, `scales` and 1-D `g_idx` are made contiguous once; each tile is a column view of the full parent with the original row pitch. Output is contiguous activation dtype. Bias is 1-D `out_features` or absent. |
-| Numerics | Column-tiled decode is bitwise identical to full decode. GEMM accumulates in FP32 and rounds once to the activation dtype; bias uses the existing `matmul_fp32_reduce` epilogue. Tiling can change last-bit GEMM rounding relative to the untiled call; tiled output passes the FP64 oracle gate `rtol=2*eps`, `atol=2e-3`. Output dtype equals input dtype. |
-| Determinism | Output-column and row chunks iterate in ascending order with no atomics or split-K. Repeated calls are bitwise equal; CUDA graph capture and replay with changed input equal eager. |
-| Arch coverage | Measured on NVIDIA SM 89 (RTX 4090) only. ROCm is excluded and keeps the untiled path. Other NVIDIA architectures are not measured. |
-| Resources | One preallocated output plus one decoded column tile (at most the row-regime column budget) and one FP32 row-chunk product (8 MiB budget for small rows; up to 2048 rows for prefill). Tile and product are released before the next tile; no persistent dense or FP32 cache. The existing Triton dequant kernel and its shared-memory footprint are unchanged. |
-| Runtime contract | Host decisions use shapes, dtypes and alignment only; no host sync or data-dependent branch. `SUPPORTS_GRAPH_CAPTURE` remains true and the tiled path is capture-tested. Runs on the current stream with eager compile level. |
-| Selectability | No environment switch or new backend. `backend=BACKEND.GPTQ_TRITON` selects the class; the untiled reference is the base revision or the full `dequant` path used by the benchmark's old arm. Tests force the tiled path by overriding the policy constants. |
-
 ## Contracts
 
 - **Split-K off is bitwise equal** to the pre-rewrite `gptq_gemm`, for FP32 and
@@ -290,22 +154,6 @@ No new kernel, dispatch class or environment switch is involved.
   A one-dimensional view is used directly. When the last valid row offset
   exceeds signed 32-bit range, the kernels widen the row index before
   multiplying by the stride. Both kernels mask loads past the input width.
-- **Range-safe decode:** a TritonV2 FP16/BF16 eval forward is finite wherever
-  `BACKEND.TORCH` is finite. The 4-bit overflowing fixture returns `30720.0` on
-  both backends instead of 32 `NaN` values. The gate is selected by
-  `_decoded_weight_fits`, not an environment switch, and retains packed
-  weights.
-- **Range-safe prefill scratch:** overflowing TritonV2 prefill rows >= 2048
-  decode aligned output-column tiles and reduce bounded row chunks into one
-  activation-dtype output when the full FP32 weight is at least 64 MiB and the
-  FP32 activation plane fits the 256 MiB chunk budget. Decode and mid-batch
-  rows keep the untiled path unchanged; no dense weight or FP32 product
-  survives the call.
-- **Dense fallback scratch:** above the measured tile gates, `quant_matmul`
-  decodes aligned output-column tiles and reduces bounded row chunks directly
-  into one output; each tile is released before the next and no dense weight or
-  FP32 product survives the call. Column decode is bitwise identical to the
-  full decode, and the tiled GEMM stays inside the FP64 oracle gate.
 - Unsupported widths, v1 qzeros, non-contiguous input and autograd keep the
   portable path; no environment switch selects a path.
 
@@ -314,58 +162,9 @@ No new kernel, dispatch class or environment switch is involved.
 ```bash
 CUDA_VISIBLE_DEVICES=GPU-... PYTHONPATH=$PWD \
   /opt/venvs/cu130t/bin/python -m pytest -q tests/kernels/test_gptq_ada_gemm.py
-CUDA_VISIBLE_DEVICES=GPU-... PYTHONPATH=$PWD \
-  /opt/venvs/cu130t/bin/python -m pytest -q tests/kernels/test_tritonv2_dispatch.py
-CUDA_VISIBLE_DEVICES=GPU-... PYTHONPATH=$PWD \
-  /opt/venvs/cu130t/bin/python -m pytest -q tests/kernels/test_tritonv2_range_safe_decode_5738.py
-CUDA_VISIBLE_DEVICES=GPU-... PYTHONPATH=$PWD \
-  /opt/venvs/cu130t/bin/python -m pytest -q tests/kernels/test_tritonv2_dense_scratch.py
-CUDA_VISIBLE_DEVICES=GPU-... PYTHONPATH=$PWD \
-  /opt/venvs/cu130t/bin/python -m pytest -q tests/kernels/test_tritonv2_range_fallback_scratch.py
-CUDA_VISIBLE_DEVICES=GPU-... PYTHONPATH=$PWD \
-  /opt/venvs/cu130t/bin/python scripts/bench_tritonv2_range_fallback_scratch.py --device cuda:0 --rows 2048,4096
-CUDA_VISIBLE_DEVICES=GPU-... PYTHONPATH=$PWD \
-  /opt/venvs/cu130t/bin/python scripts/bench_tritonv2_dense_scratch.py --device cuda:0
 HIP_VISIBLE_DEVICES=1 PYTHONPATH=$PWD \
   /opt/venvs/rocm101t/bin/python -m pytest -q tests/kernels/test_gptq_rocm_gemm.py
 ```
-
-Cold-L2 medians from `tests/benchmark/benchmark_gptq_triton_small_m.py` on an
-RTX 4090 (SM 8.9), FP16, 4-bit gs=128, `triton.testing.do_bench` (L2 flushed
-before every timed iteration), microseconds.
-
-`TritonV2Linear.forward` (old `QuantLinearFunction` path vs new dispatch):
-
-| K x N | M=1 | M=8 | M=64 |
-| --- | --- | --- | --- |
-| 4096 x 4096 | 78.9 to 20.5 (3.85x) | 53.3 to 18.4 (2.89x) | 63.6 to 25.8 (2.47x) |
-| 4096 x 11008 | 204.8 to 45.1 (4.55x) | 232.5 to 39.9 (5.82x) | 244.0 to 64.5 (3.78x) |
-| 11008 x 4096 | 231.2 to 48.1 (4.80x) | 201.1 to 53.3 (3.78x) | 204.1 to 74.8 (2.73x) |
-| 4096 x 14336 | 267.3 to 54.3 (4.92x) | 321.5 to 50.6 (6.36x) | 323.6 to 82.7 (3.91x) |
-| 14336 x 4096 | 322.6 to 59.4 (5.43x) | 282.0 to 54.1 (5.22x) | 299.0 to 68.6 (4.36x) |
-| 2048 x 2048 | 31.0 to 12.1 (2.57x) | 28.7 to 11.3 (2.55x) | 27.5 to 16.4 (1.68x) |
-
-`gptq_gemm` ("best today" is the pre-rewrite kernel inside its old gate,
-otherwise dequantize + matmul):
-
-| K x N | M=2 | M=8 | M=16 | M=64 |
-| --- | --- | --- | --- | --- |
-| 4096 x 4096 | 63.5 to 18.1 (3.52x) | 57.3 to 19.5 (2.95x) | 72.7 to 21.5 (3.38x) | 68.4 to 27.3 (2.50x) |
-| 4096 x 11008 | 228.4 to 37.9 (6.03x) | 228.4 to 39.9 (5.72x) | 230.4 to 42.9 (5.38x) | 240.6 to 63.5 (3.79x) |
-| 11008 x 4096 | 202.1 to 54.3 (3.72x) | 202.8 to 54.4 (3.72x) | 205.8 to 55.3 (3.72x) | 209.9 to 75.8 (2.77x) |
-| 4096 x 14336 | 317.4 to 46.9 (6.76x) | 317.4 to 49.2 (6.46x) | 318.6 to 54.3 (5.87x) | 319.5 to 82.6 (3.87x) |
-| 14336 x 4096 | 282.6 to 50.2 (5.63x) | 283.7 to 52.2 (5.43x) | 284.7 to 53.9 (5.29x) | 297.0 to 68.6 (4.33x) |
-| 2048 x 2048 | 22.5 to 11.3 (2.00x) | 22.5 to 11.3 (2.00x) | 22.5 to 11.3 (2.00x) | 27.7 to 16.4 (1.69x) |
-
-BF16 measured the same 1.4x-6.9x band. The Blackwell entry ships the same
-packed-load kernel and gate. This host has no Blackwell GPU to re-measure, so
-the entry follows the issue's indicative sm_120 report (1.3x-5.9x); no sm_120
-timing was taken here.
-
-Introduced in [PR #3999](https://github.com/ModelCloud/GPTQModel/pull/3999) for
-[issue #3982](https://github.com/ModelCloud/GPTQModel/issues/3982). The
-range-safe decode gate was added for
-[issue #5738](https://github.com/ModelCloud/GPTQModel/issues/5738) in PR #5920.
 
 ## Native decode and reduction dispatch
 

@@ -88,8 +88,8 @@ on the sm_89 device profile; the "before" order is reproduced by restoring
 
 | Checkpoint (`bits=4`, `group_size=128`, `desc_act=False`) | dtype | Before | After |
 | --- | --- | --- | --- |
-| `sym=False` | FP16 | `ExllamaV2Linear` → `TritonV2Linear` → `TorchLinear` | `MarlinLinear` → `ExllamaV2Linear` → `TritonV2Linear` → `TorchLinear` |
-| `sym=False` | BF16 | `TritonV2Linear` → `TorchLinear` → `ExllamaV2Linear` | `MarlinLinear` → `TritonV2Linear` → `TorchLinear` → `ExllamaV2Linear` |
+| `sym=False` | FP16 | `ExllamaV2Linear` → `TritonV2Linear` → `TorchLinear` | `MarlinLinear` → `ExllamaV2Linear` → `TorchLinear` |
+| `sym=False` | BF16 | `TritonV2Linear` → `TorchLinear` → `ExllamaV2Linear` | `MarlinLinear` → `TorchLinear` → `ExllamaV2Linear` |
 | `sym=True` (control) | FP16 / BF16 | `MarlinLinear` first | unchanged |
 
 ## Failure paths

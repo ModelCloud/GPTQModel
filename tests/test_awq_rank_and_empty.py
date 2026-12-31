@@ -65,11 +65,6 @@ def _fake_quant_tensors(in_features=32, out_features=8, group_size=32):
 
 def _patch_backend(monkeypatch, backend, calls):
     if backend == "triton":
-        triton_state = getattr(
-            gemm_awq_triton, "tritonv2", SimpleNamespace(TRITON_AVAILABLE=False)
-        )
-        monkeypatch.setattr(gemm_awq_triton, "tritonv2", triton_state, raising=False)
-        monkeypatch.setattr(triton_state, "TRITON_AVAILABLE", True)
 
         def fake_dequant(qweight, scales, qzeros, *, output_dtype=torch.float16):
             calls["dequant"] += 1

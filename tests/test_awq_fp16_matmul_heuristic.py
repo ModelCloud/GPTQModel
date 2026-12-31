@@ -4,7 +4,6 @@ import os
 import sys
 import time
 import types
-from types import SimpleNamespace
 
 import pytest
 import torch
@@ -43,9 +42,6 @@ def _fake_quant_tensors(in_features: int = 32, out_features: int = 8, group_size
 
 def _patch_backend(monkeypatch, backend: str, calls):
     if backend == "triton":
-        triton_state = getattr(gemm_awq_triton, "tritonv2", SimpleNamespace(TRITON_AVAILABLE=False))
-        monkeypatch.setattr(gemm_awq_triton, "tritonv2", triton_state, raising=False)
-        monkeypatch.setattr(triton_state, "TRITON_AVAILABLE", True)
 
         def fake_dequant(qweight, scales, qzeros, *, output_dtype=torch.float16):
             calls["dequant"] += 1
@@ -78,9 +74,6 @@ def _patch_backend(monkeypatch, backend: str, calls):
 
     monkeypatch.setattr(gemm_awq, "awq_dequantize_weights", fake_dequant)
     monkeypatch.setattr(gemm_awq, "_awq_cuda_gemm_forward", fake_gemm)
-    triton_state = getattr(gemm_awq_triton, "tritonv2", SimpleNamespace(TRITON_AVAILABLE=False))
-    monkeypatch.setattr(gemm_awq_triton, "tritonv2", triton_state, raising=False)
-    monkeypatch.setattr(triton_state, "TRITON_AVAILABLE", False)
     return gemm_awq.AwqGemmFn
 
 
@@ -158,8 +151,7 @@ def _available_bench_backends():
     backends = []
     if gemm_awq.awq_runtime_available():
         backends.append("awq_jit")
-    triton_mod = getattr(gemm_awq_triton, "tritonv2", None)
-    if triton_mod is not None and getattr(triton_mod, "TRITON_AVAILABLE", False):
+    if importlib.util.find_spec("triton") is not None:
         backends.append("triton")
     return backends
 

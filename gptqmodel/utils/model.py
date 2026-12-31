@@ -3169,7 +3169,7 @@ def _convert_offloaded_marlin_qzeros(module) -> None:
     Optimum calls ``hf_convert_gptq_v1_to_v2_format`` before this bridge, but
     an offloaded Marlin layer is a meta placeholder then: the in-place
     ``qzeros.data.copy_`` is a no-op, so its offload map still holds v1 words.
-    A replacement Triton/Torch kernel decodes v2 words, so convert the
+    A replacement Torch kernel decodes v2 words, so convert the
     materialized tensor and publish it back into the map. A disk-backed entry
     moves into the loader's writable in-memory state; the disk file itself is
     never rewritten.
@@ -3410,7 +3410,7 @@ def _normalize_sym_qzeros_to_midpoint(model) -> None:
     ``sym=True`` fixes the GPTQ zero point at ``2 ** (bits - 1)`` for every
     group, so a symmetric checkpoint's packed ``qzeros`` are redundant: Marlin's
     symmetric scalar types ignore them and apply that implicit midpoint, while
-    the portable kernels (``TorchLinear``, ``TritonV2Linear``, the CPU AVX512
+    the portable kernels (``TorchLinear``, the CPU AVX512
     kernels, ...) decode them. When a checkpoint's symmetric words hold some
     other constant the two families disagree, and the portable kernels shift
     every weight by ``(midpoint - stored) * scale`` -- silently, because the

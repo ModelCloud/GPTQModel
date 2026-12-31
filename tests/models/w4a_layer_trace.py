@@ -29,7 +29,7 @@ def trace(checkpoint: Path, variant: str, prompt_result: Path, output: Path) -> 
         ).to("cuda:0")
     else:
         backend = {
-            "w4a16": BACKEND.GPTQ_TRITON,
+            "w4a16": BACKEND.GPTQ_TORCH,
             "w4afp8": BACKEND.GPTQ_W4AFP8,
             "w4a_nvfp4": BACKEND.GPTQ_W4A_NVFP4,
         }[variant]

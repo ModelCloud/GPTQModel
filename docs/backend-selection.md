@@ -373,7 +373,6 @@ probe or the probe runs differently:
 | `QQQLinear` (and subclasses) | raises `ValueError` for an unsupported in/out shape |
 | `AwqGEMVLinear`, `AwqGEMVTritonLinear`, `AwqGEMVTorchLinear` | resolves `group_size=-1` to `in_features` and rejects non-native groups |
 | `AwqGemvMlxQuantLinear` | calls `BaseQuantLinear.validate` directly, skipping the GEMV gate |
-| `TritonV2Linear` | XPU check, then `_validate`; the Triton probe is not consulted |
 | `W4AFP8Linear`, `W4ANVFP4Linear` | `_validate`, ROCm/CUDA/capability checks, then the probe last |
 
 ## Checkpoint-format admission

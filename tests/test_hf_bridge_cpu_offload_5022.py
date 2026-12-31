@@ -37,7 +37,7 @@ OFFLOAD_MAPS = {
     },
 }
 
-OFFLOAD_SAFE_KERNELS = {"TritonV2Linear", "AwqGEMMTritonLinear"}
+OFFLOAD_SAFE_KERNELS = {"TorchLinear", "AwqGEMMTritonLinear"}
 
 
 @pytest.fixture(scope="module")
@@ -777,7 +777,7 @@ def test_hf_post_init_disk_offload_converts_v1_qzeros(monkeypatch, tmp_path):
     """The v1->v2 conversion must reach the offloaded copy, not just meta.
 
     Optimum converts qzeros before this bridge, but an offloaded layer is meta
-    then and the in-place copy is a no-op. A replacement Triton/Torch kernel
+    then and the in-place copy is a no-op. A replacement Torch kernel
     decodes v2 words, so the bridge must convert the materialized tensor and
     publish it back into the offload map. 0x77777777 is the v1 symmetric 4-bit
     zero point (stored as 7); v2 stores 0x88888888.

@@ -80,7 +80,7 @@ def _config(method: str, args: argparse.Namespace):
             sym=True,
             offload_to_disk=False,
         ),
-        BACKEND.GPTQ_TRITON,
+        BACKEND.GPTQ_TORCH,
     )
 
 

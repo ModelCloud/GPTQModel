@@ -19,7 +19,6 @@ inheritance.
 | Kernel | Method | Devices (`SUPPORTS_DEVICES`) | Why it is in the set |
 | --- | --- | --- | --- |
 | `TorchLinear` (`gptq_torch`) | GPTQ | CPU, CUDA, ROCm, XPU, NPU, MPS | Portable GPTQ reference; the supported fine-tuning path |
-| `TritonV2Linear` (`gptq_triton_v2`) | GPTQ | CUDA | Triton GPTQ with the tiled transpose backward |
 | `AwqTorchLinear` (`awq_torch`, HF alias `torch_awq`) | AWQ | CPU, CUDA, ROCm, XPU, NPU, MPS | Portable AWQ GEMM reader; PEFT target names depend on it |
 | `AwqGEMMLinear` | AWQ | CUDA | AWQ GEMM with the packed decode backward |
 | `AwqGEMMTritonLinear` | AWQ | CUDA, ROCm | Triton AWQ GEMM |

@@ -292,7 +292,7 @@ flowchart TD
 
 | Finalized layout | Output concatenation and lifecycle |
 | --- | --- |
-| Torch GPTQ/AWQ, TritonV2, AWQ GEMM/Triton GEMM | Native packed columns; direct source launches compact strided packed operands temporarily. |
+| Torch GPTQ/AWQ, AWQ GEMM/Triton GEMM | Native packed columns; direct source launches compact strided packed operands temporarily. |
 | Marlin GPTQ/AWQ | Complete N64 tiles; a new zero-initialized workspace sized for the device. Workspace rebinding/resizing/dtype changes force a cold rebuild. |
 | CPU ATen/AVX512/legacy int4pack | Finalized HF packed output rows; grouped scale/zero columns. Rebuild affine metadata and legacy child operators from current sources. |
 | AWQ GEMV/Triton GEMV | Native output rows, including scale/zero rows. |

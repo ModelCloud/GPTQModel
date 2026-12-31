@@ -106,7 +106,6 @@ class TestKernelOutput(unittest.TestCase):
 
     @parameterized.expand([
         (BACKEND.TORCH, 0.0000, 0.0005),
-        # (BACKEND.TRITON,  0.0000, 0.0005),
         (BACKEND.TORCH_FUSED,  r_tolerance, a_tolerance),
         (BACKEND.GPTQ_TORCH_ATEN,  r_tolerance, a_tolerance),
     ])

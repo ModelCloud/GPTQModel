@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""Real-kernel check that GPTQ Triton tiles never read past K.
+"""Real-kernel check that GPTQ tiles never read past K.
 
 `quant_matmul_248_kernel` had no K mask. For `in_features=1088` the old
 pruner kept `BLOCK_SIZE_K=128`, which reads 64 columns past the row and
@@ -11,9 +11,8 @@ import pytest
 
 
 torch = pytest.importorskip("torch")
-pytest.importorskip("triton")
 
-from gptqmodel.nn_modules.qlinear.tritonv2 import TritonV2Linear  # noqa: E402
+from gptqmodel.nn_modules.qlinear.torch import TorchLinear  # noqa: E402
 from gptqmodel.nn_modules.triton_utils import dequant, gptq_gemm  # noqa: E402
 from gptqmodel.quantization import FORMAT  # noqa: E402
 
@@ -24,7 +23,7 @@ requires_cuda = pytest.mark.skipif(
 
 
 def _module(in_features, out_features=128, bits=4, group_size=128):
-    module = TritonV2Linear(
+    module = TorchLinear(
         bits=bits,
         group_size=group_size,
         sym=True,

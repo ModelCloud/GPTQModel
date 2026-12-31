@@ -4,7 +4,7 @@
 
 ``MarlinLinear`` declared ``SUPPORTS_SYM = [True]`` and mapped only the
 implicit-zero scalar types, so AUTO never offered it for ``sym=False``
-checkpoints and fell through to ExLlamaV2 (FP16) or TritonV2 (BF16) on
+checkpoints and fell through to other kernels on
 SM80-SM89/SM120. The shipped native op already instantiates the integer
 zero-point kernels (``kU4``/``kU8``) for every generated group size, so the
 contract now admits ``sym=False`` while activation order keeps the fallbacks:

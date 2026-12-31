@@ -25,7 +25,6 @@ from gptqmodel import (  # noqa: E402
 )
 from gptqmodel.quantization import FORMAT, METHOD  # noqa: E402
 from gptqmodel.utils.importer import get_kernel_for_backend  # noqa: E402
-from tests.accelerator_gates import requires_nvidia_cuda  # noqa: E402
 
 
 pytestmark = [pytest.mark.model, pytest.mark.slow]
@@ -54,14 +53,12 @@ class TestSave(unittest.TestCase):
         [
             (BACKEND.AUTO),
             (BACKEND.EXLLAMA_V2),
-            (BACKEND.TRITON),
+            (BACKEND.GPTQ_TORCH),
             (BACKEND.BITBLAS),
             (BACKEND.MARLIN),
         ]
     )
     def test_save(self, backend: BACKEND):
-        if backend == BACKEND.TRITON and not requires_nvidia_cuda():
-            self.skipTest("TritonV2Linear is CUDA-only")
         if backend != BACKEND.AUTO:
             self._require_backend(backend)
 

@@ -179,9 +179,7 @@ Two placement rules keep that path runnable (#4866):
   instead, the same choice `max_memory` makes for structural modules.
 
 A CUDA-only kernel such as `MarlinLinear` or `ExllamaV2Linear` needs CUDA during
-`post_init`, so it cannot serve that map. `TritonV2Linear` is CUDA-only for
-execution but its `post_init` only validates `g_idx` bounds with Torch ops, so
-it remains valid.
+`post_init`, so it cannot serve that map.
 
 ```mermaid
 flowchart TD
@@ -200,7 +198,7 @@ flowchart TD
 ```
 
 `SUPPORTS_CPU_OFFLOAD` is a separate declaration from `SUPPORTS_DEVICES`. It is
-`True` on `TritonV2Linear` and `AwqGEMMTritonLinear`; the default on
+`True` on `AwqGEMMTritonLinear`; the default on
 `BaseQuantLinear` is `False` (fail closed). An explicit `gptq_marlin` or
 `gptq_exllamav2` request with a CPU-offload map raises with the same message.
 
@@ -320,6 +318,8 @@ Marlin repack path.
 
 Measured on Qwen2.5-0.5B-Instruct-GPTQ-Int4 with
 `model.layers.2`/`model.layers.3` mapped to `cpu`:
+
+These historical measurements predate the removal of the GPTQ Triton backend.
 
 | Path | Kernel | Load | Logits vs explicit `gptq_triton` |
 | --- | --- | --- | --- |

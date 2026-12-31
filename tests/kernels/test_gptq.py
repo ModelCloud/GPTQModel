@@ -24,7 +24,6 @@ from gptqmodel.nn_modules.qlinear.machete import MacheteLinear
 from gptqmodel.nn_modules.qlinear.marlin import MarlinLinear
 from gptqmodel.nn_modules.qlinear.swordfish import SwordfishLinear
 from gptqmodel.nn_modules.qlinear.torch import TorchLinear
-from gptqmodel.nn_modules.qlinear.tritonv2 import TritonV2Linear
 from gptqmodel.utils.logger import render_table
 from gptqmodel.utils.model import find_modules
 
@@ -187,7 +186,6 @@ class TestKernelOutput(unittest.TestCase):
         BACKEND.MACHETE: MacheteLinear,
         BACKEND.SWORDFISH: SwordfishLinear,
         BACKEND.EXLLAMA_V2: ExllamaV2Linear,
-        BACKEND.TRITON: TritonV2Linear,
         BACKEND.BITBLAS: BitblasLinear,
         BACKEND.MARLIN: MarlinLinear,
     }
@@ -460,7 +458,6 @@ class TestKernelOutput(unittest.TestCase):
     # torch-vs-kernel validation on H200.
     float16_cases = [
         (BACKEND.TORCH, torch.float16, 0.0000),
-        (BACKEND.TRITON, torch.float16, 0.00001),
         (BACKEND.EXLLAMA_V2, torch.float16, 0.0068),
         (BACKEND.MACHETE, torch.float16, 0.0010),
         (BACKEND.SWORDFISH, torch.float16, 0.0030),
@@ -488,13 +485,8 @@ class TestKernelOutput(unittest.TestCase):
             actual_mean_ms=out.mean_ms,
         )
 
-    # TritonV2's bf16 dequant rounds in bf16, so the smallest non-zero error is
-    # one ulp: 2^-8 at unity and 2^-6 at |y| ~ 4. The old 1e-5 was below bf16
-    # resolution and failed with and without a LoRA (measured 0.0078 non-LoRA,
-    # 0.0156 with LoRA, both exactly one ulp).
     bfloat16_cases = [
         (BACKEND.TORCH, torch.bfloat16, 0.0000),
-        (BACKEND.TRITON, torch.bfloat16, 0.015625),
         (BACKEND.EXLLAMA_V2, torch.bfloat16, 0.0080),
         (BACKEND.MACHETE, torch.bfloat16, 0.0080),
         (BACKEND.SWORDFISH, torch.bfloat16, 0.0060),
@@ -524,7 +516,6 @@ class TestKernelOutput(unittest.TestCase):
 
     float16_lora_cases = [
         (BACKEND.TORCH, torch.float16, 0.0000),
-        (BACKEND.TRITON, torch.float16, 0.00001),
         (BACKEND.EXLLAMA_V2, torch.float16, 0.0065),
         (BACKEND.MACHETE, torch.float16, 0.0010),
         (BACKEND.SWORDFISH, torch.float16, 0.0060),
@@ -553,7 +544,6 @@ class TestKernelOutput(unittest.TestCase):
 
     bfloat16_lora_cases = [
         (BACKEND.TORCH, torch.bfloat16, 0.0000),
-        (BACKEND.TRITON, torch.bfloat16, 0.015625),
         (BACKEND.EXLLAMA_V2, torch.bfloat16, 0.0160),
         (BACKEND.MACHETE, torch.bfloat16, 0.0080),
         (BACKEND.SWORDFISH, torch.bfloat16, 0.0080),

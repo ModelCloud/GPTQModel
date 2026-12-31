@@ -47,7 +47,6 @@ class Test(ModelTest):
         # BACKEND.EXLLAMA_V2V,
         #BACKEND.TORCH,
         # BACKEND.CUDA,
-        # BACKEND.TRITON,
         # BACKEND.EXLLAMA_V2,
         BACKEND.MARLIN,
         # # (BACKEND.TORCH_FUSED), <-- not tested yet

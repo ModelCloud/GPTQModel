@@ -8,7 +8,6 @@ import pytest
 import torch
 
 from gptqmodel.nn_modules.qlinear.torch import TorchLinear
-from gptqmodel.nn_modules.qlinear.tritonv2 import TritonV2Linear
 from gptqmodel.quantization import FORMAT
 
 
@@ -103,11 +102,10 @@ def test_uniform_group_flag_tracks_load_move_and_in_place_writes():
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="fused GPTQ kernel requires CUDA or ROCm")
-@pytest.mark.parametrize("cls", [TorchLinear, TritonV2Linear])
 @pytest.mark.parametrize("rows", [2, 8, 16, 32, 64])
-def test_loaded_act_order_state_matches_fresh_module(cls, rows):
-    fresh = _module(cls, ACT_ORDER, [0.25, 0.5, 0.75, 1.0])
-    loaded = _module(cls, IDENTITY, [1.0, 1.0, 1.0, 1.0])
+def test_loaded_act_order_state_matches_fresh_module(rows):
+    fresh = _module(TorchLinear, ACT_ORDER, [0.25, 0.5, 0.75, 1.0])
+    loaded = _module(TorchLinear, IDENTITY, [1.0, 1.0, 1.0, 1.0])
     with torch.inference_mode():
         loaded.load_state_dict(fresh.state_dict())
 

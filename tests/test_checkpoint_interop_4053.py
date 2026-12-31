@@ -836,22 +836,22 @@ def test_native_writer_still_saves_runtime_layout_kernel(tmp_path, backend):
     ("backend", "device"),
     [
         (BACKEND.GPTQ_TORCH, "cpu"),
-        (BACKEND.GPTQ_TRITON, "cuda"),
+        (BACKEND.GPTQ_TORCH, "cuda"),
     ],
-    ids=["gptq_torch", "gptq_triton"],
+    ids=["gptq_torch", "gptq_torch_cuda"],
 )
 def test_load_state_dict_round_trip_preserves_v1_model(tmp_path, backend, device):
     """`load_state_dict(model.state_dict())` must be an identity on a v1 model.
 
-    `state_dict()` emits checkpoint-layout v1 qzeros, but the Torch/Triton
+    `state_dict()` emits checkpoint-layout v1 qzeros, but the Torch
     kernels decode v2. Copying the words back unchanged shifted every zero
     point by one while `strict=True` reported success.
     """
 
-    if backend == BACKEND.GPTQ_TRITON and (
+    if device == "cuda" and (
         not torch.cuda.is_available() or torch.version.hip is not None
     ):
-        pytest.skip("gptq_triton requires a CUDA device")
+        pytest.skip("CUDA round trip requires a CUDA device")
 
     source = tmp_path / "v1"
     state = _build_gptq_v1_checkpoint(str(source))

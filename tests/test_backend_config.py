@@ -221,12 +221,12 @@ def test_an_unselectable_retained_backend_is_not_the_pack_backend(device):
     """A backend that cannot serve the quantize device falls back to AUTO."""
 
     qcfg = QuantizeConfig(bits=4, group_size=128, device=device)
-    resolve_quantize_backend(BACKEND.TRITON, qcfg)
+    resolve_quantize_backend(BACKEND.MARLIN, qcfg)
     retained = inherited_quantize_backend(qcfg, BACKEND.AUTO)
     selected, _ = resolve_quantize_backend(BACKEND.AUTO, qcfg, inherit=True)
 
-    assert retained is BACKEND.TRITON
-    assert selected is BACKEND.TRITON
+    assert retained is BACKEND.MARLIN
+    assert selected is BACKEND.MARLIN
     assert (
         resolve_pack_backend(retained, selected, qcfg, FORMAT.GPTQ, METHOD.GPTQ)
         is BACKEND.AUTO
@@ -374,7 +374,7 @@ def test_default_pack_backend_rejects_non_gemm_awq_on_npu(monkeypatch):
         (lambda d: qconfig.QQQConfig(device=d), "cpu", BACKEND.AUTO, BACKEND.QQQ_TORCH),
         (lambda d: qconfig.AWQConfig(format=FORMAT.GEMV, device=d), "cpu", None, BACKEND.AWQ_TORCH),
         (lambda d: qconfig.ParoConfig(device=d), "cpu", BACKEND.AUTO, BACKEND.PARO_CUDA),
-        (lambda d: qconfig.GPTQConfig(device=d), "cpu", BACKEND.GPTQ_TRITON, BACKEND.GPTQ_TRITON),
+        (lambda d: qconfig.GPTQConfig(device=d), "cpu", BACKEND.GPTQ_TORCH, BACKEND.GPTQ_TORCH),
         (lambda d: qconfig.SpQRConfig(device=d), "cpu", BACKEND.AUTO, BACKEND.SPQR_TORCH),
         (lambda d: qconfig.DuQuantConfig(device=d), "cpu", BACKEND.AUTO, BACKEND.DUQUANT_TORCH),
     ],
@@ -396,6 +396,7 @@ def test_quantize_packs_with_the_default_backend(monkeypatch, make_config, devic
     monkeypatch.setattr(base, "IS_ROCM", False)
     monkeypatch.setattr(base, "select_quant_linear", capture)
     model = SimpleNamespace(
+        model_local_path=None,
         quantize_config=make_config(device),
         model=SimpleNamespace(dtype=torch.bfloat16),
         quantized=False,

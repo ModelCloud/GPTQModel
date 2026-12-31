@@ -4,13 +4,14 @@
 import pytest
 import torch
 
-from gptqmodel.nn_modules.qlinear.tritonv2 import TritonV2Linear
+from gptqmodel.nn_modules.qlinear.torch import TorchLinear
 from gptqmodel.quantization import FORMAT
+from tests.kernels.test_tritonv2_dense_scratch import _dense
 from tests.test_torch_weight_storage import build_case, state_tensors
 
 
 def _unit_module(with_bias):
-    module = TritonV2Linear(
+    module = TorchLinear(
         bits=4, group_size=128, sym=True, desc_act=False,
         in_features=128, out_features=128, bias=with_bias,
         format=FORMAT.GPTQ_V2, register_buffers=True,
@@ -28,14 +29,13 @@ def _unit_module(with_bias):
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
 @pytest.mark.parametrize("shape", [(1, 128), (2, 3, 128)])
 @pytest.mark.parametrize("with_bias", [False, True])
-def test_tritonv2_bias_rounds_once_and_backward_returns_all_gradients(dtype, shape, with_bias):
-    pytest.importorskip("triton")
+def test_gptq_bias_rounds_once_and_backward_returns_all_gradients(dtype, shape, with_bias):
     module = _unit_module(with_bias)
     if with_bias:
         module.bias.requires_grad_(True)
     x = torch.full(shape, 516 if with_bias else 1, dtype=dtype, device="cuda", requires_grad=True)
-    first = module(x).detach()
-    actual = module(x)
+    first = _dense(module, x).detach()
+    actual = _dense(module, x)
     torch.testing.assert_close(first, actual, rtol=0, atol=0)
     weight = torch.ones((128, 128), device="cuda", dtype=torch.float64)
     expected = x.double().reshape(-1, 128) @ weight
@@ -56,12 +56,11 @@ def test_tritonv2_bias_rounds_once_and_backward_returns_all_gradients(dtype, sha
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
-def test_tritonv2_random_packed_bias_and_gradients_match_torch_oracle(dtype):
-    pytest.importorskip("triton")
+def test_gptq_random_packed_bias_and_gradients_match_torch_oracle(dtype):
     source, dense_weight = build_case(
         bits=4, dtype=dtype, group_size=128, in_features=256, out_features=128,
     )
-    module = TritonV2Linear(
+    module = TorchLinear(
         bits=4, group_size=128, sym=False, desc_act=True,
         in_features=256, out_features=128, bias=True,
         format=FORMAT.GPTQ_V2, register_buffers=True,
@@ -74,10 +73,10 @@ def test_tritonv2_random_packed_bias_and_gradients_match_torch_oracle(dtype):
     module.bias.requires_grad_(True)
     x = torch.randn((2, 3, 256), device="cuda", dtype=dtype, requires_grad=True) / 8
     x.retain_grad()
-    actual = module(x)
+    actual = _dense(module, x)
 
     # The reference uses the packer's independent dense source, cast to the
-    # activation dtype just as the Triton dequantizer stores its temporary.
+    # activation dtype just as the GPTQ dequantizer stores its temporary.
     weight = dense_weight.to(device="cuda", dtype=dtype).double()
     expected = (x.double().reshape(-1, 256) @ weight + module.bias.double())
     expected = expected.to(dtype).reshape(actual.shape)
@@ -101,8 +100,7 @@ def test_tritonv2_random_packed_bias_and_gradients_match_torch_oracle(dtype):
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
-def test_tritonv2_empty_rows_return_zero_bias_gradient():
-    pytest.importorskip("triton")
+def test_gptq_empty_rows_return_zero_bias_gradient():
     module = _unit_module(True)
     module.bias.requires_grad_(True)
     x = torch.empty((2, 0, 128), device="cuda", dtype=torch.float16, requires_grad=True)
@@ -114,8 +112,7 @@ def test_tritonv2_empty_rows_return_zero_bias_gradient():
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
-def test_tritonv2_direct_function_keeps_eight_argument_backward():
-    pytest.importorskip("triton")
+def test_gptq_direct_function_keeps_eight_argument_backward():
     from gptqmodel.nn_modules.triton_utils.dequant import QuantLinearFunction
 
     module = _unit_module(False)
@@ -131,7 +128,7 @@ def test_tritonv2_direct_function_keeps_eight_argument_backward():
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
 @pytest.mark.parametrize("operand", ["g_idx", "qweight", "scales", "qzeros"])
-def test_tritonv2_dequant_accepts_strided_packed_operands(dtype, operand):
+def test_gptq_dequant_accepts_strided_packed_operands(dtype, operand):
     from gptqmodel.nn_modules.triton_utils.dequant import dequant
 
     in_features, out_features = 128, 64
@@ -167,9 +164,9 @@ def test_tritonv2_dequant_accepts_strided_packed_operands(dtype, operand):
 @pytest.mark.skipif(not torch.cuda.is_available() or torch.version.hip is not None, reason="NVIDIA CUDA required")
 @pytest.mark.parametrize("rows", [1, 8])
 def test_gptq_fused_bias_stays_wide_under_autocast(rows):
-    from tests.kernels.test_tritonv2_dispatch import _make_tritonv2
+    from tests.kernels.test_tritonv2_dispatch import _make_torch_linear
 
-    module = _make_tritonv2(4096, 1024, torch.bfloat16, bias=True)
+    module = _make_torch_linear(4096, 1024, torch.bfloat16, bias=True)
     module.qweight.fill_(0x99999999 - 2**32)
     module.qzeros.fill_(0x88888888 - 2**32)
     module.scales.fill_(1.0)

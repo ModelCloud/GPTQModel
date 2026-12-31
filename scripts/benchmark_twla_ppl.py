@@ -318,9 +318,7 @@ def _evaluate(
     eval_tokens,
     expect_act_bits: dict[str, int] | None = None,
 ):
-    # AUTO prefers the TritonV2 GPTQ kernel, whose 2-bit asymmetric path does
-    # not reproduce this layout on every host. The benchmark pins the portable
-    # GPTQ Torch kernel so every row reads the checkpoint it just wrote.
+    # Pin the portable GPTQ kernel for consistent 2-bit asymmetric checkpoint reads.
     backend = BACKEND.AUTO if name.startswith("twla") else BACKEND.GPTQ_TORCH
     model = GPTQModel.load(
         str(checkpoint),

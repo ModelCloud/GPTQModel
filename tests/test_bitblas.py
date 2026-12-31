@@ -14,7 +14,6 @@ import gptqmodel.utils.model as model_utils
 from gptqmodel import BACKEND, GPTQModel, RemoteCodeConfig
 from gptqmodel.nn_modules.qlinear.marlin import MarlinLinear, marlin_import_exception
 from gptqmodel.nn_modules.qlinear.torch import TorchLinear
-from gptqmodel.nn_modules.qlinear.tritonv2 import TritonV2Linear
 from gptqmodel.quantization import FORMAT, METHOD, QuantizeConfig
 from gptqmodel.utils.importer import get_kernel_for_backend
 from gptqmodel.utils.kernel import KernelConfig
@@ -1106,28 +1105,9 @@ def test_llama3_linear_bitblas_vs_torch_vs_marlin(_, batch, dtype, dtype_name):
         marlin_linear.qzeros.zero_()
     marlin_linear.post_init()
 
-    try:
-        triton_linear = TritonV2Linear(
-            bits=bits,
-            group_size=group_size,
-            desc_act=False,
-            sym=True,
-            in_features=in_features,
-            out_features=out_features,
-            pack_dtype=torch.int32,
-            bias=False,
-        )
-    except ValueError as err:
-        pytest.skip(f"triton unavailable: {err}")
-
-    triton_linear.pack_block(linear, scales.T, zeros.T, g_idx=g_idx.to(torch.int32))
-    triton_linear.post_init()
-    triton_linear = triton_linear.to(device=device, dtype=dtype).eval()
-
     modules = {
         "Torch": torch_linear.to(device=device, dtype=dtype).eval(),
         "Marlin": marlin_linear.eval(),
-        "TritonV2": triton_linear,
     }
     if bitblas_linear is not None:
         modules["BitBLAS"] = bitblas_linear.eval()
@@ -1150,7 +1130,7 @@ def test_llama3_linear_bitblas_vs_torch_vs_marlin(_, batch, dtype, dtype_name):
         except Exception as exc:  # pragma: no cover - diagnostic path
             errors[name] = str(exc)
 
-    for name in ("Torch", "BitBLAS", "Marlin", "TritonV2"):
+    for name in ("Torch", "BitBLAS", "Marlin"):
         module = modules.get(name)
         err = errors.get(name)
         if err:

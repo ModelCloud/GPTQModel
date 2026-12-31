@@ -10,116 +10,11 @@ import os
 os.environ["CUDA_DEVICE_ORDER"] = "PCI_BUS_ID"
 # -- end do not touch
 
-import importlib.util  # noqa: E402
-import os  # noqa: E402
 import sys  # noqa: E402
 import threading  # noqa: E402
-import unittest  # noqa: E402
 
 import pytest  # noqa: E402
 import torch  # noqa: E402
-import torch.utils.benchmark as benchmark  # noqa: E402
-from logbar import LogBar  # noqa: E402
-from parameterized import parameterized  # noqa: E402
-
-from gptqmodel import (  # noqa: E402  # ensures monkey patches run before Triton import
-    BACKEND,
-    GPTQModel,
-    Tokenizer,  # noqa: E402
-)
-from tests.accelerator_gates import cuda_only_skip_reason  # noqa: E402
-
-
-log = LogBar.shared()
-
-# BACKEND.TRITON selects TritonV2Linear, which declares DEVICE.CUDA only. On a
-# HIP host the load correctly refuses it, so skip instead of asserting a CUDA
-# kernel runs there.
-_TRITON_CUDA_ONLY_SKIP_REASON = cuda_only_skip_reason("TritonV2Linear")
-
-MODEL_ID = "/monster/data/model/Llama-7B-GPTQ"
-DATASET_ID = "timdettmers/openassistant-guanaco"
-LEARNING_RATE = 3e-5
-MAX_SEQ_LEN = 10
-BATCH_SIZE = 5
-NUM_TRAIN_STEPS = 10
-
-os.environ["TOKENIZERS_PARALLELISM"] = "false"
-
-
-def benchmark_forward(
-        fn,
-        *inputs,
-        dtype=torch.dtype,
-        repeats="auto",
-        desc="",
-        verbose=True,
-        **kwinputs,
-):
-    if verbose:
-        log.info(desc, f"- Forward pass ({dtype})")
-
-    t = benchmark.Timer(
-        stmt="fn(*inputs, **kwinputs)",
-        globals={"fn": fn, "inputs": inputs, "kwinputs": kwinputs},
-        num_threads=torch.get_num_threads(),
-    )
-    if repeats == "auto":
-        m = t.blocked_autorange()
-    else:
-        m = t.timeit(repeats)
-    if verbose:
-        log.info(m)
-    return t, m
-
-
-def get_model_and_tokenizer(
-        model_id=MODEL_ID,
-        dtype: torch.dtype = None,
-        **model_kwargs,
-):
-    tokenizer = Tokenizer.load(src=MODEL_ID)
-    if not tokenizer.pad_token_id:
-        tokenizer.pad_token_id = tokenizer.eos_token_id
-
-    model = GPTQModel.load(
-        model_id,
-        dtype=dtype,
-        **model_kwargs,
-    )
-
-    return model, tokenizer
-
-
-@pytest.mark.skipif(
-    _TRITON_CUDA_ONLY_SKIP_REASON is not None,
-    reason=_TRITON_CUDA_ONLY_SKIP_REASON or "",
-)
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="TritonV2Linear runs on CUDA devices only")
-@pytest.mark.skipif(importlib.util.find_spec("triton") is None, reason="Triton is not installed")
-class TestTriton(unittest.TestCase):
-    @parameterized.expand(
-        [
-            (torch.float16),
-            (torch.bfloat16)
-        ]
-    )
-    def test_triton_qlinear(self, dtype=torch.dtype):
-        ref_model, _ = get_model_and_tokenizer(
-            model_id=MODEL_ID,
-            backend=BACKEND.TRITON,
-            dtype=dtype,
-        )
-
-        hidden_size = ref_model.model.model.token_embedding.weight.shape[1]
-        test_data = torch.randn((1, 2048, hidden_size), dtype=dtype).cuda()
-
-        qlinear_ref = ref_model.model.model.layers[0].self_attn.q
-        log.info(f"model dtype: {ref_model.model.dtype}")
-
-        ref_out = qlinear_ref(test_data)  # noqa: F841
-
-        _, measure_triton = benchmark_forward(qlinear_ref, test_data, dtype=dtype, desc="Triton", verbose=True)
 
 
 ######## test_triton_autotune_threads.py ######

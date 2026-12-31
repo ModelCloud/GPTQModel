@@ -2,17 +2,12 @@
 # SPDX-License-Identifier: Apache-2.0
 # GPU=-1 for the mocked dispatch case; the oracle cases carry
 # ``pytest.mark.cuda`` and skip unless the device is an Ada (SM 8.9) GPU.
-"""``TritonV2Linear`` must reuse the fused GEMV/small-M GEMM dispatch.
-
-The pre-#3982 forward always called ``QuantLinearFunction``, which dequantizes
-the full K x N weight before the matmul.  The reroute uses the shared fused selection, so decode and small-batch
-forward take ``gptq_gemv`` / ``gptq_gemm`` like ``BACKEND.TORCH`` already does.
-"""
+"""TorchLinear fused GEMV and small-M GEMM dispatch."""
 
 import pytest
 import torch
 
-from gptqmodel.nn_modules.qlinear.tritonv2 import TritonV2Linear
+from gptqmodel.nn_modules.qlinear.torch import TorchLinear
 from gptqmodel.utils import arch
 
 
@@ -37,9 +32,9 @@ def _is_ada_host() -> bool:
 requires_ada = pytest.mark.skipif(not _is_ada_host(), reason="Ada (SM 8.9) CUDA GPU required")
 
 
-def _make_tritonv2(in_features, out_features, dtype, group_size=128,
+def _make_torch_linear(in_features, out_features, dtype, group_size=128,
                    desc_act=False, bias=False, bits=4):
-    module = TritonV2Linear(
+    module = TorchLinear(
         bits=bits, group_size=group_size, sym=True, desc_act=desc_act,
         in_features=in_features, out_features=out_features,
         pack_dtype=torch.int32, bias=bias, register_buffers=True,
@@ -95,8 +90,8 @@ def _dense_weight_candidates(module):
 
 @requires_ada
 @pytest.mark.cuda
-def test_tritonv2_forward_uses_fused_eager_path(monkeypatch):
-    module = _make_tritonv2(2048, 1024, torch.float16)
+def test_gptq_forward_uses_fused_eager_path(monkeypatch):
+    module = _make_torch_linear(2048, 1024, torch.float16)
     calls = []
     original = module._can_use_rocm_fused
 
@@ -122,9 +117,9 @@ def test_tritonv2_forward_uses_fused_eager_path(monkeypatch):
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
 @pytest.mark.parametrize("desc_act", [False, True])
 @pytest.mark.parametrize("m", [1, 2, 8, 16, 64])
-def test_tritonv2_forward_matches_independent_oracle(dtype, desc_act, m):
+def test_gptq_forward_matches_independent_oracle(dtype, desc_act, m):
     torch.manual_seed(3982)
-    module = _make_tritonv2(4096, 1024, dtype, desc_act=desc_act)
+    module = _make_torch_linear(4096, 1024, dtype, desc_act=desc_act)
     x = torch.randn(m, 4096, device="cuda", dtype=dtype)
 
     with torch.inference_mode():
@@ -150,8 +145,8 @@ def test_tritonv2_forward_matches_independent_oracle(dtype, desc_act, m):
 
 @requires_ada
 @pytest.mark.cuda
-def test_tritonv2_m1_still_uses_gemv():
-    module = _make_tritonv2(4096, 1024, torch.float16)
+def test_gptq_m1_still_uses_gemv():
+    module = _make_torch_linear(4096, 1024, torch.float16)
     x1 = torch.randn(1, 4096, device="cuda", dtype=torch.float16)
     x8 = torch.randn(8, 4096, device="cuda", dtype=torch.float16)
     assert module._can_use_rocm_gemv(x1) is True
@@ -160,8 +155,8 @@ def test_tritonv2_m1_still_uses_gemv():
 
 @requires_ada
 @pytest.mark.cuda
-def test_empty_tritonv2_batch_avoids_dense_decode():
-    module = _make_tritonv2(4096, 11008, torch.float16)
+def test_empty_torch_batch_avoids_dense_decode():
+    module = _make_torch_linear(4096, 11008, torch.float16)
     x = torch.empty((2, 0, 4096), device="cuda", dtype=torch.float16)
     with torch.inference_mode():
         torch.cuda.synchronize()

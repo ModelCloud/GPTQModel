@@ -22,6 +22,11 @@ inputs and quantizable components, especially for speech and vision checkpoints.
 
 ## Triton dependency removal
 
+For GPTQ checkpoints, replace `BACKEND.GPTQ_TRITON` and `BACKEND.TRITON`
+with `BACKEND.GPTQ_TORCH` or use AUTO. Explicit requests for the removed
+backend fail. Existing GPTQ checkpoints load without conversion.
+Other formats retain their own backend choices.
+
 Remove the `[triton]` extra from `gptqmodel` and `gptqmodel-torch` installs.
 Neither package declares a Triton dependency. PyTorch may still install
 Triton for its own compiler. The standalone runtime ships no Triton kernels.

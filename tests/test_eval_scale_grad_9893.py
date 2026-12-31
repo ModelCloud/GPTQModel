@@ -5,10 +5,8 @@
 import pytest
 import torch
 
-from gptqmodel.nn_modules.qlinear import torch as torch_linear_mod
 from gptqmodel.nn_modules.qlinear.sinq import SinqLinear
 from gptqmodel.nn_modules.qlinear.torch import TorchLinear
-from gptqmodel.nn_modules.qlinear.tritonv2 import TritonV2Linear
 from gptqmodel.quantization import FORMAT
 
 
@@ -28,11 +26,9 @@ def _nibble_word(value: int) -> int:
     return word - (1 << 32) if word >= (1 << 31) else word
 
 
-def _require_triton_dequant_cuda():
+def _require_cuda():
     if not torch.cuda.is_available():
         pytest.skip("CUDA device required")
-    if not torch_linear_mod._TRITON_DEQUANT_AVAILABLE:
-        pytest.skip("Triton dequant is unavailable")
 
 
 def _build_eval_layer(cls, device: str = "cuda"):
@@ -73,9 +69,9 @@ def _input(device: str = "cuda"):
 
 
 @pytest.mark.cuda
-@pytest.mark.parametrize("cls", [TorchLinear, TritonV2Linear, SinqLinear])
+@pytest.mark.parametrize("cls", [TorchLinear, SinqLinear])
 def test_eval_scale_grad_survives_fast_paths(cls):
-    _require_triton_dequant_cuda()
+    _require_cuda()
     module = _build_eval_layer(cls)
     module.scales.requires_grad_(True)
     x = _input()
@@ -105,9 +101,9 @@ def test_eval_scale_grad_survives_fast_paths(cls):
 
 
 @pytest.mark.cuda
-@pytest.mark.parametrize("cls", [TorchLinear, TritonV2Linear, SinqLinear])
+@pytest.mark.parametrize("cls", [TorchLinear, SinqLinear])
 def test_eval_scale_and_input_grad(cls):
-    _require_triton_dequant_cuda()
+    _require_cuda()
     module = _build_eval_layer(cls)
     module.scales.requires_grad_(True)
     x = _input().requires_grad_()
@@ -132,7 +128,7 @@ def test_eval_scale_and_input_grad(cls):
 
 @pytest.mark.cuda
 def test_sinq_eval_sinq_scale_grad():
-    _require_triton_dequant_cuda()
+    _require_cuda()
     module = _build_eval_layer(SinqLinear)
     module.sinq_scale.requires_grad_(True)
     x = _input()

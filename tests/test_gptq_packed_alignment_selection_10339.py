@@ -48,7 +48,7 @@ def auto_kernel_registry(monkeypatch):
         {
             METHOD.GPTQ: {
                 FORMAT.GPTQ: {
-                    BACKEND.GPTQ_TRITON: _AutoKernel,
+                    BACKEND.MARLIN: _AutoKernel,
                     BACKEND.GPTQ_TORCH: TorchLinear,
                 }
             }

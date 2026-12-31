@@ -377,12 +377,10 @@ def kernel_specs():
     from ..nn_modules.qlinear.torch_fused import TorchFusedLinear
     from ..nn_modules.qlinear.torch_fused_awq import TorchFusedAwqLinear
     from ..nn_modules.qlinear.torch_int8 import TorchInt8Linear
-    from ..nn_modules.qlinear.tritonv2 import TritonV2Linear
     from ..nn_modules.qlinear.w4a_floatx import W4AFP8Linear
 
     return {
         TorchLinear: FusionKernelSpec("gptq", gptq=True),
-        TritonV2Linear: FusionKernelSpec("gptq", gptq=True),
         W4AFP8Linear: FusionKernelSpec("gptq_fp8", gptq=True, fields=("_require_activation_stream",)),
         AwqTorchLinear: FusionKernelSpec("awq"),
         MarlinLinear: FusionKernelSpec("marlin", gptq=True),

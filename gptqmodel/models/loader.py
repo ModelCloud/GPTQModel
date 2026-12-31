@@ -604,8 +604,8 @@ _CHECKPOINT_BACKENDS = {
 }
 # vLLM and SGLang read these checkpoints themselves, so they are admitted after the engine hand-off.
 _KERNEL_ADMITTED_FORMATS = (FORMAT.MARLIN, FORMAT.BITBLAS)
-_ROTATION_BACKENDS = ((BACKEND.GPTQ_TRITON, BACKEND.GPTQ_W4AFP8, BACKEND.GPTQ_W4A_NVFP4), BACKEND.GPTQ_TORCH,
-                      NotImplementedError, "`rotation` is only supported with `gptq_torch`, `gptq_triton`, "
+_ROTATION_BACKENDS = ((BACKEND.GPTQ_W4AFP8, BACKEND.GPTQ_W4A_NVFP4), BACKEND.GPTQ_TORCH,
+                      NotImplementedError, "`rotation` is only supported with `gptq_torch`, "
                       "`gptq_w4afp8`, or `gptq_w4a_nvfp4` backend, got `{backend}`.")
 # Kernels that cannot load a sharded checkpoint -> (name, whether they also require fp16/bf16).
 _UNSHARDED_KERNELS = {BACKEND.MACHETE: ("Machete", False), BACKEND.MARLIN: ("Marlin", True),
