@@ -167,7 +167,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [LASR CTC](#lasr-ctc) | `lasr_ctc` |
 | Wav2Vec2-BERT CTC | `wav2vec2-bert` |
 | Wav2Vec2-Conformer CTC | `wav2vec2-conformer` |
-| Data2Vec Audio CTC | `data2vec-audio` |
+| [Data2Vec Audio encoder and CTC](#data2vec-audio-ctc) | `data2vec-audio` |
 | UniSpeech CTC | `unispeech` |
 | [UniSpeech-SAT CTC](#unispeech-sat-ctc), [encoder](#unispeech-sat-encoder), [UniSpeech-SAT XVector](#unispeech-sat-xvector), [diarization](#unispeech-sat-diarization) | `unispeech-sat` |
 | MPT | `mpt` |
@@ -4264,6 +4264,20 @@ The composite processor follows the released attention-mask setting. Pass
 `return_attention_mask=True` to request a waveform mask for padded batches.
 GPTQ and plain AWQ pack six linears per encoder block. The waveform frontend,
 five positional convolutions, and CTC head stay dense.
+
+### Data2Vec Audio encoder
+
+For frame features, use a local copy of the
+[Base checkpoint](https://huggingface.co/facebook/data2vec-audio-base-960h/tree/32331f3123e703528918aa688a9a38232d58c872)
+and set `"architectures": ["Data2VecAudioModel"]` in its `config.json`.
+Keep `preprocessor_config.json` alongside the weights. Load the directory with
+`GPTQModel.load(path, convert_bin=True)` for the original PyTorch ZIP file.
+The encoder loads the acoustic weights and ignores the CTC head. It accepts
+16 kHz audio through `model.processor` without a tokenizer.
+Use `model(**inputs).last_hidden_state` for contextual frames and
+`model(**inputs).extract_features` for normalized convolutional features.
+GPTQ and plain AWQ pack six linears per layer. The frontend and stacked
+positional convolutions remain dense.
 
 ### UniSpeech CTC
 
