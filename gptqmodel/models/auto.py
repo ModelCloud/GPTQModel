@@ -429,7 +429,7 @@ from .definitions.data2vec_vision import Data2VecVisionQModel, data2vec_vision_d
 from .definitions.deit import DeiTQModel  # noqa: E402
 from .definitions.videomae import VideoMAEQModel, videomae_definition  # noqa: E402
 from .definitions.vivit import VivitQModel  # noqa: E402
-from .definitions.timesformer import TimesformerQModel  # noqa: E402
+from .definitions.timesformer import TimesformerFeaturesQModel, TimesformerQModel  # noqa: E402
 from .definitions.vit_mae import ViTMAEQModel  # noqa: E402
 from .definitions.clip import CLIPQModel, CLIPVisionQModel  # noqa: E402
 from .definitions.xclip import XCLIPQModel  # noqa: E402
@@ -1430,6 +1430,8 @@ def select_model_definition(model_type: str, config) -> type:
         return unispeech_sat_definition(getattr(config, "architectures", None))
     if model_type == "dpt":
         return dpt_definition(getattr(config, "architectures", None))
+    if model_type == "timesformer" and getattr(config, "architectures", None) == ["TimesformerModel"]:
+        return TimesformerFeaturesQModel
     if model_type == "vit" and getattr(config, "architectures", None) == ["ViTModel"]:
         return ViTFeaturesQModel
     if model_type == "data2vec-vision":

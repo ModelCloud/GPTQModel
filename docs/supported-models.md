@@ -205,7 +205,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [DeiT Tiny Distilled](#deit-tiny-distilled) | `deit` |
 | [VideoMAE Base](#videomae-video-classification), [VideoMAE reconstruction](#videomae-reconstruction) | `videomae` |
 | [ViViT B/16x2](#vivit-video-classification) | `vivit` |
-| [TimeSformer Base](#timesformer-video-classification) | `timesformer` |
+| [TimeSformer Base](#timesformer-video-classification), [video features](#timesformer-video-features) | `timesformer` |
 | [ViT-MAE Base](#vit-mae-base) | `vit_mae` |
 | [CLIP ViT-B/32](#clip-vit-b32) | `clip` |
 | [CLIP ViT-H/14 image projection](#clip-vit-h14-image-projection) | `clip_vision_model` |
@@ -1705,6 +1705,21 @@ the fused QKV and output projections in both attention paths, the temporal
 residual projection and both feed-forward projections. The patch embedder,
 learned positions, normalizations and classifier stay dense. Only the
 divided space-time layout is supported.
+
+### TimeSformer video features
+
+In a local copy of the Kinetics-400 release above, set
+`"architectures": ["TimesformerModel"]` in `config.json` and load the
+directory with `GPTQModel.load(path, device="cpu", convert_bin=True)`.
+This selects the encoder and omits the classifier. The published
+`TimesformerForVideoClassification` setting keeps the 400-way head.
+
+Pass eight sampled RGB frames through the same processor and read
+`model(**inputs).last_hidden_state`. The normalized output has shape
+`[batch, 1569, 768]`. The first token summarizes the clip. The remaining
+196 patch locations each contribute eight consecutive frame tokens.
+GPTQ and plain AWQ pack the same 84 projections under `encoder.layers`.
+The standalone export reloads directly with `GPTQModel.load(path, device="cpu")`.
 
 ### ViViT video classification
 
