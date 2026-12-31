@@ -332,6 +332,7 @@ def _collect_group_fishers(
         forward_handles.append(embeddings.register_forward_hook(require_embedding_grad))
 
         with (
+            preserve_dynamic_rope_state(model),
             torch.inference_mode(False),
             torch.enable_grad(),
             torch.autocast(device_type=device.type, enabled=False),
@@ -557,15 +558,14 @@ def collect_squeezellm_fishers(
                 name: projections[name] for name in group_names
             }
             group_dims = {name: dims[name] for name in group_names}
-            with preserve_dynamic_rope_state(model):
-                fishers = _collect_group_fishers(
-                    model,
-                    group_projections,
-                    group_dims,
-                    replay_batches,
-                    device=device,
-                    excluded_set=excluded_set,
-                )
+            fishers = _collect_group_fishers(
+                model,
+                group_projections,
+                group_dims,
+                replay_batches,
+                device=device,
+                excluded_set=excluded_set,
+            )
             for name in group_names:
                 store.put(name, fishers.pop(name))
         return store

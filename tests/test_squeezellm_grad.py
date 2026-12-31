@@ -525,7 +525,9 @@ def test_grouped_fisher_restarts_dynamic_rope_at_the_same_state(tmp_path):
     control = collect_squeezellm_fishers(
         model, projections, batches, device="cpu", accumulator_budget_bytes=2048,
     )
-    assert model.model.rotary_emb.max_seq_len_cached == 10
+    assert model.model.rotary_emb.max_seq_len_cached == 4
+    with torch.no_grad():
+        control_logits = model(**batches[0], use_cache=False).logits
 
     model, projections = build_model()
     original_inv_freq = model.model.rotary_emb.inv_freq
@@ -537,6 +539,8 @@ def test_grouped_fisher_restarts_dynamic_rope_at_the_same_state(tmp_path):
             assert torch.equal(fishers[name], control[name]), name
         assert model.model.rotary_emb.inv_freq is original_inv_freq
         assert model.model.rotary_emb.max_seq_len_cached == 4
+        with torch.no_grad():
+            assert torch.equal(model(**batches[0], use_cache=False).logits, control_logits)
     finally:
         fishers.clear()
 

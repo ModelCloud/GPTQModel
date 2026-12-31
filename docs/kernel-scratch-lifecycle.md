@@ -4333,7 +4333,7 @@ flowchart TD
         PLAN --> FIT{"explicit budget below largest accumulator?"}
         FIT -- "yes" --> ERR["SqueezeLLMGradientError"]
         FIT -- "no" --> SINGLE{"one group?"}
-        SINGLE -- "yes" --> RAM["_collect_group_fishers returns an in-memory mapping"]
+        SINGLE -- "yes" --> RAM["_collect_group_fishers restores dynamic RoPE and returns an in-memory mapping"]
         SINGLE -- "no" --> SNAPSHOT["collect_squeezellm_fishers snapshots batches"]
         SNAPSHOT --> GROUP["_collect_group_fishers replays one group"]
         GROUP --> ROPE["preserve_dynamic_rope_state restores the starting cache"]
