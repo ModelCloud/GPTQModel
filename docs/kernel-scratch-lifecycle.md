@@ -6048,6 +6048,124 @@ latency differences within noise. Reproduce with
 `scripts/bench_bitsandbytes_int8_memory.py` and
 [`tests/test_bitsandbytes_int8_scratch.py`](../tests/test_bitsandbytes_int8_scratch.py).
 
+## BitsAndBytes 4-bit wide-bias fallback scratch
+
+`BitsAndBytesLinear.forward` takes a wide-bias epilogue when the stored bias
+is wider than the compute dtype (for example an FP32 bias on an FP16 4-bit
+checkpoint).  The old fallback called `dequantize_weight()` and
+`linear_wide_bias`, materializing the full `out_features x in_features` dense
+weight, the full FP32 product plane, and the output on every forward.  On an
+`11008 x 4096` layer this peaked at 94.2 MiB for one decode row and 215.0 MiB
+for 2048 rows, beside a 0.02 or 43.0 MiB output.
+
+The fallback now selects a bounded path by shape and row count:
+
+- Up to 2 decode rows, plus 3-4 rows for layers whose full weight is at least
+  64 MiB, on NVIDIA CUDA with FP16 compute: the vendor 4-bit GEMM receives an
+  FP32 activation and the stored FP32 bias, returns FP32, and casts once to
+  the input dtype.  No dense weight is materialized.  Grad-enabled calls keep
+  the differentiable full path.
+- Larger output widths (`out_features > 4096`) with a full weight of at least
+  48 MiB: `dequantize_4bit_rows` decodes aligned output-row tiles directly
+  from the packed bytes and block scales, and `linear_wide_bias_tiled` folds
+  the FP32 bias once per chunk before rounding the output.  The tile width is
+  4096 output rows for decode (6144 on Blackwell), 2048 output rows for Ada
+  prefill, and is capped at 64 MiB of tile bytes.  Blackwell prefill and
+  unmeasured device families keep the measured full-weight path.
+- Smaller layers and the remaining shapes keep the full-weight fallback;
+  splitting them did not beat the full GEMM.
+
+`dequantize_4bit_rows` rebuilds a bounded nested `QuantState` and uses the
+bitsandbytes blockwise kernels on CPU and ROCm, while the NVIDIA row-tile path
+uses the native compressed-scale decode helper.  The forward dispatch selects
+row tiling only on measured Ada and Blackwell families; CPU and ROCm forwards
+retain the full path.  No tile, product plane or reconstructed weight survives
+the forward.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Before: full dequantized weight"]
+        W0["packed 4-bit weight"] --> D0["dequantize_weight<br/>full FP16/BF16 weight"]
+        D0 --> M0["linear_wide_bias"]
+        X0["x (FP16/BF16)"] --> M0
+        B0["FP32 bias"] --> M0
+        M0 --> P0["full FP32 product plane"]
+        P0 --> O0["cast to input dtype"]
+    end
+```
+
+```mermaid
+flowchart TD
+    X1["x"] --> R1{"rows <= 2<br/>or <= 4 for large layers?"}
+    R1 -->|"yes, FP16 NVIDIA CUDA"| F1["vendor matmul_4bit<br/>FP32 activation and FP32 bias"]
+    F1 --> O1["cast to input dtype"]
+    R1 -->|"no"| R2{"out_features > 4096<br/>and weight >= 48 MiB<br/>and measured family?"}
+    R2 -->|"yes"| T1["dequantize_4bit_rows<br/>aligned row tile <= 64 MiB"]
+    T1 --> T2["linear_wide_bias_tiled"]
+    X1 --> T2
+    T2 --> O2["tiled output"]
+    R2 -->|"no"| F2["full dequantize_weight fallback"]
+    X1 --> F2
+    F2 --> O3["output"]
+```
+
+| Scratch or copy | Before | After |
+| --- | --- | --- |
+| Full dense weight | `out_features x in_features x dtype` on every call | Decode: none; tiled prefill: one aligned tile at most 64 MiB |
+| FP32 product plane | Full `rows x out_features` plane | Row chunk bounded by the 24 MiB `linear_wide_bias_tiled` budget |
+| Output | Input dtype plane | Unchanged |
+| Persistent state | None | None; packed weights and quant-state buffers only |
+
+Measured on an idle NVIDIA GeForce RTX 4090 (GPU 1), torch 2.15.0+cu132,
+bitsandbytes 0.50.2, Triton 3.9.0, FP16 compute with an FP32 bias, NF4 block
+size 64, compressed scales unless noted.  Peak is the
+`torch.cuda.max_memory_allocated` delta around one call after warmup and
+`empty_cache` (the required output is included).  Latency is the median of
+interleaved A/B rounds using `scripts/bench_ab.py` with a 3.0% noise floor
+(A/A self-check 1.00x within noise); decode used 100 iterations and prefill 20
+per round, 8 rounds.  Reproduce with
+[`scripts/bench_bitsandbytes_wide_bias_scratch.py`](../scripts/bench_bitsandbytes_wide_bias_scratch.py).
+
+| Shape (out x in) | Rows | Peak before | Peak after | Latency before | Latency after | Change |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 4096 x 4096 | 1 | 40.14 MiB | 0.03 MiB | 0.074 ms | 0.047 ms | 1.57x faster |
+| 4096 x 4096 | 2 | 40.16 MiB | 0.06 MiB | 0.069 ms | 0.062 ms | 1.12x faster |
+| 4096 x 4096 | 3 | 40.17 MiB | 40.17 MiB | 0.069 ms | 0.069 ms | unchanged |
+| 4096 x 4096 | 4 | 40.19 MiB | 40.19 MiB | 0.070 ms | 0.070 ms | unchanged |
+| 4096 x 4096 | 2048 | 80.00 MiB | 80.00 MiB | 0.513 ms | 0.513 ms | unchanged |
+| 11008 x 4096, decode | 1 | 94.17 MiB | 0.06 MiB | 0.210 ms | 0.072 ms | 2.93x faster |
+| 11008 x 4096, decode | 2 | 94.21 MiB | 0.13 MiB | 0.216 ms | 0.106 ms | 2.04x faster |
+| 11008 x 4096, decode | 3 | 94.25 MiB | 0.19 MiB | 0.217 ms | 0.139 ms | 1.56x faster |
+| 11008 x 4096, decode | 4 | 94.29 MiB | 0.25 MiB | 0.218 ms | 0.170 ms | 1.28x faster |
+| 11008 x 4096, prefill | 16 | 94.80 MiB | 40.71 MiB | 0.212 ms | 0.169 ms | 1.25x faster |
+| 11008 x 4096, prefill | 512 | 118.25 MiB | 38.88 MiB | 0.443 ms | 0.399 ms | 1.11x faster |
+| 11008 x 4096, prefill | 2048 | 215.00 MiB | 75.12 MiB | 1.468 ms | 1.295 ms | 1.13x faster |
+| 11008 x 4096, prefill | 8192 | 602.00 MiB | 212.12 MiB | 5.459 ms | 4.760 ms | 1.15x faster |
+| 4096 x 11008, decode | 1 | 94.14 MiB | 0.06 MiB | 0.208 ms | 0.071 ms | 2.92x faster |
+| 4096 x 11008, prefill | 16 | 94.38 MiB | 94.38 MiB | 0.226 ms | 0.226 ms | unchanged |
+| 4096 x 11008, prefill | 2048 | 134.00 MiB | 134.00 MiB | 1.189 ms | 1.193 ms | unchanged |
+| 8192 x 4096, decode | 4 | 72.25 MiB | 0.19 MiB | 0.144 ms | 0.133 ms | 1.08x faster |
+| 8192 x 4096, prefill | 2048 | 160.00 MiB | 64.12 MiB | 0.963 ms | 0.952 ms | within noise |
+
+The uncompressed `11008 x 4096` layer measured the same reductions
+(94.17 -> 0.06 MiB at 1 row, 215.0 -> 75.12 MiB at 2048 rows, 2.82x faster at
+1 row, 1.11x at 512 rows and 1.15x at 2048 rows).  On an idle RTX 5090 (GPU
+4), the measured Blackwell path reduced the `11008 x 4096` decode peak from
+118.0 to 0.06 MiB at 1 row (0.114 -> 0.065 ms, 1.76x), from 118.1 to 0.13 MiB
+at 2 rows (0.134 -> 0.088 ms, 1.51x) and from 118.7 to 80.7 MiB at 16 rows
+(0.137 -> 0.133 ms, within noise); 4, 512 and 2048 rows kept the full-weight
+path unchanged within noise.  On the same 5090, `4096 x 4096` decode reduced
+64.0 to 0.03 MiB at 1 row (1.44x faster) and 64.0 to 0.06 MiB at 2 rows (1.16x
+faster); 4, 16, 512 and 2048 rows were unchanged.  NVIDIA SM 89 and SM 120
+were run; other NVIDIA families and ROCm were not measured.
+
+[Tests](../tests/test_bitsandbytes_wide_bias_scratch.py) cover independent
+FP64 parity across compressed and uncompressed scales, forced multi-tile
+decode and prefill, partial trailing tiles, the FP32-bias cancellation boundary
+across tile boundaries, CUDA graph replay, the CPU row-tile path, the
+grad-enabled fallback, and the peak ceilings that fail on the full-weight
+revision.
+
 ## Marlin and AWQ-Marlin preparation scratch
 
 `AwqMarlinLinear.post_init` and `MarlinLinear.post_init` rewrite checkpoint
@@ -19002,6 +19120,11 @@ Scratch contract:
   strided packed bytes directly; no expanded FP32 scale vector or contiguous
   packed copy survives the call, and non-standard compressed state falls back
   to `_absmax_fp32`, whose portable path expands bounded 65,536-element chunks.
+- BitsAndBytes 4-bit wide-bias fallbacks keep small FP16 decode on the vendor
+  FP32-activation GEMM without a dense weight, and decode/prefill on measured
+  NVIDIA families decode aligned output-row tiles instead of materializing the
+  full weight and FP32 product; other shapes keep the measured full path, and
+  no tile or reconstructed weight survives the forward.
 - FP4/NVFP4 activation encoding and wide fallbacks keep bounded row chunks or
   output-channel tiles; no temporary dense weight or packed activation scratch
   survives the call.

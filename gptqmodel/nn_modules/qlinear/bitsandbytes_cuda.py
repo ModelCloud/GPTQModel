@@ -5,6 +5,7 @@
 import ctypes
 import functools
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Optional
 
 import torch
@@ -262,3 +263,97 @@ def dequantize_4bit(qweight: torch.Tensor, quant_state, out_dtype: Optional[torc
         factors = scales[torch.arange(start, stop, device=out.device) // blocksize]
         flat[start:stop] = table[codes.long()] * factors
     return out
+
+
+def dequantize_4bit_rows(
+    qweight: torch.Tensor,
+    quant_state,
+    row_start: int,
+    row_stop: int,
+    out_dtype: Optional[torch.dtype] = None,
+) -> torch.Tensor:
+    """Dequantize a contiguous output-row range of a packed 4-bit weight.
+
+    The packed nibbles and block scales are flat over ``(out_features,
+    in_features)``.  A row tile whose first element is aligned to a scale
+    block can be decoded from a bounded slice of the packed bytes and block
+    scales without materializing the full weight.  Compressed nested scales
+    additionally require the first block to align with the nested block size.
+    """
+
+    out_features, in_features = quant_state.shape
+    if not (0 <= row_start < row_stop <= out_features):
+        raise ValueError(f"Invalid 4-bit row range [{row_start}, {row_stop})")
+    blocksize = int(quant_state.blocksize)
+    start_element = row_start * in_features
+    stop_element = row_stop * in_features
+    if blocksize <= 0 or start_element % blocksize != 0:
+        raise ValueError("4-bit row tile is not aligned to its scale block")
+    count = stop_element - start_element
+    if count <= 0:
+        raise ValueError("4-bit row tile is empty")
+
+    packed = qweight.reshape(-1)
+    tile_packed = packed[start_element // 2 : (stop_element + 1) // 2]
+    absmax = quant_state.absmax
+    start_block = start_element // blocksize
+    block_count = (count + blocksize - 1) // blocksize
+    tile_absmax = absmax[start_block : start_block + block_count]
+    code = getattr(quant_state, "code", None)
+    quant_type = getattr(quant_state, "quant_type", None)
+    state = SimpleNamespace(
+        shape=(row_stop - row_start, in_features),
+        dtype=quant_state.dtype,
+        code=code,
+        quant_type=quant_type,
+        absmax=tile_absmax,
+        blocksize=blocksize,
+    )
+    if absmax.dtype == torch.uint8:
+        state2 = getattr(quant_state, "state2", None)
+        if state2 is None:
+            raise RuntimeError("bitsandbytes compressed absmax is missing its nested state")
+        nested_blocksize = int(state2.blocksize)
+        if nested_blocksize <= 0 or start_block % nested_blocksize != 0:
+            raise ValueError("4-bit row tile is not aligned to its nested scale block")
+        nested_start = start_block // nested_blocksize
+        nested_count = (block_count + nested_blocksize - 1) // nested_blocksize
+        state.state2 = SimpleNamespace(
+            code=state2.code,
+            absmax=state2.absmax[nested_start : nested_start + nested_count],
+            blocksize=nested_blocksize,
+        )
+        state.offset = quant_state.offset
+    tile_dtype = out_dtype or quant_state.dtype
+    if _supported(qweight.device) and tile_dtype in _OUTPUTS and blocksize % 4 == 0:
+        return dequantize_4bit(tile_packed, state, out_dtype=tile_dtype)
+
+    # ROCm and CPU use bitsandbytes' own blockwise kernels for the row tile.
+    # Rebuilding the nested QuantState keeps the expanded scales bounded to the
+    # tile's block count.
+    import bitsandbytes as bnb
+
+    codebook = code
+    if codebook is None:
+        codebook = bnb.functional.get_4bit_type(quant_state.quant_type, device="cpu")
+    codebook = codebook.to(device=tile_packed.device, dtype=torch.float32)
+    nested_state = None
+    if absmax.dtype == torch.uint8:
+        nested_state = bnb.functional.QuantState(
+            absmax=state.state2.absmax,
+            shape=(state.state2.absmax.numel(),),
+            code=state.state2.code.to(device=tile_packed.device, dtype=torch.float32),
+            blocksize=state.state2.blocksize,
+            dtype=torch.float32,
+        )
+    bnb_state = bnb.functional.QuantState(
+        absmax=state.absmax,
+        shape=state.shape,
+        code=codebook,
+        blocksize=blocksize,
+        quant_type=quant_state.quant_type,
+        dtype=tile_dtype,
+        offset=state.offset if absmax.dtype == torch.uint8 else None,
+        state2=nested_state,
+    )
+    return bnb.functional.dequantize_4bit(tile_packed.view(-1, 1), quant_state=bnb_state)
