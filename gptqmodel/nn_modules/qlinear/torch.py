@@ -962,7 +962,12 @@ class TorchLinear(PackableQuantLinear):
         if self.gptq_signed_scales:
             if _device_family(self.scales.device) not in (DEVICE.CPU, DEVICE.CUDA):
                 raise ValueError("Signed GPTQ decoding requires CPU or NVIDIA CUDA.")
-            # Keep the eager FP32 product before a BF16 cast, including on CUDA.
+            # The packed CUDA decoder also computes (q - z) * s in FP32
+            # before narrowing. Keep eager Torch for unsupported shapes.
+            if self.qweight.is_cuda:
+                decoded = self._try_packed_cuda(num_itr, dtype)
+                if decoded is not None:
+                    return decoded
             if not self.training and self.bits == 4:
                 return self._dequantize_weight_cached_248(num_itr=num_itr, dtype=dtype)
             return super().dequantize_weight(num_itr=num_itr, dtype=self._resolve_decode_dtype(dtype))

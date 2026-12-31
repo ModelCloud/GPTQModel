@@ -46,7 +46,15 @@ def test_signed_cuda_grid(bits, backend):
     if backend == BACKEND.MARLIN:
         assert layer._marlin_repacked and (layer.scales < 0).sum() == (steps < 0).sum()
     else:
-        assert torch.equal(layer.dequantize_weight(dtype=torch.float32).T.cpu(), expected)
+        from gptqmodel.nn_modules.qlinear import _packed_cuda
+
+        for dtype in (torch.float16, torch.bfloat16, torch.float32):
+            ref = expected.to(dtype)
+            operands = (dtype, layer.qweight, layer.scales, layer.qzeros, layer.g_idx, bits)
+            if _packed_cuda.can_decode(*operands):
+                decoded = layer._try_packed_cuda(1, dtype)
+                assert decoded is not None and torch.equal(decoded.T.cpu(), ref)
+            assert torch.equal(layer.dequantize_weight(dtype=dtype).T.cpu(), ref)
     eye = torch.eye(256, device="cuda", dtype=torch.float16)
     for n in (1, 64, 256):
         torch.testing.assert_close(layer(eye[:n]).cpu(), expected.T[:n].half(), rtol=0, atol=0)

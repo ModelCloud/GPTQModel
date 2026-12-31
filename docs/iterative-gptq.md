@@ -100,7 +100,7 @@ used when saving a reloaded model.
 
 | Reload backend | Device | Signed format |
 | --- | --- | --- |
-| `BACKEND.TORCH` or `BACKEND.AUTO` | CPU or NVIDIA CUDA | W3 and W4, eager Torch |
+| `BACKEND.TORCH` or `BACKEND.AUTO` | CPU or NVIDIA CUDA | W3 and W4, Torch |
 | `BACKEND.MARLIN` | Supported NVIDIA CUDA device | W4 only, explicit `dtypes=DtypeConfig(compute=torch.float16)` |
 
 For Marlin, load the signed W4 checkpoint with FP16 compute. The loader
@@ -129,8 +129,12 @@ path requires finite FP16 steps with magnitude in
 original midpoint and contiguous group map. A mismatched zero point
 fails validation before the first forward.
 
-The Torch decoder uses eager W3 and W4 arithmetic, including the W4 FP32
-product before narrowing to BF16. Use one activation dtype per instance.
+On NVIDIA CUDA, TorchLinear uses the existing packed CUDA decoder when
+eligible. It multiplies the centered code by the signed step in FP32
+before narrowing. Other layouts use eager Torch. In W3, eager BF16
+decoding can round the scale before multiplication, so outputs can
+differ slightly across these paths. Use one activation dtype per instance.
+
 The CUDA solver comparisons below cover the two positive-scale exports.
 
 ### Signed export and reload
