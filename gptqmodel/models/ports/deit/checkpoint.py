@@ -12,10 +12,14 @@ def checkpoint_key(name):
     return name
 
 
-def normalize_checkpoint_state(state_dict):
+def feature_key(name):
+    return checkpoint_key("deit." + name.removeprefix("deit.")).removeprefix("deit.")
+
+
+def normalize_checkpoint_state(state_dict, *, key_fn=checkpoint_key):
     result = {}
     for source, value in state_dict.items():
-        owner = checkpoint_key(source)
+        owner = key_fn(source)
         if owner in result:
             raise ValueError(f"Multiple DeiT weights resolve to {owner!r}")
         result[owner] = value
