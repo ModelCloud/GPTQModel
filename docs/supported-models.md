@@ -4116,10 +4116,12 @@ ignores the classifier. Use `convert_bin=True` for the original PyTorch ZIP.
 ```python
 from gptqmodel import GPTQModel
 
-model = GPTQModel.load("./wav2vec2-encoder", convert_bin=True)
-inputs = model.processor(audio=waveform, sampling_rate=16_000).to(model.model.device)
-output = model(**inputs)
-print(output.last_hidden_state.shape, output.extract_features.shape)
+
+def extract_frames(waveform, checkpoint="./wav2vec2-encoder"):
+    model = GPTQModel.load(checkpoint, convert_bin=True)
+    inputs = model.processor(audio=waveform, sampling_rate=16_000).to(model.model.device)
+    output = model(**inputs)
+    return output.last_hidden_state, output.extract_features
 ```
 
 For one second of mono audio, this checkpoint produces 49 frames with 768
