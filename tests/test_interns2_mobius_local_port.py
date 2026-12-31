@@ -1219,10 +1219,12 @@ def _write_tokenizer_assets(path):
     (path / "merges.txt").write_text("#version: 0.2\n", encoding="utf-8")
 
 
-def test_public_gptqmodel_load_owned_components(tmp_path):
-    from gptqmodel import GPTQModel, RemoteCodeConfig
+@pytest.mark.parametrize("subfolder", ["", "nested/assets"], ids=["root", "subfolder"])
+def test_public_gptqmodel_load_owned_components(tmp_path, subfolder):
+    from gptqmodel import GPTQModel, HubConfig, RemoteCodeConfig
 
-    source = tmp_path / "public_load"
+    root = tmp_path / "public_load"
+    source = root / subfolder
     payload = json.loads((FIXTURES / "tiny.json").read_text(encoding="utf-8"))
     _write_checkpoint(source, payload, fixture_tensors("weights.safetensors"))
     _write_tokenizer_assets(source)
@@ -1233,15 +1235,27 @@ def test_public_gptqmodel_load_owned_components(tmp_path):
     tokenizer.pad_token = tokenizer.convert_ids_to_tokens(0)
     tokenizer.save(source)
     processor = InternS2MobiusProcessor.load(source, local_files_only=True)
+    processor.image_processor.merge_size = 3
+    processor.video_processor.merge_size = 4
+    processor.chat_template = "Selected template"
     processor.save(source)
+    if subfolder:
+        InternS2MobiusImageProcessor().save(root)
+        InternS2MobiusVideoProcessor().save(root)
+        (root / "chat_template.jinja").write_text("Root template", encoding="utf-8")
 
     loaded = GPTQModel.load(
-        str(source), device="cpu", dtype=torch.float32, remote=RemoteCodeConfig(model=False, tokenizer=False)
+        str(root), device="cpu", dtype=torch.float32,
+        hub=HubConfig(subfolder=subfolder, offline=True),
+        auth="local-test-token", remote=RemoteCodeConfig(model=False, tokenizer=False),
     )
     assert type(loaded.model) is InternS2MobiusForConditionalGeneration
     assert type(loaded.processor) is InternS2MobiusProcessor
     assert type(loaded.processor.tokenizer) is InternS1Tokenizer
     assert type(loaded.tokenizer.tokenizer) is InternS1Tokenizer
+    assert loaded.processor.image_processor.merge_size == 3
+    assert loaded.processor.video_processor.merge_size == 4
+    assert loaded.processor.chat_template == "Selected template"
     assert loaded.model.config.text_config.pad_token_id == 0
 
     inputs = fixture_tensors("inputs.safetensors")
