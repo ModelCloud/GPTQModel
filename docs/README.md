@@ -92,6 +92,7 @@ pages below document specific features, compatibility boundaries, and implementa
 - [G²PTQ block-refresh gradient compensation](g2ptq.md)
 - [FEED: router-derived calibration for MoE GPTQ](feed.md)
 - [ResComp compensation-aware error](rescomp.md)
+- [Iterative-GPTQ code and group-scale refinement](iterative-gptq.md)
 - [JointQ joint scale-and-integer refinement](jointq.md)
 - [MagR weight-magnitude preprocessing](magr.md)
 - [Astro activation-guided weight preprocessing](astro.md)

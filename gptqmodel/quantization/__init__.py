@@ -61,6 +61,7 @@ from .config import (
                      LPCDConfig,
                      GPTQConfig,
                      HessianConfig,
+                     IterativeGPTQConfig,
                      JointQConfig,
                      MacaqConfig,
                      MagRConfig,

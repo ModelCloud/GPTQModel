@@ -429,12 +429,12 @@ def test_gptaq_foem_quantize_after_adopt_matches_independent(kind: str):
 # ---------------------------------------------------------------------------
 
 
-def _jointq_tasks(batches, qcfg: QuantizeConfig, seed_offset: int = 0):
+def _refinement_tasks(batches, qcfg: QuantizeConfig, seed_offset: int = 0):
     processor = GPTQProcessor(tokenizer=None, qcfg=qcfg, calibration=CalibrationConfig())
     model = _fake_model(_plan(), qcfg)
     modules = {}
     for index, name in enumerate(_QKV):
-        named = _named_linear(name, in_features=16, seed=seed_offset + index)
+        named = _named_linear(name, in_features=batches[0].size(-1), seed=seed_offset + index)
         named.state[NATIVE_INPUTS_STATE_KEY] = [
             (batch_index, x) for batch_index, x in enumerate(batches)
         ]
@@ -446,7 +446,7 @@ def _jointq_tasks(batches, qcfg: QuantizeConfig, seed_offset: int = 0):
 def test_jointq_processor_adopts_h_without_dxxt():
     batches = _batches(in_features=16, n=3, tokens=4)
     qcfg = _gptq_processor_qcfg("jointq")
-    processor, model, modules = _jointq_tasks(batches, qcfg)
+    processor, model, modules = _refinement_tasks(batches, qcfg)
 
     leaders = processor.begin_shared_input_capture(model, _QKV)
     assert leaders == {"self_attn.k": "self_attn.q", "self_attn.v": "self_attn.q"}
@@ -489,7 +489,7 @@ def test_jointq_does_not_share_a_capture_with_plain_gptq():
         group_size=8,
         dynamic={"model.layers.0.self_attn.k": {"jointq": True}},
     )
-    processor, model, modules = _jointq_tasks(batches, qcfg)
+    processor, model, modules = _refinement_tasks(batches, qcfg)
 
     tasks = {name: processor.tasks[name] for name in _QKV}
     assert type(tasks["self_attn.q"]) is GPTQ
@@ -754,3 +754,27 @@ def test_loop_processor_without_mixin_keeps_noop_defaults():
     assert type(proc).end_shared_input_capture is LoopProcessor.end_shared_input_capture
     assert proc.begin_shared_input_capture(object(), ["a", "b"]) == {}
     assert proc.end_shared_input_capture(["a", "b"]) is None
+
+
+def test_iterative_shared_capture_matches_independent_solve():
+    from gptqmodel.quantization.iterative_gptq import IterativeGPTQ
+
+    batches = _batches(in_features=128, n=3, tokens=64)
+    config = GPTQConfig(bits=4, group_size=128, iterative={"max_rounds": 2})
+    processor, model, modules = _refinement_tasks(batches, config)
+    leaders = processor.begin_shared_input_capture(model, _QKV)
+    assert leaders == {"self_attn.k": "self_attn.q", "self_attn.v": "self_attn.q"}
+    _feed(processor, modules, _QKV, batches)
+    follower = processor.tasks["self_attn.k"]
+    assert follower.fwd_counter == 0
+    processor.end_shared_input_capture(_QKV)
+    leader = processor.tasks["self_attn.q"]
+    assert follower.H.data_ptr() != leader.H.data_ptr()
+    assert processor.shared_input_dedup_count == 2
+    reference = IterativeGPTQ(_named_linear("ref", in_features=128, seed=1), copy.deepcopy(config))
+    reference.quantizer.configure(perchannel=True)
+    for index, batch in enumerate(batches):
+        reference.add_batch(batch, None, batch_index=index)
+    leader.quantize()
+    actual, expected = follower.quantize(), reference.quantize()
+    assert all(torch.equal(a, b) for a, b in zip(actual[:4], expected[:4], strict=True))

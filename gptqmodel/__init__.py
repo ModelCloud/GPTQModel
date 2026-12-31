@@ -518,6 +518,7 @@ from .quantization import (
     GPTQConfig,
     GPTVQConfig,
     HeldOut,
+    IterativeGPTQConfig,
     JointQConfig,
     KronQConfig,
     LDLQSolverConfig,

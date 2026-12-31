@@ -43,6 +43,7 @@
 * **YAQA** by Albert Tseng, Zhaofeng Sun, and Christopher De Sa introduced the Hessian sketches and two-sided adaptive rounding used in GPT-QModel's calibrated CPTC path. [Paper](https://arxiv.org/abs/2505.22988) · [Reference implementation](https://github.com/Cornell-RelaxML/yaqa-quantization) · [CPTC calibration](cptc.md#yaqa-calibration)
 * Norm Tweaking: Liang Li, Qingyuan Li, Bo Zhang, and Xiangxiang Chu, [paper](https://arxiv.org/abs/2309.02784)
 * FOEM: Zheng, Xingyu and Qin, Haotong and Li, Yuye and Chu, Haoran and Wang, Jiakai and Guo, Jinyang and Magno, Michele and Liu, Xianglong [Paper](https://ojs.aaai.org/index.php/AAAI/article/view/40123)
+* **Iterative-GPTQ** by Junhao Zhang introduced alternating GPTQ code updates and joint group-scale fitting with independent acceptance for each output row. [Paper](https://doi.org/10.5281/zenodo.25743846) · [Code](https://github.com/bryanzhang/Iterative-GPTQ) · [Usage](iterative-gptq.md)
 * **JointQ** by Keiji Kimura and Yuma Ichikawa (Fujitsu Limited) introduced the coupled group-scale and integer refinement used by GPT-QModel's `gptqmodel/quantization/jointq.py`. The implementation is clean-room from the paper; no code was copied from the authors' MIT-licensed OneComp library. [Paper](https://arxiv.org/abs/2611.20384) · [Reference implementation](https://github.com/FujitsuResearch/OneCompression) · [JointQ guide](jointq.md)
 * **Qronos** by Shihao Zhang, Haoyu Zhang, Ian Colbert, and Rayan Saab introduced the first-code and damped-tail rounding solver used by GPT-QModel's `gptqmodel/quantization/qronos.py`. The implementation is clean-room from the paper; no code was copied from the authors' BSD-3-Clause Brevitas implementation. [Paper](https://arxiv.org/abs/2505.11695v3) · [Reference implementation](https://github.com/i-colbert/brevitas/blob/8efc4b1305c5fdc1c1d0fee88b90e95e88b8f925/src/brevitas/graph/qronos.py) · [Qronos guide](qronos.md)
 * **QESC / EAC-MoE** by Yuanteng Chen, Yuantian Shao, Peisong Wang, and Jian Cheng introduced Quantization with Expert-Selection Calibration for MoE models. GPT-QModel independently implements the Top-K MSE objective in `gptqmodel/quantization/qesc.py` with a frozen teacher and uses standard GPTQ packing for experts. [Paper](https://arxiv.org/abs/2508.01625v1) · [ACL 2025](https://aclanthology.org/2025.acl-long.633/) · [QESC guide](qesc.md)
@@ -439,6 +440,16 @@
   eprint={2512.24545},
   archivePrefix={arXiv},
   url={https://arxiv.org/abs/2512.24545}
+}
+
+# Iterative-GPTQ
+@misc{zhang2026iterativegptq,
+  title={{Iterative-GPTQ}: Alternating Refinement of Integer Codes and Group Scales for Large Language Model Quantization},
+  author={Zhang, Junhao},
+  year={2026},
+  publisher={Zenodo},
+  doi={10.5281/zenodo.25743846},
+  url={https://doi.org/10.5281/zenodo.25743846}
 }
 
 # JointQ

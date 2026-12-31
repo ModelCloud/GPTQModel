@@ -56,6 +56,7 @@ from ..quantization.config import (
     _normalize_foem,
     _normalize_g2ptq,
     _normalize_gptaq,
+    _normalize_iterative_gptq,
     _normalize_jointq,
     _normalize_magr,
     _normalize_osaq,
@@ -66,6 +67,7 @@ from ..quantization.config import (
     propagation_config_for_module,
 )
 from ..quantization.gptq import SharedHessianFactorCache
+from ..quantization.iterative_gptq import IterativeGPTQ
 from ..quantization.qep import QEP, QEPJointQ
 from ..quantization.tsgo import TSGO
 from ..utils.attn_mask import align_single_head_capture
@@ -141,6 +143,13 @@ def clone_gptq_config_for_module(
 
     qcfg_clone = copy.deepcopy(qcfg)
 
+    # Only the packer consumes the reflected zero points. Even projections
+    # opted out via dynamic rules must start from the original GPTQ grid.
+    if (
+        (getattr(qcfg, "meta", None) or {}).get("iterative_gptq_symmetric_init")
+        and "mirror" in qcfg.iterative_gptq_export_modes()
+    ):
+        qcfg_clone.sym = True
     apply_scalar_module_overrides(qcfg_clone, resolved_cfg)
 
     # The processor-level fallback is the *default* for this run: a per-module
@@ -178,6 +187,9 @@ def clone_gptq_config_for_module(
             qcfg_clone.g2ptq = _normalize_g2ptq(g2ptq_override)
             if qcfg_clone.g2ptq is not None and qcfg.g2ptq is None:
                 raise ValueError("QuantizeConfig: dynamic `g2ptq` requires run-level `g2ptq`.")
+        qcfg_clone.iterative = _normalize_iterative_gptq(
+            resolved_cfg.get("iterative", qcfg_clone.iterative)
+        )
         qcfg_clone.jointq = _normalize_jointq(resolved_cfg.get("jointq", qcfg_clone.jointq))
         qcfg_clone.magr = _normalize_magr(resolved_cfg.get("magr", qcfg_clone.magr))
         qcfg_clone.astro = _normalize_astro(resolved_cfg.get("astro", qcfg_clone.astro))
@@ -189,6 +201,7 @@ def clone_gptq_config_for_module(
 
         qcfg_clone.validate_g2ptq()
         qcfg_clone.validate_gsq()
+        qcfg_clone.validate_iterative_gptq()
         qcfg_clone.validate_jointq()
         qcfg_clone.validate_magr()
         qcfg_clone.validate_astro()
@@ -283,6 +296,7 @@ class GPTQProcessor(SharedInputCaptureProcessor):
 
         self.calculate_w_wq_diff = calculate_w_wq_diff
         self.avg_losses = []
+        self.iterative_gptq_diagnostics: Dict[str, dict] = {}
         self.admmq_diagnostics: Dict[str, dict] = {}
         self.tsgo_diagnostics: Dict[str, dict] = {}
         # Preserve per-sample keep-mask semantics when batch quantization uses
@@ -507,6 +521,8 @@ class GPTQProcessor(SharedInputCaptureProcessor):
             tmp = VQRound(module=module, qcfg=qcfg_clone, region_timer=region_timer)
         elif qcfg_clone.method == METHOD.TSGO:
             tmp = TSGO(module=module, qcfg=qcfg_clone, region_timer=region_timer)
+        elif qcfg_clone.iterative is not None:
+            tmp = IterativeGPTQ(module=module, qcfg=qcfg_clone, region_timer=region_timer)
         elif qcfg_clone.jointq is not None:
             tmp = JointQ(module=module, qcfg=qcfg_clone, region_timer=region_timer)
         else:
@@ -722,6 +738,8 @@ class GPTQProcessor(SharedInputCaptureProcessor):
             return ("foem", task.columns, bool(task.gptaq), task.sink_row_cap_median_multiple())
         if type(task) is ResComp:
             return ("rescomp", task.columns, bool(task._use_native_delta), task.sink_row_cap_median_multiple())
+        if type(task) is IterativeGPTQ:
+            return ("iterative", task.columns, *self._hessian_accumulation_settings(task))
         if type(task) is JointQ:
             # JointQ accumulates the same ``X^T X`` as GPTQ, but it keeps the
             # finalized Hessian across its warm start and refinement. Give it
@@ -1218,6 +1236,11 @@ class GPTQProcessor(SharedInputCaptureProcessor):
         gsq_diagnostics = getattr(g, "gsq_diagnostics", None)
         if gsq_diagnostics is not None:
             module.state["gsq_diagnostics"] = gsq_diagnostics
+        iterative = getattr(g, "iterative_gptq_diagnostics", None)
+        if iterative:
+            module.state["iterative_gptq_diagnostics"] = iterative
+            with self.lock:
+                self.iterative_gptq_diagnostics[module.full_name] = iterative
         jointq_diagnostics = getattr(g, "jointq_diagnostics", None)
         if jointq_diagnostics:
             module.state["jointq_diagnostics"] = jointq_diagnostics
@@ -1540,6 +1563,8 @@ class GPTQProcessor(SharedInputCaptureProcessor):
         if self._feed_runtime is not None:
             self._feed_runtime.clear()
 
+        if self.iterative_gptq_diagnostics:
+            model.iterative_gptq_diagnostics = {"layers": dict(self.iterative_gptq_diagnostics)}
         self._publish_feed_diagnostics(model)
         self._publish_admmq_diagnostics(model)
         self._publish_tsgo_diagnostics(model)
@@ -1647,6 +1672,8 @@ class GPTQProcessor(SharedInputCaptureProcessor):
             return "tsgo"
         if qcfg.method == METHOD.OSTQUANT:
             return "ostquant"
+        if qcfg.iterative is not None:
+            return "iterative_gptq"
         if qcfg.jointq is not None:
             return "jointq"
         if qcfg.magr is not None:
