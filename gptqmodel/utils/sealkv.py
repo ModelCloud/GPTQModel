@@ -585,6 +585,10 @@ class SealKVLayer(TurboQuantLayer):
                 assembled[..., left:, :].copy_(incoming_rows[..., :right, :])
                 tensors[name] = assembled
             append_group(tensors, 1)
+            # The paired rotation also caches these one-use input tensors.
+            # Release both owners before staging more blocks or the dense tail.
+            self._encode_ptrs[4] = None
+            del tensors, assembled
             next_block += 1
 
         # Remaining blocks lie entirely inside the incoming rows.
