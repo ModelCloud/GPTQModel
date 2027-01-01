@@ -5042,6 +5042,16 @@ padded frames. The frame classifier and optional layer weights stay dense
 during GPTQ and plain AWQ. CPU validation used the pretrained base encoder
 with a seeded three-label head. Task accuracy remains unverified.
 
+### Data2Vec Audio speaker embeddings
+
+Load a checkpoint with `Data2VecAudioForXVector` weights and a waveform
+processor. Pass 16 kHz mono recordings to `model.processor` and read
+`model(**inputs).embeddings` for one speaker vector per recording.
+GPTQ and plain AWQ pack six linears per encoder layer and keep the
+time-delay layers, speaker projection and classifier dense. Validation
+used the Base encoder with a seeded head and covered numerical parity
+and packed reloads. Speaker verification accuracy remains unmeasured.
+
 ### Data2Vec Audio encoder
 
 For frame features, use a local copy of the

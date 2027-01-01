@@ -13,6 +13,7 @@ from ..wav2vec2.modeling import (
     Wav2Vec2ForSequenceClassification,
     Wav2Vec2Model,
 )
+from ..wav2vec2.xvector import XVectorModel
 from .configuration import Data2VecAudioConfig
 
 
@@ -67,6 +68,12 @@ class Data2VecAudioForSequenceClassification(Wav2Vec2ForSequenceClassification):
 
 
 class Data2VecAudioForAudioFrameClassification(Wav2Vec2ForAudioFrameClassification):
+    config_class = Data2VecAudioConfig
+    base_model_prefix = "data2vec_audio"
+    acoustic_model_class = Data2VecAudioModel
+
+
+class Data2VecAudioForXVector(XVectorModel):
     config_class = Data2VecAudioConfig
     base_model_prefix = "data2vec_audio"
     acoustic_model_class = Data2VecAudioModel
