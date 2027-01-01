@@ -286,7 +286,8 @@ class MacheteLinear(GPTQQuantLinear):
                 input_perm, column_major=True
             )
         else:
-            qweight_packed = self.qweight.data.contiguous()
+            # Validation reads strided words directly into private decode tiles.
+            qweight_packed = self.qweight.data
 
         # Reject an out-of-range dequantized weight product before any
         # registered tensor is rewritten, so a failed load leaves the
@@ -321,10 +322,10 @@ class MacheteLinear(GPTQQuantLinear):
             self.input_perm = torch.empty(0, dtype=torch.int32, device=device)
 
         # Machete's prepack expects the packed payload in column-major order.
-        # Identity activation order validated contiguous checkpoint words
-        # directly; stage that case only now, after validation.
+        # Clone once after validation so even a column-major checkpoint
+        # with a nonzero storage offset gets independent, aligned staging.
         if input_perm is None:
-            qweight_packed = qweight_packed.t().contiguous().t()
+            qweight_packed = qweight_packed.t().clone(memory_format=torch.contiguous_format).t()
         # The checkpoint parameter is no longer needed once the staged plane
         # exists; release it before prepack allocates the final output so the
         # two packed planes do not coexist with the old checkpoint plane.
