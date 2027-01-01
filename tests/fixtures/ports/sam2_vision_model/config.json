@@ -1,0 +1,70 @@
+{
+  "architectures": [
+    "Sam2VisionModel"
+  ],
+  "backbone_channel_list": [
+    768,
+    384,
+    192,
+    96
+  ],
+  "backbone_config": {
+    "model_type": "sam2_hiera_det_model",
+    "embed_dim_per_stage": [
+      96,
+      192,
+      384,
+      768
+    ],
+    "blocks_per_stage": [
+      1,
+      2,
+      7,
+      2
+    ],
+    "window_size_per_stage": [
+      8,
+      4,
+      14,
+      7
+    ],
+    "global_attention_blocks": [
+      5,
+      7,
+      9
+    ],
+    "num_attention_heads_per_stage": [
+      1,
+      2,
+      4,
+      8
+    ]
+  },
+  "backbone_feature_sizes": [
+    [
+      256,
+      256
+    ],
+    [
+      128,
+      128
+    ],
+    [
+      64,
+      64
+    ]
+  ],
+  "fpn_hidden_size": 256,
+  "fpn_kernel_size": 1,
+  "fpn_padding": 0,
+  "fpn_stride": 1,
+  "fpn_top_down_levels": [
+    2,
+    3
+  ],
+  "hidden_act": "gelu",
+  "initializer_range": 0.02,
+  "layer_norm_eps": 1e-06,
+  "model_type": "sam2_vision_model",
+  "num_feature_levels": 3
+}

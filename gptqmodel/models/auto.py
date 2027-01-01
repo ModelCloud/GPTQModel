@@ -416,7 +416,7 @@ from .definitions.swiftformer import SwiftFormerFeaturesQModel, SwiftFormerQMode
 from .definitions.convnext import ConvNextFeaturesQModel, ConvNextQModel, ConvNextV2FeaturesQModel, ConvNextV2QModel  # noqa: E402
 from .definitions.hiera import HieraQModel, hiera_definition  # noqa: E402
 from .definitions.sam import SamHQQModel, SamQModel  # noqa: E402
-from .definitions.sam2 import Sam2QModel  # noqa: E402
+from .definitions.sam2 import Sam2QModel, Sam2VisionQModel  # noqa: E402
 from .definitions.seggpt import SegGptQModel  # noqa: E402
 from .definitions.vitmatte import VitMatteQModel  # noqa: E402
 from .definitions.vitpose import VitPoseQModel  # noqa: E402
@@ -633,6 +633,7 @@ MODEL_MAP = {
     "sam": SamQModel,
     "sam_hq": SamHQQModel,
     "sam2_video": Sam2QModel,
+    "sam2_vision_model": Sam2VisionQModel,
     "seggpt": SegGptQModel,
     "vitmatte": VitMatteQModel,
     "vitpose": VitPoseQModel,

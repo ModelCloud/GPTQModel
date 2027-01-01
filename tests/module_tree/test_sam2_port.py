@@ -21,8 +21,8 @@ from gptqmodel import (
 from gptqmodel.models.definitions.sam2 import Sam2QModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.sam2.checkpoint import checkpoint_key
-from gptqmodel.models.ports.sam2.configuration import Sam2Config
-from gptqmodel.models.ports.sam2.modeling import ImageDecoder, Sam2Model
+from gptqmodel.models.ports.sam2.configuration import Sam2Config, Sam2VisionConfig
+from gptqmodel.models.ports.sam2.modeling import ImageDecoder, Sam2Model, Sam2VisionModel
 from gptqmodel.weight_loader import safe_open
 
 
@@ -130,13 +130,41 @@ def test_cached_prompts():
         m(x[:, :, :32])
 
 
+def test_sam2_vision_rectangular_pyramid():
+    config = Sam2VisionConfig.load(_PORT.parent / "sam2_vision_model")
+    with pytest.raises(ValueError, match="Hiera Tiny"):
+        Sam2VisionConfig(**{**_TINY["vision_config"], "fpn_hidden_size": 128})
+    model = Sam2VisionModel(config).eval()
+    assert len(model.state_dict()) == 162
+    with torch.inference_mode():
+        pixels = torch.randn(2, 3, 64, 96)
+        out = model(pixels)
+        assert out.last_hidden_state.shape == (2, 2, 3, 768)
+        for index, stride in enumerate((4, 8, 16)):
+            positions = out.fpn_position_encoding[index]
+            assert positions.shape == out.fpn_hidden_states[index].shape == (2, 256, 64 // stride, 96 // stride)
+            torch.testing.assert_close(positions[0], positions[1])
+            torch.testing.assert_close(positions[:, :128, :, 1], positions[:, :128, :, 0])
+            torch.testing.assert_close(positions[:, 128:, 1], positions[:, 128:, 0])
+        assert positions[0, 0, 0, 0].item() == pytest.approx(1.0)
+        assert positions[0, 128, 0, 0].item() == pytest.approx(3**0.5 / 2)
+        with pytest.raises(ValueError, match="divisible"):
+            model(pixels[:, :, :-1])
+
+
+@pytest.mark.parametrize("vision", [False, True])
 @pytest.mark.parametrize("recipe", [GPTQConfig, AWQConfig])
-def test_sam2_nested_checkpoint_and_packed_reload(tmp_path, recipe):
+def test_sam2_nested_checkpoint_and_packed_reload(tmp_path, recipe, vision):
     source = tmp_path / "variants/base"
-    dense = Sam2Model(Sam2Config(**_TINY)).eval().bfloat16()
+    if vision:
+        dense = Sam2VisionModel(Sam2VisionConfig.load(_PORT.parent / "sam2_vision_model"))
+    else:
+        dense = Sam2Model(Sam2Config(**_TINY))
+    dense = dense.eval().bfloat16()
     state = dense.state_dict()
     for name in ("vision_encoder.backbone.blocks.10.attn.qkv.weight", "vision_encoder.backbone.pos_embed"):
-        state[name] = state.pop(checkpoint_key(name))
+        key = name.removeprefix("vision_encoder.") if vision else name
+        state[key] = state.pop(checkpoint_key(name))
     dense.save(source, state_dict=state)
     (source / "preprocessor_config.json").write_text(
         (_PORT / "preprocessor_config.json").read_text(), encoding="utf-8"
@@ -158,6 +186,13 @@ def test_sam2_nested_checkpoint_and_packed_reload(tmp_path, recipe):
                 torch.testing.assert_close(tensors.get_tensor(key), weight, rtol=0, atol=0)
     packed = GPTQModel.load(dest, placement=PlacementConfig(device="cpu"), hub=HubConfig(offline=True), **options)
     assert packed.tokenizer is None
+    if vision:
+        pixels = images[-1:].bfloat16() / 255
+        with torch.inference_mode():
+            result = packed(pixel_values=pixels)
+            assert result.last_hidden_state.shape == (1, 2, 2, 768)
+            torch.testing.assert_close(dict(result), dict(working(pixel_values=pixels)), atol=0, rtol=0)
+        return
     inputs = {"pixel_values": images[-1:].bfloat16() / 255, "input_points": torch.tensor([[[[21.0, 40.0]]]])}
     with torch.inference_mode():
         torch.testing.assert_close(packed(**inputs).pred_masks, working(**inputs).pred_masks, atol=0, rtol=0)

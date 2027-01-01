@@ -252,6 +252,7 @@ CONFIG_PAYLOADS = {
         ("sam", "ports/sam"),
         ("sam_hq", "ports/sam_hq"),
         ("sam2_video", "ports/sam2_video"),
+        ("sam2_vision_model", "ports/sam2_vision_model"),
         ("step3p7", "cleanroom/step3p7"),
         ("seggpt", "ports/seggpt"),
         ("vitmatte", "ports/vitmatte"),
