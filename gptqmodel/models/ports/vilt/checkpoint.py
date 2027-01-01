@@ -11,8 +11,12 @@ def checkpoint_key(key):
     return key
 
 
-def normalize_checkpoint_state(state):
-    converted = {checkpoint_key(k): v for k, v in state.items()}
+def encoder_key(key):
+    return checkpoint_key("vilt." + key.removeprefix("vilt."))[5:]
+
+
+def normalize_checkpoint_state(state, convert=checkpoint_key):
+    converted = {convert(k): v for k, v in state.items()}
     if len(converted) != len(state):
         raise ValueError("Duplicate ViLT checkpoint keys")
     return converted

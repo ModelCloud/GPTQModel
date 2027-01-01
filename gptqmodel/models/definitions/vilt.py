@@ -7,7 +7,7 @@ from dataclasses import replace
 from gptqmodel import capabilities as caps
 
 from ..local import LocalModelLoader
-from ..ports.vilt.checkpoint import checkpoint_key
+from ..ports.vilt.checkpoint import checkpoint_key, encoder_key
 from .vit import ViTQModel
 
 
@@ -49,3 +49,20 @@ class ViltRetrievalQModel(ViltQModel):
         ViltQModel.loader,
         model_class="gptqmodel.models.ports.vilt.modeling.ViltForImageAndTextRetrieval",
     )
+
+
+class ViltFeaturesQModel(ViltQModel):
+    TRAITS = frozenset({caps.TRAIT.VISION})
+    SUPPORTS = caps.EAGER
+
+    loader = replace(
+        ViltQModel.loader,
+        model_class="gptqmodel.models.ports.vilt.modeling.ViltModel",
+        checkpoint_key_for_load=encoder_key,
+    )
+    checkpoint_key_for_load = staticmethod(encoder_key)
+    checkpoint_key_for_lazy_load = checkpoint_key_for_load
+    require_load_tokenizer = False
+    require_load_processor = False
+    calibration_device_modules = ("embedder",)
+    module_tree = ViltQModel.module_tree[1:]

@@ -25,6 +25,7 @@ from gptqmodel.models.ports.vilt.modeling import (
     ViltForImageAndTextRetrieval,
     ViltForImagesAndTextClassification,
     ViltForQuestionAnswering,
+    ViltModel,
 )
 from gptqmodel.models.ports.vilt.processing import ViltImageProcessor
 from gptqmodel.nn_modules.qlinear import BaseQuantLinear
@@ -180,3 +181,72 @@ def test_vilt_training_dropout_matches_reference(monkeypatch):
     torch.manual_seed(55)
     actual = native(ids, pixels, attention_mask=mask).logits
     torch.testing.assert_close(actual, expected, atol=0, rtol=0)
+
+
+@pytest.mark.parametrize("recipe,prefix", [(GPTQConfig, ""), (AWQConfig, "vilt.")])
+def test_vilt_features_without_tokenizer(tmp_path, recipe, prefix):
+    config = ViltConfig(**TINY["vision_config"], vocab_size=64)
+    model = ViltModel(config).eval().bfloat16()
+    state = {prefix + key: value for key, value in model.state_dict().items()}
+    state[prefix + "encoder.layer.0.attention.attention.query.weight"] = state.pop(
+        prefix + "encoder.layers.0.self_attn.q.weight"
+    )
+    model.save(tmp_path, state_dict=state)
+    opts = {
+        "dtypes": DtypeConfig(compute=torch.bfloat16),
+        "attn": EagerAttn(),
+        "backend": BACKEND.TORCH,
+        "hub": HubConfig(offline=True),
+    }
+    cpu = PlacementConfig(device="cpu")
+    quant = recipe(bits=4, group_size=32, placement=cpu, fallback=None, offload=OffloadConfig(enabled=not prefix))
+    loaded = GPTQModel.load(tmp_path, quantization=quant, **opts)
+    assert isinstance(loaded.model, ViltModel)
+    rows = [
+        {
+            "input_ids": torch.tensor([[1, i, 0]]),
+            "attention_mask": torch.tensor([[1, 1, 0]]),
+            "pixel_values": torch.randn(1, 3, 32, 48, dtype=torch.bfloat16),
+        }
+        for i in range(3, 6)
+    ]
+    with torch.inference_mode():
+        reference = model(**rows[0])
+        dense = GPTQModel.load(tmp_path, placement=cpu, **opts)
+        actual = dense.model(**rows[0])
+        assert actual.last_hidden_state.shape == (1, 4 + 32 * 48 // config.patch_size**2, config.hidden_size)
+        torch.testing.assert_close(actual.last_hidden_state, reference.last_hidden_state, atol=0, rtol=0)
+        torch.testing.assert_close(actual.pooler_output, reference.pooler_output, atol=0, rtol=0)
+    loaded.quantize(CalibrationConfig(dataset=rows, batch_size=1, min_length=1), backend=BACKEND.TORCH)
+    loaded.save(tmp_path / "packed")
+    packed = GPTQModel.load(tmp_path / "packed", placement=cpu, **opts)
+    assert {k for k, m in packed.model.named_modules() if isinstance(m, BaseQuantLinear)} == {
+        f"encoder.layers.{i}.{path}" for i in range(2) for path in TARGETS
+    }
+    with torch.inference_mode():
+        result = packed.model(**rows[0])
+        expected = loaded.model(**rows[0])
+        torch.testing.assert_close(result.last_hidden_state, expected.last_hidden_state, atol=0, rtol=0)
+        torch.testing.assert_close(result.pooler_output, expected.pooler_output, atol=0, rtol=0)
+
+
+def test_vilt_features_match_raster_order(monkeypatch):
+    reference = pytest.importorskip("transformers")
+    options = dict(**TINY["vision_config"], vocab_size=64, layer_norm_eps=1e-12)
+    oracle = reference.ViltModel(reference.ViltConfig(**options)).eval()
+    native = ViltModel(ViltConfig(**options)).eval()
+    state = native._normalize_checkpoint_state_dict(oracle.state_dict())
+    state["embedder.text_embeddings.position_ids"] = torch.arange(40)[None]
+    native.load_state_dict(state, strict=True)
+    pixels = torch.randn(2, 3, 64, 80)
+    ids = torch.tensor([[1, 2, 0], [1, 4, 2]])
+    # Fix the reference sampler's permutation so patch positions compare directly.
+    with torch.inference_mode():
+        actual = native(ids, pixels, attention_mask=ids.ne(0).long())
+        monkeypatch.setattr(
+            torch, "multinomial",
+            lambda input, num_samples, replacement=False, **kwargs: torch.arange(num_samples, device=input.device),
+        )
+        expected = oracle(input_ids=ids, pixel_values=pixels, attention_mask=ids.ne(0).long())
+        torch.testing.assert_close(actual.last_hidden_state, expected.last_hidden_state)
+        torch.testing.assert_close(actual.pooler_output, expected.pooler_output)
