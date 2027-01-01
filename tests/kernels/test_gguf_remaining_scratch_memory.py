@@ -261,3 +261,26 @@ def test_cpp_q8_0_activation_scan_peak_is_bounded():
         f"Q8_0 CPU validity scan peaked at {(peak - baseline) / MIB:.2f} MiB "
         "(limit 8 MiB)"
     )
+
+
+def test_fused_forward_releases_activation_before_cast():
+    from .test_torch_int8_repack_scratch import _LiveBytesProbe
+
+    module = GGUFTorchLinear(
+        bits="q8_0", group_size=-1, sym=True, desc_act=False,
+        in_features=256, out_features=512, bias=False, register_buffers=True,
+    ).eval()
+    module.gguf_fused_cpu_min_matrix_elements = 1
+    module.gguf_fused_cpu_max_rows = 1024
+    module.gguf_fused_chunk_blocks = 2
+    blocks = module.qweight.view(512, -1, 34)
+    blocks[..., :2].view(torch.float16).fill_(0.5)
+    blocks[..., 2:].fill_(1)
+    x = torch.ones((1024, 256), dtype=torch.bfloat16)
+    probe = _LiveBytesProbe(ignore=(x, *module.buffers()))
+    with torch.inference_mode(), probe:
+        assert module._should_use_fused_k_forward(x)
+        output = module(x)
+    assert torch.equal(output, torch.full_like(output, 128))
+    # The 1 MiB FP32 activation and 1 MiB cast must not overlap.
+    assert probe.peak <= 3.5 * MIB, probe.peak
