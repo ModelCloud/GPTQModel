@@ -1,6 +1,8 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 
+import hashlib
+import json
 from pathlib import Path
 
 import pytest
@@ -18,11 +20,11 @@ from gptqmodel import (
     OffloadConfig,
     PlacementConfig,
 )
-from gptqmodel.models.definitions.clip import CLIPQModel
+from gptqmodel.models.definitions.clip import CLIPImageClassificationQModel, CLIPQModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.native.clip.configuration_clip import CLIPConfig
 from gptqmodel.models.ports.native.clip.image_processing_pil_clip import CLIPImageProcessorPil
-from gptqmodel.models.ports.native.clip.modeling_clip import CLIPModel
+from gptqmodel.models.ports.native.clip.modeling_clip import CLIPForImageClassification, CLIPModel
 from gptqmodel.nn_modules.qlinear import BaseQuantLinear
 
 from .owl_fixtures import TARGETS, TINY, write_clip_tokenizer
@@ -41,18 +43,34 @@ def test_clip_released_plan():
         assert owners - TARGETS == {"input_layernorm", "post_attn_layernorm"}
 
 
+def test_clip_classifier_inventory():
+    # habibi26/clip-vit-base-patch32-finetuned-eurosat @ 9c263d9503e6ee9276324db0c59d48c62689958e
+    config = CLIPConfig(num_labels=10)
+    with torch.device("meta"):
+        model = CLIPForImageClassification(config)
+    shapes = {k: list(v.shape) for k, v in model.state_dict().items()}
+    digest = hashlib.sha256(json.dumps(shapes, sort_keys=True).encode()).hexdigest()
+    assert digest == "497ccb02f73d82d07f187576671e275cf81cb12807c29c9b894aba52785af3af"
+    assert CLIPImageClassificationQModel.module_tree == CLIPQModel.module_tree
+
+
 @pytest.mark.parametrize("recipe", [GPTQConfig, AWQConfig])
-def test_clip_image_calibration_and_dual_reload(tmp_path, recipe):
+@pytest.mark.parametrize("model_class", [CLIPModel, CLIPForImageClassification])
+def test_clip_image_calibration_and_reload(tmp_path, recipe, model_class):
+    classifier = model_class is CLIPForImageClassification
     with torch.random.fork_rng(devices=[]):
         torch.random.default_generator.manual_seed(924)
-        native = CLIPModel(CLIPConfig(**TINY)).eval()
+        native = model_class(CLIPConfig(**TINY, num_labels=3)).eval()
     state = native.state_dict()
     for key, alias in (("vision_model.encoder.layers.0.self_attn.q", "vision_model.encoder.layers.0.self_attn.q_proj"),
                        ("text_model.final_layernorm", "text_model.final_layer_norm")):
+        if classifier and key.startswith("text_model."):
+            continue
         state[alias + ".weight"] = state.pop(key + ".weight")
     native.save(tmp_path, state_dict=state)
     CLIPImageProcessorPil(size=64, crop_size=64).save(tmp_path)
-    write_clip_tokenizer(tmp_path)
+    if not classifier:
+        write_clip_tokenizer(tmp_path)
     options = {"dtypes": DtypeConfig(compute=torch.bfloat16), "attn": EagerAttn(),
                    "backend": BACKEND.TORCH, "hub": HubConfig(offline=True)}
     quant = recipe(bits=4, group_size=32, placement=PlacementConfig(device="cpu"), fallback=None, offload=OffloadConfig(enabled=recipe is GPTQConfig))
@@ -66,6 +84,17 @@ def test_clip_image_calibration_and_dual_reload(tmp_path, recipe):
     assert {name for name, module in packed.model.named_modules() if isinstance(module, BaseQuantLinear)} == {
         f"vision_model.encoder.layers.{i}.{path}" for i in range(2) for path in TARGETS
     }
+    if classifier:
+        assert packed.tokenizer is None
+        with torch.inference_mode():
+            pixels = packed.processor(images, return_tensors="pt").pixel_values.bfloat16()
+            logits = packed.model(pixels).logits
+            assert logits.shape == (3, 3)
+            torch.testing.assert_close(logits, loaded.model(pixels).logits, atol=0, rtol=0)
+            patches = packed.model.vision_model(pixels).last_hidden_state[:, 1:]
+            expected = native.classifier.bfloat16()(patches.mean(1))
+            torch.testing.assert_close(logits, expected, atol=0, rtol=0)
+        return
     tokens = packed.tokenizer(["a", "a b"], padding=True, return_tensors="pt")
     assert tokens["input_ids"].tolist() == [[62, 1, 63, 63], [62, 1, 2, 63]]
     with torch.inference_mode():

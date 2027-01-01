@@ -54,6 +54,20 @@ class CLIPVisionQModel(CLIPQModel):
         return self.model.vision_model.embeddings.patch_embedding
 
 
+class CLIPImageClassificationQModel(CLIPVisionQModel):
+    TRAITS = frozenset({caps.TRAIT.VISION})
+    SUPPORTS = caps.SDPA_FLEX | caps.FLASH
+
+    loader = replace(
+        CLIPVisionQModel.loader,
+        config_class=CLIPQModel.loader.config_class,
+        model_class="gptqmodel.models.ports.native.clip.modeling_clip.CLIPForImageClassification",
+        processor_class=CLIPQModel.loader.processor_class,
+    )
+    modality = ViTQModel.modality
+    lm_head = "classifier"
+
+
 def vision_checkpoint_key(name):
     return checkpoint_key(name.removeprefix("vision_model."))
 

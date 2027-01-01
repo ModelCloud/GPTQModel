@@ -209,7 +209,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [ViViT B/16x2](#vivit-video-classification), [video features](#vivit-features) | `vivit` |
 | [TimeSformer Base](#timesformer-video-classification), [video features](#timesformer-video-features) | `timesformer` |
 | [ViT-MAE Base](#vit-mae-base) | `vit_mae` |
-| [CLIP ViT-B/32](#clip-vit-b32) | `clip` |
+| [CLIP ViT-B/32 and image classification](#clip-vit-b32) | `clip` |
 | [CLIP text features](#clip-text-features) | `clip_text_model` |
 | [CLIP image features](#clip-image-features), [CLIP ViT-H/14 image projection](#clip-vit-h14-image-projection) | `clip_vision_model` |
 | [X-CLIP text encoder](#x-clip-text-encoder) | `xclip_text_model` |
@@ -2029,6 +2029,13 @@ Calibrate with image-only rows such as `dict(model.processor(image))`.
 GPTQ and plain AWQ pack the four attention and two MLP projections in each
 of 12 vision blocks. The text tower, embedding layers, norms, both output
 projections and logit scale stay dense. No AWQ scales are folded.
+
+For [CLIP image classification](https://huggingface.co/habibi26/clip-vit-base-patch32-finetuned-eurosat/tree/9c263d9503e6ee9276324db0c59d48c62689958e),
+load the snapshot with `architectures` set to `["CLIPForImageClassification"]`.
+Use the same image calibration rows and encoder targets. This variant requires
+only the image processor. The dense classifier averages patch states without
+the class token and returns one score per label in
+`model.model(pixel_values=pixels).logits`.
 
 ### SigLIP text encoder
 
