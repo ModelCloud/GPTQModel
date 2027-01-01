@@ -299,6 +299,14 @@ def test_wide_forward_releases_consumed_weight_tile(monkeypatch, nvfp4):
         monkeypatch.setattr(fp4_module, "_WIDE_DECODE_TILE_BYTES", 3 * k * 4)
         name = "_wide_weight_tile"
 
+    tiles = _track_decoded_tiles(monkeypatch, module, name)
+    x = torch.arange(1, 6, dtype=torch.float32)[:, None].expand(-1, k)
+    actual = module._wide_forward(x, None)
+    assert len(tiles) == 3
+    assert torch.equal(actual, x[:, :1].expand(-1, n) * k)
+
+
+def _track_decoded_tiles(monkeypatch, module, name):
     decode = getattr(module, name)
     tiles = []
 
@@ -309,7 +317,19 @@ def test_wide_forward_releases_consumed_weight_tile(monkeypatch, nvfp4):
         return tile
 
     monkeypatch.setattr(module, name, track)
-    x = torch.arange(1, 6, dtype=torch.float32)[:, None].expand(-1, k)
-    actual = module._wide_forward(x, None)
+    return tiles
+
+
+def test_nvfp4_dequantize_releases_consumed_tiles(monkeypatch):
+    module = NVFP4Linear(
+        bits=4, in_features=64, out_features=7, bias=False,
+        register_buffers=True, dtype=torch.bfloat16,
+    )
+    module.weight.fill_(0x22)
+    module.weight_scale.fill_(0x38)
+    module.weight_scale_2.fill_(1)
+    monkeypatch.setattr(nvfp4_module, "_DECODE_TILE_BYTES", 3 * 64 * 8)
+    tiles = _track_decoded_tiles(monkeypatch, module, "_decode_tile")
+    actual = module.dequantize_weight()
     assert len(tiles) == 3
-    assert torch.equal(actual, x[:, :1].expand(-1, n) * k)
+    assert torch.equal(actual, torch.ones(7, 64))
