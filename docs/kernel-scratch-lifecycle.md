@@ -6552,6 +6552,28 @@ and autograd. The uniform 1D path still delegates its dense fallback to the
 shared Torch decoder; that path was not changed here.
 [Tests](../tests/kernels/test_sinq_tiled_scratch.py)
 
+## SealKV Torch replay scratch
+
+| Stage in `replay_rows` | Before | After on CPU and CUDA at 65,536 symbols or more |
+| --- | --- | --- |
+| Window assembly | INT64 symbols, clone and rolled symbols | INT32 symbols and first roll as accumulator |
+| Codebook lookup | Advanced indexing | INT32 `index_select`, then release windows |
+
+```mermaid
+flowchart TD
+    A["replay_rows"] --> B{"CPU or CUDA and at least 65536 symbols"}
+    B -->|Yes| C["Unpack INT32 symbols"]
+    B -->|No| D["Original INT64 replay"]
+    C --> E["Assemble circular windows and mask to ten bits"]
+    D --> G
+    E --> F["Gather codebook entries and release windows"]
+    F --> G["Restore scales and means before rotation"]
+```
+
+Two-, three- and four-bit codes span at most twelve bits before masking.
+Each codebook index therefore fits in INT32. The packed record and floating
+point operations stay unchanged. This applies to the portable Torch path.
+
 ## SealKV encode scratch
 
 SealKV's CUDA trellis encoder needs one normalized plane and one backtrace
