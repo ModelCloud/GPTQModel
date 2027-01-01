@@ -108,6 +108,8 @@ def test_bert_attention_self_query_is_preserved_and_leaf_canonicalized():
         ("model.layers.0.attention.self.query.weight", "model.layers.0.attention.self.q.weight"),
         ("model.layers.0.mixer.o_proj.weight", "model.layers.0.mixer.o_proj.weight"),
         ("model.layers.1.self_attn.o_proj.weight", "model.layers.1.self_attn.out.weight"),
+        ("audio.encoders.0.self_attn.linear_out.bias", "audio.encoders.0.self_attn.out.bias"),
+        ("audio.encoders.0.mlp.linear_out.weight", "audio.encoders.0.mlp.linear_out.weight"),
         ("model.layers.0.self_attn.qkv.weight", "model.layers.0.self_attn.fused_qkv.weight"),
     ),
 )
