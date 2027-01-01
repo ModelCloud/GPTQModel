@@ -459,7 +459,7 @@ from .definitions.groupvit import GroupViTQModel, GroupViTTextQModel, GroupViTVi
 from .definitions.clipseg import CLIPSegQModel, CLIPSegTextQModel, CLIPSegVisionQModel  # noqa: E402
 from .definitions.siglip import SiglipClassificationQModel, SiglipQModel, SiglipTextQModel, SiglipVisionQModel  # noqa: E402
 from .definitions.siglip2 import Siglip2ClassificationQModel, Siglip2QModel, Siglip2TextQModel, Siglip2VisionQModel  # noqa: E402
-from .definitions.vit import ViTQModel  # noqa: E402
+from .definitions.vit import ViTMaskedQModel, ViTQModel  # noqa: E402
 from .definitions.vit_hybrid import ViTHybridFeaturesQModel, ViTHybridQModel  # noqa: E402
 from .definitions.ijepa import IJepaQModel  # noqa: E402
 from .definitions.vit_msn import ViTFeaturesQModel, ViTMSNQModel  # noqa: E402
@@ -1550,6 +1550,8 @@ def select_model_definition(model_type: str, config) -> type:
         return YolosFeaturesQModel
     if model_type == "vit_mae" and getattr(config, "architectures", None) == ["ViTMAEModel"]:
         return ViTMAEFeaturesQModel
+    if model_type == "vit" and getattr(config, "architectures", None) == ["ViTForMaskedImageModeling"]:
+        return ViTMaskedQModel
     if model_type == "vit" and getattr(config, "architectures", None) == ["ViTModel"]:
         return ViTFeaturesQModel
     if model_type == "vit-hybrid" and getattr(config, "architectures", None) == ["ViTHybridModel"]:

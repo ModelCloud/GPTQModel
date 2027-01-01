@@ -80,6 +80,23 @@ class SwinReconstructionOutput(ModelOutput):
     attentions: tuple | None = None
 
 
+def reconstruction_decoder(config):
+    stride = config.encoder_stride
+    return nn.Sequential(
+        nn.Conv2d(config.hidden_size, config.channels * stride**2, 1),
+        nn.PixelShuffle(stride),
+    )
+
+
+def masked_pixel_loss(pixel_values, reconstruction, bool_masked_pos, patch):
+    if bool_masked_pos is None:
+        return None
+    batch, channels, height, width = pixel_values.shape
+    mask = bool_masked_pos.reshape(batch, 1, height // patch, width // patch)
+    mask = mask.repeat_interleave(patch, 2).repeat_interleave(patch, 3)
+    return ((pixel_values - reconstruction).abs() * mask).sum() / (mask.sum() + 1e-5) / channels
+
+
 class SwinForMaskedImageModeling(SwinBackboneModel):
     def __init__(self, config):
         super().__init__(config)
@@ -87,15 +104,12 @@ class SwinForMaskedImageModeling(SwinBackboneModel):
         if config.patch_size != (stride // 8,) * 2 or stride % 8:
             raise ValueError("Swin reconstruction requires encoder_stride equal to eight patch widths")
         self.encoder.patch_embedding.mask_token = nn.Parameter(torch.zeros(1, 1, config.embed_dim))
-        self.decoder = nn.Sequential(
-            nn.Conv2d(config.hidden_size, config.channels * stride**2, 1),
-            nn.PixelShuffle(stride),
-        )
+        self.decoder = reconstruction_decoder(config)
         self.post_init()
 
     @can_return_tuple
     def forward(self, pixel_values, bool_masked_pos=None, **kwargs):
-        batch, channels, height, width = pixel_values.shape
+        batch, _, height, width = pixel_values.shape
         stride = self.config.encoder_stride
         patch = self.config.patch_size[0]
         if height % stride or width % stride:
@@ -106,9 +120,5 @@ class SwinForMaskedImageModeling(SwinBackboneModel):
         features = self.encoder(pixel_values, bool_masked_pos=bool_masked_pos, return_dict=True, **kwargs)
         hidden = self.final_layernorm(features.last_hidden_state)
         reconstruction = self.decoder(hidden.transpose(1, 2).unflatten(-1, (height // stride, width // stride)))
-        loss = None
-        if bool_masked_pos is not None:
-            mask = bool_masked_pos.reshape(batch, 1, height // patch, width // patch)
-            mask = mask.repeat_interleave(patch, 2).repeat_interleave(patch, 3)
-            loss = ((pixel_values - reconstruction).abs() * mask).sum() / (mask.sum() + 1e-5) / channels
+        loss = masked_pixel_loss(pixel_values, reconstruction, bool_masked_pos, patch)
         return SwinReconstructionOutput(loss, reconstruction, features.hidden_states, features.attentions)

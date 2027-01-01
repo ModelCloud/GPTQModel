@@ -6,3 +6,7 @@ References for checkpoint geometry and validation:
 - google/vit-base-patch16-224-in21k at b4569560a39a0f1af58e3ddaf17facf20ab919b0
 - An Image is Worth 16x16 Words, arXiv:2010.11929
 - Transformers 5.26.0 ViT model for external numerical validation
+- SimMIM: A Simple Framework for Masked Image Modeling, arXiv:2111.09886
+- Transformers 5.26.0 models/vit ViTForMaskedImageModeling as a numerical oracle.
+  Full-size validation used the ImageNet-21k encoder above with a seeded mask token and decoder.
+- hf-tiny-v2/tiny-random-ViTForMaskedImageModeling at e25602c4a89f10e996015fbaf6ccec226fa3a22f
