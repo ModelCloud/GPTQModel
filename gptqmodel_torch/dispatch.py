@@ -605,6 +605,7 @@ class ContinuousDispatch:
         model_masks=False,
         layer_count=0,
         forward_context=nullcontext,
+        projection_context=None,
         adapter_manager=None,
         group_adapters=False,
         conditional=None,
@@ -654,6 +655,7 @@ class ContinuousDispatch:
         self.layer_count = layer_count
         self.model_masks = model_masks
         self.forward_context = forward_context
+        self.projection_context = projection_context
         self.adapter_manager = adapter_manager
         self._prepared_adapters = WeakSet()
         if not isinstance(group_adapters, bool):
@@ -962,7 +964,12 @@ class ContinuousDispatch:
                     scope = self.adapter_manager._use_rows(selections)
                 else:
                     scope = first.selection.use() if first.selection is not None else nullcontext()
-                with scope:
+                projections = nullcontext()
+                if self.projection_context is not None and first.context is None:
+                    prefill = self.replay_prefix or any(r.position < r.prompt_length for r in requests)
+                    width = first.position + length if self.replay_prefix else length
+                    projections = self.projection_context(prefill, self.batch * width)
+                with scope, projections:
                     tokens = self._forward_tokens(requests, length)
                 if mixed:
                     self._mixed_adapter_forwards += 1

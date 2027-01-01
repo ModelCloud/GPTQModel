@@ -278,3 +278,21 @@ def test_bias_free_generation_reuses_separate_phase_graphs():
     assert torch.equal(generate(), expected)
     assert model._prefill_compile_cache[1] is prefill and model._compiled_call is decode
     assert not any(getattr(fn, "_gptq_compile_state", {}).get("fallback") for fn in (prefill, decode))
+
+
+@pytest.mark.parametrize("capacity", [1, 2, 5])
+def test_continuous_projection_ranges(capacity):
+    from gptqmodel.models.fusion import ContinuousProjections, _continuous_projection
+
+    policy = OptimizationConfig(compile_prefill=True, compile_decode=True, backend="eager")
+    runner = ContinuousProjections(policy)
+    weight = torch.randn(16, 8)
+    for prefill, width in [(True, 3), (False, 1)]:
+        with runner(prefill, capacity * width):
+            current, phase, limit = _continuous_projection.get()
+            for batch in range(capacity, 0, -1):
+                x = torch.randn(batch, width, 16)
+                y = current.project(torch.mm, x, weight, phase, limit)
+                torch.testing.assert_close(y, x @ weight)
+        assert _continuous_projection.get() is None
+    assert {key[0] for key in runner.graphs} == {True, False}

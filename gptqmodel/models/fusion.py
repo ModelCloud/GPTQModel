@@ -16,6 +16,8 @@ import inspect
 import textwrap
 import threading
 from collections.abc import Mapping
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from functools import lru_cache, update_wrapper
 from types import CellType, FunctionType, MethodType
@@ -33,6 +35,52 @@ from .fusable import require_fusable_config
 from .fusion_kernels import kernel_spec
 from .ports.residual_paths import GQALayout, lpcd_gqa
 from .ports.runtime.decorators import forward_wrapper_callback
+
+
+_continuous_projection = ContextVar("continuous_projection", default=None)
+
+
+# Dynamo caches guards by code object. Keep the two phase entry points independent.
+def _prefill_rows(op, rows, tensors):
+    return op(rows, tensors)
+
+
+def _decode_rows(op, rows, tensors):
+    return op(rows, tensors)
+
+
+class ContinuousProjections:
+    """Per-dispatch phase graphs. Keep mutable paged KV state outside the compiled region."""
+
+    def __init__(self, policy):
+        self.policy = policy
+        self.graphs = {}
+
+    @contextmanager
+    def __call__(self, prefill, max_rows):
+        enabled = self.policy.compile_prefill if prefill else self.policy.compile_decode
+        token = _continuous_projection.set((self, prefill, max_rows) if enabled else None)
+        try:
+            yield
+        finally:
+            _continuous_projection.reset(token)
+
+    def project(self, op, x, operands, prefill, max_rows):
+        # Only M varies with active requests. Keep K, packed widths and strides static.
+        flat = x.view(-1, x.shape[-1])
+        if flat.shape[0] > max_rows:
+            return op(x, operands)
+        dynamic = max_rows > 2 and flat.shape[0] > 1
+        if dynamic:
+            torch._dynamo.mark_dynamic(flat, 0, min=2, max=max_rows)
+        key = (prefill, op, dynamic)
+        if key not in self.graphs:
+            self.graphs[key] = torch.compile(
+                _prefill_rows if prefill else _decode_rows, backend=self.policy.backend, mode=self.policy.mode,
+                fullgraph=True, dynamic=None if dynamic else False,
+            )
+        result = self.graphs[key](op, flat, operands)
+        return result.view(*x.shape[:-1], result.shape[-1])
 
 
 _FIELDS = (
@@ -822,7 +870,7 @@ class _FusionGroup:
             )
             return True
 
-    def _trace_projection(self, x):
+    def _trace_projection(self, x, continuous=None):
         spec = self.kernel
         bits = self.modules[0].bits
         if not self.trace_fusion or bits not in spec.compiled_projection_bits:
@@ -876,7 +924,11 @@ class _FusionGroup:
             operands.extend(tensors)
         for module in self.modules:
             _check_forward_dtype(module, (x,), {})
-        return COMPILED_PROJECTIONS[bits](x, operands).split(self.widths, dim=-1)
+        op = COMPILED_PROJECTIONS[bits]
+        if continuous is not None:
+            runner, prefill, max_rows = continuous
+            return runner.project(op, x, operands, prefill, max_rows).split(self.widths, dim=-1)
+        return op(x, operands).split(self.widths, dim=-1)
 
     def execute(self, x):
         if (not self.active or self.parent_state["training"] or x.requires_grad
@@ -886,6 +938,10 @@ class _FusionGroup:
             return None
         if dynamo_is_compiling():
             return self._trace_projection(x)
+        if self.trace_fusion and (continuous := _continuous_projection.get()) is not None:
+            result = self._trace_projection(x, continuous)
+            if result is not None:
+                return result
         # Base, partial and segmented requests take the native path. Never
         # publish request-local adapters in the shared executor.
         if (self.decision.family == "expert_gate_up" and "_adapter_binding" in vars(self.modules[0])
